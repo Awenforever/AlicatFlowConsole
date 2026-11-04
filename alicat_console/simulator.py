@@ -1,0 +1,199 @@
+"""In-process Alicat simulator used by Demo mode and the test suite."""
+from __future__ import annotations
+
+import random
+import threading
+import time
+from dataclasses import dataclass, field
+
+from .models import DeviceConfig, Frame
+from .protocol import (
+    DeviceRejectedError, build_cancel_hold, build_control_variable,
+    build_firmware, build_hold_closed, build_poll, build_setpoint,
+    build_setpoint_query, build_shut, format_frame, parse_frame,
+)
+from .errors import ReadOnlyViolation, TransportError
+
+
+@dataclass
+class FakeDevice:
+    cfg: DeviceConfig
+    unit_label: str = "SCCM"
+    pressure: float = 101.3
+    temperature: float = 24.0
+    volumetric: float = 0.0
+    mass: float = 0.0
+    setpoint: float = 0.0
+    gas: str = ""
+    online: bool = True
+    hold_closed: bool = False
+    status: list[str] = field(default_factory=list)
+    firmware: str = "10v05"
+    control_variable: int = 37
+    fail_commands: int = 0
+    supply_factor: float = 1.0
+    latency_s: float = 0.012
+    rng: random.Random = field(default_factory=random.Random)
+
+    def __post_init__(self) -> None:
+        if not self.gas:
+            self.gas = self.cfg.gas or "Air"
+
+    def _check(self) -> None:
+        if not self.online:
+            raise TransportError(f"模拟设备 {self.cfg.unit_id} 离线")
+        if self.fail_commands > 0:
+            self.fail_commands -= 1
+            raise TransportError(f"模拟设备 {self.cfg.unit_id} 超时/丢包")
+        if self.latency_s:
+            time.sleep(self.latency_s)
+
+    def _frame(self) -> str:
+        actual = 0.0 if self.hold_closed else self.setpoint * self.supply_factor
+        # A little measurement noise makes the UI look realistic, but keep
+        # the setpoint field exact for verification.
+        measured = actual * (0.995 + 0.01 * self.rng.random()) if actual else 0.0
+        vol = measured
+        status = list(self.status)
+        if self.hold_closed:
+            status.append("HLD")
+        return format_frame(
+            self.cfg.unit_id, self.pressure, self.temperature, vol,
+            measured, self.setpoint, self.gas, status,
+        )
+
+    def command(self, command: str) -> str:
+        self._check()
+        cmd = command.strip()
+        unit = self.cfg.unit_id.upper()
+        if not cmd.upper().startswith(unit):
+            raise TransportError(f"模拟设备 {unit} 收到其他地址命令：{cmd!r}")
+        rest = cmd[len(unit):].strip()
+        upper = rest.upper()
+
+        if not rest:
+            return self._frame()
+        if upper == "?":
+            return "?"
+        if upper.startswith("S"):
+            try:
+                value = float(rest[1:].strip())
+            except ValueError as exc:
+                raise DeviceRejectedError("无效 setpoint") from exc
+            if value < 0:
+                raise DeviceRejectedError("负 setpoint 被拒绝")
+            self.setpoint = value
+            self.hold_closed = False
+            return self._frame()
+        if upper == "C":
+            self.hold_closed = False
+            if "HLD" in self.status:
+                self.status.remove("HLD")
+            return self._frame()
+        if upper == "HC":
+            self.hold_closed = True
+            return self._frame()
+        if upper == "VE":
+            return f"{unit} {self.firmware}"
+        if upper == "LV":
+            return f"{unit} {self.control_variable}"
+        if upper == "LS":
+            return f"{unit} {self.setpoint:.4f} {self.setpoint:.4f} 0 {self.unit_label}"
+        if upper.startswith("??D"):
+            return f"{unit} pressure temperature volumetric_flow mass_flow setpoint gas"
+        if upper.startswith("??M"):
+            return f"{unit} Alicat Scientific, Inc. {self.cfg.label}"
+        if upper == "T":
+            return self._frame()
+        raise DeviceRejectedError(f"模拟设备不支持命令 {rest!r}")
+
+
+class SimulatorBus:
+    """One virtual bus with multiple addressed devices."""
+
+    def __init__(self, devices: list[DeviceConfig], latency_s: float = 0.012,
+                 read_only: bool = False):
+        self.devices: dict[str, FakeDevice] = {}
+        for cfg in devices:
+            self.devices[cfg.id] = FakeDevice(cfg, latency_s=latency_s)
+        units = [d.cfg.unit_id for d in self.devices.values()]
+        if len(units) != len(set(units)):
+            raise ValueError("模拟设备的 Unit ID 必须唯一")
+        self.connected = False
+        self.read_only = read_only
+        self._lock = threading.RLock()
+
+    def _check_write(self) -> None:
+        if self.read_only:
+            raise ReadOnlyViolation(
+                "只读安全模式禁止修改流量或阀门状态。"
+            )
+
+    def connect(self) -> None:
+        with self._lock:
+            self.connected = True
+
+    def disconnect(self) -> None:
+        with self._lock:
+            self.connected = False
+
+    def poll_device(self, device: DeviceConfig) -> Frame:
+        with self._lock:
+            fake = self.devices[device.id]
+            line = fake.command(build_poll(device.unit_id))
+            return parse_frame(line, device.unit_id, device.setpoint_index)
+
+    def set_setpoint(self, device: DeviceConfig, value: float) -> Frame:
+        self._check_write()
+        with self._lock:
+            fake = self.devices[device.id]
+            line = fake.command(build_setpoint(device.unit_id, value, device.decimals))
+            return parse_frame(line, device.unit_id, device.setpoint_index)
+
+    def shut_device(self, device: DeviceConfig) -> Frame:
+        self._check_write()
+        with self._lock:
+            fake = self.devices[device.id]
+            line = fake.command(build_shut(device.unit_id))
+            return parse_frame(line, device.unit_id, device.setpoint_index)
+
+    def hold_closed(self, device: DeviceConfig) -> Frame:
+        self._check_write()
+        with self._lock:
+            fake = self.devices[device.id]
+            line = fake.command(build_hold_closed(device.unit_id))
+            return parse_frame(line, device.unit_id, device.setpoint_index)
+
+    def cancel_hold(self, device: DeviceConfig) -> Frame:
+        self._check_write()
+        with self._lock:
+            fake = self.devices[device.id]
+            line = fake.command(build_cancel_hold(device.unit_id))
+            return parse_frame(line, device.unit_id, device.setpoint_index)
+
+    def read_info(self, device: DeviceConfig) -> dict[str, str]:
+        with self._lock:
+            fake = self.devices[device.id]
+            out: dict[str, str] = {}
+            for key, command in (
+                ("firmware", build_firmware(device.unit_id)),
+                ("control", build_control_variable(device.unit_id)),
+                ("setpoint", build_setpoint_query(device.unit_id)),
+            ):
+                try:
+                    out[key] = fake.command(command)
+                except Exception:
+                    out[key] = ""
+            return out
+
+    def scan(self) -> list[dict[str, str]]:
+        found = []
+        for fake in self.devices.values():
+            if fake.online:
+                found.append({
+                    "unit_id": fake.cfg.unit_id,
+                    "device_id": fake.cfg.id,
+                    "label": fake.cfg.label,
+                    "raw": fake._frame(),
+                })
+        return found

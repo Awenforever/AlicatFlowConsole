@@ -1,0 +1,83 @@
+"""Editable card setpoint: focus, Enter/check, precision rounding, focus cue."""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+os.environ.setdefault("ALICAT_FLOW_CONSOLE_HOME", str(ROOT / "runtime-manual-setpoint-smoke"))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(ROOT))
+
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from alicat_console.config import load_config
+from alicat_console.ui.fonts import install_chinese_font
+from alicat_console.ui.main_window import MainWindow
+
+
+def main() -> int:
+    app = QApplication([])
+    install_chinese_font()
+    win = MainWindow(load_config(), demo=True,
+                     excel_path=str(ROOT / "data" / "实验工况表.xlsx"))
+    win.show()
+    result = {}
+
+    def begin() -> None:
+        card = win.cards["ch4_main"]
+        editor = card.setpoint_box
+        editor.input.setFocus()
+        app.processEvents()
+        result["focus"] = editor.input.hasFocus()
+        result["card_border"] = "#2F6FED" in card.styleSheet()
+        result["status"] = win.state_label.text()
+        result["shortcuts_disabled"] = not any(
+            s.isEnabled() for s in win._navigation_shortcuts
+        )
+        result["check_icon"] = not editor.check.icon().isNull()
+        win.grab().save(str(ROOT / "artifacts" / "ui_manual_setpoint_focus.png"))
+        editor.input.setText("123.456789")
+        QTest.keyClick(editor.input, Qt.Key_Return)
+        app.processEvents()
+
+    def finish() -> None:
+        card = win.cards["ch4_main"]
+        snap = win._last_snapshots.get("ch4_main")
+        result["setpoint"] = snap.setpoint if snap else None
+        result["editor"] = card.setpoint_box.input.text()
+        result["height"] = card.height()
+        result["focus_after"] = card.setpoint_box.input.hasFocus()
+        result["shortcuts_restored"] = all(
+            s.isEnabled() for s in win._navigation_shortcuts
+        )
+        win.grab().save(str(ROOT / "artifacts" / "ui_manual_setpoint.png"))
+        print("MANUAL_SETPOINT", result, flush=True)
+        ok = (
+            result.get("focus") is True
+            and result.get("card_border") is True
+            and "手动设定" in result.get("status", "")
+            and result.get("shortcuts_disabled") is True
+            and result.get("check_icon") is True
+            and result.get("setpoint") == 123.4568
+            and result.get("editor") == "123.4568"
+            and result.get("height") == 136
+            and result.get("focus_after") is False
+            and result.get("shortcuts_restored") is True
+        )
+        win.stop_worker()
+        win.session.close()
+        app.quit()
+        raise SystemExit(0 if ok else 1)
+
+    QTimer.singleShot(1600, begin)
+    QTimer.singleShot(2800, finish)
+    app.exec()
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

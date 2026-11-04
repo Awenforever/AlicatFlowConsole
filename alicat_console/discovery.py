@@ -1,0 +1,170 @@
+"""Independent, read-only Alicat discovery and connection planning.
+
+Scanning is deliberately separate from EngineWorker.connect: a user can scan
+the serial ports before any device is connected, select the meters, and only
+then create/connect the configured device list.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from PySide6.QtCore import QThread, Signal
+
+from .models import AppConfig, PortConfig
+from .protocol import (
+    build_control_variable, build_firmware, build_manufacturer,
+    build_setpoint_query, infer_setpoint_decimals, parse_frame,
+)
+from .transport import SerialTransport, list_serial_port_info
+
+
+@dataclass
+class DiscoveredDevice:
+    port: str
+    description: str
+    unit_id: str
+    gas: str = ""
+    pressure: float | None = None
+    temperature: float | None = None
+    mass_flow: float | None = None
+    setpoint: float | None = None
+    status: list[str] = field(default_factory=list)
+    firmware: str = ""
+    control: str = ""
+    manufacturer: str = ""
+    setpoint_raw: str = ""
+    decimals: int = 4
+    raw: str = ""
+    selected: bool = True
+
+
+@dataclass
+class DiscoveryResult:
+    devices: list[DiscoveredDevice] = field(default_factory=list)
+    ports: list[dict[str, Any]] = field(default_factory=list)
+    issues: list[str] = field(default_factory=list)
+
+
+def _read_info(transport: SerialTransport, unit_id: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for key, command in (
+        ("firmware", build_firmware(unit_id)),
+        ("control", build_control_variable(unit_id)),
+        ("setpoint", build_setpoint_query(unit_id)),
+        ("manufacturer", build_manufacturer(unit_id)),
+    ):
+        try:
+            out[key] = transport.transact(command, timeout_ms=160, retries=0)
+        except Exception:
+            out[key] = ""
+    return out
+
+
+def scan_ports(cfg: AppConfig, demo: bool = False,
+               progress: Callable[[str], None] | None = None) -> DiscoveryResult:
+    """Probe all available serial ports A-Z without opening a control session."""
+    result = DiscoveryResult()
+    if demo:
+        for index, device in enumerate(d for d in cfg.devices if d.enabled):
+            result.devices.append(DiscoveredDevice(
+                port="DEMO",
+                description="内置模拟器 · 无需串口",
+                unit_id=device.unit_id,
+                gas=device.gas,
+                pressure=101.3,
+                temperature=24.0,
+                mass_flow=0.0,
+                setpoint=0.0,
+                firmware="10v05",
+                control="mass_flow",
+                manufacturer="Alicat Scientific (simulated)",
+                decimals=device.decimals,
+                raw=f"{device.unit_id} 101.3 24.0 0.000 0.000 0.000 {device.gas}",
+            ))
+        result.ports = [{"device": "DEMO", "description": "内置模拟器"}]
+        if progress:
+            progress(f"模拟模式：发现 {len(result.devices)} 台设备")
+        return result
+
+    infos = list_serial_port_info()
+    result.ports = infos
+    if not infos:
+        result.issues.append("系统没有枚举到任何串口。请检查 USB/串口驱动。")
+        return result
+
+    for port_index, info in enumerate(infos, start=1):
+        port = str(info.get("device", ""))
+        description = " ".join(
+            str(info.get(k, "")) for k in ("description", "manufacturer", "product")
+            if info.get(k)
+        ).strip()
+        if progress:
+            progress(f"扫描 {port}（{port_index}/{len(infos)}）…")
+        port_cfg = PortConfig(
+            id=f"scan_{port_index}", port=port, baud=19200,
+            timeout_ms=120, retries=0,
+        )
+        transport = SerialTransport(port_cfg, read_only=True)
+        opened = False
+        try:
+            transport.open()
+            opened = True
+        except Exception as exc:
+            result.issues.append(f"{port}: {exc}")
+            continue
+        try:
+            for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+                try:
+                    line = transport.probe(letter, timeout_ms=150)
+                    if line is None:
+                        continue
+                    frame = parse_frame(line, letter)
+                except Exception:
+                    continue
+                if not frame.numeric:
+                    continue
+                info_raw = _read_info(transport, letter)
+                result.devices.append(DiscoveredDevice(
+                    port=port,
+                    description=description,
+                    unit_id=letter,
+                    gas=frame.gas,
+                    pressure=frame.pressure,
+                    temperature=frame.temperature,
+                    mass_flow=frame.mass_flow,
+                    setpoint=frame.setpoint,
+                    status=list(frame.status),
+                    firmware=info_raw.get("firmware", ""),
+                    control=info_raw.get("control", ""),
+                    manufacturer=info_raw.get("manufacturer", ""),
+                    setpoint_raw=info_raw.get("setpoint", ""),
+                    decimals=infer_setpoint_decimals(line, frame.setpoint_index),
+                    raw=line,
+                ))
+                if progress:
+                    progress(f"{port}: 发现 Unit {letter} · {frame.gas}")
+        finally:
+            if opened:
+                transport.close()
+        time.sleep(0.02)
+    return result
+
+
+class DiscoveryWorker(QThread):
+    finished = Signal(object)
+    failed = Signal(str)
+    progress = Signal(str)
+
+    def __init__(self, cfg: AppConfig, demo: bool = False, parent=None):
+        super().__init__(parent)
+        self.cfg = cfg
+        self.demo = demo
+
+    def run(self) -> None:
+        try:
+            result = scan_ports(self.cfg, demo=self.demo, progress=self.progress.emit)
+            self.finished.emit(result)
+        except Exception as exc:
+            self.failed.emit(str(exc))

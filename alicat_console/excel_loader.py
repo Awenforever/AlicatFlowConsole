@@ -1,0 +1,467 @@
+"""Read the user's blocked workbook or a normalized flat workbook.
+
+The current workbook has six pressure sheets and four mixture blocks per
+sheet, with repeated headers, merged metadata cells, and 318 condition rows.
+The parser below turns that into a flat, stable condition list.
+"""
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+import shutil
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import openpyxl
+from openpyxl.utils import column_index_from_string, get_column_letter
+
+from .models import (
+    AppConfig, Condition, DeviceConfig, ExcelConfig, MappingConfig,
+    WorkbookData,
+)
+
+_PRESSURE_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*kPa", re.IGNORECASE)
+
+
+class ExcelLoadError(Exception):
+    """Raised when the workbook cannot be parsed at all."""
+
+
+def _clean_text(value: Any) -> str:
+    if value is None:
+        return ""
+    text = str(value).replace("\r", " ").replace("\n", " ")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _as_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip().replace(",", "")
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _merged_value(ws: Any, row: int, col: int) -> Any:
+    for rng in ws.merged_cells.ranges:
+        if rng.min_row <= row <= rng.max_row and rng.min_col <= col <= rng.max_col:
+            return ws.cell(rng.min_row, rng.min_col).value
+    return ws.cell(row, col).value
+
+
+def _column_index(letter: str) -> int | None:
+    text = (letter or "").strip().upper()
+    if not text:
+        return None
+    try:
+        return column_index_from_string(text)
+    except ValueError:
+        return None
+
+
+def _header_value(ws: Any, row: int, col: int) -> str:
+    return _clean_text(ws.cell(row, col).value)
+
+
+def _find_header_rows(ws: Any, token: str) -> list[int]:
+    target = token.strip()
+    if not target:
+        return []
+    found: list[int] = []
+    for row in range(1, ws.max_row + 1):
+        for col in range(1, min(ws.max_column, 6) + 1):
+            if _clean_text(ws.cell(row, col).value) == target:
+                found.append(row)
+                break
+    return found
+
+
+def _open_workbook(path: str) -> tuple[Any, str, Path | None]:
+    source = Path(path)
+    temp_copy: Path | None = None
+    try:
+        wb = openpyxl.load_workbook(source, data_only=True, read_only=False)
+        return wb, str(source), None
+    except PermissionError:
+        # The user may have the workbook open in Excel. Read a snapshot
+        # rather than asking them to close it; never write to the source.
+        fd, temp_name = tempfile.mkstemp(prefix="alicat_workbook_", suffix=".xlsx")
+        temp_copy = Path(temp_name)
+        with open(fd, "wb") as _:
+            pass
+        shutil.copy2(source, temp_copy)
+        wb = openpyxl.load_workbook(temp_copy, data_only=True, read_only=False)
+        return wb, str(source), temp_copy
+
+
+def load_workbook_data(cfg: ExcelConfig, path_override: str | None = None,
+                       devices: list[DeviceConfig] | None = None) -> WorkbookData:
+    path = (path_override or cfg.path or "").strip()
+    if not path:
+        raise ExcelLoadError("还没有选择 Excel 文件。")
+    if not Path(path).exists():
+        raise ExcelLoadError(f"Excel 文件不存在：{path}")
+
+    wb, source, temp_copy = _open_workbook(path)
+    try:
+        sheets = list(wb.sheetnames)
+        if cfg.sheets:
+            missing = [s for s in cfg.sheets if s not in sheets]
+            if missing:
+                raise ExcelLoadError("找不到工作表：" + ", ".join(missing))
+            selected = [s for s in sheets if s in cfg.sheets]
+        else:
+            selected = sheets
+
+        if cfg.layout == "blocked":
+            data = _load_blocked(wb, selected, cfg, source, devices or [])
+        elif cfg.layout == "flat":
+            data = _load_flat(wb, selected, cfg, source, devices or [])
+        else:
+            raise ExcelLoadError(f"未知的 Excel 布局：{cfg.layout}")
+    finally:
+        try:
+            wb.close()
+        except Exception:
+            pass
+        if temp_copy and temp_copy.exists():
+            try:
+                temp_copy.unlink()
+            except OSError:
+                pass
+
+    data.sheets = selected
+    if not data.conditions:
+        data.errors.append("没有读到任何有效工况；请检查表头行、列映射和数据范围。")
+    if data.errors:
+        raise ExcelLoadError("\n".join(data.errors[:8]))
+    return data
+
+
+def _load_blocked(wb: Any, selected: list[str], cfg: ExcelConfig,
+                  source: str, devices: list[DeviceConfig]) -> WorkbookData:
+    conditions: list[Condition] = []
+    headers_by_sheet: dict[str, list[str]] = {}
+    warnings: list[str] = []
+    errors: list[str] = []
+    block_counts: dict[str, list[int]] = {}
+    max_by_device: dict[str, float] = {}
+    device_map = {d.id: d for d in devices}
+    previous_values: dict[str, float] = {}
+
+    for sheet_name in selected:
+        ws = wb[sheet_name]
+        header_rows = _find_header_rows(ws, cfg.header_token)
+        if not header_rows:
+            errors.append(f"工作表 {sheet_name} 找不到表头“{cfg.header_token}”。")
+            continue
+
+        # Record the first header row for signature/UI.
+        first_header = header_rows[0]
+        headers_by_sheet[sheet_name] = [
+            _header_value(ws, first_header, c)
+            for c in range(1, ws.max_column + 1)
+        ]
+
+        flow_cols = {}
+        for mapping in cfg.mappings:
+            col = _column_index(mapping.column)
+            if col is None:
+                errors.append(f"映射列 {mapping.column!r} 无效。")
+                continue
+            flow_cols[mapping.device_id] = col
+            actual_header = _header_value(ws, first_header, col)
+            if mapping.header and actual_header and mapping.header != actual_header:
+                warnings.append(
+                    f"{sheet_name}: 列 {mapping.column} 表头为 {actual_header!r}，"
+                    f"配置中记录的是 {mapping.header!r}；请确认映射。"
+                )
+
+        for block_no, header_row in enumerate(header_rows, start=1):
+            end_row = (header_rows[block_no] - 1
+                       if block_no < len(header_rows) else ws.max_row)
+            data_start = header_row + 1
+            if data_start > end_row:
+                continue
+
+            pressure_raw = _merged_value(ws, data_start, _column_index(cfg.pressure_column) or 2)
+            mixture_raw = _merged_value(ws, data_start, _column_index(cfg.mixture_column) or 3)
+            pressure = _parse_pressure(pressure_raw, sheet_name)
+            mixture = _clean_text(mixture_raw)
+            block_count = 0
+
+            for row in range(data_start, end_row + 1):
+                seq_raw = _merged_value(ws, row, _column_index(cfg.sequence_column) or 1)
+                raw_values: dict[str, float | None] = {}
+                row_has_data = False
+                for mapping in cfg.mappings:
+                    if not mapping.enabled:
+                        continue
+                    col = flow_cols.get(mapping.device_id)
+                    if col is None:
+                        continue
+                    cell_value = ws.cell(row, col).value
+                    if cell_value is not None:
+                        row_has_data = True
+                    raw_values[mapping.device_id] = _as_float(cell_value)
+                if not row_has_data and seq_raw is None:
+                    continue
+
+                block_count += 1
+                seq = _clean_text(seq_raw) if seq_raw is not None else str(block_count)
+                cond_errors: list[str] = []
+                cond_warnings: list[str] = []
+                targets: dict[str, float] = {}
+                raw_out: dict[str, float | None] = {}
+
+                if pressure is None:
+                    cond_warnings.append("压力为空，无法从 B 列读取。")
+                    pressure = _parse_pressure(None, sheet_name)
+
+                for mapping in cfg.mappings:
+                    if not mapping.enabled:
+                        continue
+                    raw = raw_values.get(mapping.device_id)
+                    raw_out[mapping.device_id] = raw
+                    if raw is None:
+                        if mapping.blank == "zero":
+                            raw = 0.0
+                        elif mapping.blank == "hold":
+                            if mapping.device_id in previous_values:
+                                raw = previous_values[mapping.device_id]
+                                cond_warnings.append(
+                                    f"{mapping.device_id} 空值，沿用上一工况 "
+                                    f"{raw:.4f}。"
+                                )
+                            else:
+                                cond_errors.append(
+                                    f"{mapping.device_id} 空值且没有上一工况可沿用。"
+                                )
+                                continue
+                        else:
+                            cond_errors.append(
+                                f"{mapping.device_id} 的 Excel 单元格为空。"
+                            )
+                            continue
+                    target = float(raw) * float(mapping.scale) + float(mapping.offset)
+                    if not math.isfinite(target):
+                        cond_errors.append(f"{mapping.device_id} 目标值不是有限数字。")
+                        continue
+                    device = device_map.get(mapping.device_id)
+                    if device:
+                        limit = min(device.full_scale, device.max_setpoint) if device.full_scale > 0 else device.max_setpoint
+                        if target < 0 and not _allow_negative(device):
+                            cond_errors.append(
+                                f"{mapping.device_id} 目标 {target} < 0；"
+                                "该设备未允许负值。"
+                            )
+                        if limit and abs(target) > limit + 1e-9:
+                            cond_errors.append(
+                                f"{mapping.device_id} 目标 {target} 超出允许上限 {limit}。"
+                            )
+                    targets[mapping.device_id] = target
+                    previous_values[mapping.device_id] = target
+                    max_by_device[mapping.device_id] = max(
+                        max_by_device.get(mapping.device_id, 0.0), target
+                    )
+
+                cond_id = f"{sheet_name}|B{block_no}|{seq}"
+                condition = Condition(
+                    index=len(conditions),
+                    condition_id=cond_id,
+                    sheet=sheet_name,
+                    pressure_kpa=pressure,
+                    mixture=mixture,
+                    sequence=seq,
+                    source_row=row,
+                    block_index=block_no,
+                    raw=raw_out,
+                    targets=targets,
+                    errors=cond_errors,
+                    warnings=cond_warnings,
+                )
+                conditions.append(condition)
+
+            block_counts.setdefault(sheet_name, []).append(block_count)
+
+    signature = _signature(selected, headers_by_sheet, cfg)
+    return WorkbookData(
+        path=source,
+        layout="blocked",
+        conditions=conditions,
+        sheets=selected,
+        headers=headers_by_sheet,
+        warnings=warnings,
+        errors=errors,
+        max_by_device=max_by_device,
+        stats={
+            "total": len(conditions),
+            "sheets": len(selected),
+            "blocks": sum(len(v) for v in block_counts.values()),
+            "block_counts": block_counts,
+            "signature": signature,
+        },
+    )
+
+
+def _load_flat(wb: Any, selected: list[str], cfg: ExcelConfig,
+               source: str, devices: list[DeviceConfig]) -> WorkbookData:
+    conditions: list[Condition] = []
+    headers_by_sheet: dict[str, list[str]] = {}
+    warnings: list[str] = []
+    errors: list[str] = []
+    max_by_device: dict[str, float] = {}
+    device_map = {d.id: d for d in devices}
+    previous_values: dict[str, float] = {}
+
+    for sheet_name in selected:
+        ws = wb[sheet_name]
+        header_row = max(1, int(cfg.header_row))
+        start_row = max(header_row + 1, int(cfg.data_start_row))
+        end_row = int(cfg.data_end_row) if cfg.data_end_row else ws.max_row
+        headers_by_sheet[sheet_name] = [
+            _header_value(ws, header_row, c)
+            for c in range(1, ws.max_column + 1)
+        ]
+
+        for row in range(start_row, min(end_row, ws.max_row) + 1):
+            raw_values: dict[str, float | None] = {}
+            row_has_data = False
+            for mapping in cfg.mappings:
+                if not mapping.enabled:
+                    continue
+                col = _column_index(mapping.column)
+                if col is None:
+                    errors.append(f"映射列 {mapping.column!r} 无效。")
+                    continue
+                cell_value = ws.cell(row, col).value
+                if cell_value is not None:
+                    row_has_data = True
+                raw_values[mapping.device_id] = _as_float(cell_value)
+            if not row_has_data:
+                continue
+
+            seq = _clean_text(_merged_value(ws, row, _column_index(cfg.sequence_column) or 1))
+            pressure = _parse_pressure(
+                _merged_value(ws, row, _column_index(cfg.pressure_column) or 2),
+                sheet_name,
+            )
+            mixture = _clean_text(
+                _merged_value(ws, row, _column_index(cfg.mixture_column) or 3)
+            )
+            condition_id = ""
+            if cfg.condition_id_column:
+                col = _column_index(cfg.condition_id_column)
+                if col:
+                    condition_id = _clean_text(ws.cell(row, col).value)
+
+            if not seq:
+                seq = str(row - start_row + 1)
+            if not condition_id:
+                condition_id = f"{sheet_name}|R{row}"
+
+            cond_errors: list[str] = []
+            cond_warnings: list[str] = []
+            targets: dict[str, float] = {}
+            raw_out: dict[str, float | None] = {}
+            for mapping in cfg.mappings:
+                if not mapping.enabled:
+                    continue
+                raw = raw_values.get(mapping.device_id)
+                raw_out[mapping.device_id] = raw
+                if raw is None:
+                    if mapping.blank == "zero":
+                        raw = 0.0
+                    elif mapping.blank == "hold" and mapping.device_id in previous_values:
+                        raw = previous_values[mapping.device_id]
+                        cond_warnings.append(f"{mapping.device_id} 空值，沿用上一工况。")
+                    else:
+                        cond_errors.append(f"{mapping.device_id} 的单元格为空。")
+                        continue
+                target = float(raw) * float(mapping.scale) + float(mapping.offset)
+                if not math.isfinite(target):
+                    cond_errors.append(f"{mapping.device_id} 目标值不是有限数字。")
+                    continue
+                device = device_map.get(mapping.device_id)
+                if device:
+                    limit = min(device.full_scale, device.max_setpoint) if device.full_scale > 0 else device.max_setpoint
+                    if target < 0 and not _allow_negative(device):
+                        cond_errors.append(f"{mapping.device_id} 目标 {target} < 0。")
+                    if limit and abs(target) > limit + 1e-9:
+                        cond_errors.append(
+                            f"{mapping.device_id} 目标 {target} 超出允许上限 {limit}。"
+                        )
+                targets[mapping.device_id] = target
+                previous_values[mapping.device_id] = target
+                max_by_device[mapping.device_id] = max(
+                    max_by_device.get(mapping.device_id, 0.0), target
+                )
+
+            conditions.append(Condition(
+                index=len(conditions),
+                condition_id=condition_id,
+                sheet=sheet_name,
+                pressure_kpa=pressure,
+                mixture=mixture,
+                sequence=seq,
+                source_row=row,
+                block_index=1,
+                raw=raw_out,
+                targets=targets,
+                errors=cond_errors,
+                warnings=cond_warnings,
+            ))
+
+    return WorkbookData(
+        path=source,
+        layout="flat",
+        conditions=conditions,
+        sheets=selected,
+        headers=headers_by_sheet,
+        warnings=warnings,
+        errors=errors,
+        max_by_device=max_by_device,
+        stats={
+            "total": len(conditions),
+            "sheets": len(selected),
+            "blocks": 0,
+            "signature": _signature(selected, headers_by_sheet, cfg),
+        },
+    )
+
+
+def _parse_pressure(value: Any, sheet_name: str) -> float | None:
+    num = _as_float(value)
+    if num is not None:
+        return num
+    match = _PRESSURE_RE.search(sheet_name)
+    return float(match.group(1)) if match else None
+
+
+def _allow_negative(device: DeviceConfig) -> bool:
+    return "bidirectional" in (device.notes or "").lower() or "mcd" in (device.notes or "").lower()
+
+
+def _signature(selected: list[str], headers: dict[str, list[str]],
+               cfg: ExcelConfig) -> str:
+    payload = [cfg.layout, cfg.header_token, ",".join(selected)]
+    for sheet in selected:
+        payload.extend(headers.get(sheet, []))
+    payload.extend(f"{m.device_id}:{m.column}" for m in cfg.mappings)
+    return hashlib.sha256("\n".join(payload).encode("utf-8")).hexdigest()[:16]
+
+
+def suggest_mapping_headers(data: WorkbookData, cfg: ExcelConfig) -> list[str]:
+    """Return a short human-readable mapping summary for the UI."""
+    lines: list[str] = []
+    for m in cfg.mappings:
+        lines.append(f"{m.device_id}: {m.column} / {m.header or '(无表头)'} × {m.scale}")
+    return lines

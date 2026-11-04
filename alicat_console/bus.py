@@ -1,0 +1,140 @@
+"""Real hardware bus: one transport per COM port, one device map."""
+from __future__ import annotations
+
+from typing import Any
+
+from .models import AppConfig, DeviceConfig, Frame, PortConfig
+from .protocol import (
+    build_cancel_hold, build_control_variable, build_firmware,
+    build_hold_closed, build_poll, build_setpoint, build_setpoint_query,
+    build_shut, parse_frame,
+)
+from .errors import ReadOnlyViolation, TransportError
+from .transport import (
+    RawLogger, SerialTransport, list_serial_port_info, resolve_port_name,
+)
+
+
+class AlicatBus:
+    def __init__(self, cfg: AppConfig, raw_logger: RawLogger | None = None,
+                 read_only: bool = False):
+        self.cfg = cfg
+        self.raw_logger = raw_logger
+        self.read_only = read_only
+        self.transports: dict[str, SerialTransport] = {}
+        self.port_names: dict[str, str] = {}
+        self.port_errors: dict[str, str] = {}
+        self.connected = False
+        self._device_by_id = {d.id: d for d in cfg.devices}
+
+    def connect(self) -> None:
+        if self.connected:
+            return
+        used_ports = {d.port_id for d in self.cfg.devices if d.enabled}
+        if not used_ports:
+            raise TransportError("没有启用的设备/串口。")
+        self.transports.clear()
+        self.port_names.clear()
+        self.port_errors.clear()
+        for port_id in used_ports:
+            port_cfg = next((p for p in self.cfg.ports if p.id == port_id), None)
+            if port_cfg is None:
+                self.port_errors[port_id] = f"设备引用了不存在的串口 {port_id}"
+                continue
+            # Keep a transport even when the initial open fails, so the
+            # engine can retry after USB replug without rebuilding the app.
+            transport = SerialTransport(
+                port_cfg, self.raw_logger, read_only=self.read_only
+            )
+            self.transports[port_id] = transport
+            try:
+                transport.open()
+                self.port_names[port_id] = transport.resolved_port
+            except Exception as exc:
+                self.port_errors[port_id] = str(exc)
+        self.connected = True
+
+    def _check_write(self) -> None:
+        if self.read_only:
+            raise ReadOnlyViolation(
+                "只读安全模式：禁止修改流量、阀门或设备设置。"
+            )
+
+    def disconnect(self) -> None:
+        for t in list(self.transports.values()):
+            t.close()
+        self.transports.clear()
+        self.port_names.clear()
+        self.connected = False
+
+    def _transport(self, device: DeviceConfig) -> SerialTransport:
+        if not self.connected:
+            raise TransportError("尚未连接")
+        try:
+            return self.transports[device.port_id]
+        except KeyError as exc:
+            raise TransportError(f"设备 {device.id} 的串口未打开") from exc
+
+    def poll_device(self, device: DeviceConfig) -> Frame:
+        t = self._transport(device)
+        line = t.transact(build_poll(device.unit_id))
+        return parse_frame(line, device.unit_id, device.setpoint_index)
+
+    def set_setpoint(self, device: DeviceConfig, value: float) -> Frame:
+        self._check_write()
+        t = self._transport(device)
+        line = t.transact(build_setpoint(device.unit_id, value, device.decimals))
+        return parse_frame(line, device.unit_id, device.setpoint_index)
+
+    def shut_device(self, device: DeviceConfig) -> Frame:
+        self._check_write()
+        t = self._transport(device)
+        line = t.transact(build_shut(device.unit_id))
+        return parse_frame(line, device.unit_id, device.setpoint_index)
+
+    def hold_closed(self, device: DeviceConfig) -> Frame:
+        self._check_write()
+        t = self._transport(device)
+        line = t.transact(build_hold_closed(device.unit_id))
+        return parse_frame(line, device.unit_id, device.setpoint_index)
+
+    def cancel_hold(self, device: DeviceConfig) -> Frame:
+        self._check_write()
+        t = self._transport(device)
+        line = t.transact(build_cancel_hold(device.unit_id))
+        return parse_frame(line, device.unit_id, device.setpoint_index)
+
+    def read_info(self, device: DeviceConfig) -> dict[str, str]:
+        t = self._transport(device)
+        out: dict[str, str] = {}
+        for key, command in (
+            ("firmware", build_firmware(device.unit_id)),
+            ("control", build_control_variable(device.unit_id)),
+            ("setpoint", build_setpoint_query(device.unit_id)),
+        ):
+            try:
+                out[key] = t.transact(command)
+            except Exception as exc:
+                out[key] = ""
+                out[key + "_error"] = str(exc)
+        return out
+
+    def scan(self) -> list[dict[str, Any]]:
+        """Poll A-Z on every open port and report raw responses.
+
+        This is intentionally read-only. It never changes unit IDs or gas.
+        """
+        found: list[dict[str, Any]] = []
+        for port_id, transport in self.transports.items():
+            for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+                try:
+                    line = transport.transact(letter, timeout_ms=180, retries=0)
+                except Exception:
+                    continue
+                found.append({
+                    "port_id": port_id,
+                    "port": transport.resolved_port,
+                    "unit_id": letter,
+                    "raw": line,
+                })
+        return found

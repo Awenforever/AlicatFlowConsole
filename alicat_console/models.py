@@ -1,0 +1,251 @@
+"""Data models shared by the Alicat console.
+
+No Qt imports here: the core must be testable headlessly.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+
+STATUS_CODES = {
+    "ADC", "EXH", "HLD", "LCK", "MOV", "OPL", "OVR",
+    "POV", "TMF", "TOV", "VOV",
+}
+
+CRITICAL_STATUS = {"ADC", "OPL"}
+
+
+@dataclass
+class PortConfig:
+    id: str
+    port: str = ""
+    vid: str = ""
+    pid: str = ""
+    serial_number: str = ""
+    description: str = ""
+    baud: int = 19200
+    timeout_ms: int = 450
+    retries: int = 2
+
+
+@dataclass
+class DeviceConfig:
+    id: str
+    label: str
+    gas: str
+    port_id: str
+    unit_id: str
+    unit: str = "SCCM"
+    full_scale: float = 0.0
+    max_setpoint: float = 0.0
+    pipe_diameter_mm: float = 0.0
+    decimals: int = 4
+    gas_check: bool = True
+    strict_control_check: bool = False
+    enabled: bool = True
+    setpoint_index: int = 4
+    notes: str = ""
+
+
+@dataclass
+class MappingConfig:
+    device_id: str
+    column: str
+    header: str = ""
+    scale: float = 1.0
+    offset: float = 0.0
+    blank: str = "error"
+    enabled: bool = True
+
+
+@dataclass
+class ExcelConfig:
+    path: str = ""
+    layout: str = "blocked"
+    sheets: list[str] = field(default_factory=list)
+    header_token: str = "序号"
+    header_row: int = 1
+    data_start_row: int = 2
+    data_end_row: int | None = None
+    pressure_column: str = "B"
+    mixture_column: str = "C"
+    sequence_column: str = "A"
+    condition_id_column: str = ""
+    mappings: list[MappingConfig] = field(default_factory=list)
+    header_signature: str = ""
+
+
+@dataclass
+class SafetyConfig:
+    on_failure: str = "shut_all"
+    poll_interval_ms: int = 1000
+    verify_tolerance: float = 0.0
+    ramp_seconds: float = 0.0
+    shut_on_exit: str = "prompt"
+    max_retries: int = 2
+    require_all_online: bool = True
+    hard_shut: bool = False
+
+
+@dataclass
+class AppConfig:
+    schema_version: int = 1
+    profile_name: str = "default"
+    ports: list[PortConfig] = field(default_factory=list)
+    devices: list[DeviceConfig] = field(default_factory=list)
+    excel: ExcelConfig = field(default_factory=ExcelConfig)
+    safety: SafetyConfig = field(default_factory=SafetyConfig)
+    ui_card_order: list[str] = field(default_factory=list)
+    ui_view_mode: str = "list"
+    ui_gauge_tolerance_pct: float = 2.0
+    # First launch requires an explicit scan.  Once a scan/connection
+    # succeeds, later launches reconnect to the saved device list
+    # automatically; a lost device is retried by the worker.
+    ui_scan_confirmed: bool = False
+
+
+@dataclass
+class Condition:
+    index: int
+    condition_id: str
+    sheet: str
+    pressure_kpa: float | None
+    mixture: str
+    sequence: str
+    source_row: int
+    block_index: int
+    raw: dict[str, float | None]
+    targets: dict[str, float]
+    errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def display_name(self) -> str:
+        bits = [self.sheet]
+        if self.mixture:
+            bits.append(self.mixture)
+        if self.sequence:
+            bits.append("#" + str(self.sequence))
+        return " · ".join(bits)
+
+
+@dataclass
+class WorkbookData:
+    path: str
+    layout: str
+    conditions: list[Condition]
+    sheets: list[str] = field(default_factory=list)
+    headers: dict[str, list[str]] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    max_by_device: dict[str, float] = field(default_factory=dict)
+    stats: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class Frame:
+    unit_id: str
+    numeric: list[float]
+    gas: str
+    status: list[str]
+    raw: str
+    setpoint_index: int = 4
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def pressure(self) -> float | None:
+        return self.numeric[0] if len(self.numeric) > 0 else None
+
+    @property
+    def temperature(self) -> float | None:
+        return self.numeric[1] if len(self.numeric) > 1 else None
+
+    @property
+    def volumetric_flow(self) -> float | None:
+        return self.numeric[2] if len(self.numeric) > 2 else None
+
+    @property
+    def mass_flow(self) -> float | None:
+        return self.numeric[3] if len(self.numeric) > 3 else None
+
+    @property
+    def setpoint(self) -> float | None:
+        if 0 <= self.setpoint_index < len(self.numeric):
+            return self.numeric[self.setpoint_index]
+        return None
+
+    @property
+    def critical_status(self) -> list[str]:
+        return [s for s in self.status if s in CRITICAL_STATUS]
+
+
+@dataclass
+class DeviceSnapshot:
+    device_id: str
+    unit_id: str
+    online: bool = False
+    setpoint: float | None = None
+    mass_flow: float | None = None
+    volumetric_flow: float | None = None
+    pressure: float | None = None
+    temperature: float | None = None
+    gas: str = ""
+    status: list[str] = field(default_factory=list)
+    raw: str = ""
+    error: str = ""
+    latency_ms: float | None = None
+    firmware: str = ""
+    control_variable: str = ""
+    unit_label: str = ""
+    decimals: int = 4
+    retry_count: int = 0
+    next_retry_s: float | None = None
+
+    @property
+    def critical_status(self) -> list[str]:
+        return [s for s in self.status if s in CRITICAL_STATUS]
+
+
+@dataclass
+class ApplyEntry:
+    device_id: str
+    label: str
+    target: float | None
+    readback: float | None
+    actual: float | None
+    unit: str
+    unit_id: str = ""
+    actual_start: float | None = None
+    status: list[str] = field(default_factory=list)
+    error: str = ""
+    latency_ms: float | None = None
+
+
+@dataclass
+class ApplyResult:
+    success: bool
+    message: str
+    condition: Condition | None = None
+    entries: list[ApplyEntry] = field(default_factory=list)
+    duration_ms: float = 0.0
+    skew_ms: float | None = None
+    fail_safe_message: str = ""
+    timestamp: str = ""
+
+
+@dataclass
+class ShutResult:
+    success: bool
+    message: str
+    entries: list[ApplyEntry] = field(default_factory=list)
+    partial: bool = False
+    timestamp: str = ""
+
+
+@dataclass
+class ConnectionResult:
+    connected: bool
+    message: str
+    snapshots: list[DeviceSnapshot] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)

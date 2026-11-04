@@ -1,0 +1,69 @@
+"""Card icon -> click any table header to choose that device's source."""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+os.environ.setdefault("ALICAT_FLOW_CONSOLE_HOME", str(ROOT / "runtime-source-pick-smoke"))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(ROOT))
+
+from PySide6.QtCore import QPoint, QTimer, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from alicat_console.config import load_config
+from alicat_console.ui.fonts import install_chinese_font
+from alicat_console.ui.main_window import MainWindow
+
+
+def main() -> int:
+    app = QApplication([])
+    install_chinese_font()
+    win = MainWindow(load_config(), demo=True,
+                     excel_path=str(ROOT / "data" / "实验工况表.xlsx"))
+    win.show()
+    result = {}
+
+    def begin() -> None:
+        card = win.cards["ch4_main"]
+        card.source_btn.click()
+        result["pick"] = win._source_pick_device_id
+        result["hint"] = "选择来源列" in win._status_detail
+        result["letters"] = win._header_source_letters
+        win.grab().save(str(ROOT / "artifacts" / "ui_source_pick.png"))
+        # Click the header section for source column I (index 5).
+        header = win.table.horizontalHeader()
+        x = header.sectionViewportPosition(5) + header.sectionSize(5) // 2
+        QTest.mouseClick(
+            header.viewport(), Qt.LeftButton,
+            pos=QPoint(x, header.height() // 2),
+        )
+
+    def finish() -> None:
+        result["pick_after"] = win._source_pick_device_id
+        result["mapping"] = next(
+            (m.column for m in win.cfg.excel.mappings if m.device_id == "ch4_main"),
+            None,
+        )
+        win.stop_worker()
+        win.session.close()
+        app.quit()
+
+    QTimer.singleShot(1200, begin)
+    QTimer.singleShot(2400, finish)
+    app.exec()
+    print("SOURCE_PICK", result)
+    return 0 if (
+        result.get("pick") == "ch4_main"
+        and result.get("hint") is True
+        and result.get("pick_after") is None
+        and result.get("mapping") == "I"
+        and result.get("letters", [])[4:] == ["H", "I", "J", "K", None]
+    ) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

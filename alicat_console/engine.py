@@ -1,0 +1,631 @@
+"""High-level control engine: preflight, apply, verify, shut down safely."""
+from __future__ import annotations
+
+import logging
+import math
+import time
+from datetime import datetime
+from typing import Any, Callable
+
+from .models import (
+    ApplyEntry, ApplyResult, AppConfig, Condition, ConnectionResult,
+    DeviceConfig, DeviceSnapshot, Frame, ShutResult,
+)
+from .protocol import (
+    DeviceRejectedError, gas_matches, infer_setpoint_decimals,
+    parse_control_variable, parse_setpoint_query, round_to_decimals,
+    setpoint_tolerance,
+)
+from .errors import TransportError
+
+logger = logging.getLogger(__name__)
+
+PRESSURE_CONTROL = {"abs_pressure", "gauge_pressure", "diff_pressure",
+                    "second_abs_pressure", "second_gauge_pressure",
+                    "second_diff_pressure"}
+
+LogCallback = Callable[[str, str], None]
+
+
+class Engine:
+    def __init__(self, cfg: AppConfig, bus: Any, log_cb: LogCallback | None = None,
+                 read_only: bool = False):
+        self.cfg = cfg
+        self.bus = bus
+        self.log_cb = log_cb
+        self.read_only = read_only
+        self.connected = False
+        self.snapshots: dict[str, DeviceSnapshot] = {
+            d.id: DeviceSnapshot(device_id=d.id, unit_id=d.unit_id)
+            for d in cfg.devices
+        }
+        self.safe_latch = False
+        self.last_condition: Condition | None = None
+        self.last_apply: ApplyResult | None = None
+        self.connection_warnings: list[str] = []
+        self._retry_state: dict[str, dict[str, float]] = {}
+        self._device_by_id = {d.id: d for d in cfg.devices}
+
+    # ------------------------------------------------------------------
+    # logging helpers
+    # ------------------------------------------------------------------
+    def _log(self, level: str, message: str) -> None:
+        logger.log(getattr(logging, level.upper(), logging.INFO), message)
+        if self.log_cb:
+            try:
+                self.log_cb(level.upper(), message)
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------
+    # connection and polling
+    # ------------------------------------------------------------------
+    def connect(self) -> ConnectionResult:
+        warnings: list[str] = []
+        try:
+            self.bus.connect()
+            self.connected = True
+        except Exception as exc:
+            self.connected = False
+            return ConnectionResult(False, f"连接失败：{exc}", [], [str(exc)])
+
+        self._retry_state.clear()
+        for port_id, err in getattr(self.bus, "port_errors", {}).items():
+            warnings.append(f"串口 {port_id}: {err}")
+        for device in self.cfg.devices:
+            if not device.enabled:
+                continue
+            snap = self._poll_one(device, initial=True, warnings=warnings)
+            if snap.online:
+                self._read_info(device, warnings)
+            else:
+                self._schedule_retry(device)
+
+        online = sum(1 for d in self.cfg.devices if d.enabled and self.snapshots[d.id].online)
+        total = sum(1 for d in self.cfg.devices if d.enabled)
+        if online == 0:
+            msg = "串口已打开，但没有任何受控设备响应。请检查 Unit ID、波特率、供电和接线。"
+        elif online < total:
+            msg = f"已连接 {online}/{total} 台设备；请先处理离线设备。"
+        else:
+            msg = f"已连接 {online}/{total} 台设备。"
+        self.connection_warnings = warnings
+        self._log("INFO", msg)
+        return ConnectionResult(True, msg, self.snapshot_list(), warnings)
+
+    def disconnect(self) -> None:
+        try:
+            self.bus.disconnect()
+        finally:
+            self.connected = False
+
+    def _read_info(self, device: DeviceConfig, warnings: list[str]) -> None:
+        try:
+            info = self.bus.read_info(device)
+        except Exception as exc:
+            warnings.append(f"{device.id}: 读取设备信息失败：{exc}")
+            return
+        snap = self.snapshots[device.id]
+        firmware = (info.get("firmware") or "").strip()
+        if firmware:
+            snap.firmware = firmware
+        control_raw = (info.get("control") or "").strip()
+        if control_raw:
+            try:
+                code, description = parse_control_variable(control_raw)
+                snap.control_variable = description
+                if description in PRESSURE_CONTROL:
+                    warnings.append(
+                        f"{device.id}: 当前控制变量是 {description}，不是流量；"
+                        "应用流量设定前必须改为流量控制。"
+                    )
+                elif description == "unknown":
+                    warnings.append(f"{device.id}: 控制变量未知（LV={code}）。")
+            except Exception:
+                warnings.append(f"{device.id}: 无法解析 LV 响应。")
+        setpoint_raw = (info.get("setpoint") or "").strip()
+        if setpoint_raw:
+            try:
+                parsed = parse_setpoint_query(setpoint_raw)
+                label = (parsed.get("unit_label") or "").strip()
+                if label:
+                    snap.unit_label = label
+                    if device.unit and label.upper() != device.unit.upper():
+                        warnings.append(
+                            f"{device.id}: 设备单位显示 {label}，配置为 {device.unit}；"
+                            "首次应用前必须核对。"
+                        )
+            except Exception:
+                pass
+
+    def _poll_one(self, device: DeviceConfig, initial: bool = False,
+                  warnings: list[str] | None = None) -> DeviceSnapshot:
+        old = self.snapshots.get(device.id) or DeviceSnapshot(device.id, device.unit_id)
+        t0 = time.monotonic()
+        try:
+            frame = self.bus.poll_device(device)
+            latency = (time.monotonic() - t0) * 1000.0
+            snap = self._snap_from_frame(device, frame, latency)
+            was_offline = not old.online
+            recovering = was_offline and (old.error or old.retry_count)
+            self.snapshots[device.id] = snap
+            self._retry_state.pop(device.id, None)
+            if recovering:
+                self._log(
+                    "INFO",
+                    f"{device.label}（Unit {device.unit_id} / {device.port_id}）通讯恢复。",
+                )
+            if was_offline and self.safe_latch and snap.online and not self.read_only:
+                self._log("WARN", f"{device.id}: 重连后处于安全锁，补发 0 设定值。")
+                try:
+                    self.bus.shut_device(device)
+                    frame2 = self.bus.poll_device(device)
+                    snap = self._snap_from_frame(device, frame2, latency)
+                    self.snapshots[device.id] = snap
+                except Exception as exc:
+                    snap.error = f"安全补 0 失败：{exc}"
+                    snap.online = False
+            return snap
+        except Exception as exc:
+            latency = (time.monotonic() - t0) * 1000.0
+            snap = DeviceSnapshot(
+                device_id=device.id, unit_id=device.unit_id, online=False,
+                error=str(exc), latency_ms=latency,
+                firmware=old.firmware, control_variable=old.control_variable,
+                unit_label=old.unit_label, decimals=old.decimals,
+                retry_count=old.retry_count, next_retry_s=old.next_retry_s,
+            )
+            self.snapshots[device.id] = snap
+            if warnings is not None:
+                warnings.append(f"{device.id}: {exc}")
+            # Do not log every poll: the retry scheduler emits a throttled
+            # diagnosis (first attempt / every fifth) with Unit and port.
+            return snap
+
+    def _snap_from_frame(self, device: DeviceConfig, frame: Frame,
+                         latency_ms: float) -> DeviceSnapshot:
+        old = self.snapshots.get(device.id)
+        return DeviceSnapshot(
+            device_id=device.id,
+            unit_id=frame.unit_id,
+            online=True,
+            setpoint=frame.setpoint,
+            mass_flow=frame.mass_flow,
+            volumetric_flow=frame.volumetric_flow,
+            pressure=frame.pressure,
+            temperature=frame.temperature,
+            gas=frame.gas,
+            status=list(frame.status),
+            raw=frame.raw,
+            latency_ms=latency_ms,
+            firmware=old.firmware if old else "",
+            control_variable=old.control_variable if old else "",
+            unit_label=old.unit_label if old else "",
+            decimals=infer_setpoint_decimals(
+                frame.raw, device.setpoint_index
+            ) if frame.raw else (old.decimals if old else device.decimals),
+        )
+
+    def _schedule_retry(self, device: DeviceConfig) -> None:
+        state = self._retry_state.get(device.id, {"attempts": 0.0, "next": 0.0})
+        attempts = int(state.get("attempts", 0)) + 1
+        delay = min(5.0, 0.5 * (2 ** min(attempts - 1, 4)))
+        state["attempts"] = attempts
+        state["next"] = time.monotonic() + delay
+        self._retry_state[device.id] = state
+        snap = self.snapshots.get(device.id)
+        if snap:
+            snap.retry_count = attempts
+            snap.next_retry_s = delay
+        if attempts == 1 or attempts % 5 == 0:
+            self._log(
+                "WARN",
+                f"{device.label}（Unit {device.unit_id} / 串口 {device.port_id}）"
+                f"自动重试第 {attempts} 次，{delay:.1f}s 后重新轮询；"
+                f"最近错误：{getattr(snap, 'error', '') or '无响应'}",
+            )
+
+    def poll_all(self) -> list[DeviceSnapshot]:
+        if not self.connected:
+            return self.snapshot_list()
+        now = time.monotonic()
+        for device in self.cfg.devices:
+            if not device.enabled:
+                continue
+            snap = self.snapshots.get(device.id)
+            state = self._retry_state.get(device.id)
+            if snap and not snap.online and state and now < state.get("next", 0):
+                snap.next_retry_s = max(0.0, state["next"] - now)
+                continue
+            new_snap = self._poll_one(device)
+            if new_snap.online:
+                self._retry_state.pop(device.id, None)
+            else:
+                self._schedule_retry(device)
+        return self.snapshot_list()
+
+    def reconnect(self) -> ConnectionResult:
+        safe = self.safe_latch
+        try:
+            self.bus.disconnect()
+        except Exception:
+            pass
+        self.connected = False
+        if safe:
+            for snap in self.snapshots.values():
+                snap.online = False
+        result = self.connect()
+        self.safe_latch = safe
+        return result
+
+    def snapshot_list(self) -> list[DeviceSnapshot]:
+        return [self.snapshots[d.id] for d in self.cfg.devices if d.enabled]
+
+    # ------------------------------------------------------------------
+    # preflight
+    # ------------------------------------------------------------------
+    def preflight(self, condition: Condition) -> tuple[list[str], list[str]]:
+        errors: list[str] = []
+        warnings: list[str] = []
+        if not self.connected:
+            errors.append("尚未连接设备。")
+        if self.safe_latch:
+            warnings.append("当前处于安全归零锁；成功应用新工况后会解除。")
+        errors.extend(condition.errors)
+        warnings.extend(condition.warnings)
+
+        for device in self.cfg.devices:
+            if not device.enabled:
+                continue
+            snap = self.snapshots.get(device.id)
+            target = condition.targets.get(device.id)
+            if target is None:
+                errors.append(f"{device.id}: 当前工况没有目标值。")
+                continue
+            if not math.isfinite(target):
+                errors.append(f"{device.id}: 目标值不是有限数字。")
+                continue
+            target = round_to_decimals(target, device.decimals)
+            if device.full_scale <= 0:
+                errors.append(f"{device.id}: 满量程未确认，禁止应用；请先在设备设置中填写。")
+                continue
+            if device.max_setpoint <= 0:
+                errors.append(f"{device.id}: 最大设定值未确认，禁止应用。")
+                continue
+            limit = min(device.full_scale, device.max_setpoint)
+            if target < 0:
+                errors.append(f"{device.id}: 目标 {target} < 0。")
+            if limit > 0 and abs(target) > limit + 1e-9:
+                errors.append(
+                    f"{device.id}: 目标 {target} 超出允许上限 {limit} {device.unit}。"
+                )
+            if not snap or not snap.online:
+                errors.append(f"{device.id}: 离线，不能应用。")
+                continue
+            if snap.status:
+                critical = [s for s in snap.status if s in ("ADC", "OPL")]
+                if critical:
+                    errors.append(f"{device.id}: 设备状态 {','.join(critical)}，禁止应用。")
+            if device.gas_check:
+                if not snap.gas:
+                    errors.append(f"{device.id}: 无法从数据帧确认气体。")
+                elif not gas_matches(device.gas, snap.gas):
+                    errors.append(
+                        f"{device.id}: 设备气体是 {snap.gas}，配置是 {device.gas}。"
+                    )
+            if snap.control_variable in PRESSURE_CONTROL:
+                errors.append(
+                    f"{device.id}: 控制变量是 {snap.control_variable}，不是流量。"
+                )
+            elif not snap.control_variable and device.strict_control_check:
+                errors.append(f"{device.id}: 无法确认控制变量是流量。")
+            elif not snap.control_variable:
+                warnings.append(f"{device.id}: 未能读取控制变量，请人工确认是流量控制。")
+            if snap.unit_label and device.unit and snap.unit_label.upper() != device.unit.upper():
+                errors.append(
+                    f"{device.id}: 设备单位 {snap.unit_label} 与配置 {device.unit} 不一致。"
+                )
+        return errors, warnings
+
+    # ------------------------------------------------------------------
+    # apply / shut
+    # ------------------------------------------------------------------
+    def apply_condition(self, condition: Condition) -> ApplyResult:
+        started = time.monotonic()
+        ts = datetime.now().isoformat(timespec="seconds")
+        if self.read_only:
+            msg = "只读安全模式：禁止修改流量或阀门状态。"
+            self._log("WARN", msg)
+            return ApplyResult(False, msg, condition=condition, timestamp=ts)
+        errors, warnings = self.preflight(condition)
+        if errors:
+            msg = "预检失败：" + "；".join(errors[:6])
+            self._log("ERROR", msg)
+            return ApplyResult(False, msg, condition=condition, timestamp=ts)
+
+        # If a previous Shut used HC, cancel the hold before applying.
+        for device in self.cfg.devices:
+            if not device.enabled:
+                continue
+            snap = self.snapshots.get(device.id)
+            if snap and ("HLD" in snap.status):
+                try:
+                    self.bus.cancel_hold(device)
+                    self._log("INFO", f"{device.id}: 已取消阀门保持。")
+                except Exception as exc:
+                    msg = f"{device.id}: 取消阀门保持失败：{exc}"
+                    self._log("ERROR", msg)
+                    shut = self.shut_all()
+                    return ApplyResult(
+                        False, msg, condition=condition,
+                        duration_ms=(time.monotonic() - started) * 1000.0,
+                        fail_safe_message=shut.message, timestamp=ts,
+                    )
+
+        entries: list[ApplyEntry] = []
+        t_first: float | None = None
+        t_last: float | None = None
+        apply_error = ""
+        start_actual = {
+            d.id: (self.snapshots.get(d.id).mass_flow
+                   if self.snapshots.get(d.id) else None)
+            for d in self.cfg.devices if d.enabled
+        }
+
+        targets = [
+            (d, round_to_decimals(float(condition.targets[d.id]), d.decimals))
+            for d in self.cfg.devices if d.enabled
+        ]
+        rounded = [
+            f"{d.id} {float(condition.targets[d.id]):g}→{target:g}"
+            for d, target in targets
+            if abs(float(condition.targets[d.id]) - target) > 1e-12
+        ]
+        if rounded:
+            self._log("INFO", "按设备精度四舍五入：" + "；".join(rounded))
+
+        # Optional synchronized linear ramp. Default 0 means one write per
+        # device, which is the normal operating mode.
+        ramp_s = max(0.0, float(self.cfg.safety.ramp_seconds or 0.0))
+        if ramp_s > 0:
+            start_values: dict[str, float] = {}
+            for d, target in targets:
+                snap = self.snapshots.get(d.id)
+                start_values[d.id] = float(snap.setpoint) if snap and snap.setpoint is not None else 0.0
+            steps = max(1, int(ramp_s / 0.1))
+            for step in range(1, steps + 1):
+                for d, target in targets:
+                    value = start_values[d.id] + (target - start_values[d.id]) * step / steps
+                    try:
+                        frame = self.bus.set_setpoint(d, value)
+                    except Exception as exc:
+                        apply_error = f"{d.id}: 斜坡写入失败：{exc}"
+                        break
+                    if step == steps:
+                        t_last = time.monotonic()
+                    if t_first is None:
+                        t_first = time.monotonic()
+                if apply_error:
+                    break
+                time.sleep(0.1)
+
+        if not apply_error:
+            for d, target in targets:
+                try:
+                    frame = self.bus.set_setpoint(d, target)
+                    if t_first is None:
+                        t_first = time.monotonic()
+                    t_last = time.monotonic()
+                    entry = self._entry(d, target, frame, start_actual.get(d.id))
+                    # Verify the setpoint field, retrying once.
+                    tolerance = setpoint_tolerance(d, self.cfg.safety.verify_tolerance)
+                    if entry.readback is None or abs(entry.readback - target) > tolerance:
+                        frame2 = self.bus.set_setpoint(d, target)
+                        entry = self._entry(d, target, frame2, start_actual.get(d.id))
+                    if entry.readback is None or abs(entry.readback - target) > tolerance:
+                        raise TransportError(
+                            f"回读 setpoint={entry.readback}，目标={target}，"
+                            f"超出容差 {tolerance}"
+                        )
+                    if entry.status and any(s in ("ADC", "OPL") for s in entry.status):
+                        raise TransportError(f"设备状态异常：{','.join(entry.status)}")
+                    entries.append(entry)
+                except Exception as exc:
+                    apply_error = f"{d.id}: {exc}"
+                    entries.append(ApplyEntry(
+                        device_id=d.id, label=d.label, target=target,
+                        readback=None, actual=None, unit=d.unit,
+                        unit_id=d.unit_id, actual_start=start_actual.get(d.id),
+                        error=str(exc),
+                    ))
+                    break
+
+        duration = (time.monotonic() - started) * 1000.0
+        skew = ((t_last - t_first) * 1000.0) if t_first and t_last else None
+
+        if apply_error:
+            self._log("ERROR", "应用失败：" + apply_error)
+            fail_msg = ""
+            if self.cfg.safety.on_failure == "shut_all":
+                shut = self.shut_all()
+                fail_msg = shut.message
+            self.safe_latch = True
+            msg = "应用失败：" + apply_error
+            if fail_msg:
+                msg += "；" + fail_msg
+            return ApplyResult(
+                False, msg, condition=condition, entries=entries,
+                duration_ms=duration, skew_ms=skew,
+                fail_safe_message=fail_msg, timestamp=ts,
+            )
+
+        # Let the valves settle briefly, then refresh actual readings.
+        time.sleep(0.15)
+        by_id = {e.device_id: e for e in entries}
+        for device in self.cfg.devices:
+            if not device.enabled:
+                continue
+            snap = self._poll_one(device)
+            entry = by_id.get(device.id)
+            if entry:
+                entry.actual = snap.mass_flow
+                entry.status = list(snap.status)
+        self.safe_latch = False
+        self.last_condition = condition
+        self.last_apply = ApplyResult(
+            True, "已应用 " + condition.display_name, condition=condition,
+            entries=entries, duration_ms=duration, skew_ms=skew, timestamp=ts,
+        )
+        if warnings:
+            self._log("WARN", "；".join(warnings[:4]))
+        self._log(
+            "INFO",
+            f"应用成功：{condition.display_name}，耗时 {duration:.0f} ms，"
+            f"首尾差 {skew:.0f} ms" if skew is not None else f"应用成功：{condition.display_name}",
+        )
+        return self.last_apply
+
+    def _entry(self, device: DeviceConfig, target: float, frame: Frame,
+               actual_start: float | None = None) -> ApplyEntry:
+        return ApplyEntry(
+            device_id=device.id, label=device.label, target=target,
+            readback=frame.setpoint, actual=frame.mass_flow, unit=device.unit,
+            unit_id=device.unit_id, actual_start=actual_start,
+            status=list(frame.status),
+        )
+
+    def shut_all(self) -> ShutResult:
+        ts = datetime.now().isoformat(timespec="seconds")
+        entries: list[ApplyEntry] = []
+        errors: list[str] = []
+        if self.read_only:
+            return ShutResult(False, "只读安全模式：禁止发送归零/关阀命令。", entries, True, ts)
+        if not self.connected:
+            return ShutResult(False, "尚未连接，无法归零。", entries, True, ts)
+
+        for device in self.cfg.devices:
+            if not device.enabled:
+                continue
+            try:
+                frame = self.bus.shut_device(device)
+                entry = self._entry(device, 0.0, frame)
+                if self.cfg.safety.hard_shut:
+                    try:
+                        self.bus.hold_closed(device)
+                    except Exception as exc:
+                        entry.error = f"HC 兜底失败：{exc}"
+                entries.append(entry)
+            except Exception as exc:
+                # Fall back to closing the valve if S0 cannot be confirmed.
+                try:
+                    frame = self.bus.hold_closed(device)
+                    entry = self._entry(device, 0.0, frame)
+                    entry.error = f"S0 失败，已用 HC 关闭阀门：{exc}"
+                    entries.append(entry)
+                    self._log("WARN", f"{device.id}: S0 失败，已发 HC。")
+                except Exception as exc2:
+                    entries.append(ApplyEntry(
+                        device_id=device.id, label=device.label, target=0.0,
+                        readback=None, actual=None, unit=device.unit,
+                        unit_id=device.unit_id,
+                        error=f"S0 失败：{exc}; HC 失败：{exc2}",
+                    ))
+                    errors.append(f"{device.id}: {exc2}")
+                    self._log("ERROR", f"{device.id}: 归零失败：{exc2}")
+
+        for device in self.cfg.devices:
+            if device.enabled:
+                try:
+                    self._poll_one(device)
+                except Exception:
+                    pass
+        self.safe_latch = True
+        partial = bool(errors)
+        msg = "全部归零完成。" if not partial else "部分归零：" + "；".join(errors[:4])
+        self._log("INFO" if not partial else "ERROR", msg)
+        return ShutResult(not partial, msg, entries, partial, ts)
+
+    # ------------------------------------------------------------------
+    def manual_setpoint(self, device_id: str, value: float) -> tuple[bool, str]:
+        """Set one device manually, rounded to its advertised precision."""
+        if self.read_only:
+            msg = "只读安全模式：禁止修改流量或阀门状态。"
+            self._log("WARN", msg)
+            return False, msg
+        if self.safe_latch:
+            return False, "安全归零锁已置位；请先确认设备状态后再应用工况。"
+        if not self.connected:
+            return False, "尚未连接设备。"
+        device = next((d for d in self.cfg.devices if d.id == device_id), None)
+        if device is None or not device.enabled:
+            return False, f"设备 {device_id} 未启用。"
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return False, "手动设定值不是数字。"
+        if not math.isfinite(value) or value < 0:
+            return False, "手动设定值必须是非负有限数字。"
+        if device.full_scale <= 0 or device.max_setpoint <= 0:
+            return False, f"{device.label}: 满量程/最大设定未确认，禁止写入。"
+        target = round_to_decimals(value, device.decimals)
+        limit = min(device.full_scale, device.max_setpoint)
+        if target > limit + 1e-12:
+            return False, f"{device.label}: 手动值 {target:g} 超出上限 {limit:g}。"
+        snap = self.snapshots.get(device.id)
+        if snap is None or not snap.online:
+            return False, f"{device.label}: 设备离线，禁止手动写入。"
+        if snap.critical_status:
+            return False, (
+                f"{device.label}: 设备状态 {','.join(snap.critical_status)}，"
+                "禁止手动写入。"
+            )
+        if device.gas_check:
+            if not snap.gas:
+                return False, f"{device.label}: 无法确认回读气体。"
+            if not gas_matches(device.gas, snap.gas):
+                return False, (
+                    f"{device.label}: 回读气体 {snap.gas} 与配置 {device.gas} 不一致。"
+                )
+        if snap.control_variable in PRESSURE_CONTROL:
+            return False, (
+                f"{device.label}: 当前控制变量是 {snap.control_variable}，不是流量。"
+            )
+        try:
+            frame = self.bus.set_setpoint(device, target)
+            readback = frame.setpoint
+            tolerance = setpoint_tolerance(device, self.cfg.safety.verify_tolerance)
+            if readback is None:
+                raise TransportError("写入后没有 setpoint 回读")
+            if abs(readback - target) > tolerance:
+                raise TransportError(
+                    f"回读 setpoint={readback}，目标={target}，超出容差 {tolerance}"
+                )
+            self._poll_one(device)
+        except Exception as exc:
+            msg = f"{device.label}: 手动设定失败：{exc}"
+            self._log("ERROR", msg)
+            return False, msg
+        rounded_note = (
+            f"（输入 {value:g}，按 {device.decimals} 位精度四舍五入）"
+            if abs(value - target) > 1e-12 else ""
+        )
+        msg = f"{device.label}: 手动设定 {target:.{device.decimals}f} {device.unit}{rounded_note}"
+        self._log("INFO", msg)
+        return True, msg
+
+    # ------------------------------------------------------------------
+    def scan(self) -> list[dict[str, Any]]:
+        if not self.connected:
+            return []
+        return self.bus.scan()
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "connected": self.connected,
+            "read_only": self.read_only,
+            "safe_latch": self.safe_latch,
+            "online": sum(1 for s in self.snapshot_list() if s.online),
+            "total": len(self.snapshot_list()),
+            "reconnecting": sum(1 for s in self.snapshot_list() if not s.online),
+            "last_condition": self.last_condition.display_name if self.last_condition else "",
+        }

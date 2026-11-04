@@ -1,0 +1,292 @@
+"""Qt worker thread: all serial I/O happens here, never on the UI thread."""
+from __future__ import annotations
+
+import queue
+import time
+from typing import Any, Callable
+
+from PySide6.QtCore import QThread, Signal
+
+from .bus import AlicatBus
+from .engine import Engine
+from .models import AppConfig, ApplyResult, ShutResult
+from .session import SessionLogger
+from .simulator import SimulatorBus
+
+
+class EngineWorker(QThread):
+    connected = Signal(object)          # ConnectionResult
+    snapshots_changed = Signal(object)  # list[DeviceSnapshot]
+    apply_finished = Signal(object)     # ApplyResult
+    shut_finished = Signal(object)      # ShutResult
+    scan_finished = Signal(object)      # list[dict]
+    manual_finished = Signal(bool, str)
+    state_changed = Signal(str, str)    # state, message
+    log = Signal(str, str)              # level, message
+
+    def __init__(self, cfg: AppConfig, session: SessionLogger,
+                 demo: bool = False, read_only: bool = False, parent=None):
+        super().__init__(parent)
+        self.cfg = cfg
+        self.session = session
+        self.demo = demo
+        self.read_only = read_only
+        self.engine: Engine | None = None
+        self._queue: queue.PriorityQueue = queue.PriorityQueue()
+        self._seq = 0
+        self._stopping = False
+        self._connected = False
+        self._last_poll = 0.0
+        self._current_condition = ""
+        self._busy = False
+        self._connect_attempts = 0
+        self._next_connect_retry = 0.0
+        self.last_result: ApplyResult | None = None
+        self.last_shut: ShutResult | None = None
+
+    def _submit(self, priority: int, action: str, payload: Any = None) -> None:
+        self._seq += 1
+        self._queue.put((priority, self._seq, action, payload))
+
+    def connect_devices(self) -> None:
+        self._connect_attempts = 0
+        self._next_connect_retry = 0.0
+        self._submit(20, "connect")
+
+    def reconnect_devices(self) -> None:
+        self._submit(5, "reconnect")
+
+    def apply(self, condition) -> None:
+        self._current_condition = condition.display_name
+        self._submit(10, "apply", condition)
+
+    def shut(self) -> None:
+        self._submit(0, "shut")
+
+    def manual_setpoint(self, device_id: str, value: float) -> None:
+        self._submit(12, "manual", (device_id, value))
+
+    def scan(self) -> None:
+        self._submit(30, "scan")
+
+    def disconnect_devices(self) -> None:
+        self._submit(40, "disconnect")
+
+    def stop(self) -> None:
+        self._stopping = True
+        self._submit(100, "stop")
+
+    def run(self) -> None:  # noqa: C901 - worker dispatch
+        try:
+            if self.demo:
+                bus = SimulatorBus(self.cfg.devices, read_only=self.read_only)
+            else:
+                bus = AlicatBus(self.cfg, raw_logger=self.session.raw,
+                                read_only=self.read_only)
+            self.engine = Engine(self.cfg, bus, log_cb=self._engine_log,
+                                 read_only=self.read_only)
+        except Exception as exc:
+            self.log.emit("ERROR", f"初始化失败：{exc}")
+            self.state_changed.emit("fault", "初始化失败")
+            return
+
+        interval = max(0.25, self.cfg.safety.poll_interval_ms / 1000.0)
+        while not self._stopping:
+            try:
+                _, _, action, payload = self._queue.get(timeout=0.1)
+            except queue.Empty:
+                now = time.monotonic()
+                if not self._connected and now >= self._next_connect_retry:
+                    # No manual connect button: the supervisor retries the
+                    # transport itself, not only individual device polls.
+                    self._busy = True
+                    try:
+                        self._do_connect()
+                    finally:
+                        self._busy = False
+                    continue
+                if self._connected and (now - self._last_poll) >= interval:
+                    try:
+                        self._do_poll()
+                    except Exception as exc:
+                        self.log.emit("WARN", f"轮询异常：{exc}")
+                continue
+
+            if action == "stop":
+                break
+            self._busy = True
+            try:
+                if action == "connect":
+                    self._do_connect()
+                elif action == "reconnect":
+                    self._do_reconnect()
+                elif action == "disconnect":
+                    self._do_disconnect()
+                elif action == "apply":
+                    self._do_apply(payload)
+                elif action == "shut":
+                    self._do_shut()
+                elif action == "manual":
+                    self._do_manual(payload)
+                elif action == "scan":
+                    self._do_scan()
+            except Exception as exc:
+                self.log.emit("ERROR", f"工作线程异常：{exc}")
+                self.state_changed.emit("fault", str(exc))
+            finally:
+                self._busy = False
+            if self._connected:
+                self._do_poll()
+
+        try:
+            if self.engine:
+                self.engine.disconnect()
+        except Exception:
+            pass
+        self._connected = False
+
+    def _engine_log(self, level: str, message: str) -> None:
+        self.log.emit(level, message)
+        self.session.event(level, message, self._current_condition)
+
+    def _do_connect(self) -> None:
+        assert self.engine is not None
+        was_attempt = self._connect_attempts
+        self.state_changed.emit("connecting", "正在连接设备…")
+        try:
+            result = self.engine.connect()
+        except Exception as exc:
+            from .models import ConnectionResult
+            result = ConnectionResult(False, f"连接异常：{exc}", [], [str(exc)])
+        self._connected = result.connected
+        self.session.event(
+            "INFO" if result.connected else "ERROR",
+            result.message,
+        )
+        for snap in result.snapshots:
+            self.session.measurement("connect", snap)
+        self.connected.emit(result)
+        self.snapshots_changed.emit(result.snapshots)
+        if result.connected:
+            self._connect_attempts = 0
+            self._next_connect_retry = 0.0
+            if was_attempt:
+                self.log.emit(
+                    "INFO", f"自动连接恢复成功（此前失败 {was_attempt} 次）。"
+                )
+            online = sum(1 for s in result.snapshots if s.online)
+            total = len(result.snapshots)
+            state = "ready" if online == total and total > 0 else "degraded"
+            self.state_changed.emit(state, result.message)
+            if total and online == 0:
+                self.log.emit(
+                    "WARN",
+                    "串口已打开但没有设备响应；将继续按设备进行轮询重试。",
+                )
+        else:
+            self._connect_attempts += 1
+            delay = min(30.0, 2.0 ** min(self._connect_attempts, 5))
+            self._next_connect_retry = time.monotonic() + delay
+            self.log.emit(
+                "WARN",
+                f"自动连接失败（第 {self._connect_attempts} 次）：{result.message}；"
+                f"{delay:.0f}s 后重试。",
+            )
+            self.state_changed.emit("fault", result.message)
+
+    def _do_reconnect(self) -> None:
+        assert self.engine is not None
+        self.state_changed.emit("connecting", "正在重新连接…")
+        result = self.engine.reconnect()
+        self._connected = result.connected
+        self.session.event(
+            "INFO" if result.connected else "ERROR",
+            "重新连接：" + result.message,
+        )
+        for snap in result.snapshots:
+            self.session.measurement("reconnect", snap)
+        self.connected.emit(result)
+        self.snapshots_changed.emit(result.snapshots)
+        if result.connected:
+            online = sum(1 for s in result.snapshots if s.online)
+            total = len(result.snapshots)
+            state = "ready" if online == total and total > 0 else "degraded"
+            self.state_changed.emit(state, result.message)
+        else:
+            self.state_changed.emit("fault", result.message)
+
+    def _do_disconnect(self) -> None:
+        if self.engine:
+            self.engine.disconnect()
+        self._connected = False
+        self.session.event("INFO", "已断开连接。")
+        self.state_changed.emit("disconnected", "已断开")
+        self.snapshots_changed.emit([])
+
+    def _do_poll(self) -> None:
+        assert self.engine is not None
+        self._last_poll = time.monotonic()
+        try:
+            snaps = self.engine.poll_all()
+        except Exception as exc:
+            self.log.emit("WARN", f"轮询异常：{exc}")
+            return
+        self.session.event("DEBUG", "轮询")
+        for snap in snaps:
+            self.session.measurement(self._current_condition, snap)
+        self.snapshots_changed.emit(snaps)
+
+    def _do_apply(self, condition) -> None:
+        assert self.engine is not None
+        self.state_changed.emit("applying", f"正在应用 {condition.display_name}…")
+        result = self.engine.apply_condition(condition)
+        self.last_result = result
+        self.session.event(
+            "INFO" if result.success else "ERROR",
+            result.message,
+            condition.display_name,
+        )
+        for entry in result.entries:
+            self.session.event(
+                "INFO" if result.success else "ERROR",
+                f"target={entry.target} readback={entry.readback} "
+                f"actual={entry.actual} status={entry.status} error={entry.error}",
+                condition.display_name, entry.device_id,
+            )
+        self.apply_finished.emit(result)
+        self.snapshots_changed.emit(self.engine.snapshot_list())
+        if result.success:
+            self.state_changed.emit("ready", result.message)
+        else:
+            self.state_changed.emit("fault", result.message)
+
+    def _do_manual(self, payload) -> None:
+        assert self.engine is not None
+        device_id, value = payload
+        ok, message = self.engine.manual_setpoint(device_id, value)
+        self.manual_finished.emit(ok, message)
+        self.snapshots_changed.emit(self.engine.snapshot_list())
+
+    def _do_shut(self) -> None:
+        assert self.engine is not None
+        self.state_changed.emit("shutting", "正在全部归零…")
+        result = self.engine.shut_all()
+        self.last_shut = result
+        self.session.event(
+            "INFO" if result.success else "ERROR", result.message, "SHUT"
+        )
+        self.shut_finished.emit(result)
+        self.snapshots_changed.emit(self.engine.snapshot_list())
+        self.state_changed.emit(
+            "shut" if result.success else "fault", result.message
+        )
+
+    def _do_scan(self) -> None:
+        assert self.engine is not None
+        self.state_changed.emit("scanning", "正在扫描 A–Z…")
+        try:
+            found = self.engine.scan()
+        finally:
+            self.state_changed.emit("ready" if self._connected else "disconnected",
+                                    "扫描完成")
+        self.scan_finished.emit(found)

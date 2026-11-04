@@ -1,0 +1,242 @@
+"""Application entry point and headless self-test."""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+from .config import app_data_dir, config_path, load_config, save_config
+from .engine import Engine
+from .excel_loader import ExcelLoadError, load_workbook_data
+from .models import Condition
+from .simulator import SimulatorBus
+
+
+def _setup_logging() -> Path:
+    log_dir = app_data_dir() / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    path = log_dir / "app.log"
+    handlers: list[logging.Handler] = [logging.FileHandler(path, encoding="utf-8")]
+    if sys.stderr is not None:
+        handlers.append(logging.StreamHandler(sys.stderr))
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=handlers,
+    )
+    return path
+
+
+def _synthetic_condition(cfg) -> Condition:
+    targets = {}
+    for d in cfg.devices:
+        if not d.enabled:
+            continue
+        targets[d.id] = min(100.0, d.full_scale, d.max_setpoint)
+    return Condition(
+        index=0, condition_id="SELFTEST", sheet="selftest",
+        pressure_kpa=101.325, mixture="self-test", sequence="1",
+        source_row=1, block_index=1, raw=dict(targets), targets=targets,
+    )
+
+
+def self_test(config_file: str | None, excel_path: str | None,
+              output: str | None = None) -> int:
+    _setup_logging()
+    cfg = load_config(config_file)
+    result: dict = {
+        "app": "AlicatFlowConsole",
+        "time": datetime.now().isoformat(timespec="seconds"),
+        "config": str(config_file or config_path()),
+        "excel": excel_path or cfg.excel.path,
+    }
+    try:
+        if result["excel"] and Path(result["excel"]).exists():
+            data = load_workbook_data(cfg.excel, result["excel"], cfg.devices)
+            result["excel_conditions"] = len(data.conditions)
+            result["excel_sheets"] = len(data.sheets)
+            result["excel_errors"] = sum(1 for c in data.conditions if c.errors)
+        else:
+            result["excel_conditions"] = 0
+            result["excel_note"] = "no Excel supplied; using synthetic condition"
+
+        bus = SimulatorBus(cfg.devices, latency_s=0.0)
+        engine = Engine(cfg, bus)
+        conn = engine.connect()
+        result["connect"] = conn.message
+        result["online"] = sum(1 for s in engine.snapshot_list() if s.online)
+        if not conn.connected or result["online"] != sum(1 for d in cfg.devices if d.enabled):
+            result["ok"] = False
+            result["error"] = "simulator did not connect all devices"
+        else:
+            cond = _synthetic_condition(cfg)
+            applied = engine.apply_condition(cond)
+            result["apply_ok"] = applied.success
+            result["apply_message"] = applied.message
+            result["apply_skew_ms"] = applied.skew_ms
+            result["setpoints"] = [
+                {"device": e.device_id, "target": e.target, "readback": e.readback}
+                for e in applied.entries
+            ]
+            shut = engine.shut_all()
+            result["shut_ok"] = shut.success
+            result["shut_message"] = shut.message
+            result["ok"] = bool(applied.success and shut.success)
+    except Exception as exc:
+        logging.exception("self-test failed")
+        result["ok"] = False
+        result["error"] = f"{type(exc).__name__}: {exc}"
+
+    out = Path(output) if output else (app_data_dir() / "logs" / "selftest.json")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result.get("ok") else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Alicat multi-gas condition console")
+    parser.add_argument("--demo", action="store_true", help="use simulated devices")
+    parser.add_argument("--read-only", action="store_true",
+                        help="safety mode: poll/query only, never write setpoints")
+    parser.add_argument("--config", help="config JSON path")
+    parser.add_argument("--excel", help="condition workbook path")
+    parser.add_argument("--self-test", action="store_true", help="run headless simulator test")
+    parser.add_argument("--output", help="self-test JSON output path")
+    parser.add_argument("--ui-smoke", action="store_true", help="run automated GUI smoke test")
+    parser.add_argument("--ui-smoke-output", help="GUI smoke JSON path")
+    args = parser.parse_args(argv)
+
+    _setup_logging()
+    if args.self_test:
+        return self_test(args.config, args.excel, args.output)
+
+    os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
+    from PySide6.QtWidgets import QApplication
+    from .ui.fonts import install_chinese_font
+    from .ui.main_window import MainWindow
+
+    app = QApplication(sys.argv[:1])
+    app.setApplicationName("AlicatFlowConsole")
+    app.setOrganizationName("Lab")
+    app.setStyle("Fusion")
+    install_chinese_font()
+    app.setStyleSheet("""
+        QMainWindow, QWidget { background: #f5f7fa; color: #101828; }
+        QToolBar { background: #ffffff; border-bottom: 1px solid #e4e7ec; spacing: 6px; padding: 4px; }
+        QToolButton { padding: 5px 9px; border-radius: 5px; }
+        QToolButton:hover { background: #eef2f6; }
+        QTableWidget {
+            background: #ffffff; alternate-background-color: #f8fafc;
+            border: 1px solid #e4e7ec; border-radius: 6px;
+            selection-background-color: #d1e9ff; selection-color: #101828;
+            gridline-color: #eaecf0;
+        }
+        QHeaderView::section {
+            background: #f2f4f7; color: #475467; padding: 5px;
+            border: none; border-bottom: 1px solid #e4e7ec;
+        }
+        QTextEdit#logView {
+            background: rgba(255,255,255,0.62); color: #344054; border-radius: 12px;
+            font-family: Consolas, "Cascadia Mono", monospace; font-size: 10.5px;
+        }
+        QPushButton {
+            background: #ffffff; border: 1px solid #d0d5dd; border-radius: 6px;
+            padding: 6px 12px;
+        }
+        QPushButton:hover { background: #f2f4f7; }
+        QPushButton:disabled { color: #98a2b3; background: #f9fafb; }
+        QLabel { background: transparent; }
+    """)
+
+    cfg = load_config(args.config)
+    window = MainWindow(
+        cfg, demo=(args.demo or args.ui_smoke), excel_path=args.excel,
+        read_only=args.read_only,
+    )
+    window.show()
+    if args.ui_smoke:
+        return _run_ui_smoke(app, window, args.ui_smoke_output)
+    code = app.exec()
+    window.session.close()
+    return int(code)
+
+
+def _run_ui_smoke(app, window, output: str | None = None) -> int:
+    import time
+
+    from PySide6.QtCore import QTimer
+    result = {"rows": 0, "applied": None, "state": "", "log": ""}
+    started_at = time.monotonic()
+    started = False
+    finished = False
+
+    def capture() -> None:
+        result["applied"] = window.applied_index
+        result["state"] = window.state
+        result["apply_enabled"] = window.apply_btn.isEnabled()
+        result["shut_enabled"] = window.shut_btn.isEnabled()
+        try:
+            window.grab().save(str(app_data_dir() / "ui-smoke.png"))
+        except Exception as exc:
+            result["screenshot_error"] = str(exc)
+
+    def do_shut() -> None:
+        window.shut_all()
+
+    def finish() -> None:
+        nonlocal finished
+        if finished:
+            return
+        finished = True
+        result["final_state"] = window.state
+        result["final_applied"] = window.applied_index
+        result["log"] = window.log_view.toPlainText()[-3000:]
+        window.stop_worker()
+        window.session.close()
+        out = Path(output) if output else (app_data_dir() / "ui-smoke.json")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        app.quit()
+
+    def kick() -> None:
+        nonlocal started
+        if finished:
+            return
+        if time.monotonic() - started_at > 15.0:
+            result["timeout"] = True
+            capture()
+            finish()
+            return
+        if started or not window.conditions or not window.connected:
+            QTimer.singleShot(100, kick)
+            return
+        started = True
+        result["rows"] = len(window.conditions)
+        window.next_condition()
+        QTimer.singleShot(900, capture)
+        if not window.read_only:
+            QTimer.singleShot(1700, do_shut)
+        QTimer.singleShot(2700, finish)
+
+    QTimer.singleShot(0, kick)
+    app.exec()
+    if window.read_only:
+        ok = (result.get("rows") == 318
+              and result.get("applied") is None
+              and result.get("apply_enabled") is False
+              and result.get("shut_enabled") is False)
+    else:
+        ok = (result.get("applied") == 0
+              and result.get("rows") == 318
+              and not result.get("timeout"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

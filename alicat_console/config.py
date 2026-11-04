@@ -1,0 +1,303 @@
+"""Configuration loading, validation, and app-data locations."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from .models import (
+    AppConfig, DeviceConfig, ExcelConfig, MappingConfig, PortConfig,
+    SafetyConfig,
+)
+
+APP_NAME = "AlicatFlowConsole"
+CONFIG_SCHEMA_VERSION = 1
+
+
+def app_data_dir() -> Path:
+    """Return a writable portable data directory.
+
+    A portable folder next to the exe is easier to back up than AppData and
+    avoids environments where a sandbox blocks writes to the user profile.
+    Override with ALICAT_FLOW_CONSOLE_HOME for tests or shared lab PCs.
+    """
+    candidates: list[Path] = []
+    override = os.environ.get("ALICAT_FLOW_CONSOLE_HOME")
+    if override:
+        candidates.append(Path(override))
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent / (APP_NAME + "-data"))
+    else:
+        candidates.append(Path(__file__).resolve().parent.parent / "runtime")
+    candidates.append(Path(tempfile.gettempdir()) / APP_NAME)
+    for path in candidates:
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            probe = path / ".write-test"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink(missing_ok=True)
+            return path
+        except OSError:
+            continue
+    # Last resort: temp is normally writable.
+    path = Path(tempfile.gettempdir()) / APP_NAME
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def logs_dir() -> Path:
+    path = app_data_dir() / "logs"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def config_path() -> Path:
+    return app_data_dir() / "config.json"
+
+
+def default_config() -> AppConfig:
+    """A safe starting profile for the user's four MFCs.
+
+    Unit IDs and COM ports are deliberately placeholders: the user must
+    confirm them via scan before connecting real hardware.
+    """
+    ports = [
+        PortConfig(id="bus1", port="", baud=19200, timeout_ms=450, retries=2),
+    ]
+    devices = [
+        DeviceConfig(
+            id="ch4_main",
+            label="CH4 主流量 (500 SCCM)",
+            gas="CH4",
+            port_id="bus1",
+            unit_id="A",
+            unit="SCCM",
+            full_scale=500.0,
+            max_setpoint=500.0,
+            decimals=4,
+            notes="铭牌 MC-L-500 ... CH4；Unit ID/COM 待确认",
+        ),
+        DeviceConfig(
+            id="c2h4_500",
+            label="C2H4 (500 SCCM)",
+            gas="C2H4",
+            port_id="bus1",
+            unit_id="B",
+            unit="SCCM",
+            full_scale=500.0,
+            max_setpoint=500.0,
+            decimals=4,
+            notes="铭牌 21-1-02-0-500-500-DB9M-25-KM7100；手写乙烯",
+        ),
+        DeviceConfig(
+            id="n2_250",
+            label="N2 稀释剂 (250 SCCM)",
+            gas="N2",
+            port_id="bus1",
+            unit_id="C",
+            unit="SCCM",
+            full_scale=250.0,
+            max_setpoint=250.0,
+            decimals=4,
+            notes="铭牌 21-1-00-1-250-250-25-KM7100；气体待确认",
+        ),
+        DeviceConfig(
+            id="ch4_coflow",
+            label="Air co-flow (2 SLPM)",
+            gas="Air",
+            port_id="bus1",
+            unit_id="D",
+            unit="SCCM",
+            full_scale=2000.0,
+            max_setpoint=2000.0,
+            decimals=4,
+            notes="伴流实际为空气；Unit ID/角色待确认",
+        ),
+    ]
+    mappings = [
+        MappingConfig(device_id="ch4_main", column="H", header="CH4 MFC (sccm)", scale=1.0),
+        MappingConfig(device_id="c2h4_500", column="I", header="C2H4 MFC (sccm)", scale=1.0),
+        MappingConfig(device_id="n2_250", column="J", header="稀释剂 MFC (slpm)", scale=1000.0),
+        MappingConfig(device_id="ch4_coflow", column="K", header="co-flow", scale=1.0),
+    ]
+    excel = ExcelConfig(
+        layout="blocked",
+        header_token="序号",
+        pressure_column="B",
+        mixture_column="C",
+        sequence_column="A",
+        mappings=mappings,
+    )
+    return AppConfig(
+        schema_version=CONFIG_SCHEMA_VERSION,
+        profile_name="default",
+        ports=ports,
+        devices=devices,
+        excel=excel,
+        safety=SafetyConfig(),
+    )
+
+
+def _filtered(cls: Any, data: dict[str, Any]) -> Any:
+    allowed = set(cls.__dataclass_fields__.keys())
+    return cls(**{k: v for k, v in data.items() if k in allowed})
+
+
+def config_from_dict(data: dict[str, Any]) -> AppConfig:
+    ports = [_filtered(PortConfig, p) for p in data.get("ports", [])]
+    devices = [_filtered(DeviceConfig, d) for d in data.get("devices", [])]
+    ex = data.get("excel", {}) or {}
+    mappings = [_filtered(MappingConfig, m) for m in ex.get("mappings", [])]
+    excel = _filtered(ExcelConfig, {**ex, "mappings": mappings})
+    safety = _filtered(SafetyConfig, data.get("safety", {}) or {})
+    return AppConfig(
+        schema_version=int(data.get("schema_version", CONFIG_SCHEMA_VERSION)),
+        profile_name=str(data.get("profile_name", "default")),
+        ports=ports,
+        devices=devices,
+        excel=excel,
+        safety=safety,
+        ui_card_order=list(data.get("ui_card_order", []) or []),
+        ui_view_mode=str(data.get("ui_view_mode", "list") or "list"),
+        ui_gauge_tolerance_pct=float(data.get("ui_gauge_tolerance_pct", 2.0) or 2.0),
+        ui_scan_confirmed=bool(data.get("ui_scan_confirmed", False)),
+    )
+
+
+def load_config(path: str | Path | None = None) -> AppConfig:
+    p = Path(path) if path else config_path()
+    if not p.exists():
+        cfg = default_config()
+        save_config(cfg, p)
+        return cfg
+    with p.open("r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    cfg = config_from_dict(data)
+    migrate(cfg)
+    return cfg
+
+
+def save_config(cfg: AppConfig, path: str | Path | None = None) -> Path:
+    p = Path(path) if path else config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(asdict(cfg), ensure_ascii=False, indent=2)
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    tmp.write_text(payload + "\n", encoding="utf-8")
+    os.replace(tmp, p)
+    return p
+
+
+def migrate(cfg: AppConfig) -> None:
+    if not cfg.schema_version:
+        cfg.schema_version = CONFIG_SCHEMA_VERSION
+    for d in cfg.devices:
+        if d.max_setpoint <= 0 and d.full_scale > 0:
+            d.max_setpoint = d.full_scale
+        if d.unit_id:
+            d.unit_id = d.unit_id.strip().upper()[:1]
+        # The co-flow channel in this experiment is supplied with air.
+        # Migrate old profiles that still carried the placeholder CH4 gas.
+        if d.id == "ch4_coflow" and d.gas.strip().upper() in ("CH4", "METHANE"):
+            d.gas = "Air"
+            d.label = "Air co-flow (2 SLPM)"
+    for p in cfg.ports:
+        if p.baud <= 0:
+            p.baud = 19200
+
+
+def validate_config(cfg: AppConfig) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    if not cfg.devices:
+        errors.append("没有配置任何设备。")
+    if cfg.ui_view_mode not in ("list", "grid"):
+        errors.append("设备视图必须是 list 或 grid。")
+    if not (0.1 <= cfg.ui_gauge_tolerance_pct <= 50):
+        errors.append("流量显示容差必须在 0.1%–50% 之间。")
+    if not cfg.ports:
+        errors.append("没有配置任何串口。")
+
+    port_ids = [p.id for p in cfg.ports]
+    if len(port_ids) != len(set(port_ids)):
+        errors.append("串口 ID 有重复。")
+    device_ids = [d.id for d in cfg.devices]
+    if len(device_ids) != len(set(device_ids)):
+        errors.append("设备 ID 有重复。")
+
+    used_unit_ids: set[tuple[str, str]] = set()
+    for d in cfg.devices:
+        if d.port_id not in port_ids:
+            errors.append(f"设备 {d.id} 引用了不存在的串口 {d.port_id}。")
+        if not d.unit_id or len(d.unit_id) != 1 or not d.unit_id.isalpha():
+            errors.append(f"设备 {d.id} 的 Unit ID 必须是单个字母 A-Z。")
+        key = (d.port_id, d.unit_id.upper())
+        if key in used_unit_ids:
+            errors.append(f"同一串口上 Unit ID 重复：{d.unit_id}。")
+        used_unit_ids.add(key)
+        if d.full_scale <= 0:
+            errors.append(f"设备 {d.id} 的满量程必须大于 0。")
+        if d.max_setpoint <= 0:
+            errors.append(f"设备 {d.id} 的最大设定值必须大于 0。")
+        if d.full_scale > 0 and d.max_setpoint > d.full_scale:
+            warnings.append(f"设备 {d.id} 的最大设定值超过满量程。")
+        if not d.gas:
+            warnings.append(f"设备 {d.id} 未填写气体。")
+
+    enabled = [d for d in cfg.devices if d.enabled]
+    mapped: dict[str, int] = {}
+    seen_columns: set[str] = set()
+    for m in cfg.excel.mappings:
+        if not m.enabled:
+            continue
+        if m.device_id not in device_ids:
+            errors.append(f"映射引用了不存在的设备 {m.device_id}。")
+        if m.column in seen_columns:
+            warnings.append(f"Excel 列 {m.column} 被多个映射使用。")
+        seen_columns.add(m.column)
+        mapped[m.device_id] = mapped.get(m.device_id, 0) + 1
+        if m.blank not in ("error", "zero", "hold"):
+            errors.append(f"设备 {m.device_id} 的空值策略无效：{m.blank}。")
+
+    for d in enabled:
+        if mapped.get(d.id, 0) == 0:
+            warnings.append(
+                f"受控设备 {d.id} 还没有 Excel 来源列；应用前需要在卡片或映射页选择。"
+            )
+        elif mapped[d.id] > 1:
+            errors.append(f"受控设备 {d.id} 被多个 Excel 列映射。")
+
+    for p in cfg.ports:
+        if not p.port and not (p.vid or p.pid or p.serial_number or p.description):
+            warnings.append(f"串口 {p.id} 尚未指定 COM 口或 USB 匹配条件；连接前需要在设置里填写。")
+
+    if cfg.excel.layout not in ("blocked", "flat"):
+        errors.append("Excel layout 必须是 blocked 或 flat。")
+    if cfg.safety.on_failure not in ("shut_all", "hold"):
+        errors.append("失败策略必须是 shut_all 或 hold。")
+    return errors, warnings
+
+
+def config_as_json(cfg: AppConfig) -> str:
+    return json.dumps(asdict(cfg), ensure_ascii=False, indent=2)
+
+
+def backup_config(path: str | Path | None = None) -> Path | None:
+    p = Path(path) if path else config_path()
+    if not p.exists():
+        return None
+    backup = p.with_name(f"{p.stem}.bak-{os.getpid()}{p.suffix}")
+    backup.write_bytes(p.read_bytes())
+    return backup
+
+
+def resource_path(relative: str) -> Path:
+    """Path for bundled read-only resources (PyInstaller aware)."""
+    base = getattr(sys, "_MEIPASS", None)
+    if base:
+        return Path(base) / relative
+    return Path(__file__).resolve().parent.parent / relative

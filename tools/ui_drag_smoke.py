@@ -1,0 +1,93 @@
+"""Live card reorder, source-button placement, label/Qv cleanup."""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+os.environ.setdefault("ALICAT_FLOW_CONSOLE_HOME", str(ROOT / "runtime-ui-drag-smoke"))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(ROOT))
+
+from PySide6.QtCore import QPoint, QTimer
+from PySide6.QtTest import QTest
+from PySide6.QtGui import QCursor
+from PySide6.QtWidgets import QApplication, QLabel
+
+from alicat_console.config import load_config
+from alicat_console.ui.fonts import install_chinese_font
+from alicat_console.ui.main_window import MainWindow
+
+
+def main() -> int:
+    app = QApplication([])
+    install_chinese_font()
+    win = MainWindow(load_config(), demo=True,
+                     excel_path=str(ROOT / "data" / "实验工况表.xlsx"))
+    win.show()
+    result = {}
+
+    def begin() -> None:
+        board = win.card_board
+        card = win.cards["ch4_main"]
+        result["source_right_of_drag"] = (
+            card.source_btn.x() > card.drag_handle.x()
+            and abs(card.source_btn.y() - card.drag_handle.y()) <= 3
+        )
+        result["source_size"] = (card.source_btn.width(), card.source_btn.height())
+        result["actual_labels"] = [
+            label.text() for label in card.findChildren(QLabel)
+            if label.text().strip() == "实际"
+        ]
+        result["qv"] = card.telemetry.text()
+        result["qv_has_unit"] = "Qv" in card.telemetry.text() and "SCCM" in card.telemetry.text()
+        result["list_target"] = board._target_index("ch4_main", 50, 220)
+        win.grab().save(str(ROOT / "artifacts" / "ui_list_source_qv.png"))
+        board.set_order(["c2h4_500", "ch4_main", "n2_250", "ch4_coflow"])
+        board._apply_order(animate=True)
+        result["order_before_wait"] = list(board._order)
+        QTimer.singleShot(300, finish)
+
+    def finish() -> None:
+        board = win.card_board
+        result["order_after_wait"] = list(board._order)
+        result["anim_finished"] = board._anim_group is None
+        result["sizes"] = [(c.width(), c.height()) for c in board.cards.values()]
+        # Grid target semantics: second row, first slot.
+        board.mode = "grid"
+        result["grid_target"] = board._target_index("ch4_main", 20, 220)
+        board.mode = "list"
+        board.set_order(["ch4_main", "c2h4_500", "n2_250", "ch4_coflow"])
+        QApplication.processEvents()
+        QCursor.setPos(board.mapToGlobal(QPoint(30, 220)))
+        board._drag_active_id = "ch4_main"
+        board._drag_timer.start()
+        QTest.qWait(220)
+        board._drag_timer.stop()
+        board._drag_active_id = None
+        result["live_order"] = list(board._order)
+        print("DRAG_UI", result, flush=True)
+        ok = (
+            result["source_right_of_drag"] is True
+            and result["source_size"] == (16, 16)
+            and result["actual_labels"] == []
+            and result["qv_has_unit"] is False
+            and result["list_target"] == 1
+            and result["order_after_wait"] == ["c2h4_500", "ch4_main", "n2_250", "ch4_coflow"]
+            and result["anim_finished"] is True
+            and result["grid_target"] == 2
+            and result["live_order"] == ["c2h4_500", "ch4_main", "n2_250", "ch4_coflow"]
+        )
+        win.stop_worker()
+        win.session.close()
+        app.quit()
+        raise SystemExit(0 if ok else 1)
+
+    QTimer.singleShot(1600, begin)
+    app.exec()
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
