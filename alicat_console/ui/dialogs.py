@@ -9,9 +9,9 @@ from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
-    QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton, QTableWidget,
-    QTableWidgetItem, QTabBar, QTabWidget, QTextEdit, QVBoxLayout, QWidget, QComboBox,
-    QSpinBox, QDoubleSpinBox, QLineEdit,
+    QApplication, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QProgressBar,
+    QPushButton, QTableWidget, QTableWidgetItem, QTabBar, QTabWidget, QTextEdit,
+    QVBoxLayout, QWidget, QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit,
 )
 
 from .. import __version__
@@ -1074,6 +1074,7 @@ class DeviceScanDialog(QDialog):
         self.worker: DiscoveryWorker | None = None
         self.result = DiscoveryResult()
         self.selected_devices: list = []
+        self._closing = False
         self.setWindowTitle("扫描设备 — 串口 / Alicat 流量计")
         self.resize(1120, 620)
         self.setModal(True)
@@ -1101,8 +1102,19 @@ class DeviceScanDialog(QDialog):
         layout.addWidget(help_label)
 
         self.progress = QLabel("准备扫描…")
-        self.progress.setStyleSheet("font-size:10.5px; color:#475467;")
+        self.progress.setStyleSheet("font-size:13px; font-weight:600; color:#175CD3;")
         layout.addWidget(self.progress)
+        self.scan_bar = QProgressBar()
+        self.scan_bar.setRange(0, 0)
+        self.scan_bar.setTextVisible(False)
+        self.scan_bar.setFixedHeight(6)
+        self.scan_bar.setVisible(False)
+        layout.addWidget(self.scan_bar)
+        self._scan_progress = ""
+        self._scan_pulse = 0
+        self._scan_timer = QTimer(self)
+        self._scan_timer.setInterval(420)
+        self._scan_timer.timeout.connect(self._pulse_scan_status)
 
         self.table = QTableWidget(0, len(self.HEADERS))
         self.table.setHorizontalHeaderLabels(self.HEADERS)
@@ -1138,10 +1150,11 @@ class DeviceScanDialog(QDialog):
         self.connect_btn.setObjectName("primary")
         self.connect_btn.setEnabled(False)
         self.connect_btn.clicked.connect(self.accept)
-        cancel = QPushButton("取消")
-        cancel.clicked.connect(self.reject)
+        self.cancel_btn = QPushButton("关闭")
+        self.cancel_btn.setMinimumWidth(110)
+        self.cancel_btn.clicked.connect(self.reject)
         bottom.addWidget(self.connect_btn)
-        bottom.addWidget(cancel)
+        bottom.addWidget(self.cancel_btn)
         layout.addLayout(bottom)
 
         QTimer.singleShot(30, self.rescan)
@@ -1149,6 +1162,18 @@ class DeviceScanDialog(QDialog):
     def rescan(self) -> None:
         if self.worker is not None and self.worker.isRunning():
             return
+        self._closing = False
+        self._scan_progress = "正在只读扫描串口与 Unit A–Z"
+        self._scan_pulse = 0
+        self._scan_timer.start()
+        self.title.setText("正在扫描设备…")
+        self.progress.setStyleSheet(
+            "font-size:13px; font-weight:600; color:#175CD3;"
+        )
+        self.scan_bar.setVisible(True)
+        self.scan_bar.setRange(0, 0)
+        self.cancel_btn.setText("取消扫描")
+        self.cancel_btn.setEnabled(True)
         self.table.setRowCount(0)
         self.result = DiscoveryResult()
         self.selected_devices = []
@@ -1158,22 +1183,50 @@ class DeviceScanDialog(QDialog):
         self.none_btn.setEnabled(False)
         self.progress.setText("正在只读扫描串口与 Unit A–Z…")
         self.worker = DiscoveryWorker(self.cfg, demo=self.demo, parent=self)
-        self.worker.progress.connect(self.progress.setText)
+        self.worker.progress.connect(self._on_scan_progress)
         self.worker.finished.connect(self._on_finished)
         self.worker.failed.connect(self._on_failed)
         self.worker.finished.connect(self.worker.deleteLater)
         self.worker.failed.connect(self.worker.deleteLater)
         self.worker.start()
 
+    def _on_scan_progress(self, message: str) -> None:
+        self._scan_progress = message.rstrip("….")
+        self._scan_pulse = 0
+        self._pulse_scan_status()
+
+    def _pulse_scan_status(self) -> None:
+        if not self.scan_bar.isVisible():
+            return
+        dots = "." * ((self._scan_pulse % 3) + 1)
+        self.progress.setText(f"{self._scan_progress}{dots}")
+        self._scan_pulse += 1
+
+    def _stop_scan_ui(self) -> None:
+        self._scan_timer.stop()
+        self.scan_bar.setVisible(False)
+        self.title.setText("扫描设备 — 串口 / Alicat 流量计")
+        self.cancel_btn.setText("关闭")
+        self.cancel_btn.setEnabled(True)
+
     def _on_failed(self, message: str) -> None:
+        if self._closing:
+            return
         self.worker = None
+        self._stop_scan_ui()
         self.rescan_btn.setEnabled(True)
         self.select_btn.setEnabled(False)
         self.none_btn.setEnabled(False)
         self.progress.setText(f"扫描失败：{message}")
+        self.progress.setStyleSheet(
+            "font-size:12px; font-weight:600; color:#B42318;"
+        )
 
     def _on_finished(self, result) -> None:
+        if self._closing:
+            return
         self.worker = None
+        self._stop_scan_ui()
         self.result = result
         self.table.setRowCount(0)
         self.rescan_btn.setEnabled(True)
@@ -1205,9 +1258,15 @@ class DeviceScanDialog(QDialog):
         self.table.resizeColumnToContents(0)
         self.table.setColumnWidth(0, 44)
         self.connect_btn.setEnabled(bool(result.devices))
+        cancelled = any("取消" in issue for issue in result.issues)
         self.progress.setText(
-            f"扫描完成：{len(result.ports)} 个串口，发现 {len(result.devices)} 台 Alicat"
-            + (f"；{len(result.issues)} 个串口无法打开" if result.issues else "")
+            ("扫描已取消。" if cancelled else
+             f"扫描完成：{len(result.ports)} 个串口，发现 {len(result.devices)} 台 Alicat")
+            + (f"；{len(result.issues)} 个串口无法打开"
+               if result.issues and not cancelled else "")
+        )
+        self.progress.setStyleSheet(
+            "font-size:12px; font-weight:600; color:#475467;"
         )
         if not result.devices:
             self.progress.setToolTip("\n".join(result.issues))
@@ -1236,16 +1295,41 @@ class DeviceScanDialog(QDialog):
             return
         super().accept()
 
+    def _cancel_running_scan(self) -> bool:
+        if self.worker is None or not self.worker.isRunning():
+            return True
+        self._closing = True
+        self.cancel_btn.setEnabled(False)
+        self.progress.setText("正在取消扫描…")
+        self.progress.setStyleSheet(
+            "font-size:13px; font-weight:600; color:#B54708;"
+        )
+        QApplication.processEvents()
+        self.worker.cancel()
+        # A probe has a short 150ms serial timeout; allow the worker to leave
+        # cleanly rather than destroying a running QThread.  The user sees the
+        # "cancelling" state immediately and the dialog closes right after.
+        if not self.worker.wait(2500):
+            self.progress.setText("串口调用尚未返回，请再点一次取消。")
+            self.progress.setStyleSheet(
+                "font-size:12px; font-weight:600; color:#B42318;"
+            )
+            self.cancel_btn.setEnabled(True)
+            self._closing = False
+            return False
+        self.worker = None
+        self._scan_timer.stop()
+        self.scan_bar.setVisible(False)
+        return True
+
     def reject(self) -> None:
-        if self.worker is not None and self.worker.isRunning():
-            self.progress.setText("扫描仍在进行，请等待完成或稍后再取消。")
+        if not self._cancel_running_scan():
             return
         super().reject()
 
     def closeEvent(self, event) -> None:
-        if self.worker is not None and self.worker.isRunning():
+        if not self._cancel_running_scan():
             event.ignore()
-            self.progress.setText("扫描仍在进行，请等待完成。")
             return
         super().closeEvent(event)
 

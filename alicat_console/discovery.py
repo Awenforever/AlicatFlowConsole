@@ -63,11 +63,26 @@ def _read_info(transport: SerialTransport, unit_id: str) -> dict[str, str]:
 
 
 def scan_ports(cfg: AppConfig, demo: bool = False,
-               progress: Callable[[str], None] | None = None) -> DiscoveryResult:
-    """Probe all available serial ports A-Z without opening a control session."""
+               progress: Callable[[str], None] | None = None,
+               cancelled: Callable[[], bool] | None = None) -> DiscoveryResult:
+    """Probe all available serial ports A-Z without opening a control session.
+
+    The cancelled callback is polled between ports and unit probes, so closing
+    the scan dialog does not have to wait for the entire physical scan.
+    """
     result = DiscoveryResult()
+
+    def stopped() -> bool:
+        return bool(cancelled and cancelled())
+
+    if stopped():
+        result.issues.append("扫描已取消。")
+        return result
     if demo:
         for index, device in enumerate(d for d in cfg.devices if d.enabled):
+            if stopped():
+                result.issues.append("扫描已取消。")
+                return result
             result.devices.append(DiscoveredDevice(
                 port="DEMO",
                 description="内置模拟器 · 无需串口",
@@ -95,6 +110,9 @@ def scan_ports(cfg: AppConfig, demo: bool = False,
         return result
 
     for port_index, info in enumerate(infos, start=1):
+        if stopped():
+            result.issues.append("扫描已取消。")
+            break
         port = str(info.get("device", ""))
         description = " ".join(
             str(info.get(k, "")) for k in ("description", "manufacturer", "product")
@@ -116,6 +134,9 @@ def scan_ports(cfg: AppConfig, demo: bool = False,
             continue
         try:
             for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+                if stopped():
+                    result.issues.append("扫描已取消。")
+                    break
                 try:
                     line = transport.probe(letter, timeout_ms=150)
                     if line is None:
@@ -148,6 +169,9 @@ def scan_ports(cfg: AppConfig, demo: bool = False,
         finally:
             if opened:
                 transport.close()
+        if stopped():
+            result.issues.append("扫描已取消。")
+            break
         time.sleep(0.02)
     return result
 
@@ -161,10 +185,17 @@ class DiscoveryWorker(QThread):
         super().__init__(parent)
         self.cfg = cfg
         self.demo = demo
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
 
     def run(self) -> None:
         try:
-            result = scan_ports(self.cfg, demo=self.demo, progress=self.progress.emit)
+            result = scan_ports(
+                self.cfg, demo=self.demo, progress=self.progress.emit,
+                cancelled=lambda: self._cancelled,
+            )
             self.finished.emit(result)
         except Exception as exc:
             self.failed.emit(str(exc))

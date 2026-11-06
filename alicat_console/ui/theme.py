@@ -245,6 +245,12 @@ GLASS_STYLE = """
     }
     QPushButton#quietButton:hover { background: #EEF3F9; }
 
+    QProgressBar {
+        background: #EEF2F7; border: none; border-radius: 3px;
+    }
+    QProgressBar::chunk {
+        background: #316CF4; border-radius: 3px;
+    }
     QStatusBar {
         background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
             stop:0 #F6FAF8, stop:0.48 #F7FAFC, stop:1 #F4F8FC);
