@@ -55,7 +55,7 @@ def main() -> int:
     return 0 if (
         result.get("warning")
         and result.get("card_warning_visible")
-        and result.get("card_height") == 136
+        and result.get("card_height") == 122
     ) else 1
 
 

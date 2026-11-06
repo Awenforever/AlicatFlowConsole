@@ -30,7 +30,7 @@ def main() -> int:
     app.processEvents()
     board = win.card_board
     assert len(board.cards) == 2, len(board.cards)
-    assert all(c.height() == 136 for c in board.cards.values())
+    assert all(c.height() == 98 for c in board.cards.values())
     first, second = list(board.cards.values())
     board._drop_at(first.device.id, 0, second.geometry().center().y() + 4)
     app.processEvents()

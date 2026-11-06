@@ -4,6 +4,7 @@ build/
 dist/
 runtime/
 runtime-*/
+verify-*/
 pip-*/
 artifacts/
 baseline/*.zip

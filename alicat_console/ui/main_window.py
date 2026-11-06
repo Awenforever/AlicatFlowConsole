@@ -1,7 +1,6 @@
-"""Main window: modern glass-like UI, dynamic Excel-to-device mapping."""
+"""Main window: modern scientific instrument console with dynamic device mapping."""
 from __future__ import annotations
 
-import html
 import math
 import time
 from collections import deque
@@ -15,33 +14,42 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QCursor, QAction, QColor, QDrag, QFont, QIcon, QKeySequence, QPainter,
-    QPalette, QPen, QPixmap, QPolygonF, QShortcut,
+    QPainterPath, QPalette, QPen, QPixmap, QPolygonF, QShortcut,
 )
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QFrame, QGraphicsOpacityEffect, QGridLayout,
-    QHeaderView, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
-    QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter,
-    QStyledItemDelegate, QTableWidget, QTableWidgetItem, QTextEdit,
-    QToolBar, QToolButton, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QFileDialog, QFrame, QGraphicsOpacityEffect,
+    QGridLayout, QHeaderView, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
+    QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter,
+    QStyledItemDelegate, QTableWidget, QTableWidgetItem, QToolBar,
+    QToolButton, QVBoxLayout, QWidget,
 )
 
+from .. import __version__
 from ..config import load_config, save_config
 from ..excel_loader import ExcelLoadError, load_workbook_data
 from ..models import (
     ApplyResult, AppConfig, Condition, ConnectionResult, DeviceConfig,
     DeviceSnapshot, MappingConfig, ShutResult, WorkbookData,
 )
+from ..experiment_stats import ExperimentStats
 from ..protocol import gas_matches, round_to_decimals
 from ..session import SessionLogger
 from ..supply import SupplyMonitor, SupplyWarning
 from ..worker import EngineWorker
+from .components import ContextStrip, SectionHeader, StatusStrip, pill, set_pill
 from .dialogs import (
     DeviceConfigDialog, DeviceScanDialog, DiagnosticsDialog, SettingsDialog,
 )
-from .trend import TrendStrip
+from .icons import alicat_mark_icon, alicat_mark_pixmap, icon, role_icon
+from .log_panel import LogPanel
 from .theme import (
     GLASS_STYLE, POPUP_STYLE, card_style, device_color, dim_color,
     mix_with_white, rgba, tint,
+)
+from .trend import FlowTrendChart, TrendPoint
+from .view_state import (
+    ROLE_LABELS, build_device_view_state, condition_status, format_measurement,
+    velocity_mps,
 )
 
 STATE_TEXT = {
@@ -63,40 +71,13 @@ def _fmt(value: float | None, digits: int = 3) -> str:
     return "—" if value is None else f"{value:.{digits}f}"
 
 
-def _velocity_mps(volumetric: float | None, unit: str,
-                  pipe_diameter_mm: float) -> float | None:
-    """Standard volumetric flow / pipe area, in m/s.
-
-    SCCM/SLPM etc. are converted as standard volumetric flow.  This is a
-    *standard* velocity estimate; actual local velocity depends on P/T and the
-    meter's reference conditions, so the UI labels it as v_std.
-    """
-    if volumetric is None or pipe_diameter_mm <= 0:
-        return None
-    factors = {
-        "SCCM": 1e-6 / 60.0,   # cm3/min -> m3/s
-        "CCM": 1e-6 / 60.0,
-        "SLPM": 1e-3 / 60.0,   # L/min -> m3/s
-        "LPM": 1e-3 / 60.0,
-        "CMM": 1.0 / 60.0,     # m3/min -> m3/s
-    }
-    factor = factors.get((unit or "").strip().upper())
-    if factor is None:
-        return None
-    radius_m = pipe_diameter_mm / 2000.0
-    area = math.pi * radius_m * radius_m
-    if area <= 0:
-        return None
-    return abs(volumetric) * factor / area
-
-
 class DragHandle(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setCursor(Qt.OpenHandCursor)
         self.setToolTip("按住拖动调整设备卡片顺序")
         self.setMouseTracking(True)
-        self.setFixedSize(18, 18)
+        self.setFixedSize(8, 18)
         self.setAttribute(Qt.WA_Hover, True)
         self._hover = False
 
@@ -111,54 +92,37 @@ class DragHandle(QWidget):
         super().leaveEvent(event)
 
     def paintEvent(self, _event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#667085" if self._hover else "#98A2B3"))
-        for row in range(3):
-            for col in range(2):
-                painter.drawEllipse(5 + col * 5, 4 + row * 4, 2, 2)
-        painter.end()
+        # The reference cards keep their surface clean; the narrow left edge
+        # remains an invisible drag affordance with a cursor/tooltip.
+        return
 
 
 class ViewToggleButton(QToolButton):
-    """Single icon button that flips list/grid; icon shows the next view."""
+    """Compact icon-only switch between list and grid."""
 
     toggled = Signal()
 
     def __init__(self, mode: str = "list", parent=None):
         super().__init__(parent)
-        self._mode = mode
-        self.setFixedSize(30, 26)
-        self.setAutoRaise(True)
-        self.setIconSize(QSize(18, 18))
+        self._mode = "grid" if mode == "grid" else "list"
+        self.setObjectName("viewFlip")
+        self.setFixedSize(34, 30)
+        self.setIconSize(QSize(17, 17))
         self.setCursor(Qt.PointingHandCursor)
-        self.clicked.connect(self.toggled.emit)
-        self.set_mode(mode)
+        self.setAutoRaise(True)
+        self.clicked.connect(self._flip)
+        self.set_mode(self._mode)
+
+    def _flip(self) -> None:
+        self.set_mode("grid" if self._mode == "list" else "list")
+        self.toggled.emit()
 
     def set_mode(self, mode: str) -> None:
         self._mode = "grid" if mode == "grid" else "list"
-        pix = QPixmap(18, 18)
-        pix.fill(Qt.transparent)
-        p = QPainter(pix)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#475467"))
-        if self._mode == "list":
-            # Current view is a list.
-            for r in range(3):
-                p.drawRoundedRect(QRectF(1, 2 + r * 5, 16, 2.5), 1.2, 1.2)
-        else:
-            # Current view is a grid.
-            for r in range(2):
-                for c in range(2):
-                    p.drawRoundedRect(QRectF(1 + c * 8, 1 + r * 8, 6, 6), 1.5, 1.5)
-        p.end()
-        self.setIcon(QIcon(pix))
-        self.setToolTip(
-            "当前列表视图，点击切换为网格"
-            if self._mode == "list" else "当前网格视图，点击切换为列表"
-        )
+        # Spring-like arrows plus the destination glyph communicate the flip.
+        self.setIcon(icon("list" if self._mode == "grid" else "grid",
+                          "#316CF4", 17))
+        self.setToolTip("切换到列表" if self._mode == "grid" else "切换到网格")
 
     @property
     def mode(self) -> str:
@@ -196,6 +160,20 @@ class CardBoard(QWidget):
             self._layout.setSpacing(8)
             self._layout.addStretch(1)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self._grid_cols = 2
+
+    def _columns(self) -> int:
+        if self.mode != "grid":
+            return 1
+        return 2 if self.width() >= 380 else 1
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self.mode == "grid":
+            cols = self._columns()
+            if cols != self._grid_cols:
+                self._grid_cols = cols
+                self._apply_order()
 
     def add_card(self, card: "DeviceCard") -> None:
         self.cards[card.device.id] = card
@@ -203,7 +181,7 @@ class CardBoard(QWidget):
         card.drag_handle.installEventFilter(self)
         card.installEventFilter(self)
         if self.mode == "grid":
-            self._layout.addWidget(card, 0, 0)
+            self._layout.addWidget(card, 0, 0, Qt.AlignHCenter)
         else:
             self._layout.insertWidget(max(0, self._layout.count() - 1), card)
 
@@ -237,8 +215,12 @@ class CardBoard(QWidget):
         for card in self.cards.values():
             self._layout.removeWidget(card)
         if self.mode == "grid":
+            cols = self._columns()
+            self._grid_cols = cols
             for i, device_id in enumerate(self._order):
-                self._layout.addWidget(self.cards[device_id], i // 2, i % 2)
+                self._layout.addWidget(
+                    self.cards[device_id], i // cols, i % cols, Qt.AlignHCenter
+                )
         else:
             for i, device_id in enumerate(self._order):
                 self._layout.insertWidget(i, self.cards[device_id])
@@ -292,9 +274,10 @@ class CardBoard(QWidget):
             return max(0, min(len(rest), index))
         slot_w = max(self.cards[d].width() for d in rest) + 8
         slot_h = max(self.cards[d].height() for d in rest) + 8
-        col = 0 if x < slot_w else 1
+        cols = self._columns()
+        col = min(cols - 1, max(0, int(x // slot_w)))
         row = max(0, int((y + 4) // slot_h))
-        return max(0, min(len(rest), row * 2 + col))
+        return max(0, min(len(rest), row * cols + col))
 
     def _drag_tick(self) -> None:
         device_id = self._drag_active_id
@@ -378,24 +361,79 @@ class CardBoard(QWidget):
         if new_order != self._order:
             self._order = new_order
             self._apply_order(animate=True)
+            self.order_changed.emit(list(self._order))
 
 
 class DeviceCellDelegate(QStyledItemDelegate):
-    """Draws a narrow color edge in each device column, matching the cards."""
+    """Identity rails, current-row marker and execution-status pills."""
+
+    STATUS_COLORS = {
+        "pending": ("#F2F4F7", "#475467"),
+        "running": ("#EFF4FF", "#1D4ED8"),
+        "applied": ("#ECFDF3", "#067647"),
+        "history": ("#F0FDF4", "#3F6212"),
+        "shut": ("#FFFAEB", "#B54708"),
+    }
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.device_colors: dict[int, str] = {}
+        self.status_column = -1
+        self.statuses: dict[int, object] = {}
+        self.current_row = -1
+        self.error_rows: set[int] = set()
+        self.warning_rows: set[int] = set()
 
     def paint(self, painter: QPainter, option, index) -> None:
         super().paint(painter, option, index)
-        color = self.device_colors.get(index.column())
-        if not color:
+        if index.column() == self.status_column:
+            status = self.statuses.get(index.row())
+            if status is None:
+                return
+            bg, fg = self.STATUS_COLORS.get(status.tone, self.STATUS_COLORS["pending"])
+            painter.save()
+            rect = option.rect.adjusted(3, 5, -3, -5)
+            pill = QRectF(rect.left() + max(0, (rect.width() - 68) / 2),
+                          rect.top(), 68, max(16, rect.height()))
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(bg))
+            painter.drawRoundedRect(pill, 7, 7)
+            painter.setPen(QColor(fg))
+            font = painter.font()
+            font.setPointSizeF(8.2)
+            font.setBold(status.tone in ("applied", "running", "shut"))
+            painter.setFont(font)
+            painter.drawText(pill, Qt.AlignCenter, status.label)
+            if index.row() in self.error_rows:
+                painter.setBrush(QColor("#DC2626"))
+                painter.drawEllipse(QPointF(pill.left() - 6, pill.center().y()), 2.2, 2.2)
+            elif index.row() in self.warning_rows:
+                painter.setBrush(QColor("#D97706"))
+                painter.drawEllipse(QPointF(pill.left() - 6, pill.center().y()), 2.2, 2.2)
+            if index.column() == 0 and index.row() == self.current_row:
+                painter.setBrush(QColor("#245FD8"))
+                painter.drawRoundedRect(
+                    QRectF(option.rect.left() + 2,
+                           option.rect.center().y() - 6, 4, 12), 2, 2
+                )
+            painter.restore()
             return
-        painter.save()
-        painter.fillRect(option.rect.left(), option.rect.top(), 4,
-                         option.rect.height(), QColor(color))
-        painter.restore()
+        color = self.device_colors.get(index.column())
+        if color:
+            painter.save()
+            rail = QColor(color)
+            rail.setAlpha(155)
+            painter.fillRect(option.rect.left(), option.rect.top(), 1,
+                             option.rect.height(), rail)
+            painter.restore()
+        if index.column() == 0 and index.row() == self.current_row:
+            painter.save()
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#245FD8"))
+            painter.drawRoundedRect(QRectF(option.rect.left() + 2,
+                                            option.rect.center().y() - 6,
+                                            4, 12), 2, 2)
+            painter.restore()
 
 
 class DeviceHeaderView(QHeaderView):
@@ -431,7 +469,7 @@ class DeviceHeaderView(QHeaderView):
                 painter.restore()
             return
         painter.save()
-        painter.fillRect(rect, tint(color, 0.88))
+        painter.fillRect(rect, tint(color, 0.94))
         painter.fillRect(rect.left(), rect.top(), 4, rect.height(), QColor(color))
         painter.setPen(QColor("#1D2939"))
         painter.setFont(self.font())
@@ -492,14 +530,14 @@ class FlowBar(QWidget):
         self.alarm = False
         self._phase = 0
         self._timer = QTimer(self)
-        self._timer.setInterval(250)
+        self._timer.setInterval(40)
         self._timer.timeout.connect(self._tick)
         self.setFixedHeight(10)
         self.setMinimumWidth(80)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
     def _tick(self) -> None:
-        self._phase = (self._phase + 1) % 8
+        self._phase = (self._phase + 0.16) % (math.pi * 2)
         self.update()
 
     def _sync_timer(self) -> None:
@@ -576,19 +614,25 @@ class FlowGauge(QWidget):
         self.status = "无数据"
         self.perfect = False
         self.alarm = False
+        self.alert_tone = ""
         self.show_setpoint_text = True
         self._phase = 0
         self._timer = QTimer(self)
-        self._timer.setInterval(250)
+        self._timer.setInterval(40)
         self._timer.timeout.connect(self._tick)
-        self.setMinimumHeight(104)
+        self.setMinimumHeight(72)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     def sizeHint(self) -> QSize:
-        return QSize(180, 118)
+        return QSize(180, 92)
+
+    def set_alert_tone(self, tone: str) -> None:
+        if tone != self.alert_tone:
+            self.alert_tone = tone
+            self.update()
 
     def _tick(self) -> None:
-        self._phase = (self._phase + 1) % 8
+        self._phase = (self._phase + 0.16) % (math.pi * 2)
         self.update()
 
     def _sync_timer(self) -> None:
@@ -621,69 +665,87 @@ class FlowGauge(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
-        cx, cy = w / 2, h * 0.79
-        radius = min(w * 0.42, h * 0.64)
+        cx, cy = w / 2, h * 0.78
+        radius = min(w * 0.42, h * 0.62)
         rect = QRectF(cx - radius, cy - radius, radius * 2, radius * 2)
+        stroke = 8 if w < 250 else 9
 
-        painter.setPen(QPen(QColor(185, 198, 216, 89), 9,
-                            Qt.SolidLine, Qt.RoundCap))
+        slot = QColor(185, 198, 216, 89)
+        if self.alert_tone == "error":
+            slot = QColor("#F8C9C4")
+        elif self.alert_tone == "warn":
+            slot = QColor("#FBE3A8")
+        painter.setPen(QPen(slot, stroke, Qt.SolidLine, Qt.RoundCap))
         painter.drawArc(rect, 180 * 16, -180 * 16)
         if self.af > 0:
-            painter.setPen(QPen(QColor(self.color), 9,
+            painter.setPen(QPen(QColor(self.color), stroke,
                                 Qt.SolidLine, Qt.RoundCap))
             painter.drawArc(rect, 180 * 16, -int(self.af * 180 * 16))
 
         if self.setpoint is not None and self.full_scale > 0:
             angle = math.radians(180 - 180 * self.sf)
-            p1 = (cx + (radius - 11) * math.cos(angle),
-                  cy - (radius - 11) * math.sin(angle))
-            p2 = (cx + (radius + 5) * math.cos(angle),
-                  cy - (radius + 5) * math.sin(angle))
+            p1 = (cx + (radius - 10) * math.cos(angle),
+                  cy - (radius - 10) * math.sin(angle))
+            p2 = (cx + (radius + 4) * math.cos(angle),
+                  cy - (radius + 4) * math.sin(angle))
             painter.setPen(QPen(QColor("#475467"), 1))
             painter.drawLine(QPointF(*p1), QPointF(*p2))
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor("#344054"))
             painter.drawPolygon(QPolygonF([
-                QPointF(p2[0], p2[1] - 3.2), QPointF(p2[0] + 3.2, p2[1]),
-                QPointF(p2[0], p2[1] + 3.2), QPointF(p2[0] - 3.2, p2[1]),
+                QPointF(p2[0], p2[1] - 3.0), QPointF(p2[0] + 3.0, p2[1]),
+                QPointF(p2[0], p2[1] + 3.0), QPointF(p2[0] - 3.0, p2[1]),
             ]))
             if self.perfect:
-                painter.setBrush(QColor(self.device_color))
-                for i in range(4):
-                    phase = self._phase * 0.55 + i * 1.55
-                    px = p2[0] + math.cos(phase) * 8
-                    py = p2[1] + math.sin(phase) * 8
-                    painter.drawEllipse(QPointF(px, py), 1.4, 1.4)
+                # A quiet sparkle halo around the setpoint marker.  It is a
+                # display-only cue, never a synthetic measurement.
+                for halo in (10.0, 6.5):
+                    glow = QColor(self.device_color)
+                    glow.setAlpha(24 if halo > 8 else 42)
+                    painter.setBrush(glow)
+                    painter.setPen(Qt.NoPen)
+                    painter.drawEllipse(QPointF(*p2), halo, halo)
+                for i in range(10):
+                    phase = self._phase + i * math.pi * 0.2
+                    orbit = 7.0 + 2.6 * math.sin(phase * 0.65 + i)
+                    alpha = int(95 + 110 * (0.5 + 0.5 * math.sin(
+                        phase + i * 1.7)))
+                    dot = QColor(self.device_color)
+                    dot.setAlpha(max(45, min(225, alpha)))
+                    painter.setBrush(dot)
+                    painter.setPen(Qt.NoPen)
+                    radius = 0.9 + 0.8 * (0.5 + 0.5 * math.sin(phase))
+                    painter.drawEllipse(
+                        QPointF(p2[0] + math.cos(phase) * orbit,
+                                p2[1] + math.sin(phase) * orbit),
+                        radius, radius,
+                    )
 
         font = QFont(self.font())
-        font.setPointSizeF(7.0)
-        font.setBold(False)
-        painter.setFont(font)
-        painter.setPen(QColor("#98A2B3"))
-        painter.drawText(QRectF(2, 1, 24, 12), Qt.AlignLeft | Qt.AlignVCenter, "0")
-        painter.drawText(QRectF(w - 82, 1, 80, 12),
-                         Qt.AlignRight | Qt.AlignVCenter, f"满量程 {self.full_scale:g}")
-
-        font.setPointSizeF(21)
+        font.setPointSizeF(19 if w < 250 else 21)
         font.setBold(True)
         painter.setFont(font)
         painter.setPen(QColor(self.color))
         actual_text = "—" if self.actual is None else _fmt(self.actual, 1)
-        painter.drawText(QRectF(0, cy - 49, w, 32), Qt.AlignCenter, actual_text)
+        painter.drawText(QRectF(0, cy - 40, w, 30), Qt.AlignCenter, actual_text)
 
-        font.setPointSizeF(8.5)
+        font.setPointSizeF(8.0 if w < 250 else 8.5)
         font.setBold(False)
         painter.setFont(font)
         painter.setPen(QColor("#667085"))
-        painter.drawText(QRectF(0, cy - 16, w, 15), Qt.AlignCenter, self.unit)
+        painter.drawText(QRectF(0, cy - 8, w, 14), Qt.AlignCenter, self.unit)
 
-        if self.show_setpoint_text:
-            font.setPointSizeF(9)
+        if self.full_scale > 0:
+            font.setPointSizeF(7.6)
+            font.setBold(False)
             painter.setFont(font)
-            painter.setPen(QColor("#344054"))
-            sp = "—" if self.setpoint is None else _fmt(self.setpoint, 1)
-            painter.drawText(QRectF(0, h - 17, w, 15), Qt.AlignCenter,
-                             f"设定 {sp} {self.unit}")
+            painter.setPen(QColor("#98A2B3"))
+            painter.drawText(
+                QRectF(max(0.0, w - 48.0), h - 15.0, 42.0, 12.0),
+                Qt.AlignRight | Qt.AlignVCenter,
+                f"{self.full_scale:g}",
+            )
+
         painter.end()
 
 
@@ -698,18 +760,24 @@ class SetpointInput(QLineEdit):
         self.setObjectName("setpointInput")
         self.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.setFixedHeight(22)
-        self.setToolTip("输入设定值；Enter 或 ✓ 确认，Esc 取消")
+        self.setToolTip("输入设定值；Enter 确认，Esc 取消")
         self.setStyleSheet(
             "QLineEdit#setpointInput {"
             " font-size:11px; font-family:'Cascadia Mono','Consolas',monospace;"
             " color:#101828; background:#FFFFFF;"
             " border:1px solid rgba(185,198,216,0.75); border-radius:6px;"
-            " padding:2px 5px; }"
+            " padding:2px 5px;"
+            " selection-background-color:#2F6FED; selection-color:#FFFFFF; }"
             "QLineEdit#setpointInput:focus {"
-            " border:2px solid #2F6FED; background:#FFFFFF; }"
+            " border:2px solid #2F6FED; background:#FFFFFF;"
+            " selection-background-color:#2F6FED; selection-color:#FFFFFF; }"
             "QLineEdit#setpointInput:disabled {"
             " color:#98A2B3; background:rgba(248,250,252,0.7); }"
         )
+        pal = self.palette()
+        pal.setColor(QPalette.Highlight, QColor("#2F6FED"))
+        pal.setColor(QPalette.HighlightedText, QColor("#FFFFFF"))
+        self.setPalette(pal)
 
     def focusInEvent(self, event) -> None:
         super().focusInEvent(event)
@@ -741,6 +809,7 @@ class SetpointEditor(QWidget):
         self.decimals = max(0, min(8, int(decimals)))
         self._value: float | None = None
         self._compact = compact
+        self._plain = False
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(3)
@@ -796,6 +865,31 @@ class SetpointEditor(QWidget):
         self.input.setFixedWidth(57 if compact else 78)
         self.setFixedHeight(24 if compact else 30)
 
+    def set_plain(self, plain: bool) -> None:
+        """Render the setpoint as typography, with an inline focus edit."""
+        self.caption.setVisible(False)
+        self.check.setVisible(False)
+        self._plain = plain
+        self.setFixedHeight(24)
+        self.input.setFixedWidth(66)
+        self.input.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.setFixedWidth(68)
+        if plain:
+            self.input.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            self.input.setStyleSheet(
+                "QLineEdit#setpointInput {"
+                " font-size:12px; font-weight:600;"
+                " font-family:'Cascadia Mono','Consolas',monospace;"
+                " color:#182235; background:transparent; border:none;"
+                " padding:0; }"
+                "QLineEdit#setpointInput:focus {"
+                " border:1px solid #316CF4; border-radius:4px;"
+                " background:#FFFFFF; padding:1px 4px;"
+                " selection-background-color:#2F6FED; selection-color:#FFFFFF; }"
+                "QLineEdit#setpointInput:disabled { color:#98A2B3;"
+                " background:transparent; }"
+            )
+
     def set_value(self, value: float | None, decimals: int | None = None) -> None:
         if decimals is not None:
             self.decimals = max(0, min(8, int(decimals)))
@@ -804,9 +898,15 @@ class SetpointEditor(QWidget):
             self.input.setText(
                 "" if value is None else f"{value:.{self.decimals}f}"
             )
+        if self._plain:
+            width = max(44, self.input.fontMetrics().horizontalAdvance(
+                self.input.text() or "0.000"
+            ) + 6)
+            self.input.setFixedWidth(width)
+            self.setFixedWidth(width + 2)
         self.input.setToolTip(
             f"输入设定值（{self.unit}）；精度 {self.decimals} 位；"
-            "Enter 或 ✓ 确认，Esc 取消"
+            "Enter 确认，Esc 取消"
         )
 
     def set_enabled(self, enabled: bool) -> None:
@@ -828,8 +928,57 @@ class SetpointEditor(QWidget):
         self.cancelled.emit()
 
 
+class RoleEmoji(QWidget):
+    """Small emoji-style role mark that also works without a colour emoji font."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._role = "unknown"
+        self.setFixedSize(15, 16)
+
+    def set_role(self, role: str) -> None:
+        self._role = role if role in ("fuel", "diluent", "coflow") else ""
+        self.setVisible(bool(self._role))
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        if self._role == "fuel":
+            p.setBrush(QColor("#F97316"))
+            flame = QPainterPath()
+            flame.moveTo(7.5, 2.0)
+            flame.cubicTo(11.5, 5.3, 12.5, 8.0, 10.3, 11.5)
+            flame.cubicTo(9.1, 13.3, 5.6, 14.0, 3.6, 11.2)
+            flame.cubicTo(1.6, 8.4, 4.0, 6.0, 6.4, 3.8)
+            flame.cubicTo(6.1, 6.2, 7.2, 7.8, 8.3, 8.7)
+            flame.cubicTo(8.8, 6.4, 8.0, 4.2, 7.5, 2.0)
+            p.drawPath(flame)
+            p.setBrush(QColor("#FBBF24"))
+            p.drawEllipse(QPointF(7.4, 10.3), 1.5, 2.1)
+        elif self._role == "diluent":
+            drop = QPainterPath()
+            drop.moveTo(7.5, 2.0)
+            drop.cubicTo(12.0, 7.0, 11.5, 13.2, 7.5, 13.2)
+            drop.cubicTo(3.5, 13.2, 3.0, 7.0, 7.5, 2.0)
+            p.setBrush(QColor("#38BDF8"))
+            p.drawPath(drop)
+            p.setBrush(QColor("#BAE6FD"))
+            p.drawEllipse(QPointF(6.2, 7.8), 1.2, 1.8)
+        elif self._role == "coflow":
+            p.setPen(QPen(QColor("#14B8A6"), 1.6, Qt.SolidLine,
+                          Qt.RoundCap, Qt.RoundJoin))
+            for y, x in ((5.0, 2.0), (8.0, 4.2), (11.0, 3.0)):
+                path = QPainterPath()
+                path.moveTo(x, y)
+                path.cubicTo(x + 4, y - 2.5, x + 7, y + 2.5, 13.0, y)
+                p.drawPath(path)
+        p.end()
+
+
 class DeviceCard(QFrame):
-    """List card or half-gauge grid card for one device."""
+    """Instrument channel card; list and grid share one data state."""
 
     configure_requested = Signal(str)
     gas_change_requested = Signal(str, str)
@@ -843,6 +992,7 @@ class DeviceCard(QFrame):
                  source_columns: list[tuple[str, str]] | None = None,
                  view_mode: str = "list",
                  tolerance_pct: float = 2.0,
+                 trend_window_s: float = 60.0,
                  parent=None):
         super().__init__(parent)
         self.device = device
@@ -851,58 +1001,16 @@ class DeviceCard(QFrame):
         self.source_columns = list(source_columns or [])
         self.view_mode = view_mode if view_mode in ("list", "grid") else "list"
         self.tolerance_pct = tolerance_pct
+        self.trend_window_s = trend_window_s
         self.is_grid = self.view_mode == "grid"
         self.mapping: MappingConfig | None = None
         self._accent = self.color
         self._editing = False
-        self._warning_key = ""
+        self._state = None
         self.setObjectName("deviceCard")
         self.setStyleSheet(card_style(self.color))
-        # Fixed heights prevent status text/warnings from making cards grow.
-        self.setFixedHeight(198 if self.is_grid else 136)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(13, 8, 13, 7)
-        layout.setSpacing(2)
-
-        top = QHBoxLayout()
-        top.setSpacing(4 if self.is_grid else 7)
-        self.gas_button = QToolButton(self)
-        self.gas_button.setObjectName("gasButton")
-        self.gas_button.setPopupMode(QToolButton.InstantPopup)
-        self.gas_button.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        self.gas_button.setCursor(Qt.PointingHandCursor)
-        self.gas_button.setAutoRaise(True)
-        self.gas_button.setText(device.gas or "气体")
-        self.gas_button.setToolTip(
-            "点击选择该设备的气体；菜单底部可打开设备与来源列设置"
-        )
-        self.gas_button.setStyleSheet(
-            "QToolButton#gasButton { border:none; background:transparent;"
-            f" font-weight:700; font-size:{15 if self.is_grid else 16}px; color:#101828; padding:0 1px; }}"
-            "QToolButton#gasButton::menu-indicator { width:10px; }"
-        )
-        self._build_gas_menu(device)
-        identity_text = (
-            f"· {device.unit_id} · {self.port_label}" if self.is_grid
-            else f"· Unit {device.unit_id} · {self.port_label}"
-        )
-        self.identity = QLabel(identity_text)
-        self.identity.setStyleSheet(
-            "font-size:9px; color:#98A2B3;" if self.is_grid
-            else "font-size:10px; color:#98A2B3;"
-        )
-        self.identity.setToolTip(
-            f"Unit ID {device.unit_id}；串口 {self.port_label}（未填 COM 时自动匹配）；"
-            f"满量程 {device.full_scale:g} {device.unit}；"
-            f"设定精度 {device.decimals} 位；配置气体 {device.gas or '—'}"
-            + (f"；备注 {device.notes}" if device.notes else "")
-        )
-        self.state = QLabel()
-        self.state.setFixedSize(8, 8)
-        self.state.setToolTip("离线")
-        self.state.setStyleSheet("background:#98A2B3; border-radius:4px;")
         self.drag_handle = DragHandle(self)
         self.source_btn = QToolButton(self)
         self.source_btn.setCheckable(True)
@@ -915,22 +1023,82 @@ class DeviceCard(QFrame):
         self.source_btn.setStyleSheet(
             "QToolButton#sourceButton { border:none; background:transparent;"
             " border-radius:4px; padding:0; }"
-            "QToolButton#sourceButton:hover { background:rgba(152,162,179,0.18); }"
-            "QToolButton#sourceButton:pressed { background:rgba(47,111,237,0.20); }"
-            "QToolButton#sourceButton:checked { background:rgba(47,111,237,0.20); }"
+            "QToolButton#sourceButton:hover { background:#F2F4F7; }"
+            "QToolButton#sourceButton:pressed { background:#E9EEF5; }"
+            "QToolButton#sourceButton:checked { background:#EFF4FF; }"
         )
         self.source_btn.setObjectName("sourceButton")
         self._set_source_icon()
         self.source_btn.clicked.connect(
             lambda: self.source_pick_requested.emit(self.device.id)
         )
-        top.addWidget(self.drag_handle)
-        top.addWidget(self.source_btn)
-        top.addWidget(self.gas_button)
-        top.addWidget(self.identity)
-        top.addStretch(1)
-        top.addWidget(self.state)
-        layout.addLayout(top)
+        self.source_btn.setVisible(False)
+
+        self.role_mark = QLabel()
+        self.role_mark.setFixedSize(18, 18)
+        self.role_mark.setAlignment(Qt.AlignCenter)
+        self.role_text = QLabel(ROLE_LABELS.get(
+            (device.role or "unknown").lower(), ROLE_LABELS["unknown"]
+        ))
+        self.role_text.setStyleSheet(
+            "background:#F2F4F7; color:#667085; border-radius:5px;"
+            " padding:1px 5px; font-size:9px; font-weight:600;"
+        )
+        self.role_mark.setVisible(False)
+        self.role_text.setVisible(False)
+        self._refresh_role()
+
+        self.gas_button = QToolButton(self)
+        self.gas_button.setObjectName("gasButton")
+        self.gas_button.setPopupMode(QToolButton.InstantPopup)
+        self.gas_button.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.gas_button.setCursor(Qt.PointingHandCursor)
+        self.gas_button.setAutoRaise(True)
+        self.gas_button.setText(device.gas or "气体")
+        self.gas_button.setToolTip(
+            "点击选择该设备的气体；来源列和设备设置在三竖线菜单中"
+        )
+        self.gas_button.setStyleSheet(
+            "QToolButton#gasButton { border:none; background:transparent;"
+            " font-weight:700; font-size:15px; color:#182235; padding:0 1px; }"
+            "QToolButton#gasButton::menu-indicator { width:9px; }"
+        )
+        self._build_gas_menu(device)
+
+        identity_text = (
+            f"Unit {device.unit_id}" if self.is_grid
+            else f"Unit {device.unit_id} · {self.port_label}"
+        )
+        self.identity = QLabel(identity_text)
+        self.identity.setStyleSheet("font-size:9.5px; color:#98A2B3;")
+        self.identity.setToolTip(
+            f"Unit ID {device.unit_id}；串口 {self.port_label}（未填 COM 时自动匹配）；"
+            f"满量程 {device.full_scale:g} {device.unit}；"
+            f"设定精度 {device.decimals} 位；配置气体 {device.gas or '—'}"
+            + (f"；备注 {device.notes}" if device.notes else "")
+        )
+        self.state = QLabel()
+        self.state.setFixedSize(10, 10)
+        self.state.setToolTip("离线")
+        self.state.setStyleSheet("background:#98A2B3; border-radius:5px;")
+        self.status_badge = QLabel("离线")
+        self.status_badge.setStyleSheet(
+            "background:#F2F4F7; color:#475467; border-radius:8px;"
+            " padding:2px 8px; font-size:9.5px; font-weight:600;"
+        )
+        self.menu_btn = QToolButton(self)
+        self.menu_btn.setObjectName("cardMenu")
+        self.menu_btn.setIcon(icon("more", "#667085", 16))
+        self.menu_btn.setIconSize(QSize(16, 16))
+        self.menu_btn.setFixedSize(24, 24)
+        self.menu_btn.setAutoRaise(True)
+        self.menu_btn.setCursor(Qt.PointingHandCursor)
+        self.menu_btn.setToolTip("更多")
+        self.menu_btn.setPopupMode(QToolButton.InstantPopup)
+        self.menu_btn.setStyleSheet(
+            "QToolButton#cardMenu::menu-indicator { image: none; width: 0; height: 0; }"
+        )
+        self._build_card_menu()
 
         self.setpoint_box = SetpointEditor(
             device.unit, device.decimals, compact=self.is_grid, parent=self
@@ -940,65 +1108,284 @@ class DeviceCard(QFrame):
         )
         self.setpoint_box.editing_changed.connect(self._on_manual_focus)
         self.setpoint_box.cancelled.connect(self._cancel_manual_edit)
+        if not self.is_grid:
+            self.setpoint_box.set_plain(True)
+        else:
+            self.setpoint_box.set_plain(True)
+            self.setpoint_box.setVisible(True)
 
+        self.actual: QLabel | None = None
+        self.unit: QLabel | None = None
+        self.telemetry = QLabel("P —  ·  Qv —")
+        self.telemetry.setStyleSheet("font-size:9.5px; color:#98A2B3;")
+        self.telemetry.setToolTip("P/Qv 来自设备帧；Qv 单位不单独回报。")
+        self.trend = FlowTrendChart(
+            self.color, self, compact=self.is_grid, window_s=trend_window_s
+        )
         self.flow_bar: FlowBar | None = None
         self.gauge: FlowGauge | None = None
-        if self.is_grid:
-            self.gauge = FlowGauge(self)
-            self.gauge.show_setpoint_text = False
-            layout.addWidget(self.gauge, 1)
-        else:
-            actual_row = QHBoxLayout()
-            actual_row.setSpacing(5)
-            actual_row.setAlignment(Qt.AlignVCenter)
-            self.actual = QLabel("—")
-            self.actual.setStyleSheet(
-                f"font-size:26px; font-weight:600; color:{self.color};"
-                "font-family:'Cascadia Mono','Consolas',monospace;"
-            )
-            self.actual.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
-            self.unit = QLabel(device.unit)
-            self.unit.setStyleSheet("font-size:10.5px; color:#667085;")
-            self.unit.setAlignment(Qt.AlignVCenter)
-            actual_row.addWidget(self.actual)
-            actual_row.addWidget(self.unit)
-            actual_row.addStretch(1)
-            actual_row.addWidget(self.setpoint_box)
-            layout.addLayout(actual_row)
-
-            self.flow_bar = FlowBar(self)
-            layout.addWidget(self.flow_bar)
-
-        self.telemetry = QLabel("P —  ·  T —  ·  Qv —")
-        self.telemetry.setStyleSheet("font-size:10px; color:#667085;")
-        self.telemetry.setToolTip("P/T 单位以设备设置为准；Qv 为体积流量，不单独标单位。")
-        if self.is_grid:
-            self.telemetry.setAlignment(Qt.AlignCenter)
-            self.telemetry.setWordWrap(True)
-        layout.addWidget(self.telemetry)
-
-        # Kept as data holders for diagnostics/tooltips, but deliberately not
-        # placed in the card layout: the card must never grow on a warning.
+        self.alert = QLabel("")
+        self.alert.setWordWrap(True)
+        self.alert.setVisible(False)
+        self.alert.setStyleSheet(
+            "background:#FFFAEB; color:#B54708; border-radius:6px;"
+            " padding:3px 7px; font-size:9.5px;"
+        )
+        # Compatibility holders used by older diagnostics/tests.
         self.warning = QLabel("")
         self.warning.setVisible(False)
         self.notes = QLabel("")
         self.notes.setVisible(False)
 
-        self.trend = TrendStrip(self.color, self)
-        trend_row = QHBoxLayout()
-        trend_row.setContentsMargins(0, 0, 0, 0)
-        trend_row.setSpacing(3)
-        trend_row.addWidget(self.trend, 1)
         if self.is_grid:
-            trend_row.addWidget(self.setpoint_box, 0, Qt.AlignVCenter)
-        layout.addLayout(trend_row)
+            self._build_grid()
+        else:
+            self._build_list()
+        self._refresh_role()
+        self._sync_height()
+
+    # ------------------------------------------------------------------
+    def _build_card_menu(self) -> None:
+        menu = QMenu(self.menu_btn)
+        menu.setStyleSheet(POPUP_STYLE)
+        source = menu.addAction(icon("source", "#475467", 14),
+                                "选择数据来源列")
+        source.triggered.connect(
+            lambda: self.source_pick_requested.emit(self.device.id)
+        )
+        advanced = menu.addAction(icon("settings", "#475467", 14),
+                                  "设备设置")
+        advanced.triggered.connect(
+            lambda: self.configure_requested.emit(self.device.id)
+        )
+        menu.addSeparator()
+        copy_action = menu.addAction(icon("copy", "#475467", 14),
+                                     "复制设备标识")
+        copy_action.triggered.connect(self._copy_identity)
+        self.menu_btn.setMenu(menu)
+
+    def _copy_identity(self) -> None:
+        QApplication.clipboard().setText(
+            f"{self.device.gas or '—'} · Unit {self.device.unit_id}"
+            f" · {self.port_label}"
+        )
+
+    def enterEvent(self, event) -> None:
+        super().enterEvent(event)
+        if hasattr(self, "drag_handle"):
+            self.drag_handle.setVisible(True)
+
+    def leaveEvent(self, event) -> None:
+        super().leaveEvent(event)
+        if hasattr(self, "drag_handle"):
+            self.drag_handle.setVisible(False)
+
+    def _build_top(self, layout: QVBoxLayout) -> None:
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(6)
+        top.addWidget(self.drag_handle)
+        self.drag_handle.setVisible(False)
+        top.addWidget(self.state)
+        top.addWidget(self.gas_button)
+        self.role_emoji = RoleEmoji()
+        self.role_emoji.setToolTip("实验角色")
+        top.addWidget(self.role_emoji)
+        top.addWidget(self.identity)
+        top.addStretch(1)
+        self.status_badge.setVisible(False)
+        top.addWidget(self.menu_btn)
+        self._top_row = top
+        layout.addLayout(top)
+
+    def _build_list(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(11, 16, 11, 18)
+        root.setSpacing(1)
+        self._build_top(root)
+
+        # Temperature and velocity are secondary metadata: keep them in the
+        # top-right so the trend chart can use the full lower body.
+        top_meta = QHBoxLayout()
+        top_meta.setContentsMargins(0, 0, 0, 0)
+        top_meta.setSpacing(4)
+        temp_icon = QLabel()
+        temp_icon.setPixmap(icon("thermometer", "#EF4444", 12).pixmap(12, 12))
+        temp_icon.setFixedSize(13, 13)
+        self.temp_label = QLabel("气体温度 —")
+        self.temp_label.setStyleSheet("font-size:10.4px; color:#667085;")
+        wind_icon = QLabel()
+        wind_icon.setPixmap(icon("wind", "#3B82F6", 12).pixmap(12, 12))
+        wind_icon.setFixedSize(13, 13)
+        self.velocity_label = QLabel("估算流速 —")
+        self.velocity_label.setStyleSheet("font-size:10.4px; color:#667085;")
+        top_meta.addWidget(temp_icon)
+        top_meta.addWidget(self.temp_label)
+        top_meta.addSpacing(5)
+        top_meta.addWidget(wind_icon)
+        top_meta.addWidget(self.velocity_label)
+        self._top_row.insertLayout(self._top_row.count() - 1, top_meta)
+
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(12)
+
+        value_col = QVBoxLayout()
+        value_col.setContentsMargins(0, 0, 0, 0)
+        value_col.setSpacing(1)
+        value_label = QLabel("实际流量")
+        value_label.setObjectName("cardLabel")
+        value_col.addStretch(1)
+        value_col.addWidget(value_label)
+        actual_row = QHBoxLayout()
+        actual_row.setContentsMargins(0, 0, 0, 0)
+        actual_row.setSpacing(4)
+        self.actual = QLabel("—")
+        self.actual.setStyleSheet(
+            f"font-size:20px; font-weight:600; color:{self.color};"
+            " font-family:'Cascadia Mono','Consolas',monospace;"
+        )
+        self.unit = QLabel(self.device.unit.lower())
+        self.unit.setStyleSheet("font-size:9.5px; color:#667085;")
+        actual_row.addWidget(self.actual)
+        actual_row.addWidget(self.unit, 0, Qt.AlignBottom)
+        actual_row.addStretch(1)
+        value_col.addLayout(actual_row)
+        body.addLayout(value_col, 4)
+
+        setpoint_col = QVBoxLayout()
+        setpoint_col.setContentsMargins(0, 0, 0, 0)
+        setpoint_col.setSpacing(1)
+        self.setpoint_caption = QLabel("设定流量")
+        self.setpoint_caption.setObjectName("cardLabel")
+        setpoint_col.addStretch(1)
+        setpoint_col.addWidget(self.setpoint_caption)
+        setpoint_row = QHBoxLayout()
+        setpoint_row.setContentsMargins(0, 0, 0, 0)
+        setpoint_row.setSpacing(4)
+        setpoint_row.addWidget(self.setpoint_box, 0)
+        self.setpoint_unit = QLabel(self.device.unit.lower())
+        self.setpoint_unit.setStyleSheet("font-size:9.5px; color:#667085;")
+        setpoint_row.addWidget(self.setpoint_unit, 0, Qt.AlignBottom)
+        setpoint_row.addStretch(1)
+        setpoint_col.addLayout(setpoint_row)
+        body.addLayout(setpoint_col, 4)
+
+        self.trend.setMinimumWidth(90)
+        self.trend.setMinimumHeight(28)
+        self.trend.setMaximumHeight(16777215)
+        self.trend.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        body.addWidget(self.trend, 7)
+        root.addLayout(body)
+        root.addWidget(self.alert)
+        self.telemetry.setVisible(False)
+
+    def _build_grid(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(9, 6, 9, 5)
+        root.setSpacing(0)
+        self._build_top(root)
+        self.trend.setVisible(False)
+        scale_row = QHBoxLayout()
+        scale_row.setContentsMargins(0, 0, 0, 0)
+        scale_row.setSpacing(6)
+        self.grid_setpoint = QLabel("设定")
+        self.grid_setpoint.setStyleSheet(
+            "font-size:9px; color:#667085; padding-top:1px;"
+        )
+        self.grid_setpoint.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.grid_setpoint.setFixedHeight(16)
+        self.grid_setpoint.setFixedWidth(26)
+        self.grid_scale = QLabel("")
+        self.grid_scale.setVisible(False)
+        self.setpoint_box.setFixedHeight(24)
+        self.setpoint_box.set_plain(True)
+        self.setpoint_box.setVisible(True)
+        self.setpoint_box.input.setStyleSheet(
+            "QLineEdit#setpointInput {"
+            " font-size:14px; font-weight:600;"
+            " font-family:'Cascadia Mono','Consolas',monospace;"
+            " color:#182235; background:transparent; border:none;"
+            " padding:0; }"
+            "QLineEdit#setpointInput:focus {"
+            " border:1px solid #316CF4; border-radius:4px;"
+            " background:#FFFFFF; padding:1px 4px;"
+            " selection-background-color:#2F6FED; selection-color:#FFFFFF; }"
+            "QLineEdit#setpointInput:disabled { color:#98A2B3;"
+            " background:transparent; }"
+        )
+        self.setpoint_box.input.setFixedWidth(88)
+        self.setpoint_box.setFixedWidth(90)
+        self.grid_setpoint_unit = QLabel(self.device.unit.lower())
+        self.grid_setpoint_unit.setStyleSheet(
+            "font-size:8.5px; color:#98A2B3; padding-top:3px;"
+        )
+        scale_row.addWidget(self.grid_setpoint, 0)
+        scale_row.addWidget(self.setpoint_box, 0)
+        scale_row.addWidget(self.grid_setpoint_unit, 0)
+        scale_row.addStretch(1)
+        root.addLayout(scale_row)
+        self.gauge = FlowGauge(self)
+        self.gauge.show_setpoint_text = False
+        root.addWidget(self.gauge, 1)
+        meta_row = QHBoxLayout()
+        meta_row.setContentsMargins(0, 0, 0, 0)
+        meta_row.setSpacing(4)
+        temp_icon = QLabel()
+        temp_icon.setPixmap(icon("thermometer", "#EF4444", 10).pixmap(10, 10))
+        temp_icon.setFixedSize(11, 11)
+        self.temp_label = QLabel("气体温度 —")
+        self.temp_label.setStyleSheet("font-size:8.5px; color:#667085;")
+        wind_icon = QLabel()
+        wind_icon.setPixmap(icon("wind", "#3B82F6", 10).pixmap(10, 10))
+        wind_icon.setFixedSize(11, 11)
+        self.velocity_label = QLabel("估算流速 —")
+        self.velocity_label.setStyleSheet("font-size:8.5px; color:#667085;")
+        meta_row.addStretch(1)
+        meta_row.addWidget(temp_icon)
+        meta_row.addWidget(self.temp_label)
+        meta_row.addSpacing(3)
+        meta_row.addWidget(wind_icon)
+        meta_row.addWidget(self.velocity_label)
+        meta_row.addStretch(1)
+        root.addLayout(meta_row)
+        self.telemetry.setVisible(False)
+
+    def _sync_height(self) -> None:
+        if self.is_grid:
+            self.setFixedHeight(160)
+            self.setMaximumWidth(230)
+            return
+        height = 98
+        if self.alert.isVisible():
+            height = 122
+        self.setFixedHeight(height)
+
+    def _refresh_role(self) -> None:
+        role = (self.device.role or "unknown").strip().lower()
+        label = ROLE_LABELS.get(role, ROLE_LABELS["unknown"])
+        self.role_mark.setPixmap(
+            role_icon(role, dim_color(self.color, 0.18), 16).pixmap(16, 16)
+        )
+        self.role_mark.setToolTip(f"实验角色：{label}")
+        if hasattr(self, "role_text"):
+            self.role_text.setText(label)
+        if hasattr(self, "role_emoji"):
+            self.role_emoji.set_role(role)
+            self.role_emoji.setToolTip(f"实验角色：{label}")
 
     def set_trend(self, history) -> None:
-        if not hasattr(self, "trend"):
-            return
-        flow = [entry[1] for entry in history]
-        temperature = [entry[2] for entry in history]
-        self.trend.set_series(flow, temperature)
+        points = []
+        for entry in history:
+            if isinstance(entry, TrendPoint):
+                points.append(entry)
+            elif len(entry) >= 3:
+                t, actual, temp = entry[0], entry[1], entry[2]
+                points.append(TrendPoint(float(t), actual, None, temp,
+                                         actual is not None))
+            elif len(entry) >= 2:
+                points.append(TrendPoint(float(entry[0]), entry[1], None))
+        self.trend.set_history(points)
 
     def _set_source_icon(self, active: bool = False) -> None:
         pix = QPixmap(16, 16)
@@ -1051,8 +1438,8 @@ class DeviceCard(QFrame):
         palette.setColor(QPalette.Text, QColor("#1D2939"))
         palette.setColor(QPalette.WindowText, QColor("#1D2939"))
         palette.setColor(QPalette.ButtonText, QColor("#1D2939"))
-        palette.setColor(QPalette.Highlight, QColor("#EEF4FF"))
-        palette.setColor(QPalette.HighlightedText, QColor("#175CD3"))
+        palette.setColor(QPalette.Highlight, QColor("#EFF4FF"))
+        palette.setColor(QPalette.HighlightedText, QColor("#1D4ED8"))
         menu.setPalette(palette)
         self._gas_menu = menu
         gases = ["CH4", "C2H4", "N2", "Air", "CO2", "Ar", "H2", "O2", "He"]
@@ -1069,31 +1456,7 @@ class DeviceCard(QFrame):
                     lambda: self.gas_change_requested.emit(self.device.id, g),
                 )
             )
-        menu.addSeparator()
-        source_menu = menu.addMenu("数据来源列")
-        source_menu.setStyleSheet(POPUP_STYLE)
-        source_menu.setPalette(menu.palette())
-        self._source_menu = source_menu
-        choices = list(self.source_columns)
-        current_col = self.mapping.column if self.mapping else ""
-        if current_col and current_col not in [c[0] for c in choices]:
-            choices.append((current_col, self.mapping.header if self.mapping else current_col))
-        for letter, header in choices:
-            action = source_menu.addAction(f"{letter} — {header}")
-            action.setCheckable(True)
-            action.setChecked(letter == current_col)
-            action.triggered.connect(
-                lambda _checked=False, c=letter, h=header: QTimer.singleShot(
-                    0,
-                    lambda: self.source_change_requested.emit(self.device.id, c, h),
-                )
-            )
-        advanced = menu.addAction("设备与来源列设置…")
-        advanced.triggered.connect(
-            lambda: QTimer.singleShot(
-                0, lambda: self.configure_requested.emit(self.device.id)
-            )
-        )
+        menu.setWindowFlag(Qt.NoDropShadowWindowHint, True)
         self.gas_button.setMenu(menu)
 
     def _set_accent(self, accent: str) -> None:
@@ -1121,172 +1484,138 @@ class DeviceCard(QFrame):
         self._build_gas_menu(self.device)
 
     def _base_height(self) -> int:
-        return 198 if self.is_grid else 136
+        return 160 if self.is_grid else 98
 
     def _set_state_dot(self, color: str, tooltip: str) -> None:
-        self.state.setStyleSheet(
-            f"background:{color}; border-radius:4px;"
-        )
+        self.state.setStyleSheet(f"background:{color}; border-radius:5px;")
         self.state.setToolTip(tooltip)
 
     def set_connecting(self) -> None:
-        self._set_state_dot("#2F6FED", "正在连接")
+        self._set_state_dot("#316CF4", "正在连接")
+        self.status_badge.setVisible(False)
+        self.status_badge.setText("● 连接中")
+        self.status_badge.setStyleSheet(
+            "background:#EFF4FF; color:#1D4ED8; border-radius:7px;"
+            " padding:2px 6px; font-size:9.5px; font-weight:600;"
+        )
 
     def update_snapshot(self, snap: DeviceSnapshot | None,
                         target: float | None,
                         supply_warning=None) -> None:
-        setpoint = snap.setpoint if snap else None
-        self.setpoint_box.set_value(setpoint, self.device.decimals)
-        self.setpoint_box.setToolTip(
-            f"输入设定值（{self.device.unit}）；精度 {self.device.decimals} 位；"
-            f"Excel 目标 {_fmt(target)}；满量程 "
-            f"{self.device.full_scale:g} {self.device.unit}；Enter 或 ✓ 确认"
+        state = build_device_view_state(
+            self.device, snap, target, supply_warning, self.tolerance_pct
         )
+        self._state = state
         self.gas_button.setText(self.device.gas or "气体")
         self.gas_button.setToolTip(
             f"配置气体 {self.device.gas or '—'}"
             + (f"；设备回读 {snap.gas}" if snap and snap.gas else "")
-            + "；点击选择气体，菜单底部打开设备与来源列设置。"
+            + "；点击选择气体；来源列和设备设置在三竖线菜单中。"
         )
-
-        if snap is None:
-            self._set_state_dot("#98A2B3", "离线：暂无回读")
+        if state.online:
+            self.setpoint_box.set_value(state.setpoint, self.device.decimals)
+        else:
             self.setpoint_box.set_value(None, self.device.decimals)
-            if self.flow_bar is not None:
-                self.flow_bar.set_values(
-                    None, None, self.device.full_scale, self.tolerance_pct, self.color
-                )
-            if self.gauge is not None:
-                self.gauge.set_values(None, None, self.device.full_scale,
-                                      self.tolerance_pct, self.device.unit, self.color)
-            if hasattr(self, "actual"):
-                self.actual.setText("—")
-            self.warning.setText("")
-            self.notes.setText("")
-            self.telemetry.setText("P —  ·  T —  ·  Qv —")
-            return
-
-        mismatch = bool(snap.online and snap.gas and self.device.gas
-                        and not gas_matches(self.device.gas, snap.gas))
-        critical = bool(snap.critical_status)
-        dev_pct: float | None = None
-        if snap.mass_flow is not None and snap.setpoint is not None:
-            if abs(snap.setpoint) < 1e-12:
-                dev_pct = (abs(snap.mass_flow) / max(self.device.full_scale, 1e-9)
-                           * 100.0)
-            else:
-                dev_pct = (abs(snap.mass_flow - snap.setpoint)
-                           / abs(snap.setpoint) * 100.0)
-        dev_limit = max(8.0, self.tolerance_pct * 2)
-        velocity = _velocity_mps(
-            snap.volumetric_flow, self.device.unit, self.device.pipe_diameter_mm
+        self.setpoint_box.setToolTip(
+            f"输入设定值（{self.device.unit}）；精度 {self.device.decimals} 位；"
+            f"Excel 目标 {_fmt(target)}；满量程 "
+            f"{self.device.full_scale:g} {self.device.unit}；Enter 确认"
         )
 
-        if snap.online:
-            if mismatch:
-                state, color = "气体不一致", "#F04438"
-            elif critical:
-                state, color = "设备故障", "#F04438"
-            elif snap.error:
-                state, color = "通讯异常", "#F04438"
-            elif dev_pct is not None and dev_pct > dev_limit:
-                state, color = f"流量异常 {dev_pct:.0f}%", "#F04438"
-            else:
-                state, color = "在线", "#12B76A"
-            self._set_state_dot(color, state)
-        else:
-            if snap.retry_count:
-                wait = f" · {snap.next_retry_s:.0f}s 后重试" if snap.next_retry_s is not None else ""
-                self._set_state_dot("#2F6FED", f"重连中{wait}")
-            else:
-                self._set_state_dot("#98A2B3", f"离线{('：' + snap.error) if snap.error else ''}")
+        tone_colors = {
+            "ok": "#12B76A", "warn": "#D97706", "error": "#F04438",
+            "connecting": "#316CF4", "muted": "#98A2B3",
+        }
+        dot = tone_colors.get(state.status_tone, "#98A2B3")
+        self._set_state_dot(dot, state.status_text + ("\n" + "\n".join(state.alarms)
+                                                     if state.alarms else ""))
+        badge_tone = {"ok": "ok", "warn": "warn", "error": "error",
+                      "connecting": "info", "muted": "muted"}.get(state.status_tone)
+        if badge_tone:
+            bg, fg = {
+                "ok": ("#ECFDF3", "#067647"),
+                "warn": ("#FFFAEB", "#B54708"),
+                "error": ("#FEF3F2", "#B42318"),
+                "info": ("#EFF4FF", "#1D4ED8"),
+                "muted": ("#F2F4F7", "#475467"),
+            }[badge_tone]
+            badge_text = (
+                "● 告警" if state.warning_text else
+                ("● 异常" if state.status_tone == "error"
+                 else f"● {state.status_text}")
+            )
+            self.status_badge.setText(badge_text)
+            self.status_badge.setStyleSheet(
+                f"background:{bg}; color:{fg}; border-radius:7px;"
+                " padding:2px 6px; font-size:9.5px; font-weight:600;"
+            )
+        # Both views use a single unlabelled status light to the left of the
+        # gas name; the text badge is no longer part of the card.
+        self.status_badge.setVisible(False)
 
-        if hasattr(self, "actual"):
-            self.actual.setText(_fmt(snap.mass_flow))
-        if self.flow_bar is not None:
-            self.flow_bar.set_values(snap.mass_flow, snap.setpoint,
-                                     self.device.full_scale, self.tolerance_pct,
-                                     self.color)
+        if self.is_grid:
+            self._update_grid(state, snap)
+        else:
+            self._update_list(state, snap)
+        self.alert.setVisible(bool(state.warning_text or state.alarms) and not self.is_grid)
+        self.alert.setText(
+            "疑似供气异常 · " + state.warning_text.replace("疑似供气异常：", "")
+            if state.warning_text else (state.alarms[0] if state.alarms else "")
+        )
+        self.alert.setStyleSheet(
+            "background:#FFFAEB; color:#B54708; border-radius:6px;"
+            " padding:3px 7px; font-size:9.5px;"
+            if state.warning_text or state.status_tone != "error"
+            else "background:#FEF3F2; color:#B42318; border-radius:6px;"
+                 " padding:3px 7px; font-size:9.5px;"
+        )
+        self.warning.setText(self.alert.text() if not self.is_grid else "")
+        self.notes.setText(" · ".join(state.alarms))
+        self._sync_height()
+
+    def _update_grid(self, state, snap: DeviceSnapshot | None) -> None:
         if self.gauge is not None:
-            self.gauge.set_values(snap.mass_flow, snap.setpoint,
+            self.gauge.set_values(state.actual, state.setpoint,
                                   self.device.full_scale, self.tolerance_pct,
-                                  self.device.unit, self.color)
-        flow_color = self.color
-        if self.flow_bar is not None:
-            flow_color = self.flow_bar.color
-        elif self.gauge is not None:
-            flow_color = self.gauge.color
-        if hasattr(self, "actual"):
-            self.actual.setStyleSheet(
-                f"font-size:26px; font-weight:600; color:{flow_color};"
-                "font-family:'Cascadia Mono','Consolas',monospace;"
+                                  self.device.unit.lower(), self._accent)
+            self.gauge.set_alert_tone(
+                state.status_tone if state.status_tone in ("warn", "error") else ""
             )
-        p = _fmt(snap.pressure, 1)
-        t = _fmt(snap.temperature, 1)
-        qv = _fmt(snap.volumetric_flow, 3)
-        flow_text = f"P {p}  ·  T {t}  ·  Qv {qv}"
-        if velocity is not None:
-            flow_text += f"  ·  v_std {velocity:.2f} m/s"
-        self.telemetry.setText(flow_text)
-        self.telemetry.setToolTip(
-            "P/T 单位以设备设置为准；Qv 是设备原始体积流量字段，"
-            "设备协议不单独回报体积单位，软件不再标成 SCCM/SLPM；"
-            "v_std 按配置管径和标准体积流量估算。"
-            + (f"\n满量程利用率 {snap.mass_flow / self.device.full_scale * 100:.1f}%"
-               if snap.mass_flow is not None and self.device.full_scale > 0 else "")
-            + (f"\n相对设定偏差 {dev_pct:.2f}%"
-               if dev_pct is not None else "")
-            + (f"\n固件 {snap.firmware}" if snap.firmware else "")
-            + (f"\n控制变量 {snap.control_variable}" if snap.control_variable else "")
+        sp = "—" if state.setpoint is None else _fmt(state.setpoint, 1)
+        self.grid_setpoint.setText("设定")
+        self.grid_setpoint.setToolTip(f"设定值（{self.device.unit}）")
+        self.temp_label.setText(
+            f"气体温度  {_fmt(state.temperature, 1)} °C"
+            if state.temperature is not None else "气体温度  —"
         )
-
-        bits = []
-        if mismatch:
-            bits.append(f"气体：配置 {self.device.gas} / 回读 {snap.gas}")
-        if critical:
-            bits.append("故障状态 " + ", ".join(snap.critical_status))
-        if (dev_pct is not None and dev_pct > dev_limit
-                and supply_warning is None and not mismatch and not critical):
-            bits.append(f"流量偏差 {dev_pct:.1f}%")
-        if snap.status:
-            bits.append(", ".join(snap.status))
-        if snap.control_variable and snap.control_variable != "mass_flow":
-            bits.append(snap.control_variable)
-        self.notes.setText(" · ".join(bits))
-        self.notes.setToolTip(snap.control_variable or "")
-        detail = self.state.toolTip()
-        if bits:
-            detail += "\n" + " · ".join(bits)
-        if snap.error:
-            detail += "\n" + snap.error
-
-        if supply_warning is not None:
-            accent = "#F04438"
-            self._set_accent(accent)
-            if hasattr(self, "actual"):
-                self.actual.setStyleSheet(
-                    f"font-size:26px; font-weight:600; color:{accent};"
-                    "font-family:'Cascadia Mono','Consolas',monospace;"
-                )
-            self.warning.setText("供气异常 · " + supply_warning.text)
-            self._set_state_dot(
-                accent, "流量异常 · " + supply_warning.text + "\n" + detail
+        self.velocity_label.setText(
+            f"估算流速  {state.velocity:.2f} m/s"
+            if state.velocity is not None else "估算流速  —"
+        )
+        if snap:
+            self.telemetry.setText(
+                f"P {_fmt(state.pressure, 1)}  ·  Qv {_fmt(state.volumetric, 3)}"
             )
-        else:
-            self._set_accent(self.color)
-            if hasattr(self, "actual"):
-                self.actual.setStyleSheet(
-                    f"font-size:26px; font-weight:600; color:{flow_color};"
-                    "font-family:'Cascadia Mono','Consolas',monospace;"
-                )
-            self.warning.setText("")
-            if snap.online and snap.error:
-                self.notes.setText(snap.error)
-                self._set_state_dot(
-                    "#F04438", "通讯异常： " + snap.error + "\n" + detail
-                )
-            else:
-                self.state.setToolTip(detail)
+
+    def _update_list(self, state, snap: DeviceSnapshot | None) -> None:
+        self.actual.setText(_fmt(state.actual) if state.actual is not None else "—")
+        actual_color = self._accent if state.online else "#98A2B3"
+        self.actual.setStyleSheet(
+            f"font-size:20px; font-weight:600; color:{actual_color};"
+            " font-family:'Cascadia Mono','Consolas',monospace;"
+        )
+        self.temp_label.setText(
+            f"气体温度  {_fmt(state.temperature, 1)} °C"
+            if state.temperature is not None else "气体温度  —"
+        )
+        self.velocity_label.setText(
+            f"估算流速  {state.velocity:.2f} m/s"
+            if state.velocity is not None else "估算流速  —"
+        )
+        if snap:
+            self.telemetry.setText(
+                f"P {_fmt(state.pressure, 1)}    ·    Qv {_fmt(state.volumetric, 3)}"
+            )
 
 
 class MainWindow(QMainWindow):
@@ -1295,10 +1624,13 @@ class MainWindow(QMainWindow):
                  parent=None):
         super().__init__(parent)
         self.cfg = cfg
+        self.setWindowIcon(alicat_mark_icon(64))
         self.demo = demo
         self.read_only = read_only
         self.session = SessionLogger()
+        self.experiment_stats = ExperimentStats()
         self.worker: EngineWorker | None = None
+        self._accept_worker_signals = True
         self.workbook: WorkbookData | None = None
         self.conditions: list[Condition] = []
         self.current_index = 0
@@ -1316,16 +1648,30 @@ class MainWindow(QMainWindow):
         self._mappings = {m.device_id: m for m in cfg.excel.mappings if m.enabled}
         self.supply_monitor = SupplyMonitor()
         self._supply_warnings: dict[str, SupplyWarning] = {}
-        self._trend_history: dict[str, deque[tuple[float, float | None, float | None]]] = {}
+        self._trend_history: dict[str, deque[TrendPoint]] = {}
         self._source_pick_device_id: str | None = None
         self._header_source_letters: list[str | None] = []
         self._identity_known = bool(cfg.ui_scan_confirmed or demo)
         self._manual_edit_active = False
+        self._executing_index: int | None = None
+        self._device_states = {}
+        self._connection_log_sig: tuple | None = None
+        self._filter_text = ""
+        self._filter_status = "全部状态"
+        self._filter_role = "全部角色"
         self._build_ui()
+        self._experiment_idle_timer = QTimer(self)
+        self._experiment_idle_timer.setSingleShot(True)
+        self._experiment_idle_timer.setInterval(60_000)
+        self._experiment_idle_timer.timeout.connect(self._settle_experiment_idle)
+        self._experiment_ui_timer = QTimer(self)
+        self._experiment_ui_timer.setInterval(1_000)
+        self._experiment_ui_timer.timeout.connect(self._update_experiment_stats)
+        self._experiment_ui_timer.start()
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(GLASS_STYLE)
-        self.setWindowTitle("Alicat 多气体工况控制台")
+        self.setWindowTitle(f"Alicat 多气体工况控制台 · v{__version__}")
         self.resize(1380, 900)
         self.setMinimumSize(1120, 700)
         self._source_shortcut = QShortcut(QKeySequence("Esc"), self)
@@ -1345,34 +1691,78 @@ class MainWindow(QMainWindow):
     # UI construction
     # ------------------------------------------------------------------
     def _build_ui(self) -> None:
+        header = QFrame()
+        header.setObjectName("appHeader")
+        header.setFixedHeight(50)
+        hrow = QHBoxLayout(header)
+        hrow.setContentsMargins(18, 0, 18, 1)
+        hrow.setSpacing(11)
+        self.app_mark = QLabel()
+        self.app_mark.setObjectName("appMark")
+        self.app_mark.setFixedSize(30, 30)
+        self.app_mark.setAlignment(Qt.AlignCenter)
+        self.app_mark.setPixmap(alicat_mark_pixmap(26))
+        hrow.addWidget(self.app_mark)
+        self.app_title = QLabel("Alicat 多气体工况控制台")
+        self.app_title.setObjectName("appTitle")
+        hrow.addWidget(self.app_title, 1)
+        # Version and explanatory subtitles stay out of the primary chrome.
+        self.app_version = QLabel(f"v{__version__}")
+        self.app_version.setVisible(False)
+        self.app_subtitle = QLabel()
+        self.app_subtitle.setVisible(False)
+        self.mode_summary = QLabel("实际设备")
+        self.mode_summary.setVisible(False)
+        # The native window caption already carries the app icon/title.  The
+        # large in-app masthead is intentionally omitted; the toolbar is the
+        # top chrome now.
+        header.setVisible(False)
+
         toolbar = QToolBar("主工具栏", self)
+        toolbar.setObjectName("mainToolbar")
         toolbar.setMovable(False)
-        self.addToolBar(toolbar)
+        toolbar.setIconSize(QSize(20, 20))
+        toolbar.setMinimumHeight(56)
+        toolbar.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.addToolBar(Qt.TopToolBarArea, toolbar)
+        self.toolbar = toolbar
 
         self.action_open = QAction("打开 Excel", self)
+        self.action_open.setIcon(icon("open", "#15803D"))
         self.action_open.triggered.connect(self.choose_excel)
         self.action_reload = QAction("重新加载", self)
+        self.action_reload.setIcon(icon("reload", "#2563EB"))
         self.action_reload.triggered.connect(self.reload_excel)
         self.action_scan = QAction("扫描设备", self)
+        self.action_scan.setIcon(icon("scan", "#2563EB"))
         self.action_scan.triggered.connect(self.scan_devices)
         self.action_settings = QAction("设置", self)
+        self.action_settings.setIcon(icon("settings", "#475467"))
         self.action_settings.triggered.connect(self.open_settings)
         self.action_diag = QAction("诊断", self)
+        self.action_diag.setIcon(icon("diagnostics", "#0E7490"))
         self.action_diag.triggered.connect(self.open_diagnostics)
         self.action_demo = QAction("演示模式", self)
         self.action_demo.setCheckable(True)
+        self.action_demo.setIcon(icon("demo"))
         self.action_demo.setChecked(self.demo)
         self.action_demo.toggled.connect(self.set_demo_mode)
         self.action_readonly = QAction("只读模式", self)
         self.action_readonly.setCheckable(True)
+        self.action_readonly.setIcon(icon("readonly"))
         self.action_readonly.setChecked(self.read_only)
         self.action_readonly.toggled.connect(self.set_read_only_mode)
         self.action_about = QAction("关于", self)
+        self.action_about.setIcon(icon("about"))
         self.action_about.triggered.connect(self.show_about)
-        for a in (self.action_open, self.action_reload, self.action_scan,
-                  self.action_settings, self.action_diag,
-                  self.action_demo, self.action_readonly):
+        for a in (self.action_open, self.action_reload):
             toolbar.addAction(a)
+        toolbar.addSeparator()
+        for a in (self.action_scan, self.action_settings, self.action_diag):
+            toolbar.addAction(a)
+        toolbar.addSeparator()
+        toolbar.addAction(self.action_demo)
+        toolbar.addAction(self.action_readonly)
         toolbar.addSeparator()
         toolbar.addAction(self.action_about)
         spacer = QWidget()
@@ -1383,28 +1773,31 @@ class MainWindow(QMainWindow):
         central.setObjectName("root")
         self.setCentralWidget(central)
         outer = QVBoxLayout(central)
-        outer.setContentsMargins(18, 12, 18, 14)
-        outer.setSpacing(10)
+        outer.setContentsMargins(16, 8, 16, 8)
+        outer.setSpacing(8)
 
-        # No top summary strip.  The condition, connection and safety state
-        # live in the bottom status bar so the table/cards get the height.
         split = QSplitter(Qt.Horizontal)
         split.setChildrenCollapsible(False)
+        split.setHandleWidth(6)
+        split.setOpaqueResize(True)
+        split.setStyleSheet(
+            "QSplitter::handle { background: transparent; }"
+            "QSplitter::handle:hover { background: #DBEAFE; }"
+        )
+        self.main_split = split
 
         left_panel = QFrame()
-        left_panel.setObjectName("glassPanel")
+        left_panel.setObjectName("sectionPanel")
         ll = QVBoxLayout(left_panel)
-        ll.setContentsMargins(14, 12, 14, 12)
-        ll.setSpacing(8)
-        table_header = QHBoxLayout()
-        title = QLabel("工况表")
-        title.setStyleSheet("font-size:12px; font-weight:600; color:#344054;")
-        self.progress_label = QLabel("已做 0/0")
-        self.progress_label.setStyleSheet("font-size:10.5px; color:#667085;")
-        table_header.addWidget(title)
-        table_header.addStretch(1)
-        table_header.addWidget(self.progress_label)
-        ll.addLayout(table_header)
+        ll.setContentsMargins(12, 10, 12, 10)
+        ll.setSpacing(6)
+        self.condition_header = SectionHeader(
+            "实验工况表", "", "table"
+        )
+        self.progress_label = QLabel("已载入 0 / 0")
+        self.progress_label.setObjectName("sectionCount")
+        self.condition_header.trailing.addWidget(self.progress_label)
+        ll.addWidget(self.condition_header)
 
         self.table = QTableWidget(0, 0)
         self.table.setHorizontalHeader(DeviceHeaderView(self.table))
@@ -1415,55 +1808,90 @@ class MainWindow(QMainWindow):
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setAlternatingRowColors(False)
         self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
         self.table.setToolTip(
             "单击选中；双击直接应用该工况（只读模式只切换预览）。"
             "焦点在工况表时 Enter 应用；焦点在卡片设定框时 Enter 确认手动值。"
             "表格显示 Excel 源值，设备卡片显示换算后的设定值。"
         )
-        self.table.verticalHeader().setDefaultSectionSize(32)
+        self.table.verticalHeader().setDefaultSectionSize(27)
+        self.table.horizontalHeader().setFixedHeight(52)
         self.table.cellClicked.connect(self._on_cell_clicked)
         self.table.cellDoubleClicked.connect(self._on_cell_double_clicked)
         self.table.horizontalHeader().sectionClicked.connect(self._on_header_clicked)
         self.table.setStyleSheet(
             "QTableWidget { border:1px solid transparent; }"
-            "QTableWidget:focus { border:1px solid rgba(47,111,237,0.55); }"
+            "QTableWidget:focus { border:1px solid rgba(49,108,244,0.45); }"
         )
-        ll.addWidget(self.table, 1)
-
-        self.log_view = QTextEdit()
-        self.log_view.setObjectName("logView")
-        self.log_view.setReadOnly(True)
-        self.log_view.setAcceptRichText(True)
-        self.log_view.setMaximumHeight(104)
-        self.log_view.setPlaceholderText("运行日志")
-        ll.addWidget(self.log_view)
+        self.log_panel = LogPanel()
+        self.log_panel.setMinimumHeight(170)
+        self.log_view = self.log_panel
+        left_split = QSplitter(Qt.Vertical)
+        left_split.setChildrenCollapsible(False)
+        left_split.addWidget(self.table)
+        left_split.addWidget(self.log_panel)
+        left_split.setStretchFactor(0, 4)
+        left_split.setStretchFactor(1, 1)
+        left_split.setSizes([440, 180])
+        self.left_split = left_split
+        ll.addWidget(left_split, 1)
         split.addWidget(left_panel)
 
         right_panel = QFrame()
-        right_panel.setObjectName("glassPanel")
+        right_panel.setObjectName("sectionPanel")
+        right_panel.setMinimumWidth(480)
+        self.right_panel = right_panel
         rv = QVBoxLayout(right_panel)
-        rv.setContentsMargins(12, 12, 12, 12)
-        rv.setSpacing(8)
-        rhead = QHBoxLayout()
-        rtitle = QLabel("设备")
-        rtitle.setStyleSheet("font-size:12px; font-weight:600; color:#344054;")
-        rhead.addWidget(rtitle)
-        rhead.addStretch(1)
+        rv.setContentsMargins(12, 10, 12, 10)
+        rv.setSpacing(7)
+        right_header = SectionHeader(
+            "设备监控", "", "device"
+        )
+        self.device_header = right_header
+        self.device_count_label = QLabel("0/0 在线")
+        self.device_count_label.setObjectName("sectionCount")
+        right_header.trailing.addWidget(self.device_count_label)
         self.view_btn = ViewToggleButton(self.cfg.ui_view_mode)
         self.view_btn.toggled.connect(self._on_view_toggle)
-        rhead.addWidget(self.view_btn)
-        rv.addLayout(rhead)
-        self.device_placeholder = QLabel(
-            "尚未扫描设备。\n\n"
-            "点击工具栏“扫描设备”，在对话框中勾选 Alicat 后一次连接。\n"
-            "连接成功后，设备列表和设置才会解锁。"
-        )
+        right_header.trailing.addWidget(self.view_btn)
+        rv.addWidget(right_header)
+
+        self.filter_bar = QFrame()
+        self.filter_bar.setObjectName("filterBar")
+        frow = QHBoxLayout(self.filter_bar)
+        frow.setContentsMargins(7, 5, 7, 5)
+        frow.setSpacing(6)
+        self.device_filter = QComboBox()
+        self.device_filter.setObjectName("deviceFilter")
+        self.device_filter.addItem("全部设备", None)
+        self.device_filter.currentIndexChanged.connect(self._apply_device_filters)
+        frow.addWidget(self.device_filter)
+        self.status_filter = QComboBox()
+        self.status_filter.setObjectName("deviceFilter")
+        self.status_filter.addItems(["全部状态", "在线", "需关注", "离线"])
+        self.status_filter.currentTextChanged.connect(self._apply_device_filters)
+        frow.addWidget(self.status_filter)
+        self.role_filter = QComboBox()
+        self.role_filter.setObjectName("deviceFilter")
+        self.role_filter.addItems(["按设备类型", "燃料", "稀释气", "伴流气体", "未分类"])
+        self.role_filter.currentTextChanged.connect(self._apply_device_filters)
+        frow.addWidget(self.role_filter)
+        self.device_search = QLineEdit()
+        self.device_search.setObjectName("deviceSearch")
+        self.device_search.setPlaceholderText("搜索设备（名称、Unit、Bus、状态…）")
+        self.device_search.setClearButtonEnabled(True)
+        self.device_search.addAction(icon("search", "#98A2B3", 14),
+                                     QLineEdit.LeadingPosition)
+        self.device_search.textChanged.connect(self._apply_device_filters)
+        frow.addWidget(self.device_search, 1)
+        rv.addWidget(self.filter_bar)
+
+        self.device_placeholder = QLabel("尚未扫描设备")
         self.device_placeholder.setWordWrap(True)
         self.device_placeholder.setAlignment(Qt.AlignCenter)
         self.device_placeholder.setStyleSheet(
-            "font-size:11px; color:#667085; background:rgba(255,255,255,0.55);"
-            "border:1px dashed rgba(152,162,179,0.55); border-radius:10px;"
-            "padding:20px;"
+            "font-size:11px; color:#667085; background:#FFFFFF;"
+            "border:1px dashed #CBD5E1; border-radius:10px; padding:20px;"
         )
         rv.addWidget(self.device_placeholder, 1)
 
@@ -1476,28 +1904,31 @@ class MainWindow(QMainWindow):
         scroll.viewport().setStyleSheet("background: transparent;")
         scroll.setStyleSheet(
             "QScrollArea { background: transparent; border: none; }"
-            "QScrollBar:vertical { background: transparent; width: 5px; margin: 0; }"
-            "QScrollBar::handle:vertical { background: rgba(152,162,179,0.45);"
-            " border-radius: 2px; min-height: 24px; }"
+            "QScrollBar:vertical { background: transparent; width: 7px; margin: 0; }"
+            "QScrollBar::handle:vertical { background: #CBD5E1;"
+            " border-radius: 3px; min-height: 24px; }"
             "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
         )
         rv.addWidget(scroll, 1)
-        split.addWidget(right_panel)
-        split.setSizes([900, 460])
-        outer.addWidget(split, 1)
+
+        self.context_strip = ContextStrip()
+        self.context_strip.setVisible(False)
 
         action_bar = QFrame()
         action_bar.setObjectName("cardActions")
         self.action_bar = action_bar
         bl = QHBoxLayout(action_bar)
-        bl.setContentsMargins(0, 8, 0, 0)
-        bl.setSpacing(7)
+        bl.setContentsMargins(0, 7, 0, 0)
+        bl.setSpacing(6)
         self.previous_btn = QPushButton("上一工况")
+        self.previous_btn.setIcon(icon("chevron_left", "#475467", 14))
         self.previous_btn.clicked.connect(self.previous_condition)
         self.next_btn = QPushButton("下一工况")
+        self.next_btn.setIcon(icon("chevron_right", "#475467", 14))
         self.next_btn.clicked.connect(self.next_condition)
         self.apply_btn = QPushButton("应用")
         self.apply_btn.setObjectName("primary")
+        self.apply_btn.setIcon(icon("ok", "#FFFFFF", 14))
         self.apply_btn.clicked.connect(self.apply_current)
         self.shut_btn = QPushButton("全部归零")
         self.shut_btn.setObjectName("danger")
@@ -1505,32 +1936,33 @@ class MainWindow(QMainWindow):
         for b in (self.previous_btn, self.next_btn, self.apply_btn, self.shut_btn):
             b.setMinimumHeight(32)
             bl.addWidget(b, 1)
-        # Part of the device-card panel footer, not a full-width window row.
         rv.addWidget(action_bar)
+        split.addWidget(right_panel)
+        split.setSizes([720, 628])
+        outer.addWidget(split, 1)
 
-        self.state_label = QLabel("尚未应用工况")
-        self.state_label.setStyleSheet("color:#667085; padding-left:4px;")
-        self.status_label = self.state_label
-        self.condition_title = QLabel("尚未加载工况")
-        self.condition_title.setStyleSheet(
-            "font-size:11px; font-weight:600; color:#344054;"
+        # The splitter is a first-class layout control: dragging the device
+        # panel across the thresholds flips the card mode, while the compact
+        # icon button snaps the panel to a width that suits the chosen mode.
+        self._panel_view_timer = QTimer(self)
+        self._panel_view_timer.setSingleShot(True)
+        self._panel_view_timer.setInterval(140)
+        self._panel_view_timer.timeout.connect(self._check_panel_view_mode)
+        self.main_split.splitterMoved.connect(
+            lambda _pos, _idx: self._schedule_panel_view_check()
         )
-        self.condition_meta = QLabel("打开 Excel 后，用 W / S 或 ↑ / ↓ 逐条运行。")
-        self.condition_meta.setStyleSheet("font-size:10px; color:#667085;")
-        self.conn_pill = QLabel("●")
-        self.conn_pill.setToolTip("未连接")
-        self.conn_pill.setStyleSheet("font-size:11px; color:#98A2B3;")
-        self.safety_pill = QLabel("只读")
-        self.safety_pill.setStyleSheet("font-size:10px; color:#B54708;")
-        self.safety_pill.setVisible(False)
-        self.statusBar().setSizeGripEnabled(False)
-        self.statusBar().addWidget(self.state_label, 0)
-        self.statusBar().addWidget(self.condition_title, 1)
-        self.statusBar().addPermanentWidget(self.condition_meta)
-        self.statusBar().addPermanentWidget(self.conn_pill)
-        self.statusBar().addPermanentWidget(self.safety_pill)
 
-        # Window-level shortcuts work even when the condition table has focus.
+        self.status_strip = StatusStrip()
+        self.statusBar().setSizeGripEnabled(False)
+        self.statusBar().setFixedHeight(52)
+        self.statusBar().addWidget(self.status_strip, 1)
+        self.state_label = self.status_strip.state_label
+        self.status_label = self.state_label
+        self.condition_title = self.status_strip.condition_title
+        self.condition_meta = self.status_strip.condition_meta
+        self.conn_pill = self.status_strip.conn_pill
+        self.safety_pill = self.status_strip.safety_pill
+
         self._shortcuts: list[QShortcut] = []
         self._navigation_shortcuts: list[QShortcut] = []
         for key, slot in (
@@ -1543,8 +1975,6 @@ class MainWindow(QMainWindow):
             ("F12", self.shut_all),
         ):
             shortcut = QShortcut(QKeySequence(key), self)
-            # ApplicationShortcut keeps the keys working when the table
-            # (or a card) has focus; modal dialogs block the main window.
             shortcut.setContext(Qt.ApplicationShortcut)
             shortcut.activated.connect(slot)
             self._shortcuts.append(shortcut)
@@ -1556,6 +1986,14 @@ class MainWindow(QMainWindow):
         self._update_header()
         self._update_cards()
         self._update_connection_pill()
+        self._update_actions()
+        self._polish_combos()
+        QTimer.singleShot(0, self._normalize_view_for_panel)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if getattr(self, "_panel_view_timer", None) is not None and self.isVisible():
+            self._schedule_panel_view_check()
 
     # ------------------------------------------------------------------
     # table and mapping
@@ -1589,13 +2027,100 @@ class MainWindow(QMainWindow):
         self.card_scroll.setWidget(board)
         self.card_board = board
 
+    # Panel-width driven view mode -------------------------------------
+    # Wide panel -> readable list; narrow panel -> compact gauge grid.
+    # The two different thresholds form a small hysteresis band so dragging
+    # the splitter near a threshold does not flicker between modes.
+    LIST_AUTO_WIDTH = 610
+    GRID_AUTO_WIDTH = 510
+    PANEL_MIN_LEFT = 460
+
+    def _panel_width(self) -> int:
+        try:
+            width = self.right_panel.width()
+        except AttributeError:
+            width = 0
+        if width <= 0:
+            sizes = self.main_split.sizes()
+            width = sizes[-1] if sizes else 0
+        return width
+
+    def _panel_target_width(self, mode: str) -> int:
+        total = max(self.width(), self.main_split.width(), 1100)
+        if mode == "list":
+            wanted = 650
+        else:
+            wanted = 480
+        # Keep the experiment table wide enough to remain useful.
+        wanted = min(wanted, max(480, total - self.PANEL_MIN_LEFT))
+        return max(480, wanted)
+
+    def _adjust_panel_for_view(self, mode: str) -> None:
+        total = max(self.main_split.width(), self.width())
+        if total <= 0:
+            return
+        width = self._panel_target_width(mode)
+        width = min(width, max(480, total - self.PANEL_MIN_LEFT))
+        self.main_split.setSizes([max(0, total - width), width])
+        self._schedule_panel_view_check()
+
+    def _schedule_panel_view_check(self) -> None:
+        timer = getattr(self, "_panel_view_timer", None)
+        if timer is not None:
+            timer.start()
+
+    def _check_panel_view_mode(self) -> None:
+        width = self._panel_width()
+        if width <= 0:
+            return
+        self._update_panel_controls(width)
+        self._fit_table_columns()
+        if self.cfg.ui_view_mode == "list" and width < self.GRID_AUTO_WIDTH:
+            self._set_view_mode("grid", adjust_width=False)
+        elif self.cfg.ui_view_mode == "grid" and width > self.LIST_AUTO_WIDTH:
+            self._set_view_mode("list", adjust_width=False)
+
+    def _update_panel_controls(self, width: int) -> None:
+        # Keep the filter row usable when the panel is intentionally narrow.
+        if hasattr(self, "role_filter"):
+            self.role_filter.setVisible(width >= 560)
+        if hasattr(self, "device_search"):
+            self.device_search.setVisible(width >= 430)
+
+    def _normalize_view_for_panel(self) -> None:
+        """Apply the width rule once after the first real layout pass."""
+        width = self._panel_width()
+        if width <= 0:
+            return
+        self._update_panel_controls(width)
+        self._fit_table_columns()
+        if width < self.GRID_AUTO_WIDTH and self.cfg.ui_view_mode == "list":
+            self._set_view_mode("grid", adjust_width=False)
+        elif width > self.LIST_AUTO_WIDTH and self.cfg.ui_view_mode == "grid":
+            self._set_view_mode("list", adjust_width=False)
+
+    def _set_view_mode(self, mode: str, adjust_width: bool = False,
+                       persist: bool = True) -> None:
+        mode = "grid" if mode == "grid" else "list"
+        changed = mode != self.cfg.ui_view_mode
+        if changed:
+            self.cfg.ui_view_mode = mode
+            if persist:
+                save_config(self.cfg)
+            self.view_btn.set_mode(mode)
+            self.setUpdatesEnabled(False)
+            try:
+                self._create_card_board()
+                self._rebuild_cards()
+            finally:
+                self.setUpdatesEnabled(True)
+                self.update()
+        if adjust_width:
+            self._adjust_panel_for_view(mode)
+
     def _on_view_toggle(self) -> None:
         mode = "grid" if self.cfg.ui_view_mode == "list" else "list"
-        self.cfg.ui_view_mode = mode
-        save_config(self.cfg)
-        self.view_btn.set_mode(mode)
-        self._create_card_board()
-        self._rebuild_cards()
+        self._set_view_mode(mode, adjust_width=True)
 
     def _rebuild_cards(self) -> None:
         if not hasattr(self, "card_board"):
@@ -1616,6 +2141,7 @@ class MainWindow(QMainWindow):
                 device, self._device_index(device_id), self._port_label(device),
                 self._available_columns, self.cfg.ui_view_mode,
                 self.cfg.ui_gauge_tolerance_pct,
+                self.cfg.ui_trend_window_s,
             )
             card.set_mapping(self._mappings.get(device_id))
             card.configure_requested.connect(self.open_device_config)
@@ -1627,6 +2153,7 @@ class MainWindow(QMainWindow):
             self.card_board.add_card(card)
         self.card_board.set_order(order)
         self.cards = self.card_board.cards
+        self._sync_device_filter()
         self.supply_monitor.reset()
         self._supply_warnings.clear()
         self._update_cards()
@@ -1635,152 +2162,258 @@ class MainWindow(QMainWindow):
         self.cfg.ui_card_order = list(order)
         save_config(self.cfg)
 
-    def _rebuild_table_columns(self) -> None:
+    def _sync_device_filter(self) -> None:
+        if not hasattr(self, "device_filter"):
+            return
+        previous = self.device_filter.currentData()
+        self.device_filter.blockSignals(True)
+        self.device_filter.clear()
+        self.device_filter.addItem("全部设备", None)
+        for card in self.card_board.cards.values():
+            self.device_filter.addItem(
+                f"{card.device.gas or card.device.label} · {card.device.unit_id}",
+                card.device.id,
+            )
+        index = self.device_filter.findData(previous)
+        self.device_filter.setCurrentIndex(max(0, index))
+        self.device_filter.blockSignals(False)
+
+    def _source_columns(self) -> list[tuple[str, str]]:
+        """Return source columns, never a hard-coded experiment schema."""
+        data = getattr(self, "workbook", None)
+        columns = list(getattr(data, "display_columns", []) or []) if data else []
+        known = {letter for letter, _header in columns}
+        # A mapped column can be outside the visible header union (e.g. an
+        # empty header); keep it usable rather than silently dropping it.
+        for mapping in self._mappings.values():
+            letter = (mapping.column or "").upper()
+            if letter and letter not in known:
+                columns.append((letter, mapping.header or f"列 {letter}"))
+                known.add(letter)
+        return columns
+
+    def _status_table_column(self) -> int:
+        return 1 if getattr(self, "_table_has_sheet", False) else 0
+
+    def _rebuild_table_columns(self, populate: bool = True) -> None:
         self._devices = self._enabled_devices()
         self._mappings = {
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
         }
-        headers = ["#", "压力", "配比", "序号"]
-        for device in self._devices:
-            mapping = self._mappings.get(device.id)
-            header = (mapping.header if mapping and mapping.header
-                      else (mapping.column if mapping else "未映射"))
-            headers.append(header)
+        source = self._source_columns()
+        has_sheet = bool(getattr(self, "workbook", None)
+                         and len(self.workbook.sheets) > 1)
+        headers: list[str] = []
+        letters: list[str | None] = []
+        if has_sheet:
+            headers.append("Sheet")
+            letters.append(None)
         headers.append("状态")
-        self._header_source_letters = [
-            None,
-            (self.cfg.excel.pressure_column or "B").upper(),
-            (self.cfg.excel.mixture_column or "C").upper(),
-            (self.cfg.excel.sequence_column or "A").upper(),
-            *[
-                (self._mappings[d.id].column.upper()
-                 if d.id in self._mappings and self._mappings[d.id].column else None)
-                for d in self._devices
-            ],
-            None,
-        ]
+        letters.append(None)
+        for letter, header in source:
+            headers.append(header or f"列 {letter}")
+            letters.append(letter)
+        self._table_source_columns = source
+        self._table_has_sheet = has_sheet
+        self._header_source_letters = letters
+        self._source_col_index = {
+            letter: i + (2 if has_sheet else 1)
+            for i, (letter, _header) in enumerate(source)
+        }
         self.table.setColumnCount(len(headers))
         self.table.setHorizontalHeaderLabels(headers)
-        self.table.setColumnWidth(0, 36)
-        self.table.setColumnWidth(1, 72)
-        self.table.setColumnWidth(2, 160)
-        self.table.setColumnWidth(3, 42)
-        self.table.horizontalHeader().setFixedHeight(50)
-        for i, device in enumerate(self._devices):
-            col = SOURCE_COL + i
-            self.table.setColumnWidth(col, 108)
-            header_item = self.table.horizontalHeaderItem(col)
-            if header_item:
-                color = self._device_color(device.id)
-                header_item.setBackground(tint(color, 0.88))
-                header_item.setForeground(QColor("#1D2939"))
-                mapping = self._mappings.get(device.id)
-                header_item.setToolTip(
-                    f"{device.label} ← 来源列 {mapping.column if mapping else '未映射'}"
-                    + (f" · {mapping.header}" if mapping and mapping.header else "")
-                )
-        self.table.setColumnWidth(SOURCE_COL + len(self._devices), 78)
+        self.table.horizontalHeader().setFixedHeight(52)
+        self.table.horizontalHeader().setMinimumSectionSize(30)
+        widths: list[int] = []
+        if has_sheet:
+            widths.append(86)
+        widths.append(72)
+        for letter, header in source:
+            width = max(62, min(190, 8 * max(4, len(header)) + 30))
+            widths.append(width)
+        self._table_base_widths = widths
+        for col, width in enumerate(widths):
+            self.table.setColumnWidth(col, width)
+            self.table.horizontalHeader().setSectionResizeMode(
+                col, QHeaderView.Interactive
+            )
         self.table.horizontalHeader().setStretchLastSection(False)
+        QTimer.singleShot(0, self._fit_table_columns)
+
+        device_colors: dict[int, str] = {}
+        detail_tooltips: dict[int, str] = {}
+        for device in self._devices:
+            mapping = self._mappings.get(device.id)
+            if not mapping:
+                continue
+            col = self._source_col_index.get((mapping.column or "").upper())
+            if col is None:
+                continue
+            color = self._device_color(device.id)
+            device_colors[col] = color
+            detail_tooltips[col] = (
+                f"{device.label} ← 来源列 {mapping.column}"
+                + (f" · {mapping.header}" if mapping.header else "")
+            )
         header = self.table.horizontalHeader()
         if isinstance(header, DeviceHeaderView):
-            header.device_colors = {
-                SOURCE_COL + i: self._device_color(device.id)
-                for i, device in enumerate(self._devices)
-            }
+            header.device_colors = device_colors
             header.viewport().update()
         delegate = self.table.itemDelegate()
         if isinstance(delegate, DeviceCellDelegate):
-            delegate.device_colors = {
-                SOURCE_COL + i: self._device_color(device.id)
-                for i, device in enumerate(self._devices)
-            }
+            delegate.device_colors = device_colors
+            delegate.status_column = self._status_table_column()
             self.table.viewport().update()
-        if self.table.horizontalHeaderItem(SOURCE_COL + len(self._devices)):
-            self.table.horizontalHeaderItem(SOURCE_COL + len(self._devices)).setText("状态")
+        for col, tip in detail_tooltips.items():
+            item = self.table.horizontalHeaderItem(col)
+            if item:
+                item.setToolTip(tip)
         # Refresh rows because column count changed.
-        if self.conditions:
+        if populate and self.conditions:
             self._populate_table()
             self._refresh_row_states()
 
+    def _fit_table_columns(self) -> None:
+        base = getattr(self, "_table_base_widths", None)
+        if not base or self.table.columnCount() == 0:
+            return
+        available = self.table.viewport().width()
+        if available <= 0:
+            return
+        total = sum(base)
+        if total <= 0:
+            return
+        if available <= total:
+            widths = list(base)
+        else:
+            extra = available - total
+            widths = [w + int(round(extra * w / total)) for w in base]
+            widths[-1] += available - sum(widths)
+        for col, width in enumerate(widths):
+            if col < self.table.columnCount():
+                self.table.setColumnWidth(col, width)
+
+    @staticmethod
+    def _source_text(value) -> str:
+        if value is None:
+            return ""
+        if isinstance(value, bool):
+            return "是" if value else "否"
+        if isinstance(value, float):
+            if value.is_integer():
+                return str(int(value))
+            return f"{value:.10g}"
+        return " ".join(str(value).split())
+
     def _populate_table(self) -> None:
+        self.table.setUpdatesEnabled(False)
+        self.table.blockSignals(True)
+        try:
+            self._populate_table_rows()
+        finally:
+            self.table.blockSignals(False)
+            self.table.setUpdatesEnabled(True)
+            self.table.viewport().update()
+
+    def _populate_table_rows(self) -> None:
         self.table.setRowCount(len(self.conditions))
-        state_col = SOURCE_COL + len(self._devices)
+        state_col = self._status_table_column()
+        source = getattr(self, "_table_source_columns", [])
+        has_sheet = getattr(self, "_table_has_sheet", False)
+        device_by_col = {
+            self._source_col_index.get((mapping.column or "").upper()): device
+            for device in self._devices
+            for mapping in [self._mappings.get(device.id)]
+            if mapping and (mapping.column or "").upper() in getattr(self, "_source_col_index", {})
+        }
         for row, cond in enumerate(self.conditions):
-            values = [
-                str(row + 1),
-                "" if cond.pressure_kpa is None else f"{cond.pressure_kpa:g}",
-                cond.mixture,
-                cond.sequence,
-            ]
-            for device in self._devices:
-                value = cond.raw.get(device.id)
-                values.append("—" if value is None else f"{value:.8g}")
-            values.append(self._row_state_text(cond, row))
+            values: list[str] = []
+            if has_sheet:
+                values.append(cond.sheet)
+            values.append("")
+            for letter, _header in source:
+                values.append(self._source_text(cond.source_values.get(letter)))
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
-                if col in (0, 1, 3) or (SOURCE_COL <= col < state_col):
+                if col == state_col:
+                    item.setTextAlignment(Qt.AlignCenter)
+                elif has_sheet and col == 0:
+                    item.setTextAlignment(Qt.AlignCenter)
+                elif value and any(ch.isdigit() for ch in value):
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                if SOURCE_COL <= col < state_col:
-                    device = self._devices[col - SOURCE_COL]
+                else:
+                    item.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+                device = device_by_col.get(col)
+                if device is not None:
                     color = self._device_color(device.id)
-                    item.setBackground(tint(color, 0.88))
+                    item.setBackground(tint(color, 0.94))
                     item.setForeground(QColor("#243B53"))
                     mapping = self._mappings.get(device.id)
                     target = cond.targets.get(device.id)
                     target_text = "—" if target is None else f"{target:.3f} {device.unit}"
                     item.setToolTip(
-                        f"源值 {value}\n设备目标 {target_text}\n"
-                        f"来源列 {mapping.column if mapping else '—'}"
-                        + (f" · {mapping.header}" if mapping and mapping.header else "")
+                        f"{device.label} ← 来源列 {mapping.column if mapping else '—'}\n"
+                        f"设备目标 {target_text}"
+                        + (f"\n{mapping.header}" if mapping and mapping.header else "")
                     )
                 if cond.errors:
-                    item.setBackground(QColor("#FFF1F0"))
-                    item.setForeground(QColor("#B42318"))
+                    item.setToolTip(
+                        item.toolTip() + "\n" + "\n".join(cond.errors[:4])
+                    )
                 self.table.setItem(row, col, item)
 
     def _row_state_text(self, cond: Condition, index: int) -> str:
-        if cond.errors:
-            return "错误"
-        if self._supply_warnings and index in (self.current_index, self.applied_index):
-            return "供气异常"
-        if self.applied_index == index:
-            return "已归零" if self.state == "shut" else "已生效"
-        if index in self.applied_history:
-            return "已做"
-        if self.current_index == index:
-            return "当前"
-        return ""
+        return condition_status(
+            cond, index, current=self.current_index,
+            applied=self.applied_index, history=self.applied_history,
+            executing=self._executing_index, state=self.state,
+            supply_warning=index in self._supply_warnings,
+            read_only=self.read_only,
+        ).label
 
     def _refresh_row_states(self) -> None:
-        state_col = SOURCE_COL + len(self._devices)
+        state_col = self._status_table_column()
+        delegate = self.table.itemDelegate()
+        statuses = {}
+        errors = set()
+        warnings = set()
         for row, cond in enumerate(self.conditions):
+            status = condition_status(
+                cond, row, current=self.current_index,
+                applied=self.applied_index, history=self.applied_history,
+                executing=self._executing_index, state=self.state,
+                supply_warning=row in self._supply_warnings,
+                read_only=self.read_only,
+            )
+            statuses[row] = status
+            if cond.errors:
+                errors.add(row)
+            if row in self._supply_warnings:
+                warnings.add(row)
             item = self.table.item(row, state_col)
             if item:
-                text = self._row_state_text(cond, row)
-                item.setText(text)
-                font = item.font()
-                font.setBold(text == "已生效")
-                item.setFont(font)
-                if text == "供气异常":
-                    item.setForeground(QColor("#B42318"))
-                    item.setBackground(QColor("#FEF3F2"))
-                elif text == "错误":
-                    item.setForeground(QColor("#B42318"))
-                    item.setData(Qt.BackgroundRole, None)
-                elif text in ("已生效", "已做"):
-                    item.setForeground(QColor("#067647"))
-                    item.setData(Qt.BackgroundRole, None)
-                elif text == "当前":
-                    item.setForeground(QColor("#1D4ED8"))
-                    item.setData(Qt.BackgroundRole, None)
-                else:
-                    item.setForeground(QColor("#475467"))
-                    item.setData(Qt.BackgroundRole, None)
+                item.setText("")
+                detail = []
+                if cond.errors:
+                    detail.extend(cond.errors[:4])
+                if row in self._supply_warnings:
+                    detail.append("疑似供气异常：" + self._supply_warnings[row].text)
+                item.setToolTip("\n".join(detail) or status.label)
+        if isinstance(delegate, DeviceCellDelegate):
+            delegate.statuses = statuses
+            delegate.error_rows = errors
+            delegate.warning_rows = warnings
+            delegate.current_row = self.current_index
+            delegate.status_column = state_col
+            self.table.viewport().update()
+        self._update_progress()
 
     def _update_progress(self) -> None:
         total = len(self.conditions)
-        done = len([i for i in self.applied_history if 0 <= i < total])
-        self.progress_label.setText(f"已做 {done}/{total}" if total else "已做 0/0")
+        loaded = min(self.current_index + 1, total) if total else 0
+        self.progress_label.setText(
+            f"已载入 {loaded} / {total}" if total else "已载入 0 / 0"
+        )
 
     def _on_cell_clicked(self, row: int, _col: int) -> None:
         self.select_index(row)
@@ -1821,6 +2454,25 @@ class MainWindow(QMainWindow):
         try:
             data = load_workbook_data(self.cfg.excel, path, self.cfg.devices)
         except ExcelLoadError as exc:
+            headless = QApplication.platformName() in ("offscreen", "minimal")
+            if headless:
+                self._append_log("ERROR", f"Excel 读取失败：{exc}")
+                return
+            if self.isVisible() and self.cfg.excel.layout != "auto":
+                choice = QMessageBox.question(
+                    self,
+                    "Excel 读取失败",
+                    f"{exc}\n\n是否改用自动识别表头并重新导入？\n"
+                    "自动识别会读取每个工作表的首个有效表头，"
+                    "之后可在设备设置中选择任意来源列。",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.Yes,
+                )
+                if choice == QMessageBox.Yes:
+                    self.cfg.excel.layout = "auto"
+                    save_config(self.cfg)
+                    self.load_excel(path)
+                    return
             QMessageBox.critical(self, "Excel 读取失败", str(exc))
             return
         self.workbook = data
@@ -1833,9 +2485,22 @@ class MainWindow(QMainWindow):
         self.applied_history.clear()
         self.cfg.excel.path = data.path
         self.cfg.excel.header_signature = str(data.stats.get("signature", ""))
+        # Keep the experiment clock tied to the workbook, not to a source
+        # mapping edit; changing a device's Excel column must not reset the
+        # accumulated experiment time.
+        import hashlib
+        workbook_key = hashlib.sha256(
+            (data.path + "|" + repr(data.sheets) + "|"
+             + repr(data.headers)).encode("utf-8")
+        ).hexdigest()[:16]
+        changed = self.experiment_stats.open(data.path, workbook_key)
+        self._experiment_idle_timer.stop()
+        self._update_experiment_stats()
+        if changed and self.experiment_stats.applied_count == 0:
+            self._append_log("INFO", "实验计时已随工作簿切换清零。")
         save_config(self.cfg)
         self._available_columns = self._collect_available_columns(data)
-        self._rebuild_table_columns()
+        self._rebuild_table_columns(populate=False)
         self._rebuild_cards()
         self._populate_table()
         if self.conditions:
@@ -1857,15 +2522,35 @@ class MainWindow(QMainWindow):
         self._update_actions()
 
     def _collect_available_columns(self, data: WorkbookData) -> list[tuple[str, str]]:
-        if not data.headers:
+        """Offer every source column from every selected sheet.
+
+        The source picker and device dialog must not be limited to the first
+        sheet or to a pre-baked experiment schema.  Duplicate headers collapse
+        to one entry; a mapped column with an empty header is still listed.
+        """
+        if not data.display_columns and not data.headers:
             return []
-        first = data.sheets[0] if data.sheets else next(iter(data.headers))
-        headers = data.headers.get(first, [])
-        out: list[tuple[str, str]] = []
-        for i, header in enumerate(headers, start=1):
-            letter = self._col_letter(i)
-            out.append((letter, header or f"列 {letter}"))
-        return out
+        columns = list(data.display_columns or [])
+        seen = {letter for letter, _header in columns}
+        for mapping in self.cfg.excel.mappings:
+            letter = (mapping.column or "").upper()
+            if letter and letter not in seen:
+                columns.append((letter, mapping.header or f"列 {letter}"))
+                seen.add(letter)
+        # Preserve sheet provenance when the same letter has different names.
+        if len({tuple(headers) for headers in data.headers.values()}) > 1:
+            out: list[tuple[str, str]] = []
+            seen_pairs: set[tuple[str, str]] = set()
+            for sheet in data.sheets:
+                headers = data.headers.get(sheet, [])
+                for i, header in enumerate(headers, start=1):
+                    letter = self._col_letter(i)
+                    pair = (letter, header or f"列 {letter}")
+                    if pair not in seen_pairs:
+                        seen_pairs.add(pair)
+                        out.append(pair)
+            return out or columns
+        return columns
 
     @staticmethod
     def _col_letter(index: int) -> str:
@@ -1886,6 +2571,7 @@ class MainWindow(QMainWindow):
         # config-change entry point.  The worker owns reconnection retries.
         if self.worker:
             self.stop_worker()
+        self._accept_worker_signals = True
         self.worker = EngineWorker(
             self.cfg, self.session, demo=self.demo, read_only=self.read_only
         )
@@ -1911,6 +2597,11 @@ class MainWindow(QMainWindow):
         self.worker.reconnect_devices()
 
     def stop_worker(self) -> None:
+        # Stop accepting queued snapshot/state signals before waiting for the
+        # thread.  Otherwise a final poll can repopulate an already-disconnected
+        # UI after stop_worker() has cleared it.
+        self.connected = False
+        self._accept_worker_signals = False
         if self.worker:
             try:
                 self.worker.stop()
@@ -1919,9 +2610,9 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
             self.worker = None
-        self.connected = False
         self.state = "disconnected"
         self._last_snapshots = {}
+        self._connection_log_sig = None
         self.supply_monitor.reset()
         self._supply_warnings.clear()
         self._status_detail = "未连接"
@@ -1933,6 +2624,7 @@ class MainWindow(QMainWindow):
         self._update_actions()
 
     def on_connected(self, result: ConnectionResult) -> None:
+        self._accept_worker_signals = True
         self.connected = bool(result.connected)
         if result.connected:
             self._identity_known = True
@@ -1945,6 +2637,25 @@ class MainWindow(QMainWindow):
             self._append_log("ERROR", result.message)
         for warning in result.warnings:
             self._append_log("WARN", warning)
+        connection_sig = tuple(
+            (snap.device_id, snap.online, snap.error) for snap in result.snapshots
+        )
+        if connection_sig != self._connection_log_sig:
+            self._connection_log_sig = connection_sig
+            for snap in result.snapshots:
+                device = next((d for d in self._devices if d.id == snap.device_id), None)
+                label = device.label if device else snap.device_id
+                if snap.online:
+                    self._append_log(
+                        "INFO",
+                        f"设备连接：{label} · Unit {snap.unit_id} · 在线",
+                    )
+                else:
+                    self._append_log(
+                        "WARN",
+                        f"设备连接：{label} · Unit {snap.unit_id} · 离线"
+                        + (f"（{snap.error}）" if snap.error else ""),
+                    )
         if result.connected:
             online = sum(1 for s in result.snapshots if s.online)
             total = len(result.snapshots)
@@ -1965,6 +2676,8 @@ class MainWindow(QMainWindow):
         self._update_actions()
 
     def on_state_changed(self, state: str, message: str) -> None:
+        if not getattr(self, "_accept_worker_signals", True):
+            return
         if state in ("connecting", "applying", "shutting", "scanning",
                      "ready", "degraded", "shut", "fault", "disconnected"):
             self.state = state
@@ -1989,6 +2702,8 @@ class MainWindow(QMainWindow):
             self._update_actions()
 
     def on_snapshots(self, snapshots: list[DeviceSnapshot]) -> None:
+        if not getattr(self, "_accept_worker_signals", True) or not self.connected:
+            return
         self._last_snapshots = {s.device_id: s for s in snapshots}
         now = time.monotonic()
         precision_changed = False
@@ -2035,6 +2750,7 @@ class MainWindow(QMainWindow):
 
     def on_apply_finished(self, result: ApplyResult) -> None:
         self.applying = False
+        self._executing_index = None
         self.session.apply_result(result)
         if not result.success:
             self._append_log("ERROR", result.message)
@@ -2046,6 +2762,7 @@ class MainWindow(QMainWindow):
             if target_index is not None:
                 self.applied_index = target_index
                 self.applied_history.add(target_index)
+            self._record_experiment_apply()
             detail = f"最近应用 #{target_index + 1 if target_index is not None else '—'}"
             detail += f" · {result.duration_ms:.0f} ms"
             if result.skew_ms is not None:
@@ -2068,6 +2785,9 @@ class MainWindow(QMainWindow):
         if result.success:
             self.supply_monitor.reset()
             self._supply_warnings.clear()
+            self.experiment_stats.record_shut()
+            self._experiment_idle_timer.start()
+            self._update_experiment_stats()
         self._status_detail = "已全部归零" if result.success else "归零失败"
         self._set_state("shut" if result.success else "fault", result.message)
         if not result.success:
@@ -2137,8 +2857,11 @@ class MainWindow(QMainWindow):
             return
         self.applying = True
         self._pending_index = self.current_index
+        self._executing_index = self.current_index
         self._status_detail = "正在应用"
         self._set_state("applying", f"正在应用 {cond.display_name}")
+        self._refresh_row_states()
+        self._update_header()
         self._update_actions()
         self.worker.apply(cond)
 
@@ -2582,7 +3305,7 @@ class MainWindow(QMainWindow):
     def show_about(self) -> None:
         QMessageBox.about(
             self, "关于",
-            "Alicat 多气体工况控制台 v0.2\n\n"
+            f"Alicat 多气体工况控制台 v{__version__}\n\n"
             "通过 Alicat ASCII 串口协议控制多台 MFC；\n"
             "支持 Excel 列映射、上一/下一工况、全归零、\n"
             "回读校验、自动重连和只读安全模式。\n\n"
@@ -2596,11 +3319,28 @@ class MainWindow(QMainWindow):
         self.action_demo.setChecked(self.demo)
         self.action_readonly.setChecked(self.read_only)
         if self.read_only:
-            self.safety_pill.setText("只读")
-            self.safety_pill.setStyleSheet("font-size:10px; color:#B54708;")
-            self.safety_pill.setVisible(True)
+            mode_text = "只读模式"
+            mode_bg, mode_fg = "#FFFAEB", "#B54708"
+        elif self.demo:
+            mode_text = "演示模式"
+            mode_bg, mode_fg = "#EFF4FF", "#1D4ED8"
         else:
-            self.safety_pill.setVisible(False)
+            mode_text = "实际设备"
+            mode_bg, mode_fg = "#ECFDF3", "#067647"
+        if hasattr(self, "mode_summary"):
+            self.mode_summary.setText(mode_text)
+            self.mode_summary.setStyleSheet(
+                f"background:{mode_bg}; color:{mode_fg}; border-radius:7px;"
+                " padding:4px 9px; font-size:10.5px; font-weight:600;"
+            )
+        if hasattr(self, "status_strip"):
+            self.status_strip.mode_label.setText(f"模式: {mode_text}")
+            self.status_strip.mode_label.setStyleSheet(
+                f"background:{mode_bg}; color:{mode_fg}; border-radius:6px;"
+                " padding:2px 8px; font-weight:600;"
+            )
+            self.status_strip.set_safety(self.read_only)
+        self.safety_pill.setText("只读")
 
     def _update_identity_ui(self) -> None:
         if not hasattr(self, "card_scroll"):
@@ -2608,6 +3348,8 @@ class MainWindow(QMainWindow):
         show = bool(self._identity_known or self.connected)
         self.card_scroll.setVisible(show)
         self.device_placeholder.setVisible(not show)
+        if hasattr(self, "filter_bar"):
+            self.filter_bar.setVisible(show)
         if hasattr(self, "view_btn"):
             self.view_btn.setEnabled(show and self.state not in (
                 "connecting", "applying", "shutting", "scanning"
@@ -2625,46 +3367,149 @@ class MainWindow(QMainWindow):
             else:
                 color = "#12B76A"
                 tip = f"{online}/{total} 台设备在线" if total else "连接已建立"
-            text = f"● {online}/{total}" if total else "●"
+            text = "●"
         elif self.worker and self.state in ("connecting", "scanning"):
             color, text, tip = "#2F6FED", "●", "正在连接"
         else:
             color, text, tip = "#98A2B3", "●", "未连接"
+        alert_count = len(self._supply_warnings)
+        alert_count += sum(
+            1 for state in self._device_states.values()
+            if getattr(state, "status_tone", "") == "error"
+        )
+        if alert_count and self.connected:
+            color = "#B54708"
+            tip = f"{online}/{total} 台在线；{alert_count} 个设备需要关注"
         self.conn_pill.setText(text)
         self.conn_pill.setToolTip(tip)
         self.conn_pill.setStyleSheet(f"font-size:11px; color:{color}; padding:0 2px;")
+        if hasattr(self, "status_strip"):
+            self.status_strip.device_label.setText(
+                f"在线设备 {online}/{total}" if self.connected and total else (
+                    "在线设备 连接中" if self.worker else "在线设备 未连接"
+                )
+            )
+        if hasattr(self, "device_count_label"):
+            self.device_count_label.setText(
+                f"{online}/{total} 在线" if self.connected and total else "未连接"
+            )
+
+    def _condition_meta_fields(self, cond: Condition) -> list[tuple[str, str]]:
+        """Return footer metadata from the source headers themselves.
+
+        Nothing here assumes a fixed pressure/mixture/sequence schema.  We
+        prefer human-useful condition columns when present and otherwise show
+        the first available source fields; the labels always come from Excel.
+        """
+        source = getattr(self, "_table_source_columns", []) or self._source_columns()
+        mapped = {
+            (mapping.column or "").upper()
+            for mapping in self._mappings.values()
+            if mapping
+        }
+        fields: list[tuple[str, str]] = []
+        for letter, header in source:
+            if (letter or "").upper() in mapped:
+                continue
+            value = cond.source_values.get(letter)
+            if value is None or self._source_text(value).strip() == "":
+                continue
+            fields.append((header or f"列 {letter}", self._source_text(value)))
+        def rank(item):
+            label = item[0].lower()
+            if any(token in label for token in ("压力", "pressure")):
+                return 0
+            if any(token in label for token in ("配比", "稀释", "mix", "ratio", "总烃")):
+                return 1
+            if any(token in label for token in ("序号", "编号", "no.", "id")):
+                return 3
+            return 2
+        fields.sort(key=rank)
+        return fields[:2]
 
     def _update_header(self) -> None:
         if not self.conditions:
             self.condition_title.setText("尚未加载工况")
-            self.condition_meta.setText("打开 Excel 后，用 W / S 或 ↑ / ↓ 逐条运行。")
+            self.condition_meta.setText("")
+            if hasattr(self, "status_strip"):
+                self.status_strip.pressure_label.setText("")
+                self.status_strip.pressure_label.setVisible(False)
+                self.status_strip.pressure_icon.setVisible(False)
+            if hasattr(self, "context_strip"):
+                self.context_strip.condition.setText("当前工况 —")
+                self.context_strip.pressure.setText("源字段 —")
+                self.context_strip.mixture.setText("")
+                self.context_strip.stability.setText("")
             return
         cond = self.conditions[self.current_index]
-        self.condition_title.setText(cond.display_name)
-        bits = [
-            f"压力 {cond.pressure_kpa:g} kPa" if cond.pressure_kpa is not None else "压力 —"
-        ]
-        bits.append(f"第 {self.current_index + 1}/{len(self.conditions)} 条")
-        if self.applied_index == self.current_index:
-            bits.append("已生效")
-        elif self.read_only:
-            bits.append("只读预览")
-        else:
-            bits.append("未应用")
-        bits.append(f"源行 {cond.source_row}")
-        self.condition_meta.setText(" · ".join(bits))
+        self.condition_title.setText(
+            f"当前工况 #{self.current_index + 1}/{len(self.conditions)}"
+        )
+        meta = self._condition_meta_fields(cond)
+        self.condition_meta.setText(" · ".join(f"{label} {value}" for label, value in meta))
+        if hasattr(self, "status_strip"):
+            # Source metadata is already rendered in condition_meta; a
+            # separate hard-coded pressure segment would duplicate it and
+            # imply every workbook has a pressure column.
+            self.status_strip.pressure_label.setText("")
+            self.status_strip.pressure_label.setVisible(False)
+            self.status_strip.pressure_icon.setVisible(False)
+        if hasattr(self, "context_strip"):
+            self.context_strip.condition.setText(
+                f"当前工况 #{self.current_index + 1}/{len(self.conditions)}"
+            )
+            self.context_strip.pressure.setText(
+                f"{meta[0][0]}: {meta[0][1]}" if meta else "源字段 —"
+            )
+            self.context_strip.mixture.setText(
+                f"{meta[1][0]}: {meta[1][1]}" if len(meta) > 1 else ""
+            )
+
+
+    def _polish_combos(self) -> None:
+        for combo in self.findChildren(QComboBox):
+            view = combo.view()
+            view.setStyleSheet(
+                "QAbstractItemView { background:#FFFFFF; color:#1D2939;"
+                " border:none; outline:0; padding:4px;"
+                " selection-background-color:#EAF2FF;"
+                " selection-color:#1D4ED8; }"
+            )
+            view.setFrameShape(QFrame.NoFrame)
+            combo.setMaxVisibleItems(10)
+
+    def _update_experiment_stats(self) -> None:
+        if not hasattr(self, "status_strip"):
+            return
+        self.status_strip.experiment_label.setText(self.experiment_stats.summary())
+
+    def _settle_experiment_idle(self) -> None:
+        if self.experiment_stats.settle_idle():
+            self._update_experiment_stats()
+
+    def _record_experiment_apply(self) -> None:
+        if not self.conditions:
+            return
+        cond = self.conditions[self.current_index]
+        self.experiment_stats.record_apply(cond.condition_id)
+        self._experiment_idle_timer.stop()
+        self._update_experiment_stats()
 
     def _append_trends(self, snapshots: list[DeviceSnapshot], now: float) -> None:
         by_id = {snap.device_id: snap for snap in snapshots}
+        # Keep a generous buffer (about one hour at 1 Hz); charts trim to the
+        # configured window, and no synthetic value is inserted for gaps.
         for device in self._devices:
             history = self._trend_history.setdefault(
-                device.id, deque(maxlen=300)
+                device.id, deque(maxlen=3600)
             )
             snap = by_id.get(device.id)
             if snap is not None and snap.online:
-                history.append((now, snap.mass_flow, snap.temperature))
+                history.append(TrendPoint(
+                    now, snap.mass_flow, snap.setpoint, snap.temperature, True
+                ))
             else:
-                history.append((now, None, None))
+                history.append(TrendPoint(now, None, None, None, False))
 
     def _update_cards(self) -> None:
         cond = self.conditions[self.current_index] if self.conditions else None
@@ -2682,8 +3527,63 @@ class MainWindow(QMainWindow):
             if snap is None and self.state in ("connecting", "scanning"):
                 card.set_connecting()
             card.set_trend(self._trend_history.get(device.id, ()))
+            self._device_states[device.id] = getattr(card, "_state", None)
+        self._apply_device_filters(refresh=False)
         if hasattr(self, "card_board"):
             self.card_board.updateGeometry()
+
+    def _apply_device_filters(self, *_args, refresh: bool = True) -> None:
+        if not hasattr(self, "card_board"):
+            return
+        text = (self.device_search.text() if hasattr(self, "device_search")
+                else "").strip().lower()
+        status_key = (self.status_filter.currentText()
+                      if hasattr(self, "status_filter") else "全部状态")
+        role_key = (self.role_filter.currentText()
+                    if hasattr(self, "role_filter") else "按设备类型")
+        device_key = (self.device_filter.currentData()
+                      if hasattr(self, "device_filter") else None)
+        role_map = {"燃料": "fuel", "稀释气": "diluent",
+                    "伴流气体": "coflow", "未分类": "unknown"}
+        visible = 0
+        for device in self._devices:
+            card = self.cards.get(device.id)
+            if card is None:
+                continue
+            state = self._device_states.get(device.id)
+            haystack = " ".join((
+                device.label, device.gas, device.unit_id,
+                card.port_label, device.id,
+                getattr(state, "status_text", ""),
+                getattr(state, "warning_text", ""),
+            )).lower()
+            match = not text or text in haystack
+            if device_key:
+                match = match and device.id == device_key
+            if status_key == "在线":
+                match = match and bool(state and state.online)
+            elif status_key == "离线":
+                match = match and not bool(state and state.online)
+            elif status_key == "需关注":
+                match = match and bool(state and (
+                    state.status_tone in ("warn", "error")
+                    or state.connection == "reconnecting"
+                ))
+            if role_key not in ("按设备类型", "全部角色"):
+                match = match and (device.role or "unknown") == role_map.get(role_key)
+            card.setVisible(match)
+            visible += int(match)
+        if hasattr(self, "device_count_label"):
+            self.device_count_label.setText(self._status_online_text())
+        if refresh:
+            self.card_board.updateGeometry()
+
+    def _status_online_text(self) -> str:
+        if self.connected:
+            online = sum(1 for s in self._last_snapshots.values() if s.online)
+            total = len(self._last_snapshots)
+            return f"{online}/{total} 在线" if total else "已连接"
+        return "未连接"
 
     def _set_state(self, state: str, message: str = "") -> None:
         self.state = state
@@ -2707,7 +3607,43 @@ class MainWindow(QMainWindow):
     def _refresh_status(self) -> None:
         poll = self.cfg.safety.poll_interval_ms
         detail = self._status_detail or STATE_TEXT.get(self.state, self.state)
-        self.state_label.setText(f"{detail} · 轮询 {poll} ms")
+        if detail.startswith("手动设定"):
+            headline = detail
+        elif self.state == "ready":
+            has_alerts = bool(self._supply_warnings) or any(
+                getattr(s, "status_tone", "") in ("warn", "error")
+                for s in self._device_states.values()
+            )
+            headline = "注意" if has_alerts else "系统正常"
+            if has_alerts:
+                self.state_label.setStyleSheet(
+                    "color:#B54708; background:#FFFAEB; padding:3px 8px;"
+                    " border-radius:7px;"
+                )
+            else:
+                self.state_label.setStyleSheet(self._status_style)
+        else:
+            headline = STATE_TEXT.get(self.state, detail)
+        self.state_label.setText(headline)
+        if hasattr(self, "status_strip"):
+            self.status_strip.set_health(
+                "warn" if headline == "注意" else
+                ("error" if self.state in ("fault", "shutting") else "ok")
+            )
+            self.status_strip.poll_label.setText(f"轮询: {poll} ms")
+            detail_text = self._status_detail or ""
+            if detail_text.startswith("最近应用"):
+                parts = [p.strip() for p in detail_text.split(" · ")]
+                apply_part = parts[0].replace("最近应用 ", "最近应用: ")
+                if len(parts) > 1 and "ms" in parts[1]:
+                    apply_part = f"{apply_part} · {parts[1]}"
+                self.status_strip.apply_label.setText(apply_part)
+                skew_part = next((p for p in parts if p.startswith("首尾差")), "")
+                skew_part = skew_part.replace("首尾差 ", "首尾差: ")
+                self.status_strip.skew_label.setText(skew_part or "首尾差: —")
+            else:
+                self.status_strip.apply_label.setText("最近应用: —")
+                self.status_strip.skew_label.setText("首尾差: —")
         log_dir = getattr(self.session, "dir", "")
         self.state_label.setToolTip(
             f"{getattr(self, '_status_tooltip', '')}\n日志目录：{log_dir}"
@@ -2742,26 +3678,9 @@ class MainWindow(QMainWindow):
 
     def _append_log(self, level: str, message: str) -> None:
         stamp = datetime.now().strftime("%H:%M:%S")
-        colors = {
-            "ERROR": "#B42318",
-            "WARN": "#B54708",
-            "INFO": "#475467",
-            "DEBUG": "#98A2B3",
-        }
-        color = colors.get(level.upper(), "#475467")
-        if level.upper() == "INFO" and any(
-            token in message for token in ("成功", "已连接", "已加载", "已归零", "完成")
-        ):
-            color = "#067647"
         self.session.ui_log(level, message, stamp)
-        safe = html.escape(message.replace("\n", " "))
-        self.log_view.append(
-            f"<span style='color:#98A2B3'>[{stamp}]</span> "
-            f"<span style='color:{color}; font-weight:600'>{html.escape(level.upper())}</span> "
-            f"<span style='color:#344054'>{safe}</span>"
-        )
-        bar = self.log_view.verticalScrollBar()
-        bar.setValue(bar.maximum())
+        if hasattr(self, "log_panel"):
+            self.log_panel.append(level, message, stamp)
         self.session.event(level, message)
 
     def closeEvent(self, event) -> None:
@@ -2785,6 +3704,7 @@ class MainWindow(QMainWindow):
             if box.clickedButton() is not keep:
                 event.ignore()
                 return
+        self.experiment_stats.close()
         self.stop_worker()
         self.session.close()
         event.accept()

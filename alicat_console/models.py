@@ -37,6 +37,9 @@ class DeviceConfig:
     port_id: str
     unit_id: str
     unit: str = "SCCM"
+    # Experiment role: fuel / diluent / coflow / unknown.  This is
+    # configured per device, never inferred from the gas name.
+    role: str = "unknown"
     full_scale: float = 0.0
     max_setpoint: float = 0.0
     pipe_diameter_mm: float = 0.0
@@ -79,7 +82,7 @@ class ExcelConfig:
 @dataclass
 class SafetyConfig:
     on_failure: str = "shut_all"
-    poll_interval_ms: int = 1000
+    poll_interval_ms: int = 200
     verify_tolerance: float = 0.0
     ramp_seconds: float = 0.0
     shut_on_exit: str = "prompt"
@@ -103,6 +106,7 @@ class AppConfig:
     # succeeds, later launches reconnect to the saved device list
     # automatically; a lost device is retried by the worker.
     ui_scan_confirmed: bool = False
+    ui_trend_window_s: float = 60.0
 
 
 @dataclass
@@ -117,6 +121,7 @@ class Condition:
     block_index: int
     raw: dict[str, float | None]
     targets: dict[str, float]
+    source_values: dict[str, Any] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -137,6 +142,7 @@ class WorkbookData:
     conditions: list[Condition]
     sheets: list[str] = field(default_factory=list)
     headers: dict[str, list[str]] = field(default_factory=dict)
+    display_columns: list[tuple[str, str]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     max_by_device: dict[str, float] = field(default_factory=dict)

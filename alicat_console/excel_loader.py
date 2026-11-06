@@ -6,6 +6,7 @@ The parser below turns that into a flat, stable condition list.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import math
 import re
@@ -71,6 +72,66 @@ def _header_value(ws: Any, row: int, col: int) -> str:
     return _clean_text(ws.cell(row, col).value)
 
 
+def _row_has_any(ws: Any, row: int) -> bool:
+    """A source row can be useful even before a device column is mapped."""
+    return any(
+        ws.cell(row, col).value is not None
+        for col in range(1, ws.max_column + 1)
+    )
+
+
+def _row_source_values(ws: Any, row: int) -> dict[str, Any]:
+    """Capture the row exactly as it appears, keyed by Excel column letter."""
+    values: dict[str, Any] = {}
+    for col in range(1, ws.max_column + 1):
+        value = _merged_value(ws, row, col)
+        if value is not None:
+            values[get_column_letter(col)] = value
+    return values
+
+
+def _display_columns(headers_by_sheet: dict[str, list[str]]) -> list[tuple[str, str]]:
+    """Union the source headers so every selected sheet stays inspectable."""
+    max_cols = max((len(h) for h in headers_by_sheet.values()), default=0)
+    columns: list[tuple[str, str]] = []
+    for idx in range(max_cols):
+        names = [
+            headers[idx].strip()
+            for headers in headers_by_sheet.values()
+            if idx < len(headers) and headers[idx].strip()
+        ]
+        if not names:
+            continue
+        # Keep the first sheet's label; if sheets disagree, show both labels
+        # in the header rather than silently inventing a canonical name.
+        unique = list(dict.fromkeys(names))
+        header = unique[0] if len(unique) == 1 else " / ".join(unique[:2])
+        columns.append((get_column_letter(idx + 1), header))
+    return columns
+
+
+def _detect_header_row(ws: Any) -> int:
+    """Best-effort header detection for workbooks without the old token."""
+    best_row = 0
+    best_score = 0
+    for row in range(1, min(ws.max_row, 40) + 1):
+        values = [_clean_text(ws.cell(row, c).value)
+                  for c in range(1, min(ws.max_column, 40) + 1)]
+        nonempty = [v for v in values if v]
+        if len(nonempty) < 2:
+            continue
+        # Header cells are usually short labels, while data rows contain
+        # numeric payloads.  Favour labels and the first strong candidate.
+        label_score = sum(
+            1 for v in nonempty
+            if not _as_float(v) and not v.startswith(("=", "0."))
+        )
+        score = label_score * 10 + len(nonempty)
+        if score > best_score:
+            best_row, best_score = row, score
+    return best_row
+
+
 def _find_header_rows(ws: Any, token: str) -> list[int]:
     target = token.strip()
     if not target:
@@ -123,8 +184,13 @@ def load_workbook_data(cfg: ExcelConfig, path_override: str | None = None,
 
         if cfg.layout == "blocked":
             data = _load_blocked(wb, selected, cfg, source, devices or [])
+            if not data.conditions and any(
+                    "找不到表头" in err for err in data.errors):
+                data = _load_auto(wb, selected, cfg, source, devices or [])
         elif cfg.layout == "flat":
             data = _load_flat(wb, selected, cfg, source, devices or [])
+        elif cfg.layout == "auto":
+            data = _load_auto(wb, selected, cfg, source, devices or [])
         else:
             raise ExcelLoadError(f"未知的 Excel 布局：{cfg.layout}")
     finally:
@@ -212,7 +278,7 @@ def _load_blocked(wb: Any, selected: list[str], cfg: ExcelConfig,
                     if cell_value is not None:
                         row_has_data = True
                     raw_values[mapping.device_id] = _as_float(cell_value)
-                if not row_has_data and seq_raw is None:
+                if not row_has_data and seq_raw is None and not _row_has_any(ws, row):
                     continue
 
                 block_count += 1
@@ -285,6 +351,7 @@ def _load_blocked(wb: Any, selected: list[str], cfg: ExcelConfig,
                     block_index=block_no,
                     raw=raw_out,
                     targets=targets,
+                    source_values=_row_source_values(ws, row),
                     errors=cond_errors,
                     warnings=cond_warnings,
                 )
@@ -299,6 +366,7 @@ def _load_blocked(wb: Any, selected: list[str], cfg: ExcelConfig,
         conditions=conditions,
         sheets=selected,
         headers=headers_by_sheet,
+        display_columns=_display_columns(headers_by_sheet),
         warnings=warnings,
         errors=errors,
         max_by_device=max_by_device,
@@ -346,7 +414,7 @@ def _load_flat(wb: Any, selected: list[str], cfg: ExcelConfig,
                 if cell_value is not None:
                     row_has_data = True
                 raw_values[mapping.device_id] = _as_float(cell_value)
-            if not row_has_data:
+            if not row_has_data and not _row_has_any(ws, row):
                 continue
 
             seq = _clean_text(_merged_value(ws, row, _column_index(cfg.sequence_column) or 1))
@@ -416,6 +484,7 @@ def _load_flat(wb: Any, selected: list[str], cfg: ExcelConfig,
                 block_index=1,
                 raw=raw_out,
                 targets=targets,
+                source_values=_row_source_values(ws, row),
                 errors=cond_errors,
                 warnings=cond_warnings,
             ))
@@ -426,6 +495,67 @@ def _load_flat(wb: Any, selected: list[str], cfg: ExcelConfig,
         conditions=conditions,
         sheets=selected,
         headers=headers_by_sheet,
+        display_columns=_display_columns(headers_by_sheet),
+        warnings=warnings,
+        errors=errors,
+        max_by_device=max_by_device,
+        stats={
+            "total": len(conditions),
+            "sheets": len(selected),
+            "blocks": 0,
+            "signature": _signature(selected, headers_by_sheet, cfg),
+        },
+    )
+
+
+def _load_auto(wb: Any, selected: list[str], cfg: ExcelConfig,
+               source: str, devices: list[DeviceConfig]) -> WorkbookData:
+    """Generic fallback for a workbook without legacy block markers.
+
+    It detects one header row per selected sheet and delegates row/target
+    extraction to the flat reader. All source cells are still captured by
+    source_values; the UI renders the workbook's own headers, and no
+    pressure/mixture/sequence schema is required.
+    """
+    conditions: list[Condition] = []
+    headers_by_sheet: dict[str, list[str]] = {}
+    warnings: list[str] = []
+    errors: list[str] = []
+    max_by_device: dict[str, float] = {}
+    for sheet_name in selected:
+        ws = wb[sheet_name]
+        header_row = _detect_header_row(ws)
+        if not header_row:
+            errors.append(f"工作表 {sheet_name} 无法识别表头行。")
+            continue
+        sub = copy.deepcopy(cfg)
+        sub.layout = "flat"
+        sub.sheets = [sheet_name]
+        sub.header_row = header_row
+        sub.data_start_row = header_row + 1
+        sub.data_end_row = None
+        part = _load_flat(wb, [sheet_name], sub, source, devices)
+        offset = len(conditions)
+        for cond in part.conditions:
+            cond.index = offset + cond.index
+            conditions.append(cond)
+        headers_by_sheet[sheet_name] = part.headers.get(sheet_name, [])
+        warnings.extend(part.warnings)
+        # Invalid legacy mappings must not block the source-table import;
+        # the device settings can remap columns after the workbook is open.
+        errors.extend(
+            err for err in part.errors
+            if "映射列" not in err and "工作表" not in err
+        )
+        for device_id, value in part.max_by_device.items():
+            max_by_device[device_id] = max(max_by_device.get(device_id, 0.0), value)
+    return WorkbookData(
+        path=source,
+        layout="auto",
+        conditions=conditions,
+        sheets=selected,
+        headers=headers_by_sheet,
+        display_columns=_display_columns(headers_by_sheet),
         warnings=warnings,
         errors=errors,
         max_by_device=max_by_device,

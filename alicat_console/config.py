@@ -16,6 +16,15 @@ from .models import (
 
 APP_NAME = "AlicatFlowConsole"
 CONFIG_SCHEMA_VERSION = 1
+ROLES = ("fuel", "diluent", "coflow", "unknown")
+# One-time role materialisation for the shipped default experiment profile.
+# Runtime role decisions must come from DeviceConfig.role, never from gas.
+DEFAULT_ROLE_BY_DEVICE_ID = {
+    "ch4_main": "fuel",
+    "c2h4_500": "fuel",
+    "n2_250": "diluent",
+    "ch4_coflow": "coflow",
+}
 
 
 def app_data_dir() -> Path:
@@ -76,6 +85,7 @@ def default_config() -> AppConfig:
             port_id="bus1",
             unit_id="A",
             unit="SCCM",
+            role="fuel",
             full_scale=500.0,
             max_setpoint=500.0,
             decimals=4,
@@ -88,6 +98,7 @@ def default_config() -> AppConfig:
             port_id="bus1",
             unit_id="B",
             unit="SCCM",
+            role="fuel",
             full_scale=500.0,
             max_setpoint=500.0,
             decimals=4,
@@ -100,6 +111,7 @@ def default_config() -> AppConfig:
             port_id="bus1",
             unit_id="C",
             unit="SCCM",
+            role="diluent",
             full_scale=250.0,
             max_setpoint=250.0,
             decimals=4,
@@ -112,6 +124,7 @@ def default_config() -> AppConfig:
             port_id="bus1",
             unit_id="D",
             unit="SCCM",
+            role="coflow",
             full_scale=2000.0,
             max_setpoint=2000.0,
             decimals=4,
@@ -165,6 +178,7 @@ def config_from_dict(data: dict[str, Any]) -> AppConfig:
         ui_view_mode=str(data.get("ui_view_mode", "list") or "list"),
         ui_gauge_tolerance_pct=float(data.get("ui_gauge_tolerance_pct", 2.0) or 2.0),
         ui_scan_confirmed=bool(data.get("ui_scan_confirmed", False)),
+        ui_trend_window_s=float(data.get("ui_trend_window_s", 60.0) or 60.0),
     )
 
 
@@ -194,11 +208,23 @@ def save_config(cfg: AppConfig, path: str | Path | None = None) -> Path:
 def migrate(cfg: AppConfig) -> None:
     if not cfg.schema_version:
         cfg.schema_version = CONFIG_SCHEMA_VERSION
+    # v0.3.x used a 1 s UI poll.  The dashboards now support 5 Hz sampling;
+    # migrate older profiles once while still allowing an explicit slower
+    # value via the safety page.
+    if cfg.safety.poll_interval_ms > 500:
+        cfg.safety.poll_interval_ms = 200
     for d in cfg.devices:
         if d.max_setpoint <= 0 and d.full_scale > 0:
             d.max_setpoint = d.full_scale
         if d.unit_id:
             d.unit_id = d.unit_id.strip().upper()[:1]
+        if (d.role or "").strip().lower() not in ROLES:
+            if cfg.profile_name == "default" and d.id in DEFAULT_ROLE_BY_DEVICE_ID:
+                d.role = DEFAULT_ROLE_BY_DEVICE_ID[d.id]
+            else:
+                d.role = "unknown"
+        else:
+            d.role = d.role.strip().lower()
         # The co-flow channel in this experiment is supplied with air.
         # Migrate old profiles that still carried the placeholder CH4 gas.
         if d.id == "ch4_coflow" and d.gas.strip().upper() in ("CH4", "METHANE"):
@@ -219,6 +245,8 @@ def validate_config(cfg: AppConfig) -> tuple[list[str], list[str]]:
         errors.append("设备视图必须是 list 或 grid。")
     if not (0.1 <= cfg.ui_gauge_tolerance_pct <= 50):
         errors.append("流量显示容差必须在 0.1%–50% 之间。")
+    if not (20.0 <= float(cfg.ui_trend_window_s) <= 300.0):
+        errors.append("趋势窗口必须在 20–300 秒之间。")
     if not cfg.ports:
         errors.append("没有配置任何串口。")
 
@@ -231,6 +259,8 @@ def validate_config(cfg: AppConfig) -> tuple[list[str], list[str]]:
 
     used_unit_ids: set[tuple[str, str]] = set()
     for d in cfg.devices:
+        if d.role not in ROLES:
+            errors.append(f"设备 {d.id} 的角色无效：{d.role}。")
         if d.port_id not in port_ids:
             errors.append(f"设备 {d.id} 引用了不存在的串口 {d.port_id}。")
         if not d.unit_id or len(d.unit_id) != 1 or not d.unit_id.isalpha():

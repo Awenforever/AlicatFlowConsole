@@ -4,7 +4,7 @@ if (-not (Test-Path ".venv\Scripts\python.exe")) {
     throw "Missing .venv. Create it and install requirements.txt first."
 }
 $env:PYTHONIOENCODING = "utf-8"
-& ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --windowed --name AlicatFlowConsole --onedir run_app.py
+& ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --windowed --name AlicatFlowConsole --onedir --add-data "assets;assets" run_app.py
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 
 $dist = Join-Path $PSScriptRoot "dist\AlicatFlowConsole"
@@ -59,8 +59,14 @@ if ($signCert -or $signThumb) {
     Write-Output "signed: $($signature.SignerCertificate.Subject)"
 }
 
-$zip = Join-Path $PSScriptRoot "dist\AlicatFlowConsole-v0.2.0-win64.zip"
+$zip = Join-Path $PSScriptRoot "dist\AlicatFlowConsole-v0.3.0-win64.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path $dist -DestinationPath $zip -CompressionLevel Optimal
+# PyInstaller also leaves a bootstrap exe in the intermediate build tree.  It
+# has no _internal payload and is not runnable; remove it so it cannot be
+# mistaken for the shipped app.
+$intermediateExe = Join-Path $PSScriptRoot "build\AlicatFlowConsole\AlicatFlowConsole.exe"
+if (Test-Path $intermediateExe) { Remove-Item $intermediateExe -Force }
 Write-Output "built: $dist"
 Write-Output "zip:   $zip"
+Write-Output "run:   $dist\AlicatFlowConsole.exe"

@@ -1,0 +1,265 @@
+"""Small, dependency-free vector icons for the instrument console.
+
+The app has no icon asset pipeline.  QPainter paths keep the toolbar and
+device-role glyphs crisp on high-DPI displays and avoid emoji-font drift.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import (
+    QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF,
+)
+
+
+def _pen(color: str, width: float = 1.6) -> QPen:
+    pen = QPen(QColor(color), width)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    return pen
+
+
+def _paint(name: str, painter: QPainter, color: str, size: float) -> None:
+    p = painter
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(_pen(color))
+    p.setBrush(Qt.NoBrush)
+    s = size / 18.0
+    p.scale(s, s)
+    if name == "open":
+        path = QPainterPath()
+        path.moveTo(1.5, 5.5)
+        path.lineTo(6.0, 5.5)
+        path.lineTo(7.3, 3.2)
+        path.lineTo(14.5, 3.2)
+        path.lineTo(16.5, 5.5)
+        path.lineTo(16.5, 14.0)
+        path.lineTo(1.5, 14.0)
+        path.closeSubpath()
+        p.drawPath(path)
+    elif name == "reload":
+        p.drawArc(QRectF(3, 3, 12, 12), 35 * 16, 285 * 16)
+        p.drawLine(QPointF(14.6, 3.2), QPointF(15.0, 7.0))
+        p.drawLine(QPointF(15.0, 7.0), QPointF(11.5, 6.8))
+    elif name == "scan":
+        p.drawArc(QRectF(3.5, 5.0, 11.0, 11.0), 30 * 16, 120 * 16)
+        p.drawArc(QRectF(6.2, 7.8, 5.6, 5.6), 30 * 16, 120 * 16)
+        p.setBrush(QColor(color))
+        p.drawEllipse(QPointF(9.0, 13.0), 1.2, 1.2)
+    elif name == "settings":
+        p.drawEllipse(QPointF(9, 9), 3.1, 3.1)
+        for angle in range(0, 360, 45):
+            p.save()
+            p.translate(9, 9)
+            p.rotate(angle)
+            p.drawLine(QPointF(0, -5.1), QPointF(0, -7.2))
+            p.restore()
+    elif name == "diagnostics":
+        path = QPainterPath()
+        path.moveTo(1.5, 9.5)
+        path.lineTo(4.6, 9.5)
+        path.lineTo(6.4, 4.3)
+        path.lineTo(9.1, 14.0)
+        path.lineTo(11.2, 8.0)
+        path.lineTo(13.0, 9.5)
+        path.lineTo(16.5, 9.5)
+        p.drawPath(path)
+    elif name == "demo":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawPolygon(QPolygonF([
+            QPointF(5.0, 3.8), QPointF(14.5, 9.0), QPointF(5.0, 14.2),
+        ]))
+    elif name == "readonly":
+        p.drawEllipse(QRectF(2.8, 5.0, 12.4, 8.0))
+        p.setBrush(QColor(color))
+        p.drawEllipse(QPointF(9, 9), 2.0, 2.0)
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(QPointF(3.0, 14.8), QPointF(15.0, 3.2))
+    elif name == "about":
+        p.drawEllipse(QPointF(9, 9), 6.5, 6.5)
+        p.setBrush(QColor(color))
+        p.drawEllipse(QPointF(9, 5.4), 0.9, 0.9)
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(QPointF(9, 8.0), QPointF(9, 12.8))
+    elif name == "fuel":
+        path = QPainterPath()
+        path.moveTo(9.0, 1.6)
+        path.cubicTo(12.8, 5.2, 14.8, 7.2, 14.8, 10.7)
+        path.cubicTo(14.8, 14.0, 12.4, 16.1, 9.0, 16.1)
+        path.cubicTo(5.2, 16.1, 3.2, 13.5, 4.0, 10.2)
+        path.cubicTo(4.6, 7.8, 7.0, 6.0, 8.2, 4.2)
+        path.cubicTo(8.6, 3.6, 8.8, 2.7, 9.0, 1.6)
+        p.drawPath(path)
+        inner = QPainterPath()
+        inner.moveTo(9.0, 8.2)
+        inner.cubicTo(11.2, 10.0, 11.5, 12.0, 10.6, 13.3)
+        inner.cubicTo(9.8, 14.4, 8.2, 14.4, 7.4, 13.3)
+        inner.cubicTo(6.5, 12.0, 7.0, 10.2, 9.0, 8.2)
+        p.drawPath(inner)
+    elif name == "diluent":
+        for cx, cy, r in ((6.0, 12.0, 2.0), (11.0, 9.5, 2.7),
+                          (14.0, 13.0, 1.4), (5.0, 6.5, 1.2)):
+            p.drawEllipse(QPointF(cx, cy), r, r)
+        p.drawArc(QRectF(2.0, 2.0, 13.0, 13.0), 20 * 16, 95 * 16)
+    elif name == "coflow":
+        for y in (6.0, 9.5, 13.0):
+            path = QPainterPath()
+            path.moveTo(1.8, y)
+            path.cubicTo(5.2, y - 2.2, 7.0, y + 2.2, 10.2, y)
+            path.cubicTo(12.5, y - 1.5, 14.2, y + 1.5, 16.4, y)
+            p.drawPath(path)
+    elif name == "unknown":
+        p.drawRoundedRect(QRectF(3.0, 4.0, 12.0, 10.0), 2.0, 2.0)
+        p.setBrush(QColor(color))
+        p.drawEllipse(QPointF(11.8, 10.0), 1.0, 1.0)
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(QPointF(5.8, 10.0), QPointF(8.6, 10.0))
+    elif name == "ok":
+        p.setPen(_pen(color, 2.0))
+        p.drawPolyline(QPolygonF([
+            QPointF(3.0, 9.4), QPointF(7.2, 13.2), QPointF(15.0, 4.8),
+        ]))
+    elif name == "warning":
+        path = QPainterPath()
+        path.moveTo(9.0, 2.2)
+        path.lineTo(16.2, 15.0)
+        path.lineTo(1.8, 15.0)
+        path.closeSubpath()
+        p.drawPath(path)
+        p.drawLine(QPointF(9.0, 6.5), QPointF(9.0, 10.5))
+        p.setBrush(QColor(color))
+        p.drawEllipse(QPointF(9.0, 12.7), 0.8, 0.8)
+    elif name == "error":
+        p.setPen(_pen(color, 2.0))
+        p.drawEllipse(QPointF(9, 9), 6.7, 6.7)
+        p.drawLine(QPointF(6.2, 6.2), QPointF(11.8, 11.8))
+        p.drawLine(QPointF(11.8, 6.2), QPointF(6.2, 11.8))
+    elif name == "chevron":
+        p.drawPolyline(QPolygonF([
+            QPointF(5.0, 7.0), QPointF(9.0, 11.0), QPointF(13.0, 7.0),
+        ]))
+    elif name == "chevron_left":
+        p.drawPolyline(QPolygonF([
+            QPointF(11.0, 4.5), QPointF(6.5, 9.0), QPointF(11.0, 13.5),
+        ]))
+    elif name == "chevron_right":
+        p.drawPolyline(QPolygonF([
+            QPointF(7.0, 4.5), QPointF(11.5, 9.0), QPointF(7.0, 13.5),
+        ]))
+    elif name == "search":
+        p.drawEllipse(QRectF(3.0, 3.0, 8.5, 8.5))
+        p.drawLine(QPointF(10.0, 10.0), QPointF(15.2, 15.2))
+    elif name == "copy":
+        p.drawRoundedRect(QRectF(5.5, 4.0, 8.0, 9.0), 1.5, 1.5)
+        p.drawRoundedRect(QRectF(3.0, 7.0, 8.0, 9.0), 1.5, 1.5)
+    elif name == "trash":
+        p.drawLine(QPointF(3.5, 5.2), QPointF(14.5, 5.2))
+        p.drawRoundedRect(QRectF(5.0, 5.2, 8.0, 10.0), 1.5, 1.5)
+        p.drawLine(QPointF(7.0, 3.2), QPointF(11.0, 3.2))
+    elif name == "table":
+        p.drawRoundedRect(QRectF(2.2, 3.0, 13.6, 12.0), 2.0, 2.0)
+        p.drawLine(QPointF(2.5, 7.0), QPointF(15.5, 7.0))
+        p.drawLine(QPointF(8.6, 7.2), QPointF(8.6, 14.8))
+    elif name == "log":
+        p.drawRoundedRect(QRectF(2.4, 3.0, 13.2, 12.0), 2.0, 2.0)
+        for y in (6.5, 9.0, 11.5):
+            p.drawLine(QPointF(5.6, y), QPointF(12.4, y))
+    elif name == "dot":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(QPointF(9.0, 9.0), 5.6, 5.6)
+    elif name == "more":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        for y in (4.5, 9.0, 13.5):
+            p.drawEllipse(QPointF(9.0, y), 1.15, 1.15)
+    elif name == "grid":
+        for r in range(2):
+            for c in range(2):
+                p.drawRoundedRect(QRectF(2.0 + c * 7.5, 2.0 + r * 7.5, 5.8, 5.8), 1.2, 1.2)
+    elif name == "list":
+        for r in range(3):
+            p.drawLine(QPointF(3.0, 4.5 + r * 4.5), QPointF(15.0, 4.5 + r * 4.5))
+    elif name == "source":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        for x in (4.0, 8.5, 13.0):
+            p.drawRoundedRect(QRectF(x, 3.0, 2.6, 12.0), 1.2, 1.2)
+    elif name == "pressure":
+        p.drawEllipse(QPointF(9.0, 9.0), 6.4, 6.4)
+        p.drawLine(QPointF(9.0, 9.0), QPointF(12.3, 5.8))
+        p.drawLine(QPointF(9.0, 2.6), QPointF(9.0, 4.0))
+        p.drawLine(QPointF(2.6, 9.0), QPointF(4.0, 9.0))
+    elif name == "device":
+        p.drawRoundedRect(QRectF(2.5, 4.0, 13.0, 10.0), 2.4, 2.4)
+        p.drawLine(QPointF(6.0, 7.5), QPointF(6.0, 10.5))
+        p.drawLine(QPointF(9.0, 6.5), QPointF(9.0, 11.5))
+        p.drawLine(QPointF(12.0, 8.0), QPointF(12.0, 10.0))
+    elif name == "mode":
+        p.drawRoundedRect(QRectF(2.2, 3.8, 13.6, 10.4), 1.8, 1.8)
+        p.drawLine(QPointF(2.4, 6.5), QPointF(15.6, 6.5))
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(QPointF(5.0, 8.8), 0.8, 0.8)
+        p.drawEllipse(QPointF(7.3, 8.8), 0.8, 0.8)
+    elif name == "check_circle":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(QPointF(9.0, 9.0), 7.0, 7.0)
+        p.setPen(_pen("#FFFFFF", 1.9))
+        p.drawPolyline(QPolygonF([
+            QPointF(5.4, 9.2), QPointF(8.0, 11.8), QPointF(12.8, 6.2),
+        ]))
+    elif name == "wind":
+        for y, x0 in ((5.5, 2.5), (9.0, 4.0), (12.5, 2.8)):
+            p.drawLine(QPointF(x0, y), QPointF(15.0, y))
+    elif name == "thermometer":
+        p.drawLine(QPointF(8.0, 3.0), QPointF(8.0, 11.0))
+        p.drawLine(QPointF(10.2, 3.0), QPointF(10.2, 11.0))
+        p.drawArc(QRectF(8.0, 2.0, 2.2, 2.2), 0, 180 * 16)
+        p.drawEllipse(QPointF(9.1, 13.0), 2.1, 2.1)
+        p.drawLine(QPointF(12.5, 5.0), QPointF(14.6, 5.0))
+        p.drawLine(QPointF(12.5, 7.4), QPointF(14.6, 7.4))
+        p.drawLine(QPointF(12.5, 9.8), QPointF(14.6, 9.8))
+    elif name == "clock":
+        p.drawEllipse(QPointF(9.0, 9.0), 6.4, 6.4)
+        p.drawLine(QPointF(9.0, 5.4), QPointF(9.0, 9.2))
+        p.drawLine(QPointF(9.0, 9.2), QPointF(11.6, 10.8))
+    else:
+        p.drawEllipse(QPointF(9, 9), 6.0, 6.0)
+
+
+def icon(name: str, color: str = "#475467", size: int = 18) -> QIcon:
+    scale = 2
+    pix = QPixmap(size * scale, size * scale)
+    pix.fill(Qt.transparent)
+    painter = QPainter(pix)
+    _paint(name, painter, color, float(size * scale))
+    painter.end()
+    pix.setDevicePixelRatio(scale)
+    return QIcon(pix)
+
+
+def role_icon(role: str, color: str, size: int = 18) -> QIcon:
+    name = {"fuel": "fuel", "diluent": "diluent",
+            "coflow": "coflow"}.get((role or "").lower(), "unknown")
+    return icon(name, color, size)
+
+
+def alicat_mark_pixmap(size: int = 26) -> QPixmap:
+    """Official Alicat mark, bundled as a small transparent PNG."""
+    if getattr(sys, "frozen", False):
+        base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+    else:
+        base = Path(__file__).resolve().parents[2]
+    pix = QPixmap(str(base / "assets" / "alicat_mark.png"))
+    if pix.isNull():
+        return icon("fuel", "#E31B23", size).pixmap(size, size)
+    return pix.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+
+
+def alicat_mark_icon(size: int = 32) -> QIcon:
+    return QIcon(alicat_mark_pixmap(size))

@@ -64,7 +64,7 @@ def main() -> int:
             and result.get("check_icon") is True
             and result.get("setpoint") == 123.4568
             and result.get("editor") == "123.4568"
-            and result.get("height") == 136
+            and result.get("height") == 98
             and result.get("focus_after") is False
             and result.get("shortcuts_restored") is True
         )
@@ -73,8 +73,14 @@ def main() -> int:
         app.quit()
         raise SystemExit(0 if ok else 1)
 
-    QTimer.singleShot(1600, begin)
-    QTimer.singleShot(2800, finish)
+    def attempt_begin() -> None:
+        if not win.connected or win.state in ("connecting", "applying", "shutting", "scanning"):
+            QTimer.singleShot(200, attempt_begin)
+            return
+        begin()
+        QTimer.singleShot(1400, finish)
+
+    QTimer.singleShot(1200, attempt_begin)
     app.exec()
     return 1
 

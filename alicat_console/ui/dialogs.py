@@ -8,9 +8,9 @@ from typing import Any
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFormLayout,
+    QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton, QTableWidget,
-    QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget, QComboBox,
+    QTableWidgetItem, QTabBar, QTabWidget, QTextEdit, QVBoxLayout, QWidget, QComboBox,
     QSpinBox, QDoubleSpinBox, QLineEdit,
 )
 
@@ -78,10 +78,10 @@ class SettingsDialog(QDialog):
         top.addStretch(1)
         layout.addLayout(top)
 
-        self.device_table = QTableWidget(0, 10)
+        self.device_table = QTableWidget(0, 11)
         self.device_table.setHorizontalHeaderLabels([
             "内部键", "显示名称", "气体", "端口", "Unit ID", "单位",
-            "满量程", "最大设定", "管径 mm", "校验气体",
+            "满量程", "最大设定", "管径 mm", "校验气体", "角色",
         ])
         self.device_table.verticalHeader().setVisible(False)
         self.device_table.setEditTriggers(
@@ -101,9 +101,10 @@ class SettingsDialog(QDialog):
         self.device_table.setColumnWidth(7, 88)
         self.device_table.setColumnWidth(8, 74)
         self.device_table.setColumnWidth(9, 78)
+        self.device_table.setColumnWidth(10, 62)
         header = self.device_table.horizontalHeader()
         header.setSectionResizeMode(1, QHeaderView.Stretch)
-        for column in (2, 3, 4, 5, 6, 7, 8, 9):
+        for column in (2, 3, 4, 5, 6, 7, 8, 9, 10):
             header.setSectionResizeMode(column, QHeaderView.Fixed)
         layout.addWidget(self.device_table)
 
@@ -158,6 +159,11 @@ class SettingsDialog(QDialog):
         self.device_table.setItem(row, 7, _item(d.max_setpoint))
         self.device_table.setItem(row, 8, _item(d.pipe_diameter_mm))
         self.device_table.setItem(row, 9, _item("是" if d.gas_check else "否"))
+        role_names = {"fuel": "燃料", "diluent": "稀释气",
+                      "coflow": "伴流气体", "unknown": "未分类"}
+        role_item = _item(role_names.get((d.role or "unknown").lower(), "未分类"))
+        role_item.setToolTip("在卡片三竖线菜单 → 设备设置中修改角色")
+        self.device_table.setItem(row, 10, role_item)
 
     def _new_device(self) -> DeviceConfig:
         used_ids = {
@@ -258,11 +264,15 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(w)
         form = QFormLayout()
         self.layout_combo = QComboBox()
+        self.layout_combo.addItem("自动识别（推荐）", "auto")
         self.layout_combo.addItem("分块表（blocked）", "blocked")
         self.layout_combo.addItem("扁平表（flat）", "flat")
         layout_index = self.layout_combo.findData(self.cfg.excel.layout)
         self.layout_combo.setCurrentIndex(max(0, layout_index))
-        self.layout_combo.setToolTip("分块表按“序号”表头分块；扁平表使用固定表头行")
+        self.layout_combo.setToolTip(
+            "自动识别按每个 sheet 的首个有效表头行读取；"
+            "分块表用于现有的重复表头实验簿；扁平表使用固定表头行"
+        )
         self.header_token = QLineEdit(self.cfg.excel.header_token)
         self.header_row = QSpinBox(); self.header_row.setRange(1, 10000); self.header_row.setValue(self.cfg.excel.header_row or 1)
         self.start_row = QSpinBox(); self.start_row.setRange(1, 100000); self.start_row.setValue(self.cfg.excel.data_start_row or 2)
@@ -393,6 +403,11 @@ class SettingsDialog(QDialog):
         self.gauge_tolerance.setSuffix(" %")
         self.gauge_tolerance.setValue(self.cfg.ui_gauge_tolerance_pct)
         form.addRow("实际/设定容差", self.gauge_tolerance)
+        self.trend_window = QSpinBox()
+        self.trend_window.setRange(20, 300)
+        self.trend_window.setSuffix(" 秒")
+        self.trend_window.setValue(int(self.cfg.ui_trend_window_s))
+        form.addRow("趋势时间窗口", self.trend_window)
         note = QLabel(
             "列表视图的满刻度是流量计满量程，不是设定值；设定值显示为游标。"
             "实际值在容差内使用设备身份色，容差外转为暗淡设备色，告警才用红色。"
@@ -409,7 +424,7 @@ class SettingsDialog(QDialog):
         self.failure_combo = QComboBox()
         self.failure_combo.addItems(["shut_all", "hold"])
         self.failure_combo.setCurrentText(self.cfg.safety.on_failure)
-        self.poll_ms = QSpinBox(); self.poll_ms.setRange(250, 10000); self.poll_ms.setValue(self.cfg.safety.poll_interval_ms)
+        self.poll_ms = QSpinBox(); self.poll_ms.setRange(100, 10000); self.poll_ms.setValue(self.cfg.safety.poll_interval_ms)
         self.ramp = QDoubleSpinBox(); self.ramp.setRange(0, 60); self.ramp.setDecimals(1); self.ramp.setValue(self.cfg.safety.ramp_seconds)
         self.tolerance = QDoubleSpinBox(); self.tolerance.setRange(0, 100); self.tolerance.setDecimals(3); self.tolerance.setValue(self.cfg.safety.verify_tolerance)
         self.hard_shut = QComboBox(); self.hard_shut.addItems(["否", "是"]); self.hard_shut.setCurrentText("是" if self.cfg.safety.hard_shut else "否")
@@ -473,6 +488,7 @@ class SettingsDialog(QDialog):
                 max_setpoint=float(text(7) or "0"),
                 pipe_diameter_mm=float(text(8) or "0"),
                 gas_check=text(9).lower() in ("是", "yes", "true", "1"),
+                role=old.role if old else "unknown",
                 notes=old.notes if old else "",
             ))
         mappings: list[MappingConfig] = []
@@ -516,6 +532,7 @@ class SettingsDialog(QDialog):
         new.safety.verify_tolerance = self.tolerance.value()
         new.safety.hard_shut = self.hard_shut.currentText() == "是"
         new.ui_gauge_tolerance_pct = self.gauge_tolerance.value()
+        new.ui_trend_window_s = float(self.trend_window.value())
         return new
 
 
@@ -527,6 +544,8 @@ class DeviceConfigDialog(QDialog):
                  available_columns: list[tuple[str, str]] | None = None,
                  snapshot=None, parent=None):
         super().__init__(parent)
+        self.cfg = cfg
+        self.devices = [d for d in cfg.devices if d.enabled] or [device]
         self.device = copy.deepcopy(device)
         self.mapping = copy.deepcopy(mapping)
         self.available_columns = available_columns or []
@@ -536,7 +555,22 @@ class DeviceConfigDialog(QDialog):
         self.result_mapping: MappingConfig | None = None
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(10)
+        self.device_tabs = QTabBar()
+        self.device_tabs.setObjectName("deviceTabs")
+        self.device_tabs.setExpanding(False)
+        for item in self.devices:
+            self.device_tabs.addTab(item.label or item.id)
+        self.device_tabs.setCurrentIndex(
+            next((i for i, item in enumerate(self.devices)
+                  if item.id == device.id), 0)
+        )
+        self.device_tabs.setVisible(len(self.devices) > 1)
+        layout.addWidget(self.device_tabs)
         form = QFormLayout()
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(7)
         id_label = QLabel(device.id)
         id_label.setStyleSheet("color:#667085;")
         id_label.setToolTip("软件内部映射键，只读；对外请使用显示名称和 Unit ID")
@@ -550,6 +584,17 @@ class DeviceConfigDialog(QDialog):
         self.gas_combo.addItems(gases)
         self.gas_combo.setCurrentText(device.gas or "")
         form.addRow("软件期望气体", self.gas_combo)
+
+        self.role_combo = QComboBox()
+        for label, value in (("燃料", "fuel"), ("稀释气", "diluent"),
+                             ("伴流气体", "coflow"), ("未分类", "unknown")):
+            self.role_combo.addItem(label, value)
+        idx = self.role_combo.findData((device.role or "unknown").lower())
+        self.role_combo.setCurrentIndex(max(0, idx))
+        self.role_combo.setToolTip(
+            "仅影响卡片图标与辅助标识；不按气体名称自动推断"
+        )
+        form.addRow("实验角色", self.role_combo)
 
         self.unit_combo = QComboBox()
         self.unit_combo.setEditable(True)
@@ -589,8 +634,24 @@ class DeviceConfigDialog(QDialog):
         self.pipe_diameter.setToolTip("用于计算管内标准体积流速；0 表示不计算")
         form.addRow("管径", self.pipe_diameter)
 
-        self.gas_check = QCheckBox("应用前校验设备回读气体")
+        self.gas_check = QCheckBox()
         self.gas_check.setChecked(device.gas_check)
+        self.gas_check.setCursor(Qt.PointingHandCursor)
+
+        def sync_gas_check(checked: bool) -> None:
+            self.gas_check.setText(
+                ("✓  " if checked else "    ") + "应用前校验设备回读气体"
+            )
+            self.gas_check.setStyleSheet(
+                "QCheckBox { border:none; background:transparent; padding:2px 0;"
+                " font-size:11.5px; font-weight:%s; color:%s; }"
+                "QCheckBox::indicator { width:0; height:0; margin:0; }"
+                % ("900" if checked else "400",
+                   "#175CD3" if checked else "#475467")
+            )
+
+        self.gas_check.toggled.connect(sync_gas_check)
+        sync_gas_check(self.gas_check.isChecked())
         form.addRow("气体校验", self.gas_check)
 
         self.source_combo = QComboBox()
@@ -639,10 +700,12 @@ class DeviceConfigDialog(QDialog):
             ]
         else:
             info_lines = ["尚未连接；连接后可在这里看到设备实际回读。"]
-        info = QLabel("\n".join(info_lines))
-        info.setWordWrap(True)
-        info.setStyleSheet("color:#475467; background:#F8FAFC; border-radius:8px; padding:8px;")
-        layout.addWidget(info)
+        self.info_label = QLabel("\n".join(info_lines))
+        self.info_label.setWordWrap(True)
+        self.info_label.setStyleSheet(
+            "color:#475467; background:#F8FAFC; border-radius:8px; padding:8px;"
+        )
+        layout.addWidget(self.info_label)
 
         note = QLabel(
             "这里只修改软件配置，不会写设备气体/单位/Unit ID。"
@@ -658,6 +721,54 @@ class DeviceConfigDialog(QDialog):
         layout.addWidget(buttons)
         for combo in self.findChildren(QComboBox):
             combo.view().setStyleSheet(POPUP_STYLE)
+            combo.view().setFrameShape(QFrame.NoFrame)
+        self.device_tabs.currentChanged.connect(self._switch_device)
+
+    def _switch_device(self, index: int) -> None:
+        if index < 0 or index >= len(self.devices):
+            return
+        device = copy.deepcopy(self.devices[index])
+        mapping = next(
+            (copy.deepcopy(m) for m in self.cfg.excel.mappings
+             if m.device_id == device.id),
+            None,
+        )
+        self.device = device
+        self.mapping = mapping
+        self.setWindowTitle(f"设备设置 — {device.label or device.id}")
+        self.label_edit.setText(device.label)
+        self.gas_combo.setCurrentText(device.gas or "")
+        role_index = self.role_combo.findData((device.role or "unknown").lower())
+        self.role_combo.setCurrentIndex(max(0, role_index))
+        self.unit_combo.setCurrentText(device.unit or "SCCM")
+        if self.port_combo.findData(device.port_id) < 0:
+            self.port_combo.addItem(device.port_id, device.port_id)
+        self.port_combo.setCurrentText(device.port_id)
+        self.unit_id_edit.setText(device.unit_id)
+        self.full_scale.setValue(device.full_scale)
+        self.max_setpoint.setValue(device.max_setpoint)
+        self.pipe_diameter.setValue(device.pipe_diameter_mm)
+        self.gas_check.setChecked(bool(device.gas_check))
+        self.source_combo.clear()
+        choices = list(self.available_columns)
+        current_col = mapping.column if mapping else ""
+        if current_col and current_col not in [c[0] for c in choices]:
+            choices.append((current_col, mapping.header if mapping else current_col))
+        if not choices:
+            choices = [(chr(ord("A") + i), f"列 {chr(ord('A') + i)}")
+                       for i in range(12)]
+        for letter, header in choices:
+            self.source_combo.addItem(f"{letter} — {header}", letter)
+        if current_col:
+            idx = self.source_combo.findData(current_col)
+            if idx >= 0:
+                self.source_combo.setCurrentIndex(idx)
+        self.scale.setValue(mapping.scale if mapping else 1.0)
+        self.offset.setValue(mapping.offset if mapping else 0.0)
+        self.blank_combo.setCurrentText(mapping.blank if mapping else "error")
+        self.info_label.setText(
+            "切换设备后已重新载入该设备的软件配置；保存只应用到当前设备。"
+        )
 
     def accept(self) -> None:
         unit_id = self.unit_id_edit.text().strip().upper()[:1]
@@ -679,6 +790,7 @@ class DeviceConfigDialog(QDialog):
         dev = copy.deepcopy(self.device)
         dev.label = label
         dev.gas = gas
+        dev.role = str(self.role_combo.currentData() or "unknown")
         dev.unit = self.unit_combo.currentText().strip() or dev.unit
         dev.port_id = self.port_combo.currentText().strip() or dev.port_id
         dev.unit_id = unit_id

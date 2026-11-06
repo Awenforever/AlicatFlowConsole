@@ -90,7 +90,7 @@ class EngineWorker(QThread):
             self.state_changed.emit("fault", "初始化失败")
             return
 
-        interval = max(0.25, self.cfg.safety.poll_interval_ms / 1000.0)
+        interval = max(0.1, self.cfg.safety.poll_interval_ms / 1000.0)
         while not self._stopping:
             try:
                 _, _, action, payload = self._queue.get(timeout=0.1)

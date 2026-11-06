@@ -26,6 +26,7 @@ def main() -> int:
     cfg.ui_gauge_tolerance_pct = 2.0
     win = MainWindow(cfg, demo=True, excel_path=str(ROOT / "data" / "实验工况表.xlsx"))
     win.show()
+    win._set_view_mode("grid", adjust_width=True)
     result = {}
 
     def do_next() -> None:
@@ -51,7 +52,7 @@ def main() -> int:
     return 0 if (
         result.get("mode") == "grid"
         and result.get("cards") == 4
-        and all(w >= 150 and h == 198 for w, h in result.get("sizes", []))
+        and all(w >= 150 and h == 160 for w, h in result.get("sizes", []))
         and [c for _, _, c in result.get("gauges", [])]
         == ["#2F6FED", "#149A6A", "#E58A2B", "#8B5CF6"]
     ) else 1

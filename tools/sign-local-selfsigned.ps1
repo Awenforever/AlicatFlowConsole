@@ -10,7 +10,7 @@ $ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root "dist\AlicatFlowConsole"
 $exe = Join-Path $dist "AlicatFlowConsole.exe"
-$zip = Join-Path $root "dist\AlicatFlowConsole-v0.2.0-win64.zip"
+$zip = Join-Path $root "dist\AlicatFlowConsole-v0.3.0-win64.zip"
 if (-not (Test-Path $exe)) { throw "Build the app first: $exe" }
 $openssl = (Get-Command openssl.exe -ErrorAction SilentlyContinue).Source
 if (-not $openssl) { throw "openssl.exe not found" }
@@ -62,11 +62,17 @@ try {
         $leafPfx, $pass,
         [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable
     )
-    try {
-        $sig = Set-AuthenticodeSignature -FilePath $exe -Certificate $cert -HashAlgorithm SHA256 -TimestampServer "http://timestamp.digicert.com"
-        if ($sig.Status -ne "Valid") { throw $sig.StatusMessage }
-    } catch {
-        Write-Output "timestamped signing unavailable; signing without timestamp"
+    if ($env:ALICAT_SIGN_TIMESTAMP -eq "1") {
+        try {
+            $sig = Set-AuthenticodeSignature -FilePath $exe -Certificate $cert -HashAlgorithm SHA256 -TimestampServer "http://timestamp.digicert.com"
+            if ($sig.Status -ne "Valid") { throw $sig.StatusMessage }
+        } catch {
+            Write-Output "timestamped signing unavailable; signing without timestamp"
+            $sig = Set-AuthenticodeSignature -FilePath $exe -Certificate $cert -HashAlgorithm SHA256
+        }
+    } else {
+        # Local test signing is intentionally offline: the public timestamp
+        # service can stall without an explicit timeout on some networks.
         $sig = Set-AuthenticodeSignature -FilePath $exe -Certificate $cert -HashAlgorithm SHA256
     }
     if ($sig.Status -ne "Valid") {
