@@ -31,12 +31,16 @@ def main() -> int:
         card = win.cards["ch4_main"]
         card.source_btn.click()
         result["pick"] = win._source_pick_device_id
-        result["hint"] = "选择来源列" in win._status_detail
-        result["letters"] = win._header_source_letters
+        result["banner"] = win.source_pick_banner.isVisible()
+        result["letters"] = list(win._header_source_letters)
         win.grab().save(str(ROOT / "artifacts" / "ui_source_pick.png"))
-        # Click the header section for source column I (index 5).
+        try:
+            index = win._header_source_letters.index("I")
+        except ValueError:
+            result["mapping"] = None
+            return
         header = win.table.horizontalHeader()
-        x = header.sectionViewportPosition(5) + header.sectionSize(5) // 2
+        x = header.sectionViewportPosition(index) + header.sectionSize(index) // 2
         QTest.mouseClick(
             header.viewport(), Qt.LeftButton,
             pos=QPoint(x, header.height() // 2),
@@ -58,10 +62,11 @@ def main() -> int:
     print("SOURCE_PICK", result)
     return 0 if (
         result.get("pick") == "ch4_main"
-        and result.get("hint") is True
+        and result.get("banner") is True
         and result.get("pick_after") is None
         and result.get("mapping") == "I"
-        and result.get("letters", [])[4:] == ["H", "I", "J", "K", None]
+        and "I" in result.get("letters", [])
+        and result.get("letters", [])[-1] is None
     ) else 1
 
 

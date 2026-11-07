@@ -23,6 +23,7 @@ from openpyxl.utils import get_column_letter
 from ..models import AppConfig, DeviceConfig, MappingConfig, PortConfig, WorkbookData
 from ..protocol import gas_matches
 from ..transport import list_serial_port_info
+from .components import ShiftWheelFilter
 from .theme import POPUP_STYLE, device_color, tint
 
 
@@ -1268,6 +1269,8 @@ class ExcelImportDialog(QDialog):
         table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         table.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         table.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        table._shift_wheel = ShiftWheelFilter(table)
+        table.viewport().installEventFilter(table._shift_wheel)
         table.setColumnCount(len(headers))
         header = PreviewHeader(table)
         table.setHorizontalHeader(header)

@@ -17,7 +17,7 @@ from PySide6.QtGui import (
     QPainterPath, QPalette, QPen, QPixmap, QPolygonF, QShortcut,
 )
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFileDialog, QFrame, QGraphicsOpacityEffect,
+    QAbstractItemView, QApplication, QComboBox, QFileDialog, QFrame, QGraphicsOpacityEffect,
     QGridLayout, QHeaderView, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
     QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QStyledItemDelegate, QTableWidget, QTableWidgetItem, QToolBar,
@@ -39,7 +39,9 @@ from ..supply import SupplyMonitor, SupplyWarning
 from openpyxl.utils import get_column_letter
 
 from ..worker import EngineWorker
-from .components import ContextStrip, SectionHeader, StatusStrip, pill, set_pill
+from .components import (
+    ContextStrip, SectionHeader, ShiftWheelFilter, StatusStrip, pill, set_pill,
+)
 from .dialogs import (
     DeviceConfigDialog, DeviceScanDialog, DiagnosticsDialog,
     ExcelImportDialog, SettingsDialog,
@@ -422,6 +424,14 @@ class DeviceCellDelegate(QStyledItemDelegate):
                 )
             painter.restore()
             return
+        color = self.device_colors.get(index.column())
+        if color:
+            painter.save()
+            rail = QColor(color)
+            rail.setAlpha(170)
+            painter.fillRect(option.rect.left(), option.rect.top(), 1,
+                             option.rect.height(), rail)
+            painter.restore()
         if index.column() == 0 and index.row() == self.current_row:
             painter.save()
             painter.setPen(Qt.NoPen)
@@ -460,6 +470,7 @@ class DeviceHeaderView(QHeaderView):
             super().paintSection(painter, rect, logical_index)
             if self.pick_mode and logical_index in self.pick_columns:
                 painter.save()
+                painter.fillRect(rect, QColor(49, 108, 244, 26))
                 painter.fillRect(rect.left(), rect.bottom() - 3, rect.width(), 3,
                                  QColor(self.pick_color))
                 painter.restore()
@@ -1801,6 +1812,16 @@ class MainWindow(QMainWindow):
         self.progress_label.setObjectName("sectionCount")
         self.condition_header.trailing.addWidget(self.progress_label)
         ll.addWidget(self.condition_header)
+        self.source_pick_banner = QLabel(
+            "正在选择来源列 · 点击带蓝色底线的表头 · Esc 取消"
+        )
+        self.source_pick_banner.setWordWrap(True)
+        self.source_pick_banner.setStyleSheet(
+            "background:#EAF2FF; color:#175CD3; border-radius:6px;"
+            " padding:6px 9px; font-size:11px; font-weight:600;"
+        )
+        self.source_pick_banner.hide()
+        ll.addWidget(self.source_pick_banner)
 
         self.table = QTableWidget(0, 0)
         self.table.setHorizontalHeader(DeviceHeaderView(self.table))
@@ -1809,6 +1830,7 @@ class MainWindow(QMainWindow):
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setSelectionMode(QTableWidget.SingleSelection)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.table.setFrameShape(QFrame.NoFrame)
         self.table.setAlternatingRowColors(False)
         self.table.setShowGrid(False)
@@ -1838,6 +1860,8 @@ class MainWindow(QMainWindow):
             "QHeaderView::section { background:transparent; border:none;"
             " padding:4px 9px; color:#667085; font-weight:600; }"
         )
+        self._shift_wheel = ShiftWheelFilter(self.table)
+        self.table.viewport().installEventFilter(self._shift_wheel)
         self.table.horizontalHeader().setStyleSheet(
             "QHeaderView::section { border:none; background:transparent; }"
         )
@@ -2239,6 +2263,17 @@ class MainWindow(QMainWindow):
             for sheet in data.sheets
         }
 
+    def _filtered_conditions(self, selections: dict[str, set[str]]) -> list:
+        if self.workbook is None:
+            return []
+        active_sheets = {
+            sheet for sheet, letters in selections.items() if letters
+        }
+        return [
+            condition for condition in self.workbook.conditions
+            if condition.sheet in active_sheets
+        ]
+
     def _apply_sheet_columns(self, selections: dict[str, set[str]]) -> None:
         if self.workbook is None:
             return
@@ -2250,7 +2285,14 @@ class MainWindow(QMainWindow):
                 sheet: sorted(letters) for sheet, letters in normalized.items()
             }
             save_config(self.cfg)
+        self.conditions = self._filtered_conditions(normalized)
+        self.current_index = 0
+        self.applied_index = None
+        self.applied_history.clear()
         self._rebuild_table_columns(populate=True)
+        self._update_header()
+        self._update_progress()
+        self._update_actions()
 
     def _reopen_import_preview(self) -> None:
         if self.workbook is None:
@@ -2271,7 +2313,7 @@ class MainWindow(QMainWindow):
             self._apply_sheet_columns(dialog.selected_columns)
 
     def _status_table_column(self) -> int:
-        return 1 if getattr(self, "_table_has_sheet", False) else 0
+        return max(0, self.table.columnCount() - 1)
 
     def _rebuild_table_columns(self, populate: bool = True) -> None:
         self._devices = self._enabled_devices()
@@ -2313,16 +2355,16 @@ class MainWindow(QMainWindow):
         if has_sheet:
             headers.append("Sheet")
             letters.append(None)
-        headers.append("状态")
-        letters.append(None)
         for letter, header in source:
             headers.append(header or f"列 {letter}")
             letters.append(letter)
+        headers.append("状态")
+        letters.append(None)
         self._table_source_columns = source
         self._table_has_sheet = has_sheet
         self._header_source_letters = letters
         self._source_col_index = {
-            letter: i + (2 if has_sheet else 1)
+            letter: i + (1 if has_sheet else 0)
             for i, (letter, _header) in enumerate(source)
         }
         self.table.setColumnCount(len(headers))
@@ -2332,10 +2374,10 @@ class MainWindow(QMainWindow):
         widths: list[int] = []
         if has_sheet:
             widths.append(86)
-        widths.append(72)
         for letter, header in source:
-            width = max(62, min(190, 8 * max(4, len(header)) + 30))
+            width = max(72, min(210, 8 * max(4, len(header)) + 44))
             widths.append(width)
+        widths.append(78)
         self._table_base_widths = widths
         for col, width in enumerate(widths):
             self.table.setColumnWidth(col, width)
@@ -2383,18 +2425,14 @@ class MainWindow(QMainWindow):
         base = getattr(self, "_table_base_widths", None)
         if not base or self.table.columnCount() == 0:
             return
-        available = self.table.viewport().width()
-        if available <= 0:
-            return
-        total = sum(base)
-        if total <= 0:
-            return
-        if available <= total:
-            widths = list(base)
-        else:
-            extra = available - total
-            widths = [w + int(round(extra * w / total)) for w in base]
-            widths[-1] += available - sum(widths)
+        widths = list(base)
+        status_col = self._status_table_column()
+        sheet_col = 0 if getattr(self, "_table_has_sheet", False) else -1
+        for col in range(min(len(widths), self.table.columnCount())):
+            if col in (status_col, sheet_col):
+                continue
+            hint = self.table.sizeHintForColumn(col)
+            widths[col] = min(230, max(widths[col], hint + 14))
         for col, width in enumerate(widths):
             if col < self.table.columnCount():
                 self.table.setColumnWidth(col, width)
@@ -2420,6 +2458,7 @@ class MainWindow(QMainWindow):
             self.table.blockSignals(False)
             self.table.setUpdatesEnabled(True)
             self.table.viewport().update()
+            QTimer.singleShot(0, self._fit_table_columns)
 
     def _populate_table_rows(self) -> None:
         self.table.setRowCount(len(self.conditions))
@@ -2437,7 +2476,6 @@ class MainWindow(QMainWindow):
             values: list[str] = []
             if has_sheet:
                 values.append(cond.sheet)
-            values.append("")
             selected_for_sheet = (
                 sheet_columns.get(cond.sheet) if sheet_columns is not None else None
             )
@@ -2449,6 +2487,7 @@ class MainWindow(QMainWindow):
                     values.append(self._source_text(
                         cond.source_values.get(letter)
                     ))
+            values.append("")
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 if col == state_col:
@@ -2633,6 +2672,7 @@ class MainWindow(QMainWindow):
             self._append_log("INFO", "实验计时已随工作簿切换清零。")
         self._table_columns_key = workbook_key
         self._sheet_visible_columns = self._normalized_sheet_columns(data, selections)
+        self.conditions = self._filtered_conditions(self._sheet_visible_columns)
         # A startup auto-load may display all columns, but it is not a user
         # choice.  Only an explicit import or an existing saved choice is
         # persisted, so the next import preview starts with no checks.
@@ -3232,6 +3272,10 @@ class MainWindow(QMainWindow):
         }
         if isinstance(header, DeviceHeaderView):
             header.set_pick_mode(True, pick_columns, self._device_color(device_id))
+        self.source_pick_banner.setText(
+            f"正在为 {device.label} 选择来源列 · 点击带蓝色底线的表头 · Esc 取消"
+        )
+        self.source_pick_banner.show()
         self._status_detail = f"选择来源列 · {device.label} · Esc 取消"
         self._refresh_status()
 
@@ -3243,6 +3287,7 @@ class MainWindow(QMainWindow):
             card.set_source_pick(False)
         if isinstance(self.table.horizontalHeader(), DeviceHeaderView):
             self.table.horizontalHeader().set_pick_mode(False)
+        self.source_pick_banner.hide()
         self._status_detail = "尚未应用工况" if self.applied_index is None else self._status_detail
         self._refresh_status()
 
@@ -3359,8 +3404,6 @@ class MainWindow(QMainWindow):
 
     def change_device_source(self, device_id: str, column: str, header: str) -> None:
         mapping = self._mappings.get(device_id)
-        if mapping and mapping.column == column:
-            return
         if mapping is None:
             mapping = MappingConfig(device_id=device_id, column=column, header=header)
             self.cfg.excel.mappings.append(mapping)

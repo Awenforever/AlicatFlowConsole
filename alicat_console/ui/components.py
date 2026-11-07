@@ -3,13 +3,28 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from .icons import icon
 from .theme import BADGE
+
+
+class ShiftWheelFilter(QObject):
+    """Use Shift+wheel for horizontal scrolling on a table viewport."""
+
+    def eventFilter(self, obj, event) -> bool:
+        if event.type() == QEvent.Type.Wheel and event.modifiers() & Qt.ShiftModifier:
+            table = obj.parent()
+            bar = getattr(table, "horizontalScrollBar", lambda: None)()
+            if bar is not None:
+                delta = event.angleDelta().y() or event.angleDelta().x()
+                bar.setValue(bar.value() - delta // 2)
+                event.accept()
+                return True
+        return super().eventFilter(obj, event)
 
 
 def pill(text: str, tone: str = "muted") -> QLabel:
