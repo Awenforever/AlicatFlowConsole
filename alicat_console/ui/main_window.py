@@ -36,10 +36,13 @@ from ..experiment_stats import ExperimentStats
 from ..protocol import gas_matches, round_to_decimals
 from ..session import SessionLogger
 from ..supply import SupplyMonitor, SupplyWarning
+from openpyxl.utils import get_column_letter
+
 from ..worker import EngineWorker
 from .components import ContextStrip, SectionHeader, StatusStrip, pill, set_pill
 from .dialogs import (
-    DeviceConfigDialog, DeviceScanDialog, DiagnosticsDialog, SettingsDialog,
+    DeviceConfigDialog, DeviceScanDialog, DiagnosticsDialog,
+    ExcelImportDialog, SettingsDialog,
 )
 from .icons import alicat_mark_icon, alicat_mark_pixmap, icon, role_icon
 from .log_panel import LogPanel
@@ -1788,14 +1791,11 @@ class MainWindow(QMainWindow):
             "实验工况表", "", "table"
         )
         self.column_btn = QToolButton()
-        self.column_btn.setText("显示列")
+        self.column_btn.setText("导入列")
         self.column_btn.setObjectName("quietButton")
         self.column_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        self.column_btn.setPopupMode(QToolButton.InstantPopup)
-        self.column_btn.setToolTip("选择工况表显示的源列")
-        self.column_menu = QMenu(self.column_btn)
-        self.column_menu.aboutToShow.connect(self._refresh_column_menu)
-        self.column_btn.setMenu(self.column_menu)
+        self.column_btn.setToolTip("重新预览并选择每个工作表的列")
+        self.column_btn.clicked.connect(self._reopen_import_preview)
         self.condition_header.trailing.addWidget(self.column_btn)
         self.progress_label = QLabel("已载入 0 / 0")
         self.progress_label.setObjectName("sectionCount")
@@ -1822,10 +1822,6 @@ class MainWindow(QMainWindow):
         self.table.cellClicked.connect(self._on_cell_clicked)
         self.table.cellDoubleClicked.connect(self._on_cell_double_clicked)
         self.table.horizontalHeader().sectionClicked.connect(self._on_header_clicked)
-        self.table.horizontalHeader().setContextMenuPolicy(Qt.CustomContextMenu)
-        self.table.horizontalHeader().customContextMenuRequested.connect(
-            self._show_column_menu_at
-        )
         self.table.setStyleSheet(
             "QTableWidget { border:none; background:#FFFFFF;"
             " gridline-color:transparent; selection-background-color:#E8F1FF;"
@@ -2206,75 +2202,49 @@ class MainWindow(QMainWindow):
                 known.add(letter)
         return columns
 
-    def _default_visible_letters(self, source: list[tuple[str, str]]) -> set[str]:
-        if not source:
-            return set()
-        mapped = {
-            (mapping.column or "").upper()
-            for mapping in self.cfg.excel.mappings
-            if mapping.enabled and mapping.column
+    def _all_sheet_columns(self, data: WorkbookData) -> dict[str, set[str]]:
+        return {
+            sheet: {
+                get_column_letter(index + 1).upper()
+                for index, _header in enumerate(data.headers.get(sheet, []))
+            }
+            for sheet in data.sheets
         }
-        ordered: list[str] = [source[0][0]]
-        ordered.extend(
-            letter for letter, _header in source
-            if letter.upper() in mapped and letter not in ordered
-        )
-        if len(ordered) == 1 and not mapped:
-            ordered.extend(letter for letter, _header in source[1:4]
-                           if letter not in ordered)
-        return {letter.upper() for letter in ordered}
 
-    def _refresh_column_menu(self) -> None:
-        self.column_menu.clear()
-        source = self._source_columns()
-        if not source:
-            action = self.column_menu.addAction("当前工作簿没有源列")
-            action.setEnabled(False)
+    def _normalized_sheet_columns(
+        self, data: WorkbookData, saved: dict[str, set[str]] | None
+    ) -> dict[str, set[str]]:
+        available = self._all_sheet_columns(data)
+        if saved is None:
+            return available
+        return {
+            sheet: {str(letter).upper() for letter in saved.get(sheet, available[sheet])}
+            & available[sheet]
+            for sheet in data.sheets
+        }
+
+    def _apply_sheet_columns(self, selections: dict[str, set[str]]) -> None:
+        if self.workbook is None:
             return
-        all_action = self.column_menu.addAction("显示全部源列")
-        all_action.triggered.connect(
-            lambda _checked=False: self._set_visible_letters(
-                {letter for letter, _h in source}
-            )
-        )
-        mapped_action = self.column_menu.addAction("仅显示设备映射列")
-        mapped_action.triggered.connect(
-            lambda _checked=False: self._set_visible_letters(
-                self._default_visible_letters(source)
-            )
-        )
-        self.column_menu.addSeparator()
-        visible = getattr(self, "_table_visible_letters", None) or set()
-        for letter, header in source:
-            action = self.column_menu.addAction(
-                f"{header or f'列 {letter}'}  [{letter}]"
-            )
-            action.setCheckable(True)
-            action.setChecked(letter.upper() in visible)
-            action.toggled.connect(
-                lambda checked, letter=letter: self._toggle_column(letter, checked)
-            )
-
-    def _show_column_menu_at(self, pos) -> None:
-        self._refresh_column_menu()
-        self.column_menu.popup(self.table.horizontalHeader().mapToGlobal(pos))
-
-    def _set_visible_letters(self, letters: set[str]) -> None:
-        self._table_visible_letters = {str(letter).upper() for letter in letters}
+        normalized = self._normalized_sheet_columns(self.workbook, selections)
+        self._sheet_visible_columns = normalized
         key = getattr(self, "_table_columns_key", "")
         if key:
-            self.cfg.ui_table_columns[key] = sorted(self._table_visible_letters)
+            self.cfg.ui_sheet_columns[key] = {
+                sheet: sorted(letters) for sheet, letters in normalized.items()
+            }
             save_config(self.cfg)
         self._rebuild_table_columns(populate=True)
-        self._refresh_column_menu()
 
-    def _toggle_column(self, letter: str, checked: bool) -> None:
-        visible = set(getattr(self, "_table_visible_letters", set()))
-        if checked:
-            visible.add(letter.upper())
-        else:
-            visible.discard(letter.upper())
-        self._set_visible_letters(visible)
+    def _reopen_import_preview(self) -> None:
+        if self.workbook is None:
+            self.choose_excel()
+            return
+        dialog = ExcelImportDialog(
+            self.workbook, getattr(self, "_sheet_visible_columns", None), self
+        )
+        if dialog.exec():
+            self._apply_sheet_columns(dialog.selected_columns)
 
     def _status_table_column(self) -> int:
         return 1 if getattr(self, "_table_has_sheet", False) else 0
@@ -2285,10 +2255,18 @@ class MainWindow(QMainWindow):
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
         }
         all_source = self._source_columns()
-        visible = getattr(self, "_table_visible_letters", None)
-        source = ([item for item in all_source
-                   if item[0].upper() in visible]
-                  if visible is not None else all_source)
+        sheet_columns = getattr(self, "_sheet_visible_columns", None)
+        if sheet_columns is not None:
+            visible = {
+                str(letter).upper()
+                for letters in sheet_columns.values() for letter in letters
+            }
+            source = [item for item in all_source if item[0].upper() in visible]
+            known = {letter for letter, _header in source}
+            for letter in sorted(visible - known):
+                source.append((letter, f"列 {letter}"))
+        else:
+            source = all_source
         has_sheet = bool(getattr(self, "workbook", None)
                          and len(self.workbook.sheets) > 1)
         headers: list[str] = []
@@ -2409,6 +2387,7 @@ class MainWindow(QMainWindow):
         state_col = self._status_table_column()
         source = getattr(self, "_table_source_columns", [])
         has_sheet = getattr(self, "_table_has_sheet", False)
+        sheet_columns = getattr(self, "_sheet_visible_columns", None)
         device_by_col = {
             self._source_col_index.get((mapping.column or "").upper()): device
             for device in self._devices
@@ -2420,8 +2399,17 @@ class MainWindow(QMainWindow):
             if has_sheet:
                 values.append(cond.sheet)
             values.append("")
+            selected_for_sheet = (
+                sheet_columns.get(cond.sheet) if sheet_columns is not None else None
+            )
             for letter, _header in source:
-                values.append(self._source_text(cond.source_values.get(letter)))
+                if (selected_for_sheet is not None
+                        and letter.upper() not in selected_for_sheet):
+                    values.append("")
+                else:
+                    values.append(self._source_text(
+                        cond.source_values.get(letter)
+                    ))
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 if col == state_col:
@@ -2537,9 +2525,9 @@ class MainWindow(QMainWindow):
             "Excel 文件 (*.xlsx *.xlsm);;所有文件 (*)",
         )
         if path:
-            self.load_excel(path)
+            self.load_excel(path, interactive=True)
 
-    def load_excel(self, path: str) -> None:
+    def load_excel(self, path: str, interactive: bool = False) -> None:
         try:
             data = load_workbook_data(self.cfg.excel, path, self.cfg.devices)
         except ExcelLoadError as exc:
@@ -2560,10 +2548,28 @@ class MainWindow(QMainWindow):
                 if choice == QMessageBox.Yes:
                     self.cfg.excel.layout = "auto"
                     save_config(self.cfg)
-                    self.load_excel(path)
+                    self.load_excel(path, interactive=interactive)
                     return
             QMessageBox.critical(self, "Excel 读取失败", str(exc))
             return
+        import hashlib
+        workbook_key = hashlib.sha256(
+            (data.path + "|" + repr(data.sheets) + "|"
+             + repr(data.headers)).encode("utf-8")
+        ).hexdigest()[:16]
+        saved_raw = self.cfg.ui_sheet_columns.get(workbook_key)
+        saved = (
+            {str(sheet): {str(letter).upper() for letter in letters}
+             for sheet, letters in saved_raw.items()}
+            if saved_raw is not None else None
+        )
+        if interactive:
+            dialog = ExcelImportDialog(data, saved, self)
+            if not dialog.exec():
+                return
+            selections = dialog.selected_columns
+        else:
+            selections = self._normalized_sheet_columns(data, saved)
         self.workbook = data
         self.conditions = data.conditions
         self._trend_history.clear()
@@ -2577,32 +2583,19 @@ class MainWindow(QMainWindow):
         # Keep the experiment clock tied to the workbook, not to a source
         # mapping edit; changing a device's Excel column must not reset the
         # accumulated experiment time.
-        import hashlib
-        workbook_key = hashlib.sha256(
-            (data.path + "|" + repr(data.sheets) + "|"
-             + repr(data.headers)).encode("utf-8")
-        ).hexdigest()[:16]
         changed = self.experiment_stats.open(data.path, workbook_key)
         self._experiment_idle_timer.stop()
         self._update_experiment_stats()
         if changed and self.experiment_stats.applied_count == 0:
             self._append_log("INFO", "实验计时已随工作簿切换清零。")
+        self._table_columns_key = workbook_key
+        self._sheet_visible_columns = self._normalized_sheet_columns(data, selections)
+        self.cfg.ui_sheet_columns[workbook_key] = {
+            sheet: sorted(letters)
+            for sheet, letters in self._sheet_visible_columns.items()
+        }
         save_config(self.cfg)
         self._available_columns = self._collect_available_columns(data)
-        available_letters = [
-            letter.upper() for letter, _header in self._source_columns()
-        ]
-        self._table_columns_key = workbook_key
-        saved = self.cfg.ui_table_columns.get(workbook_key)
-        if saved is None:
-            visible = self._default_visible_letters(self._source_columns())
-            self.cfg.ui_table_columns[workbook_key] = sorted(visible)
-            save_config(self.cfg)
-        else:
-            visible = {str(letter).upper() for letter in saved}
-            visible &= set(available_letters)
-        self._table_visible_letters = visible
-        self._refresh_column_menu()
         self._rebuild_table_columns(populate=False)
         self._rebuild_cards()
         self._populate_table()
@@ -2662,7 +2655,7 @@ class MainWindow(QMainWindow):
 
     def reload_excel(self) -> None:
         if self.cfg.excel.path:
-            self.load_excel(self.cfg.excel.path)
+            self.load_excel(self.cfg.excel.path, interactive=True)
         else:
             self.choose_excel()
 

@@ -179,9 +179,12 @@ def config_from_dict(data: dict[str, Any]) -> AppConfig:
         ui_gauge_tolerance_pct=float(data.get("ui_gauge_tolerance_pct", 2.0) or 2.0),
         ui_scan_confirmed=bool(data.get("ui_scan_confirmed", False)),
         ui_trend_window_s=float(data.get("ui_trend_window_s", 60.0) or 60.0),
-        ui_table_columns={
-            str(key): [str(letter) for letter in (letters or [])]
-            for key, letters in (data.get("ui_table_columns", {}) or {}).items()
+        ui_sheet_columns={
+            str(key): {
+                str(sheet): [str(letter) for letter in (letters or [])]
+                for sheet, letters in (sheet_columns or {}).items()
+            }
+            for key, sheet_columns in (data.get("ui_sheet_columns", {}) or {}).items()
         },
     )
 

@@ -9,16 +9,18 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
-    QApplication, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QProgressBar,
-    QPushButton, QTableWidget, QTableWidgetItem, QTabBar, QTabWidget, QTextEdit,
-    QVBoxLayout, QWidget,
+    QApplication, QHBoxLayout, QHeaderView, QLabel, QListWidget,
+    QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QTableWidget,
+    QTableWidgetItem, QTabBar, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
     QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit,
 )
 
 from .. import __version__
 from ..config import config_as_json, save_config, validate_config
 from ..discovery import DiscoveredDevice, DiscoveryResult, DiscoveryWorker
-from ..models import AppConfig, DeviceConfig, MappingConfig, PortConfig
+from openpyxl.utils import get_column_letter
+
+from ..models import AppConfig, DeviceConfig, MappingConfig, PortConfig, WorkbookData
 from ..protocol import gas_matches
 from ..transport import list_serial_port_info
 from .theme import POPUP_STYLE, device_color, tint
@@ -1062,6 +1064,123 @@ class DiagnosticsDialog(QDialog):
     def closeEvent(self, event) -> None:
         self.timer.stop()
         super().closeEvent(event)
+
+class ExcelImportDialog(QDialog):
+    """Per-sheet column preview shown after opening a workbook."""
+
+    def __init__(self, data: WorkbookData, initial: dict[str, set[str]] | None = None,
+                 parent=None):
+        super().__init__(parent)
+        self.data = data
+        self.selected_columns: dict[str, set[str]] = {}
+        self._lists: dict[str, QListWidget] = {}
+        self.setWindowTitle("导入 Excel — 选择工作表列")
+        self.resize(760, 560)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 12)
+        title = QLabel("选择每个工作表要导入的列")
+        title.setStyleSheet("font-size:15px; font-weight:700; color:#101828;")
+        layout.addWidget(title)
+        path_label = QLabel(data.path)
+        path_label.setStyleSheet("font-size:10.5px; color:#667085;")
+        path_label.setWordWrap(True)
+        layout.addWidget(path_label)
+
+        self.tabs = QTabWidget()
+        for sheet in data.sheets:
+            headers = list(data.headers.get(sheet, []) or [])
+            if not headers:
+                headers = [""]
+            listw = QListWidget()
+            listw.setSelectionMode(QAbstractItemView.NoSelection)
+            listw.setAlternatingRowColors(False)
+            listw.setSpacing(1)
+            selected = initial.get(sheet) if initial is not None else None
+            for index, header in enumerate(headers):
+                letter = get_column_letter(index + 1)
+                item = QListWidgetItem(
+                    f"{letter}    {header.strip() or '（空表头）'}"
+                )
+                item.setData(Qt.UserRole, letter)
+                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                item.setCheckState(
+                    Qt.Checked if selected is None or letter.upper() in selected
+                    else Qt.Unchecked
+                )
+                samples = []
+                for cond in data.conditions:
+                    if cond.sheet != sheet:
+                        continue
+                    value = cond.source_values.get(letter)
+                    if value not in (None, ""):
+                        samples.append(" ".join(str(value).split()))
+                    if len(samples) >= 3:
+                        break
+                if samples:
+                    item.setToolTip("示例：" + " · ".join(samples))
+                listw.addItem(item)
+            self._lists[sheet] = listw
+            self.tabs.addTab(listw, f"{sheet}  ({len(headers)} 列)")
+        layout.addWidget(self.tabs, 1)
+
+        actions = QHBoxLayout()
+        self.sheet_all = QPushButton("当前表全选")
+        self.sheet_none = QPushButton("当前表清空")
+        self.all_all = QPushButton("全部全选")
+        self.all_none = QPushButton("全部清空")
+        self.sheet_all.clicked.connect(lambda: self._set_current(True))
+        self.sheet_none.clicked.connect(lambda: self._set_current(False))
+        self.all_all.clicked.connect(lambda: self._set_all(True))
+        self.all_none.clicked.connect(lambda: self._set_all(False))
+        for button in (self.sheet_all, self.sheet_none, self.all_all, self.all_none):
+            actions.addWidget(button)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+
+        footer = QHBoxLayout()
+        hint = QLabel("可以完全自由勾选；设备来源列会在主表中保留身份色。")
+        hint.setStyleSheet("font-size:10.5px; color:#667085;")
+        footer.addWidget(hint, 1)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        apply_btn = QPushButton("应用")
+        apply_btn.setObjectName("primary")
+        apply_btn.clicked.connect(self._apply)
+        footer.addWidget(cancel)
+        footer.addWidget(apply_btn)
+        layout.addLayout(footer)
+
+    def _set_current(self, checked: bool) -> None:
+        index = self.tabs.currentIndex()
+        if index < 0 or index >= len(self.data.sheets):
+            return
+        sheet = self.data.sheets[index]
+        listw = self._lists.get(sheet)
+        if listw:
+            for row in range(listw.count()):
+                listw.item(row).setCheckState(
+                    Qt.Checked if checked else Qt.Unchecked
+                )
+
+    def _set_all(self, checked: bool) -> None:
+        for listw in self._lists.values():
+            for row in range(listw.count()):
+                listw.item(row).setCheckState(
+                    Qt.Checked if checked else Qt.Unchecked
+                )
+
+    def _apply(self) -> None:
+        self.selected_columns = {}
+        for sheet, listw in self._lists.items():
+            selected = {
+                listw.item(row).data(Qt.UserRole)
+                for row in range(listw.count())
+                if listw.item(row).checkState() == Qt.Checked
+            }
+            self.selected_columns[sheet] = selected
+        self.accept()
+
 
 def draw_flat_check(painter: QPainter, box: QRectF, state: Qt.CheckState) -> None:
     """The single flat checkbox visual shared by header and table rows."""

@@ -107,7 +107,7 @@ class AppConfig:
     # automatically; a lost device is retried by the worker.
     ui_scan_confirmed: bool = False
     ui_trend_window_s: float = 60.0
-    ui_table_columns: dict[str, list[str]] = field(default_factory=dict)
+    ui_sheet_columns: dict[str, dict[str, list[str]]] = field(default_factory=dict)
 
 
 @dataclass
