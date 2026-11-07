@@ -9,10 +9,10 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
-    QApplication, QHBoxLayout, QHeaderView, QLabel, QListWidget,
-    QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QTableWidget,
-    QTableWidgetItem, QTabBar, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
-    QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit,
+    QApplication, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QProgressBar,
+    QPushButton, QScrollArea, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QTabBar, QTabWidget, QTextEdit, QVBoxLayout, QWidget, QComboBox, QSpinBox,
+    QDoubleSpinBox, QLineEdit,
 )
 
 from .. import __version__
@@ -1066,63 +1066,46 @@ class DiagnosticsDialog(QDialog):
         super().closeEvent(event)
 
 class ExcelImportDialog(QDialog):
-    """Per-sheet column preview shown after opening a workbook."""
+    """Flat Excel-like preview: grid on the right, column picker on the left."""
+
+    PREVIEW_ROWS = 80
 
     def __init__(self, data: WorkbookData, initial: dict[str, set[str]] | None = None,
                  parent=None):
         super().__init__(parent)
         self.data = data
         self.selected_columns: dict[str, set[str]] = {}
-        self._lists: dict[str, QListWidget] = {}
-        self.setWindowTitle("导入 Excel — 选择工作表列")
-        self.resize(760, 560)
+        self._boxes: dict[str, list[tuple[str, HeaderCheckBox]]] = {}
+        self.setWindowTitle("导入 Excel — 预览与选择列")
+        self.resize(1120, 700)
+        self.setStyleSheet(self._style())
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
-        title = QLabel("选择每个工作表要导入的列")
-        title.setStyleSheet("font-size:15px; font-weight:700; color:#101828;")
+        layout.setContentsMargins(16, 14, 16, 12)
+        layout.setSpacing(8)
+        title = QLabel("导入 Excel")
+        title.setObjectName("importTitle")
         layout.addWidget(title)
         path_label = QLabel(data.path)
-        path_label.setStyleSheet("font-size:10.5px; color:#667085;")
+        path_label.setObjectName("importPath")
         path_label.setWordWrap(True)
         layout.addWidget(path_label)
 
-        self.tabs = QTabWidget()
+        self.stack = QStackedWidget()
+        self.sheet_tabs = QTabBar()
+        self.sheet_tabs.setExpanding(False)
+        self.sheet_tabs.setUsesScrollButtons(True)
+        self.sheet_tabs.setDrawBase(False)
         for sheet in data.sheets:
-            headers = list(data.headers.get(sheet, []) or [])
-            if not headers:
-                headers = [""]
-            listw = QListWidget()
-            listw.setSelectionMode(QAbstractItemView.NoSelection)
-            listw.setAlternatingRowColors(False)
-            listw.setSpacing(1)
-            selected = initial.get(sheet) if initial is not None else None
-            for index, header in enumerate(headers):
-                letter = get_column_letter(index + 1)
-                item = QListWidgetItem(
-                    f"{letter}    {header.strip() or '（空表头）'}"
-                )
-                item.setData(Qt.UserRole, letter)
-                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-                item.setCheckState(
-                    Qt.Checked if selected is None or letter.upper() in selected
-                    else Qt.Unchecked
-                )
-                samples = []
-                for cond in data.conditions:
-                    if cond.sheet != sheet:
-                        continue
-                    value = cond.source_values.get(letter)
-                    if value not in (None, ""):
-                        samples.append(" ".join(str(value).split()))
-                    if len(samples) >= 3:
-                        break
-                if samples:
-                    item.setToolTip("示例：" + " · ".join(samples))
-                listw.addItem(item)
-            self._lists[sheet] = listw
-            self.tabs.addTab(listw, f"{sheet}  ({len(headers)} 列)")
-        layout.addWidget(self.tabs, 1)
+            self.stack.addWidget(self._build_sheet(sheet, initial))
+            self.sheet_tabs.addTab(sheet)
+        self.sheet_tabs.currentChanged.connect(self.stack.setCurrentIndex)
+        layout.addWidget(self.stack, 1)
+        tab_row = QHBoxLayout()
+        tab_row.setContentsMargins(0, 0, 0, 0)
+        tab_row.addWidget(self.sheet_tabs)
+        tab_row.addStretch(1)
+        layout.addLayout(tab_row)
 
         actions = QHBoxLayout()
         self.sheet_all = QPushButton("当前表全选")
@@ -1139,8 +1122,8 @@ class ExcelImportDialog(QDialog):
         layout.addLayout(actions)
 
         footer = QHBoxLayout()
-        hint = QLabel("可以完全自由勾选；设备来源列会在主表中保留身份色。")
-        hint.setStyleSheet("font-size:10.5px; color:#667085;")
+        hint = QLabel("每个工作表自由勾选；右侧为原始数据预览。")
+        hint.setObjectName("importHint")
         footer.addWidget(hint, 1)
         cancel = QPushButton("取消")
         cancel.clicked.connect(self.reject)
@@ -1151,34 +1134,174 @@ class ExcelImportDialog(QDialog):
         footer.addWidget(apply_btn)
         layout.addLayout(footer)
 
-    def _set_current(self, checked: bool) -> None:
-        index = self.tabs.currentIndex()
+    @staticmethod
+    def _style() -> str:
+        return """
+            QDialog { background: #F6F8FB; }
+            QLabel#importTitle { font-size: 18px; font-weight: 700; color: #101828; }
+            QLabel#importPath { font-size: 11px; color: #98A2B3; }
+            QLabel#importHint { font-size: 11px; color: #667085; }
+            QFrame#importPane {
+                background: #FFFFFF; border: 1px solid #E4E7EC;
+                border-radius: 8px;
+            }
+            QLabel#importCaption {
+                font-size: 11px; font-weight: 600; color: #667085;
+            }
+            QTableWidget#importPreview {
+                background: #FFFFFF; border: 1px solid #E4E7EC;
+                border-radius: 6px; gridline-color: #EEF2F6;
+                selection-background-color: #EAF2FF; selection-color: #101828;
+            }
+            QTableWidget#importPreview QHeaderView::section {
+                background: #F8FAFC; color: #475467; border: none;
+                border-bottom: 1px solid #E4E7EC; padding: 4px 6px;
+                font-weight: 600;
+            }
+            QTabBar::tab {
+                background: transparent; color: #667085; padding: 7px 14px;
+                border: none; border-bottom: 2px solid transparent;
+                font-size: 12px;
+            }
+            QTabBar::tab:hover { background: #EEF4FA; color: #344054; }
+            QTabBar::tab:selected {
+                color: #1D4ED8; border-bottom-color: #316CF4;
+                font-weight: 600;
+            }
+            QScrollArea#importColumnScroll {
+                border: none; background: #FFFFFF;
+            }
+            QPushButton#primary {
+                background: #316CF4; color: #FFFFFF; border: 1px solid #316CF4;
+            }
+            QPushButton#primary:hover { background: #245FD8; }
+        """
+
+    def _build_sheet(self, sheet: str, initial: dict[str, set[str]] | None) -> QWidget:
+        headers = list(self.data.headers.get(sheet, []) or [])
+        if not headers:
+            headers = [""]
+        selected = initial.get(sheet) if initial is not None else None
+        page = QWidget()
+        row = QHBoxLayout(page)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(10)
+
+        picker = QFrame()
+        picker.setObjectName("importPane")
+        picker.setFixedWidth(260)
+        pv = QVBoxLayout(picker)
+        pv.setContentsMargins(12, 10, 12, 10)
+        pv.setSpacing(6)
+        caption = QLabel("导入列")
+        caption.setObjectName("importCaption")
+        pv.addWidget(caption)
+        scroll = QScrollArea()
+        scroll.setObjectName("importColumnScroll")
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        content.setStyleSheet("background:#FFFFFF;")
+        cv = QVBoxLayout(content)
+        cv.setContentsMargins(0, 0, 0, 0)
+        cv.setSpacing(1)
+        cv.setAlignment(Qt.AlignTop)
+        boxes: list[tuple[str, HeaderCheckBox]] = []
+        for index, header in enumerate(headers):
+            letter = get_column_letter(index + 1)
+            line = QWidget()
+            lh = QHBoxLayout(line)
+            lh.setContentsMargins(2, 3, 2, 3)
+            lh.setSpacing(7)
+            box = HeaderCheckBox(line)
+            box.set_state(
+                Qt.Checked if selected is None or letter.upper() in selected
+                else Qt.Unchecked
+            )
+            box.clicked.connect(lambda box=box: self._toggle_box(box))
+            label = QLabel(f"{letter}  {header.strip() or '（空表头）'}")
+            label.setStyleSheet("font-size:11px; color:#344054;")
+            label.setToolTip(f"列 {letter}")
+            lh.addWidget(box)
+            lh.addWidget(label, 1)
+            cv.addWidget(line)
+            boxes.append((letter, box))
+        self._boxes[sheet] = boxes
+        scroll.setWidget(content)
+        pv.addWidget(scroll, 1)
+        row.addWidget(picker)
+
+        preview = QFrame()
+        preview.setObjectName("importPane")
+        pvv = QVBoxLayout(preview)
+        pvv.setContentsMargins(10, 9, 10, 9)
+        pvv.setSpacing(5)
+        pcap = QLabel(f"数据预览 · 前 {self.PREVIEW_ROWS} 行")
+        pcap.setObjectName("importCaption")
+        pvv.addWidget(pcap)
+        table = QTableWidget()
+        table.setObjectName("importPreview")
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.setSelectionMode(QAbstractItemView.NoSelection)
+        table.setShowGrid(True)
+        table.setAlternatingRowColors(False)
+        table.setWordWrap(False)
+        table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        table.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        table.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        table.setColumnCount(len(headers))
+        table.setHorizontalHeaderLabels([
+            f"{get_column_letter(index + 1)}  {header.strip() or '（空表头）'}"
+            for index, header in enumerate(headers)
+        ])
+        conditions = [c for c in self.data.conditions if c.sheet == sheet]
+        preview_rows = conditions[:self.PREVIEW_ROWS]
+        table.setRowCount(len(preview_rows))
+        table.setVerticalHeaderLabels([
+            str(c.source_row) for c in preview_rows
+        ])
+        for r, cond in enumerate(preview_rows):
+            for c, header in enumerate(headers):
+                letter = get_column_letter(c + 1)
+                value = cond.source_values.get(letter)
+                text = "" if value is None else " ".join(str(value).split())
+                table.setItem(r, c, QTableWidgetItem(text))
+        table.verticalHeader().setDefaultSectionSize(24)
+        table.horizontalHeader().setFixedHeight(30)
+        for c, header in enumerate(headers):
+            width = max(88, min(170, 8 * max(4, len(header)) + 70))
+            table.setColumnWidth(c, width)
+        pvv.addWidget(table, 1)
+        row.addWidget(preview, 1)
+        return page
+
+    def _toggle_box(self, box: HeaderCheckBox) -> None:
+        box.set_state(
+            Qt.Unchecked if box._state == Qt.Checked else Qt.Checked
+        )
+
+    def _current_boxes(self) -> list[tuple[str, HeaderCheckBox]]:
+        index = self.sheet_tabs.currentIndex()
         if index < 0 or index >= len(self.data.sheets):
-            return
-        sheet = self.data.sheets[index]
-        listw = self._lists.get(sheet)
-        if listw:
-            for row in range(listw.count()):
-                listw.item(row).setCheckState(
-                    Qt.Checked if checked else Qt.Unchecked
-                )
+            return []
+        return self._boxes.get(self.data.sheets[index], [])
+
+    def _set_current(self, checked: bool) -> None:
+        for _letter, box in self._current_boxes():
+            box.set_state(Qt.Checked if checked else Qt.Unchecked)
 
     def _set_all(self, checked: bool) -> None:
-        for listw in self._lists.values():
-            for row in range(listw.count()):
-                listw.item(row).setCheckState(
-                    Qt.Checked if checked else Qt.Unchecked
-                )
+        for boxes in self._boxes.values():
+            for _letter, box in boxes:
+                box.set_state(Qt.Checked if checked else Qt.Unchecked)
 
     def _apply(self) -> None:
-        self.selected_columns = {}
-        for sheet, listw in self._lists.items():
-            selected = {
-                listw.item(row).data(Qt.UserRole)
-                for row in range(listw.count())
-                if listw.item(row).checkState() == Qt.Checked
+        self.selected_columns = {
+            sheet: {
+                letter for letter, box in boxes if box._state == Qt.Checked
             }
-            self.selected_columns[sheet] = selected
+            for sheet, boxes in self._boxes.items()
+        }
         self.accept()
 
 

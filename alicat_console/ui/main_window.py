@@ -2551,8 +2551,12 @@ class MainWindow(QMainWindow):
     # data
     # ------------------------------------------------------------------
     def choose_excel(self) -> None:
+        if self.cfg.excel.path:
+            start_dir = str(Path(self.cfg.excel.path).expanduser().parent)
+        else:
+            start_dir = str(Path.home())
         path, _ = QFileDialog.getOpenFileName(
-            self, "选择实验工况 Excel", str(Path.home()),
+            self, "选择实验工况 Excel", start_dir,
             "Excel 文件 (*.xlsx *.xlsm);;所有文件 (*)",
         )
         if path:
