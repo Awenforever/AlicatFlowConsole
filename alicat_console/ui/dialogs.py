@@ -5,13 +5,13 @@ import copy
 from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QApplication, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QProgressBar,
-    QPushButton, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget,
-    QTableWidgetItem, QTabBar, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
+    QPushButton, QTableWidget, QTableWidgetItem, QTabBar, QTabWidget, QTextEdit,
+    QVBoxLayout, QWidget,
     QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit,
 )
 
@@ -1084,38 +1084,6 @@ def draw_flat_check(painter: QPainter, box: QRectF, state: Qt.CheckState) -> Non
                          QPointF(box.right() - 3, box.center().y()))
 
 
-class ScanCheckDelegate(QStyledItemDelegate):
-    """Paint the same compact checkbox as the header for every row."""
-
-    def paint(self, painter: QPainter, option, index) -> None:
-        opt = QStyleOptionViewItem(option)
-        self.initStyleOption(opt, index)
-        style = opt.widget.style() if opt.widget is not None else QApplication.style()
-        style.drawPrimitive(QStyle.PE_PanelItemViewItem, opt, painter, opt.widget)
-        state = index.data(Qt.CheckStateRole)
-        try:
-            state = Qt.CheckState(int(state))
-        except (TypeError, ValueError):
-            state = Qt.Unchecked
-        size = 16
-        box = QRectF(option.rect.center().x() - size / 2 + 0.5,
-                     option.rect.center().y() - size / 2 + 0.5,
-                     size - 1, size - 1)
-        draw_flat_check(painter, box, state)
-
-    def editorEvent(self, event, model, option, index) -> bool:
-        if (
-            event.type() == QEvent.Type.MouseButtonRelease
-            and event.button() == Qt.LeftButton
-            and option.rect.contains(event.position().toPoint())
-        ):
-            current = index.data(Qt.CheckStateRole)
-            new_state = Qt.Unchecked if current == Qt.Checked else Qt.Checked
-            model.setData(index, new_state, Qt.CheckStateRole)
-            return True
-        return super().editorEvent(event, model, option, index)
-
-
 class HeaderCheckBox(QWidget):
     """Small flat checkbox used in the scan table header (no label)."""
 
@@ -1161,7 +1129,7 @@ class DeviceScanDialog(QDialog):
         self._known_devices = list(known_devices or [])
         self._connected_ports = set(connected_ports or set())
         self._closing = False
-        self._updating_checks = False
+        self._row_checks: list[HeaderCheckBox] = []
         self.setWindowTitle("扫描设备 — 串口 / Alicat 流量计")
         self.resize(1120, 620)
         self.setModal(True)
@@ -1190,7 +1158,7 @@ class DeviceScanDialog(QDialog):
         )
         help_label.setWordWrap(True)
         help_label.setStyleSheet("font-size:10.5px; color:#667085;")
-        layout.addWidget(help_label)
+        help_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
 
         self.progress = QLabel("准备扫描…")
         self.progress.setStyleSheet("font-size:13px; font-weight:600; color:#175CD3;")
@@ -1220,8 +1188,6 @@ class DeviceScanDialog(QDialog):
         self.header_check.clicked.connect(self._toggle_all_from_header)
         header.geometriesChanged.connect(self._position_header_check)
         header.sectionResized.connect(lambda *_: self._position_header_check())
-        self.table.itemChanged.connect(self._on_item_changed)
-        self.table.setItemDelegateForColumn(0, ScanCheckDelegate(self.table))
         self._update_header_check()
         header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.Stretch)
@@ -1236,7 +1202,7 @@ class DeviceScanDialog(QDialog):
         layout.addWidget(self.table, 1)
 
         bottom = QHBoxLayout()
-        bottom.addStretch(1)
+        bottom.addWidget(help_label, 1)
         self.connect_btn = QPushButton("应用连接")
         self.connect_btn.setObjectName("primary")
         self.connect_btn.setEnabled(False)
@@ -1273,6 +1239,7 @@ class DeviceScanDialog(QDialog):
         self.scan_action_btn.setText("取消扫描")
         self.scan_action_btn.setEnabled(True)
         self.table.setRowCount(0)
+        self._row_checks = []
         self.result = DiscoveryResult()
         self.selected_devices = []
         self.connect_btn.setEnabled(False)
@@ -1325,13 +1292,12 @@ class DeviceScanDialog(QDialog):
         self._merge_known(result)
         self.result = result
         self.table.setRowCount(0)
-        self._updating_checks = True
+        self._row_checks = []
         for device in result.devices:
             row = self.table.rowCount()
             self.table.insertRow(row)
             check = QTableWidgetItem("")
-            check.setFlags(check.flags() | Qt.ItemIsUserCheckable)
-            check.setCheckState(Qt.Checked if device.selected else Qt.Unchecked)
+            check.setFlags(check.flags() & ~Qt.ItemIsUserCheckable)
             self.table.setItem(row, 0, check)
             state = "已连接" if device.connected else "未连接"
             if device.status:
@@ -1351,8 +1317,8 @@ class DeviceScanDialog(QDialog):
                 if col == 13:
                     item.setToolTip(device.raw or "")
                 self.table.setItem(row, col, item)
+            self._add_row_check(row, device.selected)
             self.table.setRowHeight(row, 28)
-        self._updating_checks = False
         self._update_header_check()
         self._position_header_check()
         self.table.setColumnWidth(0, 54)
@@ -1418,23 +1384,37 @@ class DeviceScanDialog(QDialog):
     def _toggle_all_from_header(self) -> None:
         self._set_all(not self._all_checked())
 
+    def _add_row_check(self, row: int, checked: bool) -> None:
+        cell = QWidget(self.table)
+        cell.setStyleSheet("background:transparent;")
+        lay = QHBoxLayout(cell)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setAlignment(Qt.AlignCenter)
+        box = HeaderCheckBox(cell)
+        box.setToolTip("勾选此设备")
+        box.set_state(Qt.Checked if checked else Qt.Unchecked)
+        box.clicked.connect(lambda row=row: self._toggle_row(row))
+        lay.addWidget(box)
+        self.table.setCellWidget(row, 0, cell)
+        self._row_checks.append(box)
+
+    def _toggle_row(self, row: int) -> None:
+        if not 0 <= row < len(self._row_checks):
+            return
+        box = self._row_checks[row]
+        box.set_state(
+            Qt.Unchecked if box._state == Qt.Checked else Qt.Checked
+        )
+        self._update_header_check()
+
     def _all_checked(self) -> bool:
-        rows = self.table.rowCount()
-        if rows == 0:
-            return False
-        return all(
-            self.table.item(row, 0) is not None
-            and self.table.item(row, 0).checkState() == Qt.Checked
-            for row in range(rows)
+        return bool(self._row_checks) and all(
+            box._state == Qt.Checked for box in self._row_checks
         )
 
     def _update_header_check(self) -> None:
-        rows = self.table.rowCount()
-        checked = sum(
-            1 for row in range(rows)
-            if self.table.item(row, 0) is not None
-            and self.table.item(row, 0).checkState() == Qt.Checked
-        )
+        rows = len(self._row_checks)
+        checked = sum(1 for box in self._row_checks if box._state == Qt.Checked)
         if rows == 0 or checked == 0:
             state = Qt.Unchecked
         elif checked == rows:
@@ -1448,24 +1428,15 @@ class DeviceScanDialog(QDialog):
         if hasattr(self, "header_check"):
             self.header_check.set_state(state)
 
-    def _on_item_changed(self, item: QTableWidgetItem) -> None:
-        if not self._updating_checks and item.column() == 0:
-            self._update_header_check()
-
     def _set_all(self, checked: bool) -> None:
-        self._updating_checks = True
-        for row in range(self.table.rowCount()):
-            item = self.table.item(row, 0)
-            if item:
-                item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
-        self._updating_checks = False
+        for box in self._row_checks:
+            box.set_state(Qt.Checked if checked else Qt.Unchecked)
         self._update_header_check()
 
     def choose_selected(self) -> None:
         self.selected_devices = []
         for row, device in enumerate(self.result.devices):
-            item = self.table.item(row, 0)
-            if item and item.checkState() == Qt.Checked:
+            if row < len(self._row_checks) and self._row_checks[row]._state == Qt.Checked:
                 self.selected_devices.append(device)
 
     def accept(self) -> None:
