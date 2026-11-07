@@ -2445,7 +2445,13 @@ class MainWindow(QMainWindow):
             if col in (status_col, sheet_col):
                 continue
             hint = self.table.sizeHintForColumn(col)
-            widths[col] = min(230, max(48, hint + 12))
+            item = self.table.horizontalHeaderItem(col)
+            header_text = item.text() if item is not None else ""
+            header_width = (
+                self.table.horizontalHeader().fontMetrics().horizontalAdvance(header_text)
+                + 20
+            )
+            widths[col] = min(240, max(60, hint + 14, header_width))
         for col, width in enumerate(widths):
             if col < self.table.columnCount():
                 self.table.setColumnWidth(col, width)
