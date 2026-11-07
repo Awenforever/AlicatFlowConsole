@@ -16,6 +16,9 @@ from PySide6.QtGui import (
     QCursor, QAction, QColor, QDrag, QFont, QIcon, QKeySequence, QPainter,
     QPainterPath, QPalette, QPen, QPixmap, QPolygonF, QShortcut,
 )
+import openpyxl
+from openpyxl.utils import column_index_from_string
+
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QFileDialog, QFrame, QGraphicsOpacityEffect,
     QGridLayout, QHeaderView, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
@@ -27,7 +30,7 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..config import load_config, save_config
 from ..discovery import DiscoveredDevice
-from ..excel_loader import ExcelLoadError, load_workbook_data
+from ..excel_loader import ExcelLoadError, _parse_number, load_workbook_data
 from ..models import (
     ApplyResult, AppConfig, Condition, ConnectionResult, DeviceConfig,
     DeviceSnapshot, MappingConfig, ShutResult, WorkbookData,
@@ -45,7 +48,7 @@ from .components import (
 )
 from .dialogs import (
     DeviceConfigDialog, DeviceScanDialog, DiagnosticsDialog,
-    ExcelImportDialog, SettingsDialog,
+    ExcelImportDialog, FlatMessageDialog, SettingsDialog,
 )
 from .icons import alicat_mark_icon, alicat_mark_pixmap, icon, role_icon
 from .log_panel import LogPanel
@@ -58,6 +61,8 @@ from .view_state import (
     ROLE_LABELS, build_device_view_state, condition_status, format_measurement,
     velocity_mps,
 )
+
+ABNORMAL_CELL_ROLE = Qt.UserRole + 41
 
 STATE_TEXT = {
     "disconnected": "未连接",
@@ -395,6 +400,13 @@ class DeviceCellDelegate(QStyledItemDelegate):
 
     def paint(self, painter: QPainter, option, index) -> None:
         super().paint(painter, option, index)
+        if index.data(ABNORMAL_CELL_ROLE):
+            painter.save()
+            painter.fillRect(
+                option.rect.left(), option.rect.top(), 3,
+                option.rect.height(), QColor("#D92D20")
+            )
+            painter.restore()
         if self.pick_mode and self.hover_column == index.column():
             painter.save()
             painter.fillRect(option.rect, QColor(49, 108, 244, 30))
@@ -1691,6 +1703,8 @@ class MainWindow(QMainWindow):
         self._supply_warnings: dict[str, SupplyWarning] = {}
         self._trend_history: dict[str, deque[TrendPoint]] = {}
         self._source_pick_device_id: str | None = None
+        self._pending_edits: dict[tuple[str, int, str], object] = {}
+        self._suspend_item_changes = False
         self._header_source_letters: list[str | None] = []
         self._identity_known = bool(cfg.ui_scan_confirmed or demo)
         self._manual_edit_active = False
@@ -1848,6 +1862,17 @@ class MainWindow(QMainWindow):
         self.column_btn.setToolTip("显示列 · 选择工况表中可见的列")
         self.column_btn.clicked.connect(self._reopen_import_preview)
         self.condition_header.trailing.addWidget(self.column_btn)
+        self.save_btn = QToolButton()
+        self.save_btn.setText("")
+        self.save_btn.setObjectName("quietButton")
+        self.save_btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        self.save_btn.setIcon(icon("save", "#316CF4", 16))
+        self.save_btn.setIconSize(QSize(16, 16))
+        self.save_btn.setAutoRaise(True)
+        self.save_btn.setToolTip("保存修改到源 Excel")
+        self.save_btn.clicked.connect(self.save_pending_edits)
+        self.save_btn.hide()
+        self.condition_header.trailing.addWidget(self.save_btn)
         ll.addWidget(self.condition_header)
 
         self.table = QTableWidget(0, 0)
@@ -1858,7 +1883,7 @@ class MainWindow(QMainWindow):
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setSelectionMode(QTableWidget.SingleSelection)
-        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.setEditTriggers(QAbstractItemView.DoubleClicked)
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.table.viewport().setMouseTracking(True)
         self.table.viewport().installEventFilter(self)
@@ -1884,6 +1909,7 @@ class MainWindow(QMainWindow):
         self.table.horizontalHeader().setFixedHeight(52)
         self.table.cellClicked.connect(self._on_cell_clicked)
         self.table.cellDoubleClicked.connect(self._on_cell_double_clicked)
+        self.table.itemChanged.connect(self._on_source_item_changed)
         self.table.horizontalHeader().sectionClicked.connect(self._on_header_clicked)
         self.table.setStyleSheet(
             "QTableWidget { border:none; background:#FFFFFF;"
@@ -2521,18 +2547,176 @@ class MainWindow(QMainWindow):
             self.table.viewport().update()
             QTimer.singleShot(0, self._fit_table_columns)
 
+    def _mappings_for_letter(self, letter: str):
+        upper = (letter or "").upper()
+        return [
+            (device, mapping)
+            for device in self._devices
+            for mapping in [self._mappings.get(device.id)]
+            if mapping and mapping.associated
+            and (mapping.column or "").upper() == upper
+        ]
+
+    def _cell_anomalies(self, cond: Condition, letter: str) -> list[str]:
+        messages: list[str] = []
+        raw = cond.source_values.get(letter)
+        number, status = _parse_number(raw)
+        for device, mapping in self._mappings_for_letter(letter):
+            if status == "invalid":
+                messages.append(f"{device.label}: 非数字 {raw!r}")
+                continue
+            if status == "blank":
+                messages.append(f"{device.label}: 空值")
+                continue
+            target = number * float(mapping.scale) + float(mapping.offset)
+            if not math.isfinite(target):
+                messages.append(f"{device.label}: 目标值不是有限数字")
+                continue
+            if target < 0:
+                messages.append(f"{device.label}: 目标 {target:g} < 0")
+            limit = (
+                min(device.full_scale, device.max_setpoint)
+                if device.full_scale > 0 else device.max_setpoint
+            )
+            if limit > 0 and abs(target) > limit + 1e-9:
+                messages.append(
+                    f"{device.label}: 目标 {target:g} 超出 {limit:g} {device.unit}"
+                )
+        return messages
+
+    def _style_source_cell(self, item: QTableWidgetItem, cond: Condition,
+                           letter: str, allowed: bool = True) -> None:
+        item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+        item.setData(ABNORMAL_CELL_ROLE, False)
+        item.setToolTip("")
+        if not allowed:
+            return
+        mappings = self._mappings_for_letter(letter)
+        if mappings:
+            device, mapping = mappings[0]
+            color = self._device_color(device.id)
+            item.setBackground(tint(color, 0.94))
+            item.setForeground(QColor("#243B53"))
+            target = cond.targets.get(device.id)
+            target_text = "—" if target is None else f"{target:.3f} {device.unit}"
+            item.setToolTip(
+                f"{device.label} ← 来源列 {mapping.column}\n"
+                f"设备目标 {target_text}"
+                + (f"\n{mapping.header}" if mapping.header else "")
+            )
+        anomalies = self._cell_anomalies(cond, letter)
+        if anomalies:
+            item.setBackground(QColor("#FECDCA"))
+            item.setForeground(QColor("#912018"))
+            item.setData(ABNORMAL_CELL_ROLE, True)
+            item.setFlags(item.flags() | Qt.ItemIsEditable)
+            item.setToolTip(
+                item.toolTip() + "\n异常单元格（双击编辑）：\n"
+                + "\n".join(anomalies[:4])
+            )
+
+    def _refresh_cell_styles(self) -> None:
+        self._suspend_item_changes = True
+        try:
+            sheet_columns = getattr(self, "_sheet_visible_columns", None)
+            for row, cond in enumerate(self.conditions):
+                selected_for_sheet = (
+                    sheet_columns.get(cond.sheet) if sheet_columns is not None else None
+                )
+                for col, letter in enumerate(self._header_source_letters):
+                    if letter is None or col >= self.table.columnCount():
+                        continue
+                    item = self.table.item(row, col)
+                    if item is None:
+                        continue
+                    allowed = (
+                        selected_for_sheet is None
+                        or letter.upper() in selected_for_sheet
+                    )
+                    self._style_source_cell(item, cond, letter, allowed)
+        finally:
+            self._suspend_item_changes = False
+        self._refresh_row_states()
+
+    def _revalidate_device_mapping(self, device_id: str) -> None:
+        mapping = self._mappings.get(device_id)
+        if mapping is None:
+            return
+        device = next((d for d in self._devices if d.id == device_id), None)
+        if device is None:
+            return
+        letter = (mapping.column or "").upper()
+        previous: dict[str, float] = {}
+        conditions = (
+            self.workbook.conditions if self.workbook is not None else self.conditions
+        )
+        prefix = f"{device_id} "
+        for cond in conditions:
+            cond.errors = [
+                e for e in cond.errors if not e.startswith(prefix)
+            ]
+            cond.warnings = [
+                w for w in cond.warnings if not w.startswith(prefix)
+            ]
+            raw = cond.source_values.get(letter)
+            number, status = _parse_number(raw)
+            cond.raw[device_id] = number
+            if status == "invalid":
+                cond.errors.append(
+                    f"{device_id} 的 Excel 值不是有效数字：{raw!r}。"
+                )
+                cond.targets.pop(device_id, None)
+                previous.pop(cond.sheet, None)
+                continue
+            if status == "blank":
+                if mapping.blank == "zero":
+                    number = 0.0
+                    cond.warnings.append(
+                        f"{device_id} 空值，按空值策略填 0。"
+                    )
+                elif mapping.blank == "hold" and cond.sheet in previous:
+                    number = previous[cond.sheet]
+                    cond.warnings.append(
+                        f"{device_id} 空值，沿用上一工况 {number:.4f}。"
+                    )
+                else:
+                    cond.errors.append(
+                        f"{device_id} 空值且没有可沿用的上一工况。"
+                        if mapping.blank == "hold"
+                        else f"{device_id} 的 Excel 单元格为空。"
+                    )
+                    cond.targets.pop(device_id, None)
+                    previous.pop(cond.sheet, None)
+                    continue
+            target = number * float(mapping.scale) + float(mapping.offset)
+            if not math.isfinite(target):
+                cond.errors.append(f"{device_id} 目标值不是有限数字。")
+                cond.targets.pop(device_id, None)
+                previous.pop(cond.sheet, None)
+                continue
+            limit = (
+                min(device.full_scale, device.max_setpoint)
+                if device.full_scale > 0 else device.max_setpoint
+            )
+            if target < 0:
+                cond.errors.append(f"{device_id} 目标 {target:g} < 0。")
+            if limit > 0 and abs(target) > limit + 1e-9:
+                cond.errors.append(
+                    f"{device_id} 目标 {target:g} 超出允许上限 {limit:g}。"
+                )
+            if any(e.startswith(prefix) for e in cond.errors):
+                cond.targets.pop(device_id, None)
+                previous.pop(cond.sheet, None)
+            else:
+                cond.targets[device_id] = target
+                previous[cond.sheet] = target
+
     def _populate_table_rows(self) -> None:
         self.table.setRowCount(len(self.conditions))
         state_col = self._status_table_column()
         source = getattr(self, "_table_source_columns", [])
         has_sheet = getattr(self, "_table_has_sheet", False)
         sheet_columns = getattr(self, "_sheet_visible_columns", None)
-        device_by_col = {
-            self._source_col_index.get((mapping.column or "").upper()): device
-            for device in self._devices
-            for mapping in [self._mappings.get(device.id)]
-            if mapping and (mapping.column or "").upper() in getattr(self, "_source_col_index", {})
-        }
         for row, cond in enumerate(self.conditions):
             values: list[str] = []
             if has_sheet:
@@ -2551,6 +2735,7 @@ class MainWindow(QMainWindow):
             values.append("")
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
+                item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                 if col == state_col:
                     item.setTextAlignment(Qt.AlignCenter)
                 elif has_sheet and col == 0:
@@ -2559,19 +2744,16 @@ class MainWindow(QMainWindow):
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 else:
                     item.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-                device = device_by_col.get(col)
-                if device is not None:
-                    color = self._device_color(device.id)
-                    item.setBackground(tint(color, 0.94))
-                    item.setForeground(QColor("#243B53"))
-                    mapping = self._mappings.get(device.id)
-                    target = cond.targets.get(device.id)
-                    target_text = "—" if target is None else f"{target:.3f} {device.unit}"
-                    item.setToolTip(
-                        f"{device.label} ← 来源列 {mapping.column if mapping else '—'}\n"
-                        f"设备目标 {target_text}"
-                        + (f"\n{mapping.header}" if mapping and mapping.header else "")
+                letter = (
+                    self._header_source_letters[col]
+                    if col < len(self._header_source_letters) else None
+                )
+                if letter:
+                    allowed = (
+                        selected_for_sheet is None
+                        or letter.upper() in selected_for_sheet
                     )
+                    self._style_source_cell(item, cond, letter, allowed)
                 if cond.errors:
                     item.setToolTip(
                         item.toolTip() + "\n" + "\n".join(cond.errors[:4])
@@ -2638,10 +2820,97 @@ class MainWindow(QMainWindow):
     def _on_cell_clicked(self, row: int, _col: int) -> None:
         self.select_index(row)
 
-    def _on_cell_double_clicked(self, row: int, _col: int) -> None:
+    def _on_cell_double_clicked(self, row: int, col: int) -> None:
         self.select_index(row)
+        letter = (
+            self._header_source_letters[col]
+            if 0 <= col < len(self._header_source_letters) else None
+        )
+        cond = self.conditions[row] if 0 <= row < len(self.conditions) else None
+        if letter and cond is not None and self._cell_anomalies(cond, letter):
+            item = self.table.item(row, col)
+            if item is not None:
+                self.table.editItem(item)
+            return
         if not self.read_only:
             self.apply_current()
+
+    def _on_source_item_changed(self, item: QTableWidgetItem) -> None:
+        if self._suspend_item_changes:
+            return
+        row, col = item.row(), item.column()
+        if not (0 <= row < len(self.conditions)):
+            return
+        letter = (
+            self._header_source_letters[col]
+            if 0 <= col < len(self._header_source_letters) else None
+        )
+        if not letter:
+            return
+        cond = self.conditions[row]
+        selected_for_sheet = (
+            self._sheet_visible_columns.get(cond.sheet)
+            if getattr(self, "_sheet_visible_columns", None) is not None else None
+        )
+        if selected_for_sheet is not None and letter.upper() not in selected_for_sheet:
+            return
+        text = item.text()
+        cond.source_values[letter] = text if text.strip() else None
+        key = (cond.sheet, cond.source_row, letter.upper())
+        self._pending_edits[key] = cond.source_values[letter]
+        mappings = self._mappings_for_letter(letter)
+        for device, _mapping in mappings:
+            self._revalidate_device_mapping(device.id)
+        self._refresh_cell_styles()
+        self._update_dirty_indicator()
+        anomalies = len(self._cell_anomalies(cond, letter))
+        self._append_log(
+            "INFO",
+            f"编辑 {cond.sheet} 第 {cond.source_row} 行 {letter} 列"
+            + (f"；仍有 {anomalies} 项异常。" if anomalies else "；数值已通过检查。"),
+        )
+
+    def _update_dirty_indicator(self) -> None:
+        if hasattr(self, "save_btn"):
+            self.save_btn.setVisible(bool(self._pending_edits))
+
+    def save_pending_edits(self) -> None:
+        if not self._pending_edits:
+            return
+        path = (self.workbook.path if self.workbook else self.cfg.excel.path) or ""
+        if not path:
+            FlatMessageDialog.show_message(
+                self, "无法保存", "没有可写的 Excel 文件路径。"
+            )
+            return
+        try:
+            wb = openpyxl.load_workbook(
+                path, data_only=False, keep_vba=path.lower().endswith(".xlsm")
+            )
+            for (sheet, row, letter), raw in self._pending_edits.items():
+                if sheet not in wb.sheetnames:
+                    continue
+                number, status = _parse_number(raw)
+                if status == "ok":
+                    value = number
+                elif status == "blank":
+                    value = None
+                else:
+                    value = raw
+                wb[sheet].cell(
+                    row=row, column=column_index_from_string(letter)
+                ).value = value
+            wb.save(path)
+        except Exception as exc:
+            FlatMessageDialog.show_message(
+                self, "保存失败",
+                f"无法写回源 Excel：{exc}\n\n如果文件正被 Excel 打开，请先关闭后重试。",
+            )
+            return
+        count = len(self._pending_edits)
+        self._pending_edits.clear()
+        self._update_dirty_indicator()
+        self._append_log("INFO", f"已将 {count} 处修改写回源 Excel：{path}")
 
     def select_index(self, index: int) -> None:
         if not self.conditions:
@@ -2719,6 +2988,8 @@ class MainWindow(QMainWindow):
             selections = self._normalized_sheet_columns(data, saved)
         self.workbook = data
         self.conditions = data.conditions
+        self._pending_edits.clear()
+        self._update_dirty_indicator()
         self._trend_history.clear()
         self.supply_monitor.reset()
         self._supply_warnings.clear()
@@ -2768,6 +3039,15 @@ class MainWindow(QMainWindow):
         if warned:
             self._append_log(
                 "WARN", f"有 {warned} 条工况使用了空值/精度回退，应用时会记录警告。"
+            )
+        abnormal = sum(
+            1 for cond in self.conditions
+            for letter in (cond.source_values or {})
+            if self._cell_anomalies(cond, letter)
+        )
+        if abnormal:
+            self._append_log(
+                "WARN", f"有 {abnormal} 个已关联单元格异常（淡红色）；双击可编辑。"
             )
         self._update_connection_pill()
         self._update_header()
@@ -3096,9 +3376,17 @@ class MainWindow(QMainWindow):
             return
         if not self.conditions:
             return
+        if self._pending_edits:
+            FlatMessageDialog.show_message(
+                self, "还有未保存修改",
+                "请先点击眼睛图标后的保存按钮，把修改写回源 Excel，再应用工况。",
+            )
+            return
         cond = self.conditions[self.current_index]
         if cond.errors:
-            QMessageBox.warning(self, "工况有错误", "\n".join(cond.errors[:8]))
+            FlatMessageDialog.show_message(
+                self, "工况有错误", "\n".join(cond.errors[:8])
+            )
             return
         if not self.worker or not self.connected:
             QMessageBox.information(
@@ -3553,8 +3841,18 @@ class MainWindow(QMainWindow):
         self._mappings = {
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
         }
+        self._revalidate_device_mapping(device_id)
         self._refresh_source_column_colors()
-        self._append_log("INFO", f"设备 {device_id}: 来源列改为 {column}，连接保持。")
+        self._refresh_cell_styles()
+        checked = sum(
+            1 for cond in self.conditions
+            if self._cell_anomalies(cond, column)
+        )
+        self._append_log(
+            "INFO",
+            f"设备 {device_id}: 来源列改为 {column}，连接保持；"
+            f"快速检查发现 {checked} 个异常单元格。",
+        )
 
     def open_device_config(self, device_id: str) -> None:
         device = next((d for d in self.cfg.devices if d.id == device_id), None)

@@ -28,6 +28,9 @@ def main() -> int:
     result = {}
 
     def begin() -> None:
+        if win.workbook is None or not win.conditions or win.table.columnCount() == 0:
+            QTimer.singleShot(200, begin)
+            return
         card = win.cards["ch4_main"]
         card.source_btn.click()
         result["pick"] = win._source_pick_device_id

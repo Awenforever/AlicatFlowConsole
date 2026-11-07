@@ -159,6 +159,11 @@ def _paint(name: str, painter: QPainter, color: str, size: float) -> None:
         p.drawLine(QPointF(3.5, 5.2), QPointF(14.5, 5.2))
         p.drawRoundedRect(QRectF(5.0, 5.2, 8.0, 10.0), 1.5, 1.5)
         p.drawLine(QPointF(7.0, 3.2), QPointF(11.0, 3.2))
+    elif name == "save":
+        p.drawRoundedRect(QRectF(3.0, 3.0, 12.0, 12.0), 2.0, 2.0)
+        p.drawLine(QPointF(6.0, 3.2), QPointF(6.0, 7.0))
+        p.drawLine(QPointF(10.0, 11.0), QPointF(12.0, 11.0))
+        p.drawLine(QPointF(12.0, 9.0), QPointF(12.0, 13.0))
     elif name == "eye":
         p.drawEllipse(QRectF(2.0, 5.0, 14.0, 8.0))
         p.drawEllipse(QRectF(6.7, 6.9, 4.6, 4.6))
