@@ -2576,6 +2576,10 @@ class MainWindow(QMainWindow):
                     item.setToolTip(
                         item.toolTip() + "\n" + "\n".join(cond.errors[:4])
                     )
+                if cond.warnings:
+                    item.setToolTip(
+                        item.toolTip() + "\n" + "\n".join(cond.warnings[:4])
+                    )
                 self.table.setItem(row, col, item)
 
     def _row_state_text(self, cond: Condition, index: int) -> str:
@@ -2760,6 +2764,11 @@ class MainWindow(QMainWindow):
         bad = sum(1 for c in self.conditions if c.errors)
         if bad:
             self._append_log("WARN", f"有 {bad} 条工况存在列/量程错误，应用前会被拦截。")
+        warned = sum(1 for c in self.conditions if c.warnings)
+        if warned:
+            self._append_log(
+                "WARN", f"有 {warned} 条工况使用了空值/精度回退，应用时会记录警告。"
+            )
         self._update_connection_pill()
         self._update_header()
         self._update_progress()

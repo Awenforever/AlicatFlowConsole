@@ -12,7 +12,7 @@ os.environ.setdefault("ALICAT_FLOW_CONSOLE_HOME", str(ROOT / "runtime"))
 from alicat_console.config import default_config
 from alicat_console.engine import Engine
 from alicat_console.errors import ReadOnlyViolation
-from alicat_console.excel_loader import load_workbook_data
+from alicat_console.excel_loader import _parse_number, load_workbook_data
 from alicat_console.models import (
     ApplyEntry, ApplyResult, Condition, MappingConfig, PortConfig,
 )
@@ -105,6 +105,20 @@ class ExcelTests(unittest.TestCase):
         self.assertEqual(len(data.conditions), 318)
         self.assertEqual(data.conditions[0].condition_id, "101.325kPa|B1|1")
         self.assertAlmostEqual(data.conditions[0].targets["c2h4_500"], 65.566609, places=5)
+
+
+class ExcelValueValidationTests(unittest.TestCase):
+    def test_plain_and_thousands_numbers(self) -> None:
+        self.assertEqual(_parse_number("12.5"), (12.5, "ok"))
+        self.assertEqual(_parse_number("-3e2"), (-300.0, "ok"))
+        self.assertEqual(_parse_number("1,234.5"), (1234.5, "ok"))
+
+    def test_blank_is_distinct_from_malformed(self) -> None:
+        self.assertEqual(_parse_number(None), (None, "blank"))
+        self.assertEqual(_parse_number("   "), (None, "blank"))
+        for bad in ("abc", "1,2", "12O", "NaN", "inf", "1e309",
+                    "#VALUE!", "1.2.3", True):
+            self.assertEqual(_parse_number(bad), (None, "invalid"), bad)
 
 
 class EngineTests(unittest.TestCase):

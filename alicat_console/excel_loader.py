@@ -24,6 +24,12 @@ from .models import (
 )
 
 _PRESSURE_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*kPa", re.IGNORECASE)
+_NUMBER_RE = re.compile(
+    r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+)
+_THOUSANDS_RE = re.compile(
+    r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d*)?(?:[eE][+-]?\d+)?"
+)
 
 
 class ExcelLoadError(Exception):
@@ -37,18 +43,46 @@ def _clean_text(value: Any) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _as_float(value: Any) -> float | None:
-    if value is None or isinstance(value, bool):
-        return None
+def _parse_number(value: Any) -> tuple[float | None, str]:
+    """Return (value, status) where status is ok, blank or invalid.
+
+    Invalid means a non-empty cell that is not a finite plain decimal number.
+    Callers must not turn this into a blank fallback: a malformed Excel cell
+    has to block the row instead of silently becoming zero.
+    """
+    if value is None:
+        return None, "blank"
+    if isinstance(value, bool):
+        return None, "invalid"
     if isinstance(value, (int, float)):
-        return float(value)
-    text = str(value).strip().replace(",", "")
+        number = float(value)
+        return (number, "ok") if math.isfinite(number) else (None, "invalid")
+    text = _clean_text(value)
     if not text:
-        return None
+        return None, "blank"
+    normalized = text
+    if "," in normalized:
+        if not _THOUSANDS_RE.fullmatch(normalized):
+            return None, "invalid"
+        normalized = normalized.replace(",", "")
+    if not _NUMBER_RE.fullmatch(normalized):
+        return None, "invalid"
     try:
-        return float(text)
+        number = float(normalized)
     except ValueError:
-        return None
+        return None, "invalid"
+    return (number, "ok") if math.isfinite(number) else (None, "invalid")
+
+
+def _as_float(value: Any) -> float | None:
+    return _parse_number(value)[0]
+
+
+def _cell_preview(value: Any) -> str:
+    text = _clean_text(value)
+    if len(text) > 48:
+        text = text[:45] + "..."
+    return repr(text) if text else "空"
 
 
 def _merged_value(ws: Any, row: int, col: int) -> Any:
@@ -267,6 +301,7 @@ def _load_blocked(wb: Any, selected: list[str], cfg: ExcelConfig,
             for row in range(data_start, end_row + 1):
                 seq_raw = _merged_value(ws, row, _column_index(cfg.sequence_column) or 1)
                 raw_values: dict[str, float | None] = {}
+                invalid_values: dict[str, str] = {}
                 row_has_data = False
                 for mapping in cfg.mappings:
                     if not mapping.enabled:
@@ -277,7 +312,10 @@ def _load_blocked(wb: Any, selected: list[str], cfg: ExcelConfig,
                     cell_value = ws.cell(row, col).value
                     if cell_value is not None:
                         row_has_data = True
-                    raw_values[mapping.device_id] = _as_float(cell_value)
+                    number, status = _parse_number(cell_value)
+                    raw_values[mapping.device_id] = number
+                    if status == "invalid":
+                        invalid_values[mapping.device_id] = _cell_preview(cell_value)
                 if not row_has_data and seq_raw is None and not _row_has_any(ws, row):
                     continue
 
@@ -298,8 +336,18 @@ def _load_blocked(wb: Any, selected: list[str], cfg: ExcelConfig,
                     raw = raw_values.get(mapping.device_id)
                     raw_out[mapping.device_id] = raw
                     if raw is None:
+                        invalid = invalid_values.get(mapping.device_id)
+                        if invalid is not None:
+                            cond_errors.append(
+                                f"{mapping.device_id} 的 Excel 值不是有效数字："
+                                f"{invalid}。"
+                            )
+                            continue
                         if mapping.blank == "zero":
                             raw = 0.0
+                            cond_warnings.append(
+                                f"{mapping.device_id} 空值，按空值策略填 0。"
+                            )
                         elif mapping.blank == "hold":
                             if mapping.device_id in previous_values:
                                 raw = previous_values[mapping.device_id]
@@ -402,6 +450,7 @@ def _load_flat(wb: Any, selected: list[str], cfg: ExcelConfig,
 
         for row in range(start_row, min(end_row, ws.max_row) + 1):
             raw_values: dict[str, float | None] = {}
+            invalid_values: dict[str, str] = {}
             row_has_data = False
             for mapping in cfg.mappings:
                 if not mapping.enabled:
@@ -413,7 +462,10 @@ def _load_flat(wb: Any, selected: list[str], cfg: ExcelConfig,
                 cell_value = ws.cell(row, col).value
                 if cell_value is not None:
                     row_has_data = True
-                raw_values[mapping.device_id] = _as_float(cell_value)
+                number, status = _parse_number(cell_value)
+                raw_values[mapping.device_id] = number
+                if status == "invalid":
+                    invalid_values[mapping.device_id] = _cell_preview(cell_value)
             if not row_has_data and not _row_has_any(ws, row):
                 continue
 
@@ -446,8 +498,18 @@ def _load_flat(wb: Any, selected: list[str], cfg: ExcelConfig,
                 raw = raw_values.get(mapping.device_id)
                 raw_out[mapping.device_id] = raw
                 if raw is None:
+                    invalid = invalid_values.get(mapping.device_id)
+                    if invalid is not None:
+                        cond_errors.append(
+                            f"{mapping.device_id} 的 Excel 值不是有效数字："
+                            f"{invalid}。"
+                        )
+                        continue
                     if mapping.blank == "zero":
                         raw = 0.0
+                        cond_warnings.append(
+                            f"{mapping.device_id} 空值，按空值策略填 0。"
+                        )
                     elif mapping.blank == "hold" and mapping.device_id in previous_values:
                         raw = previous_values[mapping.device_id]
                         cond_warnings.append(f"{mapping.device_id} 空值，沿用上一工况。")
