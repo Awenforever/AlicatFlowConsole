@@ -1817,6 +1817,14 @@ class MainWindow(QMainWindow):
             "焦点在工况表时 Enter 应用；焦点在卡片设定框时 Enter 确认手动值。"
             "表格显示 Excel 源值，设备卡片显示换算后的设定值。"
         )
+        self.table_empty = QLabel("尚未导入 Excel\n点击“打开 Excel”选择文件",
+                                  self.table.viewport())
+        self.table_empty.setAlignment(Qt.AlignCenter)
+        self.table_empty.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.table_empty.setStyleSheet(
+            "background:transparent; color:#98A2B3; font-size:12px;"
+        )
+        self.table_empty.hide()
         self.table.verticalHeader().setDefaultSectionSize(27)
         self.table.horizontalHeader().setFixedHeight(52)
         self.table.cellClicked.connect(self._on_cell_clicked)
@@ -2002,8 +2010,14 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._position_table_empty()
         if getattr(self, "_panel_view_timer", None) is not None and self.isVisible():
             self._schedule_panel_view_check()
+
+    def _position_table_empty(self) -> None:
+        if not hasattr(self, "table_empty"):
+            return
+        self.table_empty.setGeometry(self.table.viewport().rect())
 
     # ------------------------------------------------------------------
     # table and mapping
@@ -2191,7 +2205,9 @@ class MainWindow(QMainWindow):
     def _source_columns(self) -> list[tuple[str, str]]:
         """Return source columns, never a hard-coded experiment schema."""
         data = getattr(self, "workbook", None)
-        columns = list(getattr(data, "display_columns", []) or []) if data else []
+        if data is None:
+            return []
+        columns = list(getattr(data, "display_columns", []) or [])
         known = {letter for letter, _header in columns}
         # A mapped column can be outside the visible header union (e.g. an
         # empty header); keep it usable rather than silently dropping it.
@@ -2255,6 +2271,21 @@ class MainWindow(QMainWindow):
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
         }
         all_source = self._source_columns()
+        if getattr(self, "workbook", None) is None or not all_source:
+            self._table_source_columns = []
+            self._table_has_sheet = False
+            self._header_source_letters = []
+            self._source_col_index = {}
+            self._table_base_widths = []
+            self.table.clear()
+            self.table.setRowCount(0)
+            self.table.setColumnCount(0)
+            self.table.horizontalHeader().setVisible(False)
+            self.table_empty.show()
+            self._position_table_empty()
+            return
+        self.table.horizontalHeader().setVisible(True)
+        self.table_empty.hide()
         sheet_columns = getattr(self, "_sheet_visible_columns", None)
         if sheet_columns is not None:
             visible = {
