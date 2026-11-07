@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import os
 import time
 from collections import deque
 from datetime import datetime
@@ -478,6 +479,15 @@ class DeviceCellDelegate(QStyledItemDelegate):
                 option.rect.height(), QColor("#D92D20")
             )
             painter.restore()
+        conditions = getattr(self, "conditions", None)
+        if (conditions and 0 < index.row() < len(conditions)
+                and conditions[index.row()].sheet
+                != conditions[index.row() - 1].sheet):
+            painter.save()
+            painter.setPen(QPen(QColor("#D0D5DD"), 1))
+            y = option.rect.top()
+            painter.drawLine(option.rect.left(), y, option.rect.right(), y)
+            painter.restore()
         if self.pick_mode and self.hover_column == index.column():
             painter.save()
             painter.fillRect(option.rect, QColor(49, 108, 244, 30))
@@ -524,11 +534,14 @@ class DeviceCellDelegate(QStyledItemDelegate):
             painter.restore()
         if index.column() == 0 and index.row() == self.current_row:
             painter.save()
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor("#245FD8"))
-            painter.drawRoundedRect(QRectF(option.rect.left() + 2,
-                                            option.rect.center().y() - 6,
-                                            4, 12), 2, 2)
+            pen = QPen(QColor("#245FD8"), 3.2)
+            pen.setCapStyle(Qt.RoundCap)
+            painter.setPen(pen)
+            x = option.rect.left() + 5
+            painter.drawLine(
+                QPointF(x, option.rect.top() + 5),
+                QPointF(x, option.rect.bottom() - 5),
+            )
             painter.restore()
 
 
@@ -1780,6 +1793,7 @@ class MainWindow(QMainWindow):
         self._table_edit_active = False
         self._source_linked = False
         self._source_sync_guard = 0.0
+        self._source_expected_mtime: float | None = None
         self._source_watcher = QFileSystemWatcher(self)
         self._source_watcher.fileChanged.connect(self._on_source_file_changed)
         self._source_reload_timer = QTimer(self)
@@ -1864,7 +1878,7 @@ class MainWindow(QMainWindow):
         self.toolbar = toolbar
 
         self.action_open = QAction("打开 Excel", self)
-        self.action_open.setIcon(icon("open", "#15803D"))
+        self.action_open.setIcon(icon("excel", "#15803D"))
         self.action_open.triggered.connect(self.choose_excel)
         self.action_reload = QAction("重新加载", self)
         self.action_reload.setIcon(icon("reload", "#2563EB"))
@@ -1930,7 +1944,7 @@ class MainWindow(QMainWindow):
         self.condition_header = SectionHeader(
             "实验工况表", "", "table"
         )
-        self.progress_label = QLabel("已载入 0 / 0")
+        self.progress_label = QLabel("0 / 0")
         self.progress_label.setObjectName("sectionCount")
         self.condition_header.trailing.addWidget(self.progress_label)
         self.column_btn = QToolButton()
@@ -2013,6 +2027,7 @@ class MainWindow(QMainWindow):
             "QTableWidget::item { border:none; padding:4px 9px; }"
             "QHeaderView::section { background:#FFFFFF; border:none;"
             " padding:4px 9px; color:#101828; font-weight:600; }"
+            "QAbstractScrollArea::corner { background:#FFFFFF; border:none; }"
         )
         self._shift_wheel = ShiftWheelFilter(self.table)
         self.table.viewport().installEventFilter(self._shift_wheel)
@@ -2472,6 +2487,12 @@ class MainWindow(QMainWindow):
         return max(0, self.table.columnCount() - 1)
 
     def _rebuild_table_columns(self, populate: bool = True) -> None:
+        previous_letters = list(getattr(self, "_header_source_letters", []))
+        previous_has_sheet = bool(getattr(self, "_table_has_sheet", False))
+        previous_widths = [
+            self.table.columnWidth(col)
+            for col in range(self.table.columnCount())
+        ] if self.table.columnCount() == len(previous_letters) else []
         self._devices = self._enabled_devices()
         self._mappings = {
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
@@ -2527,21 +2548,27 @@ class MainWindow(QMainWindow):
         self.table.setHorizontalHeaderLabels(headers)
         self.table.horizontalHeader().setFixedHeight(52)
         self.table.horizontalHeader().setMinimumSectionSize(30)
-        widths: list[int] = []
+        base_widths: list[int] = []
         if has_sheet:
-            widths.append(86)
+            base_widths.append(86)
         for letter, header in source:
-            width = max(72, min(210, 8 * max(4, len(header)) + 44))
-            widths.append(width)
-        widths.append(78)
-        self._table_base_widths = widths
+            base_widths.append(max(72, min(210, 8 * max(4, len(header)) + 44)))
+        base_widths.append(78)
+        self._table_base_widths = base_widths
+        restore = (
+            bool(previous_widths)
+            and previous_letters == letters
+            and previous_has_sheet == has_sheet
+        )
+        widths = list(previous_widths) if restore else list(base_widths)
         for col, width in enumerate(widths):
             self.table.setColumnWidth(col, width)
             self.table.horizontalHeader().setSectionResizeMode(
                 col, QHeaderView.Interactive
             )
         self.table.horizontalHeader().setStretchLastSection(False)
-        QTimer.singleShot(0, self._fit_table_columns)
+        if not restore:
+            QTimer.singleShot(0, self._fit_table_columns)
 
         self._refresh_source_column_colors()
         # Refresh rows because column count changed.
@@ -2640,7 +2667,6 @@ class MainWindow(QMainWindow):
             self.table.blockSignals(False)
             self.table.setUpdatesEnabled(True)
             self.table.viewport().update()
-            QTimer.singleShot(0, self._fit_table_columns)
 
     def _mappings_for_letter(self, letter: str):
         upper = (letter or "").upper()
@@ -2911,6 +2937,7 @@ class MainWindow(QMainWindow):
                     detail.append("疑似供气异常：" + self._supply_warnings[row].text)
                 item.setToolTip("\n".join(detail) or status.label)
         if isinstance(delegate, DeviceCellDelegate):
+            delegate.conditions = self.conditions
             delegate.statuses = statuses
             delegate.error_rows = errors
             delegate.warning_rows = warnings
@@ -2923,7 +2950,7 @@ class MainWindow(QMainWindow):
         total = len(self.conditions)
         loaded = min(self.current_index + 1, total) if total else 0
         self.progress_label.setText(
-            f"已载入 {loaded} / {total}" if total else "已载入 0 / 0"
+            f"{loaded} / {total}" if total else "0 / 0"
         )
 
     def _on_cell_clicked(self, row: int, _col: int) -> None:
@@ -3059,6 +3086,10 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._append_log("ERROR", f"链接同步失败（表 → Excel）：{exc}")
             return False
+        try:
+            self._source_expected_mtime = os.path.getmtime(path)
+        except OSError:
+            self._source_expected_mtime = None
         self._pending_edits.clear()
         self._source_sync_guard = time.monotonic() + 1.0
         self._append_log(
@@ -3069,6 +3100,18 @@ class MainWindow(QMainWindow):
     def _on_source_file_changed(self, path: str) -> None:
         if not self._source_linked:
             return
+        # Ignore the echo of our own write: linking must not reload the table.
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            mtime = None
+        if (self._source_expected_mtime is not None and mtime is not None
+                and abs(mtime - self._source_expected_mtime) < 0.05):
+            # One save can emit several watcher events; keep ignoring the
+            # echo until the file's timestamp actually moves again.
+            return
+        if self._source_expected_mtime is not None:
+            self._source_expected_mtime = None
         # Coalesce bursts and always retry after the write guard expires;
         # dropping the event here would lose the external save entirely.
         self._source_reload_timer.start(400)
@@ -3124,6 +3167,7 @@ class MainWindow(QMainWindow):
         if not self.conditions:
             return
         index = max(0, min(index, len(self.conditions) - 1))
+        hbar = self.table.horizontalScrollBar().value()
         self.current_index = index
         self.table.blockSignals(True)
         self.table.selectRow(index)
@@ -3131,10 +3175,15 @@ class MainWindow(QMainWindow):
         item = self.table.item(index, 0)
         if item:
             self.table.scrollToItem(item)
+        # Only the user may change the horizontal viewport.  scrollToItem()
+        # would otherwise snap the table back to column 0 on every click.
         self._update_header()
         self._update_cards()
         self._refresh_row_states()
         self._update_actions()
+        # Restore after all refreshes: selection changes elsewhere in this
+        # method can ask the view to scroll back to column 0.
+        self.table.horizontalScrollBar().setValue(hbar)
 
     # ------------------------------------------------------------------
     # data
@@ -4248,38 +4297,50 @@ class MainWindow(QMainWindow):
                 f"{online}/{total} 在线" if self.connected and total else "未连接"
             )
 
-    def _condition_meta_fields(self, cond: Condition) -> list[tuple[str, str]]:
-        """Return footer metadata from the source headers themselves.
+    def _text_source_columns(self) -> list[tuple[str, str]]:
+        """Columns whose cells are mostly free text rather than pure numbers.
 
-        Nothing here assumes a fixed pressure/mixture/sequence schema.  We
-        prefer human-useful condition columns when present and otherwise show
-        the first available source fields; the labels always come from Excel.
+        The rule is derived from the workbook itself: a visible, unmapped
+        source column qualifies when at least two cells hold text and text
+        cells dominate its non-empty cells.  Nothing is hard-coded to a
+        pressure/mixture schema, and columns with no text never appear.
         """
         source = getattr(self, "_table_source_columns", []) or self._source_columns()
+        if not source or not self.conditions:
+            return []
         mapped = {
             (mapping.column or "").upper()
             for mapping in self._mappings.values()
             if mapping
         }
-        fields: list[tuple[str, str]] = []
+        result: list[tuple[str, str]] = []
         for letter, header in source:
             if (letter or "").upper() in mapped:
                 continue
+            nonempty = 0
+            textish = 0
+            for cond in self.conditions:
+                value = cond.source_values.get(letter)
+                if value is None:
+                    continue
+                text = self._source_text(value).strip()
+                if not text:
+                    continue
+                nonempty += 1
+                if _parse_number(value)[1] != "ok":
+                    textish += 1
+            if nonempty and textish >= 2 and textish / nonempty >= 0.6:
+                result.append((letter, header or f"列 {letter}"))
+        return result
+
+    def _condition_meta_fields(self, cond: Condition) -> list[tuple[str, str]]:
+        fields: list[tuple[str, str]] = []
+        for letter, header in self._text_source_columns():
             value = cond.source_values.get(letter)
-            if value is None or self._source_text(value).strip() == "":
-                continue
-            fields.append((header or f"列 {letter}", self._source_text(value)))
-        def rank(item):
-            label = item[0].lower()
-            if any(token in label for token in ("压力", "pressure")):
-                return 0
-            if any(token in label for token in ("配比", "稀释", "mix", "ratio", "总烃")):
-                return 1
-            if any(token in label for token in ("序号", "编号", "no.", "id")):
-                return 3
-            return 2
-        fields.sort(key=rank)
-        return fields[:2]
+            text = "" if value is None else self._source_text(value).strip()
+            if text:
+                fields.append((header, text))
+        return fields
 
     def _update_header(self) -> None:
         if not self.conditions:
@@ -4313,11 +4374,9 @@ class MainWindow(QMainWindow):
                 f"当前工况 #{self.current_index + 1}/{len(self.conditions)}"
             )
             self.context_strip.pressure.setText(
-                f"{meta[0][0]}: {meta[0][1]}" if meta else "源字段 —"
+                " · ".join(f"{label}: {value}" for label, value in meta)
             )
-            self.context_strip.mixture.setText(
-                f"{meta[1][0]}: {meta[1][1]}" if len(meta) > 1 else ""
-            )
+            self.context_strip.mixture.setText("")
 
 
     def _polish_combos(self) -> None:

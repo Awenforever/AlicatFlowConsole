@@ -30,6 +30,9 @@ def main() -> int:
     result = {"rows": 0, "applied": None, "state": "", "log": ""}
 
     def do_next() -> None:
+        if not win.connected or not win.conditions:
+            QTimer.singleShot(200, do_next)
+            return
         result["rows"] = len(win.conditions)
         win.next_condition()
 
