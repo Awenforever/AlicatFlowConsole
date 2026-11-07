@@ -397,7 +397,7 @@ class DeviceCellDelegate(QStyledItemDelegate):
         super().paint(painter, option, index)
         if self.pick_mode and self.hover_column == index.column():
             painter.save()
-            painter.fillRect(option.rect, QColor(49, 108, 244, 24))
+            painter.fillRect(option.rect, QColor(49, 108, 244, 30))
             painter.restore()
         if index.column() == self.status_column:
             status = self.statuses.get(index.row())
@@ -481,7 +481,7 @@ class DeviceHeaderView(QHeaderView):
                 painter.save()
                 active = logical_index == self.hovered_section
                 painter.fillRect(
-                    rect, QColor(49, 108, 244, 42 if active else 20)
+                    rect, QColor(49, 108, 244, 30 if active else 18)
                 )
                 painter.fillRect(rect.left(), rect.bottom() - 3, rect.width(), 3,
                                  QColor(self.pick_color))
@@ -1822,10 +1822,10 @@ class MainWindow(QMainWindow):
         self.column_btn.setText("")
         self.column_btn.setObjectName("quietButton")
         self.column_btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
-        self.column_btn.setIcon(icon("table", "#475467", 16))
+        self.column_btn.setIcon(icon("eye", "#475467", 16))
         self.column_btn.setIconSize(QSize(16, 16))
         self.column_btn.setAutoRaise(True)
-        self.column_btn.setToolTip("导入 / 重新选择工况表列")
+        self.column_btn.setToolTip("显示列 · 选择工况表中可见的列")
         self.column_btn.clicked.connect(self._reopen_import_preview)
         self.condition_header.trailing.addWidget(self.column_btn)
         ll.addWidget(self.condition_header)
@@ -1868,8 +1868,8 @@ class MainWindow(QMainWindow):
             " gridline-color:transparent; selection-background-color:#E8F1FF;"
             " selection-color:#101828; }"
             "QTableWidget::item { border:none; padding:4px 9px; }"
-            "QHeaderView::section { background:transparent; border:none;"
-            " padding:4px 9px; color:#344054; font-weight:600; }"
+            "QHeaderView::section { background:#FFFFFF; border:none;"
+            " padding:4px 9px; color:#101828; font-weight:600; }"
         )
         self._shift_wheel = ShiftWheelFilter(self.table)
         self.table.viewport().installEventFilter(self._shift_wheel)

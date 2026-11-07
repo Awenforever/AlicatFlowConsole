@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import QEvent, QObject, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QRegion
+from PySide6.QtCore import QEvent, QObject, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QRegion
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
 )
@@ -23,18 +23,32 @@ class SpotlightOverlay(QWidget):
         self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.setFocusPolicy(Qt.NoFocus)
         self._hole = QRect()
+        self._radius = 14
         self.hide()
 
     def set_hole(self, hole: QRect) -> None:
         self._hole = QRect(hole)
         self.setGeometry(self.parentWidget().rect())
-        region = QRegion(self.rect()).subtracted(QRegion(hole))
-        self.setMask(region)
+        path = QPainterPath()
+        path.addRoundedRect(
+            QRectF(hole), float(self._radius), float(self._radius)
+        )
+        rounded = QRegion(path.toFillPolygon().toPolygon())
+        self.setMask(QRegion(self.rect()).subtracted(rounded))
         self.update()
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor(15, 23, 42, 86))
+        painter.fillRect(self.rect(), QColor(15, 23, 42, 80))
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        path = QPainterPath()
+        path.addRoundedRect(
+            QRectF(self._hole).adjusted(-2, -2, 2, 2),
+            float(self._radius + 2), float(self._radius + 2)
+        )
+        painter.setPen(QColor(255, 255, 255, 64))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawPath(path)
         painter.end()
 
     def mousePressEvent(self, event) -> None:
