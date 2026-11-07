@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import (
-    QEasingCurve, QFileSystemWatcher, QMimeData, QPoint, QPointF, QPropertyAnimation, QRect,
-    QEvent, QParallelAnimationGroup, QRectF, QSize, Qt, QTimer, Signal,
+    QEasingCurve, QFileSystemWatcher, QMimeData, QPoint, QPointF,
+    QPropertyAnimation, QRect, QEvent, QParallelAnimationGroup,
+    QSequentialAnimationGroup, QRectF, QSize, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import (
     QCursor, QAction, QColor, QDrag, QFont, QIcon, QKeySequence, QPainter,
@@ -379,6 +380,91 @@ class CardBoard(QWidget):
             self.order_changed.emit(list(self._order))
 
 
+class RowIndicator(QWidget):
+    """Small rounded marker that slides between the selected condition rows."""
+
+    def __init__(self, parent=None, color: str = "#245FD8"):
+        super().__init__(parent)
+        self._color = QColor(color)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.hide()
+
+    def set_color(self, color: str) -> None:
+        self._color = QColor(color)
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        pen = QPen(self._color, 5.0)
+        pen.setCapStyle(Qt.RoundCap)
+        painter.setPen(pen)
+        x = self.width() / 2.0
+        painter.drawLine(QPointF(x, 3.0), QPointF(x, max(4.0, self.height() - 3.0)))
+
+
+class SheetRail(QWidget):
+    """Restrained round-cap mini-map: one short bar per sheet."""
+
+    WIDTH = 12
+
+    def __init__(self, window, parent=None):
+        super().__init__(parent)
+        self.window_ref = window
+        self.setFixedWidth(self.WIDTH)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("按 sheet 跳转")
+
+    def _groups(self):
+        conditions = getattr(self.window_ref, "conditions", []) or []
+        groups = []
+        start = 0
+        for i in range(1, len(conditions) + 1):
+            if (i == len(conditions)
+                    or conditions[i].sheet != conditions[start].sheet):
+                groups.append((conditions[start].sheet, start, i - 1))
+                start = i
+        return groups
+
+    def paintEvent(self, event) -> None:
+        groups = self._groups()
+        if not groups:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        total = len(self.window_ref.conditions)
+        h = max(1, self.height() - 10)
+        current = getattr(self.window_ref, "current_index", 0)
+        for sheet, first, last in groups:
+            center = 5 + int(h * first / total)
+            center = max(12, min(self.height() - 12, center))
+            active = first <= current <= last
+            color = QColor("#316CF4" if active else "#D4DAE3")
+            pen = QPen(color, 5.0)
+            pen.setCapStyle(Qt.RoundCap)
+            painter.setPen(pen)
+            x = self.WIDTH / 2.0
+            painter.drawLine(QPointF(x, center - 7), QPointF(x, center + 7))
+
+    def mousePressEvent(self, event) -> None:
+        groups = self._groups()
+        if not groups:
+            return
+        total = len(self.window_ref.conditions)
+        h = max(1, self.height() - 8)
+        y = event.position().y() - 4
+        for sheet, first, last in groups:
+            top = int(h * first / total)
+            bottom = int(h * (last + 1) / total)
+            if top <= y <= bottom:
+                self.window_ref.select_index(first)
+                item = self.window_ref.table.item(first, 0)
+                if item is not None:
+                    self.window_ref.table.scrollToItem(item)
+                return
+
+
 class DeviceCellDelegate(QStyledItemDelegate):
     """Identity rails, current-row marker and execution-status pills."""
 
@@ -458,6 +544,59 @@ class DeviceCellDelegate(QStyledItemDelegate):
         self.editingFinished.emit()
         super().destroyEditor(editor, index)
 
+    @staticmethod
+    def _draw_status_icon(painter: QPainter, rect: QRectF, tone: str) -> None:
+        center = rect.center()
+        painter.save()
+        if tone == "pending":
+            pen = QPen(painter.pen().color(), 1.5)
+            pen.setCapStyle(Qt.RoundCap)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawEllipse(center, 4.4, 4.4)
+        elif tone == "running":
+            painter.setPen(Qt.NoPen)
+            path = QPainterPath()
+            path.moveTo(center.x() - 3.2, center.y() - 4.6)
+            path.lineTo(center.x() + 4.6, center.y())
+            path.lineTo(center.x() - 3.2, center.y() + 4.6)
+            path.closeSubpath()
+            painter.drawPath(path)
+        elif tone == "applied":
+            pen = QPen(painter.pen().color(), 2.2)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawPolyline([
+                QPointF(center.x() - 4.4, center.y() + 0.2),
+                QPointF(center.x() - 1.2, center.y() + 3.4),
+                QPointF(center.x() + 4.6, center.y() - 3.6),
+            ])
+        elif tone == "history":
+            pen = QPen(painter.pen().color(), 1.7)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawEllipse(center, 5.2, 5.2)
+            painter.drawPolyline([
+                QPointF(center.x() - 2.6, center.y()),
+                QPointF(center.x() - 0.4, center.y() + 2.0),
+                QPointF(center.x() + 2.8, center.y() - 2.4),
+            ])
+        else:
+            pen = QPen(painter.pen().color(), 1.5)
+            pen.setCapStyle(Qt.RoundCap)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawEllipse(center, 4.6, 4.6)
+            painter.drawLine(
+                QPointF(center.x() - 2.2, center.y()),
+                QPointF(center.x() + 2.2, center.y()),
+            )
+        painter.restore()
+
     STATUS_COLORS = {
         "pending": ("#F2F4F7", "#475467"),
         "running": ("#EFF4FF", "#1D4ED8"),
@@ -482,13 +621,17 @@ class DeviceCellDelegate(QStyledItemDelegate):
     def paint(self, painter: QPainter, option, index) -> None:
         if index.data(EDITED_CELL_ROLE):
             # Draw the corrected cell explicitly: row selection must not hide
-            # the orange "edited" text colour or wash out the column tint.
+            # the orange "edited" text colour, but background stays normal.
             painter.save()
-            tint_color = self.device_colors.get(index.column())
-            painter.fillRect(
-                option.rect,
-                tint(tint_color, 0.94) if tint_color else QColor("#FFFFFF"),
-            )
+            selected = bool(option.state & QStyle.State_Selected)
+            if selected:
+                background = QColor("#E8F1FF")
+            else:
+                tint_color = self.device_colors.get(index.column())
+                background = (
+                    tint(tint_color, 0.94) if tint_color else QColor("#FFFFFF")
+                )
+            painter.fillRect(option.rect, background)
             painter.setPen(QColor("#B54708"))
             align = index.data(Qt.TextAlignmentRole)
             alignment = Qt.Alignment(int(align)) if align is not None else (
@@ -507,9 +650,14 @@ class DeviceCellDelegate(QStyledItemDelegate):
                 and conditions[index.row()].sheet
                 != conditions[index.row() - 1].sheet):
             painter.save()
-            painter.setPen(QPen(QColor("#D0D5DD"), 1))
-            y = option.rect.top()
-            painter.drawLine(option.rect.left(), y, option.rect.right(), y)
+            pen = QPen(QColor("#C3CBD6"), 2.0)
+            pen.setCapStyle(Qt.RoundCap)
+            painter.setPen(pen)
+            left = option.rect.left() + (7 if index.column() == 0 else 0)
+            last = index.column() == self.parent().columnCount() - 1
+            right = option.rect.right() - (7 if last else 0)
+            y = option.rect.top() + 2
+            painter.drawLine(QPointF(left, y), QPointF(right, y))
             painter.restore()
         if self.pick_mode and self.hover_column == index.column():
             painter.save()
@@ -521,18 +669,15 @@ class DeviceCellDelegate(QStyledItemDelegate):
                 return
             bg, fg = self.STATUS_COLORS.get(status.tone, self.STATUS_COLORS["pending"])
             painter.save()
-            rect = option.rect.adjusted(3, 5, -3, -5)
-            pill = QRectF(rect.left() + max(0, (rect.width() - 68) / 2),
-                          rect.top(), 68, max(16, rect.height()))
+            rect = option.rect.adjusted(3, 4, -3, -4)
+            pill = QRectF(rect.left() + max(0, (rect.width() - 30) / 2),
+                          rect.top(), 30, max(18, rect.height()))
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(bg))
             painter.drawRoundedRect(pill, 7, 7)
             painter.setPen(QColor(fg))
-            font = painter.font()
-            font.setPointSizeF(8.2)
-            font.setBold(status.tone in ("applied", "running", "shut"))
-            painter.setFont(font)
-            painter.drawText(pill, Qt.AlignCenter, status.label)
+            painter.setBrush(QColor(fg))
+            self._draw_status_icon(painter, pill, status.tone)
             painter.restore()
             return
         color = self.device_colors.get(index.column())
@@ -543,25 +688,7 @@ class DeviceCellDelegate(QStyledItemDelegate):
             painter.fillRect(option.rect.left(), option.rect.top(), 1,
                              option.rect.height(), rail)
             painter.restore()
-        if index.column() == 0:
-            row = index.row()
-            if row in self.abnormal_rows:
-                marker = QColor("#D92D20")
-            elif row in self.edited_rows:
-                marker = QColor("#B54708")
-            elif row == self.current_row:
-                marker = QColor("#245FD8")
-            else:
-                marker = None
-            if marker is not None:
-                painter.save()
-                pen = QPen(marker, 5.0)
-                pen.setCapStyle(Qt.RoundCap)
-                painter.setPen(pen)
-                x = option.rect.left() + 5
-                mid = option.rect.center().y()
-                painter.drawLine(QPointF(x, mid - 9), QPointF(x, mid + 9))
-                painter.restore()
+
 
 
 class DeviceHeaderView(QHeaderView):
@@ -2050,18 +2177,37 @@ class MainWindow(QMainWindow):
             "QHeaderView::section { background:#FFFFFF; border:none;"
             " padding:4px 9px; color:#101828; font-weight:600; }"
             "QAbstractScrollArea::corner { background:#FFFFFF; border:none; }"
+            "QScrollBar:vertical { background:transparent; width:8px;"
+            " margin:4px 1px; }"
+            "QScrollBar::handle:vertical { background:#CBD5E1;"
+            " border-radius:4px; min-height:28px; }"
+            "QScrollBar::handle:vertical:hover { background:#94A3B8; }"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
+            " height:0; }"
         )
         self._shift_wheel = ShiftWheelFilter(self.table)
         self.table.viewport().installEventFilter(self._shift_wheel)
         self.table.horizontalHeader().setStyleSheet(
             "QHeaderView::section { border:none; background:transparent; }"
         )
+        self.sheet_rail = SheetRail(self)
+        self.table_body = QWidget()
+        body_layout = QHBoxLayout(self.table_body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(0)
+        body_layout.addWidget(self.sheet_rail)
+        body_layout.addWidget(self.table, 1)
+        self._row_indicator = RowIndicator(self.table.viewport())
+        self._indicator_group = None
+        self.table.verticalScrollBar().valueChanged.connect(
+            lambda _value: self._sync_row_indicator(animate=False)
+        )
         self.log_panel = LogPanel()
         self.log_panel.setMinimumHeight(170)
         self.log_view = self.log_panel
         left_split = QSplitter(Qt.Vertical)
         left_split.setChildrenCollapsible(False)
-        left_split.addWidget(self.table)
+        left_split.addWidget(self.table_body)
         left_split.addWidget(self.log_panel)
         left_split.setStretchFactor(0, 4)
         left_split.setStretchFactor(1, 1)
@@ -2543,6 +2689,9 @@ class MainWindow(QMainWindow):
             self.table.horizontalHeader().setVisible(False)
             self.table_empty.show()
             self._position_table_empty()
+            if hasattr(self, "_row_indicator"):
+                self._row_indicator.hide()
+            self._refresh_sheet_rail()
             return
         self.table.horizontalHeader().setVisible(True)
         self.table_empty.hide()
@@ -2697,6 +2846,8 @@ class MainWindow(QMainWindow):
             self.table.blockSignals(False)
             self.table.setUpdatesEnabled(True)
             self.table.viewport().update()
+        self._sync_row_indicator(animate=False)
+        self._refresh_sheet_rail()
 
     def _mappings_for_letter(self, letter: str):
         upper = (letter or "").upper()
@@ -2967,31 +3118,26 @@ class MainWindow(QMainWindow):
                     detail.append("疑似供气异常：" + self._supply_warnings[row].text)
                 item.setToolTip("\n".join(detail) or status.label)
         if isinstance(delegate, DeviceCellDelegate):
-            abnormal_rows: set[int] = set()
-            for row, cond in enumerate(self.conditions):
-                for letter in self._header_source_letters:
-                    if letter and self._cell_anomalies(cond, letter):
-                        abnormal_rows.add(row)
-                        break
-            row_by_key = {
-                (cond.sheet, cond.source_row): row
-                for row, cond in enumerate(self.conditions)
-            }
-            edited_rows = {
-                row_by_key[(sheet, source_row)]
-                for sheet, source_row, _letter in self._edited_cells
-                if (sheet, source_row) in row_by_key
-            }
             delegate.conditions = self.conditions
             delegate.statuses = statuses
             delegate.error_rows = errors
             delegate.warning_rows = warnings
-            delegate.abnormal_rows = abnormal_rows
-            delegate.edited_rows = edited_rows
             delegate.current_row = self.current_index
             delegate.status_column = state_col
             self.table.viewport().update()
         self._update_progress()
+        self._refresh_sheet_rail()
+
+    def _refresh_sheet_rail(self) -> None:
+        if not hasattr(self, "sheet_rail"):
+            return
+        visible = (
+            len({cond.sheet for cond in self.conditions}) > 1
+            if self.conditions else False
+        )
+        if self.sheet_rail.isVisible() != visible:
+            self.sheet_rail.setVisible(visible)
+        self.sheet_rail.update()
 
     def _update_progress(self) -> None:
         total = len(self.conditions)
@@ -3221,6 +3367,7 @@ class MainWindow(QMainWindow):
         if not self.conditions:
             return
         index = max(0, min(index, len(self.conditions) - 1))
+        previous = self.current_index
         hbar = self.table.horizontalScrollBar().value()
         self.current_index = index
         self.table.blockSignals(True)
@@ -3238,6 +3385,84 @@ class MainWindow(QMainWindow):
         # Restore after all refreshes: selection changes elsewhere in this
         # method can ask the view to scroll back to column 0.
         self.table.horizontalScrollBar().setValue(hbar)
+        self._sync_row_indicator(animate=previous != index, old_row=previous)
+        if hasattr(self, "sheet_rail"):
+            self.sheet_rail.update()
+
+    def _indicator_rect(self, row: int) -> QRect | None:
+        if not (0 <= row < self.table.rowCount()):
+            return None
+        y = self.table.rowViewportPosition(row)
+        height = self.table.rowHeight(row)
+        viewport = self.table.viewport()
+        if y + height < 0 or y > viewport.height():
+            return None
+        marker = 13
+        return QRect(1, y + (height - marker) // 2, 12, marker)
+
+    def _row_marker_color(self, row: int) -> str:
+        if not (0 <= row < len(self.conditions)):
+            return "#245FD8"
+        cond = self.conditions[row]
+        for letter in self._header_source_letters:
+            if letter and self._cell_anomalies(cond, letter):
+                return "#D92D20"
+        for letter in self._header_source_letters:
+            if (letter
+                    and (cond.sheet, cond.source_row, letter.upper())
+                    in self._edited_cells):
+                return "#B54708"
+        return "#245FD8"
+
+    def _sync_row_indicator(self, animate: bool = False,
+                            old_row: int | None = None) -> None:
+        indicator = getattr(self, "_row_indicator", None)
+        if indicator is None:
+            return
+        if not self.conditions or not (
+                0 <= self.current_index < len(self.conditions)):
+            indicator.hide()
+            return
+        rect = self._indicator_rect(self.current_index)
+        if rect is None:
+            indicator.hide()
+            return
+        indicator.set_color(self._row_marker_color(self.current_index))
+        group = getattr(self, "_indicator_group", None)
+        if group is not None:
+            group.stop()
+        if not animate or old_row is None or old_row == self.current_index:
+            indicator.setGeometry(rect)
+            indicator.show()
+            indicator.raise_()
+            return
+        old_rect = self._indicator_rect(old_row)
+        if old_rect is None:
+            indicator.setGeometry(rect)
+            indicator.show()
+            indicator.raise_()
+            return
+        squeeze_old = QRect(old_rect.left(), old_rect.center().y() - 1,
+                            old_rect.width(), 2)
+        squeeze_new = QRect(rect.left(), rect.center().y() - 1,
+                            rect.width(), 2)
+        group = QSequentialAnimationGroup(self)
+        for start, end, duration, curve in (
+            (old_rect, squeeze_old, 110, QEasingCurve.InOutCubic),
+            (squeeze_old, squeeze_new, 70, QEasingCurve.OutCubic),
+            (squeeze_new, rect, 80, QEasingCurve.OutCubic),
+        ):
+            step = QPropertyAnimation(indicator, b"geometry", self)
+            step.setDuration(duration)
+            step.setStartValue(start)
+            step.setEndValue(end)
+            step.setEasingCurve(curve)
+            group.addAnimation(step)
+        self._indicator_group = group
+        indicator.setGeometry(old_rect)
+        indicator.show()
+        indicator.raise_()
+        group.start()
 
     # ------------------------------------------------------------------
     # data
@@ -3926,6 +4151,7 @@ class MainWindow(QMainWindow):
                 timer.start()
             else:
                 QTimer.singleShot(0, self._fit_table_columns)
+            self._sync_row_indicator(animate=False)
         if getattr(self, "_source_pick_device_id", None) is not None:
             table = getattr(self, "table", None)
             header = table.horizontalHeader() if table is not None else None
@@ -4393,6 +4619,9 @@ class MainWindow(QMainWindow):
 
     def _condition_meta_fields(self, cond: Condition) -> list[tuple[str, str]]:
         fields: list[tuple[str, str]] = []
+        sheets = self.workbook.sheets if self.workbook is not None else []
+        if len(sheets) > 1 and cond.sheet:
+            fields.append(("Sheet", cond.sheet))
         for letter, header in self._text_source_columns():
             value = cond.source_values.get(letter)
             text = "" if value is None else self._source_text(value).strip()
