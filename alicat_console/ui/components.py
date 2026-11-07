@@ -46,7 +46,7 @@ class SpotlightOverlay(QWidget):
             QRectF(self._hole).adjusted(-2, -2, 2, 2),
             float(self._radius + 2), float(self._radius + 2)
         )
-        painter.setPen(QColor(157, 187, 255, 180))
+        painter.setPen(QColor(143, 180, 255, 220))
         painter.setBrush(Qt.NoBrush)
         painter.drawPath(path)
         painter.end()

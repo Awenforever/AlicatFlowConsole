@@ -452,6 +452,8 @@ class DeviceCellDelegate(QStyledItemDelegate):
 class DeviceHeaderView(QHeaderView):
     """Paints device columns as solid color blocks matching their cards."""
 
+    hoverSection = Signal(int)
+
     def __init__(self, parent=None):
         super().__init__(Qt.Horizontal, parent)
         self.device_colors: dict[int, str] = {}
@@ -463,6 +465,22 @@ class DeviceHeaderView(QHeaderView):
         self.setHighlightSections(False)
         self.setDefaultAlignment(Qt.AlignCenter)
         self.setCursor(Qt.PointingHandCursor)
+        self.setMouseTracking(True)
+
+    def mouseMoveEvent(self, event) -> None:
+        index = self.logicalIndexAt(event.position().toPoint())
+        if index != self.hovered_section:
+            self.hovered_section = index
+            self.viewport().update()
+            self.hoverSection.emit(index)
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        if self.hovered_section != -1:
+            self.hovered_section = -1
+            self.viewport().update()
+            self.hoverSection.emit(-1)
+        super().leaveEvent(event)
 
     def set_pick_mode(self, active: bool, columns: set[int] | None = None,
                       color: str | None = None) -> None:
@@ -474,36 +492,38 @@ class DeviceHeaderView(QHeaderView):
         self.viewport().update()
 
     def paintSection(self, painter: QPainter, rect, logical_index: int) -> None:
-        color = self.device_colors.get(logical_index)
-        if not color:
-            super().paintSection(painter, rect, logical_index)
-            if self.pick_mode and logical_index in self.pick_columns:
-                painter.save()
-                active = logical_index == self.hovered_section
-                painter.fillRect(
-                    rect, QColor(49, 108, 244, 30 if active else 18)
-                )
-                painter.fillRect(rect.left(), rect.bottom() - 3, rect.width(), 3,
-                                 QColor(self.pick_color))
-                painter.restore()
-            return
         painter.save()
-        painter.fillRect(rect, tint(color, 0.94))
-        painter.fillRect(rect.left(), rect.top(), 4, rect.height(), QColor(color))
-        painter.setPen(QColor("#1D2939"))
-        painter.setFont(self.font())
+        painter.setClipRect(rect)
+        color = self.device_colors.get(logical_index)
+        eligible = (
+            self.pick_mode and logical_index in self.pick_columns
+        )
+        hovered = eligible and logical_index == self.hovered_section
+        if color:
+            painter.fillRect(rect, tint(color, 0.94))
+            painter.fillRect(rect.left(), rect.top(), 4, rect.height(),
+                             QColor(color))
+        elif hovered:
+            painter.fillRect(rect, QColor("#DDEBFF"))
+        else:
+            painter.fillRect(rect, QColor("#FFFFFF"))
+        painter.fillRect(rect.left(), rect.bottom(), rect.width(), 1,
+                         QColor("#EEF2F6"))
         text = self.model().headerData(
             logical_index, Qt.Horizontal, Qt.DisplayRole
         ) if self.model() else ""
+        font = self.font()
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor("#175CD3" if hovered else
+                              ("#175CD3" if eligible else "#101828")))
         painter.drawText(
-            rect.adjusted(7, 4, -5, -4),
+            rect.adjusted(7, 3, -5, -3),
             Qt.AlignCenter | Qt.TextWordWrap,
             str(text or ""),
         )
-        if self.pick_mode and logical_index in self.pick_columns:
-            if logical_index == self.hovered_section:
-                painter.fillRect(rect, QColor(49, 108, 244, 30))
-            painter.fillRect(rect.left(), rect.bottom() - 3, rect.width(), 3,
+        if eligible:
+            painter.fillRect(rect.left(), rect.bottom() - 2, rect.width(), 2,
                              QColor(self.pick_color))
         painter.restore()
 
@@ -1831,7 +1851,9 @@ class MainWindow(QMainWindow):
         ll.addWidget(self.condition_header)
 
         self.table = QTableWidget(0, 0)
-        self.table.setHorizontalHeader(DeviceHeaderView(self.table))
+        header = DeviceHeaderView(self.table)
+        self.table.setHorizontalHeader(header)
+        header.hoverSection.connect(self._set_pick_hover)
         self.table.setItemDelegate(DeviceCellDelegate(self.table))
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
@@ -2435,26 +2457,21 @@ class MainWindow(QMainWindow):
             self.table.selectRow(min(self.current_index, len(self.conditions) - 1))
 
     def _fit_table_columns(self) -> None:
-        base = getattr(self, "_table_base_widths", None)
-        if not base or self.table.columnCount() == 0:
+        if self.table.columnCount() == 0:
             return
-        widths = list(base)
+        # This is the same calculation Qt uses when the user double-clicks a
+        # header edge: content and header size hints, not a guessed base width.
+        self.table.resizeColumnsToContents()
         status_col = self._status_table_column()
-        sheet_col = 0 if getattr(self, "_table_has_sheet", False) else -1
-        for col in range(min(len(widths), self.table.columnCount())):
-            if col in (status_col, sheet_col):
-                continue
-            hint = self.table.sizeHintForColumn(col)
-            item = self.table.horizontalHeaderItem(col)
-            header_text = item.text() if item is not None else ""
-            header_width = (
-                self.table.horizontalHeader().fontMetrics().horizontalAdvance(header_text)
-                + 20
-            )
-            widths[col] = min(240, max(60, hint + 14, header_width))
-        for col, width in enumerate(widths):
-            if col < self.table.columnCount():
-                self.table.setColumnWidth(col, width)
+        for col in range(self.table.columnCount()):
+            if col == status_col:
+                self.table.setColumnWidth(col, 74)
+            elif col == 0 and getattr(self, "_table_has_sheet", False):
+                self.table.setColumnWidth(col, 84)
+            else:
+                self.table.setColumnWidth(
+                    col, min(240, max(48, self.table.columnWidth(col) + 4))
+                )
 
     @staticmethod
     def _source_text(value) -> str:
