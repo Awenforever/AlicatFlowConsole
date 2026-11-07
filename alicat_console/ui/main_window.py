@@ -419,14 +419,6 @@ class DeviceCellDelegate(QStyledItemDelegate):
                 )
             painter.restore()
             return
-        color = self.device_colors.get(index.column())
-        if color:
-            painter.save()
-            rail = QColor(color)
-            rail.setAlpha(155)
-            painter.fillRect(option.rect.left(), option.rect.top(), 1,
-                             option.rect.height(), rail)
-            painter.restore()
         if index.column() == 0 and index.row() == self.current_row:
             painter.save()
             painter.setPen(Qt.NoPen)
@@ -1795,6 +1787,16 @@ class MainWindow(QMainWindow):
         self.condition_header = SectionHeader(
             "实验工况表", "", "table"
         )
+        self.column_btn = QToolButton()
+        self.column_btn.setText("显示列")
+        self.column_btn.setObjectName("quietButton")
+        self.column_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.column_btn.setPopupMode(QToolButton.InstantPopup)
+        self.column_btn.setToolTip("选择工况表显示的源列")
+        self.column_menu = QMenu(self.column_btn)
+        self.column_menu.aboutToShow.connect(self._refresh_column_menu)
+        self.column_btn.setMenu(self.column_menu)
+        self.condition_header.trailing.addWidget(self.column_btn)
         self.progress_label = QLabel("已载入 0 / 0")
         self.progress_label.setObjectName("sectionCount")
         self.condition_header.trailing.addWidget(self.progress_label)
@@ -1807,9 +1809,9 @@ class MainWindow(QMainWindow):
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setSelectionMode(QTableWidget.SingleSelection)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.setFrameShape(QFrame.NoFrame)
         self.table.setAlternatingRowColors(False)
         self.table.setShowGrid(False)
-        self.table.setAlternatingRowColors(True)
         self.table.setToolTip(
             "单击选中；双击直接应用该工况（只读模式只切换预览）。"
             "焦点在工况表时 Enter 应用；焦点在卡片设定框时 Enter 确认手动值。"
@@ -1820,9 +1822,20 @@ class MainWindow(QMainWindow):
         self.table.cellClicked.connect(self._on_cell_clicked)
         self.table.cellDoubleClicked.connect(self._on_cell_double_clicked)
         self.table.horizontalHeader().sectionClicked.connect(self._on_header_clicked)
+        self.table.horizontalHeader().setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.horizontalHeader().customContextMenuRequested.connect(
+            self._show_column_menu_at
+        )
         self.table.setStyleSheet(
-            "QTableWidget { border:1px solid transparent; }"
-            "QTableWidget:focus { border:1px solid rgba(49,108,244,0.45); }"
+            "QTableWidget { border:none; background:#FFFFFF;"
+            " gridline-color:transparent; selection-background-color:#E8F1FF;"
+            " selection-color:#101828; }"
+            "QTableWidget::item { border:none; padding:4px 9px; }"
+            "QHeaderView::section { background:transparent; border:none;"
+            " padding:4px 9px; color:#667085; font-weight:600; }"
+        )
+        self.table.horizontalHeader().setStyleSheet(
+            "QHeaderView::section { border:none; background:transparent; }"
         )
         self.log_panel = LogPanel()
         self.log_panel.setMinimumHeight(170)
@@ -2193,6 +2206,76 @@ class MainWindow(QMainWindow):
                 known.add(letter)
         return columns
 
+    def _default_visible_letters(self, source: list[tuple[str, str]]) -> set[str]:
+        if not source:
+            return set()
+        mapped = {
+            (mapping.column or "").upper()
+            for mapping in self.cfg.excel.mappings
+            if mapping.enabled and mapping.column
+        }
+        ordered: list[str] = [source[0][0]]
+        ordered.extend(
+            letter for letter, _header in source
+            if letter.upper() in mapped and letter not in ordered
+        )
+        if len(ordered) == 1 and not mapped:
+            ordered.extend(letter for letter, _header in source[1:4]
+                           if letter not in ordered)
+        return {letter.upper() for letter in ordered}
+
+    def _refresh_column_menu(self) -> None:
+        self.column_menu.clear()
+        source = self._source_columns()
+        if not source:
+            action = self.column_menu.addAction("当前工作簿没有源列")
+            action.setEnabled(False)
+            return
+        all_action = self.column_menu.addAction("显示全部源列")
+        all_action.triggered.connect(
+            lambda _checked=False: self._set_visible_letters(
+                {letter for letter, _h in source}
+            )
+        )
+        mapped_action = self.column_menu.addAction("仅显示设备映射列")
+        mapped_action.triggered.connect(
+            lambda _checked=False: self._set_visible_letters(
+                self._default_visible_letters(source)
+            )
+        )
+        self.column_menu.addSeparator()
+        visible = getattr(self, "_table_visible_letters", None) or set()
+        for letter, header in source:
+            action = self.column_menu.addAction(
+                f"{header or f'列 {letter}'}  [{letter}]"
+            )
+            action.setCheckable(True)
+            action.setChecked(letter.upper() in visible)
+            action.toggled.connect(
+                lambda checked, letter=letter: self._toggle_column(letter, checked)
+            )
+
+    def _show_column_menu_at(self, pos) -> None:
+        self._refresh_column_menu()
+        self.column_menu.popup(self.table.horizontalHeader().mapToGlobal(pos))
+
+    def _set_visible_letters(self, letters: set[str]) -> None:
+        self._table_visible_letters = {str(letter).upper() for letter in letters}
+        key = getattr(self, "_table_columns_key", "")
+        if key:
+            self.cfg.ui_table_columns[key] = sorted(self._table_visible_letters)
+            save_config(self.cfg)
+        self._rebuild_table_columns(populate=True)
+        self._refresh_column_menu()
+
+    def _toggle_column(self, letter: str, checked: bool) -> None:
+        visible = set(getattr(self, "_table_visible_letters", set()))
+        if checked:
+            visible.add(letter.upper())
+        else:
+            visible.discard(letter.upper())
+        self._set_visible_letters(visible)
+
     def _status_table_column(self) -> int:
         return 1 if getattr(self, "_table_has_sheet", False) else 0
 
@@ -2201,7 +2284,11 @@ class MainWindow(QMainWindow):
         self._mappings = {
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
         }
-        source = self._source_columns()
+        all_source = self._source_columns()
+        visible = getattr(self, "_table_visible_letters", None)
+        source = ([item for item in all_source
+                   if item[0].upper() in visible]
+                  if visible is not None else all_source)
         has_sheet = bool(getattr(self, "workbook", None)
                          and len(self.workbook.sheets) > 1)
         headers: list[str] = []
@@ -2273,6 +2360,7 @@ class MainWindow(QMainWindow):
         if populate and self.conditions:
             self._populate_table()
             self._refresh_row_states()
+            self.table.selectRow(min(self.current_index, len(self.conditions) - 1))
 
     def _fit_table_columns(self) -> None:
         base = getattr(self, "_table_base_widths", None)
@@ -2501,6 +2589,20 @@ class MainWindow(QMainWindow):
             self._append_log("INFO", "实验计时已随工作簿切换清零。")
         save_config(self.cfg)
         self._available_columns = self._collect_available_columns(data)
+        available_letters = [
+            letter.upper() for letter, _header in self._source_columns()
+        ]
+        self._table_columns_key = workbook_key
+        saved = self.cfg.ui_table_columns.get(workbook_key)
+        if saved is None:
+            visible = self._default_visible_letters(self._source_columns())
+            self.cfg.ui_table_columns[workbook_key] = sorted(visible)
+            save_config(self.cfg)
+        else:
+            visible = {str(letter).upper() for letter in saved}
+            visible &= set(available_letters)
+        self._table_visible_letters = visible
+        self._refresh_column_menu()
         self._rebuild_table_columns(populate=False)
         self._rebuild_cards()
         self._populate_table()
