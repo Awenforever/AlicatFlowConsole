@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import (
-    QEasingCurve, QMimeData, QPoint, QPointF, QPropertyAnimation,
-    QParallelAnimationGroup, QRectF, QSize, Qt, QTimer, Signal,
+    QEasingCurve, QMimeData, QPoint, QPointF, QPropertyAnimation, QRect,
+    QEvent, QParallelAnimationGroup, QRectF, QSize, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import (
     QCursor, QAction, QColor, QDrag, QFont, QIcon, QKeySequence, QPainter,
@@ -40,7 +40,8 @@ from openpyxl.utils import get_column_letter
 
 from ..worker import EngineWorker
 from .components import (
-    ContextStrip, SectionHeader, ShiftWheelFilter, StatusStrip, pill, set_pill,
+    ContextStrip, SectionHeader, ShiftWheelFilter, SpotlightOverlay,
+    StatusStrip, pill, set_pill,
 )
 from .dialogs import (
     DeviceConfigDialog, DeviceScanDialog, DiagnosticsDialog,
@@ -389,9 +390,15 @@ class DeviceCellDelegate(QStyledItemDelegate):
         self.current_row = -1
         self.error_rows: set[int] = set()
         self.warning_rows: set[int] = set()
+        self.pick_mode = False
+        self.hover_column = -1
 
     def paint(self, painter: QPainter, option, index) -> None:
         super().paint(painter, option, index)
+        if self.pick_mode and self.hover_column == index.column():
+            painter.save()
+            painter.fillRect(option.rect, QColor(49, 108, 244, 24))
+            painter.restore()
         if index.column() == self.status_column:
             status = self.statuses.get(index.row())
             if status is None:
@@ -450,6 +457,7 @@ class DeviceHeaderView(QHeaderView):
         self.device_colors: dict[int, str] = {}
         self.pick_mode = False
         self.pick_columns: set[int] = set()
+        self.hovered_section = -1
         self.pick_color = "#2F6FED"
         self.setSectionsClickable(True)
         self.setHighlightSections(False)
@@ -460,6 +468,7 @@ class DeviceHeaderView(QHeaderView):
                       color: str | None = None) -> None:
         self.pick_mode = active
         self.pick_columns = set(columns or ())
+        self.hovered_section = -1
         if color:
             self.pick_color = color
         self.viewport().update()
@@ -470,7 +479,10 @@ class DeviceHeaderView(QHeaderView):
             super().paintSection(painter, rect, logical_index)
             if self.pick_mode and logical_index in self.pick_columns:
                 painter.save()
-                painter.fillRect(rect, QColor(49, 108, 244, 26))
+                active = logical_index == self.hovered_section
+                painter.fillRect(
+                    rect, QColor(49, 108, 244, 42 if active else 20)
+                )
                 painter.fillRect(rect.left(), rect.bottom() - 3, rect.width(), 3,
                                  QColor(self.pick_color))
                 painter.restore()
@@ -489,6 +501,8 @@ class DeviceHeaderView(QHeaderView):
             str(text or ""),
         )
         if self.pick_mode and logical_index in self.pick_columns:
+            if logical_index == self.hovered_section:
+                painter.fillRect(rect, QColor(49, 108, 244, 30))
             painter.fillRect(rect.left(), rect.bottom() - 3, rect.width(), 3,
                              QColor(self.pick_color))
         painter.restore()
@@ -1801,27 +1815,20 @@ class MainWindow(QMainWindow):
         self.condition_header = SectionHeader(
             "实验工况表", "", "table"
         )
-        self.column_btn = QToolButton()
-        self.column_btn.setText("导入列")
-        self.column_btn.setObjectName("quietButton")
-        self.column_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        self.column_btn.setToolTip("重新预览并选择每个工作表的列")
-        self.column_btn.clicked.connect(self._reopen_import_preview)
-        self.condition_header.trailing.addWidget(self.column_btn)
         self.progress_label = QLabel("已载入 0 / 0")
         self.progress_label.setObjectName("sectionCount")
         self.condition_header.trailing.addWidget(self.progress_label)
+        self.column_btn = QToolButton()
+        self.column_btn.setText("")
+        self.column_btn.setObjectName("quietButton")
+        self.column_btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        self.column_btn.setIcon(icon("table", "#475467", 16))
+        self.column_btn.setIconSize(QSize(16, 16))
+        self.column_btn.setAutoRaise(True)
+        self.column_btn.setToolTip("导入 / 重新选择工况表列")
+        self.column_btn.clicked.connect(self._reopen_import_preview)
+        self.condition_header.trailing.addWidget(self.column_btn)
         ll.addWidget(self.condition_header)
-        self.source_pick_banner = QLabel(
-            "正在选择来源列 · 点击带蓝色底线的表头 · Esc 取消"
-        )
-        self.source_pick_banner.setWordWrap(True)
-        self.source_pick_banner.setStyleSheet(
-            "background:#EAF2FF; color:#175CD3; border-radius:6px;"
-            " padding:6px 9px; font-size:11px; font-weight:600;"
-        )
-        self.source_pick_banner.hide()
-        ll.addWidget(self.source_pick_banner)
 
         self.table = QTableWidget(0, 0)
         self.table.setHorizontalHeader(DeviceHeaderView(self.table))
@@ -1831,6 +1838,10 @@ class MainWindow(QMainWindow):
         self.table.setSelectionMode(QTableWidget.SingleSelection)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.table.viewport().setMouseTracking(True)
+        self.table.viewport().installEventFilter(self)
+        self.table.horizontalHeader().setMouseTracking(True)
+        self.table.horizontalHeader().viewport().installEventFilter(self)
         self.table.setFrameShape(QFrame.NoFrame)
         self.table.setAlternatingRowColors(False)
         self.table.setShowGrid(False)
@@ -1858,7 +1869,7 @@ class MainWindow(QMainWindow):
             " selection-color:#101828; }"
             "QTableWidget::item { border:none; padding:4px 9px; }"
             "QHeaderView::section { background:transparent; border:none;"
-            " padding:4px 9px; color:#667085; font-weight:600; }"
+            " padding:4px 9px; color:#344054; font-weight:600; }"
         )
         self._shift_wheel = ShiftWheelFilter(self.table)
         self.table.viewport().installEventFilter(self._shift_wheel)
@@ -2035,6 +2046,8 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._position_table_empty()
+        if (hasattr(self, "_spotlight") and self._spotlight.isVisible()):
+            self._spotlight.set_hole(self._spotlight_hole())
         if getattr(self, "_panel_view_timer", None) is not None and self.isVisible():
             self._schedule_panel_view_check()
 
@@ -2432,7 +2445,7 @@ class MainWindow(QMainWindow):
             if col in (status_col, sheet_col):
                 continue
             hint = self.table.sizeHintForColumn(col)
-            widths[col] = min(230, max(widths[col], hint + 14))
+            widths[col] = min(230, max(48, hint + 12))
         for col, width in enumerate(widths):
             if col < self.table.columnCount():
                 self.table.setColumnWidth(col, width)
@@ -3247,6 +3260,68 @@ class MainWindow(QMainWindow):
             f"{device.label}: 软件期望气体改为 {gas}；未写设备，连接保持。",
         )
 
+    def eventFilter(self, obj, event) -> bool:
+        if getattr(self, "_source_pick_device_id", None) is not None:
+            table = getattr(self, "table", None)
+            header = table.horizontalHeader() if table is not None else None
+            if event.type() == QEvent.Type.MouseMove:
+                column = -1
+                if table is not None and obj is table.viewport():
+                    column = table.columnAt(event.position().toPoint().x())
+                elif header is not None and obj is header.viewport():
+                    column = header.logicalIndexAt(event.position().toPoint())
+                self._set_pick_hover(column)
+            elif event.type() == QEvent.Type.Leave and table is not None:
+                if obj in (table.viewport(),
+                           header.viewport() if header is not None else None):
+                    self._set_pick_hover(-1)
+        return super().eventFilter(obj, event)
+
+    def _set_pick_hover(self, column: int) -> None:
+        header = self.table.horizontalHeader()
+        delegate = self.table.itemDelegate()
+        eligible = -1
+        if (column is not None and 0 <= column < len(self._header_source_letters)
+                and self._header_source_letters[column] is not None):
+            eligible = column
+        if isinstance(header, DeviceHeaderView):
+            if header.hovered_section != eligible:
+                header.hovered_section = eligible
+                header.viewport().update()
+        if isinstance(delegate, DeviceCellDelegate):
+            if delegate.hover_column != eligible:
+                delegate.hover_column = eligible
+                self.table.viewport().update()
+
+    def _spotlight_hole(self) -> QRect:
+        header_pos = self.condition_header.mapTo(self, QPoint(0, 0))
+        table_pos = self.table.mapTo(self, QPoint(0, 0))
+        left = min(header_pos.x(), table_pos.x()) - 6
+        top = header_pos.y() - 6
+        right = table_pos.x() + self.table.width() + 6
+        bottom = table_pos.y() + self.table.height() + 6
+        return QRect(left, top, max(1, right - left), max(1, bottom - top))
+
+    def _show_spotlight(self) -> None:
+        if not hasattr(self, "_spotlight"):
+            self._spotlight = SpotlightOverlay(self)
+            self._spotlight.clicked.connect(self._cancel_source_pick)
+            self._spotlight_effect = QGraphicsOpacityEffect(self._spotlight)
+            self._spotlight.setGraphicsEffect(self._spotlight_effect)
+            self._spotlight_anim = QPropertyAnimation(
+                self._spotlight_effect, b"opacity", self
+            )
+            self._spotlight_anim.setDuration(130)
+            self._spotlight_anim.setStartValue(0.0)
+            self._spotlight_anim.setEndValue(1.0)
+            self._spotlight_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._spotlight.set_hole(self._spotlight_hole())
+        self._spotlight_effect.setOpacity(0.0)
+        self._spotlight.show()
+        self._spotlight.raise_()
+        self._spotlight_anim.stop()
+        self._spotlight_anim.start()
+
     def _begin_source_pick(self, device_id: str) -> None:
         if not self.conditions or not self._available_columns:
             QMessageBox.information(
@@ -3272,12 +3347,11 @@ class MainWindow(QMainWindow):
         }
         if isinstance(header, DeviceHeaderView):
             header.set_pick_mode(True, pick_columns, self._device_color(device_id))
-        self.source_pick_banner.setText(
-            f"正在为 {device.label} 选择来源列 · 点击带蓝色底线的表头 · Esc 取消"
-        )
-        self.source_pick_banner.show()
-        self._status_detail = f"选择来源列 · {device.label} · Esc 取消"
-        self._refresh_status()
+        delegate = self.table.itemDelegate()
+        if isinstance(delegate, DeviceCellDelegate):
+            delegate.pick_mode = True
+            delegate.hover_column = -1
+        self._show_spotlight()
 
     def _cancel_source_pick(self) -> None:
         if self._source_pick_device_id is None:
@@ -3287,9 +3361,12 @@ class MainWindow(QMainWindow):
             card.set_source_pick(False)
         if isinstance(self.table.horizontalHeader(), DeviceHeaderView):
             self.table.horizontalHeader().set_pick_mode(False)
-        self.source_pick_banner.hide()
-        self._status_detail = "尚未应用工况" if self.applied_index is None else self._status_detail
-        self._refresh_status()
+        delegate = self.table.itemDelegate()
+        if isinstance(delegate, DeviceCellDelegate):
+            delegate.pick_mode = False
+            delegate.hover_column = -1
+        if hasattr(self, "_spotlight"):
+            self._spotlight.hide()
 
     def _on_header_clicked(self, index: int) -> None:
         if self._source_pick_device_id is None:

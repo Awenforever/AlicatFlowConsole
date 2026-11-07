@@ -3,13 +3,44 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QRect, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QRegion
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from .icons import icon
 from .theme import BADGE
+
+
+class SpotlightOverlay(QWidget):
+    """Dim everything except a rectangular hole over the condition table."""
+
+    clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self._hole = QRect()
+        self.hide()
+
+    def set_hole(self, hole: QRect) -> None:
+        self._hole = QRect(hole)
+        self.setGeometry(self.parentWidget().rect())
+        region = QRegion(self.rect()).subtracted(QRegion(hole))
+        self.setMask(region)
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(15, 23, 42, 86))
+        painter.end()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit()
+        super().mousePressEvent(event)
 
 
 class ShiftWheelFilter(QObject):

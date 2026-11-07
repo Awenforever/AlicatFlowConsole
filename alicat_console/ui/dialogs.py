@@ -1144,10 +1144,15 @@ class ExcelImportDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 12)
         layout.setSpacing(7)
+        path_row = QHBoxLayout()
         path_label = QLabel(data.path)
         path_label.setObjectName("importPath")
         path_label.setWordWrap(True)
-        layout.addWidget(path_label)
+        path_row.addWidget(path_label, 1)
+        note = QLabel(f"预览前 {self.PREVIEW_ROWS} 行")
+        note.setObjectName("importNote")
+        path_row.addWidget(note, 0, Qt.AlignBottom)
+        layout.addLayout(path_row)
 
         self.stack = QStackedWidget()
         self.sheet_tabs = QTabBar()
@@ -1199,20 +1204,14 @@ class ExcelImportDialog(QDialog):
         return """
             QDialog { background: #F6F8FB; }
             QLabel#importPath { font-size: 11px; color: #98A2B3; }
-            QFrame#importPane {
-                background: #FFFFFF; border: 1px solid #E4E7EC;
-                border-radius: 8px;
-            }
-            QLabel#importCaption {
-                font-size: 11px; font-weight: 600; color: #667085;
-            }
+            QLabel#importNote { font-size: 10.5px; color: #B0B8C4; }
             QTableWidget#importPreview {
-                background: #FFFFFF; border: 1px solid #E4E7EC;
-                border-radius: 6px; gridline-color: #EEF2F6;
+                background: #FFFFFF; border: none;
+                gridline-color: #EEF2F6;
                 selection-background-color: #EAF2FF; selection-color: #101828;
             }
             QTableWidget#importPreview QHeaderView::section {
-                background: #FFFFFF; color: #667085; border: none;
+                background: #FFFFFF; color: #475467; border: none;
                 border-bottom: 1px solid #EEF2F6; padding: 4px 6px;
             }
             QTabBar::tab {
@@ -1249,15 +1248,7 @@ class ExcelImportDialog(QDialog):
         page = QWidget()
         pv = QVBoxLayout(page)
         pv.setContentsMargins(0, 0, 0, 0)
-        pv.setSpacing(5)
-        preview = QFrame()
-        preview.setObjectName("importPane")
-        inner = QVBoxLayout(preview)
-        inner.setContentsMargins(8, 7, 8, 8)
-        inner.setSpacing(4)
-        caption = QLabel(f"数据预览 · 前 {self.PREVIEW_ROWS} 行")
-        caption.setObjectName("importCaption")
-        inner.addWidget(caption)
+        pv.setSpacing(0)
         table = QTableWidget()
         table.setObjectName("importPreview")
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -1292,6 +1283,9 @@ class ExcelImportDialog(QDialog):
                 table.setItem(r, c, QTableWidgetItem(text))
         table.verticalHeader().setDefaultSectionSize(24)
         table.horizontalHeader().setFixedHeight(36)
+        table.setCurrentCell(-1, -1)
+        table.clearSelection()
+        table.setFocusPolicy(Qt.NoFocus)
         for c, source_header in enumerate(headers):
             width = max(92, min(190, 8 * max(4, len(source_header)) + 76))
             table.setColumnWidth(c, width)
@@ -1302,8 +1296,7 @@ class ExcelImportDialog(QDialog):
         )
         for c in range(len(headers)):
             self._tint_column(table, c, c in selected_indexes)
-        inner.addWidget(table, 1)
-        pv.addWidget(preview, 1)
+        pv.addWidget(table, 1)
         return page, header, table
 
     @staticmethod

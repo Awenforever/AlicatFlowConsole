@@ -31,9 +31,12 @@ def main() -> int:
         card = win.cards["ch4_main"]
         card.source_btn.click()
         result["pick"] = win._source_pick_device_id
-        result["banner"] = win.source_pick_banner.isVisible()
+        result["spotlight"] = bool(
+            hasattr(win, "_spotlight") and win._spotlight.isVisible()
+        )
         result["letters"] = list(win._header_source_letters)
         win.grab().save(str(ROOT / "artifacts" / "ui_source_pick.png"))
+        QApplication.processEvents()
         try:
             index = win._header_source_letters.index("I")
         except ValueError:
@@ -62,7 +65,7 @@ def main() -> int:
     print("SOURCE_PICK", result)
     return 0 if (
         result.get("pick") == "ch4_main"
-        and result.get("banner") is True
+        and result.get("spotlight") is True
         and result.get("pick_after") is None
         and result.get("mapping") == "I"
         and "I" in result.get("letters", [])
