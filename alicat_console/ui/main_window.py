@@ -433,31 +433,33 @@ class SheetRail(QWidget):
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        total = len(self.window_ref.conditions)
-        h = max(1, self.height() - 10)
+        total = max(1, len(self.window_ref.conditions))
         current = getattr(self.window_ref, "current_index", 0)
+        y = self.height() / 2.0
+        span = self.WIDTH - 2
         for sheet, first, last in groups:
-            center = 5 + int(h * first / total)
-            center = max(12, min(self.height() - 12, center))
+            x0 = 1 + span * first / total
+            x1 = 1 + span * (last + 1) / total
+            if x1 - x0 < 3:
+                continue
             active = first <= current <= last
             color = QColor("#316CF4" if active else "#D4DAE3")
-            pen = QPen(color, 5.0)
+            pen = QPen(color, 4.0)
             pen.setCapStyle(Qt.RoundCap)
             painter.setPen(pen)
-            x = self.WIDTH / 2.0
-            painter.drawLine(QPointF(x, center - 7), QPointF(x, center + 7))
+            painter.drawLine(QPointF(x0 + 1, y), QPointF(x1 - 1, y))
 
     def mousePressEvent(self, event) -> None:
         groups = self._groups()
         if not groups:
             return
-        total = len(self.window_ref.conditions)
-        h = max(1, self.height() - 8)
-        y = event.position().y() - 4
+        total = max(1, len(self.window_ref.conditions))
+        x = event.position().x()
+        span = self.WIDTH - 2
         for sheet, first, last in groups:
-            top = int(h * first / total)
-            bottom = int(h * (last + 1) / total)
-            if top <= y <= bottom:
+            x0 = 1 + span * first / total
+            x1 = 1 + span * (last + 1) / total
+            if x0 <= x <= max(x1, x0 + 2):
                 self.window_ref.select_index(first)
                 item = self.window_ref.table.item(first, 0)
                 if item is not None:
@@ -627,10 +629,7 @@ class DeviceCellDelegate(QStyledItemDelegate):
             if selected:
                 background = QColor("#E8F1FF")
             else:
-                tint_color = self.device_colors.get(index.column())
-                background = (
-                    tint(tint_color, 0.94) if tint_color else QColor("#FFFFFF")
-                )
+                background = QColor("#FFFFFF")
             painter.fillRect(option.rect, background)
             painter.setPen(QColor("#B54708"))
             align = index.data(Qt.TextAlignmentRole)
@@ -643,21 +642,25 @@ class DeviceCellDelegate(QStyledItemDelegate):
             super().paint(painter, option, index)
         if index.data(ABNORMAL_CELL_ROLE):
             painter.save()
-            painter.fillRect(option.rect, QColor(254, 205, 202, 118))
+            if not (option.state & QStyle.State_Selected):
+                painter.fillRect(option.rect, QColor(254, 205, 202, 118))
             painter.restore()
         conditions = getattr(self, "conditions", None)
         if (conditions and 0 < index.row() < len(conditions)
                 and conditions[index.row()].sheet
                 != conditions[index.row() - 1].sheet):
             painter.save()
-            pen = QPen(QColor("#C3CBD6"), 2.0)
+            pen = QPen(QColor("#B9C2CE"), 4.0)
             pen.setCapStyle(Qt.RoundCap)
             painter.setPen(pen)
-            left = option.rect.left() + (7 if index.column() == 0 else 0)
-            last = index.column() == self.parent().columnCount() - 1
-            right = option.rect.right() - (7 if last else 0)
-            y = option.rect.top() + 2
-            painter.drawLine(QPointF(left, y), QPointF(right, y))
+            viewport_width = self.parent().viewport().width()
+            start = viewport_width / 2.0 - viewport_width / 4.0
+            end = viewport_width / 2.0 + viewport_width / 4.0
+            left = max(option.rect.left(), start)
+            right = min(option.rect.right(), end)
+            if right > left:
+                y = option.rect.top() + 7
+                painter.drawLine(QPointF(left, y), QPointF(right, y))
             painter.restore()
         if self.pick_mode and self.hover_column == index.column():
             painter.save()
@@ -2150,6 +2153,7 @@ class MainWindow(QMainWindow):
         self.table.setFrameShape(QFrame.NoFrame)
         self.table.setAlternatingRowColors(False)
         self.table.setShowGrid(False)
+
         self.table.setToolTip(
             "单击选中；双击应用该工况（异常或已修正的单元格双击进入编辑）。"
             "焦点在工况表时 Enter 应用；焦点在卡片设定框时 Enter 确认手动值。"
@@ -2190,14 +2194,26 @@ class MainWindow(QMainWindow):
         self.table.horizontalHeader().setStyleSheet(
             "QHeaderView::section { border:none; background:transparent; }"
         )
+        self.table.verticalScrollBar().setStyleSheet(
+            "QScrollBar:vertical { background:transparent; width:8px;"
+            " margin:3px 1px; }"
+            "QScrollBar::handle:vertical { background:#CBD5E1;"
+            " border-radius:4px; min-height:26px; }"
+            "QScrollBar::handle:vertical:hover { background:#94A3B8; }"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
+            " height:0; }"
+        )
         self.sheet_rail = SheetRail(self)
+        self.marker_gutter = QWidget()
+        self.marker_gutter.setFixedWidth(16)
         self.table_body = QWidget()
         body_layout = QHBoxLayout(self.table_body)
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(0)
         body_layout.addWidget(self.sheet_rail)
+        body_layout.addWidget(self.marker_gutter)
         body_layout.addWidget(self.table, 1)
-        self._row_indicator = RowIndicator(self.table.viewport())
+        self._row_indicator = RowIndicator(self.marker_gutter)
         self._indicator_group = None
         self.table.verticalScrollBar().valueChanged.connect(
             lambda _value: self._sync_row_indicator(animate=False)
@@ -2331,8 +2347,14 @@ class MainWindow(QMainWindow):
         # edge cannot recompute widths on every pixel.
         self._fit_timer = QTimer(self)
         self._fit_timer.setSingleShot(True)
-        self._fit_timer.setInterval(120)
+        self._fit_timer.setInterval(30)
         self._fit_timer.timeout.connect(self._fit_table_columns)
+        self._column_min_widths: list[int] = []
+        self._resize_settle = QTimer(self)
+        self._resize_settle.setSingleShot(True)
+        self._resize_settle.setInterval(180)
+        self._resize_settle.timeout.connect(self._end_panel_resize)
+        self._resizing_panel = False
         self.main_split.splitterMoved.connect(
             lambda _pos, _idx: self._schedule_panel_view_check()
         )
@@ -2377,11 +2399,25 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        # Crude but effective: freeze the device board while the window is
+        # being dragged, then repaint once the drag settles.
+        if hasattr(self, "card_board") and hasattr(self, "_resize_settle"):
+            if not self._resizing_panel:
+                self._resizing_panel = True
+                self.card_board.setUpdatesEnabled(False)
+            self._resize_settle.start()
         self._position_table_empty()
         if (hasattr(self, "_spotlight") and self._spotlight.isVisible()):
             self._spotlight.set_hole(self._spotlight_hole())
         if getattr(self, "_panel_view_timer", None) is not None and self.isVisible():
             self._schedule_panel_view_check()
+
+    def _end_panel_resize(self) -> None:
+        self._resizing_panel = False
+        if hasattr(self, "card_board"):
+            self.card_board.setUpdatesEnabled(True)
+            self.card_board.update()
+        self._schedule_panel_view_check()
 
     def _position_table_empty(self) -> None:
         if not hasattr(self, "table_empty"):
@@ -2751,6 +2787,8 @@ class MainWindow(QMainWindow):
         self.table.horizontalHeader().setStretchLastSection(False)
         if not restore:
             QTimer.singleShot(0, self._fit_table_columns)
+        elif populate and self.conditions:
+            self._column_min_widths = []
 
         self._refresh_source_column_colors()
         # Refresh rows because column count changed.
@@ -2790,12 +2828,11 @@ class MainWindow(QMainWindow):
             delegate.status_column = self._status_table_column()
             self.table.viewport().update()
 
-    def _fit_table_columns(self) -> None:
+    def _measure_column_minimums(self) -> None:
+        """Measure content widths once per data change, not per resize tick."""
         if self.table.columnCount() == 0:
+            self._column_min_widths = []
             return
-        # This is the same calculation Qt uses when the user double-clicks a
-        # header edge: content and header size hints, not a guessed base width.
-        self.table.resizeColumnsToContents()
         status_col = self._status_table_column()
         has_sheet = bool(getattr(self, "_table_has_sheet", False))
         minimum: list[int] = []
@@ -2805,9 +2842,22 @@ class MainWindow(QMainWindow):
             elif col == 0 and has_sheet:
                 minimum.append(84)
             else:
-                minimum.append(
-                    min(240, max(48, self.table.columnWidth(col) + 4))
-                )
+                hint = self.table.sizeHintForColumn(col)
+                minimum.append(min(240, max(48, hint + 4)))
+        self._column_min_widths = minimum
+
+    def _fit_table_columns(self) -> None:
+        if self.table.columnCount() == 0:
+            return
+        status_col = self._status_table_column()
+        has_sheet = bool(getattr(self, "_table_has_sheet", False))
+        cached = getattr(self, "_column_min_widths", [])
+        if len(cached) != self.table.columnCount():
+            self._measure_column_minimums()
+            cached = getattr(self, "_column_min_widths", [])
+        if not cached:
+            return
+        minimum = list(cached)
         available = self.table.viewport().width()
         if available > 0 and sum(minimum) < available:
             # Fill the panel when there is room.  Every data column receives
@@ -2846,6 +2896,8 @@ class MainWindow(QMainWindow):
             self.table.blockSignals(False)
             self.table.setUpdatesEnabled(True)
             self.table.viewport().update()
+        self._measure_column_minimums()
+        self._fit_table_columns()
         self._sync_row_indicator(animate=False)
         self._refresh_sheet_rail()
 
@@ -3029,6 +3081,12 @@ class MainWindow(QMainWindow):
 
     def _populate_table_rows(self) -> None:
         self.table.setRowCount(len(self.conditions))
+        base_height = 27
+        for row in range(len(self.conditions)):
+            self.table.setRowHeight(row, base_height)
+        for row in range(1, len(self.conditions)):
+            if self.conditions[row].sheet != self.conditions[row - 1].sheet:
+                self.table.setRowHeight(row, base_height + 14)
         state_col = self._status_table_column()
         source = getattr(self, "_table_source_columns", [])
         has_sheet = getattr(self, "_table_has_sheet", False)
@@ -3199,6 +3257,9 @@ class MainWindow(QMainWindow):
         if self._source_linked:
             self._sync_pending_to_source()
         self._refresh_cell_styles()
+        self._column_min_widths = []
+        self._measure_column_minimums()
+        self._fit_table_columns()
         self._update_dirty_indicator()
         anomalies = len(self._cell_anomalies(cond, letter))
         scope = (
@@ -3397,20 +3458,27 @@ class MainWindow(QMainWindow):
         viewport = self.table.viewport()
         if y + height < 0 or y > viewport.height():
             return None
-        marker = 13
-        return QRect(1, y + (height - marker) // 2, 12, marker)
+        top = self.table.horizontalHeader().height() + y
+        marker = 16
+        return QRect(2, top + (height - marker) // 2, 12, marker)
 
     def _row_marker_color(self, row: int) -> str:
         if not (0 <= row < len(self.conditions)):
             return "#245FD8"
         cond = self.conditions[row]
-        for letter in self._header_source_letters:
-            if letter and self._cell_anomalies(cond, letter):
+        sheet_columns = getattr(self, "_sheet_visible_columns", None)
+        allowed = sheet_columns.get(cond.sheet) if sheet_columns is not None else None
+        letters = [
+            letter for letter in self._header_source_letters
+            if letter and (allowed is None or letter.upper() in allowed)
+        ]
+        for letter in letters:
+            if (cond.sheet, cond.source_row, letter.upper()) in self._edited_cells:
+                continue
+            if self._cell_anomalies(cond, letter):
                 return "#D92D20"
-        for letter in self._header_source_letters:
-            if (letter
-                    and (cond.sheet, cond.source_row, letter.upper())
-                    in self._edited_cells):
+        for letter in letters:
+            if (cond.sheet, cond.source_row, letter.upper()) in self._edited_cells:
                 return "#B54708"
         return "#245FD8"
 
@@ -4634,6 +4702,8 @@ class MainWindow(QMainWindow):
             self.condition_title.setText("尚未加载工况")
             self.condition_meta.setText("")
             if hasattr(self, "status_strip"):
+                self.status_strip.set_meta_fields([])
+            if hasattr(self, "status_strip"):
                 self.status_strip.pressure_label.setText("")
                 self.status_strip.pressure_label.setVisible(False)
                 self.status_strip.pressure_icon.setVisible(False)
@@ -4648,7 +4718,7 @@ class MainWindow(QMainWindow):
             f"当前工况 #{self.current_index + 1}/{len(self.conditions)}"
         )
         meta = self._condition_meta_fields(cond)
-        self.condition_meta.setText(" · ".join(f"{label} {value}" for label, value in meta))
+        self.status_strip.set_meta_fields(meta)
         if hasattr(self, "status_strip"):
             # Source metadata is already rendered in condition_meta; a
             # separate hard-coded pressure segment would duplicate it and

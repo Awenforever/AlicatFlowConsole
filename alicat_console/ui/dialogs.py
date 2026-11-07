@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QApplication, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QProgressBar,
     QPushButton, QScrollArea, QStackedWidget, QTableWidget, QTableWidgetItem,
-    QTabBar, QTabWidget, QTextEdit, QVBoxLayout, QWidget, QComboBox, QSpinBox,
+    QTabBar, QTabWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget, QComboBox, QSpinBox,
     QDoubleSpinBox, QLineEdit,
 )
 
@@ -1191,6 +1191,8 @@ class ExcelImportDialog(QDialog):
         self.selected_columns: dict[str, set[str]] = {}
         self._headers: dict[str, PreviewHeader] = {}
         self._tables: dict[str, QTableWidget] = {}
+        self._inherit = False
+        self._overridden: set[str] = set()
         self.setWindowTitle("导入 Excel — 预览与选择列")
         self.resize(1120, 700)
         self.setStyleSheet(self._style())
@@ -1223,7 +1225,18 @@ class ExcelImportDialog(QDialog):
         layout.addWidget(self.stack, 1)
         tab_row = QHBoxLayout()
         tab_row.setContentsMargins(0, 0, 0, 0)
+        tab_row.setSpacing(6)
         tab_row.addWidget(self.sheet_tabs)
+        self.inherit_btn = QToolButton()
+        self.inherit_btn.setText("自动继承")
+        self.inherit_btn.setObjectName("inheritButton")
+        self.inherit_btn.setCheckable(True)
+        self.inherit_btn.setToolTip(
+            "开启后，后续 sheet 自动继承第一个 sheet 勾选的列；"
+            "手动调整的 sheet 会标记为部分继承。"
+        )
+        self.inherit_btn.toggled.connect(self._on_inherit_toggled)
+        tab_row.addWidget(self.inherit_btn)
         tab_row.addStretch(1)
         layout.addLayout(tab_row)
 
@@ -1275,8 +1288,21 @@ class ExcelImportDialog(QDialog):
             }
             QTabBar::tab:hover { background: #EEF4FA; color: #344054; }
             QTabBar::tab:selected {
-                color: #1D4ED8; border-bottom-color: #316CF4;
-                font-weight: 600;
+                color: #101828; font-weight: 600;
+                background: #FFFFFF;
+                border: 1px solid #E4E7EC;
+                border-bottom: 1px solid #FFFFFF;
+                border-radius: 8px 8px 0 0;
+                margin-bottom: -1px;
+            }
+            QToolButton#inheritButton {
+                border: 1px solid #D0D5DD; border-radius: 6px;
+                background: #FFFFFF; color: #475467;
+                padding: 3px 10px; font-size: 11px; font-weight: 600;
+            }
+            QToolButton#inheritButton:hover { background: #F9FAFB; }
+            QToolButton#inheritButton:checked {
+                background: #EAF2FF; border-color: #9DBBFF; color: #175CD3;
             }
             QScrollArea#importColumnScroll {
                 border: none; background: #FFFFFF;
@@ -1366,6 +1392,59 @@ class ExcelImportDialog(QDialog):
                            header: PreviewHeader, index: int, checked: bool) -> None:
         self._tint_column(table, index, checked)
         self._update_apply_state()
+        if self._inherit:
+            first = self.data.sheets[0]
+            if sheet != first:
+                self._overridden.add(sheet)
+            else:
+                self._propagate_inherit()
+            self._update_inherit_state()
+
+    def _set_sheet_selection(self, sheet: str, selected: set[int]) -> None:
+        header = self._headers[sheet]
+        table = self._tables[sheet]
+        header.set_selected(set(selected))
+        for col in range(table.columnCount()):
+            self._tint_column(table, col, col in selected)
+        self._update_apply_state()
+
+    def _propagate_inherit(self) -> None:
+        if not self._inherit or not self.data.sheets:
+            return
+        first = self.data.sheets[0]
+        base = set(self._headers[first].selected())
+        for sheet in self.data.sheets[1:]:
+            if sheet in self._overridden:
+                continue
+            self._set_sheet_selection(sheet, base)
+
+    def _on_inherit_toggled(self, enabled: bool) -> None:
+        self._inherit = bool(enabled)
+        overridden = set(self._overridden)
+        self._overridden.clear()
+        if self._inherit:
+            self._propagate_inherit()
+        else:
+            for sheet in self.data.sheets[1:]:
+                if sheet in overridden:
+                    continue
+                self._set_sheet_selection(sheet, set())
+        self._update_inherit_state()
+
+    def _update_inherit_state(self) -> None:
+        if not hasattr(self, "inherit_btn"):
+            return
+        button = self.inherit_btn
+        button.blockSignals(True)
+        if self._inherit:
+            button.setChecked(True)
+            button.setText(
+                "自动继承 · 部分" if self._overridden else "自动继承"
+            )
+        else:
+            button.setChecked(False)
+            button.setText("自动继承")
+        button.blockSignals(False)
 
     def _set_current(self, checked: bool) -> None:
         index = self.sheet_tabs.currentIndex()
@@ -1375,19 +1454,22 @@ class ExcelImportDialog(QDialog):
         header = self._headers[sheet]
         table = self._tables[sheet]
         selected = set(range(table.columnCount())) if checked else set()
-        header.set_selected(selected)
-        for c in range(table.columnCount()):
-            self._tint_column(table, c, c in selected)
-        self._update_apply_state()
+        self._set_sheet_selection(sheet, selected)
+        if self._inherit:
+            if sheet != self.data.sheets[0]:
+                self._overridden.add(sheet)
+            else:
+                self._propagate_inherit()
+            self._update_inherit_state()
 
     def _set_all(self, checked: bool) -> None:
-        for sheet, header in self._headers.items():
+        for sheet in self._headers:
             table = self._tables[sheet]
             selected = set(range(table.columnCount())) if checked else set()
-            header.set_selected(selected)
-            for c in range(table.columnCount()):
-                self._tint_column(table, c, c in selected)
-        self._update_apply_state()
+            self._set_sheet_selection(sheet, selected)
+        if self._inherit and self.data.sheets:
+            self._overridden = set(self.data.sheets[1:])
+            self._update_inherit_state()
 
     def _update_apply_state(self) -> None:
         has = any(header.selected() for header in self._headers.values())

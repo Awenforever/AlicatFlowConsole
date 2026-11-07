@@ -149,8 +149,11 @@ class StatusStrip(QFrame):
         row.addSpacing(8)
         self.condition_meta = QLabel("")
         self.condition_meta.setObjectName("statusMixPill")
-        row.addWidget(self.condition_meta)
-        row.addWidget(self._sep())
+        self.condition_meta.setVisible(False)
+        self.meta_row = QHBoxLayout()
+        self.meta_row.setContentsMargins(0, 0, 0, 0)
+        self.meta_row.setSpacing(6)
+        row.addLayout(self.meta_row)
 
         self.pressure_icon = self._icon_label("pressure", "#3B82F6", 14)
         row.addWidget(self.pressure_icon)
@@ -210,6 +213,24 @@ class StatusStrip(QFrame):
         self._timer.timeout.connect(self._tick)
         self._timer.start()
         self._tick()
+
+    def set_meta_fields(self, fields: list[tuple[str, str]]) -> None:
+        """One compact chip per source field, never a joined sentence."""
+        while self.meta_row.count():
+            item = self.meta_row.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        for label, value in fields:
+            text = str(value)
+            if label and label.lower() != "sheet":
+                text = f"{label} {value}"
+            chip = QLabel(text)
+            chip.setStyleSheet(
+                "background:#F2F4F7; color:#344054; border-radius:6px;"
+                " padding:2px 8px; font-size:10.5px; font-weight:600;"
+            )
+            self.meta_row.addWidget(chip)
 
     @staticmethod
     def _icon_label(name: str, color: str, size: int) -> QLabel:
