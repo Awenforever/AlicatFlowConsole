@@ -2256,9 +2256,17 @@ class MainWindow(QMainWindow):
         if self.workbook is None:
             self.choose_excel()
             return
-        dialog = ExcelImportDialog(
-            self.workbook, getattr(self, "_sheet_visible_columns", None), self
+        saved_raw = self.cfg.ui_sheet_columns.get(
+            getattr(self, "_table_columns_key", "")
         )
+        if saved_raw is None:
+            initial = None
+        else:
+            initial = {
+                str(sheet): {str(letter).upper() for letter in letters}
+                for sheet, letters in saved_raw.items()
+            }
+        dialog = ExcelImportDialog(self.workbook, initial, self)
         if dialog.exec():
             self._apply_sheet_columns(dialog.selected_columns)
 
@@ -2341,7 +2349,7 @@ class MainWindow(QMainWindow):
         detail_tooltips: dict[int, str] = {}
         for device in self._devices:
             mapping = self._mappings.get(device.id)
-            if not mapping:
+            if not mapping or not mapping.associated:
                 continue
             col = self._source_col_index.get((mapping.column or "").upper())
             if col is None:
@@ -2625,11 +2633,15 @@ class MainWindow(QMainWindow):
             self._append_log("INFO", "实验计时已随工作簿切换清零。")
         self._table_columns_key = workbook_key
         self._sheet_visible_columns = self._normalized_sheet_columns(data, selections)
-        self.cfg.ui_sheet_columns[workbook_key] = {
-            sheet: sorted(letters)
-            for sheet, letters in self._sheet_visible_columns.items()
-        }
-        save_config(self.cfg)
+        # A startup auto-load may display all columns, but it is not a user
+        # choice.  Only an explicit import or an existing saved choice is
+        # persisted, so the next import preview starts with no checks.
+        if interactive or saved is not None:
+            self.cfg.ui_sheet_columns[workbook_key] = {
+                sheet: sorted(letters)
+                for sheet, letters in self._sheet_visible_columns.items()
+            }
+            save_config(self.cfg)
         self._available_columns = self._collect_available_columns(data)
         self._rebuild_table_columns(populate=False)
         self._rebuild_cards()
@@ -3355,6 +3367,7 @@ class MainWindow(QMainWindow):
         else:
             mapping.column = column
             mapping.header = header
+        mapping.associated = True
         save_config(self.cfg)
         self._mappings = {
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
@@ -3385,6 +3398,7 @@ class MainWindow(QMainWindow):
             if d.id == device_id:
                 self.cfg.devices[i] = dialog.result_device
                 break
+        dialog.result_mapping.associated = True
         found = False
         for i, m in enumerate(self.cfg.excel.mappings):
             if m.device_id == device_id:
@@ -3428,6 +3442,8 @@ class MainWindow(QMainWindow):
         if not dialog.exec():
             return
         self.cfg = dialog.cfg
+        for mapping in self.cfg.excel.mappings:
+            mapping.associated = True
         was_connected = bool(self.worker)
         if self.worker:
             self.stop_worker()

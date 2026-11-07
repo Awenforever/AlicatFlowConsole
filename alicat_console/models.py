@@ -60,6 +60,7 @@ class MappingConfig:
     offset: float = 0.0
     blank: str = "error"
     enabled: bool = True
+    associated: bool = False
 
 
 @dataclass

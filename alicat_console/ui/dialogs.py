@@ -1065,8 +1065,67 @@ class DiagnosticsDialog(QDialog):
         self.timer.stop()
         super().closeEvent(event)
 
+class PreviewHeader(QHeaderView):
+    """Excel-like preview header: click a column header to import it."""
+
+    selectionChanged = Signal(int, bool)
+
+    def __init__(self, parent=None):
+        super().__init__(Qt.Horizontal, parent)
+        self._selected: set[int] = set()
+        self.setSectionsClickable(True)
+        self.setHighlightSections(False)
+        self.setFixedHeight(36)
+
+    def set_selected(self, selected: set[int]) -> None:
+        self._selected = set(selected)
+        self.viewport().update()
+
+    def selected(self) -> set[int]:
+        return set(self._selected)
+
+    def paintSection(self, painter: QPainter, rect, logical_index: int) -> None:
+        selected = logical_index in self._selected
+        painter.save()
+        painter.fillRect(rect, QColor("#EAF2FF") if selected else QColor("#FFFFFF"))
+        painter.setPen(QColor("#EEF2F6"))
+        painter.drawLine(rect.left(), rect.bottom(), rect.right(), rect.bottom())
+        size = 14
+        box = QRectF(rect.left() + 8, rect.center().y() - size / 2,
+                     size, size)
+        draw_flat_check(painter, box, Qt.Checked if selected else Qt.Unchecked)
+        text = self.model().headerData(
+            logical_index, Qt.Horizontal, Qt.DisplayRole
+        ) if self.model() else ""
+        painter.setPen(QColor("#1D4ED8") if selected else QColor("#667085"))
+        font = self.font()
+        font.setBold(selected)
+        painter.setFont(font)
+        text_rect = rect.adjusted(30, 0, -6, 0)
+        elided = painter.fontMetrics().elidedText(
+            str(text or ""), Qt.ElideRight, max(10, text_rect.width())
+        )
+        painter.drawText(text_rect, Qt.AlignVCenter | Qt.AlignLeft, elided)
+        painter.restore()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            index = self.logicalIndexAt(event.position().toPoint())
+            if index >= 0:
+                checked = index not in self._selected
+                if checked:
+                    self._selected.add(index)
+                else:
+                    self._selected.discard(index)
+                self.viewport().update()
+                self.selectionChanged.emit(index, checked)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+
 class ExcelImportDialog(QDialog):
-    """Flat Excel-like preview: grid on the right, column picker on the left."""
+    """Flat Excel preview: inspect actual rows and click headers to import."""
 
     PREVIEW_ROWS = 80
 
@@ -1075,17 +1134,15 @@ class ExcelImportDialog(QDialog):
         super().__init__(parent)
         self.data = data
         self.selected_columns: dict[str, set[str]] = {}
-        self._boxes: dict[str, list[tuple[str, HeaderCheckBox]]] = {}
+        self._headers: dict[str, PreviewHeader] = {}
+        self._tables: dict[str, QTableWidget] = {}
         self.setWindowTitle("导入 Excel — 预览与选择列")
         self.resize(1120, 700)
         self.setStyleSheet(self._style())
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 12)
-        layout.setSpacing(8)
-        title = QLabel("导入 Excel")
-        title.setObjectName("importTitle")
-        layout.addWidget(title)
+        layout.setSpacing(7)
         path_label = QLabel(data.path)
         path_label.setObjectName("importPath")
         path_label.setWordWrap(True)
@@ -1097,7 +1154,10 @@ class ExcelImportDialog(QDialog):
         self.sheet_tabs.setUsesScrollButtons(True)
         self.sheet_tabs.setDrawBase(False)
         for sheet in data.sheets:
-            self.stack.addWidget(self._build_sheet(sheet, initial))
+            page, header, table = self._build_sheet(sheet, initial)
+            self._headers[sheet] = header
+            self._tables[sheet] = table
+            self.stack.addWidget(page)
             self.sheet_tabs.addTab(sheet)
         self.sheet_tabs.currentChanged.connect(self.stack.setCurrentIndex)
         layout.addWidget(self.stack, 1)
@@ -1122,25 +1182,22 @@ class ExcelImportDialog(QDialog):
         layout.addLayout(actions)
 
         footer = QHBoxLayout()
-        hint = QLabel("每个工作表自由勾选；右侧为原始数据预览。")
-        hint.setObjectName("importHint")
-        footer.addWidget(hint, 1)
+        footer.addStretch(1)
         cancel = QPushButton("取消")
         cancel.clicked.connect(self.reject)
-        apply_btn = QPushButton("应用")
-        apply_btn.setObjectName("primary")
-        apply_btn.clicked.connect(self._apply)
+        self.apply_btn = QPushButton("应用")
+        self.apply_btn.setObjectName("primary")
+        self.apply_btn.clicked.connect(self._apply)
         footer.addWidget(cancel)
-        footer.addWidget(apply_btn)
+        footer.addWidget(self.apply_btn)
         layout.addLayout(footer)
+        self._update_apply_state()
 
     @staticmethod
     def _style() -> str:
         return """
             QDialog { background: #F6F8FB; }
-            QLabel#importTitle { font-size: 18px; font-weight: 700; color: #101828; }
             QLabel#importPath { font-size: 11px; color: #98A2B3; }
-            QLabel#importHint { font-size: 11px; color: #667085; }
             QFrame#importPane {
                 background: #FFFFFF; border: 1px solid #E4E7EC;
                 border-radius: 8px;
@@ -1154,9 +1211,8 @@ class ExcelImportDialog(QDialog):
                 selection-background-color: #EAF2FF; selection-color: #101828;
             }
             QTableWidget#importPreview QHeaderView::section {
-                background: #F8FAFC; color: #475467; border: none;
-                border-bottom: 1px solid #E4E7EC; padding: 4px 6px;
-                font-weight: 600;
+                background: #FFFFFF; color: #667085; border: none;
+                border-bottom: 1px solid #EEF2F6; padding: 4px 6px;
             }
             QTabBar::tab {
                 background: transparent; color: #667085; padding: 7px 14px;
@@ -1175,69 +1231,32 @@ class ExcelImportDialog(QDialog):
                 background: #316CF4; color: #FFFFFF; border: 1px solid #316CF4;
             }
             QPushButton#primary:hover { background: #245FD8; }
+            QPushButton#primary:disabled { background: #D0D5DD; border-color: #D0D5DD; }
         """
 
-    def _build_sheet(self, sheet: str, initial: dict[str, set[str]] | None) -> QWidget:
+    def _build_sheet(self, sheet: str, initial: dict[str, set[str]] | None):
         headers = list(self.data.headers.get(sheet, []) or [])
         if not headers:
             headers = [""]
-        selected = initial.get(sheet) if initial is not None else None
+        selected_letters = initial.get(sheet, set()) if initial is not None else set()
+        selected_indexes = {
+            index for index in range(len(headers))
+            if get_column_letter(index + 1).upper() in {
+                str(letter).upper() for letter in selected_letters
+            }
+        }
         page = QWidget()
-        row = QHBoxLayout(page)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(10)
-
-        picker = QFrame()
-        picker.setObjectName("importPane")
-        picker.setFixedWidth(260)
-        pv = QVBoxLayout(picker)
-        pv.setContentsMargins(12, 10, 12, 10)
-        pv.setSpacing(6)
-        caption = QLabel("导入列")
-        caption.setObjectName("importCaption")
-        pv.addWidget(caption)
-        scroll = QScrollArea()
-        scroll.setObjectName("importColumnScroll")
-        scroll.setWidgetResizable(True)
-        content = QWidget()
-        content.setStyleSheet("background:#FFFFFF;")
-        cv = QVBoxLayout(content)
-        cv.setContentsMargins(0, 0, 0, 0)
-        cv.setSpacing(1)
-        cv.setAlignment(Qt.AlignTop)
-        boxes: list[tuple[str, HeaderCheckBox]] = []
-        for index, header in enumerate(headers):
-            letter = get_column_letter(index + 1)
-            line = QWidget()
-            lh = QHBoxLayout(line)
-            lh.setContentsMargins(2, 3, 2, 3)
-            lh.setSpacing(7)
-            box = HeaderCheckBox(line)
-            box.set_state(
-                Qt.Checked if selected is None or letter.upper() in selected
-                else Qt.Unchecked
-            )
-            box.clicked.connect(lambda box=box: self._toggle_box(box))
-            label = QLabel(f"{letter}  {header.strip() or '（空表头）'}")
-            label.setStyleSheet("font-size:11px; color:#344054;")
-            label.setToolTip(f"列 {letter}")
-            lh.addWidget(box)
-            lh.addWidget(label, 1)
-            cv.addWidget(line)
-            boxes.append((letter, box))
-        self._boxes[sheet] = boxes
-        scroll.setWidget(content)
-        pv.addWidget(scroll, 1)
-        row.addWidget(picker)
-
+        pv = QVBoxLayout(page)
+        pv.setContentsMargins(0, 0, 0, 0)
+        pv.setSpacing(5)
         preview = QFrame()
         preview.setObjectName("importPane")
-        pvv = QVBoxLayout(preview)
-        pvv.setContentsMargins(10, 9, 10, 9)
-        pvv.setSpacing(5)
-        pcap = QLabel(f"数据预览 · 前 {self.PREVIEW_ROWS} 行")
-        pcap.setObjectName("importCaption")
-        pvv.addWidget(pcap)
+        inner = QVBoxLayout(preview)
+        inner.setContentsMargins(8, 7, 8, 8)
+        inner.setSpacing(4)
+        caption = QLabel(f"数据预览 · 前 {self.PREVIEW_ROWS} 行")
+        caption.setObjectName("importCaption")
+        inner.addWidget(caption)
         table = QTableWidget()
         table.setObjectName("importPreview")
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -1250,6 +1269,8 @@ class ExcelImportDialog(QDialog):
         table.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         table.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         table.setColumnCount(len(headers))
+        header = PreviewHeader(table)
+        table.setHorizontalHeader(header)
         table.setHorizontalHeaderLabels([
             f"{get_column_letter(index + 1)}  {header.strip() or '（空表头）'}"
             for index, header in enumerate(headers)
@@ -1261,48 +1282,78 @@ class ExcelImportDialog(QDialog):
             str(c.source_row) for c in preview_rows
         ])
         for r, cond in enumerate(preview_rows):
-            for c, header in enumerate(headers):
+            for c in range(len(headers)):
                 letter = get_column_letter(c + 1)
                 value = cond.source_values.get(letter)
                 text = "" if value is None else " ".join(str(value).split())
                 table.setItem(r, c, QTableWidgetItem(text))
         table.verticalHeader().setDefaultSectionSize(24)
-        table.horizontalHeader().setFixedHeight(30)
-        for c, header in enumerate(headers):
-            width = max(88, min(170, 8 * max(4, len(header)) + 70))
+        table.horizontalHeader().setFixedHeight(36)
+        for c, source_header in enumerate(headers):
+            width = max(92, min(190, 8 * max(4, len(source_header)) + 76))
             table.setColumnWidth(c, width)
-        pvv.addWidget(table, 1)
-        row.addWidget(preview, 1)
-        return page
-
-    def _toggle_box(self, box: HeaderCheckBox) -> None:
-        box.set_state(
-            Qt.Unchecked if box._state == Qt.Checked else Qt.Checked
+        header.set_selected(selected_indexes)
+        header.selectionChanged.connect(
+            lambda index, checked, table=table, header=header, sheet=sheet:
+            self._on_column_toggled(sheet, table, header, index, checked)
         )
+        for c in range(len(headers)):
+            self._tint_column(table, c, c in selected_indexes)
+        inner.addWidget(table, 1)
+        pv.addWidget(preview, 1)
+        return page, header, table
 
-    def _current_boxes(self) -> list[tuple[str, HeaderCheckBox]]:
-        index = self.sheet_tabs.currentIndex()
-        if index < 0 or index >= len(self.data.sheets):
-            return []
-        return self._boxes.get(self.data.sheets[index], [])
+    @staticmethod
+    def _tint_column(table: QTableWidget, column: int, selected: bool) -> None:
+        for row in range(table.rowCount()):
+            item = table.item(row, column)
+            if item is None:
+                continue
+            item.setForeground(QColor("#344054" if selected else "#98A2B3"))
+            item.setBackground(QColor("#FFFFFF" if selected else "#F8FAFC"))
+
+    def _on_column_toggled(self, sheet: str, table: QTableWidget,
+                           header: PreviewHeader, index: int, checked: bool) -> None:
+        self._tint_column(table, index, checked)
+        self._update_apply_state()
 
     def _set_current(self, checked: bool) -> None:
-        for _letter, box in self._current_boxes():
-            box.set_state(Qt.Checked if checked else Qt.Unchecked)
+        index = self.sheet_tabs.currentIndex()
+        if index < 0 or index >= len(self.data.sheets):
+            return
+        sheet = self.data.sheets[index]
+        header = self._headers[sheet]
+        table = self._tables[sheet]
+        selected = set(range(table.columnCount())) if checked else set()
+        header.set_selected(selected)
+        for c in range(table.columnCount()):
+            self._tint_column(table, c, c in selected)
+        self._update_apply_state()
 
     def _set_all(self, checked: bool) -> None:
-        for boxes in self._boxes.values():
-            for _letter, box in boxes:
-                box.set_state(Qt.Checked if checked else Qt.Unchecked)
+        for sheet, header in self._headers.items():
+            table = self._tables[sheet]
+            selected = set(range(table.columnCount())) if checked else set()
+            header.set_selected(selected)
+            for c in range(table.columnCount()):
+                self._tint_column(table, c, c in selected)
+        self._update_apply_state()
+
+    def _update_apply_state(self) -> None:
+        has = any(header.selected() for header in self._headers.values())
+        self.apply_btn.setEnabled(has)
 
     def _apply(self) -> None:
         self.selected_columns = {
             sheet: {
-                letter for letter, box in boxes if box._state == Qt.Checked
+                get_column_letter(index + 1)
+                for index in header.selected()
             }
-            for sheet, boxes in self._boxes.items()
+            for sheet, header in self._headers.items()
         }
         self.accept()
+
+
 
 
 def draw_flat_check(painter: QPainter, box: QRectF, state: Qt.CheckState) -> None:
