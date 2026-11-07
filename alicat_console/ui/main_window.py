@@ -2422,8 +2422,18 @@ class MainWindow(QMainWindow):
         self.table.horizontalHeader().setStretchLastSection(False)
         QTimer.singleShot(0, self._fit_table_columns)
 
+        self._refresh_source_column_colors()
+        # Refresh rows because column count changed.
+        if populate and self.conditions:
+            self._populate_table()
+            self._refresh_row_states()
+            self.table.selectRow(min(self.current_index, len(self.conditions) - 1))
+
+    def _refresh_source_column_colors(self) -> None:
+        if self.table.columnCount() == 0:
+            return
         device_colors: dict[int, str] = {}
-        detail_tooltips: dict[int, str] = {}
+        tooltips: dict[int, str] = {}
         for device in self._devices:
             mapping = self._mappings.get(device.id)
             if not mapping or not mapping.associated:
@@ -2431,12 +2441,15 @@ class MainWindow(QMainWindow):
             col = self._source_col_index.get((mapping.column or "").upper())
             if col is None:
                 continue
-            color = self._device_color(device.id)
-            device_colors[col] = color
-            detail_tooltips[col] = (
+            device_colors[col] = self._device_color(device.id)
+            tooltips[col] = (
                 f"{device.label} ← 来源列 {mapping.column}"
                 + (f" · {mapping.header}" if mapping.header else "")
             )
+        for col in range(self.table.columnCount()):
+            item = self.table.horizontalHeaderItem(col)
+            if item:
+                item.setToolTip(tooltips.get(col, ""))
         header = self.table.horizontalHeader()
         if isinstance(header, DeviceHeaderView):
             header.device_colors = device_colors
@@ -2446,15 +2459,6 @@ class MainWindow(QMainWindow):
             delegate.device_colors = device_colors
             delegate.status_column = self._status_table_column()
             self.table.viewport().update()
-        for col, tip in detail_tooltips.items():
-            item = self.table.horizontalHeaderItem(col)
-            if item:
-                item.setToolTip(tip)
-        # Refresh rows because column count changed.
-        if populate and self.conditions:
-            self._populate_table()
-            self._refresh_row_states()
-            self.table.selectRow(min(self.current_index, len(self.conditions) - 1))
 
     def _fit_table_columns(self) -> None:
         if self.table.columnCount() == 0:
@@ -2463,15 +2467,36 @@ class MainWindow(QMainWindow):
         # header edge: content and header size hints, not a guessed base width.
         self.table.resizeColumnsToContents()
         status_col = self._status_table_column()
+        has_sheet = bool(getattr(self, "_table_has_sheet", False))
+        minimum: list[int] = []
         for col in range(self.table.columnCount()):
             if col == status_col:
-                self.table.setColumnWidth(col, 74)
-            elif col == 0 and getattr(self, "_table_has_sheet", False):
-                self.table.setColumnWidth(col, 84)
+                minimum.append(74)
+            elif col == 0 and has_sheet:
+                minimum.append(84)
             else:
-                self.table.setColumnWidth(
-                    col, min(240, max(48, self.table.columnWidth(col) + 4))
+                minimum.append(
+                    min(240, max(48, self.table.columnWidth(col) + 4))
                 )
+        available = self.table.viewport().width()
+        if available > 0 and sum(minimum) < available:
+            # Fill the panel when there is room; keep sheet/status compact and
+            # distribute the spare width proportionally over data columns.
+            growable = [
+                col for col in range(self.table.columnCount())
+                if col != status_col and not (col == 0 and has_sheet)
+            ]
+            grow_total = sum(minimum[col] for col in growable)
+            extra = available - sum(minimum)
+            if growable and grow_total > 0:
+                added = 0
+                for col in growable:
+                    share = int(round(extra * minimum[col] / grow_total))
+                    minimum[col] += share
+                    added += share
+                minimum[growable[-1]] += extra - added
+        for col, width in enumerate(minimum):
+            self.table.setColumnWidth(col, width)
 
     @staticmethod
     def _source_text(value) -> str:
@@ -3284,6 +3309,10 @@ class MainWindow(QMainWindow):
         )
 
     def eventFilter(self, obj, event) -> bool:
+        if (event.type() == QEvent.Type.Resize
+                and getattr(self, "table", None) is not None
+                and obj is self.table.viewport()):
+            QTimer.singleShot(0, self._fit_table_columns)
         if getattr(self, "_source_pick_device_id", None) is not None:
             table = getattr(self, "table", None)
             header = table.horizontalHeader() if table is not None else None
@@ -3515,11 +3544,7 @@ class MainWindow(QMainWindow):
         self._mappings = {
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
         }
-        if self.cfg.excel.path:
-            self.load_excel(self.cfg.excel.path)
-        else:
-            self._rebuild_table_columns()
-        self._rebuild_cards()
+        self._refresh_source_column_colors()
         self._append_log("INFO", f"设备 {device_id}: 来源列改为 {column}，连接保持。")
 
     def open_device_config(self, device_id: str) -> None:
