@@ -5,8 +5,8 @@ import copy
 from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QApplication, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QProgressBar,
@@ -1062,6 +1062,48 @@ class DiagnosticsDialog(QDialog):
         self.timer.stop()
         super().closeEvent(event)
 
+class HeaderCheckBox(QWidget):
+    """Small flat checkbox used in the scan table header (no label)."""
+
+    clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._state = Qt.Unchecked
+        self.setFixedSize(16, 16)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("全选 / 全不选")
+
+    def set_state(self, state: Qt.CheckState) -> None:
+        if state != self._state:
+            self._state = state
+            self.update()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit()
+        super().mousePressEvent(event)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        box = QRectF(1.5, 1.5, 13, 13)
+        painter.setPen(QPen(QColor("#B8C4D3"), 1))
+        painter.setBrush(QColor("#FFFFFF"))
+        painter.drawRoundedRect(box, 3, 3)
+        if self._state == Qt.Checked:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#316CF4"))
+            painter.drawRoundedRect(box, 3, 3)
+            painter.setPen(QPen(QColor("#FFFFFF"), 1.8))
+            painter.drawLine(QPointF(4.5, 8), QPointF(7, 10.5))
+            painter.drawLine(QPointF(7, 10.5), QPointF(12, 4.8))
+        elif self._state == Qt.PartiallyChecked:
+            painter.setPen(QPen(QColor("#316CF4"), 1.8))
+            painter.drawLine(QPointF(4.5, 8), QPointF(11.5, 8))
+        painter.end()
+
+
 class DeviceScanDialog(QDialog):
     """Discover read-only Alicat devices before opening a control session."""
 
@@ -1133,11 +1175,9 @@ class DeviceScanDialog(QDialog):
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.Fixed)
-        self.table.setColumnWidth(0, 72)
-        self.header_check = QCheckBox("连接", header)
-        self.header_check.setTristate(True)
-        self.header_check.setToolTip("点击全选 / 全不选")
-        self.header_check.stateChanged.connect(self._header_check_changed)
+        self.table.setColumnWidth(0, 54)
+        self.header_check = HeaderCheckBox(header)
+        self.header_check.clicked.connect(self._toggle_all_from_header)
         header.geometriesChanged.connect(self._position_header_check)
         header.sectionResized.connect(lambda *_: self._position_header_check())
         self.table.itemChanged.connect(self._on_item_changed)
@@ -1278,7 +1318,7 @@ class DeviceScanDialog(QDialog):
         self._updating_checks = False
         self._update_header_check()
         self._position_header_check()
-        self.table.setColumnWidth(0, 72)
+        self.table.setColumnWidth(0, 54)
         self.connect_btn.setEnabled(bool(result.devices))
         cancelled = any("取消" in issue for issue in result.issues)
         self.progress.setText(
@@ -1330,15 +1370,16 @@ class DeviceScanDialog(QDialog):
         if x < 0:
             self.header_check.hide()
             return
-        self.header_check.setGeometry(x + 5, 3, max(64, header.sectionSize(0) - 7),
-                                      max(22, header.height() - 6))
+        width = 16
+        height = 16
+        left = x + max(0, (header.sectionSize(0) - width) // 2)
+        top = max(0, (header.height() - height) // 2)
+        self.header_check.setGeometry(left, top, width, height)
         self.header_check.show()
         self.header_check.raise_()
 
-    def _header_check_changed(self, state: int) -> None:
-        if self._updating_checks:
-            return
-        self._set_all(state == Qt.Checked)
+    def _toggle_all_from_header(self) -> None:
+        self._set_all(not self._all_checked())
 
     def _all_checked(self) -> bool:
         rows = self.table.rowCount()
@@ -1368,9 +1409,7 @@ class DeviceScanDialog(QDialog):
             item.setText("")
             item.setToolTip("点击表头全选 / 全不选")
         if hasattr(self, "header_check"):
-            self._updating_checks = True
-            self.header_check.setCheckState(state)
-            self._updating_checks = False
+            self.header_check.set_state(state)
 
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
         if not self._updating_checks and item.column() == 0:
