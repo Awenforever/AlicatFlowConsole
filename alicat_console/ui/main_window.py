@@ -402,6 +402,9 @@ class DeviceCellDelegate(QStyledItemDelegate):
         super().paint(painter, option, index)
         if index.data(ABNORMAL_CELL_ROLE):
             painter.save()
+            # Paint explicitly as well: some item-view styles otherwise make
+            # a pale model background hard to see under row selection.
+            painter.fillRect(option.rect, QColor(254, 205, 202, 118))
             painter.fillRect(
                 option.rect.left(), option.rect.top(), 3,
                 option.rect.height(), QColor("#D92D20")
