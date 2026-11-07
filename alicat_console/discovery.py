@@ -38,6 +38,7 @@ class DiscoveredDevice:
     decimals: int = 4
     raw: str = ""
     selected: bool = True
+    connected: bool = False
 
 
 @dataclass
@@ -64,13 +65,15 @@ def _read_info(transport: SerialTransport, unit_id: str) -> dict[str, str]:
 
 def scan_ports(cfg: AppConfig, demo: bool = False,
                progress: Callable[[str], None] | None = None,
-               cancelled: Callable[[], bool] | None = None) -> DiscoveryResult:
+               cancelled: Callable[[], bool] | None = None,
+               skip_ports: set[str] | None = None) -> DiscoveryResult:
     """Probe all available serial ports A-Z without opening a control session.
 
     The cancelled callback is polled between ports and unit probes, so closing
     the scan dialog does not have to wait for the entire physical scan.
     """
     result = DiscoveryResult()
+    skipped = {str(port).strip().upper() for port in (skip_ports or set()) if port}
 
     def stopped() -> bool:
         return bool(cancelled and cancelled())
@@ -114,6 +117,8 @@ def scan_ports(cfg: AppConfig, demo: bool = False,
             result.issues.append("扫描已取消。")
             break
         port = str(info.get("device", ""))
+        if port.strip().upper() in skipped:
+            continue
         description = " ".join(
             str(info.get(k, "")) for k in ("description", "manufacturer", "product")
             if info.get(k)
@@ -181,10 +186,12 @@ class DiscoveryWorker(QThread):
     failed = Signal(str)
     progress = Signal(str)
 
-    def __init__(self, cfg: AppConfig, demo: bool = False, parent=None):
+    def __init__(self, cfg: AppConfig, demo: bool = False, parent=None,
+                 skip_ports: set[str] | None = None):
         super().__init__(parent)
         self.cfg = cfg
         self.demo = demo
+        self.skip_ports = set(skip_ports or set())
         self._cancelled = False
 
     def cancel(self) -> None:
@@ -194,7 +201,7 @@ class DiscoveryWorker(QThread):
         try:
             result = scan_ports(
                 self.cfg, demo=self.demo, progress=self.progress.emit,
-                cancelled=lambda: self._cancelled,
+                cancelled=lambda: self._cancelled, skip_ports=self.skip_ports,
             )
             self.finished.emit(result)
         except Exception as exc:

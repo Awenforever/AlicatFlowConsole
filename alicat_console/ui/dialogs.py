@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..config import config_as_json, save_config, validate_config
-from ..discovery import DiscoveryResult, DiscoveryWorker
+from ..discovery import DiscoveredDevice, DiscoveryResult, DiscoveryWorker
 from ..models import AppConfig, DeviceConfig, MappingConfig, PortConfig
 from ..protocol import gas_matches
 from ..transport import list_serial_port_info
@@ -1067,14 +1067,19 @@ class DeviceScanDialog(QDialog):
 
     HEADERS = ["连接", "串口", "描述", "Unit", "气体", "压力", "温度", "流量", "设定", "精度", "固件", "控制", "型号/序列", "状态"]
 
-    def __init__(self, cfg: AppConfig, demo: bool = False, parent=None):
+    def __init__(self, cfg: AppConfig, demo: bool = False, parent=None,
+                 known_devices: list[DiscoveredDevice] | None = None,
+                 connected_ports: set[str] | None = None):
         super().__init__(parent)
         self.cfg = cfg
         self.demo = demo
         self.worker: DiscoveryWorker | None = None
         self.result = DiscoveryResult()
         self.selected_devices: list = []
+        self._known_devices = list(known_devices or [])
+        self._connected_ports = set(connected_ports or set())
         self._closing = False
+        self._updating_checks = False
         self.setWindowTitle("扫描设备 — 串口 / Alicat 流量计")
         self.resize(1120, 620)
         self.setModal(True)
@@ -1091,6 +1096,10 @@ class DeviceScanDialog(QDialog):
             "border-radius:7px; padding:3px 8px;"
         )
         top.addWidget(self.demo_label)
+        self.scan_action_btn = QPushButton("重新扫描")
+        self.scan_action_btn.setMinimumWidth(116)
+        self.scan_action_btn.clicked.connect(self._toggle_scan)
+        top.addWidget(self.scan_action_btn)
         layout.addLayout(top)
 
         help_label = QLabel(
@@ -1123,6 +1132,16 @@ class DeviceScanDialog(QDialog):
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.Fixed)
+        self.table.setColumnWidth(0, 72)
+        self.header_check = QCheckBox("连接", header)
+        self.header_check.setTristate(True)
+        self.header_check.setToolTip("点击全选 / 全不选")
+        self.header_check.stateChanged.connect(self._header_check_changed)
+        header.geometriesChanged.connect(self._position_header_check)
+        header.sectionResized.connect(lambda *_: self._position_header_check())
+        self.table.itemChanged.connect(self._on_item_changed)
+        self._update_header_check()
         header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.Stretch)
         header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
@@ -1136,28 +1155,30 @@ class DeviceScanDialog(QDialog):
         layout.addWidget(self.table, 1)
 
         bottom = QHBoxLayout()
-        self.rescan_btn = QPushButton("重新扫描")
-        self.rescan_btn.clicked.connect(self.rescan)
-        self.select_btn = QPushButton("全选")
-        self.select_btn.clicked.connect(lambda: self._set_all(True))
-        self.none_btn = QPushButton("全不选")
-        self.none_btn.clicked.connect(lambda: self._set_all(False))
-        bottom.addWidget(self.rescan_btn)
-        bottom.addWidget(self.select_btn)
-        bottom.addWidget(self.none_btn)
         bottom.addStretch(1)
-        self.connect_btn = QPushButton("连接选中")
+        self.connect_btn = QPushButton("应用连接")
         self.connect_btn.setObjectName("primary")
         self.connect_btn.setEnabled(False)
         self.connect_btn.clicked.connect(self.accept)
-        self.cancel_btn = QPushButton("关闭")
-        self.cancel_btn.setMinimumWidth(110)
-        self.cancel_btn.clicked.connect(self.reject)
+        self.close_btn = QPushButton("关闭")
+        self.close_btn.setMinimumWidth(110)
+        self.close_btn.clicked.connect(self.reject)
         bottom.addWidget(self.connect_btn)
-        bottom.addWidget(self.cancel_btn)
+        bottom.addWidget(self.close_btn)
         layout.addLayout(bottom)
 
         QTimer.singleShot(30, self.rescan)
+        QTimer.singleShot(0, self._position_header_check)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        QTimer.singleShot(0, self._position_header_check)
+
+    def _toggle_scan(self) -> None:
+        if self.worker is not None and self.worker.isRunning():
+            self.reject()
+        else:
+            self.rescan()
 
     def rescan(self) -> None:
         if self.worker is not None and self.worker.isRunning():
@@ -1172,17 +1193,17 @@ class DeviceScanDialog(QDialog):
         )
         self.scan_bar.setVisible(True)
         self.scan_bar.setRange(0, 0)
-        self.cancel_btn.setText("取消扫描")
-        self.cancel_btn.setEnabled(True)
+        self.scan_action_btn.setText("取消扫描")
+        self.scan_action_btn.setEnabled(True)
         self.table.setRowCount(0)
         self.result = DiscoveryResult()
         self.selected_devices = []
         self.connect_btn.setEnabled(False)
-        self.rescan_btn.setEnabled(False)
-        self.select_btn.setEnabled(False)
-        self.none_btn.setEnabled(False)
         self.progress.setText("正在只读扫描串口与 Unit A–Z…")
-        self.worker = DiscoveryWorker(self.cfg, demo=self.demo, parent=self)
+        self.worker = DiscoveryWorker(
+            self.cfg, demo=self.demo, parent=self,
+            skip_ports=self._connected_ports,
+        )
         self.worker.progress.connect(self._on_scan_progress)
         self.worker.finished.connect(self._on_finished)
         self.worker.failed.connect(self._on_failed)
@@ -1206,17 +1227,14 @@ class DeviceScanDialog(QDialog):
         self._scan_timer.stop()
         self.scan_bar.setVisible(False)
         self.title.setText("扫描设备 — 串口 / Alicat 流量计")
-        self.cancel_btn.setText("关闭")
-        self.cancel_btn.setEnabled(True)
+        self.scan_action_btn.setText("重新扫描")
+        self.scan_action_btn.setEnabled(True)
 
     def _on_failed(self, message: str) -> None:
         if self._closing:
             return
         self.worker = None
         self._stop_scan_ui()
-        self.rescan_btn.setEnabled(True)
-        self.select_btn.setEnabled(False)
-        self.none_btn.setEnabled(False)
         self.progress.setText(f"扫描失败：{message}")
         self.progress.setStyleSheet(
             "font-size:12px; font-weight:600; color:#B42318;"
@@ -1227,11 +1245,10 @@ class DeviceScanDialog(QDialog):
             return
         self.worker = None
         self._stop_scan_ui()
+        self._merge_known(result)
         self.result = result
         self.table.setRowCount(0)
-        self.rescan_btn.setEnabled(True)
-        self.select_btn.setEnabled(bool(result.devices))
-        self.none_btn.setEnabled(bool(result.devices))
+        self._updating_checks = True
         for device in result.devices:
             row = self.table.rowCount()
             self.table.insertRow(row)
@@ -1239,13 +1256,16 @@ class DeviceScanDialog(QDialog):
             check.setFlags(check.flags() | Qt.ItemIsUserCheckable)
             check.setCheckState(Qt.Checked if device.selected else Qt.Unchecked)
             self.table.setItem(row, 0, check)
+            state = "已连接" if device.connected else "未连接"
+            if device.status:
+                state += " · " + ", ".join(device.status)
             values = [
                 device.port, device.description, device.unit_id, device.gas,
                 self._num(device.pressure), self._num(device.temperature),
                 self._num(device.mass_flow), self._num(device.setpoint),
                 f"{device.decimals} 位",
                 device.firmware, device.control, device.manufacturer,
-                ", ".join(device.status) if device.status else "正常",
+                state,
             ]
             for col, value in enumerate(values, start=1):
                 item = QTableWidgetItem(str(value))
@@ -1255,8 +1275,10 @@ class DeviceScanDialog(QDialog):
                     item.setToolTip(device.raw or "")
                 self.table.setItem(row, col, item)
             self.table.setRowHeight(row, 28)
-        self.table.resizeColumnToContents(0)
-        self.table.setColumnWidth(0, 44)
+        self._updating_checks = False
+        self._update_header_check()
+        self._position_header_check()
+        self.table.setColumnWidth(0, 72)
         self.connect_btn.setEnabled(bool(result.devices))
         cancelled = any("取消" in issue for issue in result.issues)
         self.progress.setText(
@@ -1275,11 +1297,93 @@ class DeviceScanDialog(QDialog):
     def _num(value) -> str:
         return "—" if value is None else f"{value:.3g}"
 
+    def _merge_known(self, result: DiscoveryResult) -> None:
+        by_key = {
+            (str(device.port).strip().upper(), str(device.unit_id).strip().upper()): device
+            for device in result.devices
+        }
+        for known in self._known_devices:
+            key = (known.port.strip().upper(), known.unit_id.strip().upper())
+            current = by_key.get(key)
+            if current is None:
+                result.devices.append(known)
+                by_key[key] = known
+                continue
+            current.connected = known.connected
+            if known.connected:
+                current.selected = True
+            if known.gas:
+                current.gas = known.gas
+            for attr in ("pressure", "temperature", "mass_flow", "setpoint",
+                         "firmware", "control", "manufacturer", "decimals"):
+                value = getattr(known, attr)
+                if value not in (None, "", 4):
+                    setattr(current, attr, value)
+            if known.raw and not current.raw:
+                current.raw = known.raw
+
+    def _position_header_check(self) -> None:
+        if not hasattr(self, "header_check"):
+            return
+        header = self.table.horizontalHeader()
+        x = header.sectionViewportPosition(0)
+        if x < 0:
+            self.header_check.hide()
+            return
+        self.header_check.setGeometry(x + 5, 3, max(64, header.sectionSize(0) - 7),
+                                      max(22, header.height() - 6))
+        self.header_check.show()
+        self.header_check.raise_()
+
+    def _header_check_changed(self, state: int) -> None:
+        if self._updating_checks:
+            return
+        self._set_all(state == Qt.Checked)
+
+    def _all_checked(self) -> bool:
+        rows = self.table.rowCount()
+        if rows == 0:
+            return False
+        return all(
+            self.table.item(row, 0) is not None
+            and self.table.item(row, 0).checkState() == Qt.Checked
+            for row in range(rows)
+        )
+
+    def _update_header_check(self) -> None:
+        rows = self.table.rowCount()
+        checked = sum(
+            1 for row in range(rows)
+            if self.table.item(row, 0) is not None
+            and self.table.item(row, 0).checkState() == Qt.Checked
+        )
+        if rows == 0 or checked == 0:
+            state = Qt.Unchecked
+        elif checked == rows:
+            state = Qt.Checked
+        else:
+            state = Qt.PartiallyChecked
+        item = self.table.horizontalHeaderItem(0)
+        if item is not None:
+            item.setText("")
+            item.setToolTip("点击表头全选 / 全不选")
+        if hasattr(self, "header_check"):
+            self._updating_checks = True
+            self.header_check.setCheckState(state)
+            self._updating_checks = False
+
+    def _on_item_changed(self, item: QTableWidgetItem) -> None:
+        if not self._updating_checks and item.column() == 0:
+            self._update_header_check()
+
     def _set_all(self, checked: bool) -> None:
+        self._updating_checks = True
         for row in range(self.table.rowCount()):
             item = self.table.item(row, 0)
             if item:
                 item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+        self._updating_checks = False
+        self._update_header_check()
 
     def choose_selected(self) -> None:
         self.selected_devices = []
@@ -1296,27 +1400,34 @@ class DeviceScanDialog(QDialog):
         super().accept()
 
     def _cancel_running_scan(self) -> bool:
-        if self.worker is None or not self.worker.isRunning():
+        worker = self.worker
+        if worker is None or not worker.isRunning():
             return True
         self._closing = True
-        self.cancel_btn.setEnabled(False)
+        self.scan_action_btn.setEnabled(False)
+        self.close_btn.setEnabled(False)
         self.progress.setText("正在取消扫描…")
         self.progress.setStyleSheet(
             "font-size:13px; font-weight:600; color:#B54708;"
         )
-        QApplication.processEvents()
-        self.worker.cancel()
-        # A probe has a short 150ms serial timeout; allow the worker to leave
-        # cleanly rather than destroying a running QThread.  The user sees the
-        # "cancelling" state immediately and the dialog closes right after.
-        if not self.worker.wait(2500):
-            self.progress.setText("串口调用尚未返回，请再点一次取消。")
-            self.progress.setStyleSheet(
-                "font-size:12px; font-weight:600; color:#B42318;"
-            )
-            self.cancel_btn.setEnabled(True)
-            self._closing = False
-            return False
+        worker.cancel()
+        # Never make closing depend on a serial driver returning.  If the
+        # worker is still inside a bounded serial read, detach it from the
+        # dialog and let it finish in the background; the dialog itself can
+        # close immediately and deterministically.
+        worker.wait(180)
+        if worker.isRunning():
+            app = QApplication.instance()
+            try:
+                worker.progress.disconnect()
+                worker.finished.disconnect()
+                worker.failed.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+            if app is not None:
+                worker.setParent(app)
+            worker.finished.connect(worker.deleteLater)
+            worker.failed.connect(worker.deleteLater)
         self.worker = None
         self._scan_timer.stop()
         self.scan_bar.setVisible(False)

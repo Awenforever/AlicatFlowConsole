@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..config import load_config, save_config
+from ..discovery import DiscoveredDevice
 from ..excel_loader import ExcelLoadError, load_workbook_data
 from ..models import (
     ApplyResult, AppConfig, Condition, ConnectionResult, DeviceConfig,
@@ -2905,24 +2906,47 @@ class MainWindow(QMainWindow):
         if self._identity_known and self.cfg.devices:
             QTimer.singleShot(0, self.connect_clicked)
 
+    def _scan_context(self) -> tuple[list[DiscoveredDevice], set[str]]:
+        """Describe the live session without touching its serial transports."""
+        if not (self.worker is not None and self.connected):
+            return [], set()
+        ports = {p.id: p for p in self.cfg.ports}
+        known: list[DiscoveredDevice] = []
+        connected_ports: set[str] = set()
+        for device in self._devices:
+            port = ports.get(device.port_id)
+            port_name = (port.port if port else "") or "DEMO"
+            connected_ports.add(port_name)
+            snap = self._last_snapshots.get(device.id)
+            online = bool(snap and snap.online)
+            known.append(DiscoveredDevice(
+                port=port_name,
+                description="当前连接 · 扫描期间保持连接",
+                unit_id=device.unit_id,
+                gas=(snap.gas if snap and snap.gas else device.gas),
+                pressure=snap.pressure if snap else None,
+                temperature=snap.temperature if snap else None,
+                mass_flow=snap.mass_flow if snap else None,
+                setpoint=snap.setpoint if snap else None,
+                status=[] if online else ["离线"],
+                firmware=snap.firmware if snap else "",
+                control=snap.control_variable if snap else "",
+                manufacturer="Alicat Scientific (当前会话)",
+                decimals=device.decimals,
+                raw="",
+                selected=online,
+                connected=online,
+            ))
+        return known, connected_ports
+
     def scan_devices(self) -> None:
-        """Open the independent read-only discovery dialog."""
-        if self.worker is not None and self.connected:
-            answer = QMessageBox.question(
-                self, "重新扫描设备",
-                "扫描会断开当前连接。建议先全部归零。是否继续？",
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
-            )
-            if answer != QMessageBox.Yes:
-                return
-        was_connected = bool(self.worker)
-        if self.worker is not None:
-            self.stop_worker()
-        dialog = DeviceScanDialog(self.cfg, demo=self.demo, parent=self)
+        """Scan without interrupting the live session; apply only on request."""
+        known, connected_ports = self._scan_context()
+        dialog = DeviceScanDialog(
+            self.cfg, demo=self.demo, parent=self,
+            known_devices=known, connected_ports=connected_ports,
+        )
         if not dialog.exec():
-            if was_connected or self.cfg.ui_scan_confirmed or self.demo:
-                self.connect_clicked()
             return
         self._apply_discovered_devices(dialog.selected_devices)
 
