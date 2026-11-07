@@ -17,6 +17,35 @@ from .models import Condition
 from .simulator import SimulatorBus
 
 
+APP_STYLE = """
+    QMainWindow, QWidget { background: #f5f7fa; color: #101828; }
+    QToolBar { background: #ffffff; border-bottom: 1px solid #e4e7ec; spacing: 6px; padding: 4px; }
+    QToolButton { padding: 5px 9px; border-radius: 5px; }
+    QToolButton:hover { background: #eef2f6; }
+    QTableWidget {
+        background: #ffffff; alternate-background-color: #f8fafc;
+        border: 1px solid #e4e7ec; border-radius: 6px;
+        selection-background-color: #d1e9ff; selection-color: #101828;
+        gridline-color: #eaecf0;
+    }
+    QHeaderView::section {
+        background: #f2f4f7; color: #475467; padding: 5px;
+        border: none; border-bottom: 1px solid #e4e7ec;
+    }
+    QTextEdit#logView {
+        background: rgba(255,255,255,0.62); color: #344054; border-radius: 12px;
+        font-family: Consolas, "Cascadia Mono", monospace; font-size: 10.5px;
+    }
+    QPushButton {
+        background: #ffffff; border: 1px solid #d0d5dd; border-radius: 6px;
+        padding: 6px 12px;
+    }
+    QPushButton:hover { background: #f2f4f7; }
+    QPushButton:disabled { color: #98a2b3; background: #f9fafb; }
+    QLabel { background: transparent; }
+"""
+
+
 def _setup_logging() -> Path:
     log_dir = app_data_dir() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -126,33 +155,7 @@ def main(argv: list[str] | None = None) -> int:
     app.setOrganizationName("Lab")
     app.setStyle("Fusion")
     install_chinese_font()
-    app.setStyleSheet("""
-        QMainWindow, QWidget { background: #f5f7fa; color: #101828; }
-        QToolBar { background: #ffffff; border-bottom: 1px solid #e4e7ec; spacing: 6px; padding: 4px; }
-        QToolButton { padding: 5px 9px; border-radius: 5px; }
-        QToolButton:hover { background: #eef2f6; }
-        QTableWidget {
-            background: #ffffff; alternate-background-color: #f8fafc;
-            border: 1px solid #e4e7ec; border-radius: 6px;
-            selection-background-color: #d1e9ff; selection-color: #101828;
-            gridline-color: #eaecf0;
-        }
-        QHeaderView::section {
-            background: #f2f4f7; color: #475467; padding: 5px;
-            border: none; border-bottom: 1px solid #e4e7ec;
-        }
-        QTextEdit#logView {
-            background: rgba(255,255,255,0.62); color: #344054; border-radius: 12px;
-            font-family: Consolas, "Cascadia Mono", monospace; font-size: 10.5px;
-        }
-        QPushButton {
-            background: #ffffff; border: 1px solid #d0d5dd; border-radius: 6px;
-            padding: 6px 12px;
-        }
-        QPushButton:hover { background: #f2f4f7; }
-        QPushButton:disabled { color: #98a2b3; background: #f9fafb; }
-        QLabel { background: transparent; }
-    """)
+    app.setStyleSheet(APP_STYLE)
 
     cfg = load_config(args.config)
     window = MainWindow(

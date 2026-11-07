@@ -5,13 +5,14 @@ import copy
 from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QApplication, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QProgressBar,
-    QPushButton, QTableWidget, QTableWidgetItem, QTabBar, QTabWidget, QTextEdit,
-    QVBoxLayout, QWidget, QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit,
+    QPushButton, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget,
+    QTableWidgetItem, QTabBar, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
+    QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit,
 )
 
 from .. import __version__
@@ -1062,6 +1063,59 @@ class DiagnosticsDialog(QDialog):
         self.timer.stop()
         super().closeEvent(event)
 
+def draw_flat_check(painter: QPainter, box: QRectF, state: Qt.CheckState) -> None:
+    """The single flat checkbox visual shared by header and table rows."""
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setPen(QPen(QColor("#B8C4D3"), 1))
+    painter.setBrush(QColor("#FFFFFF"))
+    painter.drawRoundedRect(box, 3, 3)
+    if state == Qt.Checked:
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#316CF4"))
+        painter.drawRoundedRect(box, 3, 3)
+        painter.setPen(QPen(QColor("#FFFFFF"), 1.8))
+        painter.drawLine(QPointF(box.left() + 3, box.center().y()),
+                         QPointF(box.left() + 6, box.bottom() - 3))
+        painter.drawLine(QPointF(box.left() + 6, box.bottom() - 3),
+                         QPointF(box.right() - 2, box.top() + 3))
+    elif state == Qt.PartiallyChecked:
+        painter.setPen(QPen(QColor("#316CF4"), 1.8))
+        painter.drawLine(QPointF(box.left() + 3, box.center().y()),
+                         QPointF(box.right() - 3, box.center().y()))
+
+
+class ScanCheckDelegate(QStyledItemDelegate):
+    """Paint the same compact checkbox as the header for every row."""
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        style = opt.widget.style() if opt.widget is not None else QApplication.style()
+        style.drawPrimitive(QStyle.PE_PanelItemViewItem, opt, painter, opt.widget)
+        state = index.data(Qt.CheckStateRole)
+        try:
+            state = Qt.CheckState(int(state))
+        except (TypeError, ValueError):
+            state = Qt.Unchecked
+        size = 16
+        box = QRectF(option.rect.center().x() - size / 2 + 0.5,
+                     option.rect.center().y() - size / 2 + 0.5,
+                     size - 1, size - 1)
+        draw_flat_check(painter, box, state)
+
+    def editorEvent(self, event, model, option, index) -> bool:
+        if (
+            event.type() == QEvent.Type.MouseButtonRelease
+            and event.button() == Qt.LeftButton
+            and option.rect.contains(event.position().toPoint())
+        ):
+            current = index.data(Qt.CheckStateRole)
+            new_state = Qt.Unchecked if current == Qt.Checked else Qt.Checked
+            model.setData(index, new_state, Qt.CheckStateRole)
+            return True
+        return super().editorEvent(event, model, option, index)
+
+
 class HeaderCheckBox(QWidget):
     """Small flat checkbox used in the scan table header (no label)."""
 
@@ -1086,21 +1140,7 @@ class HeaderCheckBox(QWidget):
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        box = QRectF(1.5, 1.5, 13, 13)
-        painter.setPen(QPen(QColor("#B8C4D3"), 1))
-        painter.setBrush(QColor("#FFFFFF"))
-        painter.drawRoundedRect(box, 3, 3)
-        if self._state == Qt.Checked:
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor("#316CF4"))
-            painter.drawRoundedRect(box, 3, 3)
-            painter.setPen(QPen(QColor("#FFFFFF"), 1.8))
-            painter.drawLine(QPointF(4.5, 8), QPointF(7, 10.5))
-            painter.drawLine(QPointF(7, 10.5), QPointF(12, 4.8))
-        elif self._state == Qt.PartiallyChecked:
-            painter.setPen(QPen(QColor("#316CF4"), 1.8))
-            painter.drawLine(QPointF(4.5, 8), QPointF(11.5, 8))
+        draw_flat_check(painter, QRectF(0.5, 0.5, 15, 15), self._state)
         painter.end()
 
 
@@ -1181,6 +1221,7 @@ class DeviceScanDialog(QDialog):
         header.geometriesChanged.connect(self._position_header_check)
         header.sectionResized.connect(lambda *_: self._position_header_check())
         self.table.itemChanged.connect(self._on_item_changed)
+        self.table.setItemDelegateForColumn(0, ScanCheckDelegate(self.table))
         self._update_header_check()
         header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.Stretch)
@@ -1200,11 +1241,7 @@ class DeviceScanDialog(QDialog):
         self.connect_btn.setObjectName("primary")
         self.connect_btn.setEnabled(False)
         self.connect_btn.clicked.connect(self.accept)
-        self.close_btn = QPushButton("关闭")
-        self.close_btn.setMinimumWidth(110)
-        self.close_btn.clicked.connect(self.reject)
         bottom.addWidget(self.connect_btn)
-        bottom.addWidget(self.close_btn)
         layout.addLayout(bottom)
 
         QTimer.singleShot(30, self.rescan)
@@ -1444,7 +1481,6 @@ class DeviceScanDialog(QDialog):
             return True
         self._closing = True
         self.scan_action_btn.setEnabled(False)
-        self.close_btn.setEnabled(False)
         self.progress.setText("正在取消扫描…")
         self.progress.setStyleSheet(
             "font-size:13px; font-weight:600; color:#B54708;"
