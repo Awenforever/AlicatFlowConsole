@@ -24,7 +24,8 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QFileDialog, QFrame, QGraphicsOpacityEffect,
     QGridLayout, QHeaderView, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
     QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter,
-    QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem, QToolBar,
+    QAbstractItemDelegate, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
+    QTableWidget, QTableWidgetItem, QToolBar,
     QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -415,9 +416,29 @@ class DeviceCellDelegate(QStyledItemDelegate):
             )
             editor.setTextMargins(4, 0, 4, 0)
             editor.setFixedHeight(max(22, option.rect.height() - 3))
+            # Commit on focus-out as well: the user does not have to press
+            # Enter.  Enter still commits through the same path.
+            editor.editingFinished.connect(
+                lambda e=editor: self._commit_and_close(e)
+            )
             QTimer.singleShot(0, editor.selectAll)
         self.editingStarted.emit()
         return editor
+
+    def _commit_and_close(self, editor) -> None:
+        if getattr(editor, "_commit_done", False):
+            return
+        editor._commit_done = True
+        try:
+            self.commitData.emit(editor)
+        except RuntimeError:
+            return
+        try:
+            self.closeEditor.emit(
+                editor, QAbstractItemDelegate.EndEditHint.SubmitModelCache
+            )
+        except RuntimeError:
+            pass
 
     def updateEditorGeometry(self, editor, option, index):
         rect = option.rect
@@ -430,6 +451,10 @@ class DeviceCellDelegate(QStyledItemDelegate):
         editor.setGeometry(x, rect.top() + 1, width, height)
 
     def destroyEditor(self, editor, index):
+        try:
+            editor.editingFinished.disconnect()
+        except (RuntimeError, TypeError):
+            pass
         self.editingFinished.emit()
         super().destroyEditor(editor, index)
 
@@ -449,17 +474,21 @@ class DeviceCellDelegate(QStyledItemDelegate):
         self.current_row = -1
         self.error_rows: set[int] = set()
         self.warning_rows: set[int] = set()
+        self.abnormal_rows: set[int] = set()
+        self.edited_rows: set[int] = set()
         self.pick_mode = False
         self.hover_column = -1
 
     def paint(self, painter: QPainter, option, index) -> None:
         if index.data(EDITED_CELL_ROLE):
             # Draw the corrected cell explicitly: row selection must not hide
-            # the orange "edited" text colour.
+            # the orange "edited" text colour or wash out the column tint.
             painter.save()
-            selected = bool(option.state & QStyle.State_Selected)
-            painter.fillRect(option.rect,
-                             QColor("#E8F1FF") if selected else QColor("#FFFFFF"))
+            tint_color = self.device_colors.get(index.column())
+            painter.fillRect(
+                option.rect,
+                tint(tint_color, 0.94) if tint_color else QColor("#FFFFFF"),
+            )
             painter.setPen(QColor("#B54708"))
             align = index.data(Qt.TextAlignmentRole)
             alignment = Qt.Alignment(int(align)) if align is not None else (
@@ -471,13 +500,7 @@ class DeviceCellDelegate(QStyledItemDelegate):
             super().paint(painter, option, index)
         if index.data(ABNORMAL_CELL_ROLE):
             painter.save()
-            # Paint explicitly as well: some item-view styles otherwise make
-            # a pale model background hard to see under row selection.
             painter.fillRect(option.rect, QColor(254, 205, 202, 118))
-            painter.fillRect(
-                option.rect.left(), option.rect.top(), 3,
-                option.rect.height(), QColor("#D92D20")
-            )
             painter.restore()
         conditions = getattr(self, "conditions", None)
         if (conditions and 0 < index.row() < len(conditions)
@@ -510,18 +533,6 @@ class DeviceCellDelegate(QStyledItemDelegate):
             font.setBold(status.tone in ("applied", "running", "shut"))
             painter.setFont(font)
             painter.drawText(pill, Qt.AlignCenter, status.label)
-            if index.row() in self.error_rows:
-                painter.setBrush(QColor("#DC2626"))
-                painter.drawEllipse(QPointF(pill.left() - 6, pill.center().y()), 2.2, 2.2)
-            elif index.row() in self.warning_rows:
-                painter.setBrush(QColor("#D97706"))
-                painter.drawEllipse(QPointF(pill.left() - 6, pill.center().y()), 2.2, 2.2)
-            if index.column() == 0 and index.row() == self.current_row:
-                painter.setBrush(QColor("#245FD8"))
-                painter.drawRoundedRect(
-                    QRectF(option.rect.left() + 2,
-                           option.rect.center().y() - 6, 4, 12), 2, 2
-                )
             painter.restore()
             return
         color = self.device_colors.get(index.column())
@@ -532,17 +543,25 @@ class DeviceCellDelegate(QStyledItemDelegate):
             painter.fillRect(option.rect.left(), option.rect.top(), 1,
                              option.rect.height(), rail)
             painter.restore()
-        if index.column() == 0 and index.row() == self.current_row:
-            painter.save()
-            pen = QPen(QColor("#245FD8"), 3.2)
-            pen.setCapStyle(Qt.RoundCap)
-            painter.setPen(pen)
-            x = option.rect.left() + 5
-            painter.drawLine(
-                QPointF(x, option.rect.top() + 5),
-                QPointF(x, option.rect.bottom() - 5),
-            )
-            painter.restore()
+        if index.column() == 0:
+            row = index.row()
+            if row in self.abnormal_rows:
+                marker = QColor("#D92D20")
+            elif row in self.edited_rows:
+                marker = QColor("#B54708")
+            elif row == self.current_row:
+                marker = QColor("#245FD8")
+            else:
+                marker = None
+            if marker is not None:
+                painter.save()
+                pen = QPen(marker, 5.0)
+                pen.setCapStyle(Qt.RoundCap)
+                painter.setPen(pen)
+                x = option.rect.left() + 5
+                mid = option.rect.center().y()
+                painter.drawLine(QPointF(x, mid - 9), QPointF(x, mid + 9))
+                painter.restore()
 
 
 class DeviceHeaderView(QHeaderView):
@@ -1963,19 +1982,22 @@ class MainWindow(QMainWindow):
         self.column_btn.clicked.connect(self._reopen_import_preview)
         self.condition_header.trailing.addWidget(self.column_btn)
         self.link_btn = QToolButton()
-        self.link_btn.setText("链接")
+        self.link_btn.setText("")
         self.link_btn.setObjectName("linkButton")
         self.link_btn.setCheckable(True)
-        self.link_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        self.link_btn.setFixedSize(44, 24)
-        self.link_btn.setToolTip("未链接源 Excel")
+        self.link_btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        self.link_btn.setIcon(icon("link", "#475467", 16))
+        self.link_btn.setIconSize(QSize(16, 16))
+        self.link_btn.setAutoRaise(True)
+        self.link_btn.setFixedSize(24, 24)
+        self.link_btn.setToolTip("未链接源 Excel；点击建立双向同步")
         self.link_btn.setStyleSheet(
-            "QToolButton#linkButton { border:1px solid #D0D5DD;"
-            " border-radius:5px; background:#FFFFFF; color:#667085;"
-            " padding:0 5px; font-size:10.5px; font-weight:600; }"
-            "QToolButton#linkButton:hover { background:#F9FAFB; }"
+            "QToolButton#linkButton { border:none; padding:0; margin:0;"
+            " background:transparent; }"
+            "QToolButton#linkButton:hover { background:#F2F4F7;"
+            " border-radius:4px; }"
             "QToolButton#linkButton:checked { background:#EAF2FF;"
-            " border-color:#9DBBFF; color:#175CD3; }"
+            " border-radius:4px; }"
         )
         self.link_btn.toggled.connect(self.toggle_source_link)
         self.condition_header.trailing.addWidget(self.link_btn)
@@ -2002,7 +2024,7 @@ class MainWindow(QMainWindow):
         self.table.setAlternatingRowColors(False)
         self.table.setShowGrid(False)
         self.table.setToolTip(
-            "单击选中；双击直接应用该工况（只读模式只切换预览）。"
+            "单击选中；双击应用该工况（异常或已修正的单元格双击进入编辑）。"
             "焦点在工况表时 Enter 应用；焦点在卡片设定框时 Enter 确认手动值。"
             "表格显示 Excel 源值，设备卡片显示换算后的设定值。"
         )
@@ -2159,6 +2181,12 @@ class MainWindow(QMainWindow):
         self._panel_view_timer.setSingleShot(True)
         self._panel_view_timer.setInterval(140)
         self._panel_view_timer.timeout.connect(self._check_panel_view_mode)
+        # Column fitting walks every row; debounce it so dragging the window
+        # edge cannot recompute widths on every pixel.
+        self._fit_timer = QTimer(self)
+        self._fit_timer.setSingleShot(True)
+        self._fit_timer.setInterval(120)
+        self._fit_timer.timeout.connect(self._fit_table_columns)
         self.main_split.splitterMoved.connect(
             lambda _pos, _idx: self._schedule_panel_view_check()
         )
@@ -2289,11 +2317,16 @@ class MainWindow(QMainWindow):
             timer.start()
 
     def _check_panel_view_mode(self) -> None:
+        # Do not rebuild the device board while the user is still dragging a
+        # splitter or window edge; wait until the mouse button is released.
+        if QApplication.mouseButtons() & Qt.LeftButton:
+            self._panel_view_timer.start()
+            return
         width = self._panel_width()
         if width <= 0:
             return
         self._update_panel_controls(width)
-        self._fit_table_columns()
+        self._fit_timer.start()
         if self.cfg.ui_view_mode == "list" and width < self.GRID_AUTO_WIDTH:
             self._set_view_mode("grid", adjust_width=False)
         elif self.cfg.ui_view_mode == "grid" and width > self.LIST_AUTO_WIDTH:
@@ -2628,21 +2661,18 @@ class MainWindow(QMainWindow):
                 )
         available = self.table.viewport().width()
         if available > 0 and sum(minimum) < available:
-            # Fill the panel when there is room; keep sheet/status compact and
-            # distribute the spare width proportionally over data columns.
+            # Fill the panel when there is room.  Every data column receives
+            # the same absolute delta, so widening the panel keeps the
+            # minimum-width proportions instead of scaling them.
             growable = [
                 col for col in range(self.table.columnCount())
                 if col != status_col and not (col == 0 and has_sheet)
             ]
-            grow_total = sum(minimum[col] for col in growable)
             extra = available - sum(minimum)
-            if growable and grow_total > 0:
-                added = 0
-                for col in growable:
-                    share = int(round(extra * minimum[col] / grow_total))
-                    minimum[col] += share
-                    added += share
-                minimum[growable[-1]] += extra - added
+            if growable and extra > 0:
+                share, remainder = divmod(extra, len(growable))
+                for index, col in enumerate(growable):
+                    minimum[col] += share + (1 if index < remainder else 0)
         for col, width in enumerate(minimum):
             self.table.setColumnWidth(col, width)
 
@@ -2937,10 +2967,27 @@ class MainWindow(QMainWindow):
                     detail.append("疑似供气异常：" + self._supply_warnings[row].text)
                 item.setToolTip("\n".join(detail) or status.label)
         if isinstance(delegate, DeviceCellDelegate):
+            abnormal_rows: set[int] = set()
+            for row, cond in enumerate(self.conditions):
+                for letter in self._header_source_letters:
+                    if letter and self._cell_anomalies(cond, letter):
+                        abnormal_rows.add(row)
+                        break
+            row_by_key = {
+                (cond.sheet, cond.source_row): row
+                for row, cond in enumerate(self.conditions)
+            }
+            edited_rows = {
+                row_by_key[(sheet, source_row)]
+                for sheet, source_row, _letter in self._edited_cells
+                if (sheet, source_row) in row_by_key
+            }
             delegate.conditions = self.conditions
             delegate.statuses = statuses
             delegate.error_rows = errors
             delegate.warning_rows = warnings
+            delegate.abnormal_rows = abnormal_rows
+            delegate.edited_rows = edited_rows
             delegate.current_row = self.current_index
             delegate.status_column = state_col
             self.table.viewport().update()
@@ -2963,7 +3010,12 @@ class MainWindow(QMainWindow):
             if 0 <= col < len(self._header_source_letters) else None
         )
         cond = self.conditions[row] if 0 <= row < len(self.conditions) else None
-        if letter and cond is not None and self._cell_anomalies(cond, letter):
+        edited = (
+            cond is not None and letter is not None
+            and (cond.sheet, cond.source_row, letter.upper()) in self._edited_cells
+        )
+        if letter and cond is not None and (
+                edited or self._cell_anomalies(cond, letter)):
             item = self.table.item(row, col)
             if item is not None:
                 self.table.editItem(item)
@@ -3029,7 +3081,9 @@ class MainWindow(QMainWindow):
             return
         self.link_btn.blockSignals(True)
         self.link_btn.setChecked(self._source_linked)
-        self.link_btn.setText("链接")
+        self.link_btn.setIcon(
+            icon("link", "#175CD3" if self._source_linked else "#475467", 16)
+        )
         self.link_btn.setToolTip(
             "已链接源 Excel，双向实时同步" if self._source_linked
             else "未链接源 Excel；点击建立双向同步"
@@ -3867,7 +3921,11 @@ class MainWindow(QMainWindow):
         if (event.type() == QEvent.Type.Resize
                 and getattr(self, "table", None) is not None
                 and obj is self.table.viewport()):
-            QTimer.singleShot(0, self._fit_table_columns)
+            timer = getattr(self, "_fit_timer", None)
+            if timer is not None:
+                timer.start()
+            else:
+                QTimer.singleShot(0, self._fit_table_columns)
         if getattr(self, "_source_pick_device_id", None) is not None:
             table = getattr(self, "table", None)
             header = table.horizontalHeader() if table is not None else None

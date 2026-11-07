@@ -164,6 +164,13 @@ def _paint(name: str, painter: QPainter, color: str, size: float) -> None:
         p.drawLine(QPointF(6.0, 3.2), QPointF(6.0, 7.0))
         p.drawLine(QPointF(10.0, 11.0), QPointF(12.0, 11.0))
         p.drawLine(QPointF(12.0, 9.0), QPointF(12.0, 13.0))
+    elif name == "link":
+        p.save()
+        p.translate(9.0, 9.0)
+        p.rotate(-45.0)
+        p.drawRoundedRect(QRectF(-6.6, -2.7, 8.2, 5.4), 2.7, 2.7)
+        p.drawRoundedRect(QRectF(-1.6, -2.7, 8.2, 5.4), 2.7, 2.7)
+        p.restore()
     elif name == "excel":
         p.drawRoundedRect(QRectF(2.0, 2.0, 14.0, 14.0), 3.0, 3.0)
         p.drawLine(QPointF(2.2, 6.0), QPointF(15.8, 6.0))
