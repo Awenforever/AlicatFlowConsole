@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import (
-    QEasingCurve, QMimeData, QPoint, QPointF, QPropertyAnimation, QRect,
+    QEasingCurve, QFileSystemWatcher, QMimeData, QPoint, QPointF, QPropertyAnimation, QRect,
     QEvent, QParallelAnimationGroup, QRectF, QSize, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import (
@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QFileDialog, QFrame, QGraphicsOpacityEffect,
     QGridLayout, QHeaderView, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
     QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter,
-    QStyledItemDelegate, QTableWidget, QTableWidgetItem, QToolBar,
+    QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem, QToolBar,
     QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -63,6 +63,7 @@ from .view_state import (
 )
 
 ABNORMAL_CELL_ROLE = Qt.UserRole + 41
+EDITED_CELL_ROLE = Qt.UserRole + 42
 
 STATE_TEXT = {
     "disconnected": "未连接",
@@ -379,6 +380,58 @@ class CardBoard(QWidget):
 class DeviceCellDelegate(QStyledItemDelegate):
     """Identity rails, current-row marker and execution-status pills."""
 
+    editingStarted = Signal()
+    editingFinished = Signal()
+
+    def createEditor(self, parent, option, index):
+        editor = super().createEditor(parent, option, index)
+        if isinstance(editor, QLineEdit):
+            editor.setObjectName("cellEditor")
+            editor.setFrame(False)
+            editor.setStyleSheet(
+                "QLineEdit#cellEditor {"
+                " font-size:12px; font-weight:600;"
+                " font-family:'Cascadia Mono','Consolas',monospace;"
+                " color:#182235; background:#FFFFFF;"
+                " border:1px solid #316CF4; border-radius:4px;"
+                " padding:0 5px;"
+                " selection-background-color:#2F6FED;"
+                " selection-color:#FFFFFF; }"
+                "QLineEdit#cellEditor:focus {"
+                " border:1px solid #316CF4; border-radius:4px;"
+                " background:#FFFFFF; padding:0 5px;"
+                " selection-background-color:#2F6FED;"
+                " selection-color:#FFFFFF; }"
+            )
+            palette = editor.palette()
+            palette.setColor(QPalette.Highlight, QColor("#2F6FED"))
+            palette.setColor(QPalette.HighlightedText, QColor("#FFFFFF"))
+            editor.setPalette(palette)
+            alignment = index.data(Qt.TextAlignmentRole)
+            editor.setAlignment(
+                Qt.Alignment(alignment) if alignment is not None
+                else Qt.AlignLeft | Qt.AlignVCenter
+            )
+            editor.setTextMargins(4, 0, 4, 0)
+            editor.setFixedHeight(max(22, option.rect.height() - 3))
+            QTimer.singleShot(0, editor.selectAll)
+        self.editingStarted.emit()
+        return editor
+
+    def updateEditorGeometry(self, editor, option, index):
+        rect = option.rect
+        height = min(max(22, rect.height() - 3), 26)
+        hint = editor.sizeHint().width()
+        width = min(max(96, hint), max(96, rect.width() - 4))
+        alignment = index.data(Qt.TextAlignmentRole)
+        right = bool(alignment is not None and int(alignment) & int(Qt.AlignRight))
+        x = rect.right() - width - 2 if right else rect.left() + 2
+        editor.setGeometry(x, rect.top() + 1, width, height)
+
+    def destroyEditor(self, editor, index):
+        self.editingFinished.emit()
+        super().destroyEditor(editor, index)
+
     STATUS_COLORS = {
         "pending": ("#F2F4F7", "#475467"),
         "running": ("#EFF4FF", "#1D4ED8"),
@@ -399,7 +452,22 @@ class DeviceCellDelegate(QStyledItemDelegate):
         self.hover_column = -1
 
     def paint(self, painter: QPainter, option, index) -> None:
-        super().paint(painter, option, index)
+        if index.data(EDITED_CELL_ROLE):
+            # Draw the corrected cell explicitly: row selection must not hide
+            # the orange "edited" text colour.
+            painter.save()
+            selected = bool(option.state & QStyle.State_Selected)
+            painter.fillRect(option.rect,
+                             QColor("#E8F1FF") if selected else QColor("#FFFFFF"))
+            painter.setPen(QColor("#B54708"))
+            align = index.data(Qt.TextAlignmentRole)
+            alignment = Qt.Alignment(int(align)) if align is not None else (
+                Qt.AlignLeft | Qt.AlignVCenter)
+            text = str(index.data(Qt.DisplayRole) or "")
+            painter.drawText(option.rect.adjusted(9, 0, -9, 0), alignment, text)
+            painter.restore()
+        else:
+            super().paint(painter, option, index)
         if index.data(ABNORMAL_CELL_ROLE):
             painter.save()
             # Paint explicitly as well: some item-view styles otherwise make
@@ -1707,7 +1775,17 @@ class MainWindow(QMainWindow):
         self._trend_history: dict[str, deque[TrendPoint]] = {}
         self._source_pick_device_id: str | None = None
         self._pending_edits: dict[tuple[str, int, str], object] = {}
+        self._edited_cells: set[tuple[str, int, str]] = set()
         self._suspend_item_changes = False
+        self._table_edit_active = False
+        self._source_linked = False
+        self._source_sync_guard = 0.0
+        self._source_watcher = QFileSystemWatcher(self)
+        self._source_watcher.fileChanged.connect(self._on_source_file_changed)
+        self._source_reload_timer = QTimer(self)
+        self._source_reload_timer.setSingleShot(True)
+        self._source_reload_timer.setInterval(350)
+        self._source_reload_timer.timeout.connect(self._reload_linked_source)
         self._header_source_letters: list[str | None] = []
         self._identity_known = bool(cfg.ui_scan_confirmed or demo)
         self._manual_edit_active = False
@@ -1862,27 +1940,41 @@ class MainWindow(QMainWindow):
         self.column_btn.setIcon(icon("eye", "#475467", 16))
         self.column_btn.setIconSize(QSize(16, 16))
         self.column_btn.setAutoRaise(True)
+        self.column_btn.setFixedSize(24, 24)
+        self.column_btn.setStyleSheet(
+            "QToolButton { border:none; padding:0; margin:0; }"
+            "QToolButton:hover { background:#F2F4F7; border-radius:4px; }"
+        )
         self.column_btn.setToolTip("显示列 · 选择工况表中可见的列")
         self.column_btn.clicked.connect(self._reopen_import_preview)
         self.condition_header.trailing.addWidget(self.column_btn)
-        self.save_btn = QToolButton()
-        self.save_btn.setText("")
-        self.save_btn.setObjectName("quietButton")
-        self.save_btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
-        self.save_btn.setIcon(icon("save", "#316CF4", 16))
-        self.save_btn.setIconSize(QSize(16, 16))
-        self.save_btn.setAutoRaise(True)
-        self.save_btn.setToolTip("保存修改到源 Excel")
-        self.save_btn.clicked.connect(self.save_pending_edits)
-        self.save_btn.hide()
-        self.condition_header.trailing.addWidget(self.save_btn)
+        self.link_btn = QToolButton()
+        self.link_btn.setText("链接")
+        self.link_btn.setObjectName("linkButton")
+        self.link_btn.setCheckable(True)
+        self.link_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.link_btn.setFixedSize(44, 24)
+        self.link_btn.setToolTip("未链接源 Excel")
+        self.link_btn.setStyleSheet(
+            "QToolButton#linkButton { border:1px solid #D0D5DD;"
+            " border-radius:5px; background:#FFFFFF; color:#667085;"
+            " padding:0 5px; font-size:10.5px; font-weight:600; }"
+            "QToolButton#linkButton:hover { background:#F9FAFB; }"
+            "QToolButton#linkButton:checked { background:#EAF2FF;"
+            " border-color:#9DBBFF; color:#175CD3; }"
+        )
+        self.link_btn.toggled.connect(self.toggle_source_link)
+        self.condition_header.trailing.addWidget(self.link_btn)
         ll.addWidget(self.condition_header)
 
         self.table = QTableWidget(0, 0)
         header = DeviceHeaderView(self.table)
         self.table.setHorizontalHeader(header)
         header.hoverSection.connect(self._set_pick_hover)
-        self.table.setItemDelegate(DeviceCellDelegate(self.table))
+        delegate = DeviceCellDelegate(self.table)
+        self.table.setItemDelegate(delegate)
+        delegate.editingStarted.connect(lambda: self._on_table_edit_state(True))
+        delegate.editingFinished.connect(lambda: self._on_table_edit_state(False))
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setSelectionMode(QTableWidget.SingleSelection)
@@ -2591,10 +2683,17 @@ class MainWindow(QMainWindow):
                            letter: str, allowed: bool = True) -> None:
         item.setFlags(item.flags() & ~Qt.ItemIsEditable)
         item.setData(ABNORMAL_CELL_ROLE, False)
+        item.setData(EDITED_CELL_ROLE, False)
         item.setToolTip("")
         if not allowed:
             return
         mappings = self._mappings_for_letter(letter)
+        edited_key = (cond.sheet, cond.source_row, letter.upper())
+        number, status = _parse_number(cond.source_values.get(letter))
+        item.setTextAlignment(
+            (Qt.AlignRight | Qt.AlignVCenter) if status == "ok"
+            else (Qt.AlignLeft | Qt.AlignVCenter)
+        )
         if mappings:
             device, mapping = mappings[0]
             color = self._device_color(device.id)
@@ -2616,6 +2715,13 @@ class MainWindow(QMainWindow):
             item.setToolTip(
                 item.toolTip() + "\n异常单元格（双击编辑）：\n"
                 + "\n".join(anomalies[:4])
+            )
+        elif edited_key in self._edited_cells:
+            item.setForeground(QColor("#B54708"))
+            item.setData(EDITED_CELL_ROLE, True)
+            item.setFlags(item.flags() | Qt.ItemIsEditable)
+            item.setToolTip(
+                item.toolTip() + "\n已修正（橙色）；双击可继续修改。"
             )
 
     def _refresh_cell_styles(self) -> None:
@@ -2861,31 +2967,77 @@ class MainWindow(QMainWindow):
         cond.source_values[letter] = text if text.strip() else None
         key = (cond.sheet, cond.source_row, letter.upper())
         self._pending_edits[key] = cond.source_values[letter]
+        self._edited_cells.add(key)
         mappings = self._mappings_for_letter(letter)
         for device, _mapping in mappings:
             self._revalidate_device_mapping(device.id)
+        if self._source_linked:
+            self._sync_pending_to_source()
         self._refresh_cell_styles()
         self._update_dirty_indicator()
         anomalies = len(self._cell_anomalies(cond, letter))
+        scope = (
+            "已同步到源 Excel。" if self._source_linked
+            else "未链接源 Excel，修改仅本次会话生效。"
+        )
         self._append_log(
             "INFO",
             f"编辑 {cond.sheet} 第 {cond.source_row} 行 {letter} 列"
-            + (f"；仍有 {anomalies} 项异常。" if anomalies else "；数值已通过检查。"),
+            + (f"；仍有 {anomalies} 项异常。" if anomalies else "；数值已通过检查。")
+            + scope,
         )
 
-    def _update_dirty_indicator(self) -> None:
-        if hasattr(self, "save_btn"):
-            self.save_btn.setVisible(bool(self._pending_edits))
+    def _on_table_edit_state(self, active: bool) -> None:
+        self._table_edit_active = bool(active)
+        for shortcut in getattr(self, "_shortcuts", []):
+            key = shortcut.key().toString()
+            if key in ("Return", "Enter"):
+                shortcut.setEnabled(not active)
 
-    def save_pending_edits(self) -> None:
-        if not self._pending_edits:
+    def _update_dirty_indicator(self) -> None:
+        self._update_link_button()
+
+    def _update_link_button(self) -> None:
+        if not hasattr(self, "link_btn"):
             return
+        self.link_btn.blockSignals(True)
+        self.link_btn.setChecked(self._source_linked)
+        self.link_btn.setText("链接")
+        self.link_btn.setToolTip(
+            "已链接源 Excel，双向实时同步" if self._source_linked
+            else "未链接源 Excel；点击建立双向同步"
+        )
+        self.link_btn.blockSignals(False)
+
+    def toggle_source_link(self, checked: bool) -> None:
+        path = (self.workbook.path if self.workbook else self.cfg.excel.path) or ""
+        if checked and not path:
+            self._source_linked = False
+            self._update_link_button()
+            return
+        self._source_linked = bool(checked)
+        self._source_sync_guard = time.monotonic() + 0.8
+        if self._source_linked:
+            self._source_watcher.addPath(path)
+            if self._pending_edits:
+                self._sync_pending_to_source()
+            self._append_log(
+                "INFO", f"已链接源 Excel：{path}；双向实时同步开启。"
+            )
+        else:
+            for watched in self._source_watcher.files():
+                self._source_watcher.removePath(watched)
+            self._append_log("INFO", "已取消源 Excel 链接；双向同步停止。")
+        self._update_link_button()
+
+    def _sync_pending_to_source(self) -> bool:
+        if not self._pending_edits:
+            return True
         path = (self.workbook.path if self.workbook else self.cfg.excel.path) or ""
         if not path:
-            FlatMessageDialog.show_message(
-                self, "无法保存", "没有可写的 Excel 文件路径。"
-            )
-            return
+            self._append_log("ERROR", "链接同步失败：没有 Excel 文件路径。")
+            return False
+        count = len(self._pending_edits)
         try:
             wb = openpyxl.load_workbook(
                 path, data_only=False, keep_vba=path.lower().endswith(".xlsm")
@@ -2905,15 +3057,68 @@ class MainWindow(QMainWindow):
                 ).value = value
             wb.save(path)
         except Exception as exc:
-            FlatMessageDialog.show_message(
-                self, "保存失败",
-                f"无法写回源 Excel：{exc}\n\n如果文件正被 Excel 打开，请先关闭后重试。",
-            )
-            return
-        count = len(self._pending_edits)
+            self._append_log("ERROR", f"链接同步失败（表 → Excel）：{exc}")
+            return False
         self._pending_edits.clear()
-        self._update_dirty_indicator()
-        self._append_log("INFO", f"已将 {count} 处修改写回源 Excel：{path}")
+        self._source_sync_guard = time.monotonic() + 1.0
+        self._append_log(
+            "INFO", f"链接同步：表 → 源 Excel，{count} 处修改。"
+        )
+        return True
+
+    def _on_source_file_changed(self, path: str) -> None:
+        if not self._source_linked:
+            return
+        # Coalesce bursts and always retry after the write guard expires;
+        # dropping the event here would lose the external save entirely.
+        self._source_reload_timer.start(400)
+
+    def _reload_linked_source(self) -> None:
+        if not self._source_linked or self.workbook is None:
+            return
+        path = self.workbook.path or self.cfg.excel.path
+        if not path:
+            return
+        remaining = self._source_sync_guard - time.monotonic()
+        if remaining > 0:
+            self._source_reload_timer.start(int(remaining * 1000) + 60)
+            return
+        try:
+            data = load_workbook_data(self.cfg.excel, path, self.cfg.devices)
+        except ExcelLoadError as exc:
+            self._append_log("ERROR", f"链接同步失败（Excel → 表）：{exc}")
+            return
+        old_sheet = (
+            self.conditions[self.current_index].sheet
+            if 0 <= self.current_index < len(self.conditions) else ""
+        )
+        old_row = (
+            self.conditions[self.current_index].source_row
+            if 0 <= self.current_index < len(self.conditions) else None
+        )
+        self.workbook = data
+        self.conditions = self._filtered_conditions(self._sheet_visible_columns)
+        self._pending_edits.clear()
+        self._rebuild_table_columns(populate=False)
+        self._populate_table()
+        target = 0
+        if old_row is not None:
+            for i, cond in enumerate(self.conditions):
+                if cond.sheet == old_sheet and cond.source_row == old_row:
+                    target = i
+                    break
+        if self.conditions:
+            self.select_index(min(target, len(self.conditions) - 1))
+        self._update_header()
+        self._update_progress()
+        self._update_actions()
+        self._source_sync_guard = time.monotonic() + 0.8
+        if path not in self._source_watcher.files():
+            self._source_watcher.addPath(path)
+        self._append_log(
+            "INFO",
+            f"链接同步：源 Excel → 表，已重新载入 {len(self.conditions)} 条工况。",
+        )
 
     def select_index(self, index: int) -> None:
         if not self.conditions:
@@ -2992,7 +3197,11 @@ class MainWindow(QMainWindow):
         self.workbook = data
         self.conditions = data.conditions
         self._pending_edits.clear()
-        self._update_dirty_indicator()
+        self._edited_cells.clear()
+        self._source_linked = False
+        for watched in self._source_watcher.files():
+            self._source_watcher.removePath(watched)
+        self._update_link_button()
         self._trend_history.clear()
         self.supply_monitor.reset()
         self._supply_warnings.clear()
@@ -3312,7 +3521,7 @@ class MainWindow(QMainWindow):
             self._status_detail = "应用失败"
             self._set_state("fault", "应用失败")
             self._refresh_row_states()
-            QMessageBox.critical(self, "应用失败", result.message)
+            FlatMessageDialog.show_message(self, "应用失败", result.message)
         self._update_actions()
 
     def on_shut_finished(self, result: ShutResult) -> None:
@@ -3327,7 +3536,7 @@ class MainWindow(QMainWindow):
         self._status_detail = "已全部归零" if result.success else "归零失败"
         self._set_state("shut" if result.success else "fault", result.message)
         if not result.success:
-            QMessageBox.warning(self, "归零结果", result.message)
+            FlatMessageDialog.show_message(self, "归零结果", result.message)
         self._refresh_row_states()
         self._update_header()
         self._update_actions()
@@ -3374,21 +3583,18 @@ class MainWindow(QMainWindow):
             self.apply_current()
 
     def apply_current(self) -> None:
+        if self._table_edit_active:
+            return
         if self.read_only:
             QMessageBox.information(self, "只读安全模式", "只读模式下不能写任何流量设定。")
             return
         if not self.conditions:
             return
-        if self._pending_edits:
-            FlatMessageDialog.show_message(
-                self, "还有未保存修改",
-                "请先点击眼睛图标后的保存按钮，把修改写回源 Excel，再应用工况。",
-            )
-            return
         cond = self.conditions[self.current_index]
         if cond.errors:
             FlatMessageDialog.show_message(
-                self, "工况有错误", "\n".join(cond.errors[:8])
+                self, "工况有错误",
+                "\n".join(cond.errors[:8]) + "\n\n双击异常单元格可进行修改。",
             )
             return
         if not self.worker or not self.connected:
