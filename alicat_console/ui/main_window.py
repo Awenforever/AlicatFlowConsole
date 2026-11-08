@@ -1967,6 +1967,11 @@ class MainWindow(QMainWindow):
         self.cfg = cfg
         self.setWindowIcon(alicat_mark_icon(64))
         self.demo = demo
+        if demo:
+            # Demo hardware has no manual association step; keep all template
+            # mappings active in memory only.
+            for mapping in self.cfg.excel.mappings:
+                mapping.associated = True
         self.read_only = read_only
         self.session = SessionLogger()
         self.experiment_stats = ExperimentStats()
@@ -4049,7 +4054,7 @@ class MainWindow(QMainWindow):
                 self.applied_index = target_index
                 self.applied_history.add(target_index)
             self._record_experiment_apply()
-            detail = f"最近应用 #{target_index + 1 if target_index is not None else '—'}"
+            detail = f"上次下发 #{target_index + 1 if target_index is not None else '—'}"
             detail += f" · {result.duration_ms:.0f} ms"
             if result.skew_ms is not None:
                 detail += f" · 首尾差 {result.skew_ms:.0f} ms"
@@ -4672,8 +4677,6 @@ class MainWindow(QMainWindow):
         if not dialog.exec():
             return
         self.cfg = dialog.cfg
-        for mapping in self.cfg.excel.mappings:
-            mapping.associated = True
         was_connected = bool(self.worker)
         if self.worker:
             self.stop_worker()
@@ -5047,9 +5050,14 @@ class MainWindow(QMainWindow):
             )
             self.status_strip.poll_label.setText(f"轮询: {poll} ms")
             detail_text = self._status_detail or ""
-            if detail_text.startswith("最近应用"):
+            if detail_text.startswith("上次下发"):
                 parts = [p.strip() for p in detail_text.split(" · ")]
-                apply_part = parts[0].replace("最近应用 ", "最近应用: ")
+                apply_part = "上次下发"
+                if not (
+                    self.applied_index is not None
+                    and self.applied_index == self.current_index
+                ):
+                    apply_part = parts[0].replace("上次下发 ", "上次下发: ")
                 if len(parts) > 1 and "ms" in parts[1]:
                     apply_part = f"{apply_part} · {parts[1]}"
                 self.status_strip.apply_label.setText(apply_part)
@@ -5057,7 +5065,7 @@ class MainWindow(QMainWindow):
                 skew_part = skew_part.replace("首尾差 ", "首尾差: ")
                 self.status_strip.skew_label.setText(skew_part or "首尾差: —")
             else:
-                self.status_strip.apply_label.setText("最近应用: —")
+                self.status_strip.apply_label.setText("上次下发: —")
                 self.status_strip.skew_label.setText("首尾差: —")
         log_dir = getattr(self.session, "dir", "")
         self.state_label.setToolTip(

@@ -273,6 +273,8 @@ def _load_blocked(wb: Any, selected: list[str], cfg: ExcelConfig,
 
         flow_cols = {}
         for mapping in cfg.mappings:
+            if not mapping.associated:
+                continue
             col = _column_index(mapping.column)
             if col is None:
                 errors.append(f"映射列 {mapping.column!r} 无效。")
@@ -304,7 +306,7 @@ def _load_blocked(wb: Any, selected: list[str], cfg: ExcelConfig,
                 invalid_values: dict[str, str] = {}
                 row_has_data = False
                 for mapping in cfg.mappings:
-                    if not mapping.enabled:
+                    if not mapping.enabled or not mapping.associated:
                         continue
                     col = flow_cols.get(mapping.device_id)
                     if col is None:
@@ -331,7 +333,7 @@ def _load_blocked(wb: Any, selected: list[str], cfg: ExcelConfig,
                     pressure = _parse_pressure(None, sheet_name)
 
                 for mapping in cfg.mappings:
-                    if not mapping.enabled:
+                    if not mapping.enabled or not mapping.associated:
                         continue
                     raw = raw_values.get(mapping.device_id)
                     raw_out[mapping.device_id] = raw
@@ -453,7 +455,7 @@ def _load_flat(wb: Any, selected: list[str], cfg: ExcelConfig,
             invalid_values: dict[str, str] = {}
             row_has_data = False
             for mapping in cfg.mappings:
-                if not mapping.enabled:
+                if not mapping.enabled or not mapping.associated:
                     continue
                 col = _column_index(mapping.column)
                 if col is None:
@@ -493,7 +495,7 @@ def _load_flat(wb: Any, selected: list[str], cfg: ExcelConfig,
             targets: dict[str, float] = {}
             raw_out: dict[str, float | None] = {}
             for mapping in cfg.mappings:
-                if not mapping.enabled:
+                if not mapping.enabled or not mapping.associated:
                     continue
                 raw = raw_values.get(mapping.device_id)
                 raw_out[mapping.device_id] = raw

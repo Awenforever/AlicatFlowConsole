@@ -75,6 +75,8 @@ class ExcelTests(unittest.TestCase):
     @unittest.skipUnless(SOURCE.exists(), "source workbook not present")
     def test_blocked_source(self) -> None:
         cfg = default_config()
+        for mapping in cfg.excel.mappings:
+            mapping.associated = True
         data = load_workbook_data(cfg.excel, str(SOURCE), cfg.devices)
         self.assertEqual(len(data.conditions), 318)
         self.assertEqual(data.stats["blocks"], 24)
@@ -96,10 +98,10 @@ class ExcelTests(unittest.TestCase):
         cfg.excel.sequence_column = "E"
         cfg.excel.condition_id_column = "A"
         cfg.excel.mappings = [
-            MappingConfig(device_id="ch4_main", column="F"),
-            MappingConfig(device_id="c2h4_500", column="G"),
-            MappingConfig(device_id="n2_250", column="H"),
-            MappingConfig(device_id="ch4_coflow", column="I"),
+            MappingConfig(device_id="ch4_main", column="F", associated=True),
+            MappingConfig(device_id="c2h4_500", column="G", associated=True),
+            MappingConfig(device_id="n2_250", column="H", associated=True),
+            MappingConfig(device_id="ch4_coflow", column="I", associated=True),
         ]
         data = load_workbook_data(cfg.excel, str(FLAT), cfg.devices)
         self.assertEqual(len(data.conditions), 318)

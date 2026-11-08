@@ -300,9 +300,9 @@ class SettingsDialog(QDialog):
         form.addRow("工况 ID 列（可选）", self.condition_col)
         layout.addLayout(form)
 
-        self.mapping_table = QTableWidget(0, 6)
+        self.mapping_table = QTableWidget(0, 7)
         self.mapping_table.setHorizontalHeaderLabels([
-            "设备", "来源列", "表头文字", "倍率", "偏移", "空值策略",
+            "设备", "关联", "来源列", "表头文字", "倍率", "偏移", "空值策略",
         ])
         self.mapping_table.verticalHeader().setVisible(False)
         self.mapping_table.setWordWrap(False)
@@ -312,15 +312,17 @@ class SettingsDialog(QDialog):
         header = self.mapping_table.horizontalHeader()
         header.setMinimumSectionSize(70)
         header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.Stretch)
-        for column in (3, 4, 5):
+        header.setSectionResizeMode(3, QHeaderView.Stretch)
+        for column in (4, 5, 6):
             header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
-        header_item = self.mapping_table.horizontalHeaderItem(1)
+        header_item = self.mapping_table.horizontalHeaderItem(2)
         if header_item:
             header_item.setToolTip("每台设备可独立选择任意来源列，表格/卡片颜色与这里一致")
         layout.addWidget(QLabel(
-            "列映射：每台设备可独立选择任意来源列；表格/卡片中的颜色与这里一致。"
+            "列映射：只有勾选“关联”的设备才会读取该列并参与应用；"
+            "未勾选的设备不会收到任何设定值。"
         ))
         layout.addWidget(self.mapping_table)
         note = QLabel(
@@ -364,6 +366,13 @@ class SettingsDialog(QDialog):
         id_item.setToolTip(f"内部键：{device_id}（软件维护，不需要编辑）")
         id_item.setBackground(tint(device_color(max(0, device_index)), 0.82))
         self.mapping_table.setItem(row, 0, id_item)
+        assoc_item = QTableWidgetItem("")
+        assoc_item.setFlags(
+            Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable
+        )
+        assoc_item.setCheckState(Qt.Checked if m.associated else Qt.Unchecked)
+        assoc_item.setToolTip("只有已关联的设备才会读取该列并参与应用")
+        self.mapping_table.setItem(row, 1, assoc_item)
         combo = QComboBox()
         choices = list(self.available_columns)
         if m.column not in [c[0] for c in choices]:
@@ -375,16 +384,16 @@ class SettingsDialog(QDialog):
             combo.setCurrentIndex(idx)
         combo.setToolTip(dict(self.available_columns).get(m.column, m.header))
         combo.setMinimumWidth(220)
-        self.mapping_table.setCellWidget(row, 1, combo)
-        self.mapping_table.setItem(row, 2, _item(m.header, False))
-        self.mapping_table.setItem(row, 3, _item(m.scale))
-        self.mapping_table.setItem(row, 4, _item(m.offset))
-        self.mapping_table.setItem(row, 5, _item(m.blank))
+        self.mapping_table.setCellWidget(row, 2, combo)
+        self.mapping_table.setItem(row, 3, _item(m.header, False))
+        self.mapping_table.setItem(row, 4, _item(m.scale))
+        self.mapping_table.setItem(row, 5, _item(m.offset))
+        self.mapping_table.setItem(row, 6, _item(m.blank))
 
         def sync_header(_idx: int, r: int = row, cb: QComboBox = combo) -> None:
             letter = cb.currentData()
             header = dict(self.available_columns).get(letter, "")
-            item = self.mapping_table.item(r, 2)
+            item = self.mapping_table.item(r, 3)
             if item:
                 item.setText(header)
             cb.setToolTip(header)
@@ -393,7 +402,7 @@ class SettingsDialog(QDialog):
     def _default_mapping_column(self) -> str:
         used = set()
         for row in range(self.mapping_table.rowCount()):
-            combo = self.mapping_table.cellWidget(row, 1)
+            combo = self.mapping_table.cellWidget(row, 2)
             if isinstance(combo, QComboBox) and combo.currentData():
                 used.add(str(combo.currentData()).upper())
         for letter, _header in self.available_columns:
@@ -503,11 +512,12 @@ class SettingsDialog(QDialog):
             def text(col: int) -> str:
                 item = self.mapping_table.item(row, col)
                 return item.text().strip() if item else ""
-            combo = self.mapping_table.cellWidget(row, 1)
+            combo = self.mapping_table.cellWidget(row, 2)
             column = combo.currentData() if isinstance(combo, QComboBox) else None
-            column = str(column or text(1) or "A").upper()
-            header = dict(self.available_columns).get(column, text(2))
+            column = str(column or text(2) or "A").upper()
+            header = dict(self.available_columns).get(column, text(3))
             id_item = self.mapping_table.item(row, 0)
+            assoc_item = self.mapping_table.item(row, 1)
             device_id = (
                 id_item.data(Qt.UserRole) if id_item and id_item.data(Qt.UserRole)
                 else text(0)
@@ -516,9 +526,12 @@ class SettingsDialog(QDialog):
                 device_id=device_id,
                 column=column,
                 header=header,
-                scale=float(text(3) or "1"),
-                offset=float(text(4) or "0"),
-                blank=text(5) or "error",
+                scale=float(text(4) or "1"),
+                offset=float(text(5) or "0"),
+                blank=text(6) or "error",
+                associated=bool(
+                    assoc_item and assoc_item.checkState() == Qt.Checked
+                ),
             ))
         new = copy.deepcopy(self.cfg)
         new.ports = ports
