@@ -16,8 +16,9 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
-    QCursor, QAction, QColor, QDrag, QFont, QIcon, QKeySequence, QPainter,
-    QPainterPath, QPalette, QPen, QPixmap, QPolygonF, QShortcut,
+    QBrush, QCursor, QAction, QColor, QDrag, QFont, QIcon, QKeySequence,
+    QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap,
+    QPolygonF, QShortcut,
 )
 import openpyxl
 from openpyxl.utils import column_index_from_string
@@ -430,7 +431,7 @@ class SheetRail(QWidget):
 
     def _group_at(self, y: float) -> int:
         groups = self._groups()
-        gap = 5
+        gap = 9
         step = 3 + gap
         top = (self.height() - (len(groups) * step - gap)) / 2.0
         for order in range(len(groups)):
@@ -476,7 +477,7 @@ class SheetRail(QWidget):
         painter.setRenderHint(QPainter.Antialiasing, True)
         current = getattr(self.window_ref, "current_index", 0)
         count = len(groups)
-        gap = 5
+        gap = 9
         step = 3 + gap
         top = (self.height() - (count * step - gap)) / 2.0
         for order, (sheet, first, last) in enumerate(groups):
@@ -503,7 +504,7 @@ class SheetRail(QWidget):
         groups = self._groups()
         if not groups:
             return
-        gap = 5
+        gap = 9
         step = 3 + gap
         top = (self.height() - (len(groups) * step - gap)) / 2.0
         y = event.position().y()
@@ -687,6 +688,15 @@ class DeviceCellDelegate(QStyledItemDelegate):
             right = min(option.rect.right(), end)
             if right > left:
                 y = option.rect.center().y()
+                base = QColor("#98A2B3")
+                gradient = QLinearGradient(start, y, end, y)
+                gradient.setColorAt(0.0, QColor(base.red(), base.green(), base.blue(), 0))
+                gradient.setColorAt(0.2, QColor(base.red(), base.green(), base.blue(), 205))
+                gradient.setColorAt(0.8, QColor(base.red(), base.green(), base.blue(), 205))
+                gradient.setColorAt(1.0, QColor(base.red(), base.green(), base.blue(), 0))
+                pen = QPen(QBrush(gradient), 3.0)
+                pen.setCapStyle(Qt.RoundCap)
+                painter.setPen(pen)
                 painter.drawLine(QPointF(left, y), QPointF(right, y))
             painter.restore()
             return

@@ -280,7 +280,8 @@ class Engine:
             snap = self.snapshots.get(device.id)
             target = condition.targets.get(device.id)
             if target is None:
-                errors.append(f"{device.id}: 当前工况没有目标值。")
+                # Device has no associated source column in this workbook;
+                # it is intentionally not part of this condition.
                 continue
             if not math.isfinite(target):
                 errors.append(f"{device.id}: 目标值不是有限数字。")
@@ -325,7 +326,24 @@ class Engine:
                 errors.append(
                     f"{device.id}: 设备单位 {snap.unit_label} 与配置 {device.unit} 不一致。"
                 )
-        return errors, warnings
+        return (
+            [self._humanize(message) for message in errors],
+            [self._humanize(message) for message in warnings],
+        )
+
+    def _device_name(self, device) -> str:
+        snap = self.snapshots.get(device.id)
+        gas = snap.gas if snap and snap.gas else ""
+        if device.unit_id:
+            return f"Unit {device.unit_id}" + (f" · {gas}" if gas else "")
+        return device.label or device.id
+
+    def _humanize(self, message: str) -> str:
+        for device in self.cfg.devices:
+            name = self._device_name(device)
+            message = message.replace(f"{device.id}:", f"{name}:")
+            message = message.replace(f"{device.id} ", f"{name} ")
+        return message
 
     # ------------------------------------------------------------------
     # apply / shut
@@ -345,7 +363,7 @@ class Engine:
 
         # If a previous Shut used HC, cancel the hold before applying.
         for device in self.cfg.devices:
-            if not device.enabled:
+            if not device.enabled or device.id not in condition.targets:
                 continue
             snap = self.snapshots.get(device.id)
             if snap and ("HLD" in snap.status):
@@ -374,7 +392,8 @@ class Engine:
 
         targets = [
             (d, round_to_decimals(float(condition.targets[d.id]), d.decimals))
-            for d in self.cfg.devices if d.enabled
+            for d in self.cfg.devices
+            if d.enabled and d.id in condition.targets
         ]
         rounded = [
             f"{d.id} {float(condition.targets[d.id]):g}→{target:g}"

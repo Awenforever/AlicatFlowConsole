@@ -274,8 +274,8 @@ GLASS_STYLE = """
         padding: 3px 9px; font-size: 10.5px; font-weight: 600;
     }
     QLabel#statusModePill {
-        background: #EEF4FF; color: #2457C5; border-radius: 9px;
-        padding: 3px 9px; font-size: 10.5px; font-weight: 600;
+        background: transparent; color: #475467;
+        padding: 0; font-size: 11px; font-weight: 600;
     }
     QLabel#statusSafetyPill {
         background: #FFFAEB; color: #B54708; border-radius: 9px;
