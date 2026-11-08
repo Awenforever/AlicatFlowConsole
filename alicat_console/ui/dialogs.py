@@ -1230,7 +1230,6 @@ class ExcelImportDialog(QDialog):
             self.stack.addWidget(page)
             self.sheet_tabs.addTab(sheet)
         self.sheet_tabs.currentChanged.connect(self.stack.setCurrentIndex)
-        layout.addWidget(self.stack, 1)
         tab_row = QHBoxLayout()
         tab_row.setContentsMargins(0, 0, 0, 0)
         tab_row.setSpacing(6)
@@ -1252,7 +1251,8 @@ class ExcelImportDialog(QDialog):
         tab_row.addWidget(self.inherit_btn)
         tab_row.addStretch(1)
         layout.addLayout(tab_row)
-        layout.addSpacing(8)
+        layout.addWidget(self.stack, 1)
+        layout.addSpacing(10)
 
         actions = QHBoxLayout()
         self.sheet_all = QPushButton("当前表全选")
@@ -1295,18 +1295,17 @@ class ExcelImportDialog(QDialog):
                 background: #FFFFFF; color: #475467; border: none;
                 border-bottom: 1px solid #EEF2F6; padding: 4px 6px;
             }
+            QTabBar { background: transparent; }
             QTabBar::tab {
-                background: transparent; color: #667085; padding: 7px 14px;
+                background: #F2F4F7; color: #667085; padding: 8px 16px;
                 border: none; border-bottom: 2px solid transparent;
-                font-size: 12px;
+                border-radius: 0; font-size: 12px; margin-right: 2px;
             }
-            QTabBar::tab:hover { background: #EEF4FA; color: #344054; }
+            QTabBar::tab:hover { background: #EAF0F7; color: #344054; }
             QTabBar::tab:selected {
                 color: #101828; font-weight: 600;
                 background: #FFFFFF;
-                border: 1px solid #E4E7EC;
                 border-bottom: 2px solid #316CF4;
-                border-radius: 8px 8px 0 0;
                 margin-bottom: -1px;
             }
             QToolButton#inheritButton {

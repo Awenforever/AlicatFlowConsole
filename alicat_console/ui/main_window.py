@@ -12,7 +12,8 @@ from typing import Any
 from PySide6.QtCore import (
     QEasingCurve, QFileSystemWatcher, QMimeData, QPoint, QPointF,
     QPropertyAnimation, QRect, QEvent, QParallelAnimationGroup,
-    QSequentialAnimationGroup, QRectF, QSize, Qt, QTimer, Signal,
+    QSequentialAnimationGroup, QRectF, QSize, Qt, QTimer, QVariantAnimation,
+    Signal,
 )
 from PySide6.QtGui import (
     QCursor, QAction, QColor, QDrag, QFont, QIcon, QKeySequence, QPainter,
@@ -67,6 +68,7 @@ from .view_state import (
 
 ABNORMAL_CELL_ROLE = Qt.UserRole + 41
 EDITED_CELL_ROLE = Qt.UserRole + 42
+SPACER_ROLE = Qt.UserRole + 43
 
 STATE_TEXT = {
     "disconnected": "未连接",
@@ -415,6 +417,45 @@ class SheetRail(QWidget):
         self.setFixedWidth(self.WIDTH)
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip("按 sheet 跳转")
+        self.setMouseTracking(True)
+        self._hover_index = -1
+        self._hover_t = 0.0
+        self._hover_anim = QVariantAnimation(self)
+        self._hover_anim.setDuration(140)
+        self._hover_anim.valueChanged.connect(self._on_hover_value)
+
+    def _on_hover_value(self, value) -> None:
+        self._hover_t = float(value)
+        self.update()
+
+    def _group_at(self, y: float) -> int:
+        groups = self._groups()
+        gap = 5
+        step = 3 + gap
+        top = (self.height() - (len(groups) * step - gap)) / 2.0
+        for order in range(len(groups)):
+            center = top + order * step + 1.5
+            if abs(y - center) <= 7:
+                return order
+        return -1
+
+    def mouseMoveEvent(self, event) -> None:
+        order = self._group_at(event.position().y())
+        if order != self._hover_index:
+            self._hover_index = order
+            self._hover_anim.stop()
+            self._hover_anim.setStartValue(self._hover_t)
+            self._hover_anim.setEndValue(1.0 if order >= 0 else 0.0)
+            self._hover_anim.start()
+
+    def leaveEvent(self, event) -> None:
+        if self._hover_index != -1:
+            self._hover_index = -1
+            self._hover_anim.stop()
+            self._hover_anim.setStartValue(self._hover_t)
+            self._hover_anim.setEndValue(0.0)
+            self._hover_anim.start()
+        super().leaveEvent(event)
 
     def _groups(self):
         conditions = getattr(self.window_ref, "conditions", []) or []
@@ -441,11 +482,22 @@ class SheetRail(QWidget):
         for order, (sheet, first, last) in enumerate(groups):
             y = top + order * step + 1.5
             active = first <= current <= last
-            color = QColor("#316CF4" if active else "#CBD5E1")
-            pen = QPen(color, 3.0)
+            base = QColor("#316CF4" if active else "#CBD5E1")
+            if order == self._hover_index:
+                target = QColor("#1D4ED8" if active else "#94A3B8")
+                t = self._hover_t
+                base = QColor(
+                    int(base.red() + (target.red() - base.red()) * t),
+                    int(base.green() + (target.green() - base.green()) * t),
+                    int(base.blue() + (target.blue() - base.blue()) * t),
+                )
+            extend = 2.5 * self._hover_t if order == self._hover_index else 0.0
+            pen = QPen(base, 3.0)
             pen.setCapStyle(Qt.RoundCap)
             painter.setPen(pen)
-            painter.drawLine(QPointF(3, y), QPointF(self.WIDTH - 3, y))
+            painter.drawLine(
+                QPointF(3 - extend, y), QPointF(self.WIDTH - 3 + extend, y)
+            )
 
     def mousePressEvent(self, event) -> None:
         groups = self._groups()
@@ -459,7 +511,9 @@ class SheetRail(QWidget):
             center = top + order * step + 1.5
             if abs(y - center) <= 5:
                 self.window_ref.select_index(first)
-                item = self.window_ref.table.item(first, 0)
+                rows = getattr(self.window_ref, "_condition_rows", [])
+                table_row = rows[first] if first < len(rows) else first
+                item = self.window_ref.table.item(table_row, 0)
                 if item is not None:
                     self.window_ref.table.scrollToItem(item)
                 return
@@ -615,10 +669,27 @@ class DeviceCellDelegate(QStyledItemDelegate):
         self.warning_rows: set[int] = set()
         self.abnormal_rows: set[int] = set()
         self.edited_rows: set[int] = set()
+        self.row_conditions: list[int] = []
         self.pick_mode = False
         self.hover_column = -1
 
     def paint(self, painter: QPainter, option, index) -> None:
+        if index.data(SPACER_ROLE):
+            painter.save()
+            painter.fillRect(option.rect, QColor("#FFFFFF"))
+            pen = QPen(QColor("#000000"), 3.0)
+            pen.setCapStyle(Qt.RoundCap)
+            painter.setPen(pen)
+            viewport_width = self.parent().viewport().width()
+            start = viewport_width / 2.0 - viewport_width / 4.0
+            end = viewport_width / 2.0 + viewport_width / 4.0
+            left = max(option.rect.left(), start)
+            right = min(option.rect.right(), end)
+            if right > left:
+                y = option.rect.center().y()
+                painter.drawLine(QPointF(left, y), QPointF(right, y))
+            painter.restore()
+            return
         if index.data(EDITED_CELL_ROLE):
             # Draw the corrected cell explicitly: row selection must not hide
             # the orange "edited" text colour, but background stays normal.
@@ -643,47 +714,15 @@ class DeviceCellDelegate(QStyledItemDelegate):
             if not (option.state & QStyle.State_Selected):
                 painter.fillRect(option.rect, QColor(254, 205, 202, 118))
             painter.restore()
-        conditions = getattr(self, "conditions", None)
-        if conditions and 0 <= index.row() < len(conditions):
-            row = index.row()
-            starts_sheet = row > 0 and conditions[row].sheet != conditions[row - 1].sheet
-            ends_sheet = (row + 1 < len(conditions)
-                          and conditions[row].sheet != conditions[row + 1].sheet)
-            if starts_sheet or ends_sheet:
-                painter.save()
-                if option.state & QStyle.State_Selected:
-                    background = QColor("#E8F1FF")
-                else:
-                    tint_color = self.device_colors.get(index.column())
-                    background = (tint(tint_color, 0.94) if tint_color
-                                  else QColor("#FFFFFF"))
-                gap = 7
-                if starts_sheet:
-                    painter.fillRect(
-                        QRect(option.rect.left(), option.rect.top(),
-                              option.rect.width(), gap), background)
-                if ends_sheet:
-                    painter.fillRect(
-                        QRect(option.rect.left(), option.rect.bottom() - gap + 1,
-                              option.rect.width(), gap), background)
-                    pen = QPen(QColor("#000000"), 3.0)
-                    pen.setCapStyle(Qt.RoundCap)
-                    painter.setPen(pen)
-                    viewport_width = self.parent().viewport().width()
-                    start = viewport_width / 2.0 - viewport_width / 4.0
-                    end = viewport_width / 2.0 + viewport_width / 4.0
-                    left = max(option.rect.left(), start)
-                    right = min(option.rect.right(), end)
-                    if right > left:
-                        y = option.rect.bottom() - 2
-                        painter.drawLine(QPointF(left, y), QPointF(right, y))
-                painter.restore()
         if self.pick_mode and self.hover_column == index.column():
             painter.save()
             painter.fillRect(option.rect, QColor(49, 108, 244, 30))
             painter.restore()
         if index.column() == self.status_column:
-            status = self.statuses.get(index.row())
+            row_key = (self.row_conditions[index.row()]
+                       if index.row() < len(self.row_conditions)
+                       else index.row())
+            status = self.statuses.get(row_key)
             if status is None:
                 return
             bg, fg = self.STATUS_COLORS.get(status.tone, self.STATUS_COLORS["pending"])
@@ -2831,7 +2870,9 @@ class MainWindow(QMainWindow):
         if populate and self.conditions:
             self._populate_table()
             self._refresh_row_states()
-            self.table.selectRow(min(self.current_index, len(self.conditions) - 1))
+            row = min(self.current_index, len(self.conditions) - 1)
+            rows = getattr(self, "_condition_rows", [])
+            self.table.selectRow(rows[row] if row < len(rows) else row)
 
     def _refresh_source_column_colors(self) -> None:
         if self.table.columnCount() == 0:
@@ -3025,7 +3066,11 @@ class MainWindow(QMainWindow):
         self._suspend_item_changes = True
         try:
             sheet_columns = getattr(self, "_sheet_visible_columns", None)
-            for row, cond in enumerate(self.conditions):
+            rows = getattr(self, "_condition_rows", [])
+            for index, cond in enumerate(self.conditions):
+                if index >= len(rows):
+                    break
+                row = rows[index]
                 selected_for_sheet = (
                     sheet_columns.get(cond.sheet) if sheet_columns is not None else None
                 )
@@ -3118,15 +3163,40 @@ class MainWindow(QMainWindow):
                 previous[cond.sheet] = target
 
     def _populate_table_rows(self) -> None:
-        self.table.setRowCount(len(self.conditions))
-        base_height = 27
-        for row in range(len(self.conditions)):
-            self.table.setRowHeight(row, base_height)
+        entries: list[tuple[int, int | None]] = []
+        rows_conditions: list[int] = []
+        condition_rows: list[int] = []
+        row = 0
+        for index, cond in enumerate(self.conditions):
+            if (index > 0
+                    and cond.sheet != self.conditions[index - 1].sheet):
+                entries.append((row, None))
+                rows_conditions.append(-1)
+                row += 1
+            condition_rows.append(row)
+            entries.append((row, index))
+            rows_conditions.append(index)
+            row += 1
+        self._row_conditions = rows_conditions
+        self._condition_rows = condition_rows
+        self.table.setRowCount(row)
+        for table_row, condition_index in entries:
+            self.table.setRowHeight(
+                table_row, 27 if condition_index is not None else 22
+            )
         state_col = self._status_table_column()
         source = getattr(self, "_table_source_columns", [])
         has_sheet = getattr(self, "_table_has_sheet", False)
         sheet_columns = getattr(self, "_sheet_visible_columns", None)
-        for row, cond in enumerate(self.conditions):
+        for row, condition_index in entries:
+            if condition_index is None:
+                for col in range(len(self._header_source_letters)):
+                    item = QTableWidgetItem("")
+                    item.setFlags(Qt.ItemIsEnabled)
+                    item.setData(SPACER_ROLE, True)
+                    self.table.setItem(row, col, item)
+                continue
+            cond = self.conditions[condition_index]
             values: list[str] = []
             if has_sheet:
                 values.append(cond.sheet)
@@ -3188,27 +3258,31 @@ class MainWindow(QMainWindow):
         statuses = {}
         errors = set()
         warnings = set()
-        for row, cond in enumerate(self.conditions):
+        rows = getattr(self, "_condition_rows", [])
+        for index, cond in enumerate(self.conditions):
+            if index >= len(rows):
+                break
+            row = rows[index]
             status = condition_status(
-                cond, row, current=self.current_index,
+                cond, index, current=self.current_index,
                 applied=self.applied_index, history=self.applied_history,
                 executing=self._executing_index, state=self.state,
-                supply_warning=row in self._supply_warnings,
+                supply_warning=index in self._supply_warnings,
                 read_only=self.read_only,
             )
-            statuses[row] = status
+            statuses[index] = status
             if cond.errors:
-                errors.add(row)
-            if row in self._supply_warnings:
-                warnings.add(row)
+                errors.add(index)
+            if index in self._supply_warnings:
+                warnings.add(index)
             item = self.table.item(row, state_col)
             if item:
                 item.setText("")
                 detail = []
                 if cond.errors:
                     detail.extend(cond.errors[:4])
-                if row in self._supply_warnings:
-                    detail.append("疑似供气异常：" + self._supply_warnings[row].text)
+                if index in self._supply_warnings:
+                    detail.append("疑似供气异常：" + self._supply_warnings[index].text)
                 item.setToolTip("\n".join(detail) or status.label)
         if isinstance(delegate, DeviceCellDelegate):
             delegate.conditions = self.conditions
@@ -3217,6 +3291,7 @@ class MainWindow(QMainWindow):
             delegate.warning_rows = warnings
             delegate.current_row = self.current_index
             delegate.status_column = state_col
+            delegate.row_conditions = list(getattr(self, "_row_conditions", []))
             self.table.viewport().update()
         self._update_progress()
         self._refresh_sheet_rail()
@@ -3240,15 +3315,22 @@ class MainWindow(QMainWindow):
         )
 
     def _on_cell_clicked(self, row: int, _col: int) -> None:
-        self.select_index(row)
+        rows = getattr(self, "_row_conditions", [])
+        if not (0 <= row < len(rows)) or rows[row] < 0:
+            return
+        self.select_index(rows[row])
 
     def _on_cell_double_clicked(self, row: int, col: int) -> None:
-        self.select_index(row)
+        rows = getattr(self, "_row_conditions", [])
+        if not (0 <= row < len(rows)) or rows[row] < 0:
+            return
+        index = rows[row]
+        self.select_index(index)
         letter = (
             self._header_source_letters[col]
             if 0 <= col < len(self._header_source_letters) else None
         )
-        cond = self.conditions[row] if 0 <= row < len(self.conditions) else None
+        cond = self.conditions[index] if 0 <= index < len(self.conditions) else None
         edited = (
             cond is not None and letter is not None
             and (cond.sheet, cond.source_row, letter.upper()) in self._edited_cells
@@ -3265,7 +3347,11 @@ class MainWindow(QMainWindow):
     def _on_source_item_changed(self, item: QTableWidgetItem) -> None:
         if self._suspend_item_changes:
             return
-        row, col = item.row(), item.column()
+        table_row, col = item.row(), item.column()
+        rows = getattr(self, "_row_conditions", [])
+        if not (0 <= table_row < len(rows)) or rows[table_row] < 0:
+            return
+        row = rows[table_row]
         if not (0 <= row < len(self.conditions)):
             return
         letter = (
@@ -3466,10 +3552,12 @@ class MainWindow(QMainWindow):
         previous = self.current_index
         hbar = self.table.horizontalScrollBar().value()
         self.current_index = index
+        rows = getattr(self, "_condition_rows", [])
+        table_row = rows[index] if index < len(rows) else index
         self.table.blockSignals(True)
-        self.table.selectRow(index)
+        self.table.selectRow(table_row)
         self.table.blockSignals(False)
-        item = self.table.item(index, 0)
+        item = self.table.item(table_row, 0)
         if item:
             self.table.scrollToItem(item)
         # Only the user may change the horizontal viewport.  scrollToItem()
@@ -3493,7 +3581,9 @@ class MainWindow(QMainWindow):
             index = self.current_index
         if not (0 <= index < len(self.conditions)):
             return
-        item = self.table.item(index, 0)
+        rows = getattr(self, "_condition_rows", [])
+        table_row = rows[index] if index < len(rows) else index
+        item = self.table.item(table_row, 0)
         if item is None:
             return
         hbar = self.table.horizontalScrollBar().value()
@@ -3501,7 +3591,11 @@ class MainWindow(QMainWindow):
         self.table.horizontalScrollBar().setValue(hbar)
         self._sync_row_indicator(animate=False)
 
-    def _indicator_rect(self, row: int) -> QRect | None:
+    def _indicator_rect(self, index: int) -> QRect | None:
+        rows = getattr(self, "_condition_rows", [])
+        if not (0 <= index < len(rows)):
+            return None
+        row = rows[index]
         if not (0 <= row < self.table.rowCount()):
             return None
         y = self.table.rowViewportPosition(row)

@@ -187,10 +187,12 @@ def _paint(name: str, painter: QPainter, color: str, size: float) -> None:
         p.drawLine(QPointF(1.4, 9.0), QPointF(3.8, 9.0))
         p.drawLine(QPointF(14.2, 9.0), QPointF(16.6, 9.0))
     elif name == "inherit":
-        p.drawLine(QPointF(9.0, 3.0), QPointF(9.0, 11.6))
-        p.drawLine(QPointF(5.6, 8.2), QPointF(9.0, 11.6))
-        p.drawLine(QPointF(12.4, 8.2), QPointF(9.0, 11.6))
-        p.drawLine(QPointF(4.0, 14.6), QPointF(14.0, 14.6))
+        for x in (4.2, 9.0, 13.8):
+            p.drawLine(QPointF(x, 2.8), QPointF(x, 5.4))
+            p.drawLine(QPointF(x, 12.6), QPointF(x, 15.2))
+        p.drawLine(QPointF(9.0, 5.8), QPointF(9.0, 12.2))
+        p.drawLine(QPointF(6.2, 9.4), QPointF(9.0, 12.2))
+        p.drawLine(QPointF(11.8, 9.4), QPointF(9.0, 12.2))
     elif name == "table":
         p.drawRoundedRect(QRectF(2.2, 3.0, 13.6, 12.0), 2.0, 2.0)
         p.drawLine(QPointF(2.5, 7.0), QPointF(15.5, 7.0))
