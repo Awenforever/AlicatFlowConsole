@@ -94,7 +94,7 @@ class DragHandle(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setCursor(Qt.OpenHandCursor)
-        self.setToolTip("按住拖动调整设备卡片顺序")
+        self.setToolTip("拖动排序")
         self.setMouseTracking(True)
         self.setFixedSize(8, 18)
         self.setAttribute(Qt.WA_Hover, True)
@@ -417,16 +417,27 @@ class SheetRail(QWidget):
         self.window_ref = window
         self.setFixedWidth(self.WIDTH)
         self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip("按 sheet 跳转")
         self.setMouseTracking(True)
         self._hover_index = -1
-        self._hover_t = 0.0
-        self._hover_anim = QVariantAnimation(self)
-        self._hover_anim.setDuration(140)
-        self._hover_anim.valueChanged.connect(self._on_hover_value)
+        self._levels: dict[int, float] = {}
+        self._wave_timer = QTimer(self)
+        self._wave_timer.setInterval(16)
+        self._wave_timer.timeout.connect(self._wave_step)
 
-    def _on_hover_value(self, value) -> None:
-        self._hover_t = float(value)
+    def _wave_step(self) -> None:
+        groups = self._groups()
+        moving = False
+        for order in range(len(groups)):
+            target = 1.0 if order == self._hover_index else 0.0
+            current = self._levels.get(order, 0.0)
+            nxt = current + (target - current) * 0.28
+            if abs(nxt - target) < 0.01:
+                nxt = target
+            if abs(nxt - current) > 0.002:
+                self._levels[order] = nxt
+                moving = True
+        if not moving:
+            self._wave_timer.stop()
         self.update()
 
     def _group_at(self, y: float) -> int:
@@ -444,18 +455,16 @@ class SheetRail(QWidget):
         order = self._group_at(event.position().y())
         if order != self._hover_index:
             self._hover_index = order
-            self._hover_anim.stop()
-            self._hover_anim.setStartValue(self._hover_t)
-            self._hover_anim.setEndValue(1.0 if order >= 0 else 0.0)
-            self._hover_anim.start()
+            groups = self._groups()
+            self.setToolTip(groups[order][0] if order >= 0 else "")
+            if not self._wave_timer.isActive():
+                self._wave_timer.start()
 
     def leaveEvent(self, event) -> None:
-        if self._hover_index != -1:
-            self._hover_index = -1
-            self._hover_anim.stop()
-            self._hover_anim.setStartValue(self._hover_t)
-            self._hover_anim.setEndValue(0.0)
-            self._hover_anim.start()
+        self._hover_index = -1
+        self.setToolTip("")
+        if not self._wave_timer.isActive():
+            self._wave_timer.start()
         super().leaveEvent(event)
 
     def _groups(self):
@@ -484,15 +493,15 @@ class SheetRail(QWidget):
             y = top + order * step + 1.5
             active = first <= current <= last
             base = QColor("#316CF4" if active else "#CBD5E1")
-            if order == self._hover_index:
+            level = self._levels.get(order, 0.0)
+            if level > 0.0:
                 target = QColor("#1D4ED8" if active else "#94A3B8")
-                t = self._hover_t
                 base = QColor(
-                    int(base.red() + (target.red() - base.red()) * t),
-                    int(base.green() + (target.green() - base.green()) * t),
-                    int(base.blue() + (target.blue() - base.blue()) * t),
+                    int(base.red() + (target.red() - base.red()) * level),
+                    int(base.green() + (target.green() - base.green()) * level),
+                    int(base.blue() + (target.blue() - base.blue()) * level),
                 )
-            extend = 2.5 * self._hover_t if order == self._hover_index else 0.0
+            extend = 3.0 * level
             pen = QPen(base, 3.0)
             pen.setCapStyle(Qt.RoundCap)
             painter.setPen(pen)
@@ -909,10 +918,7 @@ class FlowBar(QWidget):
         self.color, self.af, self.sf, self.status, self.perfect, self.alarm = (
             _flow_visual(actual, setpoint, full_scale, tolerance_pct, device_color_hex)
         )
-        self.setToolTip(
-            f"读数 {_fmt(actual)} / 设定 {_fmt(setpoint)} / 满量程 {full_scale:g}\n"
-            f"{self.status}；容差 ±{tolerance_pct:g}%"
-        )
+        self.setToolTip(f"读数 {_fmt(actual)} · 设定 {_fmt(setpoint)}")
         self._sync_timer()
         self.update()
 
@@ -1005,10 +1011,7 @@ class FlowGauge(QWidget):
         self.color, self.af, self.sf, self.status, self.perfect, self.alarm = (
             _flow_visual(actual, setpoint, full_scale, tolerance_pct, device_color_hex)
         )
-        self.setToolTip(
-            f"读数 {_fmt(actual)} / 设定 {_fmt(setpoint)} / 满量程 {full_scale:g} {unit}\n"
-            f"{self.status}；容差 ±{tolerance_pct:g}%"
-        )
+        self.setToolTip(f"读数 {_fmt(actual)} · 设定 {_fmt(setpoint)} {unit}")
         self._sync_timer()
         self.update()
 
@@ -1111,7 +1114,7 @@ class SetpointInput(QLineEdit):
         self.setObjectName("setpointInput")
         self.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.setFixedHeight(22)
-        self.setToolTip("输入设定值；Enter 确认，Esc 取消")
+        self.setToolTip("输入后 Enter 确认")
         self.setStyleSheet(
             "QLineEdit#setpointInput {"
             " font-size:11px; font-family:'Cascadia Mono','Consolas',monospace;"
@@ -1175,7 +1178,7 @@ class SetpointEditor(QWidget):
         self.check.setIconSize(QSize(12, 12))
         self.check.setCursor(Qt.PointingHandCursor)
         self.check.setFocusPolicy(Qt.NoFocus)
-        self.check.setToolTip("确认手动设定（Enter）")
+        self.check.setToolTip("确认（Enter）")
         self.check.setStyleSheet(
             "QToolButton#setpointCheck {"
             " border:1px solid rgba(47,111,237,0.30); border-radius:6px;"
@@ -1255,16 +1258,13 @@ class SetpointEditor(QWidget):
             ) + 6)
             self.input.setFixedWidth(width)
             self.setFixedWidth(width + 2)
-        self.input.setToolTip(
-            f"输入设定值（{self.unit}）；精度 {self.decimals} 位；"
-            "Enter 确认，Esc 取消"
-        )
+        self.input.setToolTip(f"设定值（{self.unit}）· Enter 确认")
 
     def set_enabled(self, enabled: bool) -> None:
         self.input.setEnabled(enabled)
         self.check.setEnabled(enabled)
         if not enabled:
-            self.input.setToolTip("连接成功且非只读/空闲时才能手动设定")
+            self.input.setToolTip("连接后可手动设定")
 
     def _submit(self) -> None:
         text = self.input.text().strip()
@@ -1370,7 +1370,7 @@ class DeviceCard(QFrame):
         self.source_btn.setIconSize(QSize(14, 14))
         self.source_btn.setFocusPolicy(Qt.NoFocus)
         self.source_btn.setCursor(Qt.PointingHandCursor)
-        self.source_btn.setToolTip("选择数据来源列：开启后点击左侧任意表头")
+        self.source_btn.setToolTip("选择来源列")
         self.source_btn.setStyleSheet(
             "QToolButton#sourceButton { border:none; background:transparent;"
             " border-radius:4px; padding:0; }"
@@ -1406,9 +1406,7 @@ class DeviceCard(QFrame):
         self.gas_button.setCursor(Qt.PointingHandCursor)
         self.gas_button.setAutoRaise(True)
         self.gas_button.setText(device.gas or "气体")
-        self.gas_button.setToolTip(
-            "点击选择该设备的气体；来源列和设备设置在三竖线菜单中"
-        )
+        self.gas_button.setToolTip("选择气体")
         self.gas_button.setStyleSheet(
             "QToolButton#gasButton { border:none; background:transparent;"
             " font-weight:700; font-size:15px; color:#182235; padding:0 1px; }"
@@ -1423,10 +1421,7 @@ class DeviceCard(QFrame):
         self.identity = QLabel(identity_text)
         self.identity.setStyleSheet("font-size:9.5px; color:#98A2B3;")
         self.identity.setToolTip(
-            f"Unit ID {device.unit_id}；串口 {self.port_label}（未填 COM 时自动匹配）；"
-            f"满量程 {device.full_scale:g} {device.unit}；"
-            f"设定精度 {device.decimals} 位；配置气体 {device.gas or '—'}"
-            + (f"；备注 {device.notes}" if device.notes else "")
+            f"Unit {device.unit_id} · 满量程 {device.full_scale:g} {device.unit}"
         )
         self.state = QLabel()
         self.state.setFixedSize(10, 10)
@@ -1469,7 +1464,7 @@ class DeviceCard(QFrame):
         self.unit: QLabel | None = None
         self.telemetry = QLabel("P —  ·  Qv —")
         self.telemetry.setStyleSheet("font-size:9.5px; color:#98A2B3;")
-        self.telemetry.setToolTip("P/Qv 来自设备帧；Qv 单位不单独回报。")
+
         self.trend = FlowTrendChart(
             self.color, self, compact=self.is_grid, window_s=trend_window_s
         )
@@ -1540,7 +1535,7 @@ class DeviceCard(QFrame):
         top.addWidget(self.state)
         top.addWidget(self.gas_button)
         self.role_emoji = RoleEmoji()
-        self.role_emoji.setToolTip("实验角色")
+
         top.addWidget(self.role_emoji)
         top.addWidget(self.identity)
         top.addStretch(1)
@@ -1718,12 +1713,11 @@ class DeviceCard(QFrame):
         self.role_mark.setPixmap(
             role_icon(role, dim_color(self.color, 0.18), 16).pixmap(16, 16)
         )
-        self.role_mark.setToolTip(f"实验角色：{label}")
+
         if hasattr(self, "role_text"):
             self.role_text.setText(label)
         if hasattr(self, "role_emoji"):
             self.role_emoji.set_role(role)
-            self.role_emoji.setToolTip(f"实验角色：{label}")
 
     def set_trend(self, history) -> None:
         points = []
@@ -1776,8 +1770,7 @@ class DeviceCard(QFrame):
         self.source_btn.setChecked(active)
         self._set_source_icon(active)
         self.source_btn.setToolTip(
-            "已进入来源选择：请点击左侧表头；Esc 取消"
-            if active else "选择数据来源列：开启后点击左侧任意表头"
+            "点击表头选择来源；Esc 取消" if active else "选择来源列"
         )
 
     def _build_gas_menu(self, device: DeviceConfig) -> None:
@@ -1821,16 +1814,12 @@ class DeviceCard(QFrame):
         if mapping:
             source = mapping.header or f"列 {mapping.column}"
             self.identity.setToolTip(
-                f"Unit ID {self.device.unit_id}；串口 {self.port_label}"
-                "（未填 COM 时自动匹配）；"
-                f"来源列 {mapping.column} · {source}；"
-                f"满量程 {self.device.full_scale:g} {self.device.unit}；"
-                f"配置气体 {self.device.gas or '—'}"
-                + (f"；备注 {self.device.notes}" if self.device.notes else "")
+                f"Unit {self.device.unit_id} · 来源 {mapping.column}"
+                f" · {self.device.full_scale:g} {self.device.unit}"
             )
         else:
             self.identity.setToolTip(
-                f"Unit ID {self.device.unit_id}；串口 {self.port_label}；未映射来源列"
+                f"Unit {self.device.unit_id} · 未关联来源"
             )
         self._build_gas_menu(self.device)
 
@@ -1858,19 +1847,13 @@ class DeviceCard(QFrame):
         )
         self._state = state
         self.gas_button.setText(self.device.gas or "气体")
-        self.gas_button.setToolTip(
-            f"配置气体 {self.device.gas or '—'}"
-            + (f"；设备回读 {snap.gas}" if snap and snap.gas else "")
-            + "；点击选择气体；来源列和设备设置在三竖线菜单中。"
-        )
+        self.gas_button.setToolTip("选择气体")
         if state.online:
             self.setpoint_box.set_value(state.setpoint, self.device.decimals)
         else:
             self.setpoint_box.set_value(None, self.device.decimals)
         self.setpoint_box.setToolTip(
-            f"输入设定值（{self.device.unit}）；精度 {self.device.decimals} 位；"
-            f"Excel 目标 {_fmt(target)}；满量程 "
-            f"{self.device.full_scale:g} {self.device.unit}；Enter 确认"
+            f"设定值（{self.device.unit}）· Enter 确认"
         )
 
         tone_colors = {
@@ -1934,7 +1917,7 @@ class DeviceCard(QFrame):
             )
         sp = "—" if state.setpoint is None else _fmt(state.setpoint, 1)
         self.grid_setpoint.setText("设定")
-        self.grid_setpoint.setToolTip(f"设定值（{self.device.unit}）")
+
         self.temp_label.setText(
             f"气体温度  {_fmt(state.temperature, 1)} °C"
             if state.temperature is not None else "气体温度  —"
@@ -2178,7 +2161,7 @@ class MainWindow(QMainWindow):
             "QToolButton { border:none; padding:0; margin:0; }"
             "QToolButton:hover { background:#F2F4F7; border-radius:4px; }"
         )
-        self.column_btn.setToolTip("显示列 · 选择工况表中可见的列")
+        self.column_btn.setToolTip("显示列")
         self.column_btn.clicked.connect(self._reopen_import_preview)
         self.condition_header.trailing.addWidget(self.column_btn)
         self.link_btn = QToolButton()
@@ -2190,7 +2173,7 @@ class MainWindow(QMainWindow):
         self.link_btn.setIconSize(QSize(16, 16))
         self.link_btn.setAutoRaise(True)
         self.link_btn.setFixedSize(24, 24)
-        self.link_btn.setToolTip("未链接源 Excel；点击建立双向同步")
+        self.link_btn.setToolTip("链接 Excel")
         self.link_btn.setStyleSheet(
             "QToolButton#linkButton { border:none; padding:0; margin:0;"
             " background:transparent; }"
@@ -2209,7 +2192,7 @@ class MainWindow(QMainWindow):
         self.locate_btn.setIconSize(QSize(16, 16))
         self.locate_btn.setAutoRaise(True)
         self.locate_btn.setFixedSize(24, 24)
-        self.locate_btn.setToolTip("定位当前应用/选中的工况到表格中间")
+        self.locate_btn.setToolTip("定位当前工况")
         self.locate_btn.setStyleSheet(
             "QToolButton#locateButton { border:none; padding:0; margin:0;"
             " background:transparent; }"
@@ -2242,11 +2225,7 @@ class MainWindow(QMainWindow):
         self.table.setShowGrid(False)
         use_rounded_scrollbars(self.table)
 
-        self.table.setToolTip(
-            "单击选中；双击应用该工况（异常或已修正的单元格双击进入编辑）。"
-            "焦点在工况表时 Enter 应用；焦点在卡片设定框时 Enter 确认手动值。"
-            "表格显示 Excel 源值，设备卡片显示换算后的设定值。"
-        )
+        self.table.setToolTip("单击选中 · 双击应用 · 异常/已修正单元格双击编辑")
         self.table_empty = QLabel("尚未导入 Excel\n点击“打开 Excel”选择文件",
                                   self.table.viewport())
         self.table_empty.setAlignment(Qt.AlignCenter)
@@ -2902,10 +2881,7 @@ class MainWindow(QMainWindow):
             if col is None:
                 continue
             device_colors[col] = self._device_color(device.id)
-            tooltips[col] = (
-                f"{device.label} ← 来源列 {mapping.column}"
-                + (f" · {mapping.header}" if mapping.header else "")
-            )
+            tooltips[col] = f"{mapping.column} ← {device.label}"
         for col in range(self.table.columnCount()):
             item = self.table.horizontalHeaderItem(col)
             if item:
@@ -3054,11 +3030,7 @@ class MainWindow(QMainWindow):
             item.setForeground(QColor("#243B53"))
             target = cond.targets.get(device.id)
             target_text = "—" if target is None else f"{target:.3f} {device.unit}"
-            item.setToolTip(
-                f"{device.label} ← 来源列 {mapping.column}\n"
-                f"设备目标 {target_text}"
-                + (f"\n{mapping.header}" if mapping.header else "")
-            )
+            item.setToolTip(f"{device.label} → {target_text}")
         anomalies = self._cell_anomalies(cond, letter)
         if anomalies:
             item.setBackground(QColor("#FECDCA"))
@@ -3073,9 +3045,7 @@ class MainWindow(QMainWindow):
             item.setForeground(QColor("#B54708"))
             item.setData(EDITED_CELL_ROLE, True)
             item.setFlags(item.flags() | Qt.ItemIsEditable)
-            item.setToolTip(
-                item.toolTip() + "\n已修正（橙色）；双击可继续修改。"
-            )
+            item.setToolTip(item.toolTip() + "\n已修正 · 双击修改")
 
     def _refresh_cell_styles(self) -> None:
         self._suspend_item_changes = True
@@ -3428,8 +3398,7 @@ class MainWindow(QMainWindow):
             icon("link", "#175CD3" if self._source_linked else "#475467", 16)
         )
         self.link_btn.setToolTip(
-            "已链接源 Excel，双向实时同步" if self._source_linked
-            else "未链接源 Excel；点击建立双向同步"
+            "已链接 Excel" if self._source_linked else "链接 Excel"
         )
         self.link_btn.blockSignals(False)
 
@@ -5077,10 +5046,7 @@ class MainWindow(QMainWindow):
             else:
                 self.status_strip.apply_label.setText("上次下发: —")
                 self.status_strip.skew_label.setText("首尾差: —")
-        log_dir = getattr(self.session, "dir", "")
-        self.state_label.setToolTip(
-            f"{getattr(self, '_status_tooltip', '')}\n日志目录：{log_dir}"
-        )
+
 
     def _update_actions(self) -> None:
         connected = bool(self.worker and self.connected)

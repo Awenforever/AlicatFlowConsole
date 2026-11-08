@@ -106,7 +106,7 @@ class LogPanel(QFrame):
         clear_btn = QPushButton(" 清空")
         clear_btn.setObjectName("quietButton")
         clear_btn.setIcon(icon("trash", "#667085", 13))
-        clear_btn.setToolTip("只清空界面日志，不删除磁盘日志")
+        clear_btn.setToolTip("清空界面日志")
         clear_btn.setFixedHeight(26)
         clear_btn.setCursor(Qt.PointingHandCursor)
         clear_btn.clicked.connect(self.clear)

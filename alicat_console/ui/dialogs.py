@@ -168,7 +168,7 @@ class SettingsDialog(QDialog):
         role_names = {"fuel": "燃料", "diluent": "稀释气",
                       "coflow": "伴流气体", "unknown": "未分类"}
         role_item = _item(role_names.get((d.role or "unknown").lower(), "未分类"))
-        role_item.setToolTip("在卡片三竖线菜单 → 设备设置中修改角色")
+        role_item.setToolTip("角色（只读）")
         self.device_table.setItem(row, 10, role_item)
 
     def _new_device(self) -> DeviceConfig:
@@ -276,10 +276,7 @@ class SettingsDialog(QDialog):
         self.layout_combo.addItem("扁平表（flat）", "flat")
         layout_index = self.layout_combo.findData(self.cfg.excel.layout)
         self.layout_combo.setCurrentIndex(max(0, layout_index))
-        self.layout_combo.setToolTip(
-            "自动识别按每个 sheet 的首个有效表头行读取；"
-            "分块表用于现有的重复表头实验簿；扁平表使用固定表头行"
-        )
+
         self.header_token = QLineEdit(self.cfg.excel.header_token)
         self.header_row = QSpinBox(); self.header_row.setRange(1, 10000); self.header_row.setValue(self.cfg.excel.header_row or 1)
         self.start_row = QSpinBox(); self.start_row.setRange(1, 100000); self.start_row.setValue(self.cfg.excel.data_start_row or 2)
@@ -317,9 +314,6 @@ class SettingsDialog(QDialog):
         header.setSectionResizeMode(3, QHeaderView.Stretch)
         for column in (4, 5, 6):
             header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
-        header_item = self.mapping_table.horizontalHeaderItem(2)
-        if header_item:
-            header_item.setToolTip("每台设备可独立选择任意来源列，表格/卡片颜色与这里一致")
         layout.addWidget(QLabel(
             "列映射：只有勾选“关联”的设备才会读取该列并参与应用；"
             "未勾选的设备不会收到任何设定值。"
@@ -363,7 +357,7 @@ class SettingsDialog(QDialog):
                     break
         id_item = _item(label or device_id, False)
         id_item.setData(Qt.UserRole, device_id)
-        id_item.setToolTip(f"内部键：{device_id}（软件维护，不需要编辑）")
+        id_item.setToolTip("内部键（只读）")
         id_item.setBackground(tint(device_color(max(0, device_index)), 0.82))
         self.mapping_table.setItem(row, 0, id_item)
         assoc_item = QTableWidgetItem("")
@@ -371,7 +365,7 @@ class SettingsDialog(QDialog):
             Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable
         )
         assoc_item.setCheckState(Qt.Checked if m.associated else Qt.Unchecked)
-        assoc_item.setToolTip("只有已关联的设备才会读取该列并参与应用")
+        assoc_item.setToolTip("勾选后才参与应用")
         self.mapping_table.setItem(row, 1, assoc_item)
         combo = QComboBox()
         choices = list(self.available_columns)
@@ -593,7 +587,7 @@ class DeviceConfigDialog(QDialog):
         form.setVerticalSpacing(7)
         id_label = QLabel(device.id)
         id_label.setStyleSheet("color:#667085;")
-        id_label.setToolTip("软件内部映射键，只读；对外请使用显示名称和 Unit ID")
+
         form.addRow("内部键（只读）", id_label)
         self.label_edit = QLineEdit(device.label)
         form.addRow("显示名称", self.label_edit)
@@ -611,9 +605,7 @@ class DeviceConfigDialog(QDialog):
             self.role_combo.addItem(label, value)
         idx = self.role_combo.findData((device.role or "unknown").lower())
         self.role_combo.setCurrentIndex(max(0, idx))
-        self.role_combo.setToolTip(
-            "仅影响卡片图标与辅助标识；不按气体名称自动推断"
-        )
+        self.role_combo.setToolTip("实验角色")
         form.addRow("实验角色", self.role_combo)
 
         self.unit_combo = QComboBox()
@@ -651,7 +643,7 @@ class DeviceConfigDialog(QDialog):
         self.pipe_diameter.setDecimals(2)
         self.pipe_diameter.setSuffix(" mm")
         self.pipe_diameter.setValue(device.pipe_diameter_mm)
-        self.pipe_diameter.setToolTip("用于计算管内标准体积流速；0 表示不计算")
+        self.pipe_diameter.setToolTip("0 表示不计算")
         form.addRow("管径", self.pipe_diameter)
 
         self.gas_check = QCheckBox()
@@ -688,7 +680,7 @@ class DeviceConfigDialog(QDialog):
             idx = self.source_combo.findData(current_col)
             if idx >= 0:
                 self.source_combo.setCurrentIndex(idx)
-        self.source_combo.setToolTip("每台设备可以独立选择任意来源列")
+        self.source_combo.setToolTip("来源列")
         form.addRow("数据来源列", self.source_combo)
 
         self.scale = QDoubleSpinBox()
@@ -1256,10 +1248,7 @@ class ExcelImportDialog(QDialog):
         self.inherit_btn.setFixedSize(26, 26)
         self.inherit_btn.setAutoRaise(True)
         self.inherit_btn.setCheckable(True)
-        self.inherit_btn.setToolTip(
-            "开启后，后续 sheet 自动继承第一个 sheet 勾选的列；"
-            "手动调整的 sheet 会标记为部分继承。"
-        )
+        self.inherit_btn.setToolTip("自动继承列")
         self.inherit_btn.toggled.connect(self._on_inherit_toggled)
         tab_row.addWidget(self.inherit_btn)
         tab_row.addStretch(1)
@@ -1464,15 +1453,15 @@ class ExcelImportDialog(QDialog):
         if self._inherit and self._overridden:
             button.setChecked(True)
             button.setIcon(icon("inherit", "#B54708", 16))
-            button.setToolTip("自动继承：部分 sheet 已手动调整")
+            button.setToolTip("部分继承")
         elif self._inherit:
             button.setChecked(True)
             button.setIcon(icon("inherit", "#175CD3", 16))
-            button.setToolTip("自动继承：已开启，后续 sheet 跟随第一个 sheet")
+            button.setToolTip("自动继承已开启")
         else:
             button.setChecked(False)
             button.setIcon(icon("inherit", "#667085", 16))
-            button.setToolTip("自动继承：关闭")
+            button.setToolTip("自动继承已关闭")
         button.blockSignals(False)
 
     def _set_current(self, checked: bool) -> None:
