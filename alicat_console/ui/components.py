@@ -3,15 +3,185 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import QEvent, QObject, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QRegion
+from PySide6.QtCore import (
+    QEvent, QObject, QPropertyAnimation, QRect, QRectF, Qt, QTimer, Signal,
+)
+from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QRegion
 from PySide6.QtWidgets import (
-    QAbstractScrollArea, QFrame, QHBoxLayout, QLabel, QScrollBar,
-    QSizePolicy, QVBoxLayout, QWidget,
+    QAbstractItemView, QAbstractScrollArea, QApplication, QFrame,
+    QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QHBoxLayout,
+    QHeaderView, QLabel, QScrollBar, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from .icons import icon
 from .theme import BADGE
+
+
+class TooltipPopup(QWidget):
+    """Flat, rounded, delayed tooltip that never steals the pointer."""
+
+    MAX_WIDTH = 380
+
+    def __init__(self):
+        super().__init__(None, Qt.ToolTip | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(10, 8, 10, 12)
+        self.card = QFrame()
+        self.card.setObjectName("flatTooltip")
+        self.card.setStyleSheet(
+            "QFrame#flatTooltip { background:#FFFFFF;"
+            " border:1px solid #E4E7EC; border-radius:8px; }"
+        )
+        self.label = QLabel("")
+        self.label.setWordWrap(True)
+        self.label.setTextInteractionFlags(Qt.NoTextInteraction)
+        font = self.label.font()
+        font.setPixelSize(12)
+        font.setFamily("Microsoft YaHei UI")
+        self.label.setFont(font)
+        self.label.setStyleSheet("color:#344054; background:transparent;")
+        card_layout = QVBoxLayout(self.card)
+        card_layout.setContentsMargins(12, 8, 12, 8)
+        card_layout.addWidget(self.label)
+        outer.addWidget(self.card)
+        shadow = QGraphicsDropShadowEffect(self.card)
+        shadow.setBlurRadius(18)
+        shadow.setOffset(0, 4)
+        shadow.setColor(QColor(16, 24, 40, 42))
+        self.card.setGraphicsEffect(shadow)
+        self._opacity = QGraphicsOpacityEffect(self)
+        self._fade = QPropertyAnimation(self._opacity, b"opacity", self)
+        self._fade.setDuration(110)
+        self._fade.finished.connect(self._on_fade_finished)
+
+    def show_text(self, text: str, global_pos) -> None:
+        self.label.setText(text)
+        metrics = self.label.fontMetrics()
+        width = min(self.MAX_WIDTH, max(80, metrics.horizontalAdvance(text) + 26))
+        self.label.setFixedWidth(width - 24)
+        self.label.adjustSize()
+        self.adjustSize()
+        screen = QApplication.screenAt(global_pos) or QApplication.primaryScreen()
+        area = screen.availableGeometry()
+        x = global_pos.x() + 14
+        y = global_pos.y() + 18
+        if x + self.width() > area.right() - 8:
+            x = global_pos.x() - self.width() - 12
+        if y + self.height() > area.bottom() - 8:
+            y = global_pos.y() - self.height() - 12
+        x = max(area.left() + 8, min(x, area.right() - self.width() - 8))
+        y = max(area.top() + 8, min(y, area.bottom() - self.height() - 8))
+        self.move(x, y)
+        self.setWindowOpacity(0.0)
+        self.show()
+        self.raise_()
+        self._fade.stop()
+        self._fade.setStartValue(0.0)
+        self._fade.setEndValue(1.0)
+        self._fade.start()
+
+    def _on_fade_finished(self) -> None:
+        if self._fade.endValue() == 1.0:
+            self.setWindowOpacity(1.0)
+
+    def hide_now(self) -> None:
+        self._fade.stop()
+        self.hide()
+
+
+class TooltipController(QObject):
+    """Replaces native tooltips: 1s dwell, flat popup, never on quick pass."""
+
+    DELAY_MS = 1000
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.app = app
+        self.popup = TooltipPopup()
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(self.DELAY_MS)
+        self.timer.timeout.connect(self._show_pending)
+        self._pending_text = ""
+        self._pending_pos = None
+        app.installEventFilter(self)
+
+    @staticmethod
+    def _text_at(global_pos) -> str:
+        widget = QApplication.widgetAt(global_pos)
+        if widget is None:
+            return ""
+        parent = widget.parentWidget()
+        if isinstance(parent, QAbstractItemView):
+            index = parent.indexAt(parent.viewport().mapFromGlobal(global_pos))
+            if index.isValid():
+                text = index.data(Qt.ToolTipRole)
+                if text:
+                    return str(text)
+        if isinstance(widget, QHeaderView):
+            section = widget.logicalIndexAt(widget.mapFromGlobal(global_pos))
+            if section >= 0 and widget.model() is not None:
+                text = widget.model().headerData(section, Qt.Horizontal,
+                                                 Qt.ToolTipRole)
+                if text:
+                    return str(text)
+        return widget.toolTip()
+
+    def _schedule(self, global_pos) -> None:
+        text = self._text_at(global_pos)
+        if not text:
+            self._cancel()
+            return
+        if text == self._pending_text and self.timer.isActive():
+            return
+        if text != self._pending_text:
+            self.popup.hide_now()
+        self._pending_text = text
+        self._pending_pos = global_pos
+        self.timer.start()
+
+    def refresh_at(self, global_pos) -> None:
+        """Re-evaluate the hovered text without changing the dwell delay."""
+        self._schedule(global_pos)
+
+    def _cancel(self) -> None:
+        self.timer.stop()
+        self._pending_text = ""
+        self._pending_pos = None
+        self.popup.hide_now()
+
+    def _show_pending(self) -> None:
+        if not self._pending_text or self._pending_pos is None:
+            return
+        self.popup.show_text(self._pending_text, self._pending_pos)
+
+    def eventFilter(self, obj, event):
+        etype = event.type()
+        if etype == QEvent.ToolTip:
+            # Native tooltips are replaced by the delayed flat popup.
+            self._schedule(event.globalPos())
+            return True
+        if etype in (QEvent.Enter, QEvent.HoverEnter):
+            if self.popup.isVisible():
+                self._cancel()
+            self._schedule(QCursor.pos())
+        elif etype == QEvent.MouseMove:
+            if self.popup.isVisible():
+                return False
+            self._schedule(QCursor.pos())
+        elif etype == QEvent.Leave:
+            position = QCursor.pos()
+            if self._text_at(position):
+                self._schedule(position)
+            else:
+                self._cancel()
+        elif etype in (QEvent.MouseButtonPress, QEvent.Wheel,
+                       QEvent.KeyPress, QEvent.WindowDeactivate):
+            self._cancel()
+        return False
 
 
 class RoundedScrollBar(QScrollBar):

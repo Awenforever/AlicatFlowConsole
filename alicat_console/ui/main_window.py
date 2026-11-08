@@ -49,7 +49,7 @@ from openpyxl.utils import get_column_letter
 from ..worker import EngineWorker
 from .components import (
     ContextStrip, SectionHeader, ShiftWheelFilter, SpotlightOverlay,
-    StatusStrip, pill, set_pill, use_rounded_scrollbars,
+    StatusStrip, TooltipController, pill, set_pill, use_rounded_scrollbars,
 )
 from .dialogs import (
     DeviceConfigDialog, DeviceScanDialog, DiagnosticsDialog,
@@ -457,6 +457,11 @@ class SheetRail(QWidget):
             self._hover_index = order
             groups = self._groups()
             self.setToolTip(groups[order][0] if order >= 0 else "")
+            controller = getattr(
+                QApplication.instance(), "_flat_tooltip_controller", None
+            )
+            if controller is not None:
+                controller.refresh_at(QCursor.pos())
             if not self._wave_timer.isActive():
                 self._wave_timer.start()
 
@@ -2023,6 +2028,8 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(GLASS_STYLE)
+            if getattr(app, "_flat_tooltip_controller", None) is None:
+                app._flat_tooltip_controller = TooltipController(app)
         self.setWindowTitle(f"Alicat 多气体工况控制台 · v{__version__}")
         self.resize(1380, 900)
         self.setMinimumSize(1120, 700)
