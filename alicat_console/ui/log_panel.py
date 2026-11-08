@@ -9,8 +9,8 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton,
-    QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .icons import icon
@@ -103,6 +103,54 @@ class LogPanel(QFrame):
             head.addWidget(button)
             self.tab_buttons[key] = button
         head.addStretch(1)
+        self.search = QLineEdit()
+        self.search.setObjectName("logSearch")
+        self.search.setPlaceholderText("搜索日志")
+        self.search.setFixedSize(170, 26)
+        self.search.setClearButtonEnabled(True)
+        self.search.setStyleSheet(
+            "QLineEdit#logSearch { background:#FFFFFF; border:1px solid #E4E7EC;"
+            " border-radius:6px; padding:2px 8px; font-size:11px;"
+            " color:#344054; }"
+            "QLineEdit#logSearch:focus { border-color:#9DBBFF; }"
+        )
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(140)
+        self._search_timer.timeout.connect(self._render)
+        self.search.textChanged.connect(lambda _text: self._search_timer.start())
+        head.addWidget(self.search)
+        self.copy_btn = QToolButton()
+        self.copy_btn.setObjectName("logIconButton")
+        self.copy_btn.setIcon(icon("copy", "#667085", 14))
+        self.copy_btn.setIconSize(QSize(14, 14))
+        self.copy_btn.setFixedSize(26, 26)
+        self.copy_btn.setAutoRaise(True)
+        self.copy_btn.setToolTip("复制可见日志")
+        self.copy_btn.setStyleSheet(
+            "QToolButton#logIconButton { border:none; background:transparent;"
+            " border-radius:5px; }"
+            "QToolButton#logIconButton:hover { background:#F2F4F7; }"
+        )
+        self.copy_btn.clicked.connect(self.copy_visible)
+        head.addWidget(self.copy_btn)
+        self.latest_btn = QToolButton()
+        self.latest_btn.setObjectName("logLatestButton")
+        self.latest_btn.setText("最新")
+        self.latest_btn.setIcon(icon("chevron", "#175CD3", 12))
+        self.latest_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.latest_btn.setFixedHeight(24)
+        self.latest_btn.setCursor(Qt.PointingHandCursor)
+        self.latest_btn.setToolTip("回到最新")
+        self.latest_btn.setStyleSheet(
+            "QToolButton#logLatestButton { border:none; background:#EAF2FF;"
+            " color:#175CD3; border-radius:12px; padding:2px 9px;"
+            " font-size:10.5px; font-weight:600; }"
+            "QToolButton#logLatestButton:hover { background:#DDEBFF; }"
+        )
+        self.latest_btn.clicked.connect(self._resume_follow)
+        self.latest_btn.hide()
+        head.addWidget(self.latest_btn)
         clear_btn = QPushButton(" 清空")
         clear_btn.setObjectName("quietButton")
         clear_btn.setIcon(icon("trash", "#667085", 13))
@@ -133,6 +181,8 @@ class LogPanel(QFrame):
         self.auto_scroll = QCheckBox("自动滚动", self)
         self.auto_scroll.setChecked(True)
         self.auto_scroll.setVisible(False)
+        self._follow = True
+        self.view.verticalScrollBar().valueChanged.connect(self._on_scroll)
         self._update_tabs()
         self._render()
 
@@ -152,23 +202,37 @@ class LogPanel(QFrame):
         self._update_tabs()
 
     def _matches(self, entry: LogEntry) -> bool:
-        if self.filter == "ALL":
-            return True
-        return entry.level == self.filter
+        if self.filter != "ALL" and entry.level != self.filter:
+            return False
+        query = self.search.text().strip().casefold() if hasattr(self, "search") else ""
+        if query and query not in entry.message.casefold():
+            return False
+        return True
 
     def _render(self) -> None:
         while self._rows.count():
             item = self._rows.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                widget.setParent(None)
                 widget.deleteLater()
+        follow = self._follow
         visible = [e for e in self.entries if self._matches(e)]
+        if not visible:
+            empty = QLabel("暂无匹配日志" if self.entries else "暂无日志")
+            empty.setAlignment(Qt.AlignCenter)
+            empty.setStyleSheet(
+                "color:#98A2B3; font-size:11px; padding:22px 0;"
+            )
+            self._rows.addWidget(empty)
         for entry in visible:
             self._rows.addWidget(self._entry_widget(entry))
         self._rows.addStretch(1)
-        if self.auto_scroll.isChecked():
+        if follow:
+            self._follow = True
             QTimer.singleShot(0, self._scroll_to_bottom)
             QTimer.singleShot(30, self._scroll_to_bottom)
+        self._update_latest_button()
 
     def _entry_widget(self, entry: LogEntry) -> QWidget:
         bg, fg = LEVEL_STYLE.get(entry.level, LEVEL_STYLE["INFO"])
@@ -176,7 +240,10 @@ class LogPanel(QFrame):
         row.setObjectName("logRow")
         row.setFrameShape(QFrame.NoFrame)
         row.setLineWidth(0)
-        row.setStyleSheet("QFrame#logRow { background:transparent; border:none; }")
+        row.setStyleSheet(
+            "QFrame#logRow { background:transparent; border:none; }"
+            "QFrame#logRow:hover { background:#F8FAFC; }"
+        )
         row.setMinimumHeight(32)
         line = QHBoxLayout(row)
         line.setContentsMargins(8, 5, 8, 5)
@@ -217,6 +284,22 @@ class LogPanel(QFrame):
             return f"应用成功 · {condition}\n耗时 {timing}"
         return text
 
+    def _on_scroll(self, value: int) -> None:
+        bar = self.view.verticalScrollBar()
+        self._follow = value >= bar.maximum() - 4
+        self._update_latest_button()
+
+    def _update_latest_button(self) -> None:
+        if hasattr(self, "latest_btn"):
+            self.latest_btn.setVisible(
+                not self._follow and bool(self.entries)
+            )
+
+    def _resume_follow(self) -> None:
+        self._follow = True
+        self._scroll_to_bottom()
+        self._update_latest_button()
+
     def _scroll_to_bottom(self) -> None:
         bar = self.view.verticalScrollBar()
         bar.setValue(bar.maximum())
@@ -239,8 +322,8 @@ class LogPanel(QFrame):
                 counts[entry.level] += 1
         labels = {"ALL": "全部", "INFO": "信息", "WARN": "告警", "ERROR": "错误"}
         for key, button in self.tab_buttons.items():
-            button.setText(labels[key])
-            button.setToolTip(f"{labels[key]} {counts[key]}")
+            button.setText(f"{labels[key]} {counts[key]}")
+            button.setToolTip("")
             button.setChecked(key == self.filter)
             button.setStyleSheet(
                 "background:#D6E6FF; color:#0B4FD8; font-weight:700;"
