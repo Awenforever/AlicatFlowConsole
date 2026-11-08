@@ -1,6 +1,7 @@
 """Main window: modern scientific instrument console with dynamic device mapping."""
 from __future__ import annotations
 
+import copy
 import math
 import os
 import time
@@ -1965,6 +1966,7 @@ class MainWindow(QMainWindow):
         self.cfg = cfg
         self.setWindowIcon(alicat_mark_icon(64))
         self.demo = demo
+        self._pre_demo_cfg = copy.deepcopy(cfg) if demo else None
         if demo:
             # Demo hardware has no manual association step; keep all template
             # mappings active in memory only.
@@ -2616,7 +2618,7 @@ class MainWindow(QMainWindow):
         if changed:
             self.cfg.ui_view_mode = mode
             if persist:
-                save_config(self.cfg)
+                self._persist_config()
             self.view_btn.set_mode(mode)
             self.setUpdatesEnabled(False)
             try:
@@ -2670,7 +2672,7 @@ class MainWindow(QMainWindow):
 
     def _on_card_order_changed(self, order: list[str]) -> None:
         self.cfg.ui_card_order = list(order)
-        save_config(self.cfg)
+        self._persist_config()
 
     def _sync_device_filter(self) -> None:
         if not hasattr(self, "device_filter"):
@@ -2746,7 +2748,7 @@ class MainWindow(QMainWindow):
             self.cfg.ui_sheet_columns[key] = {
                 sheet: sorted(letters) for sheet, letters in normalized.items()
             }
-            save_config(self.cfg)
+            self._persist_config()
         self.conditions = self._filtered_conditions(normalized)
         self.current_index = 0
         self.applied_index = None
@@ -3703,7 +3705,7 @@ class MainWindow(QMainWindow):
                 )
                 if choice == QMessageBox.Yes:
                     self.cfg.excel.layout = "auto"
-                    save_config(self.cfg)
+                    self._persist_config()
                     self.load_excel(path, interactive=interactive)
                     return
             QMessageBox.critical(self, "Excel 读取失败", str(exc))
@@ -3761,7 +3763,7 @@ class MainWindow(QMainWindow):
                 sheet: sorted(letters)
                 for sheet, letters in self._sheet_visible_columns.items()
             }
-            save_config(self.cfg)
+            self._persist_config()
         self._available_columns = self._collect_available_columns(data)
         self._rebuild_table_columns(populate=False)
         self._rebuild_cards()
@@ -3907,7 +3909,7 @@ class MainWindow(QMainWindow):
             self._identity_known = True
             if not self.demo and not self.cfg.ui_scan_confirmed:
                 self.cfg.ui_scan_confirmed = True
-                save_config(self.cfg)
+                self._persist_config()
         self._update_identity_ui()
         self._last_snapshots = {s.device_id: s for s in result.snapshots}
         if not result.connected:
@@ -4022,7 +4024,7 @@ class MainWindow(QMainWindow):
             if new_state != self.state:
                 self._set_state(new_state, f"在线 {online}/{total}")
         if precision_changed:
-            save_config(self.cfg)
+            self._persist_config()
         self._update_actions()
 
     def on_apply_finished(self, result: ApplyResult) -> None:
@@ -4082,13 +4084,16 @@ class MainWindow(QMainWindow):
         self._status_detail = f"扫描到 {len(found)} 台"
         self._set_state("ready" if self.connected else "disconnected", "扫描完成")
         if not found:
-            QMessageBox.information(self, "扫描结果", "没有扫描到任何设备。")
+            self._append_log("INFO", "扫描完成：未发现设备。")
             return
         lines = [
-            f"{item.get('port', '')} {item.get('unit_id', '')}: {item.get('raw', '')}"
+            f"{item.get('port', '')} {item.get('unit_id', '')}"
             for item in found
         ]
-        QMessageBox.information(self, "扫描结果", "\n".join(lines[:30]))
+        self._append_log(
+            "INFO",
+            f"扫描完成：发现 {len(found)} 台设备（" + " · ".join(lines[:8]) + "）",
+        )
 
     # ------------------------------------------------------------------
     # operation
@@ -4161,21 +4166,81 @@ class MainWindow(QMainWindow):
         self.worker.shut()
 
     def set_demo_mode(self, checked: bool) -> None:
+        if checked == self.demo:
+            self.action_demo.blockSignals(True)
+            self.action_demo.setChecked(self.demo)
+            self.action_demo.blockSignals(False)
+            return
         if self.worker:
             self.stop_worker()
-        self.demo = bool(checked)
-        self.action_demo.setChecked(self.demo)
-        self._append_log("INFO", "演示模式已开启。" if self.demo else "演示模式已关闭。")
+        if checked:
+            self._pre_demo_cfg = copy.deepcopy(self.cfg)
+            self.demo = True
+            self.action_demo.blockSignals(True)
+            self.action_demo.setChecked(True)
+            self.action_demo.blockSignals(False)
+            self._append_log("INFO", "演示模式已开启。")
+            self._update_mode_labels()
+            self._update_identity_ui()
+            self._update_actions()
+            if self.cfg.devices:
+                QTimer.singleShot(
+                    0, lambda: self.connect_clicked() if self.demo else None
+                )
+            return
+        self.demo = False
+        self.action_demo.blockSignals(True)
+        self.action_demo.setChecked(False)
+        self.action_demo.blockSignals(False)
+        self._restore_real_profile()
+        self._append_log("INFO", "已退出演示模式：演示设备与连接已清理。")
         self._update_mode_labels()
         self._update_actions()
-        if self._identity_known and self.cfg.devices:
-            QTimer.singleShot(0, self.connect_clicked)
+
+    def _restore_real_profile(self) -> None:
+        backup = self._pre_demo_cfg
+        self._pre_demo_cfg = None
+        self.cfg = copy.deepcopy(backup) if backup is not None else load_config()
+        self._devices = [d for d in self.cfg.devices if d.enabled]
+        self._mappings = {
+            m.device_id: m for m in self.cfg.excel.mappings if m.enabled
+        }
+        self._identity_known = bool(
+            self.cfg.ui_scan_confirmed and self.cfg.devices
+        )
+        self._trend_history.clear()
+        self._last_snapshots = {}
+        self._supply_warnings.clear()
+        self.supply_monitor.reset()
+        self._connection_log_sig = None
+        self._edited_cells.clear()
+        self._pending_edits.clear()
+        self._rebuild_cards()
+        self._rebuild_table_columns()
+        if self.cfg.excel.path:
+            self.load_excel(self.cfg.excel.path, interactive=False)
+        self.state = "disconnected"
+        self.connected = False
+        self._last_snapshots = {}
+        self._set_state("disconnected", "已退出演示模式")
+        self._update_identity_ui()
+        self._update_connection_pill()
+        self._update_mode_labels()
+        self._update_header()
+        self._refresh_row_states()
+        self._update_actions()
+
+    def _persist_config(self) -> None:
+        if not self.demo:
+            save_config(self.cfg)
 
     def set_read_only_mode(self, checked: bool) -> None:
         if self.worker:
             self.stop_worker()
         self.read_only = bool(checked)
+        self.action_readonly.blockSignals(True)
         self.action_readonly.setChecked(self.read_only)
+        self.action_readonly.blockSignals(False)
         self._append_log(
             "INFO",
             "只读安全模式已开启：禁止修改流量和阀门，仅轮询/核对。"
@@ -4317,7 +4382,7 @@ class MainWindow(QMainWindow):
             m for m in self.cfg.excel.mappings if m.device_id in keep_ids
         ]
         self.cfg.ui_card_order = [d for d in self.cfg.ui_card_order if d in keep_ids]
-        save_config(self.cfg)
+        self._persist_config()
         self._trend_history.clear()
         self._last_snapshots = {}
         self._devices = [d for d in self.cfg.devices if d.enabled]
@@ -4339,7 +4404,7 @@ class MainWindow(QMainWindow):
         if device is None or not gas or device.gas == gas:
             return
         device.gas = gas
-        save_config(self.cfg)
+        self._persist_config()
         self._rebuild_cards()
         self._append_log(
             "INFO",
@@ -4583,7 +4648,7 @@ class MainWindow(QMainWindow):
             mapping.column = column
             mapping.header = header
         mapping.associated = True
-        save_config(self.cfg)
+        self._persist_config()
         self._mappings = {
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
         }
@@ -4628,7 +4693,7 @@ class MainWindow(QMainWindow):
                 break
         if not found:
             self.cfg.excel.mappings.append(dialog.result_mapping)
-        save_config(self.cfg)
+        self._persist_config()
         self._devices = self._enabled_devices()
         self._mappings = {
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
@@ -4666,7 +4731,7 @@ class MainWindow(QMainWindow):
         was_connected = bool(self.worker)
         if self.worker:
             self.stop_worker()
-        save_config(self.cfg)
+        self._persist_config()
         self._devices = self._enabled_devices()
         self._mappings = {
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
@@ -4725,8 +4790,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, "status_strip"):
             self.status_strip.mode_label.setText(f"模式: {mode_text}")
             self.status_strip.mode_label.setStyleSheet(
-                f"background:{mode_bg}; color:{mode_fg}; border-radius:6px;"
-                " padding:2px 8px; font-weight:600;"
+                f"background:transparent; color:{mode_fg};"
+                " padding:0; font-weight:600;"
             )
             self.status_strip.set_safety(self.read_only)
         self.safety_pill.setText("只读")

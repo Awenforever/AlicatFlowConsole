@@ -246,17 +246,21 @@ class LogPanel(QFrame):
         )
         row.setMinimumHeight(32)
         line = QHBoxLayout(row)
-        line.setContentsMargins(8, 5, 8, 5)
-        line.setSpacing(10)
+        line.setContentsMargins(8, 4, 8, 4)
+        line.setSpacing(8)
         stamp = QLabel(entry.stamp)
         stamp.setObjectName("logTime")
-        stamp.setFixedWidth(58)
-        stamp.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        stamp.ensurePolished()
+        stamp.setFixedWidth(
+            stamp.fontMetrics().horizontalAdvance("00:00:00") + 2
+        )
+        stamp.setFixedHeight(18)
+        stamp.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         line.addWidget(stamp, 0, Qt.AlignTop)
         badge = QLabel({"INFO": "信息", "WARN": "告警",
                         "ERROR": "错误", "DEBUG": "调试"}.get(entry.level, entry.level))
         badge.setObjectName("logBadge")
-        badge.setFixedSize(42, 20)
+        badge.setFixedSize(40, 18)
         badge.setAlignment(Qt.AlignCenter)
         badge.setStyleSheet(
             f"background:{bg}; color:{fg}; border-radius:7px;"
