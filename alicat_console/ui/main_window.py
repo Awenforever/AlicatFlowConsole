@@ -47,7 +47,7 @@ from openpyxl.utils import get_column_letter
 from ..worker import EngineWorker
 from .components import (
     ContextStrip, SectionHeader, ShiftWheelFilter, SpotlightOverlay,
-    StatusStrip, pill, set_pill,
+    StatusStrip, pill, set_pill, use_rounded_scrollbars,
 )
 from .dialogs import (
     DeviceConfigDialog, DeviceScanDialog, DiagnosticsDialog,
@@ -433,33 +433,31 @@ class SheetRail(QWidget):
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        total = max(1, len(self.window_ref.conditions))
         current = getattr(self.window_ref, "current_index", 0)
-        y = self.height() / 2.0
-        span = self.WIDTH - 2
-        for sheet, first, last in groups:
-            x0 = 1 + span * first / total
-            x1 = 1 + span * (last + 1) / total
-            if x1 - x0 < 3:
-                continue
+        count = len(groups)
+        gap = 5
+        step = 3 + gap
+        top = (self.height() - (count * step - gap)) / 2.0
+        for order, (sheet, first, last) in enumerate(groups):
+            y = top + order * step + 1.5
             active = first <= current <= last
-            color = QColor("#316CF4" if active else "#D4DAE3")
-            pen = QPen(color, 4.0)
+            color = QColor("#316CF4" if active else "#CBD5E1")
+            pen = QPen(color, 3.0)
             pen.setCapStyle(Qt.RoundCap)
             painter.setPen(pen)
-            painter.drawLine(QPointF(x0 + 1, y), QPointF(x1 - 1, y))
+            painter.drawLine(QPointF(3, y), QPointF(self.WIDTH - 3, y))
 
     def mousePressEvent(self, event) -> None:
         groups = self._groups()
         if not groups:
             return
-        total = max(1, len(self.window_ref.conditions))
-        x = event.position().x()
-        span = self.WIDTH - 2
-        for sheet, first, last in groups:
-            x0 = 1 + span * first / total
-            x1 = 1 + span * (last + 1) / total
-            if x0 <= x <= max(x1, x0 + 2):
+        gap = 5
+        step = 3 + gap
+        top = (self.height() - (len(groups) * step - gap)) / 2.0
+        y = event.position().y()
+        for order, (sheet, first, last) in enumerate(groups):
+            center = top + order * step + 1.5
+            if abs(y - center) <= 5:
                 self.window_ref.select_index(first)
                 item = self.window_ref.table.item(first, 0)
                 if item is not None:
@@ -646,22 +644,40 @@ class DeviceCellDelegate(QStyledItemDelegate):
                 painter.fillRect(option.rect, QColor(254, 205, 202, 118))
             painter.restore()
         conditions = getattr(self, "conditions", None)
-        if (conditions and 0 < index.row() < len(conditions)
-                and conditions[index.row()].sheet
-                != conditions[index.row() - 1].sheet):
-            painter.save()
-            pen = QPen(QColor("#B9C2CE"), 4.0)
-            pen.setCapStyle(Qt.RoundCap)
-            painter.setPen(pen)
-            viewport_width = self.parent().viewport().width()
-            start = viewport_width / 2.0 - viewport_width / 4.0
-            end = viewport_width / 2.0 + viewport_width / 4.0
-            left = max(option.rect.left(), start)
-            right = min(option.rect.right(), end)
-            if right > left:
-                y = option.rect.top() + 7
-                painter.drawLine(QPointF(left, y), QPointF(right, y))
-            painter.restore()
+        if conditions and 0 <= index.row() < len(conditions):
+            row = index.row()
+            starts_sheet = row > 0 and conditions[row].sheet != conditions[row - 1].sheet
+            ends_sheet = (row + 1 < len(conditions)
+                          and conditions[row].sheet != conditions[row + 1].sheet)
+            if starts_sheet or ends_sheet:
+                painter.save()
+                if option.state & QStyle.State_Selected:
+                    background = QColor("#E8F1FF")
+                else:
+                    tint_color = self.device_colors.get(index.column())
+                    background = (tint(tint_color, 0.94) if tint_color
+                                  else QColor("#FFFFFF"))
+                gap = 7
+                if starts_sheet:
+                    painter.fillRect(
+                        QRect(option.rect.left(), option.rect.top(),
+                              option.rect.width(), gap), background)
+                if ends_sheet:
+                    painter.fillRect(
+                        QRect(option.rect.left(), option.rect.bottom() - gap + 1,
+                              option.rect.width(), gap), background)
+                    pen = QPen(QColor("#000000"), 3.0)
+                    pen.setCapStyle(Qt.RoundCap)
+                    painter.setPen(pen)
+                    viewport_width = self.parent().viewport().width()
+                    start = viewport_width / 2.0 - viewport_width / 4.0
+                    end = viewport_width / 2.0 + viewport_width / 4.0
+                    left = max(option.rect.left(), start)
+                    right = min(option.rect.right(), end)
+                    if right > left:
+                        y = option.rect.bottom() - 2
+                        painter.drawLine(QPointF(left, y), QPointF(right, y))
+                painter.restore()
         if self.pick_mode and self.hover_column == index.column():
             painter.save()
             painter.fillRect(option.rect, QColor(49, 108, 244, 30))
@@ -2131,6 +2147,23 @@ class MainWindow(QMainWindow):
         )
         self.link_btn.toggled.connect(self.toggle_source_link)
         self.condition_header.trailing.addWidget(self.link_btn)
+        self.locate_btn = QToolButton()
+        self.locate_btn.setText("")
+        self.locate_btn.setObjectName("locateButton")
+        self.locate_btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        self.locate_btn.setIcon(icon("locate", "#475467", 16))
+        self.locate_btn.setIconSize(QSize(16, 16))
+        self.locate_btn.setAutoRaise(True)
+        self.locate_btn.setFixedSize(24, 24)
+        self.locate_btn.setToolTip("定位当前应用/选中的工况到表格中间")
+        self.locate_btn.setStyleSheet(
+            "QToolButton#locateButton { border:none; padding:0; margin:0;"
+            " background:transparent; }"
+            "QToolButton#locateButton:hover { background:#F2F4F7;"
+            " border-radius:4px; }"
+        )
+        self.locate_btn.clicked.connect(self._locate_current)
+        self.condition_header.trailing.addWidget(self.locate_btn)
         ll.addWidget(self.condition_header)
 
         self.table = QTableWidget(0, 0)
@@ -2153,6 +2186,7 @@ class MainWindow(QMainWindow):
         self.table.setFrameShape(QFrame.NoFrame)
         self.table.setAlternatingRowColors(False)
         self.table.setShowGrid(False)
+        use_rounded_scrollbars(self.table)
 
         self.table.setToolTip(
             "单击选中；双击应用该工况（异常或已修正的单元格双击进入编辑）。"
@@ -2220,6 +2254,7 @@ class MainWindow(QMainWindow):
         )
         self.log_panel = LogPanel()
         self.log_panel.setMinimumHeight(170)
+        use_rounded_scrollbars(self.log_panel.view)
         self.log_view = self.log_panel
         left_split = QSplitter(Qt.Vertical)
         left_split.setChildrenCollapsible(False)
@@ -2295,6 +2330,7 @@ class MainWindow(QMainWindow):
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.card_scroll = scroll
+        use_rounded_scrollbars(scroll)
         self._create_card_board()
         scroll.viewport().setStyleSheet("background: transparent;")
         scroll.setStyleSheet(
@@ -2833,6 +2869,7 @@ class MainWindow(QMainWindow):
         if self.table.columnCount() == 0:
             self._column_min_widths = []
             return
+        self.table.resizeColumnsToContents()
         status_col = self._status_table_column()
         has_sheet = bool(getattr(self, "_table_has_sheet", False))
         minimum: list[int] = []
@@ -2842,8 +2879,9 @@ class MainWindow(QMainWindow):
             elif col == 0 and has_sheet:
                 minimum.append(84)
             else:
-                hint = self.table.sizeHintForColumn(col)
-                minimum.append(min(240, max(48, hint + 4)))
+                minimum.append(
+                    min(240, max(48, self.table.columnWidth(col) + 4))
+                )
         self._column_min_widths = minimum
 
     def _fit_table_columns(self) -> None:
@@ -3084,9 +3122,6 @@ class MainWindow(QMainWindow):
         base_height = 27
         for row in range(len(self.conditions)):
             self.table.setRowHeight(row, base_height)
-        for row in range(1, len(self.conditions)):
-            if self.conditions[row].sheet != self.conditions[row - 1].sheet:
-                self.table.setRowHeight(row, base_height + 14)
         state_col = self._status_table_column()
         source = getattr(self, "_table_source_columns", [])
         has_sheet = getattr(self, "_table_has_sheet", False)
@@ -3449,6 +3484,22 @@ class MainWindow(QMainWindow):
         self._sync_row_indicator(animate=previous != index, old_row=previous)
         if hasattr(self, "sheet_rail"):
             self.sheet_rail.update()
+
+    def _locate_current(self) -> None:
+        if not self.conditions:
+            return
+        index = self.applied_index
+        if index is None or not (0 <= index < len(self.conditions)):
+            index = self.current_index
+        if not (0 <= index < len(self.conditions)):
+            return
+        item = self.table.item(index, 0)
+        if item is None:
+            return
+        hbar = self.table.horizontalScrollBar().value()
+        self.table.scrollToItem(item, QAbstractItemView.PositionAtCenter)
+        self.table.horizontalScrollBar().setValue(hbar)
+        self._sync_row_indicator(animate=False)
 
     def _indicator_rect(self, row: int) -> QRect | None:
         if not (0 <= row < self.table.rowCount()):

@@ -5,7 +5,7 @@ import copy
 from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
@@ -23,7 +23,8 @@ from openpyxl.utils import get_column_letter
 from ..models import AppConfig, DeviceConfig, MappingConfig, PortConfig, WorkbookData
 from ..protocol import gas_matches
 from ..transport import list_serial_port_info
-from .components import ShiftWheelFilter
+from .components import ShiftWheelFilter, use_rounded_scrollbars
+from .icons import icon
 from .theme import POPUP_STYLE, device_color, tint
 
 
@@ -83,6 +84,7 @@ class SettingsDialog(QDialog):
         layout.addLayout(top)
 
         self.device_table = QTableWidget(0, 11)
+        use_rounded_scrollbars(self.device_table)
         self.device_table.setHorizontalHeaderLabels([
             "内部键", "显示名称", "气体", "端口", "Unit ID", "单位",
             "满量程", "最大设定", "管径 mm", "校验气体", "角色",
@@ -230,6 +232,7 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.port_table)
 
         self.port_candidates = QTextEdit()
+        use_rounded_scrollbars(self.port_candidates)
         self.port_candidates.setReadOnly(True)
         self.port_candidates.setMaximumHeight(170)
         self.port_candidates.setPlaceholderText("系统串口列表")
@@ -842,6 +845,7 @@ class DiagnosticsDialog(QDialog):
 
         self.tabs = QTabWidget()
         self.device_table = QTableWidget(0, len(self.HEADERS))
+        use_rounded_scrollbars(self.device_table)
         self.device_table.setHorizontalHeaderLabels(self.HEADERS)
         self.device_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.device_table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -853,16 +857,20 @@ class DiagnosticsDialog(QDialog):
         self.tabs.addTab(self.device_table, "设备")
         self.health_text = QTextEdit()
         self.health_text.setReadOnly(True)
+        use_rounded_scrollbars(self.health_text)
         self.tabs.addTab(self.health_text, "健康检查")
 
         self.serial_text = QTextEdit()
         self.serial_text.setReadOnly(True)
+        use_rounded_scrollbars(self.serial_text)
         self.tabs.addTab(self.serial_text, "串口")
         self.log_text = QTextEdit()
         self.log_text.setReadOnly(True)
+        use_rounded_scrollbars(self.log_text)
         self.tabs.addTab(self.log_text, "通信原帧")
         self.config_text = QTextEdit()
         self.config_text.setReadOnly(True)
+        use_rounded_scrollbars(self.config_text)
         self.tabs.addTab(self.config_text, "配置")
 
         layout.addWidget(self.tabs, 1)
@@ -1228,8 +1236,13 @@ class ExcelImportDialog(QDialog):
         tab_row.setSpacing(6)
         tab_row.addWidget(self.sheet_tabs)
         self.inherit_btn = QToolButton()
-        self.inherit_btn.setText("自动继承")
+        self.inherit_btn.setText("")
         self.inherit_btn.setObjectName("inheritButton")
+        self.inherit_btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        self.inherit_btn.setIcon(icon("inherit", "#667085", 16))
+        self.inherit_btn.setIconSize(QSize(16, 16))
+        self.inherit_btn.setFixedSize(26, 26)
+        self.inherit_btn.setAutoRaise(True)
         self.inherit_btn.setCheckable(True)
         self.inherit_btn.setToolTip(
             "开启后，后续 sheet 自动继承第一个 sheet 勾选的列；"
@@ -1239,6 +1252,7 @@ class ExcelImportDialog(QDialog):
         tab_row.addWidget(self.inherit_btn)
         tab_row.addStretch(1)
         layout.addLayout(tab_row)
+        layout.addSpacing(8)
 
         actions = QHBoxLayout()
         self.sheet_all = QPushButton("当前表全选")
@@ -1291,18 +1305,16 @@ class ExcelImportDialog(QDialog):
                 color: #101828; font-weight: 600;
                 background: #FFFFFF;
                 border: 1px solid #E4E7EC;
-                border-bottom: 1px solid #FFFFFF;
+                border-bottom: 2px solid #316CF4;
                 border-radius: 8px 8px 0 0;
                 margin-bottom: -1px;
             }
             QToolButton#inheritButton {
-                border: 1px solid #D0D5DD; border-radius: 6px;
-                background: #FFFFFF; color: #475467;
-                padding: 3px 10px; font-size: 11px; font-weight: 600;
+                border: none; background: transparent; padding: 0;
+                margin: 0;
             }
-            QToolButton#inheritButton:hover { background: #F9FAFB; }
-            QToolButton#inheritButton:checked {
-                background: #EAF2FF; border-color: #9DBBFF; color: #175CD3;
+            QToolButton#inheritButton:hover {
+                background: #F2F4F7; border-radius: 4px;
             }
             QScrollArea#importColumnScroll {
                 border: none; background: #FFFFFF;
@@ -1331,6 +1343,7 @@ class ExcelImportDialog(QDialog):
         pv.setSpacing(0)
         table = QTableWidget()
         table.setObjectName("importPreview")
+        use_rounded_scrollbars(table)
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         table.setSelectionMode(QAbstractItemView.NoSelection)
         table.setShowGrid(True)
@@ -1436,14 +1449,18 @@ class ExcelImportDialog(QDialog):
             return
         button = self.inherit_btn
         button.blockSignals(True)
-        if self._inherit:
+        if self._inherit and self._overridden:
             button.setChecked(True)
-            button.setText(
-                "自动继承 · 部分" if self._overridden else "自动继承"
-            )
+            button.setIcon(icon("inherit", "#B54708", 16))
+            button.setToolTip("自动继承：部分 sheet 已手动调整")
+        elif self._inherit:
+            button.setChecked(True)
+            button.setIcon(icon("inherit", "#175CD3", 16))
+            button.setToolTip("自动继承：已开启，后续 sheet 跟随第一个 sheet")
         else:
             button.setChecked(False)
-            button.setText("自动继承")
+            button.setIcon(icon("inherit", "#667085", 16))
+            button.setToolTip("自动继承：关闭")
         button.blockSignals(False)
 
     def _set_current(self, checked: bool) -> None:

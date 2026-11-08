@@ -6,11 +6,75 @@ from datetime import datetime
 from PySide6.QtCore import QEvent, QObject, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QRegion
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
+    QAbstractScrollArea, QFrame, QHBoxLayout, QLabel, QScrollBar,
+    QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from .icons import icon
 from .theme import BADGE
+
+
+class RoundedScrollBar(QScrollBar):
+    """Paints its own pill handle so the ends are always rounded."""
+
+    def __init__(self, orientation, parent=None):
+        super().__init__(orientation, parent)
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WA_StyledBackground, False)
+        self.setStyleSheet("QScrollBar { background: transparent;"
+                           " border: none; margin: 0; }")
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(Qt.NoPen)
+        color = QColor("#94A3B8" if self.underMouse() else "#CBD5E1")
+        painter.setBrush(color)
+        span = self.maximum() - self.minimum() + self.pageStep()
+        if span <= 0:
+            return
+        if self.orientation() == Qt.Vertical:
+            width = self.width()
+            length = self.height()
+            handle = self.height() * self.pageStep() / span
+            handle = length if self.maximum() == self.minimum() else max(24.0, handle)
+            travel = max(0.0, length - handle)
+            offset = 0.0
+            if self.maximum() > self.minimum():
+                offset = travel * (self.value() - self.minimum()) / (
+                    self.maximum() - self.minimum()
+                )
+            painter.drawRoundedRect(
+                QRectF(1, offset, width - 2, handle),
+                (width - 2) / 2, (width - 2) / 2,
+            )
+        else:
+            width = self.width()
+            height = self.height()
+            handle = self.width() * self.pageStep() / span
+            handle = width if self.maximum() == self.minimum() else max(24.0, handle)
+            travel = max(0.0, width - handle)
+            offset = 0.0
+            if self.maximum() > self.minimum():
+                offset = travel * (self.value() - self.minimum()) / (
+                    self.maximum() - self.minimum()
+                )
+            painter.drawRoundedRect(
+                QRectF(offset, 1, handle, height - 2),
+                (height - 2) / 2, (height - 2) / 2,
+            )
+
+
+def use_rounded_scrollbars(area) -> None:
+    """Replace both scrollbars on a scroll area with pill-handle versions."""
+    if not isinstance(area, QAbstractScrollArea):
+        return
+    vertical = RoundedScrollBar(Qt.Vertical, area)
+    vertical.setFixedWidth(8)
+    horizontal = RoundedScrollBar(Qt.Horizontal, area)
+    horizontal.setFixedHeight(8)
+    area.setVerticalScrollBar(vertical)
+    area.setHorizontalScrollBar(horizontal)
 
 
 class SpotlightOverlay(QWidget):
@@ -221,14 +285,23 @@ class StatusStrip(QFrame):
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
-        for label, value in fields:
+        palette = (
+            ("#EAF2FF", "#175CD3"),
+            ("#ECFDF3", "#067647"),
+            ("#F4F3FF", "#5925DC"),
+            ("#FFF6ED", "#B54708"),
+            ("#FDF2FA", "#C11574"),
+        )
+        for order, (label, value) in enumerate(fields):
             text = str(value)
             if label and label.lower() != "sheet":
                 text = f"{label} {value}"
             chip = QLabel(text)
+            background, foreground = palette[order % len(palette)]
             chip.setStyleSheet(
-                "background:#F2F4F7; color:#344054; border-radius:6px;"
-                " padding:2px 8px; font-size:10.5px; font-weight:600;"
+                f"background:{background}; color:{foreground};"
+                " border-radius:6px; padding:2px 8px;"
+                " font-size:10.5px; font-weight:600;"
             )
             self.meta_row.addWidget(chip)
 

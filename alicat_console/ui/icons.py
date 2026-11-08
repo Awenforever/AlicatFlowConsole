@@ -179,6 +179,18 @@ def _paint(name: str, painter: QPainter, color: str, size: float) -> None:
     elif name == "eye":
         p.drawEllipse(QRectF(2.0, 5.0, 14.0, 8.0))
         p.drawEllipse(QRectF(6.7, 6.9, 4.6, 4.6))
+    elif name == "locate":
+        p.drawEllipse(QRectF(3.0, 3.0, 12.0, 12.0))
+        p.drawEllipse(QRectF(7.1, 7.1, 3.8, 3.8))
+        p.drawLine(QPointF(9.0, 1.4), QPointF(9.0, 3.8))
+        p.drawLine(QPointF(9.0, 14.2), QPointF(9.0, 16.6))
+        p.drawLine(QPointF(1.4, 9.0), QPointF(3.8, 9.0))
+        p.drawLine(QPointF(14.2, 9.0), QPointF(16.6, 9.0))
+    elif name == "inherit":
+        p.drawLine(QPointF(9.0, 3.0), QPointF(9.0, 11.6))
+        p.drawLine(QPointF(5.6, 8.2), QPointF(9.0, 11.6))
+        p.drawLine(QPointF(12.4, 8.2), QPointF(9.0, 11.6))
+        p.drawLine(QPointF(4.0, 14.6), QPointF(14.0, 14.6))
     elif name == "table":
         p.drawRoundedRect(QRectF(2.2, 3.0, 13.6, 12.0), 2.0, 2.0)
         p.drawLine(QPointF(2.5, 7.0), QPointF(15.5, 7.0))
