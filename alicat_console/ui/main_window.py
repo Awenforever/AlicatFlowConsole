@@ -60,8 +60,7 @@ from .components import (
 )
 from .dialogs import (
     DeviceConfigDialog, DeviceScanDialog, DiagnosticsDialog,
-    ExcelFileDialog, ExcelImportDialog, ExitConfirmDialog, FlatMessageDialog,
-    SettingsDialog,
+    ExcelFileDialog, ExcelImportDialog, ExitConfirmDialog, SettingsDialog,
 )
 from .icons import alicat_mark_icon, alicat_mark_pixmap, icon, role_icon
 from .log_panel import LogPanel
@@ -3816,7 +3815,10 @@ class MainWindow(QMainWindow):
                     self._persist_config()
                     self.load_excel(path, interactive=interactive)
                     return
-            QMessageBox.critical(self, "Excel 读取失败", str(exc))
+            self.notify(
+                "ERROR", f"Excel 读取失败：{exc}",
+                f"Excel 读取失败：{str(exc)[:60]}", 5000,
+            )
             return
         if signature is not None:
             self._workbook_cache = (signature, data)
@@ -3978,7 +3980,7 @@ class MainWindow(QMainWindow):
 
     def reconnect_devices(self) -> None:
         if not self.worker or not self.connected:
-            QMessageBox.information(self, "尚未连接", "请先连接设备。")
+            self.show_toast("请先连接设备", "warn")
             return
         self._set_state("connecting", "正在重新连接…")
         self._update_actions()
@@ -4185,7 +4187,7 @@ class MainWindow(QMainWindow):
             self._status_detail = "应用失败"
             self._set_state("fault", "应用失败")
             self._refresh_row_states()
-            FlatMessageDialog.show_message(self, "应用失败", result.message)
+            self.show_toast("应用失败，详见运行日志", "error", 4000)
         self._update_actions()
 
     def on_shut_finished(self, result: ShutResult) -> None:
@@ -4201,7 +4203,7 @@ class MainWindow(QMainWindow):
         self._status_detail = "已全部归零" if result.success else "归零失败"
         self._set_state("shut" if result.success else "fault", result.message)
         if not result.success:
-            FlatMessageDialog.show_message(self, "归零结果", result.message)
+            self.show_toast("归零未完成，详见运行日志", "error", 4000)
         self._refresh_row_states()
         self._update_header()
         self._update_actions()
@@ -4257,30 +4259,39 @@ class MainWindow(QMainWindow):
         if self._table_edit_active:
             return
         if self.read_only:
-            QMessageBox.information(self, "只读安全模式", "只读模式下不能写任何流量设定。")
+            self.notify("WARN", "只读安全模式：只读模式下不能写任何流量设定。",
+                        "只读模式下不能写流量设定")
             return
         if not self.conditions:
             return
         cond = self.conditions[self.current_index]
         if not cond.targets or not any(
                 m.associated for m in self._mappings.values()):
-            FlatMessageDialog.show_message(
-                self, "没有可应用的设备",
-                "当前工况没有任何已关联的设备来源列，未执行任何写入。\n\n"
-                "请先在设备卡片的来源按钮中选择列，再到“设置 → Excel / 映射”"
+            self.notify(
+                "WARN",
+                "当前工况没有已关联的设备来源列，未执行任何写入；"
+                "请在设备卡片的来源按钮中选择列，再到“设置 → Excel / 映射”"
                 "勾选“关联”。",
+                "没有已关联的设备来源列，未写入",
+                2600,
             )
             return
         if cond.errors:
-            FlatMessageDialog.show_message(
-                self, "工况有错误",
-                "\n".join(cond.errors[:8]) + "\n\n双击异常单元格可进行修改。",
+            self.notify(
+                "WARN",
+                f"{cond.display_name} 存在 {len(cond.errors)} 个错误："
+                + "；".join(cond.errors[:8])
+                + "。双击异常单元格可修改。",
+                f"该工况有 {len(cond.errors)} 处错误，双击单元格修改",
+                3200,
             )
             return
         if not self.worker or not self.connected:
-            QMessageBox.information(
-                self, "尚未连接",
-                "请先连接设备。没有硬件时可勾选顶部“演示模式”。",
+            self.notify(
+                "WARN",
+                "尚未连接设备，未执行应用；没有硬件时可勾选顶部“演示模式”。",
+                "尚未连接设备",
+                2600,
             )
             return
         if self.applying:
@@ -4297,10 +4308,11 @@ class MainWindow(QMainWindow):
 
     def shut_all(self) -> None:
         if self.read_only:
-            QMessageBox.information(self, "只读安全模式", "只读模式下禁止归零/关阀写入。")
+            self.notify("WARN", "只读安全模式：禁止归零/关阀写入。",
+                        "只读模式下不能归零")
             return
         if not self.worker or not self.connected:
-            QMessageBox.information(self, "尚未连接", "没有可用的设备连接。")
+            self.notify("WARN", "尚未连接设备，无法归零。", "尚未连接设备")
             return
         self.applying = False
         self._status_detail = "正在归零"
@@ -4661,9 +4673,11 @@ class MainWindow(QMainWindow):
 
     def _begin_source_pick(self, device_id: str) -> None:
         if not self.conditions or not self._available_columns:
-            QMessageBox.information(
-                self, "先打开 Excel",
+            self.notify(
+                "WARN",
                 "来源列来自工况表表头；请先打开 Excel，再选择来源列。",
+                "请先打开 Excel 工况表",
+                2800,
             )
             return
         if self._source_pick_device_id == device_id:
@@ -5354,11 +5368,21 @@ class MainWindow(QMainWindow):
         else:
             self.show_toast("没有可复制的日志", tone="warn")
 
-    def show_toast(self, text: str, tone: str = "ok") -> None:
+    def show_toast(self, text: str, tone: str = "ok",
+                   hold_ms: int = 1800) -> None:
         toast = getattr(self, "_toast", None)
         if toast is None:
             return
-        toast.show_message(text, tone)
+        toast.show_message(text, tone, hold_ms)
+
+    def notify(self, level: str, message: str, toast_text: str | None = None,
+               hold_ms: int = 2200) -> None:
+        """Log the detail and surface the summary as a transient toast."""
+        self._append_log(level, message)
+        tone = "error" if level == "ERROR" else (
+            "warn" if level == "WARN" else "ok"
+        )
+        self.show_toast(toast_text or message, tone, hold_ms)
 
     def _append_log(self, level: str, message: str) -> None:
         stamp = datetime.now().strftime("%H:%M:%S")
@@ -5392,7 +5416,7 @@ class MainWindow(QMainWindow):
             event.accept()
             return
         if self.applying:
-            QMessageBox.information(self, "正在应用", "请等待应用完成后再关闭。")
+            self.show_toast("正在应用工况，完成后再关闭", "warn", 2600)
             event.ignore()
             return
         zero_state = self._device_zero_state()
