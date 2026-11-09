@@ -1,4 +1,4 @@
-"""Live monitor smoke: four histories, bands, averages, axis handles."""
+"""Per-card trend smoke: histories accumulate and charts get fed."""
 from __future__ import annotations
 
 import os
@@ -27,31 +27,37 @@ def main() -> int:
     result = {}
 
     def do_next() -> None:
+        if not win.connected or not win.conditions:
+            QTimer.singleShot(150, do_next)
+            return
         win.next_condition()
 
     def capture() -> None:
-        mon = win.monitor
-        result["devices"] = len(mon.devices)
-        result["histories"] = [len(mon.history.get(d.device_id, ())) for d in mon.devices]
-        result["condition_started"] = mon.condition_start is not None
-        result["span"] = mon.x_span
-        result["bands"] = [mon._band(d) for d in mon.devices]
-        result["plot"] = [round(mon._plot.width()), round(mon._plot.height())]
+        histories = {d.id: len(win._trend_history.get(d.id, ()))
+                     for d in win._devices}
+        cards = list(win.cards.values())
+        result["devices"] = len(win._devices)
+        result["histories"] = histories
+        result["cards"] = len(cards)
+        result["charts"] = sum(1 for c in cards if getattr(c, "trend", None))
+        result["applied"] = win.applied_index
+        result["hold"] = win.status_strip.hold_label.text()
         win.grab().save(str(ROOT / "artifacts" / "ui_monitor.png"))
         win.stop_worker()
         win.session.close()
         app.quit()
 
     QTimer.singleShot(1200, do_next)
-    QTimer.singleShot(3200, capture)
+    QTimer.singleShot(4200, capture)
     app.exec()
     print("MONITOR", result)
     return 0 if (
         result.get("devices") == 4
-        and all(n >= 2 for n in result.get("histories", []))
-        and result.get("condition_started")
-        and result.get("span") == 300.0
-        and result.get("plot") and result["plot"][0] > 500
+        and all(n >= 2 for n in result.get("histories", {}).values())
+        and result.get("cards") == 4
+        and result.get("charts") == 4
+        and result.get("applied") == 0
+        and result.get("hold", "").startswith("当前工况")
     ) else 1
 
 

@@ -9,7 +9,8 @@ import html
 import re
 from dataclasses import dataclass
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
@@ -50,6 +51,41 @@ def classify_level(level: str, message: str) -> str:
     return level
 
 
+class LevelBadge(QWidget):
+    """Severity chip drawn by hand so the label sits exactly on the centre."""
+
+    PAD_X = 7
+    MIN_WIDTH = 40
+
+    def __init__(self, text: str, bg: str, fg: str, height: int, parent=None):
+        super().__init__(parent)
+        self._text = text
+        self._bg = QColor(bg)
+        self._fg = QColor(fg)
+        self._height = max(16, int(height))
+        self._font = QFont(self.font())
+        self._font.setPixelSize(max(10, self._height - 8))
+        self._font.setBold(True)
+        width = self._font_metrics().horizontalAdvance(text) + 2 * self.PAD_X
+        self.setFixedSize(max(self.MIN_WIDTH, width), self._height)
+
+    def _font_metrics(self):
+        from PySide6.QtGui import QFontMetrics
+        return QFontMetrics(self._font)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        radius = rect.height() / 2.0
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(self._bg)
+        painter.drawRoundedRect(rect, radius, radius)
+        painter.setPen(self._fg)
+        painter.setFont(self._font)
+        painter.drawText(self.rect(), Qt.AlignCenter, self._text)
+
+
 class ElidedLabel(QLabel):
     """A single-line label that ellipsizes instead of wrapping."""
 
@@ -76,6 +112,8 @@ class ElidedLabel(QLabel):
 
 
 class LogPanel(QFrame):
+    copied = Signal(int)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("logPanel")
@@ -113,7 +151,7 @@ class LogPanel(QFrame):
             button.setAutoRaise(True)
             button.setText(text)
             button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-            button.setFixedHeight(22)
+            button.setFixedHeight(24)
             button.setCursor(Qt.PointingHandCursor)
             if dot:
                 button.setIcon(icon("dot", dot, 11))
@@ -136,16 +174,19 @@ class LogPanel(QFrame):
         )
         self.search_btn.clicked.connect(self._open_search)
         head.addWidget(self.search_btn)
-        self.search = QLineEdit()
+        # The search field is a floating child: it never competes with the
+        # filter chips for header width and it can hover near the icon on
+        # narrow panels.
+        self.search = QLineEdit(self)
         self.search.setObjectName("logSearch")
         self.search.setPlaceholderText("搜索日志")
-        self.search.setFixedSize(170, 24)
+        self.search.setFixedSize(220, 26)
         self.search.setClearButtonEnabled(True)
         self.search.setVisible(False)
         self.search.installEventFilter(self)
         self.search.setStyleSheet(
-            "QLineEdit#logSearch { background:#FFFFFF; border:1px solid #E4E7EC;"
-            " border-radius:6px; padding:2px 8px; font-size:11px;"
+            "QLineEdit#logSearch { background:#FFFFFF; border:1px solid #C7D2E0;"
+            " border-radius:7px; padding:2px 8px; font-size:12px;"
             " color:#344054; }"
             "QLineEdit#logSearch:focus { border-color:#9DBBFF; }"
         )
@@ -154,7 +195,6 @@ class LogPanel(QFrame):
         self._search_timer.setInterval(140)
         self._search_timer.timeout.connect(self._render)
         self.search.textChanged.connect(self._on_search_text)
-        head.addWidget(self.search)
         self.copy_btn = QToolButton()
         self.copy_btn.setObjectName("logIconButton")
         self.copy_btn.setIcon(icon("copy", "#667085", 16))
@@ -295,9 +335,23 @@ class LogPanel(QFrame):
 
     def _open_search(self) -> None:
         self.search_btn.setVisible(False)
+        self._place_search()
         self.search.setVisible(True)
+        self.search.raise_()
         self.search.setFocus()
         self.search.selectAll()
+
+    def _place_search(self) -> None:
+        """Float the field under the icon, always inside the panel."""
+        anchor = self.search_btn.mapTo(self, self.search_btn.rect().bottomRight())
+        width = min(220, max(120, self.width() - 16))
+        height = self.search.height()
+        x = anchor.x() - width + 4
+        y = anchor.y() + 4
+        if y + height > self.height() - 6:
+            y = max(6, anchor.y() - height - self.search_btn.height() - 4)
+        x = max(8, min(x, max(8, self.width() - width - 8)))
+        self.search.setGeometry(x, y, width, height)
 
     def _on_search_text(self, text: str) -> None:
         self._search_timer.start()
@@ -309,6 +363,11 @@ class LogPanel(QFrame):
             return
         self.search.setVisible(False)
         self.search_btn.setVisible(True)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self.search.isVisible():
+            self._place_search()
 
     def eventFilter(self, obj, event) -> bool:
         if obj is self.search:
@@ -378,14 +437,10 @@ class LogPanel(QFrame):
         stamp.setFixedHeight(line_height)
         stamp.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         line.addWidget(stamp, 0, Qt.AlignTop)
-        badge = QLabel({"COND": "工况", "INFO": "信息", "WARN": "告警",
-                        "ERROR": "错误", "DEBUG": "调试"}.get(entry.level, entry.level))
-        badge.setObjectName("logBadge")
-        badge.setFixedSize(40, line_height)
-        badge.setAlignment(Qt.AlignCenter)
-        badge.setStyleSheet(
-            f"background:{bg}; color:{fg}; border-radius:7px;"
-            " padding:0; font-size:9px; font-weight:600;"
+        badge = LevelBadge(
+            {"COND": "工况", "INFO": "信息", "WARN": "告警",
+             "ERROR": "错误", "DEBUG": "调试"}.get(entry.level, entry.level),
+            bg, fg, line_height,
         )
         line.addWidget(badge, 0, Qt.AlignTop)
         line.addWidget(message, 1)
@@ -451,12 +506,12 @@ class LogPanel(QFrame):
             button.setChecked(key == self.filter)
             button.setStyleSheet(
                 "background:#D6E6FF; color:#0B4FD8; font-weight:700;"
-                " border:none; border-radius:9px; padding:1px 6px;"
-                " font-size:10px;"
+                " border:none; border-radius:10px; padding:2px 7px;"
+                " font-size:10.8px;"
                 if key == self.filter else
                 "background:#F6F8FB; color:#667085; font-weight:600;"
-                " border:none; border-radius:9px; padding:1px 6px;"
-                " font-size:10px;"
+                " border:none; border-radius:10px; padding:2px 7px;"
+                " font-size:10.8px;"
             )
 
     def clear(self) -> None:
@@ -468,7 +523,9 @@ class LogPanel(QFrame):
         return [entry for entry in self.entries if self._matches(entry)]
 
     def copy_visible(self) -> None:
-        QApplication.clipboard().setText(self.toPlainText())
+        text = self.toPlainText()
+        QApplication.clipboard().setText(text)
+        self.copied.emit(len(self.visible_entries()))
 
     def toPlainText(self) -> str:
         return "\n".join(

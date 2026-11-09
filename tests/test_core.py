@@ -13,7 +13,9 @@ from alicat_console.config import default_config
 from alicat_console.demo_profile import DEMO_LABELS, apply_demo_labels
 from alicat_console.engine import Engine
 from alicat_console.errors import ReadOnlyViolation
-from alicat_console.excel_loader import _parse_number, load_workbook_data
+from alicat_console.excel_loader import (
+    _parse_number, load_workbook_data, retarget_conditions,
+)
 from alicat_console.models import (
     ApplyEntry, ApplyResult, Condition, MappingConfig, PortConfig,
 )
@@ -334,6 +336,54 @@ class SessionLogTests(unittest.TestCase):
                     os.environ.pop("ALICAT_FLOW_CONSOLE_HOME", None)
                 else:
                     os.environ["ALICAT_FLOW_CONSOLE_HOME"] = old
+
+
+class RetargetTests(unittest.TestCase):
+    def _condition(self):
+        from alicat_console.models import Condition
+        cond = Condition(
+            index=0, condition_id="T", sheet="s", pressure_kpa=101.3,
+            mixture="m", sequence="1", source_row=2, block_index=1,
+            raw={}, targets={}, source_values={"H": 12.5, "I": "test", "J": None},
+        )
+        return cond
+
+    def test_only_associated_mappings_produce_targets(self) -> None:
+        cond = self._condition()
+        mappings = [
+            MappingConfig(device_id="a", column="H", scale=2.0, associated=True),
+            MappingConfig(device_id="b", column="I", scale=1.0, associated=False),
+        ]
+        retarget_conditions([cond], mappings)
+        self.assertEqual(cond.targets, {"a": 25.0})
+
+    def test_invalid_and_blank_values_are_skipped(self) -> None:
+        cond = self._condition()
+        mappings = [
+            MappingConfig(device_id="b", column="I", scale=1.0, associated=True),
+            MappingConfig(device_id="c", column="J", scale=1.0, associated=True),
+        ]
+        retarget_conditions([cond], mappings)
+        self.assertEqual(cond.targets, {})
+
+    def test_blank_zero_policy_fills_zero(self) -> None:
+        cond = self._condition()
+        mappings = [
+            MappingConfig(device_id="c", column="J", scale=1.0, blank="zero",
+                          associated=True),
+        ]
+        retarget_conditions([cond], mappings)
+        self.assertEqual(cond.targets, {"c": 0.0})
+
+    def test_demo_associations_can_be_dropped(self) -> None:
+        cond = self._condition()
+        demo = [MappingConfig(device_id="a", column="H", associated=True)]
+        retarget_conditions([cond], demo)
+        self.assertIn("a", cond.targets)
+        retarget_conditions([cond], [
+            MappingConfig(device_id="a", column="H", associated=False)
+        ])
+        self.assertEqual(cond.targets, {})
 
 
 class DemoProfileTests(unittest.TestCase):

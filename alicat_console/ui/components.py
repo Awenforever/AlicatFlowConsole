@@ -4,8 +4,8 @@ from __future__ import annotations
 from datetime import datetime
 
 from PySide6.QtCore import (
-    Property, QEvent, QObject, QPropertyAnimation, QRect, QRectF, Qt, QTimer,
-    Signal,
+    Property, QEvent, QObject, QPropertyAnimation, QRect, QRectF, QSize, Qt,
+    QTimer, Signal,
 )
 from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QRegion
 from PySide6.QtWidgets import (
@@ -60,11 +60,7 @@ class TooltipPopup(QWidget):
 
     def show_text(self, text: str, global_pos) -> None:
         self.label.setText(text)
-        metrics = self.label.fontMetrics()
-        width = min(self.MAX_WIDTH, max(80, metrics.horizontalAdvance(text) + 26))
-        self.label.setFixedWidth(width - 24)
-        self.label.adjustSize()
-        self.adjustSize()
+        self.label.setFixedSize(self._measure(text))
         screen = QApplication.screenAt(global_pos) or QApplication.primaryScreen()
         area = screen.availableGeometry()
         x = global_pos.x() + 14
@@ -83,6 +79,23 @@ class TooltipPopup(QWidget):
         self._fade.setStartValue(0.0)
         self._fade.setEndValue(1.0)
         self._fade.start()
+
+    def _measure(self, text: str) -> QSize:
+        """Size the card from the current text only.
+
+        A word-wrapped QLabel keeps its old size when the next tooltip is
+        shorter, so the box is measured explicitly every time.
+        """
+        metrics = self.label.fontMetrics()
+        content_max = self.MAX_WIDTH - 46
+        single = metrics.horizontalAdvance(text) + 2
+        width = min(content_max, max(70, single))
+        rect = metrics.boundingRect(
+            QRect(0, 0, width, 10_000), Qt.TextWordWrap, text
+        )
+        height = max(metrics.height(), rect.height())
+        self.setFixedSize(width + 46, height + 38)
+        return QSize(width, height)
 
     def _on_fade_finished(self) -> None:
         if self._fade.endValue() == 1.0:
@@ -432,6 +445,13 @@ class StatusStrip(QFrame):
         row.addWidget(self.device_label)
         row.addStretch(1)
 
+        self.hold_icon = self._icon_label("clock", "#7A5AF8", 13)
+        row.addWidget(self.hold_icon)
+        row.addSpacing(5)
+        self.hold_label = QLabel("当前工况 —")
+        self.hold_label.setObjectName("statusText")
+        row.addWidget(self.hold_label)
+        row.addWidget(self._sep())
         self.experiment_label = QLabel("实验 0s · 平均 —")
         self.experiment_label.setObjectName("statusText")
         row.addWidget(self.experiment_label)

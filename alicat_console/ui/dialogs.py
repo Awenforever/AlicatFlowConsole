@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import (
-    QPointF, QRectF, QSize, QStandardPaths, QStorageInfo, Qt, QTimer, QUrl,
-    Signal,
+    QPointF, QRect, QRectF, QSize, QStandardPaths, QStorageInfo, Qt, QTimer,
+    QUrl, Signal,
 )
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (

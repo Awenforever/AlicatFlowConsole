@@ -48,7 +48,12 @@ def main() -> int:
         import time as _time
         if not started["at"]:
             started["at"] = _time.monotonic()
-        if win.connected or _time.monotonic() - started["at"] > 12.0:
+        if win.connected:
+            # Connected flips before the busy state clears; sample the UI one
+            # beat later so the action states are settled.
+            QTimer.singleShot(300, finish)
+            return
+        if _time.monotonic() - started["at"] > 12.0:
             finish()
             return
         QTimer.singleShot(100, wait_connected)

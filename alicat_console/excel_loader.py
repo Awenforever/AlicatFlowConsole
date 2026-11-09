@@ -653,6 +653,40 @@ def _signature(selected: list[str], headers: dict[str, list[str]],
     return hashlib.sha256("\n".join(payload).encode("utf-8")).hexdigest()[:16]
 
 
+def retarget_conditions(conditions, mappings) -> None:
+    """Recompute targets from the cached raw values and the current mappings.
+
+    Used when the mapping set changes without re-reading the workbook (for
+    example when leaving demo mode): the raw source values stay valid, only
+    the enabled/associated devices change.
+    """
+    active = [m for m in mappings if m.enabled and m.associated]
+    for cond in conditions:
+        raw_values = getattr(cond, "raw", None) or {}
+        source_values = getattr(cond, "source_values", None) or {}
+        targets: dict[str, float] = {}
+        for mapping in active:
+            letter = (mapping.column or "").upper()
+            raw = None
+            if letter:
+                number, status = _parse_number(source_values.get(letter))
+                if status == "ok":
+                    raw = number
+                elif status == "blank" and mapping.blank == "zero":
+                    raw = 0.0
+            if raw is None:
+                raw = raw_values.get(mapping.device_id)
+            if raw is None:
+                continue
+            try:
+                value = float(raw) * float(mapping.scale) + float(mapping.offset)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(value):
+                targets[mapping.device_id] = value
+        cond.targets = targets
+
+
 def suggest_mapping_headers(data: WorkbookData, cfg: ExcelConfig) -> list[str]:
     """Return a short human-readable mapping summary for the UI."""
     lines: list[str] = []

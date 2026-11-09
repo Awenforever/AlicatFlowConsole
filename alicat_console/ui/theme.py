@@ -221,18 +221,18 @@ GLASS_STYLE = """
         background: transparent; border: none; border-radius: 0;
     }
     QLabel#logTime {
-        color: #667085; font-size: 9.5px;
+        color: #667085; font-size: 10.8px;
         font-family: "Cascadia Mono", Consolas, monospace;
     }
-    QLabel#logBadge { border-radius: 7px; font-size: 9px; font-weight: 600; }
+    QLabel#logBadge { border-radius: 7px; font-size: 10px; font-weight: 600; }
     QLabel#logMessage {
-        color: #344054; font-size: 11.2px;
+        color: #344054; font-size: 12.6px;
         font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     }
     QToolButton#logTab {
         background: #F6F8FB; border: none;
         padding: 4px 12px; border-radius: 13px;
-        font-size: 10.5px; font-weight: 600; color: #667085;
+        font-size: 11.2px; font-weight: 600; color: #667085;
     }
     QToolButton#logTab:checked {
         background: #D6E6FF; color: #0B4FD8; font-weight: 700;

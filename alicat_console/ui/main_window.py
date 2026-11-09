@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 import math
 import os
 import time
@@ -38,7 +39,9 @@ from .. import __version__
 from ..config import load_config, save_config
 from ..demo_profile import apply_demo_labels
 from ..discovery import DiscoveredDevice
-from ..excel_loader import ExcelLoadError, _parse_number, load_workbook_data
+from ..excel_loader import (
+    ExcelLoadError, _parse_number, load_workbook_data, retarget_conditions,
+)
 from ..models import (
     ApplyResult, AppConfig, Condition, ConnectionResult, DeviceConfig,
     DeviceSnapshot, MappingConfig, ShutResult, WorkbookData,
@@ -1999,6 +2002,7 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(alicat_mark_icon(64))
         self.demo = demo
         self._pre_demo_cfg = copy.deepcopy(cfg) if demo else None
+        self._condition_applied_at: float | None = None
         self._real_workbook = None
         self._workbook_cache = None
         self._switching_mode = False
@@ -2333,6 +2337,7 @@ class MainWindow(QMainWindow):
             lambda _value: self._sync_row_indicator(animate=False)
         )
         self.log_panel = LogPanel()
+        self.log_panel.copied.connect(self._on_logs_copied)
         self.log_panel.setMinimumHeight(170)
         use_rounded_scrollbars(self.log_panel.view)
         self.log_view = self.log_panel
@@ -3620,7 +3625,17 @@ class MainWindow(QMainWindow):
         hbar = self.table.horizontalScrollBar().value()
         self.table.scrollToItem(item, QAbstractItemView.PositionAtCenter)
         self.table.horizontalScrollBar().setValue(hbar)
-        self._sync_row_indicator(animate=False)
+        # Move the cursor as well: leaving the selection on row 0 made the
+        # button look like it jumped back to the first condition.
+        if index != self.current_index:
+            self.select_index(index)
+        else:
+            rows = getattr(self, "_condition_rows", [])
+            table_row = rows[index] if index < len(rows) else index
+            self.table.blockSignals(True)
+            self.table.selectRow(table_row)
+            self.table.blockSignals(False)
+            self._sync_row_indicator(animate=False)
 
     def _indicator_rect(self, index: int) -> QRect | None:
         rows = getattr(self, "_condition_rows", [])
@@ -3708,8 +3723,15 @@ class MainWindow(QMainWindow):
             step.setEasingCurve(curve)
             group.addAnimation(step)
         old_color = self._row_marker_color(old_row)
-        indicator.set_color(old_color if old_color != new_color else new_color)
+        indicator.set_color(old_color)
         if old_color != new_color:
+            # Recolour while the marker is a thin travelling line, so neither
+            # the source row nor the destination row ever shows the other
+            # row's colour.
+            def _recolour(anim=None) -> None:
+                if anim is None or group.indexOfAnimation(anim) >= 1:
+                    indicator.set_color(new_color)
+            group.currentAnimationChanged.connect(_recolour)
             group.finished.connect(lambda: indicator.set_color(new_color))
         self._indicator_group = group
         indicator.setGeometry(old_rect)
@@ -4141,6 +4163,8 @@ class MainWindow(QMainWindow):
                 self.applied_index = target_index
                 self.applied_history.add(target_index)
             self._record_experiment_apply()
+            self._condition_applied_at = time.monotonic()
+            self._update_experiment_stats()
             detail = f"上次下发 #{target_index + 1 if target_index is not None else '—'}"
             detail += f" · {result.duration_ms:.0f} ms"
             if result.skew_ms is not None:
@@ -4163,6 +4187,7 @@ class MainWindow(QMainWindow):
         if result.success:
             self.supply_monitor.reset()
             self._supply_warnings.clear()
+            self._condition_applied_at = None
             self.experiment_stats.record_shut()
             self._experiment_idle_timer.start()
             self._update_experiment_stats()
@@ -4295,6 +4320,12 @@ class MainWindow(QMainWindow):
             self._real_workbook = self.workbook
             self.demo = True
             self._apply_demo_labels(self.cfg)
+            # The simulator has no serial ports to map, so every template
+            # mapping participates while demo mode is on (memory only).
+            for mapping in self.cfg.excel.mappings:
+                mapping.associated = True
+            if self.workbook is not None:
+                retarget_conditions(self.conditions, self.cfg.excel.mappings)
             self.action_demo.blockSignals(True)
             self.action_demo.setChecked(True)
             self.action_demo.blockSignals(False)
@@ -4302,6 +4333,8 @@ class MainWindow(QMainWindow):
             self._update_mode_labels()
             self._update_identity_ui()
             self._update_actions()
+            self._switching_mode = True
+            QTimer.singleShot(0, self._rebuild_after_mode_switch)
             if self.cfg.devices:
                 QTimer.singleShot(
                     0, lambda: self.connect_clicked() if self.demo else None
@@ -4318,16 +4351,27 @@ class MainWindow(QMainWindow):
         # Repaint the toolbar first, then rebuild the heavy widgets while the
         # event loop keeps breathing.
         self._switching_mode = True
-        QTimer.singleShot(0, self._rebuild_after_demo_exit)
+        QTimer.singleShot(0, self._rebuild_after_mode_switch)
 
-    def _rebuild_after_demo_exit(self) -> None:
-        """Rebuild the device cards after the toolbar has repainted."""
+    def _rebuild_after_mode_switch(self) -> None:
+        """Rebuild in two short steps so the window keeps repainting."""
         try:
             self._rebuild_cards()
+        except Exception:
+            logging.exception("mode switch: card rebuild failed")
+        # The table still shows the previous mode's association tint and
+        # targets; repaint it before the grid can be touched again.
+        QTimer.singleShot(0, self._finish_mode_switch)
+
+    def _finish_mode_switch(self) -> None:
+        try:
+            self._rebuild_table_columns()
             self._refresh_row_states()
             self._update_header()
             self._update_progress()
             self._update_actions()
+        except Exception:
+            logging.exception("mode switch: table rebuild failed")
         finally:
             self._switching_mode = False
 
@@ -4351,6 +4395,10 @@ class MainWindow(QMainWindow):
         self._connection_log_sig = None
         self._edited_cells.clear()
         self._pending_edits.clear()
+        # Demo mode forces every mapping to be associated; the real profile
+        # must drop those associations and their targets again.
+        if self.workbook is not None:
+            retarget_conditions(self.conditions, self.cfg.excel.mappings)
         self.state = "disconnected"
         self.connected = False
         self._set_state("disconnected", "已退出演示模式")
@@ -5096,6 +5144,16 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "status_strip"):
             return
         self.status_strip.experiment_label.setText(self.experiment_stats.summary())
+        self.status_strip.hold_label.setText(self._hold_text())
+
+    def _hold_text(self) -> str:
+        """How long the current condition has been applied."""
+        started = getattr(self, "_condition_applied_at", None)
+        if started is None or self.applied_index is None:
+            return "当前工况 —"
+        elapsed = max(0.0, time.monotonic() - started)
+        from ..experiment_stats import format_duration
+        return f"当前工况 {format_duration(elapsed)}"
 
     def _settle_experiment_idle(self) -> None:
         if self.experiment_stats.settle_idle():
@@ -5291,6 +5349,13 @@ class MainWindow(QMainWindow):
         )
         self._refresh_status()
         self.table.setEnabled(not busy)
+
+    def _on_logs_copied(self, count: int) -> None:
+        self._append_log(
+            "INFO",
+            f"已复制 {count} 条可见日志到剪贴板。"
+            if count else "没有可复制的日志。",
+        )
 
     def _append_log(self, level: str, message: str) -> None:
         stamp = datetime.now().strftime("%H:%M:%S")
