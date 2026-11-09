@@ -40,6 +40,19 @@ def main() -> int:
         result["gases"] = [d.gas for d in report.devices]
         win._apply_discovered_devices(report.devices)
 
+    started = {"at": 0.0}
+
+    def wait_connected() -> None:
+        # Scanning rewrites the device table and re-reads the workbook, so
+        # poll for the end state instead of assuming a fixed delay.
+        import time as _time
+        if not started["at"]:
+            started["at"] = _time.monotonic()
+        if win.connected or _time.monotonic() - started["at"] > 12.0:
+            finish()
+            return
+        QTimer.singleShot(100, wait_connected)
+
     def finish() -> None:
         result["connected"] = win.connected
         result["settings_after"] = win.action_settings.isEnabled()
@@ -51,7 +64,7 @@ def main() -> int:
         app.quit()
 
     QTimer.singleShot(1200, scan)
-    QTimer.singleShot(3200, finish)
+    QTimer.singleShot(1400, wait_connected)
     app.exec()
     print("SCAN_FLOW", result)
     ok = (

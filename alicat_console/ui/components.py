@@ -4,7 +4,8 @@ from __future__ import annotations
 from datetime import datetime
 
 from PySide6.QtCore import (
-    QEvent, QObject, QPropertyAnimation, QRect, QRectF, Qt, QTimer, Signal,
+    Property, QEvent, QObject, QPropertyAnimation, QRect, QRectF, Qt, QTimer,
+    Signal,
 )
 from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QRegion
 from PySide6.QtWidgets import (
@@ -258,6 +259,7 @@ class SpotlightOverlay(QWidget):
         self.setFocusPolicy(Qt.NoFocus)
         self._hole = QRect()
         self._radius = 14
+        self._opacity = 1.0
         self.hide()
 
     def set_hole(self, hole: QRect) -> None:
@@ -271,8 +273,18 @@ class SpotlightOverlay(QWidget):
         self.setMask(QRegion(self.rect()).subtracted(rounded))
         self.update()
 
+    def set_opacity(self, value: float) -> None:
+        self._opacity = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    def opacity(self) -> float:
+        return self._opacity
+
+    opacityValue = Property(float, opacity, set_opacity)
+
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
+        painter.setOpacity(self._opacity)
         painter.fillRect(self.rect(), QColor(15, 23, 42, 80))
         painter.setRenderHint(QPainter.Antialiasing, True)
         path = QPainterPath()

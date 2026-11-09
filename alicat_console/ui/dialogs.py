@@ -3,16 +3,20 @@ from __future__ import annotations
 
 import copy
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import (
+    QPointF, QRectF, QSize, QStandardPaths, QStorageInfo, Qt, QTimer, QUrl,
+    Signal,
+)
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QApplication, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QProgressBar,
     QPushButton, QScrollArea, QStackedWidget, QTableWidget, QTableWidgetItem,
     QTabBar, QTabWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget, QComboBox, QSpinBox,
-    QDoubleSpinBox, QLineEdit,
+    QDoubleSpinBox, QLineEdit, QListWidget, QListWidgetItem,
 )
 
 from .. import __version__
@@ -52,9 +56,6 @@ class ExitConfirmDialog(QDialog):
         title = QLabel("确认退出？")
         title.setStyleSheet("font-size:16px; font-weight:700; color:#101828;")
         layout.addWidget(title)
-        text = QLabel("确认退出 Alicat 多气体工况控制台？")
-        text.setStyleSheet("font-size:12px; color:#344054;")
-        layout.addWidget(text)
         if zero_state == "unzeroed":
             note_text = "检测到设备仍有未归零的设定值。"
             if not can_zero and can_zero_reason:
@@ -107,6 +108,237 @@ class ExitConfirmDialog(QDialog):
     def _zero(self) -> None:
         self.choice = "zero"
         self.accept()
+
+
+class ExcelFileDialog(QDialog):
+    """Fully Chinese Excel picker with an Explorer-style quick access list."""
+
+    QUICK_ICON = "#E8A33D"
+    DRIVE_ICON = "#8FA3BF"
+
+    def __init__(self, parent=None, start_dir: str | None = None):
+        super().__init__(parent)
+        self.setWindowTitle("打开实验工况 Excel")
+        self.setModal(True)
+        self.resize(880, 580)
+        self.setStyleSheet(
+            "QDialog { background:#FFFFFF; }"
+            "QLabel { color:#344054; font-size:12px; }"
+            "QLineEdit { background:#FFFFFF; border:1px solid #D0D5DD;"
+            " border-radius:7px; padding:5px 9px; font-size:12px;"
+            " color:#101828; }"
+            "QLineEdit:focus { border-color:#9DBBFF; }"
+            "QComboBox { background:#FFFFFF; border:1px solid #D0D5DD;"
+            " border-radius:7px; padding:4px 8px; font-size:12px;"
+            " color:#101828; min-height:22px; }"
+            "QListWidget { background:#FFFFFF; border:1px solid #E4E7EC;"
+            " border-radius:8px; font-size:12px; color:#101828;"
+            " outline:none; padding:4px; }"
+            "QListWidget::item { padding:5px 6px; border-radius:6px; }"
+            "QListWidget::item:selected { background:#EFF4FF; color:#1D4ED8; }"
+            "QListWidget::item:hover { background:#F8FAFC; }"
+            "QPushButton { background:#FFFFFF; border:1px solid #D0D5DD;"
+            " border-radius:7px; padding:6px 16px; color:#344054;"
+            " font-weight:600; font-size:12px; }"
+            "QPushButton:hover { background:#F2F4F7; }"
+        )
+        self.selected_path = ""
+        self._current_dir = Path.home() / "Desktop"
+        if start_dir:
+            candidate = Path(start_dir).expanduser()
+            if candidate.is_dir():
+                self._current_dir = candidate
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        top.addWidget(QLabel("位置"))
+        self.path_edit = QLineEdit(str(self._current_dir))
+        self.path_edit.returnPressed.connect(self._go_typed)
+        top.addWidget(self.path_edit, 1)
+        up = QToolButton()
+        up.setIcon(icon("chevron_up", "#475467", 16))
+        up.setToolTip("上一级")
+        up.setAutoRaise(True)
+        up.setFixedSize(30, 30)
+        up.clicked.connect(self._go_up)
+        top.addWidget(up)
+        layout.addLayout(top)
+        body = QHBoxLayout()
+        body.setSpacing(10)
+        self.quick = QListWidget()
+        self.quick.setFixedWidth(176)
+        use_rounded_scrollbars(self.quick)
+        self.quick.itemClicked.connect(self._quick_clicked)
+        body.addWidget(self.quick)
+        self.files = QListWidget()
+        use_rounded_scrollbars(self.files)
+        self.files.itemActivated.connect(self._activate)
+        self.files.itemDoubleClicked.connect(self._activate)
+        self.files.currentItemChanged.connect(self._sync_name)
+        body.addWidget(self.files, 1)
+        layout.addLayout(body, 1)
+        bottom = QHBoxLayout()
+        bottom.setSpacing(8)
+        bottom.addWidget(QLabel("文件名"))
+        self.name_edit = QLineEdit()
+        self.name_edit.returnPressed.connect(self._accept_if_possible)
+        bottom.addWidget(self.name_edit, 1)
+        bottom.addWidget(QLabel("文件类型"))
+        self.type_combo = QComboBox()
+        self.type_combo.addItems(["Excel 文件 (*.xlsx *.xlsm)", "所有文件 (*)"])
+        self.type_combo.setFixedWidth(190)
+        self.type_combo.currentIndexChanged.connect(lambda _: self._populate())
+        bottom.addWidget(self.type_combo)
+        layout.addLayout(bottom)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        self.open_btn = QPushButton("打开")
+        self.open_btn.setDefault(True)
+        self.open_btn.setStyleSheet(
+            "QPushButton { background:#316CF4; border:none; border-radius:7px;"
+            " padding:6px 20px; color:#FFFFFF; font-weight:600;"
+            " font-size:12px; }"
+        )
+        self.open_btn.clicked.connect(self._accept_if_possible)
+        buttons.addWidget(self.open_btn)
+        layout.addLayout(buttons)
+        self._fill_quick()
+        self.navigate(self._current_dir)
+
+    def _fill_quick(self) -> None:
+        """Mirror Explorer: 常用位置 folders first, then 此电脑 volumes."""
+        home = Path.home()
+        places = [
+            ("桌面", QStandardPaths.writableLocation(
+                QStandardPaths.DesktopLocation)),
+            ("下载", QStandardPaths.writableLocation(
+                QStandardPaths.DownloadLocation)),
+            ("文档", QStandardPaths.writableLocation(
+                QStandardPaths.DocumentsLocation)),
+            ("图片", QStandardPaths.writableLocation(
+                QStandardPaths.PicturesLocation)),
+            ("音乐", QStandardPaths.writableLocation(
+                QStandardPaths.MusicLocation)),
+            ("视频", QStandardPaths.writableLocation(
+                QStandardPaths.MoviesLocation)),
+            (home.name or "用户", str(home)),
+        ]
+        seen: set[str] = set()
+        for label, raw in places:
+            if not raw or raw in seen:
+                continue
+            path = Path(raw)
+            if not path.is_dir():
+                continue
+            seen.add(raw)
+            item = QListWidgetItem(icon("folder", self.QUICK_ICON, 16), label)
+            item.setData(Qt.UserRole, str(path))
+            item.setToolTip(str(path))
+            self.quick.addItem(item)
+        header = QListWidgetItem("此电脑")
+        header.setFlags(Qt.NoItemFlags)
+        header.setForeground(QColor("#98A2B3"))
+        self.quick.addItem(header)
+        for volume in QStorageInfo.mountedVolumes():
+            if not volume.isValid() or not volume.isReady():
+                continue
+            root = volume.rootPath()
+            if not root:
+                continue
+            name = str(volume.displayName() or "").strip().rstrip("/\\")
+            drive = root.rstrip("/\\")
+            if not name or name.casefold() == drive.casefold():
+                label = drive
+            elif drive.endswith(":"):
+                label = f"{name} ({drive})"
+            else:
+                label = name
+            item = QListWidgetItem(icon("drive", self.DRIVE_ICON, 16), label)
+            item.setData(Qt.UserRole, root)
+            item.setToolTip(f"{label} · {volume.bytesAvailable() // (1024 ** 3)} GB 可用")
+            self.quick.addItem(item)
+
+    def _quick_clicked(self, item: QListWidgetItem) -> None:
+        target = item.data(Qt.UserRole)
+        if target:
+            self.navigate(target)
+
+    def _go_typed(self) -> None:
+        self.navigate(self.path_edit.text().strip())
+
+    def _go_up(self) -> None:
+        parent = self._current_dir.parent
+        if parent != self._current_dir:
+            self.navigate(parent)
+
+    def navigate(self, path: str) -> None:
+        target = Path(path).expanduser()
+        if target.is_file():
+            target = target.parent
+        if not target.exists() or not target.is_dir():
+            return
+        self._current_dir = target
+        self.path_edit.setText(str(target))
+        self._populate()
+
+    def _populate(self) -> None:
+        self.files.clear()
+        try:
+            entries = sorted(
+                self._current_dir.iterdir(),
+                key=lambda p: (not p.is_dir(), p.name.casefold()),
+            )
+        except OSError:
+            return
+        every = self.type_combo.currentIndex() == 1
+        for entry in entries:
+            try:
+                is_dir = entry.is_dir()
+            except OSError:
+                continue
+            suffix = entry.suffix.lower()
+            if not is_dir:
+                if not every and suffix not in (".xlsx", ".xlsm"):
+                    continue
+            if is_dir:
+                glyph, color = "folder", self.QUICK_ICON
+            elif suffix in (".xlsx", ".xlsm"):
+                glyph, color = "excel", "#12B76A"
+            else:
+                glyph, color = "file", "#98A2B3"
+            item = QListWidgetItem(icon(glyph, color, 16), entry.name)
+            item.setData(Qt.UserRole, str(entry))
+            item.setData(Qt.UserRole + 1, is_dir)
+            self.files.addItem(item)
+
+    def _sync_name(self, current: QListWidgetItem | None, _previous=None) -> None:
+        if current is None or current.data(Qt.UserRole + 1):
+            return
+        self.name_edit.setText(str(current.data(Qt.UserRole)))
+
+    def _activate(self, item: QListWidgetItem) -> None:
+        path = Path(item.data(Qt.UserRole))
+        if item.data(Qt.UserRole + 1):
+            self.navigate(str(path))
+        else:
+            self.name_edit.setText(str(path))
+            self._accept_if_possible()
+
+    def _accept_if_possible(self) -> None:
+        raw = self.name_edit.text().strip()
+        if not raw:
+            return
+        path = Path(raw)
+        if not path.is_absolute():
+            path = self._current_dir / path
+        if path.is_file():
+            self.selected_path = str(path)
+            self.accept()
 
 
 class SettingsDialog(QDialog):

@@ -25,7 +25,7 @@ import openpyxl
 from openpyxl.utils import column_index_from_string
 
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QFrame,
+    QAbstractItemView, QApplication, QComboBox, QDialog, QFrame,
     QGraphicsOpacityEffect, QGridLayout, QHeaderView, QHBoxLayout, QLabel,
     QLineEdit, QMainWindow,
     QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter,
@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..config import load_config, save_config
+from ..demo_profile import apply_demo_labels
 from ..discovery import DiscoveredDevice
 from ..excel_loader import ExcelLoadError, _parse_number, load_workbook_data
 from ..models import (
@@ -55,7 +56,8 @@ from .components import (
 )
 from .dialogs import (
     DeviceConfigDialog, DeviceScanDialog, DiagnosticsDialog,
-    ExcelImportDialog, ExitConfirmDialog, FlatMessageDialog, SettingsDialog,
+    ExcelFileDialog, ExcelImportDialog, ExitConfirmDialog, FlatMessageDialog,
+    SettingsDialog,
 )
 from .icons import alicat_mark_icon, alicat_mark_pixmap, icon, role_icon
 from .log_panel import LogPanel
@@ -383,6 +385,24 @@ class CardBoard(QWidget):
             self._order = new_order
             self._apply_order(animate=True)
             self.order_changed.emit(list(self._order))
+
+
+def _nameplate_detail(device) -> str:
+    """Return the model/serial part of a device label, if it carries one.
+
+    Demo labels look like "C2H4 · 21-1-02-0-500-500 · #470593"; the card
+    header already shows the gas, so only the remainder is interesting.
+    """
+    label = (device.label or "").strip()
+    gas = (device.gas or "").strip()
+    if not label:
+        return ""
+    if gas and label.lower().startswith(gas.lower()):
+        rest = label[len(gas):].lstrip(" ·")
+        rest = rest.lstrip("-–—: ").strip(" ·")
+        if rest:
+            return rest
+    return ""
 
 
 class RowIndicator(QWidget):
@@ -1421,14 +1441,25 @@ class DeviceCard(QFrame):
         )
         self._build_gas_menu(device)
 
+        detail = self.port_label
+        nameplate = _nameplate_detail(device)
+        if nameplate and not self.is_grid:
+            detail = nameplate
+        if len(detail) > 30:
+            detail = detail[:29] + "…"
         identity_text = (
             f"Unit {device.unit_id}" if self.is_grid
-            else f"Unit {device.unit_id} · {self.port_label}"
+            else f"Unit {device.unit_id} · {detail}"
         )
         self.identity = QLabel(identity_text)
         self.identity.setStyleSheet("font-size:9.5px; color:#98A2B3;")
+        self.identity.setTextInteractionFlags(Qt.NoTextInteraction)
+        # Never let a long nameplate widen the card: the tooltip carries the
+        # full identity.
+        self.identity.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.identity.setToolTip(
-            f"Unit {device.unit_id} · 满量程 {device.full_scale:g} {device.unit}"
+            f"{device.label} · Unit {device.unit_id} · {self.port_label}"
+            f" · 满量程 {device.full_scale:g} {device.unit}"
         )
         self.state = QLabel()
         self.state.setFixedSize(10, 10)
@@ -1968,7 +1999,11 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(alicat_mark_icon(64))
         self.demo = demo
         self._pre_demo_cfg = copy.deepcopy(cfg) if demo else None
+        self._real_workbook = None
+        self._workbook_cache = None
+        self._switching_mode = False
         if demo:
+            self._apply_demo_labels(cfg)
             # Demo hardware has no manual association step; keep all template
             # mappings active in memory only.
             for mapping in self.cfg.excel.mappings:
@@ -3636,21 +3671,26 @@ class MainWindow(QMainWindow):
         if rect is None:
             indicator.hide()
             return
-        indicator.set_color(self._row_marker_color(self.current_index))
+        new_color = self._row_marker_color(self.current_index)
         group = getattr(self, "_indicator_group", None)
         if group is not None:
             group.stop()
         if not animate or old_row is None or old_row == self.current_index:
+            indicator.set_color(new_color)
             indicator.setGeometry(rect)
             indicator.show()
             indicator.raise_()
             return
         old_rect = self._indicator_rect(old_row)
         if old_rect is None:
+            indicator.set_color(new_color)
             indicator.setGeometry(rect)
             indicator.show()
             indicator.raise_()
             return
+        # The marker must leave in the colour of the row it is leaving: a
+        # normal row stays blue and an abnormal row stays red/orange until it
+        # has fully disappeared, then the marker takes the new row's colour.
         squeeze_old = QRect(old_rect.left(), old_rect.center().y() - 1,
                             old_rect.width(), 2)
         squeeze_new = QRect(rect.left(), rect.center().y() - 1,
@@ -3667,6 +3707,10 @@ class MainWindow(QMainWindow):
             step.setEndValue(end)
             step.setEasingCurve(curve)
             group.addAnimation(step)
+        old_color = self._row_marker_color(old_row)
+        indicator.set_color(old_color if old_color != new_color else new_color)
+        if old_color != new_color:
+            group.finished.connect(lambda: indicator.set_color(new_color))
         self._indicator_group = group
         indicator.setGeometry(old_rect)
         indicator.show()
@@ -3677,32 +3721,52 @@ class MainWindow(QMainWindow):
     # data
     # ------------------------------------------------------------------
     def choose_excel(self) -> None:
-        if self.cfg.excel.path:
-            start_dir = str(Path(self.cfg.excel.path).expanduser().parent)
-        else:
-            start_dir = str(Path.home())
-        # A UNC path makes the native Windows picker wait on the network
-        # share.  Start locally instead; the network path can still be
-        # pasted inside the dialog.
-        if start_dir.startswith(("\\\\", "//")):
-            start_dir = str(Path.home() / "Documents")
-        # Let the toolbar click paint before the dialog grabs the UI.
-        QTimer.singleShot(0, lambda: self._show_excel_dialog(start_dir))
+        # The picker defaults to the Desktop and never waits on a UNC share
+        # before appearing; network paths can be pasted into 位置.
+        QTimer.singleShot(0, self._show_excel_dialog)
 
-    def _show_excel_dialog(self, start_dir: str) -> None:
-        dialog = QFileDialog(
-            self, "选择实验工况 Excel", start_dir,
-            "Excel 文件 (*.xlsx *.xlsm);;所有文件 (*)",
+    def _show_excel_dialog(self) -> None:
+        dialog = ExcelFileDialog(
+            self, str(Path.home() / "Desktop")
         )
-        dialog.setOption(QFileDialog.DontUseNativeDialog, True)
-        dialog.setFileMode(QFileDialog.ExistingFile)
-        dialog.setAcceptMode(QFileDialog.AcceptOpen)
-        if dialog.exec() and dialog.selectedFiles():
-            self.load_excel(dialog.selectedFiles()[0], interactive=True)
+        if dialog.exec() and dialog.selected_path:
+            self.load_excel(dialog.selected_path, interactive=True)
+
+    def _workbook_signature(self, path: str) -> str | None:
+        """Cheap fingerprint: re-parsing 300+ rows costs about a second."""
+        import hashlib as _hashlib
+        target = Path(path).expanduser()
+        try:
+            stat = target.stat()
+        except OSError:
+            return None
+        cfg = self.cfg.excel
+        payload = [
+            str(target.resolve()), stat.st_mtime_ns, stat.st_size,
+            cfg.layout, cfg.header_token, cfg.header_row,
+            cfg.data_start_row, str(cfg.data_end_row), tuple(cfg.sheets),
+            cfg.pressure_column, cfg.mixture_column, cfg.sequence_column,
+            tuple(
+                (m.device_id, m.column, m.header, m.scale, m.offset, m.blank,
+                 m.enabled, m.associated)
+                for m in cfg.mappings
+            ),
+            tuple(
+                (d.id, d.enabled, d.full_scale, d.max_setpoint, d.notes)
+                for d in self.cfg.devices
+            ),
+        ]
+        return _hashlib.sha256(repr(payload).encode("utf-8")).hexdigest()
 
     def load_excel(self, path: str, interactive: bool = False) -> None:
+        signature = None if interactive else self._workbook_signature(path)
+        cached = getattr(self, "_workbook_cache", None)
+        data = None
+        if signature is not None and cached and cached[0] == signature:
+            data = cached[1]
         try:
-            data = load_workbook_data(self.cfg.excel, path, self.cfg.devices)
+            if data is None:
+                data = load_workbook_data(self.cfg.excel, path, self.cfg.devices)
         except ExcelLoadError as exc:
             headless = QApplication.platformName() in ("offscreen", "minimal")
             if headless:
@@ -3725,6 +3789,8 @@ class MainWindow(QMainWindow):
                     return
             QMessageBox.critical(self, "Excel 读取失败", str(exc))
             return
+        if signature is not None:
+            self._workbook_cache = (signature, data)
         import hashlib
         workbook_key = hashlib.sha256(
             (data.path + "|" + repr(data.sheets) + "|"
@@ -4210,7 +4276,13 @@ class MainWindow(QMainWindow):
         self._update_actions()
         self.worker.shut()
 
+    @staticmethod
+    def _apply_demo_labels(cfg) -> None:
+        apply_demo_labels(cfg)
+
     def set_demo_mode(self, checked: bool) -> None:
+        if self._switching_mode:
+            return
         if checked == self.demo:
             self.action_demo.blockSignals(True)
             self.action_demo.setChecked(self.demo)
@@ -4220,7 +4292,9 @@ class MainWindow(QMainWindow):
             self.stop_worker()
         if checked:
             self._pre_demo_cfg = copy.deepcopy(self.cfg)
+            self._real_workbook = self.workbook
             self.demo = True
+            self._apply_demo_labels(self.cfg)
             self.action_demo.blockSignals(True)
             self.action_demo.setChecked(True)
             self.action_demo.blockSignals(False)
@@ -4241,10 +4315,27 @@ class MainWindow(QMainWindow):
         self._append_log("INFO", "已退出演示模式：演示设备与连接已清理。")
         self._update_mode_labels()
         self._update_actions()
+        # Repaint the toolbar first, then rebuild the heavy widgets while the
+        # event loop keeps breathing.
+        self._switching_mode = True
+        QTimer.singleShot(0, self._rebuild_after_demo_exit)
+
+    def _rebuild_after_demo_exit(self) -> None:
+        """Rebuild the device cards after the toolbar has repainted."""
+        try:
+            self._rebuild_cards()
+            self._refresh_row_states()
+            self._update_header()
+            self._update_progress()
+            self._update_actions()
+        finally:
+            self._switching_mode = False
 
     def _restore_real_profile(self) -> None:
+        """Undo the in-memory demo overrides.  The workbook is untouched."""
         backup = self._pre_demo_cfg
         self._pre_demo_cfg = None
+        self._real_workbook = None
         self.cfg = copy.deepcopy(backup) if backup is not None else load_config()
         self._devices = [d for d in self.cfg.devices if d.enabled]
         self._mappings = {
@@ -4260,19 +4351,13 @@ class MainWindow(QMainWindow):
         self._connection_log_sig = None
         self._edited_cells.clear()
         self._pending_edits.clear()
-        self._rebuild_cards()
-        self._rebuild_table_columns()
-        if self.cfg.excel.path:
-            self.load_excel(self.cfg.excel.path, interactive=False)
         self.state = "disconnected"
         self.connected = False
-        self._last_snapshots = {}
         self._set_state("disconnected", "已退出演示模式")
         self._update_identity_ui()
         self._update_connection_pill()
         self._update_mode_labels()
         self._update_header()
-        self._refresh_row_states()
         self._update_actions()
 
     def _persist_config(self) -> None:
@@ -4511,17 +4596,19 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "_spotlight"):
             self._spotlight = SpotlightOverlay(self)
             self._spotlight.clicked.connect(self._cancel_source_pick)
-            self._spotlight_effect = QGraphicsOpacityEffect(self._spotlight)
-            self._spotlight.setGraphicsEffect(self._spotlight_effect)
+            # Animate the overlay's own opacity instead of a
+            # QGraphicsOpacityEffect: the effect re-renders the whole window
+            # into an offscreen buffer on every frame and made the spotlight
+            # visibly stutter.
             self._spotlight_anim = QPropertyAnimation(
-                self._spotlight_effect, b"opacity", self
+                self._spotlight, b"opacityValue", self
             )
             self._spotlight_anim.setDuration(130)
             self._spotlight_anim.setStartValue(0.0)
             self._spotlight_anim.setEndValue(1.0)
             self._spotlight_anim.setEasingCurve(QEasingCurve.OutCubic)
         self._spotlight.set_hole(self._spotlight_hole())
-        self._spotlight_effect.setOpacity(0.0)
+        self._spotlight.set_opacity(0.0)
         self._spotlight.show()
         self._spotlight.raise_()
         self._spotlight_anim.stop()
@@ -4822,8 +4909,14 @@ class MainWindow(QMainWindow):
     # rendering
     # ------------------------------------------------------------------
     def _update_mode_labels(self) -> None:
-        self.action_demo.setChecked(self.demo)
-        self.action_readonly.setChecked(self.read_only)
+        for action, state in (
+            (self.action_demo, self.demo),
+            (self.action_readonly, self.read_only),
+        ):
+            if action.isChecked() != state:
+                action.blockSignals(True)
+                action.setChecked(state)
+                action.blockSignals(False)
         if self.read_only:
             mode_text = "只读模式"
             mode_bg, mode_fg = "#FFFAEB", "#B54708"

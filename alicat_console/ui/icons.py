@@ -141,6 +141,10 @@ def _paint(name: str, painter: QPainter, color: str, size: float) -> None:
         p.drawPolyline(QPolygonF([
             QPointF(5.0, 7.0), QPointF(9.0, 11.0), QPointF(13.0, 7.0),
         ]))
+    elif name == "chevron_up":
+        p.drawPolyline(QPolygonF([
+            QPointF(5.0, 11.0), QPointF(9.0, 7.0), QPointF(13.0, 11.0),
+        ]))
     elif name == "chevron_left":
         p.drawPolyline(QPolygonF([
             QPointF(11.0, 4.5), QPointF(6.5, 9.0), QPointF(11.0, 13.5),
@@ -153,8 +157,9 @@ def _paint(name: str, painter: QPainter, color: str, size: float) -> None:
         p.drawEllipse(QRectF(3.0, 3.0, 8.5, 8.5))
         p.drawLine(QPointF(10.0, 10.0), QPointF(15.2, 15.2))
     elif name == "copy":
-        p.drawRoundedRect(QRectF(5.5, 4.0, 8.0, 9.0), 1.5, 1.5)
-        p.drawRoundedRect(QRectF(3.0, 7.0, 8.0, 9.0), 1.5, 1.5)
+        # Two offset sheets; keep the outlines thick enough to read at 16 px.
+        p.drawRoundedRect(QRectF(6.0, 3.0, 7.0, 8.5), 1.4, 1.4)
+        p.drawRoundedRect(QRectF(3.2, 6.0, 7.0, 8.5), 1.4, 1.4)
     elif name == "trash":
         p.drawLine(QPointF(3.5, 5.2), QPointF(14.5, 5.2))
         p.drawRoundedRect(QRectF(5.0, 5.2, 8.0, 10.0), 1.5, 1.5)
@@ -176,6 +181,17 @@ def _paint(name: str, painter: QPainter, color: str, size: float) -> None:
         p.drawLine(QPointF(2.2, 6.0), QPointF(15.8, 6.0))
         p.drawLine(QPointF(2.2, 10.0), QPointF(15.8, 10.0))
         p.drawLine(QPointF(6.6, 6.2), QPointF(6.6, 15.8))
+    elif name == "folder":
+        p.drawPath(_rounded_folder(2.0, 4.5, 14.0, 11.0))
+    elif name == "file":
+        p.drawRoundedRect(QRectF(4.5, 2.0, 9.0, 14.0), 2.0, 2.0)
+        p.drawLine(QPointF(6.8, 7.0), QPointF(11.2, 7.0))
+        p.drawLine(QPointF(6.8, 10.0), QPointF(11.2, 10.0))
+        p.drawLine(QPointF(6.8, 13.0), QPointF(9.6, 13.0))
+    elif name == "drive":
+        p.drawRoundedRect(QRectF(2.0, 5.0, 14.0, 8.0), 2.0, 2.0)
+        p.drawLine(QPointF(2.4, 10.2), QPointF(15.6, 10.2))
+        p.drawEllipse(QRectF(4.2, 6.4, 1.6, 1.6))
     elif name == "eye":
         p.drawEllipse(QRectF(2.0, 5.0, 14.0, 8.0))
         p.drawEllipse(QRectF(6.7, 6.9, 4.6, 4.6))
@@ -264,6 +280,18 @@ def _paint(name: str, painter: QPainter, color: str, size: float) -> None:
         p.drawLine(QPointF(9.0, 9.2), QPointF(11.6, 10.8))
     else:
         p.drawEllipse(QPointF(9, 9), 6.0, 6.0)
+
+
+def _rounded_folder(x: float, y: float, w: float, h: float) -> "QPainterPath":
+    path = QPainterPath()
+    path.moveTo(x, y + 2.4)
+    path.lineTo(x + 4.6, y + 2.4)
+    path.lineTo(x + 6.0, y + 4.2)
+    path.lineTo(x + w, y + 4.2)
+    path.lineTo(x + w, y + h)
+    path.lineTo(x, y + h)
+    path.closeSubpath()
+    return path
 
 
 def icon(name: str, color: str = "#475467", size: int = 18) -> QIcon:

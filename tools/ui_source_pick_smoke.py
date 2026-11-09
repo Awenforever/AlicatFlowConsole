@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QPoint, QTimer, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QAbstractItemView, QApplication
 
 from alicat_console.config import load_config
 from alicat_console.ui.fonts import install_chinese_font
@@ -46,7 +46,17 @@ def main() -> int:
             result["mapping"] = None
             return
         header = win.table.horizontalHeader()
+        # Scroll the target column into view first: the click has to land on
+        # the real header section, not outside the viewport.
+        win.table.scrollTo(
+            win.table.model().index(0, index),
+            QAbstractItemView.PositionAtCenter,
+        )
+        QApplication.processEvents()
         x = header.sectionViewportPosition(index) + header.sectionSize(index) // 2
+        if x < 0 or x > header.viewport().width():
+            result["mapping"] = "column-not-visible"
+            return
         QTest.mouseClick(
             header.viewport(), Qt.LeftButton,
             pos=QPoint(x, header.height() // 2),

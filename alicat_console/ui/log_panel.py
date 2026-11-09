@@ -28,11 +28,26 @@ class LogEntry:
 
 LEVEL_STYLE = {
     "INFO": ("#EFF4FF", "#2563EB"),
+    "COND": ("#E8F7EF", "#067647"),
     "WARN": ("#FFFAEB", "#B54708"),
     "ERROR": ("#FEF3F2", "#B42318"),
     "DEBUG": ("#F2F4F7", "#667085"),
 }
 SUCCESS_TOKENS = ("成功", "已连接", "已加载", "已归零", "完成", "恢复正常")
+# Anything that actually changes a flow-controller setpoint belongs to the
+# 工况 (condition) level, not to the generic information level.
+CONDITION_PREFIXES = (
+    "应用成功：", "全部归零完成", "部分归零", "手动设定 ",
+)
+
+
+def classify_level(level: str, message: str) -> str:
+    """Map a logger level + message to the badge shown in the log panel."""
+    if level == "WARNING":
+        level = "WARN"
+    if level == "INFO" and message.startswith(CONDITION_PREFIXES):
+        return "COND"
+    return level
 
 
 class ElidedLabel(QLabel):
@@ -75,18 +90,19 @@ class LogPanel(QFrame):
         root.setSpacing(8)
 
         head = QHBoxLayout()
-        head.setSpacing(7)
+        head.setSpacing(6)
         title_icon = QLabel()
         title_icon.setPixmap(icon("log", "#316CF4", 20).pixmap(20, 20))
         title = QLabel("运行日志")
         title.setObjectName("sectionTitle")
         head.addWidget(title_icon)
         head.addWidget(title)
-        head.addSpacing(12)
+        head.addSpacing(9)
 
         self.tab_buttons: dict[str, QToolButton] = {}
         for key, text, dot in (
             ("ALL", "全部", ""),
+            ("COND", "工况", "#12B76A"),
             ("INFO", "信息", "#2563EB"),
             ("WARN", "告警", "#D97706"),
             ("ERROR", "错误", "#DC2626"),
@@ -97,25 +113,25 @@ class LogPanel(QFrame):
             button.setAutoRaise(True)
             button.setText(text)
             button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-            button.setFixedHeight(24)
+            button.setFixedHeight(22)
             button.setCursor(Qt.PointingHandCursor)
             if dot:
-                button.setIcon(icon("dot", dot, 13))
-                button.setIconSize(QSize(13, 13))
+                button.setIcon(icon("dot", dot, 11))
+                button.setIconSize(QSize(11, 11))
             button.clicked.connect(lambda _=False, k=key: self.set_filter(k))
             head.addWidget(button)
             self.tab_buttons[key] = button
         head.addStretch(1)
         self.search_btn = QToolButton()
         self.search_btn.setObjectName("logIconButton")
-        self.search_btn.setIcon(icon("search", "#667085", 14))
-        self.search_btn.setIconSize(QSize(14, 14))
-        self.search_btn.setFixedSize(26, 26)
+        self.search_btn.setIcon(icon("search", "#667085", 16))
+        self.search_btn.setIconSize(QSize(15, 15))
+        self.search_btn.setFixedSize(24, 24)
         self.search_btn.setAutoRaise(True)
         self.search_btn.setToolTip("搜索日志")
         self.search_btn.setStyleSheet(
             "QToolButton#logIconButton { border:none; background:transparent;"
-            " border-radius:5px; }"
+            " padding:0; border-radius:5px; }"
             "QToolButton#logIconButton:hover { background:#F2F4F7; }"
         )
         self.search_btn.clicked.connect(self._open_search)
@@ -141,14 +157,14 @@ class LogPanel(QFrame):
         head.addWidget(self.search)
         self.copy_btn = QToolButton()
         self.copy_btn.setObjectName("logIconButton")
-        self.copy_btn.setIcon(icon("copy", "#667085", 14))
-        self.copy_btn.setIconSize(QSize(14, 14))
-        self.copy_btn.setFixedSize(26, 26)
+        self.copy_btn.setIcon(icon("copy", "#667085", 16))
+        self.copy_btn.setIconSize(QSize(15, 15))
+        self.copy_btn.setFixedSize(24, 24)
         self.copy_btn.setAutoRaise(True)
         self.copy_btn.setToolTip("复制可见日志")
         self.copy_btn.setStyleSheet(
             "QToolButton#logIconButton { border:none; background:transparent;"
-            " border-radius:5px; }"
+            " padding:0; border-radius:5px; }"
             "QToolButton#logIconButton:hover { background:#F2F4F7; }"
         )
         self.copy_btn.clicked.connect(self.copy_visible)
@@ -172,14 +188,14 @@ class LogPanel(QFrame):
         head.addWidget(self.latest_btn)
         clear_btn = QToolButton()
         clear_btn.setObjectName("logIconButton")
-        clear_btn.setIcon(icon("trash", "#667085", 14))
-        clear_btn.setIconSize(QSize(14, 14))
-        clear_btn.setFixedSize(26, 26)
+        clear_btn.setIcon(icon("trash", "#667085", 16))
+        clear_btn.setIconSize(QSize(15, 15))
+        clear_btn.setFixedSize(24, 24)
         clear_btn.setAutoRaise(True)
         clear_btn.setToolTip("清空界面日志")
         clear_btn.setStyleSheet(
             "QToolButton#logIconButton { border:none; background:transparent;"
-            " border-radius:5px; }"
+            " padding:0; border-radius:5px; }"
             "QToolButton#logIconButton:hover { background:#F2F4F7; }"
         )
         clear_btn.clicked.connect(self.clear)
@@ -217,9 +233,10 @@ class LogPanel(QFrame):
 
     def append(self, level: str, message: str, stamp: str) -> None:
         level = (level or "INFO").upper()
-        if level == "WARNING":
-            level = "WARN"
-        success = level == "INFO" and any(t in message for t in SUCCESS_TOKENS)
+        level = classify_level(level, message)
+        success = level in ("INFO", "COND") and any(
+            t in message for t in SUCCESS_TOKENS
+        )
         entry = LogEntry(stamp, level, message, success)
         self.entries.append(entry)
         trimmed = len(self.entries) > self.max_entries
@@ -361,7 +378,7 @@ class LogPanel(QFrame):
         stamp.setFixedHeight(line_height)
         stamp.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         line.addWidget(stamp, 0, Qt.AlignTop)
-        badge = QLabel({"INFO": "信息", "WARN": "告警",
+        badge = QLabel({"COND": "工况", "INFO": "信息", "WARN": "告警",
                         "ERROR": "错误", "DEBUG": "调试"}.get(entry.level, entry.level))
         badge.setObjectName("logBadge")
         badge.setFixedSize(40, line_height)
@@ -410,30 +427,36 @@ class LogPanel(QFrame):
         QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))
 
     def set_filter(self, key: str) -> None:
-        self.filter = key if key in ("ALL", "INFO", "WARN", "ERROR") else "ALL"
+        self.filter = key if key in ("ALL", "COND", "INFO", "WARN", "ERROR") else "ALL"
         for k, button in self.tab_buttons.items():
             button.setChecked(k == self.filter)
         self._render()
         self._update_tabs()
 
     def _update_tabs(self) -> None:
-        counts = {"ALL": len(self.entries), "INFO": 0, "WARN": 0, "ERROR": 0}
+        counts = {
+            "ALL": len(self.entries), "COND": 0, "INFO": 0,
+            "WARN": 0, "ERROR": 0,
+        }
         for entry in self.entries:
             if entry.level in counts:
                 counts[entry.level] += 1
-        labels = {"ALL": "全部", "INFO": "信息", "WARN": "告警", "ERROR": "错误"}
+        labels = {
+            "ALL": "全部", "COND": "工况", "INFO": "信息",
+            "WARN": "告警", "ERROR": "错误",
+        }
         for key, button in self.tab_buttons.items():
             button.setText(f"{labels[key]} {counts[key]}")
             button.setToolTip("")
             button.setChecked(key == self.filter)
             button.setStyleSheet(
                 "background:#D6E6FF; color:#0B4FD8; font-weight:700;"
-                " border:none; border-radius:11px; padding:3px 9px;"
-                " font-size:10.5px;"
+                " border:none; border-radius:9px; padding:1px 6px;"
+                " font-size:10px;"
                 if key == self.filter else
                 "background:#F6F8FB; color:#667085; font-weight:600;"
-                " border:none; border-radius:11px; padding:3px 9px;"
-                " font-size:10.5px;"
+                " border:none; border-radius:9px; padding:1px 6px;"
+                " font-size:10px;"
             )
 
     def clear(self) -> None:

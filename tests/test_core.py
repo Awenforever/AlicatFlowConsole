@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 os.environ.setdefault("ALICAT_FLOW_CONSOLE_HOME", str(ROOT / "runtime"))
 
 from alicat_console.config import default_config
+from alicat_console.demo_profile import DEMO_LABELS, apply_demo_labels
 from alicat_console.engine import Engine
 from alicat_console.errors import ReadOnlyViolation
 from alicat_console.excel_loader import _parse_number, load_workbook_data
@@ -333,6 +334,28 @@ class SessionLogTests(unittest.TestCase):
                     os.environ.pop("ALICAT_FLOW_CONSOLE_HOME", None)
                 else:
                     os.environ["ALICAT_FLOW_CONSOLE_HOME"] = old
+
+
+class DemoProfileTests(unittest.TestCase):
+    def test_defaults_get_nameplate_labels(self) -> None:
+        cfg = default_config()
+        apply_demo_labels(cfg)
+        labels = {d.id: d.label for d in cfg.devices}
+        for device_id, label in DEMO_LABELS.items():
+            self.assertEqual(labels[device_id], label)
+        self.assertIn("470593", labels["c2h4_500"])
+        self.assertIn("61953", labels["n2_250"])
+        self.assertIn("MC-L-500", labels["ch4_main"])
+        # Channels without a photographed nameplate must not invent a serial.
+        self.assertNotRegex(labels["ch4_main"], r"#\d{5,}")
+        self.assertNotRegex(labels["ch4_coflow"], r"#\d{5,}")
+
+    def test_unknown_device_is_untouched(self) -> None:
+        cfg = default_config()
+        cfg.devices[0].id = "custom"
+        cfg.devices[0].label = "自定义"
+        apply_demo_labels(cfg)
+        self.assertEqual(cfg.devices[0].label, "自定义")
 
 
 if __name__ == "__main__":
