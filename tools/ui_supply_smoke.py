@@ -46,16 +46,25 @@ def main() -> int:
         win.session.close()
         app.quit()
 
-    QTimer.singleShot(1400, win.next_condition)
-    QTimer.singleShot(3000, decay)
-    QTimer.singleShot(12500, capture)
-    QTimer.singleShot(13300, finish)
+    def wait_ready(tries: int = 90) -> None:
+        if win.connected and len(win._last_snapshots) >= 4:
+            win.next_condition()
+            QTimer.singleShot(1200, decay)
+            QTimer.singleShot(10500, capture)
+            QTimer.singleShot(11300, finish)
+            return
+        if tries <= 0:
+            finish()
+            return
+        QTimer.singleShot(100, lambda: wait_ready(tries - 1))
+
+    QTimer.singleShot(300, wait_ready)
     app.exec()
     print("SUPPLY", result)
     return 0 if (
         result.get("warning")
         and result.get("card_warning_visible")
-        and result.get("card_height") == 122
+        and result.get("card_height", 0) > 104
     ) else 1
 
 

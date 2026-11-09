@@ -49,9 +49,18 @@ def main() -> int:
         win.session.close()
         app.quit()
 
-    QTimer.singleShot(1200, drop_one)
-    QTimer.singleShot(2600, check_retry)
-    QTimer.singleShot(4200, finish)
+    def wait_ready(tries: int = 90) -> None:
+        if win.connected and len(win._last_snapshots) >= 4:
+            drop_one()
+            QTimer.singleShot(1400, check_retry)
+            QTimer.singleShot(3000, finish)
+            return
+        if tries <= 0:
+            finish()
+            return
+        QTimer.singleShot(100, lambda: wait_ready(tries - 1))
+
+    QTimer.singleShot(300, wait_ready)
     app.exec()
     print("RECONNECT", result)
     ok = (result.get("offline") and result.get("retry_count", 0) >= 1

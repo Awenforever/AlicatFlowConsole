@@ -28,7 +28,7 @@ from openpyxl.utils import column_index_from_string
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFrame,
     QGraphicsOpacityEffect, QGridLayout, QHeaderView, QHBoxLayout, QLabel,
-    QLineEdit, QMainWindow,
+    QLayout, QLineEdit, QMainWindow,
     QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QAbstractItemDelegate, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
     QTableWidget, QTableWidgetItem, QToolBar,
@@ -54,8 +54,8 @@ from openpyxl.utils import get_column_letter
 
 from ..worker import EngineWorker
 from .components import (
-    ContextStrip, SectionHeader, ShiftWheelFilter, SpotlightOverlay,
-    StatusStrip, Toast, TooltipController, pill, set_pill,
+    ContextStrip, ElidedLabel, SectionHeader, ShiftWheelFilter,
+    SpotlightOverlay, StatusStrip, Toast, TooltipController, pill, set_pill,
     use_rounded_scrollbars,
 )
 from .dialogs import (
@@ -191,7 +191,7 @@ class CardBoard(QWidget):
     def _columns(self) -> int:
         if self.mode != "grid":
             return 1
-        return 2 if self.width() >= 380 else 1
+        return 2 if self.width() >= 440 else 1
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -207,7 +207,7 @@ class CardBoard(QWidget):
         card.drag_handle.installEventFilter(self)
         card.installEventFilter(self)
         if self.mode == "grid":
-            self._layout.addWidget(card, 0, 0, Qt.AlignHCenter)
+            self._layout.addWidget(card, 0, 0)
         else:
             self._layout.insertWidget(max(0, self._layout.count() - 1), card)
 
@@ -244,8 +244,10 @@ class CardBoard(QWidget):
             cols = self._columns()
             self._grid_cols = cols
             for i, device_id in enumerate(self._order):
+                # Fill the grid cell instead of centring a fixed-width card:
+                # the panel width is the budget the operator gave us.
                 self._layout.addWidget(
-                    self.cards[device_id], i // cols, i % cols, Qt.AlignHCenter
+                    self.cards[device_id], i // cols, i % cols
                 )
         else:
             for i, device_id in enumerate(self._order):
@@ -1080,7 +1082,10 @@ class FlowGauge(QWidget):
                 QPointF(p2[0], p2[1] - 3.0), QPointF(p2[0] + 3.0, p2[1]),
                 QPointF(p2[0], p2[1] + 3.0), QPointF(p2[0] - 3.0, p2[1]),
             ]))
-            if self.perfect:
+            # The halo is suppressed near the top of the arc, where it would
+            # bloom over the readout caption.
+            top_clear = p2[1] > cy - radius * 0.72
+            if self.perfect and top_clear:
                 # A quiet sparkle halo around the setpoint marker.  It is a
                 # display-only cue, never a synthetic measurement.
                 for halo in (10.0, 6.5):
@@ -1106,29 +1111,30 @@ class FlowGauge(QWidget):
                     )
 
         font = QFont(self.font())
+        font.setPointSizeF(8.0 if w < 250 else 8.5)
+        font.setBold(False)
+        painter.setFont(font)
+        painter.setPen(QColor("#98A2B3"))
+        # Sit the caption strictly above the arc apex (or drop it when the
+        # card is too short) so it never lands on the stroke.
+        cap_y = cy - radius - 15.0
+        if cap_y >= 0:
+            painter.drawText(QRectF(0, cap_y, w, 12), Qt.AlignCenter, "实际")
+
         font.setPointSizeF(19 if w < 250 else 21)
         font.setBold(True)
         painter.setFont(font)
         painter.setPen(QColor(self.color))
         actual_text = "—" if self.actual is None else _fmt(self.actual, 1)
-        painter.drawText(QRectF(0, cy - 40, w, 30), Qt.AlignCenter, actual_text)
+        painter.drawText(QRectF(0, cy - 34, w, 30), Qt.AlignCenter, actual_text)
 
         font.setPointSizeF(8.0 if w < 250 else 8.5)
         font.setBold(False)
         painter.setFont(font)
         painter.setPen(QColor("#667085"))
-        painter.drawText(QRectF(0, cy - 8, w, 14), Qt.AlignCenter, self.unit)
+        painter.drawText(QRectF(0, cy - 6, w, 14), Qt.AlignCenter, self.unit)
 
-        if self.full_scale > 0:
-            font.setPointSizeF(7.6)
-            font.setBold(False)
-            painter.setFont(font)
-            painter.setPen(QColor("#98A2B3"))
-            painter.drawText(
-                QRectF(max(0.0, w - 48.0), h - 15.0, 42.0, 12.0),
-                Qt.AlignRight | Qt.AlignVCenter,
-                f"{self.full_scale:g}",
-            )
+
 
         painter.end()
 
@@ -1255,37 +1261,48 @@ class SetpointEditor(QWidget):
         self.check.setVisible(False)
         self._plain = plain
         self.setFixedHeight(24)
-        self.input.setFixedWidth(66)
+        self.input.setFixedWidth(56)
         self.input.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.setFixedWidth(68)
         if plain:
             self.input.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            # Typography with a quiet field outline: the value stays readable
+            # but the operator can see it is editable.
             self.input.setStyleSheet(
                 "QLineEdit#setpointInput {"
                 " font-size:12px; font-weight:600;"
                 " font-family:'Cascadia Mono','Consolas',monospace;"
-                " color:#182235; background:transparent; border:none;"
-                " padding:0; }"
+                " color:#182235; background:#FBFCFE;"
+                " border:1px solid #E4E7EC; border-radius:5px;"
+                " padding:0 4px; }"
+                "QLineEdit#setpointInput:hover { border-color:#C7D2E0; }"
                 "QLineEdit#setpointInput:focus {"
-                " border:1px solid #316CF4; border-radius:4px;"
-                " background:#FFFFFF; padding:1px 4px;"
+                " border:1px solid #316CF4; border-radius:5px;"
+                " background:#FFFFFF; padding:0 4px;"
                 " selection-background-color:#2F6FED; selection-color:#FFFFFF; }"
                 "QLineEdit#setpointInput:disabled { color:#98A2B3;"
-                " background:transparent; }"
+                " background:#F8FAFC; border-color:#EAECF0; }"
             )
 
     def set_value(self, value: float | None, decimals: int | None = None) -> None:
         if decimals is not None:
-            self.decimals = max(0, min(8, int(decimals)))
+            decimals = max(0, min(8, int(decimals)))
+        if (value == self._value and decimals in (None, self.decimals)
+                and not self.input.hasFocus()):
+            return
+        if decimals is not None:
+            self.decimals = decimals
         self._value = value
         if not self.input.hasFocus():
             self.input.setText(
                 "" if value is None else f"{value:.{self.decimals}f}"
             )
         if self._plain:
-            width = max(44, self.input.fontMetrics().horizontalAdvance(
+            # Padding (4+4) and the 1 px border must fit as well, otherwise
+            # Qt scrolls the text and the leading digit disappears.
+            width = max(56, self.input.fontMetrics().horizontalAdvance(
                 self.input.text() or "0.000"
-            ) + 6)
+            ) + 14)
             self.input.setFixedWidth(width)
             self.setFixedWidth(width + 2)
         self.input.setToolTip(f"设定值（{self.unit}）· Enter 确认")
@@ -1443,18 +1460,16 @@ class DeviceCard(QFrame):
             "QToolButton#gasButton::menu-indicator { width:9px; }"
         )
         self._build_gas_menu(device)
+        self._sync_gas_width()
 
         detail = self.port_label
         nameplate = _nameplate_detail(device)
-        if nameplate and not self.is_grid:
+        if nameplate:
             detail = nameplate
-        if len(detail) > 30:
-            detail = detail[:29] + "…"
-        identity_text = (
-            f"Unit {device.unit_id}" if self.is_grid
-            else f"Unit {device.unit_id} · {detail}"
+        self._identity_text = f"Unit {device.unit_id} · {detail}"
+        self.identity = ElidedLabel(
+            f"Unit {device.unit_id}" if self.is_grid else self._identity_text
         )
-        self.identity = QLabel(identity_text)
         self.identity.setStyleSheet("font-size:9.5px; color:#98A2B3;")
         self.identity.setTextInteractionFlags(Qt.NoTextInteraction)
         # Never let a long nameplate widen the card: the tooltip carries the
@@ -1576,11 +1591,17 @@ class DeviceCard(QFrame):
         top.addWidget(self.state)
         top.addWidget(self.gas_button)
         self.role_emoji = RoleEmoji()
-
         top.addWidget(self.role_emoji)
-        top.addWidget(self.identity)
-        top.addStretch(1)
         self.status_badge.setVisible(False)
+        self.status_badge.setFixedHeight(18)
+        if self.is_grid:
+            # The grid header has no room for the identity string; the
+            # tooltip keeps it discoverable.
+            self.identity.setVisible(False)
+            top.addStretch(1)
+        else:
+            top.addWidget(self.identity, 1)
+        top.addWidget(self.status_badge)
         top.addWidget(self.menu_btn)
         self._top_row = top
         layout.addLayout(top)
@@ -1601,17 +1622,22 @@ class DeviceCard(QFrame):
         temp_icon.setFixedSize(13, 13)
         self.temp_label = QLabel("气体温度 —")
         self.temp_label.setStyleSheet("font-size:10.4px; color:#667085;")
+        self.temp_label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         wind_icon = QLabel()
         wind_icon.setPixmap(icon("wind", "#3B82F6", 12).pixmap(12, 12))
         wind_icon.setFixedSize(13, 13)
         self.velocity_label = QLabel("估算流速 —")
         self.velocity_label.setStyleSheet("font-size:10.4px; color:#667085;")
+        self.velocity_label.setSizePolicy(
+            QSizePolicy.Fixed, QSizePolicy.Preferred
+        )
         top_meta.addWidget(temp_icon)
         top_meta.addWidget(self.temp_label)
         top_meta.addSpacing(5)
         top_meta.addWidget(wind_icon)
         top_meta.addWidget(self.velocity_label)
         self._top_row.insertLayout(self._top_row.count() - 1, top_meta)
+        self._meta_row = top_meta
 
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
@@ -1638,7 +1664,8 @@ class DeviceCard(QFrame):
         actual_row.addWidget(self.unit, 0, Qt.AlignBottom)
         actual_row.addStretch(1)
         value_col.addLayout(actual_row)
-        body.addLayout(value_col, 4)
+        value_col.setSizeConstraint(QLayout.SetMinimumSize)
+        body.addLayout(value_col, 0)
 
         setpoint_col = QVBoxLayout()
         setpoint_col.setContentsMargins(0, 0, 0, 0)
@@ -1656,13 +1683,14 @@ class DeviceCard(QFrame):
         setpoint_row.addWidget(self.setpoint_unit, 0, Qt.AlignBottom)
         setpoint_row.addStretch(1)
         setpoint_col.addLayout(setpoint_row)
-        body.addLayout(setpoint_col, 4)
+        setpoint_col.setSizeConstraint(QLayout.SetMinimumSize)
+        body.addLayout(setpoint_col, 0)
 
-        self.trend.setMinimumWidth(90)
-        self.trend.setMinimumHeight(28)
+        self.trend.setMinimumWidth(150)
+        self.trend.setMinimumHeight(44)
         self.trend.setMaximumHeight(16777215)
         self.trend.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        body.addWidget(self.trend, 7)
+        body.addWidget(self.trend, 1)
         root.addLayout(body)
         root.addWidget(self.alert)
         self.telemetry.setVisible(False)
@@ -1692,14 +1720,15 @@ class DeviceCard(QFrame):
             "QLineEdit#setpointInput {"
             " font-size:14px; font-weight:600;"
             " font-family:'Cascadia Mono','Consolas',monospace;"
-            " color:#182235; background:transparent; border:none;"
-            " padding:0; }"
+            " color:#182235; background:#FBFCFE;"
+            " border:1px solid #E4E7EC; border-radius:5px; padding:0 4px; }"
+            "QLineEdit#setpointInput:hover { border-color:#C7D2E0; }"
             "QLineEdit#setpointInput:focus {"
-            " border:1px solid #316CF4; border-radius:4px;"
-            " background:#FFFFFF; padding:1px 4px;"
+            " border:1px solid #316CF4; border-radius:5px;"
+            " background:#FFFFFF; padding:0 4px;"
             " selection-background-color:#2F6FED; selection-color:#FFFFFF; }"
             "QLineEdit#setpointInput:disabled { color:#98A2B3;"
-            " background:transparent; }"
+            " background:#F8FAFC; border-color:#EAECF0; }"
         )
         self.setpoint_box.input.setFixedWidth(88)
         self.setpoint_box.setFixedWidth(90)
@@ -1711,6 +1740,14 @@ class DeviceCard(QFrame):
         scale_row.addWidget(self.setpoint_box, 0)
         scale_row.addWidget(self.grid_setpoint_unit, 0)
         scale_row.addStretch(1)
+        self.grid_range = QLabel(
+            f"满量程 {self.device.full_scale:g} {self.device.unit}"
+            if self.device.full_scale > 0 else ""
+        )
+        self.grid_range.setStyleSheet(
+            "font-size:8.5px; color:#B0BAC9; padding-top:3px;"
+        )
+        scale_row.addWidget(self.grid_range, 0)
         root.addLayout(scale_row)
         self.gauge = FlowGauge(self)
         self.gauge.show_setpoint_text = False
@@ -1739,14 +1776,20 @@ class DeviceCard(QFrame):
         self.telemetry.setVisible(False)
 
     def _sync_height(self) -> None:
-        if self.is_grid:
-            self.setFixedHeight(160)
-            self.setMaximumWidth(230)
+        """Size from the layout hint; memoised so polling stays cheap."""
+        key = (self.is_grid, self.alert.isVisible())
+        if getattr(self, "_height_key", None) == key:
             return
-        height = 98
-        if self.alert.isVisible():
-            height = 122
-        self.setFixedHeight(height)
+        self._height_key = key
+        layout = self.layout()
+        hint = layout.sizeHint().height() if layout is not None else 0
+        if self.is_grid:
+            self.setMinimumWidth(206)
+            self.setMaximumWidth(360)
+            self.setFixedHeight(max(160, hint))
+            return
+        # Hard-coded heights squeezed the readout at 150 % Windows scaling.
+        self.setFixedHeight(max(104, hint))
 
     def _refresh_role(self) -> None:
         role = (self.device.role or "unknown").strip().lower()
@@ -1812,6 +1855,14 @@ class DeviceCard(QFrame):
         self._set_source_icon(active)
         self.source_btn.setToolTip(
             "点击表头选择来源；Esc 取消" if active else "选择来源列"
+        )
+
+    def _sync_gas_width(self) -> None:
+        """Keep the gas name from being clipped by the card edge."""
+        text = self.gas_button.text() or "气体"
+        metrics = self.gas_button.fontMetrics()
+        self.gas_button.setMinimumWidth(
+            max(46, metrics.horizontalAdvance(text) + 22)
         )
 
     def _build_gas_menu(self, device: DeviceConfig) -> None:
@@ -1887,7 +1938,9 @@ class DeviceCard(QFrame):
             self.device, snap, target, supply_warning, self.tolerance_pct
         )
         self._state = state
-        self.gas_button.setText(self.device.gas or "气体")
+        if self.gas_button.text() != (self.device.gas or "气体"):
+            self.gas_button.setText(self.device.gas or "气体")
+            self._sync_gas_width()
         self.gas_button.setToolTip("选择气体")
         if state.online:
             self.setpoint_box.set_value(state.setpoint, self.device.decimals)
@@ -1924,9 +1977,16 @@ class DeviceCard(QFrame):
                 f"background:{bg}; color:{fg}; border-radius:7px;"
                 " padding:2px 6px; font-size:9.5px; font-weight:600;"
             )
-        # Both views use a single unlabelled status light to the left of the
-        # gas name; the text badge is no longer part of the card.
-        self.status_badge.setVisible(False)
+        # The dot already encodes "online and healthy"; only states that an
+        # operator must notice get a text badge.
+        show_badge = state.status_tone in ("warn", "error", "muted")
+        self.status_badge.setVisible(show_badge)
+        if badge_tone == "muted":
+            self.status_badge.setText("离线")
+        elif badge_tone == "warn":
+            self.status_badge.setText("告警")
+        elif badge_tone == "error":
+            self.status_badge.setText("异常")
 
         if self.is_grid:
             self._update_grid(state, snap)
@@ -1975,10 +2035,14 @@ class DeviceCard(QFrame):
     def _update_list(self, state, snap: DeviceSnapshot | None) -> None:
         self.actual.setText(_fmt(state.actual) if state.actual is not None else "—")
         actual_color = self._accent if state.online else "#98A2B3"
-        self.actual.setStyleSheet(
-            f"font-size:20px; font-weight:600; color:{actual_color};"
-            " font-family:'Cascadia Mono','Consolas',monospace;"
-        )
+        # Re-parsing a stylesheet on every poll is expensive; only touch it
+        # when the colour actually changes.
+        if getattr(self, "_actual_color", None) != actual_color:
+            self._actual_color = actual_color
+            self.actual.setStyleSheet(
+                f"font-size:20px; font-weight:600; color:{actual_color};"
+                " font-family:'Cascadia Mono','Consolas',monospace;"
+            )
         self.temp_label.setText(
             f"气体温度  {_fmt(state.temperature, 1)} °C"
             if state.temperature is not None else "气体温度  —"

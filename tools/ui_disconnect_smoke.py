@@ -42,8 +42,18 @@ def main() -> int:
         win.session.close()
         app.quit()
 
-    QTimer.singleShot(1600, stop)
-    QTimer.singleShot(2000, capture)
+    def wait_ready(tries: int = 90) -> None:
+        if win.connected and len(win._last_snapshots) >= 4:
+            stop()
+            QTimer.singleShot(400, capture)
+            return
+        if tries <= 0:
+            stop()
+            QTimer.singleShot(400, capture)
+            return
+        QTimer.singleShot(100, lambda: wait_ready(tries - 1))
+
+    QTimer.singleShot(300, wait_ready)
     app.exec()
     print("NO_BUTTON", result)
     return 0 if (

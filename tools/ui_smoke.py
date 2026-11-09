@@ -29,12 +29,24 @@ def main() -> int:
 
     result = {"rows": 0, "applied": None, "state": "", "log": ""}
 
-    def do_next() -> None:
-        if not win.connected or not win.conditions:
-            QTimer.singleShot(200, do_next)
+    def do_next(tries: int = 90) -> None:
+        ready = (
+            win.connected and bool(win.conditions)
+            and win.state not in ("connecting", "scanning")
+        )
+        if not ready and tries > 0:
+            QTimer.singleShot(150, lambda: do_next(tries - 1))
             return
         result["rows"] = len(win.conditions)
         win.next_condition()
+        wait_applied()
+
+    def wait_applied(tries: int = 90) -> None:
+        if win.applied_index is None and tries > 0:
+            QTimer.singleShot(120, lambda: wait_applied(tries - 1))
+            return
+        capture()
+        shut_and_wait()
 
     def capture() -> None:
         result["applied"] = win.applied_index
@@ -42,8 +54,13 @@ def main() -> int:
         win.grab().save(str(artifacts / "ui_demo.png"))
         result["log"] = win.log_view.toPlainText()[-3000:]
 
-    def do_shut() -> None:
-        win.shut_all()
+    def shut_and_wait(tries: int = 90) -> None:
+        if tries == 90:
+            win.shut_all()
+        if win.state not in ("shut", "ready") and tries > 0:
+            QTimer.singleShot(120, lambda: shut_and_wait(tries - 1))
+            return
+        finish()
 
     def finish() -> None:
         result["final_state"] = win.state
@@ -53,10 +70,7 @@ def main() -> int:
         win.session.close()
         app.quit()
 
-    QTimer.singleShot(1200, do_next)
-    QTimer.singleShot(2200, capture)
-    QTimer.singleShot(3000, do_shut)
-    QTimer.singleShot(3800, finish)
+    QTimer.singleShot(300, do_next)
     app.exec()
     print("SMOKE", result)
     ok = (result.get("rows") == 318 and result.get("applied") == 0

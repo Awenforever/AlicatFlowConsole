@@ -9,7 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtGui import (
+    QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen,
+)
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from .theme import dim_color, mix_with_white
@@ -68,10 +70,25 @@ class FlowTrendChart(QWidget):
 
     # ------------------------------------------------------------------
     def _window(self) -> tuple[float, float]:
+        """Right edge is "now"; the left edge grows until the window is full.
+
+        A freshly opened card only owns a few seconds of history.  Anchoring
+        the left edge to the configured window would squeeze that trace into
+        the last centimetre of the chart, which reads as an empty chart.
+        """
         if not self.points:
             return 0.0, self.window_s
-        end = max(p.t for p in self.points)
-        return end - self.window_s, end
+        # Only samples that carry a reading define the visible span; the
+        # reconnect gaps must not push the first point off the left edge.
+        stamps = [p.t for p in self.points if p.online and p.actual is not None]
+        stamps = stamps or [
+            p.t for p in self.points if p.online and p.setpoint is not None
+        ] or [p.t for p in self.points]
+        end = max(stamps)
+        start = min(stamps)
+        span = max(0.0, end - start)
+        width = min(self.window_s, max(1.0, span))
+        return end - width, end
 
     @staticmethod
     def _finite(values) -> list[float]:
@@ -101,6 +118,17 @@ class FlowTrendChart(QWidget):
             p.setFont(QFont("Microsoft YaHei UI", 8))
             text = "已断开" if self.points else "等待数据"
             p.drawText(QRectF(0, 0, w, h), Qt.AlignCenter, text)
+            p.end()
+            return
+        if not self.compact and len([
+                1 for pt in self.points
+                if pt.online and pt.actual is not None
+        ]) < 2:
+            # A single sample cannot form a curve; say so instead of drawing
+            # a dot that reads like a spike.
+            p.setPen(QColor("#B0BAC9"))
+            p.setFont(QFont("Microsoft YaHei UI", 8))
+            p.drawText(QRectF(0, 0, w, h), Qt.AlignCenter, "采集中…")
             p.end()
             return
         if self.compact:
@@ -244,6 +272,40 @@ class FlowTrendChart(QWidget):
             p.setBrush(QColor(color))
             p.drawEllipse(tail, 1.8, 1.8)
 
+    def _fill_under(self, p: QPainter, points: list[QPointF | None],
+                    plot: QRectF) -> None:
+        """Soft area under the actual trace; skipped for gaps."""
+        run: list[QPointF] = []
+        runs: list[list[QPointF]] = []
+        for point in points:
+            if point is None:
+                if run:
+                    runs.append(run)
+                run = []
+                continue
+            run.append(point)
+        if run:
+            runs.append(run)
+        for segment in runs:
+            if len(segment) < 2:
+                continue
+            path = QPainterPath()
+            path.moveTo(segment[0].x(), plot.bottom())
+            for point in segment:
+                path.lineTo(point)
+            path.lineTo(segment[-1].x(), plot.bottom())
+            path.closeSubpath()
+            grad = QLinearGradient(0, plot.top(), 0, plot.bottom())
+            base = QColor(self.color)
+            base.setAlpha(46)
+            clear = QColor(self.color)
+            clear.setAlpha(0)
+            grad.setColorAt(0.0, base)
+            grad.setColorAt(1.0, clear)
+            p.setPen(Qt.NoPen)
+            p.setBrush(grad)
+            p.drawPath(path)
+
     def _draw_setpoint_step(self, p: QPainter, plot: QRectF, x0: float,
                             x1: float, low: float, high: float) -> None:
         span = max(1e-9, high - low)
@@ -280,34 +342,23 @@ class FlowTrendChart(QWidget):
         values = self._range_values()
         low, high = self._range(values)
         x0, x1 = self._window()
-        plot = QRectF(40.0, 8.0, max(1.0, w - 48.0), max(1.0, h - 24.0))
+        # A sparkline-style plot: no axis gutter, no in-chart caption.  The
+        # window length lives in the tooltip so the curve keeps the space.
+        plot = QRectF(4.0, 5.0, max(1.0, w - 8.0), max(1.0, h - 12.0))
         span = max(1e-9, high - low)
 
-        p.setFont(QFont("Cascadia Mono", 7))
-        p.setPen(QColor("#98A2B3"))
-        for i in range(3):
-            value = low + span * i / 2.0
-            y = plot.bottom() - (value - low) / span * plot.height()
-            p.drawText(QRectF(0, y - 5, 29, 10), Qt.AlignRight | Qt.AlignVCenter,
-                       f"{value:.1f}")
-            p.setPen(QColor("#EEF2F6"))
-            p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
-            p.setPen(QColor("#98A2B3"))
-        p.setPen(QColor("#F1F4F8"))
-        p.drawLine(plot.bottomLeft(), plot.bottomRight())
-        p.setPen(QColor("#98A2B3"))
-        p.setFont(QFont("Microsoft YaHei UI", 7))
-        p.drawText(QRectF(plot.left(), plot.bottom() + 1, plot.width(), 12),
-                   Qt.AlignRight | Qt.AlignVCenter, f"近 {int(self.window_s)} s")
+        p.setPen(QPen(QColor("#EDF1F6"), 1.0))
+        p.drawLine(QPointF(plot.left(), plot.bottom()),
+                   QPointF(plot.right(), plot.bottom()))
 
         actual = self._line_points(plot, x0, x1, low, high)
-        # Keep the oldest sample clear of the y-axis labels.  This also
-        # masks a stale transition exactly on the window boundary.
         p.save()
-        p.setClipRect(QRectF(plot.left() + 4.0, plot.top(),
-                             max(1.0, plot.width() - 4.0), plot.height()))
-        self._draw_polyline(p, actual, self.color, 1.5)
+        p.setClipRect(plot)
+        self._fill_under(p, actual, plot)
+        # Setpoint first: when actual sits on the target the solid trace must
+        # stay readable instead of being masked by the pale dashed step.
         self._draw_setpoint_step(p, plot, x0, x1, low, high)
+        self._draw_polyline(p, actual, self.color, 1.5)
         p.restore()
 
     def _paint_compact(self, p: QPainter, w: int, h: int) -> None:

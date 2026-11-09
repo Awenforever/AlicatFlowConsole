@@ -48,7 +48,14 @@ def main() -> int:
         board.set_order(["c2h4_500", "ch4_main", "n2_250", "ch4_coflow"])
         board._apply_order(animate=True)
         result["order_before_wait"] = list(board._order)
-        QTimer.singleShot(300, finish)
+
+        def wait_anim(tries: int = 40) -> None:
+            if board._anim_group is not None and tries > 0:
+                QTimer.singleShot(100, lambda: wait_anim(tries - 1))
+                return
+            QTimer.singleShot(150, finish)
+
+        wait_anim()
 
     def finish() -> None:
         board = win.card_board

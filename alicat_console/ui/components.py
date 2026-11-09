@@ -18,6 +18,34 @@ from .icons import icon
 from .theme import BADGE
 
 
+class ElidedLabel(QLabel):
+    """QLabel that shortens its text instead of forcing the layout wider."""
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(parent)
+        self._full = text
+        self.setWordWrap(False)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setText(text)
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt API
+        self._full = text
+        self._elide()
+
+    def fullText(self) -> str:
+        return self._full
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._elide()
+
+    def _elide(self) -> None:
+        shown = self.fontMetrics().elidedText(
+            self._full, Qt.ElideRight, max(0, self.width())
+        )
+        super().setText(shown)
+
+
 class Toast(QFrame):
     """Small transient confirmation card, docked above the status strip."""
 
