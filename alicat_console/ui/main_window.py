@@ -25,8 +25,9 @@ import openpyxl
 from openpyxl.utils import column_index_from_string
 
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QFileDialog, QFrame, QGraphicsOpacityEffect,
-    QGridLayout, QHeaderView, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
+    QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QFrame,
+    QGraphicsOpacityEffect, QGridLayout, QHeaderView, QHBoxLayout, QLabel,
+    QLineEdit, QMainWindow,
     QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QAbstractItemDelegate, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
     QTableWidget, QTableWidgetItem, QToolBar,
@@ -54,7 +55,7 @@ from .components import (
 )
 from .dialogs import (
     DeviceConfigDialog, DeviceScanDialog, DiagnosticsDialog,
-    ExcelImportDialog, FlatMessageDialog, SettingsDialog,
+    ExcelImportDialog, ExitConfirmDialog, FlatMessageDialog, SettingsDialog,
 )
 from .icons import alicat_mark_icon, alicat_mark_pixmap, icon, role_icon
 from .log_panel import LogPanel
@@ -1987,6 +1988,7 @@ class MainWindow(QMainWindow):
         self.state = "disconnected"
         self._pending_index: int | None = None
         self._close_after_shut = False
+        self._force_close = False
         self._last_snapshots: dict[str, DeviceSnapshot] = {}
         self._status_detail = "尚未应用工况"
         self._available_columns: list[tuple[str, str]] = []
@@ -2030,6 +2032,7 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(GLASS_STYLE)
+            app.aboutToQuit.connect(self._allow_process_exit)
             if getattr(app, "_flat_tooltip_controller", None) is None:
                 app._flat_tooltip_controller = TooltipController(app)
         self.setWindowTitle(f"Alicat 多气体工况控制台 · v{__version__}")
@@ -3678,12 +3681,24 @@ class MainWindow(QMainWindow):
             start_dir = str(Path(self.cfg.excel.path).expanduser().parent)
         else:
             start_dir = str(Path.home())
-        path, _ = QFileDialog.getOpenFileName(
+        # A UNC path makes the native Windows picker wait on the network
+        # share.  Start locally instead; the network path can still be
+        # pasted inside the dialog.
+        if start_dir.startswith(("\\\\", "//")):
+            start_dir = str(Path.home() / "Documents")
+        # Let the toolbar click paint before the dialog grabs the UI.
+        QTimer.singleShot(0, lambda: self._show_excel_dialog(start_dir))
+
+    def _show_excel_dialog(self, start_dir: str) -> None:
+        dialog = QFileDialog(
             self, "选择实验工况 Excel", start_dir,
             "Excel 文件 (*.xlsx *.xlsm);;所有文件 (*)",
         )
-        if path:
-            self.load_excel(path, interactive=True)
+        dialog.setOption(QFileDialog.DontUseNativeDialog, True)
+        dialog.setFileMode(QFileDialog.ExistingFile)
+        dialog.setAcceptMode(QFileDialog.AcceptOpen)
+        if dialog.exec() and dialog.selectedFiles():
+            self.load_excel(dialog.selectedFiles()[0], interactive=True)
 
     def load_excel(self, path: str, interactive: bool = False) -> None:
         try:
@@ -3773,8 +3788,7 @@ class MainWindow(QMainWindow):
             self.select_index(0)
         self._append_log(
             "INFO",
-            f"已加载 {len(self.conditions)} 条工况，{len(data.sheets)} 个 sheet；"
-            f"签名 {data.stats.get('signature', '')}",
+            f"已加载 {len(self.conditions)} 条工况，{len(data.sheets)} 个 sheet。",
         )
         for warning in data.warnings[:20]:
             self._append_log("WARN", warning)
@@ -4010,7 +4024,23 @@ class MainWindow(QMainWindow):
                     self._append_log("WARN", f"{device.label}: {warning.text}")
             else:
                 if previous is not None:
-                    self._append_log("INFO", f"{device.label}: 供气恢复正常。")
+                    online_now = bool(snap and snap.online)
+                    high_enough = (
+                        online_now and device.full_scale > 0
+                        and snap.setpoint is not None
+                        and abs(snap.setpoint) >= device.full_scale * 0.9
+                    )
+                    if high_enough:
+                        self._append_log(
+                            "INFO", f"{device.label}: 供气恢复正常。"
+                        )
+                    else:
+                        self._append_log(
+                            "INFO",
+                            f"{device.label}: 供气告警解除（"
+                            + ("设备离线" if not online_now else "设定值低于判定阈值")
+                            + "），判断暂停。",
+                        )
                 self._supply_warnings.pop(device.id, None)
         self._append_trends(snapshots, now)
         self._update_cards()
@@ -4030,6 +4060,9 @@ class MainWindow(QMainWindow):
     def on_apply_finished(self, result: ApplyResult) -> None:
         self.applying = False
         self._executing_index = None
+        if result.success and not result.entries:
+            result.success = False
+            result.message = "应用未产生任何设备写入，已按失败处理。"
         self.session.apply_result(result)
         if not result.success:
             self._append_log("ERROR", result.message)
@@ -4076,6 +4109,9 @@ class MainWindow(QMainWindow):
         self._update_actions()
         if self._close_after_shut:
             self._close_after_shut = False
+            if not result.success:
+                return
+            self._force_close = True
             self.stop_worker()
             self.session.close()
             self.close()
@@ -4128,6 +4164,15 @@ class MainWindow(QMainWindow):
         if not self.conditions:
             return
         cond = self.conditions[self.current_index]
+        if not cond.targets or not any(
+                m.associated for m in self._mappings.values()):
+            FlatMessageDialog.show_message(
+                self, "没有可应用的设备",
+                "当前工况没有任何已关联的设备来源列，未执行任何写入。\n\n"
+                "请先在设备卡片的来源按钮中选择列，再到“设置 → Excel / 映射”"
+                "勾选“关联”。",
+            )
+            return
         if cond.errors:
             FlatMessageDialog.show_message(
                 self, "工况有错误",
@@ -4408,7 +4453,7 @@ class MainWindow(QMainWindow):
         self._rebuild_cards()
         self._append_log(
             "INFO",
-            f"{device.label}: 软件期望气体改为 {gas}；未写设备，连接保持。",
+            f"{device.label}: 软件期望气体改为 {gas}；未写设备。",
         )
 
     def eventFilter(self, obj, event) -> bool:
@@ -4661,7 +4706,7 @@ class MainWindow(QMainWindow):
         )
         self._append_log(
             "INFO",
-            f"设备 {device_id}: 来源列改为 {column}，连接保持；"
+            f"设备 {device_id}: 来源列改为 {column}；"
             f"快速检查发现 {checked} 个异常单元格。",
         )
 
@@ -4741,10 +4786,17 @@ class MainWindow(QMainWindow):
         else:
             self._rebuild_table_columns()
         self._rebuild_cards()
-        self._append_log("INFO", "设置已保存；正在按新配置自动重连。")
+        will_reconnect = bool(
+            was_connected or self.cfg.ui_scan_confirmed or self.demo
+        )
+        self._append_log(
+            "INFO",
+            "设置已保存；正在按新配置自动重连。"
+            if will_reconnect else "设置已保存。",
+        )
         self._update_mode_labels()
         self._update_actions()
-        if was_connected or self.cfg.ui_scan_confirmed or self.demo:
+        if will_reconnect:
             self.connect_clicked()
 
     def open_diagnostics(self) -> None:
@@ -5154,27 +5206,52 @@ class MainWindow(QMainWindow):
             self.log_panel.append(level, message, stamp)
         self.session.event(level, message)
 
+    def _allow_process_exit(self) -> None:
+        self._force_close = True
+
+    def _device_zero_state(self) -> str:
+        online = [
+            snap for snap in self._last_snapshots.values()
+            if snap is not None and snap.online
+        ]
+        if not online:
+            return "unknown"
+        for snap in online:
+            for value in (snap.setpoint, snap.mass_flow):
+                if value is not None and abs(float(value)) > 1e-9:
+                    return "unzeroed"
+        return "zero"
+
     def closeEvent(self, event) -> None:
+        if (self._force_close or QApplication.closingDown()
+                or not self.isVisible() or not event.spontaneous()):
+            self.experiment_stats.close()
+            self.stop_worker()
+            self.session.close()
+            event.accept()
+            return
         if self.applying:
             QMessageBox.information(self, "正在应用", "请等待应用完成后再关闭。")
             event.ignore()
             return
-        if self.worker and self.connected and not self.read_only:
-            box = QMessageBox(self)
-            box.setWindowTitle("关闭")
-            box.setText("设备仍在运行。关闭前要全部归零吗？")
-            zero = box.addButton("归零后退出", QMessageBox.AcceptRole)
-            keep = box.addButton("保持当前并退出", QMessageBox.DestructiveRole)
-            box.addButton("取消", QMessageBox.RejectRole)
-            box.exec()
-            if box.clickedButton() is zero:
-                self._close_after_shut = True
-                self.shut_all()
-                event.ignore()
-                return
-            if box.clickedButton() is not keep:
-                event.ignore()
-                return
+        zero_state = self._device_zero_state()
+        can_zero = bool(
+            zero_state == "unzeroed" and not self.read_only
+            and self.worker and self.connected
+        )
+        reason = (
+            "当前为只读模式，无法自动归零。"
+            if self.read_only else "设备未连接，无法自动归零。"
+        )
+        dialog = ExitConfirmDialog(self, zero_state, can_zero, reason)
+        if dialog.exec() != QDialog.Accepted:
+            event.ignore()
+            return
+        if dialog.choice == "zero":
+            self._close_after_shut = True
+            self.shut_all()
+            event.ignore()
+            return
         self.experiment_stats.close()
         self.stop_worker()
         self.session.close()

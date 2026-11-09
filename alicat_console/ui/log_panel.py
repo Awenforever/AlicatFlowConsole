@@ -5,9 +5,11 @@ remain unchanged.  Rows use small severity chips instead of raw level text.
 """
 from __future__ import annotations
 
+import html
+import re
 from dataclasses import dataclass
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
@@ -63,6 +65,7 @@ class LogPanel(QFrame):
         super().__init__(parent)
         self.setObjectName("logPanel")
         self.entries: list[LogEntry] = []
+        self._row_widgets: list[QWidget] = []
         self.filter = "ALL"
         self.max_entries = 1000
         self.setMinimumHeight(150)
@@ -94,7 +97,7 @@ class LogPanel(QFrame):
             button.setAutoRaise(True)
             button.setText(text)
             button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-            button.setFixedHeight(26)
+            button.setFixedHeight(24)
             button.setCursor(Qt.PointingHandCursor)
             if dot:
                 button.setIcon(icon("dot", dot, 13))
@@ -103,11 +106,27 @@ class LogPanel(QFrame):
             head.addWidget(button)
             self.tab_buttons[key] = button
         head.addStretch(1)
+        self.search_btn = QToolButton()
+        self.search_btn.setObjectName("logIconButton")
+        self.search_btn.setIcon(icon("search", "#667085", 14))
+        self.search_btn.setIconSize(QSize(14, 14))
+        self.search_btn.setFixedSize(26, 26)
+        self.search_btn.setAutoRaise(True)
+        self.search_btn.setToolTip("搜索日志")
+        self.search_btn.setStyleSheet(
+            "QToolButton#logIconButton { border:none; background:transparent;"
+            " border-radius:5px; }"
+            "QToolButton#logIconButton:hover { background:#F2F4F7; }"
+        )
+        self.search_btn.clicked.connect(self._open_search)
+        head.addWidget(self.search_btn)
         self.search = QLineEdit()
         self.search.setObjectName("logSearch")
         self.search.setPlaceholderText("搜索日志")
-        self.search.setFixedSize(170, 26)
+        self.search.setFixedSize(170, 24)
         self.search.setClearButtonEnabled(True)
+        self.search.setVisible(False)
+        self.search.installEventFilter(self)
         self.search.setStyleSheet(
             "QLineEdit#logSearch { background:#FFFFFF; border:1px solid #E4E7EC;"
             " border-radius:6px; padding:2px 8px; font-size:11px;"
@@ -118,7 +137,7 @@ class LogPanel(QFrame):
         self._search_timer.setSingleShot(True)
         self._search_timer.setInterval(140)
         self._search_timer.timeout.connect(self._render)
-        self.search.textChanged.connect(lambda _text: self._search_timer.start())
+        self.search.textChanged.connect(self._on_search_text)
         head.addWidget(self.search)
         self.copy_btn = QToolButton()
         self.copy_btn.setObjectName("logIconButton")
@@ -151,12 +170,18 @@ class LogPanel(QFrame):
         self.latest_btn.clicked.connect(self._resume_follow)
         self.latest_btn.hide()
         head.addWidget(self.latest_btn)
-        clear_btn = QPushButton(" 清空")
-        clear_btn.setObjectName("quietButton")
-        clear_btn.setIcon(icon("trash", "#667085", 13))
+        clear_btn = QToolButton()
+        clear_btn.setObjectName("logIconButton")
+        clear_btn.setIcon(icon("trash", "#667085", 14))
+        clear_btn.setIconSize(QSize(14, 14))
+        clear_btn.setFixedSize(26, 26)
+        clear_btn.setAutoRaise(True)
         clear_btn.setToolTip("清空界面日志")
-        clear_btn.setFixedHeight(26)
-        clear_btn.setCursor(Qt.PointingHandCursor)
+        clear_btn.setStyleSheet(
+            "QToolButton#logIconButton { border:none; background:transparent;"
+            " border-radius:5px; }"
+            "QToolButton#logIconButton:hover { background:#F2F4F7; }"
+        )
         clear_btn.clicked.connect(self.clear)
         head.addWidget(clear_btn)
         root.addLayout(head)
@@ -171,7 +196,7 @@ class LogPanel(QFrame):
         self._content.setStyleSheet("QWidget#logContent { background:#FFFFFF; }")
         self._rows = QVBoxLayout(self._content)
         self._rows.setContentsMargins(0, 0, 0, 0)
-        self._rows.setSpacing(2)
+        self._rows.setSpacing(0)
         self._rows.addStretch(1)
         self.view.setWidget(self._content)
         root.addWidget(self.view, 1)
@@ -195,10 +220,24 @@ class LogPanel(QFrame):
         if level == "WARNING":
             level = "WARN"
         success = level == "INFO" and any(t in message for t in SUCCESS_TOKENS)
-        self.entries.append(LogEntry(stamp, level, message, success))
-        if len(self.entries) > self.max_entries:
+        entry = LogEntry(stamp, level, message, success)
+        self.entries.append(entry)
+        trimmed = len(self.entries) > self.max_entries
+        if trimmed:
             self.entries = self.entries[-self.max_entries:]
-        self._render()
+        if trimmed:
+            self._render()
+        elif self._matches(entry):
+            if not self._row_widgets:
+                self._render()
+            else:
+                row = self._entry_widget(entry)
+                self._rows.insertWidget(self._rows.count() - 1, row)
+                self._row_widgets.append(row)
+                if self._follow:
+                    QTimer.singleShot(0, self._scroll_to_bottom)
+                    QTimer.singleShot(30, self._scroll_to_bottom)
+                self._update_latest_button()
         self._update_tabs()
 
     def _matches(self, entry: LogEntry) -> bool:
@@ -216,6 +255,7 @@ class LogPanel(QFrame):
             if widget is not None:
                 widget.setParent(None)
                 widget.deleteLater()
+        self._row_widgets = []
         follow = self._follow
         visible = [e for e in self.entries if self._matches(e)]
         if not visible:
@@ -226,13 +266,62 @@ class LogPanel(QFrame):
             )
             self._rows.addWidget(empty)
         for entry in visible:
-            self._rows.addWidget(self._entry_widget(entry))
+            widget = self._entry_widget(entry)
+            self._rows.addWidget(widget)
+            self._row_widgets.append(widget)
         self._rows.addStretch(1)
         if follow:
             self._follow = True
             QTimer.singleShot(0, self._scroll_to_bottom)
             QTimer.singleShot(30, self._scroll_to_bottom)
         self._update_latest_button()
+
+    def _open_search(self) -> None:
+        self.search_btn.setVisible(False)
+        self.search.setVisible(True)
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def _on_search_text(self, text: str) -> None:
+        self._search_timer.start()
+        if not text.strip() and not self.search.hasFocus():
+            self._maybe_close_search()
+
+    def _maybe_close_search(self) -> None:
+        if self.search.hasFocus() or self.search.text().strip():
+            return
+        self.search.setVisible(False)
+        self.search_btn.setVisible(True)
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self.search:
+            if (event.type() == QEvent.KeyPress
+                    and event.key() == Qt.Key_Escape):
+                self.search.clear()
+                self.search.clearFocus()
+                self._maybe_close_search()
+                return True
+            if event.type() == QEvent.FocusOut:
+                QTimer.singleShot(0, self._maybe_close_search)
+        return super().eventFilter(obj, event)
+
+    def _highlighted(self, text: str) -> str | None:
+        query = self.search.text().strip() if hasattr(self, "search") else ""
+        if not query:
+            return None
+        parts: list[str] = []
+        cursor = 0
+        for match in re.finditer(re.escape(query), text, re.IGNORECASE):
+            parts.append(
+                html.escape(text[cursor:match.start()]).replace("\n", "<br>")
+            )
+            parts.append(
+                '<span style="background:#FFF1B8; color:#7A4F01;">'
+                + html.escape(match.group(0)) + "</span>"
+            )
+            cursor = match.end()
+        parts.append(html.escape(text[cursor:]).replace("\n", "<br>"))
+        return "".join(parts)
 
     def _entry_widget(self, entry: LogEntry) -> QWidget:
         bg, fg = LEVEL_STYLE.get(entry.level, LEVEL_STYLE["INFO"])
@@ -244,9 +333,24 @@ class LogPanel(QFrame):
             "QFrame#logRow { background:transparent; border:none; }"
             "QFrame#logRow:hover { background:#F8FAFC; }"
         )
-        row.setMinimumHeight(32)
+        raw = self._display_message(entry)
+        message = QLabel(raw)
+        message.setObjectName("logMessage")
+        message.setWordWrap(True)
+        message.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        message.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        message.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        message.ensurePolished()
+        line_height = max(16, message.fontMetrics().height())
+        highlighted = self._highlighted(raw)
+        if highlighted is not None:
+            message.setTextFormat(Qt.RichText)
+            message.setText(highlighted)
+        else:
+            message.setTextFormat(Qt.PlainText)
+        row.setMinimumHeight(line_height + 6)
         line = QHBoxLayout(row)
-        line.setContentsMargins(8, 4, 8, 4)
+        line.setContentsMargins(8, 3, 8, 3)
         line.setSpacing(8)
         stamp = QLabel(entry.stamp)
         stamp.setObjectName("logTime")
@@ -254,26 +358,19 @@ class LogPanel(QFrame):
         stamp.setFixedWidth(
             stamp.fontMetrics().horizontalAdvance("00:00:00") + 2
         )
-        stamp.setFixedHeight(18)
+        stamp.setFixedHeight(line_height)
         stamp.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         line.addWidget(stamp, 0, Qt.AlignTop)
         badge = QLabel({"INFO": "信息", "WARN": "告警",
                         "ERROR": "错误", "DEBUG": "调试"}.get(entry.level, entry.level))
         badge.setObjectName("logBadge")
-        badge.setFixedSize(40, 18)
+        badge.setFixedSize(40, line_height)
         badge.setAlignment(Qt.AlignCenter)
         badge.setStyleSheet(
             f"background:{bg}; color:{fg}; border-radius:7px;"
             " padding:0; font-size:9px; font-weight:600;"
         )
         line.addWidget(badge, 0, Qt.AlignTop)
-        message = QLabel(self._display_message(entry))
-        message.setObjectName("logMessage")
-        message.setWordWrap(True)
-        message.setAlignment(Qt.AlignTop | Qt.AlignLeft)
-        message.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        message.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        message.setToolTip(entry.message)
         line.addWidget(message, 1)
         return row
 
@@ -331,10 +428,12 @@ class LogPanel(QFrame):
             button.setChecked(key == self.filter)
             button.setStyleSheet(
                 "background:#D6E6FF; color:#0B4FD8; font-weight:700;"
-                " border:none; border-radius:13px; padding:4px 12px;"
+                " border:none; border-radius:11px; padding:3px 9px;"
+                " font-size:10.5px;"
                 if key == self.filter else
                 "background:#F6F8FB; color:#667085; font-weight:600;"
-                " border:none; border-radius:13px; padding:4px 12px;"
+                " border:none; border-radius:11px; padding:3px 9px;"
+                " font-size:10.5px;"
             )
 
     def clear(self) -> None:

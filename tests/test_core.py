@@ -147,6 +147,32 @@ class EngineTests(unittest.TestCase):
         for snap in self.engine.snapshot_list():
             self.assertAlmostEqual(snap.setpoint or 0.0, 0.0)
 
+    def test_zero_targets_never_report_success(self) -> None:
+        cond = self._condition()
+        cond.targets.clear()
+        cond.raw.clear()
+        result = self.engine.apply_condition(cond)
+        self.assertFalse(result.success)
+        self.assertIn("关联", result.message)
+        self.assertEqual(result.entries, [])
+
+    def test_disabled_targets_never_report_success(self) -> None:
+        for device in self.cfg.devices:
+            device.enabled = False
+        result = self.engine.apply_condition(self._condition())
+        self.assertFalse(result.success)
+        self.assertIn("已启用", result.message)
+        self.assertEqual(result.entries, [])
+
+    def test_shut_readback_mismatch_is_not_success(self) -> None:
+        from types import SimpleNamespace
+        self.bus.shut_device = lambda device: SimpleNamespace(
+            setpoint=5.0, mass_flow=0.0, status=[], gas=None,
+        )
+        result = self.engine.shut_all()
+        self.assertFalse(result.success, result.message)
+        self.assertIn("回读", result.message)
+
     def test_offline_blocks_apply(self) -> None:
         self.bus.devices["n2_250"].online = False
         self.engine.poll_all()

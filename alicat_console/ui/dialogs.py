@@ -35,6 +35,80 @@ def _item(text: Any, editable: bool = True) -> QTableWidgetItem:
     return item
 
 
+class ExitConfirmDialog(QDialog):
+    """Close confirmation with explicit 取消 / 确认退出 / 自动归零并退出 order."""
+
+    def __init__(self, parent, zero_state: str, can_zero: bool,
+                 can_zero_reason: str = ""):
+        super().__init__(parent)
+        self.setWindowTitle("退出确认")
+        self.setModal(True)
+        self.setMinimumWidth(430)
+        self.choice = "cancel"
+        self.zero_btn = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(10)
+        title = QLabel("确认退出？")
+        title.setStyleSheet("font-size:16px; font-weight:700; color:#101828;")
+        layout.addWidget(title)
+        text = QLabel("确认退出 Alicat 多气体工况控制台？")
+        text.setStyleSheet("font-size:12px; color:#344054;")
+        layout.addWidget(text)
+        if zero_state == "unzeroed":
+            note_text = "检测到设备仍有未归零的设定值。"
+            if not can_zero and can_zero_reason:
+                note_text += can_zero_reason
+        elif zero_state == "zero":
+            note_text = "所有在线设备当前设定值为 0。"
+        else:
+            note_text = "设备状态未知（未连接或无在线设备），无法确认是否已归零。"
+        note = QLabel(note_text)
+        self.note_label = note
+        note.setWordWrap(True)
+        note.setStyleSheet("font-size:11px; color:#667085;")
+        layout.addWidget(note)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addStretch(1)
+        cancel = QPushButton("取消")
+        self.cancel_btn = cancel
+        cancel.setStyleSheet(
+            "QPushButton { background:#FFFFFF; border:1px solid #D0D5DD;"
+            " border-radius:6px; padding:6px 18px; color:#344054;"
+            " font-weight:600; }"
+        )
+        cancel.clicked.connect(self.reject)
+        row.addWidget(cancel)
+        confirm = QPushButton("确认退出")
+        self.confirm_btn = confirm
+        confirm.setStyleSheet(
+            "QPushButton { background:#316CF4; border:none; border-radius:6px;"
+            " padding:6px 18px; color:#FFFFFF; font-weight:600; }"
+        )
+        confirm.clicked.connect(self._confirm)
+        row.addWidget(confirm)
+        if zero_state == "unzeroed" and can_zero:
+            zero = QPushButton("自动归零并退出")
+            self.zero_btn = zero
+            zero.setStyleSheet(
+                "QPushButton { background:#D92D20; border:none;"
+                " border-radius:6px; padding:6px 18px; color:#FFFFFF;"
+                " font-weight:600; }"
+            )
+            zero.clicked.connect(self._zero)
+            row.addWidget(zero)
+        layout.addLayout(row)
+
+    def _confirm(self) -> None:
+        self.choice = "exit"
+        self.accept()
+
+    def _zero(self) -> None:
+        self.choice = "zero"
+        self.accept()
+
+
 class SettingsDialog(QDialog):
     def __init__(self, cfg: AppConfig,
                  available_columns: list[tuple[str, str]] | None = None,

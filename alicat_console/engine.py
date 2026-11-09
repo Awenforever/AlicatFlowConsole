@@ -70,7 +70,8 @@ class Engine:
             return ConnectionResult(False, f"连接失败：{exc}", [], [str(exc)])
 
         self._retry_state.clear()
-        for port_id, err in getattr(self.bus, "port_errors", {}).items():
+        port_errors = dict(getattr(self.bus, "port_errors", {}) or {})
+        for port_id, err in port_errors.items():
             warnings.append(f"串口 {port_id}: {err}")
         for device in self.cfg.devices:
             if not device.enabled:
@@ -84,6 +85,21 @@ class Engine:
         online = sum(1 for d in self.cfg.devices if d.enabled and self.snapshots[d.id].online)
         total = sum(1 for d in self.cfg.devices if d.enabled)
         if online == 0:
+            required_ports = {
+                d.port for d in self.cfg.devices if d.enabled and d.port
+            }
+            if required_ports and required_ports.issubset(port_errors):
+                msg = "串口打开失败：" + "；".join(
+                    f"{port}: {port_errors[port]}"
+                    for port in sorted(required_ports)
+                )
+                self._log("ERROR", msg)
+                self.connected = False
+                try:
+                    self.bus.disconnect()
+                except Exception:
+                    pass
+                return ConnectionResult(False, msg, [], warnings)
             msg = "串口已打开，但没有任何受控设备响应。请检查 Unit ID、波特率、供电和接线。"
         elif online < total:
             msg = f"已连接 {online}/{total} 台设备；请先处理离线设备。"
@@ -273,6 +289,11 @@ class Engine:
             warnings.append("当前处于安全归零锁；成功应用新工况后会解除。")
         errors.extend(condition.errors)
         warnings.extend(condition.warnings)
+        if not condition.targets:
+            errors.append(
+                "没有已关联的设备来源列，未执行任何写入；"
+                "请先在设备卡片选择来源列。"
+            )
 
         for device in self.cfg.devices:
             if not device.enabled:
@@ -358,6 +379,14 @@ class Engine:
         errors, warnings = self.preflight(condition)
         if errors:
             msg = "预检失败：" + "；".join(errors[:6])
+            self._log("ERROR", msg)
+            return ApplyResult(False, msg, condition=condition, timestamp=ts)
+        writable = [
+            d for d in self.cfg.devices
+            if d.enabled and d.id in condition.targets
+        ]
+        if not writable:
+            msg = "没有已启用且已关联的目标设备，未执行任何写入。"
             self._log("ERROR", msg)
             return ApplyResult(False, msg, condition=condition, timestamp=ts)
 
@@ -489,6 +518,15 @@ class Engine:
             if entry:
                 entry.actual = snap.mass_flow
                 entry.status = list(snap.status)
+        duration = (time.monotonic() - started) * 1000.0
+        if not entries:
+            msg = "应用未产生任何设备写入，已按失败处理。"
+            self._log("ERROR", msg)
+            self.safe_latch = True
+            return ApplyResult(
+                False, msg, condition=condition, entries=entries,
+                duration_ms=duration, timestamp=ts,
+            )
         self.safe_latch = False
         self.last_condition = condition
         self.last_apply = ApplyResult(
@@ -497,11 +535,12 @@ class Engine:
         )
         if warnings:
             self._log("WARN", "；".join(warnings[:4]))
-        self._log(
-            "INFO",
-            f"应用成功：{condition.display_name}，耗时 {duration:.0f} ms，"
-            f"首尾差 {skew:.0f} ms" if skew is not None else f"应用成功：{condition.display_name}",
+        success_msg = (
+            f"应用成功：{condition.display_name}，耗时 {duration:.0f} ms"
         )
+        if skew is not None:
+            success_msg += f"，首尾差 {skew:.0f} ms"
+        self._log("INFO", success_msg)
         return self.last_apply
 
     def _entry(self, device: DeviceConfig, target: float, frame: Frame,
@@ -528,11 +567,21 @@ class Engine:
             try:
                 frame = self.bus.shut_device(device)
                 entry = self._entry(device, 0.0, frame)
+                tolerance = setpoint_tolerance(device, self.cfg.safety.verify_tolerance)
+                if entry.readback is not None and abs(entry.readback) > tolerance:
+                    entry.error = (
+                        f"归零回读 setpoint={entry.readback}，超出容差 {tolerance}"
+                    )
+                    errors.append(f"{device.id}: {entry.error}")
                 if self.cfg.safety.hard_shut:
                     try:
                         self.bus.hold_closed(device)
                     except Exception as exc:
-                        entry.error = f"HC 兜底失败：{exc}"
+                        entry.error = (
+                            (entry.error + "；" if entry.error else "")
+                            + f"HC 兜底失败：{exc}"
+                        )
+                        errors.append(f"{device.id}: HC 兜底失败：{exc}")
                 entries.append(entry)
             except Exception as exc:
                 # Fall back to closing the valve if S0 cannot be confirmed.
@@ -540,6 +589,7 @@ class Engine:
                     frame = self.bus.hold_closed(device)
                     entry = self._entry(device, 0.0, frame)
                     entry.error = f"S0 失败，已用 HC 关闭阀门：{exc}"
+                    errors.append(f"{device.id}: {entry.error}")
                     entries.append(entry)
                     self._log("WARN", f"{device.id}: S0 失败，已发 HC。")
                 except Exception as exc2:
@@ -560,6 +610,10 @@ class Engine:
                     pass
         self.safe_latch = True
         partial = bool(errors)
+        if not entries and not errors:
+            msg = "没有可归零的设备。"
+            self._log("ERROR", msg)
+            return ShutResult(False, msg, entries, False, ts)
         msg = "全部归零完成。" if not partial else "部分归零：" + "；".join(errors[:4])
         self._log("INFO" if not partial else "ERROR", msg)
         return ShutResult(not partial, msg, entries, partial, ts)
