@@ -55,7 +55,8 @@ from openpyxl.utils import get_column_letter
 from ..worker import EngineWorker
 from .components import (
     ContextStrip, SectionHeader, ShiftWheelFilter, SpotlightOverlay,
-    StatusStrip, TooltipController, pill, set_pill, use_rounded_scrollbars,
+    StatusStrip, Toast, TooltipController, pill, set_pill,
+    use_rounded_scrollbars,
 )
 from .dialogs import (
     DeviceConfigDialog, DeviceScanDialog, DiagnosticsDialog,
@@ -2481,6 +2482,9 @@ class MainWindow(QMainWindow):
         )
 
         self.status_strip = StatusStrip()
+        # Transient confirmations dock just above the footer.
+        self._toast = Toast(self)
+        self.TOAST_BOTTOM_OFFSET = 64
         self.statusBar().setSizeGripEnabled(False)
         self.statusBar().setFixedHeight(52)
         self.statusBar().addWidget(self.status_strip, 1)
@@ -2528,6 +2532,9 @@ class MainWindow(QMainWindow):
                 self.card_board.setUpdatesEnabled(False)
             self._resize_settle.start()
         self._position_table_empty()
+        toast = getattr(self, "_toast", None)
+        if toast is not None and toast.isVisible():
+            toast._reposition()
         if (hasattr(self, "_spotlight") and self._spotlight.isVisible()):
             self._spotlight.set_hole(self._spotlight_hole())
         if getattr(self, "_panel_view_timer", None) is not None and self.isVisible():
@@ -4320,12 +4327,6 @@ class MainWindow(QMainWindow):
             self._real_workbook = self.workbook
             self.demo = True
             self._apply_demo_labels(self.cfg)
-            # The simulator has no serial ports to map, so every template
-            # mapping participates while demo mode is on (memory only).
-            for mapping in self.cfg.excel.mappings:
-                mapping.associated = True
-            if self.workbook is not None:
-                retarget_conditions(self.conditions, self.cfg.excel.mappings)
             self.action_demo.blockSignals(True)
             self.action_demo.setChecked(True)
             self.action_demo.blockSignals(False)
@@ -4335,10 +4336,6 @@ class MainWindow(QMainWindow):
             self._update_actions()
             self._switching_mode = True
             QTimer.singleShot(0, self._rebuild_after_mode_switch)
-            if self.cfg.devices:
-                QTimer.singleShot(
-                    0, lambda: self.connect_clicked() if self.demo else None
-                )
             return
         self.demo = False
         self.action_demo.blockSignals(True)
@@ -5351,11 +5348,17 @@ class MainWindow(QMainWindow):
         self.table.setEnabled(not busy)
 
     def _on_logs_copied(self, count: int) -> None:
-        self._append_log(
-            "INFO",
-            f"已复制 {count} 条可见日志到剪贴板。"
-            if count else "没有可复制的日志。",
-        )
+        # Copy feedback belongs in the UI, not in the log stream itself.
+        if count:
+            self.show_toast(f"已复制 {count} 条日志到剪贴板")
+        else:
+            self.show_toast("没有可复制的日志", tone="warn")
+
+    def show_toast(self, text: str, tone: str = "ok") -> None:
+        toast = getattr(self, "_toast", None)
+        if toast is None:
+            return
+        toast.show_message(text, tone)
 
     def _append_log(self, level: str, message: str) -> None:
         stamp = datetime.now().strftime("%H:%M:%S")

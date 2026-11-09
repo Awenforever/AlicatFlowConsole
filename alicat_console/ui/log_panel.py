@@ -9,8 +9,7 @@ import html
 import re
 from dataclasses import dataclass
 
-from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
@@ -49,41 +48,6 @@ def classify_level(level: str, message: str) -> str:
     if level == "INFO" and message.startswith(CONDITION_PREFIXES):
         return "COND"
     return level
-
-
-class LevelBadge(QWidget):
-    """Severity chip drawn by hand so the label sits exactly on the centre."""
-
-    PAD_X = 7
-    MIN_WIDTH = 40
-
-    def __init__(self, text: str, bg: str, fg: str, height: int, parent=None):
-        super().__init__(parent)
-        self._text = text
-        self._bg = QColor(bg)
-        self._fg = QColor(fg)
-        self._height = max(16, int(height))
-        self._font = QFont(self.font())
-        self._font.setPixelSize(max(10, self._height - 8))
-        self._font.setBold(True)
-        width = self._font_metrics().horizontalAdvance(text) + 2 * self.PAD_X
-        self.setFixedSize(max(self.MIN_WIDTH, width), self._height)
-
-    def _font_metrics(self):
-        from PySide6.QtGui import QFontMetrics
-        return QFontMetrics(self._font)
-
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        radius = rect.height() / 2.0
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(self._bg)
-        painter.drawRoundedRect(rect, radius, radius)
-        painter.setPen(self._fg)
-        painter.setFont(self._font)
-        painter.drawText(self.rect(), Qt.AlignCenter, self._text)
 
 
 class ElidedLabel(QLabel):
@@ -417,13 +381,31 @@ class LogPanel(QFrame):
         message.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         message.setTextInteractionFlags(Qt.TextSelectableByMouse)
         message.ensurePolished()
-        line_height = max(16, message.fontMetrics().height())
         highlighted = self._highlighted(raw)
         if highlighted is not None:
             message.setTextFormat(Qt.RichText)
             message.setText(highlighted)
         else:
             message.setTextFormat(Qt.PlainText)
+        # Native badge label: keep it tall enough that the glyphs are not
+        # squashed against the rounded ends, and centre it on the same
+        # horizontal axis as the timestamp and the message.
+        badge_text = {"COND": "工况", "INFO": "信息", "WARN": "告警",
+                      "ERROR": "错误", "DEBUG": "调试"}.get(
+            entry.level, entry.level)
+        badge = QLabel(badge_text)
+        badge.setObjectName("logBadge")
+        badge.setAlignment(Qt.AlignCenter)
+        badge.setContentsMargins(0, 0, 0, 0)
+        badge.setStyleSheet(
+            f"background:{bg}; color:{fg}; border-radius:10px;"
+            " padding:0px; font-size:11px; font-weight:600;"
+        )
+        badge.ensurePolished()
+        badge_h = max(21, badge.fontMetrics().height() + 6)
+        badge_w = max(42, badge.fontMetrics().horizontalAdvance(badge_text) + 16)
+        badge.setFixedSize(badge_w, badge_h)
+        line_height = max(message.fontMetrics().height(), badge_h)
         row.setMinimumHeight(line_height + 6)
         line = QHBoxLayout(row)
         line.setContentsMargins(8, 3, 8, 3)
@@ -437,11 +419,6 @@ class LogPanel(QFrame):
         stamp.setFixedHeight(line_height)
         stamp.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         line.addWidget(stamp, 0, Qt.AlignTop)
-        badge = LevelBadge(
-            {"COND": "工况", "INFO": "信息", "WARN": "告警",
-             "ERROR": "错误", "DEBUG": "调试"}.get(entry.level, entry.level),
-            bg, fg, line_height,
-        )
         line.addWidget(badge, 0, Qt.AlignTop)
         line.addWidget(message, 1)
         return row

@@ -18,6 +18,78 @@ from .icons import icon
 from .theme import BADGE
 
 
+class Toast(QFrame):
+    """Small transient confirmation card, docked above the status strip."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("toastCard")
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setStyleSheet(
+            "QFrame#toastCard { background:#101828; border:none;"
+            " border-radius:10px; }"
+            "QLabel { color:#FFFFFF; background:transparent;"
+            " font-size:12px; font-weight:500; }"
+        )
+        row = QHBoxLayout(self)
+        row.setContentsMargins(14, 9, 16, 9)
+        row.setSpacing(8)
+        self.icon_label = QLabel()
+        self.icon_label.setFixedSize(14, 14)
+        row.addWidget(self.icon_label)
+        self.label = QLabel("")
+        row.addWidget(self.label)
+        self._effect = QGraphicsOpacityEffect(self)
+        self._effect.setOpacity(0.0)
+        self.setGraphicsEffect(self._effect)
+        self._fade = QPropertyAnimation(self._effect, b"opacity", self)
+        self._fade.setDuration(140)
+        self._hold = QTimer(self)
+        self._hold.setSingleShot(True)
+        self._hold.timeout.connect(self._fade_out)
+        self.hide()
+
+    def show_message(self, text: str, tone: str = "ok", hold_ms: int = 1800) -> None:
+        color = {"ok": "#4ADE80", "warn": "#FBBF24", "error": "#FCA5A5"}.get(
+            tone, "#4ADE80"
+        )
+        self.icon_label.setPixmap(
+            icon("check_circle" if tone == "ok" else "warning", color, 14)
+            .pixmap(14, 14)
+        )
+        self.label.setText(text)
+        self.adjustSize()
+        self._reposition()
+        self.raise_()
+        self.show()
+        self._fade.stop()
+        self._fade.setStartValue(self._effect.opacity())
+        self._fade.setEndValue(1.0)
+        self._fade.start()
+        self._hold.start(hold_ms)
+
+    def _fade_out(self) -> None:
+        self._fade.stop()
+        self._fade.setStartValue(self._effect.opacity())
+        self._fade.setEndValue(0.0)
+        self._fade.start()
+        QTimer.singleShot(170, self.hide)
+
+    def _reposition(self) -> None:
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        margin = 22
+        bottom_offset = getattr(parent, "TOAST_BOTTOM_OFFSET", 68)
+        x = max(margin, (parent.width() - self.width()) // 2)
+        y = max(margin, parent.height() - self.height() - bottom_offset)
+        self.move(x, y)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._reposition()
+
+
 class TooltipPopup(QWidget):
     """Flat, rounded, delayed tooltip that never steals the pointer."""
 
