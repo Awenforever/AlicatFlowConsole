@@ -411,7 +411,7 @@ class CardBoard(QWidget):
         """Let grid cards grow with the panel instead of only widening."""
         spacing = 8
         cell = (self.width() - (cols - 1) * spacing) / max(1, cols)
-        height = int(max(160, min(252, cell * 0.62)))
+        height = int(max(172, min(288, cell * 0.74)))
         for card in self.cards.values():
             if card.height() != height:
                 card.set_grid_height(height)
@@ -1408,10 +1408,12 @@ class FlowGauge(QWidget):
         def frac(value: float) -> float:
             return max(0.0, min(1.0, (value - lo) / span))
 
-        if self.actual is not None:
-            self.af = frac(self.actual)
-        if self.setpoint is not None:
-            self.sf = frac(self.setpoint)
+        target_af = frac(self.actual) if self.actual is not None else self.af
+        target_sf = frac(self.setpoint) if self.setpoint is not None else self.sf
+        self._target_af = target_af
+        self._target_sf = target_sf
+        if not self._timer.isActive():
+            self._timer.start()
         rect = QRectF(cx - radius, cy - radius, radius * 2, radius * 2)
         stroke = 8 if w < 250 else 9
 
@@ -1484,15 +1486,7 @@ class FlowGauge(QWidget):
         painter.setPen(QColor("#667085"))
         painter.drawText(QRectF(0, cy - 6, w, 15), Qt.AlignCenter, self.unit)
 
-        # Window endpoints: the observed band, not 0..full-scale.
-        font.setPointSizeF(7.6)
-        font.setBold(False)
-        painter.setFont(font)
-        painter.setPen(QColor("#98A2B3"))
-        painter.drawText(QRectF(2.0, h - 13.0, w / 2 - 4, 11.0),
-                         Qt.AlignLeft | Qt.AlignVCenter, f"{lo:g}")
-        painter.drawText(QRectF(w / 2 + 2, h - 13.0, w / 2 - 4, 11.0),
-                         Qt.AlignRight | Qt.AlignVCenter, f"{hi:g}")
+
 
 
 
@@ -1540,8 +1534,9 @@ class MiniGauge(QWidget):
     def _tick(self) -> None:
         target = self._target_angle()
         # Spring + damping: overshoot, settle, never teleport.
-        self._velocity += (target - self._angle) * 0.18
-        self._velocity *= 0.78
+        self._velocity += (target - self._angle) * 0.075
+        self._velocity *= 0.90
+        self._velocity = max(-9.0, min(9.0, self._velocity))
         self._angle += self._velocity
         if abs(target - self._angle) < 0.05 and abs(self._velocity) < 0.05:
             self._angle = target
@@ -1556,7 +1551,7 @@ class MiniGauge(QWidget):
         cx, cy = w / 2.0, h * 0.60
         radius = min(w * 0.40, h * 0.40)
         rect = QRectF(cx - radius, cy - radius, radius * 2, radius * 2)
-        p.setPen(QPen(QColor("#E4E9F2"), 3.2, Qt.SolidLine, Qt.RoundCap))
+        p.setPen(QPen(QColor("#E4E9F2"), 2.6, Qt.SolidLine, Qt.RoundCap))
         p.drawArc(rect, -30 * 16, 240 * 16)
 
         # Observation window as a soft band on the dial.
@@ -1566,15 +1561,15 @@ class MiniGauge(QWidget):
             end = min(1.0, hi / self.full_scale)
             if end > start:
                 band = QColor(self.color)
-                band.setAlpha(38)
-                p.setPen(QPen(band, 3.2, Qt.SolidLine, Qt.FlatCap))
+                band.setAlpha(110)
+                p.setPen(QPen(band, 5.0, Qt.SolidLine, Qt.FlatCap))
                 p.drawArc(rect, int((-120 + start * 240) * 16),
                           int((end - start) * 240 * 16))
 
         # Ticks.
-        p.setPen(QPen(QColor("#B0BAC9"), 1.0))
-        for i in range(5):
-            ang = math.radians(-120 + i * 60)
+        p.setPen(QPen(QColor("#C6CDD8"), 1.0))
+        for i in range(3):
+            ang = math.radians(-120 + i * 120)
             r1 = radius - 3.0
             r2 = radius - 7.5
             p.drawLine(
@@ -2259,6 +2254,7 @@ class DeviceCard(QFrame):
         scale_row.addWidget(self.grid_setpoint, 0)
         scale_row.addWidget(self.setpoint_box, 0)
         scale_row.addWidget(self.grid_setpoint_unit, 0)
+        scale_row.addSpacing(14)
         scale_row.addStretch(1)
         self.grid_range = QLabel(
             f"{self.device.full_scale:g} {self.device.unit}"
@@ -2276,8 +2272,10 @@ class DeviceCard(QFrame):
         gauge_row = QHBoxLayout()
         gauge_row.setContentsMargins(0, 0, 0, 0)
         gauge_row.setSpacing(2)
-        gauge_row.addWidget(self.gauge, 3)
+        gauge_row.addWidget(self.gauge, 5)
         self.mini = MiniGauge(self)
+        self.mini.setMaximumWidth(66)
+        self.mini.setMinimumWidth(48)
         gauge_row.addWidget(self.mini, 2)
         root.addLayout(gauge_row, 1)
         meta_row = QHBoxLayout()
@@ -2541,9 +2539,9 @@ class DeviceCard(QFrame):
             self._sync_gas_width()
         self.gas_button.setToolTip("选择气体")
         if state.online:
-            self.setpoint_box.set_value(state.setpoint, self.device.decimals)
+            self.setpoint_box.set_value(state.setpoint, 3)
         else:
-            self.setpoint_box.set_value(None, self.device.decimals)
+            self.setpoint_box.set_value(None, 3)
         self.setpoint_box.setToolTip(
             f"设定值（{self.device.unit}）· Enter 确认"
         )
@@ -2676,7 +2674,7 @@ class DeviceCard(QFrame):
         else:
             target_half = full * 0.006
         # Keep the zoom honest: at most ±3 % FS, at least ±0.2 % FS.
-        target_half = max(full * 0.002, min(full * 0.03, target_half))
+        target_half = max(full * 0.004, min(full * 0.06, target_half))
         half += (target_half - half) * 0.15
         self._window_half = half
         return centre - half, centre + half
