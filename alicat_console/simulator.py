@@ -1,6 +1,7 @@
 """In-process Alicat simulator used by Demo mode and the test suite."""
 from __future__ import annotations
 
+import math
 import random
 import threading
 import time
@@ -49,7 +50,15 @@ class FakeDevice:
             time.sleep(self.latency_s)
 
     def _frame(self) -> str:
-        actual = 0.0 if self.hold_closed else self.setpoint * self.supply_factor
+        now = time.monotonic()
+        dt = max(0.0, min(2.0, now - getattr(self, '_last_frame_t', now)))
+        self._last_frame_t = now
+        target = 0.0 if self.hold_closed else self.setpoint * self.supply_factor
+        if dt > 0:
+            self.mass += (target - self.mass) * (1.0 - math.exp(-dt / 0.30))
+        else:
+            self.mass = target
+        actual = self.mass
         # A little measurement noise makes the UI look realistic, but keep
         # the setpoint field exact for verification.
         measured = actual * (0.995 + 0.01 * self.rng.random()) if actual else 0.0

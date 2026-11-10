@@ -1424,10 +1424,12 @@ class FlowGauge(QWidget):
             slot = QColor("#FBE3A8")
         painter.setPen(QPen(slot, stroke, Qt.SolidLine, Qt.RoundCap))
         painter.drawArc(rect, 180 * 16, -180 * 16)
-        if self.af > 0:
+        if abs(self.af - 0.5) > 0.001:
             painter.setPen(QPen(QColor(self.color), stroke,
                                 Qt.SolidLine, Qt.RoundCap))
-            painter.drawArc(rect, 180 * 16, -int(self.af * 180 * 16))
+            start_deg = 180 * 16 - int(min(0.5, self.af) * 180 * 16)
+            span_deg = int(abs(self.af - 0.5) * 180 * 16)
+            painter.drawArc(rect, start_deg, -span_deg)
 
         if self.setpoint is not None and self.full_scale > 0:
             angle = math.radians(180 - 180 * self.sf)
@@ -1560,16 +1562,20 @@ class MiniGauge(QWidget):
             start = max(0.0, lo / self.full_scale)
             end = min(1.0, hi / self.full_scale)
             if end > start:
-                band = QColor(self.color)
-                band.setAlpha(110)
-                p.setPen(QPen(band, 5.0, Qt.SolidLine, Qt.FlatCap))
-                p.drawArc(rect, int((-120 + start * 240) * 16),
-                          int((end - start) * 240 * 16))
+                wedge = QPainterPath()
+                wedge.moveTo(cx, cy)
+                wedge.arcTo(rect, -(-120 + start * 240), -(end - start) * 240)
+                wedge.closeSubpath()
+                fill = QColor(self.color)
+                fill.setAlpha(64)
+                p.setPen(Qt.NoPen)
+                p.setBrush(fill)
+                p.drawPath(wedge)
 
         # Ticks.
-        p.setPen(QPen(QColor("#C6CDD8"), 1.0))
-        for i in range(3):
-            ang = math.radians(-120 + i * 120)
+        p.setPen(QPen(QColor("#C6CDD8"), 0.9))
+        for i in range(5):
+            ang = math.radians(-120 + i * 60)
             r1 = radius - 3.0
             r2 = radius - 7.5
             p.drawLine(
@@ -1580,7 +1586,7 @@ class MiniGauge(QWidget):
         ang = math.radians(self._angle)
         tip = QPointF(cx + (radius - 6.0) * math.sin(ang),
                       cy - (radius - 6.0) * math.cos(ang))
-        p.setPen(QPen(QColor("#344054"), 1.4, Qt.SolidLine, Qt.RoundCap))
+        p.setPen(QPen(QColor("#344054"), 0.8, Qt.SolidLine, Qt.RoundCap))
         p.drawLine(QPointF(cx, cy), tip)
         p.setPen(Qt.NoPen)
         p.setBrush(QColor("#344054"))
@@ -2272,11 +2278,11 @@ class DeviceCard(QFrame):
         gauge_row = QHBoxLayout()
         gauge_row.setContentsMargins(0, 0, 0, 0)
         gauge_row.setSpacing(2)
-        gauge_row.addWidget(self.gauge, 5)
+        gauge_row.addWidget(self.gauge, 7)
         self.mini = MiniGauge(self)
-        self.mini.setMaximumWidth(66)
-        self.mini.setMinimumWidth(48)
-        gauge_row.addWidget(self.mini, 2)
+        self.mini.setMaximumWidth(34)
+        self.mini.setMinimumWidth(26)
+        gauge_row.addWidget(self.mini, 1)
         root.addLayout(gauge_row, 1)
         meta_row = QHBoxLayout()
         meta_row.setContentsMargins(0, 0, 0, 0)
