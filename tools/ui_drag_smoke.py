@@ -32,7 +32,8 @@ def main() -> int:
         board = win.card_board
         card = win.cards["ch4_main"]
         result["source_visible"] = card.source_btn.isVisible()
-        result["menu_visible"] = card.menu_btn.isVisible()
+        result["settings_visible"] = card.settings_btn.isVisible()
+        result["grip_visible"] = card.drag_handle.isVisible()
         result["setpoint_plain"] = not card.setpoint_box.check.isVisible()
         result["actual_labels"] = [
             label.text() for label in card.findChildren(QLabel)
@@ -91,8 +92,9 @@ def main() -> int:
         result["live_order"] = list(board._order)
         print("DRAG_UI", result, flush=True)
         ok = (
-            result["source_visible"] is False
-            and result["menu_visible"] is True
+            result["source_visible"] is True
+            and result["settings_visible"] is True
+            and result["grip_visible"] is True
             and result["setpoint_plain"] is True
             and result["actual_labels"] == []
             and result["qv_has_unit"] is False

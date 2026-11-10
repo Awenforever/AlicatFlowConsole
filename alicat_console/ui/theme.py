@@ -88,6 +88,59 @@ def card_style(color: str, editing: bool = False) -> str:
     """
 
 
+def round_popup(widget) -> None:
+    """Let a popup window honour the rounded style sheet.
+
+    Qt paints menu/combo popups on their own top-level window; without a
+    translucent background that window is an opaque square behind the QSS
+    border-radius.
+    """
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QWidget
+
+    if not isinstance(widget, QWidget):
+        return
+    widget.setAttribute(Qt.WA_TranslucentBackground, True)
+    widget.setWindowFlag(Qt.NoDropShadowWindowHint, True)
+    margins = widget.contentsMargins()
+    if margins.isNull():
+        widget.setContentsMargins(6, 6, 6, 6)
+
+
+def install_popup_rounding(app) -> None:
+    """Apply :func:`round_popup` to every popup the app opens."""
+    from PySide6.QtCore import QEvent, QObject, Qt
+    from PySide6.QtWidgets import QComboBox, QMenu
+
+    class _PopupFilter(QObject):
+        def eventFilter(self, obj, event):
+            try:
+                if event.type() == QEvent.Show and getattr(obj, "isWindow", None):
+                    if isinstance(obj, QMenu):
+                        round_popup(obj)
+                    elif isinstance(obj, QComboBox):
+                        popup = obj.view().window()
+                        if popup is not obj:
+                            round_popup(popup)
+                            popup.setStyleSheet(
+                                "QFrame { background:#FFFFFF;"
+                                " border:1px solid #E4EAF2;"
+                                " border-radius:10px; }"
+                                "QAbstractItemView { background:transparent;"
+                                " border:none; outline:0; padding:4px; }"
+                                "QAbstractItemView::item { border-radius:6px;"
+                                " padding:4px 8px; min-height:22px; }"
+                            )
+                            popup.update()
+            except RuntimeError:
+                pass
+            return False
+
+    filter_obj = _PopupFilter(app)
+    app.installEventFilter(filter_obj)
+    app._popup_rounder = filter_obj
+
+
 POPUP_STYLE = """
     QMenu {
         background-color: #FFFFFF; color: #1D2939;

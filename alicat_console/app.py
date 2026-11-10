@@ -156,6 +156,9 @@ def main(argv: list[str] | None = None) -> int:
     app.setStyle("Fusion")
     install_chinese_font()
     app.setStyleSheet(APP_STYLE)
+    from .ui.theme import install_popup_rounding
+
+    install_popup_rounding(app)
 
     cfg = load_config(args.config)
     window = MainWindow(

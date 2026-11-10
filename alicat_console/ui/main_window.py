@@ -131,6 +131,92 @@ class DragHandle(QWidget):
         p.end()
 
 
+class SourceButton(QToolButton):
+    """Click to pick a column; press-and-drag onto the table to bind it."""
+
+    activated = Signal()
+    drag_started = Signal()
+    drag_moved = Signal(QPoint)
+    drag_finished = Signal(QPoint)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._press = QPoint()
+        self._dragging = False
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() != Qt.LeftButton:
+            super().mousePressEvent(event)
+            return
+        self._press = event.globalPosition().toPoint()
+        self._dragging = False
+        self.setDown(True)
+        self.grabMouse()
+        event.accept()
+
+    def mouseMoveEvent(self, event) -> None:
+        if not self.isDown():
+            super().mouseMoveEvent(event)
+            return
+        pos = event.globalPosition().toPoint()
+        if not self._dragging:
+            if (pos - self._press).manhattanLength() < 5:
+                event.accept()
+                return
+            self._dragging = True
+            self.drag_started.emit()
+        self.drag_moved.emit(pos)
+        event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if not self.isDown():
+            super().mouseReleaseEvent(event)
+            return
+        self.setDown(False)
+        self.releaseMouse()
+        pos = event.globalPosition().toPoint()
+        if self._dragging:
+            self._dragging = False
+            self.drag_finished.emit(pos)
+        else:
+            self.activated.emit()
+        event.accept()
+
+
+class UnitButton(QToolButton):
+    """Clickable unit label; the menu re-labels both readouts at once."""
+
+    unit_changed = Signal(str)
+
+    def __init__(self, unit: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("unitButton")
+        self.setText((unit or "sccm").lower())
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAutoRaise(True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setStyleSheet(
+            "QToolButton#unitButton { border:none; background:transparent;"
+            " font-size:10.4px; color:#667085; padding:0 1px; }"
+            "QToolButton#unitButton:hover { color:#316CF4; }"
+            "QToolButton#unitButton::menu-indicator { width:7px; }"
+        )
+        self.setToolTip("选择单位")
+        menu = QMenu(self)
+        menu.setStyleSheet(POPUP_STYLE)
+        for name in ("SCCM", "SLM", "MLN/min", "mL/min", "L/min"):
+            action = menu.addAction(name)
+            action.triggered.connect(
+                lambda _checked=False, value=name: self._pick(value)
+            )
+        self.setMenu(menu)
+        self.setPopupMode(QToolButton.InstantPopup)
+
+    def _pick(self, unit: str) -> None:
+        self.setText(unit.lower())
+        self.unit_changed.emit(unit)
+
+
 class CardBorder(QWidget):
     """Animated rounded ring painted over a card.
 
@@ -448,20 +534,8 @@ class CardBoard(QWidget):
                 self._finish_inplace_drag()
                 return True
 
-        if not isinstance(obj, (DragHandle, DeviceCard)):
-            return super().eventFilter(obj, event)
-        if event.type() == event.Type.MouseButtonPress and event.button() == Qt.LeftButton:
-            card = obj.parent() if isinstance(obj, DragHandle) else obj
-            if isinstance(card, DeviceCard):
-                self._drag_id = card.device.id
-                self._press_pos = event.globalPosition().toPoint()
-        elif event.type() == event.Type.MouseMove and self._drag_id:
-            if (event.globalPosition().toPoint() - self._press_pos).manhattanLength() >= 8:
-                device_id = self._drag_id
-                self._drag_id = None
-                self._start_drag(device_id)
-        elif event.type() == event.Type.MouseButtonRelease:
-            self._drag_id = None
+        # Dragging the card body is intentionally inert: only the grip in the
+        # header may reorder a device.
         return super().eventFilter(obj, event)
 
     # -- in-place reorder (list view) ---------------------------------
@@ -469,6 +543,9 @@ class CardBoard(QWidget):
         if not device_id or device_id not in self.cards:
             return
         self._dragging_id = device_id
+        self._drag_candidate = None
+        self._drag_candidate_at = 0.0
+        self._drag_last_y = self.mapFromGlobal(QCursor.pos()).y()
         self._drag_original_order = list(self._order)
         card = self.cards[device_id]
         card.set_drag_active(True)
@@ -479,16 +556,39 @@ class CardBoard(QWidget):
         if not device_id or device_id not in self.cards:
             return
         pos = self.mapFromGlobal(global_pos)
+        card = self.cards[device_id]
+        if self._anim_group is None:
+            # Follow the pointer while the slot is stable; the layout snaps
+            # the card back whenever a reorder animation starts.
+            dy = pos.y() - self._drag_last_y
+            if dy:
+                card.move(card.x(), card.y() + dy)
+        self._drag_last_y = pos.y()
         target = self._target_index(device_id, pos.x(), pos.y())
         current = self._order.index(device_id)
-        if target != current:
-            rest = [d for d in self._order if d != device_id]
-            target = min(target, len(rest))
-            new_order = rest[:target] + [device_id] + rest[target:]
-            if new_order != self._order:
-                self._order = new_order
-                self._apply_order(animate=True)
-                self.cards[device_id].raise_()
+        if target == current:
+            self._drag_candidate = None
+            self._autoscroll(global_pos)
+            return
+        # Hysteresis: a boundary wobble must not flip two cards back and
+        # forth.  The new slot only commits after it is held for 90 ms.
+        now = time.monotonic()
+        if target != self._drag_candidate:
+            self._drag_candidate = target
+            self._drag_candidate_at = now
+            self._autoscroll(global_pos)
+            return
+        if now - self._drag_candidate_at < 0.09:
+            self._autoscroll(global_pos)
+            return
+        rest = [d for d in self._order if d != device_id]
+        target = min(target, len(rest))
+        new_order = rest[:target] + [device_id] + rest[target:]
+        if new_order != self._order:
+            self._order = new_order
+            self._drag_candidate = None
+            self._apply_order(animate=True)
+            self.cards[device_id].raise_()
         self._autoscroll(global_pos)
 
     def _autoscroll(self, global_pos) -> None:
@@ -572,6 +672,31 @@ class CardBoard(QWidget):
             self._order = new_order
             self._apply_order(animate=True)
             self.order_changed.emit(list(self._order))
+
+
+ROLE_BY_GAS: dict[str, str] = {
+    # fuels
+    "CH4": "fuel", "H2": "fuel", "C2H4": "fuel", "C2H6": "fuel",
+    "C3H8": "fuel", "C3H6": "fuel", "CO": "fuel", "C4H10": "fuel",
+    # diluents / inert
+    "N2": "diluent", "CO2": "diluent", "AR": "diluent", "HE": "diluent",
+    "NE": "diluent", "KR": "diluent", "XE": "diluent",
+    # coflow / oxidiser-ish bulk streams
+    "AIR": "coflow", "O2": "coflow",
+}
+
+
+def infer_role(gas: str) -> str:
+    """Semantic role from the gas name; never overrides a manual choice."""
+    token = (gas or "").strip().upper()
+    if not token:
+        return "unknown"
+    if token in ROLE_BY_GAS:
+        return ROLE_BY_GAS[token]
+    for key, role in ROLE_BY_GAS.items():
+        if token.startswith(key) or key in token:
+            return role
+    return "unknown"
 
 
 def _nameplate_detail(device) -> str:
@@ -1256,53 +1381,44 @@ class FlowGauge(QWidget):
                   cy - (radius - 10) * math.sin(angle))
             p2 = (cx + (radius + 4) * math.cos(angle),
                   cy - (radius + 4) * math.sin(angle))
-            painter.setPen(QPen(QColor("#475467"), 1))
+            # Slender needle: a hairline plus a 1.6 px cap.
+            pen = QPen(QColor("#475467"), 0.9)
+            pen.setCapStyle(Qt.RoundCap)
+            painter.setPen(pen)
             painter.drawLine(QPointF(*p1), QPointF(*p2))
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor("#344054"))
-            painter.drawPolygon(QPolygonF([
-                QPointF(p2[0], p2[1] - 3.0), QPointF(p2[0] + 3.0, p2[1]),
-                QPointF(p2[0], p2[1] + 3.0), QPointF(p2[0] - 3.0, p2[1]),
-            ]))
+            painter.drawEllipse(QPointF(*p2), 1.7, 1.7)
             # The halo is suppressed near the top of the arc, where it would
             # bloom over the readout caption.
             top_clear = p2[1] > cy - radius * 0.72
             if self.perfect and top_clear:
-                # A quiet sparkle halo around the setpoint marker.  It is a
-                # display-only cue, never a synthetic measurement.
-                for halo in (10.0, 6.5):
-                    glow = QColor(self.device_color)
-                    glow.setAlpha(24 if halo > 8 else 42)
-                    painter.setBrush(glow)
-                    painter.setPen(Qt.NoPen)
-                    painter.drawEllipse(QPointF(*p2), halo, halo)
-                for i in range(10):
-                    phase = self._phase + i * math.pi * 0.2
-                    orbit = 7.0 + 2.6 * math.sin(phase * 0.65 + i)
-                    alpha = int(95 + 110 * (0.5 + 0.5 * math.sin(
-                        phase + i * 1.7)))
-                    dot = QColor(self.device_color)
-                    dot.setAlpha(max(45, min(225, alpha)))
-                    painter.setBrush(dot)
-                    painter.setPen(Qt.NoPen)
-                    radius = 0.9 + 0.8 * (0.5 + 0.5 * math.sin(phase))
-                    painter.drawEllipse(
-                        QPointF(p2[0] + math.cos(phase) * orbit,
-                                p2[1] + math.sin(phase) * orbit),
-                        radius, radius,
-                    )
+                # "Locked on target": two concentric ripples that expand and
+                # fade from the marker, plus a steady inner glow.  Reads as a
+                # confirmation ring rather than a random sparkle.
+                cycle = (self._phase / (2 * math.pi)) % 1.0
+                for offset, spread in ((0.0, 13.0), (0.5, 9.0)):
+                    t = (cycle + offset) % 1.0
+                    ring_r = 2.0 + spread * t
+                    alpha = int(120 * (1.0 - t) ** 2)
+                    if alpha <= 2:
+                        continue
+                    ring = QColor(self.device_color)
+                    ring.setAlpha(alpha)
+                    painter.setBrush(Qt.NoBrush)
+                    painter.setPen(QPen(ring, 1.4))
+                    painter.drawEllipse(QPointF(*p2), ring_r, ring_r)
+                glow = QColor(self.device_color)
+                glow.setAlpha(46)
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(glow)
+                painter.drawEllipse(QPointF(*p2), 4.4, 4.4)
 
         font = QFont(self.font())
         font.setPointSizeF(8.0 if w < 250 else 8.5)
         font.setBold(False)
         painter.setFont(font)
         painter.setPen(QColor("#98A2B3"))
-        # Sit the caption strictly above the arc apex (or drop it when the
-        # card is too short) so it never lands on the stroke.
-        cap_y = cy - radius - 15.0
-        if cap_y >= 0:
-            painter.drawText(QRectF(0, cap_y, w, 12), Qt.AlignCenter, "实际")
-
         font.setPointSizeF(19 if w < 250 else 21)
         font.setBold(True)
         painter.setFont(font)
@@ -1513,7 +1629,7 @@ class RoleEmoji(QWidget):
         self.setFixedSize(23, 25)
 
     def set_role(self, role: str) -> None:
-        self._role = role if role in ("fuel", "diluent", "coflow") else ""
+        self._role = role if role in ("fuel", "diluent", "coflow") else "unknown"
         self.setVisible(bool(self._role))
         self.update()
 
@@ -1534,6 +1650,17 @@ class RoleEmoji(QWidget):
             p.drawPath(flame)
             p.setBrush(QColor("#FBBF24"))
             p.drawEllipse(QPointF(7.4, 10.3), 1.5, 2.1)
+        elif self._role == "unknown":
+            # Neutral molecule: no semantic claim, but not an empty slot.
+            colour = QColor("#C6CDD8")
+            p.setPen(QPen(colour, 1.1))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(QPointF(7.5, 4.2), 2.1, 2.1)
+            p.drawEllipse(QPointF(3.4, 12.0), 2.1, 2.1)
+            p.drawEllipse(QPointF(11.6, 12.0), 2.1, 2.1)
+            p.drawLine(QPointF(6.4, 6.0), QPointF(4.2, 10.1))
+            p.drawLine(QPointF(8.6, 6.0), QPointF(10.8, 10.1))
+            p.drawLine(QPointF(5.4, 12.0), QPointF(9.6, 12.0))
         elif self._role == "diluent":
             drop = QPainterPath()
             drop.moveTo(7.5, 2.0)
@@ -1561,6 +1688,10 @@ class DeviceCard(QFrame):
     gas_change_requested = Signal(str, str)
     source_change_requested = Signal(str, str, str)
     source_pick_requested = Signal(str)
+    source_drag_started = Signal(str)
+    source_drag_moved = Signal(str, QPoint)
+    source_drag_finished = Signal(str, QPoint)
+    unit_change_requested = Signal(str, str)
     manual_setpoint_requested = Signal(str, str)
     manual_editing_changed = Signal(str, bool)
 
@@ -1603,27 +1734,36 @@ class DeviceCard(QFrame):
         self._pulse.setLoopCount(-1)
 
         self.drag_handle = DragHandle(self)
-        self.source_btn = QToolButton(self)
+        self.source_btn = SourceButton(self)
         self.source_btn.setCheckable(True)
         self.source_btn.setAutoRaise(True)
-        self.source_btn.setFixedSize(16, 16)
-        self.source_btn.setIconSize(QSize(14, 14))
+        self.source_btn.setFixedSize(20, 20)
+        self.source_btn.setIconSize(QSize(15, 15))
         self.source_btn.setFocusPolicy(Qt.NoFocus)
         self.source_btn.setCursor(Qt.PointingHandCursor)
-        self.source_btn.setToolTip("选择来源列")
+        self.source_btn.setToolTip("选择来源列（可拖到表格列上直接关联）")
         self.source_btn.setStyleSheet(
             "QToolButton#sourceButton { border:none; background:transparent;"
-            " border-radius:4px; padding:0; }"
-            "QToolButton#sourceButton:hover { background:#F2F4F7; }"
-            "QToolButton#sourceButton:pressed { background:#E9EEF5; }"
+            " border-radius:5px; padding:0; }"
+            "QToolButton#sourceButton:hover { background:#EFF4FF; }"
+            "QToolButton#sourceButton:pressed { background:#E0EAFF; }"
             "QToolButton#sourceButton:checked { background:#EFF4FF; }"
         )
         self.source_btn.setObjectName("sourceButton")
         self._set_source_icon()
-        self.source_btn.clicked.connect(
+        self.source_btn.activated.connect(
             lambda: self.source_pick_requested.emit(self.device.id)
         )
-        self.source_btn.setVisible(False)
+        self.source_btn.drag_started.connect(
+            lambda: self.source_drag_started.emit(self.device.id)
+        )
+        self.source_btn.drag_moved.connect(
+            lambda pos: self.source_drag_moved.emit(self.device.id, pos)
+        )
+        self.source_btn.drag_finished.connect(
+            lambda pos: self.source_drag_finished.emit(self.device.id, pos)
+        )
+        self.source_btn.setVisible(True)
 
         self.role_mark = QLabel()
         self.role_mark.setFixedSize(18, 18)
@@ -1681,26 +1821,23 @@ class DeviceCard(QFrame):
             "background:#F2F4F7; color:#475467; border-radius:8px;"
             " padding:2px 8px; font-size:9.5px; font-weight:600;"
         )
-        self.menu_btn = QToolButton(self)
-        self.menu_btn.setObjectName("cardMenu")
-        self.menu_btn.setIcon(icon("more", "#667085", 16))
-        self.menu_btn.setIconSize(QSize(16, 16))
-        self.menu_btn.setFixedSize(20, 20)
-        self.menu_btn.setIconSize(QSize(15, 15))
-        self.menu_btn.setAutoRaise(True)
-        self.menu_btn.setCursor(Qt.PointingHandCursor)
-        self.menu_btn.setToolTip("更多")
-        self.menu_btn.setPopupMode(QToolButton.InstantPopup)
-        self.menu_btn.setStyleSheet(
-            "QToolButton#cardMenu { border:none; background:transparent;"
+        self.settings_btn = QToolButton(self)
+        self.settings_btn.setObjectName("cardAction")
+        self.settings_btn.setIcon(icon("settings", "#667085", 15))
+        self.settings_btn.setIconSize(QSize(15, 15))
+        self.settings_btn.setFixedSize(20, 20)
+        self.settings_btn.setAutoRaise(True)
+        self.settings_btn.setCursor(Qt.PointingHandCursor)
+        self.settings_btn.setToolTip("设备设置")
+        self.settings_btn.setStyleSheet(
+            "QToolButton#cardAction { border:none; background:transparent;"
             " border-radius:5px; padding:0; }"
-            "QToolButton#cardMenu:hover { background:#F2F4F7; }"
-            "QToolButton#cardMenu:pressed { background:#E9EEF5; }"
-            "QToolButton#cardMenu::menu-indicator { image: none;"
-            " width: 0; height: 0; }"
+            "QToolButton#cardAction:hover { background:#F2F4F7; }"
+            "QToolButton#cardAction:pressed { background:#E9EEF5; }"
         )
-        self.menu_btn.pressed.connect(self._silence_menu_tooltip)
-        self._build_card_menu()
+        self.settings_btn.clicked.connect(
+            lambda: self.configure_requested.emit(self.device.id)
+        )
 
         self.setpoint_box = SetpointEditor(
             device.unit, device.decimals, compact=self.is_grid, parent=self
@@ -1747,25 +1884,6 @@ class DeviceCard(QFrame):
         self._sync_height()
 
     # ------------------------------------------------------------------
-    def _build_card_menu(self) -> None:
-        menu = QMenu(self.menu_btn)
-        menu.setStyleSheet(POPUP_STYLE)
-        source = menu.addAction(icon("source", "#475467", 14),
-                                "选择数据来源列")
-        source.triggered.connect(
-            lambda: self.source_pick_requested.emit(self.device.id)
-        )
-        advanced = menu.addAction(icon("settings", "#475467", 14),
-                                  "设备设置")
-        advanced.triggered.connect(
-            lambda: self.configure_requested.emit(self.device.id)
-        )
-        menu.addSeparator()
-        copy_action = menu.addAction(icon("copy", "#475467", 14),
-                                     "复制设备标识")
-        copy_action.triggered.connect(self._copy_identity)
-        self.menu_btn.setMenu(menu)
-
     def _copy_identity(self) -> None:
         QApplication.clipboard().setText(
             f"{self.device.gas or '—'} · Unit {self.device.unit_id}"
@@ -1778,7 +1896,6 @@ class DeviceCard(QFrame):
 
     def leaveEvent(self, event) -> None:
         super().leaveEvent(event)
-        self._restore_menu_tooltip()
         if not self._editing:
             self._animate_border(0.0)
 
@@ -1824,12 +1941,17 @@ class DeviceCard(QFrame):
         else:
             top.addWidget(self.identity, 1)
         top.addWidget(self.status_badge)
-        top.addWidget(self.menu_btn)
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(2)
+        actions.addWidget(self.settings_btn)
+        actions.addWidget(self.source_btn)
         if not self.is_grid:
             # Right-most: the grip is a permanent, quiet affordance.
-            top.addWidget(self.drag_handle)
+            actions.addWidget(self.drag_handle)
         else:
             self.drag_handle.setVisible(False)
+        top.addLayout(actions)
         self._top_row = top
         layout.addLayout(top)
 
@@ -1863,10 +1985,10 @@ class DeviceCard(QFrame):
         top_meta.addSpacing(5)
         top_meta.addWidget(wind_icon)
         top_meta.addWidget(self.velocity_label)
-        # Temperature/velocity sit between the identity and the two buttons.
-        insert_at = self._top_row.indexOf(self.menu_btn)
+        # Temperature/velocity sit between the identity and the buttons.
+        insert_at = self._top_row.indexOf(self.settings_btn)
         if insert_at < 0:
-            insert_at = max(0, self._top_row.count() - 2)
+            insert_at = max(0, self._top_row.count() - 1)
         self._top_row.insertLayout(insert_at, top_meta)
         self._meta_row = top_meta
 
@@ -1909,9 +2031,12 @@ class DeviceCard(QFrame):
         setpoint_row.setContentsMargins(0, 0, 0, 0)
         setpoint_row.setSpacing(4)
         setpoint_row.addWidget(self.setpoint_box, 0)
-        self.setpoint_unit = QLabel(self.device.unit.lower())
-        self.setpoint_unit.setStyleSheet("font-size:10.4px; color:#667085;")
+        self.setpoint_unit = UnitButton(self.device.unit)
+        self.setpoint_unit.unit_changed.connect(
+            lambda value: self.unit_change_requested.emit(self.device.id, value)
+        )
         setpoint_row.addWidget(self.setpoint_unit, 0, Qt.AlignBottom)
+        self._unit_labels = []
         setpoint_row.addStretch(1)
         setpoint_col.addLayout(setpoint_row)
         setpoint_col.setSizeConstraint(QLayout.SetMinimumSize)
@@ -1964,16 +2089,23 @@ class DeviceCard(QFrame):
         )
         self.setpoint_box.input.setFixedWidth(88)
         self.setpoint_box.setFixedWidth(90)
-        self.grid_setpoint_unit = QLabel(self.device.unit.lower())
+        self.grid_setpoint_unit = UnitButton(self.device.unit)
         self.grid_setpoint_unit.setStyleSheet(
-            "font-size:8.5px; color:#98A2B3; padding-top:3px;"
+            "QToolButton#unitButton { border:none; background:transparent;"
+            " font-size:8.5px; color:#98A2B3; padding:0 1px; }"
+            "QToolButton#unitButton:hover { color:#316CF4; }"
+            "QToolButton#unitButton::menu-indicator { width:7px; }"
         )
+        self.grid_setpoint_unit.unit_changed.connect(
+            lambda value: self.unit_change_requested.emit(self.device.id, value)
+        )
+        self._unit_labels = []
         scale_row.addWidget(self.grid_setpoint, 0)
         scale_row.addWidget(self.setpoint_box, 0)
         scale_row.addWidget(self.grid_setpoint_unit, 0)
         scale_row.addStretch(1)
         self.grid_range = QLabel(
-            f"满量程 {self.device.full_scale:g} {self.device.unit}"
+            f"{self.device.full_scale:g} {self.device.unit}"
             if self.device.full_scale > 0 else ""
         )
         self.grid_range.setStyleSheet(
@@ -2086,7 +2218,10 @@ class DeviceCard(QFrame):
         self._border.set_editing(active)
         self._animate_border(1.0 if active or self.underMouse() else 0.0)
         if active:
+            # Focus may arrive before the caret is placed; select on the next
+            # turn so the whole number is highlighted.
             self.setpoint_box.input.selectAll()
+            QTimer.singleShot(0, self.setpoint_box.input.selectAll)
 
     def set_manual_enabled(self, enabled: bool) -> None:
         self.setpoint_box.set_enabled(enabled)
@@ -2099,19 +2234,6 @@ class DeviceCard(QFrame):
         self.source_btn.setToolTip(
             "点击表头选择来源；Esc 取消" if active else "选择来源列"
         )
-
-    def _silence_menu_tooltip(self) -> None:
-        """A clicked menu must not pop its tooltip over the popup."""
-        from PySide6.QtWidgets import QToolTip
-
-        QToolTip.hideText()
-        self.menu_btn.setToolTip("")
-        self._tooltip_muted = True
-
-    def _restore_menu_tooltip(self) -> None:
-        if getattr(self, "_tooltip_muted", False):
-            self._tooltip_muted = False
-            self.menu_btn.setToolTip("更多")
 
     def _sync_gas_width(self) -> None:
         """Keep the gas name from being clipped by the card edge."""
@@ -2195,6 +2317,20 @@ class DeviceCard(QFrame):
         self._border.set_editing(active)
         self._animate_border(1.0 if active else (1.0 if self.underMouse() else 0.0))
         self.setCursor(Qt.ClosedHandCursor if active else Qt.ArrowCursor)
+
+    def set_unit(self, unit: str) -> None:
+        """Re-label every readout after a unit change."""
+        self.device.unit = unit
+        text = (unit or "").lower()
+        for name in ("setpoint_unit", "grid_setpoint_unit"):
+            button = getattr(self, name, None)
+            if isinstance(button, UnitButton) and button.text() != text:
+                button.setText(text)
+        if hasattr(self, "unit") and isinstance(self.unit, QLabel):
+            self.unit.setText(text)
+        for label in getattr(self, "_unit_labels", []):
+            label.setText(text)
+        self._sync_gas_width()
 
     def set_link_state(self, mode: str) -> None:
         """Drive the coloured side bar: online / offline / connecting."""
@@ -2389,6 +2525,11 @@ class MainWindow(QMainWindow):
         self._last_snapshots: dict[str, DeviceSnapshot] = {}
         self._status_detail = "尚未应用工况"
         self._available_columns: list[tuple[str, str]] = []
+        for device in cfg.devices:
+            if (device.role or "unknown").lower() == "unknown":
+                guessed = infer_role(device.gas)
+                if guessed != "unknown":
+                    device.role = guessed
         self._devices = [d for d in cfg.devices if d.enabled]
         self._mappings = {m.device_id: m for m in cfg.excel.mappings if m.enabled}
         self.supply_monitor = SupplyMonitor()
@@ -3150,6 +3291,10 @@ class MainWindow(QMainWindow):
         card.gas_change_requested.connect(self.change_device_gas)
         card.source_change_requested.connect(self.change_device_source)
         card.source_pick_requested.connect(self._begin_source_pick)
+        card.source_drag_started.connect(self._on_source_drag_started)
+        card.source_drag_moved.connect(self._on_source_drag_moved)
+        card.source_drag_finished.connect(self._on_source_drag_finished)
+        card.unit_change_requested.connect(self._on_unit_changed)
         card.manual_setpoint_requested.connect(self._manual_setpoint_requested)
         card.manual_editing_changed.connect(self._on_manual_editing)
         return card
@@ -3435,20 +3580,35 @@ class MainWindow(QMainWindow):
         if not cached:
             return
         minimum = list(cached)
+        # Always reserve the vertical scrollbar: the list has hundreds of
+        # rows, and a bar that appears after the fit would eat 12 px and
+        # force a horizontal one.
+        bar = self.table.verticalScrollBar()
+        reserve = bar.sizeHint().width() if bar is not None else 0
         available = self.table.viewport().width()
-        if available > 0 and sum(minimum) < available:
-            # Fill the panel when there is room.  Every data column receives
-            # the same absolute delta, so widening the panel keeps the
-            # minimum-width proportions instead of scaling them.
-            growable = [
-                col for col in range(self.table.columnCount())
-                if col != status_col and not (col == 0 and has_sheet)
-            ]
-            extra = available - sum(minimum)
-            if growable and extra > 0:
-                share, remainder = divmod(extra, len(growable))
-                for index, col in enumerate(growable):
-                    minimum[col] += share + (1 if index < remainder else 0)
+        if not bar.isVisible():
+            available = self.table.width() - reserve - 2
+        growable = [
+            col for col in range(self.table.columnCount())
+            if col != status_col and not (col == 0 and has_sheet)
+        ]
+        if available > 0 and growable:
+            # Scale the data columns to land exactly on the viewport width.
+            # Growing fills the panel and shrinking removes the horizontal
+            # gap that a stale column set used to leave on screen.
+            fixed = sum(minimum[c] for c in range(len(minimum))
+                        if c not in growable)
+            base = sum(max(1, cached[c]) for c in growable)
+            target = max(len(growable) * 28, available - fixed)
+            scale = target / base if base else 1.0
+            for col in growable:
+                minimum[col] = max(28, int(round(cached[col] * scale)))
+            # Absorb the rounding error in the last growable column so the
+            # table never shows a one-pixel gap or scrollbar.
+            drift = available - sum(minimum)
+            if drift:
+                last = growable[-1]
+                minimum[last] = max(28, minimum[last] + drift)
         # Apply as one batch: each setColumnWidth otherwise triggers a
         # relayout + repaint, which shows up as grey bands while dragging the
         # splitter quickly.
@@ -3487,6 +3647,9 @@ class MainWindow(QMainWindow):
             self.table.viewport().update()
         self._measure_column_minimums()
         self._fit_table_columns()
+        # The first fit runs before the viewport has its final size; re-fit
+        # once the layout has settled so the table starts flush.
+        QTimer.singleShot(60, self._fit_table_columns)
         self._sync_row_indicator(animate=False)
         self._refresh_sheet_rail()
 
@@ -5123,6 +5286,57 @@ class MainWindow(QMainWindow):
         self._spotlight.raise_()
         self._spotlight_anim.stop()
         self._spotlight_anim.start()
+
+    def _column_at_global(self, pos: QPoint) -> int:
+        """Column under the cursor in the condition table, or -1."""
+        table = getattr(self, "table", None)
+        if table is None or table.columnCount() == 0:
+            return -1
+        header = table.horizontalHeader()
+        local = header.mapFromGlobal(pos)
+        if header.rect().contains(local):
+            return header.logicalIndexAt(local)
+        viewport = table.viewport()
+        local = viewport.mapFromGlobal(pos)
+        if viewport.rect().contains(local):
+            return table.columnAt(local.x())
+        return -1
+
+    def _on_unit_changed(self, device_id: str, unit: str) -> None:
+        device = next((d for d in self.cfg.devices if d.id == device_id), None)
+        if device is None:
+            return
+        device.unit = unit
+        self._persist_config()
+        for board in getattr(self, "_boards", {}).values():
+            card = board.cards.get(device_id)
+            if card is not None:
+                card.set_unit(unit)
+        self._append_log(
+            "INFO", f"{device.label or device_id}: 单位设为 {unit}。"
+        )
+
+    def _on_source_drag_started(self, device_id: str) -> None:
+        if self._source_pick_device_id != device_id:
+            self._begin_source_pick(device_id)
+        self._source_drag_active = True
+        self.setCursor(Qt.CrossCursor)
+
+    def _on_source_drag_moved(self, device_id: str, pos: QPoint) -> None:
+        column = self._column_at_global(pos)
+        if column >= 0:
+            self._set_pick_hover(column)
+        else:
+            self._set_pick_hover(-1)
+
+    def _on_source_drag_finished(self, device_id: str, pos: QPoint) -> None:
+        self._source_drag_active = False
+        self.unsetCursor()
+        column = self._column_at_global(pos)
+        if column >= 0:
+            self._on_header_clicked(column)
+        else:
+            self._cancel_source_pick()
 
     def _begin_source_pick(self, device_id: str) -> None:
         if not self.conditions or not self._available_columns:

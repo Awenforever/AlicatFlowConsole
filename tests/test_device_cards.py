@@ -126,18 +126,12 @@ class CardInteractionTests(unittest.TestCase):
         card.set_link_state("offline")
         self.assertEqual(card._border._link, "offline")
 
-    def test_menu_tooltip_is_muted_after_click(self):
-        card = self.make()
-        card._silence_menu_tooltip()
-        self.assertEqual(card.menu_btn.toolTip(), "")
-        self.assertTrue(card._tooltip_muted)
-        card._restore_menu_tooltip()
-        self.assertEqual(card.menu_btn.toolTip(), "更多")
-
-    def test_buttons_order_is_menu_then_grip(self):
+    def test_settings_source_and_grip_are_present(self):
         card = self.make()
         row = card._top_row
-        self.assertLess(row.indexOf(card.menu_btn), row.indexOf(card.drag_handle))
+        self.assertFalse(card.settings_btn.isHidden())
+        self.assertFalse(card.source_btn.isHidden())
+        self.assertEqual(card.settings_btn.toolTip(), "设备设置")
 
     def test_edit_ring_never_touches_the_stylesheet(self):
         card = self.make()
@@ -196,6 +190,9 @@ class InplaceDragTests(unittest.TestCase):
         QApplication.sendEvent(handle, move)
         self.assertEqual(board._dragging_id, "ch4_main")
         self.assertIs(card.parentWidget(), board)   # never leaves the slot
+        # Hysteresis: the destination must be held before it commits.
+        board._drag_candidate_at -= 0.2
+        QApplication.sendEvent(handle, move)
         APP.processEvents()
         self.assertNotEqual(board._order.index("ch4_main"), 0)
         release = QMouseEvent(

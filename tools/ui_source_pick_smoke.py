@@ -32,7 +32,7 @@ def main() -> int:
             QTimer.singleShot(200, begin)
             return
         card = win.cards["ch4_main"]
-        card.source_btn.click()
+        card.source_btn.activated.emit()
         result["pick"] = win._source_pick_device_id
         result["spotlight"] = bool(
             hasattr(win, "_spotlight") and win._spotlight.isVisible()
