@@ -161,9 +161,7 @@ class TooltipPopup(QWidget):
     def show_text(self, text: str, global_pos) -> None:
         self.label.setText(text)
         self.label.setFixedSize(self._measure(text))
-        # A tooltip window keeps its previous size unless we re-adjust it:
-        # that is why a short text used to inherit the previous box width.
-        self.adjustSize()
+        self.layout().activate()
         screen = QApplication.screenAt(global_pos) or QApplication.primaryScreen()
         area = screen.availableGeometry()
         x = global_pos.x() + 14
@@ -190,14 +188,16 @@ class TooltipPopup(QWidget):
         shorter, so the box is measured explicitly every time.
         """
         metrics = self.label.fontMetrics()
-        content_max = self.MAX_WIDTH - 46
+        content_max = self.MAX_WIDTH - 44
         single = metrics.horizontalAdvance(text) + 2
-        width = min(content_max, max(70, single))
+        # No artificial floor: "30kPa" must produce a narrow box, not inherit
+        # the width of the longest earlier tooltip.
+        width = min(content_max, max(20, single))
         rect = metrics.boundingRect(
             QRect(0, 0, width, 10_000), Qt.TextWordWrap, text
         )
         height = max(metrics.height(), rect.height())
-        self.setFixedSize(width + 46, height + 38)
+        self.setFixedSize(width + 44, height + 34)
         return QSize(width, height)
 
     def _on_fade_finished(self) -> None:
