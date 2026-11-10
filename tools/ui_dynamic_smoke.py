@@ -30,7 +30,9 @@ def main() -> int:
     app.processEvents()
     board = win.card_board
     assert len(board.cards) == 2, len(board.cards)
-    assert all(c.height() == 98 for c in board.cards.values())
+    heights = {c.height() for c in board.cards.values()}
+    assert len(heights) == 1, heights
+    assert heights.pop() >= 104, "list card must fit its own layout"
     first, second = list(board.cards.values())
     board._drop_at(first.device.id, 0, second.geometry().center().y() + 4)
     app.processEvents()

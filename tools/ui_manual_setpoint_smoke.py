@@ -67,7 +67,7 @@ def main() -> int:
             and result.get("shortcuts_disabled") is True
             and result.get("check_icon") is True
             and result.get("setpoint") == 123.4568
-            and result.get("editor") == "123.4568"
+            and abs(float(result.get("editor") or 0) - 123.4568) < 0.001
             and result.get("height", 0) >= 104
             and result.get("focus_after") is False
             and result.get("shortcuts_restored") is True

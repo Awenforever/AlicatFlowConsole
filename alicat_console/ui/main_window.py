@@ -5,6 +5,7 @@ import copy
 import logging
 import math
 import os
+import re
 import time
 from collections import deque
 from datetime import datetime
@@ -71,8 +72,8 @@ from .theme import (
 )
 from .trend import FlowTrendChart, TrendPoint
 from .view_state import (
-    ROLE_LABELS, build_device_view_state, condition_status, format_measurement,
-    velocity_mps,
+    ROLE_LABELS, SettleTracker, build_device_view_state, condition_status,
+    deviation_pct, format_measurement, velocity_mps,
 )
 
 ABNORMAL_CELL_ROLE = Qt.UserRole + 41
@@ -1385,7 +1386,9 @@ class FlowGauge(QWidget):
         self.tolerance_pct = tolerance_pct
         self.unit = unit
         self.device_color = device_color_hex
-        self.color, self.af, self.sf, self.status, self.perfect, self.alarm = (
+        # af/sf are display fractions owned by paintEvent (window-relative);
+        # the full-scale fractions from _flow_visual must not overwrite them.
+        self.color, _af, _sf, self.status, self.perfect, self.alarm = (
             _flow_visual(actual, setpoint, full_scale, tolerance_pct, device_color_hex)
         )
         if window:
@@ -1400,7 +1403,7 @@ class FlowGauge(QWidget):
         w, h = self.width(), self.height()
         cx, cy = w / 2, h * 0.78
         radius = min(w * 0.42, h * 0.62)
-        lo, hi = self.window
+        lo, hi = self.window or (0.0, self.full_scale)
         if hi - lo < 1e-9:
             lo, hi = 0.0, max(1e-9, self.full_scale)
         span = hi - lo
@@ -1412,8 +1415,22 @@ class FlowGauge(QWidget):
         target_sf = frac(self.setpoint) if self.setpoint is not None else self.sf
         self._target_af = target_af
         self._target_sf = target_sf
-        if not self._timer.isActive():
-            self._timer.start()
+        # Ease the *drawn* fractions toward the window-relative targets.  The
+        # setpoint is the middle graduation, so a converged gauge parks the
+        # marker at 0.5 and grows the arc from the centre to the reading.
+        moving = False
+        for name, target in (("af", target_af), ("sf", target_sf)):
+            current = getattr(self, name)
+            if abs(target - current) > 0.0004:
+                setattr(self, name, current + (target - current) * 0.22)
+                moving = True
+            else:
+                setattr(self, name, target)
+        if moving or self.perfect:
+            if not self._timer.isActive():
+                self._timer.start()
+        elif self._timer.isActive():
+            self._timer.stop()
         rect = QRectF(cx - radius, cy - radius, radius * 2, radius * 2)
         stroke = 8 if w < 250 else 9
 
@@ -1424,12 +1441,13 @@ class FlowGauge(QWidget):
             slot = QColor("#FBE3A8")
         painter.setPen(QPen(slot, stroke, Qt.SolidLine, Qt.RoundCap))
         painter.drawArc(rect, 180 * 16, -180 * 16)
-        if abs(self.af - 0.5) > 0.001:
+        # Fill from the scale's left end to the reading.  The setpoint sits at
+        # the middle graduation, so a settled loop fills exactly half the dial
+        # and any deviation shifts the arc end left or right of centre.
+        if self.af > 0.001:
             painter.setPen(QPen(QColor(self.color), stroke,
                                 Qt.SolidLine, Qt.RoundCap))
-            start_deg = 180 * 16 - int(min(0.5, self.af) * 180 * 16)
-            span_deg = int(abs(self.af - 0.5) * 180 * 16)
-            painter.drawArc(rect, start_deg, -span_deg)
+            painter.drawArc(rect, 180 * 16, -int(self.af * 180 * 16))
 
         if self.setpoint is not None and self.full_scale > 0:
             angle = math.radians(180 - 180 * self.sf)
@@ -1496,7 +1514,10 @@ class FlowGauge(QWidget):
 
 
 class MiniGauge(QWidget):
-    """Small manometer: 240° dial, needle with spring inertia, window band."""
+    """Full-scale manometer: thin 240° dial, teardrop needle, window sector."""
+
+    START = -120.0   # dial degrees at 0 % FS (0 deg = straight up)
+    SPAN = 240.0     # degrees travelled from 0 % to 100 % FS
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1506,21 +1527,33 @@ class MiniGauge(QWidget):
         self.window = (0.0, 1.0)
         self.color = "#2F6FED"
         self.unit = ""
-        self._angle = -120.0      # degrees, 0 = up
+        self._angle = self.START   # degrees, 0 = up
         self._velocity = 0.0
         self._timer = QTimer(self)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._tick)
-        self.setMinimumSize(74, 74)
+        self.setMinimumSize(44, 54)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
-    def _target_angle(self) -> float:
-        if not self.full_scale:
-            return -120.0
-        value = self.actual if self.actual is not None else 0.0
-        ratio = max(0.0, min(1.0, value / self.full_scale))
-        return -120.0 + ratio * 240.0
+    # -- geometry ---------------------------------------------------------
+    def ratio_for(self, value) -> float:
+        if not self.full_scale or value is None:
+            return 0.0
+        return max(0.0, min(1.0, value / self.full_scale))
 
+    def angle_for(self, ratio) -> float:
+        """Dial degrees for a 0..1 ratio: the single mapping used by every
+        element (track, sector, ticks, setpoint mark and needle)."""
+        ratio = max(0.0, min(1.0, ratio))
+        return self.START + ratio * self.SPAN
+
+    @staticmethod
+    def qt_angle(degrees: float) -> float:
+        """Convert dial degrees (0 = up, clockwise) to Qt's arc convention
+        (0 = 3 o'clock, counter-clockwise positive)."""
+        return 90.0 - degrees
+
+    # -- animation --------------------------------------------------------
     def set_values(self, actual, setpoint, full_scale, unit, color,
                    window) -> None:
         self.actual = actual
@@ -1532,6 +1565,9 @@ class MiniGauge(QWidget):
         if not self._timer.isActive():
             self._timer.start()
         self.update()
+
+    def _target_angle(self) -> float:
+        return self.angle_for(self.ratio_for(self.actual))
 
     def _tick(self) -> None:
         target = self._target_angle()
@@ -1546,55 +1582,85 @@ class MiniGauge(QWidget):
             self._timer.stop()
         self.update()
 
+    # -- painting ---------------------------------------------------------
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        w, h = self.width(), self.height()
-        cx, cy = w / 2.0, h * 0.60
-        radius = min(w * 0.40, h * 0.40)
-        rect = QRectF(cx - radius, cy - radius, radius * 2, radius * 2)
-        p.setPen(QPen(QColor("#E4E9F2"), 2.6, Qt.SolidLine, Qt.RoundCap))
-        p.drawArc(rect, -30 * 16, 240 * 16)
+        w, h = float(self.width()), float(self.height())
+        cx, cy = w / 2.0, h * 0.58
+        radius = max(6.0, min(w * 0.46, h * 0.46))
+        rect = QRectF(cx - radius, cy - radius, radius * 2.0, radius * 2.0)
+        track_w = 2.0
 
-        # Observation window as a soft band on the dial.
+        # 1. Flat thin dial track.
+        p.setPen(QPen(QColor("#E7ECF4"), track_w, Qt.SolidLine, Qt.FlatCap))
+        p.drawArc(rect, int(self.qt_angle(self.START) * 16),
+                  -int(self.SPAN * 16))
+
+        # 2. Magnifier window: sector from the pivot plus a heavier arc on the
+        #    track.  Both use angle_for(), so they cannot drift apart.
         if self.full_scale > 0:
             lo, hi = self.window
-            start = max(0.0, lo / self.full_scale)
-            end = min(1.0, hi / self.full_scale)
+            start = self.ratio_for(lo)
+            end = self.ratio_for(hi)
             if end > start:
-                wedge = QPainterPath()
-                wedge.moveTo(cx, cy)
-                wedge.arcTo(rect, -(-120 + start * 240), -(end - start) * 240)
-                wedge.closeSubpath()
-                fill = QColor(self.color)
-                fill.setAlpha(64)
+                tint = QColor(self.color)
+                a0 = self.angle_for(start)
+                sweep = (end - start) * self.SPAN
+                sector = QPainterPath()
+                sector.moveTo(cx, cy)
+                sector.arcTo(rect, self.qt_angle(a0), -sweep)
+                sector.closeSubpath()
+                tint.setAlpha(46)
                 p.setPen(Qt.NoPen)
-                p.setBrush(fill)
-                p.drawPath(wedge)
+                p.setBrush(tint)
+                p.drawPath(sector)
+                tint.setAlpha(210)
+                p.setBrush(Qt.NoBrush)
+                p.setPen(QPen(tint, track_w + 1.6, Qt.SolidLine, Qt.FlatCap))
+                p.drawArc(rect, int(self.qt_angle(a0) * 16), -int(sweep * 16))
 
-        # Ticks.
-        p.setPen(QPen(QColor("#C6CDD8"), 0.9))
+        # 3. Five ticks, ends and quarter points.
+        p.setPen(QPen(QColor("#C3CCDA"), 1.0, Qt.SolidLine, Qt.FlatCap))
         for i in range(5):
-            ang = math.radians(-120 + i * 60)
-            r1 = radius - 3.0
-            r2 = radius - 7.5
+            ang = math.radians(self.angle_for(i / 4.0))
+            r1 = radius - 1.0
+            r2 = radius - 5.5
             p.drawLine(
                 QPointF(cx + r1 * math.sin(ang), cy - r1 * math.cos(ang)),
                 QPointF(cx + r2 * math.sin(ang), cy - r2 * math.cos(ang)),
             )
 
-        ang = math.radians(self._angle)
-        tip = QPointF(cx + (radius - 6.0) * math.sin(ang),
-                      cy - (radius - 6.0) * math.cos(ang))
-        p.setPen(QPen(QColor("#344054"), 0.8, Qt.SolidLine, Qt.RoundCap))
-        p.drawLine(QPointF(cx, cy), tip)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#344054"))
-        p.drawEllipse(QPointF(cx, cy), 2.0, 2.0)
-        p.setBrush(QColor(self.color))
-        p.drawEllipse(tip, 1.6, 1.6)
-        p.end()
+        # 4. Setpoint mark: the magnifier's centre lands here.
+        if self.setpoint is not None:
+            ang = math.radians(self.angle_for(self.ratio_for(self.setpoint)))
+            mark = QColor(self.color)
+            mark.setAlpha(150)
+            p.setPen(QPen(mark, 1.6, Qt.SolidLine, Qt.FlatCap))
+            p.drawLine(
+                QPointF(cx + (radius + 1.5) * math.sin(ang),
+                        cy - (radius + 1.5) * math.cos(ang)),
+                QPointF(cx + (radius - 7.0) * math.sin(ang),
+                        cy - (radius - 7.0) * math.cos(ang)),
+            )
 
+        # 5. Teardrop needle: hair-thin tail, pointed tip, no end dots.
+        ang = math.radians(self._angle)
+        ux, uy = math.sin(ang), -math.cos(ang)
+        vx, vy = math.cos(ang), math.sin(ang)
+        length = radius - 5.0
+        tip = QPointF(cx + ux * length, cy + uy * length)
+        widest = 0.10 * length
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#2B3648"))
+        p.drawPolygon(QPolygonF([
+            tip,
+            QPointF(cx + ux * widest + vx * 1.9, cy + uy * widest + vy * 1.9),
+            QPointF(cx - ux * 2.4 + vx * 0.45, cy - uy * 2.4 + vy * 0.45),
+            QPointF(cx - ux * 2.4 - vx * 0.45, cy - uy * 2.4 - vy * 0.45),
+            QPointF(cx + ux * widest - vx * 1.9, cy + uy * widest - vy * 1.9),
+        ]))
+        p.end()
 
 class SetpointInput(QLineEdit):
     """A setpoint line edit that tells the main window when it owns focus."""
@@ -1869,6 +1935,7 @@ class DeviceCard(QFrame):
         self.tolerance_pct = tolerance_pct
         self.trend_window_s = trend_window_s
         self.is_grid = self.view_mode == "grid"
+        self._settle = SettleTracker()
         self.mapping: MappingConfig | None = None
         self._accent = self.color
         self._editing = False
@@ -2023,13 +2090,23 @@ class DeviceCard(QFrame):
         )
         self.flow_bar: FlowBar | None = None
         self.gauge: FlowGauge | None = None
-        self.alert = QLabel("")
-        self.alert.setWordWrap(True)
+        # The alert gets its own reserved band at the bottom of the card, so
+        # it never pushes the readout around when one appears mid-run.  The
+        # band keeps its height whether or not there is anything to say.
+        self.alert = ElidedLabel("", self)
+        self.alert.setWordWrap(False)
         self.alert.setVisible(False)
         self.alert.setStyleSheet(
             "background:#FFFAEB; color:#B54708; border-radius:6px;"
-            " padding:3px 7px; font-size:9.5px;"
+            " padding:1px 7px; font-size:9.5px;"
         )
+        self.alert_band = QWidget(self)
+        self.alert_band.setFixedHeight(17 if self.is_grid else 19)
+        self.alert_band.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        band_row = QHBoxLayout(self.alert_band)
+        band_row.setContentsMargins(0, 0, 0, 0)
+        band_row.setSpacing(0)
+        band_row.addWidget(self.alert)
         # Compatibility holders used by older diagnostics/tests.
         self.warning = QLabel("")
         self.warning.setVisible(False)
@@ -2208,7 +2285,7 @@ class DeviceCard(QFrame):
         body.addSpacing(10)
         body.addWidget(self.trend, 1)
         root.addLayout(body)
-        root.addWidget(self.alert)
+        root.addWidget(self.alert_band)
         self.telemetry.setVisible(False)
 
     def _build_grid(self) -> None:
@@ -2262,27 +2339,32 @@ class DeviceCard(QFrame):
         scale_row.addWidget(self.grid_setpoint_unit, 0)
         scale_row.addSpacing(14)
         scale_row.addStretch(1)
+        root.addLayout(scale_row)
+        # Left: the magnified window. Right column: full-scale value on top
+        # with the full-scale manometer tucked directly underneath it.
+        self.gauge = FlowGauge(self)
+        self.gauge.show_setpoint_text = False
+        gauge_row = QHBoxLayout()
+        gauge_row.setContentsMargins(0, 0, 0, 0)
+        gauge_row.setSpacing(4)
+        gauge_row.addWidget(self.gauge, 1)
+        right_col = QVBoxLayout()
+        right_col.setContentsMargins(0, 0, 0, 0)
+        right_col.setSpacing(0)
         self.grid_range = QLabel(
             f"{self.device.full_scale:g} {self.device.unit}"
             if self.device.full_scale > 0 else ""
         )
         self.grid_range.setStyleSheet(
-            "font-size:9.5px; color:#B0BAC9; padding-top:2px;"
+            "font-size:9.5px; color:#B0BAC9; padding:0;"
         )
-        scale_row.addWidget(self.grid_range, 0)
-        root.addLayout(scale_row)
-        self.gauge = FlowGauge(self)
-        self.gauge.show_setpoint_text = False
-        # Left: zoomed window preview. Right: the full-scale manometer that
-        # shows where that window sits on the dial.
-        gauge_row = QHBoxLayout()
-        gauge_row.setContentsMargins(0, 0, 0, 0)
-        gauge_row.setSpacing(2)
-        gauge_row.addWidget(self.gauge, 7)
+        self.grid_range.setAlignment(Qt.AlignRight | Qt.AlignTop)
+        right_col.addWidget(self.grid_range, 0)
         self.mini = MiniGauge(self)
-        self.mini.setMaximumWidth(34)
-        self.mini.setMinimumWidth(26)
-        gauge_row.addWidget(self.mini, 1)
+        self.mini.setMinimumWidth(50)
+        self.mini.setMaximumWidth(62)
+        right_col.addWidget(self.mini, 1)
+        gauge_row.addLayout(right_col, 0)
         root.addLayout(gauge_row, 1)
         meta_row = QHBoxLayout()
         meta_row.setContentsMargins(0, 0, 0, 0)
@@ -2305,11 +2387,19 @@ class DeviceCard(QFrame):
         meta_row.addWidget(self.velocity_label)
         meta_row.addStretch(1)
         root.addLayout(meta_row)
+        root.addWidget(self.alert_band)
         self.telemetry.setVisible(False)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().showEvent(event)
+        if not getattr(self, "_shown_once", False):
+            self._shown_once = True
+            self._height_key = None
+            self._sync_height()
 
     def _sync_height(self) -> None:
         """Size from the layout hint; memoised so polling stays cheap."""
-        key = (self.is_grid, self.alert.isVisible())
+        key = (self.is_grid, bool(getattr(self, "_grid_height", 0)))
         if getattr(self, "_height_key", None) == key:
             return
         self._height_key = key
@@ -2531,8 +2621,15 @@ class DeviceCard(QFrame):
     def update_snapshot(self, snap: DeviceSnapshot | None,
                         target: float | None,
                         supply_warning=None) -> None:
+        phase = self._settle.update(
+            time.monotonic(),
+            snap.setpoint if snap is not None else None,
+            deviation_pct(self.device, snap) if snap is not None else None,
+            self.tolerance_pct,
+        )
         state = build_device_view_state(
-            self.device, snap, target, supply_warning, self.tolerance_pct
+            self.device, snap, target, supply_warning, self.tolerance_pct,
+            settle=phase,
         )
         self._state = state
         self._recent_actuals.append(
@@ -2600,17 +2697,20 @@ class DeviceCard(QFrame):
             self._update_grid(state, snap)
         else:
             self._update_list(state, snap)
-        self.alert.setVisible(bool(state.warning_text or state.alarms) and not self.is_grid)
-        self.alert.setText(
-            "疑似供气异常 · " + state.warning_text.replace("疑似供气异常：", "")
-            if state.warning_text else (state.alarms[0] if state.alarms else "")
-        )
+        alert_lines = list(state.alarms)
+        if state.warning_text and state.warning_text not in alert_lines:
+            alert_lines.insert(0, state.warning_text)
+        has_alert = bool(alert_lines)
+        if self.alert.isVisible() != has_alert:
+            self.alert.setVisible(has_alert)
+        self.alert.setText(" · ".join(alert_lines))
+        self.alert.setToolTip("\n".join(alert_lines))
         self.alert.setStyleSheet(
             "background:#FFFAEB; color:#B54708; border-radius:6px;"
-            " padding:3px 7px; font-size:9.5px;"
+            " padding:0px 7px; font-size:9.5px;"
             if state.warning_text or state.status_tone != "error"
             else "background:#FEF3F2; color:#B42318; border-radius:6px;"
-                 " padding:3px 7px; font-size:9.5px;"
+                 " padding:0px 7px; font-size:9.5px;"
         )
         self.warning.setText(self.alert.text() if not self.is_grid else "")
         self.notes.setText(" · ".join(state.alarms))
@@ -2648,11 +2748,12 @@ class DeviceCard(QFrame):
             )
 
     def _observation_window(self, state) -> tuple[float, float]:
-        """Adaptive zoom band around the target.
+        """Magnified band centred on the setpoint.
 
-        Wide enough to keep the needle steady, narrow enough that a visible
-        change in flow produces a visible change on the arc.  The band is
-        smoothed so it never flickers between samples.
+        The setpoint is the middle graduation, so the band is symmetric about
+        it: a 95 % setpoint on a 100 SCCM device shows roughly 90..100.  The
+        band widens whenever the reading would otherwise leave the dial and
+        closes again once the reading converges.
         """
         full = max(1e-9, self.device.full_scale)
         centre = state.setpoint
@@ -2661,27 +2762,28 @@ class DeviceCard(QFrame):
         half = getattr(self, "_window_half", None)
         if half is None:
             half = full * 0.02
+        # Baseline magnification: +/-2 % FS, an 80:1 zoom on a full-scale dial.
+        target = full * 0.02
+        # Only the last 1.5 s shapes the band, so the ramp that just landed
+        # cannot keep the dial zoomed out once the reading has settled.
         values = [
-            value for value in getattr(self, "_recent_actuals", [])[-24:]
+            value for value in getattr(self, "_recent_actuals", [])[-6:]
             if value is not None
         ]
         if len(values) >= 4:
-            # Ignore samples far from the operating point (startup zeros,
-            # setpoint steps) so a single edge cannot blow the window open.
-            near = [v for v in values if abs(v - centre) <= max(
-                full * 0.02, abs(centre) * 0.15
-            )]
-            if len(near) >= 4:
-                mean = sum(near) / len(near)
-                spread = max(abs(v - mean) for v in near)
-                target_half = max(full * 0.002, spread * 2.2)
-            else:
-                target_half = full * 0.006
+            mean = sum(values) / len(values)
+            spread = max(abs(v - mean) for v in values)
+            target = max(target, spread * 2.0)
+        if state.actual is not None:
+            # Hard rule: the reading never leaves the dial.
+            target = max(target, abs(state.actual - centre) * 1.35)
+        target = min(full * 0.30, target)
+        # Opening is instant so the needle can never run off the end;
+        # closing is eased so the dial does not twitch between samples.
+        if target > half:
+            half = target
         else:
-            target_half = full * 0.006
-        # Keep the zoom honest: at most ±3 % FS, at least ±0.2 % FS.
-        target_half = max(full * 0.004, min(full * 0.06, target_half))
-        half += (target_half - half) * 0.15
+            half += (target - half) * 0.25
         self._window_half = half
         return centre - half, centre + half
 
@@ -6119,8 +6221,45 @@ class MainWindow(QMainWindow):
             if snap is None and self.state in ("connecting", "scanning"):
                 card.set_connecting()
             card.set_trend(self._trend_history.get(device.id, ()))
-            self._device_states[device.id] = getattr(card, "_state", None)
+            state = getattr(card, "_state", None)
+            self._device_states[device.id] = state
+            self._log_device_alarms(device, state)
         self._apply_device_filters(refresh=False)
+
+    def _log_device_alarms(self, device: DeviceConfig, state) -> None:
+        """Mirror card alarms into the run log, once per change.
+
+        Keyed on the alarm set itself, so a reading that sits on the edge of
+        tolerance does not flood the log every poll.
+        """
+        if state is None:
+            return
+        seen = getattr(self, "_alarm_seen", None)
+        if seen is None:
+            seen = self._alarm_seen = {}
+        texts = list(getattr(state, "alarms", ()) or ())
+        current = {self._alarm_kind(text): text for text in texts}
+        previous = seen.get(device.id, {})
+        if set(current) == set(previous):
+            return
+        seen[device.id] = current
+        label = f"{device.label}（{device.gas or '—'}）"
+        if not current:
+            if previous:
+                self._append_log("INFO", f"{label} 告警解除")
+            return
+        level = "ERROR" if getattr(state, "status_tone", "") == "error" else "WARN"
+        for kind in sorted(set(current) - set(previous)):
+            self._append_log(level, f"{label} {current[kind]}")
+
+    @staticmethod
+    def _alarm_kind(text: str) -> str:
+        """Alarm identity without its live numbers.
+
+        The deviation percentage changes on every poll, so the raw text would
+        write a new line per sample; the shape of the message is the identity.
+        """
+        return re.sub(r"[-+]?\d+(?:[.,]\d+)?", "#", text)
 
     def _apply_device_filters(self, *_args, refresh: bool = True) -> None:
         if not hasattr(self, "card_board"):

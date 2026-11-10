@@ -172,9 +172,18 @@ class InplaceDragTests(unittest.TestCase):
         board = self.win.card_board
         card = self.win.cards["ch4_main"]
         handle = card.drag_handle
+        # A previous run persists its own order, so take the neighbouring
+        # card relative to wherever ch4_main currently sits.
         start = board._order.index("ch4_main")
-        self.assertEqual(start, 0)
-        target_card = board.cards["n2_250"]
+        for _ in range(40):
+            if len(board.cards) >= 2:
+                break
+            APP.processEvents()
+        self.assertGreaterEqual(len(board.cards), 2)
+        following = [cid for cid in board._order[start + 1:] if cid in board.cards]
+        preceding = [cid for cid in board._order[:start] if cid in board.cards]
+        self.assertTrue(following or preceding)
+        target_card = board.cards[(following or preceding)[0]]
         press_global = handle.mapToGlobal(QPoint(8, 8))
         press = QMouseEvent(
             QEvent.Type.MouseButtonPress, QPointF(8, 8),
@@ -194,7 +203,7 @@ class InplaceDragTests(unittest.TestCase):
         board._drag_candidate_at -= 0.2
         QApplication.sendEvent(handle, move)
         APP.processEvents()
-        self.assertNotEqual(board._order.index("ch4_main"), 0)
+        self.assertNotEqual(board._order.index("ch4_main"), start)
         release = QMouseEvent(
             QEvent.Type.MouseButtonRelease, QPointF(8, 20),
             QPointF(move_global), Qt.LeftButton, Qt.NoButton, Qt.NoModifier,

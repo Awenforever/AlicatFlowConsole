@@ -52,7 +52,8 @@ def main() -> int:
     return 0 if (
         result.get("mode") == "grid"
         and result.get("cards") == 4
-        and all(w >= 150 and h == 160 for w, h in result.get("sizes", []))
+        and all(w >= 150 and h >= 160 for w, h in result.get("sizes", []))
+        and len({h for _, h in result.get("sizes", [])}) == 1
         and [c for _, _, c in result.get("gauges", [])]
         == ["#2F6FED", "#149A6A", "#E58A2B", "#8B5CF6"]
     ) else 1

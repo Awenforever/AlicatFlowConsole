@@ -1,0 +1,198 @@
+"""Alarm semantics: ramp vs run-away, alert band, and log mirroring."""
+import os
+import sys
+import types
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from alicat_console.models import DeviceConfig, DeviceSnapshot  # noqa: E402
+from alicat_console.ui.view_state import (  # noqa: E402
+    SettleTracker, build_device_view_state,
+)
+
+APP = QApplication.instance() or QApplication([])
+
+DEVICE = DeviceConfig(
+    id="d1", label="CH4 主路", gas="CH4", unit="SCCM", full_scale=500.0,
+    decimals=3, unit_id="A", port_id="COM9", role="fuel",
+)
+
+
+def snapshot(actual, setpoint=475.0, gas="CH4", status=()):
+    return DeviceSnapshot(device_id="d1", unit_id="A", online=True,
+                          setpoint=setpoint, mass_flow=actual, gas=gas,
+                          status=list(status))
+
+
+class SettleTrackerTests(unittest.TestCase):
+    def test_a_normal_ramp_is_never_reported_as_a_fault(self):
+        tracker = SettleTracker(settle_s=3.0)
+        actual, now, alarms = 0.0, 0.0, 0
+        for _ in range(40):                      # 10 s at 4 Hz
+            deviation = abs(actual - 475.0) / 475.0 * 100.0
+            phase = tracker.update(now, 475.0, deviation, 2.0)
+            state = build_device_view_state(
+                DEVICE, snapshot(actual), None, None, 2.0, settle=phase
+            )
+            self.assertEqual(state.alarms, ())
+            self.assertEqual(state.status_tone, "ok")
+            alarms += len(state.alarms)
+            actual += (475.0 - actual) * 0.28
+            now += 0.25
+        self.assertEqual(alarms, 0)
+        self.assertEqual(phase, "converged")
+
+    def test_a_runaway_reading_is_reported_while_still_in_the_window(self):
+        tracker = SettleTracker(settle_s=3.0)
+        now, first = 0.0, None
+        for step in range(30):
+            actual = 475.0 + step * 4.0          # climbing away from target
+            deviation = abs(actual - 475.0) / 475.0 * 100.0
+            phase = tracker.update(now, 475.0, deviation, 2.0)
+            state = build_device_view_state(
+                DEVICE, snapshot(actual), None, None, 2.0, settle=phase
+            )
+            if state.alarms and first is None:
+                first = (now, phase, state.flow_state)
+            now += 0.25
+        self.assertIsNotNone(first)
+        self.assertEqual(first[1], "diverging")
+        self.assertIn(first[2], ("drift", "alarm"))
+        self.assertLess(first[0], 3.0)           # before the settle window ends
+
+    def test_settling_state_has_no_deviation_alarm(self):
+        state = build_device_view_state(
+            DEVICE, snapshot(300.0), None, None, 2.0, settle="settling"
+        )
+        self.assertEqual(state.alarms, ())
+        self.assertEqual(state.flow_state, "settling")
+        self.assertEqual(state.status_text, "调整中")
+        self.assertEqual(state.status_tone, "ok")
+
+    def test_stale_settle_phase_still_reports_the_deviation(self):
+        state = build_device_view_state(
+            DEVICE, snapshot(300.0), None, None, 2.0, settle="failed"
+        )
+        self.assertEqual(state.flow_state, "alarm")
+        self.assertTrue(any("流量偏差" in item for item in state.alarms))
+
+
+class AlertBandTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from alicat_console.app import APP_STYLE
+        from alicat_console.ui.main_window import DeviceCard
+
+        APP.setStyle("Fusion")
+        APP.setStyleSheet(APP_STYLE)
+        cls.DeviceCard = DeviceCard
+        os.environ.setdefault(
+            "ALICAT_FLOW_CONSOLE_HOME",
+            os.path.join(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))), "runtime-cardtest"),
+        )
+
+    def _card(self, mode, size):
+        card = self.DeviceCard(DEVICE, 0, view_mode=mode)
+        if mode == "grid":
+            card.resize(*size)
+            card.set_grid_height(size[1])
+        else:
+            card.resize(*size)
+        for value in (300.0, 380.0, 440.0, 470.0, 475.0):
+            card.update_snapshot(snapshot(value), 475.0)
+            APP.processEvents()
+        card.show()
+        APP.processEvents()
+        return card
+
+    def test_alert_does_not_change_card_height(self):
+        for mode, size in (("list", (520, 0)), ("grid", (340, 260))):
+            with self.subTest(mode=mode):
+                card = self._card(mode, size)
+                quiet = card.height()
+                card.update_snapshot(snapshot(475.0, gas="N2"), 475.0)  # gas mismatch
+                APP.processEvents()
+                self.assertTrue(card.alert.isVisible())
+                self.assertEqual(card.height(), quiet)
+                self.assertTrue(card.alert.fullText())
+                card.deleteLater()
+
+    def test_alert_sits_in_the_reserved_bottom_band(self):
+        card = self._card("list", (520, 0))
+        card.update_snapshot(snapshot(475.0, gas="N2"), 475.0)
+        APP.processEvents()
+        band = card.alert_band.geometry()
+        self.assertGreater(band.top(), card.height() - 40)
+        self.assertEqual(card.alert.parent(), card.alert_band)
+        card.deleteLater()
+
+    def test_grid_view_also_shows_the_alert(self):
+        card = self._card("grid", (340, 260))
+        card.update_snapshot(snapshot(475.0, gas="N2"), 475.0)
+        APP.processEvents()
+        self.assertTrue(card.alert.isVisible())
+        self.assertIn("气体不一致", card.alert.fullText())
+        card.deleteLater()
+
+
+class AlarmLogTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from alicat_console.ui.main_window import MainWindow
+
+        cls.log_alarms = staticmethod(MainWindow._log_device_alarms)
+
+    def _host(self):
+        from alicat_console.ui.main_window import MainWindow
+
+        host = types.SimpleNamespace()
+        host._alarm_kind = MainWindow._alarm_kind
+        host.lines = []
+        host._append_log = lambda level, message: host.lines.append((level, message))
+        host._alarm_seen = {}
+        return host
+
+    def _state(self, **kwargs):
+        return build_device_view_state(
+            DEVICE, snapshot(kwargs.pop("actual", 475.0), **kwargs), None, None, 2.0
+        )
+
+    def test_a_new_alarm_is_written_once(self):
+        host = self._host()
+        state = self._state(gas="N2")
+        for _ in range(5):                       # repeat polls must not spam
+            self.log_alarms(host, DEVICE, state)
+        self.assertEqual(len(host.lines), 1)
+        self.assertEqual(host.lines[0][0], "ERROR")
+        self.assertIn("气体不一致", host.lines[0][1])
+
+    def test_a_shifting_percentage_does_not_repeat_the_line(self):
+        host = self._host()
+        for actual in (300.0, 299.0, 301.0, 298.0):
+            self.log_alarms(host, DEVICE, self._state(actual=actual))
+        self.assertEqual(len(host.lines), 1)
+
+    def test_clearing_an_alarm_is_logged(self):
+        host = self._host()
+        self.log_alarms(host, DEVICE, self._state(gas="N2"))
+        self.log_alarms(host, DEVICE, self._state(gas="CH4"))
+        self.assertEqual([line[0] for line in host.lines], ["ERROR", "INFO"])
+        self.assertIn("告警解除", host.lines[1][1])
+
+    def test_drift_is_logged_as_a_warning(self):
+        host = self._host()
+        self.log_alarms(host, DEVICE, self._state(actual=300.0))  # ~37 % off
+        self.assertEqual(host.lines[0][0], "ERROR")
+        host = self._host()
+        state = self._state(actual=452.0)        # ~5 % off: drift, not fault
+        self.log_alarms(host, DEVICE, state)
+        self.assertEqual(host.lines[0][0], "WARN")
+
+
+if __name__ == "__main__":
+    unittest.main()

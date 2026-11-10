@@ -43,6 +43,61 @@ def velocity_mps(volumetric: float | None, unit: str,
     return abs(volumetric) * factor / area
 
 
+SETTLE_SECONDS = 3.0
+
+
+class SettleTracker:
+    """Tell a normal approach apart from a loop that is running away.
+
+    A setpoint change opens a settle window.  Inside it the reading is
+    *supposed* to be far from target, so a large deviation is not a fault.
+    A deviation that grows again, or that stops making progress for a whole
+    window, is a fault and is reported as soon as it is seen.
+    """
+
+    def __init__(self, settle_s: float = SETTLE_SECONDS):
+        self.settle_s = settle_s
+        self._setpoint: Any = object()
+        self._best: float | None = None
+        self._prev: float | None = None
+        self._improved_at = 0.0
+        self.phase = "unknown"
+
+    def update(self, now: float, setpoint: float | None,
+               deviation: float | None, tolerance: float) -> str:
+        if deviation is None:
+            self._setpoint = setpoint
+            self._best = self._prev = None
+            self._improved_at = now
+            self.phase = "unknown"
+            return self.phase
+        if setpoint != self._setpoint:
+            self._setpoint = setpoint
+            self._best = self._prev = deviation
+            self._improved_at = now
+            self.phase = "settling"
+            return self.phase
+        if deviation <= tolerance:
+            self._best = self._prev = deviation
+            self._improved_at = now
+            self.phase = "converged"
+            return self.phase
+        best = deviation if self._best is None else min(self._best, deviation)
+        if self._prev is not None and deviation > best * 1.15 + tolerance:
+            # Overshoot or run-away: moving away from target, not towards it.
+            self.phase = "diverging"
+        elif self._prev is not None and deviation < self._prev * 0.999:
+            self.phase = "settling"          # still climbing towards target
+            self._improved_at = now
+        elif now - self._improved_at > self.settle_s:
+            self.phase = "failed"            # stalled well outside tolerance
+        else:
+            self.phase = "settling"
+        self._best = best
+        self._prev = deviation
+        return self.phase
+
+
 def deviation_pct(device: DeviceConfig, snap: DeviceSnapshot | None) -> float | None:
     if snap is None or snap.mass_flow is None or snap.setpoint is None:
         return None
@@ -78,7 +133,8 @@ def build_device_view_state(device: DeviceConfig,
                             snap: DeviceSnapshot | None,
                             target: float | None = None,
                             supply_warning=None,
-                            tolerance_pct: float = 2.0) -> DeviceViewState:
+                            tolerance_pct: float = 2.0,
+                            settle: str = "") -> DeviceViewState:
     """Build one state object for both cards without changing core math."""
     role = (device.role or "unknown").strip().lower()
     if role not in ROLE_LABELS:
@@ -93,6 +149,9 @@ def build_device_view_state(device: DeviceConfig,
         )
     dev = deviation_pct(device, snap)
     limit = max(8.0, tolerance_pct * 2.0)
+    # While the reading is still climbing towards a fresh setpoint the large
+    # deviation is expected; reporting it would flag every single apply.
+    settling = settle == "settling"
     mismatch = bool(snap.online and snap.gas and device.gas
                     and not gas_matches(device.gas, snap.gas))
     critical = bool(snap.critical_status)
@@ -103,8 +162,10 @@ def build_device_view_state(device: DeviceConfig,
         alarms.append("设备故障：" + ", ".join(snap.critical_status))
     if snap.online and snap.error:
         alarms.append("通讯异常：" + snap.error)
-    if dev is not None and dev > limit:
-        alarms.append(f"流量偏差 {dev:.1f}%")
+    # Every non-ok tone needs a line of text behind it: the badge alone used
+    # to say "告警" with nothing in the card or the log saying why.
+    if dev is not None and dev > tolerance_pct and not settling:
+        alarms.append(f"流量偏差 {dev:.1f}%（超出 ±{tolerance_pct:g}%）")
     if supply_warning is not None:
         alarms.append("疑似供气异常：" + supply_warning.text)
 
@@ -119,6 +180,8 @@ def build_device_view_state(device: DeviceConfig,
             flow_state = "unknown"
         elif dev <= tolerance_pct:
             flow_state = "stable"
+        elif settling:
+            flow_state = "settling"
         elif dev <= limit:
             flow_state = "drift"
         else:
@@ -132,6 +195,8 @@ def build_device_view_state(device: DeviceConfig,
             text = "设备故障"
         elif snap.error:
             text = "通讯异常"
+        elif flow_state == "settling":
+            text = "调整中"
         elif flow_state == "alarm":
             text = f"流量异常 {dev:.0f}%"
         else:
