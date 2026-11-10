@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
-from ..config import load_config, save_config
+from ..config import load_config, logs_dir, save_config
 from ..demo_profile import apply_demo_labels
 from ..discovery import DiscoveredDevice
 from ..excel_loader import (
@@ -54,6 +54,9 @@ from ..session import SessionLogger
 from ..supply import SupplyMonitor, SupplyWarning
 from openpyxl.utils import get_column_letter
 
+from ..memory import Watchdog as MemoryWatchdog
+from ..memory import sample as memory_sample
+from ..memory import write_diagnostics as write_memory_diagnostics
 from ..worker import EngineWorker
 from .components import (
     ContextStrip, ElidedLabel, SectionHeader, ShiftWheelFilter,
@@ -2892,6 +2895,16 @@ class MainWindow(QMainWindow):
         self._experiment_ui_timer.setInterval(1_000)
         self._experiment_ui_timer.timeout.connect(self._update_experiment_stats)
         self._experiment_ui_timer.start()
+        # Memory guard: a soak run must never be able to take the machine down
+        # with it (Windows Event 2004 on 2026-11-08 saw one console at 74 GB).
+        self._memory_watchdog = MemoryWatchdog()
+        self._memory_sample = None
+        self._memory_reduced = False
+        self._trend_shed = False
+        self._memory_timer = QTimer(self)
+        self._memory_timer.setInterval(5_000)
+        self._memory_timer.timeout.connect(self._check_memory)
+        self._memory_timer.start()
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(GLASS_STYLE)
@@ -5926,7 +5939,9 @@ class MainWindow(QMainWindow):
             )
             if answer != QMessageBox.Yes:
                 return
-        dialog = SettingsDialog(self.cfg, self._available_columns, self)
+        dialog = SettingsDialog(self.cfg, self._available_columns, self,
+                                stats_provider=self._memory_summary)
+        dialog.reset_buffers_requested.connect(self._reset_buffers)
         if not dialog.exec():
             return
         self.cfg = dialog.cfg
@@ -6189,14 +6204,107 @@ class MainWindow(QMainWindow):
         self._experiment_idle_timer.stop()
         self._update_experiment_stats()
 
+    TREND_SPAN_S = 1800.0      # half an hour of trace is plenty
+    TREND_MAX_POINTS = 4000    # hard cap per device, whatever the poll rate
+
+    def _trend_capacity(self) -> int:
+        poll_s = max(0.05, (self.cfg.safety.poll_interval_ms or 200) / 1000.0)
+        return int(min(self.TREND_MAX_POINTS,
+                       max(600, self.TREND_SPAN_S / poll_s)))
+
+    def _check_memory(self) -> None:
+        """Sample the process and step down the ladder when it grows too fat."""
+        value = memory_sample()
+        if value is None:
+            return
+        self._memory_sample = value
+        step = self._memory_watchdog.update(value)
+        if step == "warn":
+            self._memory_reduced = True
+            self.cfg.safety.poll_interval_ms = max(
+                1000, int(self.cfg.safety.poll_interval_ms or 200)
+            )
+            self._append_log(
+                "WARN",
+                f"内存 {value.private_mb:.0f} MB 超过 1.5 GB，轮询已降到 1 Hz。",
+            )
+        elif step == "shed":
+            self._trend_shed = True
+            self._trim_buffers()
+            self.cfg.safety.poll_interval_ms = 2000
+            self._append_log(
+                "ERROR",
+                f"内存 {value.private_mb:.0f} MB 超过 2.5 GB，已停止曲线采集并裁剪缓存。",
+            )
+        elif step == "exit":
+            self._write_memory_diagnostics()
+            self._append_log(
+                "ERROR",
+                f"内存 {value.private_mb:.0f} MB 超过 3 GB，控制台将自行退出。",
+            )
+            self.close()
+
+    def _trim_buffers(self) -> None:
+        for device_id, history in self._trend_history.items():
+            if len(history) > 600:
+                self._trend_history[device_id] = deque(
+                    list(history)[-600:], maxlen=history.maxlen
+                )
+        panel = getattr(self, "log_panel", None)
+        if panel is not None and len(getattr(panel, "entries", [])) > 200:
+            panel.entries = panel.entries[-200:]
+            panel._render()
+        self._update_cards()
+
+    def _reset_buffers(self) -> None:
+        """Operator escape hatch: drop trace history and the log view."""
+        for device_id, history in list(self._trend_history.items()):
+            history.clear()
+        self._trend_shed = False
+        self._memory_reduced = False
+        panel = getattr(self, "log_panel", None)
+        if panel is not None:
+            panel.entries = []
+            panel._render()
+        self._update_cards()
+        self._append_log("INFO", "已重置曲线与日志缓冲。")
+
+    def _memory_summary(self) -> dict[str, object]:
+        value = self._memory_sample or memory_sample()
+        trend_points = sum(len(h) for h in self._trend_history.values())
+        panel = getattr(self, "log_panel", None)
+        return {
+            "memory_mb": (value.private_mb if value else 0.0),
+            "working_set_mb": (value.working_set_mb if value else 0.0),
+            "peak_mb": round(self._memory_watchdog.peak_mb, 1),
+            "level": self._memory_watchdog.level,
+            "trend_points": trend_points,
+            "log_rows": len(getattr(panel, "entries", []) if panel else []),
+            "poll_ms": self.cfg.safety.poll_interval_ms,
+        }
+
+    def _write_memory_diagnostics(self) -> None:
+        try:
+            path = write_memory_diagnostics(
+                logs_dir(), {"summary": self._memory_summary(),
+                             "devices": [d.id for d in self._devices]}
+            )
+            self._append_log("INFO", f"内存诊断已写入 {path}")
+        except OSError as exc:            # a full disk must not mask the exit
+            self._append_log("ERROR", f"内存诊断写入失败：{exc}")
+
     def _append_trends(self, snapshots: list[DeviceSnapshot], now: float) -> None:
         by_id = {snap.device_id: snap for snap in snapshots}
-        # Keep a generous buffer (about one hour at 1 Hz); charts trim to the
-        # configured window, and no synthetic value is inserted for gaps.
+        # Bounded by both wall time and point count: at 200 ms polling the old
+        # fixed 3600 deque covered only 12 minutes and held 14k points at once.
+        if self._trend_shed:
+            return
+        cap = self._trend_capacity()
         for device in self._devices:
-            history = self._trend_history.setdefault(
-                device.id, deque(maxlen=3600)
-            )
+            history = self._trend_history.get(device.id)
+            if history is None or history.maxlen != cap:
+                history = deque(history or (), maxlen=cap)
+                self._trend_history[device.id] = history
             snap = by_id.get(device.id)
             if snap is not None and snap.online:
                 history.append(TrendPoint(

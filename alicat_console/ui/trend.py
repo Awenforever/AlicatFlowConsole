@@ -68,7 +68,10 @@ class FlowTrendChart(QWidget):
         self.update()
 
     def set_history(self, points: list[TrendPoint] | tuple[TrendPoint, ...]) -> None:
-        self.points = list(points)
+        # Keep the caller's buffer; copying thousands of points on every poll
+        # was pure churn and doubled the trend footprint.  Painting already
+        # slices whatever falls inside the visible window.
+        self.points = points
         self.update()
 
     def set_series(self, flow, temperature) -> None:

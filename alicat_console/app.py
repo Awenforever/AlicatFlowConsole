@@ -161,10 +161,29 @@ def main(argv: list[str] | None = None) -> int:
     install_popup_rounding(app)
 
     cfg = load_config(args.config)
+    # One console per machine: two instances double the polling load and both
+    # accumulate the same buffers, which is how the 2026-11-08 OOM started.
+    lock = None
+    if not (args.demo or args.ui_smoke):
+        from PySide6.QtCore import QLockFile
+        from .config import app_data_dir
+
+        lock = QLockFile(str(app_data_dir() / "alicat-console.lock"))
+        lock.setStaleLockTime(0)
+        if not lock.tryLock(100):
+            from PySide6.QtWidgets import QMessageBox
+
+            QMessageBox.warning(
+                None, "Alicat 控制台",
+                "已经有一个 Alicat 控制台在运行。\n"
+                "同一时间只允许一个实例，请先关闭已打开的窗口。",
+            )
+            return 2
     window = MainWindow(
         cfg, demo=(args.demo or args.ui_smoke), excel_path=args.excel,
         read_only=args.read_only,
     )
+    window._instance_lock = lock
     window.show()
     if args.ui_smoke:
         return _run_ui_smoke(app, window, args.ui_smoke_output)

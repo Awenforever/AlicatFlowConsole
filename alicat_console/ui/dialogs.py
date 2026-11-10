@@ -13,7 +13,8 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
-    QApplication, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QProgressBar,
+    QApplication, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
+    QProgressBar,
     QPushButton, QScrollArea, QStackedWidget, QTableWidget, QTableWidgetItem,
     QTabBar, QTabWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget, QComboBox, QSpinBox,
     QDoubleSpinBox, QLineEdit, QListWidget, QListWidgetItem,
@@ -342,10 +343,13 @@ class ExcelFileDialog(QDialog):
 
 
 class SettingsDialog(QDialog):
+    reset_buffers_requested = Signal()
+
     def __init__(self, cfg: AppConfig,
                  available_columns: list[tuple[str, str]] | None = None,
-                 parent=None):
+                 parent=None, stats_provider=None):
         super().__init__(parent)
+        self._stats_provider = stats_provider
         self.setWindowTitle("设置 — 设备、串口、Excel 映射")
         self.resize(1080, 740)
         self.cfg = copy.deepcopy(cfg)
@@ -360,6 +364,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._build_excel(), "Excel / 映射")
         tabs.addTab(self._build_safety(), "安全")
         tabs.addTab(self._build_display(), "显示")
+        tabs.addTab(self._build_runtime(), "运行状态")
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -378,6 +383,56 @@ class SettingsDialog(QDialog):
             combo.view().setStyleSheet(POPUP_STYLE)
 
     # ------------------------------------------------------------------
+    def _build_runtime(self) -> QWidget:
+        """Live memory and buffer state, plus the operator's reset switch."""
+        page = QWidget(self)
+        column = QVBoxLayout(page)
+        column.setContentsMargins(16, 16, 16, 16)
+        column.setSpacing(10)
+        stats = (self._stats_provider or (lambda: {}))()
+        rows = [
+            ("当前内存", f"{stats.get('memory_mb', 0):.0f} MB"
+             f"（工作集 {stats.get('working_set_mb', 0):.0f} MB）"),
+            ("本次峰值", f"{stats.get('peak_mb', 0):.0f} MB"),
+            ("内存状态", {"ok": "正常", "warn": "偏高（已降频）",
+                          "shed": "过高（已停止曲线采集）",
+                          "exit": "超限"}.get(stats.get("level"), "正常")),
+            ("曲线点数", f"{stats.get('trend_points', 0)} 点"),
+            ("日志条数", f"{stats.get('log_rows', 0)} 行"),
+            ("轮询周期", f"{stats.get('poll_ms', 0)} ms"),
+        ]
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(18)
+        grid.setVerticalSpacing(8)
+        for row, (label, value) in enumerate(rows):
+            key = QLabel(label)
+            key.setStyleSheet("color:#667085; font-size:11px;")
+            val = QLabel(str(value))
+            val.setStyleSheet(
+                "color:#101828; font-size:12px;"
+                " font-family:'Cascadia Mono','Consolas',monospace;"
+            )
+            grid.addWidget(key, row, 0)
+            grid.addWidget(val, row, 1)
+        grid.setColumnStretch(2, 1)
+        column.addLayout(grid)
+        hint = QLabel(
+            "超过 1.5 GB 记一条告警并把轮询降到 1 Hz；超过 2.5 GB 停止曲线采集"
+            "并裁剪缓存；超过 3 GB 写入诊断文件后退出。"
+        )
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#98A2B3; font-size:10.5px;")
+        column.addWidget(hint)
+        reset = QPushButton("重置缓冲", page)
+        reset.setToolTip("清空曲线历史与日志视图，内存状态回到正常")
+        reset.clicked.connect(self.reset_buffers_requested.emit)
+        row_box = QHBoxLayout()
+        row_box.addWidget(reset)
+        row_box.addStretch(1)
+        column.addLayout(row_box)
+        column.addStretch(1)
+        return page
+
     def _build_devices(self) -> QWidget:
         w = QWidget()
         layout = QVBoxLayout(w)
