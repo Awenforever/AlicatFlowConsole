@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QGraphicsOpacityEffect, QGridLayout, QHeaderView, QHBoxLayout, QLabel,
     QLayout, QLineEdit, QMainWindow,
     QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter,
+    QStackedWidget,
     QAbstractItemDelegate, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
     QTableWidget, QTableWidgetItem, QToolBar,
     QToolButton, QVBoxLayout, QWidget,
@@ -258,6 +259,9 @@ class CardBoard(QWidget):
         self._press_pos = QPoint()
         self._drag_original_order: list[str] = []
         self._drag_active_id: str | None = None
+        self._dragging_id: str | None = None
+        self._pending_drag_id: str | None = None
+        self._drag_press = QPoint()
         self._drag_effect = None
         self._anim_group: QParallelAnimationGroup | None = None
         self._relayouting = False
@@ -415,6 +419,35 @@ class CardBoard(QWidget):
             self._apply_order(animate=True)
 
     def eventFilter(self, obj, event) -> bool:
+        if isinstance(obj, DragHandle) and self.mode == "list":
+            etype = event.type()
+            if (etype == event.Type.MouseButtonPress
+                    and event.button() == Qt.LeftButton):
+                card = obj.parentWidget()
+                if isinstance(card, DeviceCard):
+                    self._pending_drag_id = card.device.id
+                    self._drag_press = event.globalPosition().toPoint()
+                    obj.setCursor(Qt.ClosedHandCursor)
+                    obj.grabMouse()
+                    return True
+            if etype == event.Type.MouseMove and (
+                    self._pending_drag_id or self._dragging_id):
+                if self._dragging_id is None:
+                    if (event.globalPosition().toPoint()
+                            - self._drag_press).manhattanLength() < 4:
+                        return True
+                    self._begin_inplace_drag(self._pending_drag_id)
+                    self._pending_drag_id = None
+                self._drag_move(event.globalPosition().toPoint())
+                return True
+            if etype == event.Type.MouseButtonRelease and (
+                    self._pending_drag_id or self._dragging_id):
+                obj.releaseMouse()
+                obj.setCursor(Qt.OpenHandCursor)
+                self._pending_drag_id = None
+                self._finish_inplace_drag()
+                return True
+
         if not isinstance(obj, (DragHandle, DeviceCard)):
             return super().eventFilter(obj, event)
         if event.type() == event.Type.MouseButtonPress and event.button() == Qt.LeftButton:
@@ -430,6 +463,66 @@ class CardBoard(QWidget):
         elif event.type() == event.Type.MouseButtonRelease:
             self._drag_id = None
         return super().eventFilter(obj, event)
+
+    # -- in-place reorder (list view) ---------------------------------
+    def _begin_inplace_drag(self, device_id: str) -> None:
+        if not device_id or device_id not in self.cards:
+            return
+        self._dragging_id = device_id
+        self._drag_original_order = list(self._order)
+        card = self.cards[device_id]
+        card.set_drag_active(True)
+        card.raise_()
+
+    def _drag_move(self, global_pos) -> None:
+        device_id = self._dragging_id
+        if not device_id or device_id not in self.cards:
+            return
+        pos = self.mapFromGlobal(global_pos)
+        target = self._target_index(device_id, pos.x(), pos.y())
+        current = self._order.index(device_id)
+        if target != current:
+            rest = [d for d in self._order if d != device_id]
+            target = min(target, len(rest))
+            new_order = rest[:target] + [device_id] + rest[target:]
+            if new_order != self._order:
+                self._order = new_order
+                self._apply_order(animate=True)
+                self.cards[device_id].raise_()
+        self._autoscroll(global_pos)
+
+    def _autoscroll(self, global_pos) -> None:
+        area = self._scroll_area()
+        if area is None:
+            return
+        bar = area.verticalScrollBar()
+        if bar.maximum() <= bar.minimum():
+            return
+        local = area.viewport().mapFromGlobal(global_pos)
+        if local.y() < 28:
+            bar.setValue(bar.value() - 18)
+        elif local.y() > area.viewport().height() - 28:
+            bar.setValue(bar.value() + 18)
+
+    def _scroll_area(self):
+        widget = self.parentWidget()
+        while widget is not None:
+            if isinstance(widget, QScrollArea):
+                return widget
+            widget = widget.parentWidget()
+        return None
+
+    def _finish_inplace_drag(self) -> None:
+        device_id = self._dragging_id
+        if not device_id:
+            return
+        self._dragging_id = None
+        card = self.cards.get(device_id)
+        if card is not None:
+            card.set_drag_active(False)
+        if self._order != self._drag_original_order:
+            self.order_changed.emit(list(self._order))
+        self._drag_original_order = []
 
     def _start_drag(self, device_id: str) -> None:
         card = self.cards.get(device_id)
@@ -1417,7 +1510,7 @@ class RoleEmoji(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._role = "unknown"
-        self.setFixedSize(17, 19)
+        self.setFixedSize(23, 25)
 
     def set_role(self, role: str) -> None:
         self._role = role if role in ("fuel", "diluent", "coflow") else ""
@@ -1556,7 +1649,7 @@ class DeviceCard(QFrame):
         self.gas_button.setToolTip("选择气体")
         self.gas_button.setStyleSheet(
             "QToolButton#gasButton { border:none; background:transparent;"
-            " font-weight:700; font-size:15px; color:#182235; padding:0 1px; }"
+            " font-weight:700; font-size:16.5px; color:#182235; padding:0 1px; }"
             "QToolButton#gasButton::menu-indicator { width:9px; }"
         )
         self._build_gas_menu(device)
@@ -1570,7 +1663,7 @@ class DeviceCard(QFrame):
         self.identity = ElidedLabel(
             f"Unit {device.unit_id}" if self.is_grid else self._identity_text
         )
-        self.identity.setStyleSheet("font-size:9.5px; color:#98A2B3;")
+        self.identity.setStyleSheet("font-size:10.4px; color:#98A2B3;")
         self.identity.setTextInteractionFlags(Qt.NoTextInteraction)
         # Never let a long nameplate widen the card: the tooltip carries the
         # full identity.
@@ -1713,8 +1806,12 @@ class DeviceCard(QFrame):
         top.setSpacing(6)
         # Role mark sits left of the gas name, like a category glyph.
         self.role_emoji = RoleEmoji()
-        top.addWidget(self.role_emoji)
-        top.addWidget(self.gas_button)
+        brand = QHBoxLayout()
+        brand.setContentsMargins(0, 0, 0, 0)
+        brand.setSpacing(2)
+        brand.addWidget(self.role_emoji)
+        brand.addWidget(self.gas_button)
+        top.addLayout(brand)
         # The status dot is gone; offline/alert states use the text badge.
         self.state.setVisible(False)
         self.status_badge.setVisible(False)
@@ -1751,13 +1848,13 @@ class DeviceCard(QFrame):
         temp_icon.setPixmap(icon("thermometer", "#EF4444", 12).pixmap(12, 12))
         temp_icon.setFixedSize(13, 13)
         self.temp_label = QLabel("气体温度 —")
-        self.temp_label.setStyleSheet("font-size:10.4px; color:#667085;")
+        self.temp_label.setStyleSheet("font-size:11.2px; color:#667085;")
         self.temp_label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         wind_icon = QLabel()
         wind_icon.setPixmap(icon("wind", "#3B82F6", 12).pixmap(12, 12))
         wind_icon.setFixedSize(13, 13)
         self.velocity_label = QLabel("估算流速 —")
-        self.velocity_label.setStyleSheet("font-size:10.4px; color:#667085;")
+        self.velocity_label.setStyleSheet("font-size:11.2px; color:#667085;")
         self.velocity_label.setSizePolicy(
             QSizePolicy.Fixed, QSizePolicy.Preferred
         )
@@ -1789,11 +1886,11 @@ class DeviceCard(QFrame):
         actual_row.setSpacing(4)
         self.actual = QLabel("—")
         self.actual.setStyleSheet(
-            f"font-size:20px; font-weight:600; color:{self.color};"
+            f"font-size:22px; font-weight:600; color:{self.color};"
             " font-family:'Cascadia Mono','Consolas',monospace;"
         )
         self.unit = QLabel(self.device.unit.lower())
-        self.unit.setStyleSheet("font-size:9.5px; color:#667085;")
+        self.unit.setStyleSheet("font-size:10.4px; color:#667085;")
         actual_row.addWidget(self.actual)
         actual_row.addWidget(self.unit, 0, Qt.AlignBottom)
         actual_row.addStretch(1)
@@ -1813,7 +1910,7 @@ class DeviceCard(QFrame):
         setpoint_row.setSpacing(4)
         setpoint_row.addWidget(self.setpoint_box, 0)
         self.setpoint_unit = QLabel(self.device.unit.lower())
-        self.setpoint_unit.setStyleSheet("font-size:9.5px; color:#667085;")
+        self.setpoint_unit.setStyleSheet("font-size:10.4px; color:#667085;")
         setpoint_row.addWidget(self.setpoint_unit, 0, Qt.AlignBottom)
         setpoint_row.addStretch(1)
         setpoint_col.addLayout(setpoint_row)
@@ -1924,7 +2021,7 @@ class DeviceCard(QFrame):
             self.setFixedHeight(max(160, hint))
             return
         # Hard-coded heights squeezed the readout at 150 % Windows scaling.
-        self.setFixedHeight(max(104, hint))
+        self.setFixedHeight(max(116, hint))
 
     def _refresh_role(self) -> None:
         role = (self.device.role or "unknown").strip().lower()
@@ -1939,6 +2036,16 @@ class DeviceCard(QFrame):
             self.role_emoji.set_role(role)
 
     def set_trend(self, history) -> None:
+        # The chart only needs the newest sample's timestamp to know whether
+        # anything changed; 300-point copies five times a second are waste.
+        last = history[-1] if history else None
+        stamp = None if last is None else getattr(last, "t", None)
+        if stamp == getattr(self, "_trend_stamp", "__unset__"):
+            return
+        self._trend_stamp = stamp
+        if history and isinstance(history[0], TrendPoint):
+            self.trend.set_history(history)
+            return
         points = []
         for entry in history:
             if isinstance(entry, TrendPoint):
@@ -2051,6 +2158,15 @@ class DeviceCard(QFrame):
         self.setStyleSheet(card_style(accent, editing=self._editing))
 
     def set_mapping(self, mapping: MappingConfig | None) -> None:
+        # Rebuilding the gas menu is expensive; only do it when the mapping
+        # actually changed (this is called on every poll otherwise).
+        signature = None if mapping is None else (
+            mapping.column, mapping.header, mapping.associated,
+        )
+        if signature == getattr(self, "_mapping_sig", "__unset__"):
+            self.mapping = mapping
+            return
+        self._mapping_sig = signature
         self.mapping = mapping
         if mapping:
             source = mapping.header or f"列 {mapping.column}"
@@ -2070,6 +2186,15 @@ class DeviceCard(QFrame):
     def _set_state_dot(self, color: str, tooltip: str) -> None:
         self.state.setStyleSheet(f"background:{color}; border-radius:5px;")
         self.state.setToolTip(tooltip)
+
+    def set_drag_active(self, active: bool) -> None:
+        """Visual lift while the card is being reordered in place."""
+        if getattr(self, "_drag_active", False) == active:
+            return
+        self._drag_active = active
+        self._border.set_editing(active)
+        self._animate_border(1.0 if active else (1.0 if self.underMouse() else 0.0))
+        self.setCursor(Qt.ClosedHandCursor if active else Qt.ArrowCursor)
 
     def set_link_state(self, mode: str) -> None:
         """Drive the coloured side bar: online / offline / connecting."""
@@ -2209,7 +2334,7 @@ class DeviceCard(QFrame):
         if getattr(self, "_actual_color", None) != actual_color:
             self._actual_color = actual_color
             self.actual.setStyleSheet(
-                f"font-size:20px; font-weight:600; color:{actual_color};"
+                f"font-size:22px; font-weight:600; color:{actual_color};"
                 " font-family:'Cascadia Mono','Consolas',monospace;"
             )
         self.temp_label.setText(
@@ -2519,6 +2644,10 @@ class MainWindow(QMainWindow):
         )
         self.table_empty.hide()
         self.table.verticalHeader().setDefaultSectionSize(27)
+        # Fixed row heights: resizing the panel otherwise re-measures all 318
+        # rows on every splitter tick, which is what made the drag stutter.
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
+        self.table.viewport().setStyleSheet("background:#FFFFFF;")
         self.table.horizontalHeader().setFixedHeight(52)
         self.table.cellClicked.connect(self._on_cell_clicked)
         self.table.cellDoubleClicked.connect(self._on_cell_double_clicked)
@@ -2649,7 +2778,20 @@ class MainWindow(QMainWindow):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.card_scroll = scroll
         use_rounded_scrollbars(scroll)
-        self._create_card_board()
+        # Both views are built once and stacked: switching is a page flip,
+        # not a destroy/rebuild cycle.
+        self.card_stack = QStackedWidget()
+        self._boards: dict[str, CardBoard] = {}
+        for board_mode in ("list", "grid"):
+            board = CardBoard(board_mode)
+            board.setStyleSheet("background: transparent;")
+            board.order_changed.connect(self._on_card_order_changed)
+            self.card_stack.addWidget(board)
+            self._boards[board_mode] = board
+        self.card_board = self._boards[self.cfg.ui_view_mode]
+        self.card_stack.setCurrentWidget(self.card_board)
+        self._dirty_boards = {"list", "grid"}
+        scroll.setWidget(self.card_stack)
         scroll.viewport().setStyleSheet("background: transparent;")
         scroll.setStyleSheet(
             "QScrollArea { background: transparent; border: none; }"
@@ -2709,9 +2851,12 @@ class MainWindow(QMainWindow):
         self._resize_settle.setInterval(180)
         self._resize_settle.timeout.connect(self._end_panel_resize)
         self._resizing_panel = False
-        self.main_split.splitterMoved.connect(
-            lambda _pos, _idx: self._schedule_panel_view_check()
-        )
+        self._splitter_dragging = False
+        self._splitter_settle = QTimer(self)
+        self._splitter_settle.setSingleShot(True)
+        self._splitter_settle.setInterval(120)
+        self._splitter_settle.timeout.connect(self._end_splitter_drag)
+        self.main_split.splitterMoved.connect(self._on_splitter_moved)
 
         self.status_strip = StatusStrip()
         # Transient confirmations dock just above the footer.
@@ -2806,15 +2951,13 @@ class MainWindow(QMainWindow):
         return device.port_id or "未配置串口"
 
     def _create_card_board(self) -> None:
-        old = getattr(self, "card_board", None)
-        if old is not None:
-            old.setParent(None)
-            old.deleteLater()
-        board = CardBoard(self.cfg.ui_view_mode)
-        board.setStyleSheet("background: transparent;")
-        board.order_changed.connect(self._on_card_order_changed)
-        self.card_scroll.setWidget(board)
-        self.card_board = board
+        """Kept for callers that expect the legacy hook."""
+        mode = self.cfg.ui_view_mode
+        if not hasattr(self, "_boards"):
+            return
+        self.card_board = self._boards[mode]
+        self.card_stack.setCurrentWidget(self.card_board)
+        self.cards = self.card_board.cards
 
     # Panel-width driven view mode -------------------------------------
     # Wide panel -> readable list; narrow panel -> compact gauge grid.
@@ -2852,6 +2995,24 @@ class MainWindow(QMainWindow):
         width = min(width, max(480, total - self.PANEL_MIN_LEFT))
         self.main_split.setSizes([max(0, total - width), width])
         self._schedule_panel_view_check()
+
+    def _on_splitter_moved(self, _pos: int, _index: int) -> None:
+        # Freeze the table while the handle moves: refitting columns for every
+        # tick painted partial columns and grey bands.  One clean snap on
+        # release reads as instant.
+        if not self._splitter_dragging:
+            self._splitter_dragging = True
+            self.table.setUpdatesEnabled(False)
+        self._splitter_settle.start()
+        self._schedule_panel_view_check()
+
+    def _end_splitter_drag(self) -> None:
+        if not self._splitter_dragging:
+            return
+        self._splitter_dragging = False
+        self.table.setUpdatesEnabled(True)
+        self._fit_table_columns()
+        self.table.viewport().update()
 
     def _schedule_panel_view_check(self) -> None:
         timer = getattr(self, "_panel_view_timer", None)
@@ -2902,13 +3063,15 @@ class MainWindow(QMainWindow):
             if persist:
                 self._persist_config()
             self.view_btn.set_mode(mode)
-            self.setUpdatesEnabled(False)
-            try:
-                self._create_card_board()
-                self._rebuild_cards()
-            finally:
-                self.setUpdatesEnabled(True)
-                self.update()
+            # Page flip: the destination board already exists (built at load
+            # time or while idle), so nothing is destroyed or re-created.
+            self.card_board = self._boards[mode]
+            self.card_stack.setCurrentWidget(self.card_board)
+            self.cards = self.card_board.cards
+            if mode in self._dirty_boards:
+                self._build_board(mode)
+            self._update_cards()
+            self.card_board.updateGeometry()
         if adjust_width:
             self._adjust_panel_for_view(mode)
 
@@ -2925,32 +3088,85 @@ class MainWindow(QMainWindow):
         self._mappings = {
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
         }
-        self.card_board.clear_cards()
-        ids = [d.id for d in self._devices]
-        order = [d for d in self.cfg.ui_card_order if d in ids]
-        order.extend(d for d in ids if d not in order)
-        for device_id in order:
-            device = next(d for d in self._devices if d.id == device_id)
-            card = DeviceCard(
-                device, self._device_index(device_id), self._port_label(device),
-                self._available_columns, self.cfg.ui_view_mode,
-                self.cfg.ui_gauge_tolerance_pct,
-                self.cfg.ui_trend_window_s,
-            )
-            card.set_mapping(self._mappings.get(device_id))
-            card.configure_requested.connect(self.open_device_config)
-            card.gas_change_requested.connect(self.change_device_gas)
-            card.source_change_requested.connect(self.change_device_source)
-            card.source_pick_requested.connect(self._begin_source_pick)
-            card.manual_setpoint_requested.connect(self._manual_setpoint_requested)
-            card.manual_editing_changed.connect(self._on_manual_editing)
-            self.card_board.add_card(card)
-        self.card_board.set_order(order)
+        self._dirty_boards = {"list", "grid"}
+        self._build_board(self.cfg.ui_view_mode)
         self.cards = self.card_board.cards
         self._sync_device_filter()
         self.supply_monitor.reset()
         self._supply_warnings.clear()
         self._update_cards()
+        # Build the other view in the background, one card per event-loop
+        # tick: no single long block, and the first toggle is a page flip.
+        other = "grid" if self.cfg.ui_view_mode == "list" else "list"
+        if other in self._dirty_boards:
+            QTimer.singleShot(80, lambda: self._build_board_chunked(other))
+
+    def _build_board_chunked(self, mode: str) -> None:
+        if mode not in self._dirty_boards or mode == self.cfg.ui_view_mode:
+            return
+        board = self._boards[mode]
+        board.clear_cards()
+        ids = [d.id for d in self._devices]
+        order = [d for d in self.cfg.ui_card_order if d in ids]
+        order.extend(d for d in ids if d not in order)
+        self._pending_build = {"mode": mode, "order": order, "i": 0}
+        self._build_step()
+
+    def _build_step(self) -> None:
+        state = getattr(self, "_pending_build", None)
+        if not state:
+            return
+        mode, order, index = state["mode"], state["order"], state["i"]
+        if mode in self._dirty_boards and index < len(order):
+            board = self._boards[mode]
+            device_id = order[index]
+            card = self._make_card(device_id, mode)
+            if card is not None:
+                board.add_card(card)
+                # Pay the first polish/paint here, on the background tick,
+                # instead of on the frame where the user flips the view.
+                card.ensurePolished()
+                card.grab()
+            state["i"] = index + 1
+            QTimer.singleShot(0, self._build_step)
+            return
+        board = self._boards[mode]
+        board.set_order(order)
+        self._dirty_boards.discard(mode)
+        self._pending_build = None
+
+    def _make_card(self, device_id: str, mode: str):
+        device = next((d for d in self._devices if d.id == device_id), None)
+        if device is None:
+            return None
+        card = DeviceCard(
+            device, self._device_index(device_id), self._port_label(device),
+            self._available_columns, mode,
+            self.cfg.ui_gauge_tolerance_pct,
+            self.cfg.ui_trend_window_s,
+        )
+        card.set_mapping(self._mappings.get(device_id))
+        card.configure_requested.connect(self.open_device_config)
+        card.gas_change_requested.connect(self.change_device_gas)
+        card.source_change_requested.connect(self.change_device_source)
+        card.source_pick_requested.connect(self._begin_source_pick)
+        card.manual_setpoint_requested.connect(self._manual_setpoint_requested)
+        card.manual_editing_changed.connect(self._on_manual_editing)
+        return card
+
+    def _build_board(self, mode: str) -> None:
+        self._pending_build = None
+        board = self._boards[mode]
+        board.clear_cards()
+        ids = [d.id for d in self._devices]
+        order = [d for d in self.cfg.ui_card_order if d in ids]
+        order.extend(d for d in ids if d not in order)
+        for device_id in order:
+            card = self._make_card(device_id, mode)
+            if card is not None:
+                board.add_card(card)
+        board.set_order(order)
+        self._dirty_boards.discard(mode)
 
     def _on_card_order_changed(self, order: list[str]) -> None:
         self.cfg.ui_card_order = list(order)
@@ -3233,8 +3449,20 @@ class MainWindow(QMainWindow):
                 share, remainder = divmod(extra, len(growable))
                 for index, col in enumerate(growable):
                     minimum[col] += share + (1 if index < remainder else 0)
-        for col, width in enumerate(minimum):
-            self.table.setColumnWidth(col, width)
+        # Apply as one batch: each setColumnWidth otherwise triggers a
+        # relayout + repaint, which shows up as grey bands while dragging the
+        # splitter quickly.
+        self.table.setUpdatesEnabled(False)
+        header = self.table.horizontalHeader()
+        header.setUpdatesEnabled(False)
+        try:
+            for col, width in enumerate(minimum):
+                if self.table.columnWidth(col) != width:
+                    self.table.setColumnWidth(col, width)
+        finally:
+            header.setUpdatesEnabled(True)
+            self.table.setUpdatesEnabled(True)
+            self.table.viewport().update()
 
     @staticmethod
     def _source_text(value) -> str:
@@ -3310,10 +3538,7 @@ class MainWindow(QMainWindow):
         mappings = self._mappings_for_letter(letter)
         edited_key = (cond.sheet, cond.source_row, letter.upper())
         number, status = _parse_number(cond.source_values.get(letter))
-        item.setTextAlignment(
-            (Qt.AlignRight | Qt.AlignVCenter) if status == "ok"
-            else (Qt.AlignLeft | Qt.AlignVCenter)
-        )
+        item.setTextAlignment(Qt.AlignCenter)
         if mappings:
             device, mapping = mappings[0]
             color = self._device_color(device.id)
@@ -3491,14 +3716,9 @@ class MainWindow(QMainWindow):
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setFlags(item.flags() & ~Qt.ItemIsEditable)
-                if col == state_col:
-                    item.setTextAlignment(Qt.AlignCenter)
-                elif has_sheet and col == 0:
-                    item.setTextAlignment(Qt.AlignCenter)
-                elif value and any(ch.isdigit() for ch in value):
-                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                else:
-                    item.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+                # One alignment for every column: centred reads as a table,
+                # not as a mix of left- and right-ranged columns.
+                item.setTextAlignment(Qt.AlignCenter)
                 letter = (
                     self._header_source_letters[col]
                     if col < len(self._header_source_letters) else None
@@ -5445,8 +5665,6 @@ class MainWindow(QMainWindow):
             card.set_trend(self._trend_history.get(device.id, ()))
             self._device_states[device.id] = getattr(card, "_state", None)
         self._apply_device_filters(refresh=False)
-        if hasattr(self, "card_board"):
-            self.card_board.updateGeometry()
 
     def _apply_device_filters(self, *_args, refresh: bool = True) -> None:
         if not hasattr(self, "card_board"):
@@ -5487,10 +5705,14 @@ class MainWindow(QMainWindow):
                 ))
             if role_key not in ("按设备类型", "全部角色"):
                 match = match and (device.role or "unknown") == role_map.get(role_key)
-            card.setVisible(match)
+            # setVisible() invalidates layouts; only touch it on a change.
+            if card.isVisibleTo(self.card_board) != match:
+                card.setVisible(match)
             visible += int(match)
-        if hasattr(self, "device_count_label"):
-            self.device_count_label.setText(self._status_online_text())
+        text = self._status_online_text()
+        if hasattr(self, "device_count_label") and (
+                self.device_count_label.text() != text):
+            self.device_count_label.setText(text)
         if refresh:
             self.card_board.updateGeometry()
 

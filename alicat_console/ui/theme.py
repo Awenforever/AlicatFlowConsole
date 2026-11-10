@@ -161,7 +161,7 @@ GLASS_STYLE = """
     QLabel#sectionTitle { color: #182235; font-size: 16px; font-weight: 700; }
     QLabel#sectionSub { color: #98A2B3; font-size: 10px; }
     QLabel#sectionCount { color: #64748B; font-size: 10.5px; }
-    QLabel#cardLabel { color: #667085; font-size: 9.5px; }
+    QLabel#cardLabel { color: #667085; font-size: 10.4px; }
     QToolButton#cardMenu {
         border: none; background: transparent; border-radius: 6px; padding: 0;
     }

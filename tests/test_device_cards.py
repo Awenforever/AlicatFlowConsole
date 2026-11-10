@@ -149,6 +149,70 @@ class CardInteractionTests(unittest.TestCase):
         self.assertFalse(card._border._editing)
 
 
+class InplaceDragTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from alicat_console.app import APP_STYLE
+        from alicat_console.config import load_config
+        from alicat_console.ui.main_window import MainWindow
+
+        APP.setStyle("Fusion")
+        APP.setStyleSheet(APP_STYLE)
+        import os
+        os.environ.setdefault(
+            "ALICAT_FLOW_CONSOLE_HOME",
+            os.path.join(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))), "runtime-cardtest"),
+        )
+        cls.win = MainWindow(load_config(), demo=True, excel_path=str(
+            os.path.join(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))), "data", "实验工况表.xlsx")
+        ))
+        cls.win.show()
+        APP.processEvents()
+
+    def test_drag_keeps_card_in_the_list_and_reorders(self):
+        from PySide6.QtCore import QPoint, QPointF, QEvent, Qt
+        from PySide6.QtGui import QMouseEvent
+
+        board = self.win.card_board
+        card = self.win.cards["ch4_main"]
+        handle = card.drag_handle
+        start = board._order.index("ch4_main")
+        self.assertEqual(start, 0)
+        target_card = board.cards["n2_250"]
+        press_global = handle.mapToGlobal(QPoint(8, 8))
+        press = QMouseEvent(
+            QEvent.Type.MouseButtonPress, QPointF(8, 8),
+            QPointF(press_global), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+        )
+        QApplication.sendEvent(handle, press)
+        self.assertEqual(board._pending_drag_id, "ch4_main")
+        move_global = target_card.mapToGlobal(target_card.rect().center())
+        move = QMouseEvent(
+            QEvent.Type.MouseMove, QPointF(8, 20),
+            QPointF(move_global), Qt.NoButton, Qt.LeftButton, Qt.NoModifier,
+        )
+        QApplication.sendEvent(handle, move)
+        self.assertEqual(board._dragging_id, "ch4_main")
+        self.assertIs(card.parentWidget(), board)   # never leaves the slot
+        APP.processEvents()
+        self.assertNotEqual(board._order.index("ch4_main"), 0)
+        release = QMouseEvent(
+            QEvent.Type.MouseButtonRelease, QPointF(8, 20),
+            QPointF(move_global), Qt.LeftButton, Qt.NoButton, Qt.NoModifier,
+        )
+        QApplication.sendEvent(handle, release)
+        self.assertIsNone(board._dragging_id)
+        self.assertFalse(card._drag_active)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.win.stop_worker()
+        cls.win.session.close()
+        cls.win.close()
+
+
 class LogRowAlignmentTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
