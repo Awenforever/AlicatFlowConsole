@@ -405,7 +405,14 @@ class LogPanel(QFrame):
         badge_h = max(21, badge.fontMetrics().height() + 6)
         badge_w = max(42, badge.fontMetrics().horizontalAdvance(badge_text) + 16)
         badge.setFixedSize(badge_w, badge_h)
-        line_height = max(message.fontMetrics().height(), badge_h)
+        # One optical axis: stamp, badge and the first message line share a
+        # centre line.  The message is top-aligned (it may wrap), so the
+        # leftover space is added as a top inset instead of a layout spacer.
+        text_h = message.fontMetrics().height()
+        inset = max(0, (badge_h - text_h) // 2)
+        if inset:
+            message.setContentsMargins(0, inset, 0, 0)
+        line_height = max(text_h + inset, badge_h)
         row.setMinimumHeight(line_height + 6)
         line = QHBoxLayout(row)
         line.setContentsMargins(8, 3, 8, 3)

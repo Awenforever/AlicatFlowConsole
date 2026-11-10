@@ -367,8 +367,10 @@ class FlowTrendChart(QWidget):
         p.setPen(QPen(QColor("#EDF1F6"), 1.0))
         p.drawLine(QPointF(plot.left(), plot.bottom()),
                    QPointF(plot.right(), plot.bottom()))
+        mid = (high + low) / 2.0
         p.setPen(label_color)
-        for value, y in ((high, plot.top()), (low, plot.bottom())):
+        for value, y in ((high, plot.top()), (mid, plot.center().y()),
+                         (low, plot.bottom())):
             p.drawText(
                 QRectF(0.0, y - 6.0, gutter - 4.0, 12.0),
                 Qt.AlignRight | Qt.AlignVCenter, _axis_text(value),

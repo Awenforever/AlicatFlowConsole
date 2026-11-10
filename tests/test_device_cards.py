@@ -94,5 +94,113 @@ class CardGeometryTests(unittest.TestCase):
         self.assertEqual(card.actual.text(), "—")
 
 
+class CardInteractionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from alicat_console.app import APP_STYLE
+        from alicat_console.models import DeviceConfig
+        from alicat_console.ui.main_window import DeviceCard
+
+        APP.setStyle("Fusion")
+        APP.setStyleSheet(APP_STYLE)
+        cls.DeviceCard = DeviceCard
+        cls.device = DeviceConfig(
+            id="t2", label="测试", gas="N2", unit="SCCM", full_scale=250.0,
+            decimals=3, unit_id="C", port_id="COM8", role="diluent",
+        )
+
+    def make(self):
+        card = self.DeviceCard(self.device, 1)
+        card.resize(560, card.height())
+        APP.processEvents()
+        return card
+
+    def test_link_bar_states(self):
+        card = self.make()
+        card.set_link_state("connecting")
+        self.assertEqual(card._border._link, "connecting")
+        self.assertEqual(card._pulse.state().name, "Running")
+        card.set_link_state("online")
+        self.assertEqual(card._border._link, "online")
+        self.assertAlmostEqual(card._border.pulse, 1.0, places=3)
+        card.set_link_state("offline")
+        self.assertEqual(card._border._link, "offline")
+
+    def test_menu_tooltip_is_muted_after_click(self):
+        card = self.make()
+        card._silence_menu_tooltip()
+        self.assertEqual(card.menu_btn.toolTip(), "")
+        self.assertTrue(card._tooltip_muted)
+        card._restore_menu_tooltip()
+        self.assertEqual(card.menu_btn.toolTip(), "更多")
+
+    def test_buttons_order_is_menu_then_grip(self):
+        card = self.make()
+        row = card._top_row
+        self.assertLess(row.indexOf(card.menu_btn), row.indexOf(card.drag_handle))
+
+    def test_edit_ring_never_touches_the_stylesheet(self):
+        card = self.make()
+        before = card.styleSheet()
+        card._set_manual_editing(True)
+        self.assertEqual(card.styleSheet(), before)
+        self.assertTrue(card._border._editing)
+        card._set_manual_editing(False)
+        self.assertFalse(card._border._editing)
+
+
+class LogRowAlignmentTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from alicat_console.app import APP_STYLE
+        from alicat_console.ui.log_panel import LogPanel
+
+        APP.setStyle("Fusion")
+        APP.setStyleSheet(APP_STYLE)
+        cls.panel = LogPanel()
+        cls.panel.resize(900, 300)
+        cls.panel.show()
+        cls.panel.append("INFO", "设备连接：CH4 · 在线", "10:14:20")
+        cls.panel.append("COND", "应用成功：101.325kPa，耗时 266 ms", "10:14:21")
+        APP.processEvents()
+
+    def _labels(self):
+        from PySide6.QtWidgets import QLabel
+
+        rows = []
+        for row in self.panel._row_widgets:
+            labels = {
+                lab.objectName(): lab for lab in row.findChildren(QLabel)
+                if lab.objectName() in ("logTime", "logBadge", "logMessage")
+            }
+            if labels:
+                rows.append((row, labels))
+        return rows
+
+    def test_stamp_badge_and_message_share_one_axis(self):
+        rows = self._labels()
+        self.assertTrue(rows)
+        for row, labels in rows:
+            stamp = labels["logTime"]
+            badge = labels["logBadge"]
+            message = labels["logMessage"]
+            text_h = message.fontMetrics().height()
+            inset = message.contentsMargins().top()
+            first_line_center = (
+                message.mapTo(row, message.rect().topLeft()).y()
+                + inset + text_h / 2
+            )
+            badge_center = (
+                badge.mapTo(row, badge.rect().topLeft()).y()
+                + badge.height() / 2
+            )
+            stamp_center = (
+                stamp.mapTo(row, stamp.rect().topLeft()).y()
+                + stamp.height() / 2
+            )
+            self.assertLessEqual(abs(first_line_center - badge_center), 1.5)
+            self.assertLessEqual(abs(stamp_center - badge_center), 1.5)
+
+
 if __name__ == "__main__":
     unittest.main()

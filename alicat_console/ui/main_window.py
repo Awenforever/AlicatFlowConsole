@@ -145,6 +145,42 @@ class CardBorder(QWidget):
         self._color = QColor(color)
         self._progress = 0.0
         self._editing = False
+        self._link = "offline"
+        self._pulse = 1.0
+
+    def set_link(self, mode: str) -> None:
+        self._link = mode if mode in ("online", "offline", "connecting") else "offline"
+        self.update()
+
+    def pulse_value(self) -> float:
+        return self._pulse
+
+    def set_pulse(self, value: float) -> None:
+        value = max(0.0, min(1.0, float(value)))
+        if abs(value - self._pulse) > 0.004:
+            self._pulse = value
+            self.update()
+
+    pulse = Property(float, pulse_value, set_pulse)
+
+    def _paint_link_bar(self, p: QPainter) -> None:
+        h = self.height()
+        if h <= 18:
+            return
+        if self._link == "offline":
+            bar = QColor("#CBD5E1")
+            alpha = 255
+        elif self._link == "connecting":
+            bar = QColor(self._color)
+            alpha = int(70 + 170 * self._pulse)
+        else:
+            bar = QColor(self._color)
+            alpha = 255
+        bar.setAlpha(alpha)
+        bar_rect = QRectF(1.4, 9.0, 3.2, max(1.0, h - 18.0))
+        p.setPen(Qt.NoPen)
+        p.setBrush(bar)
+        p.drawRoundedRect(bar_rect, 1.6, 1.6)
 
     def progress_value(self) -> float:
         return self._progress
@@ -162,17 +198,17 @@ class CardBorder(QWidget):
         self.update()
 
     def paintEvent(self, _event) -> None:
-        alpha = self._progress
-        if alpha <= 0.004:
-            return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        color = QColor("#2F6FED") if self._editing else QColor(self._color)
-        color.setAlpha(int(235 * alpha))
-        rect = QRectF(self.rect()).adjusted(1.1, 1.1, -1.1, -1.1)
-        p.setPen(QPen(color, 1.6))
-        p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(rect, 9.6, 9.6)
+        self._paint_link_bar(p)
+        alpha = self._progress
+        if alpha > 0.004:
+            color = QColor("#2F6FED") if self._editing else QColor(self._color)
+            color.setAlpha(int(235 * alpha))
+            rect = QRectF(self.rect()).adjusted(1.1, 1.1, -1.1, -1.1)
+            p.setPen(QPen(color, 1.6))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(rect, 9.6, 9.6)
         p.end()
 
 
@@ -1465,6 +1501,13 @@ class DeviceCard(QFrame):
         self._hover_anim = QPropertyAnimation(self._border, b"progress", self)
         self._hover_anim.setDuration(150)
         self._hover_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._link_mode = "offline"
+        self._pulse = QPropertyAnimation(self._border, b"pulse", self)
+        self._pulse.setDuration(900)
+        self._pulse.setStartValue(0.0)
+        self._pulse.setEndValue(1.0)
+        self._pulse.setEasingCurve(QEasingCurve.InOutSine)
+        self._pulse.setLoopCount(-1)
 
         self.drag_handle = DragHandle(self)
         self.source_btn = QToolButton(self)
@@ -1549,14 +1592,21 @@ class DeviceCard(QFrame):
         self.menu_btn.setObjectName("cardMenu")
         self.menu_btn.setIcon(icon("more", "#667085", 16))
         self.menu_btn.setIconSize(QSize(16, 16))
-        self.menu_btn.setFixedSize(24, 24)
+        self.menu_btn.setFixedSize(20, 20)
+        self.menu_btn.setIconSize(QSize(15, 15))
         self.menu_btn.setAutoRaise(True)
         self.menu_btn.setCursor(Qt.PointingHandCursor)
         self.menu_btn.setToolTip("更多")
         self.menu_btn.setPopupMode(QToolButton.InstantPopup)
         self.menu_btn.setStyleSheet(
-            "QToolButton#cardMenu::menu-indicator { image: none; width: 0; height: 0; }"
+            "QToolButton#cardMenu { border:none; background:transparent;"
+            " border-radius:5px; padding:0; }"
+            "QToolButton#cardMenu:hover { background:#F2F4F7; }"
+            "QToolButton#cardMenu:pressed { background:#E9EEF5; }"
+            "QToolButton#cardMenu::menu-indicator { image: none;"
+            " width: 0; height: 0; }"
         )
+        self.menu_btn.pressed.connect(self._silence_menu_tooltip)
         self._build_card_menu()
 
         self.setpoint_box = SetpointEditor(
@@ -1635,6 +1685,7 @@ class DeviceCard(QFrame):
 
     def leaveEvent(self, event) -> None:
         super().leaveEvent(event)
+        self._restore_menu_tooltip()
         if not self._editing:
             self._animate_border(0.0)
 
@@ -1676,11 +1727,12 @@ class DeviceCard(QFrame):
         else:
             top.addWidget(self.identity, 1)
         top.addWidget(self.status_badge)
+        top.addWidget(self.menu_btn)
         if not self.is_grid:
+            # Right-most: the grip is a permanent, quiet affordance.
             top.addWidget(self.drag_handle)
         else:
             self.drag_handle.setVisible(False)
-        top.addWidget(self.menu_btn)
         self._top_row = top
         layout.addLayout(top)
 
@@ -1714,10 +1766,10 @@ class DeviceCard(QFrame):
         top_meta.addSpacing(5)
         top_meta.addWidget(wind_icon)
         top_meta.addWidget(self.velocity_label)
-        # Temperature/velocity sit between the identity and the grip.
-        insert_at = self._top_row.indexOf(self.drag_handle)
+        # Temperature/velocity sit between the identity and the two buttons.
+        insert_at = self._top_row.indexOf(self.menu_btn)
         if insert_at < 0:
-            insert_at = max(0, self._top_row.count() - 1)
+            insert_at = max(0, self._top_row.count() - 2)
         self._top_row.insertLayout(insert_at, top_meta)
         self._meta_row = top_meta
 
@@ -1941,6 +1993,19 @@ class DeviceCard(QFrame):
             "点击表头选择来源；Esc 取消" if active else "选择来源列"
         )
 
+    def _silence_menu_tooltip(self) -> None:
+        """A clicked menu must not pop its tooltip over the popup."""
+        from PySide6.QtWidgets import QToolTip
+
+        QToolTip.hideText()
+        self.menu_btn.setToolTip("")
+        self._tooltip_muted = True
+
+    def _restore_menu_tooltip(self) -> None:
+        if getattr(self, "_tooltip_muted", False):
+            self._tooltip_muted = False
+            self.menu_btn.setToolTip("更多")
+
     def _sync_gas_width(self) -> None:
         """Keep the gas name from being clipped by the card edge."""
         text = self.gas_button.text() or "气体"
@@ -2006,7 +2071,21 @@ class DeviceCard(QFrame):
         self.state.setStyleSheet(f"background:{color}; border-radius:5px;")
         self.state.setToolTip(tooltip)
 
+    def set_link_state(self, mode: str) -> None:
+        """Drive the coloured side bar: online / offline / connecting."""
+        if mode == self._link_mode:
+            return
+        self._link_mode = mode
+        self._border.set_link(mode)
+        if mode == "connecting":
+            self._border.set_pulse(0.0)
+            self._pulse.start()
+        else:
+            self._pulse.stop()
+            self._border.set_pulse(1.0)
+
     def set_connecting(self) -> None:
+        self.set_link_state("connecting")
         self._set_state_dot("#316CF4", "正在连接")
         self.status_badge.setVisible(False)
         self.status_badge.setText("● 连接中")
@@ -2041,6 +2120,12 @@ class DeviceCard(QFrame):
         dot = tone_colors.get(state.status_tone, "#98A2B3")
         self._set_state_dot(dot, state.status_text + ("\n" + "\n".join(state.alarms)
                                                      if state.alarms else ""))
+        if not state.online:
+            self.set_link_state("offline")
+        elif state.status_tone == "connecting":
+            self.set_link_state("connecting")
+        else:
+            self.set_link_state("online")
         badge_tone = {"ok": "ok", "warn": "warn", "error": "error",
                       "connecting": "info", "muted": "muted"}.get(state.status_tone)
         if badge_tone:

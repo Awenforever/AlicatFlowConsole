@@ -75,12 +75,13 @@ def dim_color(hex_color: str, amount: float = 0.42) -> str:
 
 
 def card_style(color: str, editing: bool = False) -> str:
-    border = f"2px solid {color}" if editing else "1px solid #E9EEF4"
+    # The device colour lives in the animated side bar (CardBorder), not in
+    # the frame: the bar doubles as the link-state indicator.
+    border = "1px solid #E9EEF4"
     return f"""
         QFrame#deviceCard {{
             background: #FFFFFF;
             border: {border};
-            border-left: 2px solid {color};
             border-radius: 10px;
         }}
         QLabel {{ background: transparent; }}
