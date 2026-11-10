@@ -13,7 +13,7 @@ from typing import Any
 
 from PySide6.QtCore import (
     QEasingCurve, QFileSystemWatcher, QMimeData, QPoint, QPointF,
-    QPropertyAnimation, QRect, QEvent, QParallelAnimationGroup,
+    Property, QPropertyAnimation, QRect, QEvent, QParallelAnimationGroup,
     QSequentialAnimationGroup, QRectF, QSize, Qt, QTimer, QVariantAnimation,
     Signal,
 )
@@ -98,12 +98,14 @@ def _fmt(value: float | None, digits: int = 3) -> str:
 
 
 class DragHandle(QWidget):
+    """Compact six-dot grip; borderless, always occupies its slot."""
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setCursor(Qt.OpenHandCursor)
         self.setToolTip("拖动排序")
         self.setMouseTracking(True)
-        self.setFixedSize(8, 18)
+        self.setFixedSize(18, 18)
         self.setAttribute(Qt.WA_Hover, True)
         self._hover = False
 
@@ -118,9 +120,60 @@ class DragHandle(QWidget):
         super().leaveEvent(event)
 
     def paintEvent(self, _event) -> None:
-        # The reference cards keep their surface clean; the narrow left edge
-        # remains an invisible drag affordance with a cursor/tooltip.
-        return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#98A2B3" if self._hover else "#C6CDD8"))
+        for row in range(3):
+            for col in range(2):
+                p.drawEllipse(QPointF(6.0 + col * 5.0, 5.0 + row * 4.5), 1.15, 1.15)
+        p.end()
+
+
+class CardBorder(QWidget):
+    """Animated rounded ring painted over a card.
+
+    Re-applying a stylesheet on hover/focus re-polishes the whole card and
+    every child, which stutters on entry into the setpoint editor.  Painting
+    a single rounded rect is cheap, so the ring can animate smoothly.
+    """
+
+    def __init__(self, parent, color: str):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self._color = QColor(color)
+        self._progress = 0.0
+        self._editing = False
+
+    def progress_value(self) -> float:
+        return self._progress
+
+    def set_progress(self, value: float) -> None:
+        value = max(0.0, min(1.0, float(value)))
+        if abs(value - self._progress) > 0.002:
+            self._progress = value
+            self.update()
+
+    progress = Property(float, progress_value, set_progress)
+
+    def set_editing(self, active: bool) -> None:
+        self._editing = bool(active)
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        alpha = self._progress
+        if alpha <= 0.004:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        color = QColor("#2F6FED") if self._editing else QColor(self._color)
+        color.setAlpha(int(235 * alpha))
+        rect = QRectF(self.rect()).adjusted(1.1, 1.1, -1.1, -1.1)
+        p.setPen(QPen(color, 1.6))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(rect, 9.6, 9.6)
+        p.end()
 
 
 class ViewToggleButton(QToolButton):
@@ -1266,22 +1319,20 @@ class SetpointEditor(QWidget):
         self.setFixedWidth(68)
         if plain:
             self.input.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-            # Typography with a quiet field outline: the value stays readable
-            # but the operator can see it is editable.
+            # Read as typography, never as a form field: the caret is the
+            # only cue that it can be edited.
+            self.input.setCursor(Qt.IBeamCursor)
             self.input.setStyleSheet(
                 "QLineEdit#setpointInput {"
                 " font-size:12px; font-weight:600;"
                 " font-family:'Cascadia Mono','Consolas',monospace;"
-                " color:#182235; background:#FBFCFE;"
-                " border:1px solid #E4E7EC; border-radius:5px;"
-                " padding:0 4px; }"
-                "QLineEdit#setpointInput:hover { border-color:#C7D2E0; }"
+                " color:#182235; background:transparent; border:none;"
+                " padding:0; }"
                 "QLineEdit#setpointInput:focus {"
-                " border:1px solid #316CF4; border-radius:5px;"
-                " background:#FFFFFF; padding:0 4px;"
+                " background:transparent; border:none; padding:0;"
                 " selection-background-color:#2F6FED; selection-color:#FFFFFF; }"
                 "QLineEdit#setpointInput:disabled { color:#98A2B3;"
-                " background:#F8FAFC; border-color:#EAECF0; }"
+                " background:transparent; }"
             )
 
     def set_value(self, value: float | None, decimals: int | None = None) -> None:
@@ -1298,11 +1349,9 @@ class SetpointEditor(QWidget):
                 "" if value is None else f"{value:.{self.decimals}f}"
             )
         if self._plain:
-            # Padding (4+4) and the 1 px border must fit as well, otherwise
-            # Qt scrolls the text and the leading digit disappears.
-            width = max(56, self.input.fontMetrics().horizontalAdvance(
+            width = max(48, self.input.fontMetrics().horizontalAdvance(
                 self.input.text() or "0.000"
-            ) + 14)
+            ) + 4)
             self.input.setFixedWidth(width)
             self.setFixedWidth(width + 2)
         self.input.setToolTip(f"设定值（{self.unit}）· Enter 确认")
@@ -1332,7 +1381,7 @@ class RoleEmoji(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._role = "unknown"
-        self.setFixedSize(15, 16)
+        self.setFixedSize(17, 19)
 
     def set_role(self, role: str) -> None:
         self._role = role if role in ("fuel", "diluent", "coflow") else ""
@@ -1342,6 +1391,7 @@ class RoleEmoji(QWidget):
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        p.scale(self.width() / 15.0, self.height() / 16.0)
         p.setPen(Qt.NoPen)
         if self._role == "fuel":
             p.setBrush(QColor("#F97316"))
@@ -1408,6 +1458,13 @@ class DeviceCard(QFrame):
         self.setObjectName("deviceCard")
         self.setStyleSheet(card_style(self.color))
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setAttribute(Qt.WA_Hover, True)
+        # Hover/edit ring lives on an overlay: no stylesheet churn per event.
+        self._border = CardBorder(self, self.color)
+        self._border.setGeometry(self.rect())
+        self._hover_anim = QPropertyAnimation(self._border, b"progress", self)
+        self._hover_anim.setDuration(150)
+        self._hover_anim.setEasingCurve(QEasingCurve.OutCubic)
 
         self.drag_handle = DragHandle(self)
         self.source_btn = QToolButton(self)
@@ -1574,24 +1631,41 @@ class DeviceCard(QFrame):
 
     def enterEvent(self, event) -> None:
         super().enterEvent(event)
-        if hasattr(self, "drag_handle"):
-            self.drag_handle.setVisible(True)
+        self._animate_border(1.0)
 
     def leaveEvent(self, event) -> None:
         super().leaveEvent(event)
-        if hasattr(self, "drag_handle"):
-            self.drag_handle.setVisible(False)
+        if not self._editing:
+            self._animate_border(0.0)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        border = getattr(self, "_border", None)
+        if border is not None:
+            border.setGeometry(self.rect())
+            border.raise_()
+
+    def _animate_border(self, target: float) -> None:
+        if self._editing:
+            target = 1.0
+        anim = getattr(self, "_hover_anim", None)
+        if anim is None:
+            return
+        anim.stop()
+        anim.setStartValue(self._border.progress)
+        anim.setEndValue(target)
+        anim.start()
 
     def _build_top(self, layout: QVBoxLayout) -> None:
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(6)
-        top.addWidget(self.drag_handle)
-        self.drag_handle.setVisible(False)
-        top.addWidget(self.state)
-        top.addWidget(self.gas_button)
+        # Role mark sits left of the gas name, like a category glyph.
         self.role_emoji = RoleEmoji()
         top.addWidget(self.role_emoji)
+        top.addWidget(self.gas_button)
+        # The status dot is gone; offline/alert states use the text badge.
+        self.state.setVisible(False)
         self.status_badge.setVisible(False)
         self.status_badge.setFixedHeight(18)
         if self.is_grid:
@@ -1602,6 +1676,10 @@ class DeviceCard(QFrame):
         else:
             top.addWidget(self.identity, 1)
         top.addWidget(self.status_badge)
+        if not self.is_grid:
+            top.addWidget(self.drag_handle)
+        else:
+            self.drag_handle.setVisible(False)
         top.addWidget(self.menu_btn)
         self._top_row = top
         layout.addLayout(top)
@@ -1636,7 +1714,11 @@ class DeviceCard(QFrame):
         top_meta.addSpacing(5)
         top_meta.addWidget(wind_icon)
         top_meta.addWidget(self.velocity_label)
-        self._top_row.insertLayout(self._top_row.count() - 1, top_meta)
+        # Temperature/velocity sit between the identity and the grip.
+        insert_at = self._top_row.indexOf(self.drag_handle)
+        if insert_at < 0:
+            insert_at = max(0, self._top_row.count() - 1)
+        self._top_row.insertLayout(insert_at, top_meta)
         self._meta_row = top_meta
 
         body = QHBoxLayout()
@@ -1690,6 +1772,9 @@ class DeviceCard(QFrame):
         self.trend.setMinimumHeight(44)
         self.trend.setMaximumHeight(16777215)
         self.trend.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        # Breathing room so the axis labels never read as part of the
+        # setpoint column.
+        body.addSpacing(10)
         body.addWidget(self.trend, 1)
         root.addLayout(body)
         root.addWidget(self.alert)
@@ -1716,19 +1801,17 @@ class DeviceCard(QFrame):
         self.setpoint_box.setFixedHeight(24)
         self.setpoint_box.set_plain(True)
         self.setpoint_box.setVisible(True)
+        self.setpoint_box.input.setCursor(Qt.IBeamCursor)
         self.setpoint_box.input.setStyleSheet(
             "QLineEdit#setpointInput {"
             " font-size:14px; font-weight:600;"
             " font-family:'Cascadia Mono','Consolas',monospace;"
-            " color:#182235; background:#FBFCFE;"
-            " border:1px solid #E4E7EC; border-radius:5px; padding:0 4px; }"
-            "QLineEdit#setpointInput:hover { border-color:#C7D2E0; }"
+            " color:#182235; background:transparent; border:none; padding:0; }"
             "QLineEdit#setpointInput:focus {"
-            " border:1px solid #316CF4; border-radius:5px;"
-            " background:#FFFFFF; padding:0 4px;"
+            " background:transparent; border:none; padding:0;"
             " selection-background-color:#2F6FED; selection-color:#FFFFFF; }"
             "QLineEdit#setpointInput:disabled { color:#98A2B3;"
-            " background:#F8FAFC; border-color:#EAECF0; }"
+            " background:transparent; }"
         )
         self.setpoint_box.input.setFixedWidth(88)
         self.setpoint_box.setFixedWidth(90)
@@ -1841,7 +1924,8 @@ class DeviceCard(QFrame):
         if active == self._editing:
             return
         self._editing = active
-        self.setStyleSheet(card_style(self._accent, editing=active))
+        self._border.set_editing(active)
+        self._animate_border(1.0 if active or self.underMouse() else 0.0)
         if active:
             self.setpoint_box.input.selectAll()
 

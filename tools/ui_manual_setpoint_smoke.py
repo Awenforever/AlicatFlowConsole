@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QApplication
 from alicat_console.config import load_config
 from alicat_console.ui.fonts import install_chinese_font
 from alicat_console.ui.main_window import MainWindow
+from alicat_console.ui.theme import card_style
 
 
 def main() -> int:
@@ -33,7 +34,9 @@ def main() -> int:
         editor.input.setFocus()
         app.processEvents()
         result["focus"] = editor.input.hasFocus()
-        result["card_border"] = "#2F6FED" in card.styleSheet()
+        # The edit ring is an overlay now, so no stylesheet is re-applied.
+        result["card_border"] = bool(card._editing and card._border._editing)
+        result["stylesheet_untouched"] = card.styleSheet() == card_style(card._accent)
         result["status"] = win.state_label.text()
         result["shortcuts_disabled"] = not any(
             s.isEnabled() for s in win._navigation_shortcuts
@@ -59,6 +62,7 @@ def main() -> int:
         ok = (
             result.get("focus") is True
             and result.get("card_border") is True
+            and result.get("stylesheet_untouched") is True
             and "手动设定" in result.get("status", "")
             and result.get("shortcuts_disabled") is True
             and result.get("check_icon") is True

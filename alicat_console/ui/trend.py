@@ -17,6 +17,18 @@ from PySide6.QtWidgets import QSizePolicy, QWidget
 from .theme import dim_color, mix_with_white
 
 
+def _axis_text(value: float) -> str:
+    """Compact axis label: no trailing zeros, sane width for a 34 px gutter."""
+    magnitude = abs(value)
+    if magnitude >= 1000:
+        return f"{value:.0f}"
+    if magnitude >= 100:
+        return f"{value:.1f}"
+    if magnitude >= 10:
+        return f"{value:.1f}"
+    return f"{value:.2f}"
+
+
 @dataclass(frozen=True)
 class TrendPoint:
     t: float
@@ -342,14 +354,25 @@ class FlowTrendChart(QWidget):
         values = self._range_values()
         low, high = self._range(values)
         x0, x1 = self._window()
-        # A sparkline-style plot: no axis gutter, no in-chart caption.  The
-        # window length lives in the tooltip so the curve keeps the space.
-        plot = QRectF(4.0, 5.0, max(1.0, w - 8.0), max(1.0, h - 12.0))
+        # Slim value gutter: the range endpoints, the unit-free numbers an
+        # operator actually compares against the readout.
+        font = QFont("Cascadia Mono", 7)
+        p.setFont(font)
+        gutter = 34.0
+        label_color = QColor("#AEB8C6")
+        plot = QRectF(gutter, 6.0, max(1.0, w - gutter - 5.0),
+                      max(1.0, h - 13.0))
         span = max(1e-9, high - low)
 
         p.setPen(QPen(QColor("#EDF1F6"), 1.0))
         p.drawLine(QPointF(plot.left(), plot.bottom()),
                    QPointF(plot.right(), plot.bottom()))
+        p.setPen(label_color)
+        for value, y in ((high, plot.top()), (low, plot.bottom())):
+            p.drawText(
+                QRectF(0.0, y - 6.0, gutter - 4.0, 12.0),
+                Qt.AlignRight | Qt.AlignVCenter, _axis_text(value),
+            )
 
         actual = self._line_points(plot, x0, x1, low, high)
         p.save()
