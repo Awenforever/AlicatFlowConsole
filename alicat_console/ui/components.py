@@ -161,6 +161,9 @@ class TooltipPopup(QWidget):
     def show_text(self, text: str, global_pos) -> None:
         self.label.setText(text)
         self.label.setFixedSize(self._measure(text))
+        # A tooltip window keeps its previous size unless we re-adjust it:
+        # that is why a short text used to inherit the previous box width.
+        self.adjustSize()
         screen = QApplication.screenAt(global_pos) or QApplication.primaryScreen()
         area = screen.availableGeometry()
         x = global_pos.x() + 14

@@ -197,13 +197,15 @@ class UnitButton(QToolButton):
         self.setFocusPolicy(Qt.NoFocus)
         self.setStyleSheet(
             "QToolButton#unitButton { border:none; background:transparent;"
-            " font-size:10.4px; color:#667085; padding:0 1px; }"
+            " font-size:11.2px; color:#667085; padding:0 1px; }"
             "QToolButton#unitButton:hover { color:#316CF4; }"
             "QToolButton#unitButton::menu-indicator { width:7px; }"
         )
         self.setToolTip("选择单位")
         menu = QMenu(self)
         menu.setStyleSheet(POPUP_STYLE)
+        menu.aboutToShow.connect(self._mute_tooltip)
+        menu.aboutToHide.connect(self._unmute_tooltip)
         for name in ("SCCM", "SLM", "MLN/min", "mL/min", "L/min"):
             action = menu.addAction(name)
             action.triggered.connect(
@@ -211,6 +213,30 @@ class UnitButton(QToolButton):
             )
         self.setMenu(menu)
         self.setPopupMode(QToolButton.InstantPopup)
+
+    def _mute_tooltip(self) -> None:
+        from PySide6.QtWidgets import QToolTip
+
+        QToolTip.hideText()
+        self._tip_cache = self.toolTip()
+        self.setToolTip("")
+
+    def _unmute_tooltip(self) -> None:
+        # Restore only after the pointer leaves, otherwise the bubble pops
+        # again over the popup that just closed.
+        self._tip_restore_pending = True
+
+    def enterEvent(self, event) -> None:
+        if getattr(self, "_tip_restore_pending", False):
+            self._tip_restore_pending = False
+            self.setToolTip(getattr(self, "_tip_cache", "选择单位"))
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        if getattr(self, "_tip_restore_pending", False):
+            self._tip_restore_pending = False
+            self.setToolTip(getattr(self, "_tip_cache", "选择单位"))
+        super().leaveEvent(event)
 
     def _pick(self, unit: str) -> None:
         self.setText(unit.lower())
@@ -376,9 +402,19 @@ class CardBoard(QWidget):
         super().resizeEvent(event)
         if self.mode == "grid":
             cols = self._columns()
+            self._sync_grid_heights(cols)
             if cols != self._grid_cols:
                 self._grid_cols = cols
                 self._apply_order()
+
+    def _sync_grid_heights(self, cols: int) -> None:
+        """Let grid cards grow with the panel instead of only widening."""
+        spacing = 8
+        cell = (self.width() - (cols - 1) * spacing) / max(1, cols)
+        height = int(max(160, min(252, cell * 0.62)))
+        for card in self.cards.values():
+            if card.height() != height:
+                card.set_grid_height(height)
 
     def add_card(self, card: "DeviceCard") -> None:
         self.cards[card.device.id] = card
@@ -505,7 +541,7 @@ class CardBoard(QWidget):
             self._apply_order(animate=True)
 
     def eventFilter(self, obj, event) -> bool:
-        if isinstance(obj, DragHandle) and self.mode == "list":
+        if isinstance(obj, DragHandle):
             etype = event.type()
             if (etype == event.Type.MouseButtonPress
                     and event.button() == Qt.LeftButton):
@@ -720,7 +756,7 @@ def _nameplate_detail(device) -> str:
 class RowIndicator(QWidget):
     """Small rounded marker that slides between the selected condition rows."""
 
-    def __init__(self, parent=None, color: str = "#245FD8"):
+    def __init__(self, parent=None, color: str = "#6366F1"):
         super().__init__(parent)
         self._color = QColor(color)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
@@ -1419,14 +1455,14 @@ class FlowGauge(QWidget):
         font.setBold(False)
         painter.setFont(font)
         painter.setPen(QColor("#98A2B3"))
-        font.setPointSizeF(19 if w < 250 else 21)
+        font.setPointSizeF(21 if w < 250 else 23)
         font.setBold(True)
         painter.setFont(font)
         painter.setPen(QColor(self.color))
         actual_text = "—" if self.actual is None else _fmt(self.actual, 1)
         painter.drawText(QRectF(0, cy - 34, w, 30), Qt.AlignCenter, actual_text)
 
-        font.setPointSizeF(8.0 if w < 250 else 8.5)
+        font.setPointSizeF(9.5 if w < 250 else 10.5)
         font.setBold(False)
         painter.setFont(font)
         painter.setPen(QColor("#667085"))
@@ -1569,8 +1605,7 @@ class SetpointEditor(QWidget):
             self.input.setCursor(Qt.IBeamCursor)
             self.input.setStyleSheet(
                 "QLineEdit#setpointInput {"
-                " font-size:12px; font-weight:600;"
-                " font-family:'Cascadia Mono','Consolas',monospace;"
+                " font-size:13px; font-weight:600;"
                 " color:#182235; background:transparent; border:none;"
                 " padding:0; }"
                 "QLineEdit#setpointInput:focus {"
@@ -1789,7 +1824,8 @@ class DeviceCard(QFrame):
         self.gas_button.setToolTip("选择气体")
         self.gas_button.setStyleSheet(
             "QToolButton#gasButton { border:none; background:transparent;"
-            " font-weight:700; font-size:16.5px; color:#182235; padding:0 1px; }"
+            " font-weight:700; font-size:17px; color:#182235; padding:0 1px; }"
+            "QToolButton#gasButton:hover { color:#316CF4; }"
             "QToolButton#gasButton::menu-indicator { width:9px; }"
         )
         self._build_gas_menu(device)
@@ -1803,7 +1839,7 @@ class DeviceCard(QFrame):
         self.identity = ElidedLabel(
             f"Unit {device.unit_id}" if self.is_grid else self._identity_text
         )
-        self.identity.setStyleSheet("font-size:10.4px; color:#98A2B3;")
+        self.identity.setStyleSheet("font-size:11px; color:#98A2B3;")
         self.identity.setTextInteractionFlags(Qt.NoTextInteraction)
         # Never let a long nameplate widen the card: the tooltip carries the
         # full identity.
@@ -1946,11 +1982,8 @@ class DeviceCard(QFrame):
         actions.setSpacing(2)
         actions.addWidget(self.settings_btn)
         actions.addWidget(self.source_btn)
-        if not self.is_grid:
-            # Right-most: the grip is a permanent, quiet affordance.
-            actions.addWidget(self.drag_handle)
-        else:
-            self.drag_handle.setVisible(False)
+        # Right-most: the grip is a permanent, quiet affordance (both views).
+        actions.addWidget(self.drag_handle)
         top.addLayout(actions)
         self._top_row = top
         layout.addLayout(top)
@@ -1970,13 +2003,13 @@ class DeviceCard(QFrame):
         temp_icon.setPixmap(icon("thermometer", "#EF4444", 12).pixmap(12, 12))
         temp_icon.setFixedSize(13, 13)
         self.temp_label = QLabel("气体温度 —")
-        self.temp_label.setStyleSheet("font-size:11.2px; color:#667085;")
+        self.temp_label.setStyleSheet("font-size:11.8px; color:#667085;")
         self.temp_label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         wind_icon = QLabel()
         wind_icon.setPixmap(icon("wind", "#3B82F6", 12).pixmap(12, 12))
         wind_icon.setFixedSize(13, 13)
         self.velocity_label = QLabel("估算流速 —")
-        self.velocity_label.setStyleSheet("font-size:11.2px; color:#667085;")
+        self.velocity_label.setStyleSheet("font-size:11.8px; color:#667085;")
         self.velocity_label.setSizePolicy(
             QSizePolicy.Fixed, QSizePolicy.Preferred
         )
@@ -2012,7 +2045,7 @@ class DeviceCard(QFrame):
             " font-family:'Cascadia Mono','Consolas',monospace;"
         )
         self.unit = QLabel(self.device.unit.lower())
-        self.unit.setStyleSheet("font-size:10.4px; color:#667085;")
+        self.unit.setStyleSheet("font-size:11.2px; color:#667085;")
         actual_row.addWidget(self.actual)
         actual_row.addWidget(self.unit, 0, Qt.AlignBottom)
         actual_row.addStretch(1)
@@ -2078,7 +2111,7 @@ class DeviceCard(QFrame):
         self.setpoint_box.input.setCursor(Qt.IBeamCursor)
         self.setpoint_box.input.setStyleSheet(
             "QLineEdit#setpointInput {"
-            " font-size:14px; font-weight:600;"
+            " font-size:15.5px; font-weight:600;"
             " font-family:'Cascadia Mono','Consolas',monospace;"
             " color:#182235; background:transparent; border:none; padding:0; }"
             "QLineEdit#setpointInput:focus {"
@@ -2092,7 +2125,7 @@ class DeviceCard(QFrame):
         self.grid_setpoint_unit = UnitButton(self.device.unit)
         self.grid_setpoint_unit.setStyleSheet(
             "QToolButton#unitButton { border:none; background:transparent;"
-            " font-size:8.5px; color:#98A2B3; padding:0 1px; }"
+            " font-size:9.5px; color:#98A2B3; padding:0 1px; }"
             "QToolButton#unitButton:hover { color:#316CF4; }"
             "QToolButton#unitButton::menu-indicator { width:7px; }"
         )
@@ -2109,7 +2142,7 @@ class DeviceCard(QFrame):
             if self.device.full_scale > 0 else ""
         )
         self.grid_range.setStyleSheet(
-            "font-size:8.5px; color:#B0BAC9; padding-top:3px;"
+            "font-size:9.5px; color:#B0BAC9; padding-top:2px;"
         )
         scale_row.addWidget(self.grid_range, 0)
         root.addLayout(scale_row)
@@ -2123,12 +2156,12 @@ class DeviceCard(QFrame):
         temp_icon.setPixmap(icon("thermometer", "#EF4444", 10).pixmap(10, 10))
         temp_icon.setFixedSize(11, 11)
         self.temp_label = QLabel("气体温度 —")
-        self.temp_label.setStyleSheet("font-size:8.5px; color:#667085;")
+        self.temp_label.setStyleSheet("font-size:9.5px; color:#667085;")
         wind_icon = QLabel()
         wind_icon.setPixmap(icon("wind", "#3B82F6", 10).pixmap(10, 10))
         wind_icon.setFixedSize(11, 11)
         self.velocity_label = QLabel("估算流速 —")
-        self.velocity_label.setStyleSheet("font-size:8.5px; color:#667085;")
+        self.velocity_label.setStyleSheet("font-size:9.5px; color:#667085;")
         meta_row.addStretch(1)
         meta_row.addWidget(temp_icon)
         meta_row.addWidget(self.temp_label)
@@ -2149,8 +2182,8 @@ class DeviceCard(QFrame):
         hint = layout.sizeHint().height() if layout is not None else 0
         if self.is_grid:
             self.setMinimumWidth(206)
-            self.setMaximumWidth(360)
-            self.setFixedHeight(max(160, hint))
+            self.setMaximumWidth(460)
+            self.setFixedHeight(getattr(self, "_grid_height", 0) or max(160, hint))
             return
         # Hard-coded heights squeezed the readout at 150 % Windows scaling.
         self.setFixedHeight(max(116, hint))
@@ -2308,6 +2341,11 @@ class DeviceCard(QFrame):
     def _set_state_dot(self, color: str, tooltip: str) -> None:
         self.state.setStyleSheet(f"background:{color}; border-radius:5px;")
         self.state.setToolTip(tooltip)
+
+    def set_grid_height(self, height: int) -> None:
+        self._grid_height = max(120, int(height))
+        self._height_key = None
+        self.setFixedHeight(self._grid_height)
 
     def set_drag_active(self, active: bool) -> None:
         """Visual lift while the card is being reordered in place."""
@@ -2796,7 +2834,7 @@ class MainWindow(QMainWindow):
         self.table.horizontalHeader().sectionClicked.connect(self._on_header_clicked)
         self.table.setStyleSheet(
             "QTableWidget { border:none; background:#FFFFFF;"
-            " gridline-color:transparent; selection-background-color:#E8F1FF;"
+            " gridline-color:transparent; selection-background-color:#EEF1FF;"
             " selection-color:#101828; }"
             "QTableWidget::item { border:none; padding:4px 9px; }"
             "QHeaderView::section { background:#FFFFFF; border:none;"
@@ -2863,7 +2901,7 @@ class MainWindow(QMainWindow):
         rv.setContentsMargins(12, 10, 12, 10)
         rv.setSpacing(7)
         right_header = SectionHeader(
-            "设备监控", "", "device"
+            "MFC 设备监控", "", "mfc"
         )
         self.device_header = right_header
         self.device_count_label = QLabel("0/0 在线")
@@ -3211,10 +3249,27 @@ class MainWindow(QMainWindow):
             self.cards = self.card_board.cards
             if mode in self._dirty_boards:
                 self._build_board(mode)
-            self._update_cards()
+            # A page flip inside a scroll area can leave the new page with a
+            # stale 0-size layout (blank panel until the next resize).
+            for board in self._boards.values():
+                board.setUpdatesEnabled(True)
+            self.card_stack.updateGeometry()
             self.card_board.updateGeometry()
+            self.card_board.show()
+            QTimer.singleShot(0, self._refresh_board_geometry)
+            self._update_cards()
         if adjust_width:
             self._adjust_panel_for_view(mode)
+
+    def _refresh_board_geometry(self) -> None:
+        board = getattr(self, "card_board", None)
+        if board is None:
+            return
+        board.updateGeometry()
+        board.update()
+        for card in board.cards.values():
+            card.updateGeometry()
+            card.update()
 
     def _on_view_toggle(self) -> None:
         mode = "grid" if self.cfg.ui_view_mode == "list" else "list"
@@ -3599,16 +3654,18 @@ class MainWindow(QMainWindow):
             fixed = sum(minimum[c] for c in range(len(minimum))
                         if c not in growable)
             base = sum(max(1, cached[c]) for c in growable)
-            target = max(len(growable) * 28, available - fixed)
+            # Do not crush columns below a readable floor; if the panel is
+            # too narrow the table scrolls instead of showing "...".
+            target = max(len(growable) * 46, available - fixed)
             scale = target / base if base else 1.0
             for col in growable:
-                minimum[col] = max(28, int(round(cached[col] * scale)))
+                minimum[col] = max(46, int(round(cached[col] * scale)))
             # Absorb the rounding error in the last growable column so the
             # table never shows a one-pixel gap or scrollbar.
             drift = available - sum(minimum)
             if drift:
                 last = growable[-1]
-                minimum[last] = max(28, minimum[last] + drift)
+                minimum[last] = max(46, minimum[last] + drift)
         # Apply as one batch: each setColumnWidth otherwise triggers a
         # relayout + repaint, which shows up as grey bands while dragging the
         # splitter quickly.

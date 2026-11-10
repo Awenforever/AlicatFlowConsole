@@ -100,11 +100,11 @@ def round_popup(widget) -> None:
 
     if not isinstance(widget, QWidget):
         return
-    widget.setAttribute(Qt.WA_TranslucentBackground, True)
+    # No translucency: on Windows an unpainted translucent corner shows up
+    # as a black wedge.  A flat opaque window plus rounded QSS reads clean.
+    widget.setAttribute(Qt.WA_TranslucentBackground, False)
+    widget.setAttribute(Qt.WA_NoSystemBackground, False)
     widget.setWindowFlag(Qt.NoDropShadowWindowHint, True)
-    margins = widget.contentsMargins()
-    if margins.isNull():
-        widget.setContentsMargins(6, 6, 6, 6)
 
 
 def install_popup_rounding(app) -> None:
@@ -117,7 +117,7 @@ def install_popup_rounding(app) -> None:
             try:
                 if event.type() == QEvent.Show and getattr(obj, "isWindow", None):
                     if isinstance(obj, QMenu):
-                        round_popup(obj)
+                        obj.setStyleSheet(POPUP_STYLE)
                     elif isinstance(obj, QComboBox):
                         popup = obj.view().window()
                         if popup is not obj:
@@ -249,8 +249,10 @@ GLASS_STYLE = """
         font-size: 10.5px; min-height: 18px;
     }
     QComboBox#deviceFilter { min-width: 82px; }
+    QToolButton#viewFlip:hover { background: #EFF4FF; }
+    QToolButton#viewFlip:pressed { background: #E0EAFF; }
     QToolButton#viewFlip {
-        background: #FFFFFF; border: 1px solid #DCE5F0;
+        background: transparent; border: none; border-radius: 7px;
         border-radius: 8px; padding: 0;
     }
     QToolButton#viewFlip:hover { background: #F2F7FF; border-color: #B9D0F5; }

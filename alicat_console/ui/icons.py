@@ -248,6 +248,16 @@ def _paint(name: str, painter: QPainter, color: str, size: float) -> None:
         p.drawLine(QPointF(6.0, 7.5), QPointF(6.0, 10.5))
         p.drawLine(QPointF(9.0, 6.5), QPointF(9.0, 11.5))
         p.drawLine(QPointF(12.0, 8.0), QPointF(12.0, 10.0))
+    elif name == "mfc":
+        # A mass-flow controller: device body, flow arrow through it.
+        p.drawRoundedRect(QRectF(2.2, 5.0, 9.4, 8.0), 2.0, 2.0)
+        p.drawLine(QPointF(0.8, 9.0), QPointF(2.2, 9.0))
+        p.drawLine(QPointF(11.6, 9.0), QPointF(15.2, 9.0))
+        p.drawLine(QPointF(13.4, 7.2), QPointF(15.2, 9.0))
+        p.drawLine(QPointF(13.4, 10.8), QPointF(15.2, 9.0))
+        p.drawLine(QPointF(5.0, 8.4), QPointF(5.0, 9.6))
+        p.drawLine(QPointF(7.0, 7.6), QPointF(7.0, 10.4))
+        p.drawLine(QPointF(9.0, 8.2), QPointF(9.0, 9.8))
     elif name == "mode":
         p.drawRoundedRect(QRectF(2.2, 3.8, 13.6, 10.4), 1.8, 1.8)
         p.drawLine(QPointF(2.4, 6.5), QPointF(15.6, 6.5))
