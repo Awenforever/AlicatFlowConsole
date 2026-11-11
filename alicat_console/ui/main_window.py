@@ -1984,6 +1984,7 @@ class DeviceCard(QFrame):
     gas_change_requested = Signal(str, str)
     source_change_requested = Signal(str, str, str)
     source_pick_requested = Signal(str)
+    unbind_requested = Signal(str)
     source_drag_started = Signal(str)
     source_drag_moved = Signal(str, QPoint)
     source_drag_finished = Signal(str, QPoint)
@@ -2052,6 +2053,8 @@ class DeviceCard(QFrame):
         self.source_btn.activated.connect(
             lambda: self.source_pick_requested.emit(self.device.id)
         )
+        self.source_btn.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.source_btn.customContextMenuRequested.connect(self._source_menu)
         self.source_btn.drag_started.connect(
             lambda: self.source_drag_started.emit(self.device.id)
         )
@@ -2201,6 +2204,21 @@ class DeviceCard(QFrame):
         self._sync_height()
 
     # ------------------------------------------------------------------
+    def _source_menu(self, pos) -> None:
+        """Right-click on the source icon: rebind, or drop the binding."""
+        menu = QMenu(self)
+        choose = menu.addAction("选择来源列…")
+        choose.triggered.connect(
+            lambda: self.source_pick_requested.emit(self.device.id)
+        )
+        bound = self.mapping is not None and self.mapping.associated
+        unbind = menu.addAction("解除来源列绑定")
+        unbind.setEnabled(bound)
+        unbind.triggered.connect(
+            lambda: self.unbind_requested.emit(self.device.id)
+        )
+        menu.exec(self.source_btn.mapToGlobal(pos))
+
     def _copy_identity(self) -> None:
         QApplication.clipboard().setText(
             f"{self.device.gas or '—'} · Unit {self.device.unit_id}"
@@ -3818,6 +3836,7 @@ class MainWindow(QMainWindow):
         card.gas_change_requested.connect(self.change_device_gas)
         card.source_change_requested.connect(self.change_device_source)
         card.source_pick_requested.connect(self._begin_source_pick)
+        card.unbind_requested.connect(self.unbind_device_source)
         card.source_drag_started.connect(self._on_source_drag_started)
         card.source_drag_moved.connect(self._on_source_drag_moved)
         card.source_drag_finished.connect(self._on_source_drag_finished)
@@ -6052,6 +6071,32 @@ class MainWindow(QMainWindow):
             notes.append(f"单位 {device.unit or '—'} → {unit}")
             device.unit = unit
         return notes
+
+    def unbind_device_source(self, device_id: str) -> None:
+        """Drop a device's source-column binding.
+
+        This is the only way to free a column for another device: a column in
+        use must never be stolen silently, so the transfer is always
+        unbind-then-bind, and both steps are written to the run log.
+        """
+        device = next((d for d in self._devices if d.id == device_id), None)
+        mapping = self._mappings.get(device_id)
+        label = device.label if device else device_id
+        if mapping is None or not mapping.associated:
+            self._append_log("INFO", f"{label}: 没有需要解除的来源列绑定。")
+            return
+        column = mapping.column
+        mapping.associated = False
+        self._persist_config()
+        self._mappings = {
+            m.device_id: m for m in self.cfg.excel.mappings if m.enabled
+        }
+        self._refresh_source_column_colors()
+        self._refresh_cell_styles()
+        self._update_cards()
+        self._append_log(
+            "INFO", f"{label}: 已解除来源列 {column} 的绑定，该列现在可供其他设备使用。"
+        )
 
     def change_device_source(self, device_id: str, column: str, header: str,
                              interactive: bool = True) -> None:
