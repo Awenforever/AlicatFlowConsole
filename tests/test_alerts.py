@@ -96,6 +96,15 @@ class AlertBandTests(unittest.TestCase):
                 os.path.abspath(__file__))), "runtime-cardtest"),
         )
 
+    @staticmethod
+    def _finish_animation(card):
+        """Jump the alert animation to its end (processEvents never advances
+        animations in a headless test loop)."""
+        anim = card._alert_anim
+        if anim is not None and anim.state() == anim.State.Running:
+            anim.setCurrentTime(anim.duration())
+        APP.processEvents()
+
     def _card(self, mode, size):
         card = self.DeviceCard(DEVICE, 0, view_mode=mode)
         if mode == "grid":
@@ -110,22 +119,33 @@ class AlertBandTests(unittest.TestCase):
         APP.processEvents()
         return card
 
-    def test_alert_does_not_change_card_height(self):
+    def test_alert_expands_the_card_only_while_it_is_shown(self):
         for mode, size in (("list", (520, 0)), ("grid", (340, 260))):
             with self.subTest(mode=mode):
                 card = self._card(mode, size)
                 quiet = card.height()
-                card.update_snapshot(snapshot(475.0, gas="N2"), 475.0)  # gas mismatch
-                APP.processEvents()
-                self.assertTrue(card.alert.isVisible())
-                self.assertEqual(card.height(), quiet)
+                self.assertFalse(card.alert_band.isVisible())
+                card.update_snapshot(snapshot(475.0, gas="N2"), 475.0)
+                self.assertIsNotNone(card._alert_anim)
+                self.assertEqual(card._alert_anim.state(),
+                                 card._alert_anim.State.Running)
+                self._finish_animation(card)
+                self.assertEqual(card._alert_extent, 1.0)
                 self.assertTrue(card.alert.fullText())
+                grown = card.height() - quiet
+                self.assertGreaterEqual(grown, 1)
+                self.assertLessEqual(grown, card._alert_band_height() + 1)
+                card.update_snapshot(snapshot(475.0), 475.0)
+                self._finish_animation(card)
+                self.assertEqual(card._alert_extent, 0.0)
+                self.assertEqual(card.height(), quiet)
                 card.deleteLater()
 
     def test_alert_sits_in_the_reserved_bottom_band(self):
         card = self._card("list", (520, 0))
         card.update_snapshot(snapshot(475.0, gas="N2"), 475.0)
         APP.processEvents()
+        self._finish_animation(card)
         band = card.alert_band.geometry()
         self.assertGreater(band.top(), card.height() - 40)
         self.assertEqual(card.alert.parent(), card.alert_band)
@@ -134,8 +154,8 @@ class AlertBandTests(unittest.TestCase):
     def test_grid_view_also_shows_the_alert(self):
         card = self._card("grid", (340, 260))
         card.update_snapshot(snapshot(475.0, gas="N2"), 475.0)
-        APP.processEvents()
-        self.assertTrue(card.alert.isVisible())
+        self._finish_animation(card)
+        self.assertTrue(card.alert_band.isVisible())
         self.assertIn("气体不一致", card.alert.fullText())
         card.deleteLater()
 

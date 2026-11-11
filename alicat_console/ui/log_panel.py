@@ -83,6 +83,7 @@ class LogPanel(QFrame):
         self.setObjectName("logPanel")
         self.entries: list[LogEntry] = []
         self._row_widgets: list[QWidget] = []
+        self._entry_widgets: dict[int, QWidget] = {}
         self.filter = "ALL"
         self.max_entries = 1000
         self.setMinimumHeight(150)
@@ -243,22 +244,33 @@ class LogPanel(QFrame):
         )
         entry = LogEntry(stamp, level, message, success)
         self.entries.append(entry)
-        trimmed = len(self.entries) > self.max_entries
-        if trimmed:
+        if len(self.entries) > self.max_entries:
+            dropped = self.entries[:-self.max_entries]
             self.entries = self.entries[-self.max_entries:]
+            # Drop only the evicted rows.  Rebuilding the whole panel here made
+            # every new line cost a full 1000-row re-render once the cap was
+            # reached, which is what made the level chips feel stuck.
+            for old in dropped:
+                self._drop_row(old)
+            trimmed = False
+        else:
+            trimmed = False
         if trimmed:
             self._render()
-        elif self._matches(entry):
-            if not self._row_widgets:
-                self._render()
-            else:
-                row = self._entry_widget(entry)
-                self._rows.insertWidget(self._rows.count() - 1, row)
-                self._row_widgets.append(row)
-                if self._follow:
-                    QTimer.singleShot(0, self._scroll_to_bottom)
-                    QTimer.singleShot(30, self._scroll_to_bottom)
-                self._update_latest_button()
+        else:
+            visible = self._matches(entry)
+            if len(self.entries) > self.max_rendered:
+                self._drop_row(self.entries[-self.max_rendered - 1])
+            row = self._widget_for(entry)
+            row.setVisible(visible)
+            self._rows.insertWidget(self._rows.count() - 1, row)
+            self._row_widgets.append(row)
+            if getattr(self, "_empty_row", None) is not None:
+                self._empty_row.setVisible(False)
+            if visible and self._follow:
+                QTimer.singleShot(0, self._scroll_to_bottom)
+                QTimer.singleShot(30, self._scroll_to_bottom)
+            self._update_latest_button()
         self._update_tabs()
 
     def _matches(self, entry: LogEntry) -> bool:
@@ -269,30 +281,36 @@ class LogPanel(QFrame):
             return False
         return True
 
-    def _render(self) -> None:
+    def _drop_row(self, entry) -> None:
+        widget = self._entry_widgets.pop(id(entry), None)
+        if widget is None:
+            return
+        if widget in self._row_widgets:
+            self._row_widgets.remove(widget)
+        widget.setParent(None)
+        widget.deleteLater()
+
+    def _widget_for(self, entry) -> QWidget:
+        """Build a row once and reuse it across filter changes."""
+        widget = self._entry_widgets.get(id(entry))
+        if widget is None:
+            widget = self._entry_widget(entry)
+            self._entry_widgets[id(entry)] = widget
+        return widget
+
+    def _clear_rows(self) -> None:
         while self._rows.count():
             item = self._rows.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.setParent(None)
-                widget.deleteLater()
         self._row_widgets = []
-        follow = self._follow
-        visible = [e for e in self.entries if self._matches(e)]
-        if not visible:
-            empty = QLabel("暂无匹配日志" if self.entries else "暂无日志")
-            empty.setAlignment(Qt.AlignCenter)
-            empty.setStyleSheet(
-                "color:#98A2B3; font-size:11px; padding:22px 0;"
-            )
-            self._rows.addWidget(empty)
-        for entry in visible:
-            widget = self._entry_widget(entry)
-            self._rows.addWidget(widget)
-            self._row_widgets.append(widget)
+
+    def _render(self) -> None:
+        self._clear_rows()
+        self._apply_visible()
         self._rows.addStretch(1)
-        if follow:
-            self._follow = True
+        if self._follow:
             QTimer.singleShot(0, self._scroll_to_bottom)
             QTimer.singleShot(30, self._scroll_to_bottom)
         self._update_latest_button()
@@ -466,11 +484,62 @@ class LogPanel(QFrame):
         QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))
 
     def set_filter(self, key: str) -> None:
-        self.filter = key if key in ("ALL", "COND", "INFO", "WARN", "ERROR") else "ALL"
+        new_key = key if key in ("ALL", "COND", "INFO", "WARN", "ERROR") else "ALL"
+        if new_key == self.filter and self._row_widgets:
+            return
+        self.filter = new_key
         for k, button in self.tab_buttons.items():
             button.setChecked(k == self.filter)
-        self._render()
+        self._apply_visible()
         self._update_tabs()
+
+    max_rendered = 400
+
+    def _apply_visible(self) -> None:
+        """Show or hide the existing rows instead of rebuilding the panel.
+
+        Every entry keeps one widget for its whole lifetime, so a filter click
+        is a burst of setVisible() calls rather than a thousand re-parents.
+        """
+        window = self.entries[-self.max_rendered:]
+        window_ids = {id(entry) for entry in window}
+        self._content.setUpdatesEnabled(False)
+        for entry in list(self.entries):
+            if id(entry) in window_ids:
+                continue
+            if id(entry) in self._entry_widgets:      # fell out of the window
+                self._drop_row(entry)
+        hidden = 0
+        shown = 0
+        for entry in window:
+            widget = self._entry_widgets.get(id(entry))
+            if widget is None:
+                widget = self._widget_for(entry)
+                self._rows.insertWidget(self._rows.count() - 1, widget)
+                self._row_widgets.append(widget)
+            matches = self._matches(entry)
+            if widget.isVisible() != matches:
+                widget.setVisible(matches)
+            if matches:
+                shown += 1
+            else:
+                hidden += 1
+        if not shown:
+            if not getattr(self, "_empty_row", None):
+                empty = QLabel("暂无匹配日志" if self.entries else "暂无日志")
+                empty.setAlignment(Qt.AlignCenter)
+                empty.setStyleSheet(
+                    "color:#98A2B3; font-size:11px; padding:22px 0;"
+                )
+                self._empty_row = empty
+                self._rows.insertWidget(self._rows.count() - 1, empty)
+            self._empty_row.setVisible(True)
+        elif getattr(self, "_empty_row", None) is not None:
+            self._empty_row.setVisible(False)
+        self._content.setUpdatesEnabled(True)
+        self._content.update()
+        if self._follow:
+            QTimer.singleShot(0, self._scroll_to_bottom)
 
     def _update_tabs(self) -> None:
         counts = {
@@ -500,6 +569,10 @@ class LogPanel(QFrame):
 
     def clear(self) -> None:
         self.entries.clear()
+        for widget in self._entry_widgets.values():
+            widget.setParent(None)
+            widget.deleteLater()
+        self._entry_widgets.clear()
         self._render()
         self._update_tabs()
 

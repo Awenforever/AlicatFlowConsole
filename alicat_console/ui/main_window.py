@@ -1452,6 +1452,24 @@ class FlowGauge(QWidget):
                                 Qt.SolidLine, Qt.RoundCap))
             painter.drawArc(rect, 180 * 16, -int(self.af * 180 * 16))
 
+        # "Locked on target": a still, breathing halo on the arc tip, plus a
+        # coloured setpoint cap.  No movement, no text, no layout change — the
+        # feedback is one soft pulse so a row of cards stays calm.
+        if self.perfect:
+            ang = math.radians(180 - 180 * self.af)
+            tip = QPointF(cx + radius * math.cos(ang),
+                          cy - radius * math.sin(ang))
+            breath = 0.5 + 0.5 * math.sin(self._phase)
+            halo = QColor(self.device_color)
+            halo.setAlpha(int(26 + 26 * breath))
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(halo)
+            painter.drawEllipse(tip, stroke * 0.95, stroke * 0.95)
+            core = QColor(self.device_color)
+            core.setAlpha(int(120 + 60 * breath))
+            painter.setBrush(core)
+            painter.drawEllipse(tip, stroke * 0.42, stroke * 0.42)
+
         if self.setpoint is not None and self.full_scale > 0:
             angle = math.radians(180 - 180 * self.sf)
             p1 = (cx + (radius - 10) * math.cos(angle),
@@ -1459,13 +1477,17 @@ class FlowGauge(QWidget):
             p2 = (cx + (radius + 4) * math.cos(angle),
                   cy - (radius + 4) * math.sin(angle))
             # Slender needle: a hairline plus a 1.6 px cap.
-            pen = QPen(QColor("#475467"), 0.9)
+            locked = self.perfect
+            pen = QPen(QColor(self.device_color) if locked else QColor("#475467"),
+                       1.1 if locked else 0.9)
             pen.setCapStyle(Qt.RoundCap)
             painter.setPen(pen)
             painter.drawLine(QPointF(*p1), QPointF(*p2))
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor("#344054"))
-            painter.drawEllipse(QPointF(*p2), 1.7, 1.7)
+            painter.setBrush(QColor(self.device_color) if locked
+                             else QColor("#344054"))
+            painter.drawEllipse(QPointF(*p2), 2.1 if locked else 1.7,
+                                2.1 if locked else 1.7)
             # The halo is suppressed near the top of the arc, where it would
             # bloom over the readout caption.
             top_clear = p2[1] > cy - radius * 0.72
@@ -2103,8 +2125,16 @@ class DeviceCard(QFrame):
             "background:#FFFAEB; color:#B54708; border-radius:6px;"
             " padding:1px 7px; font-size:9.5px;"
         )
+        # The band exists but stays collapsed at zero height: the card only
+        # grows while an alert is actually on screen, and the growth is
+        # animated.  Reserving the space up front squeezed the readout.
+        self._alert_extent = 0.0
+        self._alert_target = 0.0
+        self._base_height = 0
+        self._alert_anim: QPropertyAnimation | None = None
         self.alert_band = QWidget(self)
-        self.alert_band.setFixedHeight(17 if self.is_grid else 19)
+        self.alert_band.setMaximumHeight(0)
+        self.alert_band.setVisible(False)
         self.alert_band.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         band_row = QHBoxLayout(self.alert_band)
         band_row.setContentsMargins(0, 0, 0, 0)
@@ -2393,6 +2423,35 @@ class DeviceCard(QFrame):
         root.addWidget(self.alert_band)
         self.telemetry.setVisible(False)
 
+    def _alert_band_height(self) -> int:
+        return 17 if self.is_grid else 19
+
+    def _set_alert_extent(self, value: float) -> None:
+        self._alert_extent = max(0.0, min(1.0, float(value)))
+        band = int(round(self._alert_band_height() * self._alert_extent))
+        self.alert_band.setMaximumHeight(band)
+        self.alert_band.setVisible(band > 0)
+        if self._base_height:
+            self.setFixedHeight(self._base_height + band)
+
+    alert_extent = Property(
+        float, lambda self: self._alert_extent, _set_alert_extent
+    )
+
+    def _animate_alert(self, show: bool) -> None:
+        target = 1.0 if show else 0.0
+        if abs(target - self._alert_target) < 0.001:
+            return
+        self._alert_target = target
+        if self._alert_anim is None:
+            self._alert_anim = QPropertyAnimation(self, b"alert_extent", self)
+            self._alert_anim.setDuration(190)
+            self._alert_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._alert_anim.stop()
+        self._alert_anim.setStartValue(self._alert_extent)
+        self._alert_anim.setEndValue(target)
+        self._alert_anim.start()
+
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
         if not getattr(self, "_shown_once", False):
@@ -2411,10 +2470,12 @@ class DeviceCard(QFrame):
         if self.is_grid:
             self.setMinimumWidth(206)
             self.setMaximumWidth(460)
-            self.setFixedHeight(getattr(self, "_grid_height", 0) or max(160, hint))
+            self._base_height = getattr(self, "_grid_height", 0) or max(160, hint)
+            self._set_alert_extent(self._alert_extent)
             return
         # Hard-coded heights squeezed the readout at 150 % Windows scaling.
-        self.setFixedHeight(max(116, hint))
+        self._base_height = max(116, hint)
+        self._set_alert_extent(self._alert_extent)
 
     def _refresh_role(self) -> None:
         role = (self.device.role or "unknown").strip().lower()
@@ -2704,8 +2765,8 @@ class DeviceCard(QFrame):
         if state.warning_text and state.warning_text not in alert_lines:
             alert_lines.insert(0, state.warning_text)
         has_alert = bool(alert_lines)
-        if self.alert.isVisible() != has_alert:
-            self.alert.setVisible(has_alert)
+        self.alert.setVisible(True)
+        self._animate_alert(has_alert)
         self.alert.setText(" · ".join(alert_lines))
         self.alert.setToolTip("\n".join(alert_lines))
         self.alert.setStyleSheet(
@@ -4341,6 +4402,7 @@ class MainWindow(QMainWindow):
         if not (0 <= row < len(rows)) or rows[row] < 0:
             return
         index = rows[row]
+        previous = self.current_index
         self.select_index(index)
         letter = (
             self._header_source_letters[col]
@@ -4359,6 +4421,10 @@ class MainWindow(QMainWindow):
             return
         if not self.read_only:
             self.apply_current()
+            # apply_current() re-syncs the rail without animation; replay it so
+            # double-click-to-apply animates exactly like a plain selection.
+            if previous != index:
+                self._sync_row_indicator(animate=True, old_row=previous)
 
     def _on_source_item_changed(self, item: QTableWidgetItem) -> None:
         if self._suspend_item_changes:
