@@ -124,7 +124,12 @@ class AlertBandTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 card = self._card(mode, size)
                 quiet = card.height()
-                self.assertFalse(card.alert_band.isVisible())
+                if mode == "grid":
+                    # The strip's slot exists from the start; no alert means
+                    # no text, not a missing slot.
+                    self.assertFalse(card.alert.isVisible())
+                else:
+                    self.assertFalse(card.alert_band.isVisible())
                 card.update_snapshot(snapshot(475.0, gas="N2"), 475.0)
                 self.assertIsNotNone(card._alert_anim)
                 self.assertEqual(card._alert_anim.state(),
@@ -133,12 +138,20 @@ class AlertBandTests(unittest.TestCase):
                 self.assertEqual(card._alert_extent, 1.0)
                 self.assertTrue(card.alert.fullText())
                 grown = card.height() - quiet
-                self.assertGreaterEqual(grown, 1)
-                self.assertLessEqual(grown, card._alert_band_height() + 1)
+                if mode == "grid":
+                    # A tile keeps one height: the alert uses the gap that is
+                    # already there, so nothing on the card moves.
+                    self.assertEqual(grown, 0)
+                    self.assertTrue(card.alert.isVisible())
+                else:
+                    self.assertGreaterEqual(grown, 1)
+                    self.assertLessEqual(grown, card._alert_band_height() + 1)
                 card.update_snapshot(snapshot(475.0), 475.0)
                 self._finish_animation(card)
                 self.assertEqual(card._alert_extent, 0.0)
                 self.assertEqual(card.height(), quiet)
+                if mode == "grid":
+                    self.assertFalse(card.alert.isVisible())
                 card.deleteLater()
 
     def test_alert_sits_in_the_reserved_bottom_band(self):

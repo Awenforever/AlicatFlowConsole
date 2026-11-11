@@ -30,7 +30,8 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFrame,
     QGraphicsOpacityEffect, QGridLayout, QHeaderView, QHBoxLayout, QLabel,
     QLayout, QLineEdit, QMainWindow,
-    QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter,
+    QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpacerItem,
+    QSplitter,
     QStackedWidget,
     QAbstractItemDelegate, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
     QTableWidget, QTableWidgetItem, QToolBar,
@@ -1415,17 +1416,20 @@ class FlowGauge(QWidget):
             return                                  # nothing flowing, no show
         base = QColor(self.tone_color())
         target = self.sf                            # converge on the setpoint
-        count = 16
+        count = 11
         t = self._phase
         for i in range(count):
-            # Constant-rate travel: linear convergence, not ease-in.
-            u = ((t / (math.pi * 2) * 0.55) + i / count) % 1.0
-            travel = u
+            u = ((t / (math.pi * 2) * 0.40) + i / count) % 1.0
+            # Damped convergence: leaves the scale end quickly, then slows as
+            # it approaches the setpoint tick, so the stream settles instead
+            # of sweeping past.
+            travel = 1.0 - (1.0 - u) ** 2.6
             ang = math.pi * (1.0 - target * travel)
             px = math.cos(ang) * radius
             py = -math.sin(ang) * radius
-            # Brownian wobble: two incommensurate sines per axis.
-            wob = stroke * 0.55
+            # Brownian wobble: two incommensurate sines per axis, calmer as
+            # the grain nears the tick.
+            wob = stroke * 0.55 * (1.0 - u) ** 0.6
             jx = wob * (math.sin(t * 2.7 + i * 2.3) * 0.7
                         + math.sin(t * 6.1 + i * 5.1) * 0.3)
             jy = wob * (math.cos(t * 3.3 + i * 1.7) * 0.7
@@ -2453,8 +2457,10 @@ class DeviceCard(QFrame):
             "QLineEdit#setpointInput:disabled { color:#98A2B3;"
             " background:transparent; }"
         )
-        self.setpoint_box.input.setFixedWidth(88)
-        self.setpoint_box.setFixedWidth(90)
+        # No fixed width: set_value() sizes the plain field to its own text,
+        # which is what keeps the number and its unit close together.
+        self.setpoint_box.input.setSizePolicy(QSizePolicy.Fixed,
+                                              QSizePolicy.Fixed)
         self.grid_setpoint_unit = UnitButton(self.device.unit)
         self.grid_setpoint_unit.setStyleSheet(
             "QToolButton#unitButton { border:none; background:transparent;"
@@ -2475,7 +2481,13 @@ class DeviceCard(QFrame):
         # The alert line sits between the setpoint block and the dial: it is
         # information about this reading, not a footer, and it must not steal
         # the bottom edge the operator reads first.
+        # The alert occupies a spacer-sized slot: shown, it takes the space;
+        # hidden, a transparent spacer keeps the same height, so nothing on
+        # the tile moves and no empty strip is painted.
         root.addWidget(self.alert_band)
+        self._alert_spacer = QSpacerItem(0, 0, QSizePolicy.Minimum,
+                                         QSizePolicy.Fixed)
+        root.addSpacerItem(self._alert_spacer)
         # Left: the magnified window. Right column: the full-scale manometer
         # with its full-scale value tucked underneath it.
         self.gauge = FlowGauge(self)
@@ -2494,12 +2506,15 @@ class DeviceCard(QFrame):
         self.grid_range.setStyleSheet(
             "font-size:9.5px; color:#B0BAC9; padding:0;"
         )
-        self.grid_range.setAlignment(Qt.AlignRight | Qt.AlignBottom)
+        # The full-scale value sits on the reading's unit line (upper right),
+        # and the mini dial hangs below it with a little air.
+        self.grid_range.setAlignment(Qt.AlignRight | Qt.AlignTop)
         self.mini = MiniGauge(self)
         self.mini.setMinimumWidth(50)
         self.mini.setMaximumWidth(62)
-        right_col.addWidget(self.mini, 1)
         right_col.addWidget(self.grid_range, 0)
+        right_col.addSpacing(14)
+        right_col.addWidget(self.mini, 1)
         gauge_row.addLayout(right_col, 0)
         root.addLayout(gauge_row, 1)
         meta_row = QHBoxLayout()
@@ -2530,7 +2545,21 @@ class DeviceCard(QFrame):
 
     def _set_alert_extent(self, value: float) -> None:
         self._alert_extent = max(0.0, min(1.0, float(value)))
-        band = int(round(self._alert_band_height() * self._alert_extent))
+        slot = self._alert_band_height()
+        if self.is_grid:
+            # A grid tile keeps one height: the alert strip lives in the gap
+            # that already exists between the setpoint and the dial, and only
+            # its label appears.  Nothing on the card is pushed around.
+            showing = self._alert_extent > 0.5
+            self.alert_band.setFixedHeight(slot if showing else 0)
+            self.alert_band.setVisible(showing)
+            self.alert.setVisible(showing)
+            spacer = getattr(self, "_alert_spacer", None)
+            if spacer is not None:
+                spacer.changeSize(0, 0 if showing else slot,
+                                  QSizePolicy.Minimum, QSizePolicy.Fixed)
+            return
+        band = int(round(slot * self._alert_extent))
         self.alert_band.setMaximumHeight(band)
         self.alert_band.setVisible(band > 0)
         if self._base_height:
@@ -2573,6 +2602,7 @@ class DeviceCard(QFrame):
             self.setMinimumWidth(206)
             self.setMaximumWidth(460)
             self._base_height = getattr(self, "_grid_height", 0) or max(160, hint)
+            self.setFixedHeight(self._base_height)
             self._set_alert_extent(self._alert_extent)
             return
         # Hard-coded heights squeezed the readout at 150 % Windows scaling.
@@ -2893,12 +2923,28 @@ class DeviceCard(QFrame):
         if state.warning_text and state.warning_text not in alert_lines:
             alert_lines.insert(0, state.warning_text)
         has_alert = bool(alert_lines)
+        if self.is_grid:
+            # The tile is narrow: keep the first fault only, and never append
+            # the supply-warning sentence that the list view can afford.
+            short = [line for line in state.alarms] or alert_lines
+            alert_lines = short[:1]
+            has_alert = bool(alert_lines)
         # Text and tone first, animation second: animating an empty amber bar
         # that is then recoloured is what looked like a leftover strip.
         self.alert.setText(" · ".join(alert_lines))
         self.alert.setToolTip("\n".join(alert_lines))
-        self.alert.setVisible(True)
-        self._animate_alert(has_alert)
+        if has_alert:
+            self.alert.setVisible(True)
+            self._animate_alert(True)
+        elif self.is_grid:
+            # A grid tile holds its slot with a spacer, so the label itself
+            # must vanish at once; leaving an empty styled label paints a
+            # coloured strip with no text in it.
+            self._alert_target = 0.0
+            self.alert.setVisible(False)
+            self._set_alert_extent(0.0)
+        else:
+            self._animate_alert(False)
         severe = state.status_tone == "error"
         self.alert.setStyleSheet(
             ("background:#FEECEC; color:#C0322F;" if severe
@@ -3723,8 +3769,12 @@ class MainWindow(QMainWindow):
         if not self._splitter_dragging:
             self._splitter_dragging = True
             self.table.setUpdatesEnabled(False)
+            # Freeze the card board too: every intermediate width otherwise
+            # re-lays out four cards, their gauges and their labels, which is
+            # what made the handle feel stuck.
+            if hasattr(self, "card_board"):
+                self.card_board.setUpdatesEnabled(False)
         self._splitter_settle.start()
-        self._schedule_panel_view_check()
 
     def _end_splitter_drag(self) -> None:
         if not self._splitter_dragging:
@@ -3733,6 +3783,13 @@ class MainWindow(QMainWindow):
         self.table.setUpdatesEnabled(True)
         self._fit_table_columns()
         self.table.viewport().update()
+        if hasattr(self, "card_board"):
+            self.card_board.setUpdatesEnabled(True)
+            self.card_board.updateGeometry()
+            for card in self.card_board.cards.values():
+                card.updateGeometry()
+                card.update()
+        self._schedule_panel_view_check()
 
     def _schedule_panel_view_check(self) -> None:
         timer = getattr(self, "_panel_view_timer", None)
@@ -3875,6 +3932,9 @@ class MainWindow(QMainWindow):
         board.updateGeometry()
         self._dirty_boards.discard(mode)
         self._pending_build = None
+        # The cards were created synchronously, so they have not seen a
+        # snapshot yet; feed them the latest one before anyone looks.
+        self._update_cards()
         self._resume_tooltips()
 
     def _build_step(self) -> None:
@@ -6044,12 +6104,9 @@ class MainWindow(QMainWindow):
         available = dict(self._available_columns)
         header = available.get(letter, header)
         self._cancel_source_pick()
+        # change_device_source() reports its own refusal; announcing success
+        # here made a blocked bind look applied in the run log.
         self.change_device_source(device_id, letter, header)
-        device = next((d for d in self._devices if d.id == device_id), None)
-        self._append_log(
-            "INFO",
-            f"{device.label if device else device_id}: 来源列改为 {letter} · {header}。",
-        )
 
     def _on_manual_editing(self, device_id: str, active: bool) -> None:
         self._manual_edit_active = bool(active)
@@ -6185,7 +6242,7 @@ class MainWindow(QMainWindow):
         )
 
     def change_device_source(self, device_id: str, column: str, header: str,
-                             interactive: bool = True) -> None:
+                             interactive: bool = True) -> bool:
         device = next((d for d in self._devices if d.id == device_id), None)
         # First-order error: a source column belongs to exactly one device.
         # Reporting "量程超限" here would describe a consequence, not the cause.
@@ -6205,7 +6262,7 @@ class MainWindow(QMainWindow):
             )
             self._status_detail = f"来源列 {column} 已被 {label} 占用"
             self._refresh_status()
-            return
+            return False
         mapping = self._mappings.get(device_id)
         previous = (mapping.column, mapping.header, mapping.associated) if mapping else None
         snap = self._last_snapshots.get(device_id)
@@ -6233,7 +6290,7 @@ class MainWindow(QMainWindow):
             if answer == QMessageBox.Cancel:
                 self._append_log("INFO",
                                 f"{device_id}: 已取消切换来源列（设备仍在出流）。")
-                return
+                return False
             apply_after = answer == QMessageBox.Yes
         if mapping is None:
             mapping = MappingConfig(device_id=device_id, column=column, header=header)
@@ -6271,8 +6328,37 @@ class MainWindow(QMainWindow):
             f"快速检查发现 {checked} 个异常单元格。",
         )
         if apply_after and self.worker and not self.read_only and self.conditions:
-            self._append_log("INFO", f"{device_id}: 按新来源列重新应用当前工况。")
-            self.apply_current()
+            self._apply_device_source_value(device_id)
+        return True
+
+    def _apply_device_source_value(self, device_id: str) -> None:
+        """Push one device to the value of its newly bound source column.
+
+        Applying the whole condition here was wrong: the operator changed one
+        device's column, yet every other device was re-validated and unrelated
+        faults (an old unit mismatch on a diluent controller) surfaced as if
+        the rebind had failed.
+        """
+        cond = (self.conditions[self.current_index]
+                if self.conditions else None)
+        if cond is None:
+            return
+        device = next((d for d in self.cfg.devices if d.id == device_id), None)
+        target = cond.targets.get(device_id)
+        if device is None or target is None:
+            self._append_log(
+                "INFO",
+                f"{device_id}: 该工况在此列没有可用数值，未下发。",
+            )
+            return
+        if not math.isfinite(target):
+            self._append_log("WARN", f"{device_id}: 目标值不是有效数字，未下发。")
+            return
+        self._append_log(
+            "INFO",
+            f"{device_id}: 按新来源列下发 {target:g}。",
+        )
+        self.worker.manual_setpoint(device_id, float(target))
 
     def open_device_config(self, device_id: str) -> None:
         device = next((d for d in self.cfg.devices if d.id == device_id), None)
@@ -6949,6 +7035,21 @@ class MainWindow(QMainWindow):
         self.show_toast(toast_text or message, tone, hold_ms)
 
     def _append_log(self, level: str, message: str) -> None:
+        # One line per event: a repeated identical message inside a few
+        # seconds (double dispatch, poll-driven repeats) is the same event,
+        # and printing it twice is what made the log look like it was
+        # flooding.
+        now = time.monotonic()
+        seen = getattr(self, "_log_recent", None)
+        if seen is None:
+            seen = self._log_recent = {}
+        key = (level, message)
+        if now - seen.get(key, -1e9) < 3.0:
+            return
+        seen[key] = now
+        if len(seen) > 400:
+            cutoff = now - 30.0
+            self._log_recent = {k: v for k, v in seen.items() if v >= cutoff}
         stamp = datetime.now().strftime("%H:%M:%S")
         self.session.ui_log(level, message, stamp)
         if hasattr(self, "log_panel"):

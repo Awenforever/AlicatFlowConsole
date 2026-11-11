@@ -332,22 +332,32 @@ class TooltipController(QObject):
     def eventFilter(self, obj, event):
         etype = event.type()
         if etype == QEvent.ToolTip:
+            # Inside a modal dialog the flat popup can land behind the dialog,
+            # so the operator sees nothing.  Hand those to Qt's own tooltip.
+            modal = QApplication.activeModalWidget()
+            widget = QApplication.widgetAt(event.globalPos())
+            if (modal is not None and widget is not None
+                    and modal.isAncestorOf(widget)):
+                return False
             # Native tooltips are replaced by the delayed flat popup.
             self._schedule(event.globalPos())
             return True
         if etype in (QEvent.Enter, QEvent.HoverEnter):
-            # Only a genuinely different anchor dismisses the shown popup;
-            # cancelling on every Enter made the tooltip flash while the
-            # board was being rebuilt under a stationary pointer.
-            if self.popup.isVisible():
-                anchor = self._pending_anchor
-                if anchor is None or anchor is not obj:
-                    self._cancel()
-            self._schedule(QCursor.pos())
+            # Enter fires whenever the layout changes under a stationary
+            # pointer (an alert appearing is enough).  Cancelling here was the
+            # remaining "flash": the popup vanished because a widget moved,
+            # not because the operator left it.
+            if not self.popup.isVisible():
+                self._schedule(QCursor.pos())
         elif etype == QEvent.MouseMove:
+            pos = QCursor.pos()
             if self.popup.isVisible():
+                text = self._text_at(pos)
+                if text and text != self._pending_text:
+                    self._cancel()
+                    self._schedule(pos)
                 return False
-            self._schedule(QCursor.pos())
+            self._schedule(pos)
         elif etype == QEvent.Leave:
             position = QCursor.pos()
             if self._text_at(position):

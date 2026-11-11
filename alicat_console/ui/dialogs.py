@@ -1637,7 +1637,10 @@ class ExcelImportDialog(QDialog):
         self.inherit_btn.setFixedSize(26, 26)
         self.inherit_btn.setAutoRaise(True)
         self.inherit_btn.setCheckable(True)
-        self.inherit_btn.setToolTip("自动继承列")
+        self.inherit_btn.setToolTip(
+            "自动继承列：勾选后，为设备选择来源列时自动读取该列表头声明的"
+            "气体与单位"
+        )
         self.inherit_btn.toggled.connect(self._on_inherit_toggled)
         tab_row.addWidget(self.inherit_btn)
         tab_row.addStretch(1)
