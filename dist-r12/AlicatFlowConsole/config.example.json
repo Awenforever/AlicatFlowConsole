@@ -1,0 +1,154 @@
+{
+  "schema_version": 1,
+  "profile_name": "default",
+  "ports": [
+    {
+      "id": "bus1",
+      "port": "",
+      "vid": "",
+      "pid": "",
+      "serial_number": "",
+      "description": "",
+      "baud": 19200,
+      "timeout_ms": 450,
+      "retries": 2
+    }
+  ],
+  "devices": [
+    {
+      "id": "ch4_main",
+      "label": "CH4 主流量 (500 SCCM)",
+      "gas": "CH4",
+      "port_id": "bus1",
+      "unit_id": "A",
+      "unit": "SCCM",
+      "role": "fuel",
+      "full_scale": 500.0,
+      "max_setpoint": 500.0,
+      "decimals": 4,
+      "gas_check": true,
+      "strict_control_check": false,
+      "enabled": true,
+      "setpoint_index": 4,
+      "notes": "铭牌 MC-L-500 ... CH4；Unit ID/COM 待确认"
+    },
+    {
+      "id": "c2h4_500",
+      "label": "C2H4 (500 SCCM)",
+      "gas": "C2H4",
+      "port_id": "bus1",
+      "unit_id": "B",
+      "unit": "SCCM",
+      "role": "fuel",
+      "full_scale": 500.0,
+      "max_setpoint": 500.0,
+      "decimals": 4,
+      "gas_check": true,
+      "strict_control_check": false,
+      "enabled": true,
+      "setpoint_index": 4,
+      "notes": "铭牌 21-1-02-0-500-500-DB9M-25-KM7100；手写乙烯"
+    },
+    {
+      "id": "n2_250",
+      "label": "N2 稀释剂 (250 SCCM)",
+      "gas": "N2",
+      "port_id": "bus1",
+      "unit_id": "C",
+      "unit": "SCCM",
+      "role": "diluent",
+      "full_scale": 250.0,
+      "max_setpoint": 250.0,
+      "decimals": 4,
+      "gas_check": true,
+      "strict_control_check": false,
+      "enabled": true,
+      "setpoint_index": 4,
+      "notes": "铭牌 21-1-00-1-250-250-25-KM7100；气体待确认"
+    },
+    {
+      "id": "ch4_coflow",
+      "label": "CH4 co-flow (2 SLPM)",
+      "gas": "CH4",
+      "port_id": "bus1",
+      "unit_id": "D",
+      "unit": "SCCM",
+      "role": "coflow",
+      "full_scale": 2000.0,
+      "max_setpoint": 2000.0,
+      "decimals": 4,
+      "gas_check": true,
+      "strict_control_check": false,
+      "enabled": true,
+      "setpoint_index": 4,
+      "notes": "铭牌 21-1-02-1-2:2-25-KM7100，2SLPM CH4；Unit ID/角色待确认"
+    }
+  ],
+  "excel": {
+    "path": "",
+    "layout": "blocked",
+    "sheets": [],
+    "header_token": "序号",
+    "header_row": 1,
+    "data_start_row": 2,
+    "data_end_row": null,
+    "pressure_column": "B",
+    "mixture_column": "C",
+    "sequence_column": "A",
+    "condition_id_column": "",
+    "mappings": [
+      {
+        "device_id": "ch4_main",
+        "column": "H",
+        "header": "CH4 MFC (sccm)",
+        "scale": 1.0,
+        "offset": 0.0,
+        "blank": "error",
+        "enabled": true
+      },
+      {
+        "device_id": "c2h4_500",
+        "column": "I",
+        "header": "C2H4 MFC (sccm)",
+        "scale": 1.0,
+        "offset": 0.0,
+        "blank": "error",
+        "enabled": true
+      },
+      {
+        "device_id": "n2_250",
+        "column": "J",
+        "header": "稀释剂 MFC (slpm)",
+        "scale": 1000.0,
+        "offset": 0.0,
+        "blank": "error",
+        "enabled": true
+      },
+      {
+        "device_id": "ch4_coflow",
+        "column": "K",
+        "header": "co-flow",
+        "scale": 1.0,
+        "offset": 0.0,
+        "blank": "error",
+        "enabled": true
+      }
+    ],
+    "header_signature": ""
+  },
+  "ui_card_order": ["ch4_main", "c2h4_500", "n2_250", "ch4_coflow"],
+  "ui_view_mode": "list",
+  "ui_gauge_tolerance_pct": 2.0,
+  "ui_scan_confirmed": false,
+  "ui_trend_window_s": 60.0,
+  "safety": {
+    "on_failure": "shut_all",
+    "poll_interval_ms": 1000,
+    "verify_tolerance": 0.0,
+    "ramp_seconds": 0.0,
+    "shut_on_exit": "prompt",
+    "max_retries": 2,
+    "require_all_online": true,
+    "hard_shut": false
+  }
+}
