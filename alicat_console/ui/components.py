@@ -1,6 +1,7 @@
 """Reusable shell components: section headers, pills and the status strip."""
 from __future__ import annotations
 
+import time
 from datetime import datetime
 
 from PySide6.QtCore import (
@@ -134,17 +135,19 @@ class TooltipPopup(QWidget):
         # A tool window, never re-parented: parenting it to the main window
         # turned it into an alien widget that Qt stopped compositing, which is
         # why every hint vanished.  Transient-for is handled by the platform.
-        super().__init__(None, Qt.ToolTip | Qt.FramelessWindowHint)
+        # A child of the window under the pointer, not a top-level window: a
+        # tool window gets an OS frame (that is where the hard shadow came
+        # from) and can also be decorated into a stray titled box.
+        super().__init__(None)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 8, 10, 12)
         self.card = QFrame()
         self.card.setObjectName("flatTooltip")
         self.card.setStyleSheet(
             "QFrame#flatTooltip { background:#FFFFFF;"
-            " border:1px solid #E4E7EC; border-radius:8px; }"
+            " border:1px solid #DDE3EC; border-radius:7px; }"
         )
         self.label = QLabel("")
         self.label.setWordWrap(True)
@@ -158,43 +161,42 @@ class TooltipPopup(QWidget):
         card_layout.setContentsMargins(12, 8, 12, 8)
         card_layout.addWidget(self.label)
         outer.addWidget(self.card)
-        shadow = QGraphicsDropShadowEffect(self.card)
-        shadow.setBlurRadius(18)
-        shadow.setOffset(0, 4)
-        shadow.setColor(QColor(16, 24, 40, 42))
-        self.card.setGraphicsEffect(shadow)
+        # No drop shadow at all: the operator asked for a flat card, and a
+        # shadow reads as a smudged border on this UI.
         self._fade = QPropertyAnimation(self, b"windowOpacity", self)
         self._fade.setDuration(110)
 
     def show_text(self, text: str, global_pos) -> None:
         same = (self.isVisible() and self.label.text() == text)
-        # Prefer the window under the pointer: activeWindow() is None whenever
-        # the console is not the focused window, and returning early there is
-        # why every tooltip disappeared.
+        anchor = QApplication.widgetAt(global_pos)
+        modal = QApplication.activeModalWidget()
+        owner = modal or (anchor.window() if anchor is not None else None)
+        if owner is None:
+            owner = QApplication.activeWindow()
+        if owner is None:
+            return
+        if self.parentWidget() is not owner:
+            self.setParent(owner)
         self.label.setText(text)
         self.label.setFixedSize(self._measure(text))
         self.layout().activate()
-        screen = QApplication.screenAt(global_pos) or QApplication.primaryScreen()
-        area = screen.availableGeometry()
-        x = global_pos.x() + 14
-        y = global_pos.y() + 18
-        if x + self.width() > area.right() - 8:
-            x = global_pos.x() - self.width() - 12
-        if y + self.height() > area.bottom() - 8:
-            y = global_pos.y() - self.height() - 12
-        x = max(area.left() + 8, min(x, area.right() - self.width() - 8))
-        y = max(area.top() + 8, min(y, area.bottom() - self.height() - 8))
+        local = owner.mapFromGlobal(global_pos)
+        x = local.x() + 14
+        y = local.y() + 18
+        if x + self.width() > owner.width() - 8:
+            x = local.x() - self.width() - 12
+        if y + self.height() > owner.height() - 8:
+            y = local.y() - self.height() - 12
+        x = max(8, min(x, max(8, owner.width() - self.width() - 8)))
+        y = max(8, min(y, max(8, owner.height() - self.height() - 8)))
         self.move(x, y)
         if same and self.isVisible():
-            # Already showing this text: follow the pointer, do not restart
-            # the fade (that produced a visible 1.0 -> 0.0 -> 1.0 blink).
-            self.setWindowOpacity(1.0)
             self.raise_()
             return
         self.show()
         self.raise_()
         self._fade.stop()
-        self._fade.setStartValue(max(0.0, self.windowOpacity()))
+        self._fade.setStartValue(self.windowOpacity())
         self._fade.setEndValue(1.0)
         self._fade.start()
 
@@ -247,7 +249,7 @@ class TooltipController(QObject):
         self._pending_text = ""
         self._pending_pos = None
         self._pending_anchor = None      # QPointer to the hovered widget
-        self._suspended = 0
+        self._suspended_until = 0.0
         self.popup.owner = self
         app.installEventFilter(self)
 
@@ -282,12 +284,20 @@ class TooltipController(QObject):
         return ""
 
     def suspend(self) -> None:
-        """Hold tooltips off while the board is being rebuilt."""
-        self._suspended += 1
+        """Hold tooltips off briefly while the board is rebuilt.
+
+        A time box, not a counter: a rebuild that returns early would
+        otherwise leave the hold on forever and silently kill every hint.
+        """
+        self._suspended_until = time.monotonic() + 1.5
         self._cancel()
 
     def resume(self) -> None:
-        self._suspended = max(0, self._suspended - 1)
+        self._suspended_until = 0.0
+
+    @property
+    def _suspended(self) -> bool:
+        return time.monotonic() < self._suspended_until
 
     @staticmethod
     def _alive_visible(widget) -> bool:

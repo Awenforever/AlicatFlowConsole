@@ -3250,11 +3250,12 @@ class MainWindow(QMainWindow):
         if app is not None:
             app.setStyleSheet(GLASS_STYLE)
             app.aboutToQuit.connect(self._allow_process_exit)
-            # Native tooltips, styled flat in theme.py.  The custom popup was
-            # a top-level window Windows could decorate — that is the stray
-            # "AlicatFlowConsole" box that kept flashing — and it swallowed
-            # hints whenever its owner lookup failed.
-            app._flat_tooltip_controller = None
+            # The flat popup is back, but as a shadowless child of the window
+            # under the pointer.  Native QToolTip always carries an OS frame
+            # shadow that no stylesheet can remove, which is what the operator
+            # kept seeing as a smudged edge.
+            if getattr(app, "_flat_tooltip_controller", None) is None:
+                app._flat_tooltip_controller = TooltipController(app)
         self.setWindowTitle(f"Alicat 多气体工况控制台 · v{__version__}")
         self.resize(1380, 900)
         self.setMinimumSize(1120, 700)
@@ -6280,24 +6281,38 @@ class MainWindow(QMainWindow):
         if gas and normalize_gas(device.gas or "") != gas:
             notes.append(f"气体 {device.gas or '—'} → {gas}")
             device.gas = gas
-        # The unit must follow what the instrument actually reports: the
-        # header declares what the sheet means, but writing a value into a
-        # device whose scale is different is the one mistake we cannot undo.
-        snap = self._last_snapshots.get(device.id)
-        readback_unit = (snap.unit_label if snap is not None else "") or ""
-        # The sheet is the specification: the card must read in the unit the
-        # sheet declares.  A disagreeing instrument is reported, and the
-        # target is converted on the way out (see _converted_target).
-        target_unit = unit or readback_unit.strip()
-        if target_unit and (device.unit or "").upper() != target_unit.upper():
-            notes.append(f"单位 {device.unit or '—'} → {target_unit}（按表头声明）")
-            device.unit = target_unit.upper()
-        if (readback_unit and unit
-                and readback_unit.strip().upper() != unit.upper()):
-            notes.append(
-                f"设备回读为 {readback_unit}，下发时按 1 {unit} 折算"
-            )
+        # The device's own unit is what the instrument reports, never what the
+        # sheet happens to say: rewriting device.unit would only make the
+        # preflight compare a wish against reality.  The sheet's unit is
+        # honoured by the mapping's conversion factor instead.
+        if unit:
+            factor = self._unit_factor(unit, device.unit)
+            mapping = self._mappings.get(device.id)
+            if factor is None:
+                notes.append(
+                    f"表头单位 {unit} 与设备单位 {device.unit} 无法换算，请人工确认"
+                )
+            elif mapping is not None and abs(mapping.scale - factor) > 1e-9:
+                old = mapping.scale
+                mapping.scale = factor
+                notes.append(
+                    f"换算系数 ×{old:g} → ×{factor:g}"
+                    f"（表头 {unit} → 设备 {device.unit}）"
+                )
         return notes
+
+    @staticmethod
+    def _unit_factor(source: str, target: str) -> float | None:
+        """How many target units one source unit is worth (flow units)."""
+        # Volume flow, in SCCM.
+        to_sccm = {"SCCM": 1.0, "CCM": 1.0, "SLPM": 1000.0, "LPM": 1000.0,
+                   "MLPM": 1.0, "NLPM": 1000.0, "NCCM": 1.0,
+                   "SCMH": 60000.0, "CMM": 1_000_000.0}
+        a = to_sccm.get((source or "").upper())
+        b = to_sccm.get((target or "").upper())
+        if not a or not b:
+            return None
+        return a / b
 
     def unbind_device_source(self, device_id: str) -> None:
         """Drop a device's source-column binding.
@@ -6376,7 +6391,7 @@ class MainWindow(QMainWindow):
             if notes:
                 self._append_log(
                     "INFO",
-                    f"{device.label}: 已按表头同步设备单位/气体（{'；'.join(notes)}）。",
+                    f"{device.label}: 已按表头同步（{'；'.join(notes)}）。",
                 )
                 # The card must show the corrected unit at once, and the change
                 # has to survive a restart — otherwise it looks like nothing
