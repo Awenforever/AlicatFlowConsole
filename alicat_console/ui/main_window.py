@@ -6205,7 +6205,7 @@ class MainWindow(QMainWindow):
         self._update_experiment_stats()
 
     TREND_SPAN_S = 1800.0      # half an hour of trace is plenty
-    TREND_MAX_POINTS = 4000    # hard cap per device, whatever the poll rate
+    TREND_MAX_POINTS = 2400    # hard cap per device, whatever the poll rate
 
     def _trend_capacity(self) -> int:
         poll_s = max(0.05, (self.cfg.safety.poll_interval_ms or 200) / 1000.0)

@@ -218,6 +218,33 @@ def main() -> int:
         os._exit(0)
 
     QTimer.singleShot(1500, lambda: _apply_loop(maybe_apply))
+    if os.environ.get("ALICAT_MEMPROBE_CHURN"):
+        # Interactive workload: the quiet polling path was proven clean, so
+        # exercise the paths a real operator hits all day.
+        def _apply() -> None:
+            if win.state not in ("connecting", "scanning", "applying"):
+                win.next_condition()
+
+        def _flip() -> None:
+            mode = "grid" if win.cfg.ui_view_mode == "list" else "list"
+            win._set_view_mode(mode)
+
+        def _settings() -> None:
+            from alicat_console.ui.dialogs import SettingsDialog
+            dialog = SettingsDialog(win.cfg, win._available_columns, win,
+                                    stats_provider=win._memory_summary)
+            dialog.reset_buffers_requested.connect(win._reset_buffers)
+            dialog.show()
+            QTimer.singleShot(1500, dialog.close)
+            QTimer.singleShot(1600, dialog.deleteLater)
+
+        for delay, slot, period in ((5000, _apply, 30000),
+                                    (12000, _flip, 45000),
+                                    (20000, _settings, 90000)):
+            timer = QTimer()
+            timer.timeout.connect(slot)
+            timer.start(period)
+            QTimer.singleShot(delay, slot)
     if os.environ.get("ALICAT_MEMPROBE_PAINT"):
         # Offscreen windows barely repaint on their own; this exercises the
         # same painter paths a visible window would run.
