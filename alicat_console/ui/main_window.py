@@ -2279,8 +2279,7 @@ class DeviceCard(QFrame):
         if not self._editing:
             self._animate_border(0.0)
 
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
+    def _sync_border_geometry(self) -> None:
         border = getattr(self, "_border", None)
         if border is not None:
             border.setGeometry(self.rect())
@@ -2593,15 +2592,18 @@ class DeviceCard(QFrame):
         rect = slot.geometry()
         if rect.width() <= 0 or gauge.height() <= 0:
             return
-        # Both sit on one vertical axis: the value on the reading's unit line,
-        # the dial directly above it, same width, same centre.
+        # Both sit on one vertical axis.  The value is centred on the reading's
+        # unit line using the same numbers the gauge paints with, so the two
+        # cannot drift apart.
         radius = min(gauge.width() * 0.46, gauge.height() * 0.88)
-        unit_y = gauge.y() + gauge.height() * 0.96 - radius * 0.62 + 13
+        cy = gauge.height() * 0.96
+        unit_top = cy - radius * 0.62 + 13
+        unit_centre = gauge.y() + unit_top + 15 / 2.0
         range_h = 14
-        self.grid_range.setGeometry(rect.x(), int(unit_y) - range_h,
+        self.grid_range.setGeometry(rect.x(), int(round(unit_centre - range_h / 2.0)),
                                     rect.width(), range_h)
-        mini_h = 62
-        top = max(rect.y(), int(unit_y) - range_h - 4 - mini_h)
+        mini_h = 60
+        top = max(rect.y(), int(round(unit_centre - range_h / 2.0)) - 6 - mini_h)
         self.mini.setGeometry(rect.x(), top, rect.width(), mini_h)
         self.grid_range.raise_()
         self.mini.raise_()
@@ -2622,6 +2624,9 @@ class DeviceCard(QFrame):
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().resizeEvent(event)
+        # One handler only: a second resizeEvent definition used to shadow the
+        # border sync, which left the hover/edit ring at the old size.
+        self._sync_border_geometry()
         self._place_grid_right()
         self._place_alert_overlay()
 
@@ -2846,6 +2851,9 @@ class DeviceCard(QFrame):
             self.unit.setText(text)
         for label in getattr(self, "_unit_labels", []):
             label.setText(text)
+        grid_range = getattr(self, "grid_range", None)
+        if grid_range is not None and self.device.full_scale > 0:
+            grid_range.setText(f"{self.device.full_scale:g} {unit}")
         self._sync_gas_width()
 
     def set_link_state(self, mode: str) -> None:
@@ -3238,8 +3246,11 @@ class MainWindow(QMainWindow):
         if app is not None:
             app.setStyleSheet(GLASS_STYLE)
             app.aboutToQuit.connect(self._allow_process_exit)
-            if getattr(app, "_flat_tooltip_controller", None) is None:
-                app._flat_tooltip_controller = TooltipController(app)
+            # Native tooltips, styled flat in theme.py.  The custom popup was
+            # a top-level window Windows could decorate — that is the stray
+            # "AlicatFlowConsole" box that kept flashing — and it swallowed
+            # hints whenever its owner lookup failed.
+            app._flat_tooltip_controller = None
         self.setWindowTitle(f"Alicat 多气体工况控制台 · v{__version__}")
         self.resize(1380, 900)
         self.setMinimumSize(1120, 700)
@@ -6320,29 +6331,17 @@ class MainWindow(QMainWindow):
         actual = snap.mass_flow if snap is not None and snap.online else None
         full = max(1e-9, getattr(device, "full_scale", 0.0) or 1.0)
         flowing = actual is not None and abs(actual) > full * 0.005
-        # Switching the source column while gas is still flowing is not a
-        # normal operation: the device keeps its old flow and the new target
-        # would be silently ignored.  Ask, instead of doing nothing.
-        apply_after = True
-        # Only ask when a real window is in front of the operator: automation
-        # sessions have no active window, and a modal box there would block
-        # the run instead of informing anyone.
-        if (interactive and flowing and not self.read_only and self.worker
-                and QApplication.activeWindow() is not None):
-            answer = QMessageBox.question(
-                self, "切换来源列",
-                f"{device.label if device else device_id} 当前仍有流量 "
-                f"{actual:.3g} {device.unit if device else ''}。\n\n"
-                f"来源列将改为 {column} · {header}。\n"
-                "是否立即按新列的应用值下发？",
-                QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
-                QMessageBox.Yes,
+        # No confirmation box here.  Binding a column no longer writes a
+        # flow value, so there is nothing to confirm — and a modal box opened
+        # by a drag release was dismissed by that same release, which is the
+        # window the operator saw flash.  In-flow devices are reported in the
+        # log and on the card instead.
+        if flowing:
+            self._append_log(
+                "WARN",
+                f"{device.label if device else device_id}: 设备仍在出流 "
+                f"{actual:.3g}，仅更换来源列，未下发任何数值。",
             )
-            if answer == QMessageBox.Cancel:
-                self._append_log("INFO",
-                                f"{device_id}: 已取消切换来源列（设备仍在出流）。")
-                return False
-            apply_after = answer == QMessageBox.Yes
         if mapping is None:
             mapping = MappingConfig(device_id=device_id, column=column, header=header)
             self.cfg.excel.mappings.append(mapping)
@@ -6351,13 +6350,18 @@ class MainWindow(QMainWindow):
             mapping.header = header
         mapping.associated = True
         if device is not None:
-            self._last_snapshots.setdefault(device_id, snap)
             notes = self._declared_from_header(device, header)
             if notes:
                 self._append_log(
                     "INFO",
-                    f"{device.label}: 已按表头同步设备声明（{'；'.join(notes)}）。",
+                    f"{device.label}: 已按表头同步设备单位/气体（{'；'.join(notes)}）。",
                 )
+                # The card must show the corrected unit at once, and the change
+                # has to survive a restart — otherwise it looks like nothing
+                # happened even though the check now passes.
+                card = self.cards.get(device_id) if hasattr(self, "cards") else None
+                if card is not None:
+                    card.set_unit(device.unit)
         self._persist_config()
         self._mappings = {
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled

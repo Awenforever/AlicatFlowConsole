@@ -131,10 +131,10 @@ class TooltipPopup(QWidget):
     MAX_WIDTH = 380
 
     def __init__(self):
-        # A plain child widget, not a top-level window: a stray tooltip window
-        # was exactly what kept flashing over the board, and as a child it
-        # also stays above a modal dialog instead of falling behind it.
-        super().__init__(None)
+        # A tool window, never re-parented: parenting it to the main window
+        # turned it into an alien widget that Qt stopped compositing, which is
+        # why every hint vanished.  Transient-for is handled by the platform.
+        super().__init__(None, Qt.ToolTip | Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
@@ -163,48 +163,38 @@ class TooltipPopup(QWidget):
         shadow.setOffset(0, 4)
         shadow.setColor(QColor(16, 24, 40, 42))
         self.card.setGraphicsEffect(shadow)
-        # A child widget has no windowOpacity, so the fade runs on a real
-        # opacity effect that is actually installed this time.
-        self._effect = QGraphicsOpacityEffect(self)
-        self._effect.setOpacity(1.0)
-        self.setGraphicsEffect(self._effect)
-        self._fade = QPropertyAnimation(self._effect, b"opacity", self)
+        self._fade = QPropertyAnimation(self, b"windowOpacity", self)
         self._fade.setDuration(110)
 
     def show_text(self, text: str, global_pos) -> None:
         same = (self.isVisible() and self.label.text() == text)
-        owner = (QApplication.activeModalWidget()
-                 or QApplication.activeWindow())
-        if owner is None:
-            return
-        if self.parentWidget() is not owner:
-            self.setParent(owner)
+        # Prefer the window under the pointer: activeWindow() is None whenever
+        # the console is not the focused window, and returning early there is
+        # why every tooltip disappeared.
         self.label.setText(text)
         self.label.setFixedSize(self._measure(text))
         self.layout().activate()
-        # Position inside the owning window, clamped to its client area.
-        local = owner.mapFromGlobal(global_pos)
-        x = local.x() + 14
-        y = local.y() + 18
-        if x + self.width() > owner.width() - 8:
-            x = local.x() - self.width() - 12
-        if y + self.height() > owner.height() - 8:
-            y = local.y() - self.height() - 12
-        x = max(8, min(x, max(8, owner.width() - self.width() - 8)))
-        y = max(8, min(y, max(8, owner.height() - self.height() - 8)))
+        screen = QApplication.screenAt(global_pos) or QApplication.primaryScreen()
+        area = screen.availableGeometry()
+        x = global_pos.x() + 14
+        y = global_pos.y() + 18
+        if x + self.width() > area.right() - 8:
+            x = global_pos.x() - self.width() - 12
+        if y + self.height() > area.bottom() - 8:
+            y = global_pos.y() - self.height() - 12
+        x = max(area.left() + 8, min(x, area.right() - self.width() - 8))
+        y = max(area.top() + 8, min(y, area.bottom() - self.height() - 8))
         self.move(x, y)
-        if same:
+        if same and self.isVisible():
             # Already showing this text: follow the pointer, do not restart
             # the fade (that produced a visible 1.0 -> 0.0 -> 1.0 blink).
+            self.setWindowOpacity(1.0)
             self.raise_()
             return
         self.show()
         self.raise_()
         self._fade.stop()
-        if same:
-            self._effect.setOpacity(1.0)
-            return
-        self._fade.setStartValue(max(0.0, self._effect.opacity()))
+        self._fade.setStartValue(max(0.0, self.windowOpacity()))
         self._fade.setEndValue(1.0)
         self._fade.start()
 
@@ -229,6 +219,7 @@ class TooltipPopup(QWidget):
 
     def hide_now(self) -> None:
         self._fade.stop()
+        self.setWindowOpacity(0.0)
         self.hide()
 
     def hideEvent(self, event) -> None:  # noqa: N802 - Qt API
@@ -261,8 +252,9 @@ class TooltipController(QObject):
         app.installEventFilter(self)
 
     @staticmethod
-    def _text_at(global_pos) -> str:
-        widget = QApplication.widgetAt(global_pos)
+    def _text_at(global_pos, widget=None) -> str:
+        if widget is None:
+            widget = QApplication.widgetAt(global_pos)
         if widget is None:
             return ""
         parent = widget.parentWidget()
@@ -279,7 +271,15 @@ class TooltipController(QObject):
                                                  Qt.ToolTipRole)
                 if text:
                     return str(text)
-        return widget.toolTip()
+        # Walk up until a tooltip is found: the cursor is usually over an
+        # inner label, while the hint is set on the button that owns it.
+        node = widget
+        while node is not None:
+            text = node.toolTip()
+            if text:
+                return text
+            node = node.parentWidget()
+        return ""
 
     def suspend(self) -> None:
         """Hold tooltips off while the board is being rebuilt."""
@@ -352,12 +352,16 @@ class TooltipController(QObject):
     def eventFilter(self, obj, event):
         etype = event.type()
         if etype == QEvent.ToolTip:
-            # Inside a modal dialog the flat popup can land behind the dialog,
-            # so the operator sees nothing.  Hand those to Qt's own tooltip.
-            # Native tooltips are replaced by the delayed flat popup, in
-            # dialogs too: the popup is re-parented onto the active window so
-            # it stacks above it rather than disappearing behind it.
-            self._schedule(event.globalPos())
+            # Qt delivers this only after its own hover delay, so show at once
+            # rather than waiting our timer out on top of it.  This is what
+            # makes the hint appear reliably on every button again.
+            widget = event.widget() if hasattr(event, "widget") else None
+            text = self._text_at(event.globalPos(), widget)
+            if text and not self._suspended:
+                self._pending_text = text
+                self._pending_pos = event.globalPos()
+                self.timer.stop()
+                self._show_pending()
             return True
         if etype in (QEvent.Enter, QEvent.HoverEnter):
             # Enter fires whenever the layout changes under a stationary

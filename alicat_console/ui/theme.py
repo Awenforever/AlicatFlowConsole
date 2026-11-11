@@ -443,9 +443,12 @@ GLASS_STYLE = """
     QDialog { background: #F5F7FA; }
     QDialog QLabel { color: #344054; }
 QToolTip {
-    background: #1D2939; color: #F9FAFB;
-    border: 1px solid #344054; border-radius: 6px;
-    padding: 5px 8px; font-size: 11px;
+    /* Same flat language as the rest of the console: white card, hairline
+       border, neutral text.  The previous dark bubble was the "black ugly
+       box" the operator kept seeing. */
+    background: #FFFFFF; color: #344054;
+    border: 1px solid #E4E7EC; border-radius: 8px;
+    padding: 6px 10px; font-size: 11px;
 }
     QDialog QTabWidget::pane {
         background: #FFFFFF; border: 1px solid #E2E8F0;
