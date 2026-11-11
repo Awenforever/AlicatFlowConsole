@@ -1046,7 +1046,7 @@ class DeviceCellDelegate(QStyledItemDelegate):
         "running": ("#EFF4FF", "#1D4ED8"),
         "applied": ("#ECFDF3", "#067647"),
         "history": ("#F0FDF4", "#3F6212"),
-        "shut": ("#FFFAEB", "#B54708"),
+        "shut": ("#FEF3E2", "#B54708"),
     }
 
     def __init__(self, parent=None):
@@ -1244,12 +1244,12 @@ def _flow_visual(actual: float | None, setpoint: float | None,
     else:
         error_pct = abs(actual - setpoint) / abs(setpoint) * 100.0
     if actual > full_scale:
-        return "#B42318", af, sf, "超出满量程", False, True
+        return "#C0322F", af, sf, "超出满量程", False, True
     if error_pct <= tolerance_pct:
         return device_color_hex, af, sf, "完美", True, False
     if error_pct <= max(8.0, tolerance_pct * 2):
         return dim_color(device_color_hex), af, sf, "有偏差", False, False
-    return "#B42318", af, sf, "告警", False, True
+    return "#C0322F", af, sf, "告警", False, True
 
 
 class FlowBar(QWidget):
@@ -1380,8 +1380,8 @@ class FlowGauge(QWidget):
         else:
             self._timer.stop()
 
-    ALARM_COLOR = "#E5484D"     # 告警: red
-    WARN_COLOR = "#F79009"      # 异常: amber
+    ALARM_COLOR = "#C0322F"     # 告警: red
+    WARN_COLOR = "#B54708"      # 异常: amber
 
     def tone_color(self) -> str:
         """State colour for the arc and the reading (never the empty slot)."""
@@ -1899,6 +1899,38 @@ class SetpointEditor(QWidget):
             self.setFixedWidth(width + 2)
         self.input.setToolTip(f"设定值（{self.unit}）· Enter 确认")
 
+    def set_tone(self, tone: str) -> None:
+        """Colour the setpoint with the card's state.
+
+        The setpoint is part of the same statement as the reading: when the
+        loop is in 告警 the target turns red too, instead of staying black
+        beside a red reading.
+        """
+        ink = {"error": "#C0322F", "warn": "#B54708"}.get(tone)
+        if ink is None:
+            ink = "#98A2B3" if tone == "muted" else "#182235"
+        if getattr(self, "_tone_ink", None) == ink:
+            return
+        self._tone_ink = ink
+        base = (
+            "QLineEdit#setpointInput {"
+            f" font-size:{'13px' if self._plain else '15.5px'};"
+            " font-weight:600;"
+            " font-family:'Cascadia Mono','Consolas',monospace;"
+            f" color:{ink}; background:transparent; border:none; padding:0; }}"
+            "QLineEdit#setpointInput:focus {"
+            " background:transparent; border:none; padding:0;"
+            " selection-background-color:#2F6FED; selection-color:#FFFFFF; }"
+            "QLineEdit#setpointInput:disabled { color:#98A2B3;"
+            " background:transparent; }"
+        )
+        self.input.setStyleSheet(base)
+        self.caption.setStyleSheet(
+            f"font-size:9.5px; color:{ink}; font-weight:600;"
+            if ink not in ("#182235", "#98A2B3")
+            else "font-size:9.5px; color:#667085;"
+        )
+
     def set_enabled(self, enabled: bool) -> None:
         self.input.setEnabled(enabled)
         self.check.setEnabled(enabled)
@@ -2174,7 +2206,7 @@ class DeviceCard(QFrame):
         self.alert.setWordWrap(False)
         self.alert.setVisible(False)
         self.alert.setStyleSheet(
-            "background:#FFFAEB; color:#B54708; border-radius:6px;"
+            "background:#FEF3E2; color:#B54708; border-radius:6px;"
             " padding:1px 7px; font-size:9.5px;"
         )
         # The band exists but stays collapsed at zero height: the card only
@@ -2697,6 +2729,21 @@ class DeviceCard(QFrame):
     def _base_height(self) -> int:
         return 160 if self.is_grid else 98
 
+    def set_tone_ink(self, tone: str) -> None:
+        """Colour the card's side rail with the same ink as the reading.
+
+        A green identity rail beside a red alarm reads as two different
+        opinions about the device, so the rail follows the state and only
+        falls back to the device colour when the state is healthy.
+        """
+        ink = {"error": "#C0322F", "warn": "#B54708"}.get(tone, self._accent)
+        if getattr(self, "_rail_ink", None) == ink:
+            return
+        self._rail_ink = ink
+        if getattr(self, "_border", None) is not None:
+            self._border._color = QColor(ink)
+            self._border.update()
+
     def _set_state_dot(self, color: str, tooltip: str) -> None:
         self.state.setStyleSheet(f"background:{color}; border-radius:5px;")
         self.state.setToolTip(tooltip)
@@ -2745,8 +2792,10 @@ class DeviceCard(QFrame):
     def set_connecting(self) -> None:
         self.set_link_state("connecting")
         self._set_state_dot("#316CF4", "正在连接")
-        self.status_badge.setVisible(False)
-        self.status_badge.setText("● 连接中")
+        # The badge is the only visible place the reason appears; hiding it
+        # here left "● 连接中" written but invisible.
+        self.status_badge.setText("正在连接")
+        self.status_badge.setVisible(True)
         self.status_badge.setStyleSheet(
             "background:#EFF4FF; color:#1D4ED8; border-radius:7px;"
             " padding:2px 6px; font-size:9.5px; font-weight:600;"
@@ -2784,9 +2833,10 @@ class DeviceCard(QFrame):
         )
 
         tone_colors = {
-            "ok": "#12B76A", "warn": "#D97706", "error": "#F04438",
+            "ok": "#12B76A", "warn": "#B54708", "error": "#F04438",
             "connecting": "#316CF4", "muted": "#98A2B3",
         }
+        self.set_tone_ink(state.status_tone if state.online else "")
         dot = tone_colors.get(state.status_tone, "#98A2B3")
         self._set_state_dot(dot, state.status_text + ("\n" + "\n".join(state.alarms)
                                                      if state.alarms else ""))
@@ -2863,6 +2913,7 @@ class DeviceCard(QFrame):
         # Grid tiles are narrow: a centred line reads as a status strip,
         # whereas a left-aligned one looks like it fell out of the layout.
         self.alert.setAlignment(Qt.AlignCenter)
+        self.setpoint_box.set_tone(state.status_tone)
         if self.gauge is not None:
             window = self._observation_window(state)
             self.gauge.set_values(state.actual, state.setpoint,
@@ -2962,6 +3013,7 @@ class DeviceCard(QFrame):
 
     def _update_list(self, state, snap: DeviceSnapshot | None) -> None:
         self.alert.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.setpoint_box.set_tone(state.status_tone)
         self.actual.setText(_fmt(state.actual) if state.actual is not None else "—")
         spike = state.online and self._transient_spike(state)
         if spike and not getattr(self, "_spike_timer", None):
@@ -3810,7 +3862,20 @@ class MainWindow(QMainWindow):
         order = [d for d in self.cfg.ui_card_order if d in ids]
         order.extend(d for d in ids if d not in order)
         self._pending_build = {"mode": mode, "order": order, "i": 0}
-        self._build_step()
+        board.setUpdatesEnabled(False)
+        try:
+            for device_id in order:
+                card = self._make_card(device_id, mode)
+                if card is not None:
+                    board.add_card(card)
+                    card.ensurePolished()
+            board.set_order(order)
+        finally:
+            board.setUpdatesEnabled(True)
+        board.updateGeometry()
+        self._dirty_boards.discard(mode)
+        self._pending_build = None
+        self._resume_tooltips()
 
     def _build_step(self) -> None:
         state = getattr(self, "_pending_build", None)
@@ -4550,7 +4615,10 @@ class MainWindow(QMainWindow):
         if not (0 <= row < len(rows)) or rows[row] < 0:
             return
         index = rows[row]
-        previous = self.current_index
+        # The first click of the double-click already moved the selection, so
+        # self.current_index is no longer the row the marker is drawn on; use
+        # the marker's own position as the animation origin.
+        previous = getattr(self, "_indicator_row", self.current_index)
         self.select_index(index)
         letter = (
             self._header_source_letters[col]
@@ -4571,7 +4639,7 @@ class MainWindow(QMainWindow):
             self.apply_current()
             # apply_current() re-syncs the rail without animation; replay it so
             # double-click-to-apply animates exactly like a plain selection.
-            if previous != index:
+            if previous is not None and previous != index:
                 self._sync_row_indicator(animate=True, old_row=previous)
 
     def _on_source_item_changed(self, item: QTableWidgetItem) -> None:
@@ -4888,6 +4956,7 @@ class MainWindow(QMainWindow):
             indicator.setGeometry(rect)
             indicator.show()
             indicator.raise_()
+            self._indicator_row = self.current_index
             return
         old_rect = self._indicator_rect(old_row)
         if old_rect is None:
@@ -4931,6 +5000,7 @@ class MainWindow(QMainWindow):
         indicator.show()
         indicator.raise_()
         group.start()
+        self._indicator_row = self.current_index
 
     # ------------------------------------------------------------------
     # data
@@ -5452,13 +5522,14 @@ class MainWindow(QMainWindow):
         if not self.conditions:
             return
         cond = self.conditions[self.current_index]
-        if not cond.targets or not any(
-                m.associated for m in self._mappings.values()):
+        # "Nothing is bound" and "bound, but this row is empty" are different
+        # faults; reporting the first when the second happened sends the
+        # operator to the wrong screen.
+        if not any(m.associated for m in self._mappings.values()):
             self.notify(
                 "WARN",
-                "当前工况没有已关联的设备来源列，未执行任何写入；"
-                "请在设备卡片的来源按钮中选择列，再到“设置 → Excel / 映射”"
-                "勾选“关联”。",
+                "还没有任何设备关联来源列，未执行任何写入；"
+                "请在设备卡片的来源按钮中选择列。",
                 "没有已关联的设备来源列，未写入",
                 2600,
             )
@@ -6182,6 +6253,11 @@ class MainWindow(QMainWindow):
         self._mappings = {
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
         }
+        # Rewriting every header tooltip under a stationary pointer dismisses
+        # the flat tooltip mid-show; drop it first so it cannot flicker.
+        controller = self._tooltip_controller()
+        if controller is not None:
+            controller._cancel()
         self._revalidate_device_mapping(device_id)
         self._refresh_source_column_colors()
         self._refresh_cell_styles()
@@ -6322,7 +6398,7 @@ class MainWindow(QMainWindow):
                 action.blockSignals(False)
         if self.read_only:
             mode_text = "只读模式"
-            mode_bg, mode_fg = "#FFFAEB", "#B54708"
+            mode_bg, mode_fg = "#FEF3E2", "#B54708"
         elif self.demo:
             mode_text = "演示模式"
             mode_bg, mode_fg = "#EFF4FF", "#1D4ED8"
@@ -6750,9 +6826,9 @@ class MainWindow(QMainWindow):
         colors = {
             "ready": ("rgba(236,253,243,0.9)", "#067647"),
             "degraded": ("rgba(255,250,235,0.9)", "#B54708"),
-            "fault": ("rgba(254,243,242,0.9)", "#B42318"),
+            "fault": ("rgba(254,243,242,0.9)", "#C0322F"),
             "applying": ("rgba(239,248,255,0.9)", "#175CD3"),
-            "shutting": ("rgba(254,243,242,0.9)", "#B42318"),
+            "shutting": ("rgba(254,243,242,0.9)", "#C0322F"),
             "shut": ("rgba(255,250,235,0.9)", "#B54708"),
         }
         bg, fg = colors.get(state, ("rgba(242,244,247,0.8)", "#475467"))
@@ -6769,25 +6845,37 @@ class MainWindow(QMainWindow):
         if detail.startswith("手动设定"):
             headline = detail
         elif self.state == "ready":
-            has_alerts = bool(self._supply_warnings) or any(
-                getattr(s, "status_tone", "") in ("warn", "error")
-                for s in self._device_states.values()
-            )
-            headline = "注意" if has_alerts else "系统正常"
-            if has_alerts:
+            # Aggregate the worst state among devices: an error must read as
+            # 告警 in red, not be flattened into an amber "注意" while the
+            # cards themselves say 告警.
+            tones = {getattr(s, "status_tone", "")
+                     for s in self._device_states.values()}
+            if "error" in tones:
+                headline = "告警"
+                self._headline_tone = "error"
                 self.state_label.setStyleSheet(
-                    "color:#B54708; background:#FFFAEB; padding:3px 8px;"
+                    "color:#C0322F; background:#FEECEC; padding:3px 8px;"
+                    " border-radius:7px; font-weight:600;"
+                )
+            elif "warn" in tones or self._supply_warnings:
+                headline = "注意"
+                self._headline_tone = "warn"
+                self.state_label.setStyleSheet(
+                    "color:#B54708; background:#FEF3E2; padding:3px 8px;"
                     " border-radius:7px;"
                 )
             else:
+                headline = "系统正常"
+                self._headline_tone = "ok"
                 self.state_label.setStyleSheet(self._status_style)
         else:
             headline = STATE_TEXT.get(self.state, detail)
         self.state_label.setText(headline)
         if hasattr(self, "status_strip"):
+            tone = getattr(self, "_headline_tone", "ok")
             self.status_strip.set_health(
-                "warn" if headline == "注意" else
-                ("error" if self.state in ("fault", "shutting") else "ok")
+                "error" if (tone == "error" or self.state in ("fault", "shutting"))
+                else ("warn" if tone == "warn" else "ok")
             )
             self.status_strip.poll_label.setText(f"轮询: {poll} ms")
             detail_text = self._status_detail or ""

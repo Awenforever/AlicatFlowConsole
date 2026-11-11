@@ -157,7 +157,10 @@ def build_device_view_state(device: DeviceConfig,
     critical = bool(snap.critical_status)
     alarms: list[str] = []
     if mismatch:
-        alarms.append(f"气体不一致：配置 {device.gas} / 回读 {snap.gas}")
+        alarms.append(
+            f"气体不一致：期望 {device.gas}（列声明/设备设置） / "
+            f"设备回读 {snap.gas}"
+        )
     if critical:
         alarms.append("设备故障：" + ", ".join(snap.critical_status))
     if snap.online and snap.error:

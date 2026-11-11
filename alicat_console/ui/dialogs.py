@@ -342,6 +342,14 @@ class ExcelFileDialog(QDialog):
             self.accept()
 
 
+def duplicate_column_owner(mappings, device_id: str, column: str):
+    """Return the id of another device already bound to this column."""
+    for m in mappings:
+        if (m.enabled and m.associated and m.column == column
+                and m.device_id != device_id):
+            return m.device_id
+    return None
+
 class SettingsDialog(QDialog):
     reset_buffers_requested = Signal()
 
@@ -923,6 +931,8 @@ class DeviceConfigDialog(QDialog):
         self.devices = [d for d in cfg.devices if d.enabled] or [device]
         self.device = copy.deepcopy(device)
         self.mapping = copy.deepcopy(mapping)
+        # Every mapping, so the dialog can refuse a column another device owns.
+        self.all_mappings = list(cfg.excel.mappings)
         self.available_columns = available_columns or []
         self.setWindowTitle(f"设备设置 — {device.label or device.id}")
         self.resize(620, 620)
@@ -1056,8 +1066,14 @@ class DeviceConfigDialog(QDialog):
         form.addRow("偏移", self.offset)
 
         self.blank_combo = QComboBox()
-        self.blank_combo.addItems(["error", "zero", "previous"])
-        self.blank_combo.setCurrentText(mapping.blank if mapping else "error")
+        # "previous" used to be offered here but the loader only understands
+        # "hold"; the two now mean the same thing under one name.
+        self.blank_combo.addItems(["error", "zero", "hold"])
+        self.blank_combo.setItemText(2, "hold（沿用上一工况）")
+        current = mapping.blank if mapping else "error"
+        self.blank_combo.setCurrentText(
+            "hold（沿用上一工况）" if current == "previous" else current
+        )
         form.addRow("空值策略", self.blank_combo)
         layout.addLayout(form)
 
@@ -1138,7 +1154,10 @@ class DeviceConfigDialog(QDialog):
                 self.source_combo.setCurrentIndex(idx)
         self.scale.setValue(mapping.scale if mapping else 1.0)
         self.offset.setValue(mapping.offset if mapping else 0.0)
-        self.blank_combo.setCurrentText(mapping.blank if mapping else "error")
+        blank = mapping.blank if mapping else "error"
+        self.blank_combo.setCurrentText(
+            "hold（沿用上一工况）" if blank == "previous" else blank
+        )
         self.info_label.setText(
             "切换设备后已重新载入该设备的软件配置；保存只应用到当前设备。"
         )
@@ -1171,6 +1190,14 @@ class DeviceConfigDialog(QDialog):
         dev.max_setpoint = float(self.max_setpoint.value())
         dev.pipe_diameter_mm = float(self.pipe_diameter.value())
         dev.gas_check = self.gas_check.isChecked()
+        owner = duplicate_column_owner(self.all_mappings, dev.id, str(column))
+        if owner is not None:
+            QMessageBox.warning(
+                self, "来源列已被占用",
+                f"列 {column} 已绑定设备 {owner}。一个来源列只能属于一台设备：\n"
+                "请先在原设备的卡片来源图标上右键 → 解除来源列绑定。",
+            )
+            return
         old_mapping = self.mapping
         mapping = copy.deepcopy(old_mapping) if old_mapping else MappingConfig(
             device_id=dev.id, column=str(column)
@@ -1181,9 +1208,10 @@ class DeviceConfigDialog(QDialog):
         )
         mapping.scale = float(self.scale.value())
         mapping.offset = float(self.offset.value())
-        mapping.blank = self.blank_combo.currentText()
+        mapping.blank = self.blank_combo.currentText().split("（")[0].strip()
         self.result_device = dev
         self.result_mapping = mapping
+        self.mapping = mapping
         super().accept()
 
 
@@ -2085,7 +2113,7 @@ class DeviceScanDialog(QDialog):
         self._stop_scan_ui()
         self.progress.setText(f"扫描失败：{message}")
         self.progress.setStyleSheet(
-            "font-size:12px; font-weight:600; color:#B42318;"
+            "font-size:12px; font-weight:600; color:#C0322F;"
         )
 
     def _on_finished(self, result) -> None:

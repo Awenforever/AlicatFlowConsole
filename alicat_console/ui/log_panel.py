@@ -29,8 +29,8 @@ class LogEntry:
 LEVEL_STYLE = {
     "INFO": ("#EFF4FF", "#2563EB"),
     "COND": ("#E8F7EF", "#067647"),
-    "WARN": ("#FFFAEB", "#B54708"),
-    "ERROR": ("#FEF3F2", "#B42318"),
+    "WARN": ("#FEF3E2", "#B54708"),
+    "ERROR": ("#FEECEC", "#C0322F"),
     "DEBUG": ("#F2F4F7", "#667085"),
 }
 SUCCESS_TOKENS = ("成功", "已连接", "已加载", "已归零", "完成", "恢复正常")
@@ -107,8 +107,8 @@ class LogPanel(QFrame):
             ("ALL", "全部", ""),
             ("COND", "工况", "#12B76A"),
             ("INFO", "信息", "#2563EB"),
-            ("WARN", "告警", "#D97706"),
-            ("ERROR", "错误", "#DC2626"),
+            ("WARN", "异常", "#B54708"),
+            ("ERROR", "告警", "#C0322F"),
         ):
             button = QToolButton()
             button.setObjectName("logTab")

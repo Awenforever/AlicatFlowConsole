@@ -688,7 +688,7 @@ class StatusStrip(QFrame):
         self.clock_label.setText(datetime.now().strftime("%H:%M:%S"))
 
     def set_health(self, tone: str) -> None:
-        color = {"ok": "#12B76A", "warn": "#D97706",
+        color = {"ok": "#12B76A", "warn": "#B54708",
                  "error": "#F04438"}.get(tone, "#98A2B3")
         self.health_icon.setPixmap(icon("check_circle", color, 15).pixmap(15, 15))
 

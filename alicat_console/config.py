@@ -294,7 +294,12 @@ def validate_config(cfg: AppConfig) -> tuple[list[str], list[str]]:
         if m.device_id not in device_ids:
             errors.append(f"映射引用了不存在的设备 {m.device_id}。")
         if m.column in seen_columns:
-            warnings.append(f"Excel 列 {m.column} 被多个映射使用。")
+            # A source column belongs to exactly one device; two devices
+            # reading the same column would both be driven by one number.
+            errors.append(
+                f"Excel 列 {m.column} 被多个设备关联；请先解除其中一个（"
+                f"卡片来源图标右键 → 解除来源列绑定）。"
+            )
         seen_columns.add(m.column)
         mapped[m.device_id] = mapped.get(m.device_id, 0) + 1
         if m.blank not in ("error", "zero", "hold"):

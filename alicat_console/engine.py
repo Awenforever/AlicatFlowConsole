@@ -322,7 +322,9 @@ class Engine:
                     f"{device.id}: 目标 {target} 超出允许上限 {limit} {device.unit}。"
                 )
             if not snap or not snap.online:
-                errors.append(f"{device.id}: 离线，不能应用。")
+                # Offline is the first-order blocker for this device; report it
+                # before the range/gas/unit checks it also invalidates.
+                errors.insert(0, f"{device.id}: 离线，不能应用。")
                 continue
             if snap.status:
                 critical = [s for s in snap.status if s in ("ADC", "OPL")]
@@ -333,7 +335,8 @@ class Engine:
                     errors.append(f"{device.id}: 无法从数据帧确认气体。")
                 elif not gas_matches(device.gas, snap.gas):
                     errors.append(
-                        f"{device.id}: 设备气体是 {snap.gas}，配置是 {device.gas}。"
+                        f"{device.id}: 设备回读气体 {snap.gas}，与期望 "
+                        f"{device.gas} 不一致（列声明或设备设置）。"
                     )
             if snap.control_variable in PRESSURE_CONTROL:
                 errors.append(
@@ -343,7 +346,14 @@ class Engine:
                 errors.append(f"{device.id}: 无法确认控制变量是流量。")
             elif not snap.control_variable:
                 warnings.append(f"{device.id}: 未能读取控制变量，请人工确认是流量控制。")
-            if snap.unit_label and device.unit and snap.unit_label.upper() != device.unit.upper():
+            if device.unit and not snap.unit_label and device.strict_control_check:
+                # An unreadable unit is not a pass: applying would write the
+                # configured number into a device whose scale is unknown.
+                errors.append(
+                    f"{device.id}: 未能读取设备单位，无法确认 {device.unit} 的写入刻度。"
+                )
+            elif (snap.unit_label and device.unit
+                    and snap.unit_label.upper() != device.unit.upper()):
                 errors.append(
                     f"{device.id}: 设备单位 {snap.unit_label} 与配置 {device.unit} 不一致。"
                 )
@@ -638,15 +648,18 @@ class Engine:
             return False, "手动设定值不是数字。"
         if not math.isfinite(value) or value < 0:
             return False, "手动设定值必须是非负有限数字。"
+        # Health first, range second: "设备离线" is the real blocker, and the
+        # manual path must not report a missing full-scale for a device that
+        # is not even answering.
+        snap = self.snapshots.get(device.id)
+        if snap is None or not snap.online:
+            return False, f"{device.label}: 设备离线，禁止手动写入。"
         if device.full_scale <= 0 or device.max_setpoint <= 0:
             return False, f"{device.label}: 满量程/最大设定未确认，禁止写入。"
         target = round_to_decimals(value, device.decimals)
         limit = min(device.full_scale, device.max_setpoint)
         if target > limit + 1e-12:
             return False, f"{device.label}: 手动值 {target:g} 超出上限 {limit:g}。"
-        snap = self.snapshots.get(device.id)
-        if snap is None or not snap.online:
-            return False, f"{device.label}: 设备离线，禁止手动写入。"
         if snap.critical_status:
             return False, (
                 f"{device.label}: 设备状态 {','.join(snap.critical_status)}，"
@@ -659,6 +672,16 @@ class Engine:
                 return False, (
                     f"{device.label}: 回读气体 {snap.gas} 与配置 {device.gas} 不一致。"
                 )
+        if (device.unit and snap.unit_label
+                and snap.unit_label.upper() != device.unit.upper()):
+            return False, (
+                f"{device.label}: 设备单位 {snap.unit_label} 与配置 "
+                f"{device.unit} 不一致，禁止按错误刻度写入。"
+            )
+        if device.unit and not snap.unit_label and device.strict_control_check:
+            return False, (
+                f"{device.label}: 未能读取设备单位，无法确认 {device.unit} 的写入刻度。"
+            )
         if snap.control_variable in PRESSURE_CONTROL:
             return False, (
                 f"{device.label}: 当前控制变量是 {snap.control_variable}，不是流量。"

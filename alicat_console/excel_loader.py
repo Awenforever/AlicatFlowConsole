@@ -362,6 +362,15 @@ def _load_blocked(wb: Any, selected: list[str], cfg: ExcelConfig,
                                     f"{mapping.device_id} 空值且没有上一工况可沿用。"
                                 )
                                 continue
+                        elif mapping.blank not in ("error",):
+                            # An unsupported policy is a configuration fault,
+                            # not an empty cell: naming it saves the operator
+                            # from editing the workbook.
+                            cond_errors.append(
+                                f"{mapping.device_id} 的空值策略无效："
+                                f"{mapping.blank}（应为 error / zero / hold）。"
+                            )
+                            continue
                         else:
                             cond_errors.append(
                                 f"{mapping.device_id} 的 Excel 单元格为空。"

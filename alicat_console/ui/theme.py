@@ -21,13 +21,13 @@ MUTED = "#64748B"
 LINE = "#E2E8F0"
 ACCENT = "#316CF4"
 SUCCESS = "#16A34A"
-WARNING = "#D97706"
-ERROR = "#DC2626"
+WARNING = "#B54708"
+ERROR = "#C0322F"
 
 BADGE = {
     "ok": ("#ECFDF3", "#067647"),
-    "warn": ("#FFFAEB", "#B54708"),
-    "error": ("#FEF3F2", "#B42318"),
+    "warn": ("#FEF3E2", "#B54708"),
+    "error": ("#FEECEC", "#C0322F"),
     "info": ("#EFF4FF", "#1D4ED8"),
     "muted": ("#F2F4F7", "#475467"),
     "running": ("#EFF4FF", "#1D4ED8"),
@@ -334,7 +334,7 @@ GLASS_STYLE = """
         padding: 0; font-size: 11px; font-weight: 600;
     }
     QLabel#statusSafetyPill {
-        background: #FFFAEB; color: #B54708; border-radius: 9px;
+        background: #FEF3E2; color: #B54708; border-radius: 9px;
         padding: 3px 9px; font-size: 10px; font-weight: 600;
     }
     QFrame#statusSep { background: #D8E3EA; border: none; }
@@ -357,10 +357,10 @@ GLASS_STYLE = """
         background: #E4E7EC; color: #667085; border: 1px solid #D0D5DD;
     }
     QPushButton#danger {
-        background: #FFFFFF; color: #B42318;
+        background: #FFFFFF; color: #C0322F;
         border: 1px solid #F2B8B5; font-weight: 600;
     }
-    QPushButton#danger:hover { background: #FEF3F2; }
+    QPushButton#danger:hover { background: #FEECEC; }
     QPushButton#danger:disabled {
         background: #F9FAFB; color: #B0B8C4; border-color: #EAECF0;
     }

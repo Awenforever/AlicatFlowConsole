@@ -267,7 +267,7 @@ class FlowMonitor(QWidget):
                     alarm = False
                 if alarm:
                     painter.setBrush(Qt.NoBrush)
-                    painter.setPen(QPen(QColor("#B42318"), 1.3))
+                    painter.setPen(QPen(QColor("#C0322F"), 1.3))
                     painter.drawEllipse(QPointF(ex, ey), 5.8, 5.8)
 
             avg = self._avg(device)
