@@ -258,14 +258,33 @@ def setpoint_tolerance(device: DeviceConfig, configured: float = 0.0) -> float:
     return max(0.01, 0.001 * max(device.full_scale, 0.0))
 
 
+# Firmware may append a short qualifier to the gas code; only these are
+# tolerated, so CO never matches CO2 and N2 never matches N2O.
+_GAS_SUFFIXES = ("A", "N", "H", "L", "M")
+
+
+def _gas_equivalent(exp: str, act: str) -> bool:
+    if exp == act:
+        return True
+    longer, shorter = ((act, exp) if len(act) > len(exp) else (exp, act))
+    if not longer.startswith(shorter):
+        return False
+    return longer[len(shorter):] in _GAS_SUFFIXES
+
+
 def gas_matches(expected: str, actual: str) -> bool:
+    """Do the configured and read-back gases describe the same species?
+
+    Prefix matching alone reported CO == CO2 and N2 == N2O, which let a real
+    gas mismatch through the apply preflight without any warning.
+    """
     exp = normalize_gas(expected)
     act = normalize_gas(actual)
     if not exp:
         return True
     if not act:
         return False
-    return act == exp or act.startswith(exp) or exp.startswith(act)
+    return _gas_equivalent(exp, act)
 
 
 def frame_is_critical(frame: Frame) -> bool:
