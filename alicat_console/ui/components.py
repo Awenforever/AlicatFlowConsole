@@ -4,8 +4,8 @@ from __future__ import annotations
 from datetime import datetime
 
 from PySide6.QtCore import (
-    Property, QEvent, QObject, QPropertyAnimation, QRect, QRectF, QSize, Qt,
-    QTimer, Signal,
+    Property, QEvent, QObject, QPropertyAnimation, QRect, QRectF,
+    QSize, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QRegion
 from PySide6.QtWidgets import (
@@ -75,6 +75,12 @@ class Toast(QFrame):
         self._hold = QTimer(self)
         self._hold.setSingleShot(True)
         self._hold.timeout.connect(self._fade_out)
+        # A second timer so a newly shown toast can cancel the pending hide
+        # of the previous one; a bare singleShot() could not be stopped and
+        # killed the replacement about 170 ms after it appeared.
+        self._hide = QTimer(self)
+        self._hide.setSingleShot(True)
+        self._hide.timeout.connect(self.hide)
         self.hide()
 
     def show_message(self, text: str, tone: str = "ok", hold_ms: int = 1800) -> None:
@@ -89,6 +95,7 @@ class Toast(QFrame):
         self.adjustSize()
         self._reposition()
         self.raise_()
+        self._hide.stop()
         self.show()
         self._fade.stop()
         self._fade.setStartValue(self._effect.opacity())
@@ -101,7 +108,7 @@ class Toast(QFrame):
         self._fade.setStartValue(self._effect.opacity())
         self._fade.setEndValue(0.0)
         self._fade.start()
-        QTimer.singleShot(170, self.hide)
+        self._hide.start(170)
 
     def _reposition(self) -> None:
         parent = self.parentWidget()
@@ -153,12 +160,14 @@ class TooltipPopup(QWidget):
         shadow.setOffset(0, 4)
         shadow.setColor(QColor(16, 24, 40, 42))
         self.card.setGraphicsEffect(shadow)
-        self._opacity = QGraphicsOpacityEffect(self)
-        self._fade = QPropertyAnimation(self._opacity, b"opacity", self)
+        # Animate the window's own opacity.  The previous effect was created
+        # but never installed with setGraphicsEffect(), so the popup appeared
+        # as a bare top-level window with no fade at all.
+        self._fade = QPropertyAnimation(self, b"windowOpacity", self)
         self._fade.setDuration(110)
-        self._fade.finished.connect(self._on_fade_finished)
 
     def show_text(self, text: str, global_pos) -> None:
+        same = (self.isVisible() and self.label.text() == text)
         self.label.setText(text)
         self.label.setFixedSize(self._measure(text))
         self.layout().activate()
@@ -173,11 +182,15 @@ class TooltipPopup(QWidget):
         x = max(area.left() + 8, min(x, area.right() - self.width() - 8))
         y = max(area.top() + 8, min(y, area.bottom() - self.height() - 8))
         self.move(x, y)
-        self.setWindowOpacity(0.0)
+        if same:
+            # Already showing this text: follow the pointer, do not restart
+            # the fade (that produced a visible 1.0 -> 0.0 -> 1.0 blink).
+            self.raise_()
+            return
         self.show()
         self.raise_()
         self._fade.stop()
-        self._fade.setStartValue(0.0)
+        self._fade.setStartValue(max(0.0, self.windowOpacity()))
         self._fade.setEndValue(1.0)
         self._fade.start()
 
@@ -200,13 +213,18 @@ class TooltipPopup(QWidget):
         self.setFixedSize(width + 44, height + 34)
         return QSize(width, height)
 
-    def _on_fade_finished(self) -> None:
-        if self._fade.endValue() == 1.0:
-            self.setWindowOpacity(1.0)
-
     def hide_now(self) -> None:
         self._fade.stop()
+        self.setWindowOpacity(0.0)
         self.hide()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt API
+        # The platform can hide the popup without telling the controller;
+        # dropping the pending text keeps the next show honest.
+        super().hideEvent(event)
+        owner = getattr(self, "owner", None)
+        if owner is not None:
+            owner.forget_pending()
 
 
 class TooltipController(QObject):
@@ -224,6 +242,9 @@ class TooltipController(QObject):
         self.timer.timeout.connect(self._show_pending)
         self._pending_text = ""
         self._pending_pos = None
+        self._pending_anchor = None      # QPointer to the hovered widget
+        self._suspended = 0
+        self.popup.owner = self
         app.installEventFilter(self)
 
     @staticmethod
@@ -247,17 +268,40 @@ class TooltipController(QObject):
                     return str(text)
         return widget.toolTip()
 
+    def suspend(self) -> None:
+        """Hold tooltips off while the board is being rebuilt."""
+        self._suspended += 1
+        self._cancel()
+
+    def resume(self) -> None:
+        self._suspended = max(0, self._suspended - 1)
+
+    @staticmethod
+    def _alive_visible(widget) -> bool:
+        """True only while the Qt object still exists and is on screen."""
+        try:
+            return bool(widget.isVisible())
+        except RuntimeError:            # the C++ object was already destroyed
+            return False
+
+    def forget_pending(self) -> None:
+        self.timer.stop()
+        self._pending_text = ""
+        self._pending_pos = None
+        self._pending_anchor = None
+
     def _schedule(self, global_pos) -> None:
+        if self._suspended:
+            return
         text = self._text_at(global_pos)
         if not text:
             self._cancel()
             return
         if text == self._pending_text and self.timer.isActive():
             return
-        if text != self._pending_text:
-            self.popup.hide_now()
         self._pending_text = text
         self._pending_pos = global_pos
+        self._pending_anchor = QApplication.widgetAt(global_pos)
         self.timer.start()
 
     def refresh_at(self, global_pos) -> None:
@@ -268,10 +312,20 @@ class TooltipController(QObject):
         self.timer.stop()
         self._pending_text = ""
         self._pending_pos = None
+        self._pending_anchor = None
         self.popup.hide_now()
 
     def _show_pending(self) -> None:
+        if self._suspended:
+            return
         if not self._pending_text or self._pending_pos is None:
+            return
+        anchor = self._pending_anchor
+        if anchor is not None and not TooltipController._alive_visible(anchor):
+            # The widget was destroyed or hidden while waiting; showing the
+            # popup at stale coordinates is exactly what looked like a stray
+            # window flashing over the board.
+            self.forget_pending()
             return
         self.popup.show_text(self._pending_text, self._pending_pos)
 
@@ -282,8 +336,13 @@ class TooltipController(QObject):
             self._schedule(event.globalPos())
             return True
         if etype in (QEvent.Enter, QEvent.HoverEnter):
+            # Only a genuinely different anchor dismisses the shown popup;
+            # cancelling on every Enter made the tooltip flash while the
+            # board was being rebuilt under a stationary pointer.
             if self.popup.isVisible():
-                self._cancel()
+                anchor = self._pending_anchor
+                if anchor is None or anchor is not obj:
+                    self._cancel()
             self._schedule(QCursor.pos())
         elif etype == QEvent.MouseMove:
             if self.popup.isVisible():

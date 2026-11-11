@@ -61,6 +61,21 @@ def main() -> int:
                 result["mapping"] = None
                 return
             index = visible[len(visible) // 2]
+        # A column belongs to one device only, so pick a free one: clicking a
+        # column that another device already owns is refused by design.
+        owned = {
+            m.column for m in win.cfg.excel.mappings
+            if m.enabled and m.device_id != "ch4_main"
+        }
+        free = [
+            i for i, letter in enumerate(win._header_source_letters)
+            if letter and letter not in owned
+            and 0 <= header.sectionViewportPosition(i)
+            and header.sectionViewportPosition(i) + header.sectionSize(i)
+            <= header.viewport().width()
+        ]
+        if free:
+            index = free[0]
         result["clicked_letter"] = win._header_source_letters[index]
         # Scroll the target column into view first: the click has to land on
         # the real header section, not outside the viewport.
@@ -80,6 +95,7 @@ def main() -> int:
         # hit-testing itself belongs to Qt and is covered by real use.
         header.sectionClicked.emit(index)
         QApplication.processEvents()
+        result["expect_column"] = win._header_source_letters[index]
 
     def finish() -> None:
         result["pick_after"] = win._source_pick_device_id

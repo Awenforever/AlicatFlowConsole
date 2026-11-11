@@ -1455,7 +1455,10 @@ class FlowGauge(QWidget):
         )
         if window:
             self.window = (float(window[0]), float(window[1]))
-        self.setToolTip(f"读数 {_fmt(actual)} · 设定 {_fmt(setpoint)} {unit}")
+        # A stable tooltip: rewriting it every poll made the flat tooltip
+        # vanish as soon as the pointer moved over a live card.
+        if not self.toolTip():
+            self.setToolTip("主仪表盘：设定值居中，端点随实际值自动展开")
         self._sync_timer()
         self.update()
 
@@ -3750,10 +3753,25 @@ class MainWindow(QMainWindow):
         if other in self._dirty_boards:
             QTimer.singleShot(80, lambda: self._build_board_chunked(other))
 
+    def _tooltip_controller(self):
+        app = QApplication.instance()
+        return getattr(app, "_flat_tooltip_controller", None)
+
+    def _suspend_tooltips(self) -> None:
+        controller = self._tooltip_controller()
+        if controller is not None:
+            controller.suspend()
+
+    def _resume_tooltips(self) -> None:
+        controller = self._tooltip_controller()
+        if controller is not None:
+            controller.resume()
+
     def _build_board_chunked(self, mode: str) -> None:
         if mode not in self._dirty_boards or mode == self.cfg.ui_view_mode:
             return
         board = self._boards[mode]
+        self._suspend_tooltips()
         board.clear_cards()
         ids = [d.id for d in self._devices]
         order = [d for d in self.cfg.ui_card_order if d in ids]
@@ -3783,6 +3801,7 @@ class MainWindow(QMainWindow):
         board.set_order(order)
         self._dirty_boards.discard(mode)
         self._pending_build = None
+        self._resume_tooltips()
 
     def _make_card(self, device_id: str, mode: str):
         device = next((d for d in self._devices if d.id == device_id), None)
@@ -3808,6 +3827,9 @@ class MainWindow(QMainWindow):
         return card
 
     def _build_board(self, mode: str) -> None:
+        # A board rebuild destroys and recreates cards under a stationary
+        # pointer; tooltips must stay off until the new cards are in place.
+        self._suspend_tooltips()
         self._pending_build = None
         board = self._boards[mode]
         board.clear_cards()
