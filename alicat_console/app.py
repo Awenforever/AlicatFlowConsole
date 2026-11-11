@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .config import app_data_dir, config_path, load_config, save_config
 from .engine import Engine
+from .ui.theme import TOOLTIP_QSS
 from .excel_loader import ExcelLoadError, load_workbook_data
 from .models import Condition
 from .simulator import SimulatorBus
@@ -43,7 +44,7 @@ APP_STYLE = """
     QPushButton:hover { background: #f2f4f7; }
     QPushButton:disabled { color: #98a2b3; background: #f9fafb; }
     QLabel { background: transparent; }
-"""
+""" + TOOLTIP_QSS
 
 
 def _setup_logging() -> Path:

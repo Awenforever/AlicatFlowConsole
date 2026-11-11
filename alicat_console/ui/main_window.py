@@ -322,7 +322,10 @@ class CardBorder(QWidget):
         self._paint_link_bar(p)
         alpha = self._progress
         if alpha > 0.004:
-            color = QColor("#2F6FED") if self._editing else QColor(self._color)
+            # Editing is shown by weight, not by swapping the identity colour:
+            # a blue ring on a green device read as "this card became someone
+            # else's".
+            color = QColor(self._color)
             color.setAlpha(int(235 * alpha))
             rect = QRectF(self.rect()).adjusted(1.1, 1.1, -1.1, -1.1)
             p.setPen(QPen(color, 1.6))
@@ -1415,8 +1418,10 @@ class FlowGauge(QWidget):
         if self.actual is None or abs(self.actual) < 1e-9:
             return                                  # nothing flowing, no show
         base = QColor(self.tone_color())
-        target = self.sf                            # converge on the setpoint
-        count = 16
+        # Converge on the arc's own end (the reading), not on the setpoint
+        # graduation: the stream belongs to the filled arc.
+        target = self.af
+        count = 26
         t = self._phase
         for i in range(count):
             u = ((t / (math.pi * 2) * 0.40) + i / count) % 1.0
@@ -1439,7 +1444,7 @@ class FlowGauge(QWidget):
             grain.setAlpha(int(25 + 165 * fade))
             painter.setPen(Qt.NoPen)
             painter.setBrush(grain)
-            size = stroke * (0.10 + 0.16 * ((i * 37) % 7) / 7.0)
+            size = stroke * (0.05 + 0.09 * ((i * 37) % 7) / 7.0)
             painter.drawEllipse(QPointF(cx + px + jx, cy + py + jy), size, size)
 
     def set_values(self, actual: float | None, setpoint: float | None,
@@ -1579,17 +1584,17 @@ class FlowGauge(QWidget):
         painter.setFont(font)
         painter.setPen(QColor(self.tone_color()))
         actual_text = "—" if self.actual is None else _fmt(self.actual, 1)
-        # Positions follow the dial radius so the number keeps its place
-        # whatever the tile size is.
-        painter.drawText(QRectF(0, cy - radius * 0.62 - 15, w, 30),
+        # The reading block is anchored to the bottom of the dial box, so the
+        # unit line lines up with the full-scale label beside it.
+        unit_top = h - 19
+        painter.drawText(QRectF(0, unit_top - 30, w, 30),
                          Qt.AlignCenter, actual_text)
 
         font.setPointSizeF(9.5 if w < 250 else 10.5)
         font.setBold(False)
         painter.setFont(font)
         painter.setPen(QColor("#667085"))
-        painter.drawText(QRectF(0, cy - radius * 0.62 + 13, w, 15),
-                         Qt.AlignCenter, self.unit)
+        painter.drawText(QRectF(0, unit_top, w, 15), Qt.AlignCenter, self.unit)
 
 
 
@@ -2595,15 +2600,14 @@ class DeviceCard(QFrame):
         # Both sit on one vertical axis.  The value is centred on the reading's
         # unit line using the same numbers the gauge paints with, so the two
         # cannot drift apart.
-        radius = min(gauge.width() * 0.46, gauge.height() * 0.88)
-        cy = gauge.height() * 0.96
-        unit_top = cy - radius * 0.62 + 13
-        unit_centre = gauge.y() + unit_top + 15 / 2.0
-        range_h = 14
-        self.grid_range.setGeometry(rect.x(), int(round(unit_centre - range_h / 2.0)),
+        # Bottom-align the value with the dial box, exactly like the unit text
+        # the gauge paints; the mini dial then sits right above it.
+        range_h = 15
+        bottom = gauge.y() + gauge.height() - 4
+        self.grid_range.setGeometry(rect.x(), bottom - range_h,
                                     rect.width(), range_h)
-        mini_h = 60
-        top = max(rect.y(), int(round(unit_centre - range_h / 2.0)) - 6 - mini_h)
+        mini_h = 58
+        top = max(rect.y(), bottom - range_h - 6 - mini_h)
         self.mini.setGeometry(rect.x(), top, rect.width(), mini_h)
         self.grid_range.raise_()
         self.mini.raise_()
@@ -4731,7 +4735,8 @@ class MainWindow(QMainWindow):
         # The first click of the double-click already moved the selection, so
         # self.current_index is no longer the row the marker is drawn on; use
         # the marker's own position as the animation origin.
-        previous = getattr(self, "_indicator_row", self.current_index)
+        previous = getattr(self, "_indicator_prev_row",
+                           getattr(self, "_indicator_row", self.current_index))
         self.select_index(index)
         letter = (
             self._header_source_letters[col]
@@ -4960,6 +4965,10 @@ class MainWindow(QMainWindow):
             return
         index = max(0, min(index, len(self.conditions) - 1))
         previous = self.current_index
+        # Remember where the marker came from: the first click of a
+        # double-click already moved the selection, so a later replay needs
+        # the row the operator actually started from.
+        self._indicator_prev_row = previous
         hbar = self.table.horizontalScrollBar().value()
         self.current_index = index
         rows = getattr(self, "_condition_rows", [])
@@ -6268,13 +6277,18 @@ class MainWindow(QMainWindow):
         # device whose scale is different is the one mistake we cannot undo.
         snap = self._last_snapshots.get(device.id)
         readback_unit = (snap.unit_label if snap is not None else "") or ""
-        target_unit = readback_unit.strip() or unit
+        # The sheet is the specification: the card must read in the unit the
+        # sheet declares.  A disagreeing instrument is reported, and the
+        # target is converted on the way out (see _converted_target).
+        target_unit = unit or readback_unit.strip()
         if target_unit and (device.unit or "").upper() != target_unit.upper():
-            notes.append(
-                f"单位 {device.unit or '—'} → {target_unit}"
-                + ("（按设备回读）" if readback_unit else "（按表头声明）")
-            )
+            notes.append(f"单位 {device.unit or '—'} → {target_unit}（按表头声明）")
             device.unit = target_unit.upper()
+        if (readback_unit and unit
+                and readback_unit.strip().upper() != unit.upper()):
+            notes.append(
+                f"设备回读为 {readback_unit}，下发时按 1 {unit} 折算"
+            )
         return notes
 
     def unbind_device_source(self, device_id: str) -> None:

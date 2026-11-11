@@ -141,6 +141,16 @@ def install_popup_rounding(app) -> None:
     app._popup_rounder = filter_obj
 
 
+# One tooltip style for the whole application: every stylesheet below ends
+# with it, so a hint can never fall back to Qt's black bubble.
+TOOLTIP_QSS = """
+QToolTip {
+    background: #FFFFFF; color: #344054;
+    border: 1px solid #E4E7EC; border-radius: 6px;
+    padding: 4px 8px; font-size: 11px;
+}
+"""
+
 POPUP_STYLE = """
     QMenu {
         background-color: #FFFFFF; color: #1D2939;
@@ -159,7 +169,7 @@ POPUP_STYLE = """
         border: 1px solid #D0D5DD; selection-background-color: #EFF4FF;
         selection-color: #1D4ED8; outline: 0;
     }
-"""
+""" + TOOLTIP_QSS
 
 GLASS_STYLE = """
     * { font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; }
@@ -442,14 +452,7 @@ GLASS_STYLE = """
 
     QDialog { background: #F5F7FA; }
     QDialog QLabel { color: #344054; }
-QToolTip {
-    /* Same flat language as the rest of the console: white card, hairline
-       border, neutral text.  The previous dark bubble was the "black ugly
-       box" the operator kept seeing. */
-    background: #FFFFFF; color: #344054;
-    border: 1px solid #E4E7EC; border-radius: 8px;
-    padding: 6px 10px; font-size: 11px;
-}
+
     QDialog QTabWidget::pane {
         background: #FFFFFF; border: 1px solid #E2E8F0;
         border-radius: 10px; top: -1px;
@@ -478,4 +481,4 @@ QToolTip {
         background: #FFFFFF; border: 1px solid #E2E8F0;
         border-radius: 8px; color: #344054; padding: 6px;
     }
-"""
+""" + TOOLTIP_QSS
