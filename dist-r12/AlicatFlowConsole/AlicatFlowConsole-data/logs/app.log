@@ -1,0 +1,19 @@
+2026-11-11 13:52:54,763 INFO alicat_console.engine: 已连接 4/4 台设备。
+2026-11-11 13:53:13,451 INFO alicat_console.engine: 已连接 4/4 台设备。
+2026-11-11 15:08:33,861 INFO alicat_console.engine: 按设备精度四舍五入：ch4_main 177.03→177.03
+2026-11-11 15:08:34,188 INFO alicat_console.engine: 应用成功：101.325kPa · N2 3:1 (富甲烷) · #2，耗时 359 ms，首尾差 0 ms
+2026-11-11 15:08:37,817 INFO alicat_console.engine: 按设备精度四舍五入：ch4_main 177.03→177.03；c2h4_500 59.0099→59.0099
+2026-11-11 15:08:38,095 INFO alicat_console.engine: 应用成功：101.325kPa · N2 3:1 (富甲烷) · #2，耗时 282 ms，首尾差 16 ms
+2026-11-11 15:10:32,024 INFO alicat_console.engine: 按设备精度四舍五入：ch4_main 157.36→157.36；c2h4_500 52.4533→52.4533
+2026-11-11 15:10:32,271 INFO alicat_console.engine: 应用成功：101.325kPa · N2 3:1 (富甲烷) · #3，耗时 250 ms，首尾差 15 ms
+2026-11-11 15:10:40,173 ERROR alicat_console.engine: 预检失败：Unit C · N2: 设备单位 SCCM 与配置 SLPM 不一致。
+2026-11-11 15:10:43,484 ERROR alicat_console.engine: 预检失败：Unit C · N2: 设备单位 SCCM 与配置 SLPM 不一致。；Unit D · Air: 设备气体是 Air，配置是 CO。
+2026-11-11 15:10:49,190 ERROR alicat_console.engine: 预检失败：Unit C · N2: 设备单位 SCCM 与配置 SLPM 不一致。；Unit D · Air: 设备气体是 Air，配置是 CO。
+2026-11-11 15:10:55,798 ERROR alicat_console.engine: 预检失败：Unit C · N2: 设备单位 SCCM 与配置 SLPM 不一致。
+2026-11-11 15:10:59,889 ERROR alicat_console.engine: 预检失败：Unit C · N2: 设备单位 SCCM 与配置 SLPM 不一致。
+2026-11-11 15:11:13,797 ERROR alicat_console.engine: 预检失败：Unit C · N2: 设备单位 SCCM 与配置 SLPM 不一致。
+2026-11-11 15:14:29,097 ERROR alicat_console.engine: 预检失败：Unit C · N2: 设备单位 SCCM 与配置 SLPM 不一致。
+2026-11-11 15:14:31,211 ERROR alicat_console.engine: 预检失败：Unit C · N2: 设备单位 SCCM 与配置 SLPM 不一致。
+2026-11-11 15:14:33,163 ERROR alicat_console.engine: 预检失败：Unit C · N2: 设备单位 SCCM 与配置 SLPM 不一致。
+2026-11-11 15:14:34,595 ERROR alicat_console.engine: 预检失败：Unit C · N2: 设备单位 SCCM 与配置 SLPM 不一致。
+2026-11-11 15:24:11,603 ERROR alicat_console.engine: 预检失败：Unit C · N2: 设备气体是 N2，配置是 C2H4。；Unit C · N2: 设备单位 SCCM 与配置 SLPM 不一致。

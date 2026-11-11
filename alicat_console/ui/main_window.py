@@ -1404,26 +1404,39 @@ class FlowGauge(QWidget):
 
     def _paint_particles(self, painter: QPainter, cx: float, cy: float,
                          radius: float, stroke: int) -> None:
-        """Perfect hit: a thin stream of dots sliding along the arc into the tip.
+        """Locked on target: irregular grains drift from the scale start and
+        converge, linearly, onto the setpoint graduation.
 
-        They bunch up near the reading, which reads as flow converging on the
-        target instead of an arbitrary sparkle.
+        Each grain wanders a little on its own (a few sine terms at
+        incommensurate rates read as Brownian drift) while its position along
+        the arc advances at a constant rate toward the target tick.
         """
+        if self.actual is None or abs(self.actual) < 1e-9:
+            return                                  # nothing flowing, no show
         base = QColor(self.tone_color())
-        count = 9
+        target = self.sf                            # converge on the setpoint
+        count = 16
+        t = self._phase
         for i in range(count):
-            u = ((self._phase / (math.pi * 2) * 0.9) + i / count) % 1.0
-            travel = u ** 1.7                      # bunch near the tip
-            ang = math.pi * (1.0 - self.af * travel)
-            point = QPointF(cx + radius * math.cos(ang),
-                            cy - radius * math.sin(ang))
-            fade = math.sin(math.pi * u)           # fade in and out
-            dot = QColor(base)
-            dot.setAlpha(int(30 + 170 * fade))
+            # Constant-rate travel: linear convergence, not ease-in.
+            u = ((t / (math.pi * 2) * 0.55) + i / count) % 1.0
+            travel = u
+            ang = math.pi * (1.0 - target * travel)
+            px = math.cos(ang) * radius
+            py = -math.sin(ang) * radius
+            # Brownian wobble: two incommensurate sines per axis.
+            wob = stroke * 0.55
+            jx = wob * (math.sin(t * 2.7 + i * 2.3) * 0.7
+                        + math.sin(t * 6.1 + i * 5.1) * 0.3)
+            jy = wob * (math.cos(t * 3.3 + i * 1.7) * 0.7
+                        + math.cos(t * 7.9 + i * 4.3) * 0.3)
+            fade = math.sin(math.pi * u)
+            grain = QColor(base)
+            grain.setAlpha(int(25 + 165 * fade))
             painter.setPen(Qt.NoPen)
-            painter.setBrush(dot)
-            size = stroke * (0.14 + 0.24 * fade)
-            painter.drawEllipse(point, size, size)
+            painter.setBrush(grain)
+            size = stroke * (0.10 + 0.16 * ((i * 37) % 7) / 7.0)
+            painter.drawEllipse(QPointF(cx + px + jx, cy + py + jy), size, size)
 
     def set_values(self, actual: float | None, setpoint: float | None,
                    full_scale: float, tolerance_pct: float, unit: str,
@@ -1499,6 +1512,10 @@ class FlowGauge(QWidget):
 
         if self.perfect:
             self._paint_particles(painter, cx, cy, radius, stroke)
+        if self.perfect and self.actual is not None and abs(self.actual) < 1e-9:
+            self.actual_marker_hidden = True
+        else:
+            self.actual_marker_hidden = False
 
         if self.setpoint is not None and self.full_scale > 0:
             angle = math.radians(180 - 180 * self.sf)
@@ -2307,15 +2324,8 @@ class DeviceCard(QFrame):
         )
         self.unit = QLabel(self.device.unit.lower())
         self.unit.setStyleSheet("font-size:11.2px; color:#667085;")
-        self.spike_tag = QLabel("突变", self)
-        self.spike_tag.setStyleSheet(
-            "background:#FEECEC; color:#C0322F; border-radius:5px;"
-            " padding:0px 4px; font-size:9px; font-weight:600;"
-        )
-        self.spike_tag.setVisible(False)
         actual_row.addWidget(self.actual)
         actual_row.addWidget(self.unit, 0, Qt.AlignBottom)
-        actual_row.addWidget(self.spike_tag, 0, Qt.AlignBottom)
         actual_row.addStretch(1)
         value_col.addLayout(actual_row)
         value_col.setSizeConstraint(QLayout.SetMinimumSize)
@@ -2407,8 +2417,12 @@ class DeviceCard(QFrame):
         scale_row.addSpacing(14)
         scale_row.addStretch(1)
         root.addLayout(scale_row)
-        # Left: the magnified window. Right column: full-scale value on top
-        # with the full-scale manometer tucked directly underneath it.
+        # The alert line sits between the setpoint block and the dial: it is
+        # information about this reading, not a footer, and it must not steal
+        # the bottom edge the operator reads first.
+        root.addWidget(self.alert_band)
+        # Left: the magnified window. Right column: the full-scale manometer
+        # with its full-scale value tucked underneath it.
         self.gauge = FlowGauge(self)
         self.gauge.show_setpoint_text = False
         gauge_row = QHBoxLayout()
@@ -2425,12 +2439,12 @@ class DeviceCard(QFrame):
         self.grid_range.setStyleSheet(
             "font-size:9.5px; color:#B0BAC9; padding:0;"
         )
-        self.grid_range.setAlignment(Qt.AlignRight | Qt.AlignTop)
-        right_col.addWidget(self.grid_range, 0)
+        self.grid_range.setAlignment(Qt.AlignRight | Qt.AlignBottom)
         self.mini = MiniGauge(self)
         self.mini.setMinimumWidth(50)
         self.mini.setMaximumWidth(62)
         right_col.addWidget(self.mini, 1)
+        right_col.addWidget(self.grid_range, 0)
         gauge_row.addLayout(right_col, 0)
         root.addLayout(gauge_row, 1)
         meta_row = QHBoxLayout()
@@ -2454,7 +2468,6 @@ class DeviceCard(QFrame):
         meta_row.addWidget(self.velocity_label)
         meta_row.addStretch(1)
         root.addLayout(meta_row)
-        root.addWidget(self.alert_band)
         self.telemetry.setVisible(False)
 
     def _alert_band_height(self) -> int:
@@ -2896,7 +2909,6 @@ class DeviceCard(QFrame):
         self._spike_shown = False
         self.actual.setProperty("spike", False)
         self._actual_color = None            # force the next poll to repaint
-        self.spike_tag.setVisible(False)
 
     def _transient_spike(self, state) -> bool:
         """True while a single-poll bad value is still worth flagging.
@@ -2932,7 +2944,6 @@ class DeviceCard(QFrame):
         if spike != getattr(self, "_spike_shown", False):
             self._spike_shown = spike
             self.actual.setProperty("spike", spike)
-            self.spike_tag.setVisible(spike)
         actual_color = "#C0322F" if spike else (
             self._accent if state.online else "#98A2B3")
         # Re-parsing a stylesheet on every poll is expensive; only touch it
@@ -6023,6 +6034,25 @@ class MainWindow(QMainWindow):
     def change_device_source(self, device_id: str, column: str, header: str,
                              interactive: bool = True) -> None:
         device = next((d for d in self._devices if d.id == device_id), None)
+        # First-order error: a source column belongs to exactly one device.
+        # Reporting "量程超限" here would describe a consequence, not the cause.
+        owner = next(
+            (m.device_id for m in self.cfg.excel.mappings
+             if m.enabled and m.column == column and m.device_id != device_id),
+            None,
+        )
+        if owner is not None:
+            other = next((d for d in self._devices if d.id == owner), None)
+            label = (other.label if other else owner)
+            self._append_log(
+                "ERROR",
+                f"{device.label if device else device_id}: 不能关联 {column} · "
+                f"{header}，该列已绑定设备 {label}（{owner}）。"
+                "请先解除该设备的关联，或为它选择另一列。",
+            )
+            self._status_detail = f"来源列 {column} 已被 {label} 占用"
+            self._refresh_status()
+            return
         mapping = self._mappings.get(device_id)
         previous = (mapping.column, mapping.header, mapping.associated) if mapping else None
         snap = self._last_snapshots.get(device_id)

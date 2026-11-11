@@ -37,6 +37,7 @@ class FakeDevice:
     anomaly_rate: float = 0.0     # excursions per second; 0 = perfectly calm
     rng: random.Random = field(default_factory=random.Random)
     _excursion_factor: float = 1.0
+    _excursion_target: float = 1.0
     _excursion_until: float = 0.0
     _spike_prob: float = 0.0
 
@@ -86,19 +87,24 @@ class FakeDevice:
         """
         if self.anomaly_rate <= 0.0:
             return 1.0
-        if now >= self._excursion_until and self._excursion_factor != 1.0:
-            self._excursion_factor = 1.0
-        if self._excursion_factor == 1.0 and self.rng.random() < self.anomaly_rate * 0.2:
+        if self._excursion_target == 1.0 and self.rng.random() < self.anomaly_rate * 0.2:
             severe = self.rng.random() < 0.35
-            scale = (self.rng.uniform(1.30, 1.60) if severe
-                     else self.rng.uniform(1.10, 1.26))
+            scale = (self.rng.uniform(1.35, 1.70) if severe
+                     else self.rng.uniform(1.12, 1.28))
             if self.rng.random() < 0.5:
                 scale = 1.0 / scale
-            self._excursion_factor = scale
-            self._excursion_until = now + self.rng.uniform(4.0, 9.0)
+            self._excursion_target = scale
+            self._excursion_until = now + self.rng.uniform(18.0, 30.0)
+        if now >= self._excursion_until:
+            self._excursion_target = 1.0
+        # Ease toward the excursion over about a second so the operator can
+        # actually see it happen instead of finding a value already changed.
+        self._excursion_factor += (self._excursion_target - self._excursion_factor) * 0.22
+        if abs(self._excursion_target - self._excursion_factor) < 0.002:
+            self._excursion_factor = self._excursion_target
         factor = self._excursion_factor
-        if self.rng.random() < 0.012:            # one poll, then normal again
-            factor *= self.rng.uniform(0.35, 0.55)
+        if self.rng.random() < 0.004:            # one poll, then normal again
+            factor *= self.rng.uniform(0.40, 0.60)
         return factor
 
     def command(self, command: str) -> str:

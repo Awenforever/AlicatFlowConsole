@@ -215,21 +215,8 @@ class FlowTrendChart(QWidget):
     def _smooth_run(points: list[QPointF]) -> list[QPointF]:
         if len(points) < 3:
             return points
-        weights = (1.0, 2.0, 3.0, 2.0, 1.0)
-        out: list[QPointF] = []
-        for i, point in enumerate(points):
-            total = 0.0
-            weight = 0.0
-            for offset, w in zip(range(-2, 3), weights):
-                j = i + offset
-                if 0 <= j < len(points):
-                    total += points[j].y() * w
-                    weight += w
-            out.append(QPointF(point.x(), total / weight))
-        # Keep the live endpoint truthful while smoothing the history.
-        out[0] = points[0]
-        out[-1] = points[-1]
-        return out
+        # No smoothing: every plotted value is the value that was measured.
+        return points
 
     @staticmethod
     def _smooth_path(points: list[QPointF]) -> QPainterPath:
@@ -238,20 +225,11 @@ class FlowTrendChart(QWidget):
         if not points:
             return path
         path.moveTo(points[0])
-        for i in range(len(points) - 1):
-            p0 = points[max(0, i - 1)]
-            p1 = points[i]
-            p2 = points[i + 1]
-            p3 = points[min(len(points) - 1, i + 2)]
-            c1 = QPointF(
-                p1.x() + (p2.x() - p0.x()) / 6.0,
-                p1.y() + (p2.y() - p0.y()) / 6.0,
-            )
-            c2 = QPointF(
-                p2.x() - (p3.x() - p1.x()) / 6.0,
-                p2.y() - (p3.y() - p1.y()) / 6.0,
-            )
-            path.cubicTo(c1, c2, p2)
+        # Straight segments on purpose: a Catmull-Rom spline invents motion
+        # between samples, which makes a single bad reading look like a smooth
+        # hump and hides the very transients the trace exists to show.
+        for point in points[1:]:
+            path.lineTo(point)
         return path
 
     def _draw_polyline(self, p: QPainter, points: list[QPointF | None],
