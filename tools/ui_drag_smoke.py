@@ -7,6 +7,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 os.environ.setdefault("ALICAT_FLOW_CONSOLE_HOME", str(ROOT / "runtime-ui-drag-smoke"))
+os.environ.setdefault("ALICAT_SIM_ANOMALY", "0")
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(ROOT))
 

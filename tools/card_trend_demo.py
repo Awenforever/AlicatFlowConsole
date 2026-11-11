@@ -16,6 +16,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("ALICAT_FLOW_CONSOLE_HOME", str(ROOT / "runtime-card-trend-demo"))
+os.environ.setdefault("ALICAT_SIM_ANOMALY", "0")
+
 sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QTimer

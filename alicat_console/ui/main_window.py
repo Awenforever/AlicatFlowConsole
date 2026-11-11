@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..config import load_config, logs_dir, save_config
+from ..header_truth import detect_gas, detect_unit
 from ..demo_profile import apply_demo_labels
 from ..discovery import DiscoveredDevice
 from ..excel_loader import (
@@ -49,7 +50,7 @@ from ..models import (
     DeviceSnapshot, MappingConfig, ShutResult, WorkbookData,
 )
 from ..experiment_stats import ExperimentStats
-from ..protocol import gas_matches, round_to_decimals
+from ..protocol import gas_matches, normalize_gas, round_to_decimals
 from ..session import SessionLogger
 from ..supply import SupplyMonitor, SupplyWarning
 from openpyxl.utils import get_column_letter
@@ -1379,6 +1380,51 @@ class FlowGauge(QWidget):
         else:
             self._timer.stop()
 
+    ALARM_COLOR = "#E5484D"     # 告警: red
+    WARN_COLOR = "#F79009"      # 异常: amber
+
+    def tone_color(self) -> str:
+        """State colour for the arc and the reading (never the empty slot)."""
+        if self.alert_tone == "error":
+            return self.ALARM_COLOR
+        if self.alert_tone == "warn":
+            return self.WARN_COLOR
+        return self.color
+
+    def _arc_brush(self) -> QBrush:
+        """Same-family gradient: pale -> full colour on target -> darker past."""
+        base = QColor(self.tone_color())
+        pale = QColor(mix_with_white(base.name(), 0.55))
+        dark = base.darker(158)
+        grad = QLinearGradient(0, 0, max(1, self.width()), 0)
+        grad.setColorAt(0.0, pale)
+        grad.setColorAt(0.5, base)
+        grad.setColorAt(1.0, dark)
+        return QBrush(grad)
+
+    def _paint_particles(self, painter: QPainter, cx: float, cy: float,
+                         radius: float, stroke: int) -> None:
+        """Perfect hit: a thin stream of dots sliding along the arc into the tip.
+
+        They bunch up near the reading, which reads as flow converging on the
+        target instead of an arbitrary sparkle.
+        """
+        base = QColor(self.tone_color())
+        count = 9
+        for i in range(count):
+            u = ((self._phase / (math.pi * 2) * 0.9) + i / count) % 1.0
+            travel = u ** 1.7                      # bunch near the tip
+            ang = math.pi * (1.0 - self.af * travel)
+            point = QPointF(cx + radius * math.cos(ang),
+                            cy - radius * math.sin(ang))
+            fade = math.sin(math.pi * u)           # fade in and out
+            dot = QColor(base)
+            dot.setAlpha(int(30 + 170 * fade))
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(dot)
+            size = stroke * (0.14 + 0.24 * fade)
+            painter.drawEllipse(point, size, size)
+
     def set_values(self, actual: float | None, setpoint: float | None,
                    full_scale: float, tolerance_pct: float, unit: str,
                    device_color_hex: str,
@@ -1437,38 +1483,22 @@ class FlowGauge(QWidget):
         rect = QRectF(cx - radius, cy - radius, radius * 2, radius * 2)
         stroke = 8 if w < 250 else 9
 
-        slot = QColor(185, 198, 216, 89)
-        if self.alert_tone == "error":
-            slot = QColor("#F8C9C4")
-        elif self.alert_tone == "warn":
-            slot = QColor("#FBE3A8")
-        painter.setPen(QPen(slot, stroke, Qt.SolidLine, Qt.RoundCap))
+        # The empty slot never changes colour: only the progress arc and the
+        # reading speak for the state, so the dial stays calm under an alarm.
+        painter.setPen(QPen(QColor(185, 198, 216, 89), stroke,
+                            Qt.SolidLine, Qt.RoundCap))
         painter.drawArc(rect, 180 * 16, -180 * 16)
-        # Fill from the scale's left end to the reading.  The setpoint sits at
-        # the middle graduation, so a settled loop fills exactly half the dial
-        # and any deviation shifts the arc end left or right of centre.
+        # Fill from the scale's left end to the reading with a same-family
+        # gradient: pale at the low end, the full colour on target, darker
+        # past it.  The setpoint sits at the middle graduation, so a settled
+        # loop fills exactly half the dial.
         if self.af > 0.001:
-            painter.setPen(QPen(QColor(self.color), stroke,
+            painter.setPen(QPen(self._arc_brush(), stroke,
                                 Qt.SolidLine, Qt.RoundCap))
             painter.drawArc(rect, 180 * 16, -int(self.af * 180 * 16))
 
-        # "Locked on target": a still, breathing halo on the arc tip, plus a
-        # coloured setpoint cap.  No movement, no text, no layout change — the
-        # feedback is one soft pulse so a row of cards stays calm.
         if self.perfect:
-            ang = math.radians(180 - 180 * self.af)
-            tip = QPointF(cx + radius * math.cos(ang),
-                          cy - radius * math.sin(ang))
-            breath = 0.5 + 0.5 * math.sin(self._phase)
-            halo = QColor(self.device_color)
-            halo.setAlpha(int(26 + 26 * breath))
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(halo)
-            painter.drawEllipse(tip, stroke * 0.95, stroke * 0.95)
-            core = QColor(self.device_color)
-            core.setAlpha(int(120 + 60 * breath))
-            painter.setBrush(core)
-            painter.drawEllipse(tip, stroke * 0.42, stroke * 0.42)
+            self._paint_particles(painter, cx, cy, radius, stroke)
 
         if self.setpoint is not None and self.full_scale > 0:
             angle = math.radians(180 - 180 * self.sf)
@@ -1476,18 +1506,15 @@ class FlowGauge(QWidget):
                   cy - (radius - 10) * math.sin(angle))
             p2 = (cx + (radius + 4) * math.cos(angle),
                   cy - (radius + 4) * math.sin(angle))
-            # Slender needle: a hairline plus a 1.6 px cap.
-            locked = self.perfect
-            pen = QPen(QColor(self.device_color) if locked else QColor("#475467"),
-                       1.1 if locked else 0.9)
+            # Slender needle, always neutral: the setpoint graduation is a
+            # fixed reference and must not borrow the state colour.
+            pen = QPen(QColor("#475467"), 0.9)
             pen.setCapStyle(Qt.RoundCap)
             painter.setPen(pen)
             painter.drawLine(QPointF(*p1), QPointF(*p2))
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(self.device_color) if locked
-                             else QColor("#344054"))
-            painter.drawEllipse(QPointF(*p2), 2.1 if locked else 1.7,
-                                2.1 if locked else 1.7)
+            painter.setBrush(QColor("#344054"))
+            painter.drawEllipse(QPointF(*p2), 1.7, 1.7)
             # The halo is suppressed near the top of the arc, where it would
             # bloom over the readout caption.
             top_clear = p2[1] > cy - radius * 0.72
@@ -1521,7 +1548,7 @@ class FlowGauge(QWidget):
         font.setPointSizeF(21 if w < 250 else 23)
         font.setBold(True)
         painter.setFont(font)
-        painter.setPen(QColor(self.color))
+        painter.setPen(QColor(self.tone_color()))
         actual_text = "—" if self.actual is None else _fmt(self.actual, 1)
         painter.drawText(QRectF(0, cy - 34, w, 30), Qt.AlignCenter, actual_text)
 
@@ -2280,8 +2307,15 @@ class DeviceCard(QFrame):
         )
         self.unit = QLabel(self.device.unit.lower())
         self.unit.setStyleSheet("font-size:11.2px; color:#667085;")
+        self.spike_tag = QLabel("突变", self)
+        self.spike_tag.setStyleSheet(
+            "background:#FEECEC; color:#C0322F; border-radius:5px;"
+            " padding:0px 4px; font-size:9px; font-weight:600;"
+        )
+        self.spike_tag.setVisible(False)
         actual_row.addWidget(self.actual)
         actual_row.addWidget(self.unit, 0, Qt.AlignBottom)
+        actual_row.addWidget(self.spike_tag, 0, Qt.AlignBottom)
         actual_row.addStretch(1)
         value_col.addLayout(actual_row)
         value_col.setSizeConstraint(QLayout.SetMinimumSize)
@@ -2731,14 +2765,14 @@ class DeviceCard(QFrame):
         if badge_tone:
             bg, fg = {
                 "ok": ("#ECFDF3", "#067647"),
-                "warn": ("#FFFAEB", "#B54708"),
-                "error": ("#FEF3F2", "#B42318"),
+                "warn": ("#FEF3E2", "#B54708"),      # 异常: amber
+                "error": ("#FEECEC", "#C0322F"),     # 告警: red
                 "info": ("#EFF4FF", "#1D4ED8"),
                 "muted": ("#F2F4F7", "#475467"),
             }[badge_tone]
             badge_text = (
                 "● 告警" if state.warning_text else
-                ("● 异常" if state.status_tone == "error"
+                ("● 告警" if state.status_tone == "error"
                  else f"● {state.status_text}")
             )
             self.status_badge.setText(badge_text)
@@ -2753,9 +2787,11 @@ class DeviceCard(QFrame):
         if badge_tone == "muted":
             self.status_badge.setText("离线")
         elif badge_tone == "warn":
-            self.status_badge.setText("告警")
-        elif badge_tone == "error":
+            # 异常 = a deviation worth noticing, amber.
             self.status_badge.setText("异常")
+        elif badge_tone == "error":
+            # 告警 = the severe state, red.
+            self.status_badge.setText("告警")
 
         if self.is_grid:
             self._update_grid(state, snap)
@@ -2769,18 +2805,20 @@ class DeviceCard(QFrame):
         self._animate_alert(has_alert)
         self.alert.setText(" · ".join(alert_lines))
         self.alert.setToolTip("\n".join(alert_lines))
+        severe = state.status_tone == "error"
         self.alert.setStyleSheet(
-            "background:#FFFAEB; color:#B54708; border-radius:6px;"
-            " padding:0px 7px; font-size:9.5px;"
-            if state.warning_text or state.status_tone != "error"
-            else "background:#FEF3F2; color:#B42318; border-radius:6px;"
-                 " padding:0px 7px; font-size:9.5px;"
+            ("background:#FEECEC; color:#C0322F;" if severe
+             else "background:#FEF3E2; color:#B54708;")
+            + " border-radius:6px; padding:0px 7px; font-size:9.5px;"
         )
         self.warning.setText(self.alert.text() if not self.is_grid else "")
         self.notes.setText(" · ".join(state.alarms))
         self._sync_height()
 
     def _update_grid(self, state, snap: DeviceSnapshot | None) -> None:
+        # Grid tiles are narrow: a centred line reads as a status strip,
+        # whereas a left-aligned one looks like it fell out of the layout.
+        self.alert.setAlignment(Qt.AlignCenter)
         if self.gauge is not None:
             window = self._observation_window(state)
             self.gauge.set_values(state.actual, state.setpoint,
@@ -2838,10 +2876,13 @@ class DeviceCard(QFrame):
             mean = sum(values) / len(values)
             spread = max(abs(v - mean) for v in values)
             target = max(target, spread * 2.0)
-        if state.actual is not None:
-            # Hard rule: the reading never leaves the dial.
-            target = max(target, abs(state.actual - centre) * 1.35)
-        target = min(full * 0.30, target)
+        # Hard rule: the reading never leaves the dial.  The zoom cap must
+        # yield to that, otherwise a large deviation clamps the needle to the
+        # end of the scale and the arc disappears entirely.
+        need = (abs(state.actual - centre) * 1.35
+                if state.actual is not None else 0.0)
+        target = max(target, need)
+        target = min(target, max(full * 0.30, need))
         # Opening is instant so the needle can never run off the end;
         # closing is eased so the dial does not twitch between samples.
         if target > half:
@@ -2851,9 +2892,49 @@ class DeviceCard(QFrame):
         self._window_half = half
         return centre - half, centre + half
 
+    def _clear_spike(self) -> None:
+        self._spike_shown = False
+        self.actual.setProperty("spike", False)
+        self._actual_color = None            # force the next poll to repaint
+        self.spike_tag.setVisible(False)
+
+    def _transient_spike(self, state) -> bool:
+        """True while a single-poll bad value is still worth flagging.
+
+        A switching transient shows up as one reading that is far from the
+        median of the last few samples, while the underlying value is still
+        moving slowly.  Comparing against that median catches it without
+        waiting for the next sample.
+        """
+        history = [v for v in list(self._recent_actuals)[:-1][-6:] if v is not None]
+        if state.actual is None or len(history) < 3:
+            return False
+        ordered = sorted(history)
+        median = ordered[len(ordered) // 2]
+        scale = max(abs(median), self.device.full_scale * 0.01, 1e-9)
+        jump = abs(state.actual - median) / scale * 100.0
+        if jump >= max(6.0, self.tolerance_pct * 2):
+            self._spike_until = time.monotonic() + 1.4
+        return time.monotonic() < getattr(self, "_spike_until", 0.0)
+
     def _update_list(self, state, snap: DeviceSnapshot | None) -> None:
+        self.alert.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.actual.setText(_fmt(state.actual) if state.actual is not None else "—")
-        actual_color = self._accent if state.online else "#98A2B3"
+        spike = state.online and self._transient_spike(state)
+        if spike and not getattr(self, "_spike_timer", None):
+            # One timer, reused: it just clears the highlight after the spike
+            # window closes, so the badge cannot stick.
+            self._spike_timer = QTimer(self)
+            self._spike_timer.setSingleShot(True)
+            self._spike_timer.timeout.connect(self._clear_spike)
+        if spike:
+            self._spike_timer.start(1500)
+        if spike != getattr(self, "_spike_shown", False):
+            self._spike_shown = spike
+            self.actual.setProperty("spike", spike)
+            self.spike_tag.setVisible(spike)
+        actual_color = "#C0322F" if spike else (
+            self._accent if state.online else "#98A2B3")
         # Re-parsing a stylesheet on every poll is expensive; only touch it
         # when the colour actually changes.
         if getattr(self, "_actual_color", None) != actual_color:
@@ -5920,8 +6001,57 @@ class MainWindow(QMainWindow):
         self._refresh_status()
         self._update_actions()
 
-    def change_device_source(self, device_id: str, column: str, header: str) -> None:
+    def _declared_from_header(self, device, header: str) -> list[str]:
+        """Adopt the gas/unit the column header declares.
+
+        The sheet header is the operator's statement of what that column
+        carries; the instrument readback only describes what the device is
+        currently configured with and never changes by itself, so it cannot be
+        the authority for a mapping change.
+        """
+        notes: list[str] = []
+        gas = detect_gas(header)
+        unit = detect_unit(header)
+        if gas and normalize_gas(device.gas or "") != gas:
+            notes.append(f"气体 {device.gas or '—'} → {gas}")
+            device.gas = gas
+        if unit and (device.unit or "").upper() != unit:
+            notes.append(f"单位 {device.unit or '—'} → {unit}")
+            device.unit = unit
+        return notes
+
+    def change_device_source(self, device_id: str, column: str, header: str,
+                             interactive: bool = True) -> None:
+        device = next((d for d in self._devices if d.id == device_id), None)
         mapping = self._mappings.get(device_id)
+        previous = (mapping.column, mapping.header, mapping.associated) if mapping else None
+        snap = self._last_snapshots.get(device_id)
+        actual = snap.mass_flow if snap is not None and snap.online else None
+        full = max(1e-9, getattr(device, "full_scale", 0.0) or 1.0)
+        flowing = actual is not None and abs(actual) > full * 0.005
+        # Switching the source column while gas is still flowing is not a
+        # normal operation: the device keeps its old flow and the new target
+        # would be silently ignored.  Ask, instead of doing nothing.
+        apply_after = True
+        # Only ask when a real window is in front of the operator: automation
+        # sessions have no active window, and a modal box there would block
+        # the run instead of informing anyone.
+        if (interactive and flowing and not self.read_only and self.worker
+                and QApplication.activeWindow() is not None):
+            answer = QMessageBox.question(
+                self, "切换来源列",
+                f"{device.label if device else device_id} 当前仍有流量 "
+                f"{actual:.3g} {device.unit if device else ''}。\n\n"
+                f"来源列将改为 {column} · {header}。\n"
+                "是否立即按新列的应用值下发？",
+                QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
+                QMessageBox.Yes,
+            )
+            if answer == QMessageBox.Cancel:
+                self._append_log("INFO",
+                                f"{device_id}: 已取消切换来源列（设备仍在出流）。")
+                return
+            apply_after = answer == QMessageBox.Yes
         if mapping is None:
             mapping = MappingConfig(device_id=device_id, column=column, header=header)
             self.cfg.excel.mappings.append(mapping)
@@ -5929,6 +6059,13 @@ class MainWindow(QMainWindow):
             mapping.column = column
             mapping.header = header
         mapping.associated = True
+        if device is not None:
+            notes = self._declared_from_header(device, header)
+            if notes:
+                self._append_log(
+                    "INFO",
+                    f"{device.label}: 已按表头同步设备声明（{'；'.join(notes)}）。",
+                )
         self._persist_config()
         self._mappings = {
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
@@ -5945,6 +6082,9 @@ class MainWindow(QMainWindow):
             f"设备 {device_id}: 来源列改为 {column}；"
             f"快速检查发现 {checked} 个异常单元格。",
         )
+        if apply_after and self.worker and not self.read_only and self.conditions:
+            self._append_log("INFO", f"{device_id}: 按新来源列重新应用当前工况。")
+            self.apply_current()
 
     def open_device_config(self, device_id: str) -> None:
         device = next((d for d in self.cfg.devices if d.id == device_id), None)

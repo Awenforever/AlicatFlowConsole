@@ -1,6 +1,7 @@
 """Qt worker thread: all serial I/O happens here, never on the UI thread."""
 from __future__ import annotations
 
+import os
 import queue
 import time
 from typing import Any, Callable
@@ -79,7 +80,13 @@ class EngineWorker(QThread):
     def run(self) -> None:  # noqa: C901 - worker dispatch
         try:
             if self.demo:
-                bus = SimulatorBus(self.cfg.devices, read_only=self.read_only)
+                # Demo runs deliberately include the excursions a real rig
+                # produces, so the alarm and 异常 visuals can actually be
+                # seen.  Automated smokes set ALICAT_SIM_ANOMALY=0 to stay
+                # deterministic.
+                rate = 0.0 if os.environ.get("ALICAT_SIM_ANOMALY", "1") == "0" else 0.02
+                bus = SimulatorBus(self.cfg.devices, read_only=self.read_only,
+                                   anomaly_rate=rate)
             else:
                 bus = AlicatBus(self.cfg, raw_logger=self.session.raw,
                                 read_only=self.read_only)

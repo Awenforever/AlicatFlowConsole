@@ -493,7 +493,7 @@ class LogPanel(QFrame):
         self._apply_visible()
         self._update_tabs()
 
-    max_rendered = 400
+    max_rendered = 160
 
     def _apply_visible(self) -> None:
         """Show or hide the existing rows instead of rebuilding the panel.

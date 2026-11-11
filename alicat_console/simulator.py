@@ -34,7 +34,11 @@ class FakeDevice:
     fail_commands: int = 0
     supply_factor: float = 1.0
     latency_s: float = 0.012
+    anomaly_rate: float = 0.0     # excursions per second; 0 = perfectly calm
     rng: random.Random = field(default_factory=random.Random)
+    _excursion_factor: float = 1.0
+    _excursion_until: float = 0.0
+    _spike_prob: float = 0.0
 
     def __post_init__(self) -> None:
         if not self.gas:
@@ -59,9 +63,11 @@ class FakeDevice:
         else:
             self.mass = target
         actual = self.mass
+        factor = self._next_anomaly(now)
         # A little measurement noise makes the UI look realistic, but keep
         # the setpoint field exact for verification.
-        measured = actual * (0.995 + 0.01 * self.rng.random()) if actual else 0.0
+        measured = (actual * (0.995 + 0.01 * self.rng.random()) * factor
+                    if actual else 0.0)
         vol = measured
         status = list(self.status)
         if self.hold_closed:
@@ -70,6 +76,30 @@ class FakeDevice:
             self.cfg.unit_id, self.pressure, self.temperature, vol,
             measured, self.setpoint, self.gas, status,
         )
+
+    def _next_anomaly(self, now: float) -> float:
+        """Inject the excursions a real rig produces, for demo purposes.
+
+        Two shapes: a sustained offset that lasts a few seconds (reads as
+        异常, or as 告警 when it is large) and a single-frame spike (the
+        transient bad value an operator sees during a switching transient).
+        """
+        if self.anomaly_rate <= 0.0:
+            return 1.0
+        if now >= self._excursion_until and self._excursion_factor != 1.0:
+            self._excursion_factor = 1.0
+        if self._excursion_factor == 1.0 and self.rng.random() < self.anomaly_rate * 0.2:
+            severe = self.rng.random() < 0.35
+            scale = (self.rng.uniform(1.30, 1.60) if severe
+                     else self.rng.uniform(1.10, 1.26))
+            if self.rng.random() < 0.5:
+                scale = 1.0 / scale
+            self._excursion_factor = scale
+            self._excursion_until = now + self.rng.uniform(4.0, 9.0)
+        factor = self._excursion_factor
+        if self.rng.random() < 0.012:            # one poll, then normal again
+            factor *= self.rng.uniform(0.35, 0.55)
+        return factor
 
     def command(self, command: str) -> str:
         self._check()
@@ -121,10 +151,12 @@ class SimulatorBus:
     """One virtual bus with multiple addressed devices."""
 
     def __init__(self, devices: list[DeviceConfig], latency_s: float = 0.012,
-                 read_only: bool = False):
+                 read_only: bool = False, anomaly_rate: float = 0.0):
         self.devices: dict[str, FakeDevice] = {}
         for cfg in devices:
-            self.devices[cfg.id] = FakeDevice(cfg, latency_s=latency_s)
+            self.devices[cfg.id] = FakeDevice(
+                cfg, latency_s=latency_s, anomaly_rate=anomaly_rate
+            )
         units = [d.cfg.unit_id for d in self.devices.values()]
         if len(units) != len(set(units)):
             raise ValueError("模拟设备的 Unit ID 必须唯一")
