@@ -53,6 +53,7 @@ from ..models import (
 from ..experiment_stats import ExperimentStats
 from ..protocol import gas_matches, normalize_gas, round_to_decimals
 from ..session import SessionLogger
+from ..units import FLOW_UNITS, conversion_factor, normalize_unit, same_unit
 from ..supply import SupplyMonitor, SupplyWarning
 from openpyxl.utils import get_column_letter
 
@@ -212,7 +213,9 @@ class UnitButton(QToolButton):
         menu.setStyleSheet(POPUP_STYLE)
         menu.aboutToShow.connect(self._mute_tooltip)
         menu.aboutToHide.connect(self._unmute_tooltip)
-        for name in ("SCCM", "SLM", "MLN/min", "mL/min", "L/min"):
+        # Derived, never hardcoded: the old five-item list had no SLPM, so a
+        # sheet column in slpm could not be declared anywhere in the UI.
+        for name in FLOW_UNITS:
             action = menu.addAction(name)
             action.triggered.connect(
                 lambda _checked=False, value=name: self._pick(value)
@@ -6076,17 +6079,44 @@ class MainWindow(QMainWindow):
         return -1
 
     def _on_unit_changed(self, device_id: str, unit: str) -> None:
+        """Declare the unit the operator's values are written in.
+
+        The instrument's readback stays the write scale: overwriting
+        device.unit here used to make the preflight compare a wish against
+        reality ("设备单位 SCCM 与配置 SLPM 不一致") and block every apply.
+        What actually changes is the conversion applied to the sheet column.
+        """
         device = next((d for d in self.cfg.devices if d.id == device_id), None)
         if device is None:
             return
-        device.unit = unit
+        unit = normalize_unit(unit)
+        snap = self._last_snapshots.get(device.id)
+        readback = normalize_unit(getattr(snap, "unit_label", ""))
+        label = device.label or device_id
+        if not readback:
+            # Nothing to compare against: the declared unit is all we have.
+            device.unit = unit
+            self._persist_config()
+            for board in getattr(self, "_boards", {}).values():
+                card = board.cards.get(device_id)
+                if card is not None:
+                    card.set_unit(unit)
+            self._append_log("INFO", f"{label}: 单位设为 {unit}（未读到设备回读）。")
+            return
+        factor = conversion_factor(unit, readback)
+        mapping = self._mappings.get(device.id)
+        if factor is None or mapping is None:
+            self._append_log(
+                "WARN",
+                f"{label}: 设备按 {readback} 计量，{unit} 无法换算，未改动。",
+            )
+            return
+        mapping.scale = factor
         self._persist_config()
-        for board in getattr(self, "_boards", {}).values():
-            card = board.cards.get(device_id)
-            if card is not None:
-                card.set_unit(unit)
         self._append_log(
-            "INFO", f"{device.label or device_id}: 单位设为 {unit}。"
+            "INFO",
+            f"{label}: 来源列按 {unit} 解释，设备按 {readback} 收发"
+            f"（×{factor:g}）。",
         )
 
     def _on_source_drag_started(self, device_id: str) -> None:
@@ -6304,15 +6334,7 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _unit_factor(source: str, target: str) -> float | None:
         """How many target units one source unit is worth (flow units)."""
-        # Volume flow, in SCCM.
-        to_sccm = {"SCCM": 1.0, "CCM": 1.0, "SLPM": 1000.0, "LPM": 1000.0,
-                   "MLPM": 1.0, "NLPM": 1000.0, "NCCM": 1.0,
-                   "SCMH": 60000.0, "CMM": 1_000_000.0}
-        a = to_sccm.get((source or "").upper())
-        b = to_sccm.get((target or "").upper())
-        if not a or not b:
-            return None
-        return a / b
+        return conversion_factor(source, target)
 
     def unbind_device_source(self, device_id: str) -> None:
         """Drop a device's source-column binding.

@@ -17,6 +17,7 @@ from .protocol import (
     setpoint_tolerance,
 )
 from .errors import TransportError
+from .units import same_unit
 
 logger = logging.getLogger(__name__)
 
@@ -353,7 +354,7 @@ class Engine:
                     f"{device.id}: 未能读取设备单位，无法确认 {device.unit} 的写入刻度。"
                 )
             elif (snap.unit_label and device.unit
-                    and snap.unit_label.upper() != device.unit.upper()):
+                    and not same_unit(snap.unit_label, device.unit)):
                 errors.append(
                     f"{device.id}: 设备单位 {snap.unit_label} 与配置 {device.unit} 不一致。"
                 )
@@ -673,7 +674,7 @@ class Engine:
                     f"{device.label}: 回读气体 {snap.gas} 与配置 {device.gas} 不一致。"
                 )
         if (device.unit and snap.unit_label
-                and snap.unit_label.upper() != device.unit.upper()):
+                and not same_unit(snap.unit_label, device.unit)):
             return False, (
                 f"{device.label}: 设备单位 {snap.unit_label} 与配置 "
                 f"{device.unit} 不一致，禁止按错误刻度写入。"
