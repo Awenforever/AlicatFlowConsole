@@ -17,3 +17,4 @@
 2026-11-11 15:14:33,163 ERROR alicat_console.engine: 预检失败：Unit C · N2: 设备单位 SCCM 与配置 SLPM 不一致。
 2026-11-11 15:14:34,595 ERROR alicat_console.engine: 预检失败：Unit C · N2: 设备单位 SCCM 与配置 SLPM 不一致。
 2026-11-11 15:24:11,603 ERROR alicat_console.engine: 预检失败：Unit C · N2: 设备气体是 N2，配置是 C2H4。；Unit C · N2: 设备单位 SCCM 与配置 SLPM 不一致。
+2026-11-11 17:07:10,273 INFO alicat_console.engine: 全部归零完成。

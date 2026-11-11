@@ -1491,7 +1491,7 @@ class FlowGauge(QWidget):
                 moving = True
             else:
                 setattr(self, name, target)
-        if moving or self.perfect:
+        if moving or (self.perfect and not self.alert_tone):
             if not self._timer.isActive():
                 self._timer.start()
         elif self._timer.isActive():
@@ -1513,7 +1513,9 @@ class FlowGauge(QWidget):
                                 Qt.SolidLine, Qt.RoundCap))
             painter.drawArc(rect, 180 * 16, -int(self.af * 180 * 16))
 
-        if self.perfect:
+        # A gas mismatch is not a "locked on target" moment: the particles
+        # belong to a healthy loop only.
+        if self.perfect and not self.alert_tone:
             self._paint_particles(painter, cx, cy, radius, stroke)
         if self.perfect and self.actual is not None and abs(self.actual) < 1e-9:
             self.actual_marker_hidden = True
@@ -2816,10 +2818,16 @@ class DeviceCard(QFrame):
             )
         # The dot already encodes "online and healthy"; only states that an
         # operator must notice get a text badge.
-        show_badge = state.status_tone in ("warn", "error", "muted")
+        show_badge = state.status_tone in ("warn", "error", "muted",
+                                           "connecting")
         self.status_badge.setVisible(show_badge)
-        if badge_tone == "muted":
-            self.status_badge.setText("离线")
+        if badge_tone == "info":
+            # Reconnecting: the badge is the only place the reason is visible.
+            self.status_badge.setText(state.status_text or "重连中")
+            show_badge = True
+        elif badge_tone == "muted":
+            self.status_badge.setText(state.status_text or "离线")
+            show_badge = True
         elif badge_tone == "warn":
             # 异常 = a deviation worth noticing, amber.
             self.status_badge.setText("异常")
@@ -2835,10 +2843,12 @@ class DeviceCard(QFrame):
         if state.warning_text and state.warning_text not in alert_lines:
             alert_lines.insert(0, state.warning_text)
         has_alert = bool(alert_lines)
-        self.alert.setVisible(True)
-        self._animate_alert(has_alert)
+        # Text and tone first, animation second: animating an empty amber bar
+        # that is then recoloured is what looked like a leftover strip.
         self.alert.setText(" · ".join(alert_lines))
         self.alert.setToolTip("\n".join(alert_lines))
+        self.alert.setVisible(True)
+        self._animate_alert(has_alert)
         severe = state.status_tone == "error"
         self.alert.setStyleSheet(
             ("background:#FEECEC; color:#C0322F;" if severe
@@ -2965,8 +2975,13 @@ class DeviceCard(QFrame):
         if spike != getattr(self, "_spike_shown", False):
             self._spike_shown = spike
             self.actual.setProperty("spike", spike)
+        # One ink for the card: the reading follows the state tone, so a
+        # green device under alarm no longer shows a green number next to a
+        # red badge.
+        tone_ink = {"error": "#C0322F", "warn": "#B54708"}.get(
+            state.status_tone, "")
         actual_color = "#C0322F" if spike else (
-            self._accent if state.online else "#98A2B3")
+            tone_ink or (self._accent if state.online else "#98A2B3"))
         # Re-parsing a stylesheet on every poll is expensive; only touch it
         # when the colour actually changes.
         if getattr(self, "_actual_color", None) != actual_color:

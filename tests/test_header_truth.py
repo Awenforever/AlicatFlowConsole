@@ -100,3 +100,17 @@ class WindowContainmentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class CoFlowHeaderTests(unittest.TestCase):
+    """A co-flow column must never declare carbon monoxide."""
+
+    def test_co_flow_is_a_descriptor_not_a_gas(self):
+        self.assertIsNone(detect_gas("co-flow"))
+        self.assertIsNone(detect_gas("coflow"))
+
+    def test_species_still_wins_next_to_the_descriptor(self):
+        self.assertEqual(detect_gas("Air co-flow"), "AIR")
+        self.assertEqual(detect_gas("CH4 co-flow"), "CH4")
+
+    def test_real_carbon_monoxide_is_still_recognised(self):
+        self.assertEqual(detect_gas("CO sccm"), "CO")

@@ -1,12 +1,12 @@
 {
   "key": "\\\\100.105.76.45\\personal_folder\\Work\\Hermes\\2026-11-02-Alicat多气体控制\\实验工况表.xlsx|6f347f6ae59a0863",
-  "accumulated_s": 0.0,
+  "accumulated_s": 7115.902,
   "applied_ids": [
     "101.325kPa|B1|2",
     "101.325kPa|B1|3"
   ],
-  "started_at": 1794380914.550641,
-  "last_active_at": 1794381032.4050927,
-  "active": true,
+  "started_at": null,
+  "last_active_at": 1794388030.452216,
+  "active": false,
   "idle_pending": false
 }

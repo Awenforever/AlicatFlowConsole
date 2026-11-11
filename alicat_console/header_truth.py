@@ -33,9 +33,16 @@ FLOW_UNITS: tuple[str, ...] = ("SCCM", "SLPM", "SCMH", "CCM", "LPM", "MLPM",
 _SPLIT = re.compile(r"[^0-9A-Z\u4e00-\u9fff\u2080-\u2089]+")
 
 
+# "co-flow" is a flow descriptor, not carbon monoxide.  Normalise it away
+# before tokenising, otherwise every co-flow column declares CO.
+_FLOW_WORDS = {"COFLOW", "CFLOW", "FLOW"}
+
+
 def _tokens(text: str) -> list[str]:
     cleaned = (text or "").strip().upper()
-    return [part for part in _SPLIT.split(cleaned) if part]
+    cleaned = re.sub(r"CO[\s_-]*FLOW", "COFLOW", cleaned)
+    return [part for part in _SPLIT.split(cleaned)
+            if part and part not in _FLOW_WORDS]
 
 
 def detect_gas(header: str) -> str | None:
