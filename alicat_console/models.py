@@ -102,6 +102,9 @@ class AppConfig:
     safety: SafetyConfig = field(default_factory=SafetyConfig)
     ui_card_order: list[str] = field(default_factory=list)
     ui_view_mode: str = "list"
+    # True once the operator picks a view explicitly: the panel-width rule then
+    # stops overriding that choice.
+    ui_view_mode_manual: bool = False
     ui_gauge_tolerance_pct: float = 2.0
     # First launch requires an explicit scan.  Once a scan/connection
     # succeeds, later launches reconnect to the saved device list

@@ -176,6 +176,7 @@ def config_from_dict(data: dict[str, Any]) -> AppConfig:
         safety=safety,
         ui_card_order=list(data.get("ui_card_order", []) or []),
         ui_view_mode=str(data.get("ui_view_mode", "list") or "list"),
+        ui_view_mode_manual=bool(data.get("ui_view_mode_manual", False)),
         ui_gauge_tolerance_pct=float(data.get("ui_gauge_tolerance_pct", 2.0) or 2.0),
         ui_scan_confirmed=bool(data.get("ui_scan_confirmed", False)),
         ui_trend_window_s=float(data.get("ui_trend_window_s", 60.0) or 60.0),
@@ -189,14 +190,27 @@ def config_from_dict(data: dict[str, Any]) -> AppConfig:
     )
 
 
+class ConfigError(Exception):
+    """The configuration file exists but cannot be used."""
+
+
 def load_config(path: str | Path | None = None) -> AppConfig:
     p = Path(path) if path else config_path()
     if not p.exists():
         cfg = default_config()
         save_config(cfg, p)
         return cfg
-    with p.open("r", encoding="utf-8") as fh:
-        data = json.load(fh)
+    # utf-8-sig: a config written by Notepad or PowerShell may carry a BOM,
+    # and json.load refuses it — the app then died at startup with a raw
+    # traceback dialog instead of opening.
+    try:
+        with p.open("r", encoding="utf-8-sig") as fh:
+            data = json.load(fh)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ConfigError(
+            f"配置文件无法解析：{p}\n{exc}\n"
+            "请修复该 JSON，或删除它让程序重新生成默认配置。"
+        ) from exc
     cfg = config_from_dict(data)
     migrate(cfg)
     return cfg

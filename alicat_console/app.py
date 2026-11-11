@@ -10,7 +10,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from .config import app_data_dir, config_path, load_config, save_config
+from .config import ConfigError, app_data_dir, config_path, load_config, save_config
 from .engine import Engine
 from .ui.theme import TOOLTIP_QSS
 from .excel_loader import ExcelLoadError, load_workbook_data
@@ -161,7 +161,15 @@ def main(argv: list[str] | None = None) -> int:
 
     install_popup_rounding(app)
 
-    cfg = load_config(args.config)
+    try:
+        cfg = load_config(args.config)
+    except ConfigError as exc:
+        # A windowed build has no console: without this the operator only saw
+        # PyInstaller's raw "Unhandled exception" dialog.
+        from PySide6.QtWidgets import QMessageBox
+
+        QMessageBox.critical(None, "Alicat 控制台 — 配置无法读取", str(exc))
+        return 2
     # One console per machine: two instances double the polling load and both
     # accumulate the same buffers, which is how the 2026-11-08 OOM started.
     lock = None

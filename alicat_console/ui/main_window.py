@@ -3864,6 +3864,9 @@ class MainWindow(QMainWindow):
             return
         self._update_panel_controls(width)
         self._fit_timer.start()
+        if getattr(self.cfg, "ui_view_mode_manual", False):
+            # The operator chose this view; width alone must not undo it.
+            return
         if self.cfg.ui_view_mode == "list" and width < self.GRID_AUTO_WIDTH:
             self._set_view_mode("grid", adjust_width=False)
         elif self.cfg.ui_view_mode == "grid" and width > self.LIST_AUTO_WIDTH:
@@ -3883,6 +3886,8 @@ class MainWindow(QMainWindow):
             return
         self._update_panel_controls(width)
         self._fit_table_columns()
+        if getattr(self.cfg, "ui_view_mode_manual", False):
+            return
         if width < self.GRID_AUTO_WIDTH and self.cfg.ui_view_mode == "list":
             self._set_view_mode("grid", adjust_width=False)
         elif width > self.LIST_AUTO_WIDTH and self.cfg.ui_view_mode == "grid":
@@ -3928,7 +3933,10 @@ class MainWindow(QMainWindow):
 
     def _on_view_toggle(self) -> None:
         mode = "grid" if self.cfg.ui_view_mode == "list" else "list"
+        # An explicit pick wins over the panel-width rule from here on.
+        self.cfg.ui_view_mode_manual = True
         self._set_view_mode(mode, adjust_width=True)
+        self._persist_config()
 
     def _rebuild_cards(self) -> None:
         if not hasattr(self, "card_board"):
