@@ -146,8 +146,8 @@ def install_popup_rounding(app) -> None:
 TOOLTIP_QSS = """
 QToolTip {
     background: #FFFFFF; color: #344054;
-    border: 1px solid #E4E7EC; border-radius: 6px;
-    padding: 4px 8px; font-size: 11px;
+    border: 1px solid #DDE3EC; border-radius: 6px;
+    padding: 2px 6px; margin: 0px; font-size: 11px;
 }
 """
 
