@@ -327,6 +327,11 @@ class TooltipController(QObject):
             # window flashing over the board.
             self.forget_pending()
             return
+        owner = QApplication.activeModalWidget() or QApplication.activeWindow()
+        if owner is not None and self.popup.parentWidget() is not owner:
+            # Owned windows always stack above their owner, which is what
+            # keeps the flat card visible over a modal dialog.
+            self.popup.setParent(owner, self.popup.windowFlags())
         self.popup.show_text(self._pending_text, self._pending_pos)
 
     def eventFilter(self, obj, event):
@@ -334,12 +339,9 @@ class TooltipController(QObject):
         if etype == QEvent.ToolTip:
             # Inside a modal dialog the flat popup can land behind the dialog,
             # so the operator sees nothing.  Hand those to Qt's own tooltip.
-            modal = QApplication.activeModalWidget()
-            widget = QApplication.widgetAt(event.globalPos())
-            if (modal is not None and widget is not None
-                    and modal.isAncestorOf(widget)):
-                return False
-            # Native tooltips are replaced by the delayed flat popup.
+            # Native tooltips are replaced by the delayed flat popup, in
+            # dialogs too: the popup is re-parented onto the active window so
+            # it stacks above it rather than disappearing behind it.
             self._schedule(event.globalPos())
             return True
         if etype in (QEvent.Enter, QEvent.HoverEnter):

@@ -1416,7 +1416,7 @@ class FlowGauge(QWidget):
             return                                  # nothing flowing, no show
         base = QColor(self.tone_color())
         target = self.sf                            # converge on the setpoint
-        count = 11
+        count = 16
         t = self._phase
         for i in range(count):
             u = ((t / (math.pi * 2) * 0.40) + i / count) % 1.0
@@ -1429,7 +1429,7 @@ class FlowGauge(QWidget):
             py = -math.sin(ang) * radius
             # Brownian wobble: two incommensurate sines per axis, calmer as
             # the grain nears the tick.
-            wob = stroke * 0.55 * (1.0 - u) ** 0.6
+            wob = stroke * 0.16 * (1.0 - u) ** 0.5
             jx = wob * (math.sin(t * 2.7 + i * 2.3) * 0.7
                         + math.sin(t * 6.1 + i * 5.1) * 0.3)
             jy = wob * (math.cos(t * 3.3 + i * 1.7) * 0.7
@@ -1470,8 +1470,8 @@ class FlowGauge(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
-        cx, cy = w / 2, h * 0.78
-        radius = min(w * 0.42, h * 0.62)
+        cx, cy = w / 2, h * 0.66
+        radius = min(w * 0.40, h * 0.54)
         lo, hi = self.window or (0.0, self.full_scale)
         if hi - lo < 1e-9:
             lo, hi = 0.0, max(1e-9, self.full_scale)
@@ -2477,17 +2477,14 @@ class DeviceCard(QFrame):
         scale_row.addWidget(self.grid_setpoint_unit, 0)
         scale_row.addSpacing(14)
         scale_row.addStretch(1)
-        root.addLayout(scale_row)
-        # The alert line sits between the setpoint block and the dial: it is
-        # information about this reading, not a footer, and it must not steal
-        # the bottom edge the operator reads first.
-        # The alert occupies a spacer-sized slot: shown, it takes the space;
-        # hidden, a transparent spacer keeps the same height, so nothing on
-        # the tile moves and no empty strip is painted.
-        root.addWidget(self.alert_band)
-        self._alert_spacer = QSpacerItem(0, 0, QSizePolicy.Minimum,
-                                         QSizePolicy.Fixed)
-        root.addSpacerItem(self._alert_spacer)
+        self._scale_frame = QWidget(self)
+        self._scale_frame.setLayout(scale_row)
+        self._scale_frame.setFixedHeight(26)
+        root.addWidget(self._scale_frame)
+        # The alert is an overlay in the empty band under the setpoint: it is
+        # never a layout row, so showing one cannot take height from the dial.
+        self.alert_band.setParent(self)
+        self.alert_band.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         # Left: the magnified window. Right column: the full-scale manometer
         # with its full-scale value tucked underneath it.
         self.gauge = FlowGauge(self)
@@ -2501,21 +2498,22 @@ class DeviceCard(QFrame):
         right_col.setSpacing(0)
         self.grid_range = QLabel(
             f"{self.device.full_scale:g} {self.device.unit}"
-            if self.device.full_scale > 0 else ""
+            if self.device.full_scale > 0 else "",
+            self,
         )
         self.grid_range.setStyleSheet(
             "font-size:9.5px; color:#B0BAC9; padding:0;"
         )
-        # The full-scale value sits on the reading's unit line (upper right),
-        # and the mini dial hangs below it with a little air.
-        self.grid_range.setAlignment(Qt.AlignRight | Qt.AlignTop)
+        self.grid_range.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.mini = MiniGauge(self)
-        self.mini.setMinimumWidth(50)
-        self.mini.setMaximumWidth(62)
-        right_col.addWidget(self.grid_range, 0)
-        right_col.addSpacing(14)
-        right_col.addWidget(self.mini, 1)
-        gauge_row.addLayout(right_col, 0)
+        # A reserved strip beside the dial; the mini dial and the full-scale
+        # value are placed inside it by _place_grid_right(), which aligns the
+        # value with the reading's unit line and stacks the dial right above.
+        self._right_slot = QWidget(self)
+        self._right_slot.setFixedWidth(60)
+        self._right_slot.setAttribute(Qt.WA_NoSystemBackground, True)
+        self._right_slot.setStyleSheet("background: transparent;")
+        gauge_row.addWidget(self._right_slot, 0)
         root.addLayout(gauge_row, 1)
         meta_row = QHBoxLayout()
         meta_row.setContentsMargins(0, 0, 0, 0)
@@ -2551,13 +2549,9 @@ class DeviceCard(QFrame):
             # that already exists between the setpoint and the dial, and only
             # its label appears.  Nothing on the card is pushed around.
             showing = self._alert_extent > 0.5
-            self.alert_band.setFixedHeight(slot if showing else 0)
-            self.alert_band.setVisible(showing)
             self.alert.setVisible(showing)
-            spacer = getattr(self, "_alert_spacer", None)
-            if spacer is not None:
-                spacer.changeSize(0, 0 if showing else slot,
-                                  QSizePolicy.Minimum, QSizePolicy.Fixed)
+            self.alert_band.setVisible(showing)
+            self._place_alert_overlay()
             return
         band = int(round(slot * self._alert_extent))
         self.alert_band.setMaximumHeight(band)
@@ -2582,6 +2576,44 @@ class DeviceCard(QFrame):
         self._alert_anim.setStartValue(self._alert_extent)
         self._alert_anim.setEndValue(target)
         self._alert_anim.start()
+
+    def _place_grid_right(self) -> None:
+        """Stack the mini dial above the full-scale value, on the unit line."""
+        slot = getattr(self, "_right_slot", None)
+        gauge = getattr(self, "gauge", None)
+        if slot is None or gauge is None or not self.is_grid:
+            return
+        rect = slot.geometry()
+        if rect.width() <= 0 or gauge.height() <= 0:
+            return
+        unit_bottom = gauge.y() + gauge.height() * 0.66 + 14
+        range_h = 14
+        self.grid_range.setGeometry(rect.x() - 6, int(unit_bottom) - range_h,
+                                    rect.width() + 6, range_h)
+        mini_h = 62
+        top = max(rect.y(), int(unit_bottom) - range_h - 4 - mini_h)
+        self.mini.setGeometry(rect.x(), top, rect.width(), mini_h)
+        self.grid_range.raise_()
+        self.mini.raise_()
+
+    def _place_alert_overlay(self) -> None:
+        """Pin the alert strip into the gap under the setpoint row."""
+        frame = getattr(self, "_scale_frame", None)
+        if frame is None or not self.is_grid:
+            return
+        top = frame.geometry().bottom() + 1
+        # The constructor clamps this widget to zero height; the overlay has to
+        # clear that clamp before it can be given the strip's height.
+        height = self._alert_band_height() if self.alert_band.isVisible() else 0
+        self.alert_band.setMaximumHeight(16777215)
+        self.alert_band.setFixedHeight(height)
+        self.alert_band.setGeometry(9, top, max(0, self.width() - 18), height)
+        self.alert_band.raise_()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self._place_grid_right()
+        self._place_alert_overlay()
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
@@ -6210,9 +6242,18 @@ class MainWindow(QMainWindow):
         if gas and normalize_gas(device.gas or "") != gas:
             notes.append(f"气体 {device.gas or '—'} → {gas}")
             device.gas = gas
-        if unit and (device.unit or "").upper() != unit:
-            notes.append(f"单位 {device.unit or '—'} → {unit}")
-            device.unit = unit
+        # The unit must follow what the instrument actually reports: the
+        # header declares what the sheet means, but writing a value into a
+        # device whose scale is different is the one mistake we cannot undo.
+        snap = self._last_snapshots.get(device.id)
+        readback_unit = (snap.unit_label if snap is not None else "") or ""
+        target_unit = readback_unit.strip() or unit
+        if target_unit and (device.unit or "").upper() != target_unit.upper():
+            notes.append(
+                f"单位 {device.unit or '—'} → {target_unit}"
+                + ("（按设备回读）" if readback_unit else "（按表头声明）")
+            )
+            device.unit = target_unit.upper()
         return notes
 
     def unbind_device_source(self, device_id: str) -> None:
@@ -6300,6 +6341,7 @@ class MainWindow(QMainWindow):
             mapping.header = header
         mapping.associated = True
         if device is not None:
+            self._last_snapshots.setdefault(device_id, snap)
             notes = self._declared_from_header(device, header)
             if notes:
                 self._append_log(
@@ -6327,8 +6369,18 @@ class MainWindow(QMainWindow):
             f"设备 {device_id}: 来源列改为 {column}；"
             f"快速检查发现 {checked} 个异常单元格。",
         )
-        if apply_after and self.worker and not self.read_only and self.conditions:
-            self._apply_device_source_value(device_id)
+        # Binding a column is not "set this flow".  The target is only pushed
+        # when the operator presses 应用, so an association cannot change the
+        # rig behind their back.
+        if self.conditions:
+            cond = self.conditions[self.current_index]
+            target = cond.targets.get(device_id)
+            self._append_log(
+                "INFO",
+                f"{device_id}: 已关联，当前工况的目标值为 "
+                + ("—" if target is None else f"{target:g}")
+                + "；按“应用”后才会下发。",
+            )
         return True
 
     def _apply_device_source_value(self, device_id: str) -> None:
