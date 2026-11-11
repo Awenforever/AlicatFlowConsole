@@ -1470,8 +1470,11 @@ class FlowGauge(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
-        cx, cy = w / 2, h * 0.66
-        radius = min(w * 0.40, h * 0.54)
+        # The dial sits on the bottom edge of its box and the reading lives
+        # inside the arc; anchoring at ~2/3 height left a dead band under the
+        # number that made the tile look bottom-heavy.
+        cx, cy = w / 2, h * 0.96
+        radius = min(w * 0.46, h * 0.88)
         lo, hi = self.window or (0.0, self.full_scale)
         if hi - lo < 1e-9:
             lo, hi = 0.0, max(1e-9, self.full_scale)
@@ -1576,13 +1579,17 @@ class FlowGauge(QWidget):
         painter.setFont(font)
         painter.setPen(QColor(self.tone_color()))
         actual_text = "—" if self.actual is None else _fmt(self.actual, 1)
-        painter.drawText(QRectF(0, cy - 34, w, 30), Qt.AlignCenter, actual_text)
+        # Positions follow the dial radius so the number keeps its place
+        # whatever the tile size is.
+        painter.drawText(QRectF(0, cy - radius * 0.62 - 15, w, 30),
+                         Qt.AlignCenter, actual_text)
 
         font.setPointSizeF(9.5 if w < 250 else 10.5)
         font.setBold(False)
         painter.setFont(font)
         painter.setPen(QColor("#667085"))
-        painter.drawText(QRectF(0, cy - 6, w, 15), Qt.AlignCenter, self.unit)
+        painter.drawText(QRectF(0, cy - radius * 0.62 + 13, w, 15),
+                         Qt.AlignCenter, self.unit)
 
 
 
@@ -2504,7 +2511,7 @@ class DeviceCard(QFrame):
         self.grid_range.setStyleSheet(
             "font-size:9.5px; color:#B0BAC9; padding:0;"
         )
-        self.grid_range.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.grid_range.setAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
         self.mini = MiniGauge(self)
         # A reserved strip beside the dial; the mini dial and the full-scale
         # value are placed inside it by _place_grid_right(), which aligns the
@@ -2586,12 +2593,15 @@ class DeviceCard(QFrame):
         rect = slot.geometry()
         if rect.width() <= 0 or gauge.height() <= 0:
             return
-        unit_bottom = gauge.y() + gauge.height() * 0.66 + 14
+        # Both sit on one vertical axis: the value on the reading's unit line,
+        # the dial directly above it, same width, same centre.
+        radius = min(gauge.width() * 0.46, gauge.height() * 0.88)
+        unit_y = gauge.y() + gauge.height() * 0.96 - radius * 0.62 + 13
         range_h = 14
-        self.grid_range.setGeometry(rect.x() - 6, int(unit_bottom) - range_h,
-                                    rect.width() + 6, range_h)
+        self.grid_range.setGeometry(rect.x(), int(unit_y) - range_h,
+                                    rect.width(), range_h)
         mini_h = 62
-        top = max(rect.y(), int(unit_bottom) - range_h - 4 - mini_h)
+        top = max(rect.y(), int(unit_y) - range_h - 4 - mini_h)
         self.mini.setGeometry(rect.x(), top, rect.width(), mini_h)
         self.grid_range.raise_()
         self.mini.raise_()

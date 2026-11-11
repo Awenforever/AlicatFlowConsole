@@ -131,7 +131,10 @@ class TooltipPopup(QWidget):
     MAX_WIDTH = 380
 
     def __init__(self):
-        super().__init__(None, Qt.ToolTip | Qt.FramelessWindowHint)
+        # A plain child widget, not a top-level window: a stray tooltip window
+        # was exactly what kept flashing over the board, and as a child it
+        # also stays above a modal dialog instead of falling behind it.
+        super().__init__(None)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
@@ -160,27 +163,35 @@ class TooltipPopup(QWidget):
         shadow.setOffset(0, 4)
         shadow.setColor(QColor(16, 24, 40, 42))
         self.card.setGraphicsEffect(shadow)
-        # Animate the window's own opacity.  The previous effect was created
-        # but never installed with setGraphicsEffect(), so the popup appeared
-        # as a bare top-level window with no fade at all.
-        self._fade = QPropertyAnimation(self, b"windowOpacity", self)
+        # A child widget has no windowOpacity, so the fade runs on a real
+        # opacity effect that is actually installed this time.
+        self._effect = QGraphicsOpacityEffect(self)
+        self._effect.setOpacity(1.0)
+        self.setGraphicsEffect(self._effect)
+        self._fade = QPropertyAnimation(self._effect, b"opacity", self)
         self._fade.setDuration(110)
 
     def show_text(self, text: str, global_pos) -> None:
         same = (self.isVisible() and self.label.text() == text)
+        owner = (QApplication.activeModalWidget()
+                 or QApplication.activeWindow())
+        if owner is None:
+            return
+        if self.parentWidget() is not owner:
+            self.setParent(owner)
         self.label.setText(text)
         self.label.setFixedSize(self._measure(text))
         self.layout().activate()
-        screen = QApplication.screenAt(global_pos) or QApplication.primaryScreen()
-        area = screen.availableGeometry()
-        x = global_pos.x() + 14
-        y = global_pos.y() + 18
-        if x + self.width() > area.right() - 8:
-            x = global_pos.x() - self.width() - 12
-        if y + self.height() > area.bottom() - 8:
-            y = global_pos.y() - self.height() - 12
-        x = max(area.left() + 8, min(x, area.right() - self.width() - 8))
-        y = max(area.top() + 8, min(y, area.bottom() - self.height() - 8))
+        # Position inside the owning window, clamped to its client area.
+        local = owner.mapFromGlobal(global_pos)
+        x = local.x() + 14
+        y = local.y() + 18
+        if x + self.width() > owner.width() - 8:
+            x = local.x() - self.width() - 12
+        if y + self.height() > owner.height() - 8:
+            y = local.y() - self.height() - 12
+        x = max(8, min(x, max(8, owner.width() - self.width() - 8)))
+        y = max(8, min(y, max(8, owner.height() - self.height() - 8)))
         self.move(x, y)
         if same:
             # Already showing this text: follow the pointer, do not restart
@@ -190,7 +201,10 @@ class TooltipPopup(QWidget):
         self.show()
         self.raise_()
         self._fade.stop()
-        self._fade.setStartValue(max(0.0, self.windowOpacity()))
+        if same:
+            self._effect.setOpacity(1.0)
+            return
+        self._fade.setStartValue(max(0.0, self._effect.opacity()))
         self._fade.setEndValue(1.0)
         self._fade.start()
 
@@ -215,7 +229,6 @@ class TooltipPopup(QWidget):
 
     def hide_now(self) -> None:
         self._fade.stop()
-        self.setWindowOpacity(0.0)
         self.hide()
 
     def hideEvent(self, event) -> None:  # noqa: N802 - Qt API
@@ -327,12 +340,14 @@ class TooltipController(QObject):
             # window flashing over the board.
             self.forget_pending()
             return
-        owner = QApplication.activeModalWidget() or QApplication.activeWindow()
-        if owner is not None and self.popup.parentWidget() is not owner:
-            # Owned windows always stack above their owner, which is what
-            # keeps the flat card visible over a modal dialog.
-            self.popup.setParent(owner, self.popup.windowFlags())
-        self.popup.show_text(self._pending_text, self._pending_pos)
+        try:
+            self.popup.show_text(self._pending_text, self._pending_pos)
+        except RuntimeError:
+            # The window the popup was parented to has been destroyed with it;
+            # rebuild rather than touching a dead C++ object.
+            self.popup = TooltipPopup()
+            self.popup.owner = self
+            self.popup.show_text(self._pending_text, self._pending_pos)
 
     def eventFilter(self, obj, event):
         etype = event.type()
