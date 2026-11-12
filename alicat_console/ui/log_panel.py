@@ -262,8 +262,12 @@ class LogPanel(QFrame):
             if len(self.entries) > self.max_rendered:
                 self._drop_row(self.entries[-self.max_rendered - 1])
             row = self._widget_for(entry)
-            row.setVisible(visible)
             self._rows.insertWidget(self._rows.count() - 1, row)
+            # Show only after the row is parented: inserting into a layout
+            # whose container is still hidden hides the child, which is how
+            # lines logged during startup ended up invisible while the level
+            # chips already counted them.
+            row.setVisible(visible)
             self._row_widgets.append(row)
             if getattr(self, "_empty_row", None) is not None:
                 self._empty_row.setVisible(False)
@@ -305,6 +309,13 @@ class LogPanel(QFrame):
             if widget is not None:
                 widget.setParent(None)
         self._row_widgets = []
+
+    def showEvent(self, event) -> None:
+        # Rows appended before the panel is first shown keep their hidden
+        # state, which left the body blank while the chips already counted
+        # them. Re-apply visibility once the panel is actually on screen.
+        super().showEvent(event)
+        QTimer.singleShot(0, self._apply_visible)
 
     def _render(self) -> None:
         self._clear_rows()

@@ -226,6 +226,22 @@ class AlarmLogTests(unittest.TestCase):
         self.assertEqual([line[0] for line in host.lines], ["ERROR", "INFO"])
         self.assertIn("告警解除", host.lines[1][1])
 
+    def test_supply_collapse_is_logged_once(self):
+        host = self._host()
+        host._alarm_clear_at = {}
+        state = self._state(actual=300.0)
+        supply = types.SimpleNamespace(severity="warning", text="实际仅 68% 设定值")
+        object.__setattr__(state, "supply_warning", supply)
+        object.__setattr__(
+            state, "alarms",
+            ("流量偏差 40.0%（超出 ±2%）", "疑似供气异常：实际仅 68% 设定值"),
+        )
+        for _ in range(4):
+            self.log_alarms(host, DEVICE, state)
+        # The supply monitor writes the cause; mirroring the same event as a
+        # second level would double every collapsed-cylinder alarm.
+        self.assertEqual(host.lines, [])
+
     def test_a_flapping_alarm_keeps_one_line(self):
         host = self._host()
         host._alarm_clear_at = {}

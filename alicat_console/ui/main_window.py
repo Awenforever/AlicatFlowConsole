@@ -779,9 +779,21 @@ class RowIndicator(QWidget):
         self._color = QColor(color)
         self.update()
 
+    def set_glow(self, active: bool) -> None:
+        self._glow = bool(active)
+        self.update()
+
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
+        if getattr(self, "_glow", False):
+            halo = QColor(self._color)
+            halo.setAlpha(70)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(halo)
+            painter.drawRoundedRect(
+                QRectF(self.rect()).adjusted(-1.5, -1.5, 1.5, 1.5), 7.0, 7.0
+            )
         pen = QPen(self._color, 5.0)
         pen.setCapStyle(Qt.RoundCap)
         painter.setPen(pen)
@@ -5162,9 +5174,9 @@ class MainWindow(QMainWindow):
                             rect.width(), 2)
         group = QSequentialAnimationGroup(self)
         for start, end, duration, curve in (
-            (old_rect, squeeze_old, 110, QEasingCurve.InOutCubic),
-            (squeeze_old, squeeze_new, 70, QEasingCurve.OutCubic),
-            (squeeze_new, rect, 80, QEasingCurve.OutCubic),
+            (old_rect, squeeze_old, 80, QEasingCurve.InOutCubic),
+            (squeeze_old, squeeze_new, 50, QEasingCurve.OutCubic),
+            (squeeze_new, rect, 60, QEasingCurve.OutCubic),
         ):
             step = QPropertyAnimation(indicator, b"geometry", self)
             step.setDuration(duration)
@@ -5202,12 +5214,17 @@ class MainWindow(QMainWindow):
         if group is not None:
             group.stop()
         indicator.set_color(self._row_marker_color(self.current_index))
-        spread = rect.adjusted(-3, -2, 3, 2)
+        # A 3 px stretch over 170 ms is invisible at a glance; the marker has
+        # to read as a deliberate pulse, so it starts noticeably taller and
+        # carries a halo while it settles.
+        spread = rect.adjusted(-2, -9, 2, 9)
         anim = QPropertyAnimation(indicator, b"geometry", self)
-        anim.setDuration(170)
+        anim.setDuration(320)
         anim.setStartValue(spread)
         anim.setEndValue(rect)
-        anim.setEasingCurve(QEasingCurve.OutCubic)
+        anim.setEasingCurve(QEasingCurve.OutBack)
+        indicator.set_glow(True)
+        anim.finished.connect(lambda: indicator.set_glow(False))
         self._indicator_group = anim
         indicator.setGeometry(spread)
         indicator.show()
@@ -7053,6 +7070,15 @@ class MainWindow(QMainWindow):
         if announced_all is None:
             announced_all = self._alarm_logged = {}
         texts = list(getattr(state, "alarms", ()) or ())
+        # One physical event, one line: the supply monitor already writes the
+        # cause ("实际仅 68% 设定值…"), so the alarm mirror must not write the
+        # same thing again under a second level, and the derived deviation is
+        # a symptom of that same cause.
+        supply = getattr(state, "supply_warning", None)
+        texts = [text for text in texts
+                 if not text.startswith("疑似供气异常")]
+        if supply is not None:
+            texts = [text for text in texts if not text.startswith("流量偏差")]
         tone = getattr(state, "status_tone", "") or ""
         current = {
             self._alarm_kind(text): (text, tone) for text in texts
