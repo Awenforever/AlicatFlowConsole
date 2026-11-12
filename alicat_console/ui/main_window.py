@@ -1362,6 +1362,12 @@ class FlowGauge(QWidget):
         self.window: tuple[float, float] = (0.0, 1.0)
         self.show_setpoint_text = True
         self._phase = 0
+        # Particle bursts: one spawn event releases a small group, so the
+        # stream reads as puffs rather than a queue of single grains.  The
+        # age/life pair drives a short, deterministic trail.
+        self._particles: list[dict] = []
+        self._spawn_clock = 0.0
+        self._spawn_serial = 0
         self._timer = QTimer(self)
         self._timer.setInterval(40)
         self._timer.timeout.connect(self._tick)
@@ -1378,7 +1384,34 @@ class FlowGauge(QWidget):
 
     def _tick(self) -> None:
         self._phase = (self._phase + 0.16) % (math.pi * 2)
+        self._advance_particles()
         self.update()
+
+    def _advance_particles(self) -> None:
+        """Release 1-3 grains at a time, then age the visible bunch."""
+        if (not self.perfect or self.actual is None
+                or abs(self.actual) < 1e-9):
+            self._particles.clear()
+            self._spawn_clock = 0.0
+            return
+        self._spawn_clock += 0.04
+        if self._spawn_clock >= 0.28:
+            self._spawn_clock = 0.0
+            self._spawn_serial += 1
+            burst = 1 + (self._spawn_serial * 5) % 3
+            for spot in range(burst):
+                seed = (self._spawn_serial * 17 + spot * 7) % 97
+                self._particles.append({
+                    "age": 0.0,
+                    "life": 1.02 + ((seed * 13) % 17) / 100.0,
+                    "seed": seed,
+                })
+        for particle in self._particles:
+            particle["age"] += 0.04
+        self._particles = [
+            particle for particle in self._particles
+            if particle["age"] < particle["life"]
+        ]
 
     def _sync_timer(self) -> None:
         if self.perfect:
@@ -1386,6 +1419,8 @@ class FlowGauge(QWidget):
                 self._timer.start()
         else:
             self._timer.stop()
+            self._particles.clear()
+            self._spawn_clock = 0.0
 
     ALARM_COLOR = "#C0322F"     # 告警: red
     WARN_COLOR = "#B54708"      # 异常: amber
@@ -1424,36 +1459,32 @@ class FlowGauge(QWidget):
         # Converge on the arc's own end (the reading), not on the setpoint
         # graduation: the stream belongs to the filled arc.
         target = self.af
-        count = 30
         t = self._phase
-        for i in range(count):
-            u = ((t / (math.pi * 2) * 0.40) + i / count) % 1.0
-            # Damped convergence: leaves the scale end quickly, then slows as
-            # it approaches the setpoint tick, so the stream settles instead
-            # of sweeping past.
+        for particle in self._particles:
+            u = min(1.0, particle["age"] / particle["life"])
+            seed = particle["seed"]
             travel = 1.0 - (1.0 - u) ** 2.6
             ang = math.pi * (1.0 - target * travel)
             px = math.cos(ang) * radius
             py = -math.sin(ang) * radius
             # Brownian wobble: two incommensurate sines per axis, calmer as
-            # the grain nears the tick.
+            # the grain nears the tick.  The seed keeps every grain in a
+            # burst on its own path without making the trail a fixed queue.
             wob = stroke * 0.13 * (1.0 - u) ** 0.5
-            jx = wob * (math.sin(t * 2.7 + i * 2.3) * 0.7
-                        + math.sin(t * 6.1 + i * 5.1) * 0.3)
-            jy = wob * (math.cos(t * 3.3 + i * 1.7) * 0.7
-                        + math.cos(t * 7.9 + i * 4.3) * 0.3)
+            jx = wob * (math.sin(t * 2.7 + seed * 0.61) * 0.7
+                        + math.sin(t * 6.1 + seed * 0.22) * 0.3)
+            jy = wob * (math.cos(t * 3.3 + seed * 0.43) * 0.7
+                        + math.cos(t * 7.9 + seed * 0.17) * 0.3)
             # Hold the grains near-full strength for most of the run: the old
             # sine fade left them washed out exactly where they should read as
             # a stream, and the tail only dims as it lands on the arc end.
             fade = 0.55 + 0.45 * math.sin(math.pi * u) ** 0.45
             grain = QColor(base)
-            grain.setAlpha(int(70 + 175 * fade) if i % 3 else 255)
+            grain.setAlpha(int(70 + 175 * fade) if seed % 3 else 255)
             painter.setPen(Qt.NoPen)
             painter.setBrush(grain)
-            # Bigger, and with a darker core on every third grain so the
-            # stream reads at a glance instead of as dust.
-            size = stroke * (0.085 + 0.115 * ((i * 37) % 7) / 7.0)
-            if i % 3 == 0:
+            size = stroke * (0.085 + 0.115 * (seed % 7) / 7.0)
+            if seed % 3 == 0:
                 core = QColor(base).darker(145)
                 core.setAlpha(235)
                 painter.setBrush(core)
@@ -2623,9 +2654,10 @@ class DeviceCard(QFrame):
                                     rect.width(), range_h)
         # The dial sits tight against the full-scale value: the old 6 px gap
         # left it floating in a band of its own instead of reading as one
-        # group with the number underneath.
+        # group with the number underneath.  A small downward shift closes
+        # the remaining optical gap without covering the value text.
         mini_h = 58
-        top = max(rect.y(), bottom - range_h - 1 - mini_h)
+        top = max(rect.y(), bottom - range_h - mini_h + 4)
         self.mini.setGeometry(rect.x(), top, rect.width(), mini_h)
         self.grid_range.raise_()
         self.mini.raise_()
@@ -3221,6 +3253,9 @@ class MainWindow(QMainWindow):
         self._mappings = {m.device_id: m for m in cfg.excel.mappings if m.enabled}
         self.supply_monitor = SupplyMonitor()
         self._supply_warnings: dict[str, SupplyWarning] = {}
+        # Log state is deliberately separate from the on-screen warning: a
+        # continuously changing percentage must not become a new log event.
+        self._supply_log_seen: dict[str, str] = {}
         self._trend_history: dict[str, deque[TrendPoint]] = {}
         self._source_pick_device_id: str | None = None
         self._pending_edits: dict[tuple[str, int, str], object] = {}
@@ -4784,8 +4819,12 @@ class MainWindow(QMainWindow):
             self.apply_current()
             # apply_current() re-syncs the rail without animation; replay it so
             # double-click-to-apply animates exactly like a plain selection.
+            # When the row was already selected (the common double-click case),
+            # there is no travel to replay, so pulse the rail instead.
             if previous is not None and previous != index:
                 self._sync_row_indicator(animate=True, old_row=previous)
+            else:
+                self._pulse_row_indicator()
 
     def _on_source_item_changed(self, item: QTableWidgetItem) -> None:
         if self._suspend_item_changes:
@@ -5150,6 +5189,30 @@ class MainWindow(QMainWindow):
         indicator.raise_()
         group.start()
         self._indicator_row = self.current_index
+
+    def _pulse_row_indicator(self) -> None:
+        """A short expansion pulse for an apply on the already-selected row."""
+        indicator = getattr(self, "_row_indicator", None)
+        if indicator is None or not self.conditions:
+            return
+        rect = self._indicator_rect(self.current_index)
+        if rect is None:
+            return
+        group = getattr(self, "_indicator_group", None)
+        if group is not None:
+            group.stop()
+        indicator.set_color(self._row_marker_color(self.current_index))
+        spread = rect.adjusted(-3, -2, 3, 2)
+        anim = QPropertyAnimation(indicator, b"geometry", self)
+        anim.setDuration(170)
+        anim.setStartValue(spread)
+        anim.setEndValue(rect)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._indicator_group = anim
+        indicator.setGeometry(spread)
+        indicator.show()
+        indicator.raise_()
+        anim.start()
 
     # ------------------------------------------------------------------
     # data
@@ -5521,12 +5584,15 @@ class MainWindow(QMainWindow):
                     snap.setpoint, snap.mass_flow, now,
                 )
             previous = self._supply_warnings.get(device.id)
+            logged = self._supply_log_seen.get(device.id)
             if warning:
                 self._supply_warnings[device.id] = warning
-                if previous is None or previous.text != warning.text:
-                    self._append_log("WARN", f"{device.label}: {warning.text}")
+                if warning.severity != logged:
+                    self._supply_log_seen[device.id] = warning.severity
+                    level = "ERROR" if warning.severity == "critical" else "WARN"
+                    self._append_log(level, f"{device.label}: {warning.text}")
             else:
-                if previous is not None:
+                if logged is not None:
                     online_now = bool(snap and snap.online)
                     high_enough = (
                         online_now and device.full_scale > 0
@@ -5544,6 +5610,7 @@ class MainWindow(QMainWindow):
                             + ("设备离线" if not online_now else "设定值低于判定阈值")
                             + "），判断暂停。",
                         )
+                    self._supply_log_seen.pop(device.id, None)
                 self._supply_warnings.pop(device.id, None)
         self._append_trends(snapshots, now)
         self._update_cards()
@@ -6312,37 +6379,48 @@ class MainWindow(QMainWindow):
         self._refresh_status()
         self._update_actions()
 
-    def _declared_from_header(self, device, header: str) -> list[str]:
-        """Adopt the gas/unit the column header declares.
+    def _declared_from_header(self, device, header: str,
+                              column: str | None = None) -> list[str]:
+        """Adopt the gas/unit the source column declares.
 
-        The sheet header is the operator's statement of what that column
-        carries; the instrument readback only describes what the device is
-        currently configured with and never changes by itself, so it cannot be
-        the authority for a mapping change.
+        The header is authoritative, but a hand-maintained sheet may carry
+        the species/unit only in the first text cells (for example a column
+        titled "气体" with values "CH4", "N2").  Scan those text cells as a
+        fallback and then persist the result on the device config; changing
+        only a label would leave apply/preflight using the old definition.
         """
         notes: list[str] = []
-        gas = detect_gas(header)
-        unit = detect_unit(header)
+        candidates = [header]
+        if column:
+            for cond in self.conditions[:40]:
+                value = cond.source_values.get(column)
+                if value is None:
+                    continue
+                text = str(value).strip()
+                if text:
+                    candidates.append(text)
+        gas = next((found for found in (detect_gas(text) for text in candidates)
+                    if found), None)
+        unit = next((found for found in (detect_unit(text) for text in candidates)
+                     if found), None)
         if gas and normalize_gas(device.gas or "") != gas:
             notes.append(f"气体 {device.gas or '—'} → {gas}")
             device.gas = gas
-        # The device's own unit is what the instrument reports, never what the
-        # sheet happens to say: rewriting device.unit would only make the
-        # preflight compare a wish against reality.  The sheet's unit is
-        # honoured by the mapping's conversion factor instead.
         if unit:
-            factor = self._unit_factor(unit, device.unit)
+            old_unit = normalize_unit(device.unit)
+            # Set the declared unit itself, not merely a label or a
+            # conversion factor.  The readback remains a separate preflight
+            # fact, so a mismatch is reported rather than silently hidden.
+            device.unit = unit
             mapping = self._mappings.get(device.id)
-            if factor is None:
+            if mapping is not None:
+                mapping.scale = 1.0
+            notes.append(f"单位 {old_unit or '—'} → {unit}（已自动设置）")
+            snap = self._last_snapshots.get(device.id)
+            readback = normalize_unit(getattr(snap, "unit_label", ""))
+            if readback and readback != normalize_unit(unit):
                 notes.append(
-                    f"表头单位 {unit} 与设备单位 {device.unit} 无法换算，请人工确认"
-                )
-            elif mapping is not None and abs(mapping.scale - factor) > 1e-9:
-                old = mapping.scale
-                mapping.scale = factor
-                notes.append(
-                    f"换算系数 ×{old:g} → ×{factor:g}"
-                    f"（表头 {unit} → 设备 {device.unit}）"
+                    f"设备回读仍为 {readback}，预检会提示确认"
                 )
         return notes
 
@@ -6424,7 +6502,7 @@ class MainWindow(QMainWindow):
             mapping.header = header
         mapping.associated = True
         if device is not None:
-            notes = self._declared_from_header(device, header)
+            notes = self._declared_from_header(device, header, column=column)
             if notes:
                 self._append_log(
                     "INFO",
@@ -6436,6 +6514,7 @@ class MainWindow(QMainWindow):
                 card = self.cards.get(device_id) if hasattr(self, "cards") else None
                 if card is not None:
                     card.set_unit(device.unit)
+                self._update_cards()
         self._persist_config()
         self._mappings = {
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
@@ -6966,19 +7045,34 @@ class MainWindow(QMainWindow):
         if seen is None:
             seen = self._alarm_seen = {}
         texts = list(getattr(state, "alarms", ()) or ())
-        current = {self._alarm_kind(text): text for text in texts}
+        tone = getattr(state, "status_tone", "") or ""
+        current = {
+            self._alarm_kind(text): (text, tone) for text in texts
+        }
         previous = seen.get(device.id, {})
-        if set(current) == set(previous):
+        if current == previous:
             return
         seen[device.id] = current
         label = f"{device.label}（{device.gas or '—'}）"
+        # A severity change (warn -> error) is a new event worth one line;
+        # a changing percentage is not, because the identity already removes
+        # live numbers.
+        changed = {
+            kind for kind in current
+            if kind not in previous or current[kind][1] != previous[kind][1]
+        }
+        for kind in sorted(changed):
+            text, current_tone = current[kind]
+            level = "ERROR" if current_tone == "error" else "WARN"
+            self._append_log(level, f"{label} {text}")
         if not current:
             if previous:
                 self._append_log("INFO", f"{label} 告警解除")
-            return
-        level = "ERROR" if getattr(state, "status_tone", "") == "error" else "WARN"
-        for kind in sorted(set(current) - set(previous)):
-            self._append_log(level, f"{label} {current[kind]}")
+        else:
+            for kind in sorted(set(previous) - set(current)):
+                self._append_log(
+                    "INFO", f"{label} {previous[kind][0]} 已解除"
+                )
 
     @staticmethod
     def _alarm_kind(text: str) -> str:
