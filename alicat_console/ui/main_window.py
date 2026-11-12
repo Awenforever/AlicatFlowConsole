@@ -7044,35 +7044,55 @@ class MainWindow(QMainWindow):
         seen = getattr(self, "_alarm_seen", None)
         if seen is None:
             seen = self._alarm_seen = {}
+        pending = getattr(self, "_alarm_clear_at", None)
+        if pending is None:
+            pending = self._alarm_clear_at = {}
+        # What was already announced, which is not the same as what is on
+        # screen: an alarm that flaps off and on every poll is one event.
+        announced_all = getattr(self, "_alarm_logged", None)
+        if announced_all is None:
+            announced_all = self._alarm_logged = {}
         texts = list(getattr(state, "alarms", ()) or ())
         tone = getattr(state, "status_tone", "") or ""
         current = {
             self._alarm_kind(text): (text, tone) for text in texts
         }
         previous = seen.get(device.id, {})
+        label = f"{device.label}（{device.gas or '—'}）"
+        now = time.monotonic()
         if current == previous:
+            # A reading that sits on the tolerance edge flips the alarm set on
+            # and off every poll.  Hold the clear message for a moment so the
+            # log gets one event, not a flap.
+            if not current and device.id in pending:
+                if now - pending[device.id] >= 4.0:
+                    pending.pop(device.id, None)
+                    announced_all.pop(device.id, None)
+                    self._append_log("INFO", f"{label} 告警解除")
             return
         seen[device.id] = current
-        label = f"{device.label}（{device.gas or '—'}）"
-        # A severity change (warn -> error) is a new event worth one line;
-        # a changing percentage is not, because the identity already removes
-        # live numbers.
-        changed = {
-            kind for kind in current
-            if kind not in previous or current[kind][1] != previous[kind][1]
-        }
-        for kind in sorted(changed):
-            text, current_tone = current[kind]
-            level = "ERROR" if current_tone == "error" else "WARN"
-            self._append_log(level, f"{label} {text}")
-        if not current:
-            if previous:
-                self._append_log("INFO", f"{label} 告警解除")
-        else:
-            for kind in sorted(set(previous) - set(current)):
-                self._append_log(
-                    "INFO", f"{label} {previous[kind][0]} 已解除"
-                )
+        if current:
+            pending.pop(device.id, None)
+            announced = announced_all.get(device.id, {})
+            # A severity change (warn -> error) is a new event worth one line;
+            # a changing percentage is not, because the identity already
+            # removes live numbers; a flap that returns inside the hold window
+            # is the same event and stays silent.
+            changed = {
+                kind for kind in current
+                if kind not in announced
+                or announced[kind][1] != current[kind][1]
+            }
+            for kind in sorted(changed):
+                text, current_tone = current[kind]
+                level = "ERROR" if current_tone == "error" else "WARN"
+                self._append_log(level, f"{label} {text}")
+            announced_all[device.id] = current
+            return
+        # The alarm set went empty: remember when, and only announce the clear
+        # once it has stayed empty long enough to be a real recovery.
+        if previous:
+            pending[device.id] = now
 
     @staticmethod
     def _alarm_kind(text: str) -> str:

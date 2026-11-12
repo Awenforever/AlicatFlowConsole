@@ -188,6 +188,7 @@ class AlarmLogTests(unittest.TestCase):
         host.lines = []
         host._append_log = lambda level, message: host.lines.append((level, message))
         host._alarm_seen = {}
+        host._alarm_clear_at = {}
         return host
 
     def _state(self, **kwargs):
@@ -210,12 +211,27 @@ class AlarmLogTests(unittest.TestCase):
             self.log_alarms(host, DEVICE, self._state(actual=actual))
         self.assertEqual(len(host.lines), 1)
 
-    def test_clearing_an_alarm_is_logged(self):
+    def test_clearing_an_alarm_is_logged_after_the_debounce(self):
+        import time
+
         host = self._host()
+        host._alarm_clear_at = {}
         self.log_alarms(host, DEVICE, self._state(gas="N2"))
+        self.log_alarms(host, DEVICE, self._state(gas="CH4"))
+        # The clear is held back: a reading on the tolerance edge flips the
+        # alarm off and on within one poll, and that must not print twice.
+        self.assertEqual([line[0] for line in host.lines], ["ERROR"])
+        host._alarm_clear_at[DEVICE.id] = time.monotonic() - 10.0
         self.log_alarms(host, DEVICE, self._state(gas="CH4"))
         self.assertEqual([line[0] for line in host.lines], ["ERROR", "INFO"])
         self.assertIn("告警解除", host.lines[1][1])
+
+    def test_a_flapping_alarm_keeps_one_line(self):
+        host = self._host()
+        host._alarm_clear_at = {}
+        for gas in ("N2", "CH4", "N2", "CH4", "N2"):
+            self.log_alarms(host, DEVICE, self._state(gas=gas))
+        self.assertEqual([line[0] for line in host.lines], ["ERROR"])
 
     def test_drift_is_logged_as_a_warning(self):
         host = self._host()
