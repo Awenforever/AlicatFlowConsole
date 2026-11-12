@@ -1424,7 +1424,7 @@ class FlowGauge(QWidget):
         # Converge on the arc's own end (the reading), not on the setpoint
         # graduation: the stream belongs to the filled arc.
         target = self.af
-        count = 26
+        count = 30
         t = self._phase
         for i in range(count):
             u = ((t / (math.pi * 2) * 0.40) + i / count) % 1.0
@@ -1437,17 +1437,29 @@ class FlowGauge(QWidget):
             py = -math.sin(ang) * radius
             # Brownian wobble: two incommensurate sines per axis, calmer as
             # the grain nears the tick.
-            wob = stroke * 0.16 * (1.0 - u) ** 0.5
+            wob = stroke * 0.13 * (1.0 - u) ** 0.5
             jx = wob * (math.sin(t * 2.7 + i * 2.3) * 0.7
                         + math.sin(t * 6.1 + i * 5.1) * 0.3)
             jy = wob * (math.cos(t * 3.3 + i * 1.7) * 0.7
                         + math.cos(t * 7.9 + i * 4.3) * 0.3)
-            fade = math.sin(math.pi * u)
+            # Hold the grains near-full strength for most of the run: the old
+            # sine fade left them washed out exactly where they should read as
+            # a stream, and the tail only dims as it lands on the arc end.
+            fade = 0.55 + 0.45 * math.sin(math.pi * u) ** 0.45
             grain = QColor(base)
-            grain.setAlpha(int(25 + 165 * fade))
+            grain.setAlpha(int(70 + 175 * fade) if i % 3 else 255)
             painter.setPen(Qt.NoPen)
             painter.setBrush(grain)
-            size = stroke * (0.05 + 0.09 * ((i * 37) % 7) / 7.0)
+            # Bigger, and with a darker core on every third grain so the
+            # stream reads at a glance instead of as dust.
+            size = stroke * (0.085 + 0.115 * ((i * 37) % 7) / 7.0)
+            if i % 3 == 0:
+                core = QColor(base).darker(145)
+                core.setAlpha(235)
+                painter.setBrush(core)
+                painter.drawEllipse(
+                    QPointF(cx + px + jx, cy + py + jy), size * 0.72, size * 0.72)
+                painter.setBrush(grain)
             painter.drawEllipse(QPointF(cx + px + jx, cy + py + jy), size, size)
 
     def set_values(self, actual: float | None, setpoint: float | None,
@@ -2609,8 +2621,11 @@ class DeviceCard(QFrame):
         bottom = gauge.y() + gauge.height() - 4
         self.grid_range.setGeometry(rect.x(), bottom - range_h,
                                     rect.width(), range_h)
+        # The dial sits tight against the full-scale value: the old 6 px gap
+        # left it floating in a band of its own instead of reading as one
+        # group with the number underneath.
         mini_h = 58
-        top = max(rect.y(), bottom - range_h - 6 - mini_h)
+        top = max(rect.y(), bottom - range_h - 1 - mini_h)
         self.mini.setGeometry(rect.x(), top, rect.width(), mini_h)
         self.grid_range.raise_()
         self.mini.raise_()
