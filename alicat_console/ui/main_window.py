@@ -2920,6 +2920,14 @@ class DeviceCard(QFrame):
         grid_range = getattr(self, "grid_range", None)
         if grid_range is not None and self.device.full_scale > 0:
             grid_range.setText(f"{self.device.full_scale:g} {unit}")
+        # In grid view the big reading is painted by the gauge itself, so the
+        # dial needs the new unit too; otherwise the card shows mlpm in the
+        # setpoint and sccm under the reading until the next full repaint.
+        for name in ("gauge", "mini"):
+            dial = getattr(self, name, None)
+            if dial is not None and hasattr(dial, "unit"):
+                dial.unit = text
+                dial.update()
         self._sync_gas_width()
 
     def set_link_state(self, mode: str) -> None:
