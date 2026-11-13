@@ -6501,6 +6501,13 @@ class MainWindow(QMainWindow):
                         f" 收发（×{factor_map:g}）。",
                     )
             self._persist_config()
+            # Recompute every condition's target with the new scale: the
+            # targets were resolved when the workbook was loaded, so without
+            # this the panel would keep pushing the old numbers.
+            if self.workbook is not None and self.conditions:
+                retarget_conditions(self.conditions, self.cfg.excel.mappings)
+                self._populate_table()
+                self._refresh_row_states()
             card = self.cards.get(device_id) if hasattr(self, "cards") else None
             if card is not None:
                 card.set_unit(device.unit)
