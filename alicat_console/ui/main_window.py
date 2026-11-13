@@ -6236,12 +6236,13 @@ class MainWindow(QMainWindow):
         return -1
 
     def _on_unit_changed(self, device_id: str, unit: str) -> None:
-        """Declare the unit the operator's values are written in.
+        """Make the instrument measure in the chosen unit.
 
-        The instrument's readback stays the write scale: overwriting
-        device.unit here used to make the preflight compare a wish against
-        reality ("设备单位 SCCM 与配置 SLPM 不一致") and block every apply.
-        What actually changes is the conversion applied to the sheet column.
+        Picking a unit on a card is a request to change the device, not a
+        preference about how to read it.  When the instrument is reachable
+        the change is written and then verified by readback; the local
+        config only follows a confirmed readback, so the panel can never
+        show a unit the device is not actually using.
         """
         device = next((d for d in self.cfg.devices if d.id == device_id), None)
         if device is None:
@@ -6250,31 +6251,26 @@ class MainWindow(QMainWindow):
         snap = self._last_snapshots.get(device.id)
         readback = normalize_unit(getattr(snap, "unit_label", ""))
         label = device.label or device_id
-        if not readback:
-            # Nothing to compare against: the declared unit is all we have.
+        if readback and same_unit(readback, unit):
             device.unit = unit
             self._persist_config()
-            for board in getattr(self, "_boards", {}).values():
-                card = board.cards.get(device_id)
-                if card is not None:
-                    card.set_unit(unit)
-            self._append_log("INFO", f"{label}: 单位设为 {unit}（未读到设备回读）。")
+            card = self.cards.get(device_id) if hasattr(self, "cards") else None
+            if card is not None:
+                card.set_unit(unit)
+            self._append_log("INFO", f"{label}: 设备单位已经是 {unit}，无需改动。")
             return
-        factor = conversion_factor(unit, readback)
-        mapping = self._mappings.get(device.id)
-        if factor is None or mapping is None:
-            self._append_log(
-                "WARN",
-                f"{label}: 设备按 {readback} 计量，{unit} 无法换算，未改动。",
-            )
+        if self.worker is not None and self.connected and not self.read_only:
+            self._pending_units[device.id] = unit
+            self.worker.change_units(device.id, unit)
+            self._status_detail = f"正在把 {label} 的单位切到 {unit}…"
+            self._refresh_status()
             return
-        mapping.scale = factor
-        self._persist_config()
+        reason = "只读模式" if self.read_only else "未连接设备"
         self._append_log(
-            "INFO",
-            f"{label}: 来源列按 {unit} 解释，设备按 {readback} 收发"
-            f"（×{factor:g}）。",
+            "WARN",
+            f"{label}: 无法在{reason}下修改设备单位；{unit} 仅记录为待下发。",
         )
+        self._pending_units[device.id] = unit
 
     def _on_source_drag_started(self, device_id: str) -> None:
         if self._source_pick_device_id != device_id:
