@@ -4424,13 +4424,17 @@ class MainWindow(QMainWindow):
             target = max(len(growable) * 46, available - fixed)
             scale = target / base if base else 1.0
             for col in growable:
-                minimum[col] = max(46, int(round(cached[col] * scale)))
-            # Absorb the rounding error in the last growable column so the
-            # table never shows a one-pixel gap or scrollbar.
+                scaled = int(round(cached[col] * scale))
+                # Never shrink a data column below its measured content
+                # width: an elided "196.6…" hides exactly the value the
+                # operator is checking. A narrow panel scrolls instead.
+                minimum[col] = max(cached[col], scaled)
+            # Absorb only a positive rounding residue; a deficit means the
+            # table must scroll rather than elide.
             drift = available - sum(minimum)
-            if drift:
+            if drift > 0:
                 last = growable[-1]
-                minimum[last] = max(46, minimum[last] + drift)
+                minimum[last] += drift
         # Apply as one batch: each setColumnWidth otherwise triggers a
         # relayout + repaint, which shows up as grey bands while dragging the
         # splitter quickly.
