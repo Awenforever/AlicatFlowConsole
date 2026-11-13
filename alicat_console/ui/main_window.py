@@ -668,8 +668,15 @@ class CardBoard(QWidget):
         card = self.cards.get(device_id)
         if card is not None:
             card.set_drag_active(False)
-        if self._order != self._drag_original_order:
+        changed = self._order != self._drag_original_order
+        if changed:
             self.order_changed.emit(list(self._order))
+        # The card is moved by hand while dragging, so its geometry no longer
+        # matches its layout slot.  Without an explicit re-apply it keeps the
+        # few pixels of drift it was dropped at — the "small misalignment" the
+        # operator saw after letting go.
+        self._stop_animation()
+        self._apply_order(animate=changed)
         self._drag_original_order = []
 
     def _start_drag(self, device_id: str) -> None:
@@ -1474,7 +1481,7 @@ class FlowGauge(QWidget):
             self._spawn_clock = 0.0
             return
         self._spawn_clock += 0.04
-        if self._spawn_clock >= 0.24:
+        if self._spawn_clock >= 0.18:
             self._spawn_clock = 0.0
             self._spawn_serial += 1
             burst = 1 + (self._spawn_serial * 5) % 3
@@ -1482,7 +1489,7 @@ class FlowGauge(QWidget):
                 seed = (self._spawn_serial * 17 + spot * 7) % 97
                 self._particles.append({
                     "age": 0.0,
-                    "life": 1.35 + ((seed * 13) % 20) / 100.0,
+                    "life": 1.90 + ((seed * 13) % 25) / 100.0,
                     "seed": seed,
                 })
         for particle in self._particles:
@@ -1545,7 +1552,7 @@ class FlowGauge(QWidget):
             # Larger exponent: the grains cover the first part of the arc at a
             # fair pace, then bleed off speed so the last stretch crawls into
             # the tick instead of arriving with a snap.
-            travel = 1.0 - (1.0 - u) ** 3.4
+            travel = 1.0 - (1.0 - u) ** 3.9
             ang = math.pi * (1.0 - target * travel)
             px = math.cos(ang) * radius
             py = -math.sin(ang) * radius
@@ -2688,9 +2695,14 @@ class DeviceCard(QFrame):
             # that already exists between the setpoint and the dial, and only
             # its label appears.  Nothing on the card is pushed around.
             showing = self._alert_extent > 0.5
-            self.alert.setVisible(showing)
             self.alert_band.setVisible(showing)
+            # Geometry first: the overlay decides its own height from the
+            # requested extent, not from isVisible(), which is still False on
+            # a card that has not been shown yet — that deadlock is why a
+            # grid tile could never display an alarm the list view showed.
             self._place_alert_overlay()
+            self.alert.setVisible(showing)
+            self.alert_band.raise_()
             return
         band = int(round(slot * self._alert_extent))
         self.alert_band.setMaximumHeight(band)
@@ -2752,7 +2764,8 @@ class DeviceCard(QFrame):
         top = frame.geometry().bottom() + 1
         # The constructor clamps this widget to zero height; the overlay has to
         # clear that clamp before it can be given the strip's height.
-        height = self._alert_band_height() if self.alert_band.isVisible() else 0
+        showing = self._alert_extent > 0.5
+        height = self._alert_band_height() if showing else 0
         self.alert_band.setMaximumHeight(16777215)
         self.alert_band.setFixedHeight(height)
         self.alert_band.setGeometry(9, top, max(0, self.width() - 18), height)
@@ -3118,10 +3131,15 @@ class DeviceCard(QFrame):
             alert_lines.insert(0, state.warning_text)
         has_alert = bool(alert_lines)
         if self.is_grid:
-            # The tile is narrow: keep the first fault only, and never append
-            # the supply-warning sentence that the list view can afford.
-            short = [line for line in state.alarms] or alert_lines
-            alert_lines = short[:1]
+            # A grid tile is too narrow for the explanatory tail, so it keeps
+            # the fault's own name (the part before any colon).  The list view
+            # has the width for the full sentence and keeps it.
+            short = [line.split("：")[0].strip() for line in state.alarms]
+            if state.warning_text:
+                head = state.warning_text.split("：")[0].strip()
+                if head and head not in short:
+                    short.insert(0, head)
+            alert_lines = [line for line in short if line][:1]
             has_alert = bool(alert_lines)
         # Text and tone first, animation second: animating an empty amber bar
         # that is then recoloured is what looked like a leftover strip.

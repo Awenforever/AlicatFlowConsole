@@ -164,5 +164,46 @@ class LogRowVisibilityTests(unittest.TestCase):
         panel.deleteLater()
 
 
+class CardAlertVisibilityTests(unittest.TestCase):
+    """A grid tile must show the same alarm the list card shows."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _card(self, mode: str):
+        from alicat_console.ui.main_window import DeviceCard
+
+        device = _device()
+        card = DeviceCard(device, 0, view_mode=mode)
+        card.resize(220 if mode == "grid" else 700, 172 if mode == "grid" else 120)
+        card.show()
+        self.app.processEvents()
+        return card
+
+    def test_a_grid_tile_can_show_an_alert_strip(self):
+        card = self._card("grid")
+        card.alert.setText("气体不一致")
+        card.alert.setVisible(True)
+        card._set_alert_extent(1.0)
+        self.app.processEvents()
+        self.assertTrue(card.alert_band.isVisible())
+        self.assertGreater(card.alert_band.height(), 0,
+                           "a zero-height overlay is why the tile showed nothing")
+        self.assertLessEqual(card.alert_band.geometry().bottom(), card.height())
+        card.deleteLater()
+
+    def test_a_list_card_can_show_an_alert_strip(self):
+        card = self._card("list")
+        card.alert.setText("气体不一致：期望 CH4 / 设备回读 N2")
+        card.alert.setVisible(True)
+        card._set_alert_extent(1.0)
+        self.app.processEvents()
+        self.assertTrue(card.alert_band.isVisible())
+        card.deleteLater()
+
+
 if __name__ == "__main__":
     unittest.main()
