@@ -259,5 +259,61 @@ class UnitConsistencyTests(unittest.TestCase):
         card.deleteLater()
 
 
+class DeviceDialogTests(unittest.TestCase):
+    """The new device dialog must stay operable, not just pretty."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _dialog(self):
+        from alicat_console.config import load_config
+        from alicat_console.ui.dialogs import DeviceConfigDialog
+
+        cfg = load_config(None)
+        device = cfg.devices[0]
+        mapping = next(
+            (m for m in cfg.excel.mappings if m.device_id == device.id), None
+        )
+        dialog = DeviceConfigDialog(
+            cfg, device, mapping,
+            [("E", "CH4 (mol%)"), ("H", "CH4 MFC (sccm)")], None,
+        )
+        dialog.show()
+        self.app.processEvents()
+        return cfg, dialog
+
+    def test_switching_device_reloads_the_fields(self):
+        cfg, dialog = self._dialog()
+        dialog._select_device(cfg.devices[1].id)
+        self.assertEqual(dialog.unit_id_edit.text(), cfg.devices[1].unit_id)
+        self.assertEqual(
+            [chip.isChecked() for chip in dialog.device_buttons],
+            [item.id == cfg.devices[1].id for item in dialog.devices],
+        )
+        dialog.deleteLater()
+
+    def test_bad_input_is_reported_inline(self):
+        _cfg, dialog = self._dialog()
+        dialog.label_edit.setText("")
+        dialog.accept()
+        self.assertIn("显示名称", dialog.feedback.text())
+        self.assertIsNone(dialog.result_device)
+        dialog.deleteLater()
+
+    def test_save_returns_an_unassociated_mapping(self):
+        _cfg, dialog = self._dialog()
+        dialog.label_edit.setText("测试设备")
+        dialog.max_setpoint.setValue(dialog.full_scale.value() * 0.5)
+        dialog.source_combo.setCurrentIndex(0)          # 未关联
+        dialog.accept()
+        self.assertIsNotNone(dialog.result_device)
+        self.assertEqual(dialog.result_mapping.column, "")
+        self.assertFalse(dialog.result_mapping.associated)
+        dialog.deleteLater()
+
+
 if __name__ == "__main__":
     unittest.main()

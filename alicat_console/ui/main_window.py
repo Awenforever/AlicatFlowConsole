@@ -6870,7 +6870,10 @@ class MainWindow(QMainWindow):
             if d.id == device_id:
                 self.cfg.devices[i] = dialog.result_device
                 break
-        dialog.result_mapping.associated = True
+        # An unassociated mapping is legitimate now (the picker offers
+        # "未关联"), so keep the flag in step with the column instead of
+        # silently binding the device to an empty column.
+        dialog.result_mapping.associated = bool(dialog.result_mapping.column)
         found = False
         for i, m in enumerate(self.cfg.excel.mappings):
             if m.device_id == device_id:
@@ -6892,7 +6895,10 @@ class MainWindow(QMainWindow):
         self._append_log(
             "INFO",
             f"{device.label}: 设备设置已保存；气体 {dialog.result_device.gas}，"
-            f"来源列 {dialog.result_mapping.column}。",
+            f"单位 {dialog.result_device.unit}，"
+            + ("来源列 " + dialog.result_mapping.column
+               if dialog.result_mapping.column else "未关联来源列")
+            + "。",
         )
         self._update_mode_labels()
         self._update_actions()
