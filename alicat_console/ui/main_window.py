@@ -5521,6 +5521,7 @@ class MainWindow(QMainWindow):
         self.worker.snapshots_changed.connect(self.on_snapshots)
         self.worker.apply_finished.connect(self.on_apply_finished)
         self.worker.manual_finished.connect(self.on_manual_finished)
+        self.worker.units_finished.connect(self.on_units_finished)
         self.worker.shut_finished.connect(self.on_shut_finished)
         self.worker.scan_finished.connect(self.on_scan_finished)
         self.worker.state_changed.connect(self.on_state_changed)
