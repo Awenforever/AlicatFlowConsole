@@ -3132,11 +3132,16 @@ class DeviceCard(QFrame):
         has_alert = bool(alert_lines)
         if self.is_grid:
             # A grid tile is too narrow for the explanatory tail, so it keeps
-            # the fault's own name (the part before any colon).  The list view
-            # has the width for the full sentence and keeps it.
-            short = [line.split("：")[0].strip() for line in state.alarms]
+            # only the fault category: everything after a colon or bracket is
+            # dropped, and so is the trailing number, which would otherwise
+            # make the label flicker every poll.
+            def _head(line: str) -> str:
+                text = re.split(r"[：:（(]", line or "")[0].strip()
+                return re.sub(r"\s*[-+]?\d+(?:[.,]\d+)?\s*%?$", "", text).strip()
+
+            short = [_head(line) for line in state.alarms]
             if state.warning_text:
-                head = state.warning_text.split("：")[0].strip()
+                head = _head(state.warning_text)
                 if head and head not in short:
                     short.insert(0, head)
             alert_lines = [line for line in short if line][:1]
