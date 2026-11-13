@@ -63,5 +63,14 @@ class EngineUnitChangeTests(unittest.TestCase):
         self.assertTrue(message)
 
 
+    def test_a_unit_change_rescales_the_full_scale(self):
+        from alicat_console.units import conversion_factor
+
+        # 500 SCCM is 0.5 SLPM: keeping 500 would allow a 1000x command.
+        factor = conversion_factor("SCCM", "SLPM")
+        self.assertAlmostEqual(factor, 0.001)
+        self.assertAlmostEqual(500.0 * factor, 0.5)
+
+
 if __name__ == "__main__":
     unittest.main()

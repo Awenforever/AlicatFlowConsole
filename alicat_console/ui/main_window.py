@@ -6468,7 +6468,23 @@ class MainWindow(QMainWindow):
         if snap is not None:
             readback = normalize_unit(getattr(snap, "unit_label", ""))
         if wanted and readback and same_unit(readback, wanted):
+            old_unit = normalize_unit(device.unit)
             device.unit = normalize_unit(readback)
+            # The device's numbers are now expressed in the new unit, so the
+            # full scale and the setpoint ceiling must be rescaled with it.
+            # Leaving 500 SCCM as "500 SLPM" would let the operator command a
+            # thousand times the intended flow.
+            factor = conversion_factor(old_unit, device.unit)
+            if factor is not None and abs(factor - 1.0) > 1e-12:
+                if device.full_scale:
+                    device.full_scale = round(device.full_scale * factor, 6)
+                if device.max_setpoint:
+                    device.max_setpoint = round(device.max_setpoint * factor, 6)
+                self._append_log(
+                    "INFO",
+                    f"{label}: 满量程与上限按 {old_unit}→{device.unit} 换算为 "
+                    f"{device.full_scale:g} {device.unit}。",
+                )
             mapping = self._mappings.get(device_id)
             if mapping is not None:
                 mapping.scale = 1.0
