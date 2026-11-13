@@ -771,6 +771,7 @@ class RowIndicator(QWidget):
     def __init__(self, parent=None, color: str = "#6366F1"):
         super().__init__(parent)
         self._color = QColor(color)
+        self._ripple = 0.0
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.hide()
@@ -779,26 +780,92 @@ class RowIndicator(QWidget):
         self._color = QColor(color)
         self.update()
 
-    def set_glow(self, active: bool) -> None:
-        self._glow = bool(active)
-        self.update()
+    def ripple_value(self) -> float:
+        return self._ripple
+
+    def set_ripple(self, value: float) -> None:
+        value = max(0.0, min(1.0, float(value)))
+        if abs(value - self._ripple) > 0.002:
+            self._ripple = value
+            self.update()
+
+    ripple = Property(float, ripple_value, set_ripple)
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        if getattr(self, "_glow", False):
+        if self._ripple > 0.004:
+            # A ring that grows out of the marker and fades: it marks "the
+            # condition was applied again" without deforming the marker
+            # itself, which read as an unnatural stretch before.
+            grow = 0.6 + 1.8 * self._ripple
             halo = QColor(self._color)
-            halo.setAlpha(70)
+            halo.setAlpha(int(110 * (1.0 - self._ripple) ** 1.6))
             painter.setPen(Qt.NoPen)
             painter.setBrush(halo)
+            centre = QRectF(self.rect())
+            wide = centre.width() * grow + 2.0
+            high = centre.height() * grow
             painter.drawRoundedRect(
-                QRectF(self.rect()).adjusted(-1.5, -1.5, 1.5, 1.5), 7.0, 7.0
+                QRectF(centre.center().x() - wide / 2.0,
+                       centre.center().y() - high / 2.0, wide, high),
+                wide / 2.0, wide / 2.0,
             )
         pen = QPen(self._color, 5.0)
         pen.setCapStyle(Qt.RoundCap)
         painter.setPen(pen)
         x = self.width() / 2.0
         painter.drawLine(QPointF(x, 3.0), QPointF(x, max(4.0, self.height() - 3.0)))
+
+
+class IndicatorRipple(QWidget):
+    """A fading ring that marks a re-apply, painted over the marker gutter.
+
+    It lives in the gutter rather than inside the 12x16 marker, because a
+    widget can only paint inside its own rectangle: the ring has to overflow
+    the marker to read as a ring.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._progress = 0.0
+        self._center = QPointF(0, 0)
+        self._color = QColor("#245FD8")
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.hide()
+
+    def progress_value(self) -> float:
+        return self._progress
+
+    def set_progress(self, value: float) -> None:
+        value = max(0.0, min(1.0, float(value)))
+        if abs(value - self._progress) > 0.002:
+            self._progress = value
+            self.update()
+
+    progress = Property(float, progress_value, set_progress)
+
+    def start_at(self, center: QPointF, color: str) -> None:
+        self._center = QPointF(center)
+        self._color = QColor(color)
+        self._progress = 0.0
+        self.resize(self.parentWidget().size())
+        self.show()
+        self.raise_()
+
+    def paintEvent(self, event) -> None:
+        if self._progress <= 0.004:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        grow = 6.0 + 34.0 * self._progress
+        alpha = int(150 * (1.0 - self._progress) ** 1.5)
+        colour = QColor(self._color)
+        colour.setAlpha(alpha)
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(colour, 2.6))
+        painter.drawEllipse(self._center, grow, grow * 1.15)
 
 
 class SheetRail(QWidget):
@@ -1407,7 +1474,7 @@ class FlowGauge(QWidget):
             self._spawn_clock = 0.0
             return
         self._spawn_clock += 0.04
-        if self._spawn_clock >= 0.28:
+        if self._spawn_clock >= 0.24:
             self._spawn_clock = 0.0
             self._spawn_serial += 1
             burst = 1 + (self._spawn_serial * 5) % 3
@@ -1415,7 +1482,7 @@ class FlowGauge(QWidget):
                 seed = (self._spawn_serial * 17 + spot * 7) % 97
                 self._particles.append({
                     "age": 0.0,
-                    "life": 1.02 + ((seed * 13) % 17) / 100.0,
+                    "life": 1.35 + ((seed * 13) % 20) / 100.0,
                     "seed": seed,
                 })
         for particle in self._particles:
@@ -1475,7 +1542,10 @@ class FlowGauge(QWidget):
         for particle in self._particles:
             u = min(1.0, particle["age"] / particle["life"])
             seed = particle["seed"]
-            travel = 1.0 - (1.0 - u) ** 2.6
+            # Larger exponent: the grains cover the first part of the arc at a
+            # fair pace, then bleed off speed so the last stretch crawls into
+            # the tick instead of arriving with a snap.
+            travel = 1.0 - (1.0 - u) ** 3.4
             ang = math.pi * (1.0 - target * travel)
             px = math.cos(ang) * radius
             py = -math.sin(ang) * radius
@@ -5269,32 +5339,42 @@ class MainWindow(QMainWindow):
         self._indicator_row = self.current_index
 
     def _pulse_row_indicator(self) -> None:
-        """A short expansion pulse for an apply on the already-selected row."""
+        """Mark a re-apply on the already-selected row without deforming it.
+
+        Stretching the marker read as an unnatural zoom.  A ring that grows
+        out of it and fades says "applied again" while the row marker keeps
+        its exact geometry; the ring is painted by an overlay in the gutter
+        because a child widget cannot paint outside its own rectangle.
+        """
         indicator = getattr(self, "_row_indicator", None)
         if indicator is None or not self.conditions:
             return
         rect = self._indicator_rect(self.current_index)
         if rect is None:
             return
+        indicator.set_color(self._row_marker_color(self.current_index))
+        indicator.setGeometry(rect)
+        indicator.show()
+        indicator.raise_()
+        gutter = getattr(self, "marker_gutter", None)
+        if gutter is None:
+            return
+        ripple = getattr(self, "_indicator_ripple", None)
+        if ripple is None:
+            ripple = IndicatorRipple(gutter)
+            self._indicator_ripple = ripple
         group = getattr(self, "_indicator_group", None)
         if group is not None:
             group.stop()
-        indicator.set_color(self._row_marker_color(self.current_index))
-        # A 3 px stretch over 170 ms is invisible at a glance; the marker has
-        # to read as a deliberate pulse, so it starts noticeably taller and
-        # carries a halo while it settles.
-        spread = rect.adjusted(-2, -9, 2, 9)
-        anim = QPropertyAnimation(indicator, b"geometry", self)
-        anim.setDuration(320)
-        anim.setStartValue(spread)
-        anim.setEndValue(rect)
-        anim.setEasingCurve(QEasingCurve.OutBack)
-        indicator.set_glow(True)
-        anim.finished.connect(lambda: indicator.set_glow(False))
+        centre = QPointF(rect.center().x(), rect.center().y())
+        ripple.start_at(centre, self._row_marker_color(self.current_index))
+        anim = QPropertyAnimation(ripple, b"progress", self)
+        anim.setDuration(520)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        anim.finished.connect(lambda: ripple.hide())
         self._indicator_group = anim
-        indicator.setGeometry(spread)
-        indicator.show()
-        indicator.raise_()
         anim.start()
 
     # ------------------------------------------------------------------
