@@ -243,5 +243,21 @@ class DragSnapBackTests(unittest.TestCase):
         board.deleteLater()
 
 
+class UnitConsistencyTests(unittest.TestCase):
+    """List and grid must report the same unit for the same device."""
+
+    def test_the_readback_wins_over_the_configured_unit(self):
+        from alicat_console.ui.main_window import DeviceCard
+
+        device = _device(unit="SCCM")
+        card = DeviceCard(device, 0, view_mode="grid")
+        card._last_snap = types.SimpleNamespace(unit_label="SLPM")
+        self.assertEqual(card.display_unit(), "slpm")
+        card._last_snap = None
+        self.assertEqual(card.display_unit(), "sccm",
+                         "before the first poll the configured unit is used")
+        card.deleteLater()
+
+
 if __name__ == "__main__":
     unittest.main()

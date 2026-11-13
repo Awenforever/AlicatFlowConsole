@@ -1489,7 +1489,7 @@ class FlowGauge(QWidget):
                 seed = (self._spawn_serial * 17 + spot * 7) % 97
                 self._particles.append({
                     "age": 0.0,
-                    "life": 1.90 + ((seed * 13) % 25) / 100.0,
+                    "life": 2.45 + ((seed * 13) % 30) / 100.0,
                     "seed": seed,
                 })
         for particle in self._particles:
@@ -1552,7 +1552,7 @@ class FlowGauge(QWidget):
             # Larger exponent: the grains cover the first part of the arc at a
             # fair pace, then bleed off speed so the last stretch crawls into
             # the tick instead of arriving with a snap.
-            travel = 1.0 - (1.0 - u) ** 3.9
+            travel = 1.0 - (1.0 - u) ** 4.4
             ang = math.pi * (1.0 - target * travel)
             px = math.cos(ang) * radius
             py = -math.sin(ang) * radius
@@ -2527,7 +2527,7 @@ class DeviceCard(QFrame):
             f"font-size:22px; font-weight:600; color:{self.color};"
             " font-family:'Cascadia Mono','Consolas',monospace;"
         )
-        self.unit = QLabel(self.device.unit.lower())
+        self.unit = QLabel(self.display_unit())
         self.unit.setStyleSheet("font-size:11.2px; color:#667085;")
         actual_row.addWidget(self.actual)
         actual_row.addWidget(self.unit, 0, Qt.AlignBottom)
@@ -2988,6 +2988,20 @@ class DeviceCard(QFrame):
         self._animate_border(1.0 if active else (1.0 if self.underMouse() else 0.0))
         self.setCursor(Qt.ClosedHandCursor if active else Qt.ArrowCursor)
 
+    def display_unit(self) -> str:
+        """The unit this card should show, from one source for both views.
+
+        The instrument readback wins when it exists, because that is what the
+        numbers are actually in; the configured unit is only a fallback before
+        the device has answered.  List and grid are two renderings of one
+        state and must never disagree about the unit.
+        """
+        snap = getattr(self, "_last_snap", None)
+        readback = normalize_unit(getattr(snap, "unit_label", "") or "")
+        if readback:
+            return readback.lower()
+        return normalize_unit(self.device.unit or "").lower()
+
     def set_unit(self, unit: str) -> None:
         """Re-label every readout after a unit change."""
         self.device.unit = unit
@@ -3052,6 +3066,7 @@ class DeviceCard(QFrame):
             settle=phase,
         )
         self._state = state
+        self._last_snap = snap
         self._recent_actuals.append(
             state.actual if state.online and state.actual is not None else None
         )
@@ -3131,20 +3146,10 @@ class DeviceCard(QFrame):
             alert_lines.insert(0, state.warning_text)
         has_alert = bool(alert_lines)
         if self.is_grid:
-            # A grid tile is too narrow for the explanatory tail, so it keeps
-            # only the fault category: everything after a colon or bracket is
-            # dropped, and so is the trailing number, which would otherwise
-            # make the label flicker every poll.
-            def _head(line: str) -> str:
-                text = re.split(r"[：:（(]", line or "")[0].strip()
-                return re.sub(r"\s*[-+]?\d+(?:[.,]\d+)?\s*%?$", "", text).strip()
-
-            short = [_head(line) for line in state.alarms]
-            if state.warning_text:
-                head = _head(state.warning_text)
-                if head and head not in short:
-                    short.insert(0, head)
-            alert_lines = [line for line in short if line][:1]
+            # A tile holds one alarm, not two.  Show the first one in full —
+            # its number and tolerance are the part the operator acts on —
+            # but never stack the deviation and the supply warning together.
+            alert_lines = alert_lines[:1]
             has_alert = bool(alert_lines)
         # Text and tone first, animation second: animating an empty amber bar
         # that is then recoloured is what looked like a leftover strip.
@@ -3181,7 +3186,7 @@ class DeviceCard(QFrame):
             window = self._observation_window(state)
             self.gauge.set_values(state.actual, state.setpoint,
                                   self.device.full_scale, self.tolerance_pct,
-                                  self.device.unit.lower(), self._accent,
+                                  self.display_unit(), self._accent,
                                   window=window)
             self.gauge.set_alert_tone(
                 state.status_tone if state.status_tone in ("warn", "error") else ""
@@ -3189,7 +3194,7 @@ class DeviceCard(QFrame):
             if self.mini is not None:
                 self.mini.set_values(state.actual, state.setpoint,
                                      self.device.full_scale,
-                                     self.device.unit.lower(), self._accent,
+                                     self.display_unit(), self._accent,
                                      window)
         sp = "—" if state.setpoint is None else _fmt(state.setpoint, 1)
         self.grid_setpoint.setText("设定")
