@@ -6487,7 +6487,19 @@ class MainWindow(QMainWindow):
                 )
             mapping = self._mappings.get(device_id)
             if mapping is not None:
-                mapping.scale = 1.0
+                # The sheet column keeps its own declared unit; the scale must
+                # express that unit in the device's new one, not be forced to
+                # 1.  Otherwise 157 SCCM would be sent as 157 SLPM.
+                declared = detect_unit(mapping.header or "")
+                factor_map = (conversion_factor(declared, device.unit)
+                              if declared else None)
+                mapping.scale = factor_map if factor_map else 1.0
+                if declared and factor_map:
+                    self._append_log(
+                        "INFO",
+                        f"{label}: 来源列按 {declared} 解释，设备按 {device.unit}"
+                        f" 收发（×{factor_map:g}）。",
+                    )
             self._persist_config()
             card = self.cards.get(device_id) if hasattr(self, "cards") else None
             if card is not None:
