@@ -8,9 +8,10 @@ import time
 from dataclasses import dataclass, field
 
 from .models import DeviceConfig, Frame
+from .units import FLOW_UNITS
 from .protocol import (
     DeviceRejectedError, build_cancel_hold, build_control_variable,
-    build_firmware, build_hold_closed, build_poll, build_setpoint,
+    build_firmware, build_hold_closed, build_poll, build_setpoint, build_unit_select,
     build_setpoint_query, build_shut, format_frame, parse_frame,
 )
 from .errors import ReadOnlyViolation, TransportError
@@ -144,6 +145,17 @@ class FakeDevice:
             return f"{unit} {self.control_variable}"
         if upper == "LS":
             return f"{unit} {self.setpoint:.4f} {self.setpoint:.4f} 0 {self.unit_label}"
+        if upper.startswith("$$"):
+            # Advanced (GP) commands: units can be switched, gas cannot.
+            target = rest[2:].strip().upper()
+            if target in FLOW_UNITS:
+                self.unit_label = target
+                return self._frame()
+            if target.startswith("GAS"):
+                raise DeviceRejectedError(
+                    "模拟设备不支持远程改气体（与真实固件一致：气体需在仪表上选择）"
+                )
+            raise DeviceRejectedError(f"模拟设备不支持命令 {rest!r}")
         if upper.startswith("??D"):
             return f"{unit} pressure temperature volumetric_flow mass_flow setpoint gas"
         if upper.startswith("??M"):
@@ -217,6 +229,13 @@ class SimulatorBus:
             fake = self.devices[device.id]
             line = fake.command(build_cancel_hold(device.unit_id))
             return parse_frame(line, device.unit_id, device.setpoint_index)
+
+
+    def set_units(self, device: DeviceConfig, unit: str) -> str:
+        self._check_write()
+        with self._lock:
+            fake = self.devices[device.id]
+            return fake.command(build_unit_select(device.unit_id, unit))
 
     def read_info(self, device: DeviceConfig) -> dict[str, str]:
         with self._lock:

@@ -68,28 +68,55 @@ class ParticleBurstTests(unittest.TestCase):
 
 
 class DeclaredGasUnitTests(unittest.TestCase):
-    def _host(self, mapping: MappingConfig | None, conditions=()):
+    def _host(self, mapping: MappingConfig | None, conditions=(),
+              connected: bool = True, read_only: bool = False,
+              readback: str = "SCCM"):
         host = types.SimpleNamespace()
         host._mappings = {mapping.device_id: mapping} if mapping else {}
-        host._last_snapshots = {}
         host.conditions = list(conditions)
+        host._pending_units = {}
+        host.read_only = read_only
+        host.connected = connected
+        requested: list[tuple[str, str]] = []
+        host.requested = requested
+        if connected:
+            host.worker = types.SimpleNamespace(
+                change_units=lambda d, u: requested.append((d, u))
+            )
+        else:
+            host.worker = None
+        snap = types.SimpleNamespace(unit_label=readback)
+        host._last_snapshots = {od if (od := 'dev') else 'dev': snap}
         return host
 
-    def test_header_gas_and_unit_are_written_to_the_device(self):
+    def test_a_declared_unit_is_written_to_the_instrument(self):
         from alicat_console.ui.main_window import MainWindow
 
         device = _device(gas="CH4", unit="SCCM")
         mapping = MappingConfig(device_id="dev", column="E", header="old")
-        host = self._host(mapping)
+        host = self._host(mapping, readback="SCCM")
         notes = MainWindow._declared_from_header(
             host, device, "C2H4 (SLPM)", column="E"
         )
         self.assertEqual(device.gas, "C2H4")
-        self.assertEqual(device.unit, "SLPM")
-        self.assertAlmostEqual(mapping.scale, 1.0)
+        # The unit is requested from the device, not silently declared: the
+        # config keeps the readback until the instrument confirms the change.
+        self.assertEqual(host.requested, [("dev", "SLPM")])
+        self.assertEqual(host._pending_units, {"dev": "SLPM"})
+        self.assertEqual(device.unit, "SCCM")
         joined = "；".join(notes)
-        self.assertIn("C2H4", joined)
         self.assertIn("SLPM", joined)
+        self.assertIn("回读", joined)
+
+    def test_an_already_matching_unit_needs_no_write(self):
+        from alicat_console.ui.main_window import MainWindow
+
+        device = _device(gas="CH4", unit="SLPM")
+        mapping = MappingConfig(device_id="dev", column="E", header="old")
+        host = self._host(mapping, readback="SLPM")
+        MainWindow._declared_from_header(host, device, "CH4 (SLPM)", column="E")
+        self.assertEqual(host.requested, [])
+        self.assertEqual(device.unit, "SLPM")
 
     def test_a_generic_header_falls_back_to_the_column_text(self):
         from alicat_console.ui.main_window import MainWindow
@@ -114,6 +141,7 @@ class DeclaredGasUnitTests(unittest.TestCase):
         MainWindow._declared_from_header(host, device, "流量", column="G")
         self.assertEqual(device.gas, "N2")
         self.assertEqual(device.unit, "SCCM")
+        self.assertEqual(host.requested, [])
 
 
 class LogRowVisibilityTests(unittest.TestCase):

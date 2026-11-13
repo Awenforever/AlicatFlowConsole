@@ -563,6 +563,54 @@ class Engine:
             status=list(frame.status),
         )
 
+    def change_units(self, device_id: str, unit: str) -> tuple[bool, str]:
+        """Actually switch the instrument units and verify by readback.
+
+        The whole point of associating a column that declares SLPM is to
+        make the instrument report SLPM; refusing because the readback still
+        says SCCM would be circular.  So this sends the GP unit command and
+        then re-reads LS: only the readback decides success.
+        """
+        device = next((d for d in self.cfg.devices if d.id == device_id), None)
+        if device is None:
+            return False, f"{device_id}: 没有这台设备"
+        target = (unit or "").strip().upper()
+        if not target:
+            return False, f"{device.label or device_id}: 目标单位为空"
+        if self.read_only:
+            return False, f"{device.label}: 只读安全模式，未修改设备单位。"
+        if not self.connected:
+            return False, f"{device.label}: 尚未连接，未修改设备单位。"
+        try:
+            self.bus.set_units(device, target)
+        except Exception as exc:
+            self._log("ERROR", f"{device.label}: 单位切换到 {target} 被拒绝：{exc}")
+            return False, f"{device.label}: 单位切换到 {target} 被拒绝：{exc}"
+        readback = ""
+        try:
+            info = self.bus.read_info(device)
+            readback = (parse_setpoint_query(info.get("setpoint") or "")
+                        .get("unit_label") or "").strip()
+        except Exception as exc:
+            self._log("WARN", f"{device.label}: 切换后无法回读单位：{exc}")
+        snap = self.snapshots.get(device.id)
+        if readback:
+            if snap is not None:
+                snap.unit_label = readback
+            if same_unit(readback, target):
+                self._log(
+                    "INFO",
+                    f"{device.label}: 设备单位已切换为 {readback}（已回读确认）。",
+                )
+                return True, f"设备单位已切换为 {readback}"
+            self._log(
+                "ERROR",
+                f"{device.label}: 已发送单位切换，但设备回读仍是 {readback}，未生效。",
+            )
+            return False, f"设备回读仍是 {readback}，切换未生效"
+        self._log("WARN", f"{device.label}: 已发送单位切换，但设备未回读单位，无法确认。")
+        return False, "设备未回读单位，无法确认"
+
     def shut_all(self) -> ShutResult:
         ts = datetime.now().isoformat(timespec="seconds")
         entries: list[ApplyEntry] = []

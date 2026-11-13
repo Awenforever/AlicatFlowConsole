@@ -22,6 +22,7 @@ class EngineWorker(QThread):
     shut_finished = Signal(object)      # ShutResult
     scan_finished = Signal(object)      # list[dict]
     manual_finished = Signal(bool, str)
+    units_finished = Signal(str, bool, str)  # device_id, ok, message
     state_changed = Signal(str, str)    # state, message
     log = Signal(str, str)              # level, message
 
@@ -66,6 +67,9 @@ class EngineWorker(QThread):
 
     def manual_setpoint(self, device_id: str, value: float) -> None:
         self._submit(12, "manual", (device_id, value))
+
+    def change_units(self, device_id: str, unit: str) -> None:
+        self._submit(14, "units", (device_id, unit))
 
     def scan(self) -> None:
         self._submit(30, "scan")
@@ -135,6 +139,8 @@ class EngineWorker(QThread):
                     self._do_shut()
                 elif action == "manual":
                     self._do_manual(payload)
+                elif action == "units":
+                    self._do_units(payload)
                 elif action == "scan":
                     self._do_scan()
             except Exception as exc:
@@ -266,6 +272,13 @@ class EngineWorker(QThread):
             self.state_changed.emit("ready", result.message)
         else:
             self.state_changed.emit("fault", result.message)
+
+    def _do_units(self, payload) -> None:
+        assert self.engine is not None
+        device_id, unit = payload
+        ok, message = self.engine.change_units(device_id, unit)
+        self.units_finished.emit(device_id, ok, message)
+        self.snapshots_changed.emit(self.engine.snapshot_list())
 
     def _do_manual(self, payload) -> None:
         assert self.engine is not None

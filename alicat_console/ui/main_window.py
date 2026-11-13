@@ -3268,6 +3268,8 @@ class MainWindow(QMainWindow):
         # Log state is deliberately separate from the on-screen warning: a
         # continuously changing percentage must not become a new log event.
         self._supply_log_seen: dict[str, str] = {}
+        # Unit changes requested from a column header, awaiting readback.
+        self._pending_units: dict[str, str] = {}
         self._trend_history: dict[str, deque[TrendPoint]] = {}
         self._source_pick_device_id: str | None = None
         self._pending_edits: dict[tuple[str, int, str], object] = {}
@@ -4833,14 +4835,66 @@ class MainWindow(QMainWindow):
             return
         if not self.read_only:
             self.apply_current()
-            # apply_current() re-syncs the rail without animation; replay it so
-            # double-click-to-apply animates exactly like a plain selection.
-            # When the row was already selected (the common double-click case),
-            # there is no travel to replay, so pulse the rail instead.
+            # apply_current() refreshes the table, and that refresh snaps the
+            # marker to the new row by itself.  Replay the travel afterwards,
+            # on the next event-loop turn, so the slide is what the operator
+            # sees rather than a jump followed by a no-op.
             if previous is not None and previous != index:
-                self._sync_row_indicator(animate=True, old_row=previous)
+                QTimer.singleShot(0, lambda p=previous, i=index:
+                                  self._slide_row_indicator(p, i))
             else:
                 self._pulse_row_indicator()
+
+    def _slide_row_indicator(self, old_row: int, new_row: int) -> None:
+        """Animate a full travel from one condition row to another.
+
+        The three-phase squeeze is deliberate: the marker collapses to a
+        hairline on the row it leaves, travels, then grows on the row it
+        enters, which is what makes a condition switch read as a move rather
+        than a teleport.
+        """
+        indicator = getattr(self, "_row_indicator", None)
+        if indicator is None:
+            return
+        old_rect = self._indicator_rect(old_row)
+        new_rect = self._indicator_rect(new_row)
+        if old_rect is None or new_rect is None:
+            self._sync_row_indicator(animate=False)
+            return
+        group = getattr(self, "_indicator_group", None)
+        if group is not None:
+            group.stop()
+        squeeze_old = QRect(old_rect.left(), old_rect.center().y() - 1,
+                            old_rect.width(), 2)
+        squeeze_new = QRect(new_rect.left(), new_rect.center().y() - 1,
+                            new_rect.width(), 2)
+        group = QSequentialAnimationGroup(self)
+        for start, end, duration, curve in (
+            (old_rect, squeeze_old, 120, QEasingCurve.InCubic),
+            (squeeze_old, squeeze_new, 170, QEasingCurve.InOutCubic),
+            (squeeze_new, new_rect, 140, QEasingCurve.OutBack),
+        ):
+            step = QPropertyAnimation(indicator, b"geometry", self)
+            step.setDuration(duration)
+            step.setStartValue(start)
+            step.setEndValue(end)
+            step.setEasingCurve(curve)
+            group.addAnimation(step)
+        old_color = self._row_marker_color(old_row)
+        new_color = self._row_marker_color(new_row)
+        indicator.set_color(old_color)
+        if old_color != new_color:
+            def _recolour(anim=None) -> None:
+                if anim is None or group.indexOfAnimation(anim) >= 1:
+                    indicator.set_color(new_color)
+            group.currentAnimationChanged.connect(_recolour)
+            group.finished.connect(lambda: indicator.set_color(new_color))
+        self._indicator_group = group
+        indicator.setGeometry(old_rect)
+        indicator.show()
+        indicator.raise_()
+        group.start()
+        self._indicator_row = new_row
 
     def _on_source_item_changed(self, item: QTableWidgetItem) -> None:
         if self._suspend_item_changes:
@@ -6390,6 +6444,42 @@ class MainWindow(QMainWindow):
         self._refresh_status()
         self.worker.manual_setpoint(device_id, target)
 
+    def on_units_finished(self, device_id: str, ok: bool, message: str) -> None:
+        """Adopt a unit change only after the instrument confirmed it."""
+        wanted = self._pending_units.pop(device_id, None)
+        device = next((d for d in self.cfg.devices if d.id == device_id), None)
+        if device is None:
+            return
+        label = device.label or device_id
+        if not ok:
+            self._append_log(
+                "ERROR",
+                f"{label}: 单位切换失败（{message}）；配置未改。",
+            )
+            self._refresh_status()
+            return
+        readback = None
+        snap = self._last_snapshots.get(device_id)
+        if snap is not None:
+            readback = normalize_unit(getattr(snap, "unit_label", ""))
+        if wanted and readback and same_unit(readback, wanted):
+            device.unit = normalize_unit(readback)
+            mapping = self._mappings.get(device_id)
+            if mapping is not None:
+                mapping.scale = 1.0
+            self._persist_config()
+            card = self.cards.get(device_id) if hasattr(self, "cards") else None
+            if card is not None:
+                card.set_unit(device.unit)
+            self._update_cards()
+            self._append_log(
+                "INFO",
+                f"{label}: 设备单位已改为 {device.unit}（回读确认），配置已同步。",
+            )
+        else:
+            self._append_log("WARN", f"{label}: {message}；配置未改。")
+        self._refresh_status()
+
     def on_manual_finished(self, ok: bool, message: str) -> None:
         self._append_log("INFO" if ok else "ERROR", message)
         self._status_detail = "手动设定完成" if ok else "手动设定失败"
@@ -6429,19 +6519,32 @@ class MainWindow(QMainWindow):
             device.gas = gas
         if unit:
             old_unit = normalize_unit(device.unit)
-            # Set the declared unit itself, not merely a label or a
-            # conversion factor.  The readback remains a separate preflight
-            # fact, so a mismatch is reported rather than silently hidden.
-            device.unit = unit
-            mapping = self._mappings.get(device.id)
-            if mapping is not None:
-                mapping.scale = 1.0
-            notes.append(f"单位 {old_unit or '—'} → {unit}（已自动设置）")
             snap = self._last_snapshots.get(device.id)
             readback = normalize_unit(getattr(snap, "unit_label", ""))
-            if readback and readback != normalize_unit(unit):
+            if same_unit(readback, unit):
+                # The instrument already reports this unit: adopt it locally
+                # and say so, with no write and no claim of one.
+                device.unit = unit
+                mapping = self._mappings.get(device.id)
+                if mapping is not None:
+                    mapping.scale = 1.0
+                notes.append(f"设备单位已是 {unit}，配置同步为 {unit}")
+            elif self.worker is not None and self.connected and not self.read_only:
+                # Write it to the instrument.  The config is NOT touched
+                # here: only the verified readback may change what we believe
+                # the device measures in, otherwise the panel would show a
+                # wish and the apply would still fail.
+                self._pending_units[device.id] = unit
+                self.worker.change_units(device.id, unit)
                 notes.append(
-                    f"设备回读仍为 {readback}，预检会提示确认"
+                    f"已请求设备把单位从 {readback or old_unit or '—'} 切到"
+                    f" {unit}，等回读确认"
+                )
+            else:
+                self._pending_units[device.id] = unit
+                reason = "只读模式" if self.read_only else "未连接设备"
+                notes.append(
+                    f"单位 {unit} 已记录为待下发（{reason}，未写入设备）"
                 )
         return notes
 

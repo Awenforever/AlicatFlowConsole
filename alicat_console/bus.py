@@ -5,6 +5,7 @@ from typing import Any
 
 from .models import AppConfig, DeviceConfig, Frame, PortConfig
 from .protocol import (
+    build_unit_select,
     build_cancel_hold, build_control_variable, build_firmware,
     build_hold_closed, build_poll, build_setpoint, build_setpoint_query,
     build_shut, parse_frame,
@@ -103,6 +104,17 @@ class AlicatBus:
         t = self._transport(device)
         line = t.transact(build_cancel_hold(device.unit_id))
         return parse_frame(line, device.unit_id, device.setpoint_index)
+
+
+    def set_units(self, device: DeviceConfig, unit: str) -> str:
+        """Ask the instrument to switch engineering units.
+
+        Returns the raw reply so the caller can decide what to verify; the
+        authoritative check is a follow-up LS read, not this echo.
+        """
+        self._check_write()
+        t = self._transport(device)
+        return t.transact(build_unit_select(device.unit_id, unit))
 
     def read_info(self, device: DeviceConfig) -> dict[str, str]:
         t = self._transport(device)

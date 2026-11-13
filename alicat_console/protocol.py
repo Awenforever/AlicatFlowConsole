@@ -122,6 +122,20 @@ def build_setpoint_query(unit_id: str) -> str:
     return f"{unit_id.strip().upper()}LS"
 
 
+def build_unit_select(unit_id: str, unit: str) -> str:
+    """Change the device engineering units.
+
+    Alicat's advanced (GP) command prefix is two dollar signs: the unit
+    mnemonic right after it makes the instrument switch its display and
+    answer with a normal data frame in the new units.  The caller must read
+    the result back (LS) instead of assuming the change took.
+    """
+    name = (unit or "").strip().upper()
+    if not name:
+        raise ProtocolError("单位为空，无法下发")
+    return unit_id.strip().upper() + "$$" + name
+
+
 def build_data_frame_query(unit_id: str) -> str:
     return f"{unit_id.strip().upper()}??D*"
 
