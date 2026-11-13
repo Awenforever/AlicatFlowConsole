@@ -205,5 +205,43 @@ class CardAlertVisibilityTests(unittest.TestCase):
         card.deleteLater()
 
 
+class DragSnapBackTests(unittest.TestCase):
+    """Letting go of a card must put it back on its layout slot."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_release_restores_the_slot_geometry(self):
+        from alicat_console.ui.main_window import CardBoard, DeviceCard
+
+        board = CardBoard("list")
+        board.resize(700, 600)
+        cards = []
+        for i in range(3):
+            device = _device(id=f"dev{i}", label=f"设备{i}")
+            card = DeviceCard(device, i, view_mode="list")
+            board.add_card(card)
+            cards.append(card)
+        board.show()
+        self.app.processEvents()
+        board._apply_order()
+        self.app.processEvents()
+        target = cards[0].geometry()
+        # simulate an in-place drag: the card is moved by hand, then released
+        board._dragging_id = "dev0"
+        board._drag_original_order = list(board._order)
+        cards[0].move(target.x(), target.y() + 7)
+        board._finish_inplace_drag()
+        self.app.processEvents()
+        landed = cards[0].geometry()
+        self.assertEqual((landed.x(), landed.y()), (target.x(), target.y()),
+                         "a dropped card kept the pixels it was dragged to")
+        board.close()
+        board.deleteLater()
+
+
 if __name__ == "__main__":
     unittest.main()
