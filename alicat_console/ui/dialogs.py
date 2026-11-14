@@ -30,7 +30,7 @@ from ..protocol import gas_matches
 from ..transport import list_serial_port_info
 from .components import ShiftWheelFilter, use_rounded_scrollbars
 from .icons import icon
-from .theme import POPUP_STYLE, device_color, tint
+from .theme import POPUP_STYLE, device_color, draw_flat_check, tint
 from .device_dialog import DeviceConfigDialog  # noqa: E402  (new modal)
 
 
@@ -1603,25 +1603,7 @@ class ExcelImportDialog(QDialog):
 
 
 
-def draw_flat_check(painter: QPainter, box: QRectF, state: Qt.CheckState) -> None:
-    """The single flat checkbox visual shared by header and table rows."""
-    painter.setRenderHint(QPainter.Antialiasing, True)
-    painter.setPen(QPen(QColor("#B8C4D3"), 1))
-    painter.setBrush(QColor("#FFFFFF"))
-    painter.drawRoundedRect(box, 3, 3)
-    if state == Qt.Checked:
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#316CF4"))
-        painter.drawRoundedRect(box, 3, 3)
-        painter.setPen(QPen(QColor("#FFFFFF"), 1.8))
-        painter.drawLine(QPointF(box.left() + 3, box.center().y()),
-                         QPointF(box.left() + 6, box.bottom() - 3))
-        painter.drawLine(QPointF(box.left() + 6, box.bottom() - 3),
-                         QPointF(box.right() - 2, box.top() + 3))
-    elif state == Qt.PartiallyChecked:
-        painter.setPen(QPen(QColor("#316CF4"), 1.8))
-        painter.drawLine(QPointF(box.left() + 3, box.center().y()),
-                         QPointF(box.right() - 3, box.center().y()))
+from .theme import draw_flat_check  # noqa: E402  (shared flat checkbox visual)
 
 
 class HeaderCheckBox(QWidget):

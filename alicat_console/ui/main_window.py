@@ -1487,10 +1487,15 @@ class FlowGauge(QWidget):
             burst = 1 + (self._spawn_serial * 5) % 3
             for spot in range(burst):
                 seed = (self._spawn_serial * 17 + spot * 7) % 97
+                # Each grain enters the arc at its own point instead of at the
+                # dial's left end: a burst used to appear as one fat blob
+                # because all of its grains were drawn on the same pixel.
                 self._particles.append({
                     "age": 0.0,
                     "life": 2.45 + ((seed * 13) % 30) / 100.0,
                     "seed": seed,
+                    "head": 0.02 + ((self._spawn_serial * 5 + spot * 3) % 9) * 0.045,
+                    "band": ((self._spawn_serial * 2 + spot * 3) % 3) - 1,
                 })
         for particle in self._particles:
             particle["age"] += 0.04
@@ -1551,11 +1556,18 @@ class FlowGauge(QWidget):
             seed = particle["seed"]
             # Larger exponent: the grains cover the first part of the arc at a
             # fair pace, then bleed off speed so the last stretch crawls into
-            # the tick instead of arriving with a snap.
-            travel = 1.0 - (1.0 - u) ** 4.4
+            # the tick instead of arriving with a snap.  The head offset means
+            # grains of one burst start at different points along the arc, so
+            # they read as separate beads rather than one swelling dot.
+            head = particle.get("head", 0.0)
+            ease = 1.0 - (1.0 - u) ** 4.4
+            travel = head + (1.0 - head) * ease
             ang = math.pi * (1.0 - target * travel)
-            px = math.cos(ang) * radius
-            py = -math.sin(ang) * radius
+            # Each grain rides its own lane inside the arc's thickness.
+            band = particle.get("band", 0)
+            r = radius + band * stroke * 0.30
+            px = math.cos(ang) * r
+            py = -math.sin(ang) * r
             # Brownian wobble: two incommensurate sines per axis, calmer as
             # the grain nears the tick.  The seed keeps every grain in a
             # burst on its own path without making the trail a fixed queue.
@@ -1570,17 +1582,30 @@ class FlowGauge(QWidget):
             fade = 0.55 + 0.45 * math.sin(math.pi * u) ** 0.45
             grain = QColor(base)
             grain.setAlpha(int(70 + 175 * fade) if seed % 3 else 255)
+            # A pale bead with a soft halo: the grains used to be painted in
+            # the arc's own colour, so a burst read as one bigger lump.  White
+            # beads separated by a light ring stay countable on the arc.
+            size = stroke * (0.15 + 0.10 * (seed % 7) / 7.0)
+            # Fade the last stretch: every grain ends on the same tick, and a
+            # fully opaque pile there would undo the separation we just made.
+            land = 1.0 if u < 0.86 else max(0.0, (1.0 - u) / 0.14)
+            halo = QColor("#FFFFFF")
+            halo.setAlpha(int((55 + 85 * (1.0 - u)) * land))
             painter.setPen(Qt.NoPen)
-            painter.setBrush(grain)
-            size = stroke * (0.085 + 0.115 * (seed % 7) / 7.0)
+            painter.setBrush(halo)
+            painter.drawEllipse(
+                QPointF(cx + px + jx, cy + py + jy), size * 1.75, size * 1.75)
+            bead = QColor("#FFFFFF")
+            bead.setAlpha(int(245 * land))
+            painter.setBrush(bead)
+            painter.drawEllipse(
+                QPointF(cx + px + jx, cy + py + jy), size, size)
             if seed % 3 == 0:
-                core = QColor(base).darker(145)
-                core.setAlpha(235)
+                core = QColor(base).darker(112)
+                core.setAlpha(int(235 * land))
                 painter.setBrush(core)
                 painter.drawEllipse(
-                    QPointF(cx + px + jx, cy + py + jy), size * 0.72, size * 0.72)
-                painter.setBrush(grain)
-            painter.drawEllipse(QPointF(cx + px + jx, cy + py + jy), size, size)
+                    QPointF(cx + px + jx, cy + py + jy), size * 0.45, size * 0.45)
 
     def set_values(self, actual: float | None, setpoint: float | None,
                    full_scale: float, tolerance_pct: float, unit: str,
@@ -1644,7 +1669,9 @@ class FlowGauge(QWidget):
         elif self._timer.isActive():
             self._timer.stop()
         rect = QRectF(cx - radius, cy - radius, radius * 2, radius * 2)
-        stroke = 8 if w < 250 else 9
+        # One pixel thicker than before: the grains now ride lanes inside the
+        # band, and they need the room to stay separate.
+        stroke = 9 if w < 250 else 10
 
         # The empty slot never changes colour: only the progress arc and the
         # reading speak for the state, so the dial stays calm under an alarm.

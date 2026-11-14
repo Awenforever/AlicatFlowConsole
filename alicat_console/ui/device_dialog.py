@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import copy
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFrame, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout,
@@ -21,7 +22,30 @@ from PySide6.QtWidgets import (
 
 from ..models import AppConfig, DeviceConfig, MappingConfig
 from ..units import FLOW_UNITS
-from .theme import POPUP_STYLE
+from .theme import POPUP_STYLE, draw_flat_check
+
+
+class FlatCheckBox(QCheckBox):
+    """A checkbox drawn with the same flat box as the import dialog."""
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumHeight(20)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        box = QRectF(1.0, (self.height() - 15) / 2.0, 15.0, 15.0)
+        state = (Qt.CheckState.Checked if self.isChecked()
+                 else Qt.CheckState.Unchecked)
+        draw_flat_check(painter, box, state)
+        painter.setPen(QColor("#101828" if self.isEnabled() else "#98A2B3"))
+        painter.setFont(self.font())
+        painter.drawText(QRectF(23.0, 0.0, self.width() - 24.0, self.height()),
+                         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                         self.text())
+        painter.end()
 
 
 class DeviceConfigDialog(QDialog):
@@ -50,7 +74,7 @@ class DeviceConfigDialog(QDialog):
         self.result_device: DeviceConfig | None = None
         self.result_mapping: MappingConfig | None = None
         self.setWindowTitle("设备设置")
-        self.resize(800, 760)
+        self.resize(790, 700)
         self.setStyleSheet(self._style())
 
         root = QVBoxLayout(self)
@@ -66,14 +90,14 @@ class DeviceConfigDialog(QDialog):
         hint.setWordWrap(True)
         root.addWidget(hint)
 
-        picker = QHBoxLayout()
+        # Two chips per row: one chip per line wasted half the width and made
+        # a four-device console twice as tall as it needed to be.
+        picker = QGridLayout()
         picker.setContentsMargins(0, 2, 0, 0)
-        picker.setSpacing(6)
-        caption = QLabel("设备")
-        caption.setObjectName("fieldLabel")
-        picker.addWidget(caption)
+        picker.setHorizontalSpacing(6)
+        picker.setVerticalSpacing(6)
         self.device_buttons: list[QPushButton] = []
-        for item in self.devices:
+        for position, item in enumerate(self.devices):
             chip = QPushButton(self._chip_text(item))
             chip.setCheckable(True)
             chip.setObjectName("deviceChip")
@@ -82,13 +106,17 @@ class DeviceConfigDialog(QDialog):
             chip.clicked.connect(
                 lambda _checked=False, dev_id=item.id: self._select_device(dev_id)
             )
-            picker.addWidget(chip)
+            picker.addWidget(chip, position // 2, position % 2)
             self.device_buttons.append(chip)
-        picker.addStretch(1)
+        picker.setColumnStretch(0, 0)
+        picker.setColumnStretch(1, 0)
+        picker.setColumnStretch(2, 1)
         if len(self.devices) == 1:
             for chip in self.device_buttons:
                 chip.setVisible(False)
-            caption.setText("当前设备：" + (device.label or device.id))
+            single = QLabel("当前设备：" + (device.label or device.id))
+            single.setObjectName("fieldLabel")
+            picker.addWidget(single, 0, 0)
         root.addLayout(picker)
 
         scroll = QScrollArea()
@@ -159,26 +187,32 @@ class DeviceConfigDialog(QDialog):
         head.addStretch(1)
         lay.addLayout(head)
         grid = QGridLayout()
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(6)
-        grid.setColumnMinimumWidth(0, 92)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(5)
+        grid.setColumnMinimumWidth(0, 74)
+        grid.setColumnMinimumWidth(2, 74)
         grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
         lay.addLayout(grid)
         parent_layout.addWidget(card)
         return grid
 
     @staticmethod
     def _row(grid: QGridLayout, row: int, label: str, widget: QWidget,
-             hint: str = "") -> int:
+             hint: str = "", col: int = 0, span: int = 0) -> int:
+        """Place one label+field pair at col 0 (left) or 2 (right)."""
         name = QLabel(label)
         name.setObjectName("fieldLabel")
-        grid.addWidget(name, row, 0, Qt.AlignRight | Qt.AlignVCenter)
-        grid.addWidget(widget, row, 1)
+        grid.addWidget(name, row, col, Qt.AlignRight | Qt.AlignVCenter)
+        if span:
+            grid.addWidget(widget, row, col + 1, 1, 4 - col - 1)
+        else:
+            grid.addWidget(widget, row, col + 1)
         if hint:
             note = QLabel(hint)
             note.setObjectName("fieldHint")
             note.setWordWrap(True)
-            grid.addWidget(note, row + 1, 1)
+            grid.addWidget(note, row + 1, col + 1, 1, 4 - col - 1)
             return row + 2
         return row + 1
 
@@ -187,29 +221,21 @@ class DeviceConfigDialog(QDialog):
         grid = self._card(parent_layout, "身份", "本地名称与总线寻址")
         label_edit = QLineEdit()
         label_edit.setPlaceholderText("例如 CH4 主流量")
-        row = self._row(grid, 0, "显示名称", label_edit)
+        row = self._row(grid, 0, "显示名称", label_edit, span=1)
 
-        id_holder = QWidget()
-        id_row = QHBoxLayout(id_holder)
-        id_row.setContentsMargins(0, 0, 0, 0)
-        id_row.setSpacing(8)
         unit_id_edit = QLineEdit()
         unit_id_edit.setMaxLength(1)
         unit_id_edit.setFixedWidth(54)
         unit_id_edit.setAlignment(Qt.AlignCenter)
-        id_row.addWidget(unit_id_edit)
-        id_note = QLabel("单个字母，同一串口内不能重复")
-        id_note.setObjectName("fieldHint")
-        id_row.addWidget(id_note)
-        id_row.addStretch(1)
-        row = self._row(grid, row, "Unit ID", id_holder)
-
+        unit_id_edit.setToolTip("单个字母 A–Z，同一串口内不能重复")
         port_combo = QComboBox()
         for port in self.cfg.ports:
             port_name = getattr(port, "port", "") or ""
             text = f"{port.id} · {port_name}" if port_name else port.id
             port_combo.addItem(text, port.id)
-        row = self._row(grid, row, "串口组", port_combo)
+        self._row(grid, row, "Unit ID", unit_id_edit)
+        self._row(grid, row, "串口组", port_combo, col=2)
+        row += 1
 
         role_combo = QComboBox()
         for role_label, role_value in self.DEVICE_ROLES:
@@ -222,55 +248,49 @@ class DeviceConfigDialog(QDialog):
         gas_combo = QComboBox()
         gas_combo.setEditable(True)
         gas_combo.addItems(self.COMMON_GASES)
-        row = self._row(grid, 0, "期望气体", gas_combo,
-                        "来自列声明或手选；与仪表回读不一致时预检会拦下")
-
         unit_combo = QComboBox()
         unit_combo.setEditable(True)
         unit_combo.addItems(list(FLOW_UNITS))
-        row = self._row(grid, row, "单位", unit_combo,
-                        "在这里改会写进仪表并回读确认，不是只改显示")
+        self._row(grid, 0, "期望气体", gas_combo)
+        self._row(grid, 0, "单位", unit_combo, col=2)
 
         full_scale = QDoubleSpinBox()
         full_scale.setRange(0, 1e9)
         full_scale.setDecimals(3)
         full_scale.setGroupSeparatorShown(True)
-        row = self._row(grid, row, "满量程", full_scale)
-
         max_setpoint = QDoubleSpinBox()
         max_setpoint.setRange(0, 1e9)
         max_setpoint.setDecimals(3)
         max_setpoint.setGroupSeparatorShown(True)
-        row = self._row(grid, row, "最大设定", max_setpoint)
+        self._row(grid, 1, "满量程", full_scale)
+        self._row(grid, 1, "最大设定", max_setpoint, col=2)
 
         pipe = QDoubleSpinBox()
         pipe.setRange(0, 1000)
         pipe.setDecimals(2)
         pipe.setSuffix(" mm")
-        row = self._row(grid, row, "管径", pipe, "用于估算流速；0 表示不计算")
-
-        gas_check = QCheckBox("应用前校验仪表回读的气体")
-        gas_check.setCursor(Qt.PointingHandCursor)
-        self._row(grid, row, "气体校验", gas_check)
+        gas_check = FlatCheckBox("应用前校验回读气体")
+        self._row(grid, 2, "管径", pipe, hint="用于估算流速；0 表示不计算")
+        self._row(grid, 2, "气体校验", gas_check, col=2)
         return gas_combo, unit_combo, full_scale, max_setpoint, pipe, gas_check
 
     def _build_source(self, parent_layout: QVBoxLayout):
         grid = self._card(parent_layout, "数据来源", "Excel 里喂给这台设备的那一列")
         source_combo = QComboBox()
-        row = self._row(grid, 0, "来源列", source_combo,
-                        "一个来源列只能属于一台设备")
+        self._row(grid, 0, "来源列", source_combo, span=1,
+                  hint="一个来源列只能属于一台设备")
         scale = QDoubleSpinBox()
         scale.setRange(-1e9, 1e9)
         scale.setDecimals(6)
-        row = self._row(grid, row, "倍率", scale, "列值 × 倍率 + 偏移 = 下发值")
         offset = QDoubleSpinBox()
         offset.setRange(-1e9, 1e9)
         offset.setDecimals(6)
-        row = self._row(grid, row, "偏移", offset)
+        self._row(grid, 2, "倍率", scale, hint="列值 × 倍率 + 偏移 = 下发值")
+        self._row(grid, 2, "偏移", offset, col=2)
         blank_combo = QComboBox()
         for blank_label, blank_value in self.BLANK_POLICIES:
             blank_combo.addItem(blank_label, blank_value)
-        self._row(grid, row, "空值策略", blank_combo)
+        self._row(grid, 4, "空值策略", blank_combo)
         return source_combo, scale, offset, blank_combo
 
     def _build_readback(self, parent_layout: QVBoxLayout):

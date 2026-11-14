@@ -315,5 +315,47 @@ class DeviceDialogTests(unittest.TestCase):
         dialog.deleteLater()
 
 
+class GrainSpreadTests(unittest.TestCase):
+    """A burst must enter the dial as separate beads, not one blob."""
+
+    def test_every_grain_gets_its_own_entry_point_and_lane(self):
+        from alicat_console.ui.main_window import FlowGauge
+
+        gauge = FlowGauge()
+        gauge.perfect = True
+        gauge.actual = 120.0
+        gauge._timer.stop()
+        heads, bands = [], []
+        for _ in range(60):
+            before = len(gauge._particles)
+            gauge._advance_particles()
+            for grain in gauge._particles[before:]:
+                heads.append(round(grain["head"], 3))
+                bands.append(grain["band"])
+        self.assertGreater(len(set(heads)), 5,
+                           "burst grains all start on the same spot")
+        self.assertGreater(len(set(bands)), 1,
+                           "burst grains all ride one lane")
+
+
+class FlatCheckBoxTests(unittest.TestCase):
+    """The gas check box uses the same flat box as the import dialog."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_the_dialog_uses_the_flat_check_box(self):
+        from alicat_console.config import load_config
+        from alicat_console.ui.device_dialog import DeviceConfigDialog, FlatCheckBox
+
+        cfg = load_config(None)
+        device = cfg.devices[0]
+        dialog = DeviceConfigDialog(cfg, device, None, [], None)
+        self.assertIsInstance(dialog.gas_check, FlatCheckBox)
+        dialog.deleteLater()
+
 if __name__ == "__main__":
     unittest.main()

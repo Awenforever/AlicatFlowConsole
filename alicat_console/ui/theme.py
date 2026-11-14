@@ -482,3 +482,28 @@ GLASS_STYLE = """
         border-radius: 8px; color: #344054; padding: 6px;
     }
 """ + TOOLTIP_QSS
+
+def draw_flat_check(painter, box, state) -> None:
+    """The single flat checkbox visual shared by tables, headers and dialogs."""
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QColor, QPen
+
+    painter.save()
+    painter.setRenderHint(painter.RenderHint.Antialiasing, True)
+    painter.setPen(QPen(QColor("#B8C4D3"), 1))
+    painter.setBrush(QColor("#FFFFFF"))
+    painter.drawRoundedRect(box, 3, 3)
+    if state == Qt.CheckState.Checked:
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#316CF4"))
+        painter.drawRoundedRect(box, 3, 3)
+        painter.setPen(QPen(QColor("#FFFFFF"), 1.8))
+        painter.drawLine(QPointF(box.left() + 3, box.center().y()),
+                         QPointF(box.left() + 6, box.bottom() - 3))
+        painter.drawLine(QPointF(box.left() + 6, box.bottom() - 3),
+                         QPointF(box.right() - 2, box.top() + 3))
+    elif state == Qt.CheckState.PartiallyChecked:
+        painter.setPen(QPen(QColor("#316CF4"), 1.8))
+        painter.drawLine(QPointF(box.left() + 3, box.center().y()),
+                         QPointF(box.right() - 3, box.center().y()))
+    painter.restore()
