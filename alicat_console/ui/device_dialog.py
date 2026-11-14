@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import copy
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFrame, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout,
@@ -21,7 +22,53 @@ from PySide6.QtWidgets import (
 
 from ..models import AppConfig, DeviceConfig, MappingConfig
 from ..units import FLOW_UNITS
-from .theme import POPUP_STYLE
+from .theme import POPUP_STYLE, draw_flat_check
+
+
+class ReadbackTile(QFrame):
+    """One quiet metric: a small caption above a single value."""
+
+    def __init__(self, caption: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("readbackTile")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(9, 6, 9, 7)
+        layout.setSpacing(1)
+        self.caption = QLabel(caption)
+        self.caption.setObjectName("tileCaption")
+        self.value = QLabel("—")
+        self.value.setObjectName("tileValue")
+        self.value.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        layout.addWidget(self.caption)
+        layout.addWidget(self.value)
+
+    def set_value(self, text: str) -> None:
+        text = str(text)
+        if self.value.text() != text:
+            self.value.setText(text)
+
+
+class FlatCheckBox(QCheckBox):
+    """Checkbox drawn with the import dialog box: white, then blue + tick."""
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumHeight(20)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        box = QRectF(1.0, (self.height() - 15) / 2.0, 15.0, 15.0)
+        state = (Qt.CheckState.Checked if self.isChecked()
+                 else Qt.CheckState.Unchecked)
+        draw_flat_check(painter, box, state)
+        painter.setPen(QColor("#101828" if self.isEnabled() else "#98A2B3"))
+        painter.setFont(self.font())
+        painter.drawText(QRectF(23.0, 0.0, self.width() - 24.0, self.height()),
+                         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                         self.text())
+        painter.end()
 
 
 class DeviceConfigDialog(QDialog):
@@ -50,7 +97,7 @@ class DeviceConfigDialog(QDialog):
         self.result_device: DeviceConfig | None = None
         self.result_mapping: MappingConfig | None = None
         self.setWindowTitle("设备设置")
-        self.resize(800, 760)
+        self.resize(820, 830)
         self.setStyleSheet(self._style())
 
         root = QVBoxLayout(self)
@@ -99,7 +146,7 @@ class DeviceConfigDialog(QDialog):
         body.setObjectName("settingsBody")
         body_layout = QVBoxLayout(body)
         body_layout.setContentsMargins(0, 0, 0, 0)
-        body_layout.setSpacing(10)
+        body_layout.setSpacing(8)
 
         self.label_edit, self.unit_id_edit, self.port_combo, self.role_combo = (
             self._build_identity(body_layout))
@@ -145,8 +192,8 @@ class DeviceConfigDialog(QDialog):
         card = QFrame()
         card.setObjectName("settingsCard")
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(14, 11, 14, 12)
-        lay.setSpacing(8)
+        lay.setContentsMargins(12, 9, 12, 10)
+        lay.setSpacing(7)
         head = QHBoxLayout()
         head.setSpacing(8)
         name = QLabel(title)
@@ -158,27 +205,42 @@ class DeviceConfigDialog(QDialog):
             head.addWidget(note)
         head.addStretch(1)
         lay.addLayout(head)
+        # Four grid columns: two label+field pairs per line, so a full-width
+        # card no longer leaves its right half empty.
         grid = QGridLayout()
-        grid.setHorizontalSpacing(12)
+        grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(6)
-        grid.setColumnMinimumWidth(0, 92)
+        grid.setColumnMinimumWidth(0, 78)
+        grid.setColumnMinimumWidth(2, 78)
         grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
         lay.addLayout(grid)
         parent_layout.addWidget(card)
         return grid
 
     @staticmethod
     def _row(grid: QGridLayout, row: int, label: str, widget: QWidget,
-             hint: str = "") -> int:
+             hint: str = "", col: int = 0, span: bool = False) -> int:
+        """Place a label+field pair in the left (col 0) or right (col 2) half.
+
+        ``span`` makes the field take the whole line; it still returns the row
+        to use next, so callers never juggle row numbers by hand.
+        """
         name = QLabel(label)
         name.setObjectName("fieldLabel")
-        grid.addWidget(name, row, 0, Qt.AlignRight | Qt.AlignVCenter)
-        grid.addWidget(widget, row, 1)
+        grid.addWidget(name, row, col, Qt.AlignRight | Qt.AlignVCenter)
+        if span:
+            grid.addWidget(widget, row, 1, 1, 3)
+        else:
+            grid.addWidget(widget, row, col + 1)
         if hint:
             note = QLabel(hint)
             note.setObjectName("fieldHint")
             note.setWordWrap(True)
-            grid.addWidget(note, row + 1, 1)
+            if span:
+                grid.addWidget(note, row + 1, 1, 1, 3)
+            else:
+                grid.addWidget(note, row + 1, col + 1)
             return row + 2
         return row + 1
 
@@ -187,34 +249,26 @@ class DeviceConfigDialog(QDialog):
         grid = self._card(parent_layout, "身份", "本地名称与总线寻址")
         label_edit = QLineEdit()
         label_edit.setPlaceholderText("例如 CH4 主流量")
-        row = self._row(grid, 0, "显示名称", label_edit)
+        self._row(grid, 0, "显示名称", label_edit, span=True)
 
-        id_holder = QWidget()
-        id_row = QHBoxLayout(id_holder)
-        id_row.setContentsMargins(0, 0, 0, 0)
-        id_row.setSpacing(8)
         unit_id_edit = QLineEdit()
         unit_id_edit.setMaxLength(1)
         unit_id_edit.setFixedWidth(54)
         unit_id_edit.setAlignment(Qt.AlignCenter)
-        id_row.addWidget(unit_id_edit)
-        id_note = QLabel("单个字母，同一串口内不能重复")
-        id_note.setObjectName("fieldHint")
-        id_row.addWidget(id_note)
-        id_row.addStretch(1)
-        row = self._row(grid, row, "Unit ID", id_holder)
+        unit_id_edit.setToolTip("单个字母 A–Z，同一串口内不能重复")
+        self._row(grid, 1, "Unit ID", unit_id_edit)
 
         port_combo = QComboBox()
         for port in self.cfg.ports:
             port_name = getattr(port, "port", "") or ""
             text = f"{port.id} · {port_name}" if port_name else port.id
             port_combo.addItem(text, port.id)
-        row = self._row(grid, row, "串口组", port_combo)
+        self._row(grid, 1, "串口组", port_combo, col=2)
 
         role_combo = QComboBox()
         for role_label, role_value in self.DEVICE_ROLES:
             role_combo.addItem(role_label, role_value)
-        self._row(grid, row, "实验角色", role_combo)
+        self._row(grid, 2, "实验角色", role_combo)
         return label_edit, unit_id_edit, port_combo, role_combo
 
     def _build_measurement(self, parent_layout: QVBoxLayout):
@@ -222,64 +276,79 @@ class DeviceConfigDialog(QDialog):
         gas_combo = QComboBox()
         gas_combo.setEditable(True)
         gas_combo.addItems(self.COMMON_GASES)
-        row = self._row(grid, 0, "期望气体", gas_combo,
-                        "来自列声明或手选；与仪表回读不一致时预检会拦下")
+        gas_combo.setToolTip("来自列声明或手选；与仪表回读不一致时预检会拦下")
 
         unit_combo = QComboBox()
         unit_combo.setEditable(True)
         unit_combo.addItems(list(FLOW_UNITS))
-        row = self._row(grid, row, "单位", unit_combo,
-                        "在这里改会写进仪表并回读确认，不是只改显示")
+        self._row(grid, 0, "期望气体", gas_combo)
+        unit_hint = QLabel("在这里改会写进仪表并回读确认")
+        unit_hint.setObjectName("fieldHint")
+        unit_hint.setWordWrap(True)
+        self._row(grid, 0, "单位", unit_combo, col=2)
+        grid.addWidget(unit_hint, 1, 3)
 
         full_scale = QDoubleSpinBox()
         full_scale.setRange(0, 1e9)
         full_scale.setDecimals(3)
         full_scale.setGroupSeparatorShown(True)
-        row = self._row(grid, row, "满量程", full_scale)
-
+        self._row(grid, 2, "满量程", full_scale)
         max_setpoint = QDoubleSpinBox()
         max_setpoint.setRange(0, 1e9)
         max_setpoint.setDecimals(3)
         max_setpoint.setGroupSeparatorShown(True)
-        row = self._row(grid, row, "最大设定", max_setpoint)
+        self._row(grid, 2, "最大设定", max_setpoint, col=2)
 
         pipe = QDoubleSpinBox()
         pipe.setRange(0, 1000)
         pipe.setDecimals(2)
         pipe.setSuffix(" mm")
-        row = self._row(grid, row, "管径", pipe, "用于估算流速；0 表示不计算")
-
-        gas_check = QCheckBox("应用前校验仪表回读的气体")
-        gas_check.setCursor(Qt.PointingHandCursor)
-        self._row(grid, row, "气体校验", gas_check)
+        pipe.setToolTip("用于估算流速；0 表示不计算")
+        self._row(grid, 3, "管径", pipe)
+        gas_check = FlatCheckBox("应用前校验仪表回读的气体")
+        self._row(grid, 3, "气体校验", gas_check, col=2)
         return gas_combo, unit_combo, full_scale, max_setpoint, pipe, gas_check
 
     def _build_source(self, parent_layout: QVBoxLayout):
         grid = self._card(parent_layout, "数据来源", "Excel 里喂给这台设备的那一列")
         source_combo = QComboBox()
-        row = self._row(grid, 0, "来源列", source_combo,
-                        "一个来源列只能属于一台设备")
+        source_combo.setToolTip("一个来源列只能属于一台设备")
+        self._row(grid, 0, "来源列", source_combo, span=True)
         scale = QDoubleSpinBox()
         scale.setRange(-1e9, 1e9)
         scale.setDecimals(6)
-        row = self._row(grid, row, "倍率", scale, "列值 × 倍率 + 偏移 = 下发值")
+        scale.setToolTip("列值 × 倍率 + 偏移 = 下发值")
+        self._row(grid, 2, "倍率", scale)
         offset = QDoubleSpinBox()
         offset.setRange(-1e9, 1e9)
         offset.setDecimals(6)
-        row = self._row(grid, row, "偏移", offset)
+        self._row(grid, 2, "偏移", offset, col=2)
         blank_combo = QComboBox()
         for blank_label, blank_value in self.BLANK_POLICIES:
             blank_combo.addItem(blank_label, blank_value)
-        self._row(grid, row, "空值策略", blank_combo)
+        self._row(grid, 3, "空值策略", blank_combo)
         return source_combo, scale, offset, blank_combo
 
     def _build_readback(self, parent_layout: QVBoxLayout):
         grid = self._card(parent_layout, "仪表回读", "每次应用前的核对依据")
+        # Flat metric tiles instead of one monospace block: the values line up
+        # in a grid, each with a small caption above it.
+        self.readback_tiles: dict[str, ReadbackTile] = {}
+        layout = QGridLayout()
+        layout.setHorizontalSpacing(8)
+        layout.setVerticalSpacing(6)
+        captions = ("气体", "单位", "设定", "实际",
+                    "固件", "控制变量", "状态", "错误")
+        for index, caption in enumerate(captions):
+            tile = ReadbackTile(caption)
+            layout.addWidget(tile, index // 4, index % 4)
+            self.readback_tiles[caption] = tile
+        for column in range(4):
+            layout.setColumnStretch(column, 1)
+        grid.addLayout(layout, 0, 0, 1, 4)
         self.info_label = QLabel()
-        self.info_label.setObjectName("readback")
+        self.info_label.setVisible(False)
         self.info_label.setWordWrap(True)
-        self.info_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        grid.addWidget(self.info_label, 0, 0, 1, 2)
 
     # -- device switching ----------------------------------------------
     def _select_device(self, device_id: str, initial: bool = False) -> None:
@@ -337,24 +406,24 @@ class DeviceConfigDialog(QDialog):
     def _refresh_readback(self) -> None:
         snap = self.snapshot
         if snap is None:
-            self.info_label.setText("尚未连接：连接后可在这里看到仪表实际回读。")
+            for tile in self.readback_tiles.values():
+                tile.set_value("—")
             return
         status = "、".join(getattr(snap, "status", []) or []) or "正常"
-        self.info_label.setText(
-            "气体 {gas}    单位 {unit}\n"
-            "设定 {sp}    实际 {actual}\n"
-            "固件 {fw}    控制变量 {cv}\n"
-            "状态 {status}    错误 {err}".format(
-                gas=getattr(snap, "gas", "—") or "—",
-                unit=getattr(snap, "unit_label", "—") or "—",
-                sp=self._num(getattr(snap, "setpoint", None)),
-                actual=self._num(getattr(snap, "mass_flow", None)),
-                fw=getattr(snap, "firmware", "—") or "—",
-                cv=getattr(snap, "control_variable", "—") or "—",
-                status=status,
-                err=getattr(snap, "error", "—") or "—",
-            )
-        )
+        values = {
+            "气体": getattr(snap, "gas", "—") or "—",
+            "单位": getattr(snap, "unit_label", "—") or "—",
+            "设定": self._num(getattr(snap, "setpoint", None)),
+            "实际": self._num(getattr(snap, "mass_flow", None)),
+            "固件": getattr(snap, "firmware", "—") or "—",
+            "控制变量": getattr(snap, "control_variable", "—") or "—",
+            "状态": status,
+            "错误": getattr(snap, "error", "—") or "—",
+        }
+        for caption, value in values.items():
+            tile = self.readback_tiles.get(caption)
+            if tile is not None:
+                tile.set_value(value)
 
     @staticmethod
     def _num(value) -> str:
@@ -478,11 +547,14 @@ def _style_dialog() -> str:
             QLabel#cardHint { font-size: 11px; color: #98A2B3; }
             QLabel#fieldLabel { font-size: 11.5px; color: #475467; }
             QLabel#fieldHint { font-size: 10.5px; color: #98A2B3; }
-            QLabel#readback {
+            QFrame#readbackTile {
+                background: #F8FAFC; border: 1px solid #EFF2F6;
+                border-radius: 8px;
+            }
+            QLabel#tileCaption { font-size: 10px; color: #98A2B3; }
+            QLabel#tileValue {
                 font-family: 'Cascadia Mono', 'Consolas', monospace;
                 font-size: 11.5px; color: #344054;
-                background: #F8FAFC; border: 1px solid #EAECF0;
-                border-radius: 8px; padding: 9px 11px;
             }
             QLabel#dlgError { font-size: 11.5px; color: #C0322F; }
             QFrame#settingsCard {

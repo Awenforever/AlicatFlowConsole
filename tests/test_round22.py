@@ -337,3 +337,42 @@ class GrainSpreadTests(unittest.TestCase):
         self.assertGreater(len(set(bands)), 1,
                            "burst grains all ride one lane")
 
+class FlatCheckBoxTests(unittest.TestCase):
+    """Gas check uses the same flat box as the Excel column picker."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_the_dialog_uses_the_flat_check_box(self):
+        from alicat_console.config import load_config
+        from alicat_console.ui.device_dialog import DeviceConfigDialog, FlatCheckBox
+
+        cfg = load_config(None)
+        device = cfg.devices[0]
+        dialog = DeviceConfigDialog(cfg, device, None, [], None)
+        self.assertIsInstance(dialog.gas_check, FlatCheckBox)
+        dialog.deleteLater()
+
+    def test_readback_is_a_grid_of_tiles(self):
+        from alicat_console.config import load_config
+        from alicat_console.models import DeviceSnapshot
+        from alicat_console.ui.device_dialog import DeviceConfigDialog
+
+        cfg = load_config(None)
+        device = cfg.devices[0]
+        snap = DeviceSnapshot(device_id=device.id, unit_id=device.unit_id)
+        snap.online = True
+        snap.gas, snap.unit_label = "CH4", "SCCM"
+        snap.setpoint, snap.mass_flow = 157.36, 158.1
+        dialog = DeviceConfigDialog(cfg, device, None, [], snap)
+        self.assertEqual(len(dialog.readback_tiles), 8)
+        self.assertEqual(dialog.readback_tiles["气体"].value.text(), "CH4")
+        self.assertEqual(dialog.readback_tiles["设定"].value.text(), "157.4")
+        dialog.deleteLater()
+
+
+if __name__ == "__main__":
+    unittest.main()
