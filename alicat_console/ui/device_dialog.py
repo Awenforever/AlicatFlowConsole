@@ -32,7 +32,7 @@ class ReadbackTile(QFrame):
         super().__init__(parent)
         self.setObjectName("readbackTile")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(9, 6, 9, 7)
+        layout.setContentsMargins(9, 5, 9, 5)
         layout.setSpacing(1)
         self.caption = QLabel(caption)
         self.caption.setObjectName("tileCaption")
@@ -101,7 +101,7 @@ class DeviceConfigDialog(QDialog):
         self.setStyleSheet(self._style())
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(18, 16, 18, 14)
+        root.setContentsMargins(16, 12, 16, 10)
         root.setSpacing(10)
 
         title = QLabel("设备设置")
@@ -173,8 +173,8 @@ class DeviceConfigDialog(QDialog):
          self.blank_combo) = self._build_source(left_col)
         (self.gas_combo, self.unit_combo, self.full_scale, self.max_setpoint,
          self.pipe_diameter, self.gas_check) = self._build_measurement(right_col)
-        # 测量 grows to the full column height so its bottom lines up with the
-        # bottom of 数据来源 on the left instead of ending in mid-air.
+        # The card fills its column; the dialog is sized so that fill is only
+        # the few pixels the two columns differ by, not a tall empty band.
         right_col.setStretch(0, 1)
 
         scroll.setWidget(body)
@@ -201,6 +201,7 @@ class DeviceConfigDialog(QDialog):
             combo.view().setStyleSheet(POPUP_STYLE)
             combo.view().setFrameShape(QFrame.NoFrame)
         self._select_device(device.id)
+
 
     # -- layout helpers -------------------------------------------------
     @staticmethod
@@ -313,6 +314,8 @@ class DeviceConfigDialog(QDialog):
 
         gas_check = FlatCheckBox("应用前校验仪表回读的气体")
         self._row(grid, row, "气体校验", gas_check)
+        self._measure_grid = grid
+        self._measure_card = grid.parentWidget()
         return gas_combo, unit_combo, full_scale, max_setpoint, pipe, gas_check
 
     def _build_source(self, parent_layout: QVBoxLayout):

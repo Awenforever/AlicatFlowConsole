@@ -1611,16 +1611,17 @@ class FlowGauge(QWidget):
             # Take the colour of the arc directly under the grain: the arc is
             # a left-to-right gradient (pale -> colour -> deep), so sampling it
             # by x is the only way to avoid a pale patch before the tick.
-            across = max(0.0, min(1.0, (radius + px) / (2.0 * radius)
-                                       if radius else 0.5))
-            grain = self._arc_tone_at(base, across)
-            grain.setAlpha(int(70 + 150 * fade) if seed % 3 else 210)
+            # One deep tone for every grain.  Sampling the arc colour made the
+            # beads on the pale half read as white specks, which is exactly
+            # what looked unnatural; a deeper tone can never do that.
+            grain = QColor(base).darker(122)
+            grain.setAlpha(int(120 + 90 * fade) if seed % 3 else 235)
             painter.setPen(Qt.NoPen)
             painter.setBrush(grain)
             # (size is computed above, before the lane clamp)
             if seed % 3 == 0:
-                core = QColor(base).darker(122)
-                core.setAlpha(150)
+                core = QColor(base).darker(146)
+                core.setAlpha(190)
                 painter.setBrush(core)
                 painter.drawEllipse(
                     QPointF(cx + px + jx, cy + py + jy), size * 0.72, size * 0.72)
