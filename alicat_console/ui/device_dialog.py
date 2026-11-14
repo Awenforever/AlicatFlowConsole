@@ -97,7 +97,7 @@ class DeviceConfigDialog(QDialog):
         self.result_device: DeviceConfig | None = None
         self.result_mapping: MappingConfig | None = None
         self.setWindowTitle("设备设置")
-        self.resize(820, 830)
+        self.resize(1000, 680)
         self.setStyleSheet(self._style())
 
         root = QVBoxLayout(self)
@@ -144,18 +144,30 @@ class DeviceConfigDialog(QDialog):
         scroll.setFrameShape(QFrame.NoFrame)
         body = QWidget()
         body.setObjectName("settingsBody")
-        body_layout = QVBoxLayout(body)
+        # Sections keep their own internal layout; only their placement on the
+        # page changes: identity and data source on the left, measurement and
+        # read-back on the right, so the width is actually used.
+        body_layout = QHBoxLayout(body)
         body_layout.setContentsMargins(0, 0, 0, 0)
-        body_layout.setSpacing(8)
+        body_layout.setSpacing(10)
+        left_col = QVBoxLayout()
+        left_col.setContentsMargins(0, 0, 0, 0)
+        left_col.setSpacing(8)
+        right_col = QVBoxLayout()
+        right_col.setContentsMargins(0, 0, 0, 0)
+        right_col.setSpacing(8)
+        body_layout.addLayout(left_col, 1)
+        body_layout.addLayout(right_col, 1)
 
         self.label_edit, self.unit_id_edit, self.port_combo, self.role_combo = (
-            self._build_identity(body_layout))
-        (self.gas_combo, self.unit_combo, self.full_scale, self.max_setpoint,
-         self.pipe_diameter, self.gas_check) = self._build_measurement(body_layout)
+            self._build_identity(left_col))
         (self.source_combo, self.scale, self.offset,
-         self.blank_combo) = self._build_source(body_layout)
-        self._build_readback(body_layout)
-        body_layout.addStretch(1)
+         self.blank_combo) = self._build_source(left_col)
+        (self.gas_combo, self.unit_combo, self.full_scale, self.max_setpoint,
+         self.pipe_diameter, self.gas_check) = self._build_measurement(right_col)
+        self._build_readback(right_col)
+        left_col.addStretch(1)
+        right_col.addStretch(1)
 
         scroll.setWidget(body)
         root.addWidget(scroll, 1)
@@ -208,12 +220,10 @@ class DeviceConfigDialog(QDialog):
         # Four grid columns: two label+field pairs per line, so a full-width
         # card no longer leaves its right half empty.
         grid = QGridLayout()
-        grid.setHorizontalSpacing(10)
+        grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(6)
-        grid.setColumnMinimumWidth(0, 78)
-        grid.setColumnMinimumWidth(2, 78)
+        grid.setColumnMinimumWidth(0, 74)
         grid.setColumnStretch(1, 1)
-        grid.setColumnStretch(3, 1)
         lay.addLayout(grid)
         parent_layout.addWidget(card)
         return grid
@@ -221,26 +231,16 @@ class DeviceConfigDialog(QDialog):
     @staticmethod
     def _row(grid: QGridLayout, row: int, label: str, widget: QWidget,
              hint: str = "", col: int = 0, span: bool = False) -> int:
-        """Place a label+field pair in the left (col 0) or right (col 2) half.
-
-        ``span`` makes the field take the whole line; it still returns the row
-        to use next, so callers never juggle row numbers by hand.
-        """
+        """One label+field line inside a section, with an optional hint."""
         name = QLabel(label)
         name.setObjectName("fieldLabel")
-        grid.addWidget(name, row, col, Qt.AlignRight | Qt.AlignVCenter)
-        if span:
-            grid.addWidget(widget, row, 1, 1, 3)
-        else:
-            grid.addWidget(widget, row, col + 1)
+        grid.addWidget(name, row, 0, Qt.AlignRight | Qt.AlignVCenter)
+        grid.addWidget(widget, row, 1)
         if hint:
             note = QLabel(hint)
             note.setObjectName("fieldHint")
             note.setWordWrap(True)
-            if span:
-                grid.addWidget(note, row + 1, 1, 1, 3)
-            else:
-                grid.addWidget(note, row + 1, col + 1)
+            grid.addWidget(note, row + 1, 1)
             return row + 2
         return row + 1
 
@@ -249,26 +249,34 @@ class DeviceConfigDialog(QDialog):
         grid = self._card(parent_layout, "身份", "本地名称与总线寻址")
         label_edit = QLineEdit()
         label_edit.setPlaceholderText("例如 CH4 主流量")
-        self._row(grid, 0, "显示名称", label_edit, span=True)
+        row = self._row(grid, 0, "显示名称", label_edit)
 
+        id_holder = QWidget()
+        id_row = QHBoxLayout(id_holder)
+        id_row.setContentsMargins(0, 0, 0, 0)
+        id_row.setSpacing(8)
         unit_id_edit = QLineEdit()
         unit_id_edit.setMaxLength(1)
         unit_id_edit.setFixedWidth(54)
         unit_id_edit.setAlignment(Qt.AlignCenter)
-        unit_id_edit.setToolTip("单个字母 A–Z，同一串口内不能重复")
-        self._row(grid, 1, "Unit ID", unit_id_edit)
+        id_row.addWidget(unit_id_edit)
+        id_note = QLabel("单个字母，同一串口内不能重复")
+        id_note.setObjectName("fieldHint")
+        id_row.addWidget(id_note)
+        id_row.addStretch(1)
+        row = self._row(grid, row, "Unit ID", id_holder)
 
         port_combo = QComboBox()
         for port in self.cfg.ports:
             port_name = getattr(port, "port", "") or ""
             text = f"{port.id} · {port_name}" if port_name else port.id
             port_combo.addItem(text, port.id)
-        self._row(grid, 1, "串口组", port_combo, col=2)
+        row = self._row(grid, row, "串口组", port_combo)
 
         role_combo = QComboBox()
         for role_label, role_value in self.DEVICE_ROLES:
             role_combo.addItem(role_label, role_value)
-        self._row(grid, 2, "实验角色", role_combo)
+        self._row(grid, row, "实验角色", role_combo)
         return label_edit, unit_id_edit, port_combo, role_combo
 
     def _build_measurement(self, parent_layout: QVBoxLayout):
@@ -276,57 +284,54 @@ class DeviceConfigDialog(QDialog):
         gas_combo = QComboBox()
         gas_combo.setEditable(True)
         gas_combo.addItems(self.COMMON_GASES)
-        gas_combo.setToolTip("来自列声明或手选；与仪表回读不一致时预检会拦下")
+        row = self._row(grid, 0, "期望气体", gas_combo,
+                        "来自列声明或手选；与仪表回读不一致时预检会拦下")
 
         unit_combo = QComboBox()
         unit_combo.setEditable(True)
         unit_combo.addItems(list(FLOW_UNITS))
-        self._row(grid, 0, "期望气体", gas_combo)
-        unit_hint = QLabel("在这里改会写进仪表并回读确认")
-        unit_hint.setObjectName("fieldHint")
-        unit_hint.setWordWrap(True)
-        self._row(grid, 0, "单位", unit_combo, col=2)
-        grid.addWidget(unit_hint, 1, 3)
+        row = self._row(grid, row, "单位", unit_combo,
+                        "在这里改会写进仪表并回读确认，不是只改显示")
 
         full_scale = QDoubleSpinBox()
         full_scale.setRange(0, 1e9)
         full_scale.setDecimals(3)
         full_scale.setGroupSeparatorShown(True)
-        self._row(grid, 2, "满量程", full_scale)
+        row = self._row(grid, row, "满量程", full_scale)
+
         max_setpoint = QDoubleSpinBox()
         max_setpoint.setRange(0, 1e9)
         max_setpoint.setDecimals(3)
         max_setpoint.setGroupSeparatorShown(True)
-        self._row(grid, 2, "最大设定", max_setpoint, col=2)
+        row = self._row(grid, row, "最大设定", max_setpoint)
 
         pipe = QDoubleSpinBox()
         pipe.setRange(0, 1000)
         pipe.setDecimals(2)
         pipe.setSuffix(" mm")
-        pipe.setToolTip("用于估算流速；0 表示不计算")
-        self._row(grid, 3, "管径", pipe)
+        row = self._row(grid, row, "管径", pipe, "用于估算流速；0 表示不计算")
+
         gas_check = FlatCheckBox("应用前校验仪表回读的气体")
-        self._row(grid, 3, "气体校验", gas_check, col=2)
+        self._row(grid, row, "气体校验", gas_check)
         return gas_combo, unit_combo, full_scale, max_setpoint, pipe, gas_check
 
     def _build_source(self, parent_layout: QVBoxLayout):
         grid = self._card(parent_layout, "数据来源", "Excel 里喂给这台设备的那一列")
         source_combo = QComboBox()
-        source_combo.setToolTip("一个来源列只能属于一台设备")
-        self._row(grid, 0, "来源列", source_combo, span=True)
+        row = self._row(grid, 0, "来源列", source_combo,
+                        "一个来源列只能属于一台设备")
         scale = QDoubleSpinBox()
         scale.setRange(-1e9, 1e9)
         scale.setDecimals(6)
-        scale.setToolTip("列值 × 倍率 + 偏移 = 下发值")
-        self._row(grid, 2, "倍率", scale)
+        row = self._row(grid, row, "倍率", scale, "列值 × 倍率 + 偏移 = 下发值")
         offset = QDoubleSpinBox()
         offset.setRange(-1e9, 1e9)
         offset.setDecimals(6)
-        self._row(grid, 2, "偏移", offset, col=2)
+        row = self._row(grid, row, "偏移", offset)
         blank_combo = QComboBox()
         for blank_label, blank_value in self.BLANK_POLICIES:
             blank_combo.addItem(blank_label, blank_value)
-        self._row(grid, 3, "空值策略", blank_combo)
+        self._row(grid, row, "空值策略", blank_combo)
         return source_combo, scale, offset, blank_combo
 
     def _build_readback(self, parent_layout: QVBoxLayout):
