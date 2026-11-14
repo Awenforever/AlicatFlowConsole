@@ -1492,7 +1492,7 @@ class FlowGauge(QWidget):
                 # because all of its grains were drawn on the same pixel.
                 self._particles.append({
                     "age": 0.0,
-                    "life": 2.45 + ((seed * 13) % 30) / 100.0,
+                    "life": 3.10 + ((seed * 13) % 35) / 100.0,
                     "seed": seed,
                     "head": 0.02 + ((self._spawn_serial * 5 + spot * 3) % 9) * 0.045,
                     "band": ((self._spawn_serial * 2 + spot * 3) % 3) - 1,

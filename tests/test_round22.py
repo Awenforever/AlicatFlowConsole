@@ -287,9 +287,12 @@ class DeviceDialogTests(unittest.TestCase):
 
     def test_switching_device_reloads_the_fields(self):
         cfg, dialog = self._dialog()
-        dialog.device_tabs.setCurrentIndex(1)
+        dialog._select_device(cfg.devices[1].id)
         self.assertEqual(dialog.unit_id_edit.text(), cfg.devices[1].unit_id)
-        self.assertEqual(dialog.device_tabs.currentIndex(), 1)
+        self.assertEqual(
+            [chip.isChecked() for chip in dialog.device_buttons],
+            [item.id == cfg.devices[1].id for item in dialog.devices],
+        )
         dialog.deleteLater()
 
     def test_bad_input_is_reported_inline(self):
@@ -334,25 +337,3 @@ class GrainSpreadTests(unittest.TestCase):
         self.assertGreater(len(set(bands)), 1,
                            "burst grains all ride one lane")
 
-
-class FlatCheckBoxTests(unittest.TestCase):
-    """The gas check box uses the same flat box as the import dialog."""
-
-    @classmethod
-    def setUpClass(cls):
-        from PySide6.QtWidgets import QApplication
-
-        cls.app = QApplication.instance() or QApplication([])
-
-    def test_the_dialog_uses_the_flat_check_box(self):
-        from alicat_console.config import load_config
-        from alicat_console.ui.device_dialog import DeviceConfigDialog, FlatCheckBox
-
-        cfg = load_config(None)
-        device = cfg.devices[0]
-        dialog = DeviceConfigDialog(cfg, device, None, [], None)
-        self.assertIsInstance(dialog.gas_check, FlatCheckBox)
-        dialog.deleteLater()
-
-if __name__ == "__main__":
-    unittest.main()
