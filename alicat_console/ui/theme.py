@@ -119,17 +119,31 @@ def install_popup_rounding(app) -> None:
                     if isinstance(obj, QMenu):
                         obj.setStyleSheet(POPUP_STYLE)
                     elif isinstance(obj, QComboBox):
-                        popup = obj.view().window()
+                        view = obj.view()
+                        if getattr(view, "_flat_delegate", False) is False:
+                            delegate_cls = _rounded_item_delegate()
+                            view.setItemDelegate(delegate_cls(view))
+                            view._flat_delegate = True
+                            view.setMouseTracking(True)
+                        popup = view.window()
                         if popup is not obj:
                             round_popup(popup)
                             popup.setStyleSheet(
                                 "QFrame { background:#FFFFFF;"
-                                " border:1px solid #E4EAF2;"
+                                " border:1px solid #EAECF0;"
                                 " border-radius:10px; }"
                                 "QAbstractItemView { background:transparent;"
-                                " border:none; outline:0; padding:4px; }"
-                                "QAbstractItemView::item { border-radius:6px;"
-                                " padding:4px 8px; min-height:22px; }"
+                                " border:none; outline:0; padding:5px;"
+                                " selection-background-color: transparent;"
+                                " selection-color: #101828; }"
+                                "QAbstractItemView::item { border:none;"
+                                " border-radius:7px; padding:6px 10px;"
+                                " min-height:20px; }"
+                                "QAbstractItemView::item:hover {"
+                                " background:#F5F8FF; color:#1D4ED8; }"
+                                "QAbstractItemView::item:selected {"
+                                " background:#EFF4FF; color:#1D4ED8;"
+                                " border:none; }"
                             )
                             popup.update()
             except RuntimeError:
@@ -507,3 +521,44 @@ def draw_flat_check(painter, box, state) -> None:
         painter.drawLine(QPointF(box.left() + 3, box.center().y()),
                          QPointF(box.right() - 3, box.center().y()))
     painter.restore()
+
+def _rounded_item_delegate():
+    """Item delegate that paints a flat rounded highlight.
+
+    Style sheets can recolor the item, but Fusion still draws its square
+    highlight plus a focus frame on top.  Painting the row ourselves is the
+    only way to get the same flat pill everywhere (the gas picker included).
+    """
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QStyle, QStyledItemDelegate
+
+    class RoundedItemDelegate(QStyledItemDelegate):
+        def paint(self, painter, option, index):  # noqa: N802 - Qt API
+            painter.save()
+            painter.setRenderHint(painter.RenderHint.Antialiasing, True)
+            rect = QRectF(option.rect).adjusted(3.0, 1.5, -3.0, -1.5)
+            selected = bool(option.state & QStyle.StateFlag.State_Selected)
+            hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+            if selected:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor("#EFF4FF"))
+                painter.drawRoundedRect(rect, 7.0, 7.0)
+            elif hovered:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor("#F5F8FF"))
+                painter.drawRoundedRect(rect, 7.0, 7.0)
+            colour = "#1D4ED8" if selected else "#101828"
+            font = option.font
+            if selected:
+                font.setWeight(font.Weight.DemiBold)
+            painter.setFont(font)
+            painter.setPen(QColor(colour))
+            painter.drawText(
+                rect.adjusted(9.0, 0.0, -9.0, 0.0),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                str(index.data() or ""),
+            )
+            painter.restore()
+
+    return RoundedItemDelegate
