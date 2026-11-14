@@ -127,7 +127,7 @@ class DeviceConfigDialog(QDialog):
     def __init__(self, cfg: AppConfig, device: DeviceConfig,
                  mapping: MappingConfig | None,
                  available_columns: list[tuple[str, str]] | None = None,
-                 snapshot=None, parent=None):
+                 snapshot=None, parent=None, snapshot_for=None):
         super().__init__(parent)
         self.cfg = cfg
         self.devices = [d for d in cfg.devices if d.enabled] or [device]
@@ -136,6 +136,10 @@ class DeviceConfigDialog(QDialog):
         self.all_mappings = list(cfg.excel.mappings)
         self.available_columns = available_columns or []
         self.snapshot = snapshot
+        # Called with a device id; returns that device's latest snapshot.  The
+        # dialog switches devices, so a single snapshot captured at open time
+        # would keep showing the first device's numbers.
+        self.snapshot_for = snapshot_for
         self.result_device: DeviceConfig | None = None
         self.result_mapping: MappingConfig | None = None
         self.setWindowTitle("设备设置")
@@ -146,9 +150,6 @@ class DeviceConfigDialog(QDialog):
         root.setContentsMargins(16, 12, 16, 10)
         root.setSpacing(10)
 
-        title = QLabel("设备设置")
-        title.setObjectName("dlgTitle")
-        root.addWidget(title)
 
         # Tabs follow the Excel import dialog: flat labels with a blue
         # underline on the active one, sitting on the same page as the
@@ -506,6 +507,11 @@ class DeviceConfigDialog(QDialog):
 
     def _refresh_readback(self) -> None:
         snap = self.snapshot
+        if self.snapshot_for is not None:
+            try:
+                snap = self.snapshot_for(self.device.id)
+            except Exception:  # a provider must never break the dialog
+                snap = None
         if snap is None:
             for tile in self.readback_tiles.values():
                 tile.set_value("—")

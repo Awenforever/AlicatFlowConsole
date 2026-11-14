@@ -374,5 +374,34 @@ class FlatCheckBoxTests(unittest.TestCase):
         dialog.deleteLater()
 
 
+    def test_readback_follows_the_selected_device(self):
+        from alicat_console.config import load_config
+        from alicat_console.models import DeviceSnapshot
+        from alicat_console.ui.device_dialog import DeviceConfigDialog
+
+        cfg = load_config(None)
+
+        def snap_for(device_id):
+            dev = next(d for d in cfg.devices if d.id == device_id)
+            snap = DeviceSnapshot(device_id=dev.id, unit_id=dev.unit_id)
+            snap.online = True
+            snap.gas = dev.gas or "?"
+            snap.firmware = "FW-" + dev.unit_id
+            return snap
+
+        dialog = DeviceConfigDialog(cfg, cfg.devices[0], None, [],
+                                    snap_for(cfg.devices[0].id), None,
+                                    snapshot_for=snap_for)
+        dialog.show()
+        self.app.processEvents()
+        self.assertEqual(dialog.readback_tiles["固件"].value.text(),
+                         "FW-" + cfg.devices[0].unit_id)
+        dialog._select_device(cfg.devices[1].id)
+        self.app.processEvents()
+        self.assertEqual(dialog.readback_tiles["固件"].value.text(),
+                         "FW-" + cfg.devices[1].unit_id,
+                         "readback stayed on the first device")
+        dialog.deleteLater()
+
 if __name__ == "__main__":
     unittest.main()

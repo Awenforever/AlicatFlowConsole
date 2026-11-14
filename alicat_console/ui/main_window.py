@@ -6906,6 +6906,7 @@ class MainWindow(QMainWindow):
         dialog = DeviceConfigDialog(
             self.cfg, device, self._mappings.get(device_id),
             self._available_columns, self._last_snapshots.get(device_id), self,
+            snapshot_for=self._last_snapshots.get,
         )
         if not dialog.exec():
             return
