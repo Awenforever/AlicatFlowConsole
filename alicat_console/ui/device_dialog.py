@@ -16,8 +16,8 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFrame, QGridLayout,
-    QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout,
-    QWidget,
+    QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy,
+    QVBoxLayout, QWidget,
 )
 
 from ..models import AppConfig, DeviceConfig, MappingConfig
@@ -97,7 +97,7 @@ class DeviceConfigDialog(QDialog):
         self.result_device: DeviceConfig | None = None
         self.result_mapping: MappingConfig | None = None
         self.setWindowTitle("设备设置")
-        self.resize(1000, 760)
+        self.resize(880, 596)
         self.setStyleSheet(self._style())
 
         root = QVBoxLayout(self)
@@ -166,12 +166,16 @@ class DeviceConfigDialog(QDialog):
 
         self.label_edit, self.unit_id_edit, self.port_combo, self.role_combo = (
             self._build_identity(left_col))
+        # The gap between 身份 and 数据来源 absorbs the slack, so the bottom of
+        # 数据来源 lines up with the bottom of 测量 on the right.
+        left_col.addStretch(1)
         (self.source_combo, self.scale, self.offset,
          self.blank_combo) = self._build_source(left_col)
         (self.gas_combo, self.unit_combo, self.full_scale, self.max_setpoint,
          self.pipe_diameter, self.gas_check) = self._build_measurement(right_col)
-        left_col.addStretch(1)
-        right_col.addStretch(1)
+        # 测量 grows to the full column height so its bottom lines up with the
+        # bottom of 数据来源 on the left instead of ending in mid-air.
+        right_col.setStretch(0, 1)
 
         scroll.setWidget(body)
         root.addWidget(scroll, 1)
@@ -226,9 +230,12 @@ class DeviceConfigDialog(QDialog):
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(6)
-        grid.setColumnMinimumWidth(0, 74)
+        grid.setColumnMinimumWidth(0, 62)
         grid.setColumnStretch(1, 1)
         lay.addLayout(grid)
+        # Content stays at the top when the card is grown by its column; the
+        # leftover space collects here instead of spreading between rows.
+        lay.addStretch(1)
         parent_layout.addWidget(card)
         return grid
 
@@ -255,20 +262,11 @@ class DeviceConfigDialog(QDialog):
         label_edit.setPlaceholderText("例如 CH4 主流量")
         row = self._row(grid, 0, "显示名称", label_edit)
 
-        id_holder = QWidget()
-        id_row = QHBoxLayout(id_holder)
-        id_row.setContentsMargins(0, 0, 0, 0)
-        id_row.setSpacing(8)
-        unit_id_edit = QLineEdit()
-        unit_id_edit.setMaxLength(1)
-        unit_id_edit.setFixedWidth(54)
-        unit_id_edit.setAlignment(Qt.AlignCenter)
-        id_row.addWidget(unit_id_edit)
-        id_note = QLabel("单个字母，同一串口内不能重复")
-        id_note.setObjectName("fieldHint")
-        id_row.addWidget(id_note)
-        id_row.addStretch(1)
-        row = self._row(grid, row, "Unit ID", id_holder)
+        unit_id_edit = QComboBox()
+        unit_id_edit.setFixedWidth(74)
+        for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            unit_id_edit.addItem(letter, letter)
+        row = self._row(grid, row, "Unit ID", unit_id_edit)
 
         port_combo = QComboBox()
         for port in self.cfg.ports:
@@ -288,14 +286,12 @@ class DeviceConfigDialog(QDialog):
         gas_combo = QComboBox()
         gas_combo.setEditable(True)
         gas_combo.addItems(self.COMMON_GASES)
-        row = self._row(grid, 0, "期望气体", gas_combo,
-                        "来自列声明或手选；与仪表回读不一致时预检会拦下")
+        row = self._row(grid, 0, "期望气体", gas_combo)
 
         unit_combo = QComboBox()
         unit_combo.setEditable(True)
         unit_combo.addItems(list(FLOW_UNITS))
-        row = self._row(grid, row, "单位", unit_combo,
-                        "在这里改会写进仪表并回读确认，不是只改显示")
+        row = self._row(grid, row, "单位", unit_combo)
 
         full_scale = QDoubleSpinBox()
         full_scale.setRange(0, 1e9)
@@ -320,22 +316,38 @@ class DeviceConfigDialog(QDialog):
         return gas_combo, unit_combo, full_scale, max_setpoint, pipe, gas_check
 
     def _build_source(self, parent_layout: QVBoxLayout):
-        grid = self._card(parent_layout, "数据来源", "Excel 里喂给这台设备的那一列")
+        grid = self._card(parent_layout, "数据来源")
+        # One line, and the transform reads as the formula it is:
+        #     source × scale + offset
+        holder = QWidget()
+        line = QHBoxLayout(holder)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(6)
         source_combo = QComboBox()
-        row = self._row(grid, 0, "来源列", source_combo,
-                        "一个来源列只能属于一台设备")
+        source_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        line.addWidget(source_combo, 3)
+        times = QLabel("×")
+        times.setObjectName("formulaMark")
+        line.addWidget(times)
         scale = QDoubleSpinBox()
         scale.setRange(-1e9, 1e9)
         scale.setDecimals(6)
-        row = self._row(grid, row, "倍率", scale, "列值 × 倍率 + 偏移 = 下发值")
+        scale.setFixedWidth(104)
+        line.addWidget(scale)
+        plus = QLabel("+")
+        plus.setObjectName("formulaMark")
+        line.addWidget(plus)
         offset = QDoubleSpinBox()
         offset.setRange(-1e9, 1e9)
         offset.setDecimals(6)
-        row = self._row(grid, row, "偏移", offset)
+        offset.setFixedWidth(104)
+        line.addWidget(offset)
+        self._row(grid, 0, "来源列", holder)
+
         blank_combo = QComboBox()
         for blank_label, blank_value in self.BLANK_POLICIES:
             blank_combo.addItem(blank_label, blank_value)
-        self._row(grid, row, "空值策略", blank_combo)
+        self._row(grid, 1, "空值策略", blank_combo)
         return source_combo, scale, offset, blank_combo
 
     def _build_readback(self):
@@ -350,9 +362,6 @@ class DeviceConfigDialog(QDialog):
         name = QLabel("仪表回读")
         name.setObjectName("cardTitle")
         head.addWidget(name)
-        note = QLabel("每次应用前的核对依据")
-        note.setObjectName("cardHint")
-        head.addWidget(note)
         head.addStretch(1)
         lay.addLayout(head)
 
@@ -394,7 +403,7 @@ class DeviceConfigDialog(QDialog):
             self.port_combo.addItem(device.port_id, device.port_id)
         self.port_combo.setCurrentIndex(
             max(0, self.port_combo.findData(device.port_id)))
-        self.unit_id_edit.setText(device.unit_id)
+        self.unit_id_edit.setCurrentText((device.unit_id or "A").upper()[:1])
         self.full_scale.setValue(device.full_scale)
         self.max_setpoint.setValue(device.max_setpoint)
         self.pipe_diameter.setValue(device.pipe_diameter_mm)
@@ -463,7 +472,7 @@ class DeviceConfigDialog(QDialog):
 
     def accept(self) -> None:  # noqa: D102 - Qt override
         self.feedback.setText("")
-        unit_id = self.unit_id_edit.text().strip().upper()[:1]
+        unit_id = str(self.unit_id_edit.currentData() or "").strip().upper()[:1]
         label = self.label_edit.text().strip()
         gas = self.gas_combo.currentText().strip()
         if not label:
@@ -613,11 +622,21 @@ def _style_dialog() -> str:
             QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
                 width: 0; height: 0; border: none;
             }
+            QLabel#formulaMark { color: #98A2B3; font-size: 12px; }
             QComboBox QAbstractItemView {
                 background: #FFFFFF; border: 1px solid #D0D5DD;
                 border-radius: 8px; padding: 4px; outline: 0;
-                selection-background-color: #EFF4FF;
-                selection-color: #1D4ED8;
+                selection-background-color: transparent;
+                selection-color: #101828;
+            }
+            QComboBox QAbstractItemView::item {
+                padding: 6px 9px; border: none; border-radius: 6px;
+                min-height: 18px;
+            }
+            /* The chosen row is a plain filled pill, no outline box. */
+            QComboBox QAbstractItemView::item:selected {
+                background: #EFF4FF; color: #1D4ED8;
+                border: none; outline: none;
             }
             QCheckBox { font-size: 11.5px; color: #344054; spacing: 7px; }
             QPushButton {

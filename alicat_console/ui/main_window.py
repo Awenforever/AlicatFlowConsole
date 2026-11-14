@@ -1535,6 +1535,27 @@ class FlowGauge(QWidget):
         grad.setColorAt(1.0, dark)
         return QBrush(grad)
 
+    @staticmethod
+    def _arc_tone_at(base: QColor, across: float) -> QColor:
+        """Colour of the progress arc at a horizontal position (0..1).
+
+        Mirrors the gradient built in _arc_brush: pale at the left, the device
+        colour in the middle, darker past the middle.
+        """
+        pale = QColor(mix_with_white(base.name(), 0.55))
+        dark = QColor(base).darker(158)
+        if across <= 0.5:
+            other = pale
+            t = across * 2.0
+        else:
+            other = dark
+            t = (across - 0.5) * 2.0
+        return QColor(
+            round(base.red() + (other.red() - base.red()) * t),
+            round(base.green() + (other.green() - base.green()) * t),
+            round(base.blue() + (other.blue() - base.blue()) * t),
+        )
+
     def _paint_particles(self, painter: QPainter, cx: float, cy: float,
                          radius: float, stroke: int) -> None:
         """Locked on target: irregular grains drift from the scale start and
@@ -1583,10 +1604,17 @@ class FlowGauge(QWidget):
             # sine fade left them washed out exactly where they should read as
             # a stream, and the tail only dims as it lands on the arc end.
             fade = 0.55 + 0.45 * math.sin(math.pi * u) ** 0.45
-            # Slightly lighter and a touch more transparent: the grains should
-            # whisper on the arc, not sit on it as solid dots.
-            grain = QColor(mix_with_white(base.name(), 0.18))
-            grain.setAlpha(int(45 + 120 * fade) if seed % 3 else 175)
+            # The grain takes the colour of the arc it is sitting on: a light
+            # tint where the arc is pale, the deep tone near the tick.  A
+            # single pale colour everywhere made the pile at the tick look
+            # white against the dark end of the arc.
+            # Take the colour of the arc directly under the grain: the arc is
+            # a left-to-right gradient (pale -> colour -> deep), so sampling it
+            # by x is the only way to avoid a pale patch before the tick.
+            across = max(0.0, min(1.0, (radius + px) / (2.0 * radius)
+                                       if radius else 0.5))
+            grain = self._arc_tone_at(base, across)
+            grain.setAlpha(int(70 + 150 * fade) if seed % 3 else 210)
             painter.setPen(Qt.NoPen)
             painter.setBrush(grain)
             # (size is computed above, before the lane clamp)
