@@ -288,7 +288,7 @@ class DeviceDialogTests(unittest.TestCase):
     def test_switching_device_reloads_the_fields(self):
         cfg, dialog = self._dialog()
         dialog._select_device(cfg.devices[1].id)
-        self.assertEqual(dialog.unit_id_edit.text(), cfg.devices[1].unit_id)
+        self.assertEqual(dialog.unit_id_edit.currentText(), cfg.devices[1].unit_id)
         self.assertEqual(
             [chip.isChecked() for chip in dialog.device_buttons],
             [item.id == cfg.devices[1].id for item in dialog.devices],
