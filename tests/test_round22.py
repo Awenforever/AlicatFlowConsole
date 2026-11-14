@@ -287,12 +287,9 @@ class DeviceDialogTests(unittest.TestCase):
 
     def test_switching_device_reloads_the_fields(self):
         cfg, dialog = self._dialog()
-        dialog._select_device(cfg.devices[1].id)
+        dialog.device_tabs.setCurrentIndex(1)
         self.assertEqual(dialog.unit_id_edit.text(), cfg.devices[1].unit_id)
-        self.assertEqual(
-            [chip.isChecked() for chip in dialog.device_buttons],
-            [item.id == cfg.devices[1].id for item in dialog.devices],
-        )
+        self.assertEqual(dialog.device_tabs.currentIndex(), 1)
         dialog.deleteLater()
 
     def test_bad_input_is_reported_inline(self):

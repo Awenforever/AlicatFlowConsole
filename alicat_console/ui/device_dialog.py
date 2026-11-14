@@ -16,8 +16,8 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFrame, QGridLayout,
-    QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout,
-    QWidget,
+    QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QTabBar,
+    QVBoxLayout, QWidget,
 )
 
 from ..models import AppConfig, DeviceConfig, MappingConfig
@@ -74,7 +74,7 @@ class DeviceConfigDialog(QDialog):
         self.result_device: DeviceConfig | None = None
         self.result_mapping: MappingConfig | None = None
         self.setWindowTitle("设备设置")
-        self.resize(790, 700)
+        self.resize(920, 560)
         self.setStyleSheet(self._style())
 
         root = QVBoxLayout(self)
@@ -90,53 +90,53 @@ class DeviceConfigDialog(QDialog):
         hint.setWordWrap(True)
         root.addWidget(hint)
 
-        # Two chips per row: one chip per line wasted half the width and made
-        # a four-device console twice as tall as it needed to be.
-        picker = QGridLayout()
-        picker.setContentsMargins(0, 2, 0, 0)
-        picker.setHorizontalSpacing(6)
-        picker.setVerticalSpacing(6)
+        # Device switching stays a tab bar (as before): the tabs name the
+        # devices, and the sections below are the part that gets split.
+        self.device_tabs = QTabBar()
+        self.device_tabs.setObjectName("deviceTabs")
+        self.device_tabs.setExpanding(False)
+        self.device_tabs.setDrawBase(False)
+        for item in self.devices:
+            self.device_tabs.addTab(item.label or item.id)
+        self.device_tabs.setCurrentIndex(
+            next((i for i, item in enumerate(self.devices)
+                  if item.id == device.id), 0)
+        )
+        self.device_tabs.setVisible(len(self.devices) > 1)
         self.device_buttons: list[QPushButton] = []
-        for position, item in enumerate(self.devices):
-            chip = QPushButton(self._chip_text(item))
-            chip.setCheckable(True)
-            chip.setObjectName("deviceChip")
-            chip.setCursor(Qt.PointingHandCursor)
-            chip.setToolTip(f"{item.label or item.id} · Unit {item.unit_id}")
-            chip.clicked.connect(
-                lambda _checked=False, dev_id=item.id: self._select_device(dev_id)
-            )
-            picker.addWidget(chip, position // 2, position % 2)
-            self.device_buttons.append(chip)
-        picker.setColumnStretch(0, 0)
-        picker.setColumnStretch(1, 0)
-        picker.setColumnStretch(2, 1)
-        if len(self.devices) == 1:
-            for chip in self.device_buttons:
-                chip.setVisible(False)
-            single = QLabel("当前设备：" + (device.label or device.id))
-            single.setObjectName("fieldLabel")
-            picker.addWidget(single, 0, 0)
-        root.addLayout(picker)
+        root.addWidget(self.device_tabs)
 
         scroll = QScrollArea()
         scroll.setObjectName("settingsScroll")
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         body = QWidget()
         body.setObjectName("settingsBody")
-        body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(0, 0, 0, 0)
-        body_layout.setSpacing(10)
+        # Two columns of sections: identity and measurement on the left,
+        # data source and read-back on the right.  Each section keeps the
+        # internal arrangement it already had.
+        body_columns = QHBoxLayout(body)
+        body_columns.setContentsMargins(0, 0, 0, 0)
+        body_columns.setSpacing(10)
+        left_col = QVBoxLayout()
+        left_col.setContentsMargins(0, 0, 0, 0)
+        left_col.setSpacing(10)
+        right_col = QVBoxLayout()
+        right_col.setContentsMargins(0, 0, 0, 0)
+        right_col.setSpacing(10)
+        body_columns.addLayout(left_col, 1)
+        body_columns.addLayout(right_col, 1)
 
         self.label_edit, self.unit_id_edit, self.port_combo, self.role_combo = (
-            self._build_identity(body_layout))
+            self._build_identity(left_col))
         (self.gas_combo, self.unit_combo, self.full_scale, self.max_setpoint,
-         self.pipe_diameter, self.gas_check) = self._build_measurement(body_layout)
+         self.pipe_diameter, self.gas_check) = self._build_measurement(left_col)
         (self.source_combo, self.scale, self.offset,
-         self.blank_combo) = self._build_source(body_layout)
-        self._build_readback(body_layout)
-        body_layout.addStretch(1)
+         self.blank_combo) = self._build_source(right_col)
+        self._build_readback(right_col)
+        left_col.addStretch(1)
+        right_col.addStretch(1)
 
         scroll.setWidget(body)
         root.addWidget(scroll, 1)
@@ -161,6 +161,7 @@ class DeviceConfigDialog(QDialog):
         for combo in self.findChildren(QComboBox):
             combo.view().setStyleSheet(POPUP_STYLE)
             combo.view().setFrameShape(QFrame.NoFrame)
+        self.device_tabs.currentChanged.connect(self._select_device_index)
         self._select_device(device.id)
 
     # -- layout helpers -------------------------------------------------
@@ -187,10 +188,10 @@ class DeviceConfigDialog(QDialog):
         head.addStretch(1)
         lay.addLayout(head)
         grid = QGridLayout()
-        grid.setHorizontalSpacing(10)
+        grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(5)
-        grid.setColumnMinimumWidth(0, 74)
-        grid.setColumnMinimumWidth(2, 74)
+        grid.setColumnMinimumWidth(0, 60)
+        grid.setColumnMinimumWidth(2, 60)
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
         lay.addLayout(grid)
@@ -200,7 +201,11 @@ class DeviceConfigDialog(QDialog):
     @staticmethod
     def _row(grid: QGridLayout, row: int, label: str, widget: QWidget,
              hint: str = "", col: int = 0, span: int = 0) -> int:
-        """Place one label+field pair at col 0 (left) or 2 (right)."""
+        """Place one label+field pair at col 0 (left) or 2 (right).
+
+        The explanation travels as a tooltip: a hint line under every field
+        doubled the height and forced the two columns wider than the dialog.
+        """
         name = QLabel(label)
         name.setObjectName("fieldLabel")
         grid.addWidget(name, row, col, Qt.AlignRight | Qt.AlignVCenter)
@@ -209,11 +214,8 @@ class DeviceConfigDialog(QDialog):
         else:
             grid.addWidget(widget, row, col + 1)
         if hint:
-            note = QLabel(hint)
-            note.setObjectName("fieldHint")
-            note.setWordWrap(True)
-            grid.addWidget(note, row + 1, col + 1, 1, 4 - col - 1)
-            return row + 2
+            widget.setToolTip(hint)
+            name.setToolTip(hint)
         return row + 1
 
     # -- sections -------------------------------------------------------
@@ -285,12 +287,15 @@ class DeviceConfigDialog(QDialog):
         offset = QDoubleSpinBox()
         offset.setRange(-1e9, 1e9)
         offset.setDecimals(6)
-        self._row(grid, 2, "倍率", scale, hint="列值 × 倍率 + 偏移 = 下发值")
-        self._row(grid, 2, "偏移", offset, col=2)
+        # One field per line here: this card sits in the narrow column and two
+        # pairs on a line pushed the last field past the dialog edge.
+        self._row(grid, 1, "倍率", scale, span=1,
+                  hint="列值 × 倍率 + 偏移 = 下发值")
+        self._row(grid, 2, "偏移", offset, span=1)
         blank_combo = QComboBox()
         for blank_label, blank_value in self.BLANK_POLICIES:
             blank_combo.addItem(blank_label, blank_value)
-        self._row(grid, 4, "空值策略", blank_combo)
+        self._row(grid, 3, "空值策略", blank_combo, span=1)
         return source_combo, scale, offset, blank_combo
 
     def _build_readback(self, parent_layout: QVBoxLayout):
@@ -302,6 +307,11 @@ class DeviceConfigDialog(QDialog):
         grid.addWidget(self.info_label, 0, 0, 1, 2)
 
     # -- device switching ----------------------------------------------
+    def _select_device_index(self, index: int) -> None:
+        if index < 0 or index >= len(self.devices):
+            return
+        self._select_device(self.devices[index].id)
+
     def _select_device(self, device_id: str, initial: bool = False) -> None:
         device = next((d for d in self.devices if d.id == device_id), None)
         if device is None:
