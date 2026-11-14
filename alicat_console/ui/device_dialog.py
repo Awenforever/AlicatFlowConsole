@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import copy
 
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFrame, QGridLayout,
@@ -97,7 +97,7 @@ class DeviceConfigDialog(QDialog):
         self.result_device: DeviceConfig | None = None
         self.result_mapping: MappingConfig | None = None
         self.setWindowTitle("设备设置")
-        self.resize(880, 596)
+        self.resize(880, 572)
         self.setStyleSheet(self._style())
 
         root = QVBoxLayout(self)
@@ -202,6 +202,32 @@ class DeviceConfigDialog(QDialog):
             combo.view().setFrameShape(QFrame.NoFrame)
         self._select_device(device.id)
 
+
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().showEvent(event)
+        QTimer.singleShot(0, self._spread_measurement_rows)
+
+    def _spread_measurement_rows(self) -> None:
+        """Use the column surplus as row breathing room, not as a white band.
+
+        The left column is a little taller than 测量, so that card is stretched
+        to keep the two bottoms level.  Spreading the surplus across the rows
+        fills it with air instead of leaving an empty strip at the bottom.
+        """
+        if getattr(self, "_rows_spread", False):
+            return
+        self._rows_spread = True
+        grid = getattr(self, "_measure_grid", None)
+        card = getattr(self, "_measure_card", None)
+        if grid is None or card is None:
+            return
+        extra = card.height() - card.sizeHint().height()
+        rows = max(1, grid.rowCount() - 1)
+        if extra > 2:
+            add = min(6, extra // rows)
+            if add:
+                grid.setVerticalSpacing(grid.verticalSpacing() + add)
 
     # -- layout helpers -------------------------------------------------
     @staticmethod
