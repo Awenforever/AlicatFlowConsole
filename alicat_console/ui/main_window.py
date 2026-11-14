@@ -1481,7 +1481,7 @@ class FlowGauge(QWidget):
             self._spawn_clock = 0.0
             return
         self._spawn_clock += 0.04
-        if self._spawn_clock >= 0.18:
+        if self._spawn_clock >= 0.28:
             self._spawn_clock = 0.0
             self._spawn_serial += 1
             burst = 1 + (self._spawn_serial * 5) % 3
@@ -1492,7 +1492,7 @@ class FlowGauge(QWidget):
                 # because all of its grains were drawn on the same pixel.
                 self._particles.append({
                     "age": 0.0,
-                    "life": 3.10 + ((seed * 13) % 35) / 100.0,
+                    "life": 3.85 + ((seed * 13) % 40) / 100.0,
                     "seed": seed,
                     "head": 0.02 + ((self._spawn_serial * 5 + spot * 3) % 9) * 0.045,
                     "band": ((self._spawn_serial * 2 + spot * 3) % 3) - 1,
@@ -1560,18 +1560,21 @@ class FlowGauge(QWidget):
             # grains of one burst start at different points along the arc, so
             # they read as separate beads rather than one swelling dot.
             head = particle.get("head", 0.0)
-            ease = 1.0 - (1.0 - u) ** 4.4
+            ease = 1.0 - (1.0 - u) ** 5.2
             travel = head + (1.0 - head) * ease
             ang = math.pi * (1.0 - target * travel)
-            # Each grain rides its own lane inside the arc's thickness.
+            # The lane is clamped by the grain radius so no bead hangs over
+            # the arc edge, which read as a stray dot floating outside it.
+            size = stroke * (0.085 + 0.055 * (seed % 7) / 7.0)
+            room = max(0.0, stroke / 2.0 - size - stroke * 0.07 - 0.5)
             band = particle.get("band", 0)
-            r = radius + band * stroke * 0.30
+            r = radius + band * room
             px = math.cos(ang) * r
             py = -math.sin(ang) * r
             # Brownian wobble: two incommensurate sines per axis, calmer as
             # the grain nears the tick.  The seed keeps every grain in a
             # burst on its own path without making the trail a fixed queue.
-            wob = stroke * 0.13 * (1.0 - u) ** 0.5
+            wob = stroke * 0.07 * (1.0 - u) ** 0.5
             jx = wob * (math.sin(t * 2.7 + seed * 0.61) * 0.7
                         + math.sin(t * 6.1 + seed * 0.22) * 0.3)
             jy = wob * (math.cos(t * 3.3 + seed * 0.43) * 0.7
@@ -1580,16 +1583,16 @@ class FlowGauge(QWidget):
             # sine fade left them washed out exactly where they should read as
             # a stream, and the tail only dims as it lands on the arc end.
             fade = 0.55 + 0.45 * math.sin(math.pi * u) ** 0.45
-            # Original colour scheme restored: grains are the device colour
-            # itself (no white, no tint), separated only by position and size.
-            grain = QColor(base)
-            grain.setAlpha(int(70 + 175 * fade) if seed % 3 else 255)
+            # Slightly lighter and a touch more transparent: the grains should
+            # whisper on the arc, not sit on it as solid dots.
+            grain = QColor(mix_with_white(base.name(), 0.18))
+            grain.setAlpha(int(45 + 120 * fade) if seed % 3 else 175)
             painter.setPen(Qt.NoPen)
             painter.setBrush(grain)
-            size = stroke * (0.10 + 0.11 * (seed % 7) / 7.0)
+            # (size is computed above, before the lane clamp)
             if seed % 3 == 0:
-                core = QColor(base).darker(145)
-                core.setAlpha(235)
+                core = QColor(base).darker(122)
+                core.setAlpha(150)
                 painter.setBrush(core)
                 painter.drawEllipse(
                     QPointF(cx + px + jx, cy + py + jy), size * 0.72, size * 0.72)

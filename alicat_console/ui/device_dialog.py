@@ -97,7 +97,7 @@ class DeviceConfigDialog(QDialog):
         self.result_device: DeviceConfig | None = None
         self.result_mapping: MappingConfig | None = None
         self.setWindowTitle("设备设置")
-        self.resize(1000, 680)
+        self.resize(1000, 760)
         self.setStyleSheet(self._style())
 
         root = QVBoxLayout(self)
@@ -144,20 +144,25 @@ class DeviceConfigDialog(QDialog):
         scroll.setFrameShape(QFrame.NoFrame)
         body = QWidget()
         body.setObjectName("settingsBody")
-        # Sections keep their own internal layout; only their placement on the
-        # page changes: identity and data source on the left, measurement and
-        # read-back on the right, so the width is actually used.
-        body_layout = QHBoxLayout(body)
+        # Read-back is a single strip across the top; the three editable
+        # sections below share two columns so their heights line up.
+        body_layout = QVBoxLayout(body)
         body_layout.setContentsMargins(0, 0, 0, 0)
-        body_layout.setSpacing(10)
+        body_layout.setSpacing(8)
+        body_layout.addWidget(self._build_readback())
+
+        columns = QHBoxLayout()
+        columns.setContentsMargins(0, 0, 0, 0)
+        columns.setSpacing(10)
         left_col = QVBoxLayout()
         left_col.setContentsMargins(0, 0, 0, 0)
         left_col.setSpacing(8)
         right_col = QVBoxLayout()
         right_col.setContentsMargins(0, 0, 0, 0)
         right_col.setSpacing(8)
-        body_layout.addLayout(left_col, 1)
-        body_layout.addLayout(right_col, 1)
+        columns.addLayout(left_col, 1)
+        columns.addLayout(right_col, 1)
+        body_layout.addLayout(columns, 1)
 
         self.label_edit, self.unit_id_edit, self.port_combo, self.role_combo = (
             self._build_identity(left_col))
@@ -165,7 +170,6 @@ class DeviceConfigDialog(QDialog):
          self.blank_combo) = self._build_source(left_col)
         (self.gas_combo, self.unit_combo, self.full_scale, self.max_setpoint,
          self.pipe_diameter, self.gas_check) = self._build_measurement(right_col)
-        self._build_readback(right_col)
         left_col.addStretch(1)
         right_col.addStretch(1)
 
@@ -334,26 +338,39 @@ class DeviceConfigDialog(QDialog):
         self._row(grid, row, "空值策略", blank_combo)
         return source_combo, scale, offset, blank_combo
 
-    def _build_readback(self, parent_layout: QVBoxLayout):
-        grid = self._card(parent_layout, "仪表回读", "每次应用前的核对依据")
-        # Flat metric tiles instead of one monospace block: the values line up
-        # in a grid, each with a small caption above it.
+    def _build_readback(self):
+        """One strip of eight metrics, spanning the whole dialog width."""
+        card = QFrame()
+        card.setObjectName("settingsCard")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(12, 9, 12, 10)
+        lay.setSpacing(7)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        name = QLabel("仪表回读")
+        name.setObjectName("cardTitle")
+        head.addWidget(name)
+        note = QLabel("每次应用前的核对依据")
+        note.setObjectName("cardHint")
+        head.addWidget(note)
+        head.addStretch(1)
+        lay.addLayout(head)
+
+        strip = QHBoxLayout()
+        strip.setContentsMargins(0, 0, 0, 0)
+        strip.setSpacing(6)
         self.readback_tiles: dict[str, ReadbackTile] = {}
-        layout = QGridLayout()
-        layout.setHorizontalSpacing(8)
-        layout.setVerticalSpacing(6)
         captions = ("气体", "单位", "设定", "实际",
                     "固件", "控制变量", "状态", "错误")
-        for index, caption in enumerate(captions):
+        for caption in captions:
             tile = ReadbackTile(caption)
-            layout.addWidget(tile, index // 4, index % 4)
+            strip.addWidget(tile, 1)
             self.readback_tiles[caption] = tile
-        for column in range(4):
-            layout.setColumnStretch(column, 1)
-        grid.addLayout(layout, 0, 0, 1, 4)
+        lay.addLayout(strip)
         self.info_label = QLabel()
         self.info_label.setVisible(False)
         self.info_label.setWordWrap(True)
+        return card
 
     # -- device switching ----------------------------------------------
     def _select_device(self, device_id: str, initial: bool = False) -> None:
