@@ -79,21 +79,27 @@ class FlatCombo(QComboBox):
     This paints the chevron itself and keeps the single rounded frame.
     """
 
-    def __init__(self, parent=None, editable: bool = False):
+    def __init__(self, parent=None, editable: bool = True):
         super().__init__(parent)
         self.setCursor(Qt.PointingHandCursor)
         self._arrow = QPixmap(_chevron_pixmap_path())
-        if editable:
-            self.setEditable(True)
-            self.setInsertPolicy(QComboBox.NoInsert)
+        # Every combo in the dialog runs the SAME code path: an editable
+        # combo with the stock drop-down switched off.  A non-editable one
+        # draws and pops a different container, which is what made the
+        # identity/source pickers feel unlike the measurement ones.
+        self.setEditable(True)
+        self.setInsertPolicy(QComboBox.NoInsert)
+        line = self.lineEdit()
+        if line is not None:
+            line.setReadOnly(not editable)
+            line.setFocusPolicy(Qt.StrongFocus if editable else Qt.NoFocus)
+            line.setCursor(Qt.PointingHandCursor)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
-        # The stock drop-down sub-control is switched off, so the chevron zone
-        # has to open the list itself.
-        if event.position().x() >= self.width() - 28:
-            self.showPopup()
-            return
-        super().mousePressEvent(event)
+        # The stock drop-down sub-control is off, so a click anywhere opens
+        # the list (the line edit is read-only for fixed choices).
+        self.showPopup()
+        event.accept()
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().paintEvent(event)
@@ -646,10 +652,10 @@ def _style_dialog() -> str:
                 background: #F8FAFC; border: 1px solid #EFF2F6;
                 border-radius: 8px;
             }
-            QLabel#tileCaption { font-size: 10px; color: #98A2B3; }
+            QLabel#tileCaption { font-size: 11px; color: #98A2B3; }
             QLabel#tileValue {
                 font-family: 'Cascadia Mono', 'Consolas', monospace;
-                font-size: 11.5px; color: #344054;
+                font-size: 15px; font-weight: 600; color: #1D2939;
             }
             QLabel#dlgError { font-size: 11.5px; color: #C0322F; }
             QFrame#settingsCard {
@@ -668,7 +674,9 @@ def _style_dialog() -> str:
             QPushButton#deviceChip:hover { color: #344054; background: #EEF2F7; }
             QPushButton#deviceChip:checked {
                 color: #101828; font-weight: 600;
-                border-bottom: 2px solid #316CF4; background: transparent;
+                background: #FFFFFF;
+                border-bottom: 2px solid #316CF4;
+                border-top-left-radius: 8px; border-top-right-radius: 8px;
             }
             QLineEdit, QComboBox, QDoubleSpinBox {
                 background: #FFFFFF; border: 1px solid #D0D5DD;
