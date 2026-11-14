@@ -1582,26 +1582,26 @@ class FlowGauge(QWidget):
             fade = 0.55 + 0.45 * math.sin(math.pi * u) ** 0.45
             grain = QColor(base)
             grain.setAlpha(int(70 + 175 * fade) if seed % 3 else 255)
-            # A pale bead with a soft halo: the grains used to be painted in
-            # the arc's own colour, so a burst read as one bigger lump.  White
-            # beads separated by a light ring stay countable on the arc.
-            size = stroke * (0.15 + 0.10 * (seed % 7) / 7.0)
+            # Grains stay in the device colour family: a lighter tint of the
+            # arc's own hue with a thin darker rim.  White beads read as
+            # foreign dots glued onto the dial, so the contrast comes from
+            # lightness inside the same hue instead.
+            size = stroke * (0.17 + 0.11 * (seed % 7) / 7.0)
             # Fade the last stretch: every grain ends on the same tick, and a
             # fully opaque pile there would undo the separation we just made.
             land = 1.0 if u < 0.86 else max(0.0, (1.0 - u) / 0.14)
-            halo = QColor("#FFFFFF")
-            halo.setAlpha(int((55 + 85 * (1.0 - u)) * land))
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(halo)
-            painter.drawEllipse(
-                QPointF(cx + px + jx, cy + py + jy), size * 1.75, size * 1.75)
-            bead = QColor("#FFFFFF")
-            bead.setAlpha(int(245 * land))
-            painter.setBrush(bead)
+            tint = QColor(mix_with_white(base.name(),
+                                         0.55 + 0.18 * (seed % 5) / 5.0))
+            tint.setAlpha(int(245 * land))
+            rim = QColor(base).darker(140)
+            rim.setAlpha(int(170 * land))
+            painter.setPen(QPen(rim, 1.0))
+            painter.setBrush(tint)
             painter.drawEllipse(
                 QPointF(cx + px + jx, cy + py + jy), size, size)
+            painter.setPen(Qt.NoPen)
             if seed % 3 == 0:
-                core = QColor(base).darker(112)
+                core = QColor(mix_with_white(base.name(), 0.62))
                 core.setAlpha(int(235 * land))
                 painter.setBrush(core)
                 painter.drawEllipse(
