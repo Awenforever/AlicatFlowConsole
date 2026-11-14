@@ -13,7 +13,7 @@ from __future__ import annotations
 import copy
 
 from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFrame, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy,
@@ -32,8 +32,8 @@ class ReadbackTile(QFrame):
         super().__init__(parent)
         self.setObjectName("readbackTile")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(9, 5, 9, 5)
-        layout.setSpacing(1)
+        layout.setContentsMargins(10, 4, 10, 4)
+        layout.setSpacing(0)
         self.caption = QLabel(caption)
         self.caption.setObjectName("tileCaption")
         self.value = QLabel("—")
@@ -68,6 +68,42 @@ class FlatCheckBox(QCheckBox):
         painter.drawText(QRectF(23.0, 0.0, self.width() - 24.0, self.height()),
                          Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                          self.text())
+        painter.end()
+
+
+class FlatCombo(QComboBox):
+    """Combo that looks like the editable ones: one frame, chevron inside.
+
+    A stock non-editable QComboBox draws its drop-down as a separate sub-
+    control, which reads as a box inside the box next to editable fields.
+    This paints the chevron itself and keeps the single rounded frame.
+    """
+
+    def __init__(self, parent=None, editable: bool = False):
+        super().__init__(parent)
+        self.setCursor(Qt.PointingHandCursor)
+        self._arrow = QPixmap(_chevron_pixmap_path())
+        if editable:
+            self.setEditable(True)
+            self.setInsertPolicy(QComboBox.NoInsert)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
+        # The stock drop-down sub-control is switched off, so the chevron zone
+        # has to open the list itself.
+        if event.position().x() >= self.width() - 28:
+            self.showPopup()
+            return
+        super().mousePressEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().paintEvent(event)
+        if self._arrow.isNull():
+            return
+        painter = QPainter(self)
+        size = 12
+        x = self.width() - size - 10
+        y = (self.height() - size) // 2
+        painter.drawPixmap(x, y, size, size, self._arrow)
         painter.end()
 
 
@@ -287,20 +323,20 @@ class DeviceConfigDialog(QDialog):
         label_edit.setPlaceholderText("例如 CH4 主流量")
         row = self._row(grid, 0, "显示名称", label_edit)
 
-        unit_id_edit = QComboBox()
+        unit_id_edit = FlatCombo()
         unit_id_edit.setFixedWidth(74)
         for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
             unit_id_edit.addItem(letter, letter)
         row = self._row(grid, row, "Unit ID", unit_id_edit)
 
-        port_combo = QComboBox()
+        port_combo = FlatCombo()
         for port in self.cfg.ports:
             port_name = getattr(port, "port", "") or ""
             text = f"{port.id} · {port_name}" if port_name else port.id
             port_combo.addItem(text, port.id)
         row = self._row(grid, row, "串口组", port_combo)
 
-        role_combo = QComboBox()
+        role_combo = FlatCombo()
         for role_label, role_value in self.DEVICE_ROLES:
             role_combo.addItem(role_label, role_value)
         self._row(grid, row, "实验角色", role_combo)
@@ -308,12 +344,12 @@ class DeviceConfigDialog(QDialog):
 
     def _build_measurement(self, parent_layout: QVBoxLayout):
         grid = self._card(parent_layout, "测量", "满量程同时是百分比基准与安全上限")
-        gas_combo = QComboBox()
+        gas_combo = FlatCombo(editable=True)
         gas_combo.setEditable(True)
         gas_combo.addItems(self.COMMON_GASES)
         row = self._row(grid, 0, "期望气体", gas_combo)
 
-        unit_combo = QComboBox()
+        unit_combo = FlatCombo(editable=True)
         unit_combo.setEditable(True)
         unit_combo.addItems(list(FLOW_UNITS))
         row = self._row(grid, row, "单位", unit_combo)
@@ -350,8 +386,9 @@ class DeviceConfigDialog(QDialog):
         line = QHBoxLayout(holder)
         line.setContentsMargins(0, 0, 0, 0)
         line.setSpacing(6)
-        source_combo = QComboBox()
+        source_combo = FlatCombo()
         source_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        source_combo.setMaximumWidth(210)
         line.addWidget(source_combo, 3)
         times = QLabel("×")
         times.setObjectName("formulaMark")
@@ -359,7 +396,7 @@ class DeviceConfigDialog(QDialog):
         scale = QDoubleSpinBox()
         scale.setRange(-1e9, 1e9)
         scale.setDecimals(6)
-        scale.setFixedWidth(86)
+        scale.setFixedWidth(98)
         line.addWidget(scale)
         plus = QLabel("+")
         plus.setObjectName("formulaMark")
@@ -367,11 +404,11 @@ class DeviceConfigDialog(QDialog):
         offset = QDoubleSpinBox()
         offset.setRange(-1e9, 1e9)
         offset.setDecimals(6)
-        offset.setFixedWidth(86)
+        offset.setFixedWidth(98)
         line.addWidget(offset)
         self._row(grid, 0, "来源列", holder)
 
-        blank_combo = QComboBox()
+        blank_combo = FlatCombo()
         for blank_label, blank_value in self.BLANK_POLICIES:
             blank_combo.addItem(blank_label, blank_value)
         self._row(grid, 1, "空值策略", blank_combo)
@@ -642,12 +679,11 @@ def _style_dialog() -> str:
             QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus {
                 border-color: #316CF4;
             }
-            QComboBox { padding-right: 22px; }
-            QComboBox::drop-down {
-                subcontrol-origin: padding; subcontrol-position: center right;
-                width: 20px; border: none; background: transparent;
-            }
-            QComboBox::down-arrow { image: url(CHEVRON_URL); width: 12px; height: 12px; }
+            QComboBox { padding-right: 26px; }
+            /* FlatCombo draws its own chevron, so the stock sub-control (the
+               "box inside the box") is switched off for every combo. */
+            QComboBox::drop-down { width: 0px; border: none; background: transparent; }
+            QComboBox::down-arrow { image: none; width: 0px; height: 0px; }
             QDoubleSpinBox { padding-right: 6px; }
             QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
                 width: 0; height: 0; border: none;
