@@ -367,29 +367,100 @@ class SettingsDialog(QDialog):
         ]
         self.updated = False
 
-        tabs = QTabWidget(self)
-        tabs.addTab(self._build_devices(), "设备")
-        tabs.addTab(self._build_ports(), "串口")
-        tabs.addTab(self._build_excel(), "Excel / 映射")
-        tabs.addTab(self._build_safety(), "安全")
-        tabs.addTab(self._build_display(), "显示")
-        tabs.addTab(self._build_runtime(), "运行状态")
+        # Same tab language as the per-device dialog: flat labels with a blue
+        # underline on the active one, white surfaces underneath.
+        self.tabs = QTabBar(self)
+        self.tabs.setExpanding(False)
+        self.tabs.setDrawBase(False)
+        self.stack = QStackedWidget(self)
+        for builder, title in (
+            (self._build_ports, "串口"),
+            (self._build_excel, "Excel"),
+            (self._build_devices, "设备总览"),
+            (self._build_safety, "安全"),
+            (self._build_display, "显示"),
+            (self._build_runtime, "运行"),
+        ):
+            self.stack.addWidget(builder())
+            self.tabs.addTab(title)
+        self.tabs.currentChanged.connect(self.stack.setCurrentIndex)
+
+        header = QLabel("设置")
+        header.setObjectName("dlgTitle")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 12, 16, 10)
+        layout.setSpacing(8)
+        layout.addWidget(header)
+        layout.addWidget(self.tabs)
+        rule = QFrame()
+        rule.setObjectName("chipRule")
+        rule.setFixedHeight(1)
+        layout.addWidget(rule)
+        layout.addWidget(self.stack, 1)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("保存")
+        buttons.button(QDialogButtonBox.Cancel).setText("取消")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout = QVBoxLayout(self)
-        layout.addWidget(tabs)
-        note = QLabel(
-            "提示：Unit ID、COM、量程、单位必须与设备面板/FlowVision 一致。"
-            "程序不会自动修改设备配置。"
-        )
-        note.setWordWrap(True)
-        note.setStyleSheet("color:#666;")
-        layout.addWidget(note)
         layout.addWidget(buttons)
+        self.setStyleSheet(self._style())
         for combo in self.findChildren(QComboBox):
             combo.view().setStyleSheet(POPUP_STYLE)
+
+
+    @staticmethod
+    def _style() -> str:
+        """Flat dialog style shared with the per-device dialog."""
+        return """
+            QDialog { background: #F6F8FB; }
+            QLabel#dlgTitle { font-size: 17px; font-weight: 700; color: #101828; }
+            QTabBar { background: transparent; }
+            QTabBar::tab {
+                background: transparent; color: #667085; border: none;
+                border-bottom: 2px solid transparent;
+                padding: 8px 18px 7px 18px; font-size: 12px;
+            }
+            QTabBar::tab:hover { color: #344054; background: #EEF2F7; }
+            QTabBar::tab:selected {
+                color: #101828; font-weight: 600; background: #FFFFFF;
+                border-bottom: 2px solid #316CF4;
+                border-top-left-radius: 8px; border-top-right-radius: 8px;
+            }
+            QFrame#chipRule { background: #EAECF0; border: none; }
+            QStackedWidget { background: transparent; }
+            QTableWidget {
+                background: #FFFFFF; border: 1px solid #EAECF0;
+                border-radius: 10px; gridline-color: #EEF2F6;
+                selection-background-color: #EAF2FF; selection-color: #101828;
+            }
+            QTableWidget QHeaderView::section {
+                background: #FFFFFF; color: #475467; border: none;
+                border-bottom: 1px solid #EEF2F6; padding: 5px 7px;
+            }
+            QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
+                background: #FFFFFF; border: 1px solid #D0D5DD;
+                border-radius: 7px; padding: 4px 8px; min-height: 20px;
+                font-size: 12px; color: #101828;
+            }
+            QTextEdit, QPlainTextEdit, QListWidget {
+                background: #FFFFFF; border: 1px solid #EAECF0;
+                border-radius: 10px; padding: 8px; font-size: 11px;
+                color: #475467;
+            }
+            QLabel { color: #344054; font-size: 12px; }
+            QCheckBox { font-size: 12px; color: #344054; spacing: 7px; }
+            QPushButton {
+                background: #FFFFFF; border: 1px solid #D0D5DD;
+                border-radius: 7px; padding: 6px 14px; font-size: 12px;
+                color: #344054;
+            }
+            QPushButton:hover { background: #F2F4F7; }
+            QPushButton:default {
+                background: #316CF4; border-color: #316CF4; color: #FFFFFF;
+                font-weight: 600;
+            }
+        """
 
     # ------------------------------------------------------------------
     def _build_runtime(self) -> QWidget:
@@ -460,11 +531,11 @@ class SettingsDialog(QDialog):
             "满量程", "最大设定", "管径 mm", "校验气体", "角色",
         ])
         self.device_table.verticalHeader().setVisible(False)
-        self.device_table.setEditTriggers(
-            QAbstractItemView.DoubleClicked
-            | QAbstractItemView.EditKeyPressed
-            | QAbstractItemView.AnyKeyPressed
-        )
+        # Read-only overview: one device's authoritative editor is the gear on
+        # its card.  Two editable copies of the same fields is how a config
+        # ends up disagreeing with itself.
+        self.device_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.device_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         for d in self.cfg.devices:
             self._append_device_row(d)
         self.device_table.setColumnHidden(0, True)
@@ -513,9 +584,8 @@ class SettingsDialog(QDialog):
         add.clicked.connect(add_device)
         remove.clicked.connect(remove_device)
         info = QLabel(
-            "设备数量按实际配置显示；新增/删除只改变软件配置，不会改设备。"
-            "“内部键”由软件维护并已隐藏；对外请用显示名称和 Unit ID。"
-            "每台设备在卡片上点列选择图标，再点左侧任意来源表头即可指定来源。"
+            "这里只做总览与增删：单台设备的名称/气体/单位/量程/来源列，请在设备卡片"
+            "右上角的齿轮里改。新增/删除只改软件配置，不会改设备。"
         )
         info.setWordWrap(True)
         info.setStyleSheet("color:#666;")
@@ -599,24 +669,37 @@ class SettingsDialog(QDialog):
             self.port_table.setItem(row, 4, _item(p.pid))
             self.port_table.setItem(row, 5, _item(p.serial_number))
         self.port_table.resizeColumnsToContents()
+        self.port_table.setMaximumHeight(140)
         layout.addWidget(self.port_table)
 
-        self.port_candidates = QTextEdit()
+        # The system list is a table, not a text dump: one row per port reads
+        # far better than a wall of hardware IDs.
+        self.port_candidates = QTableWidget(0, 4)
         use_rounded_scrollbars(self.port_candidates)
-        self.port_candidates.setReadOnly(True)
+        self.port_candidates.setHorizontalHeaderLabels(
+            ["端口", "描述", "VID:PID", "序列号"])
+        self.port_candidates.verticalHeader().setVisible(False)
+        self.port_candidates.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.port_candidates.setSelectionBehavior(QAbstractItemView.SelectRows)
+        candidate_header = self.port_candidates.horizontalHeader()
+        candidate_header.setSectionResizeMode(1, QHeaderView.Stretch)
+        for column in (0, 2, 3):
+            candidate_header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
         self.port_candidates.setMaximumHeight(170)
-        self.port_candidates.setPlaceholderText("系统串口列表")
         layout.addWidget(self.port_candidates)
 
         def refresh_ports() -> None:
             infos = list_serial_port_info()
-            lines = []
-            for i in infos:
-                lines.append(
-                    f"{i['device']} | {i['description']} | "
-                    f"VID:PID={i['vid']}:{i['pid']} | S/N={i['serial_number']} | {i['hwid']}"
-                )
-            self.port_candidates.setPlainText("\n".join(lines) or "没有找到串口")
+            self.port_candidates.setRowCount(0)
+            self.port_candidates.setRowCount(len(infos))
+            for row, info in enumerate(infos):
+                values = (info["device"], info["description"],
+                          f"{info['vid']}:{info['pid']}", info["serial_number"])
+                for column, value in enumerate(values):
+                    self.port_candidates.setItem(row, column, _item(value, editable=False))
+            if not infos:
+                self.port_candidates.setRowCount(1)
+                self.port_candidates.setItem(0, 0, _item("没有找到串口", editable=False))
         refresh.clicked.connect(refresh_ports)
         refresh_ports()
 

@@ -6954,25 +6954,41 @@ class MainWindow(QMainWindow):
         if was_connected or self.cfg.ui_scan_confirmed or self.demo:
             self.connect_clicked()
 
-    def open_settings(self) -> None:
-        if self.worker and self.connected:
-            answer = QMessageBox.question(
-                self, "修改设置",
-                "修改设备/串口/Excel 映射会断开当前连接。\n"
-                "建议先全部归零，再继续。是否打开设置？",
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
+    @staticmethod
+    def _link_config_changed(before, after) -> bool:
+        """True when the change touches the live serial link.
+
+        Ports, the device list and each device's port/Unit ID are read when
+        the worker starts; everything else (display, safety limits, Excel
+        mapping) can be applied without dropping the connection.
+        """
+        def ports(cfg):
+            return sorted(
+                (p.id, p.port, p.baud, p.vid, p.pid, p.serial_number)
+                for p in cfg.ports
             )
-            if answer != QMessageBox.Yes:
-                return
+
+        def devices(cfg):
+            return sorted(
+                (d.id, bool(d.enabled), d.port_id, d.unit_id) for d in cfg.devices
+            )
+
+        return ports(before) != ports(after) or devices(before) != devices(after)
+
+    def open_settings(self) -> None:
+        # Opening settings must not disturb a running session: the dialog works
+        # on a deep copy, and only a change that touches the live link forces a
+        # reconnect afterwards.
+        before = copy.deepcopy(self.cfg)
         dialog = SettingsDialog(self.cfg, self._available_columns, self,
                                 stats_provider=self._memory_summary)
         dialog.reset_buffers_requested.connect(self._reset_buffers)
         if not dialog.exec():
             return
         self.cfg = dialog.cfg
+        needs_reconnect = self._link_config_changed(before, self.cfg)
         was_connected = bool(self.worker)
-        if self.worker:
+        if needs_reconnect and self.worker:
             self.stop_worker()
         self._persist_config()
         self._devices = self._enabled_devices()
@@ -6984,14 +7000,17 @@ class MainWindow(QMainWindow):
         else:
             self._rebuild_table_columns()
         self._rebuild_cards()
-        will_reconnect = bool(
+        will_reconnect = needs_reconnect and bool(
             was_connected or self.cfg.ui_scan_confirmed or self.demo
         )
-        self._append_log(
-            "INFO",
-            "设置已保存；正在按新配置自动重连。"
-            if will_reconnect else "设置已保存。",
-        )
+        if needs_reconnect:
+            self._append_log(
+                "INFO",
+                "设置已保存；串口/设备连接换过，正在按新配置自动重连。"
+                if will_reconnect else "设置已保存；连接未改动，保持在线。",
+            )
+        else:
+            self._append_log("INFO", "设置已保存；本次改动不影响连接，保持在线。")
         self._update_mode_labels()
         self._update_actions()
         if will_reconnect:
