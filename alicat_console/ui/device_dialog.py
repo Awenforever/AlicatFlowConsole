@@ -97,7 +97,7 @@ class DeviceConfigDialog(QDialog):
         self.result_device: DeviceConfig | None = None
         self.result_mapping: MappingConfig | None = None
         self.setWindowTitle("设备设置")
-        self.resize(880, 572)
+        self.resize(840, 572)
         self.setStyleSheet(self._style())
 
         root = QVBoxLayout(self)
@@ -108,17 +108,12 @@ class DeviceConfigDialog(QDialog):
         title.setObjectName("dlgTitle")
         root.addWidget(title)
 
-        # The device chips and everything they control share ONE white panel:
-        # the tabs sit on its top edge, so the selected tab reads as opening
-        # the content underneath instead of floating above it.
-        panel = QFrame()
-        panel.setObjectName("contentPanel")
-        panel_layout = QVBoxLayout(panel)
-        panel_layout.setContentsMargins(12, 10, 12, 12)
-        panel_layout.setSpacing(0)
+        # Tabs follow the Excel import dialog: flat labels with a blue
+        # underline on the active one, sitting on the same page as the
+        # content instead of being a filled pill of their own.
         picker = QHBoxLayout()
-        picker.setContentsMargins(0, 0, 0, 0)
-        picker.setSpacing(4)
+        picker.setContentsMargins(0, 2, 0, 0)
+        picker.setSpacing(2)
         self.device_buttons: list[QPushButton] = []
         for item in self.devices:
             chip = QPushButton(self._chip_text(item))
@@ -135,11 +130,11 @@ class DeviceConfigDialog(QDialog):
         if len(self.devices) == 1:
             for chip in self.device_buttons:
                 chip.setVisible(False)
-        panel_layout.addLayout(picker)
+        root.addLayout(picker)
         rule = QFrame()
         rule.setObjectName("chipRule")
         rule.setFixedHeight(1)
-        panel_layout.addWidget(rule)
+        root.addWidget(rule)
 
         scroll = QScrollArea()
         scroll.setObjectName("settingsScroll")
@@ -181,8 +176,7 @@ class DeviceConfigDialog(QDialog):
         right_col.setStretch(0, 1)
 
         scroll.setWidget(body)
-        panel_layout.addWidget(scroll, 1)
-        root.addWidget(panel, 1)
+        root.addWidget(scroll, 1)
 
         footer = QHBoxLayout()
         footer.setSpacing(8)
@@ -365,7 +359,7 @@ class DeviceConfigDialog(QDialog):
         scale = QDoubleSpinBox()
         scale.setRange(-1e9, 1e9)
         scale.setDecimals(6)
-        scale.setFixedWidth(104)
+        scale.setFixedWidth(86)
         line.addWidget(scale)
         plus = QLabel("+")
         plus.setObjectName("formulaMark")
@@ -373,7 +367,7 @@ class DeviceConfigDialog(QDialog):
         offset = QDoubleSpinBox()
         offset.setRange(-1e9, 1e9)
         offset.setDecimals(6)
-        offset.setFixedWidth(104)
+        offset.setFixedWidth(86)
         line.addWidget(offset)
         self._row(grid, 0, "来源列", holder)
 
@@ -621,29 +615,23 @@ def _style_dialog() -> str:
                 font-size: 11.5px; color: #344054;
             }
             QLabel#dlgError { font-size: 11.5px; color: #C0322F; }
-            QFrame#contentPanel {
-                background: #FFFFFF; border: 1px solid #EAECF0;
-                border-radius: 12px;
-            }
             QFrame#settingsCard {
-                background: #F8FAFC; border: 1px solid #EFF2F6;
+                background: #FFFFFF; border: 1px solid #EAECF0;
                 border-radius: 10px;
             }
             QScrollArea#settingsScroll { background: transparent; border: none; }
             QWidget#settingsBody { background: transparent; }
             QFrame#chipRule { background: #EAECF0; border: none; }
             QPushButton#deviceChip {
-                background: #F2F4F7; color: #475467; border: 1px solid transparent;
-                border-bottom: none;
-                margin-bottom: 1px;
-                border-top-left-radius: 9px; border-top-right-radius: 9px;
-                border-bottom-left-radius: 0; border-bottom-right-radius: 0;
-                padding: 5px 14px; font-size: 11.5px; margin-bottom: 0px;
+                background: transparent; color: #667085;
+                border: none; border-bottom: 2px solid transparent;
+                border-radius: 0; padding: 7px 16px 6px 16px;
+                font-size: 12px;
             }
-            QPushButton#deviceChip:hover { background: #EAF0F7; }
+            QPushButton#deviceChip:hover { color: #344054; background: #EEF2F7; }
             QPushButton#deviceChip:checked {
-                background: #FFFFFF; color: #1D4ED8; border-color: #EAECF0;
-                font-weight: 600; margin-bottom: -1px;
+                color: #101828; font-weight: 600;
+                border-bottom: 2px solid #316CF4; background: transparent;
             }
             QLineEdit, QComboBox, QDoubleSpinBox {
                 background: #FFFFFF; border: 1px solid #D0D5DD;
