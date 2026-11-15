@@ -352,6 +352,27 @@ def duplicate_column_owner(mappings, device_id: str, column: str):
             return m.device_id
     return None
 
+def fit_table_height(table: QTableWidget, max_rows: int = 3) -> None:
+    """Show exactly as many rows as the table holds, up to `max_rows`.
+
+    A table that keeps a fixed tall height shows a big empty block under two
+    rows; a table that grows with its content needs no scrollbar until the
+    data does not fit, and then scrolls.
+    """
+    header = table.horizontalHeader()
+    header_h = header.sizeHint().height() if header is not None else 0
+    rows = table.rowCount()
+    visible = max(1, min(rows, max_rows)) if rows else 1
+    # Actual row height, not the text size hint: the view adds its own padding.
+    body = sum(table.rowHeight(r) for r in range(visible))
+    if body <= 0:
+        body = table.verticalHeader().defaultSectionSize() * visible
+    height = header_h + body + table.frameWidth() * 2 + 2
+    table.setMinimumHeight(0)
+    table.setMaximumHeight(height)
+    table.setFixedHeight(height)
+
+
 class SettingsDialog(QDialog):
     reset_buffers_requested = Signal()
 
@@ -515,6 +536,7 @@ class SettingsDialog(QDialog):
         """
 
 
+
     def _card(self, title: str, hint: str = "") -> tuple:
         """A white card with a title line, for the per-page layouts."""
         card = QFrame()
@@ -592,7 +614,7 @@ class SettingsDialog(QDialog):
         scale.setObjectName("cardHint")
         box.addWidget(scale)
         box.addWidget(QLabel(
-            "超过 1.5 GB 记一条告警并把轮询降到 1 Hz；超过 2.5 GB 停止曲线采集。"))
+            "内存偏高时会自动降频轮询，再高则停止曲线采集。"))
 
         reset = QPushButton("重置缓冲")
         reset.setToolTip("清空曲线历史与日志视图，内存状态回到正常")
@@ -963,8 +985,7 @@ class SettingsDialog(QDialog):
         port_header = self.port_table.horizontalHeader()
         port_header.setStretchLastSection(True)
         self.port_table.setShowGrid(False)
-        self.port_table.setMinimumHeight(96)
-        self.port_table.setMaximumHeight(160)
+        fit_table_height(self.port_table, 3)
 
         configured_card, configured_box = self._card(
             "已配置串口", "每台设备在自己的设置里挑一个串口组")
@@ -993,8 +1014,7 @@ class SettingsDialog(QDialog):
         candidate_header.setSectionResizeMode(1, QHeaderView.Stretch)
         for column in (0, 2, 3):
             candidate_header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
-        self.port_candidates.setMinimumHeight(110)
-        self.port_candidates.setMaximumHeight(180)
+        fit_table_height(self.port_candidates, 3)
 
         detected_card, detected_box = self._card(
             "系统检测到的串口", "选中一行，再点右侧按钮填进已配置串口")
@@ -1033,6 +1053,7 @@ class SettingsDialog(QDialog):
             if not infos:
                 self.port_candidates.setRowCount(1)
                 self.port_candidates.setItem(0, 0, _item("没有找到串口", editable=False))
+            fit_table_height(self.port_candidates, 3)
         refresh.clicked.connect(refresh_ports)
         refresh_ports()
 
@@ -1042,11 +1063,13 @@ class SettingsDialog(QDialog):
             self.port_table.setItem(n - 1, 0, _item(f"port{n}"))
             self.port_table.setItem(n - 1, 1, _item(""))
             self.port_table.setItem(n - 1, 2, _item("19200"))
+            fit_table_height(self.port_table, 3)
 
         def remove_port() -> None:
             row = self.port_table.currentRow()
             if row >= 0:
                 self.port_table.removeRow(row)
+                fit_table_height(self.port_table, 3)
 
         add.clicked.connect(add_port)
         remove.clicked.connect(remove_port)
@@ -1058,13 +1081,13 @@ class SettingsDialog(QDialog):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         parse_card, parse_box = self._card(
-            "数据文件", "任何 Excel 都按同一套规则读：识别表头行，下面的行依次是一组工况")
+            "数据文件", "每台设备从这张表的一列取值")
         path = QLabel(self.cfg.excel.path or "尚未打开 Excel 文件")
         path.setObjectName("cardHint")
         path.setWordWrap(True)
         parse_box.addWidget(path)
         parse_box.addWidget(QLabel(
-            "文件请从主窗口工具栏的「打开 Excel」加载或更换；这里只决定每台设备读哪一列。"))
+            "要换文件，请用主窗口工具栏的「打开 Excel」。"))
         layout.addWidget(parse_card)
 
         self.mapping_table = QTableWidget(0, 7)
@@ -1088,11 +1111,11 @@ class SettingsDialog(QDialog):
         for column in (4, 5, 6):
             header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
         map_card, map_box = self._card(
-            "列映射", "给设备选一列即表示它读这一列；留空则不参与")
+            "列映射", "选中哪一列，设备就读哪一列；留空表示不读")
         map_box.addWidget(self.mapping_table)
         map_card.setMinimumHeight(300)
         map_box.addWidget(QLabel(
-            "倍率把列值换算成设备单位：列是 SCCM、设备是 SLPM 时填 0.001，反之填 1000。"))
+            "列值与设备单位不同时用倍率换算，例如 SCCM→SLPM 填 0.001。"))
         layout.addWidget(map_card, 1)
         return w
 
@@ -1222,8 +1245,7 @@ class SettingsDialog(QDialog):
         field(0, 0, "实际/设定容差", self.gauge_tolerance)
         field(0, 2, "趋势时间窗口", self.trend_window)
         box.addLayout(grid)
-        box.addWidget(QLabel(
-            "满刻度假定为流量计满量程；实际值在容差内用设备身份色，超出时变暗，只有告警才用红色。"))
+        box.addWidget(QLabel("超出容差视为未到位。"))
         layout.addWidget(card)
         layout.addStretch(1)
         return w
@@ -1284,7 +1306,7 @@ class SettingsDialog(QDialog):
         field(2, 0, "Shut 时关阀", self.hard_shut)
         box.addLayout(grid)
         box.addWidget(QLabel(
-            "回读容差填“自动”时取 max(0.01, 0.1% 量程)；关阀后下一次应用会自动发 C 取消 hold。"))
+            "回读容差选“自动”时按量程的 0.1% 计算；关阀后再次应用会自动解除保持。"))
         layout.addWidget(card)
         layout.addStretch(1)
         return w

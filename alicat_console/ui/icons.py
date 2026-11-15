@@ -55,13 +55,23 @@ def _paint(name: str, painter: QPainter, color: str, size: float) -> None:
             p.drawEllipse(QPointF(9.0 + offset, y), 1.9, 1.9)
             p.setBrush(Qt.NoBrush)
     elif name == "settings":
-        p.drawEllipse(QPointF(9, 9), 3.1, 3.1)
+        # A real cog: toothed ring with a hole.  The old circle-plus-spokes
+        # read as a sun/brightness control, not as a settings gear.
+        gear = QPainterPath()
+        gear.addEllipse(QPointF(9, 9), 4.6, 4.6)
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(gear)
+        p.save()
+        p.translate(9, 9)
         for angle in range(0, 360, 45):
             p.save()
-            p.translate(9, 9)
             p.rotate(angle)
-            p.drawLine(QPointF(0, -5.1), QPointF(0, -7.2))
+            teeth = QPainterPath()
+            teeth.addRect(QRectF(-1.15, -7.6, 2.3, 2.4))
+            p.fillPath(teeth, QColor(color))
             p.restore()
+        p.restore()
+        p.drawEllipse(QPointF(9, 9), 1.9, 1.9)
     elif name == "diagnostics":
         path = QPainterPath()
         path.moveTo(1.5, 9.5)

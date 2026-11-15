@@ -594,7 +594,9 @@ class StatusStrip(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("statusStrip")
-        self.setFixedHeight(52)
+        # QStatusBar adds a 3 px frame margin, so a 52 px strip would overflow
+        # the 52 px bar and put its text axis 3 px below the docked widgets.
+        self.setFixedHeight(46)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
         row = QHBoxLayout(self)
@@ -674,6 +676,16 @@ class StatusStrip(QFrame):
         self.state_label.setVisible(False)
         self.clock_label = QLabel("")
         self.clock_label.setVisible(False)
+
+        # A styled QLabel fills its whole widget rect with its background, so
+        # without an explicit vertical alignment every pill stretched to the
+        # full 52 px bar and turned into a tall slab.  Centring every item makes
+        # each pill take its natural height and puts all of them (and anything
+        # the status bar docks next to it) on one common text axis.
+        for index in range(row.count()):
+            item = row.itemAt(index)
+            if item is not None:
+                item.setAlignment(Qt.AlignVCenter)
 
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
