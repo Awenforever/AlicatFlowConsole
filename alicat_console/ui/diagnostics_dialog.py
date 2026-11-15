@@ -201,6 +201,9 @@ class DiagnosticsDialog(QDialog):
         self.device_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.device_table.verticalHeader().setVisible(False)
         self.device_table.setShowGrid(False)
+        # Long error text wraps onto a second line instead of being cut off;
+        # the row height is recalculated after each refresh.
+        self.device_table.setWordWrap(True)
         # The widths are computed to fill the viewport exactly, so Qt must not
         # stretch or squeeze them again (that put the status column off-screen).
         self.device_table.horizontalHeader().setStretchLastSection(False)
@@ -473,6 +476,7 @@ class DiagnosticsDialog(QDialog):
                                                else "#B42318"))
                 self.device_table.setItem(row, column, item)
         self._fit_device_columns()
+        self.device_table.resizeRowsToContents()
 
     def _fill_ports(self) -> None:
         self.port_table.setRowCount(len(self._ports))
