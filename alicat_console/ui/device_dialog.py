@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import copy
 
-from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFrame, QGridLayout,
+    QSpacerItem,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy,
     QVBoxLayout, QWidget,
 )
@@ -91,14 +92,29 @@ class FlatCombo(QComboBox):
         self.setInsertPolicy(QComboBox.NoInsert)
         line = self.lineEdit()
         if line is not None:
-            line.setReadOnly(not editable)
-            line.setFocusPolicy(Qt.StrongFocus if editable else Qt.NoFocus)
+            line.setReadOnly(True)
+            line.setFocusPolicy(Qt.NoFocus)
             line.setCursor(Qt.PointingHandCursor)
+            # A click on the text must open the list, not put a caret in it.
+            line.installEventFilter(self)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 - Qt API
+        if event.type() == QEvent.MouseButtonPress:
+            self._toggle_popup()
+            return True
+        return super().eventFilter(obj, event)
+
+    def _toggle_popup(self) -> None:
+        if self.view().isVisible():
+            self.hidePopup()
+        else:
+            self.showPopup()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
-        # The stock drop-down sub-control is off, so a click anywhere opens
-        # the list (the line edit is read-only for fixed choices).
-        self.showPopup()
+        # Without the stock drop-down sub-control the chevron zone has no
+        # widget of its own, so any click on the combo toggles the list.
+        self._toggle_popup()
         event.accept()
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
@@ -183,6 +199,7 @@ class DeviceConfigDialog(QDialog):
         scroll.setObjectName("settingsScroll")
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         body = QWidget()
         body.setObjectName("settingsBody")
         # Read-back is a single strip across the top; the three editable
@@ -207,11 +224,16 @@ class DeviceConfigDialog(QDialog):
 
         self.label_edit, self.unit_id_edit, self.port_combo, self.role_combo = (
             self._build_identity(left_col))
-        # The gap between 身份 and 数据来源 absorbs the slack, so the bottom of
-        # 数据来源 lines up with the bottom of 测量 on the right.
-        left_col.addStretch(1)
+        # The gap between 身份 and 数据来源 is sized at runtime to exactly the
+        # difference between the two columns.  A flexible stretch swallowed
+        # every spare pixel and showed up as a big hole whenever the window
+        # was taller than the content.
+        self._left_gap = QSpacerItem(0, 8, QSizePolicy.Minimum, QSizePolicy.Fixed)
+        left_col.addItem(self._left_gap)
         (self.source_combo, self.scale, self.offset,
          self.blank_combo) = self._build_source(left_col)
+        self._identity_card = self._card_of(self.label_edit)
+        self._source_card = self._card_of(self.source_combo)
         (self.gas_combo, self.unit_combo, self.full_scale, self.max_setpoint,
          self.pipe_diameter, self.gas_check) = self._build_measurement(right_col)
         # The card fills its column; the dialog is sized so that fill is only
@@ -269,6 +291,34 @@ class DeviceConfigDialog(QDialog):
             add = min(6, extra // rows)
             if add:
                 grid.setVerticalSpacing(grid.verticalSpacing() + add)
+
+
+    @staticmethod
+    def _card_of(widget):
+        """Walk up to the settings card that contains a field."""
+        parent = widget.parentWidget() if widget is not None else None
+        while parent is not None:
+            if parent.objectName() == "settingsCard":
+                return parent
+            parent = parent.parentWidget()
+        return None
+
+    def _sync_left_gap(self) -> None:
+        """Keep 数据来源 bottom level with 测量 bottom, nothing more."""
+        ident = getattr(self, "_identity_card", None)
+        source = getattr(self, "_source_card", None)
+        measure = getattr(self, "_measure_card", None)
+        gap_item = getattr(self, "_left_gap", None)
+        if None in (ident, source, measure) or gap_item is None:
+            return
+        wanted = measure.height() - ident.height() - source.height()
+        wanted = max(8, wanted)
+        if gap_item.sizeHint().height() != wanted:
+            gap_item.changeSize(0, wanted, QSizePolicy.Minimum, QSizePolicy.Fixed)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self._sync_left_gap()
 
     # -- layout helpers -------------------------------------------------
     @staticmethod
@@ -492,14 +542,20 @@ class DeviceConfigDialog(QDialog):
     def _fill_sources(self) -> None:
         current = self.mapping.column if self.mapping else ""
         self.source_combo.clear()
+        if not self.available_columns:
+            # No workbook is open, so there is nothing to bind to.  Showing a
+            # remembered column from an old file looked like the dialog had
+            # guessed a source; keep the saved value untouched instead.
+            self.source_combo.addItem("尚未加载 Excel", current)
+            self.source_combo.setCurrentIndex(0)
+            self.source_combo.setEnabled(False)
+            return
+        self.source_combo.setEnabled(True)
         self.source_combo.addItem("未关联（不喂数据）", "")
         choices = list(self.available_columns)
         if current and current not in [letter for letter, _header in choices]:
             header = self.mapping.header if self.mapping else current
             choices.append((current, header or f"列 {current}"))
-        if not choices:
-            choices = [(chr(ord("A") + i), f"列 {chr(ord('A') + i)}")
-                       for i in range(12)]
         for letter, header in choices:
             self.source_combo.addItem(f"{letter} — {header}", letter)
         index = self.source_combo.findData(current) if current else 0
