@@ -1141,10 +1141,16 @@ class SettingsDialog(QDialog):
             idx = combo.findData(m.column)
             if idx >= 0:
                 combo.setCurrentIndex(idx)
-        combo.setToolTip(dict(self.available_columns).get(m.column, m.header))
+        if self.available_columns:
+            combo.setToolTip(dict(self.available_columns).get(m.column, m.header))
+        else:
+            combo.setToolTip("尚未加载 Excel")
         combo.setMinimumWidth(220)
         self.mapping_table.setCellWidget(row, 2, combo)
-        self.mapping_table.setItem(row, 3, _item(m.header, False))
+        # Same rule for the read-only header cell: without a workbook there is
+        # no detected header to show, only a remembered one.
+        self.mapping_table.setItem(
+            row, 3, _item(m.header if self.available_columns else "—", False))
         self.mapping_table.setItem(row, 4, _item(m.scale))
         self.mapping_table.setItem(row, 5, _item(m.offset))
         self.mapping_table.setItem(row, 6, _item(m.blank))
