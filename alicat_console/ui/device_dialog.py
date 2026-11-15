@@ -11,6 +11,7 @@ Excel import dialog (white cards on a light page, no heavy borders).
 from __future__ import annotations
 
 import copy
+import time
 
 from PySide6.QtCore import QEvent, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPixmap
@@ -108,8 +109,17 @@ class FlatCombo(QComboBox):
     def _toggle_popup(self) -> None:
         if self.view().isVisible():
             self.hidePopup()
-        else:
-            self.showPopup()
+            return
+        # Qt closes the popup on the same press that reaches us; without this
+        # guard that press would immediately re-open it ("clicking the arrow
+        # while open just expands it again").
+        if time.monotonic() - getattr(self, "_popup_closed_at", 0.0) < 0.3:
+            return
+        self.showPopup()
+
+    def hidePopup(self) -> None:  # noqa: N802 - Qt API
+        self._popup_closed_at = time.monotonic()
+        super().hidePopup()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
         # Without the stock drop-down sub-control the chevron zone has no
@@ -236,9 +246,12 @@ class DeviceConfigDialog(QDialog):
         self._source_card = self._card_of(self.source_combo)
         (self.gas_combo, self.unit_combo, self.full_scale, self.max_setpoint,
          self.pipe_diameter, self.gas_check) = self._build_measurement(right_col)
-        # The card fills its column; the dialog is sized so that fill is only
-        # the few pixels the two columns differ by, not a tall empty band.
+        # Left column: compact cards, fixed 8 px spacing.  Right column: the
+        # shorter side yields by growing 测量 — its extra height is spent on
+        # row spacing, never on an empty band.
         right_col.setStretch(0, 1)
+        right_col.addStretch(1)
+        left_col.addStretch(1)
 
         scroll.setWidget(body)
         root.addWidget(scroll, 1)
@@ -266,32 +279,9 @@ class DeviceConfigDialog(QDialog):
         self._select_device(device.id)
 
 
-
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
-        QTimer.singleShot(0, self._spread_measurement_rows)
-
-    def _spread_measurement_rows(self) -> None:
-        """Use the column surplus as row breathing room, not as a white band.
-
-        The left column is a little taller than 测量, so that card is stretched
-        to keep the two bottoms level.  Spreading the surplus across the rows
-        fills it with air instead of leaving an empty strip at the bottom.
-        """
-        if getattr(self, "_rows_spread", False):
-            return
-        self._rows_spread = True
-        grid = getattr(self, "_measure_grid", None)
-        card = getattr(self, "_measure_card", None)
-        if grid is None or card is None:
-            return
-        extra = card.height() - card.sizeHint().height()
-        rows = max(1, grid.rowCount() - 1)
-        if extra > 2:
-            add = min(6, extra // rows)
-            if add:
-                grid.setVerticalSpacing(grid.verticalSpacing() + add)
-
+        QTimer.singleShot(0, self._apply_column_layout)
 
     @staticmethod
     def _card_of(widget):
@@ -304,21 +294,44 @@ class DeviceConfigDialog(QDialog):
         return None
 
     def _sync_left_gap(self) -> None:
-        """Keep 数据来源 bottom level with 测量 bottom, nothing more."""
+        """Compact on both sides; the shorter column yields by growing 测量."""
         ident = getattr(self, "_identity_card", None)
         source = getattr(self, "_source_card", None)
         measure = getattr(self, "_measure_card", None)
         gap_item = getattr(self, "_left_gap", None)
-        if None in (ident, source, measure) or gap_item is None:
+        if None in (ident, source, measure):
             return
-        wanted = measure.height() - ident.height() - source.height()
-        wanted = max(8, wanted)
-        if gap_item.sizeHint().height() != wanted:
-            gap_item.changeSize(0, wanted, QSizePolicy.Minimum, QSizePolicy.Fixed)
+        gap_item_h = 0
+        if gap_item is not None and gap_item.sizeHint().height() != gap_item_h:
+            gap_item.changeSize(0, gap_item_h, QSizePolicy.Minimum,
+                                QSizePolicy.Fixed)
+        target = ident.sizeHint().height() + 8 + source.sizeHint().height()
+        if measure.minimumHeight() != target or measure.maximumHeight() != target:
+            measure.setFixedHeight(target)
 
-    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
-        super().resizeEvent(event)
+    def _apply_column_layout(self) -> None:
+        """Once: equalise the columns, then spend the surplus on row spacing."""
         self._sync_left_gap()
+        self._spread_measurement_rows()
+
+    def _spread_measurement_rows(self) -> None:
+        """Spend 测量's extra height on row spacing, not on an empty band."""
+        if getattr(self, "_rows_spread", False):
+            return
+        self._rows_spread = True
+        grid = getattr(self, "_measure_grid", None)
+        card = getattr(self, "_measure_card", None)
+        ident = getattr(self, "_identity_card", None)
+        source = getattr(self, "_source_card", None)
+        if grid is None or None in (card, ident, source):
+            return
+        target = ident.sizeHint().height() + 8 + source.sizeHint().height()
+        extra = target - card.sizeHint().height()
+        rows = max(1, grid.rowCount() - 1)
+        if extra > 2:
+            add = max(0, min(8, round(extra / rows)))
+            if add:
+                grid.setVerticalSpacing(grid.verticalSpacing() + add)
 
     # -- layout helpers -------------------------------------------------
     @staticmethod
