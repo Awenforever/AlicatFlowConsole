@@ -875,6 +875,51 @@ class IndicatorRipple(QWidget):
         painter.drawEllipse(self._center, grow, grow * 1.15)
 
 
+
+class MemoryChip(QWidget):
+    """Compact memory indicator for the status bar."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("memoryChip")
+        self.setFixedHeight(24)
+        self.setMinimumWidth(150)
+        self._used = 0.0
+        self._level = "ok"
+        self.setToolTip("内存占用")
+
+    def set_stats(self, used_mb: float, level: str, details: str = "") -> None:
+        self._used = float(used_mb or 0.0)
+        self._level = level or "ok"
+        if details:
+            self.setToolTip(details)
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        colour = {"ok": "#12B76A", "warn": "#F79009",
+                  "shed": "#EF6820", "exit": "#F04438"}.get(self._level, "#12B76A")
+        painter.setPen(QColor("#667085"))
+        painter.setFont(self.font())
+        painter.drawText(QRectF(0, 0, 34, self.height()),
+                         Qt.AlignLeft | Qt.AlignVCenter, "内存")
+        bar = QRectF(36, self.height() / 2 - 3, 40, 6)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#E7ECF3"))
+        painter.drawRoundedRect(bar, 3, 3)
+        ratio = max(0.0, min(1.0, self._used / 3000.0))
+        if ratio > 0:
+            painter.setBrush(QColor(colour))
+            painter.drawRoundedRect(
+                QRectF(bar.x(), bar.y(), max(3.0, bar.width() * ratio), bar.height()),
+                3, 3)
+        painter.setPen(QColor("#344054"))
+        painter.drawText(QRectF(82, 0, self.width() - 82, self.height()),
+                         Qt.AlignLeft | Qt.AlignVCenter,
+                         "{:.0f} MB".format(self._used))
+        painter.end()
+
 class SheetRail(QWidget):
     """Restrained round-cap mini-map: one short bar per sheet."""
 
@@ -3912,6 +3957,14 @@ class MainWindow(QMainWindow):
         self.statusBar().setSizeGripEnabled(False)
         self.statusBar().setFixedHeight(52)
         self.statusBar().addWidget(self.status_strip, 1)
+        self.memory_chip = MemoryChip()
+        self.memory_chip.setStyleSheet("background: transparent;")
+        self.statusBar().addPermanentWidget(self.memory_chip)
+        self._memory_timer = QTimer(self)
+        self._memory_timer.setInterval(3000)
+        self._memory_timer.timeout.connect(self._refresh_memory_chip)
+        self._memory_timer.start()
+        QTimer.singleShot(500, self._refresh_memory_chip)
         self.state_label = self.status_strip.state_label
         self.status_label = self.state_label
         self.condition_title = self.status_strip.condition_title
@@ -6983,7 +7036,8 @@ class MainWindow(QMainWindow):
         # reconnect afterwards.
         before = copy.deepcopy(self.cfg)
         dialog = SettingsDialog(self.cfg, self._available_columns, self,
-                                stats_provider=self._memory_summary)
+                                stats_provider=self._memory_summary,
+                                snapshot_for=self._last_snapshots.get)
         dialog.reset_buffers_requested.connect(self._reset_buffers)
         if not dialog.exec():
             return
@@ -7017,6 +7071,21 @@ class MainWindow(QMainWindow):
         self._update_actions()
         if will_reconnect:
             self.connect_clicked()
+
+    def _refresh_memory_chip(self) -> None:
+        """Keep the status-bar memory chip in step with the real usage."""
+        chip = getattr(self, "memory_chip", None)
+        if chip is None:
+            return
+        try:
+            stats = self._memory_summary()
+        except Exception:
+            return
+        used = float(stats.get("memory_mb", 0) or 0)
+        details = "当前 {:.0f} MB · 峰值 {:.0f} MB · 曲线 {} 点 · 日志 {} 行".format(
+            used, float(stats.get("peak_mb", 0) or 0),
+            stats.get("trend_points", 0), stats.get("log_rows", 0))
+        chip.set_stats(used, stats.get("level", "ok"), details)
 
     def open_diagnostics(self) -> None:
         dialog = DiagnosticsDialog(
