@@ -1460,6 +1460,9 @@ class AboutDialog(QDialog):
                 "font-size:11.5px; color:#1D2939; border:none;")
             path.setTextInteractionFlags(Qt.TextSelectableByMouse)
             path.setWordWrap(True)
+            # A wrapped label reports a height for its narrowest width, which
+            # made the whole card 200 px tall.  Pin a usable width instead.
+            path.setMinimumWidth(420)
             path.setToolTip(value)
             line.addWidget(path, 1)
             info_box.addLayout(line)
@@ -1473,18 +1476,11 @@ class AboutDialog(QDialog):
         info_box.addLayout(row)
         layout.addWidget(info)
 
-        safety = QLabel(
-            "本程序不是安全仪表，不能替代物理急停和硬件联锁。")
-        safety.setWordWrap(True)
-        safety.setStyleSheet(
-            "background:#FFF6ED; color:#B54708; border-radius:8px;"
-            " padding:7px 10px; font-size:12px;")
-        layout.addWidget(safety)
-
         buttons = QDialogButtonBox(QDialogButtonBox.Ok)
         buttons.button(QDialogButtonBox.Ok).setText("关闭")
         buttons.accepted.connect(self.accept)
         layout.addWidget(buttons)
+
 
 class DiagnosticsDialog(QDialog):
     """Live device/port/raw-frame inspection, not a static report."""
