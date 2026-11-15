@@ -302,6 +302,9 @@ def validate_config(cfg: AppConfig) -> tuple[list[str], list[str]]:
             continue
         if m.device_id not in device_ids:
             errors.append(f"映射引用了不存在的设备 {m.device_id}。")
+        if not m.column:
+            # No column = nothing is bound; unbound devices are not duplicates.
+            continue
         if m.column in seen_columns:
             # A source column belongs to exactly one device; two devices
             # reading the same column would both be driven by one number.
@@ -326,8 +329,6 @@ def validate_config(cfg: AppConfig) -> tuple[list[str], list[str]]:
         if not p.port and not (p.vid or p.pid or p.serial_number or p.description):
             warnings.append(f"串口 {p.id} 尚未指定 COM 口或 USB 匹配条件；连接前需要在设置里填写。")
 
-    if cfg.excel.layout not in ("blocked", "flat"):
-        errors.append("Excel layout 必须是 blocked 或 flat。")
     if cfg.safety.on_failure not in ("shut_all", "hold"):
         errors.append("失败策略必须是 shut_all 或 hold。")
     return errors, warnings

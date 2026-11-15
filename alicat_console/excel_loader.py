@@ -144,26 +144,48 @@ def _display_columns(headers_by_sheet: dict[str, list[str]]) -> list[tuple[str, 
     return columns
 
 
-def _detect_header_row(ws: Any) -> int:
-    """Best-effort header detection for workbooks without the old token."""
-    best_row = 0
-    best_score = 0
-    for row in range(1, min(ws.max_row, 40) + 1):
-        values = [_clean_text(ws.cell(row, c).value)
-                  for c in range(1, min(ws.max_column, 40) + 1)]
-        nonempty = [v for v in values if v]
-        if len(nonempty) < 2:
-            continue
-        # Header cells are usually short labels, while data rows contain
-        # numeric payloads.  Favour labels and the first strong candidate.
-        label_score = sum(
-            1 for v in nonempty
-            if not _as_float(v) and not v.startswith(("=", "0."))
-        )
-        score = label_score * 10 + len(nonempty)
-        if score > best_score:
-            best_row, best_score = row, score
-    return best_row
+def _detect_header_row(ws: Any) -> tuple[int, int]:
+    """Find (header_row, first_data_row) without assuming any layout.
+
+    A header row is the row just above the first row that carries a number.
+    If the very first row already has numbers the sheet has no header and the
+    data starts there.  Scanning stops at the first numeric row, so a notes
+    row further down can never steal the header (it has no data above it).
+    """
+    limit = min(ws.max_row, 400)
+    max_col = max(1, ws.max_column)
+    first_numeric = 0
+    for row in range(1, limit + 1):
+        for col in range(1, max_col + 1):
+            value = ws.cell(row, col).value
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                first_numeric = row
+                break
+        if first_numeric:
+            break
+    if not first_numeric:
+        return 1, 1
+    if first_numeric == 1:
+        return 0, 1
+    header_row = first_numeric
+    for row in range(first_numeric - 1, 0, -1):
+        values = [_clean_text(ws.cell(row, c).value) for c in range(1, max_col + 1)]
+        labels = [v for v in values if v]
+        has_number = any(_as_float(v) is not None for v in labels)
+        if len(labels) >= 2 and not has_number:
+            header_row = row
+            break
+    return header_row, max(header_row + 1, first_numeric)
+
+
+def _row_has_number(ws: Any, row: int, max_col: int) -> bool:
+    for col in range(1, max_col + 1):
+        value = ws.cell(row, col).value
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return True
+        if isinstance(value, str) and _as_float(value) is not None:
+            return True
+    return False
 
 
 def _find_header_rows(ws: Any, token: str) -> list[int]:
@@ -444,13 +466,13 @@ def _load_flat(wb: Any, selected: list[str], cfg: ExcelConfig,
 
     for sheet_name in selected:
         ws = wb[sheet_name]
-        header_row = max(1, int(cfg.header_row or 1))
+        header_row = int(cfg.header_row or 0)
         start_row = max(header_row + 1, int(cfg.data_start_row or 0))
         end_row = int(cfg.data_end_row) if cfg.data_end_row else ws.max_row
-        headers_by_sheet[sheet_name] = [
-            _header_value(ws, header_row, c)
-            for c in range(1, ws.max_column + 1)
-        ]
+        headers_by_sheet[sheet_name] = (
+            [_header_value(ws, header_row, c) for c in range(1, ws.max_column + 1)]
+            if header_row > 0 else [""] * ws.max_column
+        )
 
         for row in range(start_row, min(end_row, ws.max_row) + 1):
             raw_values: dict[str, float | None] = {}
@@ -475,7 +497,8 @@ def _load_flat(wb: Any, selected: list[str], cfg: ExcelConfig,
             # A condition is a row that actually carries a value in at least
             # one bound column; rows of headings or notes are not conditions,
             # whatever their layout.
-            if not row_has_data:
+            if not row_has_data and not _row_has_number(
+                    ws, row, ws.max_column):
                 continue
 
             # No configured column means no value: never fall back to A/B/C,
@@ -602,15 +625,12 @@ def _load_auto(wb: Any, selected: list[str], cfg: ExcelConfig,
     max_by_device: dict[str, float] = {}
     for sheet_name in selected:
         ws = wb[sheet_name]
-        header_row = _detect_header_row(ws)
-        if not header_row:
-            errors.append(f"工作表 {sheet_name} 无法识别表头行。")
-            continue
+        header_row, data_first = _detect_header_row(ws)
         sub = copy.deepcopy(cfg)
         sub.layout = "flat"
         sub.sheets = [sheet_name]
         sub.header_row = header_row
-        sub.data_start_row = header_row + 1
+        sub.data_start_row = data_first
         sub.data_end_row = None
         part = _load_flat(wb, [sheet_name], sub, source, devices)
         offset = len(conditions)

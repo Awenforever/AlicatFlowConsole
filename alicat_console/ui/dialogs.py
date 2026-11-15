@@ -1370,11 +1370,6 @@ class SettingsDialog(QDialog):
         new = copy.deepcopy(self.cfg)
         new.ports = ports
         new.devices = devices
-        new.excel.layout = self.layout_combo.currentData() or "blocked"
-        new.excel.header_token = self.header_token.text().strip() or "序号"
-        new.excel.header_row = self.header_row.value()
-        new.excel.data_start_row = self.start_row.value()
-        new.excel.data_end_row = self.end_row.value() or None
         new.excel.mappings = mappings
         new.safety.on_failure = str(self.failure_combo.currentData() or "shut_all")
         new.safety.poll_interval_ms = self.poll_ms.value()
