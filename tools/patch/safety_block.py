@@ -1,0 +1,60 @@
+    def _build_safety(self) -> QWidget:
+        w = QWidget()
+        layout = QVBoxLayout(w)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        card, box = self._card("保护策略", "写入前后程序的自我保护动作")
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        grid.setColumnMinimumWidth(0, 110)
+        grid.setColumnMinimumWidth(2, 110)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+
+        def field(row: int, column: int, label: str, widget: QWidget) -> None:
+            tag = QLabel(label)
+            tag.setObjectName("fieldLabel")
+            grid.addWidget(tag, row, column, Qt.AlignRight | Qt.AlignVCenter)
+            grid.addWidget(widget, row, column + 1)
+
+        self.failure_combo = FlatCombo()
+        self.failure_combo.addItem("全部关断（安全）", "shut_all")
+        self.failure_combo.addItem("保持当前设定", "hold")
+        idx = self.failure_combo.findData(self.cfg.safety.on_failure)
+        self.failure_combo.setCurrentIndex(max(0, idx))
+
+        self.poll_ms = QSpinBox()
+        self.poll_ms.setRange(100, 10000)
+        self.poll_ms.setSingleStep(50)
+        self.poll_ms.setSuffix(" ms")
+        self.poll_ms.setValue(self.cfg.safety.poll_interval_ms)
+
+        self.ramp = QDoubleSpinBox()
+        self.ramp.setRange(0, 60)
+        self.ramp.setDecimals(1)
+        self.ramp.setSuffix(" s")
+        self.ramp.setValue(self.cfg.safety.ramp_seconds)
+
+        self.tolerance = QDoubleSpinBox()
+        self.tolerance.setRange(0, 100)
+        self.tolerance.setDecimals(3)
+        self.tolerance.setSpecialValueText("自动")
+        self.tolerance.setValue(self.cfg.safety.verify_tolerance)
+
+        self.hard_shut = FlatCombo()
+        self.hard_shut.addItem("是，同时关阀", "yes")
+        self.hard_shut.addItem("否，只设零", "no")
+        self.hard_shut.setCurrentIndex(0 if self.cfg.safety.hard_shut else 1)
+
+        field(0, 0, "失败策略", self.failure_combo)
+        field(0, 2, "轮询间隔", self.poll_ms)
+        field(1, 0, "斜坡时间", self.ramp)
+        field(1, 2, "回读容差", self.tolerance)
+        field(2, 0, "Shut 时关阀", self.hard_shut)
+        box.addLayout(grid)
+        box.addWidget(QLabel(
+            "回读容差填“自动”时取 max(0.01, 0.1% 量程)；关阀后下一次应用会自动发 C 取消 hold。"))
+        layout.addWidget(card)
+        layout.addStretch(1)
+        return w

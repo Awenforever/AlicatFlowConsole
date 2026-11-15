@@ -131,7 +131,7 @@ class CardInteractionTests(unittest.TestCase):
         row = card._top_row
         self.assertFalse(card.settings_btn.isHidden())
         self.assertFalse(card.source_btn.isHidden())
-        self.assertEqual(card.settings_btn.toolTip(), "设备设置")
+        self.assertIn("设备设置", card.settings_btn.toolTip())
 
     def test_edit_ring_never_touches_the_stylesheet(self):
         card = self.make()

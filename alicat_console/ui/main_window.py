@@ -2363,7 +2363,7 @@ class DeviceCard(QFrame):
         self.settings_btn.setFixedSize(20, 20)
         self.settings_btn.setAutoRaise(True)
         self.settings_btn.setCursor(Qt.PointingHandCursor)
-        self.settings_btn.setToolTip("设备设置")
+        self.settings_btn.setToolTip("设备设置（这台流量计）")
         self.settings_btn.setStyleSheet(
             "QToolButton#cardAction { border:none; background:transparent;"
             " border-radius:5px; padding:0; }"
@@ -3542,8 +3542,10 @@ class MainWindow(QMainWindow):
         self.action_scan = QAction("扫描设备", self)
         self.action_scan.setIcon(icon("scan", "#2563EB"))
         self.action_scan.triggered.connect(self.scan_devices)
-        self.action_settings = QAction("设置", self)
+        self.action_settings = QAction("全局设置", self)
         self.action_settings.setIcon(icon("settings", "#475467"))
+        self.action_settings.setToolTip("串口、Excel、安全、显示、运行（应用级设置）")
+        self.action_settings.setStatusTip("打开全局设置")
         self.action_settings.triggered.connect(self.open_settings)
         self.action_diag = QAction("诊断", self)
         self.action_diag.setIcon(icon("diagnostics", "#0E7490"))

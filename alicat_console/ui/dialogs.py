@@ -31,7 +31,7 @@ from ..transport import list_serial_port_info
 from .components import ShiftWheelFilter, use_rounded_scrollbars
 from .icons import icon
 from .theme import POPUP_STYLE, device_color, draw_flat_check, tint
-from .device_dialog import DeviceConfigDialog  # noqa: E402  (new modal)
+from .device_dialog import DeviceConfigDialog, FlatCombo  # noqa: E402
 
 
 def _item(text: Any, editable: bool = True) -> QTableWidgetItem:
@@ -421,6 +421,11 @@ class SettingsDialog(QDialog):
             }
             QLabel#cardTitle { font-size: 12.5px; font-weight: 700; color: #101828; }
             QLabel#cardHint { font-size: 11px; color: #98A2B3; }
+            QLabel#fieldLabel { font-size: 11.5px; color: #475467; }
+            QLabel#readbackValue {
+                font-family: 'Cascadia Mono', 'Consolas', monospace;
+                font-size: 12.5px; font-weight: 600; color: #1D2939;
+            }
             QTabBar { background: transparent; }
             QTabBar::tab {
                 background: transparent; color: #667085; border: none;
@@ -496,64 +501,68 @@ class SettingsDialog(QDialog):
     # ------------------------------------------------------------------
     def _build_runtime(self) -> QWidget:
         """Live memory and buffer state, plus the operator's reset switch."""
-        page = QWidget(self)
-        column = QVBoxLayout(page)
-        column.setContentsMargins(16, 16, 16, 16)
-        column.setSpacing(10)
+        w = QWidget()
+        layout = QVBoxLayout(w)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
         stats = (self._stats_provider or (lambda: {}))()
-        rows = [
-            ("当前内存", f"{stats.get('memory_mb', 0):.0f} MB"
-             f"（工作集 {stats.get('working_set_mb', 0):.0f} MB）"),
-            ("本次峰值", f"{stats.get('peak_mb', 0):.0f} MB"),
-            ("内存状态", {"ok": "正常", "warn": "偏高（已降频）",
-                          "shed": "过高（已停止曲线采集）",
-                          "exit": "超限"}.get(stats.get("level"), "正常")),
-            ("曲线点数", f"{stats.get('trend_points', 0)} 点"),
-            ("日志条数", f"{stats.get('log_rows', 0)} 行"),
-            ("轮询周期", f"{stats.get('poll_ms', 0)} ms"),
-        ]
+        level_text = {"ok": "正常", "warn": "偏高（已降频）",
+                      "shed": "过高（已停止曲线采集）",
+                      "exit": "超限"}.get(stats.get("level"), "正常")
+        card, box = self._card("运行状态", "本进程的内存与缓冲")
         grid = QGridLayout()
-        grid.setHorizontalSpacing(18)
-        grid.setVerticalSpacing(8)
-        for row, (label, value) in enumerate(rows):
-            key = QLabel(label)
-            key.setStyleSheet("color:#667085; font-size:11px;")
-            val = QLabel(str(value))
-            val.setStyleSheet(
-                "color:#101828; font-size:12px;"
-                " font-family:'Cascadia Mono','Consolas',monospace;"
-            )
-            grid.addWidget(key, row, 0)
-            grid.addWidget(val, row, 1)
-        grid.setColumnStretch(2, 1)
-        column.addLayout(grid)
-        hint = QLabel(
-            "超过 1.5 GB 记一条告警并把轮询降到 1 Hz；超过 2.5 GB 停止曲线采集"
-            "并裁剪缓存；超过 3 GB 写入诊断文件后退出。"
-        )
-        hint.setWordWrap(True)
-        hint.setStyleSheet("color:#98A2B3; font-size:10.5px;")
-        column.addWidget(hint)
-        reset = QPushButton("重置缓冲", page)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        rows = [
+            ("当前内存", "{:.0f} MB".format(stats.get("memory_mb", 0)),
+             "本次峰值", "{:.0f} MB".format(stats.get("peak_mb", 0))),
+            ("工作集", "{:.0f} MB".format(stats.get("working_set_mb", 0)),
+             "轮询周期", "{} ms".format(stats.get("poll_ms", 0))),
+            ("曲线点数", str(stats.get("trend_points", 0)),
+             "日志条数", str(stats.get("log_rows", 0))),
+            ("内存状态", level_text, "", ""),
+        ]
+        for row, (k1, v1, k2, v2) in enumerate(rows):
+            for column, (key, value) in enumerate(((k1, v1), (k2, v2))):
+                if not key:
+                    continue
+                tag = QLabel(key)
+                tag.setObjectName("fieldLabel")
+                val = QLabel(str(value))
+                val.setObjectName("readbackValue")
+                grid.addWidget(tag, row, column * 2, Qt.AlignLeft | Qt.AlignVCenter)
+                grid.addWidget(val, row, column * 2 + 1)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+        box.addLayout(grid)
+        box.addWidget(QLabel(
+            "超过 1.5 GB 记一条告警并把轮询降到 1 Hz；超过 2.5 GB 停止曲线采集。"))
+
+        reset = QPushButton("重置缓冲")
         reset.setToolTip("清空曲线历史与日志视图，内存状态回到正常")
         reset.clicked.connect(self.reset_buffers_requested.emit)
         row_box = QHBoxLayout()
         row_box.addWidget(reset)
         row_box.addStretch(1)
-        column.addLayout(row_box)
-        column.addStretch(1)
-        return page
+        box.addLayout(row_box)
+        layout.addWidget(card)
+        layout.addStretch(1)
+        return w
 
     def _build_devices(self) -> QWidget:
         w = QWidget()
         layout = QVBoxLayout(w)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        card, box = self._card(
+            "设备总览", "只做总览与增删；单台参数请到卡片右上角齿轮")
         top = QHBoxLayout()
         add = QPushButton("添加设备")
         remove = QPushButton("删除设备")
         top.addWidget(add)
         top.addWidget(remove)
         top.addStretch(1)
-        layout.addLayout(top)
+        box.addLayout(top)
 
         self.device_table = QTableWidget(0, 11)
         use_rounded_scrollbars(self.device_table)
@@ -584,7 +593,7 @@ class SettingsDialog(QDialog):
         header.setSectionResizeMode(1, QHeaderView.Stretch)
         for column in (2, 3, 4, 5, 6, 7, 8, 9, 10):
             header.setSectionResizeMode(column, QHeaderView.Fixed)
-        layout.addWidget(self.device_table)
+        box.addWidget(self.device_table)
 
         def add_device() -> None:
             new = self._new_device()
@@ -619,8 +628,9 @@ class SettingsDialog(QDialog):
             "右上角的齿轮里改。新增/删除只改软件配置，不会改设备。"
         )
         info.setWordWrap(True)
-        info.setStyleSheet("color:#666;")
-        layout.addWidget(info)
+        info.setObjectName("cardHint")
+        box.addWidget(info)
+        layout.addWidget(card, 1)
         return w
 
     def _append_device_row(self, d: DeviceConfig) -> None:
@@ -797,7 +807,7 @@ class SettingsDialog(QDialog):
         form.setColumnMinimumWidth(2, 96)
         form.setColumnStretch(1, 1)
         form.setColumnStretch(3, 1)
-        self.layout_combo = QComboBox()
+        self.layout_combo = FlatCombo()
         self.layout_combo.addItem("自动识别（推荐）", "auto")
         self.layout_combo.addItem("分块表（blocked）", "blocked")
         self.layout_combo.addItem("扁平表（flat）", "flat")
@@ -903,7 +913,7 @@ class SettingsDialog(QDialog):
         assoc_item.setCheckState(Qt.Checked if m.associated else Qt.Unchecked)
         assoc_item.setToolTip("勾选后才参与应用")
         self.mapping_table.setItem(row, 1, assoc_item)
-        combo = QComboBox()
+        combo = FlatCombo()
         choices = list(self.available_columns)
         if m.column not in [c[0] for c in choices]:
             choices.append((m.column, m.header or m.column))
@@ -942,50 +952,102 @@ class SettingsDialog(QDialog):
 
     def _build_display(self) -> QWidget:
         w = QWidget()
-        form = QFormLayout(w)
+        layout = QVBoxLayout(w)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        card, box = self._card("视图", "列表与网格共用的显示规则")
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        grid.setColumnMinimumWidth(0, 110)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+
+        def field(row: int, column: int, label: str, widget: QWidget) -> None:
+            tag = QLabel(label)
+            tag.setObjectName("fieldLabel")
+            grid.addWidget(tag, row, column, Qt.AlignRight | Qt.AlignVCenter)
+            grid.addWidget(widget, row, column + 1)
+
         self.gauge_tolerance = QDoubleSpinBox()
         self.gauge_tolerance.setRange(0.1, 50.0)
         self.gauge_tolerance.setDecimals(1)
         self.gauge_tolerance.setSuffix(" %")
         self.gauge_tolerance.setValue(self.cfg.ui_gauge_tolerance_pct)
-        form.addRow("实际/设定容差", self.gauge_tolerance)
+
         self.trend_window = QSpinBox()
         self.trend_window.setRange(20, 300)
-        self.trend_window.setSuffix(" 秒")
+        self.trend_window.setSuffix(" s")
         self.trend_window.setValue(int(self.cfg.ui_trend_window_s))
-        form.addRow("趋势时间窗口", self.trend_window)
-        note = QLabel(
-            "列表视图的满刻度是流量计满量程，不是设定值；设定值显示为游标。"
-            "实际值在容差内使用设备身份色，容差外转为暗淡设备色，告警才用红色。"
-            "网格视图的半圆仪表使用同一规则。"
-        )
-        note.setWordWrap(True)
-        note.setStyleSheet("color:#667085;")
-        form.addRow(note)
+
+        field(0, 0, "实际/设定容差", self.gauge_tolerance)
+        field(0, 2, "趋势时间窗口", self.trend_window)
+        box.addLayout(grid)
+        box.addWidget(QLabel(
+            "满刻度假定为流量计满量程；实际值在容差内用设备身份色，超出时变暗，只有告警才用红色。"))
+        layout.addWidget(card)
+        layout.addStretch(1)
         return w
 
     def _build_safety(self) -> QWidget:
         w = QWidget()
-        form = QFormLayout(w)
-        self.failure_combo = QComboBox()
-        self.failure_combo.addItems(["shut_all", "hold"])
-        self.failure_combo.setCurrentText(self.cfg.safety.on_failure)
-        self.poll_ms = QSpinBox(); self.poll_ms.setRange(100, 10000); self.poll_ms.setValue(self.cfg.safety.poll_interval_ms)
-        self.ramp = QDoubleSpinBox(); self.ramp.setRange(0, 60); self.ramp.setDecimals(1); self.ramp.setValue(self.cfg.safety.ramp_seconds)
-        self.tolerance = QDoubleSpinBox(); self.tolerance.setRange(0, 100); self.tolerance.setDecimals(3); self.tolerance.setValue(self.cfg.safety.verify_tolerance)
-        self.hard_shut = QComboBox(); self.hard_shut.addItems(["否", "是"]); self.hard_shut.setCurrentText("是" if self.cfg.safety.hard_shut else "否")
-        form.addRow("失败策略", self.failure_combo)
-        form.addRow("轮询间隔 (ms)", self.poll_ms)
-        form.addRow("斜坡时间 (s)", self.ramp)
-        form.addRow("回读容差 (0=自动)", self.tolerance)
-        form.addRow("Shut 时同时 HC 关阀", self.hard_shut)
-        note = QLabel(
-            "推荐：失败策略 shut_all；容差 0 表示自动取 max(0.01, 0.1% 量程)。"
-            "HC 关阀后，下一次应用会自动发 C 取消 hold。"
-        )
-        note.setWordWrap(True)
-        note.setStyleSheet("color:#666;")
-        form.addRow(note)
+        layout = QVBoxLayout(w)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        card, box = self._card("保护策略", "写入前后程序的自我保护动作")
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        grid.setColumnMinimumWidth(0, 110)
+        grid.setColumnMinimumWidth(2, 110)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+
+        def field(row: int, column: int, label: str, widget: QWidget) -> None:
+            tag = QLabel(label)
+            tag.setObjectName("fieldLabel")
+            grid.addWidget(tag, row, column, Qt.AlignRight | Qt.AlignVCenter)
+            grid.addWidget(widget, row, column + 1)
+
+        self.failure_combo = FlatCombo()
+        self.failure_combo.addItem("全部关断（安全）", "shut_all")
+        self.failure_combo.addItem("保持当前设定", "hold")
+        idx = self.failure_combo.findData(self.cfg.safety.on_failure)
+        self.failure_combo.setCurrentIndex(max(0, idx))
+
+        self.poll_ms = QSpinBox()
+        self.poll_ms.setRange(100, 10000)
+        self.poll_ms.setSingleStep(50)
+        self.poll_ms.setSuffix(" ms")
+        self.poll_ms.setValue(self.cfg.safety.poll_interval_ms)
+
+        self.ramp = QDoubleSpinBox()
+        self.ramp.setRange(0, 60)
+        self.ramp.setDecimals(1)
+        self.ramp.setSuffix(" s")
+        self.ramp.setValue(self.cfg.safety.ramp_seconds)
+
+        self.tolerance = QDoubleSpinBox()
+        self.tolerance.setRange(0, 100)
+        self.tolerance.setDecimals(3)
+        self.tolerance.setSpecialValueText("自动")
+        self.tolerance.setValue(self.cfg.safety.verify_tolerance)
+
+        self.hard_shut = FlatCombo()
+        self.hard_shut.addItem("是，同时关阀", "yes")
+        self.hard_shut.addItem("否，只设零", "no")
+        self.hard_shut.setCurrentIndex(0 if self.cfg.safety.hard_shut else 1)
+
+        field(0, 0, "失败策略", self.failure_combo)
+        field(0, 2, "轮询间隔", self.poll_ms)
+        field(1, 0, "斜坡时间", self.ramp)
+        field(1, 2, "回读容差", self.tolerance)
+        field(2, 0, "Shut 时关阀", self.hard_shut)
+        box.addLayout(grid)
+        box.addWidget(QLabel(
+            "回读容差填“自动”时取 max(0.01, 0.1% 量程)；关阀后下一次应用会自动发 C 取消 hold。"))
+        layout.addWidget(card)
+        layout.addStretch(1)
         return w
 
     # ------------------------------------------------------------------
@@ -1076,11 +1138,11 @@ class SettingsDialog(QDialog):
         new.excel.sequence_column = self.sequence_col.text().strip().upper()
         new.excel.condition_id_column = self.condition_col.text().strip().upper()
         new.excel.mappings = mappings
-        new.safety.on_failure = self.failure_combo.currentText()
+        new.safety.on_failure = str(self.failure_combo.currentData() or "shut_all")
         new.safety.poll_interval_ms = self.poll_ms.value()
         new.safety.ramp_seconds = self.ramp.value()
         new.safety.verify_tolerance = self.tolerance.value()
-        new.safety.hard_shut = self.hard_shut.currentText() == "是"
+        new.safety.hard_shut = str(self.hard_shut.currentData()) == "yes"
         new.ui_gauge_tolerance_pct = self.gauge_tolerance.value()
         new.ui_trend_window_s = float(self.trend_window.value())
         return new
