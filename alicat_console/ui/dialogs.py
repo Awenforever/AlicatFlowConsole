@@ -442,6 +442,18 @@ class SettingsDialog(QDialog):
                 background: #FFFFFF; border: 1px solid #EAECF0;
                 border-radius: 10px;
             }
+            QLabel#dashColumn { font-size: 10.5px; color: #98A2B3; }
+            QLabel#dashName { font-size: 12px; color: #101828; font-weight: 600; }
+            QLabel#dashValue { font-size: 11.5px; color: #475467; }
+            QLabel#dashWarn { font-size: 11.5px; color: #B54708; font-weight: 600; }
+            QFrame#dashRow { background: transparent; border: none;
+                             border-bottom: 1px solid #F2F4F7; }
+            QPushButton#dashAction {
+                background: #FFFFFF; border: 1px solid #D0D5DD;
+                border-radius: 7px; padding: 2px 8px; font-size: 11px;
+                color: #344054;
+            }
+            QPushButton#dashAction:hover { background: #F2F4F7; }
             QPushButton#deviceChipCard {
                 text-align: left; padding: 5px 12px; font-size: 11.5px;
                 color: #475467; background: #F8FAFC;
@@ -594,7 +606,12 @@ class SettingsDialog(QDialog):
         return w
 
     def _build_dashboard(self) -> QFrame:
-        """Permanent device strip: context for every settings page."""
+        """Permanent configuration summary for the devices, above the tabs.
+
+        In a settings window the operator needs three facts per channel: which
+        device it is, whether it is online, and whether it is bound to an Excel
+        column.  Live flow values belong to the main window, not here.
+        """
         card = QFrame()
         card.setObjectName("dashboardStrip")
         row = QVBoxLayout(card)
@@ -602,7 +619,7 @@ class SettingsDialog(QDialog):
         row.setSpacing(6)
         head = QHBoxLayout()
         head.setSpacing(8)
-        title = QLabel("设备")
+        title = QLabel("设备与数据源")
         title.setObjectName("cardTitle")
         head.addWidget(title)
         self._dash_hint = QLabel("")
@@ -615,10 +632,28 @@ class SettingsDialog(QDialog):
         head.addWidget(add)
         head.addWidget(remove)
         row.addLayout(head)
-        self._dash_row = QHBoxLayout()
-        self._dash_row.setSpacing(6)
-        row.addLayout(self._dash_row)
-        self._dash_cards: list[QPushButton] = []
+
+        columns = ("设备", "Unit", "串口", "来源列", "满量程", "状态", "")
+        header = QHBoxLayout()
+        header.setSpacing(10)
+        for index, name in enumerate(columns):
+            label = QLabel(name)
+            label.setObjectName("dashColumn")
+            if index == 0:
+                header.addWidget(label, 1)
+            elif index == len(columns) - 1:
+                label.setFixedWidth(56)
+                header.addWidget(label)
+            else:
+                label.setFixedWidth(84)
+                header.addWidget(label)
+        row.addLayout(header)
+
+        self._dash_rows_layout = QVBoxLayout()
+        self._dash_rows_layout.setContentsMargins(0, 0, 0, 0)
+        self._dash_rows_layout.setSpacing(0)
+        row.addLayout(self._dash_rows_layout)
+        self._dash_rows: list[QWidget] = []
 
         def add_device() -> None:
             fn = getattr(self, "_add_device_fn", None)
@@ -638,64 +673,74 @@ class SettingsDialog(QDialog):
         return card
 
     def _refresh_dashboard(self) -> None:
-        while self._dash_row.count():
-            item = self._dash_row.takeAt(0)
+        while self._dash_rows_layout.count():
+            item = self._dash_rows_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
-        self._dash_cards = []
+        self._dash_rows = []
         table = getattr(self, "device_table", None)
         if table is None:
             return
         mappings = {m.device_id: m for m in self.cfg.excel.mappings}
+        bound = 0
+        online = 0
         for row in range(table.rowCount()):
             def text(col: int) -> str:
                 item = table.item(row, col)
                 return item.text() if item else ""
             device_id = text(0)
-            label = text(1) or device_id
-            unit_id = text(4) or "?"
-            port = text(3) or "—"
-            unit = text(5) or ""
-            full_scale = text(6) or "—"
             mapping = mappings.get(device_id)
-            column = (mapping.column if mapping else "") or "未绑定"
-            if not self.available_columns:
-                # No workbook open: do not advertise a remembered binding as if
-                # the column had been detected.
-                column = "未加载"
+            is_bound = bool(mapping and mapping.associated and mapping.column)
+            bound += 1 if is_bound else 0
             snap = None
             if self._snapshot_for is not None:
                 try:
                     snap = self._snapshot_for(device_id)
                 except Exception:
                     snap = None
-            online = bool(getattr(snap, "online", False)) if snap is not None else False
-            mark = "●" if online else "○"
-            if online:
-                actual = getattr(snap, "mass_flow", None)
-                target = getattr(snap, "setpoint", None)
-                live = "{} / {} {}".format(
-                    "—" if actual is None else "{:.1f}".format(actual),
-                    "—" if target is None else "{:.1f}".format(target), unit)
-            else:
-                live = "未连接"
-            chip = QPushButton()
-            chip.setObjectName("deviceChipCard")
-            chip.setCursor(Qt.PointingHandCursor)
-            chip.setCheckable(True)
-            chip.setText("{} {} · {}\n{}\n{} · 满量程 {} {}".format(
-                mark, label, unit_id, live, "来源列 " + column, full_scale, unit))
-            chip.setToolTip("{}\n点击打开这台设备的设备设置".format(label))
-            chip.clicked.connect(
-                lambda _checked=False, dev=device_id: self._edit_device(dev))
-            self._dash_row.addWidget(chip)
-            self._dash_cards.append(chip)
-        self._dash_row.addStretch(1)
-        count = table.rowCount()
-        self._dash_hint.setText("共 {} 台 · 点卡片直接修改该设备".format(count))
-        self._dash_remove_btn.setEnabled(count > 1)
+            is_online = bool(getattr(snap, "online", False))
+            online += 1 if is_online else 0
+            row_widget = self._dashboard_row(
+                row, device_id, text, mapping, is_bound, is_online)
+            self._dash_rows_layout.addWidget(row_widget)
+            self._dash_rows.append(row_widget)
+        total = table.rowCount()
+        self._dash_hint.setText(
+            "{} 台 · 已绑定来源列 {} · 在线 {}".format(total, bound, online))
+        self._dash_remove_btn.setEnabled(total > 1)
 
+    def _dashboard_row(self, row: int, device_id: str, text, mapping,
+                       is_bound: bool, is_online: bool) -> QWidget:
+        holder = QFrame()
+        holder.setObjectName("dashRow")
+        line = QHBoxLayout(holder)
+        line.setContentsMargins(8, 6, 8, 6)
+        line.setSpacing(10)
+        name = QLabel(text(1) or device_id)
+        name.setObjectName("dashName")
+        line.addWidget(name, 1)
+        cells = (
+            (84, text(4) or "?"),
+            (84, text(3) or "—"),
+            (84, mapping.column if is_bound else "未绑定"),
+            (84, "{} {}".format(text(6) or "—", text(5) or "").strip()),
+            (84, "在线" if is_online else "离线"),
+        )
+        for width, value in cells:
+            label = QLabel(str(value))
+            label.setObjectName("dashValue" if not (width == 84 and value == "未绑定")
+                                else "dashWarn")
+            label.setFixedWidth(width)
+            line.addWidget(label)
+        edit = QPushButton("设置")
+        edit.setObjectName("dashAction")
+        edit.setFixedWidth(56)
+        edit.setCursor(Qt.PointingHandCursor)
+        edit.clicked.connect(lambda _checked=False, dev=device_id: self._edit_device(dev))
+        line.addWidget(edit)
+        holder.mousePressEvent = lambda _event, r=row: self._select_dashboard_row(r)
+        return holder
     def _edit_device(self, device_id: str) -> None:
         """Open the per-device dialog for one card and apply its result."""
         device = next((d for d in self.cfg.devices if d.id == device_id), None)
@@ -750,8 +795,10 @@ class SettingsDialog(QDialog):
         if table is None or not (0 <= row < table.rowCount()):
             return
         table.selectRow(row)
-        for index, chip in enumerate(self._dash_cards):
-            chip.setChecked(index == row)
+        for index, widget in enumerate(getattr(self, "_dash_rows", [])):
+            widget.setStyleSheet(
+                "QFrame { background: #EFF4FF; border: none;"
+                " border-bottom: 1px solid #F2F4F7; }" if index == row else "")
 
     # ------------------------------------------------------------------
     def _build_devices(self) -> QWidget:
