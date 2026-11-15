@@ -359,7 +359,7 @@ class SettingsDialog(QDialog):
                  parent=None, stats_provider=None):
         super().__init__(parent)
         self._stats_provider = stats_provider
-        self.setWindowTitle("设置 — 设备、串口、Excel 映射")
+        self.setWindowTitle("全局设置")
         self.resize(1080, 740)
         self.cfg = copy.deepcopy(cfg)
         self.available_columns = available_columns or [
@@ -385,7 +385,7 @@ class SettingsDialog(QDialog):
             self.tabs.addTab(title)
         self.tabs.currentChanged.connect(self.stack.setCurrentIndex)
 
-        header = QLabel("设置")
+        header = QLabel("全局设置")
         header.setObjectName("dlgTitle")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 12, 16, 10)
@@ -415,6 +415,12 @@ class SettingsDialog(QDialog):
         return """
             QDialog { background: #F6F8FB; }
             QLabel#dlgTitle { font-size: 17px; font-weight: 700; color: #101828; }
+            QFrame#settingsCard {
+                background: #FFFFFF; border: 1px solid #EAECF0;
+                border-radius: 10px;
+            }
+            QLabel#cardTitle { font-size: 12.5px; font-weight: 700; color: #101828; }
+            QLabel#cardHint { font-size: 11px; color: #98A2B3; }
             QTabBar { background: transparent; }
             QTabBar::tab {
                 background: transparent; color: #667085; border: none;
@@ -443,6 +449,10 @@ class SettingsDialog(QDialog):
                 border-radius: 7px; padding: 4px 8px; min-height: 20px;
                 font-size: 12px; color: #101828;
             }
+            QSpinBox::up-button, QSpinBox::down-button,
+            QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
+                width: 0px; height: 0px; border: none;
+            }
             QTextEdit, QPlainTextEdit, QListWidget {
                 background: #FFFFFF; border: 1px solid #EAECF0;
                 border-radius: 10px; padding: 8px; font-size: 11px;
@@ -461,6 +471,27 @@ class SettingsDialog(QDialog):
                 font-weight: 600;
             }
         """
+
+
+    def _card(self, title: str, hint: str = "") -> tuple:
+        """A white card with a title line, for the per-page layouts."""
+        card = QFrame()
+        card.setObjectName("settingsCard")
+        box = QVBoxLayout(card)
+        box.setContentsMargins(14, 10, 14, 12)
+        box.setSpacing(8)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        name = QLabel(title)
+        name.setObjectName("cardTitle")
+        head.addWidget(name)
+        if hint:
+            note = QLabel(hint)
+            note.setObjectName("cardHint")
+            head.addWidget(note)
+        head.addStretch(1)
+        box.addLayout(head)
+        return card, box
 
     # ------------------------------------------------------------------
     def _build_runtime(self) -> QWidget:
@@ -646,15 +677,11 @@ class SettingsDialog(QDialog):
     def _build_ports(self) -> QWidget:
         w = QWidget()
         layout = QVBoxLayout(w)
-        top = QHBoxLayout()
-        add = QPushButton("添加串口")
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        add = QPushButton("添加串口组")
         remove = QPushButton("删除选中")
-        refresh = QPushButton("从系统刷新候选")
-        top.addWidget(add)
-        top.addWidget(remove)
-        top.addWidget(refresh)
-        top.addStretch(1)
-        layout.addLayout(top)
+        refresh = QPushButton("刷新系统串口")
 
         self.port_table = QTableWidget(len(self.cfg.ports), 6)
         self.port_table.setHorizontalHeaderLabels([
@@ -669,8 +696,20 @@ class SettingsDialog(QDialog):
             self.port_table.setItem(row, 4, _item(p.pid))
             self.port_table.setItem(row, 5, _item(p.serial_number))
         self.port_table.resizeColumnsToContents()
-        self.port_table.setMaximumHeight(140)
-        layout.addWidget(self.port_table)
+        self.port_table.setMinimumHeight(96)
+        self.port_table.setMaximumHeight(160)
+
+        configured_card, configured_box = self._card(
+            "已配置串口", "每台设备在自己的设置里挑一个串口组")
+        ports_bar = QHBoxLayout()
+        ports_bar.addWidget(add)
+        ports_bar.addWidget(remove)
+        ports_bar.addStretch(1)
+        configured_box.addWidget(self.port_table)
+        configured_box.addLayout(ports_bar)
+        configured_box.addWidget(QLabel(
+            "COM 留空 = 按 VID/PID/序列号自动匹配；波特率默认 19200。"))
+        layout.addWidget(configured_card)
 
         # The system list is a table, not a text dump: one row per port reads
         # far better than a wall of hardware IDs.
@@ -685,8 +724,33 @@ class SettingsDialog(QDialog):
         candidate_header.setSectionResizeMode(1, QHeaderView.Stretch)
         for column in (0, 2, 3):
             candidate_header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
-        self.port_candidates.setMaximumHeight(170)
-        layout.addWidget(self.port_candidates)
+        self.port_candidates.setMinimumHeight(110)
+        self.port_candidates.setMaximumHeight(180)
+
+        detected_card, detected_box = self._card(
+            "系统检测到的串口", "选中一行，再点右侧按钮填进已配置串口")
+        use_btn = QPushButton("用作选中串口的 COM")
+        detected_bar = QHBoxLayout()
+        detected_bar.addWidget(refresh)
+        detected_bar.addWidget(use_btn)
+        detected_bar.addStretch(1)
+        detected_box.addWidget(self.port_candidates)
+        detected_box.addLayout(detected_bar)
+        layout.addWidget(detected_card)
+        layout.addStretch(1)
+
+        def use_detected() -> None:
+            source_row = self.port_candidates.currentRow()
+            target_row = self.port_table.currentRow()
+            if source_row < 0 or target_row < 0:
+                QMessageBox.information(
+                    self, "填入串口", "先在上表选中要改的串口组，再在下表选中实际端口。")
+                return
+            device = self.port_candidates.item(source_row, 0)
+            if device is not None and device.text():
+                self.port_table.setItem(target_row, 1, _item(device.text()))
+
+        use_btn.clicked.connect(use_detected)
 
         def refresh_ports() -> None:
             infos = list_serial_port_info()
@@ -722,7 +786,17 @@ class SettingsDialog(QDialog):
     def _build_excel(self) -> QWidget:
         w = QWidget()
         layout = QVBoxLayout(w)
-        form = QFormLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        parse_card, parse_box = self._card(
+            "文件与解析", "这里的设置决定表头和数据的识别方式")
+        form = QGridLayout()
+        form.setHorizontalSpacing(10)
+        form.setVerticalSpacing(6)
+        form.setColumnMinimumWidth(0, 96)
+        form.setColumnMinimumWidth(2, 96)
+        form.setColumnStretch(1, 1)
+        form.setColumnStretch(3, 1)
         self.layout_combo = QComboBox()
         self.layout_combo.addItem("自动识别（推荐）", "auto")
         self.layout_combo.addItem("分块表（blocked）", "blocked")
@@ -739,16 +813,30 @@ class SettingsDialog(QDialog):
         self.mixture_col = QLineEdit(self.cfg.excel.mixture_column)
         self.sequence_col = QLineEdit(self.cfg.excel.sequence_column)
         self.condition_col = QLineEdit(self.cfg.excel.condition_id_column)
-        form.addRow("布局", self.layout_combo)
-        form.addRow("表头标记", self.header_token)
-        form.addRow("表头行（flat）", self.header_row)
-        form.addRow("数据起始行（flat）", self.start_row)
-        form.addRow("数据结束行（0=自动）", self.end_row)
-        form.addRow("压力列", self.pressure_col)
-        form.addRow("配比列", self.mixture_col)
-        form.addRow("序号列", self.sequence_col)
-        form.addRow("工况 ID 列（可选）", self.condition_col)
-        layout.addLayout(form)
+        def field(row: int, column: int, label: str, widget: QWidget) -> None:
+            tag = QLabel(label)
+            tag.setObjectName("fieldLabel")
+            form.addWidget(tag, row, column, Qt.AlignRight | Qt.AlignVCenter)
+            form.addWidget(widget, row, column + 1)
+
+        field(0, 0, "布局", self.layout_combo)
+        field(0, 2, "表头标记", self.header_token)
+        field(1, 0, "表头行", self.header_row)
+        field(1, 2, "数据起始行", self.start_row)
+        field(2, 0, "数据结束行", self.end_row)
+        field(2, 2, "压力列", self.pressure_col)
+        field(3, 0, "配比列", self.mixture_col)
+        field(3, 2, "序号列", self.sequence_col)
+        field(4, 0, "工况 ID 列", self.condition_col)
+        path = QLabel(self.cfg.excel.path or "尚未打开 Excel 文件")
+        path.setObjectName("cardHint")
+        path.setWordWrap(True)
+        parse_box.addWidget(path)
+        parse_box.addLayout(form)
+        hint = QLabel("Excel 文件请从主窗口工具栏的「打开 Excel」加载或更换。")
+        hint.setObjectName("cardHint")
+        parse_box.addWidget(hint)
+        layout.addWidget(parse_card)
 
         self.mapping_table = QTableWidget(0, 7)
         self.mapping_table.setHorizontalHeaderLabels([
@@ -767,18 +855,13 @@ class SettingsDialog(QDialog):
         header.setSectionResizeMode(3, QHeaderView.Stretch)
         for column in (4, 5, 6):
             header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
-        layout.addWidget(QLabel(
-            "列映射：只有勾选“关联”的设备才会读取该列并参与应用；"
-            "未勾选的设备不会收到任何设定值。"
-        ))
-        layout.addWidget(self.mapping_table)
-        note = QLabel(
-            "J 列是 slpm；如果 N2 设备显示 SCCM，倍率填 1000。"
-            "K 列若 A 表显示 SLPM，倍率填 0.001；若显示 SCCM，填 1。"
-        )
-        note.setWordWrap(True)
-        note.setStyleSheet("color:#666;")
-        layout.addWidget(note)
+        map_card, map_box = self._card(
+            "列映射", "只有勾选“关联”的设备才会读这一列并参与应用")
+        map_box.addWidget(self.mapping_table)
+        map_card.setMinimumHeight(300)
+        map_box.addWidget(QLabel(
+            "倍率把列值换算成设备单位：列是 SCCM、设备是 SLPM 时填 0.001，反之填 1000。"))
+        layout.addWidget(map_card, 1)
         return w
 
     def _append_mapping_row(self, device_id: str,
