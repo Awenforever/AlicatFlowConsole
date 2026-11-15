@@ -7229,8 +7229,18 @@ class MainWindow(QMainWindow):
             lambda: list(self._last_snapshots.values()),
             self.session,
             self,
+            on_restart=self.connect_clicked,
+            on_reconnect=self.reconnect_devices,
+            on_open_settings=self.open_settings,
+            on_open_device=self.open_device_config,
+            on_save_config=self._persist_config,
         )
         dialog.exec()
+        # A repair inside the dialog may have edited the config; make sure the
+        # new definition reaches the cards even when the dialog was closed
+        # without a reload.
+        self._update_cards()
+        self._update_actions()
 
     def show_about(self) -> None:
         AboutDialog(self).exec()

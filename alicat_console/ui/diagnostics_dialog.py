@@ -1,0 +1,599 @@
+"""Diagnostics window: what is wrong, and what can be fixed from here."""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Callable
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QPainter, QPen
+from PySide6.QtCore import QUrl
+from PySide6.QtWidgets import (
+    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame,
+    QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea,
+    QHeaderView, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QWidget,
+)
+
+from .. import __version__
+from ..config import config_as_json
+from ..diagnostics import (
+    SEVERITY_ERROR, SEVERITY_INFO, SEVERITY_WARN, Finding, analyze,
+)
+from ..models import AppConfig
+from ..protocol import gas_matches
+from ..transport import list_serial_port_info
+from .components import use_rounded_scrollbars
+
+
+SEVERITY_STYLE = {
+    SEVERITY_ERROR: ("#F04438", "#FEF3F2", "错误"),
+    SEVERITY_WARN: ("#F79009", "#FFF6ED", "警告"),
+    SEVERITY_INFO: ("#316CF4", "#EFF4FF", "提示"),
+}
+
+PAGE_QSS = """
+QDialog { background: #F6F8FB; }
+QFrame#diagCard {
+    background: #FFFFFF; border: 1px solid #EAECF0; border-radius: 10px;
+}
+QFrame#kpiCard {
+    background: #FFFFFF; border: 1px solid #EAECF0; border-radius: 10px;
+}
+QLabel#kpiValue { font-size: 19px; font-weight: 700; color: #101828; }
+QLabel#kpiLabel { font-size: 11px; color: #667085; }
+QLabel#issueTitle { font-size: 13px; font-weight: 600; color: #101828; }
+QLabel#issueDetail { font-size: 11.5px; color: #667085; }
+QPushButton#issueAction {
+    background: #FFFFFF; border: 1px solid #D0D5DD; border-radius: 7px;
+    padding: 4px 12px; font-size: 11.5px; color: #344054;
+}
+QPushButton#issueAction:hover { background: #F2F4F7; }
+QPushButton#primary {
+    background: #316CF4; color: #FFFFFF; border: none; border-radius: 7px;
+    padding: 6px 16px; font-size: 12px; font-weight: 600;
+}
+QPushButton#primary:hover { background: #2557D6; }
+QTabWidget::pane { border: none; background: transparent; }
+QTabWidget::tab-bar { alignment: left; }
+QTabBar { background: transparent; }
+QTabBar::tab {
+    background: transparent; color: #667085; border: none;
+    border-bottom: 2px solid transparent; padding: 7px 14px;
+    font-size: 12px;
+}
+QTabBar::tab:selected { color: #1D4ED8; border-bottom: 2px solid #316CF4; }
+"""
+
+
+def _mono_font(size: int = 11) -> QFont:
+    font = QFont("Cascadia Mono")
+    font.setStyleHint(QFont.Monospace)
+    font.setPixelSize(size)
+    return font
+
+
+class DiagnosticsDialog(QDialog):
+    """Live device/port/frame inspection with the fixes that are safe here."""
+
+    HEADERS = ["设备", "Unit", "串口", "在线", "气体", "设定", "实际",
+               "偏差 %", "Qv", "P", "T", "延迟 ms", "重试", "固件", "状态 / 错误"]
+
+    def __init__(self, cfg: AppConfig, snapshots, session=None, parent=None, *,
+                 on_restart: Callable[[], None] | None = None,
+                 on_reconnect: Callable[[], None] | None = None,
+                 on_open_settings: Callable[[], None] | None = None,
+                 on_open_device: Callable[[str], None] | None = None,
+                 on_save_config: Callable[[], None] | None = None):
+        super().__init__(parent)
+        self.setWindowTitle("诊断")
+        self.resize(1180, 720)
+        self.cfg = cfg
+        self.session = session
+        self._snapshots = snapshots
+        self._on_restart = on_restart
+        self._on_reconnect = on_reconnect
+        self._on_open_settings = on_open_settings
+        self._on_open_device = on_open_device
+        self._on_save_config = on_save_config
+        self._ports: list[dict] = []
+        self._findings: list[Finding] = []
+        self._last_refresh = ""
+
+        self.setStyleSheet(PAGE_QSS)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 12)
+        root.setSpacing(10)
+        root.addLayout(self._build_header())
+        root.addLayout(self._build_kpis())
+        root.addWidget(self._build_tabs(), 1)
+        root.addLayout(self._build_footer())
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start(1000)
+        self.finished.connect(lambda _code: self.timer.stop())
+        self.refresh()
+
+    # -- construction --------------------------------------------------
+    def _build_header(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        title = QLabel("诊断")
+        title.setStyleSheet("font-size:17px; font-weight:700; color:#101828;")
+        row.addWidget(title)
+        self.summary = QLabel("")
+        self.summary.setStyleSheet("font-size:11.5px; color:#667085;")
+        row.addWidget(self.summary)
+        row.addStretch(1)
+        self.repair_btn = QPushButton("一键修复")
+        self.repair_btn.setObjectName("primary")
+        self.repair_btn.setToolTip("重试连接，并把不存在的 COM 口换成系统里的对应端口")
+        self.repair_btn.clicked.connect(self.auto_repair)
+        row.addWidget(self.repair_btn)
+        refresh = QPushButton("刷新")
+        refresh.clicked.connect(self.refresh)
+        row.addWidget(refresh)
+        return row
+
+    def _kpi(self, label: str) -> tuple[QFrame, QLabel]:
+        card = QFrame()
+        card.setObjectName("kpiCard")
+        card.setFixedHeight(56)
+        box = QVBoxLayout(card)
+        box.setContentsMargins(14, 8, 14, 8)
+        box.setSpacing(1)
+        value = QLabel("—")
+        value.setObjectName("kpiValue")
+        box.addWidget(value)
+        caption = QLabel(label)
+        caption.setObjectName("kpiLabel")
+        box.addWidget(caption)
+        return card, value
+
+    def _build_kpis(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        card, self.kpi_online = self._kpi("在线设备")
+        row.addWidget(card, 1)
+        card, self.kpi_issues = self._kpi("需要关注")
+        row.addWidget(card, 1)
+        card, self.kpi_latency = self._kpi("平均延迟")
+        row.addWidget(card, 1)
+        card, self.kpi_ports = self._kpi("系统串口")
+        row.addWidget(card, 1)
+        return row
+
+    def _build_tabs(self) -> QTabWidget:
+        self.tabs = QTabWidget()
+
+        self.issues_page = QWidget()
+        issues_layout = QVBoxLayout(self.issues_page)
+        issues_layout.setContentsMargins(0, 0, 0, 0)
+        self.issues_area = QScrollArea()
+        self.issues_area.setWidgetResizable(True)
+        self.issues_area.setFrameShape(QFrame.NoFrame)
+        self.issues_host = QWidget()
+        self.issues_box = QVBoxLayout(self.issues_host)
+        self.issues_box.setContentsMargins(0, 0, 0, 0)
+        self.issues_box.setSpacing(8)
+        self.issues_box.addStretch(1)
+        self.issues_area.setWidget(self.issues_host)
+        issues_layout.addWidget(self.issues_area)
+        self.tabs.addTab(self.issues_page, "问题")
+
+        self.device_table = QTableWidget(0, len(self.HEADERS))
+        use_rounded_scrollbars(self.device_table)
+        self.device_table.setHorizontalHeaderLabels(self.HEADERS)
+        self.device_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.device_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.device_table.verticalHeader().setVisible(False)
+        self.device_table.setShowGrid(False)
+        widths = [176, 46, 74, 48, 96, 78, 78, 68, 78, 68, 58, 70, 46, 70, 220]
+        for index, width in enumerate(widths):
+            self.device_table.setColumnWidth(index, width)
+        self.device_table.horizontalHeader().setStretchLastSection(True)
+        self.tabs.addTab(self.device_table, "设备")
+
+        self.ports_page = QWidget()
+        ports_layout = QVBoxLayout(self.ports_page)
+        ports_layout.setContentsMargins(0, 0, 0, 0)
+        ports_layout.setSpacing(8)
+        self.port_table = QTableWidget(0, 5)
+        use_rounded_scrollbars(self.port_table)
+        self.port_table.setHorizontalHeaderLabels(
+            ["端口", "描述", "VID:PID", "序列号", "用途"])
+        self.port_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.port_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.port_table.verticalHeader().setVisible(False)
+        self.port_table.setShowGrid(False)
+        self.port_table.horizontalHeader().setStretchLastSection(True)
+        self.port_table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.Stretch)
+        ports_layout.addWidget(self.port_table, 1)
+        self.port_note = QLabel("")
+        self.port_note.setStyleSheet("font-size:11.5px; color:#667085;")
+        self.port_note.setWordWrap(True)
+        ports_layout.addWidget(self.port_note)
+        self.tabs.addTab(self.ports_page, "串口")
+
+        self.log_text = QPlainTextEdit()
+        self.log_text.setReadOnly(True)
+        self.log_text.setFont(_mono_font())
+        use_rounded_scrollbars(self.log_text)
+        self.tabs.addTab(self.log_text, "通信原帧")
+
+        self.config_text = QPlainTextEdit()
+        self.config_text.setReadOnly(True)
+        self.config_text.setFont(_mono_font())
+        use_rounded_scrollbars(self.config_text)
+        self.tabs.addTab(self.config_text, "配置")
+        return self.tabs
+
+    def _build_footer(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        copy = QPushButton("复制报告")
+        copy.clicked.connect(self._copy_report)
+        row.addWidget(copy)
+        export = QPushButton("导出报告…")
+        export.clicked.connect(self._export_report)
+        row.addWidget(export)
+        self.log_dir_btn = QPushButton("打开日志目录")
+        self.log_dir_btn.clicked.connect(self._open_log_dir)
+        self.log_dir_btn.setEnabled(self.session is not None)
+        row.addWidget(self.log_dir_btn)
+        row.addStretch(1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.button(QDialogButtonBox.Close).setText("关闭")
+        buttons.rejected.connect(self.reject)
+        row.addWidget(buttons)
+        return row
+    # -- data ----------------------------------------------------------
+    def _snap_list(self) -> list[Any]:
+        value = self._snapshots
+        if callable(value):
+            try:
+                return list(value())
+            except Exception:
+                return []
+        return list(value or [])
+
+    @staticmethod
+    def _fmt(value: Any, digits: int = 3) -> str:
+        return "—" if value is None else f"{float(value):.{digits}f}"
+
+    def _system_ports(self) -> list[dict]:
+        try:
+            return list(list_serial_port_info())
+        except Exception:
+            return []
+
+    def _log_tail(self) -> str:
+        if self.session is None:
+            return "本次运行没有日志目录。"
+        path = getattr(self.session, "raw_path", None)
+        if path is None or not path.exists():
+            folder = getattr(self.session, "dir", "")
+            return f"尚未产生通信原帧。\n{folder}"
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            handle.seek(max(0, size - 40000))
+            data = handle.read().decode("utf-8", errors="replace")
+        return f"{path}\n\n{data or '尚未产生通信原帧。'}"
+
+    # -- refresh -------------------------------------------------------
+    def refresh(self) -> None:
+        snaps = self._snap_list()
+        self._ports = self._system_ports()
+        connected = bool(snaps)
+        self._findings = analyze(
+            self.cfg, snaps, self._ports,
+            connected=connected, read_only=False)
+        self._fill_kpis(snaps)
+        self._fill_issues()
+        self._fill_devices(snaps)
+        self._fill_ports()
+        self.log_text.setPlainText(self._log_tail())
+        self.config_text.setPlainText(config_as_json(self.cfg))
+        self.summary.setText(
+            "更新于 " + datetime.now().strftime("%H:%M:%S")
+            + (f" · {len(snaps)} 台设备在采集" if snaps else " · 未连接"))
+        self.repair_btn.setEnabled(self._repairable())
+
+    def _fill_kpis(self, snaps: list[Any]) -> None:
+        online = sum(1 for s in snaps if s.online)
+        self.kpi_online.setText(f"{online}/{len(snaps)}" if snaps else "0/0")
+        errors = sum(1 for f in self._findings if f.severity == SEVERITY_ERROR)
+        warns = sum(1 for f in self._findings if f.severity == SEVERITY_WARN)
+        self.kpi_issues.setText(f"{errors} 错误 · {warns} 警告")
+        latencies = [s.latency_ms for s in snaps
+                     if s.online and s.latency_ms is not None]
+        self.kpi_latency.setText(
+            f"{sum(latencies) / len(latencies):.0f} ms" if latencies else "—")
+        self.kpi_ports.setText(str(len(self._ports)))
+
+    def _clear_issues(self) -> None:
+        while self.issues_box.count() > 1:          # keep the trailing stretch
+            item = self.issues_box.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+    def _fill_issues(self) -> None:
+        self._clear_issues()
+        if not self._findings:
+            card = QFrame()
+            card.setObjectName("diagCard")
+            box = QVBoxLayout(card)
+            box.setContentsMargins(16, 14, 16, 14)
+            box.setSpacing(4)
+            head = QLabel("没有发现需要处理的问题")
+            head.setObjectName("issueTitle")
+            box.addWidget(head)
+            note = QLabel("连接、端口和配置都通过了当前检查。")
+            note.setObjectName("issueDetail")
+            box.addWidget(note)
+            self.issues_box.insertWidget(0, card)
+            return
+        for index, finding in enumerate(self._findings):
+            self.issues_box.insertWidget(index, self._issue_card(finding))
+
+    def _issue_card(self, finding: Finding) -> QFrame:
+        colour, tint, label = SEVERITY_STYLE.get(
+            finding.severity, SEVERITY_STYLE[SEVERITY_INFO])
+        card = QFrame()
+        card.setObjectName("diagCard")
+        row = QHBoxLayout(card)
+        row.setContentsMargins(14, 10, 14, 10)
+        row.setSpacing(12)
+        dot = QLabel()
+        dot.setFixedSize(8, 8)
+        dot.setStyleSheet(f"background:{colour}; border-radius:4px;")
+        row.addWidget(dot, 0, Qt.AlignTop)
+        text_box = QVBoxLayout()
+        text_box.setSpacing(2)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        title = QLabel(finding.title)
+        title.setObjectName("issueTitle")
+        top.addWidget(title)
+        chip = QLabel(label)
+        chip.setStyleSheet(
+            f"background:{tint}; color:{colour}; border-radius:7px;"
+            " padding:1px 8px; font-size:10.5px; font-weight:600;")
+        top.addWidget(chip)
+        top.addStretch(1)
+        text_box.addLayout(top)
+        if finding.detail:
+            detail = QLabel(finding.detail)
+            detail.setObjectName("issueDetail")
+            detail.setWordWrap(True)
+            text_box.addWidget(detail)
+        row.addLayout(text_box, 1)
+        if finding.fix == "port_options":
+            port_fix = finding.data.get("port_fix")
+            picker = QComboBox()
+            picker.addItems(list(getattr(port_fix, "candidates", [])))
+            picker.setFixedWidth(120)
+            row.addWidget(picker, 0, Qt.AlignVCenter)
+            apply_btn = QPushButton("改用")
+            apply_btn.setObjectName("issueAction")
+            apply_btn.clicked.connect(
+                lambda _checked=False, target=finding, box=picker:
+                self._apply_picked_port(target, box.currentText()))
+            row.addWidget(apply_btn, 0, Qt.AlignVCenter)
+        elif finding.fix_hint and finding.fix:
+            action = QPushButton(finding.fix_hint)
+            action.setObjectName("issueAction")
+            action.clicked.connect(
+                lambda _checked=False, target=finding: self._apply_fix(target))
+            row.addWidget(action, 0, Qt.AlignVCenter)
+        return card
+
+    def _fill_devices(self, snaps: list[Any]) -> None:
+        devices = {d.id: d for d in self.cfg.devices if d.enabled}
+        self.device_table.setRowCount(len(snaps))
+        for row, snap in enumerate(snaps):
+            dev = devices.get(snap.device_id)
+            port = "—"
+            if dev:
+                port = next(
+                    (p.port.strip() or p.id for p in self.cfg.ports
+                     if p.id == dev.port_id),
+                    dev.port_id or "—",
+                )
+            mismatch = bool(
+                dev and snap.gas and dev.gas and not gas_matches(dev.gas, snap.gas)
+            )
+            gas = snap.gas or (dev.gas if dev else "—")
+            if mismatch:
+                gas = f"{dev.gas} → {snap.gas}"
+            dev_pct = "—"
+            if snap.mass_flow is not None and snap.setpoint is not None:
+                base = abs(snap.setpoint) if abs(snap.setpoint) > 1e-12 else 1.0
+                dev_pct = f"{abs(snap.mass_flow - snap.setpoint) / base * 100:.2f}"
+            status = ", ".join(snap.status) if snap.status else "—"
+            if snap.error:
+                status += f" / {snap.error}"
+            values = [
+                dev.label if dev else snap.device_id, snap.unit_id, port,
+                "是" if snap.online else "否", gas,
+                self._fmt(snap.setpoint), self._fmt(snap.mass_flow), dev_pct,
+                self._fmt(snap.volumetric_flow),
+                self._fmt(snap.pressure, 2), self._fmt(snap.temperature, 1),
+                self._fmt(snap.latency_ms, 1),
+                str(snap.retry_count), snap.firmware or "—", status,
+            ]
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                if column in (0, len(values) - 1):
+                    item.setToolTip(snap.raw or str(value))
+                if column == 3:
+                    item.setForeground(QColor("#067647" if snap.online
+                                               else "#B42318"))
+                self.device_table.setItem(row, column, item)
+
+    def _fill_ports(self) -> None:
+        self.port_table.setRowCount(len(self._ports))
+        owners: dict[str, str] = {}
+        for port in self.cfg.ports:
+            name = (port.port or "").strip().upper()
+            if name:
+                owners[name] = port.id
+        for row, info in enumerate(self._ports):
+            device = str(info.get("device", ""))
+            vid, pid = info.get("vid"), info.get("pid")
+            vidpid = (f"{vid:04X}:{pid:04X}"
+                      if isinstance(vid, int) and isinstance(pid, int) else "—")
+            purpose = owners.get(device.strip().upper(), "未使用")
+            values = (
+                device,
+                info.get("description", ""),
+                vidpid,
+                info.get("serial_number", "") or "—",
+                purpose,
+            )
+            for column, value in enumerate(values):
+                self.port_table.setItem(row, column,
+                                        QTableWidgetItem(str(value or "")))
+        stale = [f for f in self._findings if f.fix == "port"]
+        if stale:
+            self.port_note.setText(
+                f"{len(stale)} 个串口组的 COM 口在这台机器上不存在，可点上方「一键修复」。")
+            self.port_note.setStyleSheet("font-size:11.5px; color:#B54708;")
+        elif self._ports:
+            self.port_note.setText(f"共 {len(self._ports)} 个系统串口。")
+            self.port_note.setStyleSheet("font-size:11.5px; color:#667085;")
+        else:
+            self.port_note.setText("没有枚举到系统串口；请检查 USB 连接。")
+            self.port_note.setStyleSheet("font-size:11.5px; color:#B54708;")
+    # -- actions -------------------------------------------------------
+    def _repairable(self) -> bool:
+        return any(f.fix in ("restart", "reconnect", "port")
+                   for f in self._findings)
+
+    def _apply_fix(self, finding: Finding) -> None:
+        if finding.fix == "port":
+            self._apply_port_fix(finding.data.get("port_fix"))
+        elif finding.fix in ("restart", "reconnect"):
+            self._restart()
+        elif finding.fix == "open_settings":
+            if self._on_open_settings is not None:
+                self._on_open_settings()
+        elif finding.fix == "open_device":
+            device_id = finding.data.get("device_id")
+            if device_id and self._on_open_device is not None:
+                self._on_open_device(device_id)
+        self.refresh()
+
+    def _apply_picked_port(self, finding: Finding, chosen: str) -> None:
+        port_fix = finding.data.get("port_fix")
+        if port_fix is None or not chosen:
+            return
+        port_fix.new_port = chosen
+        self._apply_fix(finding)
+
+    def _apply_port_fix(self, port_fix) -> bool:
+        if port_fix is None or not port_fix.new_port:
+            return False
+        target = next((p for p in self.cfg.ports if p.id == port_fix.port_id),
+                      None)
+        if target is None:
+            return False
+        target.port = port_fix.new_port
+        if self._on_save_config is not None:
+            self._on_save_config()
+        if self.session is not None:
+            try:
+                self.session.event(
+                    "INFO",
+                    f"诊断修复：串口组 {port_fix.port_id} 的 "
+                    f"{port_fix.old_port} 改为 {port_fix.new_port}。")
+            except Exception:
+                pass
+        return True
+
+    def _restart(self) -> None:
+        if self._on_restart is not None:
+            self._on_restart()
+        elif self._on_reconnect is not None:
+            self._on_reconnect()
+
+    def auto_repair(self) -> None:
+        """Fix what can be fixed without guessing, then reconnect."""
+        fixed: list[str] = []
+        for finding in self._findings:
+            if finding.fix != "port":
+                continue
+            port_fix = finding.data.get("port_fix")
+            if self._apply_port_fix(port_fix):
+                fixed.append(f"{port_fix.old_port}→{port_fix.new_port}")
+        self._restart()
+        self.refresh()
+        if fixed:
+            self.summary.setText("已修复：" + "、".join(fixed) + "；正在重连…")
+        else:
+            self.summary.setText("已发起重连；没有可自动更正的端口。")
+
+    # -- reports -------------------------------------------------------
+    def _report_text(self) -> str:
+        lines = [
+            f"诊断报告  Alicat 多气体工况控制台 {__version__}",
+            f"生成时间  {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+        ]
+        snaps = self._snap_list()
+        online = sum(1 for s in snaps if s.online)
+        lines.append(f"设备      {online}/{len(snaps)} 在线")
+        lines.append("")
+        lines.append("== 问题 ==")
+        if self._findings:
+            for finding in self._findings:
+                lines.append(f"[{finding.severity}] {finding.title}")
+                if finding.detail:
+                    lines.append(f"        {finding.detail}")
+        else:
+            lines.append("没有发现需要处理的问题。")
+        lines.append("")
+        lines.append("== 系统串口 ==")
+        if self._ports:
+            for info in self._ports:
+                lines.append(
+                    f"{info.get('device', '')} | {info.get('description', '')} | "
+                    f"VID:PID={info.get('vid')}:{info.get('pid')} | "
+                    f"S/N={info.get('serial_number', '')}")
+        else:
+            lines.append("未发现系统串口。")
+        lines.append("")
+        lines.append("== 设备 ==")
+        lines.append(" | ".join(self.HEADERS))
+        for row in range(self.device_table.rowCount()):
+            values = [self.device_table.item(row, c).text()
+                      if self.device_table.item(row, c) else ""
+                      for c in range(len(self.HEADERS))]
+            lines.append(" | ".join(values))
+        lines.append("")
+        lines.append("== 配置 ==")
+        lines.append(config_as_json(self.cfg))
+        return "\n".join(lines)
+
+    def _copy_report(self) -> None:
+        QGuiApplication.clipboard().setText(self._report_text())
+        self.summary.setText("报告已复制到剪贴板")
+
+    def _export_report(self) -> None:
+        default = f"diagnostics-{datetime.now().strftime('%Y%m%d-%H%M%S')}.txt"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出诊断报告", default, "文本文件 (*.txt)")
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(self._report_text())
+            self.summary.setText(f"报告已保存：{path}")
+        except OSError as exc:
+            self.summary.setText(f"保存失败：{exc}")
+
+    def _open_log_dir(self) -> None:
+        folder = getattr(self.session, "dir", None)
+        if folder is None:
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
