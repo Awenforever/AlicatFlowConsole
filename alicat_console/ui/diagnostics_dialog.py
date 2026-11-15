@@ -305,6 +305,7 @@ class DiagnosticsDialog(QDialog):
     def refresh(self) -> None:
         snaps = self._snap_list()
         ports = self._system_ports()
+        self._ports_known = ports is not None
         self._ports = ports or []
         connected = bool(snaps)
         self._findings = analyze(
@@ -501,18 +502,23 @@ class DiagnosticsDialog(QDialog):
             for column, value in enumerate(values):
                 self.port_table.setItem(row, column,
                                         QTableWidgetItem(str(value or "")))
-        stale = [f for f in self._findings
-                 if "端口不存在" in f.title and f.fix in ("port", "port_options")]
+        stale = [f for f in self._findings if "端口不存在" in f.title]
         if stale:
-            auto = all(f.fix == "port" for f in stale)
-            hint = ("可点上方「一键修复」。" if auto
-                    else "需要在「问题」页里选择端口。")
+            if all(f.fix == "port" for f in stale):
+                hint = "可点上方「一键修复」。"
+            elif any(f.fix == "port_options" for f in stale):
+                hint = "需要在「问题」页里选择端口。"
+            else:
+                hint = "请在「问题」页里查看原因。"
             self.port_note.setText(
                 f"{len(stale)} 个串口组的 COM 口在这台电脑上找不到，{hint}")
             self.port_note.setStyleSheet("font-size:11.5px; color:#B54708;")
         elif self._ports:
             self.port_note.setText(f"共 {len(self._ports)} 个系统串口。")
             self.port_note.setStyleSheet("font-size:11.5px; color:#667085;")
+        elif not getattr(self, "_ports_known", True):
+            self.port_note.setText("无法读取串口列表，可能是系统接口异常。")
+            self.port_note.setStyleSheet("font-size:11.5px; color:#B54708;")
         else:
             self.port_note.setText("没有找到系统串口，请检查 USB 连接。")
             self.port_note.setStyleSheet("font-size:11.5px; color:#B54708;")
