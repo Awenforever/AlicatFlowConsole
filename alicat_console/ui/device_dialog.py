@@ -555,7 +555,7 @@ class DeviceConfigDialog(QDialog):
     def _fill_sources(self) -> None:
         mapped = self.mapping is not None
         current = self.mapping.column if mapped else ""
-        associated = bool(self.mapping.associated) if mapped else False
+        associated = bool(current)
         auto = bool(getattr(self.mapping, "auto_associated", False)) if mapped else False
         self.source_combo.clear()
         if not self.available_columns:
@@ -580,7 +580,7 @@ class DeviceConfigDialog(QDialog):
         # Only an association the operator (or demo mode, marked as such) made
         # counts; a remembered letter alone is not a binding.
         index = 0
-        if associated and current:
+        if current:
             index = max(0, self.source_combo.findData(current))
         self.source_combo.setCurrentIndex(index)
     def _refresh_readback(self) -> None:

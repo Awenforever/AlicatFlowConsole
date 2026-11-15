@@ -69,15 +69,15 @@ class MappingConfig:
 @dataclass
 class ExcelConfig:
     path: str = ""
-    layout: str = "blocked"
+    layout: str = "auto"
     sheets: list[str] = field(default_factory=list)
-    header_token: str = "序号"
-    header_row: int = 1
-    data_start_row: int = 2
+    header_token: str = ""
+    header_row: int = 0
+    data_start_row: int = 0
     data_end_row: int | None = None
-    pressure_column: str = "B"
-    mixture_column: str = "C"
-    sequence_column: str = "A"
+    pressure_column: str = ""
+    mixture_column: str = ""
+    sequence_column: str = ""
     condition_id_column: str = ""
     mappings: list[MappingConfig] = field(default_factory=list)
     header_signature: str = ""

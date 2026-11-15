@@ -2489,7 +2489,7 @@ class DeviceCard(QFrame):
         choose.triggered.connect(
             lambda: self.source_pick_requested.emit(self.device.id)
         )
-        bound = self.mapping is not None and self.mapping.associated
+        bound = self.mapping is not None and bool(self.mapping.column)
         unbind = menu.addAction("解除来源列绑定")
         unbind.setEnabled(bound)
         unbind.triggered.connect(
@@ -3026,7 +3026,7 @@ class DeviceCard(QFrame):
         # Rebuilding the gas menu is expensive; only do it when the mapping
         # actually changed (this is called on every poll otherwise).
         signature = None if mapping is None else (
-            mapping.column, mapping.header, mapping.associated,
+            mapping.column, mapping.header, bool(mapping.column),
         )
         if signature == getattr(self, "_mapping_sig", "__unset__"):
             self.mapping = mapping
@@ -4564,7 +4564,7 @@ class MainWindow(QMainWindow):
         tooltips: dict[int, str] = {}
         for device in self._devices:
             mapping = self._mappings.get(device.id)
-            if not mapping or not mapping.associated:
+            if not mapping or not mapping.column:
                 continue
             col = self._source_col_index.get((mapping.column or "").upper())
             if col is None:
@@ -4702,7 +4702,7 @@ class MainWindow(QMainWindow):
             (device, mapping)
             for device in self._devices
             for mapping in [self._mappings.get(device.id)]
-            if mapping and mapping.associated
+            if mapping and mapping.column
             and (mapping.column or "").upper() == upper
         ]
 
@@ -5545,7 +5545,7 @@ class MainWindow(QMainWindow):
             cfg.pressure_column, cfg.mixture_column, cfg.sequence_column,
             tuple(
                 (m.device_id, m.column, m.header, m.scale, m.offset, m.blank,
-                 m.enabled, m.associated)
+                 m.enabled, bool(m.column))
                 for m in cfg.mappings
             ),
             tuple(
@@ -6042,7 +6042,7 @@ class MainWindow(QMainWindow):
         # "Nothing is bound" and "bound, but this row is empty" are different
         # faults; reporting the first when the second happened sends the
         # operator to the wrong screen.
-        if not any(m.associated for m in self._mappings.values()):
+        if not any(m.column for m in self._mappings.values()):
             self.notify(
                 "WARN",
                 "还没有任何设备关联来源列，未执行任何写入；"
@@ -6820,15 +6820,21 @@ class MainWindow(QMainWindow):
         device = next((d for d in self._devices if d.id == device_id), None)
         mapping = self._mappings.get(device_id)
         label = device.label if device else device_id
-        if mapping is None or not mapping.associated:
+        if mapping is None or not mapping.column:
             self._append_log("INFO", f"{label}: 没有需要解除的来源列绑定。")
             return
         column = mapping.column
+        # Choosing a column IS the binding, so unbinding must clear the column;
+        # keeping it would leave the device fed while the UI says "unbound".
+        mapping.column = ""
+        mapping.header = ""
         mapping.associated = False
         self._persist_config()
         self._mappings = {
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
         }
+        if self.conditions:
+            retarget_conditions(self.conditions, self.cfg.excel.mappings)
         self._refresh_source_column_colors()
         self._refresh_cell_styles()
         self._update_cards()
@@ -6859,7 +6865,7 @@ class MainWindow(QMainWindow):
             self._refresh_status()
             return False
         mapping = self._mappings.get(device_id)
-        previous = (mapping.column, mapping.header, mapping.associated) if mapping else None
+        previous = (mapping.column, mapping.header) if mapping else None
         snap = self._last_snapshots.get(device_id)
         actual = snap.mass_flow if snap is not None and snap.online else None
         full = max(1e-9, getattr(device, "full_scale", 0.0) or 1.0)
@@ -6881,7 +6887,7 @@ class MainWindow(QMainWindow):
         else:
             mapping.column = column
             mapping.header = header
-        mapping.associated = True
+        pass  # the column is the binding
         if device is not None:
             notes = self._declared_from_header(device, header, column=column)
             if notes:
@@ -6983,7 +6989,7 @@ class MainWindow(QMainWindow):
         # An unassociated mapping is legitimate now (the picker offers
         # "未关联"), so keep the flag in step with the column instead of
         # silently binding the device to an empty column.
-        dialog.result_mapping.associated = bool(dialog.result_mapping.column)
+        match = dialog.result_mapping
         found = False
         for i, m in enumerate(self.cfg.excel.mappings):
             if m.device_id == device_id:

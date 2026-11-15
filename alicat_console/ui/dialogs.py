@@ -347,7 +347,7 @@ class ExcelFileDialog(QDialog):
 def duplicate_column_owner(mappings, device_id: str, column: str):
     """Return the id of another device already bound to this column."""
     for m in mappings:
-        if (m.enabled and m.associated and m.column == column
+        if (m.enabled and m.column == column
                 and m.device_id != device_id):
             return m.device_id
     return None
@@ -691,7 +691,7 @@ class SettingsDialog(QDialog):
                 return item.text() if item else ""
             device_id = text(0)
             mapping = mappings.get(device_id)
-            is_bound = bool(mapping and mapping.associated and mapping.column)
+            is_bound = bool(mapping and mapping.column)
             bound += 1 if is_bound else 0
             snap = None
             if self._snapshot_for is not None:
@@ -1059,59 +1059,22 @@ class SettingsDialog(QDialog):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         parse_card, parse_box = self._card(
-            "文件与解析", "这里的设置决定表头和数据的识别方式")
-        form = QGridLayout()
-        form.setHorizontalSpacing(10)
-        form.setVerticalSpacing(6)
-        form.setColumnMinimumWidth(0, 96)
-        form.setColumnMinimumWidth(2, 96)
-        form.setColumnStretch(1, 1)
-        form.setColumnStretch(3, 1)
-        self.layout_combo = FlatCombo()
-        self.layout_combo.addItem("自动识别（推荐）", "auto")
-        self.layout_combo.addItem("分块表（blocked）", "blocked")
-        self.layout_combo.addItem("扁平表（flat）", "flat")
-        layout_index = self.layout_combo.findData(self.cfg.excel.layout)
-        self.layout_combo.setCurrentIndex(max(0, layout_index))
-
-        self.header_token = QLineEdit(self.cfg.excel.header_token)
-        self.header_row = QSpinBox(); self.header_row.setRange(1, 10000); self.header_row.setValue(self.cfg.excel.header_row or 1)
-        self.start_row = QSpinBox(); self.start_row.setRange(1, 100000); self.start_row.setValue(self.cfg.excel.data_start_row or 2)
-        self.end_row = QSpinBox(); self.end_row.setRange(0, 200000); self.end_row.setValue(self.cfg.excel.data_end_row or 0)
-        self.end_row.setSpecialValueText("自动")
-        self.pressure_col = QLineEdit(self.cfg.excel.pressure_column)
-        self.mixture_col = QLineEdit(self.cfg.excel.mixture_column)
-        self.sequence_col = QLineEdit(self.cfg.excel.sequence_column)
-        self.condition_col = QLineEdit(self.cfg.excel.condition_id_column)
-        def field(row: int, column: int, label: str, widget: QWidget) -> None:
-            tag = QLabel(label)
-            tag.setObjectName("fieldLabel")
-            form.addWidget(tag, row, column, Qt.AlignRight | Qt.AlignVCenter)
-            form.addWidget(widget, row, column + 1)
-
-        field(0, 0, "布局", self.layout_combo)
-        field(0, 2, "表头标记", self.header_token)
-        field(1, 0, "表头行", self.header_row)
-        field(1, 2, "数据起始行", self.start_row)
-        field(2, 0, "数据结束行", self.end_row)
-        field(2, 2, "压力列", self.pressure_col)
-        field(3, 0, "配比列", self.mixture_col)
-        field(3, 2, "序号列", self.sequence_col)
-        field(4, 0, "工况 ID 列", self.condition_col)
+            "数据文件", "任何 Excel 都按同一套规则读：识别表头行，下面的行依次是一组工况")
         path = QLabel(self.cfg.excel.path or "尚未打开 Excel 文件")
         path.setObjectName("cardHint")
         path.setWordWrap(True)
         parse_box.addWidget(path)
-        parse_box.addLayout(form)
-        hint = QLabel("Excel 文件请从主窗口工具栏的「打开 Excel」加载或更换。")
-        hint.setObjectName("cardHint")
-        parse_box.addWidget(hint)
+        parse_box.addWidget(QLabel(
+            "文件请从主窗口工具栏的「打开 Excel」加载或更换；这里只决定每台设备读哪一列。"))
         layout.addWidget(parse_card)
 
         self.mapping_table = QTableWidget(0, 7)
         self.mapping_table.setHorizontalHeaderLabels([
             "设备", "关联", "来源列", "表头文字", "倍率", "偏移", "空值策略",
         ])
+        # Picking a source column IS the association; the checkbox column
+        # stays only as a hidden mirror for older config files.
+        self.mapping_table.setColumnHidden(1, True)
         self.mapping_table.verticalHeader().setVisible(False)
         self.mapping_table.setWordWrap(False)
         self.mapping_table.setMinimumHeight(210)
@@ -1126,7 +1089,7 @@ class SettingsDialog(QDialog):
         for column in (4, 5, 6):
             header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
         map_card, map_box = self._card(
-            "列映射", "只有勾选“关联”的设备才会读这一列并参与应用")
+            "列映射", "给设备选一列即表示它读这一列；留空则不参与")
         map_box.addWidget(self.mapping_table)
         map_card.setMinimumHeight(300)
         map_box.addWidget(QLabel(
@@ -1170,7 +1133,7 @@ class SettingsDialog(QDialog):
         assoc_item.setFlags(
             Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable
         )
-        assoc_item.setCheckState(Qt.Checked if m.associated else Qt.Unchecked)
+        assoc_item.setCheckState(Qt.Checked if m.column else Qt.Unchecked)
         assoc_item.setToolTip("勾选后才参与应用")
         self.mapping_table.setItem(row, 1, assoc_item)
         combo = FlatCombo()
@@ -1192,7 +1155,7 @@ class SettingsDialog(QDialog):
             # A remembered column is not a binding: only select it when the
             # mapping is actually associated.
             index = 0
-            if m.associated:
+            if m.column:
                 index = max(0, combo.findData(m.column))
             combo.setCurrentIndex(index)
         if self.available_columns:
@@ -1394,9 +1357,7 @@ class SettingsDialog(QDialog):
                 else text(0)
             )
             # No column means no binding, whatever the checkbox says.
-            associated = bool(
-                assoc_item and assoc_item.checkState() == Qt.Checked and column
-            )
+            associated = bool(column)
             mappings.append(MappingConfig(
                 device_id=device_id,
                 column=column,
@@ -1414,10 +1375,6 @@ class SettingsDialog(QDialog):
         new.excel.header_row = self.header_row.value()
         new.excel.data_start_row = self.start_row.value()
         new.excel.data_end_row = self.end_row.value() or None
-        new.excel.pressure_column = self.pressure_col.text().strip().upper()
-        new.excel.mixture_column = self.mixture_col.text().strip().upper()
-        new.excel.sequence_column = self.sequence_col.text().strip().upper()
-        new.excel.condition_id_column = self.condition_col.text().strip().upper()
         new.excel.mappings = mappings
         new.safety.on_failure = str(self.failure_combo.currentData() or "shut_all")
         new.safety.poll_interval_ms = self.poll_ms.value()

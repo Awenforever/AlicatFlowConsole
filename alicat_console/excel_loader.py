@@ -216,17 +216,10 @@ def load_workbook_data(cfg: ExcelConfig, path_override: str | None = None,
         else:
             selected = sheets
 
-        if cfg.layout == "blocked":
-            data = _load_blocked(wb, selected, cfg, source, devices or [])
-            if not data.conditions and any(
-                    "找不到表头" in err for err in data.errors):
-                data = _load_auto(wb, selected, cfg, source, devices or [])
-        elif cfg.layout == "flat":
-            data = _load_flat(wb, selected, cfg, source, devices or [])
-        elif cfg.layout == "auto":
-            data = _load_auto(wb, selected, cfg, source, devices or [])
-        else:
-            raise ExcelLoadError(f"未知的 Excel 布局：{cfg.layout}")
+        # One generic reader for every workbook: find the header row, treat the
+        # rows below as conditions, and take each device's value from its own
+        # configured column.  No layout/format/token settings exist any more.
+        data = _load_auto(wb, selected, cfg, source, devices or [])
     finally:
         try:
             wb.close()
@@ -306,7 +299,7 @@ def _load_blocked(wb: Any, selected: list[str], cfg: ExcelConfig,
                 invalid_values: dict[str, str] = {}
                 row_has_data = False
                 for mapping in cfg.mappings:
-                    if not mapping.enabled or not mapping.associated:
+                    if not mapping.enabled or not mapping.column:
                         continue
                     col = flow_cols.get(mapping.device_id)
                     if col is None:
@@ -333,7 +326,7 @@ def _load_blocked(wb: Any, selected: list[str], cfg: ExcelConfig,
                     pressure = _parse_pressure(None, sheet_name)
 
                 for mapping in cfg.mappings:
-                    if not mapping.enabled or not mapping.associated:
+                    if not mapping.enabled or not mapping.column:
                         continue
                     raw = raw_values.get(mapping.device_id)
                     raw_out[mapping.device_id] = raw
@@ -451,8 +444,8 @@ def _load_flat(wb: Any, selected: list[str], cfg: ExcelConfig,
 
     for sheet_name in selected:
         ws = wb[sheet_name]
-        header_row = max(1, int(cfg.header_row))
-        start_row = max(header_row + 1, int(cfg.data_start_row))
+        header_row = max(1, int(cfg.header_row or 1))
+        start_row = max(header_row + 1, int(cfg.data_start_row or 0))
         end_row = int(cfg.data_end_row) if cfg.data_end_row else ws.max_row
         headers_by_sheet[sheet_name] = [
             _header_value(ws, header_row, c)
@@ -464,30 +457,42 @@ def _load_flat(wb: Any, selected: list[str], cfg: ExcelConfig,
             invalid_values: dict[str, str] = {}
             row_has_data = False
             for mapping in cfg.mappings:
-                if not mapping.enabled or not mapping.associated:
+                if not mapping.enabled or not mapping.column:
                     continue
                 col = _column_index(mapping.column)
                 if col is None:
                     errors.append(f"映射列 {mapping.column!r} 无效。")
                     continue
                 cell_value = ws.cell(row, col).value
-                if cell_value is not None:
-                    row_has_data = True
                 number, status = _parse_number(cell_value)
+                if number is not None:
+                    # Only a numeric cell makes this row a condition; a row
+                    # of repeated headings is not data in any layout.
+                    row_has_data = True
                 raw_values[mapping.device_id] = number
                 if status == "invalid":
                     invalid_values[mapping.device_id] = _cell_preview(cell_value)
-            if not row_has_data and not _row_has_any(ws, row):
+            # A condition is a row that actually carries a value in at least
+            # one bound column; rows of headings or notes are not conditions,
+            # whatever their layout.
+            if not row_has_data:
                 continue
 
-            seq = _clean_text(_merged_value(ws, row, _column_index(cfg.sequence_column) or 1))
-            pressure = _parse_pressure(
-                _merged_value(ws, row, _column_index(cfg.pressure_column) or 2),
-                sheet_name,
-            )
-            mixture = _clean_text(
-                _merged_value(ws, row, _column_index(cfg.mixture_column) or 3)
-            )
+            # No configured column means no value: never fall back to A/B/C,
+            # which would silently adopt one particular workbook layout.
+            seq = ""
+            seq_col = _column_index(cfg.sequence_column)
+            if seq_col is not None:
+                seq = _clean_text(_merged_value(ws, row, seq_col))
+            pressure = None
+            pressure_col = _column_index(cfg.pressure_column)
+            if pressure_col is not None:
+                pressure = _parse_pressure(
+                    _merged_value(ws, row, pressure_col), sheet_name)
+            mixture = ""
+            mixture_col = _column_index(cfg.mixture_column)
+            if mixture_col is not None:
+                mixture = _clean_text(_merged_value(ws, row, mixture_col))
             condition_id = ""
             if cfg.condition_id_column:
                 col = _column_index(cfg.condition_id_column)
@@ -504,7 +509,7 @@ def _load_flat(wb: Any, selected: list[str], cfg: ExcelConfig,
             targets: dict[str, float] = {}
             raw_out: dict[str, float | None] = {}
             for mapping in cfg.mappings:
-                if not mapping.enabled or not mapping.associated:
+                if not mapping.enabled or not mapping.column:
                     continue
                 raw = raw_values.get(mapping.device_id)
                 raw_out[mapping.device_id] = raw
@@ -641,12 +646,9 @@ def _load_auto(wb: Any, selected: list[str], cfg: ExcelConfig,
     )
 
 
-def _parse_pressure(value: Any, sheet_name: str) -> float | None:
-    num = _as_float(value)
-    if num is not None:
-        return num
-    match = _PRESSURE_RE.search(sheet_name)
-    return float(match.group(1)) if match else None
+def _parse_pressure(value: Any, sheet_name: str = "") -> float | None:
+    """Pressure is whatever the configured column holds — no sheet-name magic."""
+    return _as_float(value)
 
 
 def _allow_negative(device: DeviceConfig) -> bool:

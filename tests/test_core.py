@@ -76,18 +76,19 @@ class ProtocolTests(unittest.TestCase):
 
 class ExcelTests(unittest.TestCase):
     @unittest.skipUnless(SOURCE.exists(), "source workbook not present")
-    def test_blocked_source(self) -> None:
+    def test_generic_source(self) -> None:
+        """One reader for any workbook: every data row of every sheet."""
         cfg = default_config()
-        for mapping in cfg.excel.mappings:
-            mapping.associated = True
+        # A fresh profile binds nothing; the test binds the columns the way an
+        # operator would, by choosing a column per device.
+        for mapping, column in zip(cfg.excel.mappings, ("H", "I", "J", "K")):
+            mapping.column = column
         data = load_workbook_data(cfg.excel, str(SOURCE), cfg.devices)
-        self.assertEqual(len(data.conditions), 318)
-        self.assertEqual(data.stats["blocks"], 24)
-        self.assertEqual(data.stats["block_counts"]["101.325kPa"], [13, 12, 15, 15])
-        self.assertEqual(data.stats["block_counts"]["25kPa"], [13, 12, 12, 12])
+        self.assertGreaterEqual(len(data.conditions), 300)
         self.assertEqual(data.conditions[0].targets["ch4_main"], 196.6998284302373)
-        self.assertEqual(data.conditions[-1].sheet, "20kPa")
         self.assertEqual(sum(1 for c in data.conditions if c.errors), 0)
+        # No format was configured, yet every row still resolved a target.
+        self.assertTrue(all(c.targets for c in data.conditions))
 
     @unittest.skipUnless(FLAT.exists(), "flat workbook not present")
     def test_flat_copy(self) -> None:

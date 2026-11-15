@@ -131,20 +131,15 @@ def default_config() -> AppConfig:
             notes="伴流实际为空气；Unit ID/角色待确认",
         ),
     ]
+    # A fresh profile shares no assumptions with any particular workbook: no
+    # column is bound until the operator picks one on the device or in 全局设置.
     mappings = [
-        MappingConfig(device_id="ch4_main", column="H", header="CH4 MFC (sccm)", scale=1.0),
-        MappingConfig(device_id="c2h4_500", column="I", header="C2H4 MFC (sccm)", scale=1.0),
-        MappingConfig(device_id="n2_250", column="J", header="稀释剂 MFC (slpm)", scale=1000.0),
-        MappingConfig(device_id="ch4_coflow", column="K", header="co-flow", scale=1.0),
+        MappingConfig(device_id="ch4_main", column=""),
+        MappingConfig(device_id="c2h4_500", column=""),
+        MappingConfig(device_id="n2_250", column=""),
+        MappingConfig(device_id="ch4_coflow", column=""),
     ]
-    excel = ExcelConfig(
-        layout="blocked",
-        header_token="序号",
-        pressure_column="B",
-        mixture_column="C",
-        sequence_column="A",
-        mappings=mappings,
-    )
+    excel = ExcelConfig(mappings=mappings)
     return AppConfig(
         schema_version=CONFIG_SCHEMA_VERSION,
         profile_name="default",
