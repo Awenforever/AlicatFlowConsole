@@ -82,10 +82,12 @@ class DiagnosticsDialog(QDialog):
     # Only the fields an operator reads at a glance; Qv / P / T / 重试 / 固件
     # live in the row tooltip and in the exported report, not in nine more
     # columns that push the status column off the screen.
-    HEADERS = ["设备", "Unit", "串口", "在线", "气体", "设定", "实际",
+    HEADERS = ["设备", "Unit", "在线", "气体", "设定", "实际",
                "偏差 %", "延迟", "状态 / 错误"]
-    COLUMN_WEIGHTS = [190, 50, 80, 50, 90, 80, 80, 70, 66, 200]
-    COLUMN_FLOORS = [120, 40, 60, 40, 60, 66, 66, 60, 52, 150]
+    # Fixed widths measured from the content; the last column takes the rest.
+    # Keeping every field readable at the smallest supported window beats
+    # scaling all of them down until the numbers break mid-value.
+    COLUMN_WIDTHS = [224, 50, 50, 60, 92, 92, 66, 70]
 
     def __init__(self, cfg: AppConfig, snapshots, session=None, parent=None, *,
                  on_restart: Callable[[], None] | None = None,
@@ -202,7 +204,7 @@ class DiagnosticsDialog(QDialog):
         # The widths are computed to fill the viewport exactly, so Qt must not
         # stretch or squeeze them again (that put the status column off-screen).
         self.device_table.horizontalHeader().setStretchLastSection(False)
-        for index, width in enumerate(self.COLUMN_WEIGHTS):
+        for index, width in enumerate(self.COLUMN_WIDTHS):
             self.device_table.setColumnWidth(index, width)
         self.tabs.addTab(self.device_table, "设备")
         # A hidden tab page keeps a stale viewport width; refit when it shows.
@@ -407,20 +409,17 @@ class DiagnosticsDialog(QDialog):
         return card
 
     def _fit_device_columns(self) -> None:
-        """Shrink the columns to the viewport, but never below a readable floor."""
+        """Fixed widths plus a status column that absorbs the remaining space."""
         viewport = self.device_table.viewport().width()
         if viewport <= 0:
             return
-        total = sum(self.COLUMN_WEIGHTS)
-        scale = min(1.0, viewport / total)
         used = 0
-        last = len(self.COLUMN_WEIGHTS) - 1
-        for index, base in enumerate(self.COLUMN_WEIGHTS[:last]):
-            width = max(self.COLUMN_FLOORS[index], int(base * scale))
+        for index, width in enumerate(self.COLUMN_WIDTHS):
             self.device_table.setColumnWidth(index, width)
             used += width
+        last = len(self.COLUMN_WIDTHS)
         self.device_table.setColumnWidth(
-            last, max(self.COLUMN_FLOORS[last], viewport - used - 2))
+            last, max(120, viewport - used - 2))
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().resizeEvent(event)
@@ -452,14 +451,14 @@ class DiagnosticsDialog(QDialog):
             if snap.error:
                 status += f" / {snap.error}"
             values = [
-                dev.label if dev else snap.device_id, snap.unit_id, port,
+                dev.label if dev else snap.device_id, snap.unit_id,
                 "在线" if snap.online else "离线", gas,
                 self._fmt(snap.setpoint), self._fmt(snap.mass_flow), dev_pct,
                 self._fmt(snap.latency_ms, 0) if snap.latency_ms else "—",
                 status,
             ]
             tooltip = "\n".join([
-                f"设备 {snap.device_id} · Unit {snap.unit_id}",
+                f"设备 {snap.device_id} · Unit {snap.unit_id} · 串口 {port}",
                 f"体积流量 {self._fmt(snap.volumetric_flow)} · 压力 "
                 f"{self._fmt(snap.pressure, 2)} · 温度 "
                 f"{self._fmt(snap.temperature, 1)}",
@@ -469,7 +468,7 @@ class DiagnosticsDialog(QDialog):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 item.setToolTip(tooltip)
-                if column == 3:
+                if column == 2:
                     item.setForeground(QColor("#067647" if snap.online
                                                else "#B42318"))
                 self.device_table.setItem(row, column, item)
