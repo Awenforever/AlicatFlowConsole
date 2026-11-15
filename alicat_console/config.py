@@ -234,18 +234,12 @@ def migrate(cfg: AppConfig) -> None:
             d.max_setpoint = d.full_scale
         if d.unit_id:
             d.unit_id = d.unit_id.strip().upper()[:1]
+        # A role and a gas are the operator's statements about a channel;
+        # migration must never invent or rewrite either one from a device id.
         if (d.role or "").strip().lower() not in ROLES:
-            if cfg.profile_name == "default" and d.id in DEFAULT_ROLE_BY_DEVICE_ID:
-                d.role = DEFAULT_ROLE_BY_DEVICE_ID[d.id]
-            else:
-                d.role = "unknown"
+            d.role = "unknown"
         else:
             d.role = d.role.strip().lower()
-        # The co-flow channel in this experiment is supplied with air.
-        # Migrate old profiles that still carried the placeholder CH4 gas.
-        if d.id == "ch4_coflow" and d.gas.strip().upper() in ("CH4", "METHANE"):
-            d.gas = "Air"
-            d.label = "Air co-flow (2 SLPM)"
     for p in cfg.ports:
         if p.baud <= 0:
             p.baud = 19200

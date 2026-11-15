@@ -89,15 +89,24 @@ class DeclaredGasUnitTests(unittest.TestCase):
         host._last_snapshots = {od if (od := 'dev') else 'dev': snap}
         return host
 
+    def _confirm(self, answer: bool = True):
+        """Answer the header-confirmation box without opening a real dialog."""
+        from unittest import mock
+        from PySide6.QtWidgets import QMessageBox
+        button = (QMessageBox.StandardButton.Yes if answer
+                  else QMessageBox.StandardButton.No)
+        return mock.patch.object(QMessageBox, "question", return_value=button)
+
     def test_a_declared_unit_is_written_to_the_instrument(self):
         from alicat_console.ui.main_window import MainWindow
 
         device = _device(gas="CH4", unit="SCCM")
         mapping = MappingConfig(device_id="dev", column="E", header="old")
         host = self._host(mapping, readback="SCCM")
-        notes = MainWindow._declared_from_header(
-            host, device, "C2H4 (SLPM)", column="E"
-        )
+        with self._confirm():
+            notes = MainWindow._declared_from_header(
+                host, device, "C2H4 (SLPM)", column="E"
+            )
         self.assertEqual(device.gas, "C2H4")
         # The unit is requested from the device, not silently declared: the
         # config keeps the readback until the instrument confirms the change.
@@ -114,7 +123,9 @@ class DeclaredGasUnitTests(unittest.TestCase):
         device = _device(gas="CH4", unit="SLPM")
         mapping = MappingConfig(device_id="dev", column="E", header="old")
         host = self._host(mapping, readback="SLPM")
-        MainWindow._declared_from_header(host, device, "CH4 (SLPM)", column="E")
+        with self._confirm():
+            MainWindow._declared_from_header(
+                host, device, "CH4 (SLPM)", column="E")
         self.assertEqual(host.requested, [])
         self.assertEqual(device.unit, "SLPM")
 
@@ -128,7 +139,8 @@ class DeclaredGasUnitTests(unittest.TestCase):
             types.SimpleNamespace(source_values={"F": "CH4"}),
             types.SimpleNamespace(source_values={"F": "CH4"}),
         ]
-        MainWindow._declared_from_header(hosts, device, "气体", column="F")
+        with self._confirm():
+            MainWindow._declared_from_header(hosts, device, "气体", column="F")
         self.assertEqual(device.gas, "CH4")
 
     def test_a_blank_column_leaves_the_device_definition_alone(self):
@@ -138,7 +150,8 @@ class DeclaredGasUnitTests(unittest.TestCase):
         mapping = MappingConfig(device_id="dev", column="G", header="流量")
         host = self._host(mapping)
         host.conditions = [types.SimpleNamespace(source_values={"G": "12.5"})]
-        MainWindow._declared_from_header(host, device, "流量", column="G")
+        with self._confirm():
+            MainWindow._declared_from_header(host, device, "流量", column="G")
         self.assertEqual(device.gas, "N2")
         self.assertEqual(device.unit, "SCCM")
         self.assertEqual(host.requested, [])

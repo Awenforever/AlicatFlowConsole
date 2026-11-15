@@ -55,22 +55,21 @@ def detect_gas(header: str) -> str | None:
     tokens = _tokens(header)
     if not tokens:
         return None
-    joined = "".join(tokens)
+    # Exact token only.  Substring matching turned "PARAMETER" into AR,
+    # "H2S" into H2, "Heater power" into HE — a suggestion the operator had
+    # to undo.  A species must stand on its own in the header.
     for canonical, aliases in GAS_TOKENS:
         for alias in aliases:
             token = alias.upper().replace(" ", "")
-            if token in tokens or token == joined:
+            if token in tokens:
                 return canonical
-    # A formula glued to another word, e.g. "CH4FLOW".
+    # Chinese names are unambiguous even when glued to another word
+    # ("甲烷流量"), while a Latin substring is not ("AR" in "PARAMETER").
     for canonical, aliases in GAS_TOKENS:
         for alias in aliases:
-            token = alias.upper().replace(" ", "")
-            if len(token) >= 2 and token in joined and not any(
-                token in other and token != other
-                for other, _ in ()
-            ):
-                if canonical == "CO" and "CO2" in joined:
-                    continue
+            if not any("\u4e00" <= ch <= "\u9fff" for ch in alias):
+                continue
+            if any(alias in part for part in tokens):
                 return canonical
     return None
 
@@ -78,12 +77,10 @@ def detect_gas(header: str) -> str | None:
 def detect_unit(header: str) -> str | None:
     """Flow unit declared by the header, or None."""
     tokens = _tokens(header)
+    # Exact token only, same rule as the gas: "slm" is not "SLPM", and a
+    # guessed unit would silently rescale the channel.
     for unit in FLOW_UNITS:
         if unit in tokens:
-            return unit
-    joined = "".join(tokens)
-    for unit in FLOW_UNITS:                     # e.g. "CH4SCCM"
-        if unit in joined:
             return unit
     return None
 

@@ -3455,11 +3455,9 @@ class MainWindow(QMainWindow):
         self._last_snapshots: dict[str, DeviceSnapshot] = {}
         self._status_detail = "尚未应用工况"
         self._available_columns: list[tuple[str, str]] = []
-        for device in cfg.devices:
-            if (device.role or "unknown").lower() == "unknown":
-                guessed = infer_role(device.gas)
-                if guessed != "unknown":
-                    device.role = guessed
+        # The experiment role is the operator's description of a channel, not
+        # something to guess from a gas name: an O2 oxidiser channel would
+        # otherwise be labelled 伴流气体 just because air usually is.
         self._devices = [d for d in cfg.devices if d.enabled]
         self._mappings = {m.device_id: m for m in cfg.excel.mappings if m.enabled}
         self.supply_monitor = SupplyMonitor()
@@ -6748,14 +6746,14 @@ class MainWindow(QMainWindow):
         self._update_actions()
 
     def _declared_from_header(self, device, header: str,
-                              column: str | None = None) -> list[str]:
-        """Adopt the gas/unit the source column declares.
+                              column: str | None = None,
+                              interactive: bool = True) -> list[str]:
+        """Propose the gas/unit the source column declares, then ask.
 
-        The header is authoritative, but a hand-maintained sheet may carry
-        the species/unit only in the first text cells (for example a column
-        titled "气体" with values "CH4", "N2").  Scan those text cells as a
-        fallback and then persist the result on the device config; changing
-        only a label would leave apply/preflight using the old definition.
+        The header is a useful hint when a sheet is hand-maintained — a
+        mismatched gas is usually noticed halfway through a run — but it is
+        still only text in a spreadsheet.  It never rewrites a device silently:
+        the operator sees exactly what would change and confirms it.
         """
         notes: list[str] = []
         candidates = [header]
@@ -6771,6 +6769,25 @@ class MainWindow(QMainWindow):
                     if found), None)
         unit = next((found for found in (detect_unit(text) for text in candidates)
                      if found), None)
+        gas_change = (f"气体 {device.gas or '—'} → {gas}"
+                      if gas and normalize_gas(device.gas or "") != gas else "")
+        unit_change = ""
+        if unit and normalize_unit(device.unit) != unit:
+            unit_change = f"单位 {device.unit} → {unit}"
+        proposed = [line for line in (gas_change, unit_change) if line]
+        if not proposed:
+            return notes
+        if not interactive:
+            return ["表头建议：" + "；".join(proposed) + "（需在界面确认后才会应用）"]
+        text = ("来源列表头「{}」与当前设备定义不一致：\n\n{}\n\n"
+                "是否按表头修改这台设备？").format(
+            header, "\n".join(proposed))
+        reply = QMessageBox.question(
+            self, "按表头修改设备定义？", text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if reply != QMessageBox.StandardButton.Yes:
+            return ["已保留原定义，忽略表头建议：" + "；".join(proposed)]
         if gas and normalize_gas(device.gas or "") != gas:
             notes.append(f"气体 {device.gas or '—'} → {gas}")
             device.gas = gas
@@ -6779,18 +6796,12 @@ class MainWindow(QMainWindow):
             snap = self._last_snapshots.get(device.id)
             readback = normalize_unit(getattr(snap, "unit_label", ""))
             if same_unit(readback, unit):
-                # The instrument already reports this unit: adopt it locally
-                # and say so, with no write and no claim of one.
                 device.unit = unit
                 mapping = self._mappings.get(device.id)
                 if mapping is not None:
                     mapping.scale = 1.0
                 notes.append(f"设备单位已是 {unit}，配置同步为 {unit}")
             elif self.worker is not None and self.connected and not self.read_only:
-                # Write it to the instrument.  The config is NOT touched
-                # here: only the verified readback may change what we believe
-                # the device measures in, otherwise the panel would show a
-                # wish and the apply would still fail.
                 self._pending_units[device.id] = unit
                 self.worker.change_units(device.id, unit)
                 notes.append(
@@ -6804,7 +6815,6 @@ class MainWindow(QMainWindow):
                     f"单位 {unit} 已记录为待下发（{reason}，未写入设备）"
                 )
         return notes
-
     @staticmethod
     def _unit_factor(source: str, target: str) -> float | None:
         """How many target units one source unit is worth (flow units)."""
@@ -6889,7 +6899,8 @@ class MainWindow(QMainWindow):
             mapping.header = header
         pass  # the column is the binding
         if device is not None:
-            notes = self._declared_from_header(device, header, column=column)
+            notes = self._declared_from_header(
+                device, header, column=column, interactive=interactive)
             if notes:
                 self._append_log(
                     "INFO",
