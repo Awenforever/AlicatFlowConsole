@@ -95,11 +95,19 @@ def _paint(name: str, painter: QPainter, color: str, size: float) -> None:
         p.setBrush(Qt.NoBrush)
         p.drawLine(QPointF(3.0, 14.8), QPointF(15.0, 3.2))
     elif name == "about":
-        p.drawEllipse(QPointF(9, 9), 6.5, 6.5)
+        # A nameplate, not a thin letter "i": two stacked plates read as
+        # "product identity" at 16 px and stay legible on any background.
+        p.setPen(_pen(color, 1.7))
+        plate = QPainterPath()
+        plate.addRoundedRect(QRectF(2.6, 2.6, 12.8, 12.8), 2.6, 2.6)
+        p.drawPath(plate)
         p.setBrush(QColor(color))
-        p.drawEllipse(QPointF(9, 5.4), 0.9, 0.9)
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(QPointF(9.0, 6.2), 1.05, 1.05)
+        stem = QPainterPath()
+        stem.addRoundedRect(QRectF(7.9, 8.2, 2.2, 4.8), 1.1, 1.1)
+        p.fillPath(stem, QColor(color))
         p.setBrush(Qt.NoBrush)
-        p.drawLine(QPointF(9, 8.0), QPointF(9, 12.8))
     elif name == "fuel":
         path = QPainterPath()
         path.moveTo(9.0, 1.6)

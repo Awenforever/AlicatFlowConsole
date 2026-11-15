@@ -68,7 +68,7 @@ from .components import (
     use_rounded_scrollbars,
 )
 from .dialogs import (
-    DeviceConfigDialog, DeviceScanDialog, DiagnosticsDialog,
+    AboutDialog, DeviceConfigDialog, DeviceScanDialog, DiagnosticsDialog,
     ExcelFileDialog, ExcelImportDialog, ExitConfirmDialog, SettingsDialog,
 )
 from .icons import alicat_mark_icon, alicat_mark_pixmap, icon, role_icon
@@ -7233,14 +7233,7 @@ class MainWindow(QMainWindow):
         dialog.exec()
 
     def show_about(self) -> None:
-        QMessageBox.about(
-            self, "关于",
-            f"Alicat 多气体工况控制台 v{__version__}\n\n"
-            "通过 Alicat ASCII 串口协议控制多台 MFC；\n"
-            "支持 Excel 列映射、上一/下一工况、全归零、\n"
-            "回读校验、自动重连和只读安全模式。\n\n"
-            "不是安全仪表，不能替代物理急停和硬件联锁。",
-        )
+        AboutDialog(self).exec()
 
     # ------------------------------------------------------------------
     # rendering
