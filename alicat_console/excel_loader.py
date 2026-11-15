@@ -125,24 +125,37 @@ def _row_source_values(ws: Any, row: int) -> dict[str, Any]:
 
 
 def _display_columns(headers_by_sheet: dict[str, list[str]]) -> list[tuple[str, str]]:
-    """Union the source headers so every selected sheet stays inspectable."""
-    max_cols = max((len(h) for h in headers_by_sheet.values()), default=0)
-    columns: list[tuple[str, str]] = []
-    for idx in range(max_cols):
-        names = [
-            headers[idx].strip()
-            for headers in headers_by_sheet.values()
-            if idx < len(headers) and headers[idx].strip()
+    """Columns the operator can bind, keyed by sheet when it matters.
+
+    One sheet: plain letters ("H").  Several sheets: every sheet gets its own
+    entry ("20kPa!H"), because the same letter can mean different things in
+    different sheets and a device must be bindable to a specific one.
+    """
+    if len(headers_by_sheet) <= 1:
+        headers = next(iter(headers_by_sheet.values()), [])
+        return [
+            (get_column_letter(idx + 1), label.strip())
+            for idx, label in enumerate(headers)
+            if label.strip()
         ]
-        if not names:
-            continue
-        # Keep the first sheet's label; if sheets disagree, show both labels
-        # in the header rather than silently inventing a canonical name.
-        unique = list(dict.fromkeys(names))
-        header = unique[0] if len(unique) == 1 else " / ".join(unique[:2])
-        columns.append((get_column_letter(idx + 1), header))
+    columns: list[tuple[str, str]] = []
+    for sheet, headers in headers_by_sheet.items():
+        for idx, label in enumerate(headers):
+            if label.strip():
+                columns.append((f"{sheet}!{get_column_letter(idx + 1)}",
+                                label.strip()))
     return columns
 
+
+def _split_column(key: str) -> tuple[str | None, str]:
+    """Split "Sheet!H" into (sheet, letter); plain "H" has no sheet."""
+    text = (key or "").strip()
+    if not text:
+        return None, ""
+    if "!" in text:
+        sheet, _, letter = text.rpartition("!")
+        return sheet.strip(), letter.strip().upper()
+    return None, text.upper()
 
 def _detect_header_row(ws: Any) -> tuple[int, int]:
     """Find (header_row, first_data_row) without assuming any layout.
@@ -288,7 +301,7 @@ def _load_blocked(wb: Any, selected: list[str], cfg: ExcelConfig,
 
         flow_cols = {}
         for mapping in cfg.mappings:
-            if not mapping.associated:
+            if not mapping.column:
                 continue
             col = _column_index(mapping.column)
             if col is None:
@@ -481,7 +494,10 @@ def _load_flat(wb: Any, selected: list[str], cfg: ExcelConfig,
             for mapping in cfg.mappings:
                 if not mapping.enabled or not mapping.column:
                     continue
-                col = _column_index(mapping.column)
+                bound_sheet, letter = _split_column(mapping.column)
+                if bound_sheet and bound_sheet != sheet_name:
+                    continue
+                col = _column_index(letter)
                 if col is None:
                     errors.append(f"映射列 {mapping.column!r} 无效。")
                     continue
@@ -691,7 +707,7 @@ def retarget_conditions(conditions, mappings) -> None:
     example when leaving demo mode): the raw source values stay valid, only
     the enabled/associated devices change.
     """
-    active = [m for m in mappings if m.enabled and m.associated]
+    active = [m for m in mappings if m.enabled and m.column]
     for cond in conditions:
         raw_values = getattr(cond, "raw", None) or {}
         source_values = getattr(cond, "source_values", None) or {}

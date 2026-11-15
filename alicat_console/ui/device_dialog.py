@@ -556,7 +556,6 @@ class DeviceConfigDialog(QDialog):
         mapped = self.mapping is not None
         current = self.mapping.column if mapped else ""
         associated = bool(current)
-        auto = bool(getattr(self.mapping, "auto_associated", False)) if mapped else False
         self.source_combo.clear()
         if not self.available_columns:
             # No workbook is open, so there is nothing to bind to.  Showing a
@@ -574,8 +573,6 @@ class DeviceConfigDialog(QDialog):
             choices.append((current, header or f"列 {current}"))
         for letter, header in choices:
             label = f"{letter} — {header}"
-            if auto and associated and letter == current:
-                label += "（演示自动）"
             self.source_combo.addItem(label, letter)
         # Only an association the operator (or demo mode, marked as such) made
         # counts; a remembered letter alone is not a binding.
@@ -681,7 +678,6 @@ class DeviceConfigDialog(QDialog):
         mapping.scale = float(self.scale.value())
         mapping.offset = float(self.offset.value())
         mapping.blank = str(self.blank_combo.currentData() or "error")
-        mapping.associated = bool(column)
         self.result_device = dev
         self.result_mapping = mapping
         self.mapping = mapping

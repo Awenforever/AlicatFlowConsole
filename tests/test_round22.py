@@ -316,15 +316,15 @@ class DeviceDialogTests(unittest.TestCase):
         self.assertIsNone(dialog.result_device)
         dialog.deleteLater()
 
-    def test_save_returns_an_unassociated_mapping(self):
+    def test_save_returns_an_unmapped_mapping(self):
         _cfg, dialog = self._dialog()
         dialog.label_edit.setText("测试设备")
         dialog.max_setpoint.setValue(dialog.full_scale.value() * 0.5)
         dialog.source_combo.setCurrentIndex(0)          # 未关联
         dialog.accept()
         self.assertIsNotNone(dialog.result_device)
+        # An empty column is the whole meaning of "not bound".
         self.assertEqual(dialog.result_mapping.column, "")
-        self.assertFalse(dialog.result_mapping.associated)
         dialog.deleteLater()
 
 

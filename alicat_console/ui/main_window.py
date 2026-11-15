@@ -5694,18 +5694,20 @@ class MainWindow(QMainWindow):
             if letter and letter not in seen:
                 columns.append((letter, mapping.header or f"列 {letter}"))
                 seen.add(letter)
-        # Preserve sheet provenance when the same letter has different names.
-        if len({tuple(headers) for headers in data.headers.values()}) > 1:
+        # Several sheets: every column is offered per sheet ("20kPa!H"), so a
+        # device binds to one sheet instead of to a letter that means three
+        # different things.  Single-sheet workbooks keep plain letters.
+        if len(data.sheets) > 1:
             out: list[tuple[str, str]] = []
-            seen_pairs: set[tuple[str, str]] = set()
+            seen_pairs: set[str] = set()
             for sheet in data.sheets:
                 headers = data.headers.get(sheet, [])
                 for i, header in enumerate(headers, start=1):
                     letter = self._col_letter(i)
-                    pair = (letter, header or f"列 {letter}")
-                    if pair not in seen_pairs:
-                        seen_pairs.add(pair)
-                        out.append(pair)
+                    key = f"{sheet}!{letter}"
+                    if key not in seen_pairs:
+                        seen_pairs.add(key)
+                        out.append((key, header or f"{sheet} · 列 {letter}"))
             return out or columns
         return columns
 
@@ -6838,7 +6840,6 @@ class MainWindow(QMainWindow):
         # keeping it would leave the device fed while the UI says "unbound".
         mapping.column = ""
         mapping.header = ""
-        mapping.associated = False
         self._persist_config()
         self._mappings = {
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
@@ -6897,7 +6898,15 @@ class MainWindow(QMainWindow):
         else:
             mapping.column = column
             mapping.header = header
-        pass  # the column is the binding
+        # A header that declares no unit leaves the scale at 1.0, which is only
+        # right when the sheet already uses the device unit.  Say so instead of
+        # letting a 1000x mismatch surface as a failed setpoint.
+        if header and detect_unit(header) is None:
+            self._append_log(
+                "WARN",
+                f"{device.label if device else device_id}: 表头未声明单位，"
+                f"倍率保持 {mapping.scale:g}；请确认列值与设备单位一致。",
+            )
         if device is not None:
             notes = self._declared_from_header(
                 device, header, column=column, interactive=interactive)

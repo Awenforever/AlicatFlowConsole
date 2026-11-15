@@ -260,14 +260,19 @@ def _run_ui_smoke(app, window, output: str | None = None) -> int:
 
     QTimer.singleShot(0, kick)
     app.exec()
+    # Structural gate: the smoke run must see the workbook it opened, not the
+    # row count of one particular bundled file.
+    rows = result.get("rows") or 0
+    expected = len(window.conditions) if getattr(window, "conditions", None) else None
+    rows_ok = rows > 0 and (expected is None or rows == expected)
     if window.read_only:
-        ok = (result.get("rows") == 318
+        ok = (rows_ok
               and result.get("applied") is None
               and result.get("apply_enabled") is False
               and result.get("shut_enabled") is False)
     else:
         ok = (result.get("applied") == 0
-              and result.get("rows") == 318
+              and rows_ok
               and not result.get("timeout"))
     return 0 if ok else 1
 

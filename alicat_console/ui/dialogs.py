@@ -766,7 +766,6 @@ class SettingsDialog(QDialog):
                 self.cfg.devices[index] = dialog.result_device
                 break
         new_mapping = dialog.result_mapping
-        new_mapping.associated = bool(new_mapping.column)
         for index, item in enumerate(self.cfg.excel.mappings):
             if item.device_id == device_id:
                 self.cfg.excel.mappings[index] = new_mapping
@@ -1149,8 +1148,6 @@ class SettingsDialog(QDialog):
                 choices.append((m.column, m.header or m.column))
             for letter, header in choices:
                 label = f"{letter} — {header}"
-                if getattr(m, "auto_associated", False) and letter == m.column:
-                    label += "（演示自动）"
                 combo.addItem(label, letter)
             # A remembered column is not a binding: only select it when the
             # mapping is actually associated.
@@ -1356,7 +1353,6 @@ class SettingsDialog(QDialog):
                 id_item.data(Qt.UserRole) if id_item and id_item.data(Qt.UserRole)
                 else text(0)
             )
-            # No column means no binding, whatever the checkbox says.
             associated = bool(column)
             mappings.append(MappingConfig(
                 device_id=device_id,
@@ -1365,7 +1361,6 @@ class SettingsDialog(QDialog):
                 scale=float(text(4) or "1"),
                 offset=float(text(5) or "0"),
                 blank=text(6) or "error",
-                associated=bool(associated),
             ))
         new = copy.deepcopy(self.cfg)
         new.ports = ports

@@ -102,10 +102,10 @@ class ExcelTests(unittest.TestCase):
         cfg.excel.sequence_column = "E"
         cfg.excel.condition_id_column = "A"
         cfg.excel.mappings = [
-            MappingConfig(device_id="ch4_main", column="F", associated=True),
-            MappingConfig(device_id="c2h4_500", column="G", associated=True),
-            MappingConfig(device_id="n2_250", column="H", associated=True),
-            MappingConfig(device_id="ch4_coflow", column="I", associated=True),
+            MappingConfig(device_id="ch4_main", column="F"),
+            MappingConfig(device_id="c2h4_500", column="G"),
+            MappingConfig(device_id="n2_250", column="H"),
+            MappingConfig(device_id="ch4_coflow", column="I"),
         ]
         data = load_workbook_data(cfg.excel, str(FLAT), cfg.devices)
         self.assertEqual(len(data.conditions), 318)
@@ -352,8 +352,8 @@ class RetargetTests(unittest.TestCase):
     def test_only_associated_mappings_produce_targets(self) -> None:
         cond = self._condition()
         mappings = [
-            MappingConfig(device_id="a", column="H", scale=2.0, associated=True),
-            MappingConfig(device_id="b", column="I", scale=1.0, associated=False),
+            MappingConfig(device_id="a", column="H", scale=2.0),
+            MappingConfig(device_id="b", column="I", scale=1.0),
         ]
         retarget_conditions([cond], mappings)
         self.assertEqual(cond.targets, {"a": 25.0})
@@ -361,8 +361,8 @@ class RetargetTests(unittest.TestCase):
     def test_invalid_and_blank_values_are_skipped(self) -> None:
         cond = self._condition()
         mappings = [
-            MappingConfig(device_id="b", column="I", scale=1.0, associated=True),
-            MappingConfig(device_id="c", column="J", scale=1.0, associated=True),
+            MappingConfig(device_id="b", column="I", scale=1.0),
+            MappingConfig(device_id="c", column="J", scale=1.0),
         ]
         retarget_conditions([cond], mappings)
         self.assertEqual(cond.targets, {})
@@ -371,18 +371,18 @@ class RetargetTests(unittest.TestCase):
         cond = self._condition()
         mappings = [
             MappingConfig(device_id="c", column="J", scale=1.0, blank="zero",
-                          associated=True),
+                          ),
         ]
         retarget_conditions([cond], mappings)
         self.assertEqual(cond.targets, {"c": 0.0})
 
     def test_demo_associations_can_be_dropped(self) -> None:
         cond = self._condition()
-        demo = [MappingConfig(device_id="a", column="H", associated=True)]
+        demo = [MappingConfig(device_id="a", column="H")]
         retarget_conditions([cond], demo)
         self.assertIn("a", cond.targets)
         retarget_conditions([cond], [
-            MappingConfig(device_id="a", column="H", associated=False)
+            MappingConfig(device_id="a", column="")
         ])
         self.assertEqual(cond.targets, {})
 
