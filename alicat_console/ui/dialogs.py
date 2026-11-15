@@ -365,9 +365,15 @@ class SettingsDialog(QDialog):
         self.setWindowTitle("全局设置")
         self.resize(1080, 740)
         self.cfg = copy.deepcopy(cfg)
-        self.available_columns = available_columns or [
-            (m.column, m.header or m.column) for m in self.cfg.excel.mappings
-        ]
+        # An empty list means "no workbook is open" and must stay empty: the
+        # old `or [...]` fallback resurrected columns from the saved config and
+        # looked like the dialog had detected columns that do not exist.
+        if available_columns is None:
+            self.available_columns = [
+                (m.column, m.header or m.column) for m in self.cfg.excel.mappings
+            ]
+        else:
+            self.available_columns = list(available_columns)
         self.updated = False
 
         # Same tab language as the per-device dialog: flat labels with a blue
@@ -654,8 +660,10 @@ class SettingsDialog(QDialog):
             full_scale = text(6) or "—"
             mapping = mappings.get(device_id)
             column = (mapping.column if mapping else "") or "未绑定"
-            if column != "未绑定" and not self.available_columns:
-                column += "（Excel 未加载）"
+            if not self.available_columns:
+                # No workbook open: do not advertise a remembered binding as if
+                # the column had been detected.
+                column = "未加载"
             snap = None
             if self._snapshot_for is not None:
                 try:

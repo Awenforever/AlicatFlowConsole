@@ -353,6 +353,16 @@ GLASS_STYLE = """
         background: #E9F8EF; color: #067647; border-radius: 9px;
         padding: 3px 9px; font-size: 10.5px; font-weight: 600;
     }
+    QLabel#statusPill {
+        background: #F2F4F7; color: #475467; border-radius: 8px;
+        padding: 3px 9px; font-size: 10.5px; font-weight: 500;
+        font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    }
+    QLabel#statusPillStrong {
+        background: #EFF4FF; color: #1D4ED8; border-radius: 8px;
+        padding: 3px 9px; font-size: 10.5px; font-weight: 600;
+        font-family: "Cascadia Mono", "Consolas", monospace;
+    }
     QLabel#statusModePill {
         background: transparent; color: #475467;
         padding: 0; font-size: 11px; font-weight: 600;
