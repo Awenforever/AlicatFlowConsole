@@ -55,6 +55,10 @@ QPushButton#primary {
 QPushButton#primary:hover { background: #2557D6; }
 QTabWidget::pane { border: none; background: transparent; }
 QTabWidget::tab-bar { alignment: left; }
+QPlainTextEdit {
+    background: #FFFFFF; border: 1px solid #EAECF0; border-radius: 10px;
+    padding: 8px; color: #101828; selection-background-color: #D1E0FF;
+}
 QTabBar { background: transparent; }
 QTabBar::tab {
     background: transparent; color: #667085; border: none;
@@ -75,15 +79,21 @@ def _mono_font(size: int = 11) -> QFont:
 class DiagnosticsDialog(QDialog):
     """Live device/port/frame inspection with the fixes that are safe here."""
 
+    # Only the fields an operator reads at a glance; Qv / P / T / 重试 / 固件
+    # live in the row tooltip and in the exported report, not in nine more
+    # columns that push the status column off the screen.
     HEADERS = ["设备", "Unit", "串口", "在线", "气体", "设定", "实际",
-               "偏差 %", "Qv", "P", "T", "延迟 ms", "重试", "固件", "状态 / 错误"]
+               "偏差 %", "延迟", "状态 / 错误"]
+    COLUMN_WEIGHTS = [190, 50, 80, 50, 90, 80, 80, 70, 66, 200]
+    COLUMN_FLOORS = [120, 40, 60, 40, 60, 66, 66, 60, 52, 150]
 
     def __init__(self, cfg: AppConfig, snapshots, session=None, parent=None, *,
                  on_restart: Callable[[], None] | None = None,
                  on_reconnect: Callable[[], None] | None = None,
                  on_open_settings: Callable[[], None] | None = None,
                  on_open_device: Callable[[str], None] | None = None,
-                 on_save_config: Callable[[], None] | None = None):
+                 on_save_config: Callable[[], None] | None = None,
+                 read_only: bool = False):
         super().__init__(parent)
         self.setWindowTitle("诊断")
         self.resize(1180, 720)
@@ -95,6 +105,7 @@ class DiagnosticsDialog(QDialog):
         self._on_open_settings = on_open_settings
         self._on_open_device = on_open_device
         self._on_save_config = on_save_config
+        self.read_only = bool(read_only)
         self._ports: list[dict] = []
         self._findings: list[Finding] = []
         self._last_refresh = ""
@@ -188,11 +199,15 @@ class DiagnosticsDialog(QDialog):
         self.device_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.device_table.verticalHeader().setVisible(False)
         self.device_table.setShowGrid(False)
-        widths = [176, 46, 74, 48, 96, 78, 78, 68, 78, 68, 58, 70, 46, 70, 220]
-        for index, width in enumerate(widths):
+        # The widths are computed to fill the viewport exactly, so Qt must not
+        # stretch or squeeze them again (that put the status column off-screen).
+        self.device_table.horizontalHeader().setStretchLastSection(False)
+        for index, width in enumerate(self.COLUMN_WEIGHTS):
             self.device_table.setColumnWidth(index, width)
-        self.device_table.horizontalHeader().setStretchLastSection(True)
         self.tabs.addTab(self.device_table, "设备")
+        # A hidden tab page keeps a stale viewport width; refit when it shows.
+        self.tabs.currentChanged.connect(
+            lambda _index: QTimer.singleShot(0, self._fit_device_columns))
 
         self.ports_page = QWidget()
         ports_layout = QVBoxLayout(self.ports_page)
@@ -261,11 +276,12 @@ class DiagnosticsDialog(QDialog):
     def _fmt(value: Any, digits: int = 3) -> str:
         return "—" if value is None else f"{float(value):.{digits}f}"
 
-    def _system_ports(self) -> list[dict]:
+    def _system_ports(self) -> list[dict] | None:
+        """None means the machine could not be enumerated at all."""
         try:
             return list(list_serial_port_info())
         except Exception:
-            return []
+            return None
 
     def _log_tail(self) -> str:
         if self.session is None:
@@ -283,11 +299,12 @@ class DiagnosticsDialog(QDialog):
     # -- refresh -------------------------------------------------------
     def refresh(self) -> None:
         snaps = self._snap_list()
-        self._ports = self._system_ports()
+        ports = self._system_ports()
+        self._ports = ports or []
         connected = bool(snaps)
         self._findings = analyze(
-            self.cfg, snaps, self._ports,
-            connected=connected, read_only=False)
+            self.cfg, snaps, ports,
+            connected=connected, read_only=self.read_only)
         self._fill_kpis(snaps)
         self._fill_issues()
         self._fill_devices(snaps)
@@ -296,7 +313,7 @@ class DiagnosticsDialog(QDialog):
         self.config_text.setPlainText(config_as_json(self.cfg))
         self.summary.setText(
             "更新于 " + datetime.now().strftime("%H:%M:%S")
-            + (f" · {len(snaps)} 台设备在采集" if snaps else " · 未连接"))
+            + (f" · 已连接 {len(snaps)} 台设备" if snaps else " · 未连接设备"))
         self.repair_btn.setEnabled(self._repairable())
 
     def _fill_kpis(self, snaps: list[Any]) -> None:
@@ -389,6 +406,26 @@ class DiagnosticsDialog(QDialog):
             row.addWidget(action, 0, Qt.AlignVCenter)
         return card
 
+    def _fit_device_columns(self) -> None:
+        """Shrink the columns to the viewport, but never below a readable floor."""
+        viewport = self.device_table.viewport().width()
+        if viewport <= 0:
+            return
+        total = sum(self.COLUMN_WEIGHTS)
+        scale = min(1.0, viewport / total)
+        used = 0
+        last = len(self.COLUMN_WEIGHTS) - 1
+        for index, base in enumerate(self.COLUMN_WEIGHTS[:last]):
+            width = max(self.COLUMN_FLOORS[index], int(base * scale))
+            self.device_table.setColumnWidth(index, width)
+            used += width
+        self.device_table.setColumnWidth(
+            last, max(self.COLUMN_FLOORS[last], viewport - used - 2))
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self._fit_device_columns()
+
     def _fill_devices(self, snaps: list[Any]) -> None:
         devices = {d.id: d for d in self.cfg.devices if d.enabled}
         self.device_table.setRowCount(len(snaps))
@@ -416,21 +453,27 @@ class DiagnosticsDialog(QDialog):
                 status += f" / {snap.error}"
             values = [
                 dev.label if dev else snap.device_id, snap.unit_id, port,
-                "是" if snap.online else "否", gas,
+                "在线" if snap.online else "离线", gas,
                 self._fmt(snap.setpoint), self._fmt(snap.mass_flow), dev_pct,
-                self._fmt(snap.volumetric_flow),
-                self._fmt(snap.pressure, 2), self._fmt(snap.temperature, 1),
-                self._fmt(snap.latency_ms, 1),
-                str(snap.retry_count), snap.firmware or "—", status,
+                self._fmt(snap.latency_ms, 0) if snap.latency_ms else "—",
+                status,
             ]
+            tooltip = "\n".join([
+                f"设备 {snap.device_id} · Unit {snap.unit_id}",
+                f"体积流量 {self._fmt(snap.volumetric_flow)} · 压力 "
+                f"{self._fmt(snap.pressure, 2)} · 温度 "
+                f"{self._fmt(snap.temperature, 1)}",
+                f"重试 {snap.retry_count} 次 · 固件 {snap.firmware or '—'}",
+                snap.raw or "",
+            ])
             for column, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
-                if column in (0, len(values) - 1):
-                    item.setToolTip(snap.raw or str(value))
+                item.setToolTip(tooltip)
                 if column == 3:
                     item.setForeground(QColor("#067647" if snap.online
                                                else "#B42318"))
                 self.device_table.setItem(row, column, item)
+        self._fit_device_columns()
 
     def _fill_ports(self) -> None:
         self.port_table.setRowCount(len(self._ports))
@@ -455,17 +498,22 @@ class DiagnosticsDialog(QDialog):
             for column, value in enumerate(values):
                 self.port_table.setItem(row, column,
                                         QTableWidgetItem(str(value or "")))
-        stale = [f for f in self._findings if f.fix == "port"]
+        stale = [f for f in self._findings
+                 if "端口不存在" in f.title and f.fix in ("port", "port_options")]
         if stale:
+            auto = all(f.fix == "port" for f in stale)
+            hint = ("可点上方「一键修复」。" if auto
+                    else "需要在「问题」页里选择端口。")
             self.port_note.setText(
-                f"{len(stale)} 个串口组的 COM 口在这台机器上不存在，可点上方「一键修复」。")
+                f"{len(stale)} 个串口组的 COM 口在这台电脑上找不到，{hint}")
             self.port_note.setStyleSheet("font-size:11.5px; color:#B54708;")
         elif self._ports:
             self.port_note.setText(f"共 {len(self._ports)} 个系统串口。")
             self.port_note.setStyleSheet("font-size:11.5px; color:#667085;")
         else:
-            self.port_note.setText("没有枚举到系统串口；请检查 USB 连接。")
+            self.port_note.setText("没有找到系统串口，请检查 USB 连接。")
             self.port_note.setStyleSheet("font-size:11.5px; color:#B54708;")
+
     # -- actions -------------------------------------------------------
     def _repairable(self) -> bool:
         return any(f.fix in ("restart", "reconnect", "port")
@@ -473,7 +521,8 @@ class DiagnosticsDialog(QDialog):
 
     def _apply_fix(self, finding: Finding) -> None:
         if finding.fix == "port":
-            self._apply_port_fix(finding.data.get("port_fix"))
+            if self._apply_port_fix(finding.data.get("port_fix")):
+                self._restart()
         elif finding.fix in ("restart", "reconnect"):
             self._restart()
         elif finding.fix == "open_settings":
@@ -490,7 +539,9 @@ class DiagnosticsDialog(QDialog):
         if port_fix is None or not chosen:
             return
         port_fix.new_port = chosen
-        self._apply_fix(finding)
+        if self._apply_port_fix(port_fix):
+            self._restart()
+        self.refresh()
 
     def _apply_port_fix(self, port_fix) -> bool:
         if port_fix is None or not port_fix.new_port:
@@ -547,7 +598,8 @@ class DiagnosticsDialog(QDialog):
         lines.append("== 问题 ==")
         if self._findings:
             for finding in self._findings:
-                lines.append(f"[{finding.severity}] {finding.title}")
+                lines.append(f"[{SEVERITY_STYLE[finding.severity][2]}] "
+                             f"{finding.title}")
                 if finding.detail:
                     lines.append(f"        {finding.detail}")
         else:
@@ -570,8 +622,11 @@ class DiagnosticsDialog(QDialog):
                       if self.device_table.item(row, c) else ""
                       for c in range(len(self.HEADERS))]
             lines.append(" | ".join(values))
+            item = self.device_table.item(row, 0)
+            if item is not None and item.toolTip():
+                lines.append("     " + item.toolTip().replace("\n", " · "))
         lines.append("")
-        lines.append("== 配置 ==")
+        lines.append("== 配置（供技术支持排查）==")
         lines.append(config_as_json(self.cfg))
         return "\n".join(lines)
 

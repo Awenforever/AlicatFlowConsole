@@ -99,13 +99,18 @@ def propose_port_fix(port: PortConfig, system_ports: list[dict],
     free = {n for n in names} - used
     candidates = match_candidates(port, system_ports, used - {configured})
     fix = PortFix(port_id=port.id, old_port=configured,
-                  reason=f"配置的 {configured} 不存在")
+                  reason=f"配置的 {configured} 在这台电脑上找不到")
+    identifies = bool(port.vid or port.pid or port.serial_number)
     if len(candidates) == 1:
         fix.new_port = str(candidates[0]["device"])
-    else:
+    elif candidates:
         fix.candidates = [str(c.get("device")) for c in candidates]
-        if not fix.candidates:
-            fix.candidates = sorted(free)
+    elif identifies:
+        # The device this port describes is either unplugged or already used by
+        # another port group.  Offering an unrelated free port would be a guess.
+        fix.reason += "；按 VID/PID/序列号匹配到的端口已被其它串口组占用"
+    else:
+        fix.candidates = sorted(free)
     return fix
 
 
@@ -117,9 +122,15 @@ def analyze(cfg: AppConfig, snapshots: list,
             system_ports: list[dict] | None = None,
             connected: bool = False,
             read_only: bool = False) -> list[Finding]:
-    """Everything worth reporting, most severe first."""
+    """Everything worth reporting, most severe first.
+
+    ``system_ports=None`` means the machine could not be enumerated at all, so
+    the port checks are skipped instead of calling every configured port
+    missing.
+    """
     findings: list[Finding] = []
-    system_ports = system_ports or []
+    ports_known = system_ports is not None
+    system_ports = [] if system_ports is None else system_ports
     devices = {d.id: d for d in cfg.devices if d.enabled}
     snaps = {s.device_id: s for s in snapshots}
 
@@ -135,7 +146,7 @@ def analyze(cfg: AppConfig, snapshots: list,
                 fix="open_settings", fix_hint="打开全局设置",
             ))
             continue
-        if system_ports:
+        if ports_known:
             # COM names already claimed by the other port groups must not be
             # proposed again: the operator configured them on purpose.
             claimed = {p.port.strip().upper() for p in cfg.ports
@@ -165,13 +176,13 @@ def analyze(cfg: AppConfig, snapshots: list,
     if not connected:
         findings.append(Finding(
             SEVERITY_WARN, "尚未连接设备",
-            "打开诊断时程序没有在采集。接好设备后可从这里直接重试连接。",
+            "还没有连接设备。接好线后点「重新连接」。",
             fix="restart", fix_hint="重新连接",
         ))
     elif snapshots and all(not s.online for s in snapshots):
         findings.append(Finding(
             SEVERITY_ERROR, "所有设备都离线",
-            "串口已打开但没有任何一台设备回应，先确认端口与 Unit ID。",
+            "所有设备都没有响应。请确认端口和 Unit ID 是否正确。",
             fix="reconnect", fix_hint="重试连接",
         ))
 
@@ -181,7 +192,7 @@ def analyze(cfg: AppConfig, snapshots: list,
         if not snap.online:
             findings.append(Finding(
                 SEVERITY_ERROR, f"{name} 离线",
-                "该设备最近一次轮询没有回应。",
+                "这台设备没有响应。检查线缆和端口后点「重试连接」。",
                 fix="reconnect", fix_hint="重试连接",
                 data={"device_id": snap.device_id},
             ))
@@ -217,7 +228,7 @@ def analyze(cfg: AppConfig, snapshots: list,
         if snap.latency_ms is not None and snap.latency_ms > 500:
             findings.append(Finding(
                 SEVERITY_WARN, f"{name} 轮询延迟偏高",
-                f"最近一次往返 {snap.latency_ms:.0f} ms，可能是波特率或 USB 转接问题。",
+                f"最近一次往返 {snap.latency_ms:.0f} ms，可以换 USB 口或降低通信负载。",
             ))
 
     # ---- configuration ----------------------------------------------
@@ -228,7 +239,7 @@ def analyze(cfg: AppConfig, snapshots: list,
         if device.full_scale <= 0:
             findings.append(Finding(
                 SEVERITY_ERROR, f"{_device_label(device)} 没有满量程",
-                "满量程同时是百分比基准和安全上限，缺了它无法校验设定值。",
+                "满量程是百分比和安全上限的依据，请先在设备设置里填写。",
                 fix="open_device", fix_hint="打开设备设置",
                 data={"device_id": device.id},
             ))
@@ -245,7 +256,7 @@ def analyze(cfg: AppConfig, snapshots: list,
     if unbound:
         findings.append(Finding(
             SEVERITY_WARN, f"{len(unbound)} 台设备没有选择来源列",
-            "、".join(unbound) + " 不会参与应用。",
+            "、".join(unbound) + " 还没有选择来源列，应用时会跳过它们。",
             fix="open_settings", fix_hint="打开全局设置",
         ))
 

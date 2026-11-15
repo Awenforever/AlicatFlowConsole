@@ -7234,6 +7234,7 @@ class MainWindow(QMainWindow):
             on_open_settings=self.open_settings,
             on_open_device=self.open_device_config,
             on_save_config=self._persist_config,
+            read_only=self.read_only,
         )
         dialog.exec()
         # A repair inside the dialog may have edited the config; make sure the
