@@ -3432,10 +3432,12 @@ class MainWindow(QMainWindow):
         self._switching_mode = False
         if demo:
             self._apply_demo_labels(cfg)
-            # Demo hardware has no manual association step; keep all template
-            # mappings active in memory only.
+            # Demo hardware has no manual association step, so the template
+            # mappings are bound automatically — and marked as such, otherwise
+            # the dialogs would show a column the operator never chose.
             for mapping in self.cfg.excel.mappings:
                 mapping.associated = True
+                mapping.auto_associated = True
         self.read_only = read_only
         self.session = SessionLogger()
         self.experiment_stats = ExperimentStats()

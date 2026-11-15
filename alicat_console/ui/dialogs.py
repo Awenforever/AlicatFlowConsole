@@ -1130,17 +1130,24 @@ class SettingsDialog(QDialog):
         if not self.available_columns:
             # No workbook open: do not present a remembered column as if it
             # had been detected.  Keep its value so saving does not lose it.
-            combo.addItem("尚未加载 Excel", m.column)
+            combo.addItem("尚未加载 Excel", "")
             combo.setEnabled(False)
         else:
+            combo.addItem("未关联（不喂数据）", "")
             choices = list(self.available_columns)
-            if m.column not in [c[0] for c in choices]:
+            if m.column and m.column not in [c[0] for c in choices]:
                 choices.append((m.column, m.header or m.column))
             for letter, header in choices:
-                combo.addItem(f"{letter} — {header}", letter)
-            idx = combo.findData(m.column)
-            if idx >= 0:
-                combo.setCurrentIndex(idx)
+                label = f"{letter} — {header}"
+                if getattr(m, "auto_associated", False) and letter == m.column:
+                    label += "（演示自动）"
+                combo.addItem(label, letter)
+            # A remembered column is not a binding: only select it when the
+            # mapping is actually associated.
+            index = 0
+            if m.associated:
+                index = max(0, combo.findData(m.column))
+            combo.setCurrentIndex(index)
         if self.available_columns:
             combo.setToolTip(dict(self.available_columns).get(m.column, m.header))
         else:
@@ -1331,13 +1338,17 @@ class SettingsDialog(QDialog):
                 return item.text().strip() if item else ""
             combo = self.mapping_table.cellWidget(row, 2)
             column = combo.currentData() if isinstance(combo, QComboBox) else None
-            column = str(column or text(2) or "A").upper()
+            column = str(column or "").upper()
             header = dict(self.available_columns).get(column, text(3))
             id_item = self.mapping_table.item(row, 0)
             assoc_item = self.mapping_table.item(row, 1)
             device_id = (
                 id_item.data(Qt.UserRole) if id_item and id_item.data(Qt.UserRole)
                 else text(0)
+            )
+            # No column means no binding, whatever the checkbox says.
+            associated = bool(
+                assoc_item and assoc_item.checkState() == Qt.Checked and column
             )
             mappings.append(MappingConfig(
                 device_id=device_id,
@@ -1346,9 +1357,7 @@ class SettingsDialog(QDialog):
                 scale=float(text(4) or "1"),
                 offset=float(text(5) or "0"),
                 blank=text(6) or "error",
-                associated=bool(
-                    assoc_item and assoc_item.checkState() == Qt.Checked
-                ),
+                associated=bool(associated),
             ))
         new = copy.deepcopy(self.cfg)
         new.ports = ports

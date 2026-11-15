@@ -61,6 +61,9 @@ class MappingConfig:
     blank: str = "error"
     enabled: bool = True
     associated: bool = False
+    # Set by demo mode, which binds every mapping so the simulator has targets.
+    # The dialogs show such a binding as "演示自动", never as an operator choice.
+    auto_associated: bool = False
 
 
 @dataclass
