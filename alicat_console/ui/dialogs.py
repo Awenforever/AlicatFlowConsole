@@ -13,6 +13,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
+    QProgressBar,
     QApplication, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
     QProgressBar,
     QPushButton, QScrollArea, QStackedWidget, QTableWidget, QTableWidgetItem,
@@ -376,7 +377,6 @@ class SettingsDialog(QDialog):
         for builder, title in (
             (self._build_ports, "串口"),
             (self._build_excel, "Excel"),
-            (self._build_devices, "设备总览"),
             (self._build_safety, "安全"),
             (self._build_display, "显示"),
             (self._build_runtime, "运行"),
@@ -385,12 +385,15 @@ class SettingsDialog(QDialog):
             self.tabs.addTab(title)
         self.tabs.currentChanged.connect(self.stack.setCurrentIndex)
 
-        header = QLabel("全局设置")
-        header.setObjectName("dlgTitle")
+        # The device list is a permanent dashboard above the tabs, not a page:
+        # it is context, not something you switch to.
+        self._devices_page = self._build_devices()
+        self._devices_page.setVisible(False)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 12, 16, 10)
         layout.setSpacing(8)
-        layout.addWidget(header)
+        layout.addWidget(self._build_dashboard())
         layout.addWidget(self.tabs)
         rule = QFrame()
         rule.setObjectName("chipRule")
@@ -407,6 +410,7 @@ class SettingsDialog(QDialog):
         self.setStyleSheet(self._style())
         for combo in self.findChildren(QComboBox):
             combo.view().setStyleSheet(POPUP_STYLE)
+        self._refresh_dashboard()
 
 
     @staticmethod
@@ -425,6 +429,19 @@ class SettingsDialog(QDialog):
             QLabel#readbackValue {
                 font-family: 'Cascadia Mono', 'Consolas', monospace;
                 font-size: 12.5px; font-weight: 600; color: #1D2939;
+            }
+            QFrame#dashboardStrip {
+                background: #FFFFFF; border: 1px solid #EAECF0;
+                border-radius: 10px;
+            }
+            QPushButton#deviceChipCard {
+                text-align: left; padding: 5px 12px; font-size: 11.5px;
+                color: #475467; background: #F8FAFC;
+                border: 1px solid #EAECF0; border-radius: 8px;
+            }
+            QPushButton#deviceChipCard:checked {
+                background: #EFF4FF; color: #1D4ED8; border-color: #C7DBFF;
+                font-weight: 600;
             }
             QTabBar { background: transparent; }
             QTabBar::tab {
@@ -535,6 +552,25 @@ class SettingsDialog(QDialog):
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
         box.addLayout(grid)
+
+        # A bar makes the memory level readable at a glance; the numbers are
+        # still there for the exact value.
+        used = float(stats.get("memory_mb", 0) or 0)
+        bar = QProgressBar()
+        bar.setRange(0, 3000)
+        bar.setValue(int(min(used, 3000)))
+        bar.setTextVisible(False)
+        bar.setFixedHeight(8)
+        colour = {"ok": "#12B76A", "warn": "#F79009",
+                  "shed": "#EF6820", "exit": "#F04438"}.get(
+            stats.get("level"), "#12B76A")
+        bar.setStyleSheet(
+            "QProgressBar { background:#EEF2F6; border:none; border-radius:4px; }"
+            "QProgressBar::chunk { background:%s; border-radius:4px; }" % colour)
+        box.addWidget(bar)
+        scale = QLabel("0 GB · 当前 {:.2f} GB · 告警 1.5 GB · 停止采集 2.5 GB".format(used / 1024.0))
+        scale.setObjectName("cardHint")
+        box.addWidget(scale)
         box.addWidget(QLabel(
             "超过 1.5 GB 记一条告警并把轮询降到 1 Hz；超过 2.5 GB 停止曲线采集。"))
 
@@ -549,6 +585,91 @@ class SettingsDialog(QDialog):
         layout.addStretch(1)
         return w
 
+    def _build_dashboard(self) -> QFrame:
+        """Permanent device strip: context for every settings page."""
+        card = QFrame()
+        card.setObjectName("dashboardStrip")
+        row = QVBoxLayout(card)
+        row.setContentsMargins(14, 10, 14, 10)
+        row.setSpacing(6)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        title = QLabel("设备")
+        title.setObjectName("cardTitle")
+        head.addWidget(title)
+        self._dash_hint = QLabel("")
+        self._dash_hint.setObjectName("cardHint")
+        head.addWidget(self._dash_hint)
+        head.addStretch(1)
+        add = QPushButton("添加设备")
+        remove = QPushButton("删除设备")
+        remove.setEnabled(False)
+        head.addWidget(add)
+        head.addWidget(remove)
+        row.addLayout(head)
+        self._dash_row = QHBoxLayout()
+        self._dash_row.setSpacing(6)
+        row.addLayout(self._dash_row)
+        self._dash_cards: list[QPushButton] = []
+
+        def add_device() -> None:
+            fn = getattr(self, "_add_device_fn", None)
+            if fn is not None:
+                fn()
+                self._refresh_dashboard()
+
+        def remove_device() -> None:
+            fn = getattr(self, "_remove_device_fn", None)
+            if fn is not None:
+                fn()
+                self._refresh_dashboard()
+
+        add.clicked.connect(add_device)
+        remove.clicked.connect(remove_device)
+        self._dash_remove_btn = remove
+        return card
+
+    def _refresh_dashboard(self) -> None:
+        while self._dash_row.count():
+            item = self._dash_row.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._dash_cards = []
+        table = getattr(self, "device_table", None)
+        if table is None:
+            return
+        for row in range(table.rowCount()):
+            def text(col: int) -> str:
+                item = table.item(row, col)
+                return item.text() if item else ""
+            chip = QPushButton()
+            chip.setObjectName("deviceChipCard")
+            chip.setCursor(Qt.PointingHandCursor)
+            chip.setCheckable(True)
+            chip.setText("{}\n{} · {}".format(
+                text(1) or text(0), text(3) or "—",
+                "{} {}".format(text(6), text(5)).strip() or "—"))
+            chip.clicked.connect(
+                lambda _checked=False, r=row: self._select_dashboard_row(r))
+            self._dash_row.addWidget(chip)
+            self._dash_cards.append(chip)
+        self._dash_row.addStretch(1)
+        count = table.rowCount()
+        self._dash_hint.setText("共 {} 台".format(count))
+        self._dash_remove_btn.setEnabled(count > 1)
+        if self._dash_cards:
+            self._select_dashboard_row(0)
+
+    def _select_dashboard_row(self, row: int) -> None:
+        table = getattr(self, "device_table", None)
+        if table is None or not (0 <= row < table.rowCount()):
+            return
+        table.selectRow(row)
+        for index, chip in enumerate(self._dash_cards):
+            chip.setChecked(index == row)
+
+    # ------------------------------------------------------------------
     def _build_devices(self) -> QWidget:
         w = QWidget()
         layout = QVBoxLayout(w)
@@ -623,6 +744,8 @@ class SettingsDialog(QDialog):
 
         add.clicked.connect(add_device)
         remove.clicked.connect(remove_device)
+        self._add_device_fn = add_device
+        self._remove_device_fn = remove_device
         info = QLabel(
             "这里只做总览与增删：单台设备的名称/气体/单位/量程/来源列，请在设备卡片"
             "右上角的齿轮里改。新增/删除只改软件配置，不会改设备。"
@@ -706,6 +829,10 @@ class SettingsDialog(QDialog):
             self.port_table.setItem(row, 4, _item(p.pid))
             self.port_table.setItem(row, 5, _item(p.serial_number))
         self.port_table.resizeColumnsToContents()
+        # Stretch the last section so the header does not end in a grey strip.
+        port_header = self.port_table.horizontalHeader()
+        port_header.setStretchLastSection(True)
+        self.port_table.setShowGrid(False)
         self.port_table.setMinimumHeight(96)
         self.port_table.setMaximumHeight(160)
 
@@ -731,6 +858,8 @@ class SettingsDialog(QDialog):
         self.port_candidates.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.port_candidates.setSelectionBehavior(QAbstractItemView.SelectRows)
         candidate_header = self.port_candidates.horizontalHeader()
+        self.port_candidates.setShowGrid(False)
+        candidate_header.setStretchLastSection(True)
         candidate_header.setSectionResizeMode(1, QHeaderView.Stretch)
         for column in (0, 2, 3):
             candidate_header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
@@ -914,14 +1043,20 @@ class SettingsDialog(QDialog):
         assoc_item.setToolTip("勾选后才参与应用")
         self.mapping_table.setItem(row, 1, assoc_item)
         combo = FlatCombo()
-        choices = list(self.available_columns)
-        if m.column not in [c[0] for c in choices]:
-            choices.append((m.column, m.header or m.column))
-        for letter, header in choices:
-            combo.addItem(f"{letter} — {header}", letter)
-        idx = combo.findData(m.column)
-        if idx >= 0:
-            combo.setCurrentIndex(idx)
+        if not self.available_columns:
+            # No workbook open: do not present a remembered column as if it
+            # had been detected.  Keep its value so saving does not lose it.
+            combo.addItem("尚未加载 Excel", m.column)
+            combo.setEnabled(False)
+        else:
+            choices = list(self.available_columns)
+            if m.column not in [c[0] for c in choices]:
+                choices.append((m.column, m.header or m.column))
+            for letter, header in choices:
+                combo.addItem(f"{letter} — {header}", letter)
+            idx = combo.findData(m.column)
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
         combo.setToolTip(dict(self.available_columns).get(m.column, m.header))
         combo.setMinimumWidth(220)
         self.mapping_table.setCellWidget(row, 2, combo)

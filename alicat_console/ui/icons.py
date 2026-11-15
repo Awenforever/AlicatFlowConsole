@@ -48,6 +48,12 @@ def _paint(name: str, painter: QPainter, color: str, size: float) -> None:
         p.drawArc(QRectF(6.2, 7.8, 5.6, 5.6), 30 * 16, 120 * 16)
         p.setBrush(QColor(color))
         p.drawEllipse(QPointF(9.0, 13.0), 1.2, 1.2)
+    elif name == "sliders":
+        for y, offset in ((5.2, 2.2), (9.0, -2.2), (12.8, 1.2)):
+            p.drawLine(QPointF(2.4, y), QPointF(15.6, y))
+            p.setBrush(QColor("#FFFFFF"))
+            p.drawEllipse(QPointF(9.0 + offset, y), 1.9, 1.9)
+            p.setBrush(Qt.NoBrush)
     elif name == "settings":
         p.drawEllipse(QPointF(9, 9), 3.1, 3.1)
         for angle in range(0, 360, 45):

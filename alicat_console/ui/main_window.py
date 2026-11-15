@@ -3543,7 +3543,7 @@ class MainWindow(QMainWindow):
         self.action_scan.setIcon(icon("scan", "#2563EB"))
         self.action_scan.triggered.connect(self.scan_devices)
         self.action_settings = QAction("全局设置", self)
-        self.action_settings.setIcon(icon("settings", "#475467"))
+        self.action_settings.setIcon(icon("sliders", "#475467"))
         self.action_settings.setToolTip("串口、Excel、安全、显示、运行（应用级设置）")
         self.action_settings.setStatusTip("打开全局设置")
         self.action_settings.triggered.connect(self.open_settings)
