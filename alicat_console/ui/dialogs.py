@@ -663,23 +663,27 @@ class SettingsDialog(QDialog):
         row.addLayout(head)
 
         columns = ("设备", "Unit", "串口", "来源列", "满量程", "状态", "")
-        header = QHBoxLayout()
+        # The header lives in a holder with the same margins as a device row,
+        # otherwise its first (stretched) column is wider and every following
+        # heading sits a few pixels off the values underneath it.
+        header_holder = QWidget()
+        header_holder.setObjectName("dashHeader")
+        header = QHBoxLayout(header_holder)
+        header.setContentsMargins(8, 0, 8, 0)
         header.setSpacing(10)
         for index, name in enumerate(columns):
             label = QLabel(name)
             label.setObjectName("dashColumn")
             if index == 0:
-                label.setContentsMargins(8, 0, 0, 0)
                 header.addWidget(label, 1)
             elif index == len(columns) - 1:
                 label.setFixedWidth(56)
                 header.addWidget(label)
-            
             else:
                 label.setFixedWidth(84)
                 label.setAlignment(Qt.AlignCenter)
                 header.addWidget(label)
-        row.addLayout(header)
+        row.addWidget(header_holder)
 
         self._dash_rows_layout = QVBoxLayout()
         self._dash_rows_layout.setContentsMargins(0, 0, 0, 0)

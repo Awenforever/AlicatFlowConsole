@@ -53,6 +53,14 @@ QPushButton#primary {
     padding: 6px 16px; font-size: 12px; font-weight: 600;
 }
 QPushButton#primary:hover { background: #2557D6; }
+QPushButton#primary:pressed { background: #1D45AC; }
+QPushButton#primary:focus { outline: none; }
+QWidget#issuesPage { background: #FFFFFF; border-radius: 10px; }
+QScrollArea#issuesScroll { background: transparent; border: none; }
+QScrollArea#issuesScroll > QWidget > QWidget { background: transparent; }
+QFrame#issueRow { background: #FFFFFF; border: none;
+                  border-bottom: 1px solid #F2F4F7; }
+QFrame#issueRow:hover { background: #FAFBFC; }
 QTabWidget::pane { border: none; background: transparent; }
 QTabWidget::tab-bar { alignment: left; }
 QPlainTextEdit {
@@ -188,9 +196,11 @@ class DiagnosticsDialog(QDialog):
         self.tabs = QTabWidget()
 
         self.issues_page = QWidget()
+        self.issues_page.setObjectName("issuesPage")
         issues_layout = QVBoxLayout(self.issues_page)
-        issues_layout.setContentsMargins(0, 0, 0, 0)
+        issues_layout.setContentsMargins(8, 8, 8, 8)
         self.issues_area = QScrollArea()
+        self.issues_area.setObjectName("issuesScroll")
         self.issues_area.setWidgetResizable(True)
         self.issues_area.setFrameShape(QFrame.NoFrame)
         self.issues_host = QWidget()
@@ -378,7 +388,7 @@ class DiagnosticsDialog(QDialog):
         self._clear_issues()
         if not self._findings:
             card = QFrame()
-            card.setObjectName("diagCard")
+            card.setObjectName("issueRow")
             box = QVBoxLayout(card)
             box.setContentsMargins(16, 14, 16, 14)
             box.setSpacing(4)
@@ -397,14 +407,17 @@ class DiagnosticsDialog(QDialog):
         colour, tint, label = SEVERITY_STYLE.get(
             finding.severity, SEVERITY_STYLE[SEVERITY_INFO])
         card = QFrame()
-        card.setObjectName("diagCard")
+        card.setObjectName("issueRow")
         row = QHBoxLayout(card)
-        row.setContentsMargins(14, 10, 14, 10)
+        row.setContentsMargins(16, 12, 16, 12)
         row.setSpacing(12)
-        dot = QLabel()
-        dot.setFixedSize(8, 8)
-        dot.setStyleSheet(f"background:{colour}; border-radius:4px;")
-        row.addWidget(dot, 0, Qt.AlignTop)
+        # A short vertical bar reads as a severity stripe; a dot disappeared
+        # between two lines of text.
+        stripe = QFrame()
+        stripe.setFixedWidth(3)
+        stripe.setMinimumHeight(30)
+        stripe.setStyleSheet(f"background:{colour}; border-radius:2px;")
+        row.addWidget(stripe, 0, Qt.AlignTop)
         text_box = QVBoxLayout()
         text_box.setSpacing(2)
         top = QHBoxLayout()

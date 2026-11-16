@@ -117,6 +117,17 @@ class FlatCombo(QComboBox):
             return
         self.showPopup()
 
+    def showPopup(self) -> None:  # noqa: N802 - Qt API
+        super().showPopup()
+        # Style the popup window directly; relying on its Show event is fragile
+        # because Qt delivers it to a private container widget.  The deferred
+        # pass matters: the view is reparented into that container after the
+        # first loop turn, so masking it immediately would clip the wrong
+        # window.
+        from .theme import style_combo_popup
+        style_combo_popup(self)
+        QTimer.singleShot(0, lambda: style_combo_popup(self))
+
     def hidePopup(self) -> None:  # noqa: N802 - Qt API
         self._popup_closed_at = time.monotonic()
         super().hidePopup()
@@ -458,7 +469,10 @@ class DeviceConfigDialog(QDialog):
         line.setSpacing(6)
         source_combo = FlatCombo()
         source_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        source_combo.setMaximumWidth(210)
+        # Wide enough for the longest item text ("未加载 Excel", "未关联（不喂数据）")
+        # without eliding it; the row still shrinks on a narrow dialog.
+        source_combo.setMaximumWidth(230)
+        source_combo.setMinimumWidth(150)
         line.addWidget(source_combo, 3)
         times = QLabel("×")
         times.setObjectName("formulaMark")
@@ -558,12 +572,14 @@ class DeviceConfigDialog(QDialog):
         associated = bool(current)
         self.source_combo.clear()
         if not self.available_columns:
-            # No workbook is open, so there is nothing to bind to.  Showing a
-            # remembered column from an old file looked like the dialog had
-            # guessed a source; keep the saved value untouched instead.
-            self.source_combo.addItem("尚未加载 Excel", current if associated else "")
+            # No workbook is open, so there is nothing to bind to.  Show that,
+            # but keep the combo alive: a disabled combo ignores every click,
+            # which is what made this one behave unlike the others.
+            self.source_combo.addItem("未加载 Excel", current if associated else "")
             self.source_combo.setCurrentIndex(0)
-            self.source_combo.setEnabled(False)
+            self.source_combo.setEnabled(True)
+            self.source_combo.setToolTip(
+                "先在主窗口打开 Excel 文件，再回来选择来源列")
             return
         self.source_combo.setEnabled(True)
         self.source_combo.addItem("未关联（不喂数据）", "")

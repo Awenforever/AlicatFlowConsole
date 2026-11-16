@@ -89,67 +89,153 @@ def card_style(color: str, editing: bool = False) -> str:
 
 
 def round_popup(widget) -> None:
-    """Let a popup window honour the rounded style sheet.
+    """Clip a popup window to a rounded shape.
 
-    Qt paints menu/combo popups on their own top-level window; without a
-    translucent background that window is an opaque square behind the QSS
-    border-radius.
+    Qt paints menu/combo popups on their own top-level window.  A stylesheet
+    border-radius alone leaves the window's square background visible in the
+    four corners (the white wedges under a combo), so the window itself is
+    masked to the same rounded rectangle.
     """
     from PySide6.QtCore import Qt
+    from PySide6.QtGui import QPainterPath, QRegion
     from PySide6.QtWidgets import QWidget
 
     if not isinstance(widget, QWidget):
         return
-    # No translucency: on Windows an unpainted translucent corner shows up
-    # as a black wedge.  A flat opaque window plus rounded QSS reads clean.
-    widget.setAttribute(Qt.WA_TranslucentBackground, False)
+    widget.setAttribute(Qt.WA_TranslucentBackground, True)
     widget.setAttribute(Qt.WA_NoSystemBackground, False)
     widget.setWindowFlag(Qt.NoDropShadowWindowHint, True)
+    _apply_round_mask(widget)
 
 
+def rounded_region(width: int, height: int, radius: int = 10):
+    """The rounded shape a popup window is clipped to.
+
+    Exposed so a test can assert the four square corners are really cut off:
+    ``rounded_region(160, 100).contains(QPoint(0, 0))`` is False.
+    """
+    from PySide6.QtGui import QPainterPath, QRegion
+
+    path = QPainterPath()
+    path.addRoundedRect(0, 0, max(1, width), max(1, height), radius, radius)
+    return QRegion(path.toFillPolygon().toPolygon())
+
+
+def _apply_round_mask(widget, radius: int = 10) -> None:
+    """Mask the top-level window to a rounded rect of its current size."""
+    size = widget.size()
+    if size.width() <= 0 or size.height() <= 0:
+        return
+    widget.setMask(rounded_region(size.width(), size.height(), radius))
+
+def style_combo_popup(combo) -> None:
+    """Give one combo popup a rounded card with no shadow and no square corners.
+
+    Two mechanisms, because neither is reliable everywhere:
+      * the popup window is made frameless + translucent and its own
+        background is transparent, so only the rounded view shows;
+      * the window is additionally masked to the same rounded rect, which is
+        what removes the four white wedges on Windows.
+    """
+    from PySide6.QtCore import Qt
+
+    try:
+        view = combo.view()
+        popup = view.window()
+    except RuntimeError:
+        return
+    if popup is None or popup is combo:
+        return
+    if getattr(view, "_flat_delegate", False) is False:
+        delegate_cls = _rounded_item_delegate()
+        view.setItemDelegate(delegate_cls(view))
+        view._flat_delegate = True
+        view.setMouseTracking(True)
+    popup.setWindowFlag(Qt.NoDropShadowWindowHint, True)
+    popup.setAttribute(Qt.WA_TranslucentBackground, True)
+    popup.setAttribute(Qt.WA_NoSystemBackground, True)
+    popup.setStyleSheet(
+        "QFrame { background: transparent; border: none; }"
+        "QAbstractItemView { background: #FFFFFF; border: 1px solid #EAECF0;"
+        " border-radius: 10px; outline: 0; padding: 5px;"
+        " selection-background-color: transparent;"
+        " selection-color: #101828; }"
+        "QAbstractItemView::item { border: none; border-radius: 7px;"
+        " padding: 6px 10px; min-height: 20px; background: transparent; }"
+        "QAbstractItemView::item:hover { background: #F5F8FF; color: #1D4ED8; }"
+        "QAbstractItemView::item:selected {"
+        " background: #EFF4FF; color: #1D4ED8; border: none; }"
+    )
+    # The view paints the card, so the container must show through.
+    from PySide6.QtWidgets import QFrame
+    view.setFrameShape(QFrame.NoFrame)
+    view.setStyleSheet(
+        "QAbstractItemView { background: #FFFFFF; border: 1px solid #EAECF0;"
+        " border-radius: 10px; outline: 0; padding: 5px;"
+        " selection-background-color: transparent; }"
+    )
+    round_popup(popup)
+    popup._round_mask = True
+    popup.update()
 def install_popup_rounding(app) -> None:
     """Apply :func:`round_popup` to every popup the app opens."""
-    from PySide6.QtCore import QEvent, QObject, Qt
-    from PySide6.QtWidgets import QComboBox, QMenu
+    from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+    from PySide6.QtWidgets import QAbstractItemView, QComboBox, QMenu
+
+    def _style_combo_popup(popup, view) -> None:
+        """Rounded card, no shadow, no square corners, for one combo popup."""
+        if getattr(view, "_flat_delegate", False) is False:
+            delegate_cls = _rounded_item_delegate()
+            view.setItemDelegate(delegate_cls(view))
+            view._flat_delegate = True
+            view.setMouseTracking(True)
+        popup.setStyleSheet(
+            "QFrame { background:#FFFFFF;"
+            " border:1px solid #EAECF0;"
+            " border-radius:10px; }"
+            "QAbstractItemView { background:transparent;"
+            " border:none; outline:0; padding:5px;"
+            " selection-background-color: transparent;"
+            " selection-color: #101828; }"
+            "QAbstractItemView::item { border:none;"
+            " border-radius:7px; padding:6px 10px;"
+            " min-height:20px; }"
+            "QAbstractItemView::item:hover {"
+            " background:#F5F8FF; color:#1D4ED8; }"
+            "QAbstractItemView::item:selected {"
+            " background:#EFF4FF; color:#1D4ED8;"
+            " border:none; }"
+        )
+        round_popup(popup)
+        popup._round_mask = True
+        popup.update()
 
     class _PopupFilter(QObject):
         def eventFilter(self, obj, event):
             try:
-                if event.type() == QEvent.Show and getattr(obj, "isWindow", None):
+                is_window = bool(getattr(obj, "isWindow", None) and obj.isWindow())
+                if event.type() == QEvent.Show and is_window:
                     if isinstance(obj, QMenu):
                         obj.setStyleSheet(POPUP_STYLE)
                     elif isinstance(obj, QComboBox):
-                        view = obj.view()
-                        if getattr(view, "_flat_delegate", False) is False:
-                            delegate_cls = _rounded_item_delegate()
-                            view.setItemDelegate(delegate_cls(view))
-                            view._flat_delegate = True
-                            view.setMouseTracking(True)
-                        popup = view.window()
+                        popup = obj.view().window()
                         if popup is not obj:
-                            round_popup(popup)
-                            popup.setStyleSheet(
-                                "QFrame { background:#FFFFFF;"
-                                " border:1px solid #EAECF0;"
-                                " border-radius:10px; }"
-                                "QAbstractItemView { background:transparent;"
-                                " border:none; outline:0; padding:5px;"
-                                " selection-background-color: transparent;"
-                                " selection-color: #101828; }"
-                                "QAbstractItemView::item { border:none;"
-                                " border-radius:7px; padding:6px 10px;"
-                                " min-height:20px; }"
-                                "QAbstractItemView::item:hover {"
-                                " background:#F5F8FF; color:#1D4ED8; }"
-                                "QAbstractItemView::item:selected {"
-                                " background:#EFF4FF; color:#1D4ED8;"
-                                " border:none; }"
-                            )
-                            popup.update()
+                            _style_combo_popup(popup, obj.view())
+                    elif type(obj).__name__ == "QComboBoxPrivateContainer":
+                        # The combo popup is its own QFrame window; the Show
+                        # event arrives here, not on the QComboBox.  Match it by
+                        # class name so an ordinary dialog (which also contains
+                        # a QAbstractItemView) is never restyled as a popup.
+                        view = obj.findChild(QAbstractItemView)
+                        if view is not None:
+                            _style_combo_popup(obj, view)
+                            QTimer.singleShot(0, lambda w=obj: _apply_round_mask(w))
+                elif event.type() == QEvent.Resize and is_window:
+                    if getattr(obj, "_round_mask", False):
+                        _apply_round_mask(obj)
             except RuntimeError:
                 pass
             return False
-
     filter_obj = _PopupFilter(app)
     app.installEventFilter(filter_obj)
     app._popup_rounder = filter_obj
