@@ -108,6 +108,20 @@ def _fmt(value: float | None, digits: int = 3) -> str:
     return "—" if value is None else f"{value:.{digits}f}"
 
 
+def _fmt_flow(value: float | None, unit: str = "") -> str:
+    """Format a reading with as much precision as it actually has.
+
+    One decimal was fine for 250 sccm but turned every sub-0.1 reading into
+    "0.0"; the dial now shows three decimals when the number is small, two in
+    the units range and one once it is tens or more.
+    """
+    if value is None:
+        return "—"
+    size = abs(value)
+    digits = 3 if size < 1 else (2 if size < 10 else 1)
+    return f"{value:.{digits}f}"
+
+
 class DragHandle(QWidget):
     """Compact six-dot grip; borderless, always occupies its slot."""
 
@@ -1910,7 +1924,7 @@ class FlowGauge(QWidget):
         font.setBold(True)
         painter.setFont(font)
         painter.setPen(QColor(self.tone_color()))
-        actual_text = "—" if self.actual is None else _fmt(self.actual, 1)
+        actual_text = _fmt_flow(self.actual)
         # The reading block is anchored to the bottom of the dial box, so the
         # unit line lines up with the full-scale label beside it.
         unit_top = h - int(round(19 * self.scale))
@@ -2356,8 +2370,9 @@ class RoleEmoji(QWidget):
 
 class DeviceCard(QFrame):
     # Height a list card sets aside for its alert strip.  It is part of the
-    # card from the start, so an alarm never makes the list jump.
-    ALERT_RESERVE = 24
+    # card from the start, so an alarm never makes the list jump.  One line of
+    # 9.5 px text needs 17; 18 rounds it and costs the list almost nothing.
+    ALERT_RESERVE = 18
     """Instrument channel card; list and grid share one data state."""
 
     configure_requested = Signal(str)
@@ -2668,7 +2683,9 @@ class DeviceCard(QFrame):
 
     def _build_list(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(11, 16, 11, 18)
+        # 8 px under the reserved strip: enough air to keep it off the card
+        # edge without making the row taller than it needs to be.
+        root.setContentsMargins(11, 16, 11, 8)
         root.setSpacing(1)
         self._build_top(root)
 
@@ -3003,9 +3020,9 @@ class DeviceCard(QFrame):
             self._set_alert_extent(self._alert_extent)
             return
         # Hard-coded heights squeezed the readout at 150 % Windows scaling.
-        # The old content budget is kept and the alert reserve is added to it,
-        # so reserving the band never costs the trend any of its height.
-        self._base_height = max(116 + self.ALERT_RESERVE, hint)
+        # The reserve already sits inside the hint, so the card keeps its old
+        # budget and only grows by what the strip genuinely needs.
+        self._base_height = max(116, hint)
         self._set_alert_extent(self._alert_extent)
 
     def _refresh_role(self) -> None:
@@ -3437,10 +3454,14 @@ class DeviceCard(QFrame):
             alert_lines.insert(0, state.warning_text)
         has_alert = bool(alert_lines)
         if self.is_grid:
-            # A tile holds one alarm, not two.  Show the first one in full —
-            # its number and tolerance are the part the operator acts on —
-            # but never stack the deviation and the supply warning together.
-            alert_lines = alert_lines[:1]
+            # A tile has room for one short line: the deviation with its
+            # tolerance.  The supply hint is a sentence and never fits, so it
+            # stays in the tooltip and the log.
+            deviation = [t for t in alert_lines if t.startswith("流量偏差")]
+            others = [t for t in alert_lines if not t.startswith("流量偏差")
+                      and not t.startswith("疑似供气异常")]
+            supply = [t for t in alert_lines if t.startswith("疑似供气异常")]
+            alert_lines = (deviation or others or supply)[:1]
             has_alert = bool(alert_lines)
         # Text and tone first, animation second: animating an empty amber bar
         # that is then recoloured is what looked like a leftover strip.
