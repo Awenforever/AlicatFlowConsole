@@ -606,11 +606,9 @@ class StatusStrip(QFrame):
         # The current-condition segment is the visual anchor of the footer.
         self.health_icon = self._icon_label("check_circle", "#12B76A", 15)
         row.addWidget(self.health_icon)
-        row.addSpacing(7)
         self.condition_title = QLabel("尚未加载工况")
         self.condition_title.setObjectName("statusStrong")
         row.addWidget(self.condition_title)
-        row.addSpacing(8)
         self.condition_meta = QLabel("")
         self.condition_meta.setObjectName("statusMixPill")
         self.condition_meta.setVisible(False)
@@ -621,7 +619,6 @@ class StatusStrip(QFrame):
 
         self.pressure_icon = self._icon_label("pressure", "#3B82F6", 14)
         row.addWidget(self.pressure_icon)
-        row.addSpacing(5)
         self.pressure_label = QLabel("压力 —")
         self.pressure_label.setObjectName("statusText")
         row.addWidget(self.pressure_label)
@@ -629,19 +626,20 @@ class StatusStrip(QFrame):
 
         self.mode_icon = self._icon_label("mode", "#8B5CF6", 14)
         row.addWidget(self.mode_icon)
-        row.addSpacing(5)
         self.mode_label = QLabel("模式: 实际设备")
         self.mode_label.setObjectName("statusModePill")
         row.addWidget(self.mode_label)
         self.safety_pill = QLabel("只读")
         self.safety_pill.setObjectName("statusSafetyPill")
+        # Give the hidden pill no width: it kept a stale 640 px slot and
+        # squeezed the condition label below its own text width.
+        self.safety_pill.setMaximumWidth(0)
         self.safety_pill.setVisible(False)
         row.addWidget(self.safety_pill)
         row.addWidget(self._sep())
 
         self.device_icon = self._icon_label("device", "#0E9384", 14)
         row.addWidget(self.device_icon)
-        row.addSpacing(5)
         self.conn_pill = QLabel("●")
         self.conn_pill.setStyleSheet("color:#98A2B3; font-size:9px;")
         self.conn_pill.setVisible(False)
@@ -654,7 +652,6 @@ class StatusStrip(QFrame):
         # with the memory indicator instead of a row of loose text.
         self.hold_icon = self._icon_label("clock", "#7A5AF8", 13)
         row.addWidget(self.hold_icon)
-        row.addSpacing(5)
         self.hold_label = QLabel("当前工况 —")
         self.hold_label.setObjectName("statusPill")
         row.addWidget(self.hold_label)
@@ -670,6 +667,14 @@ class StatusStrip(QFrame):
         self.poll_label = QLabel("轮询 1000 ms")
         self.poll_label.setObjectName("statusPillStrong")
         row.addWidget(self.poll_label)
+
+        # Footer texts change at runtime and the strip layout is often not
+        # re-activated afterwards, leaving a label narrower than its own text
+        # ("当前工况 #1/3" instead of "#1/318").  Re-fit until nothing is short.
+        self._fit_timer = QTimer(self)
+        self._fit_timer.setInterval(300)
+        self._fit_timer.timeout.connect(self._fit_labels)
+        self._fit_timer.start()
 
         # Compatibility labels retained for old diagnostics/tests, not shown.
         self.state_label = QLabel("未连接")
@@ -728,6 +733,22 @@ class StatusStrip(QFrame):
         label.setAlignment(Qt.AlignCenter)
         return label
 
+    def _fit_labels(self) -> None:
+        """Pin any footer label that is narrower than its own text."""
+        changed = False
+        for label in self.findChildren(QLabel):
+            if not label.isVisible() or not label.text():
+                continue
+            hint = label.sizeHint().width()
+            if label.width() < hint:
+                label.setMinimumWidth(hint)
+                changed = True
+        if changed:
+            layout = self.layout()
+            if layout is not None:
+                layout.activate()
+            self.update()
+
     @staticmethod
     def _sep() -> QFrame:
         line = QFrame()
@@ -747,6 +768,10 @@ class StatusStrip(QFrame):
         self.state_label.setStyleSheet(style)
 
     def set_safety(self, read_only: bool) -> None:
+        # A hidden QLabel keeps its stale geometry until the next layout
+        # pass and kept a 640 px slot, squeezing every other footer label
+        # (which is why the condition text was clipped).
+        self.safety_pill.setMaximumWidth(16777215 if read_only else 0)
         self.safety_pill.setVisible(read_only)
 
 

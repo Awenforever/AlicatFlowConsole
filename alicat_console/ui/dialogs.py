@@ -991,12 +991,11 @@ class SettingsDialog(QDialog):
         ])
         self.port_table.verticalHeader().setVisible(False)
         for row, p in enumerate(self.cfg.ports):
-            self.port_table.setItem(row, 0, _item(p.id))
-            self.port_table.setItem(row, 1, _item(p.port))
-            self.port_table.setItem(row, 2, _item(p.baud))
-            self.port_table.setItem(row, 3, _item(p.vid))
-            self.port_table.setItem(row, 4, _item(p.pid))
-            self.port_table.setItem(row, 5, _item(p.serial_number))
+            for column, value in enumerate((p.id, p.port, p.baud, p.vid,
+                                           p.pid, p.serial_number)):
+                item = _item(value)
+                item.setTextAlignment(Qt.AlignCenter)
+                self.port_table.setItem(row, column, item)
         self.port_table.resizeColumnsToContents()
         # Stretch the last section so the header does not end in a grey strip.
         port_header = self.port_table.horizontalHeader()

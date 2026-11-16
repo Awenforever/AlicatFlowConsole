@@ -333,6 +333,12 @@ class LogPanel(QFrame):
         self.search.raise_()
         self.search.setFocus()
         self.search.selectAll()
+        # Clicks that land on widgets which do not take focus (the log rows,
+        # labels, the panel background) never produced FocusOut, so the empty
+        # search box stayed open.  Watch presses while it is open.
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
 
     def _place_search(self) -> None:
         """Float the field under the icon, always inside the panel."""
@@ -356,6 +362,9 @@ class LogPanel(QFrame):
             return
         self.search.setVisible(False)
         self.search_btn.setVisible(True)
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -363,6 +372,16 @@ class LogPanel(QFrame):
             self._place_search()
 
     def eventFilter(self, obj, event) -> bool:
+        if (obj is not self.search and self.search.isVisible()
+                and event.type() == QEvent.MouseButtonPress):
+            # A press anywhere outside the field counts as losing focus, even
+            # when the widget under the cursor cannot take focus.
+            inside = self.search.geometry().contains(
+                self.search.mapFromGlobal(event.globalPosition().toPoint()))
+            if not inside:
+                self.search.clearFocus()
+                QTimer.singleShot(0, self._maybe_close_search)
+            return False
         if obj is self.search:
             if (event.type() == QEvent.KeyPress
                     and event.key() == Qt.Key_Escape):

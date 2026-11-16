@@ -406,6 +406,13 @@ class CardBoard(QWidget):
             self._layout.addStretch(1)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self._grid_cols = 2
+        # Column changes are applied once the drag settles: rebuilding the grid
+        # on every pixel of a splitter drag removed and re-added every card,
+        # which showed up as the cards vanishing for a frame.
+        self._grid_relayout = QTimer(self)
+        self._grid_relayout.setSingleShot(True)
+        self._grid_relayout.setInterval(90)
+        self._grid_relayout.timeout.connect(self._apply_pending_columns)
 
     def _columns(self) -> int:
         if self.mode != "grid":
@@ -415,11 +422,17 @@ class CardBoard(QWidget):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if self.mode == "grid":
-            cols = self._columns()
-            self._sync_grid_heights(cols)
-            if cols != self._grid_cols:
-                self._grid_cols = cols
-                self._apply_order()
+            self._sync_grid_heights(self._columns())
+            if self._columns() != self._grid_cols:
+                self._wire_pending_cols = self._columns()
+                self._grid_relayout.start()
+
+    def _apply_pending_columns(self) -> None:
+        cols = self._columns()
+        if cols == self._grid_cols:
+            return
+        self._grid_cols = cols
+        self._apply_order()
 
     def _sync_grid_heights(self, cols: int) -> None:
         """Let grid cards grow with the panel instead of only widening."""
@@ -463,6 +476,16 @@ class CardBoard(QWidget):
             self._relayouting = False
 
     def _apply_order_inner(self, animate: bool) -> None:
+        # One transaction: without this the cards are painted between the
+        # removeWidget loop and the re-add, which is the blank frame.
+        self.setUpdatesEnabled(False)
+        try:
+            self._apply_order_inner_body(animate)
+        finally:
+            self.setUpdatesEnabled(True)
+            self.update()
+
+    def _apply_order_inner_body(self, animate: bool) -> None:
         self._stop_animation()
         old_geometry = {
             device_id: card.geometry() for device_id, card in self.cards.items()
@@ -3732,7 +3755,8 @@ class MainWindow(QMainWindow):
         self.table.setShowGrid(False)
         use_rounded_scrollbars(self.table)
 
-        self.table.setToolTip("单击选中 · 双击应用 · 异常/已修正单元格双击编辑")
+        # No tooltip on the table itself: hovering its blank area popped a hint
+        # even when no workbook was loaded.  Cells carry their own tooltips.
         self.table_empty = QLabel("尚未导入 Excel\n点击“打开 Excel”选择文件",
                                   self.table.viewport())
         self.table_empty.setAlignment(Qt.AlignCenter)
@@ -6207,6 +6231,11 @@ class MainWindow(QMainWindow):
     def set_demo_mode(self, checked: bool) -> None:
         if self._switching_mode:
             return
+        if checked and self.read_only:
+            # Demo and read-only are opposite promises: one simulates a rig so
+            # it can be exercised, the other forbids writing anything.  Turning
+            # demo on leaves read-only first.
+            self.set_read_only_mode(False)
         if checked == self.demo:
             self.action_demo.blockSignals(True)
             self.action_demo.setChecked(self.demo)
@@ -6302,6 +6331,9 @@ class MainWindow(QMainWindow):
             save_config(self.cfg)
 
     def set_read_only_mode(self, checked: bool) -> None:
+        if checked and self.demo:
+            # Read-only wins over demo: leave the simulated rig first.
+            self.set_demo_mode(False)
         if self.worker:
             self.stop_worker()
         self.read_only = bool(checked)
