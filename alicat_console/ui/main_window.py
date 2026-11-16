@@ -20,6 +20,7 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
+    QFontMetricsF,
     QBrush, QCursor, QAction, QColor, QDrag, QFont, QIcon, QKeySequence,
     QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap,
     QPolygonF, QShortcut,
@@ -918,22 +919,66 @@ class MemoryChip(QWidget):
         super().__init__(parent)
         self.setObjectName("memoryChip")
         self.setFixedHeight(24)
-        self.setMinimumWidth(150)
         self._used = 0.0
         self._level = "ok"
-        self._text_font = None
+        self._font_source = None
         self.setToolTip("内存占用")
 
-    def set_text_font(self, font) -> None:
-        """Draw with the same font the neighbouring status pills use."""
-        self._text_font = font
+    def set_text_font(self, source) -> None:
+        """Draw with the font of a neighbouring footer label.
+
+        The font is read at paint time, not copied at construction: a
+        stylesheet applied later would otherwise leave this chip on the
+        9 pt system default while every label next to it renders at 11 px.
+        """
+        self._font_source = source
+        self._sync_width()
         self.update()
+
+    def _font(self):
+        source = self._font_source
+        if source is None:
+            return self.font()
+        try:
+            return source.font()
+        except RuntimeError:
+            return self.font()
+
+    def _metrics(self):
+        font = self._font()
+        fm = QFontMetricsF(font)
+        label_w = fm.horizontalAdvance("内存")
+        value_w = fm.horizontalAdvance(self._value_text())
+        gap = 6.0
+        bar_w = 40.0
+        total = label_w + gap + bar_w + gap + value_w
+        return fm, label_w, value_w, gap, bar_w, total
+
+    def _value_text(self) -> str:
+        return "{:.0f} MB".format(self._used)
+
+    def _sync_width(self) -> None:
+        """Pin the width to the drawn content.
+
+        The status bar allocates this widget from its first size hint, taken
+        before the stylesheet font is resolved; without a fixed width the
+        value was clipped by the 13 px the larger font added.
+        """
+        self.setFixedWidth(self.sizeHint().width())
+
+    def sizeHint(self) -> QSize:
+        _fm, _lw, _vw, _g, _b, total = self._metrics()
+        return QSize(int(total + 2), 24)
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
 
     def set_stats(self, used_mb: float, level: str, details: str = "") -> None:
         self._used = float(used_mb or 0.0)
         self._level = level or "ok"
         if details:
             self.setToolTip(details)
+        self._sync_width()
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
@@ -941,11 +986,15 @@ class MemoryChip(QWidget):
         painter.setRenderHint(QPainter.Antialiasing, True)
         colour = {"ok": "#12B76A", "warn": "#F79009",
                   "shed": "#EF6820", "exit": "#F04438"}.get(self._level, "#12B76A")
+        fm, label_w, value_w, gap, bar_w, total = self._metrics()
+        # Right-aligned: whatever slack the widget ends up with is absorbed on
+        # the left, so the value always sits against the bar's right edge.
+        slack = max(0.0, self.width() - total - 2)
         painter.setPen(QColor("#667085"))
-        painter.setFont(self._text_font or self.font())
-        painter.drawText(QRectF(0, 0, 34, self.height()),
+        painter.setFont(self._font())
+        painter.drawText(QRectF(slack, 0, label_w, self.height()),
                          Qt.AlignLeft | Qt.AlignVCenter, "内存")
-        bar = QRectF(36, self.height() / 2 - 3, 40, 6)
+        bar = QRectF(slack + label_w + gap, self.height() / 2 - 3, bar_w, 6)
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor("#E7ECF3"))
         painter.drawRoundedRect(bar, 3, 3)
@@ -956,9 +1005,9 @@ class MemoryChip(QWidget):
                 QRectF(bar.x(), bar.y(), max(3.0, bar.width() * ratio), bar.height()),
                 3, 3)
         painter.setPen(QColor("#344054"))
-        painter.drawText(QRectF(82, 0, self.width() - 82, self.height()),
-                         Qt.AlignLeft | Qt.AlignVCenter,
-                         "{:.0f} MB".format(self._used))
+        painter.drawText(
+            QRectF(slack + label_w + gap + bar_w + gap, 0, value_w, self.height()),
+            Qt.AlignLeft | Qt.AlignVCenter, self._value_text())
         painter.end()
 
 class SheetRail(QWidget):
@@ -2710,7 +2759,11 @@ class DeviceCard(QFrame):
         body.addSpacing(10)
         body.addWidget(self.trend, 1)
         root.addLayout(body)
-        root.addWidget(self.alert_band)
+        # The alert is an overlay in the blank band under the trend.  It used
+        # to be a layout row, so an alarm made the card taller and pushed the
+        # whole list around.
+        self.alert_band.setParent(self)
+        self.alert_band.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.telemetry.setVisible(False)
 
     def _build_grid(self) -> None:
@@ -2847,11 +2900,13 @@ class DeviceCard(QFrame):
             self.alert.setVisible(showing)
             self.alert_band.raise_()
             return
-        band = int(round(slot * self._alert_extent))
-        self.alert_band.setMaximumHeight(band)
-        self.alert_band.setVisible(band > 0)
+        showing = self._alert_extent > 0.5
+        self.alert_band.setVisible(showing)
+        self.alert.setVisible(showing)
+        # Height stays at the base: the overlay lives in the reserve.
         if self._base_height:
-            self.setFixedHeight(self._base_height + band)
+            self.setFixedHeight(self._base_height)
+        self._place_alert_overlay()
 
     alert_extent = Property(
         float, lambda self: self._alert_extent, _set_alert_extent
@@ -2894,9 +2949,25 @@ class DeviceCard(QFrame):
         self.mini.raise_()
 
     def _place_alert_overlay(self) -> None:
-        """Pin the alert strip into the gap under the setpoint row."""
+        """Pin the alert strip into the space the card already reserves."""
+        if not self.is_grid:
+            # List cards keep one height too: the alert uses the blank band
+            # under the trend, so an alarm never makes the card taller and
+            # never shifts its neighbours.
+            margin = self.layout().contentsMargins() if self.layout() else None
+            bottom_pad = margin.bottom() if margin is not None else 18
+            # The reserved band is exactly the card's bottom padding: content
+            # stops at height - bottom_pad, so the strip can use all of it
+            # without covering a single pixel of the readout or the trend.
+            height = max(14, bottom_pad - 2)
+            y = self.height() - bottom_pad + 1
+            self.alert_band.setMaximumHeight(16777215)
+            self.alert_band.setFixedHeight(height if self._alert_extent > 0.5 else 0)
+            self.alert_band.setGeometry(11, y, max(0, self.width() - 22), height)
+            self.alert_band.raise_()
+            return
         frame = getattr(self, "_scale_frame", None)
-        if frame is None or not self.is_grid:
+        if frame is None:
             return
         top = frame.geometry().bottom() + 1
         # The constructor clamps this widget to zero height; the overlay has to
@@ -4074,11 +4145,13 @@ class MainWindow(QMainWindow):
         # The separator is the strip's last item.  QStatusBar adds 6 px of its
         # own between a widget and a permanent widget, so this holder only
         # contributes the remaining 2 px to make the gap 8 like every other.
-        chip_layout.setContentsMargins(2, 0, 14, 0)
+        # The value must end as far from the right edge as the health glyph
+        # sits from the left (18 px); the status bar swallows 5 px of margin.
+        chip_layout.setContentsMargins(2, 0, 21, 0)
         chip_layout.setSpacing(0)
         chip_layout.addWidget(self.memory_chip, 0, Qt.AlignVCenter)
         # Same font object as the pills, so the two cannot drift apart.
-        self.memory_chip.set_text_font(self.status_strip.poll_label.font())
+        self.memory_chip.set_text_font(self.status_strip.poll_label)
         self.statusBar().addPermanentWidget(chip_holder)
         self._memory_timer = QTimer(self)
         self._memory_timer.setInterval(3000)
@@ -7410,11 +7483,8 @@ class MainWindow(QMainWindow):
                 " padding:4px 9px; font-size:10.5px; font-weight:600;"
             )
         if hasattr(self, "status_strip"):
+            # Kept in sync but not shown: the footer no longer carries 模式.
             self.status_strip.mode_label.setText(f"模式: {mode_text}")
-            self.status_strip.mode_label.setStyleSheet(
-                f"background:transparent; color:{mode_fg};"
-                " padding:0; font-weight:600;"
-            )
             self.status_strip.set_safety(self.read_only)
         self.safety_pill.setText("只读")
 

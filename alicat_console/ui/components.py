@@ -626,11 +626,11 @@ class StatusStrip(QFrame):
         row.addWidget(self.pressure_label)
         row.addWidget(self._sep())
 
+        # The mode has its own toolbar control and a safety pill; repeating
+        # "模式: …" in the footer only added noise between the separators.
         self.mode_icon = self._icon_label("mode", "#8B5CF6", 14)
-        row.addWidget(self.mode_icon)
         self.mode_label = QLabel("模式: 实际设备")
         self.mode_label.setObjectName("statusModePill")
-        row.addWidget(self.mode_label)
         self.safety_pill = QLabel("只读")
         self.safety_pill.setObjectName("statusSafetyPill")
         # Give the hidden pill no width: it kept a stale 640 px slot and

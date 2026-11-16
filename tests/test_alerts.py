@@ -138,14 +138,13 @@ class AlertBandTests(unittest.TestCase):
                 self.assertEqual(card._alert_extent, 1.0)
                 self.assertTrue(card.alert.fullText())
                 grown = card.height() - quiet
-                if mode == "grid":
-                    # A tile keeps one height: the alert uses the gap that is
-                    # already there, so nothing on the card moves.
-                    self.assertEqual(grown, 0)
-                    self.assertTrue(card.alert.isVisible())
-                else:
-                    self.assertGreaterEqual(grown, 1)
-                    self.assertLessEqual(grown, card._alert_band_height() + 1)
+                # Neither view may change its height for an alert: a tile uses
+                # the gap under the setpoint, a list row uses the blank band
+                # it already reserves above the bottom padding.
+                self.assertEqual(grown, 0)
+                self.assertTrue(card.alert.isVisible())
+                band = card.alert_band.geometry()
+                self.assertLessEqual(band.bottom() + 1, card.height())
                 card.update_snapshot(snapshot(475.0), 475.0)
                 self._finish_animation(card)
                 self.assertEqual(card._alert_extent, 0.0)
