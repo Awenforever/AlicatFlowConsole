@@ -3304,11 +3304,9 @@ class DeviceCard(QFrame):
         if self.device.full_scale <= 0:
             label.setText("")
             return
-        # The nameplate capacity belongs to the configured unit, so that is
-        # what the caption follows; the dial borrows the readback unit for the
-        # live number, which is a different question.
-        unit = normalize_unit(self.device.unit or "") or self.display_unit()
-        # Lower case like every other unit label on the card.
+        # One unit per card: the caption speaks whatever the dial and the list
+        # row speak, so "0.026 slpm" can never sit above "0.25 sccm".
+        unit = self.display_unit() or normalize_unit(self.device.unit or "")
         label.setText(f"{self.device.full_scale:g} {str(unit).lower()}")
 
     def set_unit(self, unit: str) -> None:
@@ -3595,6 +3593,15 @@ class DeviceCard(QFrame):
 
     def _update_list(self, state, snap: DeviceSnapshot | None) -> None:
         self.alert.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        # The unit follows the same source the grid paints with.  It used to be
+        # frozen at construction, so after a readback changed it the list said
+        # sccm while the tile said slpm for the same device.
+        unit = self.display_unit()
+        if self.unit is not None and self.unit.text() != unit:
+            self.unit.setText(unit)
+        button = getattr(self, "setpoint_unit", None)
+        if isinstance(button, UnitButton) and button.text() != unit:
+            button.setText(unit)
         self.setpoint_box.set_tone(state.status_tone)
         self.actual.setText(_fmt(state.actual) if state.actual is not None else "—")
         spike = state.online and self._transient_spike(state)
