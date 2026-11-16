@@ -2355,6 +2355,9 @@ class RoleEmoji(QWidget):
 
 
 class DeviceCard(QFrame):
+    # Height a list card sets aside for its alert strip.  It is part of the
+    # card from the start, so an alarm never makes the list jump.
+    ALERT_RESERVE = 24
     """Instrument channel card; list and grid share one data state."""
 
     configure_requested = Signal(str)
@@ -2759,11 +2762,12 @@ class DeviceCard(QFrame):
         body.addSpacing(10)
         body.addWidget(self.trend, 1)
         root.addLayout(body)
-        # The alert is an overlay in the blank band under the trend.  It used
-        # to be a layout row, so an alarm made the card taller and pushed the
-        # whole list around.
-        self.alert_band.setParent(self)
-        self.alert_band.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        # The alert band is a real layout row of fixed height: the space is
+        # reserved before anything is wrong, so an alarm fills it instead of
+        # growing the card and pushing the rest of the list around.
+        self.alert_band.setFixedHeight(self.ALERT_RESERVE)
+        self.alert_band.setVisible(True)
+        root.addWidget(self.alert_band)
         self.telemetry.setVisible(False)
 
     def _build_grid(self) -> None:
@@ -2901,12 +2905,13 @@ class DeviceCard(QFrame):
             self.alert_band.raise_()
             return
         showing = self._alert_extent > 0.5
-        self.alert_band.setVisible(showing)
+        # The band keeps its reserved row at all times; only the text appears.
+        self.alert_band.setVisible(True)
+        self.alert_band.setFixedHeight(self.ALERT_RESERVE)
         self.alert.setVisible(showing)
-        # Height stays at the base: the overlay lives in the reserve.
+        # Height stays at the base, so an alarm never moves the list.
         if self._base_height:
             self.setFixedHeight(self._base_height)
-        self._place_alert_overlay()
 
     alert_extent = Property(
         float, lambda self: self._alert_extent, _set_alert_extent
@@ -2949,22 +2954,10 @@ class DeviceCard(QFrame):
         self.mini.raise_()
 
     def _place_alert_overlay(self) -> None:
-        """Pin the alert strip into the space the card already reserves."""
+        """Pin the grid alert strip into the gap under the setpoint."""
         if not self.is_grid:
-            # List cards keep one height too: the alert uses the blank band
-            # under the trend, so an alarm never makes the card taller and
-            # never shifts its neighbours.
-            margin = self.layout().contentsMargins() if self.layout() else None
-            bottom_pad = margin.bottom() if margin is not None else 18
-            # The reserved band is exactly the card's bottom padding: content
-            # stops at height - bottom_pad, so the strip can use all of it
-            # without covering a single pixel of the readout or the trend.
-            height = max(14, bottom_pad - 2)
-            y = self.height() - bottom_pad + 1
-            self.alert_band.setMaximumHeight(16777215)
-            self.alert_band.setFixedHeight(height if self._alert_extent > 0.5 else 0)
-            self.alert_band.setGeometry(11, y, max(0, self.width() - 22), height)
-            self.alert_band.raise_()
+            # A list card reserves a real layout row for the strip, so
+            # there is nothing to place by hand.
             return
         frame = getattr(self, "_scale_frame", None)
         if frame is None:
@@ -3010,7 +3003,9 @@ class DeviceCard(QFrame):
             self._set_alert_extent(self._alert_extent)
             return
         # Hard-coded heights squeezed the readout at 150 % Windows scaling.
-        self._base_height = max(116, hint)
+        # The old content budget is kept and the alert reserve is added to it,
+        # so reserving the band never costs the trend any of its height.
+        self._base_height = max(116 + self.ALERT_RESERVE, hint)
         self._set_alert_extent(self._alert_extent)
 
     def _refresh_role(self) -> None:
@@ -3270,13 +3265,39 @@ class DeviceCard(QFrame):
         """
         snap = getattr(self, "_last_snap", None)
         readback = normalize_unit(getattr(snap, "unit_label", "") or "")
+        requested = getattr(self, "_requested_unit", "")
+        if requested:
+            # The operator just changed the unit.  Until the device confirms
+            # it, the whole card speaks the new unit, so the reading, the
+            # setpoint and the full-scale caption cannot disagree.
+            if readback and readback.lower() == requested.lower():
+                self._requested_unit = ""
+            else:
+                return requested.lower()
         if readback:
             return readback.lower()
         return normalize_unit(self.device.unit or "").lower()
 
+    def _refresh_range_label(self) -> None:
+        """Full-scale caption uses the same unit (and case) as the dial."""
+        label = getattr(self, "grid_range", None)
+        if label is None:
+            return
+        if self.device.full_scale <= 0:
+            label.setText("")
+            return
+        # The nameplate capacity belongs to the configured unit, so that is
+        # what the caption follows; the dial borrows the readback unit for the
+        # live number, which is a different question.
+        unit = normalize_unit(self.device.unit or "") or self.display_unit()
+        # Lower case like every other unit label on the card.
+        label.setText(f"{self.device.full_scale:g} {str(unit).lower()}")
+
     def set_unit(self, unit: str) -> None:
         """Re-label every readout after a unit change."""
         self.device.unit = unit
+        # Optimistic until the readback agrees; see display_unit().
+        self._requested_unit = normalize_unit(unit or "")
         text = (unit or "").lower()
         for name in ("setpoint_unit", "grid_setpoint_unit"):
             button = getattr(self, name, None)
@@ -3286,9 +3307,7 @@ class DeviceCard(QFrame):
             self.unit.setText(text)
         for label in getattr(self, "_unit_labels", []):
             label.setText(text)
-        grid_range = getattr(self, "grid_range", None)
-        if grid_range is not None and self.device.full_scale > 0:
-            grid_range.setText(f"{self.device.full_scale:g} {unit}")
+        self._refresh_range_label()
         # In grid view the big reading is painted by the gauge itself, so the
         # dial needs the new unit too; otherwise the card shows mlpm in the
         # setpoint and sccm under the reading until the next full repaint.
@@ -3468,6 +3487,7 @@ class DeviceCard(QFrame):
                                      self.device.full_scale,
                                      self.display_unit(), self._accent,
                                      window)
+            self._refresh_range_label()
         sp = "—" if state.setpoint is None else _fmt(state.setpoint, 1)
         self.grid_setpoint.setText("设定")
 

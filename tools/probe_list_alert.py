@@ -1,7 +1,7 @@
 
 import os, sys, time
 sys.path.insert(0, r"E:\__VIVE__\Documents\deepseek-harness\default-workspace\alicat-flow-console")
-os.environ["ALICAT_FLOW_CONSOLE_HOME"] = r"C:\Users\king_\AppData\Local\Temp\alicat-r132"
+os.environ["ALICAT_FLOW_CONSOLE_HOME"] = r"C:\Users\king_\AppData\Local\Temp\alicat-r138"
 from PySide6.QtWidgets import QApplication
 from alicat_console.app import APP_STYLE
 from alicat_console.config import default_config
@@ -14,14 +14,15 @@ win.resize(1500, 950); win.show()
 end = time.monotonic() + 1.0
 while time.monotonic() < end: app.processEvents()
 card = next(iter(win.card_board.cards.values()))
-card._set_alert_extent(1.0)
-for _ in range(6): app.processEvents()
-card.alert.setText("气体与来源列不一致 · 偏差 3.4%")
-card.alert.setVisible(True)
-card.alert_band.setVisible(True)
-for _ in range(2): app.processEvents()
-print("text now:", repr(card.alert.text())[:40], "h:", card.height(),
-      "band:", card.alert_band.geometry())
 base = r"E:\__VIVE__\Documents\deepseek-harness\default-workspace\alicat-flow-console\.vm22"
+print("quiet h:", card.height(), "band:", card.alert_band.geometry(),
+      "visible:", card.alert_band.isVisible(), "alert lbl:", card.alert.isVisible())
+card.grab().save(base + r"\list-quiet.png")
+card._set_alert_extent(1.0)
+for _ in range(4): app.processEvents()
+card.alert.setText("气体与来源列不一致 · 偏差 3.4%")
+for _ in range(2): app.processEvents()
+print("alert h:", card.height(), "band:", card.alert_band.geometry(),
+      "alert lbl:", card.alert.isVisible())
 card.alert.setText("气体与来源列不一致 · 偏差 3.4%")
 card.grab().save(base + r"\list-card-alert.png")

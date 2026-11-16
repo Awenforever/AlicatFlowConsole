@@ -124,12 +124,18 @@ class AlertBandTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 card = self._card(mode, size)
                 quiet = card.height()
-                if mode == "grid":
-                    # The strip's slot exists from the start; no alert means
-                    # no text, not a missing slot.
-                    self.assertFalse(card.alert.isVisible())
+                # The slot exists from the start in BOTH views: no alert means
+                # no text, not a missing band.
+                self.assertFalse(card.alert.isVisible())
+                if mode == "list":
+                    # The reserved row is permanent; only its text changes.
+                    self.assertFalse(card.alert_band.isHidden())
+                    self.assertEqual(card.alert_band.height(),
+                                     card.ALERT_RESERVE)
                 else:
-                    self.assertFalse(card.alert_band.isVisible())
+                    # A tile has no layout row to reserve: its strip is an
+                    # overlay that only exists while there is something to say.
+                    self.assertTrue(card.alert_band.isHidden())
                 card.update_snapshot(snapshot(475.0, gas="N2"), 475.0)
                 self.assertIsNotNone(card._alert_anim)
                 self.assertEqual(card._alert_anim.state(),
@@ -159,7 +165,11 @@ class AlertBandTests(unittest.TestCase):
         APP.processEvents()
         self._finish_animation(card)
         band = card.alert_band.geometry()
-        self.assertGreater(band.top(), card.height() - 40)
+        # The band is the last row of the card, inside the reserved strip.
+        margin = card.layout().contentsMargins().bottom()
+        self.assertGreaterEqual(
+            band.top(), card.height() - card.ALERT_RESERVE - margin - 2)
+        self.assertLessEqual(band.bottom(), card.height() - margin + 1)
         self.assertEqual(card.alert.parent(), card.alert_band)
         card.deleteLater()
 
