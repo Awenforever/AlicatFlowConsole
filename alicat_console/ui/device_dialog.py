@@ -110,12 +110,15 @@ class FlatCombo(QComboBox):
         if self.view().isVisible():
             self.hidePopup()
             return
-        # Qt closes the popup on the same press that reaches us; without this
-        # guard that press would immediately re-open it ("clicking the arrow
-        # while open just expands it again").
-        if time.monotonic() - getattr(self, "_popup_closed_at", 0.0) < 0.3:
+        # Qt closes the popup on the same press that reaches us; that one press
+        # must not re-open it.  The guard is cleared on the next event-loop turn,
+        # so an ordinary second click still opens the list.
+        if getattr(self, "_suppress_toggle", False):
             return
         self.showPopup()
+
+    def _clear_suppress(self) -> None:
+        self._suppress_toggle = False
 
     def showPopup(self) -> None:  # noqa: N802 - Qt API
         super().showPopup()
@@ -129,7 +132,8 @@ class FlatCombo(QComboBox):
         QTimer.singleShot(0, lambda: style_combo_popup(self))
 
     def hidePopup(self) -> None:  # noqa: N802 - Qt API
-        self._popup_closed_at = time.monotonic()
+        self._suppress_toggle = True
+        QTimer.singleShot(0, self._clear_suppress)
         super().hidePopup()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API

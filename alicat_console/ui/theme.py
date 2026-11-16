@@ -104,7 +104,6 @@ def round_popup(widget) -> None:
         return
     widget.setAttribute(Qt.WA_TranslucentBackground, True)
     widget.setAttribute(Qt.WA_NoSystemBackground, False)
-    widget.setWindowFlag(Qt.NoDropShadowWindowHint, True)
     _apply_round_mask(widget)
 
 
@@ -151,7 +150,8 @@ def style_combo_popup(combo) -> None:
         view.setItemDelegate(delegate_cls(view))
         view._flat_delegate = True
         view.setMouseTracking(True)
-    popup.setWindowFlag(Qt.NoDropShadowWindowHint, True)
+    # Never touch window flags here: setWindowFlag() on a visible popup hides
+    # it, which swallowed the click that opened the list.
     popup.setAttribute(Qt.WA_TranslucentBackground, True)
     popup.setAttribute(Qt.WA_NoSystemBackground, True)
     popup.setStyleSheet(
