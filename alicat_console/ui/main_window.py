@@ -3452,6 +3452,8 @@ class DeviceCard(QFrame):
         if state.warning_text and state.warning_text not in alert_lines:
             alert_lines.insert(0, state.warning_text)
         has_alert = bool(alert_lines)
+        original_alert_lines = list(alert_lines)
+        grid_tooltip = "\n".join(original_alert_lines)
         if self.is_grid:
             # A tile has room for one short line: the deviation with its
             # tolerance.  The supply hint is a sentence and never fits, so it
@@ -3459,13 +3461,17 @@ class DeviceCard(QFrame):
             deviation = [t for t in alert_lines if t.startswith("流量偏差")]
             others = [t for t in alert_lines if not t.startswith("流量偏差")
                       and not t.startswith("疑似供气异常")]
-            supply = [t for t in alert_lines if t.startswith("疑似供气异常")]
-            alert_lines = (deviation or others or supply)[:1]
+            # No supply fallback: that sentence is a paragraph and a tile can
+            # never hold it.  With nothing short to say the tile stays quiet;
+            # the full text is still in the tooltip.
+            alert_lines = (deviation or others)[:1]
             has_alert = bool(alert_lines)
+            grid_tooltip = "\n".join(original_alert_lines)
         # Text and tone first, animation second: animating an empty amber bar
         # that is then recoloured is what looked like a leftover strip.
         self.alert.setText(" · ".join(alert_lines))
-        self.alert.setToolTip("\n".join(alert_lines))
+        self.alert.setToolTip(
+            grid_tooltip if self.is_grid else "\n".join(alert_lines))
         if has_alert:
             self.alert.setVisible(True)
             self._animate_alert(True)
