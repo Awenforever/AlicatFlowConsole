@@ -1607,6 +1607,7 @@ class FlowGauge(QWidget):
         self._timer.setInterval(40)
         self._timer.timeout.connect(self._tick)
         self.setMinimumHeight(72)
+        self.dial_offset = 0
         # Grid cards grow with the panel; the dial grows with them.
         self.scale = 1.0
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -1847,6 +1848,7 @@ class FlowGauge(QWidget):
                 self._timer.start()
         elif self._timer.isActive():
             self._timer.stop()
+        cy += getattr(self, "dial_offset", 0)
         rect = QRectF(cx - radius, cy - radius, radius * 2, radius * 2)
         # One pixel thicker than before: the grains now ride lanes inside the
         # band, and they need the room to stay separate.
@@ -2853,6 +2855,9 @@ class DeviceCard(QFrame):
         # with its full-scale value tucked underneath it.
         self.gauge = FlowGauge(self)
         self.gauge.show_setpoint_text = False
+        # The tile reserves a strip above the arc for its alert; 3 px of it
+        # are given back by drawing the dial a little higher in its own box.
+        self.gauge.dial_offset = -3
         gauge_row = QHBoxLayout()
         gauge_row.setContentsMargins(0, 0, 0, 0)
         gauge_row.setSpacing(4)
