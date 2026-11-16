@@ -2683,9 +2683,10 @@ class DeviceCard(QFrame):
 
     def _build_list(self) -> None:
         root = QVBoxLayout(self)
-        # 8 px under the reserved strip: enough air to keep it off the card
-        # edge without making the row taller than it needs to be.
-        root.setContentsMargins(11, 16, 11, 8)
+        # 4 px under the reserved strip: the blank below the content comes to
+        # 24 px (18 px strip + 4 px air + rounding), which is the slight
+        # increase over the original 19 px that was asked for.
+        root.setContentsMargins(11, 16, 11, 4)
         root.setSpacing(1)
         self._build_top(root)
 
