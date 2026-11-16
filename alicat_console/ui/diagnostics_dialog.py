@@ -62,10 +62,16 @@ QPlainTextEdit {
 QTabBar { background: transparent; }
 QTabBar::tab {
     background: transparent; color: #667085; border: none;
-    border-bottom: 2px solid transparent; padding: 7px 14px;
-    font-size: 12px;
+    padding: 7px 16px; font-size: 12px;
+    border-top-left-radius: 8px; border-top-right-radius: 8px;
 }
-QTabBar::tab:selected { color: #1D4ED8; border-bottom: 2px solid #316CF4; }
+QTabBar::tab:hover { color: #344054; }
+/* The active tab is a white card top: it reads as the panel it opens. */
+QTabBar::tab:selected {
+    background: #FFFFFF; color: #101828; font-weight: 600;
+    border-bottom: 2px solid #316CF4;
+}
+QTabBar { qproperty-drawBase: 0; }
 """
 
 
@@ -109,8 +115,11 @@ class DiagnosticsDialog(QDialog):
         self._on_save_config = on_save_config
         self.read_only = bool(read_only)
         self._ports: list[dict] = []
+        self._ports_known = True
         self._findings: list[Finding] = []
         self._last_refresh = ""
+        self._last_log_tail = None
+        self._last_config_text = None
 
         self.setStyleSheet(PAGE_QSS)
         root = QVBoxLayout(self)
@@ -131,9 +140,8 @@ class DiagnosticsDialog(QDialog):
     def _build_header(self) -> QHBoxLayout:
         row = QHBoxLayout()
         row.setSpacing(8)
-        title = QLabel("诊断")
-        title.setStyleSheet("font-size:17px; font-weight:700; color:#101828;")
-        row.addWidget(title)
+        # No stand-alone 诊断 headline: the window title already says it, and
+        # the tabs below make the purpose obvious.
         self.summary = QLabel("")
         self.summary.setStyleSheet("font-size:11.5px; color:#667085;")
         row.addWidget(self.summary)
@@ -187,7 +195,9 @@ class DiagnosticsDialog(QDialog):
         self.issues_area.setFrameShape(QFrame.NoFrame)
         self.issues_host = QWidget()
         self.issues_box = QVBoxLayout(self.issues_host)
-        self.issues_box.setContentsMargins(0, 0, 0, 0)
+        # A little air above the first card: a flush edge looks like a clipped
+        # table rather than a list of findings.
+        self.issues_box.setContentsMargins(0, 8, 0, 4)
         self.issues_box.setSpacing(8)
         self.issues_box.addStretch(1)
         self.issues_area.setWidget(self.issues_host)
@@ -197,6 +207,10 @@ class DiagnosticsDialog(QDialog):
         self.device_table = QTableWidget(0, len(self.HEADERS))
         use_rounded_scrollbars(self.device_table)
         self.device_table.setHorizontalHeaderLabels(self.HEADERS)
+        for index in range(len(self.HEADERS)):
+            header = self.device_table.horizontalHeaderItem(index)
+            if header is not None and index > 0:
+                header.setTextAlignment(Qt.AlignCenter)
         self.device_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.device_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.device_table.verticalHeader().setVisible(False)
@@ -222,6 +236,10 @@ class DiagnosticsDialog(QDialog):
         use_rounded_scrollbars(self.port_table)
         self.port_table.setHorizontalHeaderLabels(
             ["端口", "描述", "VID:PID", "序列号", "用途"])
+        for index in range(self.port_table.columnCount()):
+            header = self.port_table.horizontalHeaderItem(index)
+            if header is not None:
+                header.setTextAlignment(Qt.AlignCenter)
         self.port_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.port_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.port_table.verticalHeader().setVisible(False)
@@ -315,12 +333,27 @@ class DiagnosticsDialog(QDialog):
         self._fill_issues()
         self._fill_devices(snaps)
         self._fill_ports()
-        self.log_text.setPlainText(self._log_tail())
-        self.config_text.setPlainText(config_as_json(self.cfg))
+        # Rewriting these every tick jumped the scroll position back to the top
+        # while the operator was reading.  Only touch them when the text changed.
+        log_tail = self._log_tail()
+        if log_tail != self._last_log_tail:
+            self._last_log_tail = log_tail
+            self._set_text_keeping_scroll(self.log_text, log_tail)
+        config_text = config_as_json(self.cfg)
+        if config_text != self._last_config_text:
+            self._last_config_text = config_text
+            self._set_text_keeping_scroll(self.config_text, config_text)
         self.summary.setText(
             "更新于 " + datetime.now().strftime("%H:%M:%S")
             + (f" · 已连接 {len(snaps)} 台设备" if snaps else " · 未连接设备"))
         self.repair_btn.setEnabled(self._repairable())
+
+    @staticmethod
+    def _set_text_keeping_scroll(pane, text: str) -> None:
+        bar = pane.verticalScrollBar()
+        position = bar.value()
+        pane.setPlainText(text)
+        bar.setValue(min(position, bar.maximum()))
 
     def _fill_kpis(self, snaps: list[Any]) -> None:
         online = sum(1 for s in snaps if s.online)
@@ -404,7 +437,7 @@ class DiagnosticsDialog(QDialog):
                 lambda _checked=False, target=finding, box=picker:
                 self._apply_picked_port(target, box.currentText()))
             row.addWidget(apply_btn, 0, Qt.AlignVCenter)
-        elif finding.fix_hint and finding.fix:
+        elif finding.fix_hint and finding.fix and finding.fix != "open_settings":
             action = QPushButton(finding.fix_hint)
             action.setObjectName("issueAction")
             action.clicked.connect(
@@ -475,6 +508,8 @@ class DiagnosticsDialog(QDialog):
                 if column == 2:
                     item.setForeground(QColor("#067647" if snap.online
                                                else "#B42318"))
+                if column > 0:
+                    item.setTextAlignment(Qt.AlignCenter)
                 self.device_table.setItem(row, column, item)
         self._fit_device_columns()
         self.device_table.resizeRowsToContents()
@@ -500,8 +535,9 @@ class DiagnosticsDialog(QDialog):
                 purpose,
             )
             for column, value in enumerate(values):
-                self.port_table.setItem(row, column,
-                                        QTableWidgetItem(str(value or "")))
+                cell = QTableWidgetItem(str(value or ""))
+                cell.setTextAlignment(Qt.AlignCenter)
+                self.port_table.setItem(row, column, cell)
         stale = [f for f in self._findings if "端口不存在" in f.title]
         if stale:
             if all(f.fix == "port" for f in stale):

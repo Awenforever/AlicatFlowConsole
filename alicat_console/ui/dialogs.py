@@ -500,9 +500,10 @@ class SettingsDialog(QDialog):
             QStackedWidget { background: transparent; }
             QTableWidget {
                 background: #FFFFFF; border: 1px solid #EAECF0;
-                border-radius: 10px; gridline-color: #EEF2F6;
+                border-radius: 10px; gridline-color: transparent;
                 selection-background-color: #EAF2FF; selection-color: #101828;
             }
+            QTableWidget::item { border: none; }
             QTableWidget QHeaderView::section {
                 background: #FFFFFF; color: #475467; border: none;
                 border-bottom: 1px solid #EEF2F6; padding: 5px 7px;
@@ -619,10 +620,16 @@ class SettingsDialog(QDialog):
         reset = QPushButton("重置缓冲")
         reset.setToolTip("清空曲线历史与日志视图，内存状态回到正常")
         reset.clicked.connect(self.reset_buffers_requested.emit)
-        row_box = QHBoxLayout()
-        row_box.addWidget(reset)
-        row_box.addStretch(1)
-        box.addLayout(row_box)
+        # In the card header, not as the last row: a page that is a little short
+        # used to cut the button off at the bottom.
+        head_layout = box.itemAt(0).layout()
+        if head_layout is not None:
+            head_layout.addWidget(reset)
+        else:
+            row_box = QHBoxLayout()
+            row_box.addWidget(reset)
+            row_box.addStretch(1)
+            box.addLayout(row_box)
         layout.addWidget(card)
         layout.addStretch(1)
         return w
@@ -662,12 +669,15 @@ class SettingsDialog(QDialog):
             label = QLabel(name)
             label.setObjectName("dashColumn")
             if index == 0:
+                label.setContentsMargins(8, 0, 0, 0)
                 header.addWidget(label, 1)
             elif index == len(columns) - 1:
                 label.setFixedWidth(56)
                 header.addWidget(label)
+            
             else:
                 label.setFixedWidth(84)
+                label.setAlignment(Qt.AlignCenter)
                 header.addWidget(label)
         row.addLayout(header)
 
@@ -741,6 +751,8 @@ class SettingsDialog(QDialog):
         line.setSpacing(10)
         name = QLabel(text(1) or device_id)
         name.setObjectName("dashName")
+        # Only the name is left-aligned; the rest line up with their centred
+        # headers.
         line.addWidget(name, 1)
         cells = (
             (84, text(4) or "?"),
@@ -754,6 +766,7 @@ class SettingsDialog(QDialog):
             label.setObjectName("dashValue" if not (width == 84 and value == "未绑定")
                                 else "dashWarn")
             label.setFixedWidth(width)
+            label.setAlignment(Qt.AlignCenter)
             line.addWidget(label)
         edit = QPushButton("设置")
         edit.setObjectName("dashAction")
@@ -1099,6 +1112,8 @@ class SettingsDialog(QDialog):
         self.mapping_table.setColumnHidden(1, True)
         self.mapping_table.verticalHeader().setVisible(False)
         self.mapping_table.setWordWrap(False)
+        # Rows only; the header keeps its underline.
+        self.mapping_table.setShowGrid(False)
         self.mapping_table.setMinimumHeight(210)
         for m in self.cfg.excel.mappings:
             self._append_mapping_row(m.device_id, m)
@@ -1186,11 +1201,13 @@ class SettingsDialog(QDialog):
         self.mapping_table.setCellWidget(row, 2, combo)
         # Same rule for the read-only header cell: without a workbook there is
         # no detected header to show, only a remembered one.
-        self.mapping_table.setItem(
-            row, 3, _item(m.header if self.available_columns else "—", False))
-        self.mapping_table.setItem(row, 4, _item(m.scale))
-        self.mapping_table.setItem(row, 5, _item(m.offset))
-        self.mapping_table.setItem(row, 6, _item(m.blank))
+        header_item = _item(m.header if self.available_columns else "—", False)
+        header_item.setTextAlignment(Qt.AlignCenter)
+        self.mapping_table.setItem(row, 3, header_item)
+        for column, value in ((4, m.scale), (5, m.offset), (6, m.blank)):
+            item = _item(value)
+            item.setTextAlignment(Qt.AlignCenter)
+            self.mapping_table.setItem(row, column, item)
 
         def sync_header(_idx: int, r: int = row, cb: QComboBox = combo) -> None:
             letter = cb.currentData()
