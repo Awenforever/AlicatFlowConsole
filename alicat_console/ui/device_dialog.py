@@ -14,7 +14,7 @@ import copy
 import time
 
 from PySide6.QtCore import QEvent, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFrame, QGridLayout,
     QSpacerItem,
@@ -120,6 +120,13 @@ class FlatCombo(QComboBox):
             if stamp == getattr(self, "_last_toggle_stamp", None):
                 return
             self._last_toggle_stamp = stamp
+        # Qt hides the popup on the press it then delivers here, so
+        # view().isVisible() is already False.  Decide from our own clock: a
+        # press shortly after we opened the list closes it.
+        if time.monotonic() - getattr(self, "_opened_at", 0.0) < 0.6:
+            self._opened_at = 0.0
+            self.hidePopup()
+            return
         if self.view().isVisible():
             self.hidePopup()
             return
@@ -140,6 +147,17 @@ class FlatCombo(QComboBox):
         super().mouseReleaseEvent(event)
 
     def showPopup(self) -> None:  # noqa: N802 - Qt API
+        self._opened_at = time.monotonic()
+        # Force the list to lay its rows out first.  Without this the popup is
+        # sized from a view that has not laid anything out yet, so the first
+        # open showed a single row and only the second open showed the list.
+        view = self.view()
+        view.doItemsLayout()
+        rows = max(1, min(self.count(), self.maxVisibleItems()))
+        # Row height comes from the styled delegate (padding + min-height), not
+        # from the raw style hint, which under-reports before the first paint.
+        row_h = max(32, view.fontMetrics().height() + 18)
+        view.setMinimumHeight(row_h * rows + 12)
         super().showPopup()
         # Style the popup window directly; relying on its Show event is fragile
         # because Qt delivers it to a private container widget.  The deferred
@@ -225,6 +243,12 @@ class DeviceConfigDialog(QDialog):
             chip = QPushButton(self._chip_text(item))
             chip.setCheckable(True)
             chip.setObjectName("deviceChip")
+            # The active chip is bold, so its size hint (measured while plain)
+            # is too narrow for the text and clipped it on the left and right.
+            bold = QFont(chip.font())
+            bold.setBold(True)
+            chip.setMinimumWidth(
+                QFontMetrics(bold).horizontalAdvance(chip.text()) + 40)
             chip.setCursor(Qt.PointingHandCursor)
             chip.setToolTip(f"{item.label or item.id} · Unit {item.unit_id}")
             chip.clicked.connect(

@@ -69,6 +69,7 @@ from .components import (
 )
 from .dialogs import (
     AboutDialog, DeviceConfigDialog, DeviceScanDialog, DiagnosticsDialog,
+    FlatCombo as _FlatCombo,
     ExcelFileDialog, ExcelImportDialog, ExitConfirmDialog, SettingsDialog,
 )
 from .icons import alicat_mark_icon, alicat_mark_pixmap, icon, role_icon
@@ -3835,17 +3836,17 @@ class MainWindow(QMainWindow):
         frow = QHBoxLayout(self.filter_bar)
         frow.setContentsMargins(7, 5, 7, 5)
         frow.setSpacing(6)
-        self.device_filter = QComboBox()
+        self.device_filter = _FlatCombo()
         self.device_filter.setObjectName("deviceFilter")
         self.device_filter.addItem("全部设备", None)
         self.device_filter.currentIndexChanged.connect(self._apply_device_filters)
         frow.addWidget(self.device_filter)
-        self.status_filter = QComboBox()
+        self.status_filter = _FlatCombo()
         self.status_filter.setObjectName("deviceFilter")
         self.status_filter.addItems(["全部状态", "在线", "需关注", "离线"])
         self.status_filter.currentTextChanged.connect(self._apply_device_filters)
         frow.addWidget(self.status_filter)
-        self.role_filter = QComboBox()
+        self.role_filter = _FlatCombo()
         self.role_filter.setObjectName("deviceFilter")
         self.role_filter.addItems(["按设备类型", "燃料", "稀释气", "伴流气体", "未分类"])
         self.role_filter.currentTextChanged.connect(self._apply_device_filters)

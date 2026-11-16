@@ -189,7 +189,7 @@ class ExcelFileDialog(QDialog):
         self.name_edit.returnPressed.connect(self._accept_if_possible)
         bottom.addWidget(self.name_edit, 1)
         bottom.addWidget(QLabel("文件类型"))
-        self.type_combo = QComboBox()
+        self.type_combo = FlatCombo()
         self.type_combo.addItems(["Excel 文件 (*.xlsx *.xlsm)", "所有文件 (*)"])
         self.type_combo.setFixedWidth(190)
         self.type_combo.currentIndexChanged.connect(lambda _: self._populate())

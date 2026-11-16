@@ -22,6 +22,7 @@ from ..diagnostics import (
 from ..models import AppConfig
 from ..protocol import gas_matches
 from ..transport import list_serial_port_info
+from .device_dialog import FlatCombo
 from .components import use_rounded_scrollbars
 
 
@@ -478,7 +479,7 @@ class DiagnosticsDialog(QDialog):
         row.addLayout(text_box, 1)
         if finding.fix == "port_options":
             port_fix = finding.data.get("port_fix")
-            picker = QComboBox()
+            picker = FlatCombo()
             picker.addItems(list(getattr(port_fix, "candidates", [])))
             picker.setFixedWidth(120)
             row.addWidget(picker, 0, Qt.AlignVCenter)
