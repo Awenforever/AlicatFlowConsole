@@ -4605,9 +4605,29 @@ class MainWindow(QMainWindow):
                 str(letter).upper()
                 for letters in sheet_columns.values() for letter in letters
             }
-            source = [item for item in all_source if item[0].upper() in visible]
-            known = {letter for letter, _header in source}
-            for letter in sorted(visible - known):
+            # display_columns keys a multi-sheet workbook as "sheet!H"; compare
+            # the LETTER part, otherwise every header fell through to the
+            # generic "列 H" name (the workbook headers looked deleted).
+            def _letter_of(key: str) -> str:
+                return str(key).split("!")[-1].upper()
+
+            picked: dict[str, tuple[str, str]] = {}
+            for key, header in all_source:
+                letter = _letter_of(key)
+                if letter not in visible:
+                    continue
+                current = picked.get(letter)
+                label = (header or "").strip()
+                if current is None or (not current[1].strip() and label):
+                    picked[letter] = (letter, label)
+            order = {}
+            for index, letter in enumerate(sorted(picked)):
+                order[letter] = index
+            source = [picked[letter] for letter in
+                      sorted(picked, key=lambda item: column_index_from_string(item))]
+            known = set(picked)
+            for letter in sorted(visible - known,
+                                 key=column_index_from_string):
                 source.append((letter, f"列 {letter}"))
         else:
             source = all_source

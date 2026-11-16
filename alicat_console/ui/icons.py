@@ -88,6 +88,17 @@ def _paint(name: str, painter: QPainter, color: str, size: float) -> None:
         p.drawPolygon(QPolygonF([
             QPointF(5.0, 3.8), QPointF(14.5, 9.0), QPointF(5.0, 14.2),
         ]))
+    elif name == "range":
+        # Distance between the first and the last sample: two end stops with a
+        # double-headed arrow between them.
+        p.setPen(_pen(color, 1.5))
+        p.drawLine(QPointF(3.2, 5.6), QPointF(3.2, 12.4))
+        p.drawLine(QPointF(14.8, 5.6), QPointF(14.8, 12.4))
+        p.drawLine(QPointF(4.6, 9.0), QPointF(13.4, 9.0))
+        p.drawLine(QPointF(6.6, 6.9), QPointF(4.4, 9.0))
+        p.drawLine(QPointF(6.6, 11.1), QPointF(4.4, 9.0))
+        p.drawLine(QPointF(11.4, 6.9), QPointF(13.6, 9.0))
+        p.drawLine(QPointF(11.4, 11.1), QPointF(13.6, 9.0))
     elif name == "readonly":
         # A padlock, not an eye: the old glyph meant "hide/show", while what
         # this mode does is forbid writes.

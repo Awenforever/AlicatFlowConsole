@@ -668,7 +668,7 @@ class StatusStrip(QFrame):
         row.addWidget(self.apply_icon)
         row.addWidget(self.apply_label)
         row.addWidget(self._sep())
-        self.skew_icon = self._icon_label("sliders", "#475467", 13)
+        self.skew_icon = self._icon_label("range", "#475467", 13)
         self.skew_label = QLabel("首尾差 —")
         self.skew_label.setObjectName("statusText")
         row.addWidget(self.skew_icon)
