@@ -90,6 +90,45 @@ def _mono_font(size: int = 11) -> QFont:
     return font
 
 
+class PrimaryButton(QPushButton):
+    """Blue action button whose hover/pressed states are drawn, not just styled.
+
+    Qt's :hover pseudo-state only applies while the window is active, which in
+    practice left the button looking dead.  The three states are set from
+    enter/leave/press events so the feedback is always visible.
+    """
+
+    NORMAL = "#316CF4"
+    HOVER = "#2557D6"
+    PRESSED = "#1D45AC"
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(text, parent)
+        self.setObjectName("primary")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMouseTracking(True)
+        self._paint(self.NORMAL)
+
+    def _paint(self, colour: str) -> None:
+        self.setStyleSheet(
+            f"QPushButton {{ background: {colour}; color: #FFFFFF;"
+            " border: none; border-radius: 7px; padding: 6px 16px;"
+            " font-size: 12px; font-weight: 600; }")
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self._paint(self.HOVER)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self._paint(self.NORMAL)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self._paint(self.PRESSED)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self._paint(self.HOVER if self.underMouse() else self.NORMAL)
+        super().mouseReleaseEvent(event)
+
 class DiagnosticsDialog(QDialog):
     """Live device/port/frame inspection with the fixes that are safe here."""
 
@@ -154,8 +193,7 @@ class DiagnosticsDialog(QDialog):
         self.summary.setStyleSheet("font-size:11.5px; color:#667085;")
         row.addWidget(self.summary)
         row.addStretch(1)
-        self.repair_btn = QPushButton("一键修复")
-        self.repair_btn.setObjectName("primary")
+        self.repair_btn = PrimaryButton("一键修复")
         self.repair_btn.setToolTip("重试连接，并把不存在的 COM 口换成系统里的对应端口")
         self.repair_btn.clicked.connect(self.auto_repair)
         row.addWidget(self.repair_btn)

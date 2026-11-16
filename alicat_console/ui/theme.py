@@ -89,20 +89,25 @@ def card_style(color: str, editing: bool = False) -> str:
 
 
 def round_popup(widget) -> None:
-    """Clip a popup window to a rounded shape.
+    """Clip a popup window to a rounded shape, without translucency.
 
-    Qt paints menu/combo popups on their own top-level window.  A stylesheet
-    border-radius alone leaves the window's square background visible in the
-    four corners (the white wedges under a combo), so the window itself is
-    masked to the same rounded rectangle.
+    Two ways to hide the square window corners, and only one of them is safe
+    on Windows:
+
+    * translucent background - the corners become transparent, but the window
+      shows uninitialised black pixels for a frame or two when it first
+      appears (the "black corners" flash);
+    * a window mask - the corners are outside the window entirely, so nothing
+      has to be composited.
+
+    This uses the mask and keeps the window opaque.
     """
     from PySide6.QtCore import Qt
-    from PySide6.QtGui import QPainterPath, QRegion
     from PySide6.QtWidgets import QWidget
 
     if not isinstance(widget, QWidget):
         return
-    widget.setAttribute(Qt.WA_TranslucentBackground, True)
+    widget.setAttribute(Qt.WA_TranslucentBackground, False)
     widget.setAttribute(Qt.WA_NoSystemBackground, False)
     _apply_round_mask(widget)
 
@@ -127,16 +132,15 @@ def _apply_round_mask(widget, radius: int = 10) -> None:
         return
     widget.setMask(rounded_region(size.width(), size.height(), radius))
 
-def style_combo_popup(combo) -> None:
-    """Give one combo popup a rounded card with no shadow and no square corners.
+def style_combo_popup(combo, configure_window: bool = False) -> None:
+    """Make one combo popup a rounded card: no shadow, no square corners.
 
-    Two mechanisms, because neither is reliable everywhere:
-      * the popup window is made frameless + translucent and its own
-        background is transparent, so only the rounded view shows;
-      * the window is additionally masked to the same rounded rect, which is
-        what removes the four white wedges on Windows.
+    ``configure_window`` is only safe before the popup has ever been shown;
+    it removes the native drop-shadow style.  At show time the popup is only
+    re-masked, because rewriting window flags on a visible window hides it.
     """
     from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QFrame
 
     try:
         view = combo.view()
@@ -150,12 +154,13 @@ def style_combo_popup(combo) -> None:
         view.setItemDelegate(delegate_cls(view))
         view._flat_delegate = True
         view.setMouseTracking(True)
-    # Never touch window flags here: setWindowFlag() on a visible popup hides
-    # it, which swallowed the click that opened the list.
-    popup.setAttribute(Qt.WA_TranslucentBackground, True)
-    popup.setAttribute(Qt.WA_NoSystemBackground, True)
-    popup.setStyleSheet(
-        "QFrame { background: transparent; border: none; }"
+    if configure_window:
+        popup.setWindowFlag(Qt.NoDropShadowWindowHint, True)
+        popup.setAttribute(Qt.WA_TranslucentBackground, False)
+    popup.setStyleSheet("QFrame { background: #FFFFFF; border: 1px solid #EAECF0;"
+                        " border-radius: 10px; }")
+    view.setFrameShape(QFrame.NoFrame)
+    view.setStyleSheet(
         "QAbstractItemView { background: #FFFFFF; border: 1px solid #EAECF0;"
         " border-radius: 10px; outline: 0; padding: 5px;"
         " selection-background-color: transparent;"
@@ -166,17 +171,10 @@ def style_combo_popup(combo) -> None:
         "QAbstractItemView::item:selected {"
         " background: #EFF4FF; color: #1D4ED8; border: none; }"
     )
-    # The view paints the card, so the container must show through.
-    from PySide6.QtWidgets import QFrame
-    view.setFrameShape(QFrame.NoFrame)
-    view.setStyleSheet(
-        "QAbstractItemView { background: #FFFFFF; border: 1px solid #EAECF0;"
-        " border-radius: 10px; outline: 0; padding: 5px;"
-        " selection-background-color: transparent; }"
-    )
     round_popup(popup)
     popup._round_mask = True
     popup.update()
+
 def install_popup_rounding(app) -> None:
     """Apply :func:`round_popup` to every popup the app opens."""
     from PySide6.QtCore import QEvent, QObject, Qt, QTimer

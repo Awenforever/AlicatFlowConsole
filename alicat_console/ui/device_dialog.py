@@ -99,14 +99,27 @@ class FlatCombo(QComboBox):
             # A click on the text must open the list, not put a caret in it.
             line.installEventFilter(self)
         self.setFocusPolicy(Qt.StrongFocus)
+        # Configure the popup window once, while it is still hidden: setting
+        # NoDropShadowWindowHint later would hide the visible window and
+        # swallow the click that opened it.
+        from .theme import style_combo_popup
+        style_combo_popup(self, configure_window=True)
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802 - Qt API
         if event.type() == QEvent.MouseButtonPress:
-            self._toggle_popup()
+            self._toggle_popup(event)
             return True
         return super().eventFilter(obj, event)
 
-    def _toggle_popup(self) -> None:
+    def _toggle_popup(self, event=None) -> None:
+        # A single physical press can reach both the line-edit filter and
+        # mousePressEvent; toggling twice would close what the first call
+        # opened.  Dedupe by the press timestamp.
+        stamp = getattr(event, "timestamp", lambda: None)() if event else None
+        if stamp is not None:
+            if stamp == getattr(self, "_last_toggle_stamp", None):
+                return
+            self._last_toggle_stamp = stamp
         if self.view().isVisible():
             self.hidePopup()
             return
@@ -120,6 +133,12 @@ class FlatCombo(QComboBox):
     def _clear_suppress(self) -> None:
         self._suppress_toggle = False
 
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
+        # The click that closed the list ends here; the next press may open it
+        # again immediately.
+        self._suppress_toggle = False
+        super().mouseReleaseEvent(event)
+
     def showPopup(self) -> None:  # noqa: N802 - Qt API
         super().showPopup()
         # Style the popup window directly; relying on its Show event is fragile
@@ -132,14 +151,17 @@ class FlatCombo(QComboBox):
         QTimer.singleShot(0, lambda: style_combo_popup(self))
 
     def hidePopup(self) -> None:  # noqa: N802 - Qt API
+        # Ignore a re-open request until this click finishes (release) - Qt
+        # closes the popup on the same press it delivers here, and without the
+        # guard that press re-opened the list.
         self._suppress_toggle = True
-        QTimer.singleShot(0, self._clear_suppress)
+        QTimer.singleShot(400, self._clear_suppress)
         super().hidePopup()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
         # Without the stock drop-down sub-control the chevron zone has no
         # widget of its own, so any click on the combo toggles the list.
-        self._toggle_popup()
+        self._toggle_popup(event)
         event.accept()
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
