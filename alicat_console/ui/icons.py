@@ -89,11 +89,17 @@ def _paint(name: str, painter: QPainter, color: str, size: float) -> None:
             QPointF(5.0, 3.8), QPointF(14.5, 9.0), QPointF(5.0, 14.2),
         ]))
     elif name == "readonly":
-        p.drawEllipse(QRectF(2.8, 5.0, 12.4, 8.0))
+        # A padlock, not an eye: the old glyph meant "hide/show", while what
+        # this mode does is forbid writes.
+        p.setPen(_pen(color, 1.6))
+        p.drawArc(QRectF(5.4, 2.4, 7.2, 7.2), 0 * 16, 180 * 16)
+        body = QPainterPath()
+        body.addRoundedRect(QRectF(3.4, 7.4, 11.2, 8.2), 2.2, 2.2)
+        p.drawPath(body)
         p.setBrush(QColor(color))
-        p.drawEllipse(QPointF(9, 9), 2.0, 2.0)
+        p.drawEllipse(QPointF(9.0, 11.0), 1.25, 1.25)
         p.setBrush(Qt.NoBrush)
-        p.drawLine(QPointF(3.0, 14.8), QPointF(15.0, 3.2))
+        p.drawLine(QPointF(9.0, 12.0), QPointF(9.0, 13.4))
     elif name == "about":
         # A nameplate, not a thin letter "i": two stacked plates read as
         # "product identity" at 16 px and stay legible on any background.

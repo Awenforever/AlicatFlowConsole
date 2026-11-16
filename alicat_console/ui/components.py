@@ -650,11 +650,22 @@ class StatusStrip(QFrame):
 
         # Right-hand statistics as compact pills, so they read as one group
         # with the memory indicator instead of a row of loose text.
+        # The clock sits INSIDE its pill: an icon outside a padded pill leaves
+        # an extra 9 px of padding between glyph and text, which made this one
+        # pair look wider than every other icon + label in the footer.
         self.hold_icon = self._icon_label("clock", "#7A5AF8", 13)
-        row.addWidget(self.hold_icon)
         self.hold_label = QLabel("当前工况 —")
-        self.hold_label.setObjectName("statusPill")
-        row.addWidget(self.hold_label)
+        self.hold_label.setObjectName("statusPillText")
+        hold_box = QFrame()
+        hold_box.setObjectName("statusPillBox")
+        hold_line = QHBoxLayout(hold_box)
+        hold_line.setContentsMargins(8, 0, 9, 0)
+        hold_line.setSpacing(5)
+        self.hold_icon.setParent(hold_box)
+        self.hold_label.setParent(hold_box)
+        hold_line.addWidget(self.hold_icon)
+        hold_line.addWidget(self.hold_label)
+        row.addWidget(hold_box)
         self.experiment_label = QLabel("实验 0s · 平均 —")
         self.experiment_label.setObjectName("statusPill")
         row.addWidget(self.experiment_label)

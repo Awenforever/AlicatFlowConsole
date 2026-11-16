@@ -438,10 +438,15 @@ class CardBoard(QWidget):
         """Let grid cards grow with the panel instead of only widening."""
         spacing = 8
         cell = (self.width() - (cols - 1) * spacing) / max(1, cols)
-        height = int(max(172, min(288, cell * 0.74)))
+        height = int(max(172, min(288 * max(1.0, cell / 300.0), cell * 0.80)))
+        # One scale for the whole board, derived from the cell width, so the
+        # dial, numerals, icons and spacing grow together.
+        scale = max(0.86, min(1.45, cell / 300.0))
         for card in self.cards.values():
             if card.height() != height:
                 card.set_grid_height(height)
+            if hasattr(card, "set_ui_scale"):
+                card.set_ui_scale(scale)
 
     def add_card(self, card: "DeviceCard") -> None:
         self.cards[card.device.id] = card
@@ -1534,10 +1539,19 @@ class FlowGauge(QWidget):
         self._timer.setInterval(40)
         self._timer.timeout.connect(self._tick)
         self.setMinimumHeight(72)
+        # Grid cards grow with the panel; the dial grows with them.
+        self.scale = 1.0
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
+    def set_scale(self, scale: float) -> None:
+        scale = max(0.8, min(1.6, float(scale)))
+        if abs(scale - self.scale) > 0.015:
+            self.scale = scale
+            self.update()
+
     def sizeHint(self) -> QSize:
-        return QSize(180, 92)
+        s = getattr(self, "scale", 1.0)
+        return QSize(int(180 * s), int(92 * s))
 
     def set_alert_tone(self, tone: str) -> None:
         if tone != self.alert_tone:
@@ -1768,7 +1782,7 @@ class FlowGauge(QWidget):
         rect = QRectF(cx - radius, cy - radius, radius * 2, radius * 2)
         # One pixel thicker than before: the grains now ride lanes inside the
         # band, and they need the room to stay separate.
-        stroke = 9 if w < 250 else 10
+        stroke = int(round((9 if w < 250 else 10) * self.scale))
 
         # The empty slot never changes colour: only the progress arc and the
         # reading speak for the state, so the dial stays calm under an alarm.
@@ -1834,22 +1848,22 @@ class FlowGauge(QWidget):
                 painter.drawEllipse(QPointF(*p2), 4.4, 4.4)
 
         font = QFont(self.font())
-        font.setPointSizeF(8.0 if w < 250 else 8.5)
+        font.setPointSizeF((8.0 if w < 250 else 8.5) * self.scale)
         font.setBold(False)
         painter.setFont(font)
         painter.setPen(QColor("#98A2B3"))
-        font.setPointSizeF(21 if w < 250 else 23)
+        font.setPointSizeF((21 if w < 250 else 23) * self.scale)
         font.setBold(True)
         painter.setFont(font)
         painter.setPen(QColor(self.tone_color()))
         actual_text = "—" if self.actual is None else _fmt(self.actual, 1)
         # The reading block is anchored to the bottom of the dial box, so the
         # unit line lines up with the full-scale label beside it.
-        unit_top = h - 19
+        unit_top = h - int(round(19 * self.scale))
         painter.drawText(QRectF(0, unit_top - 30, w, 30),
                          Qt.AlignCenter, actual_text)
 
-        font.setPointSizeF(9.5 if w < 250 else 10.5)
+        font.setPointSizeF((9.5 if w < 250 else 10.5) * self.scale)
         font.setBold(False)
         painter.setFont(font)
         painter.setPen(QColor("#667085"))
@@ -2851,7 +2865,6 @@ class DeviceCard(QFrame):
         self._alert_anim.setStartValue(self._alert_extent)
         self._alert_anim.setEndValue(target)
         self._alert_anim.start()
-
     def _place_grid_right(self) -> None:
         """Stack the mini dial above the full-scale value, on the unit line."""
         slot = getattr(self, "_right_slot", None)
@@ -2861,21 +2874,19 @@ class DeviceCard(QFrame):
         rect = slot.geometry()
         if rect.width() <= 0 or gauge.height() <= 0:
             return
-        # Both sit on one vertical axis.  The value is centred on the reading's
-        # unit line using the same numbers the gauge paints with, so the two
-        # cannot drift apart.
-        # Bottom-align the value with the dial box, exactly like the unit text
-        # the gauge paints; the mini dial then sits right above it.
-        range_h = 15
-        bottom = gauge.y() + gauge.height() - 4
-        self.grid_range.setGeometry(rect.x(), bottom - range_h,
-                                    rect.width(), range_h)
-        # The dial sits tight against the full-scale value: the old 6 px gap
-        # left it floating in a band of its own instead of reading as one
-        # group with the number underneath.  A small downward shift closes
-        # the remaining optical gap without covering the value text.
-        mini_h = 58
-        top = max(rect.y(), bottom - range_h - mini_h + 4)
+        s = getattr(self, "_ui_scale", 1.0)
+        range_h = int(round(15 * s))
+        bottom = gauge.y() + gauge.height() - int(round(4 * s))
+        # The full-scale caption may be wider than the slot; it borrows the
+        # few free pixels on its left (the dial ends well before it) instead
+        # of being clipped by the card edge.
+        pad = int(round(6 * s))
+        self.grid_range.setGeometry(rect.x() - pad, bottom - range_h,
+                                    rect.width() + pad, range_h)
+        self.grid_range.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        mini_h = int(round(58 * s))
+        # Stop the dial above the caption band: the old +4 push overlapped it.
+        top = max(rect.y(), bottom - range_h - int(round(3 * s)) - mini_h)
         self.mini.setGeometry(rect.x(), top, rect.width(), mini_h)
         self.grid_range.raise_()
         self.mini.raise_()
@@ -3102,6 +3113,64 @@ class DeviceCard(QFrame):
         self._grid_height = max(120, int(height))
         self._height_key = None
         self.setFixedHeight(self._grid_height)
+
+    def set_ui_scale(self, scale: float) -> None:
+        """Grow the card interior with the card.
+
+        A grid card is a fixed design at 1.0; wider cells get thicker dials,
+        larger numerals and slightly roomier spacing instead of the same small
+        type floating in more white space.
+        """
+        scale = max(0.86, min(1.45, float(scale)))
+        if abs(scale - getattr(self, "_ui_scale", 1.0)) < 0.01:
+            return
+        self._ui_scale = scale
+        s = scale
+        if self.gauge is not None:
+            self.gauge.set_scale(s)
+        if getattr(self, "mini", None) is not None:
+            self.mini.setMinimumSize(int(round(44 * s)), int(round(54 * s)))
+        if getattr(self, "_right_slot", None) is not None:
+            need = 0
+            if getattr(self, "grid_range", None) is not None:
+                need = self.grid_range.sizeHint().width() + 12
+            self._right_slot.setFixedWidth(max(int(round(60 * s)), need))
+        if getattr(self, "_scale_frame", None) is not None:
+            self._scale_frame.setFixedHeight(int(round(26 * s)))
+        if getattr(self, "grid_setpoint", None) is not None:
+            self.grid_setpoint.setStyleSheet(
+                f"font-size:{round(9 * s, 1)}px; color:#667085; padding-top:1px;")
+            self.grid_setpoint.setFixedWidth(int(round(26 * s)))
+            self.grid_setpoint.setFixedHeight(int(round(16 * s)))
+        if getattr(self, "grid_range", None) is not None:
+            self.grid_range.setStyleSheet(
+                f"font-size:{round(9.5 * s, 1)}px; color:#B0BAC9; padding:0;")
+        if getattr(self, "grid_setpoint_unit", None) is not None:
+            self.grid_setpoint_unit.setStyleSheet(
+                "QToolButton#unitButton { border:none; background:transparent;"
+                f" font-size:{round(9.5 * s, 1)}px; color:#98A2B3; padding:0 1px; }}"
+                "QToolButton#unitButton:hover { color:#316CF4; }"
+                "QToolButton#unitButton::menu-indicator { width:7px; }")
+        if getattr(self, "setpoint_box", None) is not None:
+            self.setpoint_box.setFixedHeight(int(round(24 * s)))
+            self.setpoint_box.input.setStyleSheet(
+                "QLineEdit#setpointInput {"
+                f" font-size:{round(15.5 * s, 1)}px; font-weight:600;"
+                " font-family:'Cascadia Mono','Consolas',monospace;"
+                " color:#182235; background:transparent; border:none; padding:0; }"
+                "QLineEdit#setpointInput:focus {"
+                " background:transparent; border:none; padding:0;"
+                " selection-background-color:#2F6FED; selection-color:#FFFFFF; }"
+                "QLineEdit#setpointInput:disabled { color:#98A2B3;"
+                " background:transparent; }")
+        if getattr(self, "setpoint_box", None) is not None:
+            box = self.setpoint_box
+            width = max(int(round(48 * s)),
+                        box.input.fontMetrics().horizontalAdvance(
+                            box.input.text() or "0.000") + 4)
+            box.input.setFixedWidth(width)
+            box.setFixedWidth(width + 2)
+        self.updateGeometry()
 
     def set_drag_active(self, active: bool) -> None:
         """Visual lift while the card is being reordered in place."""
@@ -4217,13 +4286,14 @@ class MainWindow(QMainWindow):
             if persist:
                 self._persist_config()
             self.view_btn.set_mode(mode)
-            # Page flip: the destination board already exists (built at load
-            # time or while idle), so nothing is destroyed or re-created.
+            # Build the destination BEFORE it becomes visible: flipping first
+            # and building after showed an empty panel for as long as the
+            # rebuild took (that is the "cards disappear while dragging").
+            if mode in self._dirty_boards:
+                self._build_board(mode)
             self.card_board = self._boards[mode]
             self.card_stack.setCurrentWidget(self.card_board)
             self.cards = self.card_board.cards
-            if mode in self._dirty_boards:
-                self._build_board(mode)
             # A page flip inside a scroll area can leave the new page with a
             # stale 0-size layout (blank panel until the next resize).
             for board in self._boards.values():

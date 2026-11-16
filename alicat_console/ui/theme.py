@@ -445,6 +445,14 @@ GLASS_STYLE = """
         padding: 3px 9px; font-size: 11px; font-weight: 500;
         font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     }
+    QFrame#statusPillBox {
+        background: #F2F4F7; border-radius: 8px; border: none;
+    }
+    QLabel#statusPillText {
+        background: transparent; color: #475467;
+        font-size: 11px; font-weight: 500;
+        font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    }
     QLabel#statusPillStrong {
         background: #EFF4FF; color: #1D4ED8; border-radius: 8px;
         padding: 3px 9px; font-size: 11px; font-weight: 600;
