@@ -417,6 +417,10 @@ class CardBoard(QWidget):
     def _columns(self) -> int:
         if self.mode != "grid":
             return 1
+        # A wider panel gets more columns instead of one huge card: the dial
+        # only scales well while the cell stays near its design width.
+        if self.width() >= 940:
+            return 3
         return 2 if self.width() >= 440 else 1
 
     def resizeEvent(self, event) -> None:
@@ -438,10 +442,11 @@ class CardBoard(QWidget):
         """Let grid cards grow with the panel instead of only widening."""
         spacing = 8
         cell = (self.width() - (cols - 1) * spacing) / max(1, cols)
-        height = int(max(172, min(288 * max(1.0, cell / 300.0), cell * 0.80)))
+        height = int(max(172, min(288, cell * 0.74)) if cell <= 300
+                   else max(172, round(222 * cell / 300.0)))
         # One scale for the whole board, derived from the cell width, so the
         # dial, numerals, icons and spacing grow together.
-        scale = max(0.86, min(1.45, cell / 300.0))
+        scale = max(0.90, min(1.18, cell / 300.0))
         for card in self.cards.values():
             if card.height() != height:
                 card.set_grid_height(height)
@@ -2877,16 +2882,13 @@ class DeviceCard(QFrame):
         s = getattr(self, "_ui_scale", 1.0)
         range_h = int(round(15 * s))
         bottom = gauge.y() + gauge.height() - int(round(4 * s))
-        # The full-scale caption may be wider than the slot; it borrows the
-        # few free pixels on its left (the dial ends well before it) instead
-        # of being clipped by the card edge.
-        pad = int(round(6 * s))
-        self.grid_range.setGeometry(rect.x() - pad, bottom - range_h,
-                                    rect.width() + pad, range_h)
-        self.grid_range.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        # Mini dial and full-scale value stay on one centred axis, exactly as
+        # at 1.0: the value is centred in the slot, never pushed right.
+        self.grid_range.setAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
+        self.grid_range.setGeometry(rect.x(), bottom - range_h,
+                                    rect.width(), range_h)
         mini_h = int(round(58 * s))
-        # Stop the dial above the caption band: the old +4 push overlapped it.
-        top = max(rect.y(), bottom - range_h - int(round(3 * s)) - mini_h)
+        top = max(rect.y(), bottom - range_h - mini_h + int(round(4 * s)))
         self.mini.setGeometry(rect.x(), top, rect.width(), mini_h)
         self.grid_range.raise_()
         self.mini.raise_()
@@ -3131,10 +3133,7 @@ class DeviceCard(QFrame):
         if getattr(self, "mini", None) is not None:
             self.mini.setMinimumSize(int(round(44 * s)), int(round(54 * s)))
         if getattr(self, "_right_slot", None) is not None:
-            need = 0
-            if getattr(self, "grid_range", None) is not None:
-                need = self.grid_range.sizeHint().width() + 12
-            self._right_slot.setFixedWidth(max(int(round(60 * s)), need))
+            self._right_slot.setFixedWidth(int(round(60 * s)))
         if getattr(self, "_scale_frame", None) is not None:
             self._scale_frame.setFixedHeight(int(round(26 * s)))
         if getattr(self, "grid_setpoint", None) is not None:
@@ -3145,6 +3144,12 @@ class DeviceCard(QFrame):
         if getattr(self, "grid_range", None) is not None:
             self.grid_range.setStyleSheet(
                 f"font-size:{round(9.5 * s, 1)}px; color:#B0BAC9; padding:0;")
+        if getattr(self, "temp_label", None) is not None:
+            self.temp_label.setStyleSheet(
+                f"font-size:{round(9.5 * s, 1)}px; color:#667085;")
+        if getattr(self, "velocity_label", None) is not None:
+            self.velocity_label.setStyleSheet(
+                f"font-size:{round(9.5 * s, 1)}px; color:#667085;")
         if getattr(self, "grid_setpoint_unit", None) is not None:
             self.grid_setpoint_unit.setStyleSheet(
                 "QToolButton#unitButton { border:none; background:transparent;"
@@ -3171,6 +3176,9 @@ class DeviceCard(QFrame):
             box.input.setFixedWidth(width)
             box.setFixedWidth(width + 2)
         self.updateGeometry()
+        # The slot width changes above; re-place the dial and caption once the
+        # layout has applied it, so they stay centred on each other.
+        QTimer.singleShot(0, self._place_grid_right)
 
     def set_drag_active(self, active: bool) -> None:
         """Visual lift while the card is being reordered in place."""

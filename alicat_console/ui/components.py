@@ -648,37 +648,37 @@ class StatusStrip(QFrame):
         row.addWidget(self.device_label)
         row.addStretch(1)
 
-        # Right-hand statistics as compact pills, so they read as one group
-        # with the memory indicator instead of a row of loose text.
-        # The clock sits INSIDE its pill: an icon outside a padded pill leaves
-        # an extra 9 px of padding between glyph and text, which made this one
-        # pair look wider than every other icon + label in the footer.
+        # Right-hand statistics: no pill backgrounds, one icon per item with
+        # its own colour, separated by the same rule the left half uses.
         self.hold_icon = self._icon_label("clock", "#7A5AF8", 13)
         self.hold_label = QLabel("当前工况 —")
-        self.hold_label.setObjectName("statusPillText")
-        hold_box = QFrame()
-        hold_box.setObjectName("statusPillBox")
-        hold_line = QHBoxLayout(hold_box)
-        hold_line.setContentsMargins(8, 0, 9, 0)
-        hold_line.setSpacing(5)
-        self.hold_icon.setParent(hold_box)
-        self.hold_label.setParent(hold_box)
-        hold_line.addWidget(self.hold_icon)
-        hold_line.addWidget(self.hold_label)
-        row.addWidget(hold_box)
+        self.hold_label.setObjectName("statusText")
+        row.addWidget(self.hold_icon)
+        row.addWidget(self.hold_label)
+        row.addWidget(self._sep())
+        self.experiment_icon = self._icon_label("diagnostics", "#0E9384", 13)
         self.experiment_label = QLabel("实验 0s · 平均 —")
-        self.experiment_label.setObjectName("statusPill")
+        self.experiment_label.setObjectName("statusText")
+        row.addWidget(self.experiment_icon)
         row.addWidget(self.experiment_label)
+        row.addWidget(self._sep())
+        self.apply_icon = self._icon_label("save", "#B54708", 13)
         self.apply_label = QLabel("最近应用 —")
-        self.apply_label.setObjectName("statusPill")
+        self.apply_label.setObjectName("statusText")
+        row.addWidget(self.apply_icon)
         row.addWidget(self.apply_label)
+        row.addWidget(self._sep())
+        self.skew_icon = self._icon_label("sliders", "#475467", 13)
         self.skew_label = QLabel("首尾差 —")
-        self.skew_label.setObjectName("statusPill")
+        self.skew_label.setObjectName("statusText")
+        row.addWidget(self.skew_icon)
         row.addWidget(self.skew_label)
+        row.addWidget(self._sep())
+        self.poll_icon = self._icon_label("reload", "#1D4ED8", 13)
         self.poll_label = QLabel("轮询 1000 ms")
-        self.poll_label.setObjectName("statusPillStrong")
+        self.poll_label.setObjectName("statusText")
+        row.addWidget(self.poll_icon)
         row.addWidget(self.poll_label)
-
         # Footer texts change at runtime and the strip layout is often not
         # re-activated afterwards, leaving a label narrower than its own text
         # ("当前工况 #1/3" instead of "#1/318").  Re-fit until nothing is short.

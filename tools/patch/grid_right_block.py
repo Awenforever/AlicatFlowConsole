@@ -11,13 +11,11 @@
         s = getattr(self, "_ui_scale", 1.0)
         range_h = int(round(15 * s))
         bottom = gauge.y() + gauge.height() - int(round(4 * s))
-        # The full-scale caption may be wider than the slot; it borrows the
-        # few free pixels on its left (the dial ends well before it) instead
-        # of being clipped by the card edge.
-        pad = int(round(6 * s))
-        self.grid_range.setGeometry(rect.x() - pad, bottom - range_h,
-                                    rect.width() + pad, range_h)
-        self.grid_range.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        # Mini dial and full-scale value stay on one centred axis, exactly as
+        # at 1.0: the value is centred in the slot, never pushed right.
+        self.grid_range.setAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
+        self.grid_range.setGeometry(rect.x(), bottom - range_h,
+                                    rect.width(), range_h)
         mini_h = int(round(58 * s))
         top = max(rect.y(), bottom - range_h - mini_h + int(round(4 * s)))
         self.mini.setGeometry(rect.x(), top, rect.width(), mini_h)
