@@ -4068,8 +4068,13 @@ class MainWindow(QMainWindow):
         self.memory_chip.setStyleSheet("background: transparent;")
         # Wrapped so the bar's own items and the chip share one vertical axis.
         chip_holder = QWidget()
+        # The separator belongs to the strip, so this holder keeps no extra
+        # leading margin: the gap after 轮询 must match every other item.
         chip_layout = QHBoxLayout(chip_holder)
-        chip_layout.setContentsMargins(6, 0, 14, 0)
+        # The separator is the strip's last item.  QStatusBar adds 6 px of its
+        # own between a widget and a permanent widget, so this holder only
+        # contributes the remaining 2 px to make the gap 8 like every other.
+        chip_layout.setContentsMargins(2, 0, 14, 0)
         chip_layout.setSpacing(0)
         chip_layout.addWidget(self.memory_chip, 0, Qt.AlignVCenter)
         # Same font object as the pills, so the two cannot drift apart.

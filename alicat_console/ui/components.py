@@ -600,7 +600,9 @@ class StatusStrip(QFrame):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
         row = QHBoxLayout(self)
-        row.setContentsMargins(16, 0, 16, 0)
+        # No right margin: the last item is the separator that introduces
+        # the memory chip, so the strip ends flush at 8 px after 轮询.
+        row.setContentsMargins(16, 0, 0, 0)
         row.setSpacing(8)
 
         # The current-condition segment is the visual anchor of the footer.
@@ -679,6 +681,10 @@ class StatusStrip(QFrame):
         self.poll_label.setObjectName("statusText")
         row.addWidget(self.poll_icon)
         row.addWidget(self.poll_label)
+        # The memory chip lives outside this strip (it is a status-bar item),
+        # but its separator belongs to the same rhythm as every other one.
+        self.memory_sep = self._sep()
+        row.addWidget(self.memory_sep)
         # Footer texts change at runtime and the strip layout is often not
         # re-activated afterwards, leaving a label narrower than its own text
         # ("当前工况 #1/3" instead of "#1/318").  Re-fit until nothing is short.
@@ -771,9 +777,14 @@ class StatusStrip(QFrame):
         self.clock_label.setText(datetime.now().strftime("%H:%M:%S"))
 
     def set_health(self, tone: str) -> None:
-        color = {"ok": "#12B76A", "warn": "#B54708",
-                 "error": "#F04438"}.get(tone, "#98A2B3")
-        self.health_icon.setPixmap(icon("check_circle", color, 15).pixmap(15, 15))
+        # The glyph has to follow the state: a green-on-red check said "fine"
+        # even while the console was reporting an error.
+        color, glyph = {
+            "ok": ("#12B76A", "check_circle"),
+            "warn": ("#B54708", "warning"),
+            "error": ("#F04438", "error"),
+        }.get(tone, ("#98A2B3", "dot"))
+        self.health_icon.setPixmap(icon(glyph, color, 15).pixmap(15, 15))
 
     def set_state_style(self, style: str) -> None:
         self.state_label.setStyleSheet(style)
