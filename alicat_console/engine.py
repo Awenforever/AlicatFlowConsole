@@ -124,9 +124,23 @@ class Engine:
             warnings.append(f"{device.id}: 读取设备信息失败：{exc}")
             return
         snap = self.snapshots[device.id]
+        supported = info.get("supported") or {}
         firmware = (info.get("firmware") or "").strip()
         if firmware:
             snap.firmware = firmware
+        # A firmware that answers only the poll and ??D* is not a fault: say so
+        # once, at INFO, instead of reporting three parse failures as warnings.
+        if supported and not all(supported.get(k, True)
+                                  for k in ("firmware", "control", "setpoint")):
+            missing = [label for key, label in (
+                ("firmware", "VE"), ("control", "LV"), ("setpoint", "LS"))
+                if not supported.get(key, True)]
+            self._log(
+                "INFO",
+                f"{device.label}（Unit {device.unit_id}）：该固件不响应 "
+                f"{'/'.join(missing)}，已跳过设备身份读取；"
+                "单位与控制变量以配置和轮询为准。",
+            )
         control_raw = (info.get("control") or "").strip()
         if control_raw:
             try:
@@ -140,7 +154,8 @@ class Engine:
                 elif description == "unknown":
                     warnings.append(f"{device.id}: 控制变量未知（LV={code}）。")
             except Exception:
-                warnings.append(f"{device.id}: 无法解析 LV 响应。")
+                if supported.get("control", True):
+                    warnings.append(f"{device.id}: 无法解析 LV 响应。")
         setpoint_raw = (info.get("setpoint") or "").strip()
         if setpoint_raw:
             try:

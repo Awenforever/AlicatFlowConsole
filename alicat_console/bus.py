@@ -116,19 +116,30 @@ class AlicatBus:
         t = self._transport(device)
         return t.transact(build_unit_select(device.unit_id, unit))
 
-    def read_info(self, device: DeviceConfig) -> dict[str, str]:
+    def read_info(self, device: DeviceConfig,
+                  timeout_ms: int = 320) -> dict[str, Any]:
+        """Ask VE / LV / LS for identity; never stall on a firmware that lacks them.
+
+        Some Alicat firmware answers only the poll and ??D*; VE/LV/LS go
+        unanswered. With the normal retry profile that cost ~4 s per device, so
+        these reads use one attempt and a short timeout, and the caller is told
+        which commands the instrument actually supports.
+        """
         t = self._transport(device)
-        out: dict[str, str] = {}
+        out: dict[str, Any] = {"supported": {}, "errors": {}}
         for key, command in (
             ("firmware", build_firmware(device.unit_id)),
             ("control", build_control_variable(device.unit_id)),
             ("setpoint", build_setpoint_query(device.unit_id)),
         ):
             try:
-                out[key] = t.transact(command)
+                answer = t.transact(command, timeout_ms=timeout_ms, retries=0)
+                out[key] = answer
+                out["supported"][key] = bool(answer.strip())
             except Exception as exc:
                 out[key] = ""
-                out[key + "_error"] = str(exc)
+                out["supported"][key] = False
+                out["errors"][key] = str(exc)
         return out
 
     def scan(self) -> list[dict[str, Any]]:
