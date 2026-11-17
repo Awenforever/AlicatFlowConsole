@@ -165,12 +165,25 @@ def build_device_view_state(device: DeviceConfig,
         alarms.append("设备故障：" + ", ".join(snap.critical_status))
     if snap.online and snap.error:
         alarms.append("通讯异常：" + snap.error)
+    # One deviation statement, computed once: the grid tile shows this and
+    # nothing else, and a supply alarm must never hide the number behind it.
+    deviation_line = ""
+    if dev is not None:
+        if dev > tolerance_pct:
+            deviation_line = f"流量偏差 {dev:.1f}%（超出 ±{tolerance_pct:g}%）"
+        else:
+            deviation_line = f"流量偏差 {dev:.1f}%（±{tolerance_pct:g}% 内）"
     # Every non-ok tone needs a line of text behind it: the badge alone used
     # to say "告警" with nothing in the card or the log saying why.
     if dev is not None and dev > tolerance_pct and not settling:
-        alarms.append(f"流量偏差 {dev:.1f}%（超出 ±{tolerance_pct:g}%）")
+        alarms.append(deviation_line)
     if supply_warning is not None:
         alarms.append("疑似供气异常：" + supply_warning.text)
+        # A supply fault is about the pressure behind the loop; the flow
+        # deviation is still the number the operator acts on, so it rides
+        # along even when the reading is still settling.
+        if deviation_line and deviation_line not in alarms:
+            alarms.append(deviation_line)
 
     if not snap.online:
         flow_state = "unknown"

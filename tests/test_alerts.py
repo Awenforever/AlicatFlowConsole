@@ -194,9 +194,11 @@ class AlertBandTests(unittest.TestCase):
                              supply_warning=types.SimpleNamespace(
                                  text="实际仅 67% 设定值；检查气源压力"))
         APP.processEvents()
-        # Nothing short to say: the tile shows no text, but the tooltip keeps
-        # the reason and the list view still prints it in full.
-        self.assertEqual(card.alert.fullText(), "")
+        # The supply sentence never fits, but its flow-deviation number does:
+        # the tile shows the number, the tooltip keeps the full reason.
+        text = card.alert.fullText()
+        self.assertIn("流量偏差", text)
+        self.assertNotIn("疑似供气异常", text)
         self.assertIn("疑似供气异常", card.alert.toolTip())
         card.deleteLater()
 
