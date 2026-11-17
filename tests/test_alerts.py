@@ -125,8 +125,10 @@ class AlertBandTests(unittest.TestCase):
                 card = self._card(mode, size)
                 quiet = card.height()
                 # The slot exists from the start in BOTH views: no alert means
-                # no text, not a missing band.
-                self.assertFalse(card.alert.isVisible())
+                # no coloured alert, not a missing band.  A list row fills the
+                # reserved strip with the derived physics of the running point.
+                if mode == "grid":
+                    self.assertFalse(card.alert.isVisible())
                 if mode == "list":
                     # The reserved row is permanent; only its text changes.
                     self.assertFalse(card.alert_band.isHidden())
@@ -153,11 +155,63 @@ class AlertBandTests(unittest.TestCase):
                 self.assertLessEqual(band.bottom() + 1, card.height())
                 card.update_snapshot(snapshot(475.0), 475.0)
                 self._finish_animation(card)
-                self.assertEqual(card._alert_extent, 0.0)
-                self.assertEqual(card.height(), quiet)
                 if mode == "grid":
+                    # Nothing left to say: the overlay collapses.
+                    self.assertEqual(card._alert_extent, 0.0)
                     self.assertFalse(card.alert.isVisible())
+                else:
+                    # The alarm is gone; the strip may now carry the running
+                    # point, or go quiet when the meter reports no P/T.  What
+                    # must not change is the reserved row and the card height.
+                    self.assertFalse(card.alert_band.isHidden())
+                    self.assertEqual(card.alert_band.height(),
+                                     card.ALERT_RESERVE)
+                self.assertEqual(card.height(), quiet)
                 card.deleteLater()
+
+    def _pressurised(self, actual=475.0, setpoint=475.0):
+        """A flowing meter that also reports pressure and temperature."""
+        return DeviceSnapshot(device_id="d1", unit_id="A", online=True,
+                              setpoint=setpoint, mass_flow=actual,
+                              volumetric_flow=actual * 0.944,
+                              pressure=44.8, temperature=21.0,
+                              gas="CH4")
+
+    def test_list_band_shows_the_running_point_when_there_is_no_alarm(self):
+        card = self._card("list", (520, 0))
+        card.update_snapshot(self._pressurised(), 475.0)
+        self._finish_animation(card)
+        text = card.alert.fullText()
+        self.assertIn("实际/标况", text)
+        # Information, not a fault: the neutral blue, never the amber alarm.
+        self.assertIn("#EEF4FF", card.alert.styleSheet())
+        self.assertNotIn("#FEF3E2", card.alert.styleSheet())
+        card.deleteLater()
+
+    def test_list_band_stays_empty_when_not_flowing(self):
+        card = self.DeviceCard(DEVICE, 0, view_mode="list")
+        card.resize(520, 0)
+        card.show()
+        card.update_snapshot(snapshot(0.0, setpoint=0.0), 0.0)
+        self._finish_animation(card)
+        self.assertEqual(card.alert.fullText(), "")
+        self.assertFalse(card.alert.isVisible())
+        card.deleteLater()
+
+    def test_an_alarm_outranks_the_running_point(self):
+        card = self._card("list", (520, 0))
+        card.update_snapshot(self._pressurised(), 475.0)
+        self._finish_animation(card)
+        self.assertIn("实际/标况", card.alert.fullText())
+        card.update_snapshot(snapshot(475.0, gas="N2"), 475.0)
+        self._finish_animation(card)
+        self.assertNotIn("实际/标况", card.alert.fullText())
+        # Gas mismatch is severe, so this one is the red banner; either alarm
+        # colour is fine, the neutral hint blue is not.
+        sheet = card.alert.styleSheet()
+        self.assertTrue("#FEECEC" in sheet or "#FEF3E2" in sheet)
+        self.assertNotIn("#EEF4FF", sheet)
+        card.deleteLater()
 
     def test_alert_sits_in_the_reserved_bottom_band(self):
         card = self._card("list", (520, 0))

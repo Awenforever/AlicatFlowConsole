@@ -149,6 +149,7 @@ class DiagnosticsDialog(QDialog):
                  on_open_settings: Callable[[], None] | None = None,
                  on_open_device: Callable[[str], None] | None = None,
                  on_save_config: Callable[[], None] | None = None,
+                 on_tare: Callable[[str], None] | None = None,
                  read_only: bool = False):
         super().__init__(parent)
         self.setWindowTitle("诊断")
@@ -161,6 +162,7 @@ class DiagnosticsDialog(QDialog):
         self._on_open_settings = on_open_settings
         self._on_open_device = on_open_device
         self._on_save_config = on_save_config
+        self._on_tare = on_tare
         self.read_only = bool(read_only)
         self._ports: list[dict] = []
         self._ports_known = True
@@ -198,10 +200,55 @@ class DiagnosticsDialog(QDialog):
         self.repair_btn.setToolTip("重试连接，并把不存在的 COM 口换成系统里的对应端口")
         self.repair_btn.clicked.connect(self.auto_repair)
         row.addWidget(self.repair_btn)
+        self.tare_btn = QPushButton("零点校验")
+        self.tare_btn.setToolTip(
+            "对选中的设备做一次调零（写 EEPROM）。需要零流量、设定值已归零，"
+            "且同一设备 10 分钟内只允许一次。")
+        self.tare_btn.setEnabled(False)
+        self.tare_btn.clicked.connect(self._start_tare)
+        row.addWidget(self.tare_btn)
         refresh = QPushButton("刷新")
         refresh.clicked.connect(self.refresh)
         row.addWidget(refresh)
         return row
+
+    def _selected_device_id(self) -> str:
+        table = getattr(self, "device_table", None)
+        if table is None:
+            return ""
+        row = table.currentRow()
+        if row < 0:
+            return ""
+        item = table.item(row, 0)
+        if item is None:
+            return ""
+        return str(item.data(Qt.UserRole) or "")
+
+    def _start_tare(self) -> None:
+        device_id = self._selected_device_id()
+        if not device_id or self._on_tare is None:
+            return
+        name = device_id
+        for device in self.cfg.devices:
+            if device.id == device_id:
+                name = device.label or device_id
+        answer = QMessageBox.warning(
+            self, "零点校验",
+            f"将对该设备执行一次调零（写 EEPROM）：{name}",
+            "调零前请确认：",
+            "  1. 设定值已归零，设备没有在控制；",
+            "  2. 气源已关断，流量读数为零。",
+            "",
+            "调零会写入设备 EEPROM；过于频繁会损伤 EEPROM，",
+            "同一设备 10 分钟内只允许一次。",
+            "",
+            "继续吗？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        self.tare_btn.setEnabled(False)
+        self._on_tare(device_id)
 
     def _kpi(self, label: str) -> tuple[QFrame, QLabel]:
         card = QFrame()
@@ -557,6 +604,10 @@ class DiagnosticsDialog(QDialog):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 item.setToolTip(tooltip)
+                if column == 0:
+                    # Needed by the zero-calibration button: the row's display
+                    # name is not the device id.
+                    item.setData(Qt.UserRole, snap.device_id)
                 if column == 2:
                     item.setForeground(QColor("#067647" if snap.online
                                                else "#B42318"))

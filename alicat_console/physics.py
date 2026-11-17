@@ -1,0 +1,132 @@
+"""Derived physical quantities from the seven readings a meter exposes.
+
+Alicat reports absolute pressure, temperature, volumetric and mass flow.  With
+the gas identity those four are enough to state the actual gas density, the
+ratio between actual and standard volumetric flow, and - given the bore - the
+velocity and Reynolds number.  Everything here is arithmetic on readings; none
+of it writes to a device.
+"""
+from __future__ import annotations
+
+import math
+
+# Molar mass in g/mol and dynamic viscosity in Pa*s at ~20 C.
+GAS_PROPERTIES: dict[str, tuple[float, float]] = {
+    "AIR": (28.9647, 1.825e-5),
+    "N2": (28.0134, 1.760e-5),
+    "O2": (31.998, 2.020e-5),
+    "CH4": (16.043, 1.100e-5),
+    "C2H4": (28.054, 1.030e-5),
+    "C2H6": (30.070, 9.50e-6),
+    "C3H8": (44.097, 8.30e-6),
+    "CO2": (44.010, 1.470e-5),
+    "CO": (28.010, 1.780e-5),
+    "H2": (2.016, 8.80e-6),
+    "HE": (4.0026, 1.960e-5),
+    "AR": (39.948, 2.230e-5),
+}
+
+R_UNIVERSAL = 8.314462618  # J/(mol*K)
+STANDARD_PRESSURE_PA = 101325.0
+STANDARD_TEMPERATURE_K = 273.15
+PSI_TO_PA = 6894.757
+
+
+def gas_key(gas: str) -> str:
+    """Normalise a device gas label to a GAS_PROPERTIES key."""
+    return (gas or "").strip().upper()
+
+
+def molar_mass(gas: str) -> float | None:
+    entry = GAS_PROPERTIES.get(gas_key(gas))
+    return entry[0] if entry else None
+
+
+def dynamic_viscosity(gas: str) -> float | None:
+    entry = GAS_PROPERTIES.get(gas_key(gas))
+    return entry[1] if entry else None
+
+
+def actual_density(gas: str, pressure_psia: float | None,
+                   temperature_c: float | None) -> float | None:
+    """Ideal-gas density at the meter, kg/m3."""
+    mass = molar_mass(gas)
+    if mass is None or pressure_psia is None or temperature_c is None:
+        return None
+    pressure_pa = pressure_psia * PSI_TO_PA
+    temperature_k = temperature_c + 273.15
+    if pressure_pa <= 0 or temperature_k <= 0:
+        return None
+    return pressure_pa * (mass / 1000.0) / (R_UNIVERSAL * temperature_k)
+
+
+def standard_ratio(pressure_psia: float | None,
+                   temperature_c: float | None) -> float | None:
+    """Actual/standard volumetric ratio, i.e. the CCM-per-SCCM factor.
+
+    For an ideal gas the ratio of volumetric flow to standard volumetric flow
+    equals rho_actual / rho_standard, which depends only on P and T.
+    """
+    if pressure_psia is None or temperature_c is None:
+        return None
+    pressure_pa = pressure_psia * PSI_TO_PA
+    temperature_k = temperature_c + 273.15
+    if pressure_pa <= 0 or temperature_k <= 0:
+        return None
+    return (pressure_pa / STANDARD_PRESSURE_PA) * (STANDARD_TEMPERATURE_K / temperature_k)
+
+
+def reynolds(gas: str, velocity: float | None, diameter_mm: float,
+             density: float | None) -> float | None:
+    """Re = rho*v*D/mu for the given bore."""
+    viscosity = dynamic_viscosity(gas)
+    if velocity is None or density is None or viscosity is None or diameter_mm <= 0:
+        return None
+    diameter_m = diameter_mm / 1000.0
+    return density * abs(velocity) * diameter_m / viscosity
+
+
+def flow_regime(re_number: float | None) -> str:
+    if re_number is None:
+        return ""
+    if re_number < 2300:
+        return "层流"
+    if re_number > 4000:
+        return "湍流"
+    return "过渡"
+
+
+def physics_hint(gas: str, mass_flow: float | None, volumetric: float | None,
+                 pressure_psia: float | None, temperature_c: float | None,
+                 pipe_diameter_mm: float, full_scale: float,
+                 velocity: float | None) -> str:
+    """One compact line for the card's reserved strip.
+
+    Returns "" when the device is not actually flowing: a hint that reads
+    "0.000 m/s" is noise, not information.
+    """
+    flowing = False
+    floor = max(0.0, 0.005 * full_scale)
+    for value in (mass_flow, volumetric):
+        if value is not None and abs(value) > max(floor, 1e-9):
+            flowing = True
+            break
+    if not flowing:
+        return ""
+
+    # Velocity already has its own label on the card; repeating it here would
+    # waste the one line the strip has.
+    parts: list[str] = []
+    density = actual_density(gas, pressure_psia, temperature_c)
+    re_number = reynolds(gas, velocity, pipe_diameter_mm, density)
+    if re_number is not None:
+        parts.append(f"Re {re_number:.3g} {flow_regime(re_number)}")
+    ratio = standard_ratio(pressure_psia, temperature_c)
+    if ratio is not None:
+        parts.append(f"实际/标况 {ratio:.3f}")
+    if not parts:
+        # Nothing measurable: an empty strip beats "管径未配置" on its own.
+        return ""
+    if pipe_diameter_mm <= 0:
+        parts.append("管径未配置")
+    return " · ".join(parts)

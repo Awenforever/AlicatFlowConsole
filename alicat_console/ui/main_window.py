@@ -3437,6 +3437,12 @@ class DeviceCard(QFrame):
         if state.warning_text and state.warning_text not in alert_lines:
             alert_lines.insert(0, state.warning_text)
         has_alert = bool(alert_lines)
+        # The list card reserves a strip for alerts.  When there is no alarm it
+        # is not left empty: the derived physics of the running point (velocity,
+        # Reynolds, actual/standard ratio) goes there.  An alarm always wins.
+        hint_text = (""
+                     if has_alert or self.is_grid
+                     else getattr(state, "physics_hint", ""))
         original_alert_lines = list(alert_lines)
         grid_tooltip = "\n".join(original_alert_lines)
         if self.is_grid:
@@ -3454,10 +3460,10 @@ class DeviceCard(QFrame):
             grid_tooltip = "\n".join(original_alert_lines)
         # Text and tone first, animation second: animating an empty amber bar
         # that is then recoloured is what looked like a leftover strip.
-        self.alert.setText(" · ".join(alert_lines))
+        self.alert.setText(hint_text or " · ".join(alert_lines))
         self.alert.setToolTip(
             grid_tooltip if self.is_grid else "\n".join(alert_lines))
-        if has_alert:
+        if has_alert or hint_text:
             self.alert.setVisible(True)
             self._animate_alert(True)
         elif self.is_grid:
@@ -3470,11 +3476,18 @@ class DeviceCard(QFrame):
         else:
             self._animate_alert(False)
         severe = state.status_tone == "error"
-        self.alert.setStyleSheet(
-            ("background:#FEECEC; color:#C0322F;" if severe
-             else "background:#FEF3E2; color:#B54708;")
-            + " border-radius:6px; padding:0px 7px; font-size:9.5px;"
-        )
+        if hint_text and not has_alert:
+            # Neutral: this is information about the running point, not a fault.
+            self.alert.setStyleSheet(
+                "background:#EEF4FF; color:#316CF4;"
+                " border-radius:6px; padding:0px 7px; font-size:9.5px;"
+            )
+        else:
+            self.alert.setStyleSheet(
+                ("background:#FEECEC; color:#C0322F;" if severe
+                 else "background:#FEF3E2; color:#B54708;")
+                + " border-radius:6px; padding:0px 7px; font-size:9.5px;"
+            )
         self.warning.setText(self.alert.text() if not self.is_grid else "")
         self.notes.setText(" · ".join(state.alarms))
         self._sync_height()
@@ -6094,6 +6107,7 @@ class MainWindow(QMainWindow):
         self.worker.apply_finished.connect(self.on_apply_finished)
         self.worker.manual_finished.connect(self.on_manual_finished)
         self.worker.units_finished.connect(self.on_units_finished)
+        self.worker.tare_finished.connect(self.on_tare_finished)
         self.worker.shut_finished.connect(self.on_shut_finished)
         self.worker.scan_finished.connect(self.on_scan_finished)
         self.worker.state_changed.connect(self.on_state_changed)
@@ -6238,6 +6252,7 @@ class MainWindow(QMainWindow):
                 warning = self.supply_monitor.update(
                     device.id, device.full_scale,
                     snap.setpoint, snap.mass_flow, now,
+                    pressure=snap.pressure,
                 )
             previous = self._supply_warnings.get(device.id)
             logged = self._supply_log_seen.get(device.id)
@@ -7029,6 +7044,34 @@ class MainWindow(QMainWindow):
         self._refresh_status()
         self.worker.manual_setpoint(device_id, target)
 
+    def _tare_from_diagnostics(self, device_id: str) -> None:
+        """Ask the worker to tare; it runs on the serial thread, not the UI."""
+        if self.read_only:
+            self._append_log("WARN", "只读安全模式：未执行零点校验。")
+            return
+        self.worker.tare(device_id)
+
+    def on_tare_finished(self, device_id: str, ok: bool, message: str) -> None:
+        device = next((d for d in self.cfg.devices if d.id == device_id), None)
+        label = device.label if device else device_id
+        self._append_log("INFO" if ok else "ERROR", message)
+        if self.session is not None:
+            try:
+                self.session.event(
+                    "INFO" if ok else "ERROR", f"零点校验：{message}",
+                    device=device_id,
+                )
+            except Exception:
+                pass
+        dialog = getattr(self, "_diagnostics_dialog", None)
+        if dialog is not None:
+            try:
+                dialog.tare_btn.setEnabled(True)
+                dialog.refresh()
+            except Exception:
+                pass
+        self._refresh_status()
+
     def on_units_finished(self, device_id: str, ok: bool, message: str) -> None:
         """Adopt a unit change only after the instrument confirmed it."""
         wanted = self._pending_units.pop(device_id, None)
@@ -7493,9 +7536,12 @@ class MainWindow(QMainWindow):
             on_open_settings=self.open_settings,
             on_open_device=self.open_device_config,
             on_save_config=self._persist_config,
+            on_tare=self._tare_from_diagnostics,
             read_only=self.read_only,
         )
+        self._diagnostics_dialog = dialog
         dialog.exec()
+        self._diagnostics_dialog = None
         # A repair inside the dialog may have edited the config; make sure the
         # new definition reaches the cards even when the dialog was closed
         # without a reload.

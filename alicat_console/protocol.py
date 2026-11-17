@@ -136,6 +136,15 @@ def build_unit_select(unit_id: str, unit: str) -> str:
     return unit_id.strip().upper() + "$$" + name
 
 
+def build_tare(unit_id: str) -> str:
+    """Re-zero the flow sensor (GP command ``$$T``).
+
+    This writes the device EEPROM, so it is deliberately NOT part of
+    is_read_only_command() and every caller must pass the engine guards.
+    """
+    return unit_id.strip().upper() + "$$T"
+
+
 def build_data_frame_query(unit_id: str) -> str:
     return f"{unit_id.strip().upper()}??D*"
 

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..models import Condition, DeviceConfig, DeviceSnapshot
+from ..physics import physics_hint
 from ..protocol import gas_matches
 
 
@@ -127,6 +128,8 @@ class DeviceViewState:
     warning_text: str = ""
     supply_warning: Any = None
     stale: bool = False
+    # Derived physics for the card's reserved strip (empty when not flowing).
+    physics_hint: str = ""
 
 
 def build_device_view_state(device: DeviceConfig,
@@ -217,6 +220,15 @@ def build_device_view_state(device: DeviceConfig,
             text = f"流量异常 {dev:.0f}%"
         else:
             text = "在线"
+    hint = ""
+    if snap.online:
+        hint = physics_hint(
+            snap.gas or device.gas or "", snap.mass_flow, snap.volumetric_flow,
+            snap.pressure, snap.temperature, device.pipe_diameter_mm,
+            device.full_scale,
+            velocity_mps(snap.volumetric_flow, device.unit,
+                         device.pipe_diameter_mm),
+        )
     return DeviceViewState(
         device_id=device.id, role=role, role_label=ROLE_LABELS[role],
         online=bool(snap.online), connection=(
@@ -231,6 +243,7 @@ def build_device_view_state(device: DeviceConfig,
         warning_text=("疑似供气异常：" + supply_warning.text
                       if supply_warning is not None else ""),
         supply_warning=supply_warning,
+        physics_hint=hint,
     )
 
 

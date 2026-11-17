@@ -8,7 +8,7 @@ from .protocol import (
     build_unit_select,
     build_cancel_hold, build_control_variable, build_firmware,
     build_hold_closed, build_poll, build_setpoint, build_setpoint_query,
-    build_data_frame_query, build_shut, parse_frame,
+    build_data_frame_query, build_shut, build_tare, parse_frame,
 )
 from .errors import ReadOnlyViolation, TransportError
 from .transport import (
@@ -141,6 +141,11 @@ class AlicatBus:
                 out["supported"][key] = False
                 out["errors"][key] = str(exc)
         return out
+
+    def tare_device(self, device: DeviceConfig) -> str:
+        """Send the zero/tare command; the engine owns every precondition."""
+        self._check_write()
+        return self._transport(device).transact(build_tare(device.unit_id))
 
     def read_data_table(self, device: DeviceConfig,
                         timeout_ms: int = 1200) -> list[str]:

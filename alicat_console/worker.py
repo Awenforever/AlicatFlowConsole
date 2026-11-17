@@ -23,6 +23,7 @@ class EngineWorker(QThread):
     scan_finished = Signal(object)      # list[dict]
     manual_finished = Signal(bool, str)
     units_finished = Signal(str, bool, str)  # device_id, ok, message
+    tare_finished = Signal(str, bool, str)   # device_id, ok, message
     state_changed = Signal(str, str)    # state, message
     log = Signal(str, str)              # level, message
 
@@ -67,6 +68,9 @@ class EngineWorker(QThread):
 
     def manual_setpoint(self, device_id: str, value: float) -> None:
         self._submit(12, "manual", (device_id, value))
+
+    def tare(self, device_id: str) -> None:
+        self._submit(4, "tare", (device_id,))
 
     def change_units(self, device_id: str, unit: str) -> None:
         self._submit(14, "units", (device_id, unit))
@@ -141,6 +145,8 @@ class EngineWorker(QThread):
                     self._do_manual(payload)
                 elif action == "units":
                     self._do_units(payload)
+                elif action == "tare":
+                    self._do_tare(payload)
                 elif action == "scan":
                     self._do_scan()
             except Exception as exc:
@@ -272,6 +278,13 @@ class EngineWorker(QThread):
             self.state_changed.emit("ready", result.message)
         else:
             self.state_changed.emit("fault", result.message)
+
+    def _do_tare(self, payload) -> None:
+        assert self.engine is not None
+        device_id = payload[0]
+        ok, message = self.engine.tare_device(device_id, confirm_zero_flow=True)
+        self.tare_finished.emit(device_id, ok, message)
+        self.snapshots_changed.emit(self.engine.snapshot_list())
 
     def _do_units(self, payload) -> None:
         assert self.engine is not None
