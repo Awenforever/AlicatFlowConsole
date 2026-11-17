@@ -230,6 +230,10 @@ class ApplyEntry:
     status: list[str] = field(default_factory=list)
     error: str = ""
     latency_ms: float | None = None
+    # Raw ASCII exchanger for this device, so a bench session can be replayed:
+    # the exact command sent and the exact frame the instrument answered.
+    command: str = ""
+    frame: str = ""
 
 
 @dataclass

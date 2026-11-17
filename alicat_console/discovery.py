@@ -63,6 +63,67 @@ def _read_info(transport: SerialTransport, unit_id: str) -> dict[str, str]:
     return out
 
 
+def _candidate_bauds(cfg: AppConfig, port: str) -> list[int]:
+    """Baud rates to try for one port, most likely first.
+
+    A port already configured in the profile leads with its own baud; the
+    rest of the Alicat-supported set follows so a device whose interface was
+    reprogrammed still turns up in the scan.
+    """
+    standard = [19200, 9600, 38400, 57600, 115200]
+    chosen: list[int] = []
+    for port_cfg in getattr(cfg, "ports", []) or []:
+        same_port = (port_cfg.port or "").strip().upper() == port.strip().upper()
+        if same_port and port_cfg.baud:
+            chosen.append(int(port_cfg.baud))
+    for baud in standard:
+        if baud not in chosen:
+            chosen.append(baud)
+    return chosen
+
+
+def _probe_port(transport: SerialTransport, port: str, description: str,
+                result: "DiscoveryResult", stopped: Callable[[], bool],
+                progress: Callable[[str], None] | None) -> int:
+    """Probe Unit A-Z on one open transport; return how many responded."""
+    found = 0
+    for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        if stopped():
+            result.issues.append("扫描已取消。")
+            break
+        try:
+            line = transport.probe(letter, timeout_ms=150)
+            if line is None:
+                continue
+            frame = parse_frame(line, letter)
+        except Exception:
+            continue
+        if not frame.numeric:
+            continue
+        info_raw = _read_info(transport, letter)
+        result.devices.append(DiscoveredDevice(
+            port=port,
+            description=description,
+            unit_id=letter,
+            gas=frame.gas,
+            pressure=frame.pressure,
+            temperature=frame.temperature,
+            mass_flow=frame.mass_flow,
+            setpoint=frame.setpoint,
+            status=list(frame.status),
+            firmware=info_raw.get("firmware", ""),
+            control=info_raw.get("control", ""),
+            manufacturer=info_raw.get("manufacturer", ""),
+            setpoint_raw=info_raw.get("setpoint", ""),
+            decimals=infer_setpoint_decimals(line, frame.setpoint_index),
+            raw=line,
+        ))
+        found += 1
+        if progress:
+            progress(f"{port} @ {transport.cfg.baud}: 发现 Unit {letter} · {frame.gas}")
+    return found
+
+
 def scan_ports(cfg: AppConfig, demo: bool = False,
                progress: Callable[[str], None] | None = None,
                cancelled: Callable[[], bool] | None = None,
@@ -119,61 +180,48 @@ def scan_ports(cfg: AppConfig, demo: bool = False,
         port = str(info.get("device", ""))
         if port.strip().upper() in skipped:
             continue
+        # Alicat interfaces can be set to 9600/19200/38400.  Scanning only at
+        # the factory default missed every unit whose baud had been changed.
+        bauds = _candidate_bauds(cfg, port)
         description = " ".join(
             str(info.get(k, "")) for k in ("description", "manufacturer", "product")
             if info.get(k)
         ).strip()
         if progress:
             progress(f"扫描 {port}（{port_index}/{len(infos)}）…")
-        port_cfg = PortConfig(
-            id=f"scan_{port_index}", port=port, baud=19200,
-            timeout_ms=120, retries=0,
-        )
-        transport = SerialTransport(port_cfg, read_only=True)
-        opened = False
-        try:
-            transport.open()
-            opened = True
-        except Exception as exc:
-            result.issues.append(f"{port}: {exc}")
-            continue
-        try:
-            for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
-                if stopped():
-                    result.issues.append("扫描已取消。")
-                    break
-                try:
-                    line = transport.probe(letter, timeout_ms=150)
-                    if line is None:
-                        continue
-                    frame = parse_frame(line, letter)
-                except Exception:
-                    continue
-                if not frame.numeric:
-                    continue
-                info_raw = _read_info(transport, letter)
-                result.devices.append(DiscoveredDevice(
-                    port=port,
-                    description=description,
-                    unit_id=letter,
-                    gas=frame.gas,
-                    pressure=frame.pressure,
-                    temperature=frame.temperature,
-                    mass_flow=frame.mass_flow,
-                    setpoint=frame.setpoint,
-                    status=list(frame.status),
-                    firmware=info_raw.get("firmware", ""),
-                    control=info_raw.get("control", ""),
-                    manufacturer=info_raw.get("manufacturer", ""),
-                    setpoint_raw=info_raw.get("setpoint", ""),
-                    decimals=infer_setpoint_decimals(line, frame.setpoint_index),
-                    raw=line,
-                ))
-                if progress:
-                    progress(f"{port}: 发现 Unit {letter} · {frame.gas}")
-        finally:
-            if opened:
-                transport.close()
+        transport = None
+        baud_errors: list[str] = []
+        found_any = False
+        for baud in bauds:
+            port_cfg = PortConfig(
+                id=f"scan_{port_index}", port=port, baud=baud,
+                timeout_ms=120, retries=0,
+            )
+            candidate = SerialTransport(port_cfg, read_only=True)
+            try:
+                candidate.open()
+            except Exception as exc:
+                baud_errors.append(f"{baud} bps: {exc}")
+                continue
+            if progress and len(bauds) > 1:
+                progress(f"{port}: 以 {baud} bps 探测…")
+            found_here = 0
+            try:
+                found_here = _probe_port(
+                    candidate, port, description, result, stopped, progress)
+            finally:
+                candidate.close()
+            if found_here:
+                found_any = True
+                break
+            if stopped():
+                break
+        if not found_any and not stopped():
+            if baud_errors and len(baud_errors) == len(bauds):
+                result.issues.append(f"{port}: " + "；".join(baud_errors))
+            elif progress:
+                progress(f"{port}: {len(bauds)} 个波特率均无响应")
+
         if stopped():
             result.issues.append("扫描已取消。")
             break

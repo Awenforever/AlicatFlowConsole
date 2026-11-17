@@ -12,6 +12,7 @@ from .models import (
     DeviceConfig, DeviceSnapshot, Frame, ShutResult,
 )
 from .protocol import (
+    build_setpoint,
     DeviceRejectedError, gas_matches, infer_setpoint_decimals,
     parse_control_variable, parse_setpoint_query, round_to_decimals,
     setpoint_tolerance,
@@ -556,11 +557,14 @@ class Engine:
 
     def _entry(self, device: DeviceConfig, target: float, frame: Frame,
                actual_start: float | None = None) -> ApplyEntry:
+        decimals = int(getattr(device, "decimals", 4) or 4)
         return ApplyEntry(
             device_id=device.id, label=device.label, target=target,
             readback=frame.setpoint, actual=frame.mass_flow, unit=device.unit,
             unit_id=device.unit_id, actual_start=actual_start,
             status=list(frame.status),
+            command=build_setpoint(device.unit_id, target, decimals),
+            frame=getattr(frame, "raw", "") or "",
         )
 
     def change_units(self, device_id: str, unit: str) -> tuple[bool, str]:

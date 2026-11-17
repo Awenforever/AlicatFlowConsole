@@ -47,6 +47,7 @@ class SessionLogger:
                 "timestamp", "condition", "duration_ms", "skew_ms", "success",
                 "message", "device_id", "unit_id", "label", "target", "readback",
                 "actual_start", "actual_end", "unit", "status", "error",
+                "command", "frame",
             ],
         )
         self._event_writer.writeheader()
@@ -104,6 +105,8 @@ class SessionLogger:
                     "actual_start": entry.actual_start if entry else "",
                     "actual_end": entry.actual if entry else "",
                     "unit": entry.unit if entry else "",
+                    "command": entry.command if entry else "",
+                    "frame": entry.frame if entry else "",
                     "status": "|".join(entry.status) if entry else "",
                     "error": entry.error if entry else "",
                 })
