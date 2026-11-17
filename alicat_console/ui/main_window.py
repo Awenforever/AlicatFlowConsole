@@ -926,8 +926,42 @@ class IndicatorRipple(QWidget):
 
 
 
+class MemoryBar(QWidget):
+    """The little usage bar; painted, never a child of a layout font."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(40, 6)
+        self.ratio = 0.0
+        self.colour = "#12B76A"
+
+    def set_stats(self, used_mb: float, level: str) -> None:
+        self.ratio = max(0.0, min(1.0, float(used_mb or 0.0) / 3000.0))
+        self.colour = {"ok": "#12B76A", "warn": "#F79009",
+                       "shed": "#EF6820", "exit": "#F04438"}.get(level, "#12B76A")
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#E7ECF3"))
+        painter.drawRoundedRect(QRectF(0, 0, self.width(), self.height()), 3, 3)
+        if self.ratio > 0:
+            painter.setBrush(QColor(self.colour))
+            painter.drawRoundedRect(
+                QRectF(0, 0, max(3.0, self.width() * self.ratio), self.height()),
+                3, 3)
+        painter.end()
+
+
 class MemoryChip(QWidget):
-    """Compact memory indicator for the status bar."""
+    """Compact memory indicator for the status bar.
+
+    Built from real QLabels so its text is styled by the very same stylesheet
+    as every other footer item; hand-painted text kept coming out a pixel or
+    two smaller than its neighbours.
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -937,92 +971,38 @@ class MemoryChip(QWidget):
         self._level = "ok"
         self._font_source = None
         self.setToolTip("内存占用")
+        line = QHBoxLayout(self)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(6)
+        self.caption = QLabel("内存")
+        self.caption.setObjectName("statusText")
+        self.bar = MemoryBar(self)
+        self.value = QLabel("0 MB")
+        self.value.setObjectName("statusValue")
+        line.addWidget(self.caption, 0, Qt.AlignVCenter)
+        line.addWidget(self.bar, 0, Qt.AlignVCenter)
+        line.addWidget(self.value, 0, Qt.AlignVCenter)
 
     def set_text_font(self, source) -> None:
-        """Draw with the font of a neighbouring footer label.
-
-        The font is read at paint time, not copied at construction: a
-        stylesheet applied later would otherwise leave this chip on the
-        9 pt system default while every label next to it renders at 11 px.
-        """
+        """Kept for callers; the stylesheet now owns the font."""
         self._font_source = source
-        self._sync_width()
-        self.update()
 
     def _font(self):
-        source = self._font_source
-        if source is None:
-            return self.font()
-        try:
-            return source.font()
-        except RuntimeError:
-            return self.font()
-
-    def _metrics(self):
-        font = self._font()
-        fm = QFontMetricsF(font)
-        label_w = fm.horizontalAdvance("内存")
-        value_w = fm.horizontalAdvance(self._value_text())
-        gap = 6.0
-        bar_w = 40.0
-        total = label_w + gap + bar_w + gap + value_w
-        return fm, label_w, value_w, gap, bar_w, total
-
-    def _value_text(self) -> str:
-        return "{:.0f} MB".format(self._used)
-
-    def _sync_width(self) -> None:
-        """Pin the width to the drawn content.
-
-        The status bar allocates this widget from its first size hint, taken
-        before the stylesheet font is resolved; without a fixed width the
-        value was clipped by the 13 px the larger font added.
-        """
-        self.setFixedWidth(self.sizeHint().width())
-
-    def sizeHint(self) -> QSize:
-        _fm, _lw, _vw, _g, _b, total = self._metrics()
-        return QSize(int(total + 2), 24)
-
-    def minimumSizeHint(self) -> QSize:
-        return self.sizeHint()
+        return self.value.font()
 
     def set_stats(self, used_mb: float, level: str, details: str = "") -> None:
         self._used = float(used_mb or 0.0)
         self._level = level or "ok"
+        self.value.setText("{:.0f} MB".format(self._used))
+        self.bar.set_stats(self._used, self._level)
+        # The value grows with the number; without this the "MB" was clipped
+        # by the width the bar allocated for the first "0 MB".
+        layout = self.layout()
+        if layout is not None:
+            layout.activate()
+        self.setFixedWidth(self.sizeHint().width())
         if details:
             self.setToolTip(details)
-        self._sync_width()
-        self.update()
-
-    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        colour = {"ok": "#12B76A", "warn": "#F79009",
-                  "shed": "#EF6820", "exit": "#F04438"}.get(self._level, "#12B76A")
-        fm, label_w, value_w, gap, bar_w, total = self._metrics()
-        # Right-aligned: whatever slack the widget ends up with is absorbed on
-        # the left, so the value always sits against the bar's right edge.
-        slack = max(0.0, self.width() - total - 2)
-        painter.setPen(QColor("#667085"))
-        painter.setFont(self._font())
-        painter.drawText(QRectF(slack, 0, label_w, self.height()),
-                         Qt.AlignLeft | Qt.AlignVCenter, "内存")
-        bar = QRectF(slack + label_w + gap, self.height() / 2 - 3, bar_w, 6)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#E7ECF3"))
-        painter.drawRoundedRect(bar, 3, 3)
-        ratio = max(0.0, min(1.0, self._used / 3000.0))
-        if ratio > 0:
-            painter.setBrush(QColor(colour))
-            painter.drawRoundedRect(
-                QRectF(bar.x(), bar.y(), max(3.0, bar.width() * ratio), bar.height()),
-                3, 3)
-        painter.setPen(QColor("#344054"))
-        painter.drawText(
-            QRectF(slack + label_w + gap + bar_w + gap, 0, value_w, self.height()),
-            Qt.AlignLeft | Qt.AlignVCenter, self._value_text())
-        painter.end()
 
 class SheetRail(QWidget):
     """Restrained round-cap mini-map: one short bar per sheet."""
