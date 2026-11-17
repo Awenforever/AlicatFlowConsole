@@ -1991,11 +1991,14 @@ class DeviceScanDialog(QDialog):
         self.title.setStyleSheet("font-size:14px; font-weight:600; color:#101828;")
         top.addWidget(self.title)
         top.addStretch(1)
-        self.demo_label = QLabel("演示模式" if demo else "只读扫描")
+        # Only demo needs a badge here; "只读扫描" described the protocol, not a
+        # mode the operator can act on, and it read like a second button.
+        self.demo_label = QLabel("演示模式")
         self.demo_label.setStyleSheet(
             "font-size:10.5px; color:#175CD3; background:#EFF8FF;"
             "border-radius:7px; padding:3px 8px;"
         )
+        self.demo_label.setVisible(bool(demo))
         top.addWidget(self.demo_label)
         self.scan_action_btn = QPushButton("重新扫描")
         self.scan_action_btn.setMinimumWidth(116)
@@ -2078,7 +2081,7 @@ class DeviceScanDialog(QDialog):
         if self.worker is not None and self.worker.isRunning():
             return
         self._closing = False
-        self._scan_progress = "正在只读扫描串口与 Unit A–Z"
+        self._scan_progress = "正在扫描串口与 Unit A–Z"
         self._scan_pulse = 0
         self._scan_timer.start()
         self.title.setText("正在扫描设备…")
@@ -2094,7 +2097,7 @@ class DeviceScanDialog(QDialog):
         self.result = DiscoveryResult()
         self.selected_devices = []
         self.connect_btn.setEnabled(False)
-        self.progress.setText("正在只读扫描串口与 Unit A–Z…")
+        self.progress.setText("正在扫描串口与 Unit A–Z…")
         self.worker = DiscoveryWorker(
             self.cfg, demo=self.demo, parent=self,
             skip_ports=self._connected_ports,
