@@ -164,6 +164,11 @@ class Frame:
     warnings: list[str] = field(default_factory=list)
 
     @property
+    def total(self) -> float | None:
+        """Totalizer reading; only frames that carry a 6th number have one."""
+        return self.numeric[5] if len(self.numeric) > 5 else None
+
+    @property
     def pressure(self) -> float | None:
         return self.numeric[0] if len(self.numeric) > 0 else None
 
@@ -211,6 +216,12 @@ class DeviceSnapshot:
     decimals: int = 4
     retry_count: int = 0
     next_retry_s: float | None = None
+    # Totalizer (6th numeric field); only frames that carry one expose it.
+    total: float | None = None
+    # Parsed ??D* capability table: variable -> unit/min/max.  The only
+    # identity source on firmwares that do not answer VE/LV/LS.
+    data_table: dict = field(default_factory=dict)
+    table_rows: list = field(default_factory=list)
 
     @property
     def critical_status(self) -> list[str]:

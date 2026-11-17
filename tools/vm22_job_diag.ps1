@@ -1,0 +1,1 @@
+& 'C:\Users\Public\alicat\diag.ps1'`n

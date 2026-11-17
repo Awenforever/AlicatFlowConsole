@@ -1,0 +1,249 @@
+
+class DeviceConfigDialog(QDialog):
+    """Per-device settings, laid out as flat cards instead of a form wall."""
+
+    DEVICE_ROLES = (("燃料", "fuel"), ("稀释气", "diluent"),
+                    ("伴流气体", "coflow"), ("未分类", "unknown"))
+    BLANK_POLICIES = (("报错并阻止应用", "error"),
+                      ("按 0 处理", "zero"),
+                      ("沿用上一工况", "hold"))
+    COMMON_GASES = ("CH4", "C2H4", "C2H2", "C2H6", "C3H8", "N2", "Air",
+                    "CO2", "CO", "H2", "O2", "Ar", "He")
+
+    def __init__(self, cfg: AppConfig, device: DeviceConfig,
+                 mapping: MappingConfig | None,
+                 available_columns: list[tuple[str, str]] | None = None,
+                 snapshot=None, parent=None):
+        super().__init__(parent)
+        self.cfg = cfg
+        self.devices = [d for d in cfg.devices if d.enabled] or [device]
+        self.device = copy.deepcopy(device)
+        self.mapping = copy.deepcopy(mapping)
+        self.all_mappings = list(cfg.excel.mappings)
+        self.available_columns = available_columns or []
+        self.snapshot = snapshot
+        self.result_device: DeviceConfig | None = None
+        self.result_mapping: MappingConfig | None = None
+        self.setWindowTitle(f"设备设置 — {device.label or device.id}")
+        self.resize(760, 720)
+        self.setStyleSheet(self._style())
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 14)
+        root.setSpacing(10)
+
+        title = QLabel("设备设置")
+        title.setObjectName("dlgTitle")
+        root.addWidget(title)
+        self.subtitle = QLabel(
+            "只影响这一台设备。单位会写入仪表并回读确认；气体目前只改软件期望值。"
+        )
+        self.subtitle.setObjectName("dlgHint")
+        self.subtitle.setWordWrap(True)
+        root.addWidget(self.subtitle)
+
+        picker_row = QHBoxLayout()
+        picker_row.setContentsMargins(0, 2, 0, 0)
+        picker_row.setSpacing(6)
+        picker_label = QLabel("设备")
+        picker_label.setObjectName("fieldLabel")
+        picker_row.addWidget(picker_label)
+        self.device_buttons: list[QPushButton] = []
+        for item in self.devices:
+            chip = QPushButton()
+            chip.setCheckable(True)
+            chip.setObjectName("deviceChip")
+            chip.setCursor(Qt.PointingHandCursor)
+            chip.setText(self._chip_text(item))
+            chip.setToolTip(f"{item.label or item.id} · Unit {item.unit_id}")
+            chip.clicked.connect(
+                lambda _checked=False, dev=item: self._select_device(dev.id)
+            )
+            picker_row.addWidget(chip)
+            self.device_buttons.append(chip)
+        picker_row.addStretch(1)
+        root.addLayout(picker_row)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("settingsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        body = QWidget()
+        body.setObjectName("settingsBody")
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 2, 0, 2)
+        body_layout.setSpacing(10)
+
+        self.label_edit, self.unit_id_edit, self.port_combo, self.role_combo = (
+            self._build_identity(body_layout))
+        (self.gas_combo, self.unit_combo, self.full_scale, self.max_setpoint,
+         self.pipe_diameter, self.gas_check) = self._build_measurement(body_layout)
+        (self.source_combo, self.scale, self.offset,
+         self.blank_combo) = self._build_source(body_layout)
+        self._build_readback(body_layout)
+
+        scroll.setWidget(body)
+        root.addWidget(scroll, 1)
+
+        footer = QHBoxLayout()
+        footer.setSpacing(8)
+        self.feedback = QLabel("")
+        self.feedback.setObjectName("dlgError")
+        self.feedback.setWordWrap(True)
+        footer.addWidget(self.feedback, 1)
+        cancel = QPushButton("取消")
+        cancel.setObjectName("ghost")
+        cancel.clicked.connect(self.reject)
+        footer.addWidget(cancel)
+        self.save_btn = QPushButton("保存")
+        self.save_btn.setObjectName("primary")
+        self.save_btn.setDefault(True)
+        self.save_btn.clicked.connect(self.accept)
+        footer.addWidget(self.save_btn)
+        root.addLayout(footer)
+
+        for combo in self.findChildren(QComboBox):
+            combo.view().setStyleSheet(POPUP_STYLE)
+            combo.view().setFrameShape(QFrame.NoFrame)
+        self._select_device(device.id, initial=True)
+
+    # -- construction helpers -------------------------------------------
+    @staticmethod
+    def _chip_text(device: DeviceConfig) -> str:
+        gas = (device.gas or "—").strip() or "—"
+        return f"{gas} · {device.unit_id}"
+
+    def _card(self, parent_layout: QVBoxLayout, title: str, hint: str = ""):
+        card = QFrame()
+        card.setObjectName("settingsCard")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(14, 11, 14, 12)
+        lay.setSpacing(8)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        name = QLabel(title)
+        name.setObjectName("cardTitle")
+        head.addWidget(name)
+        if hint:
+            note = QLabel(hint)
+            note.setObjectName("cardHint")
+            head.addWidget(note)
+        head.addStretch(1)
+        lay.addLayout(head)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(8)
+        grid.setColumnMinimumWidth(0, 96)
+        grid.setColumnStretch(1, 1)
+        lay.addLayout(grid)
+        parent_layout.addWidget(card)
+        return grid
+
+    @staticmethod
+    def _row(grid: QGridLayout, row: int, label: str, widget: QWidget,
+             hint: str = ""):
+        name = QLabel(label)
+        name.setObjectName("fieldLabel")
+        grid.addWidget(name, row, 0, Qt.AlignRight | Qt.AlignVCenter)
+        grid.addWidget(widget, row, 1)
+        if hint:
+            note = QLabel(hint)
+            note.setObjectName("fieldHint")
+            note.setWordWrap(True)
+            grid.addWidget(note, row + 1, 1)
+
+    def _build_identity(self, parent_layout: QVBoxLayout):
+        grid = self._card(parent_layout, "身份", "只改本地名称与寻址")
+        label_edit = QLineEdit()
+        label_edit.setPlaceholderText("例如 CH4 主流量")
+        self._row(grid, 0, "显示名称", label_edit)
+
+        id_row = QHBoxLayout()
+        id_row.setSpacing(8)
+        unit_id_edit = QLineEdit()
+        unit_id_edit.setMaxLength(1)
+        unit_id_edit.setFixedWidth(52)
+        unit_id_edit.setAlignment(Qt.AlignCenter)
+        id_row.addWidget(unit_id_edit)
+        id_note = QLabel("单个字母，同一串口内不可重复")
+        id_note.setObjectName("fieldHint")
+        id_row.addWidget(id_note)
+        id_row.addStretch(1)
+        holder = QWidget()
+        holder.setLayout(id_row)
+        self._row(grid, 2, "Unit ID", holder)
+
+        port_combo = QComboBox()
+        for port in self.cfg.ports:
+            port_combo.addItem(f"{port.id} · {getattr(port, 'port', '') or '未指定'}", port.id)
+        self._row(grid, 4, "串口组", port_combo)
+
+        role_combo = QComboBox()
+        for label, value in self.DEVICE_ROLES:
+            role_combo.addItem(label, value)
+        self._row(grid, 6, "实验角色", role_combo)
+        return label_edit, unit_id_edit, port_combo, role_combo
+
+    def _build_measurement(self, parent_layout: QVBoxLayout):
+        grid = self._card(parent_layout, "测量", "满量程决定百分比与安全上限")
+        gas_combo = QComboBox()
+        gas_combo.setEditable(True)
+        gas_combo.addItems(self.COMMON_GASES)
+        self._row(grid, 0, "期望气体", gas_combo,
+                  "来自列声明或手选；与仪表回读不一致时预检会拦下")
+
+        unit_combo = QComboBox()
+        unit_combo.setEditable(True)
+        unit_combo.addItems(list(FLOW_UNITS))
+        self._row(grid, 2, "单位", unit_combo,
+                  "改这里会把单位写进仪表并回读确认")
+
+        full_scale = QDoubleSpinBox()
+        full_scale.setRange(0, 1e9)
+        full_scale.setDecimals(3)
+        full_scale.setGroupSeparatorShown(True)
+        self._row(grid, 4, "满量程", full_scale)
+
+        max_setpoint = QDoubleSpinBox()
+        max_setpoint.setRange(0, 1e9)
+        max_setpoint.setDecimals(3)
+        max_setpoint.setGroupSeparatorShown(True)
+        self._row(grid, 6, "最大设定", max_setpoint)
+
+        pipe = QDoubleSpinBox()
+        pipe.setRange(0, 1000)
+        pipe.setDecimals(2)
+        pipe.setSuffix(" mm")
+        self._row(grid, 8, "管径", pipe, "用于估算流速；填 0 表示不计算")
+
+        gas_check = QCheckBox("应用前校验仪表回读的气体")
+        gas_check.setCursor(Qt.PointingHandCursor)
+        self._row(grid, 10, "气体校验", gas_check)
+        return gas_combo, unit_combo, full_scale, max_setpoint, pipe, gas_check
+
+    def _build_source(self, parent_layout: QVBoxLayout):
+        grid = self._card(parent_layout, "数据来源", "Excel 里这一列喂给这台设备")
+        source_combo = QComboBox()
+        self._row(grid, 0, "来源列", source_combo,
+                  "一个来源列只能属于一台设备")
+        scale = QDoubleSpinBox()
+        scale.setRange(-1e9, 1e9)
+        scale.setDecimals(6)
+        self._row(grid, 2, "倍率", scale, "列值 × 倍率 + 偏移 = 下发值")
+        offset = QDoubleSpinBox()
+        offset.setRange(-1e9, 1e9)
+        offset.setDecimals(6)
+        self._row(grid, 4, "偏移", offset)
+        blank_combo = QComboBox()
+        for label, value in self.BLANK_POLICIES:
+            blank_combo.addItem(label, value)
+        self._row(grid, 6, "空值策略", blank_combo)
+        return source_combo, scale, offset, blank_combo
+
+    def _build_readback(self, parent_layout: QVBoxLayout):
+        grid = self._card(parent_layout, "仪表回读", "每次应用前用于核对")
+        self.info_label = QLabel("尚未连接；连接后可在这里看到仪表实际回读。")
+        self.info_label.setObjectName("readback")
+        self.info_label.setWordWrap(True)
+        self.info_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        grid.addWidget(self.info_label, 0, 0, 1, 2)

@@ -1,0 +1,1 @@
+powershell -NoProfile -ExecutionPolicy Bypass -File "E:\__VIVE__\Documents\deepseek-harness\default-workspace\alicat-flow-console\tools\shotgrid.ps1" -Root "E:\__VIVE__\Documents\deepseek-harness\default-workspace\alicat-flow-console" -Tag g29

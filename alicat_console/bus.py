@@ -8,7 +8,7 @@ from .protocol import (
     build_unit_select,
     build_cancel_hold, build_control_variable, build_firmware,
     build_hold_closed, build_poll, build_setpoint, build_setpoint_query,
-    build_shut, parse_frame,
+    build_data_frame_query, build_shut, parse_frame,
 )
 from .errors import ReadOnlyViolation, TransportError
 from .transport import (
@@ -141,6 +141,20 @@ class AlicatBus:
                 out["supported"][key] = False
                 out["errors"][key] = str(exc)
         return out
+
+    def read_data_table(self, device: DeviceConfig,
+                        timeout_ms: int = 1200) -> list[str]:
+        """Fetch the ??D* capability table (multi-line) for one device.
+
+        This is the only identity source a GP07 device answers, and it carries
+        each variable's engineering unit.  Slow by nature (~1.5 KB of text), so
+        call it at connect time, not in the poll loop.
+        """
+        t = self._transport(device)
+        return t.transact_lines(
+            build_data_frame_query(device.unit_id),
+            timeout_ms=timeout_ms, max_lines=44, quiet_ms=260,
+        )
 
     def scan(self) -> list[dict[str, Any]]:
         """Poll A-Z on every open port and report raw responses.

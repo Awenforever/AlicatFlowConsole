@@ -373,6 +373,10 @@ def fit_table_height(table: QTableWidget, max_rows: int = 3) -> None:
     table.setFixedHeight(height)
 
 
+# Per-column widths so a 7-digit totalizer still fits in its cell.
+DASH_COLUMN_WIDTHS = (58, 84, 76, 68, 88, 92, 88, 104, 56, 58)
+
+
 class SettingsDialog(QDialog):
     reset_buffers_requested = Signal()
 
@@ -662,7 +666,11 @@ class SettingsDialog(QDialog):
         head.addWidget(remove)
         row.addLayout(head)
 
-        columns = ("设备", "Unit", "串口", "来源列", "满量程", "状态", "")
+        # The seven quantities the real meters expose (T1) are the point of this
+        # dashboard; the static 满量程 and the Excel 来源列 duplicated the device
+        # editor and the mapping tab, so they gave up their columns.
+        columns = ("设备", "Unit", "串口", "绝压", "温度", "体积流量",
+                   "质量流量", "设定值", "累计", "气体", "状态", "")
         # The header lives in a holder with the same margins as a device row,
         # otherwise its first (stretched) column is wider and every following
         # heading sits a few pixels off the values underneath it.
@@ -680,7 +688,7 @@ class SettingsDialog(QDialog):
                 label.setFixedWidth(56)
                 header.addWidget(label)
             else:
-                label.setFixedWidth(84)
+                label.setFixedWidth(DASH_COLUMN_WIDTHS[index - 1])
                 label.setAlignment(Qt.AlignCenter)
                 header.addWidget(label)
         row.addWidget(header_holder)
@@ -707,6 +715,26 @@ class SettingsDialog(QDialog):
         remove.clicked.connect(remove_device)
         self._dash_remove_btn = remove
         return card
+
+    def showEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        super().showEvent(event)
+        # The dashboard shows live readings now, so it has to keep up with the
+        # poll loop while the window is open instead of freezing at open time.
+        timer = getattr(self, "_dash_timer", None)
+        if timer is None:
+            from PySide6.QtCore import QTimer
+
+            timer = QTimer(self)
+            timer.setInterval(1000)
+            timer.timeout.connect(self._refresh_dashboard)
+            self._dash_timer = timer
+        timer.start()
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        timer = getattr(self, "_dash_timer", None)
+        if timer is not None:
+            timer.stop()
+        super().closeEvent(event)
 
     def _refresh_dashboard(self) -> None:
         while self._dash_rows_layout.count():
@@ -738,7 +766,7 @@ class SettingsDialog(QDialog):
             is_online = bool(getattr(snap, "online", False))
             online += 1 if is_online else 0
             row_widget = self._dashboard_row(
-                row, device_id, text, mapping, is_bound, is_online)
+                row, device_id, text, mapping, is_bound, is_online, snap)
             self._dash_rows_layout.addWidget(row_widget)
             self._dash_rows.append(row_widget)
         total = table.rowCount()
@@ -746,8 +774,44 @@ class SettingsDialog(QDialog):
             "{} 台 · 已绑定来源列 {} · 在线 {}".format(total, bound, online))
         self._dash_remove_btn.setEnabled(total > 1)
 
+    @staticmethod
+    def _dashboard_units(snap) -> dict[str, str]:
+        """Engineering units read from the device's own ??D* table."""
+        table = getattr(snap, "data_table", None) or {}
+        def pick(*names: str) -> str:
+            for name in names:
+                entry = table.get(name)
+                if entry:
+                    unit = (entry.get("unit") or "").strip()
+                    if unit and unit != "_":
+                        return unit
+            return ""
+        return {
+            "pressure": pick("pressure", "abs press"),
+            "volumetric": pick("volumetric", "volu flow"),
+            "mass": pick("mass", "mass flow"),
+            "setpoint": (pick("setpoint", "mass flow setpt")
+                         or pick("mass", "mass flow")),
+            "total": pick("mass total", "total"),
+        }
+
+    @staticmethod
+    def _fmt_reading(value, places, unit: str) -> str:
+        """One dashboard cell; a device that cannot report it shows an em dash."""
+        if value is None:
+            return "—"
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return "—"
+        if places is None:
+            magnitude = abs(number)
+            places = 3 if magnitude < 1 else (2 if magnitude < 10 else 1)
+        text = f"{number:.{places}f}"
+        return f"{text} {unit}".strip() if unit else text
+
     def _dashboard_row(self, row: int, device_id: str, text, mapping,
-                       is_bound: bool, is_online: bool) -> QWidget:
+                       is_bound: bool, is_online: bool, snap=None) -> QWidget:
         holder = QFrame()
         holder.setObjectName("dashRow")
         line = QHBoxLayout(holder)
@@ -758,18 +822,28 @@ class SettingsDialog(QDialog):
         # Only the name is left-aligned; the rest line up with their centred
         # headers.
         line.addWidget(name, 1)
+        units = self._dashboard_units(snap)
         cells = (
-            (84, text(4) or "?"),
-            (84, text(3) or "—"),
-            (84, mapping.column if is_bound else "未绑定"),
-            (84, "{} {}".format(text(6) or "—", text(5) or "").strip()),
-            (84, "在线" if is_online else "离线"),
+            (text(4) or "?"),
+            (text(3) or "—"),
+            self._fmt_reading(getattr(snap, "pressure", None), 2,
+                              units.get("pressure", "PSIA")),
+            self._fmt_reading(getattr(snap, "temperature", None), 1, "°C"),
+            self._fmt_reading(getattr(snap, "volumetric_flow", None), None,
+                              units.get("volumetric", "")),
+            self._fmt_reading(getattr(snap, "mass_flow", None), None,
+                              units.get("mass", "")),
+            self._fmt_reading(getattr(snap, "setpoint", None), None,
+                              units.get("setpoint", "")),
+            self._fmt_reading(getattr(snap, "total", None), 1,
+                              units.get("total", "")),
+            (getattr(snap, "gas", "") or "—"),
+            ("在线" if is_online else "离线"),
         )
-        for width, value in cells:
+        for index, value in enumerate(cells):
             label = QLabel(str(value))
-            label.setObjectName("dashValue" if not (width == 84 and value == "未绑定")
-                                else "dashWarn")
-            label.setFixedWidth(width)
+            label.setObjectName("dashValue")
+            label.setFixedWidth(DASH_COLUMN_WIDTHS[index])
             label.setAlignment(Qt.AlignCenter)
             line.addWidget(label)
         edit = QPushButton("设置")

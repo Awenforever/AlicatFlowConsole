@@ -177,7 +177,9 @@ def probe_hardware(config_file: str | None = None, output: str | None = None,
                    "latencies": [], "frames": [], "last": None}
             for d in cfg.devices if d.enabled
         }
+        round_ms: list[float] = []
         for index in range(max(1, samples)):
+            round_started = time.monotonic()
             for snap in engine.poll_all():
                 row = stats.get(snap.device_id)
                 if row is None:
@@ -194,6 +196,7 @@ def probe_hardware(config_file: str | None = None, output: str | None = None,
                         "volumetric_flow": snap.volumetric_flow,
                         "pressure": snap.pressure,
                         "temperature": snap.temperature,
+                        "total": snap.total,
                         "unit_label": snap.unit_label,
                         "status": list(snap.status),
                     }
@@ -201,6 +204,7 @@ def probe_hardware(config_file: str | None = None, output: str | None = None,
                     row["error"] += 1
                     if snap.error:
                         row["last_error"] = snap.error
+            round_ms.append((time.monotonic() - round_started) * 1000.0)
             if index + 1 < samples:
                 time.sleep(max(0.0, interval_ms / 1000.0))
 
@@ -232,7 +236,35 @@ def probe_hardware(config_file: str | None = None, output: str | None = None,
                 "last": row["last"],
                 "last_error": row.get("last_error", ""),
             })
+        for entry in devices_out:
+            snap = engine.snapshots.get(entry["device"])
+            entry["data_table_keys"] = sorted(
+                getattr(snap, "data_table", {}) or {})
+            entry["unit_label_snapshot"] = getattr(snap, "unit_label", "")
+            dt = getattr(snap, "data_table", {}) or {}
+            entry["mass_unit"] = (dt.get("mass flow") or dt.get("mass") or {}).get(
+                "unit", "")
+            entry["pressure_unit"] = (dt.get("pressure") or dt.get("abs press")
+                                      or {}).get("unit", "")
+            entry["data_table"] = {
+                name: {"unit": value.get("unit", ""),
+                       "min": value.get("min", ""),
+                       "max": value.get("max", "")}
+                for name, value in dt.items()
+            }
+            entry["table_rows_count"] = len(getattr(snap, "table_rows", []) or [])
+            entry["table_rows_head"] = list(
+                getattr(snap, "table_rows", []) or [])[:8]
+        if round_ms:
+            ordered = sorted(round_ms)
+            steady = ordered[1:] if len(ordered) > 1 else ordered
+            result["round_ms_avg"] = round(sum(steady) / len(steady), 1)
+            result["round_ms_max"] = round(ordered[-1], 1)
+            result["rounds_per_second"] = round(1000.0 / (sum(steady) / len(steady)),
+                                               2) if steady else None
         result["devices"] = devices_out
+        result["connection_warnings"] = list(
+            getattr(engine, "connection_warnings", []) or [])
         result["online_devices"] = sum(1 for d in devices_out if d["all_online"])
         result["enabled_devices"] = len(devices_out)
         result["duration_s"] = round(time.monotonic() - started, 2)

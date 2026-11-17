@@ -14,6 +14,7 @@ from .models import (
 from .protocol import (
     build_setpoint,
     DeviceRejectedError, gas_matches, infer_setpoint_decimals,
+    parse_data_table,
     parse_control_variable, parse_setpoint_query, round_to_decimals,
     setpoint_tolerance,
 )
@@ -170,6 +171,31 @@ class Engine:
                         )
             except Exception:
                 pass
+        # No LS answer means the unit is still unknown.  The ??D* table carries
+        # the same information and every firmware generation answers it, so use
+        # it as the fallback instead of leaving the card on the configured unit
+        # by accident.
+        # Read the capability table for every device, not only the ones that
+        # cannot answer LS: it carries the engineering unit of each quantity,
+        # which the settings dashboard shows and the documentation needs.
+        if True:
+            try:
+                rows = self.bus.read_data_table(device)
+                snap.table_rows = list(rows)[:40]
+                table = parse_data_table(rows)
+                snap.data_table = table
+                unit = (table.get("mass flow") or table.get("mass") or {}).get(
+                    "unit", "")
+                if unit and unit != "_" and not snap.unit_label:
+                    snap.unit_label = unit
+                    if device.unit and unit.upper() != device.unit.upper():
+                        warnings.append(
+                            f"{device.id}: 设备数据表单位是 {unit}，配置为 "
+                            f"{device.unit}；请核对。"
+                        )
+            except Exception as exc:
+                warnings.append(f"{device.id}: 读取设备数据表失败：{exc}")
+
 
     def _poll_one(self, device: DeviceConfig, initial: bool = False,
                   warnings: list[str] | None = None) -> DeviceSnapshot:
@@ -237,6 +263,8 @@ class Engine:
             decimals=infer_setpoint_decimals(
                 frame.raw, device.setpoint_index
             ) if frame.raw else (old.decimals if old else device.decimals),
+            total=frame.total,
+            data_table=dict(old.data_table) if old else {},
         )
 
     def _schedule_retry(self, device: DeviceConfig) -> None:
@@ -610,6 +638,23 @@ class Engine:
             info = self.bus.read_info(device)
             readback = (parse_setpoint_query(info.get("setpoint") or "")
                         .get("unit_label") or "").strip()
+            if not readback:
+                # GP07 firmware never answers LS, so confirm the switch from
+                # the ??D* table instead of reporting a failure that is not one.
+                rows = self.bus.read_data_table(device)
+                table = parse_data_table(rows)
+                readback = (table.get("mass flow") or table.get("mass") or {})
+                readback = (readback.get("unit") or "").strip()
+                if readback:
+                    snap_table = self.snapshots.get(device.id)
+                    if snap_table is not None:
+                        snap_table.data_table = table
+                        snap_table.unit_label = readback
+                    self._log(
+                        "INFO",
+                        f"{device.label}: 以设备数据表单位 {readback} 作为回读确认"
+                        "（该固件不响应 LS）。",
+                    )
         except Exception as exc:
             self._log("WARN", f"{device.label}: 切换后无法回读单位：{exc}")
         snap = self.snapshots.get(device.id)

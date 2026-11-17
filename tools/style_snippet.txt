@@ -1,0 +1,103 @@
+
+def _chevron_pixmap_path() -> str:
+    """Write a tiny chevron PNG once and return its path for QSS.
+
+    Qt style sheets cannot take a QIcon, and the platform arrow is drawn as a
+    grey block once the combo box gets a custom border radius.  Drawing our own
+    keeps the flat look identical on every machine.
+    """
+    import tempfile
+    from pathlib import Path
+
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+
+    path = Path(tempfile.gettempdir()) / "alicat-ui-chevron.png"
+    if path.exists() and path.stat().st_size > 0:
+        return str(path)
+    pixmap = QPixmap(18, 18)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    pen = QPen(QColor("#667085"), 1.6)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    painter.setPen(pen)
+    painter.drawPolyline([QPointF(5, 7.5), QPointF(9, 11.5), QPointF(13, 7.5)])
+    painter.end()
+    pixmap.save(str(path), "PNG")
+    return str(path)
+
+
+def _style_dialog() -> str:
+    """Build the dialog style sheet, with the chevron path baked in."""
+    chevron = _chevron_pixmap_path().replace("\\", "/")
+    return """
+            QDialog { background: #F6F8FB; }
+            QLabel#dlgTitle { font-size: 17px; font-weight: 700; color: #101828; }
+            QLabel#dlgHint { font-size: 11.5px; color: #667085; }
+            QLabel#cardTitle { font-size: 12.5px; font-weight: 700; color: #101828; }
+            QLabel#cardHint { font-size: 11px; color: #98A2B3; }
+            QLabel#fieldLabel { font-size: 11.5px; color: #475467; }
+            QLabel#fieldHint { font-size: 10.5px; color: #98A2B3; }
+            QLabel#readback {
+                font-family: 'Cascadia Mono', 'Consolas', monospace;
+                font-size: 11.5px; color: #344054;
+                background: #F8FAFC; border: 1px solid #EAECF0;
+                border-radius: 8px; padding: 9px 11px;
+            }
+            QLabel#dlgError { font-size: 11.5px; color: #C0322F; }
+            QFrame#settingsCard {
+                background: #FFFFFF; border: 1px solid #EAECF0;
+                border-radius: 10px;
+            }
+            QScrollArea#settingsScroll { background: transparent; border: none; }
+            QWidget#settingsBody { background: transparent; }
+            QPushButton#deviceChip {
+                background: #F2F4F7; color: #475467; border: 1px solid transparent;
+                border-radius: 13px; padding: 4px 12px; font-size: 11.5px;
+            }
+            QPushButton#deviceChip:hover { background: #EAF0F7; }
+            QPushButton#deviceChip:checked {
+                background: #EFF4FF; color: #1D4ED8; border-color: #C7DBFF;
+                font-weight: 600;
+            }
+            QLineEdit, QComboBox, QDoubleSpinBox {
+                background: #FFFFFF; border: 1px solid #D0D5DD;
+                border-radius: 7px; padding: 5px 9px; min-height: 20px;
+                font-size: 12px; color: #101828;
+                selection-background-color: #D6E6FF; selection-color: #101828;
+            }
+            QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus {
+                border-color: #316CF4;
+            }
+            QComboBox { padding-right: 22px; }
+            QComboBox::drop-down {
+                subcontrol-origin: padding; subcontrol-position: center right;
+                width: 20px; border: none; background: transparent;
+            }
+            QComboBox::down-arrow { image: url("CHEVRON"); width: 12px; height: 12px; }
+            QDoubleSpinBox { padding-right: 6px; }
+            QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
+                width: 0; height: 0; border: none;
+            }
+            QComboBox QAbstractItemView {
+                background: #FFFFFF; border: 1px solid #D0D5DD;
+                border-radius: 8px; padding: 4px; outline: 0;
+                selection-background-color: #EFF4FF;
+                selection-color: #1D4ED8;
+            }
+            QCheckBox { font-size: 11.5px; color: #344054; spacing: 7px; }
+            QPushButton {
+                background: #FFFFFF; border: 1px solid #D0D5DD;
+                border-radius: 7px; padding: 6px 16px; font-size: 12px;
+                color: #344054;
+            }
+            QPushButton:hover { background: #F2F4F7; }
+            QPushButton#primary {
+                background: #316CF4; border-color: #316CF4; color: #FFFFFF;
+                font-weight: 600;
+            }
+            QPushButton#primary:hover { background: #245FD8; }
+            QPushButton#ghost { background: transparent; border-color: #D0D5DD; }
+        """.replace("CHEVRON", chevron)
