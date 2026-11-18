@@ -3984,7 +3984,7 @@ class MainWindow(QMainWindow):
         self.action_readonly.setChecked(self.read_only)
         self.action_readonly.toggled.connect(self.set_read_only_mode)
         self.action_help = QAction("帮助", self)
-        self.action_help.setIcon(icon("about"))
+        self.action_help.setIcon(icon("help"))
         self.action_help.triggered.connect(self.show_help)
         self.action_about = QAction("关于", self)
         self.action_about.setIcon(icon("about"))
