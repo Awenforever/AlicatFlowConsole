@@ -28,6 +28,16 @@ class PhysicsTests(unittest.TestCase):
     def test_ratio_is_one_at_standard_conditions(self):
         self.assertAlmostEqual(standard_ratio(14.6959, 0.0), 1.0, places=3)
 
+    def test_the_reference_temperature_matters_enough_to_document(self):
+        # 0 C vs 25 C reference: 0.945 vs 1.031 at the bench condition.  If the
+        # rig turns out to use 25 C, this test reminds us the number changes by
+        # nearly 9 %, which is far more than a rounding difference.
+        from alicat_console.physics import standard_ratio_25c
+
+        self.assertAlmostEqual(standard_ratio(14.81, 18.2), 0.9448, places=4)
+        self.assertAlmostEqual(standard_ratio_25c(14.81, 18.2), 1.0313,
+                               places=4)
+
     def test_reynolds_regimes(self):
         self.assertEqual(flow_regime(100.0), "层流")
         self.assertEqual(flow_regime(3000.0), "过渡")
