@@ -62,7 +62,32 @@ class PhysicsTests(unittest.TestCase):
     def test_ratio_is_named_after_the_units_it_converts(self):
         hint = physics_hint("CH4", 5.0, 4.7, 14.81, 18.2, 3.18, 500.0, 1.12,
                             unit_pair="CCM/SCCM")
-        self.assertIn("CCM/SCCM 0.945", hint)
+        self.assertIn("CCM/SCCM", hint)
+        # Two readings are divided, so this one is measured, not derived.
+        self.assertIn("实测", hint)
+
+    def test_measured_ratio_needs_two_real_readings(self):
+        from alicat_console.physics import measured_ratio
+
+        self.assertAlmostEqual(measured_ratio(4.7, 5.0), 0.94, places=6)
+        self.assertIsNone(measured_ratio(0.0, 5.0))   # no volumetric reading
+        self.assertIsNone(measured_ratio(4.7, 0.0))   # no mass reading
+        self.assertIsNone(measured_ratio(None, 5.0))
+
+    def test_agreement_between_measured_and_derived_stays_quiet(self):
+        # CCM/SCCM = 0.945 measured, 0.945 predicted: no second number.
+        hint = physics_hint("CH4", 500.0, 472.5, 14.81, 18.2, 3.18, 500.0, 0.8,
+                            unit_pair="CCM/SCCM")
+        self.assertIn("实测", hint)
+        self.assertNotIn("推算", hint)
+
+    def test_disagreement_reveals_both_numbers(self):
+        # A 25 C reference would make the meter report 516 CCM for 500 SCCM,
+        # which is 9 % away from the 0 C prediction: both must be visible.
+        hint = physics_hint("CH4", 500.0, 516.0, 14.81, 18.2, 3.18, 500.0, 0.8,
+                            unit_pair="CCM/SCCM")
+        self.assertIn("实测", hint)
+        self.assertIn("推算", hint)
 
     def test_unit_pair_helper(self):
         from alicat_console.physics import flow_unit_pair
