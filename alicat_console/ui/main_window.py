@@ -55,7 +55,8 @@ from ..models import (
 from ..experiment_stats import ExperimentStats
 from ..protocol import gas_matches, normalize_gas, round_to_decimals
 from ..session import SessionLogger
-from ..units import FLOW_UNITS, conversion_factor, normalize_unit, same_unit
+from ..units import (FLOW_UNITS, conversion_factor, format_pressure,
+                    normalize_pressure_unit, normalize_unit, same_unit)
 from ..supply import SupplyMonitor, SupplyWarning
 from openpyxl.utils import get_column_letter
 
@@ -2364,6 +2365,8 @@ class DeviceCard(QFrame):
     # card from the start, so an alarm never makes the list jump.  One line of
     # 9.5 px text needs 17; 18 rounds it and costs the list almost nothing.
     ALERT_RESERVE = 18
+    # Display-only pressure unit; the instrument always reports PSIA.
+    pressure_unit = "PSIA"
     """Instrument channel card; list and grid share one data state."""
 
     configure_requested = Signal(str)
@@ -2689,19 +2692,29 @@ class DeviceCard(QFrame):
         temp_icon = QLabel()
         temp_icon.setPixmap(icon("thermometer", "#EF4444", 12).pixmap(12, 12))
         temp_icon.setFixedSize(13, 13)
-        self.temp_label = QLabel("气体温度 —")
+        self.temp_label = QLabel("温度 —")
         self.temp_label.setStyleSheet("font-size:11.8px; color:#667085;")
         self.temp_label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+        press_icon = QLabel()
+        press_icon.setPixmap(icon("pressure", "#7C3AED", 12).pixmap(12, 12))
+        press_icon.setFixedSize(13, 13)
+        self.pressure_label = QLabel("绝压 —")
+        self.pressure_label.setStyleSheet("font-size:11.8px; color:#667085;")
+        self.pressure_label.setSizePolicy(
+            QSizePolicy.Fixed, QSizePolicy.Preferred)
         wind_icon = QLabel()
         wind_icon.setPixmap(icon("wind", "#3B82F6", 12).pixmap(12, 12))
         wind_icon.setFixedSize(13, 13)
-        self.velocity_label = QLabel("估算流速 —")
+        self.velocity_label = QLabel("流速 —")
         self.velocity_label.setStyleSheet("font-size:11.8px; color:#667085;")
         self.velocity_label.setSizePolicy(
             QSizePolicy.Fixed, QSizePolicy.Preferred
         )
         top_meta.addWidget(temp_icon)
         top_meta.addWidget(self.temp_label)
+        top_meta.addSpacing(5)
+        top_meta.addWidget(press_icon)
+        top_meta.addWidget(self.pressure_label)
         top_meta.addSpacing(5)
         top_meta.addWidget(wind_icon)
         top_meta.addWidget(self.velocity_label)
@@ -2879,22 +2892,34 @@ class DeviceCard(QFrame):
         temp_icon = QLabel()
         temp_icon.setPixmap(icon("thermometer", "#EF4444", 10).pixmap(10, 10))
         temp_icon.setFixedSize(11, 11)
-        self.temp_label = QLabel("气体温度 —")
+        self.temp_label = QLabel("温度 —")
         self.temp_label.setStyleSheet("font-size:9.5px; color:#667085;")
+        press_icon = QLabel()
+        press_icon.setPixmap(icon("pressure", "#7C3AED", 10).pixmap(10, 10))
+        press_icon.setFixedSize(11, 11)
+        self.pressure_label = QLabel("绝压 —")
+        self.pressure_label.setStyleSheet("font-size:9.5px; color:#667085;")
         wind_icon = QLabel()
         wind_icon.setPixmap(icon("wind", "#3B82F6", 10).pixmap(10, 10))
         wind_icon.setFixedSize(11, 11)
-        self.velocity_label = QLabel("估算流速 —")
+        self.velocity_label = QLabel("流速 —")
         self.velocity_label.setStyleSheet("font-size:9.5px; color:#667085;")
         meta_row.addStretch(1)
         meta_row.addWidget(temp_icon)
         meta_row.addWidget(self.temp_label)
-        meta_row.addSpacing(3)
+        meta_row.addSpacing(5)
+        meta_row.addWidget(press_icon)
+        meta_row.addWidget(self.pressure_label)
+        meta_row.addSpacing(5)
         meta_row.addWidget(wind_icon)
         meta_row.addWidget(self.velocity_label)
         meta_row.addStretch(1)
         root.addLayout(meta_row)
         self.telemetry.setVisible(False)
+
+    def set_pressure_unit(self, unit: str) -> None:
+        # Display-only: the device always reports PSIA.
+        self.pressure_unit = normalize_pressure_unit(unit)
 
     def _alert_band_height(self) -> int:
         return 17 if self.is_grid else 19
@@ -3549,12 +3574,14 @@ class DeviceCard(QFrame):
         self.grid_setpoint.setText("设定")
 
         self.temp_label.setText(
-            f"气体温度  {_fmt(state.temperature, 1)} °C"
-            if state.temperature is not None else "气体温度  —"
+            f"温度 {_fmt(state.temperature, 1)} °C"
+            if state.temperature is not None else "温度 —"
         )
+        self.pressure_label.setText(
+            "绝压 " + format_pressure(state.pressure, self.pressure_unit))
         self.velocity_label.setText(
-            f"估算流速  {state.velocity:.2f} m/s"
-            if state.velocity is not None else "估算流速  —"
+            f"流速 {state.velocity:.2f} m/s"
+            if state.velocity is not None else "流速 —"
         )
         if snap:
             self.telemetry.setText(
@@ -3669,12 +3696,14 @@ class DeviceCard(QFrame):
                 " font-family:'Cascadia Mono','Consolas',monospace;"
             )
         self.temp_label.setText(
-            f"气体温度  {_fmt(state.temperature, 1)} °C"
-            if state.temperature is not None else "气体温度  —"
+            f"温度 {_fmt(state.temperature, 1)} °C"
+            if state.temperature is not None else "温度 —"
         )
+        self.pressure_label.setText(
+            "绝压 " + format_pressure(state.pressure, self.pressure_unit))
         self.velocity_label.setText(
-            f"估算流速  {state.velocity:.2f} m/s"
-            if state.velocity is not None else "估算流速  —"
+            f"流速 {state.velocity:.2f} m/s"
+            if state.velocity is not None else "流速 —"
         )
         if snap:
             self.telemetry.setText(
@@ -4603,6 +4632,7 @@ class MainWindow(QMainWindow):
             self.cfg.ui_gauge_tolerance_pct,
             self.cfg.ui_trend_window_s,
         )
+        card.set_pressure_unit(getattr(self.cfg, "ui_pressure_unit", "PSIA"))
         card.set_mapping(self._mappings.get(device_id))
         card.configure_requested.connect(self.open_device_config)
         card.gas_change_requested.connect(self.change_device_gas)
@@ -7513,6 +7543,7 @@ class MainWindow(QMainWindow):
         if not dialog.exec():
             return
         self.cfg = dialog.cfg
+        self.apply_pressure_unit(getattr(self.cfg, "ui_pressure_unit", "PSIA"))
         needs_reconnect = self._link_config_changed(before, self.cfg)
         was_connected = bool(self.worker)
         if needs_reconnect and self.worker:
@@ -7557,6 +7588,13 @@ class MainWindow(QMainWindow):
             used, float(stats.get("peak_mb", 0) or 0),
             stats.get("trend_points", 0), stats.get("log_rows", 0))
         chip.set_stats(used, stats.get("level", "ok"), details)
+
+    def apply_pressure_unit(self, unit: str) -> None:
+        """Re-render every card after the display unit changed."""
+        unit = normalize_pressure_unit(unit)
+        for card in self.cards.values():
+            card.set_pressure_unit(unit)
+        self._update_cards()
 
     def open_diagnostics(self) -> None:
         dialog = DiagnosticsDialog(

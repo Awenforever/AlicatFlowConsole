@@ -46,3 +46,38 @@ def conversion_factor(source, target):
 
 def same_unit(a, b):
     return bool(a) and bool(b) and normalize_unit(a) == normalize_unit(b)
+
+
+# --------------------------------------------------------------------------
+# pressure
+# --------------------------------------------------------------------------
+# Display-only conversion.  The instrument always reports absolute pressure in
+# PSIA and every internal rule (supply diagnosis, Re, density) works in PSIA,
+# so this never changes what the device is set to.
+PSI_TO_KPA = 6.894757293168361
+PRESSURE_UNITS = ("PSIA", "kPa")
+
+
+def normalize_pressure_unit(unit: str) -> str:
+    raw = (unit or "").strip().upper().replace(" ", "")
+    if raw in ("KPA", "KPAABS", "KPAA"):
+        return "kPa"
+    return "PSIA"
+
+
+def convert_pressure(value_psia: float | None, unit: str) -> float | None:
+    if value_psia is None:
+        return None
+    if normalize_pressure_unit(unit) == "kPa":
+        return value_psia * PSI_TO_KPA
+    return value_psia
+
+
+def format_pressure(value_psia: float | None, unit: str = "PSIA") -> str:
+    """Value plus unit, ready for a label; an em dash when there is none."""
+    if value_psia is None:
+        return "—"
+    target = normalize_pressure_unit(unit)
+    converted = convert_pressure(value_psia, target)
+    places = 1 if target == "kPa" else 2
+    return f"{converted:.{places}f} {target}"
