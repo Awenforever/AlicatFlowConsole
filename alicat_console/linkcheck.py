@@ -110,27 +110,42 @@ def check_link(port_cfgs, units: list[str], listen_s: float = 2.0,
                 time.sleep(0.05)
             report.listen_bytes = len(heard)
             report.listen_hex = _hex(bytes(heard))
+            # A meter silently drops the first frame after the port opens,
+            # which is exactly how a live device got reported as dead.  Wake
+            # the line up first, then give each unit two tries.
+            try:
+                handle.reset_input_buffer()
+                handle.write((build_poll(units[0]) + "\r").encode("ascii"))
+                handle.flush()
+                time.sleep(0.25)
+                handle.reset_input_buffer()
+            except Exception:
+                pass
             # 2. poll each unit and record exactly what comes back
             for unit in units:
                 entry = {"unit": unit, "bytes": 0, "hex": "",
-                         "ms": None, "error": ""}
+                         "ms": None, "error": "", "attempts": 0}
                 started = time.monotonic()
                 try:
-                    handle.reset_input_buffer()
-                    handle.write((build_poll(unit) + "\r").encode("ascii"))
-                    handle.flush()
-                    deadline = time.monotonic() + max(0.1, timeout_ms / 1000.0)
                     got = bytearray()
-                    while time.monotonic() < deadline:
-                        waiting = handle.in_waiting
-                        if waiting:
-                            got.extend(handle.read(waiting))
-                            if got.endswith(b"\r") or got.endswith(b"\n"):
-                                break
-                        else:
-                            time.sleep(0.01)
+                    for attempt in range(2):
+                        handle.reset_input_buffer()
+                        handle.write((build_poll(unit) + "\r").encode("ascii"))
+                        handle.flush()
+                        deadline = time.monotonic() + max(0.1, timeout_ms / 1000.0)
+                        while time.monotonic() < deadline:
+                            waiting = handle.in_waiting
+                            if waiting:
+                                got.extend(handle.read(waiting))
+                                if got.endswith(b"\r") or got.endswith(b"\n"):
+                                    break
+                            else:
+                                time.sleep(0.01)
+                        if got:
+                            break
                     entry["bytes"] = len(got)
                     entry["hex"] = _hex(bytes(got))
+                    entry["attempts"] = entry.get("attempts", 0)
                     if got:
                         entry["ms"] = round((time.monotonic() - started) * 1000.0, 1)
                 except Exception as exc:
