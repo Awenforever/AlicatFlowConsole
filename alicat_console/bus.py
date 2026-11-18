@@ -45,8 +45,16 @@ class AlicatBus:
                 continue
             # Keep a transport even when the initial open fails, so the
             # engine can retry after USB replug without rebuilding the app.
+            # The session sink takes (port_id, direction, text); the transport
+            # only knows the direction.  Passing the raw callable straight
+            # through raised TypeError on every frame and the except around
+            # it swallowed that, which is why 通信原帧 stayed empty.
+            sink = None
+            if self.raw_logger is not None:
+                def sink(direction: str, text: str, _pid=port_id) -> None:
+                    self.raw_logger(_pid, direction, text)
             transport = SerialTransport(
-                port_cfg, self.raw_logger, read_only=self.read_only
+                port_cfg, sink, read_only=self.read_only
             )
             self.transports[port_id] = transport
             try:
