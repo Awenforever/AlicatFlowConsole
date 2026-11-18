@@ -3714,9 +3714,6 @@ class DeviceCard(QFrame):
         shown = abs(state.actual) if negative else state.actual
         self.actual.setText(_fmt(shown) if shown is not None else "—")
         self.actual_sign.setText("-" if negative else "")
-        self.actual.setStyleSheet(
-            f"font-size:22px; font-weight:600; color:{'#C0322F' if negative else self.color};"
-            " font-family:'Cascadia Mono','Consolas',monospace;")
         spike = state.online and self._transient_spike(state)
         if spike and not getattr(self, "_spike_timer", None):
             # One timer, reused: it just clears the highlight after the spike
@@ -3734,7 +3731,9 @@ class DeviceCard(QFrame):
         # red badge.
         tone_ink = {"error": "#C0322F", "warn": "#B54708"}.get(
             state.status_tone, "")
-        actual_color = "#C0322F" if spike else (
+        # A negative reading is red in its own right: it means flow against the
+        # arrow, which is a fault signal regardless of the tone.
+        actual_color = "#C0322F" if (spike or negative) else (
             tone_ink or (self._accent if state.online else "#98A2B3"))
         # Re-parsing a stylesheet on every poll is expensive; only touch it
         # when the colour actually changes.
