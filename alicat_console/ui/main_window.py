@@ -3932,11 +3932,23 @@ class MainWindow(QMainWindow):
         toolbar = QToolBar("主工具栏", self)
         toolbar.setObjectName("mainToolbar")
         toolbar.setMovable(False)
-        toolbar.setIconSize(QSize(20, 20))
-        toolbar.setMinimumHeight(56)
+        toolbar.setIconSize(QSize(18, 18))
+        # A toolbar is as tall as Qt chrome decides unless the height is
+        # pinned: its buttons are 33 px, the band was 69.
+        # A QToolBar turns its QSS padding into layout margins on all four sides:
+        # the horizontal 18 px also landed top and bottom and squashed the buttons
+        # to 10 px.  The padding is zeroed in the theme; the inset is set here.
+        toolbar.setMaximumHeight(46)
+        if toolbar.layout() is not None:
+            toolbar.layout().setContentsMargins(18, 4, 18, 4)
         toolbar.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.addToolBar(Qt.TopToolBarArea, toolbar)
         self.toolbar = toolbar
+        # Qt turns QToolBar padding into equal margins on all four sides, so the
+        # horizontal inset is a spacer widget instead of a stylesheet value.
+        lead = QWidget(toolbar)
+        lead.setFixedWidth(14)
+        toolbar.addWidget(lead)
 
         self.action_open = QAction("打开 Excel", self)
         self.action_open.setIcon(icon("excel", "#15803D"))
@@ -4332,9 +4344,9 @@ class MainWindow(QMainWindow):
         self.status_strip = StatusStrip()
         # Transient confirmations dock just above the footer.
         self._toast = Toast(self)
-        self.TOAST_BOTTOM_OFFSET = 64
+        self.TOAST_BOTTOM_OFFSET = 50
         self.statusBar().setSizeGripEnabled(False)
-        self.statusBar().setFixedHeight(52)
+        self.statusBar().setFixedHeight(38)
         self.statusBar().addWidget(self.status_strip, 1)
         self.memory_chip = MemoryChip()
         self.memory_chip.setStyleSheet("background: transparent;")

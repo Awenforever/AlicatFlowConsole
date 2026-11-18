@@ -287,14 +287,14 @@ GLASS_STYLE = """
 
     QToolBar {
         background: #FFFFFF; border: none; border-bottom: 1px solid #E7ECF3;
-        border-radius: 0; spacing: 3px; padding: 0px 18px;
+        border-radius: 0; spacing: 3px; padding: 0px;
     }
     QToolBar::separator {
         width: 1px; background: #E7ECF3; margin: 7px 10px;
     }
     QToolButton {
         background: transparent; border: 1px solid transparent;
-        border-radius: 9px; padding: 8px 12px; color: #344054;
+        border-radius: 9px; padding: 4px 11px; color: #344054;
         font-size: 13px; font-weight: 500;
         font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     }
