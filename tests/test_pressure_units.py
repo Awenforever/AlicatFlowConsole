@@ -32,11 +32,12 @@ class PressureUnitTests(unittest.TestCase):
         self.assertEqual(format_pressure(None, "kPa"), "\u2014")
         self.assertEqual(format_pressure(None), "\u2014")
 
-    def test_pressure_unit_is_display_only_in_config(self):
+    def test_config_carries_no_pressure_unit_switch(self):
+        # The console shows kPa unconditionally; a config field would imply a
+        # setting that no longer exists.
         from alicat_console.models import AppConfig
 
-        cfg = AppConfig()
-        self.assertEqual(cfg.ui_pressure_unit, "PSIA")
+        self.assertFalse(hasattr(AppConfig(), "ui_pressure_unit"))
 
 
 if __name__ == "__main__":

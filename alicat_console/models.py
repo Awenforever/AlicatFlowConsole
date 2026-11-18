@@ -105,8 +105,6 @@ class AppConfig:
     # stops overriding that choice.
     ui_view_mode_manual: bool = False
     ui_gauge_tolerance_pct: float = 2.0
-    # Absolute pressure is read in PSIA; the operator may prefer kPa on screen.
-    ui_pressure_unit: str = "PSIA"
     # First launch requires an explicit scan.  Once a scan/connection
     # succeeds, later launches reconnect to the saved device list
     # automatically; a lost device is retried by the worker.

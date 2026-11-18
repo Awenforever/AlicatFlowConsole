@@ -845,8 +845,7 @@ class SettingsDialog(QDialog):
         cells = (
             (text(4) or "?"),
             (text(3) or "—"),
-            format_pressure(getattr(snap, "pressure", None),
-                            getattr(self.cfg, "ui_pressure_unit", "PSIA")),
+            format_pressure(getattr(snap, "pressure", None), "kPa"),
             self._fmt_reading(getattr(snap, "temperature", None), 1, "°C"),
             self._fmt_reading(getattr(snap, "volumetric_flow", None), None,
                               units.get("volumetric", ""), require_unit=True),
@@ -1355,17 +1354,8 @@ class SettingsDialog(QDialog):
         self.trend_window.setSuffix(" s")
         self.trend_window.setValue(int(self.cfg.ui_trend_window_s))
 
-        # Display only: the instrument keeps reporting PSIA over the wire.
-        self.pressure_unit = FlatCombo()
-        self.pressure_unit.addItem("PSIA（绝对压力）", "PSIA")
-        self.pressure_unit.addItem("kPa（绝对压力）", "kPa")
-        idx = self.pressure_unit.findData(
-            getattr(self.cfg, "ui_pressure_unit", "PSIA"))
-        self.pressure_unit.setCurrentIndex(max(0, idx))
-
         field(0, 0, "实际/设定容差", self.gauge_tolerance)
         field(0, 2, "趋势时间窗口", self.trend_window)
-        field(1, 0, "压力单位", self.pressure_unit)
         box.addLayout(grid)
         box.addWidget(QLabel("超出容差视为未到位。"))
         layout.addWidget(card)
@@ -1516,7 +1506,6 @@ class SettingsDialog(QDialog):
         new.safety.verify_tolerance = self.tolerance.value()
         new.safety.hard_shut = str(self.hard_shut.currentData()) == "yes"
         new.ui_gauge_tolerance_pct = self.gauge_tolerance.value()
-        new.ui_pressure_unit = self.pressure_unit.currentData()
         new.ui_trend_window_s = float(self.trend_window.value())
         return new
 

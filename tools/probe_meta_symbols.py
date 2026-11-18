@@ -36,13 +36,11 @@ def tag(text):
 
 tag('列表卡片 760px')
 c1 = DeviceCard(cfg.devices[0], 0, view_mode='list')
-c1.set_pressure_unit('PSIA')
 c1.update_snapshot(snapshot(cfg.devices[0]), 400.0)
 box.addWidget(c1)
 
 tag('列表卡片 560px')
 c2 = DeviceCard(cfg.devices[0], 0, view_mode='list')
-c2.set_pressure_unit('PSIA')
 c2.update_snapshot(snapshot(cfg.devices[0]), 400.0)
 box.addWidget(c2)
 
@@ -52,7 +50,6 @@ board.setFixedWidth(700)
 for index, device in enumerate(cfg.devices):
     device.pipe_diameter_mm = 3.18
     card = DeviceCard(device, index, view_mode='grid')
-    card.set_pressure_unit('PSIA')
     board.add_card(card)
     card.update_snapshot(snapshot(device), SHARE.get(device.id, 100.0))
 board._apply_order()

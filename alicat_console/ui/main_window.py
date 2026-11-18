@@ -56,7 +56,7 @@ from ..experiment_stats import ExperimentStats
 from ..protocol import gas_matches, normalize_gas, round_to_decimals
 from ..session import SessionLogger
 from ..units import (FLOW_UNITS, conversion_factor, format_pressure,
-                    normalize_pressure_unit, normalize_unit, same_unit)
+                    normalize_unit, same_unit)
 from ..supply import SupplyMonitor, SupplyWarning
 from openpyxl.utils import get_column_letter
 
@@ -2365,8 +2365,6 @@ class DeviceCard(QFrame):
     # card from the start, so an alarm never makes the list jump.  One line of
     # 9.5 px text needs 17; 18 rounds it and costs the list almost nothing.
     ALERT_RESERVE = 18
-    # Display-only pressure unit; the instrument always reports PSIA.
-    pressure_unit = "PSIA"
     """Instrument channel card; list and grid share one data state."""
 
     configure_requested = Signal(str)
@@ -2919,10 +2917,6 @@ class DeviceCard(QFrame):
         meta_row.addStretch(1)
         root.addLayout(meta_row)
         self.telemetry.setVisible(False)
-
-    def set_pressure_unit(self, unit: str) -> None:
-        # Display-only: the device always reports PSIA.
-        self.pressure_unit = normalize_pressure_unit(unit)
 
     def _alert_band_height(self) -> int:
         return 17 if self.is_grid else 19
@@ -3580,8 +3574,9 @@ class DeviceCard(QFrame):
             f"{_fmt(state.temperature, 1)} °C"
             if state.temperature is not None else "—"
         )
-        self.pressure_label.setText(
-            format_pressure(state.pressure, self.pressure_unit))
+        # Absolute pressure is read in PSIA and shown in kPa; the conversion
+        # lives here, the instrument is never reconfigured.
+        self.pressure_label.setText(format_pressure(state.pressure, "kPa"))
         self.velocity_label.setText(
             f"{state.velocity:.2f} m/s"
             if state.velocity is not None else "—"
@@ -3702,8 +3697,9 @@ class DeviceCard(QFrame):
             f"{_fmt(state.temperature, 1)} °C"
             if state.temperature is not None else "—"
         )
-        self.pressure_label.setText(
-            format_pressure(state.pressure, self.pressure_unit))
+        # Absolute pressure is read in PSIA and shown in kPa; the conversion
+        # lives here, the instrument is never reconfigured.
+        self.pressure_label.setText(format_pressure(state.pressure, "kPa"))
         self.velocity_label.setText(
             f"{state.velocity:.2f} m/s"
             if state.velocity is not None else "—"
@@ -4635,7 +4631,6 @@ class MainWindow(QMainWindow):
             self.cfg.ui_gauge_tolerance_pct,
             self.cfg.ui_trend_window_s,
         )
-        card.set_pressure_unit(getattr(self.cfg, "ui_pressure_unit", "PSIA"))
         card.set_mapping(self._mappings.get(device_id))
         card.configure_requested.connect(self.open_device_config)
         card.gas_change_requested.connect(self.change_device_gas)
@@ -7546,7 +7541,6 @@ class MainWindow(QMainWindow):
         if not dialog.exec():
             return
         self.cfg = dialog.cfg
-        self.apply_pressure_unit(getattr(self.cfg, "ui_pressure_unit", "PSIA"))
         needs_reconnect = self._link_config_changed(before, self.cfg)
         was_connected = bool(self.worker)
         if needs_reconnect and self.worker:
@@ -7591,13 +7585,6 @@ class MainWindow(QMainWindow):
             used, float(stats.get("peak_mb", 0) or 0),
             stats.get("trend_points", 0), stats.get("log_rows", 0))
         chip.set_stats(used, stats.get("level", "ok"), details)
-
-    def apply_pressure_unit(self, unit: str) -> None:
-        """Re-render every card after the display unit changed."""
-        unit = normalize_pressure_unit(unit)
-        for card in self.cards.values():
-            card.set_pressure_unit(unit)
-        self._update_cards()
 
     def open_diagnostics(self) -> None:
         dialog = DiagnosticsDialog(
