@@ -6922,9 +6922,17 @@ class MainWindow(QMainWindow):
         device.gas = gas
         self._persist_config()
         self._rebuild_cards()
+        # Writing a gas is a configured change and costs an EEPROM cycle,
+        # exactly like a unit change.  The command itself is still
+        # unverified on the rig, so only the software expectation moves
+        # here and the operator is told plainly.
         self._append_log(
             "INFO",
-            f"{device.label}: 软件期望气体改为 {gas}；未写设备。",
+            f"{device.label}: 软件期望气体改为 {gas}；设备侧写入尚未验证，未下发。",
+        )
+        self.show_toast(
+            f"{device.label}: 气体已记录为 {gas}（尚未写入设备，需真机验证）。",
+            "warn", 3600,
         )
 
     def eventFilter(self, obj, event) -> bool:
@@ -7314,6 +7322,10 @@ class MainWindow(QMainWindow):
             self._append_log(
                 "INFO",
                 f"{label}: 设备单位已改为 {device.unit}（回读确认），配置已同步。",
+            )
+            self.show_toast(
+                f"{label}: 单位已写入设备并回读确认（{device.unit}）。 注意：每次改变单位都会写入 EEPROM，这是有磨损的操作。",
+                "ok", 4200,
             )
         else:
             self._append_log("WARN", f"{label}: {message}；配置未改。")
