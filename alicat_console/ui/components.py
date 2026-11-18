@@ -237,7 +237,11 @@ class TooltipPopup(QWidget):
         """
         metrics = self.label.fontMetrics()
         content_max = self.MAX_WIDTH - 44
-        single = metrics.horizontalAdvance(text) + 2
+        # Measure the widest LINE, not the whole string: horizontalAdvance on
+        # multi-line text measures every character until the newline is
+        # ignored ... which is how a two-line hint was sized to 380 px.
+        lines = text.splitlines() or [text]
+        single = max(metrics.horizontalAdvance(line) for line in lines) + 2
         # No artificial floor: "30kPa" must produce a narrow box, not inherit
         # the width of the longest earlier tooltip.
         width = min(content_max, max(20, single))

@@ -3583,7 +3583,7 @@ class DeviceCard(QFrame):
         self.pressure_label.setText(state.gauge_text or "—")
         self.pressure_label.setToolTip(
             f"绝压 {state.absolute_text}\n"
-            f"表压 {state.gauge_text or '—'}（零点为启动时的敞口读数）")
+            f"表压 {state.gauge_text or '—'}")
         self.velocity_label.setText(
             f"{state.velocity:.2f} m/s"
             if state.velocity is not None else "—"
@@ -3709,7 +3709,7 @@ class DeviceCard(QFrame):
         self.pressure_label.setText(state.gauge_text or "—")
         self.pressure_label.setToolTip(
             f"绝压 {state.absolute_text}\n"
-            f"表压 {state.gauge_text or '—'}（零点为启动时的敞口读数）")
+            f"表压 {state.gauge_text or '—'}")
         self.velocity_label.setText(
             f"{state.velocity:.2f} m/s"
             if state.velocity is not None else "—"
