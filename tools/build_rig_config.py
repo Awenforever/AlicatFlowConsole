@@ -14,7 +14,7 @@ cfg.ports = [
 ]
 cfg.devices = [
     DeviceConfig(
-        id="ch4_fuel", label="CH4 燃料 (MC-L-500)", gas="CH4",
+        id="SN565229", label="S/N 565229 · MC-L-500", gas="CH4",
         port_id="bus_ch4", unit_id="B", unit="SCCM", role="fuel",
         full_scale=500.0, max_setpoint=500.0, decimals=2,
         gas_check=True, strict_control_check=False, enabled=True,
@@ -23,7 +23,7 @@ cfg.devices = [
               "COM12/Unit B/19200；SCCM 7/2（2 位小数）；带总流量字段",
     ),
     DeviceConfig(
-        id="he_diluent", label="He 稀释 (2 SLPM)", gas="He",
+        id="SN66740", label="S/N 66740 · MC-2SLPM-D", gas="He",
         port_id="bus_meters", unit_id="A", unit="SLPM", role="diluent",
         full_scale=2.0, max_setpoint=2.0, decimals=3,
         gas_check=True, strict_control_check=False, enabled=True,
@@ -31,7 +31,7 @@ cfg.devices = [
         notes="COM13/Unit A/19200；Mass 0–2.000 SLPM（3 位小数）；回读气体 He",
     ),
     DeviceConfig(
-        id="air_coflow", label="Air 伴流 (250 SLPM)", gas="Air",
+        id="SN61953", label="S/N 61953 · MCR-250SLPM", gas="Air",
         port_id="bus_meters", unit_id="E", unit="SLPM", role="coflow",
         full_scale=250.0, max_setpoint=250.0, decimals=1,
         gas_check=True, strict_control_check=False, enabled=True,

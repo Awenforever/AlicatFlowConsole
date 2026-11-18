@@ -27,7 +27,7 @@
   ],
   "devices": [
     {
-      "id": "ch4_fuel",
+      "id": "SN565229",
       "label": "S/N 565229 · MC-L-500-S-CJ-V5-R5-MD8-SPV06-SA",
       "gas": "CH4",
       "port_id": "bus_ch4",
@@ -45,7 +45,7 @@
       "notes": "铭牌 ??M*：Model MC-L-500-S-CJ-V5-R5-MD8-SPV06-SA,GAS:Ch4,WP:145,DP:14.5,SW.25；S/N 565229；制造/校准 2026-01-03；固件 10v23.0-R24；COM12/Unit B/19200；质量流量 0–500 SCCM（2 位小数）"
     },
     {
-      "id": "he_diluent",
+      "id": "SN66740",
       "label": "S/N 66740 · MC-2SLPM-D",
       "gas": "He",
       "port_id": "bus_meters",
@@ -63,7 +63,7 @@
       "notes": "铭牌 ??D*：Mdl MC-2SLPM-D；S/N 66740；制造 2011-10-26；固件 GP07R100；COM13/Unit A/19200；质量流量 0–2.000 SLPM（3 位小数）；该固件不响应 VE/LV/LS"
     },
     {
-      "id": "air_coflow",
+      "id": "SN61953",
       "label": "S/N 61953 · MCR-250SLPM-D",
       "gas": "Air",
       "port_id": "bus_meters",
