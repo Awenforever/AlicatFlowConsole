@@ -437,9 +437,7 @@ class CardBoard(QWidget):
         # only scales well while the cell stays near its design width.
         if self.width() >= 940:
             return 3
-        # Never one per row: the board stays a board even when the panel is
-        # narrow, otherwise a single wide card hides the comparison.
-        return 2
+        return 2 if self.width() >= 440 else 1
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -2367,7 +2365,6 @@ class DeviceCard(QFrame):
     # card from the start, so an alarm never makes the list jump.  One line of
     # 9.5 px text needs 17; 18 rounds it and costs the list almost nothing.
     ALERT_RESERVE = 18
-    GRID_MIN_WIDTH = 280
     # Display-only pressure unit; the instrument always reports PSIA.
     pressure_unit = "PSIA"
     """Instrument channel card; list and grid share one data state."""
@@ -2691,34 +2688,36 @@ class DeviceCard(QFrame):
         # top-right so the trend chart can use the full lower body.
         top_meta = QHBoxLayout()
         top_meta.setContentsMargins(0, 0, 0, 0)
-        top_meta.setSpacing(4)
+        # Icon hugs its value (one item); items are separated by 10 px so the
+        # three readings stay visually distinct without any words.
+        top_meta.setSpacing(3)
         temp_icon = QLabel()
         temp_icon.setPixmap(icon("thermometer", "#EF4444", 12).pixmap(12, 12))
         temp_icon.setFixedSize(13, 13)
-        self.temp_label = QLabel("温度 —")
+        self.temp_label = QLabel("—")
         self.temp_label.setStyleSheet("font-size:11.8px; color:#667085;")
         self.temp_label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         press_icon = QLabel()
         press_icon.setPixmap(icon("pressure", "#7C3AED", 12).pixmap(12, 12))
         press_icon.setFixedSize(13, 13)
-        self.pressure_label = QLabel("绝压 —")
+        self.pressure_label = QLabel("—")
         self.pressure_label.setStyleSheet("font-size:11.8px; color:#667085;")
         self.pressure_label.setSizePolicy(
             QSizePolicy.Fixed, QSizePolicy.Preferred)
         wind_icon = QLabel()
         wind_icon.setPixmap(icon("wind", "#3B82F6", 12).pixmap(12, 12))
         wind_icon.setFixedSize(13, 13)
-        self.velocity_label = QLabel("流速 —")
+        self.velocity_label = QLabel("—")
         self.velocity_label.setStyleSheet("font-size:11.8px; color:#667085;")
         self.velocity_label.setSizePolicy(
             QSizePolicy.Fixed, QSizePolicy.Preferred
         )
         top_meta.addWidget(temp_icon)
         top_meta.addWidget(self.temp_label)
-        top_meta.addSpacing(5)
+        top_meta.addSpacing(10)
         top_meta.addWidget(press_icon)
         top_meta.addWidget(self.pressure_label)
-        top_meta.addSpacing(5)
+        top_meta.addSpacing(10)
         top_meta.addWidget(wind_icon)
         top_meta.addWidget(self.velocity_label)
         # Temperature/velocity sit between the identity and the buttons.
@@ -2891,29 +2890,30 @@ class DeviceCard(QFrame):
         root.addLayout(gauge_row, 1)
         meta_row = QHBoxLayout()
         meta_row.setContentsMargins(0, 0, 0, 0)
-        meta_row.setSpacing(4)
+        # Same rule as the list row: tight inside an item, 6 px between items.
+        meta_row.setSpacing(3)
         temp_icon = QLabel()
         temp_icon.setPixmap(icon("thermometer", "#EF4444", 10).pixmap(10, 10))
         temp_icon.setFixedSize(11, 11)
-        self.temp_label = QLabel("温度 —")
+        self.temp_label = QLabel("—")
         self.temp_label.setStyleSheet("font-size:9.5px; color:#667085;")
         press_icon = QLabel()
         press_icon.setPixmap(icon("pressure", "#7C3AED", 10).pixmap(10, 10))
         press_icon.setFixedSize(11, 11)
-        self.pressure_label = QLabel("绝压 —")
+        self.pressure_label = QLabel("—")
         self.pressure_label.setStyleSheet("font-size:9.5px; color:#667085;")
         wind_icon = QLabel()
         wind_icon.setPixmap(icon("wind", "#3B82F6", 10).pixmap(10, 10))
         wind_icon.setFixedSize(11, 11)
-        self.velocity_label = QLabel("流速 —")
+        self.velocity_label = QLabel("—")
         self.velocity_label.setStyleSheet("font-size:9.5px; color:#667085;")
         meta_row.addStretch(1)
         meta_row.addWidget(temp_icon)
         meta_row.addWidget(self.temp_label)
-        meta_row.addSpacing(5)
+        meta_row.addSpacing(6)
         meta_row.addWidget(press_icon)
         meta_row.addWidget(self.pressure_label)
-        meta_row.addSpacing(5)
+        meta_row.addSpacing(6)
         meta_row.addWidget(wind_icon)
         meta_row.addWidget(self.velocity_label)
         meta_row.addStretch(1)
@@ -3036,11 +3036,7 @@ class DeviceCard(QFrame):
         layout = self.layout()
         hint = layout.sizeHint().height() if layout is not None else 0
         if self.is_grid:
-            # 280 px is what the bottom row needs when it carries all three
-            # readings (温度 / 绝压 / 流速): measured 258 px of text+icons plus
-            # the card's 22 px of horizontal margins.  Anything narrower clips
-            # the units off, which reads as a wrong number.
-            self.setMinimumWidth(self.GRID_MIN_WIDTH)
+            self.setMinimumWidth(206)
             self.setMaximumWidth(460)
             self._base_height = getattr(self, "_grid_height", 0) or max(160, hint)
             self.setFixedHeight(self._base_height)
@@ -3581,14 +3577,14 @@ class DeviceCard(QFrame):
         self.grid_setpoint.setText("设定")
 
         self.temp_label.setText(
-            f"温度 {_fmt(state.temperature, 1)} °C"
-            if state.temperature is not None else "温度 —"
+            f"{_fmt(state.temperature, 1)} °C"
+            if state.temperature is not None else "—"
         )
         self.pressure_label.setText(
-            "绝压 " + format_pressure(state.pressure, self.pressure_unit))
+            format_pressure(state.pressure, self.pressure_unit))
         self.velocity_label.setText(
-            f"流速 {state.velocity:.2f} m/s"
-            if state.velocity is not None else "流速 —"
+            f"{state.velocity:.2f} m/s"
+            if state.velocity is not None else "—"
         )
         if snap:
             self.telemetry.setText(
@@ -3703,14 +3699,14 @@ class DeviceCard(QFrame):
                 " font-family:'Cascadia Mono','Consolas',monospace;"
             )
         self.temp_label.setText(
-            f"温度 {_fmt(state.temperature, 1)} °C"
-            if state.temperature is not None else "温度 —"
+            f"{_fmt(state.temperature, 1)} °C"
+            if state.temperature is not None else "—"
         )
         self.pressure_label.setText(
-            "绝压 " + format_pressure(state.pressure, self.pressure_unit))
+            format_pressure(state.pressure, self.pressure_unit))
         self.velocity_label.setText(
-            f"流速 {state.velocity:.2f} m/s"
-            if state.velocity is not None else "流速 —"
+            f"{state.velocity:.2f} m/s"
+            if state.velocity is not None else "—"
         )
         if snap:
             self.telemetry.setText(
