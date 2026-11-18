@@ -218,6 +218,9 @@ class DeviceSnapshot:
     next_retry_s: float | None = None
     # Totalizer (6th numeric field); only frames that carry one expose it.
     total: float | None = None
+    # Absolute pressure the meter read while the rig was still vented; the
+    # gauge reading is measured against it.
+    gauge_zero: float | None = None
     # Identity the instrument reports about itself, never a label we invent.
     model: str = ""
     serial: str = ""

@@ -3580,9 +3580,12 @@ class DeviceCard(QFrame):
             f"{_fmt(state.temperature, 1)} °C"
             if state.temperature is not None else "—"
         )
-        # Absolute pressure is read in PSIA and shown in kPa; the conversion
-        # lives here, the instrument is never reconfigured.
-        self.pressure_label.setText(format_pressure(state.pressure, "kPa"))
+        # The row carries gauge pressure: absolute minus the zero captured at
+        # start-up.  The absolute reading stays one hover away.
+        self.pressure_label.setText(state.gauge_text or "—")
+        self.pressure_label.setToolTip(
+            f"绝压 {state.absolute_text}\n"
+            f"表压 {state.gauge_text or '—'}（零点为启动时的敞口读数）")
         self.velocity_label.setText(
             f"{state.velocity:.2f} m/s"
             if state.velocity is not None else "—"
@@ -3703,9 +3706,12 @@ class DeviceCard(QFrame):
             f"{_fmt(state.temperature, 1)} °C"
             if state.temperature is not None else "—"
         )
-        # Absolute pressure is read in PSIA and shown in kPa; the conversion
-        # lives here, the instrument is never reconfigured.
-        self.pressure_label.setText(format_pressure(state.pressure, "kPa"))
+        # The row carries gauge pressure: absolute minus the zero captured at
+        # start-up.  The absolute reading stays one hover away.
+        self.pressure_label.setText(state.gauge_text or "—")
+        self.pressure_label.setToolTip(
+            f"绝压 {state.absolute_text}\n"
+            f"表压 {state.gauge_text or '—'}（零点为启动时的敞口读数）")
         self.velocity_label.setText(
             f"{state.velocity:.2f} m/s"
             if state.velocity is not None else "—"

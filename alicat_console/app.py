@@ -197,6 +197,7 @@ def probe_hardware(config_file: str | None = None, output: str | None = None,
                         "pressure": snap.pressure,
                         "temperature": snap.temperature,
                         "total": snap.total,
+                        "gauge_zero": snap.gauge_zero,
                         "unit_label": snap.unit_label,
                         "status": list(snap.status),
                     }

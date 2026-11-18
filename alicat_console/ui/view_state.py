@@ -12,6 +12,7 @@ from typing import Any
 from ..models import Condition, DeviceConfig, DeviceSnapshot
 from ..physics import (flow_unit_pair, noise_pct, physics_hint,
                        workpoint_pct)
+from ..units import format_gauge, format_pressure
 from ..protocol import gas_matches
 
 
@@ -133,6 +134,10 @@ class DeviceViewState:
     physics_hint: str = ""
     # True when the strip carries a problem, not just information.
     physics_warning: bool = False
+    # Gauge pressure (kPa, against the captured zero) and the absolute reading
+    # that goes in the tooltip.
+    gauge_text: str = ""
+    absolute_text: str = ""
 
 
 # A reading this far off mid-range is worth mentioning once, quietly.
@@ -268,6 +273,8 @@ def build_device_view_state(device: DeviceConfig,
         )
     else:
         hint_warning = False
+    gauge_text = format_gauge(snap.pressure, snap.gauge_zero)
+    absolute_text = format_pressure(snap.pressure, "kPa")
     if warnings:
         # Warnings outrank the running-point note: they change what the reading
         # means, the note only describes it.
@@ -288,6 +295,8 @@ def build_device_view_state(device: DeviceConfig,
         supply_warning=supply_warning,
         physics_hint=hint,
         physics_warning=bool(warnings) or hint_warning,
+        gauge_text=gauge_text,
+        absolute_text=absolute_text,
     )
 
 

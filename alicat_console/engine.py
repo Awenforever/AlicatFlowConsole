@@ -49,6 +49,10 @@ class Engine:
         self._retry_state: dict[str, dict[str, float]] = {}
         # Last successful tare per device; protects the EEPROM from a loop.
         self._tare_at: dict[str, float] = {}
+        # Absolute pressure seen right after connecting, while the rig is still
+        # vented.  Gauge readings are measured against it.
+        self._zero_pressure: dict[str, float] = {}
+        self._zero_samples: dict[str, int] = {}
         self._device_by_id = {d.id: d for d in cfg.devices}
 
     # ------------------------------------------------------------------
@@ -90,8 +94,11 @@ class Engine:
         online = sum(1 for d in self.cfg.devices if d.enabled and self.snapshots[d.id].online)
         total = sum(1 for d in self.cfg.devices if d.enabled)
         if online == 0:
+            # DeviceConfig carries a port id, not a port name; asking for
+            # .port raised AttributeError exactly when every device was down,
+            # hiding the real connection error behind a traceback.
             required_ports = {
-                d.port for d in self.cfg.devices if d.enabled and d.port
+                d.port_id for d in self.cfg.devices if d.enabled and d.port_id
             }
             if required_ports and required_ports.issubset(port_errors):
                 msg = "串口打开失败：" + "；".join(
@@ -278,10 +285,39 @@ class Engine:
                 frame.raw, device.setpoint_index
             ) if frame.raw else (old.decimals if old else device.decimals),
             total=frame.total,
+            gauge_zero=self._capture_zero(device.id, frame.pressure),
             data_table=dict(old.data_table) if old else {},
             model=old.model if old else "",
             serial=old.serial if old else "",
         )
+
+    def _capture_zero(self, device_id: str,
+                      pressure: float | None) -> float | None:
+        """Remember the vented pressure from the first samples after connect.
+
+        The rig is vented when the console starts (the burner side is open), so
+        the first readings are the local ambient.  Six samples are kept and the
+        smallest is used: a stray high sample would bias every gauge reading
+        that follows, a stray low one is simply the quietest moment.
+        """
+        if device_id in self._zero_pressure:
+            return self._zero_pressure[device_id]
+        if pressure is None:
+            return None
+        seen = self._zero_samples.get(device_id, 0) + 1
+        self._zero_samples[device_id] = seen
+        previous = self._zero_samples.get("min:" + device_id)
+        if previous is None or pressure < previous:
+            self._zero_samples["min:" + device_id] = pressure
+        if seen >= 6:
+            zero = self._zero_samples.get("min:" + device_id)
+            if zero is not None:
+                self._zero_pressure[device_id] = zero
+                self._log("INFO",
+                          f"{device_id}: 表压零点取启动读数 {zero:.2f} PSIA"
+                          f"（{zero * 6.894757:.1f} kPa），后续表压相对它计算。")
+            return self._zero_pressure.get(device_id)
+        return None
 
     def _schedule_retry(self, device: DeviceConfig) -> None:
         state = self._retry_state.get(device.id, {"attempts": 0.0, "next": 0.0})
