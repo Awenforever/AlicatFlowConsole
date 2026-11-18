@@ -3983,6 +3983,9 @@ class MainWindow(QMainWindow):
         self.action_readonly.setIcon(icon("readonly"))
         self.action_readonly.setChecked(self.read_only)
         self.action_readonly.toggled.connect(self.set_read_only_mode)
+        self.action_help = QAction("帮助", self)
+        self.action_help.setIcon(icon("about"))
+        self.action_help.triggered.connect(self.show_help)
         self.action_about = QAction("关于", self)
         self.action_about.setIcon(icon("about"))
         self.action_about.triggered.connect(self.show_about)
@@ -3995,6 +3998,7 @@ class MainWindow(QMainWindow):
         toolbar.addAction(self.action_demo)
         toolbar.addAction(self.action_readonly)
         toolbar.addSeparator()
+        toolbar.addAction(self.action_help)
         toolbar.addAction(self.action_about)
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -7774,6 +7778,12 @@ class MainWindow(QMainWindow):
         # without a reload.
         self._update_cards()
         self._update_actions()
+
+    def show_help(self) -> None:
+        from .help_dialog import HelpDialog
+
+        dialog = HelpDialog(self)
+        dialog.exec()
 
     def show_about(self) -> None:
         AboutDialog(self).exec()
