@@ -627,9 +627,10 @@ class StatusStrip(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("statusStrip")
-        # QStatusBar adds a 3 px frame margin, so a 52 px strip would overflow
-        # the 52 px bar and put its text axis 3 px below the docked widgets.
-        self.setFixedHeight(46)
+        # QStatusBar adds a 3 px frame margin, so the strip must be the bar
+        # minus those margins or its text axis drifts against the docked
+        # memory chip.  38 - 2*3 = 32.
+        self.setFixedHeight(32)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
         row = QHBoxLayout(self)

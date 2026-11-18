@@ -977,7 +977,7 @@ class MemoryChip(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("memoryChip")
-        self.setFixedHeight(24)
+        self.setFixedHeight(20)
         self._used = 0.0
         self._level = "ok"
         self._font_source = None
@@ -3933,16 +3933,13 @@ class MainWindow(QMainWindow):
         toolbar.setObjectName("mainToolbar")
         toolbar.setMovable(False)
         toolbar.setIconSize(QSize(18, 18))
-        # A toolbar is as tall as Qt chrome decides unless the height is
-        # pinned: its buttons are 33 px, the band was 69.
-        # A QToolBar turns its QSS padding into layout margins on all four sides:
-        # the horizontal 18 px also landed top and bottom and squashed the buttons
-        # to 10 px.  The padding is zeroed in the theme; the inset is set here.
-        toolbar.setMaximumHeight(46)
         if toolbar.layout() is not None:
             toolbar.layout().setContentsMargins(18, 4, 18, 4)
         toolbar.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.addToolBar(Qt.TopToolBarArea, toolbar)
+        # Pinned after addToolBar: adding it to a QMainWindow re-negotiates
+        # the size constraints and cleared the fixed height.
+        toolbar.setFixedHeight(36)
         self.toolbar = toolbar
         # Qt turns QToolBar padding into equal margins on all four sides, so the
         # horizontal inset is a spacer widget instead of a stylesheet value.
