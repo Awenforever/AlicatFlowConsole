@@ -85,6 +85,8 @@ class DeclaredGasUnitTests(unittest.TestCase):
             )
         else:
             host.worker = None
+        host.toasts = []
+        host.show_toast = lambda text, tone="ok", hold_ms=0: host.toasts.append(text)
         snap = types.SimpleNamespace(unit_label=readback)
         host._last_snapshots = {od if (od := 'dev') else 'dev': snap}
         return host
@@ -97,25 +99,24 @@ class DeclaredGasUnitTests(unittest.TestCase):
                   else QMessageBox.StandardButton.No)
         return mock.patch.object(QMessageBox, "question", return_value=button)
 
-    def test_a_declared_unit_is_written_to_the_instrument(self):
+    def test_a_declared_unit_is_converted_not_written(self):
         from alicat_console.ui.main_window import MainWindow
 
         device = _device(gas="CH4", unit="SCCM")
         mapping = MappingConfig(device_id="dev", column="E", header="old")
         host = self._host(mapping, readback="SCCM")
-        with self._confirm():
-            notes = MainWindow._declared_from_header(
-                host, device, "C2H4 (SLPM)", column="E"
-            )
-        self.assertEqual(device.gas, "C2H4")
-        # The unit is requested from the device, not silently declared: the
-        # config keeps the readback until the instrument confirms the change.
-        self.assertEqual(host.requested, [("dev", "SLPM")])
-        self.assertEqual(host._pending_units, {"dev": "SLPM"})
+        notes = MainWindow._declared_from_header(
+            host, device, "C2H4 (SLPM)", column="E")
+        # The column declares SLPM; the instrument stays in SCCM and the
+        # conversion happens in software, as the operator asked.
         self.assertEqual(device.unit, "SCCM")
-        joined = "；".join(notes)
-        self.assertIn("SLPM", joined)
-        self.assertIn("回读", joined)
+        self.assertEqual(host.requested, [])
+        self.assertEqual(host._pending_units, {})
+        self.assertAlmostEqual(mapping.scale, 1000.0, places=6)
+        self.assertTrue(any("自动换算" in text for text in host.toasts))
+        # The gas rule is unchanged: the column wins, and it says so.
+        self.assertEqual(device.gas, "C2H4")
+        self.assertTrue(any("覆写为 C2H4" in text for text in host.toasts))
 
     def test_an_already_matching_unit_needs_no_write(self):
         from alicat_console.ui.main_window import MainWindow
@@ -123,7 +124,7 @@ class DeclaredGasUnitTests(unittest.TestCase):
         device = _device(gas="CH4", unit="SLPM")
         mapping = MappingConfig(device_id="dev", column="E", header="old")
         host = self._host(mapping, readback="SLPM")
-        with self._confirm():
+        if True:
             MainWindow._declared_from_header(
                 host, device, "CH4 (SLPM)", column="E")
         self.assertEqual(host.requested, [])
@@ -139,7 +140,7 @@ class DeclaredGasUnitTests(unittest.TestCase):
             types.SimpleNamespace(source_values={"F": "CH4"}),
             types.SimpleNamespace(source_values={"F": "CH4"}),
         ]
-        with self._confirm():
+        if True:
             MainWindow._declared_from_header(hosts, device, "气体", column="F")
         self.assertEqual(device.gas, "CH4")
 
@@ -150,7 +151,7 @@ class DeclaredGasUnitTests(unittest.TestCase):
         mapping = MappingConfig(device_id="dev", column="G", header="流量")
         host = self._host(mapping)
         host.conditions = [types.SimpleNamespace(source_values={"G": "12.5"})]
-        with self._confirm():
+        if True:
             MainWindow._declared_from_header(host, device, "流量", column="G")
         self.assertEqual(device.gas, "N2")
         self.assertEqual(device.unit, "SCCM")
