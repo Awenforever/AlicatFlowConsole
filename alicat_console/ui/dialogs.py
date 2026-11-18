@@ -1150,7 +1150,9 @@ class SettingsDialog(QDialog):
                 values = (info["device"], info["description"],
                           f"{info['vid']}:{info['pid']}", info["serial_number"])
                 for column, value in enumerate(values):
-                    self.port_candidates.setItem(row, column, _item(value, editable=False))
+                    item = _item(value, editable=False)
+                    item.setTextAlignment(Qt.AlignCenter)
+                    self.port_candidates.setItem(row, column, item)
             if not infos:
                 self.port_candidates.setRowCount(1)
                 self.port_candidates.setItem(0, 0, _item("没有找到串口", editable=False))
