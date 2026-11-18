@@ -3185,9 +3185,13 @@ class DeviceCard(QFrame):
         palette.setColor(QPalette.HighlightedText, QColor("#1D4ED8"))
         menu.setPalette(palette)
         self._gas_menu = menu
-        gases = ["CH4", "C2H4", "N2", "Air", "CO2", "Ar", "H2", "O2", "He"]
+        # Not a hand-written list: FlowVision ships the gas table and
+        # gases.gas_names() reads it when it is installed.
+        from ..gases import gas_catalogue_source, gas_names
+
+        gases = gas_names()
         current = device.gas or "气体"
-        if current not in gases:
+        if current and current not in gases:
             gases.insert(0, current)
         for gas in gases:
             action = menu.addAction(gas)
