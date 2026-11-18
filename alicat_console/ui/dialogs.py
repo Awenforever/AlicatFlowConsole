@@ -657,9 +657,6 @@ class SettingsDialog(QDialog):
         title = QLabel("设备与数据源")
         title.setObjectName("cardTitle")
         head.addWidget(title)
-        self._dash_hint = QLabel("")
-        self._dash_hint.setObjectName("cardHint")
-        head.addWidget(self._dash_hint)
         head.addStretch(1)
         add = QPushButton("添加设备")
         remove = QPushButton("删除设备")
@@ -772,8 +769,6 @@ class SettingsDialog(QDialog):
             self._dash_rows_layout.addWidget(row_widget)
             self._dash_rows.append(row_widget)
         total = table.rowCount()
-        self._dash_hint.setText(
-            "{} 台 · 已绑定来源列 {} · 在线 {}".format(total, bound, online))
         self._dash_remove_btn.setEnabled(total > 1)
 
     @staticmethod
