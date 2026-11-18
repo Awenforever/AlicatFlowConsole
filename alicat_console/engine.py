@@ -50,9 +50,12 @@ class Engine:
         # Last successful tare per device; protects the EEPROM from a loop.
         self._tare_at: dict[str, float] = {}
         # Absolute pressure seen right after connecting, while the rig is still
-        # vented.  Gauge readings are measured against it.
+        # vented.  Gauge readings are measured against the mean of a short
+        # window: one sample carries the sensor noise straight into every
+        # gauge value that follows.
         self._zero_pressure: dict[str, float] = {}
-        self._zero_samples: dict[str, int] = {}
+        self._zero_window: dict[str, list[float]] = {}
+        self._zero_started: dict[str, float] = {}
         self._device_by_id = {d.id: d for d in cfg.devices}
 
     # ------------------------------------------------------------------
@@ -291,33 +294,45 @@ class Engine:
             serial=old.serial if old else "",
         )
 
+    ZERO_WINDOW_S = 8.0
+
     def _capture_zero(self, device_id: str,
                       pressure: float | None) -> float | None:
-        """Remember the vented pressure from the first samples after connect.
+        """Average the vented pressure over the first seconds after connect.
 
-        The rig is vented when the console starts (the burner side is open), so
-        the first readings are the local ambient.  Six samples are kept and the
-        smallest is used: a stray high sample would bias every gauge reading
-        that follows, a stray low one is simply the quietest moment.
+        The rig is open to the burner side when the console starts, so this is
+        the local ambient.  Eight seconds of samples (roughly 40 readings) keep
+        the sensor noise out of every gauge value that follows; a single sample
+        would bake one random instant into the whole session.  Until the window
+        closes the running mean is used, so the card does not show a blank.
         """
+        import time
+
         if device_id in self._zero_pressure:
             return self._zero_pressure[device_id]
         if pressure is None:
             return None
-        seen = self._zero_samples.get(device_id, 0) + 1
-        self._zero_samples[device_id] = seen
-        previous = self._zero_samples.get("min:" + device_id)
-        if previous is None or pressure < previous:
-            self._zero_samples["min:" + device_id] = pressure
-        if seen >= 6:
-            zero = self._zero_samples.get("min:" + device_id)
-            if zero is not None:
-                self._zero_pressure[device_id] = zero
-                self._log("INFO",
-                          f"{device_id}: 表压零点取启动读数 {zero:.2f} PSIA"
-                          f"（{zero * 6.894757:.1f} kPa），后续表压相对它计算。")
-            return self._zero_pressure.get(device_id)
-        return None
+        now = time.monotonic()
+        window = self._zero_window.setdefault(device_id, [])
+        if not window:
+            self._zero_started[device_id] = now
+        window.append(float(pressure))
+        mean = sum(window) / len(window)
+        started = self._zero_started.get(device_id, now)
+        # Two samples minimum: a zero-length window must not freeze on the
+        # very first reading.
+        if len(window) >= 2 and (now - started >= self.ZERO_WINDOW_S
+                                 or len(window) >= 60):
+            self._zero_pressure[device_id] = mean
+            spread = max(window) - min(window)
+            self._log(
+                "INFO",
+                f"{device_id}: 表压零点取启动后 {len(window)} 次读数的平均 "
+                f"{mean:.3f} PSIA（{mean * 6.894757:.1f} kPa，极差 "
+                f"{spread:.3f} PSI），后续表压相对它计算。",
+            )
+            return mean
+        return mean
 
     def _schedule_retry(self, device: DeviceConfig) -> None:
         state = self._retry_state.get(device.id, {"attempts": 0.0, "next": 0.0})
