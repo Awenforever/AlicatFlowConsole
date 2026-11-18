@@ -28,7 +28,7 @@
   "devices": [
     {
       "id": "ch4_fuel",
-      "label": "CH4 燃料 (MC-L-500)",
+      "label": "S/N 565229 · MC-L-500-S-CJ-V5-R5-MD8-SPV06-SA",
       "gas": "CH4",
       "port_id": "bus_ch4",
       "unit_id": "B",
@@ -42,11 +42,11 @@
       "strict_control_check": false,
       "enabled": true,
       "setpoint_index": 4,
-      "notes": "铭牌 MC-L-500-S-CJ-V5-R5-MD8-SPV06-SA GAS:Ch4 WP:145 DP:14.5；COM12/Unit B/19200；SCCM 7/2（2 位小数）；带总流量字段"
+      "notes": "铭牌 ??M*：Model MC-L-500-S-CJ-V5-R5-MD8-SPV06-SA,GAS:Ch4,WP:145,DP:14.5,SW.25；S/N 565229；制造/校准 2026-01-03；固件 10v23.0-R24；COM12/Unit B/19200；质量流量 0–500 SCCM（2 位小数）"
     },
     {
       "id": "he_diluent",
-      "label": "He 稀释 (2 SLPM)",
+      "label": "S/N 66740 · MC-2SLPM-D",
       "gas": "He",
       "port_id": "bus_meters",
       "unit_id": "A",
@@ -60,11 +60,11 @@
       "strict_control_check": false,
       "enabled": true,
       "setpoint_index": 4,
-      "notes": "COM13/Unit A/19200；Mass 0–2.000 SLPM（3 位小数）；回读气体 He"
+      "notes": "铭牌 ??D*：Mdl MC-2SLPM-D；S/N 66740；制造 2011-10-26；固件 GP07R100；COM13/Unit A/19200；质量流量 0–2.000 SLPM（3 位小数）；该固件不响应 VE/LV/LS"
     },
     {
       "id": "air_coflow",
-      "label": "Air 伴流 (250 SLPM)",
+      "label": "S/N 61953 · MCR-250SLPM-D",
       "gas": "Air",
       "port_id": "bus_meters",
       "unit_id": "E",
@@ -78,7 +78,7 @@
       "strict_control_check": false,
       "enabled": true,
       "setpoint_index": 4,
-      "notes": "COM13/Unit E/19200；Mass 0–250.0 SLPM（1 位小数）；回读气体 Air"
+      "notes": "铭牌 ??D*：Mdl MCR-250SLPM-D；S/N 61953；制造 2011-04-14；固件 GP07R98；COM13/Unit E/19200；质量流量 0–250.0 SLPM（1 位小数）；该固件不响应 VE/LV/LS"
     }
   ],
   "excel": {

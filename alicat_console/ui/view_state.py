@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..models import Condition, DeviceConfig, DeviceSnapshot
-from ..physics import physics_hint
+from ..physics import flow_unit_pair, physics_hint
 from ..protocol import gas_matches
 
 
@@ -222,12 +222,21 @@ def build_device_view_state(device: DeviceConfig,
             text = "在线"
     hint = ""
     if snap.online:
+        table = getattr(snap, "data_table", None) or {}
+        volumetric_entry = (table.get("volumetric") or table.get("volu flow")
+                            or {})
+        mass_entry = (table.get("mass") or table.get("mass flow") or {})
+        pair = flow_unit_pair(
+            mass_entry.get("unit", "") or device.unit,
+            volumetric_entry.get("unit", ""),
+        )
         hint = physics_hint(
             snap.gas or device.gas or "", snap.mass_flow, snap.volumetric_flow,
             snap.pressure, snap.temperature, device.pipe_diameter_mm,
             device.full_scale,
             velocity_mps(snap.volumetric_flow, device.unit,
                          device.pipe_diameter_mm),
+            unit_pair=pair,
         )
     return DeviceViewState(
         device_id=device.id, role=role, role_label=ROLE_LABELS[role],

@@ -96,10 +96,21 @@ def flow_regime(re_number: float | None) -> str:
     return "过渡"
 
 
+def flow_unit_pair(mass_unit: str, volumetric_unit: str) -> str:
+    """Return "CCM/SCCM" (or LPM/SLPM) for the actual-over-standard ratio."""
+    actual = (volumetric_unit or "").strip().upper()
+    standard = (mass_unit or "").strip().upper()
+    if actual and standard and actual != standard:
+        return f"{actual}/{standard}"
+    if actual:
+        return actual
+    return ""
+
+
 def physics_hint(gas: str, mass_flow: float | None, volumetric: float | None,
                  pressure_psia: float | None, temperature_c: float | None,
                  pipe_diameter_mm: float, full_scale: float,
-                 velocity: float | None) -> str:
+                 velocity: float | None, unit_pair: str = "") -> str:
     """One compact line for the card's reserved strip.
 
     Returns "" when the device is not actually flowing: a hint that reads
@@ -123,7 +134,10 @@ def physics_hint(gas: str, mass_flow: float | None, volumetric: float | None,
         parts.append(f"Re {re_number:.3g} {flow_regime(re_number)}")
     ratio = standard_ratio(pressure_psia, temperature_c)
     if ratio is not None:
-        parts.append(f"实际/标况 {ratio:.3f}")
+        # Named after the two units it converts, so nobody has to remember what
+        # "actual over standard" means: at 0.944, 500 SCCM is 472 CCM.
+        label = unit_pair or "实际/标况"
+        parts.append(f"{label} {ratio:.3f}")
     if not parts:
         # Nothing measurable: an empty strip beats "管径未配置" on its own.
         return ""

@@ -16,7 +16,8 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QApplication, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
     QProgressBar,
-    QPushButton, QScrollArea, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTableWidget,
+    QTableWidgetItem,
     QTabBar, QTabWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget, QComboBox, QSpinBox,
     QDoubleSpinBox, QLineEdit, QListWidget, QListWidgetItem,
 )
@@ -796,13 +797,21 @@ class SettingsDialog(QDialog):
         }
 
     @staticmethod
-    def _fmt_reading(value, places, unit: str) -> str:
-        """One dashboard cell; a device that cannot report it shows an em dash."""
+    def _fmt_reading(value, places, unit: str,
+                     require_unit: bool = False) -> str:
+        """One dashboard cell; a device that cannot report it shows an em dash.
+
+        require_unit is for the physical quantities: a bare "0.0" in the 累计
+        column says nothing, so an unknown unit is shown as an em dash instead
+        of a number the reader has to guess at.
+        """
         if value is None:
             return "—"
         try:
             number = float(value)
         except (TypeError, ValueError):
+            return "—"
+        if require_unit and not unit:
             return "—"
         if places is None:
             magnitude = abs(number)
@@ -817,8 +826,17 @@ class SettingsDialog(QDialog):
         line = QHBoxLayout(holder)
         line.setContentsMargins(8, 6, 8, 6)
         line.setSpacing(10)
-        name = QLabel(text(1) or device_id)
+        full_name = text(1) or device_id
+        # "S/N 565229 · <model>": the column shows the identifying serial and
+        # the tooltip keeps the whole nameplate.
+        shown_name = full_name.split("·")[0].strip() or full_name
+        name = QLabel(shown_name)
         name.setObjectName("dashName")
+        # A full nameplate ("MC-L-500-S-CJ-V5-R5-MD8-SPV06-SA · S/N 565229") is
+        # longer than the column: let it be clipped instead of widening the
+        # whole settings window, and keep the full text in the tooltip.
+        name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        name.setToolTip(full_name)
         # Only the name is left-aligned; the rest line up with their centred
         # headers.
         line.addWidget(name, 1)
@@ -827,16 +845,16 @@ class SettingsDialog(QDialog):
             (text(4) or "?"),
             (text(3) or "—"),
             self._fmt_reading(getattr(snap, "pressure", None), 2,
-                              units.get("pressure", "PSIA")),
+                              units.get("pressure", "PSIA"), require_unit=True),
             self._fmt_reading(getattr(snap, "temperature", None), 1, "°C"),
             self._fmt_reading(getattr(snap, "volumetric_flow", None), None,
-                              units.get("volumetric", "")),
+                              units.get("volumetric", ""), require_unit=True),
             self._fmt_reading(getattr(snap, "mass_flow", None), None,
-                              units.get("mass", "")),
+                              units.get("mass", ""), require_unit=True),
             self._fmt_reading(getattr(snap, "setpoint", None), None,
-                              units.get("setpoint", "")),
+                              units.get("setpoint", ""), require_unit=True),
             self._fmt_reading(getattr(snap, "total", None), 1,
-                              units.get("total", "")),
+                              units.get("total", ""), require_unit=True),
             (getattr(snap, "gas", "") or "—"),
             ("在线" if is_online else "离线"),
         )

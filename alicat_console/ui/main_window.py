@@ -819,7 +819,16 @@ def _nameplate_detail(device) -> str:
         rest = rest.lstrip("-–—: ").strip(" ·")
         if rest:
             return rest
-    return ""
+    # A label that is the instrument's own nameplate ("<model> · S/N 565229")
+    # has no gas prefix.  The serial is the part that identifies the unit, so
+    # it goes in the header and the full model stays in the tooltip.
+    marker = label.upper().find("S/N")
+    if marker >= 0:
+        # "S/N 565229 · <model>": the header keeps only the serial, because the
+        # card is narrow and the serial is what tells two units apart.
+        serial = label[marker:].split("·")[0].strip()
+        return serial or label
+    return label
 
 
 class RowIndicator(QWidget):
@@ -3357,6 +3366,17 @@ class DeviceCard(QFrame):
             self.device, snap, target, supply_warning, self.tolerance_pct,
             settle=phase,
         )
+        # The instrument's own nameplate rides along in the tooltip, so the
+        # card can stay short without hiding what the device really is.
+        if snap is not None and (snap.model or snap.serial):
+            parts = [self.device.label or self.device.id]
+            if snap.model:
+                parts.append(f"型号 {snap.model}")
+            if snap.serial:
+                parts.append(f"序列号 {snap.serial}")
+            if snap.firmware:
+                parts.append(f"固件 {snap.firmware}")
+            self.setToolTip("\n".join(parts))
         self._state = state
         self._last_snap = snap
         self._recent_actuals.append(

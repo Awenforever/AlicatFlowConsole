@@ -49,6 +49,19 @@ class PhysicsTests(unittest.TestCase):
         # The card already prints 估算流速 in its meta row.
         self.assertNotIn("流速", hint)
 
+    def test_ratio_is_named_after_the_units_it_converts(self):
+        hint = physics_hint("CH4", 5.0, 4.7, 14.81, 18.2, 3.18, 500.0, 1.12,
+                            unit_pair="CCM/SCCM")
+        self.assertIn("CCM/SCCM 0.945", hint)
+
+    def test_unit_pair_helper(self):
+        from alicat_console.physics import flow_unit_pair
+
+        self.assertEqual(flow_unit_pair("SCCM", "CCM"), "CCM/SCCM")
+        self.assertEqual(flow_unit_pair("SLPM", "LPM"), "LPM/SLPM")
+        self.assertEqual(flow_unit_pair("SCCM", ""), "")
+        self.assertEqual(flow_unit_pair("SCCM", "SCCM"), "SCCM")
+
     def test_hint_mentions_the_missing_bore_only_alongside_real_numbers(self):
         hint = physics_hint("CH4", 5.0, 4.7, 14.81, 18.2, 0.0, 500.0, None)
         self.assertIn("管径未配置", hint)

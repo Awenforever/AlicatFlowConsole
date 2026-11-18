@@ -218,6 +218,9 @@ class DeviceSnapshot:
     next_retry_s: float | None = None
     # Totalizer (6th numeric field); only frames that carry one expose it.
     total: float | None = None
+    # Identity the instrument reports about itself, never a label we invent.
+    model: str = ""
+    serial: str = ""
     # Parsed ??D* capability table: variable -> unit/min/max.  The only
     # identity source on firmwares that do not answer VE/LV/LS.
     data_table: dict = field(default_factory=dict)

@@ -14,7 +14,7 @@ from .models import (
 from .protocol import (
     build_setpoint, build_tare,
     DeviceRejectedError, gas_matches, infer_setpoint_decimals,
-    parse_data_table,
+    parse_data_table, parse_manufacturer,
     parse_control_variable, parse_setpoint_query, round_to_decimals,
     setpoint_tolerance,
 )
@@ -185,6 +185,18 @@ class Engine:
                 rows = self.bus.read_data_table(device)
                 snap.table_rows = list(rows)[:40]
                 table = parse_data_table(rows)
+                # GP07 puts the nameplate inside ??D*; 10v23 answers ??M*.
+                identity = parse_manufacturer(rows)
+                if not identity.get("model") or not identity.get("serial"):
+                    try:
+                        identity.update(parse_manufacturer(
+                            self.bus.read_manufacturer(device)))
+                    except Exception:
+                        pass
+                if identity.get("model"):
+                    snap.model = identity["model"]
+                if identity.get("serial"):
+                    snap.serial = identity["serial"]
                 snap.data_table = table
                 unit = (table.get("mass flow") or table.get("mass") or {}).get(
                     "unit", "")
@@ -267,6 +279,8 @@ class Engine:
             ) if frame.raw else (old.decimals if old else device.decimals),
             total=frame.total,
             data_table=dict(old.data_table) if old else {},
+            model=old.model if old else "",
+            serial=old.serial if old else "",
         )
 
     def _schedule_retry(self, device: DeviceConfig) -> None:
