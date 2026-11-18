@@ -258,9 +258,7 @@ class DiagnosticsDialog(QDialog):
         self.tare_btn.setEnabled(False)
         self.tare_btn.clicked.connect(self._start_tare)
         row.addWidget(self.tare_btn)
-        refresh = QPushButton("刷新")
-        refresh.clicked.connect(self.refresh)
-        row.addWidget(refresh)
+        # No refresh button: the window refreshes itself every second.
         return row
 
     def _start_link_check(self) -> None:

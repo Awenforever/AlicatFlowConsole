@@ -1079,7 +1079,7 @@ class SettingsDialog(QDialog):
 
         self.port_table = QTableWidget(len(self.cfg.ports), 6)
         self.port_table.setHorizontalHeaderLabels([
-            "ID", "COM 口（留空=自动匹配）", "波特率", "VID", "PID", "USB 序列号",
+            "ID", "COM 口", "波特率", "VID", "PID", "USB 序列号",
         ])
         self.port_table.verticalHeader().setVisible(False)
         for row, p in enumerate(self.cfg.ports):
@@ -1103,8 +1103,7 @@ class SettingsDialog(QDialog):
         ports_bar.addStretch(1)
         configured_box.addWidget(self.port_table)
         configured_box.addLayout(ports_bar)
-        configured_box.addWidget(QLabel(
-            "COM 留空 = 按 VID/PID/序列号自动匹配；波特率默认 19200。"))
+
         layout.addWidget(configured_card)
 
         # The system list is a table, not a text dump: one row per port reads
@@ -1124,8 +1123,7 @@ class SettingsDialog(QDialog):
             candidate_header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
         fit_table_height(self.port_candidates, 3)
 
-        detected_card, detected_box = self._card(
-            "系统检测到的串口", "选中一行，再点右侧按钮填进已配置串口")
+        detected_card, detected_box = self._card("系统检测到的串口")
         use_btn = QPushButton("用作选中串口的 COM")
         detected_bar = QHBoxLayout()
         detected_bar.addWidget(refresh)
