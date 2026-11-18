@@ -1472,15 +1472,20 @@ def _flow_visual(actual: float | None, setpoint: float | None,
         return "#98A2B3", 0.0, 0.0, "无数据", False, False
     af = max(0.0, min(1.0, actual / full_scale))
     sf = max(0.0, min(1.0, setpoint / full_scale))
-    if abs(setpoint) < 1e-12:
-        error_pct = abs(actual) / full_scale * 100.0
-    else:
-        error_pct = abs(actual - setpoint) / abs(setpoint) * 100.0
+    # A percentage of the setpoint alone is meaningless at small flows: 2 % of
+    # 0.05 slpm is 1 count, tighter than the sensor noise, so the card would
+    # never read 完美.  The band is therefore the larger of the relative
+    # tolerance and 0.5 % of full scale, which is the resolution the meter
+    # actually offers.
+    error = abs(actual - setpoint)
+    band = max(abs(setpoint) * tolerance_pct / 100.0, full_scale * 0.005)
+    wide = max(abs(setpoint) * max(8.0, tolerance_pct * 2) / 100.0,
+               full_scale * 0.02)
     if actual > full_scale:
         return "#C0322F", af, sf, "超出满量程", False, True
-    if error_pct <= tolerance_pct:
+    if error <= band:
         return device_color_hex, af, sf, "完美", True, False
-    if error_pct <= max(8.0, tolerance_pct * 2):
+    if error <= wide:
         return dim_color(device_color_hex), af, sf, "有偏差", False, False
     return "#C0322F", af, sf, "告警", False, True
 
