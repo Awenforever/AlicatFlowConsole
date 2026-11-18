@@ -29,7 +29,7 @@ from openpyxl.utils import get_column_letter
 
 from ..models import AppConfig, DeviceConfig, MappingConfig, PortConfig, WorkbookData
 from ..protocol import gas_matches
-from ..units import format_pressure
+from ..units import format_gauge, format_pressure
 from ..transport import list_serial_port_info
 from .components import ShiftWheelFilter, use_rounded_scrollbars
 from .icons import icon
@@ -376,7 +376,7 @@ def fit_table_height(table: QTableWidget, max_rows: int = 3) -> None:
 
 
 # Per-column widths so a 7-digit totalizer still fits in its cell.
-DASH_COLUMN_WIDTHS = (58, 84, 76, 68, 88, 92, 88, 104, 56, 58)
+DASH_COLUMN_WIDTHS = (52, 78, 74, 66, 84, 88, 96, 74, 50, 54, 58)
 
 
 class SettingsDialog(QDialog):
@@ -668,8 +668,8 @@ class SettingsDialog(QDialog):
         # The seven quantities the real meters expose (T1) are the point of this
         # dashboard; the static 满量程 and the Excel 来源列 duplicated the device
         # editor and the mapping tab, so they gave up their columns.
-        columns = ("设备", "Unit", "串口", "绝压", "温度", "体积流量",
-                   "质量流量", "设定值", "累计", "气体", "状态", "")
+        columns = ("设备", "Unit", "串口", "表压", "温度", "体积流量",
+                   "质量流量", "累计", "工作点", "气体", "状态", "延迟", "")
         # The header lives in a holder with the same margins as a device row,
         # otherwise its first (stretched) column is wider and every following
         # heading sits a few pixels off the values underneath it.
@@ -715,25 +715,12 @@ class SettingsDialog(QDialog):
         self._dash_remove_btn = remove
         return card
 
-    def showEvent(self, event) -> None:  # noqa: N802 (Qt naming)
-        super().showEvent(event)
-        # The dashboard shows live readings now, so it has to keep up with the
-        # poll loop while the window is open instead of freezing at open time.
-        timer = getattr(self, "_dash_timer", None)
-        if timer is None:
-            from PySide6.QtCore import QTimer
-
-            timer = QTimer(self)
-            timer.setInterval(1000)
-            timer.timeout.connect(self._refresh_dashboard)
-            self._dash_timer = timer
-        timer.start()
-
-    def closeEvent(self, event) -> None:  # noqa: N802 (Qt naming)
-        timer = getattr(self, "_dash_timer", None)
-        if timer is not None:
-            timer.stop()
-        super().closeEvent(event)
+    def refresh_live(self) -> None:
+        # Called by the main window on every snapshot batch: the dashboard is
+        # a view of the same data the cards show, so it must not run a clock
+        # of its own.
+        if self.isVisible():
+            self._refresh_dashboard()
 
     def _refresh_dashboard(self) -> None:
         while self._dash_rows_layout.count():
@@ -770,6 +757,22 @@ class SettingsDialog(QDialog):
             self._dash_rows.append(row_widget)
         total = table.rowCount()
         self._dash_remove_btn.setEnabled(total > 1)
+
+    # Work point and latency are the two extra facts worth a dashboard column:
+    # one says whether the sensor is being used in its trustworthy range, the
+    # other says whether the serial link is healthy.
+    def _fmt_workpoint(self, snap) -> str:
+        device = next((d for d in self.cfg.devices
+                       if d.id == getattr(snap, "device_id", "")), None)
+        full_scale = getattr(device, "full_scale", 0.0) if device else 0.0
+        if not full_scale or getattr(snap, "mass_flow", None) is None:
+            return "—"
+        return f"{abs(snap.mass_flow) / full_scale * 100:.0f}%"
+
+    @staticmethod
+    def _fmt_latency(snap) -> str:
+        value = getattr(snap, "latency_ms", None)
+        return f"{value:.0f} ms" if value else "—"
 
     @staticmethod
     def _dashboard_units(snap) -> dict[str, str]:
@@ -840,18 +843,19 @@ class SettingsDialog(QDialog):
         cells = (
             (text(4) or "?"),
             (text(3) or "—"),
-            format_pressure(getattr(snap, "pressure", None), "kPa"),
+            format_gauge(getattr(snap, "pressure", None),
+                         getattr(snap, "gauge_zero", None)),
             self._fmt_reading(getattr(snap, "temperature", None), 1, "°C"),
             self._fmt_reading(getattr(snap, "volumetric_flow", None), None,
                               units.get("volumetric", ""), require_unit=True),
             self._fmt_reading(getattr(snap, "mass_flow", None), None,
                               units.get("mass", ""), require_unit=True),
-            self._fmt_reading(getattr(snap, "setpoint", None), None,
-                              units.get("setpoint", ""), require_unit=True),
             self._fmt_reading(getattr(snap, "total", None), 1,
                               units.get("total", ""), require_unit=True),
+            self._fmt_workpoint(snap),
             (getattr(snap, "gas", "") or "—"),
             ("在线" if is_online else "离线"),
+            self._fmt_latency(snap),
         )
         for index, value in enumerate(cells):
             label = QLabel(str(value))

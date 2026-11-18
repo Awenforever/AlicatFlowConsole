@@ -6439,6 +6439,9 @@ class MainWindow(QMainWindow):
                     self._supply_log_seen.pop(device.id, None)
                 self._supply_warnings.pop(device.id, None)
         self._append_trends(snapshots, now)
+        dialog = getattr(self, "_settings_dialog", None)
+        if dialog is not None:
+            dialog.refresh_live()
         self._update_cards()
         self._refresh_row_states()
         self._update_connection_pill()
@@ -7632,7 +7635,12 @@ class MainWindow(QMainWindow):
                                 stats_provider=self._memory_summary,
                                 snapshot_for=self._last_snapshots.get)
         dialog.reset_buffers_requested.connect(self._reset_buffers)
-        if not dialog.exec():
+        self._settings_dialog = dialog
+        try:
+            accepted = dialog.exec()
+        finally:
+            self._settings_dialog = None
+        if not accepted:
             return
         self.cfg = dialog.cfg
         needs_reconnect = self._link_config_changed(before, self.cfg)
