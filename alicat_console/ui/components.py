@@ -47,6 +47,35 @@ class ElidedLabel(QLabel):
         super().setText(shown)
 
 
+class AdaptiveLabel(ElidedLabel):
+    """Keeps its natural width, but may shrink to nothing.
+
+    ElidedLabel alone reports 0 as its preferred width, so a row of them
+    collapses; a plain QLabel reports its text as a hard minimum, which pushes
+    the whole panel wider than the window.  This is the middle ground: the row
+    asks for what the text needs and gives it back first when space runs out.
+    """
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+
+    def sizeHint(self):  # noqa: N802 - Qt API
+        # ElidedLabel shortens its own text to the current width, so the base
+        # sizeHint describes whatever survived the last elide - at construction
+        # that is the empty string.  Ask the metrics about the full text
+        # instead, otherwise the row asks for zero width and the readings
+        # vanish.
+        metrics = self.fontMetrics()
+        width = metrics.horizontalAdvance(self.fullText())
+        return QSize(width, self.fontMetrics().height() + 2)
+
+    def minimumSizeHint(self):  # noqa: N802 - Qt API
+        hint = super().minimumSizeHint()
+        hint.setWidth(0)
+        return hint
+
+
 class Toast(QFrame):
     """Small transient confirmation card, docked above the status strip."""
 

@@ -65,7 +65,8 @@ from ..memory import sample as memory_sample
 from ..memory import write_diagnostics as write_memory_diagnostics
 from ..worker import EngineWorker
 from .components import (
-    ContextStrip, ElidedLabel, SectionHeader, ShiftWheelFilter,
+    AdaptiveLabel, ContextStrip, ElidedLabel, SectionHeader,
+    ShiftWheelFilter,
     SpotlightOverlay, StatusStrip, Toast, TooltipController, pill, set_pill,
     use_rounded_scrollbars,
 )
@@ -2692,24 +2693,21 @@ class DeviceCard(QFrame):
         temp_icon = QLabel()
         temp_icon.setPixmap(icon("thermometer", "#EF4444", 12).pixmap(12, 12))
         temp_icon.setFixedSize(13, 13)
-        self.temp_label = QLabel("—")
+        # ElidedLabel, not QLabel: a plain QLabel reports its text width as a
+        # minimum, which pushed the panel minimum wider than the window once a
+        # third reading joined this row.
+        self.temp_label = AdaptiveLabel("—")
         self.temp_label.setStyleSheet("font-size:11.8px; color:#667085;")
-        self.temp_label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         press_icon = QLabel()
         press_icon.setPixmap(icon("pressure", "#7C3AED", 12).pixmap(12, 12))
         press_icon.setFixedSize(13, 13)
-        self.pressure_label = QLabel("—")
+        self.pressure_label = AdaptiveLabel("—")
         self.pressure_label.setStyleSheet("font-size:11.8px; color:#667085;")
-        self.pressure_label.setSizePolicy(
-            QSizePolicy.Fixed, QSizePolicy.Preferred)
         wind_icon = QLabel()
         wind_icon.setPixmap(icon("wind", "#3B82F6", 12).pixmap(12, 12))
         wind_icon.setFixedSize(13, 13)
-        self.velocity_label = QLabel("—")
+        self.velocity_label = AdaptiveLabel("—")
         self.velocity_label.setStyleSheet("font-size:11.8px; color:#667085;")
-        self.velocity_label.setSizePolicy(
-            QSizePolicy.Fixed, QSizePolicy.Preferred
-        )
         top_meta.addWidget(temp_icon)
         top_meta.addWidget(self.temp_label)
         top_meta.addSpacing(10)
@@ -2893,17 +2891,17 @@ class DeviceCard(QFrame):
         temp_icon = QLabel()
         temp_icon.setPixmap(icon("thermometer", "#EF4444", 10).pixmap(10, 10))
         temp_icon.setFixedSize(11, 11)
-        self.temp_label = QLabel("—")
+        self.temp_label = AdaptiveLabel("—")
         self.temp_label.setStyleSheet("font-size:9.5px; color:#667085;")
         press_icon = QLabel()
         press_icon.setPixmap(icon("pressure", "#7C3AED", 10).pixmap(10, 10))
         press_icon.setFixedSize(11, 11)
-        self.pressure_label = QLabel("—")
+        self.pressure_label = AdaptiveLabel("—")
         self.pressure_label.setStyleSheet("font-size:9.5px; color:#667085;")
         wind_icon = QLabel()
         wind_icon.setPixmap(icon("wind", "#3B82F6", 10).pixmap(10, 10))
         wind_icon.setFixedSize(11, 11)
-        self.velocity_label = QLabel("—")
+        self.velocity_label = AdaptiveLabel("—")
         self.velocity_label.setStyleSheet("font-size:9.5px; color:#667085;")
         meta_row.addStretch(1)
         meta_row.addWidget(temp_icon)
@@ -3828,6 +3826,21 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"Alicat 多气体工况控制台 · v{__version__}")
         self.resize(1380, 900)
         self.setMinimumSize(1120, 700)
+        # A laptop panel is often smaller than 1380x900.  Ask for the design
+        # size, then clamp to what this screen actually offers, otherwise the
+        # right column and the status bar sit outside the visible area and the
+        # window looks broken rather than merely large.
+        from PySide6.QtGui import QGuiApplication
+
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            width = min(1380, available.width())
+            height = min(900, available.height())
+            self.setMinimumSize(min(1120, width), min(700, height))
+            self.resize(width, height)
+            self.move(available.x() + max(0, (available.width() - width) // 2),
+                      available.y() + max(0, (available.height() - height) // 2))
         self._source_shortcut = QShortcut(QKeySequence("Esc"), self)
         self._source_shortcut.activated.connect(self._cancel_source_pick)
         self._update_identity_ui()
@@ -4166,6 +4179,14 @@ class MainWindow(QMainWindow):
         self.device_search.addAction(icon("search", "#98A2B3", 14),
                                      QLineEdit.LeadingPosition)
         self.device_search.textChanged.connect(self._apply_device_filters)
+        # The filter row decides the panel minimum width.  Left at their
+        # natural size the three combos plus the placeholder asked for about
+        # 690 px, which the splitter could not honour next to the condition
+        # table; the row then overflowed and the search box fell off the panel.
+        for combo in (self.device_filter, self.status_filter, self.role_filter):
+            combo.setMinimumWidth(88)
+            combo.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.device_search.setMinimumWidth(72)
         frow.addWidget(self.device_search, 1)
         rv.addWidget(self.filter_bar)
 

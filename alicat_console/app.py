@@ -387,7 +387,10 @@ def main(argv: list[str] | None = None) -> int:
         read_only=args.read_only,
     )
     window._instance_lock = lock
-    window.show()
+    # The console is a full-desk tool: on a laptop panel the design width can
+    # exceed the screen, and a window hanging off the edge looks broken.  Open
+    # maximised so the window always matches what the screen actually offers.
+    window.showMaximized()
     if args.ui_smoke:
         return _run_ui_smoke(app, window, args.ui_smoke_output)
     code = app.exec()

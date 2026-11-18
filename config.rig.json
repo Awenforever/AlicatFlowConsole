@@ -110,7 +110,7 @@
   "ui_view_mode": "list",
   "ui_view_mode_manual": false,
   "ui_gauge_tolerance_pct": 2.0,
-  "ui_scan_confirmed": false,
+  "ui_scan_confirmed": true,
   "ui_trend_window_s": 60.0,
   "ui_sheet_columns": {}
 }
