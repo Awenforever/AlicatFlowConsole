@@ -437,7 +437,9 @@ class CardBoard(QWidget):
         # only scales well while the cell stays near its design width.
         if self.width() >= 940:
             return 3
-        return 2 if self.width() >= 440 else 1
+        # Never one per row: the board stays a board even when the panel is
+        # narrow, otherwise a single wide card hides the comparison.
+        return 2
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -2365,6 +2367,7 @@ class DeviceCard(QFrame):
     # card from the start, so an alarm never makes the list jump.  One line of
     # 9.5 px text needs 17; 18 rounds it and costs the list almost nothing.
     ALERT_RESERVE = 18
+    GRID_MIN_WIDTH = 280
     # Display-only pressure unit; the instrument always reports PSIA.
     pressure_unit = "PSIA"
     """Instrument channel card; list and grid share one data state."""
@@ -3033,7 +3036,11 @@ class DeviceCard(QFrame):
         layout = self.layout()
         hint = layout.sizeHint().height() if layout is not None else 0
         if self.is_grid:
-            self.setMinimumWidth(206)
+            # 280 px is what the bottom row needs when it carries all three
+            # readings (温度 / 绝压 / 流速): measured 258 px of text+icons plus
+            # the card's 22 px of horizontal margins.  Anything narrower clips
+            # the units off, which reads as a wrong number.
+            self.setMinimumWidth(self.GRID_MIN_WIDTH)
             self.setMaximumWidth(460)
             self._base_height = getattr(self, "_grid_height", 0) or max(160, hint)
             self.setFixedHeight(self._base_height)
