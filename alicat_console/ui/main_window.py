@@ -1917,11 +1917,23 @@ class FlowGauge(QWidget):
         font.setBold(True)
         painter.setFont(font)
         painter.setPen(QColor(self.tone_color()))
-        actual_text = _fmt_flow(self.actual)
-        # The reading block is anchored to the bottom of the dial box, so the
-        # unit line lines up with the full-scale label beside it.
+        # A negative reading keeps a reserved minus slot at the left of the
+        # number, so the digits stay put when the sign appears.
+        metrics = painter.fontMetrics()
+        sign_w = metrics.horizontalAdvance("-") + 2
+        negative = self.actual is not None and self.actual < 0
+        magnitude = abs(self.actual) if self.actual is not None else None
+        actual_text = _fmt_flow(magnitude)
+        block_w = sign_w + metrics.horizontalAdvance(actual_text)
+        block_left = (w - block_w) / 2.0
         unit_top = h - int(round(19 * self.scale))
-        painter.drawText(QRectF(0, unit_top - 30, w, 30),
+        if negative:
+            painter.setPen(QColor("#C0322F"))
+            painter.drawText(QRectF(block_left, unit_top - 30, sign_w, 30),
+                             Qt.AlignCenter, "-")
+            painter.setPen(QColor("#C0322F"))
+        painter.drawText(QRectF(block_left + sign_w, unit_top - 30,
+                                block_w - sign_w, 30),
                          Qt.AlignCenter, actual_text)
 
         font.setPointSizeF((9.5 if w < 250 else 10.5) * self.scale)
@@ -2751,8 +2763,21 @@ class DeviceCard(QFrame):
         )
         self.unit = QLabel(self.display_unit())
         self.unit.setStyleSheet("font-size:11.2px; color:#667085;")
+        # A negative reading keeps its digits and puts the sign above the
+        # unit, so the number never slides sideways when the sign appears.
+        self.actual_sign = QLabel("")
+        self.actual_sign.setFixedHeight(10)
+        self.actual_sign.setAlignment(Qt.AlignLeft | Qt.AlignBottom)
+        self.actual_sign.setStyleSheet(
+            "font-size:12px; font-weight:700; color:#C0322F; padding:0;")
+        unit_col = QVBoxLayout()
+        unit_col.setContentsMargins(0, 0, 0, 0)
+        unit_col.setSpacing(0)
+        unit_col.addWidget(self.actual_sign)
+        unit_col.addWidget(self.unit)
         actual_row.addWidget(self.actual)
-        actual_row.addWidget(self.unit, 0, Qt.AlignBottom)
+        actual_row.addLayout(unit_col)
+        actual_row.addStretch(0)
         actual_row.addStretch(1)
         value_col.addLayout(actual_row)
         value_col.setSizeConstraint(QLayout.SetMinimumSize)
@@ -3685,7 +3710,13 @@ class DeviceCard(QFrame):
         if isinstance(button, UnitButton) and button.text() != unit:
             button.setText(unit)
         self.setpoint_box.set_tone(state.status_tone)
-        self.actual.setText(_fmt(state.actual) if state.actual is not None else "—")
+        negative = state.actual is not None and state.actual < 0
+        shown = abs(state.actual) if negative else state.actual
+        self.actual.setText(_fmt(shown) if shown is not None else "—")
+        self.actual_sign.setText("-" if negative else "")
+        self.actual.setStyleSheet(
+            f"font-size:22px; font-weight:600; color:{'#C0322F' if negative else self.color};"
+            " font-family:'Cascadia Mono','Consolas',monospace;")
         spike = state.online and self._transient_spike(state)
         if spike and not getattr(self, "_spike_timer", None):
             # One timer, reused: it just clears the highlight after the spike
