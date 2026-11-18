@@ -223,6 +223,15 @@ class DiagnosticsDialog(QDialog):
         root.addLayout(self._build_header())
         root.addLayout(self._build_kpis())
         root.addWidget(self._build_tabs(), 1)
+        # The link-check result belongs in the window: a modal box opened
+        # behind this dialog, so pressing 链路自检 looked like it did
+        # nothing at all.
+        self.link_panel = QPlainTextEdit()
+        self.link_panel.setReadOnly(True)
+        self.link_panel.setFont(_mono_font(10))
+        self.link_panel.setVisible(False)
+        self.link_panel.setMaximumHeight(190)
+        root.addWidget(self.link_panel)
         root.addLayout(self._build_footer())
 
         self.timer = QTimer(self)
@@ -266,6 +275,8 @@ class DiagnosticsDialog(QDialog):
             return
         self.link_btn.setEnabled(False)
         self.link_btn.setText("自检中…")
+        self.link_panel.setPlainText("正在自检串口，约需 5-10 秒…")
+        self.link_panel.setVisible(True)
         self._link_thread = LinkCheckThread(self.cfg, self)
         self._link_thread.report_ready.connect(self._on_link_report)
         self._link_thread.finished.connect(self._on_link_done)
@@ -294,15 +305,10 @@ class DiagnosticsDialog(QDialog):
             text += f"\n\n报告已保存：{path}"
         except Exception:
             pass
-        dialog = QMessageBox(self)
-        dialog.setWindowTitle("链路自检")
-        dialog.setIcon(QMessageBox.Information if payload.get("ok")
-                       else QMessageBox.Warning)
-        dialog.setText("链路正常" if payload.get("ok")
-                       else "没有设备应答")
-        dialog.setDetailedText(text)
-        dialog.setInformativeText(text.splitlines()[0] if text else "")
-        dialog.exec()
+        self.link_panel.setPlainText(text)
+        self.link_panel.setVisible(True)
+        verdict = "全部正常" if payload.get("ok") else "有端口未通过"
+        self.summary.setText("链路自检：" + verdict)
 
     def _selected_device_id(self) -> str:
         table = getattr(self, "device_table", None)
