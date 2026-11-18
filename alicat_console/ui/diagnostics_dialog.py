@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Callable
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QPainter, QPen
 from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (
@@ -130,6 +130,51 @@ class PrimaryButton(QPushButton):
         self._paint(self.HOVER if self.underMouse() else self.NORMAL)
         super().mouseReleaseEvent(event)
 
+def format_link_report(payload: dict) -> str:
+    """Plain-text report a person can act on."""
+    lines = []
+    for port in payload.get("ports", []):
+        lines.append(f"{port['port_id']}（{port.get('resolved') or '未解析'}）")
+        if port.get("adapter"):
+            lines.append(f"  适配器：{port['adapter']}")
+        if port.get("error"):
+            lines.append(f"  打开失败：{port['error']}")
+        lines.append(f"  结论：{port['verdict']}")
+        lines.append(f"  被动监听：{port['listen_bytes']} 字节"
+                     + (f"  [{port['listen_hex']}]" if port.get("listen_hex") else ""))
+        for poll in port.get("polls", []):
+            ms = f"{poll['ms']} ms" if poll.get("ms") else "无应答"
+            detail = f"  [{poll['hex']}]" if poll.get("hex") else ""
+            if poll.get("error"):
+                detail = f"  错误：{poll['error']}"
+            lines.append(f"    Unit {poll['unit']}：{poll['bytes']} 字节，{ms}{detail}")
+        lines.append("")
+    if not payload.get("ok"):
+        lines.append("没有任何设备应答。适配器在、串口能打开、但收不到字节，"
+                     "问题在适配器之后：仪表电源、或仪表侧的串口线。")
+    return "\n".join(lines).strip()
+
+
+class LinkCheckThread(QThread):
+    """Run the serial self test off the UI thread: it takes several seconds."""
+
+    report_ready = Signal(object)
+
+    def __init__(self, cfg, parent=None):
+        super().__init__(parent)
+        self.cfg = cfg
+
+    def run(self) -> None:  # noqa: D401 - Qt entry point
+        try:
+            from ..linkcheck import link_check
+
+            payload = link_check(self.cfg)
+        except Exception as exc:  # never let a thread die silently
+            payload = {"ok": False, "ports": [],
+                       "error": f"{type(exc).__name__}: {exc}"}
+        self.report_ready.emit(payload)
+
+
 class DiagnosticsDialog(QDialog):
     """Live device/port/frame inspection with the fixes that are safe here."""
 
@@ -200,6 +245,12 @@ class DiagnosticsDialog(QDialog):
         self.repair_btn.setToolTip("重试连接，并把不存在的 COM 口换成系统里的对应端口")
         self.repair_btn.clicked.connect(self.auto_repair)
         row.addWidget(self.repair_btn)
+        self.link_btn = QPushButton("链路自检")
+        self.link_btn.setToolTip(
+            "逐个串口做底层体检：适配器身份、能否打开、被动监听、逐台轮询，"
+            "并把收到的字节以十六进制记录。")
+        self.link_btn.clicked.connect(self._start_link_check)
+        row.addWidget(self.link_btn)
         self.tare_btn = QPushButton("零点校验")
         self.tare_btn.setToolTip(
             "对选中的设备做一次调零（写 EEPROM）。需要零流量、设定值已归零，"
@@ -211,6 +262,49 @@ class DiagnosticsDialog(QDialog):
         refresh.clicked.connect(self.refresh)
         row.addWidget(refresh)
         return row
+
+    def _start_link_check(self) -> None:
+        if getattr(self, "_link_thread", None) is not None:
+            return
+        self.link_btn.setEnabled(False)
+        self.link_btn.setText("自检中…")
+        self._link_thread = LinkCheckThread(self.cfg, self)
+        self._link_thread.report_ready.connect(self._on_link_report)
+        self._link_thread.finished.connect(self._on_link_done)
+        self._link_thread.start()
+
+    def _on_link_done(self) -> None:
+        self.link_btn.setEnabled(True)
+        self.link_btn.setText("链路自检")
+        thread = getattr(self, "_link_thread", None)
+        self._link_thread = None
+        if thread is not None:
+            thread.deleteLater()
+
+    def _on_link_report(self, payload) -> None:
+        text = format_link_report(payload)
+        if payload.get("error"):
+            text += "\n\n自检本身出错：" + payload["error"]
+        # Keep the artefact: a report someone can paste into a ticket.
+        try:
+            from ..config import logs_dir
+            import json
+
+            path = logs_dir() / "link-check.json"
+            path.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                            encoding="utf-8")
+            text += f"\n\n报告已保存：{path}"
+        except Exception:
+            pass
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("链路自检")
+        dialog.setIcon(QMessageBox.Information if payload.get("ok")
+                       else QMessageBox.Warning)
+        dialog.setText("链路正常" if payload.get("ok")
+                       else "没有设备应答")
+        dialog.setDetailedText(text)
+        dialog.setInformativeText(text.splitlines()[0] if text else "")
+        dialog.exec()
 
     def _selected_device_id(self) -> str:
         table = getattr(self, "device_table", None)

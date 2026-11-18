@@ -290,6 +290,26 @@ def probe_hardware(config_file: str | None = None, output: str | None = None,
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result.get("ok") else 1
 
+def link_check_mode(config_file: str | None = None,
+                    output: str | None = None) -> int:
+    """Answer "why is nothing answering" with bytes, not guesses."""
+    import json
+
+    from .config import config_path
+    from .linkcheck import link_check
+
+    _setup_logging()
+    cfg = load_config(config_file)
+    payload = link_check(cfg)
+    payload["config"] = str(config_file or config_path())
+    out = Path(output) if output else (app_data_dir() / "logs" / "link-check.json")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                   encoding="utf-8")
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0 if payload.get("ok") else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Alicat multi-gas condition console")
     parser.add_argument("--demo", action="store_true", help="use simulated devices")
@@ -300,6 +320,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--self-test", action="store_true", help="run headless simulator test")
     parser.add_argument("--probe-hardware", action="store_true",
                         help="read-only probe of the real serial bus, then exit")
+    parser.add_argument("--link-check", action="store_true",
+                        help="serial link self test: adapter, open, listen, poll")
     parser.add_argument("--samples", type=int, default=10,
                         help="probe-hardware: how many poll rounds")
     parser.add_argument("--interval-ms", type=int, default=250,
@@ -315,6 +337,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.probe_hardware:
         return probe_hardware(args.config, args.output, args.samples,
                               args.interval_ms)
+    if args.link_check:
+        return link_check_mode(args.config, args.output)
 
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
     from PySide6.QtWidgets import QApplication
