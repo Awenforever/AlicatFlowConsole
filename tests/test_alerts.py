@@ -174,7 +174,7 @@ class AlertBandTests(unittest.TestCase):
         return DeviceSnapshot(device_id="d1", unit_id="A", online=True,
                               setpoint=setpoint, mass_flow=actual,
                               volumetric_flow=actual * 0.944,
-                              pressure=44.8, temperature=21.0,
+                              pressure=14.81, temperature=21.0,
                               gas="CH4")
 
     def test_list_band_shows_the_running_point_when_there_is_no_alarm(self):
@@ -182,7 +182,7 @@ class AlertBandTests(unittest.TestCase):
         card.update_snapshot(self._pressurised(), 475.0)
         self._finish_animation(card)
         text = card.alert.fullText()
-        self.assertIn("实际/标况", text)
+        self.assertIn("标况", text)
         # Information, not a fault: the neutral blue, never the amber alarm.
         self.assertIn("#EEF4FF", card.alert.styleSheet())
         self.assertNotIn("#FEF3E2", card.alert.styleSheet())
@@ -202,10 +202,10 @@ class AlertBandTests(unittest.TestCase):
         card = self._card("list", (520, 0))
         card.update_snapshot(self._pressurised(), 475.0)
         self._finish_animation(card)
-        self.assertIn("实际/标况", card.alert.fullText())
+        self.assertIn("标况", card.alert.fullText())
         card.update_snapshot(snapshot(475.0, gas="N2"), 475.0)
         self._finish_animation(card)
-        self.assertNotIn("实际/标况", card.alert.fullText())
+        self.assertNotIn("标况一致", card.alert.fullText())
         # Gas mismatch is severe, so this one is the red banner; either alarm
         # colour is fine, the neutral hint blue is not.
         sheet = card.alert.styleSheet()

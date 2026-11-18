@@ -3509,10 +3509,11 @@ class DeviceCard(QFrame):
             self._animate_alert(False)
         severe = state.status_tone == "error"
         if hint_text and not has_alert:
-            # Neutral: this is information about the running point, not a fault.
+            warning = bool(getattr(state, "physics_warning", False))
             self.alert.setStyleSheet(
-                "background:#EEF4FF; color:#316CF4;"
-                " border-radius:6px; padding:0px 7px; font-size:9.5px;"
+                ("background:#FEF3E2; color:#B54708;" if warning
+                 else "background:#EEF4FF; color:#316CF4;")
+                + " border-radius:6px; padding:0px 7px; font-size:9.5px;"
             )
         else:
             self.alert.setStyleSheet(

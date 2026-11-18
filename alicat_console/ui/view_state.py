@@ -130,6 +130,8 @@ class DeviceViewState:
     stale: bool = False
     # Derived physics for the card's reserved strip (empty when not flowing).
     physics_hint: str = ""
+    # True when the strip carries a problem, not just information.
+    physics_warning: bool = False
 
 
 def build_device_view_state(device: DeviceConfig,
@@ -230,7 +232,7 @@ def build_device_view_state(device: DeviceConfig,
             mass_entry.get("unit", "") or device.unit,
             volumetric_entry.get("unit", ""),
         )
-        hint = physics_hint(
+        hint, hint_warning = physics_hint(
             snap.gas or device.gas or "", snap.mass_flow, snap.volumetric_flow,
             snap.pressure, snap.temperature, device.pipe_diameter_mm,
             device.full_scale,
@@ -238,6 +240,8 @@ def build_device_view_state(device: DeviceConfig,
                          device.pipe_diameter_mm),
             unit_pair=pair,
         )
+    else:
+        hint_warning = False
     return DeviceViewState(
         device_id=device.id, role=role, role_label=ROLE_LABELS[role],
         online=bool(snap.online), connection=(
@@ -253,6 +257,7 @@ def build_device_view_state(device: DeviceConfig,
                       if supply_warning is not None else ""),
         supply_warning=supply_warning,
         physics_hint=hint,
+        physics_warning=hint_warning,
     )
 
 
