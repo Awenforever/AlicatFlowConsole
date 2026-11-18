@@ -10,7 +10,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..models import Condition, DeviceConfig, DeviceSnapshot
-from ..physics import flow_unit_pair, physics_hint
+from ..physics import (flow_unit_pair, noise_pct, physics_hint,
+                       workpoint_pct)
 from ..protocol import gas_matches
 
 
@@ -134,12 +135,19 @@ class DeviceViewState:
     physics_warning: bool = False
 
 
+# A reading this far off mid-range is worth mentioning once, quietly.
+WORKPOINT_LOW_PCT = 5.0
+WORKPOINT_HIGH_PCT = 95.0
+NOISE_WARN_PCT = 1.0
+
+
 def build_device_view_state(device: DeviceConfig,
                             snap: DeviceSnapshot | None,
                             target: float | None = None,
                             supply_warning=None,
                             tolerance_pct: float = 2.0,
-                            settle: str = "") -> DeviceViewState:
+                            settle: str = "",
+                            recent: list[float] | None = None) -> DeviceViewState:
     """Build one state object for both cards without changing core math."""
     role = (device.role or "unknown").strip().lower()
     if role not in ROLE_LABELS:
@@ -222,7 +230,25 @@ def build_device_view_state(device: DeviceConfig,
             text = f"流量异常 {dev:.0f}%"
         else:
             text = "在线"
+    warnings: list[str] = []
     hint = ""
+    if snap.online:
+        # Two readings decide whether a number can be trusted at all: where it
+        # sits in the range, and how much it wobbles.  Both stay silent while
+        # they are fine, so the strip is not permanently occupied.
+        point = workpoint_pct(snap.mass_flow, device.full_scale)
+        flowing = point is not None and point > 0.05
+        if flowing and point < WORKPOINT_LOW_PCT:
+            warnings.append(f"工作点 {point:.0f}%FS 偏低")
+        elif flowing and point > WORKPOINT_HIGH_PCT:
+            warnings.append(f"工作点 {point:.0f}%FS 偏高")
+        spread = noise_pct(recent or [], device.full_scale)
+        if flowing and spread is not None and spread > NOISE_WARN_PCT:
+            warnings.append(f"波动 ±{spread:.1f}%FS")
+        if flowing and device.pipe_diameter_mm <= 0:
+            # The bore cannot be guessed; without it velocity, Reynolds and
+            # Mach are simply unavailable.
+            warnings.append("需填管径")
     if snap.online:
         table = getattr(snap, "data_table", None) or {}
         volumetric_entry = (table.get("volumetric") or table.get("volu flow")
@@ -242,6 +268,10 @@ def build_device_view_state(device: DeviceConfig,
         )
     else:
         hint_warning = False
+    if warnings:
+        # Warnings outrank the running-point note: they change what the reading
+        # means, the note only describes it.
+        hint = " · ".join(warnings + ([hint] if hint else []))
     return DeviceViewState(
         device_id=device.id, role=role, role_label=ROLE_LABELS[role],
         online=bool(snap.online), connection=(
@@ -257,7 +287,7 @@ def build_device_view_state(device: DeviceConfig,
                       if supply_warning is not None else ""),
         supply_warning=supply_warning,
         physics_hint=hint,
-        physics_warning=hint_warning,
+        physics_warning=bool(warnings) or hint_warning,
     )
 
 

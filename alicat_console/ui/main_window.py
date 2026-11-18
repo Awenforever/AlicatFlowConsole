@@ -3063,6 +3063,7 @@ class DeviceCard(QFrame):
             return
         self._trend_stamp = stamp
         if history and isinstance(history[0], TrendPoint):
+            self._history = list(history)
             self.trend.set_history(history)
             return
         points = []
@@ -3075,6 +3076,7 @@ class DeviceCard(QFrame):
                                          actual is not None))
             elif len(entry) >= 2:
                 points.append(TrendPoint(float(entry[0]), entry[1], None))
+        self._history = points
         self.trend.set_history(points)
 
     def _set_source_icon(self, active: bool = False) -> None:
@@ -3384,9 +3386,13 @@ class DeviceCard(QFrame):
             deviation_pct(self.device, snap) if snap is not None else None,
             self.tolerance_pct,
         )
+        history = getattr(self, "_history", None) or ()
+        recent = [getattr(point, "actual", None) for point in history
+                  if getattr(point, "online", True)][-40:]
+        recent = [value for value in recent if value is not None]
         state = build_device_view_state(
             self.device, snap, target, supply_warning, self.tolerance_pct,
-            settle=phase,
+            settle=phase, recent=recent,
         )
         # The instrument's own nameplate rides along in the tooltip, so the
         # card can stay short without hiding what the device really is.
@@ -6306,6 +6312,23 @@ class MainWindow(QMainWindow):
                     "INFO",
                     f"{device.label}: 自动识别设定精度为 {device.decimals} 位小数。",
                 )
+            # Tell the operator where to fix a missing bore, once per session,
+            # instead of nagging on every poll.
+            if snap and snap.online and device.pipe_diameter_mm <= 0:
+                noticed = getattr(self, "_bore_noticed", None)
+                if noticed is None:
+                    noticed = self._bore_noticed = set()
+                if device.id not in noticed:
+                    flowing = (snap.mass_flow is not None
+                               and device.full_scale > 0
+                               and abs(snap.mass_flow) > 0.005 * device.full_scale)
+                    if flowing:
+                        noticed.add(device.id)
+                        self._append_log(
+                            "INFO",
+                            f"{device.label}: 管径未配置，流速/雷诺数暂不可用；"
+                            "在设备设置（齿轮）→ 管径 mm 填写内径后自动启用。",
+                        )
             if not snap or not snap.online:
                 self.supply_monitor.reset(device.id)
                 warning = None

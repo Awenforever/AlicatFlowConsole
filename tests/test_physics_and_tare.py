@@ -104,9 +104,11 @@ class PhysicsTests(unittest.TestCase):
         self.assertEqual(flow_unit_pair("SCCM", ""), "")
         self.assertEqual(flow_unit_pair("SCCM", "SCCM"), "SCCM")
 
-    def test_hint_mentions_the_missing_bore_only_alongside_real_numbers(self):
+    def test_hint_leaves_the_missing_bore_to_the_caller(self):
+        # The card reports a missing bore as its own warning; the hint must not
+        # repeat it, or the one line says the same thing twice.
         hint, _ = physics_hint("CH4", 5.0, 4.7, 14.81, 18.2, 0.0, 500.0, None)
-        self.assertIn("管径未配置", hint)
+        self.assertNotIn("管径", hint)
         self.assertIn("标况", hint)
 
 

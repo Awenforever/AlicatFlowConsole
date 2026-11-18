@@ -19,6 +19,9 @@ APP = QApplication.instance() or QApplication([])
 DEVICE = DeviceConfig(
     id="d1", label="CH4 主路", gas="CH4", unit="SCCM", full_scale=500.0,
     decimals=3, unit_id="A", port_id="COM9", role="fuel",
+    # A bore is part of a real channel; without it the card (correctly)
+    # reports that velocity and Reynolds cannot be computed.
+    pipe_diameter_mm=3.18,
 )
 
 
