@@ -97,3 +97,19 @@ def format_gauge(value_psia: float | None,
     if abs(delta_kpa) < 0.05:
         return "0.0 kPa"
     return f"{delta_kpa:+.1f} kPa"
+
+def split_gauge(value_psia: float | None,
+                zero_psia: float | None) -> tuple[str, str]:
+    """Return (sign, "123.4 kPa") so the sign can hold its own column.
+
+    A gauge reading crosses zero often - vented, pressurised, pumped down -
+    and a sign that appears and disappears shifts every digit after it.  The
+    caller renders the sign in a fixed-width slot instead.
+    """
+    if value_psia is None or zero_psia is None:
+        return "", "—"
+    delta_kpa = (value_psia - zero_psia) * PSI_TO_KPA
+    if abs(delta_kpa) < 0.05:
+        return "", "0.0 kPa"
+    sign = "+" if delta_kpa > 0 else "-"
+    return sign, f"{abs(delta_kpa):.1f} kPa"

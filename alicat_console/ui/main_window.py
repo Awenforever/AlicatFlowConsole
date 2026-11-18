@@ -2701,6 +2701,12 @@ class DeviceCard(QFrame):
         press_icon = QLabel()
         press_icon.setPixmap(icon("pressure", "#7C3AED", 12).pixmap(12, 12))
         press_icon.setFixedSize(13, 13)
+        # The sign owns a fixed slot: a gauge reading crosses zero often, and
+        # letting the sign come and go would shift every digit behind it.
+        self.pressure_sign = QLabel("")
+        self.pressure_sign.setFixedWidth(8)
+        self.pressure_sign.setStyleSheet(
+            "font-size:11.8px; color:#B54708; font-weight:600;")
         self.pressure_label = AdaptiveLabel("—")
         self.pressure_label.setStyleSheet("font-size:11.8px; color:#667085;")
         wind_icon = QLabel()
@@ -2712,6 +2718,7 @@ class DeviceCard(QFrame):
         top_meta.addWidget(self.temp_label)
         top_meta.addSpacing(10)
         top_meta.addWidget(press_icon)
+        top_meta.addWidget(self.pressure_sign)
         top_meta.addWidget(self.pressure_label)
         top_meta.addSpacing(10)
         top_meta.addWidget(wind_icon)
@@ -2896,6 +2903,10 @@ class DeviceCard(QFrame):
         press_icon = QLabel()
         press_icon.setPixmap(icon("pressure", "#7C3AED", 10).pixmap(10, 10))
         press_icon.setFixedSize(11, 11)
+        self.pressure_sign = QLabel("")
+        self.pressure_sign.setFixedWidth(7)
+        self.pressure_sign.setStyleSheet(
+            "font-size:9.5px; color:#B54708; font-weight:600;")
         self.pressure_label = AdaptiveLabel("—")
         self.pressure_label.setStyleSheet("font-size:9.5px; color:#667085;")
         wind_icon = QLabel()
@@ -2908,6 +2919,7 @@ class DeviceCard(QFrame):
         meta_row.addWidget(self.temp_label)
         meta_row.addSpacing(6)
         meta_row.addWidget(press_icon)
+        meta_row.addWidget(self.pressure_sign)
         meta_row.addWidget(self.pressure_label)
         meta_row.addSpacing(6)
         meta_row.addWidget(wind_icon)
@@ -3580,6 +3592,7 @@ class DeviceCard(QFrame):
         )
         # The row carries gauge pressure: absolute minus the zero captured at
         # start-up.  The absolute reading stays one hover away.
+        self.pressure_sign.setText(getattr(state, "gauge_sign", ""))
         self.pressure_label.setText(state.gauge_text or "—")
         self.pressure_label.setToolTip(
             f"绝压 {state.absolute_text}\n"
@@ -3706,6 +3719,7 @@ class DeviceCard(QFrame):
         )
         # The row carries gauge pressure: absolute minus the zero captured at
         # start-up.  The absolute reading stays one hover away.
+        self.pressure_sign.setText(getattr(state, "gauge_sign", ""))
         self.pressure_label.setText(state.gauge_text or "—")
         self.pressure_label.setToolTip(
             f"绝压 {state.absolute_text}\n"

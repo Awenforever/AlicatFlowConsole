@@ -12,7 +12,7 @@ from typing import Any
 from ..models import Condition, DeviceConfig, DeviceSnapshot
 from ..physics import (flow_unit_pair, noise_pct, physics_hint,
                        workpoint_pct)
-from ..units import format_gauge, format_pressure
+from ..units import format_gauge, format_pressure, split_gauge
 from ..protocol import gas_matches
 
 
@@ -137,6 +137,7 @@ class DeviceViewState:
     # Gauge pressure (kPa, against the captured zero) and the absolute reading
     # that goes in the tooltip.
     gauge_text: str = ""
+    gauge_sign: str = ""
     absolute_text: str = ""
 
 
@@ -273,6 +274,7 @@ def build_device_view_state(device: DeviceConfig,
         )
     else:
         hint_warning = False
+    gauge_sign, gauge_value = split_gauge(snap.pressure, snap.gauge_zero)
     gauge_text = format_gauge(snap.pressure, snap.gauge_zero)
     absolute_text = format_pressure(snap.pressure, "kPa")
     if warnings:
@@ -295,7 +297,8 @@ def build_device_view_state(device: DeviceConfig,
         supply_warning=supply_warning,
         physics_hint=hint,
         physics_warning=bool(warnings) or hint_warning,
-        gauge_text=gauge_text,
+        gauge_text=gauge_value,
+        gauge_sign=gauge_sign,
         absolute_text=absolute_text,
     )
 
