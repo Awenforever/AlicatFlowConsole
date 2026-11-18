@@ -42,12 +42,16 @@ class FormatGaugeTests(unittest.TestCase):
 class GaugeOnCardTests(unittest.TestCase):
     def test_state_carries_both_pressures(self):
         state = build_device_view_state(device(), snapshot(44.81, 14.81))
-        self.assertEqual(state.gauge_text, "+206.8 kPa")
+        # The card renders the sign in its own slot, so the text carries the
+        # magnitude only and gauge_sign carries the sign.
+        self.assertEqual(state.gauge_text, "206.8 kPa")
+        self.assertEqual(state.gauge_sign, "+")
         self.assertEqual(state.absolute_text, f"{44.81 * PSI_TO_KPA:.1f} kPa")
 
     def test_without_a_zero_only_the_absolute_is_known(self):
         state = build_device_view_state(device(), snapshot(14.81, None))
         self.assertEqual(state.gauge_text, "\u2014")
+        self.assertEqual(state.gauge_sign, "")
         self.assertIn("kPa", state.absolute_text)
 
 
