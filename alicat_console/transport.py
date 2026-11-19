@@ -22,7 +22,7 @@ from .models import PortConfig
 
 RawLogger = Callable[[str, str], None]
 _READ_ONLY_COMMAND = re.compile(
-    r"^[A-Z](?:VE|LV|LS|\?\?D\*|\?\?M\*)?$", re.IGNORECASE
+    r"^[A-Z](?:VE|LV|LS|\?\?D\*|\?\?M\*|\$\$R\d{1,3})?$", re.IGNORECASE
 )
 
 

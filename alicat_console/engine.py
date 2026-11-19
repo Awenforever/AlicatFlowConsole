@@ -251,12 +251,18 @@ class Engine:
             return snap
         except Exception as exc:
             latency = (time.monotonic() - t0) * 1000.0
+            # Carry what the device already told us: the nameplate, the
+            # table, the totalizer and the zero survive a dropout, so the
+            # card keeps showing them instead of falling back to dashes.
             snap = DeviceSnapshot(
                 device_id=device.id, unit_id=device.unit_id, online=False,
                 error=str(exc), latency_ms=latency,
                 firmware=old.firmware, control_variable=old.control_variable,
                 unit_label=old.unit_label, decimals=old.decimals,
                 retry_count=old.retry_count, next_retry_s=old.next_retry_s,
+                model=old.model, serial=old.serial,
+                data_table=old.data_table, table_rows=old.table_rows,
+                total=old.total, gauge_zero=old.gauge_zero,
             )
             self.snapshots[device.id] = snap
             if warnings is not None:
@@ -295,6 +301,11 @@ class Engine:
         )
 
     ZERO_WINDOW_S = 8.0
+    # Absolute pressure a vented rig can plausibly sit at: sea level to
+    # roughly 1500 m, with weather on top.  A reading outside it means the
+    # rig is not at ambient and must not become the gauge reference.
+    AMBIENT_MIN_KPA = 80.0
+    AMBIENT_MAX_KPA = 110.0
 
     def _capture_zero(self, device_id: str,
                       pressure: float | None) -> float | None:
@@ -323,6 +334,21 @@ class Engine:
         # very first reading.
         if len(window) >= 2 and (now - started >= self.ZERO_WINDOW_S
                                  or len(window) >= 60):
+            kpa = mean * 6.894757
+            if not (self.AMBIENT_MIN_KPA <= kpa <= self.AMBIENT_MAX_KPA):
+                # A rig that is already pressurised or pumped down at
+                # start-up would otherwise have that pressure frozen in as
+                # "ambient", offsetting every gauge value for the session.
+                self._zero_pressure[device_id] = None
+                self._log(
+                    "WARN",
+                    f"{device_id}: 启动读数 {mean:.3f} PSIA（{kpa:.1f} kPa）"
+                    f"不在大气压 {self.AMBIENT_MIN_KPA:.0f}–"
+                    f"{self.AMBIENT_MAX_KPA:.0f} kPa 范围内，本次不采用为"
+                    "零点；表压显示 —。若台架启动时已带压或已抽真空，"
+                    "这是预期行为。",
+                )
+                return None
             self._zero_pressure[device_id] = mean
             spread = max(window) - min(window)
             elapsed = now - started

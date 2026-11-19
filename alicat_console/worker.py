@@ -257,7 +257,9 @@ class EngineWorker(QThread):
         except Exception as exc:
             self.log.emit("WARN", f"轮询异常：{exc}")
             return
-        self.session.event("DEBUG", "轮询")
+        # No event row per poll: it wrote 4.4 rows a second into the
+        # file operators are asked to send us, burying the real events.
+        self._poll_count = getattr(self, "_poll_count", 0) + 1
         for snap in snaps:
             self.session.measurement(self._current_condition, snap)
         self.snapshots_changed.emit(snaps)

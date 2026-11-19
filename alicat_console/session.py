@@ -50,12 +50,20 @@ class SessionLogger:
                 "command", "frame",
             ],
         )
+        self._measurement_fields = list(self._measurement_writer.fieldnames)
         self._event_writer.writeheader()
         self._measurement_writer.writeheader()
         self._apply_writer.writeheader()
         self._events.flush()
         self._apply.flush()
         self._closed = False
+        # A week-long run used to produce gigabytes: measurements grow at
+        # ~60 KB/min and raw frames at ~110 KB/min.  Each file rolls to
+        # .1 and then .2 instead of growing without a ceiling.
+        self.MAX_MEASUREMENT_BYTES = 100 * 1024 * 1024
+        self.MAX_RAW_BYTES = 50 * 1024 * 1024
+        self.MAX_EVENT_BYTES = 20 * 1024 * 1024
+        self._rolled = {"measurements": 0, "raw": 0, "events": 0}
 
     def event(self, level: str, message: str, condition: str = "",
               device: str = "") -> None:
@@ -81,6 +89,36 @@ class SessionLogger:
             self._ui.write(line + "\n")
             self._ui.flush()
 
+    def _roll_measurements(self) -> None:
+        if self._measurements.tell() < self.MAX_MEASUREMENT_BYTES:
+            return
+        self._rotate(self._measurements, self.measurements_path, "measurements")
+        self._measurements = self.measurements_path.open(
+            "w", newline="", encoding="utf-8-sig")
+        self._measurement_writer = csv.DictWriter(
+            self._measurements, fieldnames=self._measurement_fields)
+        self._measurement_writer.writeheader()
+
+    def _roll_raw(self) -> None:
+        if self._raw.tell() < self.MAX_RAW_BYTES:
+            return
+        self._rotate(self._raw, self.raw_path, "raw")
+        self._raw = self.raw_path.open("w", encoding="utf-8")
+
+    def _rotate(self, handle, path: Path, kind: str) -> None:
+        generation = self._rolled.get(kind, 0) + 1
+        self._rolled[kind] = generation
+        self.KEEP_GENERATIONS = 3
+        try:
+            handle.close()
+            path.replace(path.with_name(f"{path.stem}.{generation}{path.suffix}"))
+            stale = generation - self.KEEP_GENERATIONS
+            if stale > 0:
+                old_file = path.with_name(f"{path.stem}.{stale}{path.suffix}")
+                if old_file.exists():
+                    old_file.unlink()
+        except Exception:
+            pass
     def apply_result(self, result: ApplyResult) -> None:
         """Clean run log: one row per device for each applied condition."""
         with self._lock:
@@ -116,6 +154,7 @@ class SessionLogger:
         with self._lock:
             if self._closed:
                 return
+            self._roll_measurements()
             self._measurement_writer.writerow({
                 "timestamp": datetime.now().isoformat(timespec="milliseconds"),
                 "condition": condition,
@@ -138,6 +177,7 @@ class SessionLogger:
         with self._lock:
             if self._closed:
                 return
+            self._roll_raw()
             self._raw.write(
                 f"{datetime.now().isoformat(timespec='milliseconds')} "
                 f"[{port_id}] {direction} {text!r}\n"

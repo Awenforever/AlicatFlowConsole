@@ -7790,14 +7790,7 @@ class MainWindow(QMainWindow):
         self._update_actions()
 
     def _balance_splitter(self) -> None:
-        """Give the device column a fixed share of the width.
-
-        Maximising redistributes the extra width by stretch factor, so a
-        window grown from 1380 to 1536 left the right column at its
-        minimum and the cards ran past the window edge.  Setting the
-        sizes once, proportional to the width, keeps both columns usable
-        on every screen.
-        """
+        """Give the device column a fixed share of the width."""
         if getattr(self, "_splitter_dragged", False):
             return
         split = getattr(self, "main_split", None)
@@ -7808,57 +7801,23 @@ class MainWindow(QMainWindow):
             return
         self._split_balanced_width = width
         left = int(width * 0.52)
-        # setSizes emits splitterMoved, which would otherwise be read as a
-        # user drag and disable the balance for the rest of the session.
         self._balancing = True
         try:
             split.setSizes([left, max(1, width - left)])
         finally:
             self._balancing = False
-    def _log_geometry_once(self) -> None:
-        """One line of geometry facts, so a clipped panel can be explained
-        from the log instead of guessed at."""
-        if getattr(self, "_geometry_logged", False):
-            return
-        self._geometry_logged = True
-        split = getattr(self, "main_split", None)
-        sizes = split.sizes() if split is not None else []
-        panels = []
-        if split is not None:
-            for index in range(split.count()):
-                widget = split.widget(index)
-                panels.append(
-                    f"{widget.__class__.__name__}:{widget.width()}"
-                    f"/min{widget.minimumSizeHint().width()}")
-        screen = self.screen()
-        geometry = screen.geometry() if screen is not None else None
-        central = self.centralWidget()
-        dpr = self.devicePixelRatioF()
-        self._append_log(
-            "INFO",
-            f"窗口 {self.width()}x{self.height()} @{self.x()},{self.y()} "
-            f"DPR{dpr:.2f} 屏幕 {geometry.width() if geometry else 0}x"
-            f"{geometry.height() if geometry else 0} 中央 "
-            f"{central.width() if central else 0} 分栏 {sizes} 面板 "
-            + " ".join(panels),
-        )
 
     def _note_splitter_drag(self, *_args) -> None:
         """A hand-set ratio wins over the automatic balance."""
         if getattr(self, "_balancing", False):
             return
         self._splitter_dragged = True
+
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
         QTimer.singleShot(0, self._balance_splitter)
         QTimer.singleShot(400, self._balance_splitter)
         QTimer.singleShot(900, self._balance_splitter)
-        QTimer.singleShot(400, self._log_geometry_once)
-
-    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
-        super().showEvent(event)
-        QTimer.singleShot(0, self._balance_splitter)
-        QTimer.singleShot(400, self._log_geometry_once)
     def show_help(self) -> None:
         from .help_dialog import HelpDialog
 

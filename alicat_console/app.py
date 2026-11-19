@@ -51,7 +51,7 @@ def _setup_logging() -> Path:
     log_dir = app_data_dir() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     path = log_dir / "app.log"
-    handlers: list[logging.Handler] = [logging.FileHandler(path, encoding="utf-8")]
+    handlers: list[logging.Handler] = [logging.FileHandler(path, encoding="utf-8-sig")]
     if sys.stderr is not None:
         handlers.append(logging.StreamHandler(sys.stderr))
     logging.basicConfig(
@@ -452,10 +452,50 @@ def main(argv: list[str] | None = None) -> int:
     window.showMaximized()
     if args.ui_smoke:
         return _run_ui_smoke(app, window, args.ui_smoke_output)
+    # A support bundle without the config and the version cannot be
+    # reasoned about; session.json is what makes the folder self-describing.
+    _write_session_meta(window, cfg)
     code = app.exec()
     window.session.close()
     return int(code)
 
+
+def _write_session_meta(window, cfg) -> None:
+    """Record what a later reader needs to interpret this session."""
+    import platform
+
+    session = getattr(window, "session", None)
+    if session is None:
+        return
+    from . import __version__
+
+    meta = {
+        "app": "AlicatFlowConsole",
+        "version": __version__,
+        "started": datetime.now().isoformat(timespec="seconds"),
+        "python": platform.python_version(),
+        "windows": platform.platform(),
+        "config_path": str(config_path()),
+        "read_only": bool(getattr(window, "read_only", False)),
+        "demo": bool(getattr(window, "demo", False)),
+        "ports": [
+            {"id": p.id, "port": p.port, "baud": p.baud,
+             "vid": p.vid, "pid": p.pid, "serial": p.serial_number}
+            for p in cfg.ports
+        ],
+        "devices": [
+            {"id": d.id, "label": d.label, "unit_id": d.unit_id,
+             "port_id": d.port_id, "gas": d.gas, "unit": d.unit,
+             "full_scale": d.full_scale,
+             "pipe_diameter_mm": d.pipe_diameter_mm}
+            for d in cfg.devices
+        ],
+        "poll_interval_ms": cfg.safety.poll_interval_ms,
+    }
+    try:
+        session.write_session_meta(meta)
+    except Exception:
+        pass
 
 def _run_ui_smoke(app, window, output: str | None = None) -> int:
     import time
