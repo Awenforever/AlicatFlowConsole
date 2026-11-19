@@ -269,16 +269,7 @@ POPUP_STYLE = """
     }
 """ + TOOLTIP_QSS
 
-GLASS_STYLE = """
-    # Any hint that still goes through Qt's own tooltip must look like the
-    # flat popup, not like a dark OS bubble: MainWindow swaps the application
-    # stylesheet for GLASS_STYLE, so the rule has to live here as well.
-    QToolTip {
-        background-color: #FFFFFF; color: #344054;
-        border: 1px solid #DDE3EC; border-radius: 6px;
-        padding: 2px 6px; margin: 0px; font-size: 11px;
-    }
-    * { font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; }
+GLASS_STYLE = """    * { font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; }
     QMainWindow { background: #F5F7FA; }
     QWidget#root { background: #F5F7FA; }
 
