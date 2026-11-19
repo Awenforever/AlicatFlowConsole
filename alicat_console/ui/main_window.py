@@ -399,6 +399,19 @@ class CardBoard(QWidget):
     DESIGN_W = 300.0
     DESIGN_H = 222.0
     GRID_GAP = 8
+    GRID_COLS = 2
+    GRID_CARD_MIN = 240.0
+    GRID_CARD_MAX = 392.0
+    # The same width at which a list row stops being comfortable: grid cannot
+    # grow past CARD_MAX and list cannot shrink below this, so the two rules
+    # meet at one threshold instead of fighting each other.
+    @classmethod
+    def switch_width(cls) -> float:
+        return cls.GRID_COLS * cls.GRID_CARD_MAX + (cls.GRID_COLS - 1) * cls.GRID_GAP
+
+    @classmethod
+    def grid_min_width(cls) -> float:
+        return cls.GRID_COLS * cls.GRID_CARD_MIN + (cls.GRID_COLS - 1) * cls.GRID_GAP
 
     order_changed = Signal(list)
 
@@ -441,19 +454,9 @@ class CardBoard(QWidget):
         self._grid_relayout.timeout.connect(self._apply_pending_columns)
 
     def _columns(self) -> int:
-        if self.mode != "grid":
-            return 1
-        # Keep the cell near the design width: 2 columns as soon as there is
-        # room, then one more for every ~640 px, so a wide panel shows more
-        # tiles instead of inflating two of them.
-        width = self.width()
-        if width >= 2000:
-            return 5
-        if width >= 1500:
-            return 4
-        if width >= 940:
-            return 3
-        return 2 if width >= 440 else 1
+        # Two columns, always: the tile grows until it hits its maximum, and
+        # the panel switches to the list before the tile would have to stop.
+        return self.GRID_COLS if self.mode == "grid" else 1
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -474,10 +477,11 @@ class CardBoard(QWidget):
         """Keep every tile at the design aspect ratio, at the cell's scale."""
         gap = self.GRID_GAP
         cell = (self.width() - (cols - 1) * gap) / max(1, cols)
+        cell = max(self.GRID_CARD_MIN, min(self.GRID_CARD_MAX, cell))
         # The tile keeps the design aspect ratio at every width, and the
         # content scale is the cell's own ratio: same picture, other size.
         height = int(round(cell * self.DESIGN_H / self.DESIGN_W))
-        scale = max(0.80, min(1.60, cell / self.DESIGN_W))
+        scale = cell / self.DESIGN_W
         for card in self.cards.values():
             if card.height() != height:
                 card.set_grid_height(height)
@@ -2888,6 +2892,8 @@ class DeviceCard(QFrame):
         self.grid_scale = QLabel("")
         self.grid_scale.setVisible(False)
         self.setpoint_box.setFixedHeight(24)
+        self._scaled(lambda s: self.setpoint_box.setFixedHeight(
+            self._px(24, s)))
         self.setpoint_box.set_plain(True)
         self.setpoint_box.setVisible(True)
         self.setpoint_box.input.setCursor(Qt.IBeamCursor)
@@ -4292,6 +4298,9 @@ class MainWindow(QMainWindow):
         self.device_count_label = QLabel("0/0 在线")
         self.device_count_label.setObjectName("sectionCount")
         right_header.trailing.addWidget(self.device_count_label)
+        # The grid has a floor: below it a tile could not show its content, so
+        # the splitter must not be able to squeeze the panel that far.
+        self.card_board_min = int(CardBoard.grid_min_width())
         self.view_btn = ViewToggleButton(self.cfg.ui_view_mode)
         self.view_btn.toggled.connect(self._on_view_toggle)
         right_header.trailing.addWidget(self.view_btn)
@@ -4560,8 +4569,11 @@ class MainWindow(QMainWindow):
     # Wide panel -> readable list; narrow panel -> compact gauge grid.
     # The two different thresholds form a small hysteresis band so dragging
     # the splitter near a threshold does not flicker between modes.
-    LIST_AUTO_WIDTH = 610
-    GRID_AUTO_WIDTH = 510
+    # The panel switches to the list exactly when two grid tiles would have
+    # to grow past their maximum, and back when the list can no longer show
+    # every field.  The 20 px band stops the two rules from flapping.
+    LIST_AUTO_WIDTH = int(CardBoard.switch_width())
+    GRID_AUTO_WIDTH = LIST_AUTO_WIDTH - 20
     PANEL_MIN_LEFT = 460
 
     def _panel_width(self) -> int:
