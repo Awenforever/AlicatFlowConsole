@@ -42,6 +42,18 @@ def tile(width_px: float) -> QImage:
     card.show()
     for _ in range(6):
         app.processEvents()
+    # Freeze every animation: a moving needle changes the ink by ~1 pp, which
+    # is the same size as the effect being measured.
+    from PySide6.QtCore import QTimer
+    for timer in card.findChildren(QTimer):
+        timer.stop()
+    for child in card.findChildren(object):
+        phase = getattr(child, "_phase", None)
+        if isinstance(phase, float):
+            child._phase = 0.0
+    card.update()
+    for _ in range(3):
+        app.processEvents()
     pix = card.grab()
     card.close()
     page = QImage(pix.width() + 24, pix.height() + 24, QImage.Format_ARGB32)

@@ -2527,7 +2527,7 @@ class DeviceCard(QFrame):
         self.gas_button.setToolTip("选择气体")
         self._scaled(lambda s: self.gas_button.setStyleSheet(
             "QToolButton#gasButton { border:none; background:transparent;"
-            f" font-weight:700; font-size:{round(17 * s, 1)}px;"
+            f" font-weight:700; font-size:{max(1, int(round(17 * s)))}px;"
             " color:#182235; padding:0 1px; }"
             "QToolButton#gasButton:hover { color:#316CF4; }"
             "QToolButton#gasButton::menu-indicator { width:9px; }"))
@@ -2546,7 +2546,7 @@ class DeviceCard(QFrame):
                                else self._identity_list)
         self.identity = ElidedLabel(self._identity_text)
         self._scaled(lambda s: self.identity.setStyleSheet(
-            f"font-size:{round(11 * s, 1)}px; color:#98A2B3;"))
+            f"font-size:{max(1, int(round(11 * s)))}px; color:#98A2B3;"))
         self.identity.setTextInteractionFlags(Qt.NoTextInteraction)
         # Never let a long nameplate widen the card: the tooltip carries the
         # full identity.
@@ -2996,10 +2996,10 @@ class DeviceCard(QFrame):
         self._scaled(lambda s: self.pressure_sign.setFixedWidth(
             self._px(5, s)))
         self._scaled(lambda s: self.pressure_sign.setStyleSheet(
-            f"font-size:{round(9.5 * s, 1)}px; color:#667085;"))
+            f"font-size:{max(1, int(round(9.5 * s)))}px; color:#667085;"))
         self.pressure_label = AdaptiveLabel("—")
         self._scaled(lambda s: self.pressure_label.setStyleSheet(
-            f"font-size:{round(9.5 * s, 1)}px; color:#667085;"))
+            f"font-size:{max(1, int(round(9.5 * s)))}px; color:#667085;"))
         wind_icon = QLabel()
         wind_icon.setPixmap(icon("wind", "#3B82F6", 10).pixmap(10, 10))
         wind_icon.setFixedSize(11, 11)
@@ -3388,29 +3388,29 @@ class DeviceCard(QFrame):
             self._scale_frame.setFixedHeight(int(round(26 * s)))
         if getattr(self, "grid_setpoint", None) is not None:
             self.grid_setpoint.setStyleSheet(
-                f"font-size:{round(9 * s, 1)}px; color:#667085; padding-top:1px;")
+                f"font-size:{max(1, int(round(9 * s)))}px; color:#667085; padding-top:1px;")
             self.grid_setpoint.setFixedWidth(int(round(26 * s)))
             self.grid_setpoint.setFixedHeight(int(round(16 * s)))
         if getattr(self, "grid_range", None) is not None:
             self.grid_range.setStyleSheet(
-                f"font-size:{round(9.5 * s, 1)}px; color:#B0BAC9; padding:0;")
+                f"font-size:{max(1, int(round(9.5 * s)))}px; color:#B0BAC9; padding:0;")
         if getattr(self, "temp_label", None) is not None:
             self.temp_label.setStyleSheet(
-                f"font-size:{round(9.5 * s, 1)}px; color:#667085;")
+                f"font-size:{max(1, int(round(9.5 * s)))}px; color:#667085;")
         if getattr(self, "velocity_label", None) is not None:
             self.velocity_label.setStyleSheet(
-                f"font-size:{round(9.5 * s, 1)}px; color:#667085;")
+                f"font-size:{max(1, int(round(9.5 * s)))}px; color:#667085;")
         if getattr(self, "grid_setpoint_unit", None) is not None:
             self.grid_setpoint_unit.setStyleSheet(
                 "QToolButton#unitButton { border:none; background:transparent;"
-                f" font-size:{round(9.5 * s, 1)}px; color:#98A2B3; padding:0 1px; }}"
+                f" font-size:{max(1, int(round(9.5 * s)))}px; color:#98A2B3; padding:0 1px; }}"
                 "QToolButton#unitButton:hover { color:#316CF4; }"
                 "QToolButton#unitButton::menu-indicator { width:7px; }")
         if getattr(self, "setpoint_box", None) is not None:
             self.setpoint_box.setFixedHeight(int(round(24 * s)))
             self.setpoint_box.input.setStyleSheet(
                 "QLineEdit#setpointInput {"
-                f" font-size:{round(15.5 * s, 1)}px; font-weight:600;"
+                f" font-size:{max(1, int(round(15.5 * s)))}px; font-weight:600;"
                 " font-family:'Cascadia Mono','Consolas',monospace;"
                 " color:#182235; background:transparent; border:none; padding:0; }"
                 "QLineEdit#setpointInput:focus {"

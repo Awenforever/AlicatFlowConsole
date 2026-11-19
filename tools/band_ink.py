@@ -42,6 +42,15 @@ def tile(width_px: float) -> QImage:
     card.show()
     for _ in range(6):
         app.processEvents()
+    from PySide6.QtCore import QTimer
+    for timer in card.findChildren(QTimer):
+        timer.stop()
+    for child in card.findChildren(object):
+        if isinstance(getattr(child, "_phase", None), float):
+            child._phase = 0.0
+    card.update()
+    for _ in range(3):
+        app.processEvents()
     pix = card.grab()
     card.close()
     return pix.toImage()
