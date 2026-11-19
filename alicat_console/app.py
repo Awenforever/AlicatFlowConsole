@@ -318,6 +318,83 @@ def link_check_live(config_file, output=None) -> int:
     return 0 if payload.get("ok") else 1
 
 
+def hover_verify_mode(config_file, out_dir) -> int:
+    """Hover every hint with a real mouse event and photograph the screen."""
+    import json
+    import os as _os
+
+    from PySide6.QtCore import QTimer, Qt
+    from PySide6.QtGui import QCursor
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QWidget
+
+    from .config import load_config
+    from .ui.fonts import install_chinese_font
+    from .ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    app.setStyle("Fusion")
+    install_chinese_font()
+    cfg = load_config(config_file)
+    window = MainWindow(cfg, demo=False)
+    window.showMaximized()
+    target_dir = Path(out_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    entries: list[dict] = []
+    state = {"i": 0, "targets": [], "done": False}
+
+    def flush() -> None:
+        (target_dir / "index.json").write_text(
+            json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def collect() -> None:
+        for child in window.findChildren(QWidget):
+            text = child.toolTip()
+            if text and child.isVisible() and child.width() > 6:
+                state["targets"].append((child, text))
+        QTimer.singleShot(200, next_one)
+
+    def next_one() -> None:
+        if state["i"] >= len(state["targets"]):
+            state["done"] = True
+            flush()
+            app.quit()
+            return
+        child, text = state["targets"][state["i"]]
+        QCursor.setPos(2, 2)
+        QTest.qWait(120)
+        QTest.mouseMove(child, child.rect().center())
+        QTimer.singleShot(1400, capture)
+
+    def capture() -> None:
+        child, text = state["targets"][state["i"]]
+        state["i"] += 1
+        controller = getattr(app, "_flat_tooltip_controller", None)
+        popup = getattr(controller, "popup", None)
+        visible = bool(popup is not None and popup.isVisible())
+        geom = None
+        if visible:
+            point = popup.mapToGlobal(popup.rect().topLeft())
+            geom = [point.x(), point.y(), popup.width(), popup.height()]
+        tips = [type(w).__name__ for w in QApplication.topLevelWidgets()
+                if "Tip" in type(w).__name__ and w.isVisible()]
+        screen = app.primaryScreen()
+        path = target_dir / f"{state["i"]:02d}.png"
+        if screen is not None:
+            screen.grabWindow(0).save(str(path), "PNG")
+        entries.append({"index": state["i"], "widget": type(child).__name__,
+                        "text": text, "popup_visible": visible,
+                        "popup_geom": geom, "native_tips": tips,
+                        "file": path.name})
+        flush()
+        QTimer.singleShot(120, next_one)
+
+    QTimer.singleShot(4000, collect)
+    QTimer.singleShot(240000, app.quit)
+    app.exec()
+    _os._exit(0)
+
+
 def screenshot_mode(config_file, path, delay_ms):
     """Render the real window in-process and save it."""
     import os as _os
@@ -402,6 +479,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="read-only probe of the real serial bus, then exit")
     parser.add_argument("--screenshot", help="grab the real window to this PNG and exit")
     parser.add_argument("--link-check-live", action="store_true")
+    parser.add_argument("--hover-verify", help="hover each hint with real mouse events, capture the screen")
     parser.add_argument("--screenshot-delay", type=int, default=6000)
     parser.add_argument("--gas-catalogue", action="store_true", help="read the gas catalogue (read-only)")
     parser.add_argument("--link-check", action="store_true",
@@ -427,6 +505,8 @@ def main(argv: list[str] | None = None) -> int:
         return gas_catalogue_mode(args.output)
     if args.screenshot:
         return screenshot_mode(args.config, args.screenshot, args.screenshot_delay)
+    if args.hover_verify:
+        return hover_verify_mode(args.config, args.hover_verify)
     if args.link_check_live:
         return link_check_live(args.config, args.output)
 
@@ -444,6 +524,11 @@ def main(argv: list[str] | None = None) -> int:
     from .ui.theme import install_popup_rounding
 
     install_popup_rounding(app)
+    # Tooltips are ours from the first window on: the platform tooltip is
+    # a black box under a dark system theme and must never appear.
+    from .ui.components import NativeToolTipBlocker
+
+    app._tooltip_blocker = NativeToolTipBlocker(app)
 
     try:
         cfg = load_config(args.config)

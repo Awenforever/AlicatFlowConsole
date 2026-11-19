@@ -1540,6 +1540,22 @@ class FlowBar(QWidget):
         self._sync_timer()
         self.update()
 
+    def _hint_widget(self):
+        app = QApplication.instance()
+        controller = getattr(app, "_flat_tooltip_controller", None)
+        return getattr(controller, "popup", None) if controller else None
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().enterEvent(event)
+        popup = self._hint_widget()
+        if popup is not None and self.toolTip():
+            popup.show_text(self.toolTip(), QCursor.pos())
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt API
+        popup = self._hint_widget()
+        if popup is not None:
+            popup.hide_now()
+        super().leaveEvent(event)
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -1802,8 +1818,9 @@ class FlowGauge(QWidget):
             self.window = (float(window[0]), float(window[1]))
         # A stable tooltip: rewriting it every poll made the flat tooltip
         # vanish as soon as the pointer moved over a live card.
-        if not self.toolTip():
-            self.setToolTip("主仪表盘：设定值居中，端点随实际值自动展开")
+        self.setToolTip("主仪表盘：设定值居中，端点随实际值自动展开")
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setMouseTracking(True)
         self._sync_timer()
         self.update()
 

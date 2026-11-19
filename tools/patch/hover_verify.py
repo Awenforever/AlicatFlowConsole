@@ -1,0 +1,95 @@
+from pathlib import Path
+root = Path('E:/__VIVE__/Documents/deepseek-harness/default-workspace/alicat-flow-console')
+a = root / 'alicat_console' / 'app.py'
+lines = a.read_text(encoding='utf-8').split(chr(10))
+
+arg_idx = next(i for i, s in enumerate(lines) if '--screenshot-delay' in s)
+lines.insert(arg_idx, '    parser.add_argument("--hover-verify", help="hover each hint with real mouse events, capture the screen")')
+
+disp_idx = next(i for i, s in enumerate(lines) if 'return screenshot_mode(' in s)
+lines.insert(disp_idx + 1, '    if args.hover_verify:')
+lines.insert(disp_idx + 2, '        return hover_verify_mode(args.config, args.hover_verify)')
+
+func_idx = next(i for i, s in enumerate(lines) if s.startswith('def screenshot_mode('))
+func = [
+    'def hover_verify_mode(config_file, out_dir) -> int:',
+    '    """Hover every hint with a real mouse event and photograph the screen."""',
+    '    import json',
+    '    import os as _os',
+    '',
+    '    from PySide6.QtCore import QTimer, Qt',
+    '    from PySide6.QtGui import QCursor',
+    '    from PySide6.QtTest import QTest',
+    '    from PySide6.QtWidgets import QApplication, QWidget',
+    '',
+    '    from .config import load_config',
+    '    from .ui.fonts import install_chinese_font',
+    '    from .ui.main_window import MainWindow',
+    '',
+    '    app = QApplication.instance() or QApplication([])',
+    '    app.setStyle("Fusion")',
+    '    install_chinese_font()',
+    '    cfg = load_config(config_file)',
+    '    window = MainWindow(cfg, demo=False)',
+    '    window.showMaximized()',
+    '    target_dir = Path(out_dir)',
+    '    target_dir.mkdir(parents=True, exist_ok=True)',
+    '    entries: list[dict] = []',
+    '    state = {"i": 0, "targets": [], "done": False}',
+    '',
+    '    def flush() -> None:',
+    '        (target_dir / "index.json").write_text(',
+    '            json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8")',
+    '',
+    '    def collect() -> None:',
+    '        for child in window.findChildren(QWidget):',
+    '            text = child.toolTip()',
+    '            if text and child.isVisible() and child.width() > 6:',
+    '                state["targets"].append((child, text))',
+    '        QTimer.singleShot(200, next_one)',
+    '',
+    '    def next_one() -> None:',
+    '        if state["i"] >= len(state["targets"]):',
+    '            state["done"] = True',
+    '            flush()',
+    '            app.quit()',
+    '            return',
+    '        child, text = state["targets"][state["i"]]',
+    '        QCursor.setPos(2, 2)',
+    '        QTest.qWait(120)',
+    '        QTest.mouseMove(child, child.rect().center())',
+    '        QTimer.singleShot(1400, capture)',
+    '',
+    '    def capture() -> None:',
+    '        child, text = state["targets"][state["i"]]',
+    '        state["i"] += 1',
+    '        controller = getattr(app, "_flat_tooltip_controller", None)',
+    '        popup = getattr(controller, "popup", None)',
+    '        visible = bool(popup is not None and popup.isVisible())',
+    '        geom = None',
+    '        if visible:',
+    '            point = popup.mapToGlobal(popup.rect().topLeft())',
+    '            geom = [point.x(), point.y(), popup.width(), popup.height()]',
+    '        tips = [type(w).__name__ for w in QApplication.topLevelWidgets()',
+    '                if "Tip" in type(w).__name__ and w.isVisible()]',
+    '        screen = app.primaryScreen()',
+    '        path = target_dir / f"{state["i"]:02d}.png"',
+    '        if screen is not None:',
+    '            screen.grabWindow(0).save(str(path), "PNG")',
+    '        entries.append({"index": state["i"], "widget": type(child).__name__,',
+    '                        "text": text, "popup_visible": visible,',
+    '                        "popup_geom": geom, "native_tips": tips,',
+    '                        "file": path.name})',
+    '        flush()',
+    '        QTimer.singleShot(120, next_one)',
+    '',
+    '    QTimer.singleShot(4000, collect)',
+    '    QTimer.singleShot(240000, app.quit)',
+    '    app.exec()',
+    '    _os._exit(0)',
+    '',
+    '',
+]
+lines[func_idx:func_idx] = func
+a.write_text(chr(10).join(lines), encoding='utf-8')
+print('hover-verify mode added')

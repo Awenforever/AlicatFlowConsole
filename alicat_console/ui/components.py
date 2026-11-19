@@ -1,6 +1,7 @@
 """Reusable shell components: section headers, pills and the status strip."""
 from __future__ import annotations
 
+import logging
 import time
 from datetime import datetime
 
@@ -18,6 +19,8 @@ from PySide6.QtWidgets import (
 
 from .icons import icon
 from .theme import BADGE
+
+logger = logging.getLogger(__name__)
 
 
 class ElidedLabel(QLabel):
@@ -293,6 +296,43 @@ class TooltipPopup(QWidget):
         if owner is not None:
             owner.forget_pending()
 
+
+class NativeToolTipBlocker(QObject):
+    """Stop Qt from ever drawing its own tooltip.
+
+    The platform tooltip ignores the stylesheet under a dark system theme and
+    comes out as a black box over the reading.  Every hint goes through the
+    flat popup instead.
+    """
+
+    def __init__(self, app):
+        super().__init__(app)
+        self._controller = getattr(app, "_flat_tooltip_controller", None)
+        self._seen = 0
+        app.installEventFilter(self)
+        logger.info("提示通道自检：原生提示拦截器已安装")
+
+    def eventFilter(self, obj, event):
+        if event.type() != QEvent.ToolTip:
+            return False
+        # Swallow the platform tooltip and answer with the flat popup, so
+        # no hint can ever be drawn by the system theme.
+        self._seen += 1
+        app = QApplication.instance()
+        controller = getattr(app, "_flat_tooltip_controller", None)
+        if self._seen == 1:
+            logger.info("已拦截第一个原生提示事件（%s）；自定义控制器=%s",
+                        type(obj).__name__,
+                        "有" if controller is not None else "无")
+        if controller is not None:
+            try:
+                widget = event.widget() if hasattr(event, "widget") else obj
+                text = controller._text_at(event.globalPos(), widget)
+                if text and not controller._suspended:
+                    controller.popup.show_text(text, event.globalPos())
+            except Exception:
+                pass
+        return True
 
 class TooltipController(QObject):
     """Replaces native tooltips: 1s dwell, flat popup, never on quick pass."""
