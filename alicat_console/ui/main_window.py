@@ -1630,7 +1630,7 @@ class FlowGauge(QWidget):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     def set_scale(self, scale: float) -> None:
-        scale = max(0.8, min(1.6, float(scale)))
+        scale = max(0.8, min(1.60, float(scale)))
         if abs(scale - self.scale) > 0.015:
             self.scale = scale
             self.update()
@@ -2990,10 +2990,13 @@ class DeviceCard(QFrame):
         press_icon.setFixedSize(11, 11)
         self.pressure_sign = QLabel("")
         self.pressure_sign.setFixedWidth(5)
-        self.pressure_sign.setStyleSheet(
-            "font-size:9.5px; color:#667085;")
+        self._scaled(lambda s: self.pressure_sign.setFixedWidth(
+            self._px(5, s)))
+        self._scaled(lambda s: self.pressure_sign.setStyleSheet(
+            f"font-size:{round(9.5 * s, 1)}px; color:#667085;"))
         self.pressure_label = AdaptiveLabel("—")
-        self.pressure_label.setStyleSheet("font-size:9.5px; color:#667085;")
+        self._scaled(lambda s: self.pressure_label.setStyleSheet(
+            f"font-size:{round(9.5 * s, 1)}px; color:#667085;"))
         wind_icon = QLabel()
         wind_icon.setPixmap(icon("wind", "#3B82F6", 10).pixmap(10, 10))
         wind_icon.setFixedSize(11, 11)
@@ -3347,7 +3350,7 @@ class DeviceCard(QFrame):
         larger numerals and slightly roomier spacing instead of the same small
         type floating in more white space.
         """
-        scale = max(0.86, min(1.45, float(scale)))
+        scale = max(0.80, min(1.60, float(scale)))
         if abs(scale - getattr(self, "_ui_scale", 1.0)) < 0.01:
             return
         self._ui_scale = scale
