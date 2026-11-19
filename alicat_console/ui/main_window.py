@@ -3963,8 +3963,9 @@ class MainWindow(QMainWindow):
         toolbar.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.addToolBar(Qt.TopToolBarArea, toolbar)
         # Pinned after addToolBar: adding it to a QMainWindow re-negotiates
-        # the size constraints and cleared the fixed height.
-        toolbar.setFixedHeight(36)
+        # the size constraints and cleared the fixed height.  46 px instead of
+        # 36: the operator asked for a taller menu bar on 2026-11-19.
+        toolbar.setFixedHeight(46)
         self.toolbar = toolbar
         # Qt turns QToolBar padding into equal margins on all four sides, so the
         # horizontal inset is a spacer widget instead of a stylesheet value.
