@@ -28,7 +28,7 @@ cfg_path = r"E:\__VIVE__\Documents\deepseek-harness\default-workspace\alicat-flo
 cfg = load_config(cfg_path)
 out_dir.mkdir(parents=True, exist_ok=True)
 
-for width in (440, 700, 1100):
+for width in (440, 700, 1100, 1600):
     board = CardBoard(mode="grid")
     board.resize(width, 700)
     for index, device in enumerate(cfg.devices):

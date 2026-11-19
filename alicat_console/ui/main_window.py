@@ -389,7 +389,16 @@ class ViewToggleButton(QToolButton):
 
 
 class CardBoard(QWidget):
-    """List stack or 2-column grid, both drag-reorderable."""
+    """List stack or grid, both drag-reorderable.
+
+    A grid tile is a fixed design (300 x 222) that the board keeps at roughly
+    that size: widening the panel adds columns instead of inflating the tile.
+    That is what keeps a wide window visually identical to a narrow one.
+    """
+
+    DESIGN_W = 300.0
+    DESIGN_H = 222.0
+    GRID_GAP = 8
 
     order_changed = Signal(list)
 
@@ -434,11 +443,17 @@ class CardBoard(QWidget):
     def _columns(self) -> int:
         if self.mode != "grid":
             return 1
-        # A wider panel gets more columns instead of one huge card: the dial
-        # only scales well while the cell stays near its design width.
-        if self.width() >= 940:
+        # Keep the cell near the design width: 2 columns as soon as there is
+        # room, then one more for every ~640 px, so a wide panel shows more
+        # tiles instead of inflating two of them.
+        width = self.width()
+        if width >= 2000:
+            return 5
+        if width >= 1500:
+            return 4
+        if width >= 940:
             return 3
-        return 2 if self.width() >= 440 else 1
+        return 2 if width >= 440 else 1
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -456,14 +471,13 @@ class CardBoard(QWidget):
         self._apply_order()
 
     def _sync_grid_heights(self, cols: int) -> None:
-        """Let grid cards grow with the panel instead of only widening."""
-        spacing = 8
-        cell = (self.width() - (cols - 1) * spacing) / max(1, cols)
-        height = int(max(172, min(288, cell * 0.74)) if cell <= 300
-                   else max(172, round(222 * cell / 300.0)))
-        # One scale for the whole board, derived from the cell width, so the
-        # dial, numerals, icons and spacing grow together.
-        scale = max(0.90, min(1.18, cell / 300.0))
+        """Keep every tile at the design aspect ratio, at the cell's scale."""
+        gap = self.GRID_GAP
+        cell = (self.width() - (cols - 1) * gap) / max(1, cols)
+        # The tile keeps the design aspect ratio at every width, and the
+        # content scale is the cell's own ratio: same picture, other size.
+        height = int(round(cell * self.DESIGN_H / self.DESIGN_W))
+        scale = max(0.80, min(1.60, cell / self.DESIGN_W))
         for card in self.cards.values():
             if card.height() != height:
                 card.set_grid_height(height)
@@ -2414,6 +2428,8 @@ class DeviceCard(QFrame):
         self.tolerance_pct = tolerance_pct
         self.trend_window_s = trend_window_s
         self.is_grid = self.view_mode == "grid"
+        self._ui_scale = 1.0
+        self._scale_hooks: list = []
         self._settle = SettleTracker()
         self.mapping: MappingConfig | None = None
         self._accent = self.color
@@ -2442,8 +2458,10 @@ class DeviceCard(QFrame):
         self.source_btn = SourceButton(self)
         self.source_btn.setCheckable(True)
         self.source_btn.setAutoRaise(True)
-        self.source_btn.setFixedSize(20, 20)
-        self.source_btn.setIconSize(QSize(15, 15))
+        self._scaled(lambda s: self.source_btn.setFixedSize(
+            self._px(20, s), self._px(20, s)))
+        self._scaled(lambda s: self.source_btn.setIconSize(
+            QSize(self._px(15, s), self._px(15, s))))
         self.source_btn.setFocusPolicy(Qt.NoFocus)
         self.source_btn.setCursor(Qt.PointingHandCursor)
         self.source_btn.setToolTip("选择来源列（可拖到表格列上直接关联）")
@@ -2494,12 +2512,12 @@ class DeviceCard(QFrame):
         self.gas_button.setAutoRaise(True)
         self.gas_button.setText(device.gas or "气体")
         self.gas_button.setToolTip("选择气体")
-        self.gas_button.setStyleSheet(
+        self._scaled(lambda s: self.gas_button.setStyleSheet(
             "QToolButton#gasButton { border:none; background:transparent;"
-            " font-weight:700; font-size:17px; color:#182235; padding:0 1px; }"
+            f" font-weight:700; font-size:{round(17 * s, 1)}px;"
+            " color:#182235; padding:0 1px; }"
             "QToolButton#gasButton:hover { color:#316CF4; }"
-            "QToolButton#gasButton::menu-indicator { width:9px; }"
-        )
+            "QToolButton#gasButton::menu-indicator { width:9px; }"))
         self._build_gas_menu(device)
         self._sync_gas_width()
 
@@ -2514,7 +2532,8 @@ class DeviceCard(QFrame):
         self._identity_text = (self._identity_grid if self.is_grid
                                else self._identity_list)
         self.identity = ElidedLabel(self._identity_text)
-        self.identity.setStyleSheet("font-size:11px; color:#98A2B3;")
+        self._scaled(lambda s: self.identity.setStyleSheet(
+            f"font-size:{round(11 * s, 1)}px; color:#98A2B3;"))
         self.identity.setTextInteractionFlags(Qt.NoTextInteraction)
         # Never let a long nameplate widen the card: the tooltip carries the
         # full identity.
@@ -2535,8 +2554,10 @@ class DeviceCard(QFrame):
         self.settings_btn = QToolButton(self)
         self.settings_btn.setObjectName("cardAction")
         self.settings_btn.setIcon(icon("settings", "#667085", 15))
-        self.settings_btn.setIconSize(QSize(15, 15))
-        self.settings_btn.setFixedSize(20, 20)
+        self._scaled(lambda s: self.settings_btn.setIconSize(
+            QSize(self._px(15, s), self._px(15, s))))
+        self._scaled(lambda s: self.settings_btn.setFixedSize(
+            self._px(20, s), self._px(20, s)))
         self.settings_btn.setAutoRaise(True)
         self.settings_btn.setCursor(Qt.PointingHandCursor)
         self.settings_btn.setToolTip("设备设置（这台流量计）")
@@ -2663,12 +2684,14 @@ class DeviceCard(QFrame):
     def _build_top(self, layout: QVBoxLayout) -> None:
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(6)
+        self._scaled(lambda s: top.setSpacing(self._px(6, s)))
         # Role mark sits left of the gas name, like a category glyph.
         self.role_emoji = RoleEmoji()
+        self._scaled(lambda s: self.role_emoji.setFixedSize(
+            self._px(23, s), self._px(25, s)))
         brand = QHBoxLayout()
         brand.setContentsMargins(0, 0, 0, 0)
-        brand.setSpacing(2)
+        self._scaled(lambda s: brand.setSpacing(self._px(2, s)))
         brand.addWidget(self.role_emoji)
         brand.addWidget(self.gas_button)
         top.addLayout(brand)
@@ -2682,7 +2705,11 @@ class DeviceCard(QFrame):
         if self.is_grid:
             self.identity.setSizePolicy(QSizePolicy.Preferred,
                                         QSizePolicy.Preferred)
+            gap_index = top.count()
             top.addSpacing(4)
+            gap_item = top.itemAt(gap_index)
+            self._scaled(lambda s: gap_item.changeSize(
+                self._px(4, s), 0, QSizePolicy.Fixed, QSizePolicy.Minimum))
             top.addWidget(self.identity, 0)
             top.addStretch(1)
         else:
@@ -2690,7 +2717,7 @@ class DeviceCard(QFrame):
         top.addWidget(self.status_badge)
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(2)
+        self._scaled(lambda s: actions.setSpacing(self._px(2, s)))
         actions.addWidget(self.settings_btn)
         actions.addWidget(self.source_btn)
         # Right-most: the grip is a permanent, quiet affordance (both views).
@@ -2843,13 +2870,14 @@ class DeviceCard(QFrame):
 
     def _build_grid(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(9, 6, 9, 5)
+        self._scaled(lambda s: root.setContentsMargins(
+            self._px(9, s), self._px(6, s), self._px(9, s), self._px(5, s)))
         root.setSpacing(0)
         self._build_top(root)
         self.trend.setVisible(False)
         scale_row = QHBoxLayout()
         scale_row.setContentsMargins(0, 0, 0, 0)
-        scale_row.setSpacing(6)
+        self._scaled(lambda s: scale_row.setSpacing(self._px(6, s)))
         self.grid_setpoint = QLabel("设定")
         self.grid_setpoint.setStyleSheet(
             "font-size:9px; color:#667085; padding-top:1px;"
@@ -2911,7 +2939,7 @@ class DeviceCard(QFrame):
         self.gauge.dial_offset = -3
         gauge_row = QHBoxLayout()
         gauge_row.setContentsMargins(0, 0, 0, 0)
-        gauge_row.setSpacing(4)
+        self._scaled(lambda s: gauge_row.setSpacing(self._px(4, s)))
         gauge_row.addWidget(self.gauge, 1)
         right_col = QVBoxLayout()
         right_col.setContentsMargins(0, 0, 0, 0)
@@ -2938,7 +2966,7 @@ class DeviceCard(QFrame):
         meta_row = QHBoxLayout()
         meta_row.setContentsMargins(0, 0, 0, 0)
         # Same rule as the list row: tight inside an item, 6 px between items.
-        meta_row.setSpacing(3)
+        self._scaled(lambda s: meta_row.setSpacing(self._px(3, s)))
         temp_icon = QLabel()
         temp_icon.setPixmap(icon("thermometer", "#EF4444", 10).pixmap(10, 10))
         temp_icon.setFixedSize(11, 11)
@@ -2961,7 +2989,11 @@ class DeviceCard(QFrame):
         meta_row.addStretch(1)
         meta_row.addWidget(temp_icon)
         meta_row.addWidget(self.temp_label)
+        gap_a_index = meta_row.count()
         meta_row.addSpacing(6)
+        gap_a = meta_row.itemAt(gap_a_index)
+        self._scaled(lambda s: gap_a.changeSize(
+            self._px(6, s), 0, QSizePolicy.Fixed, QSizePolicy.Minimum))
         grid_press = QHBoxLayout()
         grid_press.setContentsMargins(0, 0, 0, 0)
         grid_press.setSpacing(0)
@@ -2969,7 +3001,11 @@ class DeviceCard(QFrame):
         grid_press.addWidget(self.pressure_sign)
         grid_press.addWidget(self.pressure_label)
         meta_row.addLayout(grid_press)
+        gap_b_index = meta_row.count()
         meta_row.addSpacing(6)
+        gap_b = meta_row.itemAt(gap_b_index)
+        self._scaled(lambda s: gap_b.changeSize(
+            self._px(6, s), 0, QSizePolicy.Fixed, QSizePolicy.Minimum))
         meta_row.addWidget(wind_icon)
         meta_row.addWidget(self.velocity_label)
         meta_row.addStretch(1)
@@ -3273,6 +3309,19 @@ class DeviceCard(QFrame):
         self.state.setStyleSheet(f"background:{color}; border-radius:5px;")
         self.state.setToolTip(tooltip)
 
+    def _scaled(self, apply) -> None:
+        """Register a metric that must follow the card zoom.
+
+        The standard view is the design at 1.0; every hook is an identity at
+        that scale, so the baseline the operator approved cannot move.
+        """
+        self._scale_hooks.append(apply)
+        apply(getattr(self, "_ui_scale", 1.0))
+
+    @staticmethod
+    def _px(value: float, scale: float) -> int:
+        return int(round(value * scale))
+
     def set_grid_height(self, height: int) -> None:
         self._grid_height = max(120, int(height))
         self._height_key = None
@@ -3290,6 +3339,12 @@ class DeviceCard(QFrame):
             return
         self._ui_scale = scale
         s = scale
+        for hook in list(self._scale_hooks):
+            hook(scale)
+        # Widths that depend on the font must be recomputed after the font
+        # moved, otherwise the bigger text overflows its own box.
+        if getattr(self, "gas_button", None) is not None:
+            self._sync_gas_width()
         if self.gauge is not None:
             self.gauge.set_scale(s)
         if getattr(self, "mini", None) is not None:
@@ -3332,9 +3387,16 @@ class DeviceCard(QFrame):
                 " background:transparent; }")
         if getattr(self, "setpoint_box", None) is not None:
             box = self.setpoint_box
-            width = max(int(round(48 * s)),
-                        box.input.fontMetrics().horizontalAdvance(
-                            box.input.text() or "0.000") + 4)
+            # Measure with the font this scale is about to use: the widget's
+            # own metrics are still the pre-scale ones at this point, and the
+            # box came out too narrow, clipping the digits.
+            probe_font = box.input.font()
+            probe_font.setPixelSize(max(1, int(round(15.5 * s))))
+            from PySide6.QtGui import QFontMetrics
+
+            measured = QFontMetrics(probe_font).horizontalAdvance(
+                box.input.text() or "0.000")
+            width = max(int(round(48 * s)), measured + 4)
             box.input.setFixedWidth(width)
             box.setFixedWidth(width + 2)
         self.updateGeometry()
