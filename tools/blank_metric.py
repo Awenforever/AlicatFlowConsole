@@ -38,6 +38,7 @@ def tile(width_px: float) -> QImage:
     card = DeviceCard(device, 0, view_mode="grid")
     scale = width_px / CardBoard.DESIGN_W
     card.set_grid_height(round(CardBoard.DESIGN_H * scale))
+    card._ui_scale = -1.0   # bypass the delta guard
     card.set_ui_scale(scale)
     snap = DeviceSnapshot(device_id=device.id, unit_id=device.unit_id, online=True,
                           setpoint=400.0, mass_flow=398.7, volumetric_flow=398.7,

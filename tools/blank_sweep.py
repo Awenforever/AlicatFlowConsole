@@ -34,6 +34,7 @@ def share(width_px: float) -> float:
     card = DeviceCard(device, 0, view_mode="grid")
     scale = width_px / CardBoard.DESIGN_W
     card.set_grid_height(round(CardBoard.DESIGN_H * scale))
+    card._ui_scale = -1.0   # bypass the delta guard
     card.set_ui_scale(scale)
     snap = DeviceSnapshot(device_id=device.id, unit_id=device.unit_id, online=True,
                           setpoint=400.0, mass_flow=398.7, volumetric_flow=398.7,
@@ -81,7 +82,7 @@ widths = (300, 330, 360, 390, 420, 460)
 results = {}
 for width in widths:
     runs = [share(width) for _ in range(3)]
-    results[width] = median(runs[1:])       # drop the warm-up render
+    results[width] = median(runs)
     print(f"  {width:3.0f}: runs {[round(100 * r, 2) for r in runs]}"
           f" -> {100 * results[width]:.2f}%")
 
