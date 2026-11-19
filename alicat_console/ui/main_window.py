@@ -2509,10 +2509,12 @@ class DeviceCard(QFrame):
         nameplate = _nameplate_detail(device)
         if nameplate:
             detail = nameplate
-        # The header carries the Unit id only.  The serial is machine detail
-        # the operator never needs at a glance, and it used to eat the width
-        # the readings row needs.
-        self._identity_text = f"Unit {device.unit_id}"
+        # The list row has room for the nameplate, so it keeps it.  A grid
+        # tile shows the Unit id alone: the serial would crowd the tile.
+        self._identity_list = f"Unit {device.unit_id} · {detail}"
+        self._identity_grid = f"Unit {device.unit_id}"
+        self._identity_text = (self._identity_grid if self.is_grid
+                               else self._identity_list)
         self.identity = ElidedLabel(self._identity_text)
         self.identity.setStyleSheet("font-size:11px; color:#98A2B3;")
         self.identity.setTextInteractionFlags(Qt.NoTextInteraction)
