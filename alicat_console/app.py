@@ -290,6 +290,22 @@ def probe_hardware(config_file: str | None = None, output: str | None = None,
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result.get("ok") else 1
 
+def port_report_mode(config_file, as_json: bool = False) -> int:
+    """Answer "is the port there, is it held, is it the right device"."""
+    import json as _json
+
+    from .portinfo import render, report
+
+    cfg = load_config(config_file)
+    payload = report(cfg.ports)
+    if as_json:
+        print(_json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(render(payload))
+    return 0
+
+
+
 def link_check_live(config_file, output=None) -> int:
     """Self test through the transports this process just opened."""
     import json
@@ -478,6 +494,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--probe-hardware", action="store_true",
                         help="read-only probe of the real serial bus, then exit")
     parser.add_argument("--screenshot", help="grab the real window to this PNG and exit")
+    parser.add_argument("--port-report", action="store_true", help="检查每个配置串口是否存在、是否被占用")
+    parser.add_argument("--port-report-json", action="store_true", help="与 --port-report 一起用，输出 JSON")
     parser.add_argument("--link-check-live", action="store_true")
     parser.add_argument("--hover-verify", help="hover each hint with real mouse events, capture the screen")
     parser.add_argument("--screenshot-delay", type=int, default=6000)
@@ -507,6 +525,9 @@ def main(argv: list[str] | None = None) -> int:
         return screenshot_mode(args.config, args.screenshot, args.screenshot_delay)
     if args.hover_verify:
         return hover_verify_mode(args.config, args.hover_verify)
+    if args.port_report:
+        return port_report_mode(args.config, as_json=args.port_report_json)
+
     if args.link_check_live:
         return link_check_live(args.config, args.output)
 

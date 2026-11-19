@@ -9,6 +9,7 @@ from typing import Any, Callable
 from PySide6.QtCore import QThread, Signal
 
 from .bus import AlicatBus
+from .linkwatch import LinkWatchdog
 from .engine import Engine
 from .models import AppConfig, ApplyResult, ShutResult
 from .session import SessionLogger
@@ -40,6 +41,7 @@ class EngineWorker(QThread):
         self._stopping = False
         self._connected = False
         self._last_poll = 0.0
+        self._watchdog = LinkWatchdog(threshold_s=3.0)
         self._current_condition = ""
         self._busy = False
         self._connect_attempts = 0
@@ -262,6 +264,10 @@ class EngineWorker(QThread):
         self._poll_count = getattr(self, "_poll_count", 0) + 1
         for snap in snaps:
             self.session.measurement(self._current_condition, snap)
+        # One line when a unit goes silent and one when it answers again: a
+        # flaky unit otherwise leaves no trace beyond a grey card.
+        for level, message in self._watchdog.observe(snaps):
+            self.log.emit(level, message)
         self.snapshots_changed.emit(snaps)
 
     def _do_apply(self, condition) -> None:

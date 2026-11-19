@@ -83,8 +83,17 @@ class Engine:
 
         self._retry_state.clear()
         port_errors = dict(getattr(self.bus, "port_errors", {}) or {})
+        holder_hint = ""
+        if any("拒绝访问" in str(text) or "access is denied" in str(text).lower()
+               for text in port_errors.values()):
+            # The usual cause on this rig is another program holding the port.
+            from .portinfo import running_apps
+
+            holders = running_apps()
+            if holders:
+                holder_hint = "；可能占用的程序：" + "、".join(holders)
         for port_id, err in port_errors.items():
-            warnings.append(f"串口 {port_id}: {err}")
+            warnings.append(f"串口 {port_id}: {err}") + holder_hint
         for device in self.cfg.devices:
             if not device.enabled:
                 continue
