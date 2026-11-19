@@ -2509,10 +2509,11 @@ class DeviceCard(QFrame):
         nameplate = _nameplate_detail(device)
         if nameplate:
             detail = nameplate
-        self._identity_text = f"Unit {device.unit_id} · {detail}"
-        self.identity = ElidedLabel(
-            f"Unit {device.unit_id}" if self.is_grid else self._identity_text
-        )
+        # The header carries the Unit id only.  The serial is machine detail
+        # the operator never needs at a glance, and it used to eat the width
+        # the readings row needs.
+        self._identity_text = f"Unit {device.unit_id}"
+        self.identity = ElidedLabel(self._identity_text)
         self.identity.setStyleSheet("font-size:11px; color:#98A2B3;")
         self.identity.setTextInteractionFlags(Qt.NoTextInteraction)
         # Never let a long nameplate widen the card: the tooltip carries the
@@ -2675,10 +2676,14 @@ class DeviceCard(QFrame):
         self.state.setVisible(False)
         self.status_badge.setVisible(False)
         self.status_badge.setFixedHeight(18)
+        # Grid tiles show the unit beside the gas name as well: it is two
+        # words of grey text, and without it a tile cannot be told from its
+        # neighbour on another port.
         if self.is_grid:
-            # The grid header has no room for the identity string; the
-            # tooltip keeps it discoverable.
-            self.identity.setVisible(False)
+            self.identity.setSizePolicy(QSizePolicy.Preferred,
+                                        QSizePolicy.Preferred)
+            top.addSpacing(4)
+            top.addWidget(self.identity, 0)
             top.addStretch(1)
         else:
             top.addWidget(self.identity, 1)
