@@ -290,6 +290,37 @@ def probe_hardware(config_file: str | None = None, output: str | None = None,
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result.get("ok") else 1
 
+def screenshot_mode(config_file, path, delay_ms):
+    """Render the real window in-process and save it."""
+    import os as _os
+
+    _os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    from .config import load_config
+    from .ui.fonts import install_chinese_font
+    from .ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    app.setStyle("Fusion")
+    install_chinese_font()
+    app.setStyleSheet(APP_STYLE)
+    cfg = load_config(config_file)
+    window = MainWindow(cfg, demo=False)
+    window.showMaximized()
+    state = {"code": 1}
+
+    def grab():
+        pixmap = window.grab()
+        state["code"] = 0 if pixmap.save(path, "PNG") else 1
+        app.quit()
+
+    QTimer.singleShot(max(500, delay_ms), grab)
+    app.exec()
+    return int(state["code"])
+
+
 def gas_catalogue_mode(output: str | None = None) -> int:
     """Read-only: report which gas table the console would use."""
     import json
@@ -341,6 +372,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--self-test", action="store_true", help="run headless simulator test")
     parser.add_argument("--probe-hardware", action="store_true",
                         help="read-only probe of the real serial bus, then exit")
+    parser.add_argument("--screenshot", help="grab the real window to this PNG and exit")
+    parser.add_argument("--screenshot-delay", type=int, default=6000)
     parser.add_argument("--gas-catalogue", action="store_true", help="read the gas catalogue (read-only)")
     parser.add_argument("--link-check", action="store_true",
                         help="serial link self test: adapter, open, listen, poll")
@@ -363,6 +396,8 @@ def main(argv: list[str] | None = None) -> int:
         return link_check_mode(args.config, args.output)
     if args.gas_catalogue:
         return gas_catalogue_mode(args.output)
+    if args.screenshot:
+        return screenshot_mode(args.config, args.screenshot, args.screenshot_delay)
 
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
     from PySide6.QtWidgets import QApplication

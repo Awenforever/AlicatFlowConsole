@@ -47,33 +47,42 @@ class ElidedLabel(QLabel):
         super().setText(shown)
 
 
-class AdaptiveLabel(ElidedLabel):
-    """Keeps its natural width, but may shrink to nothing.
+    def minimumSizeHint(self):  # noqa: N802 - Qt API
+        """An elided label may shrink to nothing.
 
-    ElidedLabel alone reports 0 as its preferred width, so a row of them
-    collapses; a plain QLabel reports its text as a hard minimum, which pushes
-    the whole panel wider than the window.  This is the middle ground: the row
-    asks for what the text needs and gives it back first when space runs out.
-    """
+        Without this a plain QLabel keeps its text width as a hard
+        minimum, so the row squeezed whatever sat beside it - the
+        temperature reading - instead of eliding the long identity it
+        was there to compress.
+        """
+        hint = super().minimumSizeHint()
+        hint.setWidth(0)
+        return hint
+
+class AdaptiveLabel(QLabel):
+    """A label that asks for its full text but paints it elided."""
 
     def __init__(self, text: str = "", parent=None):
         super().__init__(text, parent)
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
-
-    def sizeHint(self):  # noqa: N802 - Qt API
-        # ElidedLabel shortens its own text to the current width, so the base
-        # sizeHint describes whatever survived the last elide - at construction
-        # that is the empty string.  Ask the metrics about the full text
-        # instead, otherwise the row asks for zero width and the readings
-        # vanish.
-        metrics = self.fontMetrics()
-        width = metrics.horizontalAdvance(self.fullText())
-        return QSize(width, self.fontMetrics().height() + 2)
+        self.setTextInteractionFlags(Qt.NoTextInteraction)
 
     def minimumSizeHint(self):  # noqa: N802 - Qt API
         hint = super().minimumSizeHint()
         hint.setWidth(0)
         return hint
+
+    def paintEvent(self, event):  # noqa: N802 - Qt API
+        text = self.text()
+        metrics = self.fontMetrics()
+        if metrics.horizontalAdvance(text) <= self.width():
+            super().paintEvent(event)
+            return
+        painter = QPainter(self)
+        elided = metrics.elidedText(text, Qt.ElideRight, max(0, self.width()))
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(self.rect(), int(self.alignment()), elided)
+        painter.end()
 
 
 class Toast(QFrame):
