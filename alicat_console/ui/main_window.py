@@ -1802,7 +1802,6 @@ class FlowGauge(QWidget):
             self.window = (float(window[0]), float(window[1]))
         # A stable tooltip: rewriting it every poll made the flat tooltip
         # vanish as soon as the pointer moved over a live card.
-        self.setToolTip("主仪表盘：设定值居中，端点随实际值自动展开")
         self._sync_timer()
         self.update()
 
