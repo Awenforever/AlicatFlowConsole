@@ -2466,6 +2466,8 @@ class DeviceCard(QFrame):
         self._pulse.setLoopCount(-1)
 
         self.drag_handle = DragHandle(self)
+        self._scaled(lambda s: self.drag_handle.setFixedSize(
+            self._px(18, s), self._px(18, s)))
         self.source_btn = SourceButton(self)
         self.source_btn.setCheckable(True)
         self.source_btn.setAutoRaise(True)
@@ -2937,7 +2939,8 @@ class DeviceCard(QFrame):
         scale_row.addStretch(1)
         self._scale_frame = QWidget(self)
         self._scale_frame.setLayout(scale_row)
-        self._scale_frame.setFixedHeight(26)
+        self._scaled(lambda s: self._scale_frame.setFixedHeight(
+            self._px(26, s)))
         root.addWidget(self._scale_frame)
         # The alert is an overlay in the empty band under the setpoint: it is
         # never a layout row, so showing one cannot take height from the dial.
@@ -3025,7 +3028,11 @@ class DeviceCard(QFrame):
         meta_row.addWidget(wind_icon)
         meta_row.addWidget(self.velocity_label)
         meta_row.addStretch(1)
-        root.addLayout(meta_row)
+        self._meta_frame = QWidget(self)
+        self._meta_frame.setLayout(meta_row)
+        self._scaled(lambda s: self._meta_frame.setFixedHeight(
+            self._px(14, s)))
+        root.addWidget(self._meta_frame)
         self.telemetry.setVisible(False)
 
     def _alert_band_height(self) -> int:
@@ -3233,12 +3240,22 @@ class DeviceCard(QFrame):
         )
 
     def _sync_gas_width(self) -> None:
-        """Keep the gas name from being clipped by the card edge."""
+        """Width in design units, then scaled: the header must not reflow.
+
+        Measuring the live button mixed a scaled font with unscaled padding
+        and a menu indicator, so the same card was wider at the small zoom
+        than at the large one and everything to its right drifted.
+        """
         text = self.gas_button.text() or "气体"
-        metrics = self.gas_button.fontMetrics()
-        self.gas_button.setMinimumWidth(
-            max(46, metrics.horizontalAdvance(text) + 22)
-        )
+        from PySide6.QtGui import QFont, QFontMetrics
+
+        probe = QFont("Microsoft YaHei UI")
+        probe.setPixelSize(17)
+        probe.setBold(True)
+        design_w = max(54, QFontMetrics(probe).horizontalAdvance(text) + 22)
+        s = getattr(self, "_ui_scale", 1.0)
+        self.gas_button.setFixedWidth(int(round(design_w * s)))
+        self.gas_button.setFixedHeight(int(round(25 * s)))
 
     def _build_gas_menu(self, device: DeviceConfig) -> None:
         menu = QMenu(self.gas_button)
