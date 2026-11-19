@@ -8,7 +8,8 @@ from PySide6.QtCore import (
     Property, QEvent, QObject, QPropertyAnimation, QRect, QRectF,
     QSize, Qt, QTimer, Signal,
 )
-from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QRegion
+from PySide6.QtGui import (QColor, QCursor, QPainter, QPainterPath, QPalette,
+                           QRegion)
 from PySide6.QtWidgets import (
     QAbstractItemView, QAbstractScrollArea, QApplication, QFrame,
     QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QHBoxLayout,
@@ -178,6 +179,17 @@ class TooltipPopup(QWidget):
         # from) and can also be decorated into a stray titled box.
         super().__init__(None)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        # Paint the background ourselves and pin the palette: a popup that
+        # loses its stylesheet on a re-parent turns into a black rectangle,
+        # which is exactly how an unreadable hint appeared on the rig.
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        palette = self.palette()
+        palette.setColor(QPalette.Window, QColor("#FFFFFF"))
+        palette.setColor(QPalette.Base, QColor("#FFFFFF"))
+        palette.setColor(QPalette.WindowText, QColor("#344054"))
+        palette.setColor(QPalette.Text, QColor("#344054"))
+        self.setPalette(palette)
+        self.setAutoFillBackground(True)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 8, 10, 12)
@@ -211,6 +223,13 @@ class TooltipPopup(QWidget):
         owner = modal or (anchor.window() if anchor is not None else None)
         if owner is None:
             owner = QApplication.activeWindow()
+        if owner is None:
+            # Never drop a hint silently: fall back to the last active
+            # window so the operator still sees it.
+            owner = QApplication.activeWindow()
+        if owner is None:
+            visible = [w for w in QApplication.topLevelWidgets() if w.isVisible()]
+            owner = visible[0] if visible else None
         if owner is None:
             return
         if self.parentWidget() is not owner:
