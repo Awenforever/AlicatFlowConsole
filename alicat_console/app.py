@@ -318,6 +318,115 @@ def link_check_live(config_file, output=None) -> int:
     return 0 if payload.get("ok") else 1
 
 
+def tooltip_shots_mode(config_file, out_dir, delay_ms=1300) -> int:
+    """Hover every widget that carries a hint and photograph the result."""
+    import json
+    import os as _os
+
+    _os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
+    from PySide6.QtCore import QPoint, QRect, Qt
+    from PySide6.QtGui import QCursor
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QWidget
+
+    from .config import load_config
+    from .ui.dialogs import SettingsDialog
+    from .ui.diagnostics_dialog import DiagnosticsDialog
+    from .ui.fonts import install_chinese_font
+    from .ui.help_dialog import HelpDialog
+    from .ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    _install_tooltip_controller(app)
+    app.setStyle("Fusion")
+    install_chinese_font()
+    app.setStyleSheet(APP_STYLE)
+    cfg = load_config(config_file)
+    window = MainWindow(cfg, demo=False)
+    window.showMaximized()
+    QTest.qWait(1500)
+
+    target_dir = Path(out_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    report = []
+    windows = [("main", window)]
+    dialogs = [
+        ("settings", SettingsDialog(cfg)),
+        ("diagnostics", DiagnosticsDialog(cfg, None, [], read_only=True)),
+        ("help", HelpDialog()),
+    ]
+    for name, dialog in dialogs:
+        dialog.setModal(False)
+        dialog.show()
+        QTest.qWait(400)
+        windows.append((name, dialog))
+
+    seen = set()
+    index = 0
+    for win_name, owner in windows:
+        owner.raise_()
+        owner.activateWindow()
+        QTest.qWait(250)
+        for child in owner.findChildren(QWidget):
+            text = child.toolTip()
+            if not text or (win_name, text) in seen:
+                continue
+            if not child.isVisible() or child.width() < 4:
+                continue
+            seen.add((win_name, text))
+            centre = child.mapToGlobal(child.rect().center())
+            QCursor.setPos(centre)
+            QTest.qWait(delay_ms)
+            controller = getattr(app, "_flat_tooltip_controller", None)
+            popup = getattr(controller, "popup", None)
+            popup_visible = bool(popup is not None and popup.isVisible())
+            popup_text = popup.label.text() if popup_visible else ""
+            # A native tooltip is a separate window: only a screen grab
+            # can prove whether one appeared.
+            screen = app.primaryScreen()
+            shot = screen.grabWindow(0) if screen is not None else None
+            if shot is not None and not shot.isNull():
+                shot.save(str(target_dir / f"{index:02d}-{win_name}-screen.png"),
+                          "PNG")
+            frame = owner.grab()
+            local = owner.mapFromGlobal(centre)
+            crop = QRect(max(0, local.x() - 30), max(0, local.y() - 20), 560, 190)
+            tile = frame.copy(crop.intersected(frame.rect()))
+            index += 1
+            path = target_dir / f"{index:02d}-{win_name}-{child.__class__.__name__}.png"
+            tile.save(str(path), "PNG")
+            report.append({"index": index, "window": win_name,
+                           "widget": child.__class__.__name__,
+                           "text": text, "file": str(path),
+                           "popup_visible": popup_visible,
+                           "popup_text": popup_text})
+            # Written after every capture: the run is long and a hang
+            # must not cost the evidence gathered so far.
+            (target_dir / "index.json").write_text(
+                json.dumps(report, ensure_ascii=False, indent=2),
+                encoding="utf-8")
+    (target_dir / "index.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps({"captured": len(report), "dir": str(target_dir)},
+                     ensure_ascii=False))
+    return 0
+
+
+def _install_tooltip_controller(app) -> None:
+    """Own tooltips from the very first window, not from MainWindow.
+
+    Anything shown before the main window existed fell back to Qt's own
+    tooltip, which is the one that can come out dark.
+    """
+    if getattr(app, "_flat_tooltip_controller", None) is not None:
+        return
+    try:
+        from .ui.components import TooltipController
+
+        app._flat_tooltip_controller = TooltipController(app)
+    except Exception:
+        pass
+
 def screenshot_mode(config_file, path, delay_ms):
     """Render the real window in-process and save it."""
     import os as _os
@@ -402,6 +511,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="read-only probe of the real serial bus, then exit")
     parser.add_argument("--screenshot", help="grab the real window to this PNG and exit")
     parser.add_argument("--link-check-live", action="store_true")
+    parser.add_argument("--tooltip-shots", help="hover every hint, capture, write PNGs")
     parser.add_argument("--screenshot-delay", type=int, default=6000)
     parser.add_argument("--gas-catalogue", action="store_true", help="read the gas catalogue (read-only)")
     parser.add_argument("--link-check", action="store_true",
@@ -427,6 +537,8 @@ def main(argv: list[str] | None = None) -> int:
         return gas_catalogue_mode(args.output)
     if args.screenshot:
         return screenshot_mode(args.config, args.screenshot, args.screenshot_delay)
+    if args.tooltip_shots:
+        return tooltip_shots_mode(args.config, args.tooltip_shots)
     if args.link_check_live:
         return link_check_live(args.config, args.output)
 
