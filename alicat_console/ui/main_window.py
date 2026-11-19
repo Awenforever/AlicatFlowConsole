@@ -7766,6 +7766,13 @@ class MainWindow(QMainWindow):
             stats.get("trend_points", 0), stats.get("log_rows", 0))
         chip.set_stats(used, stats.get("level", "ok"), details)
 
+    def _live_transports(self) -> dict:
+        """Port id to transport for every port this window already holds."""
+        worker = getattr(self, "worker", None)
+        engine = getattr(worker, "engine", None) if worker is not None else None
+        bus = getattr(engine, "bus", None) if engine is not None else None
+        transports = getattr(bus, "transports", None)
+        return dict(transports) if isinstance(transports, dict) else {}
     def open_diagnostics(self) -> None:
         dialog = DiagnosticsDialog(
             self.cfg,
@@ -7780,6 +7787,10 @@ class MainWindow(QMainWindow):
             on_tare=self._tare_from_diagnostics,
             read_only=self.read_only,
         )
+        # The self test runs inside this process, which already owns the
+        # ports; hand it the live transports so it reports the real link
+        # instead of "拒绝访问".
+        dialog.live_transports = self._live_transports
         self._diagnostics_dialog = dialog
         dialog.exec()
         self._diagnostics_dialog = None

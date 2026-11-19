@@ -35,6 +35,9 @@ class PortReport:
     listen_bytes: int = 0
     listen_hex: str = ""
     polls: list[dict] = field(default_factory=list)
+    # True when the port was already open inside this process and the
+    # check reused that handle instead of fighting it for the COM name.
+    reused: bool = False
 
     @property
     def answered(self) -> int:
@@ -43,6 +46,10 @@ class PortReport:
     def verdict(self) -> str:
         if not self.opened:
             return "串口打不开"
+        prefix = "复用当前连接 · " if self.reused else ""
+        return prefix + self._verdict_text()
+
+    def _verdict_text(self) -> str:
         if self.responded():
             return "链路正常"
         if self.listen_bytes:
@@ -71,11 +78,47 @@ def adapter_label(port_name: str) -> str:
 
 
 def check_link(port_cfgs, units: list[str], listen_s: float = 2.0,
-               timeout_ms: int = 800) -> list[PortReport]:
-    """Open each port, listen, then poll the given units."""
+               timeout_ms: int = 800, live=None, units_by_port=None) -> list[PortReport]:
+    """Open each port, listen, then poll the given units.
+
+    ``live`` maps port id to an already-open transport.  The diagnostics
+    window runs inside the process that owns the ports, so opening them
+    again would only produce "拒绝访问"; those ports are checked through
+    the live handle and marked as reused.
+    """
     reports: list[PortReport] = []
+    live = live or {}
     for cfg in port_cfgs:
         report = PortReport(port_id=cfg.id, configured=cfg.port or "")
+        transport = live.get(cfg.id)
+        if transport is not None and getattr(transport, "is_open", False):
+            report.reused = True
+            report.opened = True
+            report.resolved = getattr(transport, "resolved_port", "") or ""
+            report.adapter = adapter_label(report.resolved)
+            expected = None
+            if units_by_port is not None:
+                expected = units_by_port.get(cfg.id)
+            for unit in units:
+                entry = {"unit": unit, "bytes": 0, "hex": "",
+                         "ms": None, "error": ""}
+                if expected is not None and unit not in expected:
+                    # A unit that is not wired to this port cannot answer
+                    # here; saying so beats reporting a timeout as a fault.
+                    entry["not_on_this_port"] = True
+                    report.polls.append(entry)
+                    continue
+                started = time.monotonic()
+                try:
+                    line = transport.transact(build_poll(unit))
+                    entry["ms"] = round((time.monotonic() - started) * 1000.0, 1)
+                    entry["bytes"] = len(line) + 1
+                    entry["hex"] = _hex((line + chr(13)).encode("ascii", "replace"))
+                except Exception as exc:
+                    entry["error"] = f"{type(exc).__name__}: {exc}"
+                report.polls.append(entry)
+            reports.append(report)
+            continue
         try:
             name = resolve_port_name(cfg)
         except Exception as exc:
@@ -160,10 +203,15 @@ def check_link(port_cfgs, units: list[str], listen_s: float = 2.0,
     return reports
 
 
-def link_check(cfg, output=None) -> dict:
+def link_check(cfg, output=None, live=None) -> dict:
     """Configured ports only: the fast question is "why is nothing answering"."""
     units = sorted({d.unit_id for d in cfg.devices if d.enabled and d.unit_id})
-    reports = check_link(cfg.ports, units or ["A"])
+    units_by_port = {}
+    for device in cfg.devices:
+        if device.enabled and device.port_id and device.unit_id:
+            units_by_port.setdefault(device.port_id, set()).add(device.unit_id)
+    reports = check_link(cfg.ports, units or ["A"], live=live,
+                         units_by_port=units_by_port)
     payload = {
         "app": "AlicatFlowConsole",
         "mode": "link-check",
@@ -175,6 +223,7 @@ def link_check(cfg, output=None) -> dict:
                 "resolved": item.resolved,
                 "adapter": item.adapter,
                 "opened": item.opened,
+                "reused": item.reused,
                 "error": item.error,
                 "verdict": item.verdict(),
                 "listen_bytes": item.listen_bytes,

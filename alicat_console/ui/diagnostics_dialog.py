@@ -160,15 +160,17 @@ class LinkCheckThread(QThread):
 
     report_ready = Signal(object)
 
-    def __init__(self, cfg, parent=None):
+    def __init__(self, cfg, parent=None, live=None):
         super().__init__(parent)
         self.cfg = cfg
+        self.live = live
 
     def run(self) -> None:  # noqa: D401 - Qt entry point
         try:
             from ..linkcheck import link_check
 
-            payload = link_check(self.cfg)
+            transports = self.live() if self.live is not None else None
+            payload = link_check(self.cfg, live=transports)
         except Exception as exc:  # never let a thread die silently
             payload = {"ok": False, "ports": [],
                        "error": f"{type(exc).__name__}: {exc}"}
@@ -277,7 +279,8 @@ class DiagnosticsDialog(QDialog):
         self.link_btn.setText("自检中…")
         self.link_panel.setPlainText("正在自检串口，约需 5-10 秒…")
         self.link_panel.setVisible(True)
-        self._link_thread = LinkCheckThread(self.cfg, self)
+        self._link_thread = LinkCheckThread(
+            self.cfg, self, live=getattr(self, "live_transports", None))
         self._link_thread.report_ready.connect(self._on_link_report)
         self._link_thread.finished.connect(self._on_link_done)
         self._link_thread.start()

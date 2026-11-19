@@ -290,6 +290,34 @@ def probe_hardware(config_file: str | None = None, output: str | None = None,
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result.get("ok") else 1
 
+def link_check_live(config_file, output=None) -> int:
+    """Self test through the transports this process just opened."""
+    import json
+
+    from .bus import AlicatBus
+    from .config import load_config
+    from .linkcheck import link_check
+
+    cfg = load_config(config_file)
+    bus = AlicatBus(cfg, read_only=True)
+    payload = {}
+    try:
+        bus.connect()
+        payload = link_check(cfg, live=bus.transports)
+    except Exception as exc:
+        payload = {"ok": False, "error": f"{type(exc).__name__}: {exc}", "ports": []}
+    finally:
+        try:
+            bus.disconnect()
+        except Exception:
+            pass
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    if output:
+        Path(output).write_text(text, encoding="utf-8")
+    print(text)
+    return 0 if payload.get("ok") else 1
+
+
 def screenshot_mode(config_file, path, delay_ms):
     """Render the real window in-process and save it."""
     import os as _os
@@ -373,6 +401,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--probe-hardware", action="store_true",
                         help="read-only probe of the real serial bus, then exit")
     parser.add_argument("--screenshot", help="grab the real window to this PNG and exit")
+    parser.add_argument("--link-check-live", action="store_true")
     parser.add_argument("--screenshot-delay", type=int, default=6000)
     parser.add_argument("--gas-catalogue", action="store_true", help="read the gas catalogue (read-only)")
     parser.add_argument("--link-check", action="store_true",
@@ -398,6 +427,8 @@ def main(argv: list[str] | None = None) -> int:
         return gas_catalogue_mode(args.output)
     if args.screenshot:
         return screenshot_mode(args.config, args.screenshot, args.screenshot_delay)
+    if args.link_check_live:
+        return link_check_live(args.config, args.output)
 
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
     from PySide6.QtWidgets import QApplication
