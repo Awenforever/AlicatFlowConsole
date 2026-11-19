@@ -325,11 +325,13 @@ class Engine:
                                  or len(window) >= 60):
             self._zero_pressure[device_id] = mean
             spread = max(window) - min(window)
+            elapsed = now - started
             self._log(
                 "INFO",
-                f"{device_id}: 表压零点取启动后 {len(window)} 次读数的平均 "
-                f"{mean:.3f} PSIA（{mean * 6.894757:.1f} kPa，极差 "
-                f"{spread:.3f} PSI），后续表压相对它计算。",
+                f"{device_id}: 表压零点取启动后 {elapsed:.1f} s 内 "
+                f"{len(window)} 次读数的平均 {mean:.3f} PSIA"
+                f"（{mean * 6.894757:.1f} kPa，极差 {spread:.3f} PSI），"
+                f"后续表压相对它计算。",
             )
             return mean
         return mean

@@ -1,41 +1,642 @@
 {
-  "source": "vendored Alicat standard-gas names",
-  "verified_against_flowvision": false,
-  "note": "Replace with the export of AlicatStandardGases.json from the FlowVision install once the rig is back online.",
-  "gases": [
-    "Air",
-    "Ar",
-    "CH4",
-    "CO2",
-    "CO",
-    "C2H6",
-    "C2H4",
-    "C3H8",
-    "C4H10",
-    "C2H2",
-    "He",
-    "H2",
-    "Kr",
-    "N2",
-    "N2O",
-    "Ne",
-    "NH3",
-    "NO",
-    "NO2",
-    "O2",
-    "SO2",
-    "Xe",
-    "H2S",
-    "Cl2",
-    "HCl",
-    "SF6",
-    "C3H6",
-    "C4H8",
-    "C5H12",
-    "C6H14",
-    "C7H16",
-    "C8H18",
-    "D2",
-    "Kr-84"
-  ]
+ "source": "Alicat FlowVision 2 AlicatStandardGases.json (names and ids only)",
+ "verified_against_flowvision": true,
+ "count": 127,
+ "gases": [
+  {
+   "id": 0,
+   "short": "Air",
+   "long": ""
+  },
+  {
+   "id": 1,
+   "short": "Ar",
+   "long": "Argon"
+  },
+  {
+   "id": 2,
+   "short": "CH4",
+   "long": "Methane"
+  },
+  {
+   "id": 3,
+   "short": "CO",
+   "long": "Carbon_Monoxide"
+  },
+  {
+   "id": 4,
+   "short": "CO2",
+   "long": "Carbon_Dioxide"
+  },
+  {
+   "id": 5,
+   "short": "C2H6",
+   "long": "Ethane"
+  },
+  {
+   "id": 6,
+   "short": "H2",
+   "long": "Hydrogen"
+  },
+  {
+   "id": 7,
+   "short": "He",
+   "long": "Helium"
+  },
+  {
+   "id": 8,
+   "short": "N2",
+   "long": "Nitrogen"
+  },
+  {
+   "id": 9,
+   "short": "N2O",
+   "long": "Nitrous_Oxide"
+  },
+  {
+   "id": 10,
+   "short": "Ne",
+   "long": "Neon"
+  },
+  {
+   "id": 11,
+   "short": "O2",
+   "long": "Oxygen"
+  },
+  {
+   "id": 12,
+   "short": "C3H8",
+   "long": "Propane"
+  },
+  {
+   "id": 13,
+   "short": "nC4H10",
+   "long": "norm-Butane"
+  },
+  {
+   "id": 15,
+   "short": "C2H4",
+   "long": "Ethylene"
+  },
+  {
+   "id": 16,
+   "short": "iC4H10",
+   "long": "iso-Butane"
+  },
+  {
+   "id": 17,
+   "short": "Kr",
+   "long": "Krypton"
+  },
+  {
+   "id": 18,
+   "short": "Xe",
+   "long": "Xenon"
+  },
+  {
+   "id": 19,
+   "short": "SF6",
+   "long": "Sulfur_HexF"
+  },
+  {
+   "id": 20,
+   "short": "C-25",
+   "long": "75Ar/25CO2"
+  },
+  {
+   "id": 21,
+   "short": "C-10",
+   "long": "90Ar/10CO2"
+  },
+  {
+   "id": 22,
+   "short": "C-8",
+   "long": "92Ar/8CO2"
+  },
+  {
+   "id": 23,
+   "short": "C-2",
+   "long": "98Ar/2CO2"
+  },
+  {
+   "id": 24,
+   "short": "C-75",
+   "long": "75CO2/25Ar"
+  },
+  {
+   "id": 25,
+   "short": "He-25",
+   "long": "75Ar/25He"
+  },
+  {
+   "id": 26,
+   "short": "He-75",
+   "long": "75He/25Ar"
+  },
+  {
+   "id": 27,
+   "short": "A1025",
+   "long": "He_A-1025"
+  },
+  {
+   "id": 28,
+   "short": "Star29",
+   "long": "Stargon_CS"
+  },
+  {
+   "id": 29,
+   "short": "P-5",
+   "long": "95Ar/5CH4"
+  },
+  {
+   "id": 31,
+   "short": "NF3",
+   "long": "Nitrogen Trifluoride"
+  },
+  {
+   "id": 32,
+   "short": "NH3",
+   "long": "Ammonia"
+  },
+  {
+   "id": 33,
+   "short": "Cl2",
+   "long": "Chlorine"
+  },
+  {
+   "id": 34,
+   "short": "H2S",
+   "long": "Hydrogen_Sulfide"
+  },
+  {
+   "id": 35,
+   "short": "SO2",
+   "long": "Sulfur_Dioxide"
+  },
+  {
+   "id": 36,
+   "short": "C3H6",
+   "long": "Propylene"
+  },
+  {
+   "id": 80,
+   "short": "1Buten",
+   "long": "1-Butene"
+  },
+  {
+   "id": 81,
+   "short": "cButen",
+   "long": "cis-Butene"
+  },
+  {
+   "id": 82,
+   "short": "iButen",
+   "long": "iso-Butene"
+  },
+  {
+   "id": 83,
+   "short": "tButen",
+   "long": "trans-Butene"
+  },
+  {
+   "id": 84,
+   "short": "COS",
+   "long": "Carbonyl_Sulfide"
+  },
+  {
+   "id": 85,
+   "short": "DME",
+   "long": "Dimethylether"
+  },
+  {
+   "id": 100,
+   "short": "R-11",
+   "long": "CCl3F"
+  },
+  {
+   "id": 101,
+   "short": "R-115",
+   "long": "C2ClF5"
+  },
+  {
+   "id": 102,
+   "short": "R-116",
+   "long": "C2F6"
+  },
+  {
+   "id": 103,
+   "short": "R-124",
+   "long": "C2HClF4"
+  },
+  {
+   "id": 104,
+   "short": "R-125",
+   "long": "CF3CHF2"
+  },
+  {
+   "id": 105,
+   "short": "R-134A",
+   "long": "CH2FCF3"
+  },
+  {
+   "id": 106,
+   "short": "R-14",
+   "long": "CF4"
+  },
+  {
+   "id": 107,
+   "short": "R-142b",
+   "long": "CH3CClF2"
+  },
+  {
+   "id": 108,
+   "short": "R-143a",
+   "long": "C2H3F3"
+  },
+  {
+   "id": 109,
+   "short": "R-152a",
+   "long": "C2H4F2"
+  },
+  {
+   "id": 110,
+   "short": "R-22",
+   "long": "CHClF2"
+  },
+  {
+   "id": 111,
+   "short": "R-23",
+   "long": "CHF3"
+  },
+  {
+   "id": 112,
+   "short": "R-32",
+   "long": "CH2F2"
+  },
+  {
+   "id": 113,
+   "short": "RC-318",
+   "long": "C4F8"
+  },
+  {
+   "id": 114,
+   "short": "R-404A",
+   "long": ""
+  },
+  {
+   "id": 115,
+   "short": "R-407C",
+   "long": ""
+  },
+  {
+   "id": 116,
+   "short": "R-410A",
+   "long": ""
+  },
+  {
+   "id": 117,
+   "short": "R-507A",
+   "long": ""
+  },
+  {
+   "id": 140,
+   "short": "C-15",
+   "long": "85Ar/15CO2"
+  },
+  {
+   "id": 141,
+   "short": "C-20",
+   "long": "80Ar/20CO2"
+  },
+  {
+   "id": 142,
+   "short": "C-50",
+   "long": "50Ar/50CO2"
+  },
+  {
+   "id": 143,
+   "short": "He-50",
+   "long": "50He/50Ar"
+  },
+  {
+   "id": 144,
+   "short": "He-90",
+   "long": "90He/10Ar"
+  },
+  {
+   "id": 145,
+   "short": "Bio5M",
+   "long": "95CO2/5CH4"
+  },
+  {
+   "id": 146,
+   "short": "Bio10M",
+   "long": "90CO2/10CH4"
+  },
+  {
+   "id": 147,
+   "short": "Bio15M",
+   "long": "85CO2/15CH4"
+  },
+  {
+   "id": 148,
+   "short": "Bio20M",
+   "long": "80CO2/20CH4"
+  },
+  {
+   "id": 149,
+   "short": "Bio25M",
+   "long": "75CO2/25CH4"
+  },
+  {
+   "id": 150,
+   "short": "Bio30M",
+   "long": "70CO2/30CH4"
+  },
+  {
+   "id": 151,
+   "short": "Bio35M",
+   "long": "65CO2/35CH4"
+  },
+  {
+   "id": 152,
+   "short": "Bio40M",
+   "long": "60CO2/30CH4"
+  },
+  {
+   "id": 153,
+   "short": "Bio45M",
+   "long": "55CO2/45CH4"
+  },
+  {
+   "id": 154,
+   "short": "Bio50M",
+   "long": "50CO2/50CH4"
+  },
+  {
+   "id": 155,
+   "short": "Bio55M",
+   "long": "55CH4/45CO2"
+  },
+  {
+   "id": 156,
+   "short": "Bio60M",
+   "long": "60CH4/40CO2"
+  },
+  {
+   "id": 157,
+   "short": "Bio65M",
+   "long": "65CH4/35CO2"
+  },
+  {
+   "id": 158,
+   "short": "Bio70M",
+   "long": "70CH4/30CO2"
+  },
+  {
+   "id": 159,
+   "short": "Bio75M",
+   "long": "75CH4/25CO2"
+  },
+  {
+   "id": 160,
+   "short": "Bio80M",
+   "long": "80CH4/20CO2"
+  },
+  {
+   "id": 161,
+   "short": "Bio85M",
+   "long": "85CH4/15CO2"
+  },
+  {
+   "id": 162,
+   "short": "Bio90M",
+   "long": "90CH4/10CO2"
+  },
+  {
+   "id": 163,
+   "short": "Bio95M",
+   "long": "95CH4/5CO2"
+  },
+  {
+   "id": 164,
+   "short": "EAN-32",
+   "long": "68N2/32O2"
+  },
+  {
+   "id": 165,
+   "short": "EAN-36",
+   "long": "64N2/36O2"
+  },
+  {
+   "id": 166,
+   "short": "EAN-40",
+   "long": "60N2/40O2"
+  },
+  {
+   "id": 167,
+   "short": "HeOx20",
+   "long": "80He/20O2"
+  },
+  {
+   "id": 168,
+   "short": "HeOx21",
+   "long": "79He/21O2"
+  },
+  {
+   "id": 169,
+   "short": "HeOx30",
+   "long": "70He/30O2"
+  },
+  {
+   "id": 170,
+   "short": "HeOx40",
+   "long": "60He/40O2"
+  },
+  {
+   "id": 171,
+   "short": "HeOx50",
+   "long": "50He/50O2"
+  },
+  {
+   "id": 172,
+   "short": "HeOx60",
+   "long": "60O2/40He"
+  },
+  {
+   "id": 173,
+   "short": "HeOx80",
+   "long": "80O2/20He"
+  },
+  {
+   "id": 174,
+   "short": "HeOx99",
+   "long": "99O2/1He"
+  },
+  {
+   "id": 175,
+   "short": "EA-40",
+   "long": "Enri_Air_40-O2"
+  },
+  {
+   "id": 176,
+   "short": "EA-60",
+   "long": "Enri_Air_60-O2"
+  },
+  {
+   "id": 177,
+   "short": "EA-80",
+   "long": "Enri_Air_80-O2"
+  },
+  {
+   "id": 178,
+   "short": "Metab",
+   "long": "Metabolic_Exh"
+  },
+  {
+   "id": 179,
+   "short": "LG-4.5",
+   "long": "Laser_4.5CO2"
+  },
+  {
+   "id": 180,
+   "short": "LG-6",
+   "long": "Laser_6CO2"
+  },
+  {
+   "id": 181,
+   "short": "LG-7",
+   "long": "Laser_7CO2"
+  },
+  {
+   "id": 182,
+   "short": "LG-9",
+   "long": "Laser_9CO2"
+  },
+  {
+   "id": 183,
+   "short": "HeNe-9",
+   "long": "91He/9Ne"
+  },
+  {
+   "id": 184,
+   "short": "LG-9.4",
+   "long": "Laser_9.4CO2"
+  },
+  {
+   "id": 185,
+   "short": "SynG-1",
+   "long": "Synth_Gas_1"
+  },
+  {
+   "id": 186,
+   "short": "SynG-2",
+   "long": "Synth_Gas_2"
+  },
+  {
+   "id": 187,
+   "short": "SynG-3",
+   "long": "Synth_Gas_3"
+  },
+  {
+   "id": 188,
+   "short": "SynG-4",
+   "long": "Synth_Gas_4"
+  },
+  {
+   "id": 189,
+   "short": "NatG-1",
+   "long": "Natural_Gas_1"
+  },
+  {
+   "id": 190,
+   "short": "NatG-2",
+   "long": "Natural_Gas_2"
+  },
+  {
+   "id": 191,
+   "short": "NatG-3",
+   "long": "Natural_Gas_3"
+  },
+  {
+   "id": 192,
+   "short": "CoalG",
+   "long": "Coal_Gas"
+  },
+  {
+   "id": 193,
+   "short": "Endo",
+   "long": "75H2/25N2"
+  },
+  {
+   "id": 194,
+   "short": "HHO",
+   "long": "66.67H2/33.33O2"
+  },
+  {
+   "id": 195,
+   "short": "HD-5",
+   "long": "HD-5_LPG"
+  },
+  {
+   "id": 196,
+   "short": "HD-10",
+   "long": "HD-10_LPG"
+  },
+  {
+   "id": 197,
+   "short": "OCG-89",
+   "long": "89O2/7N2/4Ar"
+  },
+  {
+   "id": 198,
+   "short": "OCG-93",
+   "long": "93O2/3N2/4Ar"
+  },
+  {
+   "id": 199,
+   "short": "OCG-95",
+   "long": "95O2/1N2/4Ar"
+  },
+  {
+   "id": 200,
+   "short": "FG-1",
+   "long": "Flue_Gas_2.5O2"
+  },
+  {
+   "id": 201,
+   "short": "FG-2",
+   "long": "Flue_Gas_2.9O2"
+  },
+  {
+   "id": 202,
+   "short": "FG-3",
+   "long": "Flue_Gas_3.7O2"
+  },
+  {
+   "id": 203,
+   "short": "FG-4",
+   "long": "Flue_Gas_7O2"
+  },
+  {
+   "id": 204,
+   "short": "FG-5",
+   "long": "Flue_Gas_10O2"
+  },
+  {
+   "id": 205,
+   "short": "FG-6",
+   "long": "Flue_Gas_13O2"
+  },
+  {
+   "id": 206,
+   "short": "P-10",
+   "long": "90Ar/10CH4"
+  },
+  {
+   "id": 210,
+   "short": "D2",
+   "long": "Deuterium"
+  }
+ ]
 }

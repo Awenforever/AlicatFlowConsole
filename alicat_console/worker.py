@@ -165,10 +165,17 @@ class EngineWorker(QThread):
         self._connected = False
 
     def _engine_log(self, level: str, message: str) -> None:
+        # Only the signal: the window writes the line to events.csv when it
+        # appends it to the log panel.  Writing it here as well put every
+        # engine message in the file twice, nine milliseconds apart.
         self.log.emit(level, message)
-        self.session.event(level, message, self._current_condition)
 
     def _do_connect(self) -> None:
+        # The supervisor retry branch and a queued "connect" can both fire
+        # during start-up; a second connect re-opened every port and reset
+        # the zero window, which is why each zero line appeared twice.
+        if self.engine is not None and getattr(self.engine, "connected", False):
+            return
         assert self.engine is not None
         was_attempt = self._connect_attempts
         self.state_changed.emit("connecting", "正在连接设备…")

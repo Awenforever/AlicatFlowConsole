@@ -290,6 +290,27 @@ def probe_hardware(config_file: str | None = None, output: str | None = None,
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result.get("ok") else 1
 
+def gas_catalogue_mode(output: str | None = None) -> int:
+    """Read-only: report which gas table the console would use."""
+    import json
+
+    from .gases import gas_catalogue_source, gas_entries
+
+    rows = gas_entries()
+    payload = {
+        "app": "AlicatFlowConsole",
+        "mode": "gas-catalogue",
+        "source": gas_catalogue_source(),
+        "count": len(rows),
+        "first": [row["short"] for row in rows[:6]],
+        "last": [row["short"] for row in rows[-3:]],
+    }
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    if output:
+        Path(output).write_text(text, encoding="utf-8")
+    print(text)
+    return 0
+
 def link_check_mode(config_file: str | None = None,
                     output: str | None = None) -> int:
     """Answer "why is nothing answering" with bytes, not guesses."""
@@ -320,6 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--self-test", action="store_true", help="run headless simulator test")
     parser.add_argument("--probe-hardware", action="store_true",
                         help="read-only probe of the real serial bus, then exit")
+    parser.add_argument("--gas-catalogue", action="store_true", help="read the gas catalogue (read-only)")
     parser.add_argument("--link-check", action="store_true",
                         help="serial link self test: adapter, open, listen, poll")
     parser.add_argument("--samples", type=int, default=10,
@@ -339,6 +361,8 @@ def main(argv: list[str] | None = None) -> int:
                               args.interval_ms)
     if args.link_check:
         return link_check_mode(args.config, args.output)
+    if args.gas_catalogue:
+        return gas_catalogue_mode(args.output)
 
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
     from PySide6.QtWidgets import QApplication

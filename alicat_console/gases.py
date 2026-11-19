@@ -1,90 +1,108 @@
-"""Gas names the console offers in the per-card gas menu.
+"""Gas names and ids, taken from FlowVision's own table.
 
-The list is not authored here: FlowVision ships AlicatStandardGases.json and
-AlicatNonstandardFluids.json, and those are the authority.  This module looks
-for them in the usual install locations and falls back to the vendored copy
-(alicat_console/data/alicat_gases.json) so the menu still works on a machine
-without FlowVision.  The vendored list is marked unverified until someone
-compares it against a real export."""
+FlowVision ships AlicatStandardGases.json (and a non-standard fluids table)
+with 127 gases, each carrying the ID the instrument firmware uses.  Reading
+that file keeps the menu honest even when the vendor adds a gas; the vendored
+copy (alicat_console/data/alicat_gases.json, names and ids only) covers a
+machine without FlowVision.
+"""
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
-_CACHE: list[str] | None = None
+_CACHE: list[dict] | None = None
+_SOURCE: str = ""
 
-_FLOWVISION_FILES = ("AlicatStandardGases.json", "AlicatNonstandardFluids.json")
-
-
-def _flowvision_dirs() -> list[Path]:
-    candidates = [
-        Path(r"C:/Program Files (x86)/Alicat Scientific/FlowVision"),
-        Path(r"C:/Program Files/Alicat Scientific/FlowVision"),
-    ]
-    for root in (Path(r"C:/Alicat"), Path.home() / "Alicat"):
-        candidates.append(root)
-    return [path for path in candidates if path.exists()]
+_FILENAMES = ("AlicatStandardGases.json",)
 
 
-def _names_from(path: Path) -> list[str]:
+def _flowvision_files() -> list[Path]:
+    candidates: list[Path] = []
+    documents = Path.home() / "Documents"
+    for base in (documents / "Alicat_Scientific", documents):
+        if not base.exists():
+            continue
+        for folder in sorted(base.glob("FlowVision*")):
+            for name in _FILENAMES:
+                path = folder / name
+                if path.exists():
+                    candidates.append(path)
+    for base in (Path(r"C:/Program Files (x86)/Alicat Scientific"),
+                 Path(r"C:/Program Files/Alicat Scientific")):
+        if base.exists():
+            for path in base.rglob(_FILENAMES[0]):
+                candidates.append(path)
+    return candidates
+
+
+def _parse(path: Path) -> list[dict]:
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except Exception:
         return []
-    names: list[str] = []
-
-    def walk(node) -> None:
-        if isinstance(node, dict):
-            for key, value in node.items():
-                if key.lower() in {"name", "gascode", "gasname", "fullname"} and isinstance(value, str):
-                    names.append(value.strip())
-                else:
-                    walk(value)
-        elif isinstance(node, list):
-            for item in node:
-                walk(item)
-
-    walk(data)
-    return [name for name in names if name]
+    rows: list[dict] = []
+    if isinstance(data, list):
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            short = str(item.get("NameShort") or "").strip()
+            long = str(item.get("NameLong") or "").strip()
+            if not short:
+                continue
+            rows.append({"id": item.get("ID"), "short": short,
+                         "long": "" if long in ("", "_") else long})
+    return rows
 
 
-def _vendored() -> list[str]:
+def _vendored() -> list[dict]:
     path = _HERE / "data" / "alicat_gases.json"
     try:
         payload = json.loads(path.read_text(encoding="utf-8-sig"))
     except Exception:
         return []
-    gases = payload.get("gases")
-    return [str(name) for name in gases] if isinstance(gases, list) else []
+    gases = payload.get("gases") or []
+    rows = []
+    for item in gases:
+        if isinstance(item, dict) and item.get("short"):
+            rows.append({"id": item.get("id"), "short": item["short"],
+                         "long": item.get("long") or ""})
+    return rows
+
+
+def _load() -> list[dict]:
+    global _CACHE, _SOURCE
+    if _CACHE is not None:
+        return _CACHE
+    for path in _flowvision_files():
+        rows = _parse(path)
+        if rows:
+            _CACHE = rows
+            _SOURCE = f"FlowVision 气体表（{path}）"
+            return _CACHE
+    _CACHE = _vendored()
+    _SOURCE = "内置气体表（取自 FlowVision 2，随程序分发）"
+    return _CACHE
+
+
+def gas_entries() -> list[dict]:
+    return list(_load())
 
 
 def gas_names() -> list[str]:
-    """FlowVision's list when it is installed, otherwise the vendored one."""
-    global _CACHE
-    if _CACHE is not None:
-        return list(_CACHE)
-    found: list[str] = []
-    for folder in _flowvision_dirs():
-        for filename in _FLOWVISION_FILES:
-            path = folder / filename
-            if path.exists():
-                found.extend(_names_from(path))
-    if not found:
-        found = _vendored()
-    seen: list[str] = []
-    for name in found:
-        if name not in seen:
-            seen.append(name)
-    seen.sort(key=lambda item: item.lower())
-    _CACHE = seen
-    return list(seen)
+    return [row["short"] for row in _load()]
+
+
+def gas_id(name: str) -> int | None:
+    target = (name or "").strip().lower()
+    for row in _load():
+        if row["short"].lower() == target:
+            value = row.get("id")
+            return int(value) if isinstance(value, int) else None
+    return None
 
 
 def gas_catalogue_source() -> str:
-    """Where the current list came from, for the tooltip."""
-    for folder in _flowvision_dirs():
-        for filename in _FLOWVISION_FILES:
-            if (folder / filename).exists():
-                return f"FlowVision 气体表（{folder}）"
-    return "内置气体表（尚未与 FlowVision 核对）"
+    _load()
+    return _SOURCE
