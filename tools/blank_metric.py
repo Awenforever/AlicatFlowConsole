@@ -84,7 +84,7 @@ def blank_share(crop: QImage):
 
 base_share = None
 print(f"{'tile':>6} {'blank':>7} {'vs min':>8}")
-for width in (CardBoard.GRID_CARD_MIN, 300, 340, 380, 420, CardBoard.GRID_CARD_MAX):
+for width in (300, 330, 360, 390, 420, 460):
     img = tile(width)
     l, t, w, h = card_box(img)
     crop = img.copy(l, t, w, h)

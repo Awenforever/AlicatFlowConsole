@@ -3367,7 +3367,12 @@ class DeviceCard(QFrame):
         larger numerals and slightly roomier spacing instead of the same small
         type floating in more white space.
         """
-        scale = max(0.80, min(1.60, float(scale)))
+        scale = max(0.80, min(1.70, float(scale)))
+        # Integer font pixels and hinting make the content grow about 2%
+        # slower than the tile, which shows up as extra white space.  Nudge
+        # the content up above the design size so the ink keeps pace.
+        if scale > 1.05:
+            scale = min(1.72, scale * 1.06)
         if abs(scale - getattr(self, "_ui_scale", 1.0)) < 0.01:
             return
         self._ui_scale = scale
