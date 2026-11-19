@@ -400,8 +400,11 @@ class CardBoard(QWidget):
     DESIGN_H = 222.0
     GRID_GAP = 8
     GRID_COLS = 2
+    # The operator asked for a bigger maximum tile: the smallest stays at the
+    # comfortable floor, the largest is nearly twice the 300 px design before
+    # the list takes over.
     GRID_CARD_MIN = 240.0
-    GRID_CARD_MAX = 392.0
+    GRID_CARD_MAX = 460.0
     # The same width at which a list row stops being comfortable: grid cannot
     # grow past CARD_MAX and list cannot shrink below this, so the two rules
     # meet at one threshold instead of fighting each other.
@@ -1951,20 +1954,24 @@ class FlowGauge(QWidget):
         digits_w = metrics.horizontalAdvance(actual_text)
         digits_left = (w - digits_w) / 2.0
         unit_top = h - int(round(19 * self.scale))
+        # The reading line box must scale with the type, otherwise the big
+        # numbers of a large tile are clipped at both ends.
+        line_h = 30.0 * self.scale
         if negative:
             painter.setPen(QColor("#C0322F"))
-            painter.drawText(QRectF(digits_left - sign_w, unit_top - 30,
-                                    sign_w, 30),
+            painter.drawText(QRectF(digits_left - sign_w, unit_top - line_h,
+                                    sign_w, line_h),
                              Qt.AlignRight | Qt.AlignVCenter, "-")
-        painter.drawText(QRectF(digits_left, unit_top - 30,
-                                digits_w, 30),
+        painter.drawText(QRectF(digits_left, unit_top - line_h,
+                                digits_w, line_h),
                          Qt.AlignCenter, actual_text)
 
         font.setPointSizeF((9.5 if w < 250 else 10.5) * self.scale)
         font.setBold(False)
         painter.setFont(font)
         painter.setPen(QColor("#667085"))
-        painter.drawText(QRectF(0, unit_top, w, 15), Qt.AlignCenter, self.unit)
+        painter.drawText(QRectF(0, unit_top, w, 15 * self.scale),
+                         Qt.AlignCenter, self.unit)
 
 
 
