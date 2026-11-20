@@ -80,6 +80,9 @@ def share(width_px: float) -> float:
 
 widths = (300, 330, 360, 390, 420, 460)
 results = {}
+# The first card of a process renders with cold font caches (1.2 pp denser).
+# Build one throwaway tile first so every measurement is a warm render.
+share(300)
 for width in widths:
     runs = [share(width) for _ in range(3)]
     results[width] = median(runs)

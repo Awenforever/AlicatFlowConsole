@@ -3304,15 +3304,22 @@ class DeviceCard(QFrame):
         larger numerals and slightly roomier spacing instead of the same small
         type floating in more white space.
         """
-        scale = max(0.80, min(1.70, float(scale)))
+        scale = max(0.80, min(1.72, float(scale)))
         if scale > 1.05:
-            scale = min(1.72, scale * 1.06)
+            # Integer font pixels and hinting make the content grow about 2%
+            # slower than the tile.  The nudge grows with the tile so the blank
+            # share never rises above the minimum tile's.
+            extra = 1.06 + 0.112 * max(0.0, (scale - 1.30)) / 0.23
+            scale = min(1.82, scale * extra)
         if abs(scale - getattr(self, "_ui_scale", 1.0)) < 0.01:
             return
         self._ui_scale = scale
         s = scale
         if self.gauge is not None:
             self.gauge.set_scale(s)
+            # The dial sits 3 px higher in its box; a fixed -3 leaves a white
+            # strip above the arc once the tile grows, so it follows the zoom.
+            self.gauge.dial_offset = -int(round(3 * s))
         if getattr(self, "mini", None) is not None:
             self.mini.setMinimumSize(int(round(44 * s)), int(round(54 * s)))
         if getattr(self, "_right_slot", None) is not None:
