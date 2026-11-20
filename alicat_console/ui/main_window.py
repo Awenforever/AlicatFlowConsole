@@ -7762,25 +7762,30 @@ class MainWindow(QMainWindow):
             return
         if dialog.result_device is None or dialog.result_mapping is None:
             return
+        # Every page edited in the dialog is written, not only the last one.
+        devices_out = list(getattr(dialog, "result_devices", []) or
+                           [dialog.result_device])
+        mappings_out = list(getattr(dialog, "result_mappings", []) or
+                            [dialog.result_mapping])
+        wire_before = copy.deepcopy(self.cfg)
+        for new_device in devices_out:
+            for i, d in enumerate(self.cfg.devices):
+                if d.id == new_device.id:
+                    self.cfg.devices[i] = new_device
+                    break
+        for new_mapping in mappings_out:
+            found = False
+            for i, m in enumerate(self.cfg.excel.mappings):
+                if m.device_id == new_mapping.device_id:
+                    self.cfg.excel.mappings[i] = new_mapping
+                    found = True
+                    break
+            if not found:
+                self.cfg.excel.mappings.append(new_mapping)
+        needs_reconnect = self._link_config_changed(wire_before, self.cfg)
         was_connected = bool(self.worker)
-        if self.worker:
+        if needs_reconnect and self.worker:
             self.stop_worker()
-        for i, d in enumerate(self.cfg.devices):
-            if d.id == device_id:
-                self.cfg.devices[i] = dialog.result_device
-                break
-        # An unassociated mapping is legitimate now (the picker offers
-        # "未关联"), so keep the flag in step with the column instead of
-        # silently binding the device to an empty column.
-        match = dialog.result_mapping
-        found = False
-        for i, m in enumerate(self.cfg.excel.mappings):
-            if m.device_id == device_id:
-                self.cfg.excel.mappings[i] = dialog.result_mapping
-                found = True
-                break
-        if not found:
-            self.cfg.excel.mappings.append(dialog.result_mapping)
         self._persist_config()
         self._devices = self._enabled_devices()
         self._mappings = {
@@ -7801,7 +7806,8 @@ class MainWindow(QMainWindow):
         )
         self._update_mode_labels()
         self._update_actions()
-        if was_connected or self.cfg.ui_scan_confirmed or self.demo:
+        if needs_reconnect and (was_connected or self.cfg.ui_scan_confirmed
+                                or self.demo):
             self.connect_clicked()
 
     @staticmethod

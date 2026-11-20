@@ -223,6 +223,15 @@ class DeviceConfigDialog(QDialog):
         self.snapshot_for = snapshot_for
         self.result_device: DeviceConfig | None = None
         self.result_mapping: MappingConfig | None = None
+        # One draft per device: switching chips must never lose what was typed
+        # on the previous one, and saving must never write one device's form
+        # into another.
+        self._loading = True          # the form is not readable until built
+        self._drafts: dict[str, DeviceConfig] = {}
+        self._draft_mappings: dict[str, MappingConfig] = {}
+        self._dirty: list[str] = []
+        self.result_devices: list[DeviceConfig] = []
+        self.result_mappings: list[MappingConfig] = []
         self.setWindowTitle("设备设置")
         self.resize(840, 572)
         self.setStyleSheet(self._style())
@@ -327,6 +336,11 @@ class DeviceConfigDialog(QDialog):
         cancel.setObjectName("ghost")
         cancel.clicked.connect(self.reject)
         footer.addWidget(cancel)
+        self.apply_btn = QPushButton("应用")
+        self.apply_btn.setObjectName("ghost")
+        self.apply_btn.setToolTip("把当前这一页写进草稿，切换设备不会丢")
+        self.apply_btn.clicked.connect(self.apply_current)
+        footer.addWidget(self.apply_btn)
         self.save_btn = QPushButton("保存")
         self.save_btn.setObjectName("primary")
         self.save_btn.setDefault(True)
@@ -338,6 +352,7 @@ class DeviceConfigDialog(QDialog):
             combo.view().setStyleSheet(POPUP_STYLE)
             combo.view().setFrameShape(QFrame.NoFrame)
         self._select_device(device.id)
+        self._loading = False
 
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
@@ -580,12 +595,63 @@ class DeviceConfigDialog(QDialog):
         return card
 
     # -- device switching ----------------------------------------------
+    def _read_form(self, device: DeviceConfig) -> tuple[DeviceConfig, MappingConfig]:
+        """This page's values as config objects; the widget state stays put."""
+        unit_id = str(self.unit_id_edit.currentText() or "").strip().upper()[:1]
+        if not (unit_id and unit_id.isalpha()):
+            unit_id = str(self.unit_id_edit.currentData() or "").strip().upper()[:1]
+        dev = copy.deepcopy(device)
+        dev.label = self.label_edit.text().strip() or dev.label
+        dev.gas = self.gas_combo.currentText().strip()
+        dev.role = str(self.role_combo.currentData() or "unknown")
+        dev.unit = self.unit_combo.currentText().strip() or dev.unit
+        dev.port_id = str(self.port_combo.currentData() or dev.port_id)
+        if unit_id and unit_id.isalpha():
+            dev.unit_id = unit_id
+        dev.full_scale = float(self.full_scale.value())
+        dev.max_setpoint = float(self.max_setpoint.value())
+        dev.pipe_diameter_mm = float(self.pipe_diameter.value())
+        dev.gas_check = self.gas_check.isChecked()
+        column = str(self.source_combo.currentData() or "")
+        mapping = copy.deepcopy(self.mapping) if self.mapping else MappingConfig(
+            device_id=dev.id, column=column)
+        mapping.device_id = dev.id
+        mapping.column = column
+        mapping.header = dict(self.available_columns).get(column, mapping.header or column)
+        mapping.scale = float(self.scale.value())
+        mapping.offset = float(self.offset.value())
+        mapping.blank = str(self.blank_combo.currentData() or "error")
+        return dev, mapping
+
+    def _stash_current(self) -> None:
+        """Keep this page's edits so a chip switch does not throw them away."""
+        if self.device is None or getattr(self, "_loading", False):
+            return
+        try:
+            dev, mapping = self._read_form(self.device)
+        except Exception:
+            return
+        self._drafts[dev.id] = dev
+        self._draft_mappings[dev.id] = mapping
+        if dev.id not in self._dirty:
+            self._dirty.append(dev.id)
+
+    def apply_current(self) -> None:
+        """Write this page into its draft without closing the dialog."""
+        self._stash_current()
+        self.feedback.setStyleSheet("color:#027A48;")
+        self.feedback.setText(
+            f"{self.device.label}: 已应用草稿（切换设备不会丢失；点保存写入配置）。")
+
     def _select_device(self, device_id: str, initial: bool = False) -> None:
         device = next((d for d in self.devices if d.id == device_id), None)
         if device is None:
             return
+        if not initial and self.device is not None:
+            self._stash_current()
+        device = self._drafts.get(device.id, device)
         self.device = copy.deepcopy(device)
-        self.mapping = next(
+        self.mapping = self._draft_mappings.get(device.id) or next(
             (copy.deepcopy(m) for m in self.cfg.excel.mappings
              if m.device_id == device.id),
             None,
@@ -601,7 +667,12 @@ class DeviceConfigDialog(QDialog):
             self.port_combo.addItem(device.port_id, device.port_id)
         self.port_combo.setCurrentIndex(
             max(0, self.port_combo.findData(device.port_id)))
-        self.unit_id_edit.setCurrentText((device.unit_id or "A").upper()[:1])
+        letter = (device.unit_id or "A").upper()[:1]
+        # FlatCombo.setCurrentText only changes the painted text: the index and
+        # the item data stay on the old value, which is how a saved device
+        # silently turned into Unit A.
+        index = self.unit_id_edit.findData(letter)
+        self.unit_id_edit.setCurrentIndex(index if index >= 0 else 0)
         self.full_scale.setValue(device.full_scale)
         self.max_setpoint.setValue(device.max_setpoint)
         self.pipe_diameter.setValue(device.pipe_diameter_mm)
@@ -689,7 +760,9 @@ class DeviceConfigDialog(QDialog):
 
     def accept(self) -> None:  # noqa: D102 - Qt override
         self.feedback.setText("")
-        unit_id = str(self.unit_id_edit.currentData() or "").strip().upper()[:1]
+        unit_id = str(self.unit_id_edit.currentText() or "").strip().upper()[:1]
+        if not (unit_id and unit_id.isalpha()):
+            unit_id = str(self.unit_id_edit.currentData() or "").strip().upper()[:1]
         label = self.label_edit.text().strip()
         gas = self.gas_combo.currentText().strip()
         if not label:
@@ -744,6 +817,21 @@ class DeviceConfigDialog(QDialog):
         mapping.scale = float(self.scale.value())
         mapping.offset = float(self.offset.value())
         mapping.blank = str(self.blank_combo.currentData() or "error")
+        self._drafts[dev.id] = dev
+        self._draft_mappings[dev.id] = mapping
+        if dev.id not in self._dirty:
+            self._dirty.append(dev.id)
+        devices_out: list[DeviceConfig] = []
+        mappings_out: list[MappingConfig] = []
+        for device_id in self._dirty:
+            draft = self._drafts.get(device_id)
+            draft_mapping = self._draft_mappings.get(device_id)
+            if draft is None or draft_mapping is None:
+                continue
+            devices_out.append(draft)
+            mappings_out.append(draft_mapping)
+        self.result_devices = devices_out
+        self.result_mappings = mappings_out
         self.result_device = dev
         self.result_mapping = mapping
         self.mapping = mapping
