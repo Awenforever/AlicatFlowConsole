@@ -454,6 +454,20 @@ class CardBoard(QWidget):
         self._grid_relayout.setInterval(90)
         self._grid_relayout.timeout.connect(self._apply_pending_columns)
 
+    def _budget_width(self) -> int:
+        """Width the panel actually offers, not the width the tiles demand.
+
+        Reading self.width() fed the layout's own result back in: cards forced
+        a wide board, the wide board asked for more columns, and one tile grew
+        without bound on a maximised window.
+        """
+        widget = self.parentWidget()
+        while widget is not None:
+            if isinstance(widget, QScrollArea):
+                return max(1, widget.viewport().width())
+            widget = widget.parentWidget()
+        return max(1, self.width())
+
     def _columns(self) -> int:
         """Two columns at the design width, more when the panel earns them.
 
@@ -463,7 +477,11 @@ class CardBoard(QWidget):
         """
         if self.mode != "grid":
             return 1
-        width = max(1, self.width())
+        width = self._budget_width()
+        if width <= 1:
+            # Before the first real layout pass the board reports 0; assuming
+            # "one column" there used to stick and leave one enormous tile.
+            return self.GRID_COLS
         ideal = int(round(width / 360.0))
         return max(1, min(4, ideal))
 
@@ -485,7 +503,8 @@ class CardBoard(QWidget):
     def _sync_grid_heights(self, cols: int) -> None:
         """Size every tile from one cell width, so its ratio never changes."""
         gap = self.GRID_GAP
-        cell = (self.width() - (cols - 1) * gap) / max(1, cols)
+        budget = self._budget_width()
+        cell = (budget - (cols - 1) * gap) / max(1, cols)
         height = int(round(cell * self.DESIGN_H / self.DESIGN_W))
         width = int(round(cell))
         scale = max(0.85, min(1.6, cell / self.DESIGN_W))
