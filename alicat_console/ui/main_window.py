@@ -76,6 +76,8 @@ from .dialogs import (
     ExcelFileDialog, ExcelImportDialog, ExitConfirmDialog, SettingsDialog,
 )
 from .card_metrics import CardMetrics
+from .titlebar import (GRIP_EDGE, TITLE_BAR_HEIGHT, ResizeGrip, TitleBar,
+                       rects_for_grips, title_bar_enabled)
 from .icons import alicat_mark_icon, alicat_mark_pixmap, icon, role_icon
 from .log_panel import LogPanel
 from .theme import (
@@ -4165,6 +4167,7 @@ class MainWindow(QMainWindow):
         # A window title is painted by the frame manager, so the only lever is
         # the string itself: two leading spaces keep it off the border.
         self.setWindowTitle(f"  Alicat 多气体工况控制台 · v{__version__}")
+        self._install_window_chrome()
         self.resize(1380, 900)
         self.setMinimumSize(1120, 700)
         # A laptop panel is often smaller than 1380x900.  Ask for the design
@@ -4198,6 +4201,83 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # UI construction
     # ------------------------------------------------------------------
+    def _install_window_chrome(self) -> None:
+        """Swap the native caption for the app's own macOS-style bar."""
+        self._title_bar = None
+        self._grips: list = []
+        if not title_bar_enabled():
+            return
+        self.setWindowFlag(Qt.FramelessWindowHint, True)
+        bar = TitleBar(f"Alicat 多气体工况控制台", f"v{__version__}", self)
+        bar.close_requested.connect(self.close)
+        bar.minimize_requested.connect(self.showMinimized)
+        bar.maximize_requested.connect(self._toggle_maximized)
+        self.setMenuWidget(bar)
+        self._title_bar = bar
+        # Keep the in-app masthead hidden: the custom bar is the caption now.
+        self._apply_title_styles()
+
+    def _apply_title_styles(self) -> None:
+        if getattr(self, "_title_bar", None) is None:
+            return
+        self._title_bar.setStyleSheet(
+            "QWidget#titleBar { background:#F7F8FA;"
+            " border-bottom:1px solid #E4E7EC; }"
+            "QLabel#titleBarText { color:#344054; font-size:13px;"
+            " font-weight:600; }"
+            "QLabel#titleBarSubtitle { color:#98A2B3; font-size:11px; }")
+
+    def _toggle_maximized(self) -> None:
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    def _create_grips(self) -> None:
+        """Build the eight edge strips once; resize only moves them."""
+        self._grips = []
+        for _rect, edges in rects_for_grips(1, 1):
+            grip = ResizeGrip(self, edges, self)
+            grip.setGeometry(0, 0, 0, 0)
+            self._grips.append(grip)
+
+    def _sync_window_chrome(self) -> None:
+        """Keep the caption state and the edge strips in step with the window.
+
+        Guarded against re-entry: this runs from resize/show/state events, and
+        creating widgets from inside those events can fire them again.
+        """
+        if getattr(self, "_syncing_chrome", False):
+            return
+        bar = getattr(self, "_title_bar", None)
+        if bar is None:
+            return
+        self._syncing_chrome = True
+        try:
+            bar.set_maximized(self.isMaximized())
+            if not getattr(self, "_grips", None):
+                self._create_grips()
+            if self.isMaximized() or self.isFullScreen():
+                for grip in self._grips:
+                    grip.hide()
+                return
+            for grip, (rect, _edges) in zip(
+                    self._grips, rects_for_grips(self.width(), self.height())):
+                grip.setGeometry(rect)
+                grip.show()
+                grip.raise_()
+        finally:
+            self._syncing_chrome = False
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().showEvent(event)
+        self._sync_window_chrome()
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange:
+            self._sync_window_chrome()
+
     def _build_ui(self) -> None:
         header = QFrame()
         header.setObjectName("appHeader")
@@ -4723,6 +4803,8 @@ class MainWindow(QMainWindow):
             self._spotlight.set_hole(self._spotlight_hole())
         if getattr(self, "_panel_view_timer", None) is not None and self.isVisible():
             self._schedule_panel_view_check()
+        if getattr(self, "_title_bar", None) is not None:
+            self._sync_window_chrome()
 
     def _end_panel_resize(self) -> None:
         self._resizing_panel = False
