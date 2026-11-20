@@ -176,10 +176,6 @@ def build_device_view_state(device: DeviceConfig,
     mismatch = bool(snap.online and snap.gas and device.gas
                     and not gas_matches(device.gas, snap.gas))
     critical = bool(snap.critical_status)
-    # Flow against the arrow is a fault in its own right.  Making it a state
-    # value means the badge, the alert line and the number colour are decided
-    # once, in the same update, instead of each latching on its own clock.
-    negative = snap.mass_flow is not None and float(snap.mass_flow) < 0
     alarms: list[str] = []
     # The expectation is a setpoint, not a measurement: "期望 N2 / 设备配置 Air"
     # simply means the gas has not been written yet (or was just written and the
@@ -190,9 +186,6 @@ def build_device_view_state(device: DeviceConfig,
     if mismatch:
         gas_note = (f"设备气体 {snap.gas}，期望 {device.gas}"
                     "（可写入同步，未同步前不允许应用工况）")
-    if negative:
-        alarms.append(f"负流量 {float(snap.mass_flow):.3f}"
-                      f"（逆着流向，属故障信号）")
     if critical:
         alarms.append("设备故障：" + ", ".join(snap.critical_status))
     if snap.online and snap.error:
@@ -237,13 +230,11 @@ def build_device_view_state(device: DeviceConfig,
         # A gas difference is not an error: it is the normal state before the
         # gas is written, and preflight is what refuses to apply.  It shows as
         # an "info" tone with the note, never as a red alarm.
-        tone = "error" if (negative or critical or snap.error
+        tone = "error" if (critical or snap.error
                            or flow_state == "alarm") else (
             "warn" if supply_warning is not None or flow_state == "drift" else "ok"
         )
-        if negative:
-            text = "负流量"
-        elif mismatch:
+        if mismatch:
             text = "气体待同步"
         elif critical:
             text = "设备故障"

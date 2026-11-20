@@ -1,4 +1,4 @@
-"""Negative flow is an error state: badge, alert line, sign and colour agree."""
+"""Negative flow: red number and minus sign, but no alarm and no log line."""
 import os
 import sys
 import unittest
@@ -21,21 +21,21 @@ def snap(actual, setpoint=0.0):
                           setpoint=setpoint, mass_flow=actual, gas="CH4")
 
 
-class NegativeStateTests(unittest.TestCase):
-    def test_negative_flow_is_an_error_with_an_alarm_line(self):
+class NegativeNotAnAlarmTests(unittest.TestCase):
+    def test_negative_flow_raises_no_alarm(self):
         state = build_device_view_state(DEVICE, snap(-1.25), None, None, 2.0)
-        self.assertEqual(state.status_tone, "error")
-        self.assertEqual(state.status_text, "负流量")
-        self.assertTrue(any("负流量" in line for line in state.alarms))
+        self.assertEqual(state.alarms, ())
+        self.assertEqual(state.status_tone, "ok")
+        self.assertEqual(state.status_text, "在线")
 
-    def test_zero_flow_is_quiet_again(self):
+    def test_zero_flow_is_quiet(self):
         state = build_device_view_state(DEVICE, snap(0.0), None, None, 2.0)
+        self.assertEqual(state.alarms, ())
         self.assertEqual(state.status_tone, "ok")
-        self.assertFalse(any("负流量" in line for line in state.alarms))
 
-    def test_small_positive_noise_is_not_an_error(self):
+    def test_positive_noise_is_quiet(self):
         state = build_device_view_state(DEVICE, snap(0.004), None, None, 2.0)
-        self.assertEqual(state.status_tone, "ok")
+        self.assertEqual(state.alarms, ())
 
 
 if __name__ == "__main__":

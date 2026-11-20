@@ -2339,7 +2339,13 @@ class RoleEmoji(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._role = "unknown"
+        self._color = "#667085"
         self.setFixedSize(23, 25)
+
+    def set_color(self, color: str) -> None:
+        if color and color != self._color:
+            self._color = color
+            self.update()
 
     def set_role(self, role: str) -> None:
         self._role = role if role in ("fuel", "diluent", "coflow") else "unknown"
@@ -2351,8 +2357,9 @@ class RoleEmoji(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         p.scale(self.width() / 15.0, self.height() / 16.0)
         p.setPen(Qt.NoPen)
+        ink = QColor(getattr(self, "_color", "#667085") or "#667085")
         if self._role == "fuel":
-            p.setBrush(QColor("#D92D20"))
+            p.setBrush(ink)
             flame = QPainterPath()
             flame.moveTo(7.5, 2.0)
             flame.cubicTo(11.5, 5.3, 12.5, 8.0, 10.3, 11.5)
@@ -2361,12 +2368,10 @@ class RoleEmoji(QWidget):
             flame.cubicTo(6.1, 6.2, 7.2, 7.8, 8.3, 8.7)
             flame.cubicTo(8.8, 6.4, 8.0, 4.2, 7.5, 2.0)
             p.drawPath(flame)
-            p.setBrush(QColor("#F97066"))
+            p.setBrush(QColor(255, 255, 255, 130))
             p.drawEllipse(QPointF(7.4, 10.3), 1.5, 2.1)
         elif self._role == "unknown":
-            # Neutral molecule: it says "an unclassified channel", not "empty".
-            colour = QColor("#B54708")
-            p.setPen(QPen(colour, 1.1))
+            p.setPen(QPen(ink, 1.1))
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(QPointF(7.5, 4.2), 2.1, 2.1)
             p.drawEllipse(QPointF(3.4, 12.0), 2.1, 2.1)
@@ -2375,28 +2380,16 @@ class RoleEmoji(QWidget):
             p.drawLine(QPointF(8.6, 6.0), QPointF(10.8, 10.1))
             p.drawLine(QPointF(5.4, 12.0), QPointF(9.6, 12.0))
         elif self._role == "diluent":
-            # A flask with a liquid line: dilution is done in a vessel, and it
-            # cannot be mistaken for the flame, the waves or the molecule.
-            pen = QPen(QColor("#175CD3"), 1.3, Qt.SolidLine, Qt.RoundCap,
-                       Qt.RoundJoin)
-            p.setPen(pen)
-            p.setBrush(Qt.NoBrush)
-            flask = QPainterPath()
-            flask.moveTo(6.2, 2.2)
-            flask.lineTo(6.2, 6.2)
-            flask.lineTo(3.2, 12.6)
-            flask.cubicTo(2.6, 13.9, 3.4, 14.4, 4.6, 14.4)
-            flask.lineTo(10.4, 14.4)
-            flask.cubicTo(11.6, 14.4, 12.4, 13.9, 11.8, 12.6)
-            flask.lineTo(8.8, 6.2)
-            flask.lineTo(8.8, 2.2)
-            p.drawPath(flask)
-            p.drawLine(QPointF(5.4, 2.2), QPointF(9.6, 2.2))
-            p.setPen(QPen(QColor("#175CD3"), 1.6, Qt.SolidLine, Qt.RoundCap))
-            p.drawLine(QPointF(4.3, 10.8), QPointF(10.7, 10.8))
+            drop = QPainterPath()
+            drop.moveTo(7.5, 2.0)
+            drop.cubicTo(12.0, 7.0, 11.5, 13.2, 7.5, 13.2)
+            drop.cubicTo(3.5, 13.2, 3.0, 7.0, 7.5, 2.0)
+            p.setBrush(ink)
+            p.drawPath(drop)
+            p.setBrush(QColor(255, 255, 255, 150))
+            p.drawEllipse(QPointF(6.2, 7.8), 1.2, 1.8)
         elif self._role == "coflow":
-            p.setPen(QPen(QColor("#6941C6"), 1.6, Qt.SolidLine,
-                          Qt.RoundCap, Qt.RoundJoin))
+            p.setPen(QPen(ink, 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             for y, x in ((5.0, 2.0), (8.0, 4.2), (11.0, 3.0)):
                 path = QPainterPath()
                 path.moveTo(x, y)
@@ -2669,6 +2662,33 @@ class DeviceCard(QFrame):
         if not self._editing:
             self._animate_border(0.0)
 
+    def _place_status_badge(self) -> None:
+        """Float the state text in the blank under the action buttons.
+
+        It is deliberately outside every layout: the tile's geometry must not
+        change when a device goes offline, and the free band between the top
+        row and the setpoint line is exactly where this label belongs.
+        """
+        badge = getattr(self, "status_badge", None)
+        if badge is None or not getattr(self, "is_grid", False):
+            return
+        anchor = getattr(self, "drag_handle", None) or getattr(
+            self, "settings_btn", None)
+        if anchor is None:
+            return
+        if anchor.width() <= 0:
+            return          # the layout has not run yet
+        badge.adjustSize()
+        pos = anchor.mapTo(self, QPoint(0, 0))
+        right = pos.x() + anchor.width()
+        top = pos.y() + anchor.height() + 2
+        badge.move(max(0, right - badge.width()), top)
+        badge.raise_()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        self._place_status_badge()
+
     def _sync_border_geometry(self) -> None:
         border = getattr(self, "_border", None)
         if border is not None:
@@ -2692,6 +2712,7 @@ class DeviceCard(QFrame):
         top.setSpacing(6)
         # Role mark sits left of the gas name, like a category glyph.
         self.role_emoji = RoleEmoji()
+        self.role_emoji.set_color(dim_color(self.color, 0.12))
         brand = QHBoxLayout()
         brand.setContentsMargins(0, 0, 0, 0)
         brand.setSpacing(2)
@@ -2719,7 +2740,8 @@ class DeviceCard(QFrame):
             top.addStretch(1)
         else:
             top.addWidget(self.identity, 1)
-        top.addWidget(self.status_badge)
+        if not self.is_grid:
+            top.addWidget(self.status_badge)
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(2)
@@ -3157,6 +3179,7 @@ class DeviceCard(QFrame):
             self.role_text.setText(label)
         if hasattr(self, "role_emoji"):
             self.role_emoji.set_role(role)
+            self.role_emoji.set_color(dim_color(self.color, 0.12))
 
     def set_trend(self, history) -> None:
         # The chart only needs the newest sample's timestamp to know whether
@@ -3525,6 +3548,10 @@ class DeviceCard(QFrame):
         # here left "● 连接中" written but invisible.
         self.status_badge.setText("正在连接")
         self.status_badge.setVisible(True)
+        if self.is_grid:
+            # Geometry is only final after the event loop has laid the row out.
+            self._place_status_badge()
+            QTimer.singleShot(0, self._place_status_badge)
         self.status_badge.setStyleSheet(
             "background:#EFF4FF; color:#1D4ED8; border-radius:7px;"
             " padding:2px 6px; font-size:9.5px; font-weight:600;"
@@ -3618,7 +3645,6 @@ class DeviceCard(QFrame):
         # operator must notice get a text badge.
         show_badge = state.status_tone in ("warn", "error", "muted",
                                            "connecting")
-        self.status_badge.setVisible(show_badge)
         if badge_tone == "info":
             # Reconnecting: the badge is the only place the reason is visible.
             self.status_badge.setText(state.status_text or "重连中")
@@ -3632,6 +3658,13 @@ class DeviceCard(QFrame):
         elif badge_tone == "error":
             # 告警 = the severe state, red.
             self.status_badge.setText("告警")
+
+        # The text is final here, so the badge can be shown and, in a tile,
+        # floated into the free band under the action buttons.
+        self.status_badge.setVisible(show_badge)
+        if self.is_grid and show_badge:
+            self._place_status_badge()
+            QTimer.singleShot(0, self._place_status_badge)
 
         if self.is_grid:
             self._update_grid(state, snap)
@@ -3871,12 +3904,13 @@ class DeviceCard(QFrame):
         # red badge.
         tone_ink = {"error": "#C0322F", "warn": "#B54708"}.get(
             state.status_tone, "")
-        # One source for the colour: the same status tone that paints the
-        # badge and the log line.  Negative flow is an error state upstream,
-        # so the minus sign and the red can never arrive on different polls.
-        actual_color = tone_ink or (
-            "#C0322F" if negative
-            else (self._accent if state.online else "#98A2B3"))
+        # The colour is decided in the same statement that publishes the sign:
+        # a negative reading is red on its own (it is not an alarm and writes
+        # no log line), everything else follows the status tone.  The spike
+        # latch deliberately plays no part, so the two can never disagree.
+        actual_color = ("#C0322F" if negative else
+                        (tone_ink or (self._accent if state.online
+                                      else "#98A2B3")))
         # Re-parsing a stylesheet on every poll is expensive; only touch it
         # when the colour actually changes.
         if getattr(self, "_actual_color", None) != actual_color:
