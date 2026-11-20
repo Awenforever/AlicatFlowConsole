@@ -2742,6 +2742,11 @@ class DeviceCard(QFrame):
             top.addWidget(self.identity, 1)
         if not self.is_grid:
             top.addWidget(self.status_badge)
+        else:
+            # Outside every layout, so it must be parented explicitly or it
+            # becomes a stray top-level window and never paints in the tile.
+            self.status_badge.setParent(self)
+            self.status_badge.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(2)

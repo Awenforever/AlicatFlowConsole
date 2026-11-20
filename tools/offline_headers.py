@@ -30,6 +30,9 @@ for online in (False, True):
         card.update_snapshot(snap, 0.0)
         for _ in range(4):
             app.processEvents()
+        card.update_snapshot(snap, 0.0)
+        for _ in range(4):
+            app.processEvents()
         rows.append(card)
 
 img = QImage((WIDTH + 10) * 2 + 10, 200 * 2 + 10, QImage.Format_ARGB32)
