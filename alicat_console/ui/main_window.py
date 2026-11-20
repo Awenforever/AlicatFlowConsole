@@ -3548,7 +3548,10 @@ class DeviceCard(QFrame):
         if self.gas_button.text() != (self.device.gas or "气体"):
             self.gas_button.setText(self.device.gas or "气体")
             self._sync_gas_width()
-        self.gas_button.setToolTip("选择气体")
+        # A gas that has not been written yet is information, not a fault: the
+        # setpoint is an expectation, the frame reports what the meter is set
+        # to, and preflight refuses to apply until they agree.
+        self.gas_button.setToolTip(state.gas_note or "选择气体")
         if state.online:
             self.setpoint_box.set_value(state.setpoint, 3)
         else:

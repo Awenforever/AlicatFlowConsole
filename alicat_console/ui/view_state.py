@@ -130,6 +130,8 @@ class DeviceViewState:
     warning_text: str = ""
     supply_warning: Any = None
     stale: bool = False
+    # Gas has not been written to the device yet (neutral, not an alarm).
+    gas_note: str = ""
     # Derived physics for the card's reserved strip (empty when not flowing).
     physics_hint: str = ""
     # True when the strip carries a problem, not just information.
@@ -175,11 +177,15 @@ def build_device_view_state(device: DeviceConfig,
                     and not gas_matches(device.gas, snap.gas))
     critical = bool(snap.critical_status)
     alarms: list[str] = []
+    # The expectation is a setpoint, not a measurement: "期望 N2 / 设备配置 Air"
+    # simply means the gas has not been written yet (or was just written and the
+    # next poll has not landed).  Treating that as an alarm would make a gas
+    # change impossible, so it is a neutral note; the real gate is preflight,
+    # which refuses to apply a condition while the device reports another gas.
+    gas_note = ""
     if mismatch:
-        alarms.append(
-            f"气体不一致：期望 {device.gas}（列声明/设备设置） / "
-            f"设备回读 {snap.gas}"
-        )
+        gas_note = (f"设备气体 {snap.gas}，期望 {device.gas}"
+                    "（可写入同步，未同步前不允许应用工况）")
     if critical:
         alarms.append("设备故障：" + ", ".join(snap.critical_status))
     if snap.online and snap.error:
@@ -221,11 +227,14 @@ def build_device_view_state(device: DeviceConfig,
             flow_state = "drift"
         else:
             flow_state = "alarm"
-        tone = "error" if mismatch or critical or snap.error or flow_state == "alarm" else (
+        # A gas difference is not an error: it is the normal state before the
+        # gas is written, and preflight is what refuses to apply.  It shows as
+        # an "info" tone with the note, never as a red alarm.
+        tone = "error" if critical or snap.error or flow_state == "alarm" else (
             "warn" if supply_warning is not None or flow_state == "drift" else "ok"
         )
         if mismatch:
-            text = "气体不一致"
+            text = "气体待同步"
         elif critical:
             text = "设备故障"
         elif snap.error:
@@ -282,6 +291,7 @@ def build_device_view_state(device: DeviceConfig,
         # means, the note only describes it.
         hint = " · ".join(warnings + ([hint] if hint else []))
     return DeviceViewState(
+        gas_note=gas_note,
         device_id=device.id, role=role, role_label=ROLE_LABELS[role],
         online=bool(snap.online), connection=(
             "online" if snap.online else ("reconnecting" if snap.retry_count else "offline")

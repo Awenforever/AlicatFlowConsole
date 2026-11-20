@@ -141,7 +141,7 @@ class AlertBandTests(unittest.TestCase):
                     # A tile has no layout row to reserve: its strip is an
                     # overlay that only exists while there is something to say.
                     self.assertTrue(card.alert_band.isHidden())
-                card.update_snapshot(snapshot(475.0, gas="N2"), 475.0)
+                card.update_snapshot(snapshot(475.0, status=("ADC",)), 475.0)
                 self.assertIsNotNone(card._alert_anim)
                 self.assertEqual(card._alert_anim.state(),
                                  card._alert_anim.State.Running)
@@ -206,11 +206,11 @@ class AlertBandTests(unittest.TestCase):
         card.update_snapshot(self._pressurised(), 475.0)
         self._finish_animation(card)
         self.assertIn("标况", card.alert.fullText())
-        card.update_snapshot(snapshot(475.0, gas="N2"), 475.0)
+        card.update_snapshot(snapshot(475.0, status=("ADC",)), 475.0)
         self._finish_animation(card)
         self.assertNotIn("标况一致", card.alert.fullText())
-        # Gas mismatch is severe, so this one is the red banner; either alarm
-        # colour is fine, the neutral hint blue is not.
+        # A critical device fault is the red banner; the neutral hint blue is
+        # not acceptable for it.
         sheet = card.alert.styleSheet()
         self.assertTrue("#FEECEC" in sheet or "#FEF3E2" in sheet)
         self.assertNotIn("#EEF4FF", sheet)
@@ -218,7 +218,7 @@ class AlertBandTests(unittest.TestCase):
 
     def test_alert_sits_in_the_reserved_bottom_band(self):
         card = self._card("list", (520, 0))
-        card.update_snapshot(snapshot(475.0, gas="N2"), 475.0)
+        card.update_snapshot(snapshot(475.0, status=("ADC",)), 475.0)
         APP.processEvents()
         self._finish_animation(card)
         band = card.alert_band.geometry()
@@ -259,12 +259,22 @@ class AlertBandTests(unittest.TestCase):
         self.assertIn("疑似供气异常", card.alert.toolTip())
         card.deleteLater()
 
+    def test_a_gas_difference_is_a_note_not_an_alarm(self):
+        # The expectation is a setpoint, the frame reports what the meter is
+        # configured with; before a gas write they differ by definition, so
+        # this must never raise an alarm (preflight refuses to apply instead).
+        state = build_device_view_state(
+            DEVICE, snapshot(475.0, gas="N2"), None, None, 2.0)
+        self.assertEqual(state.alarms, ())
+        self.assertEqual(state.status_tone, "ok")
+        self.assertIn("设备气体 N2", state.gas_note)
+
     def test_grid_view_also_shows_the_alert(self):
         card = self._card("grid", (340, 260))
-        card.update_snapshot(snapshot(475.0, gas="N2"), 475.0)
+        card.update_snapshot(snapshot(475.0, status=("ADC",)), 475.0)
         self._finish_animation(card)
         self.assertTrue(card.alert_band.isVisible())
-        self.assertIn("气体不一致", card.alert.fullText())
+        self.assertIn("设备故障", card.alert.fullText())
         card.deleteLater()
 
 
@@ -293,12 +303,12 @@ class AlarmLogTests(unittest.TestCase):
 
     def test_a_new_alarm_is_written_once(self):
         host = self._host()
-        state = self._state(gas="N2")
+        state = self._state(status=("ADC",))
         for _ in range(5):                       # repeat polls must not spam
             self.log_alarms(host, DEVICE, state)
         self.assertEqual(len(host.lines), 1)
         self.assertEqual(host.lines[0][0], "ERROR")
-        self.assertIn("气体不一致", host.lines[0][1])
+        self.assertIn("设备故障", host.lines[0][1])
 
     def test_a_shifting_percentage_does_not_repeat_the_line(self):
         host = self._host()
@@ -311,7 +321,7 @@ class AlarmLogTests(unittest.TestCase):
 
         host = self._host()
         host._alarm_clear_at = {}
-        self.log_alarms(host, DEVICE, self._state(gas="N2"))
+        self.log_alarms(host, DEVICE, self._state(status=("ADC",)))
         self.log_alarms(host, DEVICE, self._state(gas="CH4"))
         # The clear is held back: a reading on the tolerance edge flips the
         # alarm off and on within one poll, and that must not print twice.
@@ -340,8 +350,9 @@ class AlarmLogTests(unittest.TestCase):
     def test_a_flapping_alarm_keeps_one_line(self):
         host = self._host()
         host._alarm_clear_at = {}
-        for gas in ("N2", "CH4", "N2", "CH4", "N2"):
-            self.log_alarms(host, DEVICE, self._state(gas=gas))
+        # A real fault that flaps in and out must still produce one line.
+        for status in (("ADC",), (), ("ADC",), (), ("ADC",)):
+            self.log_alarms(host, DEVICE, self._state(status=status))
         self.assertEqual([line[0] for line in host.lines], ["ERROR"])
 
     def test_drift_is_logged_as_a_warning(self):
