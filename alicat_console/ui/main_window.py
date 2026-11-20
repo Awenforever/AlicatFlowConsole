@@ -3115,9 +3115,13 @@ class DeviceCard(QFrame):
     def _refresh_role(self) -> None:
         role = (self.device.role or "unknown").strip().lower()
         label = ROLE_LABELS.get(role, ROLE_LABELS["unknown"])
-        self.role_mark.setPixmap(
-            role_icon(role, dim_color(self.color, 0.18), 16).pixmap(16, 16)
-        )
+        # "unknown" was drawn as a wide grey box, which read as a bigger
+        # icon than the flame/droplet marks.  Same tint as the others, one
+        # step smaller.
+        mark_color = self.color if role == "unknown" else dim_color(self.color, 0.18)
+        mark_size = 14 if role == "unknown" else 16
+        self.role_mark.setPixmap(role_icon(role, mark_color, mark_size)
+                                 .pixmap(mark_size, mark_size))
 
         if hasattr(self, "role_text"):
             self.role_text.setText(label)
@@ -6885,6 +6889,13 @@ class MainWindow(QMainWindow):
             return
         old_devices = list(self.cfg.devices)
         old_ports = list(self.cfg.ports)
+        # What is on the wire right now, so an apply that changes nothing new
+        # does not tear the live session down.
+        baud_by_port = {p.id: p.baud for p in old_ports}
+        before_signature = {
+            (d.unit_id.upper(), d.port_id, baud_by_port.get(d.port_id))
+            for d in old_devices if d.enabled
+        }
         used_ports: dict[str, PortConfig] = {}
         new_ports: list[PortConfig] = []
         new_devices: list[DeviceConfig] = []
@@ -6929,6 +6940,8 @@ class MainWindow(QMainWindow):
             if match is not None:
                 match.port_id = port_cfg.id
                 match.gas = item.gas or match.gas
+                if (match.role or "unknown").lower() == "unknown":
+                    match.role = infer_role(match.gas)
                 match.decimals = int(getattr(item, "decimals", match.decimals))
                 match.enabled = True
                 device = match
@@ -6947,6 +6960,7 @@ class MainWindow(QMainWindow):
                     port_id=port_cfg.id,
                     unit_id=item.unit_id.upper(),
                     unit=(getattr(item, "unit", "") or "SCCM").upper(),
+                    role=infer_role(item.gas or ""),
                     full_scale=scanned_scale,
                     max_setpoint=scanned_scale,
                     decimals=int(getattr(item, "decimals", 4)),
@@ -7000,6 +7014,20 @@ class MainWindow(QMainWindow):
             "INFO",
             f"扫描选中 {len(new_devices)} 台设备；正在建立连接。",
         )
+        baud_by_port = {p.id: p.baud for p in self.cfg.ports}
+        after_signature = {
+            (d.unit_id.upper(), d.port_id, baud_by_port.get(d.port_id))
+            for d in self.cfg.devices if d.enabled
+        }
+        if self.connected and after_signature == before_signature:
+            # Nothing on the wire changed: keep the healthy links, do not
+            # reopen ports just because a dialog was accepted.
+            self._append_log(
+                "INFO",
+                "设备与端口均未变化，保持现有连接不重连。",
+            )
+            self.show_toast("设备未变化，已保持现有连接", "info", 2600)
+            return
         self.connect_clicked()
 
     def change_device_gas(self, device_id: str, gas: str) -> None:

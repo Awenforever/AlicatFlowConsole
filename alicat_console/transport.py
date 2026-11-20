@@ -93,6 +93,8 @@ class SerialTransport:
         self._lock = threading.RLock()
         self.resolved_port = ""
         self.last_error = ""
+        # Frames that arrived with junk bytes before the unit letter.
+        self.stray_bytes = 0
 
     @property
     def is_open(self) -> bool:
@@ -148,6 +150,27 @@ class SerialTransport:
                 self.raw_logger(direction, text)
             except Exception:
                 pass
+
+    @staticmethod
+    def resync_line(line: str, unit: str) -> tuple[str, bool]:
+        """Drop stray bytes before a frame's own unit letter.
+
+        Cheap USB-serial bridges occasionally prepend one byte to an otherwise
+        perfect answer ("wF +014.82 ... C2H4").  Treating that as a wrong unit
+        makes a healthy meter look offline every few minutes, so the frame is
+        re-aligned on the unit we asked for instead.
+        """
+        if not line or not unit:
+            return line, False
+        if line[0] == unit:
+            return line, False
+        index = line.find(unit)
+        while index != -1:
+            tail = line[index:]
+            if len(tail) > 1 and tail[1] in " +-":
+                return tail, True
+            index = line.find(unit, index + 1)
+        return line, False
 
     def _read_line(self, timeout_s: float) -> str:
         assert self.ser is not None
@@ -284,6 +307,7 @@ class SerialTransport:
         attempts = max(1, (retries if retries is not None else self.cfg.retries) + 1)
         last_exc: Exception | None = None
 
+        unit = command[:1].upper()
         for attempt in range(1, attempts + 1):
             with self._lock:
                 try:
@@ -300,7 +324,11 @@ class SerialTransport:
                     self._log("RX", response)
                     if not response:
                         raise TransportError("空响应")
-                    return response
+                    repaired, changed = self.resync_line(response, unit)
+                    if changed:
+                        self._log("RX", f"<re-aligned on {unit}: {repaired}>")
+                        self.stray_bytes += 1
+                    return repaired
                 except (TransportError, serial.SerialException, OSError) as exc:
                     last_exc = exc
                     self.last_error = str(exc)

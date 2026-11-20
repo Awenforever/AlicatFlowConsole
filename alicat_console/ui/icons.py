@@ -168,11 +168,13 @@ def _paint(name: str, painter: QPainter, color: str, size: float) -> None:
             path.cubicTo(12.5, y - 1.5, 14.2, y + 1.5, 16.4, y)
             p.drawPath(path)
     elif name == "unknown":
-        p.drawRoundedRect(QRectF(3.0, 4.0, 12.0, 10.0), 2.0, 2.0)
+        # Drawn to the same optical weight as the flame: the old 12x10 box
+        # filled more of the 18 px canvas than any role glyph did.
+        p.drawRoundedRect(QRectF(4.2, 5.0, 9.6, 8.0), 1.8, 1.8)
         p.setBrush(QColor(color))
-        p.drawEllipse(QPointF(11.8, 10.0), 1.0, 1.0)
+        p.drawEllipse(QPointF(11.2, 9.0), 0.85, 0.85)
         p.setBrush(Qt.NoBrush)
-        p.drawLine(QPointF(5.8, 10.0), QPointF(8.6, 10.0))
+        p.drawLine(QPointF(6.4, 9.0), QPointF(8.6, 9.0))
     elif name == "ok":
         p.setPen(_pen(color, 2.0))
         p.drawPolyline(QPolygonF([

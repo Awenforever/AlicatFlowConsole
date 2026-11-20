@@ -12,6 +12,7 @@ from .protocol import (
     parse_frame,
 )
 from .errors import ReadOnlyViolation, TransportError
+from .protocol import ProtocolError, UnitMismatchError
 from .transport import (
     RawLogger, SerialTransport, list_serial_port_info, resolve_port_name,
 )
@@ -92,7 +93,15 @@ class AlicatBus:
         # timeout the other devices on the same port waited 1.35 s per round.
         # One attempt per round; the next round is the retry.
         line = t.transact(build_poll(device.unit_id), retries=0)
-        return parse_frame(line, device.unit_id, device.setpoint_index)
+        try:
+            return parse_frame(line, device.unit_id, device.setpoint_index)
+        except (UnitMismatchError, ProtocolError):
+            # A device that answered is alive; the answer itself was damaged
+            # (a cheap USB bridge can drop or insert a byte).  One more read
+            # costs a few milliseconds and keeps a healthy meter from being
+            # declared offline.
+            line = t.transact(build_poll(device.unit_id), retries=0)
+            return parse_frame(line, device.unit_id, device.setpoint_index)
 
     def set_setpoint(self, device: DeviceConfig, value: float) -> Frame:
         self._check_write()
