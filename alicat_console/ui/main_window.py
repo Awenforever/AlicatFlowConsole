@@ -470,26 +470,15 @@ class CardBoard(QWidget):
         self._apply_order()
 
     def _sync_grid_heights(self, cols: int) -> None:
-        """Keep every tile at the design aspect ratio, whatever the panel does."""
-        if getattr(self, "_syncing_grid", False):
-            return
-        self._syncing_grid = True
-        try:
-            self._sync_grid_heights_inner(cols)
-        finally:
-            self._syncing_grid = False
-
-    def _sync_grid_heights_inner(self, cols: int) -> None:
+        """Size every tile from one cell width, so its ratio never changes."""
         gap = self.GRID_GAP
         cell = (self.width() - (cols - 1) * gap) / max(1, cols)
-        cell = max(self.GRID_CARD_MIN, min(self.GRID_CARD_MAX, cell))
         height = int(round(cell * self.DESIGN_H / self.DESIGN_W))
-        scale = cell / self.DESIGN_W
+        width = int(round(cell))
+        scale = max(0.90, min(1.18, cell / self.DESIGN_W))
         for card in self.cards.values():
-            # Width and height come from the same cell number, so the tile is
-            # always the same rectangle, only bigger or smaller.
-            if card.width() != int(round(cell)):
-                card.setFixedWidth(int(round(cell)))
+            if card.width() != width:
+                card.setFixedWidth(width)
             if card.height() != height:
                 card.set_grid_height(height)
             if hasattr(card, "set_ui_scale"):
@@ -3942,9 +3931,7 @@ class MainWindow(QMainWindow):
                 app._flat_tooltip_controller = TooltipController(app)
         self.setWindowTitle(f"Alicat 多气体工况控制台 · v{__version__}")
         self.resize(1380, 900)
-        # Two design tiles plus the gap are the device column's floor; with
-        # the default split this window size guarantees they fit.
-        self.setMinimumSize(1300, 720)
+        self.setMinimumSize(1120, 700)
         # A laptop panel is often smaller than 1380x900.  Ask for the design
         # size, then clamp to what this screen actually offers, otherwise the
         # right column and the status bar sit outside the visible area and the
@@ -4548,8 +4535,11 @@ class MainWindow(QMainWindow):
     # Wide panel -> readable list; narrow panel -> compact gauge grid.
     # The two different thresholds form a small hysteresis band so dragging
     # the splitter near a threshold does not flicker between modes.
-    LIST_AUTO_WIDTH = int(CardBoard.switch_width())
-    GRID_AUTO_WIDTH = LIST_AUTO_WIDTH - 20
+    # Grid cannot grow past two maximum tiles, so that width hands over to the
+    # list.  The list hands back to the grid at the width the frozen baseline
+    # used (610): below it a list row starts dropping fields.
+    LIST_AUTO_WIDTH = 610
+    GRID_AUTO_WIDTH = 510
     PANEL_MIN_LEFT = 460
 
     def _panel_width(self) -> int:
