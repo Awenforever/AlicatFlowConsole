@@ -454,6 +454,20 @@ class CardBoard(QWidget):
         self._grid_relayout.setInterval(90)
         self._grid_relayout.timeout.connect(self._apply_pending_columns)
 
+    def _reset_horizontal_scroll(self) -> None:
+        """A tile that was focused can leave the hidden h-scroll off-centre.
+
+        The scroll bar is hidden (the grid is meant to fit the panel), so an
+        offset is invisible in the UI but shows up as one tile at the far right
+        with blank space to its left.
+        """
+        widget = self.parentWidget()
+        while widget is not None:
+            if isinstance(widget, QScrollArea):
+                widget.horizontalScrollBar().setValue(0)
+                return
+            widget = widget.parentWidget()
+
     def _budget_width(self) -> int:
         """Width the panel actually offers, not the width the tiles demand.
 
@@ -580,6 +594,9 @@ class CardBoard(QWidget):
         self._layout.setEnabled(True)
         self._layout.activate()
         self.updateGeometry()
+        if self.mode == "grid":
+            self._reset_horizontal_scroll()
+            QTimer.singleShot(0, self._reset_horizontal_scroll)
         if animate and len(self.cards) > 1:
             QApplication.processEvents()
             target = {
@@ -4298,9 +4315,40 @@ class MainWindow(QMainWindow):
         finally:
             self._syncing_chrome = False
 
-    def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
-        super().showEvent(event)
-        self._sync_window_chrome()
+    def _dump_layout(self) -> None:
+        """ALICAT_UI_DEBUG_LAYOUT=1 writes the grid's numbers to the log."""
+        import os as _os
+
+        from ..config import app_data_dir
+
+        flag = app_data_dir() / "layout_debug.flag"
+        if _os.environ.get("ALICAT_UI_DEBUG_LAYOUT") != "1" and not flag.exists():
+            return
+        board = getattr(self, "card_board", None)
+        if board is None:
+            return
+        scroll = getattr(self, "card_scroll", None)
+        info = {
+            "window": (self.width(), self.height()),
+            "panel": self._panel_width(),
+            "viewport": scroll.viewport().width() if scroll else None,
+            "board": (board.width(), board.height()),
+            "stack": (self.card_stack.width(), self.card_stack.height()),
+            "budget": board._budget_width() if hasattr(board, "_budget_width") else None,
+            "cols": board._columns() if hasattr(board, "_columns") else None,
+            "grid_cols": board._grid_cols,
+            "cards": {d.unit_id: (c.x(), c.y(), c.width(), c.height())
+                      for d, c in ((card.device, card) for card in board.cards.values())},
+        }
+        self._append_log("INFO", "布局诊断: " + str(info))
+        print("LAYOUT-DUMP", info, flush=True)
+        try:
+            from ..config import app_data_dir as _data_dir
+
+            (_data_dir() / "layout_dump.txt").write_text(
+                str(info), encoding="utf-8")
+        except OSError:
+            pass
 
     def changeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().changeEvent(event)
@@ -8530,9 +8578,11 @@ class MainWindow(QMainWindow):
         if not getattr(self, "_layout_restored", False):
             self._layout_restored = True
             self._restore_layout()
+        self._sync_window_chrome()
         QTimer.singleShot(0, self._balance_splitter)
         QTimer.singleShot(400, self._balance_splitter)
         QTimer.singleShot(900, self._balance_splitter)
+        QTimer.singleShot(4000, self._dump_layout)
 
     def _restore_layout(self) -> None:
         """Saved window geometry and split ratio, or the first-run default.
