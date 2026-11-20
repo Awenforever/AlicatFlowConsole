@@ -75,6 +75,7 @@ from .dialogs import (
     FlatCombo as _FlatCombo,
     ExcelFileDialog, ExcelImportDialog, ExitConfirmDialog, SettingsDialog,
 )
+from .card_metrics import CardMetrics
 from .icons import alicat_mark_icon, alicat_mark_pixmap, icon, role_icon
 from .log_panel import LogPanel
 from .theme import (
@@ -475,7 +476,7 @@ class CardBoard(QWidget):
         cell = (self.width() - (cols - 1) * gap) / max(1, cols)
         height = int(round(cell * self.DESIGN_H / self.DESIGN_W))
         width = int(round(cell))
-        scale = max(0.90, min(1.18, cell / self.DESIGN_W))
+        scale = max(0.85, min(2.0, cell / self.DESIGN_W))
         for card in self.cards.values():
             if card.width() != width:
                 card.setFixedWidth(width)
@@ -1623,7 +1624,7 @@ class FlowGauge(QWidget):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     def set_scale(self, scale: float) -> None:
-        scale = max(0.8, min(1.6, float(scale)))
+        scale = max(0.8, min(2.0, float(scale)))
         if abs(scale - self.scale) > 0.015:
             self.scale = scale
             self.update()
@@ -2721,6 +2722,7 @@ class DeviceCard(QFrame):
         brand.setSpacing(2)
         brand.addWidget(self.role_emoji)
         brand.addWidget(self.gas_button)
+        self._brand = brand
         top.addLayout(brand)
         # The status dot is gone; offline/alert states use the text badge.
         self.state.setVisible(False)
@@ -2757,6 +2759,7 @@ class DeviceCard(QFrame):
         actions.addWidget(self.source_btn)
         # Right-most: the grip is a permanent, quiet affordance (both views).
         actions.addWidget(self.drag_handle)
+        self._actions = actions
         top.addLayout(actions)
         self._top_row = top
         layout.addLayout(top)
@@ -2768,11 +2771,13 @@ class DeviceCard(QFrame):
         # increase over the original 19 px that was asked for.
         root.setContentsMargins(11, 16, 11, 4)
         root.setSpacing(1)
+        self._root_layout = root
         self._build_top(root)
 
         # Temperature and velocity are secondary metadata: keep them in the
         # top-right so the trend chart can use the full lower body.
         top_meta = QHBoxLayout()
+        self._meta_row = top_meta
         top_meta.setContentsMargins(0, 0, 0, 0)
         # Icon hugs its value (one item); items are separated by 10 px so the
         # three readings stay visually distinct without any words.
@@ -2872,6 +2877,7 @@ class DeviceCard(QFrame):
         setpoint_col.addStretch(1)
         setpoint_col.addWidget(self.setpoint_caption)
         setpoint_row = QHBoxLayout()
+        self._setpoint_row = setpoint_row
         setpoint_row.setContentsMargins(0, 0, 0, 0)
         setpoint_row.setSpacing(4)
         setpoint_row.addWidget(self.setpoint_box, 0)
@@ -2907,6 +2913,7 @@ class DeviceCard(QFrame):
         root = QVBoxLayout(self)
         root.setContentsMargins(9, 6, 9, 5)
         root.setSpacing(0)
+        self._root_layout = root
         self._build_top(root)
         self.trend.setVisible(False)
         scale_row = QHBoxLayout()
@@ -3364,85 +3371,186 @@ class DeviceCard(QFrame):
             return f"{design:g}"
         return str(max(1, int(round(design * s))))
 
-    def set_ui_scale(self, scale: float) -> None:
-        """Grow the card interior with the card.
+    def _apply_metrics(self, s: float) -> None:
+        """Apply one scale factor to every fixed size the card owns.
 
-        A grid card is a fixed design at 1.0; wider cells get thicker dials,
-        larger numerals and slightly roomier spacing instead of the same small
-        type floating in more white space.
+        Widgets exist per view mode (a tile paints its reading in the gauge,
+        a row uses a label), so every block checks what this card actually
+        built before touching it.
         """
-        scale = max(0.80, min(1.72, float(scale)))
-        if scale > 1.05:
-            # Integer font pixels and hinting make the content grow about 2%
-            # slower than the tile.  The nudge grows with the tile so the blank
-            # share never rises above the minimum tile's.
-            extra = 1.06 + 0.112 * max(0.0, (scale - 1.30)) / 0.23
-            scale = min(1.82, scale * extra)
-        if abs(scale - getattr(self, "_ui_scale", 1.0)) < 0.01:
-            return
-        self._ui_scale = scale
-        s = scale
-        if self.gauge is not None:
-            self.gauge.set_scale(s)
-            # The dial sits 3 px higher in its box; a fixed -3 leaves a white
-            # strip above the arc once the tile grows, so it follows the zoom.
-            self.gauge.dial_offset = -int(round(3 * s))
-        if getattr(self, "mini", None) is not None:
-            self.mini.setMinimumSize(int(round(44 * s)), int(round(54 * s)))
-        if getattr(self, "_right_slot", None) is not None:
-            self._right_slot.setFixedWidth(int(round(60 * s)))
-        if getattr(self, "_scale_frame", None) is not None:
-            self._scale_frame.setFixedHeight(int(round(26 * s)))
-        if getattr(self, "grid_setpoint", None) is not None:
-            self.grid_setpoint.setStyleSheet(
-                f"font-size:{self._fs(9, s)}px; color:#667085; padding-top:1px;")
-            self.grid_setpoint.setFixedWidth(int(round(26 * s)))
-            self.grid_setpoint.setFixedHeight(int(round(16 * s)))
-        if getattr(self, "grid_range", None) is not None:
-            self.grid_range.setStyleSheet(
-                f"font-size:{self._fs(9.5, s)}px; color:#B0BAC9; padding:0;")
-        if getattr(self, "pressure_label", None) is not None:
-            self.pressure_label.setStyleSheet(
-                f"font-size:{self._fs(9.5, s)}px; color:#667085;")
-        if getattr(self, "pressure_sign", None) is not None:
-            self.pressure_sign.setFixedWidth(int(round(5 * s)))
-            self.pressure_sign.setStyleSheet(
-                f"font-size:{self._fs(9.5, s)}px; color:#667085;")
-        if getattr(self, "temp_label", None) is not None:
-            self.temp_label.setStyleSheet(
-                f"font-size:{self._fs(9.5, s)}px; color:#667085;")
-        if getattr(self, "velocity_label", None) is not None:
-            self.velocity_label.setStyleSheet(
-                f"font-size:{self._fs(9.5, s)}px; color:#667085;")
-        if getattr(self, "grid_setpoint_unit", None) is not None:
-            self.grid_setpoint_unit.setStyleSheet(
-                "QToolButton#unitButton { border:none; background:transparent;"
-                f" font-size:{self._fs(9.5, s)}px; color:#98A2B3; padding:0 1px; }}"
-                "QToolButton#unitButton:hover { color:#316CF4; }"
-                "QToolButton#unitButton::menu-indicator { width:7px; }")
-        if getattr(self, "setpoint_box", None) is not None:
-            self.setpoint_box.setFixedHeight(int(round(24 * s)))
-            self.setpoint_box.input.setStyleSheet(
+        m = CardMetrics.base().scaled(s)
+        self._metrics = m
+
+        def get(name):
+            return getattr(self, name, None)
+
+        root = get("_root_layout")
+        if root is not None:
+            if self.is_grid:
+                root.setContentsMargins(m.grid_margin_left, m.grid_margin_top,
+                                        m.grid_margin_right,
+                                        m.grid_margin_bottom)
+            else:
+                root.setContentsMargins(m.list_margin_left, m.list_margin_top,
+                                        m.list_margin_right,
+                                        m.list_margin_bottom)
+        for name, spacing in (("_top_row", m.header_spacing),
+                              ("_brand", m.brand_spacing),
+                              ("_actions", m.action_spacing),
+                              ("_meta_row", m.meta_spacing),
+                              ("_setpoint_row", m.setpoint_row_spacing)):
+            layout = get(name)
+            if layout is not None:
+                layout.setSpacing(spacing)
+
+        role = get("role_emoji")
+        if role is not None:
+            role.setFixedSize(m.role_mark_w, m.role_mark_h)
+        gas = get("gas_button")
+        if gas is not None:
+            gas.setStyleSheet(
+                "QToolButton#gasButton { border:none; background:transparent;"
+                f" font-size:{m.font(m.gas_font, 1.0)}px; font-weight:700;"
+                " color:#182235; padding:0 1px; }"
+                "QToolButton#gasButton:hover { color:#316CF4; }"
+                "QToolButton#gasButton::menu-indicator { width:9px; }")
+            QTimer.singleShot(0, self._sync_gas_width)
+        identity = get("identity")
+        if identity is not None:
+            identity.setStyleSheet(
+                f"font-size:{m.font(m.unit_font, 1.0)}px; color:#98A2B3;")
+        badge = get("status_badge")
+        if badge is not None:
+            badge.setFixedHeight(m.badge_height)
+            badge.setStyleSheet(
+                f"background:#F2F4F7; color:#475467;"
+                f" border-radius:{max(6, m.badge_height // 2)}px;"
+                f" padding:{m.badge_pad_v}px {m.badge_pad_h}px;"
+                f" font-size:{m.font(m.badge_font, 1.0)}px; font-weight:600;")
+        for name in ("settings_btn", "source_btn"):
+            button = get(name)
+            if button is not None:
+                button.setFixedSize(m.action_btn, m.action_btn)
+                button.setIconSize(QSize(m.action_icon, m.action_icon))
+
+        caption = get("setpoint_caption")
+        if caption is not None:
+            caption.setStyleSheet(
+                f"font-size:{m.font(m.setpoint_caption_font, 1.0)}px;"
+                " color:#98A2B3;")
+        box = get("setpoint_box")
+        if box is not None:
+            box.setFixedHeight(m.setpoint_box_h)
+            box.input.setStyleSheet(
                 "QLineEdit#setpointInput {"
-                f" font-size:{self._fs(15.5, s)}px; font-weight:600;"
+                f" font-size:{m.font(m.setpoint_font, 1.0)}px;"
+                " font-weight:600;"
                 " font-family:'Cascadia Mono','Consolas',monospace;"
-                " color:#182235; background:transparent; border:none; padding:0; }"
-                "QLineEdit#setpointInput:focus {"
-                " background:transparent; border:none; padding:0;"
-                " selection-background-color:#2F6FED; selection-color:#FFFFFF; }"
+                " color:#182235; background:transparent; border:none;"
+                " padding:0; }"
+                "QLineEdit#setpointInput:focus { background:transparent;"
+                " border:none; padding:0;"
+                " selection-background-color:#2F6FED;"
+                " selection-color:#FFFFFF; }"
                 "QLineEdit#setpointInput:disabled { color:#98A2B3;"
                 " background:transparent; }")
-        if getattr(self, "setpoint_box", None) is not None:
-            box = self.setpoint_box
-            width = max(int(round(48 * s)),
+            width = max(m.setpoint_width,
                         box.input.fontMetrics().horizontalAdvance(
                             box.input.text() or "0.000") + 4)
             box.input.setFixedWidth(width)
             box.setFixedWidth(width + 2)
+        unit_button = get("setpoint_unit")
+        if unit_button is not None:
+            unit_button.setStyleSheet(
+                "QToolButton#unitButton { border:none; background:transparent;"
+                f" font-size:{m.font(9.5, 1.0)}px; color:#98A2B3;"
+                " padding:0 1px; }"
+                "QToolButton#unitButton:hover { color:#316CF4; }"
+                "QToolButton#unitButton::menu-indicator { width:7px; }")
+
+        actual = get("actual")
+        if actual is not None:
+            actual.setStyleSheet(
+                f"font-size:{m.font(m.actual_font, 1.0)}px; font-weight:600;"
+                f" color:{getattr(self, '_actual_color', self.color)};"
+                " font-family:'Cascadia Mono','Consolas',monospace;")
+        unit = get("unit")
+        if unit is not None:
+            unit.setStyleSheet(
+                f"font-size:{m.font(m.unit_caption_font, 1.0)}px;"
+                " color:#667085;")
+        sign = get("actual_sign")
+        if sign is not None:
+            sign.setFixedHeight(m.sign_h)
+            sign.setStyleSheet(
+                f"font-size:{m.font(m.sign_font, 1.0)}px; font-weight:700;"
+                " color:#C0322F; padding:0;")
+        for name in ("temp_label", "pressure_label", "velocity_label"):
+            label = get(name)
+            if label is not None:
+                label.setStyleSheet(
+                    f"font-size:{m.font(m.meta_font, 1.0)}px;"
+                    " color:#667085;")
+        pressure_sign = get("pressure_sign")
+        if pressure_sign is not None:
+            pressure_sign.setFixedWidth(max(2, int(round(6 * s))))
+            pressure_sign.setStyleSheet(
+                f"font-size:{m.font(m.meta_font, 1.0)}px; color:#667085;")
+        for name in ("temp_icon", "press_icon", "wind_icon"):
+            icon = get(name)
+            if icon is not None:
+                icon.setFixedSize(m.meta_icon, m.meta_icon)
+        telemetry = get("telemetry")
+        if telemetry is not None:
+            telemetry.setStyleSheet(
+                f"font-size:{m.font(m.telemetry_font, 1.0)}px;"
+                " color:#98A2B3;")
+        alert_band = get("alert_band")
+        if alert_band is not None:
+            alert_band.setFixedHeight(m.alert_reserve)
+        alert = get("alert")
+        if alert is not None:
+            alert.setStyleSheet(f"font-size:{m.font(m.alert_font, 1.0)}px;")
+
+        if self.is_grid:
+            grid_setpoint = get("grid_setpoint")
+            if grid_setpoint is not None:
+                grid_setpoint.setStyleSheet(
+                    f"font-size:{m.font(m.grid_setpoint_font, 1.0)}px;"
+                    " color:#667085; padding-top:1px;")
+                grid_setpoint.setFixedWidth(m.grid_setpoint_w)
+                grid_setpoint.setFixedHeight(m.grid_setpoint_h)
+            frame = get("_scale_frame")
+            if frame is not None:
+                frame.setFixedHeight(m.grid_scale_frame_h)
+            grid_range = get("grid_range")
+            if grid_range is not None:
+                grid_range.setStyleSheet(
+                    f"font-size:{m.font(m.grid_range_font, 1.0)}px;"
+                    " color:#B0BAC9; padding:0;")
+            slot = get("_right_slot")
+            if slot is not None:
+                slot.setFixedWidth(m.right_slot_w)
+            mini = get("mini")
+            if mini is not None:
+                mini.setMinimumSize(m.mini_w, m.mini_h)
+            gauge = get("gauge")
+            if gauge is not None:
+                gauge.set_scale(s)
+                gauge.dial_offset = -int(round(3 * s))
+
         self.updateGeometry()
-        # The slot width changes above; re-place the dial and caption once the
-        # layout has applied it, so they stay centred on each other.
         QTimer.singleShot(0, self._place_grid_right)
+        QTimer.singleShot(0, self._place_status_badge)
+
+    def set_ui_scale(self, scale: float) -> None:
+        """Grow the whole card interior with the card.
+
+        Every fixed size lives in CardMetrics; this is the one entry point
+        that applies them, so a larger tile cannot leave half its contents at
+        the 300 px design size.
+        """
+        self._apply_metrics(float(scale))
 
     def set_drag_active(self, active: bool) -> None:
         """Visual lift while the card is being reordered in place."""
