@@ -175,6 +175,8 @@ def config_from_dict(data: dict[str, Any]) -> AppConfig:
         ui_gauge_tolerance_pct=float(data.get("ui_gauge_tolerance_pct", 2.0) or 2.0),
         ui_scan_confirmed=bool(data.get("ui_scan_confirmed", False)),
         ui_trend_window_s=float(data.get("ui_trend_window_s", 60.0) or 60.0),
+        ui_window_geometry=str(data.get("ui_window_geometry", "") or ""),
+        ui_splitter_state=str(data.get("ui_splitter_state", "") or ""),
         ui_sheet_columns={
             str(key): {
                 str(sheet): [str(letter) for letter in (letters or [])]

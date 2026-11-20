@@ -87,7 +87,11 @@ class AlicatBus:
 
     def poll_device(self, device: DeviceConfig) -> Frame:
         t = self._transport(device)
-        line = t.transact(build_poll(device.unit_id))
+        # A poll repeats every 200 ms, so retrying it inside the same round only
+        # makes one silent unit hold the bus: with retries=2 and a 450 ms
+        # timeout the other devices on the same port waited 1.35 s per round.
+        # One attempt per round; the next round is the retry.
+        line = t.transact(build_poll(device.unit_id), retries=0)
         return parse_frame(line, device.unit_id, device.setpoint_index)
 
     def set_setpoint(self, device: DeviceConfig, value: float) -> Frame:

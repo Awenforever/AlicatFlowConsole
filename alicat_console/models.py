@@ -111,6 +111,10 @@ class AppConfig:
     ui_scan_confirmed: bool = False
     ui_trend_window_s: float = 60.0
     ui_sheet_columns: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    # Base64 blobs from QMainWindow.saveGeometry()/QSplitter.saveState().
+    # Empty on a first launch, which is what picks the default layout.
+    ui_window_geometry: str = ""
+    ui_splitter_state: str = ""
 
 
 @dataclass

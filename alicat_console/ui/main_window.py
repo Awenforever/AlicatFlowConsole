@@ -7875,9 +7875,36 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
+        if not getattr(self, "_layout_restored", False):
+            self._layout_restored = True
+            self._restore_layout()
         QTimer.singleShot(0, self._balance_splitter)
         QTimer.singleShot(400, self._balance_splitter)
         QTimer.singleShot(900, self._balance_splitter)
+
+    def _restore_layout(self) -> None:
+        """Saved window geometry and split ratio, or the first-run default.
+
+        First launch opens the smallest grid the app allows; later launches
+        come back exactly where the operator left the window.
+        """
+        from PySide6.QtCore import QByteArray
+
+        saved_geometry = getattr(self.cfg, "ui_window_geometry", "") or ""
+        saved_split = getattr(self.cfg, "ui_splitter_state", "") or ""
+        if saved_geometry:
+            self.restoreGeometry(QByteArray.fromBase64(saved_geometry.encode()))
+            if saved_split:
+                self.main_split.restoreState(
+                    QByteArray.fromBase64(saved_split.encode()))
+            # A restored ratio is the operator's own choice: keep the automatic
+            # 52/48 balance from overwriting it on the next resize.
+            self._splitter_dragged = True
+            self._split_balanced_width = self.main_split.width()
+            return
+        self.resize(self.minimumSize())
+        if getattr(self.cfg, "ui_view_mode", "list") != "grid":
+            self._set_view_mode("grid", persist=False)
     def show_help(self) -> None:
         from .help_dialog import HelpDialog
 
@@ -8530,7 +8557,19 @@ class MainWindow(QMainWindow):
                     return "unzeroed"
         return "zero"
 
+    def _save_layout(self) -> None:
+        """Remember the window and the split ratio for the next launch."""
+        try:
+            self.cfg.ui_window_geometry = bytes(
+                self.saveGeometry().toBase64()).decode("ascii")
+            self.cfg.ui_splitter_state = bytes(
+                self.main_split.saveState().toBase64()).decode("ascii")
+            self._persist_config()
+        except Exception:
+            pass
+
     def closeEvent(self, event) -> None:
+        self._save_layout()
         if (self._force_close or QApplication.closingDown()
                 or not self.isVisible() or not event.spontaneous()):
             self.experiment_stats.close()
