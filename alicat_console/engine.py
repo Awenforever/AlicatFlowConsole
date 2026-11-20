@@ -93,7 +93,10 @@ class Engine:
             if holders:
                 holder_hint = "；可能占用的程序：" + "、".join(holders)
         for port_id, err in port_errors.items():
-            warnings.append(f"串口 {port_id}: {err}") + holder_hint
+            # The hint belongs inside the appended string: the old form added
+            # it to append()'s return value, so a failing port raised
+            # TypeError instead of reporting which port failed.
+            warnings.append(f"串口 {port_id}: {err}{holder_hint}")
         for device in self.cfg.devices:
             if not device.enabled:
                 continue

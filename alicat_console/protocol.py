@@ -98,6 +98,19 @@ def build_setpoint(unit_id: str, value: float, decimals: int = 4) -> str:
     return f"{unit_id.strip().upper()}S{rounded:.{places}f}"
 
 
+def build_setpoint_counts(unit_id: str, value: float, full_scale: float,
+                          counts_full_scale: float = 64000.0) -> str:
+    """Old-firmware setpoint: <unit> <integer count>.
+
+    Recovered from FlowVision's serial log: 0.123 slpm on a 2 slpm unit is
+    "A 3936", i.e. value / full_scale * 64000, sent with a space and no "S".
+    """
+    if full_scale <= 0:
+        raise ProtocolError("满量程未确认，无法换算设定值刻度")
+    counts = int(round(max(0.0, float(value)) / float(full_scale)
+                       * float(counts_full_scale)))
+    return f"{unit_id.strip().upper()} {counts}"
+
 def build_shut(unit_id: str) -> str:
     return build_setpoint(unit_id, 0.0)
 
@@ -158,6 +171,11 @@ def parse_frame(line: str, expected_unit: str | None = None,
     raw = (line or "").replace("\x00", "").strip()
     if not raw:
         raise ProtocolError("空响应")
+    # A cheap USB bridge can flip bytes inside a frame.  Anything outside
+    # printable ASCII means the line was damaged on the way in; treating such a
+    # frame as data turned a stray byte into a "gas mismatch" alarm.
+    if any(not (0x20 <= ord(ch) <= 0x7E) for ch in raw):
+        raise ProtocolError(f"响应含无效字节，疑似串口噪声：{raw[:80]!r}")
     if raw == "?":
         raise DeviceRejectedError("设备返回 ?（命令被拒绝或设备不支持）")
 
@@ -184,6 +202,8 @@ def parse_frame(line: str, expected_unit: str | None = None,
         raise ProtocolError(f"响应中没有数值字段：{raw[:160]}")
 
     gas = tokens[idx] if idx < len(tokens) else ""
+    if gas and not gas.replace("-", "").isalnum():
+        raise ProtocolError(f"气体字段损坏：{gas!r}")
     idx += 1 if gas else 0
     status: list[str] = []
     warnings: list[str] = []

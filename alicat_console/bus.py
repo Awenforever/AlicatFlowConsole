@@ -7,7 +7,8 @@ from .models import AppConfig, DeviceConfig, Frame, PortConfig
 from .protocol import (
     build_unit_select,
     build_cancel_hold, build_control_variable, build_firmware,
-    build_hold_closed, build_poll, build_setpoint, build_setpoint_query,
+    build_hold_closed, build_poll, build_setpoint, build_setpoint_counts,
+    build_setpoint_query,
     build_data_frame_query, build_manufacturer, build_shut, build_tare,
     parse_frame,
 )
@@ -102,21 +103,31 @@ class AlicatBus:
         # makes one silent unit hold the bus: with retries=2 and a 450 ms
         # timeout the other devices on the same port waited 1.35 s per round.
         # One attempt per round; the next round is the retry.
-        line = t.transact(build_poll(device.unit_id), retries=0)
-        try:
-            return parse_frame(line, device.unit_id, device.setpoint_index)
-        except (UnitMismatchError, ProtocolError):
-            # A device that answered is alive; the answer itself was damaged
-            # (a cheap USB bridge can drop or insert a byte).  One more read
-            # costs a few milliseconds and keeps a healthy meter from being
-            # declared offline.
+        last_exc: Exception | None = None
+        for _ in range(3):
             line = t.transact(build_poll(device.unit_id), retries=0)
-            return parse_frame(line, device.unit_id, device.setpoint_index)
+            try:
+                return parse_frame(line, device.unit_id, device.setpoint_index)
+            except (UnitMismatchError, ProtocolError) as exc:
+                # A device that answered is alive; the answer itself was
+                # damaged (a cheap USB bridge can drop, insert or flip a byte).
+                # Two more reads cost a few milliseconds and keep a healthy
+                # meter from being declared offline or, worse, from reporting a
+                # gas that is actually a mangled frame.
+                last_exc = exc
+                continue
+        raise last_exc if last_exc is not None else TransportError("轮询失败")
 
     def set_setpoint(self, device: DeviceConfig, value: float) -> Frame:
         self._check_write()
         t = self._transport(device)
-        line = t.transact(build_setpoint(device.unit_id, value, device.decimals))
+        if (device.setpoint_mode or "text").strip().lower() == "counts":
+            command = build_setpoint_counts(
+                device.unit_id, value, device.full_scale,
+                device.setpoint_counts or 64000.0)
+        else:
+            command = build_setpoint(device.unit_id, value, device.decimals)
+        line = t.transact(command)
         return parse_frame(line, device.unit_id, device.setpoint_index)
 
     def shut_device(self, device: DeviceConfig) -> Frame:

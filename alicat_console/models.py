@@ -47,6 +47,11 @@ class DeviceConfig:
     gas_check: bool = True
     strict_control_check: bool = False
     enabled: bool = True
+    # How this unit takes a setpoint.  "text" is <unit>S<value> (newer
+    # firmware); "counts" is <unit> <integer> scaled to setpoint_counts
+    # (the GP07 firmware, and what FlowVision actually sends).
+    setpoint_mode: str = "text"
+    setpoint_counts: float = 64000.0
     setpoint_index: int = 4
     notes: str = ""
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+
+logger = logging.getLogger("alicat_console.app")
 import os
 import sys
 import time
@@ -354,12 +356,6 @@ def hover_verify_mode(config_file, out_dir) -> int:
     cfg = load_config(config_file)
     window = MainWindow(cfg, demo=False)
     window.showMaximized()
-    if args.control_port:
-        # Loopback only, and refuses to start in read-only mode: the whole
-        # point is to drive the very link the window is already using.
-        from .control_port import ControlServer
-
-        window._control_server = ControlServer(window, int(args.control_port))
     target_dir = Path(out_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     entries: list[dict] = []
@@ -596,6 +592,18 @@ def main(argv: list[str] | None = None) -> int:
     # exceed the screen, and a window hanging off the edge looks broken.  Open
     # maximised so the window always matches what the screen actually offers.
     window.showMaximized()
+    if args.control_port:
+        # Loopback only, and the writes go through this very window's link.
+        # A failure here must never take the window down with it.
+        try:
+            from .control_port import ControlServer
+
+            window._control_server = ControlServer(
+                window, int(args.control_port))
+            logger.info("控制口已监听 127.0.0.1:%s", args.control_port)
+        except Exception as exc:  # noqa: BLE001 - report, do not die
+            logger.error("控制口启动失败：%s", exc)
+            window._append_log("ERROR", f"控制口启动失败：{exc}")
     if args.ui_smoke:
         return _run_ui_smoke(app, window, args.ui_smoke_output)
     # A support bundle without the config and the version cannot be
