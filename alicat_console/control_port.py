@@ -147,6 +147,16 @@ class ControlServer(QObject):
                 "INFO", f"控制口：{device_id} 寄存器 {reg} "
                         f"{result['current']} → {value}（命令 {result['command']}）")
             return {"ok": True, **result}
+        if command == "gas":
+            device_id = str(request.get("device", "")).strip()
+            gas = str(request.get("gas", "")).strip()
+            if not gas:
+                return {"ok": False, "error": "gas is required"}
+            if self.window.read_only:
+                return {"ok": False, "error": "read-only mode refuses writes"}
+            self.window.change_device_gas(device_id, gas)
+            return {"ok": True, "device": device_id, "gas": gas,
+                    "note": "queued; watch the log for the read-back result"}
         if command in ("set", "zero"):
             return self._write(request, command)
         return {"ok": False, "error": f"unknown command {command!r}"}

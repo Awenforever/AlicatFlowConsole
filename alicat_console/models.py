@@ -52,6 +52,9 @@ class DeviceConfig:
     # (the GP07 firmware, and what FlowVision actually sends).
     setpoint_mode: str = "text"
     setpoint_counts: float = 64000.0
+    # Register holding the gas id: 46 on the GP07 units, 125 on the newer
+    # firmware (both recovered from FlowVision's own register traffic).
+    gas_register: int = 0
     setpoint_index: int = 4
     notes: str = ""
 

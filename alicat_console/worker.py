@@ -23,7 +23,8 @@ class EngineWorker(QThread):
     shut_finished = Signal(object)      # ShutResult
     scan_finished = Signal(object)      # list[dict]
     manual_finished = Signal(bool, str)
-    units_finished = Signal(str, bool, str)  # device_id, ok, message
+    units_finished = Signal(str, bool, str)
+    gas_finished = Signal(str, bool, str)  # device_id, ok, message
     tare_finished = Signal(str, bool, str)   # device_id, ok, message
     state_changed = Signal(str, str)    # state, message
     log = Signal(str, str)              # level, message
@@ -78,6 +79,9 @@ class EngineWorker(QThread):
 
     def tare(self, device_id: str) -> None:
         self._submit(4, "tare", (device_id,))
+
+    def change_gas(self, device_id: str, gas: str) -> None:
+        self._submit(9, "gas", (device_id, gas))
 
     def change_units(self, device_id: str, unit: str) -> None:
         self._submit(14, "units", (device_id, unit))
@@ -152,6 +156,8 @@ class EngineWorker(QThread):
                     self._do_read_only(payload)
                 elif action == "manual":
                     self._do_manual(payload)
+                elif action == "gas":
+                    self._do_gas(payload)
                 elif action == "units":
                     self._do_units(payload)
                 elif action == "tare":
@@ -305,6 +311,13 @@ class EngineWorker(QThread):
         device_id = payload[0]
         ok, message = self.engine.tare_device(device_id, confirm_zero_flow=True)
         self.tare_finished.emit(device_id, ok, message)
+        self.snapshots_changed.emit(self.engine.snapshot_list())
+
+    def _do_gas(self, payload) -> None:
+        device_id, gas = payload
+        assert self.engine is not None
+        ok, message = self.engine.change_gas(device_id, gas)
+        self.gas_finished.emit(device_id, ok, message)
         self.snapshots_changed.emit(self.engine.snapshot_list())
 
     def _do_units(self, payload) -> None:

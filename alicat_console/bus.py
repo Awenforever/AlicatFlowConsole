@@ -175,6 +175,30 @@ class AlicatBus:
             raise TransportError(
                 f"设定值写入未确认：回读 {settled}，期望 {value}；未重发")
 
+    def set_gas(self, device: DeviceConfig, gas_name: str) -> Frame:
+        """Change the calibrated gas and prove it took by reading the frame."""
+        self._check_write()
+        from .gases import gas_id
+
+        gas = (gas_name or "").strip()
+        identifier = gas_id(gas)
+        if identifier is None:
+            raise TransportError(f"{gas!r} 不在气体表里，无法写入")
+        register = int(device.gas_register or 0)
+        if register <= 0:
+            raise TransportError(
+                f"{device.label}: 未配置气体寄存器，拒绝写入")
+        transport = self._transport(device)
+        command = f"{device.unit_id}$$W{register}={identifier}"
+        transport.transact(command, retries=0)
+        # The data frame carries the gas the meter now uses: that is the proof.
+        frame = self.poll_device(device)
+        if frame.gas and frame.gas.strip().upper() != gas.upper():
+            raise TransportError(
+                f"{device.label}: 写入 {gas}({identifier}) 后回读为 "
+                f"{frame.gas!r}，气体未生效")
+        return frame
+
     def shut_device(self, device: DeviceConfig) -> Frame:
         self._check_write()
         t = self._transport(device)

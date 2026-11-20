@@ -6374,6 +6374,7 @@ class MainWindow(QMainWindow):
         self.worker.apply_finished.connect(self.on_apply_finished)
         self.worker.manual_finished.connect(self.on_manual_finished)
         self.worker.units_finished.connect(self.on_units_finished)
+        self.worker.gas_finished.connect(self.on_gas_finished)
         self.worker.tare_finished.connect(self.on_tare_finished)
         self.worker.shut_finished.connect(self.on_shut_finished)
         self.worker.scan_finished.connect(self.on_scan_finished)
@@ -7095,6 +7096,29 @@ class MainWindow(QMainWindow):
         device = next((d for d in self.cfg.devices if d.id == device_id), None)
         if device is None or not gas or device.gas == gas:
             return
+        if self.worker is None or not self.connected:
+            self._append_log("WARN", f"{device.label}: 尚未连接，无法写入气体。")
+            self.show_toast("尚未连接设备，气体未写入", "warn", 3000)
+            return
+        self.worker.change_gas(device_id, gas)
+        return
+
+    def on_gas_finished(self, device_id: str, ok: bool, message: str) -> None:
+        device = next((d for d in self.cfg.devices if d.id == device_id), None)
+        label = device.label if device else device_id
+        if ok:
+            self._persist_config()
+            self._rebuild_cards()
+            self._append_log("INFO", message)
+            self.show_toast(f"{label}: {message}", "info", 3200)
+        else:
+            self._append_log("WARN", message)
+            self.show_toast(f"{label}: {message}", "warn", 4000)
+
+    def _legacy_change_device_gas(self, device_id: str, gas: str) -> None:
+        device = next((d for d in self.cfg.devices if d.id == device_id), None)
+        if device is None or not gas or device.gas == gas:
+            return
         device.gas = gas
         self._persist_config()
         self._rebuild_cards()
@@ -7755,6 +7779,36 @@ class MainWindow(QMainWindow):
         """How many target units one source unit is worth (flow units)."""
         return conversion_factor(source, target)
 
+    def _live_flow_reason(self) -> str:
+        """Why a source binding must not change right now, or "" if it may.
+
+        Rebinding a column changes which number feeds a meter.  Doing that
+        while any meter is commanded or actually flowing risks sending a
+        different target to a live valve, so it waits for everything to be 0.
+        """
+        for device in self._devices:
+            snap = self._last_snapshots.get(device.id)
+            if snap is None:
+                continue
+            # Only a commanded (non-zero) setpoint blocks a rebinding.  The
+            # measured value sits in the noise floor even at rest, so it must
+            # not lock the columns.
+            setpoint = getattr(snap, "setpoint", None)
+            if setpoint is not None and abs(float(setpoint)) > 1e-9:
+                return f"{device.label}: 设定 {setpoint:g} {device.unit}"
+        return ""
+
+    def _block_source_change(self, action: str, device_id: str) -> bool:
+        reason = self._live_flow_reason()
+        if not reason:
+            return False
+        device = next((d for d in self._devices if d.id == device_id), None)
+        label = device.label if device else device_id
+        message = f"{label}: 有设备非零，禁止{action}（{reason}）。请先全部归零。"
+        self._append_log("WARN", message)
+        self.show_toast("有设备非零，请先全部归零再改来源列", "warn", 3200)
+        return True
+
     def unbind_device_source(self, device_id: str) -> None:
         """Drop a device's source-column binding.
 
@@ -7762,6 +7816,8 @@ class MainWindow(QMainWindow):
         use must never be stolen silently, so the transfer is always
         unbind-then-bind, and both steps are written to the run log.
         """
+        if self._block_source_change("解除来源列绑定", device_id):
+            return
         device = next((d for d in self._devices if d.id == device_id), None)
         mapping = self._mappings.get(device_id)
         label = device.label if device else device_id
@@ -7788,6 +7844,9 @@ class MainWindow(QMainWindow):
 
     def change_device_source(self, device_id: str, column: str, header: str,
                              interactive: bool = True) -> bool:
+        if self._live_flow_reason():
+            self._block_source_change("更换来源列", device_id)
+            return False
         device = next((d for d in self._devices if d.id == device_id), None)
         # First-order error: a source column belongs to exactly one device.
         # Reporting "量程超限" here would describe a consequence, not the cause.
@@ -7933,6 +7992,13 @@ class MainWindow(QMainWindow):
         if not dialog.exec():
             return
         if dialog.result_device is None or dialog.result_mapping is None:
+            return
+        # A save that moves a source column is a rebinding; it waits for zero.
+        old_mapping = self._mappings.get(device_id)
+        new_column = dialog.result_mapping.column or ""
+        old_column = (old_mapping.column if old_mapping else "") or ""
+        if new_column != old_column and self._live_flow_reason():
+            self._block_source_change("更换来源列", device_id)
             return
         # Every page edited in the dialog is written, not only the last one.
         devices_out = list(getattr(dialog, "result_devices", []) or
