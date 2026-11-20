@@ -349,7 +349,7 @@ class Engine:
             elapsed = now - started
             self._log(
                 "INFO",
-                f"{device_id}: 表压零点取启动后 {elapsed:.1f} s 内 "
+                f"{device_id}: 表压零点取设备连接后 {elapsed:.1f} s 内 "
                 f"{len(window)} 次读数的平均 {mean:.3f} PSIA"
                 f"（{mean * 6.894757:.1f} kPa，极差 {spread:.3f} PSI），"
                 f"后续表压相对它计算。",
