@@ -7305,6 +7305,47 @@ class MainWindow(QMainWindow):
             )
         self._refresh_status()
 
+    def _device_bus(self):
+        worker = self.worker
+        engine = getattr(worker, "engine", None) if worker else None
+        return getattr(engine, "bus", None)
+
+    def read_device_register(self, device_id: str, reg: int) -> str:
+        """Read one Alicat register ($$R).  Read-only, no EEPROM write."""
+        bus = self._device_bus()
+        if bus is None:
+            raise RuntimeError("尚未连接设备")
+        device = next((d for d in self.cfg.devices if d.id == device_id), None)
+        if device is None:
+            raise RuntimeError(f"没有设备 {device_id}")
+        transport = bus._transport(device)
+        return transport.transact(f"{device.unit_id}$$R{int(reg)}", retries=0)
+
+    def write_device_register_same(self, device_id: str, reg: int) -> dict:
+        """Write a register back with the value it already holds.
+
+        One EEPROM cycle, and the device state cannot change: any mismatch
+        between the read and the write target aborts before writing.
+        """
+        bus = self._device_bus()
+        if bus is None:
+            raise RuntimeError("尚未连接设备")
+        device = next((d for d in self.cfg.devices if d.id == device_id), None)
+        if device is None:
+            raise RuntimeError(f"没有设备 {device_id}")
+        transport = bus._transport(device)
+        before = transport.transact(f"{device.unit_id}$$R{int(reg)}", retries=0)
+        match = None
+        for token in before.replace("=", " ").split():
+            if token.lstrip("+-").isdigit():
+                match = token
+        if match is None:
+            raise RuntimeError(f"回读里没有数值：{before!r}")
+        command = f"{device.unit_id}$$W{int(reg)}={match}"
+        after = transport.transact(command, retries=0)
+        return {"register": int(reg), "value": match,
+                "command": command, "before": before, "after": after}
+
     def _run_control_step(self, device_id: str, value: float,
                           hold_s: float) -> None:
         """One step from the loopback control port.

@@ -89,6 +89,34 @@ class ControlServer(QObject):
         command = str(request.get("cmd", "")).strip().lower()
         if command == "state":
             return self._state()
+        if command == "reg":
+            device_id = str(request.get("device", "")).strip()
+            try:
+                reg = int(request.get("reg"))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "reg must be an integer"}
+            if not 1 <= reg <= 999:
+                return {"ok": False, "error": "reg out of range"}
+            try:
+                line = self.window.read_device_register(device_id, reg)
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True, "device": device_id, "register": reg,
+                    "line": line}
+        if command == "reg_same":
+            device_id = str(request.get("device", "")).strip()
+            try:
+                reg = int(request.get("reg"))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "reg must be an integer"}
+            try:
+                result = self.window.write_device_register_same(device_id, reg)
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": str(exc)}
+            self.window._append_log(
+                "INFO", f"控制口：{device_id} 寄存器 {reg} 同值写回 "
+                        f"{result['value']}（命令 {result['command']}）")
+            return {"ok": True, **result}
         if command in ("set", "zero"):
             return self._write(request, command)
         return {"ok": False, "error": f"unknown command {command!r}"}
