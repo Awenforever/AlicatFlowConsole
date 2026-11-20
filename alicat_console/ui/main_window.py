@@ -3850,6 +3850,9 @@ class MainWindow(QMainWindow):
             # (unbound device, wrong column) that production would hit.
             self._apply_demo_labels(cfg)
         self.read_only = read_only
+        # Roles are filled in only once the window knows whether it is a demo
+        # (the migration persists the config, and that check needs self.demo).
+        self._infer_missing_roles()
         self.session = SessionLogger()
         self.experiment_stats = ExperimentStats()
         self.worker: EngineWorker | None = None
@@ -6809,6 +6812,23 @@ class MainWindow(QMainWindow):
         self._update_mode_labels()
         self._update_header()
         self._update_actions()
+
+    def _infer_missing_roles(self) -> None:
+        """Give devices whose role was never chosen one from their gas.
+
+        A device created before the gas table existed carries "unknown" and
+        draws the fallback badge; the gas itself already says what it is.
+        """
+        changed = False
+        for device in getattr(self.cfg, "devices", []) or []:
+            if (device.role or "unknown").strip().lower() != "unknown":
+                continue
+            guessed = infer_role(device.gas or "")
+            if guessed and guessed != "unknown":
+                device.role = guessed
+                changed = True
+        if changed:
+            self._persist_config()
 
     def _persist_config(self) -> None:
         if not self.demo:
