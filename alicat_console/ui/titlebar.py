@@ -226,12 +226,28 @@ class ResizeGrip(QWidget):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
+            self._note_press()
             handle = self._window.windowHandle()
             if handle is not None and hasattr(handle, "startSystemResize"):
                 handle.startSystemResize(self._edges)
                 event.accept()
                 return
         super().mousePressEvent(event)
+
+    def _note_press(self) -> None:
+        """Leave a trace when the debug flag is armed (acceptance runs)."""
+        try:
+            from ..config import app_data_dir
+
+            flag = app_data_dir() / "layout_debug.flag"
+            if not flag.exists():
+                return
+            with (app_data_dir() / "grip_press.log").open("a",
+                                                           encoding="utf-8") as fh:
+                fh.write(str(int(self._edges)))
+                fh.write(chr(10))
+        except OSError:
+            pass
 
 
 def rects_for_grips(width: int, height: int) -> list[tuple[QRect, Qt.Edge]]:

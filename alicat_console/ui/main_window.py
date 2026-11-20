@@ -77,7 +77,7 @@ from .dialogs import (
 )
 from .card_metrics import CardMetrics
 from .titlebar import (GRIP_EDGE, TITLE_BAR_HEIGHT, ResizeGrip, TitleBar,
-                       rects_for_grips, title_bar_enabled)
+                       edge_at, rects_for_grips, title_bar_enabled)
 from .icons import alicat_mark_icon, alicat_mark_pixmap, icon, role_icon
 from .log_panel import LogPanel
 from .theme import (
@@ -4279,6 +4279,49 @@ class MainWindow(QMainWindow):
         else:
             self.showMaximized()
 
+    _HIT_TEST = {
+        "top": 12, "bottom": 15, "left": 10, "right": 11,
+        "topleft": 13, "topright": 14, "bottomleft": 16, "bottomright": 17,
+    }
+
+    def nativeEvent(self, event_type, message):  # noqa: N802 - Qt API
+        """Let Windows resize a frameless window at its edges.
+
+        Handing out HTLEFT/HTRIGHT/... gives the standard resize cursor and a
+        real OS drag; a transparent child widget cannot do that reliably.
+        """
+        try:
+            if (getattr(self, "_title_bar", None) is not None
+                    and not self.isMaximized() and not self.isFullScreen()):
+                import ctypes
+                from ctypes import wintypes
+
+                msg = ctypes.cast(
+                    int(message),
+                    ctypes.POINTER(wintypes.MSG)).contents
+                if msg.message == 0x0084:  # WM_NCHITTEST
+                    x = ctypes.c_short(msg.lParam & 0xFFFF).value
+                    y = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value
+                    local = self.mapFromGlobal(QPoint(x, y))
+                    edges = edge_at(local.x(), local.y(),
+                                    self.width(), self.height())
+                    if edges is not None:
+                        key = ""
+                        if edges & Qt.TopEdge:
+                            key += "top"
+                        if edges & Qt.BottomEdge:
+                            key += "bottom"
+                        if edges & Qt.LeftEdge:
+                            key += "left"
+                        if edges & Qt.RightEdge:
+                            key += "right"
+                        code = self._HIT_TEST.get(key)
+                        if code:
+                            return True, code
+        except Exception:
+            pass
+        return super().nativeEvent(event_type, message)
+
     def _create_grips(self) -> None:
         """Build the eight edge strips once; resize only moves them."""
         self._grips = []
@@ -4303,10 +4346,9 @@ class MainWindow(QMainWindow):
             bar.set_maximized(self.isMaximized())
             if not getattr(self, "_grips", None):
                 self._create_grips()
-            if self.isMaximized() or self.isFullScreen():
-                for grip in self._grips:
-                    grip.hide()
-                return
+            # Keep the strips even when maximised: the window can be restored
+            # by the system (Win+Down) without Qt noticing, and hidden strips
+            # would then never come back.
             for grip, (rect, _edges) in zip(
                     self._grips, rects_for_grips(self.width(), self.height())):
                 grip.setGeometry(rect)
@@ -4337,6 +4379,8 @@ class MainWindow(QMainWindow):
             "budget": board._budget_width() if hasattr(board, "_budget_width") else None,
             "cols": board._columns() if hasattr(board, "_columns") else None,
             "grid_cols": board._grid_cols,
+            "grips": [(g.x(), g.y(), g.width(), g.height(), g.isVisible())
+                      for g in getattr(self, "_grips", [])],
             "cards": {d.unit_id: (c.x(), c.y(), c.width(), c.height())
                       for d, c in ((card.device, card) for card in board.cards.values())},
         }
@@ -4347,8 +4391,14 @@ class MainWindow(QMainWindow):
 
             (_data_dir() / "layout_dump.txt").write_text(
                 str(info), encoding="utf-8")
+            self.grab().save(str(_data_dir() / "layout_grab.png"), "PNG")
         except OSError:
             pass
+
+    def moveEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().moveEvent(event)
+        if getattr(self, "_title_bar", None) is not None:
+            self._sync_window_chrome()
 
     def changeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().changeEvent(event)
