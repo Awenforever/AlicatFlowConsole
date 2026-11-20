@@ -3127,9 +3127,17 @@ class DeviceCard(QFrame):
         # "unknown" used to inherit the card accent, which is grey for that
         # role, so it read as a bigger grey box.  Give it an explicit colour
         # and a smaller canvas than the role glyphs.
-        mark_color = ("#B54708" if role == "unknown"
-                      else dim_color(self.color, 0.18))
-        mark_size = 12 if role == "unknown" else 16
+        # Fixed semantic colours: the card accent already encodes the device,
+        # so the role glyph must encode the role.  Fuel is red, dilution is
+        # blue, co-flow violet, and an unclassified channel amber.
+        role_color = {
+            "fuel": "#D92D20",
+            "diluent": "#175CD3",
+            "coflow": "#6941C6",
+            "unknown": "#B54708",
+        }.get(role, "#B54708")
+        mark_color = role_color
+        mark_size = 13 if role == "unknown" else 16
         self.role_mark.setPixmap(role_icon(role, mark_color, mark_size)
                                  .pixmap(mark_size, mark_size))
 
@@ -6954,12 +6962,34 @@ class MainWindow(QMainWindow):
         )
         if not dialog.exec():
             return
+        if getattr(dialog, "disconnect_all", False):
+            self._disconnect_everything("扫描窗口未勾选任何设备")
+            return
         try:
             self._apply_discovered_devices(dialog.selected_devices)
         except Exception as exc:  # a Qt slot swallows this otherwise
             self._append_log("ERROR", f"应用扫描结果失败：{exc}")
             self.show_toast(f"应用扫描结果失败：{exc}", "error", 4200)
             raise
+
+    def _disconnect_everything(self, reason: str) -> None:
+        """Close every port on request: the operator needs them elsewhere."""
+        was_connected = bool(self.worker) or self.connected
+        if self.worker:
+            self.stop_worker()
+        self._last_snapshots = {}
+        self._update_cards()
+        self._update_connection_pill()
+        self._update_actions()
+        self._append_log(
+            "INFO",
+            f"{reason}：已断开全部设备并释放串口。",
+        )
+        self.show_toast(
+            "已断开全部设备，串口已释放" if was_connected
+            else "当前没有连接，串口本来就空闲",
+            "info", 3200,
+        )
 
     def _apply_discovered_devices(self, discovered: list) -> None:
         if not discovered:

@@ -2104,11 +2104,14 @@ class DeviceScanDialog(QDialog):
         layout.addLayout(top)
 
         help_label = QLabel(
-            "扫描所有串口的 Unit A–Z，读取气体、P/T、流量、固件与控制变量。"
-            "勾选需要使用的 Alicat，点击“连接选中”后再进入设备设置。"
+            '<span style="color:#475467;">勾选需要<b>连接</b>的设备，取消勾选需要'
+            '<b>断开</b>的设备；</span>'
+            '<span style="color:#1D4ED8; font-weight:600;">点击“应用连接”</span>'
+            '<span style="color:#475467;">会自动连接已勾选的、断开未勾选的。</span>'
         )
+        help_label.setTextFormat(Qt.RichText)
         help_label.setWordWrap(True)
-        help_label.setStyleSheet("font-size:10.5px; color:#667085;")
+        help_label.setStyleSheet("font-size:10.5px; color:#475467;")
         help_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
 
         self.progress = QLabel("准备扫描…")
@@ -2263,6 +2266,7 @@ class DeviceScanDialog(QDialog):
             ]
             for col, value in enumerate(values, start=1):
                 item = QTableWidgetItem(str(value))
+                item.setTextAlignment(Qt.AlignCenter)
                 if col == 12:
                     item.setToolTip(device.manufacturer or device.raw or "")
                 if col == 13:
@@ -2327,6 +2331,8 @@ class DeviceScanDialog(QDialog):
         width = 16
         height = 16
         left = x + max(0, (header.sectionSize(0) - width) // 2)
+        # The row checkbox sits in a centred layout cell; the header must use
+        # the same centre or it reads one or two pixels to the right.
         top = max(0, (header.height() - height) // 2)
         self.header_check.setGeometry(left, top, width, height)
         self.header_check.show()
@@ -2391,10 +2397,12 @@ class DeviceScanDialog(QDialog):
                 self.selected_devices.append(device)
 
     def accept(self) -> None:
+        # Ticking means connect, leaving a device unticked means disconnect.
+        # Ticking nothing is therefore a real request: disconnect everything
+        # and give the serial ports back, which is what an operator needs when
+        # another program has to take them.
         self.choose_selected()
-        if not self.selected_devices:
-            QMessageBox.information(self, "连接设备", "请至少勾选一台 Alicat 流量计。")
-            return
+        self.disconnect_all = not self.selected_devices
         super().accept()
 
     def _cancel_running_scan(self) -> bool:

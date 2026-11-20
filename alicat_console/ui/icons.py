@@ -156,10 +156,20 @@ def _paint(name: str, painter: QPainter, color: str, size: float) -> None:
         inner.cubicTo(6.5, 12.0, 7.0, 10.2, 9.0, 8.2)
         p.drawPath(inner)
     elif name == "diluent":
-        for cx, cy, r in ((6.0, 12.0, 2.0), (11.0, 9.5, 2.7),
-                          (14.0, 13.0, 1.4), (5.0, 6.5, 1.2)):
-            p.drawEllipse(QPointF(cx, cy), r, r)
-        p.drawArc(QRectF(2.0, 2.0, 13.0, 13.0), 20 * 16, 95 * 16)
+        # One droplet joining a stream: that is what dilution looks like, and
+        # it says something the old cluster of dots did not.
+        stream = QPainterPath()
+        stream.moveTo(1.6, 13.4)
+        stream.cubicTo(5.0, 11.0, 7.2, 15.4, 10.4, 13.2)
+        stream.cubicTo(12.6, 11.7, 14.2, 12.4, 16.4, 13.0)
+        p.drawPath(stream)
+        drop = QPainterPath()
+        drop.moveTo(9.0, 2.2)
+        drop.cubicTo(11.2, 5.0, 12.4, 6.6, 12.4, 8.4)
+        drop.cubicTo(12.4, 10.2, 10.8, 11.2, 9.0, 11.2)
+        drop.cubicTo(7.2, 11.2, 5.6, 10.2, 5.6, 8.4)
+        drop.cubicTo(5.6, 6.6, 6.8, 5.0, 9.0, 2.2)
+        p.drawPath(drop)
     elif name == "coflow":
         for y in (6.0, 9.5, 13.0):
             path = QPainterPath()
