@@ -2364,7 +2364,7 @@ class RoleEmoji(QWidget):
             p.setBrush(QColor("#F97066"))
             p.drawEllipse(QPointF(7.4, 10.3), 1.5, 2.1)
         elif self._role == "unknown":
-            # Neutral molecule: no semantic claim, but not an empty slot.
+            # Neutral molecule: it says "an unclassified channel", not "empty".
             colour = QColor("#B54708")
             p.setPen(QPen(colour, 1.1))
             p.setBrush(Qt.NoBrush)
@@ -2375,25 +2375,25 @@ class RoleEmoji(QWidget):
             p.drawLine(QPointF(8.6, 6.0), QPointF(10.8, 10.1))
             p.drawLine(QPointF(5.4, 12.0), QPointF(9.6, 12.0))
         elif self._role == "diluent":
-            # Two streams feeding one: dilution is a mixing operation, so the
-            # glyph shows a junction rather than yet another droplet.
-            thin = QPen(QColor("#175CD3"), 1.4, Qt.SolidLine, Qt.RoundCap,
-                        Qt.RoundJoin)
-            p.setPen(thin)
-            upper = QPainterPath()
-            upper.moveTo(1.4, 4.2)
-            upper.cubicTo(4.4, 4.6, 5.6, 7.2, 7.0, 7.9)
-            p.drawPath(upper)
-            lower = QPainterPath()
-            lower.moveTo(1.4, 12.0)
-            lower.cubicTo(4.4, 11.6, 5.6, 9.0, 7.0, 8.3)
-            p.drawPath(lower)
-            out = QPainterPath()
-            out.moveTo(7.0, 8.1)
-            out.cubicTo(9.4, 8.1, 11.4, 8.0, 13.6, 8.0)
-            p.setPen(QPen(QColor("#175CD3"), 2.7, Qt.SolidLine, Qt.RoundCap,
-                          Qt.RoundJoin))
-            p.drawPath(out)
+            # A flask with a liquid line: dilution is done in a vessel, and it
+            # cannot be mistaken for the flame, the waves or the molecule.
+            pen = QPen(QColor("#175CD3"), 1.3, Qt.SolidLine, Qt.RoundCap,
+                       Qt.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            flask = QPainterPath()
+            flask.moveTo(6.2, 2.2)
+            flask.lineTo(6.2, 6.2)
+            flask.lineTo(3.2, 12.6)
+            flask.cubicTo(2.6, 13.9, 3.4, 14.4, 4.6, 14.4)
+            flask.lineTo(10.4, 14.4)
+            flask.cubicTo(11.6, 14.4, 12.4, 13.9, 11.8, 12.6)
+            flask.lineTo(8.8, 6.2)
+            flask.lineTo(8.8, 2.2)
+            p.drawPath(flask)
+            p.drawLine(QPointF(5.4, 2.2), QPointF(9.6, 2.2))
+            p.setPen(QPen(QColor("#175CD3"), 1.6, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(4.3, 10.8), QPointF(10.7, 10.8))
         elif self._role == "coflow":
             p.setPen(QPen(QColor("#6941C6"), 1.6, Qt.SolidLine,
                           Qt.RoundCap, Qt.RoundJoin))
@@ -3871,10 +3871,12 @@ class DeviceCard(QFrame):
         # red badge.
         tone_ink = {"error": "#C0322F", "warn": "#B54708"}.get(
             state.status_tone, "")
-        # A negative reading is red in its own right: it means flow against the
-        # arrow, which is a fault signal regardless of the tone.
-        actual_color = "#C0322F" if (spike or negative) else (
-            tone_ink or (self._accent if state.online else "#98A2B3"))
+        # One source for the colour: the same status tone that paints the
+        # badge and the log line.  Negative flow is an error state upstream,
+        # so the minus sign and the red can never arrive on different polls.
+        actual_color = tone_ink or (
+            "#C0322F" if negative
+            else (self._accent if state.online else "#98A2B3"))
         # Re-parsing a stylesheet on every poll is expensive; only touch it
         # when the colour actually changes.
         if getattr(self, "_actual_color", None) != actual_color:
