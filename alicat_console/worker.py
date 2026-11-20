@@ -187,10 +187,9 @@ class EngineWorker(QThread):
             from .models import ConnectionResult
             result = ConnectionResult(False, f"连接异常：{exc}", [], [str(exc)])
         self._connected = result.connected
-        self.session.event(
-            "INFO" if result.connected else "ERROR",
-            result.message,
-        )
+        # No session.event here: the engine already logs this message and the
+        # window persists engine log lines, so writing it again put every
+        # connection line in events.csv twice (12 ms apart).
         for snap in result.snapshots:
             self.session.measurement("connect", snap)
         self.connected.emit(result)
