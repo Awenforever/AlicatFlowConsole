@@ -117,6 +117,36 @@ class ControlServer(QObject):
                 "INFO", f"控制口：{device_id} 寄存器 {reg} 同值写回 "
                         f"{result['value']}（命令 {result['command']}）")
             return {"ok": True, **result}
+        if command == "ls":
+            device_id = str(request.get("device", "")).strip()
+            try:
+                return {"ok": True, "ls": self.window.read_device_units(device_id)}
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": str(exc)}
+        if command == "table":
+            device_id = str(request.get("device", "")).strip()
+            try:
+                return {"ok": True, "table": self.window.read_device_table(device_id)}
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": str(exc)}
+        if command == "reg_write":
+            device_id = str(request.get("device", "")).strip()
+            try:
+                reg = int(request.get("reg"))
+                value = int(request.get("value"))
+                expect = int(request.get("expect_current"))
+            except (TypeError, ValueError):
+                return {"ok": False,
+                        "error": "reg, value and expect_current must be integers"}
+            try:
+                result = self.window.write_device_register(
+                    device_id, reg, value, expect)
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": str(exc)}
+            self.window._append_log(
+                "INFO", f"控制口：{device_id} 寄存器 {reg} "
+                        f"{result['current']} → {value}（命令 {result['command']}）")
+            return {"ok": True, **result}
         if command in ("set", "zero"):
             return self._write(request, command)
         return {"ok": False, "error": f"unknown command {command!r}"}

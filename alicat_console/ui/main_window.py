@@ -7346,6 +7346,63 @@ class MainWindow(QMainWindow):
         return {"register": int(reg), "value": match,
                 "command": command, "before": before, "after": after}
 
+    def read_device_units(self, device_id: str) -> str:
+        """The LS answer: setpoint, unit code and unit text as the device sees it."""
+        bus = self._device_bus()
+        if bus is None:
+            raise RuntimeError("尚未连接设备")
+        device = next((d for d in self.cfg.devices if d.id == device_id), None)
+        if device is None:
+            raise RuntimeError(f"没有设备 {device_id}")
+        transport = bus._transport(device)
+        return transport.transact(f"{device.unit_id}LS", retries=0)
+
+    def read_device_table(self, device_id: str) -> str:
+        """The MB-style register table (??D*), read only."""
+        bus = self._device_bus()
+        if bus is None:
+            raise RuntimeError("尚未连接设备")
+        device = next((d for d in self.cfg.devices if d.id == device_id), None)
+        if device is None:
+            raise RuntimeError(f"没有设备 {device_id}")
+        transport = bus._transport(device)
+        lines = transport.transact_lines(f"{device.unit_id}??D*",
+                                        timeout_ms=900, max_lines=40)
+        return " | ".join(line.strip() for line in lines)
+
+    def write_device_register(self, device_id: str, reg: int, value: int,
+                              expect_current: int) -> dict:
+        """Write one register, but only if it still holds expect_current.
+
+        The expected value is the operator's declaration of the device state;
+        a mismatch aborts before anything is written, which is what keeps a
+        unit or gas change from landing on a surprise.
+        """
+        bus = self._device_bus()
+        if bus is None:
+            raise RuntimeError("尚未连接设备")
+        device = next((d for d in self.cfg.devices if d.id == device_id), None)
+        if device is None:
+            raise RuntimeError(f"没有设备 {device_id}")
+        transport = bus._transport(device)
+        before = transport.transact(f"{device.unit_id}$$R{int(reg)}", retries=0)
+        digits = ""
+        for token in before.replace("=", " ").split():
+            if token.lstrip("+-").isdigit():
+                digits = token
+        if not digits:
+            raise RuntimeError(f"回读里没有数值：{before!r}")
+        current = int(digits.lstrip("+-"))
+        if current != int(expect_current):
+            raise RuntimeError(
+                f"寄存器 {reg} 当前是 {current}，与声明的 {expect_current} 不符，"
+                "未写入")
+        command = f"{device.unit_id}$$W{int(reg)}={int(value)}"
+        reply = transport.transact(command, retries=0)
+        after = transport.transact(f"{device.unit_id}$$R{int(reg)}", retries=0)
+        return {"register": int(reg), "current": current, "target": int(value),
+                "command": command, "reply": reply, "after": after}
+
     def _run_control_step(self, device_id: str, value: float,
                           hold_s: float) -> None:
         """One step from the loopback control port.
