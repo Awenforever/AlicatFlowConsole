@@ -120,8 +120,33 @@ class AlicatBus:
                 continue
         raise last_exc if last_exc is not None else TransportError("轮询失败")
 
+    def _guard_setpoint(self, device: DeviceConfig, value: float) -> None:
+        """Refuse a value the device cannot physically take.
+
+        This is the last gate before bytes leave the process and it knows
+        nothing about Excel, mappings or unit declarations: whatever the
+        caller believes, the number sent must sit inside the meter's own range.
+        """
+        import math
+
+        full_scale = float(device.full_scale or 0.0)
+        max_setpoint = float(device.max_setpoint or 0.0)
+        limit = min(full_scale, max_setpoint) if max_setpoint > 0 else full_scale
+        if full_scale <= 0 or limit <= 0:
+            raise TransportError(
+                f"{device.label}: 满量程/最大设定未确认（{full_scale}, "
+                f"{max_setpoint}），拒绝写入")
+        if not math.isfinite(value) or value < 0:
+            raise TransportError(
+                f"{device.label}: 设定值 {value!r} 不是非负有限数，拒绝写入")
+        if value > limit + 1e-9:
+            raise TransportError(
+                f"{device.label}: 设定值 {value:g} 超出 0–{limit:g} "
+                f"{device.unit}，拒绝写入")
+
     def set_setpoint(self, device: DeviceConfig, value: float) -> Frame:
         self._check_write()
+        self._guard_setpoint(device, float(value))
         t = self._transport(device)
         if (device.setpoint_mode or "text").strip().lower() == "counts":
             command = build_setpoint_counts(

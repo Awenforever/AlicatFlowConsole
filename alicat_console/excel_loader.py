@@ -404,7 +404,9 @@ def _load_blocked(wb: Any, selected: list[str], cfg: ExcelConfig,
                                 f"{mapping.device_id} 的 Excel 单元格为空。"
                             )
                             continue
-                    target = float(raw) * float(mapping.scale) + float(mapping.offset)
+                    target = _declared_to_device(
+                        float(raw) * float(mapping.scale) + float(mapping.offset),
+                        mapping, device_map.get(mapping.device_id))
                     if not math.isfinite(target):
                         cond_errors.append(f"{mapping.device_id} 目标值不是有限数字。")
                         continue
@@ -571,7 +573,9 @@ def _load_flat(wb: Any, selected: list[str], cfg: ExcelConfig,
                     else:
                         cond_errors.append(f"{mapping.device_id} 的单元格为空。")
                         continue
-                target = float(raw) * float(mapping.scale) + float(mapping.offset)
+                target = _declared_to_device(
+                    float(raw) * float(mapping.scale) + float(mapping.offset),
+                    mapping, device_map.get(mapping.device_id))
                 if not math.isfinite(target):
                     cond_errors.append(f"{mapping.device_id} 目标值不是有限数字。")
                     continue
@@ -685,6 +689,22 @@ def _load_auto(wb: Any, selected: list[str], cfg: ExcelConfig,
 def _parse_pressure(value: Any, sheet_name: str = "") -> float | None:
     """Pressure is whatever the configured column holds — no sheet-name magic."""
     return _as_float(value)
+
+
+def _declared_to_device(value: float, mapping, device) -> float:
+    """Convert a value written in the column's unit into the device's unit."""
+    from .units import convert_flow, normalize_unit
+
+    declared = normalize_unit(getattr(mapping, "unit", "") or "")
+    device_unit = normalize_unit(getattr(device, "unit", "") or "")
+    if not declared or not device_unit or declared == device_unit:
+        return value
+    converted = convert_flow(value, declared, device_unit)
+    if converted is None:
+        raise ValueError(
+            f"{getattr(mapping, 'device_id', '')}: 无法把 {declared} 换算成 "
+            f"{device_unit}")
+    return converted
 
 
 def _allow_negative(device: DeviceConfig) -> bool:

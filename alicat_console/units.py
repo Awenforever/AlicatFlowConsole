@@ -44,6 +44,32 @@ def conversion_factor(source, target):
     return a / b
 
 
+def convert_flow(value, source, target):
+    """Convert a flow value between SCCM/SLPM/SLM-style units."""
+    if value is None:
+        return None
+    factor = conversion_factor(source, target)
+    if factor is None:
+        return None
+    return float(value) * float(factor)
+
+
+def parse_declared_unit(text: str) -> str:
+    """The unit a column header declares, e.g. "CH4 流量 (SLPM)" -> SLPM."""
+    import re
+
+    source = str(text or "")
+    for match in re.finditer(r"[（(\[\s]([A-Za-z]{2,6})[)）\]\s]", source):
+        token = normalize_unit(match.group(1))
+        if token in FLOW_TO_SCCM:
+            return token
+    for token in re.findall(r"[A-Za-z]{2,6}", source):
+        upper = normalize_unit(token)
+        if upper in FLOW_TO_SCCM:
+            return upper
+    return ""
+
+
 def same_unit(a, b):
     return bool(a) and bool(b) and normalize_unit(a) == normalize_unit(b)
 

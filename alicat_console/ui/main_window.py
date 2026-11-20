@@ -3392,6 +3392,25 @@ class DeviceCard(QFrame):
         self._animate_border(1.0 if active else (1.0 if self.underMouse() else 0.0))
         self.setCursor(Qt.ClosedHandCursor if active else Qt.ArrowCursor)
 
+    def declared_unit(self) -> str:
+        return getattr(self, "_declared_unit", "") or ""
+
+    def _display_factor(self) -> float:
+        """Declared unit / device unit, so every number on the card agrees."""
+        from ..units import conversion_factor, normalize_unit
+
+        declared = self.declared_unit()
+        device_unit = normalize_unit(self.device.unit or "")
+        if not declared or not device_unit or declared == device_unit:
+            return 1.0
+        factor = conversion_factor(device_unit, declared)
+        return float(factor) if factor else 1.0
+
+    def _to_display(self, value):
+        if value is None:
+            return None
+        return float(value) * self._display_factor()
+
     def display_unit(self) -> str:
         """The unit this card should show, from one source for both views.
 
@@ -3400,6 +3419,9 @@ class DeviceCard(QFrame):
         the device has answered.  List and grid are two renderings of one
         state and must never disagree about the unit.
         """
+        declared = self.declared_unit()
+        if declared:
+            return declared.lower()
         snap = getattr(self, "_last_snap", None)
         readback = normalize_unit(getattr(snap, "unit_label", "") or "")
         requested = getattr(self, "_requested_unit", "")
@@ -3661,16 +3683,19 @@ class DeviceCard(QFrame):
         self.setpoint_box.set_tone(state.status_tone)
         if self.gauge is not None:
             window = self._observation_window(state)
-            self.gauge.set_values(state.actual, state.setpoint,
-                                  self.device.full_scale, self.tolerance_pct,
+            self.gauge.set_values(self._to_display(state.actual),
+                                  self._to_display(state.setpoint),
+                                  self._to_display(self.device.full_scale),
+                                  self.tolerance_pct,
                                   self.display_unit(), self._accent,
                                   window=window)
             self.gauge.set_alert_tone(
                 state.status_tone if state.status_tone in ("warn", "error") else ""
             )
             if self.mini is not None:
-                self.mini.set_values(state.actual, state.setpoint,
-                                     self.device.full_scale,
+                self.mini.set_values(self._to_display(state.actual),
+                                     self._to_display(state.setpoint),
+                                     self._to_display(self.device.full_scale),
                                      self.display_unit(), self._accent,
                                      window)
             self._refresh_range_label()
@@ -4797,6 +4822,22 @@ class MainWindow(QMainWindow):
             self.cfg.ui_trend_window_s,
         )
         card.set_mapping(self._mappings.get(device_id))
+        mapping = self._mappings.get(device_id)
+        card._declared_unit = (getattr(mapping, "unit", "") or "") if mapping else ""
+        if card._declared_unit:
+            from ..units import normalize_unit
+            device_unit = normalize_unit(device.unit or "")
+            if device_unit and device_unit != card._declared_unit:
+                factor = card._display_factor()
+                self._append_log(
+                    "INFO",
+                    f"{device.label}: 表头声明 {card._declared_unit}，设备单位 "
+                    f"{device_unit}；显示与写入按 {factor:g} 换算。")
+            else:
+                self._append_log(
+                    "INFO",
+                    f"{device.label}: 表头单位 {card._declared_unit} 与设备一致，"
+                    "无需换算。")
         card.configure_requested.connect(self.open_device_config)
         card.gas_change_requested.connect(self.change_device_gas)
         card.source_change_requested.connect(self.change_device_source)
@@ -7790,6 +7831,8 @@ class MainWindow(QMainWindow):
         else:
             mapping.column = column
             mapping.header = header
+        from ..units import parse_declared_unit
+        mapping.unit = parse_declared_unit(header) or ""
         # A header that declares no unit leaves the scale at 1.0, which is only
         # right when the sheet already uses the device unit.  Say so instead of
         # letting a 1000x mismatch surface as a failed setpoint.

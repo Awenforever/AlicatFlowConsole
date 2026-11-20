@@ -61,6 +61,8 @@ class MappingConfig:
     device_id: str
     column: str
     header: str = ""
+    # Unit the Excel column is written in; empty means "already device units".
+    unit: str = ""
     scale: float = 1.0
     offset: float = 0.0
     blank: str = "error"

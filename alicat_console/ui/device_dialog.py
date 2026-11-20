@@ -618,6 +618,8 @@ class DeviceConfigDialog(QDialog):
         mapping.device_id = dev.id
         mapping.column = column
         mapping.header = dict(self.available_columns).get(column, mapping.header or column)
+        from ..units import parse_declared_unit
+        mapping.unit = parse_declared_unit(mapping.header) or mapping.unit
         mapping.scale = float(self.scale.value())
         mapping.offset = float(self.offset.value())
         mapping.blank = str(self.blank_combo.currentData() or "error")
@@ -814,6 +816,8 @@ class DeviceConfigDialog(QDialog):
         mapping.column = column
         headers = dict(self.available_columns)
         mapping.header = headers.get(column, mapping.header or column)
+        from ..units import parse_declared_unit as _pdu
+        mapping.unit = _pdu(mapping.header) or mapping.unit
         mapping.scale = float(self.scale.value())
         mapping.offset = float(self.offset.value())
         mapping.blank = str(self.blank_combo.currentData() or "error")
