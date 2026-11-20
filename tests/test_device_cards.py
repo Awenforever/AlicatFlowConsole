@@ -164,17 +164,32 @@ class InplaceDragTests(unittest.TestCase):
         ))
         cls.win.show()
         APP.processEvents()
+        # The window minimum is now wide enough for the grid, so the panel may
+        # open in grid mode; this class is about the list row's drag, so ask
+        # for the list explicitly instead of inheriting whatever wins the
+        # width rule.
+        cls.win._set_view_mode("list", persist=False)
+        APP.processEvents()
 
     def test_drag_keeps_card_in_the_list_and_reorders(self):
         from PySide6.QtCore import QPoint, QPointF, QEvent, Qt
         from PySide6.QtGui import QMouseEvent
 
         board = self.win.card_board
-        card = self.win.cards["ch4_main"]
+        # Card ids come from the configuration that happens to be on this
+        # machine (rig serials, demo names, ...), so take whatever the board
+        # actually holds instead of a hard-coded id.
+        for _ in range(80):
+            if len(board._order) >= 2:
+                break
+            APP.processEvents()
+        self.assertGreaterEqual(len(board._order), 2)
+        first_id = board._order[0]
+        card = board.cards[first_id]
         handle = card.drag_handle
         # A previous run persists its own order, so take the neighbouring
-        # card relative to wherever ch4_main currently sits.
-        start = board._order.index("ch4_main")
+        # card relative to wherever the first card currently sits.
+        start = board._order.index(first_id)
         for _ in range(40):
             if len(board.cards) >= 2:
                 break
@@ -190,20 +205,20 @@ class InplaceDragTests(unittest.TestCase):
             QPointF(press_global), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
         )
         QApplication.sendEvent(handle, press)
-        self.assertEqual(board._pending_drag_id, "ch4_main")
+        self.assertEqual(board._pending_drag_id, first_id)
         move_global = target_card.mapToGlobal(target_card.rect().center())
         move = QMouseEvent(
             QEvent.Type.MouseMove, QPointF(8, 20),
             QPointF(move_global), Qt.NoButton, Qt.LeftButton, Qt.NoModifier,
         )
         QApplication.sendEvent(handle, move)
-        self.assertEqual(board._dragging_id, "ch4_main")
+        self.assertEqual(board._dragging_id, first_id)
         self.assertIs(card.parentWidget(), board)   # never leaves the slot
         # Hysteresis: the destination must be held before it commits.
         board._drag_candidate_at -= 0.2
         QApplication.sendEvent(handle, move)
         APP.processEvents()
-        self.assertNotEqual(board._order.index("ch4_main"), start)
+        self.assertNotEqual(board._order.index(first_id), start)
         release = QMouseEvent(
             QEvent.Type.MouseButtonRelease, QPointF(8, 20),
             QPointF(move_global), Qt.LeftButton, Qt.NoButton, Qt.NoModifier,

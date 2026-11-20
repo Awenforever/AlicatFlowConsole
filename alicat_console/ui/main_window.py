@@ -470,13 +470,26 @@ class CardBoard(QWidget):
         self._apply_order()
 
     def _sync_grid_heights(self, cols: int) -> None:
-        """Let grid cards grow with the panel instead of only widening."""
+        """Keep every tile at the design aspect ratio, whatever the panel does."""
+        if getattr(self, "_syncing_grid", False):
+            return
+        self._syncing_grid = True
+        try:
+            self._sync_grid_heights_inner(cols)
+        finally:
+            self._syncing_grid = False
+
+    def _sync_grid_heights_inner(self, cols: int) -> None:
         gap = self.GRID_GAP
         cell = (self.width() - (cols - 1) * gap) / max(1, cols)
         cell = max(self.GRID_CARD_MIN, min(self.GRID_CARD_MAX, cell))
         height = int(round(cell * self.DESIGN_H / self.DESIGN_W))
         scale = cell / self.DESIGN_W
         for card in self.cards.values():
+            # Width and height come from the same cell number, so the tile is
+            # always the same rectangle, only bigger or smaller.
+            if card.width() != int(round(cell)):
+                card.setFixedWidth(int(round(cell)))
             if card.height() != height:
                 card.set_grid_height(height)
             if hasattr(card, "set_ui_scale"):
@@ -3929,7 +3942,9 @@ class MainWindow(QMainWindow):
                 app._flat_tooltip_controller = TooltipController(app)
         self.setWindowTitle(f"Alicat 多气体工况控制台 · v{__version__}")
         self.resize(1380, 900)
-        self.setMinimumSize(1120, 700)
+        # Two design tiles plus the gap are the device column's floor; with
+        # the default split this window size guarantees they fit.
+        self.setMinimumSize(1300, 720)
         # A laptop panel is often smaller than 1380x900.  Ask for the design
         # size, then clamp to what this screen actually offers, otherwise the
         # right column and the status bar sit outside the visible area and the
