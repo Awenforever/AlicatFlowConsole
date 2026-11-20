@@ -42,7 +42,12 @@ def app_data_dir() -> Path:
         candidates.append(Path(sys.executable).resolve().parent / (APP_NAME + "-data"))
     else:
         candidates.append(Path(__file__).resolve().parent.parent / "runtime")
-    candidates.append(Path(tempfile.gettempdir()) / APP_NAME)
+    # A task or service can inherit a broken TEMP; asking tempfile for a
+    # directory then raises before the portable folder is even tried.
+    try:
+        candidates.append(Path(tempfile.gettempdir()) / APP_NAME)
+    except OSError:
+        pass
     for path in candidates:
         try:
             path.mkdir(parents=True, exist_ok=True)
@@ -52,8 +57,14 @@ def app_data_dir() -> Path:
             return path
         except OSError:
             continue
-    # Last resort: temp is normally writable.
-    path = Path(tempfile.gettempdir()) / APP_NAME
+    # Last resort: temp is normally writable.  If the environment is broken
+    # enough that even this fails, fall back to the executable's own folder
+    # (or the cwd when running from source) rather than crashing at start-up.
+    try:
+        path = Path(tempfile.gettempdir()) / APP_NAME
+    except OSError:
+        path = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
+                else Path.cwd()) / APP_NAME
     path.mkdir(parents=True, exist_ok=True)
     return path
 

@@ -413,7 +413,7 @@ def hover_verify_mode(config_file, out_dir) -> int:
     _os._exit(0)
 
 
-def screenshot_mode(config_file, path, delay_ms):
+def screenshot_mode(config_file, path, delay_ms, demo=False, size=None):
     """Render the real window in-process and save it."""
     import os as _os
 
@@ -430,8 +430,12 @@ def screenshot_mode(config_file, path, delay_ms):
     install_chinese_font()
     app.setStyleSheet(APP_STYLE)
     cfg = load_config(config_file)
-    window = MainWindow(cfg, demo=False)
-    window.showMaximized()
+    window = MainWindow(cfg, demo=demo)
+    if size:
+        window.showNormal()
+        window.resize(*size)
+    else:
+        window.showMaximized()
     state = {"code": 1}
 
     def grab():
@@ -504,6 +508,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--link-check-live", action="store_true")
     parser.add_argument("--hover-verify", help="hover each hint with real mouse events, capture the screen")
     parser.add_argument("--screenshot-delay", type=int, default=6000)
+    parser.add_argument("--screenshot-size", help="WxH for --screenshot; default maximised")
     parser.add_argument("--gas-catalogue", action="store_true", help="read the gas catalogue (read-only)")
     parser.add_argument("--link-check", action="store_true",
                         help="serial link self test: adapter, open, listen, poll")
@@ -527,7 +532,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.gas_catalogue:
         return gas_catalogue_mode(args.output)
     if args.screenshot:
-        return screenshot_mode(args.config, args.screenshot, args.screenshot_delay)
+        size = None
+        if args.screenshot_size:
+            try:
+                width, height = args.screenshot_size.lower().split("x")
+                size = (int(width), int(height))
+            except ValueError:
+                size = None
+        return screenshot_mode(args.config, args.screenshot,
+                               args.screenshot_delay, demo=args.demo, size=size)
     if args.hover_verify:
         return hover_verify_mode(args.config, args.hover_verify)
     if args.port_report:

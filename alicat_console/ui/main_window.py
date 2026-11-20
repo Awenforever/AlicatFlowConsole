@@ -2546,7 +2546,10 @@ class DeviceCard(QFrame):
         self.state.setFixedSize(10, 10)
         self.state.setToolTip("离线")
         self.state.setStyleSheet("background:#98A2B3; border-radius:5px;")
-        self.status_badge = QLabel("离线")
+        # Parented from birth: a layout-less label with no parent turns into a
+        # floating top-level window on the desktop (seen in demo mode).
+        self.status_badge = QLabel("离线", self)
+        self.status_badge.setVisible(False)
         self.status_badge.setStyleSheet(
             "background:#F2F4F7; color:#475467; border-radius:8px;"
             " padding:2px 8px; font-size:9.5px; font-weight:600;"
