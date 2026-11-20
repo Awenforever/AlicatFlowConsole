@@ -6838,9 +6838,11 @@ class MainWindow(QMainWindow):
         if checked and self.demo:
             # Read-only wins over demo: leave the simulated rig first.
             self.set_demo_mode(False)
-        if self.worker:
-            self.stop_worker()
+        # A permission flag is not a link change.  Restarting the worker here
+        # dropped every serial port, which is exactly what must never happen.
         self.read_only = bool(checked)
+        if self.worker:
+            self.worker.set_read_only(self.read_only)
         self.action_readonly.blockSignals(True)
         self.action_readonly.setChecked(self.read_only)
         self.action_readonly.blockSignals(False)
@@ -6852,8 +6854,6 @@ class MainWindow(QMainWindow):
         self._update_mode_labels()
         self._update_connection_pill()
         self._update_actions()
-        if self._identity_known and self.cfg.devices:
-            QTimer.singleShot(0, self.connect_clicked)
 
     def _scan_context(self) -> tuple[list[DiscoveredDevice], set[str]]:
         """Describe the live session without touching its serial transports."""
@@ -7304,6 +7304,37 @@ class MainWindow(QMainWindow):
                 "尚未应用工况" if self.applied_index is None else "已应用工况"
             )
         self._refresh_status()
+
+    def _run_control_step(self, device_id: str, value: float,
+                          hold_s: float) -> None:
+        """One step from the loopback control port.
+
+        It goes through the same manual-setpoint path the UI uses, so every
+        safety check, log line and session record applies; the only addition is
+        the automatic return to zero after hold_s seconds.
+        """
+        from PySide6.QtCore import QTimer
+
+        device = next((d for d in self.cfg.devices if d.id == device_id), None)
+        if device is None:
+            return
+        text = f"{value:.{max(0, int(device.decimals))}f}"
+        self._append_log(
+            "INFO",
+            f"控制口：{device.label} → {text} {device.unit}"
+            f"（{hold_s:g} 秒后自动归零）",
+        )
+        self._manual_setpoint_requested(device_id, text)
+        if hold_s > 0:
+            QTimer.singleShot(int(hold_s * 1000),
+                              lambda: self._auto_zero(device_id))
+
+    def _auto_zero(self, device_id: str) -> None:
+        device = next((d for d in self.cfg.devices if d.id == device_id), None)
+        if device is None:
+            return
+        self._append_log("INFO", f"控制口：{device.label} 自动归零。")
+        self._manual_setpoint_requested(device_id, "0")
 
     def _manual_setpoint_requested(self, device_id: str, text: str) -> None:
         device = next((d for d in self.cfg.devices if d.id == device_id), None)

@@ -68,6 +68,11 @@ class EngineWorker(QThread):
     def shut(self) -> None:
         self._submit(0, "shut")
 
+    def set_read_only(self, flag: bool) -> None:
+        """Ask the serial thread to flip its write latch; no reconnect."""
+        self.read_only = bool(flag)
+        self._submit(25, "readonly", bool(flag))
+
     def manual_setpoint(self, device_id: str, value: float) -> None:
         self._submit(12, "manual", (device_id, value))
 
@@ -143,6 +148,8 @@ class EngineWorker(QThread):
                     self._do_apply(payload)
                 elif action == "shut":
                     self._do_shut()
+                elif action == "readonly":
+                    self._do_read_only(payload)
                 elif action == "manual":
                     self._do_manual(payload)
                 elif action == "units":
@@ -306,6 +313,15 @@ class EngineWorker(QThread):
         ok, message = self.engine.change_units(device_id, unit)
         self.units_finished.emit(device_id, ok, message)
         self.snapshots_changed.emit(self.engine.snapshot_list())
+
+    def _do_read_only(self, flag: bool) -> None:
+        if self.engine is not None:
+            self.engine.set_read_only(bool(flag))
+        self.log.emit(
+            "INFO",
+            "已切换到只读模式（链路保持不变）。" if flag else
+            "已退出只读模式（链路保持不变）。",
+        )
 
     def _do_manual(self, payload) -> None:
         assert self.engine is not None

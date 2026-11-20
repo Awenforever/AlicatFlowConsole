@@ -373,6 +373,13 @@ class Engine:
                 f"最近错误：{getattr(snap, 'error', '') or '无响应'}",
             )
 
+    def set_read_only(self, flag: bool) -> None:
+        self.read_only = bool(flag)
+        try:
+            self.bus.set_read_only(bool(flag))
+        except Exception:
+            pass
+
     def poll_all(self) -> list[DeviceSnapshot]:
         if not self.connected:
             return self.snapshot_list()

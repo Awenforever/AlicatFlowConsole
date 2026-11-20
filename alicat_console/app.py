@@ -354,6 +354,12 @@ def hover_verify_mode(config_file, out_dir) -> int:
     cfg = load_config(config_file)
     window = MainWindow(cfg, demo=False)
     window.showMaximized()
+    if args.control_port:
+        # Loopback only, and refuses to start in read-only mode: the whole
+        # point is to drive the very link the window is already using.
+        from .control_port import ControlServer
+
+        window._control_server = ControlServer(window, int(args.control_port))
     target_dir = Path(out_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     entries: list[dict] = []
@@ -488,6 +494,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--demo", action="store_true", help="use simulated devices")
     parser.add_argument("--read-only", action="store_true",
                         help="safety mode: poll/query only, never write setpoints")
+    parser.add_argument("--control-port", type=int, default=0,
+                        help="loopback command port (127.0.0.1 only); writes go "
+                             "through the app's own serial link")
     parser.add_argument("--config", help="config JSON path")
     parser.add_argument("--excel", help="condition workbook path")
     parser.add_argument("--self-test", action="store_true", help="run headless simulator test")

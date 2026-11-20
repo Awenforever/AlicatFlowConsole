@@ -1,0 +1,120 @@
+"""A loopback control channel so an external driver reuses the running app's
+serial link instead of stopping it.
+
+Only 127.0.0.1, one JSON object per line, whitelisted commands, every command
+audited in the log panel, and a hard hold limit with an automatic return to
+zero.  It is off unless the app is started with --control-port.
+"""
+from __future__ import annotations
+
+import json
+
+from PySide6.QtCore import QObject
+from PySide6.QtNetwork import QHostAddress, QTcpServer
+
+MAX_HOLD_S = 30.0
+HARD_CAP_FRACTION = 0.05      # of full scale, per single command
+
+
+class ControlServer(QObject):
+    """Minimal command port: state / set / zero."""
+
+    def __init__(self, window, port: int, parent=None):
+        super().__init__(parent)
+        self.window = window
+        self.server = QTcpServer(self)
+        self.server.newConnection.connect(self._accept)
+        self._buffers: dict = {}
+        if not self.server.listen(QHostAddress.LocalHost, int(port)):
+            raise RuntimeError(
+                f"控制口无法监听 127.0.0.1:{port}：{self.server.errorString()}")
+        window._append_log("INFO", f"本机控制口已开启：127.0.0.1:{port}（仅本机）")
+
+    # -- socket plumbing ------------------------------------------------
+    def _accept(self) -> None:
+        while self.server.hasPendingConnections():
+            socket = self.server.nextPendingConnection()
+            self._buffers[socket] = b""
+            socket.readyRead.connect(lambda s=socket: self._on_ready(s))
+            socket.disconnected.connect(lambda s=socket: self._drop(s))
+
+    def _drop(self, socket) -> None:
+        self._buffers.pop(socket, None)
+        socket.deleteLater()
+
+    def _on_ready(self, socket) -> None:
+        data = self._buffers.get(socket, b"") + bytes(socket.readAll())
+        while b"\n" in data:
+            line, data = data.split(b"\n", 1)
+            reply = self._handle(line)
+            socket.write((json.dumps(reply, ensure_ascii=False) + "\n").encode())
+        self._buffers[socket] = data
+
+    # -- commands -------------------------------------------------------
+    def _snapshot(self, device_id: str) -> dict:
+        snap = self.window._last_snapshots.get(device_id)
+        if snap is None:
+            return {}
+        return {"online": bool(snap.online), "setpoint": snap.setpoint,
+                "mass_flow": snap.mass_flow, "pressure": snap.pressure,
+                "temperature": snap.temperature, "gas": snap.gas,
+                "status": list(getattr(snap, "status", []) or [])}
+
+    def _state(self) -> dict:
+        return {
+            "ok": True,
+            "connected": bool(self.window.connected),
+            "read_only": bool(self.window.read_only),
+            "devices": [
+                {"id": d.id, "unit": d.unit_id, "label": d.label,
+                 "unit_text": d.unit, "full_scale": d.full_scale,
+                 "max_setpoint": d.max_setpoint, "enabled": bool(d.enabled),
+                 **self._snapshot(d.id)}
+                for d in self.window.cfg.devices
+            ],
+        }
+
+    def _handle(self, raw: bytes) -> dict:
+        try:
+            request = json.loads(raw.decode("utf-8", "replace") or "{}")
+        except Exception as exc:
+            return {"ok": False, "error": f"invalid json: {exc}"}
+        command = str(request.get("cmd", "")).strip().lower()
+        if command == "state":
+            return self._state()
+        if command in ("set", "zero"):
+            return self._write(request, command)
+        return {"ok": False, "error": f"unknown command {command!r}"}
+
+    def _write(self, request: dict, command: str) -> dict:
+        window = self.window
+        device_id = str(request.get("device", "")).strip()
+        device = next((d for d in window.cfg.devices if d.id == device_id), None)
+        if device is None:
+            return {"ok": False, "error": f"unknown device {device_id!r}"}
+        if window.read_only:
+            return {"ok": False, "error": "read-only mode refuses writes"}
+        if command == "zero":
+            value = 0.0
+        else:
+            try:
+                value = float(request.get("value"))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "value must be a number"}
+        if value < 0:
+            return {"ok": False, "error": "value must be >= 0"}
+        limit = min(device.full_scale, device.max_setpoint) or 0.0
+        if value > limit + 1e-12:
+            return {"ok": False, "error": f"{value} above limit {limit}"}
+        if value > limit * HARD_CAP_FRACTION + 1e-12:
+            return {"ok": False,
+                    "error": (f"{value} is more than {HARD_CAP_FRACTION:.0%} of "
+                              f"full scale; this port only does small steps")}
+        try:
+            hold_s = float(request.get("hold_s", MAX_HOLD_S))
+        except (TypeError, ValueError):
+            hold_s = MAX_HOLD_S
+        hold_s = max(0.0, min(MAX_HOLD_S, hold_s))
+        window._run_control_step(device_id, value, hold_s)
+        return {"ok": True, "device": device_id, "value": value,
+                "auto_zero_in_s": hold_s}

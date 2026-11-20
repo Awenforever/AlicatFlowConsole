@@ -86,6 +86,16 @@ class AlicatBus:
         except KeyError as exc:
             raise TransportError(f"设备 {device.id} 的串口未打开") from exc
 
+    def set_read_only(self, flag: bool) -> None:
+        """Flip the write latch on the live link.
+
+        Restarting the worker for this used to drop every serial port for no
+        reason; the flag alone is enough to refuse writes.
+        """
+        self.read_only = bool(flag)
+        for transport in getattr(self, "_transports", {}).values():
+            transport.read_only = bool(flag)
+
     def poll_device(self, device: DeviceConfig) -> Frame:
         t = self._transport(device)
         # A poll repeats every 200 ms, so retrying it inside the same round only
