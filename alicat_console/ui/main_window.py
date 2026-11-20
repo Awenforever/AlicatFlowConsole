@@ -455,7 +455,17 @@ class CardBoard(QWidget):
         self._grid_relayout.timeout.connect(self._apply_pending_columns)
 
     def _columns(self) -> int:
-        return self.GRID_COLS if self.mode == "grid" else 1
+        """Two columns at the design width, more when the panel earns them.
+
+        Letting a single tile grow without limit is what made a wide panel look
+        empty even after the interior learned to scale: past ~460 px the card
+        should be joined by another column instead of stretching further.
+        """
+        if self.mode != "grid":
+            return 1
+        width = max(1, self.width())
+        ideal = int(round(width / 360.0))
+        return max(1, min(4, ideal))
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -478,7 +488,7 @@ class CardBoard(QWidget):
         cell = (self.width() - (cols - 1) * gap) / max(1, cols)
         height = int(round(cell * self.DESIGN_H / self.DESIGN_W))
         width = int(round(cell))
-        scale = max(0.85, min(2.0, cell / self.DESIGN_W))
+        scale = max(0.85, min(1.6, cell / self.DESIGN_W))
         for card in self.cards.values():
             if card.width() != width:
                 card.setFixedWidth(width)
