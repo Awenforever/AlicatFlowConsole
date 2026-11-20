@@ -50,7 +50,7 @@ from ..excel_loader import (
 )
 from ..models import (
     ApplyResult, AppConfig, Condition, ConnectionResult, DeviceConfig,
-    DeviceSnapshot, MappingConfig, ShutResult, WorkbookData,
+    DeviceSnapshot, MappingConfig, PortConfig, ShutResult, WorkbookData,
 )
 from ..experiment_stats import ExperimentStats
 from ..protocol import gas_matches, normalize_gas, round_to_decimals
@@ -6873,7 +6873,12 @@ class MainWindow(QMainWindow):
         )
         if not dialog.exec():
             return
-        self._apply_discovered_devices(dialog.selected_devices)
+        try:
+            self._apply_discovered_devices(dialog.selected_devices)
+        except Exception as exc:  # a Qt slot swallows this otherwise
+            self._append_log("ERROR", f"应用扫描结果失败：{exc}")
+            self.show_toast(f"应用扫描结果失败：{exc}", "error", 4200)
+            raise
 
     def _apply_discovered_devices(self, discovered: list) -> None:
         if not discovered:
@@ -6934,27 +6939,46 @@ class MainWindow(QMainWindow):
                 while any(d.id == device_id for d in new_devices):
                     device_id = f"{base}_{suffix}"
                     suffix += 1
+                scanned_scale = float(getattr(item, "full_scale", None) or 0.0)
                 device = DeviceConfig(
                     id=device_id,
                     label=f"{item.gas or 'Alicat'} {item.unit_id} · {port_cfg.port or 'demo'}",
                     gas=item.gas or "Air",
                     port_id=port_cfg.id,
                     unit_id=item.unit_id.upper(),
-                    unit="SCCM",
-                    full_scale=0.0,
-                    max_setpoint=0.0,
+                    unit=(getattr(item, "unit", "") or "SCCM").upper(),
+                    full_scale=scanned_scale,
+                    max_setpoint=scanned_scale,
                     decimals=int(getattr(item, "decimals", 4)),
                     gas_check=True,
-                    notes="扫描创建；必须先确认满量程/单位，未确认前禁止应用",
+                    notes=("扫描创建；读数来自设备 LS"
+                           if scanned_scale > 0 else
+                           "扫描创建；必须先确认满量程/单位，未确认前禁止应用"),
                 )
+            device.enabled = True
             if device not in new_devices:
                 new_devices.append(device)
+
+        # Ticking a device means "connect it".  Anything already configured
+        # but left unticked is disconnected by disabling it, never deleted:
+        # its label, range and Excel mapping stay for the next scan.
+        ticked_ids = {device.id for device in new_devices}
+        for old_device in old_devices:
+            if old_device.id not in ticked_ids:
+                old_device.enabled = False
+                new_devices.append(old_device)
 
         self._identity_known = True
         if not self.demo:
             self.cfg.ui_scan_confirmed = True
         self._update_identity_ui()
-        self.cfg.ports = new_ports or old_ports
+        # Keep every port, including the ones only the now-disabled devices
+        # use: dropping them left those devices pointing at a port id that no
+        # longer existed.
+        for port in old_ports:
+            if all(port.id != p.id for p in new_ports):
+                new_ports.append(port)
+        self.cfg.ports = new_ports
         self.cfg.devices = new_devices
         keep_ids = {d.id for d in new_devices}
         self.cfg.excel.mappings = [

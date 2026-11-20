@@ -35,6 +35,10 @@ class DiscoveredDevice:
     control: str = ""
     manufacturer: str = ""
     setpoint_raw: str = ""
+    # From LS: "<unit> <setpoint> <valve?> <full scale> <unit text>", which is
+    # how a freshly scanned device brings its own range with it.
+    full_scale: float | None = None
+    unit: str = ""
     decimals: int = 4
     raw: str = ""
     selected: bool = True
@@ -61,6 +65,21 @@ def _read_info(transport: SerialTransport, unit_id: str) -> dict[str, str]:
         except Exception:
             out[key] = ""
     return out
+
+
+def parse_setpoint_query(raw: str) -> tuple[float | None, str]:
+    """Full scale and unit text from the LS answer, or (None, "")."""
+    tokens = str(raw or "").split()
+    if len(tokens) < 4:
+        return None, ""
+    try:
+        scale = float(tokens[-2])
+    except ValueError:
+        return None, ""
+    unit = tokens[-1].strip()
+    if scale <= 0:
+        return None, unit
+    return scale, unit
 
 
 def _candidate_bauds(cfg: AppConfig, port: str) -> list[int]:
@@ -101,6 +120,8 @@ def _probe_port(transport: SerialTransport, port: str, description: str,
         if not frame.numeric:
             continue
         info_raw = _read_info(transport, letter)
+        full_scale, unit_text = parse_setpoint_query(
+            info_raw.get("setpoint", ""))
         result.devices.append(DiscoveredDevice(
             port=port,
             description=description,
@@ -115,6 +136,8 @@ def _probe_port(transport: SerialTransport, port: str, description: str,
             control=info_raw.get("control", ""),
             manufacturer=info_raw.get("manufacturer", ""),
             setpoint_raw=info_raw.get("setpoint", ""),
+            full_scale=full_scale,
+            unit=unit_text,
             decimals=infer_setpoint_decimals(line, frame.setpoint_index),
             raw=line,
         ))
