@@ -4294,8 +4294,7 @@ class MainWindow(QMainWindow):
         real OS drag; a transparent child widget cannot do that reliably.
         """
         try:
-            if (getattr(self, "_title_bar", None) is not None
-                    and not self.isMaximized() and not self.isFullScreen()):
+            if getattr(self, "_title_bar", None) is not None:
                 import ctypes
                 from ctypes import wintypes
 
@@ -4398,33 +4397,36 @@ class MainWindow(QMainWindow):
         except OSError:
             pass
 
-    def eventFilter(self, obj, event):  # noqa: N802 - Qt API
+    def _edge_filter(self, obj, event) -> bool:
         if getattr(self, "_title_bar", None) is None:
-            return super().eventFilter(obj, event)
+            return False
         try:
             if not isinstance(obj, QWidget) or obj.window() is not self:
-                return super().eventFilter(obj, event)
-            if self.isMaximized() or self.isFullScreen():
-                return super().eventFilter(obj, event)
+                return False
             kind = event.type()
             if kind not in (QEvent.MouseMove, QEvent.MouseButtonPress):
-                return super().eventFilter(obj, event)
+                return False
             pos = obj.mapTo(self, event.position().toPoint())
             edges = edge_at(pos.x(), pos.y(), self.width(), self.height())
             if edges is None:
-                return super().eventFilter(obj, event)
+                return False
             if kind == QEvent.MouseButtonPress:
                 if event.button() == Qt.LeftButton:
-                    handle = self.windowHandle()
-                    if handle is not None and hasattr(handle,
-                                                      "startSystemResize"):
-                        handle.startSystemResize(edges)
+                    if self._request_resize(edges):
                         return True
-                return super().eventFilter(obj, event)
+                return False
             self.setCursor(self._edge_cursor(edges))
             return False
         except Exception:
-            return super().eventFilter(obj, event)
+            return False
+
+    def _request_resize(self, edges) -> bool:
+        """Ask the window manager to resize; split out so it can be tested."""
+        handle = self.windowHandle()
+        if handle is None or not hasattr(handle, "startSystemResize"):
+            return False
+        handle.startSystemResize(edges)
+        return True
 
     @staticmethod
     def _edge_cursor(edges):
@@ -7610,6 +7612,8 @@ class MainWindow(QMainWindow):
         )
 
     def eventFilter(self, obj, event) -> bool:
+        if self._edge_filter(obj, event):
+            return True
         if (event.type() == QEvent.Type.Resize
                 and getattr(self, "table", None) is not None
                 and obj is self.table.viewport()):
