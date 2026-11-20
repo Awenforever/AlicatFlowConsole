@@ -1933,12 +1933,14 @@ class FlowGauge(QWidget):
         font.setPointSizeF((21 if w < 250 else 23) * self.scale)
         font.setBold(True)
         painter.setFont(font)
-        painter.setPen(QColor(self.tone_color()))
         # A negative reading keeps a reserved minus slot at the left of the
-        # number, so the digits stay put when the sign appears.
+        # number, so the digits stay put when the sign appears.  Digits and
+        # sign are decided here together: letting the tone latch colour one
+        # of them and not the other is what made the number look late.
         metrics = painter.fontMetrics()
         sign_w = metrics.horizontalAdvance("-") + 2
         negative = self.actual is not None and self.actual < 0
+        painter.setPen(QColor("#C0322F" if negative else self.tone_color()))
         magnitude = abs(self.actual) if self.actual is not None else None
         actual_text = _fmt_flow(magnitude)
         # The number keeps the centre it always had; the sign moves left
@@ -1948,7 +1950,6 @@ class FlowGauge(QWidget):
         digits_left = (w - digits_w) / 2.0
         unit_top = h - int(round(19 * self.scale))
         if negative:
-            painter.setPen(QColor("#C0322F"))
             painter.drawText(QRectF(digits_left - sign_w, unit_top - 30,
                                     sign_w, 30),
                              Qt.AlignRight | Qt.AlignVCenter, "-")
@@ -2351,7 +2352,7 @@ class RoleEmoji(QWidget):
         p.scale(self.width() / 15.0, self.height() / 16.0)
         p.setPen(Qt.NoPen)
         if self._role == "fuel":
-            p.setBrush(QColor("#F97316"))
+            p.setBrush(QColor("#D92D20"))
             flame = QPainterPath()
             flame.moveTo(7.5, 2.0)
             flame.cubicTo(11.5, 5.3, 12.5, 8.0, 10.3, 11.5)
@@ -2360,11 +2361,11 @@ class RoleEmoji(QWidget):
             flame.cubicTo(6.1, 6.2, 7.2, 7.8, 8.3, 8.7)
             flame.cubicTo(8.8, 6.4, 8.0, 4.2, 7.5, 2.0)
             p.drawPath(flame)
-            p.setBrush(QColor("#FBBF24"))
+            p.setBrush(QColor("#F97066"))
             p.drawEllipse(QPointF(7.4, 10.3), 1.5, 2.1)
         elif self._role == "unknown":
             # Neutral molecule: no semantic claim, but not an empty slot.
-            colour = QColor("#C6CDD8")
+            colour = QColor("#B54708")
             p.setPen(QPen(colour, 1.1))
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(QPointF(7.5, 4.2), 2.1, 2.1)
@@ -2374,16 +2375,27 @@ class RoleEmoji(QWidget):
             p.drawLine(QPointF(8.6, 6.0), QPointF(10.8, 10.1))
             p.drawLine(QPointF(5.4, 12.0), QPointF(9.6, 12.0))
         elif self._role == "diluent":
-            drop = QPainterPath()
-            drop.moveTo(7.5, 2.0)
-            drop.cubicTo(12.0, 7.0, 11.5, 13.2, 7.5, 13.2)
-            drop.cubicTo(3.5, 13.2, 3.0, 7.0, 7.5, 2.0)
-            p.setBrush(QColor("#38BDF8"))
-            p.drawPath(drop)
-            p.setBrush(QColor("#BAE6FD"))
-            p.drawEllipse(QPointF(6.2, 7.8), 1.2, 1.8)
+            # Two streams feeding one: dilution is a mixing operation, so the
+            # glyph shows a junction rather than yet another droplet.
+            thin = QPen(QColor("#175CD3"), 1.4, Qt.SolidLine, Qt.RoundCap,
+                        Qt.RoundJoin)
+            p.setPen(thin)
+            upper = QPainterPath()
+            upper.moveTo(1.4, 4.2)
+            upper.cubicTo(4.4, 4.6, 5.6, 7.2, 7.0, 7.9)
+            p.drawPath(upper)
+            lower = QPainterPath()
+            lower.moveTo(1.4, 12.0)
+            lower.cubicTo(4.4, 11.6, 5.6, 9.0, 7.0, 8.3)
+            p.drawPath(lower)
+            out = QPainterPath()
+            out.moveTo(7.0, 8.1)
+            out.cubicTo(9.4, 8.1, 11.4, 8.0, 13.6, 8.0)
+            p.setPen(QPen(QColor("#175CD3"), 2.7, Qt.SolidLine, Qt.RoundCap,
+                          Qt.RoundJoin))
+            p.drawPath(out)
         elif self._role == "coflow":
-            p.setPen(QPen(QColor("#14B8A6"), 1.6, Qt.SolidLine,
+            p.setPen(QPen(QColor("#6941C6"), 1.6, Qt.SolidLine,
                           Qt.RoundCap, Qt.RoundJoin))
             for y, x in ((5.0, 2.0), (8.0, 4.2), (11.0, 3.0)):
                 path = QPainterPath()
@@ -3822,11 +3834,27 @@ class DeviceCard(QFrame):
         if isinstance(button, UnitButton) and button.text() != unit:
             button.setText(unit)
         self.setpoint_box.set_tone(state.status_tone)
+        # Remember the previous sign locally: the recovery checks below run
+        # before and after the spike test, and both need the old value.
+        was_negative = getattr(self, "_was_negative", False)
         negative = state.actual is not None and state.actual < 0
+        self._was_negative = negative
+        if was_negative and not negative:
+            # The sign just cleared; the spike latch would otherwise hold the
+            # number red for another 1.4 s and the two would visibly disagree.
+            self._spike_until = 0.0
+            if getattr(self, "_spike_shown", False):
+                self._clear_spike()
         shown = abs(state.actual) if negative else state.actual
         self.actual.setText(_fmt(shown) if shown is not None else "—")
         self.actual_sign.setText("-" if negative else "")
         spike = state.online and self._transient_spike(state)
+        if was_negative and not negative:
+            # Coming back from a negative excursion is a recovery, not a
+            # transient: the jump from -x to 0 must not re-latch the red that
+            # the sign has just given up.
+            self._spike_until = 0.0
+            spike = False
         if spike and not getattr(self, "_spike_timer", None):
             # One timer, reused: it just clears the highlight after the spike
             # window closes, so the badge cannot stick.
@@ -4062,7 +4090,7 @@ class MainWindow(QMainWindow):
         # Qt turns QToolBar padding into equal margins on all four sides, so the
         # horizontal inset is a spacer widget instead of a stylesheet value.
         lead = QWidget(toolbar)
-        lead.setFixedWidth(14)
+        lead.setFixedWidth(30)
         toolbar.addWidget(lead)
 
         self.action_open = QAction("打开 Excel", self)

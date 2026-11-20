@@ -2104,6 +2104,8 @@ class DeviceScanDialog(QDialog):
         layout.addLayout(top)
 
         help_label = QLabel(
+            '<span style="color:#475467;">扫描所有串口的 Unit A–Z，读取气体、'
+            'P/T、流量、固件与控制变量。<br></span>'
             '<span style="color:#475467;">勾选需要<b>连接</b>的设备，取消勾选需要'
             '<b>断开</b>的设备；</span>'
             '<span style="color:#1D4ED8; font-weight:600;">点击“应用连接”</span>'
