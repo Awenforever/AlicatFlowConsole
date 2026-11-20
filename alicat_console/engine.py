@@ -908,6 +908,12 @@ class Engine:
         return ShutResult(not partial, msg, entries, partial, ts)
 
     # ------------------------------------------------------------------
+    def _take_write_note(self) -> str:
+        note = getattr(self.bus, "last_write_note", "") or ""
+        if note:
+            self.bus.last_write_note = ""
+        return note
+
     def manual_setpoint(self, device_id: str, value: float) -> tuple[bool, str]:
         """Set one device manually, rounded to its advertised precision."""
         if self.read_only:
@@ -984,7 +990,10 @@ class Engine:
             f"（输入 {value:g}，按 {device.decimals} 位精度四舍五入）"
             if abs(value - target) > 1e-12 else ""
         )
-        msg = f"{device.label}: 手动设定 {target:.{device.decimals}f} {device.unit}{rounded_note}"
+        note = self._take_write_note()
+        msg = (f"{device.label}: 手动设定 {target:.{device.decimals}f} "
+               f"{device.unit}{rounded_note}"
+               + (f"；{note}" if note else ""))
         self._log("INFO", msg)
         return True, msg
 

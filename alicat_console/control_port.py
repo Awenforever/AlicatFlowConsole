@@ -13,7 +13,10 @@ from PySide6.QtCore import QObject
 from PySide6.QtNetwork import QHostAddress, QTcpServer
 
 MAX_HOLD_S = 30.0
-HARD_CAP_FRACTION = 0.05      # of full scale, per single command
+# Per single command, as a fraction of full scale.  Small steps are what this
+# rig tolerates while the flow path is still being characterised; the value is
+# deliberately not a config file setting so nothing can widen it silently.
+HARD_CAP_FRACTION = 0.10
 
 
 class ControlServer(QObject):
@@ -40,7 +43,11 @@ class ControlServer(QObject):
 
     def _drop(self, socket) -> None:
         self._buffers.pop(socket, None)
-        socket.deleteLater()
+        try:
+            socket.deleteLater()
+        except RuntimeError:
+            # Qt may already have destroyed the socket when the peer vanished.
+            pass
 
     def _on_ready(self, socket) -> None:
         data = self._buffers.get(socket, b"") + bytes(socket.readAll())
