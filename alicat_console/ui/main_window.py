@@ -502,9 +502,15 @@ class CardBoard(QWidget):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if self.mode == "grid":
-            self._sync_grid_heights(self._columns())
-            if self._columns() != self._grid_cols:
-                self._wire_pending_cols = self._columns()
+            cols = self._columns()
+            if getattr(self, "_splitter_dragging", False):
+                # While the operator drags the divider only the cell size
+                # changes; re-ordering tiles mid-drag is what made them blink.
+                self._sync_grid_heights(cols)
+                return
+            self._sync_grid_heights(cols)
+            if cols != self._grid_cols:
+                self._wire_pending_cols = cols
                 self._grid_relayout.start()
 
     def _apply_pending_columns(self) -> None:
@@ -533,8 +539,12 @@ class CardBoard(QWidget):
             if card.height() != real_height:
                 card.set_grid_height(real_height)
             if hasattr(card, "set_ui_scale"):
-                card.set_ui_scale(max(0.85, min(2.6, card.width()
-                                             / self.DESIGN_W)))
+                new_scale = max(0.85, min(2.6, card.width() / self.DESIGN_W))
+                # Re-applying the stylesheets on every splitter move was the
+                # stutter: only a real change of scale is worth the work.
+                if abs(getattr(card, "_applied_scale", 0.0) - new_scale) > 0.02:
+                    card._applied_scale = new_scale
+                    card.set_ui_scale(new_scale)
 
     def _enforce_grid_geometry(self) -> None:
         """Give every tile the same cell geometry, whatever just happened.
@@ -4641,6 +4651,13 @@ class MainWindow(QMainWindow):
             "QSplitter::handle:hover { background: #DBEAFE; }"
         )
         self.main_split = split
+        # One flag for the whole drag: while it is set the board only resizes
+        # its cells instead of rebuilding the grid on every mouse move.
+        self._split_release = QTimer(self)
+        self._split_release.setSingleShot(True)
+        self._split_release.setInterval(220)
+        self._split_release.timeout.connect(self._finish_split_drag)
+        split.splitterMoved.connect(self._on_splitter_moved)
 
         left_panel = QFrame()
         left_panel.setObjectName("sectionPanel")
@@ -7292,6 +7309,24 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _apply_demo_labels(cfg) -> None:
         apply_demo_labels(cfg)
+
+    def _on_splitter_moved(self, _pos: int, _index: int) -> None:
+        board = getattr(self, "card_board", None)
+        if board is not None:
+            board._splitter_dragging = True
+        self._split_release.start()
+
+    def _finish_split_drag(self) -> None:
+        board = getattr(self, "card_board", None)
+        if board is None:
+            return
+        board._splitter_dragging = False
+        try:
+            board._apply_pending_columns()
+            board._enforce_grid_geometry()
+            board.updateGeometry()
+        except Exception:
+            logging.exception("splitter release: grid reflow failed")
 
     def set_demo_mode(self, checked: bool) -> None:
         if self._switching_mode:

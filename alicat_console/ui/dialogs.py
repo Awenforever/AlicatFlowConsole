@@ -1361,7 +1361,7 @@ class SettingsDialog(QDialog):
         self.scale_mode.setCurrentIndex(max(0, idx_mode))
         self.scale_value = QDoubleSpinBox()
         self.scale_value.setRange(0.9, 2.0)
-        self.scale_value.setSingleStep(0.05)
+        self.scale_value.setSingleStep(0.25)
         self.scale_value.setDecimals(2)
         self.scale_value.setSuffix(" x")
         self.scale_value.setValue(float(getattr(self.cfg, "ui_scale", 1.0)))
@@ -1375,7 +1375,7 @@ class SettingsDialog(QDialog):
         field(1, 0, "界面缩放", self.scale_mode)
         field(1, 2, "缩放倍数", self.scale_value)
         box.addLayout(grid)
-        box.addWidget(QLabel("界面缩放改完需要重启软件生效；自动值按桌面逻辑宽度计算。"))
+        box.addWidget(QLabel("界面缩放改完需要重启软件生效；自动值按桌面逻辑宽度取 0.25 的倍数（1.25 / 1.5 最清晰）。"))
         box.addWidget(QLabel("超出容差视为未到位。"))
         layout.addWidget(card)
         layout.addStretch(1)
@@ -2118,6 +2118,10 @@ class DeviceScanDialog(QDialog):
         self.resize(1120, 620)
         self.setMinimumSize(1120, 620)
         self.setModal(True)
+        # Windows paints the native frame once at the platform default size
+        # before Qt's resize lands; that frame is the tiny titled box seen on
+        # the scan click.  Stay invisible until the final geometry exists.
+        self.setWindowOpacity(0.0)
 
         layout = QVBoxLayout(self)
         top = QHBoxLayout()
@@ -2209,6 +2213,12 @@ class DeviceScanDialog(QDialog):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         QTimer.singleShot(0, self._position_header_check)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().showEvent(event)
+        from PySide6.QtCore import QTimer
+
+        QTimer.singleShot(0, lambda: self.setWindowOpacity(1.0))
 
     def exec(self) -> int:  # noqa: N802 - Qt API
         # Re-apply the size once the native window exists: the constructor's

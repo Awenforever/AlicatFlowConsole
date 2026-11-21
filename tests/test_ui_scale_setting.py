@@ -20,6 +20,8 @@ class ScaleSettingTests(unittest.TestCase):
         self.assertAlmostEqual(resolve_ui_scale(Cfg()), 0.9)
         Cfg.ui_scale = 5.0
         self.assertAlmostEqual(resolve_ui_scale(Cfg()), 1.6)
+        Cfg.ui_scale = 1.33
+        self.assertAlmostEqual(resolve_ui_scale(Cfg()), 1.25)
 
     def test_auto_uses_the_desktop_width(self):
         import alicat_console.app as app_mod
@@ -32,7 +34,7 @@ class ScaleSettingTests(unittest.TestCase):
             app_mod._logical_desktop_width = lambda: 1920.0
             self.assertAlmostEqual(app_mod.resolve_ui_scale(Cfg()), 1.0)
             app_mod._logical_desktop_width = lambda: 2560.0
-            self.assertAlmostEqual(app_mod.resolve_ui_scale(Cfg()), 2560 / 1920)
+            self.assertAlmostEqual(app_mod.resolve_ui_scale(Cfg()), 1.25)
             app_mod._logical_desktop_width = lambda: 900.0
             self.assertAlmostEqual(app_mod.resolve_ui_scale(Cfg()), 0.9)
         finally:

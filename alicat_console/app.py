@@ -520,7 +520,10 @@ def resolve_ui_scale(cfg) -> float:
         value = float(getattr(cfg, "ui_scale", 1.0) or 1.0)
     else:
         value = _logical_desktop_width() / 1920.0
-    return max(0.9, min(1.6, value))
+    # Only ratios the rasteriser lands on cleanly: 1.33 blurred text and
+    # hairlines.  Auto may pick 1.25 or 1.5; the edges stay reachable.
+    allowed = (0.9, 1.0, 1.25, 1.5, 1.6)
+    return min(allowed, key=lambda step: abs(step - value))
 
 
 def _apply_configured_scale(config_path) -> None:
