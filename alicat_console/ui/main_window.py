@@ -3206,8 +3206,10 @@ class DeviceCard(QFrame):
         if rect.width() <= 0 or gauge.height() <= 0:
             return
         s = getattr(self, "_ui_scale", 1.0)
-        gap = max(2, int(round(3 * s)))
-        range_h = max(12, int(round(15 * s)))
+        # A scaled dial paints its needle and arc right up to the widget edge,
+        # so the full-scale label needs a real gap above it, not a hairline.
+        gap = max(6, int(round(9 * s)))
+        range_h = max(12, int(round(16 * s)))
         bottom = gauge.y() + gauge.height()
         self.grid_range.setAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
         self.grid_range.setGeometry(rect.x(), bottom - range_h,
@@ -3216,8 +3218,10 @@ class DeviceCard(QFrame):
         mini_h = max(int(round(24 * s)), min(int(round(58 * s)), available))
         self.mini.setGeometry(rect.x(), bottom - range_h - gap - mini_h,
                               rect.width(), mini_h)
-        self.grid_range.raise_()
+        # The label goes on top: raising the dial last let its needle draw
+        # across "500 sccm" whenever the two bands met.
         self.mini.raise_()
+        self.grid_range.raise_()
 
     def _place_alert_overlay(self) -> None:
         """Pin the grid alert strip into the gap under the setpoint."""
