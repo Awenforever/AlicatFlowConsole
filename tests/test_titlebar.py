@@ -94,7 +94,7 @@ class WindowChromeTests(unittest.TestCase):
         window = self._window()
         self.assertTrue(window.windowFlags() & Qt.FramelessWindowHint)
         self.assertIsNotNone(window._title_bar)
-        self.assertEqual(window._title_bar.height(), 44)
+        self.assertEqual(window._title_bar.height(), 35)
         window._force_close = True
         window.close()
 

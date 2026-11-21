@@ -1904,7 +1904,7 @@ class FlowGauge(QWidget):
         # One pixel thicker than before: the grains now ride lanes inside the
         # band, and they need the room to stay separate.
         # A large dial needs a heavier band or it reads as a hairline.
-        stroke_boost = 1.0 + 0.28 * max(0.0, self.scale - 1.35)
+        stroke_boost = 1.0 + 0.32 * max(0.0, self.scale - 1.35)
         stroke = int(round((9 if w < 250 else 10) * self.scale * stroke_boost))
 
         # The empty slot never changes colour: only the progress arc and the
@@ -4225,8 +4225,8 @@ class MainWindow(QMainWindow):
         # the string itself: two leading spaces keep it off the border.
         self.setWindowTitle(f"  Alicat 多气体工况控制台 · v{__version__}")
         self._install_window_chrome()
-        self.resize(1380, 720)
-        self.setMinimumSize(1120, 560)
+        self.resize(1380, 900)
+        self.setMinimumSize(1120, 700)
         # A laptop panel is often smaller than 1380x900.  Ask for the design
         # size, then clamp to what this screen actually offers, otherwise the
         # right column and the status bar sit outside the visible area and the
@@ -4237,8 +4237,8 @@ class MainWindow(QMainWindow):
         if screen is not None:
             available = screen.availableGeometry()
             width = min(1380, available.width())
-            height = min(720, available.height())
-            self.setMinimumSize(min(1120, width), min(560, height))
+            height = min(900, available.height())
+            self.setMinimumSize(min(1120, width), min(700, height))
             self.resize(width, height)
             self.move(available.x() + max(0, (available.width() - width) // 2),
                       available.y() + max(0, (available.height() - height) // 2))
@@ -8705,11 +8705,6 @@ class MainWindow(QMainWindow):
         saved_split = getattr(self.cfg, "ui_splitter_state", "") or ""
         if saved_geometry:
             self.restoreGeometry(QByteArray.fromBase64(saved_geometry.encode()))
-            screen = self.screen()
-            if screen is not None:
-                cap = int(screen.availableGeometry().height() * 0.8)
-                if self.height() > cap:
-                    self.resize(self.width(), max(self.minimumHeight(), cap))
             if saved_split:
                 self.main_split.restoreState(
                     QByteArray.fromBase64(saved_split.encode()))

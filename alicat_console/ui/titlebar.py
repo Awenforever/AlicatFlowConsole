@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractButton, QHBoxLayout, QLabel, QWidget)
 
 from .icons import alicat_mark_pixmap
 
-TITLE_BAR_HEIGHT = 44
+TITLE_BAR_HEIGHT = 35
 LIGHT_SIZE = 12
 LIGHT_GAP = 8
 LIGHT_LEFT = 14

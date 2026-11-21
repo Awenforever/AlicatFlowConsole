@@ -96,7 +96,7 @@ class CardMetrics:
         # Linear scaling alone makes a big tile look thin: above ~1.5 the type
         # and the small controls grow a little faster than the box, which
         # keeps the density of the 300 px design instead of fading out.
-        boost = 1.0 + 0.14 * max(0.0, s - 1.35)
+        boost = 1.0 + 0.18 * max(0.0, s - 1.35)
         ints: dict[str, int] = {}
         floats: dict[str, float] = {}
         for key, value in self.__dict__.items():
