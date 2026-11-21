@@ -707,11 +707,8 @@ class StatusStrip(QFrame):
         row.setContentsMargins(16, 0, 0, 0)
         row.setSpacing(8)
 
-        # Daemon state lives at the very left: one glyph, no words.  The
-        # tooltip carries the detail, because the footer is already dense.
-        self.daemon_icon = self._icon_label("dot", "#98A2B3", 13)
-        self.daemon_icon.setToolTip("界面直接管理串口")
-        row.addWidget(self.daemon_icon)
+        # The left-most tick IS the daemon state: no second glyph, no words.
+        # The tooltip carries the detail, because the footer is already dense.
         self._daemon_state = "local"
         self._daemon_blink = False
         from PySide6.QtCore import QTimer as _QTimer
@@ -855,6 +852,7 @@ class StatusStrip(QFrame):
             self.meta_row.addWidget(chip)
 
     def set_daemon_state(self, state: str, tooltip: str) -> None:
+        """Reuse the leading tick: green check, red cross, blinking dot."""
         """One glyph for the daemon: green tick, amber pulse, red cross."""
         state = state if state in ("healthy", "degraded", "down",
                                    "local") else "local"
@@ -867,7 +865,7 @@ class StatusStrip(QFrame):
             }[state]
         changed = state != self._daemon_state
         self._daemon_state = state
-        self.daemon_icon.setToolTip(tooltip)
+        self.health_icon.setToolTip(tooltip)
         if state == "degraded":
             if not self._daemon_timer.isActive():
                 self._daemon_blink = False
@@ -895,8 +893,8 @@ class StatusStrip(QFrame):
             name, color, size = "error", "#D92D20", 14
         else:
             name, color, size = "dot", "#98A2B3", 12
-        self.daemon_icon.setPixmap(_icon(name, color, size).pixmap(size, size))
-        self.daemon_icon.setFixedSize(size, size)
+        self.health_icon.setPixmap(_icon(name, color, 15).pixmap(15, 15))
+        self.health_icon.setFixedSize(15, 15)
 
     @staticmethod
     def _icon_label(name: str, color: str, size: int) -> QLabel:
@@ -933,6 +931,8 @@ class StatusStrip(QFrame):
         self.clock_label.setText(datetime.now().strftime("%H:%M:%S"))
 
     def set_health(self, tone: str) -> None:
+        if getattr(self, "_daemon_state", "local") != "local":
+            return  # the tick belongs to the daemon while it is in charge
         # The glyph has to follow the state: a green-on-red check said "fine"
         # even while the console was reporting an error.
         color, glyph = {

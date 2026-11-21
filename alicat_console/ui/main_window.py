@@ -4510,7 +4510,9 @@ class MainWindow(QMainWindow):
         toolbar.setMovable(False)
         toolbar.setIconSize(QSize(18, 18))
         if toolbar.layout() is not None:
-            toolbar.layout().setContentsMargins(18, 4, 18, 4)
+            # Measured on the rig: the panel border sits at x=20, so the
+            # margin plus the lead spacer below add up to the same column.
+            toolbar.layout().setContentsMargins(0, 4, 10, 4)
         toolbar.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.addToolBar(Qt.TopToolBarArea, toolbar)
         # Pinned after addToolBar: adding it to a QMainWindow re-negotiates
@@ -4521,7 +4523,10 @@ class MainWindow(QMainWindow):
         # Qt turns QToolBar padding into equal margins on all four sides, so the
         # horizontal inset is a spacer widget instead of a stylesheet value.
         lead = QWidget(toolbar)
-        lead.setFixedWidth(30)
+        # The button frame starts at x=6 so its icon lands on x=18, the
+        # visible left border of the panel below it (the frame carries its own
+        # padding, which is why the widget edge is not the visual edge).
+        lead.setFixedWidth(0)
         toolbar.addWidget(lead)
 
         self.action_open = QAction("打开 Excel", self)
@@ -7646,6 +7651,7 @@ class MainWindow(QMainWindow):
         if (event.type() == QEvent.Type.Resize
                 and getattr(self, "table", None) is not None
                 and obj is self.table.viewport()):
+            self._position_table_empty()
             timer = getattr(self, "_fit_timer", None)
             if timer is not None:
                 timer.start()

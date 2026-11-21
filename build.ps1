@@ -1,10 +1,13 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 if (-not (Test-Path ".venv\Scripts\python.exe")) {
     throw "Missing .venv. Create it and install requirements.txt first."
 }
 $env:PYTHONIOENCODING = "utf-8"
-& ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --windowed --name AlicatFlowConsole --onedir --add-data "assets;assets" run_app.py
+# Collect every module of our own package: the window is imported lazily
+# inside main(), and one analysis pass produced a dist without the ui
+# package (the exe then died with ModuleNotFoundError on start).
+& ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --windowed --name AlicatFlowConsole --onedir --add-data "assets;assets" --collect-submodules alicat_console run_app.py
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 
 $dist = Join-Path $PSScriptRoot "dist\AlicatFlowConsole"
