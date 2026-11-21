@@ -149,14 +149,26 @@ class DragHandle(QWidget):
         self.update()
         super().leaveEvent(event)
 
+    def set_scale(self, scale: float) -> None:
+        self._scale = max(0.85, min(2.6, float(scale)))
+        self.setFixedSize(int(round(18 * self._scale)),
+                          int(round(18 * self._scale)))
+        self.update()
+
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
         p.setBrush(QColor("#98A2B3" if self._hover else "#C6CDD8"))
+        scale = getattr(self, "_scale", 1.0)
+        step_x = 5.0 * scale
+        step_y = 4.5 * scale
+        dot = 1.15 * scale
         for row in range(3):
             for col in range(2):
-                p.drawEllipse(QPointF(6.0 + col * 5.0, 5.0 + row * 4.5), 1.15, 1.15)
+                p.drawEllipse(
+                    QPointF(6.0 * scale + col * step_x, 5.0 * scale + row * step_y),
+                    dot, dot)
         p.end()
 
 
@@ -1932,19 +1944,21 @@ class FlowGauge(QWidget):
 
         if self.setpoint is not None and self.full_scale > 0:
             angle = math.radians(180 - 180 * self.sf)
-            p1 = (cx + (radius - 10) * math.cos(angle),
-                  cy - (radius - 10) * math.sin(angle))
-            p2 = (cx + (radius + 4) * math.cos(angle),
-                  cy - (radius + 4) * math.sin(angle))
+            mark = self.scale
+            p1 = (cx + (radius - 10 * mark) * math.cos(angle),
+                  cy - (radius - 10 * mark) * math.sin(angle))
+            p2 = (cx + (radius + 4 * mark) * math.cos(angle),
+                  cy - (radius + 4 * mark) * math.sin(angle))
             # Slender needle, always neutral: the setpoint graduation is a
             # fixed reference and must not borrow the state colour.
-            pen = QPen(QColor("#475467"), 0.9)
+            pen = QPen(QColor("#475467"), 0.9 * self.scale)
             pen.setCapStyle(Qt.RoundCap)
             painter.setPen(pen)
             painter.drawLine(QPointF(*p1), QPointF(*p2))
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor("#344054"))
-            painter.drawEllipse(QPointF(*p2), 1.7, 1.7)
+            painter.drawEllipse(QPointF(*p2), 1.7 * self.scale,
+                                1.7 * self.scale)
             # The halo is suppressed near the top of the arc, where it would
             # bloom over the readout caption.
             top_clear = p2[1] > cy - radius * 0.72
@@ -3045,6 +3059,10 @@ class DeviceCard(QFrame):
         # value with the reading's unit line and stacks the dial right above.
         self._right_slot = QWidget(self)
         self._right_slot.setFixedWidth(60)
+        # The slot is resized by the layout after the card's own resizeEvent,
+        # so watching it is the only way to place the dial and its label with
+        # final numbers instead of last frame's.
+        self._right_slot.installEventFilter(self)
         self._right_slot.setAttribute(Qt.WA_NoSystemBackground, True)
         self._right_slot.setStyleSheet("background: transparent;")
         gauge_row.addWidget(self._right_slot, 0)
@@ -3054,13 +3072,15 @@ class DeviceCard(QFrame):
         # Same rule as the list row: tight inside an item, 6 px between items.
         meta_row.setSpacing(3)
         temp_icon = QLabel()
-        temp_icon.setPixmap(icon("thermometer", "#EF4444", 10).pixmap(10, 10))
+        temp_icon.setPixmap(icon("thermometer", "#98A2B3", 10).pixmap(10, 10))
         temp_icon.setFixedSize(11, 11)
+        self.temp_icon = temp_icon
         self.temp_label = AdaptiveLabel("—")
         self.temp_label.setStyleSheet("font-size:9.5px; color:#667085;")
         press_icon = QLabel()
-        press_icon.setPixmap(icon("pressure", "#7C3AED", 10).pixmap(10, 10))
+        press_icon.setPixmap(icon("pressure", "#98A2B3", 10).pixmap(10, 10))
         press_icon.setFixedSize(11, 11)
+        self.press_icon = press_icon
         self.pressure_sign = QLabel("")
         self.pressure_sign.setFixedWidth(5)
         self.pressure_sign.setStyleSheet(
@@ -3068,8 +3088,9 @@ class DeviceCard(QFrame):
         self.pressure_label = AdaptiveLabel("—")
         self.pressure_label.setStyleSheet("font-size:9.5px; color:#667085;")
         wind_icon = QLabel()
-        wind_icon.setPixmap(icon("wind", "#3B82F6", 10).pixmap(10, 10))
+        wind_icon.setPixmap(icon("wind", "#98A2B3", 10).pixmap(10, 10))
         wind_icon.setFixedSize(11, 11)
+        self.wind_icon = wind_icon
         self.velocity_label = AdaptiveLabel("—")
         self.velocity_label.setStyleSheet("font-size:9.5px; color:#667085;")
         meta_row.addStretch(1)
@@ -3136,8 +3157,20 @@ class DeviceCard(QFrame):
         self._alert_anim.setStartValue(self._alert_extent)
         self._alert_anim.setEndValue(target)
         self._alert_anim.start()
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 - Qt API
+        if (obj is getattr(self, "_right_slot", None)
+                and event.type() == QEvent.Resize):
+            self._place_grid_right()
+        return super().eventFilter(obj, event)
+
     def _place_grid_right(self) -> None:
-        """Stack the mini dial above the full-scale value, on the unit line."""
+        """Stack the mini dial above the full-scale value, inside the slot.
+
+        The two used to be placed against the same bottom line, so the needle
+        swept through the "500 sccm" label once the card grew.  Now the dial
+        owns the upper part of the slot and the label the lower part, with a
+        scaled gap between them; neither can overlap the other.
+        """
         slot = getattr(self, "_right_slot", None)
         gauge = getattr(self, "gauge", None)
         if slot is None or gauge is None or not self.is_grid:
@@ -3146,16 +3179,16 @@ class DeviceCard(QFrame):
         if rect.width() <= 0 or gauge.height() <= 0:
             return
         s = getattr(self, "_ui_scale", 1.0)
-        range_h = int(round(15 * s))
-        bottom = gauge.y() + gauge.height() - int(round(4 * s))
-        # Mini dial and full-scale value stay on one centred axis, exactly as
-        # at 1.0: the value is centred in the slot, never pushed right.
+        gap = max(2, int(round(3 * s)))
+        range_h = max(12, int(round(15 * s)))
+        bottom = gauge.y() + gauge.height()
         self.grid_range.setAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
         self.grid_range.setGeometry(rect.x(), bottom - range_h,
                                     rect.width(), range_h)
-        mini_h = int(round(58 * s))
-        top = max(rect.y(), bottom - range_h - mini_h + int(round(4 * s)))
-        self.mini.setGeometry(rect.x(), top, rect.width(), mini_h)
+        available = max(1, rect.height() - range_h - gap)
+        mini_h = max(int(round(24 * s)), min(int(round(58 * s)), available))
+        self.mini.setGeometry(rect.x(), bottom - range_h - gap - mini_h,
+                              rect.width(), mini_h)
         self.grid_range.raise_()
         self.mini.raise_()
 
@@ -3439,6 +3472,7 @@ class DeviceCard(QFrame):
         """
         m = CardMetrics.base().scaled(s)
         self._metrics = m
+        self._ui_scale = float(s)
 
         def get(name):
             return getattr(self, name, None)
@@ -3486,6 +3520,9 @@ class DeviceCard(QFrame):
                 f" border-radius:{max(6, m.badge_height // 2)}px;"
                 f" padding:{m.badge_pad_v}px {m.badge_pad_h}px;"
                 f" font-size:{m.font(m.badge_font, 1.0)}px; font-weight:600;")
+        drag = get("drag_handle")
+        if drag is not None:
+            drag.set_scale(m.drag_handle / 18.0)
         for name in ("settings_btn", "source_btn"):
             button = get(name)
             if button is not None:
@@ -3500,6 +3537,7 @@ class DeviceCard(QFrame):
         box = get("setpoint_box")
         if box is not None:
             box.setFixedHeight(m.setpoint_box_h)
+            box.input.setFixedHeight(m.setpoint_input_h)
             box.input.setStyleSheet(
                 "QLineEdit#setpointInput {"
                 f" font-size:{m.font(m.setpoint_font, 1.0)}px;"
@@ -3518,14 +3556,17 @@ class DeviceCard(QFrame):
                             box.input.text() or "0.000") + 4)
             box.input.setFixedWidth(width)
             box.setFixedWidth(width + 2)
-        unit_button = get("setpoint_unit")
-        if unit_button is not None:
+        for name in ("setpoint_unit", "grid_setpoint_unit"):
+            unit_button = get(name)
+            if unit_button is None:
+                continue
+            unit_button.setFixedHeight(m.unit_btn_h)
             unit_button.setStyleSheet(
                 "QToolButton#unitButton { border:none; background:transparent;"
-                f" font-size:{m.font(9.5, 1.0)}px; color:#98A2B3;"
-                " padding:0 1px; }"
+                f" font-size:{m.font(m.unit_btn_font, 1.0)}px; color:#98A2B3;"
+                f" padding:0 {max(1, int(round(2 * s)))}px; }}"
                 "QToolButton#unitButton:hover { color:#316CF4; }"
-                "QToolButton#unitButton::menu-indicator { width:7px; }")
+                f"QToolButton#unitButton::menu-indicator {{ width:{m.font(7.0, s):.0f}px; }}")
 
         actual = get("actual")
         if actual is not None:
@@ -3556,9 +3597,14 @@ class DeviceCard(QFrame):
             pressure_sign.setStyleSheet(
                 f"font-size:{m.font(m.meta_font, 1.0)}px; color:#667085;")
         for name in ("temp_icon", "press_icon", "wind_icon"):
-            icon = get(name)
-            if icon is not None:
-                icon.setFixedSize(m.meta_icon, m.meta_icon)
+            label = get(name)
+            if label is None:
+                continue
+            glyph = {"temp_icon": "thermometer", "press_icon": "pressure",
+                     "wind_icon": "wind"}[name]
+            size = int(m.meta_icon)
+            label.setPixmap(icon(glyph, "#98A2B3", size).pixmap(size, size))
+            label.setFixedSize(size, size)
         telemetry = get("telemetry")
         if telemetry is not None:
             telemetry.setStyleSheet(
@@ -3592,7 +3638,10 @@ class DeviceCard(QFrame):
                 slot.setFixedWidth(m.right_slot_w)
             mini = get("mini")
             if mini is not None:
-                mini.setMinimumSize(m.mini_w, m.mini_h)
+                # Placement owns the size; a minimum here silently clamped the
+                # dial and pushed it over the full-scale label.
+                mini.setMinimumSize(max(16, int(round(16 * s))),
+                                    max(16, int(round(16 * s))))
             gauge = get("gauge")
             if gauge is not None:
                 gauge.set_scale(s)
@@ -4439,12 +4488,19 @@ class MainWindow(QMainWindow):
             pos = obj.mapTo(self, event.position().toPoint())
             edges = edge_at(pos.x(), pos.y(), self.width(), self.height())
             if edges is None:
+                # Leaving the rim must restore the normal arrow; the filter
+                # used to set a resize cursor and never take it back, so the
+                # whole window kept showing the two-headed arrow.
+                if getattr(self, "_edge_cursor_on", False):
+                    self._edge_cursor_on = False
+                    self.unsetCursor()
                 return False
             if kind == QEvent.MouseButtonPress:
                 if event.button() == Qt.LeftButton:
                     if self._request_resize(edges):
                         return True
                 return False
+            self._edge_cursor_on = True
             self.setCursor(self._edge_cursor(edges))
             return False
         except Exception:
@@ -8836,7 +8892,7 @@ class MainWindow(QMainWindow):
         reachable = bool(engine is not None and hasattr(engine, "ping")
                          and engine.ping())
         if not reachable:
-            return "down", "守护进程 alicatd 不可达：设备当前无人在控，请检查服务"
+            return "down", (                "alicatd 未运行，设备当前无人控制。"                "解决：先启动 alicatd（AlicatFlowConsole.exe --daemon）再打开本窗口；"                "或在配置里把 io_daemon 设为 false，让本窗口直连串口。")
         if not self.connected:
             return "degraded", "守护进程在运行，但界面尚未接管"
         problems = max(0, total - online) + max(0, alert_count)

@@ -55,7 +55,11 @@ def _setup_logging() -> Path:
     log_dir = app_data_dir() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     path = log_dir / "app.log"
-    handlers: list[logging.Handler] = [logging.FileHandler(path, encoding="utf-8-sig")]
+    from logging.handlers import RotatingFileHandler
+
+    handlers: list[logging.Handler] = [
+        RotatingFileHandler(path, maxBytes=20 * 1024 * 1024, backupCount=5,
+                            encoding="utf-8-sig")]
     if sys.stderr is not None:
         handlers.append(logging.StreamHandler(sys.stderr))
     logging.basicConfig(

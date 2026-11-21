@@ -41,6 +41,8 @@ class EngineWorker(QThread):
         self._seq = 0
         self._stopping = False
         self._connected = False
+        self._poll_failures = 0
+        self._poll_error = ""
         self._last_poll = 0.0
         self._watchdog = LinkWatchdog(threshold_s=3.0)
         self._current_condition = ""
@@ -142,8 +144,23 @@ class EngineWorker(QThread):
                 if self._connected and (now - self._last_poll) >= interval:
                     try:
                         self._do_poll()
+                        if getattr(self, "_poll_failures", 0):
+                            count = self._poll_failures
+                            self._poll_failures = 0
+                            self._poll_error = ""
+                            self.log.emit(
+                                "INFO", f"轮询恢复（此前连续失败 {count} 次）。")
                     except Exception as exc:
-                        self.log.emit("WARN", f"轮询异常：{exc}")
+                        text = str(exc)
+                        self._poll_failures = getattr(self, "_poll_failures", 0) + 1
+                        if text != getattr(self, "_poll_error", ""):
+                            # A different failure is a new event; an identical
+                            # one repeating every poll is the same outage and
+                            # must not fill the log with a thousand copies.
+                            self._poll_error = text
+                            self.log.emit(
+                                "WARN",
+                                f"轮询异常：{text}（相同错误只记一次，恢复时汇总）")
                 continue
 
             if action == "stop":

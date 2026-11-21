@@ -49,6 +49,13 @@ class CardMetrics:
     grid_setpoint_font: float = 9.0
     grid_setpoint_w: int = 26
     grid_setpoint_h: int = 16
+    # the editable setpoint: the inner line edit had its own fixed height, so
+    # the digits were clipped at the bottom once the card grew
+    setpoint_input_h: int = 22
+    # the unit pill beside the setpoint (both views) and the drag grip
+    unit_btn_font: float = 9.5
+    unit_btn_h: int = 15
+    drag_handle: int = 18
     grid_scale_frame_h: int = 26
     grid_range_font: float = 9.5
 
@@ -86,10 +93,11 @@ class CardMetrics:
         "gas_font", "unit_font", "badge_font", "setpoint_caption_font",
         "setpoint_font", "grid_setpoint_font", "grid_range_font",
         "actual_font", "unit_caption_font", "meta_font", "alert_font",
-        "telemetry_font", "sign_font",
+        "telemetry_font", "sign_font", "unit_btn_font",
     )
     WEIGHT_TOKENS = ("action_btn", "action_icon", "role_mark_w",
-                     "role_mark_h", "badge_height")
+                     "role_mark_h", "badge_height", "setpoint_input_h",
+                     "unit_btn_h", "drag_handle", "meta_icon")
 
     def scaled(self, s: float) -> "CardMetrics":
         s = max(0.85, min(2.6, float(s)))
