@@ -88,6 +88,7 @@ class IoDaemon:
         self._last_state: dict[str, dict] = {}
         self._stop = threading.Event()
         self._safe_stopped = False
+        self._had_client = False
         self._server: socket.socket | None = None
         self._rpc_server: socket.socket | None = None
         self._rpc_client: socket.socket | None = None
@@ -158,6 +159,14 @@ class IoDaemon:
             self._note(f"safe stop skipped in read-only mode ({reason})")
             return
         policy = getattr(self.cfg, "crash_policy", "zero")
+        if policy == "keep":
+            # Continuity first: the daemon keeps polling and the setpoints keep
+            # running, so a window restart does not interrupt a live experiment.
+            self._note(f"window lost ({reason}); policy keep: devices untouched")
+            # Note it once: the poll loop would otherwise repeat this every
+            # 200 ms while the window is away.
+            self._had_client = False
+            return
         for device in self.cfg.devices:
             if not device.enabled:
                 continue
@@ -244,6 +253,11 @@ class IoDaemon:
         owning the COM port itself.
         """
         name = str(request.get("method", ""))
+        self._client_seen = time.monotonic()
+        if self._safe_stopped:
+            # A window that can call us again owns the rig again; it also has
+            # to be told that the setpoints were zeroed.
+            self.resume()
         args = request.get("args") or []
         kwargs = request.get("kwargs") or {}
         if name.startswith("_") or name not in self.ALLOWED:
@@ -410,9 +424,18 @@ class IoDaemon:
 
     def _watch_client(self) -> None:
         with self._lock:
-            has_client = self._client is not None
+            has_client = (self._client is not None
+                          or self._rpc_client is not None)
             seen = self._client_seen
-        if not has_client or self._safe_stopped:
+        if has_client:
+            self._had_client = True
+        if not self._had_client or self._safe_stopped:
+            return
+        if not has_client:
+            # The window died or closed its socket: this is exactly the case
+            # the crash policy exists for, and it used to be skipped because
+            # "no client" was treated the same as "never had one".
+            self.safe_stop("client disconnected")
             return
         if time.monotonic() - seen > self.client_timeout_s:
             self.safe_stop(

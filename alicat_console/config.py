@@ -270,6 +270,8 @@ def validate_config(cfg: AppConfig) -> tuple[list[str], list[str]]:
 
     if not cfg.devices:
         errors.append("没有配置任何设备。")
+    if getattr(cfg, "crash_policy", "zero") not in ("zero", "hold", "keep"):
+        cfg.crash_policy = "zero"
     if cfg.ui_view_mode not in ("list", "grid"):
         errors.append("设备视图必须是 list 或 grid。")
     if not (0.1 <= cfg.ui_gauge_tolerance_pct <= 50):

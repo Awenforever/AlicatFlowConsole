@@ -1390,6 +1390,7 @@ class SettingsDialog(QDialog):
         self.crash_combo = FlatCombo()
         self.crash_combo.addItem("归零并关阀（安全）", "zero")
         self.crash_combo.addItem("只关阀，保持设定", "hold")
+        self.crash_combo.addItem("保持运行（不动作，实验继续）", "keep")
         idx_crash = self.crash_combo.findData(getattr(self.cfg, "crash_policy", "zero"))
         self.crash_combo.setCurrentIndex(max(0, idx_crash))
 
