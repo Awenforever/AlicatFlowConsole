@@ -1904,7 +1904,7 @@ class FlowGauge(QWidget):
         # One pixel thicker than before: the grains now ride lanes inside the
         # band, and they need the room to stay separate.
         # A large dial needs a heavier band or it reads as a hairline.
-        stroke_boost = 1.0 + 0.18 * max(0.0, self.scale - 1.5)
+        stroke_boost = 1.0 + 0.28 * max(0.0, self.scale - 1.35)
         stroke = int(round((9 if w < 250 else 10) * self.scale * stroke_boost))
 
         # The empty slot never changes colour: only the progress arc and the

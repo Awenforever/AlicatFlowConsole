@@ -11,6 +11,8 @@ from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath
 from PySide6.QtWidgets import (QAbstractButton, QHBoxLayout, QLabel, QWidget)
 
+from .icons import alicat_mark_pixmap
+
 TITLE_BAR_HEIGHT = 44
 LIGHT_SIZE = 12
 LIGHT_GAP = 8
@@ -137,6 +139,14 @@ class TitleBar(QWidget):
         centre_layout.setContentsMargins(0, 0, 0, 0)
         centre_layout.setSpacing(8)
         centre_layout.addStretch(1)
+        # A small mark rides with the title: macOS keeps the icon in the Dock,
+        # but this app is used full-screen and the mark is how the operator
+        # recognises the window in a screenshot.
+        self.mark = QLabel(self)
+        self.mark.setPixmap(alicat_mark_pixmap(18))
+        self.mark.setFixedSize(18, 18)
+        self.mark.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        centre_layout.addWidget(self.mark, 0, Qt.AlignVCenter)
         centre_layout.addWidget(self.title_label, 0, Qt.AlignVCenter)
         centre_layout.addWidget(self.subtitle_label, 0, Qt.AlignVCenter)
         centre_layout.addStretch(1)
