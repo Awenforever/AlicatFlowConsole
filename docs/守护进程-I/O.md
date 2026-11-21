@@ -4,51 +4,41 @@
 
 ## 为什么
 
-GUI 无法保证自己不卡：一次阻塞的对话框、一次 Excel 解析、一次 Windows 卡顿，
-都会让轮询停住。轮询一停，设定值就停在原地——**这是实验事故**。
+GUI 无法保证自己不卡：一次阻塞对话框、一次 Excel 解析、一次系统卡顿，都会让轮询停住。
+轮询一停，设定值就停在原地——这是实验事故。串口必须由独立进程持有。
 
-所以串口必须由独立进程持有：`alicatd`。界面的生死不再决定设备的状态。
+## 已完成（P1 / P2 / P3 的非界面部分）
 
-## 现在的行为（P1 里程碑，已实现）
-
-| 事件 | daemon 的反应 |
+| 能力 | 状态 |
 |---|---|
-| 启动 | 打开串口、按 200 ms 轮询、监听 127.0.0.1:8766 |
-| 界面连接 | 立即推送 hello（设备列表）与 state |
-| 界面静默 ≥3 s | **安全停机**：逐台 `S0` → `HC`，之后保持只读轮询 |
-| 安全停机期间收到写命令 | 拒绝，回复 `safe stop active; resume first` |
-| 界面重新连接并 hello | 解除安全停机（resume） |
-| 只读模式 | 永不写设备，安全停机只记一条日志 |
-| 断电/拔线 | 由现有 Engine 的重连与 LinkWatchdog 处理 |
+| 独立进程持有串口、200 ms 轮询 | ✅ `alicat_console/daemon.py` |
+| 界面侧代理（同名接口，零改动接入） | ✅ `daemon_client.DaemonEngine`，由 `cfg.io_daemon` 切换 |
+| 界面静默 ≥3 s → 安全停机 | ✅ 归零 + 关阀（`crash_policy=zero`）；`hold` 只关阀不归零 |
+| 安全停机期间拒绝写命令 | ✅ |
+| 界面重连 → 接管 | ✅ hello 即 resume |
+| 只读 daemon | ✅ 永不写 |
+| 崩溃取证 | ✅ `crash.log`（faulthandler + excepthook） |
+| 冻结/死亡自动重启 | ✅ `tools/supervisor`，计划任务每分钟 |
+| 方言自动识别（不按 Unit ID 硬编码） | ✅ 只读探针：应答 `VE` → 明文；拒绝/静默 → 刻度 |
+| EEPROM 写预算 | ✅ 每台每会话 2 次，超出拒绝并记录 |
+| 设备能力档案 | ✅ `device_profile.build_profile`（来自 `??D*` / `??M*`） |
+| 写命令分级 | ✅ safe / config / danger（`device_profile.WRITE_TIERS`） |
+| 高速采样缓冲 | ✅ `stream_buffer.StreamBuffer`，daemon 提供 `tail(device, seconds)` |
+| 轮询间隔可调 | ✅ `--poll-ms`（硬件上限约 5–8 Hz，更高需 streaming） |
 
 ## 协议
 
-一行一个 JSON，双向：
+RPC 通道（端口+1）：长度前缀 + pickle，允许的方法白名单在 `IoDaemon.ALLOWED`。
+简单通道（`--port`）：一行一个 JSON，用于状态与安全命令。
 
-```
-客户端 → 守护: {"cmd":"hello"} {"cmd":"state"} {"cmd":"zero_all"}
-              {"cmd":"hold_all"} {"cmd":"set","device":"...","value":12.5}
-              {"cmd":"stop"}
-守护 → 客户端: {"type":"hello","port":...,"devices":["A","B","F"]}
-              {"type":"state","devices":[{...}],"safe_stopped":false}
-              {"type":"ack",...} {"type":"error","message":"..."}
-```
+## 尚未做（需要界面改动，等确认）
 
-## 运行
-
-```
-python -m alicat_console.daemon --config <配置> --port 8766 [--read-only] [--demo]
-```
-
-## 尚未完成（下一步）
-
-1. 界面改为"连接 daemon"而不是自己开串口（引擎适配层 + 设置项）；
-2. 安全停机策略可选：`zero`（默认，归零关阀）或 `hold`（保持上次设定）；
-3. 崩溃后 daemon 保持运行，界面重启即接管（不再需要重新扫描）；
-4. 与 `tools/supervisor` 合并为一套启动策略（daemon 常驻，界面随用随开）。
+1. 状态栏/卡片显示 daemon 状态（已接管 / 安全停机 / 已恢复）；
+2. 崩溃策略选择器（zero / hold）的设置项；
+3. 实时曲线（用 `tail` 的数据）；
+4. 默认开启 `io_daemon`（需要启动器同时拉起 daemon）。
 
 ## 资源占用
 
-- 一个 socket 线程 + 一个轮询线程；
-- 每 200 ms 一次 `poll_all`，状态字典按设备数线性增长，不缓存历史；
-- 无 GUI 依赖，可单独跑在后台。
+一个 socket 线程 + 一个轮询线程 + 每设备一个受时限的 deque（默认 60 s、上限 2 万点）；
+无 GUI 依赖，可单独后台运行。

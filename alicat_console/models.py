@@ -125,6 +125,13 @@ class AppConfig:
     # Empty on a first launch, which is what picks the default layout.
     ui_window_geometry: str = ""
     ui_splitter_state: str = ""
+    # P1: the window can be a client of alicatd instead of owning the ports.
+    io_daemon: bool = False
+    io_daemon_host: str = "127.0.0.1"
+    io_daemon_port: int = 8767
+    # What a lost window means for the rig: zero the setpoints and hold the
+    # valves (safe) or keep the last setpoints running (continuous).
+    crash_policy: str = "zero"
 
 
 @dataclass

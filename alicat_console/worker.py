@@ -109,8 +109,16 @@ class EngineWorker(QThread):
             else:
                 bus = AlicatBus(self.cfg, raw_logger=self.session.raw,
                                 read_only=self.read_only)
-            self.engine = Engine(self.cfg, bus, log_cb=self._engine_log,
-                                 read_only=self.read_only)
+            if getattr(self.cfg, "io_daemon", False):
+                from .daemon_client import DaemonEngine
+
+                self.engine = DaemonEngine(
+                    host=getattr(self.cfg, "io_daemon_host", "127.0.0.1"),
+                    port=getattr(self.cfg, "io_daemon_port", 8767),
+                    read_only=self.read_only)
+            else:
+                self.engine = Engine(self.cfg, bus, log_cb=self._engine_log,
+                                     read_only=self.read_only)
         except Exception as exc:
             self.log.emit("ERROR", f"初始化失败：{exc}")
             self.state_changed.emit("fault", "初始化失败")

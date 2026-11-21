@@ -50,6 +50,8 @@ class Engine:
         self.connection_warnings: list[str] = []
         self._retry_state: dict[str, dict[str, float]] = {}
         self._noise_counts: dict[str, int] = {}
+        self._eeprom_writes: dict[str, int] = {}
+        self.dialect_notes: dict[str, str] = {}
         # Last successful tare per device; protects the EEPROM from a loop.
         self._tare_at: dict[str, float] = {}
         # Absolute pressure seen right after connecting, while the rig is still
@@ -106,6 +108,7 @@ class Engine:
             snap = self._poll_one(device, initial=True, warnings=warnings)
             if snap.online:
                 self._read_info(device, warnings)
+                self._apply_auto_dialect(device)
             else:
                 self._schedule_retry(device)
 
@@ -328,6 +331,33 @@ class Engine:
             # Do not log every poll: the retry scheduler emits a throttled
             # diagnosis (first attempt / every fifth) with Unit and port.
             return snap
+
+    EEPROM_BUDGET = 2
+
+    def _note_eeprom_write(self, device: DeviceConfig, what: str) -> None:
+        count = self._eeprom_writes.get(device.id, 0) + 1
+        self._eeprom_writes[device.id] = count
+        if count > self.EEPROM_BUDGET:
+            raise RuntimeError(
+                f"{device.unit_id}: 本次会话已写 EEPROM {count - 1} 次，"
+                f"达到上限 {self.EEPROM_BUDGET}；{what} 被拒绝")
+        self._log("WARN", f"{device.unit_id}: EEPROM 写入 {what}"
+                           f"（{count}/{self.EEPROM_BUDGET}）")
+
+    def _apply_auto_dialect(self, device: DeviceConfig) -> None:
+        """Replace a hard-coded dialect with a measured one."""
+        mode = (getattr(device, "setpoint_mode", "") or "auto").lower()
+        if mode not in ("auto", ""):
+            return
+        try:
+            detected = self.bus.detect_setpoint_dialect(device)
+        except Exception as exc:
+            self._log("WARN", f"{device.unit_id}: 方言探测失败：{exc}")
+            return
+        device.setpoint_mode = detected
+        self.dialect_notes[device.id] = detected
+        self._log("INFO", f"{device.unit_id}: 设定值方言自动识别为 "
+                           f"{'明文' if detected == 'text' else '刻度'}")
 
     def _snap_from_frame(self, device: DeviceConfig, frame: Frame,
                          latency_ms: float) -> DeviceSnapshot:

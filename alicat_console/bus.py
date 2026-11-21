@@ -228,6 +228,25 @@ class AlicatBus:
         t = self._transport(device)
         return t.transact(build_unit_select(device.unit_id, unit))
 
+    def detect_setpoint_dialect(self, device: DeviceConfig) -> str:
+        """Decide whether this unit takes a text setpoint or a raw count.
+
+        VE is answered by the 10v23 family and rejected by the GP07 units
+        (A/E, 2011).  The probe is read-only, so it is safe to run on connect
+        instead of hard-coding a dialect per Unit ID.
+        """
+        from .protocol import build_firmware
+
+        t = self._transport(device)
+        try:
+            reply = t.transact(build_firmware(device.unit_id), retries=0)
+        except Exception:
+            return "counts"
+        text = (reply or "").strip()
+        if text.startswith("?") or not text:
+            return "counts"
+        return "text" if any(ch.isdigit() for ch in text) else "counts"
+
     def read_info(self, device: DeviceConfig,
                   timeout_ms: int = 320) -> dict[str, Any]:
         """Ask VE / LV / LS for identity; never stall on a firmware that lacks them.

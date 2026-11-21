@@ -109,5 +109,45 @@ class FrameNoiseTests(unittest.TestCase):
         self.assertGreaterEqual(calls["n"], 2)
 
 
+class DialectProbeTests(unittest.TestCase):
+    def _bus(self, reply=None, raises=False):
+        from alicat_console.bus import AlicatBus
+
+        bus = AlicatBus.__new__(AlicatBus)
+
+        class Fake:
+            def transact(self, command, retries=0):
+                if raises:
+                    raise RuntimeError("no answer")
+                return reply
+
+        bus._transport = lambda device: Fake()
+        return bus
+
+    def test_new_firmware_speaks_text(self):
+        from alicat_console.models import DeviceConfig
+
+        bus = self._bus("10v23.0-R24")
+        self.assertEqual(
+            bus.detect_setpoint_dialect(DeviceConfig(id="d", unit_id="B", label="B", gas="CH4", port_id="COM1")),
+            "text")
+
+    def test_gp_firmware_speaks_counts(self):
+        from alicat_console.models import DeviceConfig
+
+        bus = self._bus("?")
+        self.assertEqual(
+            bus.detect_setpoint_dialect(DeviceConfig(id="d", unit_id="A", label="A", gas="He", port_id="COM1")),
+            "counts")
+
+    def test_silence_speaks_counts(self):
+        from alicat_console.models import DeviceConfig
+
+        bus = self._bus(raises=True)
+        self.assertEqual(
+            bus.detect_setpoint_dialect(DeviceConfig(id="d", unit_id="A", label="A", gas="He", port_id="COM1")),
+            "counts")
+
+
 if __name__ == "__main__":
     unittest.main()
