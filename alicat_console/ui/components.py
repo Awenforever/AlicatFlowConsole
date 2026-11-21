@@ -704,7 +704,7 @@ class StatusStrip(QFrame):
         row = QHBoxLayout(self)
         # No right margin: the last item is the separator that introduces
         # the memory chip, so the strip ends flush at 8 px after 轮询.
-        row.setContentsMargins(16, 0, 0, 0)
+        row.setContentsMargins(18, 0, 0, 0)
         row.setSpacing(8)
 
         # The left-most tick IS the daemon state: no second glyph, no words.
@@ -736,7 +736,6 @@ class StatusStrip(QFrame):
         self.pressure_label = QLabel("压力 —")
         self.pressure_label.setObjectName("statusText")
         row.addWidget(self.pressure_label)
-        row.addWidget(self._sep())
 
         # The mode has its own toolbar control and a safety pill; repeating
         # "模式: …" in the footer only added noise between the separators.
@@ -750,7 +749,6 @@ class StatusStrip(QFrame):
         self.safety_pill.setMaximumWidth(0)
         self.safety_pill.setVisible(False)
         row.addWidget(self.safety_pill)
-        row.addWidget(self._sep())
 
         # The device count belongs to the device panel header, not here:
         # repeating it in the footer only widened the strip.
@@ -792,7 +790,6 @@ class StatusStrip(QFrame):
         # The memory chip lives outside this strip, so its separator may only
         # exist while that chip does; a dangling rule is what the operator saw.
         self.memory_sep = self._sep()
-        self.memory_sep.setVisible(False)
         row.addWidget(self.memory_sep)
         # Footer texts change at runtime and the strip layout is often not
         # re-activated afterwards, leaving a label narrower than its own text

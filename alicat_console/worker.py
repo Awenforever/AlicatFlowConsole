@@ -207,6 +207,15 @@ class EngineWorker(QThread):
         except Exception as exc:
             from .models import ConnectionResult
             result = ConnectionResult(False, f"连接异常：{exc}", [], [str(exc)])
+        if not hasattr(result, "connected"):
+            # A proxy that answered with a bare value must not kill the worker:
+            # report what came back instead of raising AttributeError.
+            from .models import ConnectionResult as _CR
+
+            self.log.emit("ERROR",
+                          f"连接返回类型异常：{type(result).__name__} {result!r}")
+            result = _CR(False, f"连接返回类型异常：{type(result).__name__}",
+                         [], [])
         self._connected = result.connected
         # No session.event here: the engine already logs this message and the
         # window persists engine log lines, so writing it again put every

@@ -92,7 +92,16 @@ class DaemonEngine:
     def connect(self, *args, **kwargs):
         result = self._call("connect", *args,
                             timeout=CONNECT_TIMEOUT_S_LONG, **kwargs)
-        self._connected = bool(getattr(result, "ok", True))
+        if not hasattr(result, "connected"):
+            # The daemon can answer a second connect with a bare boolean; the
+            # window only understands ConnectionResult, so normalise instead
+            # of failing the whole worker.
+            from .models import ConnectionResult
+
+            ok = bool(result) if isinstance(result, bool) else True
+            result = ConnectionResult(ok, "由 alicatd 接管" if ok else "连接失败",
+                                      [], [])
+        self._connected = bool(result.connected)
         return result
 
     def disconnect(self) -> None:
