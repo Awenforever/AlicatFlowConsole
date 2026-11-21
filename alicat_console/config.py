@@ -15,6 +15,8 @@ from .models import (
 )
 
 APP_NAME = "AlicatFlowConsole"
+# What the operator sees.  Paths keep using APP_NAME so升级不会搬走数据目录。
+APP_TITLE = "Alicat Manifold Vision"
 CONFIG_SCHEMA_VERSION = 1
 ROLES = ("fuel", "diluent", "coflow", "unknown")
 # One-time role materialisation for the shipped default experiment profile.

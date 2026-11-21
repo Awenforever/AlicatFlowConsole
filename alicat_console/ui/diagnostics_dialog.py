@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
-from ..config import config_as_json
+from ..config import APP_TITLE, config_as_json
 from ..diagnostics import (
     SEVERITY_ERROR, SEVERITY_INFO, SEVERITY_WARN, Finding, analyze,
 )
@@ -837,7 +837,7 @@ class DiagnosticsDialog(QDialog):
     # -- reports -------------------------------------------------------
     def _report_text(self) -> str:
         lines = [
-            f"诊断报告  Alicat 多气体工况控制台 {__version__}",
+            f"诊断报告  {APP_TITLE} {__version__}",
             f"生成时间  {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
         ]
         snaps = self._snap_list()

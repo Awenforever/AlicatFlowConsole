@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
-from ..config import config_as_json, save_config, validate_config
+from ..config import APP_TITLE, config_as_json, save_config, validate_config
 from ..discovery import DiscoveredDevice, DiscoveryResult, DiscoveryWorker
 from openpyxl.utils import get_column_letter
 
@@ -1537,7 +1537,7 @@ class AboutDialog(QDialog):
         head.addWidget(mark, 0, Qt.AlignTop)
         titles = QVBoxLayout()
         titles.setSpacing(2)
-        name = QLabel("Alicat 多气体工况控制台")
+        name = QLabel(APP_TITLE)
         name.setStyleSheet(
             "font-size:17px; font-weight:700; color:#101828;")
         titles.addWidget(name)

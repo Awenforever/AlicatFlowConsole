@@ -12,7 +12,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from .config import ConfigError, app_data_dir, config_path, load_config, save_config
+from .config import (APP_TITLE, ConfigError, app_data_dir, config_path,
+                     load_config, save_config)
 from .engine import Engine
 from .ui.theme import TOOLTIP_QSS
 from .excel_loader import ExcelLoadError, load_workbook_data
@@ -556,6 +557,7 @@ def main(argv: list[str] | None = None) -> int:
 
     app = QApplication(sys.argv[:1])
     app.setApplicationName("AlicatFlowConsole")
+    app.setApplicationDisplayName(APP_TITLE)
     app.setOrganizationName("Lab")
     app.setStyle("Fusion")
     install_chinese_font()

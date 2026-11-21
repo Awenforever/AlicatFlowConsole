@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
-from ..config import load_config, logs_dir, save_config
+from ..config import APP_TITLE, load_config, logs_dir, save_config
 from ..header_truth import detect_gas, detect_unit
 from ..demo_profile import apply_demo_labels
 from ..discovery import DiscoveredDevice
@@ -4223,7 +4223,7 @@ class MainWindow(QMainWindow):
                 app._flat_tooltip_controller = TooltipController(app)
         # A window title is painted by the frame manager, so the only lever is
         # the string itself: two leading spaces keep it off the border.
-        self.setWindowTitle(f"  Alicat 多气体工况控制台 · v{__version__}")
+        self.setWindowTitle(f"  {APP_TITLE} · v{__version__}")
         self._install_window_chrome()
         self.resize(1380, 900)
         self.setMinimumSize(1120, 700)
@@ -4265,7 +4265,7 @@ class MainWindow(QMainWindow):
         if not title_bar_enabled():
             return
         self.setWindowFlag(Qt.FramelessWindowHint, True)
-        bar = TitleBar(f"Alicat 多气体工况控制台", f"v{__version__}", self)
+        bar = TitleBar(APP_TITLE, f"v{__version__}", self)
         bar.close_requested.connect(self.close)
         bar.minimize_requested.connect(self.showMinimized)
         bar.maximize_requested.connect(self._toggle_maximized)
@@ -4475,7 +4475,7 @@ class MainWindow(QMainWindow):
         self.app_mark.setAlignment(Qt.AlignCenter)
         self.app_mark.setPixmap(alicat_mark_pixmap(26))
         hrow.addWidget(self.app_mark)
-        self.app_title = QLabel("Alicat 多气体工况控制台")
+        self.app_title = QLabel(APP_TITLE)
         self.app_title.setObjectName("appTitle")
         hrow.addWidget(self.app_title, 1)
         # Version and explanatory subtitles stay out of the primary chrome.
