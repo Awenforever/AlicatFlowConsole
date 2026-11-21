@@ -32,9 +32,14 @@ class SafetyScaffoldTests(unittest.TestCase):
         path = self.home / "heartbeat"
         self.assertTrue(path.exists())
         first = path.read_text(encoding="utf-8")
+        self.assertTrue(first.isdigit(), first)
+        # The beat is an epoch second, so it may legitimately tick over while
+        # the loop runs; what must hold is that it never goes backwards.
         for _ in range(30):
             app.processEvents()
-        self.assertEqual(path.read_text(encoding="utf-8"), first)
+        second = path.read_text(encoding="utf-8")
+        self.assertTrue(second.isdigit(), second)
+        self.assertGreaterEqual(int(second), int(first))
 
     def test_crash_handler_creates_the_log_and_keeps_the_old_hook(self):
         import alicat_console.app as app_mod
