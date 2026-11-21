@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import math
 import time
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, Callable
 
@@ -19,6 +20,7 @@ from .protocol import (
     setpoint_tolerance,
 )
 from .errors import TransportError
+from .protocol import FrameNoiseError
 from .units import same_unit
 
 logger = logging.getLogger(__name__)
@@ -47,6 +49,7 @@ class Engine:
         self.last_apply: ApplyResult | None = None
         self.connection_warnings: list[str] = []
         self._retry_state: dict[str, dict[str, float]] = {}
+        self._noise_counts: dict[str, int] = {}
         # Last successful tare per device; protects the EEPROM from a loop.
         self._tare_at: dict[str, float] = {}
         # Absolute pressure seen right after connecting, while the rig is still
@@ -233,6 +236,31 @@ class Engine:
                 warnings.append(f"{device.id}: 读取设备数据表失败：{exc}")
 
 
+    NOISE_RETRIES = 2
+    NOISE_BEFORE_OFFLINE = 3
+
+    def _noise_streak(self, device_id: str) -> int:
+        return self._noise_counts.get(device_id, 0)
+
+    def _note_noise(self, device: DeviceConfig, exc: Exception,
+                    old: DeviceSnapshot) -> DeviceSnapshot:
+        """Keep the device online through a damaged frame.
+
+        Treating one flipped byte as a dropout is what makes a console look
+        like it "randomly lost a healthy device": the operator sees a grey
+        card and has no idea why.  A damaged frame keeps the last good values,
+        shows a transient note and is retried immediately.
+        """
+        count = self._noise_counts.get(device.id, 0) + 1
+        self._noise_counts[device.id] = count
+        if count >= self.NOISE_BEFORE_OFFLINE:
+            raise exc  # the caller turns this into a real dropout
+        note = f"响应噪声（{count}/{self.NOISE_BEFORE_OFFLINE}）：{exc}"
+        snap = replace(old, error=note, online=bool(old.online),
+                       retry_count=old.retry_count)
+        self.snapshots[device.id] = snap
+        return snap
+
     def _poll_one(self, device: DeviceConfig, initial: bool = False,
                   warnings: list[str] | None = None) -> DeviceSnapshot:
         old = self.snapshots.get(device.id) or DeviceSnapshot(device.id, device.unit_id)
@@ -244,6 +272,7 @@ class Engine:
             was_offline = not old.online
             recovering = was_offline and (old.error or old.retry_count)
             self.snapshots[device.id] = snap
+            self._noise_counts.pop(device.id, None)
             self._retry_state.pop(device.id, None)
             if recovering:
                 self._log(
@@ -261,6 +290,23 @@ class Engine:
                     snap.error = f"安全补 0 失败：{exc}"
                     snap.online = False
             return snap
+        except FrameNoiseError as exc:
+            # One damaged frame: keep the reading, try again right away.
+            for _attempt in range(self.NOISE_RETRIES):
+                try:
+                    frame = self.bus.poll_device(device)
+                except FrameNoiseError as again:
+                    exc = again
+                    continue
+                except Exception:
+                    break
+                snap = self._snap_from_frame(
+                    device, frame, (time.monotonic() - t0) * 1000.0)
+                self.snapshots[device.id] = snap
+                self._noise_counts.pop(device.id, None)
+                self._retry_state.pop(device.id, None)
+                return snap
+            return self._note_noise(device, exc, old)
         except Exception as exc:
             latency = (time.monotonic() - t0) * 1000.0
             # Carry what the device already told us: the nameplate, the

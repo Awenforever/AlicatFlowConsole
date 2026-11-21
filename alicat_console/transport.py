@@ -192,6 +192,15 @@ class SerialTransport:
                 raise TransportError("响应过长，疑似串口噪声或错误设备")
         if not data:
             raise TransportError(f"等待响应超时（{timeout_s:.2f}s）")
+        if not saw_terminator:
+            # Half a frame is worse than none: parsing it would invent values
+            # from the fields that happened to arrive.
+            try:
+                self.ser.reset_input_buffer()
+            except Exception:
+                pass
+            raise TransportError(
+                f"响应不完整（收到 {len(data)} 字节但没有结束符）")
         # Consume the second half of CRLF if it is immediately available.
         if saw_terminator and self.ser.in_waiting:
             try:

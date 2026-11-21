@@ -19,6 +19,10 @@ from .models import CRITICAL_STATUS, STATUS_CODES, DeviceConfig, Frame
 
 EOL = "\r"
 _NUM_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
+# Two numbers glued together by a lost space: "+101.33+025.00".
+_GLUED_SIGN = re.compile(r"(?<=[0-9.])(?=[+-][0-9.])")
+# A unit id glued to the first number: "A+101.33".
+_UNIT_GLUED = re.compile(r"^([A-Za-z])(?=[+-]?[0-9])")
 
 # Loop-control variable values from the Serial Primer.
 CONTROL_VARIABLES = {
@@ -50,6 +54,16 @@ class UnitMismatchError(ProtocolError):
 
 class DeviceRejectedError(ProtocolError):
     """The device answered '?' or otherwise rejected a command."""
+
+
+class FrameNoiseError(ProtocolError):
+    """A frame arrived damaged.
+
+    The line is unusable, but that says nothing about the link: a flaky USB
+    bridge flips a byte now and then and the next poll is usually clean.  The
+    engine treats this as a retryable condition instead of a dropout, which is
+    the difference between "one bad frame" and "the device disappeared".
+    """
 
 
 def _to_float(token: str) -> float | None:
@@ -166,19 +180,44 @@ def build_manufacturer(unit_id: str) -> str:
     return f"{unit_id.strip().upper()}??M*"
 
 
+def _resync(raw: str, expected_unit: str | None) -> str:
+    """Drop whatever came before the frame we asked for.
+
+    A USB bridge may echo the command, or a second unit on the same RS-485
+    bus may answer late.  When we know the unit id, the frame starts at the
+    last place where that id appears as a whole token.
+    """
+    if not expected_unit:
+        return raw
+    exp = expected_unit.strip().upper()
+    if not exp:
+        return raw
+    pattern = re.compile(rf"(?<![A-Za-z0-9]){re.escape(exp)}(?![A-Za-z0-9])",
+                         re.IGNORECASE)
+    hits = [m.start() for m in pattern.finditer(raw)]
+    return raw[hits[-1]:].strip() if hits else raw
+
+
 def parse_frame(line: str, expected_unit: str | None = None,
                 setpoint_index: int = 4) -> Frame:
     raw = (line or "").replace("\x00", "").strip()
     if not raw:
         raise ProtocolError("空响应")
+    # Line endings are separators between echoed lines, not noise.
+    raw = raw.replace("\r", " ").replace("\n", " ").strip()
+    raw = _resync(raw, expected_unit)
     # A cheap USB bridge can flip bytes inside a frame.  Anything outside
-    # printable ASCII means the line was damaged on the way in; treating such a
-    # frame as data turned a stray byte into a "gas mismatch" alarm.
+    # printable ASCII means the line was damaged on the way in.
     if any(not (0x20 <= ord(ch) <= 0x7E) for ch in raw):
-        raise ProtocolError(f"响应含无效字节，疑似串口噪声：{raw[:80]!r}")
+        raise FrameNoiseError(f"响应含不可打印字节：{raw[:80]!r}")
     if raw == "?":
         raise DeviceRejectedError("设备返回 ?（命令被拒绝或设备不支持）")
 
+    # Repair the two separator faults that actually happen in the field.
+    raw = _GLUED_SIGN.sub(" ", raw)
+    match = _UNIT_GLUED.match(raw)
+    if match and len(raw) > 1:
+        raw = raw[0] + " " + raw[1:]
     tokens = raw.replace("\r", " ").replace("\n", " ").split()
     if not tokens:
         raise ProtocolError("空响应")
@@ -195,15 +234,21 @@ def parse_frame(line: str, expected_unit: str | None = None,
         value = _to_float(tokens[idx])
         if value is None:
             break
+        if value != value or value in (float("inf"), float("-inf")) \
+                or abs(value) > 1e7:
+            raise FrameNoiseError(f"数值越界，疑似位翻转：{tokens[idx]!r}")
         numeric.append(value)
         idx += 1
 
     if not numeric:
-        raise ProtocolError(f"响应中没有数值字段：{raw[:160]}")
+        raise FrameNoiseError(f"响应中没有可用数值：{raw[:160]}")
+    if len(numeric) < 4:
+        raise FrameNoiseError(
+            f"数值字段过少（{len(numeric)}），疑似帧被截断：{raw[:160]}")
 
     gas = tokens[idx] if idx < len(tokens) else ""
     if gas and not gas.replace("-", "").isalnum():
-        raise ProtocolError(f"气体字段损坏：{gas!r}")
+        raise FrameNoiseError(f"气体字段损坏：{gas!r}")
     idx += 1 if gas else 0
     status: list[str] = []
     warnings: list[str] = []

@@ -75,8 +75,12 @@ class FakeSerial:
             self._rx = b"X" * 2100
         elif response is None:
             self._rx = b""
-        else:
+        elif response.endswith("\r") or response.endswith("\n"):
             self._rx = response.encode("ascii")
+        else:
+            # A real Alicat frame always ends with CR; the fake has to as well
+            # or the transport would be right to call it a partial frame.
+            self._rx = (response + "\r").encode("ascii")
         self.in_waiting = len(self._rx)
         return len(data)
 
