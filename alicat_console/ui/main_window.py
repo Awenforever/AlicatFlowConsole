@@ -3208,7 +3208,10 @@ class DeviceCard(QFrame):
         s = getattr(self, "_ui_scale", 1.0)
         # A scaled dial paints its needle and arc right up to the widget edge,
         # so the full-scale label needs a real gap above it, not a hairline.
-        gap = max(6, int(round(9 * s)))
+        # The full-scale label keeps its place; the dial moves down to meet it.
+        # Baseline sits 8 px lower than the first fix (9 px gap -> 1 px); at
+        # larger scales the gap grows with the type instead of opening up.
+        gap = max(1, int(round(9 * s - 8)))
         range_h = max(12, int(round(16 * s)))
         bottom = gauge.y() + gauge.height()
         self.grid_range.setAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
@@ -7292,6 +7295,13 @@ class MainWindow(QMainWindow):
 
     def set_demo_mode(self, checked: bool) -> None:
         if self._switching_mode:
+            # Dropping the request is fine, but the button must go back to the
+            # real state: a checked box that was never applied made 扫描设备
+            # probe real COM ports while the window claimed to be in demo mode.
+            self.action_demo.blockSignals(True)
+            self.action_demo.setChecked(self.demo)
+            self.action_demo.blockSignals(False)
+            self._append_log("INFO", "模式正在切换，演示开关已复位，请稍后再试。")
             return
         if checked and self.read_only:
             # Demo and read-only are opposite promises: one simulates a rig so

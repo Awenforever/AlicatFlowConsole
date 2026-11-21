@@ -2116,6 +2116,7 @@ class DeviceScanDialog(QDialog):
         self._row_checks: list[HeaderCheckBox] = []
         self.setWindowTitle("扫描设备 — 串口 / Alicat 流量计")
         self.resize(1120, 620)
+        self.setMinimumSize(1120, 620)
         self.setModal(True)
 
         layout = QVBoxLayout(self)
@@ -2208,6 +2209,13 @@ class DeviceScanDialog(QDialog):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         QTimer.singleShot(0, self._position_header_check)
+
+    def exec(self) -> int:  # noqa: N802 - Qt API
+        # Re-apply the size once the native window exists: the constructor's
+        # resize runs before it does, and being mapped at the platform default
+        # size is what flashed as a tiny titled box on the scan click.
+        self.resize(1120, 620)
+        return super().exec()
 
     def _toggle_scan(self) -> None:
         if self.worker is not None and self.worker.isRunning():
