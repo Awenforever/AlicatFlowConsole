@@ -4955,7 +4955,6 @@ class MainWindow(QMainWindow):
         self.status_label = self.state_label
         self.condition_title = self.status_strip.condition_title
         self.condition_meta = self.status_strip.condition_meta
-        self.conn_pill = self.status_strip.conn_pill
         self.safety_pill = self.status_strip.safety_pill
 
         self._shortcuts: list[QShortcut] = []
@@ -8790,6 +8789,8 @@ class MainWindow(QMainWindow):
             self.action_bar.setVisible(show)
 
     def _update_connection_pill(self) -> None:
+        online = 0
+        total = 0
         if self.connected:
             online = sum(1 for s in self._last_snapshots.values() if s.online)
             total = len(self._last_snapshots)
@@ -8812,19 +8813,35 @@ class MainWindow(QMainWindow):
         if alert_count and self.connected:
             color = "#B54708"
             tip = f"{online}/{total} 台在线；{alert_count} 个设备需要关注"
-        self.conn_pill.setText(text)
-        self.conn_pill.setToolTip(tip)
-        self.conn_pill.setStyleSheet(f"font-size:11px; color:{color}; padding:0 2px;")
         if hasattr(self, "status_strip"):
-            self.status_strip.device_label.setText(
-                f"在线设备 {online}/{total}" if self.connected and total else (
-                    "在线设备 连接中" if self.worker else "在线设备 未连接"
-                )
-            )
+            self.status_strip.set_daemon_state(
+                *self._daemon_status(online, total, alert_count))
         if hasattr(self, "device_count_label"):
             self.device_count_label.setText(
                 f"{online}/{total} 在线" if self.connected and total else "未连接"
             )
+
+    def _daemon_status(self, online: int, total: int,
+                       alert_count: int) -> tuple[str, str]:
+        """What the footer glyph says about alicatd, in four states."""
+        if not getattr(self.cfg, "io_daemon", False):
+            return "local", "未启用守护进程：串口由界面直接管理"
+        engine = getattr(self.worker, "engine", None) if self.worker else None
+        reachable = bool(engine is not None and hasattr(engine, "ping")
+                         and engine.ping())
+        if not reachable:
+            return "down", "守护进程 alicatd 不可达：设备当前无人在控，请检查服务"
+        if not self.connected:
+            return "degraded", "守护进程在运行，但界面尚未接管"
+        problems = max(0, total - online) + max(0, alert_count)
+        if problems:
+            detail = []
+            if total > online:
+                detail.append(f"{total - online} 台离线")
+            if alert_count:
+                detail.append(f"{alert_count} 个告警")
+            return "degraded", "守护进程正常：" + "、".join(detail)
+        return "healthy", f"守护进程 alicatd 正常：{online}/{total} 在线，无告警"
 
     def _text_source_columns(self) -> list[tuple[str, str]]:
         """Columns whose cells are mostly free text rather than pure numbers.

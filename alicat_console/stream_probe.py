@@ -49,6 +49,7 @@ def probe_unit(cfg, device) -> dict:
     name = _port_name(cfg, device.port_id)
     result = {"unit": device.unit_id, "port": name, "started": False,
               "bytes": 0, "restored": False, "baseline": "", "sample": "",
+              "still_answers": None,
               "after": "", "note": ""}
     if not name:
         result["note"] = "no port configured"
@@ -63,10 +64,18 @@ def probe_unit(cfg, device) -> dict:
         ser.reset_input_buffer()
         ser.write((f"{device.unit_id}@=@" + "\r").encode())
         time.sleep(0.05)
-        streamed = _read_for(ser, 0.4)
+        streamed = _read_for(ser, 1.2)
         result["bytes"] = len(streamed)
         result["started"] = len(streamed) > 40
         result["sample"] = streamed[:200].decode("ascii", "replace")
+        # If the unit still answers its own address, the start command was
+        # ignored; if it went silent, the address did change even when no
+        # stream bytes arrived.  That distinction is the whole question.
+        ser.reset_input_buffer()
+        ser.write((device.unit_id + "\r").encode())
+        time.sleep(0.15)
+        echo = ser.read(256)
+        result["still_answers"] = echo.startswith(device.unit_id.encode())
         ser.write(("@@=" + device.unit_id + "\r").encode())
         time.sleep(0.25)
         ok2, frame2 = _poll_ok(ser, device.unit_id)

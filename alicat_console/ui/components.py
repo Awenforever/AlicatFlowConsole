@@ -707,6 +707,19 @@ class StatusStrip(QFrame):
         row.setContentsMargins(16, 0, 0, 0)
         row.setSpacing(8)
 
+        # Daemon state lives at the very left: one glyph, no words.  The
+        # tooltip carries the detail, because the footer is already dense.
+        self.daemon_icon = self._icon_label("dot", "#98A2B3", 13)
+        self.daemon_icon.setToolTip("界面直接管理串口")
+        row.addWidget(self.daemon_icon)
+        self._daemon_state = "local"
+        self._daemon_blink = False
+        from PySide6.QtCore import QTimer as _QTimer
+
+        self._daemon_timer = _QTimer(self)
+        self._daemon_timer.setInterval(650)
+        self._daemon_timer.timeout.connect(self._blink_daemon)
+
         # The current-condition segment is the visual anchor of the footer.
         self.health_icon = self._icon_label("check_circle", "#12B76A", 15)
         row.addWidget(self.health_icon)
@@ -742,14 +755,8 @@ class StatusStrip(QFrame):
         row.addWidget(self.safety_pill)
         row.addWidget(self._sep())
 
-        self.device_icon = self._icon_label("device", "#0E9384", 14)
-        row.addWidget(self.device_icon)
-        self.conn_pill = QLabel("●")
-        self.conn_pill.setStyleSheet("color:#98A2B3; font-size:9px;")
-        self.conn_pill.setVisible(False)
-        self.device_label = QLabel("在线设备 0/0")
-        self.device_label.setObjectName("statusText")
-        row.addWidget(self.device_label)
+        # The device count belongs to the device panel header, not here:
+        # repeating it in the footer only widened the strip.
         row.addStretch(1)
 
         # Right-hand statistics: no pill backgrounds, one icon per item with
@@ -785,7 +792,10 @@ class StatusStrip(QFrame):
         row.addWidget(self.poll_label)
         # The memory chip lives outside this strip (it is a status-bar item),
         # but its separator belongs to the same rhythm as every other one.
+        # The memory chip lives outside this strip, so its separator may only
+        # exist while that chip does; a dangling rule is what the operator saw.
         self.memory_sep = self._sep()
+        self.memory_sep.setVisible(False)
         row.addWidget(self.memory_sep)
         # Footer texts change at runtime and the strip layout is often not
         # re-activated afterwards, leaving a label narrower than its own text
@@ -843,6 +853,50 @@ class StatusStrip(QFrame):
                 " font-size:10.5px; font-weight:600;"
             )
             self.meta_row.addWidget(chip)
+
+    def set_daemon_state(self, state: str, tooltip: str) -> None:
+        """One glyph for the daemon: green tick, amber pulse, red cross."""
+        state = state if state in ("healthy", "degraded", "down",
+                                   "local") else "local"
+        if not tooltip:
+            tooltip = {
+                "healthy": "守护进程正常",
+                "degraded": "守护进程正常，但有设备需要关注",
+                "down": "守护进程不可达",
+                "local": "界面直接管理串口",
+            }[state]
+        changed = state != self._daemon_state
+        self._daemon_state = state
+        self.daemon_icon.setToolTip(tooltip)
+        if state == "degraded":
+            if not self._daemon_timer.isActive():
+                self._daemon_blink = False
+                self._daemon_timer.start()
+        else:
+            self._daemon_timer.stop()
+        if changed or state != "degraded":
+            self._paint_daemon()
+
+    def _blink_daemon(self) -> None:
+        self._daemon_blink = not self._daemon_blink
+        self._paint_daemon()
+
+    def _paint_daemon(self) -> None:
+        from .icons import icon as _icon
+
+        state = self._daemon_state
+        if state == "healthy":
+            name, color, size = "check_circle", "#12B76A", 14
+        elif state == "degraded":
+            name = "dot"
+            color = "#F79009" if self._daemon_blink else "#D92D20"
+            size = 13
+        elif state == "down":
+            name, color, size = "error", "#D92D20", 14
+        else:
+            name, color, size = "dot", "#98A2B3", 12
+        self.daemon_icon.setPixmap(_icon(name, color, size).pixmap(size, size))
+        self.daemon_icon.setFixedSize(size, size)
 
     @staticmethod
     def _icon_label(name: str, color: str, size: int) -> QLabel:

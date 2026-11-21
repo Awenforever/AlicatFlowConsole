@@ -1416,15 +1416,20 @@ class SettingsDialog(QDialog):
         self.hard_shut.addItem("否，只设零", "no")
         self.hard_shut.setCurrentIndex(0 if self.cfg.safety.hard_shut else 1)
 
-        field(0, 0, "失败策略", self.failure_combo)
-        field(1, 0, "界面崩溃时", self.crash_combo)
+        field(0, 0, "写入失败时", self.failure_combo)
+        field(1, 0, "窗口崩溃/失联时", self.crash_combo)
         field(0, 2, "轮询间隔", self.poll_ms)
-        field(1, 0, "斜坡时间", self.ramp)
-        field(1, 2, "回读容差", self.tolerance)
-        field(2, 0, "Shut 时关阀", self.hard_shut)
+        field(2, 0, "斜坡时间", self.ramp)
+        field(2, 2, "回读容差", self.tolerance)
+        field(3, 0, "Shut 时关阀", self.hard_shut)
         box.addLayout(grid)
-        box.addWidget(QLabel(
-            "回读容差选“自动”时按量程的 0.1% 计算；关阀后再次应用会自动解除保持。"))
+        hint = QLabel(
+            "“关断/关阀”只作用于设备内部阀门：设定值归零并下发 HC 关阀，"
+            "串口保持连接、设备仍在线可读，不会断开设备或断电。"
+            "回读容差选“自动”时按量程的 0.1% 计算；关阀后再次应用会自动解除保持。")
+        hint.setWordWrap(True)
+        hint.setObjectName("statusText")
+        box.addWidget(hint)
         layout.addWidget(card)
         layout.addStretch(1)
         return w
