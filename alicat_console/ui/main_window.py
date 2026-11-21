@@ -536,6 +536,31 @@ class CardBoard(QWidget):
                 card.set_ui_scale(max(0.85, min(2.6, card.width()
                                              / self.DESIGN_W)))
 
+    def _enforce_grid_geometry(self) -> None:
+        """Give every tile the same cell geometry, whatever just happened.
+
+        The layout plus the drag animation could leave a tile at a different
+        size or a few pixels lower than its neighbours (the operator saw two
+        columns with different card sizes).  After any relayout this stamps
+        the exact rectangle for every index, so a tile can never drift.
+        """
+        if self.mode != "grid":
+            return
+        cols = max(1, self._grid_cols or self._columns())
+        gap = self.GRID_GAP
+        budget = self._budget_width()
+        cell = int(round((budget - (cols - 1) * gap) / max(1, cols)))
+        if cell <= 0:
+            return
+        height = int(round(cell * self.DESIGN_H / self.DESIGN_W))
+        for index, device_id in enumerate(self._order):
+            card = self.cards.get(device_id)
+            if card is None:
+                continue
+            row, col = divmod(index, cols)
+            card.setGeometry(col * (cell + gap), row * (height + gap),
+                             cell, height)
+
     def add_card(self, card: "DeviceCard") -> None:
         self.cards[card.device.id] = card
         self._order.append(card.device.id)
@@ -603,6 +628,7 @@ class CardBoard(QWidget):
         if self.mode == "grid":
             self._reset_horizontal_scroll()
             QTimer.singleShot(0, self._reset_horizontal_scroll)
+            self._enforce_grid_geometry()
         if animate and len(self.cards) > 1:
             QApplication.processEvents()
             target = {
@@ -631,6 +657,7 @@ class CardBoard(QWidget):
         self._anim_group = None
         self._layout.setEnabled(True)
         self._layout.activate()
+        self._enforce_grid_geometry()
         self.updateGeometry()
 
     def _stop_animation(self) -> None:
@@ -4347,43 +4374,6 @@ class MainWindow(QMainWindow):
         "topleft": 13, "topright": 14, "bottomleft": 16, "bottomright": 17,
     }
 
-    def nativeEvent(self, event_type, message):  # noqa: N802 - Qt API
-        """Let Windows resize a frameless window at its edges.
-
-        Handing out HTLEFT/HTRIGHT/... gives the standard resize cursor and a
-        real OS drag; a transparent child widget cannot do that reliably.
-        """
-        try:
-            if getattr(self, "_title_bar", None) is not None:
-                import ctypes
-                from ctypes import wintypes
-
-                msg = ctypes.cast(
-                    int(message),
-                    ctypes.POINTER(wintypes.MSG)).contents
-                if msg.message == 0x0084:  # WM_NCHITTEST
-                    x = ctypes.c_short(msg.lParam & 0xFFFF).value
-                    y = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value
-                    local = self.mapFromGlobal(QPoint(x, y))
-                    edges = edge_at(local.x(), local.y(),
-                                    self.width(), self.height())
-                    if edges is not None:
-                        key = ""
-                        if edges & Qt.TopEdge:
-                            key += "top"
-                        if edges & Qt.BottomEdge:
-                            key += "bottom"
-                        if edges & Qt.LeftEdge:
-                            key += "left"
-                        if edges & Qt.RightEdge:
-                            key += "right"
-                        code = self._HIT_TEST.get(key)
-                        if code:
-                            return True, code
-        except Exception:
-            pass
-        return super().nativeEvent(event_type, message)
-
     def _create_grips(self) -> None:
         """Build the eight edge strips once; resize only moves them."""
         self._grips = []
@@ -4488,20 +4478,15 @@ class MainWindow(QMainWindow):
             pos = obj.mapTo(self, event.position().toPoint())
             edges = edge_at(pos.x(), pos.y(), self.width(), self.height())
             if edges is None:
-                # Leaving the rim must restore the normal arrow; the filter
-                # used to set a resize cursor and never take it back, so the
-                # whole window kept showing the two-headed arrow.
-                if getattr(self, "_edge_cursor_on", False):
-                    self._edge_cursor_on = False
-                    self.unsetCursor()
                 return False
             if kind == QEvent.MouseButtonPress:
                 if event.button() == Qt.LeftButton:
                     if self._request_resize(edges):
                         return True
                 return False
-            self._edge_cursor_on = True
-            self.setCursor(self._edge_cursor(edges))
+            # Cursor shape belongs to the grip widgets on the rim; setting it
+            # on the window leaked a resize cursor across the whole client
+            # area.  Only the press is handled here.
             return False
         except Exception:
             return False

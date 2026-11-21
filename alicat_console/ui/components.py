@@ -181,6 +181,9 @@ class TooltipPopup(QWidget):
         # tool window gets an OS frame (that is where the hard shadow came
         # from) and can also be decorated into a stray titled box.
         super().__init__(None)
+        # Never let the platform decorate it: as a plain top-level window a
+        # stray show() produced a tiny titled box for one frame.
+        self.setWindowFlags(Qt.ToolTip | Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         # Paint the background ourselves and pin the palette: a popup that
         # loses its stylesheet on a re-parent turns into a black rectangle,

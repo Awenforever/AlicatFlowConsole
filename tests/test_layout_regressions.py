@@ -118,7 +118,7 @@ class EdgeCursorTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = make_app()
 
-    def test_cursor_returns_to_an_arrow_after_the_rim(self):
+    def test_no_window_wide_resize_cursor(self):
         from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
         from PySide6.QtGui import QMouseEvent
 
@@ -139,11 +139,11 @@ class EdgeCursorTests(unittest.TestCase):
             self.app.sendEvent(target, event)
             self.app.processEvents()
 
-        move(QPoint(win.width() - 2, win.height() // 2))
-        self.assertEqual(win.cursor().shape(), Qt.SizeHorCursor)
-        move(QPoint(win.width() // 2, win.height() // 2))
-        self.assertEqual(win.cursor().shape(), Qt.ArrowCursor,
-                         "the resize cursor stayed on after leaving the rim")
+        for point in (QPoint(win.width() - 2, win.height() // 2),
+                      QPoint(win.width() // 2, win.height() // 2)):
+            move(point)
+            self.assertEqual(win.cursor().shape(), Qt.ArrowCursor,
+                             "the window itself must never hold a resize cursor")
         win._force_close = True
         win.close()
 

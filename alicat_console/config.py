@@ -188,6 +188,8 @@ def config_from_dict(data: dict[str, Any]) -> AppConfig:
         io_daemon_host=str(data.get("io_daemon_host", "127.0.0.1")),
         io_daemon_port=int(data.get("io_daemon_port", 8767) or 8767),
         crash_policy=str(data.get("crash_policy", "zero") or "zero"),
+        ui_scale_mode=str(data.get("ui_scale_mode", "auto") or "auto"),
+        ui_scale=float(data.get("ui_scale", 1.0) or 1.0),
         ui_view_mode_manual=bool(data.get("ui_view_mode_manual", False)),
         ui_gauge_tolerance_pct=float(data.get("ui_gauge_tolerance_pct", 2.0) or 2.0),
         ui_scan_confirmed=bool(data.get("ui_scan_confirmed", False)),

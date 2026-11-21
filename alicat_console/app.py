@@ -496,6 +496,47 @@ def link_check_mode(config_file: str | None = None,
 
 
 CRASH_LOG_NAME = "crash.log"
+
+
+def _logical_desktop_width() -> float:
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        width = float(user32.GetSystemMetrics(0))
+        dpi = 96.0
+        try:
+            dpi = float(user32.GetDpiForSystem())
+        except Exception:
+            pass
+        return width * 96.0 / max(96.0, dpi)
+    except Exception:
+        return 1920.0
+
+
+def resolve_ui_scale(cfg) -> float:
+    mode = str(getattr(cfg, "ui_scale_mode", "auto") or "auto")
+    if mode == "manual":
+        value = float(getattr(cfg, "ui_scale", 1.0) or 1.0)
+    else:
+        value = _logical_desktop_width() / 1920.0
+    return max(0.9, min(1.6, value))
+
+
+def _apply_configured_scale(config_path) -> None:
+    """Set QT_SCALE_FACTOR before the QApplication is built.
+
+    The whole UI is laid out in logical pixels, so a 3840 px desktop at 100 %
+    scaling shows 12 px text on a huge canvas.  Auto follows the logical
+    desktop width; manual is the operator's own multiplier.
+    """
+    try:
+        cfg = load_config(config_path)
+    except Exception:
+        return
+    scale = resolve_ui_scale(cfg)
+    if abs(scale - 1.0) >= 0.01:
+        os.environ["QT_SCALE_FACTOR"] = f"{scale:.2f}"
 HEARTBEAT_NAME = "heartbeat"
 HEARTBEAT_MS = 200
 
@@ -648,6 +689,7 @@ def main(argv: list[str] | None = None) -> int:
         return link_check_live(args.config, args.output)
 
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
+    _apply_configured_scale(args.config)
     from PySide6.QtWidgets import QApplication
     from .ui.fonts import install_chinese_font
     from .ui.main_window import MainWindow

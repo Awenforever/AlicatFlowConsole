@@ -1353,9 +1353,29 @@ class SettingsDialog(QDialog):
         self.trend_window.setSuffix(" s")
         self.trend_window.setValue(int(self.cfg.ui_trend_window_s))
 
+        self.scale_mode = FlatCombo()
+        self.scale_mode.addItem("自动（按桌面宽度）", "auto")
+        self.scale_mode.addItem("手动", "manual")
+        idx_mode = self.scale_mode.findData(
+            getattr(self.cfg, "ui_scale_mode", "auto"))
+        self.scale_mode.setCurrentIndex(max(0, idx_mode))
+        self.scale_value = QDoubleSpinBox()
+        self.scale_value.setRange(0.9, 2.0)
+        self.scale_value.setSingleStep(0.05)
+        self.scale_value.setDecimals(2)
+        self.scale_value.setSuffix(" x")
+        self.scale_value.setValue(float(getattr(self.cfg, "ui_scale", 1.0)))
+        self.scale_value.setEnabled(self.scale_mode.currentData() == "manual")
+        self.scale_mode.currentIndexChanged.connect(
+            lambda _i: self.scale_value.setEnabled(
+                self.scale_mode.currentData() == "manual"))
+
         field(0, 0, "实际/设定容差", self.gauge_tolerance)
         field(0, 2, "趋势时间窗口", self.trend_window)
+        field(1, 0, "界面缩放", self.scale_mode)
+        field(1, 2, "缩放倍数", self.scale_value)
         box.addLayout(grid)
+        box.addWidget(QLabel("界面缩放改完需要重启软件生效；自动值按桌面逻辑宽度计算。"))
         box.addWidget(QLabel("超出容差视为未到位。"))
         layout.addWidget(card)
         layout.addStretch(1)
@@ -1520,6 +1540,8 @@ class SettingsDialog(QDialog):
         new.excel.mappings = mappings
         new.safety.on_failure = str(self.failure_combo.currentData() or "shut_all")
         new.crash_policy = str(self.crash_combo.currentData() or "zero")
+        new.ui_scale_mode = str(self.scale_mode.currentData() or "auto")
+        new.ui_scale = float(self.scale_value.value())
         new.safety.poll_interval_ms = self.poll_ms.value()
         new.safety.ramp_seconds = self.ramp.value()
         new.safety.verify_tolerance = self.tolerance.value()

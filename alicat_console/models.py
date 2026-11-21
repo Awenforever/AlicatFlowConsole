@@ -132,6 +132,11 @@ class AppConfig:
     # What a lost window means for the rig: zero the setpoints and hold the
     # valves (safe) or keep the last setpoints running (continuous).
     crash_policy: str = "zero"
+    # Whole-window zoom.  "auto" scales with the logical desktop width so a
+    # 4K panel does not leave 12 px text on a 3840 px canvas; "manual" uses
+    # ui_scale.  Applied at startup via QT_SCALE_FACTOR, so it needs a restart.
+    ui_scale_mode: str = "auto"
+    ui_scale: float = 1.0
 
 
 @dataclass
