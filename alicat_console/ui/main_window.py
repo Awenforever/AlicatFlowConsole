@@ -2738,10 +2738,6 @@ class DeviceCard(QFrame):
         badge.move(max(0, right - badge.width()), top)
         badge.raise_()
 
-    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
-        super().resizeEvent(event)
-        self._place_status_badge()
-
     def _sync_border_geometry(self) -> None:
         border = getattr(self, "_border", None)
         if border is not None:
@@ -3184,9 +3180,20 @@ class DeviceCard(QFrame):
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().resizeEvent(event)
-        # One handler only: a second resizeEvent definition used to shadow the
-        # border sync, which left the hover/edit ring at the old size.
+        # Exactly one resizeEvent may exist in this class: a second definition
+        # shadows the first, and the border sync that lives here was the thing
+        # that silently stopped running (the ring froze at its old size).
+        if getattr(self, "is_grid", False) and self.width() > 0:
+            if not getattr(self, "_resizing_metrics", False):
+                wanted = max(0.85, min(2.6, self.width() / 300.0))
+                if abs(wanted - getattr(self, "_ui_scale", 1.0)) > 0.02:
+                    self._resizing_metrics = True
+                    try:
+                        self._apply_metrics(wanted)
+                    finally:
+                        self._resizing_metrics = False
         self._sync_border_geometry()
+        self._place_status_badge()
         self._place_grid_right()
         self._place_alert_overlay()
 
@@ -3410,19 +3417,6 @@ class DeviceCard(QFrame):
     def _set_state_dot(self, color: str, tooltip: str) -> None:
         self.state.setStyleSheet(f"background:{color}; border-radius:5px;")
         self.state.setToolTip(tooltip)
-
-    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
-        super().resizeEvent(event)
-        if getattr(self, "is_grid", False) and self.width() > 0:
-            if getattr(self, "_resizing_metrics", False):
-                return
-            wanted = max(0.85, min(2.6, self.width() / 300.0))
-            if abs(wanted - getattr(self, "_ui_scale", 1.0)) > 0.02:
-                self._resizing_metrics = True
-                try:
-                    self._apply_metrics(wanted)
-                finally:
-                    self._resizing_metrics = False
 
     def set_grid_height(self, height: int) -> None:
         self._grid_height = max(120, int(height))
@@ -4231,8 +4225,8 @@ class MainWindow(QMainWindow):
         # the string itself: two leading spaces keep it off the border.
         self.setWindowTitle(f"  Alicat 多气体工况控制台 · v{__version__}")
         self._install_window_chrome()
-        self.resize(1380, 900)
-        self.setMinimumSize(1120, 700)
+        self.resize(1380, 720)
+        self.setMinimumSize(1120, 560)
         # A laptop panel is often smaller than 1380x900.  Ask for the design
         # size, then clamp to what this screen actually offers, otherwise the
         # right column and the status bar sit outside the visible area and the
@@ -4243,8 +4237,8 @@ class MainWindow(QMainWindow):
         if screen is not None:
             available = screen.availableGeometry()
             width = min(1380, available.width())
-            height = min(900, available.height())
-            self.setMinimumSize(min(1120, width), min(700, height))
+            height = min(720, available.height())
+            self.setMinimumSize(min(1120, width), min(560, height))
             self.resize(width, height)
             self.move(available.x() + max(0, (available.width() - width) // 2),
                       available.y() + max(0, (available.height() - height) // 2))
@@ -8711,6 +8705,11 @@ class MainWindow(QMainWindow):
         saved_split = getattr(self.cfg, "ui_splitter_state", "") or ""
         if saved_geometry:
             self.restoreGeometry(QByteArray.fromBase64(saved_geometry.encode()))
+            screen = self.screen()
+            if screen is not None:
+                cap = int(screen.availableGeometry().height() * 0.8)
+                if self.height() > cap:
+                    self.resize(self.width(), max(self.minimumHeight(), cap))
             if saved_split:
                 self.main_split.restoreState(
                     QByteArray.fromBase64(saved_split.encode()))
