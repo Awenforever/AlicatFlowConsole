@@ -36,7 +36,7 @@ class MetricTokenTests(unittest.TestCase):
 
     def test_scale_is_clamped(self):
         base = CardMetrics.base()
-        self.assertLessEqual(base.scaled(9.0).gas_font, 17.0 * 2.0 + 0.01)
+        self.assertLessEqual(base.scaled(9.0).gas_font, 17.0 * 2.6 + 0.01)
         self.assertGreaterEqual(base.scaled(0.1).gas_font, 17.0 * 0.85 - 0.01)
 
     def test_font_rounding_is_shared(self):

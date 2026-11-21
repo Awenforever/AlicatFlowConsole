@@ -483,21 +483,9 @@ class CardBoard(QWidget):
         return max(1, self.width())
 
     def _columns(self) -> int:
-        """Two columns at the design width, more when the panel earns them.
-
-        Letting a single tile grow without limit is what made a wide panel look
-        empty even after the interior learned to scale: past ~460 px the card
-        should be joined by another column instead of stretching further.
-        """
-        if self.mode != "grid":
-            return 1
-        width = self._budget_width()
-        if width <= 1:
-            # Before the first real layout pass the board reports 0; assuming
-            # "one column" there used to stick and leave one enormous tile.
-            return self.GRID_COLS
-        ideal = int(round(width / 360.0))
-        return max(1, min(4, ideal))
+        # Two columns is the operator's hard boundary for this board: more
+        # devices stack downwards, never sideways.
+        return self.GRID_COLS if self.mode == "grid" else 1
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -521,14 +509,20 @@ class CardBoard(QWidget):
         cell = (budget - (cols - 1) * gap) / max(1, cols)
         height = int(round(cell * self.DESIGN_H / self.DESIGN_W))
         width = int(round(cell))
-        scale = max(0.85, min(1.6, cell / self.DESIGN_W))
+        scale = max(0.85, min(2.6, cell / self.DESIGN_W))
         for card in self.cards.values():
             if card.width() != width:
                 card.setFixedWidth(width)
-            if card.height() != height:
-                card.set_grid_height(height)
+            # Height comes from the width the card really has: using the
+            # board's guess here is what left a blank band under a tile when
+            # the two disagreed.
+            real_height = int(round(card.width() * self.DESIGN_H
+                                    / self.DESIGN_W))
+            if card.height() != real_height:
+                card.set_grid_height(real_height)
             if hasattr(card, "set_ui_scale"):
-                card.set_ui_scale(scale)
+                card.set_ui_scale(max(0.85, min(2.6, card.width()
+                                             / self.DESIGN_W)))
 
     def add_card(self, card: "DeviceCard") -> None:
         self.cards[card.device.id] = card
@@ -1672,7 +1666,7 @@ class FlowGauge(QWidget):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     def set_scale(self, scale: float) -> None:
-        scale = max(0.8, min(2.0, float(scale)))
+        scale = max(0.8, min(2.6, float(scale)))
         if abs(scale - self.scale) > 0.015:
             self.scale = scale
             self.update()
@@ -1998,19 +1992,24 @@ class FlowGauge(QWidget):
         digits_w = metrics.horizontalAdvance(actual_text)
         digits_left = (w - digits_w) / 2.0
         unit_top = h - int(round(19 * self.scale))
+        # The reading sits in a box that grows with the dial: a fixed 30 px
+        # box clipped the glyphs once the font passed ~22 px, which is why a
+        # large tile showed bracket-like fragments instead of digits.
+        digits_h = int(round(30 * self.scale))
         if negative:
-            painter.drawText(QRectF(digits_left - sign_w, unit_top - 30,
-                                    sign_w, 30),
+            painter.drawText(QRectF(digits_left - sign_w,
+                                    unit_top - digits_h, sign_w, digits_h),
                              Qt.AlignRight | Qt.AlignVCenter, "-")
-        painter.drawText(QRectF(digits_left, unit_top - 30,
-                                digits_w, 30),
+        painter.drawText(QRectF(digits_left, unit_top - digits_h,
+                                digits_w, digits_h),
                          Qt.AlignCenter, actual_text)
 
         font.setPointSizeF((9.5 if w < 250 else 10.5) * self.scale)
         font.setBold(False)
         painter.setFont(font)
         painter.setPen(QColor("#667085"))
-        painter.drawText(QRectF(0, unit_top, w, 15), Qt.AlignCenter, self.unit)
+        painter.drawText(QRectF(0, unit_top, w, int(round(15 * self.scale))),
+                         Qt.AlignCenter, self.unit)
 
 
 
@@ -3204,7 +3203,10 @@ class DeviceCard(QFrame):
         hint = layout.sizeHint().height() if layout is not None else 0
         if self.is_grid:
             self.setMinimumWidth(206)
-            self.setMaximumWidth(460)
+            # No upper bound: the grid is two fixed columns, so a wide panel
+            # must widen the tiles.  Capping them at 460 was why a 1492 px
+            # board showed two 460 px cards and 570 px of nothing.
+            self.setMaximumWidth(16777215)
             self._base_height = getattr(self, "_grid_height", 0) or max(160, hint)
             self.setFixedHeight(self._base_height)
             self._set_alert_extent(self._alert_extent)
@@ -3406,6 +3408,19 @@ class DeviceCard(QFrame):
     def _set_state_dot(self, color: str, tooltip: str) -> None:
         self.state.setStyleSheet(f"background:{color}; border-radius:5px;")
         self.state.setToolTip(tooltip)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        if getattr(self, "is_grid", False) and self.width() > 0:
+            if getattr(self, "_resizing_metrics", False):
+                return
+            wanted = max(0.85, min(2.6, self.width() / 300.0))
+            if abs(wanted - getattr(self, "_ui_scale", 1.0)) > 0.02:
+                self._resizing_metrics = True
+                try:
+                    self._apply_metrics(wanted)
+                finally:
+                    self._resizing_metrics = False
 
     def set_grid_height(self, height: int) -> None:
         self._grid_height = max(120, int(height))
@@ -4383,6 +4398,10 @@ class MainWindow(QMainWindow):
             "grid_cols": board._grid_cols,
             "grips": [(g.x(), g.y(), g.width(), g.height(), g.isVisible())
                       for g in getattr(self, "_grips", [])],
+            "card_limits": {c.device.unit_id: (c.minimumWidth(),
+                                               c.maximumWidth(),
+                                               c.width(), c.height())
+                            for c in board.cards.values()},
             "cards": {d.unit_id: (c.x(), c.y(), c.width(), c.height())
                       for d, c in ((card.device, card) for card in board.cards.values())},
         }

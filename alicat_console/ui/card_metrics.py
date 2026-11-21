@@ -83,7 +83,7 @@ class CardMetrics:
         return cls()
 
     def scaled(self, s: float) -> "CardMetrics":
-        s = max(0.85, min(2.0, float(s)))
+        s = max(0.85, min(2.6, float(s)))
         ints = {}
         floats = {}
         for key, value in self.__dict__.items():
