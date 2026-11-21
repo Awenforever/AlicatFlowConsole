@@ -566,6 +566,8 @@ def _install_heartbeat(app) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Alicat multi-gas condition console")
     parser.add_argument("--demo", action="store_true", help="use simulated devices")
+    parser.add_argument("--daemon", action="store_true",
+                        help="run the I/O daemon instead of the window")
     parser.add_argument("--stream-probe", nargs="?", const="",
                         default=None, metavar="UNIT",
                         help="try streaming mode on one unit (or all) and restore it")
@@ -622,6 +624,16 @@ def main(argv: list[str] | None = None) -> int:
         return hover_verify_mode(args.config, args.hover_verify)
     if args.port_report:
         return port_report_mode(args.config, as_json=args.port_report_json)
+
+    if args.daemon:
+        from .daemon import IoDaemon, main as daemon_main
+
+        argv: list[str] = []
+        if args.config:
+            argv.extend(["--config", args.config])
+        if args.read_only:
+            argv.append("--read-only")
+        return daemon_main(argv)
 
     if args.stream_probe is not None:
         from .stream_probe import run as run_stream_probe

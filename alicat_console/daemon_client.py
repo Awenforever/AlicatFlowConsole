@@ -15,7 +15,8 @@ from typing import Any
 
 DEFAULT_RPC_PORT = 8767
 CONNECT_TIMEOUT_S = 3.0
-CALL_TIMEOUT_S = 8.0
+CALL_TIMEOUT_S = 20.0
+CONNECT_TIMEOUT_S_LONG = 240.0
 
 
 class DaemonError(RuntimeError):
@@ -52,10 +53,12 @@ class DaemonEngine:
                 pass
             self._sock = None
 
-    def _call(self, method: str, *args, **kwargs) -> Any:
+    def _call(self, method: str, *args, timeout: float = CALL_TIMEOUT_S,
+              **kwargs) -> Any:
         payload = pickle.dumps({"method": method, "args": args,
                                 "kwargs": kwargs}, protocol=4)
         sock = self._ensure()
+        sock.settimeout(timeout)
         sock.sendall(struct.pack(">I", len(payload)) + payload)
         header = self._recv_exact(sock, 4)
         if not header:
@@ -87,7 +90,8 @@ class DaemonEngine:
             return False
 
     def connect(self, *args, **kwargs):
-        result = self._call("connect", *args, **kwargs)
+        result = self._call("connect", *args,
+                            timeout=CONNECT_TIMEOUT_S_LONG, **kwargs)
         self._connected = bool(getattr(result, "ok", True))
         return result
 

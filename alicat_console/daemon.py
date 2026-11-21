@@ -66,6 +66,7 @@ class IoDaemon:
 
     def __init__(self, cfg, bus, host: str = "127.0.0.1",
                  port: int = DEFAULT_PORT,
+                 rpc_port: int | None = None,
                  client_timeout_s: float = CLIENT_TIMEOUT_S,
                  poll_interval_s: float = POLL_INTERVAL_S,
                  read_only: bool = False):
@@ -74,6 +75,9 @@ class IoDaemon:
         self.engine = Engine(cfg, bus, read_only=read_only)
         self.host = host
         self.port = port
+        # The window talks RPC on port+1 by default, so the pair is predictable
+        # (8766 status / 8767 engine) instead of a random ephemeral port.
+        self._rpc_port_wanted = rpc_port
         self.client_timeout_s = client_timeout_s
         self.poll_interval_s = poll_interval_s
         self.read_only = read_only
@@ -88,6 +92,7 @@ class IoDaemon:
         self._rpc_server: socket.socket | None = None
         self._rpc_client: socket.socket | None = None
         self._engine_lock = threading.RLock()
+        self._rpc_busy = False
         self.rpc_port = 0
         self.stream = StreamBuffer(getattr(cfg, "ui_trend_window_s", 60.0))
         self._threads: list[threading.Thread] = []
@@ -103,7 +108,12 @@ class IoDaemon:
         self.port = self._server.getsockname()[1]
         self._rpc_server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._rpc_server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._rpc_server.bind((self.host, 0))
+        wanted = (self._rpc_port_wanted if self._rpc_port_wanted is not None
+                  else self.port + 1)
+        try:
+            self._rpc_server.bind((self.host, wanted))
+        except OSError:
+            self._rpc_server.bind((self.host, 0))
         self._rpc_server.listen(1)
         self.rpc_port = self._rpc_server.getsockname()[1]
         self._threads = [
@@ -247,6 +257,7 @@ class IoDaemon:
             return {"ok": True, "result": self.stream}
         try:
             with self._engine_lock:
+                self._rpc_busy = True
                 attribute = getattr(self.engine, name)
                 result = attribute(*args, **kwargs) if callable(attribute) \
                     else attribute
@@ -254,6 +265,8 @@ class IoDaemon:
         except Exception as exc:
             return {"ok": False, "error": str(exc),
                     "type": type(exc).__name__}
+        finally:
+            self._rpc_busy = False
 
     def resume(self) -> None:
         self._safe_stopped = False
@@ -377,6 +390,9 @@ class IoDaemon:
         last_poll = 0.0
         while not self._stop.is_set():
             now = time.monotonic()
+            if self._rpc_busy:
+                self._stop.wait(0.05)
+                continue
             if now - last_poll >= self.poll_interval_s:
                 last_poll = now
                 try:
@@ -427,7 +443,8 @@ def main(argv: list[str] | None = None) -> int:
     daemon = IoDaemon(cfg, bus, port=args.port, read_only=args.read_only,
                       poll_interval_s=max(0.02, args.poll_ms / 1000.0))
     daemon.start()
-    print(f"alicatd listening on 127.0.0.1:{daemon.port}", flush=True)
+    print(f"alicatd listening on 127.0.0.1:{daemon.port} "
+          f"(rpc {daemon.rpc_port})", flush=True)
     try:
         while not daemon._stop.is_set():
             time.sleep(0.2)
