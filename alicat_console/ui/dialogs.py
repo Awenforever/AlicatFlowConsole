@@ -1387,6 +1387,12 @@ class SettingsDialog(QDialog):
         idx = self.failure_combo.findData(self.cfg.safety.on_failure)
         self.failure_combo.setCurrentIndex(max(0, idx))
 
+        self.crash_combo = FlatCombo()
+        self.crash_combo.addItem("归零并关阀（安全）", "zero")
+        self.crash_combo.addItem("只关阀，保持设定", "hold")
+        idx_crash = self.crash_combo.findData(getattr(self.cfg, "crash_policy", "zero"))
+        self.crash_combo.setCurrentIndex(max(0, idx_crash))
+
         self.poll_ms = QSpinBox()
         self.poll_ms.setRange(100, 10000)
         self.poll_ms.setSingleStep(50)
@@ -1411,6 +1417,7 @@ class SettingsDialog(QDialog):
         self.hard_shut.setCurrentIndex(0 if self.cfg.safety.hard_shut else 1)
 
         field(0, 0, "失败策略", self.failure_combo)
+        field(1, 0, "界面崩溃时", self.crash_combo)
         field(0, 2, "轮询间隔", self.poll_ms)
         field(1, 0, "斜坡时间", self.ramp)
         field(1, 2, "回读容差", self.tolerance)
@@ -1506,6 +1513,7 @@ class SettingsDialog(QDialog):
         new.devices = devices
         new.excel.mappings = mappings
         new.safety.on_failure = str(self.failure_combo.currentData() or "shut_all")
+        new.crash_policy = str(self.crash_combo.currentData() or "zero")
         new.safety.poll_interval_ms = self.poll_ms.value()
         new.safety.ramp_seconds = self.ramp.value()
         new.safety.verify_tolerance = self.tolerance.value()

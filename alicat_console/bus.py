@@ -32,6 +32,7 @@ class AlicatBus:
         self._device_by_id = {d.id: d for d in cfg.devices}
         # Set when a write reply was damaged but read-back confirmed the value.
         self.last_write_note = ""
+        self._streaming: set[str] = set()
 
     def connect(self) -> None:
         if self.connected:
@@ -227,6 +228,30 @@ class AlicatBus:
         self._check_write()
         t = self._transport(device)
         return t.transact(build_unit_select(device.unit_id, unit))
+
+    def start_stream(self, device: DeviceConfig) -> None:
+        """Put one unit into streaming mode (danger tier, always restored)."""
+        t = self._transport(device)
+        t.transact(f"{device.unit_id}@=@", retries=0)
+        self._streaming.add(device.id)
+
+    def stop_stream(self, device: DeviceConfig) -> None:
+        """Restore the unit id after streaming; safe to call twice."""
+        t = self._transport(device)
+        try:
+            t.transact(f"@@={device.unit_id}", retries=0)
+        except Exception:
+            # A second attempt costs nothing and is the only way back from a
+            # unit that is still addressed as @.
+            try:
+                t.transact(f"@@={device.unit_id}", retries=0)
+            except Exception:
+                raise
+        finally:
+            self._streaming.discard(device.id)
+
+    def streaming_devices(self) -> set[str]:
+        return set(self._streaming)
 
     def detect_setpoint_dialect(self, device: DeviceConfig) -> str:
         """Decide whether this unit takes a text setpoint or a raw count.

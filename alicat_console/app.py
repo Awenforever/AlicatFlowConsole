@@ -566,6 +566,9 @@ def _install_heartbeat(app) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Alicat multi-gas condition console")
     parser.add_argument("--demo", action="store_true", help="use simulated devices")
+    parser.add_argument("--stream-probe", nargs="?", const="",
+                        default=None, metavar="UNIT",
+                        help="try streaming mode on one unit (or all) and restore it")
     parser.add_argument("--read-only", action="store_true",
                         help="safety mode: poll/query only, never write setpoints")
     parser.add_argument("--control-port", type=int, default=0,
@@ -619,6 +622,11 @@ def main(argv: list[str] | None = None) -> int:
         return hover_verify_mode(args.config, args.hover_verify)
     if args.port_report:
         return port_report_mode(args.config, as_json=args.port_report_json)
+
+    if args.stream_probe is not None:
+        from .stream_probe import run as run_stream_probe
+
+        return run_stream_probe(args.config, args.stream_probe)
 
     if args.link_check_live:
         return link_check_live(args.config, args.output)
@@ -678,6 +686,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     window._instance_lock = lock
     _install_heartbeat(app)
+    from .config import app_data_dir as _data_dir
+
+    _marker = _data_dir() / "session.running"
+    _recovered = _marker.exists()
+    try:
+        _marker.write_text("running", encoding="utf-8")
+    except OSError:
+        _recovered = False
+    if _recovered:
+        window._recovered_run = True
     # The console is a full-desk tool: on a laptop panel the design width can
     # exceed the screen, and a window hanging off the edge looks broken.  Open
     # maximised so the window always matches what the screen actually offers.

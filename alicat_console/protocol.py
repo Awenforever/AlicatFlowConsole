@@ -279,6 +279,23 @@ def parse_frame(line: str, expected_unit: str | None = None,
     )
 
 
+def parse_stream_frame(line: str, unit_id: str,
+                       setpoint_index: int = 4) -> Frame:
+    """Parse a streaming frame.
+
+    In streaming mode the unit drops its address prefix, because only one
+    device may stream per port; the caller knows which unit it asked.
+    """
+    raw = (line or "").replace("\x00", "").replace("\r", " ")
+    raw = raw.replace("\n", " ").strip()
+    if not raw:
+        raise ProtocolError("空响应")
+    if not raw.split()[0].startswith(("+", "-", ".")) and not raw[:1].isdigit():
+        # a prefixed frame means the unit is still answering polls
+        raise FrameNoiseError(f"不是流式帧：{raw[:80]!r}")
+    return parse_frame(unit_id + " " + raw, unit_id, setpoint_index)
+
+
 def format_frame(unit_id: str, pressure: float, temperature: float,
                  volumetric: float, mass: float, setpoint: float,
                  gas: str, status: list[str] | None = None) -> str:

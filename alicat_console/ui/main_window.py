@@ -4370,6 +4370,21 @@ class MainWindow(QMainWindow):
         finally:
             self._syncing_chrome = False
 
+    def _announce_recovery(self) -> None:
+        """Tell the operator the last run ended badly, once."""
+        if not getattr(self, "_recovered_run", False):
+            return
+        self._recovered_run = False
+        message = "上次运行未正常退出，已重新接管设备；设定值请确认后再继续。"
+        try:
+            self._append_log("WARN", message)
+        except Exception:
+            pass
+        try:
+            self.show_toast(message, "warn", 8000)
+        except Exception:
+            pass
+
     def _dump_layout(self) -> None:
         """ALICAT_UI_DEBUG_LAYOUT=1 writes the grid's numbers to the log."""
         import os as _os
@@ -8692,6 +8707,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(400, self._balance_splitter)
         QTimer.singleShot(900, self._balance_splitter)
         QTimer.singleShot(4000, self._dump_layout)
+        QTimer.singleShot(1200, self._announce_recovery)
 
     def _restore_layout(self) -> None:
         """Saved window geometry and split ratio, or the first-run default.
@@ -9386,6 +9402,12 @@ class MainWindow(QMainWindow):
             self.experiment_stats.close()
             self.stop_worker()
             self.session.close()
+            try:
+                from ..config import app_data_dir
+
+                (app_data_dir() / "session.running").unlink(missing_ok=True)
+            except OSError:
+                pass
             event.accept()
             return
         if self.applying:
