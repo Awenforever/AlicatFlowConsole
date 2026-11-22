@@ -4,8 +4,8 @@ from __future__ import annotations
 import unittest
 
 from alicat_console.modbus import (
-    FloatPair, ModbusError, build_read, build_write, check_crc, crc16,
-    parse_read, parse_write, registers_to_float,
+    FloatPair, ModbusError, build_read, build_write, build_write_multiple, check_crc, crc16,
+    parse_read, parse_write, parse_write_multiple, registers_to_float,
 )
 
 
@@ -48,6 +48,20 @@ class ResponseTests(unittest.TestCase):
     def test_short_reply_is_rejected(self):
         with self.assertRaises(ModbusError):
             parse_read(with_crc(bytes((0x01, 0x03, 0x04, 0x00))), 1, 2)
+
+    def test_write_multiple_reply_must_echo(self):
+        frame = with_crc(bytes((0x01, 0x10, 0x03, 0xE8, 0x00, 0x02)))
+        parse_write_multiple(frame, 1, 0x03E8, 2)
+        bad = with_crc(bytes((0x01, 0x10, 0x03, 0xE8, 0x00, 0x01)))
+        with self.assertRaises(ModbusError):
+            parse_write_multiple(bad, 1, 0x03E8, 2)
+
+    def test_write_multiple_builds_a_float_pair(self):
+        high, low = FloatPair.from_value(12.5).registers()
+        frame = build_write_multiple(1, 0x03F1, [high, low])
+        self.assertEqual(frame[1], 0x10)
+        self.assertEqual(frame[6], 4)
+        check_crc(frame)
 
     def test_write_reply_must_echo(self):
         frame = with_crc(bytes((0x01, 0x06, 0x03, 0xE8, 0x13, 0x88)))
