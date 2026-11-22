@@ -1267,7 +1267,7 @@ class DeviceCellDelegate(QStyledItemDelegate):
             editor.setStyleSheet(
                 "QLineEdit#cellEditor {"
                 " font-size:12px; font-weight:600;"
-                " font-family:'Cascadia Mono','Consolas',monospace;"
+                " font-family:'SF Mono','Cascadia Mono','Consolas',monospace;"
                 " color:#182235; background:#FFFFFF;"
                 " border:1px solid #316CF4; border-radius:4px;"
                 " padding:0 5px;"
@@ -2239,7 +2239,7 @@ class SetpointInput(QLineEdit):
         self.setToolTip("输入后 Enter 确认")
         self.setStyleSheet(
             "QLineEdit#setpointInput {"
-            " font-size:11px; font-family:'Cascadia Mono','Consolas',monospace;"
+            " font-size:11px; font-family:'SF Mono','Cascadia Mono','Consolas',monospace;"
             " color:#101828; background:#FFFFFF;"
             " border:1px solid rgba(185,198,216,0.75); border-radius:6px;"
             " padding:2px 5px;"
@@ -2405,7 +2405,7 @@ class SetpointEditor(QWidget):
             "QLineEdit#setpointInput {"
             f" font-size:{'13px' if self._plain else '15.5px'};"
             " font-weight:600;"
-            " font-family:'Cascadia Mono','Consolas',monospace;"
+            " font-family:'SF Mono','Cascadia Mono','Consolas',monospace;"
             f" color:{ink}; background:transparent; border:none; padding:0; }}"
             "QLineEdit#setpointInput:focus {"
             " background:transparent; border:none; padding:0;"
@@ -2946,7 +2946,7 @@ class DeviceCard(QFrame):
         self.actual = QLabel("—")
         self.actual.setStyleSheet(
             f"font-size:22px; font-weight:600; color:{self.color};"
-            " font-family:'Cascadia Mono','Consolas',monospace;"
+            " font-family:'SF Mono','Cascadia Mono','Consolas',monospace;"
         )
         self.unit = QLabel(self.display_unit())
         self.unit.setStyleSheet("font-size:11.2px; color:#667085;")
@@ -3036,7 +3036,7 @@ class DeviceCard(QFrame):
         self.setpoint_box.input.setStyleSheet(
             "QLineEdit#setpointInput {"
             " font-size:15.5px; font-weight:600;"
-            " font-family:'Cascadia Mono','Consolas',monospace;"
+            " font-family:'SF Mono','Cascadia Mono','Consolas',monospace;"
             " color:#182235; background:transparent; border:none; padding:0; }"
             "QLineEdit#setpointInput:focus {"
             " background:transparent; border:none; padding:0;"
@@ -3622,7 +3622,7 @@ class DeviceCard(QFrame):
                 "QLineEdit#setpointInput {"
                 f" font-size:{m.font(m.setpoint_font, 1.0)}px;"
                 " font-weight:600;"
-                " font-family:'Cascadia Mono','Consolas',monospace;"
+                " font-family:'SF Mono','Cascadia Mono','Consolas',monospace;"
                 " color:#182235; background:transparent; border:none;"
                 " padding:0; }"
                 "QLineEdit#setpointInput:focus { background:transparent;"
@@ -3653,7 +3653,7 @@ class DeviceCard(QFrame):
             actual.setStyleSheet(
                 f"font-size:{m.font(m.actual_font, 1.0)}px; font-weight:600;"
                 f" color:{getattr(self, '_actual_color', self.color)};"
-                " font-family:'Cascadia Mono','Consolas',monospace;")
+                " font-family:'SF Mono','Cascadia Mono','Consolas',monospace;")
         unit = get("unit")
         if unit is not None:
             unit.setStyleSheet(
@@ -4222,7 +4222,7 @@ class DeviceCard(QFrame):
             self._actual_color = actual_color
             self.actual.setStyleSheet(
                 f"font-size:22px; font-weight:600; color:{actual_color};"
-                " font-family:'Cascadia Mono','Consolas',monospace;"
+                " font-family:'SF Mono','Cascadia Mono','Consolas',monospace;"
             )
         self.temp_label.setText(
             f"{_fmt(state.temperature, 1)} °C"

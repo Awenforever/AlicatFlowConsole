@@ -438,6 +438,8 @@ class SettingsDialog(MacDialog):
         layout.addWidget(self.stack, 1)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.apply_btn = buttons.addButton("应用", QDialogButtonBox.ApplyRole)
+        self.apply_btn.clicked.connect(self.apply_changes)
         buttons.button(QDialogButtonBox.Ok).setText("保存")
         buttons.button(QDialogButtonBox.Cancel).setText("取消")
         buttons.accepted.connect(self.accept)
@@ -464,7 +466,7 @@ class SettingsDialog(MacDialog):
             QLabel#cardHint { font-size: 11px; color: #98A2B3; }
             QLabel#fieldLabel { font-size: 11.5px; color: #475467; }
             QLabel#readbackValue {
-                font-family: 'Cascadia Mono', 'Consolas', monospace;
+                font-family: 'SF Mono', 'Cascadia Mono', 'Consolas', monospace;
                 font-size: 12.5px; font-weight: 600; color: #1D2939;
             }
             QFrame#dashboardStrip {
@@ -1459,20 +1461,34 @@ class SettingsDialog(MacDialog):
         return w
 
     # ------------------------------------------------------------------
-    def accept(self) -> None:
+    def _save(self) -> bool:
         try:
             new = self._collect()
         except Exception as exc:
             QMessageBox.critical(self, "设置错误", f"无法读取输入：{exc}")
-            return
+            return False
         errors, _ = validate_config(new)
         if errors:
             QMessageBox.critical(self, "设置校验失败", "\n".join(errors[:10]))
-            return
+            return False
         self.cfg = new
         save_config(self.cfg)
         self.updated = True
-        super().accept()
+        return True
+
+    def apply_changes(self) -> None:
+        """Save and stay open, so switching tabs no longer loses edits."""
+        if not self._save():
+            return
+        button = getattr(self, "apply_btn", None)
+        if button is None:
+            return
+        button.setText("已应用")
+        QTimer.singleShot(1200, lambda: button.setText("应用"))
+
+    def accept(self) -> None:
+        if self._save():
+            super().accept()
 
     def _collect(self) -> AppConfig:
         ports: list[PortConfig] = []
@@ -2128,6 +2144,11 @@ class DeviceScanDialog(MacDialog):
 
         layout = QVBoxLayout(self)
         top = QHBoxLayout()
+        top.setSpacing(10)
+        self.progress = QLabel("准备扫描…")
+        self.progress.setStyleSheet(
+            "font-size:13px; font-weight:600; color:#175CD3;")
+        top.addWidget(self.progress, 1)
         self.title = QLabel("可直接扫描，不需要先连接设备")
         # The macOS chrome already shows the window title; a second big
         # heading inside the body would repeat it.
@@ -2163,9 +2184,6 @@ class DeviceScanDialog(MacDialog):
         help_label.setStyleSheet("font-size:10.5px; color:#475467;")
         help_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
 
-        self.progress = QLabel("准备扫描…")
-        self.progress.setStyleSheet("font-size:13px; font-weight:600; color:#175CD3;")
-        layout.addWidget(self.progress)
         self.scan_bar = QProgressBar()
         self.scan_bar.setRange(0, 0)
         self.scan_bar.setTextVisible(False)
@@ -2179,6 +2197,8 @@ class DeviceScanDialog(MacDialog):
         self._scan_timer.timeout.connect(self._pulse_scan_status)
 
         self.table = QTableWidget(0, len(self.HEADERS))
+        # The operator's rule for this table: rows only, no vertical rules.
+        self.table.setShowGrid(False)
         self.table.setHorizontalHeaderLabels(self.HEADERS)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -2216,14 +2236,9 @@ class DeviceScanDialog(MacDialog):
         QTimer.singleShot(30, self.rescan)
         QTimer.singleShot(0, self._position_header_check)
 
-    def showEvent(self, event) -> None:
-        super().showEvent(event)
-        QTimer.singleShot(0, self._position_header_check)
-
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
-        from PySide6.QtCore import QTimer
-
+        QTimer.singleShot(0, self._position_header_check)
         QTimer.singleShot(0, lambda: self.setWindowOpacity(1.0))
 
     def exec(self) -> int:  # noqa: N802 - Qt API

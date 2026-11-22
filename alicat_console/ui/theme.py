@@ -269,7 +269,7 @@ POPUP_STYLE = """
     }
 """ + TOOLTIP_QSS
 
-GLASS_STYLE = """    * { font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; }
+GLASS_STYLE = """    * { font-family: "Inter", "SF Pro Text", "Segoe UI Variable", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; }
     QMainWindow { background: #F5F7FA; }
     QWidget#root { background: #F5F7FA; }
 
@@ -278,7 +278,7 @@ GLASS_STYLE = """    * { font-family: "Microsoft YaHei UI", "Microsoft YaHei", s
     }
     QLabel#appTitle {
         color: #162236; font-size: 21px; font-weight: 700;
-        font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+        font-family: "Inter", "SF Pro Text", "Segoe UI Variable", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     }
     QLabel#appVersion { color: #98A2B3; font-size: 10px; font-weight: 500; }
     QLabel#appSubtitle { color: #64748B; font-size: 10.5px; }
@@ -295,7 +295,7 @@ GLASS_STYLE = """    * { font-family: "Microsoft YaHei UI", "Microsoft YaHei", s
         background: transparent; border: 1px solid transparent;
         border-radius: 9px; padding: 4px 11px; color: #344054;
         font-size: 13px; font-weight: 500;
-        font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+        font-family: "Inter", "SF Pro Text", "Segoe UI Variable", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     }
     QToolButton:hover { background: #F5F8FC; border-color: #EDF1F6; }
     QToolButton:pressed { background: #EAF0F8; }
@@ -385,12 +385,12 @@ GLASS_STYLE = """    * { font-family: "Microsoft YaHei UI", "Microsoft YaHei", s
     }
     QLabel#logTime {
         color: #667085; font-size: 10.8px;
-        font-family: "Cascadia Mono", Consolas, monospace;
+        font-family: "SF Mono", "Cascadia Mono", Consolas, monospace;
     }
     QLabel#logBadge { border-radius: 7px; font-size: 10px; font-weight: 600; }
     QLabel#logMessage {
         color: #344054; font-size: 12.6px;
-        font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+        font-family: "Inter", "SF Pro Text", "Segoe UI Variable", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     }
     QToolButton#logTab {
         background: #F6F8FB; border: none;
@@ -426,40 +426,40 @@ GLASS_STYLE = """    * { font-family: "Microsoft YaHei UI", "Microsoft YaHei", s
     }
     QLabel#statusText {
         color: #4B5A6D; font-size: 11px; font-weight: 500;
-        font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+        font-family: "Inter", "SF Pro Text", "Segoe UI Variable", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     }
     /* One size and family for every footer item; weight and colour still
        carry the hierarchy (title bold, pills tinted). */
     QLabel#statusStrong {
         color: #15233A; font-size: 11px; font-weight: 700;
-        font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+        font-family: "Inter", "SF Pro Text", "Segoe UI Variable", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     }
     QLabel#statusMixPill {
         background: #E9F8EF; color: #067647; border-radius: 9px;
         padding: 3px 9px; font-size: 11px; font-weight: 600;
-        font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+        font-family: "Inter", "SF Pro Text", "Segoe UI Variable", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     }
     QLabel#statusPill {
         background: #F2F4F7; color: #475467; border-radius: 8px;
         padding: 3px 9px; font-size: 11px; font-weight: 500;
-        font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+        font-family: "Inter", "SF Pro Text", "Segoe UI Variable", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     }
     QFrame#statusPillBox {
         background: #F2F4F7; border-radius: 8px; border: none;
     }
     QLabel#statusValue {
         color: #344054; font-size: 11px; font-weight: 600;
-        font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+        font-family: "Inter", "SF Pro Text", "Segoe UI Variable", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     }
     QLabel#statusPillText {
         background: transparent; color: #475467;
         font-size: 11px; font-weight: 500;
-        font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+        font-family: "Inter", "SF Pro Text", "Segoe UI Variable", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     }
     QLabel#statusPillStrong {
         background: #EFF4FF; color: #1D4ED8; border-radius: 8px;
         padding: 3px 9px; font-size: 11px; font-weight: 600;
-        font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+        font-family: "Inter", "SF Pro Text", "Segoe UI Variable", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     }    QLabel#statusModePill {
         background: transparent; color: #475467;
         padding: 0; font-size: 11px; font-weight: 600;

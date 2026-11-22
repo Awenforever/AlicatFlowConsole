@@ -893,7 +893,7 @@ def _style_dialog() -> str:
             }
             QLabel#tileCaption { font-size: 11px; color: #98A2B3; }
             QLabel#tileValue {
-                font-family: 'Cascadia Mono', 'Consolas', monospace;
+                font-family: 'SF Mono', 'Cascadia Mono', 'Consolas', monospace;
                 font-size: 15px; font-weight: 600; color: #1D2939;
             }
             QLabel#dlgError { font-size: 11.5px; color: #C0322F; }

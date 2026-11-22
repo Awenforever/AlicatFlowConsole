@@ -6,14 +6,16 @@ from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel,
                                QSizeGrip, QVBoxLayout, QWidget)
 
-LIGHTS = (("#FF5F57", "close"), ("#FEBC2E", "min"), ("#28C840", "zoom"))
+# Auxiliary windows on macOS carry a single close light; minimise and zoom
+# belong to the main window and here they operated on the parent instead.
+LIGHTS = (("#FF5F57", "close"),)
 
 
 class _Lights(QWidget):
     def __init__(self, dialog: QDialog, parent=None):
         super().__init__(parent)
         self._dialog = dialog
-        self.setFixedSize(58, 16)
+        self.setFixedSize(18, 16)
         self.setCursor(Qt.PointingHandCursor)
 
     def paintEvent(self, _event) -> None:
@@ -27,11 +29,7 @@ class _Lights(QWidget):
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
         if event.button() != Qt.LeftButton:
             return
-        index = event.position().x() // 20
-        if index == 0:
-            self._dialog.reject()
-        elif index == 1:
-            self._dialog.showMinimized()
+        self._dialog.reject()
 
 
 class MacTitleBar(QWidget):

@@ -64,6 +64,15 @@ def install_macos_like_font() -> str:
     return latin or cjk
 
 
+def mono_family() -> str:
+    """Best available monospace face, macOS-first."""
+    available = _available()
+    for name in ("SF Mono", "JetBrains Mono", "Cascadia Mono", "Consolas"):
+        if name in available:
+            return name
+    return "Consolas"
+
+
 def install_chinese_font() -> str:
     """Backwards-compatible name used by the app entry points."""
     return install_macos_like_font()

@@ -86,7 +86,9 @@ QTabBar { qproperty-drawBase: 0; }
 
 
 def _mono_font(size: int = 11) -> QFont:
-    font = QFont("Cascadia Mono")
+    from .fonts import mono_family
+
+    font = QFont(mono_family())
     font.setStyleHint(QFont.Monospace)
     font.setPixelSize(size)
     return font

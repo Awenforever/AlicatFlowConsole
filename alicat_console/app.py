@@ -39,7 +39,7 @@ APP_STYLE = """
     }
     QTextEdit#logView {
         background: rgba(255,255,255,0.62); color: #344054; border-radius: 12px;
-        font-family: Consolas, "Cascadia Mono", monospace; font-size: 10.5px;
+        font-family: "SF Mono", "Cascadia Mono", Consolas, monospace; font-size: 10.5px;
     }
     QPushButton {
         background: #ffffff; border: 1px solid #d0d5dd; border-radius: 6px;
