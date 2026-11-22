@@ -4418,22 +4418,16 @@ class MainWindow(QMainWindow):
             "QLabel#titleBarSubtitle { color:#98A2B3; font-size:11px; }")
 
     def _toggle_maximized(self) -> None:
-        # Maximise to the *work area*, not to the raw screen: shell docks
-        # (MyDockFinder and friends) publish a smaller available geometry and
-        # every native window respects it.
-        screen = self.screen() or QGuiApplication.primaryScreen()
-        available = screen.availableGeometry() if screen else None
-        if getattr(self, "_custom_max", False):
-            self._custom_max = False
-            if getattr(self, "_pre_max_rect", None) is not None:
-                self.setGeometry(self._pre_max_rect)
+        # Native maximise: Windows keeps the window in the maximised state and
+        # places it below the shell dock's top bar once the window has been
+        # shown.  Custom geometry left the window "normal" (rounded corners,
+        # and shell decorations reappeared).
+        if self.isMaximized():
+            self.showNormal()
             if getattr(self, "_title_bar", None) is not None:
                 self._title_bar.set_maximized(False)
-            return
-        if available is not None:
-            self._pre_max_rect = self.geometry()
-            self._custom_max = True
-            self.setGeometry(available)
+        else:
+            self.showMaximized()
             if getattr(self, "_title_bar", None) is not None:
                 self._title_bar.set_maximized(True)
 

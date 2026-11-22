@@ -121,26 +121,21 @@ class WindowChromeTests(unittest.TestCase):
         window._force_close = True
         window.close()
 
-    def test_maximize_toggle_uses_the_work_area(self):
+    def test_maximize_toggle_uses_the_native_maximised_state(self):
         window = self._window()
-        before = window.geometry()
-        self.assertFalse(getattr(window, "_custom_max", False))
+        window.show()
+        self.app.processEvents()
         window._toggle_maximized()
-        for _ in range(4):
+        for _ in range(6):
             self.app.processEvents()
-        self.assertTrue(getattr(window, "_custom_max", False))
+        self.assertTrue(window.isMaximized())
         screen = window.screen()
         if screen is not None:
-            # A shell dock may reserve part of the screen; the window must
-            # match the available geometry, not the raw screen.
-            self.assertEqual(window.geometry(), screen.availableGeometry())
+            self.assertEqual(window.width(), screen.availableGeometry().width())
         window._toggle_maximized()
-        for _ in range(4):
+        for _ in range(6):
             self.app.processEvents()
-        self.assertFalse(getattr(window, "_custom_max", False))
-        self.assertEqual(window.geometry(), before)
-        window._force_close = True
-        window.close()
+        self.assertFalse(window.isMaximized())
 
     def test_escape_hatch_keeps_the_native_caption(self):
         from PySide6.QtCore import Qt

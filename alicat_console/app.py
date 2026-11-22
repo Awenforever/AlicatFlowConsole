@@ -362,7 +362,7 @@ def hover_verify_mode(config_file, out_dir) -> int:
     cfg = load_config(config_file)
     window = MainWindow(cfg, demo=False)
     window.show()
-    window.maximize_to_work_area()
+    window.showMaximized()
     target_dir = Path(out_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     entries: list[dict] = []
@@ -443,7 +443,7 @@ def screenshot_mode(config_file, path, delay_ms, demo=False, size=None):
         window.resize(*size)
     else:
         window.show()
-        window.maximize_to_work_area()
+        window.showMaximized()
     state = {"code": 1}
 
     def grab():
@@ -890,7 +890,7 @@ def main(argv: list[str] | None = None) -> int:
     # exceed the screen, and a window hanging off the edge looks broken.  Open
     # maximised so the window always matches what the screen actually offers.
     window.show()
-    window.maximize_to_work_area()
+    window.showMaximized()
     if args.control_port:
         # Loopback only, and the writes go through this very window's link.
         # A failure here must never take the window down with it.
