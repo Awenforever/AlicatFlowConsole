@@ -2569,7 +2569,6 @@ class DeviceCard(QFrame):
         self.source_btn.setAutoRaise(True)
         self.source_btn.setFixedSize(20, 20)
         self.source_btn.setIconSize(QSize(15, 15))
-        self.source_btn.setIconSize(QSize(15, 15))
         self.source_btn.setFocusPolicy(Qt.NoFocus)
         self.source_btn.setCursor(Qt.PointingHandCursor)
         self.source_btn.setToolTip("选择来源列（可拖到表格列上直接关联）")
@@ -3601,7 +3600,9 @@ class DeviceCard(QFrame):
                 f" font-size:{m.font(m.badge_font, 1.0)}px; font-weight:600;")
         drag = get("drag_handle")
         if drag is not None:
-            drag.set_scale(m.drag_handle / 18.0)
+            # Same box as the settings/source buttons: the grip used its own
+            # 18 px base and read as four pixels shorter at large scales.
+            drag.set_scale(m.action_btn / 18.0)
         for name in ("settings_btn", "source_btn"):
             button = get(name)
             if button is not None:
@@ -5255,10 +5256,30 @@ class MainWindow(QMainWindow):
         if getattr(self.cfg, "ui_view_mode_manual", False):
             # The operator chose this view; width alone must not undo it.
             return
+        if (self.cfg.ui_view_mode == "grid"
+                and not getattr(self.cfg, "ui_view_mode_manual", False)
+                and self._grid_cannot_fit_two_rows()):
+            self._set_view_mode("list", adjust_width=False)
+            return
         if self.cfg.ui_view_mode == "list" and width < self.GRID_AUTO_WIDTH:
             self._set_view_mode("grid", adjust_width=False)
         elif self.cfg.ui_view_mode == "grid" and width > self.LIST_AUTO_WIDTH:
             self._set_view_mode("list", adjust_width=False)
+
+    def _grid_cannot_fit_two_rows(self) -> bool:
+        """True when the panel is too short for a second row of tiles."""
+        board = getattr(self, "card_board", None)
+        if board is None or len(board.cards) <= 2:
+            return False
+        scroll = board.parentWidget()
+        while scroll is not None and not isinstance(scroll, QScrollArea):
+            scroll = scroll.parentWidget()
+        if scroll is None:
+            return False
+        budget = max(1, board._budget_width())
+        cell = min((budget - board.GRID_GAP) / 2.0, board.MAX_CELL_W)
+        tile = cell * board.DESIGN_H / board.DESIGN_W
+        return 2 * tile + board.GRID_GAP > scroll.viewport().height()
 
     def _update_panel_controls(self, width: int) -> None:
         # Keep the filter row usable when the panel is intentionally narrow.

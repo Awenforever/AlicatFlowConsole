@@ -242,7 +242,7 @@ class ExcelFileDialog(MacDialog):
             if not path.is_dir():
                 continue
             seen.add(raw)
-            item = QListWidgetItem(icon("folder", self.QUICK_ICON, 16), label)
+            item = QListWidgetItem(icon("folder_mac", self.QUICK_ICON, 18), label)
             item.setData(Qt.UserRole, str(path))
             item.setToolTip(str(path))
             self.quick.addItem(item)
@@ -264,7 +264,7 @@ class ExcelFileDialog(MacDialog):
                 label = f"{name} ({drive})"
             else:
                 label = name
-            item = QListWidgetItem(icon("drive", self.DRIVE_ICON, 16), label)
+            item = QListWidgetItem(icon("drive_mac", self.DRIVE_ICON, 18), label)
             item.setData(Qt.UserRole, root)
             item.setToolTip(f"{label} · {volume.bytesAvailable() // (1024 ** 3)} GB 可用")
             self.quick.addItem(item)
@@ -312,12 +312,12 @@ class ExcelFileDialog(MacDialog):
                 if not every and suffix not in (".xlsx", ".xlsm"):
                     continue
             if is_dir:
-                glyph, color = "folder", self.QUICK_ICON
+                glyph, color, size = "folder_mac", self.QUICK_ICON, 18
             elif suffix in (".xlsx", ".xlsm"):
-                glyph, color = "excel", "#12B76A"
+                glyph, color, size = "excel", "#12B76A", 18
             else:
-                glyph, color = "file", "#98A2B3"
-            item = QListWidgetItem(icon(glyph, color, 16), entry.name)
+                glyph, color, size = "file_mac", "#98A2B3", 18
+            item = QListWidgetItem(icon(glyph, color, size), entry.name)
             item.setData(Qt.UserRole, str(entry))
             item.setData(Qt.UserRole + 1, is_dir)
             self.files.addItem(item)
