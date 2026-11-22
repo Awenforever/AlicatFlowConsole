@@ -8677,6 +8677,11 @@ class MainWindow(QMainWindow):
             return
         if getattr(self, "_settings_dialog", None) is not None:
             return
+        if not self.isVisible():
+            return
+        from PySide6.QtGui import QGuiApplication
+        if QGuiApplication.platformName() == "offscreen":
+            return
         try:
             dialog = SettingsDialog(
                 self.cfg, self._available_columns, self,
@@ -8691,6 +8696,11 @@ class MainWindow(QMainWindow):
 
     def _prebuild_device_dialog(self) -> None:
         if getattr(self, "_prebuilt_device", None) is not None:
+            return
+        if not self.isVisible():
+            return
+        from PySide6.QtGui import QGuiApplication
+        if QGuiApplication.platformName() == "offscreen":
             return
         device = self.cfg.devices[0] if self.cfg.devices else None
         if device is None:
