@@ -5263,15 +5263,25 @@ class MainWindow(QMainWindow):
             self._panel_view_timer.start()
             return
         width = self._panel_width()
-        if width <= 0:
+        # Before the first layout the panel reports a near-zero width, and the
+        # width rule then "corrects" a saved list view to grid at startup.
+        if width < 200:
             return
         self._update_panel_controls(width)
         self._fit_timer.start()
         # Falling back to the list when the height cannot hold two rows is not
-        # a preference: it applies even to a manually chosen grid.
+        # a preference.  The return trip needs a dead band, otherwise a window
+        # sitting exactly on the threshold flips back and forth on every pixel.
+        if (self.cfg.ui_view_mode == "list"
+                and getattr(self, "_auto_list_for_height", False)
+                and self._grid_fits_with_margin()):
+            self._auto_list_for_height = False
+            self._set_view_mode("grid", adjust_width=False, auto=True)
+            return
         if (self.cfg.ui_view_mode == "grid"
                 and self._grid_cannot_fit_two_rows()):
-            self._set_view_mode("list", adjust_width=False)
+            self._auto_list_for_height = True
+            self._set_view_mode("list", adjust_width=False, auto=True)
             return
         if getattr(self.cfg, "ui_view_mode_manual", False):
             # The operator chose this view; width alone must not undo it.
@@ -5281,20 +5291,28 @@ class MainWindow(QMainWindow):
         elif self.cfg.ui_view_mode == "grid" and width > self.LIST_AUTO_WIDTH:
             self._set_view_mode("list", adjust_width=False)
 
-    def _grid_cannot_fit_two_rows(self) -> bool:
-        """True when the panel is too short for a second row of tiles."""
+    HEIGHT_HYSTERESIS = 28
+
+    def _grid_height_room(self) -> float:
+        """Pixels left over when two rows are laid out (negative = too tall)."""
         board = getattr(self, "card_board", None)
         if board is None or len(board.cards) <= 2:
-            return False
+            return 10_000.0
         scroll = board.parentWidget()
         while scroll is not None and not isinstance(scroll, QScrollArea):
             scroll = scroll.parentWidget()
         if scroll is None:
-            return False
+            return 10_000.0
         budget = max(1, board._budget_width())
         cell = min((budget - board.GRID_GAP) / 2.0, board.MAX_CELL_W)
         tile = cell * board.DESIGN_H / board.DESIGN_W
-        return 2 * tile + board.GRID_GAP > scroll.viewport().height()
+        return scroll.viewport().height() - (2 * tile + board.GRID_GAP)
+
+    def _grid_cannot_fit_two_rows(self) -> bool:
+        return self._grid_height_room() < 0
+
+    def _grid_fits_with_margin(self) -> bool:
+        return self._grid_height_room() > self.HEIGHT_HYSTERESIS
 
     def _update_panel_controls(self, width: int) -> None:
         # Keep the filter row usable when the panel is intentionally narrow.
@@ -5318,8 +5336,11 @@ class MainWindow(QMainWindow):
             self._set_view_mode("list", adjust_width=False)
 
     def _set_view_mode(self, mode: str, adjust_width: bool = False,
-                       persist: bool = True) -> None:
+                       persist: bool = True, auto: bool = False) -> None:
         mode = "grid" if mode == "grid" else "list"
+        if not auto:
+            # A deliberate choice clears the automatic-fallback state.
+            self._auto_list_for_height = False
         changed = mode != self.cfg.ui_view_mode
         if changed:
             self.cfg.ui_view_mode = mode
@@ -8894,7 +8915,10 @@ class MainWindow(QMainWindow):
             self._split_balanced_width = self.main_split.width()
             return
         self.resize(self.minimumSize())
-        if getattr(self.cfg, "ui_view_mode", "list") != "grid":
+        # First launch defaults to the grid, but a saved *manual* choice must
+        # win: the operator explicitly picked the list and it has to come back.
+        if (getattr(self.cfg, "ui_view_mode", "list") != "grid"
+                and not getattr(self.cfg, "ui_view_mode_manual", False)):
             self._set_view_mode("grid", persist=False)
     def show_help(self) -> None:
         from .help_dialog import HelpDialog
