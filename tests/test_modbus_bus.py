@@ -113,6 +113,19 @@ class ModbusBusTests(unittest.TestCase):
                     | self.transport.registers[1004])
         self.assertEqual(argument, 1)
 
+    def test_set_units_uses_the_reading_offset_and_code(self):
+        self.bus.set_units(self.device, "SCCM")
+        command_id = ((self.transport.registers[1001] << 16)
+                      | self.transport.registers[1002])
+        argument = ((self.transport.registers[1003] << 16)
+                    | self.transport.registers[1004])
+        self.assertEqual(command_id, 65300 + 7)   # mass flow reading
+        self.assertEqual(argument, 12)            # Appendix B: SCCM
+
+    def test_unknown_unit_is_rejected(self):
+        with self.assertRaises(Exception):
+            self.bus.set_units(self.device, "BANANAS")
+
     def test_read_only_refuses_writes(self):
         self.bus.set_read_only(True)
         with self.assertRaises(Exception):

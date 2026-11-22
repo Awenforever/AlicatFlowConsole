@@ -35,8 +35,8 @@ type（+0）、source（+1）、min（+2..3）、max（+4..5）、units（+10）
 ## 代码现状
 
 - 已实现：`alicat_console/modbus.py`（CRC16、FC03/FC06/FC16 组帧与校验、float 编解码，11 项测试）；`alicat_console/modbus_bus.py`（优化读数块轮询、Reading 类型映射、float 设定值、Hold Valve/Tare 命令、固件/序列号读取）；`bus_select.make_bus` 按端口协议选择；设置页串口表新增“协议”列。
-- 待做（离线可做）：`set_gas`（附录 D 气体编号表 + 旧式寄存器）、`set_units`（命令 65300+读数偏移）、`scan` 的 Modbus 从站扫描、混合协议总线。
- - 待做（必须台架）：只读读 1202 起 40 个寄存器核对 Reading 类型映射；写设定值/关阀验证。
+- 已完成（离线）：`scan`（A–Z 从站扫描）、`set_units`（命令 65300+读数偏移，流/压力单位码取自附录 B）。
+- 待做（必须台架）：只读读 1202 起 40 个寄存器核对 Reading 类型映射；写设定值/关阀/改单位验证；`set_gas` 需要先读设备侧气体编号表确认映射（写错会改标定气体），属于台架项。
 - 安全：写设定值与关阀属于真实动作，接入 Engine 前必须先在台架只读验证读数块与 Reading 类型映射。
 
 
