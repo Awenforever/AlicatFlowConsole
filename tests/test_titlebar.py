@@ -108,17 +108,24 @@ class WindowChromeTests(unittest.TestCase):
         window._force_close = True
         window.close()
 
-    def test_maximize_toggle_changes_window_state(self):
+    def test_maximize_toggle_uses_the_work_area(self):
         window = self._window()
-        self.assertFalse(window.isMaximized())
+        before = window.geometry()
+        self.assertFalse(getattr(window, "_custom_max", False))
         window._toggle_maximized()
         for _ in range(4):
             self.app.processEvents()
-        self.assertTrue(window.isMaximized())
+        self.assertTrue(getattr(window, "_custom_max", False))
+        screen = window.screen()
+        if screen is not None:
+            # A shell dock may reserve part of the screen; the window must
+            # match the available geometry, not the raw screen.
+            self.assertEqual(window.geometry(), screen.availableGeometry())
         window._toggle_maximized()
         for _ in range(4):
             self.app.processEvents()
-        self.assertFalse(window.isMaximized())
+        self.assertFalse(getattr(window, "_custom_max", False))
+        self.assertEqual(window.geometry(), before)
         window._force_close = True
         window.close()
 
