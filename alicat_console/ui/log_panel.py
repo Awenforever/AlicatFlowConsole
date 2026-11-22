@@ -82,6 +82,9 @@ class LogPanel(QFrame):
         super().__init__(parent)
         self.setObjectName("logPanel")
         self.entries: list[LogEntry] = []
+        self._counts = {"ALL": 0, "COND": 0, "INFO": 0, "WARN": 0, "ERROR": 0}
+        self._tabs_state = None
+        self._styled_filter = None
         self._row_widgets: list[QWidget] = []
         self._entry_widgets: dict[int, QWidget] = {}
         self.filter = "ALL"
@@ -214,7 +217,11 @@ class LogPanel(QFrame):
         self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._content = QWidget()
         self._content.setObjectName("logContent")
-        self._content.setStyleSheet("QWidget#logContent { background:#FFFFFF; }")
+        self._content.setStyleSheet(
+            "QWidget#logContent { background:#FFFFFF; }"
+            "QFrame#logRow { background:transparent; border:none; }"
+            "QFrame#logRow:hover { background:#F8FAFC; }"
+        )
         self._rows = QVBoxLayout(self._content)
         self._rows.setContentsMargins(0, 0, 0, 0)
         self._rows.setSpacing(0)
@@ -244,6 +251,9 @@ class LogPanel(QFrame):
         )
         entry = LogEntry(stamp, level, message, success)
         self.entries.append(entry)
+        self._counts["ALL"] += 1
+        if level in self._counts:
+            self._counts[level] += 1
         if len(self.entries) > self.max_entries:
             dropped = self.entries[:-self.max_entries]
             self.entries = self.entries[-self.max_entries:]
@@ -251,6 +261,9 @@ class LogPanel(QFrame):
             # every new line cost a full 1000-row re-render once the cap was
             # reached, which is what made the level chips feel stuck.
             for old in dropped:
+                self._counts["ALL"] -= 1
+                if old.level in self._counts:
+                    self._counts[old.level] -= 1
                 self._drop_row(old)
             trimmed = False
         else:
@@ -417,10 +430,7 @@ class LogPanel(QFrame):
         row.setObjectName("logRow")
         row.setFrameShape(QFrame.NoFrame)
         row.setLineWidth(0)
-        row.setStyleSheet(
-            "QFrame#logRow { background:transparent; border:none; }"
-            "QFrame#logRow:hover { background:#F8FAFC; }"
-        )
+
         raw = self._display_message(entry)
         message = QLabel(raw)
         message.setObjectName("logMessage")
@@ -572,33 +582,38 @@ class LogPanel(QFrame):
             QTimer.singleShot(0, self._scroll_to_bottom)
 
     def _update_tabs(self) -> None:
-        counts = {
-            "ALL": len(self.entries), "COND": 0, "INFO": 0,
-            "WARN": 0, "ERROR": 0,
-        }
-        for entry in self.entries:
-            if entry.level in counts:
-                counts[entry.level] += 1
+        counts = self._counts
         labels = {
             "ALL": "全部", "COND": "工况", "INFO": "信息",
             "WARN": "告警", "ERROR": "错误",
         }
+        state = (self.filter, tuple(counts[key] for key in labels))
+        if state == self._tabs_state:
+            return
+        self._tabs_state = state
+        restyle = self._styled_filter != self.filter
+        self._styled_filter = self.filter
         for key, button in self.tab_buttons.items():
-            button.setText(f"{labels[key]} {counts[key]}")
+            text = f"{labels[key]} {counts[key]}"
+            if button.text() != text:
+                button.setText(text)
             button.setToolTip("")
             button.setChecked(key == self.filter)
-            button.setStyleSheet(
-                "background:#D6E6FF; color:#0B4FD8; font-weight:700;"
-                " border:none; border-radius:10px; padding:2px 7px;"
-                " font-size:10.8px;"
-                if key == self.filter else
-                "background:#F6F8FB; color:#667085; font-weight:600;"
-                " border:none; border-radius:10px; padding:2px 7px;"
-                " font-size:10.8px;"
-            )
+            if restyle:
+                button.setStyleSheet(
+                    "background:#D6E6FF; color:#0B4FD8; font-weight:700;"
+                    " border:none; border-radius:10px; padding:2px 7px;"
+                    " font-size:10.8px;"
+                    if key == self.filter else
+                    "background:#F6F8FB; color:#667085; font-weight:600;"
+                    " border:none; border-radius:10px; padding:2px 7px;"
+                    " font-size:10.8px;"
+                )
 
     def clear(self) -> None:
         self.entries.clear()
+        self._counts = {"ALL": 0, "COND": 0, "INFO": 0, "WARN": 0, "ERROR": 0}
+        self._tabs_state = None
         for widget in self._entry_widgets.values():
             widget.setParent(None)
             widget.deleteLater()

@@ -8672,15 +8672,58 @@ class MainWindow(QMainWindow):
         )
         self.worker.manual_setpoint(device_id, float(target))
 
+    def _prebuild_settings_dialog(self) -> None:
+        if getattr(self, "_prebuilt_settings", None) is not None:
+            return
+        if getattr(self, "_settings_dialog", None) is not None:
+            return
+        try:
+            dialog = SettingsDialog(
+                self.cfg, self._available_columns, self,
+                stats_provider=self._memory_summary,
+                snapshot_for=self._last_snapshots.get,
+            )
+            dialog.reset_buffers_requested.connect(self._reset_buffers)
+            self._prebuilt_settings = dialog
+            self._prebuilt_settings_cfg = copy.deepcopy(self.cfg)
+        except Exception:
+            self._prebuilt_settings = None
+
+    def _prebuild_device_dialog(self) -> None:
+        if getattr(self, "_prebuilt_device", None) is not None:
+            return
+        device = self.cfg.devices[0] if self.cfg.devices else None
+        if device is None:
+            return
+        try:
+            self._prebuilt_device = DeviceConfigDialog(
+                self.cfg, device, self._mappings.get(device.id),
+                self._available_columns,
+                self._last_snapshots.get(device.id), self,
+                snapshot_for=self._last_snapshots.get,
+            )
+            self._prebuilt_device_id = device.id
+            self._prebuilt_device_cfg = copy.deepcopy(self.cfg)
+        except Exception:
+            self._prebuilt_device = None
+
     def open_device_config(self, device_id: str) -> None:
         device = next((d for d in self.cfg.devices if d.id == device_id), None)
         if device is None:
             return
-        dialog = DeviceConfigDialog(
-            self.cfg, device, self._mappings.get(device_id),
-            self._available_columns, self._last_snapshots.get(device_id), self,
-            snapshot_for=self._last_snapshots.get,
-        )
+        dialog = getattr(self, "_prebuilt_device", None)
+        if (dialog is not None
+                and getattr(self, "_prebuilt_device_id", None) == device_id
+                and getattr(self, "_prebuilt_device_cfg", None) == self.cfg):
+            self._prebuilt_device = None
+        else:
+            dialog = None
+            self._prebuilt_device = None
+            dialog = DeviceConfigDialog(
+                self.cfg, device, self._mappings.get(device_id),
+                self._available_columns, self._last_snapshots.get(device_id), self,
+                snapshot_for=self._last_snapshots.get,
+            )
         if not dialog.exec():
             return
         if dialog.result_device is None or dialog.result_mapping is None:
@@ -8766,10 +8809,17 @@ class MainWindow(QMainWindow):
         # on a deep copy, and only a change that touches the live link forces a
         # reconnect afterwards.
         before = copy.deepcopy(self.cfg)
-        dialog = SettingsDialog(self.cfg, self._available_columns, self,
-                                stats_provider=self._memory_summary,
-                                snapshot_for=self._last_snapshots.get)
-        dialog.reset_buffers_requested.connect(self._reset_buffers)
+        dialog = getattr(self, "_prebuilt_settings", None)
+        if (dialog is not None
+                and getattr(self, "_prebuilt_settings_cfg", None) == self.cfg):
+            self._prebuilt_settings = None
+        else:
+            dialog = None
+            self._prebuilt_settings = None
+            dialog = SettingsDialog(self.cfg, self._available_columns, self,
+                                    stats_provider=self._memory_summary,
+                                    snapshot_for=self._last_snapshots.get)
+            dialog.reset_buffers_requested.connect(self._reset_buffers)
         self._settings_dialog = dialog
         try:
             accepted = dialog.exec()
@@ -8892,6 +8942,10 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(900, self._balance_splitter)
         QTimer.singleShot(4000, self._dump_layout)
         QTimer.singleShot(1200, self._announce_recovery)
+        # Build the two heavy dialogs after the window is interactive, so the
+        # first open is instant.  They are never shown here.
+        QTimer.singleShot(2500, self._prebuild_settings_dialog)
+        QTimer.singleShot(4500, self._prebuild_device_dialog)
 
     def _restore_layout(self) -> None:
         """Saved window geometry and split ratio, or the first-run default.
