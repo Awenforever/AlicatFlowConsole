@@ -237,6 +237,14 @@ class SimulatorBus:
             fake = self.devices[device.id]
             return fake.command(build_unit_select(device.unit_id, unit))
 
+    def detect_setpoint_dialect(self, device: DeviceConfig) -> str:
+        """Mirror AlicatBus: a replied VE means a plain text setpoint."""
+        try:
+            info = self.read_info(device)
+        except Exception:
+            return "counts"
+        return "text" if str(info.get("firmware") or "").strip() else "counts"
+
     def read_info(self, device: DeviceConfig) -> dict[str, str]:
         with self._lock:
             fake = self.devices[device.id]

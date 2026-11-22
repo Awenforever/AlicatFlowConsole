@@ -50,7 +50,10 @@ class DeviceConfig:
     # How this unit takes a setpoint.  "text" is <unit>S<value> (newer
     # firmware); "counts" is <unit> <integer> scaled to setpoint_counts
     # (the GP07 firmware, and what FlowVision actually sends).
-    setpoint_mode: str = "text"
+    # "auto" means: read VE on connect and let the instrument answer decide
+    # between a plain text setpoint and a raw count.  Hard-coding "text" here
+    # silently defeated that detection for every newly scanned device.
+    setpoint_mode: str = "auto"
     setpoint_counts: float = 64000.0
     # Register holding the gas id: 46 on the GP07 units, 125 on the newer
     # firmware (both recovered from FlowVision's own register traffic).

@@ -109,6 +109,15 @@ class FrameNoiseTests(unittest.TestCase):
         self.assertGreaterEqual(calls["n"], 2)
 
 
+class DialectDefaultTests(unittest.TestCase):
+    def test_new_devices_default_to_auto(self):
+        from alicat_console.models import DeviceConfig
+
+        device = DeviceConfig(id="d", unit_id="A", label="A", gas="He",
+                              port_id="COM1")
+        self.assertEqual(device.setpoint_mode, "auto")
+
+
 class DialectProbeTests(unittest.TestCase):
     def _bus(self, reply=None, raises=False):
         from alicat_console.bus import AlicatBus
