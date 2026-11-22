@@ -272,9 +272,15 @@ class Engine:
         try:
             frame = self.bus.poll_device(device)
             latency = (time.monotonic() - t0) * 1000.0
-            snap = self._snap_from_frame(device, frame, latency)
             was_offline = not old.online
             recovering = was_offline and (old.error or old.retry_count)
+            if recovering:
+                # Reconnecting IS connecting: the operator's rule is a fresh
+                # continuous average every time the link is established, and
+                # this happens before the frame is turned into a snapshot so
+                # the very first sample already belongs to the new window.
+                self._reset_zero(device.id)
+            snap = self._snap_from_frame(device, frame, latency)
             self.snapshots[device.id] = snap
             self._noise_counts.pop(device.id, None)
             self._retry_state.pop(device.id, None)
@@ -388,6 +394,12 @@ class Engine:
             model=old.model if old else "",
             serial=old.serial if old else "",
         )
+
+    def _reset_zero(self, device_id: str) -> None:
+        self._zero_pressure.pop(device_id, None)
+        self._zero_window.pop(device_id, None)
+        self._zero_started.pop(device_id, None)
+        self._zero_last.pop(device_id, None)
 
     ZERO_WINDOW_S = 8.0
     # A gap longer than this breaks "continuous": the window restarts instead

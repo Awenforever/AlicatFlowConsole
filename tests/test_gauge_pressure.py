@@ -88,6 +88,16 @@ class ZeroCaptureTests(unittest.TestCase):
         # A much lower reading afterwards must not move the reference.
         self.assertAlmostEqual(engine._capture_zero("d1", 5.0), 14.8, places=3)
 
+    def test_reconnect_starts_a_new_zero(self):
+        # Reconnecting counts as connecting: the frozen zero must be dropped.
+        engine = self._engine()
+        engine.ZERO_WINDOW_S = 0.0
+        engine._capture_zero("d1", 14.0)
+        engine._capture_zero("d1", 14.0)          # frozen at 14.0
+        engine._reset_zero("d1")
+        engine._capture_zero("d1", 15.0)
+        self.assertAlmostEqual(engine._capture_zero("d1", 15.2), 15.1, places=4)
+
     def test_a_gap_restarts_the_continuous_window(self):
         import time
 
