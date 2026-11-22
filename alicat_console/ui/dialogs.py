@@ -948,6 +948,7 @@ class SettingsDialog(MacDialog):
         box.addLayout(top)
 
         self.device_table = QTableWidget(0, 11)
+        self.device_table.setShowGrid(False)
         use_rounded_scrollbars(self.device_table)
         self.device_table.setHorizontalHeaderLabels([
             "内部键", "显示名称", "气体", "端口", "Unit ID", "单位",

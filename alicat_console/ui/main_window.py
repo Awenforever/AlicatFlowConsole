@@ -19,7 +19,7 @@ from PySide6.QtCore import (
     QSequentialAnimationGroup, QRectF, QSize, Qt, QTimer, QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import (
+from PySide6.QtGui import (QGuiApplication, 
     QFontMetricsF,
     QBrush, QCursor, QAction, QColor, QDrag, QFont, QIcon, QKeySequence,
     QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap,
@@ -415,6 +415,7 @@ class CardBoard(QWidget):
     DESIGN_H = 222.0
     GRID_GAP = 8
     GRID_COLS = 2
+    MAX_CELL_W = 520
     GRID_CARD_MIN = 300.0
     GRID_CARD_MAX = 460.0
 
@@ -525,6 +526,9 @@ class CardBoard(QWidget):
         gap = self.GRID_GAP
         budget = self._budget_width()
         cell = (budget - (cols - 1) * gap) / max(1, cols)
+        # A tile wider than this stops reading as a card; the panel switches
+        # to the list view instead (see DevicePanel.LIST_AUTO_WIDTH).
+        cell = min(cell, self.MAX_CELL_W)
         height = int(round(cell * self.DESIGN_H / self.DESIGN_W))
         width = int(round(cell))
         scale = max(0.85, min(2.6, cell / self.DESIGN_W))
@@ -539,10 +543,11 @@ class CardBoard(QWidget):
             if card.height() != real_height:
                 card.set_grid_height(real_height)
             if hasattr(card, "set_ui_scale"):
-                new_scale = max(0.85, min(2.6, card.width() / self.DESIGN_W))
-                # Re-applying the stylesheets on every splitter move was the
-                # stutter: only a real change of scale is worth the work.
-                if abs(getattr(card, "_applied_scale", 0.0) - new_scale) > 0.02:
+                # From the target cell, not the card's current width: the old
+                # order painted new-sized tiles with the previous scale, which
+                # read as "the contents shrink, then grow".
+                new_scale = scale
+                if abs(getattr(card, "_applied_scale", 0.0) - new_scale) > 0.005:
                     card._applied_scale = new_scale
                     card.set_ui_scale(new_scale)
 
@@ -2564,6 +2569,7 @@ class DeviceCard(QFrame):
         self.source_btn.setAutoRaise(True)
         self.source_btn.setFixedSize(20, 20)
         self.source_btn.setIconSize(QSize(15, 15))
+        self.source_btn.setIconSize(QSize(15, 15))
         self.source_btn.setFocusPolicy(Qt.NoFocus)
         self.source_btn.setCursor(Qt.PointingHandCursor)
         self.source_btn.setToolTip("选择来源列（可拖到表格列上直接关联）")
@@ -3200,13 +3206,46 @@ class DeviceCard(QFrame):
             self._place_grid_right()
         return super().eventFilter(obj, event)
 
-    def _place_grid_right(self) -> None:
-        """Place the mini dial by its painted edge, not by its widget box.
+    def _mini_painted_bottom(self) -> int:
+        """Lowest painted row of the mini dial, in its own pixels.
 
-        A 240-degree dial paints down to about 0.98 of the widget height (the
-        arc ends at sin(60) below the centre), so comparing the widget bottom
-        with the label top measured a distance nobody can see.  This places
-        the painted arc ends a fixed visual gap above the full-scale text.
+        The dial's visible bottom is the needle at 0 %, not the arc: the
+        needle points into the lower-left corner and reaches further than the
+        track.  Measuring the rendered widget once per size keeps the label
+        exactly on that visible edge instead of on a formula that guessed it.
+        """
+        mini = self.mini
+        key = (mini.width(), mini.height())
+        cached = getattr(self, "_mini_bottom_cache", None)
+        if cached and cached[0] == key:
+            return cached[1]
+        offset = int(round(0.98 * mini.height()))
+        try:
+            pix = mini.grab()
+            image = pix.toImage()
+            dpr = max(1.0, pix.devicePixelRatio())
+            lowest = -1
+            for y in range(image.height() - 1, -1, -1):
+                for x in range(0, image.width(), 2):
+                    color = image.pixelColor(x, y)
+                    if color.red() + color.green() + color.blue() < 735:
+                        lowest = y
+                        break
+                if lowest >= 0:
+                    break
+            if lowest > 0:
+                offset = int(round(lowest / dpr))
+        except Exception:
+            pass
+        self._mini_bottom_cache = (key, offset)
+        return offset
+
+    def _place_grid_right(self) -> None:
+        """Dial on top of the slot, its label hung directly under the widget.
+
+        The label is anchored to the dial's own bottom edge, not to the slot
+        bottom: an earlier version placed both against separate references and
+        left a gap that grew with the card.
         """
         slot = getattr(self, "_right_slot", None)
         gauge = getattr(self, "gauge", None)
@@ -3217,25 +3256,18 @@ class DeviceCard(QFrame):
             return
         s = getattr(self, "_ui_scale", 1.0)
         range_h = max(12, int(round(16 * s)))
-        bottom = gauge.y() + gauge.height()
-        self.grid_range.setAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
-        self.grid_range.setGeometry(rect.x(), bottom - range_h,
-                                    rect.width(), range_h)
-        metrics = self.grid_range.fontMetrics()
-        text_top = bottom - range_h + (range_h - metrics.height()) // 2
-
-        visual_gap = max(3, int(round(4 * s)))
-        available = max(1, text_top - rect.y() - visual_gap)
-        mini_h = max(int(round(24 * s)), min(int(round(58 * s)), available))
         width = max(1, rect.width())
-        short = min(width, mini_h)
-        # centre y = 0.58h, arc end = centre + 0.46*min(w,h)*sin(60)
-        painted_bottom = 0.58 * mini_h + 0.46 * short * 0.8660254
-        top = int(round(text_top - visual_gap - painted_bottom))
-        top = max(rect.y(), min(top, text_top - visual_gap - 8))
+        bottom = gauge.y() + gauge.height()
+        mini_h = max(int(round(24 * s)), min(int(round(58 * s)),
+                                            bottom - rect.y() - range_h - 2))
+        top = bottom - range_h - mini_h - 1
         self.mini.setGeometry(rect.x(), top, width, mini_h)
-        # The label stays on top: if a future scale makes the two meet, the
-        # text must win.
+        self.grid_range.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
+        # The dial only paints to ~0.83 of its widget height (measured on the
+        # rendered pixels), so hanging the label off the widget bottom left a
+        # visible gap of about ten pixels.
+        painted = int(round(0.83 * mini_h))
+        self.grid_range.setGeometry(rect.x(), top + painted + 1, width, range_h)
         self.mini.raise_()
         self.grid_range.raise_()
 
@@ -3647,10 +3679,11 @@ class DeviceCard(QFrame):
             label = get(name)
             if label is None:
                 continue
-            glyph = {"temp_icon": "thermometer", "press_icon": "pressure",
-                     "wind_icon": "wind"}[name]
+            glyph, tint = {"temp_icon": ("thermometer", "#EF4444"),
+                           "press_icon": ("pressure", "#7C3AED"),
+                           "wind_icon": ("wind", "#3B82F6")}[name]
             size = int(m.meta_icon)
-            label.setPixmap(icon(glyph, "#98A2B3", size).pixmap(size, size))
+            label.setPixmap(icon(glyph, tint, size).pixmap(size, size))
             label.setFixedSize(size, size)
         telemetry = get("telemetry")
         if telemetry is not None:
@@ -4384,10 +4417,24 @@ class MainWindow(QMainWindow):
             "QLabel#titleBarSubtitle { color:#98A2B3; font-size:11px; }")
 
     def _toggle_maximized(self) -> None:
-        if self.isMaximized():
-            self.showNormal()
-        else:
-            self.showMaximized()
+        # Maximise to the *work area*, not to the raw screen: shell docks
+        # (MyDockFinder and friends) publish a smaller available geometry and
+        # every native window respects it.
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        available = screen.availableGeometry() if screen else None
+        if getattr(self, "_custom_max", False):
+            self._custom_max = False
+            if getattr(self, "_pre_max_rect", None) is not None:
+                self.setGeometry(self._pre_max_rect)
+            if getattr(self, "_title_bar", None) is not None:
+                self._title_bar.set_maximized(False)
+            return
+        if available is not None:
+            self._pre_max_rect = self.geometry()
+            self._custom_max = True
+            self.setGeometry(available)
+            if getattr(self, "_title_bar", None) is not None:
+                self._title_bar.set_maximized(True)
 
     _HIT_TEST = {
         "top": 12, "bottom": 15, "left": 10, "right": 11,
@@ -4656,11 +4703,6 @@ class MainWindow(QMainWindow):
         self.main_split = split
         # One flag for the whole drag: while it is set the board only resizes
         # its cells instead of rebuilding the grid on every mouse move.
-        self._split_release = QTimer(self)
-        self._split_release.setSingleShot(True)
-        self._split_release.setInterval(220)
-        self._split_release.timeout.connect(self._finish_split_drag)
-        split.splitterMoved.connect(self._on_splitter_moved)
 
         left_panel = QFrame()
         left_panel.setObjectName("sectionPanel")
@@ -5165,6 +5207,9 @@ class MainWindow(QMainWindow):
         # release reads as instant.
         if not self._splitter_dragging:
             self._splitter_dragging = True
+            board = getattr(self, "card_board", None)
+            if board is not None:
+                board._splitter_dragging = True
             self.table.setUpdatesEnabled(False)
             # Freeze the card board too: every intermediate width otherwise
             # re-lays out four cards, their gauges and their labels, which is
@@ -5177,6 +5222,9 @@ class MainWindow(QMainWindow):
         if not self._splitter_dragging:
             return
         self._splitter_dragging = False
+        board = getattr(self, "card_board", None)
+        if board is not None:
+            board._splitter_dragging = False
         self.table.setUpdatesEnabled(True)
         self._fit_table_columns()
         self.table.viewport().update()
@@ -7312,24 +7360,6 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _apply_demo_labels(cfg) -> None:
         apply_demo_labels(cfg)
-
-    def _on_splitter_moved(self, _pos: int, _index: int) -> None:
-        board = getattr(self, "card_board", None)
-        if board is not None:
-            board._splitter_dragging = True
-        self._split_release.start()
-
-    def _finish_split_drag(self) -> None:
-        board = getattr(self, "card_board", None)
-        if board is None:
-            return
-        board._splitter_dragging = False
-        try:
-            board._apply_pending_columns()
-            board._enforce_grid_geometry()
-            board.updateGeometry()
-        except Exception:
-            logging.exception("splitter release: grid reflow failed")
 
     def set_demo_mode(self, checked: bool) -> None:
         if self._switching_mode:

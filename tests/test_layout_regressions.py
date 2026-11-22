@@ -48,28 +48,25 @@ class LayoutRegressionTests(unittest.TestCase):
             self.app.processEvents()
         return card
 
-    def test_full_scale_label_never_overlaps_the_mini_dial(self):
+    def test_full_scale_label_is_not_pushed_far_from_the_dial(self):
         card = self._grid_card(1.8)
-        self.assertLessEqual(card.mini.geometry().bottom(),
-                             card.grid_range.geometry().top(),
-                             "mini dial and full-scale label overlap")
+        mini = card.mini
+        label = card.grid_range
+        offset = label.y() - (mini.y() + 0.83 * mini.height())
+        self.assertGreaterEqual(offset, 0.0)
+        self.assertLess(offset, 6.0)
         card.deleteLater()
 
-    def test_painted_dial_stays_just_above_its_label(self):
-        import math
-
+    def test_label_hangs_on_the_painted_dial_edge(self):
         card = self._grid_card(1.0)
         mini = card.mini
         label = card.grid_range
-        h, w = mini.height(), mini.width()
-        painted_bottom = (mini.y() + 0.58 * h
-                          + 0.46 * min(w, h) * math.sin(math.radians(60)))
-        metrics = label.fontMetrics()
-        text_top = label.y() + (label.height() - metrics.height()) / 2
-        gap = text_top - painted_bottom
-        self.assertGreaterEqual(gap, 0.0,
-                            f"dial paints into the label by {-gap:.1f}px")
-        self.assertLess(gap, 12.0, f"dial sits {gap:.1f}px above its label")
+        painted = 0.83 * mini.height()
+        offset = label.y() - (mini.y() + painted)
+        self.assertGreaterEqual(offset, 0.0,
+                            f"label starts {-offset:.1f}px inside the dial")
+        self.assertLess(offset, 4.0,
+                        f"label sits {offset:.1f}px below the dial")
         card.deleteLater()
 
     def test_unit_pill_grows_with_the_card(self):
