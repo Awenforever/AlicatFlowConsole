@@ -39,7 +39,11 @@ class ControlPortTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         cfg = load_config(ROOT / "config.rig.json")
         cls.window = StubWindow(cfg)
-        cls.port = 18765
+        # A fixed port collides with whatever else the machine runs
+        # (DSH itself holds 18765 on invictus); let the OS pick a free one.
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            cls.port = probe.getsockname()[1]
         cls.server = ControlServer(cls.window, cls.port)
 
     @classmethod

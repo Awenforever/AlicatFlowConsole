@@ -5116,7 +5116,8 @@ class MainWindow(QMainWindow):
         if (hasattr(self, "_spotlight") and self._spotlight.isVisible()):
             self._spotlight.set_hole(self._spotlight_hole())
         if getattr(self, "_panel_view_timer", None) is not None and self.isVisible():
-            self._schedule_panel_view_check()
+            self._clamp_panel_width()
+        self._schedule_panel_view_check()
         if getattr(self, "_title_bar", None) is not None:
             self._sync_window_chrome()
 
@@ -5170,6 +5171,9 @@ class MainWindow(QMainWindow):
     # list.  The list hands back to the grid at the width the frozen baseline
     # used (610): below it a list row starts dropping fields.
     LIST_AUTO_WIDTH = 610
+    # Grid cards stop at MAX_CELL_W each, so a wider panel would only add
+    # whitespace: cap it and let the operator use the list view instead.
+    PANEL_MAX_WIDTH = 1180
     GRID_AUTO_WIDTH = 510
     PANEL_MIN_LEFT = 460
 
@@ -5237,6 +5241,16 @@ class MainWindow(QMainWindow):
                 card.update()
         self._schedule_panel_view_check()
 
+    def _clamp_panel_width(self) -> None:
+        if self.cfg.ui_view_mode != "grid":
+            return
+        total = max(self.main_split.width(), self.width())
+        sizes = self.main_split.sizes()
+        if len(sizes) != 2 or sizes[1] <= self.PANEL_MAX_WIDTH:
+            return
+        clamped = self.PANEL_MAX_WIDTH
+        self.main_split.setSizes([max(0, total - clamped), clamped])
+
     def _schedule_panel_view_check(self) -> None:
         timer = getattr(self, "_panel_view_timer", None)
         if timer is not None:
@@ -5253,13 +5267,14 @@ class MainWindow(QMainWindow):
             return
         self._update_panel_controls(width)
         self._fit_timer.start()
-        if getattr(self.cfg, "ui_view_mode_manual", False):
-            # The operator chose this view; width alone must not undo it.
-            return
+        # Falling back to the list when the height cannot hold two rows is not
+        # a preference: it applies even to a manually chosen grid.
         if (self.cfg.ui_view_mode == "grid"
-                and not getattr(self.cfg, "ui_view_mode_manual", False)
                 and self._grid_cannot_fit_two_rows()):
             self._set_view_mode("list", adjust_width=False)
+            return
+        if getattr(self.cfg, "ui_view_mode_manual", False):
+            # The operator chose this view; width alone must not undo it.
             return
         if self.cfg.ui_view_mode == "list" and width < self.GRID_AUTO_WIDTH:
             self._set_view_mode("grid", adjust_width=False)

@@ -886,7 +886,9 @@ class DiagnosticsDialog(MacDialog):
 
     def _export_report(self) -> None:
         default = f"diagnostics-{datetime.now().strftime('%Y%m%d-%H%M%S')}.txt"
-        path, _ = QFileDialog.getSaveFileName(
+        from .file_dialog import get_save_file_name
+
+        path = get_save_file_name(
             self, "导出诊断报告", default, "文本文件 (*.txt)")
         if not path:
             return

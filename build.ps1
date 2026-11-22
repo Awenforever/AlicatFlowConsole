@@ -70,6 +70,12 @@ Compress-Archive -Path $dist -DestinationPath $zip -CompressionLevel Optimal
 # mistaken for the shipped app.
 $intermediateExe = Join-Path $PSScriptRoot "build\AlicatFlowConsole\AlicatFlowConsole.exe"
 if (Test-Path $intermediateExe) { Remove-Item $intermediateExe -Force }
+# A downloaded zip (or a pip cache) can carry the Mark-of-the-Web, and
+# Windows then shows "publisher could not be verified" on every launch.
+# Strip it from what we just produced so the operator never sees it.
+Get-ChildItem -LiteralPath $dist -Recurse -File -ErrorAction SilentlyContinue | Unblock-File
+if (Test-Path $zip) { Unblock-File -LiteralPath $zip }
+
 Write-Output "built: $dist"
 Write-Output "zip:   $zip"
 Write-Output "run:   $dist\AlicatFlowConsole.exe"
