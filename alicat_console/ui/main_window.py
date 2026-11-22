@@ -3201,12 +3201,12 @@ class DeviceCard(QFrame):
         return super().eventFilter(obj, event)
 
     def _place_grid_right(self) -> None:
-        """Stack the mini dial above the full-scale value, inside the slot.
+        """Place the mini dial by its painted edge, not by its widget box.
 
-        The two used to be placed against the same bottom line, so the needle
-        swept through the "500 sccm" label once the card grew.  Now the dial
-        owns the upper part of the slot and the label the lower part, with a
-        scaled gap between them; neither can overlap the other.
+        A 240-degree dial paints down to about 0.98 of the widget height (the
+        arc ends at sin(60) below the centre), so comparing the widget bottom
+        with the label top measured a distance nobody can see.  This places
+        the painted arc ends a fixed visual gap above the full-scale text.
         """
         slot = getattr(self, "_right_slot", None)
         gauge = getattr(self, "gauge", None)
@@ -3216,26 +3216,26 @@ class DeviceCard(QFrame):
         if rect.width() <= 0 or gauge.height() <= 0:
             return
         s = getattr(self, "_ui_scale", 1.0)
-        # A scaled dial paints its needle and arc right up to the widget edge,
-        # so the full-scale label needs a real gap above it, not a hairline.
-        # The full-scale label keeps its place; the dial moves down to meet it.
-        # Baseline sits 8 px lower than the first fix (9 px gap -> 1 px); at
-        # larger scales the gap grows with the type instead of opening up.
-        # The operator asked for another 8 px down at the baseline, which puts
-        # the dial slightly over the label band; the label is raised above it
-        # so the text stays readable.
-        gap = max(-8, int(round(9 * s - 16)))
         range_h = max(12, int(round(16 * s)))
         bottom = gauge.y() + gauge.height()
         self.grid_range.setAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
         self.grid_range.setGeometry(rect.x(), bottom - range_h,
                                     rect.width(), range_h)
-        available = max(1, rect.height() - range_h - gap)
+        metrics = self.grid_range.fontMetrics()
+        text_top = bottom - range_h + (range_h - metrics.height()) // 2
+
+        visual_gap = max(3, int(round(4 * s)))
+        available = max(1, text_top - rect.y() - visual_gap)
         mini_h = max(int(round(24 * s)), min(int(round(58 * s)), available))
-        self.mini.setGeometry(rect.x(), bottom - range_h - gap - mini_h,
-                              rect.width(), mini_h)
-        # The label goes on top: raising the dial last let its needle draw
-        # across "500 sccm" whenever the two bands met.
+        width = max(1, rect.width())
+        short = min(width, mini_h)
+        # centre y = 0.58h, arc end = centre + 0.46*min(w,h)*sin(60)
+        painted_bottom = 0.58 * mini_h + 0.46 * short * 0.8660254
+        top = int(round(text_top - visual_gap - painted_bottom))
+        top = max(rect.y(), min(top, text_top - visual_gap - 8))
+        self.mini.setGeometry(rect.x(), top, width, mini_h)
+        # The label stays on top: if a future scale makes the two meet, the
+        # text must win.
         self.mini.raise_()
         self.grid_range.raise_()
 

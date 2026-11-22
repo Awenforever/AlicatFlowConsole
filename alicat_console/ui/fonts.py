@@ -1,22 +1,41 @@
-"""macOS-like typography and window chrome for every dialog.
+"""macOS-like typography: bundled Inter + closest system fallbacks.
 
-Windows has neither SF Pro nor PingFang, and the operator does not want to
-install fonts.  The closest matches shipped with Windows 11 are Segoe UI
-Variable Display (very close to SF Pro's proportions) and Microsoft YaHei UI
-for Chinese; the loader picks the best available instead of hardcoding one.
+macOS draws text with Core Text: no hinting, subpixel positioning, grayscale
+antialiasing.  Windows' Segoe is hinted; asking Qt for NoHinting + grayscale
+AA is the closest we get without our own rasteriser.  Inter is bundled (SIL
+OFL) so the Latin face is the same on every machine; PingFang and SF Pro are
+Apple-licensed and are only used if the operator already has them.
 """
 from __future__ import annotations
 
-import os
+import sys
 from pathlib import Path
 
 from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtWidgets import QApplication
 
-LATIN_STACK = ("SF Pro Text", "SF Pro Display", "Inter",
-               "Segoe UI Variable", "Segoe UI Variable Text", "Segoe UI")
+LATIN_STACK = ("Inter", "SF Pro Text", "SF Pro Display",
+               "Segoe UI Variable", "Segoe UI")
 CJK_STACK = ("PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei",
              "SimHei")
+
+BUNDLED = ("Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf")
+
+
+def _font_dirs() -> list[Path]:
+    here = Path(__file__).resolve()
+    roots = [Path(getattr(sys, "_MEIPASS", here.parents[2])), here.parents[2]]
+    return [root / "assets" / "fonts" for root in roots]
+
+
+def _load_bundles() -> None:
+    for directory in _font_dirs():
+        if not directory.is_dir():
+            continue
+        for name in BUNDLED:
+            path = directory / name
+            if path.is_file():
+                QFontDatabase.addApplicationFont(str(path))
 
 
 def _available() -> set[str]:
@@ -24,7 +43,8 @@ def _available() -> set[str]:
 
 
 def install_macos_like_font() -> str:
-    """Install the closest macOS-looking family pair; returns the Latin one."""
+    """Install Inter + the best available CJK face; returns the Latin family."""
+    _load_bundles()
     available = _available()
     latin = next((name for name in LATIN_STACK if name in available), "")
     cjk = next((name for name in CJK_STACK if name in available), "")
@@ -35,9 +55,10 @@ def install_macos_like_font() -> str:
     families = [name for name in (latin, cjk) if name]
     if families:
         font.setFamilies(families)
+    # Core Text does not hint; hinting is what makes Segoe look like Windows.
+    font.setHintingPreference(QFont.PreferNoHinting)
+    font.setStyleStrategy(QFont.PreferAntialias | QFont.NoSubpixelAntialias)
     if latin:
-        # SF Pro is a touch tighter than Segoe; -0.1 px is invisible at body
-        # sizes and enough to stop the UI reading as "Windows".
         font.setLetterSpacing(QFont.AbsoluteSpacing, -0.1)
     app.setFont(font)
     return latin or cjk
