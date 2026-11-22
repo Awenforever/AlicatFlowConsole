@@ -1090,9 +1090,9 @@ class SettingsDialog(MacDialog):
         remove = QPushButton("删除选中")
         refresh = QPushButton("刷新系统串口")
 
-        self.port_table = QTableWidget(len(self.cfg.ports), 6)
+        self.port_table = QTableWidget(len(self.cfg.ports), 7)
         self.port_table.setHorizontalHeaderLabels([
-            "ID", "COM 口", "波特率", "VID", "PID", "USB 序列号",
+            "ID", "COM 口", "波特率", "VID", "PID", "USB 序列号", "协议",
         ])
         self.port_table.verticalHeader().setVisible(False)
         for row, p in enumerate(self.cfg.ports):
@@ -1101,6 +1101,13 @@ class SettingsDialog(MacDialog):
                 item = _item(value)
                 item.setTextAlignment(Qt.AlignCenter)
                 self.port_table.setItem(row, column, item)
+            combo = QComboBox()
+            combo.addItems(["ASCII", "Modbus"])
+            combo.setCurrentText("Modbus"
+                                 if getattr(p, "protocol", "ascii").lower() == "modbus"
+                                 else "ASCII")
+            combo.view().setStyleSheet(POPUP_STYLE)
+            self.port_table.setCellWidget(row, 6, combo)
         self.port_table.resizeColumnsToContents()
         # Stretch the last section so the header does not end in a grey strip.
         port_header = self.port_table.horizontalHeader()
@@ -1506,11 +1513,15 @@ class SettingsDialog(MacDialog):
                 item = self.port_table.item(row, col)
                 return item.text().strip() if item else ""
             pid = text(0) or f"port{row + 1}"
+            combo = self.port_table.cellWidget(row, 6)
+            protocol = "modbus" if (combo is not None
+                                    and combo.currentText().lower() == "modbus") else "ascii"
             ports.append(PortConfig(
                 id=pid,
                 port=text(1),
                 baud=int(float(text(2) or "19200")),
                 vid=text(3), pid=text(4), serial_number=text(5),
+                protocol=protocol,
             ))
         devices: list[DeviceConfig] = []
         for row in range(self.device_table.rowCount()):

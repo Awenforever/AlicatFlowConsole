@@ -27,6 +27,9 @@ class PortConfig:
     baud: int = 19200
     timeout_ms: int = 450
     retries: int = 2
+    # "ascii" (Alicat text protocol) or "modbus" (RTU).  A session uses one
+    # protocol for all of its ports; mixing them is a later concern.
+    protocol: str = "ascii"
 
 
 @dataclass

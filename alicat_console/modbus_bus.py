@@ -1,0 +1,323 @@
+"""Modbus RTU bus: the surface the Engine already drives for ASCII.
+
+The transport is intentionally thin: one request, one reply, no retries
+inside a poll (the Engine already retries the next round).  Register
+addresses are the manual's addresses (register number - 1) and come from
+docs/Modbus-寄存器速查.md.
+"""
+from __future__ import annotations
+
+import time
+from typing import Any, Callable
+
+from .models import AppConfig, DeviceConfig, Frame
+from .modbus import (FloatPair, ModbusError, build_read, build_write_multiple,
+                     parse_read, parse_write_multiple)
+
+# Register addresses (manual register number - 1).
+REG_SETPOINT = 1009
+REG_GAS = 1199
+REG_STATUS = 1200
+REG_READINGS = 1202
+READING_COUNT = 20
+REG_READING_INFO = 1399
+READING_INFO_STRIDE = 12
+REG_CMD_ID = 1001
+REG_CMD_ARG = 1003
+REG_FW_MAJOR = 1089
+REG_FW_MINOR = 1090
+REG_FW_CUSTOM = 1091
+REG_FW_INTERNAL = 1092
+REG_SERIAL = 1093
+
+# Appendix A statistic values.
+STAT_MASS_FLOW = 5
+STAT_VOLUMETRIC_FLOW = 4
+STAT_PRESSURE_ABS = 2
+STAT_PRESSURE_GAUGE = 6
+STAT_PRESSURE_DIFF = 7
+STAT_TEMPERATURE = 3
+
+# Command IDs.
+CMD_HOLD_VALVE = 6
+CMD_TARE = 4
+
+
+class ModbusRtuTransport:
+    """Minimal RTU transport over pyserial; one exchange at a time."""
+
+    def __init__(self, port: str, baud: int = 19200, timeout: float = 0.35):
+        import serial
+
+        self.port = port
+        self.baud = baud
+        self.timeout = timeout
+        self._serial = serial.Serial(port=port, baudrate=baud, bytesize=8,
+                                     parity="N", stopbits=1, timeout=timeout,
+                                     write_timeout=timeout)
+
+    def close(self) -> None:
+        try:
+            self._serial.close()
+        except Exception:
+            pass
+
+    def exchange(self, frame: bytes) -> bytes:
+        self._serial.reset_input_buffer()
+        self._serial.write(frame)
+        self._serial.flush()
+        header = self._serial.read(3)
+        if len(header) < 3:
+            raise ModbusError("应答超时（头部不足）：" + header.hex())
+        if header[1] & 0x80:
+            return header + self._serial.read(2)
+        if header[1] == 0x03:
+            return header + self._serial.read(header[2] + 2)
+        return header + self._serial.read(5)
+
+
+class ModbusBus:
+    """Engine-facing bus using the optimized Modbus reading block."""
+
+    def __init__(self, cfg: AppConfig, raw_logger=None, read_only: bool = False,
+                 transport_factory: Callable[[Any], Any] | None = None,
+                 tick: float = 0.02):
+        self.cfg = cfg
+        self.raw_logger = raw_logger
+        self.read_only = bool(read_only)
+        self.port_errors: dict[str, str] = {}
+        self.last_write_note = ""
+        self._factory = transport_factory
+        self._tick = tick
+        self._transports: dict[str, Any] = {}
+        self._types: dict[str, list[int]] = {}
+
+    # -- ports ---------------------------------------------------------
+    def _port_cfg(self, device: DeviceConfig):
+        return next((p for p in self.cfg.ports if p.id == device.port_id), None)
+
+    def _transport(self, device: DeviceConfig):
+        if device.port_id in self._transports:
+            return self._transports[device.port_id]
+        port_cfg = self._port_cfg(device)
+        if port_cfg is None:
+            raise ModbusError("设备未绑定串口：" + device.port_id)
+        try:
+            if self._factory is not None:
+                transport = self._factory(port_cfg)
+            else:
+                transport = ModbusRtuTransport(port_cfg.port, port_cfg.baud)
+        except Exception as exc:
+            self.port_errors[device.port_id] = str(exc)
+            raise ModbusError("打开串口失败：" + str(exc))
+        self.port_errors.pop(device.port_id, None)
+        self._transports[device.port_id] = transport
+        return transport
+
+    def connect(self) -> None:
+        for device in self.cfg.devices:
+            if getattr(device, "enabled", True):
+                self._transport(device)
+
+    def disconnect(self) -> None:
+        for transport in self._transports.values():
+            close = getattr(transport, "close", None)
+            if callable(close):
+                close()
+        self._transports.clear()
+
+    def set_read_only(self, flag: bool) -> None:
+        self.read_only = bool(flag)
+
+    # -- addressing ----------------------------------------------------
+    @staticmethod
+    def slave_address(device: DeviceConfig) -> int:
+        unit = str(device.unit_id or "").strip().upper()
+        if len(unit) == 1 and unit.isalpha():
+            return ord(unit) - ord("A") + 1
+        if unit.isdigit():
+            return int(unit)
+        raise ModbusError("无法把 Unit " + repr(device.unit_id) + " 映射为从站地址")
+
+    def _read(self, device: DeviceConfig, address: int, count: int) -> list[int]:
+        unit = self.slave_address(device)
+        reply = self._transport(device).exchange(build_read(unit, address, count))
+        return parse_read(reply, unit, count)
+
+    def _write(self, device: DeviceConfig, address: int, values: list[int]) -> None:
+        unit = self.slave_address(device)
+        reply = self._transport(device).exchange(
+            build_write_multiple(unit, address, values))
+        parse_write_multiple(reply, unit, address, len(values))
+
+    # -- readings ------------------------------------------------------
+    def _reading_types(self, device: DeviceConfig) -> list[int]:
+        cached = self._types.get(device.id)
+        if cached is not None:
+            return cached
+        types: list[int] = []
+        for index in range(READING_COUNT):
+            address = REG_READING_INFO + READING_INFO_STRIDE * index
+            types.append(self._read(device, address, 1)[0])
+        self._types[device.id] = types
+        return types
+
+    def _reading_types_span(self, device: DeviceConfig) -> list[int]:
+        cached = self._types.get(device.id)
+        if cached is not None:
+            return cached
+        # Reading N type lives 12 registers after the previous one: one span
+        # of 115 registers would exceed the FC03 limit, so read two.
+        types: list[int] = []
+        for start in (REG_READING_INFO, REG_READING_INFO + 10 * READING_INFO_STRIDE):
+            count = 10 * READING_INFO_STRIDE
+            registers = self._read(device, start, count)
+            types.extend(registers[index * READING_INFO_STRIDE]
+                         for index in range(10))
+        self._types[device.id] = types
+        return types
+
+    @staticmethod
+    def _index_of(types: list[int], wanted: tuple[int, ...]) -> int | None:
+        for index, value in enumerate(types):
+            if value in wanted:
+                return index
+        return None
+
+    @staticmethod
+    def _finite(value: float) -> float | None:
+        if value != value:
+            return None
+        if value in (float("inf"), float("-inf")):
+            return None
+        return value
+
+    def poll_device(self, device: DeviceConfig) -> Frame:
+        registers = self._read(device, REG_READINGS, READING_COUNT * 2)
+        values = [FloatPair(registers[index * 2], registers[index * 2 + 1]).value()
+                  for index in range(READING_COUNT)]
+        setpoint = FloatPair(*self._read(device, REG_SETPOINT, 2)).value()
+        types = self._reading_types_span(device)
+        pressure_idx = self._index_of(types, (STAT_PRESSURE_ABS, STAT_PRESSURE_GAUGE,
+                                             STAT_PRESSURE_DIFF))
+        temp_idx = self._index_of(types, (STAT_TEMPERATURE,))
+        vol_idx = self._index_of(types, (STAT_VOLUMETRIC_FLOW,))
+        mass_idx = self._index_of(types, (STAT_MASS_FLOW,))
+
+        def at(index: int | None) -> float | None:
+            if index is None or index >= len(values):
+                return None
+            return self._finite(values[index])
+
+        numeric = [at(pressure_idx) or 0.0, at(temp_idx) or 0.0,
+                   at(vol_idx) or 0.0, at(mass_idx) or 0.0,
+                   self._finite(setpoint) or 0.0]
+        status_bits = self._read(device, REG_STATUS, 2)
+        bits = (status_bits[0] << 16) | status_bits[1]
+        status: list[str] = []
+        for bit, code in ((16, "MOV"), (64, "POV"), (256, "HLD"), (512, "ERR")):
+            if bits & bit:
+                status.append(code)
+        raw = "modbus " + " ".join("" if value is None else f"{value:.3f}"
+                                   for value in numeric)
+        return Frame(unit_id=device.unit_id, numeric=numeric, gas=device.gas,
+                     status=status, raw=raw)
+
+    # -- writes --------------------------------------------------------
+    def _check_write(self) -> None:
+        if self.read_only:
+            raise ModbusError("只读模式：拒绝写设备")
+
+    def set_setpoint(self, device: DeviceConfig, value: float) -> Frame:
+        self._check_write()
+        pair = FloatPair.from_value(float(value))
+        self._write(device, REG_SETPOINT, [pair.high, pair.low])
+        self.last_write_note = "modbus setpoint " + f"{value:.4g}"
+        return self.poll_device(device)
+
+    def command(self, device: DeviceConfig, command_id: int, argument: int = 0,
+                timeout: float = 1.0) -> int:
+        self._check_write()
+        self._write(device, REG_CMD_ID,
+                    [(command_id >> 16) & 0xFFFF, command_id & 0xFFFF,
+                     (argument >> 16) & 0xFFFF, argument & 0xFFFF])
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            regs = self._read(device, REG_CMD_ID, 8)
+            current_id = (regs[0] << 16) | regs[1]
+            status = (regs[4] << 16) | regs[5]
+            result = (regs[6] << 16) | regs[7]
+            if current_id != command_id or status == 1:
+                time.sleep(self._tick)
+                continue
+            if status != 0:
+                raise ModbusError("命令 " + str(command_id) + " 失败：状态 "
+                                  + str(status), status)
+            return result
+        raise ModbusError("命令 " + str(command_id) + " 超时未完成")
+
+    def hold_closed(self, device: DeviceConfig) -> Frame:
+        self.command(device, CMD_HOLD_VALVE, 1)
+        return self.poll_device(device)
+
+    def cancel_hold(self, device: DeviceConfig) -> Frame:
+        self.command(device, CMD_HOLD_VALVE, 0)
+        return self.poll_device(device)
+
+    def shut_device(self, device: DeviceConfig) -> Frame:
+        self.set_setpoint(device, 0.0)
+        self.command(device, CMD_HOLD_VALVE, 1)
+        return self.poll_device(device)
+
+    def tare_device(self, device: DeviceConfig) -> str:
+        self.command(device, CMD_TARE, 0)
+        return "tare ok"
+
+    def set_gas(self, device: DeviceConfig, gas_name: str) -> Frame:
+        raise ModbusError("Modbus 下的改气体命令尚未实现（避免误写 EEPROM）")
+
+    def set_units(self, device: DeviceConfig, unit: str) -> str:
+        raise ModbusError("Modbus 下的改单位命令尚未实现（避免误写 EEPROM）")
+
+    def detect_setpoint_dialect(self, device: DeviceConfig) -> str:
+        return "text"
+
+    # -- identity ------------------------------------------------------
+    def read_info(self, device: DeviceConfig, timeout_ms: int = 320) -> dict[str, Any]:
+        out: dict[str, Any] = {"supported": {}, "errors": {}}
+        try:
+            regs = self._read(device, REG_FW_MAJOR, 4)
+            out["firmware"] = f"{regs[0]}v{regs[1]:02d}"
+            out["supported"]["firmware"] = True
+        except Exception as exc:
+            out["firmware"] = ""
+            out["supported"]["firmware"] = False
+            out["errors"]["firmware"] = str(exc)
+        try:
+            regs = self._read(device, REG_SERIAL, 2)
+            out["serial"] = str((regs[0] << 16) | regs[1])
+            out["supported"]["serial"] = True
+        except Exception as exc:
+            out["serial"] = ""
+            out["supported"]["serial"] = False
+            out["errors"]["serial"] = str(exc)
+        return out
+
+    def read_manufacturer(self, device: DeviceConfig, timeout_ms: int = 1200) -> list[str]:
+        return []
+
+    def read_data_table(self, device: DeviceConfig, timeout_ms: int = 600) -> list[str]:
+        return []
+
+    def scan(self) -> list[dict[str, Any]]:
+        found: list[dict[str, Any]] = []
+        for device in self.cfg.devices:
+            if not getattr(device, "enabled", True):
+                continue
+            try:
+                info = self.read_info(device)
+            except Exception:
+                continue
+            found.append({"device": device, "unit_id": device.unit_id,
+                          "port_id": device.port_id, "info": info})
+        return found

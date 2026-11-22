@@ -34,8 +34,8 @@ type（+0）、source（+1）、min（+2..3）、max（+4..5）、units（+10）
 
 ## 代码现状
 
-- 已实现：`alicat_console/modbus.py`（CRC16、FC03/FC06/FC16 组帧与校验、float 双寄存器编解码），`tests/test_modbus.py` 11 项通过（含内存从站往返、FC16 回显）。
-- 待做：`ModbusBus`（实现 Engine 需要的 `poll_device/set_setpoint/shut_device/hold_closed/cancel_hold/set_units/read_info`）、配置项（端口协议、从站地址）、真机验证。
+- 已实现：`alicat_console/modbus.py`（CRC16、FC03/FC06/FC16 组帧与校验、float 编解码，11 项测试）；`alicat_console/modbus_bus.py`（优化读数块轮询、Reading 类型映射、float 设定值、Hold Valve/Tare 命令、固件/序列号读取）；`bus_select.make_bus` 按端口协议选择；设置页串口表新增“协议”列。
+- 待做：真机只读验证（台架）；`set_gas` / `set_units` / `scan` 的 Modbus 版本；混合协议总线。
 - 安全：写设定值与关阀属于真实动作，接入 Engine 前必须先在台架只读验证读数块与 Reading 类型映射。
 
 

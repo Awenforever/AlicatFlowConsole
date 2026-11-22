@@ -109,8 +109,10 @@ class EngineWorker(QThread):
                 bus = SimulatorBus(self.cfg.devices, read_only=self.read_only,
                                    anomaly_rate=rate)
             else:
-                bus = AlicatBus(self.cfg, raw_logger=self.session.raw,
-                                read_only=self.read_only)
+                from .bus_select import make_bus
+
+                bus = make_bus(self.cfg, read_only=self.read_only,
+                               raw_logger=self.session.raw)
             if getattr(self.cfg, "io_daemon", False):
                 from .daemon_client import DaemonEngine
 
