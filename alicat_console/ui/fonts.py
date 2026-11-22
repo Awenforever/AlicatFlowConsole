@@ -20,6 +20,10 @@ CJK_STACK = ("PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei",
              "SimHei")
 
 BUNDLED = ("Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf")
+# Any extra face the operator drops here is registered too: SF Pro / PingFang
+# are licensed for macOS only, so we never ship them, but loading a file the
+# operator placed on their own machine is their call.
+FONT_SUFFIXES = (".ttf", ".otf", ".ttc")
 
 
 def _font_dirs() -> list[Path]:
@@ -35,6 +39,9 @@ def _load_bundles() -> None:
         for name in BUNDLED:
             path = directory / name
             if path.is_file():
+                QFontDatabase.addApplicationFont(str(path))
+        for path in sorted(directory.iterdir()):
+            if path.suffix.lower() in FONT_SUFFIXES and path.name not in BUNDLED:
                 QFontDatabase.addApplicationFont(str(path))
 
 
