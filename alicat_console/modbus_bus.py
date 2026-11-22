@@ -142,6 +142,9 @@ class ModbusBus:
     # -- addressing ----------------------------------------------------
     @staticmethod
     def slave_address(device: DeviceConfig) -> int:
+        explicit = int(getattr(device, "slave_address", 0) or 0)
+        if explicit:
+            return explicit
         unit = str(device.unit_id or "").strip().upper()
         if len(unit) == 1 and unit.isalpha():
             return ord(unit) - ord("A") + 1

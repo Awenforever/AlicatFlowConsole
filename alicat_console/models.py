@@ -53,6 +53,10 @@ class DeviceConfig:
     # How this unit takes a setpoint.  "text" is <unit>S<value> (newer
     # firmware); "counts" is <unit> <integer> scaled to setpoint_counts
     # (the GP07 firmware, and what FlowVision actually sends).
+    # 0 = derive from unit_id (A=1 .. Z=26); set explicitly when the
+    # instrument's Modbus slave address was changed from the unit letter.
+    slave_address: int = 0
+
     # "auto" means: read VE on connect and let the instrument answer decide
     # between a plain text setpoint and a raw count.  Hard-coding "text" here
     # silently defeated that detection for every newly scanned device.

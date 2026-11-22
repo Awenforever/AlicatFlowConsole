@@ -90,6 +90,10 @@ class ModbusBusTests(unittest.TestCase):
         self.device.unit_id = "E"
         self.assertEqual(ModbusBus.slave_address(self.device), 5)
 
+    def test_explicit_slave_address_wins_over_the_letter(self):
+        self.device.slave_address = 17
+        self.assertEqual(ModbusBus.slave_address(self.device), 17)
+
     def test_poll_maps_readings_to_the_frame_order(self):
         frame = self.bus.poll_device(self.device)
         self.assertAlmostEqual(frame.numeric[0], 14.7, places=3)
