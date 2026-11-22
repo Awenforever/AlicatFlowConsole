@@ -108,6 +108,19 @@ class WindowChromeTests(unittest.TestCase):
         window._force_close = True
         window.close()
 
+    def test_maximize_to_work_area_matches_available_geometry(self):
+        window = self._window()
+        window.show()
+        self.app.processEvents()
+        window.maximize_to_work_area()
+        self.app.processEvents()
+        screen = window.screen()
+        if screen is not None:
+            self.assertEqual(window.geometry(), screen.availableGeometry())
+        self.assertTrue(getattr(window, "_custom_max", False))
+        window._force_close = True
+        window.close()
+
     def test_maximize_toggle_uses_the_work_area(self):
         window = self._window()
         before = window.geometry()

@@ -361,7 +361,8 @@ def hover_verify_mode(config_file, out_dir) -> int:
     install_chinese_font()
     cfg = load_config(config_file)
     window = MainWindow(cfg, demo=False)
-    window.showMaximized()
+    window.show()
+    window.maximize_to_work_area()
     target_dir = Path(out_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     entries: list[dict] = []
@@ -441,7 +442,8 @@ def screenshot_mode(config_file, path, delay_ms, demo=False, size=None):
         window.showNormal()
         window.resize(*size)
     else:
-        window.showMaximized()
+        window.show()
+        window.maximize_to_work_area()
     state = {"code": 1}
 
     def grab():
@@ -887,7 +889,8 @@ def main(argv: list[str] | None = None) -> int:
     # The console is a full-desk tool: on a laptop panel the design width can
     # exceed the screen, and a window hanging off the edge looks broken.  Open
     # maximised so the window always matches what the screen actually offers.
-    window.showMaximized()
+    window.show()
+    window.maximize_to_work_area()
     if args.control_port:
         # Loopback only, and the writes go through this very window's link.
         # A failure here must never take the window down with it.
