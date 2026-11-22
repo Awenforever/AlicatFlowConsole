@@ -61,6 +61,7 @@ class Engine:
         self._zero_pressure: dict[str, float] = {}
         self._zero_window: dict[str, list[float]] = {}
         self._zero_started: dict[str, float] = {}
+        self._zero_last: dict[str, float] = {}
         self._device_by_id = {d.id: d for d in cfg.devices}
 
     # ------------------------------------------------------------------
@@ -389,6 +390,9 @@ class Engine:
         )
 
     ZERO_WINDOW_S = 8.0
+    # A gap longer than this breaks "continuous": the window restarts instead
+    # of freezing on the first sample after a reconnect.
+    ZERO_GAP_S = 2.0
 
 
     def _capture_zero(self, device_id: str,
@@ -411,9 +415,13 @@ class Engine:
             return None
         now = time.monotonic()
         window = self._zero_window.setdefault(device_id, [])
+        last = self._zero_last.get(device_id)
+        if last is not None and now - last > self.ZERO_GAP_S:
+            window.clear()
         if not window:
             self._zero_started[device_id] = now
         window.append(float(pressure))
+        self._zero_last[device_id] = now
         mean = sum(window) / len(window)
         started = self._zero_started.get(device_id, now)
         # Two samples minimum: a zero-length window must not freeze on the

@@ -88,6 +88,18 @@ class ZeroCaptureTests(unittest.TestCase):
         # A much lower reading afterwards must not move the reference.
         self.assertAlmostEqual(engine._capture_zero("d1", 5.0), 14.8, places=3)
 
+    def test_a_gap_restarts_the_continuous_window(self):
+        import time
+
+        engine = self._engine()
+        engine.ZERO_WINDOW_S = 999.0
+        engine.ZERO_GAP_S = 0.05
+        engine._capture_zero("d1", 14.0)
+        time.sleep(0.08)
+        # After a gap the old sample must not count: the window starts again.
+        zero = engine._capture_zero("d1", 15.0)
+        self.assertAlmostEqual(zero, 15.0, places=4)
+
     def test_no_pressure_means_no_zero_yet(self):
         engine = self._engine()
         self.assertIsNone(engine._capture_zero("d1", None))
