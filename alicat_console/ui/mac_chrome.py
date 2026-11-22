@@ -1,8 +1,9 @@
 """macOS-style chrome for every dialog: frameless, traffic lights, rounded."""
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, QTimer, Qt
 from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel,
                                QSizeGrip, QVBoxLayout, QWidget)
 
@@ -121,6 +122,10 @@ def attach_mac_chrome(dialog: QDialog, title: str) -> None:
     grip = QSizeGrip(wrapper)
     grip.setStyleSheet("background: transparent;")
     grip.setFixedSize(14, 14)
+    # In the layout, not absolutely positioned: an instance-level resizeEvent
+    # assignment is never called by Qt's virtual dispatch, so the grip used to
+    # sit at (0,0) and resizing looked impossible.
+    inner.addWidget(grip, 0, Qt.AlignRight | Qt.AlignBottom)
 
     outer = QVBoxLayout(dialog)
     outer.setContentsMargins(10, 10, 10, 10)
@@ -128,10 +133,45 @@ def attach_mac_chrome(dialog: QDialog, title: str) -> None:
     dialog._mac_wrapper = wrapper
     dialog._mac_body = body
     dialog._mac_grip = grip
+    dialog._fitted = False
+    QTimer.singleShot(0, lambda: _fit_dialog_to_content(dialog))
 
-    def place_grip(_event=None) -> None:
-        grip.move(wrapper.width() - 14, wrapper.height() - 14)
-        grip.raise_()
 
-    wrapper.resizeEvent = place_grip  # type: ignore[assignment]
-    place_grip()
+def _fit_dialog_to_content(dialog) -> None:
+    """Grow the dialog so its content is complete on first open."""
+    if getattr(dialog, "_fitted", False):
+        return
+    dialog._fitted = True
+    screen = dialog.screen() or QGuiApplication.primaryScreen()
+    available = screen.availableGeometry() if screen else None
+    hint = dialog.sizeHint()
+    width = max(hint.width(), dialog.width())
+    height = max(hint.height(), dialog.height())
+    # Content inside a QScrollArea is not part of the dialog's sizeHint, so a
+    # tall form still opened clipped with a scrollbar.  Ask the scroll content
+    # how much room it needs and add the non-scrolling chrome around it.
+    from PySide6.QtWidgets import QScrollArea
+
+    for area in dialog.findChildren(QScrollArea):
+        content = area.widget()
+        if content is None:
+            continue
+        extra_h = dialog.height() - area.height() if area.height() else 0
+        extra_w = dialog.width() - area.width() if area.width() else 0
+        needed = max(content.sizeHint().height(),
+                     content.minimumSizeHint().height())
+        height = max(height, needed + extra_h + 2 * area.frameWidth())
+        width = max(width, content.sizeHint().width() + extra_w
+                    + 2 * area.frameWidth())
+    if available is not None:
+        width = min(width, int(available.width() * 0.94))
+        height = min(height, int(available.height() * 0.94))
+    dialog.resize(width, height)
+    if available is not None:
+        screen_rect = available
+        dialog.move(
+            screen_rect.left() + (screen_rect.width() - width) // 2,
+            screen_rect.top() + (screen_rect.height() - height) // 2,
+        )
+    dialog.setMinimumSize(min(hint.width(), width),
+                          min(hint.height(), height))
