@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy,
     QVBoxLayout, QWidget,
 )
+from .mac_chrome import MacDialog
 
 from ..models import AppConfig, DeviceConfig, MappingConfig
 from ..units import FLOW_UNITS
@@ -194,7 +195,7 @@ class FlatCombo(QComboBox):
         painter.end()
 
 
-class DeviceConfigDialog(QDialog):
+class DeviceConfigDialog(MacDialog):
     """Edit one device without losing sight of which device it is."""
 
     DEVICE_ROLES = (("燃料", "fuel"), ("稀释气", "diluent"),

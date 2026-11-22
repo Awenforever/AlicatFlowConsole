@@ -3221,7 +3221,10 @@ class DeviceCard(QFrame):
         # The full-scale label keeps its place; the dial moves down to meet it.
         # Baseline sits 8 px lower than the first fix (9 px gap -> 1 px); at
         # larger scales the gap grows with the type instead of opening up.
-        gap = max(1, int(round(9 * s - 8)))
+        # The operator asked for another 8 px down at the baseline, which puts
+        # the dial slightly over the label band; the label is raised above it
+        # so the text stays readable.
+        gap = max(-8, int(round(9 * s - 16)))
         range_h = max(12, int(round(16 * s)))
         bottom = gauge.y() + gauge.height()
         self.grid_range.setAlignment(Qt.AlignHCenter | Qt.AlignVCenter)

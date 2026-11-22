@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QTabBar, QTabWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget, QComboBox, QSpinBox,
     QDoubleSpinBox, QLineEdit, QListWidget, QListWidgetItem,
 )
+from .mac_chrome import MacDialog
 
 from .. import __version__
 from ..config import APP_TITLE, config_as_json, save_config, validate_config
@@ -44,7 +45,7 @@ def _item(text: Any, editable: bool = True) -> QTableWidgetItem:
     return item
 
 
-class ExitConfirmDialog(QDialog):
+class ExitConfirmDialog(MacDialog):
     """Close confirmation with explicit 取消 / 确认退出 / 自动归零并退出 order."""
 
     def __init__(self, parent, zero_state: str, can_zero: bool,
@@ -115,7 +116,7 @@ class ExitConfirmDialog(QDialog):
         self.accept()
 
 
-class ExcelFileDialog(QDialog):
+class ExcelFileDialog(MacDialog):
     """Fully Chinese Excel picker with an Explorer-style quick access list."""
 
     QUICK_ICON = "#E8A33D"
@@ -379,7 +380,7 @@ def fit_table_height(table: QTableWidget, max_rows: int = 3) -> None:
 DASH_COLUMN_WIDTHS = (52, 78, 74, 66, 84, 88, 96, 74, 50, 54, 58)
 
 
-class SettingsDialog(QDialog):
+class SettingsDialog(MacDialog):
     reset_buffers_requested = Signal()
 
     def __init__(self, cfg: AppConfig,
@@ -442,6 +443,7 @@ class SettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
         self.setStyleSheet(self._style())
         for combo in self.findChildren(QComboBox):
             combo.view().setStyleSheet(POPUP_STYLE)
@@ -1552,7 +1554,7 @@ class SettingsDialog(QDialog):
 
 
 
-class AboutDialog(QDialog):
+class AboutDialog(MacDialog):
     """What this console is, where its data lives, and what it is not."""
 
     def __init__(self, parent=None):
@@ -1635,7 +1637,7 @@ class AboutDialog(QDialog):
         layout.addWidget(buttons)
 
 
-class FlatMessageDialog(QDialog):
+class FlatMessageDialog(MacDialog):
     """Small, flat message dialog without native warning icons."""
 
     def __init__(self, parent, title: str, message: str,
@@ -1748,7 +1750,7 @@ class PreviewHeader(QHeaderView):
         super().mousePressEvent(event)
 
 
-class ExcelImportDialog(QDialog):
+class ExcelImportDialog(MacDialog):
     """Flat Excel preview: inspect actual rows and click headers to import."""
 
     PREVIEW_ROWS = 80
@@ -2096,7 +2098,7 @@ class HeaderCheckBox(QWidget):
         painter.end()
 
 
-class DeviceScanDialog(QDialog):
+class DeviceScanDialog(MacDialog):
     """Discover read-only Alicat devices before opening a control session."""
 
     HEADERS = ["连接", "串口", "描述", "Unit", "气体", "压力", "温度", "流量", "设定", "精度", "固件", "控制", "型号/序列", "状态"]
@@ -2126,6 +2128,9 @@ class DeviceScanDialog(QDialog):
         layout = QVBoxLayout(self)
         top = QHBoxLayout()
         self.title = QLabel("可直接扫描，不需要先连接设备")
+        # The macOS chrome already shows the window title; a second big
+        # heading inside the body would repeat it.
+        self.title.setVisible(False)
         self.title.setStyleSheet("font-size:14px; font-weight:600; color:#101828;")
         top.addWidget(self.title)
         top.addStretch(1)

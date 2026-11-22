@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QHeaderView, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget,
 )
+from .mac_chrome import MacDialog
 
 from .. import __version__
 from ..config import APP_TITLE, config_as_json
@@ -177,7 +178,7 @@ class LinkCheckThread(QThread):
         self.report_ready.emit(payload)
 
 
-class DiagnosticsDialog(QDialog):
+class DiagnosticsDialog(MacDialog):
     """Live device/port/frame inspection with the fixes that are safe here."""
 
     # Only the fields an operator reads at a glance; Qv / P / T / 重试 / 固件
