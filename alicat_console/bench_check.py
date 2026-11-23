@@ -180,3 +180,40 @@ def modbus_setpoint_check(config_file=None, output=None):
     bus.disconnect()
     _write(result, output)
     return 0 if any(d.get("verified") for d in result["devices"]) else 2
+
+
+def modbus_hold_check(config_file=None, output=None):
+    """Exercise the Modbus Hold Valve command (close, then cancel)."""
+    from .config import config_path, load_config
+    from .modbus_bus import ModbusBus
+
+    cfg = load_config(config_file)
+    result = {"app": "AlicatFlowConsole", "mode": "modbus-hold-check",
+              "time": datetime.now().isoformat(timespec="seconds"),
+              "config": str(config_file or config_path()), "devices": []}
+    bus = ModbusBus(cfg)
+    modbus_ports = {p.id for p in cfg.ports
+                    if getattr(p, "protocol", "ascii").lower() == "modbus"}
+    for device in cfg.devices:
+        if not getattr(device, "enabled", True) or device.port_id not in modbus_ports:
+            continue
+        row = {"device": device.id, "unit_id": device.unit_id}
+        try:
+            before = bus.poll_device(device)
+            row["before"] = {"flow": before.numeric[3], "setpoint": before.numeric[4],
+                             "status": list(before.status)}
+            bus.hold_closed(device)
+            held = bus.poll_device(device)
+            row["held"] = {"flow": held.numeric[3], "setpoint": held.numeric[4],
+                           "status": list(held.status)}
+            bus.cancel_hold(device)
+            after = bus.poll_device(device)
+            row["after"] = {"flow": after.numeric[3], "setpoint": after.numeric[4],
+                            "status": list(after.status)}
+            row["ok"] = True
+        except Exception as exc:
+            row["error"] = str(exc)
+        result["devices"].append(row)
+    bus.disconnect()
+    _write(result, output)
+    return 0 if any(d.get("ok") for d in result["devices"]) else 2

@@ -760,6 +760,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--screenshot-delay", type=int, default=6000)
     parser.add_argument("--screenshot-size", help="WxH for --screenshot; default maximised")
     parser.add_argument("--gas-catalogue", action="store_true", help="read the gas catalogue (read-only)")
+    parser.add_argument("--modbus-hold-check", action="store_true",
+                        help="bench: Hold Valve closed then cancel, via Modbus")
     parser.add_argument("--modbus-setpoint-check", action="store_true",
                         help="bench: write the current Modbus setpoint back and verify")
     parser.add_argument("--modbus-probe", action="store_true",
@@ -780,6 +782,9 @@ def main(argv: list[str] | None = None) -> int:
     _setup_logging()
     if args.self_test:
         return self_test(args.config, args.excel, args.output)
+    if args.modbus_hold_check:
+        from .bench_check import modbus_hold_check
+        return modbus_hold_check(args.config, args.output)
     if args.modbus_setpoint_check:
         from .bench_check import modbus_setpoint_check
         return modbus_setpoint_check(args.config, args.output)

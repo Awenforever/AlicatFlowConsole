@@ -152,14 +152,30 @@ class ModbusBus:
 
     def _read(self, device: DeviceConfig, address: int, count: int) -> list[int]:
         unit = self.slave_address(device)
-        reply = self._transport(device).exchange(build_read(unit, address, count))
-        return parse_read(reply, unit, count)
+        last: Exception | None = None
+        for attempt in range(2):
+            try:
+                reply = self._transport(device).exchange(
+                    build_read(unit, address, count))
+                return parse_read(reply, unit, count)
+            except ModbusError as exc:
+                last = exc
+                time.sleep(0.12)
+        raise last if last is not None else ModbusError('read failed')
 
     def _write(self, device: DeviceConfig, address: int, values: list[int]) -> None:
         unit = self.slave_address(device)
-        reply = self._transport(device).exchange(
-            build_write_multiple(unit, address, values))
-        parse_write_multiple(reply, unit, address, len(values))
+        last: Exception | None = None
+        for attempt in range(2):
+            try:
+                reply = self._transport(device).exchange(
+                    build_write_multiple(unit, address, values))
+                parse_write_multiple(reply, unit, address, len(values))
+                return
+            except ModbusError as exc:
+                last = exc
+                time.sleep(0.12)
+        raise last if last is not None else ModbusError('write failed')
 
     # -- readings ------------------------------------------------------
     def _reading_types(self, device: DeviceConfig) -> list[int]:

@@ -25,12 +25,12 @@
 
 | ID | 事项 | 离线已完成的部分 |
 |---|---|---|
-| D1 | 真串口：扫描 → 连接 → 设定下发 → 断连恢复 | **PASS（2026-11-23 14:03，1/4 设备）**：COM12/Unit B 在线 5/5、延迟 31 ms；同一设定值回写并读回 0.0 校验通过；软件断开重连 3 轮均在线。COM11/COM13 适配器未接，其余 3 台未覆盖 |
-| D2 | daemon 长跑内存（曾报 2.2 GB） | **PASS（10 分钟）**：WS 39.5→39.6 MB、private 24.9→25.8 MB、CPU 0.4 s，无增长尖峰；更长时长与多设备待补 |
+| D1 | 真串口：扫描 → 连接 → 设定下发 → 断连恢复 | **PASS（2026-11-23 17:12，3/4 设备）**：B/A/E 全部 5/5 在线（31–47 ms）；三台同一设定值回写并读回 0.0 校验通过（含 GP07 刻度方言）；断开重连后 3 台恢复。C2H4/F 由操作员拔除 |
+| D2 | daemon 长跑内存（曾报 2.2 GB） | **PASS（3 设备 10 分钟）**：WS 39.4→39.5 MB、private 24.9→25.8 MB、CPU 0.5 s，无尖峰 |
 | D3 | `io_daemon` 默认随窗口启动 | **决策已定**：台架演练（D1/D2/D4）通过后改默认开启；之前保持关闭 |
 | D4 | daemon 模式“已恢复”提示 | 单测覆盖；**需交互桌面会话确认**（台架当前无 GUI 会话） |
 | R5 | 表压零点重连策略 | **已决定**：重连算连接，重连后重新取零点；代码与测试已完成 |
-| M1 | Modbus 支持 | **PASS（读+写）**：COM12/从站 1/10v23，types=[2,3,4,5,37,9] 与实现一致；读 14.77 PSIA、19.65 °C；FC16 回写设定值 0 并读回校验。剩：改气体命令（需设备侧气体编号表）、多设备/关阀命令 |
+| M1 | Modbus 支持 | **读 PASS**：从站 1/10v23，types=[2,3,4,5,37,9]；FC16 设定值回写 14:58 曾 PASS，17:40 复测出现“应答超时”；已加读/写各一次重试，**待台架复电后复测**；Hold Valve 命令待复测 |
 
 
 ## 台架环境观察（2026-11-23）
@@ -46,3 +46,9 @@
 - Windows 验证：`tests/test_font_paths.py` 4/4、相关 UI 测试 14 项通过；打包后 `_internal/assets/fonts` 共 9 个字体（63.8 MB）；exe 截图正常。
 - 体积：assets/fonts 63.8 MB；dist 161.1 MB；zip 82.9 MB（原约 45 MB）。如要减重可只留 Regular/Medium（约 -44 MB）。
 - **macOS 真机打包验收未做**：当前环境没有 Mac/Apple 硬件。验收项：`.app/Contents/Resources/assets/fonts` 含 6 个 ttf；stderr 无 `alicat: could not register bundled font(s)`；界面中文使用 Invictus Sans SC。
+
+
+## 台架状态（2026-11-23 17:40 之后）
+
+- 台架再次离线（Tailscale last seen 12m），r62（含 Modbus 重试）未部署；复电后先跑：modbus-probe → modbus-setpoint-check → modbus-hold-check。
+- R4 自动方言已真机验证：B(10v23)=明文、A/E(GP07)=刻度。
