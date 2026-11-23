@@ -3,8 +3,8 @@
 macOS draws text with Core Text: no hinting, subpixel positioning, grayscale
 antialiasing.  Windows' Segoe is hinted; asking Qt for NoHinting + grayscale
 AA is the closest we get without our own rasteriser.  Inter is bundled (SIL
-OFL) so the Latin face is the same on every machine; PingFang and SF Pro are
-Apple-licensed and are only used if the operator already has them.
+OFL) so the Latin face is the same on every machine; Invictus Sans SC ships
+with the app, and Apple-licensed SF Pro is only used if the operator has it.
 """
 from __future__ import annotations
 
@@ -16,13 +16,15 @@ from PySide6.QtWidgets import QApplication
 
 LATIN_STACK = ("Inter", "SF Pro Text", "SF Pro Display",
                "Segoe UI Variable", "Segoe UI")
-CJK_STACK = ("PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei",
+CJK_STACK = ("Invictus Sans SC",
+             "Microsoft YaHei UI",
+             "Microsoft YaHei",
              "SimHei")
 
 BUNDLED = ("Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf")
-# Any extra face the operator drops here is registered too: SF Pro / PingFang
-# are licensed for macOS only, so we never ship them, but loading a file the
-# operator placed on their own machine is their call.
+# Any extra face the operator drops here is registered too: SF Pro is licensed
+# for macOS only, so we never ship it, but loading a file the operator placed on
+# their own machine is their call.
 FONT_SUFFIXES = (".ttf", ".otf", ".ttc")
 
 
