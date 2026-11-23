@@ -85,10 +85,12 @@ class ModbusBusTests(unittest.TestCase):
         self.transport = FakeTransport(1, slave_registers())
         self.bus = ModbusBus(cfg, transport_factory=lambda _port: self.transport)
 
-    def test_slave_address_maps_the_unit_letter(self):
+    def test_default_slave_is_one_regardless_of_the_ascii_letter(self):
+        self.assertEqual(ModbusBus.slave_address(self.device), 1)
+        self.device.unit_id = "B"
         self.assertEqual(ModbusBus.slave_address(self.device), 1)
         self.device.unit_id = "E"
-        self.assertEqual(ModbusBus.slave_address(self.device), 5)
+        self.assertEqual(ModbusBus.slave_address(self.device), 1)
 
     def test_explicit_slave_address_wins_over_the_letter(self):
         self.device.slave_address = 17

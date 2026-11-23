@@ -145,12 +145,10 @@ class ModbusBus:
         explicit = int(getattr(device, "slave_address", 0) or 0)
         if explicit:
             return explicit
-        unit = str(device.unit_id or "").strip().upper()
-        if len(unit) == 1 and unit.isalpha():
-            return ord(unit) - ord("A") + 1
-        if unit.isdigit():
-            return int(unit)
-        raise ModbusError("无法把 Unit " + repr(device.unit_id) + " 映射为从站地址")
+        # Alicat's Modbus RTU default is slave 1 for every unit; the ASCII
+        # unit letter (A/B/E...) does not select the Modbus address.  The
+        # bench probe on 2026-11-23 found the CH4 unit (ASCII B) answering at 1.
+        return 1
 
     def _read(self, device: DeviceConfig, address: int, count: int) -> list[int]:
         unit = self.slave_address(device)
@@ -344,7 +342,8 @@ class ModbusBus:
             for index in range(1, 27):
                 probe = DeviceConfig(id="probe", label="probe", gas="",
                                      port_id=port_cfg.id,
-                                     unit_id=chr(ord("A") + index - 1))
+                                     unit_id=chr(ord("A") + index - 1),
+                                     slave_address=index)
                 try:
                     if self._factory is not None and port_cfg.id not in self._transports:
                         self._transports[port_cfg.id] = self._factory(port_cfg)
