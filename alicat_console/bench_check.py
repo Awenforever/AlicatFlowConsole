@@ -144,3 +144,39 @@ def modbus_probe(config_file=None, output=None):
         result["ports"].append(entry)
     _write(result, output)
     return 0
+
+
+def modbus_setpoint_check(config_file=None, output=None):
+    """Write the current Modbus setpoint back (same value), verify readback."""
+    from .config import config_path, load_config
+    from .modbus_bus import ModbusBus
+
+    cfg = load_config(config_file)
+    result = {"app": "AlicatFlowConsole", "mode": "modbus-setpoint-check",
+              "time": datetime.now().isoformat(timespec="seconds"),
+              "config": str(config_file or config_path()), "devices": []}
+    try:
+        bus = ModbusBus(cfg)
+    except Exception as exc:
+        result["error"] = str(exc)
+        _write(result, output)
+        return 1
+    modbus_ports = {p.id for p in cfg.ports
+                    if getattr(p, "protocol", "ascii").lower() == "modbus"}
+    for device in cfg.devices:
+        if not getattr(device, "enabled", True) or device.port_id not in modbus_ports:
+            continue
+        row = {"device": device.id, "unit_id": device.unit_id}
+        try:
+            before = bus.poll_device(device).numeric[4]
+            row["before"] = before
+            bus.set_setpoint(device, before)
+            after = bus.poll_device(device).numeric[4]
+            row["readback"] = after
+            row["verified"] = abs(float(after) - float(before)) < 0.05
+        except Exception as exc:
+            row["error"] = str(exc)
+        result["devices"].append(row)
+    bus.disconnect()
+    _write(result, output)
+    return 0 if any(d.get("verified") for d in result["devices"]) else 2
