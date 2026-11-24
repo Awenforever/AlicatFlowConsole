@@ -148,8 +148,15 @@ class SupplyPressureTests(unittest.TestCase):
 
 class TareTests(unittest.TestCase):
     def test_command_shape(self):
-        self.assertEqual(build_tare("a"), "A$$T")
-        self.assertEqual(build_tare(" B "), "B$$T")
+        # FlowVision 2.2.1: Flow.Tare sends $$V; $$T is the totalizer reset.
+        self.assertEqual(build_tare("a"), "A $$V")
+        self.assertEqual(build_tare(" B "), "B $$V")
+
+    def test_pressure_tare_and_totalizer_reset_are_distinct(self):
+        from alicat_console.protocol import build_pressure_tare, build_totalizer_reset
+
+        self.assertEqual(build_pressure_tare("A"), "A $$P")
+        self.assertEqual(build_totalizer_reset("A"), "A $$T")
 
     def test_tare_is_not_a_read_only_command(self):
         from alicat_console.transport import is_read_only_command

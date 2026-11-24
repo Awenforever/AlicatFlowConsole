@@ -139,3 +139,26 @@ def split_gauge(value_psia: float | None,
         return "", "0.0 kPa"
     sign = "+" if delta_kpa > 0 else "-"
     return sign, f"{abs(delta_kpa):.1f} kPa"
+
+
+# Appendix B unit IDs used by the FPS default-unit command (FlowVision
+# Measurement.WriteDefaultUnit).  Group numbers follow the statistic group:
+# 2 pressure, 5 mass flow.
+FPS_GROUP_MASS_FLOW = 5
+FPS_GROUP_PRESSURE = 2
+
+ASCII_MASS_UNIT_IDS = {
+    'SCCM': 12, 'CCM': 12, 'SLPM': 7, 'SLM': 7, 'LPM': 7,
+    'NLPM': 37, 'NCCM': 42, 'CMM': 14, 'SCMH': 13, 'MLPM': 4,
+}
+ASCII_PRESSURE_UNIT_IDS = {'PSIA': 10, 'KPA': 4}
+
+
+def fps_target(unit):
+    """(group, unit code) for the FPS command, or ValueError."""
+    token = normalize_unit(unit)
+    if token in ASCII_MASS_UNIT_IDS:
+        return FPS_GROUP_MASS_FLOW, ASCII_MASS_UNIT_IDS[token]
+    if token in ASCII_PRESSURE_UNIT_IDS:
+        return FPS_GROUP_PRESSURE, ASCII_PRESSURE_UNIT_IDS[token]
+    raise ValueError(f'没有可用的 FPS 单位编号：{unit!r}')

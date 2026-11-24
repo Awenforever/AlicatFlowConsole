@@ -297,7 +297,8 @@ class ModbusBus:
         return self.poll_device(device)
 
     def tare_device(self, device: DeviceConfig) -> str:
-        self.command(device, CMD_TARE, 0)
+        # FlowVision CODA: SpecialCommand(4, 1) starts a tare, (4, 0) aborts.
+        self.command(device, CMD_TARE, 1)
         return "tare ok"
 
     def set_gas(self, device: DeviceConfig, gas_name: str) -> Frame:

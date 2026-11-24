@@ -11,7 +11,7 @@ from .models import DeviceConfig, Frame
 from .units import FLOW_UNITS
 from .protocol import (
     DeviceRejectedError, build_cancel_hold, build_control_variable,
-    build_firmware, build_hold_closed, build_poll, build_setpoint, build_unit_select,
+    build_firmware, build_hold_closed, build_poll, build_setpoint, build_default_unit,
     build_setpoint_query, build_shut, format_frame, parse_frame,
 )
 from .errors import ReadOnlyViolation, TransportError
@@ -145,12 +145,20 @@ class FakeDevice:
             return f"{unit} {self.control_variable}"
         if upper == "LS":
             return f"{unit} {self.setpoint:.4f} {self.setpoint:.4f} 0 {self.unit_label}"
+        if upper.startswith("FPS 1 0 0 "):
+            from .units import ASCII_MASS_UNIT_IDS
+
+            parts = rest.split()
+            code = int(parts[-1])
+            label = next((k for k, v in ASCII_MASS_UNIT_IDS.items()
+                          if v == code), None)
+            if label is None:
+                raise DeviceRejectedError(f"模拟设备不支持单位编号 {code}")
+            self.unit_label = label
+            return self._frame()
         if upper.startswith("$$"):
-            # Advanced (GP) commands: units can be switched, gas cannot.
+            # Advanced (GP) commands: gas cannot be changed on this firmware.
             target = rest[2:].strip().upper()
-            if target in FLOW_UNITS:
-                self.unit_label = target
-                return self._frame()
             if target.startswith("GAS"):
                 raise DeviceRejectedError(
                     "模拟设备不支持远程改气体（与真实固件一致：气体需在仪表上选择）"
@@ -233,9 +241,12 @@ class SimulatorBus:
 
     def set_units(self, device: DeviceConfig, unit: str) -> str:
         self._check_write()
+        from .units import fps_target
+
+        group, code = fps_target(unit)
         with self._lock:
             fake = self.devices[device.id]
-            return fake.command(build_unit_select(device.unit_id, unit))
+            return fake.command(build_default_unit(device.unit_id, group, code))
 
     def detect_setpoint_dialect(self, device: DeviceConfig) -> str:
         """Mirror AlicatBus: a replied VE means a plain text setpoint."""

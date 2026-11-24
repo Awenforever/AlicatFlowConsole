@@ -13,6 +13,7 @@ from .models import (
     DeviceConfig, DeviceSnapshot, Frame, ShutResult,
 )
 from .protocol import (
+    supports_fps,
     build_setpoint, build_tare,
     DeviceRejectedError, gas_matches, infer_setpoint_decimals,
     parse_data_table, parse_manufacturer,
@@ -827,6 +828,7 @@ class Engine:
                 self._log("WARN", msg)
                 return False, msg
         try:
+            self._note_eeprom_write(device, "改气体")
             self.bus.set_gas(device, gas)
         except Exception as exc:  # noqa: BLE001 - reported to the operator
             msg = f"{device.label}: 气体写入失败：{exc}"
@@ -856,6 +858,15 @@ class Engine:
         if not self.connected:
             return False, f"{device.label}: 尚未连接，未修改设备单位。"
         try:
+            info = self.bus.read_info(device)
+            firmware = str(info.get("firmware") or "")
+        except Exception:
+            firmware = ""
+        if not supports_fps(firmware):
+            return False, (f"{device.label}: 固件 {firmware or '未知'} 不支持 FPS 单位写入"
+                         "（6v+ 才有）；已改由软件换算显示单位")
+        try:
+            self._note_eeprom_write(device, "改单位")
             self.bus.set_units(device, target)
         except Exception as exc:
             self._log("ERROR", f"{device.label}: 单位切换到 {target} 被拒绝：{exc}")
@@ -906,7 +917,7 @@ class Engine:
 
     def tare_device(self, device_id: str, confirm_zero_flow: bool = False,
                     min_interval_s: float = 600.0) -> tuple[bool, str]:
-        """Re-zero one flow sensor (device command $T, prefixed by the unit id).
+        """Re-zero one flow sensor (device command $$V; $$P is pressure).
 
         Taring writes EEPROM: Alicat documents that repeated tares in quick
         succession can wear it out, and that a tare taken while the device is
@@ -950,15 +961,22 @@ class Engine:
             return False, f"{device.label}: 未确认零流量，已取消。"
 
         before = (snap.mass_flow, snap.pressure, snap.temperature)
+        self._note_eeprom_write(device, "调零")
         try:
             answer = self.bus.tare_device(device)
         except Exception as exc:
             self._log("ERROR", f"{device.label}: 调零被拒绝：{exc}")
             return False, f"{device.label}: 调零被拒绝：{exc}"
+        pressure_note = ""
+        try:
+            pressure_answer = self.bus.tare_pressure(device)
+            pressure_note = f"；压力调零应答 {pressure_answer!r}"
+        except Exception as exc:  # noqa: BLE001 - flow tare already succeeded
+            pressure_note = f"；压力调零失败 {exc}"
         self._tare_at[device.id] = time.monotonic()
         self._log("INFO",
                   f"{device.label}: 已发送调零命令 {build_tare(device.unit_id)}，"
-                  f"设备应答 {answer!r}")
+                  f"设备应答 {answer!r}{pressure_note}")
 
         after_snap = self._poll_one(device)
         if not after_snap.online:

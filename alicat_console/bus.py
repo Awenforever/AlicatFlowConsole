@@ -5,7 +5,8 @@ from typing import Any
 
 from .models import AppConfig, DeviceConfig, Frame, PortConfig
 from .protocol import (
-    build_unit_select,
+    build_default_unit,
+    build_pressure_tare,
     build_cancel_hold, build_control_variable, build_firmware,
     build_hold_closed, build_poll, build_setpoint, build_setpoint_counts,
     build_setpoint_query,
@@ -97,7 +98,7 @@ class AlicatBus:
         reason; the flag alone is enough to refuse writes.
         """
         self.read_only = bool(flag)
-        for transport in getattr(self, "_transports", {}).values():
+        for transport in self.transports.values():
             transport.read_only = bool(flag)
 
     def poll_device(self, device: DeviceConfig) -> Frame:
@@ -203,7 +204,9 @@ class AlicatBus:
     def shut_device(self, device: DeviceConfig) -> Frame:
         self._check_write()
         t = self._transport(device)
-        line = t.transact(build_shut(device.unit_id))
+        line = t.transact(build_shut(
+            device.unit_id, getattr(device, "setpoint_mode", "text"),
+            getattr(device, "full_scale", 0.0)))
         return parse_frame(line, device.unit_id, device.setpoint_index)
 
     def hold_closed(self, device: DeviceConfig) -> Frame:
@@ -226,17 +229,22 @@ class AlicatBus:
         authoritative check is a follow-up LS read, not this echo.
         """
         self._check_write()
+        from .units import fps_target
+
+        group, code = fps_target(unit)
         t = self._transport(device)
-        return t.transact(build_unit_select(device.unit_id, unit))
+        return t.transact(build_default_unit(device.unit_id, group, code))
 
     def start_stream(self, device: DeviceConfig) -> None:
         """Put one unit into streaming mode (danger tier, always restored)."""
+        self._check_write()
         t = self._transport(device)
         t.transact(f"{device.unit_id}@=@", retries=0)
         self._streaming.add(device.id)
 
     def stop_stream(self, device: DeviceConfig) -> None:
         """Restore the unit id after streaming; safe to call twice."""
+        self._check_write()
         t = self._transport(device)
         try:
             t.transact(f"@@={device.unit_id}", retries=0)
@@ -302,6 +310,16 @@ class AlicatBus:
         """Send the zero/tare command; the engine owns every precondition."""
         self._check_write()
         return self._transport(device).transact(build_tare(device.unit_id))
+
+    def tare_pressure(self, device: DeviceConfig) -> str:
+        """Re-zero the pressure sensor: $$P (FlowVision Pressure.Tare).
+
+        Separate from the flow tare on purpose: a flow-meter transducer and
+        its pressure sensor drift independently.
+        """
+        self._check_write()
+        return self._transport(device).transact(
+            build_pressure_tare(device.unit_id))
 
     def read_manufacturer(self, device: DeviceConfig,
                           timeout_ms: int = 1200) -> list[str]:

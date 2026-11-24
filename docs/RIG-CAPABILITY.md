@@ -260,7 +260,7 @@ Air 在 250 SLPM、1/4″ 下：`v ≈ 3.9 m/s`、`Re ≈ 1500`，**接近过渡
 **能做，而且不需要返厂——但我们的软件还没实现。**
 
 从 FlowVision 的 `Alicat.Core.dll` 里挖到的证据：
-- 存在 `Alicat.Core.Commands.Tare` 及其 `Tare`、`WriteAutoTare`、`WriteReadAutoTare`、`StartTare`、`AbortTare` 实现，对应的设备命令是 **`$$T`**（GP 命令族）。
+- 存在 `Alicat.Core.Commands.Tare` 及其 `Tare`、`WriteAutoTare`、`WriteReadAutoTare`、`StartTare`、`AbortTare` 实现；**流量调零是 `$$V`、压力调零是 `$$P`**（`Flow.cs:56-59`、`Pressure.cs:70-73`），`$$T` 是总量清零（`Totalizer.cs:55-58`）。
 - 存在自动调零参数：`["Auto tare delay must be between 0 and 25.5 seconds."]`、`["Setting Scheduled Tare Interval to {0} minutes"]`。
 - 设备会拒绝不合格的调零：`["Offset was excessive. Check tare"]`。
 - **前提条件写得很明确**（WPF 资源原文）：`["Before taring, it is very important to make sure the device is not controlling and that there is zero flow."]`
@@ -276,16 +276,16 @@ Air 在 250 SLPM、1/4″ 下：`v ≈ 3.9 m/s`、`Re ≈ 1500`，**接近过渡
 
 | 命令 | 含义 | 依据 |
 |---|---|---|
-| `$$T` | 调零 / Tare | `Tare` 命令类 + 上文 |
-| `$$U` | 切换单位 | `Units` 命令类 |
-| `$$V` | （阀门/电压类，未确认） | 仅见字面量 |
-| `$$P` | （参数类，未确认） | 仅见字面量 |
-| `$$L` | （标签类，未确认） | 仅见字面量 |
+| `$$V` | 流量调零 | `Flow.cs:56-59` |
+| `$$P` | 压力调零 | `Pressure.cs:70-73` |
+| `$$T` | 总量清零（**不是调零**） | `Totalizer.cs:55-58` |
+| `$$L` / `$$U` | 屏幕锁 / 解锁 | `Screen.cs:24-31` |
 | `$$R{0}` / `$$R10` / `$$R76` | **读寄存器/参数** | `ManufactureInfo` 的 `Read*` 方法 |
 | `$$W{0}={1}` | **写寄存器/参数** | `Write*` 方法（含 `WriteAutoTare`、`WriteBaudRate`） |
+| `FPS 1 0 0 <组> <单位ID>` | 改默认单位（6v+ 才有） | `Measurement.cs:478-490` |
 
 其他关键约束（原文）：
-- `["Only 6v+ devices can change default units."]` → **改单位需要 6v 以上固件**。A/E 是 GP07（≈7v），B 是 10v23，三台都满足。
+- `["Only 6v+ devices can change default units."]` → **改默认单位需要 6v+ 固件（FPS 命令）**；B 是 10v23 满足，A/E 是 GP07（无数字 6v+ 版本），**不满足**，软件应按能力闸门拒绝并退回软件换算。
 - `["Device does not support setpoint ramp"]` → 设定值斜坡是可选能力，不能假定所有设备都有。
 - 波特率：`ChangeBaudRate` / `BaudIDFromValue` 存在，但**具体数值编码未验证**。
 - 固件升级：`[" FIRMWARE UPDATE"]`、`BootloaderState`、`["Device did not respond properly to bootloader enter command."]` 说明**存在 bootloader 通道**，但 FlowVision 安装目录里**没有任何** .hex/.bin/固件镜像文件，所以**仍然无法刷写固件**。

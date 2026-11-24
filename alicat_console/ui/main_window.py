@@ -53,7 +53,8 @@ from ..models import (
     DeviceSnapshot, MappingConfig, PortConfig, ShutResult, WorkbookData,
 )
 from ..experiment_stats import ExperimentStats
-from ..protocol import gas_matches, normalize_gas, round_to_decimals
+from ..protocol import (build_register_read, build_register_write,
+                        gas_matches, normalize_gas, round_to_decimals)
 from ..session import SessionLogger
 from ..units import (FLOW_UNITS, conversion_factor, format_pressure,
                     normalize_unit, same_unit)
@@ -8076,7 +8077,7 @@ class MainWindow(QMainWindow):
         if device is None:
             raise RuntimeError(f"没有设备 {device_id}")
         transport = bus._transport(device)
-        return transport.transact(f"{device.unit_id}$$R{int(reg)}", retries=0)
+        return transport.transact(build_register_read(device.unit_id, reg), retries=0)
 
     def write_device_register_same(self, device_id: str, reg: int) -> dict:
         """Write a register back with the value it already holds.
@@ -8091,14 +8092,14 @@ class MainWindow(QMainWindow):
         if device is None:
             raise RuntimeError(f"没有设备 {device_id}")
         transport = bus._transport(device)
-        before = transport.transact(f"{device.unit_id}$$R{int(reg)}", retries=0)
+        before = transport.transact(build_register_read(device.unit_id, reg), retries=0)
         match = None
         for token in before.replace("=", " ").split():
             if token.lstrip("+-").isdigit():
                 match = token
         if match is None:
             raise RuntimeError(f"回读里没有数值：{before!r}")
-        command = f"{device.unit_id}$$W{int(reg)}={match}"
+        command = build_register_write(device.unit_id, reg, match)
         after = transport.transact(command, retries=0)
         return {"register": int(reg), "value": match,
                 "command": command, "before": before, "after": after}
@@ -8142,7 +8143,7 @@ class MainWindow(QMainWindow):
         if device is None:
             raise RuntimeError(f"没有设备 {device_id}")
         transport = bus._transport(device)
-        before = transport.transact(f"{device.unit_id}$$R{int(reg)}", retries=0)
+        before = transport.transact(build_register_read(device.unit_id, reg), retries=0)
         digits = ""
         for token in before.replace("=", " ").split():
             if token.lstrip("+-").isdigit():
@@ -8154,9 +8155,9 @@ class MainWindow(QMainWindow):
             raise RuntimeError(
                 f"寄存器 {reg} 当前是 {current}，与声明的 {expect_current} 不符，"
                 "未写入")
-        command = f"{device.unit_id}$$W{int(reg)}={int(value)}"
+        command = build_register_write(device.unit_id, reg, int(value))
         reply = transport.transact(command, retries=0)
-        after = transport.transact(f"{device.unit_id}$$R{int(reg)}", retries=0)
+        after = transport.transact(build_register_read(device.unit_id, reg), retries=0)
         return {"register": int(reg), "current": current, "target": int(value),
                 "command": command, "reply": reply, "after": after}
 

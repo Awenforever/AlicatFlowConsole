@@ -87,6 +87,11 @@ class ControlServer(QObject):
         except Exception as exc:
             return {"ok": False, "error": f"invalid json: {exc}"}
         command = str(request.get("cmd", "")).strip().lower()
+        if command in ("reg_same", "reg_write"):
+            engine = getattr(self.window, "engine", None)
+            if engine is not None and getattr(engine, "read_only", False):
+                return {"ok": False,
+                        "error": "只读安全模式：控件口写寄存器被拒绝"}
         if command == "state":
             return self._state()
         if command == "reg":

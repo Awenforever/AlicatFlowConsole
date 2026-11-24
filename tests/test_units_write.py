@@ -11,19 +11,19 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from alicat_console.config import default_config  # noqa: E402
 from alicat_console.engine import Engine  # noqa: E402
-from alicat_console.protocol import build_unit_select  # noqa: E402
+from alicat_console.protocol import build_default_unit  # noqa: E402
 from alicat_console.simulator import SimulatorBus  # noqa: E402
 
 
 class UnitSelectCommandTests(unittest.TestCase):
-    def test_the_wire_format_is_the_gp_prefix(self):
-        self.assertEqual(build_unit_select("a", "slpm"), "A$$SLPM")
+    def test_the_wire_format_is_fps(self):
+        self.assertEqual(build_default_unit("a", 5, 7), "A FPS 1 0 0 5 7")
 
-    def test_an_empty_unit_is_refused(self):
-        from alicat_console.protocol import ProtocolError
+    def test_an_unknown_unit_has_no_fps_code(self):
+        from alicat_console.units import fps_target
 
-        with self.assertRaises(ProtocolError):
-            build_unit_select("A", "  ")
+        with self.assertRaises(ValueError):
+            fps_target("BANANAS")
 
 
 class EngineUnitChangeTests(unittest.TestCase):
