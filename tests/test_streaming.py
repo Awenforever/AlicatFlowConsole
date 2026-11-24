@@ -48,6 +48,7 @@ class StreamingBusTests(unittest.TestCase):
 
         bus = AlicatBus.__new__(AlicatBus)
         bus._streaming = set()
+        bus.read_only = False
         fake = self.FakeTransport()
         bus._transport = lambda device: fake
         return bus, fake
@@ -82,6 +83,7 @@ class StreamingBusTests(unittest.TestCase):
 
         bus2 = AlicatBus.__new__(AlicatBus)
         bus2._streaming = {"F"}
+        bus2.read_only = False
         bus2._transport = lambda device: type("T", (), {"transact": staticmethod(flaky)})()
         bus2.stop_stream(device("F"))
         self.assertEqual(calls["n"], 2)

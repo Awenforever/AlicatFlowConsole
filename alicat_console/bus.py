@@ -21,6 +21,10 @@ from .transport import (
 
 
 class AlicatBus:
+    # Class-level default so a bus built without __init__ (tests, tools)
+    # still refuses writes unless it explicitly left read-only mode.
+    read_only = True
+
     def __init__(self, cfg: AppConfig, raw_logger: RawLogger | None = None,
                  read_only: bool = False):
         self.cfg = cfg

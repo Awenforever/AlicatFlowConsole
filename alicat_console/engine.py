@@ -22,7 +22,7 @@ from .protocol import (
 )
 from .errors import TransportError
 from .protocol import FrameNoiseError
-from .units import same_unit
+from .units import normalize_unit, same_unit
 
 logger = logging.getLogger(__name__)
 
@@ -840,12 +840,12 @@ class Engine:
         return True, msg
 
     def change_units(self, device_id: str, unit: str) -> tuple[bool, str]:
-        """Actually switch the instrument units and verify by readback.
+        """Device-side unit writing is retired by operator decision.
 
-        The whole point of associating a column that declares SLPM is to
-        make the instrument report SLPM; refusing because the readback still
-        says SCCM would be circular.  So this sends the GP unit command and
-        then re-reads LS: only the readback decides success.
+        The experiment pipeline converts values from the unit declared in the
+        Excel source column; the instrument keeps its factory unit.  Writing
+        the device unit was the only path that could leave the device and the
+        config disagreeing, and only 6v+ firmware even accepts it.
         """
         device = next((d for d in self.cfg.devices if d.id == device_id), None)
         if device is None:
@@ -855,65 +855,15 @@ class Engine:
             return False, f"{device.label or device_id}: 目标单位为空"
         if self.read_only:
             return False, f"{device.label}: 只读安全模式，未修改设备单位。"
-        if not self.connected:
-            return False, f"{device.label}: 尚未连接，未修改设备单位。"
-        try:
-            info = self.bus.read_info(device)
-            firmware = str(info.get("firmware") or "")
-        except Exception:
-            firmware = ""
-        if not supports_fps(firmware):
-            return False, (f"{device.label}: 固件 {firmware or '未知'} 不支持 FPS 单位写入"
-                         "（6v+ 才有）；已改由软件换算显示单位")
-        try:
-            self._note_eeprom_write(device, "改单位")
-            self.bus.set_units(device, target)
-        except Exception as exc:
-            self._log("ERROR", f"{device.label}: 单位切换到 {target} 被拒绝：{exc}")
-            return False, f"{device.label}: 单位切换到 {target} 被拒绝：{exc}"
-        readback = ""
-        try:
-            info = self.bus.read_info(device)
-            readback = (parse_setpoint_query(info.get("setpoint") or "")
-                        .get("unit_label") or "").strip()
-            if not readback:
-                # GP07 firmware never answers LS, so confirm the switch from
-                # the ??D* table instead of reporting a failure that is not one.
-                rows = self.bus.read_data_table(device)
-                table = parse_data_table(rows)
-                readback = (table.get("mass flow") or table.get("mass") or {})
-                readback = (readback.get("unit") or "").strip()
-                if readback:
-                    snap_table = self.snapshots.get(device.id)
-                    if snap_table is not None:
-                        snap_table.data_table = table
-                        snap_table.unit_label = readback
-                    self._log(
-                        "INFO",
-                        f"{device.label}: 以设备数据表单位 {readback} 作为回读确认"
-                        "（该固件不响应 LS）。",
-                    )
-        except Exception as exc:
-            self._log("WARN", f"{device.label}: 切换后无法回读单位：{exc}")
         snap = self.snapshots.get(device.id)
-        if readback:
-            if snap is not None:
-                snap.unit_label = readback
-            if same_unit(readback, target):
-                self._log(
-                    "INFO",
-                    f"{device.label}: 设备单位已切换为 {readback}（已回读确认）。",
-                )
-                return True, f"设备单位已切换为 {readback}"
-            self._log(
-                "ERROR",
-                f"{device.label}: 已发送单位切换，但设备回读仍是 {readback}，未生效。",
-            )
-            return False, f"设备回读仍是 {readback}，切换未生效"
-        self._log("WARN", f"{device.label}: 已发送单位切换，但设备未回读单位，无法确认。")
-        return False, "设备未回读单位，无法确认"
-
-    # -- zero / tare -----------------------------------------------------
+        readback = normalize_unit(getattr(snap, "unit_label", "") if snap else "")
+        if readback and same_unit(readback, target):
+            device.unit = target
+            return True, f"{device.label}: 设备单位已经是 {target}，无需改动。"
+        return False, (
+            f"{device.label}: 设备单位写入已停用（操作员决策）；"
+            f"设备保持 {readback or '原单位'}，Excel 列的 {target} 由软件换算"
+        )
 
     def tare_device(self, device_id: str, confirm_zero_flow: bool = False,
                     min_interval_s: float = 600.0) -> tuple[bool, str]:

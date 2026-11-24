@@ -23,12 +23,14 @@ class SessionLogger:
         self.raw_path = self.dir / "raw_serial.log"
         self.ui_path = self.dir / "ui.log"
         self.apply_path = self.dir / "apply_log.csv"
+        self.summary_path = self.dir / "condition_summary.csv"
         self._lock = threading.RLock()
         self._events = self.events_path.open("w", newline="", encoding="utf-8-sig")
         self._measurements = self.measurements_path.open("w", newline="", encoding="utf-8-sig")
         self._raw = self.raw_path.open("w", encoding="utf-8")
         self._ui = self.ui_path.open("w", encoding="utf-8")
         self._apply = self.apply_path.open("w", newline="", encoding="utf-8-sig")
+        self._summary = self.summary_path.open("w", newline="", encoding="utf-8-sig")
         self._event_writer = csv.DictWriter(
             self._events,
             fieldnames=["timestamp", "level", "condition", "device", "message"],
@@ -50,12 +52,22 @@ class SessionLogger:
                 "command", "frame",
             ],
         )
+        self._summary_writer = csv.DictWriter(
+            self._summary,
+            fieldnames=[
+                "timestamp", "condition", "device_id", "unit_id", "unit",
+                "target", "mean", "min", "max", "std", "setpoint_mean",
+                "deviation_pct", "samples", "window_s",
+            ],
+        )
         self._measurement_fields = list(self._measurement_writer.fieldnames)
         self._event_writer.writeheader()
         self._measurement_writer.writeheader()
         self._apply_writer.writeheader()
+        self._summary_writer.writeheader()
         self._events.flush()
         self._apply.flush()
+        self._summary.flush()
         self._closed = False
         # A week-long run used to produce gigabytes: measurements grow at
         # ~60 KB/min and raw frames at ~110 KB/min.  Each file rolls to
@@ -191,13 +203,39 @@ class SessionLogger:
                 encoding="utf-8",
             )
 
+    def condition_summary(self, condition: str, rows: list[dict],
+                          window_s: float) -> None:
+        """One row per device: what the flow did while the condition held."""
+        with self._lock:
+            if self._closed:
+                return
+            stamp = datetime.now().isoformat(timespec="milliseconds")
+            for row in rows:
+                self._summary_writer.writerow({
+                    "timestamp": stamp,
+                    "condition": condition,
+                    "device_id": row.get("device_id", ""),
+                    "unit_id": row.get("unit_id", ""),
+                    "unit": row.get("unit", ""),
+                    "target": row.get("target", ""),
+                    "mean": row.get("mean", ""),
+                    "min": row.get("min", ""),
+                    "max": row.get("max", ""),
+                    "std": row.get("std", ""),
+                    "setpoint_mean": row.get("setpoint_mean", ""),
+                    "deviation_pct": row.get("deviation_pct", ""),
+                    "samples": row.get("samples", ""),
+                    "window_s": round(float(window_s), 3),
+                })
+            self._summary.flush()
+
     def close(self) -> None:
         with self._lock:
             if self._closed:
                 return
             self._closed = True
             for handle in (self._events, self._measurements, self._raw,
-                           self._ui, self._apply):
+                           self._ui, self._apply, self._summary):
                 try:
                     handle.close()
                 except Exception:

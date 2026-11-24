@@ -18,6 +18,7 @@ from typing import Any
 import openpyxl
 from openpyxl.utils import column_index_from_string, get_column_letter
 
+from .dwell import find_dwell_column, parse_dwell_seconds
 from .models import (
     AppConfig, Condition, DeviceConfig, ExcelConfig, MappingConfig,
     WorkbookData,
@@ -232,6 +233,37 @@ def _open_workbook(path: str) -> tuple[Any, str, Path | None]:
         return wb, str(source), temp_copy
 
 
+def _attach_dwell_columns(data: WorkbookData) -> None:
+    """Fill every condition's hold time from whatever column declares it.
+
+    The hold column is optional: sheets without one keep the manual workflow.
+    A condition whose cell is blank simply has no hold, which is different
+    from a bad value and must not become an error.
+    """
+    for sheet, headers in (data.headers or {}).items():
+        column = find_dwell_column(headers)
+        if not column:
+            continue
+        if not data.dwell_column:
+            data.dwell_column = column
+        try:
+            index = headers.index(column)
+        except ValueError:
+            continue
+        letter = get_column_letter(index + 1)
+        for condition in data.conditions:
+            if condition.sheet != sheet:
+                continue
+            raw_value = (condition.source_values or {}).get(letter)
+            seconds = parse_dwell_seconds(raw_value)
+            if seconds is None:
+                if raw_value not in (None, ""):
+                    condition.warnings.append(
+                        f"保温列 {column} 的值 {raw_value!r} 不是秒数，已忽略")
+                continue
+            condition.dwell_seconds = float(seconds)
+
+
 def load_workbook_data(cfg: ExcelConfig, path_override: str | None = None,
                        devices: list[DeviceConfig] | None = None) -> WorkbookData:
     path = (path_override or cfg.path or "").strip()
@@ -267,6 +299,7 @@ def load_workbook_data(cfg: ExcelConfig, path_override: str | None = None,
                 pass
 
     data.sheets = selected
+    _attach_dwell_columns(data)
     if not data.conditions:
         data.errors.append("没有读到任何有效工况；请检查表头行、列映射和数据范围。")
     if data.errors:

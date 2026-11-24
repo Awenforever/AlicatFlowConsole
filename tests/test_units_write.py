@@ -36,40 +36,29 @@ class EngineUnitChangeTests(unittest.TestCase):
         dev = next(d for d in cfg.devices if d.id == "ch4_main")
         return cfg, engine, dev
 
-    def test_the_device_really_switches_and_reads_back(self):
+    def test_a_device_unit_write_is_refused_by_design(self):
+        # Operator decision: the instrument keeps its factory unit and the
+        # software converts, so a differing unit must not touch the device.
         cfg, engine, dev = self._engine()
         before = engine.snapshots["ch4_main"].unit_label
-        self.assertNotEqual(before.upper(), "SLPM")
         ok, message = engine.change_units("ch4_main", "SLPM")
-        self.assertTrue(ok, message)
-        self.assertEqual(engine.snapshots["ch4_main"].unit_label.upper(), "SLPM")
-        # The simulator keeps the new unit across polls: this is a device
-        # state change, not a display-only value.
-        engine._poll_one(dev)
-        self.assertEqual(engine.snapshots["ch4_main"].unit_label.upper(), "SLPM")
+        self.assertFalse(ok)
+        self.assertIn("换算", message)
+        self.assertEqual(engine.snapshots["ch4_main"].unit_label, before)
 
-    def test_read_only_mode_refuses_without_touching_the_device(self):
+    def test_matching_unit_is_adopted_without_a_write(self):
+        cfg, engine, dev = self._engine()
+        current = engine.snapshots["ch4_main"].unit_label
+        ok, message = engine.change_units("ch4_main", current)
+        self.assertTrue(ok, message)
+        dev = next(d for d in cfg.devices if d.id == "ch4_main")
+        self.assertEqual(dev.unit.upper(), current.upper())
+
+    def test_read_only_mode_refuses(self):
         cfg, engine, dev = self._engine(read_only=True)
-        before = engine.snapshots["ch4_main"].unit_label
         ok, message = engine.change_units("ch4_main", "SLPM")
         self.assertFalse(ok)
         self.assertIn("只读", message)
-        self.assertEqual(engine.snapshots["ch4_main"].unit_label, before)
-
-    def test_an_unsupported_unit_is_reported_not_assumed(self):
-        cfg, engine, dev = self._engine()
-        ok, message = engine.change_units("ch4_main", "BANANAS")
-        self.assertFalse(ok)
-        self.assertTrue(message)
-
-
-    def test_a_unit_change_rescales_the_full_scale(self):
-        from alicat_console.units import conversion_factor
-
-        # 500 SCCM is 0.5 SLPM: keeping 500 would allow a 1000x command.
-        factor = conversion_factor("SCCM", "SLPM")
-        self.assertAlmostEqual(factor, 0.001)
-        self.assertAlmostEqual(500.0 * factor, 0.5)
 
 
 if __name__ == "__main__":

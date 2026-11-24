@@ -53,6 +53,7 @@ from ..models import (
     DeviceSnapshot, MappingConfig, PortConfig, ShutResult, WorkbookData,
 )
 from ..experiment_stats import ExperimentStats
+from ..dwell import SummaryRecorder
 from ..protocol import (build_register_read, build_register_write,
                         gas_matches, normalize_gas, round_to_decimals)
 from ..session import SessionLogger
@@ -4298,6 +4299,17 @@ class MainWindow(QMainWindow):
         self._supply_log_seen: dict[str, str] = {}
         # Unit changes requested from a column header, awaiting readback.
         self._pending_units: dict[str, str] = {}
+        self._auto_step = False
+        self._dwell_recorder: SummaryRecorder | None = None
+        self._dwell_condition = ""
+        self._dwell_seconds = 0.0
+        self._dwell_deadline = 0.0
+        self._dwell_timer = QTimer(self)
+        self._dwell_timer.setSingleShot(True)
+        self._dwell_timer.timeout.connect(self._finish_dwell)
+        self._dwell_ticker = QTimer(self)
+        self._dwell_ticker.setInterval(1000)
+        self._dwell_ticker.timeout.connect(self._update_dwell_status)
         self._trend_history: dict[str, deque[TrendPoint]] = {}
         self._source_pick_device_id: str | None = None
         self._pending_edits: dict[tuple[str, int, str], object] = {}
@@ -4995,7 +5007,13 @@ class MainWindow(QMainWindow):
         self.shut_btn = QPushButton("全部归零")
         self.shut_btn.setObjectName("danger")
         self.shut_btn.clicked.connect(self.shut_all)
-        for b in (self.previous_btn, self.next_btn, self.apply_btn, self.shut_btn):
+        self.auto_step_btn = QPushButton("自动步进")
+        self.auto_step_btn.setCheckable(True)
+        self.auto_step_btn.setToolTip(
+            "应用成功后按 Excel 保温列自动进入下一条；随时可取消")
+        self.auto_step_btn.toggled.connect(self.set_auto_step)
+        for b in (self.previous_btn, self.next_btn, self.apply_btn,
+                  self.auto_step_btn, self.shut_btn):
             b.setMinimumHeight(32)
             bl.addWidget(b, 1)
         rv.addWidget(action_bar)
@@ -7153,10 +7171,120 @@ class MainWindow(QMainWindow):
             self._update_connection_pill()
             self._update_actions()
 
+    def _cancel_dwell(self, reason: str) -> None:
+        """Drop a running hold window without writing a summary."""
+        if self._dwell_recorder is None:
+            return
+        self._dwell_recorder = None
+        self._dwell_timer.stop()
+        self._dwell_ticker.stop()
+        self._append_log("INFO", f"{reason}：已取消保温窗口。")
+
+    def set_auto_step(self, enabled: bool) -> None:
+        """Arm or disarm automatic advance between timed conditions."""
+        self._auto_step = bool(enabled)
+        if enabled:
+            self._append_log(
+                "INFO", "已开启自动步进：每个工况按 Excel 保温列自动推进。")
+        else:
+            self._append_log("INFO", "已关闭自动步进；当前工况继续保温。")
+
+    def _maybe_start_dwell(self, index: int | None) -> None:
+        """Start the hold window for the condition that just applied."""
+        if index is None or index < 0 or index >= len(self.conditions):
+            return
+        condition = self.conditions[index]
+        seconds = float(condition.dwell_seconds or 0.0)
+        if seconds <= 0:
+            return
+        rows = {d.id: d for d in self.cfg.devices}
+        recorder = SummaryRecorder(condition.display_name, seconds)
+        for device_id, target in (condition.targets or {}).items():
+            device = rows.get(device_id)
+            recorder.window(
+                device_id,
+                unit_id=getattr(device, "unit_id", "") if device else "",
+                unit=getattr(device, "unit", "") if device else "",
+                target=target,
+            )
+        self._dwell_recorder = recorder
+        self._dwell_condition = condition.display_name
+        self._dwell_seconds = seconds
+        self._dwell_deadline = time.monotonic() + seconds
+        self._feed_dwell_samples()
+        self._dwell_timer.start(int(seconds * 1000))
+        self._dwell_ticker.start()
+        self._update_dwell_status()
+
+    def _feed_dwell_samples(self) -> None:
+        recorder = self._dwell_recorder
+        if recorder is None:
+            return
+        for device_id, window in recorder.windows.items():
+            snap = self._last_snapshots.get(device_id)
+            if snap is None or not snap.online:
+                continue
+            recorder.add_sample(
+                device_id, snap.mass_flow, snap.setpoint,
+                unit_id=snap.unit_id, unit=window.unit, target=window.target)
+
+    def _dwell_sample_count(self) -> int:
+        recorder = self._dwell_recorder
+        if recorder is None:
+            return 0
+        return max((w.count for w in recorder.windows.values()), default=0)
+
+    def _update_dwell_status(self) -> None:
+        if self._dwell_recorder is None:
+            return
+        remaining = max(0, int(round(self._dwell_deadline - time.monotonic())))
+        self._status_detail = (
+            f"保温 {self._dwell_condition} · 剩余 {remaining}s"
+            f" · 已采样 {self._dwell_sample_count()}")
+        self._refresh_status()
+
+    def _finish_dwell(self) -> None:
+        recorder = self._dwell_recorder
+        self._dwell_ticker.stop()
+        if recorder is None:
+            return
+        self._feed_dwell_samples()
+        self._dwell_recorder = None
+        rows = recorder.rows()
+        elapsed = max(0.0, float(recorder.seconds))
+        if rows:
+            try:
+                self.session.condition_summary(
+                    recorder.condition_name, rows, elapsed)
+            except Exception as exc:  # noqa: BLE001 - logging must not break runs
+                self._append_log("WARN", f"稳态摘要写入失败：{exc}")
+            for row in rows:
+                self._append_log(
+                    "INFO",
+                    f"{row['condition']} · {row['device_id']}: "
+                    f"均值 {row['mean']:g}（{row['samples']} 点，"
+                    f"{elapsed:g}s，极差 {row['max'] - row['min']:g}）")
+        else:
+            self._append_log(
+                "WARN", f"{recorder.condition_name}: 保温期间没有采到样本。")
+        if self._auto_step and not self.read_only:
+            next_index = (self.current_index if self.applied_index is None
+                          else self.current_index + 1)
+            if 0 <= next_index < len(self.conditions):
+                self.select_index(next_index)
+                self.apply_current()
+            else:
+                self._append_log("INFO", "自动步进：已到最后一个工况。")
+                self._auto_step = False
+                if hasattr(self, "auto_step_btn"):
+                    self.auto_step_btn.setChecked(False)
+
     def on_snapshots(self, snapshots: list[DeviceSnapshot]) -> None:
         if not getattr(self, "_accept_worker_signals", True) or not self.connected:
             return
         self._last_snapshots = {s.device_id: s for s in snapshots}
+        if self._dwell_recorder is not None:
+            self._feed_dwell_samples()
         now = time.monotonic()
         precision_changed = False
         for device in self._devices:
@@ -7267,6 +7395,7 @@ class MainWindow(QMainWindow):
                 detail += f" · 首尾差 {result.skew_ms:.0f} ms"
             self._status_detail = detail
             self._set_state("ready", f"已生效 {result.duration_ms:.0f} ms")
+            self._maybe_start_dwell(target_index)
             self._refresh_row_states()
             self._update_header()
             self._update_progress()
@@ -7403,6 +7532,7 @@ class MainWindow(QMainWindow):
             self.notify("WARN", "尚未连接设备，无法归零。", "尚未连接设备")
             return
         self.applying = False
+        self._cancel_dwell("全部归零")
         self._status_detail = "正在归零"
         self._set_state("shutting", "正在全部归零…")
         self._update_actions()
@@ -8453,18 +8583,10 @@ class MainWindow(QMainWindow):
                 if mapping is not None:
                     mapping.scale = 1.0
                 notes.append(f"设备单位已是 {unit}，配置同步为 {unit}")
-            elif self.worker is not None and self.connected and not self.read_only:
-                self._pending_units[device.id] = unit
-                self.worker.change_units(device.id, unit)
-                notes.append(
-                    f"已请求设备把单位从 {readback or old_unit or '—'} 切到"
-                    f" {unit}，等回读确认"
-                )
             else:
-                self._pending_units[device.id] = unit
-                reason = "只读模式" if self.read_only else "未连接设备"
                 notes.append(
-                    f"单位 {unit} 已记录为待下发（{reason}，未写入设备）"
+                    f"设备保持 {readback or old_unit or '—'}；表头声明的 {unit} "
+                    f"由软件换算，不写设备单位"
                 )
         return notes
     @staticmethod

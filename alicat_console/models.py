@@ -164,6 +164,8 @@ class Condition:
     source_values: dict[str, Any] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    #: Seconds to hold this condition before the next one (Excel column).
+    dwell_seconds: float | None = None
 
     @property
     def display_name(self) -> str:
@@ -187,6 +189,8 @@ class WorkbookData:
     errors: list[str] = field(default_factory=list)
     max_by_device: dict[str, float] = field(default_factory=dict)
     stats: dict[str, Any] = field(default_factory=dict)
+    #: Header of the column that supplies each condition's dwell time.
+    dwell_column: str = ""
 
 
 @dataclass
