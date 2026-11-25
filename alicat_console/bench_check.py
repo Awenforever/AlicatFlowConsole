@@ -359,3 +359,77 @@ def modbus_tare_check(config_file=None, output=None):
     bus.disconnect()
     _write(result, output)
     return 0 if any(d.get("ok") for d in result["devices"]) else 2
+
+def link_watch(config_file=None, seconds=180, output=None):
+    """H6: keep one bus session alive and record every online/offline edge."""
+    from .config import config_path, load_config
+    from .bus import AlicatBus
+
+    cfg = load_config(config_file)
+    result = {"app": "AlicatFlowConsole", "mode": "link-watch",
+              "time": datetime.now().isoformat(timespec="seconds"),
+              "config": str(config_file or config_path()),
+              "seconds": int(seconds), "events": [], "reopens": []}
+    bus = AlicatBus(cfg)
+    ascii_ports = {p.id for p in cfg.ports
+                   if getattr(p, "protocol", "ascii").lower() == "ascii"}
+    devices = [d for d in cfg.devices
+               if getattr(d, "enabled", True) and d.port_id in ascii_ports]
+    try:
+        bus.connect()
+        result["connected"] = True
+    except Exception as exc:
+        result["connected"] = False
+        result["connect_error"] = str(exc)
+    state: dict[str, bool] = {}
+    started = time.monotonic()
+    failures = 0
+    reopens_done = 0
+    while time.monotonic() - started < float(seconds):
+        any_ok = False
+        for device in devices:
+            ok = True
+            error = ""
+            try:
+                bus.poll_device(device)
+                any_ok = True
+            except Exception as exc:
+                ok = False
+                error = str(exc)[:200]
+            if state.get(device.id) is not ok:
+                state[device.id] = ok
+                result["events"].append({
+                    "t": round(time.monotonic() - started, 1),
+                    "device": device.id, "online": ok, "error": error,
+                })
+        if not any_ok and devices:
+            failures += 1
+            # Two consecutive dead rounds = the port is gone; reopen once.
+            if failures == 2 and reopens_done < 3:
+                reopens_done += 1
+                try:
+                    bus.disconnect()
+                except Exception:
+                    pass
+                try:
+                    bus.connect()
+                    result["reopens"].append({
+                        "t": round(time.monotonic() - started, 1),
+                        "ok": True})
+                except Exception as exc:
+                    result["reopens"].append({
+                        "t": round(time.monotonic() - started, 1),
+                        "ok": False, "error": str(exc)[:200]})
+                failures = 0
+        else:
+            failures = 0
+        time.sleep(0.2)
+    try:
+        bus.disconnect()
+    except Exception:
+        pass
+    _write(result, output)
+    offline = [e for e in result["events"] if not e["online"]]
+    back = [e for e in result["events"] if e["online"]]
+    result["ok"] = bool(offline) and bool(back)
+    return 0 if result["ok"] else 2

@@ -694,6 +694,11 @@ class SettingsDialog(MacDialog):
         for index, name in enumerate(columns):
             label = QLabel(name)
             label.setObjectName("dashColumn")
+            if index == 7:
+                # U4: the totalizer column only exists when a device
+                # actually exposes that quantity.
+                self._dash_total_header = label
+                label.setVisible(False)
             if index == 0:
                 header.addWidget(label, 1)
             elif index == len(columns) - 1:
@@ -746,6 +751,21 @@ class SettingsDialog(MacDialog):
         if table is None:
             return
         mappings = {m.device_id: m for m in self.cfg.excel.mappings}
+        # U4: the 累计 column is only meaningful while some device has a total.
+        show_total = False
+        if self._snapshot_for is not None:
+            for device in self.cfg.devices:
+                try:
+                    snap = self._snapshot_for(device.id)
+                except Exception:
+                    continue
+                if snap is not None and getattr(snap, "total", None) is not None:
+                    show_total = True
+                    break
+        header = getattr(self, "_dash_total_header", None)
+        if header is not None:
+            header.setVisible(show_total)
+            header.setFixedWidth(DASH_COLUMN_WIDTHS[6] if show_total else 0)
         bound = 0
         online = 0
         for row in range(table.rowCount()):
@@ -765,7 +785,8 @@ class SettingsDialog(MacDialog):
             is_online = bool(getattr(snap, "online", False))
             online += 1 if is_online else 0
             row_widget = self._dashboard_row(
-                row, device_id, text, mapping, is_bound, is_online, snap)
+                row, device_id, text, mapping, is_bound, is_online, snap,
+                show_total=show_total)
             self._dash_rows_layout.addWidget(row_widget)
             self._dash_rows.append(row_widget)
         total = table.rowCount()
@@ -832,7 +853,8 @@ class SettingsDialog(MacDialog):
         return f"{text} {unit}".strip() if unit else text
 
     def _dashboard_row(self, row: int, device_id: str, text, mapping,
-                       is_bound: bool, is_online: bool, snap=None) -> QWidget:
+                       is_bound: bool, is_online: bool, snap=None,
+                       show_total: bool = True) -> QWidget:
         holder = QFrame()
         holder.setObjectName("dashRow")
         line = QHBoxLayout(holder)
@@ -873,8 +895,11 @@ class SettingsDialog(MacDialog):
         for index, value in enumerate(cells):
             label = QLabel(str(value))
             label.setObjectName("dashValue")
-            label.setFixedWidth(DASH_COLUMN_WIDTHS[index])
+            label.setFixedWidth(DASH_COLUMN_WIDTHS[index] if (
+                index != 6 or show_total) else 0)
             label.setAlignment(Qt.AlignCenter)
+            if index == 6 and not show_total:
+                label.setVisible(False)
             line.addWidget(label)
         edit = QPushButton("设置")
         edit.setObjectName("dashAction")

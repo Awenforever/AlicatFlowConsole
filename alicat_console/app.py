@@ -768,6 +768,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="device id for the H2 gas-write check")
     parser.add_argument("--gas-name", default="",
                         help="gas name written by the H2 check")
+    parser.add_argument("--link-watch", action="store_true",
+                        help="bench: keep one bus session and log online edges")
+    parser.add_argument("--watch-seconds", type=int, default=180,
+                        help="link-watch duration")
     parser.add_argument("--modbus-tare-check", action="store_true",
                         help="bench: Modbus tare (command 4 arg 1)")
     parser.add_argument("--modbus-hold-check", action="store_true",
@@ -795,6 +799,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.residual_check:
         from .bench_check import residual_check
         return residual_check(args.config, args.output, args.gas_device, args.gas_name)
+    if args.link_watch:
+        from .bench_check import link_watch
+        return link_watch(args.config, args.watch_seconds, args.output)
     if args.modbus_tare_check:
         from .bench_check import modbus_tare_check
         return modbus_tare_check(args.config, args.output)
