@@ -131,3 +131,10 @@ He 通讯线重插后：Unit A(He) 出现在 COM3，与 Air(E) 共链；CH4(B) �
 | H5 Modbus tare | **部分**：命令 4 有应答但状态=4（设备拒绝），未完成调零 |
 
 本轮同时修掉两个真实缺陷：PyInstaller 未打包 `alicat_console/data/alicat_gases.json`（导致 exe 里所有气体名都“不在气体表”）；`set_gas` 手拼 `E$$W125=7` 少了 FlowVision 的空格（改为 `build_register_write`）。
+
+
+### 单位/气体真机复核（2026-11-25 14:35）
+
+- H2 全部 PASS：B(CH4→N2→CH4)、A(He→N2→He)、E(Air→N2→Air)，帧回读一致。
+- 气体寄存器按固件分：10v23=125，GP07=46（此前统一用 125 是 A/E 失败的原因）。
+- 单位：三台均无写单位能力；代码里 `set_units` 改为显式拒绝，显示单位只走软件换算。

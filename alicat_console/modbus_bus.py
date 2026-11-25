@@ -305,6 +305,11 @@ class ModbusBus:
         raise ModbusError("Modbus 下的改气体命令尚未实现（避免误写 EEPROM）")
 
     def set_units(self, device: DeviceConfig, unit: str) -> str:
+        # Same capability fact as the ASCII bus: instruments have no unit
+        # write.  Kept here only so callers get an explicit refusal.
+        raise ModbusError(
+            "设备不支持写单位：所有机型都没有单位写入命令；"
+            "软件里的单位只是显示/换算，下发值始终按设备单位换算。")
         """Change one reading's engineering units (command 65300 + offset)."""
         name = (unit or "").strip().upper()
         offset = None

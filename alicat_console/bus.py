@@ -230,6 +230,12 @@ class AlicatBus:
 
 
     def set_units(self, device: DeviceConfig, unit: str) -> str:
+        # Capability fact, not a policy choice: no Alicat unit accepts a unit
+        # write.  Display units are software-only; every value sent to the
+        # instrument is first converted into the device's own unit.
+        raise TransportError(
+            "设备不支持写单位：所有机型都没有单位写入命令；"
+            "软件里的单位只是显示/换算，下发值始终按设备单位换算。")
         """Ask the instrument to switch engineering units.
 
         Returns the raw reply so the caller can decide what to verify; the

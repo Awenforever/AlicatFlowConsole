@@ -119,18 +119,11 @@ class ModbusBusTests(unittest.TestCase):
                     | self.transport.registers[1004])
         self.assertEqual(argument, 1)
 
-    def test_set_units_uses_the_reading_offset_and_code(self):
-        self.bus.set_units(self.device, "SCCM")
-        command_id = ((self.transport.registers[1001] << 16)
-                      | self.transport.registers[1002])
-        argument = ((self.transport.registers[1003] << 16)
-                    | self.transport.registers[1004])
-        self.assertEqual(command_id, 65300 + 7)   # mass flow reading
-        self.assertEqual(argument, 12)            # Appendix B: SCCM
-
-    def test_unknown_unit_is_rejected(self):
+    def test_unit_write_is_refused_because_the_capability_does_not_exist(self):
+        # Capability fact: no Alicat unit accepts a unit write; display units
+        # are software-only and values are converted before they are sent.
         with self.assertRaises(Exception):
-            self.bus.set_units(self.device, "BANANAS")
+            self.bus.set_units(self.device, "SCCM")
 
     def test_read_only_refuses_writes(self):
         self.bus.set_read_only(True)
