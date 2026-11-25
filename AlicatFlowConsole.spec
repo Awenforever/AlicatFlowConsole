@@ -9,7 +9,7 @@ a = Analysis(
     ['run_app.py'],
     pathex=[],
     binaries=[],
-    datas=[('assets', 'assets')],
+    datas=[('assets', 'assets'), ('alicat_console/data', 'alicat_console/data')],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

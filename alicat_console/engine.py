@@ -11,6 +11,7 @@ from typing import Any, Callable
 from .models import (
     ApplyEntry, ApplyResult, AppConfig, Condition, ConnectionResult,
     DeviceConfig, DeviceSnapshot, Frame, ShutResult,
+    gas_register_for_firmware,
 )
 from .protocol import (
     supports_fps,
@@ -161,6 +162,8 @@ class Engine:
         firmware = (info.get("firmware") or "").strip()
         if firmware:
             snap.firmware = firmware
+            if not (device.gas_register or 0):
+                device.gas_register = gas_register_for_firmware(firmware)
         # A firmware that answers only the poll and ??D* is not a fault: say so
         # once, at INFO, instead of reporting three parse failures as warnings.
         if supported and not all(supported.get(k, True)
