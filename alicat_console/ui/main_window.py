@@ -493,7 +493,8 @@ class CardBoard(QWidget):
         width = int(round(cell))
         scale = max(0.85, min(2.6, cell / self.DESIGN_W))
         for card in self.cards.values():
-            if card.width() != width:
+            size_changed = card.width() != width
+            if size_changed:
                 card.setFixedWidth(width)
             # Height comes from the width the card really has: using the
             # board's guess here is what left a blank band under a tile when
@@ -507,9 +508,31 @@ class CardBoard(QWidget):
                 # order painted new-sized tiles with the previous scale, which
                 # read as "the contents shrink, then grow".
                 new_scale = scale
-                if abs(getattr(card, "_applied_scale", 0.0) - new_scale) > 0.005:
-                    card._applied_scale = new_scale
-                    card.set_ui_scale(new_scale)
+                changed = abs(getattr(card, "_applied_scale", 0.0) - new_scale) > 0.005
+                if size_changed or changed:
+                    try:
+                        card.set_ui_scale(new_scale)
+                        card._applied_scale = new_scale
+                    except Exception as exc:  # noqa: BLE001 - one tile must not stop the rest
+                        import logging
+                        logging.getLogger(__name__).warning(
+                            "card %s could not apply scale %.3f: %s",
+                            card.device.id, new_scale, exc)
+
+    def normalize_scales(self) -> None:
+        """Re-apply one scale to every tile after a resize or DPI change.
+
+        A screenshot showed two columns at different interior scales even
+        though their boxes matched.  Whatever left a tile behind (a failed
+        apply, a deferred polish, a monitor DPI change), this forces every
+        card back to the same metrics once the resize has settled.
+        """
+        if self.mode != "grid" or not self.cards:
+            return
+        for card in self.cards.values():
+            card._applied_scale = 0.0
+        self._sync_grid_heights(max(1, self._grid_cols or self._columns()))
+        self._enforce_grid_geometry()
 
     def _enforce_grid_geometry(self) -> None:
         """Give every tile the same cell geometry, whatever just happened.
@@ -5121,6 +5144,8 @@ class MainWindow(QMainWindow):
         self._resizing_panel = False
         if hasattr(self, "card_board"):
             self.card_board.setUpdatesEnabled(True)
+            if hasattr(self.card_board, "normalize_scales"):
+                self.card_board.normalize_scales()
             self.card_board.update()
         self._schedule_panel_view_check()
 
