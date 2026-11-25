@@ -762,6 +762,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--screenshot-delay", type=int, default=6000)
     parser.add_argument("--screenshot-size", help="WxH for --screenshot; default maximised")
     parser.add_argument("--gas-catalogue", action="store_true", help="read the gas catalogue (read-only)")
+    parser.add_argument("--residual-check", action="store_true",
+                        help="bench: H1/H2/H4 tare, zero and gas checks")
+    parser.add_argument("--gas-device", default="",
+                        help="device id for the H2 gas-write check")
+    parser.add_argument("--gas-name", default="",
+                        help="gas name written by the H2 check")
+    parser.add_argument("--modbus-tare-check", action="store_true",
+                        help="bench: Modbus tare (command 4 arg 1)")
     parser.add_argument("--modbus-hold-check", action="store_true",
                         help="bench: Hold Valve closed then cancel, via Modbus")
     parser.add_argument("--modbus-setpoint-check", action="store_true",
@@ -784,6 +792,12 @@ def main(argv: list[str] | None = None) -> int:
     _setup_logging()
     if args.self_test:
         return self_test(args.config, args.excel, args.output)
+    if args.residual_check:
+        from .bench_check import residual_check
+        return residual_check(args.config, args.output, args.gas_device, args.gas_name)
+    if args.modbus_tare_check:
+        from .bench_check import modbus_tare_check
+        return modbus_tare_check(args.config, args.output)
     if args.modbus_hold_check:
         from .bench_check import modbus_hold_check
         return modbus_hold_check(args.config, args.output)

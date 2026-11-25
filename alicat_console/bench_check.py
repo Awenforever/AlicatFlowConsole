@@ -266,3 +266,96 @@ def scan_hardware(config_file=None, output=None):
     bus.disconnect()
     _write(result, output)
     return 0 if result["found"] else 2
+
+def residual_check(config_file=None, output=None, gas_device=None, gas_name=None):
+    """Run the H1/H2/H4 hardware checks and record every observed value."""
+    from .config import config_path, load_config
+    from .bus import AlicatBus
+
+    cfg = load_config(config_file)
+    result = {"app": "AlicatFlowConsole", "mode": "residual-check",
+              "time": datetime.now().isoformat(timespec="seconds"),
+              "config": str(config_file or config_path()), "devices": []}
+    bus = AlicatBus(cfg)
+    ascii_ports = {p.id for p in cfg.ports
+                   if getattr(p, "protocol", "ascii").lower() == "ascii"}
+    try:
+        bus.connect()
+    except Exception as exc:
+        result["connect_error"] = str(exc)
+    for device in cfg.devices:
+        if not getattr(device, "enabled", True) or device.port_id not in ascii_ports:
+            continue
+        row = {"device": device.id, "unit": device.unit_id}
+        try:
+            mode = bus.detect_setpoint_dialect(device)
+            device.setpoint_mode = mode
+            row["dialect"] = mode
+            before = bus.poll_device(device)
+            row["before"] = [round(float(v), 4) for v in before.numeric]
+            bus.set_setpoint(device, 0.0)
+            zeroed = bus.poll_device(device)
+            row["zeroed"] = [round(float(v), 4) for v in zeroed.numeric]
+            # H2-only runs skip the tare writes: the EEPROM budget is per
+            # session and the tare checks were already done separately.
+            if not (gas_device and gas_name):
+                flow_reply = bus.tare_device(device)
+                after_flow = bus.poll_device(device)
+                row["flow_tare"] = {
+                    "reply": flow_reply,
+                    "numeric": [round(float(v), 4) for v in after_flow.numeric],
+                    "total_unchanged": abs(after_flow.numeric[-1] - before.numeric[-1]) < 1e-9,
+                }
+                pressure_reply = bus.tare_pressure(device)
+                after_pressure = bus.poll_device(device)
+                row["pressure_tare"] = {
+                    "reply": pressure_reply,
+                    "numeric": [round(float(v), 4) for v in after_pressure.numeric],
+                }
+            if gas_device and device.id == gas_device and gas_name:
+                old = device.gas or ""
+                bus.set_gas(device, gas_name)
+                written = bus.poll_device(device)
+                row["gas_write"] = {"target": gas_name, "frame_gas": written.gas}
+                bus.set_gas(device, old)
+                restored = bus.poll_device(device)
+                row["gas_restore"] = {"target": old, "frame_gas": restored.gas}
+            row["ok"] = True
+        except Exception as exc:
+            row["error"] = str(exc)
+        result["devices"].append(row)
+    bus.disconnect()
+    _write(result, output)
+    return 0 if any(d.get("ok") for d in result["devices"]) else 2
+
+
+def modbus_tare_check(config_file=None, output=None):
+    """H5: Modbus tare (command 4, arg 1) with a before/after read-back."""
+    from .config import config_path, load_config
+    from .modbus_bus import ModbusBus
+
+    cfg = load_config(config_file)
+    result = {"app": "AlicatFlowConsole", "mode": "modbus-tare-check",
+              "time": datetime.now().isoformat(timespec="seconds"),
+              "config": str(config_file or config_path()), "devices": []}
+    bus = ModbusBus(cfg)
+    modbus_ports = {p.id for p in cfg.ports
+                    if getattr(p, "protocol", "ascii").lower() == "modbus"}
+    for device in cfg.devices:
+        if not getattr(device, "enabled", True) or device.port_id not in modbus_ports:
+            continue
+        row = {"device": device.id, "unit": device.unit_id}
+        try:
+            before = bus.poll_device(device)
+            row["before"] = [round(float(v), 4) for v in before.numeric]
+            bus.tare_device(device)
+            time.sleep(2.0)
+            after = bus.poll_device(device)
+            row["after"] = [round(float(v), 4) for v in after.numeric]
+            row["ok"] = True
+        except Exception as exc:
+            row["error"] = str(exc)
+        result["devices"].append(row)
+    bus.disconnect()
+    _write(result, output)
+    return 0 if any(d.get("ok") for d in result["devices"]) else 2

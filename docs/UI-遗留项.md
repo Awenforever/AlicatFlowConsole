@@ -118,3 +118,16 @@ He 通讯线重插后：Unit A(He) 出现在 COM3，与 Air(E) 共链；CH4(B) �
 - 通过计划任务在 wmw 的 session 1 启动 GUI，再强杀；下次启动时运行日志出现 **“上次运行未正常退出，已重新接管设备；设定值请确认后再继续。”**（告警 1 条），恢复提示链路生效。
 - 截图：runtime/d4/shots2/connected.png（含该告警行）。toast 在窗口显示后 1.2 s 弹出、8 s 消失，截图时已过窗口期。
 - 结论：D4 PASS（以日志与代码路径为证；toast 可见性由既有单测覆盖）。
+
+
+## H1–H5 实机 residual（2026-11-25 13:46-13:55，wmw）
+
+| 项 | 结果 |
+|---|---|
+| H1 流量调零 $$V | **PASS**：B/A/E 均返回完整帧，零点变化可读，总量 total 不变 |
+| H1 压力调零 $$P | **不支持**：B 返回空/`?`，A/E 0.45 s 超时（GP07 固件无此命令） |
+| H2 改气体 | **B PASS**：CH4→N2 回读 N2、恢复 CH4 回读 CH4；A/E 拒绝 `$$W125`（GP07 不支持寄存器写） |
+| H4 counts 紧急归零 | **命令路径 PASS**：A/E 按 counts 方言发 0，回读 0；因本来已零，未见动态变化 |
+| H5 Modbus tare | **部分**：命令 4 有应答但状态=4（设备拒绝），未完成调零 |
+
+本轮同时修掉两个真实缺陷：PyInstaller 未打包 `alicat_console/data/alicat_gases.json`（导致 exe 里所有气体名都“不在气体表”）；`set_gas` 手拼 `E$$W125=7` 少了 FlowVision 的空格（改为 `build_register_write`）。

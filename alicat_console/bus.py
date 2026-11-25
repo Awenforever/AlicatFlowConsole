@@ -195,8 +195,11 @@ class AlicatBus:
             raise TransportError(
                 f"{device.label}: 未配置气体寄存器，拒绝写入")
         transport = self._transport(device)
-        command = f"{device.unit_id}$$W{register}={identifier}"
-        transport.transact(command, retries=0)
+        # FlowVision's own wire format puts a space between the unit letter
+        # and $$W; without it the instrument silently ignores the command.
+        from .protocol import build_register_write
+        transport.transact(build_register_write(device.unit_id, register,
+                                                identifier), retries=0)
         # The data frame carries the gas the meter now uses: that is the proof.
         frame = self.poll_device(device)
         if frame.gas and frame.gas.strip().upper() != gas.upper():
