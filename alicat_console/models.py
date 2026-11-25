@@ -108,7 +108,7 @@ class SafetyConfig:
     shut_on_exit: str = "prompt"
     max_retries: int = 2
     require_all_online: bool = True
-    hard_shut: bool = False
+    hard_shut: bool = True
 
 
 @dataclass

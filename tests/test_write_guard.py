@@ -62,13 +62,18 @@ class DeclaredUnitTests(unittest.TestCase):
         self.assertAlmostEqual(convert_flow(1, "SLPM", "SCCM"), 1000.0)
         self.assertIsNone(convert_flow(1, "SCCM", "PSIA"))
 
-    def test_target_conversion_uses_declared_unit(self):
+    def test_target_conversion_happens_once_at_binding(self):
         from alicat_console.excel_loader import _declared_to_device
+        from alicat_console.units import conversion_factor
 
         device = make_device(unit="SCCM")
         mapping = MappingConfig(device_id="d", column="B", header="(SLPM)",
                                 unit="SLPM")
-        self.assertAlmostEqual(_declared_to_device(0.5, mapping, device), 500.0)
+        # Binding puts the declared-to-device factor into the mapping scale;
+        # the loader must not convert the already-scaled value a second time.
+        mapping.scale = conversion_factor("SLPM", "SCCM")
+        self.assertAlmostEqual(_declared_to_device(0.5 * mapping.scale,
+                                                   mapping, device), 500.0)
 
     def test_target_conversion_is_identity_without_unit(self):
         from alicat_console.excel_loader import _declared_to_device

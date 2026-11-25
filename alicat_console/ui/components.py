@@ -944,6 +944,15 @@ class StatusStrip(QFrame):
             if not label.isVisible() or not label.text():
                 continue
             hint = label.sizeHint().width()
+            # statusText labels are the right-hand statistics.  Their width
+            # must track the current text: a stale minimum from a longer
+            # value used to leave one separator far away from its neighbours.
+            if label.objectName() == "statusText":
+                if label.minimumWidth() != hint or label.maximumWidth() != hint:
+                    label.setMinimumWidth(hint)
+                    label.setMaximumWidth(hint)
+                    changed = True
+                continue
             if label.width() < hint:
                 label.setMinimumWidth(hint)
                 changed = True

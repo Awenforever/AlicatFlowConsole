@@ -3271,23 +3271,69 @@ class DeviceCard(QFrame):
         self.mini.raise_()
         self.grid_range.raise_()
 
+    def _gauge_painted_top(self) -> int:
+        """Topmost painted row of the big gauge, in card coordinates."""
+        gauge = getattr(self, "gauge", None)
+        if gauge is None or gauge.height() <= 0:
+            return 0
+        key = (gauge.width(), gauge.height())
+        cache = getattr(self, "_gauge_top_cache", None)
+        if cache is not None and cache[0] == key:
+            return cache[1]
+        offset = 0
+        try:
+            pix = gauge.grab()
+            image = pix.toImage()
+            dpr = max(1.0, pix.devicePixelRatio())
+            for y in range(image.height()):
+                for x in range(0, image.width(), 2):
+                    color = image.pixelColor(x, y)
+                    if (color.alpha() > 32
+                            and color.red() + color.green() + color.blue() < 735):
+                        offset = int(y / dpr)
+                        break
+                if offset:
+                    break
+        except Exception:
+            offset = 0
+        self._gauge_top_cache = (key, offset)
+        return offset
+
     def _place_alert_overlay(self) -> None:
-        """Pin the grid alert strip into the gap under the setpoint."""
+        """Put the grid alert strip in blank space, never over the dial."""
         if not self.is_grid:
-            # A list card reserves a real layout row for the strip, so
-            # there is nothing to place by hand.
             return
         frame = getattr(self, "_scale_frame", None)
-        if frame is None:
+        gauge = getattr(self, "gauge", None)
+        if frame is None or gauge is None:
             return
-        top = frame.geometry().bottom() + 1
-        # The constructor clamps this widget to zero height; the overlay has to
-        # clear that clamp before it can be given the strip's height.
         showing = self._alert_extent > 0.5
         height = self._alert_band_height() if showing else 0
         self.alert_band.setMaximumHeight(16777215)
         self.alert_band.setFixedHeight(height)
-        self.alert_band.setGeometry(9, top, max(0, self.width() - 18), height)
+        if not showing:
+            self.alert_band.setGeometry(9, frame.geometry().bottom() + 1,
+                                        max(0, self.width() - 18), 0)
+            return
+        gap_top = frame.geometry().bottom() + 1
+        dial_top = gauge.y() + self._gauge_painted_top()
+        gap = dial_top - gap_top
+        if gap >= height:
+            top = gap_top + (gap - height) // 2
+            left = 9
+            width = max(0, self.width() - 18)
+        else:
+            # No vertical room: use the scale row's empty right side, which
+            # sits above the dial and never takes height from the card.
+            top = frame.y() + max(0, (frame.height() - height) // 2)
+            unit = getattr(self, "grid_setpoint_unit", None)
+            left = 9
+            if unit is not None:
+                right = unit.geometry().bottomRight().x() + 8
+                if 0 < right < self.width() - 120:
+                    left = right
+            width = max(0, self.width() - left - 9)
+        self.alert_band.setGeometry(left, top, width, height)
         self.alert_band.raise_()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
@@ -6260,16 +6306,15 @@ class MainWindow(QMainWindow):
                 self.table.editItem(item)
             return
         if not self.read_only:
-            self.apply_current()
-            # apply_current() refreshes the table, and that refresh snaps the
-            # marker to the new row by itself.  Replay the travel afterwards,
-            # on the next event-loop turn, so the slide is what the operator
-            # sees rather than a jump followed by a no-op.
+            # The bus write blocks the UI thread; running it inside the
+            # animation window is what made the marker stutter.  Play the
+            # travel first, then apply once it has landed.
             if previous is not None and previous != index:
-                QTimer.singleShot(0, lambda p=previous, i=index:
-                                  self._slide_row_indicator(p, i))
+                self._slide_row_indicator(previous, index)
+                QTimer.singleShot(470, self.apply_current)
             else:
                 self._pulse_row_indicator()
+                QTimer.singleShot(220, self.apply_current)
 
     def _slide_row_indicator(self, old_row: int, new_row: int) -> None:
         """Animate a full travel from one condition row to another.
@@ -8539,6 +8584,10 @@ class MainWindow(QMainWindow):
             mapping = self._mappings.get(device.id)
             if mapping is not None and factor:
                 mapping.scale = factor
+                # The cell may now be out of range (or editable again);
+                # restyle immediately instead of waiting for the next refresh.
+                if hasattr(self, "_refresh_cell_styles"):
+                    self._refresh_cell_styles()
             notes.append(
                 f"来源列 {declared} → 设备 {device.unit}"
                 + (f"，软件 ×{factor:g} 换算" if factor else "，倍率未知"))

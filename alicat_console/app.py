@@ -750,6 +750,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", help="config JSON path")
     parser.add_argument("--excel", help="condition workbook path")
     parser.add_argument("--self-test", action="store_true", help="run headless simulator test")
+    parser.add_argument("--scan", action="store_true",
+                        help="sweep all present COM ports for Alicat units")
     parser.add_argument("--probe-hardware", action="store_true",
                         help="read-only probe of the real serial bus, then exit")
     parser.add_argument("--screenshot", help="grab the real window to this PNG and exit")
@@ -794,6 +796,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.setpoint_check:
         from .bench_check import setpoint_check
         return setpoint_check(args.config, args.output)
+    if args.scan:
+        from .bench_check import scan_hardware
+        return scan_hardware(args.config, args.output)
     if args.probe_hardware:
         return probe_hardware(args.config, args.output, args.samples,
                               args.interval_ms)

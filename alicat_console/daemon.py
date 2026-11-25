@@ -170,12 +170,6 @@ class IoDaemon:
         for device in self.cfg.devices:
             if not device.enabled:
                 continue
-            if policy == "hold":
-                try:
-                    self.bus.hold_closed(device)
-                except Exception as exc:
-                    self._note(f"{device.unit_id}: hold failed: {exc}")
-                continue
             try:
                 self.bus.shut_device(device)
                 self.bus.hold_closed(device)

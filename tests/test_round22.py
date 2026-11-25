@@ -67,6 +67,23 @@ class ParticleBurstTests(unittest.TestCase):
         gauge.deleteLater()
 
 
+class DeclaredConversionOnceTests(unittest.TestCase):
+    def test_declared_conversion_is_not_applied_twice(self):
+        from alicat_console.excel_loader import _declared_to_device
+        from alicat_console.models import DeviceConfig, MappingConfig
+        from alicat_console.units import conversion_factor
+
+        device = DeviceConfig(id="d", label="d", gas="CH4", port_id="p",
+                              unit_id="B", unit="SCCM")
+        mapping = MappingConfig(device_id="d", column="G",
+                                unit="SLPM")
+        factor = conversion_factor("SLPM", "SCCM")
+        self.assertEqual(factor, 1000.0)
+        mapping.scale = factor
+        # The binding already put the factor into scale; the value passed in
+        # here is already in the device unit, so it must come back unchanged.
+        self.assertEqual(_declared_to_device(0.2 * factor, mapping, device), 200.0)
+
 class DeclaredGasUnitTests(unittest.TestCase):
     def _host(self, mapping: MappingConfig | None, conditions=(),
               connected: bool = True, read_only: bool = False,

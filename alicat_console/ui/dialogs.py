@@ -1101,7 +1101,7 @@ class SettingsDialog(MacDialog):
                 item = _item(value)
                 item.setTextAlignment(Qt.AlignCenter)
                 self.port_table.setItem(row, column, item)
-            combo = QComboBox()
+            combo = FlatCombo()
             combo.addItems(["ASCII", "Modbus"])
             combo.setCurrentText("Modbus"
                                  if getattr(p, "protocol", "ascii").lower() == "modbus"
@@ -1429,9 +1429,8 @@ class SettingsDialog(MacDialog):
         self.failure_combo.setCurrentIndex(max(0, idx))
 
         self.crash_combo = FlatCombo()
-        self.crash_combo.addItem("归零并关阀（安全）", "zero")
-        self.crash_combo.addItem("只关阀，保持设定", "hold")
-        self.crash_combo.addItem("保持运行（不动作，实验继续）", "keep")
+        self.crash_combo.addItem("保证实际流量归零（关阀并归零）", "zero")
+        self.crash_combo.addItem("保持实际流量不变（不关阀、不设零）", "keep")
         idx_crash = self.crash_combo.findData(getattr(self.cfg, "crash_policy", "zero"))
         self.crash_combo.setCurrentIndex(max(0, idx_crash))
 
@@ -1453,22 +1452,17 @@ class SettingsDialog(MacDialog):
         self.tolerance.setSpecialValueText("自动")
         self.tolerance.setValue(self.cfg.safety.verify_tolerance)
 
-        self.hard_shut = FlatCombo()
-        self.hard_shut.addItem("是，同时关阀", "yes")
-        self.hard_shut.addItem("否，只设零", "no")
-        self.hard_shut.setCurrentIndex(0 if self.cfg.safety.hard_shut else 1)
-
         field(0, 0, "写入失败时", self.failure_combo)
         field(1, 0, "窗口崩溃/失联时", self.crash_combo)
         field(0, 2, "轮询间隔", self.poll_ms)
-        field(2, 0, "斜坡时间", self.ramp)
+        field(2, 0, "设定值渐变时间", self.ramp)
         field(2, 2, "回读容差", self.tolerance)
-        field(3, 0, "Shut 时关阀", self.hard_shut)
         box.addLayout(grid)
         hint = QLabel(
-            "“关断/关阀”只作用于设备内部阀门：设定值归零并下发 HC 关阀，"
-            "串口保持连接、设备仍在线可读，不会断开设备或断电。"
-            "回读容差选“自动”时按量程的 0.1% 计算；关阀后再次应用会自动解除保持。")
+            "全部归零 = 设定值归零 + 关闭设备内部阀门（HC 保持）；串口保持连接，"
+            "设备仍在线可读，不会断开设备或断电。再次应用任何设定会自动解除关阀。"
+            "“斜坡时间”是设定值从当前值渐变到目标值所用的时间，0 表示立即跳变；"
+            "回读容差选“自动”时按量程的 0.1% 计算。")
         hint.setWordWrap(True)
         hint.setObjectName("statusText")
         box.addWidget(hint)
@@ -1584,7 +1578,7 @@ class SettingsDialog(MacDialog):
         new.safety.poll_interval_ms = self.poll_ms.value()
         new.safety.ramp_seconds = self.ramp.value()
         new.safety.verify_tolerance = self.tolerance.value()
-        new.safety.hard_shut = str(self.hard_shut.currentData()) == "yes"
+        new.safety.hard_shut = True
         new.ui_gauge_tolerance_pct = self.gauge_tolerance.value()
         new.ui_trend_window_s = float(self.trend_window.value())
         return new

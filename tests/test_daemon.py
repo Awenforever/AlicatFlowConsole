@@ -128,16 +128,27 @@ class DaemonTests(unittest.TestCase):
         self.assertIn("safe stop", payload["message"])
         self.assertFalse(bus.setpoints)
 
-    def test_hold_policy_keeps_setpoints(self):
+    def test_keep_policy_leaves_the_devices_untouched(self):
         cfg = load_config(ROOT / "runtime" / "cfg-wide.json")
-        cfg.crash_policy = "hold"
+        cfg.crash_policy = "keep"
         bus = SpyBus(cfg.devices)
         daemon = IoDaemon(cfg, bus, port=0)
         daemon.start()
         self.addCleanup(daemon.stop)
         daemon.safe_stop("test")
-        self.assertFalse(bus.shut, "hold policy must not zero setpoints")
-        self.assertTrue(bus.held, "hold policy must still close the valves")
+        self.assertFalse(bus.shut, "keep policy must not zero setpoints")
+        self.assertFalse(bus.held, "keep policy must not close the valves")
+
+    def test_zero_policy_shuts_and_holds(self):
+        cfg = load_config(ROOT / "runtime" / "cfg-wide.json")
+        cfg.crash_policy = "zero"
+        bus = SpyBus(cfg.devices)
+        daemon = IoDaemon(cfg, bus, port=0)
+        daemon.start()
+        self.addCleanup(daemon.stop)
+        daemon.safe_stop("test")
+        self.assertTrue(bus.shut, "zero policy must zero the setpoints")
+        self.assertTrue(bus.held, "zero policy must close the valves")
 
     def test_read_only_daemon_never_writes(self):
         daemon, bus = self._daemon(client_timeout_s=0.3, read_only=True)

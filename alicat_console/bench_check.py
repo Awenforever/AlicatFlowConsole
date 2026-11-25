@@ -217,3 +217,52 @@ def modbus_hold_check(config_file=None, output=None):
     bus.disconnect()
     _write(result, output)
     return 0 if any(d.get("ok") for d in result["devices"]) else 2
+
+
+def scan_hardware(config_file=None, output=None):
+    """Sweep every present COM port for responding Alicat units."""
+    from .bus import AlicatBus
+    from .config import config_path
+    from .models import AppConfig, DeviceConfig, PortConfig
+    from .portinfo import present_ports
+    from .protocol import parse_frame
+
+    ports = present_ports()
+    result = {"app": "AlicatFlowConsole", "mode": "scan",
+              "time": datetime.now().isoformat(timespec="seconds"),
+              "config": str(config_file or config_path()),
+              "ports": sorted(ports.keys()), "found": []}
+    scan_ports = []
+    scan_devices = []
+    for index, port in enumerate(sorted(ports.keys())):
+        port_id = "scan" + str(index)
+        scan_ports.append(PortConfig(id=port_id, port=port))
+        scan_devices.append(DeviceConfig(id="probe_" + port_id, label="probe",
+                                         gas="", port_id=port_id, unit_id="A"))
+    cfg = AppConfig(profile_name="scan", ports=scan_ports, devices=scan_devices)
+    bus = AlicatBus(cfg)
+    try:
+        bus.connect()
+    except Exception as exc:
+        result["connect_error"] = str(exc)
+    result["port_errors"] = dict(getattr(bus, "port_errors", {}))
+    try:
+        rows = bus.scan()
+    except Exception as exc:
+        rows = []
+        result["scan_error"] = str(exc)
+    for row in rows:
+        raw = (row.get("raw") or "").strip()
+        item = {"port": row.get("port") or row.get("port_id"),
+                "unit": row.get("unit_id"), "raw": raw}
+        try:
+            frame = parse_frame(raw, row.get("unit_id"))
+            item["gas"] = frame.gas
+            item["numeric"] = list(frame.numeric)
+            item["status"] = list(frame.status)
+        except Exception as exc:
+            item["parse_error"] = str(exc)
+        result["found"].append(item)
+    bus.disconnect()
+    _write(result, output)
+    return 0 if result["found"] else 2
