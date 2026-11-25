@@ -741,33 +741,53 @@ class SettingsDialog(MacDialog):
             self._refresh_dashboard()
 
     def _refresh_dashboard(self) -> None:
+        """Update the dashboard without ever emptying it on a bad row.
+
+        Rows are built first and swapped in only when the whole batch is
+        ready; a failure keeps the previous rows instead of leaving a blank
+        table until the next poll (the operator saw it blink in and out).
+        """
+        table = getattr(self, "device_table", None)
+        if table is None:
+            return
+        try:
+            show_total = self._dashboard_show_total()
+            header = getattr(self, "_dash_total_header", None)
+            if header is not None:
+                header.setVisible(show_total)
+                header.setFixedWidth(DASH_COLUMN_WIDTHS[6] if show_total else 0)
+            pending = self._build_dashboard_rows(table, show_total)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception(
+                "dashboard refresh failed; keeping the previous rows")
+            return
         while self._dash_rows_layout.count():
             item = self._dash_rows_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
         self._dash_rows = []
-        table = getattr(self, "device_table", None)
-        if table is None:
-            return
+        for widget in pending:
+            self._dash_rows_layout.addWidget(widget)
+            self._dash_rows.append(widget)
+        self._dash_remove_btn.setEnabled(table.rowCount() > 1)
+
+    def _dashboard_show_total(self) -> bool:
+        if self._snapshot_for is None:
+            return False
+        for device in self.cfg.devices:
+            try:
+                snap = self._snapshot_for(device.id)
+            except Exception:
+                continue
+            if snap is not None and getattr(snap, "total", None) is not None:
+                return True
+        return False
+
+    def _build_dashboard_rows(self, table, show_total: bool) -> list:
         mappings = {m.device_id: m for m in self.cfg.excel.mappings}
-        # U4: the 累计 column is only meaningful while some device has a total.
-        show_total = False
-        if self._snapshot_for is not None:
-            for device in self.cfg.devices:
-                try:
-                    snap = self._snapshot_for(device.id)
-                except Exception:
-                    continue
-                if snap is not None and getattr(snap, "total", None) is not None:
-                    show_total = True
-                    break
-        header = getattr(self, "_dash_total_header", None)
-        if header is not None:
-            header.setVisible(show_total)
-            header.setFixedWidth(DASH_COLUMN_WIDTHS[6] if show_total else 0)
-        bound = 0
-        online = 0
+        rows = []
         for row in range(table.rowCount()):
             def text(col: int) -> str:
                 item = table.item(row, col)
@@ -775,7 +795,6 @@ class SettingsDialog(MacDialog):
             device_id = text(0)
             mapping = mappings.get(device_id)
             is_bound = bool(mapping and mapping.column)
-            bound += 1 if is_bound else 0
             snap = None
             if self._snapshot_for is not None:
                 try:
@@ -783,14 +802,27 @@ class SettingsDialog(MacDialog):
                 except Exception:
                     snap = None
             is_online = bool(getattr(snap, "online", False))
-            online += 1 if is_online else 0
-            row_widget = self._dashboard_row(
-                row, device_id, text, mapping, is_bound, is_online, snap,
-                show_total=show_total)
-            self._dash_rows_layout.addWidget(row_widget)
-            self._dash_rows.append(row_widget)
-        total = table.rowCount()
-        self._dash_remove_btn.setEnabled(total > 1)
+            try:
+                row_widget = self._dashboard_row(
+                    row, device_id, text, mapping, is_bound, is_online, snap,
+                    show_total=show_total)
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception(
+                    "dashboard row %s failed; placeholder kept", device_id)
+                row_widget = self._dashboard_placeholder_row(device_id)
+            rows.append(row_widget)
+        return rows
+
+    def _dashboard_placeholder_row(self, device_id: str) -> QWidget:
+        holder = QFrame()
+        holder.setObjectName("dashRow")
+        line = QHBoxLayout(holder)
+        line.setContentsMargins(8, 6, 8, 6)
+        label = QLabel(f"{device_id}: 数据异常，暂不能显示")
+        label.setObjectName("dashValue")
+        line.addWidget(label, 1)
+        return holder
 
     # Work point and latency are the two extra facts worth a dashboard column:
     # one says whether the sensor is being used in its trustworthy range, the
@@ -1128,8 +1160,10 @@ class SettingsDialog(MacDialog):
         ])
         self.port_table.verticalHeader().setVisible(False)
         self.port_table.setStyleSheet(
-            "QTableWidget::item:selected { background: transparent;"
-            " color: #101828; }")
+            "QTableWidget { selection-background-color: transparent; }"
+            "QTableWidget::item:selected, QTableWidget::item:selected:active,"
+            "QTableWidget::item:selected:!active {"
+            " background: transparent; color: #101828; }")
         for row, p in enumerate(self.cfg.ports):
             for column, value in enumerate((p.id, p.port, p.baud, p.vid,
                                            p.pid, p.serial_number)):

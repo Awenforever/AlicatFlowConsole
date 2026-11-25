@@ -190,3 +190,9 @@ He 通讯线重插后：Unit A(He) 出现在 COM3，与 Air(E) 共链；CH4(B) �
 - 现场截图：两列卡片外框同宽同高，但右列仪表/读数明显比左列大（约 14%），即每张卡内部缩放比例不同。
 - 未能在离屏/真实桌面 probe 复现（4 张卡在 900/950/1200/1500/最大化宽度下 scale 全一致）；按“某张卡 apply 失败或 resize 后未重算”处理。
 - 修复：`_sync_grid_heights` 在卡片尺寸变化时也强制重算 scale（不再只看数值差），单卡失败只记日志不拖累其它卡；窗口 resize 落定后调用 `CardBoard.normalize_scales()`，清掉每张卡的 `_applied_scale` 后统一重算并重排。
+
+
+## 2026-11-26 dashboard 闪空与表格选区底色
+
+- dashboard 闪空根因：`_refresh_dashboard` 先删除全部行再重建；任意一行构造异常（快照 data_table 形状异常）都会让整块保持在空状态，直到下一次轮询成功——现场看到的就是“一会消失一会出现”。改为先构建完整一批行、全部成功后才整体替换；单行失败降级为占位行并记日志。离屏连续 40 次 refresh，`_dash_rows` 从未为 0。
+- 单元格蓝色：全局 `QTableView/QTableWidget::item:selected*` 改为透明，FlatCombo 自身填不透明白底；离屏像素检查选中行单元格为 `#F2F4F7`（不再是蓝色）。

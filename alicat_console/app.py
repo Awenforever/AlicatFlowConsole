@@ -23,6 +23,11 @@ from .simulator import SimulatorBus
 
 
 APP_STYLE = """
+QTableView::item:selected, QTableWidget::item:selected,
+QTableView::item:selected:active, QTableWidget::item:selected:active,
+QTableView::item:selected:!active, QTableWidget::item:selected:!active {
+ background: transparent; color: #101828; }
+
     QMainWindow, QWidget { background: #f5f7fa; color: #101828; }
     QToolBar { background: #ffffff; border-bottom: 1px solid #e4e7ec; spacing: 6px; padding: 4px; }
     QToolButton { padding: 5px 9px; border-radius: 5px; }
