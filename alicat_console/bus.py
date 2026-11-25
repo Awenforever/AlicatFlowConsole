@@ -322,7 +322,11 @@ class AlicatBus:
     def tare_device(self, device: DeviceConfig) -> str:
         """Send the zero/tare command; the engine owns every precondition."""
         self._check_write()
-        return self._transport(device).transact(build_tare(device.unit_id))
+        # A tare writes EEPROM and the instrument may not answer until it has
+        # finished, so this is the 1200 ms "table command" class, not the
+        # 450 ms poll class.
+        return self._transport(device).transact(build_tare(device.unit_id),
+                                               timeout_ms=1500, retries=0)
 
     def tare_pressure(self, device: DeviceConfig) -> str:
         """Re-zero the pressure sensor: $$P (FlowVision Pressure.Tare).
@@ -332,7 +336,7 @@ class AlicatBus:
         """
         self._check_write()
         return self._transport(device).transact(
-            build_pressure_tare(device.unit_id))
+            build_pressure_tare(device.unit_id), timeout_ms=1500, retries=0)
 
     def read_manufacturer(self, device: DeviceConfig,
                           timeout_ms: int = 1200) -> list[str]:

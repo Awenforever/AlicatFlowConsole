@@ -297,9 +297,25 @@ class ModbusBus:
         return self.poll_device(device)
 
     def tare_device(self, device: DeviceConfig) -> str:
-        # FlowVision CODA: SpecialCommand(4, 1) starts a tare, (4, 0) aborts.
-        self.command(device, CMD_TARE, 1)
-        return "tare ok"
+        """FlowVision CODA SpecialCommand(4, 1): old-style 2-register write.
+
+        FlowVision writes command ID and argument as two contiguous ushorts
+        at PDU address 999 (device registers 1000/1001), then waits and polls
+        the tare-running bit instead of trusting the generic status block.
+        """
+        self._check_write()
+        self._write(device, 999, [CMD_TARE, 1])
+        time.sleep(0.5)
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            # Device status is registers 1201–1202; the bus passes PDU
+            # addresses, so 1200 is the correct start (FlowVision's
+            # CODADevice.Read subtracts one for the same reason).
+            regs = self._read(device, 1200, 2)
+            if not any(bool(value) for value in regs):
+                return "tare ok"
+            time.sleep(0.5)
+        raise ModbusError("调零 15 s 内未结束（寄存器 1201–1202 一直为运行中）")
 
     def set_gas(self, device: DeviceConfig, gas_name: str) -> Frame:
         raise ModbusError("Modbus 下的改气体命令尚未实现（避免误写 EEPROM）")
