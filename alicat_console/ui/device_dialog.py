@@ -86,6 +86,7 @@ class FlatCombo(QComboBox):
         super().__init__(parent)
         self.setCursor(Qt.PointingHandCursor)
         self._arrow = QPixmap(_chevron_pixmap_path())
+        self._opened = False
         # Every combo in the dialog runs the SAME code path: an editable
         # combo with the stock drop-down switched off.  A non-editable one
         # draws and pops a different container, which is what made the
@@ -121,14 +122,7 @@ class FlatCombo(QComboBox):
             if stamp == getattr(self, "_last_toggle_stamp", None):
                 return
             self._last_toggle_stamp = stamp
-        # Qt hides the popup on the press it then delivers here, so
-        # view().isVisible() is already False.  Decide from our own clock: a
-        # press shortly after we opened the list closes it.
-        if time.monotonic() - getattr(self, "_opened_at", 0.0) < 0.6:
-            self._opened_at = 0.0
-            self.hidePopup()
-            return
-        if self.view().isVisible():
+        if getattr(self, "_opened", False):
             self.hidePopup()
             return
         # Qt closes the popup on the same press that reaches us; that one press
@@ -148,6 +142,7 @@ class FlatCombo(QComboBox):
         super().mouseReleaseEvent(event)
 
     def showPopup(self) -> None:  # noqa: N802 - Qt API
+        self._opened = True
         self._opened_at = time.monotonic()
         # Force the list to lay its rows out first.  Without this the popup is
         # sized from a view that has not laid anything out yet, so the first
@@ -160,6 +155,13 @@ class FlatCombo(QComboBox):
         row_h = max(32, view.fontMetrics().height() + 18)
         view.setMinimumHeight(row_h * rows + 12)
         super().showPopup()
+        # A short first-open used to show fewer rows than the list holds:
+        # QComboBox sizes the container from the view's hint before our
+        # minimum height is honoured.  Grow the visible window once, now.
+        popup = view.window()
+        target_h = row_h * rows + 12
+        if popup is not None and popup is not self and popup.height() < target_h:
+            popup.resize(popup.width(), target_h)
         # Style the popup window directly; relying on its Show event is fragile
         # because Qt delivers it to a private container widget.  The deferred
         # pass matters: the view is reparented into that container after the
@@ -170,11 +172,14 @@ class FlatCombo(QComboBox):
         QTimer.singleShot(0, lambda: style_combo_popup(self))
 
     def hidePopup(self) -> None:  # noqa: N802 - Qt API
-        # Ignore a re-open request until this click finishes (release) - Qt
-        # closes the popup on the same press it delivers here, and without the
-        # guard that press re-opened the list.
+        # Suppress only the press that is closing the popup.  The old 400 ms
+        # timer also suppressed the NEXT click (the list stayed shut unless
+        # the user clicked twice), which was the "first click swallowed".
+        # Clearing on the next event-loop turn covers Qt's same-press
+        # close-then-deliver sequence without leaking into a later click.
         self._suppress_toggle = True
-        QTimer.singleShot(400, self._clear_suppress)
+        self._opened = False
+        QTimer.singleShot(0, self._clear_suppress)
         super().hidePopup()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
@@ -184,6 +189,11 @@ class FlatCombo(QComboBox):
         event.accept()
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        # Opaque base: a selected table cell painted blue behind the combo
+        # must not show through the field.
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#FFFFFF"))
+        painter.end()
         super().paintEvent(event)
         if self._arrow.isNull():
             return

@@ -328,16 +328,6 @@ class AlicatBus:
         return self._transport(device).transact(build_tare(device.unit_id),
                                                timeout_ms=1500, retries=0)
 
-    def tare_pressure(self, device: DeviceConfig) -> str:
-        """Re-zero the pressure sensor: $$P (FlowVision Pressure.Tare).
-
-        Separate from the flow tare on purpose: a flow-meter transducer and
-        its pressure sensor drift independently.
-        """
-        self._check_write()
-        return self._transport(device).transact(
-            build_pressure_tare(device.unit_id), timeout_ms=1500, retries=0)
-
     def read_manufacturer(self, device: DeviceConfig,
                           timeout_ms: int = 1200) -> list[str]:
         """Read the ??M* nameplate block (model, serial, firmware)."""

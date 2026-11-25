@@ -920,16 +920,10 @@ class Engine:
         except Exception as exc:
             self._log("ERROR", f"{device.label}: 调零被拒绝：{exc}")
             return False, f"{device.label}: 调零被拒绝：{exc}"
-        pressure_note = ""
-        try:
-            pressure_answer = self.bus.tare_pressure(device)
-            pressure_note = f"；压力调零应答 {pressure_answer!r}"
-        except Exception as exc:  # noqa: BLE001 - flow tare already succeeded
-            pressure_note = f"；压力调零失败 {exc}"
         self._tare_at[device.id] = time.monotonic()
         self._log("INFO",
                   f"{device.label}: 已发送调零命令 {build_tare(device.unit_id)}，"
-                  f"设备应答 {answer!r}{pressure_note}")
+                  f"设备应答 {answer!r}")
 
         after_snap = self._poll_one(device)
         if not after_snap.online:

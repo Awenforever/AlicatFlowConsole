@@ -306,12 +306,6 @@ def residual_check(config_file=None, output=None, gas_device=None, gas_name=None
                     "numeric": [round(float(v), 4) for v in after_flow.numeric],
                     "total_unchanged": abs(after_flow.numeric[-1] - before.numeric[-1]) < 1e-9,
                 }
-                pressure_reply = bus.tare_pressure(device)
-                after_pressure = bus.poll_device(device)
-                row["pressure_tare"] = {
-                    "reply": pressure_reply,
-                    "numeric": [round(float(v), 4) for v in after_pressure.numeric],
-                }
             if gas_device and device.id == gas_device and gas_name:
                 old = device.gas or ""
                 bus.set_gas(device, gas_name)

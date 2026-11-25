@@ -227,7 +227,7 @@ class SourceButton(QToolButton):
 
 
 class UnitButton(QToolButton):
-    """Clickable unit label; the menu re-labels both readouts at once."""
+    """Read-only unit label: the instrument decides, we only show it."""
 
     unit_changed = Signal(str)
 
@@ -235,57 +235,15 @@ class UnitButton(QToolButton):
         super().__init__(parent)
         self.setObjectName("unitButton")
         self.setText((unit or "sccm").lower())
-        self.setCursor(Qt.PointingHandCursor)
+        self.setCursor(Qt.ArrowCursor)
         self.setAutoRaise(True)
         self.setFocusPolicy(Qt.NoFocus)
+        self.setEnabled(False)
+        self.setToolTip("设备单位（只读）：软件只按这个单位换算显示")
         self.setStyleSheet(
             "QToolButton#unitButton { border:none; background:transparent;"
             " font-size:11.2px; color:#667085; padding:0 1px; }"
-            "QToolButton#unitButton:hover { color:#316CF4; }"
-            "QToolButton#unitButton::menu-indicator { width:7px; }"
         )
-        self.setToolTip("选择单位")
-        menu = QMenu(self)
-        menu.setStyleSheet(POPUP_STYLE)
-        menu.aboutToShow.connect(self._mute_tooltip)
-        menu.aboutToHide.connect(self._unmute_tooltip)
-        # Derived, never hardcoded: the old five-item list had no SLPM, so a
-        # sheet column in slpm could not be declared anywhere in the UI.
-        for name in FLOW_UNITS:
-            action = menu.addAction(name)
-            action.triggered.connect(
-                lambda _checked=False, value=name: self._pick(value)
-            )
-        self.setMenu(menu)
-        self.setPopupMode(QToolButton.InstantPopup)
-
-    def _mute_tooltip(self) -> None:
-        from PySide6.QtWidgets import QToolTip
-
-        QToolTip.hideText()
-        self._tip_cache = self.toolTip()
-        self.setToolTip("")
-
-    def _unmute_tooltip(self) -> None:
-        # Restore only after the pointer leaves, otherwise the bubble pops
-        # again over the popup that just closed.
-        self._tip_restore_pending = True
-
-    def enterEvent(self, event) -> None:
-        if getattr(self, "_tip_restore_pending", False):
-            self._tip_restore_pending = False
-            self.setToolTip(getattr(self, "_tip_cache", "选择单位"))
-        super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:
-        if getattr(self, "_tip_restore_pending", False):
-            self._tip_restore_pending = False
-            self.setToolTip(getattr(self, "_tip_cache", "选择单位"))
-        super().leaveEvent(event)
-
-    def _pick(self, unit: str) -> None:
-        self.setText(unit.lower())
-        self.unit_changed.emit(unit)
 
 
 class CardBorder(QWidget):
@@ -2984,9 +2942,6 @@ class DeviceCard(QFrame):
         setpoint_row.setSpacing(4)
         setpoint_row.addWidget(self.setpoint_box, 0)
         self.setpoint_unit = UnitButton(self.device.unit)
-        self.setpoint_unit.unit_changed.connect(
-            lambda value: self.unit_change_requested.emit(self.device.id, value)
-        )
         setpoint_row.addWidget(self.setpoint_unit, 0, Qt.AlignBottom)
         self._unit_labels = []
         setpoint_row.addStretch(1)
@@ -3055,9 +3010,6 @@ class DeviceCard(QFrame):
             " font-size:9.5px; color:#98A2B3; padding:0 1px; }"
             "QToolButton#unitButton:hover { color:#316CF4; }"
             "QToolButton#unitButton::menu-indicator { width:7px; }"
-        )
-        self.grid_setpoint_unit.unit_changed.connect(
-            lambda value: self.unit_change_requested.emit(self.device.id, value)
         )
         self._unit_labels = []
         scale_row.addWidget(self.grid_setpoint, 0)
@@ -3817,27 +3769,14 @@ class DeviceCard(QFrame):
         return float(value) * self._display_factor()
 
     def display_unit(self) -> str:
-        """The unit this card should show, from one source for both views.
+        """The unit the instrument reports; configuration is only a fallback.
 
-        The instrument readback wins when it exists, because that is what the
-        numbers are actually in; the configured unit is only a fallback before
-        the device has answered.  List and grid are two renderings of one
-        state and must never disagree about the unit.
+        The operator asked for WYSIWYG: whatever the frame says is what the
+        card shows.  Conversions for Excel mappings happen elsewhere and
+        never change the unit printed next to a live reading.
         """
-        declared = self.declared_unit()
-        if declared:
-            return declared.lower()
         snap = getattr(self, "_last_snap", None)
         readback = normalize_unit(getattr(snap, "unit_label", "") or "")
-        requested = getattr(self, "_requested_unit", "")
-        if requested:
-            # The operator just changed the unit.  Until the device confirms
-            # it, the whole card speaks the new unit, so the reading, the
-            # setpoint and the full-scale caption cannot disagree.
-            if readback and readback.lower() == requested.lower():
-                self._requested_unit = ""
-            else:
-                return requested.lower()
         if readback:
             return readback.lower()
         return normalize_unit(self.device.unit or "").lower()
@@ -3858,7 +3797,6 @@ class DeviceCard(QFrame):
     def set_unit(self, unit: str) -> None:
         """Re-label every readout after a unit change."""
         self.device.unit = unit
-        # Optimistic until the readback agrees; see display_unit().
         self._requested_unit = normalize_unit(unit or "")
         text = (unit or "").lower()
         for name in ("setpoint_unit", "grid_setpoint_unit"):
@@ -9007,6 +8945,9 @@ class MainWindow(QMainWindow):
             accepted = dialog.exec()
         finally:
             self._settings_dialog = None
+        # Warm the next open in the background: rebuilding on every open was
+        # what made it feel slow (300 ms+ after the first use).
+        QTimer.singleShot(1200, self._prebuild_settings_dialog)
         if not accepted:
             return
         self.cfg = dialog.cfg

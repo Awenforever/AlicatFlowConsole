@@ -991,6 +991,13 @@ class SettingsDialog(MacDialog):
             "满量程", "最大设定", "管径 mm", "校验气体", "角色",
         ])
         self.device_table.verticalHeader().setVisible(False)
+        self.device_table.setMinimumHeight(
+            min(300, 48 + 30 * max(1, len(self.cfg.devices))))
+        # A selected row used to paint a blue band behind the cell widgets;
+        # the operator wants no cell tint at all.
+        self.device_table.setStyleSheet(
+            "QTableWidget::item:selected { background: transparent;"
+            " color: #101828; }")
         # Read-only overview: one device's authoritative editor is the gear on
         # its card.  Two editable copies of the same fields is how a config
         # ends up disagreeing with itself.
@@ -1120,6 +1127,9 @@ class SettingsDialog(MacDialog):
             "ID", "COM 口", "波特率", "VID", "PID", "USB 序列号", "协议",
         ])
         self.port_table.verticalHeader().setVisible(False)
+        self.port_table.setStyleSheet(
+            "QTableWidget::item:selected { background: transparent;"
+            " color: #101828; }")
         for row, p in enumerate(self.cfg.ports):
             for column, value in enumerate((p.id, p.port, p.baud, p.vid,
                                            p.pid, p.serial_number)):
