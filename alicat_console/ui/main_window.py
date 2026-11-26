@@ -581,6 +581,13 @@ class CardBoard(QWidget):
         clean.extend(d for d in self.cards if d not in clean)
         self._order = clean
         self._apply_order()
+        if self.mode == "grid":
+            # A rebuild (Excel import, device add/remove) recreates cards at
+            # their design size.  The board never resizes in that path, so
+            # without this pass the new tiles kept different heights and
+            # scales until the window was resized by hand.
+            self._sync_grid_heights(max(1, self._grid_cols or self._columns()))
+            self._enforce_grid_geometry()
 
     def _apply_order(self, animate: bool = False) -> None:
         if self._relayouting:

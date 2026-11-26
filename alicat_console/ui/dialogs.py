@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QTabBar, QTabWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget, QComboBox, QSpinBox,
     QDoubleSpinBox, QLineEdit, QListWidget, QListWidgetItem,
 )
-from .mac_chrome import MacDialog
+from .mac_chrome import MacDialog, attach_mac_chrome
 
 from .. import __version__
 from ..config import APP_TITLE, config_as_json, save_config, validate_config
@@ -2318,11 +2318,26 @@ class DeviceScanDialog(MacDialog):
 
         QTimer.singleShot(30, self.rescan)
         QTimer.singleShot(0, self._position_header_check)
+        # Attach the macOS chrome while the window is still hidden.  Doing it
+        # from showEvent changed the window flags after Windows had already
+        # mapped a native frame at the platform default size, which is the
+        # tiny box that flashed before the real scan window appeared.  The
+        # dialog also stays fully transparent until its final geometry and
+        # layout exist, so no partially sized frame can reach the screen.
+        if not getattr(self, "_mac_ready", False):
+            attach_mac_chrome(self, self.windowTitle() or "")
+            self._mac_ready = True
+        self.setWindowOpacity(0.0)
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
         QTimer.singleShot(0, self._position_header_check)
-        QTimer.singleShot(0, lambda: self.setWindowOpacity(1.0))
+        # Reveal only after the fit pass and the explicit size have landed.
+        QTimer.singleShot(60, self._reveal)
+
+    def _reveal(self) -> None:
+        self.resize(1120, 620)
+        self.setWindowOpacity(1.0)
 
     def exec(self) -> int:  # noqa: N802 - Qt API
         # Re-apply the size once the native window exists: the constructor's

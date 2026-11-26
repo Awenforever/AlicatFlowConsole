@@ -196,3 +196,9 @@ He 通讯线重插后：Unit A(He) 出现在 COM3，与 Air(E) 共链；CH4(B) �
 
 - dashboard 闪空根因：`_refresh_dashboard` 先删除全部行再重建；任意一行构造异常（快照 data_table 形状异常）都会让整块保持在空状态，直到下一次轮询成功——现场看到的就是“一会消失一会出现”。改为先构建完整一批行、全部成功后才整体替换；单行失败降级为占位行并记日志。离屏连续 40 次 refresh，`_dash_rows` 从未为 0。
 - 单元格蓝色：全局 `QTableView/QTableWidget::item:selected*` 改为透明，FlatCombo 自身填不透明白底；离屏像素检查选中行单元格为 `#F2F4F7`（不再是蓝色）。
+
+
+## 2026-11-26 Excel 后网格尺寸不一致 / 扫描窗口闪小框
+
+- 网格复现（手动网格 + 加载工况表）：导入后 `_rebuild_cards` 重建卡片，但棋盘宽度未变，没有触发 `resizeEvent`，新卡停在设计尺寸——实测三张卡高度 282/184/208、`_applied_scale=0`、gauge 152/72/78，与现场截图一致。修复：`CardBoard.set_order()` 在 grid 模式重排后立即 `_sync_grid_heights` + `_enforce_grid_geometry`；复测所有卡 487×360、scale 1.622、gauge 354×230。
+- 扫描窗口小框：`DeviceScanDialog` 在 `showEvent` 里才 attach macOS chrome，改变了 window flags，Windows 已在平台默认尺寸映射过一帧——这就是闪的小窗口。改为构造期 attach chrome，窗口在最终尺寸前保持 opacity 0，60 ms 后 `_reveal()` 再显示；5 ms 采样的原生窗口矩形（show 路径 100 帧、点击路径监控）全部为 1120×620（150% DPI 下 1680×930），无小帧。
