@@ -2220,10 +2220,6 @@ class DeviceScanDialog(MacDialog):
         self.resize(1120, 620)
         self.setMinimumSize(1120, 620)
         self.setModal(True)
-        # Windows paints the native frame once at the platform default size
-        # before Qt's resize lands; that frame is the tiny titled box seen on
-        # the scan click.  Stay invisible until the final geometry exists.
-        self.setWindowOpacity(0.0)
 
         layout = QVBoxLayout(self)
         top = QHBoxLayout()
@@ -2316,7 +2312,7 @@ class DeviceScanDialog(MacDialog):
         bottom.addWidget(self.connect_btn)
         layout.addLayout(bottom)
 
-        QTimer.singleShot(30, self.rescan)
+        QTimer.singleShot(30, self, self.rescan)
         QTimer.singleShot(0, self._position_header_check)
         # Attach the macOS chrome while the window is still hidden.  Doing it
         # from showEvent changed the window flags after Windows had already
@@ -2327,17 +2323,10 @@ class DeviceScanDialog(MacDialog):
         if not getattr(self, "_mac_ready", False):
             attach_mac_chrome(self, self.windowTitle() or "")
             self._mac_ready = True
-        self.setWindowOpacity(0.0)
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
-        QTimer.singleShot(0, self._position_header_check)
-        # Reveal only after the fit pass and the explicit size have landed.
-        QTimer.singleShot(60, self._reveal)
-
-    def _reveal(self) -> None:
-        self.resize(1120, 620)
-        self.setWindowOpacity(1.0)
+        QTimer.singleShot(0, self, self._position_header_check)
 
     def exec(self) -> int:  # noqa: N802 - Qt API
         # Re-apply the size once the native window exists: the constructor's

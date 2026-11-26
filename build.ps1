@@ -7,7 +7,7 @@ $env:PYTHONIOENCODING = "utf-8"
 # Collect every module of our own package: the window is imported lazily
 # inside main(), and one analysis pass produced a dist without the ui
 # package (the exe then died with ModuleNotFoundError on start).
-& ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --windowed --name AlicatFlowConsole --onedir --add-data "assets;assets" --add-data "alicat_console/data;alicat_console/data" --collect-submodules alicat_console run_app.py
+& ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --windowed --name AlicatFlowConsole --onedir --icon "assets\alicat.ico" --add-data "assets;assets" --add-data "alicat_console/data;alicat_console/data" --collect-submodules alicat_console run_app.py
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 
 $dist = Join-Path $PSScriptRoot "dist\AlicatFlowConsole"

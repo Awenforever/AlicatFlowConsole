@@ -134,7 +134,7 @@ def attach_mac_chrome(dialog: QDialog, title: str) -> None:
     dialog._mac_body = body
     dialog._mac_grip = grip
     dialog._fitted = False
-    QTimer.singleShot(0, lambda: _fit_dialog_to_content(dialog))
+    QTimer.singleShot(0, dialog, lambda: _fit_dialog_to_content(dialog))
 
 
 def _fit_dialog_to_content(dialog) -> None:
