@@ -440,14 +440,26 @@ def role_icon(role: str, color: str, size: int = 18) -> QIcon:
 
 def alicat_mark_pixmap(size: int = 26) -> QPixmap:
     """Official Alicat mark, bundled as a small transparent PNG."""
+    candidates = []
     if getattr(sys, "frozen", False):
-        base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.append(Path(getattr(sys, "_MEIPASS", exe_dir)))
+        candidates.append(exe_dir / "_internal")
+        candidates.append(exe_dir)
     else:
-        base = Path(__file__).resolve().parents[2]
-    pix = QPixmap(str(base / "assets" / "alicat_mark.png"))
-    if pix.isNull():
-        return icon("fuel", "#E31B23", size).pixmap(size, size)
-    return pix.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        candidates.append(Path(__file__).resolve().parents[2])
+    for base in candidates:
+        pix = QPixmap(str(base / "assets" / "alicat_mark.png"))
+        if not pix.isNull():
+            return pix.scaled(size, size, Qt.KeepAspectRatio,
+                              Qt.SmoothTransformation)
+    # Last resort: the icon embedded in the exe itself, so a missing asset
+    # never leaves the window/taskbar with the generic frame icon.
+    if getattr(sys, "frozen", False):
+        embedded = QIcon(sys.executable)
+        if not embedded.isNull():
+            return embedded.pixmap(size, size)
+    return icon("fuel", "#E31B23", size).pixmap(size, size)
 
 
 def alicat_mark_icon(size: int = 32) -> QIcon:

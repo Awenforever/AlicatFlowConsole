@@ -163,22 +163,10 @@ class FlatCombo(QComboBox):
         # from the raw style hint, which under-reports before the first paint.
         row_h = max(32, view.fontMetrics().height() + 18)
         view.setMinimumHeight(row_h * rows + 12)
+        # Everything is styled in __init__ while the popup is still hidden.
+        # Re-polishing/masking/resizing it after show made the opened list
+        # visibly flash; the box is now correct before its first paint.
         super().showPopup()
-        # A short first-open used to show fewer rows than the list holds:
-        # QComboBox sizes the container from the view's hint before our
-        # minimum height is honoured.  Grow the visible window once, now.
-        popup = view.window()
-        target_h = row_h * rows + 12
-        if popup is not None and popup is not self and popup.height() < target_h:
-            popup.resize(popup.width(), target_h)
-        # Style the popup window directly; relying on its Show event is fragile
-        # because Qt delivers it to a private container widget.  The deferred
-        # pass matters: the view is reparented into that container after the
-        # first loop turn, so masking it immediately would clip the wrong
-        # window.
-        from .theme import style_combo_popup
-        style_combo_popup(self)
-        QTimer.singleShot(0, lambda: style_combo_popup(self))
 
     def hidePopup(self) -> None:  # noqa: N802 - Qt API
         # Suppress only the press that is closing the popup.  The old 400 ms

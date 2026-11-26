@@ -872,6 +872,11 @@ def main(argv: list[str] | None = None) -> int:
     from .ui.main_window import MainWindow
 
     app = QApplication(sys.argv[:1])
+    try:
+        from .ui.icons import alicat_mark_icon
+        app.setWindowIcon(alicat_mark_icon(64))
+    except Exception:
+        pass
     app.setApplicationName("AlicatFlowConsole")
     _install_crash_handlers()
     app.setApplicationDisplayName(APP_TITLE)
@@ -915,6 +920,12 @@ def main(argv: list[str] | None = None) -> int:
                 "同一时间只允许一个实例，请先关闭已打开的窗口。",
             )
             return 2
+    if (getattr(cfg, "io_daemon", False)
+            and not (args.demo or args.ui_smoke)
+            and app.platformName() not in ("offscreen", "minimal")):
+        from .daemon_boot import ensure_daemon
+        if not ensure_daemon(cfg, log=lambda message: print(message, flush=True)):
+            cfg.io_daemon = False
     window = MainWindow(
         cfg, demo=(args.demo or args.ui_smoke), excel_path=args.excel,
         read_only=args.read_only,
