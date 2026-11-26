@@ -7053,6 +7053,15 @@ class MainWindow(QMainWindow):
         # config-change entry point.  The worker owns reconnection retries.
         if self.worker:
             self.stop_worker()
+        if (getattr(self.cfg, "io_daemon", False) and not self.demo
+                and QApplication.platformName() not in ("offscreen", "minimal")):
+            from ..daemon_boot import ensure_daemon
+            ok = ensure_daemon(
+                self.cfg,
+                log=lambda message: self._append_log(
+                    "WARN" if "回退" in message else "INFO", message))
+            if not ok:
+                self.cfg.io_daemon = False
         self._accept_worker_signals = True
         self.worker = EngineWorker(
             self.cfg, self.session, demo=self.demo, read_only=self.read_only

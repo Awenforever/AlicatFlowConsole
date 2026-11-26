@@ -113,7 +113,7 @@ class EngineWorker(QThread):
 
                 bus = make_bus(self.cfg, read_only=self.read_only,
                                raw_logger=self.session.raw)
-            if getattr(self.cfg, "io_daemon", False):
+            if getattr(self.cfg, "io_daemon", False) and not self.demo:
                 from .daemon_client import DaemonEngine
 
                 self.engine = DaemonEngine(
