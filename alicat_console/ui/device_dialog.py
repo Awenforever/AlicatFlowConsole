@@ -101,6 +101,15 @@ class FlatCombo(QComboBox):
             # A click on the text must open the list, not put a caret in it.
             line.installEventFilter(self)
         self.setFocusPolicy(Qt.StrongFocus)
+        # The app-wide QComboBox:focus rule paints a pale blue field.  In a
+        # table cell the operator reads that as "the cell has a blue
+        # background"; a combo is a field, never a highlight, so keep it white
+        # in every state.
+        self.setStyleSheet(
+            "QComboBox { background:#FFFFFF; }"
+            "QComboBox:focus { background:#FFFFFF; }"
+            "QComboBox:on { background:#FFFFFF; }"
+        )
         # Configure the popup window once, while it is still hidden: setting
         # NoDropShadowWindowHint later would hide the visible window and
         # swallow the click that opened it.

@@ -762,15 +762,24 @@ class SettingsDialog(MacDialog):
             logging.getLogger(__name__).exception(
                 "dashboard refresh failed; keeping the previous rows")
             return
-        while self._dash_rows_layout.count():
-            item = self._dash_rows_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
-        self._dash_rows = []
-        for widget in pending:
-            self._dash_rows_layout.addWidget(widget)
-            self._dash_rows.append(widget)
+        host = self._dash_rows_layout.parentWidget()
+        if host is not None:
+            host.setUpdatesEnabled(False)
+        try:
+            while self._dash_rows_layout.count():
+                item = self._dash_rows_layout.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.deleteLater()
+            self._dash_rows = []
+            for widget in pending:
+                self._dash_rows_layout.addWidget(widget)
+                self._dash_rows.append(widget)
+            self._dash_rows_layout.activate()
+        finally:
+            if host is not None:
+                host.setUpdatesEnabled(True)
+                host.update()
         self._dash_remove_btn.setEnabled(table.rowCount() > 1)
 
     def _dashboard_show_total(self) -> bool:
