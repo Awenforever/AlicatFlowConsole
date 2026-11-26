@@ -756,6 +756,33 @@ class SettingsDialog(MacDialog):
             if header is not None:
                 header.setVisible(show_total)
                 header.setFixedWidth(DASH_COLUMN_WIDTHS[6] if show_total else 0)
+            ids = []
+            for row in range(table.rowCount()):
+                item = table.item(row, 0)
+                ids.append(item.text() if item else "")
+            # Rows exist already and the device order is unchanged: update the
+            # texts in place.  Rebuilding every poll was what could be caught
+            # mid-swap as a blank dashboard, and it also threw away focus.
+            if (len(self._dash_rows) == len(ids)
+                    and all(getattr(h, "_device_id", None) == device_id
+                            for h, device_id in zip(self._dash_rows, ids))):
+                mappings = {m.device_id: m for m in self.cfg.excel.mappings}
+                for row, (holder, device_id) in enumerate(
+                        zip(self._dash_rows, ids)):
+                    def text(col: int, _row=row) -> str:
+                        item = table.item(_row, col)
+                        return item.text() if item else ""
+                    snap = None
+                    if self._snapshot_for is not None:
+                        try:
+                            snap = self._snapshot_for(device_id)
+                        except Exception:
+                            snap = None
+                    self._update_dashboard_row(
+                        holder, row, device_id, text, snap,
+                        bool(getattr(snap, "online", False)), show_total)
+                self._dash_remove_btn.setEnabled(table.rowCount() > 1)
+                return
             pending = self._build_dashboard_rows(table, show_total)
         except Exception:
             import logging
@@ -893,29 +920,11 @@ class SettingsDialog(MacDialog):
         text = f"{number:.{places}f}"
         return f"{text} {unit}".strip() if unit else text
 
-    def _dashboard_row(self, row: int, device_id: str, text, mapping,
-                       is_bound: bool, is_online: bool, snap=None,
-                       show_total: bool = True) -> QWidget:
-        holder = QFrame()
-        holder.setObjectName("dashRow")
-        line = QHBoxLayout(holder)
-        line.setContentsMargins(8, 6, 8, 6)
-        line.setSpacing(10)
-        full_name = text(1) or device_id
-        # "S/N 565229 · <model>": the column shows the identifying serial and
-        # the tooltip keeps the whole nameplate.
-        shown_name = full_name.split("·")[0].strip() or full_name
-        name = QLabel(shown_name)
-        name.setObjectName("dashName")
-        # A full nameplate ("MC-L-500-S-CJ-V5-R5-MD8-SPV06-SA · S/N 565229") is
-        # longer than the column: let it be clipped instead of widening the
-        # whole settings window, and keep the full text in the tooltip.
-        name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        name.setToolTip(full_name)
-        # Only the name is left-aligned; the rest line up with their centred
-        # headers.
-        line.addWidget(name, 1)
+    def _dashboard_texts(self, device_id: str, text, snap, is_online: bool,
+                         show_total: bool):
+        """Return (full name, cell strings) for one dashboard row."""
         units = self._dashboard_units(snap)
+        full_name = text(1) or device_id
         cells = (
             (text(4) or "?"),
             (text(3) or "—"),
@@ -933,6 +942,45 @@ class SettingsDialog(MacDialog):
             ("在线" if is_online else "离线"),
             self._fmt_latency(snap),
         )
+        return full_name, cells
+
+    def _update_dashboard_row(self, holder, row: int, device_id: str, text,
+                              snap, is_online: bool, show_total: bool) -> None:
+        full_name, cells = self._dashboard_texts(
+            device_id, text, snap, is_online, show_total)
+        shown_name = full_name.split("·")[0].strip() or full_name
+        holder._name.setText(shown_name)
+        holder._name.setToolTip(full_name)
+        for index, (label, value) in enumerate(zip(holder._cells, cells)):
+            label.setText(str(value))
+            if index == 6:
+                label.setFixedWidth(DASH_COLUMN_WIDTHS[6] if show_total else 0)
+                label.setVisible(show_total)
+
+    def _dashboard_row(self, row: int, device_id: str, text, mapping,
+                       is_bound: bool, is_online: bool, snap=None,
+                       show_total: bool = True) -> QWidget:
+        holder = QFrame()
+        holder.setObjectName("dashRow")
+        line = QHBoxLayout(holder)
+        line.setContentsMargins(8, 6, 8, 6)
+        line.setSpacing(10)
+        full_name, cells = self._dashboard_texts(
+            device_id, text, snap, is_online, show_total)
+        # "S/N 565229 · <model>": the column shows the identifying serial and
+        # the tooltip keeps the whole nameplate.
+        shown_name = full_name.split("·")[0].strip() or full_name
+        name = QLabel(shown_name)
+        name.setObjectName("dashName")
+        # A full nameplate ("MC-L-500-S-CJ-V5-R5-MD8-SPV06-SA · S/N 565229") is
+        # longer than the column: let it be clipped instead of widening the
+        # whole settings window, and keep the full text in the tooltip.
+        name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        name.setToolTip(full_name)
+        # Only the name is left-aligned; the rest line up with their centred
+        # headers.
+        line.addWidget(name, 1)
+        labels = []
         for index, value in enumerate(cells):
             label = QLabel(str(value))
             label.setObjectName("dashValue")
@@ -942,6 +990,7 @@ class SettingsDialog(MacDialog):
             if index == 6 and not show_total:
                 label.setVisible(False)
             line.addWidget(label)
+            labels.append(label)
         edit = QPushButton("设置")
         edit.setObjectName("dashAction")
         edit.setFixedWidth(56)
@@ -949,6 +998,9 @@ class SettingsDialog(MacDialog):
         edit.clicked.connect(lambda _checked=False, dev=device_id: self._edit_device(dev))
         line.addWidget(edit)
         holder.mousePressEvent = lambda _event, r=row: self._select_dashboard_row(r)
+        holder._device_id = device_id
+        holder._name = name
+        holder._cells = labels
         return holder
     def _edit_device(self, device_id: str) -> None:
         """Open the per-device dialog for one card and apply its result."""
