@@ -9273,6 +9273,8 @@ class MainWindow(QMainWindow):
     def _daemon_status(self, online: int, total: int,
                        alert_count: int) -> tuple[str, str]:
         """What the footer glyph says about alicatd, in four states."""
+        if getattr(self, "demo", False):
+            return "local", "演示模式：使用内置模拟器，不需要 alicatd"
         if not getattr(self.cfg, "io_daemon", False):
             return "local", "未启用守护进程：串口由界面直接管理"
         engine = getattr(self.worker, "engine", None) if self.worker else None

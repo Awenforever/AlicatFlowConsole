@@ -87,6 +87,7 @@ class FlatCombo(QComboBox):
         self.setCursor(Qt.PointingHandCursor)
         self._arrow = QPixmap(_chevron_pixmap_path())
         self._opened = False
+        self._closed_at = 0.0
         # Every combo in the dialog runs the SAME code path: an editable
         # combo with the stock drop-down switched off.  A non-editable one
         # draws and pops a different container, which is what made the
@@ -132,12 +133,15 @@ class FlatCombo(QComboBox):
                 return
             self._last_toggle_stamp = stamp
         if getattr(self, "_opened", False):
+            # Second click on the field while the list is open: close it.
             self.hidePopup()
             return
-        # Qt closes the popup on the same press that reaches us; that one press
-        # must not re-open it.  The guard is cleared on the next event-loop turn,
-        # so an ordinary second click still opens the list.
-        if getattr(self, "_suppress_toggle", False):
+        # Qt may close the popup itself on the press that reaches us; that same
+        # press must not re-open it.  A press within 80 ms of a close is that
+        # press; anything later is a deliberate new open.
+        if (getattr(self, "_suppress_toggle", False)
+                or time.monotonic() - getattr(self, "_closed_at", 0.0) < 0.08):
+            self._closed_at = 0.0
             return
         self.showPopup()
 
@@ -162,7 +166,10 @@ class FlatCombo(QComboBox):
         # Row height comes from the styled delegate (padding + min-height), not
         # from the raw style hint, which under-reports before the first paint.
         row_h = max(32, view.fontMetrics().height() + 18)
-        view.setMinimumHeight(row_h * rows + 12)
+        # Exact height for the rows actually present: a minimum-only height let
+        # the popup keep the previous combo's taller box and show empty space.
+        row_h = max(row_h, view.sizeHintForRow(0))
+        view.setFixedHeight(row_h * rows + 12)
         # Everything is styled in __init__ while the popup is still hidden.
         # Re-polishing/masking/resizing it after show made the opened list
         # visibly flash; the box is now correct before its first paint.
@@ -176,6 +183,7 @@ class FlatCombo(QComboBox):
         # close-then-deliver sequence without leaking into a later click.
         self._suppress_toggle = True
         self._opened = False
+        self._closed_at = time.monotonic()
         QTimer.singleShot(0, self._clear_suppress)
         super().hidePopup()
 
