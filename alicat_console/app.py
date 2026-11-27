@@ -881,6 +881,7 @@ def main(argv: list[str] | None = None) -> int:
     from .ui.fonts import install_chinese_font
     from .ui.main_window import MainWindow
 
+    os.environ.setdefault("QT_ACCESSIBILITY", "1")
     try:
         import ctypes as _ctypes
 
