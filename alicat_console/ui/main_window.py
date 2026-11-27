@@ -3973,8 +3973,11 @@ class DeviceCard(QFrame):
             self.status_badge.setText(state.status_text or "离线")
             show_badge = True
         elif badge_tone == "warn":
-            # 异常 = a deviation worth noticing, amber.
-            self.status_badge.setText("异常")
+            # 异常 = a deviation worth noticing, amber.  When the state carries
+            # a more specific settling note, show that instead of one word.
+            note = getattr(state, "status_text", "") or ""
+            self.status_badge.setText(
+                note if note.startswith("调整中") else "异常")
         elif badge_tone == "error":
             # 告警 = the severe state, red.
             self.status_badge.setText("告警")

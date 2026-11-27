@@ -168,8 +168,8 @@ class FlatCombo(QComboBox):
         row_h = max(32, view.fontMetrics().height() + 18)
         # Exact height for the rows actually present: a minimum-only height let
         # the popup keep the previous combo's taller box and show empty space.
-        row_h = max(row_h, view.sizeHintForRow(0))
-        view.setFixedHeight(row_h * rows + 12)
+        row_h = max(22, view.sizeHintForRow(0))
+        view.setFixedHeight(row_h * rows + 8)
         # Everything is styled in __init__ while the popup is still hidden.
         # Re-polishing/masking/resizing it after show made the opened list
         # visibly flash; the box is now correct before its first paint.

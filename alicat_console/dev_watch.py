@@ -5,9 +5,8 @@ import ctypes
 import json
 import os
 import struct
+import threading
 import time
-
-from PySide6.QtCore import QObject, QTimer
 
 user32 = ctypes.windll.user32
 WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
@@ -15,27 +14,22 @@ GWL_STYLE = -16
 WS_CAPTION = 0x00C00000
 
 
-class WindowWatcher(QObject):
-    def __init__(self, outdir: str, interval_ms: int = 1, parent=None):
-        super().__init__(parent)
+class WindowWatcher:
+    """Sample this process's visible top-level windows from a plain thread.
+
+    A QTimer only runs while the Qt event loop is alive; the scan dialog's
+    modal exec and the packaged startup made it unreliable.  A thread with
+    ctypes has no such dependency and writes samples.jsonl as it goes.
+    """
+
+    def __init__(self, outdir: str, interval_s: float = 0.001):
         self.outdir = outdir
         os.makedirs(outdir, exist_ok=True)
-        self.frames = []
+        self.interval_s = interval_s
         self._pid = os.getpid()
-        self._captured = set()
-        self._timer = QTimer(self)
-        self._timer.setInterval(interval_ms)
-        self._timer.timeout.connect(self.sample)
-
-    def start(self):
-        self._timer.start()
-
-    def stop(self):
-        self._timer.stop()
-        with open(os.path.join(self.outdir, "windows.json"), "w",
-                  encoding="utf-8") as fh:
-            json.dump(self.frames, fh, ensure_ascii=False, indent=2)
-        return self.frames
+        self._stop = threading.Event()
+        self._thread = None
+        self.samples = 0
 
     def _windows(self):
         found = []
@@ -48,40 +42,33 @@ class WindowWatcher(QObject):
             user32.GetWindowRect(hwnd, rect)
             left, top, right, bottom = struct.unpack("iiii", rect.raw)
             style = user32.GetWindowLongW(hwnd, GWL_STYLE)
-            found.append((int(hwnd), right - left, bottom - top, style))
+            found.append([int(hwnd), right - left, bottom - top, hex(style)])
             return True
         user32.EnumWindows(WNDENUMPROC(cb), 0)
         return found
 
-    def sample(self):
-        top = []
-        for hwnd, width, height, style in self._windows():
-            top.append((hwnd, width, height, hex(style)))
-        try:
-            with open(os.path.join(self.outdir, "samples.jsonl"), "a",
-                      encoding="utf-8") as fh:
-                import json as _json
-                fh.write(_json.dumps(top) + "\n")
-        except Exception:
-            pass
-        for hwnd, width, height, style in self._windows():
-            if width <= 0 or height <= 0:
-                continue
-            captioned = bool(style & WS_CAPTION)
-            if width < 800 or height < 500 or captioned:
-                entry = {"t": round(time.monotonic(), 4), "hwnd": hwnd,
-                         "w": width, "h": height, "style": hex(style),
-                         "captioned": captioned}
-                if hwnd not in self._captured:
-                    try:
-                        from PySide6.QtGui import QGuiApplication
-                        screen = QGuiApplication.primaryScreen()
-                        pix = screen.grabWindow(hwnd)
-                        name = os.path.join(self.outdir,
-                                           f"watch-{len(self._captured):03d}.png")
-                        pix.save(name)
-                        entry["image"] = name
-                    except Exception as exc:  # noqa: BLE001
-                        entry["error"] = str(exc)
-                    self._captured.add(hwnd)
-                self.frames.append(entry)
+    def _run(self):
+        path = os.path.join(self.outdir, "samples.jsonl")
+        with open(path, "w", encoding="utf-8") as fh:
+            while not self._stop.is_set():
+                try:
+                    windows = self._windows()
+                    fh.write(json.dumps(windows) + chr(10))
+                    fh.flush()
+                    self.samples += 1
+                except Exception as exc:  # noqa: BLE001
+                    fh.write(json.dumps({"error": repr(exc)}) + chr(10))
+                    fh.flush()
+                time.sleep(self.interval_s)
+
+    def start(self):
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+        with open(os.path.join(self.outdir, "windows.json"), "w",
+                  encoding="utf-8") as fh:
+            json.dump({"samples": self.samples}, fh)
