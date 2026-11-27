@@ -879,6 +879,13 @@ def main(argv: list[str] | None = None) -> int:
     from .ui.fonts import install_chinese_font
     from .ui.main_window import MainWindow
 
+    try:
+        import ctypes as _ctypes
+
+        _ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            _ctypes.c_wchar_p("Alicat.Manifold.Vision"))
+    except Exception:
+        pass
     app = QApplication(sys.argv[:1])
     try:
         from .ui.icons import alicat_mark_icon

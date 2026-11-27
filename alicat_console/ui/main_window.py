@@ -9900,6 +9900,15 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().showEvent(event)
+        try:
+            from ..taskbar_icon import force_taskbar_icon
+
+            force_taskbar_icon(self)
+        except Exception:
+            pass
+
     def closeEvent(self, event) -> None:
         self._save_layout()
         if (self._force_close or QApplication.closingDown()
