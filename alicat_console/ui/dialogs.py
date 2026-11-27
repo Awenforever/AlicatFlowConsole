@@ -53,6 +53,10 @@ class ExitConfirmDialog(MacDialog):
         super().__init__(parent)
         self.setWindowTitle("退出确认")
         self.setModal(True)
+        # Do not let Windows map a native frame before the layout exists.
+        # The operator sees a tiny titled box for a few milliseconds otherwise;
+        # this keeps the window off-screen until showEvent has sized it.
+        self.setAttribute(Qt.WA_DontShowOnScreen, True)
         self.setMinimumWidth(430)
         self.choice = "cancel"
         self.zero_btn = None
@@ -2388,6 +2392,16 @@ class DeviceScanDialog(MacDialog):
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
         QTimer.singleShot(0, self, self._position_header_check)
+        QTimer.singleShot(0, self, self._show_on_screen)
+
+    def _show_on_screen(self) -> None:
+        if not self.testAttribute(Qt.WA_DontShowOnScreen):
+            return
+        self.resize(1120, 620)
+        self.setAttribute(Qt.WA_DontShowOnScreen, False)
+        self.show()
+        self.raise_()
+        self.activateWindow()
 
     def exec(self) -> int:  # noqa: N802 - Qt API
         # Re-apply the size once the native window exists: the constructor's
