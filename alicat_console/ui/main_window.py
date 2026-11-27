@@ -9866,12 +9866,24 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+    def _shutdown_daemon(self) -> None:
+        if (not getattr(self.cfg, "io_daemon", False) or self.demo
+                or QApplication.platformName() in ("offscreen", "minimal")):
+            return
+        try:
+            from ..daemon_boot import stop_daemon
+
+            stop_daemon(self.cfg, log=lambda m: self._append_log("INFO", m))
+        except Exception:
+            pass
+
     def closeEvent(self, event) -> None:
         self._save_layout()
         if (self._force_close or QApplication.closingDown()
                 or not self.isVisible() or not event.spontaneous()):
             self.experiment_stats.close()
             self.stop_worker()
+            self._shutdown_daemon()
             self.session.close()
             try:
                 from ..config import app_data_dir
@@ -9905,6 +9917,7 @@ class MainWindow(QMainWindow):
             return
         self.experiment_stats.close()
         self.stop_worker()
+        self._shutdown_daemon()
         self.session.close()
         event.accept()
 

@@ -744,6 +744,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--demo", action="store_true", help="use simulated devices")
     parser.add_argument("--daemon", action="store_true",
                         help="run the I/O daemon instead of the window")
+    parser.add_argument("--daemon-port", type=int, default=0,
+                        help="daemon main port (RPC is main+1); 0 uses default")
     parser.add_argument("--stream-probe", nargs="?", const="",
                         default=None, metavar="UNIT",
                         help="try streaming mode on one unit (or all) and restore it")
@@ -855,6 +857,8 @@ def main(argv: list[str] | None = None) -> int:
             argv.extend(["--config", args.config])
         if args.read_only:
             argv.append("--read-only")
+        if args.daemon_port:
+            argv.extend(["--port", str(args.daemon_port)])
         return daemon_main(argv)
 
     if args.stream_probe is not None:

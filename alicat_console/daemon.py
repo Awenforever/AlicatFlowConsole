@@ -254,6 +254,13 @@ class IoDaemon:
             self.resume()
         args = request.get("args") or []
         kwargs = request.get("kwargs") or {}
+        if name == "shutdown":
+            # Normal window exit: zero/hold the rig, then end the daemon.
+            # This method is intentionally not part of ALLOWED (no engine
+            # attribute with that name); it is a lifecycle request.
+            self.safe_stop("shutdown by client")
+            self._stop.set()
+            return {"ok": True, "result": True}
         if name.startswith("_") or name not in self.ALLOWED:
             return {"ok": False, "error": f"method not allowed: {name}"}
         if name == "tail":
