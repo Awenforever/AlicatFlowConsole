@@ -967,6 +967,7 @@ def main(argv: list[str] | None = None) -> int:
             button = window.toolbar.widgetForAction(window.action_scan)
             if button is not None:
                 QTest.mouseClick(button, _Qt.LeftButton)
+            window.action_scan.trigger()
 
         _ClickTimer.singleShot(3000, _click_scan)
     if getattr(args, "auto_scan", False):
