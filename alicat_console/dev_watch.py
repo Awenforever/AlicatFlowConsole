@@ -54,6 +54,16 @@ class WindowWatcher(QObject):
         return found
 
     def sample(self):
+        top = []
+        for hwnd, width, height, style in self._windows():
+            top.append((hwnd, width, height, hex(style)))
+        try:
+            with open(os.path.join(self.outdir, "samples.jsonl"), "a",
+                      encoding="utf-8") as fh:
+                import json as _json
+                fh.write(_json.dumps(top) + "\n")
+        except Exception:
+            pass
         for hwnd, width, height, style in self._windows():
             if width <= 0 or height <= 0:
                 continue

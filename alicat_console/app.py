@@ -946,15 +946,31 @@ def main(argv: list[str] | None = None) -> int:
         from PySide6.QtWidgets import QApplication as _QA
 
         def _auto_scan() -> None:
+            try:
+                cap_dir = os.environ.get("ALICAT_AUTO_CAPTURE_DIR") or ""
+                if cap_dir:
+                    os.makedirs(cap_dir, exist_ok=True)
+                    with open(os.path.join(cap_dir, "hook.txt"), "w",
+                              encoding="utf-8") as fh:
+                        fh.write("auto_scan fired\n")
+            except Exception:
+                pass
             # The development recorder must see the app: put it on top of any
             # other window first, then open the dialog the same way a click does.
             from PySide6.QtCore import Qt as _Qt
-            from .dev_watch import WindowWatcher
             capture_dir = os.environ.get("ALICAT_AUTO_CAPTURE_DIR") or ""
             watcher = None
             if capture_dir:
-                watcher = WindowWatcher(capture_dir)
-                watcher.start()
+                try:
+                    from .dev_watch import WindowWatcher
+                    watcher = WindowWatcher(capture_dir)
+                    watcher.start()
+                except Exception as exc:  # noqa: BLE001 - diagnostic only
+                    import traceback
+                    with open(os.path.join(capture_dir, "watcher-error.txt"),
+                              "w", encoding="utf-8") as fh:
+                        fh.write(repr(exc) + chr(10))
+                        fh.write(traceback.format_exc())
             window.setWindowFlag(_Qt.WindowStaysOnTopHint, True)
             window.show()
             window.raise_()
