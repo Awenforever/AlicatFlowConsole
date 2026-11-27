@@ -9281,8 +9281,22 @@ class MainWindow(QMainWindow):
         if not getattr(self.cfg, "io_daemon", False):
             return "local", "未启用守护进程：串口由界面直接管理"
         engine = getattr(self.worker, "engine", None) if self.worker else None
-        reachable = bool(engine is not None and hasattr(engine, "ping")
-                         and engine.ping())
+        # A live daemon is a fact about the loopback port, not about one
+        # engine object.  The direct-serial fallback used to leave this footer
+        # saying "alicatd 未运行" while the daemon was in fact polling.
+        try:
+            from ..daemon_boot import daemon_reachable
+
+            reachable = daemon_reachable(
+                getattr(self.cfg, "io_daemon_host", "127.0.0.1"),
+                getattr(self.cfg, "io_daemon_port", 8767))
+        except Exception:
+            reachable = False
+        if not reachable and engine is not None and hasattr(engine, "ping"):
+            try:
+                reachable = bool(engine.ping())
+            except Exception:
+                reachable = False
         if not reachable:
             return "down", (                "alicatd 未运行，设备当前无人控制。"                "解决：先启动 alicatd（AlicatFlowConsole.exe --daemon）再打开本窗口；"                "或在配置里把 io_daemon 设为 false，让本窗口直连串口。")
         if not self.connected:
