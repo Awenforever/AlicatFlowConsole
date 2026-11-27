@@ -2411,9 +2411,6 @@ class DeviceScanDialog(MacDialog):
         # the dialog was ever visible.
         self.resize(1120, 620)
         self.setAttribute(Qt.WA_DontShowOnScreen, False)
-        self.show()
-        self.raise_()
-        self.activateWindow()
         return super().exec()
 
     def _toggle_scan(self) -> None:

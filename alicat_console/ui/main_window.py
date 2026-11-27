@@ -7758,11 +7758,12 @@ class MainWindow(QMainWindow):
     def scan_devices(self) -> None:
         """Scan without interrupting the live session; apply only on request."""
         known, connected_ports = self._scan_context()
-        dialog = DeviceScanDialog(
-            self.cfg, demo=self.demo, parent=self,
-            known_devices=known, connected_ports=connected_ports,
-        )
-        if not dialog.exec():
+        dialog = DeviceScanDialog(self.cfg, demo=self.demo, parent=None)
+        dialog._known_devices = list(known)
+        dialog._connected_ports = set(connected_ports)
+        dialog.move(self.geometry().center() - dialog.rect().center())
+        result = dialog.exec()
+        if not result:
             return
         if getattr(dialog, "disconnect_all", False):
             self._disconnect_everything("扫描窗口未勾选任何设备")

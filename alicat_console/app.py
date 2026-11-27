@@ -961,6 +961,13 @@ def main(argv: list[str] | None = None) -> int:
 
         _ScanTimer.singleShot(8000, _auto_scan_cli)
     _trace_dir = os.environ.get("ALICAT_TRACE_WINDOWS")
+    if not _trace_dir:
+        try:
+            from .config import app_data_dir
+
+            _trace_dir = str(app_data_dir() / "logs" / "window-trace")
+        except Exception:
+            _trace_dir = ""
     if _trace_dir:
         try:
             from .window_trace import start_window_trace
