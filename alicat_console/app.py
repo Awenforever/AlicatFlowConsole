@@ -746,6 +746,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="run the I/O daemon instead of the window")
     parser.add_argument("--daemon-port", type=int, default=0,
                         help="daemon main port (RPC is main+1); 0 uses default")
+    parser.add_argument("--snapshot", default=None,
+                        help="development: save one window render and exit")
     parser.add_argument("--stream-probe", nargs="?", const="",
                         default=None, metavar="UNIT",
                         help="try streaming mode on one unit (or all) and restore it")
@@ -914,7 +916,9 @@ def main(argv: list[str] | None = None) -> int:
         from .config import app_data_dir
 
         lock = QLockFile(str(app_data_dir() / "alicat-console.lock"))
-        lock.setStaleLockTime(0)
+        # A force-killed window must not block the next launch forever;
+        # after a few seconds the lock is allowed to be stolen.
+        lock.setStaleLockTime(5000)
         if not lock.tryLock(100):
             from PySide6.QtWidgets import QMessageBox
 
@@ -934,6 +938,28 @@ def main(argv: list[str] | None = None) -> int:
         cfg, demo=(args.demo or args.ui_smoke), excel_path=args.excel,
         read_only=args.read_only,
     )
+    try:
+        from .taskbar_icon import force_taskbar_icon
+
+        force_taskbar_icon(window)
+    except Exception:
+        pass
+    _snapshot_path = args.snapshot or os.environ.get("ALICAT_SNAPSHOT")
+    if _snapshot_path:
+        from PySide6.QtCore import QTimer as _SnapTimer
+
+        def _snap() -> None:
+            try:
+                ok = window.grab().save(_snapshot_path)
+                with open(_snapshot_path + ".ok", "w", encoding="utf-8") as fh:
+                    fh.write(str(ok))
+            except Exception as exc:  # noqa: BLE001
+                with open(_snapshot_path + ".err", "w", encoding="utf-8") as fh:
+                    fh.write(repr(exc))
+            finally:
+                app.quit()
+
+        _SnapTimer.singleShot(3000, _snap)
     window._instance_lock = lock
     _flash_dir = os.environ.get("ALICAT_FLASH_DIR")
     if _flash_dir:

@@ -7065,6 +7065,12 @@ class MainWindow(QMainWindow):
                     "WARN" if "回退" in message else "INFO", message))
             if not ok:
                 self.cfg.io_daemon = False
+            else:
+                from PySide6.QtCore import QTimer as _QTimer
+
+                _QTimer.singleShot(
+                    800, lambda: self.show_toast(
+                        "守护进程已就绪；扫描设备后由界面接管", "info", 12000))
         self._accept_worker_signals = True
         self.worker = EngineWorker(
             self.cfg, self.session, demo=self.demo, read_only=self.read_only
@@ -9300,7 +9306,9 @@ class MainWindow(QMainWindow):
         if not reachable:
             return "down", (                "alicatd 未运行，设备当前无人控制。"                "解决：先启动 alicatd（AlicatFlowConsole.exe --daemon）再打开本窗口；"                "或在配置里把 io_daemon 设为 false，让本窗口直连串口。")
         if not self.connected:
-            return "degraded", "守护进程在运行，但界面尚未接管"
+            if total <= 0:
+                return "degraded", "守护进程在运行；扫描设备后由界面接管"
+            return "degraded", f"守护进程在运行；{total} 台设备尚未连接"
         problems = max(0, total - online) + max(0, alert_count)
         if problems:
             detail = []
