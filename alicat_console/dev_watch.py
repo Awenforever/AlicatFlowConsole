@@ -11,6 +11,8 @@ from PySide6.QtCore import QObject, QTimer
 
 user32 = ctypes.windll.user32
 WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+GWL_STYLE = -16
+WS_CAPTION = 0x00C00000
 
 
 class WindowWatcher(QObject):
@@ -20,7 +22,7 @@ class WindowWatcher(QObject):
         os.makedirs(outdir, exist_ok=True)
         self.frames = []
         self._pid = os.getpid()
-        self._captured = 0
+        self._captured = set()
         self._timer = QTimer(self)
         self._timer.setInterval(interval_ms)
         self._timer.timeout.connect(self.sample)
@@ -45,28 +47,31 @@ class WindowWatcher(QObject):
             rect = ctypes.create_string_buffer(16)
             user32.GetWindowRect(hwnd, rect)
             left, top, right, bottom = struct.unpack("iiii", rect.raw)
-            found.append((int(hwnd), right - left, bottom - top))
+            style = user32.GetWindowLongW(hwnd, GWL_STYLE)
+            found.append((int(hwnd), right - left, bottom - top, style))
             return True
         user32.EnumWindows(WNDENUMPROC(cb), 0)
         return found
 
     def sample(self):
-        for hwnd, width, height in self._windows():
+        for hwnd, width, height, style in self._windows():
             if width <= 0 or height <= 0:
                 continue
-            if width < 800 or height < 500:
+            captioned = bool(style & WS_CAPTION)
+            if width < 800 or height < 500 or captioned:
                 entry = {"t": round(time.monotonic(), 4), "hwnd": hwnd,
-                         "w": width, "h": height}
-                screen = None
-                try:
-                    from PySide6.QtGui import QGuiApplication
-                    screen = QGuiApplication.primaryScreen()
-                    pix = screen.grabWindow(hwnd)
-                    name = os.path.join(self.outdir,
-                                       f"tiny-{self._captured:03d}.png")
-                    pix.save(name)
-                    entry["image"] = name
-                    self._captured += 1
-                except Exception as exc:  # noqa: BLE001
-                    entry["error"] = str(exc)
+                         "w": width, "h": height, "style": hex(style),
+                         "captioned": captioned}
+                if hwnd not in self._captured:
+                    try:
+                        from PySide6.QtGui import QGuiApplication
+                        screen = QGuiApplication.primaryScreen()
+                        pix = screen.grabWindow(hwnd)
+                        name = os.path.join(self.outdir,
+                                           f"watch-{len(self._captured):03d}.png")
+                        pix.save(name)
+                        entry["image"] = name
+                    except Exception as exc:  # noqa: BLE001
+                        entry["error"] = str(exc)
+                    self._captured.add(hwnd)
                 self.frames.append(entry)
