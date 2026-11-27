@@ -750,6 +750,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="development: save one window render and exit")
     parser.add_argument("--auto-scan", action="store_true",
                         help="development: open the scan dialog shortly after start")
+    parser.add_argument("--click-scan", action="store_true",
+                        help="development: click the scan toolbar button after start")
     parser.add_argument("--stream-probe", nargs="?", const="",
                         default=None, metavar="UNIT",
                         help="try streaming mode on one unit (or all) and restore it")
@@ -953,6 +955,17 @@ def main(argv: list[str] | None = None) -> int:
         force_taskbar_icon(window)
     except Exception:
         pass
+    if getattr(args, "click_scan", False):
+        from PySide6.QtCore import QTimer as _ClickTimer, Qt as _Qt
+
+        def _click_scan() -> None:
+            from PySide6.QtTest import QTest
+
+            button = window.toolbar.widgetForAction(window.action_scan)
+            if button is not None:
+                QTest.mouseClick(button, _Qt.LeftButton)
+
+        _ClickTimer.singleShot(3000, _click_scan)
     if getattr(args, "auto_scan", False):
         from PySide6.QtCore import QTimer as _ScanTimer
 
