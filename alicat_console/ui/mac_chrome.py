@@ -85,8 +85,10 @@ class MacDialog(QDialog):
     MAC_TITLE = ""
 
     def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowFlag(Qt.FramelessWindowHint, True)
+        # Pass the flag to QDialog at construction.  Calling setWindowFlag()
+        # afterwards can make Windows create (and briefly map) a default
+        # captioned window first; that is the tiny titled box on scan.
+        super().__init__(parent, Qt.FramelessWindowHint | Qt.Window)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self._mac_ready = False
 

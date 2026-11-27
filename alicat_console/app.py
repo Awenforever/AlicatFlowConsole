@@ -884,8 +884,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         import ctypes as _ctypes
 
-        _ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-            _ctypes.c_wchar_p("Alicat.Manifold.Vision"))
+        _shell32 = _ctypes.windll.shell32
+        _shell32.SetCurrentProcessExplicitAppUserModelID.argtypes = [
+            _ctypes.c_wchar_p]
+        _shell32.SetCurrentProcessExplicitAppUserModelID(
+            "Alicat.Manifold.Vision")
     except Exception:
         pass
     app = QApplication(sys.argv[:1])

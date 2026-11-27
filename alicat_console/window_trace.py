@@ -84,6 +84,35 @@ class WindowTrace:
     def start(self):
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
+        self._poll_stop = threading.Event()
+        self._poll_seen = set()
+        threading.Thread(target=self._poll, daemon=True).start()
+
+    def _poll(self):
+        """Belt and braces: 0.2 ms polling for a captioned tiny window."""
+        import time as _time
+        while not getattr(self, "_poll_stop", None).is_set():
+            try:
+                for hwnd, width, height, style in self._windows():
+                    if 0 < width < 400 and 0 < height < 300 and (style & WS_CAPTION):
+                        if hwnd in self._poll_seen:
+                            continue
+                        self._poll_seen.add(hwnd)
+                        path = os.path.join(self.outdir,
+                                            f"poll-{len(self._poll_seen):03d}.bmp")
+                        try:
+                            _save_bmp(hwnd, width, height, path)
+                        except Exception:
+                            path = ""
+                        with open(os.path.join(self.outdir, "poll.jsonl"),
+                                  "a", encoding="utf-8") as fh:
+                            fh.write(json.dumps({"hwnd": hwnd, "w": width,
+                                                 "h": height,
+                                                 "style": hex(style),
+                                                 "image": path}) + chr(10))
+            except Exception:
+                pass
+            _time.sleep(0.0002)
 
     def _run(self):
         proc = WINEVENTPROC(self._callback)

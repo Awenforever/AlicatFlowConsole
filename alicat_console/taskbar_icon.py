@@ -37,8 +37,8 @@ def force_taskbar_icon(window) -> None:
         user32.SetClassLongPtrW.restype = ctypes.c_void_p
         user32.SetClassLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int,
                                             ctypes.c_void_p]
-        user32.ExtractIconExW.restype = ctypes.c_uint
-        user32.ExtractIconExW.argtypes = [
+        ctypes.windll.shell32.ExtractIconExW.restype = ctypes.c_uint
+        ctypes.windll.shell32.ExtractIconExW.argtypes = [
             ctypes.c_wchar_p, ctypes.c_int,
             ctypes.POINTER(ctypes.c_void_p),
             ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint]
@@ -52,7 +52,7 @@ def force_taskbar_icon(window) -> None:
         # Shell API that actually returns the executable's icon handles.
         big = ctypes.c_void_p()
         small = ctypes.c_void_p()
-        extracted = user32.ExtractIconExW(
+        extracted = ctypes.windll.shell32.ExtractIconExW(
             ctypes.c_wchar_p(exe), 0, ctypes.byref(big), ctypes.byref(small), 1)
         note(f"extracted={extracted} big={big.value} small={small.value}")
         for size, which, index, handle in ((32, 1, GCLP_HICON, big.value),
