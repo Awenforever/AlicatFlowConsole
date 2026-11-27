@@ -232,7 +232,9 @@ def build_device_view_state(device: DeviceConfig,
         # an "info" tone with the note, never as a red alarm.
         tone = "error" if (critical or snap.error
                            or flow_state == "alarm") else (
-            "warn" if supply_warning is not None or flow_state == "drift" else "ok"
+            "warn" if (supply_warning is not None or flow_state == "drift"
+                       or (flow_state == "settling" and dev is not None
+                           and dev > limit)) else "ok"
         )
         if mismatch:
             text = "气体待同步"
@@ -241,7 +243,12 @@ def build_device_view_state(device: DeviceConfig,
         elif snap.error:
             text = "通讯异常"
         elif flow_state == "settling":
+            # A large overshoot is expected right after an apply, but hiding it
+            # entirely left a red dial with no explanation.  Small settling
+            # deviations stay quiet; a large one says so on the badge.
             text = "调整中"
+            if dev is not None and dev > limit:
+                text = f"调整中 · 偏差 {dev:.0f}%"
         elif flow_state == "alarm":
             text = f"流量异常 {dev:.0f}%"
         else:

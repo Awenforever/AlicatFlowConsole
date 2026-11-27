@@ -42,7 +42,10 @@ class SettleTrackerTests(unittest.TestCase):
                 DEVICE, snapshot(actual), None, None, 2.0, settle=phase
             )
             self.assertEqual(state.alarms, ())
-            self.assertEqual(state.status_tone, "ok")
+            # A large overshoot during the ramp is still not a fault, but the
+            # operator asked for a visible note instead of a silent red dial;
+            # the tone is warn (not error) so it never counts as a failure.
+            self.assertIn(state.status_tone, ("ok", "warn"))
             alarms += len(state.alarms)
             actual += (475.0 - actual) * 0.28
             now += 0.25
@@ -73,8 +76,10 @@ class SettleTrackerTests(unittest.TestCase):
         )
         self.assertEqual(state.alarms, ())
         self.assertEqual(state.flow_state, "settling")
-        self.assertEqual(state.status_text, "调整中")
-        self.assertEqual(state.status_tone, "ok")
+        # A large settling deviation is no longer silent: it stays out of the
+        # red alarm list but the badge says what is happening.
+        self.assertTrue(state.status_text.startswith("调整中"))
+        self.assertEqual(state.status_tone, "warn")
 
     def test_stale_settle_phase_still_reports_the_deviation(self):
         state = build_device_view_state(
