@@ -748,6 +748,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="daemon main port (RPC is main+1); 0 uses default")
     parser.add_argument("--snapshot", default=None,
                         help="development: save one window render and exit")
+    parser.add_argument("--auto-scan", action="store_true",
+                        help="development: open the scan dialog shortly after start")
     parser.add_argument("--stream-probe", nargs="?", const="",
                         default=None, metavar="UNIT",
                         help="try streaming mode on one unit (or all) and restore it")
@@ -944,6 +946,28 @@ def main(argv: list[str] | None = None) -> int:
         force_taskbar_icon(window)
     except Exception:
         pass
+    if getattr(args, "auto_scan", False):
+        from PySide6.QtCore import QTimer as _ScanTimer
+
+        def _auto_scan_cli() -> None:
+            marker = os.environ.get("ALICAT_AUTO_SCAN_MARK")
+            if marker:
+                with open(marker, "a", encoding="utf-8") as fh:
+                    fh.write("fired " + str(time.time()) + chr(10))
+            window.scan_devices()
+            if marker:
+                with open(marker, "a", encoding="utf-8") as fh:
+                    fh.write("returned " + str(time.time()) + chr(10))
+
+        _ScanTimer.singleShot(8000, _auto_scan_cli)
+    _trace_dir = os.environ.get("ALICAT_TRACE_WINDOWS")
+    if _trace_dir:
+        try:
+            from .window_trace import start_window_trace
+
+            window._window_trace = start_window_trace(_trace_dir)
+        except Exception:
+            pass
     _snapshot_path = args.snapshot or os.environ.get("ALICAT_SNAPSHOT")
     if _snapshot_path:
         from PySide6.QtCore import QTimer as _SnapTimer
