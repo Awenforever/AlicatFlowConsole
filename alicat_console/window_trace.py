@@ -101,8 +101,7 @@ class WindowTrace:
             return
         pid = ctypes.c_ulong()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if pid.value != self.pid:
-            return
+        entry_pid = pid.value
         rect = ctypes.create_string_buffer(16)
         user32.GetWindowRect(hwnd, rect)
         left, top, right, bottom = ctypes.c_int.from_buffer(rect, 0).value, ctypes.c_int.from_buffer(rect, 4).value, ctypes.c_int.from_buffer(rect, 8).value, ctypes.c_int.from_buffer(rect, 12).value
@@ -114,8 +113,13 @@ class WindowTrace:
         buf2 = ctypes.create_unicode_buffer(256)
         user32.GetWindowTextW(hwnd, buf2, 256)
         entry = {"event": int(event), "hwnd": int(hwnd), "class": cls,
+                 "pid": entry_pid,
                  "title": buf2.value, "w": width, "h": height,
                  "style": hex(style & 0xFFFFFFFF)}
+        # Record our own windows plus every small foreign window: a crash
+        # reporter or shell dialog also carries our exe icon and a native frame.
+        if pid.value != self.pid and not (0 < width < 600 and 0 < height < 500):
+            return
         if event == EVENT_OBJECT_SHOW and 0 < width < 600 and 0 < height < 500:
             path = os.path.join(self.outdir, f"tiny-{self.index:03d}.bmp")
             try:

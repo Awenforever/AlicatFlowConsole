@@ -53,10 +53,6 @@ class ExitConfirmDialog(MacDialog):
         super().__init__(parent)
         self.setWindowTitle("退出确认")
         self.setModal(True)
-        # Do not let Windows map a native frame before the layout exists.
-        # The operator sees a tiny titled box for a few milliseconds otherwise;
-        # this keeps the window off-screen until showEvent has sized it.
-        self.setAttribute(Qt.WA_DontShowOnScreen, True)
         self.setMinimumWidth(430)
         self.choice = "cancel"
         self.zero_btn = None
@@ -2285,6 +2281,10 @@ class DeviceScanDialog(MacDialog):
         self.resize(1120, 620)
         self.setMinimumSize(1120, 620)
         self.setModal(True)
+        # Keep the native window off-screen until exec() has applied the final
+        # size and cleared this attribute; otherwise Windows maps a default
+        # tiny titled frame for one frame on the scan click.
+        self.setAttribute(Qt.WA_DontShowOnScreen, True)
 
         layout = QVBoxLayout(self)
         top = QHBoxLayout()
@@ -2404,10 +2404,16 @@ class DeviceScanDialog(MacDialog):
         self.activateWindow()
 
     def exec(self) -> int:  # noqa: N802 - Qt API
-        # Re-apply the size once the native window exists: the constructor's
-        # resize runs before it does, and being mapped at the platform default
-        # size is what flashed as a tiny titled box on the scan click.
+        # Map only once, at the final size, with the hide-until-laid-out
+        # attribute already cleared.  Clearing it in a zero-delay timer after
+        # super().exec() meant the platform could map a default-sized native
+        # frame first (the tiny box), and could also make exec() return before
+        # the dialog was ever visible.
         self.resize(1120, 620)
+        self.setAttribute(Qt.WA_DontShowOnScreen, False)
+        self.show()
+        self.raise_()
+        self.activateWindow()
         return super().exec()
 
     def _toggle_scan(self) -> None:
