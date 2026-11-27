@@ -463,4 +463,17 @@ def alicat_mark_pixmap(size: int = 26) -> QPixmap:
 
 
 def alicat_mark_icon(size: int = 32) -> QIcon:
-    return QIcon(alicat_mark_pixmap(size))
+    """One icon with every size Windows/taskbar asks for.
+
+    A single-pixmap QIcon left the small (16/32 px) slots empty; Windows then
+    fell back to the generic window-class icon on the taskbar even though the
+    big icon was the Alicat mark.
+    """
+    icon = QIcon()
+    for edge in (16, 20, 24, 32, 40, 48, 64, 128, 256):
+        pix = alicat_mark_pixmap(edge)
+        if not pix.isNull():
+            icon.addPixmap(pix)
+    if icon.isNull():
+        icon = QIcon(alicat_mark_pixmap(size))
+    return icon

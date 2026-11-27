@@ -938,6 +938,25 @@ def main(argv: list[str] | None = None) -> int:
     if _frames_dir:
         _ui_scale_frames(window, _frames_dir)
     _install_heartbeat(app)
+    # Automated screen-recording hook: the app itself opens the scan dialog so
+    # external click automation cannot miss the button.  Used only by the
+    # development capture script; it changes nothing in normal runs.
+    if os.environ.get("ALICAT_AUTO_SCAN"):
+        from PySide6.QtCore import QTimer as _QT
+        from PySide6.QtWidgets import QApplication as _QA
+
+        def _auto_scan() -> None:
+            _QT.singleShot(0, lambda: [
+                w.reject() for w in _QA.topLevelWidgets()
+                if w.__class__.__name__ == "DeviceScanDialog"])
+            window.scan_devices()
+
+        _QT.singleShot(int(os.environ.get("ALICAT_AUTO_SCAN", "2")) * 1000,
+                       _auto_scan)
+        _QT.singleShot(int(os.environ.get("ALICAT_AUTO_SCAN", "2")) * 1000 + 5000, lambda: [
+            w.reject() for w in _QA.topLevelWidgets()
+            if w.__class__.__name__ == "DeviceScanDialog"])
+        _QT.singleShot(int(os.environ.get("ALICAT_AUTO_SCAN", "2")) * 1000 + 5600, app.quit)
     from .config import app_data_dir as _data_dir
 
     _marker = _data_dir() / "session.running"
