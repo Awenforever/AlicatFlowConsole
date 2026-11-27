@@ -949,10 +949,17 @@ def main(argv: list[str] | None = None) -> int:
             # The development recorder must see the app: put it on top of any
             # other window first, then open the dialog the same way a click does.
             from PySide6.QtCore import Qt as _Qt
+            from .dev_watch import WindowWatcher
+            capture_dir = os.environ.get("ALICAT_AUTO_CAPTURE_DIR") or ""
+            watcher = None
+            if capture_dir:
+                watcher = WindowWatcher(capture_dir)
+                watcher.start()
             window.setWindowFlag(_Qt.WindowStaysOnTopHint, True)
             window.show()
             window.raise_()
             window.activateWindow()
+            window._dev_watcher = watcher
             _QT.singleShot(0, lambda: [
                 w.reject() for w in _QA.topLevelWidgets()
                 if w.__class__.__name__ == "DeviceScanDialog"])
@@ -963,7 +970,13 @@ def main(argv: list[str] | None = None) -> int:
         _QT.singleShot(int(os.environ.get("ALICAT_AUTO_SCAN", "2")) * 1000 + 5000, lambda: [
             w.reject() for w in _QA.topLevelWidgets()
             if w.__class__.__name__ == "DeviceScanDialog"])
-        _QT.singleShot(int(os.environ.get("ALICAT_AUTO_SCAN", "2")) * 1000 + 5600, app.quit)
+        def _finish():
+            watcher = getattr(window, "_dev_watcher", None)
+            if watcher is not None:
+                watcher.stop()
+            app.quit()
+        _QT.singleShot(int(os.environ.get("ALICAT_AUTO_SCAN", "2")) * 1000 + 5600,
+                       _finish)
     from .config import app_data_dir as _data_dir
 
     _marker = _data_dir() / "session.running"
