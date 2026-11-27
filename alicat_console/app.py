@@ -946,6 +946,13 @@ def main(argv: list[str] | None = None) -> int:
         from PySide6.QtWidgets import QApplication as _QA
 
         def _auto_scan() -> None:
+            # The development recorder must see the app: put it on top of any
+            # other window first, then open the dialog the same way a click does.
+            from PySide6.QtCore import Qt as _Qt
+            window.setWindowFlag(_Qt.WindowStaysOnTopHint, True)
+            window.show()
+            window.raise_()
+            window.activateWindow()
             _QT.singleShot(0, lambda: [
                 w.reject() for w in _QA.topLevelWidgets()
                 if w.__class__.__name__ == "DeviceScanDialog"])
