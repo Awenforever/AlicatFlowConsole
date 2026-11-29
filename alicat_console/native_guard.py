@@ -64,6 +64,13 @@ class NativeFrameGuard:
                     if 0 < width < 400 and 0 < height < 300 and (style & WS_CAPTION):
                         user32.ShowWindow(hwnd, 0)
                         self.hidden.append((int(hwnd), width, height, hex(style)))
+                        path = os.environ.get("ALICAT_GUARD_LOG")
+                        if path:
+                            import json as _json
+                            with open(path, "a", encoding="utf-8") as fh:
+                                fh.write(_json.dumps({"hwnd": int(hwnd),
+                                                      "w": width, "h": height,
+                                                      "style": hex(style)}) + chr(10))
             except Exception:
                 pass
             _time.sleep(0.0005)

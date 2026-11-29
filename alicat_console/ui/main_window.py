@@ -9123,6 +9123,10 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
+        if os.environ.get("ALICAT_CLICK_SCAN_AFTER_SHOW"):
+            from PySide6.QtCore import QTimer as _T
+
+            _T.singleShot(1500, self.action_scan.trigger)
         if not getattr(self, "_layout_restored", False):
             self._layout_restored = True
             self._restore_layout()
