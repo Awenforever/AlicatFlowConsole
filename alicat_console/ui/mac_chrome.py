@@ -89,6 +89,9 @@ class MacDialog(QDialog):
         # afterwards can make Windows create (and briefly map) a default
         # captioned window first; that is the tiny titled box on scan.
         super().__init__(parent, Qt.FramelessWindowHint | Qt.Window)
+        # Keep the native window from being created while the constructor and
+        # chrome attach run; exec() clears this and shows at the final size.
+        self.setAttribute(Qt.WA_DontShowOnScreen, True)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self._mac_ready = False
 
@@ -102,8 +105,13 @@ class MacDialog(QDialog):
 def attach_mac_chrome(dialog: QDialog, title: str) -> None:
     """Turn a native-framed dialog into a frameless macOS-looking one."""
     dialog.setWindowTitle(title)
-    dialog.setWindowFlag(Qt.FramelessWindowHint, True)
-    dialog.setAttribute(Qt.WA_TranslucentBackground, True)
+    # Only change the native style when it is not already frameless.  Calling
+    # setWindowFlag on an already-frameless dialog recreates the native window
+    # and briefly maps a 200x100 captioned frame - the tiny box.
+    if not (dialog.windowFlags() & Qt.FramelessWindowHint):
+        dialog.setWindowFlag(Qt.FramelessWindowHint, True)
+    if not dialog.testAttribute(Qt.WA_TranslucentBackground):
+        dialog.setAttribute(Qt.WA_TranslucentBackground, True)
     dialog.setStyleSheet(dialog.styleSheet() + MAC_STYLE)
 
     old = dialog.layout()

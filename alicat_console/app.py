@@ -752,6 +752,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="development: open the scan dialog shortly after start")
     parser.add_argument("--click-scan", action="store_true",
                         help="development: click the scan toolbar button after start")
+    parser.add_argument("--show-scan", action="store_true",
+                        help="development: open DeviceScanDialog directly after start")
     parser.add_argument("--stream-probe", nargs="?", const="",
                         default=None, metavar="UNIT",
                         help="try streaming mode on one unit (or all) and restore it")
@@ -970,7 +972,7 @@ def main(argv: list[str] | None = None) -> int:
                 QTest.mouseClick(button, _Qt.LeftButton)
             window.action_scan.trigger()
 
-        _ClickTimer.singleShot(3000, _click_scan)
+        _ClickTimer.singleShot(2000, _click_scan)
     if getattr(args, "auto_scan", False):
         from PySide6.QtCore import QTimer as _ScanTimer
 
@@ -985,6 +987,18 @@ def main(argv: list[str] | None = None) -> int:
                     fh.write("returned " + str(time.time()) + chr(10))
 
         _ScanTimer.singleShot(8000, _auto_scan_cli)
+    if getattr(args, "show_scan", False):
+        from PySide6.QtCore import QTimer as _ShowTimer
+
+        def _show_scan() -> None:
+            from .ui.dialogs import DeviceScanDialog
+
+            dialog = DeviceScanDialog(window.cfg, demo=window.demo,
+                                      parent=None)
+            window._dev_scan_dialog = dialog
+            dialog.exec()
+
+        _ShowTimer.singleShot(2000, _show_scan)
     _trace_dir = os.environ.get("ALICAT_TRACE_WINDOWS")
     if not _trace_dir:
         try:
