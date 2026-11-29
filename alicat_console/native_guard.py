@@ -112,6 +112,8 @@ class NativeFrameGuard:
 
 
 def guard_dialog(dialog) -> NativeFrameGuard:
-    guard = NativeFrameGuard(keep_hwnd=int(dialog.winId()) if dialog else 0)
+    # Never call winId() here: that itself creates the native window before the
+    # dialog has its final size, which is exactly the tiny captioned frame.
+    guard = NativeFrameGuard(keep_hwnd=0)
     guard.start()
     return guard
