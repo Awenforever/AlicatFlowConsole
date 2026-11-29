@@ -10,6 +10,7 @@ import ctypes
 import ctypes.wintypes
 import os
 import threading
+import time
 
 user32 = ctypes.windll.user32
 EVENT_OBJECT_SHOW = 0x8002
@@ -31,6 +32,7 @@ class NativeFrameGuard:
         self._proc = None
         self.hidden = []
         self._stopped = threading.Event()
+        self._armed = threading.Event()
 
     def start(self):
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -41,6 +43,9 @@ class NativeFrameGuard:
         import time as _time
         while not self._stopped.is_set():
             try:
+                if not self._armed.is_set():
+                    time.sleep(0.002)
+                    continue
                 for hwnd in self._windows():
                     if hwnd == self.keep_hwnd:
                         continue
@@ -88,11 +93,17 @@ class NativeFrameGuard:
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
 
+    def arm(self):
+        self._armed.set()
+
+    def disarm(self):
+        self._armed.clear()
+
     def stop(self):
         self._stopped.set()
 
     def _callback(self, hook, event, hwnd, obj, child, thread, when):
-        if self._stopped.is_set():
+        if self._stopped.is_set() or not self._armed.is_set():
             return
         if not hwnd or obj != OBJID_WINDOW or child != 0:
             return

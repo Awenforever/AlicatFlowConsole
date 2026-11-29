@@ -7757,12 +7757,28 @@ class MainWindow(QMainWindow):
 
     def scan_devices(self) -> None:
         """Scan without interrupting the live session; apply only on request."""
+        guard = getattr(self, "_native_guard", None)
+        if guard is None:
+            try:
+                from ..native_guard import NativeFrameGuard
+
+                guard = NativeFrameGuard()
+                guard.start()
+                self._native_guard = guard
+            except Exception:
+                guard = None
+        if guard is not None:
+            guard.arm()
         known, connected_ports = self._scan_context()
         dialog = DeviceScanDialog(self.cfg, demo=self.demo, parent=None)
         dialog._known_devices = list(known)
         dialog._connected_ports = set(connected_ports)
         dialog.move(self.geometry().center() - dialog.rect().center())
-        result = dialog.exec()
+        try:
+            result = dialog.exec()
+        finally:
+            if guard is not None:
+                guard.disarm()
         if not result:
             return
         if getattr(dialog, "disconnect_all", False):

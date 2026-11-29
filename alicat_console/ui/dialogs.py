@@ -2284,14 +2284,6 @@ class DeviceScanDialog(MacDialog):
         # Keep the native window off-screen until exec() has applied the final
         # size and cleared this attribute; otherwise Windows maps a default
         # tiny titled frame for one frame on the scan click.
-        self.setAttribute(Qt.WA_DontShowOnScreen, True)
-        try:
-            from ..native_guard import guard_dialog
-
-            self._frame_guard = guard_dialog(self)
-            QTimer.singleShot(4000, self._frame_guard.stop)
-        except Exception:
-            self._frame_guard = None
 
         layout = QVBoxLayout(self)
         top = QHBoxLayout()
@@ -2405,7 +2397,6 @@ class DeviceScanDialog(MacDialog):
         if not self.testAttribute(Qt.WA_DontShowOnScreen):
             return
         self.resize(1120, 620)
-        self.setAttribute(Qt.WA_DontShowOnScreen, False)
         self.show()
         self.raise_()
         self.activateWindow()

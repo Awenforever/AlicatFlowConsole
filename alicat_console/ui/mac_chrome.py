@@ -91,7 +91,6 @@ class MacDialog(QDialog):
         super().__init__(parent, Qt.FramelessWindowHint | Qt.Window)
         # Keep the native window from being created while the constructor and
         # chrome attach run; exec() clears this and shows at the final size.
-        self.setAttribute(Qt.WA_DontShowOnScreen, True)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self._mac_ready = False
 

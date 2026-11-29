@@ -127,7 +127,7 @@ class WindowTrace:
             user32.DispatchMessageW(ctypes.byref(msg))
 
     def _callback(self, hook, event, hwnd, obj, child, thread, when):
-        if not hwnd or obj != OBJID_WINDOW or child != 0:
+        if not hwnd:
             return
         pid = ctypes.c_ulong()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -142,8 +142,10 @@ class WindowTrace:
         cls = buf.value
         buf2 = ctypes.create_unicode_buffer(256)
         user32.GetWindowTextW(hwnd, buf2, 256)
+        parent = user32.GetParent(hwnd)
         entry = {"event": int(event), "hwnd": int(hwnd), "class": cls,
-                 "pid": entry_pid,
+                 "pid": entry_pid, "obj": int(obj), "child": int(child),
+                 "parent": int(parent or 0),
                  "title": buf2.value, "w": width, "h": height,
                  "style": hex(style & 0xFFFFFFFF)}
         # Record our own windows plus every small foreign window: a crash
