@@ -7757,6 +7757,19 @@ class MainWindow(QMainWindow):
 
     def scan_devices(self) -> None:
         """Scan without interrupting the live session; apply only on request."""
+        try:
+            from ..frame_hider import start_frame_hider
+
+            log = ""
+            try:
+                from ..config import app_data_dir
+
+                log = str(app_data_dir() / "logs" / "frame-hide.log")
+            except Exception:
+                pass
+            start_frame_hider(2.0, log)
+        except Exception:
+            pass
         guard = getattr(self, "_native_guard", None)
         if guard is None:
             try:

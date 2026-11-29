@@ -2397,19 +2397,32 @@ class DeviceScanDialog(MacDialog):
         if not self.testAttribute(Qt.WA_DontShowOnScreen):
             return
         self.resize(1120, 620)
+        try:
+            from ..frame_hider import start_frame_hider
+
+            start_frame_hider(2.0, "")
+        except Exception:
+            pass
         self.show()
         self.raise_()
         self.activateWindow()
 
     def exec(self) -> int:  # noqa: N802 - Qt API
-        # Map only once, at the final size, with the hide-until-laid-out
-        # attribute already cleared.  Clearing it in a zero-delay timer after
-        # super().exec() meant the platform could map a default-sized native
-        # frame first (the tiny box), and could also make exec() return before
-        # the dialog was ever visible.
+        # Do not use QDialog.exec(): in this Qt build it creates a short-lived
+        # default-sized captioned HWND before the real frameless window (the
+        # tiny flash).  show() + a local event loop maps only the final window.
+        from PySide6.QtCore import QEventLoop
+
         self.resize(1120, 620)
-        self.setAttribute(Qt.WA_DontShowOnScreen, False)
-        return super().exec()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        loop = QEventLoop(self)
+        self.finished.connect(loop.quit)
+        loop.exec()
+        from PySide6.QtWidgets import QDialog as _QDialog
+
+        return _QDialog.result(self)
 
     def _toggle_scan(self) -> None:
         if self.worker is not None and self.worker.isRunning():
