@@ -1,0 +1,117 @@
+"""Hide this process's own small captioned native frames while a dialog opens.
+
+The scan dialog gets a 202x97 captioned HWND created before the final frameless
+window is mapped.  We could not find which Qt call creates it, so this guard
+acts at the OS event: as soon as such a window is shown, hide it.
+"""
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes
+import os
+import threading
+
+user32 = ctypes.windll.user32
+EVENT_OBJECT_SHOW = 0x8002
+WINEVENT_OUTOFCONTEXT = 0x0000
+OBJID_WINDOW = 0
+WS_CAPTION = 0x00C00000
+ENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+WINEVENTPROC = ctypes.WINFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint,
+                                  ctypes.c_void_p, ctypes.c_long,
+                                  ctypes.c_long, ctypes.c_uint,
+                                  ctypes.c_uint)
+
+
+class NativeFrameGuard:
+    def __init__(self, keep_hwnd: int = 0):
+        self.pid = os.getpid()
+        self.keep_hwnd = int(keep_hwnd or 0)
+        self._thread = None
+        self._proc = None
+        self.hidden = []
+        self._stopped = threading.Event()
+
+    def start(self):
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        threading.Thread(target=self._poll, daemon=True).start()
+
+    def _poll(self):
+        import time as _time
+        while not self._stopped.is_set():
+            try:
+                for hwnd in self._windows():
+                    if hwnd == self.keep_hwnd:
+                        continue
+                    pid = ctypes.c_ulong()
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                    if pid.value != self.pid:
+                        continue
+                    if not user32.IsWindowVisible(hwnd):
+                        continue
+                    rect = ctypes.create_string_buffer(16)
+                    user32.GetWindowRect(hwnd, rect)
+                    left, top, right, bottom = (ctypes.c_int.from_buffer(rect, i).value
+                                                for i in (0, 4, 8, 12))
+                    width, height = right - left, bottom - top
+                    style = user32.GetWindowLongW(hwnd, -16)
+                    if 0 < width < 400 and 0 < height < 300 and (style & WS_CAPTION):
+                        user32.ShowWindow(hwnd, 0)
+                        self.hidden.append((int(hwnd), width, height, hex(style)))
+            except Exception:
+                pass
+            _time.sleep(0.0005)
+
+    def _windows(self):
+        found = []
+        def collect(hwnd, _):
+            found.append(int(hwnd))
+            return True
+        user32.EnumWindows(ENUMPROC(collect), 0)
+        # also children of every top-level window
+        def child_cb(hwnd, _):
+            found.append(int(hwnd))
+            return True
+        proc = ENUMPROC(child_cb)
+        for hwnd in list(found):
+            user32.EnumChildWindows(hwnd, proc, 0)
+        return found
+
+    def _run(self):
+        self._proc = WINEVENTPROC(self._callback)
+        self._hook = user32.SetWinEventHook(
+            EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, self._proc, 0, 0,
+            WINEVENT_OUTOFCONTEXT)
+        msg = ctypes.wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+
+    def stop(self):
+        self._stopped.set()
+
+    def _callback(self, hook, event, hwnd, obj, child, thread, when):
+        if self._stopped.is_set():
+            return
+        if not hwnd or obj != OBJID_WINDOW or child != 0:
+            return
+        pid = ctypes.c_ulong()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value != self.pid or int(hwnd) == self.keep_hwnd:
+            return
+        rect = ctypes.create_string_buffer(16)
+        user32.GetWindowRect(hwnd, rect)
+        left, top, right, bottom = (ctypes.c_int.from_buffer(rect, i).value
+                                    for i in (0, 4, 8, 12))
+        width, height = right - left, bottom - top
+        style = user32.GetWindowLongW(hwnd, -16)
+        if 0 < width < 400 and 0 < height < 300 and (style & WS_CAPTION):
+            user32.ShowWindow(ctypes.c_void_p(hwnd), 0)
+            self.hidden.append((int(hwnd), width, height, hex(style)))
+
+
+def guard_dialog(dialog) -> NativeFrameGuard:
+    guard = NativeFrameGuard(keep_hwnd=int(dialog.winId()) if dialog else 0)
+    guard.start()
+    return guard
