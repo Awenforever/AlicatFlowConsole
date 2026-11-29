@@ -33,6 +33,14 @@ class NativeFrameGuard:
         self.hidden = []
         self._stopped = threading.Event()
         self._armed = threading.Event()
+        self.log_path = os.environ.get("ALICAT_GUARD_LOG") or ""
+        if not self.log_path:
+            try:
+                from ..config import app_data_dir
+
+                self.log_path = str(app_data_dir() / "logs" / "guard.jsonl")
+            except Exception:
+                self.log_path = ""
 
     def start(self):
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -61,10 +69,13 @@ class NativeFrameGuard:
                                                 for i in (0, 4, 8, 12))
                     width, height = right - left, bottom - top
                     style = user32.GetWindowLongW(hwnd, -16)
-                    if 0 < width < 400 and 0 < height < 300 and (style & WS_CAPTION):
+                    title = ctypes.create_unicode_buffer(256)
+                    user32.GetWindowTextW(hwnd, title, 256)
+                    if ((style & WS_CAPTION) and "扫描设备" not in title.value
+                            and width > 0 and height > 0):
                         user32.ShowWindow(hwnd, 0)
                         self.hidden.append((int(hwnd), width, height, hex(style)))
-                        path = os.environ.get("ALICAT_GUARD_LOG")
+                        path = self.log_path
                         if path:
                             import json as _json
                             with open(path, "a", encoding="utf-8") as fh:
@@ -124,7 +135,10 @@ class NativeFrameGuard:
                                     for i in (0, 4, 8, 12))
         width, height = right - left, bottom - top
         style = user32.GetWindowLongW(hwnd, -16)
-        if 0 < width < 400 and 0 < height < 300 and (style & WS_CAPTION):
+        title = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(hwnd, title, 256)
+        if ((style & WS_CAPTION) and "扫描设备" not in title.value
+                and width > 0 and height > 0):
             user32.ShowWindow(ctypes.c_void_p(hwnd), 0)
             self.hidden.append((int(hwnd), width, height, hex(style)))
 
