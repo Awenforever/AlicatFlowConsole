@@ -211,3 +211,9 @@ He 通讯线重插后：Unit A(He) 出现在 COM3，与 Air(E) 共链；CH4(B) �
 - 对话框按钮 hover/pressed/focus 文字颜色统一；设置/设备/诊断/扫描关闭后清除状态栏 status tip。
 - 扫描设备窗口：移除唯一的 ctor `attach_mac_chrome` + `exec` 内 `fit_before_show`/DWM 禁用路径，改为与全局设置、诊断相同的默认 MacDialog 首次显示路径。**仍需真机确认 200×110 小窗是否消失。**
 
+
+## 2026-12-01 扫描小窗根因与冻结
+
+- 根因：`DeviceScanDialog` 的 `demo_label` 在 `QHBoxLayout` 尚未安装到 dialog 时被 `setVisible(True)`，无父 QLabel 短暂成为顶层窗口；WinEvent 抓到 `Qt693QWindowIcon 202x97`，Qt Show 监控抓到 `QLabel '演示模式' (960,461,65,21) parent None`。
+- 修复：`QLabel("演示模式", self)`，构造时即有 parent；可见性在布局安装后设置。复测 Qt Show 监控不再出现顶层 label；操作员确认真机扫描小窗消失。
+- 同时撤销“启动时预建扫描原生壳”的实验，启动阶段不再额外构造扫描窗口。

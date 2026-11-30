@@ -12,6 +12,8 @@ class StartupSplash(QWidget):
     def __init__(self):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setFocusPolicy(Qt.NoFocus)
         self.setFixedSize(600, 400)
         self._status = "正在准备…"
         self._build()
@@ -51,7 +53,8 @@ class StartupSplash(QWidget):
 
         title = QLabel("Alicat Manifold Vision")
         title.setAlignment(Qt.AlignCenter)
-        f = QFont("Segoe UI Variable", 20)
+        f = QFont(QApplication.font())
+        f.setPointSize(20)
         f.setWeight(QFont.DemiBold)
         title.setFont(f)
         title.setStyleSheet("color:#101828; background:transparent;")
@@ -86,6 +89,13 @@ class StartupSplash(QWidget):
         bottom.addWidget(version)
         root.addLayout(bottom)
 
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._center()
+        from PySide6.QtCore import QTimer
+
+        QTimer.singleShot(0, self._center)
+
     def _center(self) -> None:
         screen = QApplication.primaryScreen()
         if screen is None:
@@ -104,5 +114,6 @@ class StartupSplash(QWidget):
 
     def finish(self) -> None:
         self.set_progress(100, "就绪")
+        self.hide()
         self.close()
         self.deleteLater()

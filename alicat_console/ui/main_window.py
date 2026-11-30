@@ -7775,6 +7775,7 @@ class MainWindow(QMainWindow):
         if (dialog is None
                 or getattr(self, "_prebuilt_scan_cfg", None) != self.cfg):
             dialog = DeviceScanDialog(self.cfg, demo=self.demo, parent=self)
+
         dialog._known_devices = list(known)
         dialog._connected_ports = set(connected_ports)
         result = dialog.exec()

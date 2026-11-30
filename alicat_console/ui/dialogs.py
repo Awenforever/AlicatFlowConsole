@@ -2365,13 +2365,16 @@ class DeviceScanDialog(MacDialog):
         top.addStretch(1)
         # Only demo needs a badge here; "只读扫描" described the protocol, not a
         # mode the operator can act on, and it read like a second button.
-        self.demo_label = QLabel("演示模式")
+        self.demo_label = QLabel("演示模式", self)
         self.demo_label.setStyleSheet(
             "font-size:10.5px; color:#175CD3; background:#EFF8FF;"
             "border-radius:7px; padding:3px 8px;"
         )
-        self.demo_label.setVisible(bool(demo))
         top.addWidget(self.demo_label)
+        # Set visibility only after the label has a parent/layout owner: a
+        # parentless QLabel made visible first would briefly map as its own
+        # top-level 65x21 window on the scan click.
+        self.demo_label.setVisible(bool(demo))
         self.scan_action_btn = QPushButton("重新扫描")
         self.scan_action_btn.setMinimumWidth(116)
         self.scan_action_btn.clicked.connect(self._toggle_scan)

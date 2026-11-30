@@ -1,35 +1,31 @@
 # Alicat Flow Console UI 重构基线
 
-## 基线 v0.3.0（当前，2026-11-30）
+## 基线 v0.3.0（当前，2026-12-01）
 
-- 基线名称：`baseline-v0.3.0-ui-2026-11-30`
-- 冻结日期：2026-11-30（Asia/Shanghai）
+- 基线名称：`baseline-v0.3.0-ui-2026-12-01`
+- 冻结日期：2026-12-01（Asia/Shanghai）
 - 当前版本：0.3.0
-- 角色：全局设置下拉框、启动画面、按钮/状态栏收口后的可用基线；扫描设备小窗问题仍未关闭，单独列在 residual。
-- 冻结说明：本轮只冻结已构建并通过定向回归的代码与可运行包；未验证项不得当作已通过。
+- 角色：扫描设备小窗根因修复后的最新可用基线；操作员已确认真机扫描不再出现小窗。
+- 冻结说明：只冻结已构建、已做定向回归并由操作员目视确认的代码与可运行包；未验证项不得当作已通过。
 
 ### 交付物
 
-- 源码基线：Git 标签 `baseline-v0.3.0-ui-2026-11-30`
-- 可运行包：`dist/AlicatFlowConsole-v0.3.0-win64-2026-11-30.zip`
-- ZIP SHA-256：`E0F3060F3CDE74573B0D2B13D57B3D6389C304BD48C3B9AA336661366C73CC2A`
-- ZIP 大小：100,922,919 bytes
-- exe SHA-256：`73F001E6F48EA694540A6C8E003553D8475E10F45FA44BCDD09FF9758AA41ED5`
-- exe 大小：6,387,653 bytes
-- exe 构建时间：2026-11-30 19:27:33（Asia/Shanghai）
-- 定向回归：`tests.test_scan_apply tests.test_daemon_boot tests.test_stylesheet_health tests.test_ui_scale_setting tests.test_layout_regressions tests.test_titlebar` → 30 tests OK（2026-11-30 19:40，offscreen）
-- 全量 GUI 测试：本轮尝试被 GUI 测试挂起，不能作为通过证据；下轮需在真实桌面会话重跑。
+- 源码基线：Git 标签 `baseline-v0.3.0-ui-2026-12-01`
+- 可运行包：`dist/AlicatFlowConsole-v0.3.0-win64-2026-12-01.zip`
+- ZIP SHA-256：`9FD42D446A31A065E80276A4A9B811157F89648C3404C7231D873436B2C5D6DF`
+- ZIP 大小：100,923,938 bytes
+- exe SHA-256：`4B9DAF58AA7EBB6AE707840E9293F3ABCB6B9DD183C941ED0BB8FD8F5829F855`
+- exe 大小：6,387,922 bytes
+- exe 构建时间：2026-12-01 01:29:24（Asia/Shanghai）
+- 定向回归：上一轮 `tests.test_scan_apply tests.test_daemon_boot tests.test_stylesheet_health tests.test_ui_scale_setting tests.test_layout_regressions tests.test_titlebar` → 30 tests OK；本轮扫描修复用 Qt Show 监控 + WinEvent 现场验证，并由操作员确认真机通过。
+- 全量 GUI 测试：仍未在真实桌面会话完成全量重跑；不得把本条当作全量通过。
 
-### 本轮已收口
+### 2026-12-01 收口
 
-- 全局设置下拉框统一样式、行高、选中/悬停内缩指示条、表格内点击开/关与指示条动画。
-- 全局设置选择器关闭后的后台重建移除，避免关闭时 5–10s 不应期。
-- 启动画面：居中 logo、无副标题、内层卡片右下自然阴影，主窗口在前置预热完成后才显示。
-- 启动预热：全局设置、设备设置、扫描窗口、诊断窗口（后续因交互变慢回退扫描/诊断预热，只保留设置/设备）。
-- 对话框按钮 hover/pressed/focus/disabled 文字色统一，修复点击后白字。
-- 状态栏在设置/设备/诊断/扫描关闭后清除 status tip。
-- 设备设置：气体目录与设备卡片同源，气体不可编辑，单位改只读；修复重影。
-- 扫描设备窗口改为与全局设置/诊断相同的 MacDialog 首次显示路径，尝试消除小窗；尚未由操作员在真机确认。
+- 扫描设备小窗根因：parentless `QLabel("演示模式")` 在布局安装前被 setVisible(True)，短暂成为顶层窗口（WinEvent 202x97 / Qt Show parent None）；修复为 `QLabel("演示模式", self)`，并在布局安装后设置可见性。
+- 撤掉启动阶段预建扫描原生壳的实验；扫描窗口回到默认 MacDialog 首次显示路径。
+- 启动画面：标题使用应用字体（Inter + Invictus Sans SC），不抢焦点；固定尺寸、固定标题/进度/状态，仅进度和状态文字变化。
+- 对话框按钮交互、状态栏 status tip、设置/设备预热等见上一基线段落；本基线继承其全部契约。
 
 ## 历史基线 v0.2.0（2026-11-04）
 
