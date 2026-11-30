@@ -3,7 +3,7 @@ from PySide6.QtCore import *  # noqa
 from PySide6.QtGui import *  # noqa
 from PySide6.QtWidgets import *  # noqa
 from alicat_console.ui.main_window import *  # noqa: F401,F403
-from alicat_console.ui.main_window import _fmt, _fmt_flow, _nameplate_detail  # noqa: F401
+from tests.legacy.widgets import _fmt, _fmt_flow, _nameplate_detail
 from tests.legacy.widgets import (CardBorder, FlowBar, FlowGauge, MiniGauge,
                                  RoleEmoji, SetpointEditor, SourceButton, UnitButton)
 

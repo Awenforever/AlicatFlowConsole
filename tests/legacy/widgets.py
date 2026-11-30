@@ -3,7 +3,6 @@ from PySide6.QtCore import *  # noqa
 from PySide6.QtGui import *  # noqa
 from PySide6.QtWidgets import *  # noqa
 from alicat_console.ui.main_window import *  # noqa: F401,F403
-from alicat_console.ui.main_window import _fmt, _fmt_flow, _nameplate_detail  # noqa: F401
 
 
 class FlowBar(QWidget):
@@ -1096,3 +1095,48 @@ class SetpointInput(QLineEdit):
             return
         super().keyPressEvent(event)
 
+
+
+def _fmt(value: float | None, digits: int = 3) -> str:
+    return "—" if value is None else f"{value:.{digits}f}"
+
+
+def _fmt_flow(value: float | None, unit: str = "") -> str:
+    """Format a reading with as much precision as it actually has.
+
+    One decimal was fine for 250 sccm but turned every sub-0.1 reading into
+    "0.0"; the dial now shows three decimals when the number is small, two in
+    the units range and one once it is tens or more.
+    """
+    if value is None:
+        return "—"
+    size = abs(value)
+    digits = 3 if size < 1 else (2 if size < 10 else 1)
+    return f"{value:.{digits}f}"
+
+
+def _nameplate_detail(device) -> str:
+    """Return the model/serial part of a device label, if it carries one.
+
+    Demo labels look like "C2H4 · 21-1-02-0-500-500 · #470593"; the card
+    header already shows the gas, so only the remainder is interesting.
+    """
+    label = (device.label or "").strip()
+    gas = (device.gas or "").strip()
+    if not label:
+        return ""
+    if gas and label.lower().startswith(gas.lower()):
+        rest = label[len(gas):].lstrip(" ·")
+        rest = rest.lstrip("-–—: ").strip(" ·")
+        if rest:
+            return rest
+    # A label that is the instrument's own nameplate ("<model> · S/N 565229")
+    # has no gas prefix.  The serial is the part that identifies the unit, so
+    # it goes in the header and the full model stays in the tooltip.
+    marker = label.upper().find("S/N")
+    if marker >= 0:
+        # "S/N 565229 · <model>": the header keeps only the serial, because the
+        # card is narrow and the serial is what tells two units apart.
+        serial = label[marker:].split("·")[0].strip()
+        return serial or label
+    return label
