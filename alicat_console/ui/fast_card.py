@@ -49,6 +49,19 @@ class FastSetpoint(QWidget):
         self.input.setEnabled(enabled)
 
 
+class FastDrag(QWidget):
+    def paintEvent(self, event):  # noqa: N802
+        from PySide6.QtGui import QPainter
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#B0BAC9"))
+        for x in (3, 9):
+            for y in (2, 7, 12):
+                p.drawEllipse(x, y, 2, 2)
+        p.end()
+
+
 class FastDeviceCard(QWidget):
     configure_requested = Signal(str)
     gas_change_requested = Signal(str, str)
@@ -76,6 +89,12 @@ class FastDeviceCard(QWidget):
         self.setpoint_text = "0.000"
         self.unit_text = device.unit or "sccm"
         self.status_text = "离线"
+        self.temp_text = "—"
+        self.pressure_text = "—"
+        self.velocity_text = "—"
+        self._tone = "muted"
+        self._alarms = ()
+        self._hover = False
         self._state = None
         self._declared_unit = ""
         self._applied_scale = 1.0
@@ -95,22 +114,32 @@ class FastDeviceCard(QWidget):
         self._gas_menu.aboutToShow.connect(self._populate_gas_menu)
         self.gas_button.setMenu(self._gas_menu)
 
+        from .icons import icon
+
         self.settings_btn = QToolButton(self)
-        self.settings_btn.setText("⚙")
+        self.settings_btn.setIcon(icon("settings", "#667085", 14))
+        self.settings_btn.setIconSize(QSize(14, 14))
         self.settings_btn.setAutoRaise(True)
         self.settings_btn.clicked.connect(
             lambda: self.configure_requested.emit(self.device.id))
         self.source_btn = QToolButton(self)
-        self.source_btn.setText("☰")
+        self.source_btn.setIcon(icon("table", "#667085", 14))
+        self.source_btn.setIconSize(QSize(14, 14))
         self.source_btn.setAutoRaise(True)
         self.source_btn.clicked.connect(
             lambda: self.source_pick_requested.emit(self.device.id))
-        self.drag_handle = QWidget(self)
+        self.drag_handle = FastDrag(self)
         self.drag_handle.setFixedSize(16, 18)
         self.setpoint_box = FastSetpoint(self)
         self.setpoint_box.submitted.connect(
             lambda text: self.manual_setpoint_requested.emit(self.device.id, text))
         self.setpoint_box.set_tone("ok")
+        for button in (self.settings_btn, self.source_btn):
+            button.setStyleSheet(
+                "QToolButton { border:none; background:transparent; padding:0; }"
+                "QToolButton:hover { background:#F2F4F7; border-radius:5px; }")
+        self.settings_btn.setToolTip("设备设置")
+        self.source_btn.setToolTip("选择来源列")
         self._place_children()
 
     def _place_children(self):
@@ -164,16 +193,47 @@ class FastDeviceCard(QWidget):
         p.drawText(12, 52, "实际流量")
         p.drawText(112, 52, "设定流量")
         p.setPen(QColor("#B0BAC9"))
-        p.drawText(340, 82, "等待数据")
+        p.drawText(220, 82, "等待数据")
         p.setPen(QColor(self.color))
         f.setPixelSize(22); f.setBold(True); p.setFont(f)
         p.drawText(10, 82, self.actual_text)
         p.setPen(QColor("#667085")); f.setPixelSize(11); f.setBold(False); p.setFont(f)
         p.drawText(58, 82, self.unit_text)
-        p.setPen(QColor("#475467"))
+        tone_bg = {"ok": "#ECFDF3", "warn": "#FEF3E2", "error": "#FEECEC",
+                   "connecting": "#EFF4FF", "muted": "#F2F4F7"}.get(self._tone, "#F2F4F7")
+        tone_fg = {"ok": "#067647", "warn": "#B54708", "error": "#C0322F",
+                   "connecting": "#1D4ED8", "muted": "#475467"}.get(self._tone, "#475467")
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(tone_bg))
         p.drawRoundedRect(470, 11, 56, 18, 7, 7)
         p.setPen(QColor("#475467")); f.setPixelSize(9); p.setFont(f)
+        p.setPen(QColor(tone_fg))
         p.drawText(478, 24, self.status_text)
+        # secondary metrics
+        p.setPen(QColor("#667085"))
+        f.setPixelSize(9); f.setBold(False); p.setFont(f)
+        p.drawText(300, 82, f"温度 {self.temp_text}")
+        p.drawText(370, 82, f"压力 {self.pressure_text}")
+        p.drawText(440, 82, f"流速 {self.velocity_text}")
+        # tiny trend
+        points = list(getattr(self, "_trend", ()) or ())
+        if len(points) > 1:
+            vals = [getattr(pt, "actual", None) for pt in points]
+            vals = [v for v in vals if v is not None]
+            if len(vals) > 1:
+                lo, hi = min(vals), max(vals)
+                span = (hi - lo) or 1.0
+                path2 = QPainterPath()
+                for i, v in enumerate(vals):
+                    x = 300 + (i / (len(vals) - 1)) * 160
+                    y = 94 - ((v - lo) / span) * 28
+                    path2.moveTo(x, y) if i == 0 else path2.lineTo(x, y)
+                p.setPen(QPen(QColor(self.color), 1.4))
+                p.drawPath(path2)
+        if self._alarms:
+            p.fillRect(8, 100, self.width() - 16, 14, QColor("#FEF3E2"))
+            p.setPen(QColor("#B54708")); f.setPixelSize(8.5); p.setFont(f)
+            p.drawText(12, 111, " · ".join(self._alarms)[:90])
         p.end()
 
     def update_snapshot(self, snap=None, target=None, supply_warning=None):
@@ -185,6 +245,11 @@ class FastDeviceCard(QWidget):
         self.status_text = state.status_text or self.status_text
         self.actual_text = "—" if state.actual is None else f"{state.actual:.3f}"
         self.unit_text = self.device.unit or self.unit_text
+        self.temp_text = "—" if state.temperature is None else f"{state.temperature:.1f} °C"
+        self.pressure_text = "—" if state.pressure is None else f"{state.pressure:.1f} kPa"
+        self.velocity_text = "—" if state.velocity is None else f"{state.velocity:.2f} m/s"
+        self._tone = state.status_tone
+        self._alarms = tuple(state.alarms) + ((state.warning_text,) if state.warning_text else ())
         self.setpoint_box.set_value(state.setpoint, self.device.decimals)
         self.update()
 
@@ -197,6 +262,15 @@ class FastDeviceCard(QWidget):
 
     def set_trend(self, points=None):
         self._trend = points
+        self.update()
+
+    def enterEvent(self, event):  # noqa: N802
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, event):  # noqa: N802
+        self._hover = False
+        self.update()
 
     def set_unit(self, unit):
         self.unit_text = str(unit or self.unit_text); self.update()
