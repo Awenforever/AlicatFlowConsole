@@ -18,6 +18,7 @@ from .errors import (
     PortBusyError, PortNotFoundError, ReadOnlyViolation, TransportError,
 )
 from .models import PortConfig
+import contextlib
 
 
 RawLogger = Callable[[str, str], None]
@@ -138,18 +139,14 @@ class SerialTransport:
     def close(self) -> None:
         with self._lock:
             if self.ser:
-                try:
+                with contextlib.suppress(Exception):
                     self.ser.close()
-                except Exception:
-                    pass
             self.ser = None
 
     def _log(self, direction: str, text: str) -> None:
         if self.raw_logger:
-            try:
+            with contextlib.suppress(Exception):
                 self.raw_logger(direction, text)
-            except Exception:
-                pass
 
     @staticmethod
     def resync_line(line: str, unit: str) -> tuple[str, bool]:
@@ -195,10 +192,8 @@ class SerialTransport:
         if not saw_terminator:
             # Half a frame is worse than none: parsing it would invent values
             # from the fields that happened to arrive.
-            try:
+            with contextlib.suppress(Exception):
                 self.ser.reset_input_buffer()
-            except Exception:
-                pass
             raise TransportError(
                 f"响应不完整（收到 {len(data)} 字节但没有结束符）")
         # Consume the second half of CRLF if it is immediately available.

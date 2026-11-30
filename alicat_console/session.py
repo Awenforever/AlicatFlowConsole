@@ -10,6 +10,7 @@ from typing import Any
 
 from .config import logs_dir
 from .models import ApplyResult, DeviceSnapshot
+import contextlib
 
 
 class SessionLogger:
@@ -235,7 +236,5 @@ class SessionLogger:
             self._closed = True
             for handle in (self._events, self._measurements, self._raw,
                            self._ui, self._apply, self._summary):
-                try:
+                with contextlib.suppress(Exception):
                     handle.close()
-                except Exception:
-                    pass

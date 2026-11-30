@@ -11,6 +11,7 @@ import pickle
 import socket
 import struct
 from typing import Any
+import contextlib
 
 DEFAULT_RPC_PORT = 8767
 CONNECT_TIMEOUT_S = 3.0
@@ -46,10 +47,8 @@ class DaemonEngine:
 
     def close(self) -> None:
         if self._sock is not None:
-            try:
+            with contextlib.suppress(OSError):
                 self._sock.close()
-            except OSError:
-                pass
             self._sock = None
 
     def _call(self, method: str, *args, timeout: float = CALL_TIMEOUT_S,

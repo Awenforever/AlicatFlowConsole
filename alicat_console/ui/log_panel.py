@@ -294,9 +294,7 @@ class LogPanel(QFrame):
         if self.filter != "ALL" and entry.level != self.filter:
             return False
         query = self.search.text().strip().casefold() if hasattr(self, "search") else ""
-        if query and query not in entry.message.casefold():
-            return False
-        return True
+        return not (query and query not in entry.message.casefold())
 
     def _drop_row(self, entry) -> None:
         widget = self._entry_widgets.pop(id(entry), None)

@@ -25,6 +25,7 @@ from ..protocol import gas_matches
 from ..transport import list_serial_port_info
 from .device_dialog import FlatCombo
 from .components import use_rounded_scrollbars
+import contextlib
 
 
 SEVERITY_STYLE = {
@@ -806,13 +807,11 @@ class DiagnosticsDialog(MacDialog):
         if self._on_save_config is not None:
             self._on_save_config()
         if self.session is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self.session.event(
                     "INFO",
                     f"诊断修复：串口组 {port_fix.port_id} 的 "
                     f"{port_fix.old_port} 改为 {port_fix.new_port}。")
-            except Exception:
-                pass
         return True
 
     def _restart(self) -> None:

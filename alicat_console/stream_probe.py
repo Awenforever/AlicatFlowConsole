@@ -14,6 +14,7 @@ from pathlib import Path
 import serial
 
 from .config import app_data_dir, load_config
+import contextlib
 
 
 def _port_name(cfg, port_id: str) -> str:
@@ -104,9 +105,7 @@ def run(config_path, only: str = "") -> int:
         print(json.dumps(result, ensure_ascii=False), flush=True)
         time.sleep(0.3)
     path = Path(app_data_dir()) / "stream-probe.json"
-    try:
+    with contextlib.suppress(OSError):
         path.write_text(json.dumps(out, ensure_ascii=False, indent=2),
                         encoding="utf-8")
-    except OSError:
-        pass
     return 0 if all(r["restored"] for r in out) else 3

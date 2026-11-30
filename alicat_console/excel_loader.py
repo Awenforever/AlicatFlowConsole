@@ -22,6 +22,7 @@ from .dwell import find_dwell_column, parse_dwell_seconds
 from .models import (
     Condition, DeviceConfig, ExcelConfig, WorkbookData,
 )
+import contextlib
 
 _PRESSURE_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*kPa", re.IGNORECASE)
 _NUMBER_RE = re.compile(
@@ -287,15 +288,11 @@ def load_workbook_data(cfg: ExcelConfig, path_override: str | None = None,
         # configured column.  No layout/format/token settings exist any more.
         data = _load_auto(wb, selected, cfg, source, devices or [])
     finally:
-        try:
+        with contextlib.suppress(Exception):
             wb.close()
-        except Exception:
-            pass
         if temp_copy and temp_copy.exists():
-            try:
+            with contextlib.suppress(OSError):
                 temp_copy.unlink()
-            except OSError:
-                pass
 
     data.sheets = selected
     _attach_dwell_columns(data)

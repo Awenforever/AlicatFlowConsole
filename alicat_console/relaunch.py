@@ -6,15 +6,14 @@ import sys
 
 from PySide6.QtCore import QProcess, QTimer
 from PySide6.QtWidgets import QApplication
+import contextlib
 
 
 def restart_application() -> None:
     app = QApplication.instance()
     lock = getattr(app, "_alicat_lock", None)
     if lock is not None:
-        try:
+        with contextlib.suppress(Exception):
             lock.unlock()
-        except Exception:
-            pass
     QProcess.startDetached(sys.executable, list(sys.argv[1:]), os.getcwd())
     QTimer.singleShot(150, app.quit)

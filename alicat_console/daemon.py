@@ -27,6 +27,7 @@ from typing import Any
 from .config import load_config
 from .stream_buffer import StreamBuffer
 from .engine import Engine
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -133,21 +134,15 @@ class IoDaemon:
             client = self._client
             self._client = None
         if client is not None:
-            try:
+            with contextlib.suppress(OSError):
                 client.close()
-            except OSError:
-                pass
         if self._server is not None:
-            try:
+            with contextlib.suppress(OSError):
                 self._server.close()
-            except OSError:
-                pass
         for sock in (self._rpc_server, self._rpc_client):
             if sock is not None:
-                try:
+                with contextlib.suppress(OSError):
                     sock.close()
-                except OSError:
-                    pass
         for thread in self._threads:
             thread.join(timeout=2.0)
 
@@ -212,10 +207,8 @@ class IoDaemon:
             with self._lock:
                 if self._rpc_client is conn:
                     self._rpc_client = None
-            try:
+            with contextlib.suppress(OSError):
                 conn.close()
-            except OSError:
-                pass
 
     @staticmethod
     def _recv_exact(conn: socket.socket, size: int) -> bytes:
@@ -233,10 +226,8 @@ class IoDaemon:
     @staticmethod
     def _rpc_reply(conn: socket.socket, payload: dict) -> None:
         body = pickle.dumps(payload, protocol=4)
-        try:
+        with contextlib.suppress(OSError):
             conn.sendall(struct.pack(">I", len(body)) + body)
-        except OSError:
-            pass
 
     def _dispatch(self, request: dict) -> dict:
         """Run one Engine method in this process.
@@ -306,10 +297,8 @@ class IoDaemon:
             self._client = conn
             self._client_seen = time.monotonic()
         if old is not None:
-            try:
+            with contextlib.suppress(OSError):
                 old.close()
-            except OSError:
-                pass
         threading.Thread(target=self._read_client, args=(conn,),
                          name="alicatd-client", daemon=True).start()
         self._send(conn, {"type": "hello", "port": self.port,
@@ -338,11 +327,9 @@ class IoDaemon:
                 self._client = None
 
     def _send(self, conn: socket.socket, payload: dict) -> None:
-        try:
+        with contextlib.suppress(OSError):
             conn.sendall((json.dumps(payload, ensure_ascii=False) + "\n")
                          .encode("utf-8"))
-        except OSError:
-            pass
 
     def _handle(self, conn: socket.socket, message: dict) -> None:
         cmd = str(message.get("cmd", "")).lower()
@@ -361,10 +348,8 @@ class IoDaemon:
         elif cmd == "hold_all":
             for device in self.cfg.devices:
                 if device.enabled:
-                    try:
+                    with contextlib.suppress(Exception):
                         self.bus.hold_closed(device)
-                    except Exception:
-                        pass
             self._send(conn, {"type": "ack", "cmd": cmd})
         elif cmd == "set":
             device = self._device(message.get("device"))

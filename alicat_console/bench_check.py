@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import time
 from datetime import datetime
+import contextlib
 
 
 def setpoint_check(config_file: str | None = None,
@@ -401,10 +402,8 @@ def link_watch(config_file=None, seconds=180, output=None):
             # Two consecutive dead rounds = the port is gone; reopen once.
             if failures == 2 and reopens_done < 3:
                 reopens_done += 1
-                try:
+                with contextlib.suppress(Exception):
                     bus.disconnect()
-                except Exception:
-                    pass
                 try:
                     bus.connect()
                     result["reopens"].append({
@@ -418,10 +417,8 @@ def link_watch(config_file=None, seconds=180, output=None):
         else:
             failures = 0
         time.sleep(0.2)
-    try:
+    with contextlib.suppress(Exception):
         bus.disconnect()
-    except Exception:
-        pass
     _write(result, output)
     offline = [e for e in result["events"] if not e["online"]]
     back = [e for e in result["events"] if e["online"]]

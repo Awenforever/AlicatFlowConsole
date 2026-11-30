@@ -13,6 +13,7 @@ from typing import Any, Callable
 from .models import AppConfig, DeviceConfig, Frame
 from .modbus import (FloatPair, ModbusError, build_read, build_write_multiple,
                      parse_read, parse_write_multiple)
+import contextlib
 
 # Register addresses (manual register number - 1).
 REG_SETPOINT = 1009
@@ -67,10 +68,8 @@ class ModbusRtuTransport:
                                      write_timeout=timeout)
 
     def close(self) -> None:
-        try:
+        with contextlib.suppress(Exception):
             self._serial.close()
-        except Exception:
-            pass
 
     def exchange(self, frame: bytes) -> bytes:
         self._serial.reset_input_buffer()

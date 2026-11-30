@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import subprocess
 from dataclasses import asdict, dataclass
+import contextlib
 
 # Programs that commonly hold a COM port on a rig like this one.
 KNOWN_HOLDERS = (
@@ -119,10 +120,8 @@ def probe(port: str, timeout_s: float = 0.4) -> tuple[bool, str, str]:
         return False, "other", text
     except Exception as exc:
         return False, "other", str(exc)
-    try:
+    with contextlib.suppress(Exception):
         handle.close()
-    except Exception:
-        pass
     return True, "", ""
 
 

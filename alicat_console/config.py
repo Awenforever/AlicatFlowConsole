@@ -13,6 +13,7 @@ from .models import (
     AppConfig, DeviceConfig, ExcelConfig, MappingConfig, PortConfig,
     SafetyConfig,
 )
+import contextlib
 
 APP_NAME = "AlicatFlowConsole"
 # What the operator sees.  Paths keep using APP_NAME so升级不会搬走数据目录。
@@ -53,10 +54,8 @@ def app_data_dir() -> Path:
     if temp_root:
         candidates.append(Path(temp_root) / APP_NAME)
     else:
-        try:
+        with contextlib.suppress(OSError):
             candidates.append(Path(tempfile.gettempdir()) / APP_NAME)
-        except OSError:
-            pass
     for path in candidates:
         try:
             path.mkdir(parents=True, exist_ok=True)

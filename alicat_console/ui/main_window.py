@@ -86,6 +86,7 @@ from .view_state import (
     ROLE_LABELS, SettleTracker, build_device_view_state, condition_status,
     deviation_pct,
 )
+import contextlib
 
 ABNORMAL_CELL_ROLE = Qt.UserRole + 41
 EDITED_CELL_ROLE = Qt.UserRole + 42
@@ -1291,12 +1292,10 @@ class DeviceCellDelegate(QStyledItemDelegate):
             self.commitData.emit(editor)
         except RuntimeError:
             return
-        try:
+        with contextlib.suppress(RuntimeError):
             self.closeEditor.emit(
                 editor, QAbstractItemDelegate.EndEditHint.SubmitModelCache
             )
-        except RuntimeError:
-            pass
 
     def updateEditorGeometry(self, editor, option, index):
         rect = option.rect
@@ -1309,10 +1308,8 @@ class DeviceCellDelegate(QStyledItemDelegate):
         editor.setGeometry(x, rect.top() + 1, width, height)
 
     def destroyEditor(self, editor, index):
-        try:
+        with contextlib.suppress(RuntimeError, TypeError):
             editor.editingFinished.disconnect()
-        except (RuntimeError, TypeError):
-            pass
         self.editingFinished.emit()
         super().destroyEditor(editor, index)
 
@@ -1422,10 +1419,7 @@ class DeviceCellDelegate(QStyledItemDelegate):
             # the orange "edited" text colour, but background stays normal.
             painter.save()
             selected = bool(option.state & QStyle.State_Selected)
-            if selected:
-                background = QColor("#E8F1FF")
-            else:
-                background = QColor("#FFFFFF")
+            background = QColor("#E8F1FF") if selected else QColor("#FFFFFF")
             painter.fillRect(option.rect, background)
             painter.setPen(QColor("#B54708"))
             align = index.data(Qt.TextAlignmentRole)
@@ -4489,14 +4483,10 @@ class MainWindow(QMainWindow):
             return
         self._recovered_run = False
         message = "上次运行未正常退出，已重新接管设备；设定值请确认后再继续。"
-        try:
+        with contextlib.suppress(Exception):
             self._append_log("WARN", message)
-        except Exception:
-            pass
-        try:
+        with contextlib.suppress(Exception):
             self.show_toast(message, "warn", 8000)
-        except Exception:
-            pass
 
     def _dump_layout(self) -> None:
         """ALICAT_UI_DEBUG_LAYOUT=1 writes the grid's numbers to the log."""
@@ -5203,10 +5193,7 @@ class MainWindow(QMainWindow):
 
     def _panel_target_width(self, mode: str) -> int:
         total = max(self.width(), self.main_split.width(), 1100)
-        if mode == "list":
-            wanted = 650
-        else:
-            wanted = 480
+        wanted = 650 if mode == "list" else 480
         # Keep the experiment table wide enough to remain useful.
         wanted = min(wanted, max(480, total - self.PANEL_MIN_LEFT))
         return max(480, wanted)
@@ -6431,10 +6418,8 @@ class MainWindow(QMainWindow):
             copies = sorted(target_dir.glob(f"{path.stem}.*{path.suffix}"),
                             key=lambda item: item.stat().st_mtime)
             for stale in copies[:-10]:
-                try:
+                with contextlib.suppress(OSError):
                     stale.unlink()
-                except OSError:
-                    pass
             return dest
         except Exception as exc:
             self._append_log("WARN", f"写入前备份失败：{exc}")
@@ -8423,13 +8408,11 @@ class MainWindow(QMainWindow):
         label = device.label if device else device_id
         self._append_log("INFO" if ok else "ERROR", message)
         if self.session is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self.session.event(
                     "INFO" if ok else "ERROR", f"零点校验：{message}",
                     device=device_id,
                 )
-            except Exception:
-                pass
         dialog = getattr(self, "_diagnostics_dialog", None)
         if dialog is not None:
             try:
@@ -8872,10 +8855,8 @@ class MainWindow(QMainWindow):
             self._prebuilt_settings = dialog
             self._prebuilt_settings_cfg = copy.deepcopy(self.cfg)
             if force:
-                try:
+                with contextlib.suppress(Exception):
                     self._warm_dialog_surface(dialog)
-                except Exception:
-                    pass
         except Exception:
             self._prebuilt_settings = None
 
@@ -8946,10 +8927,8 @@ class MainWindow(QMainWindow):
             self._prebuilt_device_id = device.id
             self._prebuilt_device_cfg = copy.deepcopy(self.cfg)
             if force:
-                try:
+                with contextlib.suppress(Exception):
                     self._warm_dialog_surface(self._prebuilt_device)
-                except Exception:
-                    pass
         except Exception:
             self._prebuilt_device = None
 

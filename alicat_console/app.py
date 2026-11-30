@@ -20,6 +20,7 @@ from .ui.theme import TOOLTIP_QSS
 from .excel_loader import load_workbook_data
 from .models import Condition
 from .simulator import SimulatorBus
+import contextlib
 
 
 APP_STYLE = """
@@ -290,10 +291,8 @@ def probe_hardware(config_file: str | None = None, output: str | None = None,
         result["ok"] = False
         result["error"] = f"{type(exc).__name__}: {exc}"
     finally:
-        try:
+        with contextlib.suppress(Exception):
             bus.disconnect()
-        except Exception:
-            pass
 
     result["log"] = log_lines[-60:]
     out = Path(output) if output else (app_data_dir() / "logs" / "hardware-probe.json")
@@ -336,10 +335,8 @@ def link_check_live(config_file, output=None) -> int:
     except Exception as exc:
         payload = {"ok": False, "error": f"{type(exc).__name__}: {exc}", "ports": []}
     finally:
-        try:
+        with contextlib.suppress(Exception):
             bus.disconnect()
-        except Exception:
-            pass
     text = json.dumps(payload, ensure_ascii=False, indent=2)
     if output:
         Path(output).write_text(text, encoding="utf-8")
@@ -512,10 +509,8 @@ def _logical_desktop_width() -> float:
         user32 = ctypes.windll.user32
         width = float(user32.GetSystemMetrics(0))
         dpi = 96.0
-        try:
+        with contextlib.suppress(Exception):
             dpi = float(user32.GetDpiForSystem())
-        except Exception:
-            pass
         return width * 96.0 / max(96.0, dpi)
     except Exception:
         return 1920.0
@@ -726,11 +721,9 @@ def _install_heartbeat(app) -> None:
         return
 
     def _beat() -> None:
-        try:
+        with contextlib.suppress(Exception):
             path.write_text(str(int(__import__("time").time())),
                             encoding="utf-8")
-        except Exception:
-            pass
 
     timer = QTimer(app)
     timer.setInterval(HEARTBEAT_MS)
@@ -1161,15 +1154,11 @@ def main(argv: list[str] | None = None) -> int:
     # maximised so the window always matches what the screen actually offers.
     if splash is not None:
         splash.set_progress(80, "预热设置窗口")
-        try:
+        with contextlib.suppress(Exception):
             window._prebuild_settings_dialog(force=True)
-        except Exception:
-            pass
         splash.set_progress(90, "预热设备设置")
-        try:
+        with contextlib.suppress(Exception):
             window._prebuild_device_dialog(force=True)
-        except Exception:
-            pass
         splash.set_progress(96, "即将就绪")
         splash.finish()
         app.processEvents()
@@ -1233,10 +1222,8 @@ def _write_session_meta(window, cfg) -> None:
         ],
         "poll_interval_ms": cfg.safety.poll_interval_ms,
     }
-    try:
+    with contextlib.suppress(Exception):
         session.write_session_meta(meta)
-    except Exception:
-        pass
 
 def _run_ui_smoke(app, window, output: str | None = None) -> int:
     import time

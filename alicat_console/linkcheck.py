@@ -14,6 +14,7 @@ import serial
 
 from .protocol import build_poll
 from .transport import list_serial_port_info, resolve_port_name
+import contextlib
 
 
 def _hex(data: bytes, limit: int = 96) -> str:
@@ -195,10 +196,8 @@ def check_link(port_cfgs, units: list[str], listen_s: float = 2.0,
                     entry["error"] = f"{type(exc).__name__}: {exc}"
                 report.polls.append(entry)
         finally:
-            try:
+            with contextlib.suppress(Exception):
                 handle.close()
-            except Exception:
-                pass
         reports.append(report)
     return reports
 

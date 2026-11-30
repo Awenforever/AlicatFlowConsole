@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox,
                                QFrame, QListWidget, QListWidgetItem,
                                QStyledItemDelegate, QVBoxLayout)
+import contextlib
 
 ROW_H = 28
 PAD = 6
@@ -149,10 +150,8 @@ class CleanCombo(QComboBox):
         self._opened = True
 
     def hidePopup(self) -> None:  # noqa: N802
-        try:
+        with contextlib.suppress(RuntimeError):
             self._popup.hide()
-        except RuntimeError:
-            pass
         if getattr(self, "_filter_installed", False):
             QApplication.instance().removeEventFilter(self)
             self._filter_installed = False

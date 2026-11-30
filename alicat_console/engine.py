@@ -23,6 +23,7 @@ from .protocol import (
 from .errors import TransportError
 from .protocol import FrameNoiseError
 from .units import normalize_unit, same_unit
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -71,10 +72,8 @@ class Engine:
     def _log(self, level: str, message: str) -> None:
         logger.log(getattr(logging, level.upper(), logging.INFO), message)
         if self.log_cb:
-            try:
+            with contextlib.suppress(Exception):
                 self.log_cb(level.upper(), message)
-            except Exception:
-                pass
 
     # ------------------------------------------------------------------
     # connection and polling
@@ -130,10 +129,8 @@ class Engine:
                 )
                 self._log("ERROR", msg)
                 self.connected = False
-                try:
+                with contextlib.suppress(Exception):
                     self.bus.disconnect()
-                except Exception:
-                    pass
                 return ConnectionResult(False, msg, [], warnings)
             msg = "串口已打开，但没有任何受控设备响应。请检查 Unit ID、波特率、供电和接线。"
         elif online < total:
@@ -220,11 +217,9 @@ class Engine:
                 # GP07 puts the nameplate inside ??D*; 10v23 answers ??M*.
                 identity = parse_manufacturer(rows)
                 if not identity.get("model") or not identity.get("serial"):
-                    try:
+                    with contextlib.suppress(Exception):
                         identity.update(parse_manufacturer(
                             self.bus.read_manufacturer(device)))
-                    except Exception:
-                        pass
                 if identity.get("model"):
                     snap.model = identity["model"]
                 if identity.get("serial"):
@@ -477,10 +472,8 @@ class Engine:
 
     def set_read_only(self, flag: bool) -> None:
         self.read_only = bool(flag)
-        try:
+        with contextlib.suppress(Exception):
             self.bus.set_read_only(bool(flag))
-        except Exception:
-            pass
 
     def poll_all(self) -> list[DeviceSnapshot]:
         if not self.connected:
@@ -503,10 +496,8 @@ class Engine:
 
     def reconnect(self) -> ConnectionResult:
         safe = self.safe_latch
-        try:
+        with contextlib.suppress(Exception):
             self.bus.disconnect()
-        except Exception:
-            pass
         self.connected = False
         if safe:
             for snap in self.snapshots.values():
@@ -987,10 +978,8 @@ class Engine:
 
         for device in self.cfg.devices:
             if device.enabled:
-                try:
+                with contextlib.suppress(Exception):
                     self._poll_one(device)
-                except Exception:
-                    pass
         self.safe_latch = True
         partial = bool(errors)
         if not entries and not errors:
