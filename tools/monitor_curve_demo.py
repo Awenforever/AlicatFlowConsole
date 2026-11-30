@@ -25,7 +25,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QVBoxLayout
 
 from alicat_console.ui.fonts import install_chinese_font
-from alicat_console.ui.monitor import FlowMonitor, MonitorDevice
+from tools.legacy_ui_monitor import FlowMonitor, MonitorDevice
 from alicat_console.ui.theme import GLASS_STYLE, device_color
 
 

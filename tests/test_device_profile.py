@@ -8,7 +8,7 @@ ROOT = Path(r"E:\__VIVE__\Documents\deepseek-harness\default-workspace\alicat-fl
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from alicat_console.device_profile import build_profile, tier_of
+from tests.legacy.device_profile import build_profile, tier_of
 
 
 class ProfileTests(unittest.TestCase):

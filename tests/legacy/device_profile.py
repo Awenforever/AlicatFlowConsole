@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .protocol import parse_data_table, parse_manufacturer
+from alicat_console.protocol import parse_data_table, parse_manufacturer
 
 # Writes are graded by what they cost the hardware, not by what they do.
 WRITE_TIERS = {
