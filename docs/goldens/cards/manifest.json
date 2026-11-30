@@ -1,0 +1,42 @@
+{
+  "list": [
+    {
+      "device": "SN565229",
+      "width": 599,
+      "height": 116,
+      "image": "artifacts\\cards\\list-SN565229.png"
+    },
+    {
+      "device": "SN66740",
+      "width": 599,
+      "height": 116,
+      "image": "artifacts\\cards\\list-SN66740.png"
+    },
+    {
+      "device": "SN61953",
+      "width": 599,
+      "height": 116,
+      "image": "artifacts\\cards\\list-SN61953.png"
+    }
+  ],
+  "grid": [
+    {
+      "device": "SN565229",
+      "width": 223,
+      "height": 165,
+      "image": "artifacts\\cards\\grid-SN565229.png"
+    },
+    {
+      "device": "SN66740",
+      "width": 223,
+      "height": 165,
+      "image": "artifacts\\cards\\grid-SN66740.png"
+    },
+    {
+      "device": "SN61953",
+      "width": 223,
+      "height": 165,
+      "image": "artifacts\\cards\\grid-SN61953.png"
+    }
+  ]
+}
