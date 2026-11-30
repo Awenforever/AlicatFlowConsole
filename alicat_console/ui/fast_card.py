@@ -77,6 +77,8 @@ class FastDeviceCard(QWidget):
         self.unit_text = device.unit or "sccm"
         self.status_text = "离线"
         self._state = None
+        self._declared_unit = ""
+        self._applied_scale = 1.0
         self.setObjectName("deviceCard")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setAttribute(Qt.WA_Hover, True)
@@ -174,17 +176,24 @@ class FastDeviceCard(QWidget):
         p.drawText(478, 24, self.status_text)
         p.end()
 
-    def update_snapshot(self, state=None, snap=None):
-        if state is not None:
-            self._state = state
-            self.status_text = state.status_text or self.status_text
-            self.actual_text = "—" if state.actual is None else f"{state.actual:.3f}"
-            self.unit_text = self.device.unit or self.unit_text
-            self.setpoint_box.set_value(state.setpoint, self.device.decimals)
+    def update_snapshot(self, snap=None, target=None, supply_warning=None):
+        from .view_state import build_device_view_state
+
+        state = build_device_view_state(
+            self.device, snap, target, supply_warning, 2.0)
+        self._state = state
+        self.status_text = state.status_text or self.status_text
+        self.actual_text = "—" if state.actual is None else f"{state.actual:.3f}"
+        self.unit_text = self.device.unit or self.unit_text
+        self.setpoint_box.set_value(state.setpoint, self.device.decimals)
         self.update()
 
     def set_mapping(self, mapping=None):
         self.mapping = mapping
+        self._declared_unit = (getattr(mapping, "unit", "") or "") if mapping else ""
+
+    def _display_factor(self):
+        return 1.0
 
     def set_trend(self, points=None):
         self._trend = points

@@ -5477,12 +5477,19 @@ class MainWindow(QMainWindow):
         device = next((d for d in self._devices if d.id == device_id), None)
         if device is None:
             return None
-        card = DeviceCard(
-            device, self._device_index(device_id), self._port_label(device),
-            self._available_columns, mode,
-            self.cfg.ui_gauge_tolerance_pct,
-            self.cfg.ui_trend_window_s,
-        )
+        if mode == "list" and os.environ.get("ALICAT_FAST_CARD") == "1":
+            from .fast_card import FastDeviceCard
+
+            card = FastDeviceCard(
+                device, self._device_index(device_id), self._port_label(device),
+                self._available_columns, mode)
+        else:
+            card = DeviceCard(
+                device, self._device_index(device_id), self._port_label(device),
+                self._available_columns, mode,
+                self.cfg.ui_gauge_tolerance_pct,
+                self.cfg.ui_trend_window_s,
+            )
         card.set_mapping(self._mappings.get(device_id))
         mapping = self._mappings.get(device_id)
         card._declared_unit = (getattr(mapping, "unit", "") or "") if mapping else ""
