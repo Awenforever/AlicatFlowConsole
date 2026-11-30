@@ -317,7 +317,7 @@ class FastDeviceCard(QWidget):
             p.setPen(QPen(QColor(self.color), 4))
             p.drawArc(mar, int(180 * 16 * (1.0 - frac)), int(180 * 16 * frac))
         p.setPen(QColor("#98A2B3")); f.setPixelSize(8); p.setFont(f)
-        p.drawText(QRectF(mx - 28, my + 14, 56, 12), Qt.AlignHCenter,
+        p.drawText(QRectF(mx - 30, my + 26, 60, 12), Qt.AlignHCenter,
                    f"{full:g} {self.device.unit}" if full else "—")
         # bottom metrics
         p.setPen(QColor("#667085")); f.setPixelSize(8.5); p.setFont(f)
