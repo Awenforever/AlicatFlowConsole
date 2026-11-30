@@ -1,4 +1,4 @@
-﻿"""Main window: modern scientific instrument console with dynamic device mapping."""
+"""Main window: modern scientific instrument console with dynamic device mapping."""
 from __future__ import annotations
 
 import copy
@@ -3344,7 +3344,19 @@ class DeviceCard(QFrame):
             return
         self._height_key = key
         layout = self.layout()
-        hint = layout.sizeHint().height() if layout is not None else 0
+        # All cards in a board share the same layout height.  Qt's
+        # QBoxLayout.sizeHint() walked the full label/style tree for every
+        # card (~0.2 s each at 150% scaling); cache the first one.
+        hint_key = (self.is_grid, self._fs(1, 1), bool(getattr(self, "_grid_height", 0)))
+        cache = getattr(type(self), "_HINT_CACHE", None)
+        if cache is None:
+            cache = {}
+            type(self)._HINT_CACHE = cache
+        if hint_key in cache:
+            hint = cache[hint_key]
+        else:
+            hint = layout.sizeHint().height() if layout is not None else 0
+            cache[hint_key] = hint
         if self.is_grid:
             self.setMinimumWidth(206)
             # No upper bound: the grid is two fixed columns, so a wide panel
