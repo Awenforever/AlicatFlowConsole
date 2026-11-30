@@ -13,7 +13,7 @@ from PySide6.QtGui import (QColor, QCursor, QPainter, QPainterPath, QPalette,
                            QRegion)
 from PySide6.QtWidgets import (
     QAbstractItemView, QAbstractScrollArea, QApplication, QFrame,
-    QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QHBoxLayout,
+    QGraphicsOpacityEffect, QHBoxLayout,
     QHeaderView, QLabel, QScrollBar, QSizePolicy, QVBoxLayout, QWidget,
 )
 

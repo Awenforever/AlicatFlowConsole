@@ -3,10 +3,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from .models import AppConfig, DeviceConfig, Frame, PortConfig
+from .models import AppConfig, DeviceConfig, Frame
 from .protocol import (
     build_default_unit,
-    build_pressure_tare,
     build_cancel_hold, build_control_variable, build_firmware,
     build_hold_closed, build_poll, build_setpoint, build_setpoint_counts,
     build_setpoint_query,
@@ -16,7 +15,7 @@ from .protocol import (
 from .errors import ReadOnlyViolation, TransportError
 from .protocol import ProtocolError, UnitMismatchError
 from .transport import (
-    RawLogger, SerialTransport, list_serial_port_info, resolve_port_name,
+    RawLogger, SerialTransport,
 )
 
 

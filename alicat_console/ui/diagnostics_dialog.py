@@ -5,10 +5,10 @@ from datetime import datetime
 from typing import Any, Callable
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QPainter, QPen
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication
 from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame,
+    QAbstractItemView, QDialogButtonBox, QFrame,
     QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea,
     QHeaderView, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget,

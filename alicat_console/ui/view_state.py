@@ -6,7 +6,7 @@ numbers/decisions used by both views in one place.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from ..models import Condition, DeviceConfig, DeviceSnapshot

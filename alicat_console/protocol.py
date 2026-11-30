@@ -15,7 +15,7 @@ import re
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
-from .models import CRITICAL_STATUS, STATUS_CODES, DeviceConfig, Frame
+from .models import STATUS_CODES, DeviceConfig, Frame
 
 EOL = "\r"
 _NUM_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")

@@ -11,12 +11,11 @@ Excel import dialog (white cards on a light page, no heavy borders).
 from __future__ import annotations
 
 import copy
-import time
 
-from PySide6.QtCore import QEvent, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap
+from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFrame, QGridLayout,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout,
     QSpacerItem,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy,
     QVBoxLayout, QWidget,
@@ -24,7 +23,6 @@ from PySide6.QtWidgets import (
 from .mac_chrome import MacDialog
 
 from ..models import AppConfig, DeviceConfig, MappingConfig
-from ..units import FLOW_UNITS
 from .theme import POPUP_STYLE, draw_flat_check
 
 

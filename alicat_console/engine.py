@@ -14,9 +14,8 @@ from .models import (
     gas_register_for_firmware,
 )
 from .protocol import (
-    supports_fps,
     build_setpoint, build_tare,
-    DeviceRejectedError, gas_matches, infer_setpoint_decimals,
+    gas_matches, infer_setpoint_decimals,
     parse_data_table, parse_manufacturer,
     parse_control_variable, parse_setpoint_query, round_to_decimals,
     setpoint_tolerance,

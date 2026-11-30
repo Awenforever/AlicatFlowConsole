@@ -178,7 +178,7 @@ def style_combo_popup(combo, configure_window: bool = False) -> None:
 
 def install_popup_rounding(app) -> None:
     """Apply :func:`round_popup` to every popup the app opens."""
-    from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+    from PySide6.QtCore import QEvent, QObject, QTimer
     from PySide6.QtWidgets import QAbstractItemView, QComboBox, QMenu
 
     def _style_combo_popup(popup, view) -> None:

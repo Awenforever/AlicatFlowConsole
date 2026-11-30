@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QFileInfo
-from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QFileDialog, QFileIconProvider
 
 from .icons import icon

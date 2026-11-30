@@ -22,7 +22,6 @@ import socket
 import struct
 import threading
 import time
-from dataclasses import asdict
 from typing import Any
 
 from .config import load_config

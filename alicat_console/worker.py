@@ -4,11 +4,10 @@ from __future__ import annotations
 import os
 import queue
 import time
-from typing import Any, Callable
+from typing import Any
 
 from PySide6.QtCore import QThread, Signal
 
-from .bus import AlicatBus
 from .linkwatch import LinkWatchdog
 from .engine import Engine
 from .models import AppConfig, ApplyResult, ShutResult

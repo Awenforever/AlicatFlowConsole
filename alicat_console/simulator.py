@@ -8,7 +8,6 @@ import time
 from dataclasses import dataclass, field
 
 from .models import DeviceConfig, Frame
-from .units import FLOW_UNITS
 from .protocol import (
     DeviceRejectedError, build_cancel_hold, build_control_variable,
     build_firmware, build_hold_closed, build_poll, build_setpoint, build_default_unit,

@@ -7,8 +7,8 @@ delegated to Qt instead of being re-implemented with mouse maths.
 """
 import os
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath
+from PySide6.QtCore import QPoint, QRect, Qt, Signal
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (QAbstractButton, QHBoxLayout, QLabel, QWidget)
 
 from .icons import alicat_mark_pixmap

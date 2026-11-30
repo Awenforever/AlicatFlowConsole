@@ -1,7 +1,7 @@
 """macOS-style chrome for every dialog: frameless, traffic lights, rounded."""
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QTimer, Qt
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel,

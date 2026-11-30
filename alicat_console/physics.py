@@ -8,7 +8,6 @@ of it writes to a device.
 """
 from __future__ import annotations
 
-import math
 
 # Molar mass in g/mol and dynamic viscosity in Pa*s at ~20 C.
 GAS_PROPERTIES: dict[str, tuple[float, float]] = {

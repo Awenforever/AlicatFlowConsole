@@ -10,7 +10,6 @@ from __future__ import annotations
 import pickle
 import socket
 import struct
-import time
 from typing import Any
 
 DEFAULT_RPC_PORT = 8767

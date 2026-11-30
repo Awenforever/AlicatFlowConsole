@@ -16,11 +16,9 @@ from typing import Any
 from PySide6.QtCore import (
     QEasingCurve, QFileSystemWatcher, QMimeData, QPoint, QPointF,
     Property, QPropertyAnimation, QRect, QEvent, QParallelAnimationGroup,
-    QSequentialAnimationGroup, QRectF, QSize, Qt, QTimer, QVariantAnimation,
-    Signal,
+    QSequentialAnimationGroup, QRectF, QSize, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import (QGuiApplication, 
-    QFontMetricsF,
     QBrush, QCursor, QAction, QColor, QDrag, QFont, QIcon, QKeySequence,
     QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap,
     QPolygonF, QShortcut,
@@ -32,11 +30,9 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFrame,
     QGraphicsOpacityEffect, QGridLayout, QHeaderView, QHBoxLayout, QLabel,
     QLayout, QLineEdit, QMainWindow,
-    QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpacerItem,
-    QSplitter,
+    QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QStackedWidget,
-    QAbstractItemDelegate, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
-    QTableWidget, QTableWidgetItem, QToolBar,
+    QAbstractItemDelegate, QStyle, QStyledItemDelegate, QTableWidget, QTableWidgetItem, QToolBar,
     QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -55,10 +51,9 @@ from ..models import (
 from ..experiment_stats import ExperimentStats
 from ..dwell import SummaryRecorder
 from ..protocol import (build_register_read, build_register_write,
-                        gas_matches, normalize_gas, round_to_decimals)
+                        normalize_gas, round_to_decimals)
 from ..session import SessionLogger
-from ..units import (FLOW_UNITS, conversion_factor, format_pressure,
-                    normalize_unit, same_unit)
+from ..units import (conversion_factor, normalize_unit, same_unit)
 from ..supply import SupplyMonitor, SupplyWarning
 from openpyxl.utils import get_column_letter
 
@@ -69,27 +64,27 @@ from ..worker import EngineWorker
 from .components import (
     AdaptiveLabel, ContextStrip, ElidedLabel, SectionHeader,
     ShiftWheelFilter,
-    SpotlightOverlay, StatusStrip, Toast, TooltipController, pill, set_pill,
-    use_rounded_scrollbars,
+    SpotlightOverlay, StatusStrip, Toast, TooltipController, use_rounded_scrollbars,
 )
 from .dialogs import (
-    AboutDialog, DeviceConfigDialog, DeviceScanDialog, DiagnosticsDialog,
+    AboutDialog, DeviceConfigDialog, DeviceScanDialog,
     FlatCombo as _FlatCombo,
     ExcelFileDialog, ExcelImportDialog, ExitConfirmDialog, SettingsDialog,
 )
+from .diagnostics_dialog import DiagnosticsDialog
 from .card_metrics import CardMetrics
-from .titlebar import (GRIP_EDGE, TITLE_BAR_HEIGHT, ResizeGrip, TitleBar,
+from .titlebar import (ResizeGrip, TitleBar,
                        edge_at, rects_for_grips, title_bar_enabled)
 from .icons import alicat_mark_icon, alicat_mark_pixmap, icon, role_icon
 from .log_panel import LogPanel
 from .theme import (
     GLASS_STYLE, POPUP_STYLE, card_style, device_color, dim_color,
-    mix_with_white, rgba, tint,
+    mix_with_white, tint,
 )
 from .trend import FlowTrendChart, TrendPoint
 from .view_state import (
     ROLE_LABELS, SettleTracker, build_device_view_state, condition_status,
-    deviation_pct, format_measurement, velocity_mps,
+    deviation_pct,
 )
 
 ABNORMAL_CELL_ROLE = Qt.UserRole + 41
@@ -3488,7 +3483,7 @@ class DeviceCard(QFrame):
         self._gas_menu = menu
         # Not a hand-written list: FlowVision ships the gas table and
         # gases.gas_names() reads it when it is installed.
-        from ..gases import gas_catalogue_source, gas_names
+        from ..gases import gas_names
 
         gases = gas_names()
         current = device.gas or "气体"

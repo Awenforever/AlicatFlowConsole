@@ -2,35 +2,33 @@
 from __future__ import annotations
 
 import copy
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import (
-    QPointF, QRect, QRectF, QSize, QStandardPaths, QStorageInfo, Qt, QTimer,
+    QRectF, QSize, QStandardPaths, QStorageInfo, Qt, QTimer,
     QUrl, Signal,
 )
-from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
+from PySide6.QtGui import QColor, QDesktopServices, QPainter
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
+    QAbstractItemView, QDialogButtonBox, QFrame,
     QProgressBar,
     QApplication, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
     QProgressBar,
-    QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTableWidget,
+    QPushButton, QSizePolicy, QStackedWidget, QTableWidget,
     QTableWidgetItem,
-    QTabBar, QTabWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget, QComboBox, QSpinBox,
+    QTabBar, QToolButton, QVBoxLayout, QWidget, QComboBox, QSpinBox,
     QDoubleSpinBox, QLineEdit, QListWidget, QListWidgetItem,
 )
-from .mac_chrome import MacDialog, attach_mac_chrome
+from .mac_chrome import MacDialog
 
 from .. import __version__
-from ..config import APP_TITLE, config_as_json, save_config, validate_config
+from ..config import APP_TITLE, save_config, validate_config
 from ..discovery import DiscoveredDevice, DiscoveryResult, DiscoveryWorker
 from openpyxl.utils import get_column_letter
 
 from ..models import AppConfig, DeviceConfig, MappingConfig, PortConfig, WorkbookData
-from ..protocol import gas_matches
-from ..units import format_gauge, format_pressure
+from ..units import format_gauge
 from ..transport import list_serial_port_info
 from .components import ShiftWheelFilter, use_rounded_scrollbars
 from .icons import icon
@@ -456,7 +454,7 @@ class SettingsDialog(MacDialog):
         layout.addLayout(footer)
 
         self.setStyleSheet(self._style())
-        from PySide6.QtWidgets import QLineEdit, QSpinBox, QDoubleSpinBox, QTableWidget
+        from PySide6.QtWidgets import QLineEdit, QSpinBox, QDoubleSpinBox
 
         for cls in (QLineEdit, QSpinBox, QDoubleSpinBox):
             for widget in self.findChildren(cls):
@@ -2734,4 +2732,3 @@ class DeviceScanDialog(MacDialog):
         super().closeEvent(event)
 
 
-from .diagnostics_dialog import DiagnosticsDialog  # noqa: E402

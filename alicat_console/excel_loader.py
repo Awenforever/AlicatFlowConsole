@@ -20,8 +20,7 @@ from openpyxl.utils import column_index_from_string, get_column_letter
 
 from .dwell import find_dwell_column, parse_dwell_seconds
 from .models import (
-    AppConfig, Condition, DeviceConfig, ExcelConfig, MappingConfig,
-    WorkbookData,
+    Condition, DeviceConfig, ExcelConfig, WorkbookData,
 )
 
 _PRESSURE_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*kPa", re.IGNORECASE)

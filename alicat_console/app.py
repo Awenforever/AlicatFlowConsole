@@ -14,10 +14,10 @@ from datetime import datetime
 from pathlib import Path
 
 from .config import (APP_TITLE, ConfigError, app_data_dir, config_path,
-                     load_config, save_config)
+                     load_config)
 from .engine import Engine
 from .ui.theme import TOOLTIP_QSS
-from .excel_loader import ExcelLoadError, load_workbook_data
+from .excel_loader import load_workbook_data
 from .models import Condition
 from .simulator import SimulatorBus
 
@@ -352,7 +352,7 @@ def hover_verify_mode(config_file, out_dir) -> int:
     import json
     import os as _os
 
-    from PySide6.QtCore import QTimer, Qt
+    from PySide6.QtCore import QTimer
     from PySide6.QtGui import QCursor
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QWidget
@@ -858,7 +858,7 @@ def main(argv: list[str] | None = None) -> int:
         return port_report_mode(args.config, as_json=args.port_report_json)
 
     if args.daemon:
-        from .daemon import IoDaemon, main as daemon_main
+        from .daemon import main as daemon_main
 
         argv: list[str] = []
         if args.config:

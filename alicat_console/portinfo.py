@@ -6,9 +6,8 @@ simply not answering".  This module answers that without touching a device.
 """
 from __future__ import annotations
 
-import json
 import subprocess
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 
 # Programs that commonly hold a COM port on a rig like this one.
 KNOWN_HOLDERS = (
