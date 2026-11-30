@@ -5477,7 +5477,7 @@ class MainWindow(QMainWindow):
         device = next((d for d in self._devices if d.id == device_id), None)
         if device is None:
             return None
-        if os.environ.get("ALICAT_FAST_CARD") == "1":
+        if os.environ.get("ALICAT_LEGACY_CARD") != "1":
             from .fast_card import FastDeviceCard
 
             card = FastDeviceCard(
