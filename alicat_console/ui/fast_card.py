@@ -317,8 +317,23 @@ class FastDeviceCard(QWidget):
         if full > 0 and self._actual_value is not None:
             frac = max(0.0, min(1.0, abs(float(self._actual_value)) / full))
         if frac > 0:
-            p.setPen(QPen(QColor(self.color), 11, Qt.SolidLine, Qt.RoundCap))
-            p.drawArc(arc, int(180 * 16 * (1.0 - frac)), int(180 * 16 * frac))
+            # Segmented ramp: the low end is pale, the high end is the device
+            # identity colour, matching the old gauge's direction cue.
+            base = QColor(self.color)
+            steps = 14
+            for i in range(steps):
+                a0 = i / steps * frac
+                a1 = min(frac, (i + 1) / steps * frac)
+                c = QColor(base).lighter(165 - int(i / max(1, steps - 1) * 45))
+                p.setPen(QPen(c, 11, Qt.SolidLine, Qt.RoundCap))
+                p.drawArc(arc, int(180 * 16 * (1.0 - a1)),
+                          max(1, int(180 * 16 * (a1 - a0))))
+            angle = math.radians(180.0 * (1.0 - frac))
+            p.setPen(QPen(QColor("#475467"), 2.0, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(cx, cy), QPointF(cx + math.cos(angle) * (radius - 12),
+                                                cy - math.sin(angle) * (radius - 12)))
+            p.setPen(Qt.NoPen); p.setBrush(QColor("#475467"))
+            p.drawEllipse(QPointF(cx, cy), 3.2, 3.2)
         p.setPen(QColor(self.color))
         f.setPixelSize(22); f.setBold(True); p.setFont(f)
         p.drawText(QRectF(20, 92, 156, 30), Qt.AlignHCenter | Qt.AlignVCenter,
@@ -395,12 +410,14 @@ class FastDeviceCard(QWidget):
                    "connecting": "#EFF4FF", "muted": "#F2F4F7"}.get(self._tone, "#F2F4F7")
         tone_fg = {"ok": "#067647", "warn": "#B54708", "error": "#C0322F",
                    "connecting": "#1D4ED8", "muted": "#475467"}.get(self._tone, "#475467")
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(tone_bg))
-        p.drawRoundedRect(470, 11, 56, 18, 7, 7)
+        if self._tone != "ok":
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(tone_bg))
+            p.drawRoundedRect(470, 11, 56, 18, 7, 7)
         p.setPen(QColor("#475467")); f.setPixelSize(9); p.setFont(f)
-        p.setPen(QColor(tone_fg))
-        p.drawText(478, 24, self.status_text)
+        if self._tone != "ok":
+            p.setPen(QColor(tone_fg))
+            p.drawText(478, 24, self.status_text)
         # secondary metrics
         p.setPen(QColor("#667085"))
         f.setPixelSize(9); f.setBold(False); p.setFont(f)
