@@ -40,6 +40,12 @@ def main() -> int:
         state["window"] = w
     ctor_time = _measure(ctor, 1)
     window = state["window"]
+    from PySide6.QtCore import Qt
+    window.setAttribute(Qt.WA_DontShowOnScreen, True)
+    window.show()
+    app.processEvents()
+    window.hide()
+    window.setAttribute(Qt.WA_DontShowOnScreen, False)
     show_time = _measure(lambda: (window.show(), app.processEvents()), 1)
 
     # Prewarm once, then measure the path the operator actually takes.

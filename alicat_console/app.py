@@ -979,6 +979,18 @@ def main(argv: list[str] | None = None) -> int:
         force_taskbar_icon(window)
     except Exception:
         pass
+    if splash is not None:
+        # Pay the first native show/layout/polish cost behind the splash.
+        try:
+            from PySide6.QtCore import Qt as _WarmQt
+
+            window.setAttribute(_WarmQt.WA_DontShowOnScreen, True)
+            window.show()
+            app.processEvents()
+            window.hide()
+            window.setAttribute(_WarmQt.WA_DontShowOnScreen, False)
+        except Exception:
+            pass
     try:
         from .win_anim import disable_transitions
 
