@@ -1,4 +1,4 @@
-"""Main window: modern scientific instrument console with dynamic device mapping."""
+﻿"""Main window: modern scientific instrument console with dynamic device mapping."""
 from __future__ import annotations
 
 import copy
@@ -5433,7 +5433,7 @@ class MainWindow(QMainWindow):
         # tick: no single long block, and the first toggle is a page flip.
         other = "grid" if self.cfg.ui_view_mode == "list" else "list"
         if other in self._dirty_boards:
-            QTimer.singleShot(80, lambda: self._build_board_chunked(other))
+            QTimer.singleShot(1500, lambda: self._build_board_chunked(other))
 
     def _tooltip_controller(self):
         app = QApplication.instance()
@@ -10051,4 +10051,5 @@ class MainWindow(QMainWindow):
         self._shutdown_daemon()
         self.session.close()
         event.accept()
+
 
