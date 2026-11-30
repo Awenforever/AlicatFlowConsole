@@ -3481,26 +3481,34 @@ class DeviceCard(QFrame):
         palette.setColor(QPalette.HighlightedText, QColor("#1D4ED8"))
         menu.setPalette(palette)
         self._gas_menu = menu
-        # Not a hand-written list: FlowVision ships the gas table and
-        # gases.gas_names() reads it when it is installed.
+        self._gas_menu_sig = None
+        menu.aboutToShow.connect(self._ensure_gas_menu)
+        menu.setWindowFlag(Qt.NoDropShadowWindowHint, True)
+        self.gas_button.setMenu(menu)
+
+    def _ensure_gas_menu(self) -> None:
+        """Populate the ~127 gas actions only when the menu is opened."""
+        signature = self.device.gas or "气体"
+        if signature == self._gas_menu_sig:
+            return
+        menu = self._gas_menu
+        menu.clear()
         from ..gases import gas_names
 
         gases = gas_names()
-        current = device.gas or "气体"
-        if current and current not in gases:
-            gases.insert(0, current)
+        if signature and signature not in gases:
+            gases.insert(0, signature)
         for gas in gases:
             action = menu.addAction(gas)
             action.setCheckable(True)
-            action.setChecked(gas == current)
+            action.setChecked(gas == signature)
             action.triggered.connect(
                 lambda _checked=False, g=gas: QTimer.singleShot(
                     0,
                     lambda: self.gas_change_requested.emit(self.device.id, g),
                 )
             )
-        menu.setWindowFlag(Qt.NoDropShadowWindowHint, True)
-        self.gas_button.setMenu(menu)
+        self._gas_menu_sig = signature
 
     def _set_accent(self, accent: str) -> None:
         if accent == self._accent:
@@ -3529,7 +3537,7 @@ class DeviceCard(QFrame):
             self.identity.setToolTip(
                 f"Unit {self.device.unit_id} · 未关联来源"
             )
-        self._build_gas_menu(self.device)
+        self._gas_menu_sig = None
 
     def _base_height(self) -> int:
         return 160 if self.is_grid else 98
