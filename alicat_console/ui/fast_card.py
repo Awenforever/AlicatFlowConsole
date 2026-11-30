@@ -6,7 +6,7 @@ import math
 from PySide6.QtCore import (Qt, Signal, QSize, QEvent, Property, QRectF, QPointF,
                             QPropertyAnimation, QEasingCurve)
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QHBoxLayout, QLineEdit, QMenu, QSizePolicy,
+from PySide6.QtWidgets import (QLineEdit, QMenu, QSizePolicy,
                                QToolButton, QWidget)
 
 from ..models import DeviceConfig

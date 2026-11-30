@@ -19,9 +19,8 @@ from PySide6.QtCore import (
     QSequentialAnimationGroup, QRectF, QSize, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import (QGuiApplication, 
-    QBrush, QCursor, QAction, QColor, QDrag, QFont, QIcon, QKeySequence,
-    QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap,
-    QPolygonF, QShortcut,
+    QBrush, QCursor, QAction, QColor, QDrag, QKeySequence,
+    QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QShortcut,
 )
 import openpyxl
 from openpyxl.utils import column_index_from_string
@@ -29,8 +28,8 @@ from openpyxl.utils import column_index_from_string
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFrame,
     QGraphicsOpacityEffect, QGridLayout, QHeaderView, QHBoxLayout, QLabel,
-    QLayout, QLineEdit, QMainWindow,
-    QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter,
+    QLineEdit, QMainWindow,
+    QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QStackedWidget,
     QAbstractItemDelegate, QStyle, QStyledItemDelegate, QTableWidget, QTableWidgetItem, QToolBar,
     QToolButton, QVBoxLayout, QWidget,
@@ -62,7 +61,7 @@ from ..memory import sample as memory_sample
 from ..memory import write_diagnostics as write_memory_diagnostics
 from ..worker import EngineWorker
 from .components import (
-    AdaptiveLabel, ContextStrip, ElidedLabel, SectionHeader,
+    ContextStrip, SectionHeader,
     ShiftWheelFilter,
     SpotlightOverlay, StatusStrip, Toast, TooltipController, use_rounded_scrollbars,
 )
@@ -72,19 +71,16 @@ from .dialogs import (
     ExcelFileDialog, ExcelImportDialog, ExitConfirmDialog, SettingsDialog,
 )
 from .diagnostics_dialog import DiagnosticsDialog
-from .card_metrics import CardMetrics
 from .titlebar import (ResizeGrip, TitleBar,
                        edge_at, rects_for_grips, title_bar_enabled)
-from .icons import alicat_mark_icon, alicat_mark_pixmap, icon, role_icon
+from .icons import alicat_mark_icon, alicat_mark_pixmap, icon
 from .log_panel import LogPanel
 from .theme import (
-    GLASS_STYLE, POPUP_STYLE, card_style, device_color, dim_color,
-    mix_with_white, tint,
+    GLASS_STYLE, device_color, tint,
 )
-from .trend import FlowTrendChart, TrendPoint
+from .trend import TrendPoint
 from .view_state import (
-    ROLE_LABELS, SettleTracker, build_device_view_state, condition_status,
-    deviation_pct,
+    condition_status,
 )
 import contextlib
 
