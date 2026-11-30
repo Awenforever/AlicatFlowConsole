@@ -45,14 +45,19 @@ def ensure_daemon(cfg, log=None, wait_s: float = 6.0) -> bool:
         return True
     try:
         flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        startupinfo = None
         if os.name == "nt":
             flags |= CREATE_NO_WINDOW
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = subprocess.SW_HIDE
         subprocess.Popen(
             _daemon_command(port),
             cwd=os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
             else os.getcwd(),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True,
+            startupinfo=startupinfo,
         )
         if log:
             log(f"守护进程未运行，已在后台启动 alicatd（端口 {port}）。")

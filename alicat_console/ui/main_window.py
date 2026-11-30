@@ -3973,11 +3973,14 @@ class DeviceCard(QFrame):
             self.status_badge.setText(state.status_text or "离线")
             show_badge = True
         elif badge_tone == "warn":
-            # 异常 = a deviation worth noticing, amber.  When the state carries
-            # a more specific settling note, show that instead of one word.
+            # A settling note used to be floated under the action buttons in
+            # the grid; it reads like a stray label there.  Keep the marker
+            # and let the normal warn badge carry only real anomalies.
             note = getattr(state, "status_text", "") or ""
-            self.status_badge.setText(
-                note if note.startswith("调整中") else "异常")
+            if note.startswith("调整中"):
+                show_badge = False
+            else:
+                self.status_badge.setText("异常")
         elif badge_tone == "error":
             # 告警 = the severe state, red.
             self.status_badge.setText("告警")
@@ -6736,6 +6739,8 @@ class MainWindow(QMainWindow):
         indicator = getattr(self, "_row_indicator", None)
         if indicator is None:
             return
+        if getattr(self, "_indicator_animating", False) and not animate:
+            return
         if not self.conditions or not (
                 0 <= self.current_index < len(self.conditions)):
             indicator.hide()
@@ -6749,6 +6754,7 @@ class MainWindow(QMainWindow):
         if group is not None:
             group.stop()
         if not animate or old_row is None or old_row == self.current_index:
+            self._indicator_animating = False
             indicator.set_color(new_color)
             indicator.setGeometry(rect)
             indicator.show()
@@ -6796,6 +6802,13 @@ class MainWindow(QMainWindow):
         indicator.setGeometry(old_rect)
         indicator.show()
         indicator.raise_()
+        self._indicator_animating = True
+
+        def _finish_indicator() -> None:
+            self._indicator_animating = False
+            self._sync_row_indicator(animate=False)
+
+        group.finished.connect(_finish_indicator)
         group.start()
         self._indicator_row = self.current_index
 
@@ -7756,42 +7769,16 @@ class MainWindow(QMainWindow):
         return known, connected_ports
 
     def scan_devices(self) -> None:
-        """Scan without interrupting the live session; apply only on request."""
-        try:
-            from ..frame_hider import start_frame_hider
-
-            log = ""
-            try:
-                from ..config import app_data_dir
-
-                log = str(app_data_dir() / "logs" / "frame-hide.log")
-            except Exception:
-                pass
-            start_frame_hider(2.0, log)
-        except Exception:
-            pass
-        guard = getattr(self, "_native_guard", None)
-        if guard is None:
-            try:
-                from ..native_guard import NativeFrameGuard
-
-                guard = NativeFrameGuard()
-                guard.start()
-                self._native_guard = guard
-            except Exception:
-                guard = None
-        if guard is not None:
-            guard.arm()
         known, connected_ports = self._scan_context()
-        dialog = DeviceScanDialog(self.cfg, demo=self.demo, parent=None)
+        dialog = getattr(self, "_prebuilt_scan", None)
+        self._prebuilt_scan = None
+        if (dialog is None
+                or getattr(self, "_prebuilt_scan_cfg", None) != self.cfg):
+            dialog = DeviceScanDialog(self.cfg, demo=self.demo, parent=self)
         dialog._known_devices = list(known)
         dialog._connected_ports = set(connected_ports)
-        dialog.move(self.geometry().center() - dialog.rect().center())
-        try:
-            result = dialog.exec()
-        finally:
-            if guard is not None:
-                guard.disarm()
+        result = dialog.exec()
+        self.statusBar().clearMessage()
         if not result:
             return
         if getattr(dialog, "disconnect_all", False):
@@ -8862,12 +8849,12 @@ class MainWindow(QMainWindow):
         )
         self.worker.manual_setpoint(device_id, float(target))
 
-    def _prebuild_settings_dialog(self) -> None:
+    def _prebuild_settings_dialog(self, force: bool = False) -> None:
         if getattr(self, "_prebuilt_settings", None) is not None:
             return
         if getattr(self, "_settings_dialog", None) is not None:
             return
-        if not self.isVisible():
+        if not force and not self.isVisible():
             return
         from PySide6.QtGui import QGuiApplication
         if QGuiApplication.platformName() == "offscreen":
@@ -8879,15 +8866,59 @@ class MainWindow(QMainWindow):
                 snapshot_for=self._last_snapshots.get,
             )
             dialog.reset_buffers_requested.connect(self._reset_buffers)
+            if force:
+                try:
+                    from .mac_chrome import attach_mac_chrome
+
+                    attach_mac_chrome(dialog, dialog.windowTitle() or "")
+                    dialog._mac_ready = True
+                    from .theme import DIALOG_BUTTON_QSS
+                    dialog.setStyleSheet(dialog.styleSheet() + DIALOG_BUTTON_QSS)
+                    dialog._dialog_buttons_ready = True
+                except Exception:
+                    pass
             self._prebuilt_settings = dialog
             self._prebuilt_settings_cfg = copy.deepcopy(self.cfg)
         except Exception:
             self._prebuilt_settings = None
 
-    def _prebuild_device_dialog(self) -> None:
+    def _prebuild_diagnostics_dialog(self, force: bool = False) -> None:
+        if getattr(self, "_prebuilt_diagnostics", None) is not None:
+            return
+        if not force and not self.isVisible():
+            return
+        try:
+            dialog = DiagnosticsDialog(
+                self.cfg,
+                lambda: list(self._last_snapshots.values()),
+                self.session,
+                self,
+                on_restart=self.connect_clicked,
+                on_reconnect=self.reconnect_devices,
+                on_open_settings=self.open_settings,
+                on_open_device=self.open_device_config,
+                on_save_config=self._persist_config,
+                on_tare=self._tare_from_diagnostics,
+                read_only=self.read_only,
+            )
+            dialog.live_transports = self._live_transports
+            if force:
+                from .mac_chrome import attach_mac_chrome
+                from .theme import DIALOG_BUTTON_QSS
+
+                attach_mac_chrome(dialog, dialog.windowTitle() or "")
+                dialog._mac_ready = True
+                dialog.setStyleSheet(dialog.styleSheet() + DIALOG_BUTTON_QSS)
+                dialog._dialog_buttons_ready = True
+            self._prebuilt_diagnostics = dialog
+            self._prebuilt_diagnostics_cfg = copy.deepcopy(self.cfg)
+        except Exception:
+            self._prebuilt_diagnostics = None
+
+    def _prebuild_device_dialog(self, force: bool = False) -> None:
         if getattr(self, "_prebuilt_device", None) is not None:
             return
-        if not self.isVisible():
+        if not force and not self.isVisible():
             return
         from PySide6.QtGui import QGuiApplication
         if QGuiApplication.platformName() == "offscreen":
@@ -8902,6 +8933,19 @@ class MainWindow(QMainWindow):
                 self._last_snapshots.get(device.id), self,
                 snapshot_for=self._last_snapshots.get,
             )
+            if force:
+                try:
+                    from .mac_chrome import attach_mac_chrome
+
+                    attach_mac_chrome(self._prebuilt_device,
+                                      self._prebuilt_device.windowTitle() or "")
+                    self._prebuilt_device._mac_ready = True
+                    from .theme import DIALOG_BUTTON_QSS
+                    self._prebuilt_device.setStyleSheet(
+                        self._prebuilt_device.styleSheet() + DIALOG_BUTTON_QSS)
+                    self._prebuilt_device._dialog_buttons_ready = True
+                except Exception:
+                    pass
             self._prebuilt_device_id = device.id
             self._prebuilt_device_cfg = copy.deepcopy(self.cfg)
         except Exception:
@@ -8925,7 +8969,9 @@ class MainWindow(QMainWindow):
                 snapshot_for=self._last_snapshots.get,
             )
         if not dialog.exec():
+            self.statusBar().clearMessage()
             return
+        self.statusBar().clearMessage()
         if dialog.result_device is None or dialog.result_mapping is None:
             return
         # A save that moves a source column is a rebinding; it waits for zero.
@@ -9025,9 +9071,9 @@ class MainWindow(QMainWindow):
             accepted = dialog.exec()
         finally:
             self._settings_dialog = None
+            self.statusBar().clearMessage()
         # Warm the next open in the background: rebuilding on every open was
         # what made it feel slow (300 ms+ after the first use).
-        QTimer.singleShot(1200, self._prebuild_settings_dialog)
         if not accepted:
             return
         self.cfg = dialog.cfg
@@ -9084,19 +9130,23 @@ class MainWindow(QMainWindow):
         transports = getattr(bus, "transports", None)
         return dict(transports) if isinstance(transports, dict) else {}
     def open_diagnostics(self) -> None:
-        dialog = DiagnosticsDialog(
-            self.cfg,
-            lambda: list(self._last_snapshots.values()),
-            self.session,
-            self,
-            on_restart=self.connect_clicked,
-            on_reconnect=self.reconnect_devices,
-            on_open_settings=self.open_settings,
-            on_open_device=self.open_device_config,
-            on_save_config=self._persist_config,
-            on_tare=self._tare_from_diagnostics,
-            read_only=self.read_only,
-        )
+        dialog = getattr(self, "_prebuilt_diagnostics", None)
+        self._prebuilt_diagnostics = None
+        if (dialog is None
+                or getattr(self, "_prebuilt_diagnostics_cfg", None) != self.cfg):
+            dialog = DiagnosticsDialog(
+                self.cfg,
+                lambda: list(self._last_snapshots.values()),
+                self.session,
+                self,
+                on_restart=self.connect_clicked,
+                on_reconnect=self.reconnect_devices,
+                on_open_settings=self.open_settings,
+                on_open_device=self.open_device_config,
+                on_save_config=self._persist_config,
+                on_tare=self._tare_from_diagnostics,
+                read_only=self.read_only,
+            )
         # The self test runs inside this process, which already owns the
         # ports; hand it the live transports so it reports the real link
         # instead of "拒绝访问".
@@ -9104,6 +9154,7 @@ class MainWindow(QMainWindow):
         self._diagnostics_dialog = dialog
         dialog.exec()
         self._diagnostics_dialog = None
+        self.statusBar().clearMessage()
         # A repair inside the dialog may have edited the config; make sure the
         # new definition reaches the cards even when the dialog was closed
         # without a reload.
@@ -9151,8 +9202,6 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(1200, self._announce_recovery)
         # Build the two heavy dialogs after the window is interactive, so the
         # first open is instant.  They are never shown here.
-        QTimer.singleShot(2500, self._prebuild_settings_dialog)
-        QTimer.singleShot(4500, self._prebuild_device_dialog)
 
     def _restore_layout(self) -> None:
         """Saved window geometry and split ratio, or the first-run default.

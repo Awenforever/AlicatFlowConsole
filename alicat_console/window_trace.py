@@ -152,7 +152,7 @@ class WindowTrace:
         # reporter or shell dialog also carries our exe icon and a native frame.
         if pid.value != self.pid and not (0 < width < 600 and 0 < height < 500):
             return
-        if event == EVENT_OBJECT_SHOW and 0 < width < 600 and 0 < height < 500:
+        if event in (EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW) and 0 < width < 600 and 0 < height < 500:
             path = os.path.join(self.outdir, f"tiny-{self.index:03d}.bmp")
             try:
                 _save_bmp(hwnd, width, height, path)

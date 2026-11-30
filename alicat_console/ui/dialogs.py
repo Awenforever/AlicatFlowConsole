@@ -456,8 +456,41 @@ class SettingsDialog(MacDialog):
         layout.addLayout(footer)
 
         self.setStyleSheet(self._style())
+        from PySide6.QtWidgets import QLineEdit, QSpinBox, QDoubleSpinBox, QTableWidget
+
+        for cls in (QLineEdit, QSpinBox, QDoubleSpinBox):
+            for widget in self.findChildren(cls):
+                widget.setFixedHeight(33)
+                widget.setStyleSheet(widget.styleSheet() + " font-size:13px;")
+        for table in (getattr(self, "port_table", None),
+                      getattr(self, "mapping_table", None)):
+            if table is not None:
+                table.verticalHeader().setDefaultSectionSize(33)
+                table.verticalHeader().setMinimumSectionSize(33)
         for combo in self.findChildren(QComboBox):
+            combo.setFixedHeight(33)
             combo.view().setStyleSheet(POPUP_STYLE)
+
+        def _open_table_combo(table, column, row, _col):
+            if _col != column:
+                return
+            combo = table.cellWidget(row, column)
+            if combo is None:
+                return
+            import time as _time
+            if _time.monotonic() - getattr(combo, "_last_click_toggle", 0.0) < 0.25:
+                return
+            if getattr(combo, "_opened", False):
+                combo.hidePopup()
+            else:
+                combo.showPopup()
+
+        for table, column in ((getattr(self, "mapping_table", None), 2),
+                              (getattr(self, "port_table", None), 6)):
+            if table is not None:
+                table.cellClicked.connect(
+                    lambda row, col, tb=table, c=column:
+                    _open_table_combo(tb, c, row, col))
         self._refresh_dashboard()
 
 
@@ -529,9 +562,10 @@ class SettingsDialog(MacDialog):
             }
             QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
                 background: #FFFFFF; border: 1px solid #D0D5DD;
-                border-radius: 7px; padding: 4px 8px; min-height: 20px;
-                font-size: 12px; color: #101828;
+                border-radius: 7px; padding: 0px 8px; min-height: 0px;
+                font-size: 13px; color: #101828;
             }
+            QLineEdit, QSpinBox, QDoubleSpinBox { min-height: 31px; }
             QSpinBox::up-button, QSpinBox::down-button,
             QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
                 width: 0px; height: 0px; border: none;
@@ -588,7 +622,7 @@ class SettingsDialog(MacDialog):
         level_text = {"ok": "正常", "warn": "偏高（已降频）",
                       "shed": "过高（已停止曲线采集）",
                       "exit": "超限"}.get(stats.get("level"), "正常")
-        card, box = self._card("运行状态", "本进程的内存与缓冲")
+        card, box = self._card("运行状态")
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(6)
@@ -1237,6 +1271,7 @@ class SettingsDialog(MacDialog):
                                  if getattr(p, "protocol", "ascii").lower() == "modbus"
                                  else "ASCII")
             combo.view().setStyleSheet(POPUP_STYLE)
+            self.port_table.setRowHeight(row, 33)
             self.port_table.setCellWidget(row, 6, combo)
         self.port_table.resizeColumnsToContents()
         # Stretch the last section so the header does not end in a grey strip.
@@ -1246,7 +1281,7 @@ class SettingsDialog(MacDialog):
         fit_table_height(self.port_table, 3)
 
         configured_card, configured_box = self._card(
-            "已配置串口", "每台设备在自己的设置里挑一个串口组")
+            "已配置串口")
         ports_bar = QHBoxLayout()
         ports_bar.addWidget(add)
         ports_bar.addWidget(remove)
@@ -1339,7 +1374,7 @@ class SettingsDialog(MacDialog):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         parse_card, parse_box = self._card(
-            "数据文件", "每台设备从这张表的一列取值")
+            "数据文件")
         path = QLabel(self.cfg.excel.path or "尚未打开 Excel 文件")
         path.setObjectName("cardHint")
         path.setWordWrap(True)
@@ -1359,6 +1394,12 @@ class SettingsDialog(MacDialog):
         self.mapping_table.setWordWrap(False)
         # Rows only; the header keeps its underline.
         self.mapping_table.setShowGrid(False)
+        self.mapping_table.setAlternatingRowColors(False)
+        self.mapping_table.setStyleSheet(
+            "QTableWidget { background:#FFFFFF; alternate-background-color:#FFFFFF; }"
+            "QTableWidget::item { background:#FFFFFF; }"
+            "QTableWidget::item:hover { background:#FFFFFF; }"
+            "QTableWidget::item:selected { background:transparent; }")
         self.mapping_table.setMinimumHeight(210)
         for m in self.cfg.excel.mappings:
             self._append_mapping_row(m.device_id, m)
@@ -1371,7 +1412,7 @@ class SettingsDialog(MacDialog):
         for column in (4, 5, 6):
             header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
         map_card, map_box = self._card(
-            "列映射", "选中哪一列，设备就读哪一列；留空表示不读")
+            "列映射")
         map_box.addWidget(self.mapping_table)
         map_card.setMinimumHeight(300)
         map_box.addWidget(QLabel(
@@ -1383,6 +1424,7 @@ class SettingsDialog(MacDialog):
                             mapping: MappingConfig | None = None) -> None:
         row = self.mapping_table.rowCount()
         self.mapping_table.insertRow(row)
+        self.mapping_table.setRowHeight(row, 33)
         m = mapping or MappingConfig(
             device_id=device_id,
             column=self._default_mapping_column(),
@@ -1441,7 +1483,7 @@ class SettingsDialog(MacDialog):
         if self.available_columns:
             combo.setToolTip(dict(self.available_columns).get(m.column, m.header))
         else:
-            combo.setToolTip("尚未加载 Excel")
+            combo.setToolTip("")
         combo.setMinimumWidth(220)
         self.mapping_table.setCellWidget(row, 2, combo)
         # Same rule for the read-only header cell: without a workbook there is
@@ -1479,7 +1521,7 @@ class SettingsDialog(MacDialog):
         layout = QVBoxLayout(w)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
-        card, box = self._card("视图", "列表与网格共用的显示规则")
+        card, box = self._card("视图")
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(6)
@@ -1537,7 +1579,7 @@ class SettingsDialog(MacDialog):
         layout = QVBoxLayout(w)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
-        card, box = self._card("保护策略", "写入前后程序的自我保护动作")
+        card, box = self._card("保护策略")
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(6)
@@ -1611,9 +1653,26 @@ class SettingsDialog(MacDialog):
         if errors:
             QMessageBox.critical(self, "设置校验失败", "\n".join(errors[:10]))
             return False
+        old_mode = getattr(self.cfg, "ui_scale_mode", "auto")
+        old_scale = float(getattr(self.cfg, "ui_scale", 1.0))
         self.cfg = new
         save_config(self.cfg)
         self.updated = True
+        new_mode = getattr(new, "ui_scale_mode", "auto")
+        new_scale = float(getattr(new, "ui_scale", 1.0))
+        if (new_mode, round(new_scale, 4)) != (old_mode, round(old_scale, 4)):
+            from PySide6.QtWidgets import QMessageBox
+            from ..relaunch import restart_application
+
+            box = QMessageBox(self)
+            box.setWindowTitle("需要重启")
+            box.setText("界面缩放已修改，需要重启软件后生效。")
+            box.setInformativeText("现在重启，还是稍后手动重启？")
+            restart = box.addButton("重启", QMessageBox.AcceptRole)
+            box.addButton("稍后", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is restart:
+                restart_application()
         return True
 
     def apply_changes(self) -> None:
@@ -2266,8 +2325,10 @@ class DeviceScanDialog(MacDialog):
 
     def __init__(self, cfg: AppConfig, demo: bool = False, parent=None,
                  known_devices: list[DiscoveredDevice] | None = None,
-                 connected_ports: set[str] | None = None):
-        super().__init__(parent)
+                 connected_ports: set[str] | None = None,
+                 embedded: bool = False,
+                 tool: bool = False):
+        super().__init__(parent, embedded=embedded, tool=tool)
         self.cfg = cfg
         self.demo = demo
         self.worker: DiscoveryWorker | None = None
@@ -2281,6 +2342,9 @@ class DeviceScanDialog(MacDialog):
         self.resize(1120, 620)
         self.setMinimumSize(1120, 620)
         self.setModal(True)
+        # The platform briefly maps a default native frame before the final
+        # one.  Keep this dialog fully transparent until exec() has shown the
+        # final window, so that pre-frame cannot paint anything.
         # Keep the native window off-screen until exec() has applied the final
         # size and cleared this attribute; otherwise Windows maps a default
         # tiny titled frame for one frame on the scan click.
@@ -2376,53 +2440,17 @@ class DeviceScanDialog(MacDialog):
         bottom.addWidget(self.connect_btn)
         layout.addLayout(bottom)
 
-        QTimer.singleShot(30, self, self.rescan)
         QTimer.singleShot(0, self._position_header_check)
-        # Attach the macOS chrome while the window is still hidden.  Doing it
-        # from showEvent changed the window flags after Windows had already
-        # mapped a native frame at the platform default size, which is the
-        # tiny box that flashed before the real scan window appeared.  The
-        # dialog also stays fully transparent until its final geometry and
-        # layout exist, so no partially sized frame can reach the screen.
-        if not getattr(self, "_mac_ready", False):
-            attach_mac_chrome(self, self.windowTitle() or "")
-            self._mac_ready = True
+        # Same first-show path as Settings / Diagnostics: do not attach the
+        # chrome in the constructor and do not recreate or resize the native
+        # window in exec().  This dialog was the only one doing both, which is
+        # why only this window could surface a 200x110 pre-frame.
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
-        QTimer.singleShot(0, self, self._position_header_check)
-        QTimer.singleShot(0, self, self._show_on_screen)
-
-    def _show_on_screen(self) -> None:
-        if not self.testAttribute(Qt.WA_DontShowOnScreen):
-            return
-        self.resize(1120, 620)
-        try:
-            from ..frame_hider import start_frame_hider
-
-            start_frame_hider(2.0, "")
-        except Exception:
-            pass
-        self.show()
-        self.raise_()
-        self.activateWindow()
-
-    def exec(self) -> int:  # noqa: N802 - Qt API
-        # Do not use QDialog.exec(): in this Qt build it creates a short-lived
-        # default-sized captioned HWND before the real frameless window (the
-        # tiny flash).  show() + a local event loop maps only the final window.
-        from PySide6.QtCore import QEventLoop
-
-        self.resize(1120, 620)
-        self.show()
-        self.raise_()
-        self.activateWindow()
-        loop = QEventLoop(self)
-        self.finished.connect(loop.quit)
-        loop.exec()
-        from PySide6.QtWidgets import QDialog as _QDialog
-
-        return _QDialog.result(self)
+        if not getattr(self, '_scan_started', False):
+            self._scan_started = True
+            QTimer.singleShot(180, self, self.rescan)
 
     def _toggle_scan(self) -> None:
         if self.worker is not None and self.worker.isRunning():

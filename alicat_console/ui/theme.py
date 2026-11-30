@@ -173,6 +173,7 @@ def style_combo_popup(combo, configure_window: bool = False) -> None:
     )
     round_popup(popup)
     popup._round_mask = True
+    popup._flat_styled = True
     popup.update()
 
 def install_popup_rounding(app) -> None:
@@ -220,13 +221,14 @@ def install_popup_rounding(app) -> None:
                         if popup is not obj:
                             _style_combo_popup(popup, obj.view())
                     elif type(obj).__name__ == "QComboBoxPrivateContainer":
-                        # The combo popup is its own QFrame window; the Show
-                        # event arrives here, not on the QComboBox.  Match it by
-                        # class name so an ordinary dialog (which also contains
-                        # a QAbstractItemView) is never restyled as a popup.
+                        # Already configured before the first show by FlatCombo;
+                        # restyling a visible popup makes it visibly flicker.
+                        if getattr(obj, "_flat_styled", False):
+                            return False
                         view = obj.findChild(QAbstractItemView)
                         if view is not None:
                             _style_combo_popup(obj, view)
+                            obj._flat_styled = True
                             QTimer.singleShot(0, lambda w=obj: _apply_round_mask(w))
                 elif event.type() == QEvent.Resize and is_window:
                     if getattr(obj, "_round_mask", False):
@@ -241,6 +243,34 @@ def install_popup_rounding(app) -> None:
 
 # One tooltip style for the whole application: every stylesheet below ends
 # with it, so a hint can never fall back to Qt's black bubble.
+DIALOG_BUTTON_QSS = """
+QPushButton {
+    background: #FFFFFF; border: 1px solid #D0D5DD;
+    border-radius: 7px; padding: 6px 14px; font-size: 12px;
+    color: #344054;
+}
+QPushButton:hover { background: #F2F4F7; border-color: #B8C4D3; color: #344054; }
+QPushButton:pressed { background: #E9EEF5; border-color: #B8C4D3; color: #101828; }
+QPushButton:focus { border-color: #84ADFF; color: #344054; }
+QPushButton:disabled {
+    color: #98A2B3; background: #F9FAFB; border-color: #E4E7EC;
+}
+QPushButton#primary, QPushButton:default {
+    background: #316CF4; border-color: #316CF4; color: #FFFFFF;
+    font-weight: 600;
+}
+QPushButton#primary:hover, QPushButton:default:hover {
+    background: #245FD8; border-color: #245FD8;
+}
+QPushButton#primary:focus, QPushButton:default:focus { color: #FFFFFF; }
+QPushButton#primary:pressed, QPushButton:default:pressed {
+    background: #1D4ED8; border-color: #1D4ED8;
+}
+QPushButton#ghost { background: transparent; }
+QPushButton#ghost:hover { background: #F2F4F7; color: #344054; }
+QPushButton#ghost:pressed { background: #E9EEF5; color: #101828; }
+"""
+
 TOOLTIP_QSS = """
 QToolTip {
     background: #FFFFFF; color: #344054;

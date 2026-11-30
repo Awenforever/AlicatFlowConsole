@@ -74,141 +74,13 @@ class FlatCheckBox(QCheckBox):
         painter.end()
 
 
-class FlatCombo(QComboBox):
-    """Combo that looks like the editable ones: one frame, chevron inside.
+from .clean_combo import CleanCombo as _CleanCombo
 
-    A stock non-editable QComboBox draws its drop-down as a separate sub-
-    control, which reads as a box inside the box next to editable fields.
-    This paints the chevron itself and keeps the single rounded frame.
-    """
 
-    def __init__(self, parent=None, editable: bool = True):
-        super().__init__(parent)
-        self.setCursor(Qt.PointingHandCursor)
-        self._arrow = QPixmap(_chevron_pixmap_path())
-        self._opened = False
-        self._closed_at = 0.0
-        # Every combo in the dialog runs the SAME code path: an editable
-        # combo with the stock drop-down switched off.  A non-editable one
-        # draws and pops a different container, which is what made the
-        # identity/source pickers feel unlike the measurement ones.
-        self.setEditable(True)
-        self.setInsertPolicy(QComboBox.NoInsert)
-        line = self.lineEdit()
-        if line is not None:
-            line.setReadOnly(True)
-            line.setFocusPolicy(Qt.NoFocus)
-            line.setCursor(Qt.PointingHandCursor)
-            # A click on the text must open the list, not put a caret in it.
-            line.installEventFilter(self)
-        self.setFocusPolicy(Qt.StrongFocus)
-        # The app-wide QComboBox:focus rule paints a pale blue field.  In a
-        # table cell the operator reads that as "the cell has a blue
-        # background"; a combo is a field, never a highlight, so keep it white
-        # in every state.
-        self.setStyleSheet(
-            "QComboBox { background:#FFFFFF; }"
-            "QComboBox:focus { background:#FFFFFF; }"
-            "QComboBox:on { background:#FFFFFF; }"
-        )
-        # Configure the popup window once, while it is still hidden: setting
-        # NoDropShadowWindowHint later would hide the visible window and
-        # swallow the click that opened it.
-        from .theme import style_combo_popup
-        style_combo_popup(self, configure_window=True)
+class FlatCombo(_CleanCombo):
+    """Backward-compatible name; all combos now use CleanCombo."""
 
-    def eventFilter(self, obj, event) -> bool:  # noqa: N802 - Qt API
-        if event.type() == QEvent.MouseButtonPress:
-            self._toggle_popup(event)
-            return True
-        return super().eventFilter(obj, event)
-
-    def _toggle_popup(self, event=None) -> None:
-        # A single physical press can reach both the line-edit filter and
-        # mousePressEvent; toggling twice would close what the first call
-        # opened.  Dedupe by the press timestamp.
-        stamp = getattr(event, "timestamp", lambda: None)() if event else None
-        if stamp is not None:
-            if stamp == getattr(self, "_last_toggle_stamp", None):
-                return
-            self._last_toggle_stamp = stamp
-        if getattr(self, "_opened", False):
-            # Second click on the field while the list is open: close it.
-            self.hidePopup()
-            return
-        # Qt may close the popup itself on the press that reaches us; that same
-        # press must not re-open it.  A press within 80 ms of a close is that
-        # press; anything later is a deliberate new open.
-        if (getattr(self, "_suppress_toggle", False)
-                or time.monotonic() - getattr(self, "_closed_at", 0.0) < 0.08):
-            self._closed_at = 0.0
-            return
-        self.showPopup()
-
-    def _clear_suppress(self) -> None:
-        self._suppress_toggle = False
-
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
-        # The click that closed the list ends here; the next press may open it
-        # again immediately.
-        self._suppress_toggle = False
-        super().mouseReleaseEvent(event)
-
-    def showPopup(self) -> None:  # noqa: N802 - Qt API
-        self._opened = True
-        self._opened_at = time.monotonic()
-        # Force the list to lay its rows out first.  Without this the popup is
-        # sized from a view that has not laid anything out yet, so the first
-        # open showed a single row and only the second open showed the list.
-        view = self.view()
-        view.doItemsLayout()
-        rows = max(1, min(self.count(), self.maxVisibleItems()))
-        # Row height comes from the styled delegate (padding + min-height), not
-        # from the raw style hint, which under-reports before the first paint.
-        row_h = max(32, view.fontMetrics().height() + 18)
-        # Exact height for the rows actually present: a minimum-only height let
-        # the popup keep the previous combo's taller box and show empty space.
-        row_h = max(22, view.sizeHintForRow(0))
-        view.setFixedHeight(row_h * rows + 8)
-        # Everything is styled in __init__ while the popup is still hidden.
-        # Re-polishing/masking/resizing it after show made the opened list
-        # visibly flash; the box is now correct before its first paint.
-        super().showPopup()
-
-    def hidePopup(self) -> None:  # noqa: N802 - Qt API
-        # Suppress only the press that is closing the popup.  The old 400 ms
-        # timer also suppressed the NEXT click (the list stayed shut unless
-        # the user clicked twice), which was the "first click swallowed".
-        # Clearing on the next event-loop turn covers Qt's same-press
-        # close-then-deliver sequence without leaking into a later click.
-        self._suppress_toggle = True
-        self._opened = False
-        self._closed_at = time.monotonic()
-        QTimer.singleShot(0, self._clear_suppress)
-        super().hidePopup()
-
-    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
-        # Without the stock drop-down sub-control the chevron zone has no
-        # widget of its own, so any click on the combo toggles the list.
-        self._toggle_popup(event)
-        event.accept()
-
-    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
-        # Opaque base: a selected table cell painted blue behind the combo
-        # must not show through the field.
-        painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#FFFFFF"))
-        painter.end()
-        super().paintEvent(event)
-        if self._arrow.isNull():
-            return
-        painter = QPainter(self)
-        size = 12
-        x = self.width() - size - 10
-        y = (self.height() - size) // 2
-        painter.drawPixmap(x, y, size, size, self._arrow)
-        painter.end()
-
+    pass
 
 class DeviceConfigDialog(MacDialog):
     """Edit one device without losing sight of which device it is."""
@@ -506,14 +378,24 @@ class DeviceConfigDialog(MacDialog):
 
     def _build_measurement(self, parent_layout: QVBoxLayout):
         grid = self._card(parent_layout, "测量", "满量程同时是百分比基准与安全上限")
-        gas_combo = FlatCombo(editable=True)
-        gas_combo.setEditable(True)
-        gas_combo.addItems(self.COMMON_GASES)
+        gas_combo = FlatCombo()
+        # Same catalogue as the card's gas menu (FlowVision gas table).
+        try:
+            from ..gases import gas_names
+            gases = gas_names()
+        except Exception:
+            gases = list(self.COMMON_GASES)
+        if not gases:
+            gases = list(self.COMMON_GASES)
+        gas_combo.addItems(gases)
         row = self._row(grid, 0, "期望气体", gas_combo)
 
-        unit_combo = FlatCombo(editable=True)
-        unit_combo.setEditable(True)
-        unit_combo.addItems(list(FLOW_UNITS))
+        # Units are read-only by product decision; this is a value field, not
+        # a dropdown, so it cannot be changed here.
+        unit_combo = QLineEdit()
+        unit_combo.setReadOnly(True)
+        unit_combo.setFocusPolicy(Qt.NoFocus)
+        unit_combo.setPlaceholderText("—")
         row = self._row(grid, row, "单位", unit_combo)
 
         full_scale = QDoubleSpinBox()
@@ -620,7 +502,7 @@ class DeviceConfigDialog(MacDialog):
         dev.label = self.label_edit.text().strip() or dev.label
         dev.gas = self.gas_combo.currentText().strip()
         dev.role = str(self.role_combo.currentData() or "unknown")
-        dev.unit = self.unit_combo.currentText().strip() or dev.unit
+        dev.unit = self.unit_combo.text().strip() or dev.unit
         dev.port_id = str(self.port_combo.currentData() or dev.port_id)
         if unit_id and unit_id.isalpha():
             dev.unit_id = unit_id
@@ -677,10 +559,15 @@ class DeviceConfigDialog(MacDialog):
         for chip, item in zip(self.device_buttons, self.devices):
             chip.setChecked(item.id == device_id)
         self.label_edit.setText(device.label)
-        self.gas_combo.setCurrentText(device.gas or "")
+        gas_value = device.gas or ""
+        gas_idx = self.gas_combo.findText(gas_value)
+        if gas_value and gas_idx < 0:
+            self.gas_combo.addItem(gas_value)
+            gas_idx = self.gas_combo.count() - 1
+        self.gas_combo.setCurrentIndex(max(0, gas_idx))
         role_index = self.role_combo.findData((device.role or "unknown").lower())
         self.role_combo.setCurrentIndex(max(0, role_index))
-        self.unit_combo.setCurrentText(device.unit or "SCCM")
+        self.unit_combo.setText(device.unit or "—")
         if self.port_combo.findData(device.port_id) < 0:
             self.port_combo.addItem(device.port_id, device.port_id)
         self.port_combo.setCurrentIndex(
@@ -818,7 +705,7 @@ class DeviceConfigDialog(MacDialog):
         dev.label = label
         dev.gas = gas
         dev.role = str(self.role_combo.currentData() or "unknown")
-        dev.unit = self.unit_combo.currentText().strip() or dev.unit
+        dev.unit = self.unit_combo.text().strip() or dev.unit
         dev.port_id = str(self.port_combo.currentData() or dev.port_id)
         dev.unit_id = unit_id
         dev.full_scale = float(self.full_scale.value())

@@ -202,3 +202,12 @@ He 通讯线重插后：Unit A(He) 出现在 COM3，与 Air(E) 共链；CH4(B) �
 
 - 网格复现（手动网格 + 加载工况表）：导入后 `_rebuild_cards` 重建卡片，但棋盘宽度未变，没有触发 `resizeEvent`，新卡停在设计尺寸——实测三张卡高度 282/184/208、`_applied_scale=0`、gauge 152/72/78，与现场截图一致。修复：`CardBoard.set_order()` 在 grid 模式重排后立即 `_sync_grid_heights` + `_enforce_grid_geometry`；复测所有卡 487×360、scale 1.622、gauge 354×230。
 - 扫描窗口小框：`DeviceScanDialog` 在 `showEvent` 里才 attach macOS chrome，改变了 window flags，Windows 已在平台默认尺寸映射过一帧——这就是闪的小窗口。改为构造期 attach chrome，窗口在最终尺寸前保持 opacity 0，60 ms 后 `_reveal()` 再显示；5 ms 采样的原生窗口矩形（show 路径 100 帧、点击路径监控）全部为 1120×620（150% DPI 下 1680×930），无小帧。
+
+## 2026-11-30 基线冻结与扫描窗口
+
+- 全局设置：下拉框统一为 `CleanCombo`，字段 H=33、弹层行 28、选中/悬停指示条 20 并留边；表格内点击开/关与滚动不再截断指示条动画。
+- 启动：启动画面显示 logo/进度；设置与设备设置提前预热；主窗口在 splash 结束后才 show；启动阶段的扫描/诊断预热因交互变慢已撤回。
+- 设备设置：期望气体与设备卡片同源（`gases.gas_names()`）、不可编辑；单位改为只读字段，修复重影。
+- 对话框按钮 hover/pressed/focus 文字颜色统一；设置/设备/诊断/扫描关闭后清除状态栏 status tip。
+- 扫描设备窗口：移除唯一的 ctor `attach_mac_chrome` + `exec` 内 `fit_before_show`/DWM 禁用路径，改为与全局设置、诊断相同的默认 MacDialog 首次显示路径。**仍需真机确认 200×110 小窗是否消失。**
+

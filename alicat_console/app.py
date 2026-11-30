@@ -916,6 +916,17 @@ def main(argv: list[str] | None = None) -> int:
 
     app._tooltip_blocker = NativeToolTipBlocker(app)
 
+    splash = None
+    try:
+        from .ui.startup_splash import StartupSplash
+
+        splash = StartupSplash()
+        splash.set_progress(6, "读取配置")
+        splash.show()
+        app.processEvents()
+    except Exception:
+        splash = None
+
     try:
         cfg = load_config(args.config)
     except ConfigError as exc:
@@ -925,6 +936,8 @@ def main(argv: list[str] | None = None) -> int:
 
         QMessageBox.critical(None, "Alicat 控制台 — 配置无法读取", str(exc))
         return 2
+    if splash is not None:
+        splash.set_progress(24, "配置已读取")
     # One console per machine: two instances double the polling load and both
     # accumulate the same buffers, which is how the 2026-11-08 OOM started.
     lock = None
@@ -945,22 +958,42 @@ def main(argv: list[str] | None = None) -> int:
                 "同一时间只允许一个实例，请先关闭已打开的窗口。",
             )
             return 2
+        app._alicat_lock = lock
     if (getattr(cfg, "io_daemon", False)
             and not (args.demo or args.ui_smoke)
             and app.platformName() not in ("offscreen", "minimal")):
         from .daemon_boot import ensure_daemon
         if not ensure_daemon(cfg, log=lambda message: print(message, flush=True)):
             cfg.io_daemon = False
+    if splash is not None:
+        splash.set_progress(42, "运行环境就绪")
     window = MainWindow(
         cfg, demo=(args.demo or args.ui_smoke), excel_path=args.excel,
         read_only=args.read_only,
     )
+    if splash is not None:
+        splash.set_progress(70, "界面已加载")
     try:
         from .taskbar_icon import force_taskbar_icon
 
         force_taskbar_icon(window)
     except Exception:
         pass
+    try:
+        from .win_anim import disable_transitions
+
+        disable_transitions(window)
+    except Exception:
+        pass
+    import os as _os
+    if _os.environ.get("ALICAT_PRESTART_CAPTURE") == "1":
+        try:
+            from .config import app_data_dir as _ad
+            from .scan_capture import start_scan_capture as _sc
+
+            _sc(str(_ad() / "logs" / "prestart-frames"), 20.0)
+        except Exception:
+            pass
     if getattr(args, "click_scan", False):
         from PySide6.QtCore import QTimer as _ClickTimer, Qt as _Qt
 
@@ -1014,6 +1047,14 @@ def main(argv: list[str] | None = None) -> int:
             window._window_trace = start_window_trace(_trace_dir)
         except Exception:
             pass
+    try:
+        import os as _hos
+        if _hos.environ.get("ALICAT_DISABLE_PREFRAME_HIDER") != "1":
+            from .frame_hider import start_frame_hider
+
+            start_frame_hider(3600.0, "")
+    except Exception:
+        pass
     _snapshot_path = args.snapshot or os.environ.get("ALICAT_SNAPSHOT")
     if _snapshot_path:
         from PySide6.QtCore import QTimer as _SnapTimer
@@ -1106,8 +1147,26 @@ def main(argv: list[str] | None = None) -> int:
     # The console is a full-desk tool: on a laptop panel the design width can
     # exceed the screen, and a window hanging off the edge looks broken.  Open
     # maximised so the window always matches what the screen actually offers.
+    if splash is not None:
+        splash.set_progress(80, "预热设置窗口")
+        try:
+            window._prebuild_settings_dialog(force=True)
+        except Exception:
+            pass
+        splash.set_progress(90, "预热设备设置")
+        try:
+            window._prebuild_device_dialog(force=True)
+        except Exception:
+            pass
+        splash.set_progress(96, "即将就绪")
+        splash.finish()
+        app.processEvents()
     window.show()
     window.showMaximized()
+    window.raise_()
+    window.activateWindow()
+    from PySide6.QtCore import QTimer as _ForegroundTimer
+    _ForegroundTimer.singleShot(0, lambda: (window.raise_(), window.activateWindow()))
     if args.control_port:
         # Loopback only, and the writes go through this very window's link.
         # A failure here must never take the window down with it.

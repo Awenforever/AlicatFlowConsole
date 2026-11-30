@@ -84,11 +84,11 @@ class MacDialog(QDialog):
 
     MAC_TITLE = ""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, embedded=False, tool=False):
         # Pass the flag to QDialog at construction.  Calling setWindowFlag()
         # afterwards can make Windows create (and briefly map) a default
         # captioned window first; that is the tiny titled box on scan.
-        super().__init__(parent, Qt.FramelessWindowHint | Qt.Window)
+        super().__init__(parent, Qt.Widget if embedded else (Qt.FramelessWindowHint | (Qt.Tool if tool else Qt.Window)))
         # Keep the native window from being created while the constructor and
         # chrome attach run; exec() clears this and shows at the final size.
         self.setAttribute(Qt.WA_TranslucentBackground, True)
@@ -98,6 +98,11 @@ class MacDialog(QDialog):
         if not getattr(self, "_mac_ready", False):
             self._mac_ready = True
             attach_mac_chrome(self, self.windowTitle() or self.MAC_TITLE)
+        if not getattr(self, "_dialog_buttons_ready", False):
+            from .theme import DIALOG_BUTTON_QSS
+
+            self.setStyleSheet(self.styleSheet() + DIALOG_BUTTON_QSS)
+            self._dialog_buttons_ready = True
         super().showEvent(event)
 
 
@@ -184,3 +189,12 @@ def _fit_dialog_to_content(dialog) -> None:
         )
     dialog.setMinimumSize(min(hint.width(), width),
                           min(hint.height(), height))
+
+
+def fit_before_show(dialog) -> None:
+    """Fit and center before the native window is mapped."""
+    lay = dialog.layout()
+    if lay is not None:
+        lay.activate()
+    dialog.ensurePolished()
+    _fit_dialog_to_content(dialog)
