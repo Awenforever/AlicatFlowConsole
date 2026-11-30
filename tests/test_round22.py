@@ -31,7 +31,7 @@ class ParticleBurstTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_grains_are_released_in_bursts_of_one_to_three(self):
-        from alicat_console.ui.main_window import FlowGauge
+        from tests.legacy.widgets import FlowGauge
 
         gauge = FlowGauge()
         gauge.actual = 100.0
@@ -56,7 +56,7 @@ class ParticleBurstTests(unittest.TestCase):
         gauge.deleteLater()
 
     def test_no_particles_when_nothing_flows(self):
-        from alicat_console.ui.main_window import FlowGauge
+        from tests.legacy.widgets import FlowGauge
 
         gauge = FlowGauge()
         gauge.actual = 0.0
@@ -205,7 +205,7 @@ class CardAlertVisibilityTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def _card(self, mode: str):
-        from tests.legacy_device_card import DeviceCard
+        from tests.legacy.legacy_device_card import DeviceCard
 
         device = _device()
         card = DeviceCard(device, 0, view_mode=mode)
@@ -247,7 +247,7 @@ class DragSnapBackTests(unittest.TestCase):
 
     def test_release_restores_the_slot_geometry(self):
         from alicat_console.ui.main_window import CardBoard
-        from tests.legacy_device_card import DeviceCard
+        from tests.legacy.legacy_device_card import DeviceCard
 
         board = CardBoard("list")
         board.resize(700, 600)
@@ -279,7 +279,7 @@ class UnitConsistencyTests(unittest.TestCase):
     """List and grid must report the same unit for the same device."""
 
     def test_the_readback_wins_over_the_configured_unit(self):
-        from tests.legacy_device_card import DeviceCard
+        from tests.legacy.legacy_device_card import DeviceCard
 
         device = _device(unit="SCCM")
         card = DeviceCard(device, 0, view_mode="grid")
@@ -351,7 +351,7 @@ class GrainSpreadTests(unittest.TestCase):
     """A burst must enter the dial as separate beads, not one blob."""
 
     def test_every_grain_gets_its_own_entry_point_and_lane(self):
-        from alicat_console.ui.main_window import FlowGauge
+        from tests.legacy.widgets import FlowGauge
 
         gauge = FlowGauge()
         gauge.perfect = True

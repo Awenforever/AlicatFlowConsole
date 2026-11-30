@@ -42,7 +42,7 @@ class StatePaletteTests(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
 
         from alicat_console.app import APP_STYLE
-        from alicat_console.ui.main_window import FlowGauge
+        from tests.legacy.widgets import FlowGauge
 
         cls.app = QApplication.instance() or QApplication([])
         cls.app.setStyle("Fusion")
@@ -66,7 +66,7 @@ class WindowContainmentTests(unittest.TestCase):
         from alicat_console.app import APP_STYLE
         from alicat_console.config import load_config
         from alicat_console.models import DeviceConfig
-        from tests.legacy_device_card import DeviceCard
+        from tests.legacy.legacy_device_card import DeviceCard
 
         cls.APP = sys.modules["PySide6.QtWidgets"].QApplication.instance()
         cls.DeviceCard = DeviceCard

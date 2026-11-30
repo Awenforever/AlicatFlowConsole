@@ -57,7 +57,7 @@ class CardGeometryTests(unittest.TestCase):
         from alicat_console.app import APP_STYLE
         from alicat_console.config import load_config
         from alicat_console.models import DeviceConfig
-        from tests.legacy_device_card import DeviceCard
+        from tests.legacy.legacy_device_card import DeviceCard
 
         APP.setStyle("Fusion")
         APP.setStyleSheet(APP_STYLE)
@@ -99,7 +99,7 @@ class CardInteractionTests(unittest.TestCase):
     def setUpClass(cls):
         from alicat_console.app import APP_STYLE
         from alicat_console.models import DeviceConfig
-        from tests.legacy_device_card import DeviceCard
+        from tests.legacy.legacy_device_card import DeviceCard
 
         APP.setStyle("Fusion")
         APP.setStyleSheet(APP_STYLE)
@@ -296,7 +296,7 @@ class CardUnitTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        from tests.legacy_device_card import DeviceCard, _fmt_flow
+        from tests.legacy.legacy_device_card import DeviceCard, _fmt_flow
 
         cls.DeviceCard = DeviceCard
         cls.fmt_flow = staticmethod(_fmt_flow)
