@@ -152,6 +152,7 @@ class FastDeviceCard(QWidget):
         self._tone = "muted"
         self._alarms = ()
         self._hover = False
+        self._drag_active = False
         self._hover_progress = 0.0
         self._state = None
         self._declared_unit = ""
@@ -192,8 +193,15 @@ class FastDeviceCard(QWidget):
             lambda pos: self.source_drag_moved.emit(self.device.id, pos))
         self.source_btn.drag_finished.connect(
             lambda pos: self.source_drag_finished.emit(self.device.id, pos))
-        self.drag_handle = FastDrag(self)
-        self.drag_handle.setFixedSize(16, 18)
+        try:
+            # The board identifies grips by type; reuse its DragHandle when
+            # integrated, and fall back to the paint-only grip in isolation.
+            from .main_window import DragHandle
+
+            self.drag_handle = DragHandle(self)
+        except Exception:
+            self.drag_handle = FastDrag(self)
+            self.drag_handle.setFixedSize(16, 18)
         self.setpoint_box = FastSetpoint(self)
         self.setpoint_box.submitted.connect(
             lambda text: self.manual_setpoint_requested.emit(self.device.id, text))
@@ -464,5 +472,6 @@ class FastDeviceCard(QWidget):
     def set_ui_scale(self, *_):
         pass
 
-    def set_drag_active(self, *_):
-        pass
+    def set_drag_active(self, active):
+        self._drag_active = bool(active)
+        self.update()

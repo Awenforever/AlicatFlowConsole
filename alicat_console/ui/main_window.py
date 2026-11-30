@@ -1,4 +1,4 @@
-"""Main window: modern scientific instrument console with dynamic device mapping."""
+﻿"""Main window: modern scientific instrument console with dynamic device mapping."""
 from __future__ import annotations
 
 import copy
@@ -707,7 +707,7 @@ class CardBoard(QWidget):
             if (etype == QEvent.Type.MouseButtonPress
                     and event.button() == Qt.LeftButton):
                 card = obj.parentWidget()
-                if isinstance(card, DeviceCard):
+                if hasattr(card, "device") and hasattr(card, "set_drag_active"):
                     self._pending_drag_id = card.device.id
                     self._drag_press = event.globalPosition().toPoint()
                     obj.setCursor(Qt.ClosedHandCursor)
@@ -10022,5 +10022,6 @@ class MainWindow(QMainWindow):
         self._shutdown_daemon()
         self.session.close()
         event.accept()
+
 
 
