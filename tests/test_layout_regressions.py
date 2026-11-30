@@ -32,7 +32,7 @@ class LayoutRegressionTests(unittest.TestCase):
         cls.app = make_app()
 
     def _grid_card(self, width_cells=1.8):
-        from alicat_console.ui.main_window import DeviceCard
+        from tests.legacy_device_card import DeviceCard
 
         card = DeviceCard(DEVICE, 0, view_mode="grid")
         width = int(round(300 * width_cells))

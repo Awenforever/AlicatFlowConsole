@@ -13,7 +13,7 @@ class VelocityFitTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def _card(self, width: int, diameter: float):
-        from alicat_console.ui.main_window import DeviceCard
+        from tests.legacy_device_card import DeviceCard
 
         cfg = load_config("config.rig.json")
         device = cfg.devices[0]

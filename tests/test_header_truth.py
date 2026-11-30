@@ -66,7 +66,7 @@ class WindowContainmentTests(unittest.TestCase):
         from alicat_console.app import APP_STYLE
         from alicat_console.config import load_config
         from alicat_console.models import DeviceConfig
-        from alicat_console.ui.main_window import DeviceCard
+        from tests.legacy_device_card import DeviceCard
 
         cls.APP = sys.modules["PySide6.QtWidgets"].QApplication.instance()
         cls.DeviceCard = DeviceCard

@@ -1,6 +1,6 @@
-"""Deprecated DeviceCard retained for test comparison and env fallback."""
-from .main_window import *  # noqa: F401,F403
-from .main_window import _fmt, _nameplate_detail  # noqa: F401
+﻿"""Deprecated DeviceCard retained for test comparison and env fallback."""
+from alicat_console.ui.main_window import *  # noqa: F401,F403
+from alicat_console.ui.main_window import _fmt, _fmt_flow, _nameplate_detail  # noqa: F401
 
 
 class DeviceCard(QFrame):
@@ -985,7 +985,7 @@ class DeviceCard(QFrame):
             return
         menu = self._gas_menu
         menu.clear()
-        from ..gases import gas_names
+        from alicat_console.gases import gas_names
 
         gases = gas_names()
         if signature and signature not in gases:
@@ -1279,7 +1279,7 @@ class DeviceCard(QFrame):
 
     def _display_factor(self) -> float:
         """Declared unit / device unit, so every number on the card agrees."""
-        from ..units import conversion_factor, normalize_unit
+        from alicat_console.units import conversion_factor, normalize_unit
 
         declared = self.declared_unit()
         device_unit = normalize_unit(self.device.unit or "")
@@ -1759,3 +1759,4 @@ class DeviceCard(QFrame):
             self.telemetry.setText(
                 f"P {_fmt(state.pressure, 1)}    ·    Qv {_fmt(state.volumetric, 3)}"
             )
+

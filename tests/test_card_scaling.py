@@ -57,7 +57,7 @@ class CardScalingTests(unittest.TestCase):
         cls.app.setStyleSheet(APP_STYLE)
 
     def _card(self, scale):
-        from alicat_console.ui.main_window import DeviceCard
+        from tests.legacy_device_card import DeviceCard
 
         card = DeviceCard(DEVICE, 0, view_mode="grid")
         card.resize(300, 222)
@@ -93,7 +93,7 @@ class CardScalingTests(unittest.TestCase):
         card.deleteLater()
 
     def test_header_never_overlaps_at_any_scale(self):
-        from alicat_console.ui.main_window import DeviceCard
+        from tests.legacy_device_card import DeviceCard
 
         for scale in (1.0, 1.3, 1.6, 1.9):
             card = DeviceCard(DEVICE, 0, view_mode="grid")
@@ -132,7 +132,7 @@ class InkShareTests(unittest.TestCase):
             pressure=14.8, temperature=22.0)
 
     def _ink(self, width):
-        from alicat_console.ui.main_window import DeviceCard
+        from tests.legacy_device_card import DeviceCard
 
         card = DeviceCard(self.device, 0, view_mode="grid")
         height = int(round(width * 222 / 300))

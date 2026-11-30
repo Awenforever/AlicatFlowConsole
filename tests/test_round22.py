@@ -205,7 +205,7 @@ class CardAlertVisibilityTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def _card(self, mode: str):
-        from alicat_console.ui.main_window import DeviceCard
+        from tests.legacy_device_card import DeviceCard
 
         device = _device()
         card = DeviceCard(device, 0, view_mode=mode)
@@ -246,7 +246,8 @@ class DragSnapBackTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_release_restores_the_slot_geometry(self):
-        from alicat_console.ui.main_window import CardBoard, DeviceCard
+        from alicat_console.ui.main_window import CardBoard
+        from tests.legacy_device_card import DeviceCard
 
         board = CardBoard("list")
         board.resize(700, 600)
@@ -278,7 +279,7 @@ class UnitConsistencyTests(unittest.TestCase):
     """List and grid must report the same unit for the same device."""
 
     def test_the_readback_wins_over_the_configured_unit(self):
-        from alicat_console.ui.main_window import DeviceCard
+        from tests.legacy_device_card import DeviceCard
 
         device = _device(unit="SCCM")
         card = DeviceCard(device, 0, view_mode="grid")

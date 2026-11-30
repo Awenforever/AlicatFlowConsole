@@ -3719,21 +3719,11 @@ class MainWindow(QMainWindow):
         device = next((d for d in self._devices if d.id == device_id), None)
         if device is None:
             return None
-        if os.environ.get("ALICAT_LEGACY_CARD") != "1":
-            from .fast_card import FastDeviceCard
+        from .fast_card import FastDeviceCard
 
-            card = FastDeviceCard(
-                device, self._device_index(device_id), self._port_label(device),
-                self._available_columns, mode)
-        else:
-            from .legacy_card import DeviceCard
-
-            card = DeviceCard(
-                device, self._device_index(device_id), self._port_label(device),
-                self._available_columns, mode,
-                self.cfg.ui_gauge_tolerance_pct,
-                self.cfg.ui_trend_window_s,
-            )
+        card = FastDeviceCard(
+            device, self._device_index(device_id), self._port_label(device),
+            self._available_columns, mode)
         card.set_mapping(self._mappings.get(device_id))
         mapping = self._mappings.get(device_id)
         card._declared_unit = (getattr(mapping, "unit", "") or "") if mapping else ""
@@ -8269,9 +8259,3 @@ class MainWindow(QMainWindow):
 
 
 
-
-def __getattr__(name):
-    if name == 'DeviceCard':
-        from .legacy_card import DeviceCard as _DeviceCard
-        return _DeviceCard
-    raise AttributeError(name)

@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
 
 from alicat_console.models import DeviceConfig, DeviceSnapshot
-from alicat_console.ui.main_window import DeviceCard
+from tests.legacy_device_card import DeviceCard
 
 
 def snapshot(actual):

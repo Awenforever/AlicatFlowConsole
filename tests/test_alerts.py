@@ -93,7 +93,7 @@ class AlertBandTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from alicat_console.app import APP_STYLE
-        from alicat_console.ui.main_window import DeviceCard
+        from tests.legacy_device_card import DeviceCard
 
         APP.setStyle("Fusion")
         APP.setStyleSheet(APP_STYLE)
