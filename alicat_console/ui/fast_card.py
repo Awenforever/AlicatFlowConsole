@@ -1,7 +1,9 @@
 """Compact paint-first DeviceCard prototype (list mode first)."""
 from __future__ import annotations
 
-from PySide6.QtCore import (Qt, Signal, QSize, QEvent, Property, QRectF,
+import math
+
+from PySide6.QtCore import (Qt, Signal, QSize, QEvent, Property, QRectF, QPointF,
                             QPropertyAnimation, QEasingCurve)
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QHBoxLayout, QLineEdit, QMenu, QSizePolicy,
@@ -292,6 +294,12 @@ class FastDeviceCard(QWidget):
     def _paint_grid(self, p: QPainter) -> None:
         w = self.width()
         f = QFont(self.font())
+        try:
+            from .icons import role_icon
+            pm = role_icon(str(self.device.role or "unknown").lower(), self.color, 16).pixmap(16, 16)
+            p.drawPixmap(8, 10, pm)
+        except Exception:
+            pass
         f.setPixelSize(9)
         p.setFont(f)
         p.setPen(QColor("#667085"))
@@ -324,6 +332,9 @@ class FastDeviceCard(QWidget):
         if frac > 0:
             p.setPen(QPen(QColor(self.color), 4))
             p.drawArc(mar, int(180 * 16 * (1.0 - frac)), int(180 * 16 * frac))
+        angle = math.radians(180.0 * (1.0 - frac))
+        p.setPen(QPen(QColor("#667085"), 1.4))
+        p.drawLine(QPointF(mx, my), QPointF(mx + math.cos(angle) * (mr - 5), my - math.sin(angle) * (mr - 5)))
         p.setPen(QColor("#98A2B3")); f.setPixelSize(8); p.setFont(f)
         p.drawText(QRectF(mx - 30, my + 26, 60, 12), Qt.AlignHCenter,
                    f"{full:g} {self.device.unit}" if full else "—")
