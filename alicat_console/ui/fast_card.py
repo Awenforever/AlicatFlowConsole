@@ -1,7 +1,8 @@
 """Compact paint-first DeviceCard prototype (list mode first)."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal, QSize, QEvent
+from PySide6.QtCore import (Qt, Signal, QSize, QEvent, Property,
+                            QPropertyAnimation, QEasingCurve)
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QHBoxLayout, QLineEdit, QMenu, QSizePolicy,
                                QToolButton, QWidget)
@@ -150,6 +151,7 @@ class FastDeviceCard(QWidget):
         self._tone = "muted"
         self._alarms = ()
         self._hover = False
+        self._hover_progress = 0.0
         self._state = None
         self._declared_unit = ""
         self._applied_scale = 1.0
@@ -196,6 +198,10 @@ class FastDeviceCard(QWidget):
             lambda text: self.manual_setpoint_requested.emit(self.device.id, text))
         self.setpoint_box.editing_changed.connect(self._on_editing)
         self.setpoint_box.set_tone("ok")
+        self.setToolTip(
+            f"{self.device.label} · Unit {self.device.unit_id} · {self.port_label}"
+            f" · 满量程 {self.device.full_scale:g} {self.device.unit}")
+        self.gas_button.setToolTip("选择气体")
         for button in (self.settings_btn, self.source_btn):
             button.setStyleSheet(
                 "QToolButton { border:none; background:transparent; padding:0; }"
@@ -205,6 +211,27 @@ class FastDeviceCard(QWidget):
         self.source_btn.setContextMenuPolicy(Qt.CustomContextMenu)
         self.source_btn.customContextMenuRequested.connect(self._source_menu)
         self._place_children()
+
+    def _get_hover_progress(self) -> float:
+        return self._hover_progress
+
+    def _set_hover_progress(self, value: float) -> None:
+        self._hover_progress = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    hoverProgress = Property(float, _get_hover_progress, _set_hover_progress)
+
+    def _animate_hover(self, on: bool) -> None:
+        anim = getattr(self, "_hover_anim", None)
+        if anim is None:
+            anim = QPropertyAnimation(self, b"hoverProgress", self)
+            anim.setDuration(150)
+            anim.setEasingCurve(QEasingCurve.OutCubic)
+            self._hover_anim = anim
+        anim.stop()
+        anim.setStartValue(self._hover_progress)
+        anim.setEndValue(1.0 if on else 0.0)
+        anim.start()
 
     def _on_editing(self, editing: bool) -> None:
         self.manual_editing_changed.emit(self.device.id, bool(editing))
@@ -253,7 +280,11 @@ class FastDeviceCard(QWidget):
         path = QPainterPath()
         path.addRoundedRect(rect, 10, 10)
         p.fillPath(path, QColor("#FFFFFF"))
-        p.setPen(QPen(QColor("#84ADFF" if self._hover else "#E9EEF4"), 1.5 if self._hover else 1))
+        border = QColor("#E9EEF4")
+        if self._hover_progress > 0:
+            border = QColor("#84ADFF")
+            border.setAlphaF(0.55 + 0.45 * self._hover_progress)
+        p.setPen(QPen(border, 1 + 0.6 * self._hover_progress))
         p.drawPath(path)
         p.save()
         p.setClipPath(path)
@@ -264,6 +295,12 @@ class FastDeviceCard(QWidget):
         f.setPixelSize(11)
         p.setFont(f)
         p.setPen(QColor("#98A2B3"))
+        try:
+            from .icons import role_icon
+            pm = role_icon(str(self.device.role or "unknown").lower(), self.color, 16).pixmap(16, 16)
+            p.drawPixmap(9, 12, pm)
+        except Exception:
+            pass
         p.drawText(100, 25, f"Unit {self.device.unit_id} · {self.port_label}")
         p.drawText(12, 52, "实际流量")
         p.drawText(112, 52, "设定流量")
@@ -341,11 +378,11 @@ class FastDeviceCard(QWidget):
 
     def enterEvent(self, event):  # noqa: N802
         self._hover = True
-        self.update()
+        self._animate_hover(True)
 
     def leaveEvent(self, event):  # noqa: N802
         self._hover = False
-        self.update()
+        self._animate_hover(False)
 
     def set_unit(self, unit):
         self.unit_text = str(unit or self.unit_text); self.update()
