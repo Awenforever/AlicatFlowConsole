@@ -2849,6 +2849,53 @@ class DeviceCard(QFrame):
         self._top_row = top
         layout.addLayout(top)
 
+    def _make_meta_row(self, font_px: float, icon_px: int,
+                       temp_color: str, press_color: str, wind_color: str,
+                       sign_width: int, gap: int,
+                       outer_stretch: bool) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(3)
+        if outer_stretch:
+            row.addStretch(1)
+        temp_icon = QLabel()
+        temp_icon.setPixmap(icon("thermometer", temp_color, icon_px).pixmap(icon_px, icon_px))
+        temp_icon.setFixedSize(icon_px + 1, icon_px + 1)
+        self.temp_icon = temp_icon
+        self.temp_label = AdaptiveLabel("—")
+        self.temp_label.setStyleSheet(f"font-size:{font_px}px; color:#667085;")
+        press_icon = QLabel()
+        press_icon.setPixmap(icon("pressure", press_color, icon_px).pixmap(icon_px, icon_px))
+        press_icon.setFixedSize(icon_px + 1, icon_px + 1)
+        self.press_icon = press_icon
+        self.pressure_sign = QLabel("")
+        self.pressure_sign.setFixedWidth(sign_width)
+        self.pressure_sign.setStyleSheet(f"font-size:{font_px}px; color:#667085;")
+        self.pressure_label = AdaptiveLabel("—")
+        self.pressure_label.setStyleSheet(f"font-size:{font_px}px; color:#667085;")
+        wind_icon = QLabel()
+        wind_icon.setPixmap(icon("wind", wind_color, icon_px).pixmap(icon_px, icon_px))
+        wind_icon.setFixedSize(icon_px + 1, icon_px + 1)
+        self.wind_icon = wind_icon
+        self.velocity_label = AdaptiveLabel("—")
+        self.velocity_label.setStyleSheet(f"font-size:{font_px}px; color:#667085;")
+        row.addWidget(temp_icon)
+        row.addWidget(self.temp_label)
+        row.addSpacing(gap)
+        press_group = QHBoxLayout()
+        press_group.setContentsMargins(0, 0, 0, 0)
+        press_group.setSpacing(0)
+        press_group.addWidget(press_icon)
+        press_group.addWidget(self.pressure_sign)
+        press_group.addWidget(self.pressure_label)
+        row.addLayout(press_group)
+        row.addSpacing(gap)
+        row.addWidget(wind_icon)
+        row.addWidget(self.velocity_label)
+        if outer_stretch:
+            row.addStretch(1)
+        return row
+
     def _build_list(self) -> None:
         root = QVBoxLayout(self)
         # 4 px under the reserved strip: the blank below the content comes to
@@ -2861,51 +2908,8 @@ class DeviceCard(QFrame):
 
         # Temperature and velocity are secondary metadata: keep them in the
         # top-right so the trend chart can use the full lower body.
-        top_meta = QHBoxLayout()
-        self._meta_row = top_meta
-        top_meta.setContentsMargins(0, 0, 0, 0)
-        # Icon hugs its value (one item); items are separated by 10 px so the
-        # three readings stay visually distinct without any words.
-        top_meta.setSpacing(3)
-        temp_icon = QLabel()
-        temp_icon.setPixmap(icon("thermometer", "#EF4444", 12).pixmap(12, 12))
-        temp_icon.setFixedSize(13, 13)
-        # ElidedLabel, not QLabel: a plain QLabel reports its text width as a
-        # minimum, which pushed the panel minimum wider than the window once a
-        # third reading joined this row.
-        self.temp_label = AdaptiveLabel("—")
-        self.temp_label.setStyleSheet("font-size:11.8px; color:#667085;")
-        press_icon = QLabel()
-        press_icon.setPixmap(icon("pressure", "#7C3AED", 12).pixmap(12, 12))
-        press_icon.setFixedSize(13, 13)
-        # The sign owns a fixed slot: a gauge reading crosses zero often, and
-        # letting the sign come and go would shift every digit behind it.
-        self.pressure_sign = QLabel("")
-        self.pressure_sign.setFixedWidth(6)
-        self.pressure_sign.setStyleSheet(
-            "font-size:11.8px; color:#667085;")
-        self.pressure_label = AdaptiveLabel("—")
-        self.pressure_label.setStyleSheet("font-size:11.8px; color:#667085;")
-        wind_icon = QLabel()
-        wind_icon.setPixmap(icon("wind", "#3B82F6", 12).pixmap(12, 12))
-        wind_icon.setFixedSize(13, 13)
-        self.velocity_label = AdaptiveLabel("—")
-        self.velocity_label.setStyleSheet("font-size:11.8px; color:#667085;")
-        top_meta.addWidget(temp_icon)
-        top_meta.addWidget(self.temp_label)
-        top_meta.addSpacing(10)
-        # Icon, sign and number are one zero-spacing group: the reserved
-        # sign column must not push the number away from its icon.
-        press_group = QHBoxLayout()
-        press_group.setContentsMargins(0, 0, 0, 0)
-        press_group.setSpacing(0)
-        press_group.addWidget(press_icon)
-        press_group.addWidget(self.pressure_sign)
-        press_group.addWidget(self.pressure_label)
-        top_meta.addLayout(press_group)
-        top_meta.addSpacing(10)
-        top_meta.addWidget(wind_icon)
-        top_meta.addWidget(self.velocity_label)
+        top_meta = self._make_meta_row(
+            11.8, 12, "#EF4444", "#7C3AED", "#3B82F6", 6, 10, False)
         # Temperature/velocity sit between the identity and the buttons.
         insert_at = self._top_row.indexOf(self.settings_btn)
         if insert_at < 0:
@@ -3087,47 +3091,8 @@ class DeviceCard(QFrame):
         self._right_slot.setStyleSheet("background: transparent;")
         gauge_row.addWidget(self._right_slot, 0)
         root.addLayout(gauge_row, 1)
-        meta_row = QHBoxLayout()
-        meta_row.setContentsMargins(0, 0, 0, 0)
-        # Same rule as the list row: tight inside an item, 6 px between items.
-        meta_row.setSpacing(3)
-        temp_icon = QLabel()
-        temp_icon.setPixmap(icon("thermometer", "#98A2B3", 10).pixmap(10, 10))
-        temp_icon.setFixedSize(11, 11)
-        self.temp_icon = temp_icon
-        self.temp_label = AdaptiveLabel("—")
-        self.temp_label.setStyleSheet("font-size:9.5px; color:#667085;")
-        press_icon = QLabel()
-        press_icon.setPixmap(icon("pressure", "#98A2B3", 10).pixmap(10, 10))
-        press_icon.setFixedSize(11, 11)
-        self.press_icon = press_icon
-        self.pressure_sign = QLabel("")
-        self.pressure_sign.setFixedWidth(5)
-        self.pressure_sign.setStyleSheet(
-            "font-size:9.5px; color:#667085;")
-        self.pressure_label = AdaptiveLabel("—")
-        self.pressure_label.setStyleSheet("font-size:9.5px; color:#667085;")
-        wind_icon = QLabel()
-        wind_icon.setPixmap(icon("wind", "#98A2B3", 10).pixmap(10, 10))
-        wind_icon.setFixedSize(11, 11)
-        self.wind_icon = wind_icon
-        self.velocity_label = AdaptiveLabel("—")
-        self.velocity_label.setStyleSheet("font-size:9.5px; color:#667085;")
-        meta_row.addStretch(1)
-        meta_row.addWidget(temp_icon)
-        meta_row.addWidget(self.temp_label)
-        meta_row.addSpacing(6)
-        grid_press = QHBoxLayout()
-        grid_press.setContentsMargins(0, 0, 0, 0)
-        grid_press.setSpacing(0)
-        grid_press.addWidget(press_icon)
-        grid_press.addWidget(self.pressure_sign)
-        grid_press.addWidget(self.pressure_label)
-        meta_row.addLayout(grid_press)
-        meta_row.addSpacing(6)
-        meta_row.addWidget(wind_icon)
-        meta_row.addWidget(self.velocity_label)
-        meta_row.addStretch(1)
+        meta_row = self._make_meta_row(
+            9.5, 10, "#98A2B3", "#98A2B3", "#98A2B3", 5, 6, True)
         root.addLayout(meta_row)
         self.telemetry.setVisible(False)
 
