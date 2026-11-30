@@ -96,7 +96,7 @@ def propose_port_fix(port: PortConfig, system_ports: list[dict],
     names = {str(i.get("device", "")).strip().upper() for i in system_ports}
     if configured in names:
         return None
-    free = {n for n in names} - used
+    free = set(names) - used
     candidates = match_candidates(port, system_ports, used - {configured})
     fix = PortFix(port_id=port.id, old_port=configured,
                   reason=f"配置的 {configured} 在这台电脑上找不到")

@@ -97,7 +97,7 @@ class NativeFrameGuard:
             found.append(int(hwnd))
             return True
         proc = ENUMPROC(child_cb)
-        for hwnd in list(found):
+        for hwnd in found:
             user32.EnumChildWindows(hwnd, proc, 0)
         return found
 
