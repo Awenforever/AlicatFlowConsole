@@ -1,7 +1,7 @@
 """Compact paint-first DeviceCard prototype (list mode first)."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal, QSize
+from PySide6.QtCore import Qt, Signal, QSize, QEvent
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QHBoxLayout, QLineEdit, QMenu, QSizePolicy,
                                QToolButton, QWidget)
@@ -23,8 +23,17 @@ class FastSetpoint(QWidget):
         self.input.setFixedHeight(22)
         self.input.setText("0.000")
         self.input.returnPressed.connect(self._submit)
+        self.input.installEventFilter(self)
         self.input.editingFinished.connect(lambda: self.editing_changed.emit(False))
         self.setFixedSize(72, 24)
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        if obj is self.input:
+            if event.type() == QEvent.FocusIn:
+                self.editing_changed.emit(True)
+            elif event.type() == QEvent.FocusOut:
+                self.editing_changed.emit(False)
+        return False
 
     def resizeEvent(self, event):  # noqa: N802
         self.input.setGeometry(0, 1, self.width(), 22)
@@ -47,6 +56,52 @@ class FastSetpoint(QWidget):
 
     def set_enabled(self, enabled: bool):
         self.input.setEnabled(enabled)
+
+
+class FastSourceButton(QToolButton):
+    drag_started = Signal()
+    drag_moved = Signal(object)
+    drag_finished = Signal(object)
+    activated = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._press = None
+        self._dragging = False
+
+    def mousePressEvent(self, event):  # noqa: N802
+        if event.button() != Qt.LeftButton:
+            super().mousePressEvent(event); return
+        self._press = event.globalPosition().toPoint()
+        self._dragging = False
+        self.setDown(True)
+        self.grabMouse()
+        event.accept()
+
+    def mouseMoveEvent(self, event):  # noqa: N802
+        if not self.isDown() or self._press is None:
+            super().mouseMoveEvent(event); return
+        pos = event.globalPosition().toPoint()
+        if not self._dragging:
+            if (pos - self._press).manhattanLength() < 5:
+                event.accept(); return
+            self._dragging = True
+            self.drag_started.emit()
+        self.drag_moved.emit(pos)
+        event.accept()
+
+    def mouseReleaseEvent(self, event):  # noqa: N802
+        if not self.isDown():
+            super().mouseReleaseEvent(event); return
+        self.setDown(False)
+        self.releaseMouse()
+        pos = event.globalPosition().toPoint()
+        if self._dragging:
+            self._dragging = False
+            self.drag_finished.emit(pos)
+        else:
+            self.activated.emit()
+        event.accept()
 
 
 class FastDrag(QWidget):
@@ -122,17 +177,24 @@ class FastDeviceCard(QWidget):
         self.settings_btn.setAutoRaise(True)
         self.settings_btn.clicked.connect(
             lambda: self.configure_requested.emit(self.device.id))
-        self.source_btn = QToolButton(self)
+        self.source_btn = FastSourceButton(self)
         self.source_btn.setIcon(icon("table", "#667085", 14))
         self.source_btn.setIconSize(QSize(14, 14))
         self.source_btn.setAutoRaise(True)
-        self.source_btn.clicked.connect(
+        self.source_btn.activated.connect(
             lambda: self.source_pick_requested.emit(self.device.id))
+        self.source_btn.drag_started.connect(
+            lambda: self.source_drag_started.emit(self.device.id))
+        self.source_btn.drag_moved.connect(
+            lambda pos: self.source_drag_moved.emit(self.device.id, pos))
+        self.source_btn.drag_finished.connect(
+            lambda pos: self.source_drag_finished.emit(self.device.id, pos))
         self.drag_handle = FastDrag(self)
         self.drag_handle.setFixedSize(16, 18)
         self.setpoint_box = FastSetpoint(self)
         self.setpoint_box.submitted.connect(
             lambda text: self.manual_setpoint_requested.emit(self.device.id, text))
+        self.setpoint_box.editing_changed.connect(self._on_editing)
         self.setpoint_box.set_tone("ok")
         for button in (self.settings_btn, self.source_btn):
             button.setStyleSheet(
@@ -140,7 +202,20 @@ class FastDeviceCard(QWidget):
                 "QToolButton:hover { background:#F2F4F7; border-radius:5px; }")
         self.settings_btn.setToolTip("设备设置")
         self.source_btn.setToolTip("选择来源列")
+        self.source_btn.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.source_btn.customContextMenuRequested.connect(self._source_menu)
         self._place_children()
+
+    def _on_editing(self, editing: bool) -> None:
+        self.manual_editing_changed.emit(self.device.id, bool(editing))
+
+    def _source_menu(self, pos) -> None:
+        menu = QMenu(self)
+        pick = menu.addAction("选择来源列…")
+        pick.triggered.connect(lambda: self.source_pick_requested.emit(self.device.id))
+        unbind = menu.addAction("解除来源绑定")
+        unbind.triggered.connect(lambda: self.unbind_requested.emit(self.device.id))
+        menu.exec(self.source_btn.mapToGlobal(pos))
 
     def _place_children(self):
         w = self.width()
@@ -178,7 +253,7 @@ class FastDeviceCard(QWidget):
         path = QPainterPath()
         path.addRoundedRect(rect, 10, 10)
         p.fillPath(path, QColor("#FFFFFF"))
-        p.setPen(QPen(QColor("#E9EEF4"), 1))
+        p.setPen(QPen(QColor("#84ADFF" if self._hover else "#E9EEF4"), 1.5 if self._hover else 1))
         p.drawPath(path)
         p.save()
         p.setClipPath(path)
