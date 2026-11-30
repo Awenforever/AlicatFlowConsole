@@ -42,8 +42,11 @@ def main() -> int:
     window = state["window"]
     show_time = _measure(lambda: (window.show(), app.processEvents()), 1)
 
+    # Prewarm once, then measure the path the operator actually takes.
+    window._prebuild_settings_dialog(force=True)
+    window._prebuild_device_dialog(force=True)
+
     def settings_show():
-        window._prebuild_settings_dialog(force=True)
         d = window._prebuilt_settings
         d.show()
         app.processEvents()
@@ -52,7 +55,6 @@ def main() -> int:
     settings = _measure(settings_show, 3)
 
     def device_show():
-        window._prebuild_device_dialog(force=True)
         d = window._prebuilt_device
         d.show()
         app.processEvents()

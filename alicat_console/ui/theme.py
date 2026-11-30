@@ -5,6 +5,7 @@ quiet white surfaces, a cool grey workbench and one blue accent.  Red remains
 reserved for alarms and never becomes a device identity colour.
 """
 from __future__ import annotations
+from functools import lru_cache
 
 from PySide6.QtGui import QColor
 
@@ -74,6 +75,7 @@ def dim_color(hex_color: str, amount: float = 0.42) -> str:
     return color.name()
 
 
+@lru_cache(maxsize=64)
 def card_style(color: str, editing: bool = False) -> str:
     # The device colour lives in the animated side bar (CardBorder), not in
     # the frame: the bar doubles as the link-state indicator.

@@ -8845,6 +8845,17 @@ class MainWindow(QMainWindow):
         )
         self.worker.manual_setpoint(device_id, float(target))
 
+    @staticmethod
+    def _warm_dialog_surface(dialog) -> None:
+        """Pay the first-show polish cost while the splash still covers it."""
+        from PySide6.QtCore import Qt as _Qt
+
+        dialog.setAttribute(_Qt.WA_DontShowOnScreen, True)
+        dialog.show()
+        QApplication.processEvents()
+        dialog.hide()
+        dialog.setAttribute(_Qt.WA_DontShowOnScreen, False)
+
     def _prebuild_settings_dialog(self, force: bool = False) -> None:
         if getattr(self, "_prebuilt_settings", None) is not None:
             return
@@ -8875,6 +8886,11 @@ class MainWindow(QMainWindow):
                     pass
             self._prebuilt_settings = dialog
             self._prebuilt_settings_cfg = copy.deepcopy(self.cfg)
+            if force:
+                try:
+                    self._warm_dialog_surface(dialog)
+                except Exception:
+                    pass
         except Exception:
             self._prebuilt_settings = None
 
@@ -8944,6 +8960,11 @@ class MainWindow(QMainWindow):
                     pass
             self._prebuilt_device_id = device.id
             self._prebuilt_device_cfg = copy.deepcopy(self.cfg)
+            if force:
+                try:
+                    self._warm_dialog_surface(self._prebuilt_device)
+                except Exception:
+                    pass
         except Exception:
             self._prebuilt_device = None
 

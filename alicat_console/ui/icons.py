@@ -6,6 +6,7 @@ device-role glyphs crisp on high-DPI displays and avoid emoji-font drift.
 from __future__ import annotations
 
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -438,6 +439,7 @@ def role_icon(role: str, color: str, size: int = 18) -> QIcon:
     return icon(name, color, size)
 
 
+@lru_cache(maxsize=32)
 def alicat_mark_pixmap(size: int = 26) -> QPixmap:
     """Official Alicat mark, bundled as a small transparent PNG."""
     candidates = []
@@ -462,6 +464,7 @@ def alicat_mark_pixmap(size: int = 26) -> QPixmap:
     return icon("fuel", "#E31B23", size).pixmap(size, size)
 
 
+@lru_cache(maxsize=32)
 def alicat_mark_icon(size: int = 32) -> QIcon:
     """One icon with every size Windows/taskbar asks for.
 
