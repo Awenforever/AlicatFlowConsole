@@ -1,7 +1,7 @@
 """Compact paint-first DeviceCard prototype (list mode first)."""
 from __future__ import annotations
 
-from PySide6.QtCore import (Qt, Signal, QSize, QEvent, Property,
+from PySide6.QtCore import (Qt, Signal, QSize, QEvent, Property, QRectF,
                             QPropertyAnimation, QEasingCurve)
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QHBoxLayout, QLineEdit, QMenu, QSizePolicy,
@@ -142,6 +142,7 @@ class FastDeviceCard(QWidget):
         self.view_mode = view_mode
         self.is_grid = view_mode == "grid"
         self.actual_text = "—"
+        self._actual_value = None
         self.setpoint_text = "0.000"
         self.unit_text = device.unit or "sccm"
         self.status_text = "离线"
@@ -158,7 +159,7 @@ class FastDeviceCard(QWidget):
         self.setObjectName("deviceCard")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setAttribute(Qt.WA_Hover, True)
-        self.setFixedHeight(116)
+        self.setFixedHeight(116 if not self.is_grid else 165)
 
         self.gas_button = QToolButton(self)
         self.gas_button.setText(device.gas or "气体")
@@ -246,17 +247,24 @@ class FastDeviceCard(QWidget):
 
     def _place_children(self):
         w = self.width()
-        self.gas_button.setGeometry(28, 6, 64, 26)
-        self.settings_btn.setGeometry(w - 74, 8, 22, 22)
-        self.source_btn.setGeometry(w - 50, 8, 22, 22)
-        self.drag_handle.setGeometry(w - 24, 8, 16, 18)
-        self.setpoint_box.setGeometry(132, 52, 72, 24)
+        if self.is_grid:
+            self.gas_button.setGeometry(28, 4, 64, 26)
+            self.settings_btn.setGeometry(w - 74, 8, 22, 22)
+            self.source_btn.setGeometry(w - 50, 8, 22, 22)
+            self.drag_handle.setGeometry(w - 24, 8, 16, 18)
+            self.setpoint_box.setGeometry(58, 28, 70, 24)
+        else:
+            self.gas_button.setGeometry(28, 6, 64, 26)
+            self.settings_btn.setGeometry(w - 74, 8, 22, 22)
+            self.source_btn.setGeometry(w - 50, 8, 22, 22)
+            self.drag_handle.setGeometry(w - 24, 8, 16, 18)
+            self.setpoint_box.setGeometry(132, 52, 72, 24)
 
     def resizeEvent(self, event):  # noqa: N802
         self._place_children()
 
     def sizeHint(self):  # noqa: N802
-        return QSize(599, 116)
+        return QSize(599 if not self.is_grid else 223, 165 if self.is_grid else 116)
 
     def _populate_gas_menu(self):
         if self._gas_menu.actions():
@@ -272,6 +280,54 @@ class FastDeviceCard(QWidget):
             action.setChecked(gas == current)
             action.triggered.connect(
                 lambda _=False, g=gas: self.gas_change_requested.emit(self.device.id, g))
+
+    def _paint_grid(self, p: QPainter) -> None:
+        w = self.width()
+        f = QFont(self.font())
+        f.setPixelSize(9)
+        p.setFont(f)
+        p.setPen(QColor("#667085"))
+        p.drawText(10, 42, "设定")
+        p.setPen(QColor("#98A2B3"))
+        p.drawText(100, 22, f"Unit {self.device.unit_id}")
+        # full-scale arc
+        cx, cy, radius = 98, 124, 64
+        arc = QRectF(cx - radius, cy - radius, radius * 2, radius * 2)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor("#EEF2F7"), 11, Qt.SolidLine, Qt.RoundCap))
+        p.drawArc(arc, 0, 180 * 16)
+        full = float(self.device.full_scale or 0)
+        frac = 0.0
+        if full > 0 and self._actual_value is not None:
+            frac = max(0.0, min(1.0, abs(float(self._actual_value)) / full))
+        if frac > 0:
+            p.setPen(QPen(QColor(self.color), 11, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(arc, int(180 * 16 * (1.0 - frac)), int(180 * 16 * frac))
+        p.setPen(QColor(self.color))
+        f.setPixelSize(22); f.setBold(True); p.setFont(f)
+        p.drawText(QRectF(20, 92, 156, 30), Qt.AlignHCenter | Qt.AlignVCenter,
+                   self.actual_text)
+        p.setPen(QColor("#667085")); f.setPixelSize(10); f.setBold(False); p.setFont(f)
+        p.drawText(QRectF(20, 122, 156, 16), Qt.AlignHCenter, self.unit_text)
+        # mini full-scale dial
+        mx, my, mr = w - 38, 100, 22
+        mar = QRectF(mx - mr, my - mr, mr * 2, mr * 2)
+        p.setPen(QPen(QColor("#EEF2F7"), 4)); p.drawArc(mar, 0, 180 * 16)
+        if frac > 0:
+            p.setPen(QPen(QColor(self.color), 4))
+            p.drawArc(mar, int(180 * 16 * (1.0 - frac)), int(180 * 16 * frac))
+        p.setPen(QColor("#98A2B3")); f.setPixelSize(8); p.setFont(f)
+        p.drawText(QRectF(mx - 28, my + 14, 56, 12), Qt.AlignHCenter,
+                   f"{full:g} {self.device.unit}" if full else "—")
+        # bottom metrics
+        p.setPen(QColor("#667085")); f.setPixelSize(8.5); p.setFont(f)
+        p.drawText(8, 158, f"温度 {self.temp_text}")
+        p.drawText(74, 158, f"压力 {self.pressure_text}")
+        p.drawText(140, 158, f"流速 {self.velocity_text}")
+        if self._alarms:
+            p.fillRect(6, 146, w - 12, 12, QColor("#FEF3E2"))
+            p.setPen(QColor("#B54708"))
+            p.drawText(9, 155, " · ".join(self._alarms)[:40])
 
     def paintEvent(self, event):  # noqa: N802
         p = QPainter(self)
@@ -290,6 +346,11 @@ class FastDeviceCard(QWidget):
         p.setClipPath(path)
         p.fillRect(rect.left(), rect.top(), 4, rect.height(), QColor(self.color))
         p.restore()
+
+        if self.is_grid:
+            self._paint_grid(p)
+            p.end()
+            return
 
         f = QFont(self.font())
         f.setPixelSize(11)
@@ -356,6 +417,7 @@ class FastDeviceCard(QWidget):
         self._state = state
         self.status_text = state.status_text or self.status_text
         self.actual_text = "—" if state.actual is None else f"{state.actual:.3f}"
+        self._actual_value = state.actual
         self.unit_text = self.device.unit or self.unit_text
         self.temp_text = "—" if state.temperature is None else f"{state.temperature:.1f} °C"
         self.pressure_text = "—" if state.pressure is None else f"{state.pressure:.1f} kPa"
@@ -396,8 +458,8 @@ class FastDeviceCard(QWidget):
     def set_source_pick(self, *_):
         pass
 
-    def set_grid_height(self, *_):
-        pass
+    def set_grid_height(self, height):
+        self.setFixedHeight(int(height))
 
     def set_ui_scale(self, *_):
         pass
