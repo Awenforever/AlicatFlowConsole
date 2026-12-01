@@ -1299,6 +1299,140 @@ class DeviceHeaderView(QHeaderView):
         painter.restore()
 
 
+def _action(owner, text, glyph, color=None, slot=None, *, checkable=False,
+            checked=False, tip=None, status_tip=None):
+    act = QAction(text, owner)
+    act.setIcon(icon(glyph, color) if color else icon(glyph))
+    act.setCheckable(checkable)
+    act.setChecked(checked)
+    act.setToolTip(tip or act.toolTip())
+    act.setStatusTip(status_tip or act.statusTip())
+    if slot is not None:
+        (act.toggled if checkable else act.triggered).connect(slot)
+    return act
+
+def _quiet_tool(object_name, glyph, tooltip, *, checkable=False):
+    btn = QToolButton()
+    btn.setObjectName(object_name)
+    btn.setCheckable(checkable)
+    btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
+    btn.setIcon(icon(glyph, "#475467", 16))
+    btn.setIconSize(QSize(16, 16))
+    btn.setAutoRaise(True)
+    btn.setFixedSize(24, 24)
+    btn.setToolTip(tooltip)
+    selector = "QToolButton" if object_name == "quietButton" else f"QToolButton#{object_name}"
+    background = "" if object_name == "quietButton" else " background:transparent;"
+    qss = (f"{selector} {{ border:none; padding:0; margin:0;{background} }}"
+           f"{selector}:hover {{ background:#F2F4F7; border-radius:4px; }}")
+    if checkable:
+        qss += f"{selector}:checked {{ background:#EAF2FF; border-radius:4px; }}"
+    btn.setStyleSheet(qss)
+    return btn
+
+def _splitter(orientation):
+    split = QSplitter(orientation)
+    split.setChildrenCollapsible(False)
+    split.setHandleWidth(6)
+    split.setOpaqueResize(True)
+    split.setStyleSheet("QSplitter::handle { background: transparent; }"
+                        "QSplitter::handle:hover { background: #DBEAFE; }")
+    return split
+
+def _timer(owner, interval, slot, *, single_shot=True, start=False):
+    timer = QTimer(owner)
+    timer.setSingleShot(single_shot)
+    timer.setInterval(interval)
+    timer.timeout.connect(slot)
+    if start:
+        timer.start()
+    return timer
+
+def _button(text, glyph=None, color="#475467", *, object_name=None, tip=None,
+            checkable=False, slot=None):
+    btn = QPushButton(text)
+    if glyph:
+        btn.setIcon(icon(glyph, color, 14))
+    if object_name:
+        btn.setObjectName(object_name)
+    if tip:
+        btn.setToolTip(tip)
+    btn.setCheckable(checkable)
+    if slot is not None:
+        btn.clicked.connect(slot)
+    return btn
+
+def _combo(items, signal_name, slot):
+    combo = _FlatCombo()
+    combo.setObjectName("deviceFilter")
+    for item in items:
+        combo.addItem(item)
+    getattr(combo, signal_name).connect(slot)
+    return combo
+
+def _bar_qss(margin, minimum):
+    return ("QScrollBar:vertical { background:transparent; width:8px;"
+            f" margin:{margin}; }}"
+            "QScrollBar::handle:vertical { background:#CBD5E1;"
+            f" border-radius:4px; min-height:{minimum}px; }}"
+            "QScrollBar::handle:vertical:hover { background:#94A3B8; }"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
+            " height:0; }")
+
+def _style_table(table, header, delegate, owner):
+    table.setHorizontalHeader(header)
+    table.setItemDelegate(delegate)
+    table.verticalHeader().setVisible(False)
+    table.setSelectionBehavior(QTableWidget.SelectRows)
+    table.setSelectionMode(QTableWidget.SingleSelection)
+    table.setEditTriggers(QAbstractItemView.DoubleClicked)
+    table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+    table.viewport().setMouseTracking(True)
+    table.viewport().installEventFilter(owner)
+    table.horizontalHeader().setMouseTracking(True)
+    table.horizontalHeader().viewport().installEventFilter(owner)
+    table.setFrameShape(QFrame.NoFrame)
+    table.setAlternatingRowColors(False)
+    table.setShowGrid(False)
+    use_rounded_scrollbars(table)
+    table.verticalHeader().setDefaultSectionSize(27)
+    table.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
+    table.viewport().setStyleSheet("background:#FFFFFF;")
+    table.horizontalHeader().setFixedHeight(52)
+    table.setStyleSheet(
+        "QTableWidget { border:none; background:#FFFFFF;"
+        " gridline-color:transparent; selection-background-color:#EEF1FF;"
+        " selection-color:#101828; }"
+        "QTableWidget::item { border:none; padding:4px 9px; }"
+        "QHeaderView::section { background:#FFFFFF; border:none;"
+        " padding:4px 9px; color:#101828; font-weight:600; }"
+        "QAbstractScrollArea::corner { background:#FFFFFF; border:none; }"
+        + _bar_qss("4px 1px", 28))
+    table.horizontalHeader().setStyleSheet(
+        "QHeaderView::section { border:none; background:transparent; }")
+    table.verticalScrollBar().setStyleSheet(_bar_qss("3px 1px", 26))
+
+def _style_scroll(scroll):
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.NoFrame)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    use_rounded_scrollbars(scroll)
+    scroll.viewport().setStyleSheet("background: transparent;")
+    scroll.setStyleSheet(
+        "QScrollArea { background: transparent; border: none; }"
+        "QScrollBar:vertical { background: transparent; width: 7px; margin: 0; }"
+        "QScrollBar::handle:vertical { background: #CBD5E1;"
+        " border-radius: 3px; min-height: 24px; }"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }")
+
+def _shortcuts(owner, pairs):
+    items = [QShortcut(QKeySequence(key), owner) for key, _ in pairs]
+    for shortcut, (_, slot) in zip(items, pairs):
+        shortcut.setContext(Qt.ApplicationShortcut)
+        shortcut.activated.connect(slot)
+    return items, [s for (key, _), s in zip(pairs, items) if key != "F12"]
+
+
 class MainWindow(QMainWindow):
     def __init__(self, cfg: AppConfig, demo: bool = False,
                  excel_path: str | None = None, read_only: bool = False,
@@ -1622,8 +1756,6 @@ class MainWindow(QMainWindow):
         handle.startSystemResize(edges)
         return True
 
-    @staticmethod
-
     def moveEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().moveEvent(event)
         if getattr(self, "_title_bar", None) is not None:
@@ -1635,74 +1767,43 @@ class MainWindow(QMainWindow):
             self._sync_window_chrome()
 
     def _build_ui(self) -> None:
-        toolbar = QToolBar("主工具栏", self)
+        self.toolbar = toolbar = QToolBar("主工具栏", self)
         toolbar.setObjectName("mainToolbar")
         toolbar.setMovable(False)
         toolbar.setIconSize(QSize(18, 18))
         if toolbar.layout() is not None:
-            # Measured on the rig: the panel border sits at x=20, so the
-            # margin plus the lead spacer below add up to the same column.
             toolbar.layout().setContentsMargins(0, 4, 10, 4)
         toolbar.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.addToolBar(Qt.TopToolBarArea, toolbar)
-        # Pinned after addToolBar: adding it to a QMainWindow re-negotiates
-        # the size constraints and cleared the fixed height.  46 px instead of
-        # 36: the operator asked for a taller menu bar on 2026-11-19.
         toolbar.setFixedHeight(46)
-        self.toolbar = toolbar
-        # Qt turns QToolBar padding into equal margins on all four sides, so the
-        # horizontal inset is a spacer widget instead of a stylesheet value.
         lead = QWidget(toolbar)
-        # The button frame starts at x=6 so its icon lands on x=18, the
-        # visible left border of the panel below it (the frame carries its own
-        # padding, which is why the widget edge is not the visual edge).
         lead.setFixedWidth(0)
         toolbar.addWidget(lead)
 
-        self.action_open = QAction("打开 Excel", self)
-        self.action_open.setIcon(icon("excel", "#15803D"))
-        self.action_open.triggered.connect(self.choose_excel)
-        self.action_reload = QAction("重新加载", self)
-        self.action_reload.setIcon(icon("reload", "#2563EB"))
-        self.action_reload.triggered.connect(self.reload_excel)
-        self.action_scan = QAction("扫描设备", self)
-        self.action_scan.setIcon(icon("scan", "#2563EB"))
-        self.action_scan.triggered.connect(self.scan_devices)
-        self.action_settings = QAction("全局设置", self)
-        self.action_settings.setIcon(icon("sliders", "#475467"))
-        self.action_settings.setToolTip("串口、Excel、安全、显示、运行（应用级设置）")
-        self.action_settings.setStatusTip("打开全局设置")
-        self.action_settings.triggered.connect(self.open_settings)
-        self.action_diag = QAction("诊断", self)
-        self.action_diag.setIcon(icon("diagnostics", "#0E7490"))
-        self.action_diag.triggered.connect(self.open_diagnostics)
-        self.action_demo = QAction("演示模式", self)
-        self.action_demo.setCheckable(True)
-        self.action_demo.setIcon(icon("demo"))
-        self.action_demo.setChecked(self.demo)
-        self.action_demo.toggled.connect(self.set_demo_mode)
-        self.action_readonly = QAction("只读模式", self)
-        self.action_readonly.setCheckable(True)
-        self.action_readonly.setIcon(icon("readonly"))
-        self.action_readonly.setChecked(self.read_only)
-        self.action_readonly.toggled.connect(self.set_read_only_mode)
-        self.action_help = QAction("帮助", self)
-        self.action_help.setIcon(icon("help"))
-        self.action_help.triggered.connect(self.show_help)
-        self.action_about = QAction("关于", self)
-        self.action_about.setIcon(icon("about"))
-        self.action_about.triggered.connect(self.show_about)
-        for a in (self.action_open, self.action_reload):
-            toolbar.addAction(a)
-        toolbar.addSeparator()
-        for a in (self.action_scan, self.action_settings, self.action_diag):
-            toolbar.addAction(a)
-        toolbar.addSeparator()
-        toolbar.addAction(self.action_demo)
-        toolbar.addAction(self.action_readonly)
-        toolbar.addSeparator()
-        toolbar.addAction(self.action_help)
-        toolbar.addAction(self.action_about)
+        for attr, text, glyph, color, slot, opts in (
+            ("action_open", "打开 Excel", "excel", "#15803D", self.choose_excel, {}),
+            ("action_reload", "重新加载", "reload", "#2563EB", self.reload_excel, {}),
+            ("action_scan", "扫描设备", "scan", "#2563EB", self.scan_devices, {}),
+            ("action_settings", "全局设置", "sliders", "#475467", self.open_settings,
+             {"tip": "串口、Excel、安全、显示、运行（应用级设置）",
+              "status_tip": "打开全局设置"}),
+            ("action_diag", "诊断", "diagnostics", "#0E7490", self.open_diagnostics, {}),
+            ("action_demo", "演示模式", "demo", None, self.set_demo_mode,
+             {"checkable": True, "checked": self.demo}),
+            ("action_readonly", "只读模式", "readonly", None, self.set_read_only_mode,
+             {"checkable": True, "checked": self.read_only}),
+            ("action_help", "帮助", "help", None, self.show_help, {}),
+            ("action_about", "关于", "about", None, self.show_about, {}),
+        ):
+            setattr(self, attr, _action(self, text, glyph, color, slot, **opts))
+        for action in (self.action_open, self.action_reload, None,
+                       self.action_scan, self.action_settings, self.action_diag,
+                       None, self.action_demo, self.action_readonly, None,
+                       self.action_help, self.action_about):
+            if action is None:
+                toolbar.addSeparator()
+            else:
+                toolbar.addAction(action)
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         toolbar.addWidget(spacer)
@@ -1714,155 +1815,47 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(16, 8, 16, 8)
         outer.setSpacing(8)
 
-        split = QSplitter(Qt.Horizontal)
-        split.setChildrenCollapsible(False)
-        split.setHandleWidth(6)
-        split.setOpaqueResize(True)
-        split.setStyleSheet(
-            "QSplitter::handle { background: transparent; }"
-            "QSplitter::handle:hover { background: #DBEAFE; }"
-        )
-        self.main_split = split
-        # One flag for the whole drag: while it is set the board only resizes
-        # its cells instead of rebuilding the grid on every mouse move.
+        self.main_split = split = _splitter(Qt.Horizontal)
 
         left_panel = QFrame()
         left_panel.setObjectName("sectionPanel")
         ll = QVBoxLayout(left_panel)
         ll.setContentsMargins(12, 10, 12, 10)
         ll.setSpacing(6)
-        self.condition_header = SectionHeader(
-            "实验工况表", "", "table"
-        )
+        self.condition_header = SectionHeader("实验工况表", "", "table")
         self.progress_label = QLabel("0 / 0")
         self.progress_label.setObjectName("sectionCount")
         self.condition_header.trailing.addWidget(self.progress_label)
-        self.column_btn = QToolButton()
-        self.column_btn.setText("")
-        self.column_btn.setObjectName("quietButton")
-        self.column_btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
-        self.column_btn.setIcon(icon("eye", "#475467", 16))
-        self.column_btn.setIconSize(QSize(16, 16))
-        self.column_btn.setAutoRaise(True)
-        self.column_btn.setFixedSize(24, 24)
-        self.column_btn.setStyleSheet(
-            "QToolButton { border:none; padding:0; margin:0; }"
-            "QToolButton:hover { background:#F2F4F7; border-radius:4px; }"
-        )
-        self.column_btn.setToolTip("显示列")
+        self.column_btn = _quiet_tool("quietButton", "eye", "显示列")
         self.column_btn.clicked.connect(self._reopen_import_preview)
         self.condition_header.trailing.addWidget(self.column_btn)
-        self.link_btn = QToolButton()
-        self.link_btn.setText("")
-        self.link_btn.setObjectName("linkButton")
-        self.link_btn.setCheckable(True)
-        self.link_btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
-        self.link_btn.setIcon(icon("link", "#475467", 16))
-        self.link_btn.setIconSize(QSize(16, 16))
-        self.link_btn.setAutoRaise(True)
-        self.link_btn.setFixedSize(24, 24)
-        self.link_btn.setToolTip("链接 Excel")
-        self.link_btn.setStyleSheet(
-            "QToolButton#linkButton { border:none; padding:0; margin:0;"
-            " background:transparent; }"
-            "QToolButton#linkButton:hover { background:#F2F4F7;"
-            " border-radius:4px; }"
-            "QToolButton#linkButton:checked { background:#EAF2FF;"
-            " border-radius:4px; }"
-        )
+        self.link_btn = _quiet_tool("linkButton", "link", "链接 Excel", checkable=True)
         self.link_btn.toggled.connect(self.toggle_source_link)
         self.condition_header.trailing.addWidget(self.link_btn)
-        self.locate_btn = QToolButton()
-        self.locate_btn.setText("")
-        self.locate_btn.setObjectName("locateButton")
-        self.locate_btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
-        self.locate_btn.setIcon(icon("locate", "#475467", 16))
-        self.locate_btn.setIconSize(QSize(16, 16))
-        self.locate_btn.setAutoRaise(True)
-        self.locate_btn.setFixedSize(24, 24)
-        self.locate_btn.setToolTip("定位当前工况")
-        self.locate_btn.setStyleSheet(
-            "QToolButton#locateButton { border:none; padding:0; margin:0;"
-            " background:transparent; }"
-            "QToolButton#locateButton:hover { background:#F2F4F7;"
-            " border-radius:4px; }"
-        )
+        self.locate_btn = _quiet_tool("locateButton", "locate", "定位当前工况")
         self.locate_btn.clicked.connect(self._locate_current)
         self.condition_header.trailing.addWidget(self.locate_btn)
         ll.addWidget(self.condition_header)
 
         self.table = QTableWidget(0, 0)
         header = DeviceHeaderView(self.table)
-        self.table.setHorizontalHeader(header)
-        header.hoverSection.connect(self._set_pick_hover)
         delegate = DeviceCellDelegate(self.table)
-        self.table.setItemDelegate(delegate)
+        _style_table(self.table, header, delegate, self)
+        header.hoverSection.connect(self._set_pick_hover)
         delegate.editingStarted.connect(lambda: self._on_table_edit_state(True))
         delegate.editingFinished.connect(lambda: self._on_table_edit_state(False))
-        self.table.verticalHeader().setVisible(False)
-        self.table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.table.setSelectionMode(QTableWidget.SingleSelection)
-        self.table.setEditTriggers(QAbstractItemView.DoubleClicked)
-        self.table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
-        self.table.viewport().setMouseTracking(True)
-        self.table.viewport().installEventFilter(self)
-        self.table.horizontalHeader().setMouseTracking(True)
-        self.table.horizontalHeader().viewport().installEventFilter(self)
-        self.table.setFrameShape(QFrame.NoFrame)
-        self.table.setAlternatingRowColors(False)
-        self.table.setShowGrid(False)
-        use_rounded_scrollbars(self.table)
-
-        # No tooltip on the table itself: hovering its blank area popped a hint
-        # even when no workbook was loaded.  Cells carry their own tooltips.
-        self.table_empty = QLabel("尚未导入 Excel\n点击“打开 Excel”选择文件",
-                                  self.table.viewport())
+        self.table_empty = QLabel("尚未导入 Excel\n点击“打开 Excel”选择文件", self.table.viewport())
         self.table_empty.setAlignment(Qt.AlignCenter)
         self.table_empty.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.table_empty.setStyleSheet(
-            "background:transparent; color:#98A2B3; font-size:12px;"
-        )
+        self.table_empty.setStyleSheet("background:transparent; color:#98A2B3; font-size:12px;")
         self.table_empty.hide()
-        self.table.verticalHeader().setDefaultSectionSize(27)
-        # Fixed row heights: resizing the panel otherwise re-measures all 318
-        # rows on every splitter tick, which is what made the drag stutter.
-        self.table.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
-        self.table.viewport().setStyleSheet("background:#FFFFFF;")
-        self.table.horizontalHeader().setFixedHeight(52)
         self.table.cellClicked.connect(self._on_cell_clicked)
         self.table.cellDoubleClicked.connect(self._on_cell_double_clicked)
         self.table.itemChanged.connect(self._on_source_item_changed)
         self.table.horizontalHeader().sectionClicked.connect(self._on_header_clicked)
-        self.table.setStyleSheet(
-            "QTableWidget { border:none; background:#FFFFFF;"
-            " gridline-color:transparent; selection-background-color:#EEF1FF;"
-            " selection-color:#101828; }"
-            "QTableWidget::item { border:none; padding:4px 9px; }"
-            "QHeaderView::section { background:#FFFFFF; border:none;"
-            " padding:4px 9px; color:#101828; font-weight:600; }"
-            "QAbstractScrollArea::corner { background:#FFFFFF; border:none; }"
-            "QScrollBar:vertical { background:transparent; width:8px;"
-            " margin:4px 1px; }"
-            "QScrollBar::handle:vertical { background:#CBD5E1;"
-            " border-radius:4px; min-height:28px; }"
-            "QScrollBar::handle:vertical:hover { background:#94A3B8; }"
-            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
-            " height:0; }"
-        )
         self._shift_wheel = ShiftWheelFilter(self.table)
         self.table.viewport().installEventFilter(self._shift_wheel)
-        self.table.horizontalHeader().setStyleSheet(
-            "QHeaderView::section { border:none; background:transparent; }"
-        )
-        self.table.verticalScrollBar().setStyleSheet(
-            "QScrollBar:vertical { background:transparent; width:8px;"
-            " margin:3px 1px; }"
-            "QScrollBar::handle:vertical { background:#CBD5E1;"
-            " border-radius:4px; min-height:26px; }"
-            "QScrollBar::handle:vertical:hover { background:#94A3B8; }"
-            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
-            " height:0; }"
-        )
+
         self.sheet_rail = SheetRail(self)
         self.marker_gutter = QWidget()
         self.marker_gutter.setFixedWidth(16)
@@ -1875,45 +1868,29 @@ class MainWindow(QMainWindow):
         body_layout.addWidget(self.table, 1)
         self._row_indicator = RowIndicator(self.marker_gutter)
         self._indicator_group = None
-        self.table.verticalScrollBar().valueChanged.connect(
-            lambda _value: self._sync_row_indicator(animate=False)
-        )
+        self.table.verticalScrollBar().valueChanged.connect(lambda _v: self._sync_row_indicator(animate=False))
         self.log_panel = LogPanel()
         self.log_panel.copied.connect(self._on_logs_copied)
         self.log_panel.setMinimumHeight(170)
         use_rounded_scrollbars(self.log_panel.view)
         self.log_view = self.log_panel
-        # The table owns this card now; the log is its own card below it.
         ll.addWidget(self.table_body, 1)
 
-        # Three sibling panels: 实验工况表 / 运行日志 / MFC 设备控制.  The log
-        # used to sit inside the table card, which read as a sub-section.
-        left_split = QSplitter(Qt.Vertical)
-        left_split.setChildrenCollapsible(False)
-        left_split.setHandleWidth(6)
-        left_split.setOpaqueResize(True)
-        left_split.setStyleSheet(
-            "QSplitter::handle { background: transparent; }"
-            "QSplitter::handle:hover { background: #DBEAFE; }"
-        )
+        self.left_split = left_split = _splitter(Qt.Vertical)
         left_split.addWidget(left_panel)
         left_split.addWidget(self.log_panel)
         left_split.setStretchFactor(0, 4)
         left_split.setStretchFactor(1, 1)
         left_split.setSizes([560, 220])
-        self.left_split = left_split
         split.addWidget(left_split)
 
-        right_panel = QFrame()
+        self.right_panel = right_panel = QFrame()
         right_panel.setObjectName("sectionPanel")
         right_panel.setMinimumWidth(480)
-        self.right_panel = right_panel
         rv = QVBoxLayout(right_panel)
         rv.setContentsMargins(12, 10, 12, 10)
         rv.setSpacing(7)
-        right_header = SectionHeader(
-            "MFC 设备监控", "", "mfc"
-        )
+        right_header = SectionHeader("MFC 设备监控", "", "mfc")
         self.device_header = right_header
         self.device_count_label = QLabel("0/0 在线")
         self.device_count_label.setObjectName("sectionCount")
@@ -1928,32 +1905,22 @@ class MainWindow(QMainWindow):
         frow = QHBoxLayout(self.filter_bar)
         frow.setContentsMargins(7, 5, 7, 5)
         frow.setSpacing(6)
-        self.device_filter = _FlatCombo()
-        self.device_filter.setObjectName("deviceFilter")
-        self.device_filter.addItem("全部设备", None)
-        self.device_filter.currentIndexChanged.connect(self._apply_device_filters)
-        frow.addWidget(self.device_filter)
-        self.status_filter = _FlatCombo()
-        self.status_filter.setObjectName("deviceFilter")
-        self.status_filter.addItems(["全部状态", "在线", "需关注", "离线"])
-        self.status_filter.currentTextChanged.connect(self._apply_device_filters)
-        frow.addWidget(self.status_filter)
-        self.role_filter = _FlatCombo()
-        self.role_filter.setObjectName("deviceFilter")
-        self.role_filter.addItems(["按设备类型", "燃料", "稀释气", "伴流气体", "未分类"])
-        self.role_filter.currentTextChanged.connect(self._apply_device_filters)
-        frow.addWidget(self.role_filter)
+        for attr, items, signal_name in (
+            ("device_filter", ("全部设备",), "currentIndexChanged"),
+            ("status_filter", ("全部状态", "在线", "需关注", "离线"),
+             "currentTextChanged"),
+            ("role_filter", ("按设备类型", "燃料", "稀释气", "伴流气体", "未分类"),
+             "currentTextChanged"),
+        ):
+            combo = _combo(items, signal_name, self._apply_device_filters)
+            setattr(self, attr, combo)
+            frow.addWidget(combo)
         self.device_search = QLineEdit()
         self.device_search.setObjectName("deviceSearch")
         self.device_search.setPlaceholderText("搜索设备（名称、Unit、Bus、状态…）")
         self.device_search.setClearButtonEnabled(True)
-        self.device_search.addAction(icon("search", "#98A2B3", 14),
-                                     QLineEdit.LeadingPosition)
+        self.device_search.addAction(icon("search", "#98A2B3", 14), QLineEdit.LeadingPosition)
         self.device_search.textChanged.connect(self._apply_device_filters)
-        # The filter row decides the panel minimum width.  Left at their
-        # natural size the three combos plus the placeholder asked for about
-        # 690 px, which the splitter could not honour next to the condition
-        # table; the row then overflowed and the search box fell off the panel.
         for combo in (self.device_filter, self.status_filter, self.role_filter):
             combo.setMinimumWidth(88)
             combo.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
@@ -1966,18 +1933,11 @@ class MainWindow(QMainWindow):
         self.device_placeholder.setAlignment(Qt.AlignCenter)
         self.device_placeholder.setStyleSheet(
             "font-size:11px; color:#667085; background:#FFFFFF;"
-            "border:1px dashed #CBD5E1; border-radius:10px; padding:20px;"
-        )
+            "border:1px dashed #CBD5E1; border-radius:10px; padding:20px;")
         rv.addWidget(self.device_placeholder, 1)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.card_scroll = scroll
-        use_rounded_scrollbars(scroll)
-        # Both views are built once and stacked: switching is a page flip,
-        # not a destroy/rebuild cycle.
+        self.card_scroll = scroll = QScrollArea()
+        _style_scroll(scroll)
         self.card_stack = QStackedWidget()
         self._boards: dict[str, CardBoard] = {}
         for board_mode in ("list", "grid"):
@@ -1990,42 +1950,21 @@ class MainWindow(QMainWindow):
         self.card_stack.setCurrentWidget(self.card_board)
         self._dirty_boards = {"list", "grid"}
         scroll.setWidget(self.card_stack)
-        scroll.viewport().setStyleSheet("background: transparent;")
-        scroll.setStyleSheet(
-            "QScrollArea { background: transparent; border: none; }"
-            "QScrollBar:vertical { background: transparent; width: 7px; margin: 0; }"
-            "QScrollBar::handle:vertical { background: #CBD5E1;"
-            " border-radius: 3px; min-height: 24px; }"
-            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
-        )
         rv.addWidget(scroll, 1)
 
         self.context_strip = ContextStrip()
         self.context_strip.setVisible(False)
 
-        action_bar = QFrame()
+        self.action_bar = action_bar = QFrame()
         action_bar.setObjectName("cardActions")
-        self.action_bar = action_bar
         bl = QHBoxLayout(action_bar)
         bl.setContentsMargins(0, 7, 0, 0)
         bl.setSpacing(6)
-        self.previous_btn = QPushButton("上一工况")
-        self.previous_btn.setIcon(icon("chevron_left", "#475467", 14))
-        self.previous_btn.clicked.connect(self.previous_condition)
-        self.next_btn = QPushButton("下一工况")
-        self.next_btn.setIcon(icon("chevron_right", "#475467", 14))
-        self.next_btn.clicked.connect(self.next_condition)
-        self.apply_btn = QPushButton("应用")
-        self.apply_btn.setObjectName("primary")
-        self.apply_btn.setIcon(icon("ok", "#FFFFFF", 14))
-        self.apply_btn.clicked.connect(self.apply_current)
-        self.shut_btn = QPushButton("全部归零")
-        self.shut_btn.setObjectName("danger")
-        self.shut_btn.clicked.connect(self.shut_all)
-        self.auto_step_btn = QPushButton("自动步进")
-        self.auto_step_btn.setCheckable(True)
-        self.auto_step_btn.setToolTip(
-            "应用成功后按 Excel 保温列自动进入下一条；随时可取消")
+        self.previous_btn = _button("上一工况", "chevron_left", slot=self.previous_condition)
+        self.next_btn = _button("下一工况", "chevron_right", slot=self.next_condition)
+        self.apply_btn = _button("应用", "ok", "#FFFFFF", object_name="primary", slot=self.apply_current)
+        self.shut_btn = _button("全部归零", object_name="danger", slot=self.shut_all)
+        self.auto_step_btn = _button("自动步进", checkable=True, tip="应用成功后按 Excel 保温列自动进入下一条；随时可取消")
         self.auto_step_btn.toggled.connect(self.set_auto_step)
         for b in (self.previous_btn, self.next_btn, self.apply_btn,
                   self.auto_step_btn, self.shut_btn):
@@ -2036,36 +1975,16 @@ class MainWindow(QMainWindow):
         split.setSizes([720, 628])
         outer.addWidget(split, 1)
 
-        # The splitter is a first-class layout control: dragging the device
-        # panel across the thresholds flips the card mode, while the compact
-        # icon button snaps the panel to a width that suits the chosen mode.
-        self._panel_view_timer = QTimer(self)
-        self._panel_view_timer.setSingleShot(True)
-        self._panel_view_timer.setInterval(140)
-        self._panel_view_timer.timeout.connect(self._check_panel_view_mode)
-        # Column fitting walks every row; debounce it so dragging the window
-        # edge cannot recompute widths on every pixel.
-        self._fit_timer = QTimer(self)
-        self._fit_timer.setSingleShot(True)
-        self._fit_timer.setInterval(30)
-        self._fit_timer.timeout.connect(self._fit_table_columns)
+        self._panel_view_timer = _timer(self, 140, self._check_panel_view_mode)
+        self._fit_timer = _timer(self, 30, self._fit_table_columns)
         self._column_min_widths: list[int] = []
-        self._resize_settle = QTimer(self)
-        self._resize_settle.setSingleShot(True)
-        self._resize_settle.setInterval(180)
-        self._resize_settle.timeout.connect(self._end_panel_resize)
-        self._resizing_panel = False
-        self._splitter_dragging = False
-        self._splitter_settle = QTimer(self)
-        self._splitter_settle.setSingleShot(True)
-        self._splitter_settle.setInterval(120)
-        self._splitter_settle.timeout.connect(self._end_splitter_drag)
-        self._splitter_dragged = False
+        self._resize_settle = _timer(self, 180, self._end_panel_resize)
+        self._resizing_panel = self._splitter_dragging = self._splitter_dragged = False
+        self._splitter_settle = _timer(self, 120, self._end_splitter_drag)
         self.main_split.splitterMoved.connect(self._note_splitter_drag)
         self.main_split.splitterMoved.connect(self._on_splitter_moved)
 
         self.status_strip = StatusStrip()
-        # Transient confirmations dock just above the footer.
         self._toast = Toast(self)
         self.TOAST_BOTTOM_OFFSET = 50
         self.statusBar().setSizeGripEnabled(False)
@@ -2073,50 +1992,25 @@ class MainWindow(QMainWindow):
         self.statusBar().addWidget(self.status_strip, 1)
         self.memory_chip = MemoryChip()
         self.memory_chip.setStyleSheet("background: transparent;")
-        # Wrapped so the bar's own items and the chip share one vertical axis.
         chip_holder = QWidget()
-        # The separator belongs to the strip, so this holder keeps no extra
-        # leading margin: the gap after 轮询 must match every other item.
         chip_layout = QHBoxLayout(chip_holder)
-        # The separator is the strip's last item.  QStatusBar adds 6 px of its
-        # own between a widget and a permanent widget, so this holder only
-        # contributes the remaining 2 px to make the gap 8 like every other.
-        # The value must end as far from the right edge as the health glyph
-        # sits from the left (18 px); the status bar swallows 5 px of margin.
         chip_layout.setContentsMargins(2, 0, 21, 0)
         chip_layout.setSpacing(0)
         chip_layout.addWidget(self.memory_chip, 0, Qt.AlignVCenter)
-        # Same font object as the pills, so the two cannot drift apart.
         self.memory_chip.set_text_font(self.status_strip.poll_label)
         self.statusBar().addPermanentWidget(chip_holder)
-        self._memory_timer = QTimer(self)
-        self._memory_timer.setInterval(3000)
-        self._memory_timer.timeout.connect(self._refresh_memory_chip)
-        self._memory_timer.start()
+        self._memory_timer = _timer(self, 3000, self._refresh_memory_chip, single_shot=False, start=True)
         QTimer.singleShot(500, self._refresh_memory_chip)
-        self.state_label = self.status_strip.state_label
-        self.status_label = self.state_label
+        self.state_label = self.status_label = self.status_strip.state_label
         self.condition_title = self.status_strip.condition_title
         self.condition_meta = self.status_strip.condition_meta
         self.safety_pill = self.status_strip.safety_pill
 
-        self._shortcuts: list[QShortcut] = []
-        self._navigation_shortcuts: list[QShortcut] = []
-        for key, slot in (
-            ("W", self.previous_condition),
-            ("Up", self.previous_condition),
-            ("S", self.next_condition),
-            ("Down", self.next_condition),
-            ("Return", self.apply_current),
-            ("Enter", self.apply_current),
-            ("F12", self.shut_all),
-        ):
-            shortcut = QShortcut(QKeySequence(key), self)
-            shortcut.setContext(Qt.ApplicationShortcut)
-            shortcut.activated.connect(slot)
-            self._shortcuts.append(shortcut)
-            if key != "F12":
-                self._navigation_shortcuts.append(shortcut)
+        self._shortcuts, self._navigation_shortcuts = _shortcuts(self, (
+            ("W", self.previous_condition), ("Up", self.previous_condition),
+            ("S", self.next_condition), ("Down", self.next_condition),
+            ("Return", self.apply_current), ("Enter", self.apply_current),
+            ("F12", self.shut_all)))
 
         self._rebuild_table_columns()
         self._rebuild_cards()
