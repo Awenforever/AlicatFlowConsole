@@ -1461,6 +1461,13 @@ class MainWindow(QMainWindow):
         if title_bar_enabled():
             flags |= Qt.FramelessWindowHint
         super().__init__(parent, flags)
+        # Apply the application stylesheet before any widget exists.  Setting a
+        # QApplication stylesheet makes Qt re-polish every live widget; doing it
+        # at the end of __init__ cost 77 ms of the 220 ms startup, while doing
+        # it first is nearly free because the widgets are created styled.
+        _app = QApplication.instance()
+        if _app is not None:
+            _app.setStyleSheet(GLASS_STYLE)
         self.cfg = cfg
         self.setWindowIcon(alicat_mark_icon(64))
         self.demo = demo
@@ -1565,7 +1572,6 @@ class MainWindow(QMainWindow):
         self._memory_timer.start()
         app = QApplication.instance()
         if app is not None:
-            app.setStyleSheet(GLASS_STYLE)
             app.aboutToQuit.connect(self._allow_process_exit)
             # The flat popup is back, but as a shadowless child of the window
             # under the pointer.  Native QToolTip always carries an OS frame
