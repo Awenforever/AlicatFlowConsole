@@ -3597,8 +3597,12 @@ class MainWindow(QMainWindow):
             return
         self._start_background_reload(path)
 
-    def _start_background_reload(self, path: str) -> None:
-        """Parse the workbook off the UI thread; apply it when it lands."""
+    def _start_background_reload(self, path: str, on_ready=None) -> None:
+        """Parse the workbook off the UI thread; apply it when it lands.
+
+        ``on_ready(data)`` receives the parsed workbook instead of the default
+        linked-source apply; the interactive open uses it to show the import
+        dialog without ever freezing the window for the parse."""
         bridge = getattr(self, "_workbook_bridge", None)
         if bridge is None:
             bridge = _WorkbookBridge(self)
@@ -3606,6 +3610,7 @@ class MainWindow(QMainWindow):
             self._workbook_bridge = bridge
         self._workbook_load_token = getattr(self, "_workbook_load_token", 0) + 1
         token = self._workbook_load_token
+        self._workbook_on_ready = on_ready
         cfg_excel = copy.deepcopy(self.cfg.excel)   # the parse runs on another thread
         devices = list(self.cfg.devices)
 
@@ -3625,8 +3630,20 @@ class MainWindow(QMainWindow):
             return                      # a newer request superseded this one
         if getattr(self, "_closing", False):
             return
+        on_ready = getattr(self, "_workbook_on_ready", None)
+        self._workbook_on_ready = None
         if error or data is None:
-            self._append_log("ERROR", f"链接同步失败（Excel → 表）：{error}")
+            if on_ready is not None:
+                self.statusBar().clearMessage()
+                self._append_log("ERROR", f"Excel 读取失败：{error}")
+                self.notify("ERROR", f"Excel 读取失败：{error[:80]}",
+                            "Excel 读取失败", 5000)
+            else:
+                self._append_log("ERROR", f"链接同步失败（Excel → 表）：{error}")
+            return
+        if on_ready is not None:
+            self.statusBar().clearMessage()
+            on_ready(data)
             return
         self._reload_linked_source_apply(data)
 
@@ -3890,7 +3907,17 @@ class MainWindow(QMainWindow):
             self, str(Path.home() / "Desktop")
         )
         if dialog.exec() and dialog.selected_path:
-            self.load_excel(dialog.selected_path, interactive=True)
+            self._open_workbook_async(dialog.selected_path)
+
+    def _open_workbook_async(self, path: str) -> None:
+        """Open a workbook without freezing the window while it parses."""
+        self.statusBar().showMessage("正在读取工况表…")
+        self._start_background_reload(
+            path, on_ready=lambda data: self._show_import_dialog(data))
+
+    def _show_import_dialog(self, data, signature=None) -> None:
+        """Apply parsed data through the import preview (the interactive path)."""
+        self._apply_workbook(data, True, signature)
 
     def _workbook_signature(self, path: str) -> str | None:
         """Cheap fingerprint: re-parsing 300+ rows costs about a second."""
@@ -3919,6 +3946,11 @@ class MainWindow(QMainWindow):
         return _hashlib.sha256(repr(payload).encode("utf-8")).hexdigest()
 
     def load_excel(self, path: str, interactive: bool = False) -> None:
+        """Parse a workbook and put it on screen.
+
+        Parsing costs 170-900 ms, so the interactive path runs the parse on a
+        helper thread and applies what comes back (_open_workbook_async).
+        """
         signature = None if interactive else self._workbook_signature(path)
         cached = getattr(self, "_workbook_cache", None)
         data = None
@@ -3954,7 +3986,13 @@ class MainWindow(QMainWindow):
             return
         if signature is not None:
             self._workbook_cache = (signature, data)
+        self._apply_workbook(data, interactive, signature)
+
+    def _apply_workbook(self, data, interactive: bool = False,
+                        signature=None) -> None:
+        """The screen half of load_excel, shared with the async open."""
         import hashlib
+
         workbook_key = hashlib.sha256(
             (data.path + "|" + repr(data.sheets) + "|"
              + repr(data.headers)).encode("utf-8")
@@ -4042,6 +4080,7 @@ class MainWindow(QMainWindow):
         self._update_header()
         self._update_progress()
         self._update_actions()
+
 
     def _collect_available_columns(self, data: WorkbookData) -> list[tuple[str, str]]:
         """Offer every source column from every selected sheet.
