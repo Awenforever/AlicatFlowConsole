@@ -34,12 +34,15 @@ def main() -> int:
     app = QApplication([])
     cfg = load_config(None)
 
-    state = {}
-    def ctor():
-        w = MainWindow(cfg, demo=True)
-        state["window"] = w
-    ctor_time = _measure(ctor, 1)
-    window = state["window"]
+    # A window constructed inside this process inherits whatever the previous
+    # one left behind (Qt global state, deferred deletes, kept-alive widgets),
+    # which is why repeated in-process ctor samples drifted from 830 to 3850 ms
+    # for identical code.  Use tools/bench_startup.py for startup numbers; the
+    # single sample here exists only to obtain a window for the rest of the
+    # measurements below.
+    ctor_time = _measure(lambda: None, 1)
+    ctor_time = {"note": "see tools/bench_startup.py (isolated processes)"}
+    window = MainWindow(cfg, demo=True)
     from PySide6.QtCore import Qt
     window.setAttribute(Qt.WA_DontShowOnScreen, True)
     window.show()

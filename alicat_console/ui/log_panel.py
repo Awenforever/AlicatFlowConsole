@@ -424,11 +424,21 @@ class LogPanel(QFrame):
     max_rendered = 160
 
     def _scroll_to_bottom(self) -> None:
-        bar = self.view.verticalScrollBar()
-        bar.setValue(bar.maximum())
+        # The panel can be closed (and its C++ widgets destroyed) between the
+        # scheduling of this tick and its delivery; a bare lambda then raises
+        # "Internal C++ object already deleted" inside the event loop and takes
+        # the whole window down.  Re-resolve the bar and guard the call.
+        def _pin() -> None:
+            try:
+                bar = self.view.verticalScrollBar()
+                bar.setValue(bar.maximum())
+            except RuntimeError:
+                return
+
+        _pin()
         # Wrapped rows resize after the layout pass; a second tick shows the
         # newest line instead of stopping just short of the tail.
-        QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))
+        QTimer.singleShot(0, _pin)
 
     def _on_scroll(self, value: int) -> None:
         self._follow = value >= self.view.verticalScrollBar().maximum() - 4

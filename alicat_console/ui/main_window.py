@@ -108,6 +108,22 @@ SOURCE_COL = 4
 
 
 
+def _later(ms: int, fn) -> None:
+    """QTimer.singleShot that survives its owner being destroyed.
+
+    PySide6 keeps a strong reference to a bound method and does not
+    disconnect it when the QObject's C++ side dies, so a deferred tick that
+    fires after a window closed raised "Internal C++ object already
+    deleted" inside the event loop and crashed the process.
+    """
+    def _call() -> None:
+        try:
+            fn()
+        except RuntimeError:
+            return
+    QTimer.singleShot(ms, _call)
+
+
 class DragHandle(QWidget):
     """Compact six-dot grip; borderless, always occupies its slot."""
 
@@ -441,7 +457,7 @@ class CardBoard(QWidget):
         self.updateGeometry()
         if self.mode == "grid":
             self._reset_horizontal_scroll()
-            QTimer.singleShot(0, self._reset_horizontal_scroll)
+            _later(0, self._reset_horizontal_scroll)
             self._enforce_grid_geometry()
         if animate and len(self.cards) > 1:
             QApplication.processEvents()
@@ -1577,12 +1593,12 @@ class MainWindow(QMainWindow):
         self._update_mode_labels()
         self._update_actions()
         if excel_path:
-            QTimer.singleShot(0, lambda: self.load_excel(excel_path))
+            _later(0, lambda: self.load_excel(excel_path))
         # Demo starts with simulated hardware.  A real profile starts
         # connecting only after the first explicit scan has been confirmed;
         # later launches reconnect automatically.
         if demo or (cfg.ui_scan_confirmed and cfg.devices):
-            QTimer.singleShot(250, self.connect_clicked)
+            _later(250, self.connect_clicked)
 
     # ------------------------------------------------------------------
     # UI construction
@@ -2000,7 +2016,7 @@ class MainWindow(QMainWindow):
         self.memory_chip.set_text_font(self.status_strip.poll_label)
         self.statusBar().addPermanentWidget(chip_holder)
         self._memory_timer = _timer(self, 3000, self._refresh_memory_chip, single_shot=False, start=True)
-        QTimer.singleShot(500, self._refresh_memory_chip)
+        _later(500, self._refresh_memory_chip)
         self.state_label = self.status_label = self.status_strip.state_label
         self.condition_title = self.status_strip.condition_title
         self.condition_meta = self.status_strip.condition_meta
@@ -2019,7 +2035,7 @@ class MainWindow(QMainWindow):
         self._update_connection_pill()
         self._update_actions()
         self._polish_combos()
-        QTimer.singleShot(0, self._normalize_view_for_panel)
+        _later(0, self._normalize_view_for_panel)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -2274,7 +2290,7 @@ class MainWindow(QMainWindow):
             self.card_stack.updateGeometry()
             self.card_board.updateGeometry()
             self.card_board.show()
-            QTimer.singleShot(0, self._refresh_board_geometry)
+            _later(0, self._refresh_board_geometry)
             self._update_cards()
         if adjust_width:
             self._adjust_panel_for_view(mode)
@@ -2316,7 +2332,7 @@ class MainWindow(QMainWindow):
         # tick: no single long block, and the first toggle is a page flip.
         other = "grid" if self.cfg.ui_view_mode == "list" else "list"
         if other in self._dirty_boards:
-            QTimer.singleShot(1500, lambda: self._build_board_chunked(other))
+            _later(1500, lambda: self._build_board_chunked(other))
 
     def _tooltip_controller(self):
         app = QApplication.instance()
@@ -2376,7 +2392,7 @@ class MainWindow(QMainWindow):
                 card.ensurePolished()
                 card.grab()
             state["i"] = index + 1
-            QTimer.singleShot(0, self._build_step)
+            _later(0, self._build_step)
             return
         board = self._boards[mode]
         board.set_order(order)
@@ -2654,7 +2670,7 @@ class MainWindow(QMainWindow):
             )
         self.table.horizontalHeader().setStretchLastSection(False)
         if not restore:
-            QTimer.singleShot(0, self._fit_table_columns)
+            _later(0, self._fit_table_columns)
         elif populate and self.conditions:
             self._column_min_widths = []
 
@@ -2802,7 +2818,7 @@ class MainWindow(QMainWindow):
         self._fit_table_columns()
         # The first fit runs before the viewport has its final size; re-fit
         # once the layout has settled so the table starts flush.
-        QTimer.singleShot(60, self._fit_table_columns)
+        _later(60, self._fit_table_columns)
         self._sync_row_indicator(animate=False)
         self._refresh_sheet_rail()
 
@@ -3156,10 +3172,10 @@ class MainWindow(QMainWindow):
             # travel first, then apply once it has landed.
             if previous is not None and previous != index:
                 self._slide_row_indicator(previous, index)
-                QTimer.singleShot(470, self.apply_current)
+                _later(470, self.apply_current)
             else:
                 self._pulse_row_indicator()
-                QTimer.singleShot(220, self.apply_current)
+                _later(220, self.apply_current)
 
     def _slide_row_indicator(self, old_row: int, new_row: int) -> None:
         """Animate a full travel from one condition row to another.
@@ -3724,7 +3740,7 @@ class MainWindow(QMainWindow):
     def choose_excel(self) -> None:
         # The picker defaults to the Desktop and never waits on a UNC share
         # before appearing; network paths can be pasted into 位置.
-        QTimer.singleShot(0, self._show_excel_dialog)
+        _later(0, self._show_excel_dialog)
 
     def _show_excel_dialog(self) -> None:
         dialog = ExcelFileDialog(
@@ -3991,6 +4007,15 @@ class MainWindow(QMainWindow):
                 if not self.worker.wait(10000):
                     self._append_log("ERROR", "工作线程未能在 10 秒内退出。")
             except Exception:
+                pass
+            # Queued signals already sitting in the event loop are delivered
+            # even after the worker is gone; a snapshot arriving after the
+            # window's widgets were destroyed raised "Internal C++ object
+            # already deleted" from inside on_snapshots and killed the app.
+            try:
+                self.worker.blockSignals(True)
+                self.worker.disconnect()
+            except (RuntimeError, TypeError):
                 pass
             self.worker = None
         self.state = "disconnected"
@@ -4490,7 +4515,7 @@ class MainWindow(QMainWindow):
             self._update_identity_ui()
             self._update_actions()
             self._switching_mode = True
-            QTimer.singleShot(0, self._rebuild_after_mode_switch)
+            _later(0, self._rebuild_after_mode_switch)
             return
         self.demo = False
         self.action_demo.blockSignals(True)
@@ -4503,7 +4528,7 @@ class MainWindow(QMainWindow):
         # Repaint the toolbar first, then rebuild the heavy widgets while the
         # event loop keeps breathing.
         self._switching_mode = True
-        QTimer.singleShot(0, self._rebuild_after_mode_switch)
+        _later(0, self._rebuild_after_mode_switch)
 
     def _rebuild_after_mode_switch(self) -> None:
         """Rebuild in two short steps so the window keeps repainting."""
@@ -4513,7 +4538,7 @@ class MainWindow(QMainWindow):
             logging.exception("mode switch: card rebuild failed")
         # The table still shows the previous mode's association tint and
         # targets; repaint it before the grid can be touched again.
-        QTimer.singleShot(0, self._finish_mode_switch)
+        _later(0, self._finish_mode_switch)
 
     def _finish_mode_switch(self) -> None:
         try:
@@ -4865,7 +4890,7 @@ class MainWindow(QMainWindow):
             if timer is not None:
                 timer.start()
             else:
-                QTimer.singleShot(0, self._fit_table_columns)
+                _later(0, self._fit_table_columns)
             self._sync_row_indicator(animate=False)
         if getattr(self, "_source_pick_device_id", None) is not None:
             table = getattr(self, "table", None)
@@ -6013,11 +6038,11 @@ class MainWindow(QMainWindow):
             self._layout_restored = True
             self._restore_layout()
         self._sync_window_chrome()
-        QTimer.singleShot(0, self._balance_splitter)
-        QTimer.singleShot(400, self._balance_splitter)
-        QTimer.singleShot(900, self._balance_splitter)
-        QTimer.singleShot(4000, self._dump_layout)
-        QTimer.singleShot(1200, self._announce_recovery)
+        _later(0, self._balance_splitter)
+        _later(400, self._balance_splitter)
+        _later(900, self._balance_splitter)
+        _later(4000, self._dump_layout)
+        _later(1200, self._announce_recovery)
         # Build the two heavy dialogs after the window is interactive, so the
         # first open is instant.  They are never shown here.
 
