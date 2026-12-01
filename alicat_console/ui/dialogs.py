@@ -28,7 +28,7 @@ from ..models import AppConfig, WorkbookData
 from .components import ShiftWheelFilter, use_rounded_scrollbars
 from .icons import icon
 from .theme import draw_flat_check
-from .compact_device_dialog import DeviceConfigDialog
+from .compact_device_dialog import DeviceConfigDialog  # noqa: F401  re-export
 from .device_dialog import FlatCombo  # noqa: E402
 
 

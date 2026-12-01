@@ -2,11 +2,7 @@
 from __future__ import annotations
 
 
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QFont
-from PySide6.QtWidgets import (
-    QPushButton,
-)
+from PySide6.QtCore import QThread, Signal
 
 from ..diagnostics import (
     SEVERITY_ERROR, SEVERITY_INFO, SEVERITY_WARN,
@@ -23,53 +19,8 @@ from pathlib import Path as _Path
 PAGE_QSS = (_Path(__file__).resolve().parents[2] / "assets" / "diagnostics.qss").read_text(encoding="utf-8")
 
 
-def _mono_font(size: int = 11) -> QFont:
-    from .fonts import mono_family
-
-    font = QFont(mono_family())
-    font.setStyleHint(QFont.Monospace)
-    font.setPixelSize(size)
-    return font
 
 
-class PrimaryButton(QPushButton):
-    """Blue action button whose hover/pressed states are drawn, not just styled.
-
-    Qt's :hover pseudo-state only applies while the window is active, which in
-    practice left the button looking dead.  The three states are set from
-    enter/leave/press events so the feedback is always visible.
-    """
-
-    NORMAL = "#316CF4"
-    HOVER = "#2557D6"
-    PRESSED = "#1D45AC"
-
-    def __init__(self, text: str, parent=None):
-        super().__init__(text, parent)
-        self.setObjectName("primary")
-        self.setCursor(Qt.PointingHandCursor)
-        self.setMouseTracking(True)
-        self._paint(self.NORMAL)
-
-    def _paint(self, colour: str) -> None:
-        self.setStyleSheet(
-            f"QPushButton {{ background: {colour}; color: #FFFFFF;"
-            " border: none; border-radius: 7px; padding: 6px 16px;"
-            " font-size: 12px; font-weight: 600; }")
-
-    def enterEvent(self, event) -> None:  # noqa: N802 - Qt API
-        self._paint(self.HOVER)
-
-    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt API
-        self._paint(self.NORMAL)
-
-    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
-        self._paint(self.PRESSED)
-        super().mousePressEvent(event)
-
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
-        self._paint(self.HOVER if self.underMouse() else self.NORMAL)
-        super().mouseReleaseEvent(event)
 
 def format_link_report(payload: dict) -> str:
     """Plain-text report a person can act on."""
@@ -116,4 +67,3 @@ class LinkCheckThread(QThread):
             payload = {"ok": False, "ports": [],
                        "error": f"{type(exc).__name__}: {exc}"}
         self.report_ready.emit(payload)
-
