@@ -1,4 +1,6 @@
-﻿"""Developer/QA CLI modes extracted from the application entry point."""
+"""Developer/QA CLI modes extracted from the application entry point."""
+import json  # noqa: F401 - the moved modes use it at module scope
+
 from alicat_console.app import *  # noqa: F401,F403
 from alicat_console.app import _setup_logging, _synthetic_condition  # noqa: F401
 
