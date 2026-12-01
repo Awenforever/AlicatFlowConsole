@@ -302,7 +302,6 @@ class SessionLogTests(unittest.TestCase):
     def test_ui_and_apply_logs(self) -> None:
         import csv
         import os
-        import tempfile
         from pathlib import Path
 
         old = os.environ.get("ALICAT_FLOW_CONSOLE_HOME")

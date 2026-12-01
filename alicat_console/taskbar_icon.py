@@ -10,13 +10,6 @@ def force_taskbar_icon(window) -> None:
     if os.name != "nt":
         return
     log_path = None
-    try:
-        from .config import app_data_dir
-
-        log_path = app_data_dir() / "logs" / "taskbar-icon.log"
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-    except Exception as exc:  # noqa: BLE001 - diagnostic only
-        note(f"error={exc!r}")
 
     def note(message: str) -> None:
         if log_path is None:
@@ -26,6 +19,14 @@ def force_taskbar_icon(window) -> None:
                 fh.write(message + chr(10))
         except OSError:
             pass
+
+    try:
+        from .config import app_data_dir
+
+        log_path = app_data_dir() / "logs" / "taskbar-icon.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+    except Exception as exc:  # noqa: BLE001 - diagnostic only
+        note(f"error={exc!r}")
 
     try:
         hwnd = int(window.winId())

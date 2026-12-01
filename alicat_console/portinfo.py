@@ -6,6 +6,7 @@ simply not answering".  This module answers that without touching a device.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 from dataclasses import asdict, dataclass
 import contextlib

@@ -217,7 +217,9 @@ class CardBoard(QWidget):
     def __init__(self, mode: str = "list", parent=None):
         super().__init__(parent)
         self.mode = mode if mode in ("list", "grid") else "list"
-        self.cards: dict[str, DeviceCard] = {}
+        # Annotated as the concrete widget; the type is only for readers,
+        # the dict holds whatever card the board was built with.
+        self.cards: dict[str, QWidget] = {}
         self._order: list[str] = []
         self._drag_id: str | None = None
         self._press_pos = QPoint()
@@ -383,7 +385,7 @@ class CardBoard(QWidget):
             card.setGeometry(col * (cell + gap), row * (height + gap),
                              cell, height)
 
-    def add_card(self, card: "DeviceCard") -> None:
+    def add_card(self, card: QWidget) -> None:
         self.cards[card.device.id] = card
         self._order.append(card.device.id)
         card.drag_handle.installEventFilter(self)
@@ -3895,7 +3897,7 @@ class MainWindow(QMainWindow):
             for sheet in data.sheets:
                 headers = data.headers.get(sheet, [])
                 for i, header in enumerate(headers, start=1):
-                    letter = self._col_letter(i)
+                    letter = _col_letter(i)
                     key = f"{sheet}!{letter}"
                     if key not in seen_pairs:
                         seen_pairs.add(key)
@@ -6716,6 +6718,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+    def closeEvent(self, event) -> None:
         self._save_layout()
         if (self._force_close or QApplication.closingDown()
                 or not self.isVisible() or not event.spontaneous()):
