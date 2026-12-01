@@ -7,6 +7,7 @@ import math
 import os
 import re
 import shutil
+import threading
 import time
 from collections import deque
 from datetime import datetime
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import (
-    QEasingCurve, QFileSystemWatcher, QPoint, QPointF,
+    QEasingCurve, QFileSystemWatcher, QObject, QPoint, QPointF,
     Property, QPropertyAnimation, QRect, QEvent, QParallelAnimationGroup,
     QSequentialAnimationGroup, QRectF, QSize, Qt, QTimer, Signal,
 )
@@ -1482,6 +1483,12 @@ def _shortcuts(owner, pairs):
         shortcut.setContext(Qt.ApplicationShortcut)
         shortcut.activated.connect(slot)
     return items, [s for (key, _), s in zip(pairs, items) if key != "F12"]
+
+
+class _WorkbookBridge(QObject):
+    """Carries one finished background workbook parse back to the UI."""
+
+    finished = Signal(int, object, str)
 
 
 class MainWindow(QMainWindow):
@@ -3532,6 +3539,12 @@ class MainWindow(QMainWindow):
         self._source_reload_timer.start(400)
 
     def _reload_linked_source(self) -> None:
+        """Re-read the linked workbook without freezing the window.
+
+        Parsing 300+ conditions costs 170-900 ms; doing it on the UI thread
+        froze the window every time the operator saved the workbook in Excel.
+        The parse now runs on a helper thread and the table is rebuilt here
+        once the data is ready."""
         if not self._source_linked or self.workbook is None:
             return
         path = self.workbook.path or self.cfg.excel.path
@@ -3541,11 +3554,43 @@ class MainWindow(QMainWindow):
         if remaining > 0:
             self._source_reload_timer.start(int(remaining * 1000) + 60)
             return
-        try:
-            data = load_workbook_data(self.cfg.excel, path, self.cfg.devices)
-        except ExcelLoadError as exc:
-            self._append_log("ERROR", f"链接同步失败（Excel → 表）：{exc}")
+        self._start_background_reload(path)
+
+    def _start_background_reload(self, path: str) -> None:
+        """Parse the workbook off the UI thread; apply it when it lands."""
+        bridge = getattr(self, "_workbook_bridge", None)
+        if bridge is None:
+            bridge = _WorkbookBridge(self)
+            bridge.finished.connect(self._linked_source_loaded)
+            self._workbook_bridge = bridge
+        self._workbook_load_token = getattr(self, "_workbook_load_token", 0) + 1
+        token = self._workbook_load_token
+        cfg_excel = copy.deepcopy(self.cfg.excel)   # the parse runs on another thread
+        devices = list(self.cfg.devices)
+
+        def work() -> None:
+            try:
+                data = load_workbook_data(cfg_excel, path, devices)
+            except Exception as exc:  # noqa: BLE001 - reported, never silent
+                bridge.finished.emit(token, None, f"{type(exc).__name__}: {exc}")
+                return
+            bridge.finished.emit(token, data, "")
+
+        threading.Thread(target=work, name="excel-reload", daemon=True).start()
+
+    def _linked_source_loaded(self, token: int, data, error: str) -> None:
+        """Apply a background reload, unless a newer one or a close won."""
+        if token != getattr(self, "_workbook_load_token", 0):
+            return                      # a newer request superseded this one
+        if getattr(self, "_closing", False):
             return
+        if error or data is None:
+            self._append_log("ERROR", f"链接同步失败（Excel → 表）：{error}")
+            return
+        self._reload_linked_source_apply(data)
+
+    def _reload_linked_source_apply(self, data) -> None:
+        path = data.path or self.cfg.excel.path
         old_sheet = (
             self.conditions[self.current_index].sheet
             if 0 <= self.current_index < len(self.conditions) else ""
