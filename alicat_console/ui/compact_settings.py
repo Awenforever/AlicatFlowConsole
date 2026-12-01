@@ -128,10 +128,11 @@ class SettingsDialog(MacDialog):
             return ""
         return item.text().strip() if strip else item.text()
     def _polish_widgets(self) -> None:
+        # The dialog stylesheet already sets font-size:13px for these classes,
+        # so restyling every editor only bought 17 style re-polishes.
         for cls in (QLineEdit, QSpinBox, QDoubleSpinBox):
             for widget in self.findChildren(cls):
                 widget.setFixedHeight(33)
-                widget.setStyleSheet(widget.styleSheet() + " font-size:13px;")
         for table in (getattr(self, "port_table", None),
                       getattr(self, "mapping_table", None)):
             if table is not None:
