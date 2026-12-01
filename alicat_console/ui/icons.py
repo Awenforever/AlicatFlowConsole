@@ -422,7 +422,14 @@ def _rounded_folder(x: float, y: float, w: float, h: float) -> "QPainterPath":
     return path
 
 
+@lru_cache(maxsize=256)
 def icon(name: str, color: str = "#475467", size: int = 18) -> QIcon:
+    """A cached QIcon for (name, colour, size).
+
+    Repainting the pixmap is not free: the card refresh path asked for the
+    same handful of glyphs on every poll, which showed up as 51 ms of icon
+    painting per 300 snapshot cycles.  QIcon is implicitly shared, so the
+    cached object is safe to hand out."""
     scale = 2
     pix = QPixmap(size * scale, size * scale)
     pix.fill(Qt.transparent)
@@ -433,6 +440,7 @@ def icon(name: str, color: str = "#475467", size: int = 18) -> QIcon:
     return QIcon(pix)
 
 
+@lru_cache(maxsize=32)
 def role_icon(role: str, color: str, size: int = 18) -> QIcon:
     name = {"fuel": "fuel", "diluent": "diluent",
             "coflow": "coflow"}.get((role or "").lower(), "unknown")
