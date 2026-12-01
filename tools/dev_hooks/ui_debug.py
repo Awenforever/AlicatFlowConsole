@@ -10,17 +10,15 @@ import os
 
 def dump_layout(window) -> None:
     """ALICAT_UI_DEBUG_LAYOUT=1 writes the grid's numbers to the log."""
-    import os as _os
-
     from alicat_console.config import app_data_dir
 
     flag = app_data_dir() / "layout_debug.flag"
-    if _os.environ.get("ALICAT_UI_DEBUG_LAYOUT") != "1" and not flag.exists():
+    if os.environ.get("ALICAT_UI_DEBUG_LAYOUT") != "1" and not flag.exists():
         return
-    board = getattr(self, "card_board", None)
+    board = getattr(window, "card_board", None)
     if board is None:
         return
-    scroll = getattr(self, "card_scroll", None)
+    scroll = getattr(window, "card_scroll", None)
     info = {
         "window": (window.width(), window.height()),
         "panel": window._panel_width(),
@@ -31,7 +29,7 @@ def dump_layout(window) -> None:
         "cols": board._columns() if hasattr(board, "_columns") else None,
         "grid_cols": board._grid_cols,
         "grips": [(g.x(), g.y(), g.width(), g.height(), g.isVisible())
-                  for g in getattr(self, "_grips", [])],
+                  for g in getattr(window, "_grips", [])],
         "card_limits": {c.device.unit_id: (c.minimumWidth(),
                                            c.maximumWidth(),
                                            c.width(), c.height())

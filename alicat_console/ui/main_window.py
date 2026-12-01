@@ -6062,6 +6062,18 @@ class MainWindow(QMainWindow):
             return
         self._splitter_dragged = True
 
+    @staticmethod
+    def _layout_debug_wanted() -> bool:
+        """The same switch tools/dev_hooks/ui_debug.dump_layout checks."""
+        if os.environ.get("ALICAT_UI_DEBUG_LAYOUT") == "1":
+            return True
+        try:
+            from ..config import app_data_dir
+
+            return (app_data_dir() / "layout_debug.flag").exists()
+        except OSError:
+            return False
+
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
         # There used to be a second showEvent() further down this class that
@@ -6074,12 +6086,16 @@ class MainWindow(QMainWindow):
             force_taskbar_icon(self)
         except Exception:
             pass
-        try:
-            from tools.dev_hooks.ui_debug import maybe_click_scan
+        # Development hooks are imported only when their switch is on.  Both
+        # helpers return at once when it is off, but the import still ran on
+        # every show (and in a packaged build raised ImportError each time).
+        if os.environ.get("ALICAT_CLICK_SCAN_AFTER_SHOW"):
+            try:
+                from tools.dev_hooks.ui_debug import maybe_click_scan
 
-            maybe_click_scan(self)
-        except Exception:
-            pass
+                maybe_click_scan(self)
+            except Exception:
+                pass
         if not getattr(self, "_layout_restored", False):
             self._layout_restored = True
             self._restore_layout()
@@ -6087,12 +6103,13 @@ class MainWindow(QMainWindow):
         _later(0, self._balance_splitter)
         _later(400, self._balance_splitter)
         _later(900, self._balance_splitter)
-        try:
-            from tools.dev_hooks.ui_debug import dump_layout
+        if self._layout_debug_wanted():
+            try:
+                from tools.dev_hooks.ui_debug import dump_layout
 
-            _later(4000, lambda: dump_layout(self))
-        except Exception:
-            pass
+                _later(4000, lambda: dump_layout(self))
+            except Exception:
+                pass
         _later(1200, self._announce_recovery)
         # Build the two heavy dialogs after the window is interactive, so the
         # first open is instant.  They are never shown here.
