@@ -430,21 +430,26 @@ class FastDeviceCard(QWidget):
         p.drawText(300, 82, f"温度 {self.temp_text}")
         p.drawText(370, 82, f"压力 {self.pressure_text}")
         p.drawText(440, 82, f"流速 {self.velocity_text}")
-        # tiny trend
-        points = list(getattr(self, "_trend", ()) or ())
-        if len(points) > 1:
-            vals = [getattr(pt, "actual", None) for pt in points]
-            vals = [v for v in vals if v is not None]
-            if len(vals) > 1:
-                lo, hi = min(vals), max(vals)
-                span = (hi - lo) or 1.0
-                path2 = QPainterPath()
-                for i, v in enumerate(vals):
-                    x = 300 + (i / (len(vals) - 1)) * 160
-                    y = 94 - ((v - lo) / span) * 28
-                    path2.moveTo(x, y) if i == 0 else path2.lineTo(x, y)
-                p.setPen(QPen(QColor(self.color), 1.4))
-                p.drawPath(path2)
+        # Tiny trend.  Built from at most two points per pixel:
+        # the strip is 160 px wide, so a 600-point history used to
+        # build 600 invisible segments every frame.
+        points = getattr(self, "_trend", ()) or ()
+        vals = [getattr(pt, "actual", None) for pt in points]
+        vals = [v for v in vals if v is not None]
+        budget = 2 * 160
+        if len(vals) > budget:
+            stride = (len(vals) + budget - 1) // budget
+            vals = vals[::stride] + [vals[-1]]
+        if len(vals) > 1:
+            lo, hi = min(vals), max(vals)
+            span = (hi - lo) or 1.0
+            path2 = QPainterPath()
+            for i, v in enumerate(vals):
+                x = 300 + (i / (len(vals) - 1)) * 160
+                y = 94 - ((v - lo) / span) * 28
+                path2.moveTo(x, y) if i == 0 else path2.lineTo(x, y)
+            p.setPen(QPen(QColor(self.color), 1.4))
+            p.drawPath(path2)
         if self._alarms:
             p.fillRect(8, 100, self.width() - 16, 14, QColor("#FEF3E2"))
             p.setPen(QColor("#B54708")); f.setPixelSize(8.5); p.setFont(f)
