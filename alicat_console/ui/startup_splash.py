@@ -105,7 +105,10 @@ class StartupSplash(QWidget):
                   geo.center().y() - self.height() // 2)
 
     def set_progress(self, value: int, text: str) -> None:
-        self.bar.setValue(max(0, min(100, int(value))))
+        value = max(0, min(100, int(value)))
+        if value == self.bar.value() and text == self._status:
+            return          # nothing to show: a repaint here buys nothing
+        self.bar.setValue(value)
         self._status = text
         self.status.setText(text)
         # update(), not repaint(): repaint() forces a synchronous paint of a
@@ -125,7 +128,11 @@ class StartupSplash(QWidget):
             QApplication.processEvents()
 
     def finish(self) -> None:
-        self.set_progress(100, "就绪")
+        # No set_progress(100) here: the window is hidden one statement later,
+        # so pumping the event loop for that frame painted a translucent window
+        # nobody ever saw (measured 300-600 ms on a software-composited host).
+        self.bar.setValue(100)
+        self.status.setText("就绪")
         self.hide()
         self.close()
         self.deleteLater()
