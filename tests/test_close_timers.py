@@ -11,8 +11,8 @@ os.environ["ALICAT_FLOW_CONSOLE_HOME"] = str(ROOT / "runtime" / "close-timers")
 
 
 class ClosedWindowStopsTicking(unittest.TestCase):
-    def test_no_periodic_timer_survives_close(self):
-        from PySide6.QtCore import QTimer
+    def test_closing_destroys_the_window_and_its_timers(self):
+        from PySide6.QtCore import QCoreApplication, QEvent
         from PySide6.QtWidgets import QApplication
 
         from alicat_console.config import load_config
@@ -20,18 +20,22 @@ class ClosedWindowStopsTicking(unittest.TestCase):
 
         app = QApplication.instance() or QApplication([])
         app.setStyle("Fusion")
+        before = len(app.allWidgets())
         window = MainWindow(load_config(ROOT / "config.rig.json"), demo=True)
         for _ in range(3):
             app.processEvents()
-        self.assertTrue(any(t.isActive() for t in window.findChildren(QTimer)),
-                        "the window should normally run periodic timers")
+        built = len(app.allWidgets())
+        self.assertGreater(built - before, 100, "the window builds many widgets")
         window._force_close = True
         window.close()
+        # Deleting the window is what stops its timers; process the deferred
+        # delete here so the assertion sees the end state.
         for _ in range(6):
             app.processEvents()
-        active = [t.interval() for t in window.findChildren(QTimer) if t.isActive()]
-        self.assertEqual(active, [],
-                         "a closed window must not keep waking the process")
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        after = len(app.allWidgets())
+        self.assertLess(after - before, 20,
+                        "a closed window must release its widgets and timers")
 
 
 if __name__ == "__main__":

@@ -57,8 +57,11 @@ class ConfigWriteCoalescing(unittest.TestCase):
         finally:
             mwmod.save_config = original
             if window is not None:
-                window._force_close = True
-                window.close()
+                try:
+                    window._force_close = True
+                    window.close()
+                except RuntimeError:
+                    pass   # already destroyed by the close above; that is the point
 
 
 if __name__ == "__main__":
