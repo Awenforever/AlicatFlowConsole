@@ -70,6 +70,7 @@ from .dialogs import (
     AboutDialog, DeviceConfigDialog, DeviceScanDialog,
     FlatCombo as _FlatCombo,
     ExcelFileDialog, ExcelImportDialog, ExitConfirmDialog,
+    non_editable_flags,
 )
 from .compact_settings import SettingsDialog
 from .compact_diagnostics import DiagnosticsDialog
@@ -2922,7 +2923,7 @@ class MainWindow(QMainWindow):
     def _style_source_cell(self, item: QTableWidgetItem, cond: Condition,
                            letter: str, allowed: bool = True,
                            fresh: bool = False) -> None:
-        item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+        item.setFlags(non_editable_flags())
         # A brand-new item carries neither role flag nor a tooltip, so the
         # resets below only matter for the restyle pass, which reuses items.
         # They cost two QVariant round trips plus a getter per cell: 76 ms on
@@ -2952,7 +2953,7 @@ class MainWindow(QMainWindow):
             item.setBackground(_BG_ABNORMAL)
             item.setForeground(_INK_ABNORMAL)
             item.setData(ABNORMAL_CELL_ROLE, True)
-            item.setFlags(item.flags() | Qt.ItemIsEditable)
+            item.setFlags(non_editable_flags() | Qt.ItemIsEditable)
             item.setToolTip(
                 item.toolTip() + "\n异常单元格（双击编辑）：\n"
                 + "\n".join(anomalies[:4])
@@ -2960,7 +2961,7 @@ class MainWindow(QMainWindow):
         elif edited_key in self._edited_cells:
             item.setForeground(_INK_EDITED)
             item.setData(EDITED_CELL_ROLE, True)
-            item.setFlags(item.flags() | Qt.ItemIsEditable)
+            item.setFlags(non_editable_flags() | Qt.ItemIsEditable)
             item.setToolTip(item.toolTip() + "\n已修正 · 双击修改")
 
     def _refresh_cell_styles(self) -> None:
@@ -3114,7 +3115,7 @@ class MainWindow(QMainWindow):
             values.append("")
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
-                item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+                item.setFlags(non_editable_flags())
                 # One alignment for every column: centred reads as a table,
                 # not as a mix of left- and right-ranged columns.
                 item.setTextAlignment(Qt.AlignCenter)

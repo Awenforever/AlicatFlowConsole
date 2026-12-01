@@ -79,6 +79,23 @@ class TableFillCost(unittest.TestCase):
         self.assertFalse(bool(item.data(ABNORMAL_CELL_ROLE)),
                          "a reused item must not keep the old abnormal flag")
 
+    def test_cells_stay_editable_only_where_they_must(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QTableWidgetItem
+
+        from alicat_console.ui.dialogs import non_editable_flags
+
+        win = type(self).win
+        plain = QTableWidgetItem("x")
+        plain.setFlags(non_editable_flags())
+        self.assertFalse(bool(plain.flags() & Qt.ItemIsEditable),
+                         "ordinary cells must not be editable")
+        self.assertTrue(bool(plain.flags() & Qt.ItemIsEnabled))
+        self.assertTrue(bool(plain.flags() & Qt.ItemIsSelectable))
+        editable = non_editable_flags() | Qt.ItemIsEditable
+        self.assertTrue(bool(editable & Qt.ItemIsEditable),
+                        "an anomalous cell must stay editable")
+
     def test_stale_tooltips_are_still_cleared(self):
         from PySide6.QtWidgets import QTableWidgetItem
 

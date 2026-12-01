@@ -22,7 +22,7 @@ from ..units import format_gauge
 from .components import use_rounded_scrollbars
 from .compact_device_dialog import DeviceConfigDialog
 from .device_dialog import FlatCombo
-from .dialogs import fit_table_height
+from .dialogs import fit_table_height, non_editable_flags
 from .mac_chrome import MacDialog
 from .theme import POPUP_STYLE, device_color, tint
 _DIALOG_QSS = (Path(__file__).resolve().parents[2] / "assets" / "dialogs.qss").read_text(
@@ -39,7 +39,7 @@ MAPPING_HEADERS = ("设备", "关联", "来源列", "表头文字", "倍率", "�
 def _item(text, editable: bool = True) -> QTableWidgetItem:
     item = QTableWidgetItem("" if text is None else str(text))
     if not editable:
-        item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+        item.setFlags(non_editable_flags())
     return item
 
 
