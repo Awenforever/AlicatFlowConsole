@@ -65,3 +65,44 @@
 .venv\Scripts\python.exe tools\acceptance_check.py --bench    # 6 项：ruff / 静态 / 视觉 / 交互 / 基准 / 单测
 .venv\Scripts\python.exe tools\make_golden.py                  # 有意改变外观后重建参考图
 ```
+## 真桌面验收（2026-12-02 首次完成）
+
+之前十几轮我都写着「无桌面会话可用」——**这是错的**。`qwinsta` 显示本机有 `console  king_  1  Active`，
+而 agent 自己就在 **session 1**（`(Get-Process -Id $PID).SessionId` → 1）。也就是说：真实桌面一直可拍，
+只是我没查过。
+
+用 `windows-real-desktop-control` 技能（agent 已在交互会话时可直接调用其 payload）：
+
+```
+pythonw run_app.py --demo            # 在真桌面启动一份演示实例
+drive-and-shot.ps1 -Out shot.png -WindowTitle 'Alicat Manifold Vision' -WindowOnly -SettleMs 1500
+```
+
+结果：
+
+```
+png: 3840x1995, 413 KB, lit=100% uniform=81.5%
+session=1 interactive=True locked=false screens=DISPLAY1 3840x2160
+```
+
+证据存档：`docs/evidence/real-desktop-2026-12-02.png`（+ 同名 `.json` 报告）。
+
+照片上能看到（4K 真实字体、无豆腐块）：
+
+- 无边框窗口 + 红黄绿三键，标题栏「Alicat Manifold Vision · v0.3.0」；
+- 工具栏：打开 Excel / 重新加载 / 扫描设备 / 全局设置 / 诊断 / 演示模式 / 只读模式 / 帮助 / 关于；
+- 左：实验工况表（空表提示「尚未导入 Excel……」）；右：MFC 设备监控 3/3 在线，三张卡片各带趋势线、
+  「实际流量 0.000 / 设定流量 0.0000」、温度 24.0 °C、压力 101.3 kPa；
+- 左下：运行日志（全部 10 / 信息 10 / 警告 0 / 错误 0）；右下：上一工况 / 下一工况 / 应用 / 自动步进 / 全部归零；
+- 状态栏：轮询 200 ms、内存 527 MB。
+
+### 诚实说明
+
+- 这是**演示模式**实例（3 台模拟设备）。日志里「设备连接 / 表压零点」那些行是模拟器输出，不是真的连了仪器。
+- 实例在用户桌面上存在约 2 分钟（01:16–01:19），随后强制结束（不走 `closeEvent`，以免写用户的配置）；
+  事后检查 `%APPDATA%\AlicatFlowConsole` **没有**新文件。
+- 它在仓库里留下一个 `alicat-log-6cmdbjhz/` 会话日志目录，属于收尾清理清单里的 `alicat-log-*`。
+
+### 遗留
+
+对话框（设置/设备/诊断/帮助）的真桌面截图需要移动用户指针，本次未做；这些对话框由离屏基线（逐像素）覆盖。
