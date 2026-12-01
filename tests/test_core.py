@@ -151,6 +151,20 @@ class EngineTests(unittest.TestCase):
         for snap in self.engine.snapshot_list():
             self.assertAlmostEqual(snap.setpoint or 0.0, 0.0)
 
+    def test_one_out_of_range_target_writes_nothing(self) -> None:
+        """A wrong recipe must be refused whole, never half-applied."""
+        cond = self._condition()
+        device = self.cfg.devices[0]
+        before = {snap.device_id: snap.setpoint for snap in self.engine.snapshot_list()}
+        cond.targets[device.id] = float(device.max_setpoint or device.full_scale) * 10.0
+        result = self.engine.apply_condition(cond)
+        self.assertFalse(result.success, result.message)
+        self.assertIn("超出允许上限", result.message)
+        self.assertEqual(result.entries, [],
+                         "no device may be written when the recipe is refused")
+        after = {snap.device_id: snap.setpoint for snap in self.engine.snapshot_list()}
+        self.assertEqual(before, after, "setpoints must not move on a refused apply")
+
     def test_zero_targets_never_report_success(self) -> None:
         cond = self._condition()
         cond.targets.clear()
