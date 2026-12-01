@@ -177,17 +177,6 @@ class ModbusBus:
         raise last if last is not None else ModbusError('write failed')
 
     # -- readings ------------------------------------------------------
-    def _reading_types(self, device: DeviceConfig) -> list[int]:
-        cached = self._types.get(device.id)
-        if cached is not None:
-            return cached
-        types: list[int] = []
-        for index in range(READING_COUNT):
-            address = REG_READING_INFO + READING_INFO_STRIDE * index
-            types.append(self._read(device, address, 1)[0])
-        self._types[device.id] = types
-        return types
-
     def _reading_types_span(self, device: DeviceConfig) -> list[int]:
         cached = self._types.get(device.id)
         if cached is not None:

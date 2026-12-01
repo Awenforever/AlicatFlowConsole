@@ -54,11 +54,6 @@ class LinkWatchdog:
     def _label(snap) -> str:
         return str(getattr(snap, "unit_id", "") or "?")
 
-    def forget(self, device_id: str) -> None:
-        for table in (self._last_seen, self._first_seen, self._offline_since):
-            table.pop(device_id, None)
-        self._warned.discard(device_id)
-
     def reset(self) -> None:
         self._last_seen.clear()
         self._first_seen.clear()

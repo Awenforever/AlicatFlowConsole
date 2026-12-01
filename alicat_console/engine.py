@@ -240,9 +240,6 @@ class Engine:
     NOISE_RETRIES = 2
     NOISE_BEFORE_OFFLINE = 3
 
-    def _noise_streak(self, device_id: str) -> int:
-        return self._noise_counts.get(device_id, 0)
-
     def _note_noise(self, device: DeviceConfig, exc: Exception,
                     old: DeviceSnapshot) -> DeviceSnapshot:
         """Keep the device online through a damaged frame.

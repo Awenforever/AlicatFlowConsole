@@ -85,7 +85,3 @@ def detect_unit(header: str) -> str | None:
         if unit in tokens:
             return unit
     return None
-
-
-def describe(header: str) -> tuple[str | None, str | None]:
-    return detect_gas(header), detect_unit(header)
