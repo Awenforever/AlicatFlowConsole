@@ -6555,23 +6555,24 @@ class MainWindow(QMainWindow):
             tones = {getattr(s, "status_tone", "")
                      for s in self._device_states.values()}
             if "error" in tones:
-                headline = "告警"
-                self._headline_tone = "error"
-                self.state_label.setStyleSheet(
-                    "color:#C0322F; background:#FEECEC; padding:3px 8px;"
-                    " border-radius:7px; font-weight:600;"
-                )
+                headline, tone = "告警", "error"
             elif "warn" in tones or self._supply_warnings:
-                headline = "注意"
-                self._headline_tone = "warn"
-                self.state_label.setStyleSheet(
-                    "color:#B54708; background:#FEF3E2; padding:3px 8px;"
-                    " border-radius:7px;"
-                )
+                headline, tone = "注意", "warn"
             else:
-                headline = "系统正常"
-                self._headline_tone = "ok"
-                self.state_label.setStyleSheet(self._status_style)
+                headline, tone = "系统正常", "ok"
+            # A stylesheet assignment re-polishes the label; this runs on every
+            # poll, and the tone almost never changes, so only restyle on a
+            # real tone change.
+            if tone != getattr(self, "_headline_tone", None):
+                self._headline_tone = tone
+                self.state_label.setStyleSheet({
+                    "error": ("color:#C0322F; background:#FEECEC;"
+                              " padding:3px 8px; border-radius:7px;"
+                              " font-weight:600;"),
+                    "warn": ("color:#B54708; background:#FEF3E2;"
+                             " padding:3px 8px; border-radius:7px;"),
+                    "ok": self._status_style,
+                }[tone])
         else:
             headline = STATE_TEXT.get(self.state, detail)
         self.state_label.setText(headline)
@@ -6581,7 +6582,9 @@ class MainWindow(QMainWindow):
                 "error" if (tone == "error" or self.state in ("fault", "shutting"))
                 else ("warn" if tone == "warn" else "ok")
             )
-            self.status_strip.poll_label.setText(f"轮询: {poll} ms")
+            poll_text = f"轮询: {poll} ms"
+            if self.status_strip.poll_label.text() != poll_text:
+                self.status_strip.poll_label.setText(poll_text)
             detail_text = self._status_detail or ""
             if detail_text.startswith("上次下发"):
                 parts = [p.strip() for p in detail_text.split(" · ")]

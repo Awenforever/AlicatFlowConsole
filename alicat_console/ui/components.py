@@ -604,6 +604,7 @@ class StatusStrip(QFrame):
         self._daemon_state = "local"
         self._daemon_blink = False
         self._daemon_tooltip = ""
+        self._health_tone = None
         self._daemon_timer = QTimer(self)
         self._daemon_timer.setInterval(650)
         self._daemon_timer.timeout.connect(self._blink_daemon)
@@ -846,6 +847,9 @@ class StatusStrip(QFrame):
     def set_health(self, tone: str) -> None:
         if self._daemon_state != "local":
             return  # the tick belongs to the daemon while it is in charge
+        if tone == self._health_tone:
+            return  # called on every poll; the pixmap would be identical
+        self._health_tone = tone
         # The glyph must follow the state: green-on-red read as "fine".
         color, glyph = {
             "ok": ("#12B76A", "check_circle"),
