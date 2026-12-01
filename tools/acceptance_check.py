@@ -164,7 +164,8 @@ from pathlib import Path
 ROOT = Path.cwd()
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QDialog
 app = QApplication.instance() or QApplication([])
 app.setStyle("Fusion")
@@ -176,8 +177,17 @@ window = MainWindow(load_config(None), demo=True)
 window.setAttribute(Qt.WA_DontShowOnScreen, True); window.resize(1400, 860); window.show()
 for _ in range(5): app.processEvents()
 window._accept_worker_signals = True; window.connected = True
+# Load the real workbook: without it the rail, the header and the row
+# indicator have nothing to act on and every slot below is a no-op.
+book = sorted((ROOT / "data").glob("*.xlsx"))[0]
+window.load_excel(str(book))
+for _ in range(3): app.processEvents()
 failures = []
+checked = []
+
+
 def step(name, fn):
+    checked.append(name)
     try:
         fn()
         for _ in range(2): app.processEvents()
@@ -201,9 +211,29 @@ step("diagnostics", lambda: window.open_diagnostics())
 step("device dialog", lambda: window.open_device_config(window._devices[0].id))
 step("reload excel", lambda: window.reload_excel())
 step("save layout", lambda: window._save_layout())
+step("help", lambda: window.show_help())
+step("about", lambda: window.show_about())
+step("header click", lambda: window._on_header_clicked(0))
+step("row indicator", lambda: window.select_index(len(window.conditions) - 1))
+step("select first", lambda: window.select_index(0))
+step("toggle cards", lambda: window.view_btn.click())
+step("toggle cards back", lambda: window.view_btn.click())
+step("log debug", lambda: window.log_panel.set_filter("DEBUG"))
+step("log all again", lambda: window.log_panel.set_filter("ALL"))
+def _rail_click():
+    rail = window.sheet_rail
+    spot = QPointF(4, rail.height() / 2)
+    rail.mousePressEvent(QMouseEvent(
+        QEvent.MouseButtonPress, spot, spot,
+        Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+
+
+step("sheet rail click", _rail_click)
 window._force_close = True
 window.close()
 for _ in range(4): app.processEvents()
+print("%d conditions, %d slots, %d failures"
+      % (len(window.conditions), len(checked), len(failures)))
 print("\n".join(failures))
 sys.exit(1 if failures else 0)
 '''
