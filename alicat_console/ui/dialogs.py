@@ -21,6 +21,7 @@ from .mac_chrome import MacDialog
 
 from .. import __version__
 from ..config import APP_TITLE
+from ..excel_cols import column_letter as _col_letter
 from ..discovery import DiscoveredDevice, DiscoveryResult, DiscoveryWorker
 
 from ..models import AppConfig, WorkbookData
@@ -31,11 +32,30 @@ from .compact_device_dialog import DeviceConfigDialog  # noqa: F401  re-export
 from .device_dialog import FlatCombo  # noqa: E402
 
 
-def _col_letter(index: int) -> str:
-    """openpyxl is imported on demand: it costs ~420 ms at startup."""
-    from openpyxl.utils import get_column_letter
+# The same three button skins were spelled out eight times across the dialogs.
+_EXCEL_FILE_QSS = (Path(__file__).resolve().parents[2] / "assets" / "excel_file.qss").read_text(encoding="utf-8")
 
-    return get_column_letter(index)
+_BTN_GHOST = ("QPushButton { background:#FFFFFF; border:1px solid #D0D5DD;"
+              " border-radius:6px; padding:6px 18px; color:#344054;"
+              " font-weight:600; }")
+_BTN_PRIMARY = ("QPushButton { background:#316CF4; border:none; border-radius:6px;"
+                " padding:6px 18px; color:#FFFFFF; font-weight:600; }")
+_BTN_DANGER = ("QPushButton { background:#D92D20; border:none;"
+               " border-radius:6px; padding:6px 18px; color:#FFFFFF;"
+               " font-weight:600; }")
+
+
+def _progress_style(label, color: str, size: float = 13) -> None:
+    """The scan progress line, in one of four tones."""
+    label.setStyleSheet(
+        f"font-size:{size:g}px; font-weight:600; color:{color};")
+
+def _button(text: str, skin: str = "ghost") -> QPushButton:
+    """One consistently-styled dialog button."""
+    button = QPushButton(text)
+    button.setStyleSheet({"ghost": _BTN_GHOST, "primary": _BTN_PRIMARY,
+                          "danger": _BTN_DANGER}[skin])
+    return button
 
 def _item(text: Any, editable: bool = True) -> QTableWidgetItem:
     item = QTableWidgetItem("" if text is None else str(text))
@@ -77,31 +97,17 @@ class ExitConfirmDialog(MacDialog):
         row = QHBoxLayout()
         row.setSpacing(8)
         row.addStretch(1)
-        cancel = QPushButton("取消")
+        cancel = _button("取消")
         self.cancel_btn = cancel
-        cancel.setStyleSheet(
-            "QPushButton { background:#FFFFFF; border:1px solid #D0D5DD;"
-            " border-radius:6px; padding:6px 18px; color:#344054;"
-            " font-weight:600; }"
-        )
         cancel.clicked.connect(self.reject)
         row.addWidget(cancel)
-        confirm = QPushButton("确认退出")
+        confirm = _button("确认退出", "primary")
         self.confirm_btn = confirm
-        confirm.setStyleSheet(
-            "QPushButton { background:#316CF4; border:none; border-radius:6px;"
-            " padding:6px 18px; color:#FFFFFF; font-weight:600; }"
-        )
         confirm.clicked.connect(self._confirm)
         row.addWidget(confirm)
         if zero_state == "unzeroed" and can_zero:
-            zero = QPushButton("自动归零并退出")
+            zero = _button("自动归零并退出", "danger")
             self.zero_btn = zero
-            zero.setStyleSheet(
-                "QPushButton { background:#D92D20; border:none;"
-                " border-radius:6px; padding:6px 18px; color:#FFFFFF;"
-                " font-weight:600; }"
-            )
             zero.clicked.connect(self._zero)
             row.addWidget(zero)
         layout.addLayout(row)
@@ -126,27 +132,7 @@ class ExcelFileDialog(MacDialog):
         self.setWindowTitle("打开实验工况 Excel")
         self.setModal(True)
         self.resize(880, 580)
-        self.setStyleSheet(
-            "QDialog { background:#FFFFFF; }"
-            "QLabel { color:#344054; font-size:12px; }"
-            "QLineEdit { background:#FFFFFF; border:1px solid #D0D5DD;"
-            " border-radius:7px; padding:5px 9px; font-size:12px;"
-            " color:#101828; }"
-            "QLineEdit:focus { border-color:#9DBBFF; }"
-            "QComboBox { background:#FFFFFF; border:1px solid #D0D5DD;"
-            " border-radius:7px; padding:4px 8px; font-size:12px;"
-            " color:#101828; min-height:22px; }"
-            "QListWidget { background:#FFFFFF; border:1px solid #E4E7EC;"
-            " border-radius:8px; font-size:12px; color:#101828;"
-            " outline:none; padding:4px; }"
-            "QListWidget::item { padding:5px 6px; border-radius:6px; }"
-            "QListWidget::item:selected { background:#EFF4FF; color:#1D4ED8; }"
-            "QListWidget::item:hover { background:#F8FAFC; }"
-            "QPushButton { background:#FFFFFF; border:1px solid #D0D5DD;"
-            " border-radius:7px; padding:6px 16px; color:#344054;"
-            " font-weight:600; font-size:12px; }"
-            "QPushButton:hover { background:#F2F4F7; }"
-        )
+        self.setStyleSheet(_EXCEL_FILE_QSS)
         self.selected_path = ""
         self._current_dir = Path.home() / "Desktop"
         if start_dir:
@@ -903,8 +889,7 @@ class DeviceScanDialog(MacDialog):
         top = QHBoxLayout()
         top.setSpacing(10)
         self.progress = QLabel("准备扫描…")
-        self.progress.setStyleSheet(
-            "font-size:13px; font-weight:600; color:#175CD3;")
+        _progress_style(self.progress, "#175CD3")
         top.addWidget(self.progress, 1)
         self.title = QLabel("可直接扫描，不需要先连接设备")
         # The macOS chrome already shows the window title; a second big
@@ -1019,9 +1004,7 @@ class DeviceScanDialog(MacDialog):
         self._scan_pulse = 0
         self._scan_timer.start()
         self.title.setText("正在扫描设备…")
-        self.progress.setStyleSheet(
-            "font-size:13px; font-weight:600; color:#175CD3;"
-        )
+        _progress_style(self.progress, "#175CD3")
         self.scan_bar.setVisible(True)
         self.scan_bar.setRange(0, 0)
         self.scan_action_btn.setText("取消扫描")
@@ -1068,9 +1051,7 @@ class DeviceScanDialog(MacDialog):
         self.worker = None
         self._stop_scan_ui()
         self.progress.setText(f"扫描失败：{message}")
-        self.progress.setStyleSheet(
-            "font-size:12px; font-weight:600; color:#C0322F;"
-        )
+        _progress_style(self.progress, "#C0322F", 12)
 
     def _on_finished(self, result) -> None:
         if self._closing:
@@ -1119,9 +1100,7 @@ class DeviceScanDialog(MacDialog):
             + (f"；{len(result.issues)} 个串口无法打开"
                if result.issues and not cancelled else "")
         )
-        self.progress.setStyleSheet(
-            "font-size:12px; font-weight:600; color:#475467;"
-        )
+        _progress_style(self.progress, "#475467", 12)
         if not result.devices:
             self.progress.setToolTip("\n".join(result.issues))
 
@@ -1246,9 +1225,7 @@ class DeviceScanDialog(MacDialog):
         self._closing = True
         self.scan_action_btn.setEnabled(False)
         self.progress.setText("正在取消扫描…")
-        self.progress.setStyleSheet(
-            "font-size:13px; font-weight:600; color:#B54708;"
-        )
+        _progress_style(self.progress, "#B54708")
         worker.cancel()
         # Never make closing depend on a serial driver returning.  If the
         # worker is still inside a bounded serial read, detach it from the

@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..config import APP_TITLE, load_config, logs_dir, save_config
+from ..excel_cols import column_index as _col_index, column_letter as _col_letter
 from ..header_truth import detect_gas, detect_unit
 from ..demo_profile import apply_demo_labels
 from ..discovery import DiscoveredDevice
@@ -81,18 +82,6 @@ from .view_state import (
     condition_status,
 )
 import contextlib
-
-def _col_index(letter: str) -> int:
-    """openpyxl is deferred: importing it costs ~420 ms at startup."""
-    from openpyxl.utils import column_index_from_string
-
-    return column_index_from_string(letter)
-
-
-def _col_letter(index: int) -> str:
-    from openpyxl.utils import get_column_letter
-
-    return get_column_letter(index)
 
 ABNORMAL_CELL_ROLE = Qt.UserRole + 41
 EDITED_CELL_ROLE = Qt.UserRole + 42
@@ -3353,9 +3342,9 @@ class MainWindow(QMainWindow):
             self._refresh_status()
             return False
         try:
-            from openpyxl import load_workbook as _load_workbook
+            from ..excel_cols import openpyxl_module
 
-            wb = _load_workbook(
+            wb = openpyxl_module().load_workbook(
                 path, data_only=False, keep_vba=path.lower().endswith(".xlsm"))
         except Exception as exc:
             self._append_log("ERROR", f"链接同步失败（读取源文件）：{exc}")
@@ -3915,9 +3904,6 @@ class MainWindow(QMainWindow):
         return columns
 
     @staticmethod
-    def _col_letter(index: int) -> str:
-                return get_column_letter(index)
-
     def reload_excel(self) -> None:
         if self.cfg.excel.path:
             self.load_excel(self.cfg.excel.path, interactive=True)
