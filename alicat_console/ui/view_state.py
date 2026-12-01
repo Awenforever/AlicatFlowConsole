@@ -12,7 +12,7 @@ from typing import Any
 from ..models import Condition, DeviceConfig, DeviceSnapshot
 from ..physics import (flow_unit_pair, noise_pct, physics_hint,
                        workpoint_pct)
-from ..units import (FLOW_TO_SCCM, format_gauge, format_pressure,
+from ..units import (FLOW_TO_SCCM, format_pressure,
                     normalize_unit, split_gauge)
 from ..protocol import gas_matches
 

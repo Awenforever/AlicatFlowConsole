@@ -5,7 +5,6 @@ from typing import Any
 
 from .models import AppConfig, DeviceConfig, Frame
 from .protocol import (
-    build_default_unit,
     build_cancel_hold, build_control_variable, build_firmware,
     build_hold_closed, build_poll, build_setpoint, build_setpoint_counts,
     build_setpoint_query,
