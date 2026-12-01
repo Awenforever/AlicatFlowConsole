@@ -1768,58 +1768,6 @@ class AboutDialog(MacDialog):
         layout.addWidget(buttons)
 
 
-class FlatMessageDialog(MacDialog):
-    """Small, flat message dialog without native warning icons."""
-
-    def __init__(self, parent, title: str, message: str,
-                 tone: str = "error"):
-        super().__init__(parent)
-        self.setWindowTitle(title)
-        self.setModal(True)
-        self.setMinimumWidth(470)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 18, 20, 16)
-        layout.setSpacing(10)
-        accent = QFrame()
-        accent.setFixedHeight(3)
-        accent.setStyleSheet(
-            f"background:{'#D92D20' if tone == 'error' else '#DC6803'};"
-            "border-radius:1px;"
-        )
-        layout.addWidget(accent)
-        heading = QLabel(title)
-        heading.setStyleSheet(
-            "font-size:17px; font-weight:700; color:#101828;"
-        )
-        layout.addWidget(heading)
-        body = QLabel(message)
-        body.setWordWrap(True)
-        body.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        body.setStyleSheet(
-            "font-size:12px; color:#475467; line-height:1.5;"
-        )
-        layout.addWidget(body)
-        footer = QHBoxLayout()
-        footer.addStretch(1)
-        ok = QPushButton("知道了")
-        ok.setObjectName("primary")
-        ok.setMinimumWidth(92)
-        ok.clicked.connect(self.accept)
-        footer.addWidget(ok)
-        layout.addLayout(footer)
-        self.setStyleSheet("""
-            QDialog { background:#FFFFFF; }
-            QPushButton#primary {
-                background:#316CF4; color:#FFFFFF; border:1px solid #316CF4;
-                border-radius:7px; padding:7px 16px; font-weight:600;
-            }
-            QPushButton#primary:hover { background:#245FD8; }
-        """)
-
-    @classmethod
-    def show_message(cls, parent, title: str, message: str,
-                     tone: str = "error") -> None:
-        cls(parent, title, message, tone).exec()
 
 
 class PreviewHeader(QHeaderView):
@@ -2643,4 +2591,3 @@ class DeviceScanDialog(MacDialog):
             event.ignore()
             return
         super().closeEvent(event)
-
