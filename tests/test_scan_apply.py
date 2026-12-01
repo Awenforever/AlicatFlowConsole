@@ -80,5 +80,62 @@ class ApplySemanticsTests(unittest.TestCase):
                           "disabled device must keep a real port")
 
 
+class BackgroundReloadOnDeviceChange(unittest.TestCase):
+    """A device change must not re-parse the workbook on the UI thread."""
+
+    @classmethod
+    def setUpClass(cls):
+        import time
+
+        from PySide6.QtWidgets import QApplication
+
+        from alicat_console.app import APP_STYLE
+        from alicat_console.config import load_config
+        from alicat_console.ui.main_window import MainWindow
+
+        home = ROOT / "runtime" / ("devreload-" + time.strftime("%H%M%S"))
+        home.mkdir(parents=True, exist_ok=True)
+        os.environ["ALICAT_FLOW_CONSOLE_HOME"] = str(home)
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setStyle("Fusion")
+        cls.app.setStyleSheet(APP_STYLE)
+        cls.win = MainWindow(load_config(ROOT / "config.example.json"), demo=True)
+        cls.win.resize(1400, 860)
+        cls.win.show()
+        cls.win.load_excel(str(ROOT / "data" / "实验工况表.xlsx"))
+        for _ in range(4):
+            cls.app.processEvents()
+
+    @classmethod
+    def tearDownClass(cls):
+        # Ignore any parse still in flight: it must not land on a dead window.
+        cls.win._workbook_load_token = getattr(cls.win, "_workbook_load_token", 0) + 1
+        cls.win._workbook_on_ready = None
+        cls.win._force_close = True
+        cls.win.close()
+        for _ in range(4):
+            cls.app.processEvents()
+
+    def test_reload_is_scheduled_without_parsing_here(self):
+        """The device-change reload must hand the parse to the helper thread.
+
+        Delivery itself is covered by tests/test_async_open.py; here the
+        contract is that this call does not parse on the UI thread."""
+        import time
+
+        win = type(self).win
+        self.assertTrue(win.cfg.excel.path, "the fixture must have a workbook")
+        before = getattr(win, "_workbook_load_token", 0)
+        started = time.perf_counter()
+        win._reload_workbook_in_background()
+        blocked = time.perf_counter() - started
+        self.assertLess(blocked, 0.1,
+                        "scheduling the reload blocked for %.0f ms" % (blocked * 1000))
+        self.assertEqual(getattr(win, "_workbook_load_token", 0), before + 1,
+                         "exactly one parse must be scheduled")
+        self.assertIsNotNone(getattr(win, "_workbook_on_ready", None),
+                             "the scheduled parse must carry its callback")
+
+
 if __name__ == "__main__":
     unittest.main()

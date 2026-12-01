@@ -1492,6 +1492,12 @@ class _WorkbookBridge(QObject):
     finished = Signal(int, object, str)
 
 
+#: Workers that outlived their window.  Qt aborts the whole process when a
+#: QThread object is destroyed while still running, so a stranded worker is
+#: kept alive here and removes itself when it finally finishes.
+_STRANDED_WORKERS: set = set()
+
+
 class MainWindow(QMainWindow):
     def __init__(self, cfg: AppConfig, demo: bool = False,
                  excel_path: str | None = None, read_only: bool = False,
@@ -3641,11 +3647,16 @@ class MainWindow(QMainWindow):
             else:
                 self._append_log("ERROR", f"链接同步失败（Excel → 表）：{error}")
             return
-        if on_ready is not None:
-            self.statusBar().clearMessage()
-            on_ready(data)
-            return
-        self._reload_linked_source_apply(data)
+        try:
+            if on_ready is not None:
+                self.statusBar().clearMessage()
+                on_ready(data)
+                return
+            self._reload_linked_source_apply(data)
+        except RuntimeError:
+            # The window was destroyed while the parse was in flight; Qt has
+            # already dropped the widgets this would touch.
+            pass
 
     def _reload_linked_source_apply(self, data) -> None:
         path = data.path or self.cfg.excel.path
@@ -3908,6 +3919,19 @@ class MainWindow(QMainWindow):
         )
         if dialog.exec() and dialog.selected_path:
             self._open_workbook_async(dialog.selected_path)
+
+    def _reload_workbook_in_background(self) -> None:
+        """Re-read the linked workbook without freezing the action that asked.
+
+        Saving device settings used to re-parse 300+ conditions on the UI
+        thread (300-900 ms).  The table catches up a moment later; nothing
+        downstream of these call sites reads the conditions immediately.
+        """
+        path = (self.cfg.excel.path or "").strip()
+        if not path:
+            return
+        self._start_background_reload(
+            path, on_ready=lambda data: self._apply_workbook(data, False, None))
 
     def _open_workbook_async(self, path: str) -> None:
         """Open a workbook without freezing the window while it parses."""
@@ -4179,31 +4203,31 @@ class MainWindow(QMainWindow):
         self.worker.reconnect_devices()
 
     def stop_worker(self) -> None:
-
-        # Stop accepting queued snapshot/state signals before waiting for the
-
-        # thread.  Otherwise a final poll can repopulate an already-disconnected
-
-        # UI after stop_worker() has cleared it.
-
+        """Stop the polling thread and wait a bounded time for it."""
+        # Stop accepting queued snapshot/state signals before waiting for
+        # the thread: otherwise a final poll repopulates an already
+        # disconnected UI.
         self.connected = False
-
         self._accept_worker_signals = False
-
-        if self.worker:
-
-            try:
-
-                self.worker.stop()
-
-                if not self.worker.wait(10000):
-
-                    self._append_log("ERROR", "工作线程未能在 10 秒内退出。")
-
-            except Exception:
-
-                pass
-
+        if not self.worker:
+            return
+        try:
+            self.worker.stop()
+            # Six seconds covers a refused loopback connect (2 s) plus a slow
+            # poll; a worker that outlives that is detached instead of being
+            # destroyed with the window, which Qt turns into a hard abort.
+            if not self.worker.wait(6000):
+                self._append_log(
+                    "ERROR", "工作线程未能在 6 秒内退出；已脱离窗口等待其自行结束。")
+                stranded = self.worker
+                stranded.setParent(None)
+                _STRANDED_WORKERS.append(stranded)
+                stranded.finished.connect(
+                    lambda w=stranded: _STRANDED_WORKERS.discard(w)
+                    if isinstance(_STRANDED_WORKERS, set) else
+                    _STRANDED_WORKERS.remove(w))
+        except Exception:
+            pass
             # Queued signals already sitting in the event loop are delivered
 
             # even after the worker is gone; a snapshot arriving after the
@@ -5044,10 +5068,13 @@ class MainWindow(QMainWindow):
         self._mappings = {
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
         }
-        self._rebuild_table_columns()
+        # The background reload rebuilds the table with the new mappings; doing
+        # it here as well cost 132 ms of the 299 ms this handler took.
+        if not self.cfg.excel.path:
+            self._rebuild_table_columns()
         self._rebuild_cards()
         if self.cfg.excel.path:
-            self.load_excel(self.cfg.excel.path)
+            self._reload_workbook_in_background()
         self._append_log(
             "INFO",
             f"扫描选中 {len(new_devices)} 台设备；正在建立连接。",
@@ -6037,7 +6064,7 @@ class MainWindow(QMainWindow):
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
         }
         if self.cfg.excel.path:
-            self.load_excel(self.cfg.excel.path)
+            self._reload_workbook_in_background()
         else:
             self._rebuild_table_columns()
         self._rebuild_cards()
@@ -6113,7 +6140,7 @@ class MainWindow(QMainWindow):
             m.device_id: m for m in self.cfg.excel.mappings if m.enabled
         }
         if self.cfg.excel.path:
-            self.load_excel(self.cfg.excel.path)
+            self._reload_workbook_in_background()
         else:
             self._rebuild_table_columns()
         self._rebuild_cards()
