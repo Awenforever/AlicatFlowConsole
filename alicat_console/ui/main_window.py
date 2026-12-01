@@ -1776,6 +1776,52 @@ class MainWindow(QMainWindow):
             self._sync_window_chrome()
 
     def _build_ui(self) -> None:
+        """Assemble the window in five named sections.
+
+        The body used to be one 250-line method; splitting it keeps each
+        panel editable without scrolling through the others.
+        """
+        self._build_toolbar()
+
+        central = QWidget()
+        central.setObjectName("root")
+        self.setCentralWidget(central)
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(16, 8, 16, 8)
+        outer.setSpacing(8)
+
+        self.main_split = split = _splitter(Qt.Horizontal)
+        split.addWidget(self._build_condition_column())
+        split.addWidget(self._build_device_column())
+        split.setSizes([720, 628])
+        outer.addWidget(split, 1)
+
+        self._panel_view_timer = _timer(self, 140, self._check_panel_view_mode)
+        self._fit_timer = _timer(self, 30, self._fit_table_columns)
+        self._column_min_widths: list[int] = []
+        self._resize_settle = _timer(self, 180, self._end_panel_resize)
+        self._resizing_panel = self._splitter_dragging = self._splitter_dragged = False
+        self._splitter_settle = _timer(self, 120, self._end_splitter_drag)
+        self.main_split.splitterMoved.connect(self._note_splitter_drag)
+        self.main_split.splitterMoved.connect(self._on_splitter_moved)
+
+        self._build_status_bar()
+
+        self._shortcuts, self._navigation_shortcuts = _shortcuts(self, (
+            ("W", self.previous_condition), ("Up", self.previous_condition),
+            ("S", self.next_condition), ("Down", self.next_condition),
+            ("Return", self.apply_current), ("Enter", self.apply_current),
+            ("F12", self.shut_all)))
+
+        self._rebuild_table_columns()
+        self._rebuild_cards()
+        self._update_header()
+        self._update_cards()
+        self._update_connection_pill()
+        self._update_actions()
+        self._polish_combos()
+
+    def _build_toolbar(self) -> None:
         self.toolbar = toolbar = QToolBar("主工具栏", self)
         toolbar.setObjectName("mainToolbar")
         toolbar.setMovable(False)
@@ -1817,15 +1863,8 @@ class MainWindow(QMainWindow):
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         toolbar.addWidget(spacer)
 
-        central = QWidget()
-        central.setObjectName("root")
-        self.setCentralWidget(central)
-        outer = QVBoxLayout(central)
-        outer.setContentsMargins(16, 8, 16, 8)
-        outer.setSpacing(8)
-
-        self.main_split = split = _splitter(Qt.Horizontal)
-
+    def _build_condition_column(self) -> QWidget:
+        """Condition table, sheet rail and the run log, stacked."""
         left_panel = QFrame()
         left_panel.setObjectName("sectionPanel")
         ll = QVBoxLayout(left_panel)
@@ -1891,8 +1930,10 @@ class MainWindow(QMainWindow):
         left_split.setStretchFactor(0, 4)
         left_split.setStretchFactor(1, 1)
         left_split.setSizes([560, 220])
-        split.addWidget(left_split)
+        return left_split
 
+    def _build_device_column(self) -> QWidget:
+        """Device header, filters, card stack and the action bar."""
         self.right_panel = right_panel = QFrame()
         right_panel.setObjectName("sectionPanel")
         right_panel.setMinimumWidth(480)
@@ -1978,19 +2019,9 @@ class MainWindow(QMainWindow):
             b.setMinimumHeight(32)
             bl.addWidget(b, 1)
         rv.addWidget(action_bar)
-        split.addWidget(right_panel)
-        split.setSizes([720, 628])
-        outer.addWidget(split, 1)
+        return right_panel
 
-        self._panel_view_timer = _timer(self, 140, self._check_panel_view_mode)
-        self._fit_timer = _timer(self, 30, self._fit_table_columns)
-        self._column_min_widths: list[int] = []
-        self._resize_settle = _timer(self, 180, self._end_panel_resize)
-        self._resizing_panel = self._splitter_dragging = self._splitter_dragged = False
-        self._splitter_settle = _timer(self, 120, self._end_splitter_drag)
-        self.main_split.splitterMoved.connect(self._note_splitter_drag)
-        self.main_split.splitterMoved.connect(self._on_splitter_moved)
-
+    def _build_status_bar(self) -> None:
         self.status_strip = StatusStrip()
         self._toast = Toast(self)
         self.TOAST_BOTTOM_OFFSET = 50
@@ -2011,21 +2042,6 @@ class MainWindow(QMainWindow):
         self.state_label = self.status_label = self.status_strip.state_label
         self.condition_title = self.status_strip.condition_title
         self.safety_pill = self.status_strip.safety_pill
-
-        self._shortcuts, self._navigation_shortcuts = _shortcuts(self, (
-            ("W", self.previous_condition), ("Up", self.previous_condition),
-            ("S", self.next_condition), ("Down", self.next_condition),
-            ("Return", self.apply_current), ("Enter", self.apply_current),
-            ("F12", self.shut_all)))
-
-        self._rebuild_table_columns()
-        self._rebuild_cards()
-        self._update_header()
-        self._update_cards()
-        self._update_connection_pill()
-        self._update_actions()
-        self._polish_combos()
-        _later(0, self._normalize_view_for_panel)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
