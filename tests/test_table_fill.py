@@ -96,6 +96,24 @@ class TableFillCost(unittest.TestCase):
         self.assertTrue(bool(editable & Qt.ItemIsEditable),
                         "an anomalous cell must stay editable")
 
+    def test_status_column_tooltips_are_written_and_refreshed(self):
+        win = type(self).win
+        column = win._status_table_column()
+        win._refresh_row_states()
+        first = win.table.item(win._condition_rows[0], column)
+        self.assertIsNotNone(first)
+        self.assertTrue(first.toolTip(), "the status cell must carry a hint")
+        # A changed supply warning has to reach the tooltip even though the
+        # text is cached per row between polls.
+        from alicat_console.supply import SupplyWarning
+
+        win._supply_warnings[0] = SupplyWarning("warn", "供气偏低")
+        win._refresh_row_states()
+        self.assertIn("供气偏低", first.toolTip())
+        win._supply_warnings.pop(0, None)
+        win._refresh_row_states()
+        self.assertNotIn("供气偏低", first.toolTip())
+
     def test_stale_tooltips_are_still_cleared(self):
         from PySide6.QtWidgets import QTableWidgetItem
 

@@ -3165,13 +3165,20 @@ class MainWindow(QMainWindow):
                 warnings.add(index)
             item = self.table.item(row, state_col)
             if item:
-                item.setText("")
+                # The delegate paints this column and nothing writes text
+                # into it, so clearing it per row per poll was pure cost.
                 detail = []
                 if cond.errors:
                     detail.extend(cond.errors[:4])
                 if index in self._supply_warnings:
                     detail.append("疑似供气异常：" + self._supply_warnings[index].text)
-                item.setToolTip("\n".join(detail) or status.label)
+                tip = "\n".join(detail) or status.label
+                # setToolTip is a Qt round trip per row on every poll; keep
+                # the last text per row and write only when it changed.
+                tips = self.__dict__.setdefault("_row_state_tips", {})
+                if tips.get(index) != tip:
+                    tips[index] = tip
+                    item.setToolTip(tip)
         if isinstance(delegate, DeviceCellDelegate):
             delegate.conditions = self.conditions
             delegate.statuses = statuses
