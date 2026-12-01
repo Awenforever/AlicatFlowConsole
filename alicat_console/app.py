@@ -6,6 +6,7 @@ import logging
 
 logger = logging.getLogger("alicat_console.app")
 import faulthandler
+import json
 import os
 import sys
 import time
@@ -327,6 +328,17 @@ def _install_heartbeat(app) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Instrumentation for tools/bench_launch.py: the operator-facing startup
+    # number is "process start -> first visible frame", which no in-process
+    # benchmark can report.
+    _launch_t0 = time.perf_counter()
+    _marks: list[tuple[str, float]] = []
+
+    def _stage(label: str) -> None:
+        if os.environ.get("ALICAT_LAUNCH_MARK") == "1":
+            _marks.append((label, (time.perf_counter() - _launch_t0) * 1000.0))
+
+    _stage("main entry")
     parser = argparse.ArgumentParser(description="Alicat multi-gas condition console")
     parser.add_argument("--demo", action="store_true", help="use simulated devices")
     parser.add_argument("--daemon", action="store_true",
@@ -468,7 +480,9 @@ def main(argv: list[str] | None = None) -> int:
     _apply_configured_scale(args.config)
     from PySide6.QtWidgets import QApplication
     from .ui.fonts import install_chinese_font
-    from .ui.main_window import MainWindow
+    # MainWindow pulls in the engine, buses, dialogs and cards: importing it
+    # here delayed the splash's first paint by that whole module graph.  It is
+    # imported below, once the splash is on screen.
 
     os.environ.setdefault("QT_ACCESSIBILITY", "1")
     try:
@@ -482,6 +496,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:
         pass
     app = QApplication(sys.argv[:1])
+    _stage("qapplication")
     try:
         from .ui.icons import alicat_mark_icon
         app.setWindowIcon(alicat_mark_icon(64))
@@ -492,8 +507,11 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationDisplayName(APP_TITLE)
     app.setOrganizationName("Lab")
     app.setStyle("Fusion")
+    _stage("style fusion")
     install_chinese_font()
+    _stage("font installed")
     app.setStyleSheet(APP_STYLE)
+    _stage("app stylesheet")
     from .ui.theme import install_popup_rounding
 
     install_popup_rounding(app)
@@ -502,7 +520,9 @@ def main(argv: list[str] | None = None) -> int:
     from .ui.components import NativeToolTipBlocker
 
     app._tooltip_blocker = NativeToolTipBlocker(app)
+    _stage("popup+tooltip hooks")
 
+    _stage("app configured")
     splash = None
     try:
         from .ui.startup_splash import StartupSplash
@@ -511,11 +531,13 @@ def main(argv: list[str] | None = None) -> int:
         splash.set_progress(6, "读取配置")
         splash.show()
         app.processEvents()
+        _stage("splash shown")
     except Exception:
         splash = None
 
     try:
         cfg = load_config(args.config)
+        _stage("config file read")
     except ConfigError as exc:
         # A windowed build has no console: without this the operator only saw
         # PyInstaller's raw "Unhandled exception" dialog.
@@ -554,10 +576,14 @@ def main(argv: list[str] | None = None) -> int:
             cfg.io_daemon = False
     if splash is not None:
         splash.set_progress(42, "运行环境就绪")
+    _stage("config loaded")
+    from .ui.main_window import MainWindow
+
     window = MainWindow(
         cfg, demo=(args.demo or args.ui_smoke), excel_path=args.excel,
         read_only=args.read_only,
     )
+    _stage("main window built")
     if splash is not None:
         splash.set_progress(70, "界面已加载")
     try:
@@ -566,7 +592,8 @@ def main(argv: list[str] | None = None) -> int:
         force_taskbar_icon(window)
     except Exception:
         pass
-    if splash is not None:
+    _stage("taskbar icon")
+    if splash is not None and os.environ.get("ALICAT_WARM_SHOW", "1") == "1":
         # Pay the first native show/layout/polish cost behind the splash.
         try:
             from PySide6.QtCore import Qt as _WarmQt
@@ -578,6 +605,7 @@ def main(argv: list[str] | None = None) -> int:
             window.setAttribute(_WarmQt.WA_DontShowOnScreen, False)
         except Exception:
             pass
+        _stage("warm show done")
     try:
         from .win_anim import disable_transitions
 
@@ -752,6 +780,17 @@ def main(argv: list[str] | None = None) -> int:
         app.processEvents()
     window.show()
     window.showMaximized()
+    if os.environ.get("ALICAT_LAUNCH_MARK") == "1":
+        app.processEvents()
+        _stage("first frame")
+        print(f"LAUNCH_MS {(time.perf_counter() - _launch_t0) * 1000.0:.1f}",
+              flush=True)
+        print("LAUNCH_STAGES " + json.dumps(
+            [[label, round(ms, 1)] for label, ms in _marks]), flush=True)
+        if os.environ.get("ALICAT_LAUNCH_EXIT") == "1":
+            window._force_close = True
+            window.close()
+            return 0
     # Warm the two settings dialogs *after* the operator can see the window.
     # Building them behind the splash delayed the first visible frame by their
     # full construction cost (measured 63-95 ms for 全局设置 and 37-48 ms for
