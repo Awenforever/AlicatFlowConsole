@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QLineEdit, QMenu, QSizePolicy,
                                QToolButton, QWidget)
 
 from ..models import DeviceConfig
+from .drag_handle import DragHandle
 from .theme import device_color
 
 
@@ -198,10 +199,8 @@ class FastDeviceCard(QWidget):
         self.source_btn.drag_finished.connect(
             lambda pos: self.source_drag_finished.emit(self.device.id, pos))
         try:
-            # The board identifies grips by type; reuse its DragHandle when
-            # integrated, and fall back to the paint-only grip in isolation.
-            from .main_window import DragHandle
-
+            # The board identifies grips by type; reuse the shared DragHandle
+            # when integrated, and fall back to the paint-only grip in isolation.
             self.drag_handle = DragHandle(self)
         except Exception:
             self.drag_handle = FastDrag(self)
