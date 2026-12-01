@@ -1495,9 +1495,6 @@ class _WorkbookBridge(QObject):
 #: Workers that outlived their window.  Qt aborts the whole process when a
 #: QThread object is destroyed while still running, so a stranded worker is
 #: kept alive here and removes itself when it finally finishes.
-_STRANDED_WORKERS: set = set()
-
-
 class MainWindow(QMainWindow):
     def __init__(self, cfg: AppConfig, demo: bool = False,
                  excel_path: str | None = None, read_only: bool = False,
@@ -4219,13 +4216,9 @@ class MainWindow(QMainWindow):
             if not self.worker.wait(6000):
                 self._append_log(
                     "ERROR", "工作线程未能在 6 秒内退出；已脱离窗口等待其自行结束。")
-                stranded = self.worker
-                stranded.setParent(None)
-                _STRANDED_WORKERS.append(stranded)
-                stranded.finished.connect(
-                    lambda w=stranded: _STRANDED_WORKERS.discard(w)
-                    if isinstance(_STRANDED_WORKERS, set) else
-                    _STRANDED_WORKERS.remove(w))
+                from ..thread_guard import keep_alive
+
+                keep_alive(self.worker)
         except Exception:
             pass
             # Queued signals already sitting in the event loop are delivered

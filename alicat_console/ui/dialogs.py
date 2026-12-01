@@ -1260,10 +1260,9 @@ class DeviceScanDialog(MacDialog):
                 worker.failed.disconnect()
             except (RuntimeError, TypeError):
                 pass
-            if app is not None:
-                worker.setParent(app)
-            worker.finished.connect(worker.deleteLater)
-            worker.failed.connect(worker.deleteLater)
+            from ..thread_guard import keep_alive
+
+            keep_alive(worker)
         self.worker = None
         self._scan_timer.stop()
         self.scan_bar.setVisible(False)

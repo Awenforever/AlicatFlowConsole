@@ -30,6 +30,7 @@ from ..protocol import gas_matches
 from ..transport import list_serial_port_info
 from .components import use_rounded_scrollbars
 from .device_dialog import FlatCombo
+from PySide6.QtWidgets import QApplication
 from .diagnostics_dialog import LinkCheckThread, format_link_report
 from .fonts import mono_family
 from .mac_chrome import MacDialog
@@ -502,6 +503,33 @@ class DiagnosticsDialog(MacDialog):
         self.link_btn.setEnabled(True); self.link_btn.setText("链路自检")
         thread = getattr(self, "_link_thread", None); self._link_thread = None
         if thread is not None: thread.deleteLater()
+
+    def _detach_link_check(self) -> None:
+        """Let a running self-check outlive this dialog.
+
+        The thread is parented to the dialog, and Qt aborts the process when a
+        QThread object is destroyed while still running.  Closing 诊断 during
+        the 5-10 s serial self-check did exactly that."""
+        thread = getattr(self, "_link_thread", None)
+        self._link_thread = None
+        if thread is None or not thread.isRunning():
+            return
+        try:
+            thread.report_ready.disconnect()
+            thread.finished.disconnect()
+        except (RuntimeError, TypeError):
+            pass
+        from ..thread_guard import keep_alive
+
+        keep_alive(thread)
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self._detach_link_check()
+        super().closeEvent(event)
+
+    def reject(self) -> None:
+        self._detach_link_check()
+        super().reject()
 
     def _on_link_report(self, payload) -> None:
         text = format_link_report(payload)
