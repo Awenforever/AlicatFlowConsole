@@ -55,6 +55,30 @@ class TableFillCost(unittest.TestCase):
         self.assertLess(elapsed, 0.5,
                         "filling %d rows took %.2f s" % (win.table.rowCount(), elapsed))
 
+    def test_fresh_items_skip_the_resets_and_keep_their_flags(self):
+        from PySide6.QtWidgets import QTableWidgetItem
+
+        from alicat_console.ui.main_window import ABNORMAL_CELL_ROLE
+
+        win = type(self).win
+        item = QTableWidgetItem("x")
+        win._style_source_cell(item, win.conditions[0], "Z", allowed=False,
+                              fresh=True)
+        self.assertIsNone(item.data(ABNORMAL_CELL_ROLE),
+                          "a fresh item must not be written a False flag")
+
+    def test_reused_items_still_lose_a_previous_flag(self):
+        from PySide6.QtWidgets import QTableWidgetItem
+
+        from alicat_console.ui.main_window import ABNORMAL_CELL_ROLE
+
+        win = type(self).win
+        item = QTableWidgetItem("x")
+        item.setData(ABNORMAL_CELL_ROLE, True)
+        win._style_source_cell(item, win.conditions[0], "Z", allowed=False)
+        self.assertFalse(bool(item.data(ABNORMAL_CELL_ROLE)),
+                         "a reused item must not keep the old abnormal flag")
+
     def test_stale_tooltips_are_still_cleared(self):
         from PySide6.QtWidgets import QTableWidgetItem
 
