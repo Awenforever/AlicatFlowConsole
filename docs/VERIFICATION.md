@@ -41,6 +41,24 @@
 
 两者仍由交互压力与各自的单元测试覆盖。
 
+## 打包产物（2026-12-02 实测）
+
+重构之后必须确认**发出去的 exe 还能用**，这不属于快速验收，但每个里程碑值得做一次：
+
+```powershell
+& .venv\Scripts\python.exe -m PyInstaller --noconfirm --distpath dist-verify --workpath build-verify AlicatFlowConsole.spec
+```
+
+构建约 38 秒，产物 `dist-verify/AlicatFlowConsole/AlicatFlowConsole.exe`（6.3 MB）加依赖目录。
+用 `Start-Process -Wait` 跑无头自检（窗口化 exe 没有 stdout，必须用 `--output` 取报告）：
+
+    EXIT=0
+    connect 已连接 3/3 台设备。   online 3
+    apply_ok true（三个目标写入并回读一致）
+    shut_ok true                  ok true
+
+确认后 `dist-verify` 与 `build-verify` 立即删除（都是本次新建、未被 git 跟踪，删除前逐项校验路径在仓库内）。
+
 ## 复现
 
 ```
