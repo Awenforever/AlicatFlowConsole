@@ -2913,11 +2913,14 @@ class MainWindow(QMainWindow):
         Building a QColor and a brush per table cell cost 160 ms of the
         295 ms it takes to fill the condition table (323 x 14 cells).
         """
+        # Keyed by the colour, not the device: a scan can renumber the devices,
+        # and then the same id must paint in its new colour.
+        color = self._device_color(device_id)
         cache = self.__dict__.setdefault("_device_tints", {})
-        brush = cache.get(device_id)
+        brush = cache.get(color)
         if brush is None:
-            brush = tint(self._device_color(device_id), 0.94)
-            cache[device_id] = brush
+            brush = tint(color, 0.94)
+            cache[color] = brush
         return brush
 
     def _style_source_cell(self, item: QTableWidgetItem, cond: Condition,
