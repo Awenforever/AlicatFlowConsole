@@ -119,10 +119,14 @@ def install_launch_hooks(app, window, args) -> None:
     window._instance_lock = lock
     _flash_dir = os.environ.get("ALICAT_FLASH_DIR")
     if _flash_dir:
-        _flash_probe(window, _flash_dir)
+        from tools.dev_hooks.capture import flash_probe
+
+        flash_probe(window, _flash_dir)
     _frames_dir = os.environ.get("ALICAT_UI_FRAMES")
     if _frames_dir:
-        _ui_scale_frames(window, _frames_dir)
+        from tools.dev_hooks.capture import ui_scale_frames
+
+        ui_scale_frames(window, _frames_dir)
     _install_heartbeat(app)
     # Automated screen-recording hook: the app itself opens the scan dialog so
     # external click automation cannot miss the button.  Used only by the
