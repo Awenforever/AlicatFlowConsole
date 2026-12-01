@@ -9,6 +9,7 @@ import faulthandler
 import json
 import os
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -584,6 +585,21 @@ def main(argv: list[str] | None = None) -> int:
     # paying for it before the window appears.
     from PySide6.QtCore import QTimer as _WarmTimer
 
+    def _warm_openpyxl() -> None:
+        """Import openpyxl while the operator is looking at an idle window.
+
+        Opening the first workbook used to cost 594-680 ms, of which about
+        520 ms was this import running *after* the file picker closed.  The
+        import itself is unchanged; only its timing moves.
+        """
+        with contextlib.suppress(Exception):
+            import openpyxl  # noqa: F401
+
+    # Start it a moment after the window settles: the import holds the GIL in
+    # short bursts (measured 110 ms worst frame gap), so it must not land on
+    # the very first painted frames.
+    _WarmTimer.singleShot(1500, lambda: threading.Thread(
+        target=_warm_openpyxl, name='warm-openpyxl', daemon=True).start())
     _WarmTimer.singleShot(900, lambda: contextlib.suppress(
         Exception, window._prebuild_settings_dialog()))
     _WarmTimer.singleShot(1600, lambda: contextlib.suppress(
