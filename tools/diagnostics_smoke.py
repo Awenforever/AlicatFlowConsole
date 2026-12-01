@@ -4,7 +4,7 @@ ROOT=Path(__file__).resolve().parents[1]; sys.path.insert(0,str(ROOT)); os.envir
 from PySide6.QtWidgets import QApplication,QTabWidget
 from alicat_console.config import load_config
 app=QApplication.instance() or QApplication([])
-mod=sys.argv[1] if len(sys.argv)>1 else "alicat_console.ui.diagnostics_dialog"
+mod=sys.argv[1] if len(sys.argv)>1 else "alicat_console.ui.compact_diagnostics"
 cls=getattr(__import__(mod,fromlist=["DiagnosticsDialog"]),"DiagnosticsDialog")
 cfg=load_config(ROOT/"config.rig.json")
 dlg=cls(cfg,lambda: [],None,None,read_only=True)
