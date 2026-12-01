@@ -2992,6 +2992,7 @@ class MainWindow(QMainWindow):
         self._refresh_row_states()
 
     def _revalidate_device_mapping(self, device_id: str) -> None:
+        self._invalidate_row_states()
         mapping = self._mappings.get(device_id)
         if mapping is None:
             return
@@ -3079,6 +3080,7 @@ class MainWindow(QMainWindow):
             entries.append((row, index))
             rows_conditions.append(index)
             row += 1
+        self._invalidate_row_states()
         self._row_conditions = rows_conditions
         self._condition_rows = condition_rows
         self.table.setRowCount(row)
@@ -3140,7 +3142,30 @@ class MainWindow(QMainWindow):
                 self.table.setItem(row, col, item)
 
 
+    def _invalidate_row_states(self) -> None:
+        """Force the next row-state refresh to run (items or errors changed)."""
+        self._row_state_epoch = getattr(self, "_row_state_epoch", 0) + 1
+        self._row_state_last = None
+
+    def _row_state_signature(self) -> tuple:
+        """Everything _refresh_row_states reads, cheap enough to hash per poll."""
+        return (
+            len(self.conditions), self.table.rowCount(),
+            self.current_index, self.applied_index, self._executing_index,
+            self.state, self.read_only,
+            tuple(sorted(self._supply_warnings)),
+            tuple(sorted(self.applied_history)),
+            tuple(sorted(self._edited_cells)),
+            getattr(self, "_row_state_epoch", 0),
+        )
+
     def _refresh_row_states(self) -> None:
+        # Five polls a second used to recompute 318 statuses and repaint the
+        # delegate even when nothing had changed (1.33 ms per poll).
+        signature = self._row_state_signature()
+        if signature == getattr(self, "_row_state_last", None):
+            return
+        self._row_state_last = signature
         state_col = self._status_table_column()
         delegate = self.table.itemDelegate()
         statuses = {}
