@@ -71,7 +71,7 @@ from .dialogs import (
     ExcelFileDialog, ExcelImportDialog, ExitConfirmDialog,
 )
 from .compact_settings import SettingsDialog
-from .diagnostics_dialog import DiagnosticsDialog
+from .compact_diagnostics import DiagnosticsDialog
 from .titlebar import (ResizeGrip, TitleBar,
                        edge_at, rects_for_grips, title_bar_enabled)
 from .icons import alicat_mark_icon, alicat_mark_pixmap, icon
