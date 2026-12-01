@@ -18,41 +18,15 @@ from .config import (APP_TITLE, ConfigError, app_data_dir, config_path,
                      load_config)
 from .ui.theme import TOOLTIP_QSS
 from .models import Condition
+from .ui.theme import GLASS_STYLE
 import contextlib
 
 
-APP_STYLE = """
-QTableView::item:selected, QTableWidget::item:selected,
-QTableView::item:selected:active, QTableWidget::item:selected:active,
-QTableView::item:selected:!active, QTableWidget::item:selected:!active {
- background: transparent; color: #101828; }
-
-    QMainWindow, QWidget { background: #f5f7fa; color: #101828; }
-    QToolBar { background: #ffffff; border-bottom: 1px solid #e4e7ec; spacing: 6px; padding: 4px; }
-    QToolButton { padding: 5px 9px; border-radius: 5px; }
-    QToolButton:hover { background: #eef2f6; }
-    QTableWidget {
-        background: #ffffff; alternate-background-color: #f8fafc;
-        border: 1px solid #e4e7ec; border-radius: 6px;
-        selection-background-color: #d1e9ff; selection-color: #101828;
-        gridline-color: #eaecf0;
-    }
-    QHeaderView::section {
-        background: #f2f4f7; color: #475467; padding: 5px;
-        border: none; border-bottom: 1px solid #e4e7ec;
-    }
-    QTextEdit#logView {
-        background: rgba(255,255,255,0.62); color: #344054; border-radius: 12px;
-        font-family: "SF Mono", "Cascadia Mono", Consolas, monospace; font-size: 10.5px;
-    }
-    QPushButton {
-        background: #ffffff; border: 1px solid #d0d5dd; border-radius: 6px;
-        padding: 6px 12px;
-    }
-    QPushButton:hover { background: #f2f4f7; }
-    QPushButton:disabled { color: #98a2b3; background: #f9fafb; }
-    QLabel { background: transparent; }
-""" + TOOLTIP_QSS
+#: The application stylesheet.  This used to be a second, 40-line copy of a
+#: theme that ``MainWindow.__init__`` immediately replaced with assets/theme.qss,
+#: so anything that styled itself from here (tests, probes) rendered a different
+#: look than the product.  One source of truth: ui.theme.GLASS_STYLE.
+APP_STYLE = GLASS_STYLE + TOOLTIP_QSS
 
 
 
