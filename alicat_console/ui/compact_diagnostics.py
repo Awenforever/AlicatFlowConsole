@@ -30,7 +30,6 @@ from ..protocol import gas_matches
 from ..transport import list_serial_port_info
 from .components import use_rounded_scrollbars
 from .device_dialog import FlatCombo
-from PySide6.QtWidgets import QApplication
 from .diagnostics_dialog import LinkCheckThread, format_link_report
 from .fonts import mono_family
 from .mac_chrome import MacDialog

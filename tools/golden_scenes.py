@@ -87,10 +87,15 @@ def _dialog_scenes(app, load_config):
     device = [d for d in cfg.devices if d.enabled][0]
     mapping = next((m for m in cfg.excel.mappings
                     if m.device_id == device.id), None)
+    from alicat_console.ui.help_dialog import HelpDialog
+
+    # The scan dialog is deliberately absent: it starts scanning 180 ms after
+    # showing, so its pixels depend on the hardware it finds.
     cases = [
         ("dialog_settings", lambda: SettingsDialog(cfg, [], None)),
         ("dialog_device", lambda: DeviceConfigDialog(cfg, device, mapping, [])),
         ("dialog_diagnostics", lambda: DiagnosticsDialog(cfg, [], None)),
+        ("dialog_help", lambda: HelpDialog(None)),
     ]
     for name, factory in cases:
         dialog = factory()
