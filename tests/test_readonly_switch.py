@@ -26,7 +26,9 @@ class ReadOnlySwitchTests(unittest.TestCase):
         cls.app.setStyle("Fusion")
         cls.app.setStyleSheet(APP_STYLE)
         save_config(load_config(ROOT / "config.rig.json"), config_path())
-        cls.win = MainWindow(load_config(config_path()), demo=False)
+        # Permission toggles must not rebuild the link.  Use the simulator so
+        # the test does not race a real serial reconnect on a machine with no rig.
+        cls.win = MainWindow(load_config(config_path()), demo=True)
         cls.win.show()
         for _ in range(10):
             cls.app.processEvents()
