@@ -363,6 +363,10 @@ def main(argv: list[str] | None = None) -> int:
             argv.extend(["--config", args.config])
         if args.read_only:
             argv.append("--read-only")
+        if args.demo:
+            # Dropping this started the daemon on the real serial bus, so
+            # `--daemon --demo` spent its time failing to open COM ports.
+            argv.append("--demo")
         if args.daemon_port:
             argv.extend(["--port", str(args.daemon_port)])
         return daemon_main(argv)
