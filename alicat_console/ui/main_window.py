@@ -251,13 +251,11 @@ class CardBoard(QWidget):
         self.cards: dict[str, QWidget] = {}
         self._order: list[str] = []
         self._drag_id: str | None = None
-        self._press_pos = QPoint()
         self._drag_original_order: list[str] = []
         self._drag_active_id: str | None = None
         self._dragging_id: str | None = None
         self._pending_drag_id: str | None = None
         self._drag_press = QPoint()
-        self._drag_effect = None
         self._anim_group: QParallelAnimationGroup | None = None
         self._relayouting = False
         self._drag_timer = QTimer(self)
@@ -327,7 +325,6 @@ class CardBoard(QWidget):
                 return
             self._sync_grid_heights(cols)
             if cols != self._grid_cols:
-                self._wire_pending_cols = cols
                 self._grid_relayout.start()
 
     def _apply_pending_columns(self) -> None:
@@ -872,7 +869,6 @@ class MemoryChip(QWidget):
         self.setFixedHeight(20)
         self._used = 0.0
         self._level = "ok"
-        self._font_source = None
         self.setToolTip("内存占用")
         line = QHBoxLayout(self)
         line.setContentsMargins(0, 0, 0, 0)
@@ -888,7 +884,6 @@ class MemoryChip(QWidget):
 
     def set_text_font(self, source) -> None:
         """Kept for callers; the stylesheet now owns the font."""
-        self._font_source = source
 
     def _font(self):
         return self.value.font()
@@ -1540,7 +1535,6 @@ class MainWindow(QMainWindow):
         self.demo = demo
         self._pre_demo_cfg = copy.deepcopy(cfg) if demo else None
         self._condition_applied_at: float | None = None
-        self._real_workbook = None
         self._workbook_cache = None
         self._switching_mode = False
         if demo:
@@ -1612,13 +1606,9 @@ class MainWindow(QMainWindow):
         self._source_reload_timer.timeout.connect(self._reload_linked_source)
         self._header_source_letters: list[str | None] = []
         self._identity_known = bool(cfg.ui_scan_confirmed or demo)
-        self._manual_edit_active = False
         self._executing_index: int | None = None
         self._device_states = {}
         self._connection_log_sig: tuple | None = None
-        self._filter_text = ""
-        self._filter_status = "全部状态"
-        self._filter_role = "全部角色"
 
     def _init_timers(self) -> None:
         """Long-running timers and application hooks."""
@@ -4720,7 +4710,6 @@ class MainWindow(QMainWindow):
             self.stop_worker()
         if checked:
             self._pre_demo_cfg = copy.deepcopy(self.cfg)
-            self._real_workbook = self.workbook
             self.demo = True
             self._apply_demo_labels(self.cfg)
             self.action_demo.blockSignals(True)
@@ -4772,7 +4761,6 @@ class MainWindow(QMainWindow):
         """Undo the in-memory demo overrides.  The workbook is untouched."""
         backup = self._pre_demo_cfg
         self._pre_demo_cfg = None
-        self._real_workbook = None
         self.cfg = copy.deepcopy(backup) if backup is not None else load_config()
         self._devices = [d for d in self.cfg.devices if d.enabled]
         self._mappings = {
@@ -5340,7 +5328,6 @@ class MainWindow(QMainWindow):
         self.change_device_source(device_id, letter, header)
 
     def _on_manual_editing(self, device_id: str, active: bool) -> None:
-        self._manual_edit_active = bool(active)
         for shortcut in self._navigation_shortcuts:
             shortcut.setEnabled(not active)
         # The source-picker Esc shortcut must not swallow Esc while editing a
