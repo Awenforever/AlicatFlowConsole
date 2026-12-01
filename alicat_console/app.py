@@ -497,6 +497,20 @@ def main(argv: list[str] | None = None) -> int:
         pass
     app = QApplication(sys.argv[:1])
     _stage("qapplication")
+    # Put the splash on screen before the styling/font work below: the first
+    # native window is the expensive part on Windows, and nothing the operator
+    # can see happens until it exists.
+    splash = None
+    try:
+        from .ui.startup_splash import StartupSplash
+
+        splash = StartupSplash()
+        splash.set_progress(6, "读取配置")
+        splash.show()
+        app.processEvents()
+        _stage("splash shown")
+    except Exception:
+        splash = None
     try:
         from .ui.icons import alicat_mark_icon
         app.setWindowIcon(alicat_mark_icon(64))
@@ -523,17 +537,6 @@ def main(argv: list[str] | None = None) -> int:
     _stage("popup+tooltip hooks")
 
     _stage("app configured")
-    splash = None
-    try:
-        from .ui.startup_splash import StartupSplash
-
-        splash = StartupSplash()
-        splash.set_progress(6, "读取配置")
-        splash.show()
-        app.processEvents()
-        _stage("splash shown")
-    except Exception:
-        splash = None
 
     try:
         cfg = load_config(args.config)
