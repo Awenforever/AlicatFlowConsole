@@ -288,6 +288,28 @@ class LogPanel(QFrame):
             return f"应用成功 · {condition}\n耗时 {timing}"
         return text
 
+    def _row_metrics(self, badge, message, badge_text):
+        """(badge height, badge width, text height), measured once."""
+        cached = getattr(self, "_metrics_cache", None)
+        key = (badge_text, badge.objectName(), message.objectName())
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        badge.ensurePolished()
+        metrics = (max(21, badge.fontMetrics().height() + 6),
+                   max(42, badge.fontMetrics().horizontalAdvance(badge_text) + 16),
+                   message.fontMetrics().height())
+        self._metrics_cache = (key, metrics)
+        return metrics
+
+    def _stamp_width(self, stamp) -> int:
+        """Width of the widest timestamp, measured once."""
+        width = getattr(self, "_stamp_w", None)
+        if width is None:
+            stamp.ensurePolished()
+            width = stamp.fontMetrics().horizontalAdvance("00:00:00") + 2
+            self._stamp_w = width
+        return width
+
     def _entry_widget(self, entry: LogEntry) -> QWidget:
         bg, fg = LEVEL_STYLE.get(entry.level, LEVEL_STYLE["INFO"])
         row = QFrame()
@@ -316,11 +338,11 @@ class LogPanel(QFrame):
             f"background:{bg}; color:{fg}; border-radius:10px;"
             " padding:0px; font-size:11px; font-weight:600;"
         )
-        badge.ensurePolished()
-        badge_h = max(21, badge.fontMetrics().height() + 6)
-        badge_w = max(42, badge.fontMetrics().horizontalAdvance(badge_text) + 16)
+        # Metrics depend only on the (unchanging) row font: measure once
+        # and reuse, instead of polishing+measuring three labels per line.
+        badge_h, badge_w, text_h = self._row_metrics(badge, message,
+                                             badge_text)
         badge.setFixedSize(badge_w, badge_h)
-        text_h = message.fontMetrics().height()
         inset = max(0, (badge_h - text_h) // 2)
         if inset:
             message.setContentsMargins(0, inset, 0, 0)
@@ -332,9 +354,7 @@ class LogPanel(QFrame):
         line.setSpacing(8)
         stamp = QLabel(entry.stamp)
         stamp.setObjectName("logTime")
-        stamp.ensurePolished()
-        stamp.setFixedWidth(
-            stamp.fontMetrics().horizontalAdvance("00:00:00") + 2)
+        stamp.setFixedWidth(self._stamp_width(stamp))
         stamp.setFixedHeight(line_height)
         stamp.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         line.addWidget(stamp, 0, Qt.AlignTop)
@@ -356,7 +376,9 @@ class LogPanel(QFrame):
             return
         if widget in self._row_widgets:
             self._row_widgets.remove(widget)
-        widget.setParent(None)
+        # Hiding first and letting deleteLater() reparent in one go avoids
+        # a second full layout pass per evicted row.
+        widget.hide()
         widget.deleteLater()
 
     def _clear_rows(self) -> None:
