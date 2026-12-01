@@ -5441,36 +5441,6 @@ class MainWindow(QMainWindow):
                 f"{label}: 来源列没有气体，请自行确认参数是否正确。",
                 "warn", 3600)
         return notes
-        if not interactive:
-            return ["表头建议：" + "；".join(proposed) + "（需在界面确认后才会应用）"]
-        text = ("来源列表头「{}」与当前设备定义不一致：\n\n{}\n\n"
-                "是否按表头修改这台设备？").format(
-            header, "\n".join(proposed))
-        reply = QMessageBox.question(
-            self, "按表头修改设备定义？", text,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No)
-        if reply != QMessageBox.StandardButton.Yes:
-            return ["已保留原定义，忽略表头建议：" + "；".join(proposed)]
-        if gas and normalize_gas(device.gas or "") != gas:
-            notes.append(f"气体 {device.gas or '—'} → {gas}")
-            device.gas = gas
-        if unit:
-            old_unit = normalize_unit(device.unit)
-            snap = self._last_snapshots.get(device.id)
-            readback = normalize_unit(getattr(snap, "unit_label", ""))
-            if same_unit(readback, unit):
-                device.unit = unit
-                mapping = self._mappings.get(device.id)
-                if mapping is not None:
-                    mapping.scale = 1.0
-                notes.append(f"设备单位已是 {unit}，配置同步为 {unit}")
-            else:
-                notes.append(
-                    f"设备保持 {readback or old_unit or '—'}；表头声明的 {unit} "
-                    f"由软件换算，不写设备单位"
-                )
-        return notes
 
     @staticmethod
     def _edge_cursor(edges):

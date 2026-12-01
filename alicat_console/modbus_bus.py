@@ -325,20 +325,6 @@ class ModbusBus:
         raise ModbusError(
             "设备不支持写单位：所有机型都没有单位写入命令；"
             "软件里的单位只是显示/换算，下发值始终按设备单位换算。")
-        """Change one reading's engineering units (command 65300 + offset)."""
-        name = (unit or "").strip().upper()
-        offset = None
-        code = None
-        if name in FLOW_UNIT_CODES:
-            offset = READING_OFFSET_MASS_FLOW
-            code = FLOW_UNIT_CODES[name]
-        elif name in PRESSURE_UNIT_CODES:
-            offset = READING_OFFSET_PRESSURE
-            code = PRESSURE_UNIT_CODES[name]
-        if code is None:
-            raise ModbusError("Modbus 下未知单位：" + repr(unit))
-        self.command(device, 65300 + offset, code)
-        return name
 
     def detect_setpoint_dialect(self, device: DeviceConfig) -> str:
         return "text"

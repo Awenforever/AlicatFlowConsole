@@ -209,33 +209,32 @@ class Engine:
         # Read the capability table for every device, not only the ones that
         # cannot answer LS: it carries the engineering unit of each quantity,
         # which the settings dashboard shows and the documentation needs.
-        if True:
-            try:
-                rows = self.bus.read_data_table(device)
-                snap.table_rows = list(rows)[:40]
-                table = parse_data_table(rows)
-                # GP07 puts the nameplate inside ??D*; 10v23 answers ??M*.
-                identity = parse_manufacturer(rows)
-                if not identity.get("model") or not identity.get("serial"):
-                    with contextlib.suppress(Exception):
-                        identity.update(parse_manufacturer(
-                            self.bus.read_manufacturer(device)))
-                if identity.get("model"):
-                    snap.model = identity["model"]
-                if identity.get("serial"):
-                    snap.serial = identity["serial"]
-                snap.data_table = table
-                unit = (table.get("mass flow") or table.get("mass") or {}).get(
-                    "unit", "")
-                if unit and unit != "_" and not snap.unit_label:
-                    snap.unit_label = unit
-                    if device.unit and unit.upper() != device.unit.upper():
-                        warnings.append(
-                            f"{device.id}: 设备数据表单位是 {unit}，配置为 "
-                            f"{device.unit}；请核对。"
-                        )
-            except Exception as exc:
-                warnings.append(f"{device.id}: 读取设备数据表失败：{exc}")
+        try:
+            rows = self.bus.read_data_table(device)
+            snap.table_rows = list(rows)[:40]
+            table = parse_data_table(rows)
+            # GP07 puts the nameplate inside ??D*; 10v23 answers ??M*.
+            identity = parse_manufacturer(rows)
+            if not identity.get("model") or not identity.get("serial"):
+                with contextlib.suppress(Exception):
+                    identity.update(parse_manufacturer(
+                        self.bus.read_manufacturer(device)))
+            if identity.get("model"):
+                snap.model = identity["model"]
+            if identity.get("serial"):
+                snap.serial = identity["serial"]
+            snap.data_table = table
+            unit = (table.get("mass flow") or table.get("mass") or {}).get(
+                "unit", "")
+            if unit and unit != "_" and not snap.unit_label:
+                snap.unit_label = unit
+                if device.unit and unit.upper() != device.unit.upper():
+                    warnings.append(
+                        f"{device.id}: 设备数据表单位是 {unit}，配置为 "
+                        f"{device.unit}；请核对。"
+                    )
+        except Exception as exc:
+            warnings.append(f"{device.id}: 读取设备数据表失败：{exc}")
 
 
     NOISE_RETRIES = 2
