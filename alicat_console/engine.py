@@ -294,13 +294,12 @@ class Engine:
                     snap.error = f"安全补 0 失败：{exc}"
                     snap.online = False
             return snap
-        except FrameNoiseError as exc:
+        except FrameNoiseError as noise:
             # One damaged frame: keep the reading, try again right away.
             for _attempt in range(self.NOISE_RETRIES):
                 try:
                     frame = self.bus.poll_device(device)
-                except FrameNoiseError as again:
-                    exc = again
+                except FrameNoiseError:
                     continue
                 except Exception:
                     break
@@ -310,7 +309,7 @@ class Engine:
                 self._noise_counts.pop(device.id, None)
                 self._retry_state.pop(device.id, None)
                 return snap
-            return self._note_noise(device, exc, old)
+            return self._note_noise(device, noise, old)
         except Exception as exc:
             latency = (time.monotonic() - t0) * 1000.0
             # Carry what the device already told us: the nameplate, the

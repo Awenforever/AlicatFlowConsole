@@ -11,7 +11,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QDesktopServices, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView, QDialogButtonBox, QFrame,
-    QApplication, QHBoxLayout, QHeaderView, QLabel, QProgressBar,
+    QHBoxLayout, QHeaderView, QLabel, QProgressBar,
     QPushButton, QStackedWidget, QTableWidget,
     QTableWidgetItem,
     QTabBar, QToolButton, QVBoxLayout, QWidget, QLineEdit, QListWidget, QListWidgetItem,
@@ -1253,7 +1253,6 @@ class DeviceScanDialog(MacDialog):
         # close immediately and deterministically.
         worker.wait(180)
         if worker.isRunning():
-            app = QApplication.instance()
             try:
                 worker.progress.disconnect()
                 worker.finished.disconnect()
