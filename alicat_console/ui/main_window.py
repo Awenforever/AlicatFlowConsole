@@ -108,6 +108,14 @@ SOURCE_COL = 4
 
 
 
+# Event kinds as ints: this filter is installed on several widgets and is
+# called hundreds of times per window-resize step.
+_EV_PRESS = int(QEvent.Type.MouseButtonPress)
+_EV_MOUSE_MOVE = int(QEvent.Type.MouseMove)
+_EV_RESIZE = int(QEvent.Type.Resize)
+_EV_LEAVE = int(QEvent.Type.Leave)
+
+
 def _later(ms: int, fn) -> None:
     """QTimer.singleShot that survives its owner being destroyed or closed.
 
@@ -4896,15 +4904,15 @@ class MainWindow(QMainWindow):
 
 
     def eventFilter(self, obj, event) -> bool:
-        etype = event.type()
-        # Only four event kinds matter anywhere in this filter; every widget
-        # event of every kind used to pay the full Python cost.
-        if etype in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove):
+        # The window sees every event of its children; during a resize that is
+        # ~300 calls per step, so the kind is read once and compared as ints.
+        etype = event.type().value
+        if etype == _EV_PRESS or etype == _EV_MOUSE_MOVE:
             # Card drag is owned by CardBoard's own filter; this window-wide
             # filter only serves the resize edges.
             if self._edge_filter(obj, event):
                 return True
-        if (event.type() == QEvent.Type.Resize
+        if (etype == _EV_RESIZE
                 and getattr(self, "table", None) is not None
                 and obj is self.table.viewport()):
             self._position_table_empty()
@@ -4914,17 +4922,20 @@ class MainWindow(QMainWindow):
             else:
                 _later(0, self._fit_table_columns)
             self._sync_row_indicator(animate=False)
-        if getattr(self, "_source_pick_device_id", None) is not None:
+        # Source-column picking only reacts to two kinds; asking about it for
+        # every event was a getattr on the hottest path in the window.
+        if ((etype == _EV_MOUSE_MOVE or etype == _EV_LEAVE)
+                and getattr(self, "_source_pick_device_id", None) is not None):
             table = getattr(self, "table", None)
             header = table.horizontalHeader() if table is not None else None
-            if event.type() == QEvent.Type.MouseMove:
+            if etype == _EV_MOUSE_MOVE:
                 column = -1
                 if table is not None and obj is table.viewport():
                     column = table.columnAt(event.position().toPoint().x())
                 elif header is not None and obj is header.viewport():
                     column = header.logicalIndexAt(event.position().toPoint())
                 self._set_pick_hover(column)
-            elif event.type() == QEvent.Type.Leave and table is not None:
+            elif table is not None:
                 if obj in (table.viewport(),
                            header.viewport() if header is not None else None):
                     self._set_pick_hover(-1)

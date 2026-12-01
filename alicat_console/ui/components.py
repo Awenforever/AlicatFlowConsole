@@ -20,6 +20,19 @@ from PySide6.QtWidgets import (
 )
 
 from .icons import icon
+
+# Event kinds as plain ints.  These filters receive every event of the
+# whole application (tens of thousands during a window resize), and each
+# `QEvent.ToolTip` lookup plus enum comparison costs more than the body.
+_EV_TOOLTIP = int(QEvent.Type.ToolTip)
+_EV_ENTER = int(QEvent.Type.Enter)
+_EV_HOVER_ENTER = int(QEvent.Type.HoverEnter)
+_EV_MOUSE_MOVE = int(QEvent.Type.MouseMove)
+_EV_LEAVE = int(QEvent.Type.Leave)
+_EV_CANCEL = frozenset(int(kind) for kind in (
+    QEvent.Type.MouseButtonPress, QEvent.Type.Wheel, QEvent.Type.KeyPress,
+    QEvent.Type.WindowDeactivate))
+
 from .theme import BADGE
 
 logger = logging.getLogger(__name__)
@@ -386,8 +399,8 @@ class TooltipController(QObject):
             self.popup.show_text(self._pending_text, self._pending_pos)
 
     def eventFilter(self, obj, event):
-        etype = event.type()
-        if etype == QEvent.ToolTip:
+        etype = event.type().value
+        if etype == _EV_TOOLTIP:
             # Qt already waited its hover delay; show at once, do not stack.
             widget = event.widget() if hasattr(event, "widget") else None
             text = self._text_at(event.globalPos(), widget)
@@ -397,11 +410,11 @@ class TooltipController(QObject):
                 self.timer.stop()
                 self._show_pending()
             return True
-        if etype in (QEvent.Enter, QEvent.HoverEnter):
+        if etype == _EV_ENTER or etype == _EV_HOVER_ENTER:
             # Enter also fires on layout changes; cancelling here flashed.
             if not self.popup.isVisible():
                 self._schedule(QCursor.pos())
-        elif etype == QEvent.MouseMove:
+        elif etype == _EV_MOUSE_MOVE:
             pos = QCursor.pos()
             if self.popup.isVisible():
                 text = self._text_at(pos)
@@ -410,14 +423,13 @@ class TooltipController(QObject):
                     self._schedule(pos)
                 return False
             self._schedule(pos)
-        elif etype == QEvent.Leave:
+        elif etype == _EV_LEAVE:
             position = QCursor.pos()
             if self._text_at(position):
                 self._schedule(position)
             else:
                 self._cancel()
-        elif etype in (QEvent.MouseButtonPress, QEvent.Wheel,
-                       QEvent.KeyPress, QEvent.WindowDeactivate):
+        elif etype in _EV_CANCEL:
             self._cancel()
         return False
 
