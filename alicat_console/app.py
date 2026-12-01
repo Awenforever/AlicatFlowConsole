@@ -596,7 +596,6 @@ def main(argv: list[str] | None = None) -> int:
         force_taskbar_icon(window)
     except Exception:
         pass
-    _stage("taskbar icon")
     if splash is not None and os.environ.get("ALICAT_WARM_SHOW", "1") == "1":
         # Pay the first native show/layout/polish cost behind the splash.
         try:
@@ -609,7 +608,6 @@ def main(argv: list[str] | None = None) -> int:
             window.setAttribute(_WarmQt.WA_DontShowOnScreen, False)
         except Exception:
             pass
-        _stage("warm show done")
     try:
         from .win_anim import disable_transitions
 

@@ -108,9 +108,21 @@ class StartupSplash(QWidget):
         self.bar.setValue(max(0, min(100, int(value))))
         self._status = text
         self.status.setText(text)
-        self.bar.repaint()
-        self.status.repaint()
-        QApplication.processEvents()
+        # update(), not repaint(): repaint() forces a synchronous paint of a
+        # translucent window with a drop shadow, and the processEvents() below
+        # then does it again.  Queuing the paint lets Qt coalesce the two.
+        self.bar.update()
+        self.status.update()
+        # Paints on this window are expensive (translucent surface + shadow).
+        # Pumping the event loop on every step painted it six times during
+        # startup; throttling keeps the progress text live but lets Qt coalesce
+        # the intermediate frames.
+        import time as _time
+
+        now = _time.perf_counter()
+        if now - getattr(self, "_last_pump", 0.0) >= 0.05:
+            self._last_pump = now
+            QApplication.processEvents()
 
     def finish(self) -> None:
         self.set_progress(100, "就绪")
