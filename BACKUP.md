@@ -1,5 +1,11 @@
 # Remote backups
 
+## Continuous mirror
+
+- `git push backup main` mirrors every round to the private repository;
+- each milestone also pushes a round-scoped tag (e.g. `milestone-*-r95-2026-12-01`).
+- Latest round: `fd8384bf3127` (milestone-diagnostics-refresh-r95-2026-12-01)
+
 ## Full private history
 
 - https://github.com/Awenforever/AlicatFlowConsole-backup
