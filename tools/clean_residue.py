@@ -31,6 +31,13 @@ ROOT = Path(__file__).resolve().parents[1]
 RESIDUE_PATTERNS = (
     "alicat-log-*",
     "alicat-apply-log-*",
+    "alicat-recovery-*",
+    "alicat-safety-*",
+    "alicat-scale-*",
+    "alicat-summary-*",
+    "alicat-settings-*",
+    "alicat-flow-*",
+    "alicat-size-*",
     "alicat-gap-review-*",
     "chartcheck_*",
     "verify-fb-*",
