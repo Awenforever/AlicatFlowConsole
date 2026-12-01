@@ -65,14 +65,19 @@ class ReadOnlySwitchTests(unittest.TestCase):
 
     def test_bus_latch_follows_the_flag(self):
         self.win.set_read_only_mode(True)
-        for _ in range(4):
-            self.app.processEvents()
         engine = getattr(self.win.worker, "engine", None)
-        if engine is not None:
-            self.assertTrue(engine.read_only)
-        else:
+        if engine is None:
             # No link was opened, which is the other half of the contract.
             self.assertIsNone(self.win.worker)
+            return
+        # The latch lives in the worker thread: give it the chance to run the
+        # queued command instead of assuming four main-thread ticks are enough.
+        deadline = time.time() + 3.0
+        while time.time() < deadline and not getattr(engine, "read_only", False):
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertTrue(engine.read_only,
+                        "the worker must apply the read-only latch")
 
 
 if __name__ == "__main__":

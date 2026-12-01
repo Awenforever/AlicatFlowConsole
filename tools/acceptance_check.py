@@ -214,16 +214,88 @@ sys.exit(1 if failures else 0)
     return run("interaction stress", [str(PY), "-c", code])
 
 
+BENCH_BASELINE = ROOT / "tests" / "bench_baseline.json"
+BENCH_TOLERANCE = 1.5   # a case may be 50% slower than its baseline
+
+
+def benchmark() -> tuple[str, bool, float, str]:
+    """Compare the hot paths against their recorded baseline.
+
+    Values live in tests/bench_baseline.json and are updated on purpose with
+    --update-baseline, so a regression cannot land unnoticed.
+    """
+    started = time.perf_counter()
+    proc = subprocess.run([str(PY), str(ROOT / "tools" / "bench_summary.py")],
+                          cwd=ROOT, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+    elapsed = time.perf_counter() - started
+    current = {}
+    for line in (proc.stdout or "").splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        name, value = " ".join(parts[:-1]), parts[-1]
+        try:
+            current[name] = float(value)
+        except ValueError:
+            continue
+    if not current:
+        return "benchmarks", False, elapsed, (proc.stderr or "no numbers")[-400:]
+    if not BENCH_BASELINE.exists():
+        return "benchmarks", True, elapsed, "no baseline yet"
+    import json
+
+    baseline = json.loads(BENCH_BASELINE.read_text(encoding="utf-8"))
+    problems = []
+    for name, value in current.items():
+        reference = baseline.get(name)
+        if reference is None or reference <= 0:
+            continue
+        ratio = value / reference
+        if ratio > BENCH_TOLERANCE:
+            problems.append("%-34s %.3f > %.3f x%.2f"
+                            % (name, value, reference, ratio))
+    return "benchmarks", not problems, elapsed, "\n".join(problems)
 def unit_tests() -> tuple[str, bool, float, str]:
     return run("unit tests", [str(PY), "-m", "unittest", "discover", "-s", "tests", "-q"])
+
+
+def write_baseline() -> int:
+    import json
+
+    proc = subprocess.run([str(PY), str(ROOT / "tools" / "bench_summary.py")],
+                          cwd=ROOT, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+    values = {}
+    for line in (proc.stdout or "").splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        try:
+            values[" ".join(parts[:-1])] = float(parts[-1])
+        except ValueError:
+            continue
+    BENCH_BASELINE.write_text(json.dumps(values, indent=2, sort_keys=True) + chr(10),
+                              encoding="utf-8")
+    for name, value in sorted(values.items()):
+        print("%-34s %s" % (name, value))
+    return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-tests", action="store_true", help="skip the unittest suite")
+    parser.add_argument("--bench", action="store_true",
+                        help="compare hot paths against tests/bench_baseline.json")
+    parser.add_argument("--update-baseline", action="store_true",
+                        help="re-record the benchmark baseline")
     args = parser.parse_args()
 
+    if args.update_baseline:
+        return write_baseline()
     checks = [ruff_check, static_checks, visual_parity, interaction_stress]
+    if args.bench:
+        checks.append(benchmark)
     if not args.no_tests:
         checks.append(unit_tests)
 

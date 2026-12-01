@@ -1,0 +1,9 @@
+{
+  "config save": 3.9,
+  "diagnostics refresh": 1.47,
+  "first show": 128.2,
+  "log append": 0.0162,
+  "log tail append (after 2k lines)": 0.0168,
+  "poll cycle": 0.419,
+  "window ctor": 153.0
+}
