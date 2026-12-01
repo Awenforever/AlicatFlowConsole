@@ -82,8 +82,6 @@ class LogPanel(QFrame):
         self._counts = dict.fromkeys(TAB_KEYS, 0)
         self._tabs_state = None
         self._styled_filter = None
-        self._row_widgets: list[QWidget] = []
-        self._entry_widgets: dict[int, QWidget] = {}
         self.filter = "ALL"
         self.max_entries = 1000
         self.setMinimumHeight(150)
@@ -482,8 +480,6 @@ class LogPanel(QFrame):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self._schedule_sync()
-
-    max_rendered = 160
 
     def _scroll_to_bottom(self) -> None:
         # The panel can be closed (and its C++ widgets destroyed) between the

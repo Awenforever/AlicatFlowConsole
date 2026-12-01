@@ -19,7 +19,7 @@ w.resize(1680, 1010); w.show()
 out = []
 def tick(tag):
     panel = w.log_panel
-    rows = [r for r in panel._row_widgets]
+    rows = list(panel._live.values())
     vis = sum(1 for r in rows if r.isVisible())
     geo = panel.view.viewport().size()
     out.append(f"{tag} entries={len(panel.entries)} rows={len(rows)} visible={vis} viewport={geo.width()}x{geo.height()} content_h={panel._content.height()}")
