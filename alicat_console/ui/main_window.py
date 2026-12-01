@@ -90,6 +90,14 @@ ABNORMAL_CELL_ROLE = Qt.UserRole + 41
 EDITED_CELL_ROLE = Qt.UserRole + 42
 SPACER_ROLE = Qt.UserRole + 43
 
+# One QColor per meaning, shared by every cell: creating a colour and a
+# brush per table cell was 160 ms of a 295 ms table fill.
+_INK_PRIMARY = QColor("#243B53")
+_INK_ABNORMAL = QColor("#912018")
+_INK_EDITED = QColor("#B54708")
+_BG_ABNORMAL = QColor("#FECDCA")
+
+
 STATE_TEXT = {
     "disconnected": "未连接",
     "connecting": "连接中",
@@ -2891,12 +2899,29 @@ class MainWindow(QMainWindow):
                 )
         return messages
 
+    def _device_tint(self, device_id: str):
+        """The card colour at 6% strength, cached per device.
+
+        Building a QColor and a brush per table cell cost 160 ms of the
+        295 ms it takes to fill the condition table (323 x 14 cells).
+        """
+        cache = self.__dict__.setdefault("_device_tints", {})
+        brush = cache.get(device_id)
+        if brush is None:
+            brush = tint(self._device_color(device_id), 0.94)
+            cache[device_id] = brush
+        return brush
+
     def _style_source_cell(self, item: QTableWidgetItem, cond: Condition,
                            letter: str, allowed: bool = True) -> None:
         item.setFlags(item.flags() & ~Qt.ItemIsEditable)
         item.setData(ABNORMAL_CELL_ROLE, False)
         item.setData(EDITED_CELL_ROLE, False)
-        item.setToolTip("")
+        # Only clear a tooltip that exists: a fresh item has none, and the
+        # unconditional reset cost a call per cell on every table fill.  The
+        # restyle pass below reuses items, so a stale hint must still go.
+        if item.toolTip():
+            item.setToolTip("")
         if not allowed:
             return
         mappings = self._mappings_for_letter(letter)
@@ -2905,16 +2930,15 @@ class MainWindow(QMainWindow):
         item.setTextAlignment(Qt.AlignCenter)
         if mappings:
             device, mapping = mappings[0]
-            color = self._device_color(device.id)
-            item.setBackground(tint(color, 0.94))
-            item.setForeground(QColor("#243B53"))
+            item.setBackground(self._device_tint(device.id))
+            item.setForeground(_INK_PRIMARY)
             target = cond.targets.get(device.id)
             target_text = "—" if target is None else f"{target:.3f} {device.unit}"
             item.setToolTip(f"{device.label} → {target_text}")
         anomalies = self._cell_anomalies(cond, letter)
         if anomalies:
-            item.setBackground(QColor("#FECDCA"))
-            item.setForeground(QColor("#912018"))
+            item.setBackground(_BG_ABNORMAL)
+            item.setForeground(_INK_ABNORMAL)
             item.setData(ABNORMAL_CELL_ROLE, True)
             item.setFlags(item.flags() | Qt.ItemIsEditable)
             item.setToolTip(
@@ -2922,7 +2946,7 @@ class MainWindow(QMainWindow):
                 + "\n".join(anomalies[:4])
             )
         elif edited_key in self._edited_cells:
-            item.setForeground(QColor("#B54708"))
+            item.setForeground(_INK_EDITED)
             item.setData(EDITED_CELL_ROLE, True)
             item.setFlags(item.flags() | Qt.ItemIsEditable)
             item.setToolTip(item.toolTip() + "\n已修正 · 双击修改")

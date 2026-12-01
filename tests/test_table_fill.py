@@ -1,0 +1,70 @@
+"""Filling the condition table must not rebuild a colour per cell."""
+import os
+import sys
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(r"E:\__VIVE__\Documents\deepseek-harness\default-workspace\alicat-flow-console")
+sys.path.insert(0, str(ROOT))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ["ALICAT_FLOW_CONSOLE_HOME"] = str(ROOT / "runtime" / "table-style-test")
+
+
+class TableFillCost(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+
+        from alicat_console.app import APP_STYLE
+        from alicat_console.config import load_config
+        from alicat_console.ui.main_window import MainWindow
+
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setStyle("Fusion")
+        cls.app.setStyleSheet(APP_STYLE)
+        cfg = load_config(ROOT / "config.example.json")
+        cls.win = MainWindow(cfg, demo=True)
+        cls.win.resize(1400, 860)
+        cls.win.show()
+        for _ in range(4):
+            cls.app.processEvents()
+        cls.win.load_excel(str(ROOT / "data" / "实验工况表.xlsx"))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.win._force_close = True
+        cls.win.close()
+        for _ in range(4):
+            cls.app.processEvents()
+
+    def test_device_tint_is_cached(self):
+        win = type(self).win
+        device_id = win._devices[0].id
+        first = win._device_tint(device_id)
+        second = win._device_tint(device_id)
+        self.assertIs(first, second, "the brush must be built once per device")
+        self.assertLessEqual(len(win.__dict__["_device_tints"]), len(win._devices))
+
+    def test_table_fill_stays_under_half_a_second(self):
+        win = type(self).win
+        started = time.perf_counter()
+        win._populate_table()
+        elapsed = time.perf_counter() - started
+        self.assertGreater(win.table.rowCount(), 100)
+        self.assertLess(elapsed, 0.5,
+                        "filling %d rows took %.2f s" % (win.table.rowCount(), elapsed))
+
+    def test_stale_tooltips_are_still_cleared(self):
+        from PySide6.QtWidgets import QTableWidgetItem
+
+        win = type(self).win
+        item = QTableWidgetItem("x")
+        item.setToolTip("stale hint")
+        win._style_source_cell(item, win.conditions[0], "Z", allowed=False)
+        self.assertEqual(item.toolTip(), "",
+                         "a disallowed column must not keep its old hint")
+
+
+if __name__ == "__main__":
+    unittest.main()
