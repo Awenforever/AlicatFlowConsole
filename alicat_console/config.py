@@ -361,18 +361,4 @@ def config_as_json(cfg: AppConfig) -> str:
     return json.dumps(asdict(cfg), ensure_ascii=False, indent=2)
 
 
-def backup_config(path: str | Path | None = None) -> Path | None:
-    p = Path(path) if path else config_path()
-    if not p.exists():
-        return None
-    backup = p.with_name(f"{p.stem}.bak-{os.getpid()}{p.suffix}")
-    backup.write_bytes(p.read_bytes())
-    return backup
 
-
-def resource_path(relative: str) -> Path:
-    """Path for bundled read-only resources (PyInstaller aware)."""
-    base = getattr(sys, "_MEIPASS", None)
-    if base:
-        return Path(base) / relative
-    return Path(__file__).resolve().parent.parent / relative

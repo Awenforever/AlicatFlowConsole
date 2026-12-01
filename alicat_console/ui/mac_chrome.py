@@ -190,11 +190,3 @@ def _fit_dialog_to_content(dialog) -> None:
     dialog.setMinimumSize(min(hint.width(), width),
                           min(hint.height(), height))
 
-
-def fit_before_show(dialog) -> None:
-    """Fit and center before the native window is mapped."""
-    lay = dialog.layout()
-    if lay is not None:
-        lay.activate()
-    dialog.ensurePolished()
-    _fit_dialog_to_content(dialog)

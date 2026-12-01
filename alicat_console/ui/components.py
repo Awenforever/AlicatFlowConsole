@@ -630,9 +630,6 @@ def _pill_style(tone: str) -> str:
     )
 
 
-def set_pill(label: QLabel, text: str, tone: str = "muted") -> None:
-    label.setText(text)
-    label.setStyleSheet(_pill_style(tone))
 
 
 class SectionHeader(QWidget):

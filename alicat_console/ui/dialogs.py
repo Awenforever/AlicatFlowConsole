@@ -345,13 +345,6 @@ class ExcelFileDialog(MacDialog):
             self.accept()
 
 
-def duplicate_column_owner(mappings, device_id: str, column: str):
-    """Return the id of another device already bound to this column."""
-    for m in mappings:
-        if (m.enabled and m.column == column
-                and m.device_id != device_id):
-            return m.device_id
-    return None
 
 def fit_table_height(table: QTableWidget, max_rows: int = 3) -> None:
     """Show exactly as many rows as the table holds, up to `max_rows`.
