@@ -490,8 +490,17 @@ class FastDeviceCard(QWidget):
         return 1.0
 
     def set_trend(self, points=None):
+        """Attach the history and repaint only when a new sample arrived.
+
+        update_snapshot() cannot see this: its signature only counts the
+        points, so a steady flow kept the sparkline frozen while the samples
+        behind it kept moving.  The newest timestamp is the right trigger.
+        """
         self._trend = points
-        self.update()
+        newest = points[-1].t if points else None
+        if newest != getattr(self, "_trend_newest", None):
+            self._trend_newest = newest
+            self.update()
 
     def enterEvent(self, event):  # noqa: N802
         self._hover = True
