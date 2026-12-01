@@ -1498,7 +1498,8 @@ class MainWindow(QMainWindow):
         self._update_mode_labels()
         self._update_actions()
         if excel_path:
-            _later(0, lambda: self.load_excel(excel_path))
+            self._pending_excel_path = excel_path
+            _later(0, self._load_pending_excel)
         # Demo starts with simulated hardware.  A real profile starts
         # connecting only after the first explicit scan has been confirmed;
         # later launches reconnect automatically.
@@ -2354,7 +2355,8 @@ class MainWindow(QMainWindow):
         # tick: no single long block, and the first toggle is a page flip.
         other = "grid" if self.cfg.ui_view_mode == "list" else "list"
         if other in self._dirty_boards:
-            _later(1500, lambda: self._build_board_chunked(other))
+            self._pending_board_mode = other
+            _later(1500, self._build_pending_board)
 
     def _tooltip_controller(self):
         app = QApplication.instance()
@@ -6836,6 +6838,17 @@ class MainWindow(QMainWindow):
         except (RuntimeError, TypeError):
             pass
 
+    def _load_pending_excel(self) -> None:
+        """Deferred start-up load; a bare lambda ignores _closing."""
+        path = getattr(self, "_pending_excel_path", None)
+        if path and not self._closing:
+            self.load_excel(path)
+
+    def _build_pending_board(self) -> None:
+        mode = getattr(self, "_pending_board_mode", None)
+        if mode and not self._closing:
+            self._build_board_chunked(mode)
+
     def _stop_periodic_timers(self) -> None:
         """Stop every repeating timer the window owns.
 
@@ -6848,6 +6861,7 @@ class MainWindow(QMainWindow):
         for timer in self.findChildren(QTimer):
             if timer.isActive():
                 timer.stop()
+
 
     def closeEvent(self, event) -> None:
         self._closing = True
