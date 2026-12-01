@@ -495,6 +495,11 @@ def _run_ui_smoke(app, window, output: str | None = None) -> int:
 def self_test(config_file: str | None, excel_path: str | None,
               output: str | None = None) -> int:
     _setup_logging()
+    # These used to arrive through `from alicat_console.app import *`, which no
+    # longer exports them: --self-test died with NameError: SimulatorBus.
+    from alicat_console.engine import Engine
+    from alicat_console.simulator import SimulatorBus
+
     cfg = load_config(config_file)
     result: dict = {
         "app": "AlicatFlowConsole",

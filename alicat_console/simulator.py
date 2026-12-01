@@ -44,6 +44,12 @@ class FakeDevice:
     def __post_init__(self) -> None:
         if not self.gas:
             self.gas = self.cfg.gas or "Air"
+        # Report the unit the device is configured with.  A hardcoded SCCM made
+        # every SLPM device fail the preflight check in demo mode and made
+        # --self-test fail with "设备单位 SCCM 与列单位 SLPM 不一致".
+        configured = (self.cfg.unit or "").strip().upper()
+        if configured:
+            self.unit_label = configured
 
     def _check(self) -> None:
         if not self.online:
