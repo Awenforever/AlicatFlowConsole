@@ -6407,17 +6407,17 @@ class MainWindow(QMainWindow):
         announced_all = getattr(self, "_alarm_logged", None)
         if announced_all is None:
             announced_all = self._alarm_logged = {}
-        texts = list(getattr(state, "alarms", ()) or ())
+        texts = list(state.alarms)
         # One physical event, one line: the supply monitor already writes the
         # cause ("实际仅 68% 设定值…"), so the alarm mirror must not write the
         # same thing again under a second level, and the derived deviation is
         # a symptom of that same cause.
-        supply = getattr(state, "supply_warning", None)
+        supply = state.supply_warning
         texts = [text for text in texts
                  if not text.startswith("疑似供气异常")]
         if supply is not None:
             texts = [text for text in texts if not text.startswith("流量偏差")]
-        tone = getattr(state, "status_tone", "") or ""
+        tone = state.status_tone
         current = {
             self._alarm_kind(text): (text, tone) for text in texts
         }
@@ -6489,8 +6489,8 @@ class MainWindow(QMainWindow):
             haystack = " ".join((
                 device.label, device.gas, device.unit_id,
                 card.port_label, device.id,
-                getattr(state, "status_text", ""),
-                getattr(state, "warning_text", ""),
+                state.status_text,
+                state.warning_text,
             )).lower()
             match = not text or text in haystack
             if device_key:
@@ -6619,14 +6619,20 @@ class MainWindow(QMainWindow):
         self.apply_btn.setEnabled(has and connected and not busy and not self.read_only)
         self.shut_btn.setEnabled(connected and not busy and not self.read_only)
         manual_enabled = connected and not busy and not self.read_only
-        for card in self.cards.values():
-            card.set_manual_enabled(manual_enabled)
+        # 5x/s over every card: only touch them when the value really changes.
+        if manual_enabled != getattr(self, "_manual_enabled_state", None):
+            self._manual_enabled_state = manual_enabled
+            for card in self.cards.values():
+                card.set_manual_enabled(manual_enabled)
         self.action_demo.setEnabled(not busy)
         self.action_readonly.setEnabled(not busy)
         self.view_btn.setEnabled(
             not busy and (self._identity_known or self.connected)
         )
         self._refresh_status()
+        if busy == getattr(self, "_table_busy_state", None):
+            return
+        self._table_busy_state = busy
         self.table.setEnabled(not busy)
 
     def _on_logs_copied(self, count: int) -> None:
