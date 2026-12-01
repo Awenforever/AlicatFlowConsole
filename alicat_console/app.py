@@ -644,7 +644,7 @@ def main(argv: list[str] | None = None) -> int:
     if _os.environ.get("ALICAT_PRESTART_CAPTURE") == "1":
         try:
             from .config import app_data_dir as _ad
-            from .scan_capture import start_scan_capture as _sc
+            from tools.dev_hooks.scan_capture import start_scan_capture as _sc
 
             _sc(str(_ad() / "logs" / "prestart-frames"), 20.0)
         except Exception:
@@ -697,7 +697,7 @@ def main(argv: list[str] | None = None) -> int:
             _trace_dir = ""
     if _trace_dir:
         try:
-            from .window_trace import start_window_trace
+            from tools.dev_hooks.window_trace import start_window_trace
 
             window._window_trace = start_window_trace(_trace_dir)
         except Exception:
@@ -705,7 +705,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         import os as _hos
         if _hos.environ.get("ALICAT_DISABLE_PREFRAME_HIDER") != "1":
-            from .frame_hider import start_frame_hider
+            from tools.dev_hooks.frame_hider import start_frame_hider
 
             start_frame_hider(3600.0, "")
     except Exception:
