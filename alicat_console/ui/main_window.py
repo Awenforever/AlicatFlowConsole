@@ -6820,12 +6820,43 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+    def _release_app_hooks(self) -> None:
+        """Drop the references the application keeps to this window.
+
+        QApplication.aboutToQuit held a bound method of this window, so a
+        closed window - with all of its widgets - stayed alive for the whole
+        process.  Four windows built in one process left 900 widgets behind and
+        made each construction slower (182 -> 586 -> 902 -> 1506 ms).
+        """
+        app = QApplication.instance()
+        if app is None:
+            return
+        try:
+            app.aboutToQuit.disconnect(self._allow_process_exit)
+        except (RuntimeError, TypeError):
+            pass
+
+    def _stop_periodic_timers(self) -> None:
+        """Stop every repeating timer the window owns.
+
+        Closing a window does not destroy it, so its timers kept waking the
+        process forever: a closed window still performed a memory check every
+        5 s, an experiment-stats refresh every second and a status-strip fit
+        every 300 ms.  Tests that build several windows in one process paid
+        for all of them (construction climbed 184 -> 560 -> 889 ms).
+        """
+        for timer in self.findChildren(QTimer):
+            if timer.isActive():
+                timer.stop()
+
     def closeEvent(self, event) -> None:
         self._closing = True
         self._save_layout()
         self._flush_config()
         if (self._force_close or QApplication.closingDown()
                 or not self.isVisible() or not event.spontaneous()):
+            self._stop_periodic_timers()
+            self._release_app_hooks()
             self.experiment_stats.close()
             self.stop_worker()
             self._shutdown_daemon()
@@ -6860,6 +6891,8 @@ class MainWindow(QMainWindow):
             self.shut_all()
             event.ignore()
             return
+        self._stop_periodic_timers()
+        self._release_app_hooks()
         self.experiment_stats.close()
         self.stop_worker()
         self._shutdown_daemon()
