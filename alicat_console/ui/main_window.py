@@ -78,7 +78,7 @@ from .log_panel import LogPanel
 from .theme import (
     GLASS_STYLE, device_color, tint,
 )
-from .trend import TrendPoint
+from .trend_point import TrendPoint
 from .view_state import (
     condition_status,
 )
@@ -696,6 +696,11 @@ class RowIndicator(QWidget):
     def ripple_value(self) -> float:
         return self._ripple
 
+    def set_ripple(self, value: float) -> None:
+        value = max(0.0, min(1.0, float(value)))
+        if abs(value - self._ripple) > 0.002:
+            self._ripple = value
+            self.update()
 
     ripple = Property(float, ripple_value, set_ripple)
 
@@ -5617,7 +5622,24 @@ class MainWindow(QMainWindow):
                     f"由软件换算，不写设备单位"
                 )
         return notes
+
     @staticmethod
+    def _edge_cursor(edges):
+        if edges in (Qt.LeftEdge, Qt.RightEdge):
+            return Qt.SizeHorCursor
+        if edges in (Qt.TopEdge, Qt.BottomEdge):
+            return Qt.SizeVerCursor
+        if edges in (Qt.TopEdge | Qt.LeftEdge, Qt.BottomEdge | Qt.RightEdge):
+            return Qt.SizeFDiagCursor
+        if edges in (Qt.TopEdge | Qt.RightEdge, Qt.BottomEdge | Qt.LeftEdge):
+            return Qt.SizeBDiagCursor
+        return Qt.ArrowCursor
+
+    def maximize_to_work_area(self) -> None:
+        screen = self.screen()
+        if screen is not None:
+            self.setGeometry(screen.availableGeometry())
+        self._custom_max = True
 
     def _live_flow_reason(self) -> str:
         """Why a source binding must not change right now, or "" if it may.

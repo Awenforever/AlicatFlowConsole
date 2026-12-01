@@ -1,4 +1,4 @@
-"""Memory guardrails: watchdog ladder, bounded trend, no per-poll copy."""
+﻿"""Memory guardrails: watchdog ladder, bounded trend, no per-poll copy."""
 import os
 import sys
 import unittest
@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from alicat_console.memory import MemorySample, Watchdog  # noqa: E402
-from alicat_console.ui.trend import FlowTrendChart, TrendPoint  # noqa: E402
+from tools.legacy_trend_chart import FlowTrendChart, TrendPoint  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
 
@@ -65,3 +65,4 @@ class TrendBufferTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

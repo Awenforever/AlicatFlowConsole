@@ -14,7 +14,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from .theme import dim_color, mix_with_white
+from alicat_console.ui.theme import dim_color, mix_with_white
 
 
 def _axis_text(value: float) -> str:

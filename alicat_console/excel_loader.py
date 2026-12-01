@@ -107,12 +107,6 @@ def _header_value(ws: Any, row: int, col: int) -> str:
     return _clean_text(ws.cell(row, col).value)
 
 
-def _row_has_any(ws: Any, row: int) -> bool:
-    """A source row can be useful even before a device column is mapped."""
-    return any(
-        ws.cell(row, col).value is not None
-        for col in range(1, ws.max_column + 1)
-    )
 
 
 def _row_source_values(ws: Any, row: int) -> dict[str, Any]:
@@ -202,17 +196,6 @@ def _row_has_number(ws: Any, row: int, max_col: int) -> bool:
     return False
 
 
-def _find_header_rows(ws: Any, token: str) -> list[int]:
-    target = token.strip()
-    if not target:
-        return []
-    found: list[int] = []
-    for row in range(1, ws.max_row + 1):
-        for col in range(1, min(ws.max_column, 6) + 1):
-            if _clean_text(ws.cell(row, col).value) == target:
-                found.append(row)
-                break
-    return found
 
 
 def _open_workbook(path: str) -> tuple[Any, str, Path | None]:
@@ -593,10 +576,3 @@ def retarget_conditions(conditions, mappings) -> None:
                 targets[mapping.device_id] = value
         cond.targets = targets
 
-
-def suggest_mapping_headers(data: WorkbookData, cfg: ExcelConfig) -> list[str]:
-    """Return a short human-readable mapping summary for the UI."""
-    lines: list[str] = []
-    for m in cfg.mappings:
-        lines.append(f"{m.device_id}: {m.column} / {m.header or '(无表头)'} × {m.scale}")
-    return lines

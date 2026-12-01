@@ -157,14 +157,6 @@ STND_CONSISTENT = "一致"
 STND_MISMATCH = "不一致"
 
 
-def standard_verdict(measured: float | None,
-                     derived: float | None,
-                     tolerance: float = 0.03) -> str:
-    """One word the operator can act on: 一致 / 不一致."""
-    gap = standard_gap(measured, derived)
-    if gap is None:
-        return ""
-    return STND_CONSISTENT if gap <= tolerance else STND_MISMATCH
 
 
 def physics_hint(gas: str, mass_flow: float | None, volumetric: float | None,

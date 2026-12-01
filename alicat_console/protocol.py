@@ -546,18 +546,5 @@ def gas_matches(expected: str, actual: str) -> bool:
     return _gas_equivalent(exp, act)
 
 
-def frame_is_critical(frame: Frame) -> bool:
-    return bool(frame.critical_status)
 
 
-
-def supports_fps(firmware: str) -> bool:
-    """True when the firmware can write default units with FPS.
-
-    FlowVision gates WriteDefaultUnit on DeviceVersion.Is6VPlus; GP07-style
-    firmware strings have no numeric major and therefore no FPS path.
-    """
-    import re
-
-    match = re.search(r"(\d+)\s*v", str(firmware or ""), re.IGNORECASE)
-    return bool(match) and int(match.group(1)) >= 6
