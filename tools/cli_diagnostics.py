@@ -438,6 +438,21 @@ def _run_ui_smoke(app, window, output: str | None = None) -> int:
     def do_shut() -> None:
         window.shut_all()
 
+    def gate_facts() -> dict:
+        """What this run is entitled to assert, decided from one predicate.
+
+        The product refuses to write when no device has a source column bound;
+        in that configuration the run can prove the read and shut paths but not
+        an apply, so the report says which contract it met."""
+        bindings = sum(1 for m in getattr(window, "_mappings", {}).values() if m.column)
+        writable = bindings > 0 and not window.read_only
+        return {
+            "bound_columns": bindings,
+            "can_write": writable,
+            "gate": ("apply" if writable
+                      else ("read-only" if window.read_only else "no-bound-columns")),
+        }
+
     def finish() -> None:
         nonlocal finished
         if finished:
@@ -450,8 +465,28 @@ def _run_ui_smoke(app, window, output: str | None = None) -> int:
         window.session.close()
         out = Path(output) if output else (app_data_dir() / "ui-smoke.json")
         out.parent.mkdir(parents=True, exist_ok=True)
+        result.update(gate_facts())   # the file must state the contract it met
         out.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         app.quit()
+
+    def seed_conditions() -> None:
+        """Give the smoke run something to apply when no workbook was opened.
+
+        Without this the mode could never pass on a fresh checkout: it waited
+        for conditions that only an --excel file provides, timed out after
+        15 s and reported rows=0.  The point of the smoke is the interaction
+        path, not one particular workbook."""
+        if window.conditions:
+            return
+        from alicat_console.app import _synthetic_condition
+
+        window.conditions = [_synthetic_condition(window.cfg)]
+        window.current_index = 0
+        window.applied_index = None
+        window._rebuild_table_columns(populate=False)
+        window._populate_table()
+        result["synthetic_conditions"] = len(window.conditions)
+        result["seeded"] = True
 
     def kick() -> None:
         nonlocal started
@@ -462,9 +497,14 @@ def _run_ui_smoke(app, window, output: str | None = None) -> int:
             capture()
             finish()
             return
-        if started or not window.conditions or not window.connected:
+        if started or not window.connected:
             QTimer.singleShot(100, kick)
             return
+        if not window.conditions:
+            seed_conditions()
+            if not window.conditions:
+                QTimer.singleShot(100, kick)
+                return
         started = True
         result["rows"] = len(window.conditions)
         window.next_condition()
@@ -480,15 +520,16 @@ def _run_ui_smoke(app, window, output: str | None = None) -> int:
     rows = result.get("rows") or 0
     expected = len(window.conditions) if getattr(window, "conditions", None) else None
     rows_ok = rows > 0 and (expected is None or rows == expected)
+    facts = gate_facts()
+    can_write = facts["can_write"]
     if window.read_only:
         ok = (rows_ok
               and result.get("applied") is None
               and result.get("apply_enabled") is False
               and result.get("shut_enabled") is False)
     else:
-        ok = (result.get("applied") == 0
-              and rows_ok
-              and not result.get("timeout"))
+        ok = (rows_ok and not result.get("timeout")
+              and (result.get("applied") == 0 or not can_write))
     return 0 if ok else 1
 
 

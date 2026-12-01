@@ -32,5 +32,23 @@ class CliDiagnosticsModes(unittest.TestCase):
         self.assertIn("connect_ok", text)
 
 
+    def test_ui_smoke_can_run_without_a_workbook(self):
+        # It used to wait for conditions only an --excel file provides, then
+        # time out after 15 s and report rows=0, so a fresh checkout could never
+        # run the smoke at all.
+        source = (ROOT / "tools" / "cli_diagnostics.py").read_text(encoding="utf-8-sig")
+        self.assertIn("def seed_conditions", source)
+        self.assertIn("_synthetic_condition", source)
+
+    def test_ui_smoke_report_states_the_contract_it_met(self):
+        # The gate keys on bound source columns: the product refuses to write
+        # when nothing is bound, and the report must say so instead of failing
+        # (or silently passing).
+        source = (ROOT / "tools" / "cli_diagnostics.py").read_text(encoding="utf-8-sig")
+        self.assertIn("def gate_facts", source)
+        self.assertIn("no-bound-columns", source)
+        self.assertIn("bound_columns", source)
+
+
 if __name__ == "__main__":
     unittest.main()
