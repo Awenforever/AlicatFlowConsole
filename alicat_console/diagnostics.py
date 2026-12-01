@@ -132,7 +132,6 @@ def analyze(cfg: AppConfig, snapshots: list,
     ports_known = system_ports is not None
     system_ports = [] if system_ports is None else system_ports
     devices = {d.id: d for d in cfg.devices if d.enabled}
-    snaps = {s.device_id: s for s in snapshots}
 
     # ---- connections ------------------------------------------------
     used_ports = {d.port_id for d in devices.values()}

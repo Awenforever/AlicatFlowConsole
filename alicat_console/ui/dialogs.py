@@ -731,7 +731,6 @@ class ExcelImportDialog(MacDialog):
             self._update_inherit_state()
 
     def _set_sheet_selection(self, sheet: str, selected: set[int]) -> None:
-        header = self._headers[sheet]
         table = self._tables[sheet]
         header.set_selected(set(selected))
         for col in range(table.columnCount()):
@@ -785,7 +784,6 @@ class ExcelImportDialog(MacDialog):
         if index < 0 or index >= len(self.data.sheets):
             return
         sheet = self.data.sheets[index]
-        header = self._headers[sheet]
         table = self._tables[sheet]
         selected = set(range(table.columnCount())) if checked else set()
         self._set_sheet_selection(sheet, selected)

@@ -3905,7 +3905,6 @@ class MainWindow(QMainWindow):
             return out or columns
         return columns
 
-    @staticmethod
     def reload_excel(self) -> None:
         if self.cfg.excel.path:
             self.load_excel(self.cfg.excel.path, interactive=True)

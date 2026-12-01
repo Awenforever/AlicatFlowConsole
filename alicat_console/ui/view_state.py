@@ -240,7 +240,6 @@ def build_device_view_state(device: DeviceConfig,
     else:
         hint_warning = False
     gauge_sign, gauge_value = split_gauge(snap.pressure, snap.gauge_zero)
-    gauge_text = format_gauge(snap.pressure, snap.gauge_zero)
     absolute_text = format_pressure(snap.pressure, "kPa")
     if warnings:
         # Warnings outrank the running-point note: they change what the reading

@@ -212,7 +212,6 @@ def scan_ports(cfg: AppConfig, demo: bool = False,
         ).strip()
         if progress:
             progress(f"扫描 {port}（{port_index}/{len(infos)}）…")
-        transport = None
         baud_errors: list[str] = []
         found_any = False
         for baud in bauds:
