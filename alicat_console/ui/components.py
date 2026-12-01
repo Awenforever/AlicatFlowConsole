@@ -21,6 +21,22 @@ from PySide6.QtWidgets import (
 
 from .icons import icon
 
+
+def readonly_table(table, headers=None):
+    """The shape every dialog table shares: rows only, no grid, read-only.
+
+    Five lines of the same configuration were repeated in settings, the scan
+    dialog and the diagnostics page; keeping them here is the difference
+    between three copies drifting apart and one behaviour."""
+    table.setShowGrid(False)
+    table.verticalHeader().setVisible(False)
+    table.setSelectionBehavior(QAbstractItemView.SelectRows)
+    table.setSelectionMode(QAbstractItemView.SingleSelection)
+    table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    if headers is not None:
+        table.setHorizontalHeaderLabels(list(headers))
+    return table
+
 # Event kinds as plain ints.  These filters receive every event of the
 # whole application (tens of thousands during a window resize), and each
 # `QEvent.ToolTip` lookup plus enum comparison costs more than the body.

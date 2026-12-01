@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QTabBar, QToolButton, QVBoxLayout, QWidget, QLineEdit, QListWidget, QListWidgetItem,
 )
 
+from .components import readonly_table
 from .mac_chrome import MacDialog
 
 from .. import __version__
@@ -961,14 +962,8 @@ class DeviceScanDialog(MacDialog):
         self._scan_timer.setInterval(420)
         self._scan_timer.timeout.connect(self._pulse_scan_status)
 
-        self.table = QTableWidget(0, len(self.HEADERS))
         # The operator's rule for this table: rows only, no vertical rules.
-        self.table.setShowGrid(False)
-        self.table.setHorizontalHeaderLabels(self.HEADERS)
-        self.table.verticalHeader().setVisible(False)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table = readonly_table(QTableWidget(0, len(self.HEADERS)), self.HEADERS)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.Fixed)
         self.table.setColumnWidth(0, 54)

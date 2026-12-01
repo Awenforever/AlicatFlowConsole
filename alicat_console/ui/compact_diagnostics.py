@@ -16,8 +16,7 @@ from typing import Any, Callable
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication
-from PySide6.QtWidgets import (
-    QAbstractItemView, QDialogButtonBox, QFrame, QHeaderView, QHBoxLayout,
+from PySide6.QtWidgets import ( QDialogButtonBox, QFrame, QHeaderView, QHBoxLayout,
     QLabel, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QTabWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -28,7 +27,7 @@ from ..diagnostics import (SEVERITY_ERROR, SEVERITY_INFO, SEVERITY_WARN,
 from ..models import AppConfig
 from ..protocol import gas_matches
 from ..transport import list_serial_port_info
-from .components import use_rounded_scrollbars
+from .components import readonly_table, use_rounded_scrollbars
 from .device_dialog import FlatCombo
 from .diagnostics_dialog import LinkCheckThread, format_link_report
 from .fonts import mono_family
@@ -139,8 +138,7 @@ class DiagnosticsDialog(MacDialog):
     def _table(headers, center_from: int = 0) -> QTableWidget:
         table = QTableWidget(0, len(headers))
         table.setHorizontalHeaderLabels(list(headers)); use_rounded_scrollbars(table)
-        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        readonly_table(table)
         table.verticalHeader().setVisible(False); table.setShowGrid(False)
         for index in range(center_from, len(headers)):
             header = table.horizontalHeaderItem(index)

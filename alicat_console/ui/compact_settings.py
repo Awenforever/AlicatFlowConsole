@@ -10,7 +10,7 @@ import copy
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDoubleSpinBox, QFrame, QGridLayout,
+QComboBox, QDoubleSpinBox, QFrame, QGridLayout,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QProgressBar,
     QPushButton, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem,
     QTabBar, QVBoxLayout, QWidget,
@@ -19,7 +19,7 @@ from ..config import save_config, validate_config
 from ..models import AppConfig, DeviceConfig, MappingConfig, PortConfig
 from ..transport import list_serial_port_info
 from ..units import format_gauge
-from .components import use_rounded_scrollbars
+from .components import use_rounded_scrollbars, readonly_table
 from .compact_device_dialog import DeviceConfigDialog
 from .device_dialog import FlatCombo
 from .dialogs import fit_table_height, table_item as _item
@@ -243,10 +243,7 @@ class SettingsDialog(MacDialog):
         remove.setEnabled(False); head.addWidget(add); head.addWidget(remove)
         box.addLayout(head); add.clicked.connect(self._add_device)
         remove.clicked.connect(self._remove_device); self._dash_remove_btn = remove
-        self.dash_table = self._table(DASH_COLUMNS)
-        self.dash_table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.dash_table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.dash_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.dash_table = readonly_table(self._table(DASH_COLUMNS))
         self.dash_table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.dash_table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.dash_table.setStyleSheet(
@@ -428,7 +425,7 @@ class SettingsDialog(MacDialog):
         add = QPushButton("添加串口组"); remove = QPushButton("删除选中")
         refresh = QPushButton("刷新系统串口")
         self.port_table = self._table(PORT_HEADERS, len(self.cfg.ports))
-        self.port_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        readonly_table(self.port_table)
         self.port_table.setStyleSheet(
             "QTableWidget { selection-background-color: transparent; }"
             "QTableWidget::item:selected, QTableWidget::item:selected:active,"
@@ -445,8 +442,7 @@ class SettingsDialog(MacDialog):
         ports_bar.addWidget(remove); ports_bar.addStretch(1)
         configured_box.addLayout(ports_bar); layout.addWidget(configured_card)
         self.port_candidates = self._table(("端口", "描述", "VID:PID", "序列号"))
-        self.port_candidates.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.port_candidates.setSelectionBehavior(QAbstractItemView.SelectRows)
+        readonly_table(self.port_candidates)
         candidate_header = self.port_candidates.horizontalHeader()
         candidate_header.setStretchLastSection(True)
         candidate_header.setSectionResizeMode(1, QHeaderView.Stretch)
