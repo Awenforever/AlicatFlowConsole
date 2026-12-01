@@ -75,7 +75,11 @@ def _button(text: str, skin: str = "ghost") -> QPushButton:
                           "danger": _BTN_DANGER}[skin])
     return button
 
-def _item(text: Any, editable: bool = True) -> QTableWidgetItem:
+def table_item(text: Any, editable: bool = True) -> QTableWidgetItem:
+    """A table cell the whole UI builds the same way.
+
+    Two copies of this existed (dialogs and the settings page); the flags
+    helper below is the only interesting part, and it is shared."""
     item = QTableWidgetItem("" if text is None else str(text))
     if not editable:
         item.setFlags(non_editable_flags())
