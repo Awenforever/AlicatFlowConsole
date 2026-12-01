@@ -1,4 +1,4 @@
-"""Capability-table parsing and the settings dashboard readings.
+﻿"""Capability-table parsing and the settings dashboard readings.
 
 Both layouts are taken from real frames captured on 100.97.69.64: a 2026
 10v23 controller (new WIDTH layout) and two 2011 GP07 meters (min/max layout).
@@ -64,12 +64,12 @@ class DataTableTests(unittest.TestCase):
 
 class DashboardFormatTests(unittest.TestCase):
     def test_missing_value_is_an_em_dash(self):
-        from alicat_console.ui.dialogs import SettingsDialog
+        from alicat_console.ui.compact_settings import SettingsDialog
 
         self.assertEqual(SettingsDialog._fmt_reading(None, None, "SLPM"), "\u2014")
 
     def test_magnitude_decides_decimals(self):
-        from alicat_console.ui.dialogs import SettingsDialog
+        from alicat_console.ui.compact_settings import SettingsDialog
 
         self.assertEqual(SettingsDialog._fmt_reading(0.1234, None, "SLPM"),
                          "0.123 SLPM")
@@ -79,7 +79,7 @@ class DashboardFormatTests(unittest.TestCase):
                          "12.3 SLPM")
 
     def test_fixed_decimals_and_missing_unit(self):
-        from alicat_console.ui.dialogs import SettingsDialog
+        from alicat_console.ui.compact_settings import SettingsDialog
 
         self.assertEqual(SettingsDialog._fmt_reading(14.789, 2, "PSIA"),
                          "14.79 PSIA")
@@ -88,7 +88,7 @@ class DashboardFormatTests(unittest.TestCase):
 
     def test_units_come_from_the_device_table(self):
         from alicat_console.models import DeviceSnapshot
-        from alicat_console.ui.dialogs import SettingsDialog
+        from alicat_console.ui.compact_settings import SettingsDialog
 
         snap = DeviceSnapshot(device_id="x", unit_id="A",
                               data_table=parse_data_table(OLD_LAYOUT))
@@ -99,7 +99,7 @@ class DashboardFormatTests(unittest.TestCase):
 
     def test_units_absent_without_a_table(self):
         from alicat_console.models import DeviceSnapshot
-        from alicat_console.ui.dialogs import SettingsDialog
+        from alicat_console.ui.compact_settings import SettingsDialog
 
         units = SettingsDialog._dashboard_units(
             DeviceSnapshot(device_id="x", unit_id="A"))

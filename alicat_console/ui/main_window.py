@@ -14,12 +14,12 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import (
-    QEasingCurve, QFileSystemWatcher, QMimeData, QPoint, QPointF,
+    QEasingCurve, QFileSystemWatcher, QPoint, QPointF,
     Property, QPropertyAnimation, QRect, QEvent, QParallelAnimationGroup,
     QSequentialAnimationGroup, QRectF, QSize, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import (QGuiApplication, 
-    QBrush, QCursor, QAction, QColor, QDrag, QKeySequence,
+    QBrush, QCursor, QAction, QColor, QKeySequence,
     QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QShortcut,
 )
 import openpyxl
@@ -27,7 +27,7 @@ from openpyxl.utils import column_index_from_string
 
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFrame,
-    QGraphicsOpacityEffect, QGridLayout, QHeaderView, QHBoxLayout, QLabel,
+    QGridLayout, QHeaderView, QHBoxLayout, QLabel,
     QLineEdit, QMainWindow,
     QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QStackedWidget,
@@ -68,8 +68,9 @@ from .components import (
 from .dialogs import (
     AboutDialog, DeviceConfigDialog, DeviceScanDialog,
     FlatCombo as _FlatCombo,
-    ExcelFileDialog, ExcelImportDialog, ExitConfirmDialog, SettingsDialog,
+    ExcelFileDialog, ExcelImportDialog, ExitConfirmDialog,
 )
+from .compact_settings import SettingsDialog
 from .diagnostics_dialog import DiagnosticsDialog
 from .titlebar import (ResizeGrip, TitleBar,
                        edge_at, rects_for_grips, title_bar_enabled)

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 
 logger = logging.getLogger("alicat_console.app")
@@ -15,11 +14,8 @@ from pathlib import Path
 
 from .config import (APP_TITLE, ConfigError, app_data_dir, config_path,
                      load_config)
-from .engine import Engine
 from .ui.theme import TOOLTIP_QSS
-from .excel_loader import load_workbook_data
 from .models import Condition
-from .simulator import SimulatorBus
 import contextlib
 
 
