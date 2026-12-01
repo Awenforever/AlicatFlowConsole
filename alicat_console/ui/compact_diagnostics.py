@@ -32,6 +32,7 @@ from .device_dialog import FlatCombo
 from .diagnostics_dialog import LinkCheckThread, format_link_report
 from .fonts import mono_family
 from .mac_chrome import MacDialog
+from .view_state import deviation_pct
 
 _PAGE_QSS = (Path(__file__).resolve().parents[2] / "assets" / "diagnostics.qss"
              ).read_text(encoding="utf-8")
@@ -333,10 +334,12 @@ class DiagnosticsDialog(MacDialog):
                         and not gas_matches(device.gas, snap.gas))
         gas = snap.gas or (device.gas if device else "—")
         if mismatch: gas = f"{device.gas} → {snap.gas}"
-        deviation = "—"
-        if snap.mass_flow is not None and snap.setpoint is not None:
-            base = abs(snap.setpoint) if abs(snap.setpoint) > 1e-12 else 1.0
-            deviation = f"{abs(snap.mass_flow - snap.setpoint) / base * 100:.2f}"
+        # Same definition as the device cards (relative to the setpoint, or a
+        # full-scale share when the setpoint is zero).  This used to divide by
+        # 1.0 for a zero setpoint, so a 100 SCCM reading was reported as
+        # 10000 %.
+        dev = deviation_pct(device, snap) if device is not None else None
+        deviation = "—" if dev is None else f"{dev:.2f}"
         status = ", ".join(snap.status) if snap.status else "—"
         if snap.error: status += f" / {snap.error}"
         values = [device.label if device else snap.device_id, snap.unit_id,
