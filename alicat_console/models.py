@@ -29,20 +29,6 @@ def gas_register_for_firmware(firmware: str) -> int:
 
 
 
-def gas_register_for_firmware(firmware: str) -> int:
-    """Gas-id register by firmware family: GP07 uses 46, 10v+ uses 125.
-
-    Both numbers come from FlowVision's own register traffic.  Scanning a
-    device records its firmware, so the register is chosen from the
-    instrument instead of being typed by hand (typing one number for all
-    units is why gas changes on the GP07 pair used to be refused).
-    """
-    text = (firmware or "").strip().upper()
-    if text.startswith("GP"):
-        return 46
-    return 125
-
-
 CRITICAL_STATUS = {"ADC", "OPL"}
 
 

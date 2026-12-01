@@ -312,7 +312,6 @@ class CardBoard(QWidget):
         # A tile wider than this stops reading as a card; the panel switches
         # to the list view instead (see DevicePanel.LIST_AUTO_WIDTH).
         cell = min(cell, self.MAX_CELL_W)
-        height = int(round(cell * self.DESIGN_H / self.DESIGN_W))
         width = int(round(cell))
         scale = max(0.85, min(2.6, cell / self.DESIGN_W))
         for card in self.cards.values():
@@ -2985,7 +2984,6 @@ class MainWindow(QMainWindow):
             self.table.setRowHeight(
                 table_row, 27 if condition_index is not None else 22
             )
-        state_col = self._status_table_column()
         source = getattr(self, "_table_source_columns", [])
         has_sheet = getattr(self, "_table_has_sheet", False)
         sheet_columns = getattr(self, "_sheet_visible_columns", None)
@@ -4226,7 +4224,6 @@ class MainWindow(QMainWindow):
                     snap.setpoint, snap.mass_flow, now,
                     pressure=snap.pressure,
                 )
-            previous = self._supply_warnings.get(device.id)
             logged = self._supply_log_seen.get(device.id)
             if warning:
                 self._supply_warnings[device.id] = warning
@@ -5278,8 +5275,6 @@ class MainWindow(QMainWindow):
         self.worker.tare(device_id)
 
     def on_tare_finished(self, device_id: str, ok: bool, message: str) -> None:
-        device = next((d for d in self.cfg.devices if d.id == device_id), None)
-        label = device.label if device else device_id
         self._append_log("INFO" if ok else "ERROR", message)
         if self.session is not None:
             with contextlib.suppress(Exception):
@@ -5405,11 +5400,6 @@ class MainWindow(QMainWindow):
                     if found), None)
         unit = next((found for found in (detect_unit(text) for text in candidates)
                      if found), None)
-        gas_change = (f"气体 {device.gas or '—'} → {gas}"
-                      if gas and normalize_gas(device.gas or "") != gas else "")
-        unit_change = ""
-        if unit and normalize_unit(device.unit) != unit:
-            unit_change = f"单位 {device.unit} → {unit}"
         label = device.label or device.id
         # The operator's rules for a bound column:
         #   unit differs -> never overwrite the instrument, convert instead;
@@ -5589,7 +5579,6 @@ class MainWindow(QMainWindow):
             self._refresh_status()
             return False
         mapping = self._mappings.get(device_id)
-        previous = (mapping.column, mapping.header) if mapping else None
         snap = self._last_snapshots.get(device_id)
         actual = snap.mass_flow if snap is not None and snap.online else None
         full = max(1e-9, getattr(device, "full_scale", 0.0) or 1.0)
@@ -5996,6 +5985,16 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
+        # There used to be a second showEvent() further down this class that
+        # forced the taskbar icon.  Python keeps only the last definition, so
+        # that override silently discarded the layout restore, the chrome sync
+        # and the splitter balancing below.  One override, both jobs.
+        try:
+            from ..taskbar_icon import force_taskbar_icon
+
+            force_taskbar_icon(self)
+        except Exception:
+            pass
         try:
             from tools.dev_hooks.ui_debug import maybe_click_scan
 
@@ -6095,16 +6094,9 @@ class MainWindow(QMainWindow):
                 action.blockSignals(True)
                 action.setChecked(state)
                 action.blockSignals(False)
-        if self.read_only:
-            mode_text = "只读模式"
-            mode_bg, mode_fg = "#FEF3E2", "#B54708"
-        elif self.demo:
-            mode_text = "演示模式"
-            mode_bg, mode_fg = "#EFF4FF", "#1D4ED8"
-        else:
-            mode_text = "实际设备"
-            mode_bg, mode_fg = "#ECFDF3", "#067647"
-            self.status_strip.set_safety(self.read_only)
+        # The mode itself is shown by the toolbar's two toggles; the footer only
+        # carries the safety latch, so no colour/text triple is computed here.
+        self.status_strip.set_safety(self.read_only)
         self.safety_pill.setText("只读")
 
     def _update_identity_ui(self) -> None:
@@ -6128,25 +6120,14 @@ class MainWindow(QMainWindow):
         if self.connected:
             online = sum(1 for s in self._last_snapshots.values() if s.online)
             total = len(self._last_snapshots)
-            if total and online < total:
-                color = "#B54708"
-                tip = f"{online}/{total} 台设备在线，其余自动重连中"
-            else:
-                color = "#12B76A"
-                tip = f"{online}/{total} 台设备在线" if total else "连接已建立"
-            text = "●"
-        elif self.worker and self.state in ("connecting", "scanning"):
-            color, text, tip = "#2F6FED", "●", "正在连接"
         else:
-            color, text, tip = "#98A2B3", "●", "未连接"
+            online = total = 0
+        # Devices needing attention, not just offline ones.
         alert_count = len(self._supply_warnings)
         alert_count += sum(
             1 for state in self._device_states.values()
             if getattr(state, "status_tone", "") == "error"
         )
-        if alert_count and self.connected:
-            color = "#B54708"
-            tip = f"{online}/{total} 台在线；{alert_count} 个设备需要关注"
         if hasattr(self, "status_strip"):
             self.status_strip.set_daemon_state(
                 *self._daemon_status(online, total, alert_count))
@@ -6761,16 +6742,6 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
-    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
-        super().showEvent(event)
-        try:
-            from ..taskbar_icon import force_taskbar_icon
-
-            force_taskbar_icon(self)
-        except Exception:
-            pass
-
-    def closeEvent(self, event) -> None:
         self._save_layout()
         if (self._force_close or QApplication.closingDown()
                 or not self.isVisible() or not event.spontaneous()):

@@ -11,7 +11,6 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QDesktopServices, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView, QDialogButtonBox, QFrame,
-    QProgressBar,
     QApplication, QHBoxLayout, QHeaderView, QLabel, QProgressBar,
     QPushButton, QStackedWidget, QTableWidget,
     QTableWidgetItem,
@@ -823,7 +822,6 @@ class ExcelImportDialog(MacDialog):
 
 
 
-from .theme import draw_flat_check  # noqa: E402  (shared flat checkbox visual)
 
 
 class HeaderCheckBox(QWidget):

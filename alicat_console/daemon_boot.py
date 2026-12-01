@@ -75,23 +75,6 @@ def ensure_daemon(cfg, log=None, wait_s: float = 6.0) -> bool:
     return False
 
 
-def _rpc(host: str, port: int, command: dict, timeout: float = 2.0) -> dict:
-    import json
-    with socket.create_connection((host, int(port)), timeout=timeout) as sock:
-        sock.sendall((json.dumps(command) + chr(10)).encode("utf-8"))
-        sock.settimeout(timeout)
-        data = b""
-        while not data.endswith(b"\n"):
-            chunk = sock.recv(4096)
-            if not chunk:
-                break
-            data += chunk
-    try:
-        return json.loads(data.decode("utf-8").strip() or "{}")
-    except ValueError:
-        return {}
-
-
 def _rpc(host: str, port: int, request: dict, timeout: float = 3.0) -> dict:
     """One length-prefixed pickle RPC, matching DaemonEngine."""
     import pickle
