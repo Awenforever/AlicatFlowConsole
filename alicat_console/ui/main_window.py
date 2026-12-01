@@ -1487,6 +1487,26 @@ class MainWindow(QMainWindow):
         _app = QApplication.instance()
         if _app is not None:
             _app.setStyleSheet(GLASS_STYLE)
+        self._init_state(cfg, demo, read_only)
+        self._build_ui()
+        self._init_timers()
+        self._init_window_geometry()
+
+        self._source_shortcut = QShortcut(QKeySequence("Esc"), self)
+        self._source_shortcut.activated.connect(self._cancel_source_pick)
+        self._update_identity_ui()
+        self._update_mode_labels()
+        self._update_actions()
+        if excel_path:
+            _later(0, lambda: self.load_excel(excel_path))
+        # Demo starts with simulated hardware.  A real profile starts
+        # connecting only after the first explicit scan has been confirmed;
+        # later launches reconnect automatically.
+        if demo or (cfg.ui_scan_confirmed and cfg.devices):
+            _later(250, self.connect_clicked)
+
+    def _init_state(self, cfg: AppConfig, demo: bool, read_only: bool) -> None:
+        """Every attribute the window needs before a widget exists."""
         self.cfg = cfg
         self.setWindowIcon(alicat_mark_icon(64))
         self.demo = demo
@@ -1571,7 +1591,9 @@ class MainWindow(QMainWindow):
         self._filter_text = ""
         self._filter_status = "全部状态"
         self._filter_role = "全部角色"
-        self._build_ui()
+
+    def _init_timers(self) -> None:
+        """Long-running timers and application hooks."""
         self._experiment_idle_timer = QTimer(self)
         self._experiment_idle_timer.setSingleShot(True)
         self._experiment_idle_timer.setInterval(60_000)
@@ -1599,6 +1621,9 @@ class MainWindow(QMainWindow):
             # kept seeing as a smudged edge.
             if getattr(app, "_flat_tooltip_controller", None) is None:
                 app._flat_tooltip_controller = TooltipController(app)
+
+    def _init_window_geometry(self) -> None:
+        """Caption, chrome and a size that fits the actual screen."""
         # A window title is painted by the frame manager, so the only lever is
         # the string itself: two leading spaces keep it off the border.
         self.setWindowTitle(f"  {APP_TITLE} · v{__version__}")
@@ -1620,18 +1645,7 @@ class MainWindow(QMainWindow):
             self.resize(width, height)
             self.move(available.x() + max(0, (available.width() - width) // 2),
                       available.y() + max(0, (available.height() - height) // 2))
-        self._source_shortcut = QShortcut(QKeySequence("Esc"), self)
-        self._source_shortcut.activated.connect(self._cancel_source_pick)
-        self._update_identity_ui()
-        self._update_mode_labels()
-        self._update_actions()
-        if excel_path:
-            _later(0, lambda: self.load_excel(excel_path))
-        # Demo starts with simulated hardware.  A real profile starts
-        # connecting only after the first explicit scan has been confirmed;
-        # later launches reconnect automatically.
-        if demo or (cfg.ui_scan_confirmed and cfg.devices):
-            _later(250, self.connect_clicked)
+
 
     # ------------------------------------------------------------------
     # UI construction
