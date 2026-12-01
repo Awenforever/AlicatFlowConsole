@@ -2291,7 +2291,9 @@ class MainWindow(QMainWindow):
         mode = "grid" if self.cfg.ui_view_mode == "list" else "list"
         # An explicit pick wins over the panel-width rule from here on.
         self.cfg.ui_view_mode_manual = True
-        self._set_view_mode(mode, adjust_width=True)
+        # One write per click: _set_view_mode would persist the mode, and the
+        # explicit call below covers the manual flag as well.
+        self._set_view_mode(mode, adjust_width=True, persist=False)
         self._persist_config()
 
     def _rebuild_cards(self) -> None:

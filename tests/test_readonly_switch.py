@@ -44,6 +44,13 @@ class ReadOnlySwitchTests(unittest.TestCase):
             cls.app.processEvents()
 
     def test_toggle_keeps_the_same_worker_and_link(self):
+        # The window schedules its start-up connect ~250 ms after show(); let
+        # it happen before taking the snapshot, or this compares against None
+        # and fails whenever the timer lands inside the test.
+        end = time.time() + 0.6
+        while time.time() < end:
+            self.app.processEvents()
+            time.sleep(0.01)
         worker = self.win.worker
         self.win.set_read_only_mode(True)
         for _ in range(4):
