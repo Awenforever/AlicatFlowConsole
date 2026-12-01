@@ -20,7 +20,8 @@ from ..models import AppConfig, DeviceConfig, MappingConfig, PortConfig
 from ..transport import list_serial_port_info
 from ..units import format_gauge
 from .components import use_rounded_scrollbars
-from .device_dialog import DeviceConfigDialog, FlatCombo
+from .compact_device_dialog import DeviceConfigDialog
+from .device_dialog import FlatCombo
 from .mac_chrome import MacDialog
 from .theme import POPUP_STYLE, device_color, tint
 _DIALOG_QSS = (Path(__file__).resolve().parents[2] / "assets" / "dialogs.qss").read_text(
