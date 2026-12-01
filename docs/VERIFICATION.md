@@ -106,3 +106,20 @@ session=1 interactive=True locked=false screens=DISPLAY1 3840x2160
 ### 遗留
 
 对话框（设置/设备/诊断/帮助）的真桌面截图需要移动用户指针，本次未做；这些对话框由离屏基线（逐像素）覆盖。
+
+### 对话框的真桌面截图（2026-12-02 补）
+
+不移动用户指针也能拍到对话框：用 `runtime/dialog_shot.py` 在真桌面启动窗口，2.5 秒后**用 QTimer 打开对话框**
+（模态循环会让它留在屏幕上），另一个进程用 `drive-and-shot.ps1 -WindowTitle ... -WindowOnly` 抓窗口。
+
+| 对话框 | 窗口尺寸 | 证据 |
+|---|---:|---|
+| 全局设置 | 1620×1202 | `docs/evidence/real-desktop-2026-12-02-settings.png` |
+| 设备设置 | 1260×930 | `docs/evidence/real-desktop-2026-12-02-device.png` |
+| 帮助 | 1470×960 | `docs/evidence/real-desktop-2026-12-02-help.png` |
+
+三张都与离屏基线**结构一致**：设置页的设备表（CH4/C2H4/N2/Air，串口 bus1，在线，延迟 16/15/16 ms）、
+五个分页（串口/Excel/安全/显示/运行）、已配置串口、系统检测到的串口（COM3/COM1/COM4）；
+设备页的仪表回读芯片（气体 CH4 · 单位 SCCM · 固件 A 10v05 · 控制变量 mass_flow · 状态 正常）、身份/数据来源/测量三块。
+
+抓完立即结束进程（不触发 `closeEvent`，不写用户配置）；事后检查没有遗留 pythonw 进程。

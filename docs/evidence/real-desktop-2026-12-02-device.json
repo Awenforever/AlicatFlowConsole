@@ -1,0 +1,42 @@
+{
+    "started":  "2026-12-02T01:21:09.6051349+08:00",
+    "session":  {
+                    "pid":  21152,
+                    "sessionId":  1,
+                    "interactive":  true
+                },
+    "out":  "E:\\__VIVE__\\Documents\\deepseek-harness\\default-workspace\\alicat-flow-console\\runtime\\desktop154-device.png",
+    "locked":  false,
+    "cursorStart":  {
+                        "x":  2684,
+                        "y":  1483
+                    },
+    "screens":  [
+                    {
+                        "device":  "\\\\.\\DISPLAY1",
+                        "x":  0,
+                        "y":  0,
+                        "w":  3840,
+                        "h":  2160,
+                        "primary":  true
+                    }
+                ],
+    "window":  {
+                   "hwnd":  34935472,
+                   "title":  "设备设置",
+                   "cls":  "Qt693QWindowIcon",
+                   "x":  1290,
+                   "y":  587,
+                   "w":  1260,
+                   "h":  930
+               },
+    "capture":  {
+                    "png":  "E:\\__VIVE__\\Documents\\deepseek-harness\\default-workspace\\alicat-flow-console\\runtime\\desktop154-device.png",
+                    "bytes":  63530,
+                    "lit":  100,
+                    "uniform":  57,
+                    "width":  1260,
+                    "height":  930
+                },
+    "finished":  "2026-12-02T01:21:10.0095015+08:00"
+}
