@@ -159,6 +159,20 @@ STND_MISMATCH = "不一致"
 
 
 
+# Below this share of full scale the meter is at rest: the reading is sensor
+# noise, not a flow.  Cards, rebind guards and the physics strip all need
+# the same threshold, so it lives here once.
+FLOWING_FLOOR_PCT = 0.5
+
+
+def is_flowing(value: float | None, full_scale: float) -> bool:
+    """True when ``value`` is a real flow rather than zero-point noise."""
+    if value is None:
+        return False
+    floor = max(0.0, full_scale) * FLOWING_FLOOR_PCT / 100.0
+    return abs(float(value)) > max(floor, 1e-9)
+
+
 def physics_hint(gas: str, mass_flow: float | None, volumetric: float | None,
                  pressure_psia: float | None, temperature_c: float | None,
                  pipe_diameter_mm: float, full_scale: float,
@@ -168,13 +182,8 @@ def physics_hint(gas: str, mass_flow: float | None, volumetric: float | None,
     Returns "" when the device is not actually flowing: a hint that reads
     "0.000 m/s" is noise, not information.
     """
-    flowing = False
-    floor = max(0.0, 0.005 * full_scale)
-    for value in (mass_flow, volumetric):
-        if value is not None and abs(value) > max(floor, 1e-9):
-            flowing = True
-            break
-    if not flowing:
+    if not any(is_flowing(value, full_scale)
+               for value in (mass_flow, volumetric)):
         return "", False
 
     # Velocity already has its own label on the card; repeating it here would

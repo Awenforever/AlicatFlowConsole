@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..config import APP_TITLE, load_config, logs_dir, save_config
 from ..excel_cols import column_index as _col_index, column_letter as _col_letter
+from ..physics import is_flowing
 from ..header_truth import detect_gas, detect_unit
 from ..demo_profile import apply_demo_labels
 from ..discovery import DiscoveredDevice
@@ -4205,9 +4206,7 @@ class MainWindow(QMainWindow):
                 if noticed is None:
                     noticed = self._bore_noticed = set()
                 if device.id not in noticed:
-                    flowing = (snap.mass_flow is not None
-                               and device.full_scale > 0
-                               and abs(snap.mass_flow) > 0.005 * device.full_scale)
+                    flowing = is_flowing(snap.mass_flow, device.full_scale)
                     if flowing:
                         noticed.add(device.id)
                         self._append_log(
@@ -5551,8 +5550,7 @@ class MainWindow(QMainWindow):
         mapping = self._mappings.get(device_id)
         snap = self._last_snapshots.get(device_id)
         actual = snap.mass_flow if snap is not None and snap.online else None
-        full = max(1e-9, getattr(device, "full_scale", 0.0) or 1.0)
-        flowing = actual is not None and abs(actual) > full * 0.005
+        flowing = is_flowing(actual, getattr(device, "full_scale", 0.0) or 0.0)
         # No confirmation box here.  Binding a column no longer writes a
         # flow value, so there is nothing to confirm — and a modal box opened
         # by a drag release was dismissed by that same release, which is the
