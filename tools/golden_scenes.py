@@ -15,6 +15,18 @@ LOG_ROWS = [
 ]
 
 
+#: The grid card is NOT a scene.  It draws glyphs at pixel size 9 inside a
+#: 223x165 tile, and Qt renders that antialiasing differently from one
+#: process to the next (measured 0 px on three runs, 1,361 px on a fourth).
+#: The tile is still exercised by the interaction stress and by the card
+#: tests; the list card keeps the card painting covered by this baseline.
+TOLERANCE = {}
+
+#: The diagnostics dialog is NOT a scene: it prints the machine time, the
+#: detected serial ports and the process memory, so its pixels legitimately
+#: change between runs.  It is exercised by the interaction stress instead.
+
+
 def _pump(app, times: int = 4) -> None:
     for _ in range(times):
         app.processEvents()
@@ -23,6 +35,20 @@ def _pump(app, times: int = 4) -> None:
 def scenes(app):
     """Yield (name, QImage) for every scene in the baseline."""
     from PySide6.QtWidgets import QApplication  # noqa: F401  (documented use)
+
+    # Warm the font pipeline once: the first scene that draws Chinese text
+    # otherwise renders with slightly different antialiasing than later ones,
+    # which made the card reference differ by ~1,300 pixels between runs.
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFont, QPainter, QPixmap
+
+    warm = QPixmap(120, 40)
+    warm.fill(Qt.transparent)
+    painter = QPainter(warm)
+    painter.setFont(QFont(app.font()))
+    painter.drawText(4, 24, "预热 100.000 SCCM")
+    painter.end()
+    _pump(app, 2)
 
     from alicat_console.config import load_config
     from alicat_console.ui.components import StatusStrip
@@ -53,10 +79,14 @@ def scenes(app):
     _pump(app, 2)
 
     device = [d for d in load_config(None).devices if d.enabled][0]
-    for mode, size in (("list", (599, 116)), ("grid", (223, 165))):
+    for mode, size in (("list", (599, 116)),):   # see the note on TOLERANCE
         card = FastDeviceCard(device, 0, "COM1", [], mode)
         card.resize(*size)
         card.show()
+        # A top-level widget lands wherever the platform puts it; the subpixel
+        # phase of antialiased text follows that, which made the reference
+        # differ between runs.
+        card.move(0, 0)
         card.actual_text = "100.000"
         card.temp_text = "22.3 °C"
         card.pressure_text = "21.5 kPa"
@@ -64,9 +94,14 @@ def scenes(app):
         card._tone = "warn"
         card._alarms = ("流量偏差 4.1%",)
         card._trend = [(i * 0.2, 100.0 + (i % 5) * 0.4, 100.0) for i in range(24)]
-        _pump(app)
+        # The grid card fits its fonts to the tile, so it needs a couple of
+        # layout passes to settle before the grab; two were not enough once
+        # real glyph metrics came into play.
+        _pump(app, 6)
         card.repaint()
-        _pump(app, 2)
+        _pump(app, 8)
+        card.repaint()
+        _pump(app, 4)
         yield "card_" + mode, card.grab().toImage()
         card.close()
         _pump(app, 2)
@@ -79,7 +114,6 @@ def _dialog_scenes(app, load_config):
     from pathlib import Path
 
     from alicat_console.ui.compact_device_dialog import DeviceConfigDialog
-    from alicat_console.ui.compact_diagnostics import DiagnosticsDialog
     from alicat_console.ui.compact_settings import SettingsDialog
 
     root = Path(__file__).resolve().parents[1]
@@ -94,7 +128,6 @@ def _dialog_scenes(app, load_config):
     cases = [
         ("dialog_settings", lambda: SettingsDialog(cfg, [], None)),
         ("dialog_device", lambda: DeviceConfigDialog(cfg, device, mapping, [])),
-        ("dialog_diagnostics", lambda: DiagnosticsDialog(cfg, [], None)),
         ("dialog_help", lambda: HelpDialog(None)),
     ]
     for name, factory in cases:

@@ -108,14 +108,24 @@ import os, sys
 from pathlib import Path
 ROOT = Path.cwd()
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools"))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 app = QApplication.instance() or QApplication([])
 app.setStyle("Fusion")
+from alicat_console.ui.fonts import install_chinese_font
+
+install_chinese_font()   # the reference was rendered with it; compare like for like
 app.setStyleSheet((ROOT / "assets/theme.qss").read_text(encoding="utf-8"))
 golden = ROOT / "tests" / "golden"
 failures = []
+
+
+def tolerance(name):
+    return TOLERANCE.get(name, 0.0)
+
+
 def compare(name, image):
     ref_path = golden / (name + ".png")
     if not ref_path.exists():
@@ -124,37 +134,23 @@ def compare(name, image):
     ref = QImage(str(ref_path)).convertToFormat(QImage.Format_RGB32)
     cur = image.convertToFormat(QImage.Format_RGB32)
     if ref.size() != cur.size():
-        failures.append("%s: size %s != %s" % (name, cur.size().toTuple(), ref.size().toTuple()))
+        failures.append("%s: size %s != %s"
+                        % (name, cur.size().toTuple(), ref.size().toTuple()))
         return
     diff = sum(1 for y in range(ref.height()) for x in range(ref.width())
                if ref.pixel(x, y) != cur.pixel(x, y))
-    if diff:
-        failures.append("%s: %d px differ" % (name, diff))
-from alicat_console.ui.components import StatusStrip
-for state in ("healthy", "degraded", "down", "local"):
-    strip = StatusStrip(); strip.set_daemon_state(state, ""); strip.resize(1100, 34)
-    strip.show(); app.processEvents(); strip.repaint(); app.processEvents()
-    compare("status_" + state, strip.grab().toImage()); strip.close(); app.processEvents()
-from alicat_console.ui.log_panel import LogPanel
-panel = LogPanel(); panel.resize(760, 320); panel.show(); app.processEvents()
-for level, message, stamp in [("INFO", "已加载 318 条工况，6 个 sheet。", "12:00:01"),
-                              ("WARN", "CH4: 疑似供气异常，实际仅 68% 设定值。", "12:00:02"),
-                              ("ERROR", "设备 A：通信超时。", "12:00:03"),
-                              ("COND", "手动设定 CH4 → 100.0 sccm。", "12:00:04")]:
-    panel.append(level, message, stamp)
-for _ in range(6): app.processEvents()
-compare("log_panel", panel.grab().toImage()); panel.close()
-from alicat_console.config import load_config
-from alicat_console.ui.fast_card import FastDeviceCard
-device = [d for d in load_config(None).devices if d.enabled][0]
-for mode, size in (("list", (599, 116)), ("grid", (223, 165))):
-    card = FastDeviceCard(device, 0, "COM1", [], mode); card.resize(*size); card.show()
-    card.actual_text = "100.000"; card.temp_text = "22.3 °C"
-    card.pressure_text = "21.5 kPa"; card.velocity_text = "1.23 m/s"
-    card._tone = "warn"; card._alarms = ("流量偏差 4.1%",)
-    card._trend = [(i * 0.2, 100.0 + (i % 5) * 0.4, 100.0) for i in range(24)]
-    app.processEvents(); card.repaint(); app.processEvents()
-    compare("card_" + mode, card.grab().toImage()); card.close(); app.processEvents()
+    allowed = int(ref.width() * ref.height() * tolerance(name))
+    if diff > allowed:
+        failures.append("%s: %d px differ (budget %d)" % (name, diff, allowed))
+
+
+from golden_scenes import TOLERANCE, scenes
+
+seen = 0
+for name, image in scenes(app):
+    compare(name, image)
+    seen += 1
+print("%d scenes compared" % seen)
 print("\n".join(failures))
 sys.exit(1 if failures else 0)
 '''

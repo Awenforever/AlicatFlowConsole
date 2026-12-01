@@ -14,6 +14,12 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 app.setStyle("Fusion")
+# The reference must use the same font the app installs, or every Chinese
+# glyph renders as a tofu box and the baseline stops proving anything about
+# text.
+from alicat_console.ui.fonts import install_chinese_font  # noqa: E402
+
+install_chinese_font()
 app.setStyleSheet((ROOT / "assets/theme.qss").read_text(encoding="utf-8"))
 
 GOLDEN = ROOT / "tests" / "golden"
