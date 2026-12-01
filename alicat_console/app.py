@@ -399,28 +399,28 @@ def main(argv: list[str] | None = None) -> int:
     if args.self_test:
         return self_test(args.config, args.excel, args.output)
     if args.residual_check:
-        from .bench_check import residual_check
+        from tools.bench_check import residual_check
         return residual_check(args.config, args.output, args.gas_device, args.gas_name)
     if args.link_watch:
-        from .bench_check import link_watch
+        from tools.bench_check import link_watch
         return link_watch(args.config, args.watch_seconds, args.output)
     if args.modbus_tare_check:
-        from .bench_check import modbus_tare_check
+        from tools.bench_check import modbus_tare_check
         return modbus_tare_check(args.config, args.output)
     if args.modbus_hold_check:
-        from .bench_check import modbus_hold_check
+        from tools.bench_check import modbus_hold_check
         return modbus_hold_check(args.config, args.output)
     if args.modbus_setpoint_check:
-        from .bench_check import modbus_setpoint_check
+        from tools.bench_check import modbus_setpoint_check
         return modbus_setpoint_check(args.config, args.output)
     if args.modbus_probe:
-        from .bench_check import modbus_probe
+        from tools.bench_check import modbus_probe
         return modbus_probe(args.config, args.output)
     if args.setpoint_check:
-        from .bench_check import setpoint_check
+        from tools.bench_check import setpoint_check
         return setpoint_check(args.config, args.output)
     if args.scan:
-        from .bench_check import scan_hardware
+        from tools.bench_check import scan_hardware
         return scan_hardware(args.config, args.output)
     if args.probe_hardware:
         return probe_hardware(args.config, args.output, args.samples,
