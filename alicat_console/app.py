@@ -126,58 +126,6 @@ def _synthetic_condition(cfg) -> Condition:
     )
 
 
-def self_test(config_file: str | None, excel_path: str | None,
-              output: str | None = None) -> int:
-    _setup_logging()
-    cfg = load_config(config_file)
-    result: dict = {
-        "app": "AlicatFlowConsole",
-        "time": datetime.now().isoformat(timespec="seconds"),
-        "config": str(config_file or config_path()),
-        "excel": excel_path or cfg.excel.path,
-    }
-    try:
-        if result["excel"] and Path(result["excel"]).exists():
-            data = load_workbook_data(cfg.excel, result["excel"], cfg.devices)
-            result["excel_conditions"] = len(data.conditions)
-            result["excel_sheets"] = len(data.sheets)
-            result["excel_errors"] = sum(1 for c in data.conditions if c.errors)
-        else:
-            result["excel_conditions"] = 0
-            result["excel_note"] = "no Excel supplied; using synthetic condition"
-
-        bus = SimulatorBus(cfg.devices, latency_s=0.0)
-        engine = Engine(cfg, bus)
-        conn = engine.connect()
-        result["connect"] = conn.message
-        result["online"] = sum(1 for s in engine.snapshot_list() if s.online)
-        if not conn.connected or result["online"] != sum(1 for d in cfg.devices if d.enabled):
-            result["ok"] = False
-            result["error"] = "simulator did not connect all devices"
-        else:
-            cond = _synthetic_condition(cfg)
-            applied = engine.apply_condition(cond)
-            result["apply_ok"] = applied.success
-            result["apply_message"] = applied.message
-            result["apply_skew_ms"] = applied.skew_ms
-            result["setpoints"] = [
-                {"device": e.device_id, "target": e.target, "readback": e.readback}
-                for e in applied.entries
-            ]
-            shut = engine.shut_all()
-            result["shut_ok"] = shut.success
-            result["shut_message"] = shut.message
-            result["ok"] = bool(applied.success and shut.success)
-    except Exception as exc:
-        logging.exception("self-test failed")
-        result["ok"] = False
-        result["error"] = f"{type(exc).__name__}: {exc}"
-
-    out = Path(output) if output else (app_data_dir() / "logs" / "selftest.json")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0 if result.get("ok") else 1
 
 
 
@@ -879,3 +827,7 @@ def _write_session_meta(window, cfg) -> None:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+def self_test(*args, **kwargs):
+    from tools.cli_diagnostics import self_test as _impl
+    return _impl(*args, **kwargs)
