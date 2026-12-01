@@ -652,44 +652,6 @@ class CardBoard(QWidget):
         self._apply_order(animate=changed)
         self._drag_original_order = []
 
-    def _start_drag(self, device_id: str) -> None:
-        card = self.cards.get(device_id)
-        if not card:
-            return
-        mime = QMimeData()
-        mime.setData("application/x-alicat-device", device_id.encode("utf-8"))
-        drag = QDrag(self)
-        drag.setMimeData(mime)
-        pixmap = card.grab()
-        if not pixmap.isNull():
-            drag.setPixmap(pixmap.scaledToWidth(
-                min(420, max(220, pixmap.width())), Qt.SmoothTransformation
-            ))
-            drag.setHotSpot(QPoint(24, 18))
-        self._drag_original_order = list(self._order)
-        self._drag_active_id = device_id
-        effect = QGraphicsOpacityEffect(card)
-        effect.setOpacity(0.0)
-        card.setGraphicsEffect(effect)
-        self._drag_effect = effect
-        self._drag_timer.start()
-        try:
-            drag.exec(Qt.MoveAction)
-        finally:
-            self._drag_timer.stop()
-            self._drag_active_id = None
-            if self._drag_effect is not None:
-                card.setGraphicsEffect(None)
-                self._drag_effect.deleteLater()
-                self._drag_effect = None
-            pos = self.mapFromGlobal(QCursor.pos())
-            if self.rect().contains(pos):
-                self._drop_at(device_id, pos.x(), pos.y())
-            elif self._drag_original_order:
-                self._order = list(self._drag_original_order)
-                self._apply_order(animate=True)
-            if self._order != self._drag_original_order:
-                self.order_changed.emit(list(self._order))
 
     def _drop_at(self, device_id: str, x: int, y: int) -> None:
         target = self._target_index(device_id, x, y)
@@ -1673,13 +1635,6 @@ class MainWindow(QMainWindow):
         return True
 
     @staticmethod
-    def _edge_cursor(edges):
-        horizontal = bool(edges & Qt.LeftEdge) or bool(edges & Qt.RightEdge)
-        vertical = bool(edges & Qt.TopEdge) or bool(edges & Qt.BottomEdge)
-        if horizontal and vertical:
-            same_side = bool(edges & Qt.TopEdge) == bool(edges & Qt.LeftEdge)
-            return Qt.SizeFDiagCursor if same_side else Qt.SizeBDiagCursor
-        return Qt.SizeHorCursor if horizontal else Qt.SizeVerCursor
 
     def moveEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().moveEvent(event)
@@ -2267,14 +2222,6 @@ class MainWindow(QMainWindow):
                 return port.port.strip() or port.id
         return device.port_id or "未配置串口"
 
-    def _create_card_board(self) -> None:
-        """Kept for callers that expect the legacy hook."""
-        mode = self.cfg.ui_view_mode
-        if not hasattr(self, "_boards"):
-            return
-        self.card_board = self._boards[mode]
-        self.card_stack.setCurrentWidget(self.card_board)
-        self.cards = self.card_board.cards
 
     # Panel-width driven view mode -------------------------------------
     # Wide panel -> readable list; narrow panel -> compact gauge grid.
@@ -3253,14 +3200,6 @@ class MainWindow(QMainWindow):
                     )
                 self.table.setItem(row, col, item)
 
-    def _row_state_text(self, cond: Condition, index: int) -> str:
-        return condition_status(
-            cond, index, current=self.current_index,
-            applied=self.applied_index, history=self.applied_history,
-            executing=self._executing_index, state=self.state,
-            supply_warning=index in self._supply_warnings,
-            read_only=self.read_only,
-        ).label
 
     def _refresh_row_states(self) -> None:
         state_col = self._status_table_column()
@@ -5053,25 +4992,6 @@ class MainWindow(QMainWindow):
             self._append_log("WARN", message)
             self.show_toast(f"{label}: {message}", "warn", 4000)
 
-    def _legacy_change_device_gas(self, device_id: str, gas: str) -> None:
-        device = next((d for d in self.cfg.devices if d.id == device_id), None)
-        if device is None or not gas or device.gas == gas:
-            return
-        device.gas = gas
-        self._persist_config()
-        self._rebuild_cards()
-        # Writing a gas is a configured change and costs an EEPROM cycle,
-        # exactly like a unit change.  The command itself is still
-        # unverified on the rig, so only the software expectation moves
-        # here and the operator is told plainly.
-        self._append_log(
-            "INFO",
-            f"{device.label}: 软件期望气体改为 {gas}；设备侧写入尚未验证，未下发。",
-        )
-        self.show_toast(
-            f"{device.label}: 气体已记录为 {gas}（尚未写入设备，需真机验证）。",
-            "warn", 3600,
-        )
 
     def eventFilter(self, obj, event) -> bool:
         etype = event.type()
@@ -5716,9 +5636,6 @@ class MainWindow(QMainWindow):
                 )
         return notes
     @staticmethod
-    def _unit_factor(source: str, target: str) -> float | None:
-        """How many target units one source unit is worth (flow units)."""
-        return conversion_factor(source, target)
 
     def _live_flow_reason(self) -> str:
         """Why a source binding must not change right now, or "" if it may.
@@ -5892,34 +5809,6 @@ class MainWindow(QMainWindow):
             )
         return True
 
-    def _apply_device_source_value(self, device_id: str) -> None:
-        """Push one device to the value of its newly bound source column.
-
-        Applying the whole condition here was wrong: the operator changed one
-        device's column, yet every other device was re-validated and unrelated
-        faults (an old unit mismatch on a diluent controller) surfaced as if
-        the rebind had failed.
-        """
-        cond = (self.conditions[self.current_index]
-                if self.conditions else None)
-        if cond is None:
-            return
-        device = next((d for d in self.cfg.devices if d.id == device_id), None)
-        target = cond.targets.get(device_id)
-        if device is None or target is None:
-            self._append_log(
-                "INFO",
-                f"{device_id}: 该工况在此列没有可用数值，未下发。",
-            )
-            return
-        if not math.isfinite(target):
-            self._append_log("WARN", f"{device_id}: 目标值不是有效数字，未下发。")
-            return
-        self._append_log(
-            "INFO",
-            f"{device_id}: 按新来源列下发 {target:g}。",
-        )
-        self.worker.manual_setpoint(device_id, float(target))
 
     @staticmethod
     def _warm_dialog_surface(dialog) -> None:
@@ -5968,38 +5857,6 @@ class MainWindow(QMainWindow):
         except Exception:
             self._prebuilt_settings = None
 
-    def _prebuild_diagnostics_dialog(self, force: bool = False) -> None:
-        if getattr(self, "_prebuilt_diagnostics", None) is not None:
-            return
-        if not force and not self.isVisible():
-            return
-        try:
-            dialog = DiagnosticsDialog(
-                self.cfg,
-                lambda: list(self._last_snapshots.values()),
-                self.session,
-                self,
-                on_restart=self.connect_clicked,
-                on_reconnect=self.reconnect_devices,
-                on_open_settings=self.open_settings,
-                on_open_device=self.open_device_config,
-                on_save_config=self._persist_config,
-                on_tare=self._tare_from_diagnostics,
-                read_only=self.read_only,
-            )
-            dialog.live_transports = self._live_transports
-            if force:
-                from .mac_chrome import attach_mac_chrome
-                from .theme import DIALOG_BUTTON_QSS
-
-                attach_mac_chrome(dialog, dialog.windowTitle() or "")
-                dialog._mac_ready = True
-                dialog.setStyleSheet(dialog.styleSheet() + DIALOG_BUTTON_QSS)
-                dialog._dialog_buttons_ready = True
-            self._prebuilt_diagnostics = dialog
-            self._prebuilt_diagnostics_cfg = copy.deepcopy(self.cfg)
-        except Exception:
-            self._prebuilt_diagnostics = None
 
     def _prebuild_device_dialog(self, force: bool = False) -> None:
         if getattr(self, "_prebuilt_device", None) is not None:
@@ -6319,20 +6176,6 @@ class MainWindow(QMainWindow):
         if (getattr(self.cfg, "ui_view_mode", "list") != "grid"
                 and not getattr(self.cfg, "ui_view_mode_manual", False)):
             self._set_view_mode("grid", persist=False)
-    def maximize_to_work_area(self) -> None:
-        """Maximise inside the available area, not the raw screen.
-
-        Qt's showMaximized() fills the whole screen for a frameless window,
-        which puts our title bar underneath a shell dock's top bar.
-        """
-        screen = self.screen() or QGuiApplication.primaryScreen()
-        if screen is None:
-            return
-        self._pre_max_rect = self.geometry()
-        self._custom_max = True
-        self.setGeometry(screen.availableGeometry())
-        if getattr(self, "_title_bar", None) is not None:
-            self._title_bar.set_maximized(True)
 
     def _fit_to_work_area(self) -> None:
         """Keep the window inside the desktop's available area.
@@ -7123,4 +6966,3 @@ class MainWindow(QMainWindow):
         self._shutdown_daemon()
         self.session.close()
         event.accept()
-
