@@ -9,7 +9,8 @@ import html
 import re
 from dataclasses import dataclass
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
@@ -200,17 +201,24 @@ class LogPanel(QFrame):
         self._content = QWidget()
         self._content.setObjectName("logContent")
         self._content.setStyleSheet(CONTENT_QSS)
-        self._rows = QVBoxLayout(self._content)
-        self._rows.setContentsMargins(0, 0, 0, 0)
-        self._rows.setSpacing(0)
-        self._rows.addStretch(1)
+        # No layout manager: rows are positioned by hand so appending a line
+        # never triggers a full relayout of every row above it.
+        self._heights: dict[int, int] = {}
+        self._live: dict[int, QWidget] = {}
+        self._pool: list[QWidget] = []
+        self._visible: list[LogEntry] = []
+        self._width_measured = 0
+        self._sync_pending = False
+        self._visible_dirty = True
         self.view.setWidget(self._content)
+        self.view.verticalScrollBar().valueChanged.connect(self._schedule_sync)
         return self.view
 
     @property
     def log_view(self):
         return self.view
 
+    # -- entries -------------------------------------------------------
     def append(self, level: str, message: str, stamp: str) -> None:
         level = classify_level((level or "INFO").upper(), message)
         success = level in ("INFO", "COND") and any(
@@ -221,40 +229,40 @@ class LogPanel(QFrame):
         self._counts["ALL"] += 1
         if level in self._counts:
             self._counts[level] += 1
+        matches = self._matches(entry)
         if len(self.entries) > self.max_entries:
             dropped = self.entries[:-self.max_entries]
-            self.entries = self.entries[-self.max_entries:]
-            # Drop only the evicted rows: rebuilding all 1000 rows per line
-            # made the level chips feel stuck once the cap was reached.
+            dropped_ids = {id(old) for old in dropped}
             for old in dropped:
                 for key in ("ALL", old.level):
                     if key in self._counts:
                         self._counts[key] -= 1
-                self._drop_row(old)
-        visible = self._matches(entry)
-        if len(self.entries) > self.max_rendered:
-            self._drop_row(self.entries[-self.max_rendered - 1])
-        row = self._widget_for(entry)
-        self._rows.insertWidget(self._rows.count() - 1, row)
-        row.setVisible(visible)
-        self._row_widgets.append(row)
-        empty = getattr(self, "_empty_row", None)
+                self._heights.pop(id(old), None)
+            self.entries = self.entries[-self.max_entries:]
+            # Eviction only ever takes the oldest row, so trim the
+            # visible list instead of rebuilding it.
+            while self._visible and id(self._visible[0]) in dropped_ids:
+                del self._visible[0]
+        if matches:
+            self._visible.append(entry)
+        self._schedule_sync()
+        empty = getattr(self, "_empty_label", None)
         if empty is not None:
             empty.setVisible(False)
-        if visible and self._follow:
-            QTimer.singleShot(0, self._scroll_to_bottom)
-            QTimer.singleShot(30, self._scroll_to_bottom)
         self._update_latest_button()
         self._update_tabs()
 
     def set_filter(self, key: str) -> None:
         new_key = key if key in TAB_KEYS else "ALL"
-        if new_key == self.filter and self._row_widgets:
+        if new_key == self.filter and self._visible:
             return
         self.filter = new_key
         for k, button in self.tab_buttons.items():
             button.setChecked(k == self.filter)
-        self._apply_visible()
+        self._visible_dirty = True
+        self._visible = [e for e in self.entries if self._matches(e)]
+        self._visible_dirty = False
+        self._schedule_sync()
         self._update_tabs()
 
     def visible_entries(self) -> list[LogEntry]:
@@ -273,11 +281,13 @@ class LogPanel(QFrame):
         self.entries.clear()
         self._counts = dict.fromkeys(TAB_KEYS, 0)
         self._tabs_state = None
-        for widget in self._entry_widgets.values():
-            widget.setParent(None)
-            widget.deleteLater()
-        self._entry_widgets.clear()
-        self._render()
+        self._heights.clear()
+        for widget in self._live.values():
+            widget.hide()
+            self._pool.append(widget)
+        self._live.clear()
+        self._visible = []
+        self._schedule_sync()
         self._update_tabs()
 
     @staticmethod
@@ -288,105 +298,172 @@ class LogPanel(QFrame):
             return f"应用成功 · {condition}\n耗时 {timing}"
         return text
 
-    def _row_metrics(self, badge, message, badge_text):
-        """(badge height, badge width, text height), measured once."""
-        cached = getattr(self, "_metrics_cache", None)
-        key = (badge_text, badge.objectName(), message.objectName())
-        if cached is not None and cached[0] == key:
-            return cached[1]
-        badge.ensurePolished()
-        metrics = (max(21, badge.fontMetrics().height() + 6),
-                   max(42, badge.fontMetrics().horizontalAdvance(badge_text) + 16),
-                   message.fontMetrics().height())
-        self._metrics_cache = (key, metrics)
-        return metrics
+    # -- row widgets ---------------------------------------------------
+    def _metrics(self):
+        """Font metrics for a row, measured from one probe styled by the QSS.
 
-    def _stamp_width(self, stamp) -> int:
-        """Width of the widest timestamp, measured once."""
-        width = getattr(self, "_stamp_w", None)
-        if width is None:
-            stamp.ensurePolished()
-            width = stamp.fontMetrics().horizontalAdvance("00:00:00") + 2
-            self._stamp_w = width
-        return width
+        Deriving them from a probe keeps the theme the single source of truth
+        for typography: the painted heights follow whatever the stylesheet
+        says, instead of a second copy of the font sizes in Python.
+        """
+        cached = getattr(self, "_metric_cache", None)
+        if cached is not None:
+            return cached
+        probe = self._build_row()
+        stamp, badge, message = probe._log_parts   # noqa: SLF001
+        badge.setStyleSheet(
+            "background:#FFFFFF; color:#000000; border-radius:10px;"
+            " padding:0px; font-size:11px; font-weight:600;")
+        for widget in (stamp, badge, message):
+            widget.ensurePolished()
+        badge_fm = QFontMetrics(badge.font())
+        stamp_fm = QFontMetrics(stamp.font())
+        message_fm = QFontMetrics(message.font())
+        widths = {name: max(42, badge_fm.horizontalAdvance(name) + 16)
+                  for name in set(LEVEL_NAMES.values())}
+        badge_h = max(21, badge_fm.height() + 6)
+        text_h = message_fm.height()
+        inset = max(0, (badge_h - text_h) // 2)
+        self._metric_cache = (message_fm, widths, badge_h, text_h, inset,
+                              stamp_fm.horizontalAdvance("00:00:00") + 2)
+        probe.setParent(None)
+        probe.deleteLater()
+        return self._metric_cache
 
-    def _entry_widget(self, entry: LogEntry) -> QWidget:
-        bg, fg = LEVEL_STYLE.get(entry.level, LEVEL_STYLE["INFO"])
+    def _build_row(self) -> QWidget:
         row = QFrame()
         row.setObjectName("logRow")
-
-        raw = self._display_message(entry)
-        message = QLabel(raw)
+        line = QHBoxLayout(row)
+        line.setContentsMargins(8, 3, 8, 3)
+        line.setSpacing(8)
+        stamp = QLabel("")
+        stamp.setObjectName("logTime")
+        stamp.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
+        badge = QLabel("")
+        badge.setObjectName("logBadge")
+        badge.setAlignment(Qt.AlignCenter)
+        message = QLabel("")
         message.setObjectName("logMessage")
         message.setWordWrap(True)
         message.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         message.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         message.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        message.ensurePolished()
+        line.addWidget(stamp, 0, Qt.AlignTop)
+        line.addWidget(badge, 0, Qt.AlignTop)
+        line.addWidget(message, 1)
+        row._log_parts = (stamp, badge, message)   # noqa: SLF001
+        return row
+
+    def _fill_row(self, row: QWidget, entry: LogEntry) -> None:
+        stamp, badge, message = row._log_parts   # noqa: SLF001
+        badge_widths, badge_h, text_h, inset, stamp_w = (
+            self._metrics()[1], self._metrics()[2],
+            self._metrics()[3], self._metrics()[4],
+            self._metrics()[5])
+        bg, fg = LEVEL_STYLE.get(entry.level, LEVEL_STYLE["INFO"])
+        badge_text = LEVEL_NAMES.get(entry.level, entry.level)
+        badge.setText(badge_text)
+        badge.setFixedSize(badge_widths.get(badge_text, 42), badge_h)
+        badge.setStyleSheet(
+            f"background:{bg}; color:{fg}; border-radius:10px;"
+            " padding:0px; font-size:11px; font-weight:600;")
+        stamp.setText(entry.stamp)
+        stamp.setFixedWidth(stamp_w)
+        stamp.setFixedHeight(max(text_h + inset, badge_h))
+        raw = self._display_message(entry)
         highlighted = self._highlighted(raw)
         if highlighted is not None:
             message.setTextFormat(Qt.RichText)
             message.setText(highlighted)
         else:
             message.setTextFormat(Qt.PlainText)
-
-        badge_text = LEVEL_NAMES.get(entry.level, entry.level)
-        badge = QLabel(badge_text)
-        badge.setObjectName("logBadge")
-        badge.setAlignment(Qt.AlignCenter)
-        badge.setStyleSheet(
-            f"background:{bg}; color:{fg}; border-radius:10px;"
-            " padding:0px; font-size:11px; font-weight:600;"
-        )
-        # Metrics depend only on the (unchanging) row font: measure once
-        # and reuse, instead of polishing+measuring three labels per line.
-        badge_h, badge_w, text_h = self._row_metrics(badge, message,
-                                             badge_text)
-        badge.setFixedSize(badge_w, badge_h)
-        inset = max(0, (badge_h - text_h) // 2)
+            message.setText(raw)
         if inset:
             message.setContentsMargins(0, inset, 0, 0)
-        line_height = max(text_h + inset, badge_h)
-        row.setMinimumHeight(line_height + 6)
 
-        line = QHBoxLayout(row)
-        line.setContentsMargins(8, 3, 8, 3)
-        line.setSpacing(8)
-        stamp = QLabel(entry.stamp)
-        stamp.setObjectName("logTime")
-        stamp.setFixedWidth(self._stamp_width(stamp))
-        stamp.setFixedHeight(line_height)
-        stamp.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
-        line.addWidget(stamp, 0, Qt.AlignTop)
-        line.addWidget(badge, 0, Qt.AlignTop)
-        line.addWidget(message, 1)
-        return row
+    def _take_row(self) -> QWidget:
+        if self._pool:
+            return self._pool.pop()
+        return self._build_row()
 
-    def _widget_for(self, entry: LogEntry) -> QWidget:
-        """Build a row once and reuse it across filter changes."""
-        widget = self._entry_widgets.get(id(entry))
-        if widget is None:
-            widget = self._entry_widget(entry)
-            self._entry_widgets[id(entry)] = widget
-        return widget
+    def _row_height(self, entry: LogEntry, width: int) -> int:
+        cached = self._heights.get(id(entry))
+        if cached is not None and self._width_measured == width:
+            return cached
+        (message_fm, badge_widths, badge_h, text_h, inset,
+         stamp_w) = self._metrics()
+        badge_text = LEVEL_NAMES.get(entry.level, entry.level)
+        message_width = max(40, width - 16 - stamp_w - 8
+                            - badge_widths.get(badge_text, 42) - 8)
+        text = self._display_message(entry)
+        rect = message_fm.boundingRect(QRect(0, 0, message_width, 10000),
+                                       Qt.TextWordWrap, text)
+        height = max(text_h + inset, badge_h) + 6
+        if rect.height() > text_h:
+            height = max(rect.height() + inset, badge_h) + 6
+        self._heights[id(entry)] = height
+        return height
 
-    def _drop_row(self, entry) -> None:
-        widget = self._entry_widgets.pop(id(entry), None)
-        if widget is None:
+    def _schedule_sync(self) -> None:
+        if self._sync_pending:
             return
-        if widget in self._row_widgets:
-            self._row_widgets.remove(widget)
-        # Hiding first and letting deleteLater() reparent in one go avoids
-        # a second full layout pass per evicted row.
-        widget.hide()
-        widget.deleteLater()
+        self._sync_pending = True
+        QTimer.singleShot(0, self._sync_rows)
 
-    def _clear_rows(self) -> None:
-        while self._rows.count():
-            widget = self._rows.takeAt(0).widget()
-            if widget is not None:
-                widget.setParent(None)
-        self._row_widgets = []
+    def _sync_rows(self) -> None:
+        self._sync_pending = False
+        try:
+            content = self._content
+            width = max(80, content.width())
+        except RuntimeError:
+            return
+        if width != self._width_measured:
+            self._width_measured = width
+            self._heights.clear()
+        entries = self._visible
+        heights = [self._row_height(entry, width) for entry in entries]
+        total = sum(heights)
+        content.setFixedHeight(max(total, 1))
+        bar = self.view.verticalScrollBar()
+        top = bar.value()
+        viewport_h = self.view.viewport().height()
+        overscan = 220
+        y = 0
+        live_ids = set()
+        for entry, height in zip(entries, heights):
+            visible_band = y + height >= top - overscan and y <= top + viewport_h + overscan
+            if visible_band and self._matches(entry):
+                widget = self._live.get(id(entry))
+                if widget is None:
+                    widget = self._take_row()
+                    self._fill_row(widget, entry)
+                    widget.setParent(content)
+                    self._live[id(entry)] = widget
+                widget.setGeometry(0, y, width, height)
+                widget.show()
+                live_ids.add(id(entry))
+            y += height
+        for entry_id, widget in list(self._live.items()):
+            if entry_id not in live_ids:
+                widget.hide()
+                self._pool.append(widget)
+                self._live.pop(entry_id)
+        if not self._visible:
+            empty = getattr(self, "_empty_label", None)
+            if empty is None:
+                empty = self._empty_label = QLabel(
+                    "暂无匹配日志" if self.entries else "暂无日志",
+                    content)
+                empty.setAlignment(Qt.AlignCenter)
+                empty.setStyleSheet(
+                    "color:#98A2B3; font-size:11px; padding:22px 0;")
+            empty.setGeometry(0, 0, width, 60)
+            empty.show()
+        elif getattr(self, "_empty_label", None) is not None:
+            self._empty_label.hide()
+        if self._follow:
+            self._scroll_to_bottom()
+        self._update_latest_button()
 
     def _matches(self, entry: LogEntry) -> bool:
         if self.filter != "ALL" and entry.level != self.filter:
@@ -394,54 +471,17 @@ class LogPanel(QFrame):
         query = self.search.text().strip().casefold()
         return not (query and query not in entry.message.casefold())
 
-    def _apply_visible(self) -> None:
-        """Show or hide the existing rows instead of rebuilding the panel."""
-        window = self.entries[-self.max_rendered:]
-        window_ids = {id(entry) for entry in window}
-        self._content.setUpdatesEnabled(False)
-        for entry in list(self.entries):
-            if id(entry) not in window_ids and id(entry) in self._entry_widgets:
-                self._drop_row(entry)
-        shown = 0
-        for entry in window:
-            widget = self._entry_widgets.get(id(entry))
-            if widget is None:
-                widget = self._widget_for(entry)
-                self._rows.insertWidget(self._rows.count() - 1, widget)
-                self._row_widgets.append(widget)
-            matches = self._matches(entry)
-            if widget.isVisible() != matches:
-                widget.setVisible(matches)
-            shown += matches
-        empty = getattr(self, "_empty_row", None)
-        if not shown:
-            if empty is None:
-                empty = self._empty_row = QLabel(
-                    "暂无匹配日志" if self.entries else "暂无日志")
-                empty.setAlignment(Qt.AlignCenter)
-                empty.setStyleSheet(
-                    "color:#98A2B3; font-size:11px; padding:22px 0;")
-                self._rows.insertWidget(self._rows.count() - 1, empty)
-            empty.setVisible(True)
-        elif empty is not None:
-            empty.setVisible(False)
-        self._content.setUpdatesEnabled(True)
-        self._content.update()
-        if self._follow:
-            QTimer.singleShot(0, self._scroll_to_bottom)
-
     def _render(self) -> None:
-        self._clear_rows()
-        self._apply_visible()
-        self._rows.addStretch(1)
-        if self._follow:
-            QTimer.singleShot(0, self._scroll_to_bottom)
-            QTimer.singleShot(30, self._scroll_to_bottom)
-        self._update_latest_button()
+        self._width_measured = 0
+        self._heights.clear()
+        self._visible_dirty = True
+        self._visible = [e for e in self.entries if self._matches(e)]
+        self._visible_dirty = False
+        self._sync_rows()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        QTimer.singleShot(0, self._apply_visible)
+        self._schedule_sync()
 
     max_rendered = 160
 
