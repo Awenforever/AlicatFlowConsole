@@ -1,0 +1,42 @@
+{
+    "started":  "2026-12-02T01:22:27.0781608+08:00",
+    "session":  {
+                    "pid":  42720,
+                    "sessionId":  1,
+                    "interactive":  true
+                },
+    "out":  "E:\\__VIVE__\\Documents\\deepseek-harness\\default-workspace\\alicat-flow-console\\runtime\\desktop156-grid.png",
+    "locked":  false,
+    "cursorStart":  {
+                        "x":  2684,
+                        "y":  1483
+                    },
+    "screens":  [
+                    {
+                        "device":  "\\\\.\\DISPLAY1",
+                        "x":  0,
+                        "y":  0,
+                        "w":  3840,
+                        "h":  2160,
+                        "primary":  true
+                    }
+                ],
+    "window":  {
+                   "hwnd":  27856638,
+                   "title":  "  Alicat Manifold Vision · v0.3.0",
+                   "cls":  "Qt693QWindowIcon",
+                   "x":  885,
+                   "y":  377,
+                   "w":  1680,
+                   "h":  1050
+               },
+    "capture":  {
+                    "png":  "E:\\__VIVE__\\Documents\\deepseek-harness\\default-workspace\\alicat-flow-console\\runtime\\desktop156-grid.png",
+                    "bytes":  146040,
+                    "lit":  100,
+                    "uniform":  73.9,
+                    "width":  1680,
+                    "height":  1050
+                },
+    "finished":  "2026-12-02T01:22:27.4958741+08:00"
+}
