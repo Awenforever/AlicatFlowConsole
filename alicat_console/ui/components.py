@@ -37,8 +37,6 @@ class ElidedLabel(QLabel):
         self._full = text
         self._elide()
 
-    def fullText(self) -> str:
-        return self._full
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -957,8 +955,6 @@ class StatusStrip(QFrame):
         }.get(tone, ("#98A2B3", "dot"))
         self.health_icon.setPixmap(icon(glyph, color, 15).pixmap(15, 15))
 
-    def set_state_style(self, style: str) -> None:
-        self.state_label.setStyleSheet(style)
 
     def set_safety(self, read_only: bool) -> None:
         # A hidden QLabel keeps its stale geometry until the next layout

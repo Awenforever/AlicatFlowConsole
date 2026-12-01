@@ -129,11 +129,6 @@ class DragHandle(QWidget):
         self.update()
         super().leaveEvent(event)
 
-    def set_scale(self, scale: float) -> None:
-        self._scale = max(0.85, min(2.6, float(scale)))
-        self.setFixedSize(int(round(18 * self._scale)),
-                          int(round(18 * self._scale)))
-        self.update()
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
@@ -199,14 +194,6 @@ class CardBoard(QWidget):
     MAX_CELL_W = 520
     GRID_CARD_MIN = 300.0
     GRID_CARD_MAX = 460.0
-
-    @classmethod
-    def switch_width(cls) -> float:
-        return cls.GRID_COLS * cls.GRID_CARD_MAX + (cls.GRID_COLS - 1) * cls.GRID_GAP
-
-    @classmethod
-    def grid_min_width(cls) -> float:
-        return cls.GRID_COLS * cls.GRID_CARD_MIN + (cls.GRID_COLS - 1) * cls.GRID_GAP
 
     order_changed = Signal(list)
 
@@ -709,11 +696,6 @@ class RowIndicator(QWidget):
     def ripple_value(self) -> float:
         return self._ripple
 
-    def set_ripple(self, value: float) -> None:
-        value = max(0.0, min(1.0, float(value)))
-        if abs(value - self._ripple) > 0.002:
-            self._ripple = value
-            self.update()
 
     ripple = Property(float, ripple_value, set_ripple)
 

@@ -632,9 +632,3 @@ class LogPanel(QFrame):
             f"[{entry.stamp}] {entry.level} {entry.message}"
             for entry in self.visible_entries()
         )
-
-    def count_text(self) -> str:
-        info = sum(1 for e in self.entries if e.level == "INFO")
-        warn = sum(1 for e in self.entries if e.level == "WARN")
-        error = sum(1 for e in self.entries if e.level == "ERROR")
-        return f"{info} 信息 · {warn} 告警 · {error} 错误"

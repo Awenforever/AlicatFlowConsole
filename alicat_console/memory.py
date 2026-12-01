@@ -67,13 +67,6 @@ class MemorySample:
     def level(self) -> str:
         return level_for(self.private_mb)
 
-    def as_dict(self) -> dict[str, float]:
-        return {
-            "working_set_mb": self.working_set_mb,
-            "private_mb": self.private_mb,
-            "pagefile_mb": self.pagefile_mb,
-            "handles": self.handles,
-        }
 
 
 def level_for(private_mb: float) -> str:
