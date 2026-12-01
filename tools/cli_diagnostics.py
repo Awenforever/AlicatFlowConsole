@@ -17,9 +17,9 @@ def probe_hardware(config_file: str | None = None, output: str | None = None,
     import time
     from datetime import datetime
 
-    from .bus import AlicatBus
-    from .config import config_path
-    from .engine import Engine
+    from alicat_console.bus import AlicatBus
+    from alicat_console.config import config_path
+    from alicat_console.engine import Engine
 
     _setup_logging()
     cfg = load_config(config_file)
@@ -132,13 +132,21 @@ def probe_hardware(config_file: str | None = None, output: str | None = None,
             entry["table_rows_count"] = len(getattr(snap, "table_rows", []) or [])
             entry["table_rows_head"] = list(
                 getattr(snap, "table_rows", []) or [])[:8]
+        # Without a link every round returns at once, so the average can be 0 ms
+        # and 1000/0 raised ZeroDivisionError inside the try block below; the
+        # report then said "ZeroDivisionError" instead of "no link".
         if round_ms:
             ordered = sorted(round_ms)
             steady = ordered[1:] if len(ordered) > 1 else ordered
-            result["round_ms_avg"] = round(sum(steady) / len(steady), 1)
+            average = sum(steady) / len(steady)
+            result["round_ms_avg"] = round(average, 1)
             result["round_ms_max"] = round(ordered[-1], 1)
-            result["rounds_per_second"] = round(1000.0 / (sum(steady) / len(steady)),
-                                               2) if steady else None
+            result["rounds_per_second"] = (round(1000.0 / average, 2)
+                                           if average > 0 else None)
+        else:
+            result["round_ms_avg"] = None
+            result["round_ms_max"] = None
+            result["rounds_per_second"] = None
         result["devices"] = devices_out
         result["connection_warnings"] = list(
             getattr(engine, "connection_warnings", []) or [])
@@ -169,7 +177,7 @@ def port_report_mode(config_file, as_json: bool = False) -> int:
     """Answer "is the port there, is it held, is it the right device"."""
     import json as _json
 
-    from .portinfo import render, report
+    from alicat_console.portinfo import render, report
 
     cfg = load_config(config_file)
     payload = report(cfg.ports)
@@ -184,9 +192,9 @@ def link_check_live(config_file, output=None) -> int:
     """Self test through the transports this process just opened."""
     import json
 
-    from .bus import AlicatBus
-    from .config import load_config
-    from .linkcheck import link_check
+    from alicat_console.bus import AlicatBus
+    from alicat_console.config import load_config
+    from alicat_console.linkcheck import link_check
 
     cfg = load_config(config_file)
     bus = AlicatBus(cfg, read_only=True)
@@ -216,9 +224,9 @@ def hover_verify_mode(config_file, out_dir) -> int:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QWidget
 
-    from .config import load_config
-    from .ui.fonts import install_chinese_font
-    from .ui.main_window import MainWindow
+    from alicat_console.config import load_config
+    from alicat_console.ui.fonts import install_chinese_font
+    from alicat_console.ui.main_window import MainWindow
 
     app = QApplication.instance() or QApplication([])
     app.setStyle("Fusion")
@@ -292,9 +300,9 @@ def screenshot_mode(config_file, path, delay_ms, demo=False, size=None):
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
 
-    from .config import load_config
-    from .ui.fonts import install_chinese_font
-    from .ui.main_window import MainWindow
+    from alicat_console.config import load_config
+    from alicat_console.ui.fonts import install_chinese_font
+    from alicat_console.ui.main_window import MainWindow
 
     app = QApplication.instance() or QApplication([])
     app.setStyle("Fusion")
@@ -324,7 +332,7 @@ def gas_catalogue_mode(output: str | None = None) -> int:
     """Read-only: report which gas table the console would use."""
     import json
 
-    from .gases import gas_catalogue_source, gas_entries
+    from alicat_console.gases import gas_catalogue_source, gas_entries
 
     rows = gas_entries()
     payload = {
@@ -347,8 +355,8 @@ def link_check_mode(config_file: str | None = None,
     """Answer "why is nothing answering" with bytes, not guesses."""
     import json
 
-    from .config import config_path
-    from .linkcheck import link_check
+    from alicat_console.config import config_path
+    from alicat_console.linkcheck import link_check
 
     _setup_logging()
     cfg = load_config(config_file)
