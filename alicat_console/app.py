@@ -579,6 +579,7 @@ def main(argv: list[str] | None = None) -> int:
     _stage("config loaded")
     from .ui.main_window import MainWindow
 
+    _stage("main window imported")
     window = MainWindow(
         cfg, demo=(args.demo or args.ui_smoke), excel_path=args.excel,
         read_only=args.read_only,

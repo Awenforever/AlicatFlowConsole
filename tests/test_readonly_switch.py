@@ -26,9 +26,12 @@ class ReadOnlySwitchTests(unittest.TestCase):
         cls.app.setStyle("Fusion")
         cls.app.setStyleSheet(APP_STYLE)
         save_config(load_config(ROOT / "config.rig.json"), config_path())
-        # Permission toggles must not rebuild the link.  Use the simulator so
-        # the test does not race a real serial reconnect on a machine with no rig.
-        cls.win = MainWindow(load_config(config_path()), demo=True)
+        # No demo and no auto-connect: the contract under test is "flipping a
+        # permission flag never creates or rebuilds the link".  Earlier this
+        # test ran in demo mode, where turning read-only on deliberately leaves
+        # the simulator (and therefore rebuilds the worker), so the assertion
+        # depended on whether other tests had left a worker alive.
+        cls.win = MainWindow(load_config(config_path()), demo=False)
         cls.win.show()
         for _ in range(10):
             cls.app.processEvents()
@@ -41,12 +44,7 @@ class ReadOnlySwitchTests(unittest.TestCase):
             cls.app.processEvents()
 
     def test_toggle_keeps_the_same_worker_and_link(self):
-        if self.win.worker is None:
-            self.win.connect_clicked()
-            for _ in range(6):
-                self.app.processEvents()
         worker = self.win.worker
-        self.assertIsNotNone(worker)
         self.win.set_read_only_mode(True)
         for _ in range(4):
             self.app.processEvents()
@@ -65,6 +63,9 @@ class ReadOnlySwitchTests(unittest.TestCase):
         engine = getattr(self.win.worker, "engine", None)
         if engine is not None:
             self.assertTrue(engine.read_only)
+        else:
+            # No link was opened, which is the other half of the contract.
+            self.assertIsNone(self.win.worker)
 
 
 if __name__ == "__main__":

@@ -22,7 +22,6 @@ from .mac_chrome import MacDialog
 from .. import __version__
 from ..config import APP_TITLE
 from ..discovery import DiscoveredDevice, DiscoveryResult, DiscoveryWorker
-from openpyxl.utils import get_column_letter
 
 from ..models import AppConfig, WorkbookData
 from .components import ShiftWheelFilter, use_rounded_scrollbars
@@ -31,6 +30,12 @@ from .theme import draw_flat_check
 from .compact_device_dialog import DeviceConfigDialog  # noqa: F401  re-export
 from .device_dialog import FlatCombo  # noqa: E402
 
+
+def _col_letter(index: int) -> str:
+    """openpyxl is imported on demand: it costs ~420 ms at startup."""
+    from openpyxl.utils import get_column_letter
+
+    return get_column_letter(index)
 
 def _item(text: Any, editable: bool = True) -> QTableWidgetItem:
     item = QTableWidgetItem("" if text is None else str(text))
@@ -660,7 +665,7 @@ class ExcelImportDialog(MacDialog):
         selected_letters = initial.get(sheet, set()) if initial is not None else set()
         selected_indexes = {
             index for index in range(len(headers))
-            if get_column_letter(index + 1).upper() in {
+            if _col_letter(index + 1).upper() in {
                 str(letter).upper() for letter in selected_letters
             }
         }
@@ -686,7 +691,7 @@ class ExcelImportDialog(MacDialog):
         header = PreviewHeader(table)
         table.setHorizontalHeader(header)
         table.setHorizontalHeaderLabels([
-            f"{get_column_letter(index + 1)}  {header.strip() or '（空表头）'}"
+            f"{_col_letter(index + 1)}  {header.strip() or '（空表头）'}"
             for index, header in enumerate(headers)
         ])
         conditions = [c for c in self.data.conditions if c.sheet == sheet]
@@ -697,7 +702,7 @@ class ExcelImportDialog(MacDialog):
         ])
         for r, cond in enumerate(preview_rows):
             for c in range(len(headers)):
-                letter = get_column_letter(c + 1)
+                letter = _col_letter(c + 1)
                 value = cond.source_values.get(letter)
                 text = "" if value is None else " ".join(str(value).split())
                 table.setItem(r, c, QTableWidgetItem(text))
@@ -822,7 +827,7 @@ class ExcelImportDialog(MacDialog):
     def _apply(self) -> None:
         self.selected_columns = {
             sheet: {
-                get_column_letter(index + 1)
+                _col_letter(index + 1)
                 for index in header.selected()
             }
             for sheet, header in self._headers.items()

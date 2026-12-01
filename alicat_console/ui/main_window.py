@@ -22,8 +22,6 @@ from PySide6.QtGui import (QGuiApplication,
     QBrush, QCursor, QAction, QColor, QKeySequence,
     QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QShortcut,
 )
-import openpyxl
-from openpyxl.utils import column_index_from_string
 
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFrame,
@@ -54,7 +52,6 @@ from ..protocol import (build_register_read, build_register_write,
 from ..session import SessionLogger
 from ..units import (conversion_factor, normalize_unit, same_unit)
 from ..supply import SupplyMonitor, SupplyWarning
-from openpyxl.utils import get_column_letter
 
 from ..memory import Watchdog as MemoryWatchdog
 from ..memory import sample as memory_sample
@@ -84,6 +81,18 @@ from .view_state import (
     condition_status,
 )
 import contextlib
+
+def _col_index(letter: str) -> int:
+    """openpyxl is deferred: importing it costs ~420 ms at startup."""
+    from openpyxl.utils import column_index_from_string
+
+    return column_index_from_string(letter)
+
+
+def _col_letter(index: int) -> str:
+    from openpyxl.utils import get_column_letter
+
+    return get_column_letter(index)
 
 ABNORMAL_CELL_ROLE = Qt.UserRole + 41
 EDITED_CELL_ROLE = Qt.UserRole + 42
@@ -2506,7 +2515,7 @@ class MainWindow(QMainWindow):
     def _all_sheet_columns(self, data: WorkbookData) -> dict[str, set[str]]:
         return {
             sheet: {
-                get_column_letter(index + 1).upper()
+                _col_letter(index + 1).upper()
                 for index, _header in enumerate(data.headers.get(sheet, []))
             }
             for sheet in data.sheets
@@ -2631,10 +2640,10 @@ class MainWindow(QMainWindow):
             for index, letter in enumerate(sorted(picked)):
                 order[letter] = index
             source = [picked[letter] for letter in
-                      sorted(picked, key=lambda item: column_index_from_string(item))]
+                      sorted(picked, key=_col_index)]
             known = set(picked)
             for letter in sorted(visible - known,
-                                 key=column_index_from_string):
+                                 key=_col_index):
                 source.append((letter, f"列 {letter}"))
         else:
             source = all_source
@@ -3385,7 +3394,9 @@ class MainWindow(QMainWindow):
             self._refresh_status()
             return False
         try:
-            wb = openpyxl.load_workbook(
+            from openpyxl import load_workbook as _load_workbook
+
+            wb = _load_workbook(
                 path, data_only=False, keep_vba=path.lower().endswith(".xlsm"))
         except Exception as exc:
             self._append_log("ERROR", f"链接同步失败（读取源文件）：{exc}")
@@ -3399,7 +3410,7 @@ class MainWindow(QMainWindow):
             if sheet not in wb.sheetnames:
                 continue
             cell = wb[sheet].cell(row=row,
-                                  column=column_index_from_string(letter))
+                                  column=_col_index(letter))
             if isinstance(cell.value, str) and cell.value.startswith("="):
                 formulas.append(f"{sheet} {letter}{row}")
 
@@ -3443,7 +3454,7 @@ class MainWindow(QMainWindow):
                 else:
                     value = raw
                 cell = wb[sheet].cell(row=row,
-                                      column=column_index_from_string(letter))
+                                      column=_col_index(letter))
                 applied.append(f"{sheet} R{row} {letter}: {cell.value} -> {raw}")
                 cell.value = value
             wb.save(target)
@@ -3946,8 +3957,7 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _col_letter(index: int) -> str:
-        from openpyxl.utils import get_column_letter
-        return get_column_letter(index)
+                return get_column_letter(index)
 
     def reload_excel(self) -> None:
         if self.cfg.excel.path:

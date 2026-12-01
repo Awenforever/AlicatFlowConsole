@@ -15,14 +15,34 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-import openpyxl
-from openpyxl.utils import column_index_from_string, get_column_letter
 
 from .dwell import find_dwell_column, parse_dwell_seconds
 from .models import (
     Condition, DeviceConfig, ExcelConfig, WorkbookData,
 )
 import contextlib
+
+def _openpyxl():
+    """Import openpyxl on first use.
+
+    Importing openpyxl costs ~420 ms on this machine and is only needed once a
+    workbook is actually opened, so it must not sit in the startup path.
+    """
+    import openpyxl
+
+    return openpyxl
+
+
+def _column_index_helper(letter: str) -> int:
+    from openpyxl.utils import column_index_from_string
+
+    return column_index_from_string(letter)
+
+
+def _column_letter_helper(index: int) -> str:
+    from openpyxl.utils import get_column_letter
+
+    return get_column_letter(index)
 
 _PRESSURE_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*kPa", re.IGNORECASE)
 _NUMBER_RE = re.compile(
@@ -98,7 +118,7 @@ def _column_index(letter: str) -> int | None:
     if not text:
         return None
     try:
-        return column_index_from_string(text)
+        return _column_index_helper(text)
     except ValueError:
         return None
 
@@ -115,7 +135,7 @@ def _row_source_values(ws: Any, row: int) -> dict[str, Any]:
     for col in range(1, ws.max_column + 1):
         value = _merged_value(ws, row, col)
         if value is not None:
-            values[get_column_letter(col)] = value
+            values[_column_letter_helper(col)] = value
     return values
 
 
@@ -129,7 +149,7 @@ def _display_columns(headers_by_sheet: dict[str, list[str]]) -> list[tuple[str, 
     if len(headers_by_sheet) <= 1:
         headers = next(iter(headers_by_sheet.values()), [])
         return [
-            (get_column_letter(idx + 1), label.strip())
+            (_column_letter_helper(idx + 1), label.strip())
             for idx, label in enumerate(headers)
             if label.strip()
         ]
@@ -137,7 +157,7 @@ def _display_columns(headers_by_sheet: dict[str, list[str]]) -> list[tuple[str, 
     for sheet, headers in headers_by_sheet.items():
         for idx, label in enumerate(headers):
             if label.strip():
-                columns.append((f"{sheet}!{get_column_letter(idx + 1)}",
+                columns.append((f"{sheet}!{_column_letter_helper(idx + 1)}",
                                 label.strip()))
     return columns
 
@@ -202,7 +222,7 @@ def _open_workbook(path: str) -> tuple[Any, str, Path | None]:
     source = Path(path)
     temp_copy: Path | None = None
     try:
-        wb = openpyxl.load_workbook(source, data_only=True, read_only=False)
+        wb = _openpyxl().load_workbook(source, data_only=True, read_only=False)
         return wb, str(source), None
     except PermissionError:
         # The user may have the workbook open in Excel. Read a snapshot
@@ -212,7 +232,7 @@ def _open_workbook(path: str) -> tuple[Any, str, Path | None]:
         with open(fd, "wb") as _:
             pass
         shutil.copy2(source, temp_copy)
-        wb = openpyxl.load_workbook(temp_copy, data_only=True, read_only=False)
+        wb = _openpyxl().load_workbook(temp_copy, data_only=True, read_only=False)
         return wb, str(source), temp_copy
 
 
@@ -233,7 +253,7 @@ def _attach_dwell_columns(data: WorkbookData) -> None:
             index = headers.index(column)
         except ValueError:
             continue
-        letter = get_column_letter(index + 1)
+        letter = _column_letter_helper(index + 1)
         for condition in data.conditions:
             if condition.sheet != sheet:
                 continue
