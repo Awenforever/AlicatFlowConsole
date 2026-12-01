@@ -64,6 +64,31 @@ class AsyncOpen(unittest.TestCase):
         self.assertFalse(win.statusBar().currentMessage(),
                          "the progress message must be cleared")
 
+    def test_repeated_opens_do_not_accumulate_state(self):
+        win = type(self).win
+        widgets_before = len(self.app.allWidgets())
+        seen = {"n": 0}
+        original = win._apply_workbook
+        win._apply_workbook = (
+            lambda data, interactive=False, signature=None:
+            seen.__setitem__("n", seen["n"] + 1))
+        try:
+            for _ in range(5):
+                win._open_workbook_async(
+                    str(ROOT / "data" / "实验工况表.xlsx"))
+                deadline = time.time() + 20
+                target = seen["n"] + 1
+                while time.time() < deadline and seen["n"] < target:
+                    self.app.processEvents()
+                    time.sleep(0.01)
+        finally:
+            win._apply_workbook = original
+        self.assertEqual(seen["n"], 5, "every open must deliver exactly once")
+        self.assertEqual(len(self.app.allWidgets()), widgets_before,
+                         "opening workbooks must not leave widgets behind")
+        self.assertIsNone(getattr(win, "_workbook_on_ready", None),
+                          "the pending callback must be cleared after delivery")
+
     def test_a_failed_parse_reports_and_clears_the_message(self):
         win = type(self).win
         win._open_workbook_async(str(ROOT / "runtime" / "no-such-book.xlsx"))
