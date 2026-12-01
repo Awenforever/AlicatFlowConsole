@@ -6,21 +6,29 @@ import time
 from datetime import datetime
 
 from PySide6.QtCore import (
-    Property, QEvent, QObject, QPropertyAnimation, QRect, QRectF,
-    QSize, Qt, QTimer, Signal,
+    Property, QEvent, QObject, QPointF, QPropertyAnimation,
+    QRect, QRectF, QSize, Qt, QTimer, Signal,
 )
-from PySide6.QtGui import (QColor, QCursor, QPainter, QPainterPath, QPalette,
-                           QRegion)
+from PySide6.QtGui import (
+    QColor, QCursor, QPainter, QPainterPath, QPalette, QPen, QPixmap,
+    QPolygonF, QRegion,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView, QAbstractScrollArea, QApplication, QFrame,
-    QGraphicsOpacityEffect, QHBoxLayout,
-    QHeaderView, QLabel, QScrollBar, QSizePolicy, QVBoxLayout, QWidget,
+    QGraphicsOpacityEffect, QHBoxLayout, QHeaderView, QLabel, QScrollBar,
+    QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from .icons import icon
 from .theme import BADGE
 
 logger = logging.getLogger(__name__)
+
+
+def _label(text: str, object_name: str) -> QLabel:
+    label = QLabel(text)
+    label.setObjectName(object_name)
+    return label
 
 
 class ElidedLabel(QLabel):
@@ -37,7 +45,6 @@ class ElidedLabel(QLabel):
         self._full = text
         self._elide()
 
-
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._elide()
@@ -48,19 +55,11 @@ class ElidedLabel(QLabel):
         )
         super().setText(shown)
 
-
     def minimumSizeHint(self):  # noqa: N802 - Qt API
-        """An elided label may shrink to nothing.
-
-        Without this a plain QLabel keeps its text width as a hard
-        minimum, so the row squeezed whatever sat beside it - the
-        temperature reading - instead of eliding the long identity it
-        was there to compress.
-        """
+        """May shrink to nothing so a long identity elides, not the reading."""
         hint = super().minimumSizeHint()
         hint.setWidth(0)
         return hint
-
 
 
 class Toast(QFrame):
@@ -92,50 +91,43 @@ class Toast(QFrame):
         self._hold = QTimer(self)
         self._hold.setSingleShot(True)
         self._hold.timeout.connect(self._fade_out)
-        # A second timer so a newly shown toast can cancel the pending hide
-        # of the previous one; a bare singleShot() could not be stopped and
-        # killed the replacement about 170 ms after it appeared.
+        # Two timers: showing a new toast must cancel the previous one's hide.
         self._hide = QTimer(self)
         self._hide.setSingleShot(True)
         self._hide.timeout.connect(self.hide)
         self.hide()
 
+    def _fade_to(self, value: float) -> None:
+        self._fade.stop()
+        self._fade.setStartValue(self._effect.opacity())
+        self._fade.setEndValue(value)
+        self._fade.start()
+
     def show_message(self, text: str, tone: str = "ok", hold_ms: int = 1800) -> None:
-        color = {"ok": "#4ADE80", "warn": "#FBBF24", "error": "#FCA5A5"}.get(
-            tone, "#4ADE80"
-        )
-        self.icon_label.setPixmap(
-            icon("check_circle" if tone == "ok" else "warning", color, 14)
-            .pixmap(14, 14)
-        )
+        color = {"ok": "#4ADE80", "warn": "#FBBF24",
+                 "error": "#FCA5A5"}.get(tone, "#4ADE80")
+        glyph = "check_circle" if tone == "ok" else "warning"
+        self.icon_label.setPixmap(icon(glyph, color, 14).pixmap(14, 14))
         self.label.setText(text)
         self.adjustSize()
         self._reposition()
         self.raise_()
         self._hide.stop()
         self.show()
-        self._fade.stop()
-        self._fade.setStartValue(self._effect.opacity())
-        self._fade.setEndValue(1.0)
-        self._fade.start()
+        self._fade_to(1.0)
         self._hold.start(hold_ms)
 
     def _fade_out(self) -> None:
-        self._fade.stop()
-        self._fade.setStartValue(self._effect.opacity())
-        self._fade.setEndValue(0.0)
-        self._fade.start()
+        self._fade_to(0.0)
         self._hide.start(170)
 
     def _reposition(self) -> None:
         parent = self.parentWidget()
         if parent is None:
             return
-        margin = 22
-        bottom_offset = getattr(parent, "TOAST_BOTTOM_OFFSET", 68)
-        x = max(margin, (parent.width() - self.width()) // 2)
-        y = max(margin, parent.height() - self.height() - bottom_offset)
-        self.move(x, y)
+        margin, bottom = 22, getattr(parent, "TOAST_BOTTOM_OFFSET", 68)
+        self.move(max(margin, (parent.width() - self.width()) // 2),
+                  max(margin, parent.height() - self.height() - bottom))
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -148,26 +140,19 @@ class TooltipPopup(QWidget):
     MAX_WIDTH = 380
 
     def __init__(self):
-        # A tool window, never re-parented: parenting it to the main window
-        # turned it into an alien widget that Qt stopped compositing, which is
-        # why every hint vanished.  Transient-for is handled by the platform.
-        # A child of the window under the pointer, not a top-level window: a
-        # tool window gets an OS frame (that is where the hard shadow came
-        # from) and can also be decorated into a stray titled box.
+        # Top-level and un-parented: a Qt.ToolTip window needs no OS frame,
+        # which is where the hard shadow and the stray titled box came from.
         super().__init__(None)
-        # Never let the platform decorate it: as a plain top-level window a
-        # stray show() produced a tiny titled box for one frame.
         self.setWindowFlags(Qt.ToolTip | Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
-        # Paint the background ourselves and pin the palette: a popup that
-        # loses its stylesheet on a re-parent turns into a black rectangle,
-        # which is exactly how an unreadable hint appeared on the rig.
+        # Pin the palette too: a popup that loses its stylesheet goes black.
         self.setAttribute(Qt.WA_StyledBackground, True)
         palette = self.palette()
-        palette.setColor(QPalette.Window, QColor("#FFFFFF"))
-        palette.setColor(QPalette.Base, QColor("#FFFFFF"))
-        palette.setColor(QPalette.WindowText, QColor("#344054"))
-        palette.setColor(QPalette.Text, QColor("#344054"))
+        for role, colour in ((QPalette.Window, "#FFFFFF"),
+                             (QPalette.Base, "#FFFFFF"),
+                             (QPalette.WindowText, "#344054"),
+                             (QPalette.Text, "#344054")):
+            palette.setColor(role, QColor(colour))
         self.setPalette(palette)
         self.setAutoFillBackground(True)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
@@ -190,22 +175,16 @@ class TooltipPopup(QWidget):
         card_layout.setContentsMargins(12, 8, 12, 8)
         card_layout.addWidget(self.label)
         outer.addWidget(self.card)
-        # No drop shadow at all: the operator asked for a flat card, and a
-        # shadow reads as a smudged border on this UI.
+        # No drop shadow: a shadow reads as a smudged border on this UI.
         self._fade = QPropertyAnimation(self, b"windowOpacity", self)
         self._fade.setDuration(110)
 
     def show_text(self, text: str, global_pos) -> None:
-        same = (self.isVisible() and self.label.text() == text)
+        same = self.isVisible() and self.label.text() == text
         anchor = QApplication.widgetAt(global_pos)
-        modal = QApplication.activeModalWidget()
-        owner = modal or (anchor.window() if anchor is not None else None)
-        if owner is None:
-            owner = QApplication.activeWindow()
-        if owner is None:
-            # Never drop a hint silently: fall back to the last active
-            # window so the operator still sees it.
-            owner = QApplication.activeWindow()
+        owner = (QApplication.activeModalWidget()
+                 or (anchor.window() if anchor is not None else None)
+                 or QApplication.activeWindow())
         if owner is None:
             visible = [w for w in QApplication.topLevelWidgets() if w.isVisible()]
             owner = visible[0] if visible else None
@@ -217,8 +196,7 @@ class TooltipPopup(QWidget):
         self.label.setFixedSize(self._measure(text))
         self.layout().activate()
         local = owner.mapFromGlobal(global_pos)
-        x = local.x() + 14
-        y = local.y() + 18
+        x, y = local.x() + 14, local.y() + 18
         if x + self.width() > owner.width() - 8:
             x = local.x() - self.width() - 12
         if y + self.height() > owner.height() - 8:
@@ -237,20 +215,11 @@ class TooltipPopup(QWidget):
         self._fade.start()
 
     def _measure(self, text: str) -> QSize:
-        """Size the card from the current text only.
-
-        A word-wrapped QLabel keeps its old size when the next tooltip is
-        shorter, so the box is measured explicitly every time.
-        """
+        """Size from this text alone: a word-wrapped label keeps its old size."""
         metrics = self.label.fontMetrics()
         content_max = self.MAX_WIDTH - 44
-        # Measure the widest LINE, not the whole string: horizontalAdvance on
-        # multi-line text measures every character until the newline is
-        # ignored ... which is how a two-line hint was sized to 380 px.
         lines = text.splitlines() or [text]
         single = max(metrics.horizontalAdvance(line) for line in lines) + 2
-        # No artificial floor: "30kPa" must produce a narrow box, not inherit
-        # the width of the longest earlier tooltip.
         width = min(content_max, max(20, single))
         rect = metrics.boundingRect(
             QRect(0, 0, width, 10_000), Qt.TextWordWrap, text
@@ -265,8 +234,7 @@ class TooltipPopup(QWidget):
         self.hide()
 
     def hideEvent(self, event) -> None:  # noqa: N802 - Qt API
-        # The platform can hide the popup without telling the controller;
-        # dropping the pending text keeps the next show honest.
+        # A platform hide bypasses the controller; drop the pending text.
         super().hideEvent(event)
         owner = getattr(self, "owner", None)
         if owner is not None:
@@ -274,16 +242,10 @@ class TooltipPopup(QWidget):
 
 
 class NativeToolTipBlocker(QObject):
-    """Stop Qt from ever drawing its own tooltip.
-
-    The platform tooltip ignores the stylesheet under a dark system theme and
-    comes out as a black box over the reading.  Every hint goes through the
-    flat popup instead.
-    """
+    """Stop Qt's native tooltip: under a dark theme it is a black box."""
 
     def __init__(self, app):
         super().__init__(app)
-        self._controller = getattr(app, "_flat_tooltip_controller", None)
         self._seen = 0
         app.installEventFilter(self)
         logger.info("提示通道自检：原生提示拦截器已安装")
@@ -291,11 +253,10 @@ class NativeToolTipBlocker(QObject):
     def eventFilter(self, obj, event):
         if event.type() != QEvent.ToolTip:
             return False
-        # Swallow the platform tooltip and answer with the flat popup, so
-        # no hint can ever be drawn by the system theme.
+        # Swallow it and answer with the flat popup, never the system theme.
         self._seen += 1
-        app = QApplication.instance()
-        controller = getattr(app, "_flat_tooltip_controller", None)
+        controller = getattr(QApplication.instance(),
+                             "_flat_tooltip_controller", None)
         if self._seen == 1:
             logger.info("已拦截第一个原生提示事件（%s）；自定义控制器=%s",
                         type(obj).__name__,
@@ -309,6 +270,7 @@ class NativeToolTipBlocker(QObject):
             except Exception:
                 pass
         return True
+
 
 class TooltipController(QObject):
     """Replaces native tooltips: 1s dwell, flat popup, never on quick pass."""
@@ -339,10 +301,8 @@ class TooltipController(QObject):
         parent = widget.parentWidget()
         if isinstance(parent, QAbstractItemView):
             index = parent.indexAt(parent.viewport().mapFromGlobal(global_pos))
-            if index.isValid():
-                text = index.data(Qt.ToolTipRole)
-                if text:
-                    return str(text)
+            if index.isValid() and index.data(Qt.ToolTipRole):
+                return str(index.data(Qt.ToolTipRole))
         if isinstance(widget, QHeaderView):
             section = widget.logicalIndexAt(widget.mapFromGlobal(global_pos))
             if section >= 0 and widget.model() is not None:
@@ -350,8 +310,7 @@ class TooltipController(QObject):
                                                  Qt.ToolTipRole)
                 if text:
                     return str(text)
-        # Walk up until a tooltip is found: the cursor is usually over an
-        # inner label, while the hint is set on the button that owns it.
+        # Walk up: the cursor is usually over an inner label of the owner.
         node = widget
         while node is not None:
             text = node.toolTip()
@@ -361,11 +320,7 @@ class TooltipController(QObject):
         return ""
 
     def suspend(self) -> None:
-        """Hold tooltips off briefly while the board is rebuilt.
-
-        A time box, not a counter: a rebuild that returns early would
-        otherwise leave the hold on forever and silently kill every hint.
-        """
+        """Hold tooltips off briefly while the board is rebuilt (a time box)."""
         self._suspended_until = time.monotonic() + 1.5
         self._cancel()
 
@@ -409,10 +364,7 @@ class TooltipController(QObject):
         self._schedule(global_pos)
 
     def _cancel(self) -> None:
-        self.timer.stop()
-        self._pending_text = ""
-        self._pending_pos = None
-        self._pending_anchor = None
+        self.forget_pending()
         self.popup.hide_now()
 
     def _show_pending(self) -> None:
@@ -422,16 +374,13 @@ class TooltipController(QObject):
             return
         anchor = self._pending_anchor
         if anchor is not None and not TooltipController._alive_visible(anchor):
-            # The widget was destroyed or hidden while waiting; showing the
-            # popup at stale coordinates is exactly what looked like a stray
-            # window flashing over the board.
+            # Destroyed or hidden while waiting; stale coordinates would flash.
             self.forget_pending()
             return
         try:
             self.popup.show_text(self._pending_text, self._pending_pos)
         except RuntimeError:
-            # The window the popup was parented to has been destroyed with it;
-            # rebuild rather than touching a dead C++ object.
+            # Its parent window died with it; rebuild, never touch a dead object.
             self.popup = TooltipPopup()
             self.popup.owner = self
             self.popup.show_text(self._pending_text, self._pending_pos)
@@ -439,9 +388,7 @@ class TooltipController(QObject):
     def eventFilter(self, obj, event):
         etype = event.type()
         if etype == QEvent.ToolTip:
-            # Qt delivers this only after its own hover delay, so show at once
-            # rather than waiting our timer out on top of it.  This is what
-            # makes the hint appear reliably on every button again.
+            # Qt already waited its hover delay; show at once, do not stack.
             widget = event.widget() if hasattr(event, "widget") else None
             text = self._text_at(event.globalPos(), widget)
             if text and not self._suspended:
@@ -451,10 +398,7 @@ class TooltipController(QObject):
                 self._show_pending()
             return True
         if etype in (QEvent.Enter, QEvent.HoverEnter):
-            # Enter fires whenever the layout changes under a stationary
-            # pointer (an alert appearing is enough).  Cancelling here was the
-            # remaining "flash": the popup vanished because a widget moved,
-            # not because the operator left it.
+            # Enter also fires on layout changes; cancelling here flashed.
             if not self.popup.isVisible():
                 self._schedule(QCursor.pos())
         elif etype == QEvent.MouseMove:
@@ -492,50 +436,33 @@ class RoundedScrollBar(QScrollBar):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setPen(Qt.NoPen)
-        color = QColor("#94A3B8" if self.underMouse() else "#CBD5E1")
-        painter.setBrush(color)
-        span = self.maximum() - self.minimum() + self.pageStep()
+        painter.setBrush(QColor("#94A3B8" if self.underMouse() else "#CBD5E1"))
+        low, high = self.minimum(), self.maximum()
+        span = high - low + self.pageStep()
         if span <= 0:
             return
-        if self.orientation() == Qt.Vertical:
-            width = self.width()
-            length = self.height()
-            handle = self.height() * self.pageStep() / span
-            handle = length if self.maximum() == self.minimum() else max(24.0, handle)
-            travel = max(0.0, length - handle)
-            offset = 0.0
-            if self.maximum() > self.minimum():
-                offset = travel * (self.value() - self.minimum()) / (
-                    self.maximum() - self.minimum()
-                )
-            painter.drawRoundedRect(
-                QRectF(1, offset, width - 2, handle),
-                (width - 2) / 2, (width - 2) / 2,
-            )
+        vertical = self.orientation() == Qt.Vertical
+        length, breadth = ((self.height(), self.width()) if vertical
+                           else (self.width(), self.height()))
+        handle = length if high == low else max(24.0, length * self.pageStep() / span)
+        offset = 0.0
+        if high > low:
+            offset = max(0.0, length - handle) * (self.value() - low) / (high - low)
+        if vertical:
+            handle_rect = QRectF(1, offset, breadth - 2, handle)
         else:
-            width = self.width()
-            height = self.height()
-            handle = self.width() * self.pageStep() / span
-            handle = width if self.maximum() == self.minimum() else max(24.0, handle)
-            travel = max(0.0, width - handle)
-            offset = 0.0
-            if self.maximum() > self.minimum():
-                offset = travel * (self.value() - self.minimum()) / (
-                    self.maximum() - self.minimum()
-                )
-            painter.drawRoundedRect(
-                QRectF(offset, 1, handle, height - 2),
-                (height - 2) / 2, (height - 2) / 2,
-            )
+            handle_rect = QRectF(offset, 1, handle, breadth - 2)
+        radius = (breadth - 2) / 2
+        painter.drawRoundedRect(handle_rect, radius, radius)
 
 
 def use_rounded_scrollbars(area) -> None:
     """Replace both scrollbars on a scroll area with pill-handle versions."""
     if not isinstance(area, QAbstractScrollArea):
         return
-    vertical = RoundedScrollBar(Qt.Vertical, area)
+    vertical, horizontal = (RoundedScrollBar(orient, area)
+                            for orient in (Qt.Vertical, Qt.Horizontal))
     vertical.setFixedWidth(8)
-    horizontal = RoundedScrollBar(Qt.Horizontal, area)
     horizontal.setFixedHeight(8)
     area.setVerticalScrollBar(vertical)
     area.setHorizontalScrollBar(horizontal)
@@ -555,14 +482,17 @@ class SpotlightOverlay(QWidget):
         self._opacity = 1.0
         self.hide()
 
+    def _path(self, pad: float = 0.0) -> QPainterPath:
+        radius = float(self._radius + pad)
+        path = QPainterPath()
+        path.addRoundedRect(
+            QRectF(self._hole).adjusted(-pad, -pad, pad, pad), radius, radius)
+        return path
+
     def set_hole(self, hole: QRect) -> None:
         self._hole = QRect(hole)
         self.setGeometry(self.parentWidget().rect())
-        path = QPainterPath()
-        path.addRoundedRect(
-            QRectF(hole), float(self._radius), float(self._radius)
-        )
-        rounded = QRegion(path.toFillPolygon().toPolygon())
+        rounded = QRegion(self._path().toFillPolygon().toPolygon())
         self.setMask(QRegion(self.rect()).subtracted(rounded))
         self.update()
 
@@ -580,14 +510,9 @@ class SpotlightOverlay(QWidget):
         painter.setOpacity(self._opacity)
         painter.fillRect(self.rect(), QColor(15, 23, 42, 80))
         painter.setRenderHint(QPainter.Antialiasing, True)
-        path = QPainterPath()
-        path.addRoundedRect(
-            QRectF(self._hole).adjusted(-2, -2, 2, 2),
-            float(self._radius + 2), float(self._radius + 2)
-        )
         painter.setPen(QColor(143, 180, 255, 220))
         painter.setBrush(Qt.NoBrush)
-        painter.drawPath(path)
+        painter.drawPath(self._path(2))
         painter.end()
 
     def mousePressEvent(self, event) -> None:
@@ -601,8 +526,7 @@ class ShiftWheelFilter(QObject):
 
     def eventFilter(self, obj, event) -> bool:
         if event.type() == QEvent.Type.Wheel and event.modifiers() & Qt.ShiftModifier:
-            table = obj.parent()
-            bar = getattr(table, "horizontalScrollBar", lambda: None)()
+            bar = getattr(obj.parent(), "horizontalScrollBar", lambda: None)()
             if bar is not None:
                 delta = event.angleDelta().y() or event.angleDelta().x()
                 bar.setValue(bar.value() - delta // 2)
@@ -614,20 +538,14 @@ class ShiftWheelFilter(QObject):
 def pill(text: str, tone: str = "muted") -> QLabel:
     label = QLabel(text)
     label.setObjectName("statusPill")
-    label.setStyleSheet(_pill_style(tone))
-    label.setAlignment(Qt.AlignCenter)
-    return label
-
-
-def _pill_style(tone: str) -> str:
     bg, fg = BADGE.get(tone, BADGE["muted"])
-    return (
+    label.setStyleSheet(
         f"QLabel#statusPill {{ background:{bg}; color:{fg};"
         " border-radius:8px; padding:2px 7px; font-size:9.5px;"
         " font-weight:600; }"
     )
-
-
+    label.setAlignment(Qt.AlignCenter)
+    return label
 
 
 class SectionHeader(QWidget):
@@ -647,12 +565,10 @@ class SectionHeader(QWidget):
         text_col = QVBoxLayout()
         text_col.setContentsMargins(0, 0, 0, 0)
         text_col.setSpacing(1)
-        self.title = QLabel(title)
-        self.title.setObjectName("sectionTitle")
-        text_col.addWidget(self.title)
-        self.subtitle = QLabel(subtitle)
-        self.subtitle.setObjectName("sectionSub")
+        self.title = _label(title, "sectionTitle")
+        self.subtitle = _label(subtitle, "sectionSub")
         self.subtitle.setVisible(bool(subtitle))
+        text_col.addWidget(self.title)
         text_col.addWidget(self.subtitle)
         row.addLayout(text_col)
         row.addStretch(1)
@@ -668,27 +584,31 @@ class StatusStrip(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("statusStrip")
-        # QStatusBar adds a 3 px frame margin, so the strip must be the bar
-        # minus those margins or its text axis drifts against the docked
-        # memory chip.  38 - 2*3 = 32.
+        # QStatusBar adds a 3 px frame margin; 38 - 2*3 = 32 keeps the text
+        # axis aligned with the docked memory chip.
         self.setFixedHeight(32)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
         row = QHBoxLayout(self)
-        # No right margin: the last item is the separator that introduces
-        # the memory chip, so the strip ends flush at 8 px after 轮询.
+        # No right margin: the last item is the separator that introduces the
+        # memory chip, so the strip ends flush at 8 px after 轮询.
         row.setContentsMargins(18, 0, 0, 0)
         row.setSpacing(8)
 
-        # The left-most tick IS the daemon state: no second glyph, no words.
-        # The tooltip carries the detail, because the footer is already dense.
+        # The left-most tick IS the daemon state; the tooltip carries detail.
         self._daemon_state = "local"
         self._daemon_blink = False
-        from PySide6.QtCore import QTimer as _QTimer
-
-        self._daemon_timer = _QTimer(self)
+        self._daemon_timer = QTimer(self)
         self._daemon_timer.setInterval(650)
         self._daemon_timer.timeout.connect(self._blink_daemon)
+
+        def stat(glyph: str, colour: str, text: str) -> tuple[QLabel, QLabel]:
+            icon_label = self._icon_label(glyph, colour, 13)
+            label = QLabel(text)
+            label.setObjectName("statusText")
+            row.addWidget(icon_label)
+            row.addWidget(label)
+            return icon_label, label
 
         # The current-condition segment is the visual anchor of the footer.
         self.health_icon = self._icon_label("check_circle", "#12B76A", 15)
@@ -710,63 +630,43 @@ class StatusStrip(QFrame):
         self.pressure_label.setObjectName("statusText")
         row.addWidget(self.pressure_label)
 
-        # The mode has its own toolbar control and a safety pill; repeating
-        # "模式: …" in the footer only added noise between the separators.
+        # The mode has its own toolbar control, so the footer keeps the pill
+        # without repeating the label between separators.
         self.mode_icon = self._icon_label("mode", "#8B5CF6", 14)
         self.mode_label = QLabel("模式: 实际设备")
         self.mode_label.setObjectName("statusModePill")
         self.safety_pill = QLabel("只读")
         self.safety_pill.setObjectName("statusSafetyPill")
-        # Give the hidden pill no width: it kept a stale 640 px slot and
-        # squeezed the condition label below its own text width.
+        # A hidden pill must take no width, or it keeps a stale slot and
+        # squeezes the condition label.
         self.safety_pill.setMaximumWidth(0)
         self.safety_pill.setVisible(False)
         row.addWidget(self.safety_pill)
 
-        # The device count belongs to the device panel header, not here:
-        # repeating it in the footer only widened the strip.
         row.addStretch(1)
 
-        # Right-hand statistics: no pill backgrounds, one icon per item with
-        # its own colour, separated by the same rule the left half uses.
-        self.hold_icon = self._icon_label("clock", "#7A5AF8", 13)
-        self.hold_label = QLabel("当前工况 —")
-        self.hold_label.setObjectName("statusText")
-        row.addWidget(self.hold_icon)
-        row.addWidget(self.hold_label)
+        # Right-hand statistics: one icon per item, no pill backgrounds,
+        # separated by the same 1 px rule the left half uses.
+        self.hold_icon, self.hold_label = stat(
+            "clock", "#7A5AF8", "当前工况 —")
         row.addWidget(self._sep())
-        self.experiment_icon = self._icon_label("diagnostics", "#0E9384", 13)
-        self.experiment_label = QLabel("实验 0s · 平均 —")
-        self.experiment_label.setObjectName("statusText")
-        row.addWidget(self.experiment_icon)
-        row.addWidget(self.experiment_label)
+        self.experiment_icon, self.experiment_label = stat(
+            "diagnostics", "#0E9384", "实验 0s · 平均 —")
         row.addWidget(self._sep())
-        self.apply_icon = self._icon_label("save", "#B54708", 13)
-        self.apply_label = QLabel("最近应用 —")
-        self.apply_label.setObjectName("statusText")
-        row.addWidget(self.apply_icon)
-        row.addWidget(self.apply_label)
+        self.apply_icon, self.apply_label = stat(
+            "save", "#B54708", "最近应用 —")
         row.addWidget(self._sep())
-        self.skew_icon = self._icon_label("range", "#475467", 13)
-        self.skew_label = QLabel("首尾差 —")
-        self.skew_label.setObjectName("statusText")
-        row.addWidget(self.skew_icon)
-        row.addWidget(self.skew_label)
+        self.skew_icon, self.skew_label = stat(
+            "range", "#475467", "首尾差 —")
         row.addWidget(self._sep())
-        self.poll_icon = self._icon_label("reload", "#1D4ED8", 13)
-        self.poll_label = QLabel("轮询 1000 ms")
-        self.poll_label.setObjectName("statusText")
-        row.addWidget(self.poll_icon)
-        row.addWidget(self.poll_label)
-        # The memory chip lives outside this strip (it is a status-bar item),
-        # but its separator belongs to the same rhythm as every other one.
-        # The memory chip lives outside this strip, so its separator may only
-        # exist while that chip does; a dangling rule is what the operator saw.
+        self.poll_icon, self.poll_label = stat(
+            "reload", "#1D4ED8", "轮询 1000 ms")
+        # The memory chip is a status-bar item outside this strip, but its
+        # separator follows the same rhythm and must vanish with the chip.
         self.memory_sep = self._sep()
         row.addWidget(self.memory_sep)
-        # Footer texts change at runtime and the strip layout is often not
-        # re-activated afterwards, leaving a label narrower than its own text
-        # ("当前工况 #1/3" instead of "#1/318").  Re-fit until nothing is short.
+        # Footer texts change at runtime and the layout is often not
+        # re-activated afterwards; re-fit until nothing is short.
         self._fit_timer = QTimer(self)
         self._fit_timer.setInterval(300)
         self._fit_timer.timeout.connect(self._fit_labels)
@@ -779,11 +679,8 @@ class StatusStrip(QFrame):
         self.clock_label = QLabel("")
         self.clock_label.setVisible(False)
 
-        # A styled QLabel fills its whole widget rect with its background, so
-        # without an explicit vertical alignment every pill stretched to the
-        # full 52 px bar and turned into a tall slab.  Centring every item makes
-        # each pill take its natural height and puts all of them (and anything
-        # the status bar docks next to it) on one common text axis.
+        # A styled QLabel fills its whole rect, so without explicit vertical
+        # alignment every pill would stretch to the full bar height.
         for index in range(row.count()):
             item = row.itemAt(index)
             if item is not None:
@@ -797,18 +694,12 @@ class StatusStrip(QFrame):
 
     def set_meta_fields(self, fields: list[tuple[str, str]]) -> None:
         """One compact chip per source field, never a joined sentence."""
-        while self.meta_row.count():
-            item = self.meta_row.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
+        while (item := self.meta_row.takeAt(0)) is not None:
+            if (widget := item.widget()) is not None:
                 widget.deleteLater()
-        palette = (
-            ("#EAF2FF", "#175CD3"),
-            ("#ECFDF3", "#067647"),
-            ("#F4F3FF", "#5925DC"),
-            ("#FFF6ED", "#B54708"),
-            ("#FDF2FA", "#C11574"),
-        )
+        palette = (("#EAF2FF", "#175CD3"), ("#ECFDF3", "#067647"),
+                   ("#F4F3FF", "#5925DC"), ("#FFF6ED", "#B54708"),
+                   ("#FDF2FA", "#C11574"))
         for order, (label, value) in enumerate(fields):
             text = str(value)
             if label and label.lower() != "sheet":
@@ -823,7 +714,6 @@ class StatusStrip(QFrame):
             self.meta_row.addWidget(chip)
 
     def set_daemon_state(self, state: str, tooltip: str) -> None:
-        """Reuse the leading tick: green check, red cross, blinking dot."""
         """One glyph for the daemon: green tick, amber pulse, red cross."""
         state = state if state in ("healthy", "degraded", "down",
                                    "local") else "local"
@@ -851,49 +741,37 @@ class StatusStrip(QFrame):
         self._paint_daemon()
 
     def _paint_daemon(self) -> None:
-        """One 15x15 canvas for all four states, drawn not assembled.
+        """Draw all four states on one 15 px canvas, not assembled icons.
 
-        The three live states share the same circle: green with a tick, red
-        with a cross, amber/red without a glyph and blinking.  Drawing them
-        here keeps the optical size identical; three separate icon files
-        drifted in weight and centring.
+        Keeping one circle keeps the optical size and centring identical;
+        separate icon files drifted in weight and centring.
         """
-        from PySide6.QtCore import QPointF, Qt
-        from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
-
         size = 15
         pix = QPixmap(size, size)
         pix.fill(Qt.transparent)
         painter = QPainter(pix)
         painter.setRenderHint(QPainter.Antialiasing)
-        state = getattr(self, "_daemon_state", "local")
+        state = self._daemon_state
         if state == "local":
-            colour = QColor("#98A2B3")
             painter.setPen(Qt.NoPen)
-            painter.setBrush(colour)
+            painter.setBrush(QColor("#98A2B3"))
             painter.drawEllipse(QPointF(7.5, 7.5), 4.0, 4.0)
         else:
-            if state == "healthy":
-                colour = QColor("#12B76A")
-            elif state == "down":
-                colour = QColor("#D92D20")
-            else:
-                colour = QColor("#F79009" if self._daemon_blink else "#D92D20")
+            colour = {"healthy": "#12B76A", "down": "#D92D20"}.get(
+                state, "#F79009" if self._daemon_blink else "#D92D20"
+            )
             painter.setPen(Qt.NoPen)
-            painter.setBrush(colour)
+            painter.setBrush(QColor(colour))
             painter.drawEllipse(QPointF(7.5, 7.5), 7.0, 7.0)
             if state == "healthy":
-                pen = QPen(QColor("white"), 1.8, Qt.SolidLine, Qt.RoundCap,
-                           Qt.RoundJoin)
-                painter.setPen(pen)
-                from PySide6.QtGui import QPolygonF
-
-                painter.drawPolyline(QPolygonF(
-                    [QPointF(4.2, 7.8), QPointF(6.6, 10.2),
-                     QPointF(11.0, 5.0)]))
+                painter.setPen(QPen(QColor("white"), 1.8, Qt.SolidLine,
+                                    Qt.RoundCap, Qt.RoundJoin))
+                painter.drawPolyline(QPolygonF([
+                    QPointF(4.2, 7.8), QPointF(6.6, 10.2), QPointF(11.0, 5.0),
+                ]))
             elif state == "down":
-                pen = QPen(QColor("white"), 1.8, Qt.SolidLine, Qt.RoundCap)
-                painter.setPen(pen)
+                painter.setPen(QPen(QColor("white"), 1.8, Qt.SolidLine,
+                                    Qt.RoundCap))
                 painter.drawLine(QPointF(4.8, 4.8), QPointF(10.2, 10.2))
                 painter.drawLine(QPointF(10.2, 4.8), QPointF(4.8, 10.2))
         painter.end()
@@ -915,9 +793,8 @@ class StatusStrip(QFrame):
             if not label.isVisible() or not label.text():
                 continue
             hint = label.sizeHint().width()
-            # statusText labels are the right-hand statistics.  Their width
-            # must track the current text: a stale minimum from a longer
-            # value used to leave one separator far away from its neighbours.
+            # statusText width must track the current text: a stale minimum
+            # from a longer value left a separator far from its neighbours.
             if label.objectName() == "statusText":
                 if label.minimumWidth() != hint or label.maximumWidth() != hint:
                     label.setMinimumWidth(hint)
@@ -944,10 +821,9 @@ class StatusStrip(QFrame):
         self.clock_label.setText(datetime.now().strftime("%H:%M:%S"))
 
     def set_health(self, tone: str) -> None:
-        if getattr(self, "_daemon_state", "local") != "local":
+        if self._daemon_state != "local":
             return  # the tick belongs to the daemon while it is in charge
-        # The glyph has to follow the state: a green-on-red check said "fine"
-        # even while the console was reporting an error.
+        # The glyph must follow the state: green-on-red read as "fine".
         color, glyph = {
             "ok": ("#12B76A", "check_circle"),
             "warn": ("#B54708", "warning"),
@@ -955,11 +831,9 @@ class StatusStrip(QFrame):
         }.get(tone, ("#98A2B3", "dot"))
         self.health_icon.setPixmap(icon(glyph, color, 15).pixmap(15, 15))
 
-
     def set_safety(self, read_only: bool) -> None:
-        # A hidden QLabel keeps its stale geometry until the next layout
-        # pass and kept a 640 px slot, squeezing every other footer label
-        # (which is why the condition text was clipped).
+        # A hidden QLabel keeps its stale geometry until the next layout pass,
+        # so clear the width explicitly as well.
         self.safety_pill.setMaximumWidth(16777215 if read_only else 0)
         self.safety_pill.setVisible(read_only)
 
