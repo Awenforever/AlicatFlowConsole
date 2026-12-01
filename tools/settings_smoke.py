@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QApplication, QTabWidget
 from alicat_console.config import load_config
 
 app=QApplication.instance() or QApplication([])
-mod=sys.argv[1] if len(sys.argv)>1 else "alicat_console.ui.dialogs"
+mod=sys.argv[1] if len(sys.argv)>1 else "alicat_console.ui.compact_settings"
 cls=getattr(__import__(mod,fromlist=["SettingsDialog"]),"SettingsDialog")
 cfg=load_config(ROOT/"config.rig.json")
 dlg=cls(cfg, [], None)
