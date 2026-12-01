@@ -32,6 +32,19 @@ def gas_register_for_firmware(firmware: str) -> int:
 CRITICAL_STATUS = {"ADC", "OPL"}
 
 
+def link_health(snapshots) -> tuple[str, int, int]:
+    """(state, online, total) for a set of device snapshots.
+    
+    "ready" only when every device answered; this rule was written out
+    three times (twice in the worker, once in the window) and drifted.
+    """
+    rows = list(snapshots or ())
+    total = len(rows)
+    online = sum(1 for snap in rows if getattr(snap, "online", False))
+    return ("ready" if total and online == total else "degraded",
+            online, total)
+
+
 @dataclass
 class PortConfig:
     id: str

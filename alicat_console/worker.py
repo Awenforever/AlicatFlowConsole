@@ -10,7 +10,7 @@ from PySide6.QtCore import QThread, Signal
 
 from .linkwatch import LinkWatchdog
 from .engine import Engine
-from .models import AppConfig, ApplyResult, ShutResult
+from .models import AppConfig, ApplyResult, ShutResult, link_health
 from .session import SessionLogger
 from .simulator import SimulatorBus
 
@@ -249,9 +249,7 @@ class EngineWorker(QThread):
                 self.log.emit(
                     "INFO", f"自动连接恢复成功（此前失败 {was_attempt} 次）。"
                 )
-            online = sum(1 for s in result.snapshots if s.online)
-            total = len(result.snapshots)
-            state = "ready" if online == total and total > 0 else "degraded"
+            state, online, total = link_health(result.snapshots)
             self.state_changed.emit(state, result.message)
             if total and online == 0:
                 self.log.emit(
@@ -283,9 +281,7 @@ class EngineWorker(QThread):
         self.connected.emit(result)
         self.snapshots_changed.emit(result.snapshots)
         if result.connected:
-            online = sum(1 for s in result.snapshots if s.online)
-            total = len(result.snapshots)
-            state = "ready" if online == total and total > 0 else "degraded"
+            state, online, total = link_health(result.snapshots)
             self.state_changed.emit(state, result.message)
         else:
             self.state_changed.emit("fault", result.message)

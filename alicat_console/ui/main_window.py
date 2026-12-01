@@ -44,6 +44,7 @@ from ..excel_loader import (
     ExcelLoadError, _parse_number, load_workbook_data, retarget_conditions,
 )
 from ..models import (
+    link_health,
     ApplyResult, AppConfig, Condition, ConnectionResult, DeviceConfig,
     DeviceSnapshot, MappingConfig, PortConfig, ShutResult, WorkbookData,
 )
@@ -4030,12 +4031,10 @@ class MainWindow(QMainWindow):
                         + (f"（{snap.error}）" if snap.error else ""),
                     )
         if result.connected:
-            online = sum(1 for s in result.snapshots if s.online)
-            total = len(result.snapshots)
+            state, online, total = link_health(result.snapshots)
             if self.applied_index is None:
                 self._status_detail = "尚未应用工况"
-            self._set_state("ready" if online == total and total else "degraded",
-                            result.message)
+            self._set_state(state, result.message)
             self._update_cards()
         else:
             self._status_detail = "连接失败"
@@ -4258,11 +4257,9 @@ class MainWindow(QMainWindow):
         self._update_cards()
         self._refresh_row_states()
         self._update_connection_pill()
-        online = sum(1 for s in snapshots if s.online)
-        total = len(snapshots)
+        new_state, online, total = link_health(snapshots)
         if (self.connected and total
                 and self.state in ("ready", "degraded")):
-            new_state = "ready" if online == total else "degraded"
             if new_state != self.state:
                 self._set_state(new_state, f"在线 {online}/{total}")
         if precision_changed:
