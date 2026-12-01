@@ -45,10 +45,12 @@ class FastSetpoint(QWidget):
         self.submitted.emit(self.input.text())
 
     def set_value(self, value, decimals=3):
-        if value is None:
-            self.input.setText("—")
-        else:
-            self.input.setText(f"{float(value):.{max(0, int(decimals))}f}")
+        # setText() clears the cursor/selection and fires textChanged even when
+        # the string is identical, and the poll path called this 5x/s.
+        text = ("—" if value is None
+                else f"{float(value):.{max(0, int(decimals))}f}")
+        if self.input.text() != text:
+            self.input.setText(text)
 
     def set_tone(self, tone: str):
         color = {"warn": "#B54708", "error": "#C0322F"}.get(tone, "#182235")
@@ -222,6 +224,10 @@ class FastDeviceCard(QWidget):
         self.source_btn.setContextMenuPolicy(Qt.CustomContextMenu)
         self.source_btn.customContextMenuRequested.connect(self._source_menu)
         self._place_children()
+        # Painted by update_snapshot()/set_trend(); initialising them here keeps
+        # the card usable before the first snapshot arrives.
+        self._trend = ()
+        self._render_signature = None
 
     def _get_hover_progress(self) -> float:
         return self._hover_progress
@@ -451,6 +457,7 @@ class FastDeviceCard(QWidget):
         state = build_device_view_state(
             self.device, snap, target, supply_warning, 2.0)
         self._state = state
+        previous = getattr(self, "_render_signature", None)
         self.status_text = state.status_text or self.status_text
         self.actual_text = "—" if state.actual is None else f"{state.actual:.3f}"
         self._actual_value = state.actual
@@ -461,7 +468,14 @@ class FastDeviceCard(QWidget):
         self._tone = state.status_tone
         self._alarms = tuple(state.alarms) + ((state.warning_text,) if state.warning_text else ())
         self.setpoint_box.set_value(state.setpoint, self.device.decimals)
-        self.update()
+        # A steady loop returns the same numbers every poll; repainting an
+        # unchanged card is pure waste, so compare what the painter reads.
+        signature = (self.actual_text, self.temp_text, self.pressure_text,
+                     self.velocity_text, self.status_text, self._tone,
+                     self._alarms, self.unit_text, len(self._trend or ()))
+        if signature != previous:
+            self._render_signature = signature
+            self.update()
 
     def set_mapping(self, mapping=None):
         self.mapping = mapping
