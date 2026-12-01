@@ -668,6 +668,7 @@ class StatusStrip(QFrame):
         row.addWidget(self.memory_sep)
         # Footer texts change at runtime and the layout is often not
         # re-activated afterwards; re-fit until nothing is short.
+        self._fit_signature = None
         self._fit_timer = QTimer(self)
         self._fit_timer.setInterval(300)
         self._fit_timer.timeout.connect(self._fit_labels)
@@ -687,10 +688,8 @@ class StatusStrip(QFrame):
             if item is not None:
                 item.setAlignment(Qt.AlignVCenter)
 
-        self._timer = QTimer(self)
-        self._timer.setInterval(1000)
-        self._timer.timeout.connect(self._tick)
-        self._timer.start()
+        # The clock label is retained for compatibility only and is never
+        # shown, so ticking it once and leaving the timer off costs nothing.
         self._tick()
 
     def set_meta_fields(self, fields: list[tuple[str, str]]) -> None:
@@ -801,7 +800,17 @@ class StatusStrip(QFrame):
         return label
 
     def _fit_labels(self) -> None:
-        """Pin any footer label that is narrower than its own text."""
+        """Pin any footer label that is narrower than its own text.
+
+        Runs from a 300 ms timer, and sizeHint() is a font-metrics call; the
+        texts rarely change while the timer keeps firing, so pass over the
+        labels first and do nothing when nothing was retyped."""
+        signature = tuple((label.objectName(), label.text())
+                          for label in self.findChildren(QLabel)
+                          if label.isVisible() and label.text())
+        if signature == self._fit_signature:
+            return
+        self._fit_signature = signature
         changed = False
         for label in self.findChildren(QLabel):
             if not label.isVisible() or not label.text():
