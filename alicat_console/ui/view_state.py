@@ -12,7 +12,8 @@ from typing import Any
 from ..models import Condition, DeviceConfig, DeviceSnapshot
 from ..physics import (flow_unit_pair, noise_pct, physics_hint,
                        workpoint_pct)
-from ..units import format_gauge, format_pressure, split_gauge
+from ..units import (FLOW_TO_SCCM, format_gauge, format_pressure,
+                    normalize_unit, split_gauge)
 from ..protocol import gas_matches
 
 
@@ -29,16 +30,13 @@ def velocity_mps(volumetric: float | None, unit: str,
     """Standard volumetric flow / pipe area, in m/s."""
     if volumetric is None or pipe_diameter_mm <= 0:
         return None
-    factors = {
-        "SCCM": 1e-6 / 60.0,
-        "CCM": 1e-6 / 60.0,
-        "SLPM": 1e-3 / 60.0,
-        "LPM": 1e-3 / 60.0,
-        "CMM": 1.0 / 60.0,
-    }
-    factor = factors.get((unit or "").strip().upper())
-    if factor is None:
+    # One table, in units.py: this used to be a local five-entry copy that
+    # silently dropped velocity for NCCM / MLPM / NLPM / SLM / SCMH.
+    sccm_per_unit = FLOW_TO_SCCM.get(normalize_unit(unit))
+    if not sccm_per_unit:
         return None
+    # 1 SCCM = 1 cm^3/min = 1e-6 m^3 / 60 s.
+    factor = sccm_per_unit * 1e-6 / 60.0
     radius_m = pipe_diameter_mm / 2000.0
     area = math.pi * radius_m * radius_m
     if area <= 0:

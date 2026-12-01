@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import re
 
+from .units import FLOW_UNITS as _ALL_FLOW_UNITS
+
 # Chemical formulas and the Chinese names a lab sheet is likely to use.
 GAS_TOKENS: tuple[tuple[str, str], ...] = (
     ("CH4", ("CH4", "CH₄", "METHANE", "甲烷")),
@@ -27,8 +29,8 @@ GAS_TOKENS: tuple[tuple[str, str], ...] = (
     ("AR", ("AR", "ARGON", "氩气", "氩")),
 )
 
-FLOW_UNITS: tuple[str, ...] = ("SCCM", "SLPM", "SCMH", "CCM", "LPM", "MLPM",
-                               "CMM", "NLPM", "NCCM")
+# One list of flow units for the whole app: units.py owns it.
+FLOW_UNITS: tuple[str, ...] = tuple(u for u in _ALL_FLOW_UNITS if u != "SLM")
 
 _SPLIT = re.compile(r"[^0-9A-Z\u4e00-\u9fff\u2080-\u2089]+")
 
