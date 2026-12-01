@@ -3963,28 +3963,51 @@ class MainWindow(QMainWindow):
         self.worker.reconnect_devices()
 
     def stop_worker(self) -> None:
+
         # Stop accepting queued snapshot/state signals before waiting for the
+
         # thread.  Otherwise a final poll can repopulate an already-disconnected
+
         # UI after stop_worker() has cleared it.
+
         self.connected = False
+
         self._accept_worker_signals = False
+
         if self.worker:
+
             try:
+
                 self.worker.stop()
+
                 if not self.worker.wait(10000):
+
                     self._append_log("ERROR", "工作线程未能在 10 秒内退出。")
+
             except Exception:
+
                 pass
+
             # Queued signals already sitting in the event loop are delivered
+
             # even after the worker is gone; a snapshot arriving after the
+
             # window's widgets were destroyed raised "Internal C++ object
+
             # already deleted" from inside on_snapshots and killed the app.
+
             try:
+
                 self.worker.blockSignals(True)
+
                 self.worker.disconnect()
+
             except (RuntimeError, TypeError):
+
                 pass
+
             self.worker = None
+
         self.state = "disconnected"
         self._last_snapshots = {}
         self._connection_log_sig = None

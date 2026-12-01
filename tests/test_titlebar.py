@@ -136,6 +136,12 @@ class WindowChromeTests(unittest.TestCase):
         for _ in range(6):
             self.app.processEvents()
         self.assertFalse(window.isMaximized())
+        # Leaving the window (and its demo worker thread) alive made
+        # the interpreter fail-fast at exit; close it like the others.
+        window._force_close = True
+        window.close()
+        for _ in range(4):
+            self.app.processEvents()
 
     def test_escape_hatch_keeps_the_native_caption(self):
         from PySide6.QtCore import Qt

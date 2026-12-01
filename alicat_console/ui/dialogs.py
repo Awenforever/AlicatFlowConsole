@@ -732,6 +732,7 @@ class ExcelImportDialog(MacDialog):
 
     def _set_sheet_selection(self, sheet: str, selected: set[int]) -> None:
         table = self._tables[sheet]
+        header = self._headers[sheet]
         header.set_selected(set(selected))
         for col in range(table.columnCount()):
             self._tint_column(table, col, col in selected)

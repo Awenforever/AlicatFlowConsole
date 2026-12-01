@@ -1,7 +1,9 @@
 """Qt worker thread: all serial I/O happens here, never on the UI thread."""
 from __future__ import annotations
 
+import atexit
 import os
+import weakref
 import queue
 import time
 from typing import Any
@@ -13,6 +15,26 @@ from .engine import Engine
 from .models import AppConfig, ApplyResult, ShutResult, link_health
 from .session import SessionLogger
 from .simulator import SimulatorBus
+
+
+# Every worker that has ever started.  A window that rebuilds its worker can
+# drop the old reference, and Qt aborts the whole process at exit when a
+# QThread is destroyed while still running ("QThread: Destroyed while thread
+# is still running").  Stopping what is left at interpreter shutdown turns
+# that abort into an orderly stop.
+_LIVE_WORKERS: "weakref.WeakSet[EngineWorker]" = weakref.WeakSet()
+
+
+def _stop_live_workers() -> None:
+    for worker in list(_LIVE_WORKERS):
+        try:
+            worker.stop()
+            worker.wait(3000)
+        except Exception:
+            pass
+
+
+atexit.register(_stop_live_workers)
 
 
 class EngineWorker(QThread):
@@ -39,6 +61,7 @@ class EngineWorker(QThread):
         self._queue: queue.PriorityQueue = queue.PriorityQueue()
         self._seq = 0
         self._stopping = False
+        _LIVE_WORKERS.add(self)
         self._connected = False
         self._poll_failures = 0
         self._poll_error = ""
