@@ -1489,6 +1489,7 @@ class MainWindow(QMainWindow):
         self._infer_missing_roles()
         self.session = SessionLogger()
         self.experiment_stats = ExperimentStats()
+        self._closing = False
         self.worker: EngineWorker | None = None
         self._accept_worker_signals = True
         self.workbook: WorkbookData | None = None
@@ -3917,6 +3918,12 @@ class MainWindow(QMainWindow):
     def connect_clicked(self) -> None:
         # No manual connect/disconnect button: this is the startup, scan and
         # config-change entry point.  The worker owns reconnection retries.
+        if self._closing:
+            # The startup connect is scheduled with a 250 ms timer; if the
+            # window is closed first, that timer used to start a worker for a
+            # window nobody owns any more, and it polled for the rest of the
+            # process.
+            return
         if self.worker:
             self.stop_worker()
         if (getattr(self.cfg, "io_daemon", False) and not self.demo
@@ -6741,6 +6748,7 @@ class MainWindow(QMainWindow):
             pass
 
     def closeEvent(self, event) -> None:
+        self._closing = True
         self._save_layout()
         if (self._force_close or QApplication.closingDown()
                 or not self.isVisible() or not event.spontaneous()):
