@@ -519,12 +519,17 @@ class FastDeviceCard(QWidget):
         self.setpoint_box.set_enabled(bool(enabled))
 
     def set_source_pick(self, *_):
+        # Kept as a no-op on purpose: the window toggles this around the
+        # source-column popup, and the paint-first card needs no highlight.
         pass
 
     def set_grid_height(self, height):
         self.setFixedHeight(int(height))
 
     def set_ui_scale(self, *_):
+        # The board owns the geometry now (it scales the tile itself), so the
+        # card does not scale its own painting any more.  Kept because tools
+        # and the board still call it; deleting it would only break callers.
         pass
 
     def set_drag_active(self, active):
