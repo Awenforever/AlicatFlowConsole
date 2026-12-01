@@ -578,6 +578,11 @@ class SectionHeader(QWidget):
         row.addLayout(self.trailing)
 
 
+# Rendered daemon glyphs keyed by (state, blink): the poll path asks for the
+# same state five times a second, and each paint built a fresh pixmap.
+_DAEMON_PIXMAPS: dict[tuple, QPixmap] = {}
+
+
 class StatusStrip(QFrame):
     """Segmented instrument footer modelled on the reference console."""
 
@@ -598,6 +603,7 @@ class StatusStrip(QFrame):
         # The left-most tick IS the daemon state; the tooltip carries detail.
         self._daemon_state = "local"
         self._daemon_blink = False
+        self._daemon_tooltip = ""
         self._daemon_timer = QTimer(self)
         self._daemon_timer.setInterval(650)
         self._daemon_timer.timeout.connect(self._blink_daemon)
@@ -612,6 +618,7 @@ class StatusStrip(QFrame):
 
         # The current-condition segment is the visual anchor of the footer.
         self.health_icon = self._icon_label("check_circle", "#12B76A", 15)
+        self.health_icon.setFixedSize(15, 15)
         row.addWidget(self.health_icon)
         self.condition_title = QLabel("尚未加载工况")
         self.condition_title.setObjectName("statusStrong")
@@ -719,15 +726,22 @@ class StatusStrip(QFrame):
                 "local": "界面直接管理串口",
             }[state]
         changed = state != self._daemon_state
+        tooltip_changed = tooltip != self._daemon_tooltip
         self._daemon_state = state
-        self.health_icon.setToolTip(tooltip)
+        self._daemon_tooltip = tooltip
+        # setToolTip() re-lays out the label and re-registers the tooltip, and
+        # the poll path used to call this 5x/s with identical text.
+        if tooltip_changed:
+            self.health_icon.setToolTip(tooltip)
         if state == "degraded":
             if not self._daemon_timer.isActive():
                 self._daemon_blink = False
                 self._daemon_timer.start()
         else:
             self._daemon_timer.stop()
-        if changed or state != "degraded":
+        # Repaint only on a real change: an unchanged state used to redraw the
+        # glyph on every poll.  The degraded blink drives its own repaints.
+        if changed:
             self._paint_daemon()
 
     def _blink_daemon(self) -> None:
@@ -738,8 +752,14 @@ class StatusStrip(QFrame):
         """Draw all four states on one 15 px canvas, not assembled icons.
 
         Keeping one circle keeps the optical size and centring identical;
-        separate icon files drifted in weight and centring.
+        separate icon files drifted in weight and centring.  The result only
+        depends on (state, blink), so it is rendered once per combination.
         """
+        key = (self._daemon_state, bool(self._daemon_blink))
+        cached = _DAEMON_PIXMAPS.get(key)
+        if cached is not None:
+            self.health_icon.setPixmap(cached)
+            return
         size = 15
         pix = QPixmap(size, size)
         pix.fill(Qt.transparent)
@@ -769,8 +789,8 @@ class StatusStrip(QFrame):
                 painter.drawLine(QPointF(4.8, 4.8), QPointF(10.2, 10.2))
                 painter.drawLine(QPointF(10.2, 4.8), QPointF(4.8, 10.2))
         painter.end()
+        _DAEMON_PIXMAPS[key] = pix
         self.health_icon.setPixmap(pix)
-        self.health_icon.setFixedSize(size, size)
 
     @staticmethod
     def _icon_label(name: str, color: str, size: int) -> QLabel:
@@ -830,4 +850,3 @@ class StatusStrip(QFrame):
         # so clear the width explicitly as well.
         self.safety_pill.setMaximumWidth(16777215 if read_only else 0)
         self.safety_pill.setVisible(read_only)
-
