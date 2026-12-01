@@ -1,31 +1,16 @@
 """Diagnostics window: what is wrong, and what can be fixed from here."""
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Any, Callable
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialogButtonBox, QFrame,
-    QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea,
-    QHeaderView, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
-    QWidget,
+    QPushButton,
 )
-from .mac_chrome import MacDialog
 
-from .. import __version__
-from ..config import APP_TITLE, config_as_json
 from ..diagnostics import (
-    SEVERITY_ERROR, SEVERITY_INFO, SEVERITY_WARN, Finding, analyze,
+    SEVERITY_ERROR, SEVERITY_INFO, SEVERITY_WARN,
 )
-from ..models import AppConfig
-from ..protocol import gas_matches
-from ..transport import list_serial_port_info
-from .device_dialog import FlatCombo
-from .components import use_rounded_scrollbars
-import contextlib
 
 
 SEVERITY_STYLE = {

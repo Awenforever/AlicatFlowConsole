@@ -28,7 +28,7 @@ from ..models import AppConfig, WorkbookData
 from .components import ShiftWheelFilter, use_rounded_scrollbars
 from .icons import icon
 from .theme import draw_flat_check
-from .device_dialog import DeviceConfigDialog, FlatCombo  # noqa: E402
+from .device_dialog import FlatCombo  # noqa: E402
 
 
 def _item(text: Any, editable: bool = True) -> QTableWidgetItem:

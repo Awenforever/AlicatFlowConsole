@@ -74,7 +74,7 @@ from .compact_settings import SettingsDialog
 from .compact_diagnostics import DiagnosticsDialog
 from .titlebar import (ResizeGrip, TitleBar,
                        edge_at, rects_for_grips, title_bar_enabled)
-from .icons import alicat_mark_icon, alicat_mark_pixmap, icon
+from .icons import alicat_mark_icon, icon
 from .log_panel import LogPanel
 from .theme import (
     GLASS_STYLE, device_color, tint,
@@ -1635,33 +1635,6 @@ class MainWindow(QMainWindow):
             self._sync_window_chrome()
 
     def _build_ui(self) -> None:
-        header = QFrame()
-        header.setObjectName("appHeader")
-        header.setFixedHeight(50)
-        hrow = QHBoxLayout(header)
-        hrow.setContentsMargins(18, 0, 18, 1)
-        hrow.setSpacing(11)
-        self.app_mark = QLabel()
-        self.app_mark.setObjectName("appMark")
-        self.app_mark.setFixedSize(30, 30)
-        self.app_mark.setAlignment(Qt.AlignCenter)
-        self.app_mark.setPixmap(alicat_mark_pixmap(26))
-        hrow.addWidget(self.app_mark)
-        self.app_title = QLabel(APP_TITLE)
-        self.app_title.setObjectName("appTitle")
-        hrow.addWidget(self.app_title, 1)
-        # Version and explanatory subtitles stay out of the primary chrome.
-        self.app_version = QLabel(f"v{__version__}")
-        self.app_version.setVisible(False)
-        self.app_subtitle = QLabel()
-        self.app_subtitle.setVisible(False)
-        self.mode_summary = QLabel("实际设备")
-        self.mode_summary.setVisible(False)
-        # The native window caption already carries the app icon/title.  The
-        # large in-app masthead is intentionally omitted; the toolbar is the
-        # top chrome now.
-        header.setVisible(False)
-
         toolbar = QToolBar("主工具栏", self)
         toolbar.setObjectName("mainToolbar")
         toolbar.setMovable(False)
@@ -6239,12 +6212,6 @@ class MainWindow(QMainWindow):
         else:
             mode_text = "实际设备"
             mode_bg, mode_fg = "#ECFDF3", "#067647"
-        if hasattr(self, "mode_summary"):
-            self.mode_summary.setText(mode_text)
-            self.mode_summary.setStyleSheet(
-                f"background:{mode_bg}; color:{mode_fg}; border-radius:7px;"
-                " padding:4px 9px; font-size:10.5px; font-weight:600;"
-            )
         if hasattr(self, "status_strip"):
             # Kept in sync but not shown: the footer no longer carries 模式.
             self.status_strip.mode_label.setText(f"模式: {mode_text}")
