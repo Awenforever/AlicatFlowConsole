@@ -4604,9 +4604,29 @@ class MainWindow(QMainWindow):
         if changed:
             self._persist_config()
 
+    #: Preference writes are coalesced: one save costs ~4 ms, and a burst of
+    #: edits (toggling the view, dragging cards, editing a device) used to
+    #: write the file several times in a row.
+    CONFIG_WRITE_DELAY_MS = 250
+
     def _persist_config(self) -> None:
-        if not self.demo:
-            save_config(self.cfg)
+        if self.demo:
+            return
+        self._config_dirty = True
+        timer = getattr(self, "_config_timer", None)
+        if timer is None:
+            timer = self._config_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(self.CONFIG_WRITE_DELAY_MS)
+            timer.timeout.connect(self._flush_config)
+        timer.start()
+
+    def _flush_config(self) -> None:
+        """Write the pending preference change, if there is one."""
+        if not getattr(self, "_config_dirty", False) or self.demo:
+            return
+        self._config_dirty = False
+        save_config(self.cfg)
 
     def set_read_only_mode(self, checked: bool) -> None:
         if checked and self.demo:
@@ -6762,6 +6782,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self._closing = True
         self._save_layout()
+        self._flush_config()
         if (self._force_close or QApplication.closingDown()
                 or not self.isVisible() or not event.spontaneous()):
             self.experiment_stats.close()
