@@ -216,8 +216,22 @@ class ConfigError(Exception):
     """The configuration file exists but cannot be used."""
 
 
+#: The file the running window was actually loaded from.  The daemon must be
+#: started with the same profile: without it a `--config rig.json` window
+#: talked to a daemon serving the default app-data profile, which is a
+#: different set of buses and unit ids.
+_ACTIVE_CONFIG_PATH: Path | None = None
+
+
+def active_config_path() -> Path | None:
+    """The config file this process loaded, if any."""
+    return _ACTIVE_CONFIG_PATH
+
+
 def load_config(path: str | Path | None = None) -> AppConfig:
+    global _ACTIVE_CONFIG_PATH
     p = Path(path) if path else config_path()
+    _ACTIVE_CONFIG_PATH = p.resolve()
     if not p.exists():
         cfg = default_config()
         save_config(cfg, p)

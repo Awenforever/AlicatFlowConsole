@@ -81,10 +81,15 @@ class DaemonEngine:
         return bytes(chunks)
 
     # --------------------------------------------------------------- engine
-    def ping(self) -> bool:
+    #: A ping is a liveness question asked from the UI thread, so it may not
+    #: inherit the 20 s call budget: a foreign process holding the port made the
+    #: window freeze for that long while the footer decided its glyph state.
+    PING_TIMEOUT_S = 0.6
+
+    def ping(self, timeout: float = PING_TIMEOUT_S) -> bool:
         try:
-            return bool(self._call("connected"))
-        except (OSError, DaemonError):
+            return bool(self._call("connected", timeout=timeout))
+        except (OSError, DaemonError, TimeoutError):
             return False
 
     def connect(self, *args, **kwargs):

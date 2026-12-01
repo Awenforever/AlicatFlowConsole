@@ -6244,14 +6244,18 @@ class MainWindow(QMainWindow):
         # engine object.  The direct-serial fallback used to leave this footer
         # saying "alicatd 未运行" while the daemon was in fact polling.
         try:
-            from ..daemon_boot import daemon_reachable
+            from ..daemon_boot import daemon_reachable_cached
 
-            reachable = daemon_reachable(
+            # Cached on purpose: a refused loopback connect costs ~2 s on
+            # Windows, and this runs on every footer repaint.
+            reachable = daemon_reachable_cached(
                 getattr(self.cfg, "io_daemon_host", "127.0.0.1"),
                 getattr(self.cfg, "io_daemon_port", 8767))
         except Exception:
             reachable = False
-        if not reachable and engine is not None and hasattr(engine, "ping"):
+        if (not reachable and engine is not None and self.connected
+                and hasattr(engine, "ping")):
+            # Only ask a live link: on a dead one the same 2 s cost returns.
             try:
                 reachable = bool(engine.ping())
             except Exception:

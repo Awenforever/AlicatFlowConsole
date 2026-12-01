@@ -26,21 +26,63 @@ def daemon_reachable(host: str, port: int, timeout: float = 0.25) -> bool:
         return False
 
 
-def _daemon_command(port: int) -> list[str]:
+#: Cached liveness.  A refused loopback connection is not instant on Windows:
+#: measured 2.03 s per attempt here, so probing from the UI thread froze the
+#: window for two seconds every time the footer repainted while alicatd was
+#: down.  The cache answers from the last probe and refreshes behind the UI.
+_REACH: dict[tuple[str, int], tuple[float, bool]] = {}
+_REACH_BUSY: set[tuple[str, int]] = set()
+
+
+def daemon_reachable_cached(host: str, port: int, max_age: float = 2.0,
+                            timeout: float = 0.25) -> bool:
+    """Liveness for the UI thread: never blocks, refreshes in the background."""
+    key = (str(host), int(port))
+    now = time.monotonic()
+    seen = _REACH.get(key)
+    if seen is not None and now - seen[0] < max_age:
+        return seen[1]
+    if key not in _REACH_BUSY:
+        _REACH_BUSY.add(key)
+
+        def probe() -> None:
+            try:
+                _REACH[key] = (time.monotonic(),
+                               daemon_reachable(host, port, timeout))
+            finally:
+                _REACH_BUSY.discard(key)
+
+        import threading
+
+        threading.Thread(target=probe, name="alicatd-probe", daemon=True).start()
+    return bool(seen[1]) if seen is not None else False
+
+
+def _daemon_command(port: int, config_path=None) -> list[str]:
     """Start the daemon so its RPC port equals the configured port.
 
     The daemon always binds RPC on main_port + 1; the window config names the
-    RPC port, so the main port is one lower.
+    RPC port, so the main port is one lower.  The config file travels with it:
+    a daemon started without one serves the default app-data profile, so a
+    window launched with --config would talk to a different set of buses.
     """
     base = ([sys.executable, "--daemon"] if getattr(sys, "frozen", False)
             else [sys.executable, "-m", "alicat_console", "--daemon"])
-    return base + ["--daemon-port", str(max(1, int(port) - 1))]
+    command = base + ["--daemon-port", str(max(1, int(port) - 1))]
+    if config_path:
+        command.extend(["--config", str(config_path)])
+    return command
 
 
-def ensure_daemon(cfg, log=None, wait_s: float = 6.0) -> bool:
+def ensure_daemon(cfg, log=None, wait_s: float = 6.0,
+                 config_path=None) -> bool:
     """Return True when a daemon is answering; start one if needed."""
     host = str(getattr(cfg, "io_daemon_host", "127.0.0.1") or "127.0.0.1")
     port = int(getattr(cfg, "io_daemon_port", 8767) or 8767)
+    if config_path is None:
+        from .config import active_config_path
+
+        config_path = active_config_path()
     if daemon_reachable(host, port):
         return True
     try:
@@ -52,7 +94,7 @@ def ensure_daemon(cfg, log=None, wait_s: float = 6.0) -> bool:
             startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             startupinfo.wShowWindow = subprocess.SW_HIDE
         subprocess.Popen(
-            _daemon_command(port),
+            _daemon_command(port, config_path),
             cwd=os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
             else os.getcwd(),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
