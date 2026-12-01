@@ -8,6 +8,7 @@ old module, so a later re-export of this class there cannot cycle.
 from __future__ import annotations
 
 import contextlib
+import time
 import json
 from datetime import datetime
 from pathlib import Path
@@ -221,12 +222,25 @@ class DiagnosticsDialog(MacDialog):
             data = handle.read().decode("utf-8", errors="replace")
         return f"{path}\n\n{data or '尚未产生通信原帧。'}"
 
-    def refresh(self) -> None:
-        snaps = self._snap_list()
+    #: Port enumeration walks the Windows registry and takes ~14 ms; once a
+    #: second is far more often than ports appear, so it is memoised.
+    PORT_REFRESH_S = 5.0
+
+    def _port_info(self):
+        now = time.monotonic()
+        cached = getattr(self, "_port_cache", None)
+        if cached is not None and now - cached[0] < self.PORT_REFRESH_S:
+            return cached[1]
         try:
             ports = list(list_serial_port_info())
         except Exception:
             ports = None                        # enum failed: skip port checks
+        self._port_cache = (now, ports)
+        return ports
+
+    def refresh(self) -> None:
+        snaps = self._snap_list()
+        ports = self._port_info()
         self._ports_known, self._ports = ports is not None, ports or []
         self._findings = analyze(self.cfg, snaps, ports, connected=bool(snaps),
                                  read_only=self.read_only)
@@ -272,6 +286,13 @@ class DiagnosticsDialog(MacDialog):
             if widget is not None: widget.deleteLater()
 
     def _fill_issues(self) -> None:
+        # Rebuilding the cards every tick cost ~11 ms; they only change when
+        # the findings do.
+        signature = tuple((f.severity, f.title, f.detail, f.fix_hint)
+                          for f in self._findings)
+        if signature == getattr(self, "_issues_signature", None):
+            return
+        self._issues_signature = signature
         self._clear_issues()
         if not self._findings:
             self.issues_box.insertWidget(0, self._issue_card(
