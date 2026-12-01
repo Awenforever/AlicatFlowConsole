@@ -43,11 +43,34 @@ def ruff_check() -> tuple[str, bool, float, str]:
 
 
 def static_checks() -> tuple[str, bool, float, str]:
+    """Decorator signatures and copy-pasted function bodies."""
     code = r'''
-import ast, sys
+import ast, hashlib, sys
+from collections import defaultdict
 from pathlib import Path
+
 root = Path("alicat_console")
 bad = []
+bodies = defaultdict(list)
+
+
+def normalise(node):
+    """AST dump with identifiers and constants erased."""
+    class Erase(ast.NodeTransformer):
+        def visit_Name(self, n):
+            return ast.copy_location(ast.Name(id="_", ctx=n.ctx), n)
+
+        def visit_Constant(self, n):
+            return ast.copy_location(ast.Constant(value="_"), n)
+
+        def visit_arg(self, n):
+            n.arg = "_"
+            return n
+
+    clone = Erase().visit(ast.parse(ast.unparse(node)))
+    return ast.dump(clone, annotate_fields=False, include_attributes=False)
+
+
 for path in root.rglob("*.py"):
     tree = ast.parse(path.read_text(encoding="utf-8-sig"))
     for node in ast.walk(tree):
@@ -56,13 +79,27 @@ for path in root.rglob("*.py"):
         names = [d.id for d in node.decorator_list if isinstance(d, ast.Name)]
         args = [a.arg for a in node.args.args]
         if "staticmethod" in names and args and args[0] == "self":
-            bad.append("%s:%d %s" % (path, node.lineno, node.name))
+            bad.append("%s:%d %s takes self but is a staticmethod"
+                       % (path, node.lineno, node.name))
         if "classmethod" in names and args and args[0] != "cls":
-            bad.append("%s:%d %s" % (path, node.lineno, node.name))
+            bad.append("%s:%d %s is a classmethod without cls"
+                       % (path, node.lineno, node.name))
+        # Copy-paste detector: same normalised body in two places, 5+ statements.
+        if len(node.body) < 5:
+            continue
+        module = ast.Module(body=node.body, type_ignores=[])
+        dump = normalise(module)
+        digest = hashlib.sha1(dump.encode()).hexdigest()
+        bodies[digest].append("%s:%d %s" % (path, node.lineno, node.name))
+
+for members in bodies.values():
+    if len(members) > 1:
+        bad.append("identical bodies: " + " | ".join(members))
+
 print("\n".join(bad))
 sys.exit(1 if bad else 0)
 '''
-    return run("decorator signatures", [str(PY), "-c", code])
+    return run("static checks", [str(PY), "-c", code])
 
 
 def visual_parity() -> tuple[str, bool, float, str]:

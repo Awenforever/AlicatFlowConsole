@@ -69,11 +69,14 @@ def actual_density(gas: str, pressure_psia: float | None,
 
 
 def standard_ratio(pressure_psia: float | None,
-                   temperature_c: float | None) -> float | None:
+                   temperature_c: float | None,
+                   reference_k: float | None = None) -> float | None:
     """Actual/standard volumetric ratio, i.e. the CCM-per-SCCM factor.
 
     For an ideal gas the ratio of volumetric flow to standard volumetric flow
     equals rho_actual / rho_standard, which depends only on P and T.
+    ``reference_k`` overrides the standard reference temperature; the 25 C
+    variant below is the same formula with a different constant.
     """
     if pressure_psia is None or temperature_c is None:
         return None
@@ -81,21 +84,14 @@ def standard_ratio(pressure_psia: float | None,
     temperature_k = temperature_c + 273.15
     if pressure_pa <= 0 or temperature_k <= 0:
         return None
-    return ((pressure_pa / STANDARD_PRESSURE_PA)
-            * (STANDARD_TEMPERATURE_K / temperature_k))
+    reference = STANDARD_TEMPERATURE_K if reference_k is None else reference_k
+    return ((pressure_pa / STANDARD_PRESSURE_PA) * (reference / temperature_k))
 
 
 def standard_ratio_25c(pressure_psia: float | None,
                        temperature_c: float | None) -> float | None:
     """The same ratio under a 25 C reference, to show how much it matters."""
-    if pressure_psia is None or temperature_c is None:
-        return None
-    pressure_pa = pressure_psia * PSI_TO_PA
-    temperature_k = temperature_c + 273.15
-    if pressure_pa <= 0 or temperature_k <= 0:
-        return None
-    return ((pressure_pa / STANDARD_PRESSURE_PA)
-            * (STANDARD_TEMPERATURE_25C_K / temperature_k))
+    return standard_ratio(pressure_psia, temperature_c, STANDARD_TEMPERATURE_25C_K)
 
 
 def reynolds(gas: str, velocity: float | None, diameter_mm: float,
