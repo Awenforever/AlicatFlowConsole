@@ -1966,7 +1966,6 @@ class MainWindow(QMainWindow):
             return
         mappings = self._mappings_for_letter(letter)
         edited_key = (cond.sheet, cond.source_row, letter.upper())
-        number, status = _parse_number(cond.source_values.get(letter))
         item.setTextAlignment(Qt.AlignCenter)
         if mappings:
             device, mapping = mappings[0]
@@ -2116,6 +2115,9 @@ class MainWindow(QMainWindow):
                 table_row, 27 if condition_index is not None else 22
             )
         source = getattr(self, "_table_source_columns", [])
+        # The column letters are fixed for the whole fill; upper-casing them per
+        # cell cost ~4.5k calls on a 318-row workbook.
+        letters = [(letter, letter.upper()) for letter, _header in source]
         has_sheet = getattr(self, "_table_has_sheet", False)
         sheet_columns = getattr(self, "_sheet_visible_columns", None)
         for row, condition_index in entries:
@@ -2133,9 +2135,9 @@ class MainWindow(QMainWindow):
             selected_for_sheet = (
                 sheet_columns.get(cond.sheet) if sheet_columns is not None else None
             )
-            for letter, _header in source:
+            for letter, upper in letters:
                 if (selected_for_sheet is not None
-                        and letter.upper() not in selected_for_sheet):
+                        and upper not in selected_for_sheet):
                     values.append("")
                 else:
                     values.append(self._source_text(
