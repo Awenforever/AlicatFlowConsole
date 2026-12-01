@@ -439,9 +439,14 @@ def role_icon(role: str, color: str, size: int = 18) -> QIcon:
     return icon(name, color, size)
 
 
-@lru_cache(maxsize=32)
-def alicat_mark_pixmap(size: int = 26) -> QPixmap:
-    """Official Alicat mark, bundled as a small transparent PNG."""
+@lru_cache(maxsize=4)
+def _alicat_mark_source() -> QPixmap:
+    """Decode the bundled mark once.
+
+    alicat_mark_icon() asks for nine sizes, and scaling from a freshly
+    decoded PNG each time meant nine file reads and nine image decodes on
+    every startup; the profile showed 57 ms in this pair of helpers alone.
+    """
     candidates = []
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
@@ -453,14 +458,23 @@ def alicat_mark_pixmap(size: int = 26) -> QPixmap:
     for base in candidates:
         pix = QPixmap(str(base / "assets" / "alicat_mark.png"))
         if not pix.isNull():
-            return pix.scaled(size, size, Qt.KeepAspectRatio,
-                              Qt.SmoothTransformation)
+            return pix
     # Last resort: the icon embedded in the exe itself, so a missing asset
     # never leaves the window/taskbar with the generic frame icon.
     if getattr(sys, "frozen", False):
         embedded = QIcon(sys.executable)
         if not embedded.isNull():
-            return embedded.pixmap(size, size)
+            return embedded.pixmap(256, 256)
+    return QPixmap()
+
+
+@lru_cache(maxsize=32)
+def alicat_mark_pixmap(size: int = 26) -> QPixmap:
+    """Official Alicat mark, bundled as a small transparent PNG."""
+    source = _alicat_mark_source()
+    if not source.isNull():
+        return source.scaled(size, size, Qt.KeepAspectRatio,
+                             Qt.SmoothTransformation)
     return icon("fuel", "#E31B23", size).pixmap(size, size)
 
 

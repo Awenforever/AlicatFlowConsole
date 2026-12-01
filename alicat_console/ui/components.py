@@ -616,9 +616,6 @@ class StatusStrip(QFrame):
         self.condition_title = QLabel("尚未加载工况")
         self.condition_title.setObjectName("statusStrong")
         row.addWidget(self.condition_title)
-        self.condition_meta = QLabel("")
-        self.condition_meta.setObjectName("statusMixPill")
-        self.condition_meta.setVisible(False)
         self.meta_row = QHBoxLayout()
         self.meta_row.setContentsMargins(0, 0, 0, 0)
         self.meta_row.setSpacing(6)
@@ -632,9 +629,6 @@ class StatusStrip(QFrame):
 
         # The mode has its own toolbar control, so the footer keeps the pill
         # without repeating the label between separators.
-        self.mode_icon = self._icon_label("mode", "#8B5CF6", 14)
-        self.mode_label = QLabel("模式: 实际设备")
-        self.mode_label.setObjectName("statusModePill")
         self.safety_pill = QLabel("只读")
         self.safety_pill.setObjectName("statusSafetyPill")
         # A hidden pill must take no width, or it keeps a stale slot and
@@ -837,23 +831,3 @@ class StatusStrip(QFrame):
         self.safety_pill.setMaximumWidth(16777215 if read_only else 0)
         self.safety_pill.setVisible(read_only)
 
-
-class ContextStrip(QFrame):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setObjectName("contextStrip")
-        row = QHBoxLayout(self)
-        row.setContentsMargins(10, 6, 10, 6)
-        row.setSpacing(9)
-        self.condition = QLabel("当前工况 —")
-        self.condition.setObjectName("contextValue")
-        self.pressure = QLabel("压力 —")
-        self.pressure.setObjectName("contextValue")
-        self.mixture = QLabel("配比 —")
-        self.mixture.setObjectName("contextValue")
-        self.stability = QLabel("")
-        row.addWidget(self.condition)
-        row.addStretch(1)
-        row.addWidget(self.pressure)
-        row.addWidget(self.mixture)
-        row.addWidget(self.stability)
