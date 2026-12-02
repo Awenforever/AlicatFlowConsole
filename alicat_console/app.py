@@ -400,9 +400,13 @@ def main(argv: list[str] | None = None) -> int:
         pass
     app = QApplication(sys.argv[:1])
     _stage("qapplication")
-    # Put the splash on screen before the styling/font work below: the first
-    # native window is the expensive part on Windows, and nothing the operator
-    # can see happens until it exists.
+    # The font and the widget style must be in place *before* the splash is
+    # created: installing them afterwards left the splash painting its title
+    # in the fallback face, which changed how the start-up animation looked.
+    # The install costs 6 ms, far less than the wrong glyphs are worth.
+    app.setStyle("Fusion")
+    install_chinese_font()
+    _stage("font installed")
     splash = None
     try:
         from .ui.startup_splash import StartupSplash
@@ -423,10 +427,6 @@ def main(argv: list[str] | None = None) -> int:
     _install_crash_handlers()
     app.setApplicationDisplayName(APP_TITLE)
     app.setOrganizationName("Lab")
-    app.setStyle("Fusion")
-    _stage("style fusion")
-    install_chinese_font()
-    _stage("font installed")
     app.setStyleSheet(APP_STYLE)
     _stage("app stylesheet")
     from .ui.theme import install_popup_rounding
