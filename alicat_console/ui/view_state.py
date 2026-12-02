@@ -97,6 +97,58 @@ WORKPOINT_HIGH_PCT = 95.0
 NOISE_WARN_PCT = 1.0
 
 
+class SettleTracker:
+    """Tell a normal approach apart from a loop that is running away.
+
+    A setpoint change opens a settle window.  Inside it the reading is
+    *supposed* to be far from target, so a large deviation is not a fault.
+    A deviation that grows again, or that stops making progress for a whole
+    window, is a fault and is reported as soon as it is seen.
+    """
+
+    def __init__(self, settle_s: float = SETTLE_SECONDS):
+        self.settle_s = settle_s
+        self._setpoint: Any = object()
+        self._best: float | None = None
+        self._prev: float | None = None
+        self._improved_at = 0.0
+        self.phase = "unknown"
+
+    def update(self, now: float, setpoint: float | None,
+               deviation: float | None, tolerance: float) -> str:
+        if deviation is None:
+            self._setpoint = setpoint
+            self._best = self._prev = None
+            self._improved_at = now
+            self.phase = "unknown"
+            return self.phase
+        if setpoint != self._setpoint:
+            self._setpoint = setpoint
+            self._best = self._prev = deviation
+            self._improved_at = now
+            self.phase = "settling"
+            return self.phase
+        if deviation <= tolerance:
+            self._best = self._prev = deviation
+            self._improved_at = now
+            self.phase = "converged"
+            return self.phase
+        best = deviation if self._best is None else min(self._best, deviation)
+        if self._prev is not None and deviation > best * 1.15 + tolerance:
+            # Overshoot or run-away: moving away from target, not towards it.
+            self.phase = "diverging"
+        elif self._prev is not None and deviation < self._prev * 0.999:
+            self.phase = "settling"          # still climbing towards target
+            self._improved_at = now
+        elif now - self._improved_at > self.settle_s:
+            self.phase = "failed"            # stalled well outside tolerance
+        else:
+            self.phase = "settling"
+        self._best = best
+        self._prev = deviation
+        return self.phase
+
+
 def build_device_view_state(device: DeviceConfig,
                             snap: DeviceSnapshot | None,
                             target: float | None = None,

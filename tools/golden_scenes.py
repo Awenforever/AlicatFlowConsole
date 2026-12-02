@@ -52,7 +52,7 @@ def scenes(app):
 
     from alicat_console.config import load_config
     from alicat_console.ui.components import StatusStrip
-    from alicat_console.ui.fast_card import FastDeviceCard
+    from alicat_console.ui.device_card import DeviceCard
     from alicat_console.ui.log_panel import LogPanel
 
     for state in ("healthy", "degraded", "down", "local"):
@@ -80,7 +80,7 @@ def scenes(app):
 
     device = [d for d in load_config(None).devices if d.enabled][0]
     for mode, size in (("list", (599, 116)),):   # see the note on TOLERANCE
-        card = FastDeviceCard(device, 0, "COM1", [], mode)
+        card = DeviceCard(device, 0, "COM1", [], mode, 2.0, 60.0)
         card.resize(*size)
         card.show()
         # A top-level widget lands wherever the platform puts it; the subpixel

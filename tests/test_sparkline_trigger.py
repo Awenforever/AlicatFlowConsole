@@ -17,12 +17,12 @@ class SparklineTrigger(unittest.TestCase):
         from PySide6.QtWidgets import QApplication, QWidget
 
         from alicat_console.config import load_config
-        from alicat_console.ui.fast_card import FastDeviceCard
+        from alicat_console.ui.device_card import DeviceCard
 
         cls.app = QApplication.instance() or QApplication([])
         cls.app.setStyle("Fusion")
         device = [d for d in load_config(None).devices if d.enabled][0]
-        cls.card = FastDeviceCard(device, 0, "COM1", [], "list")
+        cls.card = DeviceCard(device, 0, "COM1", [], "list", 2.0, 60.0)
         cls.card.resize(599, 116)
         cls.card.show()
         cls.app.processEvents()
@@ -30,7 +30,9 @@ class SparklineTrigger(unittest.TestCase):
         original = QWidget.update
 
         def counting(self, *args):
-            if self is cls.card:
+            # The card hands the samples to its chart, so the repaint lands on
+            # the chart widget rather than on the card itself.
+            if self is cls.card or self is getattr(cls.card, "trend", None):
                 cls.updates += 1
             return original(self, *args)
 
@@ -45,7 +47,7 @@ class SparklineTrigger(unittest.TestCase):
         cls.card.close()
 
     def test_new_sample_repaints_and_repeat_does_not(self):
-        from alicat_console.ui.trend_point import TrendPoint
+        from alicat_console.ui.trend import TrendPoint
 
         history = collections.deque(maxlen=40)
         type(self).updates = 0

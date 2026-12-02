@@ -81,7 +81,7 @@ from .log_panel import LogPanel
 from .theme import (
     GLASS_STYLE, device_color, tint,
 )
-from .trend_point import TrendPoint
+from .trend import TrendPoint
 from .view_state import (
     condition_status,
 )
@@ -161,7 +161,8 @@ class ViewToggleButton(QToolButton):
         return self._mode
 
 
-from .card_board import CardBoard  # noqa: F401  (re-exported for tools and tests)
+from .card_board import CardBoard
+from .device_card import DeviceCard  # noqa: F401  (re-exported for tools and tests)
 
 
 ROLE_BY_GAS: dict[str, str] = {
@@ -1476,11 +1477,12 @@ class MainWindow(QMainWindow):
         device = next((d for d in self._devices if d.id == device_id), None)
         if device is None:
             return None
-        from .fast_card import FastDeviceCard
-
-        card = FastDeviceCard(
+        card = DeviceCard(
             device, self._device_index(device_id), self._port_label(device),
-            self._available_columns, mode)
+            self._available_columns, mode,
+            self.cfg.ui_gauge_tolerance_pct,
+            self.cfg.ui_trend_window_s,
+        )
         card.set_mapping(self._mappings.get(device_id))
         mapping = self._mappings.get(device_id)
         card._declared_unit = (getattr(mapping, "unit", "") or "") if mapping else ""
