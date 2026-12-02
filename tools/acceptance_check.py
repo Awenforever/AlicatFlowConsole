@@ -146,6 +146,15 @@ def compare(name, image):
 
 from golden_scenes import TOLERANCE, scenes
 
+# Render everything once and throw it away: the first render of a cold
+# process loads fonts and fills Qt's style caches, and those glyphs come out
+# a few pixels different from the same scene rendered later (measured: one
+# parity failure right after a nine-hour idle, then six clean runs).  The
+# comparison pass below therefore renders a second time; a real change is
+# deterministic and still fails it.
+for _name, _image in scenes(app):
+    pass
+
 seen = 0
 for name, image in scenes(app):
     compare(name, image)
