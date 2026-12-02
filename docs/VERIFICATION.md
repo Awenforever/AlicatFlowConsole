@@ -245,3 +245,17 @@ session=1 interactive=True locked=false screens=DISPLAY1 3840x2160
 
 我第一次抓的「宽窗口截图」看起来右列被切掉——**那是我的抓图脚本自己造成的**：脚本只 `resize(2400,1300)`
 没有移动窗口，窗口停在 x≈295，右边缘落到屏幕外。把窗口移到 (0,0) 后重抓，布局完好。应用本身没有问题。
+
+### 第 3 轮补充：图标与打包复核（2026-12-02）
+
+`assets/alicat.ico` 已重做为 7 个尺寸（16/24/32/48/64/128/256），实测像素：
+
+    256x256 frame: corner=(0,0,0,0) 圆角外透明 / inside=(255,255,255,255) 纯白底 / 中心=红色标记
+
+exe 用 `build.ps1` 重新打包（PyInstaller 会把这个 ico 嵌进 exe）；打包前必须先结束占用的实例，
+否则 `PermissionError: [WinError 32] 另一个程序正在使用此文件`。
+
+重新打包后无头自检（`--self-test`）：`EXIT=0`，`ok=true`，`online=3`，`apply_ok=true`，`shut_ok=true`。
+
+注意：**开发运行**（`python run_app.py`）的任务栏图标是 Python 自己的图标——`force_taskbar_icon()` 从
+`sys.executable` 取图标。只有打包后的 exe 才会显示新的白底 Alicat 图标。
