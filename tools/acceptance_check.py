@@ -166,6 +166,11 @@ sys.exit(1 if failures else 0)
     return run("visual parity", [str(PY), "-c", code])
 
 
+def card_matrix() -> tuple[str, bool, float, str]:
+    """Every card in the reference matrix, pixel for pixel."""
+    return run("card matrix", [str(PY), str(ROOT / "tools" / "check_card_matrix.py")])
+
+
 def interaction_stress() -> tuple[str, bool, float, str]:
     code = r'''
 import os, sys, traceback
@@ -348,7 +353,8 @@ def main() -> int:
 
     if args.update_baseline:
         return write_baseline()
-    checks = [ruff_check, static_checks, visual_parity, interaction_stress]
+    checks = [ruff_check, static_checks, visual_parity, card_matrix,
+              interaction_stress]
     if args.bench:
         checks.append(benchmark)
     if not args.no_tests:

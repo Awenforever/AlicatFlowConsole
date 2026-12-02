@@ -386,7 +386,11 @@ def _action(owner, text, glyph, color=None, slot=None, *, checkable=False,
     act.setCheckable(checkable)
     act.setChecked(checked)
     act.setToolTip(tip or act.toolTip())
-    act.setStatusTip(status_tip or act.statusTip())
+    # No status tips on purpose.  Qt writes them into the status bar's message
+    # area and leaves the last one there, so closing the settings dialog still
+    # showed 打开全局设置 along the bottom.  Tooltips carry the same text and
+    # the status strip is reserved for the agreed fields.
+    status_tip = None
     if slot is not None:
         (act.toggled if checkable else act.triggered).connect(slot)
     return act
