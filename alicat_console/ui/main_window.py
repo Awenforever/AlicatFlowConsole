@@ -1270,6 +1270,11 @@ class MainWindow(QMainWindow):
         if width < 200:
             return
         self._update_panel_controls(width)
+        # The board is the scroll area's widget, so its own width is content
+        # driven: when the panel grows the tiles stretch to fill it without
+        # the board ever seeing a resize event.  Re-fit them here, where the
+        # panel width is known.
+        self._resync_board_geometry()
         self._fit_timer.start()
         # Falling back to the list when the height cannot hold two rows is not
         # a preference.  The return trip needs a dead band, otherwise a window
@@ -5247,6 +5252,22 @@ class MainWindow(QMainWindow):
         self._update_cards()
         self._update_actions()
 
+    def _resync_board_geometry(self) -> None:
+        """Re-fit the grid tiles after the splitter settles.
+
+        The splitter is balanced on a timer, so the panel width changes after
+        the board has already sized its tiles: a 2400 px window measured 542 px
+        tiles inside a 930 px panel, and the second column was clipped by the
+        window edge.
+        """
+        board = getattr(self, "card_board", None)
+        if board is None or getattr(board, "mode", "") != "grid":
+            return
+        try:
+            board._sync_grid_heights(board._columns())
+        except Exception:
+            pass
+
     def _balance_splitter(self) -> None:
         """Give the device column a fixed share of the width."""
         if getattr(self, "_splitter_dragged", False):
@@ -5264,6 +5285,8 @@ class MainWindow(QMainWindow):
             split.setSizes([left, max(1, width - left)])
         finally:
             self._balancing = False
+        # The tiles were sized against the pre-balance panel width.
+        _later(0, self._resync_board_geometry)
 
     def _note_splitter_drag(self, *_args) -> None:
         """A hand-set ratio wins over the automatic balance."""
