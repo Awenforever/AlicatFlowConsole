@@ -2475,10 +2475,22 @@ class DeviceCard(QFrame):
         factor = conversion_factor(device_unit, declared)
         return float(factor) if factor else 1.0
 
+    def _cached_display_factor(self) -> float:
+        """_display_factor, computed once per card unless the units move.
+
+        It ran six times per poll (2,160 calls per 120 polls) and each call
+        re-normalised units and looked the conversion up in a table.
+        """
+        key = (self.declared_unit(), self.device.unit or "", self.device.id)
+        if getattr(self, "_factor_key", None) != key:
+            self._factor_key = key
+            self._factor_value = self._display_factor()
+        return self._factor_value
+
     def _to_display(self, value):
         if value is None:
             return None
-        return float(value) * self._display_factor()
+        return float(value) * self._cached_display_factor()
 
     def display_unit(self) -> str:
         """The unit the instrument reports; configuration is only a fallback.
@@ -2621,7 +2633,7 @@ class DeviceCard(QFrame):
         # A gas that has not been written yet is information, not a fault: the
         # setpoint is an expectation, the frame reports what the meter is set
         # to, and preflight refuses to apply until they agree.
-        self.gas_button.setToolTip(state.gas_note or "选择气体")
+        _set_tip(self.gas_button, state.gas_note or "选择气体")
         if state.online:
             self.setpoint_box.set_value(state.setpoint, 3)
         else:
@@ -2805,7 +2817,7 @@ class DeviceCard(QFrame):
         # start-up.  The absolute reading stays one hover away.
         self.pressure_sign.setText(getattr(state, "gauge_sign", ""))
         self.pressure_label.setText(state.gauge_text or "—")
-        self.pressure_label.setToolTip(
+        _set_tip(self.pressure_label, 
             f"绝压 {state.absolute_text}\n"
             f"表压 {state.gauge_text or '—'}")
         self.velocity_label.setText(
@@ -2956,7 +2968,7 @@ class DeviceCard(QFrame):
         # start-up.  The absolute reading stays one hover away.
         self.pressure_sign.setText(getattr(state, "gauge_sign", ""))
         self.pressure_label.setText(state.gauge_text or "—")
-        self.pressure_label.setToolTip(
+        _set_tip(self.pressure_label, 
             f"绝压 {state.absolute_text}\n"
             f"表压 {state.gauge_text or '—'}")
         self.velocity_label.setText(

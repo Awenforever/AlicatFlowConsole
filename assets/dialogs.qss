@@ -84,8 +84,10 @@
                 color: #344054;
             }
             QPushButton:hover { background: #F2F4F7; }
-            QPushButton:default {
-                background: #316CF4; border-color: #316CF4; color: #FFFFFF;
-                font-weight: 600;
-            }
+            /* No QPushButton:default rule on purpose.  Qt moves the
+               :default state to whichever button was pressed last, and a
+               pseudo-state wins over the plain QPushButton selector, so a
+               ghost button turned into white text on its own pale
+               background the moment the operator clicked it.  The blue
+               confirm button already carries objectName "primary". */
         
