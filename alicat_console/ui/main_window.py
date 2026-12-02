@@ -1208,21 +1208,38 @@ class MainWindow(QMainWindow):
         self.main_split.setSizes([max(0, total - width), width])
         self._schedule_panel_view_check()
 
+    def _refit_grid_now(self) -> None:
+        """Re-fit the grid tiles to the panel width, mid-drag.
+
+        The board is the scroll area's widget, so its width is content driven:
+        when the panel narrows the tiles keep their old width and overflow the
+        viewport instead of shrinking.  Freezing the board (the old behaviour)
+        hid that overflow by stopping the repaint, which read as the cards
+        vanishing until the handle was released.
+        """
+        board = getattr(self, "card_board", None)
+        if board is None or getattr(board, "mode", "") != "grid":
+            return
+        try:
+            board._sync_grid_heights(board._columns())
+        except Exception:
+            pass
+
     def _on_splitter_moved(self, _pos: int, _index: int) -> None:
-        # Freeze the table while the handle moves: refitting columns for every
-        # tick painted partial columns and grey bands.  One clean snap on
-        # release reads as instant.
+        # The table is frozen while the handle moves (refitting its columns on
+        # every tick painted partial columns and grey bands), but the card
+        # board keeps painting: an operator dragging a divider expects the
+        # tiles to follow, not to disappear.
         if not self._splitter_dragging:
             self._splitter_dragging = True
             board = getattr(self, "card_board", None)
             if board is not None:
                 board._splitter_dragging = True
             self.table.setUpdatesEnabled(False)
-            # Freeze the card board too: every intermediate width otherwise
-            # re-lays out four cards, their gauges and their labels, which is
-            # what made the handle feel stuck.
-            if hasattr(self, "card_board"):
-                self.card_board.setUpdatesEnabled(False)
+        self._refit_grid_now()
+        # The viewport still reports the pre-move width at this instant, so one
+        # deferred pass finishes the fit (a single extra event, coalesced).
+        _later(0, self._refit_grid_now)
         self._splitter_settle.start()
 
     def _end_splitter_drag(self) -> None:
@@ -1235,10 +1252,10 @@ class MainWindow(QMainWindow):
         self.table.setUpdatesEnabled(True)
         self._fit_table_columns()
         self.table.viewport().update()
-        if hasattr(self, "card_board"):
-            self.card_board.setUpdatesEnabled(True)
-            self.card_board.updateGeometry()
-            for card in self.card_board.cards.values():
+        self._refit_grid_now()
+        if board is not None:
+            board.updateGeometry()
+            for card in board.cards.values():
                 card.updateGeometry()
                 card.update()
         self._schedule_panel_view_check()
