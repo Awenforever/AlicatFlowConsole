@@ -44,6 +44,18 @@
 | 基准闸门 | 7 条热路径不慢于基线 1.5× | 收紧基线 8 倍，报 x7.26 |
 | 单测 | 410 项行为断言 | 任一断言不成立即失败 |
 
+## 打包产物（2026-12-02 重建于当前源码）
+
+```
+dist\AlicatFlowConsole\AlicatFlowConsole.exe        6.3 MB，onedir，带 _internal 依赖目录
+dist\AlicatFlowConsole-v0.3.0-win64.zip             可分发包
+dist\AlicatFlowConsole\AlicatFlowConsole-data\     该 exe 自己的配置与日志目录
+```
+
+- 无头自检：`EXIT=0`，`ok=true`，`online=3`，`apply_ok=true`，`shut_ok=true`（3/3 模拟设备）；
+- GUI 启动：在 3840×1995 真实桌面上启动成功，首启状态为「尚未导入 Excel / 尚未扫描设备 / 0/0」；
+- 截图：`docs/evidence/packaged-exe-2026-12-02.png`。
+
 ## 真桌面证据（`docs/evidence/`）
 
 | 画面 | 尺寸 |
