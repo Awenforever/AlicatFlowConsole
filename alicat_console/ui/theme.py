@@ -257,15 +257,18 @@ QPushButton:focus { border-color: #84ADFF; color: #344054; }
 QPushButton:disabled {
     color: #98A2B3; background: #F9FAFB; border-color: #E4E7EC;
 }
-QPushButton#primary, QPushButton:default {
+/* No plain :default selector: Qt gives that state to whichever button
+   was pressed last, so every ordinary button turned into the blue
+   primary one - white text on a white background. */
+QPushButton#primary {
     background: #316CF4; border-color: #316CF4; color: #FFFFFF;
     font-weight: 600;
 }
-QPushButton#primary:hover, QPushButton:default:hover {
+QPushButton#primary:hover {
     background: #245FD8; border-color: #245FD8;
 }
-QPushButton#primary:focus, QPushButton:default:focus { color: #FFFFFF; }
-QPushButton#primary:pressed, QPushButton:default:pressed {
+QPushButton#primary:focus { color: #FFFFFF; }
+QPushButton#primary:pressed {
     background: #1D4ED8; border-color: #1D4ED8;
 }
 QPushButton#ghost { background: transparent; }
