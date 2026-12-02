@@ -28,6 +28,11 @@ class DragHandle(QWidget):
         self.update()
         super().leaveEvent(event)
 
+    def set_scale(self, scale: float) -> None:
+        self._scale = max(0.85, min(2.6, float(scale)))
+        self.setFixedSize(int(round(18 * self._scale)),
+                          int(round(18 * self._scale)))
+        self.update()
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
