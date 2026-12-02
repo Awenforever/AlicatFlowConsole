@@ -259,3 +259,35 @@ exe 用 `build.ps1` 重新打包（PyInstaller 会把这个 ico 嵌进 exe）；
 
 注意：**开发运行**（`python run_app.py`）的任务栏图标是 Python 自己的图标——`force_taskbar_icon()` 从
 `sys.executable` 取图标。只有打包后的 exe 才会显示新的白底 Alicat 图标。
+
+## 第 4 轮（2026-12-02）— 关掉对话框后仍挂着的提示条
+
+用户原话：「指的是全局设置窗口都关掉了，底部状态栏还显示『打开全局设置』」。
+
+### 复现（进程内，真实路径）
+
+    action: True  widget: True
+    after dwell:        popup=True   toast=False
+    after open+close:   popup=True   toast=False     ← 提示条还在
+    statusBar message:  ''
+
+### 根因
+
+那个「打开全局设置」不是状态栏消息，是**自绘的扁平提示条**（`TooltipPopup`，顶层窗口）。
+`TooltipController` 只在鼠标移开、或 `resizeEvent`/重建板卡时取消它；**打开模态对话框时没有任何人取消**，
+于是提示条一直浮在窗口上，对话框关掉后看起来就像状态栏残留。
+
+### 修法
+
+1. `TooltipController.hide_now()`：公开的「取消待定 + 收起已显示提示条」；
+2. `MainWindow._exec_dialog()` 在 `exec()` 之前调用它——所有对话框（设置/设备/诊断/扫描/帮助/关于/两个 Excel 导入/文件选择器）都走这一个入口。
+
+### 复测
+
+    after dwell:      popup=False   （探针的假光标触发了取消）
+    after open+close: popup=False   ← 修好
+
+并新增 `tests/test_tooltip_clears.py`（2 项，确定性、不依赖真实鼠标）：
+
+- `hide_now()` 能把已显示的提示条收起并清空待定文本；
+- 打开设置对话框后提示条不再可见。

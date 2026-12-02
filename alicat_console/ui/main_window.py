@@ -5136,6 +5136,15 @@ class MainWindow(QMainWindow):
         A QDialog parented to this window stays a child of the window after
         exec() returns, so without deleteLater() every open leaked the whole
         tree (measured: ~305 widgets and ~6 MB per settings dialog)."""
+        # A tooltip left hovering would stay on screen over the (now closed)
+        # dialog; the pill survived because nothing cancels it on modality.
+        controller = getattr(QApplication.instance(),
+                             "_flat_tooltip_controller", None)
+        if controller is not None:
+            try:
+                controller.hide_now()
+            except Exception:
+                pass
         try:
             return dialog.exec()
         finally:

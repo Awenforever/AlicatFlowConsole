@@ -418,6 +418,15 @@ class TooltipController(QObject):
         """Re-evaluate the hovered text without changing the dwell delay."""
         self._schedule(global_pos)
 
+    def hide_now(self) -> None:
+        """Cancel the pending dwell and take any visible tooltip down.
+
+        Public counterpart of _cancel(): opening a modal dialog has to clear
+        the pill, otherwise it stays on screen after the dialog closes (the
+        operator saw 打开全局设置 hovering over a closed window).
+        """
+        self._cancel()
+
     def _cancel(self) -> None:
         self.forget_pending()
         self.popup.hide_now()
