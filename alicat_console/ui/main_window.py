@@ -1208,7 +1208,7 @@ class MainWindow(QMainWindow):
         self.main_split.setSizes([max(0, total - width), width])
         self._schedule_panel_view_check()
 
-    def _refit_grid_now(self) -> None:
+    def _refit_grid_now(self, override: int | None = None) -> None:
         """Re-fit the grid tiles to the panel width, mid-drag.
 
         The board is the scroll area's widget, so its width is content driven:
@@ -1220,8 +1220,17 @@ class MainWindow(QMainWindow):
         board = getattr(self, "card_board", None)
         if board is None or getattr(board, "mode", "") != "grid":
             return
+        # Take the width from the splitter, not from the scroll viewport: the
+        # viewport still reports the pre-move size on the tick that matters.
+        budget = override
+        if budget is None:
+            split = getattr(self, "main_split", None)
+            if split is not None and split.count() == 2:
+                sizes = split.sizes()
+                if len(sizes) == 2:
+                    budget = sizes[1] - self.PANEL_CHROME
         try:
-            board._sync_grid_heights(board._columns())
+            board._sync_grid_heights(board._columns(), budget)
         except Exception:
             pass
 
@@ -1236,10 +1245,16 @@ class MainWindow(QMainWindow):
             if board is not None:
                 board._splitter_dragging = True
             self.table.setUpdatesEnabled(False)
-        self._refit_grid_now()
-        # The viewport still reports the pre-move width at this instant, so one
-        # deferred pass finishes the fit (a single extra event, coalesced).
-        _later(0, self._refit_grid_now)
+        # splitterMoved carries the handle position, which is the post-move
+        # pane width: split.sizes() still reports the previous value inside
+        # the signal, so reading it here lags one fit behind.
+        split = getattr(self, "main_split", None)
+        if split is not None and split.count() == 2:
+            immediate = max(1, split.width() - _pos - split.handleWidth()
+                            - self.PANEL_CHROME)
+            self._refit_grid_now(immediate)
+        else:
+            self._refit_grid_now()
         self._splitter_settle.start()
 
     def _end_splitter_drag(self) -> None:
@@ -1259,6 +1274,9 @@ class MainWindow(QMainWindow):
                 card.updateGeometry()
                 card.update()
         self._schedule_panel_view_check()
+
+    #: Pixels the card panel spends on border, padding and the scrollbar.
+    PANEL_CHROME = 18
 
     def _clamp_panel_width(self) -> None:
         if self.cfg.ui_view_mode != "grid":

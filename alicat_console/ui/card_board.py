@@ -121,10 +121,16 @@ class CardBoard(QWidget):
         self._grid_cols = cols
         self._apply_order()
 
-    def _sync_grid_heights(self, cols: int) -> None:
-        """Size every tile from one cell width, so its ratio never changes."""
+    def _sync_grid_heights(self, cols: int, budget: int | None = None) -> None:
+        """Size every tile from one cell width, so its ratio never changes.
+
+        ``budget`` is the width the panel offers.  A splitter drag passes the
+        post-move width explicitly: reading the scroll viewport at that
+        instant still returns the pre-move value, which left the last step
+        one fit behind and read as the tiles jumping on release.
+        """
         gap = self.GRID_GAP
-        budget = self._budget_width()
+        budget = self._budget_width() if budget is None else max(1, int(budget))
         cell = (budget - (cols - 1) * gap) / max(1, cols)
         # A tile wider than this stops reading as a card; the panel switches
         # to the list view instead (see DevicePanel.LIST_AUTO_WIDTH).
