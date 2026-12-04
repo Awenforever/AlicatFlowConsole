@@ -33,6 +33,7 @@ QTabWidget::tab-bar { alignment: left; }
 QPlainTextEdit {
     background: #FFFFFF; border: 1px solid #EAECF0; border-radius: 10px;
     padding: 8px; color: #101828; selection-background-color: #D1E0FF;
+    selection-color: #0B1B33;
 }
 QTabBar { background: transparent; }
 QTabBar::tab {

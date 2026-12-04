@@ -176,6 +176,9 @@ class AppConfig:
     # ui_scale.  Applied at startup via QT_SCALE_FACTOR, so it needs a restart.
     ui_scale_mode: str = "auto"
     ui_scale: float = 1.0
+    # Empty means <data dir>/excel-backups; the 关于 dialog can point it
+    # somewhere else when the operator keeps backups on another disk.
+    excel_backup_dir: str = ""
 
 
 @dataclass

@@ -30,6 +30,34 @@ DEFAULT_ROLE_BY_DEVICE_ID = {
 }
 
 
+def _data_pointer_file() -> Path:
+    # Remembers the chosen data directory.  It sits next to the program, not
+    # inside the data directory, so moving the data does not move the note.
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "data-path.txt"
+    return Path(__file__).resolve().parent.parent / "data-path.txt"
+
+
+def set_data_dir(path) -> Path:
+    # Persist a new data directory; the next start uses it.
+    target = Path(path).expanduser()
+    target.mkdir(parents=True, exist_ok=True)
+    _data_pointer_file().write_text(str(target.resolve()), encoding="utf-8")
+    return target
+
+
+def remembered_data_dir():
+    # The directory saved by set_data_dir(), when it still exists.
+    note = _data_pointer_file()
+    try:
+        raw = note.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    path = Path(raw).expanduser()
+    return path if path.is_dir() else None
+
 def app_data_dir() -> Path:
     """Return a writable portable data directory.
 
@@ -41,6 +69,9 @@ def app_data_dir() -> Path:
     override = os.environ.get("ALICAT_FLOW_CONSOLE_HOME")
     if override:
         candidates.append(Path(override))
+    remembered = remembered_data_dir()
+    if remembered is not None:
+        candidates.append(remembered)
     if getattr(sys, "frozen", False):
         candidates.append(Path(sys.executable).resolve().parent / (APP_NAME + "-data"))
     else:

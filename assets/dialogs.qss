@@ -67,9 +67,23 @@
                 font-size: 13px; color: #101828;
             }
             QLineEdit, QSpinBox, QDoubleSpinBox { min-height: 31px; }
-            QSpinBox::up-button, QSpinBox::down-button,
-            QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
-                width: 0px; height: 0px; border: none;
+            /* Keep a visible stepper.  Hiding it left number fields that could
+               only be changed by typing, which read as "the value cannot be
+               adjusted" (界面缩放 → 手动 的缩放倍数).  Arrows are drawn by the
+               Fusion style; the stylesheet only reserves their space. */
+            QSpinBox::up-button, QDoubleSpinBox::up-button {
+                subcontrol-origin: border; subcontrol-position: top right;
+                width: 15px; height: 15px; border: none;
+                border-left: 1px solid #EAECF0; background: #F9FAFB;
+            }
+            QSpinBox::down-button, QDoubleSpinBox::down-button {
+                subcontrol-origin: border; subcontrol-position: bottom right;
+                width: 15px; height: 15px; border: none;
+                border-left: 1px solid #EAECF0; background: #F9FAFB;
+            }
+            QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+            QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {
+                background: #EEF2F7;
             }
             QTextEdit, QPlainTextEdit, QListWidget {
                 background: #FFFFFF; border: 1px solid #EAECF0;

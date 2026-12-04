@@ -11,10 +11,13 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QDesktopServices, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView, QDialogButtonBox, QFrame,
+    QFileDialog,
     QHBoxLayout, QHeaderView, QLabel, QProgressBar,
+    QMessageBox,
     QPushButton, QStackedWidget, QTableWidget,
-    QTableWidgetItem,
+    QSizePolicy,
     QTabBar, QToolButton, QVBoxLayout, QWidget, QLineEdit, QListWidget, QListWidgetItem,
+    QTableWidgetItem,
 )
 
 from .components import readonly_table
@@ -174,7 +177,6 @@ class ExcelFileDialog(MacDialog):
         up = QToolButton()
         up.setIcon(icon("chevron_up", "#475467", 16))
         up.setToolTip("上一级")
-        up.setAutoRaise(True)
         up.setFixedSize(30, 30)
         up.clicked.connect(self._go_up)
         top.addWidget(up)
@@ -386,34 +388,56 @@ DASH_COLUMN_WIDTHS = (52, 78, 74, 66, 84, 88, 96, 74, 50, 54, 58)
 
 
 class AboutDialog(MacDialog):
-    """What this console is, where its data lives, and what it is not."""
+    """What this console is, where its data lives, and where the source is."""
 
-    def __init__(self, parent=None):
+    GITHUB_URL = "https://github.com/Awenforever/AlicatFlowConsole"
+
+    def __init__(self, parent=None, cfg=None, on_save=None):
         super().__init__(parent)
-        from ..config import app_data_dir
+        from ..config import app_data_dir, logs_dir
 
+        self.cfg = cfg
+        self._on_save = on_save
         self.setWindowTitle("关于")
         self.setModal(True)
-        self.setMinimumWidth(580)
+        self.setMinimumWidth(720)
+
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 20, 22, 16)
-        layout.setSpacing(14)
+        layout.setContentsMargins(24, 22, 24, 18)
+        layout.setSpacing(16)
 
         head = QHBoxLayout()
         head.setSpacing(14)
         mark = QLabel()
-        mark.setPixmap(icon("about", "#316CF4", 34).pixmap(34, 34))
+        mark.setPixmap(icon("about", "#316CF4", 36).pixmap(36, 36))
         head.addWidget(mark, 0, Qt.AlignTop)
         titles = QVBoxLayout()
-        titles.setSpacing(2)
+        titles.setSpacing(3)
         name = QLabel(APP_TITLE)
-        name.setStyleSheet(
-            "font-size:17px; font-weight:700; color:#101828;")
+        name.setStyleSheet("font-size:18px; font-weight:700; color:#101828;")
         titles.addWidget(name)
         version = QLabel("版本 " + __version__)
         version.setStyleSheet("font-size:12px; color:#667085;")
         titles.addWidget(version)
         head.addLayout(titles, 1)
+
+        link_row = QHBoxLayout()
+        link_row.setSpacing(5)
+        link_icon = QToolButton()
+        link_icon.setIcon(icon("link", "#316CF4", 14))
+        link_icon.setIconSize(QSize(14, 14))
+        link_icon.setCursor(Qt.PointingHandCursor)
+        link_icon.setToolTip(self.GITHUB_URL)
+        link_icon.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.GITHUB_URL)))
+        link_row.addWidget(link_icon)
+        link = QLabel('<a href="%s" style="color:#316CF4; text-decoration:none;">GitHub</a>'
+                      % self.GITHUB_URL)
+        link.setTextFormat(Qt.RichText)
+        link.setOpenExternalLinks(True)
+        link.setStyleSheet("font-size:12px;")
+        link.setToolTip(self.GITHUB_URL)
+        link_row.addWidget(link)
+        head.addLayout(link_row, 0)
         layout.addLayout(head)
 
         purpose = QLabel(
@@ -423,51 +447,107 @@ class AboutDialog(MacDialog):
         purpose.setStyleSheet("font-size:12.5px; color:#344054;")
         layout.addWidget(purpose)
 
-        data_dir = app_data_dir()
-        info = QFrame()
-        info.setStyleSheet(
+        self.data_dir = app_data_dir()
+        card = QFrame()
+        card.setStyleSheet(
             "QFrame { background:#F8FAFC; border:1px solid #EAECF0;"
-            " border-radius:9px; }")
-        info_box = QVBoxLayout(info)
-        info_box.setContentsMargins(14, 11, 14, 11)
-        info_box.setSpacing(5)
-        for label, value in (
-            ("配置与日志", str(data_dir)),
-            ("Excel 备份", str(data_dir / "excel-backups")),
-        ):
-            line = QHBoxLayout()
-            line.setSpacing(8)
-            tag = QLabel(label)
-            tag.setStyleSheet("font-size:11.5px; color:#667085; border:none;")
-            tag.setFixedWidth(76)
-            line.addWidget(tag)
-            path = QLabel(value)
-            path.setStyleSheet(
-                "font-size:11.5px; color:#1D2939; border:none;")
-            path.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            path.setWordWrap(True)
-            # A wrapped label reports a height for its narrowest width, which
-            # made the whole card 200 px tall.  Pin a usable width instead.
-            path.setMinimumWidth(420)
-            path.setToolTip(value)
-            line.addWidget(path, 1)
-            info_box.addLayout(line)
-        open_btn = QPushButton("打开文件夹")
-        open_btn.setFixedHeight(28)
-        open_btn.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(data_dir))))
-        row = QHBoxLayout()
-        row.addWidget(open_btn)
-        row.addStretch(1)
-        info_box.addLayout(row)
-        layout.addWidget(info)
+            " border-radius:10px; }"
+            "QLabel { border:none; background:transparent; }")
+        card_box = QVBoxLayout(card)
+        card_box.setContentsMargins(16, 14, 14, 14)
+        card_box.setSpacing(10)
+        self._rows = {}
+        for text, path, key in (
+                ("配置与日志", self.data_dir, "data"),
+                ("Excel 备份", self._backup_dir(logs_dir), "backup")):
+            card_box.addLayout(self._path_row(text, path, key))
+        layout.addWidget(card)
 
+        footer = QHBoxLayout()
+        footer.addStretch(1)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok)
         buttons.button(QDialogButtonBox.Ok).setText("关闭")
         buttons.accepted.connect(self.accept)
-        layout.addWidget(buttons)
+        footer.addWidget(buttons)
+        layout.addLayout(footer)
 
+    def _backup_dir(self, logs_dir) -> Path:
+        custom = (getattr(self.cfg, "excel_backup_dir", "") or "").strip()
+        return Path(custom) if custom else logs_dir().parent / "excel-backups"
 
+    def _path_row(self, text: str, path: Path, key: str) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        tag = QLabel(text)
+        tag.setStyleSheet("font-size:11.5px; color:#667085;")
+        tag.setFixedWidth(78)
+        row.addWidget(tag)
+        value = QLabel(str(path))
+        value.setStyleSheet("font-size:11.5px; color:#1D2939;")
+        value.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        value.setToolTip(str(path))
+        value.setMinimumWidth(300)
+        value.setWordWrap(True)
+        value.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        row.addWidget(value, 1)
+        self._rows[key] = value
+
+        _button_style = (
+            "QPushButton { border:1px solid #E2E8F0; border-radius:6px;"
+            " background:#FFFFFF; }"
+            "QPushButton:hover { background:#EEF2F7; border-color:#C5D4E8; }")
+        edit = QPushButton()
+        edit.setIcon(icon("sliders", "#475467", 17))
+        edit.setStyleSheet(_button_style)
+        edit.setIconSize(QSize(17, 17))
+        edit.setFixedSize(26, 26)
+        edit.setCursor(Qt.PointingHandCursor)
+        edit.setToolTip("修改路径")
+        edit.clicked.connect(lambda: self._change_path(key))
+        row.addWidget(edit)
+
+        open_btn = QPushButton()
+        open_btn.setIcon(icon("folder", "#475467", 17))
+        open_btn.setStyleSheet(_button_style)
+        open_btn.setIconSize(QSize(17, 17))
+        open_btn.setFixedSize(26, 26)
+        open_btn.setCursor(Qt.PointingHandCursor)
+        open_btn.setToolTip("打开文件夹")
+        open_btn.clicked.connect(lambda: self._open_path(key))
+        row.addWidget(open_btn)
+        return row
+
+    def _current(self, key: str) -> Path:
+        return Path(self._rows[key].toolTip())
+
+    def _change_path(self, key: str) -> None:
+        from ..config import set_data_dir
+
+        current = self._current(key)
+        chosen = QFileDialog.getExistingDirectory(self, "选择文件夹", str(current))
+        if not chosen:
+            return
+        target = Path(chosen)
+        if key == "data":
+            set_data_dir(target)
+            QMessageBox.information(
+                self, "已记录新的数据目录",
+                "下次启动起，配置、日志与备份都会写到：" + chr(10) + chr(10) + str(target))
+        else:
+            if self.cfg is not None:
+                self.cfg.excel_backup_dir = str(target)
+            if self._on_save is not None:
+                self._on_save()
+        self._rows[key].setText(str(target))
+        self._rows[key].setToolTip(str(target))
+
+    def _open_path(self, key: str) -> None:
+        target = self._current(key)
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
 
 
 class PreviewHeader(QHeaderView):
@@ -583,7 +663,6 @@ class ExcelImportDialog(MacDialog):
         self.inherit_btn.setIcon(icon("inherit", "#667085", 16))
         self.inherit_btn.setIconSize(QSize(16, 16))
         self.inherit_btn.setFixedSize(26, 26)
-        self.inherit_btn.setAutoRaise(True)
         self.inherit_btn.setCheckable(True)
         self.inherit_btn.setToolTip(
             "自动继承列：勾选后，为设备选择来源列时自动读取该列表头声明的"

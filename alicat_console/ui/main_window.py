@@ -2499,8 +2499,10 @@ class MainWindow(QMainWindow):
         self._update_link_button()
 
     def _source_backup_dir(self) -> Path:
+        custom = (getattr(self.cfg, "excel_backup_dir", "") or "").strip()
+        if custom:
+            return Path(custom)
         return logs_dir().parent / "excel-backups"
-
     def _backup_source(self, path: Path) -> Path | None:
         """Copy the workbook before we touch it; keep the last ten copies."""
         try:
@@ -5165,6 +5167,28 @@ class MainWindow(QMainWindow):
 
         return ports(before) != ports(after) or devices(before) != devices(after)
 
+    def _clear_stuck_hover(self) -> None:
+        """Take the hover state off whatever the pointer left behind.
+
+        Opening a modal dialog swallows the Leave event a toolbar button would
+        otherwise receive, so after the dialog closed the button kept its
+        :hover background until the pointer moved again.
+        """
+        try:
+            from PySide6.QtGui import QCursor
+
+            widget = QApplication.widgetAt(QCursor.pos())
+            if widget is not None:
+                QApplication.sendEvent(widget, QEvent(QEvent.Leave))
+        except Exception:
+            pass
+        for bar in self.findChildren(QToolBar):
+            for button in bar.findChildren(QToolButton):
+                if button.testAttribute(Qt.WA_UnderMouse):
+                    button.setAttribute(Qt.WA_UnderMouse, False)
+                    button.update()
+            bar.update()
+
     def _exec_dialog(self, dialog):
         """Run a modal dialog and free its widget tree afterwards.
 
@@ -5180,10 +5204,12 @@ class MainWindow(QMainWindow):
                 controller.hide_now()
             except Exception:
                 pass
+        self._clear_stuck_hover()
         try:
             return dialog.exec()
         finally:
             dialog.deleteLater()
+            self._clear_stuck_hover()
 
     def open_settings(self) -> None:
         # Opening settings must not disturb a running session: the dialog works
@@ -5451,7 +5477,7 @@ class MainWindow(QMainWindow):
         self._exec_dialog(HelpDialog(self))
 
     def show_about(self) -> None:
-        self._exec_dialog(AboutDialog(self))
+        self._exec_dialog(AboutDialog(self, cfg=self.cfg, on_save=self._persist_config))
 
     # ------------------------------------------------------------------
     # rendering
