@@ -343,3 +343,19 @@ Qt 会把 `:default` 状态给「最后一个被按下的按钮」，于是**任
 
 新增 `tests/test_startup_order.py`（2 项）：源码顺序断言「字体与 Fusion 样式必须先于 `StartupSplash()`」，
 防止以后为了抢首帧又把顺序调回去。
+
+### 2026-12-04：选中对比度、残留悬停、步进器、关于窗口
+
+| 报告 | 根因 | 修法 | 证据 |
+|---|---|---|---|
+| 选中文字变白看不清 | 多处只写 `selection-background-color`（浅色），没写 `selection-color`，Qt 回退到调色板的 `HighlightedText`（白） | 给 `theme.qss` 输入框规则、`diagnostics.qss` 控制台补深色 `selection-color` | `tests/test_selection_and_hover.py` 遍历全部 QSS，断言「每个浅色选中背景都必须自带文字色」 |
+| 对话框关掉后按钮还留着交互底色 | 打开模态对话框时按钮收不到 Leave 事件，`WA_UnderMouse` 一直为真 | `_clear_stuck_hover()`：对指针下的控件补发 Leave，并把工具栏按钮的 `WA_UnderMouse` 清掉；`_exec_dialog()` 前后各调一次 | 同一测试里断言「打上标记 → 调用后标记消失」 |
+| 界面缩放选手动后倍数改不了 | 对话框 QSS 把 `QSpinBox/QDoubleSpinBox` 的上下按钮设成 `width:0; height:0`，数字框没有步进器，只能靠键盘输入 | 恢复 15×15 的步进器（保留扁平底色与 hover） | 探针在步进列测得 159 个深色像素（此前为 0） |
+| 关于窗口排版不自然、路径不能改 | 单个「打开文件夹」按钮、两行路径挤在一起 | 重排：标题行（图标/名称/版本 + GitHub 链接）、说明行、路径卡片（每行：标签 + 可选中换行路径 + 「修改路径」「打开文件夹」两个图标按钮）、右下关闭 | 真桌面截图 `docs/evidence/real-desktop-2026-12-04-about.png` |
+
+配套的数据能力（让「修改路径」真的有用）：
+
+- `config.remembered_data_dir()` / `set_data_dir()`：程序旁写一个 `data-path.txt`，下次启动优先用它——数据目录可以搬走；
+- `AppConfig.excel_backup_dir`：Excel 备份目录可指向别的磁盘，`_source_backup_dir()` 优先取它。
+
+公开仓库：`https://github.com/Awenforever/AlicatFlowConsole`（main 已更新到当前历史，About 里的 GitHub 链接指向它）。
