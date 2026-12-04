@@ -67,7 +67,7 @@
 ```
 ## 真桌面验收（2026-12-02 首次完成）
 
-之前十几轮我都写着「无桌面会话可用」——**这是错的**。`qwinsta` 显示本机有 `console  king_  1  Active`，
+之前十几轮我都写着「无桌面会话可用」——**这是错的**。`qwinsta` 显示 `invictus` 有 `console  king_  1  Active`，
 而 agent 自己就在 **session 1**（`(Get-Process -Id $PID).SessionId` → 1）。也就是说：真实桌面一直可拍，
 只是我没查过。
 
