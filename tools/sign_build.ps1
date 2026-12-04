@@ -25,6 +25,11 @@ $targets = @(
     (Join-Path $Repo 'dist\AlicatFlowConsole\AlicatFlowConsole.exe'),
     (Join-Path $Repo 'dist\AlicatFlowConsole\AlicatFlowConsole-uninstall.exe')
 )
+$installerDir = Join-Path $Repo 'dist\installer'
+if (Test-Path -LiteralPath $installerDir) {
+    $targets += @(Get-ChildItem -LiteralPath $installerDir -Filter '*.exe' | Select-Object -ExpandProperty FullName)
+}
+
 $signed = 0
 foreach ($path in $targets) {
     if (-not (Test-Path -LiteralPath $path)) { continue }

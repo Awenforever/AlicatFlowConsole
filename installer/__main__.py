@@ -33,6 +33,7 @@ def _install_dir_from_registry() -> Path | None:
 
 
 def run_install(args: argparse.Namespace) -> int:
+
     from . import actions
     from .paths import scope_for
 
@@ -105,10 +106,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-side-effects", action="store_true",
                         help="record side effects instead of performing them")
 
+    args = parser.parse_args(argv)
+
     from . import actions
     actions.set_dry_run(args.dry_side_effects)
     if args.uninstall:
         return run_uninstall(args)
+
     args.scope = args.scope or "user"
     return run_install(args)
 

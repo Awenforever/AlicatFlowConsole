@@ -1,9 +1,4 @@
-"""Windows primitives the installer needs: registry, shortcuts, certificates.
-
-Registry work uses the stdlib winreg module rather than PowerShell: a registry
-write through a generated script kept failing with PSNotSupportedException on
-one host, and there is no reason to route a native API through a shell.
-"""
+"""Windows primitives: registry, shortcuts, certificates, session checks."""
 from __future__ import annotations
 
 import ctypes
@@ -16,9 +11,29 @@ from pathlib import Path
 CREATE_NO_WINDOW = 0x08000000
 
 
+# -- session -------------------------------------------------------------
+def session_id() -> int:
+    value = ctypes.c_ulong()
+    try:
+        ctypes.windll.kernel32.ProcessIdToSessionId(
+            ctypes.windll.kernel32.GetCurrentProcessId(), ctypes.byref(value))
+    except Exception:
+        return -1
+    return int(value.value)
+
+
+def is_interactive() -> bool:
+    """True when this process can show UI and get operator consent.
+
+    Adding a certificate to the per-user Root store is refused with
+    ERROR_NOT_SUPPORTED in session 0 (an SSH or service context), because
+    Windows wants to show a consent dialog first.
+    """
+    return session_id() != 0 and bool(os.environ.get("SESSIONNAME"))
+
+
 # -- registry ------------------------------------------------------------
-def _split_key(key: str) -> tuple[int, str]:
-    """Turn HKLM\\Software\\X into (hive constant, subkey path)."""
+def _split_key(key: str) -> tuple:
     if "\\" in key:
         hive_name, subkey = key.split("\\", 1)
     else:
@@ -71,18 +86,18 @@ def is_admin() -> bool:
         return False
 
 
-def quote(value: str | Path) -> str:
+def quote(value) -> str:
     """PowerShell single-quoted literal."""
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def run_powershell(script: str, timeout: int = 300) -> tuple[int, str]:
+def run_powershell(script: str, timeout: int = 300) -> tuple:
     handle, name = tempfile.mkstemp(suffix=".ps1")
     os.close(handle)
     path = Path(name)
     try:
-        # PowerShell 5.1 reads a UTF-8 file without a BOM as ANSI and mangles
-        # every Chinese character in the script; utf-8-sig is mandatory.
+        # PowerShell 5.1 reads a BOM-less UTF-8 file as ANSI and mangles every
+        # Chinese character in the script; utf-8-sig is mandatory.
         path.write_text(script, encoding="utf-8-sig")
         completed = subprocess.run(
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
@@ -97,8 +112,7 @@ def run_powershell(script: str, timeout: int = 300) -> tuple[int, str]:
 
 # -- shortcuts -----------------------------------------------------------
 def create_shortcut(link: Path, target: Path, arguments: str = "",
-                    workdir: Path | None = None, icon: Path | None = None,
-                    description: str = "") -> None:
+                    workdir=None, icon=None, description: str = "") -> None:
     link.parent.mkdir(parents=True, exist_ok=True)
     script = chr(10).join([
         "$ErrorActionPreference = 'Stop'",
@@ -142,29 +156,33 @@ def directory_size(path: Path) -> int:
 
 # -- certificates --------------------------------------------------------
 _CERT_SCRIPT = chr(10).join([
-    "param([string]$Pfx, [string]$Store, [string]$Location, [string]$Mode, [string]$Thumbprint)",
+    "param([string]$Cer, [string]$Store, [string]$Location, [string]$Mode, [string]$Thumbprint)",
+    "$ErrorActionPreference = 'Stop'",
     "Add-Type -AssemblyName System.Security | Out-Null",
     "$s = [System.Security.Cryptography.X509Certificates.X509Store]::new($Store, $Location)",
     "$flags = if ($Mode -eq 'read') { 'ReadOnly' } else { 'ReadWrite' }",
     "$s.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::$flags)",
-    "if ($Mode -eq 'add') {",
-    "    $c = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($Pfx)",
-    "    $have = @($s.Certificates | Where-Object { $_.Thumbprint -eq $c.Thumbprint })",
-    "    if ($have.Count -eq 0) { $s.Add($c) }",
-    "    Write-Output $c.Thumbprint",
-    "} elseif ($Mode -eq 'remove') {",
-    "    $have = @($s.Certificates | Where-Object { $_.Thumbprint -eq $Thumbprint })",
-    "    foreach ($c in $have) { $s.Remove($c) }",
-    "    Write-Output $have.Count",
-    "} else {",
-    "    $have = @($s.Certificates | Where-Object { $_.Thumbprint -eq $Thumbprint })",
-    "    if ($have.Count -gt 0) { Write-Output 'yes' } else { Write-Output 'no' }",
+    "try {",
+    "    if ($Mode -eq 'add') {",
+    "        $c = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($Cer)",
+    "        $have = @($s.Certificates | Where-Object { $_.Thumbprint -eq $c.Thumbprint })",
+    "        if ($have.Count -eq 0) { $s.Add($c) }",
+    "        Write-Output ('THUMBPRINT ' + $c.Thumbprint)",
+    "    } elseif ($Mode -eq 'remove') {",
+    "        $have = @($s.Certificates | Where-Object { $_.Thumbprint -eq $Thumbprint })",
+    "        foreach ($c in $have) { $s.Remove($c) }",
+    "        Write-Output ('REMOVED ' + $have.Count)",
+    "    } else {",
+    "        $have = @($s.Certificates | Where-Object { $_.Thumbprint -eq $Thumbprint })",
+    "        Write-Output ('PRESENT ' + $have.Count)",
+    "    }",
+    "} finally {",
+    "    $s.Close()",
     "}",
-    "$s.Close()",
 ])
 
 
-def _cert_call(mode: str, store: str, location: str, cer: Path | None = None,
+def _cert_call(mode: str, store: str, location: str, cer=None,
                thumbprint: str = "") -> str:
     handle, name = tempfile.mkstemp(suffix=".ps1")
     os.close(handle)
@@ -173,20 +191,33 @@ def _cert_call(mode: str, store: str, location: str, cer: Path | None = None,
         script.write_text(_CERT_SCRIPT, encoding="utf-8-sig")
         completed = subprocess.run(
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-             "-File", str(script), "-Pfx", str(cer or ""), "-Store", store,
+             "-File", str(script), "-Cer", str(cer or ""), "-Store", store,
              "-Location", location, "-Mode", mode, "-Thumbprint", thumbprint],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=120, creationflags=CREATE_NO_WINDOW)
         output = (completed.stdout or "") + (completed.stderr or "")
         if completed.returncode != 0:
-            raise RuntimeError("certificate %s failed: %s" % (mode, output[-300:]))
-        return output.strip().splitlines()[-1].strip() if output.strip() else ""
+            raise RuntimeError(_explain(output))
+        return output.strip()
     finally:
         script.unlink(missing_ok=True)
 
 
+def _explain(output: str) -> str:
+    lowered = output.lower()
+    if "0x80070032" in lowered or "not supported" in lowered or "不支持" in output:
+        return ("Windows 拒绝写入证书存储：非交互会话（session 0）无法弹出"
+                "授权对话框。请在桌面上双击安装包运行。")
+    tail = [line for line in output.strip().splitlines() if line.strip()]
+    return tail[-1][:300] if tail else "certificate operation failed"
+
+
 def cert_add(cer: Path, store: str, location: str) -> str:
-    return _cert_call("add", store, location, cer=cer)
+    output = _cert_call("add", store, location, cer=cer)
+    for line in output.splitlines():
+        if line.startswith("THUMBPRINT "):
+            return line.split(" ", 1)[1].strip()
+    raise RuntimeError("certificate import produced no thumbprint: %s" % output[-200:])
 
 
 def cert_remove(thumbprint: str, store: str, location: str) -> None:
@@ -195,4 +226,5 @@ def cert_remove(thumbprint: str, store: str, location: str) -> None:
 
 
 def cert_present(thumbprint: str, store: str, location: str) -> bool:
-    return _cert_call("check", store, location, thumbprint=thumbprint).endswith("yes")
+    output = _cert_call("check", store, location, thumbprint=thumbprint)
+    return "PRESENT 0" not in output and "PRESENT" in output

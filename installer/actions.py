@@ -170,17 +170,19 @@ def install(plan: InstallPlan, progress: Progress = _noop) -> dict:
     if plan.trust_certificate and root_cer.exists() and leaf_cer.exists():
         progress(90, "正在登记发行者证书")
         location = scope.cert_store_root
-
-        def trust() -> None:
-            result["root_thumbprint"] = system.cert_add(root_cer, "Root", location)
-            result["leaf_thumbprint"] = system.cert_add(leaf_cer, "TrustedPublisher",
-                                                        location)
-
         if DRY_SIDE_EFFECTS:
             RECORDED.append("certificates:" + location)
+            result["steps"].append("certificate")
         else:
-            trust()
-        result["steps"].append("certificate")
+            # A failure here must not lose an otherwise good install: the app
+            # still runs unsigned, only the publisher prompt comes back.
+            try:
+                result["root_thumbprint"] = system.cert_add(root_cer, "Root", location)
+                result["leaf_thumbprint"] = system.cert_add(
+                    leaf_cer, "TrustedPublisher", location)
+                result["steps"].append("certificate")
+            except Exception as error:  # noqa: BLE001 - reported, not raised
+                result.setdefault("warnings", []).append(str(error))
 
     progress(94, "正在写入卸载信息")
     entry = {
@@ -212,6 +214,13 @@ def app_version() -> str:
     marker = base / "VERSION.txt"
     if marker.exists():
         return marker.read_text(encoding="utf-8").strip() or "0.0.0"
+    package = Path(__file__).resolve().parents[1] / "alicat_console" / "__init__.py"
+    try:
+        for line in package.read_text(encoding="utf-8").splitlines():
+            if line.startswith("__version__"):
+                return line.split("=")[1].strip().strip(chr(34)).strip(chr(39))
+    except OSError:
+        pass
     return "0.0.0"
 
 
