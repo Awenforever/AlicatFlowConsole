@@ -4,20 +4,22 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import (
-    QRectF, QSize, QStandardPaths, QStorageInfo, Qt, QTimer,
-    QUrl, Signal,
+from PySide6.QtCore import (QDir, QRectF, QSize, QStandardPaths,
+    QStorageInfo, QTimer, QUrl, Qt, Signal,
 )
 from PySide6.QtGui import QColor, QDesktopServices, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView, QDialogButtonBox, QFrame,
     QFileDialog,
+    QFileSystemModel,
     QHBoxLayout, QHeaderView, QLabel, QProgressBar,
+    QInputDialog,
     QMessageBox,
     QPushButton, QStackedWidget, QTableWidget,
     QSizePolicy,
     QTabBar, QToolButton, QVBoxLayout, QWidget, QLineEdit, QListWidget, QListWidgetItem,
     QTableWidgetItem,
+    QTreeView,
 )
 
 from .components import readonly_table
@@ -387,10 +389,115 @@ DASH_COLUMN_WIDTHS = (52, 78, 74, 66, 84, 88, 96, 74, 50, 54, 58)
 
 
 
+class FolderPicker(MacDialog):
+    """Pick a directory in the app's own chrome, not the Windows dialog."""
+
+    def __init__(self, parent=None, start: Path | None = None, title: str = "选择文件夹"):
+        super().__init__(parent)
+
+        self.setWindowTitle(title)
+        self.setModal(True)
+        self.resize(620, 460)
+        self.chosen: str = ""
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(10)
+
+        self.model = QFileSystemModel(self)
+        self.model.setRootPath("")
+        self.model.setFilter(QDir.AllDirs | QDir.NoDotAndDotDot | QDir.Drives)
+        self.tree = QTreeView()
+        self.tree.setModel(self.model)
+        self.tree.setHeaderHidden(True)
+        for column in range(1, 4):
+            self.tree.setColumnHidden(column, True)
+        self.tree.setAnimated(True)
+        self.tree.setIndentation(16)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setStyleSheet(
+            "QTreeView { background:#FFFFFF; border:1px solid #E4EAF2;"
+            " border-radius:8px; padding:5px; outline:0; }"
+            "QTreeView::item { height:24px; border-radius:6px; color:#1D2939; }"
+            "QTreeView::item:hover { background:#F2F6FC; }"
+            "QTreeView::item:selected { background:#EAF2FF; color:#1D4ED8; }")
+        start_dir = str(start) if start and Path(start).is_dir() else str(Path.home())
+        index = self.model.index(start_dir)
+        if index.isValid():
+            parent = index.parent()
+            while parent.isValid():
+                self.tree.expand(parent)
+                parent = parent.parent()
+            self.tree.setCurrentIndex(index)
+            self.tree.scrollTo(index, QAbstractItemView.PositionAtCenter)
+        self.tree.doubleClicked.connect(lambda _i: self._accept())
+        self.tree.selectionModel().selectionChanged.connect(self._selection_changed)
+        layout.addWidget(self.tree, 1)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(QLabel("已选文件夹"))
+        self.path_label = QLabel(start_dir)
+        self.path_label.setStyleSheet("font-size:11.5px; color:#475467;")
+        self.path_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        row.addWidget(self.path_label, 1)
+
+        self._current = start_dir
+        new_btn = QPushButton("新建文件夹")
+        new_btn.clicked.connect(self._new_folder)
+        row.addWidget(new_btn)
+        layout.addLayout(row)
+
+        footer = QHBoxLayout()
+        footer.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.setObjectName("ghost")
+        cancel.clicked.connect(self.reject)
+        footer.addWidget(cancel)
+        choose = QPushButton("选择")
+        choose.setObjectName("primary")
+        choose.setDefault(True)
+        choose.clicked.connect(self._accept)
+        footer.addWidget(choose)
+        layout.addLayout(footer)
+
+    def _selection_changed(self, *_args) -> None:
+        indexes = self.tree.selectionModel().selectedIndexes()
+        if indexes:
+            self._current = self.model.filePath(indexes[0])
+            self.path_label.setText(self._current)
+
+    def _new_folder(self) -> None:
+        name, ok = QInputDialog.getText(self, "新建文件夹", "文件夹名称：")
+        if not ok or not name.strip():
+            return
+        target = Path(self._current) / name.strip()
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            QMessageBox.warning(self, "无法创建文件夹", str(error))
+            return
+        index = self.model.index(str(target))
+        if index.isValid():
+            self.tree.setCurrentIndex(index)
+            self.tree.scrollTo(index)
+        self._current = str(target)
+        self.path_label.setText(self._current)
+
+    def _accept(self) -> None:
+        self.chosen = self._current
+        self.accept()
+
+
 class AboutDialog(MacDialog):
     """What this console is, where its data lives, and where the source is."""
 
     GITHUB_URL = "https://github.com/Awenforever/AlicatFlowConsole"
+
+    _FLAT = ("QPushButton { border:none; background:transparent; padding:0px;"
+             " border-radius:6px; }"
+             "QPushButton:hover { background:#EEF2F7; }"
+             "QPushButton:pressed { background:#E4EAF2; }")
 
     def __init__(self, parent=None, cfg=None, on_save=None):
         super().__init__(parent)
@@ -400,49 +507,41 @@ class AboutDialog(MacDialog):
         self._on_save = on_save
         self.setWindowTitle("关于")
         self.setModal(True)
-        self.setMinimumWidth(720)
+        self.setMinimumWidth(680)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 22, 24, 18)
-        layout.setSpacing(16)
+        layout.setContentsMargins(20, 18, 20, 14)
+        layout.setSpacing(12)
 
         head = QHBoxLayout()
-        head.setSpacing(14)
+        head.setSpacing(12)
         mark = QLabel()
-        mark.setPixmap(icon("about", "#316CF4", 36).pixmap(36, 36))
+        mark.setPixmap(icon("about", "#316CF4", 32).pixmap(32, 32))
         head.addWidget(mark, 0, Qt.AlignTop)
         titles = QVBoxLayout()
-        titles.setSpacing(3)
+        titles.setSpacing(2)
         name = QLabel(APP_TITLE)
-        name.setStyleSheet("font-size:18px; font-weight:700; color:#101828;")
+        name.setStyleSheet("font-size:17px; font-weight:700; color:#101828;")
         titles.addWidget(name)
         version = QLabel("版本 " + __version__)
-        version.setStyleSheet("font-size:12px; color:#667085;")
+        version.setStyleSheet("font-size:11.5px; color:#667085;")
         titles.addWidget(version)
         head.addLayout(titles, 1)
 
-        link_row = QHBoxLayout()
-        link_row.setSpacing(5)
-        link_icon = QToolButton()
-        link_icon.setIcon(icon("link", "#316CF4", 14))
-        link_icon.setIconSize(QSize(14, 14))
-        link_icon.setCursor(Qt.PointingHandCursor)
-        link_icon.setToolTip(self.GITHUB_URL)
-        link_icon.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.GITHUB_URL)))
-        link_row.addWidget(link_icon)
-        link = QLabel('<a href="%s" style="color:#316CF4; text-decoration:none;">GitHub</a>'
-                      % self.GITHUB_URL)
-        link.setTextFormat(Qt.RichText)
-        link.setOpenExternalLinks(True)
-        link.setStyleSheet("font-size:12px;")
-        link.setToolTip(self.GITHUB_URL)
-        link_row.addWidget(link)
-        head.addLayout(link_row, 0)
+        github = QPushButton("GitHub")
+        github.setIcon(icon("link", "#316CF4", 14))
+        github.setIconSize(QSize(14, 14))
+        github.setFlat(True)
+        github.setCursor(Qt.PointingHandCursor)
+        github.setToolTip(self.GITHUB_URL)
+        github.setStyleSheet(self._FLAT + "QPushButton { color:#316CF4; font-size:12px;"
+                            " padding:3px 7px 3px 5px; }")
+        github.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.GITHUB_URL)))
+        head.addWidget(github, 0, Qt.AlignVCenter)
         layout.addLayout(head)
 
-        purpose = QLabel(
-            "按 Excel 工况表逐个下发设定值到多台质量流量控制器，"
-            "并在每次下发后回读确认。")
+        purpose = QLabel("按 Excel 工况表逐个下发设定值到多台质量流量控制器，"
+                         "并在每次下发后回读确认。")
         purpose.setWordWrap(True)
         purpose.setStyleSheet("font-size:12.5px; color:#344054;")
         layout.addWidget(purpose)
@@ -451,11 +550,11 @@ class AboutDialog(MacDialog):
         card = QFrame()
         card.setStyleSheet(
             "QFrame { background:#F8FAFC; border:1px solid #EAECF0;"
-            " border-radius:10px; }"
+            " border-radius:9px; }"
             "QLabel { border:none; background:transparent; }")
         card_box = QVBoxLayout(card)
-        card_box.setContentsMargins(16, 14, 14, 14)
-        card_box.setSpacing(10)
+        card_box.setContentsMargins(12, 9, 10, 9)
+        card_box.setSpacing(4)
         self._rows = {}
         for text, path, key in (
                 ("配置与日志", self.data_dir, "data"),
@@ -480,41 +579,32 @@ class AboutDialog(MacDialog):
         row.setSpacing(8)
         tag = QLabel(text)
         tag.setStyleSheet("font-size:11.5px; color:#667085;")
-        tag.setFixedWidth(78)
-        row.addWidget(tag)
+        tag.setFixedWidth(74)
+        row.addWidget(tag, 0, Qt.AlignVCenter)
+
         value = QLabel(str(path))
         value.setStyleSheet("font-size:11.5px; color:#1D2939;")
         value.setTextInteractionFlags(Qt.TextSelectableByMouse)
         value.setToolTip(str(path))
-        value.setMinimumWidth(300)
         value.setWordWrap(True)
-        value.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        value.setMinimumWidth(340)
+        value.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         row.addWidget(value, 1)
         self._rows[key] = value
 
-        _button_style = (
-            "QPushButton { border:1px solid #E2E8F0; border-radius:6px;"
-            " background:#FFFFFF; }"
-            "QPushButton:hover { background:#EEF2F7; border-color:#C5D4E8; }")
-        edit = QPushButton()
-        edit.setIcon(icon("sliders", "#475467", 17))
-        edit.setStyleSheet(_button_style)
-        edit.setIconSize(QSize(17, 17))
-        edit.setFixedSize(26, 26)
-        edit.setCursor(Qt.PointingHandCursor)
-        edit.setToolTip("修改路径")
-        edit.clicked.connect(lambda: self._change_path(key))
-        row.addWidget(edit)
-
-        open_btn = QPushButton()
-        open_btn.setIcon(icon("folder", "#475467", 17))
-        open_btn.setStyleSheet(_button_style)
-        open_btn.setIconSize(QSize(17, 17))
-        open_btn.setFixedSize(26, 26)
-        open_btn.setCursor(Qt.PointingHandCursor)
-        open_btn.setToolTip("打开文件夹")
-        open_btn.clicked.connect(lambda: self._open_path(key))
-        row.addWidget(open_btn)
+        for glyph, colour, tip, slot in (
+                ("pencil", "#475467", "修改路径", lambda: self._change_path(key)),
+                ("folder", "#475467", "打开文件夹", lambda: self._open_path(key))):
+            button = QPushButton()
+            button.setIcon(icon(glyph, colour, 16))
+            button.setIconSize(QSize(16, 16))
+            button.setFixedSize(24, 24)
+            button.setFlat(True)
+            button.setCursor(Qt.PointingHandCursor)
+            button.setToolTip(tip)
+            button.setStyleSheet(self._FLAT)
+            button.clicked.connect(slot)
+            row.addWidget(button, 0, Qt.AlignVCenter)
         return row
 
     def _current(self, key: str) -> Path:
@@ -524,7 +614,10 @@ class AboutDialog(MacDialog):
         from ..config import set_data_dir
 
         current = self._current(key)
-        chosen = QFileDialog.getExistingDirectory(self, "选择文件夹", str(current))
+        picker = FolderPicker(self, current)
+        if not picker.exec():
+            return
+        chosen = picker.chosen
         if not chosen:
             return
         target = Path(chosen)

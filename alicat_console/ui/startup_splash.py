@@ -7,6 +7,8 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsDropShadowEffect,
                                QHBoxLayout, QLabel, QProgressBar,
                                QVBoxLayout, QWidget)
 
+from .. import __version__
+
 
 class StartupSplash(QWidget):
     def __init__(self):
@@ -83,7 +85,7 @@ class StartupSplash(QWidget):
 
         bottom = QHBoxLayout()
         bottom.addStretch(1)
-        version = QLabel("v0.3.0")
+        version = QLabel("v" + __version__)
         version.setStyleSheet(
             "color:#B0B8C4; font-size:10px; background:transparent;")
         bottom.addWidget(version)

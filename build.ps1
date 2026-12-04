@@ -62,7 +62,11 @@ if ($signCert -or $signThumb) {
     Write-Output "signed: $($signature.SignerCertificate.Subject)"
 }
 
-$zip = Join-Path $PSScriptRoot "dist\AlicatFlowConsole-v0.3.0-win64.zip"
+# The version lives in alicat_console/__init__.py; reading it here keeps
+# the archive name from drifting behind the app (it was stuck at 0.3.0).
+$versionLine = Select-String -Path (Join-Path $PSScriptRoot "alicat_console\__init__.py") -Pattern "__version__" | Select-Object -First 1
+$appVersion = ($versionLine.Line -split "=")[1].Trim().Trim('"')
+$zip = Join-Path $PSScriptRoot ("dist\AlicatFlowConsole-v" + $appVersion + "-win64.zip")
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path $dist -DestinationPath $zip -CompressionLevel Optimal
 # PyInstaller also leaves a bootstrap exe in the intermediate build tree.  It

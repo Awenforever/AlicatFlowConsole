@@ -49,6 +49,16 @@ def _paint(name: str, painter: QPainter, color: str, size: float) -> None:
         p.drawArc(QRectF(6.2, 7.8, 5.6, 5.6), 30 * 16, 120 * 16)
         p.setBrush(QColor(color))
         p.drawEllipse(QPointF(9.0, 13.0), 1.2, 1.2)
+    elif name == "pencil":
+        # A pencil, for "change this path": clearly not the cog or the sliders
+        # the toolbar already uses for the global settings.
+        body = QPolygonF([QPointF(3.2, 14.8), QPointF(4.4, 11.6),
+                          QPointF(12.4, 3.6), QPointF(14.6, 5.8),
+                          QPointF(6.6, 13.8)])
+        p.drawPolygon(body)
+        p.drawLine(QPointF(4.4, 11.6), QPointF(6.6, 13.8))
+        p.drawLine(QPointF(11.2, 4.8), QPointF(13.4, 7.0))
+        p.drawLine(QPointF(3.2, 14.8), QPointF(5.6, 14.2))
     elif name == "sliders":
         for y, offset in ((5.2, 2.2), (9.0, -2.2), (12.8, 1.2)):
             p.drawLine(QPointF(2.4, y), QPointF(15.6, y))
