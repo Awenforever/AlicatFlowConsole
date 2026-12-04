@@ -30,3 +30,8 @@ runtime-*/
 dist-*/
 _trash-*/
 # Build output (never commit a packaged tree)
+# Release signing material and installer staging
+signing/
+build-installer/
+dist/installer/
+dist/payload.zip
