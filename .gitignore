@@ -27,3 +27,6 @@ dist-r28/
 cap-*/
 runtime-*/
 .r22*/
+dist-*/
+_trash-*/
+# Build output (never commit a packaged tree)
