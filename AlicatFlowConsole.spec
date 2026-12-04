@@ -6,34 +6,40 @@ from PyInstaller.utils.hooks import collect_submodules
 hiddenimports = []
 hiddenimports += collect_submodules('alicat_console')
 
-# What goes into the bundle: only the faces the UI actually asks for.  The
-# Invictus family ships six weights at ~11 MB each; Thin/Ultralight/Light were
-# never referenced and cost 33 MB in every download.
-_KEEP_FONTS = {
+# Fonts: prefer assets/fonts-subset (tools/subset_fonts.py output), which keeps
+# the whole CJK Unified Ideographs block but drops the 20k glyphs this console
+# can never show.  Verified pixel-identical against the full faces.  Falling
+# back to assets/fonts keeps a checkout without fonttools buildable.
+_KEEP_FONTS = (
     "Inter-Regular.ttf",
     "Inter-Medium.ttf",
     "Inter-SemiBold.ttf",
     "InvictusSansSC-Regular.ttf",
+    "InvictusSansSC-Medium.ttf",
     "InvictusSansSC-Semibold.ttf",
-}
+)
 
 _assets = _Path("assets")
+_font_dir = _assets / "fonts-subset"
+if not _font_dir.is_dir() or not any(_font_dir.glob("*.ttf")):
+    _font_dir = _assets / "fonts"
 datas = []
 for _item in sorted(_assets.iterdir()):
+    name = _item.name
+    if name.startswith("fonts"):
+        continue
     if _item.is_dir():
-        if _item.name == "fonts":
-            for _font in sorted(_item.glob("*.ttf")):
-                if _font.name in _KEEP_FONTS:
-                    datas.append((str(_font), "assets/fonts"))
-        else:
-            datas.append((str(_item), "assets/" + _item.name))
+        datas.append((str(_item), "assets/" + name))
     else:
         datas.append((str(_item), "assets"))
+for _font in _KEEP_FONTS:
+    candidate = _font_dir / _font
+    if candidate.exists():
+        datas.append((str(candidate), "assets/fonts"))
 datas.append(("alicat_console/data", "alicat_console/data"))
 
-# What stays out: PIL rides in through openpyxl's optional image support and
-# numpy comes with it; neither is reachable from this app (source scan), and
-# together they cost ~38 MB.
+# Heavy optional packages that openpyxl drags in: nothing in this app imports
+# them (checked with a source scan) and together they cost ~38 MB.
 excludes = ["PIL", "numpy", "scipy", "matplotlib", "pandas", "tkinter", "pytest"]
 
 a = Analysis(

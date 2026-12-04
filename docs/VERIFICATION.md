@@ -402,3 +402,41 @@ zip：96.5 MB → **52.3 MB**。
 
 **门禁**：新增 `tests/test_bundle_budget.py`（3 项）——体积 < 150 MB、四个多余字重不得出现、
 PIL/numpy 等不得回流。
+
+### 2026-12-04（续）：字体子集化，118.9 MB / zip 48.7 MB
+
+**方案**：保留整个 CJK 统一表意文字区（U+4E00–U+9FFF，20,992 字）+ ASCII/Latin-1/标点/全角，
+丢掉这个控制台永远用不到的 2 万余字形。实测环境有 195 个系统字体家族（雅黑/黑体/宋体/微软正黑全在），
+即使遇到未收录的字也会自动回退，不会出现方框。
+
+**工具**：`tools/subset_fonts.py`（fontTools 4.69.1），输出到 `assets/fonts-subset/`。
+
+| 字体 | 原始 | 子集后 |
+|---|---:|---:|
+| Inter-Regular / Medium / SemiBold | 0.34 MB × 3 | 0.11 MB × 3 |
+| InvictusSansSC-Regular | 10.97 MB | **5.41 MB** |
+| InvictusSansSC-Medium | 10.92 MB | **5.38 MB** |
+| InvictusSansSC-Semibold | 10.90 MB | **5.37 MB** |
+| **合计** | **33.8 MB** | **16.5 MB** |
+
+**字重补回**：Medium 重新进包，界面 7 处 `font-weight:500` 不再回退到 Regular。
+
+**渲染一致性**（同一段文字，原字体 vs 子集字体逐像素比对）：
+
+```
+按 Excel 工况表逐个下发设定值到多台质量流量控制器   diff=0
+MFC 设备监控 · 4/4 在线                              diff=0
+写入失败时 全部关断（安全）                          diff=0
+0.000 sccm  24.0 °C  0.0 kPa                        diff=0
+氩气 / 阈值 / 龘 / 鑫 / 玥                          diff=0
+TOTAL differing pixels: 0
+```
+
+**构建接线**：`build.ps1` 在 PyInstaller 之前调用 `tools/subset_fonts.py`（有 fontTools 才跑，
+否则用仓库里已提交的子集）；`AlicatFlowConsole.spec` 优先取 `assets/fonts-subset`。
+
+**新增测试** `tests/test_subset_fonts.py`（3 项）：每个字重都有子集、子集必须小于原字体 70%、
+**子集必须覆盖界面全部 700+ 个汉字**。
+
+**体积**：211.5 MB → **118.9 MB**（−44%）；zip 96.5 MB → **48.7 MB**（−50%）。
+打包版自检：318 条工况 / 6 sheet / 3 台在线 / apply+shut ok。

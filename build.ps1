@@ -10,6 +10,17 @@ $env:PYTHONIOENCODING = "utf-8"
 # The spec file owns datas/excludes/icon: it trims the unused font weights
 # and keeps PIL/numpy out of the bundle.  Passing flags on the command line
 # silently ignored all of that (the spec was dead code for months).
+# Refresh the subset faces when fontTools is around.  Without it the build
+# still works from the committed subset; the spec falls back to the full
+# faces only when neither exists.
+& ".venv\Scripts\python.exe" -c "import fontTools" 2>$null
+if ($LASTEXITCODE -eq 0) {
+    & ".venv\Scripts\python.exe" tools\subset_fonts.py
+    if ($LASTEXITCODE -ne 0) { throw "Font subsetting failed" }
+} else {
+    Write-Host "fontTools not installed; using the committed subset faces"
+}
+
 & ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean "AlicatFlowConsole.spec"
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 
