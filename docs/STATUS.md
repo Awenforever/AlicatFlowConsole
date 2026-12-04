@@ -88,3 +88,10 @@ dist\AlicatFlowConsole\AlicatFlowConsole-data\     该 exe 自己的配置与日
 - Modbus 改气体命令**主动拒绝**（会写 EEPROM），是安全取舍而非缺口。
 - `card_grid` 与 `diagnostics` 不入逐像素基线：前者 9 px 字抗锯齿跨进程不稳定，后者内容含时间/串口/内存。
 - 冷启动约 376 ms 导入 + 150 ms 窗口构建，导入大头是 PySide 自省与 dataclasses，无大块可再懒加载。
+
+## 当前基线（2026-12-04 冻结）
+
+- 版本 0.4.0，提交 109c22f，标签 milestone-baseline-2026-12-04
+- 归档 baseline/AlicatFlowConsole-v0.4.0-win64.zip（SHA-256 见 baseline/SHA256SUMS.txt）
+- 包体 118.9 MB，zip 48.7 MB，字体子集 16.5 MB
+- 细节与验证步骤见 baseline/README.md

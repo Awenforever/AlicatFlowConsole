@@ -1,0 +1,25 @@
+{
+  "name": "AlicatFlowConsole 0.4.0",
+  "frozen_at": "2026-12-04T16:27:43",
+  "commit": "109c22f066ad06a3aba364807046babb0829f3eb",
+  "version": "0.4.0",
+  "archive": "AlicatFlowConsole-v0.4.0-win64.zip",
+  "archive_bytes": 51016979,
+  "archive_sha256": "4C4F5CEE1509DCA62E365E89B9D513CA29FC36C29DAA12CEE42814D336EAADEA",
+  "bundle_bytes": 118896613,
+  "bundle_mb": 118.9,
+  "fonts_bundled": [
+    "Inter-Medium.ttf",
+    "Inter-Regular.ttf",
+    "Inter-SemiBold.ttf",
+    "InvictusSansSC-Medium.ttf",
+    "InvictusSansSC-Regular.ttf",
+    "InvictusSansSC-Semibold.ttf"
+  ],
+  "font_bytes": 16474120,
+  "notes": [
+    "Fonts are the subset faces from tools/subset_fonts.py: the whole CJK",
+    "Unified Ideographs block is kept, the 20k unreachable glyphs are not.",
+    "Self-test with the rig config reads 318 conditions / 6 sheets / 3 online."
+  ]
+}
