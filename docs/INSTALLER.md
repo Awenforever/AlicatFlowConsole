@@ -16,7 +16,7 @@
 **这些是这台构建机的状态，不是别人的。** 别人机器上装完会有他们自己的一份；
 安装器卸载时会按 `install.json` 里记录的指纹精确删除，不会误删其它证书。
 
-> 为什么强调这一点：2026 年 11 月做签名试验时，这台机器的根存储里累积了 10 个
+> 为什么强调这一点：2026 年 11 月做签名试验时，`invictus` 的根存储里累积了 10 个
 > `CN=Alicat Flow Console Local Test CA` 的旧测试根，每个都等于「拿着它私钥签的东西机器都认」。
 > 已按清单清理，只留当前链。**每次换证书都要把旧的从所有装过的机器上删掉。**
 
@@ -126,7 +126,7 @@ Alicat Lab Root CA（CA=true，不带 EKU）        -> 导入 Root 存储
 Unblock-File .\AlicatFlowConsole-Setup-0.4.0.exe
 ```
 
-`build.ps1` 第 94 行会对 `dist` 递归执行 `Unblock-File`（zip 单独再执行一次），所以**本机构建出来的产物默认是干净的**：
+`build.ps1` 第 94 行会对 `dist` 递归执行 `Unblock-File`（zip 单独再执行一次），所以 **`invictus` 上构建出来的产物默认是干净的**：
 
 ```
 E:\...\dist\AlicatFlowConsole\AlicatFlowConsole.exe
