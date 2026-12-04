@@ -91,6 +91,16 @@ def quote(value) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
+def _decode(raw: bytes) -> str:
+    """PowerShell 5.1 writes errors in the console code page, not UTF-8."""
+    if not raw:
+        return ""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("gbk", errors="replace")
+
+
 def run_powershell(script: str, timeout: int = 300) -> tuple:
     handle, name = tempfile.mkstemp(suffix=".ps1")
     os.close(handle)
@@ -102,9 +112,9 @@ def run_powershell(script: str, timeout: int = 300) -> tuple:
         completed = subprocess.run(
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
              "-File", str(path)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=timeout, creationflags=CREATE_NO_WINDOW)
-        output = (completed.stdout or "") + (completed.stderr or "")
+            capture_output=True, timeout=timeout,
+            creationflags=CREATE_NO_WINDOW)
+        output = _decode(completed.stdout or b"") + _decode(completed.stderr or b"")
         return completed.returncode, output.strip()
     finally:
         path.unlink(missing_ok=True)
@@ -193,9 +203,9 @@ def _cert_call(mode: str, store: str, location: str, cer=None,
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
              "-File", str(script), "-Cer", str(cer or ""), "-Store", store,
              "-Location", location, "-Mode", mode, "-Thumbprint", thumbprint],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=120, creationflags=CREATE_NO_WINDOW)
-        output = (completed.stdout or "") + (completed.stderr or "")
+            capture_output=True, timeout=120,
+            creationflags=CREATE_NO_WINDOW)
+        output = _decode(completed.stdout or b"") + _decode(completed.stderr or b"")
         if completed.returncode != 0:
             raise RuntimeError(_explain(output))
         return output.strip()
@@ -203,13 +213,36 @@ def _cert_call(mode: str, store: str, location: str, cer=None,
         script.unlink(missing_ok=True)
 
 
+def explain_not_supported() -> str:
+    if not is_interactive():
+        return ("非交互会话无法导入根证书：Windows 需要桌面授权对话框。"
+                "请在桌面上双击安装包，或在安装后手动导入。")
+    return "系统拒绝写入根证书存储（ERROR_NOT_SUPPORTED）。"
+
+
 def _explain(output: str) -> str:
-    lowered = output.lower()
-    if "0x80070032" in lowered or "not supported" in lowered or "不支持" in output:
-        return ("Windows 拒绝写入证书存储：非交互会话（session 0）无法弹出"
-                "授权对话框。请在桌面上双击安装包运行。")
+    """Turn a PowerShell failure into one sentence an operator can act on."""
+    text = output.lower()
+    if "0x80070032" in text or "not supported" in text or "不支持" in output:
+        return explain_not_supported()
+    if "access is denied" in text or "拒绝访问" in output or "Access Denied" in output:
+        return "没有写入证书存储的权限；请改用「为所有用户安装」并以管理员运行。"
+    # PowerShell prints "FullyQualifiedErrorId : SomeException" on its own line;
+    # the sentence an operator needs is the one quoted after "Exception calling".
+    for line in output.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("+") or "FullyQualifiedErrorId" in stripped:
+            continue
+        if "Access is denied" in stripped or "拒绝访问" in stripped:
+            return "没有写入证书存储的权限；请改用「为所有用户安装」并以管理员运行。"
+        if "not supported" in stripped.lower() or "不支持" in stripped:
+            return explain_not_supported()
+    if not is_interactive():
+        return explain_not_supported()
+    if "Access is denied" in output or "拒绝访问" in output:
+        return "没有写入证书存储的权限；请改用「为所有用户安装」并以管理员运行。"
     tail = [line for line in output.strip().splitlines() if line.strip()]
-    return tail[-1][:300] if tail else "certificate operation failed"
+    return tail[-1][:200] if tail else "证书操作失败"
 
 
 def cert_add(cer: Path, store: str, location: str) -> str:
@@ -217,7 +250,7 @@ def cert_add(cer: Path, store: str, location: str) -> str:
     for line in output.splitlines():
         if line.startswith("THUMBPRINT "):
             return line.split(" ", 1)[1].strip()
-    raise RuntimeError("certificate import produced no thumbprint: %s" % output[-200:])
+    raise RuntimeError(_explain(output))
 
 
 def cert_remove(thumbprint: str, store: str, location: str) -> None:
@@ -226,5 +259,11 @@ def cert_remove(thumbprint: str, store: str, location: str) -> None:
 
 
 def cert_present(thumbprint: str, store: str, location: str) -> bool:
-    output = _cert_call("check", store, location, thumbprint=thumbprint)
-    return "PRESENT 0" not in output and "PRESENT" in output
+    # Reading through the Cert: provider works even where opening the store
+    # for write is denied (a service account or a restricted sandbox).
+    if not thumbprint:
+        return False
+    _code, output = run_powershell(
+        "$found = @(Get-ChildItem 'Cert:\\%s\\%s' | Where-Object { $_.Thumbprint -eq '%s' }); "
+        "if ($found.Count -gt 0) { 'yes' } else { 'no' }" % (location, store, thumbprint))
+    return output.strip().endswith("yes")
