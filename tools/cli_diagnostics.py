@@ -539,6 +539,7 @@ def self_test(config_file: str | None, excel_path: str | None,
     # These used to arrive through `from alicat_console.app import *`, which no
     # longer exports them: --self-test died with NameError: SimulatorBus.
     from alicat_console.engine import Engine
+    from alicat_console.excel_loader import load_workbook_data
     from alicat_console.simulator import SimulatorBus
 
     cfg = load_config(config_file)

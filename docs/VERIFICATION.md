@@ -371,3 +371,34 @@ Qt 会把 `:default` 状态给「最后一个被按下的按钮」，于是**任
 | 文件对话框不是 macOS 风格 | 新增 `FolderPicker(MacDialog)`：圆角白底 `QTreeView`、品牌蓝选中（`#EAF2FF`/`#1D4ED8`）、红点标题栏、右下「取消 / 选择」、带「新建文件夹」；不再调用 Windows 原生对话框 |
 | 版本号僵尸在 0.3.0 | `__version__` 升到 **0.4.0**；启动画面改为读 `__version__`（此前硬编码 `v0.3.0`）；`build.ps1` 的 zip 名改为从源码读取版本。新增 `tests/test_version_single_source.py`（3 项）防止再出现硬编码副本 |
 | 排版更紧凑 | 外边距 20/18/20/14、间距 12、卡片内边距 12/9/10/9；去掉撑满的空 stretch，窗口按内容自适应（680×316 逻辑像素） |
+
+### 2026-12-04：打包瘦身 211.5 MB → 125.3 MB（zip 96.5 → 52.3 MB）
+
+**根因**：`build.ps1` 用命令行参数调 PyInstaller，仓库里的 `AlicatFlowConsole.spec` **从未被使用**（死文件）。
+于是 `datas=[('assets','assets')]` 把整个字体目录塞了进去，`excludes=[]` 让 PIL/numpy 跟着 openpyxl 一起进来。
+
+**改动**（提交见下）：
+
+| 项 | 前 | 后 | 省 |
+|---|---:|---:|---:|
+| Invictus Sans SC 字重 | 6 个（11 MB × 6 = 66 MB） | Regular + Semibold（22 MB） | **44 MB** |
+| PIL（`_avif` 7.9 MB + 其余） | 11.3 MB | 0 | **11.3 MB** |
+| numpy + OpenBLAS | 6.4 + 20.6 MB | 0 | **27 MB** |
+| 其它（numpy.dist-info 等） | 0.4 MB | 0 | 0.4 MB |
+| **合计** | **211.5 MB** | **125.3 MB** | **86.2 MB（−41%）** |
+
+zip：96.5 MB → **52.3 MB**。
+
+**字重取舍的实测依据**（`runtime/font_weight_test.py`）：界面只引用 400/500/600/700 四个权重，
+而 400/600/700 在「全部字重」与「Regular+Semibold」两种装载下**度量完全一致**；
+只有 500（Medium，仅 7 处引用）差 1 px 宽度。因此删 Thin/Ultralight/Light/Medium 四个字重。
+
+**保留**：`opengl32sw.dll`（20.6 MB）。这是 Qt 的软件 OpenGL 回退，远程桌面/无显卡驱动的台架上
+没有它就会启动失败——省这 20 MB 不值得冒打不开的风险。
+
+**顺带修掉一个真 bug**：`--self-test` 在打包版里报 `NameError: load_workbook_data`
+（它依赖 `from alicat_console.app import *` 的星号导入）。改为显式导入后，
+打包版自检读到 **318 条工况 / 6 个 sheet / 3 台在线 / apply+shut ok**。
+
+**门禁**：新增 `tests/test_bundle_budget.py`（3 项）——体积 < 150 MB、四个多余字重不得出现、
+PIL/numpy 等不得回流。

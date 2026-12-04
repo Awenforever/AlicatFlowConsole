@@ -7,7 +7,10 @@ $env:PYTHONIOENCODING = "utf-8"
 # Collect every module of our own package: the window is imported lazily
 # inside main(), and one analysis pass produced a dist without the ui
 # package (the exe then died with ModuleNotFoundError on start).
-& ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --windowed --name AlicatFlowConsole --onedir --icon "assets\alicat.ico" --add-data "assets;assets" --add-data "alicat_console/data;alicat_console/data" --collect-submodules alicat_console run_app.py
+# The spec file owns datas/excludes/icon: it trims the unused font weights
+# and keeps PIL/numpy out of the bundle.  Passing flags on the command line
+# silently ignored all of that (the spec was dead code for months).
+& ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean "AlicatFlowConsole.spec"
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 
 $dist = Join-Path $PSScriptRoot "dist\AlicatFlowConsole"
