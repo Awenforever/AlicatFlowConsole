@@ -8,23 +8,29 @@ ROOT = Path(r"E:\__VIVE__\Documents\deepseek-harness\default-workspace\alicat-fl
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from alicat_console.discovery import DiscoveredDevice, parse_setpoint_query
+from alicat_console.discovery import DiscoveredDevice, parse_ls_tail
 
 
 class SetpointQueryTests(unittest.TestCase):
-    def test_range_and_unit_from_ls(self):
-        self.assertEqual(parse_setpoint_query("F +000.00 +000.00 12 SCCM"),
+    def test_ls_tail_is_a_format_code_not_a_range(self):
+        # 500 SCCM meter (MC-L-500, 2026-12-08 ustc-wmw COM4): the "12" is the
+        # display width, so it must never be reported as the full scale.
+        self.assertEqual(parse_ls_tail("B +000.00 +000.00 12 SCCM"),
                          (12.0, "SCCM"))
-        self.assertEqual(parse_setpoint_query("A +002.00 +000.00 500 SCCM"),
-                         (500.0, "SCCM"))
+        self.assertNotEqual(parse_ls_tail("B +000.00 +000.00 12 SCCM")[0], 500.0)
+
+    def test_unit_survives_without_a_code(self):
+        self.assertEqual(parse_ls_tail("F +000.00 +000.00 0 SCCM"),
+                         (0.0, "SCCM"))
 
     def test_unparsable_is_none(self):
-        self.assertEqual(parse_setpoint_query(""), (None, ""))
-        self.assertEqual(parse_setpoint_query("A +1"), (None, ""))
+        self.assertEqual(parse_ls_tail(""), (None, ""))
+        self.assertEqual(parse_ls_tail("A +1"), (None, ""))
 
-    def test_zero_range_is_none(self):
-        self.assertEqual(parse_setpoint_query("F +000.00 +000.00 0 SCCM"),
-                         (None, "SCCM"))
+    def test_scan_never_claims_a_range(self):
+        from alicat_console.discovery import DiscoveredDevice as _D
+        dev = _D(port="COM4", description="", unit_id="B")
+        self.assertIsNone(dev.full_scale)
 
 
 class ApplySemanticsTests(unittest.TestCase):

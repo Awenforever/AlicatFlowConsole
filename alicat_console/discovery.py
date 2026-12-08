@@ -35,8 +35,9 @@ class DiscoveredDevice:
     control: str = ""
     manufacturer: str = ""
     setpoint_raw: str = ""
-    # From LS: "<unit> <setpoint> <valve?> <full scale> <unit text>", which is
-    # how a freshly scanned device brings its own range with it.
+    # Never taken from LS: that field is a display format code.  A scanned
+    # device arrives with no confirmed range; the operator or the ??D* table
+    # supplies it before any write is allowed.
     full_scale: float | None = None
     unit: str = ""
     decimals: int = 4
@@ -67,19 +68,28 @@ def _read_info(transport: SerialTransport, unit_id: str) -> dict[str, str]:
     return out
 
 
-def parse_setpoint_query(raw: str) -> tuple[float | None, str]:
-    """Full scale and unit text from the LS answer, or (None, "")."""
+def parse_ls_tail(raw: str) -> tuple[float | None, str]:
+    """(format code, unit text) from an LS answer, or (None, "").
+
+    The Primer orders LS as "ID, current setpoint, requested setpoint, unit
+    number, unit label".  The unit number is a display format code, NOT the
+    full scale: a 500 SCCM meter answers "12" here, and its own ??D* table
+    lists the setpoint field as width/decimals "012 02".  Reading it as a
+    range (the behaviour before 2026-12-08) capped writes at 12 SCCM
+    while the nameplate said 500.
+
+    The range is therefore left to the caller: it comes from the ??D* table
+    (old firmware prints min/max) or from the operator, never from this field.
+    """
     tokens = str(raw or "").split()
     if len(tokens) < 4:
         return None, ""
-    try:
-        scale = float(tokens[-2])
-    except ValueError:
-        return None, ""
     unit = tokens[-1].strip()
-    if scale <= 0:
+    try:
+        code = float(tokens[-2])
+    except ValueError:
         return None, unit
-    return scale, unit
+    return code, unit
 
 
 def _candidate_bauds(cfg: AppConfig, port: str) -> list[int]:
@@ -120,8 +130,11 @@ def _probe_port(transport: SerialTransport, port: str, description: str,
         if not frame.numeric:
             continue
         info_raw = _read_info(transport, letter)
-        full_scale, unit_text = parse_setpoint_query(
+        # LS only tells us the display unit; the range must come from the
+        # device table or the operator (see parse_ls_tail).
+        _format_code, unit_text = parse_ls_tail(
             info_raw.get("setpoint", ""))
+        full_scale = None
         result.devices.append(DiscoveredDevice(
             port=port,
             description=description,
