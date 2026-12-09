@@ -35,3 +35,12 @@ signing/
 build-installer/
 dist/installer/
 dist/payload.zip
+
+# Data-directory fallback: the app writes logs beside the exe when %LOCALAPPDATA% is not writable.
+alicat-log-*/
+alicat-recovery-*/
+alicat-safety-*/
+alicat-scale-*/
+alicat-summary-*/
+alicat-ui-*.png
+alicat-*.png
