@@ -43,7 +43,7 @@ Get-ChildItem Cert:\CurrentUser\Root, Cert:\CurrentUser\TrustedPublisher |
 2. 在安装目录写 `data-path.txt`，程序据此把配置与日志写到可写位置；
 3. 创建桌面与开始菜单快捷方式（桌面路径从 `User Shell Folders` 读取，支持重定向到 D: 盘）；
 4. 向 `HKCU/HKLM\...\Uninstall\AlicatFlowConsole` 写入「应用和功能」条目；
-5. 导入发行者证书：根证书进 `Root`，签名证书进 `TrustedPublisher`；
+5. 导入发行者证书：根证书进 `Root`，签名证书进 `TrustedPublisher`（**默认不勾选**，见下）；
 6. 以上步骤都能被卸载器逆序撤销。
 
 安装目录使用产品名：用户级 `%LOCALAPPDATA%\Programs\Alicat Manifold Vision`，
@@ -70,6 +70,16 @@ Alicat Lab Root CA（CA=true，不带 EKU）        -> 导入 Root 存储
 | 通过 SSH / 服务 / session 0 静默安装 | 系统返回 `ERROR_NOT_SUPPORTED (0x80070032)`，证书跳过 |
 
 后者不会让安装失败：安装器把原因写进 `warnings` 并在完成页显示，其余步骤照常完成。
+
+### 证书选项默认不勾选（2026-12-09 决定）
+
+勾选框文案是「登记发行者证书（仅限你控制的机器）」，默认关闭。
+
+理由：导入根证书等于让那台机器无条件信任持有对应私钥的人所签的一切。这是安全决策，不该由安装器替操作者默默做出，尤其当安装包会交给别人时。
+
+代价：不勾选时，以「为所有用户安装」触发的 UAC 会显示「未知发布者」。这是可见但无害的一次提示，比在一台你不控制的机器上永久写入一个受信任根更轻。
+
+在你自己的台架机上勾上它即可获得 `CN=Alicat Lab` 的发行者显示（2026-12-08 已在 session 1 实测 Valid）。
 
 ## 证书在有桌面的会话里确实能装（实测）
 

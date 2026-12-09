@@ -188,8 +188,11 @@ class InstallerWindow(MacFrame):
         self.shortcut_check = QCheckBox("创建桌面与开始菜单快捷方式")
         self.shortcut_check.setChecked(True)
         card_box.addWidget(self.shortcut_check)
-        self.cert_check = QCheckBox("登记发行者证书（推荐）")
-        self.cert_check.setChecked(True)
+        # Off by default: importing a root CA lets whoever holds its private key
+        # sign anything this machine trusts, so the installer must not decide that
+        # on the operator us behalf.  Tick it only on machines you control.
+        self.cert_check = QCheckBox("登记发行者证书（仅限你控制的机器）")
+        self.cert_check.setChecked(False)
         card_box.addWidget(self.cert_check)
         box.addWidget(card)
         box.addStretch(1)

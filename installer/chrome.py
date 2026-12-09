@@ -119,7 +119,13 @@ QLabel#hint { color: #98A2B3; font-size: 11px; }
 QRadioButton, QCheckBox { color: #344054; font-size: 12.5px; spacing: 9px;
                           background: transparent; }
 QRadioButton { padding: 3px 0px; }
-QCheckBox { padding: 3px 0px; }
+QCheckBox { padding: 3px 0px; spacing: 7px; }
+QCheckBox::indicator { width: 13px; height: 13px; border-radius: 3px;
+                       border: 1px solid #C7CED9; background: #FFFFFF; }
+QCheckBox::indicator:hover { border-color: #98A2B3; }
+/* Styling the indicator replaces the Fusion tick, so the fill carries */
+/* the checked state. */
+QCheckBox::indicator:checked { background: #316CF4; border-color: #316CF4; }
 QRadioButton::indicator { width: 13px; height: 13px; border-radius: 7px;
                           border: 1px solid #C7CED9; background: #FFFFFF; }
 QRadioButton::indicator:hover { border-color: #98A2B3; }
