@@ -49,6 +49,11 @@ CJK_FACES = (
 )
 
 
+# 2026-01-01T00:00:00Z as an Apple epoch (seconds since 1904-01-01).
+# Any fixed value works; the point is that it never changes.
+REPRODUCIBLE_MODIFIED = 3849984000
+
+
 def subset_font(path: Path, out_dir: Path) -> tuple[Path, int, int]:
     from fontTools import subset
     from fontTools.ttLib import TTFont
@@ -62,11 +67,15 @@ def subset_font(path: Path, out_dir: Path) -> tuple[Path, int, int]:
     options.notdef_outline = True
     options.recalc_bounds = True
     options.drop_tables = ["DSIG"]
-    font = TTFont(str(path))
+    # recalcTimestamp would stamp head.modified with the current time,
+    # so two builds of the same input produced different bytes and every
+    # build dirtied six tracked files.  Pin it instead.
+    font = TTFont(str(path), recalcTimestamp=False)
     subsetter = subset.Subsetter(options=options)
     subsetter.populate(unicodes=subset.parse_unicodes(UNICODES))
     subsetter.subset(font)
-    font.save(str(target))
+    font["head"].modified = REPRODUCIBLE_MODIFIED
+    font.save(str(target), reorderTables=True)
     font.close()
     return target, before, target.stat().st_size
 
