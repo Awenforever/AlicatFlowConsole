@@ -1,75 +1,126 @@
-"""The installer and uninstaller windows: macOS Installer layout."""
+"""The installer window: a macOS-style minimal wizard."""
 from __future__ import annotations
 
+import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QFontMetrics, QPixmap
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QFileDialog, QFrame,
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtGui import (QColor, QImage, QImageReader, QPainter, QPainterPath,
+                         QPen, QPixmap)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame,
                                QHBoxLayout, QLabel, QProgressBar, QPushButton,
-                               QRadioButton, QSizePolicy, QStackedWidget,
-                               QVBoxLayout, QWidget)
+                               QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
-from . import actions, system
+from . import actions
 from .chrome import BODY_QSS, MacFrame, Page
-from .paths import DISPLAY_NAME, MACHINE_SCOPE, USER_SCOPE
+from .paths import DISPLAY_NAME, MACHINE_SCOPE
 
 
-def _icon_path() -> Path:
-    base = Path(getattr(__import__("sys"), "_MEIPASS", Path(__file__).parent))
-    for candidate in (base / "installer-assets" / "alicat.ico",
-                      base / "app.ico",
-                      base / "assets" / "alicat.ico",
-                      Path(__file__).resolve().parents[1] / "assets" / "alicat.ico"):
+def _bundled(name: str) -> Path:
+    here = Path(__file__).resolve().parent
+    base = Path(getattr(sys, "_MEIPASS", here.parent))
+    candidates = (base / "installer-assets" / name,
+                  base / "assets" / name,
+                  here.parent / "assets" / name)
+    for candidate in candidates:
         if candidate.exists():
             return candidate
     return Path()
 
 
-def _elide(text: str, width_px: int) -> str:
-    """Shorten a long path from the middle so both ends stay readable."""
-    font = QFont()
-    font.setPixelSize(12)
-    metrics = QFontMetrics(font)
-    if metrics.horizontalAdvance(text) <= width_px:
-        return text
-    keep = len(text)
-    while keep > 16:
-        half = keep // 2
-        candidate = text[:half] + "…" + text[-half:]
-        if metrics.horizontalAdvance(candidate) <= width_px:
-            return candidate
-        keep -= 4
-    return "…" + text[-16:]
+def _icon_path() -> Path:
+    return _bundled("alicat.ico")
 
 
-def _hero() -> QWidget:
-    """Centred icon, name and version: the top of every macOS installer."""
+def _icon_pixmap(size: int) -> QPixmap:
+    """Crisp logo from the largest frame in the .ico, sized for the screen DPR."""
+    path = _icon_path()
+    if not path.name:
+        return QPixmap()
+    reader = QImageReader(str(path))
+    best = QImage()
+    count = reader.imageCount()
+    if count > 0:
+        for index in range(count):
+            reader.jumpToImage(index)
+            frame = reader.read()
+            if not frame.isNull() and frame.width() > best.width():
+                best = frame.copy()
+    else:
+        best = QImage(str(path))
+    if best.isNull():
+        return QPixmap()
+    app = QApplication.instance()
+    screen = app.primaryScreen() if app else None
+    dpr = screen.devicePixelRatio() if screen else 1.0
+    target = max(1, round(size * dpr))
+    scaled = best.scaled(target, target, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    pixmap = QPixmap.fromImage(scaled)
+    pixmap.setDevicePixelRatio(dpr)
+    return pixmap
+
+
+def _styled_qss() -> str:
+    """BODY_QSS with the bundled check mark plugged in as a file URL."""
+    check = _bundled("check.png")
+    # QSS on Windows only loads a plain forward-slash path; file:/// URLs are ignored.
+    url = ("\"" + check.as_posix() + "\"") if check.name else ""
+    return BODY_QSS.replace("@CHECK@", url)
+
+
+class _ElidedLabel(QLabel):
+    """A path label that elides only when the layout gives it less room."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._full = ""
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumWidth(120)
+
+    def setFullText(self, text: str) -> None:
+        self._full = text
+        self.setToolTip(text)
+        self._refresh()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        metrics = self.fontMetrics()
+        width = max(10, self.width() - 2)
+        self.setText(metrics.elidedText(self._full, Qt.ElideMiddle, width))
+
+
+def _hero(version: str) -> QWidget:
+    """Centred logo with the product name and a quiet inline version."""
     block = QWidget()
     box = QVBoxLayout(block)
-    box.setContentsMargins(0, 4, 0, 0)
-    box.setSpacing(5)
+    box.setContentsMargins(0, 2, 0, 0)
+    box.setSpacing(0)
 
     icon = QLabel()
-    icon.setAlignment(Qt.AlignCenter)
-    path = _icon_path()
-    pixmap = QPixmap(str(path)) if path.name else QPixmap()
+    icon.setAlignment(Qt.AlignHCenter)
+    pixmap = _icon_pixmap(72)
     if not pixmap.isNull():
-        icon.setPixmap(pixmap.scaled(60, 60, Qt.KeepAspectRatio,
-                                     Qt.SmoothTransformation))
-        icon.setFixedHeight(62)
-    box.addWidget(icon)
+        icon.setPixmap(pixmap)
+        icon.setFixedHeight(76)
+        box.addWidget(icon, 0, Qt.AlignHCenter)
+        box.addSpacing(10)
 
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(6)
     name = QLabel(DISPLAY_NAME)
     name.setObjectName("hero")
-    name.setAlignment(Qt.AlignCenter)
-    box.addWidget(name)
-
-    version = QLabel("版本 " + actions.app_version())
-    version.setObjectName("sub")
-    version.setAlignment(Qt.AlignCenter)
-    box.addWidget(version)
+    ver = QLabel("v" + version)
+    ver.setObjectName("version")
+    row.addStretch(1)
+    row.addWidget(name, 0, Qt.AlignBottom)
+    row.addWidget(ver, 0, Qt.AlignBottom)
+    row.addStretch(1)
+    box.addLayout(row)
     return block
 
 
@@ -78,6 +129,32 @@ def _rule() -> QFrame:
     line.setFixedHeight(1)
     line.setStyleSheet("background:#EEF2F6; border:none;")
     return line
+
+
+class _CheckBadge(QWidget):
+    """A crisp, scalable success mark for the done page."""
+
+    def __init__(self, size: int = 60):
+        super().__init__()
+        self.setFixedSize(size, size)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        w = self.width()
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#316CF4"))
+        painter.drawEllipse(0, 0, w, w)
+        pen = QPen(QColor("#FFFFFF"), max(2.0, w * 0.09))
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        painter.setPen(pen)
+        path = QPainterPath()
+        path.moveTo(w * 0.29, w * 0.52)
+        path.lineTo(w * 0.44, w * 0.67)
+        path.lineTo(w * 0.72, w * 0.36)
+        painter.drawPath(path)
+        painter.end()
 
 
 class Worker(QObject):
@@ -108,11 +185,11 @@ class Worker(QObject):
 
 
 class InstallerWindow(MacFrame):
-    """Welcome -> progress -> done."""
+    """Welcome -> progress -> done.  Always installs for all users."""
 
-    def __init__(self, version: str, preset_scope: str = "user"):
-        super().__init__("安装 %s" % DISPLAY_NAME, 560, 428)
-        self.setStyleSheet(BODY_QSS)
+    def __init__(self, version: str, preset_scope: str = "machine"):
+        super().__init__("安装 %s" % DISPLAY_NAME, 580, 392)
+        self.setStyleSheet(_styled_qss())
         self.version = version
         self.result: dict = {}
         self._custom_dir = ""
@@ -120,7 +197,7 @@ class InstallerWindow(MacFrame):
 
         self.stack = QStackedWidget()
         self.body_layout.addWidget(self.stack, 1)
-        self.stack.addWidget(self._build_welcome(preset_scope))
+        self.stack.addWidget(self._build_welcome())
         self.stack.addWidget(self._build_progress())
         self.stack.addWidget(self._build_done())
 
@@ -138,66 +215,42 @@ class InstallerWindow(MacFrame):
         footer.addWidget(self.next_button)
         self.body_layout.addLayout(footer)
 
-    def _build_welcome(self, preset_scope: str) -> QWidget:
+    def _build_welcome(self) -> QWidget:
         page = Page()
         box = page.layout_box
-        box.addWidget(_hero())
-        box.addSpacing(16)
+        box.addWidget(_hero(self.version))
+        box.addSpacing(20)
 
         card = QFrame()
         card.setObjectName("card")
         card_box = QVBoxLayout(card)
         card_box.setContentsMargins(16, 12, 16, 12)
-        card_box.setSpacing(8)
+        card_box.setSpacing(10)
 
         where = QHBoxLayout()
         where.setSpacing(8)
         label = QLabel("安装位置")
         label.setObjectName("section")
-        label.setFixedWidth(56)
         where.addWidget(label)
-        self.location_label = QLabel()
+        self.location_label = _ElidedLabel()
         self.location_label.setObjectName("path")
         self.location_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.location_label.setSizePolicy(QSizePolicy.Expanding,
                                           QSizePolicy.Preferred)
         where.addWidget(self.location_label, 1)
         change = QPushButton("更改")
-        change.setObjectName("plain")
-        change.setFixedHeight(22)
+        change.setObjectName("link")
         change.clicked.connect(self._browse)
         where.addWidget(change)
         card_box.addLayout(where)
         card_box.addWidget(_rule())
 
-        self.scope_group = QButtonGroup(page)
-        self.user_radio = QRadioButton("仅为我安装")
-        self.machine_radio = QRadioButton("为所有用户安装")
-        self.machine_radio.setEnabled(system.is_admin())
-        if not system.is_admin():
-            self.machine_radio.setToolTip("需要以管理员身份运行安装程序")
-        chosen = (self.machine_radio if preset_scope == "machine"
-                  and system.is_admin() else self.user_radio)
-        chosen.setChecked(True)
-        self.scope_group.addButton(self.user_radio)
-        self.scope_group.addButton(self.machine_radio)
-        card_box.addWidget(self.user_radio)
-        card_box.addWidget(self.machine_radio)
-        card_box.addWidget(_rule())
-
         self.shortcut_check = QCheckBox("创建桌面与开始菜单快捷方式")
         self.shortcut_check.setChecked(True)
         card_box.addWidget(self.shortcut_check)
-        # Off by default: importing a root CA lets whoever holds its private key
-        # sign anything this machine trusts, so the installer must not decide that
-        # on the operator us behalf.  Tick it only on machines you control.
-        self.cert_check = QCheckBox("登记发行者证书（仅限你控制的机器）")
-        self.cert_check.setChecked(False)
-        card_box.addWidget(self.cert_check)
         box.addWidget(card)
         box.addStretch(1)
 
-        self.user_radio.toggled.connect(self._sync_location)
         self._sync_location()
         return page
 
@@ -209,12 +262,12 @@ class InstallerWindow(MacFrame):
         self.progress_title.setObjectName("hero")
         self.progress_title.setAlignment(Qt.AlignCenter)
         box.addWidget(self.progress_title)
-        box.addSpacing(10)
+        box.addSpacing(12)
         self.progress_text = QLabel("准备中…")
         self.progress_text.setObjectName("sub")
         self.progress_text.setAlignment(Qt.AlignCenter)
         box.addWidget(self.progress_text)
-        box.addSpacing(14)
+        box.addSpacing(16)
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setFixedWidth(300)
@@ -231,18 +284,24 @@ class InstallerWindow(MacFrame):
         page = Page()
         box = page.layout_box
         box.addStretch(1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(_CheckBadge(60))
+        row.addStretch(1)
+        box.addLayout(row)
+        box.addSpacing(16)
         title = QLabel("安装完成")
         title.setObjectName("hero")
         title.setAlignment(Qt.AlignCenter)
         box.addWidget(title)
-        box.addSpacing(10)
         self.done_text = QLabel("")
         self.done_text.setObjectName("sub")
         self.done_text.setAlignment(Qt.AlignCenter)
         self.done_text.setWordWrap(True)
+        self.done_text.hide()
         box.addWidget(self.done_text)
-        box.addSpacing(16)
-        self.launch_check = QCheckBox("立即启动 %s" % DISPLAY_NAME)
+        box.addSpacing(18)
+        self.launch_check = QCheckBox("立即启动 Alicat Manifold Vision")
         self.launch_check.setChecked(True)
         launch_row = QHBoxLayout()
         launch_row.addStretch(1)
@@ -252,14 +311,10 @@ class InstallerWindow(MacFrame):
         box.addStretch(2)
         return page
 
-    def _current_scope(self):
-        return MACHINE_SCOPE if self.machine_radio.isChecked() else USER_SCOPE
-
     def _sync_location(self) -> None:
-        base = Path(self._custom_dir) if self._custom_dir else self._current_scope().default_dir
+        base = Path(self._custom_dir) if self._custom_dir else MACHINE_SCOPE.default_dir
         self._target = base
-        self.location_label.setText(_elide(str(base), 250))
-        self.location_label.setToolTip(str(base))
+        self.location_label.setFullText(str(base))
 
     def _browse(self) -> None:
         chosen = QFileDialog.getExistingDirectory(self, "选择安装位置",
@@ -276,16 +331,17 @@ class InstallerWindow(MacFrame):
 
     def _start_install(self) -> None:
         plan = actions.InstallPlan(
-            scope=self._current_scope(),
+            scope=MACHINE_SCOPE,
             target=self._target,
             desktop_shortcut=self.shortcut_check.isChecked(),
             start_menu_shortcut=self.shortcut_check.isChecked(),
-            trust_certificate=self.cert_check.isChecked(),
+            trust_certificate=False,
         )
         self.stack.setCurrentIndex(1)
         self.next_button.setEnabled(False)
         self.cancel_button.setEnabled(False)
-        self.set_title("正在安装")
+        self.next_button.hide()
+        self.cancel_button.hide()
         self._worker = Worker(actions.install, plan)
         self._worker.progress.connect(self._on_progress)
         self._worker.finished.connect(self._on_finished)
@@ -300,13 +356,16 @@ class InstallerWindow(MacFrame):
         self.result = result
         self.progress_bar.setValue(100)
         self.stack.setCurrentIndex(2)
-        self.set_title("安装完成")
         warnings = result.get("warnings") or []
-        self.done_text.setText("\n".join(warnings) if warnings
-                               else str(result.get("target", "")))
+        if warnings:
+            self.done_text.setText("\n".join(warnings))
+            self.done_text.show()
+        else:
+            self.done_text.hide()
         self.cancel_button.hide()
         self.next_button.setText("完成")
         self.next_button.setEnabled(True)
+        self.next_button.show()
 
     def _on_failed(self, message: str) -> None:
         self.stack.setCurrentIndex(1)
@@ -315,6 +374,7 @@ class InstallerWindow(MacFrame):
         self.progress_bar.setValue(0)
         self.cancel_button.setEnabled(True)
         self.cancel_button.setText("关闭")
+        self.cancel_button.show()
         self.next_button.hide()
 
     def _finish(self) -> None:
@@ -327,7 +387,7 @@ class InstallerWindow(MacFrame):
             subprocess.Popen([str(target / actions.EXE_NAME)], cwd=str(target))
 
 
-def launch_installer(version: str, preset_scope: str = "user") -> int:
+def launch_installer(version: str, preset_scope: str = "machine") -> int:
     from PySide6.QtWidgets import QApplication
 
     app = QApplication.instance() or QApplication([])

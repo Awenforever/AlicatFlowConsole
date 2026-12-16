@@ -25,6 +25,7 @@ BUILD = ROOT / "build-installer"
 PYTHON = str(ROOT / ".venv" / "Scripts" / "python.exe")
 UNINSTALLER = APP / "AlicatFlowConsole-uninstall.exe"
 ICON = ROOT / "assets" / "alicat.ico"
+CHECK = ROOT / "assets" / "check.png"
 
 COMMON_EXCLUDES = ("'PIL','numpy','scipy','matplotlib','pandas','tkinter','pytest',"
                    "'alicat_console'")
@@ -84,7 +85,7 @@ def spec_for(name: str, entry: Path, datas: list, console: bool) -> str:
         "          debug=False, bootloader_ignore_signals=False, strip=False, upx=True,",
         "          console=%s, disable_windowed_traceback=False, argv_emulation=False,"
         "          target_arch=None, codesign_identity=None, entitlements_file=None,"
-        "          icon=%s)" % ("True" if console else "False", icons),
+        "          uac_admin=True, icon=%s)" % ("True" if console else "False", icons),
         "",
     ])
 
@@ -122,7 +123,9 @@ def build_setup(version: str, payload: Path, console: bool) -> Path:
     name = "AlicatFlowConsole-Setup-%s" % version
     spec = BUILD / "setup.spec"
     spec.write_text(spec_for(name, entry,
-                             [(payload, "."), (version_file, ".")], console),
+                             [(payload, "."), (version_file, "."),
+                              (ICON, "installer-assets"),
+                              (CHECK, "installer-assets")], console),
                     encoding="utf-8")
     run([PYTHON, "-m", "PyInstaller", "--noconfirm", "--clean",
          "--distpath", str(OUT), "--workpath", str(BUILD / "setup-work"), str(spec)])

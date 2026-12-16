@@ -8,7 +8,7 @@ is the same look (frameless rounded card, one red dot, draggable header) in
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
                                QVBoxLayout, QWidget)
 
@@ -16,7 +16,7 @@ RADIUS = 13
 
 
 class MacFrame(QWidget):
-    """Frameless rounded window with a draggable title bar."""
+    """Frameless rounded window with a draggable title bar (no title text)."""
 
     def __init__(self, title: str, width: int = 560, height: int = 460):
         super().__init__(None)
@@ -54,25 +54,16 @@ class MacFrame(QWidget):
         self.dot.setFixedSize(11, 11)
         self.dot.setStyleSheet("background:#FF5F57; border-radius:5px;")
         header_layout.addWidget(self.dot)
-
-        self.title_label = QLabel(title)
-        title_font = QFont()
-        title_font.setPixelSize(12)
-        title_font.setWeight(QFont.Medium)
-        self.title_label.setFont(title_font)
-        self.title_label.setStyleSheet("color:#98A2B3;")
-        header_layout.addWidget(self.title_label)
         header_layout.addStretch(1)
         inner.addWidget(header)
 
         self.body = QWidget()
         self.body_layout = QVBoxLayout(self.body)
-        self.body_layout.setContentsMargins(30, 2, 30, 22)
+        self.body_layout.setContentsMargins(32, 0, 32, 24)
         self.body_layout.setSpacing(0)
         inner.addWidget(self.body, 1)
 
     def set_title(self, text: str) -> None:
-        self.title_label.setText(text)
         self.setWindowTitle(text)
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
@@ -86,11 +77,15 @@ class MacFrame(QWidget):
         if event.button() == Qt.LeftButton and event.position().y() < 56:
             self._drag_offset = (event.globalPosition().toPoint()
                                  - self.frameGeometry().topLeft())
+            event.accept()
+            return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt API
         if self._drag_offset is not None and event.buttons() & Qt.LeftButton:
             self.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+            return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
@@ -108,38 +103,34 @@ class Page(QWidget):
         self.layout_box.setSpacing(0)
 
 
+# @CHECK@ is replaced with a file URL to the bundled white tick.
 BODY_QSS = """
 QWidget { font-family: 'Segoe UI', 'Microsoft YaHei UI'; }
-QLabel { color: #475467; font-size: 12.5px; background: transparent; }
-QLabel#hero { color: #101828; font-size: 21px; font-weight: 700; }
-QLabel#sub { color: #98A2B3; font-size: 11.5px; }
-QLabel#section { color: #98A2B3; font-size: 10.5px; font-weight: 600; }
-QLabel#path { color: #344054; font-size: 12px; }
-QLabel#hint { color: #98A2B3; font-size: 11px; }
-QRadioButton, QCheckBox { color: #344054; font-size: 12.5px; spacing: 9px;
-                          background: transparent; }
-QRadioButton { padding: 3px 0px; }
-QCheckBox { padding: 3px 0px; spacing: 7px; }
-QCheckBox::indicator { width: 13px; height: 13px; border-radius: 3px;
+QLabel { color: #475467; font-size: 13px; background: transparent; }
+QLabel#hero { color: #101828; font-size: 22px; font-weight: 700; }
+QLabel#version { color: #98A2B3; font-size: 12px; font-weight: 500; }
+QLabel#sub { color: #98A2B3; font-size: 12px; }
+QLabel#section { color: #667085; font-size: 13px; font-weight: 500; }
+QLabel#path { color: #344054; font-size: 13px; }
+QLabel#hint { color: #98A2B3; font-size: 12px; }
+QCheckBox { color: #344054; font-size: 13px; spacing: 8px;
+            background: transparent; padding: 3px 0px; }
+QCheckBox::indicator { width: 16px; height: 16px; border-radius: 4px;
                        border: 1px solid #C7CED9; background: #FFFFFF; }
 QCheckBox::indicator:hover { border-color: #98A2B3; }
-/* Styling the indicator replaces the Fusion tick, so the fill carries */
-/* the checked state. */
-QCheckBox::indicator:checked { background: #316CF4; border-color: #316CF4; }
-QRadioButton::indicator { width: 13px; height: 13px; border-radius: 7px;
-                          border: 1px solid #C7CED9; background: #FFFFFF; }
-QRadioButton::indicator:hover { border-color: #98A2B3; }
-QRadioButton::indicator:checked { border: 4px solid #316CF4;
-                                background: #FFFFFF; }
-QPushButton { background: transparent; border: none; padding: 6px 14px;
-              font-size: 12.5px; color: #316CF4; border-radius: 6px; }
+QCheckBox::indicator:checked { background: #316CF4; border-color: #316CF4;
+                              image: url(@CHECK@); }
+QPushButton { background: transparent; border: none; padding: 7px 16px;
+              font-size: 13px; font-weight: 500; color: #316CF4; border-radius: 7px; }
 QPushButton:hover { background: #F2F4F7; }
 QPushButton#primary { background: #316CF4; color: #FFFFFF; font-weight: 600;
-                      padding: 7px 22px; border-radius: 7px; }
+                      padding: 8px 26px; border-radius: 8px; }
 QPushButton#primary:hover { background: #245FD8; }
 QPushButton#primary:disabled { background: #C7D7FB; }
-QPushButton#plain { color: #667085; }
+QPushButton#plain { color: #667085; font-weight: 400; }
 QPushButton#plain:hover { background: #F2F4F7; }
+QPushButton#link { color: #316CF4; font-weight: 500; padding: 2px 6px; }
+QPushButton#link:hover { background: #F2F4F7; }
 QFrame#card { background: #F8FAFC; border: 1px solid #EEF2F6;
               border-radius: 10px; }
 QProgressBar { border: none; border-radius: 3px; background: #EEF2F6;

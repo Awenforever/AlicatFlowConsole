@@ -35,19 +35,29 @@ Get-ChildItem Cert:\CurrentUser\Root, Cert:\CurrentUser\TrustedPublisher |
 | `dist/installer/AlicatFlowConsole-Setup-0.4.0.exe` | 单文件安装器（内嵌完整程序），已签名 |
 | 程序目录内 `AlicatFlowConsole-uninstall.exe` | 随程序一起装出的卸载器（8 MB，不依赖 Qt） |
 
-安装器界面为自绘 macOS 风格向导：居中图标、产品名与版本、一块设置卡片、右下「取消 / 安装」。
+安装器界面为自绘 macOS 风格向导（2026-12-16 用户 review 后重排）：
+
+- 顶栏只保留红点，不显示标题文字；
+- 居中显示 logo（取 `assets/alicat.ico` 最大帧 256px，按屏幕 DPR 缩放，不糊）、产品名与紧随其后的灰色小字 `v0.4.0`（不再单列「版本」一行）；
+- 设置卡片只有一行安装位置（`C:\Program Files\Alicat Manifold Vision` + 蓝色链接式「更改」按钮，无固定高度、不截字）和一个勾选框「创建桌面与开始菜单快捷方式」；路径标签自适应宽度，只有真的放不下才中间省略，悬停看全路径；
+- 正文、安装位置、按钮、勾选框统一 13px；勾选框为实心蓝底白勾（`assets/check.png`），未选为白底描边；
+- 进度页隐藏页脚按钮；完成页为蓝色圆形白勾 + 「安装完成」+ 勾选框「立即启动 Alicat Manifold Vision」（默认勾选，勾上后点「完成」即启动并关闭向导）+ 右下「完成」；不显示路径、没有副标题。
+
+真桌面截图（valentines session 1，2026-12-16）：[`2026-12-16-installer-welcome.png`](evidence/2026-12-16-installer-welcome.png)、[`2026-12-16-installer-done.png`](evidence/2026-12-16-installer-done.png)。
 
 ## 安装器做了什么
 
 1. 把内嵌的 `payload.zip` 解压到安装目录；
 2. 在安装目录写 `data-path.txt`，程序据此把配置与日志写到可写位置；
 3. 创建桌面与开始菜单快捷方式（桌面路径从 `User Shell Folders` 读取，支持重定向到 D: 盘）；
-4. 向 `HKCU/HKLM\...\Uninstall\AlicatFlowConsole` 写入「应用和功能」条目；
-5. 导入发行者证书：根证书进 `Root`，签名证书进 `TrustedPublisher`（**默认不勾选**，见下）；
+4. 向 `HKLM\...\Uninstall\AlicatFlowConsole` 写入机器级「应用和功能」条目；
+5. 不再导入证书：界面没有「登记发行者证书」选项，`trust_certificate=False`；
 6. 以上步骤都能被卸载器逆序撤销。
 
-安装目录使用产品名：用户级 `%LOCALAPPDATA%\Programs\Alicat Manifold Vision`，
-机器级 `C:\Program Files\Alicat Manifold Vision`。
+安装目录使用产品名，界面固定为机器级（所有用户，不再显示「仅为我安装 / 为所有用户安装」选择）：
+`C:\Program Files\Alicat Manifold Vision`；快捷方式写入公共桌面（`C:\Users\Public\Desktop`）与公共开始菜单。
+`setup.exe` 与 `AlicatFlowConsole-uninstall.exe` 的 manifest 均为 `requireAdministrator`，双击即弹 UAC。
+`--silent` 仍保留 `--scope user|machine`（默认 user）与 `--no-cert`（默认仍尝试导入证书）用于自动化。
 
 ## 「未知发布者」与证书
 
@@ -71,15 +81,14 @@ Alicat Lab Root CA（CA=true，不带 EKU）        -> 导入 Root 存储
 
 后者不会让安装失败：安装器把原因写进 `warnings` 并在完成页显示，其余步骤照常完成。
 
-### 证书选项默认不勾选（2026-12-09 决定）
+### 界面不提供证书登记（2026-12-16 决定）
 
-勾选框文案是「登记发行者证书（仅限你控制的机器）」，默认关闭。
+2026-12-09 曾采用「登记发行者证书（仅限你控制的机器）」默认不勾选；2026-12-16 用户 review 真桌面截图后决定：
+安装向导不再显示该选项，GUI 不导入任何证书（根证书与 TrustedPublisher 均不动）。
 
-理由：导入根证书等于让那台机器无条件信任持有对应私钥的人所签的一切。这是安全决策，不该由安装器替操作者默默做出，尤其当安装包会交给别人时。
+代价：以机器级（所有用户）安装到 Program Files 时，UAC 会显示「未知发布者」，除非目标机器已提前信任该发行者证书。这是可见但无害的一次提示，比在一台你不控制的机器上永久写入一个受信任根更轻。
 
-代价：不勾选时，以「为所有用户安装」触发的 UAC 会显示「未知发布者」。这是可见但无害的一次提示，比在一台你不控制的机器上永久写入一个受信任根更轻。
-
-在你自己的台架机上勾上它即可获得 `CN=Alicat Lab` 的发行者显示（2026-12-08 已在 session 1 实测 Valid）。
+需要发行者显示时，可在受控台架机上用 `--silent` 安装（历史行为仍会尝试导入）或按证书章节另行处理。
 
 ## 证书在有桌面的会话里确实能装（实测）
 
@@ -111,7 +120,7 @@ Alicat Lab Root CA（CA=true，不带 EKU）        -> 导入 Root 存储
 | 弹窗 | 长什么样 | 触发条件 | 签名能消掉吗 |
 |---|---|---|---|
 | **A. 打开文件 - 安全警告** | 标题是「打开文件 - 安全警告」，有一行「发送方」，问「你确定要运行此软件吗」 | 文件带 **Mark-of-the-Web**（NTFS 数据流 `Zone.Identifier`），即 Windows 认为它「来自 Internet」 | **不能。** 签名只把「发行商」那一行从「未知发布者」变成 `Alicat Lab`，弹窗本身照旧 |
-| **B. UAC 提权提示** | 盾牌图标，问「是否允许此应用对你的设备进行更改」 | 以「为所有用户安装」装到 Program Files，需要提权 | 能。导入根证书后发行商显示 `Alicat Lab` 而不是「未知发布者」 |
+| **B. UAC 提权提示** | 盾牌图标，问「是否允许此应用对你的设备进行更改」 | 安装器固定为所有用户安装到 Program Files（manifest requireAdministrator），需要提权 | 能。目标机器已导入根证书后发行商显示 `Alicat Lab` 而不是「未知发布者」 |
 
 **关键**：A 的唯一开关是那个数据流，不是签名。哪怕买 DigiCert 商业证书，A 照样弹，只是「发行商」显示真实公司名。
 

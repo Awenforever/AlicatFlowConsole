@@ -54,7 +54,7 @@ def run_install(args: argparse.Namespace) -> int:
 
     from .ui import launch_installer
 
-    return launch_installer(_version(), args.scope)
+    return launch_installer(_version(), args.scope or "machine")
 
 
 def run_uninstall(args: argparse.Namespace) -> int:
@@ -113,7 +113,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.uninstall:
         return run_uninstall(args)
 
-    args.scope = args.scope or "user"
+    if args.silent:
+        args.scope = args.scope or "user"
     return run_install(args)
 
 
