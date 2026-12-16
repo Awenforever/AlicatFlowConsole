@@ -5,9 +5,11 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtGui import (QColor, QImage, QImageReader, QPainter, QPainterPath,
-                         QPen, QPixmap)
+import math
+
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import (QBrush, QColor, QImage, QImageReader, QLinearGradient,
+                         QPainter, QPen, QPixmap, QPolygonF)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame,
                                QHBoxLayout, QLabel, QProgressBar, QPushButton,
                                QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
@@ -131,29 +133,41 @@ def _rule() -> QFrame:
     return line
 
 
-class _CheckBadge(QWidget):
-    """A crisp, scalable success mark for the done page."""
+class _SparkBadge(QWidget):
+    """A blue-squircle sparkle for the all-ready page (crisp at any DPI)."""
 
-    def __init__(self, size: int = 60):
+    def __init__(self, size: int = 64):
         super().__init__()
         self.setFixedSize(size, size)
+
+    @staticmethod
+    def _star(cx: float, cy: float, outer: float, inner: float) -> QPolygonF:
+        polygon = QPolygonF()
+        for index in range(8):
+            angle = math.radians(-90 + index * 45)
+            radius = outer if index % 2 == 0 else inner
+            polygon.append(QPointF(cx + radius * math.cos(angle),
+                                   cy + radius * math.sin(angle)))
+        return polygon
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         w = self.width()
+        tile = QRectF(0, 0, w, w)
+        gradient = QLinearGradient(0, 0, 0, w)
+        gradient.setColorAt(0.0, QColor("#5B8CFF"))
+        gradient.setColorAt(1.0, QColor("#316CF4"))
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#316CF4"))
-        painter.drawEllipse(0, 0, w, w)
-        pen = QPen(QColor("#FFFFFF"), max(2.0, w * 0.09))
-        pen.setCapStyle(Qt.RoundCap)
-        pen.setJoinStyle(Qt.RoundJoin)
-        painter.setPen(pen)
-        path = QPainterPath()
-        path.moveTo(w * 0.29, w * 0.52)
-        path.lineTo(w * 0.44, w * 0.67)
-        path.lineTo(w * 0.72, w * 0.36)
-        painter.drawPath(path)
+        painter.setBrush(QBrush(gradient))
+        painter.drawRoundedRect(tile, w * 0.28, w * 0.28)
+        painter.setPen(QPen(QColor("#FFFFFF"), max(1.5, w * 0.045),
+                            Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.setBrush(QColor("#FFFFFF"))
+        painter.drawPolygon(self._star(w * 0.47, w * 0.54, w * 0.27, w * 0.095))
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(255, 255, 255, 230))
+        painter.drawPolygon(self._star(w * 0.76, w * 0.24, w * 0.095, w * 0.036))
         painter.end()
 
 
@@ -286,11 +300,11 @@ class InstallerWindow(MacFrame):
         box.addStretch(1)
         row = QHBoxLayout()
         row.addStretch(1)
-        row.addWidget(_CheckBadge(60))
+        row.addWidget(_SparkBadge(64))
         row.addStretch(1)
         box.addLayout(row)
         box.addSpacing(16)
-        title = QLabel("安装完成")
+        title = QLabel("一切就绪")
         title.setObjectName("hero")
         title.setAlignment(Qt.AlignCenter)
         box.addWidget(title)

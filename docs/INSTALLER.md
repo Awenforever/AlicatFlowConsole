@@ -41,7 +41,7 @@ Get-ChildItem Cert:\CurrentUser\Root, Cert:\CurrentUser\TrustedPublisher |
 - 居中显示 logo（取 `assets/alicat.ico` 最大帧 256px，按屏幕 DPR 缩放，不糊）、产品名与紧随其后的灰色小字 `v0.4.0`（不再单列「版本」一行）；
 - 设置卡片只有一行安装位置（`C:\Program Files\Alicat Manifold Vision` + 蓝色链接式「更改」按钮，无固定高度、不截字）和一个勾选框「创建桌面与开始菜单快捷方式」；路径标签自适应宽度，只有真的放不下才中间省略，悬停看全路径；
 - 正文、安装位置、按钮、勾选框统一 13px；勾选框为实心蓝底白勾（`assets/check.png`），未选为白底描边；
-- 进度页隐藏页脚按钮；完成页为蓝色圆形白勾 + 「安装完成」+ 勾选框「立即启动 Alicat Manifold Vision」（默认勾选，勾上后点「完成」即启动并关闭向导）+ 右下「完成」；不显示路径、没有副标题。
+- 进度页隐藏页脚按钮；完成页为蓝色渐变圆角徽章内嵌白色四角星 + 「一切就绪」+ 勾选框「立即启动 Alicat Manifold Vision」（默认勾选，勾上后点「完成」即启动并关闭向导）+ 右下「完成」；不显示路径、没有副标题。
 
 真桌面截图（valentines session 1，2026-12-16）：[`2026-12-16-installer-welcome.png`](evidence/2026-12-16-installer-welcome.png)、[`2026-12-16-installer-done.png`](evidence/2026-12-16-installer-done.png)。
 
