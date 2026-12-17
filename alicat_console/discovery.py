@@ -14,8 +14,9 @@ from PySide6.QtCore import QThread, Signal
 
 from .models import AppConfig, PortConfig
 from .protocol import (
-    build_control_variable, build_firmware, build_manufacturer,
-    build_setpoint_query, infer_setpoint_decimals, parse_frame,
+    build_control_variable, build_data_frame_query, build_firmware,
+    build_manufacturer, build_setpoint_query, data_table_unit,
+    infer_setpoint_decimals, parse_frame,
 )
 from .transport import SerialTransport, list_serial_port_info
 
@@ -111,6 +112,18 @@ def _candidate_bauds(cfg: AppConfig, port: str) -> list[int]:
     return chosen
 
 
+def _data_table_unit(transport: SerialTransport, unit_id: str) -> str:
+    """Engineering unit from a device's ??D* table; "" when unavailable."""
+    try:
+        rows = transport.transact_lines(
+            build_data_frame_query(unit_id), timeout_ms=1200,
+            max_lines=44, quiet_ms=260)
+        fallback = data_table_unit(rows, "mass")
+    except Exception:
+        return ""
+    return "" if not fallback or fallback == "_" else fallback
+
+
 def _probe_port(transport: SerialTransport, port: str, description: str,
                 result: "DiscoveryResult", stopped: Callable[[], bool],
                 progress: Callable[[str], None] | None) -> int:
@@ -134,6 +147,11 @@ def _probe_port(transport: SerialTransport, port: str, description: str,
         # device table or the operator (see parse_ls_tail).
         _format_code, unit_text = parse_ls_tail(
             info_raw.get("setpoint", ""))
+        if not unit_text:
+            # GP07 firmware does not answer LS; its ??D* table still reports
+            # the engineering unit of the mass-flow row, the same fallback the
+            # engine uses when polling such a unit.
+            unit_text = _data_table_unit(transport, letter)
         full_scale = None
         result.devices.append(DiscoveredDevice(
             port=port,

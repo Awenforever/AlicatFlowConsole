@@ -588,6 +588,15 @@ class MainWindow(QMainWindow):
         self._closing = False
         self.worker: EngineWorker | None = None
         self._accept_worker_signals = True
+        # Profile fingerprint the running daemon was started with.
+        self._daemon_config_fp = None
+        if getattr(cfg, "io_daemon", False):
+            try:
+                from ..daemon_boot import config_fingerprint as _cfg_fp
+
+                self._daemon_config_fp = _cfg_fp(cfg)
+            except Exception:
+                self._daemon_config_fp = None
         self.workbook: WorkbookData | None = None
         self.conditions: list[Condition] = []
         self.current_index = 0
@@ -3219,6 +3228,50 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # connection / worker
     # ------------------------------------------------------------------
+    def _prepare_daemon_for_connect(self) -> None:
+        """Make sure alicatd serves *this* profile before the worker dials in.
+
+        The daemon reads its profile once at start-up.  After a scan apply (or
+        any settings change) the window has new ports and devices in memory and
+        on disk, while the daemon process still holds the old ones; the window
+        then kept showing 未连接 and retried the old buses forever.  Remember a
+        fingerprint of the profile the daemon was started with and restart the
+        daemon when the profile has changed since.
+        """
+        if (not getattr(self.cfg, "io_daemon", False) or self.demo
+                or QApplication.platformName() in ("offscreen", "minimal")):
+            return
+        from ..daemon_boot import config_fingerprint, ensure_daemon, restart_daemon
+
+        fingerprint = config_fingerprint(self.cfg)
+        changed = (self._daemon_config_fp is not None
+                   and fingerprint != self._daemon_config_fp)
+        if changed:
+            # The fresh daemon reads the profile from disk: flush pending saves first.
+            self._flush_config()
+            ok = restart_daemon(
+                self.cfg,
+                log=lambda message: self._append_log(
+                    "WARN" if "回退" in message else "INFO", message))
+            if ok:
+                self._append_log("INFO", "配置已变更：守护进程已按新配置重启。")
+        else:
+            ok = ensure_daemon(
+                self.cfg,
+                log=lambda message: self._append_log(
+                    "WARN" if "回退" in message else "INFO", message))
+        if not ok:
+            self.cfg.io_daemon = False
+            self._daemon_config_fp = None
+            return
+        self._daemon_config_fp = fingerprint
+        if not changed:
+            from PySide6.QtCore import QTimer as _QTimer
+
+            _QTimer.singleShot(
+                800, lambda: self.show_toast(
+                    "守护进程已就绪；扫描设备后由界面接管", "info", 12000))
+
     def connect_clicked(self) -> None:
         # No manual connect/disconnect button: this is the startup, scan and
         # config-change entry point.  The worker owns reconnection retries.
@@ -3230,21 +3283,7 @@ class MainWindow(QMainWindow):
             return
         if self.worker:
             self.stop_worker()
-        if (getattr(self.cfg, "io_daemon", False) and not self.demo
-                and QApplication.platformName() not in ("offscreen", "minimal")):
-            from ..daemon_boot import ensure_daemon
-            ok = ensure_daemon(
-                self.cfg,
-                log=lambda message: self._append_log(
-                    "WARN" if "回退" in message else "INFO", message))
-            if not ok:
-                self.cfg.io_daemon = False
-            else:
-                from PySide6.QtCore import QTimer as _QTimer
-
-                _QTimer.singleShot(
-                    800, lambda: self.show_toast(
-                        "守护进程已就绪；扫描设备后由界面接管", "info", 12000))
+        self._prepare_daemon_for_connect()
         self._accept_worker_signals = True
         self.worker = EngineWorker(
             self.cfg, self.session, demo=self.demo, read_only=self.read_only
@@ -4049,11 +4088,24 @@ class MainWindow(QMainWindow):
             new_ports.append(existing)
             return existing
 
+        def same_gas(left: str, right: str) -> bool:
+            a = (left or "").strip().upper()
+            b = (right or "").strip().upper()
+            return not a or not b or a == b
+
         for item in discovered:
             port_cfg = port_for(item.port)
+            scanned_gas = (item.gas or "").strip()
+            scanned_unit = (getattr(item, "unit", "") or "").strip().upper()
+            # Only an existing device with the same unit id AND the same gas
+            # is the same instrument.  A factory placeholder that happened to
+            # use the same letter (default profile: A=CH4) must not donate its
+            # label, unit and range to a real He meter: that is how a card
+            # ended up titled CH4 主流量 (500 SCCM) while reading He in SLPM.
             match = next(
                 (d for d in old_devices
                  if d.unit_id.upper() == item.unit_id.upper()
+                 and same_gas(d.gas, scanned_gas)
                  and (not d.port_id or d.port_id == port_cfg.id)),
                 None,
             )
@@ -4061,15 +4113,28 @@ class MainWindow(QMainWindow):
                 match = next(
                     (d for d in old_devices
                      if d.unit_id.upper() == item.unit_id.upper()
+                     and same_gas(d.gas, scanned_gas)
                      and d.id not in {x.id for x in new_devices}),
                     None,
                 )
             if match is not None:
+                old_unit = (match.unit or "").strip().upper()
                 match.port_id = port_cfg.id
                 match.gas = item.gas or match.gas
                 if (match.role or "unknown").lower() == "unknown":
                     match.role = infer_role(match.gas)
                 match.decimals = int(getattr(item, "decimals", match.decimals))
+                # A unit change means a different instrument on this letter:
+                # the confirmed range belonged to the old one.  Drop it and
+                # make the operator confirm the new unit/range before writes.
+                if scanned_unit and scanned_unit != old_unit:
+                    match.unit = scanned_unit
+                    match.full_scale = 0.0
+                    match.max_setpoint = 0.0
+                    match.label = (f"{match.gas or 'Alicat'} {match.unit_id} · "
+                                   f"{port_cfg.port or 'demo'}")
+                    match.notes = ("扫描更新；单位已变化，必须先确认满量程/单位，"
+                                   "未确认前禁止应用")
                 match.enabled = True
                 device = match
             else:

@@ -148,8 +148,9 @@ def _rpc(host: str, port: int, request: dict, timeout: float = 3.0) -> dict:
 def stop_daemon(cfg, log=None, wait_s: float = 6.0) -> bool:
     """Safely stop a running daemon: zero/hold devices, then exit it.
 
-    Called only on a normal window exit.  A crash path never reaches this, so
-    the daemon keeps running and applies the crash policy by itself.
+    Called on a normal window exit and before a config-change restart
+    (restart_daemon).  A crash path never reaches this, so the daemon keeps
+    running and applies the crash policy by itself.
     """
     host = str(getattr(cfg, "io_daemon_host", "127.0.0.1") or "127.0.0.1")
     port = int(getattr(cfg, "io_daemon_port", 8767) or 8767)
@@ -171,3 +172,36 @@ def stop_daemon(cfg, log=None, wait_s: float = 6.0) -> bool:
     if log:
         log("守护进程未在限定时间内退出。")
     return False
+
+
+def config_fingerprint(cfg) -> str:
+    """Stable digest of the ports and devices a daemon serves for a profile."""
+    import dataclasses
+    import hashlib
+    import json
+
+    payload = {
+        "ports": [dataclasses.asdict(p) for p in getattr(cfg, "ports", []) or []],
+        "devices": [dataclasses.asdict(d)
+                    for d in getattr(cfg, "devices", []) or []],
+    }
+    blob = json.dumps(payload, sort_keys=True, default=str, ensure_ascii=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def restart_daemon(cfg, log=None, wait_s: float = 6.0,
+                   config_path=None) -> bool:
+    """Stop a daemon that holds an old profile, then start one for this config.
+
+    The stop goes through the normal shutdown request, so the daemon performs
+    its safe-stop policy before exiting.  Called after the device/port set was
+    changed (scan apply, settings) and the window is about to reconnect.
+    """
+    host = str(getattr(cfg, "io_daemon_host", "127.0.0.1") or "127.0.0.1")
+    port = int(getattr(cfg, "io_daemon_port", 8767) or 8767)
+    if daemon_reachable(host, port):
+        if not stop_daemon(cfg, log=log, wait_s=wait_s):
+            if log:
+                log("旧守护进程未能停止；本次回退为窗口直连串口。")
+            return False
+    return ensure_daemon(cfg, log=log, wait_s=wait_s, config_path=config_path)

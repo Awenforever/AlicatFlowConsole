@@ -92,6 +92,8 @@ class IoDaemon:
         self._server: socket.socket | None = None
         self._rpc_server: socket.socket | None = None
         self._rpc_client: socket.socket | None = None
+        # Every accepted RPC connection, including short liveness probes.
+        self._rpc_conns: set[socket.socket] = set()
         self._engine_lock = threading.RLock()
         self._rpc_busy = False
         self.rpc_port = 0
@@ -133,13 +135,16 @@ class IoDaemon:
         with self._lock:
             client = self._client
             self._client = None
+            rpc_conns = list(self._rpc_conns)
+            self._rpc_conns.clear()
+            self._rpc_client = None
         if client is not None:
             with contextlib.suppress(OSError):
                 client.close()
         if self._server is not None:
             with contextlib.suppress(OSError):
                 self._server.close()
-        for sock in (self._rpc_server, self._rpc_client):
+        for sock in [self._rpc_server, *rpc_conns]:
             if sock is not None:
                 with contextlib.suppress(OSError):
                     sock.close()
@@ -180,7 +185,9 @@ class IoDaemon:
                 conn, _ = self._rpc_server.accept()
             except OSError:
                 return
-            self._rpc_client = conn
+            with self._lock:
+                self._rpc_client = conn
+                self._rpc_conns.add(conn)
             threading.Thread(target=self._rpc_session, args=(conn,),
                              name="alicatd-rpc-client", daemon=True).start()
 
@@ -205,8 +212,14 @@ class IoDaemon:
             pass
         finally:
             with self._lock:
+                # A short-lived liveness probe opens and closes a TCP
+                # connection on this port; it must not erase the reference to
+                # a real client that is still connected.  Losing that
+                # reference made the poll loop think the window had died and
+                # fire safe-stop every 200 ms while polling never stopped.
+                self._rpc_conns.discard(conn)
                 if self._rpc_client is conn:
-                    self._rpc_client = None
+                    self._rpc_client = next(iter(self._rpc_conns), None)
             with contextlib.suppress(OSError):
                 conn.close()
 
@@ -410,7 +423,7 @@ class IoDaemon:
     def _watch_client(self) -> None:
         with self._lock:
             has_client = (self._client is not None
-                          or self._rpc_client is not None)
+                          or bool(self._rpc_conns))
             seen = self._client_seen
         if has_client:
             self._had_client = True
