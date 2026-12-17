@@ -1,0 +1,65 @@
+{
+  "app": "AlicatFlowConsole",
+  "mode": "link-watch",
+  "time": "2026-12-17T18:30:00",
+  "config": "C:\\AlicatRig\\config-ustc-wmw-20261216.json",
+  "seconds": 900,
+  "events": [
+    {
+      "t": 0.5,
+      "at": "2026-12-17T18:30:01",
+      "device": "air_e",
+      "online": false,
+      "error": "命令 'E' 失败：等待响应超时（0.45s）"
+    },
+    {
+      "t": 0.5,
+      "at": "2026-12-17T18:30:01",
+      "device": "ch4_b",
+      "online": true,
+      "error": ""
+    },
+    {
+      "t": 85.2,
+      "at": "2026-12-17T18:31:26",
+      "device": "ch4_b",
+      "online": false,
+      "error": "命令 'B' 失败：等待响应超时（0.45s）"
+    },
+    {
+      "t": 340.3,
+      "at": "2026-12-17T18:35:41",
+      "device": "ch4_b",
+      "online": true,
+      "error": ""
+    }
+  ],
+  "reopens": [
+    {
+      "t": 86.8,
+      "at": "2026-12-17T18:31:27",
+      "ok": true
+    },
+    {
+      "t": 89.7,
+      "at": "2026-12-17T18:31:30",
+      "ok": true
+    },
+    {
+      "t": 92.5,
+      "at": "2026-12-17T18:31:33",
+      "ok": true
+    }
+  ],
+  "finished": true,
+  "connected": true,
+  "initial": {
+    "air_e": false,
+    "ch4_b": true
+  },
+  "recovered": [
+    "ch4_b"
+  ],
+  "ok": true,
+  "ended": "2026-12-17T18:45:01"
+}
