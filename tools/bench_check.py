@@ -84,9 +84,15 @@ def _write(result: dict, output: str | None) -> None:
     text = json.dumps(result, ensure_ascii=False, indent=2)
     print(text)
     if output:
+        import os
         from pathlib import Path
 
-        Path(output).write_text(text, encoding="utf-8")
+        # Atomic replace: link-watch persists after every edge, and a reader may
+        # copy the file while the watch is still running.
+        target = Path(output)
+        temp = target.with_name(target.name + ".tmp")
+        temp.write_text(text, encoding="utf-8")
+        os.replace(temp, target)
 
 
 def modbus_probe(config_file=None, output=None):
@@ -355,16 +361,50 @@ def modbus_tare_check(config_file=None, output=None):
     _write(result, output)
     return 0 if any(d.get("ok") for d in result["devices"]) else 2
 
+def _link_verdict(events: list[dict]) -> dict:
+    """Decide whether a watch saw a real drop and recovery.
+
+    A device only counts as recovered when it was first seen online, then went
+    offline, then answered again.  Two devices, one dead at start and the other
+    fine throughout, used to satisfy the old "any offline and any online" check
+    even though nothing was unplugged during the watch.
+    """
+    first_seen: dict[str, bool] = {}
+    ever_offline: set[str] = set()
+    recovered: set[str] = set()
+    for event in events:
+        device = event["device"]
+        online = bool(event["online"])
+        if device not in first_seen:
+            first_seen[device] = online
+        if online:
+            if device in ever_offline and first_seen[device]:
+                recovered.add(device)
+        else:
+            ever_offline.add(device)
+    return {"initial": first_seen, "recovered": sorted(recovered),
+            "ok": bool(recovered)}
+
+
 def link_watch(config_file=None, seconds=180, output=None):
-    """H6: keep one bus session alive and record every online/offline edge."""
+    """H6: keep one bus session alive and record every online/offline edge.
+
+    The result file is rewritten (atomically) after every edge so a watch that
+    is interrupted still leaves its evidence on disk.
+    """
     from alicat_console.config import config_path, load_config
     from alicat_console.bus import AlicatBus
+
+    def persist() -> None:
+        result.update(_link_verdict(result["events"]))
+        _write(result, output)
 
     cfg = load_config(config_file)
     result = {"app": "AlicatFlowConsole", "mode": "link-watch",
               "time": datetime.now().isoformat(timespec="seconds"),
               "config": str(config_file or config_path()),
-              "seconds": int(seconds), "events": [], "reopens": []}
+              "seconds": int(seconds), "events": [], "reopens": [],
+              "finished": False}
     bus = AlicatBus(cfg)
     ascii_ports = {p.id for p in cfg.ports
                    if getattr(p, "protocol", "ascii").lower() == "ascii"}
@@ -376,12 +416,14 @@ def link_watch(config_file=None, seconds=180, output=None):
     except Exception as exc:
         result["connected"] = False
         result["connect_error"] = str(exc)
+    persist()
     state: dict[str, bool] = {}
     started = time.monotonic()
     failures = 0
     reopens_done = 0
     while time.monotonic() - started < float(seconds):
         any_ok = False
+        changed = False
         for device in devices:
             ok = True
             error = ""
@@ -395,11 +437,13 @@ def link_watch(config_file=None, seconds=180, output=None):
                 state[device.id] = ok
                 result["events"].append({
                     "t": round(time.monotonic() - started, 1),
+                    "at": datetime.now().isoformat(timespec="seconds"),
                     "device": device.id, "online": ok, "error": error,
                 })
+                changed = True
         if not any_ok and devices:
             failures += 1
-            # Two consecutive dead rounds = the port is gone; reopen once.
+            # Two consecutive dead rounds = every port is gone; reopen once.
             if failures == 2 and reopens_done < 3:
                 reopens_done += 1
                 with contextlib.suppress(Exception):
@@ -408,19 +452,23 @@ def link_watch(config_file=None, seconds=180, output=None):
                     bus.connect()
                     result["reopens"].append({
                         "t": round(time.monotonic() - started, 1),
+                        "at": datetime.now().isoformat(timespec="seconds"),
                         "ok": True})
                 except Exception as exc:
                     result["reopens"].append({
                         "t": round(time.monotonic() - started, 1),
+                        "at": datetime.now().isoformat(timespec="seconds"),
                         "ok": False, "error": str(exc)[:200]})
                 failures = 0
+                changed = True
         else:
             failures = 0
+        if changed:
+            persist()
         time.sleep(0.2)
     with contextlib.suppress(Exception):
         bus.disconnect()
-    _write(result, output)
-    offline = [e for e in result["events"] if not e["online"]]
-    back = [e for e in result["events"] if e["online"]]
-    result["ok"] = bool(offline) and bool(back)
+    result["finished"] = True
+    result["ended"] = datetime.now().isoformat(timespec="seconds")
+    persist()
     return 0 if result["ok"] else 2
