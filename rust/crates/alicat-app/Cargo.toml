@@ -15,3 +15,6 @@ egui.workspace = true
 eframe.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
+[dev-dependencies]
+egui_kittest = { version = "=0.38.1", features = ["wgpu", "snapshot"] }

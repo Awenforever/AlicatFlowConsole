@@ -11,8 +11,8 @@
 | A1 | 配置 schema v1 全字段读写、未知字段保留、默认占位设备、`ui_scan_confirmed` | `alicat_console/models.py`、`config.py` | `test_config_writes`、`test_version_single_source` | `core::model/config` / P1 | 已移植（P1；含未知字段保留） |
 | A2 | 数据目录解析（`ALICAT_FLOW_CONSOLE_HOME` → `data-path.txt` → exe 旁 `AlicatFlowConsole-data` → TEMP）与原子保存 | `config.py` | `test_config_writes` | `core::config` / P1 | 已移植（P1；原子保存/环境覆盖/BOM 已测） |
 | A3 | 启动顺序、单实例锁、残留 `session.running` 恢复提示 | `app.py`、`session.py` | `test_startup_order`、`test_recovery_notice`、`test_lazy_imports` | `app::main` / P3–P4 | 待移植 |
-| A4 | 全部 CLI 参数名/默认值/互斥（`--demo`、`--daemon`、`--read-only`、`--config`、`--excel`、`--output` 等约 39 个） | `app.py` | `test_cli_modes` | `app::main` / P1–P5 | 部分（P1：`--gas-catalogue`/`--port-report`/`--scan` 已实现；其余 P2/P4/P5） |
-| A5 | 只读模式开关与安全锁栅格化/状态栏标识 | `app.py`、`main_window.py`、`engine.py` | `test_readonly_switch`、`test_write_guard` | `core::engine` + `ui` / P2+P4 | 待移植 |
+| A4 | 全部 CLI 参数名/默认值/互斥（`--demo`、`--daemon`、`--read-only`、`--config`、`--excel`、`--output` 等约 39 个） | `app.py` | `test_cli_modes` | `app::main` / P1–P5 | 部分（P1–P4a：gas-catalogue/port-report/scan/self-test/probe-hardware/link-*/setpoint-check/residual-check/stream-probe/daemon 均已实现；--snapshot/--screenshot/--ui-smoke/--hover-verify 在 P4b；Modbus 在 P5） |
+| A5 | 只读模式开关与安全锁栅格化/状态栏标识 | `app.py`、`main_window.py`、`engine.py` | `test_readonly_switch`、`test_write_guard` | `core::engine` + `ui` / P2+P4 | 部分（P2 引擎只读栅格 + P4a 工具栏只读开关/离线徽标改“只读”；完整只读状态栏四态在 P4b） |
 
 ## B. 协议、传输与物理量
 
@@ -69,17 +69,17 @@
 
 | # | 屏幕/状态 | Python 参考 | 对应参考图（P0 已采 15 张） | Rust 落点/阶段 | 状态 |
 |---|---|---|---|---|---|
-| G1 | 状态栏四态（healthy/degraded/down/local） | `ui/components.py` `StatusStrip` | status_healthy.png / status_degraded.png / status_down.png / status_local.png | `ui::status` / P4 | 待移植 |
-| G2 | 运行日志面板（4 条级别日志） | `ui/log_panel.py` | `log_panel.png` | `ui::log_panel` / P4 | 待移植 |
-| G3 | 设备卡片列表态（流动中进度条/告警） | `ui/device_card.py` | `card_list.png`；另 `docs/goldens/list-*.png` | `ui::cards` / P4 | 待移植 |
+| G1 | 状态栏四态（healthy/degraded/down/local） | `ui/components.py` `StatusStrip` | status_healthy.png / status_degraded.png / status_down.png / status_local.png | `ui::status` / P4 | 部分（P4a：状态条基础态（未加载/已选工况压力+稀释剂）+ 右侧指标静态显示；healthy/degraded/down/local 四态、真实内存采样在 P4b） |
+| G2 | 运行日志面板（4 条级别日志） | `ui/log_panel.py` | `log_panel.png` | `ui::log_panel` / P4 | 部分（P4a：运行日志面板 + 全部/工况/信息/告警/错误筛选 + 计数 + 复制/清空；滚动拖动/搜索在 P4b） |
+| G3 | 设备卡片列表态（流动中进度条/告警） | `ui/device_card.py` | `card_list.png`；另 `docs/goldens/list-*.png` | `ui::cards` / P4 | 部分（P4a：列表态卡片（离线/在线/只读、遥测、流量条、实际/设定值、窄窗自适应）；流动中动画/告警态在 P4b） |
 | G4 | 设备卡片网格态与多尺寸矩阵 | `ui/device_card.py`、`card_metrics.py` | `docs/goldens/grid-*.png`；`tools/check_card_matrix.py`（Rust 侧重建） | `ui::cards` / P4 | 待移植 |
 | G5 | 全局设置对话框 | `ui/compact_settings.py` | `dialog_settings.png` | `ui::dialogs` / P4 | 待移植 |
 | G6 | 设备设置对话框 | `ui/compact_device_dialog.py` | `dialog_device.png` | `ui::dialogs` / P4 | 待移植 |
 | G7 | 帮助对话框 | `ui/help_dialog.py` | `dialog_help.png` | `ui::dialogs` / P4 | 待移植 |
-| G8 | 主窗口·演示空态（无 Excel、无设备） | `ui/main_window.py` | `main_demo_empty.png`（1400×860） | `ui::main` / P4 | 待移植 |
-| G9 | 主窗口·演示已连接（4 台演示设备） | 同上 | `main_demo_connected.png` | `ui::main` / P4 | 待移植 |
-| G10 | 主窗口·加载 Excel 工况表 | 同上 | `main_demo_excel.png` | `ui::main` / P4 | 待移植 |
-| G11 | 主窗口·选中第 1 工况 | 同上 | `main_demo_excel_selected.png` | `ui::main` / P4 | 待移植 |
+| G8 | 主窗口·演示空态（无 Excel、无设备） | `ui/main_window.py` | `main_demo_empty.png`（1400×860） | `ui::main` / P4 | 已移植（P4a：离屏 wgpu 快照 docs/rust-verify/ui/main_empty_demo.png；与参考并排核对，差异见 P4-REPORT §P4a） |
+| G9 | 主窗口·演示已连接（4 台演示设备） | 同上 | `main_demo_connected.png` | `ui::main` / P4 | 部分（P4a：演示已连接 4/4 的卡片已在 G11 快照中；纯连接未加载 Excel 参考对照待 P4b） |
+| G10 | 主窗口·加载 Excel 工况表 | 同上 | `main_demo_excel.png` | `ui::main` / P4 | 部分（P4a：已加载 Excel 的已选态见 G11 快照；未选中/多 sheet 侧栏待 P4b） |
+| G11 | 主窗口·选中第 1 工况 | 同上 | `main_demo_excel_selected.png` | `ui::main` / P4 | 已移植（P4a：离屏 wgpu 快照 docs/rust-verify/ui/main_demo_excel_selected.png；318 条件真实工作簿、选中第 1 行；差异见 P4-REPORT §P4a） |
 | G12 | 主窗口·网格视图切换 | 同上 | `main_demo_excel_grid.png` | `ui::main` / P4 | 待移植 |
 | G13 | 主窗口·只读模式激活 | 同上 | `main_demo_readonly.png`、`docs/goldens/fast-*.png` | `ui::main` / P4 | 待移植 |
 | G14 | 启动闪屏 | `ui/startup_splash.py` | **待补拍**（真桌面或动效帧） | `ui::splash` / P4 | 待补参考 |

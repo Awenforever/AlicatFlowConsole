@@ -3,6 +3,8 @@
 //! P1 wires the read-only diagnostic CLI modes (gas catalogue, port report, scan).
 //! P2/P5 wire the bench/diagnostic modes; P3 the daemon; P4 the real egui UI.
 
+mod ui;
+
 use alicat_core::config::{config_path, load_config, APP_NAME};
 use alicat_core::{bus::AlicatBus, gases, portinfo, protocol};
 use alicat_core::config::app_data_dir;
@@ -698,32 +700,25 @@ fn not_yet(mode: &str, phase: &str) -> i32 {
     2
 }
 
-struct SkeletonApp { demo: bool }
-
-impl eframe::App for SkeletonApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading(alicat_core::APP_NAME);
-            ui.label(format!(
-                "Rust rewrite skeleton {} — UI parity work starts in P4{}",
-                alicat_core::version_label(),
-                if self.demo { " (demo)" } else { "" }
-            ));
-        });
-    }
-}
-
-fn run_gui(demo: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+    let state = ui::UiState::from_config_file(config, demo, read_only).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+    let mut state = if demo {
+        ui::UiState::demo_from_config(state.cfg.clone(), state.config_label.clone(), read_only, true)
+    } else { state };
+    if let Some(path) = excel { state.load_workbook(path); }
+    let view = ui::MainView::new(state);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
-            .with_inner_size([1120.0, 700.0]),
+            .with_inner_size([1400.0, 860.0])
+            .with_min_inner_size([1100.0, 700.0])
+            .with_decorations(false),
         ..Default::default()
     };
     eframe::run_native(
         "Alicat Manifold Vision",
         options,
-        Box::new(move |_cc| Ok(Box::new(SkeletonApp { demo }))),
+        Box::new(move |_cc| Ok(Box::new(view))),
     )?;
     Ok(())
 }
@@ -760,7 +755,7 @@ fn main() {
     } else if args.screenshot.is_some() || args.snapshot.is_some() || args.ui_smoke || args.hover_verify.is_some() {
         not_yet("UI diagnostic flags", "P4")
     } else {
-        match run_gui(args.demo) {
+        match run_gui(args.demo, args.read_only, args.config.as_deref(), args.excel.as_deref()) {
             Ok(()) => 0,
             Err(e) => { eprintln!("GUI 启动失败：{e}"); 1 }
         }

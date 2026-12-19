@@ -1,0 +1,275 @@
+//! Small vector icons and painted text helpers for the egui view.
+
+use crate::ui::theme;
+use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, pos2, vec2};
+use std::f32::consts::PI;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Icon {
+    Table, Refresh, Antenna, Sliders, Pulse, Play, Lock, Help, Info, Search, Gear, Eye, Link,
+    Target, Copy, Trash, Book, Shield, Grid, List, ChevronDown, Flame, Leaf, Drop, Waves,
+    Gauge, Check, Memory, Clock, Stopwatch, Bolt, ArrowLeft, ArrowRight, CheckCircle, CircleDot,
+    Warning, X, Power, Download,
+}
+
+fn pt(r: Rect, x: f32, y: f32) -> Pos2 { pos2(r.min.x + r.width() * x, r.min.y + r.height() * y) }
+
+fn arc(center: Pos2, radius: f32, start: f32, end: f32) -> Vec<Pos2> {
+    let steps = 18;
+    (0..=steps).map(|i| {
+        let a = start + (end - start) * (i as f32 / steps as f32);
+        pos2(center.x + radius * a.cos(), center.y + radius * a.sin())
+    }).collect()
+}
+
+/// Paint a small vector icon inside rect (design grid 20x20).
+pub fn icon(painter: &Painter, rect: Rect, kind: Icon, color: Color32, width: f32) {
+    let stroke = Stroke::new(width.max(1.0), color);
+    let line = |pts: Vec<Pos2>| { painter.add(Shape::line(pts, stroke)); };
+    let rr = |r: Rect, radius: f32| { painter.rect_stroke(r, egui::CornerRadius::same(radius as u8), stroke, egui::StrokeKind::Inside); };
+    let circ = |c: Pos2, rad: f32| { painter.circle_stroke(c, rad, stroke); };
+    let c = rect.center();
+    let r = rect.width().min(rect.height());
+    match kind {
+        Icon::Table => {
+            let r0 = Rect::from_center_size(c, vec2(r * 0.86, r * 0.78));
+            rr(r0, 2.0);
+            let top = pt(r0, 0.0, 0.32); let bot = pt(r0, 1.0, 0.32);
+            line(vec![top, bot]);
+            line(vec![pt(r0, 0.38, 0.0), pt(r0, 0.38, 1.0)]);
+        }
+        Icon::Refresh => {
+            let rad = r * 0.36;
+            line(arc(c + vec2(0.0, 0.0), rad, -PI * 0.35, PI * 1.25));
+            let tip = pos2(c.x + rad * (PI * 1.25).cos(), c.y + rad * (PI * 1.25).sin());
+            painter.add(Shape::convex_polygon(vec![tip + vec2(rad * 0.42, -rad * 0.12), tip + vec2(-rad * 0.12, -rad * 0.38), tip + vec2(0.0, rad * 0.25)], color, Stroke::NONE));
+        }
+        Icon::Antenna => {
+            let base = pt(rect, 0.5, 0.86);
+            painter.circle_filled(base, r * 0.07, color);
+            for (rad, half) in [(r * 0.24, 0.75f32), (r * 0.42, 0.8f32)] {
+                line(arc(base, rad, PI + (PI / 2.0 - half / 2.0), PI + (PI / 2.0 + half / 2.0)));
+            }
+            line(vec![base + vec2(-r * 0.13, r * 0.08), base + vec2(r * 0.13, r * 0.08)]);
+        }
+        Icon::Sliders => {
+            for (i, k) in [0.3f32, 0.68, 0.45].into_iter().enumerate() {
+                let y = rect.min.y + r * (0.28 + 0.22 * i as f32);
+                let x0 = rect.min.x + r * 0.08; let x1 = rect.min.x + r * 0.92;
+                line(vec![pos2(x0, y), pos2(x1, y)]);
+                painter.circle_filled(pos2(rect.min.x + r * k, y), r * 0.085, color);
+            }
+        }
+        Icon::Pulse => {
+            let y = c.y;
+            line(vec![pt(rect, 0.05, 0.5), pt(rect, 0.28, 0.5), pt(rect, 0.4, 0.22), pt(rect, 0.56, 0.78), pt(rect, 0.68, 0.5), pt(rect, 0.95, 0.5)]);
+        }
+        Icon::Play => {
+            painter.add(Shape::convex_polygon(vec![pt(rect, 0.3, 0.2), pt(rect, 0.82, 0.5), pt(rect, 0.3, 0.8)], color, Stroke::NONE));
+        }
+        Icon::Lock => {
+            rr(Rect::from_min_max(pt(rect, 0.22, 0.45), pt(rect, 0.78, 0.88)), 2.0);
+            line(arc(pt(rect, 0.5, 0.5), r * 0.2, PI, 2.0 * PI));
+            line(vec![pt(rect, 0.3, 0.5), pt(rect, 0.3, 0.6)]);
+            line(vec![pt(rect, 0.7, 0.5), pt(rect, 0.7, 0.6)]);
+            painter.circle_filled(pt(rect, 0.5, 0.66), r * 0.055, color);
+        }
+        Icon::Help | Icon::Info => {
+            circ(c, r * 0.4);
+            let ch = if kind == Icon::Help { "?" } else { "i" };
+            painter.text(c + vec2(0.0, -0.5), Align2::CENTER_CENTER, ch, FontId::new(r * 0.6, egui::FontFamily::Name("semibold".into())), color);
+        }
+        Icon::Search => {
+            circ(c + vec2(-r * 0.06, -r * 0.06), r * 0.27);
+            line(vec![c + vec2(r * 0.15, r * 0.15), c + vec2(r * 0.36, r * 0.36)]);
+        }
+        Icon::Gear => {
+            circ(c, r * 0.22);
+            for i in 0..8 {
+                let a = i as f32 * PI / 4.0 + PI / 8.0;
+                line(vec![c + vec2(a.cos() * r * 0.31, a.sin() * r * 0.31), c + vec2(a.cos() * r * 0.4, a.sin() * r * 0.4)]);
+            }
+        }
+        Icon::Eye => {
+            let left = pt(rect, 0.05, 0.5); let right = pt(rect, 0.95, 0.5);
+            let top = arc(c, r * 0.5, PI, 2.0 * PI).into_iter().map(|p| pos2(p.x, c.y + (p.y - c.y) * 0.62)).collect::<Vec<_>>();
+            let bottom = arc(c, r * 0.5, 0.0, PI).into_iter().map(|p| pos2(p.x, c.y + (p.y - c.y) * 0.62)).collect::<Vec<_>>();
+            let _ = (left, right);
+            line(top); line(bottom);
+            circ(c, r * 0.15);
+        }
+        Icon::Link => {
+            rr(Rect::from_min_max(pt(rect, 0.1, 0.38), pt(rect, 0.55, 0.62)), 3.0);
+            rr(Rect::from_min_max(pt(rect, 0.45, 0.38), pt(rect, 0.9, 0.62)), 3.0);
+        }
+        Icon::Target => {
+            circ(c, r * 0.4); circ(c, r * 0.2);
+            painter.circle_filled(c, r * 0.055, color);
+        }
+        Icon::Copy => {
+            rr(Rect::from_min_max(pt(rect, 0.12, 0.3), pt(rect, 0.68, 0.86)), 2.0);
+            line(vec![pt(rect, 0.32, 0.3), pt(rect, 0.32, 0.14), pt(rect, 0.88, 0.14), pt(rect, 0.88, 0.7), pt(rect, 0.68, 0.7)]);
+        }
+        Icon::Trash => {
+            line(vec![pt(rect, 0.14, 0.26), pt(rect, 0.86, 0.26)]);
+            line(vec![pt(rect, 0.38, 0.26), pt(rect, 0.4, 0.14), pt(rect, 0.6, 0.14), pt(rect, 0.62, 0.26)]);
+            line(vec![pt(rect, 0.24, 0.26), pt(rect, 0.3, 0.88), pt(rect, 0.7, 0.88), pt(rect, 0.76, 0.26)]);
+            line(vec![pt(rect, 0.42, 0.38), pt(rect, 0.42, 0.76)]);
+            line(vec![pt(rect, 0.58, 0.38), pt(rect, 0.58, 0.76)]);
+        }
+        Icon::Book => {
+            rr(Rect::from_min_max(pt(rect, 0.14, 0.12), pt(rect, 0.86, 0.88)), 2.0);
+            line(vec![pt(rect, 0.32, 0.12), pt(rect, 0.32, 0.88)]);
+            line(vec![pt(rect, 0.44, 0.34), pt(rect, 0.74, 0.34)]);
+            line(vec![pt(rect, 0.44, 0.52), pt(rect, 0.74, 0.52)]);
+        }
+        Icon::Shield => {
+            line(vec![pt(rect, 0.5, 0.1), pt(rect, 0.84, 0.22), pt(rect, 0.82, 0.56), pt(rect, 0.5, 0.9), pt(rect, 0.18, 0.56), pt(rect, 0.16, 0.22), pt(rect, 0.5, 0.1)]);
+        }
+        Icon::Grid => {
+            for (x, y) in [(0.14, 0.14), (0.56, 0.14), (0.14, 0.56), (0.56, 0.56)] {
+                let r0 = Rect::from_min_max(pt(rect, x, y), pt(rect, x + 0.3, y + 0.3));
+                rr(r0, 1.0);
+            }
+        }
+        Icon::List => {
+            for y in [0.24f32, 0.5, 0.76] {
+                painter.circle_filled(pt(rect, 0.12, y), r * 0.05, color);
+                line(vec![pt(rect, 0.28, y), pt(rect, 0.9, y)]);
+            }
+        }
+        Icon::ChevronDown => { line(vec![pt(rect, 0.25, 0.38), pt(rect, 0.5, 0.64), pt(rect, 0.75, 0.38)]); }
+        Icon::Flame | Icon::Leaf | Icon::Drop => {
+            if kind == Icon::Leaf {
+                let pts = vec![pt(rect, 0.5, 0.12), pt(rect, 0.82, 0.3), pt(rect, 0.78, 0.66), pt(rect, 0.5, 0.88), pt(rect, 0.22, 0.66), pt(rect, 0.18, 0.3)];
+                painter.add(Shape::convex_polygon(pts, color, Stroke::NONE));
+                line(vec![pt(rect, 0.5, 0.3), pt(rect, 0.5, 0.76)]);
+            } else if kind == Icon::Drop {
+                painter.add(Shape::convex_polygon(vec![pt(rect, 0.5, 0.1), pt(rect, 0.78, 0.56), pt(rect, 0.5, 0.9), pt(rect, 0.22, 0.56)], color, Stroke::NONE));
+                painter.circle_filled(pt(rect, 0.5, 0.62), r * 0.24, color);
+            } else {
+                let pts = vec![pt(rect, 0.52, 0.06), pt(rect, 0.68, 0.36), pt(rect, 0.82, 0.56), pt(rect, 0.72, 0.82), pt(rect, 0.5, 0.92), pt(rect, 0.27, 0.82), pt(rect, 0.18, 0.56), pt(rect, 0.32, 0.38), pt(rect, 0.4, 0.5), pt(rect, 0.42, 0.26)];
+                painter.add(Shape::convex_polygon(pts, color, Stroke::NONE));
+                painter.circle_filled(pt(rect, 0.5, 0.66), r * 0.2, Color32::from_white_alpha(77));
+            }
+        }
+        Icon::Waves => {
+            for k in 0..3 {
+                let y = rect.min.y + r * (0.3 + 0.2 * k as f32);
+                let pts: Vec<Pos2> = (0..=16).map(|i| {
+                    let x = rect.min.x + r * (0.08 + 0.84 * i as f32 / 16.0);
+                    pos2(x, y + (i as f32 * 0.9 + k as f32).sin() * r * 0.055)
+                }).collect();
+                line(pts);
+            }
+        }
+        Icon::Gauge => {
+            let center = pt(rect, 0.5, 0.6);
+            let pts = arc(center, r * 0.4, PI * 0.85, PI * 2.15);
+            line(pts);
+            line(vec![center, pt(rect, 0.68, 0.32)]);
+            painter.circle_filled(center, r * 0.07, color);
+        }
+        Icon::Check => { line(vec![pt(rect, 0.16, 0.52), pt(rect, 0.4, 0.76), pt(rect, 0.84, 0.24)]); }
+        Icon::CheckCircle => {
+            painter.circle_filled(c, r * 0.44, color);
+            let pts = vec![pt(rect, 0.28, 0.52), pt(rect, 0.44, 0.68), pt(rect, 0.72, 0.36)];
+            painter.add(Shape::line(pts, Stroke::new(width.max(1.2), Color32::WHITE)));
+        }
+        Icon::Memory => {
+            rr(Rect::from_min_max(pt(rect, 0.16, 0.2), pt(rect, 0.84, 0.8)), 2.0);
+            for x in [0.3f32, 0.44, 0.58] { line(vec![pt(rect, x, 0.36), pt(rect, x, 0.64)]); }
+        }
+        Icon::Clock => {
+            circ(c, r * 0.4);
+            line(vec![c, c + vec2(0.0, -r * 0.24)]);
+            line(vec![c, c + vec2(r * 0.17, r * 0.08)]);
+        }
+        Icon::Stopwatch => {
+            circ(pt(rect, 0.5, 0.56), r * 0.34);
+            line(vec![pt(rect, 0.5, 0.56), pt(rect, 0.62, 0.38)]);
+            line(vec![pt(rect, 0.4, 0.1), pt(rect, 0.6, 0.1)]);
+            line(vec![pt(rect, 0.5, 0.1), pt(rect, 0.5, 0.22)]);
+        }
+        Icon::Bolt => {
+            painter.add(Shape::convex_polygon(vec![pt(rect, 0.56, 0.08), pt(rect, 0.24, 0.56), pt(rect, 0.46, 0.56), pt(rect, 0.4, 0.92), pt(rect, 0.76, 0.42), pt(rect, 0.52, 0.42)], color, Stroke::NONE));
+        }
+        Icon::ArrowLeft => { line(vec![pt(rect, 0.6, 0.22), pt(rect, 0.32, 0.5), pt(rect, 0.6, 0.78)]); }
+        Icon::ArrowRight => { line(vec![pt(rect, 0.4, 0.22), pt(rect, 0.68, 0.5), pt(rect, 0.4, 0.78)]); }
+        Icon::CircleDot => { circ(c, r * 0.3); painter.circle_filled(c, r * 0.12, color); }
+        Icon::Warning => {
+            line(vec![pt(rect, 0.5, 0.12), pt(rect, 0.9, 0.84), pt(rect, 0.1, 0.84), pt(rect, 0.5, 0.12)]);
+            line(vec![pt(rect, 0.5, 0.36), pt(rect, 0.5, 0.6)]);
+            painter.circle_filled(pt(rect, 0.5, 0.72), r * 0.045, color);
+        }
+        Icon::X => { line(vec![pt(rect, 0.24, 0.24), pt(rect, 0.76, 0.76)]); line(vec![pt(rect, 0.76, 0.24), pt(rect, 0.24, 0.76)]); }
+        Icon::Power => {
+            line(arc(c + vec2(0.0, r * 0.04), r * 0.34, -PI * 0.35, PI * 1.35));
+            line(vec![pt(rect, 0.5, 0.06), pt(rect, 0.5, 0.46)]);
+        }
+        Icon::Download => {
+            line(vec![pt(rect, 0.5, 0.1), pt(rect, 0.5, 0.62)]);
+            line(vec![pt(rect, 0.32, 0.46), pt(rect, 0.5, 0.64), pt(rect, 0.68, 0.46)]);
+            line(vec![pt(rect, 0.14, 0.86), pt(rect, 0.86, 0.86)]);
+        }
+    }
+}
+
+pub fn text(painter: &Painter, pos: Pos2, align: Align2, s: &str, font: FontId, color: Color32) {
+    painter.text(pos, align, s, font, color);
+}
+
+pub fn text_width(ui: &Ui, s: &str, font: &FontId) -> f32 {
+    ui.painter().layout_no_wrap(s.to_string(), font.clone(), Color32::BLACK).size().x
+}
+
+pub fn elide(ui: &Ui, s: &str, font: &FontId, max_w: f32) -> String {
+    if text_width(ui, s, font) <= max_w { return s.to_string(); }
+    let chars: Vec<char> = s.chars().collect();
+    let mut lo = 0usize; let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let candidate: String = chars[..mid].iter().collect::<String>() + "…";
+        if text_width(ui, &candidate, font) <= max_w { lo = mid; } else { hi = mid - 1; }
+    }
+    chars[..lo].iter().collect::<String>() + "…"
+}
+
+pub fn pill(painter: &Painter, rect: Rect, fill: Color32, stroke: Option<Color32>) {
+    let radius = (rect.height() / 2.0).round() as u8;
+    painter.rect_filled(rect, egui::CornerRadius::same(radius), fill);
+    if let Some(color) = stroke {
+        painter.rect_stroke(rect, egui::CornerRadius::same(radius), Stroke::new(1.0, color), egui::StrokeKind::Inside);
+    }
+}
+
+pub fn rounded(painter: &Painter, rect: Rect, radius: u8, fill: Color32, stroke: Option<Color32>) {
+    painter.rect_filled(rect, egui::CornerRadius::same(radius), fill);
+    if let Some(color) = stroke {
+        painter.rect_stroke(rect, egui::CornerRadius::same(radius), Stroke::new(1.0, color), egui::StrokeKind::Inside);
+    }
+}
+
+pub fn device_glyph(painter: &Painter, rect: Rect, gas: &str, color: Color32) {
+    let g = gas.to_uppercase();
+    let kind = match g.as_str() {
+        "AIR" => Icon::Waves,
+        "C2H4" | "C2H6" | "CO" | "CO2" => Icon::Leaf,
+        "N2" | "AR" | "HE" => Icon::Flame,
+        _ => Icon::Flame,
+    };
+    icon(painter, rect, kind, color, 1.7);
+}
+
+pub fn alloc_paint(ui: &mut Ui, size: Vec2, sense: egui::Sense, f: impl FnOnce(&Painter, Rect)) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    f(ui.painter(), rect);
+    response
+}
+
+pub fn clamp_text(ui: &Ui, s: &str, font: &FontId, max_w: f32) -> String { elide(ui, s, font, max_w) }
+
+/// small helper for vertical separator lines
+pub fn vsep(painter: &Painter, x: f32, y0: f32, y1: f32) {
+    painter.line_segment([pos2(x, y0), pos2(x, y1)], Stroke::new(1.0, theme::LINE));
+}

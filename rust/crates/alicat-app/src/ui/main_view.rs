@@ -1,0 +1,815 @@
+//! Main window view: titlebar, toolbar, workbook table, log panel, device cards, status strip.
+
+use crate::ui::state::{LogEntry, LogFilter, UiState};
+use crate::ui::theme::{self, *};
+use crate::ui::widgets::{self, Icon};
+use alicat_core::model::{Condition, DeviceSnapshot};
+use egui::{Align2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use serde_json::Value;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Action { OpenExcel, Reload, Scan, Settings, Diagnostics, ToggleDemo, ToggleReadOnly, Help, About, PrevCondition, NextCondition, Apply, AutoStep, ShutAll, ClearLogs, CopyLogs, LogFilter(LogFilter), SelectCondition(usize), ToggleGrid }
+
+pub struct MainView {
+    pub state: UiState,
+    mark: Option<egui::TextureHandle>,
+    booted: bool,
+    icons_tex: Option<egui::TextureHandle>,
+    scroll_table_y: f32,
+    scroll_table_x: f32,
+    scroll_log: f32,
+    scroll_cards: f32,
+}
+
+fn fmt_value(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.split_whitespace().collect::<Vec<_>>().join(" "),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() { return i.to_string(); }
+            let f = n.as_f64().unwrap_or(0.0);
+            if (f - f.round()).abs() < 1e-9 { return format!("{}", f.round() as i64); }
+            let s = format!("{f:.6}");
+            s.trim_end_matches('0').trim_end_matches('.').to_string()
+        }
+        Value::Bool(b) => if *b { "TRUE".into() } else { "FALSE".into() },
+        other => other.to_string(),
+    }
+}
+
+fn fmt_num(v: Option<f64>, decimals: usize) -> String {
+    match v { Some(x) if x.is_finite() => format!("{x:.decimals$}"), _ => "—".to_string() }
+}
+
+fn nameplate_detail(label: &str, gas: &str) -> String {
+    let label = label.trim();
+    if label.is_empty() { return String::new(); }
+    if !gas.is_empty() {
+        if label.to_lowercase().starts_with(&gas.to_lowercase()) {
+            let rest = label[gas.len()..].trim_start_matches(|c: char| c == ' ' || c == '·' || c == '-' || c == '–' || c == '—' || c == ':' || c == ' ').trim_matches(|c: char| c == ' ' || c == '·');
+            if !rest.is_empty() { return rest.to_string(); }
+        }
+    }
+    label.to_string()
+}
+
+impl MainView {
+    pub fn new(state: UiState) -> Self {
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0 }
+    }
+
+    fn ensure_boot(&mut self, ctx: &egui::Context) {
+        if self.booted { return; }
+        crate::ui::fonts::install(ctx);
+        theme::apply(ctx);
+        self.mark = crate::ui::fonts::load_mark(ctx);
+        self.booted = true;
+    }
+
+    /// Paint the whole window into the Ui area (used by eframe and by snapshot tests).
+    pub fn paint(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        self.ensure_boot(&ctx);
+        self.state.tick();
+        let rect = ui.max_rect();
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, CornerRadius::ZERO, BG);
+        let mut actions: Vec<Action> = Vec::new();
+        let w = rect.width();
+        let h = rect.height();
+
+        // ------------------------------------------------------------- titlebar
+        let title_h = 34.0;
+        self.paint_titlebar(ui, Rect::from_min_size(rect.min, vec2(w, title_h)), &mut actions);
+
+        // ------------------------------------------------------------- toolbar
+        let toolbar = Rect::from_min_size(pos2(rect.left(), rect.top() + title_h), vec2(w, 44.0));
+        p.rect_filled(toolbar, CornerRadius::ZERO, TOOLBAR_BG);
+        p.line_segment([pos2(rect.left(), toolbar.bottom()), pos2(rect.right(), toolbar.bottom())], Stroke::new(1.0, LINE));
+        self.paint_toolbar(ui, toolbar, &mut actions);
+
+        // ------------------------------------------------------------- layout
+        let margin = 16.0;
+        let gap = 12.0;
+        let content_top = toolbar.bottom() + 12.0;
+        let status_top = (rect.bottom() - 28.0).max(content_top + 200.0);
+        let content = Rect::from_min_max(pos2(rect.left() + margin, content_top), pos2(rect.right() - margin, status_top - 10.0));
+        let total_w = content.width() - gap;
+        let right_w = (total_w * 0.449).round();
+        let left_w = total_w - right_w;
+        let left_top = Rect::from_min_size(content.min, vec2(left_w, content.height() - 12.0 - 210.0));
+        let left_bottom = Rect::from_min_max(pos2(content.left(), left_top.bottom() + gap), content.max);
+        let right = Rect::from_min_size(pos2(content.left() + left_w + gap, content.top()), vec2(right_w, content.height()));
+
+        self.paint_workbook(ui, left_top, &mut actions);
+        self.paint_logs(ui, left_bottom, &mut actions);
+        self.paint_devices(ui, right, &mut actions);
+
+        // ------------------------------------------------------------- status strip
+        let strip = Rect::from_min_max(pos2(rect.left(), status_top), pos2(rect.right(), rect.bottom()));
+        p.rect_filled(strip, CornerRadius::ZERO, TOOLBAR_BG);
+        p.line_segment([pos2(rect.left(), strip.top()), pos2(rect.right(), strip.top())], Stroke::new(1.0, LINE));
+        self.paint_status(ui, strip);
+
+        // ------------------------------------------------------------- actions
+        for action in actions { self.handle_action(&ctx, action); }
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    }
+
+    fn handle_action(&mut self, ctx: &egui::Context, action: Action) {
+        match action {
+            Action::OpenExcel => {
+                let path = if !self.state.workbook_path.is_empty() { self.state.workbook_path.clone() } else { self.state.cfg.excel.path.clone() };
+                if path.is_empty() { self.state.push_log("INFO", "打开 Excel：请通过 --excel 指定工作簿（文件对话框将在后续接入）".into()); }
+                else { self.state.load_workbook(&path); }
+            }
+            Action::Reload => { let path = self.state.workbook_path.clone(); if !path.is_empty() { self.state.load_workbook(&path); } }
+            Action::Scan => {
+                if self.state.demo { self.state.push_log("INFO", format!("扫描设备：模拟器发现 {} 台设备", self.state.snapshots.len())); }
+                else { self.state.push_log("INFO", "扫描设备将在直连/守护进程接线后可用".into()); }
+            }
+            Action::Settings => { self.state.push_log("INFO", "全局设置对话框将在 P4b 接入".into()); }
+            Action::Diagnostics => { self.state.push_log("INFO", "诊断对话框将在 P4b 接入".into()); }
+            Action::ToggleDemo => self.state.toggle_demo(),
+            Action::ToggleReadOnly => { let v = !self.state.read_only; self.state.set_read_only(v); }
+            Action::Help => { self.state.push_log("INFO", "帮助对话框将在 P4b 接入".into()); }
+            Action::About => { self.state.push_log("INFO", format!("{} {}", alicat_core::APP_NAME, alicat_core::version_label())); }
+            Action::PrevCondition => { if let Some(i) = self.state.selected_condition { if i > 0 { self.state.selected_condition = Some(i - 1); self.scroll_table_to(i - 1); } } }
+            Action::NextCondition => {
+                let n = self.state.conditions().len();
+                if let Some(i) = self.state.selected_condition { if i + 1 < n { self.state.selected_condition = Some(i + 1); self.scroll_table_to(i + 1); } }
+            }
+            Action::Apply => self.apply_selected(),
+            Action::AutoStep => { self.state.auto_step = !self.state.auto_step; self.state.action_note = if self.state.auto_step { "自动步进：开".into() } else { "自动步进：关".into() }; }
+            Action::ShutAll => self.shut_all(),
+            Action::ClearLogs => { self.state.logs.clear(); }
+            Action::CopyLogs => {
+                let text = self.state.logs.iter().map(|e| format!("{} {} {}", e.time, e.level, e.text)).collect::<Vec<_>>().join("\n");
+                ctx.copy_text(text);
+            }
+            Action::LogFilter(f) => self.state.log_filter = f,
+            Action::SelectCondition(i) => self.state.selected_condition = Some(i),
+            Action::ToggleGrid => {}
+        }
+    }
+
+    fn scroll_table_to(&mut self, index: usize) {
+        let target = index as f32 * 27.85;
+        if target < self.scroll_table_y { self.scroll_table_y = target; }
+        else if target > self.scroll_table_y + 11.0 * 27.85 { self.scroll_table_y = target - 11.0 * 27.85; }
+    }
+
+    fn apply_selected(&mut self) {
+        let Some(cond) = self.state.selected().cloned() else { self.state.push_log("WARN", "没有可应用的工况".into()); return; };
+        if !self.state.connected { self.state.push_log("WARN", "设备未连接，无法应用工况".into()); return; }
+        if self.state.read_only { self.state.push_log("WARN", "只读模式下不能应用工况".into()); return; }
+        let Some(engine) = self.state.engine.as_mut() else { return; };
+        let result = engine.apply_condition(&cond);
+        let summary = if result.success { format!("已应用 {}：{}", cond.display_name(), result.message) } else { format!("应用 {} 失败：{}", cond.display_name(), result.message) };
+        let level = if result.success { "CONDITION" } else { "WARN" };
+        self.state.push_log(level, summary.clone());
+        self.state.action_note = summary;
+        self.state.finalize_logs();
+    }
+
+    fn shut_all(&mut self) {
+        if !self.state.connected { self.state.push_log("WARN", "设备未连接，无法归零".into()); return; }
+        if self.state.read_only { self.state.push_log("WARN", "只读模式下不能归零".into()); return; }
+        let Some(engine) = self.state.engine.as_mut() else { return; };
+        let result = engine.shut_all();
+        let msg = if result.success { format!("全部归零：{}", result.message) } else { format!("全部归零失败：{}", result.message) };
+        self.state.push_log(if result.success { "INFO" } else { "WARN" }, msg.clone());
+        self.state.action_note = msg;
+        self.state.finalize_logs();
+    }
+
+    // ================================================================ titlebar
+    fn paint_titlebar(&mut self, ui: &Ui, rect: Rect, actions: &mut Vec<Action>) {
+        let p = ui.painter_at(rect);
+        let cy = rect.center().y;
+        let lights = [(rect.left() + 26.0, Color32::from_rgb(0xFF, 0x5F, 0x57)),
+                      (rect.left() + 46.0, Color32::from_rgb(0xFE, 0xBC, 0x2E)),
+                      (rect.left() + 66.0, Color32::from_rgb(0x28, 0xC8, 0x40))];
+        for (i, (x, color)) in lights.iter().enumerate() {
+            let r = Rect::from_center_size(pos2(*x, cy), vec2(12.0, 12.0));
+            p.circle_filled(pos2(*x, cy), 6.0, *color);
+            let resp = ui.interact(r.expand(2.0), ui.id().with(("tl", i)), Sense::click());
+            if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+            if resp.clicked() {
+                match i {
+                    0 => { ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close); }
+                    1 => { let m = ui.ctx().input(|inp| inp.viewport().minimized.unwrap_or(false)); ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(!m)); }
+                    _ => { let maxed = ui.ctx().input(|inp| inp.viewport().maximized.unwrap_or(false)); ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed)); }
+                }
+            }
+        }
+        // drag / double-click on the empty middle of the title bar
+        let drag_rect = Rect::from_min_max(pos2(rect.left() + 90.0, rect.top()), pos2(rect.right() - 90.0, rect.bottom()));
+        let dr = ui.interact(drag_rect, ui.id().with("title_drag"), Sense::click_and_drag());
+        if dr.drag_started() { ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag); }
+        if dr.double_clicked() {
+            let maxed = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed));
+        }
+        // centred title: mark + name + version
+        let title = "Alicat Manifold Vision";
+        let title_font = theme::semibold(13.0);
+        let ver_font = theme::regular(11.0);
+        let title_w = widgets::text_width(ui, title, &title_font);
+        let ver_w = widgets::text_width(ui, " v0.4.0", &ver_font);
+        let mark_w = 30.0; let mark_h = 17.0;
+        let total = mark_w + 8.0 + title_w + ver_w;
+        let start = rect.center().x - total / 2.0;
+        if let Some(mark) = &self.mark {
+            let r = Rect::from_min_size(pos2(start, cy - mark_h / 2.0), vec2(mark_w, mark_h));
+            p.image(mark.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        widgets::text(&p, pos2(start + mark_w + 8.0, cy), Align2::LEFT_CENTER, title, title_font, INK);
+        widgets::text(&p, pos2(start + mark_w + 8.0 + title_w, cy + 1.0), Align2::LEFT_CENTER, " v0.4.0", ver_font, SUBTLE);
+        let _ = actions;
+    }
+
+    // ================================================================ toolbar
+    fn paint_toolbar(&mut self, ui: &Ui, rect: Rect, actions: &mut Vec<Action>) {
+        let p = ui.painter_at(rect);
+        struct Item { label: &'static str, icon: Icon, color: Color32, enabled: bool, active: bool, action: Action }
+        let has_book = self.state.workbook.is_some();
+        let items: Vec<Option<Item>> = vec![
+            Some(Item { label: "打开 Excel", icon: Icon::Table, color: Color32::from_rgb(0x16, 0xA3, 0x4A), enabled: true, active: false, action: Action::OpenExcel }),
+            Some(Item { label: "重新加载", icon: Icon::Refresh, color: ACCENT, enabled: has_book, active: false, action: Action::Reload }),
+            None,
+            Some(Item { label: "扫描设备", icon: Icon::Antenna, color: ACCENT, enabled: true, active: false, action: Action::Scan }),
+            Some(Item { label: "全局设置", icon: Icon::Sliders, color: MUTED_TEXT, enabled: true, active: false, action: Action::Settings }),
+            Some(Item { label: "诊断", icon: Icon::Pulse, color: Color32::from_rgb(0x0E, 0x93, 0x84), enabled: true, active: false, action: Action::Diagnostics }),
+            None,
+            Some(Item { label: "演示模式", icon: Icon::Play, color: ACCENT, enabled: true, active: self.state.demo, action: Action::ToggleDemo }),
+            Some(Item { label: "只读模式", icon: Icon::Lock, color: MUTED_TEXT, enabled: true, active: self.state.read_only, action: Action::ToggleReadOnly }),
+            None,
+            Some(Item { label: "帮助", icon: Icon::Help, color: MUTED_TEXT, enabled: true, active: false, action: Action::Help }),
+            Some(Item { label: "关于", icon: Icon::Info, color: MUTED_TEXT, enabled: true, active: false, action: Action::About }),
+        ];
+        let font = theme::regular(12.5);
+        let h = 32.0;
+        let y = rect.center().y - h / 2.0;
+        let mut x = rect.left() + 8.0;
+        for item in items {
+            match item {
+                None => {
+                    widgets::vsep(&p, x + 11.0, rect.top() + 11.0, rect.bottom() - 11.0);
+                    x += 23.0;
+                }
+                Some(it) => {
+                    let tw = widgets::text_width(ui, it.label, &font);
+                    let bw = 10.0 + 17.0 + 6.0 + tw + 12.0;
+                    let br = Rect::from_min_size(pos2(x, y), vec2(bw, h));
+                    let resp = ui.interact(br, ui.id().with(("tb", it.label)), Sense::click());
+                    if resp.hovered() && it.enabled { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                    if it.active { widgets::rounded(&p, br, 8, ACCENT_SOFT, None); }
+                    else if resp.hovered() && it.enabled { widgets::rounded(&p, br, 8, Color32::from_rgb(0xED, 0xF2, 0xFA), None); }
+                    let icon_color = if it.enabled { it.color } else { Color32::from_rgb(0xC7, 0xD0, 0xDB) };
+                    widgets::icon(&p, Rect::from_min_size(pos2(x + 10.0, br.center().y - 8.0), vec2(16.0, 16.0)), it.icon, icon_color, 1.6);
+                    let text_color = if it.enabled { INK } else { Color32::from_rgb(0xB0, 0xBC, 0xCB) };
+                    widgets::text(&p, pos2(x + 10.0 + 17.0 + 6.0, br.center().y), Align2::LEFT_CENTER, it.label, font.clone(), text_color);
+                    if resp.clicked() && it.enabled { actions.push(it.action); }
+                    x += bw + 2.0;
+                }
+            }
+        }
+    }
+
+    // ================================================================ workbook panel
+    fn paint_workbook(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
+        let p = ui.painter_at(rect);
+        widgets::rounded(&p, rect, 14, SURFACE, Some(LINE));
+        let cy = rect.top() + 26.0;
+        widgets::icon(&p, Rect::from_min_size(pos2(rect.left() + 17.0, cy - 9.0), vec2(18.0, 18.0)), Icon::Table, ACCENT, 1.7);
+        widgets::text(&p, pos2(rect.left() + 45.0, cy), Align2::LEFT_CENTER, "实验工况表", theme::semibold(15.5), INK);
+        let total = self.state.conditions().len();
+        let selected_no = self.state.selected_condition.map(|i| i + 1).unwrap_or(0);
+        let progress = format!("{selected_no} / {total}");
+        let pf = theme::regular(12.0);
+        let pw = widgets::text_width(ui, &progress, &pf);
+        let icons = [Icon::Eye, Icon::Link, Icon::Target, Icon::Gear];
+        let mut ix = rect.right() - 18.0 - icons.len() as f32 * 25.0;
+        for (i, ic) in icons.iter().enumerate() {
+            let r = Rect::from_min_size(pos2(ix + i as f32 * 25.0, cy - 8.0), vec2(16.0, 16.0));
+            let resp = ui.interact(r.expand(4.0), ui.id().with(("wbic", i)), Sense::click());
+            if resp.hovered() { widgets::rounded(&p, r.expand(5.0), 6, MUTED_BG, None); }
+            widgets::icon(&p, r, *ic, if i == 3 { MUTED_TEXT } else { MUTED_TEXT }, 1.5);
+        }
+        widgets::text(&p, pos2(ix - 12.0, cy), Align2::RIGHT_CENTER, &progress, pf, MUTED);
+
+        let body = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 50.0), pos2(rect.right() - 8.0, rect.bottom() - 10.0));
+        let bp = ui.painter_at(body);
+        let Some(workbook) = self.state.workbook.clone() else {
+            let c = body.center();
+            widgets::text(&bp, pos2(c.x, c.y - 10.0), Align2::CENTER_CENTER, "尚未导入 Excel", theme::regular(14.0), MUTED);
+            widgets::text(&bp, pos2(c.x, c.y + 12.0), Align2::CENTER_CENTER, "点击“打开 Excel”选择文件", theme::regular(12.5), SUBTLE);
+            return;
+        };
+        let conditions = &workbook.conditions;
+        if conditions.is_empty() {
+            widgets::text(&bp, body.center(), Align2::CENTER_CENTER, "工作簿没有可用工况", theme::regular(13.0), MUTED);
+            return;
+        }
+        // columns of the selected row's sheet
+        let sel = self.state.selected_condition.unwrap_or(0).min(conditions.len() - 1);
+        let sheet = conditions[sel].sheet.clone();
+        let mut cols: Vec<(String, String)> = vec![("Sheet".into(), String::new())];
+        for (key, label) in workbook.display_columns.iter() {
+            if let Some((s, letter)) = key.split_once('!') {
+                if s == sheet { cols.push((label.clone(), letter.to_string())); }
+            } else if workbook.sheets.len() <= 1 {
+                cols.push((label.clone(), key.clone()));
+            }
+        }
+        // widths
+        let hf = theme::semibold(13.0);
+        let mut widths: Vec<f32> = Vec::new();
+        for (i, (label, _)) in cols.iter().enumerate() {
+            let w = match i { 0 => 66.0, 1 => 54.0, 2 => 92.0, 3 => 128.0, _ => (widgets::text_width(ui, label, &hf) + 26.0).max(80.0) };
+            widths.push(w);
+        }
+        let table_w: f32 = widths.iter().sum();
+        let gutter = 22.0;
+        let header_y = body.top() + 6.0;
+        let header_h = 28.0;
+        let rows_top = header_y + header_h + 6.0;
+        let rows_bottom = body.bottom() - 10.0;
+        let row_h = 27.85_f32;
+        let scroll_x = self.scroll_table_x;
+        let col_x = |i: usize| -> f32 { body.left() + gutter + widths[..i].iter().sum::<f32>() - scroll_x };
+        // header (clipped)
+        bp.with_clip_rect(body).rect_filled(Rect::from_min_max(pos2(body.left(), header_y - 2.0), pos2(body.right(), header_y + header_h + 2.0)), CornerRadius::ZERO, SURFACE);
+        for (i, (label, _)) in cols.iter().enumerate() {
+            let x0 = col_x(i); let x1 = x0 + widths[i];
+            if x1 < body.left() + gutter || x0 > body.right() - 2.0 { continue; }
+            let clipped_x = x0.max(body.left() + gutter);
+            let clip = Rect::from_min_max(pos2(clipped_x, header_y), pos2(x1.min(body.right()), header_y + header_h));
+            let hp = ui.painter_at(clip);
+            let text = widgets::elide(ui, label, &hf, (widths[i] - 10.0).max(10.0));
+            widgets::text(&hp, pos2((x0 + x1) / 2.0, header_y + header_h / 2.0), Align2::CENTER_CENTER, &text, hf.clone(), INK);
+        }
+        // body interaction
+        let rows_rect = Rect::from_min_max(pos2(body.left(), rows_top), pos2(body.right(), rows_bottom));
+        let scroll_area_resp = ui.interact(rows_rect, ui.id().with("wb_rows"), Sense::click_and_drag());
+        if scroll_area_resp.hovered() {
+            let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+            let dx = ui.ctx().input(|i| i.smooth_scroll_delta.x);
+            if dy != 0.0 { self.scroll_table_y = (self.scroll_table_y - dy).clamp(0.0, (conditions.len() as f32 * row_h - 10.0 * row_h).max(0.0)); }
+            if dx != 0.0 { self.scroll_table_x = (self.scroll_table_x - dx).clamp(0.0, (table_w - (rows_rect.width() - gutter - 8.0)).max(0.0)); }
+        }
+        if scroll_area_resp.clicked() {
+            if let Some(pos) = ui.ctx().pointer_interact_pos() {
+                if pos.y >= rows_top && pos.y <= rows_bottom {
+                    let row = ((pos.y - rows_top + self.scroll_table_y) / row_h) as usize;
+                    if row < conditions.len() { actions.push(Action::SelectCondition(row)); }
+                }
+            }
+        }
+        let rp = ui.painter_at(rows_rect);
+        let first = (self.scroll_table_y / row_h).floor() as usize;
+        let last = (((self.scroll_table_y + rows_rect.height()) / row_h).ceil() as usize).min(conditions.len());
+        for idx in first..last {
+            let cond = &conditions[idx];
+            let y = rows_top + idx as f32 * row_h - self.scroll_table_y;
+            let row_rect = Rect::from_min_max(pos2(rows_rect.left(), y), pos2(rows_rect.right(), y + row_h));
+            if idx == sel {
+                rp.rect_filled(Rect::from_min_max(pos2(rows_rect.left() + 1.0, y + 1.0), pos2(rows_rect.right() - 2.0, y + row_h - 1.0)), CornerRadius::same(6), SELECTED_BG);
+            }
+            // gutter marker
+            let gy = y + row_h / 2.0;
+            if idx == sel {
+                rp.rect_filled(Rect::from_center_size(pos2(rows_rect.left() + 10.0, gy), vec2(4.0, 14.0)), CornerRadius::same(2), ACCENT);
+            } else if cond.sequence.is_empty() || idx == 0 || conditions.get(idx.wrapping_sub(1)).map(|c| c.sequence == "1").unwrap_or(false) {
+                rp.rect_filled(Rect::from_center_size(pos2(rows_rect.left() + 10.0, gy), vec2(4.0, 9.0)), CornerRadius::same(2), Color32::from_rgb(0x9D, 0xB4, 0xF5));
+            } else {
+                rp.rect_filled(Rect::from_center_size(pos2(rows_rect.left() + 10.0, gy), vec2(6.0, 2.0)), CornerRadius::same(1), Color32::from_rgb(0xD5, 0xDC, 0xE6));
+            }
+            let rf = theme::regular(12.5);
+            for (i, (label, letter)) in cols.iter().enumerate() {
+                let x0 = col_x(i); let x1 = x0 + widths[i];
+                if x1 < rows_rect.left() + gutter || x0 > rows_rect.right() - 4.0 { continue; }
+                let value: String = if i == 0 { cond.sheet.clone() } else {
+                    // find the same column label in this row's sheet
+                    let mut src = None;
+                    if cond.sheet == sheet { src = Some(letter.clone()); }
+                    else {
+                        for (key, lab) in workbook.display_columns.iter() {
+                            if lab == label { if let Some((s, l)) = key.split_once('!') { if s == cond.sheet { src = Some(l.to_string()); break; } } }
+                        }
+                    }
+                    match src.and_then(|l| cond.source_values.get(&l)) { Some(v) => fmt_value(v), None => String::new() }
+                };
+                if value.is_empty() { continue; }
+                let clip = Rect::from_min_max(pos2(x0.max(rows_rect.left() + gutter), y), pos2(x1.min(rows_rect.right()), y + row_h));
+                let cp = ui.painter_at(clip);
+                widgets::text(&cp, pos2((x0 + x1) / 2.0, gy), Align2::CENTER_CENTER, &value, rf.clone(), INK);
+            }
+        }
+        // horizontal scrollbar
+        let track = Rect::from_min_max(pos2(rows_rect.left() + gutter, rows_rect.bottom() + 2.0), pos2(rows_rect.right() - 4.0, rows_rect.bottom() + 6.0));
+        let content_w = rows_rect.width() - gutter;
+        if table_w > content_w {
+            let thumb_w = (track.width() * content_w / table_w).max(40.0);
+            let max_scroll = table_w - content_w;
+            let frac = if max_scroll > 0.0 { self.scroll_table_x / max_scroll } else { 0.0 };
+            let tx = track.left() + (track.width() - thumb_w) * frac.clamp(0.0, 1.0);
+            rp.rect_filled(Rect::from_min_size(pos2(tx, track.top()), vec2(thumb_w, 4.0)), CornerRadius::same(2), Color32::from_rgb(0xCB, 0xD5, 0xE1));
+        }
+        // vertical scrollbar
+        let total_h = conditions.len() as f32 * row_h;
+        if total_h > rows_rect.height() {
+            let track_x = rows_rect.right() - 3.0;
+            let thumb_h = (rows_rect.height() * rows_rect.height() / total_h).max(30.0);
+            let frac = (self.scroll_table_y / (total_h - rows_rect.height()).max(1.0)).clamp(0.0, 1.0);
+            let ty = rows_rect.top() + (rows_rect.height() - thumb_h) * frac;
+            rp.rect_filled(Rect::from_min_size(pos2(track_x, ty), vec2(4.0, thumb_h)), CornerRadius::same(2), Color32::from_rgb(0xD5, 0xDC, 0xE6));
+        }
+    }
+
+    // ================================================================ log panel
+    fn paint_logs(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
+        let p = ui.painter_at(rect);
+        widgets::rounded(&p, rect, 14, SURFACE, Some(LINE));
+        let cy = rect.top() + 24.0;
+        widgets::icon(&p, Rect::from_min_size(pos2(rect.left() + 16.0, cy - 9.0), vec2(18.0, 18.0)), Icon::Book, ACCENT, 1.7);
+        widgets::text(&p, pos2(rect.left() + 43.0, cy), Align2::LEFT_CENTER, "运行日志", theme::semibold(15.5), INK);
+        // filter chips
+        let filters = [LogFilter::All, LogFilter::Condition, LogFilter::Info, LogFilter::Warn, LogFilter::Error];
+        let dot_colors = [ACCENT_TEXT, SUCCESS, Color32::from_rgb(0x2E, 0x90, 0xFF), Color32::from_rgb(0xE0, 0x6B, 0x1F), ERROR];
+        let cf = theme::medium(11.5);
+        let mut x = rect.left() + 124.0;
+        let chip_y = cy - 13.0;
+        for (i, f) in filters.iter().enumerate() {
+            let label = f.label();
+            let count = self.state.log_count(*f);
+            let text = format!("{label} {count}");
+            let tw = widgets::text_width(ui, &text, &cf);
+            let w = 10.0 + 8.0 + 4.0 + tw + 10.0 - if *f == LogFilter::All { 17.0 } else { 0.0 };
+            let r = Rect::from_min_size(pos2(x, chip_y), vec2(w, 26.0));
+            let active = self.state.log_filter == *f;
+            let resp = ui.interact(r, ui.id().with(("lf", i)), Sense::click());
+            if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+            widgets::pill(&p, r, if active { Color32::from_rgb(0xDF, 0xEA, 0xFF) } else { CHIP_BG }, None);
+            if *f != LogFilter::All {
+                p.circle_filled(pos2(r.left() + 12.0, r.center().y), 3.0, dot_colors[i]);
+                widgets::text(&p, pos2(r.left() + 20.0, r.center().y), Align2::LEFT_CENTER, &text, cf.clone(), if active { ACCENT_TEXT } else { MUTED_TEXT });
+            } else {
+                widgets::text(&p, pos2(r.center().x, r.center().y), Align2::CENTER_CENTER, &text, cf.clone(), if active { ACCENT_TEXT } else { MUTED_TEXT });
+            }
+            if resp.clicked() { actions.push(Action::LogFilter(*f)); }
+            x += w + 7.0;
+        }
+        // right icons
+        let icons = [(Icon::Search, Action::LogFilter(self.state.log_filter)), (Icon::Copy, Action::CopyLogs), (Icon::Trash, Action::ClearLogs)];
+        for (i, (ic, act)) in icons.iter().enumerate() {
+            let r = Rect::from_min_size(pos2(rect.right() - 18.0 - 26.0 * (3 - i) as f32 + 4.0, cy - 8.0), vec2(16.0, 16.0));
+            let resp = ui.interact(r.expand(4.0), ui.id().with(("lgic", i)), Sense::click());
+            if resp.hovered() { widgets::rounded(&p, r.expand(5.0), 6, MUTED_BG, None); }
+            widgets::icon(&p, r, *ic, MUTED_TEXT, 1.5);
+            if resp.clicked() { if i != 0 { actions.push(act.clone()); } }
+        }
+        // rows
+        let body = Rect::from_min_max(pos2(rect.left() + 10.0, rect.top() + 46.0), pos2(rect.right() - 10.0, rect.bottom() - 8.0));
+        let bp = ui.painter_at(body);
+        let _ = bp;
+        let entries: Vec<&LogEntry> = self.state.logs.iter().filter(|e| self.state.log_filter.matches(e)).collect();
+        let row_h = 24.0_f32;
+        let rows_resp = ui.interact(body, ui.id().with("log_rows"), Sense::hover());
+        if rows_resp.hovered() {
+            let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+            if dy != 0.0 { self.scroll_log = (self.scroll_log - dy).clamp(0.0, (entries.len() as f32 * row_h - body.height()).max(0.0)); }
+        }
+        let painters = ui.painter_at(body);
+        let max_rows = (body.height() / row_h).ceil() as usize + 1;
+        let first = (self.scroll_log / row_h).floor() as usize;
+        for (vis, entry) in entries.iter().enumerate().skip(first).take(max_rows) {
+            let y = body.top() + vis as f32 * row_h - self.scroll_log + row_h / 2.0;
+            if y < body.top() - 2.0 || y > body.bottom() + 2.0 { continue; }
+            widgets::text(&painters, pos2(body.left() + 6.0, y), Align2::LEFT_CENTER, &entry.time, theme::regular(11.0), MUTED);
+            let (badge_text, bg, fg) = match entry.level.as_str() {
+                "CONDITION" | "工况" => ("工况", SUCCESS_BG, SUCCESS_TEXT),
+                "WARN" | "WARNING" | "告警" => ("告警", WARN_BG, WARNING),
+                "ERROR" | "错误" => ("错误", ERROR_BG, ERROR),
+                _ => ("信息", INFO_BG, ACCENT_TEXT),
+            };
+            let br = Rect::from_min_size(pos2(body.left() + 66.0, y - 9.0), vec2(34.0, 18.0));
+            painters.rect_filled(br, CornerRadius::same(4), bg);
+            widgets::text(&painters, br.center(), Align2::CENTER_CENTER, badge_text, theme::regular(10.5), fg);
+            let max_w = body.right() - (body.left() + 112.0) - 8.0;
+            let msg = widgets::elide(ui, &entry.text, &theme::regular(12.5), max_w);
+            widgets::text(&painters, pos2(body.left() + 112.0, y), Align2::LEFT_CENTER, &msg, theme::regular(12.5), INK);
+        }
+        // scrollbar thumb
+        let total_h = entries.len() as f32 * row_h;
+        if total_h > body.height() {
+            let thumb_h = (body.height() * body.height() / total_h).max(24.0);
+            let frac = (self.scroll_log / (total_h - body.height()).max(1.0)).clamp(0.0, 1.0);
+            let ty = body.top() + (body.height() - thumb_h) * frac;
+            painters.rect_filled(Rect::from_min_size(pos2(rect.right() - 14.0, ty), vec2(5.0, thumb_h)), CornerRadius::same(2), Color32::from_rgb(0xC7, 0xD1, 0xDD));
+        }
+    }
+
+    // ================================================================ device panel
+    fn paint_devices(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
+        let p = ui.painter_at(rect);
+        widgets::rounded(&p, rect, 14, SURFACE, Some(LINE));
+        let cy = rect.top() + 25.0;
+        widgets::icon(&p, Rect::from_min_size(pos2(rect.left() + 16.0, cy - 9.0), vec2(18.0, 18.0)), Icon::Refresh, ACCENT, 1.7);
+        widgets::text(&p, pos2(rect.left() + 43.0, cy), Align2::LEFT_CENTER, "MFC 设备监控", theme::semibold(15.5), INK);
+        // summary
+        let (summary, s_color) = if !self.state.connected && !self.state.connect_failed { ("未连接".to_string(), MUTED) }
+            else if self.state.connect_failed { ("未连接".to_string(), MUTED) }
+            else { (format!("{}/{} 在线", self.state.online_count(), self.state.enabled_count()), MUTED_TEXT) };
+        let grid_rect = Rect::from_min_size(pos2(rect.right() - 32.0, cy - 8.0), vec2(16.0, 16.0));
+        let grid_resp = ui.interact(grid_rect.expand(4.0), ui.id().with("dev_grid"), Sense::click());
+        if grid_resp.hovered() { widgets::rounded(&p, grid_rect.expand(5.0), 6, MUTED_BG, None); }
+        widgets::icon(&p, grid_rect, Icon::Grid, ACCENT, 1.6);
+        if grid_resp.clicked() { actions.push(Action::ToggleGrid); }
+        widgets::text(&p, pos2(grid_rect.left() - 10.0, cy), Align2::RIGHT_CENTER, &summary, theme::regular(12.0), s_color);
+
+        // filter row
+        let fy = rect.top() + 47.0;
+        let mut x = rect.left() + 16.0;
+        let combos = [self.state.filter_device.clone(), self.state.filter_status.clone(), self.state.filter_kind.clone()];
+        let cw = [104.0, 106.0, 106.0];
+        for (i, text) in combos.iter().enumerate() {
+            let r = Rect::from_min_size(pos2(x, fy), vec2(cw[i], 30.0));
+            let resp = ui.interact(r, ui.id().with(("combo", i)), Sense::click());
+            if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+            widgets::rounded(&p, r, 8, SURFACE, Some(INPUT_LINE));
+            let f = theme::regular(11.5);
+            let t = widgets::elide(ui, text, &f, cw[i] - 32.0);
+            widgets::text(&p, pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, &t, f.clone(), INK);
+            widgets::icon(&p, Rect::from_min_size(pos2(r.right() - 22.0, r.center().y - 6.0), vec2(12.0, 12.0)), Icon::ChevronDown, MUTED_TEXT, 1.6);
+            x += cw[i] + 8.0;
+        }
+        let sr = Rect::from_min_max(pos2(x, fy), pos2(rect.right() - 16.0, fy + 30.0));
+        widgets::rounded(&p, sr, 8, Color32::from_rgb(0xFB, 0xFC, 0xFD), Some(Color32::from_rgb(0xE9, 0xEE, 0xF4)));
+        widgets::icon(&p, Rect::from_min_size(pos2(sr.left() + 9.0, sr.center().y - 7.0), vec2(14.0, 14.0)), Icon::Search, SUBTLE, 1.5);
+        let ph = "搜索设备（名称、Unit…";
+        widgets::text(&p, pos2(sr.left() + 29.0, sr.center().y), Align2::LEFT_CENTER, &widgets::elide(ui, ph, &theme::regular(11.5), sr.width() - 36.0), theme::regular(11.5), SUBTLE);
+
+        // cards area
+        let cards_rect = Rect::from_min_max(pos2(rect.left() + 16.0, rect.top() + 92.0), pos2(rect.right() - 16.0, rect.bottom() - 56.0));
+        let cp = ui.painter_at(cards_rect);
+        let visible_idx: Vec<usize> = self.state.snapshots.iter().enumerate().filter(|(_, s)| {
+            let q = self.state.search.trim().to_lowercase();
+            if self.state.filter_status == "在线" && !s.online { return false; }
+            if self.state.filter_status == "离线" && s.online { return false; }
+            if !q.is_empty() {
+                let d = self.state.cfg.devices.iter().find(|d| d.id == s.device_id);
+                let hay = format!("{} {} {} {}", s.device_id, s.unit_id, s.gas, d.map(|d| d.label.clone()).unwrap_or_default()).to_lowercase();
+                if !hay.contains(&q) { return false; }
+            }
+            true
+        }).map(|(i, _)| i).collect();
+        let card_h = 113.0_f32; let card_gap = 8.0;
+        let total_h = visible_idx.len() as f32 * (card_h + card_gap) - card_gap;
+        let cards_resp = ui.interact(cards_rect, ui.id().with("dev_cards"), Sense::hover());
+        if cards_resp.hovered() {
+            let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+            if dy != 0.0 { self.scroll_cards = (self.scroll_cards - dy).clamp(0.0, (total_h - cards_rect.height()).max(0.0)); }
+        }
+        for (n, &si) in visible_idx.iter().enumerate() {
+            let y = cards_rect.top() + n as f32 * (card_h + card_gap) - self.scroll_cards;
+            let cr = Rect::from_min_size(pos2(cards_rect.left(), y), vec2(cards_rect.width(), card_h));
+            if cr.bottom() < cards_rect.top() - 1.0 || cr.top() > cards_rect.bottom() + 1.0 { continue; }
+            self.paint_device_card(ui, cr, cards_rect, si);
+        }
+
+        // action bar
+        let by = rect.bottom() - 52.0;
+        let bh = 32.0;
+        let has_cond = self.state.selected().is_some();
+        let can_write = self.state.connected && !self.state.read_only;
+        let labels = ["上一工况", "下一工况", "应用", "自动步进", "全部归零"];
+        let avail = rect.width() - 32.0;
+        let gap = 8.0_f32;
+        let unit = ((avail - 4.0 * gap) / 5.0).max(40.0);
+        let mut widths = [unit, unit, unit * 0.92, unit, unit];
+        let sum: f32 = widths.iter().sum::<f32>() + 4.0 * gap;
+        widths[4] += (avail - sum).max(0.0);
+        let mut bx = rect.left() + 16.0;
+        for (i, label) in labels.iter().enumerate() {
+            let r = Rect::from_min_size(pos2(bx, by), vec2(widths[i].min(avail), bh));
+            let (enabled, primary, danger) = match i {
+                0 => (has_cond && self.state.selected_condition.unwrap_or(0) > 0, false, false),
+                1 => (has_cond && self.state.selected_condition.unwrap_or(0) + 1 < self.state.conditions().len(), false, false),
+                2 => (has_cond && can_write, true, false),
+                3 => (true, false, false),
+                _ => (can_write, false, true),
+            };
+            let resp = ui.interact(r, ui.id().with(("act", i)), Sense::click());
+            if resp.hovered() && enabled { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+            let (fill, border, text_color, icon_color) = if primary && enabled {
+                (ACCENT, ACCENT, Color32::WHITE, Color32::WHITE)
+            } else if !enabled {
+                (Color32::from_rgb(0xF8, 0xFA, 0xFC), Color32::from_rgb(0xEA, 0xEF, 0xF5), Color32::from_rgb(0xB6, 0xC1, 0xCF), Color32::from_rgb(0xB6, 0xC1, 0xCF))
+            } else if danger {
+                (SURFACE, Color32::from_rgb(0xF1, 0xC4, 0xC1), ERROR, ERROR)
+            } else if i == 3 && self.state.auto_step {
+                (ACCENT_SOFT, Color32::from_rgb(0xBF, 0xD3, 0xFC), ACCENT_TEXT, ACCENT_TEXT)
+            } else {
+                (SURFACE, INPUT_LINE, INK, MUTED_TEXT)
+            };
+            let fill = if resp.hovered() && enabled { if primary { Color32::from_rgb(0x25, 0x5F, 0xE6) } else if danger { ERROR_BG } else { Color32::from_rgb(0xF4, 0xF7, 0xFC) } } else { fill };
+            widgets::rounded(&p, r, 8, fill, Some(border));
+            let f = if primary { theme::semibold(12.5) } else { theme::regular(12.5) };
+            let tw = widgets::text_width(ui, label, &f);
+            let fits = tw + 18.0 <= widths[i];
+            let label = if fits { *label } else { "" };
+            let ic = match i { 0 => Some(Icon::ArrowLeft), 1 => Some(Icon::ArrowRight), 2 => Some(Icon::Check), _ => None };
+            let content_w = if fits { tw + if ic.is_some() { 16.0 } else { 0.0 } } else { 0.0 };
+            let sx = r.center().x - content_w / 2.0;
+            if let Some(icon) = ic {
+                widgets::icon(&p, Rect::from_min_size(pos2(sx, r.center().y - 6.0), vec2(12.0, 12.0)), icon, icon_color, 1.5);
+                widgets::text(&p, pos2(sx + 16.0, r.center().y), Align2::LEFT_CENTER, label, f.clone(), text_color);
+            } else {
+                widgets::text(&p, pos2(r.center().x, r.center().y), Align2::CENTER_CENTER, label, f.clone(), text_color);
+            }
+            if resp.clicked() && enabled {
+                actions.push(match i { 0 => Action::PrevCondition, 1 => Action::NextCondition, 2 => Action::Apply, 3 => Action::AutoStep, _ => Action::ShutAll });
+            }
+            bx += widths[i].min(avail) + gap;
+        }
+        let _ = cp;
+    }
+
+    fn paint_device_card(&self, ui: &Ui, cr: Rect, clip: Rect, si: usize) {
+        let snap: &DeviceSnapshot = &self.state.snapshots[si];
+        let device = self.state.cfg.devices.iter().find(|d| d.id == snap.device_id);
+        let device_index = self.state.cfg.devices.iter().position(|d| d.id == snap.device_id).unwrap_or(si);
+        let color = theme::device_color(device_index);
+        let cp = ui.painter_at(cr.intersect(clip));
+        widgets::rounded(&cp, cr, 10, SURFACE, Some(CARD_LINE));
+        // coloured side bar
+        let bar = Rect::from_min_max(pos2(cr.left() + 5.0, cr.top() + 8.0), pos2(cr.left() + 9.0, cr.bottom() - 8.0));
+        cp.rect_filled(bar, CornerRadius::same(2), color);
+        let gas = if snap.gas.is_empty() { device.map(|d| d.gas.clone()).unwrap_or_default() } else { snap.gas.clone() };
+        let name = if gas.is_empty() { device.map(|d| d.label.clone()).unwrap_or_default() } else { gas.clone() };
+        let right = cr.right();
+        let online = snap.online;
+        // glyph + name
+        let glyph_y = cr.top() + 28.0;
+        widgets::device_glyph(&cp, Rect::from_min_size(pos2(cr.left() + 19.0, glyph_y - 9.0), vec2(18.0, 18.0)), &name, color);
+        let name_font = theme::semibold(19.0);
+        let name_w = widgets::text_width(ui, &name, &name_font);
+        widgets::text(&cp, pos2(cr.left() + 40.0, glyph_y), Align2::LEFT_CENTER, &name, name_font, INK);
+        widgets::icon(&cp, Rect::from_min_size(pos2(cr.left() + 40.0 + name_w + 3.0, glyph_y + 1.0), vec2(8.0, 8.0)), Icon::ChevronDown, Color32::from_rgb(0x8A, 0x94, 0xA6), 1.3);
+        // identity text
+        let detail = device.map(|d| nameplate_detail(&d.label, &d.gas)).filter(|s| !s.is_empty()).unwrap_or_else(|| {
+            device.map(|d| d.unit.clone()).unwrap_or_else(|| snap.unit_label.clone())
+        });
+        let identity = format!("Unit {} · {}", snap.unit_id, detail);
+        let id_font = theme::regular(11.0);
+        let id_x = cr.left() + 40.0 + name_w + 16.0;
+        // online telemetry is laid out right-to-left so long values never collide with the icons
+        let tf = theme::regular(11.5);
+        let temp = format!("{} °C", fmt_num(snap.temperature, 1));
+        let press = format!("{} kPa", fmt_num(snap.pressure, 1));
+        let tw = widgets::text_width(ui, &temp, &tf);
+        let pw = widgets::text_width(ui, &press, &tf);
+        let press_x = right - 124.0 - pw;
+        let press_icon_x = press_x - 20.0;
+        let temp_x = press_icon_x - 10.0 - tw;
+        let temp_icon_x = temp_x - 20.0;
+        let id_limit = if online { temp_icon_x - 10.0 } else { right - 250.0 };
+        let id_max = id_limit - id_x;
+        if id_max > 20.0 {
+            let id_text = widgets::elide(ui, &identity, &id_font, id_max);
+            widgets::text(&cp, pos2(id_x, glyph_y + 1.5), Align2::LEFT_CENTER, &id_text, id_font, SUBTLE);
+        }
+        let icon_y = glyph_y - 7.0;
+        let ic = |x: f32| Rect::from_min_size(pos2(x, icon_y), vec2(14.0, 14.0));
+        let dash = |x: f32| cp.line_segment([pos2(x, glyph_y), pos2(x + 12.0, glyph_y)], Stroke::new(1.6, Color32::from_rgb(0xA8, 0xB2, 0xC0)));
+        if online {
+            // telemetry replaces the gauge/target icons (positions computed above)
+            widgets::icon(&cp, ic(temp_icon_x), Icon::Gauge, Color32::from_rgb(0xD9, 0x4F, 0x4F), 1.5);
+            widgets::text(&cp, pos2(temp_x, glyph_y), Align2::LEFT_CENTER, &temp, tf.clone(), MUTED_TEXT);
+            widgets::icon(&cp, ic(press_icon_x), Icon::Target, Color32::from_rgb(0x7C, 0x3A, 0xED), 1.5);
+            widgets::text(&cp, pos2(press_x, glyph_y), Align2::LEFT_CENTER, &press, tf.clone(), MUTED_TEXT);
+            widgets::icon(&cp, ic(right - 112.0), Icon::Sliders, ACCENT, 1.5);
+            dash(right - 92.0);
+            widgets::icon(&cp, ic(right - 75.0), Icon::Gear, MUTED_TEXT, 1.5);
+            widgets::icon(&cp, ic(right - 56.0), Icon::List, MUTED_TEXT, 1.5);
+            widgets::icon(&cp, ic(right - 35.0), Icon::Grid, Color32::from_rgb(0xC3, 0xCC, 0xD8), 1.5);
+        } else {
+            let pill = if self.state.read_only { ("只读", INFO_BG, ACCENT_TEXT) } else { ("离线", MUTED_BG, MUTED_TEXT) };
+            let br = Rect::from_min_size(pos2(right - 238.0, glyph_y - 10.0), vec2(40.0, 20.0));
+            widgets::pill(&cp, br, pill.1, None);
+            widgets::text(&cp, br.center(), Align2::CENTER_CENTER, pill.0, theme::regular(10.5), pill.2);
+            widgets::icon(&cp, ic(right - 190.0), Icon::Gauge, Color32::from_rgb(0xD9, 0x4F, 0x4F), 1.5);
+            dash(right - 170.0);
+            widgets::icon(&cp, ic(right - 157.0), Icon::Target, Color32::from_rgb(0x7C, 0x3A, 0xED), 1.5);
+            dash(right - 137.0);
+            widgets::icon(&cp, ic(right - 112.0), Icon::Sliders, ACCENT, 1.5);
+            dash(right - 92.0);
+            widgets::icon(&cp, ic(right - 75.0), Icon::Gear, MUTED_TEXT, 1.5);
+            widgets::icon(&cp, ic(right - 56.0), Icon::List, MUTED_TEXT, 1.5);
+            widgets::icon(&cp, ic(right - 35.0), Icon::Grid, Color32::from_rgb(0xC3, 0xCC, 0xD8), 1.5);
+        }
+
+        // labels row
+        let lf = theme::regular(11.5);
+        let l_y = cr.top() + 57.5;
+        widgets::text(&cp, pos2(cr.left() + 23.0, l_y), Align2::LEFT_CENTER, "实际流量", lf.clone(), MUTED);
+        widgets::text(&cp, pos2(cr.left() + 110.0, l_y), Align2::LEFT_CENTER, "设定流量", lf.clone(), MUTED);
+        let unit = device.map(|d| d.unit.clone()).unwrap_or_else(|| snap.unit_label.clone()).to_lowercase();
+        let v_y = cr.top() + 79.0;
+        if !online {
+            widgets::text(&cp, pos2(right - 230.0, l_y), Align2::LEFT_CENTER, "等待数据", lf.clone(), SUBTLE);
+            let vf = theme::regular(15.0);
+            widgets::text(&cp, pos2(cr.left() + 23.0, v_y), Align2::LEFT_CENTER, "—", vf.clone(), Color32::from_rgb(0x9A, 0xA6, 0xB8));
+            widgets::text(&cp, pos2(cr.left() + 110.0, v_y + 2.0), Align2::LEFT_CENTER, "—", vf, Color32::from_rgb(0x9A, 0xA6, 0xB8));
+            widgets::text(&cp, pos2(cr.left() + 41.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
+            widgets::text(&cp, pos2(cr.left() + 126.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
+            return;
+        }
+        let decimals = device.map(|d| d.decimals.max(0) as usize).unwrap_or(3).min(3);
+        let actual = fmt_num(snap.mass_flow, decimals);
+        let setpoint = fmt_num(snap.setpoint, decimals);
+        let af = theme::semibold(17.0);
+        widgets::text(&cp, pos2(cr.left() + 23.0, v_y), Align2::LEFT_CENTER, &actual, af.clone(), color);
+        let aw = widgets::text_width(ui, &actual, &af);
+        widgets::text(&cp, pos2(cr.left() + 23.0 + aw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
+        let sf = theme::semibold(13.5);
+        widgets::text(&cp, pos2(cr.left() + 110.0, v_y + 1.0), Align2::LEFT_CENTER, &setpoint, sf.clone(), INK);
+        let sw = widgets::text_width(ui, &setpoint, &sf);
+        widgets::text(&cp, pos2(cr.left() + 110.0 + sw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
+        // gauge ticks + flow bar (hidden on narrow cards where they would collide with values)
+        if cr.width() >= 540.0 {
+            let tiny = theme::regular(8.5);
+            let tx = right - 340.0;
+            widgets::text(&cp, pos2(tx, cr.top() + 46.5), Align2::LEFT_CENTER, "0.02", tiny.clone(), SUBTLE);
+            widgets::text(&cp, pos2(tx, cr.top() + 64.5), Align2::LEFT_CENTER, "0.00", tiny.clone(), SUBTLE);
+            widgets::text(&cp, pos2(tx, cr.top() + 82.5), Align2::LEFT_CENTER, "-0.02", tiny, SUBTLE);
+            let bar_y = cr.top() + 66.5;
+            let bx0 = right - 294.0; let bx1 = right - 17.0;
+            cp.line_segment([pos2(bx0, bar_y), pos2(bx1, bar_y)], Stroke::new(2.0, color));
+            cp.circle_filled(pos2(bx0, bar_y), 3.0, color);
+        }
+    }
+
+    // ================================================================ status strip
+    fn paint_status(&mut self, ui: &Ui, rect: Rect) {
+        let p = ui.painter_at(rect);
+        let cy = rect.center().y;
+        let mut x = rect.left() + 18.0;
+        if let Some(cond) = self.state.selected() {
+            if let Some(pk) = cond.pressure_kpa {
+                widgets::text(&p, pos2(x, cy), Align2::LEFT_CENTER, &format!("{}kPa", pk), theme::semibold(11.0), Color32::from_rgb(0x1E, 0x3A, 0x8A));
+                x += widgets::text_width(ui, &format!("{}kPa", pk), &theme::semibold(11.0)) + 14.0;
+            }
+            if !cond.mixture.is_empty() {
+                let text = format!("稀释剂 {}", cond.mixture);
+                widgets::text(&p, pos2(x, cy), Align2::LEFT_CENTER, &text, theme::semibold(11.0), Color32::from_rgb(0x2D, 0x3B, 0x55));
+                x += widgets::text_width(ui, &text, &theme::semibold(11.0)) + 16.0;
+            }
+        } else {
+            let r = Rect::from_center_size(pos2(x + 7.0, cy), vec2(14.0, 14.0));
+            widgets::icon(&p, r, Icon::CheckCircle, Color32::from_rgb(0x12, 0x9B, 0x4F), 1.8);
+            x += 20.0;
+            widgets::text(&p, pos2(x, cy), Align2::LEFT_CENTER, "尚未加载工况", theme::semibold(11.0), INK);
+            x += widgets::text_width(ui, "尚未加载工况", &theme::semibold(11.0)) + 16.0;
+        }
+        let clock = format!("实验时钟 {}", self.state.elapsed_label());
+        widgets::text(&p, pos2(x, cy), Align2::LEFT_CENTER, &clock, theme::regular(11.0), SUBTLE);
+
+        // right side metrics (right-to-left)
+        let mut rx = rect.right() - 16.0;
+        let mf = theme::regular(11.0);
+        let mtext = MUTED_TEXT;
+        // memory with bar
+        widgets::text(&p, pos2(rx, cy), Align2::RIGHT_CENTER, "72 MB", mf.clone(), mtext);
+        rx -= widgets::text_width(ui, "72 MB", &mf) + 7.0;
+        let bar_r = Rect::from_min_size(pos2(rx - 28.0, cy - 2.0), vec2(28.0, 4.0));
+        p.rect_filled(bar_r, CornerRadius::same(2), LINE);
+        p.rect_filled(Rect::from_min_size(bar_r.min, vec2(bar_r.width() * 0.42, 4.0)), CornerRadius::same(2), SUCCESS);
+        rx -= 36.0;
+        widgets::icon(&p, Rect::from_min_size(pos2(rx - 12.0, cy - 7.0), vec2(14.0, 14.0)), Icon::Memory, Color32::from_rgb(0x12, 0x9B, 0x4F), 1.4);
+        rx -= 26.0;
+        let metrics: [(&str, Icon, Color32); 5] = [
+            (&format!("轮询: {:.0} ms", if self.state.poll_ms > 0.0 { self.state.poll_ms } else { 200.0 }), Icon::Refresh, ACCENT),
+            ("首尾差: —", Icon::Bolt, Color32::from_rgb(0xE0, 0x6B, 0x1F)),
+            ("上次下发: —", Icon::Copy, Color32::from_rgb(0xE0, 0x6B, 0x1F)),
+            ("实验 0s · 平均 —", Icon::Pulse, Color32::from_rgb(0x0E, 0x93, 0x84)),
+            ("当前工况 —", Icon::CircleDot, Color32::from_rgb(0x7C, 0x3A, 0xED)),
+        ];
+        for (i, (text, icon, color)) in metrics.iter().enumerate() {
+            let tw = widgets::text_width(ui, text, &mf);
+            widgets::text(&p, pos2(rx, cy), Align2::RIGHT_CENTER, text, mf.clone(), mtext);
+            let ix = rx - tw - 18.0;
+            widgets::icon(&p, Rect::from_min_size(pos2(ix, cy - 7.0), vec2(14.0, 14.0)), *icon, *color, 1.5);
+            rx = ix - if i < 4 { 14.0 } else { 0.0 };
+        }
+    }
+}
+
+impl eframe::App for MainView {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.paint(ui);
+    }
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { [0.961, 0.969, 0.980, 1.0] }
+}
