@@ -16,13 +16,13 @@ struct Args {
 
 fn main() {
     let args = Args::parse();
-    if !args.silent {
-        eprintln!("卸载器图形界面尚未在 Rust 版实现（计划在 P5b）；静默模式可用：--silent --dir <安装目录> --output <json>。");
-        std::process::exit(2);
-    }
     let install_dir = if args.dir.is_empty() {
         std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(|| PathBuf::from("."))
     } else { PathBuf::from(&args.dir) };
+    if !install_dir.exists() { eprintln!("找不到已安装的 AlicatFlowConsole。"); std::process::exit(1); }
+    if !args.silent {
+        std::process::exit(alicat_setup::wizard::launch(alicat_setup::wizard::Mode::Uninstall { install_dir }, &alicat_setup::installer::app_version(), args.dry_side_effects, None));
+    }
     if !install_dir.exists() { eprintln!("找不到已安装的 AlicatFlowConsole。"); std::process::exit(1); }
     let kind = alicat_setup::installer::installed_scope(&install_dir);
     let scope = alicat_setup::installer::Scope::detect(kind);

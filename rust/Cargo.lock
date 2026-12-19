@@ -190,6 +190,10 @@ dependencies = [
  "alicat-core",
  "chrono",
  "clap",
+ "eframe",
+ "egui",
+ "egui_kittest",
+ "image",
  "serde_json",
  "zip",
 ]

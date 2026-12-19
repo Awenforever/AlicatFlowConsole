@@ -50,10 +50,17 @@ fn main() {
 fn run(args: &Args, effects: &mut dyn SideEffects) -> i32 {
     if args.uninstall {
         let scope_kind = match parse_scope(args.scope.as_deref()) { Ok(k) => k, Err(e) => { eprintln!("{e}"); return 2; } };
-        let install_dir = if args.dir.is_empty() { return usage_not_yet("卸载器图形界面"); } else { PathBuf::from(&args.dir) };
+        if args.dir.is_empty() {
+            if !args.silent { eprintln!("请用 --dir 指定已安装目录（注册表 InstallLocation 查询尚未实现）。"); return 2; }
+            eprintln!("找不到已安装的 AlicatFlowConsole。"); return 1;
+        }
+        let install_dir = PathBuf::from(&args.dir);
         if !install_dir.exists() { eprintln!("找不到已安装的 AlicatFlowConsole。"); return 1; }
         let kind = if args.scope.is_none() { installer::installed_scope(&install_dir) } else { scope_kind };
         let scope = Scope::detect(kind);
+        if !args.silent {
+            return alicat_setup::wizard::launch(alicat_setup::wizard::Mode::Uninstall { install_dir }, &installer::app_version(), args.dry_side_effects, None);
+        }
         let mut plan = UninstallPlan::new(install_dir.clone(), scope);
         plan.remove_data = args.remove_data; plan.trust_certificate = !args.no_cert;
         let mut noop = |_v: u32, _t: &str| {};
@@ -64,7 +71,9 @@ fn run(args: &Args, effects: &mut dyn SideEffects) -> i32 {
         println!("{}", serde_json::to_string(&result).unwrap_or_default());
         return 0;
     }
-    if !args.silent { return usage_not_yet("安装器图形向导"); }
+    if !args.silent {
+        return alicat_setup::wizard::launch(alicat_setup::wizard::Mode::Install, &installer::app_version(), args.dry_side_effects, args.payload.clone());
+    }
     let scope_kind = match parse_scope(args.scope.as_deref()) { Ok(k) => k, Err(e) => { eprintln!("{e}"); return 2; } };
     let scope = Scope::detect(scope_kind);
     let target = if args.dir.is_empty() { None } else { Some(PathBuf::from(&args.dir)) };
@@ -84,9 +93,4 @@ fn run(args: &Args, effects: &mut dyn SideEffects) -> i32 {
         }
         Err(e) => { eprintln!("安装失败：{e}"); 1 }
     }
-}
-
-fn usage_not_yet(what: &str) -> i32 {
-    eprintln!("{what}尚未在 Rust 版实现（计划在 P5b）；静默模式可用：--silent --scope user --dir <目录> --output <json>。");
-    2
 }

@@ -215,11 +215,6 @@ fn silent_cli_install_and_uninstall_report_json_with_dry_run_effects() {
     assert!(steps.contains(&"payload".to_string()) && steps.contains(&"registry".to_string()), "{steps:?}");
     assert!(target.join("AlicatFlowConsole.exe").exists());
 
-    // non-silent UI is not there yet → rc 2 with a clear message
-    let out = std::process::Command::new(setup_exe).output().unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("尚未在 Rust 版实现"));
-
     // silent uninstall through the same entry point
     let un_output = base.join("uninstall-result.json");
     let mut cmd = std::process::Command::new(setup_exe);

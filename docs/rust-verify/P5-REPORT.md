@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）** 已落地；其余见文末“剩余”。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）** 与 **P5b（egui 向导）** 已落地；其余见文末“剩余”。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -42,4 +42,37 @@
 - **P5b**：安装器 egui 向导三页（欢迎/进度/完成）+ 卸载器界面（确认/进度/完成）+ 卸载器无窗口 MessageBox；每页离屏快照；安装器/卸载器流程测试（dry-run）；Shell Folders 注册表解析（重定向 Desktop）。
 - 其余 P4 尾巴：扫描/诊断/文件选择对话框、工作表侧栏、提示条、流动/告警态卡片、网格多尺寸矩阵、日志滚动拖拽、高 DPI、闪屏、--hover-verify 等。
 - **P5c**：诊断（diagnostics.py/control_port.py 对话框）、Modbus（默认关闭）等；之后 P6 切换收口（双跑/验收/切换文档/旧版退役）。
+
+
+---
+
+## P5b：安装器 / 卸载器 egui 向导（欢迎 → 进度 → 完成；卸载确认）
+
+### 新增/改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-setup/src/wizard.rs（新增 ~520 行） | egui 复刻 installer/ui.py + chrome.py：580×392（卸载 580×320）圆角卡片、顶部 40px 拖拽条 + 红色关闭点、页脚按钮；内嵌与主程序相同的字体（Inter/Invictus Sans SC）与 `alicat_mark.png`；**安装欢迎页**：居中品牌标 + “Alicat Manifold Vision” hero 22 + v0.4.0、安装位置卡片（“安装位置”+右对齐路径省略显示+“更改”链接→切换为真实 TextEdit 编辑目标目录；“创建桌面与开始菜单快捷方式”复选框）、“取消”/“安装”（主蓝）；**进度页**：“正在安装”hero + 步骤文字（Sub 12）+ 300×6 进度条（底 EEF2F6/填充 316CF4），安装中隐藏页脚按钮；失败 → “安装未完成”+ 错误文字 + 进度归零 + “关闭”；**完成页**：蓝色圆角星标（64px，白色八角星 + 小星）、 “一切就绪”、“立即启动 Alicat Manifold Vision”复选框、“完成”；有 warnings 时显示 1–3 行；**卸载模式**：确认页（标题 + 三行说明 + 安装位置卡片 + “同时删除配置与日志（数据目录）”复选框 + “取消”/“卸载”）→ 进度页（“正在卸载”/“卸载未完成”）→ 完成页（“已卸载 Alicat Manifold Vision” + notes/problems + “完成”）；`Wizard` 状态机（Welcome/Progress/Done/Failed，`advance()`/`pump()`/`with_scope()` 供测试注入 scope/target/payload）；后台线程执行 `installer::install/uninstall`（mpsc 回传进度与结果，`dry_run` 时用 DryRun 记录副作用），窗口不阻塞；`launch(mode, version, dry_run, payload)` 用 eframe 打开原生窗口（无边框/透明/固定尺寸，可拖动）；`render_offscreen` 用 egui_kittest wgpu 渲染（快照/测试） |
+| alicat-setup/src/bin/setup.rs | 非 --silent 安装 → `wizard::launch(Mode::Install, 0.4.0, dry_side_effects, payload)`；非 --silent --uninstall 且有 --dir → 卸载向导；无 --dir 提示用 --dir（注册表查询未实现）rc 2；删除旧的 “尚未实现” 提示函数 |
+| alicat-setup/src/bin/uninstaller.rs | 非 --silent → 安装目录（--dir 或 exe 所在目录）存在则 `wizard::launch(Mode::Uninstall …)`；否则提示找不到安装 |
+| alicat-setup/Cargo.toml | 新增依赖 egui / eframe / egui_kittest =0.38.1（wgpu+snapshot）/ image 0.25（png） |
+| tests/installer_tests.rs | 删除旧的“非静默 rc 2”断言（现在会拉起向导），其余静默往返测试保留 |
+| tests/wizard_tests.rs（新增 ~130 行） | 2 个测试（见下） |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，134 passed**（setup installer_tests 6 + wizard_tests 2；app bin 19、cli 13、core lib 27、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17）
+- wizard_tests：
+  - `wizard_snapshots_welcome_progress_done_and_uninstall_confirm`：egui_kittest wgpu 离屏渲染 580×392/580×320，产出 docs/rust-verify/ui/setup_welcome.png、setup_progress.png、setup_done.png、uninstall_confirm.png（已查看欢迎页与完成页：圆角白卡 + 红点 + 品牌 hero + 安装位置卡片 + 复选框 + 取消/安装；完成页蓝星徽标 + 一切就绪 + 立即启动 + 完成，与 Qt 参考设计一致）
+  - `wizard_install_then_uninstall_flow_with_dry_run`：临时 roots/scope + payload.zip；`Wizard::with_scope` + `advance()` 后台线程安装（dry_run）→ pump 至 Done；steps 含 payload/data-pointer/desktop-shortcut/start-menu-shortcut/registry 且不含 certificate（信任证书=false 与参考一致）；exe 存在、data-path.txt=scope.data_dir；随后以 Uninstall 模式向导卸载 → Done，steps 含 program-files 不含 data，notes 含“已保留数据目录”，数据目录保留、exe 删除
+- 无真实窗口弹出/无真实安装副作用（所有测试 dry-run + 离屏渲染）
+
+### 已知差异与限制（P5b）
+
+1. 无 Qt 安装器窗口的对照截图（docs/rust-ref 无 setup 图）；本实现按 installer/ui.py 的尺寸（580×392/320）、字体层级、颜色与控件文本复刻，离屏快照仅作自检，未与真实 Qt 窗口逐像素比对。
+2. 欢迎页图标使用 `alicat_mark.png`（横向品牌标）而非 `alicat.ico` 多帧提取；无原生文件夹选择对话框，“更改”切换为内嵌 TextEdit 编辑路径（可输入目标目录、Enter 结束编辑），取消时不恢复原值。
+3. 完成页“立即启动 Alicat Manifold Vision”仅保存选择，未实际 spawn 安装后的程序；警告/notes 最多显示 3 行（超出省略/不显示）。
+4. 向导按参考不登记证书（trust_certificate=false）；真实副作用仍由 RealEffects 执行（仅当未传 --dry-side-effects），测试只覆盖 DryRun；卸载器界面替代 Python 的 MessageBox（更接近 ui 统一风格，非原生消息框）。
+5. 非 --silent 的 setup --uninstall 必须带 --dir（注册表 InstallLocation 查询未实现）；Shell Folders 重定向解析仍未做。
+6. 未实现透明窗口圆角外阴影（离屏渲染中窗口外为浅灰背景 #ECF0F6 填充，原生窗口设置了 transparent；阴影效果未绘制）。
 
