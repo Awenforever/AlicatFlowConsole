@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -135,4 +135,31 @@
 3. gas 命令仅检查设备 id 存在于配置；实际切换由 engine.change_gas 执行并写日志（审计文案与 Python 的“queued; watch the log…”保留）。
 4. 控制口仅在 GUI 主模式启动（--control-port>0）；--snapshot 等离屏模式不启动；未做 daemon 侧控制口之外的额外鉴权（127.0.0.1 only 同参考）。
 5. 未在真实桌面弹出窗口实测（端到端测试在进程内开 TCP 回环 + demo 引擎 + UiState tick）；diagnostics.py 与 D8 诊断对话框未移植（见 STATUS.md）。
+
+
+---
+
+## P5c（第三段）：诊断分析（diagnostics.py → core::diagnostics）+ 诊断对话框
+
+### 新增/改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-core/src/diagnostics.rs（新增 ~470 行含测试） | 移植 diagnostics.py 纯规则：`SEVERITY_ERROR/WARN/INFO`、`Finding { severity, title, detail, fix: Option<String>, fix_hint, data }`、`PortFix { port_id, old_port, new_port, candidates, reason }`（`actionable`/`to_json`）、`SystemPortInfo`（device/description/vid/pid/serial_number）；`same_hex`（去 0X 前缀、大写、十六进制归一 4 位比较）；`match_candidates`（跳过已占用端口；按 vid/pid/serial 过滤；有标识符→全部匹配；无标识符→仅唯一匹配时返回）；`propose_port_fix`（配置为空或系统存在→None；单一候选→new_port；多个→candidates；有标识符但匹配端口被占→reason 追加“；按 VID/PID/序列号匹配到的端口已被其它串口组占用”；无标识符→free 排序候选）；`analyze(cfg, snapshots, system_ports: Option<&[SystemPortInfo]>, connected, read_only)` 完整规则：不存在的串口组、端口不存在（含“系统里只有 … 看起来是它”/“可用端口：…/改用…”/“打开全局设置”，data.port_fix）、尚未连接设备（warn restart）、全部离线（error reconnect）、逐设备：离线/气体不一致（gas_matches）/报告故障状态（critical_status 过滤 ADC·OPL）/有错误信息/正在重试/轮询延迟>500ms、没有满量程（full_scale≤0）、同（串口组, Unit）重复、未选择来源列（enabled 且 column 非空才算已绑定）、未加载 Excel、只读模式；保持配置设备顺序（与 Python dict 插入序一致），按 error→warn→info 稳定排序；5 个单测（hex/候选匹配、propose_port_fix 四种分支、串口组缺失+未连接、在线/离线设备各类发现、配置类重复/未绑定/只读排序） |
+| alicat-app/src/ui/dialogs.rs | `Dialog::Diagnostics`（尺寸 720×600）；`DialogState.diagnostics: Vec<Finding>`；`paint_diagnostics`：标题栏“诊断”+红点、 “诊断结果 · 共 N 项”、右侧三枚胶囊（提示/警告/错误 计数，按严重级配色）、卡片列表（左缘 4px 严重级色条、错误/警告/提示徽标、加粗标题（省略）、右侧蓝色 fix_hint、第二行灰色详情（省略）），最多 8 条（超出时“另有 N 项未显示”）、空态“未发现需要处理的问题”、底部“关闭”主按钮 |
+| alicat-app/src/ui/main_view.rs | `Action::Diagnostics` 改为调用 `open_diagnostics()`：用 `portinfo::present_ports()` 枚举系统串口（拆 vid_pid 为 vid/pid，device 缺失时用映射键名），调用 `diagnostics::analyze(cfg, snapshots, Some(&sys), connected, read_only)`，结果写入 `dialog_state.diagnostics`，置 `dialog = Dialog::Diagnostics` 并写日志“诊断完成：已生成诊断结果” |
+| alicat-app/src/ui/snapshot_tests.rs | 新增 `snapshot_dialog_diagnostics`：plain_config + 只读 + 离线快照 → analyze(None) 得 7 条（含“尚未连接设备”“当前是只读模式”）→ `MainView::dialog_only` 渲染 720×600 → docs/rust-verify/ui/dialog_diagnostics.png（已查看：标题/计数胶囊/错误+警告+提示卡片/关闭按钮，版式正常） |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，152 passed**（core lib 43：原 38 + diagnostics 5；app bin 21：原 20 + 诊断对话框快照 1；cli 13、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup 6+2）
+- diagnostics 单测覆盖：same_hex("0403","0x403")/("403","0403")、候选匹配（串口占用跳过/序列号唯一）；propose_port_fix（端口存在→None；单一 VID/PID 匹配→new_port 可执行；匹配端口被占→原因含“已被其它串口组占用”；无标识符单空闲→new_port；多空闲→candidates 排序；多标识符匹配→candidates）；analyze（缺失串口组 error+open_settings；尚未连接 warn+restart；error→warn→info 排序；system_ports=None 跳过端口检查；陈旧 COM 报“串口组 bus1 的端口不存在”+detail 含 COM7+fix=port+hint=改用 COM7+data.port_fix.new_port=COM7；全部离线+逐设备离线；气体不一致 detail；故障状态 detail “ADC、OPL”；错误信息/重试次数/延迟 620ms 提示；匹配气体+正常状态+低延迟无设备发现；Unit 重复 detail 设备顺序；满量程 0；未绑定设备数/名称；未加载 Excel info；只读 info 且无 fix）
+
+### 已知差异与限制（P5c 第三段）
+
+1. **fix_hint 仅展示**：诊断对话框卡片右侧蓝色文字为提示，未做成可点击按钮（Python 紧凑诊断可触发 open_settings/port/port_options/reconnect/restart/open_device 等动作）；对话框为只读结果列表。
+2. 无 Qt 诊断/紧凑诊断参考截图，版式按主程序对话框风格自拟（ui_dialog_diagnostics.png 仅自检）；列表最多显示 8 条，超出只显示“另有 N 项未显示”（无滚动条）；卡片/胶囊为固定尺寸估算，长文本省略。
+3. 系统串口枚举来源改为 `portinfo::present_ports()`（Rust 的 PortFacts 只有 device/serial/vid_pid），description 为空；vid/pid 从 vid_pid 拆分；未枚举到时按空列表处理（每个配置 COM 会被报告不存在），与 Python 的 None 语义（跳过检查）在枚举失败时可能不同。
+4. 诊断结果在打开瞬间计算一次（静态快照），对话框打开期间不随时间刷新；打开时调用 present_ports() 枚举串口（可能耗时）。
+5. 数值/标题细节如延迟格式“{:.0} ms”与 Python 一致；找不到的固件/表格级诊断等未包含（Python diagnostics.py 本身也没有）。
 

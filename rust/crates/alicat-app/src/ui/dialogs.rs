@@ -8,7 +8,7 @@ use alicat_core::portinfo;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Dialog { None, Help, About, Settings, Device(usize) }
+pub enum Dialog { None, Help, About, Settings, Device(usize), Diagnostics }
 
 impl Dialog {
     pub fn size(&self) -> (f32, f32) {
@@ -17,6 +17,7 @@ impl Dialog {
             Dialog::About => (560.0, 388.0),
             Dialog::Settings => (984.0, 807.0),
             Dialog::Device(_) => (752.0, 623.0),
+            Dialog::Diagnostics => (720.0, 600.0),
             Dialog::None => (0.0, 0.0),
         }
     }
@@ -111,9 +112,10 @@ pub struct DialogState {
     pub device_draft_for: usize,
     pub serial_draft: Option<SerialDraft>,
     pub error: Option<String>,
+    pub diagnostics: Vec<alicat_core::diagnostics::Finding>,
 }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None } }
+    fn default() -> Self { Self { help_topic: 0, settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new() } }
 }
 
 /// Text input styled like the reference fields.
@@ -236,8 +238,73 @@ pub fn paint(ui: &mut Ui, rect: Rect, state: &UiState, dialog: Dialog, dstate: &
         Dialog::About => paint_about(ui, rect, &p, mark),
         Dialog::Settings => paint_settings(ui, rect, &p, state, dstate),
         Dialog::Device(i) => paint_device(ui, rect, &p, state, dstate, i),
+        Dialog::Diagnostics => paint_diagnostics(ui, rect, &p, dstate),
         Dialog::None => None,
     }
+}
+
+fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &DialogState) -> Option<DialogResult> {
+    use alicat_core::diagnostics::{SEVERITY_ERROR, SEVERITY_INFO, SEVERITY_WARN};
+    if header(ui, p, rect, "诊断") { return Some(DialogResult::Close); }
+    let left = rect.left() + 24.0;
+    let right = rect.right() - 24.0;
+    let findings = &dstate.diagnostics;
+    let count = |s: &str| findings.iter().filter(|f| f.severity == s).count();
+    let errors = count(SEVERITY_ERROR); let warns = count(SEVERITY_WARN); let infos = count(SEVERITY_INFO);
+    widgets::text(p, pos2(left, rect.top() + 78.0), Align2::LEFT_CENTER, &format!("诊断结果 · 共 {} 项", findings.len()), theme::semibold(14.5), INK);
+    // summary pills, right aligned
+    let mut x = right;
+    for (label, n, color) in [("提示", infos, Color32::from_rgb(0x98, 0xA2, 0xB3)), ("警告", warns, Color32::from_rgb(0xD9, 0x77, 0x06)), ("错误", errors, Color32::from_rgb(0xD9, 0x2D, 0x20))] {
+        let text = format!("{label} {n}");
+        let w = text.chars().count() as f32 * 8.0 + 26.0;
+        let pill = Rect::from_min_size(pos2(x - w, rect.top() + 65.0), vec2(w, 24.0));
+        widgets::rounded(p, pill, 12, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 22), None);
+        widgets::text(p, pill.center(), Align2::CENTER_CENTER, &text, theme::medium(11.5), color);
+        x -= w + 8.0;
+    }
+    let body = Rect::from_min_max(pos2(left, rect.top() + 102.0), pos2(right, rect.bottom() - 66.0));
+    if findings.is_empty() {
+        widgets::text(p, pos2(rect.center().x, body.center().y), Align2::CENTER_CENTER, "未发现需要处理的问题", theme::regular(13.0), MUTED);
+    } else {
+        let mut y = body.top();
+        let max_shown = 8usize;
+        for f in findings.iter().take(max_shown) {
+            let (strip, chip_text, color) = if f.severity == SEVERITY_ERROR { (SEVERITY_ERROR, "错误", Color32::from_rgb(0xD9, 0x2D, 0x20)) }
+                else if f.severity == SEVERITY_WARN { (SEVERITY_WARN, "警告", Color32::from_rgb(0xD9, 0x77, 0x06)) }
+                else if f.severity == SEVERITY_INFO { (SEVERITY_INFO, "提示", Color32::from_rgb(0x66, 0x70, 0x85)) }
+                else { ("", "信息", MUTED) };
+            let _ = strip;
+            let has_detail = !f.detail.is_empty();
+            let h = if has_detail { 66.0 } else { 44.0 };
+            let row = Rect::from_min_size(pos2(body.left(), y), vec2(body.width(), h));
+            card(p, row);
+            // severity strip on the left edge
+            widgets::rounded(p, Rect::from_min_size(row.min, vec2(4.0, row.height())), 2, color, None);
+            let chip = Rect::from_min_size(pos2(row.left() + 16.0, row.top() + 12.0), vec2(40.0, 20.0));
+            widgets::rounded(p, chip, 10, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 22), None);
+            widgets::text(p, chip.center(), Align2::CENTER_CENTER, chip_text, theme::medium(10.5), color);
+            let title_x = chip.right() + 10.0;
+            let max_title_w = (row.width() - (title_x - row.left()) - 130.0).max(60.0);
+            let title = widgets::elide(ui, &f.title, &theme::semibold(13.0), max_title_w);
+            widgets::text(p, pos2(title_x, chip.center().y), Align2::LEFT_CENTER, &title, theme::semibold(13.0), INK);
+            if !f.fix_hint.is_empty() {
+                let hint = widgets::elide(ui, &f.fix_hint, &theme::medium(12.0), 120.0);
+                widgets::text(p, pos2(row.right() - 16.0, chip.center().y), Align2::RIGHT_CENTER, &hint, theme::medium(12.0), ACCENT);
+            }
+            if has_detail {
+                let detail = widgets::elide(ui, &f.detail, &theme::regular(12.0), row.width() - 32.0);
+                widgets::text(p, pos2(row.left() + 16.0, row.top() + 46.0), Align2::LEFT_CENTER, &detail, theme::regular(12.0), MUTED);
+            }
+            y += h + 8.0;
+            if y + 44.0 > body.bottom() { break; }
+        }
+        if findings.len() > max_shown {
+            widgets::text(p, pos2(body.left(), (y + 12.0).min(body.bottom() - 8.0)), Align2::LEFT_CENTER, &format!("另有 {} 项未显示", findings.len() - max_shown), theme::regular(12.0), MUTED);
+        }
+    }
+    let btn = Rect::from_min_size(pos2(rect.right() - 24.0 - 64.0, rect.bottom() - 50.0), vec2(64.0, 30.0));
+    if primary(ui, p, btn, "关闭", ui.id().with("diag_close")) { return Some(DialogResult::Close); }
+    None
 }
 
 fn paint_about(ui: &mut Ui, rect: Rect, p: &egui::Painter, mark: Option<&TextureHandle>) -> Option<DialogResult> {

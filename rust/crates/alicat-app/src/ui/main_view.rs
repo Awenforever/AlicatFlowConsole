@@ -201,6 +201,24 @@ impl MainView {
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
     }
 
+    /// Collect live findings (diagnostics::analyze) and open the diagnostics dialog.
+    fn open_diagnostics(&mut self) {
+        use alicat_core::diagnostics::{analyze, SystemPortInfo};
+        // Enumerate system ports once (present_ports reads the Win32 serial list); split vid:pid like the Python rows.
+        let present = alicat_core::portinfo::present_ports();
+        let sys: Vec<SystemPortInfo> = present.iter().map(|(name, facts)| {
+            let mut parts = facts.vid_pid.splitn(2, ':');
+            let vid = parts.next().unwrap_or("").to_string();
+            let pid = parts.next().unwrap_or("").to_string();
+            SystemPortInfo { device: if facts.device.is_empty() { name.clone() } else { facts.device.clone() }, description: String::new(), vid, pid, serial_number: facts.serial.clone() }
+        }).collect();
+        let findings = analyze(&self.state.cfg, &self.state.snapshots, Some(&sys), self.state.connected, self.state.read_only);
+        self.dialog_state.diagnostics = findings;
+        self.dialog_state.error = None;
+        self.dialog = Dialog::Diagnostics;
+        self.state.push_log("INFO", "诊断完成：已生成诊断结果".into());
+    }
+
     fn handle_action(&mut self, ctx: &egui::Context, action: Action) {
         match action {
             Action::OpenExcel => {
@@ -217,7 +235,7 @@ impl MainView {
                 }
             }
             Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.error = None; }
-            Action::Diagnostics => { self.state.push_log("INFO", "诊断对话框将在 P4c 接入".into()); }
+            Action::Diagnostics => { self.open_diagnostics(); }
             Action::ToggleDemo => self.state.toggle_demo(),
             Action::ToggleReadOnly => { let v = !self.state.read_only; self.state.set_read_only(v); }
             Action::Help => { self.dialog = Dialog::Help; }

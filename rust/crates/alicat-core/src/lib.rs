@@ -10,6 +10,7 @@ pub mod daemon;
 pub mod daemon_boot;
 pub mod daemon_client;
 pub mod demo_profile;
+pub mod diagnostics;
 pub mod discovery;
 pub mod dwell;
 pub mod engine;

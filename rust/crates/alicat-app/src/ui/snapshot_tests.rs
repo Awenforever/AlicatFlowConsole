@@ -417,3 +417,20 @@ fn control_port_bridge_executes_small_step_and_auto_zero() {
     let offline = ask(r#"{"cmd":"state"}"#);
     assert_eq!(offline["connected"], false);
 }
+
+#[test]
+fn snapshot_dialog_diagnostics() {
+    let cfg = plain_config();
+    let mut state = UiState::new(cfg, "config.example.json".into(), false, false);
+    state.logs.clear();
+    state.read_only = true;
+    // offline snapshots for the configured devices so the dialog shows a mix of severities
+    state.snapshots = state.cfg.devices.iter().filter(|d| d.enabled).map(|d| alicat_core::model::DeviceSnapshot { device_id: d.id.clone(), unit_id: d.unit_id.clone(), gas: d.gas.clone(), online: false, ..Default::default() }).collect();
+    let findings = alicat_core::diagnostics::analyze(&state.cfg, &state.snapshots, None, false, state.read_only);
+    assert!(findings.iter().any(|f| f.title == "尚未连接设备"));
+    assert!(findings.iter().any(|f| f.title == "当前是只读模式"));
+    let mut view = MainView::dialog_only(state, crate::ui::Dialog::Diagnostics);
+    view.dialog_state.diagnostics = findings;
+    let path = render_sized(view, "ui_dialog_diagnostics.png", (720.0, 600.0));
+    assert!(std::fs::metadata(&path).unwrap().len() > 12_000);
+}
