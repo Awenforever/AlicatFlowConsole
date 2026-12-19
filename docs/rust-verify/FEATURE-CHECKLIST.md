@@ -38,20 +38,20 @@
 | # | 行为 | Python 参考 | 对应测试 | Rust 落点/阶段 | 状态 |
 |---|---|---|---|---|---|
 | D1 | 轮询 200 ms、设备在线/离线判定、表压零点（连接后 8 s 均值）、告警（流量偏差/供气异常/HOLD 等） | `engine.py`、`supply.py` | `test_flowing_rule`、`test_negative_state`、`test_physics_and_tare`、`test_strip_warnings`、`test_deviation_consistency` | `core::engine` / P2 | 部分（P2a：Engine 连接/轮询/表压零点/重试/自动方言/读身份已移植；趋势与 UI 告警显示在 P4） |
-| D2 | 工况表读写：通用 Excel 多表/扁平布局、表头与列映射、设备来源列、`Sheet` 仅多表出现、当前行/状态胶囊 | `excel_loader.py`、`excel_cols.py`、`header_truth.py`、`ui/table_delegate.py` | `test_header_units`、`test_linked_reload`、`test_source_rebind_guard`、`test_row_state_guard`、`test_table_fill`、`test_table_invalidation`、`test_gauge_pressure` | `core::excel` + `ui` / P2+P4 | 待移植 |
+| D2 | 工况表读写：通用 Excel 多表/扁平布局、表头与列映射、设备来源列、`Sheet` 仅多表出现、当前行/状态胶囊 | `excel_loader.py`、`excel_cols.py`、`header_truth.py`、`ui/table_delegate.py` | `test_header_units`、`test_linked_reload`、`test_source_rebind_guard`、`test_row_state_guard`、`test_table_fill`、`test_table_invalidation`、`test_gauge_pressure` | `core::excel` + `ui` / P2+P4 | 部分（P2b：generic auto Excel 读取器 + merged cells + dwell 列 + retarget 已移植，318 条件/参考目标值一致；Excel 写回与表格 UI 在 P4） |
 | D3 | 应用工况：输入源→目标设定、淡入淡出/驻留（dwell）、写后回读校验、偏差容差、首尾差、执行状态机（待执行/执行中/已应用/已执行/已归零） | `engine.py`、`dwell.py` | `test_dwell`、`test_write_verification`、`test_flowing_rule`、`test_event_filters` | `core::engine` / P2 | 部分（P2a：apply/verify/首尾差/安全锁/dwell 已移植；Excel 目标加载在 P2b） |
 | D4 | 安全门：满量程未确认禁写、非有限/负值/超量程拒绝、只读拒绝、`shut_device` 归零+`hold_closed`、`crash_policy=zero|keep`、设定值有限性 | `bus.py`、`engine.py`、`daemon.py` | `test_write_guard`、`test_crash_safety`、`test_scan_apply_refresh` | `core::bus/engine/daemon` / P2–P3 | 已移植（P2a：WriteGuard/只读/归零+HC/安全锁；daemon crash_policy 待 P3） |
 | D5 | 卡片手动设定与精度（步进器、范围、单位、确认） | `ui/device_card.py`、`engine.py` | `test_precision`、`test_selection_and_hover` | `ui` / P4 | 部分（P2a：Engine::manual_setpoint 精度/守卫已移植；卡片 UI 在 P4） |
 | D6 | 卡片趋势（60 s 窗口、触发条件、sparkline 绘制）与流缓冲 | `stream_buffer.py`、`ui/trend.py` | `test_stream_buffer`、`test_sparkline_trigger`、`test_streaming` | `core::stream_buffer` + `ui` / P2+P4 | 部分（P2a：StreamBuffer 已移植并测试；趋势绘制 UI 在 P4） |
-| D7 | 链路看门狗与判定（真实掉线→恢复才算 recovered；各边沿原子落盘） | `linkcheck.py`、`linkwatch.py`、`dev_watch.py` | `test_link_health`、`test_link_watch_verdict`、`test_stream_probe` | `core::link` / P2 | 待移植 |
+| D7 | 链路看门狗与判定（真实掉线→恢复才算 recovered；各边沿原子落盘） | `linkcheck.py`、`linkwatch.py`、`dev_watch.py` | `test_link_health`、`test_link_watch_verdict`、`test_stream_probe` | `core::link` / P2 | 部分（P2b：LinkWatchdog 已移植；linkcheck/stream-probe/watch 边沿落盘待 P2c） |
 | D8 | 诊断：端口占用/权限/缓存、设备诊断项与建议、内存/资源信息 | `diagnostics.py`、`portinfo.py`、`control_port.py` | `test_diagnostics`、`test_control_port`、`test_memory` | `core::diagnostics` / P2+P5 | 待移植 |
 
 ## E. 会话、日志与统计
 
 | # | 行为 | Python 参考 | 对应测试 | Rust 落点/阶段 | 状态 |
 |---|---|---|---|---|---|
-| E1 | 会话目录与 CSV/JSON（measurements/events/apply_log/condition_summary/raw_serial/session.json）、`session.running` 标记 | `session.py` | —（通过集成/真机验证） | `core::session` / P2 | 待移植 |
-| E2 | 实验计时/平均、内存诊断、统计 | `experiment_stats.py`、`memory.py` | `test_memory` | `core::stats` / P2 | 待移植 |
+| E1 | 会话目录与 CSV/JSON（measurements/events/apply_log/condition_summary/raw_serial/session.json）、`session.running` 标记 | `session.py` | —（通过集成/真机验证） | `core::session` / P2 | 部分（P2b：SessionLogger CSV/raw/ui/session.json 轮转已移植并测试；与引擎/worker 的接线在 P3–P4） |
+| E2 | 实验计时/平均、内存诊断、统计 | `experiment_stats.py`、`memory.py` | `test_memory` | `core::stats` / P2 | 部分（P2b：ExperimentStats 计时/持久化/summary 已移植；memory.rs 与 UI 显示在 P4） |
 | E3 | 运行日志面板：级别/过滤芯片/搜索/复制/清空/条数上限/时间戳 | `ui/log_panel.py` | 交互冒烟；`test_log_cap`、`test_log_levels` | `ui::log_panel` / P4 | 待移植 |
 | E4 | 页脚状态栏字段与守护状态四态（healthy/degraded/down/local）、安全锁、内存 | `ui/components.py`、`ui/theme.py` | 视觉基准 `status_*` | `ui` / P4 | 待移植 |
 
@@ -97,7 +97,7 @@
 | `--port-report [--port-report-json]` | `port_report_mode`、`portinfo.py` | `docs/rust-ref/cli/port-report.json` | `app::cli` / P1 | 已移植（P1；JSON 结构/样例字段对照一致） |
 | `--scan` | `app.py` | `test_cli_modes`；真机只读验证另行授权 | `app::cli` / P1 | 已移植（P1；invictus 本地只读运行 rc=2/0 台响应；ustc-mw 真机待授权） |
 | `--probe-hardware`（含 `--probe-json` 等） | `probe_hardware` | 历史真机 JSON 见 `docs/evidence/` | `app::cli` / P2 | 已移植（P2a；只读 Engine+AlicatBus，--demo 可测试模拟器；真机待授权运行） |
-| `--self-test`（不接硬件） | `self_test` | `test_cli_modes` | `app::cli` / P2 | 已移植（P2a；模拟器端到端 JSON 与 Python 参考逐字段核对一致） |
+| `--self-test`（不接硬件） | `self_test` | `test_cli_modes` | `app::cli` / P2 | 已移植（P2b：模拟器端到端 + Excel 加载；无 Excel 输出与 Python 参考逐字段一致；带 Excel 时 excel_conditions=318/sheets=6/errors=0 与参考一致） |
 | `--setpoint-check` / `--residual-check` / `--stream-probe` / `--link-watch` / `--link-check-live` | `cli_diagnostics.py`、`linkcheck.py` | `test_link_watch_verdict`、`test_stream_probe` 等 | `app::cli` / P2 | 待移植（真机写入仅授权时） |
 | `--hover-verify` / `--screenshot` / `--ui-smoke` / 其余 UI 诊断 | `app.py`、`ui` | 旧验收脚本引用 | `app::cli + `tools/rust` / P4–P5 | 待移植 |
 

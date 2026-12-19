@@ -224,8 +224,19 @@ fn self_test_mode(config_file: Option<&str>, excel_path: Option<&str>, output: O
     result.insert("config".into(), json!(config_label));
     result.insert("excel".into(), json!(excel));
     if !excel.is_empty() && Path::new(&excel).exists() {
-        result.insert("excel_conditions".into(), json!(0));
-        result.insert("excel_note".into(), json!("Excel loader lands in the next P2 chunk; using synthetic condition"));
+        match alicat_core::excel::load_workbook_data(&cfg.excel, Some(&excel), &cfg.devices) {
+            Ok(data) => {
+                result.insert("excel_conditions".into(), json!(data.conditions.len()));
+                result.insert("excel_sheets".into(), json!(data.sheets.len()));
+                result.insert("excel_errors".into(), json!(data.conditions.iter().filter(|c| !c.errors.is_empty()).count()));
+            }
+            Err(e) => {
+                result.insert("ok".into(), json!(false));
+                result.insert("error".into(), json!(format!("ExcelLoadError: {e}")));
+                let path = output.map(PathBuf::from).unwrap_or_else(|| app_data_dir().join("logs").join("selftest.json"));
+                return print_and_save(&Value::Object(result), path);
+            }
+        }
     } else {
         result.insert("excel_conditions".into(), json!(0));
         result.insert("excel_note".into(), json!("no Excel supplied; using synthetic condition"));

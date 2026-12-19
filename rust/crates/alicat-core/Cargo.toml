@@ -10,3 +10,6 @@ serde_json.workspace = true
 serialport.workspace = true
 regex.workspace = true
 chrono.workspace = true
+calamine.workspace = true
+zip.workspace = true
+sha2.workspace = true

@@ -1,7 +1,7 @@
 # Rust 重写 · P2 报告（第一部分：引擎 / 模拟器 / 小模块 / 只读探测 CLI）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `8d80071`（P1）→ 本次提交见 git log
-> 说明：P2 还剩 excel/session/stats/link-check 与 bench CLI 模式，见文末“剩余”。
+> 说明：本报告含 P2a（引擎/模拟器/小模块）与 P2b（Excel/Session/LinkWatchdog/ExperimentStats）；P2 仍剩 linkcheck/stream-probe/bench CLI 模式，见文末“剩余”。
 
 ## 本次交付
 
@@ -48,3 +48,40 @@
 - session.rs（events/measurements/raw/ui/apply_log/session.json/condition_summary CSV，轮转）与 experiment_stats/memory 摘要
 - linkcheck/linkwatch/stream_probe 与 `--setpoint-check`/`--residual-check`/`--stream-probe`/`--link-watch`/`--link-check`
 - `--self-test --excel …` 的 excel_conditions/excel_errors 接入
+
+---
+
+## 第二部分（P2b）：Excel 读取、会话日志、链路看门狗、实验计时
+
+### 新增模块
+
+| 模块 | 行数 | 对应 Python | 说明 |
+|---|---|---|---|
+| excel.rs | ~640 | excel_loader.py (502 行) | calamine 0.40 读单元格 + 自解析 xlsx zip 的 mergeCell 区域实现合并单元格填充；列字母互转、`_parse_number` 校验（千分位/无效值区分）、detect_header_row、generic auto 读取（每表头行探测）、flat 参数、_declared_to_device、负值/上限校验、dwell 列挂接、retarget_conditions、_signature(sha2)；load_workbook_data 错误路径 |
+| session.rs | ~350 | session.py (226 行) | SessionLogger：events.csv/measurements.csv/apply_log.csv/condition_summary.csv（UTF-8 BOM + CRLF CSV）、raw_serial.log、ui.log、session.json；按字节阈值轮转（measurements 100MB / raw 50MB / events 20MB，保留最近 3 代）；2 个单测 |
+| linkwatch.rs | ~120 | linkwatch.py | LinkWatchdog：静默阈值告警一次 + 恢复一次（含中断秒数）；可注入时钟；1 个单测 |
+| experiment_stats.rs | ~230 | experiment_stats.py (153 行) | format_duration、ExperimentStats（open 切换 workbook 重置 / 同 workbook 恢复累计、record_apply/record_shut/settle_idle/close/current_total/average/summary、崩溃后按最后活动结算）；3 个单测 |
+
+依赖新增：calamine 0.40、zip 9（deflate only，仅用于读 xlsx 内 XML）、sha2 0.11。均锁定于 Cargo.lock。
+
+### 验证
+
+- cargo test --workspace → **rc=0，81 passed**（原 70 + excel_tests 5 + lib 新增 6[session 2 + linkwatch 1 + stats 3]）
+- excel_tests（5）：列字母、_parse_number 边界（NaN/inf/千分位/#VALUE!/bool）、generic 工作簿（**318 条件、6 表、display_columns 66、首行 ch4_main 目标 196.6998284302 与 Python 参考一致、0 行错误、每行有目标、合并单元格 C2:C14 值已填充到第 3 行 source_values**）、flat 布局（318 条件、condition_id 101.325kPa|B1|1、c2h4_500 目标 65.566609 一致）、参考 config 加载 + retarget_conditions + 三种错误路径
+- **--self-test --excel 实验工况表.xlsx 与 Python 参考对比**：键集合一致；excel_conditions=318、excel_sheets=6、excel_errors=0、ok=true、online=4、connect/apply_ok/shut_ok 全部相同
+- 真实文件读取耗时：0.14–0.19 s（测试内），calamine+zip 解析两份样例工作簿均无错误
+
+### 已知差异/限制
+
+1. 合并单元格通过解析 xlsx zip 中的 xl/workbook.xml、rels 与各 sheet XML 的 mergeCell ref 实现（calamine 0.40 不暴露 xlsx 合并范围）；对非 xlsx / 加密 / 特殊结构文件仅按 calamine 值处理。日期单元格按 Excel 序列号保存，未做日期格式化（样例工作簿不含日期单元格）。
+2. _signature 用 sha2 计算后取前 16 个十六进制字符，与 Python hexdigest()[:16] 一致（layout/token/sheets/headers/mappings 同序拼接）。
+3. SessionLogger CSV 的浮点/布尔字符串格式用 Rust 格式化（True/False 与 Python 一致；浮点为最短往返表示，列名与语义一致）。
+4. memory.rs（进程内存采样与 watchdog 阶梯）未移植：需 Win32 K32GetProcessMemoryInfo/句柄计数，计划随 P4 页脚内存显示一并实现（或 P2c）。
+5. experiment_stats.json 位置同 Python：config_path() 的父目录（数据目录）。
+
+### 剩余 P2（P2c，下一步）
+
+- linkcheck.rs（PortReport / adapter_label / check_link / link_check）与 --link-watch、--link-check、--link-check-live
+- stream_probe.rs 与 --stream-probe；bench_check 的 --setpoint-check / --residual-check（真机写入类：只实现、默认不执行）
+- memory.rs（可选随 P4）
+
