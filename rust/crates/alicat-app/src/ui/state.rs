@@ -8,11 +8,22 @@ use alicat_core::engine::Engine;
 use alicat_core::excel;
 use alicat_core::experiment_stats::ExperimentStats;
 use alicat_core::model::{AppConfig, ApplyResult, Condition, ConnectionResult, DeviceSnapshot, ShutResult, WorkbookData};
+use alicat_core::session::SessionLogger;
 use alicat_core::simulator::SimulatorBus;
 use chrono::Local;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+
+/// Link health shown in the status strip (four states, mirroring StatusStrip).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LinkState { Local, Healthy, Degraded, Down }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ViewMode { List, Grid }
 
 /// Unified engine front-end: either an in-process Engine (demo / direct serial fallback)
 /// or the RPC client of the I/O daemon.
@@ -108,9 +119,6 @@ impl LogFilter {
 
 pub fn hhmmss() -> String { Local::now().format("%H:%M:%S").to_string() }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ViewMode { List, Grid }
-
 pub struct UiState {
     pub cfg: AppConfig,
     pub config_label: String,
@@ -121,6 +129,11 @@ pub struct UiState {
     pub stats_path: PathBuf,
     pub profile_path: PathBuf,
     pub config_path_override: Option<PathBuf>,
+    pub logger: Option<SessionLogger>,
+    pub session_base: PathBuf,
+    pub session_dir: Option<PathBuf>,
+    pub log_search: String,
+    pub log_search_open: bool,
     pending_logs: Arc<Mutex<Vec<(String, String)>>>,
     pub snapshots: Vec<DeviceSnapshot>,
     pub connected: bool,
@@ -160,6 +173,11 @@ impl UiState {
             stats_path: alicat_core::config::app_data_dir().join("experiment_stats.json"),
             profile_path: alicat_core::config::app_data_dir().join("daemon_profile.json"),
             config_path_override: None,
+            logger: None,
+            session_base: alicat_core::config::logs_dir(),
+            session_dir: None,
+            log_search: String::new(),
+            log_search_open: false,
             stats: None,
             cfg, config_label, demo, read_only, engine: None,
             pending_logs: Arc::new(Mutex::new(Vec::new())),
@@ -263,7 +281,86 @@ impl UiState {
     }
 
     pub fn push_log(&mut self, level: &str, text: String) {
-        self.logs.push(LogEntry { time: hhmmss(), level: level.to_string(), text });
+        self.ensure_logger();
+        self.logs.push(LogEntry { time: hhmmss(), level: level.to_string(), text: text.clone() });
+        if let Some(logger) = self.logger.as_mut() {
+            logger.ui_log(level, &text, None);
+            logger.event(level, &text, "", "");
+        }
+    }
+
+    fn ensure_logger(&mut self) {
+        if self.logger.is_some() { return; }
+        let seq = NEXT_SESSION.fetch_add(1, Ordering::SeqCst);
+        let stamp = format!("{}-{}-{}", Local::now().format("%Y%m%d-%H%M%S"), std::process::id(), seq);
+        if let Ok(logger) = SessionLogger::new_in(&self.session_base, &stamp) {
+            self.session_dir = Some(logger.path(""));
+            self.logger = Some(logger);
+        }
+    }
+
+    /// Write one measurement row per online device into the session measurements.csv.
+    fn write_measurements(&mut self) {
+        if self.logger.is_none() || self.snapshots.is_empty() { return; }
+        let condition = self.selected().map(|c| c.display_name()).unwrap_or_default();
+        let snaps = self.snapshots.clone();
+        if let Some(logger) = self.logger.as_mut() {
+            for snap in snaps.iter().filter(|s| s.online) { logger.measurement(&condition, snap); }
+        }
+    }
+
+    /// Append a real ApplyResult to apply_log.csv.
+    pub fn log_apply(&mut self, result: &ApplyResult) {
+        if let Some(logger) = self.logger.as_mut() { logger.apply_result(result); }
+    }
+
+    /// Append a shut-all outcome as an apply_log row.
+    pub fn log_shut(&mut self, shut: &ShutResult) {
+        if let Some(logger) = self.logger.as_mut() {
+            let result = ApplyResult { success: shut.success, message: shut.message.clone(), entries: shut.entries.clone(), timestamp: shut.timestamp.clone(), ..ApplyResult::default() };
+            logger.apply_result(&result);
+        }
+    }
+
+    pub fn session_dir(&self) -> Option<PathBuf> { self.session_dir.clone() }
+
+    /// Start the demo simulator on an existing state (optionally connecting right away).
+    pub fn start_demo_with(&mut self, autoconnect: bool) {
+        self.demo = true;
+        self.start_simulator();
+        if autoconnect { self.connect(); }
+    }
+
+    /// Point the session logger at another base directory (tests); the next log line opens a fresh session there.
+    pub fn set_session_base(&mut self, base: PathBuf) {
+        if let Some(mut logger) = self.logger.take() { logger.close(); }
+        self.session_dir = None;
+        self.session_base = base;
+    }
+
+    /// Link health for the status strip.
+    pub fn link_state(&self) -> LinkState {
+        if self.demo { return LinkState::Local; }
+        if self.connected {
+            if self.uses_daemon() {
+                let online = self.online_count(); let total = self.enabled_count();
+                if total > 0 && online == 0 { LinkState::Down } else if online < total { LinkState::Degraded } else { LinkState::Healthy }
+            } else { LinkState::Local }
+        } else if self.connect_failed { LinkState::Down } else { LinkState::Local }
+    }
+
+    pub fn link_state_text(&self) -> String {
+        match self.link_state() {
+            LinkState::Local | LinkState::Healthy => "尚未加载工况".to_string(),
+            LinkState::Degraded => format!("部分设备离线（{}/{} 在线）", self.online_count(), self.enabled_count()),
+            LinkState::Down => format!("设备未连接（{}/{} 在线）", self.online_count(), self.enabled_count()),
+        }
+    }
+
+    pub fn log_matches_search(&self, e: &LogEntry) -> bool {
+        let q = self.log_search.trim().to_lowercase();
+        if q.is_empty() { return true; }
+        e.text.to_lowercase().contains(&q) || e.time.contains(&q) || e.level.to_lowercase().contains(&q)
     }
 
     fn drain_logs(&mut self) {
@@ -286,6 +383,7 @@ impl UiState {
             }
             self.poll_ms = started.elapsed().as_secs_f64() * 1000.0;
             self.last_poll = Some(Instant::now());
+            self.write_measurements();
         }
     }
 
@@ -307,6 +405,7 @@ impl UiState {
         }
         self.poll_ms = started.elapsed().as_secs_f64() * 1000.0;
         self.last_poll = Some(Instant::now());
+        self.write_measurements();
         self.drain_logs();
     }
 
@@ -408,5 +507,11 @@ impl UiState {
     pub fn elapsed_label(&self) -> String {
         let secs = self.connected_at.map(|t| t.elapsed().as_secs()).unwrap_or(0);
         format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+    }
+}
+
+impl Drop for UiState {
+    fn drop(&mut self) {
+        if let Some(logger) = self.logger.as_mut() { logger.close(); }
     }
 }

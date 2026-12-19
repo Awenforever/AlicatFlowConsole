@@ -130,3 +130,35 @@
 - 扫描/诊断/文件选择对话框、工作表侧栏、提示条；流动中/告警态卡片、网格多尺寸矩阵、状态条四态与 memory.rs、日志滚动拖拽/搜索；
 - 真桌面 --screenshot/--snapshot/--ui-smoke/--hover-verify 诊断开关与并排验收、高 DPI 125%/150%、启动闪屏、单实例锁/启动顺序/残留 session.running 提示。
 
+
+---
+
+## P4c（第二段）：SessionLogger 接线、memory.rs、状态条四态、日志搜索
+
+### 新增/改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-core/src/memory.rs（新增 ~65 行） | Win32 FFI（`unsafe extern "system"`）`K32GetProcessMemoryInfo(GetCurrentProcess(), …)` 读取 PROCESS_MEMORY_COUNTERS.WorkingSetSize → `current_working_set_mb() -> Option<f64>`；`format_mb`（“NN MB”/“— MB”）；`memory_fraction`（相对 256 MiB 的进度条比例，clamp 0.04–1.0）；非 Windows 返回 None；3 个单测（格式化/比例、Windows 实测工作集 >0.5 MiB 且 <1e6） |
+| alicat-app/src/ui/state.rs | 新增字段 `logger: Option<SessionLogger>`、`session_base`（默认 `config::logs_dir()`）、`session_dir`、`log_search`、`log_search_open`；`ensure_logger`（惰性创建 `SessionLogger::new_in(base, "{stamp}-{pid}-{seq}")`，每个 UiState 唯一）；`push_log` → ui_log + event；每个轮询周期（tick/poll_now）后 `write_measurements`：在线设备逐台 `logger.measurement(condition, snap)`；`log_apply(&ApplyResult)`、`log_shut(&ShutResult)`（转成 ApplyResult 写 apply_log）；`set_session_base`、`start_demo_with`（测试/可复用启动）；`Drop` 关闭 logger；`LinkState { Local, Healthy, Degraded, Down }`、`link_state()`、`link_state_text()`、`log_matches_search()`（文本/时间/级别不区分大小写） |
+| alicat-app/src/ui/main_view.rs | apply 结果无论成败 `log_apply`；shut_all 结果 `log_shut`；运行日志面板：搜索图标切换搜索框（真实 TextEdit，输入即过滤当前日志条目，搜索不改变 chips 计数）、搜索按钮激活蓝底；状态条左：无选中工况时按 `link_state` 渲染四态（绿勾 / 橙色警告“部分设备离线（n/m 在线）” / 红色警告“设备未连接（n/m 在线）”）；状态条右：内存显示真实工作集（`current_working_set_mb` → “NN MB”）并按 `memory_fraction` 画进度条 |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，117 passed**（app bin ui::snapshot_tests **15 passed**，新增 3；lib 24、cli 11、daemon 11、engine 14、protocol 17、discovery 11、config 9、excel 5）。快照渲染以全局互斥锁串行化（并行多 wgpu 设备曾触发 0xC0000005，串行后稳定）：
+  - `session_logger_records_events_measurements_apply_and_shut`：临时 session_base → 启动演示模拟器并连接 → 写入标记日志 → poll_now → 加载 318 条件 → 经引擎 apply 成功并 log_apply → shut_all 成功并 log_shut → 再 poll → drop(state) 关闭文件；断言会话目录在 base 下；events.csv 含“会话测试标记”“已连接 4/4 台设备”“最后一个事件”；measurements.csv ≥8 行（≥2 轮×4 台）且含 ch4_main；apply_log.csv ≥2 行且含 101.325kPa；ui.log 含标记；condition_summary.csv / raw_serial.log 存在
+  - `log_search_matches_text_time_and_level`：按“超时”只命中错误行；按“info”命中信息行；无匹配 0 条；清空后全部命中
+  - `link_state_local_by_default_and_memory_is_reported`：非 demo 未连接=Local 且文本“尚未加载工况”；本进程工作集 >0.5 MiB 且格式以“ MB”结尾
+  - `daemon_backed_state_connects_applies_and_records_stats` 增补：daemon 全在线=Healthy；一台离线=Degraded；全离线=Down；恢复后 Healthy
+- 刷新主窗口快照（docs/rust-verify/ui/main_*.png）：状态条内存显示真实工作集（本机运行约 100+ MB）与比例条；其余不变
+
+### 已知差异与限制（P4c 第二段）
+
+1. SessionLogger 的 `raw_serial.log` 窗口侧未写入（总线原始收发日志已在 core 传输层/守护层处理）；`session.json`、`condition_summary.csv` 仅在创建时建表头，未在窗口周期写摘要/会话元数据。
+2. 会话目录命名为 `<YYYYMMDD-HHMMSS>-<pid>-<seq>`（原版为时间戳；加 pid/序号避免多实例/测试同秒冲突）；目录位置仍为 `logs_dir()`。
+3. 测量写入频率跟随界面轮询（200 ms 一次，全部在线设备），未做原版可能存在的节流/条件过滤；演示模式同样写 measurements（原版演示会话也写）。
+4. 状态条四态的“健康/降级”判定为：daemon 后端全在线=Healthy、部分离线=Degraded、零在线或连接失败=Down、演示或直连（非 daemon）=Local；原版可能还结合轮询耗时/端口错误细分，本实现较粗；且选中工况时状态条左侧显示工况压力+稀释剂而非链路态（与原版快照一致）。
+5. memory.rs 仅实现工作集采样（未实现原版 memory.py 的阶梯看门狗/句柄计数）；内存进度条相对 256 MiB 线性映射。
+6. 日志搜索框位于日志面板 header 右侧（点击搜索图标展开），原版参考图未展示该交互；未实现日志滚动条拖拽与设备匹配高亮。
+7. 对话框字段编辑与配置写回、扫描/诊断/文件选择对话框、工作表侧栏、流动/告警卡片、网格多尺寸矩阵、真桌面验收、高 DPI、闪屏、单实例锁/启动顺序仍待后续。
+

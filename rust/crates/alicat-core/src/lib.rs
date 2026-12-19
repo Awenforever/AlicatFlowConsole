@@ -20,6 +20,7 @@ pub mod physics;
 pub mod portinfo;
 pub mod linkcheck;
 pub mod linkwatch;
+pub mod memory;
 pub mod protocol;
 pub mod session;
 pub mod simulator;

@@ -9,7 +9,7 @@ use egui::{Align2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke,
 use serde_json::Value;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Action { OpenExcel, Reload, Scan, Settings, Diagnostics, ToggleDemo, ToggleReadOnly, Help, About, PrevCondition, NextCondition, Apply, AutoStep, ShutAll, ClearLogs, CopyLogs, LogFilter(LogFilter), SelectCondition(usize), ToggleGrid, OpenDevice(usize), CycleFilter(usize) }
+enum Action { OpenExcel, Reload, Scan, Settings, Diagnostics, ToggleDemo, ToggleReadOnly, Help, About, PrevCondition, NextCondition, Apply, AutoStep, ShutAll, ClearLogs, CopyLogs, LogFilter(LogFilter), SelectCondition(usize), ToggleGrid, OpenDevice(usize), CycleFilter(usize), ToggleLogSearch }
 
 pub struct MainView {
     pub state: UiState,
@@ -179,6 +179,7 @@ impl MainView {
             Action::Help => { self.dialog = Dialog::Help; }
             Action::About => { self.dialog = Dialog::About; }
             Action::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; }
+            Action::ToggleLogSearch => { self.state.log_search_open = !self.state.log_search_open; if !self.state.log_search_open { self.state.log_search.clear(); } }
             Action::CycleFilter(which) => {
                 if which == 0 {
                     let mut options: Vec<String> = vec!["全部设备".into()];
@@ -228,6 +229,7 @@ impl MainView {
         let summary = if result.success { format!("已应用 {}：{}", cond.display_name(), result.message) } else { format!("应用 {} 失败：{}", cond.display_name(), result.message) };
         let level = if result.success { "CONDITION" } else { "WARN" };
         if result.success { self.state.record_apply(&cond); }
+        self.state.log_apply(&result);
         self.state.push_log(level, summary.clone());
         self.state.action_note = summary;
         self.state.finalize_logs();
@@ -240,6 +242,7 @@ impl MainView {
         let result = engine.shut_all();
         let msg = if result.success { format!("全部归零：{}", result.message) } else { format!("全部归零失败：{}", result.message) };
         if result.success { self.state.record_shut(); }
+        self.state.log_shut(&result);
         self.state.push_log(if result.success { "INFO" } else { "WARN" }, msg.clone());
         self.state.action_note = msg;
         self.state.finalize_logs();
@@ -524,19 +527,29 @@ impl MainView {
             x += w + 7.0;
         }
         // right icons
-        let icons = [(Icon::Search, Action::LogFilter(self.state.log_filter)), (Icon::Copy, Action::CopyLogs), (Icon::Trash, Action::ClearLogs)];
+        let icons = [(Icon::Search, Action::ToggleLogSearch), (Icon::Copy, Action::CopyLogs), (Icon::Trash, Action::ClearLogs)];
         for (i, (ic, act)) in icons.iter().enumerate() {
             let r = Rect::from_min_size(pos2(rect.right() - 18.0 - 26.0 * (3 - i) as f32 + 4.0, cy - 8.0), vec2(16.0, 16.0));
             let resp = ui.interact(r.expand(4.0), ui.id().with(("lgic", i)), Sense::click());
-            if resp.hovered() { widgets::rounded(&p, r.expand(5.0), 6, MUTED_BG, None); }
-            widgets::icon(&p, r, *ic, MUTED_TEXT, 1.5);
-            if resp.clicked() { if i != 0 { actions.push(act.clone()); } }
+            if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); widgets::rounded(&p, r.expand(5.0), 6, MUTED_BG, None); }
+            if i == 0 && self.state.log_search_open { widgets::rounded(&p, r.expand(5.0), 6, ACCENT_SOFT, None); }
+            widgets::icon(&p, r, *ic, if i == 0 && self.state.log_search_open { ACCENT } else { MUTED_TEXT }, 1.5);
+            if resp.clicked() { actions.push(act.clone()); }
+        }
+        if self.state.log_search_open {
+            let sr = Rect::from_min_size(pos2((rect.right() - 18.0 - 26.0 * 3.0 - 190.0).max(x + 6.0), cy - 13.0), vec2(182.0, 26.0));
+            widgets::rounded(&p, sr, 8, SURFACE, Some(INPUT_LINE));
+            let mut query = self.state.log_search.clone();
+            let inner = sr.shrink2(vec2(8.0, 3.0));
+            let hint = egui::RichText::new("搜索日志…").font(theme::regular(11.5)).color(SUBTLE);
+            let resp = ui.put(inner, egui::TextEdit::singleline(&mut query).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).hint_text(hint).font(theme::regular(11.5)).text_color(INK).margin(egui::Margin::symmetric(0, 3)));
+            if resp.changed() { self.state.log_search = query; }
         }
         // rows
         let body = Rect::from_min_max(pos2(rect.left() + 10.0, rect.top() + 46.0), pos2(rect.right() - 10.0, rect.bottom() - 8.0));
         let bp = ui.painter_at(body);
         let _ = bp;
-        let entries: Vec<&LogEntry> = self.state.logs.iter().filter(|e| self.state.log_filter.matches(e)).collect();
+        let entries: Vec<&LogEntry> = self.state.logs.iter().filter(|e| self.state.log_filter.matches(e) && self.state.log_matches_search(e)).collect();
         let row_h = 24.0_f32;
         let rows_resp = ui.interact(body, ui.id().with("log_rows"), Sense::hover());
         if rows_resp.hovered() {
@@ -966,11 +979,19 @@ impl MainView {
                 x += widgets::text_width(ui, &text, &theme::semibold(11.0)) + 16.0;
             }
         } else {
+            use crate::ui::state::LinkState;
+            let link = self.state.link_state();
+            let label = self.state.link_state_text();
+            let (icon, icon_color, text_color) = match link {
+                LinkState::Local | LinkState::Healthy => (Icon::CheckCircle, Color32::from_rgb(0x12, 0x9B, 0x4F), INK),
+                LinkState::Degraded => (Icon::Warning, Color32::from_rgb(0xD9, 0x77, 0x06), Color32::from_rgb(0x8A, 0x4B, 0x08)),
+                LinkState::Down => (Icon::Warning, ERROR, ERROR),
+            };
             let r = Rect::from_center_size(pos2(x + 7.0, cy), vec2(14.0, 14.0));
-            widgets::icon(&p, r, Icon::CheckCircle, Color32::from_rgb(0x12, 0x9B, 0x4F), 1.8);
+            widgets::icon(&p, r, icon, icon_color, 1.8);
             x += 20.0;
-            widgets::text(&p, pos2(x, cy), Align2::LEFT_CENTER, "尚未加载工况", theme::semibold(11.0), INK);
-            x += widgets::text_width(ui, "尚未加载工况", &theme::semibold(11.0)) + 16.0;
+            widgets::text(&p, pos2(x, cy), Align2::LEFT_CENTER, &label, theme::semibold(11.0), text_color);
+            x += widgets::text_width(ui, &label, &theme::semibold(11.0)) + 16.0;
         }
         let clock = format!("实验时钟 {}", self.state.elapsed_label());
         widgets::text(&p, pos2(x, cy), Align2::LEFT_CENTER, &clock, theme::regular(11.0), SUBTLE);
@@ -979,12 +1000,15 @@ impl MainView {
         let mut rx = rect.right() - 16.0;
         let mf = theme::regular(11.0);
         let mtext = MUTED_TEXT;
-        // memory with bar
-        widgets::text(&p, pos2(rx, cy), Align2::RIGHT_CENTER, "72 MB", mf.clone(), mtext);
-        rx -= widgets::text_width(ui, "72 MB", &mf) + 7.0;
+        // memory with bar (real process working set)
+        let mem_mb = alicat_core::memory::current_working_set_mb();
+        let mem_text = alicat_core::memory::format_mb(mem_mb);
+        widgets::text(&p, pos2(rx, cy), Align2::RIGHT_CENTER, &mem_text, mf.clone(), mtext);
+        rx -= widgets::text_width(ui, &mem_text, &mf) + 7.0;
         let bar_r = Rect::from_min_size(pos2(rx - 28.0, cy - 2.0), vec2(28.0, 4.0));
         p.rect_filled(bar_r, CornerRadius::same(2), LINE);
-        p.rect_filled(Rect::from_min_size(bar_r.min, vec2(bar_r.width() * 0.42, 4.0)), CornerRadius::same(2), SUCCESS);
+        let frac = alicat_core::memory::memory_fraction(mem_mb);
+        if frac > 0.0 { p.rect_filled(Rect::from_min_size(bar_r.min, vec2(bar_r.width() * frac, 4.0)), CornerRadius::same(2), SUCCESS); }
         rx -= 36.0;
         widgets::icon(&p, Rect::from_min_size(pos2(rx - 12.0, cy - 7.0), vec2(14.0, 14.0)), Icon::Memory, Color32::from_rgb(0x12, 0x9B, 0x4F), 1.4);
         rx -= 26.0;

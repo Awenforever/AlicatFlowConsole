@@ -32,7 +32,12 @@ fn demo_config() -> AppConfig {
     cfg
 }
 
+/// wgpu/egui_kittest rendering is not safe to run from several test threads at once
+/// (parallel devices caused an access violation), so renders are serialized here.
+static RENDER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn render_sized(view: MainView, name: &str, size: (f32, f32)) -> PathBuf {
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut harness: Harness<MainView> = Harness::builder()
         .wgpu()
         .with_size(egui::vec2(size.0, size.1))
@@ -220,6 +225,16 @@ fn daemon_backed_state_connects_applies_and_records_stats() {
     assert!(state.uses_daemon(), "real connect should use the daemon when it is reachable");
     assert!(state.connected, "connect failed: {}", state.connect_message);
     assert_eq!(state.online_count(), 4);
+    assert_eq!(state.link_state(), crate::ui::state::LinkState::Healthy);
+    {
+        let saved = state.snapshots[0].online;
+        state.snapshots[0].online = false;
+        assert_eq!(state.link_state(), crate::ui::state::LinkState::Degraded);
+        for s in state.snapshots.iter_mut() { s.online = false; }
+        assert_eq!(state.link_state(), crate::ui::state::LinkState::Down);
+        for s in state.snapshots.iter_mut() { s.online = true; }
+        state.snapshots[0].online = saved;
+    }
     state.poll_now();
     assert!(state.snapshots.iter().all(|s| s.online && s.temperature.is_some()));
     assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
@@ -245,4 +260,79 @@ fn daemon_backed_state_connects_applies_and_records_stats() {
     let _ = state.engine.as_mut().unwrap().disconnect();
     daemon.stop();
     let _ = std::fs::remove_dir_all(&dir);
+}
+#[test]
+fn session_logger_records_events_measurements_apply_and_shut() {
+    let cfg = demo_config();
+    let dir = std::env::temp_dir().join(format!("alicat-ui-session-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::new(cfg, "config.example.json".into(), true, false);
+    state.set_session_base(dir.clone());
+    state.stats_path = dir.join("experiment_stats.json");
+    state.start_demo_with(true);
+    state.push_log("INFO", "会话测试标记".into());
+    state.poll_now();
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    let cond = state.selected().cloned().unwrap();
+    let result = state.engine.as_mut().unwrap().apply_condition(&cond);
+    assert!(result.success, "{}", result.message);
+    state.record_apply(&cond);
+    state.log_apply(&result);
+    let shut = state.engine.as_mut().unwrap().shut_all();
+    assert!(shut.success, "{}", shut.message);
+    state.record_shut();
+    state.log_shut(&shut);
+    state.push_log("INFO", "最后一个事件".into());
+    let session_dir = state.session_dir().expect("session directory should exist after the first log");
+    assert!(session_dir.starts_with(&dir));
+    // final log captured in measurements via another poll
+    state.poll_now();
+    drop(state);
+    let events = std::fs::read_to_string(session_dir.join("events.csv")).unwrap();
+    assert!(events.contains("会话测试标记"), "events.csv missing log line");
+    assert!(events.contains("已连接 4/4 台设备"), "events.csv missing connect log");
+    assert!(events.contains("最后一个事件"));
+    let measurements = std::fs::read_to_string(session_dir.join("measurements.csv")).unwrap();
+    let mlines: Vec<&str> = measurements.lines().skip(1).filter(|l| !l.trim().is_empty()).collect();
+    assert!(mlines.len() >= 8, "expected at least 2 polls x 4 devices, got {}", mlines.len());
+    assert!(mlines[0].contains("ch4_main"), "{}", mlines[0]);
+    let applies = std::fs::read_to_string(session_dir.join("apply_log.csv")).unwrap();
+    let alines: Vec<&str> = applies.lines().skip(1).filter(|l| !l.trim().is_empty()).collect();
+    assert!(alines.len() >= 2, "expected apply + shut rows, got {}", alines.len());
+    assert!(alines.iter().any(|l| l.contains("101.325kPa")), "{:?}", alines);
+    let ui_log = std::fs::read_to_string(session_dir.join("ui.log")).unwrap();
+    assert!(ui_log.contains("会话测试标记"));
+    for name in ["condition_summary.csv", "raw_serial.log"] { assert!(session_dir.join(name).exists(), "{name} missing"); }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn log_search_matches_text_time_and_level() {
+    let cfg = plain_config();
+    let mut state = UiState::new(cfg, "config.example.json".into(), false, false);
+    state.push_log("INFO", "已连接 4/4 台设备".into());
+    state.push_log("ERROR", "设备 A 超时".into());
+    assert!(state.logs.len() >= 2);
+    state.log_search = "超时".into();
+    let hits: Vec<&str> = state.logs.iter().filter(|e| state.log_matches_search(e)).map(|e| e.text.as_str()).collect();
+    assert_eq!(hits, vec!["设备 A 超时"]);
+    state.log_search = "info".into();
+    let hits = state.logs.iter().filter(|e| state.log_matches_search(e)).count();
+    assert!(hits >= 1);
+    state.log_search = "no-such-text-xyz".into();
+    assert_eq!(state.logs.iter().filter(|e| state.log_matches_search(e)).count(), 0);
+    state.log_search.clear();
+    assert_eq!(state.logs.iter().filter(|e| state.log_matches_search(e)).count(), state.logs.len());
+}
+
+#[test]
+fn link_state_local_by_default_and_memory_is_reported() {
+    let cfg = plain_config();
+    let state = UiState::new(cfg, "config.example.json".into(), false, false);
+    assert_eq!(state.link_state(), crate::ui::state::LinkState::Local);
+    assert_eq!(state.link_state_text(), "尚未加载工况");
+    let mb = alicat_core::memory::current_working_set_mb();
+    assert!(mb.map(|v| v > 0.5).unwrap_or(false), "working set not reported");
+    assert!(alicat_core::memory::format_mb(mb).ends_with(" MB"));
 }

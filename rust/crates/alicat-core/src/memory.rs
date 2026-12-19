@@ -1,0 +1,65 @@
+//! Process memory sampling (footer "内存 NN MB"). Port of the Win32 part of memory.py.
+
+/// Current process working set in MiB (None when unavailable).
+#[cfg(windows)]
+pub fn current_working_set_mb() -> Option<f64> {
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+    unsafe extern "system" {
+        fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut ProcessMemoryCounters, cb: u32) -> i32;
+        fn GetCurrentProcess() -> *mut c_void;
+    }
+    unsafe {
+        let mut counters: ProcessMemoryCounters = std::mem::zeroed();
+        counters.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
+        let ok = K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb);
+        if ok != 0 { Some(counters.working_set_size as f64 / (1024.0 * 1024.0)) } else { None }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn current_working_set_mb() -> Option<f64> { None }
+
+/// Footer text: "NN MB" or "— MB".
+pub fn format_mb(mb: Option<f64>) -> String {
+    match mb { Some(v) if v.is_finite() => format!("{v:.0} MB"), _ => "— MB".to_string() }
+}
+
+/// Bar fill fraction for the footer memory bar (clamped, relative to 256 MiB).
+pub fn memory_fraction(mb: Option<f64>) -> f32 {
+    match mb { Some(v) if v.is_finite() => ((v / 256.0).clamp(0.04, 1.0)) as f32, _ => 0.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formatting_and_fraction() {
+        assert_eq!(format_mb(Some(72.4)), "72 MB");
+        assert_eq!(format_mb(None), "— MB");
+        assert_eq!(memory_fraction(None), 0.0);
+        assert!(memory_fraction(Some(64.0)) > 0.2 && memory_fraction(Some(64.0)) < 0.3);
+        assert_eq!(memory_fraction(Some(100000.0)), 1.0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reports_a_positive_working_set() {
+        let mb = current_working_set_mb().expect("K32GetProcessMemoryInfo failed");
+        assert!(mb > 0.5 && mb < 1_000_000.0, "unexpected working set {mb} MiB");
+        assert!(format_mb(Some(mb)).ends_with(" MB"));
+    }
+}
