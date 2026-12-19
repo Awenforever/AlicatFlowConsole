@@ -23,7 +23,7 @@
 | B3 | 设定值方言：text 明文 vs counts 刻度自动识别、各自命令格式与回读 | `protocol.py`、`bus.py`、`engine.py` | `test_counts_setpoint`、test_core、`test_write_verification` | `core::protocol/engine` / P1–P2 | 待移植 |
 | B4 | 单位换算与显示（SCCM/SLPM、PSIA/kPa、°C、m/s）、精度/小数位、量程条、单位写入 `sets` | `units.py`、`physics.py`、`protocol.py` | `test_units`、`test_units_write`、`test_unit_scale`、`test_pressure_units`、`test_velocity_units`、`test_precision` | `core::units/physics` / P1 | 已移植（P1；单位换算/精度/物理量/velocity_mps；量程条 UI 在 P4） |
 | B5 | 气体表 127 条 + `gas_register_for_firmware`（GP07→46，否则 125）、气体名读写 | `gases.py`、`bus.py`、`models.py` | test_gas_identity、`test_gas_register` | `core::gases` / P1 | 已移植（P1；气体寄存器读取与 bus.set_gas 已移植，引擎调用在 P2） |
-| B6 | Modbus 总线/寄存器（R4 已定不启用；默认关闭、仅保留只读诊断） | `modbus.py`、`modbus_bus.py` | `test_modbus`、`test_modbus_bus` | `core::modbus` / P5（低优先） | 待移植（默认关闭） |
+| B6 | Modbus 总线/寄存器（R4 已定不启用；默认关闭、仅保留只读诊断） | `modbus.py`、`modbus_bus.py` | `test_modbus`、`test_modbus_bus` | `core::modbus` / P5（低优先） | 部分（P5c：modbus.rs 纯协议层已移植——crc16、build_read(FC03)/build_write(FC06)/build_write_multiple(FC16)、check_crc、parse_read/parse_write/parse_write_multiple（异常应答文案与错误路径）、FloatPair/registers_to_float；帧与 Python 参考逐字节一致（5 单测）；modbus_bus.py（串口驱动/寄存器映射）与 Modbus CLI --modbus-* 仍待） |
 
 ## C. 发现、扫描与应用
 
@@ -63,7 +63,7 @@
 | F2 | `ensure_daemon/stop_daemon/restart_daemon`、`--config`/`--daemon-port` 传参、`_daemon_command`、可达缓存 | `daemon_boot.py` | `test_daemon_boot`、`test_daemon_argv`、`test_daemon_reach` | `core::daemon_boot` / P3 | 已移植（P3：ensure_daemon/stop_daemon/restart_daemon/daemon_command/daemon_reachable(_cached)/config_fingerprint；可达路径与命令断言已测） |
 | F3 | 配置指纹变化才重启；持久化先于重启；失败回退直连串口 | `main_window._prepare_daemon_for_connect`、`daemon_boot` | `test_scan_apply_refresh`、`test_daemon_profile` | `core::daemon_boot` + `ui/state` / P3 | 已移植（P4c：daemon_profile_action / prepare_daemon_for_connect：指纹缺失或变化→save_config→restart_daemon→写新指纹；失败或 io_daemon=false→直连回退；窗口 Scan→connect_real；daemon-backed 状态测试通过） |
 | F4 | RPC 连接集合跟踪：健康探测连接开合不得误触发 safe-stop；客户端断开/静默按 `crash_policy` 安全停止；`_rpc_busy` 与轮询互斥 | `daemon.py` | `test_daemon`、`test_scan_apply_refresh（探测用例）` | `core::daemon` / P3 | 已移植（P3：rpc_conns 连接集合、探测不误触发 safe-stop、断开/静默 safe-stop、keep/zero 策略、read_only 跳过、_rpc_busy 互斥均有测试） |
-| F5 | 演示模式模拟器与异常注入（`ALICAT_SIM_ANOMALY`）、演示配置 4 台设备 | `simulator.py`、`demo_profile.py` | `test_simulator_unit`、`test_flowing_rule`（部分） | `core::simulator` / P1–P2 | 已移植（P2a：SimulatorBus/FakeDevice；ALICAT_SIM_ANOMALY 环境读取在 worker P2b；demo_profile 在 P4） |
+| F5 | 演示模式模拟器与异常注入（`ALICAT_SIM_ANOMALY`）、演示配置 4 台设备 | `simulator.py`、`demo_profile.py` | `test_simulator_unit`、`test_flowing_rule`（部分） | `core::simulator` / P1–P2 | 已移植（P2a SimulatorBus/FakeDevice + P5c demo_profile：DEMO_LABELS 4 条实验室铭牌、apply_demo_labels 仅改已知设备标签不持久化；UiState 启动模拟器时自动套用；演示模式 4 设备；ALICAT_SIM_ANOMALY 环境读取与 worker 的覆盖待后续） |
 
 ## G. 界面（视觉清单，对应 `docs/rust-ref/` 截图）
 

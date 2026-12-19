@@ -201,6 +201,8 @@ impl UiState {
 
     fn start_simulator(&mut self) {
         if self.engine.is_some() { return; }
+        // demo uses the lab nameplate labels (in memory only; never persisted)
+        alicat_core::demo_profile::apply_demo_labels(&mut self.cfg);
         match SimulatorBus::new(&self.cfg.devices, self.demo_latency_s, self.read_only, 0.0) {
             Ok(bus) => {
                 let sink = self.pending_logs.clone();

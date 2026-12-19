@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）** 与 **P5b（egui 向导）** 已落地；其余见文末“剩余”。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -75,4 +75,37 @@
 4. 向导按参考不登记证书（trust_certificate=false）；真实副作用仍由 RealEffects 执行（仅当未传 --dry-side-effects），测试只覆盖 DryRun；卸载器界面替代 Python 的 MessageBox（更接近 ui 统一风格，非原生消息框）。
 5. 非 --silent 的 setup --uninstall 必须带 --dir（注册表 InstallLocation 查询未实现）；Shell Folders 重定向解析仍未做。
 6. 未实现透明窗口圆角外阴影（离屏渲染中窗口外为浅灰背景 #ECF0F6 填充，原生窗口设置了 transparent；阴影效果未绘制）。
+
+
+---
+
+## P5c（第一段）：Modbus RTU 纯协议层 + demo_profile 演示铭牌
+
+### 新增/改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-core/src/modbus.rs（新增 ~230 行） | 移植 alicat_console/modbus.py：`crc16`（0xA001/0xFFFF）、`build_read(unit,address,count)`（FC03，1..=125）、`build_write`（FC06）、`build_write_multiple`（FC16，1..=123）、`check_crc`、`parse_read`（校验 CRC/从站地址/异常应答[码+文案]/功能码/字节数，返回寄存器 u16 列表）、`parse_write`（FC06 回显校验）、`parse_write_multiple`（FC16 地址+数量回显）、`FloatPair { high, low }`（from_value/value/registers/registers_to_bytes）、`registers_to_float`、`exception_text`（1 非法功能码/2 非法寄存器地址/3 非法数据值/4 从站设备故障/6 从站忙/未知代码）；错误统一为 `CoreError::Protocol`（中文文案与 Python 对齐）；5 个单测 |
+| alicat-core/src/demo_profile.rs（新增 ~50 行） | 移植 demo_profile.py：`DEMO_LABELS`（ch4_main=“CH4 · MC-L-500 · 500 SCCM”、c2h4_500=“C2H4 · 21-1-02-0-500-500 · #470593”、n2_250=“N2 · 21-1-00-1-250-250 · #61953”、ch4_coflow=“Air · MFC 2 SLPM”）、`demo_label(id)`、`apply_demo_labels(&mut AppConfig)`（只改这四个已知设备的 label，原地修改不持久化）；1 个单测（未知设备保持原标签、gas 不变） |
+| alicat-core/src/lib.rs | 暴露 modbus、demo_profile 模块 |
+| alicat-app/src/ui/state.rs | `start_simulator` 启动模拟器前调用 `alicat_core::demo_profile::apply_demo_labels(&mut self.cfg)`（演示模式真实使用实验室铭牌标签，与参考截图一致；只在内存，不写配置） |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，140 passed**（core lib 33：原 27 + modbus 5 + demo_profile 1；app bin 19、cli 13、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup 6+2）
+- **Modbus 单测对照 Python 参考**（用同机 Python 执行 alicat_console/modbus.py 得到期望值）：
+  - crc16("123456789") = 0x4B37
+  - build_read(1,0,2) = 010300000002c40b；build_read(0x21,125,1) = 2103007d00011372
+  - build_write(1,0x00F4,500) = 010600f401f4c82f
+  - build_write_multiple(1,0x0010,[0x4248,0,0x3F80,0]) = 01100010000408424800003f8000003794
+  - FloatPair::from_value(12.375) → high 16710 / low 0 / bytes 41460000 / value 12.375；registers_to_float([0x4248,0],0)=50.0
+  - parse_read(01 03 04 42 48 00 00 6e 5d, unit 1, count 2) → [16968, 0]；异常应答 01 83 02 c0 f1 → Err 含“[2] 非法寄存器地址”；坏 CRC/从站不符/字节数不符/帧过短/写回显不符/多寄存器应答不符均报错
+- demo_profile 单测：五个设备（含 custom 未知设备）套用后前四个标签变为铭牌、custom 保持、gas 不变
+
+### 已知差异与限制（P5c 第一段）
+
+1. 只移植了 Modbus **纯协议层**；`modbus_bus.py`（ModbusBus 串口驱动、寄存器映射、poll/set/tare）、`modbus-*` CLI 模式与 Modbus 诊断对话框未移植（CLI 仍返回“计划在 P5”rc=2）。
+2. `parse_read` 的异常应答错误文本合并为“设备异常应答：[码] 文案”（Python 为“设备异常应答：文案”且单独携带 `code` 属性；Rust 无独立码字段）。
+3. demo_profile 仅改 label（同 Python），不改 gas/单位；真实 `--demo` 第 4 台设备名称仍取自配置 gas（config.example 为 CH4），快照测试夹具另行设为 Air 以对齐参考图（差异已记录在 P4 报告）。
+4. 其余 P4/P5 尾巴（诊断/控制口/扫描与文件对话框/工作表侧栏/流动告警卡片/日志拖拽/高 DPI/闪屏/--hover-verify、Shell Folders 解析、真实安装副作用、P6 切换收口）仍未完成，见 `docs/rust-verify/STATUS.md`。
 
