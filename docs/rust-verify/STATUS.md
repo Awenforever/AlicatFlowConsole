@@ -19,9 +19,9 @@
 ## 未完成 / 已知差距（P6 切换前必须处理或明确接受）
 
 ### A. 功能缺口
-1. **诊断**：P5c 第三段已移植 diagnostics.py（analyze 规则）+ 诊断对话框；P5c 第四段已接 fix_hint 动作（restart/reconnect/open_settings/open_device/port/port_options；port 类直接采用 new_port 或候选首项并保存；对话框底部不显示内联错误文本，仅日志/状态可查；最多 8 条、打开时计算一次、无 Qt 对照图）。**控制口**：P5c 第二段已移植传输与命令层（state/set/zero/gas、10% 硬上限、hold≤30s、只读拒绝、审计、自动归零）；寄存器/表命令 reg/reg_same/ls/table/reg_write 未实现（返回 not available）。
+1. **诊断**：P5c 第三段已移植 diagnostics.py（analyze 规则）+ 诊断对话框；P5c 第四段已接 fix_hint 动作（restart/reconnect/open_settings/open_device/port/port_options；port 类直接采用 new_port 或候选首项并保存；对话框底部已绘制内联错误红字；最多 8 条、打开时计算一次、无 Qt 对照图）。**控制口**：P5c 第二段已移植传输与命令层（state/set/zero/gas、10% 硬上限、hold≤30s、只读拒绝、审计、自动归零）；寄存器/表命令 reg/reg_same/ls/table/reg_write 未实现（返回 not available）。
 2. **Modbus**：仅协议层；modbus_bus.py（ModbusBus 串口驱动/寄存器映射/轮询/写入/tare）、--modbus-* CLI（现 rc=2）、Modbus 诊断未移植（默认关闭）。
-3. **UI 对话框/屏**：扫描设备对话框（C3）、诊断/紧凑诊断（G16）、文件选择/工作表侧栏/提示条横幅、流动中与告警态卡片（G3 后半）、网格多尺寸矩阵（G4 后半）、日志滚动条拖拽、高 DPI 125%/150% 实机验证（G18）、启动闪屏（G14，缺参考图）、--hover-verify 与 --auto-scan/--click-scan/--show-scan/--screenshot-size/--screenshot-delay 等开发钩子。
+3. **UI 对话框/屏**：扫描设备对话框（C3）、诊断/紧凑诊断（G16）、工作表侧栏/提示条横幅、流动中与告警态卡片（G3 后半）、网格多尺寸矩阵（G4 后半）、日志滚动条拖拽、高 DPI 125%/150% 实机验证（G18）、启动闪屏（G14，缺参考图）、--hover-verify 与 --auto-scan/--click-scan/--show-scan/--screenshot-size/--screenshot-delay 等开发钩子。**打开 Excel 已改用 rfd 原生文件选择器（P5c 第五段，未在真实桌面点击验证）**。
 4. **主窗口细节**：状态条四态判定为简化规则；raw_serial.log/session.json/condition_summary 窗口侧未写；Windows 原生任务栏图标/单实例激活旧窗口（relaunch/taskbar_icon/win_anim/thread_guard）未移植；高 DPI。
 5. **安装器**：Shell Folders 注册表解析（重定向 Desktop）、真实副作用（快捷方式/注册表/证书）实测、真实证书指纹解析、payload.zip 打包/签名链、--uninstall 无 --dir 查注册表、向导“立即启动”未 spawn、真实窗口外观/透明阴影未验证。
 

@@ -265,6 +265,7 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &mut Di
     }
     let body = Rect::from_min_max(pos2(left, rect.top() + 102.0), pos2(right, rect.bottom() - 66.0));
     let mut fix_action: Option<DialogResult> = None;
+    let error_text = dstate.error.clone();
     if findings.is_empty() {
         widgets::text(p, pos2(rect.center().x, body.center().y), Align2::CENTER_CENTER, "未发现需要处理的问题", theme::regular(13.0), MUTED);
     } else {
@@ -313,6 +314,10 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &mut Di
         if findings.len() > max_shown {
             widgets::text(p, pos2(body.left(), (y + 12.0).min(body.bottom() - 8.0)), Align2::LEFT_CENTER, &format!("另有 {} 项未显示", findings.len() - max_shown), theme::regular(12.0), MUTED);
         }
+    }
+    if let Some(err) = &error_text {
+        let msg = widgets::elide(ui, err, &theme::regular(12.0), (rect.width() - 140.0).max(80.0));
+        widgets::text(p, pos2(left, rect.bottom() - 35.0), Align2::LEFT_CENTER, &msg, theme::regular(12.0), Color32::from_rgb(0xD9, 0x2D, 0x20));
     }
     if fix_action.is_some() { return fix_action; }
     let btn = Rect::from_min_size(pos2(rect.right() - 24.0 - 64.0, rect.bottom() - 50.0), vec2(64.0, 30.0));

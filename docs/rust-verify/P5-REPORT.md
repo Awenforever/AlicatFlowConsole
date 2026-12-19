@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -187,4 +187,29 @@
 2. `restart`/`reconnect` 直接调用 state.connect()/connect_real()（不经 Action::Scan 的日志分支）；在离线且非 demo 时 connect_real 可能耗时（串口枚举与打开）。
 3. `open_settings` 回到设置对话框的“设备与数据源”页（settings_tab=0），不会预选对应串口组行；`open_device` 打开对应设备页（device_tab=index，草稿打开时初始化）。
 4. 只读诊断对话框仍为打开瞬间的结果快照；点击修复动作会关闭/切换对话框，不自动重新计算。
+
+
+---
+
+## P5c（第五段）：打开 Excel 原生文件选择器（rfd）+ 诊断内联错误显示
+
+### 改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-app/Cargo.toml | 新增依赖 `rfd = "0.15"`（Windows 下走原生 IFileOpenDialog；纯 Rust 绑定，无 Qt/PySide） |
+| alicat-app/src/ui/main_view.rs | `Action::OpenExcel` 由“仅重载当前/配置路径，否则提示后续接入”改为真正的原生文件选择：起始目录取当前工作簿或 `cfg.excel.path` 的父目录（存在时）；标题“选择 Excel 工况表”；过滤器“Excel 工况表 (*.xlsx, *.xlsm, *.xls)”与“所有文件 (*.*)”；选中 → `state.load_workbook(path)`（沿用既有加载/错误日志/Excal 解析/实验统计打开逻辑）；取消 → 日志“打开 Excel：已取消选择”；“重新加载”按钮行为不变（重载当前 `workbook_path`） |
+| alicat-app/src/ui/dialogs.rs | `paint_diagnostics` 读取 `dstate.error`（克隆避免借用冲突），在底部“关闭”按钮左侧以红色 12px 单行省略文本绘制内联错误（修复动作失败/无候选/配置保存失败时可见） |
+
+### 验证
+
+- `cargo check -p alicat-app --tests` → rc=0（rfd 0.15 首次编译约 1.5 分钟，依赖解析成功）
+- `cargo test --workspace` → **rc=0，153 passed**（app bin 22、core lib 43、cli 13、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup 6+2；诊断快照测试重新生成 ui_dialog_diagnostics.png）
+- 未在真实桌面点击原生文件对话框（需真桌面交互；rfd 走系统 IFileDialog，测试环境不触发）
+
+### 已知差异与限制（P5c 第五段）
+
+1. 原生文件对话框依赖 Windows 桌面会话（rfd IFileOpenDialog）：离屏/快照测试不会触发；未在 invictus 真实桌面验证交互与外观，也未做自动化测试；非 Windows 平台未验证（rfd 跨平台但本项目仅面向 Windows）。
+2. 新增 rfd 依赖会增大二进制体积（windows-sys 组件），首次编译较慢；未做文件类型内容校验（扩展名过滤器仅影响对话框显示，解析失败仍由 load_workbook 的统一错误处理提示）。
+3. 诊断内联错误仅单行省略显示；“关闭”按钮左侧区域较窄时长错误会被截断（完整错误仍在 ERROR 日志）。
 

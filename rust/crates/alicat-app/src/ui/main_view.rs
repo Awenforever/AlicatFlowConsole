@@ -268,9 +268,22 @@ impl MainView {
     fn handle_action(&mut self, ctx: &egui::Context, action: Action) {
         match action {
             Action::OpenExcel => {
-                let path = if !self.state.workbook_path.is_empty() { self.state.workbook_path.clone() } else { self.state.cfg.excel.path.clone() };
-                if path.is_empty() { self.state.push_log("INFO", "打开 Excel：请通过 --excel 指定工作簿（文件对话框将在后续接入）".into()); }
-                else { self.state.load_workbook(&path); }
+                // Native Windows file picker (rfd / IFileOpenDialog): choose an Excel workbook to load.
+                let current = if !self.state.workbook_path.is_empty() { self.state.workbook_path.clone() } else { self.state.cfg.excel.path.clone() };
+                let start_dir = {
+                    let p = std::path::Path::new(&current);
+                    let dir = if p.is_dir() { Some(p.to_path_buf()) } else { p.parent().map(|d| d.to_path_buf()) };
+                    dir.filter(|d| d.is_dir())
+                };
+                let mut dialog = rfd::FileDialog::new()
+                    .set_title("选择 Excel 工况表")
+                    .add_filter("Excel 工况表", &["xlsx", "xlsm", "xls"])
+                    .add_filter("所有文件", &["*"]);
+                if let Some(dir) = start_dir { dialog = dialog.set_directory(dir); }
+                match dialog.pick_file() {
+                    Some(path) => { let text = path.to_string_lossy().to_string(); self.state.load_workbook(&text); }
+                    None => { self.state.push_log("INFO", "打开 Excel：已取消选择".into()); }
+                }
             }
             Action::Reload => { let path = self.state.workbook_path.clone(); if !path.is_empty() { self.state.load_workbook(&path); } }
             Action::Scan => {
