@@ -24,6 +24,7 @@ pub mod memory;
 pub mod protocol;
 pub mod session;
 pub mod simulator;
+pub mod startup;
 pub mod stream_probe;
 pub mod stream_buffer;
 pub mod supply;

@@ -10,8 +10,8 @@
 |---|---|---|---|---|---|
 | A1 | 配置 schema v1 全字段读写、未知字段保留、默认占位设备、`ui_scan_confirmed` | `alicat_console/models.py`、`config.py` | `test_config_writes`、`test_version_single_source` | `core::model/config` / P1 | 已移植（P1；含未知字段保留） |
 | A2 | 数据目录解析（`ALICAT_FLOW_CONSOLE_HOME` → `data-path.txt` → exe 旁 `AlicatFlowConsole-data` → TEMP）与原子保存 | `config.py` | `test_config_writes` | `core::config` / P1 | 已移植（P1；原子保存/环境覆盖/BOM 已测） |
-| A3 | 启动顺序、单实例锁、残留 `session.running` 恢复提示 | `app.py`、`session.py` | `test_startup_order`、`test_recovery_notice`、`test_lazy_imports` | `app::main` / P3–P4 | 部分（P4c：非 demo 的 扫描设备→connect_real：daemon 指纹准备（先落盘→变化则重启→写指纹）→DaemonEngine 连接，失败回退直连；单实例锁/启动顺序/残留 session.running 恢复提示待 P5） |
-| A4 | 全部 CLI 参数名/默认值/互斥（`--demo`、`--daemon`、`--read-only`、`--config`、`--excel`、`--output` 等约 39 个） | `app.py` | `test_cli_modes` | `app::main` / P1–P5 | 部分（P1–P4a：gas-catalogue/port-report/scan/self-test/probe-hardware/link-*/setpoint-check/residual-check/stream-probe/daemon 均已实现；--snapshot/--screenshot/--ui-smoke/--hover-verify 在 P4b；Modbus 在 P5） |
+| A3 | 启动顺序、单实例锁、残留 `session.running` 恢复提示 | `app.py`、`session.py` | `test_startup_order`、`test_recovery_notice`、`test_lazy_imports` | `app::main` / P3–P4 | 部分（P4c/P4d：单实例锁 alicat-console.lock（活进程拒绝第二实例并提示、死进程锁可抢占）、session.running 崩溃标记与下次启动 WARN 提示、正常退出移除标记、非 demo 启动前 prepare_daemon_for_connect；启动顺序=配置→锁→daemon→窗口→标记；闪屏未做） |
+| A4 | 全部 CLI 参数名/默认值/互斥（`--demo`、`--daemon`、`--read-only`、`--config`、`--excel`、`--output` 等约 39 个） | `app.py` | `test_cli_modes` | `app::main` / P1–P5 | 已移植（P1–P4d：gas-catalogue/port-report/scan/self-test/probe-hardware/link-*/setpoint-check/residual-check/stream-probe/daemon 均已实现；--snapshot/--screenshot/--ui-smoke 于 P4d 实现为离屏 wgpu 渲染；仅 --hover-verify 与 Modbus 类未实现） |
 | A5 | 只读模式开关与安全锁栅格化/状态栏标识 | `app.py`、`main_window.py`、`engine.py` | `test_readonly_switch`、`test_write_guard` | `core::engine` + `ui` / P2+P4 | 部分（P2 引擎只读栅格 + P4a 工具栏只读开关/离线徽标改“只读”；完整只读状态栏四态在 P4b） |
 
 ## B. 协议、传输与物理量
@@ -99,7 +99,7 @@
 | `--probe-hardware`（含 `--probe-json` 等） | `probe_hardware` | 历史真机 JSON 见 `docs/evidence/` | `app::cli` / P2 | 已移植（P2a；只读 Engine+AlicatBus，--demo 可测试模拟器；真机待授权运行） |
 | `--self-test`（不接硬件） | `self_test` | `test_cli_modes` | `app::cli` / P2 | 已移植（P2b：模拟器端到端 + Excel 加载；无 Excel 输出与 Python 参考逐字段一致；带 Excel 时 excel_conditions=318/sheets=6/errors=0 与参考一致） |
 | `--setpoint-check` / `--residual-check` / `--stream-probe` / `--link-watch` / `--link-check-live` | `cli_diagnostics.py`、`linkcheck.py` | `test_link_watch_verdict`、`test_stream_probe` 等 | `app::cli` / P2 | 已移植（P2c：--setpoint-check/--residual-check/--link-watch/--link-check/--link-check-live/--stream-probe 均已实现并接入；无硬件路径有 CLI 测试；真机写入类（写零/tare/气体/stream）只实现、真机须当窗授权；Modbus 类在 P5） |
-| `--hover-verify` / `--screenshot` / `--ui-smoke` / 其余 UI 诊断 | `app.py`、`ui` | 旧验收脚本引用 | `app::cli + `tools/rust` / P4–P5 | 待移植 |
+| `--hover-verify` / `--screenshot` / `--ui-smoke` / 其余 UI 诊断 | `app.py`、`ui` | 旧验收脚本引用 | `app::cli + `tools/rust` / P4–P5 | 部分（P4d：--snapshot/--screenshot/--ui-smoke 以 egui_kittest wgpu 离屏渲染同一 paint 代码输出 1400×860 PNG（非 Qt 系统级抓屏）；--hover-verify 仍返回 2） |
 
 > CLI 样例的可再生方式：见 `docs/rust-ref/README.md`「CLI 样例」；Rust 侧 P1/P2/P5 用同名模式对照字段名与结构（键顺序不重要）。
 

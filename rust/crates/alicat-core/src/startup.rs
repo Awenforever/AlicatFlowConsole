@@ -1,0 +1,141 @@
+//! Startup guards: one console per machine (lock file with stale detection) and the
+//! session.running crash marker (port of app.py startup order).
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+pub const LOCK_FILE: &str = "alicat-console.lock";
+pub const RUNNING_MARKER: &str = "session.running";
+
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() { return false; }
+        CloseHandle(handle);
+        true
+    }
+}
+
+#[cfg(not(windows))]
+fn process_alive(_pid: u32) -> bool { false }
+
+/// Held for the lifetime of the console window. Dropping it removes the lock file.
+#[derive(Debug)]
+pub struct InstanceLock { path: PathBuf }
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) { let _ = fs::remove_file(&self.path); }
+}
+
+/// Try to become the one console instance for this data directory.
+/// A lock left behind by a dead process (or older than stale_s without a live pid) is stolen.
+pub fn acquire_instance_lock(data_dir: &Path, stale_s: f64) -> Result<InstanceLock, String> {
+    let _ = fs::create_dir_all(data_dir);
+    let path = data_dir.join(LOCK_FILE);
+    for attempt in 0..2 {
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                let _ = write!(file, "{} {} running", std::process::id(), SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+                let _ = file.flush();
+                return Ok(InstanceLock { path });
+            }
+            Err(_) if attempt == 0 => {
+                let stale = fs::metadata(&path).and_then(|m| m.modified()).ok()
+                    .and_then(|t| t.elapsed().ok()).map(|d| d > Duration::from_secs_f64(stale_s.max(0.0))).unwrap_or(false);
+                let pid = fs::read_to_string(&path).ok()
+                    .and_then(|t| t.split_whitespace().next().and_then(|p| p.parse::<u32>().ok()));
+                let owner_alive = pid.map(process_alive).unwrap_or(false);
+                if !owner_alive || stale && pid.is_none() {
+                    let _ = fs::remove_file(&path);
+                    continue;
+                }
+                return Err("已经有一个 Alicat 控制台在运行。\n同一时间只允许一个实例，请先关闭已打开的窗口。".to_string());
+            }
+            Err(e) => return Err(format!("无法创建实例锁 {}：{e}", path.display())),
+        }
+    }
+    Err("已经有一个 Alicat 控制台在运行。\n同一时间只允许一个实例，请先关闭已打开的窗口。".to_string())
+}
+
+/// Removes the session.running marker when the window closes normally.
+#[derive(Debug)]
+pub struct SessionRunningGuard { pub path: PathBuf }
+
+impl Drop for SessionRunningGuard {
+    fn drop(&mut self) { let _ = fs::remove_file(&self.path); }
+}
+
+/// Mark this session as running. Returns the guard and whether a previous marker was found
+/// (true = the last run ended abnormally and the operator should be told).
+pub fn mark_session_running(data_dir: &Path) -> (SessionRunningGuard, bool) {
+    let _ = fs::create_dir_all(data_dir);
+    let path = data_dir.join(RUNNING_MARKER);
+    let recovered = path.exists();
+    if fs::write(&path, "running").is_err() {
+        return (SessionRunningGuard { path }, false);
+    }
+    (SessionRunningGuard { path }, recovered)
+}
+
+/// Remove a marker after a normal shutdown (also exposed for explicit cleanup).
+pub fn clear_session_running(data_dir: &Path) { let _ = fs::remove_file(data_dir.join(RUNNING_MARKER)); }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("alicat-startup-{tag}-{}-{}", std::process::id(),
+            SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn second_instance_is_refused_until_the_first_releases() {
+        let dir = tmp("lock");
+        let first = acquire_instance_lock(&dir, 5.0).expect("first lock");
+        let second = acquire_instance_lock(&dir, 5.0);
+        assert!(second.is_err());
+        assert!(second.err().unwrap().contains("已经有一个 Alicat 控制台在运行"));
+        drop(first);
+        assert!(!dir.join(LOCK_FILE).exists());
+        let third = acquire_instance_lock(&dir, 5.0).expect("lock after release");
+        drop(third);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lock_of_a_dead_process_is_stolen() {
+        let dir = tmp("stale");
+        fs::write(dir.join(LOCK_FILE), format!("{} 0 running", u32::MAX - 7)).unwrap();
+        let lock = acquire_instance_lock(&dir, 5.0).expect("stale lock should be stolen");
+        let text = fs::read_to_string(dir.join(LOCK_FILE)).unwrap();
+        assert!(text.starts_with(&format!("{} ", std::process::id())));
+        drop(lock);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_running_marker_detects_an_abnormal_previous_run() {
+        let dir = tmp("running");
+        let (guard, recovered) = mark_session_running(&dir);
+        assert!(!recovered);
+        assert!(dir.join(RUNNING_MARKER).exists());
+        // simulate a second launch while the first is still marked running
+        let (_guard2, recovered2) = mark_session_running(&dir);
+        assert!(recovered2);
+        drop(_guard2);
+        assert!(!dir.join(RUNNING_MARKER).exists());
+        drop(guard);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

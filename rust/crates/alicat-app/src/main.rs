@@ -700,11 +700,51 @@ fn not_yet(mode: &str, phase: &str) -> i32 {
     2
 }
 
-fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+/// Offscreen render (same paint code as the window) for --snapshot / --screenshot / --ui-smoke.
+fn snapshot_mode(args: &Args, output: &str) -> i32 {
+    let mut state = match ui::UiState::from_config_file(args.config.as_deref(), args.demo, args.read_only) {
+        Ok(state) => state,
+        Err(e) => { eprintln!("{e}"); return 2; }
+    };
+    if args.demo {
+        state = ui::UiState::demo_from_config(state.cfg.clone(), state.config_label.clone(), args.read_only, true);
+    }
+    if let Some(path) = args.excel.as_deref() { state.load_workbook(path); }
+    state.poll_now();
+    let view = ui::MainView::new(state);
+    match ui::render_offscreen(view, 1400.0, 860.0) {
+        Ok(image) => {
+            let path = Path::new(output);
+            if let Some(parent) = path.parent() { if !parent.as_os_str().is_empty() { let _ = std::fs::create_dir_all(parent); } }
+            match image.save(path) {
+                Ok(()) => { println!("已保存离屏快照：{output}"); 0 }
+                Err(e) => { eprintln!("保存快照失败：{e}"); 1 }
+            }
+        }
+        Err(e) => { eprintln!("离屏渲染失败：{e}"); 1 }
+    }
+}
+
+fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str>) -> Result<i32, Box<dyn std::error::Error>> {
+    let data_dir = alicat_core::config::app_data_dir();
     let state = ui::UiState::from_config_file(config, demo, read_only).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+    // One console per machine (demo mode is exempt, like the reference).
+    let _lock = if demo { None } else {
+        match alicat_core::startup::acquire_instance_lock(&data_dir, 5.0) {
+            Ok(lock) => Some(lock),
+            Err(message) => { eprintln!("{message}"); return Ok(2); }
+        }
+    };
+    // Start the I/O daemon before the window exists (non-demo only); failure falls back to direct serial.
+    if !demo && state.cfg.io_daemon {
+        let cfg_path = config.map(PathBuf::from).or_else(|| { let p = PathBuf::from(&state.config_label); if p.extension().map(|e| e == "json").unwrap_or(false) { Some(p) } else { None } });
+        let _ = alicat_core::daemon_boot::prepare_daemon_for_connect(&state.cfg, cfg_path.as_deref(), None, &mut |m| eprintln!("{m}"));
+    }
+    let (running_guard, recovered) = alicat_core::startup::mark_session_running(&data_dir);
     let mut state = if demo {
         ui::UiState::demo_from_config(state.cfg.clone(), state.config_label.clone(), read_only, true)
     } else { state };
+    if recovered { state.push_log("WARN", "检测到上次会话未正常关闭（session.running 残留）：请检查设备状态与上次实验数据。".into()); state.action_note = "上次会话未正常关闭".into(); }
     if let Some(path) = excel { state.load_workbook(path); }
     let view = ui::MainView::new(state);
     let options = eframe::NativeOptions {
@@ -720,7 +760,8 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
         options,
         Box::new(move |_cc| Ok(Box::new(view))),
     )?;
-    Ok(())
+    drop(running_guard);
+    Ok(0)
 }
 
 fn main() {
@@ -752,11 +793,23 @@ fn main() {
         alicat_core::stream_probe::run_stream_probe(args.config.as_deref().map(Path::new), args.stream_probe.as_deref().unwrap_or(""))
     } else if args.modbus_probe || args.modbus_tare_check || args.modbus_hold_check || args.modbus_setpoint_check {
         not_yet("--modbus-*", "P5")
-    } else if args.screenshot.is_some() || args.snapshot.is_some() || args.ui_smoke || args.hover_verify.is_some() {
-        not_yet("UI diagnostic flags", "P4")
+    } else if let Some(path) = args.snapshot.as_deref().or(args.screenshot.as_deref()) {
+        snapshot_mode(&args, path)
+    } else if args.ui_smoke {
+        match args.ui_smoke_output.clone() {
+            Some(path) => snapshot_mode(&args, &path),
+            None => {
+                let path = std::env::temp_dir().join(format!("alicat-ui-smoke-{}.png", std::process::id()));
+                let code = snapshot_mode(&args, &path.to_string_lossy());
+                let _ = std::fs::remove_file(&path);
+                code
+            }
+        }
+    } else if args.hover_verify.is_some() {
+        not_yet("--hover-verify", "P4d/P5")
     } else {
         match run_gui(args.demo, args.read_only, args.config.as_deref(), args.excel.as_deref()) {
-            Ok(()) => 0,
+            Ok(code) => code,
             Err(e) => { eprintln!("GUI 启动失败：{e}"); 1 }
         }
     };

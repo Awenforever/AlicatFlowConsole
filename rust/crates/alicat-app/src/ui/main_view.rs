@@ -1032,6 +1032,19 @@ impl MainView {
     }
 }
 
+/// Render the view offscreen through the same egui/wgpu path used by the snapshot tests.
+/// Used by --snapshot / --screenshot / --ui-smoke (no desktop window is opened).
+pub fn render_offscreen(view: MainView, width: f32, height: f32) -> Result<image::RgbaImage, String> {
+    let mut harness: egui_kittest::Harness<MainView> = egui_kittest::Harness::builder()
+        .wgpu()
+        .with_size(egui::vec2(width, height))
+        .with_max_steps(8)
+        .build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harness.step();
+    harness.step();
+    harness.render()
+}
+
 impl eframe::App for MainView {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.paint(ui);

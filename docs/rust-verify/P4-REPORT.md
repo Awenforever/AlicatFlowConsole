@@ -162,3 +162,35 @@
 6. 日志搜索框位于日志面板 header 右侧（点击搜索图标展开），原版参考图未展示该交互；未实现日志滚动条拖拽与设备匹配高亮。
 7. 对话框字段编辑与配置写回、扫描/诊断/文件选择对话框、工作表侧栏、流动/告警卡片、网格多尺寸矩阵、真桌面验收、高 DPI、闪屏、单实例锁/启动顺序仍待后续。
 
+
+---
+
+## P4d（第一段）：启动守卫（单实例锁 / session.running）+ 离屏 --snapshot / --screenshot / --ui-smoke
+
+### 新增/改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-core/src/startup.rs（新增 ~140 行） | `InstanceLock`（持有期间存在 `<data_dir>/alicat-console.lock`，含 pid+时间戳+“running”，Drop 时删除）；`acquire_instance_lock(data_dir, stale_s)`：create_new 原子创建；已存在时读取 pid，用 Win32 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` 判断进程是否存活，死进程的锁可抢占（另：无 pid 且超时也可抢占），活进程返回“已经有一个 Alicat 控制台在运行…”；`SessionRunningGuard` + `mark_session_running(data_dir) -> (guard, recovered)`（写 `session.running`，返回上次是否残留；正常退出 Drop 删除）+ `clear_session_running`；3 个单测（第二实例被拒至释放、死进程锁被抢占、崩溃标记恢复/清除） |
+| alicat-app/src/main.rs | `run_gui` 返回 `Result<i32, …>`：非 demo → `acquire_instance_lock(app_data_dir(), 5.0)`（失败 eprintln 提示并返回 2）；非 demo 且 io_daemon → 启动前 `prepare_daemon_for_connect`（日志到 stderr，失败由后续连接回退直连）；`mark_session_running` → recovered 时写入 WARN 日志“检测到上次会话未正常关闭（session.running 残留）…”并设置 action_note；窗口退出后 guard 移除标记；新增 `snapshot_mode(args, output)`：按 --config/--demo/--read-only/--excel 构造 UiState（demo 自动连接并 poll_now），`ui::render_offscreen(view, 1400, 860)` 保存 PNG；dispatch：`--snapshot <path>` / `--screenshot <path>` → snapshot_mode；`--ui-smoke` → snapshot_mode 到 `--ui-smoke-output` 或临时文件（用后删除）；`--hover-verify` 仍返回“计划在 P4d/P5” rc=2 |
+| alicat-app/src/ui/main_view.rs | 新增 `pub fn render_offscreen(view: MainView, width, height) -> Result<image::RgbaImage, String>`（egui_kittest Harness wgpu 1400×860、两步渲染）；快照测试 `render_sized` 改为调用它（保留 RENDER_LOCK 串行化） |
+| alicat-app/Cargo.toml | egui_kittest =0.38.1（wgpu + snapshot）由 dev-dependencies 移入正式 dependencies，供 --snapshot/--ui-smoke 使用 |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，122 passed**（app bin ui::snapshot_tests 15；cli_tests **13** 新增 2；alicat-core lib **27** 新增 startup 3；config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17）
+- 新增 cli_tests：
+  - `snapshot_flag_renders_a_png_offscreen`：`--snapshot <tmp.png> --demo --config config.example.json --excel data/实验工况表.xlsx`（ALICAT_FLOW_CONSOLE_HOME 临时目录）→ 退出 0；PNG 字节数 >50 000；PNG 魔数正确；IHDR 宽高 = 1400×860
+  - `ui_smoke_flag_renders_and_writes_output`：`--ui-smoke --ui-smoke-output <tmp.png> --demo …` → 退出 0，PNG 存在且 >20 000 字节
+- 新增 core startup 单测 3 个（见上）
+- 注：本轮中途一次对 main_view.rs 的读取遗漏了默认行数上限（如之前一次），已立即从 git HEAD 恢复并从干净版本重新插入 render_offscreen；随后发现 restore 快照测试时误删了两个主窗口快照用例，已补回并跑满 15 个 UI 测试（测试清单逐个核对）
+
+### 已知差异与限制（P4d 第一段）
+
+1. `--screenshot/--snapshot/--ui-smoke` 输出的是 **egui_kittest + wgpu 离屏渲染**（与窗口同一 `paint` 代码、1400×860、含字体/纹理/全部控件），不是对真实桌面窗口的 OS 级截屏；真桌面窗口未在 invictus 弹出（避免打扰用户桌面）。仅接受固定 1400×860 尺寸（未读取 `--screenshot-size`/`--screenshot-delay`）。
+2. `--hover-verify` 未实现（返回“计划在 P4d/P5”）；`--auto-scan/--click-scan/--show-scan` 等开发钩子未接线。
+3. 单实例锁按 QLockFile 语义近似：文件内 pid + 时间戳；`stale_s` 只在无 pid 时用于判断可抢占；活进程始终拒绝。锁文件路径 `<data_dir>/alicat-console.lock`、会话标记 `<data_dir>/session.running`；演示模式不取锁（与原版一致）。
+4. `session.running` 恢复目前仅写入一条 WARN 日志与 action_note，没有原版的专门恢复对话框/横幅；异常退出后标记保留、下次启动检测并覆盖。
+5. 启动前 daemon prepare 的日志只到 stderr（未进窗口日志）；其失败回退窗口直连由后续 `connect_real` 再执行。
+6. 仍未做：对话框字段编辑/配置写回、扫描/诊断/文件选择对话框、工作表侧栏、流动/告警卡片、网格多尺寸矩阵、日志滚动拖拽、高 DPI 125%/150%、启动闪屏。
+

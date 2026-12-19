@@ -4,7 +4,6 @@ use crate::ui::state::UiState;
 use crate::ui::MainView;
 use alicat_core::config::load_config;
 use alicat_core::model::AppConfig;
-use egui_kittest::Harness;
 use std::path::{Path, PathBuf};
 
 fn worktree() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..") }
@@ -38,38 +37,13 @@ static RENDER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn render_sized(view: MainView, name: &str, size: (f32, f32)) -> PathBuf {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut harness: Harness<MainView> = Harness::builder()
-        .wgpu()
-        .with_size(egui::vec2(size.0, size.1))
-        .with_max_steps(8)
-        .build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
-    harness.step();
-    harness.step();
-    let image = harness.render().expect("wgpu render");
+    let image = crate::ui::render_offscreen(view, size.0, size.1).expect("wgpu render");
     assert_eq!(image.dimensions(), (size.0 as u32, size.1 as u32));
     let path = out_dir().join(name);
     image.save(&path).expect("save png");
     path
 }
 
-#[test]
-fn snapshot_main_empty_demo() {
-    let cfg = demo_config();
-    let state = UiState::new(cfg, "config.example.json".into(), true, false);
-    let path = render(MainView::new(state), "ui_main_empty_demo.png");
-    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
-}
-
-#[test]
-fn snapshot_main_demo_excel_selected() {
-    let cfg = demo_config();
-    let mut state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
-    state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref());
-    state.poll_now();
-    let path = render(MainView::new(state), "ui_main_demo_excel_selected.png");
-    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
-    let _ = Path::new(&path);
-}
 fn render(view: MainView, name: &str) -> PathBuf { render_sized(view, name, (1400.0, 860.0)) }
 
 #[test]
@@ -113,6 +87,24 @@ fn snapshot_small_window_layout() {
     let path = render_sized(MainView::new(state), "ui_main_small_1120x720.png", (1120.0, 720.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 15_000);
 }
+#[test]
+fn snapshot_main_empty_demo() {
+    let cfg = demo_config();
+    let state = UiState::new(cfg, "config.example.json".into(), true, false);
+    let path = render(MainView::new(state), "ui_main_empty_demo.png");
+    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+}
+
+#[test]
+fn snapshot_main_demo_excel_selected() {
+    let cfg = demo_config();
+    let mut state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
+    state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref());
+    state.poll_now();
+    let path = render(MainView::new(state), "ui_main_demo_excel_selected.png");
+    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+}
+
 #[test]
 fn snapshot_main_demo_excel_grid() {
     let cfg = demo_config();

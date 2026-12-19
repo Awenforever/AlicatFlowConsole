@@ -256,3 +256,42 @@ fn stream_probe_without_ports_reports_and_exits_3() {
     assert_eq!(saved.as_array().unwrap().len(), 4);
     let _ = std::fs::remove_dir_all(&home);
 }
+#[test]
+fn snapshot_flag_renders_a_png_offscreen() {
+    let out_file = tmp_file("snapshot").with_extension("png");
+    let home = std::env::temp_dir().join(format!("alicat-cli-snaphome-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&home).unwrap();
+    let cfg = reference_config("config.example.json");
+    let excel = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../data/实验工况表.xlsx");
+    let out = Command::new(bin()).env("ALICAT_FLOW_CONSOLE_HOME", &home).args([
+        "--snapshot", out_file.to_str().unwrap(), "--demo", "--config", cfg.to_str().unwrap(), "--excel", excel.to_str().unwrap(),
+    ]).output().unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let bytes = std::fs::read(&out_file).unwrap();
+    assert!(bytes.len() > 50_000, "snapshot too small: {}", bytes.len());
+    assert_eq!(&bytes[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    // PNG IHDR carries the window size (big-endian at bytes 16..24)
+    let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    assert_eq!((w, h), (1400, 860));
+    let _ = std::fs::remove_file(&out_file);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn ui_smoke_flag_renders_and_writes_output() {
+    let out_file = tmp_file("uismoke").with_extension("png");
+    let home = std::env::temp_dir().join(format!("alicat-cli-smokehome-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&home).unwrap();
+    let cfg = reference_config("config.example.json");
+    let out = Command::new(bin()).env("ALICAT_FLOW_CONSOLE_HOME", &home).args([
+        "--ui-smoke", "--ui-smoke-output", out_file.to_str().unwrap(), "--demo", "--config", cfg.to_str().unwrap(),
+    ]).output().unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(out_file.exists());
+    assert!(std::fs::metadata(&out_file).unwrap().len() > 20_000);
+    let _ = std::fs::remove_file(&out_file);
+    let _ = std::fs::remove_dir_all(&home);
+}
