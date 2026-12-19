@@ -8,28 +8,28 @@
 
 | # | 行为 | Python 参考 | 对应测试 | Rust 落点/阶段 | 状态 |
 |---|---|---|---|---|---|
-| A1 | 配置 schema v1 全字段读写、未知字段保留、默认占位设备、`ui_scan_confirmed` | `alicat_console/models.py`、`config.py` | `test_config_writes`、`test_version_single_source` | `core::model/config` / P1 | 待移植 |
-| A2 | 数据目录解析（`ALICAT_FLOW_CONSOLE_HOME` → `data-path.txt` → exe 旁 `AlicatFlowConsole-data` → TEMP）与原子保存 | `config.py` | `test_config_writes` | `core::config` / P1 | 待移植 |
+| A1 | 配置 schema v1 全字段读写、未知字段保留、默认占位设备、`ui_scan_confirmed` | `alicat_console/models.py`、`config.py` | `test_config_writes`、`test_version_single_source` | `core::model/config` / P1 | 已移植（P1；含未知字段保留） |
+| A2 | 数据目录解析（`ALICAT_FLOW_CONSOLE_HOME` → `data-path.txt` → exe 旁 `AlicatFlowConsole-data` → TEMP）与原子保存 | `config.py` | `test_config_writes` | `core::config` / P1 | 已移植（P1；原子保存/环境覆盖/BOM 已测） |
 | A3 | 启动顺序、单实例锁、残留 `session.running` 恢复提示 | `app.py`、`session.py` | `test_startup_order`、`test_recovery_notice`、`test_lazy_imports` | `app::main` / P3–P4 | 待移植 |
-| A4 | 全部 CLI 参数名/默认值/互斥（`--demo`、`--daemon`、`--read-only`、`--config`、`--excel`、`--output` 等约 39 个） | `app.py` | `test_cli_modes` | `app::main` / P1–P5 | 待移植 |
+| A4 | 全部 CLI 参数名/默认值/互斥（`--demo`、`--daemon`、`--read-only`、`--config`、`--excel`、`--output` 等约 39 个） | `app.py` | `test_cli_modes` | `app::main` / P1–P5 | 部分（P1：`--gas-catalogue`/`--port-report`/`--scan` 已实现；其余 P2/P4/P5） |
 | A5 | 只读模式开关与安全锁栅格化/状态栏标识 | `app.py`、`main_window.py`、`engine.py` | `test_readonly_switch`、`test_write_guard` | `core::engine` + `ui` / P2+P4 | 待移植 |
 
 ## B. 协议、传输与物理量
 
 | # | 行为 | Python 参考 | 对应测试 | Rust 落点/阶段 | 状态 |
 |---|---|---|---|---|---|
-| B1 | Alicat ASCII 帧构建与解析、噪声重同步、不完整帧、多机总线回显 | `protocol.py`、`transport.py` | test_core、`test_frame_integrity`、`test_frame_noise`、`test_transport`、`test_transport_resync` | `core::protocol/transport` / P1 | 待移植 |
-| B2 | `??M*` 厂商/型号、`??D*` 数据表两种布局（WIDTH 与 min/max）、LS 末尾格式码与单位 | `protocol.py`、`bus.py`、`discovery.py` | test_manufacturer、`test_capability_table`、`test_discovery`、`test_discovery_range` | `core::protocol` / P1 | 待移植 |
+| B1 | Alicat ASCII 帧构建与解析、噪声重同步、不完整帧、多机总线回显 | `protocol.py`、`transport.py` | test_core、`test_frame_integrity`、`test_frame_noise`、`test_transport`、`test_transport_resync` | `core::protocol/transport` / P1 | 已移植（P1；协议/传输纯逻辑；真实串口硬件回归待授权） |
+| B2 | `??M*` 厂商/型号、`??D*` 数据表两种布局（WIDTH 与 min/max）、LS 末尾格式码与单位 | `protocol.py`、`bus.py`、`discovery.py` | test_manufacturer、`test_capability_table`、`test_discovery`、`test_discovery_range` | `core::protocol` / P1 | 已移植（P1） |
 | B3 | 设定值方言：text 明文 vs counts 刻度自动识别、各自命令格式与回读 | `protocol.py`、`bus.py`、`engine.py` | `test_counts_setpoint`、test_core、`test_write_verification` | `core::protocol/engine` / P1–P2 | 待移植 |
-| B4 | 单位换算与显示（SCCM/SLPM、PSIA/kPa、°C、m/s）、精度/小数位、量程条、单位写入 `sets` | `units.py`、`physics.py`、`protocol.py` | `test_units`、`test_units_write`、`test_unit_scale`、`test_pressure_units`、`test_velocity_units`、`test_precision` | `core::units/physics` / P1 | 待移植 |
-| B5 | 气体表 127 条 + `gas_register_for_firmware`（GP07→46，否则 125）、气体名读写 | `gases.py`、`bus.py`、`models.py` | test_gas_identity、`test_gas_register` | `core::gases` / P1 | 待移植 |
+| B4 | 单位换算与显示（SCCM/SLPM、PSIA/kPa、°C、m/s）、精度/小数位、量程条、单位写入 `sets` | `units.py`、`physics.py`、`protocol.py` | `test_units`、`test_units_write`、`test_unit_scale`、`test_pressure_units`、`test_velocity_units`、`test_precision` | `core::units/physics` / P1 | 已移植（P1；单位换算/精度/物理量/velocity_mps；量程条 UI 在 P4） |
+| B5 | 气体表 127 条 + `gas_register_for_firmware`（GP07→46，否则 125）、气体名读写 | `gases.py`、`bus.py`、`models.py` | test_gas_identity、`test_gas_register` | `core::gases` / P1 | 已移植（P1；气体寄存器读取与 bus.set_gas 已移植，引擎调用在 P2） |
 | B6 | Modbus 总线/寄存器（R4 已定不启用；默认关闭、仅保留只读诊断） | `modbus.py`、`modbus_bus.py` | `test_modbus`、`test_modbus_bus` | `core::modbus` / P5（低优先） | 待移植（默认关闭） |
 
 ## C. 发现、扫描与应用
 
 | # | 行为 | Python 参考 | 对应测试 | Rust 落点/阶段 | 状态 |
 |---|---|---|---|---|---|
-| C1 | 扫描串口 A–Z、读固件/气体/压力/温度/流量/设定/控制/型号/厂商；GP07 不答 LS 时用 `??D*` 取单位；不把 LS 格式码当量程 | `discovery.py` | `test_discovery`、`test_discovery_range`、`test_capability_table` | `core::discovery` / P1 | 待移植 |
+| C1 | 扫描串口 A–Z、读固件/气体/压力/温度/流量/设定/控制/型号/厂商；GP07 不答 LS 时用 `??D*` 取单位；不把 LS 格式码当量程 | `discovery.py` | `test_discovery`、`test_discovery_range`、`test_capability_table` | `core::discovery` / P1 | 已移植（P1；demo/纯逻辑测试通过；ustc-mw 真机扫描待授权） |
 | C2 | 扫描应用：同 Unit ID 且同气体才配旧设备；占位不串标签/单位/量程；单位变化清零量程并提示确认；同气同单位保留自定义标签/角色/已确认量程 | `main_window._apply_discovered_devices` | `test_scan_apply`、`test_scan_apply_refresh` | `core::scan_apply`(逻辑提到 core) + `ui` / P1–P4 | 待移植 |
 | C3 | 扫描对话框视觉（扫描中/结果表/状态列/勾选/重新扫描/应用连接） | `ui/dialogs.py` | 无专用单测（交互冒烟+真桌面） | `ui` / P4 | 待移植（截图参考待补拍，见 `docs/rust-ref/README.md`） |
 
@@ -93,9 +93,9 @@
 
 | 模式 | Python 参考 | 样例/测试 | Rust 落点/阶段 | 状态 |
 |---|---|---|---|---|
-| `--gas-catalogue --output` | `tools/cli_diagnostics.py` `gas_catalogue_mode` | `docs/rust-ref/cli/gas-catalogue.json`（127 条）；`test_cli_modes` | `app::cli` / P1 | 待移植 |
-| `--port-report [--port-report-json]` | `port_report_mode`、`portinfo.py` | `docs/rust-ref/cli/port-report.json` | `app::cli` / P1 | 待移植 |
-| `--scan` | `app.py` | `test_cli_modes`；真机只读验证另行授权 | `app::cli` / P1 | 待移植 |
+| `--gas-catalogue --output` | `tools/cli_diagnostics.py` `gas_catalogue_mode` | `docs/rust-ref/cli/gas-catalogue.json`（127 条）；`test_cli_modes` | `app::cli` / P1 | 已移植（P1；JSON 与参考样例逐字段相等） |
+| `--port-report [--port-report-json]` | `port_report_mode`、`portinfo.py` | `docs/rust-ref/cli/port-report.json` | `app::cli` / P1 | 已移植（P1；JSON 结构/样例字段对照一致） |
+| `--scan` | `app.py` | `test_cli_modes`；真机只读验证另行授权 | `app::cli` / P1 | 已移植（P1；invictus 本地只读运行 rc=2/0 台响应；ustc-mw 真机待授权） |
 | `--probe-hardware`（含 `--probe-json` 等） | `probe_hardware` | 历史真机 JSON 见 `docs/evidence/` | `app::cli` / P2 | 待移植 |
 | `--self-test`（不接硬件） | `self_test` | `test_cli_modes` | `app::cli` / P2 | 待移植 |
 | `--setpoint-check` / `--residual-check` / `--stream-probe` / `--link-watch` / `--link-check-live` | `cli_diagnostics.py`、`linkcheck.py` | `test_link_watch_verdict`、`test_stream_probe` 等 | `app::cli` / P2 | 待移植（真机写入仅授权时） |

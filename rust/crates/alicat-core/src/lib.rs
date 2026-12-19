@@ -1,16 +1,32 @@
 //! Core logic for Alicat Manifold Vision (Rust rewrite).
 //!
-//! P0 skeleton: the real modules (model/config/protocol/transport/bus/engine/
-//! daemon/excel/session/simulator) land in P1-P3; see docs/RUST-REWRITE-PLAN.md.
+//! P1 scope: model/config/protocol/transport/bus/discovery/gases/units/physics/
+//! portinfo; engine/daemon/excel/session land in P2-P3. See docs/RUST-REWRITE-PLAN.md.
+
+pub mod bus;
+pub mod config;
+pub mod discovery;
+pub mod error;
+pub mod gases;
+pub mod model;
+pub mod physics;
+pub mod portinfo;
+pub mod protocol;
+pub mod transport;
+pub mod units;
+pub mod util;
 
 pub const APP_NAME: &str = "Alicat Manifold Vision";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Product version shown in the UI and installers (single source, same as
 /// the Python package's __version__ while the Rust rewrite reaches parity).
-pub fn version_label() -> String {
-    format!("v{}", APP_VERSION)
-}
+pub fn version_label() -> String { format!("v{}", APP_VERSION) }
+
+pub use bus::AlicatBus;
+pub use config::{default_config, load_config, save_config};
+pub use error::{CoreError, CoreResult};
+pub use model::{AppConfig, DeviceConfig, Frame, PortConfig};
 
 #[cfg(test)]
 mod tests {
