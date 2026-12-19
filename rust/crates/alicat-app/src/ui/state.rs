@@ -2,6 +2,7 @@
 
 use alicat_core::bus::AlicatBus;
 use alicat_core::config::load_config;
+use alicat_core::control_port::ControlHost;
 use alicat_core::daemon_boot;
 use alicat_core::daemon_client::DaemonEngine;
 use alicat_core::engine::Engine;
@@ -96,6 +97,60 @@ impl EngineHandle {
     }
 }
 
+
+/// Shared state for the loopback control port (--control-port): the server thread
+/// exchanges commands and log lines with the UI thread through this bridge.
+pub struct ControlBridge {
+    pub cfg_devices: Vec<alicat_core::model::DeviceConfig>,
+    pub connected: bool,
+    pub read_only: bool,
+    pub snapshots: Vec<DeviceSnapshot>,
+    pub commands: Vec<ControlCommand>,
+    pub logs: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ControlCommand {
+    Set { device_id: String, value: f64, hold_s: f64 },
+    Gas { device_id: String, gas: String },
+}
+
+impl ControlBridge {
+    pub fn new(devices: Vec<alicat_core::model::DeviceConfig>, read_only: bool) -> Self {
+        Self { cfg_devices: devices, connected: false, read_only, snapshots: Vec::new(), commands: Vec::new(), logs: Vec::new() }
+    }
+}
+
+impl ControlHost for ControlBridge {
+    fn is_connected(&self) -> bool { self.connected }
+    fn is_read_only(&self) -> bool { self.read_only }
+    fn state_devices_json(&self) -> serde_json::Value {
+        let list: Vec<serde_json::Value> = self.cfg_devices.iter().map(|d| {
+            let s = self.snapshots.iter().find(|s| s.device_id == d.id);
+            serde_json::json!({
+                "id": d.id, "label": d.label, "unit": d.unit_id, "gas": s.map(|s| s.gas.clone()).unwrap_or_else(|| d.gas.clone()),
+                "unit_label": s.map(|s| s.unit_label.clone()).unwrap_or_else(|| d.unit.clone()),
+                "online": s.map(|s| s.online).unwrap_or(false),
+                "setpoint": s.map(|s| s.setpoint), "mass_flow": s.map(|s| s.mass_flow), "volumetric_flow": s.map(|s| s.volumetric_flow),
+                "pressure": s.map(|s| s.pressure), "temperature": s.map(|s| s.temperature),
+                "full_scale": d.full_scale, "max_setpoint": d.max_setpoint,
+                "error": s.map(|s| s.error.clone()).unwrap_or_default(),
+            })
+        }).collect();
+        serde_json::Value::Array(list)
+    }
+    fn devices(&self) -> Vec<alicat_core::model::DeviceConfig> { self.cfg_devices.clone() }
+    fn audit(&mut self, level: &str, message: &str) { self.logs.push((level.to_string(), message.to_string())); }
+    fn change_gas(&mut self, device_id: &str, gas: &str) -> Result<(), String> {
+        self.commands.push(ControlCommand::Gas { device_id: device_id.to_string(), gas: gas.to_string() });
+        Ok(())
+    }
+    fn queue_step(&mut self, device_id: &str, value: f64, hold_s: f64) -> Result<(), String> {
+        self.commands.push(ControlCommand::Set { device_id: device_id.to_string(), value, hold_s });
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct LogEntry { pub time: String, pub level: String, pub text: String }
 
@@ -156,6 +211,8 @@ pub struct UiState {
     pub auto_step: bool,
     pub demo_latency_s: f64,
     pub view_mode: ViewMode,
+    pub bridge: Option<Arc<Mutex<ControlBridge>>>,
+    pub control_zero_at: Vec<(String, Instant)>,
 }
 
 fn offline_snapshot(device: &alicat_core::model::DeviceConfig) -> DeviceSnapshot {
@@ -188,6 +245,7 @@ impl UiState {
             search: String::new(), last_poll: None, poll_ms: 0.0, started: Instant::now(),
             connected_at: None, action_note: String::new(), auto_step: false, demo_latency_s: 0.012,
             view_mode,
+            bridge: None, control_zero_at: Vec::new(),
         }
     }
 
@@ -228,13 +286,16 @@ impl UiState {
         }
         self.drain_logs();
         self.last_poll = Some(Instant::now());
+        self.sync_bridge();
     }
 
     pub fn disconnect(&mut self) {
         if let Some(engine) = self.engine.as_mut() { engine.disconnect(); }
         self.connected = false;
         self.connected_at = None;
+        self.control_zero_at.clear();
         self.drain_logs();
+        self.sync_bridge();
     }
 
     pub fn toggle_demo(&mut self) {
@@ -253,6 +314,7 @@ impl UiState {
         if value == self.read_only { return; }
         self.read_only = value;
         if let Some(engine) = self.engine.as_mut() { engine.set_read_only(value); }
+        self.sync_bridge();
         if value { self.push_log("INFO", "只读安全模式已开启：禁止修改流量和阀门，仅轮询/核对。".into()); }
         else { self.push_log("INFO", "只读安全模式已关闭：写入控制已恢复。".into()); }
     }
@@ -376,6 +438,8 @@ impl UiState {
     /// Advance time: drain logs, poll the demo engine every 200 ms.
     pub fn tick(&mut self) {
         self.drain_logs();
+        self.drain_bridge();
+        self.check_control_zero();
         let due = self.last_poll.map(|t| t.elapsed() >= Duration::from_millis(200)).unwrap_or(true);
         if self.connected && due {
             let started = Instant::now();
@@ -400,6 +464,7 @@ impl UiState {
 
     /// Force one poll cycle now (tests / snapshots).
     pub fn poll_now(&mut self) {
+        self.drain_bridge();
         let started = Instant::now();
         if let Some(engine) = self.engine.as_mut() {
             engine.poll_all();
@@ -409,6 +474,71 @@ impl UiState {
         self.last_poll = Some(Instant::now());
         self.write_measurements();
         self.drain_logs();
+        self.sync_bridge();
+    }
+
+    /// Attach the loopback control-port bridge (called once at startup when --control-port > 0).
+    pub fn attach_bridge(&mut self, bridge: Arc<Mutex<ControlBridge>>) {
+        self.bridge = Some(bridge);
+        self.sync_bridge();
+    }
+
+    /// Mirror connection/read-only/snapshot facts into the bridge for control-port clients.
+    pub fn sync_bridge(&self) {
+        if let Some(b) = &self.bridge {
+            if let Ok(mut g) = b.lock() {
+                g.connected = self.connected; g.read_only = self.read_only; g.snapshots = self.snapshots.clone();
+            }
+        }
+    }
+
+    /// Execute queued control-port commands (ui thread) and flush bridge audit lines to the UI log.
+    pub fn drain_bridge(&mut self) {
+        let Some(b) = &self.bridge else { return; };
+        let (logs, commands) = { let Ok(mut g) = b.lock() else { return; }; (std::mem::take(&mut g.logs), std::mem::take(&mut g.commands)) };
+        for (level, text) in logs { self.push_log(&level, text); }
+        for cmd in commands {
+            match cmd {
+                ControlCommand::Set { device_id, value, hold_s } => {
+                    let result = self.engine.as_mut().map(|e| e.manual_setpoint(&device_id, value));
+                    match result {
+                        Some((true, _)) => {
+                            self.push_log("INFO", format!("控制口：{device_id} 设定 {value}（{hold_s:.1}s 后自动归零）"));
+                            if hold_s <= 0.0 { self.auto_zero_device(&device_id); }
+                            else { self.control_zero_at.push((device_id, Instant::now() + Duration::from_secs_f64(hold_s))); }
+                        }
+                        Some((false, msg)) => self.push_log("ERROR", format!("控制口：{device_id} 写入被拒绝：{msg}")),
+                        None => self.push_log("ERROR", "控制口：没有可用引擎，写入被忽略".into()),
+                    }
+                }
+                ControlCommand::Gas { device_id, gas } => {
+                    let result = self.engine.as_mut().map(|e| e.change_gas(&device_id, &gas));
+                    match result {
+                        Some((true, _)) => self.push_log("INFO", format!("控制口：{device_id} 气体切换为 {gas}")),
+                        Some((false, msg)) => self.push_log("ERROR", format!("控制口：气体切换失败：{msg}")),
+                        None => self.push_log("ERROR", "控制口：没有可用引擎，气体切换被忽略".into()),
+                    }
+                }
+            }
+        }
+        self.sync_bridge();
+    }
+
+    fn auto_zero_device(&mut self, device_id: &str) {
+        if let Some(engine) = self.engine.as_mut() {
+            let (ok, msg) = engine.manual_setpoint(device_id, 0.0);
+            if ok { self.push_log("INFO", format!("控制口：{device_id} 自动归零")); }
+            else { self.push_log("WARN", format!("控制口：{device_id} 自动归零失败：{msg}")); }
+        }
+    }
+
+    /// Return any small control-port step whose hold time elapsed back to zero.
+    pub fn check_control_zero(&mut self) {
+        if self.control_zero_at.is_empty() { return; }
+        let now = Instant::now();
+        let (due, rest): (Vec<_>, Vec<_>) = self.control_zero_at.drain(..).partition(|(_, t)| *t <= now);
+        self.control_zero_at = rest;
+        for (id, _) in due { self.auto_zero_device(&id); }
     }
 
     pub fn conditions(&self) -> &[Condition] {

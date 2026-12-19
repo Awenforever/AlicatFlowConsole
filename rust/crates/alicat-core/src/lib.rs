@@ -5,6 +5,7 @@
 
 pub mod bus;
 pub mod config;
+pub mod control_port;
 pub mod daemon;
 pub mod daemon_boot;
 pub mod daemon_client;

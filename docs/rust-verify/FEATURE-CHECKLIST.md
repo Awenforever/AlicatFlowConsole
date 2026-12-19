@@ -44,7 +44,7 @@
 | D5 | 卡片手动设定与精度（步进器、范围、单位、确认） | `ui/device_card.py`、`engine.py` | `test_precision`、`test_selection_and_hover` | `ui` / P4 | 部分（P2a：Engine::manual_setpoint 精度/守卫已移植；卡片 UI 在 P4） |
 | D6 | 卡片趋势（60 s 窗口、触发条件、sparkline 绘制）与流缓冲 | `stream_buffer.py`、`ui/trend.py` | `test_stream_buffer`、`test_sparkline_trigger`、`test_streaming` | `core::stream_buffer` + `ui` / P2+P4 | 部分（P2a：StreamBuffer 已移植并测试；趋势绘制 UI 在 P4） |
 | D7 | 链路看门狗与判定（真实掉线→恢复才算 recovered；各边沿原子落盘） | `linkcheck.py`、`linkwatch.py`、`dev_watch.py` | `test_link_health`、`test_link_watch_verdict`、`test_stream_probe` | `core::link` / P2 | 已移植（P2c：LinkWatchdog + linkcheck + link_verdict + stream_probe 已移植；无端口/缺端口路径已测；真机拔插验证属授权项） |
-| D8 | 诊断：端口占用/权限/缓存、设备诊断项与建议、内存/资源信息 | `diagnostics.py`、`portinfo.py`、`control_port.py` | `test_diagnostics`、`test_control_port`、`test_memory` | `core::diagnostics` / P2+P5 | 部分（P4c：memory.rs 已移植——Win32 K32GetProcessMemoryInfo 进程工作集 MiB、format_mb、memory_fraction；状态条内存真实值+进度条；diagnostics.py/control_port.py 诊断对话框/端口占用仍待 P5） |
+| D8 | 诊断：端口占用/权限/缓存、设备诊断项与建议、内存/资源信息 | `diagnostics.py`、`portinfo.py`、`control_port.py` | `test_diagnostics`、`test_control_port`、`test_memory` | `core::diagnostics` / P2+P5 | 部分（P4c：memory.rs；P5c 第二段：control_port.rs——ControlHost trait/ControlServer 127.0.0.1 非阻塞监听、validate_write（10% 满量程硬上限、hold_s 夹紧 0..30）、handle_request（state/set/zero/gas，只读拒绝、未知设备/命令、invalid json 文案）、--control-port 接线 run_gui → ControlBridge → UiState tick 执行、自动归零、审计入日志；reg/reg_same/ls/table/reg_write 寄存器表命令未实现；diagnostics.py 与 D8 诊断对话框未移植） |
 
 ## E. 会话、日志与统计
 

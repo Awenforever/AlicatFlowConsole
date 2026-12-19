@@ -352,3 +352,68 @@ fn config_edit_saves_and_reloads() {
     assert_eq!(state.cfg.devices[0].label, "新名称 CH4");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn control_port_bridge_executes_small_step_and_auto_zero() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpStream;
+    use std::sync::{Arc, Mutex};
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = UiState::demo_from_config(demo_config(), "demo".into(), false, true);
+    let bridge = Arc::new(Mutex::new(crate::ui::state::ControlBridge::new(state.cfg.devices.clone(), state.read_only)));
+    state.attach_bridge(bridge.clone());
+    let host: Arc<Mutex<dyn alicat_core::control_port::ControlHost>> = bridge.clone();
+    let mut server = alicat_core::control_port::ControlServer::start(host, 0).expect("control port binds loopback");
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut ask = |line: &str| -> serde_json::Value {
+        stream.write_all(line.as_bytes()).unwrap();
+        stream.write_all(b"\n").unwrap();
+        stream.flush().unwrap();
+        let mut reply = String::new();
+        reader.read_line(&mut reply).unwrap();
+        serde_json::from_str(&reply).unwrap()
+    };
+    let state_reply = ask(r#"{"cmd":"state"}"#);
+    assert_eq!(state_reply["ok"], true, "{state_reply}");
+    assert_eq!(state_reply["connected"], true);
+    assert_eq!(state_reply["devices"][0]["id"], "ch4_main");
+    assert_eq!(state_reply["devices"][0]["unit"], "A");
+    assert_eq!(state_reply["devices"][0]["online"], true);
+    // an accepted small step (20 of 500 SCCM = 4% <= 10%) with a 1 s hold
+    let step = ask(r#"{"cmd":"set","device":"ch4_main","value":20,"hold_s":1}"#);
+    assert_eq!(step["ok"], true, "{step}");
+    assert_eq!(step["value"], 20.0);
+    assert_eq!(step["auto_zero_in_s"], 1.0);
+    // the UI thread executes queued commands in tick() and the engine reflects the setpoint
+    state.tick();
+    state.poll_now();
+    let snap = state.snapshots.iter().find(|s| s.device_id == "ch4_main").cloned().unwrap();
+    let sp = snap.setpoint.unwrap_or(f64::NAN);
+    assert!((sp - 20.0).abs() < 1e-6, "setpoint {sp}");
+    assert!(state.logs.iter().any(|l| l.text.contains("控制口：ch4_main 设定 20")), "log missing");
+    // 10% hard cap is refused before it reaches the UI
+    let too_big = ask(r#"{"cmd":"set","device":"ch4_main","value":100}"#);
+    assert_eq!(too_big["ok"], false);
+    assert!(too_big["error"].as_str().unwrap().contains("more than 10% of full scale"), "{too_big}");
+    // after the hold expires the next tick returns the device to zero
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    state.tick();
+    state.poll_now();
+    let snap = state.snapshots.iter().find(|s| s.device_id == "ch4_main").cloned().unwrap();
+    let sp = snap.setpoint.unwrap_or(f64::NAN);
+    assert!(sp.abs() < 1e-6, "auto-zero failed, setpoint {sp}");
+    assert!(state.logs.iter().any(|l| l.text.contains("控制口：ch4_main 自动归零")), "auto-zero log missing");
+    // read-only refuses writes and the state reply mirrors the flag
+    state.set_read_only(true);
+    let refused = ask(r#"{"cmd":"set","device":"ch4_main","value":5}"#);
+    assert_eq!(refused["ok"], false);
+    assert_eq!(refused["error"], "read-only mode refuses writes");
+    let ro_state = ask(r#"{"cmd":"state"}"#);
+    assert_eq!(ro_state["read_only"], true);
+    server.stop();
+    state.disconnect();
+    let offline = ask(r#"{"cmd":"state"}"#);
+    assert_eq!(offline["connected"], false);
+}

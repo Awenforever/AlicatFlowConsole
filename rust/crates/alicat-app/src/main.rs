@@ -725,7 +725,7 @@ fn snapshot_mode(args: &Args, output: &str) -> i32 {
     }
 }
 
-fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str>) -> Result<i32, Box<dyn std::error::Error>> {
+fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str>, control_port: i64) -> Result<i32, Box<dyn std::error::Error>> {
     let data_dir = alicat_core::config::app_data_dir();
     let state = ui::UiState::from_config_file(config, demo, read_only).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
     // One console per machine (demo mode is exempt, like the reference).
@@ -746,6 +746,18 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
     } else { state };
     if recovered { state.push_log("WARN", "检测到上次会话未正常关闭（session.running 残留）：请检查设备状态与上次实验数据。".into()); state.action_note = "上次会话未正常关闭".into(); }
     if let Some(path) = excel { state.load_workbook(path); }
+    // Loopback control port (opt-in; 127.0.0.1 only). The server thread talks to the UI via the bridge.
+    let mut control_server: Option<alicat_core::control_port::ControlServer> = None;
+    if control_port > 0 {
+        let port = if control_port > 65535 { 65535 } else { control_port as u16 };
+        let bridge = std::sync::Arc::new(std::sync::Mutex::new(ui::state::ControlBridge::new(state.cfg.devices.clone(), state.read_only)));
+        state.attach_bridge(bridge.clone());
+        let host: std::sync::Arc<std::sync::Mutex<dyn alicat_core::control_port::ControlHost>> = bridge;
+        match alicat_core::control_port::ControlServer::start(host, port) {
+            Ok(server) => control_server = Some(server),
+            Err(e) => { eprintln!("{e}"); state.push_log("ERROR", format!("控制口启动失败：{e}")); }
+        }
+    }
     let view = ui::MainView::new(state);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -760,6 +772,7 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
         options,
         Box::new(move |_cc| Ok(Box::new(view))),
     )?;
+    if let Some(mut server) = control_server.take() { server.stop(); }
     drop(running_guard);
     Ok(0)
 }
@@ -808,7 +821,7 @@ fn main() {
     } else if args.hover_verify.is_some() {
         not_yet("--hover-verify", "P4d/P5")
     } else {
-        match run_gui(args.demo, args.read_only, args.config.as_deref(), args.excel.as_deref()) {
+        match run_gui(args.demo, args.read_only, args.config.as_deref(), args.excel.as_deref(), args.control_port) {
             Ok(code) => code,
             Err(e) => { eprintln!("GUI 启动失败：{e}"); 1 }
         }

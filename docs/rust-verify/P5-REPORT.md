@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -108,4 +108,31 @@
 2. `parse_read` 的异常应答错误文本合并为“设备异常应答：[码] 文案”（Python 为“设备异常应答：文案”且单独携带 `code` 属性；Rust 无独立码字段）。
 3. demo_profile 仅改 label（同 Python），不改 gas/单位；真实 `--demo` 第 4 台设备名称仍取自配置 gas（config.example 为 CH4），快照测试夹具另行设为 Air 以对齐参考图（差异已记录在 P4 报告）。
 4. 其余 P4/P5 尾巴（诊断/控制口/扫描与文件对话框/工作表侧栏/流动告警卡片/日志拖拽/高 DPI/闪屏/--hover-verify、Shell Folders 解析、真实安装副作用、P6 切换收口）仍未完成，见 `docs/rust-verify/STATUS.md`。
+
+
+---
+
+## P5c（第二段）：回环控制口（--control-port，control_port.py 传输与命令层）
+
+### 新增/改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-core/src/control_port.rs（新增 ~330 行） | 移植 control_port.py：`MAX_HOLD_S = 30`、`HARD_CAP_FRACTION = 0.10`；`ControlHost` trait（is_connected/is_read_only/state_devices_json/devices/audit/change_gas/queue_step）；`validate_write(device, read_only, command, request)`（zero→0.0；set 接受数字或数字字符串，非数“value must be a number”；负数“value must be >= 0”；limit=min(full_scale,max_setpoint)；超限“{v} above limit {limit}”；超 10% 满量程“{v} is more than 10% of full scale; this port only does small steps”；hold_s 夹紧 0..=30，缺省 30）；`handle_request(host, devices, line)`：JSON 行（空行当 {}；解析失败“invalid json: …”；非对象报错）；cmd 小写化后分发——state → {ok, connected, read_only, devices}；gas（缺 gas“gas is required”、只读拒绝、未知设备、成功 {ok, device, gas, note:"queued; watch the log for the read-back result"}）；set/zero → 校验后 host.queue_step 返回 {ok, device, value, auto_zero_in_s} 或 {ok:false,error}；只读时 reg_same/reg_write 先返回“只读安全模式：控件口写寄存器被拒绝”；reg/reg_same/ls/table/reg_write 返回“command '…' (device registers/tables) is not available in the Rust console yet”；未知命令“unknown command 'x'”；`ControlServer::start(host, port)` 绑定 127.0.0.1（port 0 自动选口），非阻塞 accept 线程 + 每连接读取线程（200ms 读超时轮询停止标志），行协议回写 JSON+‘\n’，启动时经 host.audit 记“本机控制口已开启：127.0.0.1:{port}（仅本机）”；`stop()`/Drop 停止并关闭监听；5 个单测（含真实 TCP 回环连接） |
+| alicat-app/src/ui/state.rs | 新增 `ControlBridge`（实现 ControlHost）：保存 cfg_devices/connected/read_only/snapshots 与命令队列/logs 队列；`state_devices_json` 输出每设备 id/label/unit/gas/unit_label/online/setpoint/mass_flow/volumetric_flow/pressure/temperature/full_scale/max_setpoint/error；`ControlCommand { Set{device_id,value,hold_s}, Gas{device_id,gas} }`；UiState 新字段 `bridge`、`control_zero_at`；`attach_bridge`、`sync_bridge`（connect/disconnect/poll_now/set_read_only/tick 同步）、`drain_bridge`（tick/poll_now 执行队列：Set→engine.manual_setpoint，成功记日志“控制口：{id} 设定 {value}（{hold_s:.1}s 后自动归零）”，hold≤0 立即归零，否则登记 deadline；失败 ERROR 日志；Gas→engine.change_gas 并记日志）、`check_control_zero`（到期调 manual_setpoint 0.0 并记“控制口：{id} 自动归零”或 WARN）、审计日志经 push_log 入 UI 日志并写 session logger |
+| alicat-app/src/main.rs | `run_gui` 新增 control_port 参数：启动后若 >0（上限 65535）创建 ControlBridge（cfg.devices.clone(), read_only）→ `ControlServer::start(host, port)` 保持于运行期，失败 eprintln + ERROR 日志；run_native 返回后 server.stop()；main 调用传入 args.control_port |
+| alicat-app/src/ui/snapshot_tests.rs | 新增 `control_port_bridge_executes_small_step_and_auto_zero`（真实 TCP 回环 + demo UiState + ControlBridge）：state 回复 ok/connected/devices[0].id=ch4_main/unit A/online true；set 20 hold_s 1 → ok/value 20/auto_zero_in_s 1；state.tick()+poll_now() 后 snapshots setpoint≈20 且日志含“控制口：ch4_main 设定 20”；set 100 被 10% 硬上限拒绝；sleep 1.1s 后 tick+poll 归零并记“自动归零”；set_read_only(true) 后 set 返回“read-only mode refuses writes”且 state.read_only=true；server.stop()+disconnect() 后 state.connected=false |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，146 passed**（core lib 38：原 33 + control_port 5；app bin 20：原 19 + 控制口端到端 1；cli 13、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup 6+2）
+- core control_port 单测：state/小步 set（50=10% 可接受、hold 缺省 30、99→30、-3→0、zero→0.0、steps 记录）；硬上限与输入校验文案（50.1→more than 10%…；600→above limit 500.0；-1；"abc"；未知设备；未知命令；坏 JSON）；只读拒绝 set/zero/gas 与寄存器写；gas 命令与不支持寄存器命令；真实 TCP 监听、三行请求三行回复、回环地址、stop 后关闭
+
+### 已知差异与限制（P5c 第二段）
+
+1. **寄存器/表命令未移植**：reg / reg_same / ls / table / reg_write 在 Python 依赖窗口的设备寄存器读写与表格功能；Rust 窗口无此功能，控制口对它们返回 ok:false + “not available in the Rust console yet”（只读时 reg_same/reg_write 仍先返回只读安全模式拒绝）。
+2. `_run_control_step` 的完整语义（Python 里可能含自动归零计时线程的细节）简化为：UI tick/poll 执行 manual_setpoint，hold_s≤0 立即归零，否则到期归零；无后台独立计时线程（窗口未在跑 tick 时不会归零——但 eframe 持续请求重绘会 tick）。
+3. gas 命令仅检查设备 id 存在于配置；实际切换由 engine.change_gas 执行并写日志（审计文案与 Python 的“queued; watch the log…”保留）。
+4. 控制口仅在 GUI 主模式启动（--control-port>0）；--snapshot 等离屏模式不启动；未做 daemon 侧控制口之外的额外鉴权（127.0.0.1 only 同参考）。
+5. 未在真实桌面弹出窗口实测（端到端测试在进程内开 TCP 回环 + demo 引擎 + UiState tick）；diagnostics.py 与 D8 诊断对话框未移植（见 STATUS.md）。
 
