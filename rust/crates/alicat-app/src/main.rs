@@ -764,6 +764,8 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
     }
     let mut view = ui::MainView::new(state);
     view.ui_scale = if ui_scale.is_finite() && ui_scale > 0.0 { ui_scale } else { 1.0 };
+    // brief startup splash before the main window content (see ui/startup_splash.py)
+    view.splash_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(view.splash_total_ms));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)

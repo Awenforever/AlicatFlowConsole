@@ -497,3 +497,15 @@ fn snapshot_high_dpi_125_and_150() {
         println!("{name}: {}x{}", img.width(), img.height());
     }
 }
+
+#[test]
+fn snapshot_startup_splash() {
+    let state = UiState::demo_from_config(demo_config(), "demo".into(), false, true);
+    let mut view = MainView::new(state);
+    view.splash_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(10));
+    view.splash_progress_override = Some(52);
+    view.splash_status_override = Some("正在加载界面资源…".into());
+    let path = render_sized(view, "ui_startup_splash.png", (600.0, 400.0));
+    let meta = std::fs::metadata(&path).unwrap();
+    assert!(meta.len() > 8_000, "splash png too small: {}", meta.len());
+}

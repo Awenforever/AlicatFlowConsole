@@ -82,7 +82,7 @@
 | G11 | 主窗口·选中第 1 工况 | 同上 | `main_demo_excel_selected.png` | `ui::main` / P4 | 已移植（P4a：离屏 wgpu 快照 docs/rust-verify/ui/main_demo_excel_selected.png；318 条件真实工作簿、选中第 1 行；差异见 P4-REPORT §P4a） |
 | G12 | 主窗口·网格视图切换 | 同上 | `main_demo_excel_grid.png` | `ui::main` / P4 | 已移植（P4b：网格视图切换（列表/网格按钮互换图标、右栏 0.353 比例、2 列卡片、窄卡自动隐藏刻度）；快照 docs/rust-verify/ui/main_demo_excel_grid.png） |
 | G13 | 主窗口·只读模式激活 | 同上 | `main_demo_readonly.png`、`docs/goldens/fast-*.png` | `ui::main` / P4 | 已移植（P4b：只读模式激活（工具栏蓝底锁定、退出演示后未连接占位“尚未扫描设备”虚线框、日志“只读安全模式已开启/已退出演示模式”）；快照 docs/rust-verify/ui/main_readonly.png） |
-| G14 | 启动闪屏 | `ui/startup_splash.py` | **待补拍**（真桌面或动效帧） | `ui::splash` / P4 | 待补参考 |
+| G14 | 启动闪屏 | `ui/startup_splash.py` | **待补拍**（真桌面或动效帧） | `ui::splash` / P4 | 部分（P5c 第八段：启动闪屏——MainView 启动后 1300ms 显示 600×400 闪屏（白色圆角卡+柔和阴影+品牌标+标题+360×5 进度条+状态文字+右下版本号），run_gui 自动启用；离屏快照 ui/startup_splash.png 已查看；与 Python 独立 StayOnTop 半透明窗口+主窗等待 preload 的语义不同：此处为同窗首帧叠加，真实桌面未验证） |
 | G15 | 扫描设备对话框（扫描中/完成/空/失败） | `ui/dialogs.py` | **待补拍**（真桌面 ustc-mw/valentines，经授权只读） | `ui::dialogs` / P4 | 待补参考 |
 | G16 | 诊断/紧凑诊断/关于/文件选择/工作表侧栏/提示条四 tone/模态遮罩 | `ui/compact_diagnostics.py`、`diagnostics_dialog.py`、`file_dialog.py`、`sheet_rail.py`、`components.py` | **待补拍**（离屏或真桌面） | `ui` / P4 | 部分（P4b 关于对话框；P5c 第三段 诊断对话框（720×600：结果计数、错误/警告/提示胶囊、严重级色条卡片、标题/详情/fix_hint、最多显示 8 条、关闭；ui_dialog_diagnostics.png；诊断修复按钮已接动作；内联错误红字已绘制）；P5c 第五段：打开 Excel 使用 rfd 原生 Windows 文件选择器；扫描/其他文件选择/工作表侧栏/提示条/模态遮罩仍待） |
 | G17 | 悬停/按下/选中/禁用/拖拽排序/面板宽度自适应临界/工具提示 | `ui/view_state.py`、`card_board.py`、`drag_handle.py` | 部分见 `docs/goldens/*`；其余 **待补拍** | `ui` / P4 | 部分（P4d：模态遮罩拦截底层点击、Esc/红点关闭；对话框标签页/帮助专题/设备页/字段编辑/下拉循环/勾选、筛选下拉循环、设备搜索 TextEdit 均为真实交互；拖拽排序/工具提示/高 DPI 未做） |

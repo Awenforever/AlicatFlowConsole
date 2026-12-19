@@ -25,6 +25,11 @@ pub struct MainView {
     dialog_only: bool,
     /// UI zoom factor (high-DPI screens: 1.25 / 1.5); applied once in ensure_boot.
     pub ui_scale: f32,
+    /// Startup splash (600x400 surface, painted until this instant).
+    pub splash_until: Option<std::time::Instant>,
+    pub splash_total_ms: u64,
+    pub splash_progress_override: Option<u32>,
+    pub splash_status_override: Option<String>,
 }
 
 fn fmt_value(v: &Value) -> String {
@@ -61,7 +66,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0 }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -171,6 +176,39 @@ impl MainView {
         Ok(Some(format!("串口组 {port_id}：{old_port} → {chosen}（已保存 {}）", path.display())))
     }
 
+    /// Startup splash replica of ui/startup_splash.py: 600x400, white rounded card (radius 18,
+    /// border #E4E7EC, soft shadow), centred mark, title, 360x5 progress bar, status, bottom-right version.
+    fn paint_splash(&mut self, ui: &mut Ui, progress: u32, status: &str) {
+        let rect = ui.max_rect();
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(0xEE, 0xF2, 0xF6));
+        let card = Rect::from_min_max(pos2(rect.left() + 28.0, rect.top() + 24.0), pos2(rect.right() - 28.0, rect.bottom() - 32.0));
+        for (i, alpha) in [(7.0_f32, 9u8), (4.5, 13), (2.0, 18)] {
+            widgets::rounded(&p, Rect::from_min_max(pos2(card.left() - i, card.top() - i + 10.0), pos2(card.right() + i, card.bottom() + i + 10.0)), 18 + i as u8, Color32::from_rgba_unmultiplied(16, 24, 40, alpha), None);
+        }
+        widgets::rounded(&p, card, 18, Color32::WHITE, Some(Color32::from_rgb(0xE4, 0xE7, 0xEC)));
+        let cx = card.center().x;
+        let mark_h = 47.0_f32; let title_h = 30.0_f32; let bar_h = 5.0_f32; let status_h = 16.0_f32;
+        let block_h = mark_h + 18.0 + title_h + 36.0 + bar_h + 12.0 + status_h;
+        let mut y = card.top() + (card.height() - block_h) / 2.0;
+        if let Some(mark) = &self.mark {
+            let r = Rect::from_center_size(pos2(cx, y + mark_h / 2.0), vec2(84.0, mark_h));
+            p.image(mark.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        y += mark_h + 18.0;
+        widgets::text(&p, pos2(cx, y + title_h / 2.0), Align2::CENTER_CENTER, "Alicat Manifold Vision", theme::semibold(23.0), Color32::from_rgb(0x10, 0x18, 0x28));
+        y += title_h + 36.0;
+        let bar = Rect::from_center_size(pos2(cx, y + bar_h / 2.0), vec2(360.0, bar_h));
+        widgets::rounded(&p, bar, 3, Color32::from_rgb(0xEE, 0xF2, 0xF7), None);
+        if progress > 0 {
+            let w = 360.0 * progress.min(100) as f32 / 100.0;
+            widgets::rounded(&p, Rect::from_min_size(bar.min, vec2(w, bar_h)), 3, ACCENT, None);
+        }
+        y += bar_h + 12.0;
+        widgets::text(&p, pos2(cx, y + status_h / 2.0), Align2::CENTER_CENTER, status, theme::regular(11.0), Color32::from_rgb(0x66, 0x70, 0x85));
+        widgets::text(&p, pos2(card.right() - 44.0, card.bottom() - 33.0), Align2::RIGHT_CENTER, "v0.4.0", theme::regular(10.0), Color32::from_rgb(0xB0, 0xB8, 0xC4));
+    }
+
     fn ensure_boot(&mut self, ctx: &egui::Context) {
         if self.booted { return; }
         crate::ui::fonts::install(ctx);
@@ -186,6 +224,24 @@ impl MainView {
         let ctx = ui.ctx().clone();
         self.ensure_boot(&ctx);
         self.state.tick();
+        // Startup splash: shown briefly after boot; paints the 600x400 surface and returns early.
+        if let Some(until) = self.splash_until {
+            let now = std::time::Instant::now();
+            if now < until {
+                let remaining = until.duration_since(now).as_millis() as u64;
+                let total = self.splash_total_ms.max(1);
+                let elapsed = total.saturating_sub(remaining).min(total);
+                let pct = self.splash_progress_override.unwrap_or((elapsed * 100 / total) as u32).min(100);
+                let status = self.splash_status_override.clone().unwrap_or_else(|| match pct {
+                    0..=29 => "正在准备…".to_string(), 30..=64 => "正在加载界面资源…".to_string(),
+                    65..=91 => "正在检查配置与设备…".to_string(), _ => "就绪".to_string(),
+                });
+                self.paint_splash(ui, pct, &status);
+                ctx.request_repaint_after(std::time::Duration::from_millis(40));
+                return;
+            }
+            self.splash_until = None;
+        }
         let rect = ui.max_rect();
         let p = ui.painter_at(rect);
         p.rect_filled(rect, CornerRadius::ZERO, BG);

@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -260,4 +260,29 @@
 1. 仅在离屏 wgpu 渲染（kittest Harness）中验证 125%/150% 缩放；未在真实 125%/150% DPI 的 Windows 桌面上弹出 eframe 窗口验证（系统缩放由 eframe/egui 的 winit 缩放因子接管，与 `--ui-scale` 叠加时可能双重缩放——真实桌面默认应以系统 DPI 为准，`--ui-scale` 主要用于手动覆盖/离屏验证）。
 2. `--ui-scale` 只在启动时应用一次（ensure_boot）；未做运行时缩放菜单或设置项；未在 snapshots/快照模式之外对 `--ui-scale` 做范围校验（仅有限且 >0 才生效，否则按 1.0）。
 3. 未做 100%/125%/150% 的截图逐像素对比（参考仓库无高 DPI 对照图）。
+
+
+---
+
+## P5c（第八段）：启动闪屏（startup splash）
+
+### 改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-app/src/ui/main_view.rs | `MainView` 新增启动闪屏状态：`splash_until: Option<Instant>`、`splash_total_ms: u64`（默认 1300）、`splash_progress_override/splash_status_override`（测试用）；`paint` 在 `ensure_boot`/`state.tick` 后若 `splash_until` 未到期：按已过时间计算进度 0–100 与阶段文字（0–29 “正在准备…”，30–64 “正在加载界面资源…”，65–91 “正在检查配置与设备…”，≥92 “就绪”），调用 `paint_splash` 后提前返回并 `request_repaint_after(40ms)`；到期后置 None 正常绘制主界面。`paint_splash` 复刻 ui/startup_splash.py：600×400 表面、外底 #EEF2F6、白卡（外缩 28/24/28/32、圆角 18、边 #E4E7EC、下方三层半透明柔和阴影）、居中品牌标（84×47，来自 `alicat_mark.png` 纹理）、18px 间距、“Alicat Manifold Vision” 23px semibold #101828、36px 间距、360×5 进度条（底 #EEF2F7 圆角 3、填充 #316CF4）、12px 间距、11px 状态文字 #667085、右下角 10px 版本号 v0.4.0 #B0B8C4 |
+| alicat-app/src/main.rs | `run_gui` 创建 MainView 后设置 `view.splash_until = Some(Instant::now() + 1300ms)`（真实主窗口启动时短暂显示闪屏；离屏 `--snapshot` 不显示闪屏） |
+| alicat-app/src/ui/snapshot_tests.rs | 新增 `snapshot_startup_splash`：600×400 离屏渲染（进度 52%，状态“正在加载界面资源…”）→ `ui_startup_splash.png`（已复制 docs/rust-verify/ui/startup_splash.png；已查看：圆角白卡+阴影+品牌标+标题+进度条+状态+版本号，版式与 Python 设计一致） |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，158 passed**（app bin 24：原 23 + 启动闪屏快照 1；core lib 43、cli 13、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3 + installer 6 + wizard 2）
+- 闪屏快照：600×400 PNG，文件 >8KB 断言通过，人工查看正常
+
+### 已知差异与限制（P5c 第八段）
+
+1. 实现方式为“同一主窗口首帧叠加闪屏约 1.3 秒后进入主界面”，不是 Python 的独立 `WindowStaysOnTopHint` 半透明 600×400 窗口 + 主窗口等待 preload 完成后才显示；真实窗口出现时已是 1400×860 尺寸，闪屏以 600×400 表面绘制后立即切换为整窗主界面（没有独立的居中 600×400 窗口动画）。
+2. 闪屏进度为按时间的阶段模拟（0–100% 映射 + 四段文字），不反映实际的 daemon 启动/资源加载步骤（Python 的 `set_progress` 由真实预加载流程驱动）；闪屏期间不处理任何操作/事件（直接提前返回），但窗口可拖动/关闭由系统标题栏区域处理（无边框窗口下闪屏期间未响应拖动）。
+3. 仅在离屏快照验证外观；未在真实桌面弹出窗口观察真实 1.3 秒闪屏与主界面切换；无参考截图对比（参考仓库无 splash 截图）。
+4. 启动时长固定 1300ms（未做配置项）；`--snapshot` 不启用闪屏。
 
