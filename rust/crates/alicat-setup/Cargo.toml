@@ -1,0 +1,16 @@
+[package]
+name = "alicat-setup"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "setup"
+path = "src/bin/setup.rs"
+
+[[bin]]
+name = "uninstaller"
+path = "src/bin/uninstaller.rs"
+
+[dependencies]
+alicat-core = { path = "../alicat-core" }

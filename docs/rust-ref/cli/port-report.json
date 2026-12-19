@@ -1,0 +1,23 @@
+{
+  "ports": [
+    {
+      "port": "",
+      "present": false,
+      "device": "",
+      "serial": "",
+      "vid_pid": "",
+      "expected_serial": "",
+      "serial_matches": null,
+      "open_ok": false,
+      "error_kind": "absent",
+      "error": "could not open port '': FileNotFoundError(2, '系统找不到指定的路径。', None, 3)",
+      "verdict": "端口不存在（设备未连接或被拔掉）"
+    }
+  ],
+  "present": [
+    "COM1",
+    "COM3",
+    "COM4"
+  ],
+  "likely_holders": []
+}

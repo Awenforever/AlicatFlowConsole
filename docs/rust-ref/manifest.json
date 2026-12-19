@@ -1,0 +1,101 @@
+{
+  "platform": "offscreen",
+  "style": "Fusion",
+  "window_size": [
+    1400,
+    860
+  ],
+  "source": "Python/PySide6 reference @ 3138d28",
+  "scenes": [
+    {
+      "name": "status_healthy",
+      "file": "status_healthy.png",
+      "width": 1100,
+      "height": 32
+    },
+    {
+      "name": "status_degraded",
+      "file": "status_degraded.png",
+      "width": 1100,
+      "height": 32
+    },
+    {
+      "name": "status_down",
+      "file": "status_down.png",
+      "width": 1100,
+      "height": 32
+    },
+    {
+      "name": "status_local",
+      "file": "status_local.png",
+      "width": 1100,
+      "height": 32
+    },
+    {
+      "name": "log_panel",
+      "file": "log_panel.png",
+      "width": 760,
+      "height": 320
+    },
+    {
+      "name": "card_list",
+      "file": "card_list.png",
+      "width": 599,
+      "height": 116
+    },
+    {
+      "name": "dialog_settings",
+      "file": "dialog_settings.png",
+      "width": 984,
+      "height": 807
+    },
+    {
+      "name": "dialog_device",
+      "file": "dialog_device.png",
+      "width": 752,
+      "height": 623
+    },
+    {
+      "name": "dialog_help",
+      "file": "dialog_help.png",
+      "width": 752,
+      "height": 640
+    },
+    {
+      "name": "main_demo_empty",
+      "file": "main_demo_empty.png",
+      "width": 1400,
+      "height": 860
+    },
+    {
+      "name": "main_demo_connected",
+      "file": "main_demo_connected.png",
+      "width": 1400,
+      "height": 860
+    },
+    {
+      "name": "main_demo_excel",
+      "file": "main_demo_excel.png",
+      "width": 1400,
+      "height": 860
+    },
+    {
+      "name": "main_demo_excel_selected",
+      "file": "main_demo_excel_selected.png",
+      "width": 1400,
+      "height": 860
+    },
+    {
+      "name": "main_demo_excel_grid",
+      "file": "main_demo_excel_grid.png",
+      "width": 1400,
+      "height": 860
+    },
+    {
+      "name": "main_demo_readonly",
+      "file": "main_demo_readonly.png",
+      "width": 1400,
+      "height": 860
+    }
+  ]
+}

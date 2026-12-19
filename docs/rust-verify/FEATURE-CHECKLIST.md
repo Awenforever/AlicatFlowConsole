@@ -1,0 +1,124 @@
+# Rust 重写 · 功能核对清单（P0 基线）
+
+> as-of：2026-12-19 · 来源：Python/PySide6 参考版 @ `3138d28`（分支 `refactor/compact-card-2026-12-01`）
+> 读法：每行是一块必须在新 Rust 版里复现的行为/界面；状态在对应阶段通过后改为“已移植”并附 Rust 侧证据。
+> 依据：`README.md`、`docs/使用说明.md`、`docs/VERIFICATION.md`、`tests/` 89 个测试文件、`docs/RUST-REWRITE-PLAN.md` `6.3。
+
+## A. 配置、数据目录与启动
+
+| # | 行为 | Python 参考 | 对应测试 | Rust 落点/阶段 | 状态 |
+|---|---|---|---|---|---|
+| A1 | 配置 schema v1 全字段读写、未知字段保留、默认占位设备、`ui_scan_confirmed` | `alicat_console/models.py`、`config.py` | `test_config_writes`、`test_version_single_source` | `core::model/config` / P1 | 待移植 |
+| A2 | 数据目录解析（`ALICAT_FLOW_CONSOLE_HOME` → `data-path.txt` → exe 旁 `AlicatFlowConsole-data` → TEMP）与原子保存 | `config.py` | `test_config_writes` | `core::config` / P1 | 待移植 |
+| A3 | 启动顺序、单实例锁、残留 `session.running` 恢复提示 | `app.py`、`session.py` | `test_startup_order`、`test_recovery_notice`、`test_lazy_imports` | `app::main` / P3–P4 | 待移植 |
+| A4 | 全部 CLI 参数名/默认值/互斥（`--demo`、`--daemon`、`--read-only`、`--config`、`--excel`、`--output` 等约 39 个） | `app.py` | `test_cli_modes` | `app::main` / P1–P5 | 待移植 |
+| A5 | 只读模式开关与安全锁栅格化/状态栏标识 | `app.py`、`main_window.py`、`engine.py` | `test_readonly_switch`、`test_write_guard` | `core::engine` + `ui` / P2+P4 | 待移植 |
+
+## B. 协议、传输与物理量
+
+| # | 行为 | Python 参考 | 对应测试 | Rust 落点/阶段 | 状态 |
+|---|---|---|---|---|---|
+| B1 | Alicat ASCII 帧构建与解析、噪声重同步、不完整帧、多机总线回显 | `protocol.py`、`transport.py` | test_core、`test_frame_integrity`、`test_frame_noise`、`test_transport`、`test_transport_resync` | `core::protocol/transport` / P1 | 待移植 |
+| B2 | `??M*` 厂商/型号、`??D*` 数据表两种布局（WIDTH 与 min/max）、LS 末尾格式码与单位 | `protocol.py`、`bus.py`、`discovery.py` | test_manufacturer、`test_capability_table`、`test_discovery`、`test_discovery_range` | `core::protocol` / P1 | 待移植 |
+| B3 | 设定值方言：text 明文 vs counts 刻度自动识别、各自命令格式与回读 | `protocol.py`、`bus.py`、`engine.py` | `test_counts_setpoint`、test_core、`test_write_verification` | `core::protocol/engine` / P1–P2 | 待移植 |
+| B4 | 单位换算与显示（SCCM/SLPM、PSIA/kPa、°C、m/s）、精度/小数位、量程条、单位写入 `sets` | `units.py`、`physics.py`、`protocol.py` | `test_units`、`test_units_write`、`test_unit_scale`、`test_pressure_units`、`test_velocity_units`、`test_precision` | `core::units/physics` / P1 | 待移植 |
+| B5 | 气体表 127 条 + `gas_register_for_firmware`（GP07→46，否则 125）、气体名读写 | `gases.py`、`bus.py`、`models.py` | test_gas_identity、`test_gas_register` | `core::gases` / P1 | 待移植 |
+| B6 | Modbus 总线/寄存器（R4 已定不启用；默认关闭、仅保留只读诊断） | `modbus.py`、`modbus_bus.py` | `test_modbus`、`test_modbus_bus` | `core::modbus` / P5（低优先） | 待移植（默认关闭） |
+
+## C. 发现、扫描与应用
+
+| # | 行为 | Python 参考 | 对应测试 | Rust 落点/阶段 | 状态 |
+|---|---|---|---|---|---|
+| C1 | 扫描串口 A–Z、读固件/气体/压力/温度/流量/设定/控制/型号/厂商；GP07 不答 LS 时用 `??D*` 取单位；不把 LS 格式码当量程 | `discovery.py` | `test_discovery`、`test_discovery_range`、`test_capability_table` | `core::discovery` / P1 | 待移植 |
+| C2 | 扫描应用：同 Unit ID 且同气体才配旧设备；占位不串标签/单位/量程；单位变化清零量程并提示确认；同气同单位保留自定义标签/角色/已确认量程 | `main_window._apply_discovered_devices` | `test_scan_apply`、`test_scan_apply_refresh` | `core::scan_apply`(逻辑提到 core) + `ui` / P1–P4 | 待移植 |
+| C3 | 扫描对话框视觉（扫描中/结果表/状态列/勾选/重新扫描/应用连接） | `ui/dialogs.py` | 无专用单测（交互冒烟+真桌面） | `ui` / P4 | 待移植（截图参考待补拍，见 `docs/rust-ref/README.md`） |
+
+## D. 引擎、工况与安全
+
+| # | 行为 | Python 参考 | 对应测试 | Rust 落点/阶段 | 状态 |
+|---|---|---|---|---|---|
+| D1 | 轮询 200 ms、设备在线/离线判定、表压零点（连接后 8 s 均值）、告警（流量偏差/供气异常/HOLD 等） | `engine.py`、`supply.py` | `test_flowing_rule`、`test_negative_state`、`test_physics_and_tare`、`test_strip_warnings`、`test_deviation_consistency` | `core::engine` / P2 | 待移植 |
+| D2 | 工况表读写：通用 Excel 多表/扁平布局、表头与列映射、设备来源列、`Sheet` 仅多表出现、当前行/状态胶囊 | `excel_loader.py`、`excel_cols.py`、`header_truth.py`、`ui/table_delegate.py` | `test_header_units`、`test_linked_reload`、`test_source_rebind_guard`、`test_row_state_guard`、`test_table_fill`、`test_table_invalidation`、`test_gauge_pressure` | `core::excel` + `ui` / P2+P4 | 待移植 |
+| D3 | 应用工况：输入源→目标设定、淡入淡出/驻留（dwell）、写后回读校验、偏差容差、首尾差、执行状态机（待执行/执行中/已应用/已执行/已归零） | `engine.py`、`dwell.py` | `test_dwell`、`test_write_verification`、`test_flowing_rule`、`test_event_filters` | `core::engine` / P2 | 待移植 |
+| D4 | 安全门：满量程未确认禁写、非有限/负值/超量程拒绝、只读拒绝、`shut_device` 归零+`hold_closed`、`crash_policy=zero|keep`、设定值有限性 | `bus.py`、`engine.py`、`daemon.py` | `test_write_guard`、`test_crash_safety`、`test_scan_apply_refresh` | `core::bus/engine/daemon` / P2–P3 | 待移植 |
+| D5 | 卡片手动设定与精度（步进器、范围、单位、确认） | `ui/device_card.py`、`engine.py` | `test_precision`、`test_selection_and_hover` | `ui` / P4 | 待移植 |
+| D6 | 卡片趋势（60 s 窗口、触发条件、sparkline 绘制）与流缓冲 | `stream_buffer.py`、`ui/trend.py` | `test_stream_buffer`、`test_sparkline_trigger`、`test_streaming` | `core::stream_buffer` + `ui` / P2+P4 | 待移植 |
+| D7 | 链路看门狗与判定（真实掉线→恢复才算 recovered；各边沿原子落盘） | `linkcheck.py`、`linkwatch.py`、`dev_watch.py` | `test_link_health`、`test_link_watch_verdict`、`test_stream_probe` | `core::link` / P2 | 待移植 |
+| D8 | 诊断：端口占用/权限/缓存、设备诊断项与建议、内存/资源信息 | `diagnostics.py`、`portinfo.py`、`control_port.py` | `test_diagnostics`、`test_control_port`、`test_memory` | `core::diagnostics` / P2+P5 | 待移植 |
+
+## E. 会话、日志与统计
+
+| # | 行为 | Python 参考 | 对应测试 | Rust 落点/阶段 | 状态 |
+|---|---|---|---|---|---|
+| E1 | 会话目录与 CSV/JSON（measurements/events/apply_log/condition_summary/raw_serial/session.json）、`session.running` 标记 | `session.py` | —（通过集成/真机验证） | `core::session` / P2 | 待移植 |
+| E2 | 实验计时/平均、内存诊断、统计 | `experiment_stats.py`、`memory.py` | `test_memory` | `core::stats` / P2 | 待移植 |
+| E3 | 运行日志面板：级别/过滤芯片/搜索/复制/清空/条数上限/时间戳 | `ui/log_panel.py` | 交互冒烟；`test_log_cap`、`test_log_levels` | `ui::log_panel` / P4 | 待移植 |
+| E4 | 页脚状态栏字段与守护状态四态（healthy/degraded/down/local）、安全锁、内存 | `ui/components.py`、`ui/theme.py` | 视觉基准 `status_*` | `ui` / P4 | 待移植 |
+
+## F. 守护进程与 IPC
+
+| # | 行为 | Python 参考 | 对应测试 | Rust 落点/阶段 | 状态 |
+|---|---|---|---|---|---|
+| F1 | `--daemon` 进程：控制端口 8766 / RPC 8767、poll loop、hello/ping/state/set/zero_all/hold_all/stop | `daemon.py`、`daemon_client.py` | `test_daemon`、`test_daemon_client`、`test_daemon_ping`、`test_control_port` | `core::daemon` / P3 | 待移植 |
+| F2 | `ensure_daemon/stop_daemon/restart_daemon`、`--config`/`--daemon-port` 传参、`_daemon_command`、可达缓存 | `daemon_boot.py` | `test_daemon_boot`、`test_daemon_argv`、`test_daemon_reach` | `core::daemon_boot` / P3 | 待移植 |
+| F3 | 配置指纹变化才重启；持久化先于重启；失败回退直连串口 | `main_window._prepare_daemon_for_connect`、`daemon_boot` | `test_scan_apply_refresh`、`test_daemon_profile` | `core::daemon_boot` + `ui/state` / P3 | 待移植 |
+| F4 | RPC 连接集合跟踪：健康探测连接开合不得误触发 safe-stop；客户端断开/静默按 `crash_policy` 安全停止；`_rpc_busy` 与轮询互斥 | `daemon.py` | `test_daemon`、`test_scan_apply_refresh（探测用例）` | `core::daemon` / P3 | 待移植 |
+| F5 | 演示模式模拟器与异常注入（`ALICAT_SIM_ANOMALY`）、演示配置 4 台设备 | `simulator.py`、`demo_profile.py` | `test_simulator_unit`、`test_flowing_rule`（部分） | `core::simulator` / P1–P2 | 待移植 |
+
+## G. 界面（视觉清单，对应 `docs/rust-ref/` 截图）
+
+| # | 屏幕/状态 | Python 参考 | 对应参考图（P0 已采 15 张） | Rust 落点/阶段 | 状态 |
+|---|---|---|---|---|---|
+| G1 | 状态栏四态（healthy/degraded/down/local） | `ui/components.py` `StatusStrip` | status_healthy.png / status_degraded.png / status_down.png / status_local.png | `ui::status` / P4 | 待移植 |
+| G2 | 运行日志面板（4 条级别日志） | `ui/log_panel.py` | `log_panel.png` | `ui::log_panel` / P4 | 待移植 |
+| G3 | 设备卡片列表态（流动中进度条/告警） | `ui/device_card.py` | `card_list.png`；另 `docs/goldens/list-*.png` | `ui::cards` / P4 | 待移植 |
+| G4 | 设备卡片网格态与多尺寸矩阵 | `ui/device_card.py`、`card_metrics.py` | `docs/goldens/grid-*.png`；`tools/check_card_matrix.py`（Rust 侧重建） | `ui::cards` / P4 | 待移植 |
+| G5 | 全局设置对话框 | `ui/compact_settings.py` | `dialog_settings.png` | `ui::dialogs` / P4 | 待移植 |
+| G6 | 设备设置对话框 | `ui/compact_device_dialog.py` | `dialog_device.png` | `ui::dialogs` / P4 | 待移植 |
+| G7 | 帮助对话框 | `ui/help_dialog.py` | `dialog_help.png` | `ui::dialogs` / P4 | 待移植 |
+| G8 | 主窗口·演示空态（无 Excel、无设备） | `ui/main_window.py` | `main_demo_empty.png`（1400×860） | `ui::main` / P4 | 待移植 |
+| G9 | 主窗口·演示已连接（4 台演示设备） | 同上 | `main_demo_connected.png` | `ui::main` / P4 | 待移植 |
+| G10 | 主窗口·加载 Excel 工况表 | 同上 | `main_demo_excel.png` | `ui::main` / P4 | 待移植 |
+| G11 | 主窗口·选中第 1 工况 | 同上 | `main_demo_excel_selected.png` | `ui::main` / P4 | 待移植 |
+| G12 | 主窗口·网格视图切换 | 同上 | `main_demo_excel_grid.png` | `ui::main` / P4 | 待移植 |
+| G13 | 主窗口·只读模式激活 | 同上 | `main_demo_readonly.png`、`docs/goldens/fast-*.png` | `ui::main` / P4 | 待移植 |
+| G14 | 启动闪屏 | `ui/startup_splash.py` | **待补拍**（真桌面或动效帧） | `ui::splash` / P4 | 待补参考 |
+| G15 | 扫描设备对话框（扫描中/完成/空/失败） | `ui/dialogs.py` | **待补拍**（真桌面 ustc-mw/valentines，经授权只读） | `ui::dialogs` / P4 | 待补参考 |
+| G16 | 诊断/紧凑诊断/关于/文件选择/工作表侧栏/提示条四 tone/模态遮罩 | `ui/compact_diagnostics.py`、`diagnostics_dialog.py`、`file_dialog.py`、`sheet_rail.py`、`components.py` | **待补拍**（离屏或真桌面） | `ui` / P4 | 待补参考 |
+| G17 | 悬停/按下/选中/禁用/拖拽排序/面板宽度自适应临界/工具提示 | `ui/view_state.py`、`card_board.py`、`drag_handle.py` | 部分见 `docs/goldens/*`；其余 **待补拍** | `ui` / P4 | 待补参考 |
+| G18 | 高 DPI 125%/150% | Qt 自动缩放 + 令牌 | **待补拍**（真桌面改缩放或按 `ui_scale` 设置） | `ui` / P4 | 待补参考 |
+| G19 | 安装器向导三页（欢迎/进度/完成）与卸载器界面 | `installer/ui.py`、`chrome.py` | 历史证据见 `docs/evidence/` 与 `docs/INSTALLER.md`；**待补 P5 专用对照图** | `setup` / P5 | 待移植 |
+
+## H. CLI 与诊断模式（输出契约）
+
+| 模式 | Python 参考 | 样例/测试 | Rust 落点/阶段 | 状态 |
+|---|---|---|---|---|
+| `--gas-catalogue --output` | `tools/cli_diagnostics.py` `gas_catalogue_mode` | `docs/rust-ref/cli/gas-catalogue.json`（127 条）；`test_cli_modes` | `app::cli` / P1 | 待移植 |
+| `--port-report [--port-report-json]` | `port_report_mode`、`portinfo.py` | `docs/rust-ref/cli/port-report.json` | `app::cli` / P1 | 待移植 |
+| `--scan` | `app.py` | `test_cli_modes`；真机只读验证另行授权 | `app::cli` / P1 | 待移植 |
+| `--probe-hardware`（含 `--probe-json` 等） | `probe_hardware` | 历史真机 JSON 见 `docs/evidence/` | `app::cli` / P2 | 待移植 |
+| `--self-test`（不接硬件） | `self_test` | `test_cli_modes` | `app::cli` / P2 | 待移植 |
+| `--setpoint-check` / `--residual-check` / `--stream-probe` / `--link-watch` / `--link-check-live` | `cli_diagnostics.py`、`linkcheck.py` | `test_link_watch_verdict`、`test_stream_probe` 等 | `app::cli` / P2 | 待移植（真机写入仅授权时） |
+| `--hover-verify` / `--screenshot` / `--ui-smoke` / 其余 UI 诊断 | `app.py`、`ui` | 旧验收脚本引用 | `app::cli + `tools/rust` / P4–P5 | 待移植 |
+
+> CLI 样例的可再生方式：见 `docs/rust-ref/README.md`「CLI 样例」；Rust 侧 P1/P2/P5 用同名模式对照字段名与结构（键顺序不重要）。
+
+## I. 安装器、签名与构建
+
+| # | 行为 | Python 参考 | 证据/测试 | Rust 落点/阶段 | 状态 |
+|---|---|---|---|---|---|
+| I1 | setup.exe 机器级安装到 `C:\Program Files...`（R10 行为）：拖拽/选择目录、公共桌面与开始菜单快捷方式、HKLM 卸载项、保留数据除非 `--remove-data`、卸载自删除 | `installer/actions.py`、`paths.py`、`system.py`、`__main__.py` | `docs/INSTALLER.md`、tools/ 验收记录 | `setup` / P5 | 待移植 |
+| I2 | setup.exe 向导视觉与 2026-12-16 最终版一致（无标题文字、logo 256 帧、v0.4.0 灰字、13px 字号、实心蓝底白勾、蓝链接“更改”、完成页“一切就绪”+蓝渐变四角星徽章+“立即启动 Alicat Manifold Vision”勾选框+“完成”） | `installer/ui.py`、`chrome.py` | 2026-12-16 真桌面证据（`docs/evidence/`） | `setup` / P5 | 待移植 |
+| I3 | 签名：先签 app.exe/uninstaller.exe → 打 payload/setup → 签 setup.exe；三份 Valid（CN=Alicat Lab）；证书/私钥不入 git | `tools/sign_build.ps1`、`docs/SIGNING.md`、`docs/代码签名.md` | `docs/INSTALLER.md`、`tools/verify_trust.py` | `tools/rust/build.ps1` / P5 | 待移植 |
+| I4 | 构建产物与体积/字体子集（现有 zip 约 56 MB、setup 约 96 MB） | `build.ps1`、`AlicatFlowConsole.spec`、`tools/subset_fonts.py` | `test_bundle_budget`、`test_subset_fonts` | `tools/rust/build.ps1` / P5 | 待移植 |
+| I5 | 旧版验收网：ruff/静态/视觉/卡片矩阵/交互冒烟/基准/单测 | `tools/acceptance_check.py` | `docs/VERIFICATION.md` | `tools/rust/acceptance.ps1` / P4–P6 | 待移植 |
+
+## J. 尚未确定/不纳入
+
+- Modbus 启用（R4 决定不启用；保留代码默认关闭，P5 按用户确认）。
+- 通气组（R9，无气瓶，不在 Rust 重写验收内）。
+- macOS/Linux 构建（非目标）。
+
+---
+
+统计（P0 初见）：A 5 / B 6 / C 3 / D 8 / E 4 / F 5 / G 19 / H 7 行 / I 5 = 62 项；其中 P0 已备参考图 13 张（15 张中 2 张为命令样例无关，按图算 13 张 UI 参考）+ 2 份 CLI JSON 样例；其余“待补拍/待补参考”在 P4 开始前后补齐（补拍需真桌面或授权串口经 `apture 脚本增补）。

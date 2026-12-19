@@ -1,0 +1,15 @@
+[package]
+name = "alicat-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "AlicatFlowConsole"
+path = "src/main.rs"
+
+[dependencies]
+alicat-core = { path = "../alicat-core" }
+clap.workspace = true
+egui.workspace = true
+eframe.workspace = true

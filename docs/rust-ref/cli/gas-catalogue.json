@@ -1,0 +1,19 @@
+{
+  "app": "AlicatFlowConsole",
+  "mode": "gas-catalogue",
+  "source": "内置气体表（取自 FlowVision 2，随程序分发）",
+  "count": 127,
+  "first": [
+    "Air",
+    "Ar",
+    "CH4",
+    "CO",
+    "CO2",
+    "C2H6"
+  ],
+  "last": [
+    "FG-6",
+    "P-10",
+    "D2"
+  ]
+}
