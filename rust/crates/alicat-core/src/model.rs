@@ -309,7 +309,7 @@ pub struct DeviceSnapshot {
     pub gauge_zero: Option<f64>,
     pub model: String,
     pub serial: String,
-    pub data_table: Value,
+    pub data_table: BTreeMap<String, crate::protocol::DataTableRow>,
     pub table_rows: Vec<String>,
 }
 impl DeviceSnapshot {

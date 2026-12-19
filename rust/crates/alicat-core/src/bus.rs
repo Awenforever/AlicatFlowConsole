@@ -350,3 +350,51 @@ impl AlicatBus {
         found
     }
 }
+
+/// Engine-facing bus interface: implemented by AlicatBus (real serial) and SimulatorBus.
+pub trait FlowBus {
+    fn connect(&mut self) -> CoreResult<()>;
+    fn disconnect(&mut self);
+    fn poll_device(&mut self, device: &DeviceConfig) -> CoreResult<Frame>;
+    fn set_setpoint(&mut self, device: &DeviceConfig, value: f64) -> CoreResult<Frame>;
+    fn shut_device(&mut self, device: &DeviceConfig) -> CoreResult<Frame>;
+    fn hold_closed(&mut self, device: &DeviceConfig) -> CoreResult<Frame>;
+    fn cancel_hold(&mut self, device: &DeviceConfig) -> CoreResult<Frame>;
+    fn set_gas(&mut self, device: &DeviceConfig, gas_name: &str) -> CoreResult<Frame>;
+    fn set_units(&mut self, device: &DeviceConfig, unit: &str) -> CoreResult<String>;
+    fn detect_setpoint_dialect(&mut self, device: &DeviceConfig) -> String;
+    fn read_info(&mut self, device: &DeviceConfig) -> CoreResult<InfoRead>;
+    fn read_data_table(&mut self, device: &DeviceConfig) -> CoreResult<Vec<String>>;
+    fn read_manufacturer(&mut self, device: &DeviceConfig) -> CoreResult<Vec<String>>;
+    fn tare_device(&mut self, device: &DeviceConfig) -> CoreResult<String>;
+    fn set_read_only(&mut self, flag: bool);
+    fn take_write_note(&mut self) -> String;
+    fn port_names(&self) -> BTreeMap<String, String> { BTreeMap::new() }
+    fn port_errors(&self) -> BTreeMap<String, String> { BTreeMap::new() }
+    fn scan(&mut self) -> Vec<ScanRow> { Vec::new() }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+}
+
+impl FlowBus for AlicatBus {
+    fn connect(&mut self) -> CoreResult<()> { AlicatBus::connect(self) }
+    fn disconnect(&mut self) { AlicatBus::disconnect(self) }
+    fn poll_device(&mut self, device: &DeviceConfig) -> CoreResult<Frame> { AlicatBus::poll_device(self, device) }
+    fn set_setpoint(&mut self, device: &DeviceConfig, value: f64) -> CoreResult<Frame> { AlicatBus::set_setpoint(self, device, value) }
+    fn shut_device(&mut self, device: &DeviceConfig) -> CoreResult<Frame> { AlicatBus::shut_device(self, device) }
+    fn hold_closed(&mut self, device: &DeviceConfig) -> CoreResult<Frame> { AlicatBus::hold_closed(self, device) }
+    fn cancel_hold(&mut self, device: &DeviceConfig) -> CoreResult<Frame> { AlicatBus::cancel_hold(self, device) }
+    fn set_gas(&mut self, device: &DeviceConfig, gas_name: &str) -> CoreResult<Frame> { AlicatBus::set_gas(self, device, gas_name) }
+    fn set_units(&mut self, device: &DeviceConfig, unit: &str) -> CoreResult<String> { AlicatBus::set_units(self, device, unit) }
+    fn detect_setpoint_dialect(&mut self, device: &DeviceConfig) -> String { AlicatBus::detect_setpoint_dialect(self, device) }
+    fn read_info(&mut self, device: &DeviceConfig) -> CoreResult<InfoRead> { Ok(AlicatBus::read_info(self, device, 320)) }
+    fn read_data_table(&mut self, device: &DeviceConfig) -> CoreResult<Vec<String>> { AlicatBus::read_data_table(self, device, 1200) }
+    fn read_manufacturer(&mut self, device: &DeviceConfig) -> CoreResult<Vec<String>> { AlicatBus::read_manufacturer(self, device, 1200) }
+    fn tare_device(&mut self, device: &DeviceConfig) -> CoreResult<String> { AlicatBus::tare_device(self, device) }
+    fn set_read_only(&mut self, flag: bool) { AlicatBus::set_read_only(self, flag) }
+    fn take_write_note(&mut self) -> String { let note = self.last_write_note.clone(); self.last_write_note.clear(); note }
+    fn port_names(&self) -> BTreeMap<String, String> { self.port_names.clone() }
+    fn port_errors(&self) -> BTreeMap<String, String> { self.port_errors.clone() }
+    fn scan(&mut self) -> Vec<ScanRow> { AlicatBus::scan(self) }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+}
+

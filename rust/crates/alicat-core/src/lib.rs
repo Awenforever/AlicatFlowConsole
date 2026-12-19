@@ -6,12 +6,17 @@
 pub mod bus;
 pub mod config;
 pub mod discovery;
+pub mod dwell;
+pub mod engine;
 pub mod error;
 pub mod gases;
 pub mod model;
 pub mod physics;
 pub mod portinfo;
 pub mod protocol;
+pub mod simulator;
+pub mod stream_buffer;
+pub mod supply;
 pub mod transport;
 pub mod units;
 pub mod util;
@@ -23,7 +28,9 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// the Python package's __version__ while the Rust rewrite reaches parity).
 pub fn version_label() -> String { format!("v{}", APP_VERSION) }
 
-pub use bus::AlicatBus;
+pub use bus::{AlicatBus, FlowBus};
+pub use engine::Engine;
+pub use simulator::SimulatorBus;
 pub use config::{default_config, load_config, save_config};
 pub use error::{CoreError, CoreResult};
 pub use model::{AppConfig, DeviceConfig, Frame, PortConfig};

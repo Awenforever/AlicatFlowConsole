@@ -1,0 +1,50 @@
+# Rust 重写 · P2 报告（第一部分：引擎 / 模拟器 / 小模块 / 只读探测 CLI）
+
+> 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `8d80071`（P1）→ 本次提交见 git log
+> 说明：P2 还剩 excel/session/stats/link-check 与 bench CLI 模式，见文末“剩余”。
+
+## 本次交付
+
+`rust/crates/alicat-core/src/` 新增：
+
+| 模块 | 行数 | 对应 Python | 说明 |
+|---|---|---|---|
+| engine.rs | ~900 | engine.py (1,093 行) | Engine 全量移植：connect/disconnect、read_info（VE/LV/LS + ??D*/??M* 身份与表压单位回退）、poll_one（噪声帧重试/离线快照/安全补 0）、表压零点 8s/60 点窗口、重试退避（0.5→5s）、自动方言、preflight 全规则、apply_condition（取消 HOLD/精度舍入/可选斜坡/写后回读校验/失败 fail-safe/安全锁）、shut_all（S0+HC 兜底/部分成功）、manual_setpoint、change_gas（零设定值门 + EEPROM 预算）、change_units（只读换算，设备不写）、tare_device（离线/间隔 600s/未归零/流量未停/确认门/EEPROM 预算）、scan、summary |
+| simulator.rs | ~420 | simulator.py (281 行) | FakeDevice（指数响应 0.30s、测量噪声、异常注入持续/尖峰、S/&$ 命令集、HLD、LS/LV/VE/??D*/??M*、FPS）+ SimulatorBus（实现 FlowBus；只读拒绝；read_data_table/read_manufacturer） |
+| bus.rs（追加） | +50 | — | FlowBus trait（引擎面向的总线接口）与 AlicatBus 的 trait 实现；as_any_mut 下转型 |
+| stream_buffer.rs | ~110 | stream_buffer.py | Sample/StreamBuffer：时间窗裁剪、maxlen、tail(seconds)、devices、clear；4 个单测 |
+| dwell.rs | ~230 | dwell.py | find_dwell_column、parse_dwell_seconds（数字/“30s”/“30 秒”/“1:30”/“1:01:01”）、DeviceWindow/SummaryRecorder（均值/极差/标准差/偏差%/样本数）；4 个单测 |
+| supply.rs | ~150 | supply.py | SupplyMonitor（沉降 4s、持续 3s、0.82/0.68/0.15 阈值、0.35 critical、压力峰值归因、恢复清除）；3 个单测 |
+
+`rust/crates/alicat-app/src/main.rs` 新增：
+- `--self-test`：SimulatorBus + Engine 端到端（connect → 合成工况 apply → shut_all），输出 JSON 并写 `--output`（默认 app_data_dir/logs/selftest.json）；无 Excel 时 `excel_conditions=0` + 原说明文字。
+- `--probe-hardware`：只读 Engine + AlicatBus（`read_only=true`）；采样 rounds、延迟 min/avg/max/p95、distinct_frames、last、读表摘要（data_table_keys/mass_unit/pressure_unit/table_rows_head）、log 回放；写 `--output`（默认 app_data_dir/logs/hardware-probe.json）。额外支持 `--demo` 走模拟器以便无硬件自测（Python 原版无此参数，属新增加持）。
+- `--excel` 在 self-test 中仅记录路径；Excel 加载器在 P2b 接入。
+
+## 验证
+
+- `cargo test --workspace` → **rc=0，70 passed**：
+  - cli_tests 7（新增 self_test_runs_the_simulator_end_to_end、probe_hardware_demo_is_read_only_and_reports_all_devices）
+  - alicat-core lib 12（版本 1 + stream_buffer 4 + dwell 4 + supply 3）
+  - config_tests 9、discovery_tests 11、protocol_tests 17、engine_tests 14（新增）
+  - engine_tests 14 覆盖：apply+shut、越界单点整批拒写（无写入、设定不变）、空/禁用目标不报成功、离线阻止+重试退避恢复、失败触发 shut_all+safe_latch、超量程/气体不符阻止、只读阻止 apply/shut 且模拟器设定不动、manual_setpoint 舍入/负值/超限/安全锁、change_gas（非零设定阻止/模拟器拒写/EEPROM 预算）、change_units 不写设备/只读拒绝、tare 守卫、preflight 单位不一致、reconnect 保安全锁+summary、SupplyMonitor 迁移序列（Python 原序列）
+- **真命令核对**：`AlicatFlowConsole.exe --self-test --config config.example.json --output …` rc=0；与 Python 参考版（同一 config）逐字段对比：
+  - 键集合完全一致（15 键：app/apply_message/apply_ok/apply_skew_ms/config/connect/excel/excel_conditions/excel_note/ok/online/setpoints/shut_message/shut_ok/time）
+  - connect `"已连接 4/4 台设备。"`、online 4、apply_message `"已应用 selftest · self-test · #1"`、shut_message `"全部归零完成。"`、ok true 全部相同；setpoints 顺序与值相同（ch4_main, c2h4_500, n2_250, ch4_coflow，target=readback=100.0）
+- `--probe-hardware --demo --samples 2` 在单测中验证 ok=true、4 台全在线、mass_unit=SCCM、log 含“已连接 4/4”；**未在真机/串口运行**（只读探测也遵守当窗授权；P1/P0 约定）
+
+## 与 Python 的已知差异
+
+1. Engine 是 `Box<dyn FlowBus>` + 具体类型，不依赖 Python 动态属性；测试通过 `simulator_mut()` 下转型调整模拟器状态（对应 Python 直接改 `bus.devices[id].online`）。
+2. `Engine::tare_device` 里 Python 抛出的 RuntimeError（EEPROM 预算）在本实现为 `CoreError::Transport` 文本同一中文消息。
+3. `change_gas` 的 EEPROM 计数在 Rust 与 Python 相同：每次尝试先计数再调用 bus；SimulatorBus 拒写气体仍会消耗计数。
+4. `summary()` 返回 JSON 结构而非 Python dict，字段名相同。
+5. `--probe-hardware` 的 `--demo` 为 Rust 新增参数（便于无硬件自测），默认行为（不传 --demo）与 Python 一致。
+6. probe-hardware 的 latency 四舍五入用 Rust round（Python round 银行家舍入可能偶有 0.1ms 差，未做逐数字断言）。
+
+## 剩余 P2（下一步，P2b）
+
+- excel_loader（`实验工况表.xlsx` / flat 布局 / `_parse_number` / dwell 列挂接）→ calamine/umya-spreadsheet 选型 spike
+- session.rs（events/measurements/raw/ui/apply_log/session.json/condition_summary CSV，轮转）与 experiment_stats/memory 摘要
+- linkcheck/linkwatch/stream_probe 与 `--setpoint-check`/`--residual-check`/`--stream-probe`/`--link-watch`/`--link-check`
+- `--self-test --excel …` 的 excel_conditions/excel_errors 接入

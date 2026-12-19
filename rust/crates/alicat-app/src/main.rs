@@ -5,11 +5,16 @@
 
 use alicat_core::config::{config_path, load_config, APP_NAME};
 use alicat_core::{bus::AlicatBus, gases, portinfo, protocol};
-use alicat_core::model::{AppConfig, DeviceConfig, PortConfig};
+use alicat_core::config::app_data_dir;
+use alicat_core::engine::Engine;
+use alicat_core::model::{AppConfig, Condition, DeviceConfig, PortConfig};
+use alicat_core::simulator::SimulatorBus;
 use clap::Parser;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// Alicat Manifold Vision — multi-gas flow workbench.
 #[derive(Debug, Parser)]
@@ -179,6 +184,240 @@ fn scan_hardware(config_file: Option<&str>, output: Option<&str>) -> i32 {
     if found.is_empty() { 2 } else { 0 }
 }
 
+/// Synthetic condition used by --self-test when no workbook is supplied.
+fn synthetic_condition(cfg: &AppConfig) -> Condition {
+    let mut targets = BTreeMap::new();
+    for d in &cfg.devices {
+        if !d.enabled { continue; }
+        let mut v = 100.0f64;
+        if d.full_scale > 0.0 { v = v.min(d.full_scale); }
+        if d.max_setpoint > 0.0 { v = v.min(d.max_setpoint); }
+        targets.insert(d.id.clone(), v);
+    }
+    let raw = targets.iter().map(|(k, v)| (k.clone(), Some(*v))).collect();
+    Condition {
+        index: 0, condition_id: "SELFTEST".into(), sheet: "selftest".into(),
+        pressure_kpa: Some(101.325), mixture: "self-test".into(), sequence: "1".into(),
+        source_row: 1, block_index: 1, raw, targets, ..Condition::default()
+    }
+}
+
+fn print_and_save(result: &Value, path: PathBuf) -> i32 {
+    let text = serde_json::to_string_pretty(result).unwrap_or_else(|_| "{}".into());
+    if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+    let _ = std::fs::write(&path, text.as_bytes());
+    println!("{text}");
+    if result.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) { 0 } else { 1 }
+}
+
+/// --self-test: headless simulator test of connect -> apply -> shut.
+fn self_test_mode(config_file: Option<&str>, excel_path: Option<&str>, output: Option<&str>) -> i32 {
+    let cfg = match load_config(config_file.map(Path::new)) {
+        Ok(c) => c,
+        Err(e) => { eprintln!("{e}"); return 1; }
+    };
+    let config_label = match config_file { Some(c) => c.to_string(), None => config_path().to_string_lossy().to_string() };
+    let excel = excel_path.map(|s| s.to_string()).unwrap_or_else(|| cfg.excel.path.clone());
+    let mut result = Map::new();
+    result.insert("app".into(), json!("AlicatFlowConsole"));
+    result.insert("time".into(), json!(chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()));
+    result.insert("config".into(), json!(config_label));
+    result.insert("excel".into(), json!(excel));
+    if !excel.is_empty() && Path::new(&excel).exists() {
+        result.insert("excel_conditions".into(), json!(0));
+        result.insert("excel_note".into(), json!("Excel loader lands in the next P2 chunk; using synthetic condition"));
+    } else {
+        result.insert("excel_conditions".into(), json!(0));
+        result.insert("excel_note".into(), json!("no Excel supplied; using synthetic condition"));
+    }
+    let bus = match SimulatorBus::new(&cfg.devices, 0.0, false, 0.0) {
+        Ok(b) => b,
+        Err(e) => {
+            result.insert("ok".into(), json!(false));
+            result.insert("error".into(), json!(e.to_string()));
+            let path = output.map(PathBuf::from).unwrap_or_else(|| app_data_dir().join("logs").join("selftest.json"));
+            return print_and_save(&Value::Object(result), path);
+        }
+    };
+    let mut engine = Engine::new(cfg.clone(), Box::new(bus));
+    let conn = engine.connect();
+    result.insert("connect".into(), json!(conn.message));
+    let online = engine.snapshot_list().iter().filter(|s| s.online).count();
+    result.insert("online".into(), json!(online));
+    let enabled = cfg.devices.iter().filter(|d| d.enabled).count();
+    if !conn.connected || online != enabled {
+        result.insert("ok".into(), json!(false));
+        result.insert("error".into(), json!("simulator did not connect all devices"));
+    } else {
+        let cond = synthetic_condition(&cfg);
+        let applied = engine.apply_condition(&cond);
+        result.insert("apply_ok".into(), json!(applied.success));
+        result.insert("apply_message".into(), json!(applied.message));
+        result.insert("apply_skew_ms".into(), json!(applied.skew_ms));
+        let setpoints: Vec<Value> = applied.entries.iter().map(|e| json!({
+            "device": e.device_id, "target": e.target, "readback": e.readback
+        })).collect();
+        result.insert("setpoints".into(), Value::Array(setpoints));
+        let shut = engine.shut_all();
+        result.insert("shut_ok".into(), json!(shut.success));
+        result.insert("shut_message".into(), json!(shut.message));
+        result.insert("ok".into(), json!(applied.success && shut.success));
+    }
+    let path = output.map(PathBuf::from).unwrap_or_else(|| app_data_dir().join("logs").join("selftest.json"));
+    print_and_save(&Value::Object(result), path)
+}
+
+/// --probe-hardware: read-only probe of the real serial bus, then exit.
+fn probe_hardware_mode(config_file: Option<&str>, output: Option<&str>, samples: i64, interval_ms: i64, excel: Option<&str>, demo: bool) -> i32 {
+    let _ = excel;
+    let cfg = match load_config(config_file.map(Path::new)) {
+        Ok(c) => c,
+        Err(e) => { eprintln!("{e}"); return 1; }
+    };
+    let config_label = match config_file { Some(c) => c.to_string(), None => config_path().to_string_lossy().to_string() };
+    let log_lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = log_lines.clone();
+    let mut result = Map::new();
+    result.insert("app".into(), json!("AlicatFlowConsole"));
+    result.insert("mode".into(), json!("probe-hardware"));
+    result.insert("read_only".into(), json!(true));
+    result.insert("time".into(), json!(chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()));
+    result.insert("config".into(), json!(config_label));
+    result.insert("samples_requested".into(), json!(samples));
+    result.insert("interval_ms".into(), json!(interval_ms));
+    let started = Instant::now();
+    let mut engine = if demo {
+        match SimulatorBus::new(&cfg.devices, 0.0, true, 0.0) {
+            Ok(b) => Engine::with_log(cfg.clone(), Box::new(b), Some(Box::new(move |level, message| {
+                if let Ok(mut g) = sink.lock() { g.push(format!("{level} {message}")); }
+            }))),
+            Err(e) => { eprintln!("{e}"); return 1; }
+        }
+    } else {
+        Engine::with_log(cfg.clone(), Box::new(AlicatBus::new(cfg.clone(), None, true)), Some(Box::new(move |level, message| {
+            if let Ok(mut g) = sink.lock() { g.push(format!("{level} {message}")); }
+        })))
+    };
+    let connect_started = Instant::now();
+    let conn = engine.connect();
+    result.insert("connect_ms".into(), json!((connect_started.elapsed().as_secs_f64() * 10000.0).round() / 10.0));
+    result.insert("connect_ok".into(), json!(conn.connected));
+    result.insert("connect_message".into(), json!(conn.message));
+    let port_names = engine.bus.port_names();
+    let port_errors = engine.bus.port_errors();
+    result.insert("port_names".into(), serde_json::to_value(&port_names).unwrap_or(Value::Null));
+    result.insert("port_errors".into(), serde_json::to_value(&port_errors).unwrap_or(Value::Null));
+    struct Row {
+        device: String, label: String, unit_id: String, port_id: String,
+        online: i64, error: i64, latencies: Vec<f64>, frames: Vec<String>,
+        last: Option<Value>, last_error: String,
+    }
+    let mut stats: Vec<Row> = cfg.devices.iter().filter(|d| d.enabled).map(|d| Row {
+        device: d.id.clone(), label: d.label.clone(), unit_id: d.unit_id.clone(), port_id: d.port_id.clone(),
+        online: 0, error: 0, latencies: Vec::new(), frames: Vec::new(), last: None, last_error: String::new(),
+    }).collect();
+    let mut round_ms: Vec<f64> = Vec::new();
+    let n = samples.max(1);
+    for index in 0..n {
+        let round_started = Instant::now();
+        for snap in engine.poll_all() {
+            let Some(row) = stats.iter_mut().find(|r| r.device == snap.device_id) else { continue; };
+            if snap.online {
+                row.online += 1;
+                if let Some(lat) = snap.latency_ms { row.latencies.push(lat); }
+                if !snap.raw.is_empty() { row.frames.push(snap.raw.clone()); }
+                row.last = Some(json!({
+                    "gas": snap.gas, "setpoint": snap.setpoint, "mass_flow": snap.mass_flow,
+                    "volumetric_flow": snap.volumetric_flow, "pressure": snap.pressure,
+                    "temperature": snap.temperature, "total": snap.total, "gauge_zero": snap.gauge_zero,
+                    "unit_label": snap.unit_label, "status": snap.status,
+                }));
+            } else {
+                row.error += 1;
+                if !snap.error.is_empty() { row.last_error = snap.error.clone(); }
+            }
+        }
+        round_ms.push(round_started.elapsed().as_secs_f64() * 1000.0);
+        if index + 1 < n { std::thread::sleep(std::time::Duration::from_millis(interval_ms.max(0) as u64)); }
+    }
+    let mut devices_out: Vec<Value> = Vec::new();
+    let mut all_online = true;
+    for row in &stats {
+        let mut lat = row.latencies.clone();
+        lat.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let p95 = if lat.is_empty() { None } else {
+            let idx = (((lat.len() as f64) * 0.95) as usize).min(lat.len() - 1);
+            Some(lat[idx])
+        };
+        let online_all = row.online >= n.max(1);
+        all_online = all_online && online_all;
+        let mut distinct: Vec<String> = Vec::new();
+        for f in &row.frames { if !distinct.contains(f) { distinct.push(f.clone()); } }
+        let round1 = |v: f64| (v * 10.0).round() / 10.0;
+        let snap = engine.snapshots.get(&row.device);
+        let data_table = snap.map(|s| s.data_table.clone()).unwrap_or_default();
+        let mut table_keys: Vec<String> = data_table.keys().cloned().collect();
+        table_keys.sort();
+        let mass_unit = data_table.get("mass flow").or_else(|| data_table.get("mass")).map(|r| r.unit.clone()).unwrap_or_default();
+        let pressure_unit = data_table.get("pressure").or_else(|| data_table.get("abs press")).map(|r| r.unit.clone()).unwrap_or_default();
+        let table_json: Map<String, Value> = data_table.iter().map(|(name, v)| (name.clone(), json!({"unit": v.unit, "min": v.min, "max": v.max}))).collect();
+        let table_rows: Vec<String> = snap.map(|s| s.table_rows.clone()).unwrap_or_default();
+        let mut entry = Map::new();
+        entry.insert("device".into(), json!(row.device));
+        entry.insert("label".into(), json!(row.label));
+        entry.insert("unit_id".into(), json!(row.unit_id));
+        entry.insert("port_id".into(), json!(row.port_id));
+        entry.insert("online_samples".into(), json!(row.online));
+        entry.insert("error_samples".into(), json!(row.error));
+        entry.insert("all_online".into(), json!(online_all));
+        entry.insert("latency_ms_min".into(), lat.first().map(|v| json!(round1(*v))).unwrap_or(Value::Null));
+        entry.insert("latency_ms_avg".into(), if lat.is_empty() { Value::Null } else { json!(round1(lat.iter().sum::<f64>() / lat.len() as f64)) });
+        entry.insert("latency_ms_max".into(), lat.last().map(|v| json!(round1(*v))).unwrap_or(Value::Null));
+        entry.insert("latency_ms_p95".into(), p95.map(|v| json!(round1(v))).unwrap_or(Value::Null));
+        entry.insert("distinct_frames".into(), json!(distinct.len()));
+        entry.insert("sample_frames".into(), json!(distinct.iter().take(3).cloned().collect::<Vec<_>>()));
+        entry.insert("last".into(), row.last.clone().unwrap_or(Value::Null));
+        entry.insert("last_error".into(), json!(row.last_error));
+        entry.insert("data_table_keys".into(), json!(table_keys));
+        entry.insert("unit_label_snapshot".into(), json!(snap.map(|s| s.unit_label.clone()).unwrap_or_default()));
+        entry.insert("mass_unit".into(), json!(mass_unit));
+        entry.insert("pressure_unit".into(), json!(pressure_unit));
+        entry.insert("data_table".into(), Value::Object(table_json));
+        entry.insert("table_rows_count".into(), json!(table_rows.len()));
+        entry.insert("table_rows_head".into(), json!(table_rows.iter().take(8).cloned().collect::<Vec<_>>()));
+        devices_out.push(Value::Object(entry));
+    }
+    if !round_ms.is_empty() {
+        let mut ordered = round_ms.clone();
+        ordered.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let steady: Vec<f64> = if ordered.len() > 1 { ordered[1..].to_vec() } else { ordered.clone() };
+        let average = steady.iter().sum::<f64>() / steady.len() as f64;
+        let r1 = |v: f64| (v * 10.0).round() / 10.0;
+        result.insert("round_ms_avg".into(), json!(r1(average)));
+        result.insert("round_ms_max".into(), json!(r1(*ordered.last().unwrap())));
+        result.insert("rounds_per_second".into(), if average > 0.0 { json!(((1000.0 / average) * 100.0).round() / 100.0) } else { Value::Null });
+    } else {
+        result.insert("round_ms_avg".into(), Value::Null);
+        result.insert("round_ms_max".into(), Value::Null);
+        result.insert("rounds_per_second".into(), Value::Null);
+    }
+    result.insert("devices".into(), Value::Array(devices_out.clone()));
+    result.insert("connection_warnings".into(), json!(engine.connection_warnings));
+    let online_devices = devices_out.iter().filter(|d| d.get("all_online").and_then(|v| v.as_bool()).unwrap_or(false)).count();
+    result.insert("online_devices".into(), json!(online_devices));
+    result.insert("enabled_devices".into(), json!(devices_out.len()));
+    result.insert("duration_s".into(), json!((started.elapsed().as_secs_f64() * 100.0).round() / 100.0));
+    let ok = conn.connected && all_online;
+    result.insert("ok".into(), json!(ok));
+    if !ok { result.insert("error".into(), json!("not every enabled device answered in every sample")); }
+    engine.bus.disconnect();
+    let logs = log_lines.lock().map(|g| g.clone()).unwrap_or_default();
+    let tail_start = logs.len().saturating_sub(60);
+    result.insert("log".into(), json!(logs[tail_start..].to_vec()));
+    let path = output.map(PathBuf::from).unwrap_or_else(|| app_data_dir().join("logs").join("hardware-probe.json"));
+    print_and_save(&Value::Object(result), path)
+}
+
 fn not_yet(mode: &str, phase: &str) -> i32 {
     eprintln!("{mode} 尚未在 Rust 版实现（计划在 {phase}）；参见 docs/RUST-REWRITE-PLAN.md。");
     2
@@ -226,9 +465,9 @@ fn main() {
         println!("alicatd skeleton {} (daemon loop lands in P3)", alicat_core::APP_VERSION);
         0
     } else if args.self_test {
-        not_yet("--self-test", "P2")
+        self_test_mode(args.config.as_deref(), args.excel.as_deref(), args.output.as_deref())
     } else if args.probe_hardware {
-        not_yet("--probe-hardware", "P2")
+        probe_hardware_mode(args.config.as_deref(), args.output.as_deref(), args.samples, args.interval_ms, args.excel.as_deref(), args.demo)
     } else if args.residual_check {
         not_yet("--residual-check", "P2")
     } else if args.setpoint_check {

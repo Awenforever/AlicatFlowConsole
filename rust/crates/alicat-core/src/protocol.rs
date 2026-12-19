@@ -326,7 +326,7 @@ pub fn parse_setpoint_query(line: &str) -> CoreResult<SetpointQuery> {
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct DataTableRow {
     pub name: String,
     pub unit: String,
