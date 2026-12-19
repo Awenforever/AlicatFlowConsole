@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -236,4 +236,28 @@
 2. `Scope::detect` 每次访问 `desktop_dir()`/`start_menu_dir()` 都调用 `reg query`（每设备安装/卸载各 1–2 次，非热路径）；未缓存。
 3. 仅解析 `User Shell Folders` 的 `REG_SZ`/`REG_EXPAND_SZ` 行文本；非英文系统 `reg.exe` 输出格式相同（值类型与数据列不变），但若输出本地化差异导致解析失败会回退到 env 路径。
 4. 真实安装/卸载仍未执行（仅 DryRun 测试与 `Scope::detect` 的无断言实时查询）；真实快捷方式写入重定向桌面未在真实系统验证。
+
+
+---
+
+## P5c（第七段）：高 DPI 界面缩放（--ui-scale）与 125% / 150% 离屏快照（G18）
+
+### 改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-app/src/ui/main_view.rs | `MainView` 新增 `pub ui_scale: f32`（`MainView::new` 默认 1.0）；`ensure_boot` 在字体/主题安装后，若 `ui_scale` 有限且 ∈(0,∞) 且 ≠1.0 → `ctx.set_zoom_factor(scale)`（egui 整体缩放字体、图标、布局与自绘坐标；逻辑窗口仍为 1400×860） |
+| alicat-app/src/main.rs | 新 CLI 参数 `--ui-scale <f32>`（默认 1.0）；`snapshot_mode`：`view.ui_scale = args.ui_scale`，渲染尺寸 `1400*scale × 860*scale`（物理像素），使离屏快照与高 DPI 物理窗口同构；`run_gui` 新增 ui_scale 参数并设置 `view.ui_scale`（主窗口在 1.25/1.5 屏幕上按逻辑 1400×860 放大渲染）；main 调用传入 `args.ui_scale` |
+| alicat-app/src/ui/snapshot_tests.rs | 新增 `snapshot_high_dpi_125_and_150`：demo 已连接状态，分别以 1.25/1.5 缩放渲染 1750×1075 与 2100×1290 物理像素 PNG（`ui_main_hidpi_125.png`、`ui_main_hidpi_150.png`，已复制到 docs/rust-verify/ui/main_hidpi_125.png、main_hidpi_150.png）；断言文件 >20KB 并打印实际尺寸 |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，157 passed**（app bin 23：原 22 + 高 DPI 快照 1；core lib 43、cli 13、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3 + installer 6 + wizard 2）
+- 输出尺寸断言：`ui_main_hidpi_125.png: 1750x1075`、`ui_main_hidpi_150.png: 2100x1290`；已查看 150% 快照：标题栏/工具栏/工况表/日志/设备卡片/底部操作条/状态条布局与 100% 一致且边缘清晰（egui 矢量重绘缩放），无溢出或错位。
+
+### 已知差异与限制（P5c 第七段）
+
+1. 仅在离屏 wgpu 渲染（kittest Harness）中验证 125%/150% 缩放；未在真实 125%/150% DPI 的 Windows 桌面上弹出 eframe 窗口验证（系统缩放由 eframe/egui 的 winit 缩放因子接管，与 `--ui-scale` 叠加时可能双重缩放——真实桌面默认应以系统 DPI 为准，`--ui-scale` 主要用于手动覆盖/离屏验证）。
+2. `--ui-scale` 只在启动时应用一次（ensure_boot）；未做运行时缩放菜单或设置项；未在 snapshots/快照模式之外对 `--ui-scale` 做范围校验（仅有限且 >0 才生效，否则按 1.0）。
+3. 未做 100%/125%/150% 的截图逐像素对比（参考仓库无高 DPI 对照图）。
 

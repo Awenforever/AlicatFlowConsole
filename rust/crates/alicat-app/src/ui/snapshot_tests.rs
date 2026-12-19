@@ -483,3 +483,17 @@ fn diagnostics_fix_actions_open_dialogs_and_apply_port_fix() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn snapshot_high_dpi_125_and_150() {
+    for (scale, name) in [(1.25_f32, "ui_main_hidpi_125.png"), (1.5_f32, "ui_main_hidpi_150.png")] {
+        let state = UiState::demo_from_config(demo_config(), "demo".into(), false, true);
+        let mut view = MainView::new(state);
+        view.ui_scale = scale;
+        let path = render_sized(view, name, (1400.0 * scale, 860.0 * scale));
+        let meta = std::fs::metadata(&path).unwrap();
+        assert!(meta.len() > 20_000, "{name} too small: {}", meta.len());
+        let img = image::open(&path).unwrap();
+        println!("{name}: {}x{}", img.width(), img.height());
+    }
+}

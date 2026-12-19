@@ -23,6 +23,8 @@ pub struct MainView {
     pub dialog: Dialog,
     pub dialog_state: DialogState,
     dialog_only: bool,
+    /// UI zoom factor (high-DPI screens: 1.25 / 1.5); applied once in ensure_boot.
+    pub ui_scale: f32,
 }
 
 fn fmt_value(v: &Value) -> String {
@@ -59,7 +61,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0 }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -173,6 +175,8 @@ impl MainView {
         if self.booted { return; }
         crate::ui::fonts::install(ctx);
         theme::apply(ctx);
+        let scale = self.ui_scale;
+        if scale.is_finite() && scale > 0.0 && (scale - 1.0).abs() > 0.001 { ctx.set_zoom_factor(scale); }
         self.mark = crate::ui::fonts::load_mark(ctx);
         self.booted = true;
     }

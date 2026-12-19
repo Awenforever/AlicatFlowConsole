@@ -84,6 +84,8 @@ struct Args {
     /// Output JSON path.
     #[arg(long)] output: Option<String>,
     #[arg(long)] ui_smoke: bool,
+    /// UI zoom factor for high-DPI displays (e.g. 1.25 or 1.5; default 1.0).
+    #[arg(long, default_value_t = 1.0)] ui_scale: f32,
     #[arg(long)] ui_smoke_output: Option<String>,
 }
 
@@ -711,8 +713,10 @@ fn snapshot_mode(args: &Args, output: &str) -> i32 {
     }
     if let Some(path) = args.excel.as_deref() { state.load_workbook(path); }
     state.poll_now();
-    let view = ui::MainView::new(state);
-    match ui::render_offscreen(view, 1400.0, 860.0) {
+    let mut view = ui::MainView::new(state);
+    let scale = if args.ui_scale.is_finite() && args.ui_scale > 0.0 { args.ui_scale } else { 1.0 };
+    view.ui_scale = scale;
+    match ui::render_offscreen(view, 1400.0 * scale, 860.0 * scale) {
         Ok(image) => {
             let path = Path::new(output);
             if let Some(parent) = path.parent() { if !parent.as_os_str().is_empty() { let _ = std::fs::create_dir_all(parent); } }
@@ -725,7 +729,7 @@ fn snapshot_mode(args: &Args, output: &str) -> i32 {
     }
 }
 
-fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str>, control_port: i64) -> Result<i32, Box<dyn std::error::Error>> {
+fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str>, control_port: i64, ui_scale: f32) -> Result<i32, Box<dyn std::error::Error>> {
     let data_dir = alicat_core::config::app_data_dir();
     let state = ui::UiState::from_config_file(config, demo, read_only).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
     // One console per machine (demo mode is exempt, like the reference).
@@ -758,7 +762,8 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
             Err(e) => { eprintln!("{e}"); state.push_log("ERROR", format!("控制口启动失败：{e}")); }
         }
     }
-    let view = ui::MainView::new(state);
+    let mut view = ui::MainView::new(state);
+    view.ui_scale = if ui_scale.is_finite() && ui_scale > 0.0 { ui_scale } else { 1.0 };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
@@ -821,7 +826,7 @@ fn main() {
     } else if args.hover_verify.is_some() {
         not_yet("--hover-verify", "P4d/P5")
     } else {
-        match run_gui(args.demo, args.read_only, args.config.as_deref(), args.excel.as_deref(), args.control_port) {
+        match run_gui(args.demo, args.read_only, args.config.as_deref(), args.excel.as_deref(), args.control_port, args.ui_scale) {
             Ok(code) => code,
             Err(e) => { eprintln!("GUI 启动失败：{e}"); 1 }
         }
