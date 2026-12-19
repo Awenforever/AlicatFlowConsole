@@ -434,3 +434,52 @@ fn snapshot_dialog_diagnostics() {
     let path = render_sized(view, "ui_dialog_diagnostics.png", (720.0, 600.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 12_000);
 }
+
+#[test]
+fn diagnostics_fix_actions_open_dialogs_and_apply_port_fix() {
+    let dir = std::env::temp_dir().join(format!("alicat-diag-fix-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg_path = dir.join("config.json");
+    let _ = alicat_core::config::save_config(&plain_config(), Some(&cfg_path));
+    let mut state = UiState::new(plain_config(), "config.example.json".into(), false, false);
+    state.config_path_override = Some(cfg_path.clone());
+    state.logs.clear();
+    let dev_id = state.cfg.devices[1].id.clone();
+    let port_id = state.cfg.ports[0].id.clone();
+    let old_port = state.cfg.ports[0].port.clone();
+    let mut view = MainView::new(state);
+
+    // "open_settings" switches to the settings dialog
+    view.apply_dialog_result(crate::ui::dialogs::DialogResult::DiagnosticFix("open_settings".into(), serde_json::json!({})));
+    assert_eq!(view.dialog, crate::ui::Dialog::Settings);
+
+    // "open_device" opens the device dialog for the referenced device index
+    view.apply_dialog_result(crate::ui::dialogs::DialogResult::DiagnosticFix("open_device".into(), serde_json::json!({"device_id": dev_id})));
+    assert_eq!(view.dialog, crate::ui::Dialog::Device(1));
+
+    // "port" updates the configured COM, saves the config file and closes the dialog
+    let data = serde_json::json!({"port_fix": {"port_id": port_id, "old_port": old_port, "new_port": "COM77", "candidates": [], "reason": "测试"}});
+    view.apply_dialog_result(crate::ui::dialogs::DialogResult::DiagnosticFix("port".into(), data));
+    assert_eq!(view.dialog, crate::ui::Dialog::None);
+    assert_eq!(view.state.cfg.ports[0].port, "COM77");
+    let reloaded = alicat_core::config::load_config(Some(&cfg_path)).unwrap();
+    assert_eq!(reloaded.ports[0].port, "COM77");
+    assert!(view.state.logs.iter().any(|l| l.text.contains("诊断修复：串口组") && l.text.contains("COM77")), "log missing: {:?}", view.state.logs.iter().map(|l| &l.text).collect::<Vec<_>>());
+
+    // "port_options" takes the first candidate; a payload without any candidate reports an error inline
+    let data = serde_json::json!({"port_fix": {"port_id": port_id, "old_port": "COM77", "new_port": "", "candidates": ["COM88", "COM99"], "reason": "测试"}});
+    let msg = view.apply_port_fix(&data).unwrap().unwrap();
+    assert!(msg.contains("COM77 → COM88"), "{msg}");
+    assert_eq!(view.state.cfg.ports[0].port, "COM88");
+    let none = view.apply_port_fix(&serde_json::json!({"port_fix": {"port_id": port_id, "new_port": "", "candidates": []}})).unwrap();
+    assert!(none.is_none());
+
+    // "reconnect" in demo mode just reconnects and closes the dialog
+    view.dialog = crate::ui::Dialog::Diagnostics;
+    view.apply_dialog_result(crate::ui::dialogs::DialogResult::DiagnosticFix("reconnect".into(), serde_json::json!({})));
+    assert_eq!(view.dialog, crate::ui::Dialog::None);
+    assert!(view.state.logs.iter().any(|l| l.text.contains("诊断修复：已重试连接")));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

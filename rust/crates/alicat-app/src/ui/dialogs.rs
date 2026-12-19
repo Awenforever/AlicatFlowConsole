@@ -28,6 +28,7 @@ pub enum DialogResult {
     Close, OpenDevice(usize), Notify(String),
     SaveDevice(usize, DeviceDraft),
     SaveSerial(Vec<PortConfig>),
+    DiagnosticFix(String, serde_json::Value),
 }
 
 /// Editable working copy of one device shown in the device-settings dialog.
@@ -243,7 +244,7 @@ pub fn paint(ui: &mut Ui, rect: Rect, state: &UiState, dialog: Dialog, dstate: &
     }
 }
 
-fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &DialogState) -> Option<DialogResult> {
+fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &mut DialogState) -> Option<DialogResult> {
     use alicat_core::diagnostics::{SEVERITY_ERROR, SEVERITY_INFO, SEVERITY_WARN};
     if header(ui, p, rect, "诊断") { return Some(DialogResult::Close); }
     let left = rect.left() + 24.0;
@@ -263,12 +264,13 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &Dialog
         x -= w + 8.0;
     }
     let body = Rect::from_min_max(pos2(left, rect.top() + 102.0), pos2(right, rect.bottom() - 66.0));
+    let mut fix_action: Option<DialogResult> = None;
     if findings.is_empty() {
         widgets::text(p, pos2(rect.center().x, body.center().y), Align2::CENTER_CENTER, "未发现需要处理的问题", theme::regular(13.0), MUTED);
     } else {
         let mut y = body.top();
         let max_shown = 8usize;
-        for f in findings.iter().take(max_shown) {
+        for (fi, f) in findings.iter().take(max_shown).enumerate() {
             let (strip, chip_text, color) = if f.severity == SEVERITY_ERROR { (SEVERITY_ERROR, "错误", Color32::from_rgb(0xD9, 0x2D, 0x20)) }
                 else if f.severity == SEVERITY_WARN { (SEVERITY_WARN, "警告", Color32::from_rgb(0xD9, 0x77, 0x06)) }
                 else if f.severity == SEVERITY_INFO { (SEVERITY_INFO, "提示", Color32::from_rgb(0x66, 0x70, 0x85)) }
@@ -289,7 +291,17 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &Dialog
             widgets::text(p, pos2(title_x, chip.center().y), Align2::LEFT_CENTER, &title, theme::semibold(13.0), INK);
             if !f.fix_hint.is_empty() {
                 let hint = widgets::elide(ui, &f.fix_hint, &theme::medium(12.0), 120.0);
-                widgets::text(p, pos2(row.right() - 16.0, chip.center().y), Align2::RIGHT_CENTER, &hint, theme::medium(12.0), ACCENT);
+                let clickable = f.fix.is_some();
+                if clickable {
+                    let hw = hint.chars().count() as f32 * 8.0 + 20.0;
+                    let btn = Rect::from_min_size(pos2(row.right() - 10.0 - hw, chip.top() - 2.0), vec2(hw, 24.0));
+                    let resp = ui.interact(btn, ui.id().with(("diag_fix", fi)), Sense::click());
+                    if resp.hovered() { widgets::rounded(p, btn, 6, ACCENT_SOFT, None); ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                    widgets::text(p, btn.center(), Align2::CENTER_CENTER, &hint, theme::medium(12.0), ACCENT);
+                    if resp.clicked() { fix_action = Some(DialogResult::DiagnosticFix(f.fix.clone().unwrap_or_default(), f.data.clone())); }
+                } else {
+                    widgets::text(p, pos2(row.right() - 16.0, chip.center().y), Align2::RIGHT_CENTER, &hint, theme::medium(12.0), ACCENT);
+                }
             }
             if has_detail {
                 let detail = widgets::elide(ui, &f.detail, &theme::regular(12.0), row.width() - 32.0);
@@ -302,6 +314,7 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &Dialog
             widgets::text(p, pos2(body.left(), (y + 12.0).min(body.bottom() - 8.0)), Align2::LEFT_CENTER, &format!("另有 {} 项未显示", findings.len() - max_shown), theme::regular(12.0), MUTED);
         }
     }
+    if fix_action.is_some() { return fix_action; }
     let btn = Rect::from_min_size(pos2(rect.right() - 24.0 - 64.0, rect.bottom() - 50.0), vec2(64.0, 30.0));
     if primary(ui, p, btn, "关闭", ui.id().with("diag_close")) { return Some(DialogResult::Close); }
     None

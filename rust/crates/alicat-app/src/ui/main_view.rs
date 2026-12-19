@@ -71,7 +71,7 @@ impl MainView {
         view
     }
 
-    fn apply_dialog_result(&mut self, result: DialogResult) {
+    pub(crate) fn apply_dialog_result(&mut self, result: DialogResult) {
         match result {
             DialogResult::Close => { self.dialog = Dialog::None; }
             DialogResult::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_draft = None; self.dialog_state.error = None; }
@@ -120,7 +120,53 @@ impl MainView {
                     Err(msg) => { self.state.push_log("WARN", format!("串口设置无效：{msg}")); self.dialog_state.error = Some(msg); }
                 }
             }
+            DialogResult::DiagnosticFix(fix, data) => {
+                match fix.as_str() {
+                    "restart" | "reconnect" => {
+                        self.dialog = Dialog::None;
+                        if self.state.demo { self.state.connect(); } else { self.state.connect_real(); }
+                        let text = if fix == "restart" { "已重新连接" } else { "已重试连接" };
+                        self.state.push_log("INFO", format!("诊断修复：{text}"));
+                    }
+                    "open_settings" => {
+                        self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0;
+                        self.dialog_state.serial_draft = None; self.dialog_state.error = None;
+                        self.state.push_log("INFO", "诊断修复：打开全局设置".into());
+                    }
+                    "open_device" => {
+                        let id = data.get("device_id").and_then(|v| v.as_str()).unwrap_or("");
+                        if let Some(i) = self.state.cfg.devices.iter().position(|d| d.id == id) {
+                            self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i;
+                            self.dialog_state.device_draft = None; self.dialog_state.error = None;
+                        } else { self.dialog_state.error = Some(format!("找不到设备：{id}")); }
+                    }
+                    "port" | "port_options" => match self.apply_port_fix(&data) {
+                        Ok(Some(message)) => { self.state.push_log("INFO", format!("诊断修复：{message}")); self.dialog = Dialog::None; }
+                        Ok(None) => { self.dialog_state.error = Some("没有可用的端口候选".into()); }
+                        Err(e) => { self.state.push_log("ERROR", format!("诊断修复失败：{e}")); self.dialog_state.error = Some(e); }
+                    },
+                    other => { self.dialog_state.error = Some(format!("未实现的诊断修复动作：{other}")); }
+                }
+            }
         }
+    }
+
+    /// Apply a port_fix payload ({"port_fix": {...}}): choose new_port or the first candidate,
+    /// update cfg.ports and persist through apply_config_and_save. Returns a log message.
+    pub(crate) fn apply_port_fix(&mut self, data: &serde_json::Value) -> Result<Option<String>, String> {
+        let pf = data.get("port_fix").ok_or_else(|| "缺少 port_fix 数据".to_string())?;
+        let port_id = pf.get("port_id").and_then(|v| v.as_str()).unwrap_or("");
+        let old_port = pf.get("old_port").and_then(|v| v.as_str()).unwrap_or("");
+        let new_port = pf.get("new_port").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let chosen = if !new_port.is_empty() { new_port } else {
+            pf.get("candidates").and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(|v| v.as_str()).unwrap_or("").to_string()
+        };
+        if chosen.is_empty() { return Ok(None); }
+        let mut cfg = self.state.cfg.clone();
+        let port = cfg.ports.iter_mut().find(|p| p.id == port_id).ok_or_else(|| format!("找不到串口组 {port_id}"))?;
+        port.port = chosen.clone();
+        let path = self.state.apply_config_and_save(cfg)?;
+        Ok(Some(format!("串口组 {port_id}：{old_port} → {chosen}（已保存 {}）", path.display())))
     }
 
     fn ensure_boot(&mut self, ctx: &egui::Context) {

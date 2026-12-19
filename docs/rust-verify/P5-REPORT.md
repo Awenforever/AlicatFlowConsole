@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -162,4 +162,29 @@
 3. 系统串口枚举来源改为 `portinfo::present_ports()`（Rust 的 PortFacts 只有 device/serial/vid_pid），description 为空；vid/pid 从 vid_pid 拆分；未枚举到时按空列表处理（每个配置 COM 会被报告不存在），与 Python 的 None 语义（跳过检查）在枚举失败时可能不同。
 4. 诊断结果在打开瞬间计算一次（静态快照），对话框打开期间不随时间刷新；打开时调用 present_ports() 枚举串口（可能耗时）。
 5. 数值/标题细节如延迟格式“{:.0} ms”与 Python 一致；找不到的固件/表格级诊断等未包含（Python diagnostics.py 本身也没有）。
+
+
+---
+
+## P5c（第四段）：诊断修复动作接线（fix_hint 可点击）
+
+### 改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-app/src/ui/dialogs.rs | `DialogResult` 新增 `DiagnosticFix(String, serde_json::Value)`（fix id + finding.data）；`paint_diagnostics` 取 `&mut DialogState`；有 `fix` 的卡片右侧 fix_hint 改为可点击按钮（悬停 ACCENT_SOFT 圆角底 + 手型光标），点击返回 `DiagnosticFix(fix, data)`；无 fix 的提示（延迟偏高/只读）保持纯文本；返回动作优先于“关闭”按钮 |
+| alicat-app/src/ui/main_view.rs | `apply_dialog_result` 新增 `DiagnosticFix` 分支：`restart`/`reconnect` → 关对话框并重连（demo 用 state.connect()，否则 connect_real()）记“诊断修复：已重新连接/已重试连接”；`open_settings` → 切换到全局设置对话框（settings_tab=0、清 serial_draft/error）；`open_device` → 按 data.device_id 查找设备索引打开设备对话框；`port`/`port_options` → `apply_port_fix(&data)`（取 port_fix.new_port，否则 candidates[0]；无候选返回 Ok(None) → 对话框内联错误“没有可用的端口候选”；克隆 cfg 修改对应 port_id 的 port → `state.apply_config_and_save` 落盘 → 日志“诊断修复：串口组 {id}：{old} → {new}（已保存 path）”并关对话框；保存失败/找不到串口组 → ERROR 日志 + 内联错误）；未知 fix → 内联错误“未实现的诊断修复动作：…”；`apply_dialog_result`/`apply_port_fix` 改为 `pub(crate)` 供同 crate 测试调用 |
+| alicat-app/src/ui/snapshot_tests.rs | 新增 `diagnostics_fix_actions_open_dialogs_and_apply_port_fix`（临时配置路径 override，不触碰真实配置）：open_settings → Dialog::Settings；open_device(devices[1]) → Dialog::Device(1)；port（new_port COM77）→ cfg.ports[0].port=COM77、load_config 回读为 COM77、日志含“诊断修复：串口组…COM77”、对话框关闭；apply_port_fix 以 candidates[“COM88”,“COM99”] → 选 COM88 且消息含“COM77 → COM88”；空候选 → Ok(None)；reconnect（demo）→ 对话框关闭且日志含“诊断修复：已重试连接” |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，153 passed**（app bin 22：原 21 + 诊断修复动作测试 1；core lib 43、cli 13、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup 6+2）
+- 诊断快照 `ui_dialog_diagnostics.png` 重新生成（未悬停时按钮外观与之前一致）
+
+### 已知差异与限制（P5c 第四段）
+
+1. `port`/`port_options` 点击后直接采用 `new_port` 或候选列表第一项并保存、关闭对话框（不是弹选择列表让用户挑）；如果用户想选第二项，目前只能再次打开诊断；若写入配置失败则错误显示在诊断对话框底部（`dialog_state.error`，但 paint_diagnostics 尚未绘制 `error` 文本——仅日志 ERROR 与状态可查，属于已知缺口）。
+2. `restart`/`reconnect` 直接调用 state.connect()/connect_real()（不经 Action::Scan 的日志分支）；在离线且非 demo 时 connect_real 可能耗时（串口枚举与打开）。
+3. `open_settings` 回到设置对话框的“设备与数据源”页（settings_tab=0），不会预选对应串口组行；`open_device` 打开对应设备页（device_tab=index，草稿打开时初始化）。
+4. 只读诊断对话框仍为打开瞬间的结果快照；点击修复动作会关闭/切换对话框，不自动重新计算。
 
