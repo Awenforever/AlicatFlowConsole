@@ -328,3 +328,27 @@ fn link_state_local_by_default_and_memory_is_reported() {
     assert!(mb.map(|v| v > 0.5).unwrap_or(false), "working set not reported");
     assert!(alicat_core::memory::format_mb(mb).ends_with(" MB"));
 }
+#[test]
+fn config_edit_saves_and_reloads() {
+    let cfg = plain_config();
+    let dir = std::env::temp_dir().join(format!("alicat-ui-config-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    let mut state = UiState::new(cfg, "config.example.json".into(), false, false);
+    state.config_path_override = Some(path.clone());
+    state.stats_path = dir.join("experiment_stats.json");
+    let mut new_cfg = state.cfg.clone();
+    new_cfg.devices[0].label = "新名称 CH4".into();
+    new_cfg.devices[0].full_scale = 600.0;
+    new_cfg.ports[0].baud = 38400;
+    let written = state.apply_config_and_save(new_cfg).unwrap();
+    assert_eq!(written, path);
+    let reloaded = alicat_core::config::load_config(Some(&path)).unwrap();
+    assert_eq!(reloaded.devices[0].label, "新名称 CH4");
+    assert_eq!(reloaded.devices[0].full_scale, 600.0);
+    assert_eq!(reloaded.devices.len(), 4);
+    assert_eq!(reloaded.ports[0].baud, 38400);
+    assert_eq!(state.cfg.devices[0].label, "新名称 CH4");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -73,8 +73,8 @@
 | G2 | 运行日志面板（4 条级别日志） | `ui/log_panel.py` | `log_panel.png` | `ui::log_panel` / P4 | 部分（P4c：日志面板筛选/计数/复制/清空不变；设备搜索框为真实 TextEdit 可输入（实时过滤）、状态下拉可点击循环 全部状态/在线/离线、设备下拉循环 全部设备/各气体；日志面板内搜索与滚动拖拽未做） |
 | G3 | 设备卡片列表态（流动中进度条/告警） | `ui/device_card.py` | `card_list.png`；另 `docs/goldens/list-*.png` | `ui::cards` / P4 | 部分（P4a：列表态卡片（离线/在线/只读、遥测、流量条、实际/设定值、窄窗自适应）；流动中动画/告警态在 P4b） |
 | G4 | 设备卡片网格态与多尺寸矩阵 | `ui/device_card.py`、`card_metrics.py` | `docs/goldens/grid-*.png`；`tools/check_card_matrix.py`（Rust 侧重建） | `ui::cards` / P4 | 部分（P4b：网格态 2×2 卡片（弧形量程仪表/大数值/全量程小表盘/设定值/底部遥测）已实现，快照 docs/rust-verify/ui/main_demo_excel_grid.png；多尺寸卡片矩阵与流动动画待 P4c） |
-| G5 | 全局设置对话框 | `ui/compact_settings.py` | `dialog_settings.png` | `ui::dialogs` / P4 | 部分（P4b：全局设置对话框视觉（设备与数据源表/添加·删除按钮/串口·Excel·安全·显示·运行 5 个可切换标签页/串口页真实扫描系统串口）+ 取消/保存；配置写回与字段编辑在 P4c） |
-| G6 | 设备设置对话框 | `ui/compact_device_dialog.py` | `dialog_device.png` | `ui::dialogs` / P4 | 部分（P4b：设备设置对话框视觉（4 设备标签页/仪表回读 8 格/身份/数据来源/测量/应用前校验勾选）+ 取消/保存；配置写回与字段编辑在 P4c） |
+| G5 | 全局设置对话框 | `ui/compact_settings.py` | `dialog_settings.png` | `ui::dialogs` / P4 | 部分（P4d：全局设置对话框串口页可编辑——COM 口/波特率 TextEdit、协议下拉 ASCII↔MODBUS、行选中高亮、添加串口组/删除选中/用作选中 COM；保存/应用校验后写回 cfg.ports 并 save_config 到配置路径，日志提示已保存；Excel/安全/显示/运行 标签页仍只读展示，字段编辑待后续） |
+| G6 | 设备设置对话框 | `ui/compact_device_dialog.py` | `dialog_device.png` | `ui::dialogs` / P4 | 部分（P4d：设备设置对话框字段可编辑——显示名称/Unit ID/串口组/实验角色（点击循环）/期望气体/单位/满量程/最大设定/管径/数据来源比例·偏移/空值策略（循环）/应用前校验勾选；保存/应用校验（非空、非负有限数、最大设定≤满量程、Unit ID≤2 字符）后写回设备与首个映射并 save_config，错误就地红字提示不落盘） |
 | G7 | 帮助对话框 | `ui/help_dialog.py` | `dialog_help.png` | `ui::dialogs` / P4 | 已移植（P4b：帮助对话框 6 专题可切换 + 每专题问答卡片 + 关闭；搜索框为占位待实装） |
 | G8 | 主窗口·演示空态（无 Excel、无设备） | `ui/main_window.py` | `main_demo_empty.png`（1400×860） | `ui::main` / P4 | 已移植（P4a：离屏 wgpu 快照 docs/rust-verify/ui/main_empty_demo.png；与参考并排核对，差异见 P4-REPORT §P4a） |
 | G9 | 主窗口·演示已连接（4 台演示设备） | 同上 | `main_demo_connected.png` | `ui::main` / P4 | 部分（P4a：演示已连接 4/4 的卡片已在 G11 快照中；纯连接未加载 Excel 参考对照待 P4b） |
@@ -85,7 +85,7 @@
 | G14 | 启动闪屏 | `ui/startup_splash.py` | **待补拍**（真桌面或动效帧） | `ui::splash` / P4 | 待补参考 |
 | G15 | 扫描设备对话框（扫描中/完成/空/失败） | `ui/dialogs.py` | **待补拍**（真桌面 ustc-mw/valentines，经授权只读） | `ui::dialogs` / P4 | 待补参考 |
 | G16 | 诊断/紧凑诊断/关于/文件选择/工作表侧栏/提示条四 tone/模态遮罩 | `ui/compact_diagnostics.py`、`diagnostics_dialog.py`、`file_dialog.py`、`sheet_rail.py`、`components.py` | **待补拍**（离屏或真桌面） | `ui` / P4 | 部分（P4b：关于对话框已做（ui/dialog_about.png，无参考图）；扫描/诊断/文件选择/工作表侧栏/提示条/模态遮罩待 P4c） |
-| G17 | 悬停/按下/选中/禁用/拖拽排序/面板宽度自适应临界/工具提示 | `ui/view_state.py`、`card_board.py`、`drag_handle.py` | 部分见 `docs/goldens/*`；其余 **待补拍** | `ui` / P4 | 部分（P4c：模态对话框遮罩拦截底层点击 + Esc/红点关闭；对话框标签页/帮助专题/设备页/串口协议切换、筛选下拉循环、设备搜索文本输入均为真实交互；悬停/拖拽排序/工具提示/高 DPI 未做） |
+| G17 | 悬停/按下/选中/禁用/拖拽排序/面板宽度自适应临界/工具提示 | `ui/view_state.py`、`card_board.py`、`drag_handle.py` | 部分见 `docs/goldens/*`；其余 **待补拍** | `ui` / P4 | 部分（P4d：模态遮罩拦截底层点击、Esc/红点关闭；对话框标签页/帮助专题/设备页/字段编辑/下拉循环/勾选、筛选下拉循环、设备搜索 TextEdit 均为真实交互；拖拽排序/工具提示/高 DPI 未做） |
 | G18 | 高 DPI 125%/150% | Qt 自动缩放 + 令牌 | **待补拍**（真桌面改缩放或按 `ui_scale` 设置） | `ui` / P4 | 待补参考 |
 | G19 | 安装器向导三页（欢迎/进度/完成）与卸载器界面 | `installer/ui.py`、`chrome.py` | 历史证据见 `docs/evidence/` 与 `docs/INSTALLER.md`；**待补 P5 专用对照图** | `setup` / P5 | 待移植 |
 

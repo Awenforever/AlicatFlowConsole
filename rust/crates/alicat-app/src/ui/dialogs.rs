@@ -3,6 +3,7 @@
 use crate::ui::state::UiState;
 use crate::ui::theme::{self, *};
 use crate::ui::widgets::{self, Icon};
+use alicat_core::model::{AppConfig, DeviceConfig, PortConfig};
 use alicat_core::portinfo;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
 
@@ -21,17 +22,111 @@ impl Dialog {
     }
 }
 
-#[derive(PartialEq, Debug)]
-pub enum DialogResult { Close, OpenDevice(usize), Notify(String) }
+#[derive(PartialEq, Debug, Clone)]
+pub enum DialogResult {
+    Close, OpenDevice(usize), Notify(String),
+    SaveDevice(usize, DeviceDraft),
+    SaveSerial(Vec<PortConfig>),
+}
+
+/// Editable working copy of one device shown in the device-settings dialog.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceDraft {
+    pub label: String, pub unit_id: String, pub port_id: String, pub role: String,
+    pub gas: String, pub unit: String,
+    pub full_scale: String, pub max_setpoint: String, pub pipe_diameter: String, pub gas_check: bool,
+    pub source_scale: String, pub source_offset: String, pub blank: String,
+}
+impl DeviceDraft {
+    pub fn from_device(d: &DeviceConfig) -> Self {
+        Self {
+            label: d.label.clone(), unit_id: d.unit_id.clone(), port_id: d.port_id.clone(), role: d.role.clone(),
+            gas: d.gas.clone(), unit: d.unit.clone(),
+            full_scale: format!("{:.3}", d.full_scale), max_setpoint: format!("{:.3}", d.max_setpoint),
+            pipe_diameter: format!("{:.2}", d.pipe_diameter_mm), gas_check: d.gas_check,
+            source_scale: "1.000000".into(), source_offset: "0.000000".into(), blank: "error".into(),
+        }
+    }
+    pub fn from_device_with_cfg(d: &DeviceConfig, cfg: &AppConfig) -> Self {
+        let mut draft = Self::from_device(d);
+        if let Some(m) = cfg.excel.mappings.iter().find(|m| m.device_id == d.id) {
+            draft.source_scale = format!("{:.6}", m.scale);
+            draft.source_offset = format!("{:.6}", m.offset);
+            draft.blank = if m.blank.is_empty() { "error".into() } else { m.blank.clone() };
+        }
+        draft
+    }
+    /// Validate and apply onto a device config (does not touch mappings).
+    pub fn apply_to(&self, d: &mut DeviceConfig) -> Result<(), String> {
+        let label = self.label.trim().to_string();
+        if label.is_empty() { return Err("显示名称不能为空".into()); }
+        let unit_id = self.unit_id.trim().to_uppercase();
+        if unit_id.is_empty() { return Err("Unit ID 不能为空".into()); }
+        if unit_id.chars().count() > 2 { return Err("Unit ID 最长 2 个字符".into()); }
+        let gas = self.gas.trim().to_string();
+        if gas.is_empty() { return Err("期望气体不能为空".into()); }
+        let unit = self.unit.trim().to_uppercase();
+        if unit.is_empty() { return Err("单位不能为空".into()); }
+        let parse = |s: &str, name: &str| -> Result<f64, String> {
+            let v: f64 = s.trim().parse().map_err(|_| format!("{name} 不是有效数字：{}", s.trim()))?;
+            if !v.is_finite() || v < 0.0 { return Err(format!("{name} 必须是非负有限数字")); }
+            Ok(v)
+        };
+        let full_scale = parse(&self.full_scale, "满量程")?;
+        let max_setpoint = parse(&self.max_setpoint, "最大设定")?;
+        let pipe = parse(&self.pipe_diameter, "管径")?;
+        let _ = parse(&self.source_scale, "换算比例")?;
+        let offset: f64 = self.source_offset.trim().parse().map_err(|_| format!("换算偏移不是有效数字：{}", self.source_offset.trim()))?;
+        if !offset.is_finite() { return Err("换算偏移必须是有限数字".into()); }
+        if max_setpoint > full_scale && full_scale > 0.0 { return Err("最大设定不能大于满量程".into()); }
+        d.label = label; d.unit_id = unit_id; d.port_id = self.port_id.trim().to_string();
+        d.role = self.role.clone(); d.gas = gas; d.unit = unit; d.full_scale = full_scale;
+        d.max_setpoint = max_setpoint; d.pipe_diameter_mm = pipe; d.gas_check = self.gas_check;
+        Ok(())
+    }
+    /// Apply scale/offset/blank policy onto this device's mapping (if the workbook config has one).
+    pub fn apply_mappings(&self, cfg: &mut AppConfig, device_id: &str) -> Result<(), String> {
+        let scale: f64 = self.source_scale.trim().parse().map_err(|_| format!("换算比例不是有效数字：{}", self.source_scale.trim()))?;
+        let offset: f64 = self.source_offset.trim().parse().map_err(|_| format!("换算偏移不是有效数字：{}", self.source_offset.trim()))?;
+        for m in cfg.excel.mappings.iter_mut().filter(|m| m.device_id == device_id) {
+            m.scale = scale; m.offset = offset; m.blank = self.blank.clone();
+        }
+        Ok(())
+    }
+}
+
+/// Editable working copy of the serial-port table.
+#[derive(Clone, Debug, Default)]
+pub struct SerialDraft { pub rows: Vec<PortConfig>, pub selected: Option<usize> }
+impl SerialDraft {
+    pub fn from_ports(ports: &[PortConfig]) -> Self { Self { rows: ports.to_vec(), selected: None } }
+}
 
 pub struct DialogState {
     pub help_topic: usize,
     pub settings_tab: usize,
     pub device_tab: usize,
     pub search: String,
+    pub device_draft: Option<DeviceDraft>,
+    pub device_draft_for: usize,
+    pub serial_draft: Option<SerialDraft>,
+    pub error: Option<String>,
 }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, settings_tab: 0, device_tab: 0, search: String::new() } }
+    fn default() -> Self { Self { help_topic: 0, settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None } }
+}
+
+/// Text input styled like the reference fields.
+fn text_input(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, numeric: bool) -> bool {
+    widgets::rounded(p, rect, 8, SURFACE, Some(FIELD_LINE));
+    let mut text = value.clone();
+    let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 4.0), pos2(rect.right() - 6.0, rect.bottom() - 4.0));
+    let resp = ui.put(inner, egui::TextEdit::singleline(&mut text).id(id).frame(egui::Frame::new().fill(Color32::TRANSPARENT))
+        .font(theme::regular(12.5)).text_color(INK).margin(egui::Margin::symmetric(0, 3)));
+    if numeric { let filtered: String = text.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect(); if filtered != text { text = filtered; } }
+    let changed = text != *value;
+    if changed { *value = text; }
+    resp.changed() || changed
 }
 
 const RED_DOT: Color32 = Color32::from_rgb(0xF0, 0x4F, 0x45);
@@ -276,7 +371,7 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
     let content = Rect::from_min_max(pos2(left, rect.top() + 332.0), pos2(rect.right() - 24.0, rect.bottom() - 76.0));
     card(p, content);
     match dstate.settings_tab {
-        0 => paint_settings_serial(ui, p, content, state),
+        0 => { if let Some(res) = paint_settings_serial(ui, p, content, state, dstate) { result = Some(res); } }
         1 => paint_settings_kv(ui, p, content, "Excel", &[
             ("工作簿路径".to_string(), if state.cfg.excel.path.is_empty() { "（未设置）".to_string() } else { state.cfg.excel.path.clone() }),
             ("布局".to_string(), state.cfg.excel.layout.clone()),
@@ -315,35 +410,70 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
     let apply = Rect::from_min_size(pos2(save.left() - 12.0 - 56.0, save.top()), vec2(56.0, 30.0));
     let cancel = Rect::from_min_size(pos2(apply.left() - 12.0 - 56.0, save.top()), vec2(56.0, 30.0));
     if ghost(ui, p, cancel, "取消", true, ui.id().with("set_cancel")) { return Some(DialogResult::Close); }
-    if ghost(ui, p, apply, "应用", false, ui.id().with("set_apply")) { /* read-only preview in P4b */ }
-    if primary(ui, p, save, "保存", ui.id().with("set_save")) {
-        return Some(DialogResult::Notify("设置保存：P4b 仅界面展示，配置写回在 P4c 接入".into()));
+    let apply_clicked = ghost(ui, p, apply, "应用", true, ui.id().with("set_apply"));
+    let save_clicked = primary(ui, p, save, "保存", ui.id().with("set_save"));
+    if let Some(err) = &dstate.error { widgets::text(p, pos2(cancel.left() - 12.0, save.center().y), Align2::RIGHT_CENTER, &widgets::elide(ui, err, &theme::regular(11.5), 460.0), theme::regular(11.5), ERROR); }
+    if save_clicked || apply_clicked {
+        if dstate.settings_tab == 0 {
+            if let Some(draft) = dstate.serial_draft.clone() { return Some(DialogResult::SaveSerial(draft.rows)); }
+        } else {
+            return Some(DialogResult::Notify("保存设置：当前标签页为只读展示，字段编辑在串口与设备对话框中提供".into()));
+        }
     }
     result
 }
 
-fn paint_settings_serial(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: &UiState) {
+fn paint_settings_serial(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {
+    if dstate.serial_draft.is_none() { dstate.serial_draft = Some(SerialDraft::from_ports(&state.cfg.ports)); }
     let x = card_rect.left() + 20.0;
     widgets::text(p, pos2(x, card_rect.top() + 24.0), Align2::LEFT_CENTER, "已配置串口", theme::semibold(13.0), INK);
     let cf = theme::regular(11.5);
     let headers = [("ID", 30.0), ("COM 口", 98.0), ("波特率", 178.0), ("VID", 246.0), ("PID", 292.0), ("USB 序列号", 332.0), ("协议", 520.0)];
     for (label, off) in headers { widgets::text(p, pos2(card_rect.left() + off, card_rect.top() + 62.0), Align2::LEFT_CENTER, label, cf.clone(), MUTED); }
     p.line_segment([pos2(x, card_rect.top() + 78.0), pos2(card_rect.right() - 20.0, card_rect.top() + 78.0)], Stroke::new(1.0, LINE));
-    let mut y = card_rect.top() + 104.0;
-    for (i, port) in state.cfg.ports.iter().enumerate() {
-        let cy = y + i as f32 * 40.0;
-        widgets::text(p, pos2(card_rect.left() + 30.0, cy), Align2::LEFT_CENTER, &port.id, theme::regular(12.5), INK);
-        widgets::text(p, pos2(card_rect.left() + 98.0, cy), Align2::LEFT_CENTER, &port.port, theme::regular(12.5), INK);
-        widgets::text(p, pos2(card_rect.left() + 178.0, cy), Align2::LEFT_CENTER, &format!("{}", port.baud), theme::regular(12.5), INK);
-        let proto = if port.protocol.is_empty() { "ASCII".to_string() } else { port.protocol.to_uppercase() };
-        let combo = Rect::from_min_size(pos2(card_rect.left() + 396.0, cy - 15.0), vec2(card_rect.width() - 396.0 - 20.0, 30.0));
-        field(ui, p, combo, &proto, true, ui.id().with(("serial_proto", i)));
+    let rows_h = dstate.serial_draft.as_ref().map(|d| d.rows.len()).unwrap_or(1).max(1) as f32;
+    let y = card_rect.top() + 104.0;
+    let mut selected_after: Option<usize> = None;
+    {
+        let draft = dstate.serial_draft.as_mut().unwrap();
+        for (i, port) in draft.rows.iter_mut().enumerate() {
+            let cy = y + i as f32 * 40.0;
+            let row_rect = Rect::from_min_max(pos2(x - 4.0, cy - 18.0), pos2(card_rect.right() - 16.0, cy + 18.0));
+            let row_resp = ui.interact(row_rect, ui.id().with(("serial_row", i)), Sense::click());
+            if draft.selected == Some(i) { p.rect_filled(row_rect, CornerRadius::same(6), ACCENT_SOFT); }
+            widgets::text(p, pos2(card_rect.left() + 30.0, cy), Align2::LEFT_CENTER, &port.id, theme::regular(12.5), INK);
+            let port_rect = Rect::from_min_size(pos2(card_rect.left() + 84.0, cy - 15.0), vec2(84.0, 30.0));
+            text_input(ui, p, port_rect, &mut port.port, ui.id().with(("serial_com", i)), false);
+            let mut baud_text = port.baud.to_string();
+            let baud_rect = Rect::from_min_size(pos2(card_rect.left() + 174.0, cy - 15.0), vec2(66.0, 30.0));
+            if text_input(ui, p, baud_rect, &mut baud_text, ui.id().with(("serial_baud", i)), true) {
+                if let Ok(v) = baud_text.parse::<i64>() { port.baud = v; }
+            }
+            let proto = if port.protocol.is_empty() { "ASCII".to_string() } else { port.protocol.to_uppercase() };
+            let combo = Rect::from_min_size(pos2(card_rect.left() + 396.0, cy - 15.0), vec2(card_rect.width() - 396.0 - 20.0, 30.0));
+            if field(ui, p, combo, &proto, true, ui.id().with(("serial_proto", i))) {
+                port.protocol = if port.protocol.eq_ignore_ascii_case("modbus") { "ascii".into() } else { "modbus".into() };
+            }
+            if row_resp.clicked() { selected_after = Some(i); }
+        }
     }
-    let rows = state.cfg.ports.len().max(1);
-    p.line_segment([pos2(x, y + rows as f32 * 40.0 - 12.0), pos2(card_rect.right() - 20.0, y + rows as f32 * 40.0 - 12.0)], Stroke::new(1.0, Color32::from_rgb(0xEF, 0xF2, 0xF7)));
-    let b_y = y + (rows as f32 - 1.0) * 40.0 + 24.0;
-    ghost(ui, p, Rect::from_min_size(pos2(x, b_y), vec2(92.0, 30.0)), "添加串口组", true, ui.id().with("serial_add"));
-    ghost(ui, p, Rect::from_min_size(pos2(x + 100.0, b_y), vec2(92.0, 30.0)), "删除选中", true, ui.id().with("serial_del"));
+    if let Some(sel) = selected_after { if let Some(d) = dstate.serial_draft.as_mut() { d.selected = Some(sel); } }
+    p.line_segment([pos2(x, y + rows_h * 40.0 - 12.0), pos2(card_rect.right() - 20.0, y + rows_h * 40.0 - 12.0)], Stroke::new(1.0, Color32::from_rgb(0xEF, 0xF2, 0xF7)));
+    let b_y = y + (rows_h - 1.0) * 40.0 + 24.0;
+    if ghost(ui, p, Rect::from_min_size(pos2(x, b_y), vec2(92.0, 30.0)), "添加串口组", true, ui.id().with("serial_add")) {
+        if let Some(d) = dstate.serial_draft.as_mut() {
+            let mut n = d.rows.len() + 1;
+            let mut id = format!("bus{n}");
+            while d.rows.iter().any(|p| p.id == id) { n += 1; id = format!("bus{n}"); }
+            d.rows.push(PortConfig { id, baud: 19200, protocol: "ascii".into(), ..PortConfig::default() });
+            d.selected = Some(d.rows.len() - 1);
+        }
+    }
+    if ghost(ui, p, Rect::from_min_size(pos2(x + 100.0, b_y), vec2(92.0, 30.0)), "删除选中", true, ui.id().with("serial_del")) {
+        if let Some(d) = dstate.serial_draft.as_mut() {
+            if let Some(sel) = d.selected.take() { if sel < d.rows.len() && d.rows.len() > 1 { d.rows.remove(sel); } }
+        }
+    }
     let sub_y = b_y + 74.0;
     widgets::text(p, pos2(x, sub_y), Align2::LEFT_CENTER, "系统检测到的串口", theme::semibold(13.0), INK);
     let cols = [("端口", 8.0), ("描述", 152.0), ("VID:PID", 372.0), ("序列号", 612.0)];
@@ -363,8 +493,15 @@ fn paint_settings_serial(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state:
         widgets::text(p, pos2(card_rect.left() + 632.0, cy), Align2::LEFT_CENTER, &info.serial, theme::regular(12.5), MUTED);
     }
     let btn_y = (sub_y + 88.0 + ports.len().min(5) as f32 * 24.0 + 8.0).min(card_rect.bottom() - 42.0);
-    ghost(ui, p, Rect::from_min_size(pos2(x, btn_y), vec2(92.0, 30.0)), "刷新系统串口", true, ui.id().with("serial_refresh"));
-    ghost(ui, p, Rect::from_min_size(pos2(x + 100.0, btn_y), vec2(150.0, 30.0)), "用作选中串口的 COM", true, ui.id().with("serial_use"));
+    if ghost(ui, p, Rect::from_min_size(pos2(x, btn_y), vec2(92.0, 30.0)), "刷新系统串口", true, ui.id().with("serial_refresh")) {
+        // re-enumerates on the next frame; nothing cached
+    }
+    if ghost(ui, p, Rect::from_min_size(pos2(x + 100.0, btn_y), vec2(150.0, 30.0)), "用作选中串口的 COM", true, ui.id().with("serial_use")) {
+        if let (Some(sel), Some(d), Some((name, _))) = (dstate.serial_draft.as_ref().and_then(|d| d.selected), dstate.serial_draft.as_mut(), ports.first()) {
+            if let Some(row) = d.rows.get_mut(sel) { row.port = name.clone(); }
+        }
+    }
+    None
 }
 
 fn paint_settings_kv(ui: &Ui, p: &egui::Painter, card_rect: Rect, title: &str, rows: &[(String, String)]) {
@@ -404,6 +541,11 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     }
     p.line_segment([pos2(rect.left() + 20.0, tab_y + 30.0), pos2(rect.right() - 20.0, tab_y + 30.0)], Stroke::new(1.0, LINE));
     let snap = state.snapshots.iter().find(|s| s.device_id == device.id);
+    if dstate.device_draft.is_none() || dstate.device_draft_for != idx {
+        dstate.device_draft = Some(DeviceDraft::from_device_with_cfg(device, &state.cfg));
+        dstate.device_draft_for = idx;
+        dstate.error = None;
+    }
 
     // ---------------------------------------------- readback card
     let rb = Rect::from_min_size(pos2(rect.left() + 20.0, rect.top() + 96.0), vec2(rect.width() - 40.0, 96.0));
@@ -438,18 +580,27 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     card(p, idc);
     widgets::text(p, pos2(idc.left() + 20.0, idc.top() + 24.0), Align2::LEFT_CENTER, "身份", theme::semibold(13.0), INK);
     widgets::text(p, pos2(idc.left() + 58.0, idc.top() + 25.0), Align2::LEFT_CENTER, "本地名称与总线寻址", theme::regular(10.5), SUBTLE);
-    let role_label = match device.role.to_lowercase().as_str() { "fuel" => "燃料", "diluent" => "稀释剂", "coflow" => "伴流", _ => "未知" };
-    let rows: [(&str, String, bool); 4] = [
-        ("显示名称", device.label.clone(), false),
-        ("Unit ID", device.unit_id.clone(), true),
-        ("串口组", device.port_id.clone(), true),
-        ("实验角色", role_label.to_string(), true),
-    ];
-    for (i, (label, value, dropdown)) in rows.iter().enumerate() {
-        let cy = idc.top() + 62.0 + i as f32 * 38.0;
-        widgets::text(p, pos2(idc.left() + 96.0, cy), Align2::RIGHT_CENTER, label, theme::regular(12.5), MUTED);
-        let r = Rect::from_min_size(pos2(idc.left() + 108.0, cy - 15.0), vec2(idc.width() - 108.0 - 16.0, 30.0));
-        field(ui, p, r, value, *dropdown, ui.id().with(("dev_id_field", i)));
+    const ROLES: [(&str, &str); 4] = [("fuel", "燃料"), ("diluent", "稀释剂"), ("coflow", "伴流"), ("unknown", "未知")];
+    {
+        let draft = dstate.device_draft.as_mut().unwrap();
+        let id_labels = ["显示名称", "Unit ID", "串口组", "实验角色"];
+        for (i, label) in id_labels.iter().enumerate() {
+            let cy = idc.top() + 62.0 + i as f32 * 38.0;
+            widgets::text(p, pos2(idc.left() + 96.0, cy), Align2::RIGHT_CENTER, label, theme::regular(12.5), MUTED);
+            let r = Rect::from_min_size(pos2(idc.left() + 108.0, cy - 15.0), vec2(idc.width() - 108.0 - 16.0, 30.0));
+            match i {
+                0 => { text_input(ui, p, r, &mut draft.label, ui.id().with("dev_id_label"), false); }
+                1 => { text_input(ui, p, r, &mut draft.unit_id, ui.id().with("dev_id_unit"), false); }
+                2 => { text_input(ui, p, r, &mut draft.port_id, ui.id().with("dev_id_port"), false); }
+                _ => {
+                    let ri = ROLES.iter().position(|(k, _)| *k == draft.role).unwrap_or(3);
+                    let shown = ROLES[ri].1.to_string();
+                    let clicked = field(ui, p, r, &shown, false, ui.id().with("dev_id_role"));
+                    widgets::icon(p, Rect::from_min_size(pos2(r.right() - 24.0, r.center().y - 6.0), vec2(12.0, 12.0)), Icon::ChevronDown, MUTED_TEXT, 1.6);
+                    if clicked { draft.role = ROLES[(ri + 1) % ROLES.len()].0.to_string(); }
+                }
+            }
+        }
     }
 
     // ---------------------------------------------- data source card
@@ -462,13 +613,18 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     let x_cy = ds.top() + 52.0;
     widgets::text(p, pos2(cb.right() + 12.0, x_cy), Align2::CENTER_CENTER, "×", theme::regular(12.5), MUTED);
     let r1 = Rect::from_min_size(pos2(cb.right() + 22.0, ds.top() + 37.0), vec2(84.0, 30.0));
-    field(ui, p, r1, "1.000000", false, ui.id().with("dev_src_scale"));
+    { let draft = dstate.device_draft.as_mut().unwrap(); text_input(ui, p, r1, &mut draft.source_scale, ui.id().with("dev_src_scale"), true); }
     widgets::text(p, pos2(r1.right() + 12.0, x_cy), Align2::CENTER_CENTER, "+", theme::regular(12.5), MUTED);
     let r2 = Rect::from_min_size(pos2(r1.right() + 22.0, ds.top() + 37.0), vec2(84.0, 30.0));
-    field(ui, p, r2, "0.000000", false, ui.id().with("dev_src_offset"));
+    { let draft = dstate.device_draft.as_mut().unwrap(); text_input(ui, p, r2, &mut draft.source_offset, ui.id().with("dev_src_offset"), true); }
     widgets::text(p, pos2(ds.left() + 96.0, ds.top() + 94.0), Align2::RIGHT_CENTER, "空值策略", theme::regular(12.5), MUTED);
     let r3 = Rect::from_min_size(pos2(ds.left() + 108.0, ds.top() + 79.0), vec2(360.0, 30.0));
-    field(ui, p, r3, "报错并阻止应用", true, ui.id().with("dev_src_blank"));
+    {
+        let draft = dstate.device_draft.as_mut().unwrap();
+        let blanks = [("error", "报错并阻止应用"), ("zero", "按 0 处理"), ("last", "沿用上一值")];
+        let bi = blanks.iter().position(|(k, _)| *k == draft.blank).unwrap_or(0);
+        if field(ui, p, r3, blanks[bi].1, true, ui.id().with("dev_src_blank")) { draft.blank = blanks[(bi + 1) % blanks.len()].0.to_string(); }
+    }
     p.line_segment([pos2(ds.left() + 20.0, ds.top() + 116.0), pos2(ds.right() - 20.0, ds.top() + 116.0)], Stroke::new(1.0, Color32::from_rgb(0xEF, 0xF2, 0xF7)));
 
     // ---------------------------------------------- measurement card (right, narrow)
@@ -477,25 +633,32 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     widgets::text(p, pos2(mc.left() + 12.0, mc.top() + 24.0), Align2::LEFT_CENTER, "测量", theme::semibold(13.0), INK);
     let sub = "满量程同时是百分比基准与安全上限";
     widgets::text(p, pos2(mc.left() + 12.0, mc.top() + 45.0), Align2::LEFT_CENTER, &widgets::elide(ui, sub, &theme::regular(10.5), mc.width() - 20.0), theme::regular(10.5), SUBTLE);
-    let mrows: [(&str, String, bool); 5] = [
-        ("期望气体", device.gas.clone(), true),
-        ("单位", device.unit.clone(), true),
-        ("满量程", format!("{:.3}", device.full_scale), false),
-        ("最大设定", format!("{:.3}", device.max_setpoint), false),
-        ("管径", format!("{:.2} mm", device.pipe_diameter_mm), false),
-    ];
-    for (i, (label, value, dropdown)) in mrows.iter().enumerate() {
-        let cy = mc.top() + 86.0 + i as f32 * 37.0;
-        widgets::text(p, pos2(mc.left() + 12.0, cy), Align2::LEFT_CENTER, label, theme::regular(11.5), MUTED);
-        let r = Rect::from_min_size(pos2(mc.left() + 78.0, cy - 14.0), vec2(mc.width() - 78.0 - 12.0, 28.0));
-        field(ui, p, r, value, *dropdown, ui.id().with(("dev_meas_field", i)));
+    {
+        let draft = dstate.device_draft.as_mut().unwrap();
+        let mlabels = ["期望气体", "单位", "满量程", "最大设定", "管径"];
+        for (i, label) in mlabels.iter().enumerate() {
+            let cy = mc.top() + 86.0 + i as f32 * 37.0;
+            widgets::text(p, pos2(mc.left() + 12.0, cy), Align2::LEFT_CENTER, label, theme::regular(11.5), MUTED);
+            let r = Rect::from_min_size(pos2(mc.left() + 78.0, cy - 14.0), vec2(mc.width() - 78.0 - 12.0, 28.0));
+            match i {
+                0 => { text_input(ui, p, r, &mut draft.gas, ui.id().with("dev_meas_gas"), false); }
+                1 => { text_input(ui, p, r, &mut draft.unit, ui.id().with("dev_meas_unit"), false); }
+                2 => { text_input(ui, p, r, &mut draft.full_scale, ui.id().with("dev_meas_full"), true); }
+                3 => { text_input(ui, p, r, &mut draft.max_setpoint, ui.id().with("dev_meas_max"), true); }
+                _ => { text_input(ui, p, r, &mut draft.pipe_diameter, ui.id().with("dev_meas_pipe"), true); }
+            }
+        }
     }
     let hint = "用于估算流速；0 表示不估算";
     widgets::text(p, pos2(mc.left() + 78.0, mc.top() + 86.0 + 4.0 * 37.0 + 25.0), Align2::LEFT_CENTER, &widgets::elide(ui, hint, &theme::regular(9.5), mc.width() - 92.0), theme::regular(9.5), SUBTLE);
     let chk_y = mc.bottom() - 34.0;
     let box_r = Rect::from_min_size(pos2(mc.left() + 14.0, chk_y - 7.0), vec2(14.0, 14.0));
-    p.rect_filled(box_r, CornerRadius::same(3), ACCENT);
-    widgets::icon(p, box_r, Icon::Check, Color32::WHITE, 1.5);
+    let chk = ui.interact(box_r.expand(4.0), ui.id().with("dev_gas_check"), Sense::click());
+    let checked = dstate.device_draft.as_ref().map(|d| d.gas_check).unwrap_or(true);
+    p.rect_filled(box_r, CornerRadius::same(3), if checked { ACCENT } else { SURFACE });
+    if checked { widgets::icon(p, box_r, Icon::Check, Color32::WHITE, 1.5); }
+    else { p.rect_stroke(box_r, CornerRadius::same(3), Stroke::new(1.0, FIELD_LINE), egui::StrokeKind::Inside); }
+    if chk.clicked() { if let Some(d) = dstate.device_draft.as_mut() { d.gas_check = !d.gas_check; } }
     widgets::text(p, pos2(box_r.right() + 8.0, chk_y), Align2::LEFT_CENTER, "应用前校验仪表回读", theme::regular(11.5), INK);
 
     // ---------------------------------------------- footer
@@ -503,9 +666,88 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     let apply = Rect::from_min_size(pos2(save.left() - 12.0 - 56.0, save.top()), vec2(56.0, 30.0));
     let cancel = Rect::from_min_size(pos2(apply.left() - 12.0 - 56.0, save.top()), vec2(56.0, 30.0));
     if ghost(ui, p, cancel, "取消", true, ui.id().with("device_cancel")) { return Some(DialogResult::Close); }
-    ghost(ui, p, apply, "应用", true, ui.id().with("device_apply"));
-    if primary(ui, p, save, "保存", ui.id().with("device_save")) {
-        return Some(DialogResult::Notify("设备设置保存：P4b 仅界面展示，配置写回在 P4c 接入".into()));
+    let apply_clicked = ghost(ui, p, apply, "应用", true, ui.id().with("device_apply"));
+    let save_clicked = primary(ui, p, save, "保存", ui.id().with("device_save"));
+    if let Some(err) = &dstate.error { widgets::text(p, pos2(cancel.left() - 12.0, save.center().y), Align2::RIGHT_CENTER, &widgets::elide(ui, err, &theme::regular(11.5), 320.0), theme::regular(11.5), ERROR); }
+    if save_clicked || apply_clicked {
+        if let Some(draft) = dstate.device_draft.clone() {
+            let mut probe = device.clone();
+            match draft.apply_to(&mut probe) {
+                Ok(()) => { dstate.error = None; return Some(DialogResult::SaveDevice(idx, draft)); }
+                Err(msg) => { dstate.error = Some(msg); }
+            }
+        }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alicat_core::model::MappingConfig;
+
+    fn base_device() -> DeviceConfig {
+        DeviceConfig { id: "ch4".into(), label: "旧名称".into(), unit_id: "A".into(), port_id: "bus1".into(), gas: "CH4".into(), unit: "SCCM".into(), full_scale: 500.0, max_setpoint: 500.0, ..DeviceConfig::default() }
+    }
+
+    #[test]
+    fn device_draft_validates_and_applies() {
+        let mut device = base_device();
+        let mut draft = DeviceDraft::from_device(&device);
+        assert_eq!(draft.label, "旧名称");
+        draft.label = "新名称".into();
+        draft.full_scale = "600".into();
+        draft.max_setpoint = "550".into();
+        draft.gas_check = false;
+        draft.role = "diluent".into();
+        draft.unit = "slpm".into();
+        draft.apply_to(&mut device).unwrap();
+        assert_eq!(device.label, "新名称");
+        assert_eq!(device.full_scale, 600.0);
+        assert_eq!(device.max_setpoint, 550.0);
+        assert!(!device.gas_check);
+        assert_eq!(device.role, "diluent");
+        assert_eq!(device.unit, "SLPM");
+        // invalid inputs are rejected without touching the device
+        let mut bad = draft.clone(); bad.full_scale = "abc".into();
+        assert!(bad.apply_to(&mut device).unwrap_err().contains("满量程"));
+        assert_eq!(device.full_scale, 600.0);
+        let mut bad = draft.clone(); bad.max_setpoint = "700".into();
+        assert!(bad.apply_to(&mut device).unwrap_err().contains("最大设定"));
+        let mut bad = draft.clone(); bad.label = "   ".into();
+        assert!(bad.apply_to(&mut device).unwrap_err().contains("显示名称"));
+        let mut bad = draft.clone(); bad.source_offset = "oops".into();
+        assert!(bad.apply_to(&mut device).unwrap_err().contains("换算偏移"));
+        let mut bad = draft.clone(); bad.unit_id = "ABC".into();
+        assert!(bad.apply_to(&mut device).unwrap_err().contains("Unit ID"));
+    }
+
+    #[test]
+    fn device_draft_applies_mapping_scale_and_blank_policy() {
+        let mut cfg = AppConfig::default();
+        cfg.excel.mappings.push(MappingConfig { device_id: "ch4".into(), column: "H".into(), scale: 1.0, offset: 0.0, blank: "error".into(), ..MappingConfig::default() });
+        let mut device = base_device();
+        let mut draft = DeviceDraft::from_device_with_cfg(&device, &cfg);
+        assert_eq!(draft.source_scale, "1.000000");
+        draft.source_scale = "2.5".into();
+        draft.source_offset = "-0.5".into();
+        draft.blank = "zero".into();
+        draft.apply_to(&mut device).unwrap();
+        draft.apply_mappings(&mut cfg, "ch4").unwrap();
+        assert_eq!(cfg.excel.mappings[0].scale, 2.5);
+        assert_eq!(cfg.excel.mappings[0].offset, -0.5);
+        assert_eq!(cfg.excel.mappings[0].blank, "zero");
+        let back = DeviceDraft::from_device_with_cfg(&device, &cfg);
+        assert_eq!(back.source_scale, "2.500000");
+        assert_eq!(back.blank, "zero");
+    }
+
+    #[test]
+    fn serial_draft_starts_from_configured_ports() {
+        let ports = vec![PortConfig { id: "bus1".into(), port: "COM3".into(), baud: 19200, protocol: "ascii".into(), ..PortConfig::default() }];
+        let draft = SerialDraft::from_ports(&ports);
+        assert_eq!(draft.rows.len(), 1);
+        assert_eq!(draft.rows[0].port, "COM3");
+        assert_eq!(draft.selected, None);
+    }
 }

@@ -465,6 +465,15 @@ impl UiState {
 
     pub fn applied_count(&self) -> usize { self.stats.as_ref().map(|s| s.applied_count()).unwrap_or(0) }
 
+    /// Replace the in-memory configuration and persist it (atomic save via core::config).
+    /// Returns the file written; on failure the previous configuration stays active.
+    pub fn apply_config_and_save(&mut self, new_cfg: AppConfig) -> Result<PathBuf, String> {
+        match alicat_core::config::save_config(&new_cfg, self.config_path_override.as_deref()) {
+            Ok(path) => { self.cfg = new_cfg; Ok(path) }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
     /// Real-hardware path (never used for demo): prepare the I/O daemon (persisting the
     /// config and restarting the daemon when its profile fingerprint changed), fall back
     /// to a direct serial engine when the daemon is unavailable or disabled.

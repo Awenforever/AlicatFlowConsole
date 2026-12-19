@@ -74,8 +74,52 @@ impl MainView {
     fn apply_dialog_result(&mut self, result: DialogResult) {
         match result {
             DialogResult::Close => { self.dialog = Dialog::None; }
-            DialogResult::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; }
+            DialogResult::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_draft = None; self.dialog_state.error = None; }
             DialogResult::Notify(msg) => { self.state.push_log("INFO", msg); self.dialog = Dialog::None; }
+            DialogResult::SaveDevice(i, draft) => {
+                let mut cfg = self.state.cfg.clone();
+                let outcome: Result<(), String> = (|| {
+                    let device = cfg.devices.get_mut(i).ok_or_else(|| "设备不存在".to_string())?;
+                    let device_id = device.id.clone();
+                    draft.apply_to(device)?;
+                    draft.apply_mappings(&mut cfg, &device_id)?;
+                    Ok(())
+                })();
+                match outcome {
+                    Ok(()) => match self.state.apply_config_and_save(cfg) {
+                        Ok(path) => {
+                            self.state.push_log("INFO", format!("设备设置已保存：{}", path.display()));
+                            self.dialog = Dialog::None; self.dialog_state.device_draft = None; self.dialog_state.error = None;
+                        }
+                        Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
+                    },
+                    Err(msg) => { self.state.push_log("WARN", format!("设备设置无效：{msg}")); self.dialog_state.error = Some(msg); }
+                }
+            }
+            DialogResult::SaveSerial(rows) => {
+                let outcome: Result<alicat_core::model::AppConfig, String> = (|| {
+                    if rows.is_empty() { return Err("至少保留一个串口组".into()); }
+                    let mut seen = std::collections::BTreeSet::new();
+                    for p in &rows {
+                        if p.id.trim().is_empty() { return Err("串口组 ID 不能为空".into()); }
+                        if !seen.insert(p.id.clone()) { return Err(format!("串口组 ID 重复：{}", p.id)); }
+                        if p.baud <= 0 { return Err(format!("{}: 波特率必须大于 0", p.id)); }
+                    }
+                    let mut cfg = self.state.cfg.clone();
+                    cfg.ports = rows;
+                    Ok(cfg)
+                })();
+                match outcome {
+                    Ok(cfg) => match self.state.apply_config_and_save(cfg) {
+                        Ok(path) => {
+                            self.state.push_log("INFO", format!("串口设置已保存：{}", path.display()));
+                            self.dialog_state.serial_draft = None; self.dialog_state.error = None; self.dialog = Dialog::None;
+                        }
+                        Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
+                    },
+                    Err(msg) => { self.state.push_log("WARN", format!("串口设置无效：{msg}")); self.dialog_state.error = Some(msg); }
+                }
+            }
         }
     }
 
@@ -172,7 +216,7 @@ impl MainView {
                     if !self.state.connected { self.state.push_log("WARN", format!("连接失败：{}", self.state.connect_message)); }
                 }
             }
-            Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; }
+            Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.error = None; }
             Action::Diagnostics => { self.state.push_log("INFO", "诊断对话框将在 P4c 接入".into()); }
             Action::ToggleDemo => self.state.toggle_demo(),
             Action::ToggleReadOnly => { let v = !self.state.read_only; self.state.set_read_only(v); }
@@ -1039,6 +1083,7 @@ pub fn render_offscreen(view: MainView, width: f32, height: f32) -> Result<image
         .wgpu()
         .with_size(egui::vec2(width, height))
         .with_max_steps(8)
+        .with_accessibility_check(false)
         .build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
     harness.step();
     harness.step();

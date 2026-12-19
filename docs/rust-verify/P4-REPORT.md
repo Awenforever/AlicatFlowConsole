@@ -194,3 +194,36 @@
 5. 启动前 daemon prepare 的日志只到 stderr（未进窗口日志）；其失败回退窗口直连由后续 `connect_real` 再执行。
 6. 仍未做：对话框字段编辑/配置写回、扫描/诊断/文件选择对话框、工作表侧栏、流动/告警卡片、网格多尺寸矩阵、日志滚动拖拽、高 DPI 125%/150%、启动闪屏。
 
+
+---
+
+## P4d（第二段）：对话框字段编辑与配置写回
+
+### 新增/改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-app/src/ui/dialogs.rs | 新增 `DeviceDraft`（显示名称/Unit ID/串口组/实验角色/期望气体/单位/满量程/最大设定/管径/气体校验/换算比例/换算偏移/空值策略）：`from_device`、`from_device_with_cfg`（带出首个映射的 scale/offset/blank）、`apply_to(&mut DeviceConfig) -> Result<(), String>`（校验：显示名称非空、Unit ID 非空且 ≤2 字符、期望气体非空、单位非空、满量程/最大设定/管径/比例/偏移为有限数字且非负、最大设定 ≤ 满量程；全部校验通过才修改设备）、`apply_mappings(&mut AppConfig, device_id)`（写回该设备所有映射的 scale/offset/blank）；新增 `SerialDraft { rows, selected }` + `from_ports`；`text_input` 辅助（自绘圆角框 + 内嵌透明无边框 egui TextEdit，数字字段过滤非数字字符）；`DialogResult` 增加 `SaveDevice(usize, DeviceDraft)`、`SaveSerial(Vec<PortConfig>)`，整体 Clone；`DialogState` 增加 `device_draft/device_draft_for/serial_draft/error`；**设备设置**：打开/切换设备页自动载入草稿；身份（显示名称、Unit ID、串口组为 TextEdit，实验角色点击循环 燃料→稀释剂→伴流→未知）、测量（期望气体/单位 TextEdit、满量程/最大设定/管径数字 TextEdit）、数据来源（比例/偏移数字 TextEdit、空值策略点击循环 报错并阻止应用→按 0 处理→沿用上一值）、应用前校验仪表回读勾选可切换；保存/应用先本地校验（错误显示在底部红字，不发出保存）；**全局设置·串口页**：COM 口/波特率 TextEdit、协议下拉点击 ASCII↔MODBUS、点击行选中高亮、添加串口组（生成唯一 busN）、删除选中（至少留 1 个）、用作选中串口的 COM（取首个检测到的系统串口）、刷新按钮重绘；保存/应用发出 SaveSerial 由 MainView 校验（非空 ID、不重复、波特率 >0、至少一组） |
+| alicat-app/src/ui/state.rs | 新增 `apply_config_and_save(&mut self, new_cfg: AppConfig) -> Result<PathBuf, String>`：调用 `core::config::save_config`（原子写，路径优先 `config_path_override` 否则活动配置路径），成功才替换内存 `cfg`，失败保持旧配置并返回错误文本 |
+| alicat-app/src/ui/main_view.rs | `apply_dialog_result` 处理 `SaveDevice`（应用设备字段 + 映射，调用 `apply_config_and_save`，成功日志“设备设置已保存：<path>”并关闭对话框/清草稿；失败 ERROR 日志 + 对话框红字）、`SaveSerial`（校验并写回 `cfg.ports`，成功日志“串口设置已保存：<path>”并关闭）、打开设置/设备对话框时重置草稿与错误；渲染离屏 harness 增加 `with_accessibility_check(false)`（新增 TextEdit 无无障碍名） |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，126 passed**（app bin **19**：原 15 + dialogs 单测 3 + config 保存回读 1；cli 13；core lib 27；其余同前）
+- 新增测试：
+  - `device_draft_validates_and_applies`：草稿修改 label/full_scale/max_setpoint/gas_check/role/unit → apply_to 后设备字段正确（unit 大写化）；非法满量程、最大设定>满量程、空白显示名称、非数字偏移、过长的 Unit ID 均返回 Err 且设备保持先前值
+  - `device_draft_applies_mapping_scale_and_blank_policy`：from_device_with_cfg 带出映射 1.000000/error；改为 2.5/-0.5/zero 写回后映射字段正确，再次 from_device_with_cfg 读回 2.500000/zero
+  - `serial_draft_starts_from_configured_ports`：SerialDraft 从 cfg.ports 建立（bus1/COM3/19200/ascii）
+  - `config_edit_saves_and_reloads`：UiState::apply_config_and_save 写临时配置文件（设备名、满量程、串口波特率改动）→ `load_config` 回读字段一致、设备数 4、内存 cfg 已更新
+- 刷新对话框快照 docs/rust-verify/ui/dialog_device.png（字段呈真实 TextEdit 渲染，版式与参考一致）、dialog_settings.png
+- 修复过程中问题：① 新增 TextEdit 触发 egui_kittest 默认无障碍检查（“widgets lack accessible name”）→ 离屏 harness 设 with_accessibility_check(false)；② 角色按钮里 “▾” 字形缺失导致渲染 panic → 改为自绘 ChevronDown 图标；③ 草稿单测夹具缺 unit_id 补齐
+
+### 已知差异与限制（P4d 第二段）
+
+1. 设置对话框只有“串口”页可编辑；Excel/安全/显示/运行 仍为只读键值展示，点保存提示“当前标签页为只读展示…”。
+2. 设备设置的“数据来源·来源列/空值策略”中来源列仍为静态“未加载 Excel”下拉外观；比例/偏移/空值策略会写回该设备首个匹配映射（若配置中无映射则仅保留在草稿，不上报错误）。
+3. 添加/删除设备、添加/删除串口组时不会联动修复引用（删除串口组后设备 port_id 可能指向已不存在的组）；保存校验仅检查串口组 ID 唯一/非空/波特率>0；串口协议仅 ASCII/MODBUS 两态循环。
+4. 字段校验错误显示在对话框底部红字（单行省略）；应用/保存均关闭对话框并落盘（“应用”不保留窗口）。
+5. 修改配置后不会自动重启守护进程/重连（配置指纹变化的重启将在下次连接或下次启动时由 prepare_daemon_for_connect 处理）。
+6. 仍未做：扫描/诊断/文件选择对话框、工作表侧栏、流动/告警态卡片、网格多尺寸矩阵、日志滚动拖拽、高 DPI、闪屏、--hover-verify 等。
+
