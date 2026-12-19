@@ -86,7 +86,7 @@
 | G15 | 扫描设备对话框（扫描中/完成/空/失败） | `ui/dialogs.py` | **待补拍**（真桌面 ustc-mw/valentines，经授权只读） | `ui::dialogs` / P4 | 待补参考 |
 | G16 | 诊断/紧凑诊断/关于/文件选择/工作表侧栏/提示条四 tone/模态遮罩 | `ui/compact_diagnostics.py`、`diagnostics_dialog.py`、`file_dialog.py`、`sheet_rail.py`、`components.py` | **待补拍**（离屏或真桌面） | `ui` / P4 | 部分（P4b 关于对话框；P5c 第三段 诊断对话框（720×600：结果计数、错误/警告/提示胶囊、严重级色条卡片、标题/详情/fix_hint、最多显示 8 条、关闭；ui_dialog_diagnostics.png；诊断修复按钮已接动作；内联错误红字已绘制）；P5c 第五段：打开 Excel 使用 rfd 原生 Windows 文件选择器；扫描/其他文件选择/工作表侧栏/提示条/模态遮罩仍待） |
 | G17 | 悬停/按下/选中/禁用/拖拽排序/面板宽度自适应临界/工具提示 | `ui/view_state.py`、`card_board.py`、`drag_handle.py` | 部分见 `docs/goldens/*`；其余 **待补拍** | `ui` / P4 | 部分（P4d：模态遮罩拦截底层点击、Esc/红点关闭；对话框标签页/帮助专题/设备页/字段编辑/下拉循环/勾选、筛选下拉循环、设备搜索 TextEdit 均为真实交互；拖拽排序/工具提示/高 DPI 未做） |
-| G18 | 高 DPI 125%/150% | Qt 自动缩放 + 令牌 | **待补拍**（真桌面改缩放或按 `ui_scale` 设置） | `ui` / P4 | 待补参考 |
+| G18 | 高 DPI 125%/150% | Qt 自动缩放 + 令牌 | **待补拍**（真桌面改缩放或按 `ui_scale` 设置） | `ui` / P4 | 部分（P5c 第七段：--ui-scale 与 ctx.set_zoom_factor；1.25/1.5 离屏快照 ui/main_hidpi_125.png（1750×1075）、main_hidpi_150.png（2100×1290）；真桌面 DPI 未验证） |
 | G19 | 安装器向导三页（欢迎/进度/完成）与卸载器界面 | `installer/ui.py`、`chrome.py` | 历史证据见 `docs/evidence/` 与 `docs/INSTALLER.md`；**待补 P5 专用对照图** | `setup` / P5 | 部分（P5a/P5b：安装/卸载核心逻辑 + 静默 CLI + egui 向导——欢迎页（品牌 hero/安装位置可编辑/更改/快捷方式勾选/取消·安装）、进度页（标题/步骤文字/300×6 进度条）、完成页（蓝色星标/一切就绪/立即启动勾选/完成）、卸载确认页（确认文案/数据目录勾选/取消·卸载）；4 张离屏 wgpu 快照与流程测试；真实副作用执行与真实桌面对照仍待后续（P5c 第六段：Shell Folders 注册表解析已加——Desktop/Programs/Common Programs，重定向桌面生效）） |
 
 ## H. CLI 与诊断模式（输出契约）
