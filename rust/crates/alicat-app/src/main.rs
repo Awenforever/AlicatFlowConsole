@@ -737,8 +737,8 @@ fn main() {
     } else if args.scan {
         scan_hardware(args.config.as_deref(), args.output.as_deref())
     } else if args.daemon {
-        println!("alicatd skeleton {} (daemon loop lands in P3)", alicat_core::APP_VERSION);
-        0
+        let port = if args.daemon_port > 0 { args.daemon_port as u16 } else { alicat_core::daemon::DEFAULT_PORT };
+        alicat_core::daemon::main_loop(args.config.as_deref().map(Path::new), args.demo, args.read_only, port, 200)
     } else if args.self_test {
         self_test_mode(args.config.as_deref(), args.excel.as_deref(), args.output.as_deref())
     } else if args.probe_hardware {

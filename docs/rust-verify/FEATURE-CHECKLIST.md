@@ -59,10 +59,10 @@
 
 | # | 行为 | Python 参考 | 对应测试 | Rust 落点/阶段 | 状态 |
 |---|---|---|---|---|---|
-| F1 | `--daemon` 进程：控制端口 8766 / RPC 8767、poll loop、hello/ping/state/set/zero_all/hold_all/stop | `daemon.py`、`daemon_client.py` | `test_daemon`、`test_daemon_client`、`test_daemon_ping`、`test_control_port` | `core::daemon` / P3 | 待移植 |
-| F2 | `ensure_daemon/stop_daemon/restart_daemon`、`--config`/`--daemon-port` 传参、`_daemon_command`、可达缓存 | `daemon_boot.py` | `test_daemon_boot`、`test_daemon_argv`、`test_daemon_reach` | `core::daemon_boot` / P3 | 待移植 |
-| F3 | 配置指纹变化才重启；持久化先于重启；失败回退直连串口 | `main_window._prepare_daemon_for_connect`、`daemon_boot` | `test_scan_apply_refresh`、`test_daemon_profile` | `core::daemon_boot` + `ui/state` / P3 | 待移植 |
-| F4 | RPC 连接集合跟踪：健康探测连接开合不得误触发 safe-stop；客户端断开/静默按 `crash_policy` 安全停止；`_rpc_busy` 与轮询互斥 | `daemon.py` | `test_daemon`、`test_scan_apply_refresh（探测用例）` | `core::daemon` / P3 | 待移植 |
+| F1 | `--daemon` 进程：控制端口 8766 / RPC 8767、poll loop、hello/ping/state/set/zero_all/hold_all/stop | `daemon.py`、`daemon_client.py` | `test_daemon`、`test_daemon_client`、`test_daemon_ping`、`test_control_port` | `core::daemon` / P3 | 已移植（P3：IoDaemon 控制端口 + JSON RPC + poll loop + hello/ping/state/set/zero_all/hold_all/stop；DaemonEngine 客户端；--daemon CLI 真实进程测试） |
+| F2 | `ensure_daemon/stop_daemon/restart_daemon`、`--config`/`--daemon-port` 传参、`_daemon_command`、可达缓存 | `daemon_boot.py` | `test_daemon_boot`、`test_daemon_argv`、`test_daemon_reach` | `core::daemon_boot` / P3 | 已移植（P3：ensure_daemon/stop_daemon/restart_daemon/daemon_command/daemon_reachable(_cached)/config_fingerprint；可达路径与命令断言已测） |
+| F3 | 配置指纹变化才重启；持久化先于重启；失败回退直连串口 | `main_window._prepare_daemon_for_connect`、`daemon_boot` | `test_scan_apply_refresh`、`test_daemon_profile` | `core::daemon_boot` + `ui/state` / P3 | 部分（P3：config_fingerprint + restart_daemon 已移植；窗口侧“先落盘再重启/失败回退直连”接线在 P4 UI） |
+| F4 | RPC 连接集合跟踪：健康探测连接开合不得误触发 safe-stop；客户端断开/静默按 `crash_policy` 安全停止；`_rpc_busy` 与轮询互斥 | `daemon.py` | `test_daemon`、`test_scan_apply_refresh（探测用例）` | `core::daemon` / P3 | 已移植（P3：rpc_conns 连接集合、探测不误触发 safe-stop、断开/静默 safe-stop、keep/zero 策略、read_only 跳过、_rpc_busy 互斥均有测试） |
 | F5 | 演示模式模拟器与异常注入（`ALICAT_SIM_ANOMALY`）、演示配置 4 台设备 | `simulator.py`、`demo_profile.py` | `test_simulator_unit`、`test_flowing_rule`（部分） | `core::simulator` / P1–P2 | 已移植（P2a：SimulatorBus/FakeDevice；ALICAT_SIM_ANOMALY 环境读取在 worker P2b；demo_profile 在 P4） |
 
 ## G. 界面（视觉清单，对应 `docs/rust-ref/` 截图）

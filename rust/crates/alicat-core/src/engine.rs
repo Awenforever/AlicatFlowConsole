@@ -17,7 +17,7 @@ pub const PRESSURE_CONTROL: [&str; 6] = [
     "second_abs_pressure", "second_gauge_pressure", "second_diff_pressure",
 ];
 
-pub type LogCallback = Box<dyn FnMut(&str, &str)>;
+pub type LogCallback = Box<dyn FnMut(&str, &str) + Send>;
 
 fn now_ts() -> String { Local::now().format("%Y-%m-%dT%H:%M:%S").to_string() }
 

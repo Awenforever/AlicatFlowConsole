@@ -19,7 +19,7 @@ pub struct InfoRead {
     pub errors: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScanRow {
     pub port_id: String,
     pub port: String,
@@ -352,7 +352,7 @@ impl AlicatBus {
 }
 
 /// Engine-facing bus interface: implemented by AlicatBus (real serial) and SimulatorBus.
-pub trait FlowBus {
+pub trait FlowBus: Send {
     fn connect(&mut self) -> CoreResult<()>;
     fn disconnect(&mut self);
     fn poll_device(&mut self, device: &DeviceConfig) -> CoreResult<Frame>;

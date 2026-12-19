@@ -10,14 +10,70 @@ fn tmp_file(tag: &str) -> PathBuf {
     std::env::temp_dir().join(format!("alicat-cli-{}-{}-{}.json", tag, std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()))
 }
 
+struct ChildGuard(std::process::Child);
+impl Drop for ChildGuard {
+    fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+}
+
 #[test]
-fn version_and_daemon_stub() {
+fn version_flag() {
     let out = Command::new(bin()).arg("--version").output().unwrap();
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("0.4.0"));
-    let out = Command::new(bin()).arg("--daemon").output().unwrap();
-    assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("alicatd skeleton 0.4.0"));
+}
+
+#[test]
+fn daemon_cli_starts_answers_rpc_and_shuts_down() {
+    use std::io::{BufRead, BufReader};
+    // find a free main port whose rpc port (main+1) is also free
+    let mut chosen: Option<u16> = None;
+    for _ in 0..20 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = l.local_addr().unwrap().port();
+        drop(l);
+        if p < 65000 {
+            if let Ok(l2) = std::net::TcpListener::bind(("127.0.0.1", p + 1)) {
+                drop(l2);
+                chosen = Some(p);
+                break;
+            }
+        }
+    }
+    let port = chosen.expect("no free port pair");
+    let cfg = reference_config("config.example.json");
+    let home = std::env::temp_dir().join(format!("alicat-cli-daemonhome-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&home).unwrap();
+    let mut child = Command::new(bin()).env("ALICAT_FLOW_CONSOLE_HOME", &home).args([
+        "--daemon", "--demo", "--daemon-port", &port.to_string(), "--config", cfg.to_str().unwrap(),
+    ]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    let mut child = ChildGuard(child);
+    let stdout = child.0.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert!(line.starts_with(&format!("alicatd listening on 127.0.0.1:{port} (rpc ")), "{line}");
+    let rpc_text = line.split("(rpc ").nth(1).unwrap();
+    let rpc_port: u16 = rpc_text.trim().trim_end_matches(')').trim().parse().unwrap();
+    assert!(rpc_port > 0, "daemon must report its rpc port");
+    let request = serde_json::json!({"method": "connect", "args": [], "kwargs": {}});
+    let reply = alicat_core::daemon_boot::rpc_call("127.0.0.1", rpc_port, &request, 10.0).unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["result"]["connected"], true, "{reply}");
+    assert_eq!(reply["result"]["message"], "已连接 4/4 台设备。");
+    let request = serde_json::json!({"method": "shutdown", "args": [], "kwargs": {}});
+    let reply = alicat_core::daemon_boot::rpc_call("127.0.0.1", rpc_port, &request, 5.0).unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut status = None;
+    while std::time::Instant::now() < deadline {
+        if let Some(s) = child.0.try_wait().unwrap() { status = Some(s); break; }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if status.is_none() { let _ = child.0.kill(); let _ = child.0.wait(); }
+    let status = status.expect("daemon did not exit after shutdown");
+    assert!(status.success(), "daemon exit status: {status}");
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]

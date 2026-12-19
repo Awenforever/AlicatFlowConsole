@@ -4,7 +4,7 @@
 use crate::model::DeviceSnapshot;
 use std::collections::{BTreeMap, VecDeque};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Sample {
     pub t: f64,
     pub mass_flow: Option<f64>,
