@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -285,4 +285,38 @@
 2. 闪屏进度为按时间的阶段模拟（0–100% 映射 + 四段文字），不反映实际的 daemon 启动/资源加载步骤（Python 的 `set_progress` 由真实预加载流程驱动）；闪屏期间不处理任何操作/事件（直接提前返回），但窗口可拖动/关闭由系统标题栏区域处理（无边框窗口下闪屏期间未响应拖动）。
 3. 仅在离屏快照验证外观；未在真实桌面弹出窗口观察真实 1.3 秒闪屏与主界面切换；无参考截图对比（参考仓库无 splash 截图）。
 4. 启动时长固定 1300ms（未做配置项）；`--snapshot` 不启用闪屏。
+
+
+---
+
+## P5c（第九段）：ModbusBus（modbus_bus.py → core::modbus_bus，FlowBus 实现）
+
+### 新增/改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-core/src/modbus_bus.rs（新增 ~620 行含测试） | `ModbusTransport` trait（exchange/close）；`RtuSerialTransport::open(port_cfg, timeout_s)`（resolve_port_name → serialport 8N1、Given timeout；exchange：清输入缓冲 → 写帧 → flush → 读 3 字节头（不足→“应答超时（头部不足）：hex”），按 header[1]&0x80→余 2 字节、0x03→header[2]+2、否则 5 字节）；`ModbusBus`（cfg/read_only/port_errors/last_write_note/factory/tick/retry_delay/transports/types）：`new`、`with_factory`（测试/仿真注入传输）、`set_tick/set_retry_delay`；常量 REG_SETPOINT 1009、REG_GAS 1199、REG_STATUS 1200、REG_READINGS 1202、READING_COUNT 20、REG_READING_INFO 1399、READING_INFO_STRIDE 12、REG_CMD_ID 1001、REG_CMD_ARG 1003、REG_FW_MAJOR 1089…REG_SERIAL 1093、STAT_*（质量 5/体积 4/绝压 2/表压 6/差压 7/温度 3）、CMD_TARE 4、CMD_HOLD_VALVE 6；`connect`（所有启用设备建传输，首个错误返回）、`disconnect`、`set_read_only`、`slave_address`（显式 slave_address 非 0 取其低 8 位，否则 1）；`read`/`write`（2 次尝试，中间 sleep retry_delay 120ms；错误用 CoreError::Protocol 中文文案：设备未绑定串口/打开串口失败/…）；`reading_types_span`（读 1399 与 1519 两块各 120 寄存器取每 10 项首寄存器为该组类型，按设备 id 缓存）；`poll_device`（读数 40 寄存器→20 个 FloatPair；设定 1009 两寄存器；按类型索引 pressure/temp/vol/mass（不存在或非有限→None），numeric=[p or 0,t or 0,v or 0,m or 0,sp or 0]，setpoint_index=4；状态 1200 两寄存器合并 u32，位 16→MOV、64→POV、256→HLD、512→ERR；raw=“modbus p t v m sp” 各 {:.3} 或空字符串）；`set_setpoint`（只读拒绝“只读模式：拒绝写设备”；FloatPair::from_value(value as f32) 写两寄存器；last_write_note=“modbus setpoint {:.4g 近似}”；返回 poll 帧）；`command`（只读检查；写 4 寄存器 id hi/lo、arg hi/lo；循环读 8 寄存器：current_id/status/result，current_id≠id 或 status==1 则 sleep tick 重试直到超时→“命令 {id} 超时未完成”；status≠0→“命令 {id} 失败：状态 {status}”；返回 result）；`hold_closed/cancel_hold`（command 6 参数 1/0 → poll）；`tare_device`（只读检查；write(999,[4,1])；sleep 500ms；15s 内每 500ms 读 1200 两寄存器，全 0→“tare ok”，超时→“调零 15 s 内未结束（寄存器 1201–1202 一直为运行中）”）；`set_gas`→Err“Modbus 下的改气体命令尚未实现（避免误写 EEPROM）”；`set_units`→Err“设备不支持写单位：所有机型都没有单位写入命令；软件里的单位只是显示/换算，下发值始终按设备单位换算。”；`detect_setpoint_dialect`→“text”；`read_info`（1089 起 4 寄存器→firmware “{major}v{minor:02}”；serial 1093 两寄存器→十进制字符串；supported/errors 键 firmware/serial）；`read_manufacturer/read_data_table`→空；`scan`（仅 protocol 忽略大小写等于 modbus 的端口；slave 1..=26 对应 unit_id A–Z；读 1089 4 寄存器成功→ScanRow{port_id, port, unit_id, raw:“modbus 2v07”}）；`FlowBus for ModbusBus`（全部方法委托，take_write_note 取后清空，port_errors 克隆，scan，as_any_mut） |
+| alicat-core/src/lib.rs | 暴露 modbus_bus |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，164 passed**（core lib 49：原 43 + modbus_bus 6；app bin 24、cli 13、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3 + installer 6 + wizard 2）
+- 内存从站（实现 ModbusTransport，处理 FC03/FC10/异常/CRC/unit 过滤与 tare 忙位模拟）6 个单测：
+  1. `polls_readings_setpoint_and_status_bits_into_a_frame`：读数 12.5/24.0/100.0/50.0 + 设定 25.0 → numeric 顺序正确、setpoint_index=4、setpoint()=25、mass_flow()=50、status=[MOV,HLD]、raw=“modbus 12.500 24.000 100.000 50.000 25.000”、unit_id/gas 透传
+  2. `set_setpoint_writes_float_registers_updates_note_and_obeys_read_only`：写 30.0 后寄存器 1009/1010 等于 FloatPair(30.0)，帧 setpoint=30，last_write_note=“modbus setpoint 30”，take_write_note 清空；只读后 set_setpoint/command/tare 被拒且无新写入
+  3. `commands_hold_cancel_shut_and_unsupported_writes`：hold_closed 写 REG_CMD_ID [0,6,0,1]；cancel_hold [0,6,0,0]；shut_device 后 setpoint=0 且最后命令 [0,6,0,1]；set_gas/set_units 报错文案；dialect “text”
+  4. `command_reports_failure_status_and_timeout`：状态 3 → “命令 7 失败：状态 3” 且写入值 [0,7,0,2]；状态 1（busy）→ 轮询至超时 “命令 9 超时未完成”
+  5. `tare_writes_the_legacy_two_register_command_and_waits_for_idle`：首写地址 999 值 [4,1]，观察到忙位（1,0）后转为空闲 → “tare ok”，耗时 ≥450ms
+  6. `read_info_and_scan_cover_modbus_ports_only`：firmware “2v07”、supported firmware/serial=true、control=“1193046”（序列号 0x00123456）；scan 仅返回 modbus 端口 bus1 行（unit_id A、raw “modbus 2v07”），ascii 端口跳过、从站不响应时空列表
+
+### 已知差异与限制（P5c 第九段）
+
+1. **未接线**：Engine、窗口 UI、守护进程均未选择 ModbusBus（Rust 引擎目前仅用 AlicatBus / SimulatorBus）；`--modbus-probe/--modbus-tare-check/--modbus-hold-check/--modbus-setpoint-check` CLI 仍返回“计划在 P5”rc=2；真实 Modbus 串口设备未测试。
+2. `InfoRead` 没有 `serial` 字段：`read_info` 将十进制序列号写入 `control` 并设 `supported["serial"]=true`（Python 字典返回独立 `"serial"` 键）；其它 InfoRead 字段为空/默认。
+3. `CoreError::Protocol` 无独立错误码字段：`command` 失败仅文本含状态码（Python ModbusError.code 保留 status）；`RtuSerialTransport` 未接 raw_logger 原始帧日志（Python 传 raw_logger 给 transport）；没有 `raw_logger` 参数。
+4. `last_write_note` 的 `{:.4g}` 用自定义 `format_g4` 近似（常规范围内整数位+小数位截到 4 位有效数字并去尾零；极端量级用 `{:.3e}`），与 Python 格式在边界值上可能不同（已在测试覆盖 30 → “30”）。
+5. `command` 超时/忙轮询时序：使用 `Instant` + `tick`（默认 20ms，测试可调），未像 Python 那样每次轮询后都先 sleep（Python 先 sleep 再读；行为等价仅时序差异）；`Err(Protocol)` 文案与 Python 一致；`set_units` 在 Rust 的 FlowBus 返回 `Err`（Python 抛 ModbusError）。
+6. `tare_device` 固定先 sleep 500ms、之后每 500ms 轮询、15s 超时（与 Python 相同）；测试耗时约 0.5–1s；未在真实设备验证。
+7. `RtuSerialTransport`：超时时间只用于 serialport 读超时（构造时设置）；ex㏄hange 中暂未在写后清输入以外的额外流控/刷新；按 Python 读取头 3 字节再按功能码补读；半双工/转换器时延等真机问题未测。
+8. `scan` 的探针 DeviceConfig 固定 id/label “probe”、gas 空、slave_address=index（与 Python 相同）；只对 protocol 为 `modbus` 的端口扫描；端口工厂只在首个探针前创建一次（同 Python 的 `_factory` 缓存逻辑简化）。
 

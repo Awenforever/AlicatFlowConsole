@@ -25,6 +25,7 @@ pub mod linkcheck;
 pub mod linkwatch;
 pub mod memory;
 pub mod modbus;
+pub mod modbus_bus;
 pub mod protocol;
 pub mod session;
 pub mod simulator;
