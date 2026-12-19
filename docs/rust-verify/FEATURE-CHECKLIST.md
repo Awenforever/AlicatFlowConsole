@@ -43,8 +43,8 @@
 | D4 | 安全门：满量程未确认禁写、非有限/负值/超量程拒绝、只读拒绝、`shut_device` 归零+`hold_closed`、`crash_policy=zero|keep`、设定值有限性 | `bus.py`、`engine.py`、`daemon.py` | `test_write_guard`、`test_crash_safety`、`test_scan_apply_refresh` | `core::bus/engine/daemon` / P2–P3 | 已移植（P2a：WriteGuard/只读/归零+HC/安全锁；daemon crash_policy 待 P3） |
 | D5 | 卡片手动设定与精度（步进器、范围、单位、确认） | `ui/device_card.py`、`engine.py` | `test_precision`、`test_selection_and_hover` | `ui` / P4 | 部分（P2a：Engine::manual_setpoint 精度/守卫已移植；卡片 UI 在 P4） |
 | D6 | 卡片趋势（60 s 窗口、触发条件、sparkline 绘制）与流缓冲 | `stream_buffer.py`、`ui/trend.py` | `test_stream_buffer`、`test_sparkline_trigger`、`test_streaming` | `core::stream_buffer` + `ui` / P2+P4 | 部分（P2a：StreamBuffer 已移植并测试；趋势绘制 UI 在 P4） |
-| D7 | 链路看门狗与判定（真实掉线→恢复才算 recovered；各边沿原子落盘） | `linkcheck.py`、`linkwatch.py`、`dev_watch.py` | `test_link_health`、`test_link_watch_verdict`、`test_stream_probe` | `core::link` / P2 | 部分（P2b：LinkWatchdog 已移植；linkcheck/stream-probe/watch 边沿落盘待 P2c） |
-| D8 | 诊断：端口占用/权限/缓存、设备诊断项与建议、内存/资源信息 | `diagnostics.py`、`portinfo.py`、`control_port.py` | `test_diagnostics`、`test_control_port`、`test_memory` | `core::diagnostics` / P2+P5 | 待移植 |
+| D7 | 链路看门狗与判定（真实掉线→恢复才算 recovered；各边沿原子落盘） | `linkcheck.py`、`linkwatch.py`、`dev_watch.py` | `test_link_health`、`test_link_watch_verdict`、`test_stream_probe` | `core::link` / P2 | 已移植（P2c：LinkWatchdog + linkcheck + link_verdict + stream_probe 已移植；无端口/缺端口路径已测；真机拔插验证属授权项） |
+| D8 | 诊断：端口占用/权限/缓存、设备诊断项与建议、内存/资源信息 | `diagnostics.py`、`portinfo.py`、`control_port.py` | `test_diagnostics`、`test_control_port`、`test_memory` | `core::diagnostics` / P2+P5 | 未移植（diagnostics.py/control_port.py/memory.py 留在 P4–P5；portinfo 已在 P1） |
 
 ## E. 会话、日志与统计
 
@@ -98,7 +98,7 @@
 | `--scan` | `app.py` | `test_cli_modes`；真机只读验证另行授权 | `app::cli` / P1 | 已移植（P1；invictus 本地只读运行 rc=2/0 台响应；ustc-mw 真机待授权） |
 | `--probe-hardware`（含 `--probe-json` 等） | `probe_hardware` | 历史真机 JSON 见 `docs/evidence/` | `app::cli` / P2 | 已移植（P2a；只读 Engine+AlicatBus，--demo 可测试模拟器；真机待授权运行） |
 | `--self-test`（不接硬件） | `self_test` | `test_cli_modes` | `app::cli` / P2 | 已移植（P2b：模拟器端到端 + Excel 加载；无 Excel 输出与 Python 参考逐字段一致；带 Excel 时 excel_conditions=318/sheets=6/errors=0 与参考一致） |
-| `--setpoint-check` / `--residual-check` / `--stream-probe` / `--link-watch` / `--link-check-live` | `cli_diagnostics.py`、`linkcheck.py` | `test_link_watch_verdict`、`test_stream_probe` 等 | `app::cli` / P2 | 待移植（真机写入仅授权时） |
+| `--setpoint-check` / `--residual-check` / `--stream-probe` / `--link-watch` / `--link-check-live` | `cli_diagnostics.py`、`linkcheck.py` | `test_link_watch_verdict`、`test_stream_probe` 等 | `app::cli` / P2 | 已移植（P2c：--setpoint-check/--residual-check/--link-watch/--link-check/--link-check-live/--stream-probe 均已实现并接入；无硬件路径有 CLI 测试；真机写入类（写零/tare/气体/stream）只实现、真机须当窗授权；Modbus 类在 P5） |
 | `--hover-verify` / `--screenshot` / `--ui-smoke` / 其余 UI 诊断 | `app.py`、`ui` | 旧验收脚本引用 | `app::cli + `tools/rust` / P4–P5 | 待移植 |
 
 > CLI 样例的可再生方式：见 `docs/rust-ref/README.md`「CLI 样例」；Rust 侧 P1/P2/P5 用同名模式对照字段名与结构（键顺序不重要）。

@@ -85,3 +85,36 @@
 - stream_probe.rs 与 --stream-probe；bench_check 的 --setpoint-check / --residual-check（真机写入类：只实现、默认不执行）
 - memory.rs（可选随 P4）
 
+
+---
+
+## 第三部分（P2c）：链路体检、链路监视、流探针、setpoint/residual 检查 —— P2 收口
+
+### 新增
+
+| 位置 | 内容 |
+|---|---|
+| alicat-core/src/linkcheck.rs（~230 行） | `hex_bytes`、`PortReport`（answered/responded/verdict/verdict_text）、`adapter_label`、`check_link`（直接打开串口：DTR/RTS、被动监听、唤醒、逐 Unit 两次尝试轮询；或复用已有 live transport 并标记 not_on_this_port）、`link_check(cfg, live)` 输出 JSON 载荷 |
+| alicat-core/src/linkwatch.rs（追加） | `link_verdict(events)`：只有「先在线→离线→再次在线」的设备才算 recovered（同 Python 修复语义） |
+| alicat-core/src/stream_probe.rs（~170 行） | `probe_unit`（基线轮询 → `<id>@=@` → 读流 1.2s → 检查是否仍答自己地址 → `@@=<id>` 恢复并验证；异常路径必尝试恢复，恢复失败重试一次 10 次轮询）、`run_stream_probe(config, only)`（输出 stream-probe.json，全恢复返回 0 否则 3） |
+| alicat-app/src/main.rs（追加 ~290 行） | `link_check_mode`、`link_check_live_mode`（复用 live transport）、`link_watch_mode`（每边沿原子持久化 + verdict + 重新打开最多 3 次）、`setpoint_check_mode`（逐台写回当前 setpoint + 重连 3 轮）、`residual_check_mode`（dialect/归零 tare/气体写回恢复，H2-only 跳过 tare）、`stream_probe_mode`；对应 6 个参数开关从“计划阶段”改为真实实现 |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，88 passed**：
+  - cli_tests 10（新增 3）：`--link-check`（config.example.json 空端口 → 退出码 1，JSON 字段 app/mode/units=[A,B,C,D]/ports[0].opened=false/verdict=串口打不开/error 含端口定位失败/config）；`--link-watch --watch-seconds 0`（退出码 2，finished=true，ok=false，recovered=[]，ended 存在）；`--stream-probe` 无端口配置（退出码 3，4 行 JSON，note="no port configured"，写出 stream-probe.json）
+  - lib 22（新增 4）：`hex_bytes` 格式与省略号、`PortReport` 四级 verdict（含 reused 前缀）、未知端口 adapter 为空、`link_verdict` 在线→离线→在线判定（初始离线不算 recovered）
+- 真机相关模式（`--setpoint-check`/`--residual-check`/`--stream-probe` 实机/`--link-watch` 实机/`--link-check-live` 实机）**未运行**：其中 setpoint-check/residual-check/stream-probe 属写入/危险层，按约定需用户当窗授权；本轮仅编译与无硬件路径测试。
+
+### 已知差异/限制
+
+1. `--link-check` 在串口打开失败时 `error` 文本来自 serialport crate（不含 Python 异常类名 `SerialException:` 前缀）；字段结构一致。
+2. `check_link` 直接打开串口的 `attempts` 字段按 Python 现有实现恒为 0（Python 也从未自增），保持一致；`ms` 语义同（仅在收到字节时记录）。
+3. `link_watch_mode` 与 Python 一样每次边沿把完整结果 JSON 重新打印到 stdout（`_write` 行为），文件采用 tmp+rename 原子替换。
+4. `residual_check_mode` 中 `set_gas` 失败后不会尝试恢复旧气体（与 Python 相同——`bus.set_gas` 抛错直接进入外层 except，`gas_restore` 不会执行）；真机使用前需人工确认气体状态。
+5. `memory.rs` 与 diagnostics/control_port 仍未移植（P4–P5）；Modbus 类 CLI 保持“计划在 P5”。
+
+### P2 完成度小结
+
+P2 计划所列「引擎 + 会话 + Excel + CLI」已全部落地：engine/simulator/stream_buffer/dwell/supply/excel/session/linkwatch/linkcheck/stream_probe/experiment_stats + CLI 全部对应模式（self-test/probe-hardware/link-check/link-check-live/link-watch/setpoint-check/residual-check/stream-probe）。`memory.rs`、`diagnostics.py`、`control_port.py`、Modbus 按方案分别留到 P4–P5。下一步 **P3：daemon（JSON RPC + 控制端口 + safe_stop + 单实例）、daemon_boot、daemon_client**。
+

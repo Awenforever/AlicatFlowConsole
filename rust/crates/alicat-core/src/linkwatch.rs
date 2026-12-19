@@ -64,6 +64,26 @@ impl LinkWatchdog {
     }
 }
 
+/// Decide whether a watch saw a real drop and recovery.
+pub fn link_verdict(events: &[serde_json::Value]) -> serde_json::Value {
+    use serde_json::json;
+    let mut first_seen: BTreeMap<String, bool> = BTreeMap::new();
+    let mut ever_offline: BTreeSet<String> = BTreeSet::new();
+    let mut recovered: BTreeSet<String> = BTreeSet::new();
+    for event in events {
+        let Some(device) = event.get("device").and_then(|v| v.as_str()) else { continue; };
+        let online = event.get("online").and_then(|v| v.as_bool()).unwrap_or(false);
+        let first = *first_seen.entry(device.to_string()).or_insert(online);
+        if online {
+            if ever_offline.contains(device) && first { recovered.insert(device.to_string()); }
+        } else {
+            ever_offline.insert(device.to_string());
+        }
+    }
+    let recovered_vec: Vec<String> = recovered.into_iter().collect();
+    json!({"initial": first_seen, "recovered": recovered_vec, "ok": !recovered_vec.is_empty()})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,4 +117,25 @@ mod tests {
         *now.lock().unwrap() = 7.0;
         assert!(wd.observe(&[snap("a", "A", true)]).is_empty());
     }
+    #[test]
+    fn verdict_requires_online_then_offline_then_online_per_device() {
+        use serde_json::json;
+        // device b dead at start; device a fine throughout -> not recovered
+        let events = vec![
+            json!({"device": "a", "online": true}), json!({"device": "b", "online": false}),
+            json!({"device": "a", "online": true}), json!({"device": "b", "online": true}),
+        ];
+        let v = link_verdict(&events);
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["initial"], json!({"a": true, "b": false}));
+        // device a: online -> offline -> online => recovered
+        let events = vec![
+            json!({"device": "a", "online": true}), json!({"device": "a", "online": false}),
+            json!({"device": "a", "online": true}),
+        ];
+        let v = link_verdict(&events);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["recovered"], json!(["a"]));
+    }
+
 }

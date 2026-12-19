@@ -22,7 +22,7 @@ fn version_and_daemon_stub() {
 
 #[test]
 fn unimplemented_modes_exit_2_with_message() {
-    let out = Command::new(bin()).arg("--residual-check").output().unwrap();
+    let out = Command::new(bin()).arg("--modbus-probe").output().unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("尚未在 Rust 版实现"));
 }
@@ -138,3 +138,65 @@ fn probe_hardware_demo_is_read_only_and_reports_all_devices() {
     let _ = std::fs::remove_file(out_file);
 }
 
+#[test]
+fn link_check_reports_missing_port_without_hardware() {
+    let out_file = tmp_file("linkcheck");
+    let cfg = reference_config("config.example.json");
+    let out = Command::new(bin()).args([
+        "--link-check", "--config", cfg.to_str().unwrap(), "--output", out_file.to_str().unwrap(),
+    ]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&out_file).unwrap()).unwrap();
+    assert_eq!(saved["app"], "AlicatFlowConsole");
+    assert_eq!(saved["mode"], "link-check");
+    assert_eq!(saved["ok"], false);
+    assert_eq!(saved["units"], serde_json::json!(["A", "B", "C", "D"]));
+    let ports = saved["ports"].as_array().unwrap();
+    assert_eq!(ports.len(), 1);
+    assert_eq!(ports[0]["port_id"], "bus1");
+    assert_eq!(ports[0]["opened"], false);
+    assert_eq!(ports[0]["reused"], false);
+    assert_eq!(ports[0]["verdict"], "串口打不开");
+    assert!(ports[0]["error"].as_str().unwrap().contains("端口定位失败"));
+    assert!(saved.get("config").is_some());
+    let _ = std::fs::remove_file(out_file);
+}
+
+#[test]
+fn link_watch_zero_seconds_finishes_without_recovery() {
+    let out_file = tmp_file("linkwatch");
+    let cfg = reference_config("config.example.json");
+    let out = Command::new(bin()).args([
+        "--link-watch", "--watch-seconds", "0", "--config", cfg.to_str().unwrap(), "--output", out_file.to_str().unwrap(),
+    ]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&out_file).unwrap()).unwrap();
+    assert_eq!(saved["mode"], "link-watch");
+    assert_eq!(saved["seconds"], 0);
+    assert_eq!(saved["finished"], true);
+    assert_eq!(saved["ok"], false);
+    assert!(saved["ended"].is_string());
+    assert_eq!(saved.get("recovered").unwrap(), &serde_json::json!([]));
+    let _ = std::fs::remove_file(out_file);
+}
+
+#[test]
+fn stream_probe_without_ports_reports_and_exits_3() {
+    let home = std::env::temp_dir().join(format!("alicat-cli-probehome-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&home).unwrap();
+    let cfg = reference_config("config.example.json");
+    let out = Command::new(bin()).env("ALICAT_FLOW_CONSOLE_HOME", &home).args([
+        "--stream-probe", "--config", cfg.to_str().unwrap(),
+    ]).output().unwrap();
+    assert_eq!(out.status.code(), Some(3), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 4);
+    assert_eq!(lines[0]["unit"], "A");
+    assert_eq!(lines[0]["restored"], false);
+    assert_eq!(lines[0]["note"], "no port configured");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(home.join("stream-probe.json")).unwrap()).unwrap();
+    assert_eq!(saved.as_array().unwrap().len(), 4);
+    let _ = std::fs::remove_dir_all(&home);
+}

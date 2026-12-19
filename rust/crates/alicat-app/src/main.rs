@@ -7,7 +7,7 @@ use alicat_core::config::{config_path, load_config, APP_NAME};
 use alicat_core::{bus::AlicatBus, gases, portinfo, protocol};
 use alicat_core::config::app_data_dir;
 use alicat_core::engine::Engine;
-use alicat_core::model::{AppConfig, Condition, DeviceConfig, PortConfig};
+use alicat_core::model::{AppConfig, Condition, DeviceConfig, DeviceSnapshot, Frame, PortConfig};
 use alicat_core::simulator::SimulatorBus;
 use clap::Parser;
 use serde_json::{json, Map, Value};
@@ -429,6 +429,270 @@ fn probe_hardware_mode(config_file: Option<&str>, output: Option<&str>, samples:
     print_and_save(&Value::Object(result), path)
 }
 
+fn iso_now() -> String { chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string() }
+
+fn emit_json(value: &Value, output: Option<&str>, default_name: &str, atomic: bool) -> i32 {
+    let text = serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".into());
+    let path = match output { Some(o) => PathBuf::from(o), None => app_data_dir().join("logs").join(default_name) };
+    if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+    if atomic {
+        let mut tmp_os = path.as_os_str().to_os_string();
+        tmp_os.push(".tmp");
+        let tmp = PathBuf::from(tmp_os);
+        if std::fs::write(&tmp, text.as_bytes()).is_ok() { let _ = std::fs::rename(&tmp, &path); }
+    } else {
+        let _ = std::fs::write(&path, text.as_bytes());
+    }
+    println!("{text}");
+    if value.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) { 0 } else { 1 }
+}
+
+fn link_check_mode(config_file: Option<&str>, output: Option<&str>) -> i32 {
+    let cfg = match load_config(config_file.map(Path::new)) { Ok(c) => c, Err(e) => { eprintln!("{e}"); return 1; } };
+    let mut payload = alicat_core::linkcheck::link_check(&cfg, None);
+    let label = match config_file { Some(c) => c.to_string(), None => config_path().to_string_lossy().to_string() };
+    payload["config"] = json!(label);
+    emit_json(&payload, output, "link-check.json", false)
+}
+
+fn link_check_live_mode(config_file: Option<&str>, output: Option<&str>) -> i32 {
+    let cfg = match load_config(config_file.map(Path::new)) { Ok(c) => c, Err(e) => { eprintln!("{e}"); return 1; } };
+    let mut bus = AlicatBus::new(cfg.clone(), None, true);
+    let mut payload = match bus.connect() {
+        Ok(()) => alicat_core::linkcheck::link_check(&cfg, Some(&mut bus.transports)),
+        Err(e) => json!({"ok": false, "error": e.to_string(), "ports": []}),
+    };
+    bus.disconnect();
+    let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into());
+    if let Some(out) = output { if let Some(parent) = Path::new(out).parent() { let _ = std::fs::create_dir_all(parent); } let _ = std::fs::write(out, text.as_bytes()); }
+    println!("{text}");
+    let ok = payload.as_object_mut().and_then(|m| m.get("ok")).and_then(|v| v.as_bool()).unwrap_or(false);
+    if ok { 0 } else { 1 }
+}
+
+fn link_watch_persist(result: &mut Map<String, Value>, output: Option<&str>) {
+    let events: Vec<Value> = result.get("events").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let verdict = alicat_core::linkwatch::link_verdict(&events);
+    if let Some(obj) = verdict.as_object() { for (k, v) in obj { result.insert(k.clone(), v.clone()); } }
+    let value = Value::Object(result.clone());
+    let text = serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".into());
+    let path = match output { Some(o) => PathBuf::from(o), None => app_data_dir().join("logs").join("link-watch.json") };
+    if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+    let mut tmp_os = path.as_os_str().to_os_string();
+    tmp_os.push(".tmp");
+    let tmp = PathBuf::from(tmp_os);
+    if std::fs::write(&tmp, text.as_bytes()).is_ok() { let _ = std::fs::rename(&tmp, &path); }
+    println!("{text}");
+}
+
+fn link_watch_mode(config_file: Option<&str>, seconds: i64, output: Option<&str>) -> i32 {
+    let cfg = match load_config(config_file.map(Path::new)) { Ok(c) => c, Err(e) => { eprintln!("{e}"); return 1; } };
+    let label = match config_file { Some(c) => c.to_string(), None => config_path().to_string_lossy().to_string() };
+    let mut result = Map::new();
+    result.insert("app".into(), json!("AlicatFlowConsole"));
+    result.insert("mode".into(), json!("link-watch"));
+    result.insert("time".into(), json!(iso_now()));
+    result.insert("config".into(), json!(label));
+    result.insert("seconds".into(), json!(seconds));
+    result.insert("events".into(), json!([]));
+    result.insert("reopens".into(), json!([]));
+    result.insert("finished".into(), json!(false));
+    let mut bus = AlicatBus::new(cfg.clone(), None, false);
+    let ascii_ports: std::collections::BTreeSet<String> = cfg.ports.iter().filter(|p| p.protocol.to_lowercase() == "ascii").map(|p| p.id.clone()).collect();
+    let devices: Vec<DeviceConfig> = cfg.devices.iter().filter(|d| d.enabled && ascii_ports.contains(&d.port_id)).cloned().collect();
+    match bus.connect() {
+        Ok(()) => { result.insert("connected".into(), json!(true)); }
+        Err(e) => { result.insert("connected".into(), json!(false)); result.insert("connect_error".into(), json!(e.to_string())); }
+    }
+    link_watch_persist(&mut result, output);
+    let mut state: BTreeMap<String, bool> = BTreeMap::new();
+    let started = Instant::now();
+    let mut failures = 0i64;
+    let mut reopens_done = 0i64;
+    while started.elapsed().as_secs_f64() < seconds as f64 {
+        let mut any_ok = false;
+        let mut changed = false;
+        for device in &devices {
+            let (ok, error) = match bus.poll_device(device) {
+                Ok(_) => { any_ok = true; (true, String::new()) }
+                Err(e) => (false, e.to_string().chars().take(200).collect::<String>()),
+            };
+            if state.get(&device.id).copied() != Some(ok) {
+                state.insert(device.id.clone(), ok);
+                let event = json!({
+                    "t": ((started.elapsed().as_secs_f64() * 10.0).round() / 10.0),
+                    "at": iso_now(), "device": device.id, "online": ok, "error": error,
+                });
+                if let Some(arr) = result.get_mut("events").and_then(|v| v.as_array_mut()) { arr.push(event); }
+                changed = true;
+            }
+        }
+        if !any_ok && !devices.is_empty() {
+            failures += 1;
+            if failures == 2 && reopens_done < 3 {
+                reopens_done += 1;
+                bus.disconnect();
+                let t = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+                let entry = match bus.connect() {
+                    Ok(()) => json!({"t": t, "at": iso_now(), "ok": true}),
+                    Err(e) => json!({"t": t, "at": iso_now(), "ok": false, "error": e.to_string().chars().take(200).collect::<String>()}),
+                };
+                if let Some(arr) = result.get_mut("reopens").and_then(|v| v.as_array_mut()) { arr.push(entry); }
+                failures = 0;
+                changed = true;
+            }
+        } else {
+            failures = 0;
+        }
+        if changed { link_watch_persist(&mut result, output); }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    bus.disconnect();
+    result.insert("finished".into(), json!(true));
+    result.insert("ended".into(), json!(iso_now()));
+    link_watch_persist(&mut result, output);
+    if result.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) { 0 } else { 2 }
+}
+
+fn setpoint_check_mode(config_file: Option<&str>, output: Option<&str>) -> i32 {
+    let cfg = match load_config(config_file.map(Path::new)) { Ok(c) => c, Err(e) => { eprintln!("{e}"); return 1; } };
+    let label = match config_file { Some(c) => c.to_string(), None => config_path().to_string_lossy().to_string() };
+    let logs: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = logs.clone();
+    let bus = AlicatBus::new(cfg.clone(), None, false);
+    let mut engine = Engine::with_log(cfg.clone(), Box::new(bus), Some(Box::new(move |level, msg| {
+        if let Ok(mut g) = sink.lock() { g.push(format!("{level} {msg}")); }
+    })));
+    let mut result = Map::new();
+    result.insert("app".into(), json!("AlicatFlowConsole"));
+    result.insert("mode".into(), json!("setpoint-check"));
+    result.insert("time".into(), json!(iso_now()));
+    result.insert("config".into(), json!(label));
+    result.insert("devices".into(), json!([]));
+    result.insert("reconnect".into(), json!({}));
+    let connected = engine.connect();
+    result.insert("connect_ok".into(), json!(connected.connected));
+    result.insert("connect_message".into(), json!(connected.message));
+    result.insert("port_errors".into(), serde_json::to_value(engine.bus.port_errors()).unwrap_or(Value::Null));
+    if !connected.connected {
+        result.insert("logs".into(), json!(logs.lock().map(|g| g.clone()).unwrap_or_default()));
+        emit_json(&Value::Object(result), output, "setpoint-check.json", true);
+        return 1;
+    }
+    let snaps: BTreeMap<String, DeviceSnapshot> = engine.poll_all().into_iter().map(|s| (s.device_id.clone(), s)).collect();
+    for device in &cfg.devices {
+        let mut row = Map::new();
+        row.insert("device".into(), json!(device.id));
+        match snaps.get(&device.id) {
+            Some(snap) if snap.online => {
+                let before = snap.setpoint.unwrap_or(0.0);
+                let (ok, message) = engine.manual_setpoint(&device.id, before);
+                std::thread::sleep(std::time::Duration::from_millis(350));
+                let after = engine.poll_all().into_iter().find(|s| s.device_id == device.id);
+                let readback = after.and_then(|s| s.setpoint);
+                row.insert("unit_id".into(), json!(device.unit_id));
+                row.insert("online".into(), json!(true));
+                row.insert("before".into(), json!(before));
+                row.insert("write_ok".into(), json!(ok));
+                row.insert("write_message".into(), json!(message));
+                row.insert("readback".into(), json!(readback));
+                row.insert("verified".into(), json!(readback.map(|r| (r - before).abs() < 0.05).unwrap_or(false)));
+            }
+            other => {
+                row.insert("online".into(), json!(false));
+                row.insert("error".into(), json!(other.map(|s| s.error.clone()).unwrap_or_default()));
+            }
+        }
+        if let Some(arr) = result.get_mut("devices").and_then(|v| v.as_array_mut()) { arr.push(Value::Object(row)); }
+    }
+    engine.disconnect();
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    let second = engine.connect();
+    let mut reconnect = Map::new();
+    reconnect.insert("connect_ok".into(), json!(second.connected));
+    reconnect.insert("message".into(), json!(second.message));
+    let mut rounds: Vec<Value> = Vec::new();
+    for _ in 0..3 {
+        let round: Vec<Value> = engine.poll_all().into_iter().map(|s| json!({"device": s.device_id, "online": s.online, "setpoint": s.setpoint})).collect();
+        rounds.push(Value::Array(round));
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    reconnect.insert("rounds".into(), Value::Array(rounds));
+    result.insert("reconnect".into(), Value::Object(reconnect));
+    engine.disconnect();
+    result.insert("logs".into(), json!(logs.lock().map(|g| g.clone()).unwrap_or_default()));
+    let any_online = result.get("devices").and_then(|v| v.as_array()).map(|a| a.iter().any(|d| d.get("online").and_then(|v| v.as_bool()).unwrap_or(false))).unwrap_or(false);
+    emit_json(&Value::Object(result), output, "setpoint-check.json", true);
+    if any_online { 0 } else { 2 }
+}
+
+fn round4_list(frame: &Frame) -> Vec<serde_json::Number> {
+    frame.numeric.iter().filter_map(|v| serde_json::Number::from_f64((v * 10000.0).round() / 10000.0)).collect()
+}
+
+fn residual_check_mode(config_file: Option<&str>, output: Option<&str>, gas_device: &str, gas_name: &str) -> i32 {
+    let cfg = match load_config(config_file.map(Path::new)) { Ok(c) => c, Err(e) => { eprintln!("{e}"); return 1; } };
+    let label = match config_file { Some(c) => c.to_string(), None => config_path().to_string_lossy().to_string() };
+    let mut result = Map::new();
+    result.insert("app".into(), json!("AlicatFlowConsole"));
+    result.insert("mode".into(), json!("residual-check"));
+    result.insert("time".into(), json!(iso_now()));
+    result.insert("config".into(), json!(label));
+    result.insert("devices".into(), json!([]));
+    let mut bus = AlicatBus::new(cfg.clone(), None, false);
+    let ascii_ports: std::collections::BTreeSet<String> = cfg.ports.iter().filter(|p| p.protocol.to_lowercase() == "ascii").map(|p| p.id.clone()).collect();
+    if let Err(e) = bus.connect() { result.insert("connect_error".into(), json!(e.to_string())); }
+    let does_gas = !gas_device.is_empty() && !gas_name.is_empty();
+    for device in cfg.devices.iter().filter(|d| d.enabled && ascii_ports.contains(&d.port_id)) {
+        let mut row = Map::new();
+        row.insert("device".into(), json!(device.id));
+        row.insert("unit".into(), json!(device.unit_id));
+        let mut dev = device.clone();
+        let mut fail: Option<String> = None;
+        let mut dialect = String::new();
+        match bus.detect_setpoint_dialect(&dev) { d => { dialect = d; } }
+        dev.setpoint_mode = dialect.clone();
+        row.insert("dialect".into(), json!(dialect));
+        let run: Result<(), String> = (|| {
+            let before = bus.poll_device(&dev).map_err(|e| e.to_string())?;
+            row.insert("before".into(), json!(round4_list(&before)));
+            bus.set_setpoint(&dev, 0.0).map_err(|e| e.to_string())?;
+            let zeroed = bus.poll_device(&dev).map_err(|e| e.to_string())?;
+            row.insert("zeroed".into(), json!(round4_list(&zeroed)));
+            if !does_gas {
+                let flow_reply = bus.tare_device(&dev).map_err(|e| e.to_string())?;
+                let after_flow = bus.poll_device(&dev).map_err(|e| e.to_string())?;
+                let total_unchanged = match (after_flow.numeric.last(), before.numeric.last()) { (Some(a), Some(b)) => (a - b).abs() < 1e-9, _ => false };
+                row.insert("flow_tare".into(), json!({"reply": flow_reply, "numeric": round4_list(&after_flow), "total_unchanged": total_unchanged}));
+            }
+            if does_gas && dev.id == gas_device {
+                let old = dev.gas.clone();
+                bus.set_gas(&dev, gas_name).map_err(|e| e.to_string())?;
+                let written = bus.poll_device(&dev).map_err(|e| e.to_string())?;
+                row.insert("gas_write".into(), json!({"target": gas_name, "frame_gas": written.gas}));
+                bus.set_gas(&dev, &old).map_err(|e| e.to_string())?;
+                let restored = bus.poll_device(&dev).map_err(|e| e.to_string())?;
+                row.insert("gas_restore".into(), json!({"target": old, "frame_gas": restored.gas}));
+            }
+            Ok(())
+        })();
+        if let Err(e) = run { fail = Some(e); }
+        match fail { Some(e) => { row.insert("error".into(), json!(e)); } None => { row.insert("ok".into(), json!(true)); } }
+        if let Some(arr) = result.get_mut("devices").and_then(|v| v.as_array_mut()) { arr.push(Value::Object(row)); }
+    }
+    bus.disconnect();
+    let any_ok = result.get("devices").and_then(|v| v.as_array()).map(|a| a.iter().any(|d| d.get("ok").and_then(|v| v.as_bool()).unwrap_or(false))).unwrap_or(false);
+    let value = Value::Object(result);
+    let text = serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".into());
+    let path = match output { Some(o) => PathBuf::from(o), None => app_data_dir().join("logs").join("residual-check.json") };
+    if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+    let mut tmp_os = path.as_os_str().to_os_string(); tmp_os.push(".tmp");
+    let tmp = PathBuf::from(tmp_os);
+    if std::fs::write(&tmp, text.as_bytes()).is_ok() { let _ = std::fs::rename(&tmp, &path); }
+    println!("{text}");
+    if any_ok { 0 } else { 2 }
+}
+
 fn not_yet(mode: &str, phase: &str) -> i32 {
     eprintln!("{mode} 尚未在 Rust 版实现（计划在 {phase}）；参见 docs/RUST-REWRITE-PLAN.md。");
     2
@@ -480,15 +744,17 @@ fn main() {
     } else if args.probe_hardware {
         probe_hardware_mode(args.config.as_deref(), args.output.as_deref(), args.samples, args.interval_ms, args.excel.as_deref(), args.demo)
     } else if args.residual_check {
-        not_yet("--residual-check", "P2")
+        residual_check_mode(args.config.as_deref(), args.output.as_deref(), &args.gas_device, &args.gas_name)
     } else if args.setpoint_check {
-        not_yet("--setpoint-check", "P2")
-    } else if args.link_check || args.link_check_live {
-        not_yet("--link-check", "P2")
+        setpoint_check_mode(args.config.as_deref(), args.output.as_deref())
+    } else if args.link_check {
+        link_check_mode(args.config.as_deref(), args.output.as_deref())
+    } else if args.link_check_live {
+        link_check_live_mode(args.config.as_deref(), args.output.as_deref())
     } else if args.link_watch {
-        not_yet("--link-watch", "P2")
+        link_watch_mode(args.config.as_deref(), args.watch_seconds, args.output.as_deref())
     } else if args.stream_probe.is_some() {
-        not_yet("--stream-probe", "P2")
+        alicat_core::stream_probe::run_stream_probe(args.config.as_deref().map(Path::new), args.stream_probe.as_deref().unwrap_or(""))
     } else if args.modbus_probe || args.modbus_tare_check || args.modbus_hold_check || args.modbus_setpoint_check {
         not_yet("--modbus-*", "P5")
     } else if args.screenshot.is_some() || args.snapshot.is_some() || args.ui_smoke || args.hover_verify.is_some() {
