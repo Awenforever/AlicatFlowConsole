@@ -10,7 +10,7 @@
 |---|---|---|---|---|---|
 | A1 | 配置 schema v1 全字段读写、未知字段保留、默认占位设备、`ui_scan_confirmed` | `alicat_console/models.py`、`config.py` | `test_config_writes`、`test_version_single_source` | `core::model/config` / P1 | 已移植（P1；含未知字段保留） |
 | A2 | 数据目录解析（`ALICAT_FLOW_CONSOLE_HOME` → `data-path.txt` → exe 旁 `AlicatFlowConsole-data` → TEMP）与原子保存 | `config.py` | `test_config_writes` | `core::config` / P1 | 已移植（P1；原子保存/环境覆盖/BOM 已测） |
-| A3 | 启动顺序、单实例锁、残留 `session.running` 恢复提示 | `app.py`、`session.py` | `test_startup_order`、`test_recovery_notice`、`test_lazy_imports` | `app::main` / P3–P4 | 待移植 |
+| A3 | 启动顺序、单实例锁、残留 `session.running` 恢复提示 | `app.py`、`session.py` | `test_startup_order`、`test_recovery_notice`、`test_lazy_imports` | `app::main` / P3–P4 | 部分（P4c：非 demo 的 扫描设备→connect_real：daemon 指纹准备（先落盘→变化则重启→写指纹）→DaemonEngine 连接，失败回退直连；单实例锁/启动顺序/残留 session.running 恢复提示待 P5） |
 | A4 | 全部 CLI 参数名/默认值/互斥（`--demo`、`--daemon`、`--read-only`、`--config`、`--excel`、`--output` 等约 39 个） | `app.py` | `test_cli_modes` | `app::main` / P1–P5 | 部分（P1–P4a：gas-catalogue/port-report/scan/self-test/probe-hardware/link-*/setpoint-check/residual-check/stream-probe/daemon 均已实现；--snapshot/--screenshot/--ui-smoke/--hover-verify 在 P4b；Modbus 在 P5） |
 | A5 | 只读模式开关与安全锁栅格化/状态栏标识 | `app.py`、`main_window.py`、`engine.py` | `test_readonly_switch`、`test_write_guard` | `core::engine` + `ui` / P2+P4 | 部分（P2 引擎只读栅格 + P4a 工具栏只读开关/离线徽标改“只读”；完整只读状态栏四态在 P4b） |
 
@@ -61,7 +61,7 @@
 |---|---|---|---|---|---|
 | F1 | `--daemon` 进程：控制端口 8766 / RPC 8767、poll loop、hello/ping/state/set/zero_all/hold_all/stop | `daemon.py`、`daemon_client.py` | `test_daemon`、`test_daemon_client`、`test_daemon_ping`、`test_control_port` | `core::daemon` / P3 | 已移植（P3：IoDaemon 控制端口 + JSON RPC + poll loop + hello/ping/state/set/zero_all/hold_all/stop；DaemonEngine 客户端；--daemon CLI 真实进程测试） |
 | F2 | `ensure_daemon/stop_daemon/restart_daemon`、`--config`/`--daemon-port` 传参、`_daemon_command`、可达缓存 | `daemon_boot.py` | `test_daemon_boot`、`test_daemon_argv`、`test_daemon_reach` | `core::daemon_boot` / P3 | 已移植（P3：ensure_daemon/stop_daemon/restart_daemon/daemon_command/daemon_reachable(_cached)/config_fingerprint；可达路径与命令断言已测） |
-| F3 | 配置指纹变化才重启；持久化先于重启；失败回退直连串口 | `main_window._prepare_daemon_for_connect`、`daemon_boot` | `test_scan_apply_refresh`、`test_daemon_profile` | `core::daemon_boot` + `ui/state` / P3 | 部分（P3：config_fingerprint + restart_daemon 已移植；窗口侧“先落盘再重启/失败回退直连”接线在 P4 UI） |
+| F3 | 配置指纹变化才重启；持久化先于重启；失败回退直连串口 | `main_window._prepare_daemon_for_connect`、`daemon_boot` | `test_scan_apply_refresh`、`test_daemon_profile` | `core::daemon_boot` + `ui/state` / P3 | 已移植（P4c：daemon_profile_action / prepare_daemon_for_connect：指纹缺失或变化→save_config→restart_daemon→写新指纹；失败或 io_daemon=false→直连回退；窗口 Scan→connect_real；daemon-backed 状态测试通过） |
 | F4 | RPC 连接集合跟踪：健康探测连接开合不得误触发 safe-stop；客户端断开/静默按 `crash_policy` 安全停止；`_rpc_busy` 与轮询互斥 | `daemon.py` | `test_daemon`、`test_scan_apply_refresh（探测用例）` | `core::daemon` / P3 | 已移植（P3：rpc_conns 连接集合、探测不误触发 safe-stop、断开/静默 safe-stop、keep/zero 策略、read_only 跳过、_rpc_busy 互斥均有测试） |
 | F5 | 演示模式模拟器与异常注入（`ALICAT_SIM_ANOMALY`）、演示配置 4 台设备 | `simulator.py`、`demo_profile.py` | `test_simulator_unit`、`test_flowing_rule`（部分） | `core::simulator` / P1–P2 | 已移植（P2a：SimulatorBus/FakeDevice；ALICAT_SIM_ANOMALY 环境读取在 worker P2b；demo_profile 在 P4） |
 
@@ -69,8 +69,8 @@
 
 | # | 屏幕/状态 | Python 参考 | 对应参考图（P0 已采 15 张） | Rust 落点/阶段 | 状态 |
 |---|---|---|---|---|---|
-| G1 | 状态栏四态（healthy/degraded/down/local） | `ui/components.py` `StatusStrip` | status_healthy.png / status_degraded.png / status_down.png / status_local.png | `ui::status` / P4 | 部分（P4a：状态条基础态（未加载/已选工况压力+稀释剂）+ 右侧指标静态显示；healthy/degraded/down/local 四态、真实内存采样在 P4b） |
-| G2 | 运行日志面板（4 条级别日志） | `ui/log_panel.py` | `log_panel.png` | `ui::log_panel` / P4 | 部分（P4a：运行日志面板 + 全部/工况/信息/告警/错误筛选 + 计数 + 复制/清空；滚动拖动/搜索在 P4b） |
+| G1 | 状态栏四态（healthy/degraded/down/local） | `ui/components.py` `StatusStrip` | status_healthy.png / status_degraded.png / status_down.png / status_local.png | `ui::status` / P4 | 部分（P4c：状态条实验摘要接 ExperimentStats（summary：“实验 … · 平均 …”）、当前工况 n/N、实测轮询毫秒；healthy/degraded/down/local 四态与真实内存采样未做） |
+| G2 | 运行日志面板（4 条级别日志） | `ui/log_panel.py` | `log_panel.png` | `ui::log_panel` / P4 | 部分（P4c：日志面板筛选/计数/复制/清空不变；设备搜索框为真实 TextEdit 可输入（实时过滤）、状态下拉可点击循环 全部状态/在线/离线、设备下拉循环 全部设备/各气体；日志面板内搜索与滚动拖拽未做） |
 | G3 | 设备卡片列表态（流动中进度条/告警） | `ui/device_card.py` | `card_list.png`；另 `docs/goldens/list-*.png` | `ui::cards` / P4 | 部分（P4a：列表态卡片（离线/在线/只读、遥测、流量条、实际/设定值、窄窗自适应）；流动中动画/告警态在 P4b） |
 | G4 | 设备卡片网格态与多尺寸矩阵 | `ui/device_card.py`、`card_metrics.py` | `docs/goldens/grid-*.png`；`tools/check_card_matrix.py`（Rust 侧重建） | `ui::cards` / P4 | 部分（P4b：网格态 2×2 卡片（弧形量程仪表/大数值/全量程小表盘/设定值/底部遥测）已实现，快照 docs/rust-verify/ui/main_demo_excel_grid.png；多尺寸卡片矩阵与流动动画待 P4c） |
 | G5 | 全局设置对话框 | `ui/compact_settings.py` | `dialog_settings.png` | `ui::dialogs` / P4 | 部分（P4b：全局设置对话框视觉（设备与数据源表/添加·删除按钮/串口·Excel·安全·显示·运行 5 个可切换标签页/串口页真实扫描系统串口）+ 取消/保存；配置写回与字段编辑在 P4c） |
@@ -85,7 +85,7 @@
 | G14 | 启动闪屏 | `ui/startup_splash.py` | **待补拍**（真桌面或动效帧） | `ui::splash` / P4 | 待补参考 |
 | G15 | 扫描设备对话框（扫描中/完成/空/失败） | `ui/dialogs.py` | **待补拍**（真桌面 ustc-mw/valentines，经授权只读） | `ui::dialogs` / P4 | 待补参考 |
 | G16 | 诊断/紧凑诊断/关于/文件选择/工作表侧栏/提示条四 tone/模态遮罩 | `ui/compact_diagnostics.py`、`diagnostics_dialog.py`、`file_dialog.py`、`sheet_rail.py`、`components.py` | **待补拍**（离屏或真桌面） | `ui` / P4 | 部分（P4b：关于对话框已做（ui/dialog_about.png，无参考图）；扫描/诊断/文件选择/工作表侧栏/提示条/模态遮罩待 P4c） |
-| G17 | 悬停/按下/选中/禁用/拖拽排序/面板宽度自适应临界/工具提示 | `ui/view_state.py`、`card_board.py`、`drag_handle.py` | 部分见 `docs/goldens/*`；其余 **待补拍** | `ui` / P4 | 待补参考 |
+| G17 | 悬停/按下/选中/禁用/拖拽排序/面板宽度自适应临界/工具提示 | `ui/view_state.py`、`card_board.py`、`drag_handle.py` | 部分见 `docs/goldens/*`；其余 **待补拍** | `ui` / P4 | 部分（P4c：模态对话框遮罩拦截底层点击 + Esc/红点关闭；对话框标签页/帮助专题/设备页/串口协议切换、筛选下拉循环、设备搜索文本输入均为真实交互；悬停/拖拽排序/工具提示/高 DPI 未做） |
 | G18 | 高 DPI 125%/150% | Qt 自动缩放 + 令牌 | **待补拍**（真桌面改缩放或按 `ui_scale` 设置） | `ui` / P4 | 待补参考 |
 | G19 | 安装器向导三页（欢迎/进度/完成）与卸载器界面 | `installer/ui.py`、`chrome.py` | 历史证据见 `docs/evidence/` 与 `docs/INSTALLER.md`；**待补 P5 专用对照图** | `setup` / P5 | 待移植 |
 

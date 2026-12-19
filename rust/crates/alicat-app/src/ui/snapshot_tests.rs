@@ -175,3 +175,74 @@ fn snapshot_dialog_about() {
     let path = render_dialog(state, crate::ui::Dialog::About, "ui_dialog_about.png");
     assert!(std::fs::metadata(&path).unwrap().len() > 8_000);
 }
+#[test]
+fn daemon_profile_action_tracks_fingerprint() {
+    use alicat_core::daemon_boot::{config_fingerprint, daemon_profile_action, DaemonPrep};
+    let cfg = plain_config();
+    let dir = std::env::temp_dir().join(format!("alicat-ui-fp-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let profile = dir.join("daemon_profile.json");
+    // missing file => unknown daemon profile => persist config & restart
+    assert_eq!(daemon_profile_action(&cfg, Some(&profile)), DaemonPrep::PersistAndRestart);
+    std::fs::write(&profile, serde_json::json!({"fingerprint": config_fingerprint(&cfg)}).to_string()).unwrap();
+    assert_eq!(daemon_profile_action(&cfg, Some(&profile)), DaemonPrep::Ensure);
+    let mut changed = cfg.clone();
+    changed.devices[0].gas = "He".into();
+    assert_eq!(daemon_profile_action(&changed, Some(&profile)), DaemonPrep::PersistAndRestart);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn daemon_backed_state_connects_applies_and_records_stats() {
+    use alicat_core::daemon::IoDaemon;
+    use alicat_core::daemon_boot::{config_fingerprint, stop_daemon};
+    use alicat_core::simulator::SimulatorBus;
+    let base = plain_config();
+    let bus = SimulatorBus::new(&base.devices, 0.0, false, 0.0).unwrap();
+    let mut daemon = IoDaemon::new(base.clone(), Box::new(bus), "127.0.0.1", 0, Some(0), 30.0, 0.05, false);
+    daemon.start().unwrap();
+    let rpc_port = daemon.rpc_port;
+    let mut cfg = base.clone();
+    cfg.io_daemon = true;
+    cfg.io_daemon_host = "127.0.0.1".into();
+    cfg.io_daemon_port = rpc_port as i64;
+    let mut state = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    let dir = std::env::temp_dir().join(format!("alicat-ui-daemon-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    state.profile_path = dir.join("daemon_profile.json");
+    state.stats_path = dir.join("experiment_stats.json");
+    state.config_path_override = Some(dir.join("config.json"));
+    // matching profile fingerprint => Ensure path: the in-process daemon is reused, nothing is spawned
+    std::fs::write(&state.profile_path, serde_json::json!({"fingerprint": config_fingerprint(&cfg)}).to_string()).unwrap();
+    state.connect_real();
+    assert!(state.uses_daemon(), "real connect should use the daemon when it is reachable");
+    assert!(state.connected, "connect failed: {}", state.connect_message);
+    assert_eq!(state.online_count(), 4);
+    state.poll_now();
+    assert!(state.snapshots.iter().all(|s| s.online && s.temperature.is_some()));
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    let cond = state.selected().cloned().unwrap();
+    let engine = state.engine.as_mut().unwrap();
+    let result = engine.apply_condition(&cond);
+    assert!(result.success, "apply via daemon failed: {}", result.message);
+    state.record_apply(&cond);
+    assert_eq!(state.applied_count(), 1);
+    assert!(state.stats_summary().starts_with("实验 "), "{}", state.stats_summary());
+    let shut = state.engine.as_mut().unwrap().shut_all();
+    assert!(shut.success, "shut via daemon failed: {}", shut.message);
+    state.record_shut();
+    state.set_read_only(true);
+    let (ok, msg) = state.engine.as_mut().unwrap().manual_setpoint("ch4_main", 1.0);
+    assert!(!ok, "read-only daemon path must refuse manual setpoints");
+    assert!(msg.contains("只读"), "{msg}");
+    state.set_read_only(false);
+    // stop the daemon through the shutdown RPC and clean up
+    let mut logs: Vec<String> = Vec::new();
+    let stopped = stop_daemon(&cfg, &mut |m: &str| logs.push(m.to_string()), 6.0);
+    assert!(stopped, "logs: {logs:?}");
+    let _ = state.engine.as_mut().unwrap().disconnect();
+    daemon.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}

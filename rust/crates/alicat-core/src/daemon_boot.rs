@@ -1,7 +1,7 @@
 //! Bring the I/O daemon up before the window tries to use it (port of daemon_boot.py).
 //! The RPC frame format is 4-byte big-endian length + JSON, matching daemon.rs.
 
-use crate::config::active_config_path;
+use crate::config::{active_config_path, app_data_dir, save_config};
 use crate::error::{CoreError, CoreResult};
 use crate::model::AppConfig;
 use serde_json::{json, Value};
@@ -190,4 +190,69 @@ pub fn restart_daemon(cfg: &AppConfig, log: &mut dyn FnMut(&str), wait_s: f64, c
         }
     }
     ensure_daemon(cfg, log, wait_s, config_path)
+}
+
+/// What must happen before the window may talk to a daemon for this profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaemonPrep { Ensure, PersistAndRestart }
+
+fn default_profile_file() -> PathBuf { app_data_dir().join("daemon_profile.json") }
+
+fn read_profile_fingerprint(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    value.get("fingerprint").and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+/// Compare the stored daemon profile fingerprint with this config's fingerprint.
+/// A missing profile file also counts as "changed" (unknown daemon profile).
+pub fn daemon_profile_action(cfg: &AppConfig, profile_file: Option<&Path>) -> DaemonPrep {
+    let path = profile_file.map(|p| p.to_path_buf()).unwrap_or_else(default_profile_file);
+    let stored = read_profile_fingerprint(&path);
+    if stored.as_deref() == Some(config_fingerprint(cfg).as_str()) { DaemonPrep::Ensure } else { DaemonPrep::PersistAndRestart }
+}
+
+fn write_profile_fingerprint(path: &Path, cfg: &AppConfig) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
+    let payload = json!({
+        "fingerprint": config_fingerprint(cfg),
+        "profile_name": cfg.profile_name,
+        "io_daemon_host": cfg.io_daemon_host,
+        "io_daemon_port": cfg.io_daemon_port,
+    });
+    std::fs::write(path, serde_json::to_vec_pretty(&payload).unwrap_or_default())
+}
+
+/// Prepare the daemon for a window connect. Returns true when the daemon is answering
+/// (use the RPC client) and false when the window should use its direct serial engine.
+/// Order is fixed: persist the config first, restart a daemon holding an old profile,
+/// write the new fingerprint; on any failure fall back to a direct serial link.
+pub fn prepare_daemon_for_connect(cfg: &AppConfig, config_path: Option<&Path>, profile_file: Option<&Path>, log: &mut dyn FnMut(&str)) -> bool {
+    if !cfg.io_daemon {
+        log("IO 守护进程已关闭：窗口直连串口。");
+        return false;
+    }
+    let (host, port) = cfg_host_port(cfg);
+    let profile = profile_file.map(|p| p.to_path_buf()).unwrap_or_else(default_profile_file);
+    match daemon_profile_action(cfg, Some(&profile)) {
+        DaemonPrep::Ensure => {
+            if daemon_reachable(&host, port, 0.25) { return true; }
+            ensure_daemon(cfg, log, 6.0, config_path)
+        }
+        DaemonPrep::PersistAndRestart => {
+            if let Err(exc) = save_config(cfg, config_path) {
+                log(&format!("保存配置失败：{exc}；本次回退为窗口直连串口。"));
+                return false;
+            }
+            let was_running = daemon_reachable(&host, port, 0.25);
+            if was_running { log("配置指纹已变化：重启守护进程以载入新配置。"); }
+            let ok = if was_running { restart_daemon(cfg, log, 6.0, config_path) } else { ensure_daemon(cfg, log, 6.0, config_path) };
+            if !ok {
+                log("守护进程未能就绪；本次回退为窗口直连串口。");
+                return false;
+            }
+            if let Err(exc) = write_profile_fingerprint(&profile, cfg) { log(&format!("写入守护进程配置指纹失败：{exc}")); }
+            true
+        }
+    }
 }

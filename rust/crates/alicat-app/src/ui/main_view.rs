@@ -9,7 +9,7 @@ use egui::{Align2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke,
 use serde_json::Value;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Action { OpenExcel, Reload, Scan, Settings, Diagnostics, ToggleDemo, ToggleReadOnly, Help, About, PrevCondition, NextCondition, Apply, AutoStep, ShutAll, ClearLogs, CopyLogs, LogFilter(LogFilter), SelectCondition(usize), ToggleGrid, OpenDevice(usize) }
+enum Action { OpenExcel, Reload, Scan, Settings, Diagnostics, ToggleDemo, ToggleReadOnly, Help, About, PrevCondition, NextCondition, Apply, AutoStep, ShutAll, ClearLogs, CopyLogs, LogFilter(LogFilter), SelectCondition(usize), ToggleGrid, OpenDevice(usize), CycleFilter(usize) }
 
 pub struct MainView {
     pub state: UiState,
@@ -141,6 +141,7 @@ impl MainView {
                 let dr = if self.dialog_only {
                     rect
                 } else {
+                    let _ = ui.interact(rect, ui.id().with("modal_scrim"), Sense::click());
                     let scrim = ui.painter_at(rect);
                     scrim.rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(80));
                     Rect::from_center_size(rect.center(), vec2(dw.min(rect.width() - 24.0), dh.min(rect.height() - 24.0)))
@@ -166,7 +167,10 @@ impl MainView {
             Action::Reload => { let path = self.state.workbook_path.clone(); if !path.is_empty() { self.state.load_workbook(&path); } }
             Action::Scan => {
                 if self.state.demo { self.state.push_log("INFO", format!("扫描设备：模拟器发现 {} 台设备", self.state.snapshots.len())); }
-                else { self.state.push_log("INFO", "扫描设备将在直连/守护进程接线后可用".into()); }
+                else {
+                    self.state.connect_real();
+                    if !self.state.connected { self.state.push_log("WARN", format!("连接失败：{}", self.state.connect_message)); }
+                }
             }
             Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; }
             Action::Diagnostics => { self.state.push_log("INFO", "诊断对话框将在 P4c 接入".into()); }
@@ -175,6 +179,18 @@ impl MainView {
             Action::Help => { self.dialog = Dialog::Help; }
             Action::About => { self.dialog = Dialog::About; }
             Action::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; }
+            Action::CycleFilter(which) => {
+                if which == 0 {
+                    let mut options: Vec<String> = vec!["全部设备".into()];
+                    for d in &self.state.cfg.devices { let g = if d.gas.is_empty() { d.label.clone() } else { d.gas.clone() }; if !options.contains(&g) { options.push(g); } }
+                    let idx = options.iter().position(|o| *o == self.state.filter_device).map(|i| i + 1).unwrap_or(0);
+                    self.state.filter_device = options[idx % options.len()].clone();
+                } else if which == 1 {
+                    let options = ["全部状态", "在线", "离线"];
+                    let idx = options.iter().position(|o| *o == self.state.filter_status).map(|i| i + 1).unwrap_or(0);
+                    self.state.filter_status = options[idx % options.len()].to_string();
+                }
+            }
             Action::PrevCondition => { if let Some(i) = self.state.selected_condition { if i > 0 { self.state.selected_condition = Some(i - 1); self.scroll_table_to(i - 1); } } }
             Action::NextCondition => {
                 let n = self.state.conditions().len();
@@ -211,6 +227,7 @@ impl MainView {
         let result = engine.apply_condition(&cond);
         let summary = if result.success { format!("已应用 {}：{}", cond.display_name(), result.message) } else { format!("应用 {} 失败：{}", cond.display_name(), result.message) };
         let level = if result.success { "CONDITION" } else { "WARN" };
+        if result.success { self.state.record_apply(&cond); }
         self.state.push_log(level, summary.clone());
         self.state.action_note = summary;
         self.state.finalize_logs();
@@ -222,6 +239,7 @@ impl MainView {
         let Some(engine) = self.state.engine.as_mut() else { return; };
         let result = engine.shut_all();
         let msg = if result.success { format!("全部归零：{}", result.message) } else { format!("全部归零失败：{}", result.message) };
+        if result.success { self.state.record_shut(); }
         self.state.push_log(if result.success { "INFO" } else { "WARN" }, msg.clone());
         self.state.action_note = msg;
         self.state.finalize_logs();
@@ -597,13 +615,19 @@ impl MainView {
             let t = widgets::elide(ui, text, &f, cw[i] - 32.0);
             widgets::text(&p, pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, &t, f.clone(), INK);
             widgets::icon(&p, Rect::from_min_size(pos2(r.right() - 22.0, r.center().y - 6.0), vec2(12.0, 12.0)), Icon::ChevronDown, MUTED_TEXT, 1.6);
+            if resp.clicked() { actions.push(Action::CycleFilter(i)); }
             x += cw[i] + 8.0;
         }
         let sr = Rect::from_min_max(pos2(x, fy), pos2(rect.right() - 16.0, fy + 30.0));
         widgets::rounded(&p, sr, 8, Color32::from_rgb(0xFB, 0xFC, 0xFD), Some(Color32::from_rgb(0xE9, 0xEE, 0xF4)));
         widgets::icon(&p, Rect::from_min_size(pos2(sr.left() + 9.0, sr.center().y - 7.0), vec2(14.0, 14.0)), Icon::Search, SUBTLE, 1.5);
-        let ph = "搜索设备（名称、Unit…";
-        widgets::text(&p, pos2(sr.left() + 29.0, sr.center().y), Align2::LEFT_CENTER, &widgets::elide(ui, ph, &theme::regular(11.5), sr.width() - 36.0), theme::regular(11.5), SUBTLE);
+        if sr.width() > 60.0 {
+            let mut query = self.state.search.clone();
+            let edit_rect = Rect::from_min_max(pos2(sr.left() + 27.0, sr.top() + 4.0), pos2(sr.right() - 6.0, sr.bottom() - 4.0));
+            let hint = egui::RichText::new("搜索设备（名称、Unit…").font(theme::regular(11.5)).color(SUBTLE);
+            let resp = ui.put(edit_rect, egui::TextEdit::singleline(&mut query).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).hint_text(hint).font(theme::regular(11.5)).text_color(INK).margin(egui::Margin::symmetric(0, 3)));
+            if resp.changed() { self.state.search = query; }
+        }
 
         // cards area
         let cards_rect = Rect::from_min_max(pos2(rect.left() + 16.0, rect.top() + 92.0), pos2(rect.right() - 16.0, rect.bottom() - 56.0));
@@ -964,12 +988,15 @@ impl MainView {
         rx -= 36.0;
         widgets::icon(&p, Rect::from_min_size(pos2(rx - 12.0, cy - 7.0), vec2(14.0, 14.0)), Icon::Memory, Color32::from_rgb(0x12, 0x9B, 0x4F), 1.4);
         rx -= 26.0;
+        let poll_text = format!("轮询: {:.0} ms", if self.state.poll_ms > 0.0 { self.state.poll_ms } else { 200.0 });
+        let exp_text = self.state.stats_summary();
+        let cur_text = if self.state.selected().is_some() { format!("当前工况 {}/{}", self.state.selected_condition.unwrap_or(0) + 1, self.state.conditions().len()) } else { "当前工况 —".to_string() };
         let metrics: [(&str, Icon, Color32); 5] = [
-            (&format!("轮询: {:.0} ms", if self.state.poll_ms > 0.0 { self.state.poll_ms } else { 200.0 }), Icon::Refresh, ACCENT),
+            (poll_text.as_str(), Icon::Refresh, ACCENT),
             ("首尾差: —", Icon::Bolt, Color32::from_rgb(0xE0, 0x6B, 0x1F)),
             ("上次下发: —", Icon::Copy, Color32::from_rgb(0xE0, 0x6B, 0x1F)),
-            ("实验 0s · 平均 —", Icon::Pulse, Color32::from_rgb(0x0E, 0x93, 0x84)),
-            ("当前工况 —", Icon::CircleDot, Color32::from_rgb(0x7C, 0x3A, 0xED)),
+            (exp_text.as_str(), Icon::Pulse, Color32::from_rgb(0x0E, 0x93, 0x84)),
+            (cur_text.as_str(), Icon::CircleDot, Color32::from_rgb(0x7C, 0x3A, 0xED)),
         ];
         for (i, (text, icon, color)) in metrics.iter().enumerate() {
             let tw = widgets::text_width(ui, text, &mf);

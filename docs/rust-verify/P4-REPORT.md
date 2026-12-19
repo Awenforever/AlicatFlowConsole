@@ -1,7 +1,7 @@
 # Rust 重写 · P4 报告（egui/eframe 视觉复刻）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `454fab7`（P3）
-> 本报告按轮次追加：**P4a**（主窗口）与 **P4b 第一段**（网格/只读态/4 个对话框）已落地；剩余见文末。
+> 本报告按轮次追加：**P4a**、**P4b 第一段**、**P4c 第一段**（窗口真实连接/计时/真实筛选搜索/模态拦截）已落地；剩余见文末。
 
 ## P4a：主窗口骨架与主界面（空态 / 演示已连接+Excel 选中态）
 
@@ -94,4 +94,39 @@
 - 扫描对话框/诊断对话框/文件选择对话框/工作表侧栏/提示条；
 - 流动中/告警态卡片（G3 后半）、网格多尺寸矩阵（G4 后半）、状态条四态（G1）与真实内存采样（memory.rs）；日志滚动拖拽/搜索；
 - 窗口侧 _prepare_daemon_for_connect（配置指纹→先落盘→restart_daemon→失败回退直连）、DaemonEngine 作为真实设备后端、SessionLogger/ExperimentStats 接线、真桌面 --screenshot 并排验收、高 DPI 125%/150%、启动闪屏。
+
+
+---
+
+## P4c（第一段）：窗口真实连接（daemon 指纹→重启→回退直连）、ExperimentStats 接线、真实筛选/搜索、模态拦截
+
+### 新增/改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-core/src/daemon_boot.rs（追加 ~75 行） | `DaemonPrep { Ensure, PersistAndRestart }`、`daemon_profile_action(cfg, profile_file)`（读取 daemon_profile.json 的 fingerprint 与 `config_fingerprint(cfg)` 比较；文件缺失也视为需更新）、`prepare_daemon_for_connect(cfg, config_path, profile_file, log) -> bool`：io_daemon=false→直连；指纹相同→仅 ensure_daemon（已可达直接 true）；指纹不同/缺失→`save_config` 先落盘→旧守护在运行则 `restart_daemon`（否则 ensure_daemon）→写新 fingerprint；任何失败返回 false（调用方回退直连）；io_daemon=true 但 ensure 超时→false |
+| alicat-app/src/ui/state.rs | 新增 `EngineHandle`（direct: Option<Engine> / daemon: Option<DaemonEngine>，统一 connect/disconnect/poll_all/snapshot_list/apply_condition/manual_setpoint/shut_all/change_gas/change_units/tare_device/set_read_only；daemon 调用错误转为失败结果/ConnectionResult）；UiState.engine 改 Option<EngineHandle>；新增字段 stats/stats_path/profile_path/config_path_override；load_workbook 时 `ExperimentStats::with_path(stats_path).open(path, signature)`（signature 来自 WorkbookData.stats["signature"]）；record_apply/record_shut/stats_summary/applied_count；`connect_real()`：非 demo/未连接时调用 prepare_daemon_for_connect → 成功用 `DaemonEngine::from_config`，否则回退 `AlicatBus + Engine::new`（read_only 同步）；`uses_daemon()` |
+| alicat-app/src/ui/main_view.rs | 工具栏“扫描设备”非 demo → connect_real()，失败记 WARN；apply 成功→record_apply（实验计时开始/累计），shut_all 成功→record_shut；状态条实验摘要用 `stats_summary()`（“实验 0s · 平均 —” → 真实时长/均值）、当前工况显示 “当前工况 n/N”、轮询显示实测毫秒；设备筛选下拉点击循环（全部设备/各气体；全部状态/在线/离线）；搜索框改为真实 egui TextEdit（透明无边框 + 提示文字），输入即时过滤设备卡片；模态对话框打开时先注册全屏 scrim 点击拦截（底层控件不再收到点击），Esc/红点/取消关闭 |
+
+### 验证
+
+- `cargo test -p alicat-app --bin AlicatFlowConsole ui::snapshot_tests -- --test-threads=1` → **12 passed**（新增 2）：
+  - `daemon_profile_action_tracks_fingerprint`：无文件→PersistAndRestart；写入当前指纹→Ensure；改设备气体→PersistAndRestart
+  - `daemon_backed_state_connects_applies_and_records_stats`：进程内 IoDaemon（SimulatorBus，随机 RPC 端口）+ 预写匹配指纹 → `connect_real()` 走 daemon（`uses_daemon()` true），未派生任何子进程；connected、4/4 在线；poll_now 四台在线且有温度；加载 318 条件；经 daemon `apply_condition` 成功并 record_apply → applied_count=1、stats_summary 以“实验 ”开头；经 daemon shut_all 成功并 record_shut；set_read_only(true) 后 daemon 路径 manual_setpoint 被拒（返回 false 且消息含“只读”）；stop_daemon（shutdown RPC）成功退出并清理
+- 刷新主窗口离屏快照（docs/rust-verify/ui/main_*.png）：设备搜索框为真实 TextEdit 渲染（提示文字一致）、状态条显示“当前工况 1/318”“实验 0s · 平均 —”“轮询: 51 ms”（实测）；其余布局与上一轮 P4a/P4b 快照一致无回归
+
+### 已知差异与限制（P4c 第一段）
+
+1. `prepare_daemon_for_connect` 的“指纹变化→重启旧守护→写新指纹”路径在单元测试中仅验证了判定（daemon_profile_action）；真正重启需要派生独立 alicatd 子进程，测试里为避免误派生测试二进制未走该分支（进程级守护启动/关闭在 P3 的 cli_tests 中单独验证）。
+2. 真实串口（AlicatBus）经 daemon 或直连的设备读写未在真机执行（需用户当窗授权）；本轮 daemon 后端以进程内 SimulatorBus 守护进程验证。
+3. ExperimentStats 的“平均/首尾差/上次下发”等仅接入了 summary（实验时长/平均）与 apply/shut 记录；状态条“首尾差/上次下发”仍显示 “—”；SessionLogger（events/measurements CSV）尚未接入窗口轮询/日志。
+4. 设备筛选下拉为点击循环切换（非弹出菜单）；日志面板内搜索与滚动拖拽未做；对话框字段编辑/配置写回仍未做（保存/应用仅日志提示）。
+5. 非 demo 模式的“扫描设备”不做串口枚举（不等同 Python 扫描对话框），只做连接准备（daemon 或直连）；扫描对话框在 P4d/P5。
+6. 模态遮罩通过后注册的全屏 Sense::click 拦截点击；键盘 Tab 焦点穿越与 hover 态底层高亮未完全屏蔽。
+
+### 剩余 P4（P4c 第二段 / P4d）
+
+- 对话框字段编辑与配置写回（设置/设备）、SessionLogger 接线（events/measurements 落盘）、首尾差/上次下发指标；
+- 扫描/诊断/文件选择对话框、工作表侧栏、提示条；流动中/告警态卡片、网格多尺寸矩阵、状态条四态与 memory.rs、日志滚动拖拽/搜索；
+- 真桌面 --screenshot/--snapshot/--ui-smoke/--hover-verify 诊断开关与并排验收、高 DPI 125%/150%、启动闪屏、单实例锁/启动顺序/残留 session.running 提示。
 

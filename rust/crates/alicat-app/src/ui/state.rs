@@ -1,14 +1,89 @@
 //! Window state for the egui view (independent of eframe so kittest can drive it).
 
+use alicat_core::bus::AlicatBus;
 use alicat_core::config::load_config;
+use alicat_core::daemon_boot;
+use alicat_core::daemon_client::DaemonEngine;
 use alicat_core::engine::Engine;
 use alicat_core::excel;
-use alicat_core::model::{AppConfig, Condition, DeviceSnapshot, WorkbookData};
+use alicat_core::experiment_stats::ExperimentStats;
+use alicat_core::model::{AppConfig, ApplyResult, Condition, ConnectionResult, DeviceSnapshot, ShutResult, WorkbookData};
 use alicat_core::simulator::SimulatorBus;
 use chrono::Local;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// Unified engine front-end: either an in-process Engine (demo / direct serial fallback)
+/// or the RPC client of the I/O daemon.
+pub struct EngineHandle {
+    direct: Option<Engine>,
+    daemon: Option<DaemonEngine>,
+}
+
+impl EngineHandle {
+    pub fn direct(engine: Engine) -> Self { Self { direct: Some(engine), daemon: None } }
+    pub fn daemon(daemon: DaemonEngine) -> Self { Self { direct: None, daemon: Some(daemon) } }
+    pub fn is_daemon(&self) -> bool { self.daemon.is_some() }
+    pub fn connect(&mut self) -> ConnectionResult {
+        if let Some(d) = self.daemon.as_mut() {
+            return d.connect().unwrap_or_else(|e| ConnectionResult { connected: false, message: e.to_string(), ..ConnectionResult::default() });
+        }
+        if let Some(e) = self.direct.as_mut() { return e.connect(); }
+        ConnectionResult::default()
+    }
+    pub fn disconnect(&mut self) {
+        if let Some(d) = self.daemon.as_mut() { let _ = d.disconnect(); }
+        if let Some(e) = self.direct.as_mut() { e.disconnect(); }
+    }
+    pub fn poll_all(&mut self) {
+        if let Some(d) = self.daemon.as_mut() { let _ = d.poll_all(); }
+        else if let Some(e) = self.direct.as_mut() { e.poll_all(); }
+    }
+    pub fn snapshot_list(&mut self) -> Vec<DeviceSnapshot> {
+        if let Some(d) = self.daemon.as_mut() { return d.snapshot_list().unwrap_or_else(|_| d.snapshots().values().cloned().collect()); }
+        if let Some(e) = self.direct.as_mut() { return e.snapshot_list(); }
+        Vec::new()
+    }
+    pub fn apply_condition(&mut self, cond: &Condition) -> ApplyResult {
+        if let Some(d) = self.daemon.as_mut() {
+            return d.apply_condition(cond).unwrap_or_else(|e| ApplyResult { success: false, message: e.to_string(), ..ApplyResult::default() });
+        }
+        if let Some(e) = self.direct.as_mut() { return e.apply_condition(cond); }
+        ApplyResult { success: false, message: "没有可用引擎".into(), ..ApplyResult::default() }
+    }
+    pub fn manual_setpoint(&mut self, device_id: &str, value: f64) -> (bool, String) {
+        if let Some(d) = self.daemon.as_mut() { return d.manual_setpoint(device_id, value).unwrap_or_else(|e| (false, e.to_string())); }
+        if let Some(e) = self.direct.as_mut() { return e.manual_setpoint(device_id, value); }
+        (false, "没有可用引擎".into())
+    }
+    pub fn shut_all(&mut self) -> ShutResult {
+        if let Some(d) = self.daemon.as_mut() {
+            return d.shut_all().unwrap_or_else(|e| ShutResult { success: false, message: e.to_string(), ..ShutResult::default() });
+        }
+        if let Some(e) = self.direct.as_mut() { return e.shut_all(); }
+        ShutResult { success: false, message: "没有可用引擎".into(), ..ShutResult::default() }
+    }
+    pub fn change_gas(&mut self, device_id: &str, gas: &str) -> (bool, String) {
+        if let Some(d) = self.daemon.as_mut() { return d.change_gas(device_id, gas).unwrap_or_else(|e| (false, e.to_string())); }
+        if let Some(e) = self.direct.as_mut() { return e.change_gas(device_id, gas); }
+        (false, "没有可用引擎".into())
+    }
+    pub fn change_units(&mut self, device_id: &str, unit: &str) -> (bool, String) {
+        if let Some(d) = self.daemon.as_mut() { return d.change_units(device_id, unit).unwrap_or_else(|e| (false, e.to_string())); }
+        if let Some(e) = self.direct.as_mut() { return e.change_units(device_id, unit); }
+        (false, "没有可用引擎".into())
+    }
+    pub fn tare_device(&mut self, device_id: &str, confirm_zero_flow: bool, min_interval_s: f64) -> (bool, String) {
+        if let Some(d) = self.daemon.as_mut() { return d.tare_device(device_id, confirm_zero_flow, min_interval_s).unwrap_or_else(|e| (false, e.to_string())); }
+        if let Some(e) = self.direct.as_mut() { return e.tare_device(device_id, confirm_zero_flow, min_interval_s); }
+        (false, "没有可用引擎".into())
+    }
+    pub fn set_read_only(&mut self, value: bool) {
+        if let Some(d) = self.daemon.as_mut() { let _ = d.set_read_only(value); }
+        if let Some(e) = self.direct.as_mut() { e.set_read_only(value); }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct LogEntry { pub time: String, pub level: String, pub text: String }
@@ -41,7 +116,11 @@ pub struct UiState {
     pub config_label: String,
     pub demo: bool,
     pub read_only: bool,
-    pub engine: Option<Engine>,
+    pub engine: Option<EngineHandle>,
+    pub stats: Option<ExperimentStats>,
+    pub stats_path: PathBuf,
+    pub profile_path: PathBuf,
+    pub config_path_override: Option<PathBuf>,
     pending_logs: Arc<Mutex<Vec<(String, String)>>>,
     pub snapshots: Vec<DeviceSnapshot>,
     pub connected: bool,
@@ -78,6 +157,10 @@ impl UiState {
         let snapshots = cfg.devices.iter().filter(|d| d.enabled).map(offline_snapshot).collect();
         let view_mode = if cfg.ui_view_mode == "grid" { ViewMode::Grid } else { ViewMode::List };
         Self {
+            stats_path: alicat_core::config::app_data_dir().join("experiment_stats.json"),
+            profile_path: alicat_core::config::app_data_dir().join("daemon_profile.json"),
+            config_path_override: None,
+            stats: None,
             cfg, config_label, demo, read_only, engine: None,
             pending_logs: Arc::new(Mutex::new(Vec::new())),
             snapshots, connected: false, connect_message: String::new(), connect_failed: false,
@@ -106,7 +189,7 @@ impl UiState {
                 let engine = Engine::with_log(self.cfg.clone(), Box::new(bus), Some(Box::new(move |level, msg| {
                     if let Ok(mut g) = sink.lock() { g.push((level.to_string(), msg.to_string())); }
                 })));
-                self.engine = Some(engine);
+                self.engine = Some(EngineHandle::direct(engine));
                 self.push_log("INFO", "演示模式：模拟器已启动".to_string());
             }
             Err(e) => self.push_log("ERROR", format!("模拟器启动失败：{e}")),
@@ -160,6 +243,10 @@ impl UiState {
                 let n = data.conditions.len();
                 let sheets = data.sheets.len();
                 let first = !data.conditions.is_empty();
+                let signature = data.stats.get("signature").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let mut stats = ExperimentStats::with_path(self.stats_path.clone());
+                stats.open(path, &signature);
+                self.stats = Some(stats);
                 self.workbook_path = path.to_string();
                 self.workbook = Some(data);
                 self.selected_condition = if first { Some(0) } else { None };
@@ -262,6 +349,55 @@ impl UiState {
             true
         }).collect()
     }
+
+    /// Record a successful condition apply in the experiment timer.
+    pub fn record_apply(&mut self, cond: &Condition) {
+        if let Some(stats) = self.stats.as_mut() { stats.record_apply(&cond.condition_id, None); }
+    }
+
+    /// Record a successful shut-all (timing goes idle).
+    pub fn record_shut(&mut self) {
+        if let Some(stats) = self.stats.as_mut() { stats.record_shut(None); }
+    }
+
+    pub fn stats_summary(&self) -> String {
+        match &self.stats { Some(stats) => stats.summary(None), None => "实验 0s · 平均 —".to_string() }
+    }
+
+    pub fn applied_count(&self) -> usize { self.stats.as_ref().map(|s| s.applied_count()).unwrap_or(0) }
+
+    /// Real-hardware path (never used for demo): prepare the I/O daemon (persisting the
+    /// config and restarting the daemon when its profile fingerprint changed), fall back
+    /// to a direct serial engine when the daemon is unavailable or disabled.
+    pub fn connect_real(&mut self) {
+        if self.demo || self.connected { return; }
+        let cfg = self.cfg.clone();
+        let config_path = self.config_path_override.clone().or_else(|| {
+            let p = PathBuf::from(&self.config_label);
+            if p.extension().map(|e| e == "json").unwrap_or(false) { Some(p) } else { None }
+        });
+        let mut messages: Vec<String> = Vec::new();
+        let daemon_ready = daemon_boot::prepare_daemon_for_connect(&cfg, config_path.as_deref(), Some(&self.profile_path), &mut |m| messages.push(m.to_string()));
+        for m in messages { self.push_log("INFO", m); }
+        if daemon_ready {
+            let daemon = DaemonEngine::from_config(&cfg, self.read_only);
+            self.engine = Some(EngineHandle::daemon(daemon));
+            self.push_log("INFO", "窗口经 alicatd 访问串口（IO 守护进程）".into());
+        } else if cfg.io_daemon {
+            self.push_log("WARN", "守护进程不可用：本次回退为窗口直连串口。".into());
+            let mut engine = Engine::new(cfg.clone(), Box::new(AlicatBus::new(cfg.clone(), None, self.read_only)));
+            if self.read_only { engine.set_read_only(true); }
+            self.engine = Some(EngineHandle::direct(engine));
+        } else {
+            let mut engine = Engine::new(cfg.clone(), Box::new(AlicatBus::new(cfg.clone(), None, self.read_only)));
+            if self.read_only { engine.set_read_only(true); }
+            self.engine = Some(EngineHandle::direct(engine));
+        }
+        self.connect();
+    }
+
+    /// True when the window is served by the I/O daemon rather than an in-process engine.
+    pub fn uses_daemon(&self) -> bool { self.engine.as_ref().map(|e| e.is_daemon()).unwrap_or(false) }
 
     pub fn from_config_file(config_file: Option<&str>, demo: bool, read_only: bool) -> Result<Self, String> {
         let cfg = load_config(config_file.map(Path::new)).map_err(|e| e.to_string())?;
