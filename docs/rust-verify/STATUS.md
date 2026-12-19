@@ -14,6 +14,9 @@
 | P5a–P5b | installer/uninstaller 核心（scope 路径/plan/payload 解压/数据目录/副作用 DryRun+RealEffects/install.json/uninstall/自删除）、静默 CLI、egui 向导（欢迎/进度/完成 + 卸载确认/进度/完成）+ 4 张快照 + 线程化 dry-run 流程测试 | P5-REPORT P5a/P5b；setup 测试 8 |
 | P5c 第一段 | Modbus RTU 纯协议层（FC03/06/16、CRC、FloatPair，帧与 Python 一致）、demo_profile 演示铭牌 | P5-REPORT P5c；modbus 5 单测 |
 | P5c 第二段 | 回环控制口（--control-port）：control_port.rs（state/set/zero/gas、10% 硬上限、hold≤30s、只读拒绝、审计）+ ControlBridge 接 UiState tick/poll 执行与自动归零 | P5-REPORT P5c 第二段；control_port 5 单测 + 端到端 1 测试（真实 TCP） |
+| P5c 第六段 | 安装器 Shell Folders 注册表解析（expland_env_vars/parse_reg_query/query_shell_folder；Scope::detect 桌面/开始菜单优先注册表；3 个 lib 单测） | P5-REPORT P5c 第六段；cargo test --workspace 156 passed |
+| P5c 第五段 | Excel 原生文件选择器（rfd 0.15）+ 诊断内联错误红字 | P5-REPORT P5c 第五段 |
+| P5c 第四段 | 诊断 fix_hint 可点击动作接线（restart/reconnect/open_settings/open_device/port 保存配置） | P5-REPORT P5c 第四段；snapshot_tests 诊断修复测试 |
 | P5c 第三段 | 诊断分析 diagnostics.rs（Finding/PortFix/match_candidates/propose_port_fix/analyze 全规则 + 5 单测）与 egui 诊断对话框（计数胶囊/严重级卡片/fix_hint/关闭，自检快照 dialog_diagnostics.png） | P5-REPORT P5c 第三段；snapshot_dialog_diagnostics |
 
 ## 未完成 / 已知差距（P6 切换前必须处理或明确接受）
@@ -23,7 +26,7 @@
 2. **Modbus**：仅协议层；modbus_bus.py（ModbusBus 串口驱动/寄存器映射/轮询/写入/tare）、--modbus-* CLI（现 rc=2）、Modbus 诊断未移植（默认关闭）。
 3. **UI 对话框/屏**：扫描设备对话框（C3）、诊断/紧凑诊断（G16）、工作表侧栏/提示条横幅、流动中与告警态卡片（G3 后半）、网格多尺寸矩阵（G4 后半）、日志滚动条拖拽、高 DPI 125%/150% 实机验证（G18）、启动闪屏（G14，缺参考图）、--hover-verify 与 --auto-scan/--click-scan/--show-scan/--screenshot-size/--screenshot-delay 等开发钩子。**打开 Excel 已改用 rfd 原生文件选择器（P5c 第五段，未在真实桌面点击验证）**。
 4. **主窗口细节**：状态条四态判定为简化规则；raw_serial.log/session.json/condition_summary 窗口侧未写；Windows 原生任务栏图标/单实例激活旧窗口（relaunch/taskbar_icon/win_anim/thread_guard）未移植；高 DPI。
-5. **安装器**：Shell Folders 注册表解析（重定向 Desktop）、真实副作用（快捷方式/注册表/证书）实测、真实证书指纹解析、payload.zip 打包/签名链、--uninstall 无 --dir 查注册表、向导“立即启动”未 spawn、真实窗口外观/透明阴影未验证。
+5. **安装器**：P5c 第六段已加 Shell Folders 注册表解析（Desktop / Programs / Common Programs，含重定向桌面；reg query 解析失败回退 env 路径，单测 3 个）；真实副作用（快捷方式/注册表/证书）实测、真实证书指纹解析、payload.zip 打包/签名链、--uninstall 无 --dir 查注册表、向导“立即启动”未 spawn、真实窗口外观/透明阴影未验证仍未做。
 
 ### B. 验证缺口
 6. **真机/真实桌面**：未在 invictus 真实桌面弹出 eframe 窗口（离屏 wgpu 渲染为准）；未在 ustc-mw/valentines 真机扫描或运行（需用户当窗授权）；真实串口（AlicatBus）经 daemon/直连的设备读写、setpoint/tare/gas/stream 等写操作未执行；--link-watch/--setpoint-check/--residual-check 真机未跑。

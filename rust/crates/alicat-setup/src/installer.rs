@@ -55,12 +55,70 @@ impl Roots {
     }
 }
 
+/// Expand %VAR% references the way os.path.expandvars does for Windows; None if a
+/// percent sign is left unresolved (callers then fall back to the plain env path).
+fn expand_env_vars(value: &str) -> Option<String> {
+    let chars: Vec<char> = value.chars().collect();
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '%' {
+            if let Some(rel_end) = chars[i + 1..].iter().position(|c| *c == '%') {
+                let end = i + 1 + rel_end;
+                let name: String = chars[i + 1..end].iter().collect();
+                if !name.is_empty() {
+                    if let Ok(v) = std::env::var(&name) { out.push_str(&v); i = end + 1; continue; }
+                }
+                for c in &chars[i..=end] { out.push(*c); }
+                i = end + 1;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    if out.contains('%') { None } else { Some(out) }
+}
+
+fn parse_reg_query(output: &str, name: &str) -> Option<String> {
+    for line in output.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix(name) else { continue };
+        if !rest.starts_with(|c: char| c.is_whitespace()) { continue; }
+        let rest = rest.trim_start();
+        let Some(type_end) = rest.find(|c: char| c.is_whitespace()) else { continue };
+        let typ = &rest[..type_end];
+        if !typ.starts_with("REG_") { continue; }
+        let value = rest[type_end..].trim();
+        if value.is_empty() { return None; }
+        return Some(value.to_string());
+    }
+    None
+}
+
+/// Resolve a Shell Folder (e.g. Desktop, Programs, Common Programs) through the registry
+/// the way Explorer does; honours redirected folders such as D:\VaLentines\Desktop.
+fn query_shell_folder(name: &str, machine: bool) -> Option<PathBuf> {
+    let key = if machine { r"HKLM\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders" } else { r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders" };
+    let output = Command::new("reg").args(["query", key, "/v", name]).output().ok()?;
+    if !output.status.success() { return None; }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let raw = parse_reg_query(&text, name)?;
+    let expanded = expand_env_vars(&raw)?;
+    if expanded.is_empty() { None } else { Some(PathBuf::from(expanded)) }
+}
+
 #[derive(Clone, Debug, PartialEq)]
-pub struct Scope { pub kind: ScopeKind, pub roots: Roots, pub desktop_dir_override: Option<PathBuf>, pub start_menu_override: Option<PathBuf> }
+pub struct Scope {
+    pub kind: ScopeKind, pub roots: Roots,
+    pub desktop_dir_override: Option<PathBuf>, pub start_menu_override: Option<PathBuf>,
+    /// true for Scope::detect (reads Shell Folders from the registry); false for injected test roots.
+    pub resolve_shell_folders: bool,
+}
 
 impl Scope {
-    pub fn detect(kind: ScopeKind) -> Self { Self { kind, roots: Roots::detect(), desktop_dir_override: None, start_menu_override: None } }
-    pub fn with_roots(kind: ScopeKind, roots: Roots) -> Self { Self { kind, roots, desktop_dir_override: None, start_menu_override: None } }
+    pub fn detect(kind: ScopeKind) -> Self { Self { kind, roots: Roots::detect(), desktop_dir_override: None, start_menu_override: None, resolve_shell_folders: true } }
+    pub fn with_roots(kind: ScopeKind, roots: Roots) -> Self { Self { kind, roots, desktop_dir_override: None, start_menu_override: None, resolve_shell_folders: false } }
     pub fn key(&self) -> &'static str { self.kind.key() }
     pub fn default_dir(&self) -> PathBuf {
         if self.kind.is_machine() { self.roots.program_files.join(INSTALL_FOLDER) } else { self.roots.local_appdata.join("Programs").join(INSTALL_FOLDER) }
@@ -70,10 +128,18 @@ impl Scope {
     }
     pub fn desktop_dir(&self) -> PathBuf {
         if let Some(p) = &self.desktop_dir_override { return p.clone(); }
+        if self.resolve_shell_folders {
+            // Shell Folders handles redirected Desktops (Explorer's own source of truth).
+            if let Some(folder) = query_shell_folder("Desktop", self.kind.is_machine()) { return folder; }
+        }
         if self.kind.is_machine() { self.roots.public.join("Desktop") } else { self.roots.userprofile.join("Desktop") }
     }
     pub fn start_menu_dir(&self) -> PathBuf {
         if let Some(p) = &self.start_menu_override { return p.clone(); }
+        if self.resolve_shell_folders {
+            let value = if self.kind.is_machine() { "Common Programs" } else { "Programs" };
+            if let Some(folder) = query_shell_folder(value, self.kind.is_machine()) { return folder; }
+        }
         if self.kind.is_machine() {
             self.roots.program_data.join("Microsoft/Windows/Start Menu/Programs")
         } else {
@@ -424,4 +490,58 @@ pub fn schedule_self_delete(install_dir: &Path) -> std::io::Result<()> {
     }
     cmd.spawn()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_reg_query_output_rows() {
+        let sample = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders\r\n    Desktop    REG_EXPAND_SZ    %USERPROFILE%\\Desktop\r\n    Programs    REG_EXPAND_SZ    %APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\r\n    Common Programs    REG_EXPAND_SZ    %ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs\r\n";
+        assert_eq!(parse_reg_query(sample, "Desktop").as_deref(), Some("%USERPROFILE%\\Desktop"));
+        assert_eq!(parse_reg_query(sample, "Programs").as_deref(), Some("%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs"));
+        assert_eq!(parse_reg_query(sample, "Common Programs").as_deref(), Some("%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs"));
+        // "Programs" must not match the "Common Programs" row and vice versa
+        let only_common = "    Common Programs    REG_EXPAND_SZ    C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\r\n";
+        assert_eq!(parse_reg_query(only_common, "Programs"), None);
+        assert_eq!(parse_reg_query(only_common, "Common Programs").as_deref(), Some("C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs"));
+        // plain REG_SZ value containing spaces is preserved verbatim
+        let redirected = "    Desktop    REG_SZ    D:\\VaLentines\\My Desktop\r\n";
+        assert_eq!(parse_reg_query(redirected, "Desktop").as_deref(), Some("D:\\VaLentines\\My Desktop"));
+        // error text / empty value -> None
+        assert_eq!(parse_reg_query("ERROR: The system was unable to find the specified registry key or value.", "Desktop"), None);
+        let empty = "    Desktop    REG_SZ    \r\n";
+        assert_eq!(parse_reg_query(empty, "Desktop"), None);
+    }
+
+    #[test]
+    fn expands_env_vars_like_expandvars_or_returns_none() {
+        unsafe { std::env::set_var("ALICAT_SETUP_TEST_FOLDER", "D:\\VaLentines\\Desktop"); }
+        assert_eq!(expand_env_vars("%ALICAT_SETUP_TEST_FOLDER%").as_deref(), Some("D:\\VaLentines\\Desktop"));
+        assert_eq!(expand_env_vars("%ALICAT_SETUP_TEST_FOLDER%\\子目录").as_deref(), Some("D:\\VaLentines\\Desktop\\子目录"));
+        assert_eq!(expand_env_vars("C:\\plain\\folder").as_deref(), Some("C:\\plain\\folder"));
+        // unknown variables and stray percent signs stay unresolved -> None (fallback path)
+        assert_eq!(expand_env_vars("%ALICAT_NO_SUCH_VAR_XYZ%\\Desktop"), None);
+        assert_eq!(expand_env_vars("50% done"), None);
+        assert_eq!(expand_env_vars("%%"), None);
+        unsafe { std::env::remove_var("ALICAT_SETUP_TEST_FOLDER"); }
+    }
+
+    #[test]
+    fn injected_roots_ignore_registry_and_overrides_win() {
+        let base = std::env::temp_dir().join("alicat-setup-scope-guard-test");
+        let roots = Roots { local_appdata: base.join("Local"), program_files: base.join("PF"), program_data: base.join("PD"), userprofile: base.join("User"), appdata: base.join("AppData"), public: base.join("Public") };
+        let mut scope = Scope::with_roots(ScopeKind::User, roots);
+        assert!(!scope.resolve_shell_folders);
+        assert_eq!(scope.desktop_dir(), base.join("User").join("Desktop"));
+        assert_eq!(scope.start_menu_dir(), base.join("AppData").join("Microsoft").join("Windows").join("Start Menu").join("Programs"));
+        scope.desktop_dir_override = Some(base.join("Redirected Desktop"));
+        assert_eq!(scope.desktop_dir(), base.join("Redirected Desktop"));
+        // live registry lookup is non-fatal: it either resolves an existing folder or falls back
+        let detected = Scope::detect(ScopeKind::User);
+        assert!(detected.resolve_shell_folders);
+        let _ = detected.desktop_dir();
+        let _ = detected.start_menu_dir();
+    }
 }

@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -212,4 +212,28 @@
 1. 原生文件对话框依赖 Windows 桌面会话（rfd IFileOpenDialog）：离屏/快照测试不会触发；未在 invictus 真实桌面验证交互与外观，也未做自动化测试；非 Windows 平台未验证（rfd 跨平台但本项目仅面向 Windows）。
 2. 新增 rfd 依赖会增大二进制体积（windows-sys 组件），首次编译较慢；未做文件类型内容校验（扩展名过滤器仅影响对话框显示，解析失败仍由 load_workbook 的统一错误处理提示）。
 3. 诊断内联错误仅单行省略显示；“关闭”按钮左侧区域较窄时长错误会被截断（完整错误仍在 ERROR 日志）。
+
+
+---
+
+## P5c（第六段）：安装器 Shell Folders 注册表解析（重定向桌面 / 开始菜单）
+
+### 改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-setup/src/installer.rs | `Scope` 新增字段 `resolve_shell_folders: bool`（`Scope::detect` = true，仅真实安装时读注册表；`Scope::with_roots` = false，测试注入根目录保持确定性）。新增：`expand_env_vars(value) -> Option<String>`（按 `%VAR%` 展开，未知变量/残留百分号 → None，等价 os.path.expandvars + '%' 检查）；`parse_reg_query(output, name) -> Option<String>`（解析 `reg query … /v <name>` 输出：行首精确匹配值名（"Programs" 不会误配 "Common Programs"）、类型须以 `REG_` 开头、值取类型后余下整行（保留空格）、空值/错误文本 → None）；`query_shell_folder(name, machine) -> Option<PathBuf>`（`reg query` HKLM 或 HKCU `Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders` /v name → 解析 → 展开 env → 路径）。`Scope::desktop_dir()` 在无 override 且 `resolve_shell_folders` 时先查 `Desktop`（HKCU 或 HKLM），`start_menu_dir()` 先查 `Programs`（用户）/`Common Programs`（机器）；查询失败/未解析时回退到原 env 路径（USERPROFILE\Desktop、PUBLIC\Desktop、APPDATA 或 ProgramData 下的 Microsoft\Windows\Start Menu\Programs）——重定向桌面（如 D:\VaLentines\Desktop）现在可被安装器/卸载器正确写入快捷方式与清理。新增 3 个 lib 单测（reg query 样例行解析含 Common Programs 精确匹配与含空格路径；env 展开成功/未知变量/游离 %；注入根忽略注册表与 override 优先 + Scope::detect 实时查询不 panic） |
+| alicat-setup/src/installer.rs（测试） | `set_var`/`remove_var` 在 edition 2024 为 unsafe，测试中加 `unsafe` 块；测试用临时环境变量 `ALICAT_SETUP_TEST_FOLDER` 并在结束时移除 |
+
+### 验证
+
+- `cargo test -p alicat-setup`（lib）→ **3 passed**；`cargo test --workspace` → **rc=0，156 passed**（setup lib 3 新增 + installer_tests 6 + wizard_tests 2；app bin 22、core lib 43、cli 13、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17）
+- 现有安装/卸载测试（Scope::with_roots）不受注册表影响，仍全部通过；`Scope::detect` 的实际查询在测试中执行但不做断言（允许查询成功或回退）
+
+### 已知差异与限制（P5c 第六段）
+
+1. `expand_env_vars` 只做单遍展开（不递归展开变量值中的 `%…%`），并对任何无法解析的百分号直接返回 None（回退 env 路径），与 Python 的 `'%' in expanded` 检查一致但更保守；不依赖注册表 API（用 `reg.exe query` 子进程读取，非 Windows 环境不可用）。
+2. `Scope::detect` 每次访问 `desktop_dir()`/`start_menu_dir()` 都调用 `reg query`（每设备安装/卸载各 1–2 次，非热路径）；未缓存。
+3. 仅解析 `User Shell Folders` 的 `REG_SZ`/`REG_EXPAND_SZ` 行文本；非英文系统 `reg.exe` 输出格式相同（值类型与数据列不变），但若输出本地化差异导致解析失败会回退到 env 路径。
+4. 真实安装/卸载仍未执行（仅 DryRun 测试与 `Scope::detect` 的无断言实时查询）；真实快捷方式写入重定向桌面未在真实系统验证。
 
