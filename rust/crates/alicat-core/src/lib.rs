@@ -4,6 +4,7 @@
 //! portinfo; engine/daemon/excel/session land in P2-P3. See docs/RUST-REWRITE-PLAN.md.
 
 pub mod bus;
+pub mod bus_select;
 pub mod config;
 pub mod control_port;
 pub mod daemon;

@@ -187,6 +187,11 @@ impl ModbusBus {
         Err(last.unwrap_or_else(|| CoreError::Protocol("read failed".into())))
     }
 
+    /// Public raw register read used by the --modbus-probe diagnostic mode.
+    pub fn read_registers(&mut self, device: &DeviceConfig, address: u16, count: u16) -> CoreResult<Vec<u16>> {
+        self.read(device, address, count)
+    }
+
     fn write(&mut self, device: &DeviceConfig, address: u16, values: &[u16]) -> CoreResult<()> {
         let unit = Self::slave_address(device);
         let mut last: Option<CoreError> = None;

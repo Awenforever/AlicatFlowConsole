@@ -77,10 +77,31 @@ fn daemon_cli_starts_answers_rpc_and_shuts_down() {
 }
 
 #[test]
-fn unimplemented_modes_exit_2_with_message() {
-    let out = Command::new(bin()).arg("--modbus-probe").output().unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("尚未在 Rust 版实现"));
+fn modbus_probe_cli_skips_ascii_ports_and_writes_json() {
+    let cfg_file = tmp_file("ascii-config.json");
+    std::fs::write(&cfg_file, r#"{"ports":[{"id":"bus1","port":"COM9","protocol":"ascii","baud":19200}],"devices":[]}"#).unwrap();
+    let out_file = tmp_file("modbus-probe.json");
+    let out = Command::new(bin()).args(["--modbus-probe", "--config", cfg_file.to_str().unwrap(), "--output", out_file.to_str().unwrap()]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&out_file).unwrap()).unwrap();
+    assert_eq!(printed, saved);
+    assert_eq!(saved["app"], "AlicatFlowConsole");
+    assert_eq!(saved["mode"], "modbus-probe");
+    assert_eq!(saved["ports"][0]["port_id"], "bus1");
+    assert_eq!(saved["ports"][0]["skipped"], "protocol is ascii");
+}
+
+#[test]
+fn modbus_write_checks_report_no_modbus_devices_with_rc_2() {
+    let cfg_file = tmp_file("ascii-config.json");
+    std::fs::write(&cfg_file, r#"{"ports":[{"id":"bus1","port":"COM9","protocol":"ascii","baud":19200}],"devices":[]}"#).unwrap();
+    let out_file = tmp_file("modbus-setpoint-check.json");
+    let out = Command::new(bin()).args(["--modbus-setpoint-check", "--config", cfg_file.to_str().unwrap(), "--output", out_file.to_str().unwrap()]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&out_file).unwrap()).unwrap();
+    assert_eq!(saved["mode"], "modbus-setpoint-check");
+    assert_eq!(saved["devices"].as_array().unwrap().len(), 0);
 }
 
 #[test]

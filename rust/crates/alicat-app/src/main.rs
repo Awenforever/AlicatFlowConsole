@@ -784,6 +784,150 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
     Ok(0)
 }
 
+// ============================================================ Modbus bench checks (P5)
+
+fn modbus_config_label(config_file: Option<&str>) -> String {
+    config_file.map(|s| s.to_string()).unwrap_or_else(|| config_path().to_string_lossy().to_string())
+}
+
+/// Read-only Modbus RTU verification on the real bus (port of tools/bench_check.py modbus_probe).
+fn modbus_probe_mode(config_file: Option<&str>, output: Option<&str>) -> i32 {
+    use alicat_core::modbus::FloatPair;
+    use alicat_core::modbus_bus::{ModbusBus, READING_COUNT, READING_INFO_STRIDE, REG_FW_MAJOR, REG_READINGS, REG_READING_INFO, REG_SETPOINT, REG_STATUS};
+    let cfg = match load_config(config_file.map(Path::new)) { Ok(c) => c, Err(e) => { eprintln!("{e}"); return 1; } };
+    let mut ports: Vec<Value> = Vec::new();
+    for port_cfg in &cfg.ports {
+        if !port_cfg.protocol.eq_ignore_ascii_case("modbus") {
+            ports.push(json!({"port_id": port_cfg.id, "port": port_cfg.port, "skipped": "protocol is ascii"}));
+            continue;
+        }
+        let mut bus = ModbusBus::new(cfg.clone(), false);
+        let mut slaves: Vec<Value> = Vec::new();
+        for index in 1..=26u8 {
+            let probe = DeviceConfig { id: "probe".into(), label: "probe".into(), gas: String::new(), port_id: port_cfg.id.clone(), unit_id: ((b'A' + index - 1) as char).to_string(), ..DeviceConfig::default() };
+            let fw = match bus.read_registers(&probe, REG_FW_MAJOR, 4) { Ok(v) => v, Err(_) => continue };
+            let mut row = serde_json::Map::new();
+            row.insert("slave".into(), json!(index));
+            row.insert("unit".into(), json!(probe.unit_id));
+            row.insert("firmware".into(), json!(format!("{}v{:02}", fw[0], fw[1])));
+            match bus.read_registers(&probe, REG_READINGS, (READING_COUNT * 2) as u16) {
+                Ok(regs) => { let vals: Vec<f32> = (0..READING_COUNT).map(|i| FloatPair { high: regs[i * 2], low: regs[i * 2 + 1] }.value()).collect(); row.insert("readings".into(), json!(vals)); }
+                Err(e) => { row.insert("readings_error".into(), json!(e.to_string())); }
+            }
+            let types: Result<Vec<u16>, alicat_core::error::CoreError> = (0..READING_COUNT).map(|i| bus.read_registers(&probe, REG_READING_INFO + (READING_INFO_STRIDE * i) as u16, 1).map(|r| r[0])).collect();
+            match types { Ok(t) => { row.insert("types".into(), json!(t)); } Err(e) => { row.insert("types_error".into(), json!(e.to_string())); } }
+            let pair: Result<(Vec<u16>, Vec<u16>), alicat_core::error::CoreError> = (|| { let sp = bus.read_registers(&probe, REG_SETPOINT, 2)?; let st = bus.read_registers(&probe, REG_STATUS, 2)?; Ok((sp, st)) })();
+            match pair { Ok((sp, st)) => { row.insert("setpoint_regs".into(), json!(sp)); row.insert("status_regs".into(), json!(st)); } Err(e) => { row.insert("status_error".into(), json!(e.to_string())); } }
+            slaves.push(Value::Object(row));
+        }
+        bus.disconnect();
+        ports.push(json!({"port_id": port_cfg.id, "port": port_cfg.port, "slaves": slaves}));
+    }
+    let result = json!({"app": "AlicatFlowConsole", "mode": "modbus-probe", "time": iso_now(), "config": modbus_config_label(config_file), "ports": ports});
+    let _ = emit_json(&result, output, "modbus-probe.json", false);
+    0
+}
+
+/// Write the current Modbus setpoint back (same value), verify readback.
+fn modbus_setpoint_check_mode(config_file: Option<&str>, output: Option<&str>) -> i32 {
+    use alicat_core::modbus_bus::ModbusBus;
+    use std::collections::BTreeSet;
+    let cfg = match load_config(config_file.map(Path::new)) { Ok(c) => c, Err(e) => { eprintln!("{e}"); return 1; } };
+    let modbus_ports: BTreeSet<String> = cfg.ports.iter().filter(|p| p.protocol.eq_ignore_ascii_case("modbus")).map(|p| p.id.clone()).collect();
+    let mut bus = ModbusBus::new(cfg.clone(), false);
+    let mut devices: Vec<Value> = Vec::new();
+    let mut any_verified = false;
+    for device in &cfg.devices {
+        if !device.enabled || !modbus_ports.contains(&device.port_id) { continue; }
+        let mut row = serde_json::Map::new();
+        row.insert("device".into(), json!(device.id)); row.insert("unit_id".into(), json!(device.unit_id));
+        let attempt: Result<(f64, f64, bool), alicat_core::error::CoreError> = (|| {
+            let before = bus.poll_device(device)?.numeric[4];
+            bus.set_setpoint(device, before)?;
+            let after = bus.poll_device(device)?.numeric[4];
+            Ok((before, after, (after - before).abs() < 0.05))
+        })();
+        match attempt {
+            Ok((before, after, verified)) => { row.insert("before".into(), json!(before)); row.insert("readback".into(), json!(after)); row.insert("verified".into(), json!(verified)); any_verified |= verified; }
+            Err(e) => { row.insert("error".into(), json!(e.to_string())); }
+        }
+        devices.push(Value::Object(row));
+    }
+    bus.disconnect();
+    let result = json!({"app": "AlicatFlowConsole", "mode": "modbus-setpoint-check", "time": iso_now(), "config": modbus_config_label(config_file), "devices": devices});
+    let _ = emit_json(&result, output, "modbus-setpoint-check.json", false);
+    if any_verified { 0 } else { 2 }
+}
+
+/// Exercise the Modbus Hold Valve command (close, then cancel).
+fn modbus_hold_check_mode(config_file: Option<&str>, output: Option<&str>) -> i32 {
+    use alicat_core::modbus_bus::ModbusBus;
+    use std::collections::BTreeSet;
+    let cfg = match load_config(config_file.map(Path::new)) { Ok(c) => c, Err(e) => { eprintln!("{e}"); return 1; } };
+    let modbus_ports: BTreeSet<String> = cfg.ports.iter().filter(|p| p.protocol.eq_ignore_ascii_case("modbus")).map(|p| p.id.clone()).collect();
+    let mut bus = ModbusBus::new(cfg.clone(), false);
+    let mut devices: Vec<Value> = Vec::new();
+    let mut any_ok = false;
+    for device in &cfg.devices {
+        if !device.enabled || !modbus_ports.contains(&device.port_id) { continue; }
+        let mut row = serde_json::Map::new();
+        row.insert("device".into(), json!(device.id)); row.insert("unit_id".into(), json!(device.unit_id));
+        let attempt: Result<Value, alicat_core::error::CoreError> = (|| {
+            let before = bus.poll_device(device)?;
+            let snap = |f: &alicat_core::model::Frame| json!({"flow": f.numeric[3], "setpoint": f.numeric[4], "status": f.status.clone()});
+            let before_v = snap(&before);
+            bus.hold_closed(device)?;
+            let held = bus.poll_device(device)?;
+            let held_v = snap(&held);
+            bus.cancel_hold(device)?;
+            let after = bus.poll_device(device)?;
+            let after_v = snap(&after);
+            Ok(json!({"before": before_v, "held": held_v, "after": after_v, "ok": true}))
+        })();
+        match attempt {
+            Ok(Value::Object(map)) => { for (k, v) in map { row.insert(k, v); } any_ok = true; }
+            Ok(_) => {}
+            Err(e) => { row.insert("error".into(), json!(e.to_string())); }
+        }
+        devices.push(Value::Object(row));
+    }
+    bus.disconnect();
+    let result = json!({"app": "AlicatFlowConsole", "mode": "modbus-hold-check", "time": iso_now(), "config": modbus_config_label(config_file), "devices": devices});
+    let _ = emit_json(&result, output, "modbus-hold-check.json", false);
+    if any_ok { 0 } else { 2 }
+}
+
+/// H5: Modbus tare (command 4, arg 1) with a before/after read-back.
+fn modbus_tare_check_mode(config_file: Option<&str>, output: Option<&str>) -> i32 {
+    use alicat_core::modbus_bus::ModbusBus;
+    use std::collections::BTreeSet;
+    let cfg = match load_config(config_file.map(Path::new)) { Ok(c) => c, Err(e) => { eprintln!("{e}"); return 1; } };
+    let modbus_ports: BTreeSet<String> = cfg.ports.iter().filter(|p| p.protocol.eq_ignore_ascii_case("modbus")).map(|p| p.id.clone()).collect();
+    let mut bus = ModbusBus::new(cfg.clone(), false);
+    let mut devices: Vec<Value> = Vec::new();
+    let mut any_ok = false;
+    for device in &cfg.devices {
+        if !device.enabled || !modbus_ports.contains(&device.port_id) { continue; }
+        let mut row = serde_json::Map::new();
+        row.insert("device".into(), json!(device.id)); row.insert("unit".into(), json!(device.unit_id));
+        let attempt: Result<(Vec<f64>, Vec<f64>), alicat_core::error::CoreError> = (|| {
+            let before = bus.poll_device(device)?;
+            let before_v: Vec<f64> = before.numeric.iter().map(|v| (v * 10000.0).round() / 10000.0).collect();
+            bus.tare_device(device)?;
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let after = bus.poll_device(device)?;
+            let after_v: Vec<f64> = after.numeric.iter().map(|v| (v * 10000.0).round() / 10000.0).collect();
+            Ok((before_v, after_v))
+        })();
+        match attempt { Ok((b, a)) => { row.insert("before".into(), json!(b)); row.insert("after".into(), json!(a)); row.insert("ok".into(), json!(true)); any_ok = true; } Err(e) => { row.insert("error".into(), json!(e.to_string())); } }
+        devices.push(Value::Object(row));
+    }
+    bus.disconnect();
+    let result = json!({"app": "AlicatFlowConsole", "mode": "modbus-tare-check", "time": iso_now(), "config": modbus_config_label(config_file), "devices": devices});
+    let _ = emit_json(&result, output, "modbus-tare-check.json", false);
+    if any_ok { 0 } else { 2 }
+}
+
 fn main() {
     let args = Args::parse();
     let code = if args.gas_catalogue {
@@ -811,8 +955,14 @@ fn main() {
         link_watch_mode(args.config.as_deref(), args.watch_seconds, args.output.as_deref())
     } else if args.stream_probe.is_some() {
         alicat_core::stream_probe::run_stream_probe(args.config.as_deref().map(Path::new), args.stream_probe.as_deref().unwrap_or(""))
-    } else if args.modbus_probe || args.modbus_tare_check || args.modbus_hold_check || args.modbus_setpoint_check {
-        not_yet("--modbus-*", "P5")
+    } else if args.modbus_probe {
+        modbus_probe_mode(args.config.as_deref(), args.output.as_deref())
+    } else if args.modbus_tare_check {
+        modbus_tare_check_mode(args.config.as_deref(), args.output.as_deref())
+    } else if args.modbus_hold_check {
+        modbus_hold_check_mode(args.config.as_deref(), args.output.as_deref())
+    } else if args.modbus_setpoint_check {
+        modbus_setpoint_check_mode(args.config.as_deref(), args.output.as_deref())
     } else if let Some(path) = args.snapshot.as_deref().or(args.screenshot.as_deref()) {
         snapshot_mode(&args, path)
     } else if args.ui_smoke {

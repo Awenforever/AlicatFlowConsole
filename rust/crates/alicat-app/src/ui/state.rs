@@ -625,11 +625,11 @@ impl UiState {
             self.push_log("INFO", "窗口经 alicatd 访问串口（IO 守护进程）".into());
         } else if cfg.io_daemon {
             self.push_log("WARN", "守护进程不可用：本次回退为窗口直连串口。".into());
-            let mut engine = Engine::new(cfg.clone(), Box::new(AlicatBus::new(cfg.clone(), None, self.read_only)));
+            let mut engine = Engine::new(cfg.clone(), alicat_core::bus_select::make_bus(cfg.clone(), self.read_only, None));
             if self.read_only { engine.set_read_only(true); }
             self.engine = Some(EngineHandle::direct(engine));
         } else {
-            let mut engine = Engine::new(cfg.clone(), Box::new(AlicatBus::new(cfg.clone(), None, self.read_only)));
+            let mut engine = Engine::new(cfg.clone(), alicat_core::bus_select::make_bus(cfg.clone(), self.read_only, None));
             if self.read_only { engine.set_read_only(true); }
             self.engine = Some(EngineHandle::direct(engine));
         }

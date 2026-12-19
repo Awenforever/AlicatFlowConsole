@@ -14,6 +14,7 @@
 | P5a–P5b | installer/uninstaller 核心（scope 路径/plan/payload 解压/数据目录/副作用 DryRun+RealEffects/install.json/uninstall/自删除）、静默 CLI、egui 向导（欢迎/进度/完成 + 卸载确认/进度/完成）+ 4 张快照 + 线程化 dry-run 流程测试 | P5-REPORT P5a/P5b；setup 测试 8 |
 | P5c 第一段 | Modbus RTU 纯协议层（FC03/06/16、CRC、FloatPair，帧与 Python 一致）、demo_profile 演示铭牌 | P5-REPORT P5c；modbus 5 单测 |
 | P5c 第二段 | 回环控制口（--control-port）：control_port.rs（state/set/zero/gas、10% 硬上限、hold≤30s、只读拒绝、审计）+ ControlBridge 接 UiState tick/poll 执行与自动归零 | P5-REPORT P5c 第二段；control_port 5 单测 + 端到端 1 测试（真实 TCP） |
+| P5c 第十段 | ModbusBus 接线：bus_select.rs（uses_modbus/make_bus，2 单测）用于 connect_real 直连回退；--modbus-probe/--modbus-setpoint-check/--modbus-hold-check/--modbus-tare-check CLI 落地（2 CLI 测试覆盖 ascii-only 跳过与无设备退出 2）；control_port 测试加固 | P5-REPORT P5c 第十段；cargo test --workspace 167 passed |
 | P5c 第九段 | ModbusBus：ModbusTransport/RtuSerialTransport + ModbusBus 实现 FlowBus（寄存器常量、poll_device 组 Frame、set_setpoint、command/hold/cancel/shut、tare 旧式 999、read_info 固件/序列号、scan A–Z；6 内存从站单测） | P5-REPORT P5c 第九段；cargo test --workspace 164 passed |
 | P5c 第八段 | 启动闪屏：MainView splash_until/paint_splash（600×400 白卡+阴影+品牌标+标题+360×5 进度条+状态+版本）、run_gui 1300ms 启用、snapshot_startup_splash（ui/startup_splash.png） | P5-REPORT P5c 第八段；snapshot_startup_splash |
 | P5c 第七段 | 高 DPI：MainView.ui_scale + ctx.set_zoom_factor、--ui-scale 参数、离屏 125%/150% 快照（1750×1075、2100×1290） | P5-REPORT P5c 第七段；snapshot_high_dpi_125_and_150 |
@@ -26,7 +27,7 @@
 
 ### A. 功能缺口
 1. **诊断**：P5c 第三段已移植 diagnostics.py（analyze 规则）+ 诊断对话框；P5c 第四段已接 fix_hint 动作（restart/reconnect/open_settings/open_device/port/port_options；port 类直接采用 new_port 或候选首项并保存；对话框底部已绘制内联错误红字；最多 8 条、打开时计算一次、无 Qt 对照图）。**控制口**：P5c 第二段已移植传输与命令层（state/set/zero/gas、10% 硬上限、hold≤30s、只读拒绝、审计、自动归零）；寄存器/表命令 reg/reg_same/ls/table/reg_write 未实现（返回 not available）。
-2. **Modbus**：P5c 第一段协议层 + 第九段 ModbusBus（modbus_bus.rs：RtuSerialTransport + ModbusBus 实现 FlowBus：poll/set_setpoint/command/hold/cancel/shut/tare/read_info/scan，6 内存从站单测）；**未接线**：Engine/UI/daemon 不选择 ModbusBus、--modbus-* CLI 仍 rc=2、真实串口未测、read_info 序列号暂放 InfoRead.control。
+2. **Modbus**：P5c 第一段协议层 + 第九段 ModbusBus（RtuSerialTransport + ModbusBus 实现 FlowBus，6 内存从站单测）+ **第十段接线**：bus_select.rs（全启用端口 modbus → ModbusBus，否则 AlicatBus）已用于窗口 connect_real 直连回退路径；--modbus-probe/--modbus-setpoint-check/--modbus-hold-check/--modbus-tare-check CLI 已实现（结构同 bench_check.py；ascii-only 路径有 CLI 测试）。**仍缺**：alicatd main_loop 仍用 AlicatBus（daemon 路径不支持 Modbus）；真实 Modbus 串口设备未测试（写入/调零/保位需当窗授权）；read_info 序列号暂放 InfoRead.control；raw_logger 未接。
 3. **UI 对话框/屏**：扫描设备对话框（C3）、诊断/紧凑诊断（G16）、工作表侧栏/提示条横幅、流动中与告警态卡片（G3 后半）、网格多尺寸矩阵（G4 后半）、日志滚动条拖拽、真实桌面高 DPI 125%/150% 验证（G18：P5c 第七段已加 --ui-scale 与离屏 125%/150% 快照；真桌面未验证）、真实桌面启动闪屏验证（G14：P5c 第八段已做同窗首帧闪屏+离屏快照；不是独立置顶窗口且无参考图）、--hover-verify 与 --auto-scan/--click-scan/--show-scan/--screenshot-size/--screenshot-delay 等开发钩子。**打开 Excel 已改用 rfd 原生文件选择器（P5c 第五段，未在真实桌面点击验证）**。
 4. **主窗口细节**：状态条四态判定为简化规则；raw_serial.log/session.json/condition_summary 窗口侧未写；Windows 原生任务栏图标/单实例激活旧窗口（relaunch/taskbar_icon/win_anim/thread_guard）未移植；高 DPI。
 5. **安装器**：P5c 第六段已加 Shell Folders 注册表解析（Desktop / Programs / Common Programs，含重定向桌面；reg query 解析失败回退 env 路径，单测 3 个）；真实副作用（快捷方式/注册表/证书）实测、真实证书指纹解析、payload.zip 打包/签名链、--uninstall 无 --dir 查注册表、向导“立即启动”未 spawn、真实窗口外观/透明阴影未验证仍未做。

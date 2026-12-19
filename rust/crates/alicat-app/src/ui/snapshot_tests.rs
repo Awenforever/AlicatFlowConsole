@@ -412,9 +412,11 @@ fn control_port_bridge_executes_small_step_and_auto_zero() {
     assert_eq!(refused["error"], "read-only mode refuses writes");
     let ro_state = ask(r#"{"cmd":"state"}"#);
     assert_eq!(ro_state["read_only"], true);
+    // stop the server first: the connection is gone, so verify the mirrored bridge state directly
     server.stop();
     state.disconnect();
-    let offline = ask(r#"{"cmd":"state"}"#);
+    let offline = alicat_core::control_port::handle_request(&mut *bridge.lock().unwrap(), &state.cfg.devices, br#"{"cmd":"state"}"#);
+    assert_eq!(offline["ok"], true);
     assert_eq!(offline["connected"], false);
 }
 
