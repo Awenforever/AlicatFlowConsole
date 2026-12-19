@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[lib]
+name = "alicat_setup"
+path = "src/lib.rs"
+
 [[bin]]
 name = "setup"
 path = "src/bin/setup.rs"
@@ -14,3 +18,7 @@ path = "src/bin/uninstaller.rs"
 
 [dependencies]
 alicat-core = { path = "../alicat-core" }
+clap.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+zip = { workspace = true }

@@ -188,6 +188,10 @@ name = "alicat-setup"
 version = "0.4.0"
 dependencies = [
  "alicat-core",
+ "chrono",
+ "clap",
+ "serde_json",
+ "zip",
 ]
 
 [[package]]

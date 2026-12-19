@@ -87,7 +87,7 @@
 | G16 | 诊断/紧凑诊断/关于/文件选择/工作表侧栏/提示条四 tone/模态遮罩 | `ui/compact_diagnostics.py`、`diagnostics_dialog.py`、`file_dialog.py`、`sheet_rail.py`、`components.py` | **待补拍**（离屏或真桌面） | `ui` / P4 | 部分（P4b：关于对话框已做（ui/dialog_about.png，无参考图）；扫描/诊断/文件选择/工作表侧栏/提示条/模态遮罩待 P4c） |
 | G17 | 悬停/按下/选中/禁用/拖拽排序/面板宽度自适应临界/工具提示 | `ui/view_state.py`、`card_board.py`、`drag_handle.py` | 部分见 `docs/goldens/*`；其余 **待补拍** | `ui` / P4 | 部分（P4d：模态遮罩拦截底层点击、Esc/红点关闭；对话框标签页/帮助专题/设备页/字段编辑/下拉循环/勾选、筛选下拉循环、设备搜索 TextEdit 均为真实交互；拖拽排序/工具提示/高 DPI 未做） |
 | G18 | 高 DPI 125%/150% | Qt 自动缩放 + 令牌 | **待补拍**（真桌面改缩放或按 `ui_scale` 设置） | `ui` / P4 | 待补参考 |
-| G19 | 安装器向导三页（欢迎/进度/完成）与卸载器界面 | `installer/ui.py`、`chrome.py` | 历史证据见 `docs/evidence/` 与 `docs/INSTALLER.md`；**待补 P5 专用对照图** | `setup` / P5 | 待移植 |
+| G19 | 安装器向导三页（欢迎/进度/完成）与卸载器界面 | `installer/ui.py`、`chrome.py` | 历史证据见 `docs/evidence/` 与 `docs/INSTALLER.md`；**待补 P5 专用对照图** | `setup` / P5 | 部分（P5a：安装/卸载核心逻辑 + 静默 CLI 已移植（installer.rs：paths/scope/plan/payload 解压/data 目录指针/快捷方式·证书·注册表副作用 DryRun/注册表条目/install.json/uninstall 步骤/自删除脚本；setup/uninstaller --silent JSON 输出；6 集成测试）；egui 向导三页/卸载器界面与真实副作用执行测试待 P5b；无参考对照图） |
 
 ## H. CLI 与诊断模式（输出契约）
 

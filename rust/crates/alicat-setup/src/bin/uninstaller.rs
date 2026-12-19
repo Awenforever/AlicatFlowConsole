@@ -1,8 +1,40 @@
-//! Alicat Manifold Vision uninstaller.exe (Rust rewrite: real uninstaller lands in P5).
+//! AlicatFlowConsole-uninstall.exe (Rust rewrite): silent uninstall; UI comes with the shared wizard.
+
+use clap::Parser;
+use std::path::PathBuf;
+
+#[derive(Debug, Parser)]
+#[command(name = "AlicatFlowConsole-uninstall", version = alicat_core::APP_VERSION)]
+struct Args {
+    #[arg(long)] silent: bool,
+    #[arg(long)] remove_data: bool,
+    #[arg(long)] no_cert: bool,
+    #[arg(long, default_value = "")] dir: String,
+    #[arg(long, default_value = "")] output: String,
+    #[arg(long)] dry_side_effects: bool,
+}
 
 fn main() {
-    println!(
-        "Alicat Manifold Vision uninstaller skeleton {}",
-        alicat_core::APP_VERSION
-    );
+    let args = Args::parse();
+    if !args.silent {
+        eprintln!("卸载器图形界面尚未在 Rust 版实现（计划在 P5b）；静默模式可用：--silent --dir <安装目录> --output <json>。");
+        std::process::exit(2);
+    }
+    let install_dir = if args.dir.is_empty() {
+        std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(|| PathBuf::from("."))
+    } else { PathBuf::from(&args.dir) };
+    if !install_dir.exists() { eprintln!("找不到已安装的 AlicatFlowConsole。"); std::process::exit(1); }
+    let kind = alicat_setup::installer::installed_scope(&install_dir);
+    let scope = alicat_setup::installer::Scope::detect(kind);
+    let mut plan = alicat_setup::installer::UninstallPlan::new(install_dir, scope);
+    plan.remove_data = args.remove_data; plan.trust_certificate = !args.no_cert;
+    let mut dry = alicat_setup::installer::DryRun::default();
+    let mut real = alicat_setup::installer::RealEffects;
+    let effects: &mut dyn alicat_setup::installer::SideEffects = if args.dry_side_effects { &mut dry } else { &mut real };
+    let mut noop = |_v: u32, _t: &str| {};
+    let mut result = alicat_setup::installer::uninstall(&mut plan, effects, &mut noop);
+    result["notes"] = serde_json::json!(plan.notes);
+    let text = serde_json::to_string_pretty(&result).unwrap_or_default();
+    if !args.output.is_empty() { let _ = std::fs::write(&args.output, &text); }
+    println!("{}", serde_json::to_string(&result).unwrap_or_default());
 }
