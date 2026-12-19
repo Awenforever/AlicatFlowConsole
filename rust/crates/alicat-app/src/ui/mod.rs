@@ -1,9 +1,11 @@
+pub mod dialogs;
 pub mod fonts;
 pub mod main_view;
 pub mod state;
 pub mod theme;
 pub mod widgets;
 
+pub use dialogs::Dialog;
 pub use main_view::MainView;
 pub use state::UiState;
 

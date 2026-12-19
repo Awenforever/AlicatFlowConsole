@@ -72,19 +72,19 @@
 | G1 | 状态栏四态（healthy/degraded/down/local） | `ui/components.py` `StatusStrip` | status_healthy.png / status_degraded.png / status_down.png / status_local.png | `ui::status` / P4 | 部分（P4a：状态条基础态（未加载/已选工况压力+稀释剂）+ 右侧指标静态显示；healthy/degraded/down/local 四态、真实内存采样在 P4b） |
 | G2 | 运行日志面板（4 条级别日志） | `ui/log_panel.py` | `log_panel.png` | `ui::log_panel` / P4 | 部分（P4a：运行日志面板 + 全部/工况/信息/告警/错误筛选 + 计数 + 复制/清空；滚动拖动/搜索在 P4b） |
 | G3 | 设备卡片列表态（流动中进度条/告警） | `ui/device_card.py` | `card_list.png`；另 `docs/goldens/list-*.png` | `ui::cards` / P4 | 部分（P4a：列表态卡片（离线/在线/只读、遥测、流量条、实际/设定值、窄窗自适应）；流动中动画/告警态在 P4b） |
-| G4 | 设备卡片网格态与多尺寸矩阵 | `ui/device_card.py`、`card_metrics.py` | `docs/goldens/grid-*.png`；`tools/check_card_matrix.py`（Rust 侧重建） | `ui::cards` / P4 | 待移植 |
-| G5 | 全局设置对话框 | `ui/compact_settings.py` | `dialog_settings.png` | `ui::dialogs` / P4 | 待移植 |
-| G6 | 设备设置对话框 | `ui/compact_device_dialog.py` | `dialog_device.png` | `ui::dialogs` / P4 | 待移植 |
-| G7 | 帮助对话框 | `ui/help_dialog.py` | `dialog_help.png` | `ui::dialogs` / P4 | 待移植 |
+| G4 | 设备卡片网格态与多尺寸矩阵 | `ui/device_card.py`、`card_metrics.py` | `docs/goldens/grid-*.png`；`tools/check_card_matrix.py`（Rust 侧重建） | `ui::cards` / P4 | 部分（P4b：网格态 2×2 卡片（弧形量程仪表/大数值/全量程小表盘/设定值/底部遥测）已实现，快照 docs/rust-verify/ui/main_demo_excel_grid.png；多尺寸卡片矩阵与流动动画待 P4c） |
+| G5 | 全局设置对话框 | `ui/compact_settings.py` | `dialog_settings.png` | `ui::dialogs` / P4 | 部分（P4b：全局设置对话框视觉（设备与数据源表/添加·删除按钮/串口·Excel·安全·显示·运行 5 个可切换标签页/串口页真实扫描系统串口）+ 取消/保存；配置写回与字段编辑在 P4c） |
+| G6 | 设备设置对话框 | `ui/compact_device_dialog.py` | `dialog_device.png` | `ui::dialogs` / P4 | 部分（P4b：设备设置对话框视觉（4 设备标签页/仪表回读 8 格/身份/数据来源/测量/应用前校验勾选）+ 取消/保存；配置写回与字段编辑在 P4c） |
+| G7 | 帮助对话框 | `ui/help_dialog.py` | `dialog_help.png` | `ui::dialogs` / P4 | 已移植（P4b：帮助对话框 6 专题可切换 + 每专题问答卡片 + 关闭；搜索框为占位待实装） |
 | G8 | 主窗口·演示空态（无 Excel、无设备） | `ui/main_window.py` | `main_demo_empty.png`（1400×860） | `ui::main` / P4 | 已移植（P4a：离屏 wgpu 快照 docs/rust-verify/ui/main_empty_demo.png；与参考并排核对，差异见 P4-REPORT §P4a） |
 | G9 | 主窗口·演示已连接（4 台演示设备） | 同上 | `main_demo_connected.png` | `ui::main` / P4 | 部分（P4a：演示已连接 4/4 的卡片已在 G11 快照中；纯连接未加载 Excel 参考对照待 P4b） |
 | G10 | 主窗口·加载 Excel 工况表 | 同上 | `main_demo_excel.png` | `ui::main` / P4 | 部分（P4a：已加载 Excel 的已选态见 G11 快照；未选中/多 sheet 侧栏待 P4b） |
 | G11 | 主窗口·选中第 1 工况 | 同上 | `main_demo_excel_selected.png` | `ui::main` / P4 | 已移植（P4a：离屏 wgpu 快照 docs/rust-verify/ui/main_demo_excel_selected.png；318 条件真实工作簿、选中第 1 行；差异见 P4-REPORT §P4a） |
-| G12 | 主窗口·网格视图切换 | 同上 | `main_demo_excel_grid.png` | `ui::main` / P4 | 待移植 |
-| G13 | 主窗口·只读模式激活 | 同上 | `main_demo_readonly.png`、`docs/goldens/fast-*.png` | `ui::main` / P4 | 待移植 |
+| G12 | 主窗口·网格视图切换 | 同上 | `main_demo_excel_grid.png` | `ui::main` / P4 | 已移植（P4b：网格视图切换（列表/网格按钮互换图标、右栏 0.353 比例、2 列卡片、窄卡自动隐藏刻度）；快照 docs/rust-verify/ui/main_demo_excel_grid.png） |
+| G13 | 主窗口·只读模式激活 | 同上 | `main_demo_readonly.png`、`docs/goldens/fast-*.png` | `ui::main` / P4 | 已移植（P4b：只读模式激活（工具栏蓝底锁定、退出演示后未连接占位“尚未扫描设备”虚线框、日志“只读安全模式已开启/已退出演示模式”）；快照 docs/rust-verify/ui/main_readonly.png） |
 | G14 | 启动闪屏 | `ui/startup_splash.py` | **待补拍**（真桌面或动效帧） | `ui::splash` / P4 | 待补参考 |
 | G15 | 扫描设备对话框（扫描中/完成/空/失败） | `ui/dialogs.py` | **待补拍**（真桌面 ustc-mw/valentines，经授权只读） | `ui::dialogs` / P4 | 待补参考 |
-| G16 | 诊断/紧凑诊断/关于/文件选择/工作表侧栏/提示条四 tone/模态遮罩 | `ui/compact_diagnostics.py`、`diagnostics_dialog.py`、`file_dialog.py`、`sheet_rail.py`、`components.py` | **待补拍**（离屏或真桌面） | `ui` / P4 | 待补参考 |
+| G16 | 诊断/紧凑诊断/关于/文件选择/工作表侧栏/提示条四 tone/模态遮罩 | `ui/compact_diagnostics.py`、`diagnostics_dialog.py`、`file_dialog.py`、`sheet_rail.py`、`components.py` | **待补拍**（离屏或真桌面） | `ui` / P4 | 部分（P4b：关于对话框已做（ui/dialog_about.png，无参考图）；扫描/诊断/文件选择/工作表侧栏/提示条/模态遮罩待 P4c） |
 | G17 | 悬停/按下/选中/禁用/拖拽排序/面板宽度自适应临界/工具提示 | `ui/view_state.py`、`card_board.py`、`drag_handle.py` | 部分见 `docs/goldens/*`；其余 **待补拍** | `ui` / P4 | 待补参考 |
 | G18 | 高 DPI 125%/150% | Qt 自动缩放 + 令牌 | **待补拍**（真桌面改缩放或按 `ui_scale` 设置） | `ui` / P4 | 待补参考 |
 | G19 | 安装器向导三页（欢迎/进度/完成）与卸载器界面 | `installer/ui.py`、`chrome.py` | 历史证据见 `docs/evidence/` 与 `docs/INSTALLER.md`；**待补 P5 专用对照图** | `setup` / P5 | 待移植 |

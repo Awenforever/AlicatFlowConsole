@@ -1,0 +1,511 @@
+//! Modal dialogs: Help, About, Global settings, Device settings (egui painter replicas).
+
+use crate::ui::state::UiState;
+use crate::ui::theme::{self, *};
+use crate::ui::widgets::{self, Icon};
+use alicat_core::portinfo;
+use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dialog { None, Help, About, Settings, Device(usize) }
+
+impl Dialog {
+    pub fn size(&self) -> (f32, f32) {
+        match self {
+            Dialog::Help => (752.0, 640.0),
+            Dialog::About => (560.0, 388.0),
+            Dialog::Settings => (984.0, 807.0),
+            Dialog::Device(_) => (752.0, 623.0),
+            Dialog::None => (0.0, 0.0),
+        }
+    }
+}
+
+#[derive(PartialEq, Debug)]
+pub enum DialogResult { Close, OpenDevice(usize), Notify(String) }
+
+pub struct DialogState {
+    pub help_topic: usize,
+    pub settings_tab: usize,
+    pub device_tab: usize,
+    pub search: String,
+}
+impl Default for DialogState {
+    fn default() -> Self { Self { help_topic: 0, settings_tab: 0, device_tab: 0, search: String::new() } }
+}
+
+const RED_DOT: Color32 = Color32::from_rgb(0xF0, 0x4F, 0x45);
+const FIELD_LINE: Color32 = Color32::from_rgb(0xD5, 0xDC, 0xE6);
+
+fn card(p: &egui::Painter, rect: Rect) {
+    widgets::rounded(p, rect, 10, SURFACE, Some(CARD_LINE));
+}
+
+fn header(ui: &Ui, p: &egui::Painter, rect: Rect, title: &str) -> bool {
+    let cy = rect.top() + 28.0;
+    p.circle_filled(pos2(rect.left() + 22.0, cy), 5.0, RED_DOT);
+    let dot = Rect::from_center_size(pos2(rect.left() + 22.0, cy), vec2(18.0, 18.0));
+    let resp = ui.interact(dot, ui.id().with(("dlg_dot", title)), Sense::click());
+    if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+    widgets::text(p, pos2(rect.left() + 38.0, cy), Align2::LEFT_CENTER, title, theme::semibold(13.5), INK);
+    resp.clicked()
+}
+
+fn ghost(ui: &Ui, p: &egui::Painter, rect: Rect, label: &str, enabled: bool, id: egui::Id) -> bool {
+    let resp = ui.interact(rect, id, Sense::click());
+    if resp.hovered() && enabled { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+    let fill = if resp.hovered() && enabled { Color32::from_rgb(0xF3, 0xF6, 0xFB) } else { SURFACE };
+    widgets::rounded(p, rect, 8, fill, Some(if enabled { FIELD_LINE } else { Color32::from_rgb(0xE8, 0xEC, 0xF2) }));
+    let color = if enabled { INK } else { Color32::from_rgb(0xA9, 0xB4, 0xC3) };
+    widgets::text(p, rect.center(), Align2::CENTER_CENTER, label, theme::regular(12.5), color);
+    resp.clicked() && enabled
+}
+
+fn primary(ui: &Ui, p: &egui::Painter, rect: Rect, label: &str, id: egui::Id) -> bool {
+    let resp = ui.interact(rect, id, Sense::click());
+    if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+    let fill = if resp.hovered() { Color32::from_rgb(0x25, 0x5F, 0xE6) } else { ACCENT };
+    widgets::rounded(p, rect, 8, fill, None);
+    widgets::text(p, rect.center(), Align2::CENTER_CENTER, label, theme::medium(12.5), Color32::WHITE);
+    resp.clicked()
+}
+
+fn field(ui: &Ui, p: &egui::Painter, rect: Rect, text: &str, dropdown: bool, id: egui::Id) -> bool {
+    let resp = ui.interact(rect, id, Sense::click());
+    if resp.hovered() && dropdown { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+    widgets::rounded(p, rect, 8, SURFACE, Some(FIELD_LINE));
+    let f = theme::regular(12.5);
+    let max_w = rect.width() - if dropdown { 34.0 } else { 20.0 };
+    let t = widgets::elide(ui, text, &f, max_w);
+    widgets::text(p, pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, &t, f, INK);
+    if dropdown {
+        widgets::icon(p, Rect::from_min_size(pos2(rect.right() - 24.0, rect.center().y - 6.0), vec2(12.0, 12.0)), Icon::ChevronDown, MUTED_TEXT, 1.6);
+    }
+    resp.clicked()
+}
+
+fn wrapped(ui: &Ui, text: &str, font: &egui::FontId, max_w: f32) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for ch in text.chars() {
+        if ch == '\n' {
+            lines.push(std::mem::take(&mut current));
+            continue;
+        }
+        let candidate = format!("{current}{ch}");
+        if !current.is_empty() && widgets::text_width(ui, &candidate, font) > max_w {
+            lines.push(std::mem::take(&mut current));
+        }
+        current.push(ch);
+    }
+    if !current.is_empty() { lines.push(current); }
+    lines
+}
+
+const TOPICS: [&str; 6] = ["开始使用", "读数与物理量", "写入与 EEPROM 磨损", "实验工况表", "诊断与故障", "数据与文件"];
+const QA: [&[(&str, &str)]; 6] = [
+    &[
+        ("怎么连接设备？", "点工具栏「扫描设备」。软件按串口配置逐个 Unit 轮询，读到数据即在线。首次使用前请在「全局设置 → 串口」里确认每个串口组的 COM 号或 VID/PID。"),
+        ("只读模式是什么意思？", "只读模式下所有写入命令在传输层被拒绝，卡片上的设定值与单位/气体按钮只会记录成待下发，不会真的发给设备。适合看实验、不适合调设备。"),
+        ("界面上的数字多久刷新一次？", "轮询 200 ms 一轮，三台设备约 220 ms 走完，界面约 4–5 Hz 更新。"),
+    ],
+    &[
+        ("表压、温度、体积流量、质量流量各是什么？", "表压是相对当地大气压的压差；体积流量是实际工况下的体积；质量流量是标准状态下的等效体积流量（sccm/slpm）。"),
+        ("为什么质量流量与设定值有偏差？", "气体种类、温度、压力与背压都会影响实际流量；控制稳定后偏差通常在满量程的 1% 以内。"),
+    ],
+    &[
+        ("哪些操作会写设备？", "应用工况、手动设定、气体/单位切换、值零（tare）与全部归零都会写设备；tare 会写 EEPROM，有寿命限制，请控制次数。"),
+        ("tare 前要注意什么？", "必须先确认管路无流量，并在弹窗中明确确认；软件按最小间隔限制重复值零。"),
+    ],
+    &[
+        ("Excel 需要什么格式？", "支持通用多表布局与平面单表布局：自动探测表头行与映射列（压力、稀释剂、各 MFC 目标流量），合并单元格会向下填充。"),
+        ("加载后可以修改吗？", "可以在设备设置中修改列映射与换算（比例/偏移）；修改只影响本机配置，不会改 Excel 文件。"),
+    ],
+    &[
+        ("设备离线怎么办？", "先看「诊断 → 链路检查」：区分串口打不开、有数据但非应答、设备无回应；再检查 COM 号、VID/PID 与供电。"),
+        ("日志在哪里？", "运行日志面板可按级别筛选；会话目录中同时保存 events/measurements/apply_log CSV 与原始串口日志。"),
+    ],
+    &[
+        ("数据保存在哪里？", "默认在程序数据目录（AlicatFlowConsole-data）：配置、实验计时与 sessions 子目录。"),
+        ("怎么备份？", "复制整个数据目录即可；Excel 写回前会自动备份到备份目录。"),
+    ],
+];
+
+/// Paint one dialog inside rect. Returns an action for the caller to apply.
+pub fn paint(ui: &mut Ui, rect: Rect, state: &UiState, dialog: Dialog, dstate: &mut DialogState, mark: Option<&TextureHandle>) -> Option<DialogResult> {
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, CornerRadius::same(12), BG);
+    p.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+    match dialog {
+        Dialog::Help => paint_help(ui, rect, &p, dstate),
+        Dialog::About => paint_about(ui, rect, &p, mark),
+        Dialog::Settings => paint_settings(ui, rect, &p, state, dstate),
+        Dialog::Device(i) => paint_device(ui, rect, &p, state, dstate, i),
+        Dialog::None => None,
+    }
+}
+
+fn paint_about(ui: &mut Ui, rect: Rect, p: &egui::Painter, mark: Option<&TextureHandle>) -> Option<DialogResult> {
+    if header(ui, p, rect, "关于") { return Some(DialogResult::Close); }
+    let cx = rect.center().x;
+    if let Some(tex) = mark {
+        let r = Rect::from_center_size(pos2(cx, rect.top() + 104.0), vec2(96.0, 54.0));
+        p.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    }
+    widgets::text(p, pos2(cx, rect.top() + 156.0), Align2::CENTER_CENTER, "Alicat Manifold Vision", theme::semibold(21.0), INK);
+    widgets::text(p, pos2(cx, rect.top() + 186.0), Align2::CENTER_CENTER, "版本 v0.4.0 · Rust 纯原生重写（egui / eframe）", theme::regular(12.5), MUTED);
+    p.line_segment([pos2(rect.left() + 60.0, rect.top() + 214.0), pos2(rect.right() - 60.0, rect.top() + 214.0)], Stroke::new(1.0, LINE));
+    let lines = [
+        "纯 Rust 重写：界面 + 引擎 / 总线 / 守护进程 + CLI + 安装器",
+        "配置（schema v1）与 Excel 工况表格式与原版一致",
+        "原 Python 版本 0.4.0 · 2026-12",
+    ];
+    for (i, line) in lines.iter().enumerate() {
+        widgets::text(p, pos2(cx, rect.top() + 240.0 + i as f32 * 24.0), Align2::CENTER_CENTER, line, theme::regular(12.0), if i == 2 { SUBTLE } else { MUTED });
+    }
+    let btn = Rect::from_min_size(pos2(rect.right() - 24.0 - 64.0, rect.bottom() - 50.0), vec2(64.0, 30.0));
+    if primary(ui, p, btn, "关闭", ui.id().with("about_close")) { return Some(DialogResult::Close); }
+    None
+}
+
+fn paint_help(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &mut DialogState) -> Option<DialogResult> {
+    if header(ui, p, rect, "帮助") { return Some(DialogResult::Close); }
+    let left = rect.left() + 24.0;
+    widgets::text(p, pos2(left, rect.top() + 78.0), Align2::LEFT_CENTER, "帮助与常见问题", theme::semibold(14.5), INK);
+    let search = Rect::from_min_size(pos2(rect.right() - 24.0 - 236.0, rect.top() + 62.0), vec2(236.0, 28.0));
+    widgets::rounded(p, search, 8, SURFACE, Some(FIELD_LINE));
+    widgets::text(p, pos2(search.left() + 10.0, search.center().y), Align2::LEFT_CENTER, "搜索问题…", theme::regular(12.5), MUTED);
+
+    let body_top = rect.top() + 104.0;
+    let body_bottom = rect.bottom() - 68.0;
+    let nav = Rect::from_min_max(pos2(left, body_top), pos2(left + 178.0, body_bottom));
+    card(p, nav);
+    for (i, topic) in TOPICS.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(nav.left() + 8.0, nav.top() + 10.0 + i as f32 * 33.0), vec2(nav.width() - 16.0, 28.0));
+        let resp = ui.interact(r, ui.id().with(("help_topic", i)), Sense::click());
+        if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        if dstate.help_topic == i { widgets::rounded(p, r, 6, ACCENT_SOFT, None); }
+        let active = dstate.help_topic == i;
+        widgets::text(p, pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, topic, if active { theme::medium(12.5) } else { theme::regular(12.5) }, if active { ACCENT_TEXT } else { INK });
+        if resp.clicked() { dstate.help_topic = i; }
+    }
+    let pane = Rect::from_min_max(pos2(nav.right() + 14.0, body_top), pos2(rect.right() - 24.0, body_bottom));
+    widgets::rounded(p, pane, 6, Color32::from_rgb(0xEE, 0xF1, 0xF5), None);
+    let topic = dstate.help_topic.min(TOPICS.len() - 1);
+    widgets::text(p, pos2(pane.left() + 14.0, pane.top() + 20.0), Align2::LEFT_CENTER, TOPICS[topic], theme::semibold(12.0), Color32::from_rgb(0x59, 0x65, 0x78));
+    let mut y = pane.top() + 38.0;
+    let af = theme::regular(12.0);
+    for (q, a) in QA[topic].iter() {
+        let lines = wrapped(ui, a, &af, pane.width() - 24.0 - 28.0);
+        let card_h = 16.0 + 21.0 + lines.len() as f32 * 19.0 + 14.0;
+        let qr = Rect::from_min_size(pos2(pane.left() + 12.0, y), vec2(pane.width() - 24.0, card_h));
+        if qr.bottom() > pane.bottom() - 4.0 { break; }
+        card(p, qr);
+        widgets::text(p, pos2(qr.left() + 14.0, qr.top() + 24.0), Align2::LEFT_CENTER, q, theme::semibold(13.0), INK);
+        for (li, line) in lines.iter().enumerate() {
+            widgets::text(p, pos2(qr.left() + 14.0, qr.top() + 50.0 + li as f32 * 19.0), Align2::LEFT_CENTER, line, af.clone(), MUTED);
+        }
+        y = qr.bottom() + 12.0;
+    }
+    let btn = Rect::from_min_size(pos2(rect.right() - 24.0 - 64.0, rect.bottom() - 50.0), vec2(64.0, 30.0));
+    if primary(ui, p, btn, "关闭", ui.id().with("help_close")) { return Some(DialogResult::Close); }
+    None
+}
+
+fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {
+    if header(ui, p, rect, "全局设置") { return Some(DialogResult::Close); }
+    let mut result: Option<DialogResult> = None;
+    let left = rect.left() + 24.0;
+    let full_w = rect.width() - 48.0;
+    // ------------------------------------------------ devices & data sources
+    let dev_card = Rect::from_min_size(pos2(left, rect.top() + 58.0), vec2(full_w, 214.0));
+    card(p, dev_card);
+    widgets::text(p, pos2(dev_card.left() + 20.0, dev_card.top() + 24.0), Align2::LEFT_CENTER, "设备与数据源", theme::semibold(13.0), INK);
+    let add_btn = Rect::from_min_size(pos2(dev_card.right() - 20.0 - 80.0 - 10.0 - 80.0, dev_card.top() + 12.0), vec2(80.0, 30.0));
+    let del_btn = Rect::from_min_size(pos2(add_btn.right() + 10.0, dev_card.top() + 12.0), vec2(80.0, 30.0));
+    ghost(ui, p, add_btn, "添加设备", true, ui.id().with("set_add_dev"));
+    ghost(ui, p, del_btn, "删除设备", true, ui.id().with("set_del_dev"));
+    let cols: [(&str, f32); 11] = [("设备", 112.0), ("Unit", 232.0), ("串口", 284.0), ("表压", 338.0), ("温度", 388.0), ("体积流量", 440.0), ("质量流量", 528.0), ("工作点", 613.0), ("气体", 670.0), ("状态", 732.0), ("延迟", 789.0)];
+    for (label, cx) in cols {
+        widgets::text(p, pos2(dev_card.left() + cx, dev_card.top() + 60.0), Align2::CENTER_CENTER, label, theme::regular(11.5), MUTED);
+    }
+    p.line_segment([pos2(dev_card.left() + 16.0, dev_card.top() + 74.0), pos2(dev_card.right() - 16.0, dev_card.top() + 74.0)], Stroke::new(1.0, LINE));
+    for (i, device) in state.cfg.devices.iter().enumerate() {
+        let cy = dev_card.top() + 92.0 + i as f32 * 36.0;
+        if cy + 13.0 > dev_card.bottom() { break; }
+        let row_y = cy - 18.0;
+        widgets::text(p, pos2(dev_card.left() + 56.0, cy), Align2::LEFT_CENTER, &widgets::elide(ui, &device.label, &theme::regular(12.5), 160.0), theme::regular(12.5), INK);
+        widgets::text(p, pos2(dev_card.left() + 232.0, cy), Align2::CENTER_CENTER, &device.unit_id, theme::regular(12.5), INK);
+        widgets::text(p, pos2(dev_card.left() + 284.0, cy), Align2::CENTER_CENTER, &device.port_id, theme::regular(12.5), INK);
+        for (cx, _) in [338.0_f32, 388.0, 440.0, 528.0, 613.0, 670.0, 789.0].iter().map(|c| (*c, ())) {
+            widgets::text(p, pos2(dev_card.left() + cx, cy), Align2::CENTER_CENTER, "—", theme::regular(12.5), MUTED);
+        }
+        let online = state.snapshots.iter().find(|s| s.device_id == device.id).map(|s| s.online).unwrap_or(false);
+        widgets::text(p, pos2(dev_card.left() + 732.0, cy), Align2::CENTER_CENTER, if online { "在线" } else { "离线" }, theme::regular(12.5), if online { SUCCESS_TEXT } else { MUTED_TEXT });
+        let b = Rect::from_min_size(pos2(dev_card.right() - 20.0 - 56.0, cy - 13.0), vec2(56.0, 26.0));
+        if ghost(ui, p, b, "设置", true, ui.id().with(("set_dev_btn", i))) {
+            dstate.device_tab = i;
+            result = Some(DialogResult::OpenDevice(i));
+        }
+        if i + 1 < state.cfg.devices.len() {
+            let ly = row_y + 36.0;
+            p.line_segment([pos2(dev_card.left() + 16.0, ly), pos2(dev_card.right() - 16.0, ly)], Stroke::new(1.0, Color32::from_rgb(0xEF, 0xF2, 0xF7)));
+        }
+    }
+
+    // ------------------------------------------------ tabs
+    let tabs = ["串口", "Excel", "安全", "显示", "运行"];
+    let mut tx = left;
+    let tab_y = rect.top() + 290.0;
+    for (i, label) in tabs.iter().enumerate() {
+        let f = if dstate.settings_tab == i { theme::medium(13.0) } else { theme::regular(13.0) };
+        let tw = widgets::text_width(ui, label, &f).max(28.0);
+        let r = Rect::from_min_size(pos2(tx, tab_y), vec2(tw + 22.0, 30.0));
+        let resp = ui.interact(r, ui.id().with(("set_tab", i)), Sense::click());
+        if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        widgets::text(p, pos2(r.center().x, r.center().y), Align2::CENTER_CENTER, label, f.clone(), if dstate.settings_tab == i { ACCENT } else { INK });
+        if dstate.settings_tab == i {
+            p.line_segment([pos2(r.center().x - tw / 2.0, r.bottom() - 1.0), pos2(r.center().x + tw / 2.0, r.bottom() - 1.0)], Stroke::new(2.0, ACCENT));
+        }
+        if resp.clicked() { dstate.settings_tab = i; }
+        tx += tw + 34.0;
+    }
+    p.line_segment([pos2(left, tab_y + 30.0), pos2(rect.right() - 24.0, tab_y + 30.0)], Stroke::new(1.0, LINE));
+
+    // ------------------------------------------------ tab content
+    let content = Rect::from_min_max(pos2(left, rect.top() + 332.0), pos2(rect.right() - 24.0, rect.bottom() - 76.0));
+    card(p, content);
+    match dstate.settings_tab {
+        0 => paint_settings_serial(ui, p, content, state),
+        1 => paint_settings_kv(ui, p, content, "Excel", &[
+            ("工作簿路径".to_string(), if state.cfg.excel.path.is_empty() { "（未设置）".to_string() } else { state.cfg.excel.path.clone() }),
+            ("布局".to_string(), state.cfg.excel.layout.clone()),
+            ("工作表".to_string(), if state.cfg.excel.sheets.is_empty() { "自动探测全部 sheet".to_string() } else { state.cfg.excel.sheets.join("、") }),
+            ("映射列数".to_string(), format!("{}", state.cfg.excel.mappings.len())),
+        ].into_iter().chain(state.cfg.excel.mappings.iter().map(|m| (format!("· {}", m.device_id), format!("列 {} / 表头 {} / 单位 {} / ×{} +{}", if m.column.is_empty() { "—" } else { &m.column }, if m.header.is_empty() { "—" } else { &m.header }, if m.unit.is_empty() { "设备单位" } else { &m.unit }, m.scale, m.offset)))).collect::<Vec<_>>()),
+        2 => paint_settings_kv(ui, p, content, "安全", &[
+            ("轮询间隔".to_string(), format!("{} ms", state.cfg.safety.poll_interval_ms)),
+            ("校验容差".to_string(), format!("{:.3}", state.cfg.safety.verify_tolerance)),
+            ("失败策略".to_string(), state.cfg.safety.on_failure.clone()),
+            ("退出时归零".to_string(), state.cfg.safety.shut_on_exit.clone()),
+            ("最大重试".to_string(), format!("{}", state.cfg.safety.max_retries)),
+            ("全部在线才允许应用".to_string(), if state.cfg.safety.require_all_online { "是".into() } else { "否".into() }),
+            ("硬关阀".to_string(), if state.cfg.safety.hard_shut { "是".into() } else { "否".into() }),
+        ]),
+        3 => paint_settings_kv(ui, p, content, "显示", &[
+            ("视图模式".to_string(), state.cfg.ui_view_mode.clone()),
+            ("趋势窗口".to_string(), format!("{:.1} s", state.cfg.ui_trend_window_s)),
+            ("缩放模式".to_string(), state.cfg.ui_scale_mode.clone()),
+            ("缩放".to_string(), format!("{:.2}", state.cfg.ui_scale)),
+            ("量程容差".to_string(), format!("{:.1} %", state.cfg.ui_gauge_tolerance_pct)),
+            ("设备顺序".to_string(), if state.cfg.ui_card_order.is_empty() { "（配置顺序）".into() } else { state.cfg.ui_card_order.join(" → ") }),
+        ]),
+        _ => paint_settings_kv(ui, p, content, "运行", &[
+            ("IO 守护进程".to_string(), if state.cfg.io_daemon { "开启（窗口经 alicatd 访问串口）".into() } else { "关闭（窗口直连串口）".into() }),
+            ("守护主机".to_string(), state.cfg.io_daemon_host.clone()),
+            ("守护端口".to_string(), format!("{}", state.cfg.io_daemon_port)),
+            ("崩溃策略".to_string(), if state.cfg.crash_policy == "keep" { "keep · 保持现状".into() } else { "zero · 全部归零并关阀".into() }),
+            ("配置文件".to_string(), state.config_label.clone()),
+            ("运行模式".to_string(), if state.demo { "演示（模拟器）" } else { "真实串口" }.to_string()),
+        ]),
+    }
+
+    // ------------------------------------------------ footer
+    let save = Rect::from_min_size(pos2(rect.right() - 24.0 - 56.0, rect.bottom() - 52.0), vec2(56.0, 30.0));
+    let apply = Rect::from_min_size(pos2(save.left() - 12.0 - 56.0, save.top()), vec2(56.0, 30.0));
+    let cancel = Rect::from_min_size(pos2(apply.left() - 12.0 - 56.0, save.top()), vec2(56.0, 30.0));
+    if ghost(ui, p, cancel, "取消", true, ui.id().with("set_cancel")) { return Some(DialogResult::Close); }
+    if ghost(ui, p, apply, "应用", false, ui.id().with("set_apply")) { /* read-only preview in P4b */ }
+    if primary(ui, p, save, "保存", ui.id().with("set_save")) {
+        return Some(DialogResult::Notify("设置保存：P4b 仅界面展示，配置写回在 P4c 接入".into()));
+    }
+    result
+}
+
+fn paint_settings_serial(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: &UiState) {
+    let x = card_rect.left() + 20.0;
+    widgets::text(p, pos2(x, card_rect.top() + 24.0), Align2::LEFT_CENTER, "已配置串口", theme::semibold(13.0), INK);
+    let cf = theme::regular(11.5);
+    let headers = [("ID", 30.0), ("COM 口", 98.0), ("波特率", 178.0), ("VID", 246.0), ("PID", 292.0), ("USB 序列号", 332.0), ("协议", 520.0)];
+    for (label, off) in headers { widgets::text(p, pos2(card_rect.left() + off, card_rect.top() + 62.0), Align2::LEFT_CENTER, label, cf.clone(), MUTED); }
+    p.line_segment([pos2(x, card_rect.top() + 78.0), pos2(card_rect.right() - 20.0, card_rect.top() + 78.0)], Stroke::new(1.0, LINE));
+    let mut y = card_rect.top() + 104.0;
+    for (i, port) in state.cfg.ports.iter().enumerate() {
+        let cy = y + i as f32 * 40.0;
+        widgets::text(p, pos2(card_rect.left() + 30.0, cy), Align2::LEFT_CENTER, &port.id, theme::regular(12.5), INK);
+        widgets::text(p, pos2(card_rect.left() + 98.0, cy), Align2::LEFT_CENTER, &port.port, theme::regular(12.5), INK);
+        widgets::text(p, pos2(card_rect.left() + 178.0, cy), Align2::LEFT_CENTER, &format!("{}", port.baud), theme::regular(12.5), INK);
+        let proto = if port.protocol.is_empty() { "ASCII".to_string() } else { port.protocol.to_uppercase() };
+        let combo = Rect::from_min_size(pos2(card_rect.left() + 396.0, cy - 15.0), vec2(card_rect.width() - 396.0 - 20.0, 30.0));
+        field(ui, p, combo, &proto, true, ui.id().with(("serial_proto", i)));
+    }
+    let rows = state.cfg.ports.len().max(1);
+    p.line_segment([pos2(x, y + rows as f32 * 40.0 - 12.0), pos2(card_rect.right() - 20.0, y + rows as f32 * 40.0 - 12.0)], Stroke::new(1.0, Color32::from_rgb(0xEF, 0xF2, 0xF7)));
+    let b_y = y + (rows as f32 - 1.0) * 40.0 + 24.0;
+    ghost(ui, p, Rect::from_min_size(pos2(x, b_y), vec2(92.0, 30.0)), "添加串口组", true, ui.id().with("serial_add"));
+    ghost(ui, p, Rect::from_min_size(pos2(x + 100.0, b_y), vec2(92.0, 30.0)), "删除选中", true, ui.id().with("serial_del"));
+    let sub_y = b_y + 74.0;
+    widgets::text(p, pos2(x, sub_y), Align2::LEFT_CENTER, "系统检测到的串口", theme::semibold(13.0), INK);
+    let cols = [("端口", 8.0), ("描述", 152.0), ("VID:PID", 372.0), ("序列号", 612.0)];
+    for (label, off) in cols { widgets::text(p, pos2(card_rect.left() + off, sub_y + 47.0), Align2::LEFT_CENTER, label, cf.clone(), MUTED); }
+    p.line_segment([pos2(x, sub_y + 63.0), pos2(card_rect.right() - 20.0, sub_y + 63.0)], Stroke::new(1.0, LINE));
+    let ports: Vec<(String, portinfo::PresentInfo)> = portinfo::present_ports().into_iter().collect();
+    if ports.is_empty() {
+        widgets::text(p, pos2(x + 8.0, sub_y + 88.0), Align2::LEFT_CENTER, "未检测到串口", theme::regular(12.0), SUBTLE);
+    }
+    for (i, (name, info)) in ports.iter().take(5).enumerate() {
+        let cy = sub_y + 88.0 + i as f32 * 24.0;
+        if cy > card_rect.bottom() - 56.0 { break; }
+        widgets::text(p, pos2(card_rect.left() + 28.0, cy), Align2::LEFT_CENTER, name, theme::regular(12.5), INK);
+        widgets::text(p, pos2(card_rect.left() + 172.0, cy), Align2::LEFT_CENTER, &widgets::elide(ui, &info.device, &theme::regular(12.5), 210.0), theme::regular(12.5), INK);
+        let vidpid = if info.vid_pid.is_empty() { "None:None".to_string() } else { info.vid_pid.clone() };
+        widgets::text(p, pos2(card_rect.left() + 392.0, cy), Align2::LEFT_CENTER, &vidpid, theme::regular(12.5), INK);
+        widgets::text(p, pos2(card_rect.left() + 632.0, cy), Align2::LEFT_CENTER, &info.serial, theme::regular(12.5), MUTED);
+    }
+    let btn_y = (sub_y + 88.0 + ports.len().min(5) as f32 * 24.0 + 8.0).min(card_rect.bottom() - 42.0);
+    ghost(ui, p, Rect::from_min_size(pos2(x, btn_y), vec2(92.0, 30.0)), "刷新系统串口", true, ui.id().with("serial_refresh"));
+    ghost(ui, p, Rect::from_min_size(pos2(x + 100.0, btn_y), vec2(150.0, 30.0)), "用作选中串口的 COM", true, ui.id().with("serial_use"));
+}
+
+fn paint_settings_kv(ui: &Ui, p: &egui::Painter, card_rect: Rect, title: &str, rows: &[(String, String)]) {
+    widgets::text(p, pos2(card_rect.left() + 20.0, card_rect.top() + 24.0), Align2::LEFT_CENTER, title, theme::semibold(13.0), INK);
+    let mut y = card_rect.top() + 58.0;
+    let kf = theme::regular(12.5);
+    for (k, v) in rows {
+        if y > card_rect.bottom() - 24.0 { break; }
+        widgets::text(p, pos2(card_rect.left() + 24.0, y), Align2::LEFT_CENTER, k, kf.clone(), MUTED);
+        let v_text = widgets::elide(ui, v, &theme::regular(12.5), card_rect.width() - 300.0);
+        widgets::text(p, pos2(card_rect.left() + 240.0, y), Align2::LEFT_CENTER, &v_text, theme::regular(12.5), INK);
+        y += 30.0;
+    }
+}
+
+fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dstate: &mut DialogState, index: usize) -> Option<DialogResult> {
+    if header(ui, p, rect, "设备设置") { return Some(DialogResult::Close); }
+    let devices = &state.cfg.devices;
+    if devices.is_empty() { return None; }
+    let idx = index.min(devices.len() - 1);
+    let device = &devices[idx];
+    // device tabs
+    let mut tx = rect.left() + 36.0;
+    let tab_y = rect.top() + 50.0;
+    for (i, d) in devices.iter().enumerate() {
+        let label = format!("{} · {}", if d.gas.is_empty() { "?" } else { &d.gas }, d.unit_id);
+        let active = i == idx;
+        let f = if active { theme::semibold(12.5) } else { theme::regular(12.5) };
+        let tw = widgets::text_width(ui, &label, &f).max(30.0);
+        let r = Rect::from_min_size(pos2(tx, tab_y), vec2(tw + 16.0, 30.0));
+        let resp = ui.interact(r, ui.id().with(("dev_tab", i)), Sense::click());
+        if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        widgets::text(p, pos2(r.center().x, r.center().y), Align2::CENTER_CENTER, &label, f, if active { INK } else { MUTED });
+        if active { p.line_segment([pos2(r.left() + 8.0, r.bottom() - 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0)], Stroke::new(2.0, ACCENT)); }
+        if resp.clicked() && !active { dstate.device_tab = i; return Some(DialogResult::OpenDevice(i)); }
+        tx += tw + 34.0;
+    }
+    p.line_segment([pos2(rect.left() + 20.0, tab_y + 30.0), pos2(rect.right() - 20.0, tab_y + 30.0)], Stroke::new(1.0, LINE));
+    let snap = state.snapshots.iter().find(|s| s.device_id == device.id);
+
+    // ---------------------------------------------- readback card
+    let rb = Rect::from_min_size(pos2(rect.left() + 20.0, rect.top() + 96.0), vec2(rect.width() - 40.0, 96.0));
+    card(p, rb);
+    widgets::text(p, pos2(rb.left() + 16.0, rb.top() + 22.0), Align2::LEFT_CENTER, "仪表回读", theme::semibold(13.0), INK);
+    let labels = ["气体", "单位", "设定", "实际", "固件", "控制变量", "状态", "错误"];
+    let online = snap.map(|s| s.online).unwrap_or(false);
+    let values = if online {
+        let s = snap.unwrap();
+        vec![
+            s.gas.clone(), if s.unit_label.is_empty() { device.unit.clone() } else { s.unit_label.clone() },
+            s.setpoint.map(|v| format!("{v:.3}")).unwrap_or_else(|| "—".into()),
+            s.mass_flow.map(|v| format!("{v:.3}")).unwrap_or_else(|| "—".into()),
+            if s.firmware.is_empty() { "—".into() } else { s.firmware.clone() },
+            if s.control_variable.is_empty() { "—".into() } else { s.control_variable.clone() },
+            if s.status.is_empty() { "—".into() } else { s.status.iter().take(2).cloned().collect::<Vec<_>>().join(" · ") },
+            if s.error.is_empty() { "—".into() } else { s.error.clone() },
+        ]
+    } else { vec!["—".to_string(); 8] };
+    let inner_w = rb.width() - 32.0;
+    let chip_w = ((inner_w - 7.0 * 8.0) / 8.0).max(40.0);
+    for (i, label) in labels.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(rb.left() + 16.0 + i as f32 * (chip_w + 8.0), rb.top() + 42.0), vec2(chip_w, 44.0));
+        widgets::rounded(p, r, 6, Color32::from_rgb(0xF8, 0xFA, 0xFC), Some(Color32::from_rgb(0xEC, 0xF0, 0xF5)));
+        widgets::text(p, pos2(r.left() + 8.0, r.top() + 14.0), Align2::LEFT_CENTER, label, theme::regular(10.5), MUTED);
+        let val = widgets::elide(ui, &values[i], &theme::medium(12.0), chip_w - 14.0);
+        widgets::text(p, pos2(r.left() + 8.0, r.top() + 32.0), Align2::LEFT_CENTER, &val, theme::medium(12.0), if online { INK } else { MUTED_TEXT });
+    }
+
+    // ---------------------------------------------- identity card
+    let idc = Rect::from_min_size(pos2(rect.left() + 20.0, rect.top() + 214.0), vec2(492.0, 190.0));
+    card(p, idc);
+    widgets::text(p, pos2(idc.left() + 20.0, idc.top() + 24.0), Align2::LEFT_CENTER, "身份", theme::semibold(13.0), INK);
+    widgets::text(p, pos2(idc.left() + 58.0, idc.top() + 25.0), Align2::LEFT_CENTER, "本地名称与总线寻址", theme::regular(10.5), SUBTLE);
+    let role_label = match device.role.to_lowercase().as_str() { "fuel" => "燃料", "diluent" => "稀释剂", "coflow" => "伴流", _ => "未知" };
+    let rows: [(&str, String, bool); 4] = [
+        ("显示名称", device.label.clone(), false),
+        ("Unit ID", device.unit_id.clone(), true),
+        ("串口组", device.port_id.clone(), true),
+        ("实验角色", role_label.to_string(), true),
+    ];
+    for (i, (label, value, dropdown)) in rows.iter().enumerate() {
+        let cy = idc.top() + 62.0 + i as f32 * 38.0;
+        widgets::text(p, pos2(idc.left() + 96.0, cy), Align2::RIGHT_CENTER, label, theme::regular(12.5), MUTED);
+        let r = Rect::from_min_size(pos2(idc.left() + 108.0, cy - 15.0), vec2(idc.width() - 108.0 - 16.0, 30.0));
+        field(ui, p, r, value, *dropdown, ui.id().with(("dev_id_field", i)));
+    }
+
+    // ---------------------------------------------- data source card
+    let ds = Rect::from_min_size(pos2(rect.left() + 20.0, rect.top() + 418.0), vec2(492.0, 156.0));
+    card(p, ds);
+    widgets::text(p, pos2(ds.left() + 20.0, ds.top() + 24.0), Align2::LEFT_CENTER, "数据来源", theme::semibold(13.0), INK);
+    widgets::text(p, pos2(ds.left() + 96.0, ds.top() + 52.0), Align2::RIGHT_CENTER, "来源列", theme::regular(12.5), MUTED);
+    let cb = Rect::from_min_size(pos2(ds.left() + 108.0, ds.top() + 37.0), vec2(126.0, 30.0));
+    field(ui, p, cb, "未加载 Excel", true, ui.id().with("dev_src_combo"));
+    let x_cy = ds.top() + 52.0;
+    widgets::text(p, pos2(cb.right() + 12.0, x_cy), Align2::CENTER_CENTER, "×", theme::regular(12.5), MUTED);
+    let r1 = Rect::from_min_size(pos2(cb.right() + 22.0, ds.top() + 37.0), vec2(84.0, 30.0));
+    field(ui, p, r1, "1.000000", false, ui.id().with("dev_src_scale"));
+    widgets::text(p, pos2(r1.right() + 12.0, x_cy), Align2::CENTER_CENTER, "+", theme::regular(12.5), MUTED);
+    let r2 = Rect::from_min_size(pos2(r1.right() + 22.0, ds.top() + 37.0), vec2(84.0, 30.0));
+    field(ui, p, r2, "0.000000", false, ui.id().with("dev_src_offset"));
+    widgets::text(p, pos2(ds.left() + 96.0, ds.top() + 94.0), Align2::RIGHT_CENTER, "空值策略", theme::regular(12.5), MUTED);
+    let r3 = Rect::from_min_size(pos2(ds.left() + 108.0, ds.top() + 79.0), vec2(360.0, 30.0));
+    field(ui, p, r3, "报错并阻止应用", true, ui.id().with("dev_src_blank"));
+    p.line_segment([pos2(ds.left() + 20.0, ds.top() + 116.0), pos2(ds.right() - 20.0, ds.top() + 116.0)], Stroke::new(1.0, Color32::from_rgb(0xEF, 0xF2, 0xF7)));
+
+    // ---------------------------------------------- measurement card (right, narrow)
+    let mc = Rect::from_min_size(pos2(rect.left() + 524.0, rect.top() + 214.0), vec2(rect.right() - 20.0 - (rect.left() + 524.0), 340.0));
+    card(p, mc);
+    widgets::text(p, pos2(mc.left() + 12.0, mc.top() + 24.0), Align2::LEFT_CENTER, "测量", theme::semibold(13.0), INK);
+    let sub = "满量程同时是百分比基准与安全上限";
+    widgets::text(p, pos2(mc.left() + 12.0, mc.top() + 45.0), Align2::LEFT_CENTER, &widgets::elide(ui, sub, &theme::regular(10.5), mc.width() - 20.0), theme::regular(10.5), SUBTLE);
+    let mrows: [(&str, String, bool); 5] = [
+        ("期望气体", device.gas.clone(), true),
+        ("单位", device.unit.clone(), true),
+        ("满量程", format!("{:.3}", device.full_scale), false),
+        ("最大设定", format!("{:.3}", device.max_setpoint), false),
+        ("管径", format!("{:.2} mm", device.pipe_diameter_mm), false),
+    ];
+    for (i, (label, value, dropdown)) in mrows.iter().enumerate() {
+        let cy = mc.top() + 86.0 + i as f32 * 37.0;
+        widgets::text(p, pos2(mc.left() + 12.0, cy), Align2::LEFT_CENTER, label, theme::regular(11.5), MUTED);
+        let r = Rect::from_min_size(pos2(mc.left() + 78.0, cy - 14.0), vec2(mc.width() - 78.0 - 12.0, 28.0));
+        field(ui, p, r, value, *dropdown, ui.id().with(("dev_meas_field", i)));
+    }
+    let hint = "用于估算流速；0 表示不估算";
+    widgets::text(p, pos2(mc.left() + 78.0, mc.top() + 86.0 + 4.0 * 37.0 + 25.0), Align2::LEFT_CENTER, &widgets::elide(ui, hint, &theme::regular(9.5), mc.width() - 92.0), theme::regular(9.5), SUBTLE);
+    let chk_y = mc.bottom() - 34.0;
+    let box_r = Rect::from_min_size(pos2(mc.left() + 14.0, chk_y - 7.0), vec2(14.0, 14.0));
+    p.rect_filled(box_r, CornerRadius::same(3), ACCENT);
+    widgets::icon(p, box_r, Icon::Check, Color32::WHITE, 1.5);
+    widgets::text(p, pos2(box_r.right() + 8.0, chk_y), Align2::LEFT_CENTER, "应用前校验仪表回读", theme::regular(11.5), INK);
+
+    // ---------------------------------------------- footer
+    let save = Rect::from_min_size(pos2(rect.right() - 20.0 - 56.0, rect.top() + 578.0), vec2(56.0, 30.0));
+    let apply = Rect::from_min_size(pos2(save.left() - 12.0 - 56.0, save.top()), vec2(56.0, 30.0));
+    let cancel = Rect::from_min_size(pos2(apply.left() - 12.0 - 56.0, save.top()), vec2(56.0, 30.0));
+    if ghost(ui, p, cancel, "取消", true, ui.id().with("device_cancel")) { return Some(DialogResult::Close); }
+    ghost(ui, p, apply, "应用", true, ui.id().with("device_apply"));
+    if primary(ui, p, save, "保存", ui.id().with("device_save")) {
+        return Some(DialogResult::Notify("设备设置保存：P4b 仅界面展示，配置写回在 P4c 接入".into()));
+    }
+    None
+}

@@ -33,6 +33,9 @@ impl LogFilter {
 
 pub fn hhmmss() -> String { Local::now().format("%H:%M:%S").to_string() }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ViewMode { List, Grid }
+
 pub struct UiState {
     pub cfg: AppConfig,
     pub config_label: String,
@@ -60,6 +63,7 @@ pub struct UiState {
     pub action_note: String,
     pub auto_step: bool,
     pub demo_latency_s: f64,
+    pub view_mode: ViewMode,
 }
 
 fn offline_snapshot(device: &alicat_core::model::DeviceConfig) -> DeviceSnapshot {
@@ -72,6 +76,7 @@ fn offline_snapshot(device: &alicat_core::model::DeviceConfig) -> DeviceSnapshot
 impl UiState {
     pub fn new(cfg: AppConfig, config_label: String, demo: bool, read_only: bool) -> Self {
         let snapshots = cfg.devices.iter().filter(|d| d.enabled).map(offline_snapshot).collect();
+        let view_mode = if cfg.ui_view_mode == "grid" { ViewMode::Grid } else { ViewMode::List };
         Self {
             cfg, config_label, demo, read_only, engine: None,
             pending_logs: Arc::new(Mutex::new(Vec::new())),
@@ -81,6 +86,7 @@ impl UiState {
             filter_device: "全部设备".into(), filter_status: "全部状态".into(), filter_kind: "按设备类型".into(),
             search: String::new(), last_poll: None, poll_ms: 0.0, started: Instant::now(),
             connected_at: None, action_note: String::new(), auto_step: false, demo_latency_s: 0.012,
+            view_mode,
         }
     }
 
@@ -132,7 +138,7 @@ impl UiState {
         if self.demo {
             if self.connected { self.disconnect(); }
             self.demo = false;
-            self.push_log("INFO", "演示模式已关闭".into());
+            self.push_log("INFO", "已退出演示模式：演示设备与连接已清理。".into());
         } else {
             self.demo = true;
             self.start_simulator();
@@ -141,8 +147,11 @@ impl UiState {
     }
 
     pub fn set_read_only(&mut self, value: bool) {
+        if value == self.read_only { return; }
         self.read_only = value;
         if let Some(engine) = self.engine.as_mut() { engine.set_read_only(value); }
+        if value { self.push_log("INFO", "只读安全模式已开启：禁止修改流量和阀门，仅轮询/核对。".into()); }
+        else { self.push_log("INFO", "只读安全模式已关闭：写入控制已恢复。".into()); }
     }
 
     pub fn load_workbook(&mut self, path: &str) -> bool {

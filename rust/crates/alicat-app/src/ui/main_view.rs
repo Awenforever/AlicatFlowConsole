@@ -1,6 +1,7 @@
 //! Main window view: titlebar, toolbar, workbook table, log panel, device cards, status strip.
 
-use crate::ui::state::{LogEntry, LogFilter, UiState};
+use crate::ui::state::{LogEntry, LogFilter, UiState, ViewMode};
+use crate::ui::dialogs::{self, Dialog, DialogResult, DialogState};
 use crate::ui::theme::{self, *};
 use crate::ui::widgets::{self, Icon};
 use alicat_core::model::{Condition, DeviceSnapshot};
@@ -8,7 +9,7 @@ use egui::{Align2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke,
 use serde_json::Value;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Action { OpenExcel, Reload, Scan, Settings, Diagnostics, ToggleDemo, ToggleReadOnly, Help, About, PrevCondition, NextCondition, Apply, AutoStep, ShutAll, ClearLogs, CopyLogs, LogFilter(LogFilter), SelectCondition(usize), ToggleGrid }
+enum Action { OpenExcel, Reload, Scan, Settings, Diagnostics, ToggleDemo, ToggleReadOnly, Help, About, PrevCondition, NextCondition, Apply, AutoStep, ShutAll, ClearLogs, CopyLogs, LogFilter(LogFilter), SelectCondition(usize), ToggleGrid, OpenDevice(usize) }
 
 pub struct MainView {
     pub state: UiState,
@@ -19,6 +20,9 @@ pub struct MainView {
     scroll_table_x: f32,
     scroll_log: f32,
     scroll_cards: f32,
+    pub dialog: Dialog,
+    pub dialog_state: DialogState,
+    dialog_only: bool,
 }
 
 fn fmt_value(v: &Value) -> String {
@@ -55,7 +59,24 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0 }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false }
+    }
+
+    /// View holding only one dialog at full window size (used for reference-sized snapshots).
+    pub fn dialog_only(state: UiState, dialog: Dialog) -> Self {
+        let mut view = Self::new(state);
+        view.dialog = dialog;
+        view.dialog_only = true;
+        if let Dialog::Device(i) = dialog { view.dialog_state.device_tab = i; }
+        view
+    }
+
+    fn apply_dialog_result(&mut self, result: DialogResult) {
+        match result {
+            DialogResult::Close => { self.dialog = Dialog::None; }
+            DialogResult::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; }
+            DialogResult::Notify(msg) => { self.state.push_log("INFO", msg); self.dialog = Dialog::None; }
+        }
     }
 
     fn ensure_boot(&mut self, ctx: &egui::Context) {
@@ -95,7 +116,8 @@ impl MainView {
         let status_top = (rect.bottom() - 28.0).max(content_top + 200.0);
         let content = Rect::from_min_max(pos2(rect.left() + margin, content_top), pos2(rect.right() - margin, status_top - 10.0));
         let total_w = content.width() - gap;
-        let right_w = (total_w * 0.449).round();
+        let right_frac = if self.state.view_mode == ViewMode::Grid { 0.353 } else { 0.449 };
+        let right_w = (total_w * right_frac).round();
         let left_w = total_w - right_w;
         let left_top = Rect::from_min_size(content.min, vec2(left_w, content.height() - 12.0 - 210.0));
         let left_bottom = Rect::from_min_max(pos2(content.left(), left_top.bottom() + gap), content.max);
@@ -110,6 +132,24 @@ impl MainView {
         p.rect_filled(strip, CornerRadius::ZERO, TOOLBAR_BG);
         p.line_segment([pos2(rect.left(), strip.top()), pos2(rect.right(), strip.top())], Stroke::new(1.0, LINE));
         self.paint_status(ui, strip);
+
+        // ------------------------------------------------------------- modal dialog
+        if self.dialog != Dialog::None {
+            if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) { self.dialog = Dialog::None; }
+            if self.dialog != Dialog::None {
+                let (dw, dh) = self.dialog.size();
+                let dr = if self.dialog_only {
+                    rect
+                } else {
+                    let scrim = ui.painter_at(rect);
+                    scrim.rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(80));
+                    Rect::from_center_size(rect.center(), vec2(dw.min(rect.width() - 24.0), dh.min(rect.height() - 24.0)))
+                };
+                if let Some(result) = dialogs::paint(ui, dr, &self.state, self.dialog, &mut self.dialog_state, self.mark.as_ref()) {
+                    self.apply_dialog_result(result);
+                }
+            }
+        }
 
         // ------------------------------------------------------------- actions
         for action in actions { self.handle_action(&ctx, action); }
@@ -128,12 +168,13 @@ impl MainView {
                 if self.state.demo { self.state.push_log("INFO", format!("扫描设备：模拟器发现 {} 台设备", self.state.snapshots.len())); }
                 else { self.state.push_log("INFO", "扫描设备将在直连/守护进程接线后可用".into()); }
             }
-            Action::Settings => { self.state.push_log("INFO", "全局设置对话框将在 P4b 接入".into()); }
-            Action::Diagnostics => { self.state.push_log("INFO", "诊断对话框将在 P4b 接入".into()); }
+            Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; }
+            Action::Diagnostics => { self.state.push_log("INFO", "诊断对话框将在 P4c 接入".into()); }
             Action::ToggleDemo => self.state.toggle_demo(),
             Action::ToggleReadOnly => { let v = !self.state.read_only; self.state.set_read_only(v); }
-            Action::Help => { self.state.push_log("INFO", "帮助对话框将在 P4b 接入".into()); }
-            Action::About => { self.state.push_log("INFO", format!("{} {}", alicat_core::APP_NAME, alicat_core::version_label())); }
+            Action::Help => { self.dialog = Dialog::Help; }
+            Action::About => { self.dialog = Dialog::About; }
+            Action::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; }
             Action::PrevCondition => { if let Some(i) = self.state.selected_condition { if i > 0 { self.state.selected_condition = Some(i - 1); self.scroll_table_to(i - 1); } } }
             Action::NextCondition => {
                 let n = self.state.conditions().len();
@@ -149,7 +190,10 @@ impl MainView {
             }
             Action::LogFilter(f) => self.state.log_filter = f,
             Action::SelectCondition(i) => self.state.selected_condition = Some(i),
-            Action::ToggleGrid => {}
+            Action::ToggleGrid => {
+                self.state.view_mode = match self.state.view_mode { ViewMode::List => ViewMode::Grid, ViewMode::Grid => ViewMode::List };
+                self.scroll_cards = 0.0;
+            }
         }
     }
 
@@ -513,27 +557,37 @@ impl MainView {
 
     // ================================================================ device panel
     fn paint_devices(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
+        let grid = self.state.view_mode == ViewMode::Grid;
+        let scanned = self.state.demo || self.state.connected;
         let p = ui.painter_at(rect);
         widgets::rounded(&p, rect, 14, SURFACE, Some(LINE));
         let cy = rect.top() + 25.0;
         widgets::icon(&p, Rect::from_min_size(pos2(rect.left() + 16.0, cy - 9.0), vec2(18.0, 18.0)), Icon::Refresh, ACCENT, 1.7);
         widgets::text(&p, pos2(rect.left() + 43.0, cy), Align2::LEFT_CENTER, "MFC 设备监控", theme::semibold(15.5), INK);
-        // summary
-        let (summary, s_color) = if !self.state.connected && !self.state.connect_failed { ("未连接".to_string(), MUTED) }
-            else if self.state.connect_failed { ("未连接".to_string(), MUTED) }
+        let (summary, s_color) = if !scanned { ("未连接".to_string(), MUTED) }
             else { (format!("{}/{} 在线", self.state.online_count(), self.state.enabled_count()), MUTED_TEXT) };
         let grid_rect = Rect::from_min_size(pos2(rect.right() - 32.0, cy - 8.0), vec2(16.0, 16.0));
         let grid_resp = ui.interact(grid_rect.expand(4.0), ui.id().with("dev_grid"), Sense::click());
-        if grid_resp.hovered() { widgets::rounded(&p, grid_rect.expand(5.0), 6, MUTED_BG, None); }
-        widgets::icon(&p, grid_rect, Icon::Grid, ACCENT, 1.6);
+        if grid_resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); widgets::rounded(&p, grid_rect.expand(5.0), 6, MUTED_BG, None); }
+        widgets::icon(&p, grid_rect, if grid { Icon::List } else { Icon::Grid }, if scanned { ACCENT } else { MUTED_TEXT }, 1.6);
         if grid_resp.clicked() { actions.push(Action::ToggleGrid); }
         widgets::text(&p, pos2(grid_rect.left() - 10.0, cy), Align2::RIGHT_CENTER, &summary, theme::regular(12.0), s_color);
+
+        if !scanned {
+            let body = Rect::from_min_max(pos2(rect.left() + 16.0, rect.top() + 46.0), pos2(rect.right() - 16.0, rect.bottom() - 10.0));
+            dashed_round_rect(&p, body, 10.0, Stroke::new(1.0, Color32::from_rgb(0xCF, 0xD8, 0xE3)));
+            widgets::text(&p, body.center(), Align2::CENTER_CENTER, "尚未扫描设备", theme::regular(12.5), MUTED);
+            return;
+        }
 
         // filter row
         let fy = rect.top() + 47.0;
         let mut x = rect.left() + 16.0;
-        let combos = [self.state.filter_device.clone(), self.state.filter_status.clone(), self.state.filter_kind.clone()];
-        let cw = [104.0, 106.0, 106.0];
+        let (combos, cw): (Vec<String>, Vec<f32>) = if grid {
+            (vec![self.state.filter_device.clone(), self.state.filter_status.clone()], vec![130.0, 130.0])
+        } else {
+            (vec![self.state.filter_device.clone(), self.state.filter_status.clone(), self.state.filter_kind.clone()], vec![104.0, 106.0, 106.0])
+        };
         for (i, text) in combos.iter().enumerate() {
             let r = Rect::from_min_size(pos2(x, fy), vec2(cw[i], 30.0));
             let resp = ui.interact(r, ui.id().with(("combo", i)), Sense::click());
@@ -553,7 +607,6 @@ impl MainView {
 
         // cards area
         let cards_rect = Rect::from_min_max(pos2(rect.left() + 16.0, rect.top() + 92.0), pos2(rect.right() - 16.0, rect.bottom() - 56.0));
-        let cp = ui.painter_at(cards_rect);
         let visible_idx: Vec<usize> = self.state.snapshots.iter().enumerate().filter(|(_, s)| {
             let q = self.state.search.trim().to_lowercase();
             if self.state.filter_status == "在线" && !s.online { return false; }
@@ -565,18 +618,38 @@ impl MainView {
             }
             true
         }).map(|(i, _)| i).collect();
-        let card_h = 113.0_f32; let card_gap = 8.0;
-        let total_h = visible_idx.len() as f32 * (card_h + card_gap) - card_gap;
         let cards_resp = ui.interact(cards_rect, ui.id().with("dev_cards"), Sense::hover());
-        if cards_resp.hovered() {
-            let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
-            if dy != 0.0 { self.scroll_cards = (self.scroll_cards - dy).clamp(0.0, (total_h - cards_rect.height()).max(0.0)); }
-        }
-        for (n, &si) in visible_idx.iter().enumerate() {
-            let y = cards_rect.top() + n as f32 * (card_h + card_gap) - self.scroll_cards;
-            let cr = Rect::from_min_size(pos2(cards_rect.left(), y), vec2(cards_rect.width(), card_h));
-            if cr.bottom() < cards_rect.top() - 1.0 || cr.top() > cards_rect.bottom() + 1.0 { continue; }
-            self.paint_device_card(ui, cr, cards_rect, si);
+        if grid {
+            let gap = 10.0_f32;
+            let tile_w = ((cards_rect.width() - gap) / 2.0).floor();
+            let tile_h = 167.0_f32;
+            let rows = (visible_idx.len() + 1) / 2;
+            let total_h = rows as f32 * (tile_h + gap) - gap;
+            if cards_resp.hovered() {
+                let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+                if dy != 0.0 { self.scroll_cards = (self.scroll_cards - dy).clamp(0.0, (total_h - cards_rect.height()).max(0.0)); }
+            }
+            for (n, &si) in visible_idx.iter().enumerate() {
+                let col = n % 2; let row = n / 2;
+                let tx = cards_rect.left() + col as f32 * (tile_w + gap);
+                let ty = cards_rect.top() + row as f32 * (tile_h + gap) - self.scroll_cards;
+                let cr = Rect::from_min_size(pos2(tx, ty), vec2(tile_w, tile_h));
+                if cr.bottom() < cards_rect.top() - 1.0 || cr.top() > cards_rect.bottom() + 1.0 { continue; }
+                self.paint_device_grid_tile(ui, cr, cards_rect, si);
+            }
+        } else {
+            let card_h = 113.0_f32; let card_gap = 8.0;
+            let total_h = visible_idx.len() as f32 * (card_h + card_gap) - card_gap;
+            if cards_resp.hovered() {
+                let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+                if dy != 0.0 { self.scroll_cards = (self.scroll_cards - dy).clamp(0.0, (total_h - cards_rect.height()).max(0.0)); }
+            }
+            for (n, &si) in visible_idx.iter().enumerate() {
+                let y = cards_rect.top() + n as f32 * (card_h + card_gap) - self.scroll_cards;
+                let cr = Rect::from_min_size(pos2(cards_rect.left(), y), vec2(cards_rect.width(), card_h));
+                if cr.bottom() < cards_rect.top() - 1.0 || cr.top() > cards_rect.bottom() + 1.0 { continue; }
+                self.paint_device_card(ui, cr, cards_rect, si);
+            }
         }
 
         // action bar
@@ -634,7 +707,108 @@ impl MainView {
             }
             bx += widths[i].min(avail) + gap;
         }
-        let _ = cp;
+    }
+
+    fn paint_device_grid_tile(&self, ui: &Ui, cr: Rect, clip: Rect, si: usize) {
+        let snap: &DeviceSnapshot = &self.state.snapshots[si];
+        let device = self.state.cfg.devices.iter().find(|d| d.id == snap.device_id);
+        let device_index = self.state.cfg.devices.iter().position(|d| d.id == snap.device_id).unwrap_or(si);
+        let color = theme::device_color(device_index);
+        let cp = ui.painter_at(cr.intersect(clip));
+        widgets::rounded(&cp, cr, 10, SURFACE, Some(CARD_LINE));
+        let bar = Rect::from_min_max(pos2(cr.left() + 5.0, cr.top() + 8.0), pos2(cr.left() + 9.0, cr.bottom() - 8.0));
+        cp.rect_filled(bar, CornerRadius::same(2), color);
+        let gas = if snap.gas.is_empty() { device.map(|d| d.gas.clone()).unwrap_or_default() } else { snap.gas.clone() };
+        let name = if gas.is_empty() { device.map(|d| d.label.clone()).unwrap_or_default() } else { gas.clone() };
+        let right = cr.right();
+        let top = cr.top();
+        let glyph_y = top + 26.0;
+        widgets::device_glyph(&cp, Rect::from_min_size(pos2(cr.left() + 17.0, glyph_y - 8.0), vec2(16.0, 16.0)), &name, color);
+        let name_font = theme::semibold(18.0);
+        widgets::text(&cp, pos2(cr.left() + 38.0, glyph_y), Align2::LEFT_CENTER, &name, name_font.clone(), INK);
+        let name_w = widgets::text_width(ui, &name, &name_font);
+        widgets::icon(&cp, Rect::from_min_size(pos2(cr.left() + 38.0 + name_w + 3.0, glyph_y + 1.0), vec2(8.0, 8.0)), Icon::ChevronDown, Color32::from_rgb(0x8A, 0x94, 0xA6), 1.3);
+        let identity = format!("Unit {}", snap.unit_id);
+        let id_font = theme::regular(11.0);
+        let id_x = cr.left() + 38.0 + name_w + 16.0;
+        let id_max = right - 74.0 - id_x;
+        if id_max > 20.0 {
+            let id_text = widgets::elide(ui, &identity, &id_font, id_max);
+            widgets::text(&cp, pos2(id_x, glyph_y + 1.0), Align2::LEFT_CENTER, &id_text, id_font, SUBTLE);
+        }
+        let small = |x: f32| Rect::from_min_size(pos2(x, glyph_y - 6.5), vec2(13.0, 13.0));
+        widgets::icon(&cp, small(right - 62.0), Icon::Gear, MUTED_TEXT, 1.5);
+        widgets::icon(&cp, small(right - 42.0), Icon::List, MUTED_TEXT, 1.5);
+        widgets::icon(&cp, small(right - 22.0), Icon::Grid, Color32::from_rgb(0xC3, 0xCC, 0xD8), 1.5);
+
+        let unit_lower = device.map(|d| d.unit.clone()).unwrap_or_else(|| snap.unit_label.clone()).to_lowercase();
+        let unit_upper = unit_lower.to_uppercase();
+        let decimals = device.map(|d| d.decimals.max(0) as usize).unwrap_or(3).min(3);
+        // setpoint row
+        let sy = top + 52.0;
+        let sf_label = theme::regular(11.0);
+        widgets::text(&cp, pos2(cr.left() + 18.0, sy), Align2::LEFT_CENTER, "设定", sf_label, MUTED);
+        let sp_text = if snap.online { fmt_num(snap.setpoint, decimals) } else { "—".to_string() };
+        let sp_font = theme::semibold(13.0);
+        widgets::text(&cp, pos2(cr.left() + 44.0, sy), Align2::LEFT_CENTER, &sp_text, sp_font.clone(), INK);
+        let sp_w = widgets::text_width(ui, &sp_text, &sp_font);
+        widgets::text(&cp, pos2(cr.left() + 44.0 + sp_w + 4.0, sy + 1.0), Align2::LEFT_CENTER, &unit_lower, theme::regular(10.5), MUTED);
+
+        // gauge
+        let gx = cr.left() + (cr.width() * 0.32).max(58.0);
+        let gy = top + 112.0;
+        let radius = (cr.width() * 0.21).clamp(34.0, 50.0);
+        let track_color = Color32::from_rgb(0xE7, 0xEC, 0xF3);
+        let track = arc_points(pos2(gx, gy), radius, 150.0, 390.0);
+        cp.add(egui::Shape::line(track.clone(), Stroke::new(7.0, track_color)));
+        cp.circle_filled(track[0], 3.5, track_color);
+        cp.circle_filled(*track.last().unwrap(), 3.5, track_color);
+        let limit = device.map(|d| if d.full_scale > 0.0 { d.full_scale } else { d.max_setpoint }).unwrap_or(0.0);
+        let value = snap.mass_flow.unwrap_or(0.0);
+        let frac = if limit > 0.0 { (value / limit).clamp(0.0, 1.0) } else { 0.0 };
+        let visual = if snap.online { frac.max(0.20) } else { 0.0 };
+        if visual > 0.0 {
+            let active = arc_points(pos2(gx, gy), radius, 150.0, 150.0 + 240.0 * visual as f32);
+            cp.add(egui::Shape::line(active.clone(), Stroke::new(7.0, color)));
+            cp.circle_filled(*active.last().unwrap(), 4.5, color);
+            cp.circle_filled(active[0], 3.5, color);
+        }
+        let value_text = if snap.online { fmt_num(snap.mass_flow, decimals) } else { "—".to_string() };
+        widgets::text(&cp, pos2(gx, gy - 6.0), Align2::CENTER_CENTER, &value_text, theme::semibold(26.0), color);
+        widgets::text(&cp, pos2(gx, gy + 20.0), Align2::CENTER_CENTER, &unit_lower, theme::regular(11.0), MUTED);
+
+        // secondary mini dial (full scale)
+        let mx = cr.left() + cr.width() * 0.80;
+        let my = top + 108.0;
+        let mr = 17.0;
+        let label = format!("{:.0} {}", if limit > 0.0 { limit } else { 0.0 }, unit_upper);
+        widgets::text(&cp, pos2(mx, my - 30.0), Align2::CENTER_CENTER, &label, theme::regular(9.5), MUTED);
+        let mini_track = arc_points(pos2(mx, my), mr, 150.0, 390.0);
+        cp.add(egui::Shape::line(mini_track, Stroke::new(2.4, Color32::from_rgb(0xD5, 0xDD, 0xE8))));
+        let needle_angle = (150.0_f32 + 240.0 * frac as f32).to_radians();
+        let tip = pos2(mx + (mr - 4.0) * needle_angle.cos(), my + (mr - 4.0) * needle_angle.sin());
+        cp.line_segment([pos2(mx, my), tip], Stroke::new(1.6, Color32::from_rgb(0x34, 0x40, 0x54)));
+        cp.circle_filled(pos2(mx, my), 1.9, Color32::from_rgb(0x34, 0x40, 0x54));
+
+        // bottom telemetry row
+        let ty = top + 148.0;
+        let tf = theme::regular(9.5);
+        let mut tx = cr.left() + 18.0;
+        widgets::icon(&cp, Rect::from_min_size(pos2(tx, ty - 6.0), vec2(12.0, 12.0)), Icon::Gauge, Color32::from_rgb(0xD9, 0x4F, 0x4F), 1.4);
+        tx += 15.0;
+        let temp = if snap.online { format!("{} °C", fmt_num(snap.temperature, 1)) } else { "— °C".to_string() };
+        widgets::text(&cp, pos2(tx, ty), Align2::LEFT_CENTER, &temp, tf.clone(), MUTED_TEXT);
+        tx += widgets::text_width(ui, &temp, &tf) + 8.0;
+        widgets::icon(&cp, Rect::from_min_size(pos2(tx, ty - 6.0), vec2(12.0, 12.0)), Icon::Target, Color32::from_rgb(0x7C, 0x3A, 0xED), 1.4);
+        tx += 15.0;
+        let press = if snap.online { format!("{} kPa", fmt_num(snap.pressure, 1)) } else { "— kPa".to_string() };
+        widgets::text(&cp, pos2(tx, ty), Align2::LEFT_CENTER, &press, tf.clone(), MUTED_TEXT);
+        tx += widgets::text_width(ui, &press, &tf) + 9.0;
+        if tx + 40.0 < right - 8.0 {
+            widgets::icon(&cp, Rect::from_min_size(pos2(tx, ty - 6.0), vec2(12.0, 12.0)), Icon::Sliders, ACCENT, 1.4);
+            tx += 16.0;
+            cp.line_segment([pos2(tx, ty), pos2(tx + 8.0, ty)], Stroke::new(1.6, Color32::from_rgb(0xA8, 0xB2, 0xC0)));
+        }
     }
 
     fn paint_device_card(&self, ui: &Ui, cr: Rect, clip: Rect, si: usize) {
@@ -658,6 +832,7 @@ impl MainView {
         let name_w = widgets::text_width(ui, &name, &name_font);
         widgets::text(&cp, pos2(cr.left() + 40.0, glyph_y), Align2::LEFT_CENTER, &name, name_font, INK);
         widgets::icon(&cp, Rect::from_min_size(pos2(cr.left() + 40.0 + name_w + 3.0, glyph_y + 1.0), vec2(8.0, 8.0)), Icon::ChevronDown, Color32::from_rgb(0x8A, 0x94, 0xA6), 1.3);
+        // identity text
         // identity text
         let detail = device.map(|d| nameplate_detail(&d.label, &d.gas)).filter(|s| !s.is_empty()).unwrap_or_else(|| {
             device.map(|d| d.unit.clone()).unwrap_or_else(|| snap.unit_label.clone())
@@ -685,7 +860,6 @@ impl MainView {
         let ic = |x: f32| Rect::from_min_size(pos2(x, icon_y), vec2(14.0, 14.0));
         let dash = |x: f32| cp.line_segment([pos2(x, glyph_y), pos2(x + 12.0, glyph_y)], Stroke::new(1.6, Color32::from_rgb(0xA8, 0xB2, 0xC0)));
         if online {
-            // telemetry replaces the gauge/target icons (positions computed above)
             widgets::icon(&cp, ic(temp_icon_x), Icon::Gauge, Color32::from_rgb(0xD9, 0x4F, 0x4F), 1.5);
             widgets::text(&cp, pos2(temp_x, glyph_y), Align2::LEFT_CENTER, &temp, tf.clone(), MUTED_TEXT);
             widgets::icon(&cp, ic(press_icon_x), Icon::Target, Color32::from_rgb(0x7C, 0x3A, 0xED), 1.5);
@@ -812,4 +986,47 @@ impl eframe::App for MainView {
         self.paint(ui);
     }
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { [0.961, 0.969, 0.980, 1.0] }
+}
+
+
+/// Points along a circular arc (angles in degrees, screen coordinates y-down).
+fn arc_points(center: Pos2, radius: f32, start_deg: f32, end_deg: f32) -> Vec<Pos2> {
+    let steps = (((end_deg - start_deg).abs() / 6.0).ceil() as usize).max(2);
+    (0..=steps).map(|i| {
+        let a = (start_deg + (end_deg - start_deg) * i as f32 / steps as f32).to_radians();
+        pos2(center.x + radius * a.cos(), center.y + radius * a.sin())
+    }).collect()
+}
+
+/// Dashed rounded-rectangle outline (used for the "no devices scanned yet" placeholder).
+fn dashed_round_rect(p: &egui::Painter, rect: Rect, radius: f32, stroke: Stroke) {
+    let r = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    let mut pts: Vec<Pos2> = Vec::new();
+    pts.push(pos2(rect.left() + r, rect.top()));
+    pts.push(pos2(rect.right() - r, rect.top()));
+    let corner = |pts: &mut Vec<Pos2>, cx: f32, cy: f32, a0: f32| {
+        for k in 1..=6 { let a = a0 + (std::f32::consts::FRAC_PI_2) * k as f32 / 6.0; pts.push(pos2(cx + r * a.cos(), cy + r * a.sin())); }
+    };
+    corner(&mut pts, rect.right() - r, rect.top() + r, -std::f32::consts::FRAC_PI_2);
+    pts.push(pos2(rect.right(), rect.bottom() - r));
+    corner(&mut pts, rect.right() - r, rect.bottom() - r, 0.0);
+    pts.push(pos2(rect.left() + r, rect.bottom()));
+    corner(&mut pts, rect.left() + r, rect.bottom() - r, std::f32::consts::FRAC_PI_2);
+    pts.push(pos2(rect.left(), rect.top() + r));
+    corner(&mut pts, rect.left() + r, rect.top() + r, std::f32::consts::PI);
+    let dash = 4.0_f32; let gap = 3.0_f32;
+    let mut on = true; let mut acc = 0.0_f32;
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let seg = (b - a).length();
+        if seg <= 0.0001 { continue; }
+        let mut t = 0.0_f32;
+        while t < seg - 0.0001 {
+            let period = if on { dash } else { gap };
+            let step = (period - acc).min(seg - t);
+            if on { p.line_segment([a + (b - a) * (t / seg), a + (b - a) * ((t + step) / seg)], stroke); }
+            t += step; acc += step;
+            if acc >= period - 0.0001 { on = !on; acc = 0.0; }
+        }
+    }
 }

@@ -108,3 +108,70 @@ fn snapshot_small_window_layout() {
     let path = render_sized(MainView::new(state), "ui_main_small_1120x720.png", (1120.0, 720.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 15_000);
 }
+#[test]
+fn snapshot_main_demo_excel_grid() {
+    let cfg = demo_config();
+    let mut state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
+    state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref());
+    state.view_mode = crate::ui::state::ViewMode::Grid;
+    state.poll_now();
+    let path = render(MainView::new(state), "ui_main_demo_excel_grid.png");
+    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+}
+
+#[test]
+fn snapshot_main_readonly_after_demo_exit() {
+    let cfg = demo_config();
+    let mut state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
+    state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref());
+    state.poll_now();
+    state.toggle_demo();
+    state.set_read_only(true);
+    assert!(!state.demo && !state.connected && state.read_only);
+    assert!(state.logs.iter().any(|e| e.text.contains("已退出演示模式")));
+    assert!(state.logs.iter().any(|e| e.text.contains("只读安全模式已开启")));
+    let path = render(MainView::new(state), "ui_main_readonly.png");
+    assert!(std::fs::metadata(&path).unwrap().len() > 15_000);
+}
+fn plain_config() -> AppConfig {
+    load_config(Some(worktree().join("config.example.json").as_path())).unwrap()
+}
+
+fn render_dialog(state: UiState, dialog: crate::ui::Dialog, name: &str) -> PathBuf {
+    let (w, h) = dialog.size();
+    let view = MainView::dialog_only(state, dialog);
+    render_sized(view, name, (w, h))
+}
+
+#[test]
+fn snapshot_dialog_help() {
+    let cfg = plain_config();
+    let state = UiState::new(cfg, "config.example.json".into(), false, false);
+    let path = render_dialog(state, crate::ui::Dialog::Help, "ui_dialog_help.png");
+    assert!(std::fs::metadata(&path).unwrap().len() > 10_000);
+}
+
+#[test]
+fn snapshot_dialog_settings() {
+    let cfg = plain_config();
+    let mut state = UiState::new(cfg, "config.example.json".into(), false, false);
+    state.logs.clear();
+    let path = render_dialog(state, crate::ui::Dialog::Settings, "ui_dialog_settings.png");
+    assert!(std::fs::metadata(&path).unwrap().len() > 15_000);
+}
+
+#[test]
+fn snapshot_dialog_device() {
+    let cfg = plain_config();
+    let state = UiState::new(cfg, "config.example.json".into(), false, false);
+    let path = render_dialog(state, crate::ui::Dialog::Device(0), "ui_dialog_device.png");
+    assert!(std::fs::metadata(&path).unwrap().len() > 10_000);
+}
+
+#[test]
+fn snapshot_dialog_about() {
+    let cfg = plain_config();
+    let state = UiState::new(cfg, "config.example.json".into(), false, false);
+    let path = render_dialog(state, crate::ui::Dialog::About, "ui_dialog_about.png");
+    assert!(std::fs::metadata(&path).unwrap().len() > 8_000);
+}
