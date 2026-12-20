@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -389,4 +389,24 @@
 2. 脚本自身未写单元测试（PowerShell）；只做了 debug + `-SkipBuild` 的冒烟运行；`-Profile release` 与不带 `-SkipBuild` 的路径未实测（依赖 cargo release 构建成功与 target\release 下二进制存在）。
 3. 生成的 payload.zip 只含三个文件（无卸载器/证书？——实际含 exe、重命名的卸载器、config.example.json；证书文件未随包提供，因此安装器不会执行证书登记步骤）；真实安装前需按 `P6-CUTOVER.md` 补充证书/图标等并获授权。
 4. 未改动应用代码；测试总数维持 168 passed（上一轮结果）。
+
+
+---
+
+## P5c（第十五段）：release 构建与暂存脚本 release 路径实测
+
+### 验证步骤（未改应用代码）
+
+1. `cargo build --release -p alicat-app --bin AlicatFlowConsole` → rc=0；`cargo build --release -p alicat-setup` → rc=0；target\release 产物：`AlicatFlowConsole.exe 37525504 B`、`setup.exe 31955968 B`、`uninstaller.exe 31551488 B`。
+2. `powershell -NoProfile -ExecutionPolicy Bypass -File rust\packaging\build-release.ps1 -Profile release -SkipBuild -OutputDir rust\target\stage-release-test` → stage rc=0；输出“已打包 payload：3 个文件 → …\payload.zip”；生成：
+   - `payload.zip 36115892 B`
+   - `AlicatFlowConsole\AlicatFlowConsole.exe 37525504 B`、`AlicatFlowConsole\AlicatFlowConsole-uninstall.exe 31551488 B`、`AlicatFlowConsole\config.example.json 3843 B`
+   - `installer\setup.exe 31955968 B`、`installer\payload.zip 36115892 B`
+3. release 主程序冒烟：`AlicatFlowConsole.exe --gas-catalogue --output %TEMP%\gc-rel.json` → rc=0，输出文件 281 B。
+4. 清理 `rust\target\stage-release-test`（Test-Path False）；release 二进制保留在 gitignored 的 `rust\target\release` 中。
+
+### 未执行 / 仍待
+
+- 未用 release `setup.exe` 运行真实安装（含 `--silent --dry-side-effects` 之外的操作）；未做代码签名/图标/证书随包；未做真桌面与真机验证（仍需用户当窗授权）。
+- `build-release.ps1` 不带 `-SkipBuild` 的完整“构建+暂存”一次运行路径仍未实测（分两步实测：构建 rc=0 + 暂存 rc=0）。
 
