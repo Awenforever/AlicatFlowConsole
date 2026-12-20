@@ -271,7 +271,9 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &mut Di
     } else {
         let mut y = body.top();
         let max_shown = 8usize;
+        let mut shown = 0usize;
         for (fi, f) in findings.iter().take(max_shown).enumerate() {
+            shown += 1;
             let (strip, chip_text, color) = if f.severity == SEVERITY_ERROR { (SEVERITY_ERROR, "错误", Color32::from_rgb(0xD9, 0x2D, 0x20)) }
                 else if f.severity == SEVERITY_WARN { (SEVERITY_WARN, "警告", Color32::from_rgb(0xD9, 0x77, 0x06)) }
                 else if f.severity == SEVERITY_INFO { (SEVERITY_INFO, "提示", Color32::from_rgb(0x66, 0x70, 0x85)) }
@@ -311,8 +313,8 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &mut Di
             y += h + 8.0;
             if y + 44.0 > body.bottom() { break; }
         }
-        if findings.len() > max_shown {
-            widgets::text(p, pos2(body.left(), (y + 12.0).min(body.bottom() - 8.0)), Align2::LEFT_CENTER, &format!("另有 {} 项未显示", findings.len() - max_shown), theme::regular(12.0), MUTED);
+        if findings.len() > shown {
+            widgets::text(p, pos2(body.left(), (y + 12.0).min(body.bottom() - 8.0)), Align2::LEFT_CENTER, &format!("另有 {} 项未显示", findings.len() - shown), theme::regular(12.0), MUTED);
         }
     }
     if let Some(err) = &error_text {

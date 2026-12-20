@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -343,4 +343,25 @@
 2. 不保留空目录条目（只打包普通文件）；符号链接未特殊处理（按普通文件读取）；ZIP 内时间戳由 zip crate 默认值决定（未固定，可复现性未验证）。
 3. `--pack-payload` 复用 setup 二进制作为工具入口（非安装器 GUI 行为）；不会在校验源目录是否包含 `AlicatFlowConsole.exe` / 卸载器 / 证书，缺少内容时打包仍成功（由安装阶段表现）。
 4. 打包后的 payload.zip 仍需手工放到 setup.exe 同目录（`payload_zip()` 查找 exe 旁 payload.zip / dist/payload.zip / ../../payload.zip / ../../dist/payload.zip）；真实安装未执行。
+
+
+---
+
+## P5c（第十三段）：诊断对话框隐藏项计数修正
+
+### 改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-app/src/ui/dialogs.rs（`paint_diagnostics`） | 之前“另有 N 项未显示”只在 `findings.len() > 8` 时显示，且按 `max_shown = 8` 计算差值；但当卡片因高度放不下提前 `break` 时（例如 7 条发现仅显示 6 条）不会提示还有隐藏项。现在循环内累计 `shown`，循环后若 `findings.len() > shown` 显示“另有 {len − shown} 项未显示”（位置 `min(y + 12, body.bottom() − 8)`），“{shown}”与实际绘制卡片数一致 |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，168 passed**（数量同上段；诊断对话框快照测试重新生成 `ui_dialog_diagnostics.png`：plain_config + 只读 + 离线快照共 7 条发现，现底部会显示“另有 1 项未显示”）
+- 未在真实桌面核对（离屏快照为同一 paint 代码；文本位置沿用原逻辑）
+
+### 已知差异与限制（P5c 第十三段）
+
+1. 诊断列表仍无滚动条；“另有 N 项未显示”仅为文字提示，不能展开/滚动查看被省略的发现（完整结果目前只能通过日志/再次打开诊断时调整窗口或查看分析数据获得）。
+2. 其余限制沿用 P5c 第三/四段（fix_hint 动作、无 Qt 对照图、打开瞬间计算一次、串口枚举来源为 present_ports 等）。
 

@@ -14,6 +14,7 @@
 | P5a–P5b | installer/uninstaller 核心（scope 路径/plan/payload 解压/数据目录/副作用 DryRun+RealEffects/install.json/uninstall/自删除）、静默 CLI、egui 向导（欢迎/进度/完成 + 卸载确认/进度/完成）+ 4 张快照 + 线程化 dry-run 流程测试 | P5-REPORT P5a/P5b；setup 测试 8 |
 | P5c 第一段 | Modbus RTU 纯协议层（FC03/06/16、CRC、FloatPair，帧与 Python 一致）、demo_profile 演示铭牌 | P5-REPORT P5c；modbus 5 单测 |
 | P5c 第二段 | 回环控制口（--control-port）：control_port.rs（state/set/zero/gas、10% 硬上限、hold≤30s、只读拒绝、审计）+ ControlBridge 接 UiState tick/poll 执行与自动归零 | P5-REPORT P5c 第二段；control_port 5 单测 + 端到端 1 测试（真实 TCP） |
+| P5c 第十三段 | 诊断对话框隐藏项计数修正（按实际绘制卡片数 shown 计算“另有 N 项未显示”） | P5-REPORT P5c 第十三段；cargo test --workspace 168 passed |
 | P5c 第十二段 | payload.zip 打包辅助：installer::pack_payload + setup --pack-payload（递归相对路径、Deflate 9、排序、空/缺失目录报错、CLI 退出码）；1 集成测试（打包→install 解压往返） | P5-REPORT P5c 第十二段；cargo test --workspace 168 passed |
 | P5c 第十一段 | alicatd main_loop 改用 bus_select::make_bus（Modbus 配置的守护路径也走 ModbusBus）；STATUS 笔误修正 | P5-REPORT P5c 第十一段；cargo test --workspace 167 passed |
 | P5c 第十段 | ModbusBus 接线：bus_select.rs（uses_modbus/make_bus，2 单测）用于 connect_real 直连回退；--modbus-probe/--modbus-setpoint-check/--modbus-hold-check/--modbus-tare-check CLI 落地（2 CLI 测试覆盖 ascii-only 跳过与无设备退出 2）；control_port 测试加固 | P5-REPORT P5c 第十段；cargo test --workspace 167 passed |
