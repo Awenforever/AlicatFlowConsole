@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）**、**P5c 第三十二段（状态条源列 chips 与保持计时）**、**P5c 第三十三段（状态条标题与健康图标着色）**、**P5c 第三十四段（只读安全药丸与只读/演示互斥）**、**P5c 第三十五段（degraded 闪烁与四态图形精确几何）**、**P5c 第三十六段（FlowGauge 观察窗表盘完整移植）**、**P5c 第三十七段（MiniGauge 全量程小表盘移植）**、**P5c 第三十八段（任务栏图标 / PE 图标资源 / VERSIONINFO / AppUserModelID）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）**、**P5c 第三十二段（状态条源列 chips 与保持计时）**、**P5c 第三十三段（状态条标题与健康图标着色）**、**P5c 第三十四段（只读安全药丸与只读/演示互斥）**、**P5c 第三十五段（degraded 闪烁与四态图形精确几何）**、**P5c 第三十六段（FlowGauge 观察窗表盘完整移植）**、**P5c 第三十七段（MiniGauge 全量程小表盘移植）**、**P5c 第三十八段（任务栏图标 / PE 图标资源 / VERSIONINFO / AppUserModelID）**、**P5c 第三十九段（保温窗口 → 稳态摘要 + 自动步进）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -1104,4 +1104,62 @@
 4. **无边框窗口**：Rust 用 `with_decorations(false)` 自绘标题栏；任务栏缩略图/跳转列表由 Windows 默认处理。Alt+Tab 图标取自窗口图标（已设置）。
 5. `build.rs` 只在 Windows 目标上运行 rc.exe；交叉编译或未装 Windows SDK 的机器上静默跳过（有 cargo warning），产物无图标资源但可运行。
 6. 本轮仅把更新构建部署到 ustc-mw（见下）并用 exe 资源提取验证；**未在真桌面重新打开窗口抓任务栏截图**（用户桌面自动锁定，需当窗解锁才能做屏幕级复核）。
+
+
+---
+
+## P5c（第三十九段）：窗口侧“保温”窗口（dwell hold）→ 稳态摘要 condition_summary.csv + 日志 + 自动步进
+
+### 背景与基准（Python 3138d28 main_window.py / dwell.py / session.py）
+
+此前 Rust 的 core 已有 `dwell.rs`（`DWELL_TOKENS`/`find_dwell_column`/`parse_dwell_seconds`/`SummaryRecorder`）且 `excel.rs::attach_dwell_columns` 会把 Excel 保温列解析进 `Condition.dwell_seconds`，`session.rs::condition_summary` 也能写 CSV 行——但**窗口侧从未调用**：没有保温计时、不采稳态样本、写不出 `condition_summary.csv` 行、自动步进也不会自动推进。本段把这条链在窗口接线。
+
+Python 语义（`main_window.py`）：
+
+- `_maybe_start_dwell(index)`（`on_apply_finished` 成功分支调用）：`seconds = float(condition.dwell_seconds or 0.0)`；`<=0` 直接返回；否则建 `SummaryRecorder(condition.display_name, seconds)`，对 `condition.targets` 每个 `(device_id, target)` 建窗口（`unit_id`/`unit` 取配置中该设备，缺省空）；记 `_dwell_condition`、`_dwell_seconds`、`_dwell_deadline = monotonic()+seconds`；立即 `_feed_dwell_samples()`；单次 `QTimer` 在 `int(seconds*1000)` ms 后触发 `_finish_dwell`；1 s `_dwell_ticker` 调 `_update_dwell_status`。
+- `_feed_dwell_samples()`：对每个窗口取 `_last_snapshots[device_id]`，无快照或非在线跳过，否则 `recorder.add_sample(device_id, mass_flow, setpoint, unit_id=snap.unit_id, unit=window.unit, target=window.target)`。`on_snapshots` 每批快照都调用它。
+- `_dwell_sample_count()` = 各窗口样本数最大值；`_update_dwell_status` 设 `_status_detail = f"保温 {condition} · 剩余 {round(remaining)}s · 已采样 {count}"` 并 `_refresh_status()`。
+- `_finish_dwell()`：`_feed_dwell_samples()` 一次；清 recorder；`rows = recorder.rows()`；`elapsed = max(0, recorder.seconds)`；有行 → `session.condition_summary(recorder.condition_name, rows, elapsed)`（异常只记 WARN “稳态摘要写入失败：…”），并逐行记 INFO `f"{row['condition']} · {row['device_id']}: 均值 {row['mean']:g}（{row['samples']} 点，{elapsed:g}s，极差 {row['max'] - row['min']:g}）"`；无行 → WARN `f"{recorder.condition_name}: 保温期间没有采到样本。"`；然后若 `self._auto_step and not self.read_only`：`next_index = current_index if applied_index is None else current_index + 1`，有效则 `select_index(next_index); apply_current()`，否则记 INFO “自动步进：已到最后一个工况。” 并关掉 `_auto_step`。
+- `_cancel_dwell(reason)`：丢弃运行中的保温窗口不写摘要，记 INFO `f"{reason}：已取消保温窗口。"`；归零入口 `shut_all` 开始前调 `_cancel_dwell("全部归零")`。
+- `set_auto_step(enabled)`：记 INFO “已开启自动步进：每个工况按 Excel 保温列自动推进。” / “已关闭自动步进；当前工况继续保温。”
+- `session.condition_summary` 的 `window_s` 列为 `round(float(window_s), 3)` 的 Python float 文本（如 `30.0`、`0.15`）；CSV 带 UTF-8 BOM（`utf-8-sig`）。
+
+### 改动
+
+- **`ui/state.rs`**：
+  - 新增 `DwellState { recorder: SummaryRecorder, condition: String, seconds: f64, deadline: Instant }`；`enum DwellFinish { Idle, Done, Advance(usize), FinishedLast }`；`pub fn fmt_general(v: f64) -> String`（Python `format(x, "g")` 默认 6 位有效数字：指数 −4..5 定点、否则科学计数 `1.23457e+06`，去尾零）；`UiState` 新增字段 `pub dwell: Option<DwellState>`（构造时 None）。
+  - `maybe_start_dwell(index: Option<usize>)`、`feed_dwell_samples()`、`dwell_remaining() -> Option<Duration>`、`dwell_sample_count()`、`dwell_status_text() -> Option<String>`、`cancel_dwell(reason)`、`finish_dwell() -> DwellFinish`（逻辑同上：喂一次 → 取 rows → 写 `logger.condition_summary(&name, &rows, elapsed)` → 逐行 INFO 摘要日志（用 `fmt_general` 格式化 mean / elapsed / max−min）→ rows 为空记 WARN；自动步进判定：`auto_step && !read_only` 时算 `next_index`，有效则 `selected_condition = Some(next_index)` 并返回 `Advance(next)`，否则记 “自动步进：已到最后一个工况。”、`auto_step = false`、返回 `FinishedLast`）；`set_auto_step(enabled)`（记开/关日志）。
+  - `update_card_tracking`（每次 `tick` 轮询 / `poll_now` 之后）：已连接时先 `feed_dwell_samples()`（对应 Python `on_snapshots`）。
+  - `apply_status_labels()`：`self.dwell.is_some()` 时返回 `("上次下发: —", "首尾差: —")`（Python 保温期间 `_status_detail` 为 “保温 …”，`_refresh_status` 只识别以 “上次下发” 开头的详情，于是把两枚指标置为 —）。
+- **`ui/main_view.rs`**：
+  - `apply_selected` 成功分支（设 `condition_applied_at` 之后）调用 `self.state.maybe_start_dwell(Some(target_index))`。
+  - `shut_all` 在引擎归零前调用 `self.state.cancel_dwell("全部归零")`（与 Python 归零入口一致，不论归零成败）。
+  - 新增 `tick_dwell(&mut self, ctx: &egui::Context)`（在 `paint` 中 `self.state.tick()` 之后调用）：若有保温窗口且已到期 → `finish_dwell()`，返回 `Advance(index)` 时 `scroll_table_to(index)` + `apply_selected()`（可能开启下一段保温）；仍有保温窗口时 `ctx.request_repaint_after(remaining.min(1s))`（到期时刻唤醒 + 每秒刷新一次倒计时文本，对应单次 QTimer + 1 s ticker）。测试钩子 `tick_dwell_for_test(&ctx)`。
+  - `Action::AutoStep` 改调 `state.set_auto_step(on)`（保留 `action_note`）。
+- **`alicat-core/src/session.rs`**：`condition_summary` 的 `window_s` 列由 `format!("{window_s}")` 改为 `format!("{:?}", (window_s * 1000.0).round() / 1000.0)`（与 Python `round(float(window_s), 3)` 的 float 文本一致：`30.0`、`0.15`）。
+- **`ui/snapshot_tests.rs`**：新增 `dwell_hold_window_records_summary_and_auto_steps_like_python`（见下）。
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，223 passed**（app bin 49 = 原 48 + 1；cli tests 14、core lib 77、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、self_delete 1、wizard 2；`BAD=0`；TEMP/TMP 指向工作区内）。
+- 新测试 `dwell_hold_window_records_summary_and_auto_steps_like_python`（时间用短保温窗：条件 #0 0.15 s、#1 0.10 s、#1 结束后进 #2 无保温；最后工况 0.05 s）：
+  1. `fmt_general` 对 30.0→`30`、1.5→`1.5`、100.123456→`100.123`、0.5→`0.5`、0.0001→`0.0001`、0.00001→`1e-05`、1234567→`1.23457e+06`、0→`0`、−2.25→`-2.25`；
+  2. demo 工作簿所有条件 `dwell_seconds == None`（没有保温列）；手动给 #0/#1 设 `dwell_seconds` 后 `apply_selected_for_test()`：`dwell.condition == display_name`（`101.325kPa · N2 3:1 (富甲烷) · #1`）、`seconds == 0.15`、`recorder.windows.len() == 4`（条件 targets 4 台）、每窗口 `target` 与条件一致、`unit == "SCCM"`、`unit_id` 取配置设备；立即已有 ≥1 样本；`dwell_status_text()` 以 `保温 {name} · 剩余 ` 开头并以 `s · 已采样 1`/`2` 结尾；
+  3. 连续 3 次 `poll_now()` → `dwell_sample_count() >= 3`；保温期间 `apply_status_labels() == ("上次下发: —", "首尾差: —")`；
+  4. `set_auto_step(true)` 记日志 “已开启自动步进：每个工况按 Excel 保温列自动推进。”；睡 180 ms → `tick_dwell_for_test`：`selected_condition == Some(1)`、`last_apply.index == 1`（自动步进已应用 #1 并开启其 0.10 s 保温窗，4 窗口）；日志中 `{name} · ` 开头摘要行恰 4 条且每条含 `: 均值 `、` 点，0.15s，极差 `；
+  5. `session_dir()/condition_summary.csv`：去掉 BOM 后表头 `timestamp,condition,device_id,unit_id,unit,target,mean,min,max,std,setpoint_mean,deviation_pct,samples,window_s` + 4 条设备行（每台一条），每行以 `,0.15` 结尾（实际行如 `2026-12-21T05:27:48.708,101.325kPa · N2 3:1 (富甲烷) · #1,c2h4_500,B,SCCM,65.56660947674578,37.774,0.0,49.699,19.049443,52.45328,-42.3884,5,0.15`）；
+  6. 睡 130 ms 后再 tick：#1 保温结束 → 自动步进选并应用 #2（无保温值）→ `dwell.is_none()`、`auto_step` 仍 true、`apply_status_labels().0` 恢复以 “上次下发” 开头；
+  7. 末工况（索引 317）设 0.05 s、开保温 → 到期 tick：`dwell.is_none()`、`auto_step == false`、仍停在末工况、`last_apply.index == 317`、日志含 “自动步进：已到最后一个工况。”；
+  8. `set_auto_step(false)` 记 “已关闭自动步进；当前工况继续保温。”；再对 #0 apply 开保温 → `shut_all_for_test()`：`dwell.is_none()`、日志含 “全部归零：已取消保温窗口。”、`condition_summary.csv` 行数不变（取消不写摘要）；
+  9. 只读：开保温后置 `read_only = true` → 到期 tick：保温窗关闭但 `selected_condition` 仍 0、`last_apply.index` 仍 0、`auto_step` 仍 true（不自动步进）；清理临时目录。
+
+### 已知差异与限制（P5c 第三十九段）
+
+1. **计时驱动**：Python 用单次 `QTimer`（到点触发）+ 1 s `QTimer`（刷新倒计时文案）；Rust 在每帧 `paint` 的 `tick_dwell` 中检查 `Instant` 截止时间，并用 `ctx.request_repaint_after(remaining.min(1s))` 保证到点唤醒。测试用 0.05–0.15 s 的短窗 + `thread::sleep`；真实工况的保温秒数来自 Excel。
+2. **`_status_detail` 不落存储**：Rust 不维护 Python 那个通用 `_status_detail` 字符串；`dwell_status_text()` 按需计算 `保温 {cond} · 剩余 {n}s · 已采样 {k}`（Python 中该文本在 ready 状态并不显示在主窗口，只影响把 上次下发/首尾差 置 — 的副作用）。副作用已镜像：保温期间 `apply_status_labels()` 返回 —；**保温结束后 Rust 立即恢复真实的上次下发/首尾差，而 Python 的 `_status_detail` 会残留 “保温 … 剩余 0s” 直到下一次 apply/shut 才恢复**（本段有意不复刻该残留）。
+3. **文案舍入**：`dwell_status_text` 的 `剩余` 用 Rust `round()`（半数远离零），Python `round()` 为银行家舍入；0.15 s 短窗两者均为 `0`；真实 30 s 级别的整秒保温无差异。
+4. **与 Python 一致的边界行为**：Python 在已有保温窗口时再次 apply 一个无保温值的工况不会取消旧窗口（旧单次定时器继续并在到期时写摘要）；Rust 同样只在 `finish_dwell`/`cancel_dwell` 清空 `dwell`，新 apply 无保温值不会碰旧窗口。
+5. `_finish_dwell` 的 “稳态摘要写入失败：{exc}” WARN 分支未移植：Rust `SessionLogger::condition_summary` 不返回 Result（写失败静默）；其余日志文案逐字一致。
+6. `fmt_general` 为手写近似 Python `format(x, "g")`（6 位有效数字）：对测试覆盖的常规范围逐字一致；极端值（如 −0.0、极大指数）可能与 CPython 表示略有出入。
+7. 本轮未碰 ustc-mw 安装（仍为上一段构建 `8507a7e1ddddc1ec`）；本段为逻辑/文件契约验证，无 UI 视觉变化，无需新快照。
 

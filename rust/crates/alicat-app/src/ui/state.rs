@@ -5,6 +5,7 @@ use alicat_core::config::load_config;
 use alicat_core::control_port::ControlHost;
 use alicat_core::daemon_boot;
 use alicat_core::daemon_client::DaemonEngine;
+use alicat_core::dwell::SummaryRecorder;
 use alicat_core::engine::Engine;
 use alicat_core::excel;
 use alicat_core::experiment_stats::ExperimentStats;
@@ -26,6 +27,54 @@ pub struct ScanApplyOutcome { pub selected: usize, pub unchanged: bool, pub reco
 /// What the last condition apply did (feeds the status strip's 上次下发 / 首尾差 labels).
 #[derive(Clone, Debug, PartialEq)]
 pub struct LastApply { pub index: usize, pub duration_ms: f64, pub skew_ms: Option<f64>, pub success: bool }
+
+/// A running hold ("保温") window opened by a successful apply of a condition that carries a dwell
+/// time in the workbook (port of main_window._maybe_start_dwell / _feed_dwell_samples / _finish_dwell).
+pub struct DwellState {
+    pub recorder: SummaryRecorder,
+    pub condition: String,
+    pub seconds: f64,
+    pub deadline: Instant,
+}
+
+/// Outcome of closing a hold window (see UiState::finish_dwell).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DwellFinish {
+    /// No hold window was running.
+    Idle,
+    /// Summary written (or warned), no auto-step.
+    Done,
+    /// Auto-step is armed: the next condition is selected and should be applied by the caller.
+    Advance(usize),
+    /// Auto-step was armed but the last condition was reached (auto_step switched off).
+    FinishedLast,
+}
+
+/// Python's format(x, "g") (default precision 6): six significant digits, fixed notation for
+/// exponents -4..5, scientific otherwise ("1.23457e+06"), trailing zeros stripped. Used for the
+/// hold summary log lines ("均值 {mean:g}（{n} 点，{elapsed:g}s，极差 {range:g}）").
+pub fn fmt_general(v: f64) -> String {
+    if !v.is_finite() { return format!("{v}"); }
+    let v = if v == 0.0 { 0.0 } else { v };
+    if v == 0.0 { return "0".to_string(); }
+    let exp = v.abs().log10().floor() as i32;
+    if !(-4..6).contains(&exp) {
+        let sci = format!("{:.*e}", 5, v);
+        let (mant, e) = match sci.split_once('e') { Some(x) => x, None => return sci };
+        let mant = trim_g_fixed(mant);
+        let e: i32 = e.parse().unwrap_or(0);
+        format!("{}e{:+03}", mant, e)
+    } else {
+        let decimals = (5 - exp).max(0) as usize;
+        trim_g_fixed(&format!("{:.*}", decimals, v))
+    }
+}
+
+fn trim_g_fixed(s: &str) -> String {
+    if !s.contains('.') { return s.to_string(); }
+    let t = s.trim_end_matches('0').trim_end_matches('.');
+    if t.is_empty() || t == "-" { "0".to_string() } else { t.to_string() }
+}
 
 /// Blink interval of the degraded daemon glyph (port of StatusStrip._daemon_timer: 650 ms).
 pub const DAEMON_BLINK_MS: u64 = 650;
@@ -300,6 +349,8 @@ pub struct UiState {
     /// When the last successful apply finished (drives the strip's "当前工况 {时长}" hold label,
     /// like main_window._condition_applied_at: set on apply success, cleared on a successful shut).
     pub condition_applied_at: Option<Instant>,
+    /// Running hold window (保温) with its steady-state summary recorder, if any.
+    pub dwell: Option<DwellState>,
     pub auto_step: bool,
     pub demo_latency_s: f64,
     pub view_mode: ViewMode,
@@ -371,7 +422,7 @@ impl UiState {
             card_settle: std::collections::BTreeMap::new(), card_recent: std::collections::BTreeMap::new(), card_sig: std::collections::BTreeMap::new(), recent_actuals: std::collections::BTreeMap::new(),
             supply_monitor: alicat_core::supply::SupplyMonitor::new(4.0, 3.0), supply_warnings: std::collections::BTreeMap::new(), supply_log_seen: std::collections::BTreeMap::new(),
             poll_ms: 0.0, started: Instant::now(),
-            connected_at: None, action_note: String::new(), last_apply: None, condition_applied_at: None, auto_step: false, demo_latency_s: 0.012,
+            connected_at: None, action_note: String::new(), last_apply: None, condition_applied_at: None, dwell: None, auto_step: false, demo_latency_s: 0.012,
             view_mode,
             bridge: None, bridge_queue: None, control_zero_at: Vec::new(),
         }
@@ -546,6 +597,117 @@ impl UiState {
         format!("轮询: {} ms", self.cfg.safety.poll_interval_ms)
     }
 
+    // ================================================================ hold window (dwell)
+
+    /// Port of main_window._maybe_start_dwell: a condition with a dwell time (> 0 s) opens a hold
+    /// window right after its successful apply; one recording window per target of the condition
+    /// (labels from the configured device), the first samples taken immediately.
+    pub fn maybe_start_dwell(&mut self, index: Option<usize>) {
+        let Some(index) = index else { return; };
+        let Some(cond) = self.workbook.as_ref().and_then(|w| w.conditions.get(index)).cloned() else { return; };
+        let seconds = cond.dwell_seconds.unwrap_or(0.0);
+        if !(seconds > 0.0) { return; }
+        let mut recorder = SummaryRecorder::new(&cond.display_name(), seconds);
+        for (device_id, target) in &cond.targets {
+            let device = self.cfg.devices.iter().find(|d| &d.id == device_id);
+            let (unit_id, unit) = device.map(|d| (d.unit_id.clone(), d.unit.clone())).unwrap_or_default();
+            recorder.window(device_id, &unit_id, &unit, Some(*target));
+        }
+        self.dwell = Some(DwellState {
+            condition: cond.display_name(),
+            seconds,
+            deadline: Instant::now() + Duration::from_secs_f64(seconds),
+            recorder,
+        });
+        self.feed_dwell_samples();
+    }
+
+    /// Port of _feed_dwell_samples: every online snapshot lands in its target's window.
+    pub fn feed_dwell_samples(&mut self) {
+        let Some(dwell) = self.dwell.as_mut() else { return; };
+        for w in dwell.recorder.windows.values_mut() {
+            if let Some(snap) = self.snapshots.iter().find(|s| s.device_id == w.device_id) {
+                if snap.online { w.add(snap.mass_flow, snap.setpoint); }
+            }
+        }
+    }
+
+    /// Time left in the running hold window (None when no hold is active).
+    pub fn dwell_remaining(&self) -> Option<Duration> {
+        self.dwell.as_ref().map(|d| d.deadline.saturating_duration_since(Instant::now()))
+    }
+
+    /// Port of _dwell_sample_count: the largest sample count among the target windows.
+    pub fn dwell_sample_count(&self) -> usize {
+        self.dwell.as_ref().map(|d| d.recorder.windows.values().map(|w| w.count()).max().unwrap_or(0)).unwrap_or(0)
+    }
+
+    /// Port of _update_dwell_status: "保温 {condition} · 剩余 {remaining}s · 已采样 {n}".
+    pub fn dwell_status_text(&self) -> Option<String> {
+        let d = self.dwell.as_ref()?;
+        let remaining = d.deadline.saturating_duration_since(Instant::now());
+        Some(format!("保温 {} · 剩余 {}s · 已采样 {}", d.condition, remaining.as_secs_f64().round() as i64, self.dwell_sample_count()))
+    }
+
+    /// Port of _cancel_dwell: drop a running hold window without writing a summary.
+    pub fn cancel_dwell(&mut self, reason: &str) {
+        if self.dwell.take().is_some() {
+            self.push_log("INFO", format!("{reason}：已取消保温窗口。"));
+        }
+    }
+
+    /// Port of _finish_dwell: feed one last sample batch, write one condition_summary.csv row per
+    /// target device that saw samples, log "均值 …（n 点，elapsed s，极差 …）" for each, or a warning
+    /// when nothing was sampled; then auto-step advances (returns Advance(next) for the caller to
+    /// apply) or reports the end of the condition list.
+    pub fn finish_dwell(&mut self) -> DwellFinish {
+        if self.dwell.is_none() { return DwellFinish::Idle; }
+        self.feed_dwell_samples();
+        let Some(dwell) = self.dwell.take() else { return DwellFinish::Idle; };
+        let rows = dwell.recorder.rows();
+        let elapsed = dwell.seconds.max(0.0);
+        let name = dwell.recorder.condition_name.clone();
+        if rows.is_empty() {
+            self.push_log("WARN", format!("{name}: 保温期间没有采到样本。"));
+        } else {
+            if let Some(logger) = self.logger.as_mut() {
+                logger.condition_summary(&name, &rows, elapsed);
+            }
+            for row in &rows {
+                let cond = row.get("condition").and_then(|v| v.as_str()).unwrap_or("");
+                let device = row.get("device_id").and_then(|v| v.as_str()).unwrap_or("");
+                let mean = row.get("mean").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let max = row.get("max").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let min = row.get("min").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let samples = row.get("samples").and_then(|v| v.as_u64()).unwrap_or(0);
+                self.push_log("INFO", format!("{cond} · {device}: 均值 {}（{samples} 点，{}s，极差 {}）", fmt_general(mean), fmt_general(elapsed), fmt_general(max - min)));
+            }
+        }
+        if self.auto_step && !self.read_only {
+            let current = self.selected_condition.unwrap_or(0);
+            let applied = self.last_apply.as_ref().filter(|l| l.success).map(|l| l.index);
+            let next_index = if applied.is_none() { current } else { current + 1 };
+            if next_index < self.conditions().len() {
+                self.selected_condition = Some(next_index);
+                return DwellFinish::Advance(next_index);
+            }
+            self.push_log("INFO", "自动步进：已到最后一个工况。".into());
+            self.auto_step = false;
+            return DwellFinish::FinishedLast;
+        }
+        DwellFinish::Done
+    }
+
+    /// Port of main_window.set_auto_step: arming/disarming auto-step logs what it means.
+    pub fn set_auto_step(&mut self, enabled: bool) {
+        self.auto_step = enabled;
+        if enabled {
+            self.push_log("INFO", "已开启自动步进：每个工况按 Excel 保温列自动推进。".into());
+        } else {
+            self.push_log("INFO", "已关闭自动步进；当前工况继续保温。".into());
+        }
+    }
+
     /// The status strip's first right-hand metric: how long the current condition has been
     /// applied (port of main_window._hold_text). "当前工况 —" until a condition was applied and
     /// not since shut.
@@ -633,6 +795,9 @@ impl UiState {
     pub fn apply_status_labels(&self) -> (String, String) {
         let dash = ("上次下发: —".to_string(), "首尾差: —".to_string());
         if !self.connected { return dash; }
+        // while a hold window runs Python's status detail reads 保温 … and the strip shows dashes
+        // (main_window._update_dwell_status -> _refresh_status); the real labels come back afterwards
+        if self.dwell.is_some() { return dash; }
         let Some(la) = self.last_apply.as_ref().filter(|l| l.success) else { return dash; };
         // while the applied row is still the selected one the strip drops the row number
         let mut apply_part = if self.selected_condition == Some(la.index) { "上次下发".to_string() } else { format!("上次下发: #{}", la.index + 1) };
@@ -751,6 +916,7 @@ impl UiState {
             }
             return;
         }
+        self.feed_dwell_samples();
         let devices = self.cfg.devices.clone();
         for device in &devices {
             let snap = self.snapshots.iter().find(|s| s.device_id == device.id).cloned();

@@ -244,7 +244,7 @@ impl SessionLogger {
             let fields: Vec<String> = vec![
                 stamp.clone(), condition.to_string(), get("device_id"), get("unit_id"), get("unit"),
                 get("target"), get("mean"), get("min"), get("max"), get("std"),
-                get("setpoint_mean"), get("deviation_pct"), get("samples"), format!("{window_s}"),
+                get("setpoint_mean"), get("deviation_pct"), get("samples"), format!("{:?}", (window_s * 1000.0).round() / 1000.0),
             ];
             let _ = self.summary.write_all(csv_line(&fields).as_bytes());
         }

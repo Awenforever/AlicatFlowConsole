@@ -502,6 +502,7 @@ impl MainView {
         let ctx = ui.ctx().clone();
         self.ensure_boot(&ctx);
         self.state.tick();
+        self.tick_dwell(&ctx);
         // Startup splash: shown briefly after boot; paints the 600x400 surface and returns early.
         if let Some(until) = self.splash_until {
             let now = std::time::Instant::now();
@@ -703,7 +704,7 @@ impl MainView {
                 if let Some(i) = self.state.selected_condition { if i + 1 < n { self.state.selected_condition = Some(i + 1); self.scroll_table_to(i + 1); } }
             }
             Action::Apply => self.apply_selected(),
-            Action::AutoStep => { self.state.auto_step = !self.state.auto_step; self.state.action_note = if self.state.auto_step { "自动步进：开".into() } else { "自动步进：关".into() }; }
+            Action::AutoStep => { let on = !self.state.auto_step; self.state.set_auto_step(on); self.state.action_note = if on { "自动步进：开".into() } else { "自动步进：关".into() }; }
             Action::ShutAll => self.shut_all(),
             Action::ClearLogs => { self.state.logs.clear(); }
             Action::CopyLogs => {
@@ -724,6 +725,26 @@ impl MainView {
         if target < self.scroll_table_y { self.scroll_table_y = target; }
         else if target > self.scroll_table_y + 11.0 * 27.85 { self.scroll_table_y = target - 11.0 * 27.85; }
     }
+
+    /// One frame of the hold-window clock (port of main_window's single-shot _dwell_timer and the
+    /// 1 s _dwell_ticker): when the deadline is reached the summary is written and, with 自动步进
+    /// armed, the next condition is selected and applied (which may open the next hold window).
+    pub(crate) fn tick_dwell(&mut self, ctx: &egui::Context) {
+        if let Some(remaining) = self.state.dwell_remaining() {
+            if remaining.is_zero() {
+                if let crate::ui::state::DwellFinish::Advance(index) = self.state.finish_dwell() {
+                    self.scroll_table_to(index);
+                    self.apply_selected();
+                }
+            }
+        }
+        if let Some(remaining) = self.state.dwell_remaining() {
+            ctx.request_repaint_after(remaining.min(std::time::Duration::from_secs(1)));
+        }
+    }
+
+    /// Test hook: run one hold-window clock tick exactly as a paint frame would.
+    pub(crate) fn tick_dwell_for_test(&mut self, ctx: &egui::Context) { self.tick_dwell(ctx); }
 
     fn apply_selected(&mut self) {
         let Some(cond) = self.state.selected().cloned() else { self.state.push_log("WARN", "没有可应用的工况".into()); self.show_toast("没有可应用的工况", "warn", 1800); return; };
@@ -746,6 +767,8 @@ impl MainView {
             self.state.clear_supply_warnings();
             // ...and restarts the "当前工况 {时长}" hold timer (main_window._condition_applied_at)
             self.state.condition_applied_at = Some(std::time::Instant::now());
+            // ...and opens the 保温 hold window when the condition carries a dwell time (main_window._maybe_start_dwell)
+            self.state.maybe_start_dwell(Some(target_index));
         }
         self.state.action_note = summary;
         self.state.finalize_logs();
@@ -758,6 +781,8 @@ impl MainView {
     fn shut_all(&mut self) {
         if !self.state.connected { self.state.push_log("WARN", "设备未连接，无法归零".into()); self.show_toast("请先连接设备", "warn", 1800); return; }
         if self.state.read_only { self.state.push_log("WARN", "只读模式下不能归零".into()); self.show_toast("只读模式下不能归零", "warn", 1800); return; }
+        // main_window.shut_all: a running hold window is dropped without a summary before 归零
+        self.state.cancel_dwell("全部归零");
         let Some(engine) = self.state.engine.as_mut() else { return; };
         let result = engine.shut_all();
         let msg = if result.success { format!("全部归零：{}", result.message) } else { format!("全部归零失败：{}", result.message) };

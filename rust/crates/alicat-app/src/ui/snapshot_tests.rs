@@ -1899,3 +1899,153 @@ fn app_icon_is_the_largest_png_frame_of_the_ico() {
     assert!(crate::ico_largest_png(&[]).is_none());
     assert!(crate::ico_largest_png(b"\x00\x00\x01\x00\x05\x00").is_none(), "truncated directory");
 }
+
+#[test]
+fn dwell_hold_window_records_summary_and_auto_steps_like_python() {
+    // Python 3138d28 main_window._maybe_start_dwell / _feed_dwell_samples / _finish_dwell:
+    // a successful apply of a condition with dwell_seconds opens a hold window for its targets;
+    // every online snapshot feeds the windows; at the deadline one condition_summary.csv row per
+    // device is written and the log gets "均值 …（n 点，elapsed s，极差 …）"; with 自动步进 armed and
+    // not read-only the next condition is selected and applied; 归零 cancels the window.
+    use crate::ui::state::fmt_general;
+    // format(x, "g") samples
+    assert_eq!(fmt_general(30.0), "30");
+    assert_eq!(fmt_general(1.5), "1.5");
+    assert_eq!(fmt_general(100.123456), "100.123");
+    assert_eq!(fmt_general(0.5), "0.5");
+    assert_eq!(fmt_general(0.0001), "0.0001");
+    assert_eq!(fmt_general(0.00001), "1e-05");
+    assert_eq!(fmt_general(1234567.0), "1.23457e+06");
+    assert_eq!(fmt_general(0.0), "0");
+    assert_eq!(fmt_general(-2.25), "-2.25");
+    let dir = std::env::temp_dir().join(format!("alicat-ui-dwell-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.set_session_base(dir.clone());
+    state.stats_path = dir.join("experiment_stats.json");
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.poll_now();
+    // the demo workbook has no dwell column: its conditions carry no hold time
+    assert!(state.workbook.as_ref().unwrap().conditions.iter().all(|c| c.dwell_seconds.is_none()));
+    // give conditions #0 and #1 short hold windows (as a 保温 column would): 0.15 s / 0.10 s
+    {
+        let wb = state.workbook.as_mut().unwrap();
+        wb.conditions[0].dwell_seconds = Some(0.15);
+        wb.conditions[1].dwell_seconds = Some(0.10);
+    }
+    let mut view = MainView::new(state);
+    let ctx = egui::Context::default();
+    let cond0 = view.state.conditions()[0].clone();
+    let targets = cond0.targets.clone();
+    assert_eq!(targets.len(), 4, "condition #0 writes all four devices");
+    let name = cond0.display_name();
+    let log_texts = |v: &MainView| -> Vec<String> { v.state.logs.iter().map(|e| e.text.clone()).collect() };
+    // --- apply condition #0: the hold window opens with one recording window per target
+    view.state.selected_condition = Some(0);
+    view.apply_selected_for_test();
+    assert!(view.state.last_apply.as_ref().unwrap().success);
+    {
+        let dwell = view.state.dwell.as_ref().expect("hold window opened by the successful apply");
+        assert_eq!(dwell.condition, name);
+        assert_eq!(dwell.seconds, 0.15);
+        assert_eq!(dwell.recorder.windows.len(), 4, "one recording window per condition target");
+        for (id, target) in &targets {
+            let w = dwell.recorder.windows.get(id).expect("window for target");
+            assert_eq!(w.target, Some(*target));
+            assert_eq!(w.unit, "SCCM", "unit from the configured device");
+            assert_eq!(w.unit_id, view.state.cfg.devices.iter().find(|d| &d.id == id).unwrap().unit_id);
+        }
+    }
+    assert!(view.state.dwell_sample_count() >= 1, "first samples are taken immediately");
+    // the status detail text follows _update_dwell_status
+    let text = view.state.dwell_status_text().expect("hold detail text");
+    assert!(text.starts_with(&format!("保温 {name} · 剩余 ")), "{text}");
+    assert!(text.ends_with("s · 已采样 1") || text.ends_with("s · 已采样 2"), "{text}");
+    // every poll while connected feeds the windows (on_snapshots -> _feed_dwell_samples)
+    for _ in 0..3 { view.state.poll_now(); }
+    let n = view.state.dwell_sample_count();
+    assert!(n >= 3, "polls feed the hold windows: {n}");
+    // while holding, the strip shows dashes instead of the last apply (#保温 detail in Python)
+    assert_eq!(view.state.apply_status_labels(), ("上次下发: —".to_string(), "首尾差: —".to_string()));
+    // the auto-step toggle logs what it means (main_window.set_auto_step)
+    view.state.set_auto_step(true);
+    assert!(view.state.auto_step);
+    assert!(log_texts(&view).iter().any(|t| t == "已开启自动步进：每个工况按 Excel 保温列自动推进。"));
+    // --- deadline reached: condition #0's summary is written and auto-step applies #1 (0.10 s hold)
+    std::thread::sleep(std::time::Duration::from_millis(180));
+    view.tick_dwell_for_test(&ctx);
+    assert_eq!(view.state.selected_condition, Some(1), "auto-step selected the next condition");
+    assert_eq!(view.state.last_apply.as_ref().unwrap().index, 1, "auto-step applied condition #1");
+    {
+        let dwell = view.state.dwell.as_ref().expect("condition #1 opened its own hold window");
+        assert_eq!(dwell.seconds, 0.10);
+        assert_eq!(dwell.recorder.windows.len(), 4);
+    }
+    let logs = log_texts(&view);
+    let summary_logs: Vec<&String> = logs.iter().filter(|t| t.starts_with(&format!("{name} · "))).collect();
+    assert_eq!(summary_logs.len(), 4, "one summary line per target device with samples: {logs:?}");
+    for line in &summary_logs {
+        assert!(line.contains(": 均值 ") && line.contains(" 点，0.15s，极差 "), "{line}");
+    }
+    // the CSV holds header + one row per device with the window seconds (0.15)
+    let session_dir = view.state.session_dir().expect("session logger opened by the log lines");
+    let csv = std::fs::read_to_string(session_dir.join("condition_summary.csv")).expect("condition_summary.csv");
+    // the CSV carries a UTF-8 BOM (like Python's utf-8-sig writer)
+    let lines: Vec<&str> = csv.trim_start_matches('\u{feff}').lines().collect();
+    assert_eq!(lines.len(), 1 + 4, "header + four device rows: {csv}");
+    assert!(lines[0].starts_with("timestamp,condition,device_id,unit_id,unit,target,mean,min,max,std,setpoint_mean,deviation_pct,samples,window_s"), "{}", lines[0]);
+    for (id, _) in &targets {
+        let row = lines.iter().find(|l| l.contains(&format!(",{name},{id},"))).unwrap_or_else(|| panic!("row for {id}: {csv}"));
+        assert!(row.ends_with(",0.15"), "window_s column: {row}");
+    }
+    // --- condition #1's hold ends: auto-step selects #2, which has no dwell time -> no window
+    std::thread::sleep(std::time::Duration::from_millis(130));
+    view.tick_dwell_for_test(&ctx);
+    assert_eq!(view.state.selected_condition, Some(2));
+    assert_eq!(view.state.last_apply.as_ref().unwrap().index, 2);
+    assert!(view.state.dwell.is_none(), "condition #2 has no dwell value -> no hold window");
+    assert!(view.state.auto_step, "auto-step stays armed");
+    // the real last-apply labels are back once no hold window runs
+    assert!(view.state.apply_status_labels().0.starts_with("上次下发"));
+    // --- the last condition ends auto-step with a log line ("自动步进：已到最后一个工况。")
+    let last = view.state.conditions().len() - 1;
+    view.state.workbook.as_mut().unwrap().conditions[last].dwell_seconds = Some(0.05);
+    view.state.selected_condition = Some(last);
+    view.apply_selected_for_test();
+    assert!(view.state.dwell.is_some() && view.state.auto_step);
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    view.tick_dwell_for_test(&ctx);
+    assert!(view.state.dwell.is_none());
+    assert!(!view.state.auto_step, "auto-step switches itself off at the end of the list");
+    assert_eq!(view.state.selected_condition, Some(last), "stays on the last condition");
+    assert_eq!(view.state.last_apply.as_ref().unwrap().index, last);
+    assert!(log_texts(&view).iter().any(|t| t == "自动步进：已到最后一个工况。"));
+    // --- 归零 drops a running hold window without a summary (main_window._cancel_dwell)
+    view.state.set_auto_step(false);
+    assert!(log_texts(&view).iter().any(|t| t == "已关闭自动步进；当前工况继续保温。"));
+    view.state.selected_condition = Some(0);
+    view.apply_selected_for_test();
+    assert!(view.state.dwell.is_some());
+    let rows_before = std::fs::read_to_string(session_dir.join("condition_summary.csv")).unwrap().lines().count();
+    view.shut_all_for_test();
+    assert!(view.state.dwell.is_none(), "归零 drops the hold window");
+    assert!(log_texts(&view).iter().any(|t| t == "全部归零：已取消保温窗口。"));
+    let rows_after = std::fs::read_to_string(session_dir.join("condition_summary.csv")).unwrap().lines().count();
+    assert_eq!(rows_before, rows_after, "a cancelled hold window writes no summary");
+    // --- read-only: the hold window closes and auto-step does not advance (_finish_dwell)
+    view.state.set_auto_step(true);
+    view.state.selected_condition = Some(0);
+    view.apply_selected_for_test();
+    assert!(view.state.dwell.is_some());
+    view.state.read_only = true;
+    std::thread::sleep(std::time::Duration::from_millis(180));
+    view.tick_dwell_for_test(&ctx);
+    assert!(view.state.dwell.is_none(), "the hold window still closes");
+    assert_eq!(view.state.selected_condition, Some(0), "read-only: no auto-step advance");
+    assert_eq!(view.state.last_apply.as_ref().unwrap().index, 0);
+    assert!(view.state.auto_step, "auto-step stays armed");
+    view.state.read_only = false;
+    let _ = view.state.logger.as_mut().map(|l| l.close());
+    let _ = std::fs::remove_dir_all(&dir);
+}
