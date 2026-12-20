@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -512,4 +512,31 @@
 3. 成功提示文案“已应用 {display_name}”“已全部归零”为本实现自拟（Python 对应成功路径未见 show_toast 调用，仅以状态条/日志展示）；失败/未连接/只读文案与 Python 对应文案一致。
 4. 提示条可见性仅在离屏渲染快照中验证（含到期清除）；未用真实计时窗口观察淡出。
 5. 卡片设定值列的动态右移只在长实际值（≥3 位整数）时生效；超长值理论上仍可能触到右侧流量条（未处理换行/省略）；参考图仅有零值静态卡片，无法逐像素比对流动中状态。
+
+
+---
+
+## P5c（第二十段）：流动中设备卡片——物理提示条（physics strip）
+
+### 改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-app/src/ui/main_view.rs | ① 新增公开纯函数 `card_strip_hint(snap, device) -> Option<(String, bool)>`：要求 `snap.online` 且有设备配置；`velocity = physics::velocity_mps(snap.volumetric_flow, device.unit, device.pipe_diameter_mm)`、`pair = physics::flow_unit_pair(device.unit, "")`，调用 `physics::physics_hint(gas, mass_flow, volumetric_flow, pressure, temperature, pipe_diameter_mm, full_scale, velocity, &pair)`（gas 优先 snap.gas，缺省 device.gas）；hint 为空（未流动）→ None，否则 Some((hint, warning))；② 列表态布局 `paint_devices`：卡片高度不再固定——对每个可见快照计算 `heights[i] = 113 + (有提示条 ? STRIP_EXTRA_H=24 : 0)`，总高与每张卡片的 y 用累加高度（替代 `n * (card_h + card_gap)`），其余（滚动/裁剪/点选）逻辑不变；③ `paint_device_card` 末尾：当卡片因提示条加高（`cr.height() > 113 + STRIP_EXTRA_H*0.5`）且在线时，在 `cr.left()+16 ..+width-32、y = cr.top()+108` 画 18px 高圆角 6 提示条——颜色按 physics_hint 的 warning：一致→浅蓝底 `#EEF4FF` + 文字 `#316CF4`（ACCENT），不一致→浅橙底 `#FEF3E2` + 文字 `#B54708`（与 device_card.py `self.alert` 的 QSS 对应）；文字 10.5px regular，距左 8px，超宽省略（`widgets::elide`） |
+| alicat-app/src/ui/snapshot_tests.rs | 新增 `card_physics_strip_shows_when_flowing`：demo 已连接空闲 → `is_flowing` 为假且 `card_strip_hint` 为 None；离线但有流量值/无设备配置 → None；载入 `data/实验工况表.xlsx` 选第 0 行应用（模拟器 τ≈0.30s 斜坡，轮询至有设备出流）→ 出流设备 `card_strip_hint` 返回 Some 且含“标况”（本次运行：`标况不一致 偏差 84.2% · 实际/标况 实测 1.000 ≠ 推算 6.336`，warning=true——模拟器体积流量与质量流量数值相同而理想气体推算比值约 6.3，按物理比较判定不一致）；未出流设备为 None；渲染 1400×860 → `ui_card_flowing.png`（已复制 docs/rust-verify/ui/card_flowing.png） |
+| docs/rust-verify/ui/*.png | 主窗口快照同步刷新（`toast.png` 现在也带出流设备的提示条）；新增 `card_flowing.png` |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，172 passed**（app bin 28：原 27 + 物理提示条测试 1；cli tests 14、core lib 51、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3 + installer 7 + wizard 2）
+- 已查看 `ui_card_flowing.png`：3 台出流卡片（CH4 197.063 sccm、C2H4 65.688 sccm、Air 164.270 sccm）高度增加 24px 并在底部显示浅橙提示条“标况不一致 偏差 84.2% · 实际/标况 实测 1.000 ≠ 推算 6.336”，未出流的 N2（0.000 sccm）卡片保持原高度且无提示条；各卡片数值（实际/设定）不重叠、提示条文字单行省略
+
+### 已知差异与限制（P5c 第二十段）
+
+1. 只实现了“无告警时的物理提示条”：Python 视图中 `alarms`/`warning_text`（流量偏差、疑似供气异常、工作点偏低/偏高%、波动%FS、需填管径）与提示条二选一（告警优先），Rust 版尚未移植 view_state 的告警推导——因此出流卡片目前总是显示物理提示条，没有告警文本/红色状态条。
+2. Python 的 `hint` 在存在 warnings 时会拼成“工作点… · 需填管径 · 标况…”，且 warning 颜色在任一 warning 时转橙；本实现只有 physics_hint 自身的 mismatch 判定（标况不一致→橙，否则蓝）。
+3. 未实现提示条的淡入/高度动画（Python `_animate_alert`）：卡片高度在出流瞬间立即 +24px、停流瞬间恢复；提示条无悬停说明文本（Python 的 `_set_tip` 多行说明）。
+4. 网格态（is_grid）的告警提示行（偏差单行）未做；`supply_monitor` 供气异常未在 UI 接线。
+5. `unit_pair` 传入 `flow_unit_pair(device.unit, "")`（无体积单位名时为 ""，与 Python 在无 data_table 条目时的行为一致）；模拟器流动时体积=质量数值使提示条显示“标况不一致 84.2%”——这是模拟器数据本身导致的物理不一致，与参考同一公式（真实仪表数据会得到一致/不一致的真实判定）。
+6. 卡片列表高度变为可变后，滚动位置 `scroll_cards` 仍按像素保存（内容高度变化时可能偏移，同原先行为）。
 

@@ -618,3 +618,51 @@ fn toast_geometry_tone_snapshot_and_expiry() {
     let path = render_sized(view, "ui_toast_expired.png", (1400.0, 860.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
 }
+
+
+#[test]
+fn card_physics_strip_shows_when_flowing() {
+    use crate::ui::main_view::card_strip_hint;
+    let cfg = demo_config();
+    let mut state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
+    state.poll_now();
+    // at rest nothing is flowing -> no strip
+    let s0 = state.snapshots[0].clone();
+    let dev0 = state.cfg.devices.iter().find(|d| d.id == s0.device_id).cloned().unwrap();
+    assert!(!alicat_core::physics::is_flowing(s0.mass_flow, dev0.full_scale), "demo idle should not be flowing: {:?}", s0.mass_flow);
+    assert!(card_strip_hint(&s0, Some(&dev0)).is_none());
+    // an offline snapshot never shows a strip, even with a flow value
+    let mut off = s0.clone(); off.online = false; off.mass_flow = Some(123.0); off.volumetric_flow = Some(120.0);
+    assert!(card_strip_hint(&off, Some(&dev0)).is_none());
+    // no matching device config -> nothing derived
+    assert!(card_strip_hint(&off, None).is_none());
+
+    // apply a condition in the simulator -> meters flow -> the strip appears
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    let mut view = MainView::new(state);
+    view.state.selected_condition = Some(0);
+    view.apply_selected_for_test();
+    // the simulator ramps the flow towards the setpoint (tau ~0.30 s): poll until a meter is flowing
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        view.state.poll_now();
+        if view.state.snapshots.iter().any(|s| s.online && s.mass_flow.map(|m| m.abs() > 2.5).unwrap_or(false)) { break; }
+    }
+    let mut with_strip = 0usize;
+    for snap in view.state.snapshots.clone() {
+        let device = view.state.cfg.devices.iter().find(|d| d.id == snap.device_id).cloned();
+        let flowing = alicat_core::physics::is_flowing(snap.mass_flow, device.as_ref().map(|d| d.full_scale).unwrap_or(0.0));
+        let strip = card_strip_hint(&snap, device.as_ref());
+        if flowing {
+            let (hint, warning) = strip.clone().expect("flowing meter should have a physics strip");
+            println!("strip for {}: warning={} hint={}", snap.device_id, warning, hint);
+            assert!(hint.contains("标况"), "hint should mention standard ratio: {hint}");
+            with_strip += 1;
+        } else {
+            assert!(strip.is_none(), "idle meter {} should have no strip: {:?}", snap.device_id, strip);
+        }
+    }
+    assert!(with_strip >= 1, "expected at least one flowing meter after apply");
+    let path = render_sized(view, "ui_card_flowing.png", (1400.0, 860.0));
+    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+}

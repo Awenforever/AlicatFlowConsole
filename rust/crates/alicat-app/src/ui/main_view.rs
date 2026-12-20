@@ -8,6 +8,9 @@ use alicat_core::model::{Condition, DeviceSnapshot};
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use serde_json::Value;
 
+/// Extra height a flowing list card gets for the physics strip line.
+const STRIP_EXTRA_H: f32 = 24.0;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Action { OpenExcel, Reload, Scan, Settings, Diagnostics, ToggleDemo, ToggleReadOnly, Help, About, PrevCondition, NextCondition, Apply, AutoStep, ShutAll, ClearLogs, CopyLogs, LogFilter(LogFilter), SelectCondition(usize), ToggleGrid, OpenDevice(usize), CycleFilter(usize), ToggleLogSearch }
 
@@ -36,6 +39,21 @@ pub struct MainView {
     pub splash_status_override: Option<String>,
     /// Transient confirmation card docked above the status strip (see components.py Toast).
     pub toast: Option<ToastState>,
+}
+
+/// The list card's reserved bottom strip: when the meter is actually flowing and there is no
+/// alarm, it shows the derived physics line (velocity/Re/standard ratio) from physics_hint().
+/// Returns (text, is_warning); None when the device is offline or not flowing.
+pub fn card_strip_hint(snap: &DeviceSnapshot, device: Option<&alicat_core::model::DeviceConfig>) -> Option<(String, bool)> {
+    use alicat_core::physics::{flow_unit_pair, physics_hint, velocity_mps};
+    if !snap.online { return None; }
+    let Some(device) = device else { return None; };
+    let gas = if snap.gas.is_empty() { device.gas.clone() } else { snap.gas.clone() };
+    let velocity = velocity_mps(snap.volumetric_flow, &device.unit, device.pipe_diameter_mm);
+    let pair = flow_unit_pair(&device.unit, "");
+    let (hint, warning) = physics_hint(&gas, snap.mass_flow, snap.volumetric_flow, snap.pressure, snap.temperature,
+        device.pipe_diameter_mm, device.full_scale, velocity, &pair);
+    if hint.is_empty() { None } else { Some((hint, warning)) }
 }
 
 /// A transient toast message: dark pill above the status strip with a tone-coloured icon.
@@ -1034,14 +1052,22 @@ impl MainView {
             }
         } else {
             let card_h = 113.0_f32; let card_gap = 8.0;
-            let total_h = visible_idx.len() as f32 * (card_h + card_gap) - card_gap;
+            // a flowing card grows by the physics strip (24px) so the hint has its own reserved line
+            let heights: Vec<f32> = visible_idx.iter().map(|&si| {
+                let snap = &self.state.snapshots[si];
+                let device = self.state.cfg.devices.iter().find(|d| d.id == snap.device_id);
+                card_h + if card_strip_hint(snap, device).is_some() { STRIP_EXTRA_H } else { 0.0 }
+            }).collect();
+            let total_h: f32 = heights.iter().map(|h| h + card_gap).sum::<f32>() - card_gap;
             if cards_resp.hovered() {
                 let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
                 if dy != 0.0 { self.scroll_cards = (self.scroll_cards - dy).clamp(0.0, (total_h - cards_rect.height()).max(0.0)); }
             }
+            let mut y = cards_rect.top() - self.scroll_cards;
             for (n, &si) in visible_idx.iter().enumerate() {
-                let y = cards_rect.top() + n as f32 * (card_h + card_gap) - self.scroll_cards;
-                let cr = Rect::from_min_size(pos2(cards_rect.left(), y), vec2(cards_rect.width(), card_h));
+                let h = heights[n];
+                let cr = Rect::from_min_size(pos2(cards_rect.left(), y), vec2(cards_rect.width(), h));
+                y += h + card_gap;
                 if cr.bottom() < cards_rect.top() - 1.0 || cr.top() > cards_rect.bottom() + 1.0 { continue; }
                 self.paint_device_card(ui, cr, cards_rect, si);
             }
@@ -1322,6 +1348,18 @@ impl MainView {
             let bx0 = right - 294.0; let bx1 = right - 17.0;
             cp.line_segment([pos2(bx0, bar_y), pos2(bx1, bar_y)], Stroke::new(2.0, color));
             cp.circle_filled(pos2(bx0, bar_y), 3.0, color);
+        }
+        // reserved bottom strip (only on cards that grew for it): the derived physics line of a
+        // flowing meter — blue pill when consistent, amber pill when the ratio disagrees.
+        if cr.height() > 113.0 + STRIP_EXTRA_H * 0.5 && online {
+            if let Some((hint, warning)) = card_strip_hint(snap, device) {
+                let rect_strip = Rect::from_min_size(pos2(cr.left() + 16.0, cr.top() + 108.0), vec2(cr.width() - 32.0, 18.0));
+                let (bg, fg) = if warning { (Color32::from_rgb(0xFE, 0xF3, 0xE2), Color32::from_rgb(0xB5, 0x47, 0x08)) } else { (Color32::from_rgb(0xEE, 0xF4, 0xFF), ACCENT) };
+                cp.rect_filled(rect_strip, CornerRadius::same(6), bg);
+                let f = theme::regular(10.5);
+                let shown = widgets::elide(ui, &hint, &f, (rect_strip.width() - 16.0).max(20.0));
+                widgets::text(&cp, pos2(rect_strip.left() + 8.0, rect_strip.center().y), Align2::LEFT_CENTER, &shown, f, fg);
+            }
         }
     }
 
