@@ -50,5 +50,6 @@
 | 03:34 | `5720e0a` / 文档 `44ec694` | `34c7286072411d61` | `81ea23f4ebd44cc8` | port-report `likely_holders` 不再自列 |
 | 05:15 | `c25b991` | `8507a7e1ddddc1ec` | `61a03002ee9211e4` | 任务栏/窗口图标 + PE 图标资源 + VERSIONINFO + AppUserModelID |
 | 06:13 | `b255359` | `936702bc55f14c97` | `bc7f7a786c761f83` | 只读药丸/degraded 闪烁/FlowGauge/MiniGauge/保温窗口+自动步进/session.json+raw logger（截至该 HEAD 的全部改动均已部署） |
+| 07:10 | `e813ba1` | `a74e733cb791d1d7` | `d8139c9ea3b382ec` | 每表可见列子集（ui_sheet_columns 非交互契约）、ExcelImportDialog 导入预览与选择列对话框、显示列重开、重新加载走对话框、定位当前工况、applied 标记随加载/改列清除（REAL-ACCEPTANCE §7.10） |
 
 每次均以 `setup.exe --silent --scope machine` 升级到 ustc-mw（rc=0，含 certificate 步骤）并复核 VersionInfo、`--port-report`（GameViewer* 仅此、COM3/COM4 open_ok）、配置 sha `F1787D3A535C30D5` 不变、staging 删除、进程 0；详见 REAL-ACCEPTANCE.md §7.7–§7.9。
