@@ -511,3 +511,28 @@ fn snapshot_startup_splash() {
     let meta = std::fs::metadata(&path).unwrap();
     assert!(meta.len() > 8_000, "splash png too small: {}", meta.len());
 }
+
+#[test]
+fn log_scrollbar_drag_mapping_and_scrolled_snapshot() {
+    use crate::ui::main_view::scroll_from_thumb_drag;
+    // track: top 100, height 200, thumb 24, max_scroll 1000
+    assert_eq!(scroll_from_thumb_drag(100.0, 100.0, 200.0, 24.0, 0.0, 1000.0), 0.0);
+    assert!((scroll_from_thumb_drag(276.0, 100.0, 200.0, 24.0, 0.0, 1000.0) - 1000.0).abs() < 1e-3);
+    assert!((scroll_from_thumb_drag(188.0, 100.0, 200.0, 24.0, 0.0, 1000.0) - 500.0).abs() < 1e-2);
+    // grabbing mid-thumb keeps the offset: pointer 12px into thumb at top -> still 0
+    assert_eq!(scroll_from_thumb_drag(112.0, 100.0, 200.0, 24.0, 12.0, 1000.0), 0.0);
+    // out-of-range pointer positions clamp to the ends
+    assert_eq!(scroll_from_thumb_drag(-500.0, 100.0, 200.0, 24.0, 12.0, 1000.0), 0.0);
+    assert_eq!(scroll_from_thumb_drag(5000.0, 100.0, 200.0, 24.0, 12.0, 1000.0), 1000.0);
+    // no travel (content fits) -> 0
+    assert_eq!(scroll_from_thumb_drag(150.0, 100.0, 200.0, 200.0, 0.0, 0.0), 0.0);
+
+    // snapshot with many log lines and the log scrolled part-way: scrollbar thumb visible
+    // (render_sized takes RENDER_LOCK itself — do not hold it here)
+    let state = UiState::demo_from_config(demo_config(), "demo".into(), false, true);
+    let mut view = MainView::new(state);
+    for i in 0..40 { view.state.logs.push(crate::ui::state::LogEntry { time: format!("09:{:02}:{:02}", i / 2, (i * 7) % 60), level: if i % 7 == 0 { "WARN".into() } else if i % 11 == 0 { "ERROR".into() } else { "INFO".into() }, text: format!("滚动测试日志 #{i}：演示设备读数刷新、状态核对与日志缓存行") }); }
+    view.scroll_log = 24.0 * 25.0;
+    let path = render_sized(view, "ui_logs_scrolled.png", (1400.0, 860.0));
+    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+}

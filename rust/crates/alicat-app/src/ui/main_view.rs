@@ -18,8 +18,12 @@ pub struct MainView {
     icons_tex: Option<egui::TextureHandle>,
     scroll_table_y: f32,
     scroll_table_x: f32,
-    scroll_log: f32,
+    pub(crate) scroll_log: f32,
     scroll_cards: f32,
+    /// Grab offset inside the log scrollbar thumb while dragging (None when idle).
+    log_drag_offset: Option<f32>,
+    /// Last painted geometry of the log scrollbar track (for tests).
+    pub last_log_scroll_geom: Option<(Rect, f32, f32, f32)>,
     pub dialog: Dialog,
     pub dialog_state: DialogState,
     dialog_only: bool,
@@ -30,6 +34,16 @@ pub struct MainView {
     pub splash_total_ms: u64,
     pub splash_progress_override: Option<u32>,
     pub splash_status_override: Option<String>,
+}
+
+/// Map a pointer drag on the log scrollbar to a scroll offset (0..=max_scroll).
+/// pointer_y is the current pointer position, track_top/body_h define the track, thumb_h the thumb,
+/// grab the offset inside the thumb where the drag started.
+pub fn scroll_from_thumb_drag(pointer_y: f32, track_top: f32, body_h: f32, thumb_h: f32, grab: f32, max_scroll: f32) -> f32 {
+    let travel = (body_h - thumb_h).max(1.0);
+    let top = pointer_y - grab;
+    let frac = ((top - track_top) / travel).clamp(0.0, 1.0);
+    (frac * max_scroll.max(0.0)).clamp(0.0, max_scroll.max(0.0))
 }
 
 fn fmt_value(v: &Value) -> String {
@@ -66,7 +80,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -270,7 +284,8 @@ impl MainView {
         let right_w = (total_w * right_frac).round();
         let left_w = total_w - right_w;
         let left_top = Rect::from_min_size(content.min, vec2(left_w, content.height() - 12.0 - 210.0));
-        let left_bottom = Rect::from_min_max(pos2(content.left(), left_top.bottom() + gap), content.max);
+        // the log card spans the left column only (previously it was drawn full-width and hidden behind the device card)
+        let left_bottom = Rect::from_min_max(pos2(content.left(), left_top.bottom() + gap), pos2(left_top.right(), content.bottom()));
         let right = Rect::from_min_size(pos2(content.left() + left_w + gap, content.top()), vec2(right_w, content.height()));
 
         self.paint_workbook(ui, left_top, &mut actions);
@@ -757,13 +772,39 @@ impl MainView {
             let msg = widgets::elide(ui, &entry.text, &theme::regular(12.5), max_w);
             widgets::text(&painters, pos2(body.left() + 112.0, y), Align2::LEFT_CENTER, &msg, theme::regular(12.5), INK);
         }
-        // scrollbar thumb
+        // scrollbar thumb (draggable: grab the thumb, or click the track to jump there)
         let total_h = entries.len() as f32 * row_h;
         if total_h > body.height() {
+            let max_scroll = (total_h - body.height()).max(1.0);
             let thumb_h = (body.height() * body.height() / total_h).max(24.0);
-            let frac = (self.scroll_log / (total_h - body.height()).max(1.0)).clamp(0.0, 1.0);
+            let frac = (self.scroll_log / max_scroll).clamp(0.0, 1.0);
             let ty = body.top() + (body.height() - thumb_h) * frac;
-            painters.rect_filled(Rect::from_min_size(pos2(rect.right() - 14.0, ty), vec2(5.0, thumb_h)), CornerRadius::same(2), Color32::from_rgb(0xC7, 0xD1, 0xDD));
+            let thumb = Rect::from_min_size(pos2(rect.right() - 14.0, ty), vec2(5.0, thumb_h));
+            let hit = Rect::from_min_max(pos2(rect.right() - 24.0, body.top()), pos2(rect.right() - 4.0, body.bottom()));
+            let resp = ui.interact(hit, ui.id().with("log_scrollbar"), Sense::click_and_drag());
+            self.last_log_scroll_geom = Some((body, thumb_h, max_scroll, ty));
+            if resp.hovered() || resp.dragged() { ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical); }
+            if resp.drag_started() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    if pos.y >= thumb.top() && pos.y <= thumb.bottom() { self.log_drag_offset = Some(pos.y - thumb.top()); }
+                    else { self.log_drag_offset = Some(thumb_h / 2.0); }
+                }
+            }
+            if resp.dragged() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    let grab = self.log_drag_offset.unwrap_or(thumb_h / 2.0).clamp(0.0, thumb_h);
+                    self.scroll_log = scroll_from_thumb_drag(pos.y, body.top(), body.height(), thumb_h, grab, max_scroll);
+                }
+            }
+            if resp.drag_stopped() { self.log_drag_offset = None; }
+            let active = resp.hovered() || resp.dragged();
+            let active_frac = (self.scroll_log / max_scroll).clamp(0.0, 1.0);
+            let active_ty = body.top() + (body.height() - thumb_h) * active_frac;
+            // drawn with the card painter: `painters` is clipped to the row body (which ends 10px before the card edge)
+            p.rect_filled(Rect::from_min_size(pos2(rect.right() - 14.0, active_ty), vec2(5.0, thumb_h)), CornerRadius::same(2), if active { Color32::from_rgb(0x98, 0xA2, 0xB3) } else { Color32::from_rgb(0xC7, 0xD1, 0xDD) });
+        } else {
+            self.log_drag_offset = None;
+            self.last_log_scroll_geom = None;
         }
     }
 

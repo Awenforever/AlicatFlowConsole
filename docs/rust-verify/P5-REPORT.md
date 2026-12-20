@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -432,4 +432,30 @@
 1. `alicat-root.cer` / `alicat-codesign.cer` 是仓库 `assets` 中已有证书文件（来自旧版工作树），未重新签发/校验；真实安装登记证书会改动系统证书存储（用户/机器信任根），必须获得授权。
 2. `alicat.ico` 仅复制到 installer 目录作资源备份，尚未嵌入 `setup.exe` / `uninstaller.exe` 的 PE 资源，也未用于签名。
 3. PowerShell 脚本仍无自动化测试（仅 debug 冒烟）；release 暂存本轮未重跑（上轮已 rc=0）。
+
+
+---
+
+## P5c（第十七段）：日志面板滚动条可拖拽 + 日志卡片宽度修正
+
+### 改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-app/src/ui/main_view.rs | ① 布局修正：`left_bottom` 右边界由 `content.max`（整宽，右侧被后绘制的设备面板盖住）改为 `pos2(left_top.right(), content.bottom())`——日志卡片现在与上方工况表同宽（左列），右侧圆角边框可见（之前日志卡片被画成全窗宽、右边框被设备卡片遮盖）；② 日志滚动条可拖拽：滚动条区域 `rect.right()-24 .. rect.right()-4` 用 `Sense::click_and_drag()` 交互；按下时若指针在滑块内记录抓取偏移（`log_drag_offset`），否则按点在轨道上（抓取偏移=半滑块高，滑块中心跳到指针）；拖动中 `scroll_log = scroll_from_thumb_drag(pos.y, body.top(), body.height(), thumb_h, grab, max_scroll)`；悬停/拖动时手型改为 `CursorIcon::ResizeVertical`、滑块颜色加深（#C7D1DD → #98A2B3）；松手清空抓取偏移；内容未溢出时清空状态；③ 新增公开纯函数 `scroll_from_thumb_drag(pointer_y, track_top, body_h, thumb_h, grab, max_scroll) -> f32`（把轨道位移按比例映射到 0..=max_scroll，越界 clamp，无行程返回 0）；④ 滚动条用卡片画笔 `p` 绘制（`painters` 裁剪到行区域，不含距卡片右缘 10px 的条带）；新增字段 `log_drag_offset: Option<f32>`、`pub last_log_scroll_geom: Option<(Rect, f32, f32, f32)>`（测试观测用），`scroll_log` 改 `pub(crate)` |
+| alicat-app/src/ui/snapshot_tests.rs | 新增 `log_scrollbar_drag_mapping_and_scrolled_snapshot`：`scroll_from_thumb_drag` 单元断言（顶部=0、底部=max_scroll、中点=一半、抓取滑块中部保持偏移、越界 clamp、无行程=0）；再用 demo 状态 + 40 条测试日志 + `scroll_log = 600` 渲染 1400×860 → `ui_logs_scrolled.png`（已复制 docs/rust-verify/ui/logs_scrolled.png） |
+| docs/rust-verify/ui/*.png | 所有受布局修正影响的主窗口快照重新生成并复制：main_empty_demo、main_demo_excel_selected、main_demo_excel_grid、main_readonly、main_small_1120x720、main_hidpi_125、main_hidpi_150（dialog_*、setup_*、uninstall_confirm、startup_splash 同步刷新）；新增 logs_scrolled.png |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，169 passed**（app bin 25：原 24 + 日志滚动条测试 1；cli tests 14、core lib 51、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3 + installer 7 + wizard 2）
+- 像素核对（Pillow 读取 ui_logs_scrolled.png）：滚动条滑块颜色 (199,209,221) 出现在 x 748..752、y 734..757（宽 5、高 24）；日志卡片右边框位于 x≈762，右栏卡片左边框 x≈774（间距 12）；已查看 logs_scrolled.png 与 main_empty_demo.png：日志卡片右缘圆角边框与上方工况表对齐，滚动条滑块可见。
+- 说明：首次运行测试时因测试内先取 `RENDER_LOCK` 再调用已取锁的 `render_sized` 造成自锁（测试挂起约 20 分钟无输出），已移除测试内多余的锁；进程已终止并重跑通过。
+
+### 已知差异与限制（P5c 第十七段）
+
+1. 日志滚动条只在内容超出可视高度时出现；目前仅鼠标拖拽/点击轨道与滚轮可用，未实现键盘 PageUp/PageDown/Home/End；无平滑滚动/惯性。
+2. 拖拽交互只在离屏渲染测试中验证了纯函数映射与“滚动后的静态外观”（`scroll_log` 直接设置）；未通过真实鼠标事件在窗口内拖动验证（无真桌面）。
+3. 日志卡片宽度修正使主窗口快照中日志卡片右边框与圆角显现（此前被右侧卡片遮盖）；其余布局未改。
+4. 其它历史限制不变（见 STATUS.md / P6-CUTOVER.md）。
 

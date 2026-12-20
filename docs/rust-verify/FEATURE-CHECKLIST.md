@@ -70,7 +70,7 @@
 | # | 屏幕/状态 | Python 参考 | 对应参考图（P0 已采 15 张） | Rust 落点/阶段 | 状态 |
 |---|---|---|---|---|---|
 | G1 | 状态栏四态（healthy/degraded/down/local） | `ui/components.py` `StatusStrip` | status_healthy.png / status_degraded.png / status_down.png / status_local.png | `ui::status` / P4 | 部分（P4c 第二段：状态条左侧四态 LinkState{Local,Healthy,Degraded,Down}：本地/健康=绿勾“尚未加载工况”（或有工况时压力+稀释剂）、降级=橙色警告“部分设备离线（n/m 在线）”、断开=红色警告“设备未连接（n/m 在线）”；实验摘要接 ExperimentStats；内存接真实工作集；健康/降级/断开分支为状态级测试，未做参考图逐像素核对） |
-| G2 | 运行日志面板（4 条级别日志） | `ui/log_panel.py` | `log_panel.png` | `ui::log_panel` / P4 | 部分（P4c：日志面板筛选/计数/复制/清空不变；设备搜索框为真实 TextEdit 可输入（实时过滤）、状态下拉可点击循环 全部状态/在线/离线、设备下拉循环 全部设备/各气体；日志面板内搜索与滚动拖拽未做） |
+| G2 | 运行日志面板（4 条级别日志） | `ui/log_panel.py` | `log_panel.png` | `ui::log_panel` / P4 | 部分（P4c：日志面板筛选/计数/复制/清空不变；设备搜索框为真实 TextEdit 可输入（实时过滤）、状态下拉可点击循环 全部状态/在线/离线、设备下拉循环 全部设备/各气体；日志面板内搜索（P4c）与滚动条拖拽已做：P5c 第十七段 滚动条可抓取/点击轨道、悬停加深、ResizeVertical 光标，scroll_from_thumb_drag 纯函数单测，滚动快照 ui/logs_scrolled.png；日志卡片宽度修正为左列宽（右边框圆角可见）；键盘翻页/真实鼠标拖动未验证） |
 | G3 | 设备卡片列表态（流动中进度条/告警） | `ui/device_card.py` | `card_list.png`；另 `docs/goldens/list-*.png` | `ui::cards` / P4 | 部分（P4a：列表态卡片（离线/在线/只读、遥测、流量条、实际/设定值、窄窗自适应）；流动中动画/告警态在 P4b） |
 | G4 | 设备卡片网格态与多尺寸矩阵 | `ui/device_card.py`、`card_metrics.py` | `docs/goldens/grid-*.png`；`tools/check_card_matrix.py`（Rust 侧重建） | `ui::cards` / P4 | 部分（P4b：网格态 2×2 卡片（弧形量程仪表/大数值/全量程小表盘/设定值/底部遥测）已实现，快照 docs/rust-verify/ui/main_demo_excel_grid.png；多尺寸卡片矩阵与流动动画待 P4c） |
 | G5 | 全局设置对话框 | `ui/compact_settings.py` | `dialog_settings.png` | `ui::dialogs` / P4 | 部分（P4d：全局设置对话框串口页可编辑——COM 口/波特率 TextEdit、协议下拉 ASCII↔MODBUS、行选中高亮、添加串口组/删除选中/用作选中 COM；保存/应用校验后写回 cfg.ports 并 save_config 到配置路径，日志提示已保存；Excel/安全/显示/运行 标签页仍只读展示，字段编辑待后续） |
