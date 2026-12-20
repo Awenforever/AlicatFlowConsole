@@ -27,6 +27,15 @@ pub struct ScanApplyOutcome { pub selected: usize, pub unchanged: bool, pub reco
 #[derive(Clone, Debug, PartialEq)]
 pub struct LastApply { pub index: usize, pub duration_ms: f64, pub skew_ms: Option<f64>, pub success: bool }
 
+/// Blink interval of the degraded daemon glyph (port of StatusStrip._daemon_timer: 650 ms).
+pub const DAEMON_BLINK_MS: u64 = 650;
+
+/// Colour phase of the degraded daemon glyph after elapsed_ms spent in the degraded state
+/// (port of StatusStrip.set_daemon_state / _blink_daemon / _paint_daemon): _daemon_blink starts
+/// False when the state becomes "degraded" and toggles every 650 ms; the 15 px disc is
+/// "#F79009" amber while blinking and "#D92D20" red otherwise — the first frame is red.
+pub fn daemon_degraded_amber(elapsed_ms: u64) -> bool { (elapsed_ms / DAEMON_BLINK_MS) % 2 == 1 }
+
 /// Link health shown in the status strip (four states, mirroring StatusStrip).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LinkState { Local, Healthy, Degraded, Down }

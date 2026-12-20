@@ -1626,3 +1626,80 @@ fn status_strip_safety_pill_and_readonly_demo_exclusivity_follow_python() {
         assert_eq!(pill_pixels(&img), 0, "pill gone once demo re-enables and read-only is cleared");
     }
 }
+
+#[test]
+fn daemon_degraded_glyph_blinks_every_650ms_like_python() {
+    use crate::ui::state::{daemon_degraded_amber, LinkState, DAEMON_BLINK_MS};
+    // Python StatusStrip._daemon_timer = 650 ms; set_daemon_state resets _daemon_blink = False on
+    // entering degraded; _paint_daemon fills a plain 15px disc r=7.0 with "#F79009" when blink
+    // else "#D92D20" (first frame red).
+    assert_eq!(DAEMON_BLINK_MS, 650);
+    assert!(!daemon_degraded_amber(0), "first frame red");
+    assert!(!daemon_degraded_amber(649));
+    assert!(daemon_degraded_amber(650), "amber after 650 ms");
+    assert!(daemon_degraded_amber(1299));
+    assert!(!daemon_degraded_amber(1300), "red again after 1300 ms");
+    assert!(daemon_degraded_amber(1950));
+    // live in-process daemon: one of four devices offline -> LinkState::Degraded -> painted disc
+    use alicat_core::daemon::IoDaemon;
+    use alicat_core::daemon_boot::{config_fingerprint, stop_daemon};
+    use alicat_core::simulator::SimulatorBus;
+    let base = plain_config();
+    let bus = SimulatorBus::new(&base.devices, 0.0, false, 0.0).unwrap();
+    let mut daemon = IoDaemon::new(base.clone(), Box::new(bus), "127.0.0.1", 0, Some(0), 30.0, 0.05, false);
+    daemon.start().unwrap();
+    let rpc_port = daemon.rpc_port;
+    let mut cfg = base.clone();
+    cfg.io_daemon = true;
+    cfg.io_daemon_host = "127.0.0.1".into();
+    cfg.io_daemon_port = rpc_port as i64;
+    let dir = std::env::temp_dir().join(format!("alicat-ui-blink-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let connect = |suffix: &str| -> UiState {
+        let mut state = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+        state.profile_path = dir.join(format!("daemon_profile-{suffix}.json"));
+        state.stats_path = dir.join(format!("experiment_stats-{suffix}.json"));
+        state.config_path_override = Some(dir.join(format!("config-{suffix}.json")));
+        std::fs::write(&state.profile_path, serde_json::json!({"fingerprint": config_fingerprint(&cfg)}).to_string()).unwrap();
+        state.connect_real();
+        assert!(state.uses_daemon() && state.connected, "connect failed: {}", state.connect_message);
+        assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+        state.poll_now();
+        state.snapshots[0].online = false;
+        assert_eq!(state.link_state(), LinkState::Degraded);
+        state
+    };
+    let count = |img: &image::RgbaImage, c: [i32; 3]| -> usize {
+        let (w, h) = img.dimensions();
+        let mut n = 0;
+        for y in (h - 36)..h { for x in 0..260 {
+            let q = img.get_pixel(x, y);
+            if (q[0] as i32 - c[0]).abs() <= 2 && (q[1] as i32 - c[1]).abs() <= 2 && (q[2] as i32 - c[2]).abs() <= 2 { n += 1; }
+        } }
+        n
+    };
+    let red = [0xD9, 0x2D, 0x20];
+    let amber = [0xF7, 0x90, 0x09];
+    // first frame after entering degraded: red disc (view just created, blink phase 0)
+    let mut view = MainView::new(connect("red"));
+    view.state.freeze_poll = true;
+    view.blink_override_ms = Some(0); // first frame after entering degraded
+    let p1 = render_sized(view, "ui_status_degraded_red.png", (1400.0, 860.0));
+    let img = image::open(&p1).unwrap().to_rgba8();
+    assert!(count(&img, red) > 40, "degraded first frame paints the red disc (#D92D20)");
+    assert_eq!(count(&img, amber), 0, "no amber on the first frame");
+    // 650 ms later: amber disc
+    let mut view = MainView::new(connect("amber"));
+    view.state.freeze_poll = true;
+    view.blink_override_ms = Some(700); // deterministic phase: 650..1299 ms after entering degraded
+    let p2 = render_sized(view, "ui_status_degraded_amber.png", (1400.0, 860.0));
+    let img = image::open(&p2).unwrap().to_rgba8();
+    assert!(count(&img, amber) > 40, "after 650 ms the disc is amber (#F79009)");
+    assert_eq!(count(&img, red), 0, "no red while the blink phase is amber");
+    let mut logs: Vec<String> = Vec::new();
+    let stopped = stop_daemon(&cfg, &mut |m: &str| logs.push(m.to_string()), 6.0);
+    assert!(stopped, "logs: {logs:?}");
+    daemon.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}

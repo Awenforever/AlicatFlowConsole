@@ -9,7 +9,7 @@ pub enum Icon {
     Table, Refresh, Antenna, Sliders, Pulse, Play, Lock, Help, Info, Search, Gear, Eye, Link,
     Target, Copy, Trash, Book, Shield, Grid, List, ChevronDown, Flame, Leaf, Drop, Waves,
     Gauge, Check, Memory, Clock, Stopwatch, Bolt, ArrowLeft, ArrowRight, CheckCircle, CircleDot,
-    Warning, X, Power, Download, ErrorCircle,
+    Warning, X, Power, Download, ErrorCircle, PulseDisc,
 }
 
 fn pt(r: Rect, x: f32, y: f32) -> Pos2 { pos2(r.min.x + r.width() * x, r.min.y + r.height() * y) }
@@ -172,8 +172,10 @@ pub fn icon(painter: &Painter, rect: Rect, kind: Icon, color: Color32, width: f3
         }
         Icon::Check => { line(vec![pt(rect, 0.16, 0.52), pt(rect, 0.4, 0.76), pt(rect, 0.84, 0.24)]); }
         Icon::CheckCircle => {
-            painter.circle_filled(c, r * 0.44, color);
-            let pts = vec![pt(rect, 0.28, 0.52), pt(rect, 0.44, 0.68), pt(rect, 0.72, 0.36)];
+            // footprint of the Python daemon glyph (components.py _paint_daemon, 15px canvas):
+            // filled disc r=7.0 with a white polyline (4.2,7.8)→(6.6,10.2)→(11.0,5.0), pen 1.8
+            painter.circle_filled(c, r * (7.0 / 15.0), color);
+            let pts = vec![pt(rect, 0.28, 0.52), pt(rect, 0.44, 0.68), pt(rect, 0.7333, 0.3333)];
             painter.add(Shape::line(pts, Stroke::new(width.max(1.2), Color32::WHITE)));
         }
         Icon::Memory => {
@@ -203,11 +205,16 @@ pub fn icon(painter: &Painter, rect: Rect, kind: Icon, color: Color32, width: f3
             painter.circle_filled(pt(rect, 0.5, 0.72), r * 0.045, color);
         }
         Icon::ErrorCircle => {
-            // set_health "error" / daemon "down": filled disc with a white cross (like CheckCircle).
-            painter.circle_filled(c, r * 0.44, color);
+            // set_health "error" / daemon "down": filled disc r=7.0 with white cross strokes
+            // (4.8,4.8)–(10.2,10.2) and (10.2,4.8)–(4.8,10.2) on the Python 15px canvas.
+            painter.circle_filled(c, r * (7.0 / 15.0), color);
             let sw = Stroke::new(width.max(1.2), Color32::WHITE);
-            painter.line_segment([pt(rect, 0.34, 0.34), pt(rect, 0.66, 0.66)], sw);
-            painter.line_segment([pt(rect, 0.66, 0.34), pt(rect, 0.34, 0.66)], sw);
+            painter.line_segment([pt(rect, 0.32, 0.32), pt(rect, 0.68, 0.68)], sw);
+            painter.line_segment([pt(rect, 0.68, 0.32), pt(rect, 0.32, 0.68)], sw);
+        }
+        Icon::PulseDisc => {
+            // daemon "degraded": a plain 15px disc, r=7.0, no glyph inside (amber/red by blink phase)
+            painter.circle_filled(c, r * (7.0 / 15.0), color);
         }
         Icon::X => { line(vec![pt(rect, 0.24, 0.24), pt(rect, 0.76, 0.76)]); line(vec![pt(rect, 0.76, 0.24), pt(rect, 0.24, 0.76)]); }
         Icon::Power => {

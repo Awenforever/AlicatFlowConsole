@@ -43,6 +43,12 @@ pub struct MainView {
     pub scan: crate::ui::scan_dialog::ScanState,
     /// Painted geometry of the main regions (updated on every paint; read by layout tests).
     pub last_layout: MainLayout,
+    /// Degraded daemon glyph blink (port of StatusStrip._daemon_timer): the instant the link
+    /// became degraded (blink phase starts red) and the link state seen on the previous paint.
+    pub(crate) blink_start: std::time::Instant,
+    pub(crate) blink_link: Option<crate::ui::state::LinkState>,
+    /// Test hook: pins the degraded-blink phase (milliseconds since entering degraded).
+    pub(crate) blink_override_ms: Option<u64>,
 }
 
 /// Painted geometry of the main regions of the window.
@@ -274,7 +280,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), last_layout: MainLayout::default(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), last_layout: MainLayout::default(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -1657,15 +1663,33 @@ impl MainView {
         // check_circle #12B76A, warn → amber warning #B54708, error → red error #F04438. While
         // alicatd is in charge the daemon glyph shows: healthy green tick, degraded amber pulse
         // (static amber here), down red disc with a white cross #D92D20.
-        use crate::ui::state::{LinkState};
-        let (icon, icon_color) = match self.state.link_state() {
+        use crate::ui::state::{LinkState, DAEMON_BLINK_MS, daemon_degraded_amber};
+        let link = self.state.link_state();
+        // Python StatusStrip.set_daemon_state: entering "degraded" restarts the 650 ms timer
+        // with _daemon_blink = False (first frame red); leaving degraded stops it.
+        if link == LinkState::Degraded && self.blink_link != Some(LinkState::Degraded) {
+            self.blink_start = std::time::Instant::now();
+        }
+        self.blink_link = Some(link);
+        let (icon, icon_color) = match link {
             LinkState::Local => match self.state.headline_tone() {
                 "error" => (Icon::ErrorCircle, Color32::from_rgb(0xF0, 0x44, 0x38)),
                 "warn" => (Icon::Warning, Color32::from_rgb(0xB5, 0x47, 0x08)),
                 _ => (Icon::CheckCircle, Color32::from_rgb(0x12, 0xB7, 0x6A)),
             },
             LinkState::Healthy => (Icon::CheckCircle, Color32::from_rgb(0x12, 0xB7, 0x6A)),
-            LinkState::Degraded => (Icon::Warning, Color32::from_rgb(0xF7, 0x90, 0x09)),
+            LinkState::Degraded => {
+                // _blink_daemon: 650 ms QTimer toggles _daemon_blink; _paint_daemon fills a plain
+                // 15 px disc with "#F79009" while blinking and "#D92D20" otherwise.
+                let elapsed = self.blink_override_ms.unwrap_or_else(|| self.blink_start.elapsed().as_millis() as u64);
+                let wait = DAEMON_BLINK_MS - (elapsed % DAEMON_BLINK_MS);
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(wait));
+                if daemon_degraded_amber(elapsed) {
+                    (Icon::PulseDisc, Color32::from_rgb(0xF7, 0x90, 0x09))
+                } else {
+                    (Icon::PulseDisc, Color32::from_rgb(0xD9, 0x2D, 0x20))
+                }
+            }
             LinkState::Down => (Icon::ErrorCircle, Color32::from_rgb(0xD9, 0x2D, 0x20)),
         };
         let r = Rect::from_center_size(pos2(x + 7.5, cy), vec2(15.0, 15.0));

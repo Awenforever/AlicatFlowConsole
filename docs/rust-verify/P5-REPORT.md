@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）**、**P5c 第三十二段（状态条源列 chips 与保持计时）**、**P5c 第三十三段（状态条标题与健康图标着色）**、**P5c 第三十四段（只读安全药丸与只读/演示互斥）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）**、**P5c 第三十二段（状态条源列 chips 与保持计时）**、**P5c 第三十三段（状态条标题与健康图标着色）**、**P5c 第三十四段（只读安全药丸与只读/演示互斥）**、**P5c 第三十五段（degraded 闪烁与四态图形精确几何）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -941,4 +941,44 @@
 3. **只读模式下 `set_read_only` 与 demo 直调**：直接调 `UiState::set_read_only(true)` 不会退出 demo（仅工具栏动作 `toggle_read_only` 走互斥）；测试中多处直接调用该状态函数以构造场景。
 4. **药丸字体**：10px semibold 内置中文字体（参考 Microsoft YaHei UI 10px 600），宽度以 text_width+18 计算（参考 44×20）。
 5. 其余同第三十三段（degraded 闪烁未做、字体非逐像素等）。
+
+
+---
+
+## P5c（第三十五段）：守护进程 degraded 健康图标 650 ms 闪烁 + 四态图形按 Python 15px 画布精确几何
+
+### 基准（Python 3138d28 源码 components.py StatusStrip）
+
+- `self._daemon_timer = QTimer(self); setInterval(650); timeout → _blink_daemon`（`_daemon_blink = not self._daemon_blink; self._paint_daemon()`）。
+- `set_daemon_state(state, tooltip)`：进入 `degraded` 时若定时器未激活 → `_daemon_blink = False` 并启动；离开 `degraded` → 停止定时器。
+- `_paint_daemon`（15px 画布、缓存在 `_DAEMON_PIXMAPS`）：
+  - `local`：灰色实心圆 `#98A2B3`，圆心 (7.5,7.5) 半径 4（不画勾叉）；
+  - `healthy`：实心圆 `#12B76A` 半径 7.0 + 白色折线 (4.2,7.8)→(6.6,10.2)→(11.0,5.0)，笔宽 1.8；
+  - `down`：实心圆 `#D92D20` 半径 7.0 + 白色叉 (4.8,4.8)–(10.2,10.2) 与 (10.2,4.8)–(4.8,10.2)，笔宽 1.8；
+  - `degraded`：实心圆半径 7.0，颜色 `"#F79009" if self._daemon_blink else "#D92D20"` —— 进入 degraded 首帧为 **红** (#D92D20)，650 ms 后 **琥珀** (#F79009)，再 650 ms 又红……圆内无任何记号。
+- `set_health` 只在 `_daemon_state == "local"` 时生效；daemon 接管时图标即上述四态图形（P5c 第三十三段已按此分支）。
+
+### 改动
+
+- **state.rs**：新增 `pub const DAEMON_BLINK_MS: u64 = 650;` 与纯函数 `pub fn daemon_degraded_amber(elapsed_ms: u64) -> bool { (elapsed_ms / DAEMON_BLINK_MS) % 2 == 1 }`（进入 degraded 后经过的毫秒数 → 是否琥珀相位；首 650 ms 为红）。
+- **widgets.rs**：新增 `Icon::PulseDisc`（纯实心圆，半径 `r * 7/15`，用于 degraded）；`Icon::CheckCircle` 半径由 `r*0.44` 改为 `r*7/15`、白勾第三点改为 (0.7333, 0.3333)（对齐 Python (4.2,7.8)/(6.6,10.2)/(11.0,5.0)）；`Icon::ErrorCircle` 半径 `r*7/15`、白叉端点由 0.34..0.66 改为 0.32..0.68（对齐 (4.8..10.2)/15）。
+- **main_view.rs**：`MainView` 新增 `blink_start: Instant`（进入 degraded 的时刻）、`blink_link: Option<LinkState>`（上一帧链路态）、`blink_override_ms: Option<u64>`（测试钩子，钉住闪烁相位）。`paint_status`：
+  - 当 `link == LinkState::Degraded` 且上一帧不是 Degraded → `blink_start = Instant::now()`（重入 degraded 相位归零，首帧红，同 `set_daemon_state`）；其余状态不重置。
+  - Degraded 分支：`elapsed = blink_override_ms.unwrap_or(blink_start.elapsed)`；`ui.ctx().request_repaint_after(DAEMON_BLINK_MS - elapsed % DAEMON_BLINK_MS)`（让闪烁自驱重绘，同 Python QTimer 650 ms）；琥珀相位画 `Icon::PulseDisc` #F79009，否则 #D92D20。
+  - Healthy → `Icon::CheckCircle` #12B76A（现为半径 7 圆+白勾）；Down → `Icon::ErrorCircle` #D92D20；Local → 仍由 `headline_tone()` 决定（#12B76A 绿勾 / #B54708 警告三角 / #F04438 红底白叉）。
+- **snapshot_tests.rs**：新增 `daemon_degraded_glyph_blinks_every_650ms_like_python`：常量 650；`daemon_degraded_amber` 在 0/649=false、650/1299=true、1300=false、1950=true；起本进程内 `IoDaemon`（127.0.0.1:临时端口，SimulatorBus 4 台）→ `connect_real` 走 daemon → 载入 demo 工作簿 → poll → 把 `snapshots[0].online = false`（3/4 在线）→ `link_state() == Degraded`；视图 `freeze_poll` 后 `blink_override_ms = Some(0)` 渲染 `ui_status_degraded_red.png`：底栏左区（x<260，高 36px 带）红色 (217,45,32) 像素 >40 且无琥珀像素；另起一个 daemon 连接（同 cfg，profile 指纹匹配复用同一 in-process daemon）→ `blink_override_ms = Some(700)` 渲染 `ui_status_degraded_amber.png`：琥珀 (247,144,9) 像素 >40 且无红色像素；`stop_daemon` 停止并清理临时目录。
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，219 passed**（app bin 45 = 原 44 + 1；cli tests 14、core lib 77、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、self_delete 1、wizard 2；`TEMP`/`TMP` 指向工作区内）。
+- 已查看组合渲染图（2× 放大底栏左部）：第一帧 = 红色实心圆 + “当前工况 #1/318” + 蓝/绿 chip；相位 700 ms = 琥珀实心圆 + 同一标题与 chips；无圆内记号，与 `_paint_daemon` 的 degraded 描述一致。
+- 新增快照 `docs/rust-verify/ui/status_degraded_red.png`、`status_degraded_amber.png`；因 CheckCircle/ErrorCircle 几何调整，28 张含状态条的旧快照刷新（底栏图标略大 0.4px 半径）。
+
+### 已知差异与限制（P5c 第三十五段）
+
+1. `local` 灰点（#98A2B3，半径 4）：Rust 的 `paint_status` 对 `LinkState::Local` 始终走 `headline_tone()`（绿勾/琥珀警告/红底白叉），因此不单独绘制灰点。参考只有在 `daemon_state == "local"` 且尚未调用 `set_health`（或 `_refresh_status` 未运行时）才会看到灰点；实时运行中 `_refresh_status` 每次都调用 `set_health` 覆盖为 ok/warn/error 图标（与第三十三段结论一致）。若要完全一致可后续加：daemon 接管→四态图形；非 daemon→set_health 色调。
+2. `Healthy` 使用 `Icon::CheckCircle`（半径 7 绿底 + 白勾折线，对齐 Python healthy 图形）；`Degraded` 使用 `Icon::PulseDisc` 纯圆（红/琥珀交替）；`Down` 使用 `Icon::ErrorCircle`（红底 + 白叉）。三者现在与 Python `_paint_daemon` 几何一致（±1px 抗锯齿差异）。
+3. 闪烁定时依赖 egui 帧调度（`request_repaint_after`），窗口最小化/挂起时的相位由 `blink_start` 经过时间决定（与 QTimer 行为等价：都是 650 ms 相位，挂起恢复后可能跳过若干相位）。
+4. 测试用 `blink_override_ms` 钩子钉相位，避免离屏首帧初始化耗时超过 650 ms 导致相位不确定；实际路径（`blink_start` + `blink_link` 状态迁移重置）由代码路径覆盖（red 首帧测试不使用 override 以外的时间）。
+5. 其余同第三十三/三十四段（字体非逐像素；离开 demo 后 Rust Local 绿勾 vs Python daemon-down 红叉等状态机差异）。
 
