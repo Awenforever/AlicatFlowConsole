@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -569,4 +569,26 @@
 4. 状态圆点（`_set_state_dot` 颜色点）与 `set_tone_ink`（数值颜色随 tone 变化）未移植；`gas_note` 气泡提示未做（仅核心计算）。
 5. 网格态卡片的告警行/徽标未接（`is_grid` 分支仍为原样）；上浮说明 tooltip（`_set_tip` 多行）未做。
 6. 告警态仅在离屏快照里以手工构造快照验证（`freeze_poll`）；未在真实流动/真机上触发。
+
+
+---
+
+## P5c（第二十二段）：卡片运行时跟踪接线——SettleTracker / recent 采样 / 供气监视器
+
+### 改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-core/src/view_state.rs | 新增 `SETTLE_SECONDS = 3.0` 与 `SettleTracker`（移植 view_state.SettleTracker）：`new(settle_s)`、`update(now, setpoint, deviation, tolerance) -> phase`（"unknown"/"settling"/"converged"/"diverging"/"failed"）：deviation 为 None→unknown 并重置；setpoint 与上次不同（含首次，对应 Python 哨兵 `object()`）→ settling；deviation ≤ tolerance → converged；否则 deviation > best×1.15+tolerance → diverging；deviation < prev×0.999 → settling 并刷新 improved_at；否则距 improved_at > settle_s → failed，否则 settling；`phase` 为公开字段。新增 3 个单测：`settle_tracker_phases`（unknown→settling→improving→converged→新设定值重开窗→diverging→None 重置）、`settle_tracker_stalls_to_failed_after_the_window`（停滞 4.5s→failed；改善→settling；进入容差→converged）、`settle_phase_drives_card_state`（settling → warn/“调整中 · 偏差 37%”/无偏差告警；failed → alarm/“流量异常 37%”/含偏差告警；converged+容差内 → stable/ok） |
+| alicat-app/src/ui/state.rs | `UiState` 新增字段 `card_settle: BTreeMap<String, SettleTracker>`、`card_recent: BTreeMap<String, Vec<Option<f64>>>`、`card_sig`（每设备上次快照签名）、`supply_monitor: SupplyMonitor`（new(4.0, 3.0)，同 supply.py 默认）、`supply_warnings: BTreeMap<String, SupplyWarning>`、`supply_log_seen`；新增 `reset_card_tracking()`（断开时调用）与 `update_card_tracking(now_s)`（在 `tick()` 轮询分支末尾与 `poll_now()` 中调用；未连接时清空供气告警）：① 供气监视——仿 `main_window.on_snapshots`：在线→`supply_monitor.update(id, full_scale, setpoint, mass_flow, now, pressure)`，离线→`reset(id)`；有告警→`supply_warnings[id]=w`，severity 变化时写日志（critical→ERROR、否则 WARN，`{label}: {text}`）；告警消失且此前有日志→写“{label}: 供气恢复正常。”或“{label}: 供气告警解除（设备离线/设定值低于判定阈值），判断暂停。”并移除记录；② settle + recent——仅当快照签名（online/retry_count/流量/设定/压力/温度/error/unit_label/decimals/status/gas）变化时更新：`SettleTracker::update(now_s, setpoint, deviation_pct(device, snap), 2.0)`，并把本次 `mass_flow` push 进 `card_recent`（>60 条时 drain 前 20 条，同 device_card._recent_actuals） |
+| alicat-app/src/ui/main_view.rs | 新增 `CardInputs<'a> { settle, recent, supply_warning }`（Default 为空输入）、`card_strip_with(snap, device, inp)`、`card_view_state(snap, device, inp)`；`card_strip`/`card_strip_hint` 改为以 `CardInputs::default()` 调用；`MainView::card_inputs_for(device)` 从 `state.card_settle/card_recent/supply_warnings` 取运行时输入；列表高度计算、`paint_device_card` 的 cstate（徽标）与底部提示条全部改走 `card_strip_with(..., &self.card_inputs_for(d))` |
+| alicat-app/src/ui/snapshot_tests.rs | 新增 `card_tracking_feeds_settle_supply_and_recent`：demo 连接后 `poll_now` → 每设备均有 settle 跟踪器与 recent 历史（4 个）；应用工况 0 后 `poll_now` → 至少一台设备 phase=="settling"，其卡片状态 `flow_state=="settling"`、`status_text` 以“调整中”开头、无偏差告警；`card_strip_with` 传 supply_warning（`实际仅 35% 设定值`）→ StripTone::Warn、文本以“疑似供气异常：实际仅 35% 设定值”开头且含“流量偏差 1.1%（±2% 内）”；传 recent 噪声序列（190/210 交替 6 点）→ StripTone::Warn、文本含“波动 ±”；随后向状态注入设备 1 的供气告警与设备 2 的噪声历史并 `freeze_poll` → 渲染 1400×860 → `ui_card_tracking.png`（已复制 docs/rust-verify/ui/card_tracking.png）；`card_alarm_badges_and_strips` 渲染前清空 `card_settle/card_recent/supply_warnings`（保持“新鲜跟踪器”语义） |
+| docs/rust-verify/ui/*.png | 主窗口快照刷新；新增 `card_tracking.png` |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，184 passed**（core lib 61：原 58 + SettleTracker 3；app bin 30：原 29 + tracking 1；cli tests 14、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3 + installer 7 + wizard 2）
+- 已查看 `ui_card_tracking.png`：CH4 卡片琥珀“异常”徽标 + 底部条“疑似供气异常：实际仅 35% 设定值 · 流量偏差 1.1%（±2% 内）”；C2H4 卡片底部条“波动 ±2.2%FS · 需填管径 · 标况不一致 84.2% · 实际/标况 实测 1.000 ≠ 推算 6.336”；N2 无条；Air 为“需填管径 · 标况不一致 …”；底部状态条上方仍有“已应用 101.325kPa · N2 3:1 (富甲烷) · #1” toast
+- Pillow 像素核对：`card_alarm.png` 红条 #FEECEC 18869 px、琥珀 #FEF3E2 12677 px（告警条仍在，`freeze_poll` 测试清空跟踪器后正常）；`card_tracking.png` 琥珀 23782 px、红 0 px
+- 过程：首次把测试跑成后台任务时宿主内存仅剩约 0.5–0.7 GB（vmware 虚拟机占用），rustc 编译等待约 20 分钟；内存回升后任务自行完成（rc=0）；测试通过，快照已刷新
 

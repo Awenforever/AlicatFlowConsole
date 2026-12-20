@@ -148,6 +148,65 @@ pub fn build_card_state(device: &DeviceConfig, snap: Option<&DeviceSnapshot>, to
     }
 }
 
+/// Default settle window (s): how long a reading may take to approach a fresh setpoint before a
+/// lack of progress is called a fault.
+pub const SETTLE_SECONDS: f64 = 3.0;
+
+/// Tell a normal approach apart from a loop that is running away (port of view_state.SettleTracker).
+/// A setpoint change opens a settle window: inside it a large deviation is expected. A deviation
+/// that grows again (diverging) or stops making progress for a whole window (failed) is a fault.
+#[derive(Clone, Debug)]
+pub struct SettleTracker {
+    pub settle_s: f64,
+    /// None = the Python sentinel "no setpoint seen yet"; Some(setpoint) afterwards.
+    setpoint: Option<Option<f64>>,
+    best: Option<f64>,
+    prev: Option<f64>,
+    improved_at: f64,
+    pub phase: &'static str,
+}
+
+impl SettleTracker {
+    pub fn new(settle_s: f64) -> Self {
+        Self { settle_s, setpoint: None, best: None, prev: None, improved_at: 0.0, phase: "unknown" }
+    }
+    /// Feed one reading; returns the phase: "unknown" | "settling" | "converged" | "diverging" | "failed".
+    pub fn update(&mut self, now: f64, setpoint: Option<f64>, deviation: Option<f64>, tolerance: f64) -> &'static str {
+        let Some(deviation) = deviation else {
+            self.setpoint = Some(setpoint);
+            self.best = None; self.prev = None; self.improved_at = now; self.phase = "unknown";
+            return self.phase;
+        };
+        if self.setpoint != Some(setpoint) {
+            self.setpoint = Some(setpoint);
+            self.best = Some(deviation); self.prev = Some(deviation); self.improved_at = now; self.phase = "settling";
+            return self.phase;
+        }
+        if deviation <= tolerance {
+            self.best = Some(deviation); self.prev = Some(deviation); self.improved_at = now; self.phase = "converged";
+            return self.phase;
+        }
+        let best = match self.best { Some(b) => b.min(deviation), None => deviation };
+        let mut phase = "settling";
+        if let Some(prev) = self.prev {
+            if deviation > best * 1.15 + tolerance {
+                phase = "diverging"; // overshoot or run-away: moving away from target
+            } else if deviation < prev * 0.999 {
+                phase = "settling"; // still climbing towards target
+                self.improved_at = now;
+            } else if now - self.improved_at > self.settle_s {
+                phase = "failed"; // stalled well outside tolerance
+            }
+        } else if now - self.improved_at > self.settle_s {
+            phase = "failed";
+        }
+        self.phase = phase;
+        self.best = Some(best);
+        self.prev = Some(deviation);
+        self.phase
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,6 +316,61 @@ mod tests {
         assert_eq!(st3.status_text, "气体待同步");
         assert!(st3.gas_note.contains("设备气体 N2，期望 CH4"), "{}", st3.gas_note);
         assert!(!st3.alarms.iter().any(|a| a.contains("气体")));
+    }
+
+
+    #[test]
+    fn settle_tracker_phases() {
+        let mut t = SettleTracker::new(SETTLE_SECONDS);
+        assert_eq!(t.update(0.0, Some(475.0), None, 2.0), "unknown");
+        assert_eq!(t.update(1.0, Some(475.0), Some(30.0), 2.0), "settling");
+        assert_eq!(t.update(2.0, Some(475.0), Some(20.0), 2.0), "settling"); // improving
+        assert_eq!(t.update(3.0, Some(475.0), Some(1.0), 2.0), "converged"); // inside tolerance
+        // a new setpoint opens a fresh settle window even with the same deviation
+        assert_eq!(t.update(4.0, Some(300.0), Some(25.0), 2.0), "settling");
+        assert_eq!(t.update(5.0, Some(300.0), Some(40.0), 2.0), "diverging"); // 40 > min(25,40)*1.15+2 = 30.75
+        // a missing deviation resets to unknown
+        assert_eq!(t.update(6.0, None, None, 2.0), "unknown");
+    }
+
+    #[test]
+    fn settle_tracker_stalls_to_failed_after_the_window() {
+        let mut s = SettleTracker::new(3.0);
+        assert_eq!(s.update(0.0, Some(100.0), Some(10.0), 2.0), "settling");
+        assert_eq!(s.update(1.0, Some(100.0), Some(10.0), 2.0), "settling");
+        assert_eq!(s.update(2.0, Some(100.0), Some(10.0), 2.0), "settling");
+        assert_eq!(s.update(4.5, Some(100.0), Some(10.0), 2.0), "failed"); // no progress for > 3 s
+        // progress again clears the stall (still outside tolerance -> settling)
+        assert_eq!(s.update(5.0, Some(100.0), Some(9.0), 2.0), "settling");
+        // convergence wins regardless of the window
+        assert_eq!(s.update(6.0, Some(100.0), Some(2.0), 2.0), "converged");
+    }
+
+    #[test]
+    fn settle_phase_drives_card_state() {
+        let d = device();
+        let mut s = snap(); s.setpoint = Some(475.0); s.mass_flow = Some(300.0); s.volumetric_flow = Some(300.0);
+        // while settling: expected deviation -> warn, 调整中 text, no deviation alarm
+        let st = build_card_state(&d, Some(&s), 2.0, "settling", &[], None);
+        assert_eq!(st.flow_state, "settling"); assert_eq!(st.status_tone, "warn");
+        assert_eq!(st.status_text, "调整中 · 偏差 37%");
+        assert!(!st.alarms.iter().any(|a| a.starts_with("流量偏差")), "{:?}", st.alarms);
+        // a tracker that reports "settling" feeds exactly that phase into the card state
+        let mut t = SettleTracker::new(SETTLE_SECONDS);
+        let dev = deviation_pct(&d, Some(&s));
+        assert_eq!(t.update(0.0, s.setpoint, dev, 2.0), "settling");
+        let st = build_card_state(&d, Some(&s), 2.0, t.phase, &[], None);
+        assert_eq!(st.status_tone, "warn");
+        assert!(st.status_text.starts_with("调整中"));
+        // a stalled / failed approach is reported as the alarm it is
+        let st = build_card_state(&d, Some(&s), 2.0, "failed", &[], None);
+        assert_eq!(st.flow_state, "alarm"); assert_eq!(st.status_tone, "error");
+        assert_eq!(st.status_text, "流量异常 37%");
+        assert!(st.alarms.iter().any(|a| a.contains("超出 ±2%")));
+        // within tolerance the phase is irrelevant
+        let mut ok = s.clone(); ok.mass_flow = Some(470.0);
+        let st = build_card_state(&d, Some(&ok), 2.0, "converged", &[], None);
+        assert_eq!(st.flow_state, "stable"); assert_eq!(st.status_tone, "ok");
     }
 
     #[test]

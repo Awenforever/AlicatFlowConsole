@@ -45,16 +45,19 @@ pub struct MainView {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum StripTone { Info, Warn, Error }
 
-fn card_view_state(snap: &DeviceSnapshot, device: &alicat_core::model::DeviceConfig) -> alicat_core::view_state::CardState {
-    alicat_core::view_state::build_card_state(device, Some(snap), alicat_core::view_state::DEFAULT_TOLERANCE_PCT, "", &[], None)
+/// Runtime inputs for a card's view state: settle phase, recent flow samples and the supply warning.
+#[derive(Clone, Copy, Default)]
+pub struct CardInputs<'a> { pub settle: &'a str, pub recent: &'a [Option<f64>], pub supply_warning: Option<&'a alicat_core::supply::SupplyWarning> }
+
+fn card_view_state(snap: &DeviceSnapshot, device: &alicat_core::model::DeviceConfig, inp: &CardInputs) -> alicat_core::view_state::CardState {
+    alicat_core::view_state::build_card_state(device, Some(snap), alicat_core::view_state::DEFAULT_TOLERANCE_PCT, inp.settle, inp.recent, inp.supply_warning)
 }
 
 /// The list card's bottom strip: alarms (device fault, comm error, flow deviation) win; when
 /// there is no alarm the derived physics line of a flowing meter (with running-point warnings
 /// prefixed) goes there, like device_card.py's reserved alert strip.
-pub fn card_strip(snap: &DeviceSnapshot, device: Option<&alicat_core::model::DeviceConfig>) -> Option<(String, StripTone)> {
-    let device = device?;
-    let st = card_view_state(snap, device);
+pub fn card_strip_with(snap: &DeviceSnapshot, device: &alicat_core::model::DeviceConfig, inp: &CardInputs) -> Option<(String, StripTone)> {
+    let st = card_view_state(snap, device, inp);
     if !st.alarms.is_empty() {
         let tone = if st.status_tone == "error" { StripTone::Error } else { StripTone::Warn };
         return Some((st.alarms.join(" · "), tone));
@@ -63,11 +66,17 @@ pub fn card_strip(snap: &DeviceSnapshot, device: Option<&alicat_core::model::Dev
     Some((st.physics_hint, if st.physics_warning { StripTone::Warn } else { StripTone::Info }))
 }
 
+/// Strip with no runtime inputs (idle tracker, no history, no supply warning).
+pub fn card_strip(snap: &DeviceSnapshot, device: Option<&alicat_core::model::DeviceConfig>) -> Option<(String, StripTone)> {
+    let device = device?;
+    card_strip_with(snap, device, &CardInputs::default())
+}
+
 /// Text only part of the strip when no alarm is present: the physics hint of a flowing meter.
 /// Returns (text, is_warning); None when the device is offline or not flowing.
 pub fn card_strip_hint(snap: &DeviceSnapshot, device: Option<&alicat_core::model::DeviceConfig>) -> Option<(String, bool)> {
     let device = device?;
-    let st = card_view_state(snap, device);
+    let st = card_view_state(snap, device, &CardInputs::default());
     if st.physics_hint.is_empty() { None } else { Some((st.physics_hint, st.physics_warning)) }
 }
 
@@ -422,6 +431,15 @@ impl MainView {
         // ------------------------------------------------------------- toast (above the status strip, top-most)
         if self.dialog == Dialog::None { self.paint_toast(ui, rect); }
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    }
+
+    /// Runtime card inputs for one device: settle phase, recent samples and supply warning.
+    fn card_inputs_for<'a>(&'a self, device: &alicat_core::model::DeviceConfig) -> CardInputs<'a> {
+        CardInputs {
+            settle: self.state.card_settle.get(&device.id).map(|t| t.phase).unwrap_or(""),
+            recent: self.state.card_recent.get(&device.id).map(|v| v.as_slice()).unwrap_or(&[]),
+            supply_warning: self.state.supply_warnings.get(&device.id),
+        }
     }
 
     /// Show a transient confirmation card (replaces any previous toast, like components.py Toast).
@@ -1088,7 +1106,7 @@ impl MainView {
             let heights: Vec<f32> = visible_idx.iter().map(|&si| {
                 let snap = &self.state.snapshots[si];
                 let device = self.state.cfg.devices.iter().find(|d| d.id == snap.device_id);
-                card_h + if card_strip(snap, device).is_some() { STRIP_EXTRA_H } else { 0.0 }
+                card_h + if device.map(|d| card_strip_with(snap, d, &self.card_inputs_for(d)).is_some()).unwrap_or(false) { STRIP_EXTRA_H } else { 0.0 }
             }).collect();
             let total_h: f32 = heights.iter().map(|h| h + card_gap).sum::<f32>() - card_gap;
             if cards_resp.hovered() {
@@ -1278,7 +1296,7 @@ impl MainView {
         let name = if gas.is_empty() { device.map(|d| d.label.clone()).unwrap_or_default() } else { gas.clone() };
         let right = cr.right();
         let online = snap.online;
-        let cstate = device.map(|d| card_view_state(snap, d));
+        let cstate = device.map(|d| card_view_state(snap, d, &self.card_inputs_for(d)));
         // glyph + name
         let glyph_y = cr.top() + 28.0;
         widgets::device_glyph(&cp, Rect::from_min_size(pos2(cr.left() + 19.0, glyph_y - 9.0), vec2(18.0, 18.0)), &name, color);
@@ -1395,7 +1413,7 @@ impl MainView {
         // reserved bottom strip (only on cards that grew for it): the derived physics line of a
         // flowing meter — blue pill when consistent, amber pill when the ratio disagrees.
         if cr.height() > 113.0 + STRIP_EXTRA_H * 0.5 {
-            if let Some((hint, tone)) = card_strip(snap, device) {
+            if let Some((hint, tone)) = device.and_then(|d| card_strip_with(snap, d, &self.card_inputs_for(d))) {
                 let rect_strip = Rect::from_min_size(pos2(cr.left() + 16.0, cr.top() + 108.0), vec2(cr.width() - 32.0, 18.0));
                 let (bg, fg) = match tone {
                     StripTone::Error => (Color32::from_rgb(0xFE, 0xEC, 0xEC), Color32::from_rgb(0xC0, 0x32, 0x2F)),

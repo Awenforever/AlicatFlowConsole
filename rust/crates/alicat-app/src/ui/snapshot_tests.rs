@@ -723,7 +723,72 @@ fn card_alarm_badges_and_strips() {
     // snapshot: three alarming cards + one healthy flowing card
     let mut view = MainView::new(state);
     view.state.snapshots[0] = alarm; view.state.snapshots[1] = drift; view.state.snapshots[2] = faulty; view.state.snapshots[3] = healthy;
+    // crafted states are judged with a fresh settle tracker / no history / no supply warning
+    view.state.card_settle.clear(); view.state.card_recent.clear(); view.state.supply_warnings.clear();
     view.state.freeze_poll = true; // the render harness paints several frames: keep the crafted snapshot states
     let path = render_sized(view, "ui_card_alarm.png", (1400.0, 860.0));
+    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+}
+
+
+#[test]
+fn card_tracking_feeds_settle_supply_and_recent() {
+    use crate::ui::main_view::{card_strip_with, CardInputs, StripTone};
+    use alicat_core::supply::SupplyWarning;
+    use alicat_core::view_state::{build_card_state, DEFAULT_TOLERANCE_PCT};
+    let cfg = demo_config();
+    let mut state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.poll_now();
+    assert_eq!(state.card_settle.len(), 4, "a settle tracker per device");
+    assert_eq!(state.card_recent.len(), 4, "recent history per device");
+    for (id, t) in &state.card_settle { println!("idle phase {id}: {}", t.phase); }
+    let mut view = MainView::new(state);
+
+    // apply condition #0: the metres that get a new setpoint open a settle window -> phase "settling"
+    view.state.selected_condition = Some(0);
+    view.apply_selected_for_test();
+    view.state.poll_now();
+    let settling: Vec<String> = view.state.cfg.devices.iter().filter(|d| view.state.card_settle.get(&d.id).map(|t| t.phase) == Some("settling")).map(|d| d.id.clone()).collect();
+    assert!(!settling.is_empty(), "expected at least one meter settling after apply, phases: {:?}", view.state.card_settle.iter().map(|(k, t)| (k.clone(), t.phase)).collect::<Vec<_>>());
+    let d0 = view.state.cfg.devices.iter().find(|d| d.id == settling[0]).cloned().unwrap();
+    let s0 = view.state.snapshots.iter().find(|s| s.device_id == d0.id).cloned().unwrap();
+    let recent0 = view.state.card_recent.get(&d0.id).cloned().unwrap_or_default();
+    let phase0 = view.state.card_settle.get(&d0.id).unwrap().phase;
+    assert_eq!(phase0, "settling");
+    let st = build_card_state(&d0, Some(&s0), DEFAULT_TOLERANCE_PCT, phase0, &recent0, view.state.supply_warnings.get(&d0.id));
+    assert_eq!(st.flow_state, "settling", "deviation > tolerance right after a setpoint change");
+    assert!(st.status_text.starts_with("调整中"), "{}", st.status_text);
+    assert!(!st.alarms.iter().any(|a| a.starts_with("流量偏差")), "no deviation alarm while settling: {:?}", st.alarms);
+    // the tracker history collected one sample per changed poll
+    assert!(view.state.card_recent.values().all(|v| !v.is_empty()));
+
+    // supply warning + recent noisy history are consumed by the strip builder
+    let w = SupplyWarning { severity: "warning".into(), text: "实际仅 35% 设定值".into() };
+    let mut flowing = s0.clone(); flowing.online = true; flowing.setpoint = Some(475.0); flowing.mass_flow = Some(470.0); flowing.volumetric_flow = Some(470.0);
+    let inp = CardInputs { settle: "settling", recent: &[], supply_warning: Some(&w) };
+    let (strip, tone) = card_strip_with(&flowing, &d0, &inp).expect("supply warning strip");
+    assert_eq!(tone, StripTone::Warn);
+    assert!(strip.starts_with("疑似供气异常：实际仅 35% 设定值"), "{strip}");
+    assert!(strip.contains("流量偏差 1.1%（±2% 内）"), "deviation rides along with the supply warning: {strip}");
+    let noisy: Vec<Option<f64>> = vec![Some(190.0), Some(210.0), Some(190.0), Some(210.0), Some(190.0), Some(210.0)];
+    let stable_ok = SupplyWarning { severity: String::new(), text: String::new() };
+    let _ = stable_ok;
+    let (strip2, tone2) = card_strip_with(&flowing, &d0, &CardInputs { settle: "", recent: &noisy, supply_warning: None }).expect("physics strip");
+    assert_eq!(tone2, StripTone::Warn, "noise raises the physics warning");
+    assert!(strip2.contains("波动 ±"), "{strip2}");
+
+    // snapshot: device 0 carries the supply warning; device 1 a noisy history (amber strips)
+    view.state.supply_warnings.insert(d0.id.clone(), w.clone());
+    let d1 = view.state.cfg.devices.iter().find(|d| d.id != d0.id).cloned().unwrap();
+    view.state.card_recent.insert(d1.id.clone(), noisy.clone());
+    if let Some(s1) = view.state.snapshots.iter_mut().find(|s| s.device_id == d1.id) {
+        s1.online = true; s1.setpoint = Some(200.0); s1.mass_flow = Some(200.0); s1.volumetric_flow = Some(200.0);
+    }
+    if let Some(s0m) = view.state.snapshots.iter_mut().find(|s| s.device_id == d0.id) {
+        *s0m = flowing.clone();
+    }
+    view.state.freeze_poll = true;
+    let path = render_sized(view, "ui_card_tracking.png", (1400.0, 860.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
 }

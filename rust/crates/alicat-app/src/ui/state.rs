@@ -206,6 +206,13 @@ pub struct UiState {
     pub last_poll: Option<Instant>,
     /// Test hook: when true, tick() does not poll the engine (keeps hand-crafted snapshots stable).
     pub freeze_poll: bool,
+    /// Per-device card runtime tracking (see update_card_tracking): settle phase, recent flow samples and the gas-supply monitor.
+    pub card_settle: std::collections::BTreeMap<String, alicat_core::view_state::SettleTracker>,
+    pub card_recent: std::collections::BTreeMap<String, Vec<Option<f64>>>,
+    card_sig: std::collections::BTreeMap<String, String>,
+    pub supply_monitor: alicat_core::supply::SupplyMonitor,
+    pub supply_warnings: std::collections::BTreeMap<String, alicat_core::supply::SupplyWarning>,
+    supply_log_seen: std::collections::BTreeMap<String, String>,
     pub poll_ms: f64,
     pub started: Instant,
     pub connected_at: Option<Instant>,
@@ -244,7 +251,10 @@ impl UiState {
             workbook: None, workbook_path: String::new(), selected_condition: None,
             logs: Vec::new(), log_filter: LogFilter::All,
             filter_device: "全部设备".into(), filter_status: "全部状态".into(), filter_kind: "按设备类型".into(),
-            search: String::new(), last_poll: None, freeze_poll: false, poll_ms: 0.0, started: Instant::now(),
+            search: String::new(), last_poll: None, freeze_poll: false,
+            card_settle: std::collections::BTreeMap::new(), card_recent: std::collections::BTreeMap::new(), card_sig: std::collections::BTreeMap::new(),
+            supply_monitor: alicat_core::supply::SupplyMonitor::new(4.0, 3.0), supply_warnings: std::collections::BTreeMap::new(), supply_log_seen: std::collections::BTreeMap::new(),
+            poll_ms: 0.0, started: Instant::now(),
             connected_at: None, action_note: String::new(), auto_step: false, demo_latency_s: 0.012,
             view_mode,
             bridge: None, control_zero_at: Vec::new(),
@@ -296,6 +306,7 @@ impl UiState {
         self.connected = false;
         self.connected_at = None;
         self.control_zero_at.clear();
+        self.reset_card_tracking();
         self.drain_logs();
         self.sync_bridge();
     }
@@ -437,6 +448,76 @@ impl UiState {
         }
     }
 
+    /// Drop all per-device card runtime tracking (disconnect / mode change).
+    pub fn reset_card_tracking(&mut self) {
+        self.card_settle.clear(); self.card_recent.clear(); self.card_sig.clear();
+        self.supply_monitor.reset(None); self.supply_warnings.clear(); self.supply_log_seen.clear();
+    }
+
+    fn card_signature(snap: Option<&DeviceSnapshot>) -> String {
+        match snap {
+            None => "none".into(),
+            Some(s) => format!("{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}", s.online, s.retry_count, s.mass_flow, s.setpoint,
+                s.volumetric_flow, s.pressure, s.temperature, s.error, s.unit_label, s.decimals, s.status, s.gas),
+        }
+    }
+
+    /// Feed one poll round into the per-device card trackers: the gas-supply monitor
+    /// (main_window.on_snapshots), the settle tracker and the recent-flow history
+    /// (device_card.update_snapshot). Only a changed snapshot advances the settle tracker and the
+    /// history, like Python's snapshot signature check.
+    pub fn update_card_tracking(&mut self, now: f64) {
+        use alicat_core::view_state::{deviation_pct, SettleTracker, DEFAULT_TOLERANCE_PCT, SETTLE_SECONDS};
+        if !self.connected {
+            if !self.supply_warnings.is_empty() || !self.supply_log_seen.is_empty() {
+                self.supply_monitor.reset(None); self.supply_warnings.clear(); self.supply_log_seen.clear();
+            }
+            return;
+        }
+        let devices = self.cfg.devices.clone();
+        for device in &devices {
+            let snap = self.snapshots.iter().find(|s| s.device_id == device.id).cloned();
+            // --- gas supply monitor ---
+            let warning = match snap.as_ref().filter(|s| s.online) {
+                Some(s) => self.supply_monitor.update(&device.id, device.full_scale, s.setpoint, s.mass_flow, now, s.pressure),
+                None => { self.supply_monitor.reset(Some(&device.id)); None }
+            };
+            let logged = self.supply_log_seen.get(&device.id).cloned();
+            if let Some(w) = warning {
+                self.supply_warnings.insert(device.id.clone(), w.clone());
+                if logged.as_deref() != Some(w.severity.as_str()) {
+                    self.supply_log_seen.insert(device.id.clone(), w.severity.clone());
+                    let level = if w.severity == "critical" { "ERROR" } else { "WARN" };
+                    self.push_log(level, format!("{}: {}", device.label, w.text));
+                }
+            } else {
+                if logged.is_some() {
+                    let online_now = snap.as_ref().map(|s| s.online).unwrap_or(false);
+                    let high_enough = online_now && device.full_scale > 0.0 && snap.as_ref().and_then(|s| s.setpoint).map(|sp| sp.abs() >= device.full_scale * 0.9).unwrap_or(false);
+                    if high_enough { self.push_log("INFO", format!("{}: 供气恢复正常。", device.label)); }
+                    else {
+                        self.push_log("INFO", format!("{}: 供气告警解除（{}），判断暂停。", device.label,
+                            if !online_now { "设备离线" } else { "设定值低于判定阈值" }));
+                    }
+                    self.supply_log_seen.remove(&device.id);
+                }
+                self.supply_warnings.remove(&device.id);
+            }
+            // --- settle tracker + recent samples (only when the snapshot changed) ---
+            let sig = Self::card_signature(snap.as_ref());
+            if self.card_sig.get(&device.id) != Some(&sig) {
+                self.card_sig.insert(device.id.clone(), sig);
+                let dev = deviation_pct(device, snap.as_ref());
+                let setpoint = snap.as_ref().and_then(|s| s.setpoint);
+                let tracker = self.card_settle.entry(device.id.clone()).or_insert_with(|| SettleTracker::new(SETTLE_SECONDS));
+                tracker.update(now, setpoint, dev, DEFAULT_TOLERANCE_PCT);
+                let recent = self.card_recent.entry(device.id.clone()).or_default();
+                recent.push(snap.as_ref().and_then(|s| s.mass_flow));
+                if recent.len() > 60 { recent.drain(..20); }
+            }
+        }
+    }
+
     /// Advance time: drain logs, poll the demo engine every 200 ms.
     pub fn tick(&mut self) {
         self.drain_logs();
@@ -452,6 +533,8 @@ impl UiState {
             self.poll_ms = started.elapsed().as_secs_f64() * 1000.0;
             self.last_poll = Some(Instant::now());
             self.write_measurements();
+            let now_s = self.started.elapsed().as_secs_f64();
+            self.update_card_tracking(now_s);
         }
     }
 
@@ -476,6 +559,8 @@ impl UiState {
         self.last_poll = Some(Instant::now());
         self.write_measurements();
         self.drain_logs();
+        let now_s = self.started.elapsed().as_secs_f64();
+        self.update_card_tracking(now_s);
         self.sync_bridge();
     }
 
