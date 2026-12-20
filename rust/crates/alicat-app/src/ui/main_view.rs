@@ -39,6 +39,8 @@ pub struct MainView {
     pub splash_status_override: Option<String>,
     /// Transient confirmation card docked above the status strip (see components.py Toast).
     pub toast: Option<ToastState>,
+    /// State of the scan-devices dialog (worker, rows, ticks).
+    pub scan: crate::ui::scan_dialog::ScanState,
 }
 
 /// Port of theme.py dim_color: desaturate (s × (1 − amount·0.55)) and darken (v × (1 − amount·0.28)) in HSV.
@@ -234,7 +236,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -244,6 +246,48 @@ impl MainView {
         view.dialog_only = true;
         if let Dialog::Device(i) = dialog { view.dialog_state.device_tab = i; }
         view
+    }
+
+    /// Open the scan dialog and start a read-only discovery run (demo answers from the simulator).
+    pub(crate) fn open_scan_dialog(&mut self) {
+        self.dialog = Dialog::Scan;
+        self.dialog_state.error = None;
+        self.scan.start(&self.state.cfg, self.state.demo);
+        if self.scan.running { self.state.push_log("INFO", "正在扫描串口与 Unit A–Z（只读，不写入设备）…".into()); }
+    }
+
+    fn apply_scan_outcome(&mut self, outcome: crate::ui::scan_dialog::ScanOutcome) {
+        match outcome {
+            crate::ui::scan_dialog::ScanOutcome::Close => { self.scan.close(); self.dialog = Dialog::None; }
+            crate::ui::scan_dialog::ScanOutcome::Apply(devices) => {
+                self.scan.close();
+                self.dialog = Dialog::None;
+                self.apply_scan_selection(&devices);
+            }
+        }
+    }
+
+    /// Apply the ticked scan results exactly as the "应用连接" button would.
+    pub(crate) fn apply_scan_selection(&mut self, devices: &[alicat_core::discovery::DiscoveredDevice]) {
+        self.scan.close();
+        self.dialog = Dialog::None;
+        match self.state.apply_scan_result(devices) {
+            Ok(out) => {
+                if out.selected == 0 { return; }
+                if out.unchanged {
+                    self.show_toast("设备未变化，已保持现有连接", "info", 2600);
+                } else if self.state.connected {
+                    self.show_toast(format!("已应用扫描结果：{} 台设备已就绪", out.selected), "ok", 2600);
+                } else {
+                    self.state.push_log("WARN", format!("连接失败：{}", self.state.connect_message));
+                    self.show_toast("扫描结果已应用，但设备未连接", "warn", 3600);
+                }
+            }
+            Err(e) => {
+                self.state.push_log("ERROR", e.clone());
+                self.show_toast(e, "error", 4200);
+            }
+        }
     }
 
     pub(crate) fn apply_dialog_result(&mut self, result: DialogResult) {
@@ -454,7 +498,10 @@ impl MainView {
 
         // ------------------------------------------------------------- modal dialog
         if self.dialog != Dialog::None {
-            if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) { self.dialog = Dialog::None; }
+            if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+                if self.dialog == Dialog::Scan { self.scan.close(); }
+                self.dialog = Dialog::None;
+            }
             if self.dialog != Dialog::None {
                 let (dw, dh) = self.dialog.size();
                 let dr = if self.dialog_only {
@@ -465,7 +512,12 @@ impl MainView {
                     scrim.rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(80));
                     Rect::from_center_size(rect.center(), vec2(dw.min(rect.width() - 24.0), dh.min(rect.height() - 24.0)))
                 };
-                if let Some(result) = dialogs::paint(ui, dr, &self.state, self.dialog, &mut self.dialog_state, self.mark.as_ref()) {
+                if self.dialog == Dialog::Scan {
+                    self.scan.poll();
+                    if let Some(outcome) = crate::ui::scan_dialog::paint(ui, dr, &self.state, &mut self.scan) {
+                        self.apply_scan_outcome(outcome);
+                    }
+                } else if let Some(result) = dialogs::paint(ui, dr, &self.state, self.dialog, &mut self.dialog_state, self.mark.as_ref()) {
                     self.apply_dialog_result(result);
                 }
             }
@@ -556,13 +608,7 @@ impl MainView {
                 }
             }
             Action::Reload => { let path = self.state.workbook_path.clone(); if !path.is_empty() { self.state.load_workbook(&path); } }
-            Action::Scan => {
-                if self.state.demo { self.state.push_log("INFO", format!("扫描设备：模拟器发现 {} 台设备", self.state.snapshots.len())); }
-                else {
-                    self.state.connect_real();
-                    if !self.state.connected { self.state.push_log("WARN", format!("连接失败：{}", self.state.connect_message)); }
-                }
-            }
+            Action::Scan => { self.open_scan_dialog(); }
             Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.error = None; }
             Action::Diagnostics => { self.open_diagnostics(); }
             Action::ToggleDemo => self.state.toggle_demo(),

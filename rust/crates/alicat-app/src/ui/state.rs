@@ -19,6 +19,10 @@ use std::time::{Duration, Instant};
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
+/// Result of applying a scan selection (see UiState::apply_scan_result).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScanApplyOutcome { pub selected: usize, pub unchanged: bool, pub reconnected: bool }
+
 /// Link health shown in the status strip (four states, mirroring StatusStrip).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LinkState { Local, Healthy, Degraded, Down }
@@ -691,6 +695,45 @@ impl UiState {
             Ok(path) => { self.cfg = new_cfg; Ok(path) }
             Err(e) => Err(e.to_string()),
         }
+    }
+
+    /// Apply the ticked scan results (port of main_window._apply_discovered_devices): the
+    /// configuration is updated (persisted for real hardware; demo changes stay in memory),
+    /// unchanged wiring keeps the live session, anything else tears the engine down and
+    /// reconnects with the new topology.
+    pub fn apply_scan_result(&mut self, discovered: &[alicat_core::discovery::DiscoveredDevice]) -> Result<ScanApplyOutcome, String> {
+        if discovered.is_empty() { return Ok(ScanApplyOutcome::default()); }
+        let (out, reconnect) = self.apply_scan_config(discovered)?;
+        if !reconnect { return Ok(out); }
+        if self.connected { self.disconnect(); }
+        self.engine = None;
+        self.snapshots.clear();
+        self.reset_card_tracking();
+        if self.demo { self.start_simulator(); self.connect(); }
+        else { self.connect_real(); }
+        Ok(ScanApplyOutcome { selected: out.selected, unchanged: false, reconnected: self.connected })
+    }
+
+    /// First half of apply_scan_result without touching the engine: update (and for real
+    /// hardware persist) the configuration. Returns the outcome and whether the wire changed
+    /// (needs_reconnect). Kept separate so persistence can be tested without opening any port.
+    pub fn apply_scan_config(&mut self, discovered: &[alicat_core::discovery::DiscoveredDevice]) -> Result<(ScanApplyOutcome, bool), String> {
+        let before = alicat_core::scan_apply::connection_signature(&self.cfg);
+        let demo = self.demo;
+        let (new_cfg, selected) = alicat_core::scan_apply::apply_discovered(&self.cfg, discovered, demo);
+        let after = alicat_core::scan_apply::connection_signature(&new_cfg);
+        if demo {
+            self.cfg = new_cfg; // demo nameplates/ports are never persisted
+        } else {
+            alicat_core::config::save_config(&new_cfg, self.config_path_override.as_deref()).map_err(|e| format!("保存配置失败：{e}"))?;
+            self.cfg = new_cfg;
+        }
+        self.push_log("INFO", format!("扫描选中 {} 台设备；正在建立连接。", selected));
+        if self.connected && before == after {
+            self.push_log("INFO", "设备与端口均未变化，保持现有连接不重连。".into());
+            return Ok((ScanApplyOutcome { selected, unchanged: true, reconnected: false }, false));
+        }
+        Ok((ScanApplyOutcome { selected, unchanged: false, reconnected: false }, true))
     }
 
     /// Real-hardware path (never used for demo): prepare the I/O daemon (persisting the

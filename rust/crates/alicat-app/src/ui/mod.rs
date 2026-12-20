@@ -1,6 +1,7 @@
 pub mod dialogs;
 pub mod fonts;
 pub mod main_view;
+pub mod scan_dialog;
 pub mod state;
 pub mod theme;
 pub mod widgets;

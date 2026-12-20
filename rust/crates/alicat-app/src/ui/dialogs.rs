@@ -8,7 +8,7 @@ use alicat_core::portinfo;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Dialog { None, Help, About, Settings, Device(usize), Diagnostics }
+pub enum Dialog { None, Help, About, Settings, Device(usize), Diagnostics, Scan }
 
 impl Dialog {
     pub fn size(&self) -> (f32, f32) {
@@ -18,6 +18,7 @@ impl Dialog {
             Dialog::Settings => (984.0, 807.0),
             Dialog::Device(_) => (752.0, 623.0),
             Dialog::Diagnostics => (720.0, 600.0),
+            Dialog::Scan => (1120.0, 620.0),
             Dialog::None => (0.0, 0.0),
         }
     }
@@ -240,6 +241,7 @@ pub fn paint(ui: &mut Ui, rect: Rect, state: &UiState, dialog: Dialog, dstate: &
         Dialog::Settings => paint_settings(ui, rect, &p, state, dstate),
         Dialog::Device(i) => paint_device(ui, rect, &p, state, dstate, i),
         Dialog::Diagnostics => paint_diagnostics(ui, rect, &p, dstate),
+        Dialog::Scan => None, // painted by main_view through ui::scan_dialog (needs its own worker state)
         Dialog::None => None,
     }
 }

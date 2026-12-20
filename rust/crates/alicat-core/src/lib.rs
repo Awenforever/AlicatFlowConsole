@@ -28,6 +28,7 @@ pub mod memory;
 pub mod modbus;
 pub mod modbus_bus;
 pub mod protocol;
+pub mod scan_apply;
 pub mod session;
 pub mod simulator;
 pub mod startup;

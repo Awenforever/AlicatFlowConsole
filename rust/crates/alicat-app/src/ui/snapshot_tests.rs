@@ -848,3 +848,189 @@ fn flow_visual_colours_and_snapshot() {
     let path = render_sized(view, "ui_card_flow_visual.png", (1400.0, 860.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
 }
+
+
+#[test]
+fn scan_dialog_demo_table_snapshot_and_apply() {
+    use crate::ui::scan_dialog::{num3, row_cells};
+    use crate::ui::Dialog;
+    // three significant digits like Python's f"{v:.3g}", em dash for None
+    assert_eq!(num3(Some(196.7)), "197");
+    assert_eq!(num3(Some(24.0)), "24");
+    assert_eq!(num3(Some(101.3)), "101");
+    assert_eq!(num3(Some(0.025)), "0.025");
+    assert_eq!(num3(Some(0.0)), "0");
+    assert_eq!(num3(Some(1234.0)), "1.23e+03");
+    assert_eq!(num3(Some(0.00001234)), "1.23e-05");
+    assert_eq!(num3(None), "—");
+
+    // ---- dialog with the built-in demo scan (completes synchronously) ----
+    let cfg = demo_config();
+    let mut state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
+    let tmp = std::env::temp_dir().join(format!("alicat_scan_demo_{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    state.config_path_override = Some(tmp.clone());
+    let mut view = MainView::dialog_only(state, Dialog::Scan);
+    view.open_scan_dialog();
+    assert!(!view.scan.running, "demo scan finishes at once");
+    assert_eq!(view.scan.rows.len(), 4);
+    assert_eq!(view.scan.progress, "扫描完成：1 个串口，发现 4 台 Alicat");
+    assert!(view.scan.all_checked());
+    assert_eq!(view.scan.selected_devices().len(), 4);
+    let row0 = &view.scan.rows[0];
+    assert_eq!(row0.port, "DEMO");
+    assert_eq!(row0.description, "内置模拟器 · 无需串口");
+    let cells = row_cells(row0);
+    assert_eq!(cells.len(), 13, "13 data columns after the check column");
+    assert_eq!(cells[0], "DEMO");
+    assert_eq!(cells[1], "内置模拟器 · 无需串口");
+    assert_eq!(cells[2], row0.unit_id);
+    assert_eq!(cells[3], row0.gas);
+    assert_eq!(cells[4], "101");
+    assert_eq!(cells[5], "24");
+    assert_eq!(cells[6], "0");
+    assert_eq!(cells[7], "0");
+    assert_eq!(cells[8], format!("{} 位", row0.decimals));
+    assert_eq!(cells[9], "10v05");
+    assert_eq!(cells[10], "mass_flow");
+    assert_eq!(cells[11], "Alicat Scientific (simulated)");
+    assert_eq!(cells[12], "未连接");
+    // a second device carries status flags in the state column
+    let mut flagged = row0.clone(); flagged.connected = true; flagged.status = vec!["ADC".into(), "OPL".into()];
+    assert_eq!(row_cells(&flagged)[12], "已连接 · ADC, OPL");
+    let path = render_sized(view, "ui_dialog_scan.png", (1120.0, 620.0));
+    assert!(std::fs::metadata(&path).unwrap().len() > 12_000);
+
+    // ---- applying: untick the last meter then apply -> 3 connected, unticked disabled & kept ----
+    let cfg = demo_config();
+    let mut state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
+    state.config_path_override = Some(tmp.clone());
+    let mut view = MainView::new(state);
+    view.open_scan_dialog();
+    assert_eq!(view.dialog, Dialog::Scan);
+    assert_eq!(view.scan.rows.len(), 4);
+    view.scan.toggle_row(3);
+    assert!(!view.scan.all_checked());
+    view.scan.toggle_all();
+    assert!(view.scan.all_checked());
+    view.scan.toggle_all();
+    assert_eq!(view.scan.selected.iter().filter(|s| **s).count(), 0);
+    for i in 0..3 { view.scan.toggle_row(i); }
+    let picked = view.scan.selected_devices();
+    assert_eq!(picked.len(), 3);
+    assert!(picked.iter().all(|d| d.selected));
+    view.apply_scan_selection(&picked);
+    assert_eq!(view.dialog, Dialog::None, "dialog closes after applying");
+    assert_eq!(view.state.cfg.devices.len(), 4, "the unticked meter is disabled, never deleted");
+    assert_eq!(view.state.cfg.devices.iter().filter(|d| d.enabled).count(), 3);
+    let disabled: Vec<String> = view.state.cfg.devices.iter().filter(|d| !d.enabled).map(|d| d.id.clone()).collect();
+    assert_eq!(disabled.len(), 1);
+    assert!(view.state.connected, "demo reconnects with the new topology");
+    assert_eq!(view.state.snapshots.len(), 3, "only the ticked meters are live");
+    assert!(view.state.logs.iter().any(|l| l.text.contains("扫描选中 3 台设备；正在建立连接。")), "apply is logged");
+    let t = view.toast.clone().expect("an apply raises a toast");
+    assert_eq!(t.tone, "ok", "{}", t.text);
+    assert!(!tmp.exists(), "demo changes are never persisted to disk");
+
+    // ---- applying the very same wiring again: nothing changes, the healthy link is kept ----
+    view.open_scan_dialog();
+    assert_eq!(view.scan.rows.len(), 3, "only enabled meters are offered by the demo scan");
+    let picked = view.scan.selected_devices();
+    view.apply_scan_selection(&picked);
+    let t = view.toast.clone().unwrap();
+    assert_eq!(t.tone, "info", "{}", t.text);
+    assert!(t.text.contains("设备未变化"), "{}", t.text);
+    assert!(view.state.logs.iter().any(|l| l.text.contains("设备与端口均未变化，保持现有连接不重连。")));
+    assert!(view.state.connected);
+    assert_eq!(view.state.snapshots.len(), 3);
+}
+
+#[test]
+fn scan_dialog_worker_poll_and_cancel() {
+    use crate::ui::scan_dialog::ScanState;
+    use alicat_core::discovery::{DiscoveredDevice, DiscoveryResult};
+    use alicat_core::transport::PortInfo;
+    // worker reports progress, then finishes with one meter
+    let mut scan = ScanState::default();
+    scan.start_stub(|h| {
+        h.report("扫描 COM1（1/2）…");
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        assert!(!h.cancelled());
+        DiscoveryResult {
+            devices: vec![DiscoveredDevice { port: "COM1".into(), unit_id: "A".into(), gas: "CH4".into(), unit: "SCCM".into(), decimals: 3, firmware: "10v05".into(), control: "mass_flow".into(), selected: true, ..DiscoveredDevice::default() }],
+            ports: vec![PortInfo { device: "COM1".into(), ..PortInfo::default() }],
+            issues: vec![],
+        }
+    });
+    assert!(scan.running);
+    let mut saw_progress = false;
+    for _ in 0..300 {
+        scan.poll();
+        if scan.progress == "扫描 COM1（1/2）" { saw_progress = true; }
+        if !scan.running { break; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!scan.running, "worker finished");
+    assert!(saw_progress, "progress text from the worker reached the state");
+    assert_eq!(scan.progress, "扫描完成：1 个串口，发现 1 台 Alicat");
+    assert_eq!(scan.rows.len(), 1);
+    assert_eq!(scan.selected, vec![true]);
+
+    // cancellation: the worker sees the flag and returns its partial result marked cancelled
+    let mut scan2 = ScanState::default();
+    scan2.start_stub(|h| {
+        for _ in 0..200 { if h.cancelled() { break; } std::thread::sleep(std::time::Duration::from_millis(5)); }
+        DiscoveryResult { devices: vec![], ports: vec![], issues: vec!["扫描已取消。".into()] }
+    });
+    scan2.cancel();
+    for _ in 0..300 { scan2.poll(); if !scan2.running { break; } std::thread::sleep(std::time::Duration::from_millis(10)); }
+    assert!(!scan2.running);
+    assert_eq!(scan2.progress, "扫描已取消。");
+    assert!(scan2.rows.is_empty());
+    assert!(!scan2.started || scan2.result.is_some());
+
+    // issues are summarised in the status line when ports could not be opened
+    let mut scan3 = ScanState::default();
+    scan3.start_stub(|_| DiscoveryResult { devices: vec![], ports: vec![], issues: vec!["COM2: 拒绝访问".into(), "COM4: busy".into()] });
+    for _ in 0..300 { scan3.poll(); if !scan3.running { break; } std::thread::sleep(std::time::Duration::from_millis(5)); }
+    assert_eq!(scan3.progress, "扫描完成：0 个串口，发现 0 台 Alicat；2 个串口无法打开");
+    assert!(scan3.rows.is_empty());
+}
+
+#[test]
+fn scan_apply_config_persists_for_real_hardware_without_connecting() {
+    use alicat_core::discovery::DiscoveredDevice;
+    // real-hardware state (no demo): applying persists the configuration but this half never
+    // opens a port or the engine, so the test cannot touch any instrument.
+    let cfg = plain_config();
+    let mut state = UiState::new(cfg, "config.example.json".into(), false, false);
+    let tmp = std::env::temp_dir().join(format!("alicat_scan_real_{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    state.config_path_override = Some(tmp.clone());
+    assert!(state.engine.is_none());
+    let old_enabled = state.cfg.devices.iter().filter(|d| d.enabled).count();
+    assert!(old_enabled >= 1);
+    let found = DiscoveredDevice { port: "COM42".into(), unit_id: "G".into(), gas: "He".into(), unit: "SLPM".into(), decimals: 2, selected: true, ..DiscoveredDevice::default() };
+    let (out, needs_reconnect) = state.apply_scan_config(&[found]).expect("config saved");
+    assert_eq!(out.selected, 1);
+    assert!(needs_reconnect, "the wire changed: a reconnect is needed");
+    assert_eq!(out.unchanged, false);
+    assert!(state.engine.is_none(), "apply_scan_config never opens the engine");
+    assert!(!state.connected);
+    assert!(tmp.exists(), "real-hardware scan results are persisted");
+    let saved = alicat_core::config::load_config(Some(tmp.as_path())).expect("saved config parses");
+    assert!(saved.ui_scan_confirmed);
+    let new_dev = saved.devices.iter().find(|d| d.id == "scan_g").expect("scan_g created");
+    assert_eq!(new_dev.gas, "He");
+    assert_eq!(new_dev.unit, "SLPM");
+    assert_eq!(new_dev.role, "diluent");
+    assert_eq!(new_dev.full_scale, 0.0);
+    assert_eq!(new_dev.decimals, 2);
+    assert!(new_dev.enabled);
+    let port = saved.ports.iter().find(|p| p.id == new_dev.port_id).unwrap();
+    assert_eq!(port.port, "COM42");
+    assert_eq!(port.baud, 19200);
+    assert_eq!(saved.devices.iter().filter(|d| d.enabled).count(), 1, "old devices were not ticked -> disabled");
+    assert_eq!(saved.devices.len(), old_enabled + 1, "old devices kept (disabled) + the new meter");
+    let _ = std::fs::remove_file(&tmp);
+}
