@@ -37,6 +37,20 @@ Copy-Item -LiteralPath $appExe -Destination (Join-Path $appDir "AlicatFlowConsol
 Copy-Item -LiteralPath $uninstallerExe -Destination (Join-Path $appDir "AlicatFlowConsole-uninstall.exe") -Force
 $cfg = Join-Path $wt "config.example.json"
 if (Test-Path -LiteralPath $cfg) { Copy-Item -LiteralPath $cfg -Destination (Join-Path $appDir "config.example.json") -Force }
+# certificates + icon from the repository assets (the installer looks for the two .cer files under _internal\assets)
+$assetDir = Join-Path $wt "assets"
+if (Test-Path -LiteralPath $assetDir) {
+    $internalAssets = Join-Path $appDir "_internal\assets"
+    foreach ($name in @("alicat-root.cer", "alicat-codesign.cer")) {
+        $src = Join-Path $assetDir $name
+        if (Test-Path -LiteralPath $src) {
+            New-Item -ItemType Directory -Force -Path $internalAssets | Out-Null
+            Copy-Item -LiteralPath $src -Destination (Join-Path $internalAssets $name) -Force
+        }
+    }
+    $ico = Join-Path $assetDir "alicat.ico"
+    if (Test-Path -LiteralPath $ico) { Copy-Item -LiteralPath $ico -Destination (Join-Path $installerDir "alicat.ico") -Force }
+}
 $payload = Join-Path $OutputDir "payload.zip"
 if (Test-Path -LiteralPath $payload) { Remove-Item -LiteralPath $payload -Force }
 & $setupExe --pack-payload $appDir --output $payload

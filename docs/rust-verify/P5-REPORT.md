@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -409,4 +409,27 @@
 
 - 未用 release `setup.exe` 运行真实安装（含 `--silent --dry-side-effects` 之外的操作）；未做代码签名/图标/证书随包；未做真桌面与真机验证（仍需用户当窗授权）。
 - `build-release.ps1` 不带 `-SkipBuild` 的完整“构建+暂存”一次运行路径仍未实测（分两步实测：构建 rc=0 + 暂存 rc=0）。
+
+
+---
+
+## P5c（第十六段）：暂存脚本随包证书与图标（_internal/assets/*.cer、installer/alicat.ico）
+
+### 改动
+
+| 文件 | 内容 |
+|---|---|
+| rust/packaging/build-release.ps1 | 在暂存 app 目录后新增：若工作树 `assets` 存在，则将 `alicat-root.cer`、`alicat-codesign.cer` 复制到 `<appDir>\_internal\assets\`（正是安装器 `install()` 检查的 `_internal/assets/alicat-root.cer` 与 `alicat-codesign.cer` 路径，随包后安装时（非 dry-run）会进入证书登记步骤）；若 `assets\alicat.ico` 存在则复制到 `<installerDir>\alicat.ico`（与 Python installer-assets/alicat.ico 对应，供后续 setup.exe 图标资源/签名使用） |
+| rust/README.md、docs/rust-verify/P5-REPORT.md、STATUS.md、FEATURE-CHECKLIST.md G19 | 更新暂存说明（payload 现含 5 文件：exe、重命名卸载器、config.example.json、_internal/assets/alicat-root.cer、alicat-codesign.cer；installer 目录含 setup.exe、payload.zip、alicat.ico）；仍未包含代码签名 |
+
+### 验证
+
+- debug 冒烟：`powershell -NoProfile -ExecutionPolicy Bypass -File rust\packaging\build-release.ps1 -Profile debug -SkipBuild -OutputDir rust\target\stage-test2` → rc=0；输出“已打包 payload：5 个文件 → …\payload.zip”；staged 文件：`payload.zip 54474106`、`AlicatFlowConsole\AlicatFlowConsole.exe 79977984`、`AlicatFlowConsole-uninstall.exe 68805632`、`config.example.json 3843`、`_internal\assets\alicat-codesign.cer 1157`、`alicat-root.cer 1139`、`installer\setup.exe 69396480`、`installer\payload.zip`、`installer\alicat.ico 49710`；zipfile 列名：`['AlicatFlowConsole-uninstall.exe', 'AlicatFlowConsole.exe', '_internal/assets/alicat-codesign.cer', '_internal/assets/alicat-root.cer', 'config.example.json']`；清理 `rust\target\stage-test2`（Test-Path False）
+- 未运行真实安装（证书登记仍只在真实/非 dry-run 安装时触发；需当窗授权）；未做 Authenticode 代码签名与 setup.exe 图标嵌入；release profile 未重跑（脚本改动与 profile 无关；上一段已实测 release 暂存 rc=0）
+
+### 已知差异与限制（P5c 第十六段）
+
+1. `alicat-root.cer` / `alicat-codesign.cer` 是仓库 `assets` 中已有证书文件（来自旧版工作树），未重新签发/校验；真实安装登记证书会改动系统证书存储（用户/机器信任根），必须获得授权。
+2. `alicat.ico` 仅复制到 installer 目录作资源备份，尚未嵌入 `setup.exe` / `uninstaller.exe` 的 PE 资源，也未用于签名。
+3. PowerShell 脚本仍无自动化测试（仅 debug 冒烟）；release 暂存本轮未重跑（上轮已 rc=0）。
 

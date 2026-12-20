@@ -37,10 +37,9 @@ wgpu 离屏渲染测试需串行（app bin 用 `--test-threads=1`；测试内部
 
     powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build-release.ps1 [-Profile release|debug] [-SkipBuild] [-OutputDir <dir>]
 
-脚本构建（或复用已有）二进制，将 `AlicatFlowConsole.exe`、`uninstaller.exe`（重命名为 `AlicatFlowConsole-uninstall.exe`）、`config.example.json` 放入 `<OutputDir>\AlicatFlowConsole\`，调用 `setup.exe --pack-payload` 生成 `payload.zip`，并把 `setup.exe` + `payload.zip` 放到 `<OutputDir>\installer\`。
-未包含：代码签名、图标资源、旧 Python 版式之外的额外数据文件（字体与品牌标已内嵌进二进制）。真实安装前请先 `--dry-side-effects` 验证。
+脚本构建（或复用已有）二进制，将 `AlicatFlowConsole.exe`、`uninstaller.exe`（重命名为 `AlicatFlowConsole-uninstall.exe`）、`config.example.json` 以及仓库 `assets\alicat-root.cer` / `alicat-codesign.cer`（放到 `_internal\assets\`）放入 `<OutputDir>\AlicatFlowConsole\`，调用 `setup.exe --pack-payload` 生成 `payload.zip`（5 个文件），并把 `setup.exe`、`payload.zip`、`assets\alicat.ico` 放到 `<OutputDir>\installer\`。
+未包含：Authenticode 代码签名、setup.exe/uninstaller.exe 的 ico 资源嵌入（ico 仅复制到 installer 目录）、旧 Python 版式之外的额外数据文件（字体与品牌标已内嵌进二进制）。真实安装（尤其会上链证书）前请先 `--dry-side-effects` 验证并在获授权后执行。
 
 ## 已知差距
 
 见 `../docs/rust-verify/STATUS.md` 与 `../docs/rust-verify/P6-CUTOVER.md`：真桌面/真机/真实安装/部署切换须用户当窗授权；部分 UI 细节（扫描对话框、工作表侧栏、提示条、流动/告警态卡片、网格多尺寸矩阵、日志拖拽等）与代码签名链未完成。
-
