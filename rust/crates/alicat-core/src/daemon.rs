@@ -553,7 +553,8 @@ pub fn main_loop(config: Option<&Path>, demo: bool, read_only: bool, port: u16, 
             Err(e) => { eprintln!("{e}"); return 1; }
         }
     } else {
-        Box::new(AlicatBus::new(cfg.clone(), None, read_only))
+        // Pick the bus by port protocol (bus_select): ModbusBus when every enabled-device port speaks modbus.
+        crate::bus_select::make_bus(cfg.clone(), read_only, None)
     };
     let mut daemon = IoDaemon::new(cfg, bus, "127.0.0.1", port, None, CLIENT_TIMEOUT_S,
         (poll_ms.max(20) as f64) / 1000.0, read_only);

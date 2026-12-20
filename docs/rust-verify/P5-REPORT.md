@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -316,36 +316,26 @@
 3. `CoreError::Protocol` 无独立错误码字段：`command` 失败仅文本含状态码（Python ModbusError.code 保留 status）；`RtuSerialTransport` 未接 raw_logger 原始帧日志（Python 传 raw_logger 给 transport）；没有 `raw_logger` 参数。
 4. `last_write_note` 的 `{:.4g}` 用自定义 `format_g4` 近似（常规范围内整数位+小数位截到 4 位有效数字并去尾零；极端量级用 `{:.3e}`），与 Python 格式在边界值上可能不同（已在测试覆盖 30 → “30”）。
 5. `command` 超时/忙轮询时序：使用 `Instant` + `tick`（默认 20ms，测试可调），未像 Python 那样每次轮询后都先 sleep（Python 先 sleep 再读；行为等价仅时序差异）；`Err(Protocol)` 文案与 Python 一致；`set_units` 在 Rust 的 FlowBus 返回 `Err`（Python 抛 ModbusError）。
-6. `tare_device` 固定先 sleep 500ms、之后每 500ms 轮询、15s 超时（与 Python 相同）；测试耗时约 0.5–1s；未在真实设备验证。
 
 ---
 
-## P5c（第十段）：ModbusBus 接线（bus_select → 直连引擎）与 --modbus-* CLI
+## P5c（第十一段）：alicatd 守护进程接入 bus_select（Modbus 守护路径）
 
 ### 改动
 
 | 文件 | 内容 |
 |---|---|
-| alicat-core/src/bus_select.rs（新增 ~70 行含测试） | 移植 bus_select.py：`uses_modbus(cfg)`（取所有启用设备引用的端口，非空且全部 protocol 忽略大小写等于 `modbus` 才为真）；`make_bus(cfg, read_only, raw_logger) -> Box<dyn FlowBus>`（真用 ModbusBus::new，否则 AlicatBus::new）；2 个单测（启用/禁用/混合/大小写/无端口/缺端口；make_bus 通过 `as_any_mut` downcast 验证选中 ModbusBus 且 read_only 透传、ascii 配置选中 AlicatBus） |
-| alicat-core/src/modbus_bus.rs | 新增 `pub fn read_registers(&mut self, device, address, count)`（供 --modbus-probe 读原始寄存器） |
-| alicat-core/src/lib.rs | 暴露 bus_select |
-| alicat-app/src/ui/state.rs | `connect_real` 回退直连时改用 `alicat_core::bus_select::make_bus(cfg.clone(), self.read_only, None)`（全 Modbus 端口配置走 ModbusBus，其余仍 AlicatBus）；守护进程不可用提示与 fallback 逻辑不变；use AlicatBus 保留删除/未用告警忽略 |
-| alicat-app/src/main.rs | 4 个 Modbus CLI 模式落地（替换原 not_yet 分支）：`modbus_probe_mode`（遍历端口：非 modbus 端口记 skipped “protocol is ascii”；modbus 端口 ModbusBus::new，slave 1..=26/unit A–Z 探针读 REG_FW_MAJOR 4 寄存器，成功行含 slave/unit/firmware “{major}v{minor:02}”，随后读 20 个读数（FloatPair→f32）、逐个读 REG_READING_INFO + 12*i 一个寄存器得 types（失败 readings_error/types_error）、读 setpoint_regs/status_regs（失败 status_error）；断开；输出 {app,mode:“modbus-probe”,time,config,ports}）；`modbus_setpoint_check_mode`（enabled 且端口 protocol=modbus 的设备：poll before→set_setpoint(before)→poll readback→|after-before|<0.05 verified；失败 error；退出码 0 任一 verified 否则 2）；`modbus_hold_check_mode`（poll before→hold_closed→poll held→cancel_hold→poll after，各记 {flow:numeric[3],setpoint:numeric[4],status}，ok true；退出码同）；`modbus_tare_check_mode`（poll before→tare_device→sleep 2s→poll after，numeric 各四舍五入 4 位，ok true；退出码同）；均用 emit_json 写 --output/默认日志目录并打印；`iso_now`/`modbus_config_label` 复用 |
-| alicat-app/tests/cli_tests.rs | 旧的 `unimplemented_modes_exit_2_with_message` 改为：`modbus_probe_cli_skips_ascii_ports_and_writes_json`（临时 ascii-only 配置 → --modbus-probe --output：退出 0，stdout 与文件 JSON 一致，ports[0].port_id=bus1、skipped=“protocol is ascii”）；`modbus_write_checks_report_no_modbus_devices_with_rc_2`（--modbus-setpoint-check：退出 2，devices 空） |
-| alicat-app/src/ui/snapshot_tests.rs | `control_port_bridge_executes_small_step_and_auto_zero` 末尾改为在 `server.stop()` 后直接对 bridge 调用 `control_port::handle_request(state)` 断言 connected=false（之前 stop 后再走已关闭的连接会偶发 ConnectionAborted 10053；本轮全量并行测试暴露后加固） |
+| alicat-core/src/daemon.rs | `main_loop` 非 demo 分支由 `Box::new(AlicatBus::new(cfg.clone(), None, read_only))` 改为 `crate::bus_select::make_bus(cfg.clone(), read_only, None)`：全部启用设备端口为 modbus 时守护进程使用 `ModbusBus`，否则仍用 AlicatBus；demo 分支仍为 SimulatorBus。窗口 `connect_real` 在 `daemon_ready` 时经 `DaemonEngine` 访问守护 → 现在守护侧也会按端口协议选 ModbusBus，Modbus 配置不再被守护进程强制走 ASCII |
+| docs/rust-verify/STATUS.md | 修正笔误 `expland_env_vars` → `expand_env_vars`；Modbus 条目更新（alicatd 已接 bus_select） |
 
 ### 验证
 
-- `cargo test --workspace` → **rc=0，167 passed**（app bin 24、cli tests 14：原 13 + modbus CLI 2 − 旧 unimplemented 1、core lib 51：原 49 + bus_select 2、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3 + installer 6 + wizard 2）
-- 新测试：bus_select 2 单测；cli 2 新测试（ascii-only 配置下 --modbus-probe 输出 skipped 行并可解析；--modbus-setpoint-check 无 modbus 设备退出 2）
-- 未运行真实串口 Modbus 设备测试（--modbus-probe/--modbus-tare-check/--modbus-hold-check 的真实写入/调零/保位 均需真机，需当窗授权；本轮只验证了不触碰串口的 ascii-only 路径）
+- `cargo test --workspace` → **rc=0，167 passed**（数量同上一段：app bin 24、cli tests 14、core lib 51、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3 + installer 6 + wizard 2）；现有 `--daemon` 进程集成测试（ascii/SimulatorBus 路径）继续通过
+- 未在真实 Modbus 串口/真机验证守护进程的 Modbus 路径（需当窗授权）；达因 `bus_select::make_bus` 已有 2 个单测（downcast 选择 ModbusBus/AlicatBus 与 read_only 透传）
 
-### 已知差异与限制（P5c 第十段）
+### 已知差异与限制（P5c 第十一段）
 
-1. **守护进程路径仍为 ASCII**：窗口 `connect_real` 在 `daemon_ready` 时走 `DaemonEngine`，alicatd 的 `main_loop` 仍用 AlicatBus（未按 bus_select 选 ModbusBus）；因此仅当 `io_daemon=false` 或守护不可用回退直连且全部启用端口为 modbus 时，窗口才实际使用 ModbusBus。需下一步在 daemon 中做同样的 bus_select 接线。
-2. **未真机验证**：--modbus-probe 的 io_daemon 真串口探测、--modbus-setpoint-check/--modbus-hold-check/--modbus-tare-check 的写入/调零/保位均未对真实设备执行（需用户当窗授权）；本轮测试只覆盖 ascii-only 配置（probe 跳过、写检查无设备退出 2）与内存从站/单元测试。
-3. **--modbus-probe 的探针 slave 地址**：按 Python 参考（DeviceConfig 未设 slave_address → ModbusBus::slave_address 返回 1）探测 slave 1；与 Python 一致但可能只命名单个从站（参考实现的已知行为，未改）。
-4. `modbus_setpoint_check` 的 readback 判定 `|after-before| < 0.05`、`modbus_tare_check` 的 sleep 2s 与四次舍入、`modbus_hold_check` 的 flow/setpoint/status 快照结构均按 bench_check.py 逐条对应；--output 写文件与打印用 `emit_json`（写文件失败不报错，沿用现有 helper）。
-5. 退出码：probe 恒 0（同 Python）；其余三个任一设备成功（verified/ok）为 0，否则 2；配置加载失败为 1；异常文本与 Python 的 `str(exc)` 等价（CoreError Display）。
-6. `bus_select::make_bus` 的 raw_logger 只传给 AlicatBus（ModbusBus 尚未支持原始帧日志，沿用第九段限制）。
+1. 守护进程 `main_loop` 不传 `raw_logger`（与 Python daemon 侧一致尚无原始帧日志；ModbusBus 本身也尚无 raw logger）。
+2. 守护 `--daemon` 的 Modbus 行为仅在代码路径上接通，未有自动化测试直接驱动（缺真实串口/可注入开关的守护入口）；真机 Modbus 轮询/写入仍需后续授权验证。
+3. 其余 Modbus 限制沿用第九/十段（InfoRead 序列号放 control、CoreError 无状态码、format_g4 近似、status 1 busy 轮询时序、无真机验证）。
 

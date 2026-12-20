@@ -23,7 +23,7 @@
 | B3 | 设定值方言：text 明文 vs counts 刻度自动识别、各自命令格式与回读 | `protocol.py`、`bus.py`、`engine.py` | `test_counts_setpoint`、test_core、`test_write_verification` | `core::protocol/engine` / P1–P2 | 待移植 |
 | B4 | 单位换算与显示（SCCM/SLPM、PSIA/kPa、°C、m/s）、精度/小数位、量程条、单位写入 `sets` | `units.py`、`physics.py`、`protocol.py` | `test_units`、`test_units_write`、`test_unit_scale`、`test_pressure_units`、`test_velocity_units`、`test_precision` | `core::units/physics` / P1 | 已移植（P1；单位换算/精度/物理量/velocity_mps；量程条 UI 在 P4） |
 | B5 | 气体表 127 条 + `gas_register_for_firmware`（GP07→46，否则 125）、气体名读写 | `gases.py`、`bus.py`、`models.py` | test_gas_identity、`test_gas_register` | `core::gases` / P1 | 已移植（P1；气体寄存器读取与 bus.set_gas 已移植，引擎调用在 P2） |
-| B6 | Modbus 总线/寄存器（R4 已定不启用；默认关闭、仅保留只读诊断） | `modbus.py`、`modbus_bus.py` | `test_modbus`、`test_modbus_bus` | `core::modbus` / P5（低优先） | 部分（P5c 第一/九/十段：modbus.rs 协议层 + modbus_bus.rs ModbusBus 实现 FlowBus + bus_select.rs（uses_modbus/make_bus）用于窗口 connect_real 直连回退 + --modbus-probe/--modbus-setpoint-check/--modbus-hold-check/--modbus-tare-check CLI 按 bench_check.py 实现；2 bus_select 单测 + 6 内存从站单测 + 2 CLI ascii-only 测试；alicatd 守护路径仍为 AlicatBus、真实 Modbus 设备/写入未测（需当窗授权）） |
+| B6 | Modbus 总线/寄存器（R4 已定不启用；默认关闭、仅保留只读诊断） | `modbus.py`、`modbus_bus.py` | `test_modbus`、`test_modbus_bus` | `core::modbus` / P5（低优先） | 部分（P5c 第一/九/十段：modbus.rs 协议层 + modbus_bus.rs ModbusBus 实现 FlowBus + bus_select.rs（uses_modbus/make_bus）用于窗口 connect_real 直连回退 + --modbus-probe/--modbus-setpoint-check/--modbus-hold-check/--modbus-tare-check CLI 按 bench_check.py 实现；2 bus_select 单测 + 6 内存从站单测 + 2 CLI ascii-only 测试；P5c 第十一段：alicatd main_loop 也改用 bus_select（守护路径支持 ModbusBus）；真实 Modbus 设备/写入未测（需当窗授权）） |
 
 ## C. 发现、扫描与应用
 
