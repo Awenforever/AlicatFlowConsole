@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -591,4 +591,32 @@
 - 已查看 `ui_card_tracking.png`：CH4 卡片琥珀“异常”徽标 + 底部条“疑似供气异常：实际仅 35% 设定值 · 流量偏差 1.1%（±2% 内）”；C2H4 卡片底部条“波动 ±2.2%FS · 需填管径 · 标况不一致 84.2% · 实际/标况 实测 1.000 ≠ 推算 6.336”；N2 无条；Air 为“需填管径 · 标况不一致 …”；底部状态条上方仍有“已应用 101.325kPa · N2 3:1 (富甲烷) · #1” toast
 - Pillow 像素核对：`card_alarm.png` 红条 #FEECEC 18869 px、琥珀 #FEF3E2 12677 px（告警条仍在，`freeze_poll` 测试清空跟踪器后正常）；`card_tracking.png` 琥珀 23782 px、红 0 px
 - 过程：首次把测试跑成后台任务时宿主内存仅剩约 0.5–0.7 GB（vmware 虚拟机占用），rustc 编译等待约 20 分钟；内存回升后任务自行完成（rc=0）；测试通过，快照已刷新
+
+
+---
+
+## P5c（第二十三段）：卡片状态着墨——侧轨/读数/设定值随状态变色（_flow_visual / set_tone_ink）
+
+### 改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-app/src/ui/main_view.rs | ① 新增公开纯函数 `dim_color(c, amount) -> Color32`（移植 theme.py `dim_color`：sRGB→HSV，S×(1−amount·0.55)、V×(1−amount·0.28)，再转回 sRGB 四舍五入）；② 新增 `FlowVisual { color, af, sf, label, perfect, alarm }` 与 `flow_visual(actual, setpoint, full_scale, tolerance_pct, device_color)`（移植 device_card.py `_flow_visual`）：无数据（actual/setpoint 为 None 或 full_scale≤0）→灰 #98A2B3 “无数据”；`af=|actual|/fs` clamp 0..1、`sf=setpoint/fs` clamp 0..1；`band=max(|setpoint|·tol/100, fs·0.005)`、`wide=max(|setpoint|·max(8,tol·2)/100, fs·0.02)`；`actual>full_scale`→红 #C0322F “超出满量程”（alarm）；`|actual−setpoint|≤band`→设备色 “完美”；≤wide→`dim_color(设备色, 0.42)` “有偏差”；否则→红 “告警”；③ 列表卡片 `paint_device_card`：在顶部先算 `cstate`→`tone`（在线时取 status_tone，离线为空）与 `rail_color`（离线 #CBD5E1；在线 error→#C0322F、warn→#B54708、其余设备色）——侧轨改画 rail_color（对应 `set_tone_ink` + `CardBorder._paint_link_bar`）；在线读数用 `flow_visual(...).color` 作字色；设定值字色 `sp_ink`：error→#C0322F、warn→#B54708、muted→#98A2B3、其余 INK（对应 SetpointEditor 的 tone ink）；右侧迷你条线/圆点颜色同步改为 `fv.color`（几何不变） |
+| alicat-app/src/ui/snapshot_tests.rs | 新增 `flow_visual_colours_and_snapshot`：`dim_color` 对设备调色板前 4 色与 Python 参考值逐一相等（#2F6FED→(80,124,209) #507CD1、#149A6A→(45,136,103) #2D8867、#E58A2B→(202,140,76) #CA8C4C、#8B5CF6→(144,113,217) #9071D9）；无数据三种情形→灰/0/0/“无数据”；470/475→设备色“完美”且 af=0.94、sf=0.95；455/475→dim 色“有偏差”；300/475→红“告警”；501/500（fs 500）→红“超出满量程”、af=1.0；小设定值 3/1→“完美”（误差 2≤band 2.5）、4/1→“有偏差”（3>2.5 且 ≤wide 10）；随后在 demo 快照上构造 4 种出流状态（300/475 告警；450/475 有偏差；525/500 超满量程；300/300 完美）→ `freeze_poll` 渲染 1400×860 → `ui_card_flow_visual.png`（已复制 docs/rust-verify/ui/card_flow_visual.png） |
+| docs/rust-verify/ui/*.png | 主窗口与卡片快照刷新（`card_alarm.png` 现在带红色读数/红色侧轨与琥珀色 C2H4 读数、设定值；`card_flowing.png` 出流读数在容差带内仍为设备色）；新增 `card_flow_visual.png` |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，185 passed**（app bin 31：原 30 + flow visual 1；core lib 61、cli tests 14、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3 + installer 7 + wizard 2）
+- 已查看 `ui_card_flow_visual.png`：CH4 300/475 → 读数红色、设定值红色、侧轨红色、红底告警条“流量偏差 36.8%（超出 ±2%）”与红底“告警”徽标；C2H4 450/475 → 读数变为暗绿（dim #2D8867）、设定值琥珀、侧轨琥珀、徽标“异常”与琥珀条“流量偏差 5.3%（超出 ±2%）”；N2 525/500 → 读数红色“525.000”、设定值红色、徽标“异常”；Air 300/300 → 读数紫色（设备色）无徽标
+- Pillow 像素核对：`card_flow_visual.png` 红 (192,50,47) 2067 px（其中侧轨 472 px）、琥珀 (181,71,8) 1124 px（侧轨 944 px）、暗绿 (45,136,103) 755 px、紫 (139,92,246) 1220 px（侧轨 422 px）；`card_alarm.png` 红侧轨 944 px、琥珀侧轨 472 px、暗绿 755 px、紫 1220 px、橙 (229,138,43) 733 px；`card_flowing.png` 无红/琥珀侧轨（四色侧轨蓝/绿/橙/紫各约 1100–1280 px，读数在容差带内为设备色）
+- 说明：`flow_visual` 的“alarm”与状态 tone 是两套判定（Python 同）：N2 超满量程时读数为红但状态 tone 仍为 warn（5% 漂移）→ 侧轨/徽标/底部条为琥珀，读数红色
+
+### 已知差异与限制（P5c 第二十三段）
+
+1. 右侧迷你条只用 `fv.color` 着色（红/暗/设备色/灰），仍是原 Rust 的两点水平线几何；Python 的 `FlowBar` 为 4px 高全量程填充条 + 设定值游标 + 完美态脉冲动画 + “完美/有偏差/告警/超出满量程”文字状态——这些未移植。
+2. 侧轨几何未改（Rust：`left+5..9`、上下各让 8px；Python：x 1.4 宽 3.2、上下 9px）；离线灰 `CBD5E1` 已对齐；“重连中”脉冲（alpha 振荡）未做。
+3. 列表卡片没有状态圆点（Python 的 `self.state` 在列表布局中 `setVisible(False)`，本段确认后不画）；`gas_note` 气泡未做；卡片编辑态高亮环（CardBorder progress 环）未做。
+4. 网格态（`paint_device_grid_tile`）未改为 state ink/flow visual 着色（保持原样）。
+5. 颜色仅在离屏快照以像素核对；未真实桌面观察。
 

@@ -41,6 +41,51 @@ pub struct MainView {
     pub toast: Option<ToastState>,
 }
 
+/// Port of theme.py dim_color: desaturate (s × (1 − amount·0.55)) and darken (v × (1 − amount·0.28)) in HSV.
+pub fn dim_color(c: Color32, amount: f32) -> Color32 {
+    let (r, g, b) = (c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let v = max;
+    let d = max - min;
+    let s = if max <= 0.0 { 0.0 } else { d / max };
+    let mut h = if d <= 0.0 { 0.0 } else if max == r { ((g - b) / d).rem_euclid(6.0) } else if max == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+    if h < 0.0 { h += 6.0; }
+    let h6 = h; // 0..6
+    let s2 = (s * (1.0 - amount * 0.55)).clamp(0.0, 1.0);
+    let v2 = (v * (1.0 - amount * 0.28)).clamp(0.0, 1.0);
+    let sector = h6.floor();
+    let f = h6 - sector;
+    let p = v2 * (1.0 - s2);
+    let q = v2 * (1.0 - s2 * f);
+    let t = v2 * (1.0 - s2 * (1.0 - f));
+    let (rr, gg, bb) = match (sector as i32).rem_euclid(6) {
+        0 => (v2, t, p), 1 => (q, v2, p), 2 => (p, v2, t), 3 => (p, q, v2), 4 => (t, p, v2), _ => (v2, p, q),
+    };
+    Color32::from_rgb((rr * 255.0).round() as u8, (gg * 255.0).round() as u8, (bb * 255.0).round() as u8)
+}
+
+/// Colour and position of the reading against its set-point (port of device_card._flow_visual).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlowVisual { pub color: Color32, pub af: f32, pub sf: f32, pub label: &'static str, pub perfect: bool, pub alarm: bool }
+
+/// Perfect -> device colour; deviating -> dimmed device colour; alarm / over range -> red; no data -> grey.
+pub fn flow_visual(actual: Option<f64>, setpoint: Option<f64>, full_scale: f64, tolerance_pct: f64, device_color: Color32) -> FlowVisual {
+    let gray = Color32::from_rgb(0x98, 0xA2, 0xB3);
+    let red = Color32::from_rgb(0xC0, 0x32, 0x2F);
+    let (Some(actual), Some(setpoint)) = (actual, setpoint) else { return FlowVisual { color: gray, af: 0.0, sf: 0.0, label: "无数据", perfect: false, alarm: false } };
+    if full_scale <= 0.0 { return FlowVisual { color: gray, af: 0.0, sf: 0.0, label: "无数据", perfect: false, alarm: false } };
+    let af = (actual / full_scale).clamp(0.0, 1.0) as f32;
+    let sf = (setpoint / full_scale).clamp(0.0, 1.0) as f32;
+    let error = (actual - setpoint).abs();
+    let band = (setpoint.abs() * tolerance_pct / 100.0).max(full_scale * 0.005);
+    let wide = (setpoint.abs() * (tolerance_pct * 2.0).max(8.0) / 100.0).max(full_scale * 0.02);
+    if actual > full_scale { return FlowVisual { color: red, af, sf, label: "超出满量程", perfect: false, alarm: true }; }
+    if error <= band { return FlowVisual { color: device_color, af, sf, label: "完美", perfect: true, alarm: false }; }
+    if error <= wide { return FlowVisual { color: dim_color(device_color, 0.42), af, sf, label: "有偏差", perfect: false, alarm: false }; }
+    FlowVisual { color: red, af, sf, label: "告警", perfect: false, alarm: true }
+}
+
 /// Tone of the list card's reserved bottom strip.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum StripTone { Info, Warn, Error }
@@ -1287,16 +1332,20 @@ impl MainView {
         let device = self.state.cfg.devices.iter().find(|d| d.id == snap.device_id);
         let device_index = self.state.cfg.devices.iter().position(|d| d.id == snap.device_id).unwrap_or(si);
         let color = theme::device_color(device_index);
+        let online = snap.online;
+        let cstate = device.map(|d| card_view_state(snap, d, &self.card_inputs_for(d)));
+        // state ink (device_card.set_tone_ink): a red alarm must not sit beside a green identity rail
+        let tone = if online { cstate.as_ref().map(|s| s.status_tone).unwrap_or("ok") } else { "" };
+        let rail_color = if !online { Color32::from_rgb(0xCB, 0xD5, 0xE1) }
+            else { match tone { "error" => Color32::from_rgb(0xC0, 0x32, 0x2F), "warn" => Color32::from_rgb(0xB5, 0x47, 0x08), _ => color } };
         let cp = ui.painter_at(cr.intersect(clip));
         widgets::rounded(&cp, cr, 10, SURFACE, Some(CARD_LINE));
-        // coloured side bar
+        // side bar: follows the state ink when online (grey when offline, like CardBorder._paint_link_bar)
         let bar = Rect::from_min_max(pos2(cr.left() + 5.0, cr.top() + 8.0), pos2(cr.left() + 9.0, cr.bottom() - 8.0));
-        cp.rect_filled(bar, CornerRadius::same(2), color);
+        cp.rect_filled(bar, CornerRadius::same(2), rail_color);
         let gas = if snap.gas.is_empty() { device.map(|d| d.gas.clone()).unwrap_or_default() } else { snap.gas.clone() };
         let name = if gas.is_empty() { device.map(|d| d.label.clone()).unwrap_or_default() } else { gas.clone() };
         let right = cr.right();
-        let online = snap.online;
-        let cstate = device.map(|d| card_view_state(snap, d, &self.card_inputs_for(d)));
         // glyph + name
         let glyph_y = cr.top() + 28.0;
         widgets::device_glyph(&cp, Rect::from_min_size(pos2(cr.left() + 19.0, glyph_y - 9.0), vec2(18.0, 18.0)), &name, color);
@@ -1386,8 +1435,12 @@ impl MainView {
         let decimals = device.map(|d| d.decimals.max(0) as usize).unwrap_or(3).min(3);
         let actual = fmt_num(snap.mass_flow, decimals);
         let setpoint = fmt_num(snap.setpoint, decimals);
+        // reading colour: device colour when on target, dimmed when deviating, red when alarming
+        // (device_card._flow_visual); the set-point follows the card tone (set_tone_ink on the editor)
+        let fv = flow_visual(snap.mass_flow, snap.setpoint, device.map(|d| d.full_scale).unwrap_or(0.0), alicat_core::view_state::DEFAULT_TOLERANCE_PCT, color);
+        let sp_ink = match tone { "error" => Color32::from_rgb(0xC0, 0x32, 0x2F), "warn" => Color32::from_rgb(0xB5, 0x47, 0x08), "muted" => Color32::from_rgb(0x98, 0xA2, 0xB3), _ => INK };
         let af = theme::semibold(17.0);
-        widgets::text(&cp, pos2(cr.left() + 23.0, v_y), Align2::LEFT_CENTER, &actual, af.clone(), color);
+        widgets::text(&cp, pos2(cr.left() + 23.0, v_y), Align2::LEFT_CENTER, &actual, af.clone(), fv.color);
         let aw = widgets::text_width(ui, &actual, &af);
         widgets::text(&cp, pos2(cr.left() + 23.0 + aw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
         // the set-point column moves right when a long actual value + unit would reach into it
@@ -1395,7 +1448,7 @@ impl MainView {
         let set_x = cr.left() + 110.0_f32.max(23.0 + aw + 4.0 + unit_w + 14.0);
         widgets::text(&cp, pos2(set_x, l_y), Align2::LEFT_CENTER, "设定流量", lf.clone(), MUTED);
         let sf = theme::semibold(13.5);
-        widgets::text(&cp, pos2(set_x, v_y + 1.0), Align2::LEFT_CENTER, &setpoint, sf.clone(), INK);
+        widgets::text(&cp, pos2(set_x, v_y + 1.0), Align2::LEFT_CENTER, &setpoint, sf.clone(), sp_ink);
         let sw = widgets::text_width(ui, &setpoint, &sf);
         widgets::text(&cp, pos2(set_x + sw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
         // gauge ticks + flow bar (hidden on narrow cards where they would collide with values)
@@ -1407,8 +1460,8 @@ impl MainView {
             widgets::text(&cp, pos2(tx, cr.top() + 82.5), Align2::LEFT_CENTER, "-0.02", tiny, SUBTLE);
             let bar_y = cr.top() + 66.5;
             let bx0 = right - 294.0; let bx1 = right - 17.0;
-            cp.line_segment([pos2(bx0, bar_y), pos2(bx1, bar_y)], Stroke::new(2.0, color));
-            cp.circle_filled(pos2(bx0, bar_y), 3.0, color);
+            cp.line_segment([pos2(bx0, bar_y), pos2(bx1, bar_y)], Stroke::new(2.0, fv.color));
+            cp.circle_filled(pos2(bx0, bar_y), 3.0, fv.color);
         }
         // reserved bottom strip (only on cards that grew for it): the derived physics line of a
         // flowing meter — blue pill when consistent, amber pill when the ratio disagrees.

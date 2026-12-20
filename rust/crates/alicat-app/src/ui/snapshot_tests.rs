@@ -792,3 +792,59 @@ fn card_tracking_feeds_settle_supply_and_recent() {
     let path = render_sized(view, "ui_card_tracking.png", (1400.0, 860.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
 }
+
+
+#[test]
+fn flow_visual_colours_and_snapshot() {
+    use crate::ui::main_view::{dim_color, flow_visual};
+    use egui::Color32;
+    let blue = Color32::from_rgb(0x2F, 0x6F, 0xED);
+    let green = Color32::from_rgb(0x14, 0x9A, 0x6A);
+    let amber = Color32::from_rgb(0xE5, 0x8A, 0x2B);
+    let purple = Color32::from_rgb(0x8B, 0x5C, 0xF6);
+    let red = Color32::from_rgb(0xC0, 0x32, 0x2F);
+    let gray = Color32::from_rgb(0x98, 0xA2, 0xB3);
+    // dim_color reproduces theme.py dim_color(amount=0.42) for the device palette
+    assert_eq!(dim_color(blue, 0.42), Color32::from_rgb(80, 124, 209));
+    assert_eq!(dim_color(green, 0.42), Color32::from_rgb(45, 136, 103));
+    assert_eq!(dim_color(amber, 0.42), Color32::from_rgb(202, 140, 76));
+    assert_eq!(dim_color(purple, 0.42), Color32::from_rgb(144, 113, 217));
+    // no data -> grey
+    let v = flow_visual(None, Some(100.0), 500.0, 2.0, blue);
+    assert_eq!((v.color, v.af, v.sf, v.label, v.perfect, v.alarm), (gray, 0.0, 0.0, "无数据", false, false));
+    assert_eq!(flow_visual(Some(10.0), None, 500.0, 2.0, blue).color, gray);
+    assert_eq!(flow_visual(Some(10.0), Some(10.0), 0.0, 2.0, blue).color, gray);
+    // perfect: 470 vs 475 -> error 5 <= band max(9.5, 2.5) -> device colour
+    let v = flow_visual(Some(470.0), Some(475.0), 500.0, 2.0, blue);
+    assert_eq!((v.color, v.label, v.perfect, v.alarm), (blue, "完美", true, false));
+    assert!((v.af - 0.94).abs() < 1e-6 && (v.sf - 0.95).abs() < 1e-6);
+    // deviating: 455 vs 475 -> error 20 > band 9.5, <= wide max(38, 10) -> dimmed device colour
+    let v = flow_visual(Some(455.0), Some(475.0), 500.0, 2.0, blue);
+    assert_eq!((v.color, v.label, v.perfect, v.alarm), (dim_color(blue, 0.42), "有偏差", false, false));
+    // alarm: 300 vs 475 -> error 175 > wide -> red
+    let v = flow_visual(Some(300.0), Some(475.0), 500.0, 2.0, blue);
+    assert_eq!((v.color, v.label, v.perfect, v.alarm), (red, "告警", false, true));
+    // over full scale -> red even when close to the set-point
+    let v = flow_visual(Some(501.0), Some(500.0), 500.0, 2.0, blue);
+    assert_eq!((v.color, v.label, v.alarm, v.af), (red, "超出满量程", true, 1.0));
+    // small set-point: the band is at least 0.5 % of full scale (2.5 SCCM on a 500 SCCM meter)
+    assert_eq!(flow_visual(Some(3.0), Some(1.0), 500.0, 2.0, blue).label, "完美", "error 2.0 <= band 2.5");
+    assert_eq!(flow_visual(Some(4.0), Some(1.0), 500.0, 2.0, blue).label, "有偏差", "error 3.0 > 2.5 and <= wide 10");
+    // the card states behind the ink: alarm -> error, drifting -> warn
+    let cfg = demo_config();
+    let mut state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.poll_now();
+    let mk = |i: usize, actual: f64, setpoint: f64| { let mut s = state.snapshots[i].clone(); s.online = true; s.mass_flow = Some(actual); s.setpoint = Some(setpoint); s.volumetric_flow = Some(actual); s.status.clear(); s.error.clear(); s };
+    // snapshot: perfect / deviating / alarm / over-range cards
+    let s0 = mk(0, 300.0, 475.0); // alarm -> red reading, red rail
+    let s1 = mk(1, 450.0, 475.0); // drift -> dimmed device colour, amber rail
+    let s2 = mk(2, 525.0, 500.0); // above full scale -> red "超出满量程"
+    let s3 = mk(3, 300.0, 300.0); // perfect -> device colour
+    let mut view = MainView::new(state);
+    view.state.snapshots[0] = s0; view.state.snapshots[1] = s1; view.state.snapshots[2] = s2; view.state.snapshots[3] = s3;
+    view.state.card_settle.clear(); view.state.card_recent.clear(); view.state.supply_warnings.clear();
+    view.state.freeze_poll = true;
+    let path = render_sized(view, "ui_card_flow_visual.png", (1400.0, 860.0));
+    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+}
