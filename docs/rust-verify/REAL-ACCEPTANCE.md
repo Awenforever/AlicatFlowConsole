@@ -45,3 +45,13 @@
 - **最终状态**：ustc-mw 以修复后的构建完成机器级安装并**保留安装**（`C:\Program Files\Alicat Manifold Vision`，数据 `C:\ProgramData\AlicatFlowConsole`），安装 rc=0、2.3 s；steps：payload、data-pointer、desktop-shortcut、start-menu-shortcut、**certificate**、registry；warnings=[]；已安装 exe `--version` → 0.4.0，`--gas-catalogue` → count 127，`--self-test` rc=0（ok=true、online=4、apply_ok=true）；数据目录存在且含 config.json。旧 Python 部署未改动。
 - 临时目录 `C:\AlicatRig\_rust-accept`（安装包副本/配置副本/输出）在本轮记账后删除；证据已取回本仓库。
 - **未完成**：① 仪表级真机只读/写入验收（当前仪表无应答，需现场上电接线；用户已明确“禁止通气”，任何会通气的写入不在本轮授权内）；② 真实桌面（GUI）在 ustc-mw 的目视验收（本轮未启动窗口）；③ 旧 Python 部署的替换/切换（未做，P6 实际切换仍待授权）。
+
+## 5. 真实桌面（GUI）验收：部分完成（2026-12-20 16:47–16:49）
+
+- **方法**：使用 `windows-real-desktop-control` 技能，把 payload 经 InteractiveToken 计划任务投递到 ustc-mw 的会话 1（`session1-run.ps1`；SSH shell 自报 `current shell: session=0 interactive=False`）。任务名 `dsh-session1-377d72a4`，完成后自动停止并注销（复核 `dsh-session1-*` 任务 0 个）。
+- **第一次 payload（`--demo`）**：`payload session=1 interactive=True`；启动已安装 exe（pid 26696，args `--demo`）；13 s 后 `alive=True mainWindowTitle=[AlicatFlowConsole] responding=True wsMB=352 cpu=1.1`；`enum-windows` 在会话 1 列出该窗口（`Windows Class` / `AlicatFlowConsole`）；`drive-and-shot.ps1 -WindowTitle Alicat -WindowOnly` 报告窗口 `hwnd=29238672 title=AlicatFlowConsole x=182 y=182 w=1400 h=860`，同时 `locked=true`；整屏抓取得到的是 **Windows 锁屏画面**（时钟/天气卡片），不是应用画面 → **控制台会话当前锁屏，屏幕级目视与真实鼠标/键盘交互验收被阻塞**（技能明确不尝试解锁；需操作员本人解锁会话）。随后 `CloseMainWindow()` 优雅退出（`closed gracefully`）。
+- **第二次 payload（`--demo --screenshot … --screenshot-delay 3000`）**：应用在会话 1 真实创建窗口，3 s 后由自身窗口抓帧写出 `app-shot-demo.png`（208,340 B，1400×860）并自行退出（`alive=False`）。
+- **已查看应用自抓帧**（`docs/rust-verify/real-acceptance/ustc-mw-app-shot-demo.png`）：完整 Rust UI 正常渲染——标题栏 `Alicat Manifold Vision v0.4.0` 与 macOS 风格三圆点；工具栏（打开 Excel / 重新加载 / 扫描设备 / 全局设置 / 诊断 / 演示模式（激活态）/ 只读模式 / 帮助 / 关于）；左侧“实验工况表”空态（“尚未导入 Excel / 点击‘打开 Excel’选择文件”）；右侧“MFC 设备监控 4/4 在线”与 4 张 demo 卡片（CH4 Unit A · MC-L-500 · 500 SCCM；C2H4 Unit B；N2 Unit C；Air Unit D · MFC 2 SLPM），各卡有实测/设定流量、24.0 °C、101.3 kPa、图标与量程条；左下“运行日志”过滤 chips（全部 6 / 工况 0 / 信息 6 / 告警 0 / 错误 0）与 6 条日志（16:48:24 演示模式：模拟器已启动；A–D 设定值方言自动识别为 明文；已连接 4/4 台设备。）；底部状态条（尚未加载工况、实验时钟 00:00:00、当前工况 —、实验 0s · 平均 —、上次下发 —、首尾差 —、轮询 50 ms、内存 94 MB）。
+- **证据文件**：`docs/rust-verify/real-acceptance/ustc-mw-app-shot-demo.png`（应用真实窗口自抓帧）、`gui-shot-demo.json`（drive-and-shot 报告：window rect、locked=true、屏幕 1920×1080 ×2）、`gui-payload.log`。锁屏抓屏不含应用画面，未纳入仓库。
+- **待做**：桌面解锁后的**屏幕级**目视验收与真实鼠标/键盘交互（打开 Excel 文件对话框、切换网格/列表、悬停、切只读、关闭重开单实例等）；真实串口配置下的窗口显示（当前仪表无应答）。
+- **清理**：ustc-mw 临时目录 `C:\AlicatRig\_rust-accept` 已删除（含 gui 脚本、抓屏、截图）；无残留计划任务；无 Alicat 进程；机器级安装保留。

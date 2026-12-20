@@ -1,0 +1,15 @@
+﻿16:47:00 payload session=1 interactive=True user=wmw
+16:47:00 started pid=26696 args=--demo
+16:47:13 alive=True mainWindowTitle=[AlicatFlowConsole] responding=True wsMB=352 cpu=1.1
+16:47:13 enum-after: session=1 interactive=True pid process w h x y cls title --- ------- - - - - --- ----- 7668 explorer 3840 1080 0 0 Progman Program Manager 20160 TextInputHost 1920 1080 0 0 Windows.UI.Core.CoreWindow Windows 输入体验 8664 msedge 1936 1048 1912 -8 Chrome_WidgetWin_1 中国科学技术大学 和另外 25 个页面 - 王梦文 - Microsoft? Edge 19176 FoxitPDFEditor 1936 1048 1912 -8 classFoxitPhantom Experimental investigation of the flame extinction processes of nonpremixed methane flames inside an air coflow dilu... 30344 ApplicationFrameHost 1936 1048 1912 -8 ApplicationFrameWindow 设置 54680 SystemSettings 1920 1032 0 8 Windows.UI.
+16:47:18 drive: png: C:\AlicatRig\_rust-accept\gui\shot-demo.png (1766665 bytes, 1400x860, lit=100% uniform=0.8%) report: C:\AlicatRig\_rust-accept\gui\shot-demo.json marker: C:\AlicatRig\_rust-accept\gui\drive.marker 
+16:47:18 png bytes=1766665
+16:47:21 closed gracefully
+16:47:21 done
+16:48:23 payload session=1 interactive=True user=wmw
+16:48:24 started pid=80308 args=--demo --screenshot C:\AlicatRig\_rust-accept\gui\app-shot-demo.png --screenshot-delay 3000
+16:48:39 alive=False (exited)
+16:48:39 enum-after: session=1 interactive=True pid process w h x y cls title --- ------- - - - - --- ----- 7668 explorer 3840 1080 0 0 Progman Program Manager 20160 TextInputHost 1920 1080 0 0 Windows.UI.Core.CoreWindow Windows 输入体验 19176 FoxitPDFEditor 1936 1048 1912 -8 classFoxitPhantom Experimental investigation of the flame extinction processes of nonpremixed methane flames inside an air coflow dilu... 30344 ApplicationFrameHost 1936 1048 1912 -8 ApplicationFrameWindow 设置 8664 msedge 1936 1048 1912 -8 Chrome_WidgetWin_1 中国科学技术大学 和另外 25 个页面 - 王梦文 - Microsoft? Edge 75416 ChatGPT 1920 1032 1920 0 Chrome_WidgetWi
+16:48:40 drive: powershell.exe : no visible window title contains 'Alicat' 所在位置 C:\AlicatRig\_rust-accept\gui\gui-payload.ps1:29 字符: 13 + $drive = (& powershell -NoProfile -ExecutionPolicy Bypass -File (Jo ... + ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ + CategoryInfo : NotSpecified: (no visible wind...ntains 'Alicat':String) [], RemoteException + FullyQualifiedErrorId : NativeCommandError 所在位置 C:\AlicatRig\_rust-accept\gui\drive-and-shot.ps1:163 字符: 30 + ... nt -eq 0) { throw "no visible window title contains '$WindowTitle'" } ... + ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ + CategoryInfo : OperationStopped: (no visible wind...ntains 'Alicat':String) [], RuntimeException + Ful
+16:48:40 png missing
+16:48:40 done
