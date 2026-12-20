@@ -229,3 +229,39 @@ fn silent_cli_install_and_uninstall_report_json_with_dry_run_effects() {
     assert!(base.join("Local/AlicatFlowConsole-data").is_dir());
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn pack_payload_builds_a_zip_that_install_extracts() {
+    let base = tmp("pack");
+    let src = base.join("app");
+    std::fs::create_dir_all(src.join("_internal/assets")).unwrap();
+    std::fs::write(src.join("AlicatFlowConsole.exe"), b"MZfake").unwrap();
+    std::fs::write(src.join("_internal/runtime.txt"), b"stub runtime").unwrap();
+    std::fs::write(src.join("_internal/assets/alicat-root.cer"), b"root cert").unwrap();
+    std::fs::write(src.join("_internal/assets/alicat-codesign.cer"), b"leaf cert").unwrap();
+    let zip_path = base.join("out/payload.zip");
+    let count = pack_payload(&src, &zip_path).unwrap();
+    assert_eq!(count, 4);
+    assert!(zip_path.exists() && std::fs::metadata(&zip_path).unwrap().len() > 100);
+    // the archive unpacks cleanly through install() and yields the shortcut/certificate steps
+    let scope = Scope::with_roots(ScopeKind::User, roots(&base));
+    let target = base.join("Program/Alicat Manifold Vision");
+    let plan = InstallPlan::new(scope).with_target(Some(target.clone()));
+    let mut effects = DryRun::default();
+    let result = install(&plan, &zip_path, &mut effects, &mut |_, _| {}).unwrap();
+    let steps: Vec<String> = result["steps"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+    assert!(steps.contains(&"payload".to_string()) && steps.contains(&"certificate".to_string()), "{steps:?}");
+    assert_eq!(std::fs::read_to_string(target.join("_internal/runtime.txt")).unwrap(), "stub runtime");
+    assert_eq!(std::fs::read_to_string(target.join("AlicatFlowConsole.exe")).unwrap(), "MZfake");
+    // empty or missing source directories are refused
+    let empty = base.join("empty"); std::fs::create_dir_all(&empty).unwrap();
+    assert!(pack_payload(&empty, &base.join("empty.zip")).unwrap_err().contains("源目录为空"));
+    assert!(pack_payload(&base.join("missing"), &base.join("missing.zip")).is_err());
+    // CLI: setup --pack-payload <src> --output <zip>
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_setup")).args(["--pack-payload", src.to_str().unwrap(), "--output", zip_path.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("4 个文件"));
+    let missing_out = std::process::Command::new(env!("CARGO_BIN_EXE_setup")).args(["--pack-payload", src.to_str().unwrap()]).output().unwrap();
+    assert_eq!(missing_out.status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(&base);
+}

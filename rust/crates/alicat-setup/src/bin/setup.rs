@@ -25,6 +25,8 @@ struct Args {
     #[arg(long)] dry_side_effects: bool,
     /// Explicit payload archive (cargo run / tests).
     #[arg(long)] payload: Option<PathBuf>,
+    /// Pack a finished application tree into payload.zip instead of installing.
+    #[arg(long)] pack_payload: Option<PathBuf>,
 }
 
 fn parse_scope(value: Option<&str>) -> Result<ScopeKind, String> {
@@ -48,6 +50,13 @@ fn main() {
 }
 
 fn run(args: &Args, effects: &mut dyn SideEffects) -> i32 {
+    if let Some(source) = &args.pack_payload {
+        if args.output.is_empty() { eprintln!("请用 --output 指定 payload.zip 路径"); return 2; }
+        return match installer::pack_payload(source, std::path::Path::new(&args.output)) {
+            Ok(n) => { println!("已打包 payload：{n} 个文件 → {}", args.output); 0 }
+            Err(e) => { eprintln!("打包失败：{e}"); 1 }
+        };
+    }
     if args.uninstall {
         let scope_kind = match parse_scope(args.scope.as_deref()) { Ok(k) => k, Err(e) => { eprintln!("{e}"); return 2; } };
         if args.dir.is_empty() {

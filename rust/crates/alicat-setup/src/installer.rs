@@ -492,6 +492,42 @@ pub fn schedule_self_delete(install_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Build payload.zip from a finished application tree (Rust side of tools/build_installer.py's
+/// build_payload step): every regular file under source_dir is stored with a relative path using
+/// forward slashes, deflated with maximum compression. Returns the number of files packed.
+pub fn pack_payload(source_dir: &Path, output_zip: &Path) -> Result<usize, String> {
+    if !source_dir.is_dir() { return Err(format!("源目录不存在：{}", source_dir.display())); }
+    if let Some(parent) = output_zip.parent() { if !parent.as_os_str().is_empty() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; } }
+    let file = fs::File::create(output_zip).map_err(|e| format!("无法创建 {}：{e}", output_zip.display()))?;
+    let mut zip = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .compression_level(Some(9))
+        .unix_permissions(0o755);
+    fn walk(dir: &Path, base: &Path, zip: &mut zip::ZipWriter<fs::File>, options: zip::write::SimpleFileOptions, count: &mut usize) -> Result<(), String> {
+        let mut entries: Vec<PathBuf> = fs::read_dir(dir).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for path in entries {
+            let rel = path.strip_prefix(base).map_err(|e| e.to_string())?;
+            if path.is_dir() {
+                walk(&path, base, zip, options, count)?;
+            } else if path.is_file() {
+                let name = rel.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect::<Vec<_>>().join("/");
+                let data = fs::read(&path).map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
+                zip.start_file(name, options).map_err(|e| e.to_string())?;
+                zip.write_all(&data).map_err(|e| e.to_string())?;
+                *count += 1;
+            }
+        }
+        Ok(())
+    }
+    let mut count = 0usize;
+    walk(source_dir, source_dir, &mut zip, options, &mut count)?;
+    if count == 0 { return Err(format!("源目录为空：{}", source_dir.display())); }
+    zip.finish().map_err(|e| format!("写入 payload.zip 失败：{e}"))?;
+    Ok(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

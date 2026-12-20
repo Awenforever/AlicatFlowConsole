@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -319,23 +319,28 @@
 
 ---
 
-## P5c（第十一段）：alicatd 守护进程接入 bus_select（Modbus 守护路径）
+
+---
+
+## P5c（第十二段）：payload.zip 打包辅助（installer::pack_payload + setup --pack-payload）
 
 ### 改动
 
 | 文件 | 内容 |
 |---|---|
-| alicat-core/src/daemon.rs | `main_loop` 非 demo 分支由 `Box::new(AlicatBus::new(cfg.clone(), None, read_only))` 改为 `crate::bus_select::make_bus(cfg.clone(), read_only, None)`：全部启用设备端口为 modbus 时守护进程使用 `ModbusBus`，否则仍用 AlicatBus；demo 分支仍为 SimulatorBus。窗口 `connect_real` 在 `daemon_ready` 时经 `DaemonEngine` 访问守护 → 现在守护侧也会按端口协议选 ModbusBus，Modbus 配置不再被守护进程强制走 ASCII |
-| docs/rust-verify/STATUS.md | 修正笔误 `expland_env_vars` → `expand_env_vars`；Modbus 条目更新（alicatd 已接 bus_select） |
+| alicat-setup/src/installer.rs | 新增 `pack_payload(source_dir, output_zip) -> Result<usize, String>`（对应 tools/build_installer.py 的 build_payload 步骤）：源目录须存在；递归遍历（每层条目按路径排序保证确定性）所有普通文件，以相对路径的正斜杠形式写入 zip（`SimpleFileOptions`：Deflate、压缩级别 9、unix_permissions 0755），返回打包文件数；空目录→Err“源目录为空：…”；不存在→Err“源目录不存在：…”；自动创建输出父目录；`zip.finish()` 报错透传 |
+| alicat-setup/src/bin/setup.rs | 新参数 `--pack-payload <源目录>`（与现有 `--output <zip>` 配合，`--output` 为空时提示并退出 2）；命中时调用 `installer::pack_payload`，成功打印“已打包 payload：{n} 个文件 → {路径}”退出 0，失败 stderr+1（不进入安装/卸载流程） |
+| alicat-setup/tests/installer_tests.rs | 新增 `pack_payload_builds_a_zip_that_install_extracts`：临时目录（exe + _internal/runtime.txt + _internal/assets/alicat-root.cer、alicat-codesign.cer）→ `pack_payload` 返回 4 且 zip >100 字节 → 经 `install` 解压到目标并成功生成 payload/certificate 步骤、解压内容与源一致 → 空目录/缺失目录报错 → CLI `setup --pack-payload <src> --output <zip>` 退出 0 且 stdout 含“4 个文件”→ 无 `--output` 时退出 2 |
 
 ### 验证
 
-- `cargo test --workspace` → **rc=0，167 passed**（数量同上一段：app bin 24、cli tests 14、core lib 51、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3 + installer 6 + wizard 2）；现有 `--daemon` 进程集成测试（ascii/SimulatorBus 路径）继续通过
-- 未在真实 Modbus 串口/真机验证守护进程的 Modbus 路径（需当窗授权）；达因 `bus_select::make_bus` 已有 2 个单测（downcast 选择 ModbusBus/AlicatBus 与 read_only 透传）
+- `cargo test -p alicat-setup` → lib 3 + installer_tests **7**（新增 1）+ wizard_tests 2 全部通过
+- `cargo test --workspace` → **rc=0，168 passed**（app bin 24、cli tests 14、core lib 51、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3 + installer 7 + wizard 2）
 
-### 已知差异与限制（P5c 第十一段）
+### 已知差异与限制（P5c 第十二段）
 
-1. 守护进程 `main_loop` 不传 `raw_logger`（与 Python daemon 侧一致尚无原始帧日志；ModbusBus 本身也尚无 raw logger）。
-2. 守护 `--daemon` 的 Modbus 行为仅在代码路径上接通，未有自动化测试直接驱动（缺真实串口/可注入开关的守护入口）；真机 Modbus 轮询/写入仍需后续授权验证。
-3. 其余 Modbus 限制沿用第九/十段（InfoRead 序列号放 control、CoreError 无状态码、format_g4 近似、status 1 busy 轮询时序、无真机验证）。
+1. 只实现了 payload.zip 的“打包源目录”辅助；Python `tools/build_installer.py` 用 PyInstaller 生成 `AlicatFlowConsole-uninstall.exe` 与 `setup.exe` 的完整构建/嵌入流程（含 `--console` 调试版、`VERSION.txt`、`installer-assets/alicat.ico、`alicat-root.cer` 与 `alicat-codesign.cer` 签名证书）未移植；Rust 版尚未形成“一键产出 setup.exe/uninstaller.exe”的发布构建脚本。
+2. 不保留空目录条目（只打包普通文件）；符号链接未特殊处理（按普通文件读取）；ZIP 内时间戳由 zip crate 默认值决定（未固定，可复现性未验证）。
+3. `--pack-payload` 复用 setup 二进制作为工具入口（非安装器 GUI 行为）；不会在校验源目录是否包含 `AlicatFlowConsole.exe` / 卸载器 / 证书，缺少内容时打包仍成功（由安装阶段表现）。
+4. 打包后的 payload.zip 仍需手工放到 setup.exe 同目录（`payload_zip()` 查找 exe 旁 payload.zip / dist/payload.zip / ../../payload.zip / ../../dist/payload.zip）；真实安装未执行。
 
