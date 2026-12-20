@@ -1703,3 +1703,107 @@ fn daemon_degraded_glyph_blinks_every_650ms_like_python() {
     daemon.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn flow_gauge_particles_window_and_arc_follow_python() {
+    use crate::ui::flow_gauge::*;
+    // --- colour helpers (theme.mix_with_white / QColor.darker / _arc_tone_at) ---
+    let base = egui::Color32::from_rgb(0x2F, 0x6F, 0xED);
+    assert_eq!(mix_with_white(base, 0.55), egui::Color32::from_rgb(0xA1, 0xBE, 0xF7), "#2F6FED mixed 55 % toward white");
+    assert_eq!(arc_tone_at(base, 0.0), mix_with_white(base, 0.55));
+    assert_eq!(arc_tone_at(base, 0.5), base);
+    assert_eq!(arc_tone_at(base, 1.0), darker(base, 158.0));
+    let d = darker(base, 158.0);
+    let (h0, s0, v0) = rgb_to_hsv(base);
+    let (h1, s1, v1) = rgb_to_hsv(d);
+    assert!((h0 - h1).abs() < 0.01 && (s0 - s1).abs() < 0.02, "hue/saturation kept");
+    assert!((v1 - v0 * 100.0 / 158.0).abs() < 0.02, "value scaled by 100/158: {v0} -> {v1}");
+    // --- reading format (_fmt_flow): 3 decimals below 1, 2 below 10, 1 above ---
+    assert_eq!(fmt_flow(None), "—");
+    assert_eq!(fmt_flow(Some(0.0)), "0.000");
+    assert_eq!(fmt_flow(Some(0.5)), "0.500");
+    assert_eq!(fmt_flow(Some(9.5)), "9.50");
+    assert_eq!(fmt_flow(Some(45.24)), "45.2");
+    assert_eq!(fmt_flow(Some(196.6998)), "196.7");
+    // --- observation window (_observation_window) ---
+    let mut half: Option<f64> = None;
+    assert_eq!(observation_window(&[], Some(0.0), Some(0.0), 500.0, &mut half), (-10.0, 10.0), "±2 % FS baseline");
+    assert_eq!(half, Some(10.0));
+    let mut half: Option<f64> = None;
+    assert_eq!(observation_window(&[], Some(100.0), Some(100.0), 500.0, &mut half), (90.0, 110.0), "band centred on the setpoint");
+    assert_eq!(half, Some(10.0));
+    // the reading never leaves the dial: opens instantly to 1.35x the distance
+    let (lo, hi) = observation_window(&[], Some(300.0), Some(100.0), 500.0, &mut half);
+    assert!((lo - (-170.0)).abs() < 1e-6 && (hi - 370.0).abs() < 1e-6, "need = 200*1.35 = 270 -> {lo}..{hi}");
+    // ... and the zoom cap yields to that hard rule; closing is eased 25 % per poll
+    let (lo2, hi2) = observation_window(&[], Some(100.0), Some(100.0), 500.0, &mut half);
+    assert!((half.unwrap() - (270.0 + (10.0 - 270.0) * 0.25)).abs() < 1e-6, "eased closing: {lo2}..{hi2}");
+    // four or more of the last six samples spreading wide the band: spread*2
+    let recent = vec![Some(90.0), Some(110.0), Some(90.0), Some(110.0), None, None];
+    let mut half2: Option<f64> = Some(10.0);
+    let (lo3, hi3) = observation_window(&recent, Some(100.0), Some(100.0), 500.0, &mut half2);
+    assert!((hi3 - lo3) == 40.0, "spread 10 -> half 20: {lo3}..{hi3}");
+    // --- particle bursts (_advance_particles) ---
+    let mut g = FlowGauge::new();
+    g.set_values(Some(50.0), Some(50.0), 500.0, 2.0, "sccm", base, None);
+    assert!(g.perfect, "50 vs 50 is locked on target");
+    for _ in 0..7 { g.tick(); } // 7 * 0.04 = 0.28 s -> one burst
+    assert_eq!(g.particles.len(), 3, "burst 1 = 1 + (1*5) % 3 = 3 grains");
+    // the burst is aged in the same tick it is released: age 0.04 (Python _advance_particles)
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    for (p, (seed, life, head, band)) in g.particles.iter().zip([(17u32, 4.06, 0.245, 1i32), (24, 4.17, 0.38, 1), (31, 3.88, 0.11, 1)]) {
+        assert_eq!((p.seed, p.band), (seed, band), "seed/band of the burst grain");
+        assert!(near(p.age, 0.04), "age {}", p.age);
+        assert!(near(p.life, life), "life {} vs {life}", p.life);
+        assert!(near(p.head, head), "head {} vs {head}", p.head);
+    }
+    assert!((g.phase - 7.0 * 0.16).abs() < 1e-6, "phase +0.16 rad per tick");
+    // a loop that is no longer locked on target drops its grains
+    g.set_values(Some(50.0), Some(80.0), 500.0, 2.0, "sccm", base, None);
+    assert!(g.particles.is_empty(), "deviation clears the grains");
+    // alert tone colours: error red, warn amber, otherwise the _flow_visual colour
+    g.set_alert_tone("error"); assert_eq!(g.tone_color(), ALARM_COLOR);
+    g.set_alert_tone("warn"); assert_eq!(g.tone_color(), WARN_COLOR);
+    g.set_alert_tone(""); assert_eq!(g.tone_color(), g.color);
+    // --- easing: 22 % of the remaining distance per paint ---
+    let mut g = FlowGauge::new();
+    g.set_values(Some(100.0), Some(100.0), 500.0, 2.0, "sccm", base, Some((90.0, 110.0)));
+    assert!(g.ease());
+    assert!((g.af - 0.11).abs() < 1e-6 && (g.sf - 0.11).abs() < 1e-6, "first ease step 22 % of 0.5");
+    for _ in 0..60 { g.ease(); }
+    assert!((g.af - 0.5).abs() < 1e-6 && (g.sf - 0.5).abs() < 1e-6, "converges on the middle graduation");
+    // --- rendered: a locked-on tile shows the gradient arc, the reading and grains ---
+    let cfg = demo_config();
+    let mut state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.poll_now();
+    state.view_mode = crate::ui::state::ViewMode::Grid;
+    state.freeze_poll = true;
+    // CH4: setpoint 100 sccm held at 100 sccm -> perfect. Others idle at 0.
+    if let Some(s) = state.snapshots.iter_mut().find(|s| s.device_id == "ch4_main") {
+        s.online = true; s.setpoint = Some(100.0); s.mass_flow = Some(100.0); s.volumetric_flow = Some(100.0); s.status.clear(); s.error.clear();
+    }
+    state.card_settle.clear(); state.card_recent.clear(); state.supply_warnings.clear();
+    let mut view = MainView::new(state);
+    let ctx = egui::Context::default();
+    for i in 0..48 { view.sync_gauges(&ctx); if i < 47 { std::thread::sleep(std::time::Duration::from_millis(41)); } }
+    let g = view.gauges.get("ch4_main").expect("gauge state for ch4_main");
+    assert!(g.perfect && g.alert_tone.is_empty(), "locked-on flow runs the particle timer");
+    assert!((g.af - 0.5).abs() < 0.01 && (g.sf - 0.5).abs() < 0.01, "arc fills half the dial (0.5): af={} sf={}", g.af, g.sf);
+    assert!(!g.particles.is_empty(), "grains are alive after ~2 s: {}", g.particles.len());
+    assert_eq!(g.window, (90.0, 110.0), "±2 % FS band around the 100 sccm setpoint");
+    let path = render_sized(view, "ui_flow_gauge_flowing.png", (1400.0, 860.0));
+    let img = image::open(&path).unwrap().to_rgba8();
+    let (w, h) = img.dimensions();
+    // the second tile column starts right of the panel's mid-point; scan the CH4 tile (first column, top row)
+    let mut pale = 0; let mut blue = 0;
+    for y in 200..410 { for x in 925..1100 {
+        if x >= w || y >= h { continue; }
+        let p = img.get_pixel(x, y);
+        let (r, gch, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
+        if (r - 0xA1).abs() <= 14 && (gch - 0xBE).abs() <= 14 && (b - 0xF7).abs() <= 14 { pale += 1; }
+        if (r - 0x2F).abs() <= 16 && (gch - 0x6F).abs() <= 16 && (b - 0xED).abs() <= 16 { blue += 1; }
+    } }
+    assert!(pale > 30, "pale left end of the gradient arc is painted: {pale} px");
+    assert!(blue > 30, "full device colour at the arc's target (middle) is painted: {blue} px");
+}

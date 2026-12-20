@@ -1,4 +1,5 @@
 pub mod dialogs;
+pub mod flow_gauge;
 pub mod fonts;
 pub mod main_view;
 pub mod scan_dialog;

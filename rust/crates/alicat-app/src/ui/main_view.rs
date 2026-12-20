@@ -49,6 +49,12 @@ pub struct MainView {
     pub(crate) blink_link: Option<crate::ui::state::LinkState>,
     /// Test hook: pins the degraded-blink phase (milliseconds since entering degraded).
     pub(crate) blink_override_ms: Option<u64>,
+    /// Grid-tile observation dials (port of device_card.FlowGauge), keyed by device id.
+    pub gauges: std::collections::BTreeMap<String, crate::ui::flow_gauge::FlowGauge>,
+    /// Observation-window half width per device (port of DeviceCard._window_half).
+    pub gauge_window_half: std::collections::BTreeMap<String, f64>,
+    /// Last time the 40 ms dial ticks were applied.
+    gauge_tick_at: Option<std::time::Instant>,
 }
 
 /// Painted geometry of the main regions of the window.
@@ -280,7 +286,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), last_layout: MainLayout::default(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), last_layout: MainLayout::default(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -510,6 +516,7 @@ impl MainView {
             }
             self.splash_until = None;
         }
+        self.sync_gauges(&ctx);
         let rect = ui.max_rect();
         let p = ui.painter_at(rect);
         p.rect_filled(rect, CornerRadius::ZERO, BG);
@@ -767,6 +774,52 @@ impl MainView {
 
     /// Test hook: run the shut-all action exactly as the button would.
     pub(crate) fn shut_all_for_test(&mut self) { self.shut_all(); }
+
+    /// One frame of the grid-tile observation dials (port of device_card.FlowGauge's set_values /
+    /// paintEvent easing / 40 ms QTimer): refresh inputs, move the drawn fractions 22 % toward the
+    /// window-relative targets, tick phase + particles for the elapsed 40 ms steps and ask for
+    /// another frame in 40 ms while any dial is animating.
+    pub(crate) fn sync_gauges(&mut self, ctx: &egui::Context) {
+        let now = std::time::Instant::now();
+        let ticks = match self.gauge_tick_at {
+            Some(t) => ((now.duration_since(t).as_secs_f64() / crate::ui::flow_gauge::TICK_SECONDS).floor().clamp(0.0, 25.0)) as usize,
+            None => 0,
+        };
+        self.gauge_tick_at = Some(now);
+        // tile width from the last painted devices panel (tile = (cards width - gap) / 2, like paint_devices)
+        let panel_w = self.last_layout.devices.width();
+        let tile_w = if panel_w > 0.0 { ((panel_w - 32.0 - 10.0) / 2.0).floor() } else { 300.0 };
+        let scale = (tile_w / 300.0).clamp(0.8, 2.6);
+        let tol = self.state.cfg.ui_gauge_tolerance_pct;
+        let mut any_active = false;
+        for si in 0..self.state.snapshots.len() {
+            let snap = self.state.snapshots[si].clone();
+            let Some(device_index) = self.state.cfg.devices.iter().position(|d| d.id == snap.device_id) else { continue; };
+            let device = self.state.cfg.devices[device_index].clone();
+            let cstate = card_view_state(&snap, &device, &self.card_inputs_for(&device));
+            let tone: &str = if snap.online { cstate.status_tone } else { "" };
+            let limit = if device.full_scale > 0.0 { device.full_scale } else { device.max_setpoint };
+            let full = limit.max(1e-9);
+            let mut half = self.gauge_window_half.get(&snap.device_id).copied();
+            let window = {
+                let recent = self.state.recent_actuals.get(&snap.device_id).map(|v| v.as_slice()).unwrap_or(&[]);
+                crate::ui::flow_gauge::observation_window(recent, snap.mass_flow, snap.setpoint, full, &mut half)
+            };
+            if let Some(h) = half { self.gauge_window_half.insert(snap.device_id.clone(), h); }
+            let color = theme::device_color(device_index);
+            let unit_lower = device.unit.to_lowercase();
+            let g = self.gauges.entry(snap.device_id.clone()).or_insert_with(crate::ui::flow_gauge::FlowGauge::new);
+            g.set_scale(scale);
+            g.set_alert_tone(if tone == "warn" || tone == "error" { tone } else { "" });
+            g.set_values(snap.mass_flow, snap.setpoint, full, tol, &unit_lower, color, Some(window));
+            let moving = g.ease();
+            if g.timer_active(moving) {
+                for _ in 0..ticks { g.tick(); }
+                any_active = true;
+            }
+        }
+        if any_active { ctx.request_repaint_after(std::time::Duration::from_millis(40)); }
+    }
 
     /// The toolbar's 只读模式 button (port of main_window.set_read_only_mode): when switching
     /// read-only ON while the simulated rig is running, demo mode is left first — "Read-only
@@ -1442,28 +1495,20 @@ impl MainView {
             }
         }
 
-        // gauge
-        let gx = cr.left() + (cr.width() * 0.32).max(58.0);
-        let gy = top + 112.0;
-        let radius = (cr.width() * 0.21).clamp(34.0, 50.0);
-        let track_color = Color32::from_rgb(0xE7, 0xEC, 0xF3);
-        let track = arc_points(pos2(gx, gy), radius, 150.0, 390.0);
-        cp.add(egui::Shape::line(track.clone(), Stroke::new(7.0, track_color)));
-        cp.circle_filled(track[0], 3.5, track_color);
-        cp.circle_filled(*track.last().unwrap(), 3.5, track_color);
+        // observation dial: port of device_card.FlowGauge, painted from the state that sync_gauges()
+        // keeps per device (eased window fractions, 650.. wait: 40 ms phase ticks, grains, ripples).
+        // Geometry follows the reference layout: left of the 60*scale right slot (mini dial), below
+        // the set-point row and above the telemetry row; scale = tile width / 300.
+        let gscale = (cr.width() / 300.0).clamp(0.8, 2.6);
+        let slot_w = 60.0 * gscale;
+        let gauge_rect = Rect::from_min_max(
+            pos2(cr.left() + 10.0, cr.top() + 60.0),
+            pos2(cr.right() - 12.0 - slot_w - 4.0, cr.bottom() - 20.0),
+        );
+        if let Some(g) = self.gauges.get(&snap.device_id) { g.paint(ui, &cp, gauge_rect); }
         let limit = device.map(|d| if d.full_scale > 0.0 { d.full_scale } else { d.max_setpoint }).unwrap_or(0.0);
         let value = snap.mass_flow.unwrap_or(0.0);
         let frac = if limit > 0.0 { (value / limit).clamp(0.0, 1.0) } else { 0.0 };
-        let visual = if snap.online { frac.max(0.20) } else { 0.0 };
-        if visual > 0.0 {
-            let active = arc_points(pos2(gx, gy), radius, 150.0, 150.0 + 240.0 * visual as f32);
-            cp.add(egui::Shape::line(active.clone(), Stroke::new(7.0, gauge_color)));
-            cp.circle_filled(*active.last().unwrap(), 4.5, gauge_color);
-            cp.circle_filled(active[0], 3.5, gauge_color);
-        }
-        let value_text = if snap.online { fmt_num(snap.mass_flow, decimals) } else { "—".to_string() };
-        widgets::text(&cp, pos2(gx, gy - 6.0), Align2::CENTER_CENTER, &value_text, theme::semibold(26.0), gauge_color);
-        widgets::text(&cp, pos2(gx, gy + 20.0), Align2::CENTER_CENTER, &unit_lower, theme::regular(11.0), MUTED);
 
         // secondary mini dial (full scale)
         let mx = cr.left() + cr.width() * 0.80;

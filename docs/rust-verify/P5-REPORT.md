@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）**、**P5c 第三十二段（状态条源列 chips 与保持计时）**、**P5c 第三十三段（状态条标题与健康图标着色）**、**P5c 第三十四段（只读安全药丸与只读/演示互斥）**、**P5c 第三十五段（degraded 闪烁与四态图形精确几何）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）**、**P5c 第三十二段（状态条源列 chips 与保持计时）**、**P5c 第三十三段（状态条标题与健康图标着色）**、**P5c 第三十四段（只读安全药丸与只读/演示互斥）**、**P5c 第三十五段（degraded 闪烁与四态图形精确几何）**、**P5c 第三十六段（FlowGauge 观察窗表盘完整移植）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -981,4 +981,46 @@
 3. 闪烁定时依赖 egui 帧调度（`request_repaint_after`），窗口最小化/挂起时的相位由 `blink_start` 经过时间决定（与 QTimer 行为等价：都是 650 ms 相位，挂起恢复后可能跳过若干相位）。
 4. 测试用 `blink_override_ms` 钩子钉相位，避免离屏首帧初始化耗时超过 650 ms 导致相位不确定；实际路径（`blink_start` + `blink_link` 状态迁移重置）由代码路径覆盖（red 首帧测试不使用 override 以外的时间）。
 5. 其余同第三十三/三十四段（字体非逐像素；离开 demo 后 Rust Local 绿勾 vs Python daemon-down 红叉等状态机差异）。
+
+
+---
+
+## P5c（第三十六段）：网格卡片观察窗表盘 FlowGauge 完整移植（观察窗放大 / 渐变弧 / 粒子 / 锁定波纹 / 读数）
+
+### 基准（Python 3138d28 device_card.py FlowGauge 365–755 行；offscreen 实时探针 1400×860）
+
+- 探针（demo、载入工作表、`_set_view_mode("grid")`）：卡片 310×229；`gauge` 子控件几何 (卡左+10, 卡上+60, 224, 148)，`scale = 1.0333`（= 卡宽/300）、`dial_offset = -3`；状态 `af=sf=0.499`（缓动收敛后 0.5）、`window=(-10,10)`（`full*0.02`，围绕 setpoint 0）、`color=#2F6FED`、`perfect=True`、`unit='sccm'`。
+- 状态机：`_timer = QTimer(interval 40 ms)` → `_tick`：`phase = (phase + 0.16) % 2π`、`_advance_particles()`；`_sync_timer`：perfect 时运行，否则停止并清粒子；`set_values` 由 `_flow_visual` 得 `color/perfect/alarm`（不写 `af/sf`——它们由 paintEvent 做窗口相对缓动：`af += (target-af)*0.22`，当 `|target-af|<=0.0004` 时直接取 target）；timer 运行条件 = 正在缓动 或 (perfect 且无 alert_tone)。
+- 粒子（`_advance_particles`）：每次 tick `spawn_clock += 0.04`；≥0.28 s 时清零并 `spawn_serial += 1`，`burst = 1 + (serial*5)%3`；每粒 `seed=(serial*17+spot*7)%97`、`life=3.85+((seed*13)%40)/100`、`head=0.02+((serial*5+spot*3)%9)*0.045`、`band=((serial*2+spot*3)%3)-1`；随后所有粒子 `age += 0.04`，丢弃 `age >= life`；非 perfect / actual 为空 / |actual|<1e-9 时清空并 `spawn_clock=0`。
+- 绘制（`paintEvent`，w×h 控件盒）：`cx=w/2, cy=h*0.96+dial_offset, radius=min(w*0.46, h*0.88)`；`stroke=round((9 if w<250 else 10) * scale * (1+0.32*max(0,scale-1.35)))`；空槽 `rgba(185,198,216,89)` 上半圆 180°→0°（Qt 逆时针为正、屏幕 y 向下）；进度弧 `af>0.001` 时 180°→180°-af·180°，画刷 `_arc_brush` = `QLinearGradient(0,0,w,0)` 色标 0.0 `mix_with_white(base,0.55)`、0.5 base、1.0 `base.darker(158)`（注意参考里 `_arc_tone_at` 是死代码且公式与画刷不一致——不做数，颜色以 `_arc_brush` 为准）；`painter.setPen(QPen(brush, stroke, SolidLine, RoundCap))`。
+- 粒子绘制（`_paint_particles`）：`u=min(1,age/life)`；`ease=1-(1-u)^5.2`；`travel=head+(1-head)*ease`；`ang=π*(1-target·travel)`（target=`af`）；`size=stroke*(0.085+0.055*(seed%7)/7)`；`room=max(0, stroke/2-size-stroke*0.07-0.5)`；`r=radius+band*room`；`px=cos(ang)*r, py=-sin(ang)*r`；`wob=stroke*0.07*(1-u)^0.5`；`jx=wob*(sin(t*2.7+seed*0.61)*0.7+sin(t*6.1+seed*0.22)*0.3)`，`jy=wob*(cos(t*3.3+seed*0.43)*0.7+cos(t*7.9+seed*0.17)*0.3)`（t=phase）；`fade=0.55+0.45*sin(π*u)^0.45`；珠色 `base.darker(122)`，`alpha=120+90*fade`（`seed%3==0` 时 235 且先画内核 `base.darker(146)` alpha 190、半径 `size*0.72`）；否则外珠半径 `size`。
+- 指针与光环：`setpoint 存在且 full_scale>0` 时 `angle=radians(180-180*sf)`；线 `#475467` 宽 `0.9*scale` 从 `radius-10*scale` 到 `radius+4*scale`，端点实心点 `#344054` 半径 `1.7*scale`；`top_clear = p2.y > cy - radius*0.72` 时若 perfect：两圈扩散波纹（offset 0.0/spread 13.0 与 offset 0.5/spread 9.0）：`t=(cycle+offset)%1`、`ring_r=2+spread*t`、`alpha=int(120*(1-t)^2)`、颜色 device_color alpha、线宽 1.4；另有常亮光晕 device_color alpha 46 半径 4.4。
+- 文本：读数 `_fmt_flow(|actual|)`（<1 三位、<10 两位、否则一位小数；None → “—”），字号 `(21 if w<250 else 23)*scale` 粗体、颜色 `#C0322F`（负数）否则 `tone_color()`（alert error→#C0322F、warn→#B54708、否则 flow_visual 颜色）；负数时数字位置不动、在左侧预留槽右对齐画 “-”；数字中心 y = `unit_top - digits_h/2`（`unit_top = h - round(19*scale)`，`digits_h = round(30*scale)`）；单位字号 `(9.5 if w<250 else 10.5)*scale` 颜色 `#667085`，盒 `unit_top` 起高 `15*scale` 居中。
+- 观察窗（`DeviceCard._observation_window`）：`full=max(1e-9,full_scale)`；`centre=setpoint or actual or 0`；`half` 初值 `full*0.02`；`target=full*0.02`；取 `_recent_actuals` 最近 6 条中的非 None 值，若 ≥4 个则 `target=max(target, spread*2)`（spread 相对均值最大偏差）；`need=|actual-centre|*1.35`；`target=max(target, need)`；`target=min(target, max(full*0.30, need))`；`target>half` 立即取 target（打开瞬时），否则 `half += (target-half)*0.25`（关闭缓动）；返回 `(centre-half, centre+half)`。`_recent_actuals` 在每次 set_state 追加 `state.actual if online else None`，>60 条丢最旧 20 条。
+- `DeviceCard._update_grid`：`window = _observation_window(state)`，`gauge.set_values(actual, setpoint, full_scale, tolerance, unit, accent, window)`，`gauge.set_alert_tone(state.status_tone if in ("warn","error") else "")`，`set_scale(s)`（s = 卡尺度，宽 310 → 1.0333）、`dial_offset=-round(3*s)`。
+
+### 改动
+
+- **新增 `alicat-app/src/ui/flow_gauge.rs`**（约 340 行）：`FlowGauge`（actual/setpoint/full_scale/tolerance_pct/unit/device_color/color/af/sf/perfect/alarm/alert_tone/window/phase/particles/spawn_clock/spawn_serial/scale/dial_offset）、`Particle`、`set_scale`、`set_alert_tone`、`tone_color`、`set_values`（调 `main_view::flow_visual`）、`sync_timer`、`ease`、`timer_active`、`tick`、`advance_particles`、`paint`；以及纯函数 `mix_with_white`、`rgb_to_hsv`、`hsv_to_rgb`、`darker`（QColor.darker：HSV V×100/factor）、`arc_tone_at`（按 `_arc_brush` 三段渐变：pale→base→dark，按水平 across 取样）、`fmt_flow`、`observation_window`。弧线按 1.5° 分段逐段着色并以圆点补圆角端点（egui 描边单色）。
+- **`ui/state.rs`**：新增 `recent_actuals: BTreeMap<String, Vec<Option<f64>>>` 与 `record_recent_actuals()`（每次 poll 后追加 `online ? mass_flow : None`，>60 丢 20；tick 与 poll_now 均调用），`reset_card_tracking` 清空。
+- **`ui/main_view.rs`**：`MainView` 新增 `gauges: BTreeMap<String, FlowGauge>`、`gauge_window_half: BTreeMap<String, f64>`、`gauge_tick_at: Option<Instant>`；新增 `sync_gauges(&mut self, ctx)`（在 `paint` 的 splash 之后每帧调用）：按 snapshots 逐个设备计算 `window = observation_window(recent_actuals, mass_flow, setpoint, full, &mut half)`、`card_view_state` 得 tone → alert_tone（warn/error）、`set_scale(clamp(tile_w/300, 0.8, 2.6))`（tile_w 取 `last_layout.devices` 宽，同 paint_devices：`((w-32-10)/2).floor()`）、`set_values(..., cfg.ui_gauge_tolerance_pct, unit_lower, device_color, Some(window))`；`moving = g.ease()`；`timer_active(moving)` 时按经过的 40 ms 步数（上限 25）执行 `tick()`；有活动表盘时 `ctx.request_repaint_after(40ms)`。`paint_device_grid_tile`：删除旧的简化弧/数值/单位绘制，改为计算 `gauge_rect = (cr.left()+10, cr.top()+60) .. (cr.right()-12-60*gscale-4, cr.bottom()-20)` 并调用 `gauge.paint(ui, &cp, gauge_rect)`（右侧小表盘/全量程标签保留原实现）。
+- **`ui/snapshot_tests.rs`**：新增 `flow_gauge_particles_window_and_arc_follow_python`：颜色助手（`mix_with_white(#2F6FED,0.55)==#A1BEF7`、`arc_tone_at` 0/0.5/1 三色标、`darker(158)` 保持色相/饱和度且 V×100/158）；`fmt_flow` 边界（None/0.0/0.5/9.5/45.24/196.6998）；`observation_window`（±2%FS 基准、围绕 setpoint、读数离设定远时立即放大到 1.35×距离 270、随后 25% 缓动关闭到 205、4/6 样本 spread 10 → half 20）；粒子爆发（7 tick 后 3 粒：seed 17/24/31、band 1、life 4.06/4.17/3.88、head 0.245/0.38/0.11、age 0.04；phase=1.12）；偏离设定清粒子；alert_tone 颜色；缓动 22%（首步 0.11 → 收敛 0.5）；最后真实渲染：demo+工作表+Grid，CH4 设 100 sccm 实测 100 sccm → 48 次 `sync_gauges`（间隔 41 ms）后 `af=sf≈0.5`、`window=(90,110)`、粒子非空 → 渲染 `ui_flow_gauge_flowing.png`（1400×860），断言 CH4 磁贴区域出现浅色弧端 (#A1BEF7 ±14) >30 像素与全色弧中段 (#2F6FED ±16) >30 像素。
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，220 passed**（app bin 46 = 原 45 + 1；cli tests 14、core lib 77、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、self_delete 1、wizard 2；TEMP/TMP 指向工作区内）。
+- 已查看新渲染 `ui_main_demo_excel_grid.png`（1400×860）：四张网格卡片的表盘改为宽半圆观察窗弧（渐变填充到中点）、设定值指针位于弧顶中点、“0.000”大号读数 + “sccm”单位在弧内、右侧小表盘与全量程标签保留——与参考 `docs/rust-ref/main_demo_excel_grid.png` 的表盘外观一致（参考屏宽 310 卡片 229 高；Rust 卡 284×167，表盘半径按 `min(0.46w,0.88h)` 自适应）。
+- 已查看 `ui_flow_gauge_flowing.png` CH4 磁贴 3× 放大图：锁定态（100.0 sccm 对 100 sccm）半弧为浅→深渐变蓝、弧线上有若干粒子珠、指针在顶部中点、读数 “100.0” 蓝色、单位 “sccm”。
+- 刷新并提交的快照：`main_demo_excel_grid`、`grid_alarm`、`matrix/matrix_grid_*` 3 张（其余卡片/对话框快照因日志时间戳变化一并刷新）；新增 `flow_gauge_flowing.png`。
+
+### 已知差异与限制（P5c 第三十六段）
+
+1. **网格卡片布局尺寸**：Python 网格卡 310×229（1400×860 下），Rust 仍为 284×167 的既有固定设计（表盘 rect 由卡片几何推导：左 10、上 60、右留 12+60·scale+4 给小表盘、下留 20 给遥测行）。表盘 draw 逻辑按参考公式，但控件绘制高度比参考矮 → 弧半径更小、字号 `scale=284/300=0.9467`（参考 1.0333）。
+2. **字号单位**：参考 `QFont.setPointSizeF` 点值按 96 dpi ×4/3 换成像素（如读数 23pt → 30.7px），Rust 用内置中文半粗字体同像素值；宽度/基线由 egui 字体度量决定，非逐像素。
+3. **渐变弧实现**：egui 描边为单色，按 1.5° 分段用 `arc_tone_at` 逐段着色并以圆点补圆角/接缝；Qt 的线性渐变笔刷在曲率大处过渡略更平滑，肉眼近似。
+4. **画笔细节**：Qt `QPen(brush, stroke)` 的线帽/拐角为圆帽；Rust 用线段+端点圆点模拟。Qt 抗锯齿与 egui 抗锯齿在 1px 级珠粒上有细微差别。
+5. **颜色取整**：Python `round` 为银行家舍入、Rust `f32::round` 为四舍五入；`QColor.darker` 的 HSV 往返按公式用 f32 复算，个别颜色可能差 1/255。
+6. **参考死代码 `_arc_tone_at`**：其公式（0→base、0.5→pale、再跳回 base→dark）与 `_arc_brush` 画刷不一致且从未被调用；Rust 的 `arc_tone_at` 按实际画刷的三色标实现（pale→base→dark）。
+7. **测试钩子**：粒子/相位在单次离屏渲染中不会自行推进到稳态（首帧 wgpu 初始化耗时不确定），测试通过循环调用 `sync_gauges`（间隔 41 ms）驱动缓动与 tick 后渲染；真实运行时由 egui 帧 + `request_repaint_after(40ms)` 驱动。
+8. **未做的相邻项**：右侧 `MiniGauge`（全量程小表盘）仍是 Rust 既有简化实现（未做参考的窗口化/渐变色/隐藏指针等细节）；local 灰点、悬停态多尺寸矩阵、任务栏图标、Authenticode 签名/ico 嵌入同前。
 

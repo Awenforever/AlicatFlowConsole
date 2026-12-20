@@ -284,6 +284,9 @@ pub struct UiState {
     /// Per-device card runtime tracking (see update_card_tracking): settle phase, recent flow samples and the gas-supply monitor.
     pub card_settle: std::collections::BTreeMap<String, alicat_core::view_state::SettleTracker>,
     pub card_recent: std::collections::BTreeMap<String, Vec<Option<f64>>>,
+    /// One actual-flow sample per poll for the grid dial's observation window (port of
+    /// device_card._recent_actuals: None while offline; capped at 60, dropping the oldest 20).
+    pub recent_actuals: std::collections::BTreeMap<String, Vec<Option<f64>>>,
     card_sig: std::collections::BTreeMap<String, String>,
     pub supply_monitor: alicat_core::supply::SupplyMonitor,
     pub supply_warnings: std::collections::BTreeMap<String, alicat_core::supply::SupplyWarning>,
@@ -365,7 +368,7 @@ impl UiState {
             logs: Vec::new(), log_filter: LogFilter::All,
             filter_device: "全部设备".into(), filter_status: "全部状态".into(), filter_kind: "按设备类型".into(),
             search: String::new(), last_poll: None, freeze_poll: false,
-            card_settle: std::collections::BTreeMap::new(), card_recent: std::collections::BTreeMap::new(), card_sig: std::collections::BTreeMap::new(),
+            card_settle: std::collections::BTreeMap::new(), card_recent: std::collections::BTreeMap::new(), card_sig: std::collections::BTreeMap::new(), recent_actuals: std::collections::BTreeMap::new(),
             supply_monitor: alicat_core::supply::SupplyMonitor::new(4.0, 3.0), supply_warnings: std::collections::BTreeMap::new(), supply_log_seen: std::collections::BTreeMap::new(),
             poll_ms: 0.0, started: Instant::now(),
             connected_at: None, action_note: String::new(), last_apply: None, condition_applied_at: None, auto_step: false, demo_latency_s: 0.012,
@@ -713,7 +716,7 @@ impl UiState {
 
     /// Drop all per-device card runtime tracking (disconnect / mode change).
     pub fn reset_card_tracking(&mut self) {
-        self.card_settle.clear(); self.card_recent.clear(); self.card_sig.clear();
+        self.card_settle.clear(); self.card_recent.clear(); self.card_sig.clear(); self.recent_actuals.clear();
         self.supply_monitor.reset(None); self.supply_warnings.clear(); self.supply_log_seen.clear();
     }
 
@@ -722,6 +725,17 @@ impl UiState {
             None => "none".into(),
             Some(s) => format!("{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}", s.online, s.retry_count, s.mass_flow, s.setpoint,
                 s.volumetric_flow, s.pressure, s.temperature, s.error, s.unit_label, s.decimals, s.status, s.gas),
+        }
+    }
+
+    /// device_card.set_state's history line: every poll appends the actual reading (None while
+    /// offline) to the per-card list; beyond 60 entries the oldest 20 are dropped.
+    pub fn record_recent_actuals(&mut self) {
+        for snap in &self.snapshots {
+            let v = if snap.online { snap.mass_flow } else { None };
+            let list = self.recent_actuals.entry(snap.device_id.clone()).or_default();
+            list.push(v);
+            if list.len() > 60 { list.drain(..20); }
         }
     }
 
@@ -797,6 +811,7 @@ impl UiState {
             self.last_poll = Some(Instant::now());
             self.write_measurements();
             let now_s = self.started.elapsed().as_secs_f64();
+            self.record_recent_actuals();
             self.update_card_tracking(now_s);
         }
     }
@@ -823,6 +838,7 @@ impl UiState {
         self.write_measurements();
         self.drain_logs();
         let now_s = self.started.elapsed().as_secs_f64();
+        self.record_recent_actuals();
         self.update_card_tracking(now_s);
         self.sync_bridge();
     }
