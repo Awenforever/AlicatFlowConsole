@@ -891,21 +891,40 @@ fn scan_dialog_demo_table_snapshot_and_apply() {
     assert_eq!(cells[6], "0");
     assert_eq!(cells[7], "0");
     assert_eq!(cells[8], format!("{} 位", row0.decimals));
-    assert_eq!(cells[9], "10v05");
+    // firmware/control now come from the live session (the simulator reports "<unit> 10v05")
+    assert_eq!(cells[9], row0.firmware);
+    assert!(cells[9].ends_with("10v05"), "live firmware in the row: {}", cells[9]);
     assert_eq!(cells[10], "mass_flow");
-    assert_eq!(cells[11], "Alicat Scientific (simulated)");
-    assert_eq!(cells[12], "未连接");
-    // a second device carries status flags in the state column
-    let mut flagged = row0.clone(); flagged.connected = true; flagged.status = vec!["ADC".into(), "OPL".into()];
+    // the live demo session is merged into the scan result: rows show as connected (当前会话)
+    assert!(row0.connected && row0.selected, "a connected meter is listed as connected");
+    assert_eq!(cells[11], "Alicat Scientific (当前会话)");
+    assert_eq!(cells[12], "已连接");
+    assert!(view.scan.rows.iter().all(|r| r.connected && r.selected));
+    // a device carrying status flags shows them in the state column
+    let mut flagged = row0.clone(); flagged.status = vec!["ADC".into(), "OPL".into()];
     assert_eq!(row_cells(&flagged)[12], "已连接 · ADC, OPL");
     let path = render_sized(view, "ui_dialog_scan.png", (1120.0, 620.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 12_000);
+
+    // without a live session nothing is merged: plain scan rows, not connected
+    let cfg = demo_config();
+    let idle = UiState::new(cfg, "config.example.json".into(), true, false);
+    assert!(!idle.connected);
+    let mut view2 = MainView::dialog_only(idle, Dialog::Scan);
+    view2.open_scan_dialog();
+    assert_eq!(view2.scan.rows.len(), 4);
+    let c2 = row_cells(&view2.scan.rows[0]);
+    assert_eq!(c2[11], "Alicat Scientific (simulated)");
+    assert_eq!(c2[12], "未连接");
+    assert!(view2.scan.rows.iter().all(|r| !r.connected));
 
     // ---- applying: untick the last meter then apply -> 3 connected, unticked disabled & kept ----
     let cfg = demo_config();
     let mut state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
     state.config_path_override = Some(tmp.clone());
     let mut view = MainView::new(state);
+    assert!(view.state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    let loads_before = view.state.logs.iter().filter(|l| l.text.starts_with("已加载 ")).count();
     view.open_scan_dialog();
     assert_eq!(view.dialog, Dialog::Scan);
     assert_eq!(view.scan.rows.len(), 4);
@@ -931,6 +950,11 @@ fn scan_dialog_demo_table_snapshot_and_apply() {
     let t = view.toast.clone().expect("an apply raises a toast");
     assert_eq!(t.tone, "ok", "{}", t.text);
     assert!(!tmp.exists(), "demo changes are never persisted to disk");
+    // a changed topology reloads the loaded workbook with the new device set/mappings
+    let loads_after = view.state.logs.iter().filter(|l| l.text.starts_with("已加载 ")).count();
+    assert_eq!(loads_after, loads_before + 1, "workbook reloaded once after the topology changed");
+    assert!(view.state.logs.iter().any(|l| l.text.contains("扫描结果已应用：已按新的设备与列映射重新加载工作簿")));
+    assert_eq!(view.state.workbook.as_ref().map(|w| w.conditions.len()), Some(318));
 
     // ---- applying the very same wiring again: nothing changes, the healthy link is kept ----
     view.open_scan_dialog();
@@ -943,6 +967,8 @@ fn scan_dialog_demo_table_snapshot_and_apply() {
     assert!(view.state.logs.iter().any(|l| l.text.contains("设备与端口均未变化，保持现有连接不重连。")));
     assert!(view.state.connected);
     assert_eq!(view.state.snapshots.len(), 3);
+    let loads_final = view.state.logs.iter().filter(|l| l.text.starts_with("已加载 ")).count();
+    assert_eq!(loads_final, loads_after, "an unchanged wiring does not reload the workbook again");
 }
 
 #[test]

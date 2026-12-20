@@ -281,6 +281,11 @@ impl MainView {
     pub(crate) fn open_scan_dialog(&mut self) {
         self.dialog = Dialog::Scan;
         self.dialog_state.error = None;
+        // describe the live session without touching its transports (main_window._scan_context)
+        let live = self.state.connected && self.state.engine.is_some();
+        let (known, ports) = alicat_core::scan_apply::scan_context(&self.state.cfg, &self.state.snapshots, live);
+        self.scan.known_devices = known;
+        self.scan.connected_ports = ports;
         self.scan.start(&self.state.cfg, self.state.demo);
         if self.scan.running { self.state.push_log("INFO", "正在扫描串口与 Unit A–Z（只读，不写入设备）…".into()); }
     }
@@ -303,6 +308,13 @@ impl MainView {
         match self.state.apply_scan_result(devices) {
             Ok(out) => {
                 if out.selected == 0 { return; }
+                if !out.unchanged {
+                    // reload the workbook with the new device set/mappings (main_window: _reload_workbook_in_background)
+                    let wb = self.state.workbook_path.clone();
+                    if !wb.is_empty() {
+                        if self.state.load_workbook(&wb) { self.state.push_log("INFO", "扫描结果已应用：已按新的设备与列映射重新加载工作簿".into()); }
+                    }
+                }
                 if out.unchanged {
                     self.show_toast("设备未变化，已保持现有连接", "info", 2600);
                 } else if self.state.connected {

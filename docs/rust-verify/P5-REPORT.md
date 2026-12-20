@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -679,4 +679,32 @@
 3. 未实现 `_transient_spike`（单点尖峰检测与 1.4s 瞬态标记）、弧段渐变（pale→base→dark）与 `_arc_tone_at` 按位置着色；Rust 为单色 gauge_color。
 4. 徽标位置为近似（右对齐到齿轮图标右缘、top = glyph_y+8.5）；Python 以 `drag_handle` 或 `settings_btn` 底边 +2 定位并 `adjustSize`，尺寸随字体度量。离线方格没有 Python 的 gauge 空槽（离线时表盘仅灰色轨道，Rust 为不画弧段）。
 5. 网格态同样受 `build_card_state` 的 settle/recent/supply 输入驱动（与列表态共用 `MainView::card_inputs_for`），但未在实时流动/告警状态下用真实窗口观察；仅离屏快照（构造快照 + freeze_poll）与纯函数断言验证。
+
+
+---
+
+## P5c（第二十六段）：扫描对话框补全——合并当前会话设备、跳过已连接端口、应用后重载工作簿
+
+### 改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-core/src/scan_apply.rs | 新增 `scan_context(cfg, snapshots, connected) -> (Vec<DiscoveredDevice>, BTreeSet<String>)`（移植 main_window._scan_context）：未连接→空；对每个 `enabled` 设备——端口名取 `port.port`（空则 "DEMO"），记入 `connected_ports`；`DiscoveredDevice` 字段：`description`="当前连接 · 扫描期间保持连接"、`gas` 取快照非空的 gas 否则设备配置 gas、pressure/temperature/mass_flow/setpoint 取快照值、`status` 在线为空/离线 ["离线"]、firmware/control 取快照、`manufacturer`="Alicat Scientific (当前会话)"、decimals=设备 decimals、raw=""、`selected`/`connected`=snap.online；新增 `merge_known(&mut DiscoveryResult, known)`（移植 DeviceScanDialog._merge_known）：以 (port.trim().upper(), unit_id.trim().upper()) 匹配——结果中已有的行继承 `connected`（连接则 `selected=true`）、用 known 的非空 gas / 非 None 的 pressure·temperature·mass_flow·setpoint / 非空 firmware·control·manufacturer / ≠4 的 decimals 覆盖，known.raw 非空且当前 raw 为空时补上；结果中缺失的 known 设备追加到末尾；新增 2 单测：`scan_context_describes_the_live_session_without_touching_transports`（未连接空；仅 enabled 设备；COM3 与 DEMO 端口集合；在线快照字段逐一断言；离线设备 status ["离线"]、selected/connected false、gas 回退配置值）、`merge_known_marks_connected_rows_and_appends_missing_ones`（大小写/空白键匹配；连接行勾选并继承实时读数/固件/控制变量/厂商/decimals/raw；缺失设备追加；默认值 decimals=4 与空串不覆盖、已有 raw 保留） |
+| alicat-app/src/ui/scan_dialog.rs | `ScanState` 新增 `pub known_devices: Vec<DiscoveredDevice>`、`pub connected_ports: BTreeSet<String>`；`start` 真机路径把 `connected_ports` 作为 `skip_ports` 传给 `scan_ports_inner`（不探测当前会话占用的串口）；`finish` 在计算状态行/行列表之前若 `known_devices` 非空→`merge_known(&mut result, &self.known_devices)`（行数含合并进来的已连接设备，状态列“已连接”，型号/序列“Alicat Scientific (当前会话)”，已连接设备默认勾选） |
+| alicat-app/src/ui/main_view.rs | `open_scan_dialog`：用 `scan_context(&self.state.cfg, &self.state.snapshots, self.state.connected && self.state.engine.is_some())` 计算 `(known, ports)` 并写入 `self.scan.known_devices / connected_ports` 后再 `start`；`apply_scan_selection`：在 `apply_scan_result` 成功且 `!out.unchanged` 时，若 `state.workbook_path` 非空 → `state.load_workbook(&wb)`，成功则日志“扫描结果已应用：已按新的设备与列映射重新加载工作簿”（移植 Python `_reload_workbook_in_background`；未变化路径不重载） |
+| alicat-app/src/ui/snapshot_tests.rs | `scan_dialog_demo_table_snapshot_and_apply` 更新/扩充：已连接 demo 会话打开扫描→行合并为 `connected && selected`、cells[11]="Alicat Scientific (当前会话)"、cells[12]="已连接"、固件取实时快照（“A 10v05”等，断言 `cells[9]==row0.firmware` 且以 "10v05" 结尾）、控制 "mass_flow"；带 status 的行→"已连接 · ADC, OPL"；渲染 `ui_dialog_scan.png`（现为 4 行已连接，含“演示模式/重新扫描/已勾选 4/4”）；新增未连接情形：`UiState::new(cfg, …, true, false)` 不建模拟器 → `open_scan_dialog`：4 行、cells[11]="Alicat Scientific (simulated)"、cells[12]="未连接"、全部 `!connected`；应用流程测试：先 `load_workbook(实验工况表.xlsx)` 记录“已加载 ”日志条数 → 勾 0..3 应用 → 重连后新增一条“已加载 …”日志且出现“扫描结果已应用：已按新的设备与列映射重新加载工作簿”，`workbook.conditions.len()==318`；再次打开（3 台启用设备，全部合并为已连接）原样应用→“未变化”路径不再增加“已加载 ”条数 |
+| docs/rust-verify/ui/dialog_scan.png | 刷新：4 行均为“已连接”、型号/序列“Alicat Scientific (当…”（截断）、固件“A 10v05/B 10v05/C 10v05/D 10v05” |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，199 passed**（core lib 71：原 69 + 2；app bin 35、cli tests 14、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3 + installer 7 + wizard 2）
+- 已查看 `docs/rust-verify/ui/dialog_scan.png`（1120×620）：状态行“扫描完成：1 个串口，发现 4 台 Alicat”；4 行 DEMO 设备全部蓝勾；固件列“A 10v05 / B 10v05 / C 10v05 / D 10v05”、控制 “mass_flow”、型号/序列“Alicat Scientific (当…”、状态列“已连接”；底部“已勾选 4 / 4 台设备；…”与蓝色“应用连接”按钮
+
+### 已知差异与限制（P5c 第二十六段）
+
+1. 已连接端口跳过仅对真机路径生效（`skip_ports` 传入 `scan_ports_inner`）；demo 的 `scan_ports(cfg, true)` 返回所有启用设备（无端口探测），合并后同样显示为“已连接”。真机“扫描时跳过在用串口 + 合并列出”的行只由核心单测与线程桩覆盖，未在真机上实测。
+2. `scan_context` 的在线判定用 `snap.online`；实时会话中处于重连状态的设备会以“离线”合并行出现（同 Python `online = bool(snap and snap.online)`）。
+3. 应用后重载工作簿为同步调用（Python 为后台线程 `_reload_workbook_in_background`）；重载会重置 `selected_condition = Some(0)`（同 `load_workbook` 行为），重载失败时沿用 `load_workbook` 自身的 ERROR 日志（“加载 Excel 失败：…”），不覆盖扫描成功的 toast。
+4. 合并行与扫描行的 `description`/`port` 文本取自扫描结果（如“内置模拟器 · 无需串口”），不改成“当前连接 · 扫描期间保持连接”（仅当该设备在结果中缺失、由 known 追加时才显示该描述，同 Python）。
+5. 其余限制同 P5c 第二十四段（无 180ms 延迟自动扫描、无 known 设备列宽/行 tooltip 等）。
 

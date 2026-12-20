@@ -43,13 +43,17 @@ pub struct ScanState {
     pub scroll: f32,
     pub started: bool,
     pub pulse_started: Instant,
+    /// Live-session devices (main_window._scan_context): merged into every scan result so
+    /// connected meters show as connected and are kept while their ports are skipped.
+    pub known_devices: Vec<DiscoveredDevice>,
+    pub connected_ports: std::collections::BTreeSet<String>,
     shared: Option<Arc<Mutex<Shared>>>,
     cancel: Option<Arc<AtomicBool>>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 impl Default for ScanState {
     fn default() -> Self {
-        Self { running: false, progress: "准备扫描…".into(), result: None, rows: Vec::new(), selected: Vec::new(), error: None, scroll: 0.0, started: false, pulse_started: Instant::now(), shared: None, cancel: None, handle: None }
+        Self { running: false, progress: "准备扫描…".into(), result: None, rows: Vec::new(), selected: Vec::new(), error: None, scroll: 0.0, started: false, pulse_started: Instant::now(), known_devices: Vec::new(), connected_ports: std::collections::BTreeSet::new(), shared: None, cancel: None, handle: None }
     }
 }
 
@@ -72,9 +76,11 @@ impl ScanState {
             self.finish(result);
         } else {
             let cfg = cfg.clone();
+            // ports held by the live session are skipped: probing them would fight the running poller
+            let skip = self.connected_ports.clone();
             self.spawn_worker(move |h| {
                 let mut cb = |m: &str| h.report(m);
-                scan_ports_inner(&cfg, false, &mut cb, &|| h.cancelled(), None)
+                scan_ports_inner(&cfg, false, &mut cb, &|| h.cancelled(), if skip.is_empty() { None } else { Some(&skip) })
             });
         }
     }
@@ -124,8 +130,10 @@ impl ScanState {
         changed
     }
 
-    fn finish(&mut self, result: DiscoveryResult) {
+    fn finish(&mut self, mut result: DiscoveryResult) {
         self.running = false;
+        // devices of the live session ride along: connected rows stay ticked, skipped ones are listed
+        if !self.known_devices.is_empty() { alicat_core::scan_apply::merge_known(&mut result, &self.known_devices); }
         let cancelled = result.issues.iter().any(|i| i.contains("取消"));
         let base = if cancelled { "扫描已取消。".to_string() }
             else { format!("扫描完成：{} 个串口，发现 {} 台 Alicat", result.ports.len(), result.devices.len()) };

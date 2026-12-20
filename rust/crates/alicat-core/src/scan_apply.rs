@@ -173,6 +173,72 @@ pub fn apply_discovered(old_cfg: &AppConfig, discovered: &[DiscoveredDevice], de
     (cfg, selected)
 }
 
+/// Describe the live session without touching any serial transport (port of
+/// main_window._scan_context): one DiscoveredDevice per enabled configured device, plus the
+/// port names that must be skipped by a rescan because the live session holds them.
+/// Empty when nothing is connected.
+pub fn scan_context(cfg: &AppConfig, snapshots: &[crate::model::DeviceSnapshot], connected: bool) -> (Vec<DiscoveredDevice>, BTreeSet<String>) {
+    let mut known: Vec<DiscoveredDevice> = Vec::new();
+    let mut connected_ports: BTreeSet<String> = BTreeSet::new();
+    if !connected { return (known, connected_ports); }
+    for device in cfg.devices.iter().filter(|d| d.enabled) {
+        let port = cfg.ports.iter().find(|p| p.id == device.port_id);
+        let port_name = match port { Some(p) if !p.port.is_empty() => p.port.clone(), _ => "DEMO".to_string() };
+        connected_ports.insert(port_name.clone());
+        let snap = snapshots.iter().find(|s| s.device_id == device.id);
+        let online = snap.map(|s| s.online).unwrap_or(false);
+        let gas = match snap { Some(s) if !s.gas.is_empty() => s.gas.clone(), _ => device.gas.clone() };
+        known.push(DiscoveredDevice {
+            port: port_name,
+            description: "当前连接 · 扫描期间保持连接".into(),
+            unit_id: device.unit_id.clone(),
+            gas,
+            pressure: snap.and_then(|s| s.pressure),
+            temperature: snap.and_then(|s| s.temperature),
+            mass_flow: snap.and_then(|s| s.mass_flow),
+            setpoint: snap.and_then(|s| s.setpoint),
+            status: if online { Vec::new() } else { vec!["离线".to_string()] },
+            firmware: snap.map(|s| s.firmware.clone()).unwrap_or_default(),
+            control: snap.map(|s| s.control_variable.clone()).unwrap_or_default(),
+            manufacturer: "Alicat Scientific (当前会话)".into(),
+            decimals: device.decimals,
+            raw: String::new(),
+            selected: online,
+            connected: online,
+            ..DiscoveredDevice::default()
+        });
+    }
+    (known, connected_ports)
+}
+
+/// Merge the devices known from the live session into a scan result (port of
+/// DeviceScanDialog._merge_known): a matching row (port + unit id, case-insensitive) inherits
+/// the live connection state (and is ticked while connected) plus any non-default readings;
+/// known devices missing from the result are appended as-is.
+pub fn merge_known(result: &mut crate::discovery::DiscoveryResult, known: &[DiscoveredDevice]) {
+    let key = |d: &DiscoveredDevice| (d.port.trim().to_uppercase(), d.unit_id.trim().to_uppercase());
+    for k in known {
+        let kkey = key(k);
+        match result.devices.iter_mut().find(|d| key(d) == kkey) {
+            None => { result.devices.push(k.clone()); }
+            Some(current) => {
+                current.connected = k.connected;
+                if k.connected { current.selected = true; }
+                if !k.gas.is_empty() { current.gas = k.gas.clone(); }
+                if k.pressure.is_some() { current.pressure = k.pressure; }
+                if k.temperature.is_some() { current.temperature = k.temperature; }
+                if k.mass_flow.is_some() { current.mass_flow = k.mass_flow; }
+                if k.setpoint.is_some() { current.setpoint = k.setpoint; }
+                if !k.firmware.is_empty() { current.firmware = k.firmware.clone(); }
+                if !k.control.is_empty() { current.control = k.control.clone(); }
+                if !k.manufacturer.is_empty() { current.manufacturer = k.manufacturer.clone(); }
+                if k.decimals != 4 { current.decimals = k.decimals; }
+                if !k.raw.is_empty() && current.raw.is_empty() { current.raw = k.raw.clone(); }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,5 +430,76 @@ mod tests {
         old2.devices[0].role = "coflow".into();
         let (cfg2, _) = apply_discovered(&old2, &[discovered("COM3", "A", "CH4", "SCCM", 3)], false);
         assert_eq!(cfg2.devices[0].role, "coflow", "a manual role is never overridden");
+    }
+
+    #[test]
+    fn scan_context_describes_the_live_session_without_touching_transports() {
+        use crate::model::{AppConfig, DeviceConfig, DeviceSnapshot, PortConfig};
+        let mut cfg = AppConfig::default();
+        cfg.ports = vec![
+            PortConfig { id: "port1".into(), port: "COM3".into(), ..PortConfig::default() },
+            PortConfig { id: "port2".into(), port: "".into(), ..PortConfig::default() },
+        ];
+        cfg.devices = vec![
+            DeviceConfig { id: "a".into(), gas: "CH4".into(), port_id: "port1".into(), unit_id: "A".into(), decimals: 3, ..DeviceConfig::default() },
+            DeviceConfig { id: "b".into(), gas: "N2".into(), port_id: "port2".into(), unit_id: "B".into(), decimals: 4, ..DeviceConfig::default() },
+            DeviceConfig { id: "c".into(), gas: "O2".into(), port_id: "port1".into(), unit_id: "C".into(), enabled: false, ..DeviceConfig::default() },
+        ];
+        let snaps = vec![
+            DeviceSnapshot { device_id: "a".into(), online: true, gas: "CH4".into(), pressure: Some(101.3), temperature: Some(24.0), mass_flow: Some(50.5), setpoint: Some(49.9), firmware: "10v05".into(), control_variable: "mass_flow".into(), ..DeviceSnapshot::default() },
+            DeviceSnapshot { device_id: "b".into(), online: false, ..DeviceSnapshot::default() },
+        ];
+        // nothing connected -> nothing known
+        let (known, ports) = scan_context(&cfg, &snaps, false);
+        assert!(known.is_empty() && ports.is_empty());
+        let (known, ports) = scan_context(&cfg, &snaps, true);
+        assert_eq!(known.len(), 2, "only enabled devices appear");
+        assert_eq!(ports.into_iter().collect::<Vec<_>>(), vec!["COM3".to_string(), "DEMO".to_string()]);
+        let a = &known[0];
+        assert_eq!(a.port, "COM3"); assert_eq!(a.unit_id, "A"); assert_eq!(a.gas, "CH4");
+        assert_eq!(a.description, "当前连接 · 扫描期间保持连接");
+        assert_eq!((a.pressure, a.temperature, a.mass_flow, a.setpoint), (Some(101.3), Some(24.0), Some(50.5), Some(49.9)));
+        assert!(a.status.is_empty()); assert_eq!(a.firmware, "10v05"); assert_eq!(a.control, "mass_flow");
+        assert_eq!(a.manufacturer, "Alicat Scientific (当前会话)"); assert_eq!(a.decimals, 3);
+        assert!(a.raw.is_empty()); assert!(a.selected && a.connected);
+        let b = &known[1];
+        assert_eq!(b.port, "DEMO", "an empty port name is the demo port");
+        assert_eq!(b.gas, "N2", "falls back to the configured gas");
+        assert_eq!(b.status, vec!["离线".to_string()]);
+        assert_eq!(b.firmware, ""); assert_eq!(b.decimals, 4);
+        assert!(!b.selected && !b.connected);
+    }
+
+    #[test]
+    fn merge_known_marks_connected_rows_and_appends_missing_ones() {
+        use crate::discovery::DiscoveryResult;
+        let mut result = DiscoveryResult {
+            devices: vec![
+                DiscoveredDevice { port: " com3 ".into(), unit_id: "a".into(), gas: "".into(), pressure: Some(1.0), temperature: None, mass_flow: Some(0.0), setpoint: Some(0.0), firmware: "old".into(), control: "".into(), manufacturer: "scan-manufacturer".into(), decimals: 4, raw: "A row".into(), selected: false, connected: false, ..DiscoveredDevice::default() },
+            ],
+            ports: vec![], issues: vec![],
+        };
+        let known = vec![
+            DiscoveredDevice { port: "COM3".into(), unit_id: "A".into(), gas: "CH4".into(), pressure: Some(101.3), temperature: Some(24.0), mass_flow: Some(50.5), setpoint: Some(49.9), firmware: "10v05".into(), control: "mass_flow".into(), manufacturer: "Alicat Scientific (当前会话)".into(), decimals: 2, raw: "".into(), selected: false, connected: true, ..DiscoveredDevice::default() },
+            DiscoveredDevice { port: "COM9".into(), unit_id: "Z".into(), gas: "He".into(), status: vec!["离线".into()], selected: false, connected: false, ..DiscoveredDevice::default() },
+        ];
+        merge_known(&mut result, &known);
+        assert_eq!(result.devices.len(), 2, "missing known device appended");
+        let a = &result.devices[0];
+        assert!(a.connected, "live connection state wins"); assert!(a.selected, "a connected meter is ticked");
+        assert_eq!(a.gas, "CH4", "empty scanned gas takes the live gas");
+        assert_eq!((a.pressure, a.temperature, a.mass_flow, a.setpoint), (Some(101.3), Some(24.0), Some(50.5), Some(49.9)));
+        assert_eq!(a.firmware, "10v05"); assert_eq!(a.control, "mass_flow");
+        assert_eq!(a.manufacturer, "Alicat Scientific (当前会话)");
+        assert_eq!(a.decimals, 2, "non-default decimals from the live session");
+        assert_eq!(a.raw, "A row", "existing raw answer is kept");
+        assert_eq!(a.port, " com3 ", "row identity untouched");
+        let z = &result.devices[1];
+        assert_eq!(z.unit_id, "Z"); assert!(!z.connected && !z.selected);
+        // default values on the known side never overwrite: decimals 4 and empty strings are skipped
+        let mut r2 = DiscoveryResult { devices: vec![DiscoveredDevice { port: "COM3".into(), unit_id: "A".into(), gas: "CH4".into(), manufacturer: "keep".into(), decimals: 3, raw: "keep raw".into(), ..DiscoveredDevice::default() }], ..DiscoveryResult::default() };
+        let k2 = vec![DiscoveredDevice { port: "COM3".into(), unit_id: "A".into(), gas: "".into(), decimals: 4, raw: "x".into(), connected: false, ..DiscoveredDevice::default() }];
+        merge_known(&mut r2, &k2);
+        assert_eq!(r2.devices[0].decimals, 3); assert_eq!(r2.devices[0].raw, "keep raw"); assert_eq!(r2.devices[0].manufacturer, "keep"); assert_eq!(r2.devices[0].gas, "CH4"); assert!(!r2.devices[0].connected);
     }
 }
