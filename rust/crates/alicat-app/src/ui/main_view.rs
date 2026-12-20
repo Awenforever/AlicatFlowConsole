@@ -67,6 +67,35 @@ pub fn dim_color(c: Color32, amount: f32) -> Color32 {
     Color32::from_rgb((rr * 255.0).round() as u8, (gg * 255.0).round() as u8, (bb * 255.0).round() as u8)
 }
 
+/// Grid tile alert line (device_card._update_grid): one short line only. A deviation line
+/// wins; other alarms may show; a supply-only warning never fits a tile and stays in tooltip/log.
+pub fn grid_alert(st: &alicat_core::view_state::CardState) -> Option<(String, StripTone)> {
+    if st.alarms.is_empty() { return None; }
+    let deviation = st.alarms.iter().find(|a| a.starts_with("流量偏差"));
+    let others = st.alarms.iter().find(|a| !a.starts_with("流量偏差") && !a.starts_with("疑似供气异常"));
+    let line = deviation.or(others)?.clone();
+    let tone = if st.status_tone == "error" { StripTone::Error } else { StripTone::Warn };
+    Some((line, tone))
+}
+
+/// Grid tile status badge: like online_badge, but an offline tile shows its muted status too
+/// (the list layout keeps its own 离线/只读 pill instead).
+pub fn grid_badge(st: &alicat_core::view_state::CardState) -> Option<(String, Color32, Color32)> {
+    if st.online { return online_badge(st); }
+    let text = if st.status_text.is_empty() { "离线".to_string() } else { st.status_text.clone() };
+    Some((text, Color32::from_rgb(0xF2, 0xF4, 0xF7), Color32::from_rgb(0x47, 0x54, 0x67)))
+}
+
+/// Gauge ink of a grid tile (device_card.FlowGauge.tone_color): error -> red, warn -> amber,
+/// otherwise the device colour.
+pub fn gauge_tone_color(tone: &str, device_color: Color32) -> Color32 {
+    match tone {
+        "error" => Color32::from_rgb(0xC0, 0x32, 0x2F),
+        "warn" => Color32::from_rgb(0xB5, 0x47, 0x08),
+        _ => device_color,
+    }
+}
+
 /// Colour and position of the reading against its set-point (port of device_card._flow_visual).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FlowVisual { pub color: Color32, pub af: f32, pub sf: f32, pub label: &'static str, pub perfect: bool, pub alarm: bool }
@@ -1276,10 +1305,17 @@ impl MainView {
         let device = self.state.cfg.devices.iter().find(|d| d.id == snap.device_id);
         let device_index = self.state.cfg.devices.iter().position(|d| d.id == snap.device_id).unwrap_or(si);
         let color = theme::device_color(device_index);
+        let online = snap.online;
+        let cstate = device.map(|d| card_view_state(snap, d, &self.card_inputs_for(d)));
+        let tone: &str = if online { cstate.as_ref().map(|s| s.status_tone).unwrap_or("ok") } else { "" };
+        let rail_color = if !online { Color32::from_rgb(0xCB, 0xD5, 0xE1) }
+            else { match tone { "error" => Color32::from_rgb(0xC0, 0x32, 0x2F), "warn" => Color32::from_rgb(0xB5, 0x47, 0x08), _ => color } };
+        let gauge_color = gauge_tone_color(tone, color);
+        let sp_ink = match tone { "error" => Color32::from_rgb(0xC0, 0x32, 0x2F), "warn" => Color32::from_rgb(0xB5, 0x47, 0x08), "muted" => Color32::from_rgb(0x98, 0xA2, 0xB3), _ => INK };
         let cp = ui.painter_at(cr.intersect(clip));
         widgets::rounded(&cp, cr, 10, SURFACE, Some(CARD_LINE));
         let bar = Rect::from_min_max(pos2(cr.left() + 5.0, cr.top() + 8.0), pos2(cr.left() + 9.0, cr.bottom() - 8.0));
-        cp.rect_filled(bar, CornerRadius::same(2), color);
+        cp.rect_filled(bar, CornerRadius::same(2), rail_color);
         let gas = if snap.gas.is_empty() { device.map(|d| d.gas.clone()).unwrap_or_default() } else { snap.gas.clone() };
         let name = if gas.is_empty() { device.map(|d| d.label.clone()).unwrap_or_default() } else { gas.clone() };
         let right = cr.right();
@@ -1302,6 +1338,13 @@ impl MainView {
         widgets::icon(&cp, small(right - 62.0), Icon::Gear, MUTED_TEXT, 1.5);
         widgets::icon(&cp, small(right - 42.0), Icon::List, MUTED_TEXT, 1.5);
         widgets::icon(&cp, small(right - 22.0), Icon::Grid, Color32::from_rgb(0xC3, 0xCC, 0xD8), 1.5);
+        // status badge floats under the gear icon (device_card._place_status_badge): warn/error/muted/connecting only
+        if let Some((text, bg, fg)) = cstate.as_ref().and_then(grid_badge) {
+            let bw = (widgets::text_width(ui, &text, &theme::semibold(9.5)) + 14.0).max(30.0);
+            let br = Rect::from_min_size(pos2(right - 49.0 - bw, glyph_y + 8.5), vec2(bw, 18.0));
+            cp.rect_filled(br, CornerRadius::same(7), bg);
+            widgets::text(&cp, br.center(), Align2::CENTER_CENTER, &text, theme::semibold(9.5), fg);
+        }
 
         let unit_lower = device.map(|d| d.unit.clone()).unwrap_or_else(|| snap.unit_label.clone()).to_lowercase();
         let unit_upper = unit_lower.to_uppercase();
@@ -1312,9 +1355,28 @@ impl MainView {
         widgets::text(&cp, pos2(cr.left() + 18.0, sy), Align2::LEFT_CENTER, "设定", sf_label, MUTED);
         let sp_text = if snap.online { fmt_num(snap.setpoint, decimals) } else { "—".to_string() };
         let sp_font = theme::semibold(13.0);
-        widgets::text(&cp, pos2(cr.left() + 44.0, sy), Align2::LEFT_CENTER, &sp_text, sp_font.clone(), INK);
+        widgets::text(&cp, pos2(cr.left() + 44.0, sy), Align2::LEFT_CENTER, &sp_text, sp_font.clone(), sp_ink);
         let sp_w = widgets::text_width(ui, &sp_text, &sp_font);
         widgets::text(&cp, pos2(cr.left() + 44.0 + sp_w + 4.0, sy + 1.0), Align2::LEFT_CENTER, &unit_lower, theme::regular(10.5), MUTED);
+        // grid alert overlay (device_card._place_alert_overlay fallback): one short line on the
+        // empty right side of the set-point row, never over the dial or the numbers
+        if let Some((line, atone)) = cstate.as_ref().and_then(grid_alert) {
+            let unit_w = widgets::text_width(ui, &unit_lower, &theme::regular(10.5));
+            let ax0 = (cr.left() + 44.0 + sp_w + 4.0 + unit_w + 10.0).max(cr.left() + 130.0);
+            let ax1 = right - 10.0;
+            if ax1 - ax0 >= 56.0 {
+                let (bg, fg) = match atone {
+                    StripTone::Error => (Color32::from_rgb(0xFE, 0xEC, 0xEC), Color32::from_rgb(0xC0, 0x32, 0x2F)),
+                    _ => (Color32::from_rgb(0xFE, 0xF3, 0xE2), Color32::from_rgb(0xB5, 0x47, 0x08)),
+                };
+                // sits in the free band under the badge, to the right of the arc's apex
+                let ar = Rect::from_min_size(pos2(ax0, glyph_y + 28.5), vec2(ax1 - ax0, 17.0));
+                cp.rect_filled(ar, CornerRadius::same(6), bg);
+                let af = theme::regular(9.5);
+                let shown = widgets::elide(ui, &line, &af, ar.width() - 10.0);
+                widgets::text(&cp, ar.center(), Align2::CENTER_CENTER, &shown, af, fg);
+            }
+        }
 
         // gauge
         let gx = cr.left() + (cr.width() * 0.32).max(58.0);
@@ -1331,12 +1393,12 @@ impl MainView {
         let visual = if snap.online { frac.max(0.20) } else { 0.0 };
         if visual > 0.0 {
             let active = arc_points(pos2(gx, gy), radius, 150.0, 150.0 + 240.0 * visual as f32);
-            cp.add(egui::Shape::line(active.clone(), Stroke::new(7.0, color)));
-            cp.circle_filled(*active.last().unwrap(), 4.5, color);
-            cp.circle_filled(active[0], 3.5, color);
+            cp.add(egui::Shape::line(active.clone(), Stroke::new(7.0, gauge_color)));
+            cp.circle_filled(*active.last().unwrap(), 4.5, gauge_color);
+            cp.circle_filled(active[0], 3.5, gauge_color);
         }
         let value_text = if snap.online { fmt_num(snap.mass_flow, decimals) } else { "—".to_string() };
-        widgets::text(&cp, pos2(gx, gy - 6.0), Align2::CENTER_CENTER, &value_text, theme::semibold(26.0), color);
+        widgets::text(&cp, pos2(gx, gy - 6.0), Align2::CENTER_CENTER, &value_text, theme::semibold(26.0), gauge_color);
         widgets::text(&cp, pos2(gx, gy + 20.0), Align2::CENTER_CENTER, &unit_lower, theme::regular(11.0), MUTED);
 
         // secondary mini dial (full scale)

@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -652,4 +652,31 @@
 5. 布局为参考 1120×620 的近似实现（列宽手调：描述 130、型号/序列 120 会省略，状态列占余量；Python 用 ResizeToContents/Stretch）。没有表格列宽拖拽、列排序、逐行 tooltip（型号/序列与状态的 raw 提示）与 header 复选框随表头滚动的特殊定位（本实现表头固定不横向滚动）。
 6. 端口 id 新建时改为“第一个不与旧端口冲突的 portN”（Python 为 `len(new_ports)+1`，在旧配置已有同 id 端口时会产生重复 id——本实现避免了该碰撞，属有意偏离）。
 7. `apply_scan_result` 重连时的提示 toast 文案“已应用扫描结果：N 台设备已就绪”/“扫描结果已应用，但设备未连接”为本实现自拟；Python 只有 info toast（未变化 / 失败）与日志。
+
+
+---
+
+## P5c（第二十五段）：网格态设备卡片的状态着色、徽标与告警条
+
+### 改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-app/src/ui/main_view.rs | ① 新增公开纯函数：`grid_alert(&CardState) -> Option<(String, StripTone)>`（移植 device_card._update_grid 的告警选择：`alarms` 为空→None；优先取“流量偏差…”行，否则取既非“流量偏差”也非“疑似供气异常”的第一条告警（如“设备故障：…”“通讯异常：…”）；仅含供气异常、无偏差行→None（一句长文放不进方格）；tone：status_tone=="error"→Error 否则 Warn）；`grid_badge(&CardState) -> Option<(text, bg, fg)>`（在线走 `online_badge`；离线返回 muted 样式 (status_text 或“离线”, #F2F4F7/#475467)）；`gauge_tone_color(tone, device_color)`（移植 FlowGauge.tone_color：error→#C0322F、warn→#B54708、其余设备色）；② `paint_device_grid_tile`：计算 `cstate`（含 settle/recent/supply 运行时输入）与 `tone`（在线取 status_tone，离线为空）、`rail_color`（离线 #CBD5E1、error #C0322F、warn #B54708、其余设备色）、`gauge_color`、`sp_ink`（error 红/warn 琥珀/muted #98A2B3/其余 INK）；侧轨改画 rail_color；表盘活动弧段与两端圆点、中央大读数改用 gauge_color（FlowGauge 的弧与读数同用 tone_color）；“设定值”改用 sp_ink；在顶部图标下方绘制状态徽标（右对齐到齿轮图标右缘 right−49，top=glyph_y+8.5，高 18、圆角 7、9.5px semibold，颜色同 online/grid_badge）；在徽标下方右侧空带（y=glyph_y+28.5，高 17，x 从 max(设定值单位末端+10, 左缘+130) 到右缘−10，宽≥56 才画）绘制单行告警条：Error #FEECEC/#C0322F、Warn #FEF3E2/#B54708、圆角 6、9.5px 居中、超宽省略（对应 _place_alert_overlay 的“右侧回退”位置，绝不压住表盘与数值） |
+| alicat-app/src/ui/snapshot_tests.rs | 新增 `grid_tile_state_ink_alert_badge_and_snapshot`：`gauge_tone_color`：error→红、warn→琥珀、ok/""→设备色；在 demo 快照上构造 4 种状态逐一断言：① 300/475 告警→status_tone error，`grid_alert`=(“流量偏差 36.8%…”, Error)，`grid_badge`=“告警”/红底 #FEECEC；② 450/475 漂移→warn，`grid_alert` Warn 含“5.3%”，`grid_badge` “异常”；③ SupplyWarning “实际仅 35% 设定值”：仅含“疑似供气异常…”的 alarms → `grid_alert` None（方格不显示供气长文），同 alarms 加上“流量偏差 1.1%（±2% 内）”后 `grid_alert` 取偏差行；④ N2 status=[ADC,NORMAL,OPL] → `grid_alert`=(“设备故障：ADC, OPL”, Error)，“告警”；⑤ 300/300 健康→tone ok、无徽标无告警条；⑥ 离线快照→`grid_badge` 文本以“离线”开头、底色 #F2F4F7，`online_badge` 仍为 None（列表布局保留自己的离线胶囊），无告警条；随后 `view_mode = ViewMode::Grid`、写入上述 4 个快照、清空跟踪器并 `freeze_poll` → 渲染 1400×860 → `ui_grid_alarm.png`（已复制 docs/rust-verify/ui/grid_alarm.png） |
+| docs/rust-verify/ui/*.png | 新增 `grid_alarm.png`；主窗口/网格（空闲）/卡片快照同步刷新 |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，197 passed**（app bin 35：原 34 + 1；core lib 69、cli tests 14、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3 + installer 7 + wizard 2）
+- 已查看 `docs/rust-verify/ui/grid_alarm.png`：CH4 方格侧轨红、表盘活动弧与读数“300.000”红色、设定值“475.000”红色、图标下方红色“告警”徽标、右下方红色告警条“流量偏差 3…”（省略）；C2H4 方格琥珀侧轨/弧/读数“450.000”/设定值“475.000”/“异常”徽标/琥珀条“流量偏差 5.3…”；N2 方格红色侧轨与读数“0.000”、红色“告警”徽标、红条“设备故障：A…”；Air 方格保持紫色设备色/读数“300.000”，无徽标无告警条（安静）；徽标与告警条分层排在表盘右上空白带，不遮挡读数、设定值与迷你表盘
+- Pillow 像素核对（grid_alarm.png，区域 x 910..1396、y 180..520）：红 (192,50,47) 3258 px、琥珀 (181,71,8) 2237 px、红底 (254,236,236) 2434 px、琥珀底 (254,243,226) 1156 px、紫 1424 px、绿 68 px；对照空闲 `main_demo_excel_grid.png` 同区域只有设备色（绿 1340、紫 1291；无红/琥珀/告警底色），说明空闲方格保持原样、无多余徽标或色条
+
+### 已知差异与限制（P5c 第二十五段）
+
+1. 告警条位置采用 Python `_place_alert_overlay` 的空间不足时的“右侧回退”（设定行右侧空带、徽标下方）；Rust 方格压缩后表盘顶点距设定行过近，没有 Python 那样“设定行与表盘之间”的居中整行间隙；故单行文本可用宽度较小（约 140px），文本省略更早（例如“流量偏差 3…”），完整文案仍在日志/列表卡片。
+2. 未实现 Python FlowGauge 的“观察窗口放大”（`_observation_window`：以设定值为中心 ±2%FS 放大带、最近 6 点波动自适应、变化时缓动）与弹簧阻尼指针/粒子流/完美态脉冲动画；Rust 方格仍为全量程 0..full_scale 静态弧段（读数起始 20% 最小可见弧）。
+3. 未实现 `_transient_spike`（单点尖峰检测与 1.4s 瞬态标记）、弧段渐变（pale→base→dark）与 `_arc_tone_at` 按位置着色；Rust 为单色 gauge_color。
+4. 徽标位置为近似（右对齐到齿轮图标右缘、top = glyph_y+8.5）；Python 以 `drag_handle` 或 `settings_btn` 底边 +2 定位并 `adjustSize`，尺寸随字体度量。离线方格没有 Python 的 gauge 空槽（离线时表盘仅灰色轨道，Rust 为不画弧段）。
+5. 网格态同样受 `build_card_state` 的 settle/recent/supply 输入驱动（与列表态共用 `MainView::card_inputs_for`），但未在实时流动/告警状态下用真实窗口观察；仅离屏快照（构造快照 + freeze_poll）与纯函数断言验证。
 

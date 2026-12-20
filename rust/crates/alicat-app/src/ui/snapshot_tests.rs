@@ -1034,3 +1034,86 @@ fn scan_apply_config_persists_for_real_hardware_without_connecting() {
     assert_eq!(saved.devices.len(), old_enabled + 1, "old devices kept (disabled) + the new meter");
     let _ = std::fs::remove_file(&tmp);
 }
+
+
+#[test]
+fn grid_tile_state_ink_alert_badge_and_snapshot() {
+    use crate::ui::main_view::{gauge_tone_color, grid_alert, grid_badge, online_badge, StripTone};
+    use crate::ui::state::ViewMode;
+    use alicat_core::supply::SupplyWarning;
+    use alicat_core::view_state::{build_card_state, DEFAULT_TOLERANCE_PCT};
+    use egui::Color32;
+    let red = Color32::from_rgb(0xC0, 0x32, 0x2F);
+    let amber = Color32::from_rgb(0xB5, 0x47, 0x08);
+    let blue = Color32::from_rgb(0x2F, 0x6F, 0xED);
+    // gauge ink by tone: error -> red, warn -> amber, everything else the device colour
+    assert_eq!(gauge_tone_color("error", blue), red);
+    assert_eq!(gauge_tone_color("warn", blue), amber);
+    assert_eq!(gauge_tone_color("ok", blue), blue);
+    assert_eq!(gauge_tone_color("", blue), blue);
+
+    let cfg = demo_config();
+    let mut state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.poll_now();
+    let devices: Vec<_> = state.snapshots.iter().map(|s| state.cfg.devices.iter().find(|d| d.id == s.device_id).cloned().unwrap()).collect();
+    let mk = |i: usize, actual: f64, setpoint: f64| { let mut s = state.snapshots[i].clone(); s.online = true; s.mass_flow = Some(actual); s.setpoint = Some(setpoint); s.volumetric_flow = Some(actual); s.status.clear(); s.error.clear(); s };
+    // 1) alarm: 300 vs 475 -> red badge, red alert line on the tile
+    let s0 = mk(0, 300.0, 475.0);
+    let st0 = build_card_state(&devices[0], Some(&s0), DEFAULT_TOLERANCE_PCT, "", &[], None);
+    assert_eq!(st0.status_tone, "error");
+    let (line, tone) = grid_alert(&st0).expect("alarm line on tile");
+    assert_eq!(tone, StripTone::Error);
+    assert!(line.starts_with("流量偏差 36.8%"), "{line}");
+    let (b, bg, _) = grid_badge(&st0).unwrap();
+    assert_eq!(b, "告警");
+    assert_eq!(bg, Color32::from_rgb(0xFE, 0xEC, 0xEC));
+    // 2) drift: 450 vs 475 -> warn: amber badge "异常", amber alert line
+    let s1 = mk(1, 450.0, 475.0);
+    let st1 = build_card_state(&devices[1], Some(&s1), DEFAULT_TOLERANCE_PCT, "", &[], None);
+    assert_eq!(st1.status_tone, "warn");
+    let (line, tone) = grid_alert(&st1).unwrap();
+    assert_eq!(tone, StripTone::Warn);
+    assert!(line.contains("5.3%"), "{line}");
+    assert_eq!(grid_badge(&st1).unwrap().0, "异常");
+    // a supply-only warning never fits a tile; with a deviation line alongside, the deviation is shown
+    let w = SupplyWarning { severity: "warning".into(), text: "实际仅 35% 设定值".into() };
+    let mut only_supply = st1.clone();
+    only_supply.alarms = vec![format!("疑似供气异常：{}", w.text)];
+    only_supply.status_tone = "warn";
+    assert!(grid_alert(&only_supply).is_none(), "supply warning stays in tooltip/log, not on the tile");
+    let mut with_dev = only_supply.clone();
+    with_dev.alarms.push("流量偏差 1.1%（±2% 内）".into());
+    assert_eq!(grid_alert(&with_dev).unwrap().0, "流量偏差 1.1%（±2% 内）");
+    // 3) critical status -> fault alarm wins as the non-deviation line
+    let mut faulty = mk(2, 0.0, 0.0);
+    faulty.status = vec!["ADC".into(), "NORMAL".into(), "OPL".into()];
+    let st2 = build_card_state(&devices[2], Some(&faulty), DEFAULT_TOLERANCE_PCT, "", &[], None);
+    let (line, tone) = grid_alert(&st2).unwrap();
+    assert_eq!(tone, StripTone::Error);
+    assert_eq!(line, "设备故障：ADC, OPL");
+    assert_eq!(grid_badge(&st2).unwrap().0, "告警");
+    // 4) healthy flowing: quiet tile — no badge, no alert
+    let s3 = mk(3, 300.0, 300.0);
+    let st3 = build_card_state(&devices[3], Some(&s3), DEFAULT_TOLERANCE_PCT, "", &[], None);
+    assert_eq!(st3.status_tone, "ok");
+    assert!(grid_badge(&st3).is_none());
+    assert!(grid_alert(&st3).is_none());
+    // offline: muted badge with the offline text, no alert, grey rail
+    let mut offline = s3.clone(); offline.online = false; offline.mass_flow = None; offline.setpoint = None;
+    let st4 = build_card_state(&devices[3], Some(&offline), DEFAULT_TOLERANCE_PCT, "", &[], None);
+    let (text, bg, _fg) = grid_badge(&st4).expect("offline tile shows a badge");
+    assert!(text.starts_with("离线"), "{text}");
+    assert_eq!(bg, Color32::from_rgb(0xF2, 0xF4, 0xF7));
+    assert!(online_badge(&st4).is_none(), "the list layout keeps its own offline pill");
+    assert!(grid_alert(&st4).is_none());
+
+    // snapshot: grid mode with alarm / drift / fault / healthy tiles
+    let mut view = MainView::new(state);
+    view.state.view_mode = ViewMode::Grid;
+    view.state.snapshots[0] = s0; view.state.snapshots[1] = s1; view.state.snapshots[2] = faulty; view.state.snapshots[3] = s3;
+    view.state.card_settle.clear(); view.state.card_recent.clear(); view.state.supply_warnings.clear();
+    view.state.freeze_poll = true;
+    let path = render_sized(view, "ui_grid_alarm.png", (1400.0, 860.0));
+    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+}
