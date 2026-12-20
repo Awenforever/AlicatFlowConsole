@@ -663,7 +663,7 @@ impl MainView {
             Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.error = None; }
             Action::Diagnostics => { self.open_diagnostics(); }
             Action::ToggleDemo => self.state.toggle_demo(),
-            Action::ToggleReadOnly => { let v = !self.state.read_only; self.state.set_read_only(v); }
+            Action::ToggleReadOnly => self.toggle_read_only(),
             Action::Help => { self.dialog = Dialog::Help; }
             Action::About => { self.dialog = Dialog::About; }
             Action::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; }
@@ -761,6 +761,18 @@ impl MainView {
 
     /// Test hook: run the shut-all action exactly as the button would.
     pub(crate) fn shut_all_for_test(&mut self) { self.shut_all(); }
+
+    /// The toolbar's 只读模式 button (port of main_window.set_read_only_mode): when switching
+    /// read-only ON while the simulated rig is running, demo mode is left first — "Read-only
+    /// wins over demo: leave the simulated rig first."
+    pub(crate) fn toggle_read_only(&mut self) {
+        let v = !self.state.read_only;
+        if v && self.state.demo { self.state.toggle_demo(); }
+        self.state.set_read_only(v);
+    }
+
+    /// Test hook: same as clicking 只读模式.
+    pub(crate) fn toggle_read_only_for_test(&mut self) { self.toggle_read_only(); }
 
     // ================================================================ titlebar
     fn paint_titlebar(&mut self, ui: &Ui, rect: Rect, actions: &mut Vec<Action>) {
@@ -1679,15 +1691,29 @@ impl MainView {
             (Color32::from_rgb(0xFD, 0xF2, 0xFA), Color32::from_rgb(0xC1, 0x15, 0x74)),
         ];
         let cf = theme::semibold(10.5);
+        let mut right_edge = x - 8.0; // right edge of the title (x advanced by title width + 8)
         for (order, (label, value)) in chips.iter().enumerate() {
             let text = if label.is_empty() || label.eq_ignore_ascii_case("sheet") { value.clone() } else { format!("{label} {value}") };
             let (bg, fg) = CHIPS[order % CHIPS.len()];
             let tw = widgets::text_width(ui, &text, &cf);
-            // reference chip: 20px tall, radius 6, 8px side padding (measured 81×20 / 134×20)
-            let chip = Rect::from_min_size(pos2(x, cy - 10.0), vec2(tw + 16.0, 20.0));
+            // reference chip: 20px tall, radius 6, 8px side padding (measured 81×20 / 134×20);
+            // 8px after the title, 6px between chips
+            let left = right_edge + if order == 0 { 8.0 } else { 6.0 };
+            let chip = Rect::from_min_size(pos2(left, cy - 10.0), vec2(tw + 16.0, 20.0));
             p.rect_filled(chip, CornerRadius::same(6), bg);
             widgets::text(&p, pos2(chip.left() + 8.0, cy), Align2::LEFT_CENTER, &text, cf.clone(), fg);
-            x = chip.right() + 6.0;
+            right_edge = chip.right();
+        }
+        // Read-only safety pill (port of StatusStrip.set_safety / QLabel#statusSafetyPill):
+        // shown after the meta chips while read-only mode is on — bg #FEF3E2, text #B54708,
+        // radius 9, padding 3px 9px, 10px semibold; reference box 44×20 with a 8-9px gap.
+        if self.state.read_only {
+            let pf = theme::semibold(10.0);
+            let text = "只读";
+            let tw = widgets::text_width(ui, text, &pf);
+            let pill = Rect::from_min_size(pos2(right_edge + 8.0, cy - 10.0), vec2(tw + 18.0, 20.0));
+            p.rect_filled(pill, CornerRadius::same(9), Color32::from_rgb(0xFE, 0xF3, 0xE2));
+            widgets::text(&p, pos2(pill.left() + 9.0, cy), Align2::LEFT_CENTER, text, pf, Color32::from_rgb(0xB5, 0x47, 0x08));
         }
 
         // right side metrics (right-to-left)

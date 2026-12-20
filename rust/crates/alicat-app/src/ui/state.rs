@@ -421,6 +421,9 @@ impl UiState {
             self.demo = false;
             self.push_log("INFO", "已退出演示模式：演示设备与连接已清理。".into());
         } else {
+            // Demo and read-only are opposite promises (Python set_demo_mode: "Turning demo on
+            // leaves read-only first") — the switch logs 只读安全模式已关闭 before the simulator starts.
+            if self.read_only { self.set_read_only(false); }
             self.demo = true;
             self.start_simulator();
             self.connect();

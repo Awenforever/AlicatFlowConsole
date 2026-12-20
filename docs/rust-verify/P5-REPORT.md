@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）**、**P5c 第三十二段（状态条源列 chips 与保持计时）**、**P5c 第三十三段（状态条标题与健康图标着色）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）**、**P5c 第三十二段（状态条源列 chips 与保持计时）**、**P5c 第三十三段（状态条标题与健康图标着色）**、**P5c 第三十四段（只读安全药丸与只读/演示互斥）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -907,4 +907,38 @@
 4. **headline_tone 的输入**：Rust 用 `build_card_state` 的 `status_tone` 聚合，覆盖告警/偏差/故障/供气告警；Python `_device_states` 来自 DeviceCard.set_state，其离线/重连中等细节的 tone 映射（muted/connecting）不参与 error/warn 判定，两边对这两类均不计入 error/warn。
 5. **字体宽度**：标题与 chip 文本用 Rust 内置中文字体半粗（11 / 10.5），参考用主题字体栈（Microsoft YaHei UI 等）；chip 宽度略窄 3–7 px，非逐像素。
 6. **set_safety 只读药丸**：参考 `StatusStrip.set_safety` 在只读时显示 “只读” 药丸（#FEF3E2/#B54708）；Rust 未实现，继续列为差异。
+
+
+---
+
+## P5c（第三十四段）：状态条“只读”安全药丸（set_safety）+ 只读切换与演示模式互斥（set_read_only_mode / set_demo_mode）
+
+### 基准（真跑 Python 参考 3138d28，offscreen，theme.qss + 内置字体，派发 DeferredDelete）
+
+- 加载 demo 工作簿后点工具栏 **只读模式**：`set_read_only_mode(True)` 先 `if checked and self.demo: self.set_demo_mode(False)`（"Read-only wins over demo: leave the simulated rig first."）——日志先 `已退出演示模式：演示设备与连接已清理。` 再 `只读安全模式已开启：禁止修改流量和阀门，仅轮询/核对。`；`status_strip.set_safety(True)` 使 `safety_pill`（QLabel，text “只读”，objectName `statusSafetyPill`）可见；`_daemon_status` 因 demo 关闭且 alicatd 不可达返回 down → 健康图标变红底白叉 #D92D20。
+- 药丸几何（窗口坐标）：bg #FEF3E2 (254,243,226)、文字 #B54708 (181,71,8)，框 x=361..404 × y=831..850 = **44×20**，紧接第二个 chip（x 结束 352）之后约 9px；QSS：`background:#FEF3E2; color:#B54708; border-radius:9px; padding:3px 9px; font-size:10px; font-weight:600;`。文字墨迹 x=375..391。
+- 再点一次只读模式：`safety_pill` 隐藏（maxWidth 0 / hidden），read_only=False，demo 仍为 False。
+- `set_demo_mode(True)` 时若 read_only 为真先 `set_read_only_mode(False)`（"Demo and read-only are opposite promises … Turning demo on leaves read-only first."）。
+
+### 改动
+
+- **main_view.rs**
+  - `paint_status`：chips 布局改为按“上一元素右缘”推进（标题后首个 chip 8px、chip 间 6px）；其后若 `self.state.read_only` 绘制 **“只读”药丸**：`theme::semibold(10.0)`、文字颜色 #B54708、背景 #FEF3E2、圆角 9、高 20、左右内边距 9，左缘 = 最后一个 chip（或标题）右缘 + 8px。
+  - 新增 `pub(crate) fn toggle_read_only(&mut self)`（工具栏 只读模式 的动作）：`let v = !read_only; if v && demo { state.toggle_demo(); } state.set_read_only(v);`——只读开启时先退出演示（同 Python `set_read_only_mode`），`Action::ToggleReadOnly => self.toggle_read_only()`；测试钩子 `toggle_read_only_for_test()`。
+- **state.rs**：`UiState::toggle_demo()` 进入演示分支开头 `if self.read_only { self.set_read_only(false); }`（同 `set_demo_mode`：演示与只读互斥，先解除只读并记日志“只读安全模式已关闭：写入控制已恢复。”）。
+- **snapshot_tests.rs**：新增 `status_strip_safety_pill_and_readonly_demo_exclusivity_follow_python`：非只读时底栏无 #FEF3E2 像素；`toggle_read_only_for_test()` → read_only=true、demo=false、connected=false，日志“已退出演示模式”先于“只读安全模式已开启”；渲染 1400×860 → `ui_status_strip_readonly.png`，底栏出现 >200 个药丸底色像素；再点一次 → 只清只读（demo 仍关）；在只读状态下 `state.toggle_demo()` 离开演示再 `toggle_demo()` 进入演示 → 演示在线、read_only=false、日志含“只读安全模式已关闭”，渲染 `ui_status_strip_demo_again.png` 药丸消失。
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，218 passed**（app bin 44 = 原 43 + 1；cli tests 14、core lib 77、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、self_delete 1、wizard 2；TEMP/TMP 指向工作区内）。
+- 已查看 `docs/rust-verify/ui/status_strip_readonly.png` 底部条（2× 放大）：绿勾 + “当前工况 #1/318” + 蓝底 “101.325kPa” + 淡绿底 “稀释剂 N2 3:1 (富甲烷)” + 橙底 “只读” 药丸，与参考 `live_readonly.png` 页脚布局一致（位置：参考 chip1 右缘 352 → 药丸 361..404；Rust 离屏快照减 8px 画布内缩后与参考相差约 1–2px，药丸高 20）。
+- 已查看刷新后的 `main_readonly.png`（1400×860）：工具栏“只读模式”激活蓝底、底部条带“只读”药丸；27 张快照刷新（含 main_readonly、status_strip_title、main_demo_excel_*、matrix 等）+ 新增 `status_strip_readonly.png`、`status_strip_demo_again.png`。
+
+### 已知差异与限制（P5c 第三十四段）
+
+1. **参考在只读切换后图标为红叉**：Python 离开 demo 后 `_daemon_status` 因 alicatd 不可达返回 down（红底白叉 #D92D20）；Rust 离开 demo 后 `link_state()` 为 Local（connected=false 且 connect_failed=false）→ 按 `headline_tone()` 得 ok → 绿勾。Rust 重新尝试连接失败（connect_failed）或走 daemon 且不可达时才会显示红叉/红警告。属状态机差异，未在本段改动。
+2. **离开演示后的设备面板**：Python 探针里离开 demo 后因 `_restore_real_profile` 回退到 `load_config()`（无保存配置→默认 0 设备）显示“尚未扫描设备”；Rust 离开 demo 后保留离线快照、仍显示 4 张离线卡片（Rust 的 `toggle_demo` 不重置 cfg/设备，且 demo 标签为内存内修改）。面板内容差异未在本段处理。
+3. **只读模式下 `set_read_only` 与 demo 直调**：直接调 `UiState::set_read_only(true)` 不会退出 demo（仅工具栏动作 `toggle_read_only` 走互斥）；测试中多处直接调用该状态函数以构造场景。
+4. **药丸字体**：10px semibold 内置中文字体（参考 Microsoft YaHei UI 10px 600），宽度以 text_width+18 计算（参考 44×20）。
+5. 其余同第三十三段（degraded 闪烁未做、字体非逐像素等）。
 

@@ -1562,3 +1562,67 @@ fn status_strip_title_and_headline_tone_follow_python() {
     let path = render_sized(view, "ui_status_strip_title.png", (1400.0, 860.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
 }
+
+#[test]
+fn status_strip_safety_pill_and_readonly_demo_exclusivity_follow_python() {
+    // Reference (3138d28, offscreen live render with DeferredDelete flushed): toggling 只读模式 in
+    // demo mode leaves the simulated rig first (log 已退出演示模式…, then 只读安全模式已开启…), the
+    // footer shows the 只读 pill after the chips: bg #FEF3E2 (254,243,226), text #B54708,
+    // measured box 44×20 at x=361..404 right after chip1 (352) — and leaving demo clears it.
+    let demo_view = || {
+        let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+        state.poll_now();
+        let mut view = MainView::new(state);
+        view.state.freeze_poll = true;
+        view
+    };
+    let pill_pixels = |img: &image::RgbaImage| -> usize {
+        let (w, h) = img.dimensions();
+        let mut n = 0;
+        for y in (h - 36)..h { for x in 0..w {
+            let p = img.get_pixel(x, y);
+            if (p[0] as i32 - 254).abs() <= 2 && (p[1] as i32 - 243).abs() <= 2 && (p[2] as i32 - 226).abs() <= 2 { n += 1; }
+        } }
+        n
+    };
+    // not read-only: no pill
+    let img = crate::ui::render_offscreen(demo_view(), 1400.0, 860.0).unwrap();
+    assert_eq!(pill_pixels(&img), 0, "no safety pill while read-only is off");
+    // click 只读模式: leaves demo (Python set_read_only_mode -> set_demo_mode(False)) and turns read-only on
+    {
+        let mut view = demo_view();
+        view.toggle_read_only_for_test();
+        assert!(view.state.read_only);
+        assert!(!view.state.demo, "read-only wins over demo: the simulated rig is left first");
+        assert!(!view.state.connected);
+        let exited = view.state.logs.iter().position(|e| e.text.contains("已退出演示模式")).expect("demo exit logged");
+        let ro = view.state.logs.iter().position(|e| e.text.contains("只读安全模式已开启")).expect("read-only logged");
+        assert!(exited < ro, "demo exit is logged before read-only");
+        let path = render_sized(view, "ui_status_strip_readonly.png", (1400.0, 860.0));
+        let img = image::open(&path).unwrap().to_rgba8();
+        assert!(pill_pixels(&img) > 200, "the 只读 pill (#FEF3E2) is drawn in the status strip");
+    }
+    // a second click only clears read-only (demo stays off)
+    {
+        let mut view = demo_view();
+        view.toggle_read_only_for_test();
+        view.toggle_read_only_for_test();
+        assert!(!view.state.read_only && !view.state.demo);
+    }
+    // turning demo back on while read-only first leaves read-only (set_demo_mode: opposite promises)
+    {
+        let mut view = demo_view();
+        view.state.set_read_only(true);
+        assert!(view.state.read_only);
+        view.state.toggle_demo(); // leave demo; read-only stays on
+        assert!(!view.state.demo && view.state.read_only);
+        view.state.toggle_demo(); // entering demo clears read-only first
+        assert!(view.state.demo && view.state.connected);
+        assert!(!view.state.read_only, "entering demo clears read-only");
+        assert!(view.state.logs.iter().any(|e| e.text.contains("只读安全模式已关闭")));
+        let path = render_sized(view, "ui_status_strip_demo_again.png", (1400.0, 860.0));
+        let img = image::open(&path).unwrap().to_rgba8();
+        assert_eq!(pill_pixels(&img), 0, "pill gone once demo re-enables and read-only is cleared");
+    }
+}
