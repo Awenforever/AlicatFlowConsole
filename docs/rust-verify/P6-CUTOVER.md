@@ -1,0 +1,40 @@
+# P6 切换收口手册（草稿 · 待用户授权执行）
+
+> 读者：项目维护者 / 操作员。用途：把 Rust 版 Alicat Manifold Vision 从 "功能基本齐备、离屏已验证" 推进到 "可替换旧 Python 部署"。
+> 状态：**未执行**。任何真机、真实桌面、真实安装/部署步骤都必须由用户当窗点名授权；未授权前只做只读/离屏/临时目录验证。
+> 基线：分支 `rust-rewrite/2026-12`（P5c 第十一段后）、总账见 `docs/rust-verify/STATUS.md` 与 `P4-REPORT.md` / `P5-REPORT.md`。
+> 事实日期：2026-12-20（Asia/Shanghai）。
+
+## 1. 已具备的切换前证据
+
+| 项 | 证据 |
+|---|---|
+| 单元/集成/CLI/快照测试 | `cargo test --workspace` → **167 passed**（app bin 24、cli 14、core 51、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3 + installer 6 + wizard 2） |
+| 视觉对照 | 离屏 wgpu 快照 18 张在 `docs/rust-verify/ui/`：主界面空态/演示+Excel 选中/网格/只读/小窗口 1120×720/高 DPI 125%（1750×1075）与 150%（2100×1290）、帮助/设置/设备/关于/诊断/启动闪屏、安装器欢迎/进度/完成与卸载确认 |
+| 契约 | 配置 schema v1 读写、Excel 解析（calamine+合并单元格）、engine/simulator/daemon（JSON RPC 19 方法）、session logger、experiment stats、linkwatch/linkcheck/stream_probe、CLI 模式（gas-catalogue、port-report、scan、daemon、self-test、probe-hardware、residual-check、setpoint-check、link-check(-live)、link-watch、stream-probe、modbus-probe/tare/hold/setpoint-check、snapshot/screenshot/ui-smoke）、--control-port 回环控制口、安装/卸载静默 CLI 与 egui 向导 |
+| 安全 | 只读安全模式贯穿 engine/daemon/control-port/diagnostics；默认不动部署/仪表；安装器默认仅 DryRun 测试 |
+
+## 2. 切换前仍未完成 / 必须由用户拍板的项
+
+1. **真桌面验证（需授权）**：在 invictus 真实桌面启动 Rust 窗口（eframe），观察标题栏/工具栏/工况表/日志/卡片/网格/对话框/闪屏/高 DPI 125%/150% 实际外观与交互；当前所有视觉结论来自离屏渲染。
+2. **真机只读验收（需授权）**：连接真实 Alicat 仪表（ASCII 直连或 alicatd 守护或 Modbus）：`--probe-hardware`、`--self-test`、`--link-check*`、`--setpoint-check`（只读/回读）、`--modbus-probe`；任何写入类（`--setpoint-check` 写回、`--modbus-hold-check` 关阀、`--modbus-tare-check` 调零、UI 应用工况/全部归零/手动设定/改气体/调零）都必须逐项当窗授权。
+3. **真实安装/卸载（需授权）**：用真实 payload 跑 setup 向导与卸载器（真实快捷方式/注册表/证书副作用、Shell Folders 重定向桌面）；当前仅 DryRun + 临时目录。
+4. **未移植的 UI 细节**：扫描设备对话框、工作表侧栏、提示条横幅、流动中/告警态卡片、网格多尺寸矩阵（仅 1400×860 与 hidpi 缩放）、日志滚动条拖拽、任务栏图标/旧窗口激活、确认对话框等；对照参考 `docs/rust-ref/` 逐项决定 "补齐" 或 "接受差异"。
+5. **其他已知差异**：`InfoRead.serial` 暂放 control；`CoreError::Protocol` 无独立状态码；Modbus `format_g4` 近似；RPC 帧为 4 字节长度+JSON（非 pickle）；`--hover-verify`（真实鼠标悬停抓屏）未移植；payload.zip 打包/签名链未移植。
+
+## 3. 建议切换步骤（每步需用户确认后执行）
+
+1. **冻结与备份**：记录旧 checkout `E:\__VIVE__\Documents\deepseek-harness\default-workspace\alicat-flow-console` @ `refactor/compact-card-2026-12-01`（`3138d28`）与现有部署位置/配置快照；备份配置、实验统计、Excel 与数据目录（只复制，不修改）。
+2. **双跑对照（不改部署）**：同一 config.example/生产配置、同一 Excel、演示模式与离屏：对比 Python 与 Rust 的 `--gas-catalogue`、`--port-report --port-report-json`、`--self-test --demo` 输出（字段/数值/状态文案），以及 `--screenshot` 与 `docs/rust-ref/` 参考图并排。
+3. **真机只读验收（当窗授权）**：在目标主机运行 `AlicatFlowConsole.exe --probe-hardware` / `--link-check-live` / `--modbus-probe`（只读项），核对 A–Z 探针、固件/序列号、读数/类型/状态寄存器与旧版一致；记录串口占用与应用日志。
+4. **真桌面 UI 验收（当窗授权）**：启动真实 eframe 窗口，逐屏核对 `docs/rust-verify/ui/` 与参考图；测试打开 Excel（rfd 原生选择器）、重新加载、扫描、设置/设备字段编辑保存、诊断与修复按钮、网格切换、只读模式、关闭/重开（单实例锁）；按用户意见修差异或记录接受。
+5. **安装包构建与签名（待补）**：制作 `payload.zip`（Rust 三个二进制 + resources/assets）并按现有安装器打包流程产出 setup/uninstaller；在隔离测试机或临时目录先跑 `--silent --dry-side-effects`，再获授权后跑真实安装→启动→卸载→重装。
+6. **切换入口与部署（当窗授权）**：按现有部署方式替换可执行文件/启动快捷方式；保留旧 Python 入口与回滚路径（指向 `3138d28` 构建产物）至少一个验收周期；更新部署文档与 CollabCenter PROJECT/LOG。
+7. **收尾**：把本轮尚未完成项逐条关闭或书面接受；把 R12 关闭；最终读取 goal 并仅在所有验收证据齐全时标 complete。
+
+## 4. 回滚
+
+- 代码：旧 Python checkout 分支 `refactor/compact-card-2026-12-01` 保持不动（当前 `3138d28`），回滚即恢复旧入口/旧构建产物。
+- 配置/数据：切换前复制的配置、实验统计、数据目录原样恢复；Rust 与 Python 配置 schema v1 兼容。
+- 安装器：卸载器保留数据目录（默认）或按 `--remove-data`；测试机可整机快照回滚。
+
