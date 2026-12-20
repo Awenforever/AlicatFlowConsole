@@ -204,6 +204,8 @@ pub struct UiState {
     pub filter_kind: String,
     pub search: String,
     pub last_poll: Option<Instant>,
+    /// Test hook: when true, tick() does not poll the engine (keeps hand-crafted snapshots stable).
+    pub freeze_poll: bool,
     pub poll_ms: f64,
     pub started: Instant,
     pub connected_at: Option<Instant>,
@@ -242,7 +244,7 @@ impl UiState {
             workbook: None, workbook_path: String::new(), selected_condition: None,
             logs: Vec::new(), log_filter: LogFilter::All,
             filter_device: "全部设备".into(), filter_status: "全部状态".into(), filter_kind: "按设备类型".into(),
-            search: String::new(), last_poll: None, poll_ms: 0.0, started: Instant::now(),
+            search: String::new(), last_poll: None, freeze_poll: false, poll_ms: 0.0, started: Instant::now(),
             connected_at: None, action_note: String::new(), auto_step: false, demo_latency_s: 0.012,
             view_mode,
             bridge: None, control_zero_at: Vec::new(),
@@ -441,7 +443,7 @@ impl UiState {
         self.drain_bridge();
         self.check_control_zero();
         let due = self.last_poll.map(|t| t.elapsed() >= Duration::from_millis(200)).unwrap_or(true);
-        if self.connected && due {
+        if self.connected && due && !self.freeze_poll {
             let started = Instant::now();
             if let Some(engine) = self.engine.as_mut() {
                 engine.poll_all();

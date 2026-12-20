@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -539,4 +539,34 @@
 4. 网格态（is_grid）的告警提示行（偏差单行）未做；`supply_monitor` 供气异常未在 UI 接线。
 5. `unit_pair` 传入 `flow_unit_pair(device.unit, "")`（无体积单位名时为 ""，与 Python 在无 data_table 条目时的行为一致）；模拟器流动时体积=质量数值使提示条显示“标况不一致 84.2%”——这是模拟器数据本身导致的物理不一致，与参考同一公式（真实仪表数据会得到一致/不一致的真实判定）。
 6. 卡片列表高度变为可变后，滚动位置 `scroll_cards` 仍按像素保存（内容高度变化时可能偏移，同原先行为）。
+
+
+---
+
+## P5c（第二十一段）：告警态设备卡片——核心 view_state 推导 + 列表卡片徽标/告警条
+
+### 改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-core/src/view_state.rs（新增，lib.rs 注册） | 移植 `view_state.py` 的 `build_device_view_state` 的状态推导（不依赖 UI）：`deviation_pct(device, snap)`（设定值≠0：`|实测−设定|/|设定|×100`；设定值为 0：`|实测|/full_scale×100`，`<1e-12` 视为零）；`build_card_state(device, snap, tolerance_pct, settle, recent, supply_warning) -> CardState`，字段 `online / connection("online"/"reconnecting"/"offline") / deviation_pct / flow_state("stable"/"drift"/"alarm"/"settling"/"unknown") / status_text / status_tone("ok"/"warn"/"error"/"connecting"/"muted") / alarms / gas_note / physics_hint / physics_warning`；规则对齐 Python：`limit=max(8, tolerance×2)`；`alarms` 顺序 = 设备故障（snap.critical_status 的标志，如 ADC/OPL）→ 通讯异常（online && error）→ 流量偏差（>tolerance 且非 settling）→ 疑似供气异常（supply_warning，其后补 deviation_line 即使 settling 也附上）；`gas_note`（配置气体≠实测气体：中性提示，不告警）；tone：error（critical/error/flow_state=alarm）> warn（supply_warning / drift / settling 且偏差>limit）> ok；text：`气体待同步 / 设备故障 / 通讯异常 / 调整中[ · 偏差 N%] / 流量异常 N% / 在线`；离线：retry_count≠0 → tone connecting、text 重连中，否则 muted、text 离线（有 error 时 `离线：error`）；`warnings`：出流（workpoint_pct>0.05）时 工作点 <5%FS 偏低 / >95%FS 偏高、noise_pct(recent) >1%FS → `波动 ±x.x%FS`、`pipe_diameter_mm≤0` → `需填管径`，存在时 `physics_hint` 前置 `warnings.join(" · ")`，`physics_warning = warnings 非空 || hint_warning`；7 个单测（stable/deviation·drift·settling·zero setpoint/supply warning 与偏差同行且不误报/offline·reconnecting/critical·comm error·gas mismatch/running-point warnings 前置与空闲无提示） |
+| alicat-app/src/ui/main_view.rs | ① `card_view_state(snap, device)` 包装 `build_card_state(..., DEFAULT_TOLERANCE_PCT, "", &[], None)`；新增 `StripTone { Info, Warn, Error }`、`card_strip(snap, device) -> Option<(String, StripTone)>`（有 alarms → 文本 = `alarms.join(" · ")`，tone = status_tone=="error" ? Error : Warn；否则 physics_hint，警告时 Warn 否则 Info）、`card_strip_hint`（改为复用 card_strip 的 hint 路径）、`online_badge(&CardState) -> Option<(text, bg, fg)>`（error→“告警” #FEECEC/#C0322F；warn→“异常” #FEF3E2/#B54708，但 status_text 以“调整中”开头时不显示；connecting→status_text 或“重连中” #EFF4FF/#1D4ED8；muted→status_text 或“离线” #F2F4F7/#475467；ok→None 保持安静）；② 列表布局高度按 `card_strip` 是否为 Some +24px；③ `paint_device_card`：在线卡片在遥测时间之前画状态徽标（高 20、圆角 7、9.5px semibold、宽=max(34, 文字宽+14)），身份文字 `id_limit` 相应左让，避免与遥测重叠；底部提示条按 StripTone 着色：Error #FEECEC/#C0322F、Warn #FEF3E2/#B54708、Info #EEF4FF/#316CF4（10.5px、圆角 6、18px 高、超宽省略）；离线卡片保留既有“离线/只读”胶囊 |
+| alicat-app/src/ui/state.rs | `UiState` 新增 `pub freeze_poll: bool`（默认 false，测试钩子）：`tick()` 在 `freeze_poll` 为真时不轮询引擎（渲染夹具会画多帧，手工构造的快照状态不被覆盖） |
+| alicat-app/src/ui/snapshot_tests.rs | 新增 `card_alarm_badges_and_strips`：在 demo 快照上构造——卡 0（CH4）设定 475/实测 300 → tone error、徽标“告警”（颜色 #FEECEC/#C0322F）、`card_strip` = Error 且以“流量偏差 36.8%（超出 ±2%）”开头；卡 1（C2H4）475/450 → tone warn、徽标“异常”（#FEF3E2/#B54708）、strip Warn “流量偏差 5.3%（超出 ±2%）”；卡 2（N2）status=[ADC,NORMAL,OPL] → status_text 设备故障、strip Error 以“设备故障：ADC, OPL”开头；卡 3（Air）300/300 → tone ok、无徽标、strip 非 Error 且含“标况”；`freeze_poll=true` 后渲染 1400×860 → `ui_card_alarm.png`（已复制 docs/rust-verify/ui/card_alarm.png） |
+| docs/rust-verify/ui/*.png | 主窗口快照刷新（`card_flowing.png`、`toast.png` 的出流提示条现在含 `需填管径 · `前缀，因 demo 设备管径为 0）；新增 `card_alarm.png` |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，180 passed**（core lib 58：原 51 + view_state 7；app bin 29：原 28 + 告警徽标/告警条 1；cli tests 14、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3 + installer 7 + wizard 2）
+- 已查看 `ui_card_alarm.png`：CH4 卡片红色“告警”徽标 + 红底告警条“流量偏差 36.8%（超出 ±2%）”；C2H4 卡片琥珀“异常”徽标 + 琥珀条“流量偏差 5.3%（超出 ±2%）”；N2 卡片红色“告警”徽标 + 红条“设备故障：ADC, OPL”；Air 卡片无徽标、底部琥珀条“需填管径 · 标况不一致 84.2% · 实际/标况 实测 1.000 ≠ 推算 6.336”；各卡身份文字在徽标前正确省略、无重叠
+- 过程：初版测试在渲染前把构造快照写回 `view.state.snapshots`，但渲染夹具多帧执行 `tick()` 时再次轮询引擎覆盖了构造值（快照仍是 0.000 无徽标）→ 增加 `freeze_poll` 测试钩子后快照正确显示告警态
+
+### 已知差异与限制（P5c 第二十一段）
+
+1. `settle`（调整中）状态机（`SettleTracker`：设定值变化后的稳定窗口、偏差回升/停滞判定）未移植：UI 调用 `build_card_state` 时固定 `settle=""`、`recent=[]`，因此不会出现“调整中”文案与 `settling` 流态；“调整中不显示 warn 徽标”的规则已实现并有核心测试但 UI 路径暂不会触发。
+2. `recent`（波动%FS）与 `supply_monitor`（疑似供气异常）未在 UI 接线：`build_card_state` 支持这两个入参并有核心测试，UI 传 `None`/`&[]`；故实际卡片不会出现“疑似供气异常…”“波动 ±…%FS”（除非将来接线）。
+3. 徽标为在线卡片自绘胶囊（高 20、圆角 7、9.5px semibold），位置在遥测时间左侧（右对齐到温度图标前 12px），而 Python 是顶部行内 FlowLayout 里的 QLabel（padding 2px 6px）——大小/位置为近似；离线卡片仍用原有“离线/只读”胶囊，未显示 `离线：error` 文案与“●”圆点。
+4. 状态圆点（`_set_state_dot` 颜色点）与 `set_tone_ink`（数值颜色随 tone 变化）未移植；`gas_note` 气泡提示未做（仅核心计算）。
+5. 网格态卡片的告警行/徽标未接（`is_grid` 分支仍为原样）；上浮说明 tooltip（`_set_tip` 多行）未做。
+6. 告警态仅在离屏快照里以手工构造快照验证（`freeze_poll`）；未在真实流动/真机上触发。
 

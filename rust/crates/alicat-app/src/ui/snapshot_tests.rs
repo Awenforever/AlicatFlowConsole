@@ -666,3 +666,64 @@ fn card_physics_strip_shows_when_flowing() {
     let path = render_sized(view, "ui_card_flowing.png", (1400.0, 860.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
 }
+
+
+#[test]
+fn card_alarm_badges_and_strips() {
+    use crate::ui::main_view::{card_strip, online_badge, StripTone};
+    use alicat_core::view_state::{build_card_state, DEFAULT_TOLERANCE_PCT};
+    let cfg = demo_config();
+    let mut state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.poll_now();
+    assert_eq!(state.snapshots.len(), 4);
+    let devices: Vec<_> = state.snapshots.iter().map(|s| state.cfg.devices.iter().find(|d| d.id == s.device_id).cloned().unwrap()).collect();
+
+    // card 0: 300 vs setpoint 475 -> 36.8 % off -> alarm (red badge + red strip)
+    let mut alarm = state.snapshots[0].clone();
+    alarm.online = true; alarm.setpoint = Some(475.0); alarm.mass_flow = Some(300.0); alarm.volumetric_flow = Some(300.0); alarm.status.clear(); alarm.error.clear();
+    let st = build_card_state(&devices[0], Some(&alarm), DEFAULT_TOLERANCE_PCT, "", &[], None);
+    assert_eq!(st.status_tone, "error");
+    let (text, bg, fg) = online_badge(&st).expect("error card shows a badge");
+    assert_eq!(text, "告警");
+    assert_eq!((bg, fg), (egui::Color32::from_rgb(0xFE, 0xEC, 0xEC), egui::Color32::from_rgb(0xC0, 0x32, 0x2F)));
+    let (strip, tone) = card_strip(&alarm, Some(&devices[0])).expect("alarm strip");
+    assert_eq!(tone, StripTone::Error);
+    assert!(strip.starts_with("流量偏差 36.8%（超出 ±2%）"), "{strip}");
+
+    // card 1: 450 vs 475 -> 5.3 % off -> drift -> warn (amber badge "异常" + amber strip)
+    let mut drift = state.snapshots[1].clone();
+    drift.online = true; drift.setpoint = Some(475.0); drift.mass_flow = Some(450.0); drift.volumetric_flow = Some(450.0); drift.status.clear(); drift.error.clear();
+    let st1 = build_card_state(&devices[1], Some(&drift), DEFAULT_TOLERANCE_PCT, "", &[], None);
+    assert_eq!(st1.status_tone, "warn");
+    assert_eq!(online_badge(&st1).expect("warn badge").0, "异常");
+    let (strip, tone) = card_strip(&drift, Some(&devices[1])).expect("drift strip");
+    assert_eq!(tone, StripTone::Warn);
+    assert!(strip.contains("流量偏差 5.3%（超出 ±2%）"), "{strip}");
+
+    // card 2: meter reports critical status flags -> 设备故障 -> red badge + fault alarm
+    let mut faulty = state.snapshots[2].clone();
+    faulty.online = true; faulty.status = vec!["ADC".into(), "NORMAL".into(), "OPL".into()]; faulty.error.clear();
+    let st2 = build_card_state(&devices[2], Some(&faulty), DEFAULT_TOLERANCE_PCT, "", &[], None);
+    assert_eq!(st2.status_tone, "error"); assert_eq!(st2.status_text, "设备故障");
+    let (strip, tone) = card_strip(&faulty, Some(&devices[2])).expect("fault strip");
+    assert_eq!(tone, StripTone::Error);
+    assert!(strip.starts_with("设备故障：ADC, OPL"), "{strip}");
+
+    // card 3: healthy and flowing -> no badge (quiet), only the physics strip
+    let mut healthy = state.snapshots[3].clone();
+    healthy.online = true; healthy.setpoint = Some(300.0); healthy.mass_flow = Some(300.0); healthy.volumetric_flow = Some(300.0); healthy.status.clear(); healthy.error.clear();
+    let st3 = build_card_state(&devices[3], Some(&healthy), DEFAULT_TOLERANCE_PCT, "", &[], None);
+    assert_eq!(st3.status_tone, "ok");
+    assert!(online_badge(&st3).is_none());
+    let (strip, tone) = card_strip(&healthy, Some(&devices[3])).expect("physics strip");
+    assert_ne!(tone, StripTone::Error);
+    assert!(strip.contains("标况"), "{strip}");
+
+    // snapshot: three alarming cards + one healthy flowing card
+    let mut view = MainView::new(state);
+    view.state.snapshots[0] = alarm; view.state.snapshots[1] = drift; view.state.snapshots[2] = faulty; view.state.snapshots[3] = healthy;
+    view.state.freeze_poll = true; // the render harness paints several frames: keep the crafted snapshot states
+    let path = render_sized(view, "ui_card_alarm.png", (1400.0, 860.0));
+    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+}

@@ -37,6 +37,7 @@ pub mod supply;
 pub mod transport;
 pub mod units;
 pub mod util;
+pub mod view_state;
 
 pub const APP_NAME: &str = "Alicat Manifold Vision";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");

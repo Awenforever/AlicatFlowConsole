@@ -41,19 +41,51 @@ pub struct MainView {
     pub toast: Option<ToastState>,
 }
 
-/// The list card's reserved bottom strip: when the meter is actually flowing and there is no
-/// alarm, it shows the derived physics line (velocity/Re/standard ratio) from physics_hint().
+/// Tone of the list card's reserved bottom strip.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum StripTone { Info, Warn, Error }
+
+fn card_view_state(snap: &DeviceSnapshot, device: &alicat_core::model::DeviceConfig) -> alicat_core::view_state::CardState {
+    alicat_core::view_state::build_card_state(device, Some(snap), alicat_core::view_state::DEFAULT_TOLERANCE_PCT, "", &[], None)
+}
+
+/// The list card's bottom strip: alarms (device fault, comm error, flow deviation) win; when
+/// there is no alarm the derived physics line of a flowing meter (with running-point warnings
+/// prefixed) goes there, like device_card.py's reserved alert strip.
+pub fn card_strip(snap: &DeviceSnapshot, device: Option<&alicat_core::model::DeviceConfig>) -> Option<(String, StripTone)> {
+    let device = device?;
+    let st = card_view_state(snap, device);
+    if !st.alarms.is_empty() {
+        let tone = if st.status_tone == "error" { StripTone::Error } else { StripTone::Warn };
+        return Some((st.alarms.join(" · "), tone));
+    }
+    if st.physics_hint.is_empty() { return None; }
+    Some((st.physics_hint, if st.physics_warning { StripTone::Warn } else { StripTone::Info }))
+}
+
+/// Text only part of the strip when no alarm is present: the physics hint of a flowing meter.
 /// Returns (text, is_warning); None when the device is offline or not flowing.
 pub fn card_strip_hint(snap: &DeviceSnapshot, device: Option<&alicat_core::model::DeviceConfig>) -> Option<(String, bool)> {
-    use alicat_core::physics::{flow_unit_pair, physics_hint, velocity_mps};
-    if !snap.online { return None; }
-    let Some(device) = device else { return None; };
-    let gas = if snap.gas.is_empty() { device.gas.clone() } else { snap.gas.clone() };
-    let velocity = velocity_mps(snap.volumetric_flow, &device.unit, device.pipe_diameter_mm);
-    let pair = flow_unit_pair(&device.unit, "");
-    let (hint, warning) = physics_hint(&gas, snap.mass_flow, snap.volumetric_flow, snap.pressure, snap.temperature,
-        device.pipe_diameter_mm, device.full_scale, velocity, &pair);
-    if hint.is_empty() { None } else { Some((hint, warning)) }
+    let device = device?;
+    let st = card_view_state(snap, device);
+    if st.physics_hint.is_empty() { None } else { Some((st.physics_hint, st.physics_warning)) }
+}
+
+/// Text of the status pill shown on an online list card, with its (background, foreground) colours:
+/// error -> 告警 (red), warn -> 异常 (amber, hidden while 调整中), muted/connecting -> status_text.
+/// Returns None for the healthy "ok" tone (no pill is shown then).
+pub fn online_badge(st: &alicat_core::view_state::CardState) -> Option<(String, Color32, Color32)> {
+    if !st.online { return None; }
+    match st.status_tone {
+        "error" => Some(("告警".into(), Color32::from_rgb(0xFE, 0xEC, 0xEC), Color32::from_rgb(0xC0, 0x32, 0x2F))),
+        "warn" => {
+            if st.status_text.starts_with("调整中") { None }
+            else { Some(("异常".into(), Color32::from_rgb(0xFE, 0xF3, 0xE2), Color32::from_rgb(0xB5, 0x47, 0x08))) }
+        }
+        "connecting" => Some((if st.status_text.is_empty() { "重连中".into() } else { st.status_text.clone() }, Color32::from_rgb(0xEF, 0xF4, 0xFF), Color32::from_rgb(0x1D, 0x4E, 0xD8))),
+        "muted" => Some((if st.status_text.is_empty() { "离线".into() } else { st.status_text.clone() }, Color32::from_rgb(0xF2, 0xF4, 0xF7), Color32::from_rgb(0x47, 0x54, 0x67))),
+        _ => None,
+    }
 }
 
 /// A transient toast message: dark pill above the status strip with a tone-coloured icon.
@@ -1056,7 +1088,7 @@ impl MainView {
             let heights: Vec<f32> = visible_idx.iter().map(|&si| {
                 let snap = &self.state.snapshots[si];
                 let device = self.state.cfg.devices.iter().find(|d| d.id == snap.device_id);
-                card_h + if card_strip_hint(snap, device).is_some() { STRIP_EXTRA_H } else { 0.0 }
+                card_h + if card_strip(snap, device).is_some() { STRIP_EXTRA_H } else { 0.0 }
             }).collect();
             let total_h: f32 = heights.iter().map(|h| h + card_gap).sum::<f32>() - card_gap;
             if cards_resp.hovered() {
@@ -1246,6 +1278,7 @@ impl MainView {
         let name = if gas.is_empty() { device.map(|d| d.label.clone()).unwrap_or_default() } else { gas.clone() };
         let right = cr.right();
         let online = snap.online;
+        let cstate = device.map(|d| card_view_state(snap, d));
         // glyph + name
         let glyph_y = cr.top() + 28.0;
         widgets::device_glyph(&cp, Rect::from_min_size(pos2(cr.left() + 19.0, glyph_y - 9.0), vec2(18.0, 18.0)), &name, color);
@@ -1271,7 +1304,12 @@ impl MainView {
         let press_icon_x = press_x - 20.0;
         let temp_x = press_icon_x - 10.0 - tw;
         let temp_icon_x = temp_x - 20.0;
-        let id_limit = if online { temp_icon_x - 10.0 } else { right - 250.0 };
+        // online status pill (告警 / 异常 / 重连中): errors and anomalies only, the healthy tone stays quiet
+        let badge = cstate.as_ref().and_then(online_badge);
+        let badge_w = badge.as_ref().map(|b| (widgets::text_width(ui, &b.0, &theme::semibold(9.5)) + 14.0).max(34.0)).unwrap_or(0.0);
+        let id_limit = if online {
+            if badge.is_some() { (temp_icon_x - 12.0 - badge_w).min(right - 250.0) } else { temp_icon_x - 10.0 }
+        } else { right - 250.0 };
         let id_max = id_limit - id_x;
         if id_max > 20.0 {
             let id_text = widgets::elide(ui, &identity, &id_font, id_max);
@@ -1290,6 +1328,11 @@ impl MainView {
             widgets::icon(&cp, ic(right - 75.0), Icon::Gear, MUTED_TEXT, 1.5);
             widgets::icon(&cp, ic(right - 56.0), Icon::List, MUTED_TEXT, 1.5);
             widgets::icon(&cp, ic(right - 35.0), Icon::Grid, Color32::from_rgb(0xC3, 0xCC, 0xD8), 1.5);
+            if let Some((text, bg, fg)) = &badge {
+                let br = Rect::from_min_size(pos2(temp_icon_x - 12.0 - badge_w, glyph_y - 10.0), vec2(badge_w, 20.0));
+                cp.rect_filled(br, CornerRadius::same(7), *bg);
+                widgets::text(&cp, br.center(), Align2::CENTER_CENTER, text, theme::semibold(9.5), *fg);
+            }
         } else {
             let pill = if self.state.read_only { ("只读", INFO_BG, ACCENT_TEXT) } else { ("离线", MUTED_BG, MUTED_TEXT) };
             let br = Rect::from_min_size(pos2(right - 238.0, glyph_y - 10.0), vec2(40.0, 20.0));
@@ -1351,10 +1394,14 @@ impl MainView {
         }
         // reserved bottom strip (only on cards that grew for it): the derived physics line of a
         // flowing meter — blue pill when consistent, amber pill when the ratio disagrees.
-        if cr.height() > 113.0 + STRIP_EXTRA_H * 0.5 && online {
-            if let Some((hint, warning)) = card_strip_hint(snap, device) {
+        if cr.height() > 113.0 + STRIP_EXTRA_H * 0.5 {
+            if let Some((hint, tone)) = card_strip(snap, device) {
                 let rect_strip = Rect::from_min_size(pos2(cr.left() + 16.0, cr.top() + 108.0), vec2(cr.width() - 32.0, 18.0));
-                let (bg, fg) = if warning { (Color32::from_rgb(0xFE, 0xF3, 0xE2), Color32::from_rgb(0xB5, 0x47, 0x08)) } else { (Color32::from_rgb(0xEE, 0xF4, 0xFF), ACCENT) };
+                let (bg, fg) = match tone {
+                    StripTone::Error => (Color32::from_rgb(0xFE, 0xEC, 0xEC), Color32::from_rgb(0xC0, 0x32, 0x2F)),
+                    StripTone::Warn => (Color32::from_rgb(0xFE, 0xF3, 0xE2), Color32::from_rgb(0xB5, 0x47, 0x08)),
+                    StripTone::Info => (Color32::from_rgb(0xEE, 0xF4, 0xFF), ACCENT),
+                };
                 cp.rect_filled(rect_strip, CornerRadius::same(6), bg);
                 let f = theme::regular(10.5);
                 let shown = widgets::elide(ui, &hint, &f, (rect_strip.width() - 16.0).max(20.0));
