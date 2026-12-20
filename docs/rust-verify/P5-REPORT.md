@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）**、**P5c 第三十二段（状态条源列 chips 与保持计时）**、**P5c 第三十三段（状态条标题与健康图标着色）**、**P5c 第三十四段（只读安全药丸与只读/演示互斥）**、**P5c 第三十五段（degraded 闪烁与四态图形精确几何）**、**P5c 第三十六段（FlowGauge 观察窗表盘完整移植）**、**P5c 第三十七段（MiniGauge 全量程小表盘移植）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）**、**P5c 第三十二段（状态条源列 chips 与保持计时）**、**P5c 第三十三段（状态条标题与健康图标着色）**、**P5c 第三十四段（只读安全药丸与只读/演示互斥）**、**P5c 第三十五段（degraded 闪烁与四态图形精确几何）**、**P5c 第三十六段（FlowGauge 观察窗表盘完整移植）**、**P5c 第三十七段（MiniGauge 全量程小表盘移植）**、**P5c 第三十八段（任务栏图标 / PE 图标资源 / VERSIONINFO / AppUserModelID）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -1060,4 +1060,48 @@
 5. 单位换算（`_to_display`）仍未移植：小表盘/大表盘直接用设备单位值（`unit_lower`）；与 Rust 列表卡片现状一致。
 6. `_place_grid_right` 的 slot 高度取 `gauge_rect.bottom()`（与参考 gauge 高度=槽高=148 等价）；标题位置 `mini_top+round(0.83·mini_h)+1` 完全按公式。
 7. 其余同第三十六段（网格卡整体尺寸、MiniGauge 之外未做的悬停态多尺寸矩阵/任务栏图标/local 灰点等）。
+
+
+---
+
+## P5c（第三十八段）：Windows 任务栏/窗口图标、PE 图标资源与 VERSIONINFO 嵌入、AppUserModelID
+
+### 背景
+
+此前 Rust 窗口（eframe 无边框标题栏自绘 + 原生任务栏按钮）没有设置窗口图标，exe 也没有 PE 图标资源与版本信息：任务栏按钮、Explorer、快捷方式都显示默认的占位图标，文件属性里没有产品名/版本。参考仓库 `assets/alicat.ico`（49,710 B，7 个 PNG 帧：16/24/32/48/64/128/256 全 32bpp）本就随 worktree 存在，Rust 侧未使用。
+
+### 改动
+
+- **`alicat-app/build.rs`（新增）**：构建脚本在 Windows 目标上用 Windows SDK 的 `rc.exe`（先看环境变量 `RC`，否则扫 `C:\Program Files (x86)\Windows Kits\10\bin\<最新版本>\x64\rc.exe`）把生成的资源脚本编译为 `OUT_DIR/app_resources.res`，再 `cargo:rustc-link-arg-bins=<res>` 链入可执行文件。资源脚本内容：
+  - `1 ICON "<assets/alicat.ico>"`（路径统一转正斜杠——`rc.exe` 会把带引号路径里的 `\a`、`\b`、`\r` 当转义，反斜杠路径报 RC2135 file not found）；
+  - `1 VERSIONINFO`：FILEVERSION/PRODUCTVERSION = Cargo 包版本（0,4,0,0），FILEOS 0x40004（NT/Windows 32-bit）、FILETYPE 0x1（APP）；StringFileInfo 040904B0：CompanyName `Alicat Scientific`、FileDescription `Alicat Manifold Vision`、FileVersion/ProductVersion `<CARGO_PKG_VERSION>`、InternalName `AlicatFlowConsole`、OriginalFilename `AlicatFlowConsole.exe`、ProductName `Alicat Manifold Vision`；VarFileInfo Translation 0x409,1200。
+  - `rc.exe` 缺失或失败时只发 `cargo:warning`，构建继续（不嵌入资源）；`cargo:rerun-if-changed` 覆盖 build.rs 与 assets/alicat.ico。
+- **`alicat-app/src/main.rs`**：
+  - `app_icon() -> Option<egui::IconData>`：`include_bytes!("../../../../assets/alicat.ico")` → `ico_largest_png()` 解析 ICO 目录（6 字节头 + 16 字节/项：宽高、`len`、`offset`；宽度字节 0 表示 256）取宽度最大的 PNG 帧（校验 8 字节 PNG 签名与范围）→ `image::load_from_memory_with_format(.., Png)` → RGBA → `egui::IconData`；
+  - `run_gui`：`ViewportBuilder::with_icon(icon)`（窗口/任务栏按钮图标）；
+  - `set_app_user_model_id()`：`shell32!SetCurrentProcessExplicitAppUserModelID("Alicat.ManifoldVision")`（非 Windows 为空操作），让任务栏按钮按应用自身身份分组而不是宿主身份；在 `eframe::run_native` 前调用。
+- **`ui/snapshot_tests.rs`**：新增 `app_icon_is_the_largest_png_frame_of_the_ico`：取到 PNG 帧 >20,000 字节（256px 帧 28,632 B）、`app_icon()` 为 256×256 RGBA（262,144 字节）、不透明像素 >40,000、品牌红像素（R>180, G/B<90）>2,000；空/截断输入返回 None 不 panic。
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，222 passed**（app bin 48 = 原 47 + 1；cli tests 14、core lib 77、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、self_delete 1、wizard 2）；`BAD=0`（TEMP/TMP 指向工作区内）。
+- 调试构建：`cargo build -p alicat-app --bin AlicatFlowConsole` rc=0、无 rc.exe 警告；`(Get-Item target\debug\AlicatFlowConsole.exe).VersionInfo` → FileDescription `Alicat Manifold Vision`、ProductName `Alicat Manifold Vision`、FileVersion `0.4.0`、OriginalFilename `AlicatFlowConsole.exe`、CompanyName `Alicat Scientific`。
+- 资源提取：`[System.Drawing.Icon]::ExtractAssociatedIcon(target\debug\AlicatFlowConsole.exe)` → 32×32 位图，已查看为红色品牌标记（白底圆角方块内红色扇形图案），与 `assets/alicat.ico` 的 32px 帧一致（对照 notepad.exe 同为 32×32）。
+- 发布构建（见下）与 ustc-mw 部署复核记录在 DUAL-RUN.md / REAL-ACCEPTANCE.md `7.8。
+
+### 部署复核（ustc-mw，2026-12-21 05:15）
+
+- 发布构建：`cargo build --release -p alicat-app --bin AlicatFlowConsole` rc=0 → `AlicatFlowConsole.exe` 38,184,448 B、sha256[0:16] `8507a7e1ddddc1ec`（VersionInfo：FileDescription/ProductName `Alicat Manifold Vision`、FileVersion `0.4.0`、OriginalFilename `AlicatFlowConsole.exe`）；`build-release.ps1 -Profile release -SkipBuild` 重新暂存 → payload `61a03002ee9211e4`（setup `119e9b6793cae744` / uninstaller `eb49159f20ff5ec5` 不变）。
+- `setup.exe --silent --scope machine` 升级到 ustc-mw：rc=0，steps=payload,data-pointer,desktop-shortcut,start-menu-shortcut,certificate,registry，warnings=[]；`C:\Program Files\Alicat Manifold Vision\AlicatFlowConsole.exe` sha `8507a7e1ddddc1ec`、38,184,448 B、mtime 05:15:51。
+- 安装 exe 的 `VersionInfo`：FileDescription=`Alicat Manifold Vision`、ProductName=`Alicat Manifold Vision`、FileVersion=`0.4.0`、OriginalFilename=`AlicatFlowConsole.exe`、CompanyName=`Alicat Scientific`。
+- `[System.Drawing.Icon]::ExtractAssociatedIcon(installed exe)` → 32×32 位图，品牌红像素 196，保存 PNG sha256[0:16] `cd4e62c5e6fe4e9b`（与 invictus 调试构建 exe 提取的 PNG 完全同一 sha；已存为 `docs/rust-verify/ui/exe_icon_extracted.png`，查看为白底圆角方块内红色扇形品牌标记）。
+- 安装 exe 跑 `--port-report --port-report-json`（默认 ProgramData 生产配置）：rc=0，`likely_holders=[GameViewer.exe, GameViewerHealthd.exe, GameViewerServer.exe, GameViewerService.exe]`（不含自身），`present=COM1,COM3,COM4`、`ports=COM3:True,COM4:True`；ProgramData 配置 sha 前缀 `F1787D3A535C30D5` 未变；公共桌面快捷方式仍指向安装 exe；运行中 Alicat 进程 0；staging 目录已删。
+### 已知差异与限制（P5c 第三十八段）
+
+1. **Authenticode 签名**仍未做：PE 里嵌入了图标与版本资源，但没有代码签名证书/签名流程（参考仓库只有两张证书 `alicat-codesign.cer`/`alicat-root.cer`，无私钥）。
+2. **快捷方式图标**：安装器创建的 `.lnk` 未显式写 IconLocation，Windows 取目标的嵌入图标资源（现在有效）；未清理 Windows 图标缓存（`ie4uinit`），首次覆盖安装后任务栏/Explorer 可能短暂显示旧缓存图标。
+3. **AppUserModelID** 为固定字符串 `Alicat.ManifoldVision`；未在开始菜单创建带 AppUserModelID 属性的快捷方式（Explorer 会回退按可执行路径分组）。
+4. **无边框窗口**：Rust 用 `with_decorations(false)` 自绘标题栏；任务栏缩略图/跳转列表由 Windows 默认处理。Alt+Tab 图标取自窗口图标（已设置）。
+5. `build.rs` 只在 Windows 目标上运行 rc.exe；交叉编译或未装 Windows SDK 的机器上静默跳过（有 cargo warning），产物无图标资源但可运行。
+6. 本轮仅把更新构建部署到 ustc-mw（见下）并用 exe 资源提取验证；**未在真桌面重新打开窗口抓任务栏截图**（用户桌面自动锁定，需当窗解锁才能做屏幕级复核）。
 

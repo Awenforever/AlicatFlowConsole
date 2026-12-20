@@ -1878,3 +1878,24 @@ fn mini_gauge_spring_and_geometry_follow_python() {
     let path = render_sized(view, "ui_mini_gauge.png", (1400.0, 860.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
 }
+
+#[test]
+fn app_icon_is_the_largest_png_frame_of_the_ico() {
+    // Window / taskbar icon (ViewportBuilder::with_icon) and the PE icon resource (build.rs) both
+    // come from assets/alicat.ico: 7 PNG frames 16..256; the loader takes the 256 px one.
+    let ico = include_bytes!("../../../../../assets/alicat.ico");
+    let png = crate::ico_largest_png(ico).expect("a PNG-encoded frame in alicat.ico");
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    assert!(png.len() > 20_000, "largest frame is the 256 px one: {} bytes", png.len());
+    let icon = crate::app_icon().expect("al icat.ico decodes to an egui::IconData");
+    assert_eq!((icon.width, icon.height), (256, 256));
+    assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+    // the mark: opaque tile pixels exist and the brand red (#E1251B-ish) covers a good share of them
+    let opaque = icon.rgba.chunks(4).filter(|p| p[3] > 200).count();
+    let red = icon.rgba.chunks(4).filter(|p| p[3] > 200 && p[0] > 180 && p[1] < 90 && p[2] < 90).count();
+    assert!(opaque > 40_000, "opaque pixels: {opaque}");
+    assert!(red > 2_000, "brand red pixels: {red}");
+    // degenerate input never panics
+    assert!(crate::ico_largest_png(&[]).is_none());
+    assert!(crate::ico_largest_png(b"\x00\x00\x01\x00\x05\x00").is_none(), "truncated directory");
+}

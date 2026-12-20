@@ -735,6 +735,46 @@ fn snapshot_mode(args: &Args, output: &str) -> i32 {
     }
 }
 
+/// The window/taskbar icon: the largest PNG frame inside assets/alicat.ico (7 PNG frames, 16..256).
+fn app_icon() -> Option<egui::IconData> {
+    const ICO: &[u8] = include_bytes!("../../../../assets/alicat.ico");
+    let png = ico_largest_png(ICO)?;
+    let img = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?.to_rgba8();
+    let (width, height) = img.dimensions();
+    Some(egui::IconData { rgba: img.into_raw(), width, height })
+}
+
+/// Directory of the ICO file: pick the PNG-encoded frame with the largest width.
+fn ico_largest_png(ico: &[u8]) -> Option<&[u8]> {
+    if ico.len() < 6 { return None; }
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    let mut best: Option<(u32, &[u8])> = None;
+    for i in 0..count {
+        let e = 6 + i * 16;
+        if e + 16 > ico.len() { break; }
+        let w = if ico[e] == 0 { 256 } else { ico[e] as u32 };
+        let len = u32::from_le_bytes([ico[e + 8], ico[e + 9], ico[e + 10], ico[e + 11]]) as usize;
+        let off = u32::from_le_bytes([ico[e + 12], ico[e + 13], ico[e + 14], ico[e + 15]]) as usize;
+        let in_bounds = off.checked_add(len).map(|end| end <= ico.len()).unwrap_or(false);
+        if in_bounds && &ico[off..off + 8] == b"\x89PNG\r\n\x1a\n" {
+            if best.map(|(bw, _)| w > bw).unwrap_or(true) { best = Some((w, &ico[off..off + len])); }
+        }
+    }
+    best.map(|(_, png)| png)
+}
+
+/// shell32!SetCurrentProcessExplicitAppUserModelID("Alicat.ManifoldVision"): lets the Windows
+/// taskbar group this process under the app's own identity instead of the host used to launch it.
+#[cfg(windows)]
+fn set_app_user_model_id() {
+    #[link(name = "shell32")]
+    unsafe extern "system" { fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32; }
+    let id: Vec<u16> = "Alicat.ManifoldVision".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe { SetCurrentProcessExplicitAppUserModelID(id.as_ptr()); }
+}
+#[cfg(not(windows))]
+fn set_app_user_model_id() {}
+
 fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str>, control_port: i64, ui_scale: f32) -> Result<i32, Box<dyn std::error::Error>> {
     let data_dir = alicat_core::config::app_data_dir();
     let state = ui::UiState::from_config_file(config, demo, read_only).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
@@ -772,14 +812,17 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
     view.ui_scale = if ui_scale.is_finite() && ui_scale > 0.0 { ui_scale } else { 1.0 };
     // brief startup splash before the main window content (see ui/startup_splash.py)
     view.splash_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(view.splash_total_ms));
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(APP_NAME)
-            .with_inner_size([1400.0, 860.0])
-            .with_min_inner_size([1100.0, 700.0])
-            .with_decorations(false),
-        ..Default::default()
-    };
+    // Windows identifies the process by an explicit AppUserModelID so the taskbar button belongs to
+    // the app itself (its icon is the window icon below; Explorer/start-menu entries get theirs
+    // from the icon resource embedded by build.rs).
+    set_app_user_model_id();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(APP_NAME)
+        .with_inner_size([1400.0, 860.0])
+        .with_min_inner_size([1100.0, 700.0])
+        .with_decorations(false);
+    if let Some(icon) = app_icon() { viewport = viewport.with_icon(icon); }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native(
         "Alicat Manifold Vision",
         options,

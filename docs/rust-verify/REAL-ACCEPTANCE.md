@@ -137,3 +137,7 @@
 ### 7.7 后续升级（2026-12-21 03:34）
 
 - P6 双跑对照（见 [DUAL-RUN.md](DUAL-RUN.md)）发现并修复 `portinfo::running_apps()` 把自身进程列为 `likely_holders` 的问题后，含该修复的构建（commit `5720e0a`；app sha256[0:16] `34c7286072411d61`、payload `81ea23f4ebd44cc8`、setup/uninstaller 不变）再次以 `setup.exe --silent --scope machine` 升级到 ustc-mw（rc=0，steps 含 certificate，warnings=[]）：`C:\Program Files\Alicat Manifold Vision\AlicatFlowConsole.exe` 38,014,464 B，mtime 2026-12-21 03:34:20。已安装 exe 跑 `--port-report --port-report-json`（默认生产配置）：rc=0，`likely_holders=[GameViewer.exe, GameViewerHealthd.exe, GameViewerServer.exe, GameViewerService.exe]`（不再自列；GameViewer 命中 "viewer" 规则与 Python 一致），COM3/COM4 open_ok=true；ProgramData 配置 sha 前缀 F1787D3A535C30D5（与导入后的语义副本一致）；staging 目录已删，运行中 Alicat 进程 0。
+
+### 7.8 后续升级（2026-12-21 05:15，P5c 第三十八段：任务栏图标 / PE 资源）
+
+- 含窗口图标（with_icon 256px 帧）、`build.rs` 嵌入的图标资源与 VERSIONINFO、AppUserModelID 的构建（app sha256[0:16] `8507a7e1ddddc1ec`，38,184,448 B；payload `61a03002ee9211e4`；setup/uninstaller 不变）经 `setup.exe --silent --scope machine` 升级到 ustc-mw，rc=0（steps 含 certificate，warnings=[]），安装 exe mtime 2026-12-21 05:15:51。安装 exe 的 VersionInfo：FileDescription/ProductName Alicat Manifold Vision、FileVersion 0.4.0、OriginalFilename AlicatFlowConsole.exe、CompanyName Alicat Scientific；`ExtractAssociatedIcon` 提取 32×32 图标（品牌红像素 196，PNG sha 前缀 cd4e62c5e6fe4e9b，存 `ui/exe_icon_extracted.png`）；`--port-report --port-report-json` rc=0，likely_holders=GameViewer*（不含自身），COM3/COM4 open_ok=true，ProgramData 配置 sha 前缀 F1787D3A535C30D5 未变；staging 已删，运行中 Alicat 进程 0。**未做**：真桌面任务栏/Alt+Tab 截图（窗口级视觉复核留待桌面解锁当窗时）。
