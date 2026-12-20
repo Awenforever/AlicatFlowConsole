@@ -99,6 +99,24 @@ impl EngineHandle {
         if let Some(e) = self.direct.as_mut() { return e.tare_device(device_id, confirm_zero_flow, min_interval_s); }
         (false, "没有可用引擎".into())
     }
+    /// Register/table tools of the control port work on the in-process engine (demo simulator
+    /// or direct serial). The daemon client does not expose raw register RPCs yet.
+    fn no_register_support() -> String { "守护进程模式不支持寄存器命令（仅直连串口或演示模拟器）".to_string() }
+    pub fn read_register(&mut self, device_id: &str, reg: i64) -> Result<String, String> {
+        match self.direct.as_mut() { Some(e) => e.read_register(device_id, reg).map_err(|e| e.to_string()), None => Err(Self::no_register_support()) }
+    }
+    pub fn write_register_same(&mut self, device_id: &str, reg: i64) -> Result<alicat_core::registers::RegisterSameResult, String> {
+        match self.direct.as_mut() { Some(e) => e.write_register_same(device_id, reg).map_err(|e| e.to_string()), None => Err(Self::no_register_support()) }
+    }
+    pub fn read_units_line(&mut self, device_id: &str) -> Result<String, String> {
+        match self.direct.as_mut() { Some(e) => e.read_units_line(device_id).map_err(|e| e.to_string()), None => Err(Self::no_register_support()) }
+    }
+    pub fn read_device_table(&mut self, device_id: &str) -> Result<String, String> {
+        match self.direct.as_mut() { Some(e) => e.read_device_table(device_id).map_err(|e| e.to_string()), None => Err(Self::no_register_support()) }
+    }
+    pub fn write_register(&mut self, device_id: &str, reg: i64, value: i64, expect_current: i64) -> Result<alicat_core::registers::RegisterWriteResult, String> {
+        match self.direct.as_mut() { Some(e) => e.write_register(device_id, reg, value, expect_current).map_err(|e| e.to_string()), None => Err(Self::no_register_support()) }
+    }
     pub fn set_read_only(&mut self, value: bool) {
         if let Some(d) = self.daemon.as_mut() { let _ = d.set_read_only(value); }
         if let Some(e) = self.direct.as_mut() { e.set_read_only(value); }
@@ -113,19 +131,36 @@ pub struct ControlBridge {
     pub connected: bool,
     pub read_only: bool,
     pub snapshots: Vec<DeviceSnapshot>,
-    pub commands: Vec<ControlCommand>,
+    /// Commands queued for the UI thread. This is a lock of its own so the server thread can
+    /// block on a register reply (holding the bridge lock) while the UI thread takes commands
+    /// without needing the bridge lock -> no deadlock.
+    pub cmd_queue: Arc<Mutex<Vec<ControlCommand>>>,
     pub logs: Vec<(String, String)>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// How long the control-port worker waits for the UI thread to execute a command.
+const CONTROL_REPLY_TIMEOUT: Duration = Duration::from_secs(8);
+
 pub enum ControlCommand {
     Set { device_id: String, value: f64, hold_s: f64 },
     Gas { device_id: String, gas: String },
+    ReadRegister { device_id: String, reg: i64, reply: std::sync::mpsc::SyncSender<Result<String, String>> },
+    WriteRegisterSame { device_id: String, reg: i64, reply: std::sync::mpsc::SyncSender<Result<alicat_core::registers::RegisterSameResult, String>> },
+    ReadUnits { device_id: String, reply: std::sync::mpsc::SyncSender<Result<String, String>> },
+    ReadTable { device_id: String, reply: std::sync::mpsc::SyncSender<Result<String, String>> },
+    WriteRegister { device_id: String, reg: i64, value: i64, expect_current: i64, reply: std::sync::mpsc::SyncSender<Result<alicat_core::registers::RegisterWriteResult, String>> },
 }
 
 impl ControlBridge {
     pub fn new(devices: Vec<alicat_core::model::DeviceConfig>, read_only: bool) -> Self {
-        Self { cfg_devices: devices, connected: false, read_only, snapshots: Vec::new(), commands: Vec::new(), logs: Vec::new() }
+        Self { cfg_devices: devices, connected: false, read_only, snapshots: Vec::new(), cmd_queue: Arc::new(Mutex::new(Vec::new())), logs: Vec::new() }
+    }
+    fn push(&self, cmd: ControlCommand) -> Result<(), String> {
+        self.cmd_queue.lock().map_err(|_| "控制口：命令队列不可用".to_string())?.push(cmd);
+        Ok(())
+    }
+    fn await_reply<T>(rx: std::sync::mpsc::Receiver<Result<T, String>>) -> Result<T, String> {
+        rx.recv_timeout(CONTROL_REPLY_TIMEOUT).map_err(|_| format!("控制口：界面线程未在 {} 秒内完成命令", CONTROL_REPLY_TIMEOUT.as_secs()))?
     }
 }
 
@@ -150,12 +185,35 @@ impl ControlHost for ControlBridge {
     fn devices(&self) -> Vec<alicat_core::model::DeviceConfig> { self.cfg_devices.clone() }
     fn audit(&mut self, level: &str, message: &str) { self.logs.push((level.to_string(), message.to_string())); }
     fn change_gas(&mut self, device_id: &str, gas: &str) -> Result<(), String> {
-        self.commands.push(ControlCommand::Gas { device_id: device_id.to_string(), gas: gas.to_string() });
-        Ok(())
+        self.push(ControlCommand::Gas { device_id: device_id.to_string(), gas: gas.to_string() })
     }
     fn queue_step(&mut self, device_id: &str, value: f64, hold_s: f64) -> Result<(), String> {
-        self.commands.push(ControlCommand::Set { device_id: device_id.to_string(), value, hold_s });
-        Ok(())
+        self.push(ControlCommand::Set { device_id: device_id.to_string(), value, hold_s })
+    }
+    fn read_register(&mut self, device_id: &str, reg: i64) -> Result<String, String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.push(ControlCommand::ReadRegister { device_id: device_id.to_string(), reg, reply: tx })?;
+        Self::await_reply(rx)
+    }
+    fn write_register_same(&mut self, device_id: &str, reg: i64) -> Result<alicat_core::registers::RegisterSameResult, String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.push(ControlCommand::WriteRegisterSame { device_id: device_id.to_string(), reg, reply: tx })?;
+        Self::await_reply(rx)
+    }
+    fn read_units(&mut self, device_id: &str) -> Result<String, String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.push(ControlCommand::ReadUnits { device_id: device_id.to_string(), reply: tx })?;
+        Self::await_reply(rx)
+    }
+    fn read_table(&mut self, device_id: &str) -> Result<String, String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.push(ControlCommand::ReadTable { device_id: device_id.to_string(), reply: tx })?;
+        Self::await_reply(rx)
+    }
+    fn write_register(&mut self, device_id: &str, reg: i64, value: i64, expect_current: i64) -> Result<alicat_core::registers::RegisterWriteResult, String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.push(ControlCommand::WriteRegister { device_id: device_id.to_string(), reg, value, expect_current, reply: tx })?;
+        Self::await_reply(rx)
     }
 }
 
@@ -231,6 +289,9 @@ pub struct UiState {
     pub demo_latency_s: f64,
     pub view_mode: ViewMode,
     pub bridge: Option<Arc<Mutex<ControlBridge>>>,
+    /// The bridge's command queue (cloned at attach time so taking commands never needs the
+    /// bridge lock, which the control-port worker holds while waiting for a register reply).
+    bridge_queue: Option<Arc<Mutex<Vec<ControlCommand>>>>,
     pub control_zero_at: Vec<(String, Instant)>,
 }
 
@@ -267,7 +328,7 @@ impl UiState {
             poll_ms: 0.0, started: Instant::now(),
             connected_at: None, action_note: String::new(), last_apply: None, auto_step: false, demo_latency_s: 0.012,
             view_mode,
-            bridge: None, control_zero_at: Vec::new(),
+            bridge: None, bridge_queue: None, control_zero_at: Vec::new(),
         }
     }
 
@@ -589,6 +650,7 @@ impl UiState {
 
     /// Attach the loopback control-port bridge (called once at startup when --control-port > 0).
     pub fn attach_bridge(&mut self, bridge: Arc<Mutex<ControlBridge>>) {
+        self.bridge_queue = bridge.lock().ok().map(|g| g.cmd_queue.clone());
         self.bridge = Some(bridge);
         self.sync_bridge();
     }
@@ -596,7 +658,10 @@ impl UiState {
     /// Mirror connection/read-only/snapshot facts into the bridge for control-port clients.
     pub fn sync_bridge(&self) {
         if let Some(b) = &self.bridge {
-            if let Ok(mut g) = b.lock() {
+            // Never block the UI thread on the bridge lock: a control-port worker holds it while
+            // it waits for this very thread to execute a command (e.g. a register read). If the
+            // lock is busy, the next tick mirrors the state instead.
+            if let Ok(mut g) = b.try_lock() {
                 g.connected = self.connected; g.read_only = self.read_only; g.snapshots = self.snapshots.clone();
             }
         }
@@ -604,9 +669,11 @@ impl UiState {
 
     /// Execute queued control-port commands (ui thread) and flush bridge audit lines to the UI log.
     pub fn drain_bridge(&mut self) {
-        let Some(b) = &self.bridge else { return; };
-        let (logs, commands) = { let Ok(mut g) = b.lock() else { return; }; (std::mem::take(&mut g.logs), std::mem::take(&mut g.commands)) };
-        for (level, text) in logs { self.push_log(&level, text); }
+        let (Some(b), Some(queue)) = (self.bridge.clone(), self.bridge_queue.clone()) else { return; };
+        // Take queued commands through the queue's own lock FIRST: the control-port worker may be
+        // blocked waiting for a register reply while holding the bridge lock, and that reply is
+        // produced right here -> never lock the bridge before the queued commands are answered.
+        let commands: Vec<ControlCommand> = { let Ok(mut q) = queue.lock() else { return; }; std::mem::take(&mut *q) };
         for cmd in commands {
             match cmd {
                 ControlCommand::Set { device_id, value, hold_s } => {
@@ -629,8 +696,32 @@ impl UiState {
                         None => self.push_log("ERROR", "控制口：没有可用引擎，气体切换被忽略".into()),
                     }
                 }
+                // ---- register / table tools: synchronous request/reply with the control-port worker ----
+                ControlCommand::ReadRegister { device_id, reg, reply } => {
+                    let r = self.engine.as_mut().ok_or_else(|| "尚未连接设备".to_string()).and_then(|e| e.read_register(&device_id, reg));
+                    let _ = reply.send(r);
+                }
+                ControlCommand::WriteRegisterSame { device_id, reg, reply } => {
+                    let r = self.engine.as_mut().ok_or_else(|| "尚未连接设备".to_string()).and_then(|e| e.write_register_same(&device_id, reg));
+                    let _ = reply.send(r);
+                }
+                ControlCommand::ReadUnits { device_id, reply } => {
+                    let r = self.engine.as_mut().ok_or_else(|| "尚未连接设备".to_string()).and_then(|e| e.read_units_line(&device_id));
+                    let _ = reply.send(r);
+                }
+                ControlCommand::ReadTable { device_id, reply } => {
+                    let r = self.engine.as_mut().ok_or_else(|| "尚未连接设备".to_string()).and_then(|e| e.read_device_table(&device_id));
+                    let _ = reply.send(r);
+                }
+                ControlCommand::WriteRegister { device_id, reg, value, expect_current, reply } => {
+                    let r = self.engine.as_mut().ok_or_else(|| "尚未连接设备".to_string()).and_then(|e| e.write_register(&device_id, reg, value, expect_current));
+                    let _ = reply.send(r);
+                }
             }
         }
+        // replies are out: the bridge lock is free again, flush the audit lines and mirror state
+        let logs = { b.try_lock().ok().map(|mut g| std::mem::take(&mut g.logs)).unwrap_or_default() };
+        for (level, text) in logs { self.push_log(&level, text); }
         self.sync_bridge();
     }
 

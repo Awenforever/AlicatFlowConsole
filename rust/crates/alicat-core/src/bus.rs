@@ -372,6 +372,12 @@ pub trait FlowBus: Send {
     fn port_names(&self) -> BTreeMap<String, String> { BTreeMap::new() }
     fn port_errors(&self) -> BTreeMap<String, String> { BTreeMap::new() }
     fn scan(&mut self) -> Vec<ScanRow> { Vec::new() }
+    /// Raw text exchange for diagnostic / control-port commands (register read/write, LS, ??D*).
+    /// Buses that cannot expose raw exchanges return an error instead of guessing.
+    fn raw_transact(&mut self, device: &DeviceConfig, command: &str, timeout_ms: Option<i64>, max_lines: usize) -> CoreResult<Vec<String>> {
+        let _ = (device, command, timeout_ms, max_lines);
+        Err(CoreError::Transport("该总线不支持原始命令交换".into()))
+    }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
 }
 
@@ -394,6 +400,16 @@ impl FlowBus for AlicatBus {
     fn take_write_note(&mut self) -> String { let note = self.last_write_note.clone(); self.last_write_note.clear(); note }
     fn port_names(&self) -> BTreeMap<String, String> { self.port_names.clone() }
     fn port_errors(&self) -> BTreeMap<String, String> { self.port_errors.clone() }
+    fn raw_transact(&mut self, device: &DeviceConfig, command: &str, timeout_ms: Option<i64>, max_lines: usize) -> CoreResult<Vec<String>> {
+        let t = self.transport_mut(device)?;
+        if max_lines <= 1 {
+            let line = t.transact(command, timeout_ms, Some(0))?;
+            Ok(vec![line])
+        } else {
+            // same family of parameters the ??D* table uses: give the meter time to finish
+            t.transact_lines(command, Some(timeout_ms.unwrap_or(900)), max_lines, 200)
+        }
+    }
     fn scan(&mut self) -> Vec<ScanRow> { AlicatBus::scan(self) }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }

@@ -581,6 +581,71 @@ impl Engine {
     }
 
     // ------------------------------------------------------------------ apply / shut
+    /// Configured device for a control-port register call, or the Python-compatible error text.
+    fn device_for_register(&self, device_id: &str) -> CoreResult<DeviceConfig> {
+        if !self.connected { return Err(CoreError::Transport("尚未连接设备".into())); }
+        self.cfg.devices.iter().find(|d| d.id == device_id).cloned()
+            .ok_or_else(|| CoreError::Transport(format!("没有设备 {device_id}")))
+    }
+
+    /// Read one Alicat register ($$R). Read-only, no EEPROM write.
+    pub fn read_register(&mut self, device_id: &str, reg: i64) -> CoreResult<String> {
+        let device = self.device_for_register(device_id)?;
+        let command = crate::protocol::build_register_read(&device.unit_id, reg);
+        let lines = self.bus.raw_transact(&device, &command, None, 1)?;
+        Ok(lines.into_iter().last().unwrap_or_default())
+    }
+
+    /// The LS answer: setpoint, unit code and unit text as the device sees it.
+    pub fn read_units_line(&mut self, device_id: &str) -> CoreResult<String> {
+        let device = self.device_for_register(device_id)?;
+        let command = format!("{}LS", device.unit_id);
+        let lines = self.bus.raw_transact(&device, &command, None, 1)?;
+        Ok(lines.into_iter().last().unwrap_or_default())
+    }
+
+    /// The MB-style register table (??D*), read only; lines joined with " | " like the Python window.
+    pub fn read_device_table(&mut self, device_id: &str) -> CoreResult<String> {
+        let device = self.device_for_register(device_id)?;
+        let command = format!("{}??D*", device.unit_id);
+        let lines = self.bus.raw_transact(&device, &command, Some(900), 40)?;
+        Ok(lines.iter().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" | "))
+    }
+
+    /// Write a register back with the value it already holds (one EEPROM cycle; the device state
+    /// cannot change: any mismatch between read and write target aborts before writing).
+    pub fn write_register_same(&mut self, device_id: &str, reg: i64) -> CoreResult<crate::registers::RegisterSameResult> {
+        if self.read_only { return Err(CoreError::ReadOnlyViolation("只读安全模式：禁止写寄存器".into())); }
+        let device = self.device_for_register(device_id)?;
+        let before = self.read_register(device_id, reg)?;
+        let value = crate::registers::parse_register_number(&before)
+            .ok_or_else(|| CoreError::Transport(format!("回读里没有数值：{before:?}")))?;
+        let command = crate::protocol::build_register_write(&device.unit_id, reg, &value);
+        let after_lines = self.bus.raw_transact(&device, &command, None, 1)?;
+        let after = after_lines.into_iter().last().unwrap_or_default();
+        Ok(crate::registers::RegisterSameResult { register: reg, value, command, before, after })
+    }
+
+    /// Write one register, but only if it still holds expect_current. The expected value is the
+    /// operator's declaration of the device state; a mismatch aborts before anything is written.
+    pub fn write_register(&mut self, device_id: &str, reg: i64, value: i64, expect_current: i64) -> CoreResult<crate::registers::RegisterWriteResult> {
+        if self.read_only { return Err(CoreError::ReadOnlyViolation("只读安全模式：禁止写寄存器".into())); }
+        let device = self.device_for_register(device_id)?;
+        let before = self.read_register(device_id, reg)?;
+        let digits = crate::registers::parse_register_number(&before)
+            .ok_or_else(|| CoreError::Transport(format!("回读里没有数值：{before:?}")))?;
+        let current = crate::registers::register_current(&digits)
+            .ok_or_else(|| CoreError::Transport(format!("回读里没有数值：{before:?}")))?;
+        if current != expect_current {
+            return Err(CoreError::Transport(format!("寄存器 {reg} 当前是 {current}，与声明的 {expect_current} 不符，未写入")));
+        }
+        let command = crate::protocol::build_register_write(&device.unit_id, reg, value);
+        let reply_lines = self.bus.raw_transact(&device, &command, None, 1)?;
+        let reply = reply_lines.into_iter().last().unwrap_or_default();
+        let after = self.read_register(device_id, reg)?;
+        Ok(crate::registers::RegisterWriteResult { register: reg, current, target: value, command, reply, after })
+    }
+
     pub fn apply_condition(&mut self, condition: &Condition) -> ApplyResult {
         let started = Instant::now();
         let ts = now_ts();

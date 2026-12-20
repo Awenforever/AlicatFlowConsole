@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -766,4 +766,28 @@
 3. `last_apply` 在断开后不清空，但 `apply_status_labels` 未连接时返回破折号；重新连接后如果仍是同一会话且曾成功应用，会重新显示旧值（Python 断开时 `_status_detail` 会被改写为离线相关文本，从而显示破折号）。
 4. 应用成功清供气告警只清 `supply_warnings` 并重置监视器；Python 在 `shut_finished` 也做同样清理，Rust 的 `shut_all` 未加（供气监视器会在下次 poll 重新评估）。
 5. 真实（非 demo）设备上的“首尾差”未验证，demo 实测 37 ms / 251 ms 为模拟器写入耗时。
+
+
+---
+
+## P5c（第二十九段）：控制口寄存器/表命令落地（reg / reg_same / ls / table / reg_write）
+
+### 改动
+
+- **core**：新增 `registers.rs`（`parse_register_number`：把 `=` 换空格后取最后一个“可选正负号+纯数字”token；`register_current` 去符号转 i64；`RegisterSameResult`/`RegisterWriteResult` + `fields()` JSON；3 单测）。`simulator.rs`：`FakeDevice.registers: BTreeMap<i64,i64>`，支持 `$$R<n>` 读（返回 `{unit} $$R{reg}={value}`，未写过的为 0）与 `$$W<n>=<v>` 写（返回 `… OK`；其余 `$$` 命令仍报不支持）；`SimulatorBus::raw_transact`（`$$W` 走只读检查；`??D*` 多行复用 `read_data_table`）。`bus.rs`：`FlowBus` 新增默认方法 `raw_transact(device, command, timeout_ms, max_lines) -> CoreResult<Vec<String>>`（默认报“该总线不支持原始命令交换”）；`AlicatBus` 实现（单行 `transact`，多行 `transact_lines`）。`engine.rs`：`read_register`（只读）、`read_units_line`（LS）、`read_device_table`（行 trim 后以 ` | ` 连接）、`write_register_same`（读→取数→同值写回→返回 value/command/before/after；只读引擎拒绝）、`write_register`（与 expect_current 不符时报“寄存器 {reg} 当前是 {current}，与声明的 {expect} 不符，未写入”且不写；成功返回 current/target/command/reply/after）；错误文案同 Python（“没有设备 {id}”/“尚未连接设备”）。新增集成测试 `tests/register_tests.rs`（3 个）。
+- **core control_port.rs**：`ControlHost` 新增五个带默认实现的方法（默认返回 “… not available on this control host”）；`handle_request` 落地 `reg`（整数校验/1..=999/“reg must be an integer”“reg out of range”/`{ok,device,register,line}`）、`reg_same`（审计“控制口：{id} 寄存器 {reg} 同值写回 {value}（命令 {cmd}）”→ `{ok:true,…fields}`）、`ls`→`{ok,ls}`、`table`→`{ok,table}`、`reg_write`（三整数校验→守卫不符原样返回→审计“控制口：{id} 寄存器 {reg} {current} → {value}（命令 {cmd}）”）；只读主机对 reg_same/reg_write 仍先返回“只读安全模式：控件口写寄存器被拒绝”。测试：TestHost 增加寄存器实现；新增 `register_commands_read_write_guard_and_audit` 与 `BareHost`（未实现主机仍明确报不可用）。
+- **app state.rs**：`EngineHandle` 新增 `read_register/write_register_same/read_units_line/read_device_table/write_register`（仅 in-process 引擎：demo 模拟器或直连串口；守护进程模式返回“守护进程模式不支持寄存器命令”）。`ControlBridge` 命令队列改为独立锁 `cmd_queue: Arc<Mutex<Vec<ControlCommand>>>`；`ControlCommand` 增加 `ReadRegister/WriteRegisterSame/ReadUnits/ReadTable/WriteRegister`（带 `SyncSender` 回执）；`ControlHost` 实现里注册类命令 push 后阻塞等待回执（8 s 超时）。`UiState` 新增 `bridge_queue`（attach 时缓存队列 Arc）；`drain_bridge` 先从队列锁取命令（**不再先拿桥锁**）→ 执行并回执 → 最后 `try_lock` 取桥锁刷新审计日志；`sync_bridge` 改用 `try_lock`（桥忙时下一 tick 再同步）。原因：控制口工作线程持桥锁等待界面线程执行寄存器命令，若界面线程先拿桥锁即死锁（实测：全量并行时 reg_write 偶发超时；修复后稳定通过）。
+- **app 测试**：新增 `control_port_bridge_serves_register_tools`：真实 loopback TCP 控制口 + demo 模拟器 + 辅助线程收发、界面线程循环 `tick()`：reg 读 0 → reg_same 同值写回 0 且日志“控制口：ch4_main 寄存器 7 同值写回 0（命令 A $$W7=0）”→ reg_write 期望 1 被拒且仍为 0 → 期望 0 写 40 成功（current 0/target 40/reply 含 $$W7=40/after “A $$R7=40”，审计“控制口：ch4_main 寄存器 7 0 → 40（命令 A $$W7=40）”）→ 再读 40 → ls 含 SCCM → table 含 D00 NAME/D07 Gas/“ | ” → 未知设备报“没有设备 nope” → 只读时 reg_write/reg_same 被端口拒绝而 reg 仍可读且值不变。顺带加固既有 `card_tracking_feeds_settle_supply_and_recent`（高负载时模拟器可能在轮询前已到设定值，tracker 合法给 converged/stable，两种结果都断言）。
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，209 passed**（app bin 38、cli tests 14、core lib 75、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、wizard 2）
+
+### 已知差异与限制（P5c 第二十九段）
+
+1. 仅 in-process 引擎（demo 模拟器或直连串口）支持寄存器命令；守护进程模式无对应 RPC，返回明确错误；真机串口下的寄存器读写未在本轮执行（需当窗授权）。
+2. 模拟器寄存器是内存里的 `BTreeMap<i64,i64>`（不持久化、初始全 0）；真实设备寄存器语义（EEPROM 写周期、只读区）未验证。
+3. `$$W` 的模拟器应答为 `{unit} $$W{reg}={value} OK`（自拟）；真实设备应答由仪表决定，回读数字解析与 Python 同。
+4. 控制口寄存器命令等待界面线程回执上限 8 秒（超时返回“控制口：界面线程未在 8 秒内完成命令”）；Python 在主线程同步调用。
+5. 其余限制同 P5c 第二段（仅 127.0.0.1、hold≤30s、10% 硬上限等）。
 

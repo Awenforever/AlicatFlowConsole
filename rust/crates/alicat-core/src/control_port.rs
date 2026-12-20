@@ -28,6 +28,13 @@ pub trait ControlHost: Send {
     fn change_gas(&mut self, device_id: &str, gas: &str) -> Result<(), String>;
     /// A validated small step: set the device and return to zero after hold_s seconds.
     fn queue_step(&mut self, device_id: &str, value: f64, hold_s: f64) -> Result<(), String>;
+    /// Raw device-register / table commands (main_window.read_device_register & friends).
+    /// Hosts without a device link keep the default: an explicit error, never a guess.
+    fn read_register(&mut self, _device_id: &str, _reg: i64) -> Result<String, String> { Err("command 'reg' (device registers/tables) is not available on this control host".into()) }
+    fn write_register_same(&mut self, _device_id: &str, _reg: i64) -> Result<crate::registers::RegisterSameResult, String> { Err("command 'reg_same' (device registers/tables) is not available on this control host".into()) }
+    fn read_units(&mut self, _device_id: &str) -> Result<String, String> { Err("command 'ls' (device registers/tables) is not available on this control host".into()) }
+    fn read_table(&mut self, _device_id: &str) -> Result<String, String> { Err("command 'table' (device registers/tables) is not available on this control host".into()) }
+    fn write_register(&mut self, _device_id: &str, _reg: i64, _value: i64, _expect_current: i64) -> Result<crate::registers::RegisterWriteResult, String> { Err("command 'reg_write' (device registers/tables) is not available on this control host".into()) }
 }
 
 fn number_text(value: f64) -> String {
@@ -63,6 +70,24 @@ pub fn validate_write(device: Option<&DeviceConfig>, read_only: bool, command: &
 
 fn err(message: String) -> Value { json!({"ok": false, "error": message}) }
 
+/// Integer request field the way Python's int(request.get(key)) accepts it: a JSON integer
+/// (integral floats included) or a numeric string.
+fn int_field(request: &Value, key: &str) -> Option<i64> {
+    match request.get(key)? {
+        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0).map(|f| f as i64)),
+        Value::String(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+/// {"ok": true, **fields}: the ok flag first, then every field of the result object.
+fn ok_merge(fields: Value) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert("ok".into(), json!(true));
+    if let Value::Object(o) = fields { for (k, v) in o { m.insert(k, v); } }
+    Value::Object(m)
+}
+
 /// Handle one request line (without the trailing newline).
 pub fn handle_request(host: &mut dyn ControlHost, devices: &[DeviceConfig], line: &[u8]) -> Value {
     let text = String::from_utf8_lossy(line);
@@ -77,7 +102,53 @@ pub fn handle_request(host: &mut dyn ControlHost, devices: &[DeviceConfig], line
     }
     match command.as_str() {
         "state" => json!({"ok": true, "connected": host.is_connected(), "read_only": host.is_read_only(), "devices": host.state_devices_json()}),
-        "reg" | "reg_same" | "ls" | "table" | "reg_write" => err(format!("command '{command}' (device registers/tables) is not available in the Rust console yet")),
+        "reg" => {
+            let device_id = request.get("device").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let Some(reg) = int_field(&request, "reg") else { return err("reg must be an integer".into()); };
+            if !(1..=999).contains(&reg) { return err("reg out of range".into()); }
+            match host.read_register(&device_id, reg) {
+                Ok(line) => json!({"ok": true, "device": device_id, "register": reg, "line": line}),
+                Err(e) => err(e),
+            }
+        }
+        "reg_same" => {
+            let device_id = request.get("device").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let Some(reg) = int_field(&request, "reg") else { return err("reg must be an integer".into()); };
+            match host.write_register_same(&device_id, reg) {
+                Ok(result) => {
+                    host.audit("INFO", &format!("控制口：{device_id} 寄存器 {reg} 同值写回 {}（命令 {}）", result.value, result.command));
+                    ok_merge(result.fields())
+                }
+                Err(e) => err(e),
+            }
+        }
+        "ls" => {
+            let device_id = request.get("device").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            match host.read_units(&device_id) {
+                Ok(text) => json!({"ok": true, "ls": text}),
+                Err(e) => err(e),
+            }
+        }
+        "table" => {
+            let device_id = request.get("device").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            match host.read_table(&device_id) {
+                Ok(text) => json!({"ok": true, "table": text}),
+                Err(e) => err(e),
+            }
+        }
+        "reg_write" => {
+            let device_id = request.get("device").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let (Some(reg), Some(value), Some(expect)) = (int_field(&request, "reg"), int_field(&request, "value"), int_field(&request, "expect_current")) else {
+                return err("reg, value and expect_current must be integers".into());
+            };
+            match host.write_register(&device_id, reg, value, expect) {
+                Ok(result) => {
+                    host.audit("INFO", &format!("控制口：{device_id} 寄存器 {reg} {} → {value}（命令 {}）", result.current, result.command));
+                    ok_merge(result.fields())
+                }
+                Err(e) => err(e),
+            }
+        }
         "gas" => {
             let device_id = request.get("device").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
             let gas = request.get("gas").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
@@ -184,6 +255,7 @@ mod tests {
     #[derive(Default)]
     struct TestHost {
         connected: bool, read_only: bool, devices: Vec<DeviceConfig>, steps: Vec<(String, f64, f64)>, logs: Vec<String>, gas: Vec<(String, String)>,
+        regs: std::collections::BTreeMap<i64, i64>, reg_calls: Vec<String>,
     }
     impl ControlHost for TestHost {
         fn is_connected(&self) -> bool { self.connected }
@@ -195,6 +267,42 @@ mod tests {
         fn audit(&mut self, level: &str, message: &str) { self.logs.push(format!("{level} {message}")); }
         fn change_gas(&mut self, device_id: &str, gas: &str) -> Result<(), String> { self.gas.push((device_id.into(), gas.into())); Ok(()) }
         fn queue_step(&mut self, device_id: &str, value: f64, hold_s: f64) -> Result<(), String> { self.steps.push((device_id.into(), value, hold_s)); Ok(()) }
+        fn read_register(&mut self, device_id: &str, reg: i64) -> Result<String, String> {
+            if device_id != "ch4_main" { return Err(format!("没有设备 {device_id}")); }
+            self.reg_calls.push(format!("read {reg}"));
+            Ok(format!("A $$R{reg}={}", self.regs.get(&reg).copied().unwrap_or(0)))
+        }
+        fn write_register_same(&mut self, device_id: &str, reg: i64) -> Result<crate::registers::RegisterSameResult, String> {
+            let before = self.read_register(device_id, reg)?;
+            let value = crate::registers::parse_register_number(&before).ok_or_else(|| "回读里没有数值".to_string())?;
+            self.reg_calls.push(format!("same {reg}"));
+            Ok(crate::registers::RegisterSameResult { register: reg, value: value.clone(), command: format!("A $$W{reg}={value}"), before, after: format!("A $$W{reg}={value} OK") })
+        }
+        fn read_units(&mut self, _device_id: &str) -> Result<String, String> { Ok("A 12.500 12.500 0 SCCM".into()) }
+        fn read_table(&mut self, _device_id: &str) -> Result<String, String> { Ok("A D00 NAME | A D01 Identifier".into()) }
+        fn write_register(&mut self, device_id: &str, reg: i64, value: i64, expect_current: i64) -> Result<crate::registers::RegisterWriteResult, String> {
+            let before = self.read_register(device_id, reg)?;
+            let digits = crate::registers::parse_register_number(&before).ok_or_else(|| "回读里没有数值".to_string())?;
+            let current = crate::registers::register_current(&digits).ok_or_else(|| "回读里没有数值".to_string())?;
+            if current != expect_current {
+                return Err(format!("寄存器 {reg} 当前是 {current}，与声明的 {expect_current} 不符，未写入"));
+            }
+            self.regs.insert(reg, value);
+            self.reg_calls.push(format!("write {reg} {value}"));
+            Ok(crate::registers::RegisterWriteResult { register: reg, current, target: value, command: format!("A $$W{reg}={value}"), reply: format!("A $$W{reg}={value} OK"), after: format!("A $$R{reg}={value}") })
+        }
+    }
+
+    /// A host that implements only the original four commands: register commands must fail explicitly.
+    struct BareHost;
+    impl ControlHost for BareHost {
+        fn is_connected(&self) -> bool { true }
+        fn is_read_only(&self) -> bool { false }
+        fn state_devices_json(&self) -> Value { Value::Array(vec![]) }
+        fn devices(&self) -> Vec<DeviceConfig> { vec![dev()] }
+        fn audit(&mut self, _level: &str, _message: &str) {}
+        fn change_gas(&mut self, _device_id: &str, _gas: &str) -> Result<(), String> { Ok(()) }
+        fn queue_step(&mut self, _device_id: &str, _value: f64, _hold_s: f64) -> Result<(), String> { Ok(()) }
     }
     fn dev() -> DeviceConfig {
         DeviceConfig { id: "ch4_main".into(), unit_id: "A".into(), full_scale: 500.0, max_setpoint: 500.0, enabled: true, ..DeviceConfig::default() }
@@ -256,15 +364,67 @@ mod tests {
     }
 
     #[test]
-    fn gas_command_and_unsupported_register_commands() {
+    fn gas_command_and_bare_host_keeps_register_commands_explicitly_unavailable() {
         let mut h = host();
         let r = call(&mut h, r#"{"cmd":"gas","device":"ch4_main","gas":"N2"}"#);
         assert_eq!(r["ok"], true, "{r}"); assert_eq!(r["note"], "queued; watch the log for the read-back result");
         assert_eq!(h.gas, vec![("ch4_main".into(), "N2".into())]);
         assert_eq!(call(&mut h, r#"{"cmd":"gas","device":"ch4_main"}"#)["error"], "gas is required");
-        let reg = call(&mut h, r#"{"cmd":"reg","device":"ch4_main","reg":3}"#);
+        // a host without a device link answers with an explicit error, never a fake value
+        let mut bare = BareHost;
+        let devices = bare.devices();
+        let reg = handle_request(&mut bare, &devices, br#"{"cmd":"reg","device":"ch4_main","reg":3}"#);
         assert_eq!(reg["ok"], false);
-        assert!(reg["error"].as_str().unwrap().contains("not available in the Rust console yet"));
+        assert!(reg["error"].as_str().unwrap().contains("not available on this control host"), "{reg}");
+    }
+
+    #[test]
+    fn register_commands_read_write_guard_and_audit() {
+        let mut h = host();
+        h.regs.insert(3, 42);
+        // reg: a read-only register read with validation of the parameter
+        let r = call(&mut h, r#"{"cmd":"reg","device":"ch4_main","reg":3}"#);
+        assert_eq!(r, json!({"ok": true, "device": "ch4_main", "register": 3, "line": "A $$R3=42"}));
+        let r = call(&mut h, r#"{"cmd":"reg","device":"ch4_main","reg":"7"}"#);
+        assert_eq!(r["ok"], true, "a numeric string is accepted like int() in Python: {r}");
+        assert_eq!(r["register"], 7);
+        assert_eq!(call(&mut h, r#"{"cmd":"reg","device":"ch4_main","reg":"x"}"#)["error"], "reg must be an integer");
+        assert_eq!(call(&mut h, r#"{"cmd":"reg","device":"ch4_main"}"#)["error"], "reg must be an integer");
+        assert_eq!(call(&mut h, r#"{"cmd":"reg","device":"ch4_main","reg":0}"#)["error"], "reg out of range");
+        assert_eq!(call(&mut h, r#"{"cmd":"reg","device":"ch4_main","reg":1000}"#)["error"], "reg out of range");
+        assert_eq!(call(&mut h, r#"{"cmd":"reg","device":"ch4_main","reg":999}"#)["ok"], true);
+        assert_eq!(call(&mut h, r#"{"cmd":"reg","device":"nope","reg":3}"#)["error"], "没有设备 nope");
+        // reg_same: writes the value it just read back and audits it
+        let same = call(&mut h, r#"{"cmd":"reg_same","device":"ch4_main","reg":3}"#);
+        assert_eq!(same["ok"], true, "{same}");
+        assert_eq!(same["register"], 3); assert_eq!(same["value"], "42");
+        assert_eq!(same["command"], "A $$W3=42");
+        assert_eq!(same["before"], "A $$R3=42");
+        assert_eq!(same["after"], "A $$W3=42 OK");
+        assert!(h.logs.iter().any(|l| l == "INFO 控制口：ch4_main 寄存器 3 同值写回 42（命令 A $$W3=42）"), "{:?}", h.logs);
+        // ls and table: read-only answers passed through
+        let ls = call(&mut h, r#"{"cmd":"ls","device":"ch4_main"}"#);
+        assert_eq!(ls, json!({"ok": true, "ls": "A 12.500 12.500 0 SCCM"}));
+        let table = call(&mut h, r#"{"cmd":"table","device":"ch4_main"}"#);
+        assert_eq!(table, json!({"ok": true, "table": "A D00 NAME | A D01 Identifier"}));
+        // reg_write: a mismatch with the declared current value aborts before writing
+        let mismatch = call(&mut h, r#"{"cmd":"reg_write","device":"ch4_main","reg":3,"value":50,"expect_current":41}"#);
+        assert_eq!(mismatch["ok"], false);
+        assert_eq!(mismatch["error"], "寄存器 3 当前是 42，与声明的 41 不符，未写入");
+        assert_eq!(h.regs.get(&3), Some(&42), "the register was not touched");
+        let bad = call(&mut h, r#"{"cmd":"reg_write","device":"ch4_main","reg":3,"value":50}"#);
+        assert_eq!(bad["error"], "reg, value and expect_current must be integers");
+        let bad = call(&mut h, r#"{"cmd":"reg_write","device":"ch4_main","reg":3,"value":"x","expect_current":42}"#);
+        assert_eq!(bad["error"], "reg, value and expect_current must be integers");
+        let ok = call(&mut h, r#"{"cmd":"reg_write","device":"ch4_main","reg":3,"value":50,"expect_current":42}"#);
+        assert_eq!(ok["ok"], true, "{ok}");
+        assert_eq!(ok["register"], 3); assert_eq!(ok["current"], 42); assert_eq!(ok["target"], 50);
+        assert_eq!(ok["command"], "A $$W3=50"); assert_eq!(ok["reply"], "A $$W3=50 OK"); assert_eq!(ok["after"], "A $$R3=50");
+        assert_eq!(h.regs.get(&3), Some(&50));
+        assert!(h.logs.iter().any(|l| l == "INFO 控制口：ch4_main 寄存器 3 42 → 50（命令 A $$W3=50）"), "{:?}", h.logs);
+        // reg_same now echoes the new value
+        let same2 = call(&mut h, r#"{"cmd":"reg_same","device":"ch4_main","reg":3}"#);
+        assert_eq!(same2["value"], "50");
     }
 
     #[test]

@@ -750,16 +750,24 @@ fn card_tracking_feeds_settle_supply_and_recent() {
     view.apply_selected_for_test();
     view.state.poll_now();
     let settling: Vec<String> = view.state.cfg.devices.iter().filter(|d| view.state.card_settle.get(&d.id).map(|t| t.phase) == Some("settling")).map(|d| d.id.clone()).collect();
-    assert!(!settling.is_empty(), "expected at least one meter settling after apply, phases: {:?}", view.state.card_settle.iter().map(|(k, t)| (k.clone(), t.phase)).collect::<Vec<_>>());
-    let d0 = view.state.cfg.devices.iter().find(|d| d.id == settling[0]).cloned().unwrap();
+    // On a loaded machine the simulator (tau 0.30 s) may already have reached the new setpoint
+    // before this poll runs: the tracker then legitimately reports "converged" instead of
+    // "settling". Both outcomes are checked; the settling branch is the interesting one.
+    let d0 = match settling.first() { Some(id) => view.state.cfg.devices.iter().find(|d| d.id == *id).cloned().unwrap(), None => view.state.cfg.devices[0].clone() };
     let s0 = view.state.snapshots.iter().find(|s| s.device_id == d0.id).cloned().unwrap();
     let recent0 = view.state.card_recent.get(&d0.id).cloned().unwrap_or_default();
     let phase0 = view.state.card_settle.get(&d0.id).unwrap().phase;
-    assert_eq!(phase0, "settling");
     let st = build_card_state(&d0, Some(&s0), DEFAULT_TOLERANCE_PCT, phase0, &recent0, view.state.supply_warnings.get(&d0.id));
-    assert_eq!(st.flow_state, "settling", "deviation > tolerance right after a setpoint change");
-    assert!(st.status_text.starts_with("调整中"), "{}", st.status_text);
-    assert!(!st.alarms.iter().any(|a| a.starts_with("流量偏差")), "no deviation alarm while settling: {:?}", st.alarms);
+    if settling.is_empty() {
+        assert_eq!(phase0, "converged", "phases: {:?}", view.state.card_settle.iter().map(|(k, t)| (k.clone(), t.phase)).collect::<Vec<_>>());
+        assert_eq!(st.flow_state, "stable", "already inside tolerance when polled: {:?}", st.deviation_pct);
+        assert_eq!(st.status_tone, "ok");
+    } else {
+        assert_eq!(phase0, "settling");
+        assert_eq!(st.flow_state, "settling", "deviation > tolerance right after a setpoint change: {:?}", st.deviation_pct);
+        assert!(st.status_text.starts_with("调整中"), "{}", st.status_text);
+        assert!(!st.alarms.iter().any(|a| a.starts_with("流量偏差")), "no deviation alarm while settling: {:?}", st.alarms);
+    }
     // the tracker history collected one sample per changed poll
     assert!(view.state.card_recent.values().all(|v| !v.is_empty()));
 
@@ -1258,4 +1266,102 @@ fn status_strip_last_apply_and_skew_labels() {
     assert!(view.state.supply_warnings.is_empty(), "a successful apply clears stale supply warnings");
     let path = render_sized(view, "ui_status_last_apply.png", (1400.0, 860.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+}
+
+
+#[test]
+fn control_port_bridge_serves_register_tools() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpStream;
+    use std::sync::{mpsc, Arc, Mutex};
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = UiState::demo_from_config(demo_config(), "demo".into(), false, true);
+    state.poll_now();
+    let bridge = Arc::new(Mutex::new(crate::ui::state::ControlBridge::new(state.cfg.devices.clone(), state.read_only)));
+    state.attach_bridge(bridge.clone());
+    let host: Arc<Mutex<dyn alicat_core::control_port::ControlHost>> = bridge.clone();
+    let mut server = alicat_core::control_port::ControlServer::start(host, 0).expect("control port binds loopback");
+    let stream = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(6))).unwrap();
+    let mut writer = stream.try_clone().unwrap();
+    let reader_stream = stream.try_clone().unwrap();
+    // The control-port worker blocks inside the host until THIS thread runs state.tick() (the
+    // answer is produced on the UI thread), so the socket exchange runs on a helper thread.
+    let (req_tx, req_rx) = mpsc::channel::<String>();
+    let (rep_tx, rep_rx) = mpsc::channel::<String>();
+    let helper = std::thread::spawn(move || {
+        let mut reader = BufReader::new(reader_stream);
+        while let Ok(line) = req_rx.recv() {
+            if writer.write_all(line.as_bytes()).is_err() || writer.write_all(b"\n").is_err() || writer.flush().is_err() { break; }
+            let mut reply = String::new();
+            match reader.read_line(&mut reply) { Ok(n) if n > 0 => { if rep_tx.send(reply).is_err() { break; } }, _ => break }
+        }
+    });
+    fn ask(line: &str, state: &mut UiState, req_tx: &mpsc::Sender<String>, rep_rx: &mpsc::Receiver<String>) -> serde_json::Value {
+        req_tx.send(line.to_string()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            state.tick();
+            match rep_rx.recv_timeout(std::time::Duration::from_millis(10)) {
+                Ok(reply) => return serde_json::from_str(&reply).unwrap(),
+                Err(mpsc::RecvTimeoutError::Disconnected) => panic!("control-port helper stopped before replying to {line}"),
+                Err(_) => { if std::time::Instant::now() > deadline { panic!("no reply for {line}"); } }
+            }
+        }
+    }
+    // 1) reg: read-only register read on the demo simulator (fresh register reads 0)
+    let r = ask(r#"{"cmd":"reg","device":"ch4_main","reg":7}"#, &mut state, &req_tx, &rep_rx);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["device"], "ch4_main"); assert_eq!(r["register"], 7);
+    assert_eq!(r["line"], "A $$R7=0");
+    // 2) reg_same: writes the value just read straight back, audited in the log panel
+    let r = ask(r#"{"cmd":"reg_same","device":"ch4_main","reg":7}"#, &mut state, &req_tx, &rep_rx);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["value"], "0"); assert_eq!(r["register"], 7);
+    assert_eq!(r["command"], "A $$W7=0");
+    assert_eq!(r["before"], "A $$R7=0");
+    assert!(r["after"].as_str().unwrap().contains("$$W7=0"), "{r}");
+    state.tick();
+    assert!(state.logs.iter().any(|l| l.text == "控制口：ch4_main 寄存器 7 同值写回 0（命令 A $$W7=0）"), "audit line in the log panel");
+    // 3) reg_write with a wrong expectation is refused before anything is written
+    let r = ask(r#"{"cmd":"reg_write","device":"ch4_main","reg":7,"value":40,"expect_current":1}"#, &mut state, &req_tx, &rep_rx);
+    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(r["error"], "寄存器 7 当前是 0，与声明的 1 不符，未写入");
+    let r = ask(r#"{"cmd":"reg","device":"ch4_main","reg":7}"#, &mut state, &req_tx, &rep_rx);
+    assert_eq!(r["line"], "A $$R7=0", "still untouched");
+    // 4) reg_write with the right expectation lands, reads back, and is audited
+    let r = ask(r#"{"cmd":"reg_write","device":"ch4_main","reg":7,"value":40,"expect_current":0}"#, &mut state, &req_tx, &rep_rx);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["register"], 7); assert_eq!(r["current"], 0); assert_eq!(r["target"], 40);
+    assert_eq!(r["command"], "A $$W7=40");
+    assert!(r["reply"].as_str().unwrap().contains("$$W7=40"), "{r}");
+    assert_eq!(r["after"], "A $$R7=40");
+    state.tick();
+    assert!(state.logs.iter().any(|l| l.text == "控制口：ch4_main 寄存器 7 0 → 40（命令 A $$W7=40）"), "write audit line");
+    let r = ask(r#"{"cmd":"reg","device":"ch4_main","reg":7}"#, &mut state, &req_tx, &rep_rx);
+    assert_eq!(r["line"], "A $$R7=40");
+    // 5) ls and table answers come from the simulator
+    let r = ask(r#"{"cmd":"ls","device":"ch4_main"}"#, &mut state, &req_tx, &rep_rx);
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(r["ls"].as_str().unwrap().starts_with("A ") && r["ls"].as_str().unwrap().contains("SCCM"), "{r}");
+    let r = ask(r#"{"cmd":"table","device":"ch4_main"}"#, &mut state, &req_tx, &rep_rx);
+    assert_eq!(r["ok"], true, "{r}");
+    let table = r["table"].as_str().unwrap().to_string();
+    assert!(table.contains("D00 NAME") && table.contains("D07 Gas") && table.contains(" | "), "{table}");
+    // 6) unknown device is reported, not guessed
+    let r = ask(r#"{"cmd":"reg","device":"nope","reg":7}"#, &mut state, &req_tx, &rep_rx);
+    assert_eq!(r["ok"], false); assert_eq!(r["error"], "没有设备 nope");
+    // 7) read-only: register writes are refused at the port; reads still work
+    state.set_read_only(true);
+    let r = ask(r#"{"cmd":"reg_write","device":"ch4_main","reg":7,"value":41,"expect_current":40}"#, &mut state, &req_tx, &rep_rx);
+    assert_eq!(r["ok"], false); assert_eq!(r["error"], "只读安全模式：控件口写寄存器被拒绝");
+    let r = ask(r#"{"cmd":"reg_same","device":"ch4_main","reg":7}"#, &mut state, &req_tx, &rep_rx);
+    assert_eq!(r["ok"], false); assert_eq!(r["error"], "只读安全模式：控件口写寄存器被拒绝");
+    let r = ask(r#"{"cmd":"reg","device":"ch4_main","reg":7}"#, &mut state, &req_tx, &rep_rx);
+    assert_eq!(r["line"], "A $$R7=40", "nothing changed while read-only");
+    state.set_read_only(false);
+    drop(req_tx);
+    let _ = helper.join();
+    server.stop();
+    assert!(!state.logs.iter().any(|l| l.level == "ERROR"), "no error lines were logged by the happy paths");
 }

@@ -27,6 +27,8 @@ pub struct FakeDevice {
     pub supply_factor: f64,
     pub latency_s: f64,
     pub anomaly_rate: f64,
+    /// Simulated EEPROM-style register file for $$R / $$W commands (control-port register tools).
+    pub registers: BTreeMap<i64, i64>,
     rng_state: u64,
     excursion_factor: f64,
     excursion_target: f64,
@@ -44,7 +46,7 @@ impl FakeDevice {
             cfg, unit_label, pressure: 101.3, temperature: 24.0, volumetric: 0.0, mass: 0.0,
             setpoint: 0.0, gas, online: true, hold_closed: false, status: Vec::new(),
             firmware: "10v05".into(), control_variable: 37, fail_commands: 0, supply_factor: 1.0,
-            latency_s, anomaly_rate, rng_state: seed | 1, excursion_factor: 1.0,
+            latency_s, anomaly_rate, registers: BTreeMap::new(), rng_state: seed | 1, excursion_factor: 1.0,
             excursion_target: 1.0, excursion_until: None, last_frame_t: None,
         }
     }
@@ -138,6 +140,22 @@ impl FakeDevice {
             let Some(label) = label else { return Err(CoreError::DeviceRejected(format!("模拟设备不支持单位编号 {code}"))); };
             self.unit_label = label;
             return Ok(self.frame());
+        }
+        if let Some(reg_text) = upper.strip_prefix("$$R") {
+            // simulated register read: "A $$R<reg>" -> "A $$R<reg>=<value>"
+            let reg: i64 = reg_text.trim().parse().map_err(|_| CoreError::DeviceRejected(format!("模拟设备：无效寄存器 {rest:?}")))?;
+            let value = self.registers.get(&reg).copied().unwrap_or(0);
+            return Ok(format!("{unit} $$R{reg}={value}"));
+        }
+        if let Some(body) = rest.get(3..) {
+            if upper.starts_with("$$W") {
+                // simulated register write: "A $$W<reg>=<value>"
+                let (reg_text, value_text) = body.split_once('=').ok_or_else(|| CoreError::DeviceRejected(format!("模拟设备：无效寄存器写命令 {rest:?}")))?;
+                let reg: i64 = reg_text.trim().parse().map_err(|_| CoreError::DeviceRejected(format!("模拟设备：无效寄存器 {rest:?}")))?;
+                let value: i64 = value_text.trim().parse().map_err(|_| CoreError::DeviceRejected(format!("模拟设备：寄存器值必须是整数 {rest:?}")))?;
+                self.registers.insert(reg, value);
+                return Ok(format!("{unit} $$W{reg}={value} OK"));
+            }
         }
         if upper.starts_with("$$") {
             let target = rest[2..].trim().to_uppercase();
@@ -271,6 +289,17 @@ impl FlowBus for SimulatorBus {
             out.supported.insert(key.into(), non_empty);
         }
         Ok(out)
+    }
+
+    fn raw_transact(&mut self, device: &DeviceConfig, command: &str, _timeout_ms: Option<i64>, max_lines: usize) -> CoreResult<Vec<String>> {
+        let upper = command.trim().to_uppercase();
+        if upper.contains("$$W") { self.check_write()?; }
+        if upper.contains("??D") && max_lines > 1 {
+            // the table query goes through the same structured answer read_data_table produces
+            return self.read_data_table(device);
+        }
+        let line = self.device_mut(device)?.command(command)?;
+        Ok(vec![line])
     }
 
     fn read_data_table(&mut self, device: &DeviceConfig) -> CoreResult<Vec<String>> {
