@@ -81,10 +81,23 @@ pub fn present_ports() -> BTreeMap<String, PresentInfo> {
 }
 
 fn parse_tasklist_csv(output: &str) -> Vec<String> {
+    parse_tasklist_csv_excluding(output, None)
+}
+
+/// Rows are "Image Name","PID","Session Name","Session#","Mem Usage". The PID column lets the
+/// caller drop its own process: the Rust binary is itself named AlicatFlowConsole.exe, so without
+/// this it would always report itself as a likely port holder (Python run as python.exe never
+/// matched; the reference docs/rust-ref/cli/port-report.json has likely_holders []).
+fn parse_tasklist_csv_excluding(output: &str, exclude_pid: Option<u32>) -> Vec<String> {
     let mut names: BTreeSet<String> = BTreeSet::new();
     for line in output.lines() {
-        let raw = line.split(',').next().unwrap_or("").trim().trim_matches('"');
+        let mut cols = line.split(',').map(|c| c.trim().trim_matches('"'));
+        let raw = cols.next().unwrap_or("");
         if raw.is_empty() { continue; }
+        let pid: Option<u32> = cols.next().and_then(|p| p.parse().ok());
+        if let (Some(ex), Some(pid)) = (exclude_pid, pid) {
+            if pid == ex { continue; }
+        }
         let lowered = raw.to_lowercase();
         if KNOWN_HOLDERS.iter().any(|h| lowered.contains(&h.to_lowercase())) {
             names.insert(raw.to_string());
@@ -103,7 +116,7 @@ pub fn running_apps() -> Vec<String> {
             .creation_flags(0x08000000)
             .output();
         match output {
-            Ok(out) => parse_tasklist_csv(&String::from_utf8_lossy(&out.stdout)),
+            Ok(out) => parse_tasklist_csv_excluding(&String::from_utf8_lossy(&out.stdout), Some(std::process::id())),
             Err(_) => Vec::new(),
         }
     }
@@ -195,4 +208,30 @@ pub fn render(payload: &PortReport) -> String {
     lines.push(String::new());
     lines.push(format!("可能占用串口的程序：{}", if holders.is_empty() { "未发现".into() } else { holders }));
     lines.join("\n")
+}
+
+
+#[cfg(test)]
+mod tasklist_tests {
+    use super::*;
+
+    const TASKLIST: &str = "\"System Idle Process\",\"0\",\"Services\",\"0\",\"8 K\"\r\n\"AlicatFlowConsole.exe\",\"4242\",\"Console\",\"1\",\"12,345 K\"\r\n\"GameViewer.exe\",\"777\",\"Console\",\"1\",\"40,000 K\"\r\n\"python.exe\",\"555\",\"Console\",\"1\",\"30,000 K\"\r\n\"notepad.exe\",\"556\",\"Console\",\"1\",\"9,000 K\"\r\n";
+
+    #[test]
+    fn known_holders_are_listed_like_python() {
+        // Python running_apps(): tasklist /FO CSV /NH, first column, substring match on KNOWN_HOLDERS
+        assert_eq!(parse_tasklist_csv(TASKLIST), vec!["AlicatFlowConsole.exe".to_string(), "GameViewer.exe".to_string()]);
+    }
+
+    #[test]
+    fn own_process_is_not_reported_as_a_port_holder() {
+        // the Rust binary itself is AlicatFlowConsole.exe: its own row must be skipped, another
+        // AlicatFlowConsole process (e.g. an I/O daemon) is still a legitimate potential holder
+        assert_eq!(parse_tasklist_csv_excluding(TASKLIST, Some(4242)), vec!["GameViewer.exe".to_string()]);
+        assert_eq!(parse_tasklist_csv_excluding(TASKLIST, Some(555)), vec!["AlicatFlowConsole.exe".to_string(), "GameViewer.exe".to_string()]);
+        let other = "\"AlicatFlowConsole.exe\",\"4242\",\"Console\",\"1\",\"1 K\"\r\n\"AlicatFlowConsole.exe\",\"9001\",\"Console\",\"1\",\"1 K\"\r\n";
+        assert_eq!(parse_tasklist_csv_excluding(other, Some(4242)), vec!["AlicatFlowConsole.exe".to_string()], "the other instance (daemon) stays");
+        // malformed rows never panic
+        assert!(parse_tasklist_csv_excluding("garbage\r\n\"FlowVision.exe\",\"not-a-pid\"\r\n", Some(1)).contains(&"FlowVision.exe".to_string()));
+    }
 }

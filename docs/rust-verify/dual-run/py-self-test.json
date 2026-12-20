@@ -1,0 +1,38 @@
+{
+  "app": "AlicatFlowConsole",
+  "time": "2026-12-21T02:47:48",
+  "config": "E:\\__VIVE__\\Documents\\deepseek-harness\\default-workspace\\alicat-flow-console\\runtime\\config.json",
+  "excel": "",
+  "excel_conditions": 0,
+  "excel_note": "no Excel supplied; using synthetic condition",
+  "connect": "已连接 4/4 台设备。",
+  "online": 4,
+  "apply_ok": true,
+  "apply_message": "已应用 selftest · self-test · #1",
+  "apply_skew_ms": 0.0,
+  "setpoints": [
+    {
+      "device": "ch4_main",
+      "target": 100.0,
+      "readback": 100.0
+    },
+    {
+      "device": "c2h4_500",
+      "target": 100.0,
+      "readback": 100.0
+    },
+    {
+      "device": "n2_250",
+      "target": 100.0,
+      "readback": 100.0
+    },
+    {
+      "device": "ch4_coflow",
+      "target": 100.0,
+      "readback": 100.0
+    }
+  ],
+  "shut_ok": true,
+  "shut_message": "全部归零完成。",
+  "ok": true
+}

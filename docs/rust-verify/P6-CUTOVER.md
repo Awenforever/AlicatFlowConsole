@@ -32,6 +32,10 @@
 6. **切换入口与部署（当窗授权）**：按现有部署方式替换可执行文件/启动快捷方式；保留旧 Python 入口与回滚路径（指向 `3138d28` 构建产物）至少一个验收周期；更新部署文档与 CollabCenter PROJECT/LOG。
 7. **收尾**：把本轮尚未完成项逐条关闭或书面接受；把 R12 关闭；最终读取 goal 并仅在所有验收证据齐全时标 complete。
 
+## 3.1 双跑对照（已完成，2026-12-21）
+
+- 见 [DUAL-RUN.md](DUAL-RUN.md)：`--gas-catalogue`、`--port-report --port-report-json` 逐字段一致；`--self-test` 除环境性字段（配置路径、时刻、apply_skew_ms 亚毫秒实测值）外逐字段一致。双跑发现并修复 `likely_holders` 自列问题（`portinfo::running_apps` 排除本进程 PID，2 个回归测试）。
+
 ## 4. 回滚
 
 - 代码：旧 Python checkout 分支 `refactor/compact-card-2026-12-01` 保持不动（当前 `3138d28`），回滚即恢复旧入口/旧构建产物。
