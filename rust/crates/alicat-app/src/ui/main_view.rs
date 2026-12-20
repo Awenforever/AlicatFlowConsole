@@ -1674,7 +1674,7 @@ impl MainView {
         rx -= 36.0;
         widgets::icon(&p, Rect::from_min_size(pos2(rx - 12.0, cy - 7.0), vec2(14.0, 14.0)), Icon::Memory, Color32::from_rgb(0x12, 0x9B, 0x4F), 1.4);
         rx -= 26.0;
-        let poll_text = format!("轮询: {:.0} ms", if self.state.poll_ms > 0.0 { self.state.poll_ms } else { 200.0 });
+        let poll_text = self.state.poll_interval_label();
         let exp_text = self.state.stats_summary();
         let cur_text = if self.state.selected().is_some() { format!("当前工况 {}/{}", self.state.selected_condition.unwrap_or(0) + 1, self.state.conditions().len()) } else { "当前工况 —".to_string() };
         let (apply_text, skew_text) = self.state.apply_status_labels();

@@ -1370,3 +1370,30 @@ fn control_port_bridge_serves_register_tools() {
     server.stop();
     assert!(!state.logs.iter().any(|l| l.level == "ERROR"), "no error lines were logged by the happy paths");
 }
+
+
+#[test]
+fn poll_interval_label_follows_configured_interval_like_python() {
+    // main_window._refresh_status: poll = self.cfg.safety.poll_interval_ms; text = f"轮询: {poll} ms"
+    let mut state = UiState::demo_from_config(demo_config(), "demo".into(), false, true);
+    let configured = state.cfg.safety.poll_interval_ms;
+    assert_eq!(configured, 200, "Rust demo profile uses the model default 200 ms");
+    assert_eq!(state.poll_interval_label(), format!("轮询: {configured} ms"));
+    // a measured poll duration (state.poll_ms) must NOT replace the configured interval
+    state.poll_ms = 999.0;
+    assert_eq!(state.poll_interval_label(), "轮询: 200 ms");
+    state.poll_ms = 0.0;
+    assert_eq!(state.poll_interval_label(), "轮询: 200 ms", "no measurement yet still shows the config value");
+    // the CLI demo runs with the default 200 ms, while Rust's in-process demo loop polls faster;
+    // the strip shows the CONFIGURED value either way (Python: worker interval = max(0.1, cfg/1000))
+    let s1 = 0.1_f64.max(configured as f64 / 1000.0);
+    assert!((s1 - 0.2).abs() < 1e-9, "worker poll interval for 200 ms config");
+    // a changed setting is shown immediately (global settings dialog writes cfg.safety.poll_interval_ms)
+    state.cfg.safety.poll_interval_ms = 250;
+    assert_eq!(state.poll_interval_label(), "轮询: 250 ms");
+    state.cfg.safety.poll_interval_ms = 1000;
+    assert_eq!(state.poll_interval_label(), "轮询: 1000 ms");
+    // the default config is 200 ms
+    assert_eq!(alicat_core::model::SafetyConfig::default().poll_interval_ms, 200);
+    assert_eq!(format!("轮询: {} ms", alicat_core::model::SafetyConfig::default().poll_interval_ms), "轮询: 200 ms");
+}

@@ -486,6 +486,12 @@ impl UiState {
         self.session_base = base;
     }
 
+    /// Status-strip poll metric: Python main_window._refresh_status sets it from the CONFIGURED
+    /// interval (cfg.safety.poll_interval_ms), not from a measured poll duration.
+    pub fn poll_interval_label(&self) -> String {
+        format!("轮询: {} ms", self.cfg.safety.poll_interval_ms)
+    }
+
     /// Status-strip labels for the last apply (port of main_window._update_status's parsing of the
     /// "上次下发 #n · X ms [· 首尾差 Y ms]" detail): (上次下发…, 首尾差: …).
     pub fn apply_status_labels(&self) -> (String, String) {

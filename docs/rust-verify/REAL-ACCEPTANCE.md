@@ -55,3 +55,6 @@
 - **证据文件**：`docs/rust-verify/real-acceptance/ustc-mw-app-shot-demo.png`（应用真实窗口自抓帧）、`gui-shot-demo.json`（drive-and-shot 报告：window rect、locked=true、屏幕 1920×1080 ×2）、`gui-payload.log`。锁屏抓屏不含应用画面，未纳入仓库。
 - **待做**：桌面解锁后的**屏幕级**目视验收与真实鼠标/键盘交互（打开 Excel 文件对话框、切换网格/列表、悬停、切只读、关闭重开单实例等）；真实串口配置下的窗口显示（当前仪表无应答）。
 - **清理**：ustc-mw 临时目录 `C:\AlicatRig\_rust-accept` 已删除（含 gui 脚本、抓屏、截图）；无残留计划任务；无 Alicat 进程；机器级安装保留。
+## 6. 复测记录（只读）
+
+- 2026-12-20 16:59：已安装 0.4.0 `--probe-hardware --read-only --config C:\AlicatRig\config-ustc-wmw-20261216.json --samples 2` → rc=1，`online 0/2`，air_e/ch4_b 各 2 次 0.45s 超时（仪表仍未上电/未接）。未写入、未通气。

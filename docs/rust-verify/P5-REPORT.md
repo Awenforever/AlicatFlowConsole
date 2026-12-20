@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -811,4 +811,31 @@
 
 1. 归零失败时不清告警（保留现场，同 Python 只在成功时清）；`supply_log_seen` 不清理，下一次同等级告警不会重复写日志（与 Python `_supply_log_seen` 在 reset 时是否清理未逐行核对；若 Python 清了，Rust 会少一条重复告警日志）。
 2. 其余限制同 P5c 第二十二/二十八/二十九段。
+
+
+---
+
+## P5c（第三十一段）：状态条“轮询”改用配置间隔（移植 main_window._refresh_status 的 poll 取值）
+
+### 改动
+
+- `state.rs`：新增 `UiState::poll_interval_label(&self) -> String` → `format!("轮询: {} ms", self.cfg.safety.poll_interval_ms)`（对应 Python `_refresh_status`：`poll = self.cfg.safety.poll_interval_ms`；`poll_text = f"轮询: {poll} ms"`）。
+- `main_view.rs`：`paint_status` 的轮询标签由“实测 poll_ms，未测则 200”改为 `self.state.poll_interval_label()`。
+- `snapshot_tests.rs`：新增 `poll_interval_label_follows_configured_interval_like_python`（demo 配置 200 → “轮询: 200 ms”；写入 `state.poll_ms = 999` 后仍为配置值；改成 250/1000 立即反映；默认 `SafetyConfig` 为 200；worker 轮询秒数 `max(0.1, cfg/1000)` 对 200 ms 配置为 0.2 s）。
+
+### 为什么
+
+旧实现把“一轮实际耗时”（轮询周期叠加串口往返）误当作“轮询间隔”显示，且在尚未轮询时回退到硬编码 200；Python 参考语义是**配置的轮询间隔**（`cfg.safety.poll_interval_ms`，默认 200，>500 时 config 校准回 200，设置对话框修改后立即生效）。demo 快照因此从 “轮询: 50/… ms” 变为配置值 “轮询: 200 ms”，27 张快照随之刷新。
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，211 passed**（app bin 39、cli tests 14、core lib 75、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、self_delete 1、wizard 2）
+- 已查看刷新后的 `docs/rust-verify/ui/status_last_apply.png`：状态条右侧 “上次下发 · 252 ms”“首尾差: 38 ms”“轮询: 200 ms”。
+- ustc-mw 复测（2026-12-20 16:59，只读）：已安装 0.4.0 `--probe-hardware --read-only --config config-ustc-wmw-20261216.json --samples 2` → rc=1，online 0/2，air_e/ch4_b 各 2 次超时（仪表仍未上电/未接；未做任何写入）。
+
+### 已知差异与限制（P5c 第三十一段）
+
+1. Python `_refresh_status` 中 `ready` 状态下的健康 headline（`_headline_tone`：`error→告警` / `warn 或供气告警→注意` / 否则 `系统正常`）与 `StatusStrip.set_health` 的图标着色仍未移植（Rust 左侧显示的是四态链路文案，图标为 绿勾/琥珀警告/红警告）。
+2. Python 的 `_daemon_status` 四态（local 灰点 / healthy 绿盘白勾 / degraded 红色闪烁盘 / down 红盘白叉）的位图绘制与降级闪烁未移植；`set_safety` 只读药丸、`condition_title`“当前工况 #n/N / 尚未加载工况”、`pressure_label` 隐藏逻辑未逐项移植。
+3. 设置对话框把 `poll_interval_ms` 改到 >500 时，Python 的 `config.py` 在加载时将其校准回 200；Rust `config.rs` 同样在加载时校准（`cfg.safety.poll_interval_ms > 500 → 200`），界面即时改值不再二次校准（与 Python `compact_settings` 相同：直接写回值）。
 
