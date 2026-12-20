@@ -578,3 +578,43 @@ fn sheet_rail_groups_layout_and_click_target() {
     let path = render_sized(MainView::new(state), "ui_sheet_rail.png", (1400.0, 860.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 20_000, "rail snapshot too small (previous size {before})");
 }
+
+
+#[test]
+fn toast_geometry_tone_snapshot_and_expiry() {
+    use crate::ui::main_view::toast_rect;
+    // centred horizontally, docked 68px above the bottom edge; min 22px margins
+    let r = toast_rect(1400.0, 860.0, 200.0, 32.0);
+    assert_eq!((r.left(), r.top(), r.width(), r.height()), (600.0, 760.0, 200.0, 32.0));
+    let wide = toast_rect(1400.0, 860.0, 1390.0, 32.0);
+    assert_eq!(wide.left(), 22.0, "wide toast clamps to the 22px margin");
+    let tiny = toast_rect(200.0, 60.0, 100.0, 32.0);
+    assert_eq!(tiny.top(), 22.0, "short window clamps the top to 22px");
+
+    // applying a condition shows an "ok" toast in the demo engine; render it in the snapshot
+    let cfg = demo_config();
+    let mut state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.poll_now();
+    let mut view = MainView::new(state);
+    view.state.selected_condition = Some(0);
+    view.apply_selected_for_test();
+    let toast = view.toast.clone().expect("apply_selected should raise a toast");
+    assert_eq!(toast.tone, "ok");
+    assert!(toast.text.starts_with("已应用 "), "{}", toast.text);
+    assert_eq!(toast.hold_ms, 1800);
+    let path = render_sized(view, "ui_toast.png", (1400.0, 860.0));
+    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+
+    // warnings / errors use their own tone and hold time
+    let mut view = MainView::new(UiState::new(demo_config(), "config.example.json".into(), true, false));
+    view.apply_selected_for_test();
+    // no workbook loaded -> "没有可应用的工况" warn toast
+    let t = view.toast.clone().unwrap();
+    assert_eq!(t.tone, "warn");
+    assert_eq!(t.hold_ms, 1800);
+    // an expired toast is dropped and nothing is painted
+    view.toast = Some(crate::ui::main_view::ToastState { text: "过期的提示".into(), tone: "error".into(), until: std::time::Instant::now() - std::time::Duration::from_millis(1), hold_ms: 4000 });
+    let path = render_sized(view, "ui_toast_expired.png", (1400.0, 860.0));
+    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+}

@@ -34,6 +34,20 @@ pub struct MainView {
     pub splash_total_ms: u64,
     pub splash_progress_override: Option<u32>,
     pub splash_status_override: Option<String>,
+    /// Transient confirmation card docked above the status strip (see components.py Toast).
+    pub toast: Option<ToastState>,
+}
+
+/// A transient toast message: dark pill above the status strip with a tone-coloured icon.
+#[derive(Clone, Debug)]
+pub struct ToastState { pub text: String, pub tone: String, pub until: std::time::Instant, pub hold_ms: u64 }
+
+/// Geometry of the toast card: centred horizontally (min 22px from the edges) and docked
+/// 68px above the bottom edge, exactly like components.py Toast._reposition (margin 22, bottom 68).
+pub fn toast_rect(window_w: f32, window_h: f32, toast_w: f32, toast_h: f32) -> Rect {
+    let x = ((window_w - toast_w) / 2.0).max(22.0);
+    let y = (window_h - toast_h - 68.0).max(22.0);
+    Rect::from_min_size(pos2(x, y), vec2(toast_w, toast_h))
 }
 
 /// Consecutive runs of conditions that share a sheet: (sheet name, first index, last index).
@@ -116,7 +130,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -355,7 +369,39 @@ impl MainView {
 
         // ------------------------------------------------------------- actions
         for action in actions { self.handle_action(&ctx, action); }
+        // ------------------------------------------------------------- toast (above the status strip, top-most)
+        if self.dialog == Dialog::None { self.paint_toast(ui, rect); }
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    }
+
+    /// Show a transient confirmation card (replaces any previous toast, like components.py Toast).
+    pub fn show_toast(&mut self, text: impl Into<String>, tone: &str, hold_ms: u64) {
+        self.toast = Some(ToastState { text: text.into(), tone: tone.to_string(), until: std::time::Instant::now() + std::time::Duration::from_millis(hold_ms.max(1)), hold_ms });
+    }
+
+    fn paint_toast(&mut self, ui: &Ui, window: Rect) {
+        let Some(t) = self.toast.clone() else { return };
+        let now = std::time::Instant::now();
+        if now >= t.until { self.toast = None; return; }
+        // keep repainting so the toast disappears on time
+        ui.ctx().request_repaint_after(t.until.saturating_duration_since(now));
+        let font = theme::medium(12.0);
+        let text_w = widgets::text_width(ui, &t.text, &font);
+        let w = 14.0 + 14.0 + 8.0 + text_w + 16.0; // margins 14/16, icon 14, spacing 8
+        let h = 14.0 + 9.0 + 9.0;                   // icon row + 9px vertical padding each side
+        let r = toast_rect(window.width(), window.height(), w, h).translate(window.min.to_vec2());
+        let clipped = r.intersect(window);
+        let p = ui.painter_at(window);
+        p.rect_filled(clipped, CornerRadius::same(10), Color32::from_rgb(0x10, 0x18, 0x28));
+        let (glyph, color) = match t.tone.as_str() {
+            "ok" => (Icon::CheckCircle, Color32::from_rgb(0x4A, 0xDE, 0x80)),
+            "warn" => (Icon::Warning, Color32::from_rgb(0xFB, 0xBF, 0x24)),
+            "error" => (Icon::Warning, Color32::from_rgb(0xFC, 0xA5, 0xA5)),
+            _ => (Icon::Warning, Color32::from_rgb(0x4A, 0xDE, 0x80)),
+        };
+        let icon_rect = Rect::from_min_size(pos2(r.left() + 14.0, r.top() + 9.0), vec2(14.0, 14.0));
+        widgets::icon(&p, icon_rect, glyph, color, 1.6);
+        widgets::text(&p, pos2(r.left() + 14.0 + 14.0 + 8.0, r.center().y), Align2::LEFT_CENTER, &t.text, font, Color32::WHITE);
     }
 
     /// Collect live findings (diagnostics::analyze) and open the diagnostics dialog.
@@ -453,9 +499,9 @@ impl MainView {
     }
 
     fn apply_selected(&mut self) {
-        let Some(cond) = self.state.selected().cloned() else { self.state.push_log("WARN", "没有可应用的工况".into()); return; };
-        if !self.state.connected { self.state.push_log("WARN", "设备未连接，无法应用工况".into()); return; }
-        if self.state.read_only { self.state.push_log("WARN", "只读模式下不能应用工况".into()); return; }
+        let Some(cond) = self.state.selected().cloned() else { self.state.push_log("WARN", "没有可应用的工况".into()); self.show_toast("没有可应用的工况", "warn", 1800); return; };
+        if !self.state.connected { self.state.push_log("WARN", "设备未连接，无法应用工况".into()); self.show_toast("请先连接设备", "warn", 1800); return; }
+        if self.state.read_only { self.state.push_log("WARN", "只读模式下不能应用工况".into()); self.show_toast("只读模式下不能应用工况", "warn", 1800); return; }
         let Some(engine) = self.state.engine.as_mut() else { return; };
         let result = engine.apply_condition(&cond);
         let summary = if result.success { format!("已应用 {}：{}", cond.display_name(), result.message) } else { format!("应用 {} 失败：{}", cond.display_name(), result.message) };
@@ -463,21 +509,29 @@ impl MainView {
         if result.success { self.state.record_apply(&cond); }
         self.state.log_apply(&result);
         self.state.push_log(level, summary.clone());
+        let ok = result.success;
+        let name = cond.display_name();
         self.state.action_note = summary;
         self.state.finalize_logs();
+        if ok { self.show_toast(format!("已应用 {name}"), "ok", 1800); } else { self.show_toast("应用失败，详见运行日志", "error", 4000); }
     }
 
+    /// Test hook: run the apply action exactly as the button would.
+    pub(crate) fn apply_selected_for_test(&mut self) { self.apply_selected(); }
+
     fn shut_all(&mut self) {
-        if !self.state.connected { self.state.push_log("WARN", "设备未连接，无法归零".into()); return; }
-        if self.state.read_only { self.state.push_log("WARN", "只读模式下不能归零".into()); return; }
+        if !self.state.connected { self.state.push_log("WARN", "设备未连接，无法归零".into()); self.show_toast("请先连接设备", "warn", 1800); return; }
+        if self.state.read_only { self.state.push_log("WARN", "只读模式下不能归零".into()); self.show_toast("只读模式下不能归零", "warn", 1800); return; }
         let Some(engine) = self.state.engine.as_mut() else { return; };
         let result = engine.shut_all();
         let msg = if result.success { format!("全部归零：{}", result.message) } else { format!("全部归零失败：{}", result.message) };
         if result.success { self.state.record_shut(); }
         self.state.log_shut(&result);
         self.state.push_log(if result.success { "INFO" } else { "WARN" }, msg.clone());
+        let ok = result.success;
         self.state.action_note = msg;
         self.state.finalize_logs();
+        if ok { self.show_toast("已全部归零", "ok", 1800); } else { self.show_toast("归零未完成，详见运行日志", "error", 4000); }
     }
 
     // ================================================================ titlebar
@@ -1230,10 +1284,10 @@ impl MainView {
         let lf = theme::regular(11.5);
         let l_y = cr.top() + 57.5;
         widgets::text(&cp, pos2(cr.left() + 23.0, l_y), Align2::LEFT_CENTER, "实际流量", lf.clone(), MUTED);
-        widgets::text(&cp, pos2(cr.left() + 110.0, l_y), Align2::LEFT_CENTER, "设定流量", lf.clone(), MUTED);
         let unit = device.map(|d| d.unit.clone()).unwrap_or_else(|| snap.unit_label.clone()).to_lowercase();
         let v_y = cr.top() + 79.0;
         if !online {
+            widgets::text(&cp, pos2(cr.left() + 110.0, l_y), Align2::LEFT_CENTER, "设定流量", lf.clone(), MUTED);
             widgets::text(&cp, pos2(right - 230.0, l_y), Align2::LEFT_CENTER, "等待数据", lf.clone(), SUBTLE);
             let vf = theme::regular(15.0);
             widgets::text(&cp, pos2(cr.left() + 23.0, v_y), Align2::LEFT_CENTER, "—", vf.clone(), Color32::from_rgb(0x9A, 0xA6, 0xB8));
@@ -1249,10 +1303,14 @@ impl MainView {
         widgets::text(&cp, pos2(cr.left() + 23.0, v_y), Align2::LEFT_CENTER, &actual, af.clone(), color);
         let aw = widgets::text_width(ui, &actual, &af);
         widgets::text(&cp, pos2(cr.left() + 23.0 + aw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
+        // the set-point column moves right when a long actual value + unit would reach into it
+        let unit_w = widgets::text_width(ui, &unit, &theme::regular(11.0));
+        let set_x = cr.left() + 110.0_f32.max(23.0 + aw + 4.0 + unit_w + 14.0);
+        widgets::text(&cp, pos2(set_x, l_y), Align2::LEFT_CENTER, "设定流量", lf.clone(), MUTED);
         let sf = theme::semibold(13.5);
-        widgets::text(&cp, pos2(cr.left() + 110.0, v_y + 1.0), Align2::LEFT_CENTER, &setpoint, sf.clone(), INK);
+        widgets::text(&cp, pos2(set_x, v_y + 1.0), Align2::LEFT_CENTER, &setpoint, sf.clone(), INK);
         let sw = widgets::text_width(ui, &setpoint, &sf);
-        widgets::text(&cp, pos2(cr.left() + 110.0 + sw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
+        widgets::text(&cp, pos2(set_x + sw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
         // gauge ticks + flow bar (hidden on narrow cards where they would collide with values)
         if cr.width() >= 540.0 {
             let tiny = theme::regular(8.5);

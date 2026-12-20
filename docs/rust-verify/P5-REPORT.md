@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -485,4 +485,31 @@
 3. 丝印位置：Python 的 SheetRail 是独立组件放在表格左侧（独立宽度），本实现把侧栏画在工况表卡片内左缘的 gutter（24px）里，行标记相应右移 3px；垂直居中基于 `rows_top..rows_bottom`（参考图整体高约 19px）。
 4. 分组按 `Condition.sheet` 的连续段（同 Python `_groups`）；不同表不连续（交错）时会出现多组同名条，同 Python。
 5. 其余限制见 STATUS.md / P6-CUTOVER.md。
+
+
+---
+
+## P5c（第十九段）：提示条 Toast（ok / warn / error / info 四态）+ 流动数值与设定值重叠修正
+
+### 改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-app/src/ui/main_view.rs | ① `ToastState { text, tone, until: Instant, hold_ms }` 与 `pub toast: Option<ToastState>` 字段；`show_toast(text, tone, hold_ms)`（替换上一条，到期由 `paint_toast` 自动清除）；`toast_rect(window_w, window_h, toast_w, toast_h) -> Rect`（对齐 components.py `Toast._reposition`：水平居中、距边至少 22px、底边上方 68px）；`paint_toast`：仅在无模态对话框时绘制（主界面最上层）——深色 `#101828` 圆角 10 卡片，左边距 14、图标 14×14、间距 8、文字 12px medium 白色、右边距 16、上下各 9px；图标/颜色按 tone：ok→`CheckCircle #4ADE80`、warn→`Warning #FBBF24`、error→`Warning #FCA5A5`、其他（info）→`Warning #4ADE80`（与 Python 映射一致）；到期前 `request_repaint_after(剩余时间)`，到期后清空；② 接线：`apply_selected`——未选工况→warn“没有可应用的工况”1800ms；未连接→warn“请先连接设备”1800ms；只读→warn“只读模式下不能应用工况”1800ms；成功→ok“已应用 {display_name}”1800ms；失败→error“应用失败，详见运行日志”4000ms；`shut_all`——未连接/只读同上；成功→ok“已全部归零”1800ms；失败→error“归零未完成，详见运行日志”4000ms；③ 新增测试钩子 `pub(crate) fn apply_selected_for_test(&mut self)`；④ **流动数值重叠修正**：设备卡片列表态中“设定流量”列原固定在 `cr.left()+110`，实际流量为 3 位整数+单位（如 `194.513 sccm`）时会压到设定值上——现在在线时先量实际值宽 `aw` 与单位宽 `unit_w`，`set_x = cr.left() + max(110, 23 + aw + 4 + unit_w + 14)`，“设定流量”标签与设定值/单位都从 `set_x` 起画；离线分支保持 110 |
+| alicat-app/src/ui/snapshot_tests.rs | 新增 `toast_geometry_tone_snapshot_and_expiry`：`toast_rect(1400,860,200,32)`=(600,760,200,32)、超宽提示条 left=22 clamp、矮窗口 top=22 clamp；demo 已连接+载入工作簿后选第 0 行执行应用 → toast tone=“ok”、文本以“已应用 ”开头、hold_ms=1800 → 渲染 1400×860 → `ui_toast.png`（已复制 docs/rust-verify/ui/toast.png）；无工作簿时应用 → warn toast “没有可应用的工况” hold_ms=1800；把 `until` 设为过去 → 渲染 `ui_toast_expired.png`（不绘制提示条） |
+| docs/rust-verify/ui/*.png | 主窗口快照同步刷新；新增 `toast.png` |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，171 passed**（app bin 27：原 26 + toast 测试 1；cli tests 14、core lib 51、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3 + installer 7 + wizard 2）
+- 已查看 `ui_toast.png`：演示首次应用后底部状态条上方居中出现深色圆角提示条“✓ 已应用 101.325kPa · N2 3:1 (富甲烷) · #1”（绿色勾选图标+白字），同时第一张设备卡片显示“194.513 sccm / 设定流量 196.700 sccm”不再重叠（裁剪放大核对）；`ui_toast_expired.png` 无提示条
+- Pillow 像素核对 `ui_toast.png`：提示条底色 (16,24,40) 出现在 x 564..835、y 752..783（宽 272、高 32；相对应用内容矩形 8px 内缩后：水平居中 (1384−272)/2=556+8=564 ✓，距底 852−784=68 ✓）
+
+### 已知差异与限制（P5c 第十九段）
+
+1. 未实现 Python 的淡入淡出动画（140ms 不透明度渐变 + 170ms 隐藏延迟）：显示时即时出现、到期即时消失；也未做 Qt 的鼠标穿透（egui 绘制层本身不拦截点击，视觉上覆盖在按钮上方但不会吞掉点击）。
+2. 仅在 `apply_selected`/`shut_all` 两个动作路径接了提示条；Python 其他 `show_toast` 调用点（守护进程就绪、未连接重试、气体/单位写入完成、扫描窗口、断开全部设备等）未逐个接线——其中多数对应功能（气体/单位写入 UI、扫描对话框）在 Rust 版本尚未移植。
+3. 成功提示文案“已应用 {display_name}”“已全部归零”为本实现自拟（Python 对应成功路径未见 show_toast 调用，仅以状态条/日志展示）；失败/未连接/只读文案与 Python 对应文案一致。
+4. 提示条可见性仅在离屏渲染快照中验证（含到期清除）；未用真实计时窗口观察淡出。
+5. 卡片设定值列的动态右移只在长实际值（≥3 位整数）时生效；超长值理论上仍可能触到右侧流量条（未处理换行/省略）；参考图仅有零值静态卡片，无法逐像素比对流动中状态。
 
