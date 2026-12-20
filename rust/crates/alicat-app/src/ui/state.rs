@@ -285,6 +285,9 @@ pub struct UiState {
     pub action_note: String,
     /// The most recent apply of the session (None until an apply ran).
     pub last_apply: Option<LastApply>,
+    /// When the last successful apply finished (drives the strip's "当前工况 {时长}" hold label,
+    /// like main_window._condition_applied_at: set on apply success, cleared on a successful shut).
+    pub condition_applied_at: Option<Instant>,
     pub auto_step: bool,
     pub demo_latency_s: f64,
     pub view_mode: ViewMode,
@@ -301,6 +304,36 @@ fn offline_snapshot(device: &alicat_core::model::DeviceConfig) -> DeviceSnapshot
         online: false, unit_label: device.unit.clone(), ..DeviceSnapshot::default()
     }
 }
+
+/// One source cell as the status strip shows it (port of main_window._source_text):
+/// booleans are 是/否, numbers lose a trailing .0 (and use 10 significant digits otherwise),
+/// text collapses runs of whitespace.
+pub fn source_cell_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Null => String::new(),
+        serde_json::Value::Bool(b) => if *b { "是".to_string() } else { "否".to_string() },
+        serde_json::Value::Number(n) => {
+            let f = n.as_f64().unwrap_or(f64::NAN);
+            if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e15 { format!("{}", f as i64) }
+            else if f.is_finite() { alicat_core::util::format_g(f, 10) }
+            else { n.to_string() }
+        }
+        serde_json::Value::String(s) => s.split_whitespace().collect::<Vec<_>>().join(" "),
+        other => other.to_string(),
+    }
+}
+
+/// Zero-based index of a spreadsheet column letter ("A" -> 0, "AA" -> 26), like _col_index.
+fn column_index(letter: &str) -> usize {
+    let mut index = 0usize;
+    for ch in letter.chars() {
+        let d = ch.to_ascii_uppercase() as u8;
+        if !(b'A'..=b'Z').contains(&d) { continue; }
+        index = index * 26 + (d - b'A') as usize + 1;
+    }
+    index.saturating_sub(1)
+}
+
 
 impl UiState {
     pub fn new(cfg: AppConfig, config_label: String, demo: bool, read_only: bool) -> Self {
@@ -326,7 +359,7 @@ impl UiState {
             card_settle: std::collections::BTreeMap::new(), card_recent: std::collections::BTreeMap::new(), card_sig: std::collections::BTreeMap::new(),
             supply_monitor: alicat_core::supply::SupplyMonitor::new(4.0, 3.0), supply_warnings: std::collections::BTreeMap::new(), supply_log_seen: std::collections::BTreeMap::new(),
             poll_ms: 0.0, started: Instant::now(),
-            connected_at: None, action_note: String::new(), last_apply: None, auto_step: false, demo_latency_s: 0.012,
+            connected_at: None, action_note: String::new(), last_apply: None, condition_applied_at: None, auto_step: false, demo_latency_s: 0.012,
             view_mode,
             bridge: None, bridge_queue: None, control_zero_at: Vec::new(),
         }
@@ -490,6 +523,88 @@ impl UiState {
     /// interval (cfg.safety.poll_interval_ms), not from a measured poll duration.
     pub fn poll_interval_label(&self) -> String {
         format!("轮询: {} ms", self.cfg.safety.poll_interval_ms)
+    }
+
+    /// The status strip's first right-hand metric: how long the current condition has been
+    /// applied (port of main_window._hold_text). "当前工况 —" until a condition was applied and
+    /// not since shut.
+    pub fn hold_status_label(&self) -> String {
+        let applied = self.last_apply.as_ref().filter(|l| l.success);
+        match (self.condition_applied_at, applied) {
+            (Some(started), Some(_)) => format!("当前工况 {}", alicat_core::experiment_stats::format_duration(Some(started.elapsed().as_secs_f64()))),
+            _ => "当前工况 —".to_string(),
+        }
+    }
+
+    /// Source columns whose cells are mostly free text: the candidates for the status strip's
+    /// meta chips (port of main_window._text_source_columns). Rust has no per-sheet column
+    /// visibility yet, so every workbook column is a candidate, as in Python after load_excel.
+    pub fn text_source_columns(&self) -> Vec<(String, String)> {
+        let Some(wb) = &self.workbook else { return Vec::new(); };
+        let conditions = self.conditions();
+        if conditions.is_empty() { return Vec::new(); }
+        let mapped: std::collections::BTreeSet<String> = self.cfg.excel.mappings.iter()
+            .filter(|m| m.enabled && !m.column.trim().is_empty())
+            .map(|m| m.column.trim().to_uppercase()).collect();
+        // every workbook column (plain letters), labelled from display_columns ("Sheet!H" keys
+        // for multi-sheet books collapse to their letter like Python's _letter_of)
+        let mut visible: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for sheet in &wb.sheets {
+            for idx in 0..wb.headers.get(sheet).map(|h| h.len()).unwrap_or(0) {
+                visible.insert(alicat_core::excel::column_letter(idx + 1).to_uppercase());
+            }
+        }
+        let mut labels: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+        for (key, header) in &wb.display_columns {
+            let letter = key.rsplit('!').next().unwrap_or(key).trim().to_uppercase();
+            if !visible.contains(&letter) { continue; }
+            let label = header.trim();
+            let slot = labels.entry(letter).or_default();
+            if slot.is_empty() && !label.is_empty() { *slot = label.to_string(); }
+        }
+        let mut source: Vec<(String, String)> = Vec::new();
+        for letter in &visible {
+            let label = labels.get(letter).cloned().unwrap_or_default();
+            source.push((letter.clone(), if label.is_empty() { format!("列 {letter}") } else { label }));
+        }
+        source.sort_by_key(|(letter, _)| column_index(letter));
+        let mut result = Vec::new();
+        for (letter, header) in source {
+            if mapped.contains(&letter) { continue; }
+            let mut nonempty = 0usize;
+            let mut textish = 0usize;
+            for cond in conditions {
+                let Some(value) = cond.source_values.get(&letter) else { continue; };
+                let text = source_cell_text(value);
+                if text.trim().is_empty() { continue; }
+                nonempty += 1;
+                if alicat_core::excel::parse_number(value).1 != "ok" { textish += 1; }
+            }
+            if nonempty > 0 && textish >= 2 && (textish as f64 / nonempty as f64) >= 0.6 {
+                result.push((letter, header));
+            }
+        }
+        result
+    }
+
+    /// Meta chips of the status strip for the current condition (port of
+    /// main_window._condition_meta_fields): the sheet name when the workbook has several sheets,
+    /// then (header, text) for every text-dominant source column.
+    pub fn condition_meta_fields(&self) -> Vec<(String, String)> {
+        let Some(cond) = self.selected() else { return Vec::new(); };
+        let mut fields: Vec<(String, String)> = Vec::new();
+        if let Some(wb) = &self.workbook {
+            if wb.sheets.len() > 1 && !cond.sheet.is_empty() {
+                fields.push(("Sheet".to_string(), cond.sheet.clone()));
+            }
+        }
+        for (letter, header) in self.text_source_columns() {
+            let Some(value) = cond.source_values.get(&letter) else { continue; };
+            let text = source_cell_text(value);
+            let text = text.trim();
+            if !text.is_empty() { fields.push((header, text.to_string())); }
+        }
+        fields
     }
 
     /// Status-strip labels for the last apply (port of main_window._update_status's parsing of the

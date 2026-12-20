@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）**、**P5c 第三十二段（状态条源列 chips 与保持计时）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -838,4 +838,35 @@
 1. Python `_refresh_status` 中 `ready` 状态下的健康 headline（`_headline_tone`：`error→告警` / `warn 或供气告警→注意` / 否则 `系统正常`）与 `StatusStrip.set_health` 的图标着色仍未移植（Rust 左侧显示的是四态链路文案，图标为 绿勾/琥珀警告/红警告）。
 2. Python 的 `_daemon_status` 四态（local 灰点 / healthy 绿盘白勾 / degraded 红色闪烁盘 / down 红盘白叉）的位图绘制与降级闪烁未移植；`set_safety` 只读药丸、`condition_title`“当前工况 #n/N / 尚未加载工况”、`pressure_label` 隐藏逻辑未逐项移植。
 3. 设置对话框把 `poll_interval_ms` 改到 >500 时，Python 的 `config.py` 在加载时将其校准回 200；Rust `config.rs` 同样在加载时校准（`cfg.safety.poll_interval_ms > 500 → 200`），界面即时改值不再二次校准（与 Python `compact_settings` 相同：直接写回值）。
+
+
+---
+
+## P5c（第三十二段）：状态条左半部改为“当前工况”源列标签（meta chips）+ “当前工况 时长”保持计时
+
+对照基准：Python 参考版 @ 3138d28，离屏真跑 PySide6（QT_QPA_PLATFORM=offscreen，Fusion+theme.qss+内置字体）读取 StatusStrip 控件状态（只读、不碰串口/桌面）：加载 data/实验工况表.xlsx 后 `condition_title = "当前工况 #1/318"`（可见），`meta_row` 两个 chip：`101.325kPa`（蓝底 #EAF2FF/#175CD3）与 `稀释剂 N2 3:1 (富甲烷)`（绿底 #ECFDF3/#067647）；`_hold_text()` 在未应用过工况时为 `当前工况 —`；`state_label` 隐藏；条内没有“实验时钟”文字。旧 Rust 实现把“101.325kPa”“稀释剂 …”画成纯色文字并额外画了 `实验时钟 mm:ss`，与参考不一致。
+
+### 改动
+
+- **state.rs**：新增字段 `UiState.condition_applied_at: Option<Instant>`（对应 `main_window._condition_applied_at`：成功应用时置为当前时刻，成功归零时清 None）。
+  - `UiState::hold_status_label(&self) -> String`（移植 `_hold_text`）：最近一次 `last_apply` 成功且 `condition_applied_at` 存在 → `"当前工况 {format_duration(elapsed)}"`，否则 `"当前工况 —"`（即已选行但尚未应用/已归零时显示破折号）。
+  - `UiState::text_source_columns(&self) -> Vec<(String, String)>`（移植 `_text_source_columns`）：遍历工作簿全部列（Rust 暂无每表列可见性子集，等价于 Python load_excel 后 `_sheet_visible_columns = 全部`），列标签取 `display_columns`（多表 `Sheet!H` 折叠为字母）；跳过 `cfg.excel.mappings` 中已启用且列非空的映射列；对每列统计所有工况的 `source_values`：非空单元格中数字解析（`excel::parse_number`）非 ok 的占比 ≥60% 且文本单元格 ≥2 才入选。demo 工作簿结果：`[("C","稀释剂")]`。
+  - `UiState::condition_meta_fields(&self) -> Vec<(String, String)>`（移植 `_condition_meta_fields`）：多表工作簿且 condition.sheet 非空时先放 `("Sheet", sheet)`；再对每个 text source column 取当前选中工况对应单元格文本（`source_cell_text` 去空白后非空才放）→ `("稀释剂","N2 3:1 (富甲烷)")`。
+  - 自由函数 `source_cell_text(&Value) -> String`（移植 `_source_text`）：Null→空；Bool→是/否；数字整数去 `.0`、其余 `util::format_g(f, 10)`；字符串按空白折叠；`column_index(letter)`（_col_index）用于按列序排序。
+- **main_view.rs**：`apply_selected` 成功时 `condition_applied_at = Some(Instant::now())`（在 `clear_supply_warnings` 之后）；`shut_all` 成功时置 None。`paint_status` 左半部：有 meta chips → 画成圆角 6 的着色 chip（5 色循环调色板：#EAF2FF/#175CD3, #ECFDF3/#067647, #F4F3FF/#5925DC, #FFF6ED/#B54708, #FDF2FA/#C11574；10.5 半粗体，内边距 8px，chip 间距 6px；标签为 "sheet" 时只显示值，否则 "`{label} {value}`"），不再画纯色文字/压力段/实验时钟；无 chips（无工作簿或未选中）→ 保持原有健康图标+链路文案（尚未加载工况 / 部分设备离线 / 设备未连接）。右侧第一项 `cur_text` 由 `当前工况 n/N` 改为 `self.state.hold_status_label()`。
+- **snapshot_tests.rs**：新增 `status_strip_meta_chips_and_hold_label_follow_python`：无工作簿→空 chips、hold “当前工况 —”；载入 demo 工作簿选第 0 行→chips 恰为 [("Sheet","101.325kPa"),("稀释剂","N2 3:1 (富甲烷)")]（列字母为 C；A=序号、B=压力 P、C=稀释剂、D=总烃 XF）；N2 1:1 (等比例) 区段某行→chip 文本折叠为 “N2 1:1 (等比例)” 且 Sheet 为所在表名；取消选中→无 chips；`MainView::new` 后：未应用 hold “当前工况 —”，`apply_selected_for_test()` 成功→condition_applied_at 有值、hold 以 “当前工况 ” 开头且不是破折号；再次应用→计时重启（Instant 变大）；`shut_all_for_test()`→condition_applied_at 清空、hold 回破折号；渲染 1400×860 → `ui_status_chips.png`（复制 docs/rust-verify/ui/status_chips.png）；`source_cell_text` 的 2.0→"2"、0.5→"0.5"、空白折叠、true/false→是/否、Null→空。
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，212 passed**（app bin 40 = 原 39 + 1；cli tests 14、core lib 75、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、self_delete 1、wizard 2）
+- 已查看刷新后的 `main_demo_excel_selected.png`（1400×860）：底部状态条左侧为蓝底 “101.325kPa” chip + 绿底 “稀释剂 N2 3:1 (富甲烷)” chip，右侧 “当前工况 —”“实验 4s · 平均 1s/工况”“上次下发: —”“首尾差: —”“轮询: 200 ms”+内存条；不再出现“实验时钟 mm:ss”。
+- 已查看 `status_chips.png`（应用后又被归零的视图）：左 chips 相同，右 “当前工况 —”“上次下发: 252 ms”“首尾差: 38 ms”。
+
+### 已知差异与限制（P5c 第三十二段）
+
+1. **chip 仅在存在文本主导源列且已选中工时出现**：参考版在加载工作簿后 `condition_title` 文本为 “当前工况 #1/318”，状态条实际显示的是 meta chips（参考仓库的 `docs/rust-ref/*.png` 因采集时布局尚未重排而未显示 chip，本段以真跑 PySide6 的控件读取为准）；Rust 同样在无 chips 时退回链路文案（如“尚未加载工况”），未另画 “当前工况 #n/N” 标题。
+2. **每表列可见性子集未移植**：Python 可选表列（`_sheet_visible_columns`/`ui_sheet_columns`）影响哪些列成为候选；Rust 取全部列（demo 工作簿每个表列集相同，结果一致；若用户在列选择中隐藏了某文本列，Rust 仍会把它作为 chip 候选）。
+3. **健康图标/标题的 `_headline_tone`、`set_health` 与 `_daemon_status` 四态位图、降级闪烁未移植**（延续第三十一段限制）；Rust 无 chips 时仍用四态链路文案 + 绿勾/琥珀/红警告图标。
+4. **chip 文本字体**：Python 用主题字体栈（Inter/Segoe UI Variable/Microsoft YaHei UI），Rust 用内置中文字体半粗 10.5；chip 高度 19px（Python 实测文本高约 15px + padding 2px×2 + 圆角 6），肉眼接近非逐像素。
+5. **hold 计时精度**：`format_duration` 同 Python（<60s 取整秒 → “Ns”，<1h “N.N min”，<24h “N.NN h”，否则 “N.N d”）；Rust 在 apply 返回后立刻取 `Instant::now()`，与 Python `_condition_applied_at = time.monotonic()` 在 on_apply_finished 中的时机一致；归零失败时保留计时（同 Python 只在成功时清）。`hold_status_label` 以 `last_apply.success` 与 `condition_applied_at` 同时成立为前提，断开连接后仍显示（Python 也只在归零/重新应用时清）。
 

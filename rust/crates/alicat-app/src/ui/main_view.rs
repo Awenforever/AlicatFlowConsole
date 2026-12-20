@@ -727,6 +727,8 @@ impl MainView {
         if ok {
             // a fresh successful apply clears stale supply warnings (main_window.on_apply_finished)
             self.state.clear_supply_warnings();
+            // ...and restarts the "当前工况 {时长}" hold timer (main_window._condition_applied_at)
+            self.state.condition_applied_at = Some(std::time::Instant::now());
         }
         self.state.action_note = summary;
         self.state.finalize_logs();
@@ -749,6 +751,8 @@ impl MainView {
         if ok {
             // a successful shut-all opens every valve: stale supply verdicts no longer apply
             self.state.clear_supply_warnings();
+            // ...and ends the hold timer (main_window.on_shut_finished: _condition_applied_at = None)
+            self.state.condition_applied_at = None;
         }
         self.state.action_note = msg;
         self.state.finalize_logs();
@@ -1630,17 +1634,9 @@ impl MainView {
         let p = ui.painter_at(rect);
         let cy = rect.center().y;
         let mut x = rect.left() + 18.0;
-        if let Some(cond) = self.state.selected() {
-            if let Some(pk) = cond.pressure_kpa {
-                widgets::text(&p, pos2(x, cy), Align2::LEFT_CENTER, &format!("{}kPa", pk), theme::semibold(11.0), Color32::from_rgb(0x1E, 0x3A, 0x8A));
-                x += widgets::text_width(ui, &format!("{}kPa", pk), &theme::semibold(11.0)) + 14.0;
-            }
-            if !cond.mixture.is_empty() {
-                let text = format!("稀释剂 {}", cond.mixture);
-                widgets::text(&p, pos2(x, cy), Align2::LEFT_CENTER, &text, theme::semibold(11.0), Color32::from_rgb(0x2D, 0x3B, 0x55));
-                x += widgets::text_width(ui, &text, &theme::semibold(11.0)) + 16.0;
-            }
-        } else {
+        let chips = self.state.condition_meta_fields();
+        if chips.is_empty() {
+            // no workbook condition selected: health glyph + condition title ("尚未加载工况" / link state)
             use crate::ui::state::LinkState;
             let link = self.state.link_state();
             let label = self.state.link_state_text();
@@ -1654,9 +1650,28 @@ impl MainView {
             x += 20.0;
             widgets::text(&p, pos2(x, cy), Align2::LEFT_CENTER, &label, theme::semibold(11.0), text_color);
             x += widgets::text_width(ui, &label, &theme::semibold(11.0)) + 16.0;
+        } else {
+            // meta chips of the current condition (port of StatusStrip.set_meta_fields): one tinted
+            // rounded chip per source field, palette cycled by order; the Sheet chip carries only
+            // its value. No separate pressure text and no experiment clock: Python shows neither.
+            const CHIPS: [(Color32, Color32); 5] = [
+                (Color32::from_rgb(0xEA, 0xF2, 0xFF), Color32::from_rgb(0x17, 0x5C, 0xD3)),
+                (Color32::from_rgb(0xEC, 0xFD, 0xF3), Color32::from_rgb(0x06, 0x76, 0x47)),
+                (Color32::from_rgb(0xF4, 0xF3, 0xFF), Color32::from_rgb(0x59, 0x25, 0xDC)),
+                (Color32::from_rgb(0xFF, 0xF6, 0xED), Color32::from_rgb(0xB5, 0x47, 0x08)),
+                (Color32::from_rgb(0xFD, 0xF2, 0xFA), Color32::from_rgb(0xC1, 0x15, 0x74)),
+            ];
+            let cf = theme::semibold(10.5);
+            for (order, (label, value)) in chips.iter().enumerate() {
+                let text = if label.is_empty() || label.eq_ignore_ascii_case("sheet") { value.clone() } else { format!("{label} {value}") };
+                let (bg, fg) = CHIPS[order % CHIPS.len()];
+                let tw = widgets::text_width(ui, &text, &cf);
+                let chip = Rect::from_min_size(pos2(x, cy - 9.5), vec2(tw + 16.0, 19.0));
+                p.rect_filled(chip, CornerRadius::same(6), bg);
+                widgets::text(&p, pos2(chip.left() + 8.0, cy), Align2::LEFT_CENTER, &text, cf.clone(), fg);
+                x = chip.right() + 6.0;
+            }
         }
-        let clock = format!("实验时钟 {}", self.state.elapsed_label());
-        widgets::text(&p, pos2(x, cy), Align2::LEFT_CENTER, &clock, theme::regular(11.0), SUBTLE);
 
         // right side metrics (right-to-left)
         let mut rx = rect.right() - 16.0;
@@ -1676,7 +1691,7 @@ impl MainView {
         rx -= 26.0;
         let poll_text = self.state.poll_interval_label();
         let exp_text = self.state.stats_summary();
-        let cur_text = if self.state.selected().is_some() { format!("当前工况 {}/{}", self.state.selected_condition.unwrap_or(0) + 1, self.state.conditions().len()) } else { "当前工况 —".to_string() };
+        let cur_text = self.state.hold_status_label();
         let (apply_text, skew_text) = self.state.apply_status_labels();
         let metrics: [(&str, Icon, Color32); 5] = [
             (poll_text.as_str(), Icon::Refresh, ACCENT),

@@ -1397,3 +1397,75 @@ fn poll_interval_label_follows_configured_interval_like_python() {
     assert_eq!(alicat_core::model::SafetyConfig::default().poll_interval_ms, 200);
     assert_eq!(format!("轮询: {} ms", alicat_core::model::SafetyConfig::default().poll_interval_ms), "轮询: 200 ms");
 }
+
+
+#[test]
+fn status_strip_meta_chips_and_hold_label_follow_python() {
+    // Port check for main_window._condition_meta_fields / _text_source_columns / _hold_text and
+    // StatusStrip.set_meta_fields. Ground truth measured on the Python reference (3138d28):
+    //   after load_excel: title 当前工况 #1/318; chips ['101.325kPa', '稀释剂 N2 3:1 (富甲烷)'];
+    //   hold_label '当前工况 —' before any apply.
+    // NOTE: do not hold RENDER_LOCK here — render_sized takes it itself (self-deadlock otherwise).
+    let mut state = UiState::demo_from_config(demo_config(), "demo".into(), false, true);
+    assert!(state.condition_meta_fields().is_empty(), "no workbook: no chips");
+    assert_eq!(state.hold_status_label(), "当前工况 —");
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.selected_condition = Some(0);
+    state.poll_now();
+    // text-dominant, unmapped columns only: 稀释剂; numeric/mapped columns (序号, 压力, CH4 …) are not chips
+    let text_cols = state.text_source_columns();
+    // column C holds 稀释剂 (A=序号, B=压力 P (kPa), C=稀释剂, D=总烃 XF …); the Sheet column in the
+    // table is synthetic, not a source column
+    assert_eq!(text_cols.iter().map(|(l, h)| (l.as_str(), h.as_str())).collect::<Vec<_>>(), vec![("C", "稀释剂")], "text source columns: {:?}", text_cols);
+    let chips = state.condition_meta_fields();
+    assert_eq!(chips, vec![("Sheet".to_string(), "101.325kPa".to_string()), ("稀释剂".to_string(), "N2 3:1 (富甲烷)".to_string())], "demo first row chips");
+    // a later row carries its own text: the N2 1:1 (等比例) block normalises the three blank lines
+    // of the cell to single spaces (main_window._source_text collapses whitespace)
+    let later = (0..state.conditions().len()).find(|i| state.workbook.as_ref().unwrap().conditions[*i].source_values.get("C").map(|v| crate::ui::state::source_cell_text(v) == "N2 1:1 (等比例)").unwrap_or(false));
+    let i = later.expect("the workbook has an N2 1:1 (等比例) block");
+    let sheet_name = state.conditions()[i].sheet.clone();
+    state.selected_condition = Some(i);
+    let c = state.condition_meta_fields();
+    assert_eq!(c, vec![("Sheet".to_string(), sheet_name), ("稀释剂".to_string(), "N2 1:1 (等比例)".to_string())]);
+    state.selected_condition = Some(0);
+    // no selection → no chips (the strip falls back to the health glyph + title)
+    state.selected_condition = None;
+    assert!(state.condition_meta_fields().is_empty());
+    state.selected_condition = Some(0);
+
+    // hold label: "当前工况 —" until a successful apply, then "当前工况 {duration}"; a successful
+    // shut clears it again (main_window.on_shut_finished). A failed apply leaves it unchanged.
+    let mut view = MainView::new(state);
+    let conds = view.state.conditions().len();
+    assert!(conds > 2);
+    view.state.selected_condition = Some(1);
+    assert_eq!(view.state.hold_status_label(), "当前工况 —");
+    view.apply_selected_for_test();
+    assert!(view.state.last_apply.as_ref().map(|l| l.success).unwrap_or(false), "prepare: demo apply succeeds");
+    assert!(view.state.condition_applied_at.is_some());
+    let hold = view.state.hold_status_label();
+    assert!(hold.starts_with("当前工况 ") && hold != "当前工况 —", "hold label after apply: {hold}");
+    assert!(hold.ends_with('s') || hold.contains("min") || hold.contains(" h"), "{hold}");
+    // applying another row restarts the timer
+    let first = view.state.condition_applied_at.unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    view.apply_selected_for_test();
+    assert!(view.state.condition_applied_at.unwrap() > first, "timer restarts on each successful apply");
+    // a successful shut-all clears the hold timer
+    view.shut_all_for_test();
+    assert!(view.state.condition_applied_at.is_none(), "shut-all clears the hold timer");
+    assert_eq!(view.state.hold_status_label(), "当前工况 —");
+    // rendering with chips works (no separate 实验时钟 text any more)
+    view.state.selected_condition = Some(1);
+    let _path = render_sized(view, "ui_status_chips.png", (1400.0, 860.0));
+
+    // source_cell_text mirrors main_window._source_text
+    use crate::ui::state::source_cell_text;
+    use serde_json::json;
+    assert_eq!(source_cell_text(&json!(2.0)), "2");
+    assert_eq!(source_cell_text(&json!(0.5)), "0.5");
+    assert_eq!(source_cell_text(&json!("  a   b ")), "a b");
+    assert_eq!(source_cell_text(&json!(true)), "是");
+    assert_eq!(source_cell_text(&json!(false)), "否");
+    assert_eq!(source_cell_text(&serde_json::Value::Null), "");
+}
