@@ -31,6 +31,7 @@ pub mod protocol;
 pub mod registers;
 pub mod scan_apply;
 pub mod session;
+pub mod sheet_columns;
 pub mod simulator;
 pub mod startup;
 pub mod stream_probe;

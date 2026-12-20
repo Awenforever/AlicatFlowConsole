@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）**、**P5c 第三十二段（状态条源列 chips 与保持计时）**、**P5c 第三十三段（状态条标题与健康图标着色）**、**P5c 第三十四段（只读安全药丸与只读/演示互斥）**、**P5c 第三十五段（degraded 闪烁与四态图形精确几何）**、**P5c 第三十六段（FlowGauge 观察窗表盘完整移植）**、**P5c 第三十七段（MiniGauge 全量程小表盘移植）**、**P5c 第三十八段（任务栏图标 / PE 图标资源 / VERSIONINFO / AppUserModelID）**、**P5c 第三十九段（保温窗口 → 稳态摘要 + 自动步进）**、**P5c 第四十段（session.json + raw_serial.log 窗口侧写入）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）**、**P5c 第三十二段（状态条源列 chips 与保持计时）**、**P5c 第三十三段（状态条标题与健康图标着色）**、**P5c 第三十四段（只读安全药丸与只读/演示互斥）**、**P5c 第三十五段（degraded 闪烁与四态图形精确几何）**、**P5c 第三十六段（FlowGauge 观察窗表盘完整移植）**、**P5c 第三十七段（MiniGauge 全量程小表盘移植）**、**P5c 第三十八段（任务栏图标 / PE 图标资源 / VERSIONINFO / AppUserModelID）**、**P5c 第三十九段（保温窗口 → 稳态摘要 + 自动步进）**、**P5c 第四十段（session.json + raw_serial.log 窗口侧写入）**、**P5c 第四十一段（每表可见列子集 ui_sheet_columns 的非交互契约）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -1206,4 +1206,47 @@ Python `_write_session_meta` 的字段：`app`（`"AlicatFlowConsole"`）、`ver
 5. **session.json 的写入时机**：仅在 GUI 启动（`run_gui`）写一次——与 Python `app.exec()` 前一次一致；CLI 模式不建会话（同 Python）。
 6. 未在真机串口上验证 raw_serial.log 的真实帧（无仪表应答/需当窗授权写操作；本轮只做了队列→落盘路径的单元/集成测试）；daemon 一侧的原始帧仍未迁。
 7. 本轮未碰 ustc-mw 安装（仍为上一段构建 8507a7e1ddddc1ec，含图标资源/版本信息）；本段无 UI 视觉变化。
+
+
+---
+
+## P5c（第四十一段）：每表可见列子集（ui_sheet_columns）—— core 纯函数 + 窗口加载/过滤/表格列/持久化
+
+### 背景与基准（Python 3138d28 main_window.py _all_sheet_columns / _normalized_sheet_columns / _filtered_conditions / _apply_workbook）
+
+Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String, Vec<String>>>` 字段，但从未被读取。Python 的契约（非交互部分）：
+
+- **workbook key**：sha256((data.path + "|" + repr(data.sheets) + "|" + repr(data.headers)).encode("utf-8")).hexdigest()[:16]（_apply_workbook）；saved_raw = cfg.ui_sheet_columns.get(workbook_key)。
+- **所有列**（_all_sheet_columns）：{sheet: {A, B, … 第 1..len(headers[sheet]) 列的字母}}。
+- **归一化**（_normalized_sheet_columns(data, saved)）：saved is None → 全部可用列；否则 {sheet: {str(letter).upper() for letter in saved.get(sheet, available[sheet])} & available[sheet] for sheet in data.sheets}——保存表里缺的 sheet 保留全部列；字母大写后与可用列求交（未知字母丢弃）；显式空列表 → 该表无可见列。
+- **过滤**（_filtered_conditions）：active_sheets = {sheet for sheet, letters in selections.items() if letters}；只保留 condition.sheet in active_sheets 的工况。
+- **加载**（_apply_workbook 非交互路径）：selections = _normalized_sheet_columns(data, saved)；_sheet_visible_columns = normalized；conditions = _filtered_conditions(...)；若 saved is not None（或交互导入）→ cfg.ui_sheet_columns[workbook_key] = {sheet: sorted(letters)} 并持久化配置；否则不写（启动自动加载不算用户选择）。
+- **消费方**：表格列/单元格按 _sheet_visible_columns[cond.sheet] 显示（未选列不显示）；_text_source_columns 的候选来自可见列（_table_source_columns）。
+- **交互半边**（ExcelImportDialog：按 sheet 分页的列预览表，点击表头勾选/取消列、当前表全选/清空、全部全选/清空、继承列开关、应用/取消）本轮**未移植**——Rust 打开 Excel 仍直接全选加载。
+
+### 改动
+
+- **新增 alicat-core/src/sheet_columns.rs**（lib.rs 注册）：type SheetColumns = BTreeMap<String, BTreeSet<String>>、type SavedSheetColumns = BTreeMap<String, Vec<String>>；workbook_key_text(data)（path + "|" + repr(sheets) + "|" + repr(headers)，repr 用 session::py_repr 与按 data.sheets 顺序的 dict 字面量）、workbook_key(data)（SHA-256 前 16 位小写十六进制）；all_sheet_columns；normalize_sheet_columns(data, saved)；filter_conditions(conditions, selections)；visible_letters；to_config_selection（{sheet: sorted letters}）。4 个单测：all_columns_are_letters_per_sheet_header、saved_selection_is_normalized_like_python（小写→大写、未知字母丢弃、缺表全列、空列表隐藏该表、表外键忽略、全空→0 条件）、selection_round_trips_through_the_config_form、workbook_key_is_stable_and_sixteen_hex_chars。
+- **ui/state.rs**：UiState 新增 sheet_visible_columns: Option<SheetColumns>（_sheet_visible_columns）与 table_columns_key: String（_table_columns_key）；load_workbook 在把数据存入 self.workbook 之前：key = workbook_key(&data) → saved = cfg.ui_sheet_columns.get(&key).cloned() → selections = normalize_sheet_columns(&data, saved.as_ref()) → data.conditions = filter_conditions(&data.conditions, &selections)；记 sheet_visible_columns/table_columns_key；若 saved.is_some()：把归一化结果写回 cfg.ui_sheet_columns[key] 并 config::save_config(&self.cfg, config_path_override)（失败记 WARN “保存列选择到配置失败：…”）——即 Python saved is not None 分支；无保存选择时不写配置。日志“已加载 {n} 条工况”的 n 为过滤后的数量（同 Python）。text_source_columns()：sheet_visible_columns 为 Some 时候选字母取 visible_letters(sel)（Python _table_source_columns 仅可见列），否则沿用全部表头字母。
+- **ui/main_view.rs paint_workbook**：构造表头列时按所选行表名的可见字母集合过滤 display_columns（多表键 "sheet!H" 与单表键 "H" 统一处理），未选列不再出现在表格里（对应 Python _rebuild_table_columns 的可见列）。
+- **ui/snapshot_tests.rs**：新增 sheet_columns_visibility_follows_saved_config_like_python（见下）；新增快照 docs/rust-verify/ui/sheet_columns_filtered.png。
+### 验证
+
+- `cargo test --workspace` → **rc=0，229 passed**（app bin 51 = 原 50 + 1；cli tests 14、**core lib 81 = 原 77 + 4**、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、self_delete 1、wizard 2；BAD=0；TEMP/TMP 指向工作区内）。
+- 新测试 `sheet_columns_visibility_follows_saved_config_like_python`（归一化路径 `wt_root/data/实验工况表.xlsx`，无 `..`）：
+  1. 无保存选择：`table_columns_key == "3592ec01aadaedcf"`（= `workbook_key(workbook)`；Python 对同一工作簿为 `044d644d6fe298a7`——差异仅因 openpyxl 按 `<dimension ref="A1:L66">` 取 `ws.max_column=12` 而保留一列纯格式空表头，Rust 读取器按实际单元格得 11 列；公式/repr 由下面的扁平工作簿交叉验证）；`sheet_visible_columns` 6 个表各 11 个字母；`conditions().len() == 318`；`cfg.ui_sheet_columns` 为空、不写配置文件；`text_source_columns()` 含 C（稀释剂）。
+  2. 扁平工作簿 `实验工况表_flat.xlsx`（`default_config().excel`）：`table_columns_key == "180ebd91fe570f04"`——**与 Python 参考 `load_workbook_data(default cfg)` 的 key 逐字一致**（headers 长度 `{Conditions:10, README:2, DeviceMap:10}` 两边一致）。
+  3. 保存选择 `{101.325kPa: [a, B, C, D, Z], 60kPa: []}` + 配置 override 到临时文件：加载后 `101.325kPa` 可见 `["A","B","C","D"]`（小写大写化、未知 Z 丢弃），`60kPa` 空，缺省表 `45kPa` 保留 11 列；`conditions().len() == 318 - n_60` 且不含 `60kPa` 行的工况；`selected_condition == Some(0)`；配置文件已写出：`ui_sheet_columns[key].101.325kPa == ["A","B","C","D"]`、`60kPa == []`、`20kPa` 为 11 个字母（缺表补全）；内存 cfg 同步。
+  4. 用持久化后的 cfg 再加载：条件数与可见列一致（重载稳定）。
+  5. 所有表只留 `["A","B","D"]`（纯数值列）：318 条条件全保留，`text_source_columns()` 为空、`condition_meta_fields()` 只剩 `("Sheet","101.325kPa")` 一个 chip；渲染 `ui_sheet_columns_filtered.png`（1400×860）。
+- 已查看 `ui_sheet_columns_filtered.png`：工况表只有 `Sheet | 序号 | 压力 P (kPa) | 总烃 XF` 四列（A/B/D），标题进度 `1 / 318`，日志“已加载 318 条工况，6 个 sheet。”，状态条左侧为绿勾 + “当前工况 #1/318” + 仅 `101.325kPa` 一个 chip（稀释剂 chip 随 C 列隐藏而消失）。
+### 已知差异与限制（P5c 第四十一段）
+
+1. **ExcelImportDialog 未移植**：Rust 没有“导入 Excel — 预览与选择列”对话框（分页预览表、点击表头勾选/取消、当前表/全部 全选·清空、继承列开关、应用/取消），因此**用户在 Rust 界面里无法新建/修改列选择**；已有的 ui_sheet_columns 条目（来自旧 Python 配置或手写配置）会被 Rust 遵循并归一化回写。无保存条目时 Rust 全列加载且不写配置（同 Python 启动自动加载不持久化）。
+2. **workbook_key 的输入差异**：键哈希的是 Rust 加载器给出的 headers（按实际单元格列数）；对含“纯格式尾列”的工作簿（如演示工作簿 dimension ref A1:L66，第 L 列无数据）Rust headers 为 11 列、openpyxl 为 12 列 → 同一路径下两边 key 不同（Rust 3592ec01aadaedcf vs Python 044d644d6fe298a7）。对 headers 一致的工作簿（已验证扁平工作簿 180ebd91fe570f04）key 完全相同。后果：Python 为演示工作簿保存的列选择，Rust 加载时会因 key 不匹配而回退为全列（安全默认，不会隐藏数据）。
+3. **条件索引**：过滤后条件列表即 workbook.conditions（Python 另存完整 self.workbook.conditions 以便改选择时重新过滤）；Rust 目前无改选择入口，故重载文件时按配置重新过滤。将来实现对话框时需保留完整条件表（或从文件重载）。
+4. **编辑/异常着色/行单元格**：Python 在单元格编辑守卫、异常着色、行填充处都按 _sheet_visible_columns 过滤；Rust 表格只读（无单元格编辑），异常着色在 Rust 侧未移植，故只需列集合过滤。
+5. **跨表行按标签匹配**：Rust 的表格行为多表共用一个列集合（按所选行的表），其他表的行按“列标题相同”取该表的值（既有实现）；被隐藏的列不参与匹配。Python 按各表自己的字母填充（可见列之外为空）。
+6. text_source_columns 的候选为“所有表可见字母的并集”（Rust 既有做法沿用），Python 为当前表的 _table_source_columns；两者在单表或各表列一致时相同。
+7. 本轮未碰 ustc-mw 安装（仍为 936702bc55f14c97，HEAD b255359 构建）；本段为逻辑验证 + 1 张新快照，未在真桌面复验。
 

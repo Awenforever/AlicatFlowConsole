@@ -352,6 +352,12 @@ pub struct UiState {
     /// When the last successful apply finished (drives the strip's "当前工况 {时长}" hold label,
     /// like main_window._condition_applied_at: set on apply success, cleared on a successful shut).
     pub condition_applied_at: Option<Instant>,
+    /// Per-sheet visible columns of the loaded workbook (port of main_window._sheet_visible_columns:
+    /// sheet -> upper-case letters); None until a workbook was loaded.
+    pub sheet_visible_columns: Option<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>>,
+    /// Config key of the loaded workbook (port of main_window._table_columns_key):
+    /// sha256(path|repr(sheets)|repr(headers))[:16].
+    pub table_columns_key: String,
     /// Running hold window (保温) with its steady-state summary recorder, if any.
     pub dwell: Option<DwellState>,
     pub auto_step: bool,
@@ -426,7 +432,7 @@ impl UiState {
             card_settle: std::collections::BTreeMap::new(), card_recent: std::collections::BTreeMap::new(), card_sig: std::collections::BTreeMap::new(), recent_actuals: std::collections::BTreeMap::new(),
             supply_monitor: alicat_core::supply::SupplyMonitor::new(4.0, 3.0), supply_warnings: std::collections::BTreeMap::new(), supply_log_seen: std::collections::BTreeMap::new(),
             poll_ms: 0.0, started: Instant::now(),
-            connected_at: None, action_note: String::new(), last_apply: None, condition_applied_at: None, dwell: None, auto_step: false, demo_latency_s: 0.012,
+            connected_at: None, action_note: String::new(), last_apply: None, condition_applied_at: None, sheet_visible_columns: None, table_columns_key: String::new(), dwell: None, auto_step: false, demo_latency_s: 0.012,
             view_mode,
             bridge: None, bridge_queue: None, control_zero_at: Vec::new(),
         }
@@ -508,7 +514,24 @@ impl UiState {
 
     pub fn load_workbook(&mut self, path: &str) -> bool {
         match excel::load_workbook_data(&self.cfg.excel, Some(path), &self.cfg.devices) {
-            Ok(data) => {
+            Ok(mut data) => {
+                // Per-sheet column visibility (port of main_window._apply_workbook's non-interactive
+                // path): workbook key -> saved choice in cfg.ui_sheet_columns -> normalized letters;
+                // conditions of a sheet with no visible column are dropped from the table.
+                let key = alicat_core::sheet_columns::workbook_key(&data);
+                let saved = self.cfg.ui_sheet_columns.get(&key).cloned();
+                let selections = alicat_core::sheet_columns::normalize_sheet_columns(&data, saved.as_ref());
+                data.conditions = alicat_core::sheet_columns::filter_conditions(&data.conditions, &selections);
+                self.sheet_visible_columns = Some(selections.clone());
+                self.table_columns_key = key.clone();
+                if saved.is_some() {
+                    // an existing saved choice is rewritten in normalized form and persisted, as Python
+                    // does for the "saved is not None" branch of _apply_workbook
+                    self.cfg.ui_sheet_columns.insert(key.clone(), alicat_core::sheet_columns::to_config_selection(&selections));
+                    if let Err(e) = alicat_core::config::save_config(&self.cfg, self.config_path_override.as_deref()) {
+                        self.push_log("WARN", format!("保存列选择到配置失败：{e}"));
+                    }
+                }
                 let n = data.conditions.len();
                 let sheets = data.sheets.len();
                 let first = !data.conditions.is_empty();
@@ -736,9 +759,15 @@ impl UiState {
         // every workbook column (plain letters), labelled from display_columns ("Sheet!H" keys
         // for multi-sheet books collapse to their letter like Python's _letter_of)
         let mut visible: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        for sheet in &wb.sheets {
-            for idx in 0..wb.headers.get(sheet).map(|h| h.len()).unwrap_or(0) {
-                visible.insert(alicat_core::excel::column_letter(idx + 1).to_uppercase());
+        match &self.sheet_visible_columns {
+            // Python's _table_source_columns only covers the visible columns of the workbook
+            Some(sel) => { visible = alicat_core::sheet_columns::visible_letters(sel); }
+            None => {
+                for sheet in &wb.sheets {
+                    for idx in 0..wb.headers.get(sheet).map(|h| h.len()).unwrap_or(0) {
+                        visible.insert(alicat_core::excel::column_letter(idx + 1).to_uppercase());
+                    }
+                }
             }
         }
         let mut labels: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();

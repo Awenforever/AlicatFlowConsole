@@ -1015,12 +1015,19 @@ impl MainView {
         let sel = self.state.selected_condition.unwrap_or(0).min(conditions.len() - 1);
         let sheet = conditions[sel].sheet.clone();
         let mut cols: Vec<(String, String)> = vec![("Sheet".into(), String::new())];
+        // per-sheet visible columns (main_window._apply_workbook -> _rebuild_table_columns): only the
+        // chosen letters of the selected row's sheet become table columns
+        let allowed = self.state.sheet_visible_columns.as_ref().and_then(|m| m.get(&sheet));
         for (key, label) in workbook.display_columns.iter() {
-            if let Some((s, letter)) = key.split_once('!') {
-                if s == sheet { cols.push((label.clone(), letter.to_string())); }
-            } else if workbook.sheets.len() <= 1 {
-                cols.push((label.clone(), key.clone()));
+            let (col_sheet, letter): (&str, &str) = match key.split_once('!') {
+                Some((s, l)) => (s, l),
+                None => (workbook.sheets.first().map(|s| s.as_str()).unwrap_or(""), key.as_str()),
+            };
+            if col_sheet != sheet { continue; }
+            if let Some(set) = allowed {
+                if !set.contains(&letter.to_uppercase()) { continue; }
             }
+            cols.push((label.clone(), letter.to_string()));
         }
         // widths
         let hf = theme::semibold(13.0);

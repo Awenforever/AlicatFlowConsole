@@ -2134,3 +2134,115 @@ fn session_meta_and_raw_frames_are_written_by_the_window_like_python() {
     if let Some(l) = demo.logger.as_mut() { l.close(); }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn sheet_columns_visibility_follows_saved_config_like_python() {
+    // Python 3138d28 main_window._apply_workbook / _normalized_sheet_columns / _filtered_conditions:
+    // workbook_key = sha256(path + "|" + repr(sheets) + "|" + repr(headers))[:16]; the saved choice
+    // cfg.ui_sheet_columns[key] = {sheet: [letters]} restricts the visible columns per sheet and
+    // a sheet with no visible column drops out of the condition table.
+    use alicat_core::sheet_columns::workbook_key;
+    use std::collections::BTreeMap;
+    let dir = std::env::temp_dir().join(format!("alicat-ui-sheetcols-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = demo_config();
+    // normalized workbook path (no ".." segments, as the file dialog / --excel give it): the key
+    // hashes the path string exactly as Python does
+    let wt_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).unwrap().to_path_buf();
+    let wb_path = wt_root.join("data").join("实验工况表.xlsx").to_string_lossy().to_string();
+    // --- no saved choice: all columns visible, all 318 conditions, nothing persisted
+    let mut state = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    state.set_session_base(dir.join("s1"));
+    state.config_path_override = Some(dir.join("config1.json"));
+    state.stats_path = dir.join("stats1.json");
+    assert!(state.load_workbook(&wb_path));
+    let key = state.table_columns_key.clone();
+    // Python (openpyxl) reads ws.max_column from the stored <dimension ref="A1:L66"> and keeps a
+    // trailing formatting-only empty header (12 letters on most sheets -> Python key
+    // 044d644d6fe298a7); Rust's loader derives max_col from real cells (11 headers per sheet ->
+    // 3592ec01aadaedcf). Same formula and repr — see the flat workbook below, whose header lists
+    // agree and whose key equals Python's 180ebd91fe570f04.
+    assert_eq!(key, "3592ec01aadaedcf");
+    assert_eq!(key, workbook_key(state.workbook.as_ref().unwrap()));
+    let vis = state.sheet_visible_columns.clone().unwrap();
+    assert_eq!(vis.len(), 6);
+    let sizes: Vec<usize> = ["101.325kPa", "60kPa", "45kPa", "30kPa", "25kPa", "20kPa"].iter().map(|s| vis[*s].len()).collect();
+    assert_eq!(sizes, vec![11, 11, 11, 11, 11, 11]);
+    // cross-check of the exact key string against Python on a workbook whose header lists agree
+    {
+        let flat = wt_root.join("data").join("实验工况表_flat.xlsx").to_string_lossy().to_string();
+        if std::path::Path::new(&flat).exists() {
+            let mut fcfg = cfg.clone();
+            fcfg.excel = alicat_core::config::default_config().excel;
+            let mut fstate = UiState::new(fcfg, "config.example.json".into(), false, false);
+            fstate.set_session_base(dir.join("flat"));
+            fstate.config_path_override = Some(dir.join("config-flat.json"));
+            fstate.stats_path = dir.join("stats-flat.json");
+            fstate.load_workbook(&flat);
+            assert_eq!(fstate.table_columns_key, "180ebd91fe570f04", "same key as Python for the flat workbook");
+        }
+    }
+    assert_eq!(state.conditions().len(), 318);
+    assert!(state.cfg.ui_sheet_columns.is_empty(), "no import choice yet -> nothing saved");
+    assert!(!dir.join("config1.json").exists(), "load_workbook does not write the config without a saved choice");
+    // chips: the free-text 稀释剂 column (C) is a candidate while every column is visible
+    assert!(state.text_source_columns().iter().any(|(letter, _)| letter == "C"), "{:?}", state.text_source_columns());
+    let n_60 = state.conditions().iter().filter(|c| c.sheet == "60kPa").count();
+    assert!(n_60 > 0);
+    // --- saved choice: 101.325kPa keeps A..D (lower-case a upper-cased, unknown Z dropped),
+    // 60kPa is emptied (its conditions disappear), sheets missing from the saved map keep all columns
+    let mut saved: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    saved.insert("101.325kPa".into(), vec!["a".into(), "B".into(), "C".into(), "D".into(), "Z".into()]);
+    saved.insert("60kPa".into(), vec![]);
+    let mut cfg2 = cfg.clone();
+    cfg2.ui_sheet_columns.insert(key.clone(), saved);
+    let mut state2 = UiState::new(cfg2, "config.example.json".into(), false, false);
+    state2.set_session_base(dir.join("s2"));
+    state2.config_path_override = Some(dir.join("config2.json"));
+    state2.stats_path = dir.join("stats2.json");
+    assert!(state2.load_workbook(&wb_path));
+    let vis2 = state2.sheet_visible_columns.clone().unwrap();
+    assert_eq!(vis2["101.325kPa"].iter().cloned().collect::<Vec<_>>(), vec!["A", "B", "C", "D"]);
+    assert!(vis2["60kPa"].is_empty());
+    assert_eq!(vis2["45kPa"].len(), 11, "sheet missing from the saved map keeps every column");
+    assert_eq!(state2.conditions().len(), 318 - n_60, "the emptied sheet's conditions are gone");
+    assert!(state2.conditions().iter().all(|c| c.sheet != "60kPa"));
+    assert_eq!(state2.selected_condition, Some(0));
+    // the normalized choice is written back and persisted (Python's saved-is-not-None branch)
+    let persisted: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("config2.json")).unwrap()).unwrap();
+    let entry = &persisted["ui_sheet_columns"][&key];
+    assert_eq!(entry["101.325kPa"], serde_json::json!(["A", "B", "C", "D"]));
+    assert_eq!(entry["60kPa"], serde_json::json!([]));
+    assert_eq!(entry["20kPa"].as_array().unwrap().len(), 11, "missing sheets are filled in normalized form");
+    assert_eq!(state2.cfg.ui_sheet_columns[&key]["101.325kPa"], vec!["A".to_string(), "B".to_string(), "C".to_string(), "D".to_string()]);
+    // reloading with the persisted config gives the same table
+    let mut state2b = UiState::new(state2.cfg.clone(), "config.example.json".into(), false, false);
+    state2b.set_session_base(dir.join("s2b"));
+    state2b.config_path_override = Some(dir.join("config2b.json"));
+    state2b.stats_path = dir.join("stats2b.json");
+    assert!(state2b.load_workbook(&wb_path));
+    assert_eq!(state2b.conditions().len(), 318 - n_60);
+    assert_eq!(state2b.sheet_visible_columns.as_ref().unwrap()["101.325kPa"].len(), 4);
+    // --- every sheet restricted to numeric columns only: no free-text candidate is left, so the
+    // status-strip chips shrink to the Sheet chip alone, and the table only shows those columns
+    let mut saved3: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for sheet in &state.sheet_visible_columns.as_ref().unwrap().keys().cloned().collect::<Vec<_>>() {
+        saved3.insert(sheet.clone(), vec!["A".into(), "B".into(), "D".into()]);
+    }
+    let mut cfg3 = cfg.clone();
+    cfg3.ui_sheet_columns.insert(key.clone(), saved3);
+    let mut state3 = UiState::new(cfg3, "config.example.json".into(), false, false);
+    state3.set_session_base(dir.join("s3"));
+    state3.config_path_override = Some(dir.join("config3.json"));
+    state3.stats_path = dir.join("stats3.json");
+    assert!(state3.load_workbook(&wb_path));
+    assert_eq!(state3.conditions().len(), 318, "every sheet still has visible columns");
+    assert!(state3.text_source_columns().is_empty(), "no free-text column visible: {:?}", state3.text_source_columns());
+    assert_eq!(state3.condition_meta_fields().len(), 1, "only the Sheet chip is left: {:?}", state3.condition_meta_fields());
+    assert_eq!(state3.condition_meta_fields()[0].0, "Sheet");
+    state3.freeze_poll = true;
+    let path = render_sized(MainView::new(state3), "ui_sheet_columns_filtered.png", (1400.0, 860.0));
+    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+    let _ = std::fs::remove_dir_all(&dir);
+}
