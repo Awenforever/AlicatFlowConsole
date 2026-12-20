@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -735,4 +735,35 @@
 3. 8px 内缩来自 egui_kittest 的默认样式边距：离屏快照中的 `lay.window` 为 (8,8)-(w−8,h−8)；真实窗口中 If eframe 根 Ui 的边距不同，绝对坐标会随之平移（布局比例不变）。
 4. `last_layout` 只在无闪屏（`splash_until` 已过）时写入；模态对话框打开时不改变 `last_layout`（记录的是底层主窗口区域）。
 5. 单测运行时长增加约 22 s（app bin 总计约 60 s）。
+
+
+---
+
+## P5c（第二十八段）：状态条“上次下发 / 首尾差”真实数据 + 成功应用清供气告警 + FlowBar 核对
+
+### 改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-app/src/ui/state.rs | 新增 `LastApply { index, duration_ms, skew_ms, success }` 与 `UiState.last_apply: Option<LastApply>`（默认 None）；新增 `apply_status_labels(&self) -> (String, String)`（移植 main_window._update_status 对 `_status_detail` “上次下发 #n · X ms [· 首尾差 Y ms]” 的解析）：未连接或无成功应用→(“上次下发: —”, “首尾差: —”)；成功时——若 `selected_condition == Some(last.index)`（应用的那一行仍被选中）→“上次下发 · {duration:.0} ms”（不带行号），否则“上次下发: #{index+1} · {duration:.0} ms”；`skew_ms` Some→“首尾差: {s:.0} ms”，None（单台写入无首尾差）→“首尾差: —” |
+| alicat-app/src/ui/main_view.rs | ① `apply_selected`：记录目标行号与被应用工况；`result` 返回后写 `state.last_apply = Some(LastApply { index: target_index, duration_ms: result.duration_ms, skew_ms: result.skew_ms, success: ok })`（失败也记录，标签回到破折号）；成功时 `supply_monitor.reset(None)` 并清空 `supply_warnings`（移植 main_window.on_apply_finished 的 `supply_monitor.reset(); _supply_warnings.clear()`，旧供气告警不会粘在新一次成功应用上）；② `paint_status` 右侧指标：“首尾差: —”“上次下发: —”两处硬编码占位改为 `self.state.apply_status_labels()` 的实时文本（图标/顺序不变：轮询、首尾差(Bolt)、上次下发(Copy)、实验、当前工况） |
+| alicat-app/src/ui/snapshot_tests.rs | 新增 `status_strip_last_apply_and_skew_labels`：初始→两破折号；构造 `LastApply{index:4, duration_ms:12.6, skew_ms:Some(3.4), success:true}`：选中 4→(“上次下发 · 13 ms”, “首尾差: 3 ms”)；选中 1→(“上次下发: #5 · 13 ms”, “首尾差: 3 ms”)；`skew_ms=None`→“首尾差: —”；`success=false`→破折号；`connected=false`→破折号；真实 demo：载入工作簿、选第 3 行（索引 2）、`apply_selected_for_test()`→`last_apply` success、index 2、duration>0（本次运行 251.13 ms）、skew Some(37.48)（四台设备写入的首尾差）；标签 “上次下发 · 251 ms” 与 “首尾差: 37 ms”；改选第 0 行→“上次下发: #3 · 251 ms”；注入旧供气告警后再次成功应用→`supply_warnings` 已清空；渲染 1400×860 → `ui_status_last_apply.png`（已复制 docs/rust-verify/ui/status_last_apply.png） |
+| docs/rust-verify/ui/ | 新增 `status_last_apply.png`；其余快照与 `ui/matrix/*` 同步刷新 |
+
+### 核对结论（FlowBar）
+
+- Python 参考树 `alicat_console/ui/device_card.py` 中 `FlowBar` 类（第 282 行）只在 `__init__` 被赋为 `self.flow_bar = None`（第 1382 行），全树没有任何实例化或引用——是未接线的遗留控件；列表卡右侧实际使用的是 `MiniGauge`（240° 指针表盘）与早期的水平线；v0.4.0 参考截图（docs/rust-ref/main_demo_excel_grid.png 等）中显示的是旧版平线/短弧外观。因此 Rust 版不实现 `FlowBar` 的“全量程填充条+游标+脉冲动画”不构成与参考版的行为差异（该控件在参考版中不可见）；FlowGauge（`_observation_window` 放大窗口/粒子流/渐变弧/脉冲）在参考版是动态的，而参考截图是首帧（动画未推进），Rust 网格表盘目前保持全量程静态弧的简化外观（见 P5c 第二十五段限制）
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，201 passed**（app bin 37：原 36 + 1；core lib 71、cli tests 14、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3 + installer 7 + wizard 2）
+- 已查看 `docs/rust-verify/ui/status_last_apply.png`（1400×860，demo 第 3 行应用后）：底部状态条右侧依次显示“当前工况 3/318”“实验 2s · 平均 1s/工况”“上次下发 · 250 ms”“首尾差: 37 ms”“轮询: 50 ms”+内存条；四台 demo 卡片显示流量；底部居中深色 toast“✓ 已应用 101.325kPa · N2 3:1 (富甲烷) · #3”；日志面板见“演示模式：模拟器已启动 / 自动识别设定值… / 已连接 4/4 台设备 / 已加载 318 条工况…”等
+
+### 已知差异与限制（P5c 第二十八段）
+
+1. 状态条只移植了“上次下发 / 首尾差”两项动态数据；Python 状态条还有 `_headline_tone` 对 `set_health`（error/warn/ok）的驱动、`_status_detail` 的完整状态机（connecting/applying/shutting/scanning/ready/fault）与“轮询”真实值，Rust 侧仍为简化规则（轮询无测量时显示 200 默认值；链路状态四态基于在线计数/守护模式）。
+2. “首尾差”只有 `ApplyResult.skew_ms` 为 Some（多次写入）时有值；单次或失败应用显示“首尾差: —”，同 Python。
+3. `last_apply` 在断开后不清空，但 `apply_status_labels` 未连接时返回破折号；重新连接后如果仍是同一会话且曾成功应用，会重新显示旧值（Python 断开时 `_status_detail` 会被改写为离线相关文本，从而显示破折号）。
+4. 应用成功清供气告警只清 `supply_warnings` 并重置监视器；Python 在 `shut_finished` 也做同样清理，Rust 的 `shut_all` 未加（供气监视器会在下次 poll 重新评估）。
+5. 真实（非 demo）设备上的“首尾差”未验证，demo 实测 37 ms / 251 ms 为模拟器写入耗时。
 

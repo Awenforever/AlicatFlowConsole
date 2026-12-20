@@ -712,6 +712,7 @@ impl MainView {
         let Some(cond) = self.state.selected().cloned() else { self.state.push_log("WARN", "没有可应用的工况".into()); self.show_toast("没有可应用的工况", "warn", 1800); return; };
         if !self.state.connected { self.state.push_log("WARN", "设备未连接，无法应用工况".into()); self.show_toast("请先连接设备", "warn", 1800); return; }
         if self.state.read_only { self.state.push_log("WARN", "只读模式下不能应用工况".into()); self.show_toast("只读模式下不能应用工况", "warn", 1800); return; }
+        let target_index = self.state.selected_condition.unwrap_or(0);
         let Some(engine) = self.state.engine.as_mut() else { return; };
         let result = engine.apply_condition(&cond);
         let summary = if result.success { format!("已应用 {}：{}", cond.display_name(), result.message) } else { format!("应用 {} 失败：{}", cond.display_name(), result.message) };
@@ -721,6 +722,13 @@ impl MainView {
         self.state.push_log(level, summary.clone());
         let ok = result.success;
         let name = cond.display_name();
+        // status-strip detail of the apply: row, duration and (with several writes) the skew
+        self.state.last_apply = Some(crate::ui::state::LastApply { index: target_index, duration_ms: result.duration_ms, skew_ms: result.skew_ms, success: ok });
+        if ok {
+            // a fresh successful apply clears stale supply warnings (main_window.on_apply_finished)
+            self.state.supply_monitor.reset(None);
+            self.state.supply_warnings.clear();
+        }
         self.state.action_note = summary;
         self.state.finalize_logs();
         if ok { self.show_toast(format!("已应用 {name}"), "ok", 1800); } else { self.show_toast("应用失败，详见运行日志", "error", 4000); }
@@ -1663,10 +1671,11 @@ impl MainView {
         let poll_text = format!("轮询: {:.0} ms", if self.state.poll_ms > 0.0 { self.state.poll_ms } else { 200.0 });
         let exp_text = self.state.stats_summary();
         let cur_text = if self.state.selected().is_some() { format!("当前工况 {}/{}", self.state.selected_condition.unwrap_or(0) + 1, self.state.conditions().len()) } else { "当前工况 —".to_string() };
+        let (apply_text, skew_text) = self.state.apply_status_labels();
         let metrics: [(&str, Icon, Color32); 5] = [
             (poll_text.as_str(), Icon::Refresh, ACCENT),
-            ("首尾差: —", Icon::Bolt, Color32::from_rgb(0xE0, 0x6B, 0x1F)),
-            ("上次下发: —", Icon::Copy, Color32::from_rgb(0xE0, 0x6B, 0x1F)),
+            (skew_text.as_str(), Icon::Bolt, Color32::from_rgb(0xE0, 0x6B, 0x1F)),
+            (apply_text.as_str(), Icon::Copy, Color32::from_rgb(0xE0, 0x6B, 0x1F)),
             (exp_text.as_str(), Icon::Pulse, Color32::from_rgb(0x0E, 0x93, 0x84)),
             (cur_text.as_str(), Icon::CircleDot, Color32::from_rgb(0x7C, 0x3A, 0xED)),
         ];

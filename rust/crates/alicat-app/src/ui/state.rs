@@ -23,6 +23,10 @@ static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ScanApplyOutcome { pub selected: usize, pub unchanged: bool, pub reconnected: bool }
 
+/// What the last condition apply did (feeds the status strip's 上次下发 / 首尾差 labels).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LastApply { pub index: usize, pub duration_ms: f64, pub skew_ms: Option<f64>, pub success: bool }
+
 /// Link health shown in the status strip (four states, mirroring StatusStrip).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LinkState { Local, Healthy, Degraded, Down }
@@ -221,6 +225,8 @@ pub struct UiState {
     pub started: Instant,
     pub connected_at: Option<Instant>,
     pub action_note: String,
+    /// The most recent apply of the session (None until an apply ran).
+    pub last_apply: Option<LastApply>,
     pub auto_step: bool,
     pub demo_latency_s: f64,
     pub view_mode: ViewMode,
@@ -259,7 +265,7 @@ impl UiState {
             card_settle: std::collections::BTreeMap::new(), card_recent: std::collections::BTreeMap::new(), card_sig: std::collections::BTreeMap::new(),
             supply_monitor: alicat_core::supply::SupplyMonitor::new(4.0, 3.0), supply_warnings: std::collections::BTreeMap::new(), supply_log_seen: std::collections::BTreeMap::new(),
             poll_ms: 0.0, started: Instant::now(),
-            connected_at: None, action_note: String::new(), auto_step: false, demo_latency_s: 0.012,
+            connected_at: None, action_note: String::new(), last_apply: None, auto_step: false, demo_latency_s: 0.012,
             view_mode,
             bridge: None, control_zero_at: Vec::new(),
         }
@@ -417,6 +423,19 @@ impl UiState {
         if let Some(mut logger) = self.logger.take() { logger.close(); }
         self.session_dir = None;
         self.session_base = base;
+    }
+
+    /// Status-strip labels for the last apply (port of main_window._update_status's parsing of the
+    /// "上次下发 #n · X ms [· 首尾差 Y ms]" detail): (上次下发…, 首尾差: …).
+    pub fn apply_status_labels(&self) -> (String, String) {
+        let dash = ("上次下发: —".to_string(), "首尾差: —".to_string());
+        if !self.connected { return dash; }
+        let Some(la) = self.last_apply.as_ref().filter(|l| l.success) else { return dash; };
+        // while the applied row is still the selected one the strip drops the row number
+        let mut apply_part = if self.selected_condition == Some(la.index) { "上次下发".to_string() } else { format!("上次下发: #{}", la.index + 1) };
+        apply_part = format!("{apply_part} · {:.0} ms", la.duration_ms);
+        let skew = match la.skew_ms { Some(s) => format!("首尾差: {s:.0} ms"), None => "首尾差: —".to_string() };
+        (apply_part, skew)
     }
 
     /// Link health for the status strip.

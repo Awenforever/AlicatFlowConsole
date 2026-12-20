@@ -1206,3 +1206,56 @@ fn ui_size_matrix_layout_invariants_and_snapshots() {
         }
     }
 }
+
+
+#[test]
+fn status_strip_last_apply_and_skew_labels() {
+    use crate::ui::state::LastApply;
+    let cfg = demo_config();
+    let mut state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
+    let dash = ("上次下发: —".to_string(), "首尾差: —".to_string());
+    assert_eq!(state.apply_status_labels(), dash, "nothing applied yet");
+    // crafted values show both formats: bare while the applied row is still selected, numbered otherwise
+    state.last_apply = Some(LastApply { index: 4, duration_ms: 12.6, skew_ms: Some(3.4), success: true });
+    state.selected_condition = Some(4);
+    assert_eq!(state.apply_status_labels(), ("上次下发 · 13 ms".to_string(), "首尾差: 3 ms".to_string()));
+    state.selected_condition = Some(1);
+    assert_eq!(state.apply_status_labels(), ("上次下发: #5 · 13 ms".to_string(), "首尾差: 3 ms".to_string()));
+    // without skew (a single write) the skew label stays a dash
+    state.last_apply = Some(LastApply { index: 1, duration_ms: 8.2, skew_ms: None, success: true });
+    assert_eq!(state.apply_status_labels(), ("上次下发 · 8 ms".to_string(), "首尾差: —".to_string()));
+    // a failed apply resets both labels; so does a disconnected session
+    state.last_apply = Some(LastApply { index: 1, duration_ms: 8.2, skew_ms: Some(1.0), success: false });
+    assert_eq!(state.apply_status_labels(), dash);
+    state.last_apply = Some(LastApply { index: 1, duration_ms: 8.2, skew_ms: Some(1.0), success: true });
+    state.connected = false;
+    assert_eq!(state.apply_status_labels(), dash);
+    state.connected = true;
+
+    // real demo apply: labels come from the engine's ApplyResult (row, duration, skew of the demo writes)
+    let mut state2 = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    assert!(state2.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    let mut view = MainView::new(state2);
+    view.state.selected_condition = Some(2);
+    view.apply_selected_for_test();
+    let la = view.state.last_apply.clone().expect("the apply was recorded");
+    assert!(la.success);
+    assert_eq!(la.index, 2);
+    assert!(la.duration_ms > 0.0, "duration measured: {}", la.duration_ms);
+    println!("last apply: duration {:.2} ms, skew {:?}", la.duration_ms, la.skew_ms);
+    assert!(la.skew_ms.is_some(), "several device writes produce a first/last skew");
+    let (apply, skew) = view.state.apply_status_labels();
+    assert_eq!(apply, format!("上次下发 · {:.0} ms", la.duration_ms), "applied row still selected -> no row number");
+    assert_eq!(skew, format!("首尾差: {:.0} ms", la.skew_ms.unwrap()));
+    // selecting another row brings the row number back
+    view.state.selected_condition = Some(0);
+    let (apply2, _) = view.state.apply_status_labels();
+    assert_eq!(apply2, format!("上次下发: #3 · {:.0} ms", la.duration_ms));
+    // a successful apply clears stale supply warnings
+    view.state.supply_warnings.insert(view.state.cfg.devices[0].id.clone(), alicat_core::supply::SupplyWarning { severity: "warning".into(), text: "旧告警".into() });
+    view.state.selected_condition = Some(2);
+    view.apply_selected_for_test();
+    assert!(view.state.supply_warnings.is_empty(), "a successful apply clears stale supply warnings");
+    let path = render_sized(view, "ui_status_last_apply.png", (1400.0, 860.0));
+    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+}
