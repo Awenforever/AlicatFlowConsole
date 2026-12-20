@@ -2246,3 +2246,191 @@ fn sheet_columns_visibility_follows_saved_config_like_python() {
     assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn excel_import_dialog_previews_every_sheet_and_prechecks_the_saved_columns() {
+    // dialogs.ExcelImportDialog + PreviewHeader: a flat preview of every sheet (first 80 rows), one tab
+    // per sheet, a header checkbox per column; the saved cfg.ui_sheet_columns choice pre-checks
+    // the saved letters and nothing else.
+    let cfg = demo_config();
+    let wt_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).unwrap().to_path_buf();
+    let wb_path = wt_root.join("data").join("实验工况表.xlsx").to_string_lossy().to_string();
+    let data = alicat_core::excel::load_workbook_data(&cfg.excel, Some(&wb_path), &cfg.devices).unwrap();
+    let state = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    let mut view = MainView::dialog_only(state, crate::ui::Dialog::Import);
+    let mut saved: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    saved.insert("101.325kPa".into(), vec!["A".into(), "B".into(), "C".into(), "D".into(), "E".into(), "H".into()]);
+    saved.insert("60kPa".into(), vec!["A".into(), "B".into(), "C".into()]);
+    view.import.open(data, Some(&saved));
+    assert_eq!(view.import.sheets.len(), 6);
+    let s0 = &view.import.sheets[0];
+    assert_eq!(s0.sheet, "101.325kPa");
+    assert_eq!(s0.labels[0], "A  序号");
+    assert_eq!(s0.labels[1], "B  压力 P (kPa)");
+    assert_eq!(s0.selected, vec![true, true, true, true, true, false, false, true, false, false, false]);
+    assert_eq!(s0.rows.len(), 55, "every condition of the sheet (fewer than PREVIEW_ROWS = 80)");
+    assert_eq!(s0.rows[0].source_row, 2, "vertical header = the source Excel row number");
+    assert_eq!(s0.rows[0].cells[0], "1");
+    assert_eq!(s0.rows[0].cells[1], "101.325");
+    assert_eq!(s0.rows[0].cells[2], "N2 3:1 (富甲烷)", "cell text = source value with whitespace collapsed");
+    assert_eq!(s0.rows[0].cells[3], "1");
+    // 60kPa: only the saved letters A, B, C are ticked; the other sheets (not in the saved map) none
+    assert_eq!(view.import.sheets[1].selected.iter().take(4).cloned().collect::<Vec<_>>(), vec![true, true, true, false]);
+    assert!(view.import.sheets[2].selected.iter().all(|c| !*c));
+    assert!(view.import.has_selection());
+    let path = render_sized(view, "excel_import_dialog.png", (1120.0, 700.0));
+    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+}
+
+#[test]
+fn importing_with_chosen_columns_filters_the_table_and_persists_like_python() {
+    // main_window.load_excel(interactive=True) -> _apply_workbook: the dialog starts with no checks
+    // (no saved choice), 应用 sets _sheet_visible_columns = normalized(data, chosen), filters the
+    // conditions to sheets with visible columns, and ALWAYS writes cfg.ui_sheet_columns[key].
+    use crate::ui::import_dialog::ImportOutcome;
+    let dir = std::env::temp_dir().join(format!("alicat-ui-import-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = demo_config();
+    let wt_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).unwrap().to_path_buf();
+    let wb_path = wt_root.join("data").join("实验工况表.xlsx").to_string_lossy().to_string();
+    let mut state = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    state.set_session_base(dir.join("s1"));
+    state.config_path_override = Some(dir.join("config1.json"));
+    state.stats_path = dir.join("stats1.json");
+    let mut view = MainView::new(state);
+    // --- picking the file opens the dialog; the workbook is not loaded until 应用
+    view.open_import_dialog(&wb_path);
+    assert!(view.dialog == crate::ui::Dialog::Import);
+    assert!(view.import.is_open());
+    assert!(!view.import.has_selection(), "no saved choice -> the preview starts with no checks");
+    assert_eq!(view.import.sheets[0].rows[0].cells[2], "N2 3:1 (富甲烷)");
+    assert!(view.state.conditions().is_empty(), "nothing applied yet");
+    assert!(view.state.workbook_path.is_empty());
+    // tick A, B, D on 101.325kPa only; leave every other sheet empty (its conditions will be hidden)
+    for col in [0usize, 1, 3] { view.import.toggle_column(0, col); }
+    assert!(view.import.has_selection());
+    let selected = view.import.selected_columns();
+    assert_eq!(selected["101.325kPa"].iter().cloned().collect::<Vec<_>>(), vec!["A", "B", "D"]);
+    assert!(selected["60kPa"].is_empty());
+    view.apply_import_outcome(ImportOutcome::Apply(selected));
+    assert!(view.dialog == crate::ui::Dialog::None && !view.import.is_open());
+    // --- the workbook is loaded with the chosen columns
+    assert_eq!(view.state.workbook_path, wb_path);
+    assert_eq!(view.state.cfg.excel.path, wb_path);
+    assert!(!view.state.cfg.excel.header_signature.is_empty());
+    let key = view.state.table_columns_key.clone();
+    assert_eq!(key, "3592ec01aadaedcf");
+    assert_eq!(view.state.conditions().len(), 55, "only the 101.325kPa sheet keeps its conditions");
+    assert!(view.state.conditions().iter().all(|c| c.sheet == "101.325kPa"));
+    assert_eq!(view.state.selected_condition, Some(0));
+    let vis = view.state.sheet_visible_columns.clone().unwrap();
+    assert_eq!(vis["101.325kPa"].iter().cloned().collect::<Vec<_>>(), vec!["A", "B", "D"]);
+    assert!(vis["60kPa"].is_empty() && vis["45kPa"].is_empty() && vis["20kPa"].is_empty());
+    // interactive import persists the normalized choice even though no saved entry existed before
+    assert_eq!(view.state.cfg.ui_sheet_columns[&key]["101.325kPa"], vec!["A".to_string(), "B".to_string(), "D".to_string()]);
+    assert_eq!(view.state.cfg.ui_sheet_columns[&key]["60kPa"], Vec::<String>::new());
+    let persisted: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("config1.json")).unwrap()).unwrap();
+    assert_eq!(persisted["ui_sheet_columns"][&key]["101.325kPa"], serde_json::json!(["A", "B", "D"]));
+    assert_eq!(persisted["ui_sheet_columns"][&key]["20kPa"], serde_json::json!([]));
+    assert_eq!(persisted["excel"]["path"], serde_json::json!(wb_path));
+    assert!(view.state.logs.iter().any(|e| e.text == "已加载 55 条工况，6 个 sheet。"), "{:?}", view.state.logs.iter().map(|e| e.text.clone()).collect::<Vec<_>>());
+    // only numeric columns A, B, D are visible -> no free-text chip, only the Sheet chip
+    assert!(view.state.text_source_columns().is_empty(), "{:?}", view.state.text_source_columns());
+    assert_eq!(view.state.condition_meta_fields().len(), 1);
+    let path = render_sized(view, "excel_import_applied.png", (1400.0, 860.0));
+    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+    // --- reopening a workbook that has a saved choice pre-checks those letters; 取消 leaves the
+    // current workbook untouched
+    let mut state2 = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    state2.set_session_base(dir.join("s2"));
+    state2.config_path_override = Some(dir.join("config2.json"));
+    state2.stats_path = dir.join("stats2.json");
+    let mut view2 = MainView::new(state2);
+    assert!(view2.state.load_workbook(&wb_path));
+    assert_eq!(view2.state.conditions().len(), 318, "plain load with no saved choice shows everything");
+    assert!(!dir.join("config2.json").exists());
+    let mut saved: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    saved.insert("101.325kPa".into(), vec!["A".into(), "B".into(), "C".into(), "D".into()]);
+    saved.insert("60kPa".into(), vec!["A".into(), "B".into(), "D".into()]);
+    view2.state.cfg.ui_sheet_columns.insert("3592ec01aadaedcf".into(), saved);
+    view2.open_import_dialog(&wb_path);
+    assert!(view2.dialog == crate::ui::Dialog::Import);
+    assert_eq!(view2.import.sheets[0].selected, vec![true, true, true, true, false, false, false, false, false, false, false]);
+    assert_eq!(view2.import.sheets[1].selected.iter().take(4).cloned().collect::<Vec<_>>(), vec![true, true, false, true]);
+    view2.import.toggle_column(0, 0); // change of mind, then 取消
+    view2.apply_import_outcome(ImportOutcome::Cancel);
+    assert!(view2.dialog == crate::ui::Dialog::None && !view2.import.is_open());
+    assert_eq!(view2.state.conditions().len(), 318, "取消 keeps the current workbook untouched");
+    assert_eq!(view2.state.workbook_path, wb_path);
+    assert_eq!(view2.state.sheet_visible_columns.as_ref().unwrap()["101.325kPa"].len(), 11);
+    // --- an unreadable file is reported and leaves no dialog open
+    let bad = dir.join("missing.xlsx").to_string_lossy().to_string();
+    view2.open_import_dialog(&bad);
+    assert!(view2.dialog == crate::ui::Dialog::None && !view2.import.is_open());
+    assert!(view2.state.logs.iter().any(|e| e.level == "ERROR" && e.text.starts_with("加载 Excel 失败")));
+    assert_eq!(view2.state.conditions().len(), 318);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_columns_button_reopens_the_preview_for_the_loaded_workbook() {
+    // main_window._reopen_import_preview + _apply_sheet_columns: the 显示列 (eye) button previews the
+    // workbook already loaded; 应用 re-filters from the full condition list (widening brings hidden
+    // conditions back), returns to the first row and persists the normalized choice.
+    use crate::ui::import_dialog::ImportOutcome;
+    let dir = std::env::temp_dir().join(format!("alicat-ui-reopen-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = demo_config();
+    let wt_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).unwrap().to_path_buf();
+    let wb_path = wt_root.join("data").join("实验工况表.xlsx").to_string_lossy().to_string();
+    let mut state = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    state.set_session_base(dir.join("s1"));
+    state.config_path_override = Some(dir.join("config.json"));
+    state.stats_path = dir.join("stats.json");
+    let mut view = MainView::new(state);
+    assert!(view.state.load_workbook(&wb_path));
+    assert_eq!(view.state.conditions().len(), 318);
+    // 显示列 with no saved choice: the preview opens on the loaded workbook with nothing checked
+    view.reopen_import_preview();
+    assert!(view.dialog == crate::ui::Dialog::Import && view.import.is_open() && view.import.from_current);
+    assert!(!view.import.has_selection());
+    assert_eq!(view.import.sheets[0].rows.len(), 55);
+    assert_eq!(view.import.sheets[0].labels[0], "A  序号");
+    // narrow to 101.325kPa columns A, B only
+    view.import.toggle_column(0, 0);
+    view.import.toggle_column(0, 1);
+    let sel = view.import.selected_columns();
+    view.apply_import_outcome(ImportOutcome::Apply(sel));
+    assert!(view.dialog == crate::ui::Dialog::None && !view.import.is_open());
+    assert_eq!(view.state.conditions().len(), 55);
+    let key = view.state.table_columns_key.clone();
+    assert_eq!(key, "3592ec01aadaedcf");
+    assert_eq!(view.state.sheet_visible_columns.as_ref().unwrap()["101.325kPa"].iter().cloned().collect::<Vec<_>>(), vec!["A", "B"]);
+    assert_eq!(view.state.cfg.ui_sheet_columns[&key]["101.325kPa"], vec!["A".to_string(), "B".to_string()]);
+    assert_eq!(view.state.cfg.ui_sheet_columns[&key]["60kPa"], Vec::<String>::new());
+    let persisted: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+    assert_eq!(persisted["ui_sheet_columns"][&key]["101.325kPa"], serde_json::json!(["A", "B"]));
+    assert_eq!(persisted["excel"]["path"], serde_json::json!(wb_path), "_apply_sheet_columns leaves the excel path as it was");
+    assert_eq!(view.state.workbook_path, wb_path);
+    assert_eq!(view.state.selected_condition, Some(0));
+    // 显示列 again starts from the saved choice (A, B on 101.325kPa; nothing on the hidden sheets)
+    view.reopen_import_preview();
+    assert_eq!(view.import.sheets[0].selected.iter().take(3).cloned().collect::<Vec<_>>(), vec![true, true, false]);
+    assert!(view.import.sheets[1].selected.iter().all(|c| !*c), "the saved [] for 60kPa starts unchecked");
+    // widening brings the hidden conditions back from the full list kept in the state
+    view.import.set_all(true);
+    let sel = view.import.selected_columns();
+    view.apply_import_outcome(ImportOutcome::Apply(sel));
+    assert_eq!(view.state.conditions().len(), 318, "all six sheets visible again");
+    assert_eq!(view.state.sheet_visible_columns.as_ref().unwrap()["20kPa"].len(), 11);
+    assert_eq!(view.state.cfg.ui_sheet_columns[&key]["20kPa"].len(), 11);
+    // 取消 from 显示列 changes nothing
+    view.reopen_import_preview();
+    view.import.set_all(false);
+    view.apply_import_outcome(ImportOutcome::Cancel);
+    assert_eq!(view.state.conditions().len(), 318);
+    assert!(view.dialog == crate::ui::Dialog::None && !view.import.is_open());
+    let _ = std::fs::remove_dir_all(&dir);
+}

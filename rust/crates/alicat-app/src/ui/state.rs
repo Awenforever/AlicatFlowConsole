@@ -358,6 +358,9 @@ pub struct UiState {
     /// Config key of the loaded workbook (port of main_window._table_columns_key):
     /// sha256(path|repr(sheets)|repr(headers))[:16].
     pub table_columns_key: String,
+    /// The complete workbook of the last load (all conditions, unfiltered): _apply_sheet_columns
+    /// re-filters from this list when the column choice changes, like Python's self.workbook.
+    pub workbook_full: Option<alicat_core::model::WorkbookData>,
     /// Running hold window (保温) with its steady-state summary recorder, if any.
     pub dwell: Option<DwellState>,
     pub auto_step: bool,
@@ -432,7 +435,7 @@ impl UiState {
             card_settle: std::collections::BTreeMap::new(), card_recent: std::collections::BTreeMap::new(), card_sig: std::collections::BTreeMap::new(), recent_actuals: std::collections::BTreeMap::new(),
             supply_monitor: alicat_core::supply::SupplyMonitor::new(4.0, 3.0), supply_warnings: std::collections::BTreeMap::new(), supply_log_seen: std::collections::BTreeMap::new(),
             poll_ms: 0.0, started: Instant::now(),
-            connected_at: None, action_note: String::new(), last_apply: None, condition_applied_at: None, sheet_visible_columns: None, table_columns_key: String::new(), dwell: None, auto_step: false, demo_latency_s: 0.012,
+            connected_at: None, action_note: String::new(), last_apply: None, condition_applied_at: None, sheet_visible_columns: None, table_columns_key: String::new(), workbook_full: None, dwell: None, auto_step: false, demo_latency_s: 0.012,
             view_mode,
             bridge: None, bridge_queue: None, control_zero_at: Vec::new(),
         }
@@ -514,43 +517,15 @@ impl UiState {
 
     pub fn load_workbook(&mut self, path: &str) -> bool {
         match excel::load_workbook_data(&self.cfg.excel, Some(path), &self.cfg.devices) {
-            Ok(mut data) => {
-                // Per-sheet column visibility (port of main_window._apply_workbook's non-interactive
-                // path): workbook key -> saved choice in cfg.ui_sheet_columns -> normalized letters;
-                // conditions of a sheet with no visible column are dropped from the table.
+            Ok(data) => {
+                // Per-sheet column visibility, non-interactive path (port of main_window._apply_workbook):
+                // workbook key -> saved choice in cfg.ui_sheet_columns -> normalized letters.
                 let key = alicat_core::sheet_columns::workbook_key(&data);
                 let saved = self.cfg.ui_sheet_columns.get(&key).cloned();
                 let selections = alicat_core::sheet_columns::normalize_sheet_columns(&data, saved.as_ref());
-                data.conditions = alicat_core::sheet_columns::filter_conditions(&data.conditions, &selections);
-                self.sheet_visible_columns = Some(selections.clone());
-                self.table_columns_key = key.clone();
-                if saved.is_some() {
-                    // an existing saved choice is rewritten in normalized form and persisted, as Python
-                    // does for the "saved is not None" branch of _apply_workbook
-                    self.cfg.ui_sheet_columns.insert(key.clone(), alicat_core::sheet_columns::to_config_selection(&selections));
-                    if let Err(e) = alicat_core::config::save_config(&self.cfg, self.config_path_override.as_deref()) {
-                        self.push_log("WARN", format!("保存列选择到配置失败：{e}"));
-                    }
-                }
-                let n = data.conditions.len();
-                let sheets = data.sheets.len();
-                let first = !data.conditions.is_empty();
-                let signature = data.stats.get("signature").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let mut stats = ExperimentStats::with_path(self.stats_path.clone());
-                stats.open(path, &signature);
-                self.stats = Some(stats);
-                let loaded_path = if data.path.is_empty() { path.to_string() } else { data.path.clone() };
-                self.workbook_path = loaded_path.clone();
-                // Python's _apply_workbook sets cfg.excel.path / header_signature on every load; the
-                // diagnostics rule "还没有加载 Excel 工况表" and the settings dialog read that path.
-                // (true-desktop finding on ustc-mw, 2026-12-21: loading via --excel left the path empty)
-                self.cfg.excel.path = loaded_path;
-                self.cfg.excel.header_signature = signature.clone();
-                self.workbook = Some(data);
-                self.selected_condition = if first { Some(0) } else { None };
-                self.push_log("INFO", format!("已加载 {n} 条工况，{sheets} 个 sheet。"));
-                self.action_note = format!("已加载 {n} 条工况");
-                true
+                // Python persists only an explicit import or an existing saved choice (never a plain
+                // auto-load), so an untouched workbook leaves the config alone.
+                self.apply_workbook_data(data, path, &selections, saved.is_some())
             }
             Err(e) => {
                 self.push_log("ERROR", format!("加载 Excel 失败：{e}"));
@@ -558,6 +533,75 @@ impl UiState {
                 false
             }
         }
+    }
+
+    /// The screen half of a workbook load, shared by the plain load and the import preview dialog
+    /// agreeing on a column choice (main_window._apply_workbook). `selections` maps sheet -> chosen
+    /// letters; they are normalized against the workbook's headers, the conditions of sheets with
+    /// no visible column are dropped, and when `persist` is true the normalized map is written to
+    /// cfg.ui_sheet_columns[workbook_key] and the config is saved.
+    pub fn apply_workbook_data(&mut self, mut data: alicat_core::model::WorkbookData, path: &str, selections: &alicat_core::sheet_columns::SheetColumns, persist: bool) -> bool {
+        let key = alicat_core::sheet_columns::workbook_key(&data);
+        let full = data.clone();
+        let chosen = alicat_core::sheet_columns::to_config_selection(selections);
+        let normalized = alicat_core::sheet_columns::normalize_sheet_columns(&data, Some(&chosen));
+        data.conditions = alicat_core::sheet_columns::filter_conditions(&data.conditions, &normalized);
+        self.sheet_visible_columns = Some(normalized.clone());
+        self.table_columns_key = key.clone();
+        self.workbook_full = Some(full);
+        let n = data.conditions.len();
+        let sheets = data.sheets.len();
+        let first = !data.conditions.is_empty();
+        let signature = data.stats.get("signature").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let mut stats = ExperimentStats::with_path(self.stats_path.clone());
+        stats.open(path, &signature);
+        self.stats = Some(stats);
+        let loaded_path = if data.path.is_empty() { path.to_string() } else { data.path.clone() };
+        self.workbook_path = loaded_path.clone();
+        // Python's _apply_workbook sets cfg.excel.path / header_signature on every load; the
+        // diagnostics rule "还没有加载 Excel 工况表" and the settings dialog read that path.
+        // (true-desktop finding on ustc-mw, 2026-12-21: loading via --excel left the path empty)
+        self.cfg.excel.path = loaded_path;
+        self.cfg.excel.header_signature = signature.clone();
+        // Python persists after cfg.excel.path / header_signature are set (interactive import or an
+        // existing saved choice): the config file carries the new path and the normalized columns.
+        if persist {
+            self.cfg.ui_sheet_columns.insert(key.clone(), alicat_core::sheet_columns::to_config_selection(&normalized));
+            if let Err(e) = alicat_core::config::save_config(&self.cfg, self.config_path_override.as_deref()) {
+                self.push_log("WARN", format!("保存列选择到配置失败：{e}"));
+            }
+        }
+        self.workbook = Some(data);
+        self.selected_condition = if first { Some(0) } else { None };
+        self.push_log("INFO", format!("已加载 {n} 条工况，{sheets} 个 sheet。"));
+        self.action_note = format!("已加载 {n} 条工况");
+        true
+    }
+
+    /// main_window._apply_sheet_columns: re-apply a column choice made in the import preview dialog
+    /// to the workbook already loaded (the 显示列 button). The complete condition list lives in
+    /// workbook_full, so widening the selection brings hidden conditions back; the table returns to
+    /// the first condition and the applied mark / running dwell are cleared, as Python resets
+    /// current_index, applied_index and applied_history.
+    pub fn apply_sheet_columns(&mut self, selections: &alicat_core::sheet_columns::SheetColumns) {
+        let Some(full) = self.workbook_full.clone() else { return; };
+        let chosen = alicat_core::sheet_columns::to_config_selection(selections);
+        let normalized = alicat_core::sheet_columns::normalize_sheet_columns(&full, Some(&chosen));
+        self.sheet_visible_columns = Some(normalized.clone());
+        let key = self.table_columns_key.clone();
+        if !key.is_empty() {
+            self.cfg.ui_sheet_columns.insert(key, alicat_core::sheet_columns::to_config_selection(&normalized));
+            if let Err(e) = alicat_core::config::save_config(&self.cfg, self.config_path_override.as_deref()) {
+                self.push_log("WARN", format!("保存列选择到配置失败：{e}"));
+            }
+        }
+        let filtered = alicat_core::sheet_columns::filter_conditions(&full.conditions, &normalized);
+        if let Some(wb) = self.workbook.as_mut() { wb.conditions = filtered; }
+        self.cancel_dwell("列选择已更改");
+        self.condition_applied_at = None;
+        self.selected_condition = if self.conditions().is_empty() { None } else { Some(0) };
+        let n = self.conditions().len();
+        self.action_note = format!("已加载 {n} 条工况");
     }
 
     pub fn push_log(&mut self, level: &str, text: String) {

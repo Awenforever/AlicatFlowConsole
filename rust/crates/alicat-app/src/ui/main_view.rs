@@ -12,7 +12,7 @@ use serde_json::Value;
 const STRIP_EXTRA_H: f32 = 24.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Action { OpenExcel, Reload, Scan, Settings, Diagnostics, ToggleDemo, ToggleReadOnly, Help, About, PrevCondition, NextCondition, Apply, AutoStep, ShutAll, ClearLogs, CopyLogs, LogFilter(LogFilter), SelectCondition(usize), ToggleGrid, OpenDevice(usize), CycleFilter(usize), ToggleLogSearch }
+enum Action { OpenExcel, Reload, ShowColumns, Scan, Settings, Diagnostics, ToggleDemo, ToggleReadOnly, Help, About, PrevCondition, NextCondition, Apply, AutoStep, ShutAll, ClearLogs, CopyLogs, LogFilter(LogFilter), SelectCondition(usize), ToggleGrid, OpenDevice(usize), CycleFilter(usize), ToggleLogSearch }
 
 pub struct MainView {
     pub state: UiState,
@@ -41,6 +41,8 @@ pub struct MainView {
     pub toast: Option<ToastState>,
     /// State of the scan-devices dialog (worker, rows, ticks).
     pub scan: crate::ui::scan_dialog::ScanState,
+    /// Excel import preview dialog working state (dialogs.ExcelImportDialog).
+    pub import: crate::ui::import_dialog::ImportState,
     /// Painted geometry of the main regions (updated on every paint; read by layout tests).
     pub last_layout: MainLayout,
     /// Degraded daemon glyph blink (port of StatusStrip._daemon_timer): the instant the link
@@ -290,7 +292,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), last_layout: MainLayout::default(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -301,6 +303,76 @@ impl MainView {
         if let Dialog::Device(i) = dialog { view.dialog_state.device_tab = i; }
         view
     }
+
+    /// Native Windows file picker (rfd / IFileOpenDialog) for 打开 Excel / 重新加载 without a path: the
+    /// chosen file goes straight into the import preview dialog (dialogs.ExcelImportDialog).
+    pub(crate) fn pick_excel(&mut self) {
+        let current = if !self.state.workbook_path.is_empty() { self.state.workbook_path.clone() } else { self.state.cfg.excel.path.clone() };
+        let start_dir = {
+            let p = std::path::Path::new(&current);
+            let dir = if p.is_dir() { Some(p.to_path_buf()) } else { p.parent().map(|d| d.to_path_buf()) };
+            dir.filter(|d| d.is_dir())
+        };
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("选择 Excel 工况表")
+            .add_filter("Excel 工况表", &["xlsx", "xlsm", "xls"])
+            .add_filter("所有文件", &["*" ]);
+        if let Some(dir) = start_dir { dialog = dialog.set_directory(dir); }
+        match dialog.pick_file() {
+            Some(path) => { let text = path.to_string_lossy().to_string(); self.open_import_dialog(&text); }
+            None => { self.state.push_log("INFO", "打开 Excel：已取消选择".into()); }
+        }
+    }
+
+    /// 打开 Excel → read the picked file into the import preview dialog (dialogs.ExcelImportDialog).
+    /// Nothing is applied until the dialog's 应用; 取消 leaves the current workbook untouched.
+    pub(crate) fn open_import_dialog(&mut self, path: &str) {
+        match alicat_core::excel::load_workbook_data(&self.state.cfg.excel, Some(path), &self.state.cfg.devices) {
+            Ok(data) => {
+                let key = alicat_core::sheet_columns::workbook_key(&data);
+                let saved = self.state.cfg.ui_sheet_columns.get(&key).cloned();
+                self.import.open(data, saved.as_ref());
+                self.dialog = Dialog::Import;
+            }
+            Err(e) => {
+                self.state.push_log("ERROR", format!("加载 Excel 失败：{e}"));
+                self.state.action_note = "加载 Excel 失败".into();
+            }
+        }
+    }
+
+    /// _reopen_import_preview (显示列 eye button in the workbook header): show the preview for the
+    /// workbook already loaded, starting from its saved column choice; without a workbook it falls
+    /// back to picking a file (choose_excel). 应用 then only re-filters the loaded workbook.
+    pub(crate) fn reopen_import_preview(&mut self) {
+        let Some(full) = self.state.workbook_full.clone() else { self.pick_excel(); return; };
+        let key = self.state.table_columns_key.clone();
+        let saved = self.state.cfg.ui_sheet_columns.get(&key).cloned();
+        self.import.open(full, saved.as_ref());
+        self.import.from_current = true;
+        self.dialog = Dialog::Import;
+    }
+
+    /// Resolve the import dialog: 取消 / red dot / Esc just closes it. 应用 from a freshly picked file
+    /// loads that workbook with the chosen columns (main_window._apply_workbook interactive=True);
+    /// 应用 from the 显示列 button re-applies the choice to the loaded workbook
+    /// (_apply_sheet_columns). Both filter the table, restrict its columns and persist the choice.
+    pub(crate) fn apply_import_outcome(&mut self, outcome: crate::ui::import_dialog::ImportOutcome) {
+        match outcome {
+            crate::ui::import_dialog::ImportOutcome::Cancel => { self.import.close(); self.dialog = Dialog::None; }
+            crate::ui::import_dialog::ImportOutcome::Apply(selected) => {
+                if self.import.from_current {
+                    self.state.apply_sheet_columns(&selected);
+                } else if let Some(data) = self.import.data.take() {
+                    let path = data.path.clone();
+                    self.state.apply_workbook_data(data, &path, &selected, true);
+                }
+                self.import.close();
+                self.dialog = Dialog::None;
+            }
+        }
+    }
+
 
     /// Open the scan dialog and start a read-only discovery run (demo answers from the simulator).
     pub(crate) fn open_scan_dialog(&mut self) {
@@ -569,6 +641,7 @@ impl MainView {
         if self.dialog != Dialog::None {
             if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
                 if self.dialog == Dialog::Scan { self.scan.close(); }
+                if self.dialog == Dialog::Import { self.import.close(); }
                 self.dialog = Dialog::None;
             }
             if self.dialog != Dialog::None {
@@ -585,6 +658,10 @@ impl MainView {
                     self.scan.poll();
                     if let Some(outcome) = crate::ui::scan_dialog::paint(ui, dr, &self.state, &mut self.scan) {
                         self.apply_scan_outcome(outcome);
+                    }
+                } else if self.dialog == Dialog::Import {
+                    if let Some(outcome) = crate::ui::import_dialog::paint(ui, dr, &mut self.import) {
+                        self.apply_import_outcome(outcome);
                     }
                 } else if let Some(result) = dialogs::paint(ui, dr, &self.state, self.dialog, &mut self.dialog_state, self.mark.as_ref()) {
                     self.apply_dialog_result(result);
@@ -658,25 +735,13 @@ impl MainView {
 
     fn handle_action(&mut self, ctx: &egui::Context, action: Action) {
         match action {
-            Action::OpenExcel => {
-                // Native Windows file picker (rfd / IFileOpenDialog): choose an Excel workbook to load.
-                let current = if !self.state.workbook_path.is_empty() { self.state.workbook_path.clone() } else { self.state.cfg.excel.path.clone() };
-                let start_dir = {
-                    let p = std::path::Path::new(&current);
-                    let dir = if p.is_dir() { Some(p.to_path_buf()) } else { p.parent().map(|d| d.to_path_buf()) };
-                    dir.filter(|d| d.is_dir())
-                };
-                let mut dialog = rfd::FileDialog::new()
-                    .set_title("选择 Excel 工况表")
-                    .add_filter("Excel 工况表", &["xlsx", "xlsm", "xls"])
-                    .add_filter("所有文件", &["*"]);
-                if let Some(dir) = start_dir { dialog = dialog.set_directory(dir); }
-                match dialog.pick_file() {
-                    Some(path) => { let text = path.to_string_lossy().to_string(); self.state.load_workbook(&text); }
-                    None => { self.state.push_log("INFO", "打开 Excel：已取消选择".into()); }
-                }
+            Action::OpenExcel => self.pick_excel(),
+            Action::ShowColumns => self.reopen_import_preview(),
+            Action::Reload => {
+                // Python reload_excel: cfg.excel.path -> load_excel(path, interactive=True); empty -> choose_excel()
+                let path = self.state.cfg.excel.path.clone();
+                if path.is_empty() { self.pick_excel(); } else { self.open_import_dialog(&path); }
             }
-            Action::Reload => { let path = self.state.workbook_path.clone(); if !path.is_empty() { self.state.load_workbook(&path); } }
             Action::Scan => { self.open_scan_dialog(); }
             Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.error = None; }
             Action::Diagnostics => { self.open_diagnostics(); }
@@ -992,6 +1057,12 @@ impl MainView {
             let resp = ui.interact(r.expand(4.0), ui.id().with(("wbic", i)), Sense::click());
             if resp.hovered() { widgets::rounded(&p, r.expand(5.0), 6, MUTED_BG, None); }
             widgets::icon(&p, r, *ic, if i == 3 { MUTED_TEXT } else { MUTED_TEXT }, 1.5);
+            if i == 0 {
+                // Python column_btn (eye, tooltip 显示列) -> _reopen_import_preview
+                let resp = resp.on_hover_text("显示列");
+                if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                if resp.clicked() { actions.push(Action::ShowColumns); }
+            }
         }
         widgets::text(&p, pos2(ix - 12.0, cy), Align2::RIGHT_CENTER, &progress, pf, MUTED);
 

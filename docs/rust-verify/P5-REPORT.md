@@ -1250,3 +1250,54 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. text_source_columns 的候选为“所有表可见字母的并集”（Rust 既有做法沿用），Python 为当前表的 _table_source_columns；两者在单表或各表列一致时相同。
 7. 本轮未碰 ustc-mw 安装（仍为 936702bc55f14c97，HEAD b255359 构建）；本段为逻辑验证 + 1 张新快照，未在真桌面复验。
 
+
+---
+
+## P5c（第四十二段）：ExcelImportDialog —— 导入 Excel 预览与选择列对话框（+ 显示列重开 / 重新加载走对话框）
+
+### 背景与基准（Python 3138d28 dialogs.py ExcelImportDialog + PreviewHeader，main_window._reopen_import_preview / _apply_sheet_columns / reload_excel）
+
+- **窗口**：标题“导入 Excel — 预览与选择列”，1120×700，背景 #F6F8FB，边距 16/14/16/12，间距 7。顶部路径行：`data.path`（11px #98A2B3）+ 右侧“预览前 80 行”（10.5px #B0B8C4）。
+- **表标签**：QTabBar 每个 sheet 一个标签（未选 #F2F4F7/#667085 12px，悬停 #EAF0F7/#344054，选中 #FFFFFF/#101828 600 + 2px #316CF4 下划线，间距 2px，可横向滚动）；其后是 26×26 否定选的“自动继承列”图标按钮（未选 #667085“自动继承已关闭”；开 #175CD3“自动继承已开启”；部分 #B54708“部分继承”；悬停底色 #F2F4F7 圆角 4）。
+- **预览表**（每 sheet 一页，只读、无选择）：表头 36px 由 PreviewHeader 自绘——选中底色 #EAF2FF、否则 #FFFFFF，底边 #EEF2F6，左侧 14×14 平铺勾选框（theme.draw_flat_check：#B8C4D3 边白底；选中 #316CF4 白勾），文字 `"{列字母}  {表头.strip() or '（空表头）'}`（选中 #1D4ED8 粗体、否则 #667085），点击表头切换该列并触发继承逻辑。列宽 `max(92, min(190, 8*max(4, len(表头))+76))`。行高 24，纵表头为源 Excel 行号（str(source_row)）；每格显示 `source_values[列字母]` 经 `" ".join(str(v).split())` 规范化后的文本；选中列行底色 #FFFFFF、文字 #344054，未选列 #F8FAFC、文字 #98A2B3；网格线 #EEF2F6。只显示该表前 80 条工况（PREVIEW_ROWS=80）。滚轮纵滚、Shift+滚轮横滚（ShiftWheelFilter），细圆角滚动条。
+- **初始勾选**：`initial` = 该工作簿的 `cfg.ui_sheet_columns[workbook_key]`（None → 全部不勾：注释“启动自动加载显示全部列不算用户选择，下次导入预览从零勾选开始”）；按列字母（大写）匹配，保存表里没有的 sheet 不勾。
+- **操作行**：当前表全选 / 当前表清空 / 全部全选 / 全部清空。继承开时：在第一表勾选/全选→传播到未被覆盖的表（按列下标）；在其他表改动→记入 overridden（部分继承）；关闭继承→未被覆盖（即自动继承来的）的表清空、被覆盖的保留手动选择；全部全选/清空 → overridden = 除第一表外所有表。
+- **底部**：取消（ghost：白底 1px #D0D5DD 圆角 6 内边距 6×18 #344054 600）；应用（primary：#316CF4 白字 600，悬停 #245FD8，禁用 #D0D5DD；仅当任意表任意列被勾选时可用）。
+- **应用**（`_apply` + `_apply_workbook(interactive=True)`）：`selected_columns = {sheet: {勾选列字母}}`（所有 sheet 都在内，未勾为空集）→ `_sheet_visible_columns = normalized(data, chosen)` → `conditions = _filtered_conditions` → **无条件**写 `cfg.ui_sheet_columns[workbook_key] = {sheet: sorted(letters)}` 并持久化配置（交互导入总持久化）；设 cfg.excel.path/header_signature、实验统计、选中第 0 行、日志“已加载 n 条工况，m 个 sheet。”。取消 → 当前工作簿不变。
+- **打开入口**：`choose_excel()`（打开 Excel）→ 选文件后 `load_excel(path, interactive=True)`；`reload_excel()`（重新加载）→ cfg.excel.path 非空则同样 interactive=True，否则 choose_excel；启动自动加载 `_load_pending_excel` → `load_excel(path)` 非交互（第四十一段）；表头眼睛按钮 `column_btn`（“显示列”）→ `_reopen_import_preview`：已有工作簿时用**当前已加载的工作簿**（`self.workbook`，完整条件表）重开对话框（初始勾选 = `cfg.ui_sheet_columns[_table_columns_key]`），应用走 `_apply_sheet_columns`：归一化 → `_sheet_visible_columns` → 写配置并持久化 → `conditions = _filtered_conditions(normalized)`（从完整表重新过滤，放宽选择可找回被隐藏的工况）→ current_index=0、applied_index=None、清 applied_history → 重建表/表头/进度/按钮；不动 cfg.excel.path、不重读文件。
+
+### 改动
+
+- **新增 `alicat-app/src/ui/import_dialog.rs`**（`ui/mod.rs` 注册）：
+  - 状态：`ImportState { data: Option<WorkbookData>, sheets: Vec<SheetPreview>, current, inherit, overridden: BTreeSet<String>, from_current }`；`SheetPreview { sheet, letters, headers, labels, widths, selected: Vec<bool>, rows: Vec<PreviewRow { source_row, cells }>, scroll_x, scroll_y }`；`ImportOutcome { Cancel, Apply(BTreeMap<String, BTreeSet<String>>) }`；`PREVIEW_ROWS = 80`。
+  - 方法（逐条对应 Python）：`open(data, saved)`（构表头/字母/标签/列宽/预览行 80/初始勾选）、`close()`、`is_open()`、`toggle_column(sheet, col)`、`propagate_inherit()`、`toggle_inherit()`、`set_current(checked)`、`set_all(checked)`、`has_selection()`、`selected_columns()`、`inherit_tone() -> (Color32, tooltip)`。
+  - 绘制 `paint(ui, rect, import)`：对话框外壳（#F6F8FB 圆角 12 + 红点关闭 + 标题）、路径行、表标签（按宽度累计 + 当前标签可见的横向偏移）、继承按钮（新 `Icon::Inherit` 矢量图，#667085/#175CD3/#B54708，悬停提示文案，悬停底色）、预览表（白色背景、角落、列头选中底色/底边/平铺勾选框/粗体蓝色标签、点击切换；行号纵表头；按列着色的单元格文本与网格线；滚轮/Shift+滚轮横滚与钳制；竖向/横向细滚动条）、四个 ghost 操作按钮、取消 ghost + 应用 primary（禁用 #D0D5DD）。
+  - 5 个单测：`open_without_saved_selection_checks_nothing_and_builds_the_preview`（无勾选、字母/标签/列宽 `[108,156,108,108]`、各行内容空白折叠）、`saved_selection_checks_the_saved_letters_only`、`toggling_columns_and_the_all_or_current_actions`、`inherit_propagates_overrides_and_reports_its_tone_like_python`（传播/覆盖/部分继承/关闭继承/重新开启/全部全选/第一表清空）、`without_inherit_other_sheets_are_independent`。
+- **`ui/widgets.rs`**：`Icon` 新增 `Inherit` —— 按 Python `icons.py "inherit"`（18px 网格）：x=4.2/9.0/13.8 三条竖线各带上/下短段（y 2.8–5.4、12.6–15.2），中线 (9.0,5.8)→(9.0,12.2)，箭头 (6.2,9.4)/(11.8,9.4)→(9.0,12.2)。
+- **`ui/dialogs.rs`**：`Dialog` 新增 `Import`（`size() = (1120.0, 700.0)`；`dialogs::paint` 的 Import 分支返回 None，由 main_view 经 `import_dialog::paint` 绘制，与 Scan 同模式）。
+- **`ui/state.rs`**：
+  - 新字段 `workbook_full: Option<WorkbookData>`（最近一次加载的**完整**工作簿，未过滤；对应 Python `self.workbook`）。
+  - `load_workbook` 拆为：读文件 → key/saved/normalized → `apply_workbook_data(data, path, &selections, saved.is_some())`。`pub fn apply_workbook_data(&mut self, mut data, path, selections: &SheetColumns, persist: bool) -> bool`：`normalized = normalize(data, Some(to_config_selection(selections)))` → `data.conditions = filter_conditions(...)` → 记 `sheet_visible_columns`/`table_columns_key`/`workbook_full` → 设 cfg.excel.path/header_signature → `persist` 时写 `cfg.ui_sheet_columns[key]` 并 `save_config`（失败 WARN）——**顺序修正**为与 Python 相同：先设 path/signature 再持久化，配置文件里带新路径 → 实验统计、selected=0、日志与 action_note。
+  - 新增 `pub fn apply_sheet_columns(&mut self, selections: &SheetColumns)`（`_apply_sheet_columns`）：从 `workbook_full` 归一化 → 更新 `sheet_visible_columns` → key 非空则写 `cfg.ui_sheet_columns[key]` 并持久化 → 从完整条件表重新过滤后替换 `workbook.conditions` → `cancel_dwell("列选择已更改")`、清 `condition_applied_at` → `selected_condition = Some(0)`（无可见工况则 None）→ action_note。
+- **`ui/main_view.rs`**：
+  - `MainView` 新增字段 `import: ImportState`；Escape 关闭 Import 对话框（清状态）；模态绘制分支调用 `import_dialog::paint(ui, dr, &mut self.import)` 并应用结果。
+  - `pick_excel(&mut self)`（原 OpenExcel 里的 rfd 文件选择器）、`open_import_dialog(&mut self, path)`（读文件进预览、对话框打开；读失败记 ERROR“加载 Excel 失败：…”且不打开对话框）、`reopen_import_preview(&mut self)`（无工作簿→`pick_excel`；有→用 `workbook_full` + 当前保存选择打开，`import.from_current = true`）、`apply_import_outcome(outcome)`：Cancel → 关闭不变；Apply 且 `from_current` → `state.apply_sheet_columns(&selected)`；Apply 且新文件 → `state.apply_workbook_data(data, &path, &selected, true)`；随后关闭对话框。
+  - `Action::OpenExcel` → `pick_excel()`；新增 `Action::ShowColumns` → `reopen_import_preview()`，由工况表表头第一个图标（Eye，悬停提示“显示列”，手型光标）点击触发；`Action::Reload`（重新加载）→ 改走 Python `reload_excel`：`cfg.excel.path` 非空 → `open_import_dialog(path)`（对话框），为空 → `pick_excel()`。
+- **`ui/snapshot_tests.rs`**：新增 3 个测试（见下）；新快照 `docs/rust-verify/ui/excel_import_dialog.png`（1120×700）、`docs/rust-verify/ui/excel_import_applied.png`（1400×860）。
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，237 passed**（app bin 59 = 原 51 + 5 单测 + 3 测试；cli tests 14、core lib 81、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、self_delete 1、wizard 2；BAD=0；TEMP/TMP 指向工作区内）。
+- `excel_import_dialog_previews_every_sheet_and_prechecks_the_saved_columns`（`dialog_only(state, Dialog::Import)`；saved = `{101.325kPa:[A,B,C,D,E,H], 60kPa:[A,B,C]}`）：6 个 sheet 页；`101.325kPa` 标签 `"A  序号"`/`"B  压力 P (kPa)"`；勾选向量 `[T,T,T,T,T,F,F,T,F,F,F]`；预览 55 行（该表全部工况，<80）；首行 source_row 2、单元格 `["1","101.325","N2 3:1 (富甲烷)","1"]`（空白折叠）；`60kPa` 仅 A/B/C 勾选；`45kPa` 等未保存表全不勾；`has_selection()` 为真；渲染 `excel_import_dialog.png`（已查看：标题+红点、路径+“预览前 80 行”、六个标签页（当前 101.325kPa 白底蓝下划线）、灰色 inherit 图标、表头勾选框与蓝色标签（A–E、H 选中，F/G 未选）、未选列灰字浅底、行号 2…24、四个操作按钮、取消/应用；横向滚动条在底部）。
+- `importing_with_chosen_columns_filters_the_table_and_persists_like_python`：`open_import_dialog(&wb_path)` 后对话框打开、预览从零勾选、**尚未加载工作簿**（conditions 空、workbook_path 空）；勾 `101.325kPa` 的 A/B/D → `selected_columns` = `{101.325kPa:[A,B,D], 其余空}` → `apply_import_outcome(Apply)`：对话框关闭；workbook_path 与 cfg.excel.path == 工作簿路径；header_signature 非空；`table_columns_key == "3592ec01aadaedcf"`；`conditions().len() == 55` 且全为 `101.325kPa`；selected_condition=Some(0)；可见列 `101.325kPa=[A,B,D]`、其余空；**交互导入无条件持久化**：cfg.ui_sheet_columns[key][101.325kPa]=[A,B,D]、[60kPa]=[]；配置文件 `ui_sheet_columns[key].101.325kPa == ["A","B","D"]`、`20kPa == []`、`excel.path == 工作簿路径`；日志“已加载 55 条工况，6 个 sheet。”；`text_source_columns()` 为空、`condition_meta_fields()` 仅 1 个 chip；渲染 `excel_import_applied.png`（已查看：主窗口表格只剩 `Sheet | 序号 | 压力 P (kPa) | 总烃 XF`，进度 `1 / 55`，状态条“当前工况 #1/55”+仅 `101.325kPa` chip）。再验证：普通 `load_workbook`（无保存选择）→ 318 条且不写配置文件；插入保存选择 `{101.325kPa:[A,B,C,D], 60kPa:[A,B,D]}` 后 `open_import_dialog` 预览初始勾选与保存一致；改动后 `Cancel` → 318 条不变、可见列仍 11、workbook_path 不变；不存在的文件 → 不开对话框、记 ERROR“加载 Excel 失败”、工作簿不变。
+- `show_columns_button_reopens_the_preview_for_the_loaded_workbook`：先普通加载（318 条）→ `reopen_import_preview()`：对话框打开且 `from_current`、预览从零勾选（无保存选择）、55 行预览；勾 `101.325kPa` 的 A/B → Apply → 55 条、可见 `[A,B]`、配置 `ui_sheet_columns[key].101.325kPa == ["A","B"]`、`60kPa == []` 且已写入配置文件，`excel.path` 保持工作簿路径、selected=Some(0)；再次 `reopen_import_preview()`：初始勾选 = 保存选择（A/B；隐藏表不勾）；`set_all(true)` → Apply → 318 条恢复、`20kPa` 11 列、配置同步（**放宽选择从完整表找回被隐藏工况**）；第三次重开 `set_all(false)` + Cancel → 仍 318 条、对话框关闭。
+
+### 已知差异与限制（P5c 第四十二段）
+
+1. **视觉为 egui 绘制近似**：勾选/按钮/标签/表头等颜色、尺寸、文案、布局按 Python QSS 与 painter 代码取相同数值，但字体渲染与像素由 egui 决定（非 Qt），不是逐像素一致；悬停态（标签、ghost 按钮、primary 按钮、inherit 按钮、表头）在本实现里为手工配色，未做 Qt 截图逐像素比对。inherit 按钮的 tooltip 用 egui 悬停提示（未截图验证）；标签栏横向滚动用“保证当前标签可见”的偏移策略（Python QTabBar 用滚动按钮）。
+2. **预览表滚动**：Qt 表格滚动条常显按需且为圆角样式；Rust 为细滚动条指示器（同 scan 对话框的做法），无拖拽滚动条（滚轮/Shift+滚轮/横向增量可用）。列宽按字符数计算与 Python 相同，但 CJK 文本实际渲染宽度不同。
+3. **文件读取器差异（承接第四十一段）**：预览表只显示 Rust 读取器解析到的列（演示工作簿每表 11 列；openpyxl 认为 12 列含纯格式空列“L  （空表头）”），因此 Rust 预览的最后一列与 Python 少一列空表头；workbook key 相应不同（Rust `3592ec01aadaedcf` vs Python `044d644d6fe298a7`）。
+4. **`apply_sheet_columns` 的附带状态**：除 Python 的 current_index=0 / applied_index=None / applied_history.clear() 外，Rust 还取消正在进行的保温窗口并清 `condition_applied_at`（对应 applied 标记）；Python 的 auto_step 不受影响，Rust 的 `auto_step` 也不改。Python 随后 `_update_header/_update_progress/_update_actions` 在 Rust 都由状态派生，故只更新 `action_note`。
+5. **工作簿缓存语义**：`_apply_sheet_columns` 用的是加载时缓存的工作簿（包括当时的映射结果）；Rust 的 `workbook_full` 同为加载时的快照（含 targets/source_values），后续改配置映射不会反映到其中，与 Python 相同。但 `apply_workbook_data` 会重新赋值 `workbook_full`（仅新文件导入或非交互加载时）。
+6. **其他表头按钮**：Python 表头还有 `link_btn`（“链接 Excel”，可勾选 → 源联动）与 `locate_btn`（“定位当前工况”）；Rust 表头图标中的 Link/Target/Gear 仍只是装饰，仅 Eye（显示列）本轮接入。`Action::Reload` 由原来的非交互重载改为对话框（与 Python `reload_excel` 一致）；启动自动加载与 CLI `--excel` 路径仍为非交互 `load_workbook`（同 Python `_load_pending_excel`）。
+7. 对话框关闭途径：红点、取消、Escape、应用；点击遮罩不关闭（与其它 Rust 对话框一致）。无独立自动化真实桌面点击测试：交互由 `import_dialog` 状态机单测 + `apply_import_outcome` 集成测试覆盖，渲染由 `dialog_only` 快照覆盖。本轮未碰 ustc-mw 安装（仍为 `936702bc55f14c97` = HEAD `b255359` 构建）；本轮新增代码尚未重建/部署。

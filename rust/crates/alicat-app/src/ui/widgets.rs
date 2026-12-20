@@ -9,7 +9,7 @@ pub enum Icon {
     Table, Refresh, Antenna, Sliders, Pulse, Play, Lock, Help, Info, Search, Gear, Eye, Link,
     Target, Copy, Trash, Book, Shield, Grid, List, ChevronDown, Flame, Leaf, Drop, Waves,
     Gauge, Check, Memory, Clock, Stopwatch, Bolt, ArrowLeft, ArrowRight, CheckCircle, CircleDot,
-    Warning, X, Power, Download, ErrorCircle, PulseDisc,
+    Warning, X, Power, Download, ErrorCircle, PulseDisc, Inherit,
 }
 
 fn pt(r: Rect, x: f32, y: f32) -> Pos2 { pos2(r.min.x + r.width() * x, r.min.y + r.height() * y) }
@@ -215,6 +215,17 @@ pub fn icon(painter: &Painter, rect: Rect, kind: Icon, color: Color32, width: f3
         Icon::PulseDisc => {
             // daemon "degraded": a plain 15px disc, r=7.0, no glyph inside (amber/red by blink phase)
             painter.circle_filled(c, r * (7.0 / 15.0), color);
+        }
+        Icon::Inherit => {
+            // Python icons.py "inherit" (18px grid): three columns, an arrow feeding the middle one
+            let q = |x: f32, y: f32| pos2(rect.min.x + rect.width() * x / 18.0, rect.min.y + rect.height() * y / 18.0);
+            for x in [4.2f32, 9.0, 13.8] {
+                line(vec![q(x, 2.8), q(x, 5.4)]);
+                line(vec![q(x, 12.6), q(x, 15.2)]);
+            }
+            line(vec![q(9.0, 5.8), q(9.0, 12.2)]);
+            line(vec![q(6.2, 9.4), q(9.0, 12.2)]);
+            line(vec![q(11.8, 9.4), q(9.0, 12.2)]);
         }
         Icon::X => { line(vec![pt(rect, 0.24, 0.24), pt(rect, 0.76, 0.76)]); line(vec![pt(rect, 0.76, 0.24), pt(rect, 0.24, 0.76)]); }
         Icon::Power => {
