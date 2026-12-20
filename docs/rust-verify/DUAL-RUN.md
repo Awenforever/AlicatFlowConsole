@@ -29,3 +29,7 @@
 
 - 带真实硬件/串口的输出（仪表当前无应答，待办公室现场上电后再做真机只读对照）；任何写入/通气类对照。
 - 冻结 Python exe（PyInstaller，进程名同为 AlicatFlowConsole.exe）下的 `likely_holders` 会包含自身，属 Python 侧行为；Rust 明确排除自身，与 `docs/rust-ref/cli` 基线一致。
+
+## 部署复核（ustc-mw，2026-12-21 03:34）
+
+- 把含本修复的构建（app sha256[0:16] `34c7286072411d61`，payload `81ea23f4ebd44cc8`）以 `setup.exe --silent --scope machine` 升级到 ustc-mw `C:\Program Files\Alicat Manifold Vision`（rc=0，steps 含 certificate，warnings=[]）。已安装 exe 单独跑 `--port-report --port-report-json`（默认 ProgramData 生产配置）：rc=0，`likely_holders=[GameViewer.exe, GameViewerHealthd.exe, GameViewerServer.exe, GameViewerService.exe]`（不再含 AlicatFlowConsole.exe；GameViewer 命中 KNOWN_HOLDERS 的 "viewer"，与 Python 同一规则），`ports=COM3:True,COM4:True`、`present=COM1,COM3,COM4`。staging 目录已删除，运行中 Alicat 进程 0。

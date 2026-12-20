@@ -133,3 +133,7 @@
 
 - **仪表级只读/写入验收**：用户明确“1 等到后面我去办公室了在做，目前不在”——待办公室现场给仪表上电、接在 COM3/COM4 后重跑 `--probe-hardware --read-only`、`--scan` 等；任何通气类写入仍禁止。
 - 其余 UI 细节（FlowGauge 观察窗口放大/粒子流/渐变弧、悬停/告警态多尺寸矩阵、`_headline_tone`/`_daemon_status` 位图、任务栏图标等）；Authenticode 代码签名与 ico PE 资源嵌入。
+
+### 7.7 后续升级（2026-12-21 03:34）
+
+- P6 双跑对照（见 [DUAL-RUN.md](DUAL-RUN.md)）发现并修复 `portinfo::running_apps()` 把自身进程列为 `likely_holders` 的问题后，含该修复的构建（commit `5720e0a`；app sha256[0:16] `34c7286072411d61`、payload `81ea23f4ebd44cc8`、setup/uninstaller 不变）再次以 `setup.exe --silent --scope machine` 升级到 ustc-mw（rc=0，steps 含 certificate，warnings=[]）：`C:\Program Files\Alicat Manifold Vision\AlicatFlowConsole.exe` 38,014,464 B，mtime 2026-12-21 03:34:20。已安装 exe 跑 `--port-report --port-report-json`（默认生产配置）：rc=0，`likely_holders=[GameViewer.exe, GameViewerHealthd.exe, GameViewerServer.exe, GameViewerService.exe]`（不再自列；GameViewer 命中 "viewer" 规则与 Python 一致），COM3/COM4 open_ok=true；ProgramData 配置 sha 前缀 F1787D3A535C30D5（与导入后的语义副本一致）；staging 目录已删，运行中 Alicat 进程 0。
