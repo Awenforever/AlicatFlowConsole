@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -790,4 +790,25 @@
 3. `$$W` 的模拟器应答为 `{unit} $$W{reg}={value} OK`（自拟）；真实设备应答由仪表决定，回读数字解析与 Python 同。
 4. 控制口寄存器命令等待界面线程回执上限 8 秒（超时返回“控制口：界面线程未在 8 秒内完成命令”）；Python 在主线程同步调用。
 5. 其余限制同 P5c 第二段（仅 127.0.0.1、hold≤30s、10% 硬上限等）。
+
+
+---
+
+## P5c（第三十段）：成功归零后清除供气告警（补齐 P5c 第二十八段限制）
+
+### 改动
+
+- **app state.rs**：新增 `UiState::clear_supply_warnings(&mut self)`（`supply_monitor.reset(None)` + `supply_warnings.clear()`），移植 `main_window.on_apply_finished / on_shut_finished` 的“`supply_monitor.reset(); _supply_warnings.clear()`”；`apply_selected` 与 `shut_all` 成功路径都改调它（原先只在应用成功路径内联重置）。
+- **app main_view.rs**：`shut_all` 在 `result.success` 为真时调用 `clear_supply_warnings()`（归零会打开所有阀门，旧的供气判定不再适用）；新增测试钩子 `pub(crate) fn shut_all_for_test(&mut self)`。
+- **app snapshot_tests.rs**：`status_strip_last_apply_and_skew_labels` 扩充——注入旧供气告警后 `shut_all_for_test()` → `supply_warnings` 为空，日志含“全部归零…”；仍渲染 `ui_status_last_apply.png`。
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，209 passed**（app bin 38、cli tests 14、core lib 75、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、wizard 2）
+- 说明：`shut_all` 成功后在 demo 中把四台模拟器设定与阀门归零；测试断言告警清空与日志“全部归零”字样。
+
+### 已知差异与限制（P5c 第三十段）
+
+1. 归零失败时不清告警（保留现场，同 Python 只在成功时清）；`supply_log_seen` 不清理，下一次同等级告警不会重复写日志（与 Python `_supply_log_seen` 在 reset 时是否清理未逐行核对；若 Python 清了，Rust 会少一条重复告警日志）。
+2. 其余限制同 P5c 第二十二/二十八/二十九段。
 

@@ -532,6 +532,13 @@ impl UiState {
         }
     }
 
+    /// Forget the current gas-supply verdicts (after a successful apply or shut-all, like
+    /// main_window.on_apply_finished / on_shut_finished: supply_monitor.reset(); _supply_warnings.clear()).
+    pub fn clear_supply_warnings(&mut self) {
+        self.supply_monitor.reset(None);
+        self.supply_warnings.clear();
+    }
+
     /// Drop all per-device card runtime tracking (disconnect / mode change).
     pub fn reset_card_tracking(&mut self) {
         self.card_settle.clear(); self.card_recent.clear(); self.card_sig.clear();

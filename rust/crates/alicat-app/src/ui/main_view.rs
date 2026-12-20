@@ -726,8 +726,7 @@ impl MainView {
         self.state.last_apply = Some(crate::ui::state::LastApply { index: target_index, duration_ms: result.duration_ms, skew_ms: result.skew_ms, success: ok });
         if ok {
             // a fresh successful apply clears stale supply warnings (main_window.on_apply_finished)
-            self.state.supply_monitor.reset(None);
-            self.state.supply_warnings.clear();
+            self.state.clear_supply_warnings();
         }
         self.state.action_note = summary;
         self.state.finalize_logs();
@@ -747,10 +746,17 @@ impl MainView {
         self.state.log_shut(&result);
         self.state.push_log(if result.success { "INFO" } else { "WARN" }, msg.clone());
         let ok = result.success;
+        if ok {
+            // a successful shut-all opens every valve: stale supply verdicts no longer apply
+            self.state.clear_supply_warnings();
+        }
         self.state.action_note = msg;
         self.state.finalize_logs();
         if ok { self.show_toast("已全部归零", "ok", 1800); } else { self.show_toast("归零未完成，详见运行日志", "error", 4000); }
     }
+
+    /// Test hook: run the shut-all action exactly as the button would.
+    pub(crate) fn shut_all_for_test(&mut self) { self.shut_all(); }
 
     // ================================================================ titlebar
     fn paint_titlebar(&mut self, ui: &Ui, rect: Rect, actions: &mut Vec<Action>) {

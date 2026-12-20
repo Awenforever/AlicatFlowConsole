@@ -1264,6 +1264,11 @@ fn status_strip_last_apply_and_skew_labels() {
     view.state.selected_condition = Some(2);
     view.apply_selected_for_test();
     assert!(view.state.supply_warnings.is_empty(), "a successful apply clears stale supply warnings");
+    // a successful shut-all clears stale supply verdicts too (main_window.on_shut_finished)
+    view.state.supply_warnings.insert(view.state.cfg.devices[0].id.clone(), alicat_core::supply::SupplyWarning { severity: "warning".into(), text: "旧供气告警".into() });
+    view.shut_all_for_test();
+    assert!(view.state.supply_warnings.is_empty(), "a successful shut-all clears stale supply warnings");
+    assert!(view.state.logs.iter().any(|l| l.text.starts_with("全部归零")), "shut-all was logged");
     let path = render_sized(view, "ui_status_last_apply.png", (1400.0, 860.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
 }
