@@ -9,7 +9,7 @@ pub enum Icon {
     Table, Refresh, Antenna, Sliders, Pulse, Play, Lock, Help, Info, Search, Gear, Eye, Link,
     Target, Copy, Trash, Book, Shield, Grid, List, ChevronDown, Flame, Leaf, Drop, Waves,
     Gauge, Check, Memory, Clock, Stopwatch, Bolt, ArrowLeft, ArrowRight, CheckCircle, CircleDot,
-    Warning, X, Power, Download,
+    Warning, X, Power, Download, ErrorCircle,
 }
 
 fn pt(r: Rect, x: f32, y: f32) -> Pos2 { pos2(r.min.x + r.width() * x, r.min.y + r.height() * y) }
@@ -201,6 +201,13 @@ pub fn icon(painter: &Painter, rect: Rect, kind: Icon, color: Color32, width: f3
             line(vec![pt(rect, 0.5, 0.12), pt(rect, 0.9, 0.84), pt(rect, 0.1, 0.84), pt(rect, 0.5, 0.12)]);
             line(vec![pt(rect, 0.5, 0.36), pt(rect, 0.5, 0.6)]);
             painter.circle_filled(pt(rect, 0.5, 0.72), r * 0.045, color);
+        }
+        Icon::ErrorCircle => {
+            // set_health "error" / daemon "down": filled disc with a white cross (like CheckCircle).
+            painter.circle_filled(c, r * 0.44, color);
+            let sw = Stroke::new(width.max(1.2), Color32::WHITE);
+            painter.line_segment([pt(rect, 0.34, 0.34), pt(rect, 0.66, 0.66)], sw);
+            painter.line_segment([pt(rect, 0.66, 0.34), pt(rect, 0.34, 0.66)], sw);
         }
         Icon::X => { line(vec![pt(rect, 0.24, 0.24), pt(rect, 0.76, 0.76)]); line(vec![pt(rect, 0.76, 0.24), pt(rect, 0.24, 0.76)]); }
         Icon::Power => {

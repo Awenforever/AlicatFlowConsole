@@ -1509,3 +1509,56 @@ fn snapshot_main_disconnected_shows_configured_devices() {
     let path = render(MainView::new(state), "ui_main_disconnected.png");
     assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
 }
+
+
+#[test]
+fn status_strip_title_and_headline_tone_follow_python() {
+    // Ground truth read from the Python reference (3138d28, offscreen, theme+fonts, pending
+    // deleteLater flushed): footer left = green check_circle #12B76A + bold title
+    // "尚未加载工况" / "当前工况 #1/318" (#15233A) + meta chips (blue 81x20, green 134x20).
+    // _refresh_status: ready branch aggregates card tones: any error -> 告警/error; any warn or
+    // supply warning -> 注意/warn; else 系统正常/ok; set_health paints ok/warn/error when local.
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    assert_eq!(state.condition_title(), "尚未加载工况");
+    assert_eq!(state.headline_tone(), "ok", "fresh demo devices are healthy");
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.poll_now();
+    let total = state.conditions().len();
+    assert_eq!(total, 318);
+    assert_eq!(state.selected_condition, Some(0));
+    assert_eq!(state.condition_title(), format!("当前工况 #1/{total}"));
+    state.selected_condition = Some(4);
+    assert_eq!(state.condition_title(), format!("当前工况 #5/{total}"));
+    state.selected_condition = Some(0);
+    assert_eq!(state.headline_tone(), "ok", "idle demo meters at setpoint 0 are ok");
+    // supply warning alone → warn
+    let w = alicat_core::supply::SupplyWarning { severity: "warning".into(), text: "实际仅 35% 设定值".into() };
+    state.supply_warnings.insert(state.cfg.devices[0].id.clone(), w);
+    assert_eq!(state.headline_tone(), "warn");
+    state.supply_warnings.clear();
+    assert_eq!(state.headline_tone(), "ok");
+    // a drifting card (450 vs 475 = 5.3 %) → warn
+    let drifted = state.snapshots.iter().position(|s| s.device_id == "c2h4_500").unwrap();
+    let saved = state.snapshots[drifted].clone();
+    state.snapshots[drifted].online = true;
+    state.snapshots[drifted].setpoint = Some(475.0);
+    state.snapshots[drifted].mass_flow = Some(450.0);
+    state.snapshots[drifted].volumetric_flow = Some(450.0);
+    state.snapshots[drifted].status.clear();
+    state.snapshots[drifted].error.clear();
+    state.card_settle.clear(); state.card_recent.clear();
+    assert_eq!(state.headline_tone(), "warn", "5.3 % deviation → 注意");
+    // an error card wins over the warn → error
+    let faulty = state.snapshots.iter().position(|s| s.device_id == "n2_250").unwrap();
+    let saved_faulty = state.snapshots[faulty].clone();
+    state.snapshots[faulty].status = vec!["ADC".into(), "NORMAL".into(), "OPL".into()];
+    state.snapshots[faulty].error.clear();
+    assert_eq!(state.headline_tone(), "error", "device fault → 告警");
+    state.snapshots[drifted] = saved; state.snapshots[faulty] = saved_faulty;
+    assert_eq!(state.headline_tone(), "ok");
+    // no workbook / no selection → the title falls back to 尚未加载工况 only when conditions are empty
+    let mut view = MainView::new(state);
+    view.state.freeze_poll = true;
+    let path = render_sized(view, "ui_status_strip_title.png", (1400.0, 860.0));
+    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+}

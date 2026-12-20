@@ -645,6 +645,39 @@ impl UiState {
         }
     }
 
+    /// Condition title at the left of the status strip (port of main_window._update_header):
+    /// "尚未加载工况" without conditions, else "当前工况 #{selected+1}/{total}" (bold 11px #15233A).
+    pub fn condition_title(&self) -> String {
+        match self.workbook.as_ref() {
+            Some(w) if !w.conditions.is_empty() => {
+                let idx = self.selected_condition.unwrap_or(0).min(w.conditions.len() - 1);
+                format!("当前工况 #{}/{}", idx + 1, w.conditions.len())
+            }
+            _ => "尚未加载工况".to_string(),
+        }
+    }
+
+    /// Tone of the headline health glyph when the UI itself owns the serial link (port of
+    /// main_window._refresh_status's "ready" branch): any card in the error tone → "error";
+    /// any card in the warn tone, or any gas-supply warning → "warn"; otherwise "ok".
+    pub fn headline_tone(&self) -> &'static str {
+        let mut warn = !self.supply_warnings.is_empty();
+        let mut error = false;
+        for device in self.cfg.devices.iter().filter(|d| d.enabled) {
+            let Some(snap) = self.snapshots.iter().find(|s| s.device_id == device.id) else { continue; };
+            let settle = self.card_settle.get(&device.id).map(|t| t.phase).unwrap_or("");
+            let recent = self.card_recent.get(&device.id).map(|v| v.as_slice()).unwrap_or(&[]);
+            let warning = self.supply_warnings.get(&device.id);
+            let card = alicat_core::view_state::build_card_state(device, Some(snap), alicat_core::view_state::DEFAULT_TOLERANCE_PCT, settle, recent, warning);
+            match card.status_tone {
+                "error" => error = true,
+                "warn" => warn = true,
+                _ => {}
+            }
+        }
+        if error { "error" } else if warn { "warn" } else { "ok" }
+    }
+
     pub fn log_matches_search(&self, e: &LogEntry) -> bool {
         let q = self.log_search.trim().to_lowercase();
         if q.is_empty() { return true; }

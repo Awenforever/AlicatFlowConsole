@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）**、**P5c 第三十二段（状态条源列 chips 与保持计时）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）**、**P5c 第三十二段（状态条源列 chips 与保持计时）**、**P5c 第三十三段（状态条标题与健康图标着色）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -869,4 +869,42 @@
 3. **健康图标/标题的 `_headline_tone`、`set_health` 与 `_daemon_status` 四态位图、降级闪烁未移植**（延续第三十一段限制）；Rust 无 chips 时仍用四态链路文案 + 绿勾/琥珀/红警告图标。
 4. **chip 文本字体**：Python 用主题字体栈（Inter/Segoe UI Variable/Microsoft YaHei UI），Rust 用内置中文字体半粗 10.5；chip 高度 19px（Python 实测文本高约 15px + padding 2px×2 + 圆角 6），肉眼接近非逐像素。
 5. **hold 计时精度**：`format_duration` 同 Python（<60s 取整秒 → “Ns”，<1h “N.N min”，<24h “N.NN h”，否则 “N.N d”）；Rust 在 apply 返回后立刻取 `Instant::now()`，与 Python `_condition_applied_at = time.monotonic()` 在 on_apply_finished 中的时机一致；归零失败时保留计时（同 Python 只在成功时清）。`hold_status_label` 以 `last_apply.success` 与 `condition_applied_at` 同时成立为前提，断开连接后仍显示（Python 也只在归零/重新应用时清）。
+
+
+---
+
+## P5c（第三十三段）：状态条左半部补齐“当前工况”标题与健康图标着色（移植 _update_header / _refresh_status / set_health）
+
+### 基准（重新真跑 Python 参考 3138d28 并处理 DeferredDelete）
+
+此前（第二十八、三十二段）的离屏探针在加载工作簿后抓取状态条时看到左半部被一块淡绿色矩形盖住、看不到标题——本段查明那是探针假象：`StatusStrip.set_meta_fields` 用 `widget.deleteLater()` 替换旧 chip，而离屏探针的 `processEvents()` 不派发 `QEvent.DeferredDelete`，被标记删除的旧 QLabel 仍以默认几何 (0,0,640,480) 绘制淡绿底 (#ECFDF3)。在探针里补 `app.sendPostedEvents(None, QEvent.Type.DeferredDelete)` 后抓到真实外观（`live_*.png`，全窗 1400×860，theme.qss + 内置字体）：
+
+- 空态（无工作簿）：左侧 `check_circle` 绿色圆底白勾 (#12B76A，实测像素 (18,183,106)) + 粗体深色标题 “尚未加载工况” (#15233A，11px bold)；图标像素框 x=22..32（15px 标签内 11px 图形），标题墨迹 x=45..107，垂直居中于 32px 状态条。
+- 已加载工作簿（选中第 1 行）：同一绿色对勾图标 + 标题 **“当前工况 #1/318”** + 两个 chip **同时显示**：蓝底深蓝字 “101.325kPa”（#EAF2FF 底 / #175CD3 字，像素框 132..212 × 831..850 = 81×20）与淡绿底深绿字 “稀释剂 N2 3:1 (富甲烷)”（#ECFDF3 底 / #067647 字，219..352 × 831..850 = 134×20）；chip 间距 6px，标题末尾到首个 chip 约 8px；chip 圆角 6、左右内边距 8、字号 10.5 semibold。
+- 参考仓库 `docs/rust-ref/main_demo_*.png` 采集时同样未处理延迟删除/布局重排，故旧图未体现这些细节；本段以刷新 DeferredDelete 后的实时渲染与像素框为准。
+
+### 改动
+
+- **state.rs**：新增 `UiState::condition_title(&self) -> String`（移植 `main_window._update_header` 的 `condition_title`）：工作簿存在且 conditions 非空 → `format!("当前工况 #{}/{}", idx+1, total)`（idx = selected_condition.unwrap_or(0)）；否则 `"尚未加载工况"`。新增 `UiState::headline_tone(&self) -> &'static str`（移植 `_refresh_status` 的 ready 分支聚合）：对每个启用设备用 `view_state::build_card_state`（settle 相位、recent 历史、供气告警来自 state 的 `card_settle`/`card_recent`/`supply_warnings`）取 `status_tone`：任一 error → `"error"`；任一 warn 或 `supply_warnings` 非空 → `"warn"`；否则 `"ok"`（与 Python 的 `tones = {s.status_tone …}; "error" in tones → 告警; "warn" in tones or self._supply_warnings → 注意; else 系统正常` 同规则）。
+- **widgets.rs**：`Icon` 新增 `ErrorCircle`（实心圆 + 白色叉，与 `CheckCircle` 同比例，供 set_health 的 error 与 daemon down 使用）。
+- **main_view.rs**：`paint_status` 左半部重写为一行 **健康图标 + 条件标题 + meta chips**：
+  - 图标（15px 盒，中心在 `rect.left()+25.5`，`Icon::CheckCircle`/`Warning`/`ErrorCircle`）：`LinkState::Local`（demo 或界面直连串口，对应 Python `daemon_state == "local"`）时由 `headline_tone()` 决定——ok → 绿勾 #12B76A、warn → 琥珀警告 #B54708、error → 红底白叉 #F04438（即 `set_health` 的 ok/warn/error 配色与图形）；`Healthy` → 绿勾 #12B76A；`Degraded` → 琥珀警告 #F79009（Python 的 degraded 为琥珀/红闪烁圆点，静态取琥珀）；`Down` → 红底白叉 #D92D20。
+  - 标题：`theme::semibold(11.0)`、颜色 #15233A（`TITLE_INK`，对应 statusStrong），`x = rect.left()+41` 起；无论有无 chips 都绘制（第二十八/三十二段的“有 chips 时不画标题”作废）。
+  - chips：起始 x = 标题右缘 + 8；chip 高度 20px（原 19），圆角 6、左右内边距 8、间距 6、5 色循环与 `{label} {value}`（sheet 只显示值）不变。
+- **snapshot_tests.rs**：新增 `status_strip_title_and_headline_tone_follow_python`：无工作簿 → 标题 “尚未加载工况”、tone “ok”；载入 demo 工作簿 → “当前工况 #1/318”，选第 5 行（索引 4）→ “当前工况 #5/318”，回第 0 行 → “当前工况 #1/318”；刚 poll（设定 0）tone “ok”；插入一条供气告警 → “warn”，清除 → “ok”；C2H4 卡 450 vs 475（5.3% 偏差）→ “warn”；N2 卡状态字 ADC/NORMAL/OPL（设备故障）→ “error”（压过 warn）；恢复 → “ok”；渲染 `ui_status_strip_title.png`。
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，217 passed**（app bin 43 = 原 42 + 1；cli tests 14、core lib 77、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、self_delete 1、wizard 2）；`TEMP`/`TMP` 指向工作区内（本会话 pwsh 子进程不能写 `%TEMP%`）。
+- 已查看新渲染 `docs/rust-verify/ui/status_strip_title.png` 的底部条（2× 放大）：绿勾 + “当前工况 #1/318” + 蓝底 “101.325kPa” + 淡绿底 “稀释剂 N2 3:1 (富甲烷)”，与参考 `live_selected.png` 页脚并排肉眼一致。像素框对比（Rust 离屏快照含 8px 画布内缩，故减 8）：图标 19..31 vs 参考 22..32；标题起点 43 vs 45；chip0 130..203 vs 132..212；chip1 210..332 vs 219..352（宽度差来自字体度量：Rust 内置中文字体半粗；高度 Rust 20 = 参考 20）。
+- 刷新并提交的截图：`main_demo_excel_selected/grid`、`main_empty_demo`、`main_readonly`、`main_small_1120x720`、`main_hidpi_125/150`、`main_disconnected`、`card_alarm/flowing/tracking/flow_visual`、`grid_alarm`、`logs_scrolled`、`sheet_rail`、`toast`、`startup_splash`、`dialog_about`、`status_chips`、`status_last_apply`、`matrix/` 6 张，以及新增 `status_strip_title.png`。
+
+### 已知差异与限制（P5c 第三十三段）
+
+1. **degraded 闪烁未做**：Python `StatusStrip._paint_daemon` 在 degraded 时 650 ms 定时器交替 #F79009（琥珀）/#D92D20（红）的实心圆；Rust 静态画琥珀 `Icon::Warning` 三角形。daemon healthy 的图形在 Python 是绿底白勾实心圆，Rust 用 `Icon::CheckCircle`（同色同形近似）；local 灰点 (#98A2B3) 仅在不走 set_health 时才出现（Rust 任何 local 情况都走 set_health 色调，与参考运行期一致）。
+2. **daemon 接管时的标题**：Python 的 `condition_title` 与 daemon 状态无关（始终 尚未加载工况 / 当前工况 #n/N），四态仅由图标表达；Rust 现同样如此，`link_state_text()`（含“部分设备离线（x/y 在线）”“设备未连接（x/y 在线）”）不再绘制，仅保留为辅助函数（有测试引用 Local 文案）。
+3. **“当前工况 #n/N” 的 n**：Python 用 `current_index`（选中的工况行）；Rust 用 `selected_condition.unwrap_or(0)` 并夹到范围内。Rust 无“取消选中”交互，与参考一致。
+4. **headline_tone 的输入**：Rust 用 `build_card_state` 的 `status_tone` 聚合，覆盖告警/偏差/故障/供气告警；Python `_device_states` 来自 DeviceCard.set_state，其离线/重连中等细节的 tone 映射（muted/connecting）不参与 error/warn 判定，两边对这两类均不计入 error/warn。
+5. **字体宽度**：标题与 chip 文本用 Rust 内置中文字体半粗（11 / 10.5），参考用主题字体栈（Microsoft YaHei UI 等）；chip 宽度略窄 3–7 px，非逐像素。
+6. **set_safety 只读药丸**：参考 `StatusStrip.set_safety` 在只读时显示 “只读” 药丸（#FEF3E2/#B54708）；Rust 未实现，继续列为差异。
 

@@ -1640,43 +1640,54 @@ impl MainView {
         let p = ui.painter_at(rect);
         let cy = rect.center().y;
         let mut x = rect.left() + 18.0;
+        // Health glyph (15px box, centred like the reference footer). Python's set_health only
+        // recolours it while the UI itself owns the link (daemon_state == local): ok → green
+        // check_circle #12B76A, warn → amber warning #B54708, error → red error #F04438. While
+        // alicatd is in charge the daemon glyph shows: healthy green tick, degraded amber pulse
+        // (static amber here), down red disc with a white cross #D92D20.
+        use crate::ui::state::{LinkState};
+        let (icon, icon_color) = match self.state.link_state() {
+            LinkState::Local => match self.state.headline_tone() {
+                "error" => (Icon::ErrorCircle, Color32::from_rgb(0xF0, 0x44, 0x38)),
+                "warn" => (Icon::Warning, Color32::from_rgb(0xB5, 0x47, 0x08)),
+                _ => (Icon::CheckCircle, Color32::from_rgb(0x12, 0xB7, 0x6A)),
+            },
+            LinkState::Healthy => (Icon::CheckCircle, Color32::from_rgb(0x12, 0xB7, 0x6A)),
+            LinkState::Degraded => (Icon::Warning, Color32::from_rgb(0xF7, 0x90, 0x09)),
+            LinkState::Down => (Icon::ErrorCircle, Color32::from_rgb(0xD9, 0x2D, 0x20)),
+        };
+        let r = Rect::from_center_size(pos2(x + 7.5, cy), vec2(15.0, 15.0));
+        widgets::icon(&p, r, icon, icon_color, 1.8);
+        x += 23.0;
+        // Condition title (port of main_window._update_header / QLabel#statusStrong: 11px bold,
+        // #15233A): "尚未加载工况" or "当前工况 #n/N". It stays visible next to the meta chips —
+        // the live reference footer shows icon + title + chips in one row.
+        const TITLE_INK: Color32 = Color32::from_rgb(0x15, 0x23, 0x3A);
+        let title = self.state.condition_title();
+        let tf = theme::semibold(11.0);
+        widgets::text(&p, pos2(x, cy), Align2::LEFT_CENTER, &title, tf.clone(), TITLE_INK);
+        x += widgets::text_width(ui, &title, &tf) + 8.0;
+        // Meta chips of the current condition (port of StatusStrip.set_meta_fields): one tinted
+        // rounded chip per source field, palette cycled by order; the Sheet chip carries only its
+        // value. No separate pressure text and no experiment clock: Python shows neither.
         let chips = self.state.condition_meta_fields();
-        if chips.is_empty() {
-            // no workbook condition selected: health glyph + condition title ("尚未加载工况" / link state)
-            use crate::ui::state::LinkState;
-            let link = self.state.link_state();
-            let label = self.state.link_state_text();
-            let (icon, icon_color, text_color) = match link {
-                LinkState::Local | LinkState::Healthy => (Icon::CheckCircle, Color32::from_rgb(0x12, 0x9B, 0x4F), INK),
-                LinkState::Degraded => (Icon::Warning, Color32::from_rgb(0xD9, 0x77, 0x06), Color32::from_rgb(0x8A, 0x4B, 0x08)),
-                LinkState::Down => (Icon::Warning, ERROR, ERROR),
-            };
-            let r = Rect::from_center_size(pos2(x + 7.0, cy), vec2(14.0, 14.0));
-            widgets::icon(&p, r, icon, icon_color, 1.8);
-            x += 20.0;
-            widgets::text(&p, pos2(x, cy), Align2::LEFT_CENTER, &label, theme::semibold(11.0), text_color);
-            x += widgets::text_width(ui, &label, &theme::semibold(11.0)) + 16.0;
-        } else {
-            // meta chips of the current condition (port of StatusStrip.set_meta_fields): one tinted
-            // rounded chip per source field, palette cycled by order; the Sheet chip carries only
-            // its value. No separate pressure text and no experiment clock: Python shows neither.
-            const CHIPS: [(Color32, Color32); 5] = [
-                (Color32::from_rgb(0xEA, 0xF2, 0xFF), Color32::from_rgb(0x17, 0x5C, 0xD3)),
-                (Color32::from_rgb(0xEC, 0xFD, 0xF3), Color32::from_rgb(0x06, 0x76, 0x47)),
-                (Color32::from_rgb(0xF4, 0xF3, 0xFF), Color32::from_rgb(0x59, 0x25, 0xDC)),
-                (Color32::from_rgb(0xFF, 0xF6, 0xED), Color32::from_rgb(0xB5, 0x47, 0x08)),
-                (Color32::from_rgb(0xFD, 0xF2, 0xFA), Color32::from_rgb(0xC1, 0x15, 0x74)),
-            ];
-            let cf = theme::semibold(10.5);
-            for (order, (label, value)) in chips.iter().enumerate() {
-                let text = if label.is_empty() || label.eq_ignore_ascii_case("sheet") { value.clone() } else { format!("{label} {value}") };
-                let (bg, fg) = CHIPS[order % CHIPS.len()];
-                let tw = widgets::text_width(ui, &text, &cf);
-                let chip = Rect::from_min_size(pos2(x, cy - 9.5), vec2(tw + 16.0, 19.0));
-                p.rect_filled(chip, CornerRadius::same(6), bg);
-                widgets::text(&p, pos2(chip.left() + 8.0, cy), Align2::LEFT_CENTER, &text, cf.clone(), fg);
-                x = chip.right() + 6.0;
-            }
+        const CHIPS: [(Color32, Color32); 5] = [
+            (Color32::from_rgb(0xEA, 0xF2, 0xFF), Color32::from_rgb(0x17, 0x5C, 0xD3)),
+            (Color32::from_rgb(0xEC, 0xFD, 0xF3), Color32::from_rgb(0x06, 0x76, 0x47)),
+            (Color32::from_rgb(0xF4, 0xF3, 0xFF), Color32::from_rgb(0x59, 0x25, 0xDC)),
+            (Color32::from_rgb(0xFF, 0xF6, 0xED), Color32::from_rgb(0xB5, 0x47, 0x08)),
+            (Color32::from_rgb(0xFD, 0xF2, 0xFA), Color32::from_rgb(0xC1, 0x15, 0x74)),
+        ];
+        let cf = theme::semibold(10.5);
+        for (order, (label, value)) in chips.iter().enumerate() {
+            let text = if label.is_empty() || label.eq_ignore_ascii_case("sheet") { value.clone() } else { format!("{label} {value}") };
+            let (bg, fg) = CHIPS[order % CHIPS.len()];
+            let tw = widgets::text_width(ui, &text, &cf);
+            // reference chip: 20px tall, radius 6, 8px side padding (measured 81×20 / 134×20)
+            let chip = Rect::from_min_size(pos2(x, cy - 10.0), vec2(tw + 16.0, 20.0));
+            p.rect_filled(chip, CornerRadius::same(6), bg);
+            widgets::text(&p, pos2(chip.left() + 8.0, cy), Align2::LEFT_CENTER, &text, cf.clone(), fg);
+            x = chip.right() + 6.0;
         }
 
         // right side metrics (right-to-left)
