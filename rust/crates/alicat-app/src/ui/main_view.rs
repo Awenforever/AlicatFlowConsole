@@ -36,6 +36,42 @@ pub struct MainView {
     pub splash_status_override: Option<String>,
 }
 
+/// Consecutive runs of conditions that share a sheet: (sheet name, first index, last index).
+pub fn sheet_groups(conditions: &[alicat_core::model::Condition]) -> Vec<(String, usize, usize)> {
+    let mut groups: Vec<(String, usize, usize)> = Vec::new();
+    for (i, c) in conditions.iter().enumerate() {
+        match groups.last_mut() {
+            Some(last) if last.0 == c.sheet => { last.2 = i; }
+            _ => groups.push((c.sheet.clone(), i, i)),
+        }
+    }
+    groups
+}
+
+/// The sheet rail (mini-map) only appears when the workbook has more than one distinct sheet.
+pub fn sheet_rail_visible(conditions: &[alicat_core::model::Condition]) -> bool {
+    let mut first: Option<&str> = None;
+    for c in conditions {
+        match first { None => first = Some(c.sheet.as_str()), Some(s) if s != c.sheet => return true, _ => {} }
+    }
+    false
+}
+
+/// Vertical centre offsets (relative to the rail top) of the short bars, one per group.
+/// Mirrors ui/sheet_rail.py: gap 9, bar height 3, step 12, whole stack centred in the rail.
+pub fn rail_bar_centers(height: f32, count: usize) -> Vec<f32> {
+    if count == 0 { return Vec::new(); }
+    let gap = 9.0_f32; let step = 3.0 + gap;
+    let total = count as f32 * step - gap;
+    let top = (height - total) / 2.0;
+    (0..count).map(|order| top + order as f32 * step + 1.5).collect()
+}
+
+/// Which bar is under a y coordinate (relative to the rail top)? Within 7px of a bar centre.
+pub fn rail_hit_index(y_rel: f32, height: f32, count: usize) -> Option<usize> {
+    rail_bar_centers(height, count).iter().position(|c| (y_rel - *c).abs() <= 7.0)
+}
+
 /// Map a pointer drag on the log scrollbar to a scroll offset (0..=max_scroll).
 /// pointer_y is the current pointer position, track_top/body_h define the track, thumb_h the thumb,
 /// grab the offset inside the thumb where the drag started.
@@ -573,6 +609,9 @@ impl MainView {
             widgets::text(&bp, body.center(), Align2::CENTER_CENTER, "工作簿没有可用工况", theme::regular(13.0), MUTED);
             return;
         }
+        // sheet rail (mini-map) in the left gutter when the workbook has several sheets: reserve its 12px column
+        let groups = sheet_groups(conditions);
+        let rail_visible = sheet_rail_visible(conditions);
         // columns of the selected row's sheet
         let sel = self.state.selected_condition.unwrap_or(0).min(conditions.len() - 1);
         let sheet = conditions[sel].sheet.clone();
@@ -592,7 +631,7 @@ impl MainView {
             widths.push(w);
         }
         let table_w: f32 = widths.iter().sum();
-        let gutter = 22.0;
+        let gutter = 24.0;
         let header_y = body.top() + 6.0;
         let header_h = 28.0;
         let rows_top = header_y + header_h + 6.0;
@@ -641,11 +680,11 @@ impl MainView {
             // gutter marker
             let gy = y + row_h / 2.0;
             if idx == sel {
-                rp.rect_filled(Rect::from_center_size(pos2(rows_rect.left() + 10.0, gy), vec2(4.0, 14.0)), CornerRadius::same(2), ACCENT);
+                rp.rect_filled(Rect::from_center_size(pos2(rows_rect.left() + 13.0, gy), vec2(4.0, 14.0)), CornerRadius::same(2), ACCENT);
             } else if cond.sequence.is_empty() || idx == 0 || conditions.get(idx.wrapping_sub(1)).map(|c| c.sequence == "1").unwrap_or(false) {
-                rp.rect_filled(Rect::from_center_size(pos2(rows_rect.left() + 10.0, gy), vec2(4.0, 9.0)), CornerRadius::same(2), Color32::from_rgb(0x9D, 0xB4, 0xF5));
+                rp.rect_filled(Rect::from_center_size(pos2(rows_rect.left() + 13.0, gy), vec2(4.0, 9.0)), CornerRadius::same(2), Color32::from_rgb(0x9D, 0xB4, 0xF5));
             } else {
-                rp.rect_filled(Rect::from_center_size(pos2(rows_rect.left() + 10.0, gy), vec2(6.0, 2.0)), CornerRadius::same(1), Color32::from_rgb(0xD5, 0xDC, 0xE6));
+                rp.rect_filled(Rect::from_center_size(pos2(rows_rect.left() + 13.0, gy), vec2(6.0, 2.0)), CornerRadius::same(1), Color32::from_rgb(0xD5, 0xDC, 0xE6));
             }
             let rf = theme::regular(12.5);
             for (i, (label, letter)) in cols.iter().enumerate() {
@@ -686,6 +725,49 @@ impl MainView {
             let frac = (self.scroll_table_y / (total_h - rows_rect.height()).max(1.0)).clamp(0.0, 1.0);
             let ty = rows_rect.top() + (rows_rect.height() - thumb_h) * frac;
             rp.rect_filled(Rect::from_min_size(pos2(track_x, ty), vec2(4.0, thumb_h)), CornerRadius::same(2), Color32::from_rgb(0xD5, 0xDC, 0xE6));
+        }
+        // sheet rail (mini-map): one short round-capped bar per sheet group, centred in the rail
+        // (ui/sheet_rail.py: blue #316CF4 for the active group, #CBD5E1 otherwise; hover darkens and widens)
+        if rail_visible && !groups.is_empty() {
+            let rail = Rect::from_min_max(pos2(rows_rect.left(), rows_top), pos2(rows_rect.left() + 12.0, rows_bottom));
+            let resp = ui.interact(rail.expand(3.0), ui.id().with("sheet_rail"), Sense::click());
+            let hit = if resp.hovered() || resp.clicked() {
+                ui.ctx().pointer_interact_pos().and_then(|pos| rail_hit_index(pos.y - rail.top(), rail.height(), groups.len()))
+            } else { None };
+            let centers = rail_bar_centers(rail.height(), groups.len());
+            let cx = rail.center().x;
+            for (order, (_sheet, first, last)) in groups.iter().enumerate() {
+                let active = *first <= sel && sel <= *last;
+                let hovered = hit == Some(order);
+                let (w, color) = match (hovered, active) {
+                    (true, true) => (12.0, Color32::from_rgb(0x1D, 0x4E, 0xD8)),
+                    (true, false) => (12.0, Color32::from_rgb(0x94, 0xA3, 0xB8)),
+                    (false, true) => (10.0, Color32::from_rgb(0x31, 0x6C, 0xF4)),
+                    (false, false) => (10.0, Color32::from_rgb(0xCB, 0xD5, 0xE1)),
+                };
+                let y = rail.top() + centers[order];
+                p.rect_filled(Rect::from_center_size(pos2(cx, y), vec2(w, 3.0)), CornerRadius::same(2), color);
+            }
+            if let Some(order) = hit {
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    let label = &groups[order].0;
+                    let font = theme::medium(11.5);
+                    let tw = widgets::text_width(ui, label, &font);
+                    let tip = Rect::from_min_size(pos2(rail.right() + 8.0, rail.top() + centers[order] - 11.0), vec2(tw + 16.0, 22.0));
+                    widgets::rounded(&p, tip, 6, INK, None);
+                    widgets::text(&p, tip.center(), Align2::CENTER_CENTER, label, font, Color32::WHITE);
+                }
+            }
+            if resp.clicked() {
+                if let Some(order) = hit {
+                    let first = groups[order].1;
+                    self.state.selected_condition = Some(first);
+                    self.scroll_table_to(first);
+                    let sheet = groups[order].0.clone();
+                    self.state.push_log("INFO", format!("工作表导航：跳转到「{sheet}」第一行（第 {} 行）", first + 1));
+                }
+            }
         }
     }
 

@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -458,4 +458,31 @@
 2. 拖拽交互只在离屏渲染测试中验证了纯函数映射与“滚动后的静态外观”（`scroll_log` 直接设置）；未通过真实鼠标事件在窗口内拖动验证（无真桌面）。
 3. 日志卡片宽度修正使主窗口快照中日志卡片右边框与圆角显现（此前被右侧卡片遮盖）；其余布局未改。
 4. 其它历史限制不变（见 STATUS.md / P6-CUTOVER.md）。
+
+
+---
+
+## P5c（第十八段）：工作表侧栏迷你地图（SheetRail）
+
+### 改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-app/src/ui/main_view.rs | ① 新增公开纯函数 `sheet_groups(&[Condition]) -> Vec<(String, usize, usize)>`（按 `sheet` 的连续段分组：(表名, 首行, 末行)）；`sheet_rail_visible(&[Condition]) -> bool`（出现多个不同 sheet 才显示）；`rail_bar_centers(height, count) -> Vec<f32>`（对齐 ui/sheet_rail.py：gap 9、条高 3、步距 12，整叠在侧栏内垂直居中，首个中心=top+1.5）；`rail_hit_index(y_rel, height, count) -> Option<usize>`（距任一中心 ≤7px，命中最小序号）；② `paint_workbook`：同列宽 gutter 22→24；行尾标记（选中 4×14 蓝条、块起点 4×9 淡蓝、其余 6×2 灰条）中心左移量由 rows_rect.left()+10 调为 +13，为侧栏腾出位置；在表格区域左缘 `rows_rect.left() .. +12` 绘制迷你地图（仅在多个 sheet 时）：每条 10×3 圆角条（半径 2），居中对齐各分组中心——当前选中行所在组为蓝色 `#316CF4`、其余为灰蓝 `#CBD5E1`；悬停（命中某条）时该条加宽到 12 并把颜色加深（当前组 `#1D4ED8`、其它 `#94A3B8`），光标变手型，并在侧栏右侧绘制深色圆角提示条显示表名（白字 11.5px medium，宽=文字宽+16、高 22）；点击某条 → 选中该表第一行（`selected_condition = first`）、`scroll_table_to(first)`（滚动到可见）并写日志“工作表导航：跳转到「{表名}」第一行（第 N 行）”；交互区域为侧栏外扩 3px，id `"sheet_rail"` |
+| alicat-app/src/ui/snapshot_tests.rs | 新增 `sheet_rail_groups_layout_and_click_target`：加载 `data/实验工况表.xlsx`（318 行）后 `sheet_groups` 返回 6 组，表名依次 `101.325kPa、60kPa、45kPa、30kPa、25kPa、20kPa`，首组 first=0、相邻组连续（w[0].2+1==w[1].1）、末组 last=317；`sheet_rail_visible`：全表 true、仅含第一组 slice 为 false、空表 false；`rail_bar_centers(200,6)`：首中心=(200−63)/2+1.5、末−首=60、count=0 为空；`rail_hit_index`：±7 内命中、中心+5→该条、第 3 条+6.9→3、第 5 条+7→5、−50 与 500→None、相邻命中区重叠 2px 时低序号胜出（同 Python _group_at，中心 3−6.9→2）；渲染 1400×860 → `ui_sheet_rail.png`（已复制 docs/rust-verify/ui/sheet_rail.png） |
+| docs/rust-verify/ui/*.png | 主窗口快照重新生成（含工作簿的 main_demo_excel_selected / main_demo_excel_grid / main_small_1120x720 等现在显示侧栏）；新增 sheet_rail.png |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，170 passed**（app bin 26：原 25 + 侧栏测试 1；cli tests 14、core lib 51、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3 + installer 7 + wizard 2）
+- 已查看 `ui_sheet_rail.png`：工况表左缘出现 6 条短横条——第 1 条蓝色、其余 5 条灰蓝，位于行区垂直居中处；与参考图 `docs/rust-ref/main_demo_excel_selected.png` 中的侧栏（6 条、首条蓝、步距 12px）形态一致（参考 y 330..393，本实现 y 349..411，因行区高度定义差异整体下移约 19px）
+- Pillow 像素核对（docs/rust-verify/ui/main_demo_excel_selected.png）：蓝条色 (49,108,244) 在 y 349..351；灰蓝条色 (203,213,225) 在 y 361..363、373..375、385..387、397..399、409..411（步距 12）；另 y 196..207 为选中行标记（现位于 x≈43..47）
+
+### 已知差异与限制（P5c 第十八段）
+
+1. 悬停的“波浪”动画（Python `_wave_step` 逐帧插值、离开后回弹）未实现：悬停即时变为加宽+深色（无渐变过渡）；悬停提示条直接绘制在侧栏右侧（Python 为统一 flat tooltip 控制器，可能有阴影/位置差异）。
+2. 点击跳转只做 `selected_condition=first` + `scroll_table_to(first)` + 日志；未像 Python 那样通过表格 `scrollToItem` 校正行（本实现的 `scroll_table_to` 仅按固定行高 27.85px 估算，且列表面板一次只显示 10 行左右）；点击行为未用真实鼠标事件触发（仅纯函数命中测试与静态快照验证）。
+3. 丝印位置：Python 的 SheetRail 是独立组件放在表格左侧（独立宽度），本实现把侧栏画在工况表卡片内左缘的 gutter（24px）里，行标记相应右移 3px；垂直居中基于 `rows_top..rows_bottom`（参考图整体高约 19px）。
+4. 分组按 `Condition.sheet` 的连续段（同 Python `_groups`）；不同表不连续（交错）时会出现多组同名条，同 Python。
+5. 其余限制见 STATUS.md / P6-CUTOVER.md。
 

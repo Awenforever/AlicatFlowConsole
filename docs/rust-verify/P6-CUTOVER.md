@@ -19,7 +19,7 @@
 1. **真桌面验证（需授权）**：在 invictus 真实桌面启动 Rust 窗口（eframe），观察标题栏/工具栏/工况表/日志/卡片/网格/对话框/闪屏/高 DPI 125%/150% 实际外观与交互；当前所有视觉结论来自离屏渲染。
 2. **真机只读验收（需授权）**：连接真实 Alicat 仪表（ASCII 直连或 alicatd 守护或 Modbus）：`--probe-hardware`、`--self-test`、`--link-check*`、`--setpoint-check`（只读/回读）、`--modbus-probe`；任何写入类（`--setpoint-check` 写回、`--modbus-hold-check` 关阀、`--modbus-tare-check` 调零、UI 应用工况/全部归零/手动设定/改气体/调零）都必须逐项当窗授权。
 3. **真实安装/卸载（需授权）**：用真实 payload 跑 setup 向导与卸载器（真实快捷方式/注册表/证书副作用、Shell Folders 重定向桌面）；当前仅 DryRun + 临时目录。
-4. **未移植的 UI 细节**：扫描设备对话框、工作表侧栏、提示条横幅、流动中/告警态卡片、网格多尺寸矩阵（仅 1400×860 与 hidpi 缩放）、日志滚动条拖拽、任务栏图标/旧窗口激活、确认对话框等；对照参考 `docs/rust-ref/` 逐项决定 "补齐" 或 "接受差异"。
+4. **未移植的 UI 细节**：扫描设备对话框、提示条横幅、流动中/告警态卡片、网格多尺寸矩阵（仅 1400×860 与 hidpi 缩放）、日志滚动条拖拽、任务栏图标/旧窗口激活、确认对话框等；对照参考 `docs/rust-ref/` 逐项决定 "补齐" 或 "接受差异"。
 5. **其他已知差异**：`InfoRead.serial` 暂放 control；`CoreError::Protocol` 无独立状态码；Modbus `format_g4` 近似；RPC 帧为 4 字节长度+JSON（非 pickle）；`--hover-verify`（真实鼠标悬停抓屏）未移植；payload.zip 打包/签名链未移植。
 
 ## 3. 建议切换步骤（每步需用户确认后执行）

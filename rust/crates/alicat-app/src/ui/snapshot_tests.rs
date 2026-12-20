@@ -536,3 +536,45 @@ fn log_scrollbar_drag_mapping_and_scrolled_snapshot() {
     let path = render_sized(view, "ui_logs_scrolled.png", (1400.0, 860.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
 }
+
+
+#[test]
+fn sheet_rail_groups_layout_and_click_target() {
+    use crate::ui::main_view::{rail_bar_centers, rail_hit_index, sheet_groups, sheet_rail_visible};
+    let cfg = demo_config();
+    let mut state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    let conds = state.conditions();
+    assert_eq!(conds.len(), 318);
+    let groups = sheet_groups(conds);
+    assert_eq!(groups.len(), 6, "six sheets in the workbook: {:?}", groups.iter().map(|g| g.0.clone()).collect::<Vec<_>>());
+    assert_eq!(groups.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), vec!["101.325kPa", "60kPa", "45kPa", "30kPa", "25kPa", "20kPa"]);
+    // groups are contiguous runs covering every condition
+    assert_eq!(groups[0].1, 0);
+    for w in groups.windows(2) { assert_eq!(w[0].2 + 1, w[1].1); }
+    assert_eq!(groups.last().unwrap().2, conds.len() - 1);
+    assert!(sheet_rail_visible(conds));
+    assert!(!sheet_rail_visible(&conds[..groups[0].2 + 1]), "a single-sheet slice hides the rail");
+    assert!(!sheet_rail_visible(&[]));
+    // layout: gap 9 + bar 3 -> step 12, the stack is centred vertically
+    let centers = rail_bar_centers(200.0, 6);
+    assert_eq!(centers.len(), 6);
+    let total = 6.0 * 12.0 - 9.0; // 63
+    assert!((centers[0] - ((200.0 - total) / 2.0 + 1.5)).abs() < 1e-3);
+    assert!((centers[5] - centers[0] - 60.0).abs() < 1e-3);
+    assert!(rail_bar_centers(100.0, 0).is_empty());
+    // hit testing: within 7px of a centre, gaps beyond 7px resolve to nothing
+    assert_eq!(rail_hit_index(centers[0] + 5.0, 200.0, 6), Some(0));
+    assert_eq!(rail_hit_index(centers[3] + 6.9, 200.0, 6), Some(3));
+    assert_eq!(rail_hit_index(centers[5] + 7.0, 200.0, 6), Some(5));
+    assert_eq!(rail_hit_index(-50.0, 200.0, 6), None);
+    assert_eq!(rail_hit_index(500.0, 200.0, 6), None);
+    // neighbouring hit zones overlap by 2px (step 12, radius 7): the lower bar wins, like Python's _group_at
+    assert_eq!(rail_hit_index((centers[0] + centers[1]) / 2.0, 200.0, 6), Some(0));
+    assert_eq!(rail_hit_index(centers[3] - 6.9, 200.0, 6), Some(2));
+
+    // snapshot proof: rail visible in the main Excel view (regenerated ui_main_demo_excel_selected.png)
+    let before = std::fs::metadata(out_dir().join("ui_main_demo_excel_selected.png")).map(|m| m.len()).unwrap_or(0);
+    let path = render_sized(MainView::new(state), "ui_sheet_rail.png", (1400.0, 860.0));
+    assert!(std::fs::metadata(&path).unwrap().len() > 20_000, "rail snapshot too small (previous size {before})");
+}
