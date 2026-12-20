@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -364,4 +364,29 @@
 
 1. 诊断列表仍无滚动条；“另有 N 项未显示”仅为文字提示，不能展开/滚动查看被省略的发现（完整结果目前只能通过日志/再次打开诊断时调整窗口或查看分析数据获得）。
 2. 其余限制沿用 P5c 第三/四段（fix_hint 动作、无 Qt 对照图、打开瞬间计算一次、串口枚举来源为 present_ports 等）。
+
+
+---
+
+## P5c（第十四段）：发布物暂存脚本（packaging/build-release.ps1）与 rust/README.md
+
+### 新增/改动
+
+| 文件 | 内容 |
+|---|---|
+| rust/packaging/build-release.ps1（新增） | Rust 侧发布物暂存脚本（替代 tools/build_installer.py 的 payload 暂存部分；setup/uninstaller 已是原生 Rust 二进制，无需 PyInstaller）：参数 `-Profile release|debug`（默认 release；debug 映射 cargo profile dev 并读 target\debug）、`-SkipBuild`、`-OutputDir`（默认 rust\dist）；未 SkipBuild 时依次 `cargo build --profile <p> -p alicat-app --bin AlicatFlowConsole`、`cargo build --profile <p> -p alicat-setup`（失败即 throw）；检查 `AlicatFlowConsole.exe`/`uninstaller.exe`/`setup.exe` 存在；复制主程序到 `<OutputDir>\AlicatFlowConsole\AlicatFlowConsole.exe`、卸载器重命名为 `AlicatFlowConsole-uninstall.exe`、复制工作树 `config.example.json`；删除旧 `payload.zip` 后调用 `setup.exe --pack-payload <appDir> --output <payload.zip>`；复制 `setup.exe` 与 `payload.zip` 到 `<OutputDir>\installer\`；打印 staged 路径 |
+| rust/README.md（新增） | Rust 工作区说明：构建/测试命令与当前测试数量（168）、演示/真实/守护/控制口/快照/自检/诊断/Modbus/安装器/卸载器常用 CLI、写操作需授权与默认 DryRun 提醒、发布物暂存脚本用法与未包含项（签名、图标、额外数据文件；字体/品牌标已内嵌）、已知差距指向 STATUS.md / P6-CUTOVER.md |
+| docs/rust-verify/P5-REPORT.md、STATUS.md、P6-CUTOVER.md、FEATURE-CHECKLIST.md G19 | 追加本段说明；更新“一键发布构建/签名链”措辞（暂存脚本已提供，代码签名/图标资源仍待） |
+
+### 验证
+
+- 用已存在的 debug 二进制冒烟测试暂存脚本：`powershell -NoProfile -ExecutionPolicy Bypass -File rust\packaging\build-release.ps1 -Profile debug -SkipBuild -OutputDir rust\target\stage-test` → rc=0；输出“已打包 payload：3 个文件 → …\payload.zip”；生成 `AlicatFlowConsole\{AlicatFlowConsole.exe 79977984, AlicatFlowConsole-uninstall.exe 68805632, config.example.json 3843}`、`installer\{setup.exe 69396480, payload.zip 54471684}`；随后删除 `rust\target\stage-test`（未入库）
+- 未运行 release 构建（`cargo build --release` 耗时较长，本轮未执行）；未运行 `setup --silent` 真实安装；未执行代码签名
+
+### 已知差异与限制（P5c 第十四段）
+
+1. 暂存脚本只做“复制二进制 + 调 pack_payload”；未包含代码签名（Authenticode / 自签证书）、`alicat.ico` 图标嵌入、旧版 dist 中的其他资源/文档文件（Rust 版字体与品牌标已编译进二进制；`config.example.json` 从工作树根复制）。
+2. 脚本自身未写单元测试（PowerShell）；只做了 debug + `-SkipBuild` 的冒烟运行；`-Profile release` 与不带 `-SkipBuild` 的路径未实测（依赖 cargo release 构建成功与 target\release 下二进制存在）。
+3. 生成的 payload.zip 只含三个文件（无卸载器/证书？——实际含 exe、重命名的卸载器、config.example.json；证书文件未随包提供，因此安装器不会执行证书登记步骤）；真实安装前需按 `P6-CUTOVER.md` 补充证书/图标等并获授权。
+4. 未改动应用代码；测试总数维持 168 passed（上一轮结果）。
 

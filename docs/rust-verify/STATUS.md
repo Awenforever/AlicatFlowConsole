@@ -14,6 +14,7 @@
 | P5a–P5b | installer/uninstaller 核心（scope 路径/plan/payload 解压/数据目录/副作用 DryRun+RealEffects/install.json/uninstall/自删除）、静默 CLI、egui 向导（欢迎/进度/完成 + 卸载确认/进度/完成）+ 4 张快照 + 线程化 dry-run 流程测试 | P5-REPORT P5a/P5b；setup 测试 8 |
 | P5c 第一段 | Modbus RTU 纯协议层（FC03/06/16、CRC、FloatPair，帧与 Python 一致）、demo_profile 演示铭牌 | P5-REPORT P5c；modbus 5 单测 |
 | P5c 第二段 | 回环控制口（--control-port）：control_port.rs（state/set/zero/gas、10% 硬上限、hold≤30s、只读拒绝、审计）+ ControlBridge 接 UiState tick/poll 执行与自动归零 | P5-REPORT P5c 第二段；control_port 5 单测 + 端到端 1 测试（真实 TCP） |
+| P5c 第十四段 | 发布物暂存脚本 rust/packaging/build-release.ps1（构建/复用二进制→重命名卸载器→复制 config→setup --pack-payload→installer 目录）+ rust/README.md；debug -SkipBuild 冒烟通过（payload.zip 3 文件 54.5MB） | P5-REPORT P5c 第十四段；测试总数维持 168 |
 | P5c 第十三段 | 诊断对话框隐藏项计数修正（按实际绘制卡片数 shown 计算“另有 N 项未显示”） | P5-REPORT P5c 第十三段；cargo test --workspace 168 passed |
 | P5c 第十二段 | payload.zip 打包辅助：installer::pack_payload + setup --pack-payload（递归相对路径、Deflate 9、排序、空/缺失目录报错、CLI 退出码）；1 集成测试（打包→install 解压往返） | P5-REPORT P5c 第十二段；cargo test --workspace 168 passed |
 | P5c 第十一段 | alicatd main_loop 改用 bus_select::make_bus（Modbus 配置的守护路径也走 ModbusBus）；STATUS 笔误修正 | P5-REPORT P5c 第十一段；cargo test --workspace 167 passed |
@@ -33,7 +34,7 @@
 2. **Modbus**：P5c 第一段协议层 + 第九段 ModbusBus（RtuSerialTransport + ModbusBus 实现 FlowBus，6 内存从站单测）+ **第十段接线**：bus_select.rs（全启用端口 modbus → ModbusBus，否则 AlicatBus）已用于窗口 connect_real 直连回退路径；--modbus-probe/--modbus-setpoint-check/--modbus-hold-check/--modbus-tare-check CLI 已实现（结构同 bench_check.py；ascii-only 路径有 CLI 测试）。**仍缺**：真实 Modbus 串口设备未测试（守护与直连的写入/调零/保位需当窗授权）；read_info 序列号暂放 InfoRead.control；raw_logger 未接。P5c 第十一段：alicatd main_loop 也已改用 bus_select（全部启用端口 modbus → ModbusBus）。
 3. **UI 对话框/屏**：扫描设备对话框（C3）、诊断/紧凑诊断（G16）、工作表侧栏/提示条横幅、流动中与告警态卡片（G3 后半）、网格多尺寸矩阵（G4 后半）、日志滚动条拖拽、真实桌面高 DPI 125%/150% 验证（G18：P5c 第七段已加 --ui-scale 与离屏 125%/150% 快照；真桌面未验证）、真实桌面启动闪屏验证（G14：P5c 第八段已做同窗首帧闪屏+离屏快照；不是独立置顶窗口且无参考图）、--hover-verify 与 --auto-scan/--click-scan/--show-scan/--screenshot-size/--screenshot-delay 等开发钩子。**打开 Excel 已改用 rfd 原生文件选择器（P5c 第五段，未在真实桌面点击验证）**。
 4. **主窗口细节**：状态条四态判定为简化规则；raw_serial.log/session.json/condition_summary 窗口侧未写；Windows 原生任务栏图标/单实例激活旧窗口（relaunch/taskbar_icon/win_anim/thread_guard）未移植；高 DPI。
-5. **安装器**：P5c 第六段已加 Shell Folders 注册表解析（Desktop / Programs / Common Programs，含重定向桌面；reg query 解析失败回退 env 路径，单测 3 个）；真实副作用（快捷方式/注册表/证书）实测、真实证书指纹解析、一键发布构建脚本（PyInstaller 替代）/代码签名链（P5c 第十二段已加 installer::pack_payload + setup --pack-payload 打包源目录为 payload.zip，1 集成测试；setup.exe/uninstaller.exe 的构建/嵌入与签名仍待）、--uninstall 无 --dir 查注册表、向导“立即启动”未 spawn、真实窗口外观/透明阴影未验证仍未做。
+5. **安装器**：P5c 第六段已加 Shell Folders 注册表解析（Desktop / Programs / Common Programs，含重定向桌面；reg query 解析失败回退 env 路径，单测 3 个）；真实副作用（快捷方式/注册表/证书）实测、真实证书指纹解析、代码签名/图标资源（P5c 第十二段已加 installer::pack_payload + setup --pack-payload；P5c 第十四段已加 rust/packaging/build-release.ps1 暂存脚本（debug 冒烟通过）与 rust/README.md；无签名、无 ico 嵌入、release 构建路径未实测）、--uninstall 无 --dir 查注册表、向导“立即启动”未 spawn、真实窗口外观/透明阴影未验证仍未做。
 
 ### B. 验证缺口
 6. **真机/真实桌面**：未在 invictus 真实桌面弹出 eframe 窗口（离屏 wgpu 渲染为准）；未在 ustc-mw/valentines 真机扫描或运行（需用户当窗授权）；真实串口（AlicatBus）经 daemon/直连的设备读写、setpoint/tare/gas/stream 等写操作未执行；--link-watch/--setpoint-check/--residual-check 真机未跑。
