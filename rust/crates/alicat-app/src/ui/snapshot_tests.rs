@@ -2049,3 +2049,88 @@ fn dwell_hold_window_records_summary_and_auto_steps_like_python() {
     let _ = view.state.logger.as_mut().map(|l| l.close());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn session_meta_and_raw_frames_are_written_by_the_window_like_python() {
+    // Python 3138d28 app.py _write_session_meta (session.json written before the event loop) and
+    // worker.py raw_logger=self.session.raw -> bus raw frames in raw_serial.log.
+    use crate::ui::state::{raw_bus_logger, raw_queue_of};
+    let dir = std::env::temp_dir().join(format!("alicat-ui-meta-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = plain_config();
+    let mut state = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    state.set_session_base(dir.clone());
+    let cfg_path = dir.join("cfg.json");
+    state.config_path_override = Some(cfg_path.clone());
+    // --- session.json
+    state.write_session_meta();
+    let session_dir = state.session_dir().expect("session logger opened by write_session_meta");
+    let meta_path = session_dir.join("session.json");
+    let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
+    assert_eq!(meta["app"], "AlicatFlowConsole");
+    assert_eq!(meta["version"], env!("CARGO_PKG_VERSION"));
+    let started = meta["started"].as_str().unwrap();
+    assert_eq!(started.len(), 19, "YYYY-MM-DDTHH:MM:SS: {started}");
+    assert_eq!(&started[4..5], "-"); assert_eq!(&started[10..11], "T");
+    assert!(meta["runtime"].as_str().unwrap().starts_with("rust "), "{}", meta["runtime"]);
+    assert!(meta["windows"].as_str().is_some());
+    assert_eq!(meta["config_path"].as_str().unwrap(), cfg_path.to_string_lossy());
+    assert_eq!(meta["read_only"], serde_json::json!(false));
+    assert_eq!(meta["demo"], serde_json::json!(false));
+    assert_eq!(meta["poll_interval_ms"], serde_json::json!(cfg.safety.poll_interval_ms));
+    let ports = meta["ports"].as_array().unwrap();
+    assert_eq!(ports.len(), cfg.ports.len());
+    for (p, c) in ports.iter().zip(cfg.ports.iter()) {
+        assert_eq!(p["id"], c.id); assert_eq!(p["port"], c.port); assert_eq!(p["baud"], c.baud);
+        assert_eq!(p["vid"], c.vid); assert_eq!(p["pid"], c.pid); assert_eq!(p["serial"], c.serial_number);
+    }
+    let devices = meta["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), cfg.devices.len());
+    for (d, c) in devices.iter().zip(cfg.devices.iter()) {
+        assert_eq!(d["id"], c.id); assert_eq!(d["label"], c.label); assert_eq!(d["unit_id"], c.unit_id);
+        assert_eq!(d["port_id"], c.port_id); assert_eq!(d["gas"], c.gas); assert_eq!(d["unit"], c.unit);
+        assert_eq!(d["full_scale"], serde_json::json!(c.full_scale));
+        assert_eq!(d["pipe_diameter_mm"], serde_json::json!(c.pipe_diameter_mm));
+    }
+    // --- raw_serial.log: the bus logger queues frames, the UI thread drains them into the session
+    let queue = raw_queue_of(&state);
+    let logger = raw_bus_logger(&queue);
+    logger("bus1", "TX", "A\r");
+    logger("bus1", "RX", "A 50.0 SCCM\r");
+    logger("port2", "TX", "B\r");
+    assert_eq!(queue.lock().unwrap().len(), 3, "frames wait in the queue until the UI drains them");
+    state.tick(); // drain_logs -> drain_raw_frames
+    assert!(queue.lock().unwrap().is_empty());
+    let raw = std::fs::read_to_string(session_dir.join("raw_serial.log")).unwrap();
+    let lines: Vec<&str> = raw.lines().collect();
+    assert_eq!(lines.len(), 3, "{raw}");
+    for (line, port, dirn, text) in [
+        (lines[0], "bus1", "TX", "'A\\r'"),
+        (lines[1], "bus1", "RX", "'A 50.0 SCCM\\r'"),
+        (lines[2], "port2", "TX", "'B\\r'"),
+    ] {
+        // {timestamp with ms} [{port_id}] {direction} {text!r}
+        assert!(line.len() > 24 && line.as_bytes()[10] == b'T' && line.as_bytes()[19] == b'.', "timestamp: {line}");
+        assert!(line.ends_with(&format!(" [{port}] {dirn} {text}")), "{line}");
+    }
+    // flags are taken from the live state on every write (read-only / demo)
+    state.read_only = true;
+    state.write_session_meta();
+    let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
+    assert_eq!(meta["read_only"], serde_json::json!(true));
+    // demo state reports the simulated rig (its in-memory nameplates) and demo=true
+    let mut demo = UiState::demo_from_config(cfg.clone(), "config.example.json".into(), true, false);
+    demo.set_session_base(dir.join("demo"));
+    demo.write_session_meta();
+    let ddir = demo.session_dir().unwrap();
+    let dmeta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(ddir.join("session.json")).unwrap()).unwrap();
+    assert_eq!(dmeta["demo"], serde_json::json!(true));
+    assert_eq!(dmeta["read_only"], serde_json::json!(true));
+    assert_eq!(dmeta["devices"].as_array().unwrap().len(), cfg.devices.len());
+    // the logger exists after write_session_meta even before any log line; the session dir holds the files
+    assert!(session_dir.join("session.json").exists() && session_dir.join("raw_serial.log").exists());
+    if let Some(l) = state.logger.as_mut() { l.close(); }
+    if let Some(l) = demo.logger.as_mut() { l.close(); }
+    let _ = std::fs::remove_dir_all(&dir);
+}

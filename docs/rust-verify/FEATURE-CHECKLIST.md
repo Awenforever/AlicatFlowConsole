@@ -50,7 +50,7 @@
 
 | # | 行为 | Python 参考 | 对应测试 | Rust 落点/阶段 | 状态 |
 |---|---|---|---|---|---|
-| E1 | 会话目录与 CSV/JSON（measurements/events/apply_log/condition_summary/raw_serial/session.json）、`session.running` 标记 | `session.py` | —（通过集成/真机验证） | `core::session` / P2 | 已移植（P2b SessionLogger + P4c：窗口 push_log→ui.log+events.csv、每次轮询在线设备→measurements.csv、apply/shut→apply_log.csv；会话目录 logs_dir/<stamp>-pid-seq；测试验证 events/measurements/apply_log 落盘；raw_serial.log 由总线原始日志路径覆盖，窗口侧未重复写；P5c 第三十九段：保温窗口到期写 condition_summary.csv 行（window_s 按 Python `round(…,3)` 的 float 文本，如 `30.0`）） |
+| E1 | 会话目录与 CSV/JSON（measurements/events/apply_log/condition_summary/raw_serial/session.json）、`session.running` 标记 | `session.py` | —（通过集成/真机验证） | `core::session` / P2 | 已移植（P2b SessionLogger + P4c：窗口 push_log→ui.log+events.csv、每次轮询在线设备→measurements.csv、apply/shut→apply_log.csv；会话目录 logs_dir/<stamp>-pid-seq；测试验证 events/measurements/apply_log 落盘；P5c 第三十九段：保温窗口到期写 condition_summary.csv 行（window_s 按 Python `round(…,3)` 的 float 文本，如 `30.0`）；P5c 第四十段：窗口侧 session.json（run_gui 启动时写：app/version/started/runtime/windows/config_path/read_only/demo/ports/devices/poll_interval_ms）与 raw_serial.log（直连总线 raw_bus_logger→raw_queue→drain_raw_frames→SessionLogger.raw，行格式 `{ts} [{port}] {dir} 'text'` Python repr；daemon/demo 不产原始帧）） |
 | E2 | 实验计时/平均、内存诊断、统计 | `experiment_stats.py`、`memory.py` | `test_memory` | `core::stats` / P2 | 部分（P2b：ExperimentStats 计时/持久化/summary 已移植；memory.rs 与 UI 显示在 P4） |
 | E3 | 运行日志面板：级别/过滤芯片/搜索/复制/清空/条数上限/时间戳 | `ui/log_panel.py` | 交互冒烟；`test_log_cap`、`test_log_levels` | `ui::log_panel` / P4 | 待移植 |
 | E4 | 页脚状态栏字段与守护状态四态（healthy/degraded/down/local）、安全锁、内存 | `ui/components.py`、`ui/theme.py` | 视觉基准 `status_*` | `ui` / P4 | 待移植 |

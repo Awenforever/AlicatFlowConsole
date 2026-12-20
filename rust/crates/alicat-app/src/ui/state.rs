@@ -314,6 +314,9 @@ pub struct UiState {
     pub log_search: String,
     pub log_search_open: bool,
     pending_logs: Arc<Mutex<Vec<(String, String)>>>,
+    /// Raw serial frames captured by the direct-connect bus: (port_id, direction, text). Drained
+    /// into raw_serial.log on the UI thread (port of worker.py raw_logger=self.session.raw).
+    raw_queue: Arc<Mutex<Vec<(String, String, String)>>>,
     pub snapshots: Vec<DeviceSnapshot>,
     pub connected: bool,
     pub connect_message: String,
@@ -414,6 +417,7 @@ impl UiState {
             stats: None,
             cfg, config_label, demo, read_only, engine: None,
             pending_logs: Arc::new(Mutex::new(Vec::new())),
+            raw_queue: Arc::new(Mutex::new(Vec::new())),
             snapshots, connected: false, connect_message: String::new(), connect_failed: false,
             workbook: None, workbook_path: String::new(), selected_condition: None,
             logs: Vec::new(), log_filter: LogFilter::All,
@@ -864,7 +868,52 @@ impl UiState {
         e.text.to_lowercase().contains(&q) || e.time.contains(&q) || e.level.to_lowercase().contains(&q)
     }
 
+    /// Drain the raw serial frames queued by the direct-connect bus into the session's
+    /// raw_serial.log (one line per frame: "{timestamp} [{port_id}] {dir} '{text}'", SessionLogger::raw).
+    fn drain_raw_frames(&mut self) {
+        let frames: Vec<(String, String, String)> = { let mut g = self.raw_queue.lock().unwrap_or_else(|e| e.into_inner()); std::mem::take(&mut *g) };
+        if frames.is_empty() { return; }
+        self.ensure_logger();
+        if let Some(logger) = self.logger.as_mut() {
+            for (port_id, direction, text) in frames { logger.raw(&port_id, &direction, &text); }
+        }
+    }
+
+    /// session.json next to the session logs (port of app.py _write_session_meta): what a later
+    /// reader needs to interpret the session — app/version/started, runtime, config path, the
+    /// read-only/demo flags, the configured ports and devices and the poll interval.
+    pub fn write_session_meta(&mut self) {
+        self.ensure_logger();
+        let started = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+        let config_path = self.config_path_override.clone().or_else(|| {
+            let p = PathBuf::from(&self.config_label);
+            if p.extension().map(|e| e == "json").unwrap_or(false) { Some(p) } else { None }
+        }).unwrap_or_else(alicat_core::config::config_path);
+        let ports: Vec<serde_json::Value> = self.cfg.ports.iter().map(|p| serde_json::json!({
+            "id": p.id, "port": p.port, "baud": p.baud, "vid": p.vid, "pid": p.pid, "serial": p.serial_number,
+        })).collect();
+        let devices: Vec<serde_json::Value> = self.cfg.devices.iter().map(|d| serde_json::json!({
+            "id": d.id, "label": d.label, "unit_id": d.unit_id, "port_id": d.port_id, "gas": d.gas,
+            "unit": d.unit, "full_scale": d.full_scale, "pipe_diameter_mm": d.pipe_diameter_mm,
+        })).collect();
+        let meta = serde_json::json!({
+            "app": "AlicatFlowConsole",
+            "version": env!("CARGO_PKG_VERSION"),
+            "started": started,
+            "runtime": format!("rust {} ({} {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH),
+            "windows": std::env::var("OS").unwrap_or_else(|_| std::env::consts::OS.to_string()),
+            "config_path": config_path.to_string_lossy(),
+            "read_only": self.read_only,
+            "demo": self.demo,
+            "ports": ports,
+            "devices": devices,
+            "poll_interval_ms": self.cfg.safety.poll_interval_ms,
+        });
+        if let Some(logger) = self.logger.as_mut() { logger.write_session_meta(&meta); }
+    }
+
     fn drain_logs(&mut self) {
+        self.drain_raw_frames();
         let drained: Vec<(String, String)> = { let mut g = self.pending_logs.lock().unwrap_or_else(|e| e.into_inner()); std::mem::take(&mut *g) };
         for (level, msg) in drained {
             let level = match level.to_uppercase().as_str() { "WARNING" => "WARN", other => other }.to_string();
@@ -1231,11 +1280,13 @@ impl UiState {
             self.push_log("INFO", "窗口经 alicatd 访问串口（IO 守护进程）".into());
         } else if cfg.io_daemon {
             self.push_log("WARN", "守护进程不可用：本次回退为窗口直连串口。".into());
-            let mut engine = Engine::new(cfg.clone(), alicat_core::bus_select::make_bus(cfg.clone(), self.read_only, None));
+            let bus = alicat_core::bus_select::make_bus(cfg.clone(), self.read_only, Some(raw_bus_logger(&self.raw_queue)));
+            let mut engine = Engine::new(cfg.clone(), bus);
             if self.read_only { engine.set_read_only(true); }
             self.engine = Some(EngineHandle::direct(engine));
         } else {
-            let mut engine = Engine::new(cfg.clone(), alicat_core::bus_select::make_bus(cfg.clone(), self.read_only, None));
+            let bus = alicat_core::bus_select::make_bus(cfg.clone(), self.read_only, Some(raw_bus_logger(&self.raw_queue)));
+            let mut engine = Engine::new(cfg.clone(), bus);
             if self.read_only { engine.set_read_only(true); }
             self.engine = Some(EngineHandle::direct(engine));
         }
@@ -1256,6 +1307,18 @@ impl UiState {
         format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
     }
 }
+
+/// Bus-level raw logger that queues frames for UiState::drain_raw_frames (the direct-connect
+/// path passes this to bus_select::make_bus, the counterpart of worker.py raw_logger=session.raw).
+pub fn raw_bus_logger(queue: &Arc<Mutex<Vec<(String, String, String)>>>) -> alicat_core::bus::BusLogger {
+    let q = queue.clone();
+    std::sync::Arc::new(move |port_id: &str, direction: &str, text: &str| {
+        if let Ok(mut g) = q.lock() { g.push((port_id.to_string(), direction.to_string(), text.to_string())); }
+    })
+}
+
+/// Test access to the state's raw frame queue (lets tests push frames as the bus would).
+pub fn raw_queue_of(state: &UiState) -> Arc<Mutex<Vec<(String, String, String)>>> { state.raw_queue.clone() }
 
 impl Drop for UiState {
     fn drop(&mut self) {

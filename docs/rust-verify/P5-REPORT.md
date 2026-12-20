@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）**、**P5c 第三十二段（状态条源列 chips 与保持计时）**、**P5c 第三十三段（状态条标题与健康图标着色）**、**P5c 第三十四段（只读安全药丸与只读/演示互斥）**、**P5c 第三十五段（degraded 闪烁与四态图形精确几何）**、**P5c 第三十六段（FlowGauge 观察窗表盘完整移植）**、**P5c 第三十七段（MiniGauge 全量程小表盘移植）**、**P5c 第三十八段（任务栏图标 / PE 图标资源 / VERSIONINFO / AppUserModelID）**、**P5c 第三十九段（保温窗口 → 稳态摘要 + 自动步进）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）**、**P5c 第三十二段（状态条源列 chips 与保持计时）**、**P5c 第三十三段（状态条标题与健康图标着色）**、**P5c 第三十四段（只读安全药丸与只读/演示互斥）**、**P5c 第三十五段（degraded 闪烁与四态图形精确几何）**、**P5c 第三十六段（FlowGauge 观察窗表盘完整移植）**、**P5c 第三十七段（MiniGauge 全量程小表盘移植）**、**P5c 第三十八段（任务栏图标 / PE 图标资源 / VERSIONINFO / AppUserModelID）**、**P5c 第三十九段（保温窗口 → 稳态摘要 + 自动步进）**、**P5c 第四十段（session.json + raw_serial.log 窗口侧写入）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -1162,4 +1162,48 @@ Python 语义（`main_window.py`）：
 5. `_finish_dwell` 的 “稳态摘要写入失败：{exc}” WARN 分支未移植：Rust `SessionLogger::condition_summary` 不返回 Result（写失败静默）；其余日志文案逐字一致。
 6. `fmt_general` 为手写近似 Python `format(x, "g")`（6 位有效数字）：对测试覆盖的常规范围逐字一致；极端值（如 −0.0、极大指数）可能与 CPython 表示略有出入。
 7. 本轮未碰 ustc-mw 安装（仍为上一段构建 `8507a7e1ddddc1ec`）；本段为逻辑/文件契约验证，无 UI 视觉变化，无需新快照。
+
+
+---
+
+## P5c（第四十段）：窗口侧 session.json（启动时写会话元信息）+ raw_serial.log（直连总线原始帧）
+
+### 背景与基准（Python 3138d28 app.py / session.py / worker.py / bus.py）
+
+此前窗口会话目录已有 events.csv / measurements.csv / apply_log.csv / ui.log / condition_summary.csv（第三十九段），但两样缺：**session.json**（`app.py::_write_session_meta` 在进入事件循环前写一次，说明这份会话由什么程序/配置/端口/设备/轮询间隔构成）与 **raw_serial.log 的实际内容**（`worker.py` 把 `self.session.raw` 作为 `raw_logger` 传给 `make_bus` → `AlicatBus` 为每个串口传输包一层 sink → `SerialTransport` 每发/收一帧调用 `raw_logger(direction, text)` → `session.raw(port_id, direction, text)` 写 `"{datetime.now().isoformat(timespec='milliseconds')} [{port_id}] {direction} {text!r}
+"`；demo 的 SimulatorBus 与走 alicatd 的 DaemonEngine 不产原始帧）。
+
+Python `_write_session_meta` 的字段：`app`（`"AlicatFlowConsole"`）、`version`、`started`（`datetime.now().isoformat(timespec="seconds")`）、`python`（解释器版本）、`windows`（`platform.platform()`）、`config_path`（生效配置路径）、`read_only`、`demo`、`ports`（每项 `id, port, baud, vid, pid, serial`）、`devices`（每项 `id, label, unit_id, port_id, gas, unit, full_scale, pipe_diameter_mm`）、`poll_interval_ms`。仓库内除自身测试外无读取方。
+
+### 改动
+
+- **`alicat-core/src/session.rs`**：`raw()` 的文本由 Rust `{text:?}`（双引号）改为 `py_repr(text)` —— 新增 `pub fn py_repr(s: &str) -> String`（单引号包裹，转义 `\\`、`'`、`\r`、`\n`、`\t`，其余控制字符 `\xNN`），与 Python `{text!r}` 的常规表示一致（如 `'A\r'`）。core 测试补断言：`raw` 含 `[bus1] TX 'A\r'`，`py_repr("line\nwith\ttab 'q' \\ slash")` 与 `py_repr("A 50.0 SCCM\r")` 逐字。
+- **`ui/state.rs`**：
+  - `UiState` 新增 `raw_queue: Arc<Mutex<Vec<(String, String, String)>>>`（port_id, direction, text）。新增自由函数 `raw_bus_logger(&Arc<Mutex<Vec<...>>>) -> alicat_core::bus::BusLogger`（闭包把帧压入队列；供 `connect_real` 用，与 `pending_logs` 同一模式，因为 `SessionLogger::raw` 需要 `&mut`）与测试辅助 `raw_queue_of(&UiState)`。
+  - `connect_real` 的两条直连兜底路径（`io_daemon` 回退 / 未启用守护进程）：`make_bus(cfg, read_only, Some(raw_bus_logger(&self.raw_queue)))`（原为 `None`）——直连总线的原始帧开始进入队列；daemon 路径（`DaemonEngine`）与 demo（`SimulatorBus`）保持无原始帧，同 Python。
+  - `drain_logs()` 开头调用新增的 `drain_raw_frames()`：取空队列，非空时 `ensure_logger()` 并逐帧 `logger.raw(&port_id, &direction, &text)`（由每帧 `tick` / `poll_now` / `connect` / `disconnect` 调用的 `drain_logs` 驱动，不阻塞总线线程）。
+  - 新增 `pub fn write_session_meta(&mut self)`：`ensure_logger()`（会话目录与 logger 就绪，作用同 Python MainWindow 里的 SessionLogger）；组装 JSON：`app`="AlicatFlowConsole"、`version`=env!("CARGO_PKG_VERSION")（0.4.0）、`started`=本地时间 `%Y-%m-%dT%H:%M:%S`、`runtime`="rust 0.4.0 (windows x86_64)"（替代 Python 的 `python` 字段）、`windows`=环境变量 `OS`（Windows_NT；缺失回退 `std::env::consts::OS`）、`config_path`（`config_path_override` 优先，其次 `config_label` 若为 .json，否则 `config::config_path()`）、`read_only`、`demo`（取当前 UiState）、`ports`（id/port/baud/vid/pid/serial=serial_number）、`devices`（id/label/unit_id/port_id/gas/unit/full_scale/pipe_diameter_mm）、`poll_interval_ms`（cfg.safety.poll_interval_ms）；`logger.write_session_meta(&meta)` 写 `session.json`。
+- **`alicat-app/src/main.rs`**：`run_gui` 中 `let mut view = MainView::new(state);` 之后立即 `view.state.write_session_meta();`（对应 Python `app.exec()` 前 `_write_session_meta(window, cfg)`）。
+- **`ui/snapshot_tests.rs`**：新增 `session_meta_and_raw_frames_are_written_by_the_window_like_python`。
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，224 passed**（app bin 50 = 原 49 + 1；cli tests 14、core lib 77、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、self_delete 1、wizard 2；`BAD=0`；TEMP/TMP 指向工作区内）。
+- 新测试 `session_meta_and_raw_frames_are_written_by_the_window_like_python`：
+  1. `write_session_meta()` 后 `session_dir()/session.json` 存在且可解析：`app=="AlicatFlowConsole"`、`version==env!("CARGO_PKG_VERSION")`、`started` 19 字符 `YYYY-MM-DDTHH:MM:SS`（第 4 位 `-`、第 10 位 `T`）、`runtime` 以 `rust ` 开头、`windows` 为字符串、`config_path` == override 路径、`read_only=false`、`demo=false`、`poll_interval_ms==cfg.safety.poll_interval_ms`；
+  2. `ports` 与 `cfg.ports` 等长且逐项 id/port/baud/vid/pid/serial 相等；`devices` 与 `cfg.devices` 等长且逐项 id/label/unit_id/port_id/gas/unit/full_scale/pipe_diameter_mm 相等；
+  3. 原始帧：`raw_bus_logger(&raw_queue_of(&state))` 调 3 次（`bus1 TX "A\r"`、`bus1 RX "A 50.0 SCCM\r"`、`port2 TX "B\r"`）→ 队列长度 3；`state.tick()` 后队列清空；`raw_serial.log` 恰 3 行，每行时间戳含毫秒（第 10 位 T、第 19 位 `.`）并以 ` [bus1] TX 'A\r'` / ` [bus1] RX 'A 50.0 SCCM\r'` / ` [port2] TX 'B\r'` 结尾（Python repr 风格）；
+  4. `read_only = true` 后重写：`read_only==true`；demo 状态（`demo_from_config(..., true, false)`，另一会话目录 `dir/demo`）写出的 meta：`demo==true`、`read_only==true`、`devices` 数量与配置一致（demo 铭牌是内存内的）；
+  5. `write_session_meta` 本身已使 logger 存在（无需先写日志行），会话目录含 `session.json` 与 `raw_serial.log`；关闭 logger 并清理临时目录。
+- 全量套件里 `session::tests::ui_and_apply_logs_are_written` 亦通过（`py_repr` 断言）。
+
+### 已知差异与限制（P5c 第四十段）
+
+1. **session.json 字段差异**：`runtime`（"rust 0.4.0 (windows x86_64)"）替代 Python 的 `python`（解释器版本）；`windows` 只有 `OS` 环境变量值（"Windows_NT"），不是 `platform.platform()` 的 "Windows-11-10.0.xxxxx-SP0" 风格（少系统版本细节；可用 `ver`/注册表未来补全）。其余字段名/结构同 Python。
+2. **raw_serial.log 只覆盖直连（ASCII）总线路径**：真机直连串口（`AlicatBus`/`SerialTransport`）的 TX/RX 帧经队列写入；demo（`SimulatorBus`）与 io_daemon（`DaemonEngine`，原始帧在 alicatd 一侧）不产生原始帧——与 Python 相同（Python 的 demo SimulatorBus 由 worker 以无 raw_logger 构造，daemon 客户端亦不记）。Modbus 路径：Python `make_bus` 把 raw_logger 传给 `ModbusBus` 但 `modbus_bus.py` 只保存 `self.raw_logger` 从不调用（实测 grep 仅 91/95 两行），Rust 的 `ModbusBus::new` 不接收 logger —— 两版都不产出 Modbus 原始帧。
+3. **写入时机**：帧先入 `raw_queue`（总线线程），UI 线程在下次 `drain_logs`（每帧 `tick`/每次 `poll_now`）写入文件；进程若在总线线程产帧后立刻崩溃最多丢一帧的落盘，同 Python 的逐帧 flush 语义基本等价但非同步。
+4. **`py_repr` 近似**：常规 ASCII 帧与 Python `repr` 一致（单引号 + \r\n\t\\ 转义）；若文本含单引号且无控制字符，CPython repr 会改用双引号（本实现始终单引号并转义 `'`），以及不可打印 Unicode 的 `\uXXXX` 输出未做——工业 ASCII 协议帧不受影响。
+5. **session.json 的写入时机**：仅在 GUI 启动（`run_gui`）写一次——与 Python `app.exec()` 前一次一致；CLI 模式不建会话（同 Python）。
+6. 未在真机串口上验证 raw_serial.log 的真实帧（无仪表应答/需当窗授权写操作；本轮只做了队列→落盘路径的单元/集成测试）；daemon 一侧的原始帧仍未迁。
+7. 本轮未碰 ustc-mw 安装（仍为上一段构建 8507a7e1ddddc1ec，含图标资源/版本信息）；本段无 UI 视觉变化。
 

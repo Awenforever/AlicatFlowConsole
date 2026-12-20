@@ -26,6 +26,26 @@ const SUMMARY_FIELDS: [&str; 14] = [
     "std", "setpoint_mean", "deviation_pct", "samples", "window_s",
 ];
 
+/// Python's repr() for the frame text (single-quoted, with \\r \\n \\t \\\\ and \' escapes), so the
+/// raw_serial.log lines read like the reference's "{timestamp} [{port_id}] {dir} {text!r}".
+pub fn py_repr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\r' => out.push_str("\\r"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || (c as u32) == 0x7f => { out.push_str(&format!("\\x{:02x}", c as u32)); }
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
 fn now_iso_ms() -> String {
     Local::now().format("%Y-%m-%dT%H:%M:%S%.3f").to_string()
 }
@@ -221,7 +241,7 @@ impl SessionLogger {
     pub fn raw(&mut self, port_id: &str, direction: &str, text: &str) {
         if self.closed { return; }
         self.roll_raw();
-        let line = format!("{} [{port_id}] {direction} {text:?}\n", now_iso_ms());
+        let line = format!("{} [{port_id}] {direction} {}\n", now_iso_ms(), py_repr(text));
         self.raw_bytes += line.len() as u64;
         if let Some(f) = self.raw.as_mut() { let _ = f.write_all(line.as_bytes()); let _ = f.flush(); }
     }
@@ -301,7 +321,9 @@ mod tests {
         let summary = std::fs::read_to_string(dir.join("condition_summary.csv")).unwrap();
         assert!(summary.contains("ch4_main") && summary.contains("30"));
         let raw = std::fs::read_to_string(dir.join("raw_serial.log")).unwrap();
-        assert!(raw.contains("[bus1] TX"));
+        assert!(raw.contains("[bus1] TX 'A\\r'"), "raw line uses Python repr: {raw}");
+        assert_eq!(py_repr("line\nwith\ttab 'q' \\ slash"), "'line\\nwith\\ttab \\'q\\' \\\\ slash'");
+        assert_eq!(py_repr("A 50.0 SCCM\r"), "'A 50.0 SCCM\\r'");
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -809,6 +809,8 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
         }
     }
     let mut view = ui::MainView::new(state);
+    // session.json: the session folder describes itself for a later reader (app.py _write_session_meta)
+    view.state.write_session_meta();
     view.ui_scale = if ui_scale.is_finite() && ui_scale > 0.0 { ui_scale } else { 1.0 };
     // brief startup splash before the main window content (see ui/startup_splash.py)
     view.splash_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(view.splash_total_ms));
