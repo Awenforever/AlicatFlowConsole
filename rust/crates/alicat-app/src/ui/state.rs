@@ -573,6 +573,8 @@ impl UiState {
         }
         self.workbook = Some(data);
         self.selected_condition = if first { Some(0) } else { None };
+        // Python _apply_workbook: applied_index = None, applied_history.clear()
+        self.last_apply = None;
         self.push_log("INFO", format!("已加载 {n} 条工况，{sheets} 个 sheet。"));
         self.action_note = format!("已加载 {n} 条工况");
         true
@@ -599,6 +601,8 @@ impl UiState {
         if let Some(wb) = self.workbook.as_mut() { wb.conditions = filtered; }
         self.cancel_dwell("列选择已更改");
         self.condition_applied_at = None;
+        // Python _apply_sheet_columns: applied_index = None, applied_history.clear()
+        self.last_apply = None;
         self.selected_condition = if self.conditions().is_empty() { None } else { Some(0) };
         let n = self.conditions().len();
         self.action_note = format!("已加载 {n} 条工况");
@@ -1223,6 +1227,15 @@ impl UiState {
         let (due, rest): (Vec<_>, Vec<_>) = self.control_zero_at.drain(..).partition(|(_, t)| *t <= now);
         self.control_zero_at = rest;
         for (id, _) in due { self.auto_zero_device(&id); }
+    }
+
+    /// main_window._locate_current: which row 定位当前工况 goes to — the applied condition when the
+    /// last apply succeeded (Python's applied_index), otherwise the current selection.
+    pub fn locate_current_index(&self) -> Option<usize> {
+        let n = self.conditions().len();
+        if n == 0 { return None; }
+        let applied = self.last_apply.as_ref().filter(|a| a.success).map(|a| a.index).filter(|i| *i < n);
+        applied.or_else(|| self.selected_condition.filter(|i| *i < n))
     }
 
     pub fn conditions(&self) -> &[Condition] {

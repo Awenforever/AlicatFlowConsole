@@ -1301,3 +1301,33 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. **工作簿缓存语义**：`_apply_sheet_columns` 用的是加载时缓存的工作簿（包括当时的映射结果）；Rust 的 `workbook_full` 同为加载时的快照（含 targets/source_values），后续改配置映射不会反映到其中，与 Python 相同。但 `apply_workbook_data` 会重新赋值 `workbook_full`（仅新文件导入或非交互加载时）。
 6. **其他表头按钮**：Python 表头还有 `link_btn`（“链接 Excel”，可勾选 → 源联动）与 `locate_btn`（“定位当前工况”）；Rust 表头图标中的 Link/Target/Gear 仍只是装饰，仅 Eye（显示列）本轮接入。`Action::Reload` 由原来的非交互重载改为对话框（与 Python `reload_excel` 一致）；启动自动加载与 CLI `--excel` 路径仍为非交互 `load_workbook`（同 Python `_load_pending_excel`）。
 7. 对话框关闭途径：红点、取消、Escape、应用；点击遮罩不关闭（与其它 Rust 对话框一致）。无独立自动化真实桌面点击测试：交互由 `import_dialog` 状态机单测 + `apply_import_outcome` 集成测试覆盖，渲染由 `dialog_only` 快照覆盖。本轮未碰 ustc-mw 安装（仍为 `936702bc55f14c97` = HEAD `b255359` 构建）；本轮新增代码尚未重建/部署。
+
+---
+
+## P5c（第四十三段）：定位当前工况（_locate_current）与 applied 标记的生命周期
+
+### 背景与基准（Python 3138d28 main_window._locate_current / on_apply_finished / _apply_workbook / _apply_sheet_columns）
+
+- `_locate_current`：无工况直接返回；`index = self.applied_index`，若为 None 或越界则取 `self.current_index`，再越界返回；取 `_condition_rows[index]` 对应的表格行；`self.table.scrollToItem(item, QAbstractItemView.PositionAtCenter)`（纵向把该行滚到视口中央，受上下界钳制），随后恢复水平滚动条原值（不改横向滚动）；若 `index != current_index` 则 `select_index(index)` 把选择与当前工况移到该行，否则只保证该行处于选中。
+- `applied_index`：仅在应用成功且目标索引非 None 时设为 `target_index`（`on_apply_finished`）；在 `_apply_workbook`（加载/导入工作簿）、`_apply_sheet_columns`（改列选择）、手动设定成功（`on_manual_finished ok`）时置 None 并清 `applied_history`。
+- 表头按钮 `locate_btn = _quiet_tool("locateButton", "locate", "定位当前工况")` → `_locate_current`。Rust 工况表表头第三个图标（Target）此前仅装饰。
+- 同一表头的 `link_btn`（“链接 Excel” → `toggle_source_link`）是**双向实时同步**：QFileSystemWatcher 监视源工作簿、`_on_source_file_changed` 重读、`_sync_pending_to_source` 经 openpyxl 写回源 Excel（`_backup_source` 写前备份保留最近 10 份、`_source_is_locked` 检测 `~$` 锁文件、`_apply_source_cell_edits` 等）。Rust 既没有 xlsx 写回器也没有可编辑单元格，本段**未移植**（见限制 1）。
+
+### 改动
+
+- **ui/state.rs**：新增 `pub fn locate_current_index(&self) -> Option<usize>`（无工况 → None；最近一次成功的 `last_apply` 索引有效 → 它；否则 `selected_condition` 有效 → 它；否则 None）。`apply_workbook_data` 与 `apply_sheet_columns` 在重置处新增 `self.last_apply = None;`（对应 Python `applied_index = None` + `applied_history.clear()`；此前重载或改列后“上次下发”/已应用标记会残留）。
+- **ui/main_view.rs**：`Action` 新增 `LocateCurrent`；`paint_workbook` 第三个表头图标（`Icon::Target`）加悬停提示“定位当前工况”、手型光标、点击推 `Action::LocateCurrent`（对应 Python `locate_btn`）；`handle_action` → `self.locate_current()`；新增 `pub(crate) fn locate_current(&mut self)`：`index = state.locate_current_index()`；用 `last_layout.workbook` 计算表体口径高度（panel.top+50 为 body 顶、表头区 6+28+6、rows_bottom = panel.bottom−20；首帧前回退 11 行 `11×27.85`）；`scroll_table_y = ((index+0.5)·ROW_H − visible_h/2).clamp(0, (n·ROW_H − visible_h).max(0))`（等效 PositionAtCenter，含首尾钳制）；不动 `scroll_table_x`；`selected_condition = Some(index)`。`#[cfg(test)]` 钩子 `locate_current_index_for_test`、`table_scroll_for_test`、`set_table_scroll_for_test`。
+- **ui/snapshot_tests.rs**：新增 `locate_current_centres_the_applied_condition_and_selects_it`。
+
+### 验证
+
+- `cargo test --workspace` → rc=0，**238 passed**（app bin 60 = 原 59 + 1；cli tests 14、core lib 81、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、self_delete 1、wizard 2；BAD=0）。
+- 新测试 `locate_current_centres_the_applied_condition_and_selects_it`：空状态 `locate_current_index() == None`；加载 318 条、无 applied、选中第 0 行（先置 `scroll_table_y = 999`）→ locate 后选中 0、`scroll_table_y == 0`（顶部钳制）；选中第 40 行、横向滚动 123 → locate 后选中 40、`scroll_table_y ≈ (40+0.5)·27.85 − 11·27.85/2`、`scroll_table_x` 仍 123（横向保持）；成功 applied=200 而选中为 40 → locate 跳到 200（选中变 200）并居中（applied 优先于 current）；applied `success=false` → 忽略，定位当前选中 5；选中 317 → 滚动钳制在 `318·27.85 − 11·27.85`（末行贴底）；`_apply_sheet_columns` 后 `last_apply == None`、选中回 0；`load_workbook` 后 `last_apply == None`。
+
+### 已知差异与限制（P5c 第四十三段）
+
+1. **源联动（Link 按钮 / `toggle_source_link`）未移植**：表头 Link 图标仍只是装饰。Python 的链接是“双向实时同步”（QFileSystemWatcher 监视源工作簿、文件变化重读、单元格编辑经 openpyxl 写回源 Excel、写前备份保留 10 份、`~$` 锁文件检测等）；Rust 没有 xlsx 写回实现、也没有表格单元格编辑，因此该功能整体仍未迁（独立大段）。Gear 图标亦仍为装饰。
+2. `applied_index` 以 `last_apply`（`success == true`）近似：Python 还在手动设定成功（`on_manual_finished`）时清 applied_index，Rust 没有手动设定流程，故无此清除点；Python 的 `applied_history` 集合（下一工况/状态文字用）在 Rust 未单独维护，只有 `last_apply`。
+3. PositionAtCenter 的行高/几何用 Rust 表格既有常量（ROW_H=27.85、表头区 6+28+6、底部 20），首帧前回退 11 行；Python 由 Qt 自行滚到可视中央，像素可能相差不足半行。
+4. Python `_locate_current` 在 `index != current_index` 时调用 `select_index(index)`（还会刷新详情/进度/动作按钮）；Rust 只把 `selected_condition` 设为该索引（其余界面由状态派生刷新），`last_apply` 对应的已应用显示沿用原有渲染。
+5. 本段为逻辑验证（无新视觉快照）；随后本轮的部署段把 HEAD 新构建升级到 ustc-mw（见 REAL-ACCEPTANCE `7.10 / P6-CUTOVER `7）。

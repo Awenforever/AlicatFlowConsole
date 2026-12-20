@@ -2434,3 +2434,75 @@ fn show_columns_button_reopens_the_preview_for_the_loaded_workbook() {
     assert!(view.dialog == crate::ui::Dialog::None && !view.import.is_open());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn locate_current_centres_the_applied_condition_and_selects_it() {
+    // main_window._locate_current: applied_index (last successful apply) first, else current_index;
+    // scrollToItem(PositionAtCenter) vertically, the horizontal scrollbar value is kept, and the
+    // selection moves to the located row.
+    use crate::ui::state::LastApply;
+    const ROW_H: f32 = 27.85;
+    let dir = std::env::temp_dir().join(format!("alicat-ui-locate-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = demo_config();
+    let wt_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).unwrap().to_path_buf();
+    let wb_path = wt_root.join("data").join("实验工况表.xlsx").to_string_lossy().to_string();
+    // an empty state has nothing to locate
+    let empty = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    assert_eq!(empty.locate_current_index(), None);
+    let mut state = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    state.set_session_base(dir.join("s1"));
+    state.config_path_override = Some(dir.join("config.json"));
+    state.stats_path = dir.join("stats.json");
+    let mut view = MainView::new(state);
+    assert!(view.state.load_workbook(&wb_path));
+    assert_eq!(view.state.conditions().len(), 318);
+    // no applied condition -> the selected row is located; row 0 stays at the top
+    view.state.selected_condition = Some(0);
+    view.state.last_apply = None;
+    view.set_table_scroll_for_test(0.0, 999.0);
+    view.locate_current();
+    assert_eq!(view.locate_current_index_for_test(), Some(0));
+    assert_eq!(view.table_scroll_for_test().1, 0.0);
+    // selected row 40 is centred (11 visible rows before the first paint: (40+0.5)*ROW_H - 11*ROW_H/2)
+    view.state.selected_condition = Some(40);
+    view.set_table_scroll_for_test(123.0, 0.0);
+    view.locate_current();
+    assert_eq!(view.state.selected_condition, Some(40));
+    let expect = |i: usize| -> f32 { let max = (318.0 * ROW_H - 11.0 * ROW_H).max(0.0); ((i as f32 + 0.5) * ROW_H - 11.0 * ROW_H / 2.0).clamp(0.0, max) };
+    let y40 = view.table_scroll_for_test().1;
+    assert!((y40 - expect(40)).abs() < 0.01, "{y40} vs {}", expect(40));
+    assert_eq!(view.table_scroll_for_test().0, 123.0, "horizontal scroll kept");
+    // a successful apply of another row wins over the selection: locate jumps to the applied row
+    let ok = LastApply { index: 200, duration_ms: 8.0, skew_ms: None, success: true };
+    view.state.last_apply = Some(ok.clone());
+    view.locate_current();
+    assert_eq!(view.state.selected_condition, Some(200), "locate selects the applied condition");
+    assert!((view.table_scroll_for_test().1 - expect(200)).abs() < 0.01);
+    // a failed apply is not applied: the current selection is located instead
+    view.state.selected_condition = Some(5);
+    view.state.last_apply = Some(LastApply { success: false, ..ok.clone() });
+    view.locate_current();
+    assert_eq!(view.state.selected_condition, Some(5));
+    assert!((view.table_scroll_for_test().1 - expect(5)).abs() < 0.01);
+    // near the end the scroll clamps so the last row stays visible at the bottom
+    view.state.last_apply = None;
+    view.state.selected_condition = Some(317);
+    view.locate_current();
+    let max_scroll = 318.0 * ROW_H - 11.0 * ROW_H;
+    let ys = view.table_scroll_for_test().1;
+    assert!((ys - max_scroll).abs() < 0.01, "{ys} clamp {max_scroll}");
+    // the applied mark is cleared when the workbook is reloaded or the column choice is re-applied
+    view.state.last_apply = Some(LastApply { index: 317, ..ok.clone() });
+    view.reopen_import_preview();
+    view.import.set_all(true);
+    let sel = view.import.selected_columns();
+    view.apply_import_outcome(crate::ui::import_dialog::ImportOutcome::Apply(sel));
+    assert!(view.state.last_apply.is_none(), "_apply_sheet_columns clears the applied mark");
+    assert_eq!(view.state.selected_condition, Some(0));
+    view.state.last_apply = Some(LastApply { index: 10, ..ok });
+    assert!(view.state.load_workbook(&wb_path));
+    assert!(view.state.last_apply.is_none(), "_apply_workbook clears the applied mark");
+    let _ = std::fs::remove_dir_all(&dir);
+}

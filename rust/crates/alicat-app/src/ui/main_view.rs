@@ -12,7 +12,7 @@ use serde_json::Value;
 const STRIP_EXTRA_H: f32 = 24.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Action { OpenExcel, Reload, ShowColumns, Scan, Settings, Diagnostics, ToggleDemo, ToggleReadOnly, Help, About, PrevCondition, NextCondition, Apply, AutoStep, ShutAll, ClearLogs, CopyLogs, LogFilter(LogFilter), SelectCondition(usize), ToggleGrid, OpenDevice(usize), CycleFilter(usize), ToggleLogSearch }
+enum Action { OpenExcel, Reload, ShowColumns, LocateCurrent, Scan, Settings, Diagnostics, ToggleDemo, ToggleReadOnly, Help, About, PrevCondition, NextCondition, Apply, AutoStep, ShutAll, ClearLogs, CopyLogs, LogFilter(LogFilter), SelectCondition(usize), ToggleGrid, OpenDevice(usize), CycleFilter(usize), ToggleLogSearch }
 
 pub struct MainView {
     pub state: UiState,
@@ -737,6 +737,7 @@ impl MainView {
         match action {
             Action::OpenExcel => self.pick_excel(),
             Action::ShowColumns => self.reopen_import_preview(),
+            Action::LocateCurrent => self.locate_current(),
             Action::Reload => {
                 // Python reload_excel: cfg.excel.path -> load_excel(path, interactive=True); empty -> choose_excel()
                 let path = self.state.cfg.excel.path.clone();
@@ -783,6 +784,35 @@ impl MainView {
                 self.scroll_cards = 0.0;
             }
         }
+    }
+
+    /// _locate_current (表头 Target 图标“定位当前工况”): bring the applied condition (or the selected
+    /// one when nothing was applied) to the vertical centre of the table and make it the selected
+    /// row; the horizontal scroll position is left alone, as Python keeps the h-scrollbar value.
+    #[cfg(test)]
+    pub(crate) fn locate_current_index_for_test(&self) -> Option<usize> { self.state.locate_current_index() }
+    #[cfg(test)]
+    pub(crate) fn table_scroll_for_test(&self) -> (f32, f32) { (self.scroll_table_x, self.scroll_table_y) }
+    #[cfg(test)]
+    pub(crate) fn set_table_scroll_for_test(&mut self, x: f32, y: f32) { self.scroll_table_x = x; self.scroll_table_y = y; }
+
+    pub(crate) fn locate_current(&mut self) {
+        let Some(index) = self.state.locate_current_index() else { return; };
+        const ROW_H: f32 = 27.85;
+        // visible rows of the table body: workbook panel top+50 = body top, header_y = +6, header 28,
+        // rows_top = +6 more, rows_bottom = panel bottom - 10 - 10; fall back to ~11 rows before the
+        // first paint has recorded the layout
+        let panel = self.last_layout.workbook;
+        let visible_h = if panel.height() > 140.0 {
+            let rows_top = panel.top() + 50.0 + 6.0 + 28.0 + 6.0;
+            let rows_bottom = panel.bottom() - 20.0;
+            (rows_bottom - rows_top).max(ROW_H)
+        } else { 11.0 * ROW_H };
+        let total = self.state.conditions().len() as f32 * ROW_H;
+        let max_scroll = (total - visible_h).max(0.0);
+        let centre = (index as f32 + 0.5) * ROW_H - visible_h / 2.0;
+        self.scroll_table_y = centre.clamp(0.0, max_scroll);
+        self.state.selected_condition = Some(index);
     }
 
     fn scroll_table_to(&mut self, index: usize) {
@@ -1062,6 +1092,11 @@ impl MainView {
                 let resp = resp.on_hover_text("显示列");
                 if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
                 if resp.clicked() { actions.push(Action::ShowColumns); }
+            } else if i == 2 {
+                // Python locate_btn (target, tooltip 定位当前工况) -> _locate_current
+                let resp = resp.on_hover_text("定位当前工况");
+                if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                if resp.clicked() { actions.push(Action::LocateCurrent); }
             }
         }
         widgets::text(&p, pos2(ix - 12.0, cy), Align2::RIGHT_CENTER, &progress, pf, MUTED);
