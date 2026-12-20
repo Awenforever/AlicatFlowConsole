@@ -1,6 +1,6 @@
-# ustc-mw 真机验收记录（2026-12-20）
+# ustc-mw 真机验收与 P6 切换记录（2026-12-20 / 2026-12-21）
 
-> 授权：用户 2026-12-20 当窗消息「授权在USTC wmw上做真机验收，可以真实安装/卸载/升级/写入/执行，但禁止通气。」
+> 授权：用户 2026-12-20 当窗消息「授权在USTC wmw上做真机验收，可以真实安装/卸载/升级/写入/执行，但禁止通气。」；2026-12-21 00:55 用户进一步消息「1、2、3都授权，并且ustc-wmw已解锁，1等到后面我去办公室了在做，目前不在。」（1=仪表级验收：等用户在办公室现场做；2=真桌面屏幕级目视与交互验收；3=旧 Python 部署的实际切换）。
 > 范围：仅对 ustc-mw 上的新安装包与只读 CLI 探测；**未对仪表执行任何将开启阀门的写入**（无 setpoint、无 apply、无 shut/tare/gas 写）；未启动 GUI 进程。
 > 证据文件：`docs/rust-verify/real-acceptance/`（从 ustc-mw `C:\AlicatRig\_rust-accept\out\` 原样取回）。
 
@@ -58,3 +58,78 @@
 ## 6. 复测记录（只读）
 
 - 2026-12-20 16:59：已安装 0.4.0 `--probe-hardware --read-only --config C:\AlicatRig\config-ustc-wmw-20261216.json --samples 2` → rc=1，`online 0/2`，air_e/ch4_b 各 2 次 0.45s 超时（仪表仍未上电/未接）。未写入、未通气。
+
+
+## 7. 真桌面完整验收 + P6 切换执行（2026-12-21 01:07–02:37）
+
+### 7.1 前提与最终构建
+
+- 01:07、01:11 两次用会话 1 任务抓屏仍为 Windows 锁屏（drive-and-shot `locked=true`、`LogonUI` 在运行；截图为锁屏时钟）——用户此前解锁后桌面闲置自动再锁。01:18 用 `ask_user_question` 请用户重新解锁并保持唤醒，用户确认；01:19 复核 `locked=false`、`LogonUI=0`。
+- 最终构建 = HEAD `11fc28d` + 本节 `7.4 的 3 项桌面验收修复（未打新 tag，版本仍 0.4.0）：`AlicatFlowConsole.exe` 38,013,440 B sha256[0:16] `7cafa1943223cae8`（PE subsystem=2 GUI）；`setup.exe` 31,961,088 B `119e9b6793cae744`；`payload.zip` 36,297,513 B `eb5c0a73b62d5e65`；`AlicatFlowConsole-uninstall.exe` 31,557,632 B `eb49159f20ff5ec5`。
+- 方法：沿用 `windows-real-desktop-control` 技能：payload 经 `session1-run.ps1`（InteractiveToken 计划任务）投递到 ustc-mw 会话 1（payload 自报 `session=1 interactive=True user=wmw`，`logonui=0`）；窗口由 EnumWindows 按进程号定位、`SetForegroundWindow` 置前、`SetWindowPos` 移到屏幕 (100,50) 使 1400×860 整窗（含底部状态条）位于任务栏之上；每步用 `CopyFromScreen` 抓**真实屏幕像素**（窗口区域 1400×860）；点击用 `SetCursorPos` + `mouse_event`（真实输入），Esc 用 `keybd_event`。每次操作后记录前台窗口标题。
+
+### 7.2 真桌面交互验收（最终构建；证据 docs/rust-verify/real-acceptance/desktop/）
+
+**Pass d3 —— `--demo --config <config.example.json 副本> --excel <旧部署 data/实验工况表.xlsx 副本>`**（30 次截图，日志 `gui-accept-d3-demo.log`）
+
+| 真实操作 | 结果（屏幕像素证据） |
+|---|---|
+| 启动、激活 | 窗口 `AlicatFlowConsole` 1400×860 `responding=True`；前台=AlicatFlowConsole；**无黑色控制台窗口**；演示模式 4/4 在线、表格 1/318 工况与 13 行可见、日志 6 条、状态条 “101.325kPa / 稀释剂 N2 3:1 (富甲烷) … 轮询: 200 ms” 全部正常。截图 `demo-initial.png` |
+| 悬停设备卡 (1000,250) | 指针分 12 步移到卡片上并停留 0.9 s（真实光标移动）；该步截帧与 initial 的像素差异仅出现在日志区滚动条/过滤计数与状态条内存数字等时间驱动区域（4 483 px），卡片本身未见悬停变色——与已知差距“悬停态未移植/未验证”一致，不宣称悬停视觉通过。截图 `demo-hover-card.png` |
+| 点击 只读模式 (676,57) | 按钮变为激活高亮（与“演示模式”同款蓝底），日志新增条目；再点一次恢复非高亮。截图 `demo-readonly-on.png` / `demo-readonly-off.png` |
+| 点击 网格/列表切换 (1352,116) | 右侧换成 4 张表盘卡片（CH4 500 SCCM、C2H4 500、N2 250、CH4 2000 SCCM co-flow，各带 0.000 读数与 24.0°C/101.3kPa），右上图标换为列表图标；再点一次回列表。截图 `demo-grid.png` / `demo-list.png` |
+| 点击 全局设置 (398,57) → Esc | 打开“全局设置”对话框（设备与数据源 4 台、串口/Excel/安全/显示/运行 标签、bus1、系统检测串口 COM1/COM3 Prolific/COM4 FTDI）；Esc 关闭回到主界面。截图 `demo-settings-open.png` |
+| 点击 帮助 (805,57) → Esc | 帮助对话框打开、Esc 关闭。截图 `demo-help-open.png` |
+| 点击 关于 (867,57) → Esc | 关于对话框（Alicat Manifold Vision 版本 v0.4.0 · Rust 纯原生重写（egui/eframe）…）打开、Esc 关闭。截图 `demo-about-open.png` |
+| 点击 诊断 (474,57) → Esc | 诊断对话框：“诊断结果 · 共 0 项 / 未发现需要处理的问题”，错误 0 / 警告 0 / 提示 0 —— **不再误报“还没有加载 Excel 工况表”**（`7.4-2）；Esc 关闭。截图 `demo-diagnostics-open.png` |
+| 点击 扫描设备 (310,57) → Esc | 扫描对话框：“扫描完成：1 个串口，发现 4 台 Alicat”，表列 A/CH4、B/C2H4、C/N2、D/CH4（DEMO 演示设备，演示模式标签），按钮 重新扫描/应用连接；Esc 关闭。截图 `demo-scan-open.png` |
+| 点击窗口红点 (24,17) | 进程优雅退出 `closed gracefully=True`；退出后残留进程 0；计划任务已注销 |
+
+**Pass d4 —— 同 demo，补充操作**（日志 `gui-accept-d4-demo.log`）
+
+| 真实操作 | 结果 |
+|---|---|
+| 点击 下一工况 (955,790) | 选中行由第 1 行移到第 2 行（表格高亮行与右侧卡片对应变化，像素差异可见）。截图 `demo-next-condition.png` |
+| 点击 重新加载 (181,57) | 重新加载工作簿（日志新增“已加载 318 条工况，6 个 sheet。”，条目 13 条 → 14 条）。截图 `demo-reload.png` |
+| 点击 打开 Excel (76,57) | 打开 **rfd 原生 Windows 文件选择对话框**，标题“选择 Excel 工况表”（与 app 同进程 pid 80732，前台窗口=该对话框），文件类型过滤 “Excel 工况表 (*.xlsx;*.xlsm;…)”，默认目录 staging；按 **Esc** 后对话框关闭，前台窗口回到 AlicatFlowConsole，主界面恢复。截图仅记录日志（原生对话框画面含操作员个人目录信息，不入库） |
+| 点击红点关闭 | 优雅退出；进程 0 |
+
+**Pass n2 —— 正常模式（已安装 exe 无参数，生产配置）**（日志 `gui-accept-n2-normal.log`）
+
+- 启动后读取 `C:\ProgramData\AlicatFlowConsole\config.json`（已导入的旧 Python fix2 生产配置）；应用自动拉起守护进程：`AlicatFlowConsole.exe --daemon --daemon-port 8766 --config C:\ProgramData\AlicatFlowConsole\config.json`（pid 49216；应用 pid 82204）。
+- 窗口 1400×860 `responding=True`、无控制台窗口；界面：“MFC 设备监控 未连接” + 过滤行 + **两张来自生产配置的离线卡片**：`He · Unit A · A · COM3`（离线 / 等待数据 / slpm）与 `CH4 · Unit B · B · COM4`（离线 / 等待数据 / sccm）；左侧“尚未导入 Excel”空态；日志 0 条（上次会话已优雅关闭，无 session.running 残留告警）；状态条“尚未加载工况 … 轮询: 200 ms”。截图 `normal-initial-offline.png`。
+- 单实例：再启动一个同名实例（pid 66676）→ 约 1 s 内自行退出，**退出码 2**；标题 `AlicatFlowConsole` 的可见窗口仍为 1 个。
+- 点击红点关闭 → 优雅退出 `closed gracefully=True`；守护进程按设计继续运行（剩余 1 个进程）；验收完成后手工 `Stop-Process` 停掉该守护进程（pid 49216），进程 0。
+- 未点击“扫描设备/应用连接”，未打开串口：仪表仍无应答（2026-12-20 16:0x 只读探测 0/2），串口级/仪表级验收留待用户在办公室现场上电后补做；全程未通气、未对仪表写入。
+
+### 7.3 P6 切换执行（ustc-mw，2026-12-21 01:09 / 01:36 / 02:35 三次升级中的最终状态）
+
+1. **升级到最终构建**：`setup.exe --silent --scope machine` rc=0（steps payload, data-pointer, desktop-shortcut, start-menu-shortcut, certificate, registry；warnings=[]）→ `C:\Program Files\Alicat Manifold Vision\AlicatFlowConsole.exe` sha `7cafa1943223cae8`（mtime 2026-12-21 02:35:15），`AlicatFlowConsole-uninstall.exe` sha `eb49159f20ff5ec5`。
+2. **备份（长期保留）**：`C:\AlicatRig\_rust-backup-20261221\`：`programdata-config-before-switch.json`（切换前 Rust 默认配置，sha 前缀 f2b424bc007c1a68）、`install-before-switch.json`（切换前安装记录）、`python-config-fix2.json`（旧 Python fix2 配置副本，sha 72e2ccbb2a8442d1）。
+3. **生产配置沿用**：把旧 Python 部署 `C:\AlicatRig\AlicatFlowConsole-20261217-fix2\AlicatFlowConsole\AlicatFlowConsole-data\config.json` 原样复制为 `C:\ProgramData\AlicatFlowConsole\config.json`（sha 72e2ccbb2a8442d1 一致，6222 B；schema 1；ports bus1→COM3 19200 ascii、port2→COM4 19200 ascii；启用 scan_a（A，He，SLPM）、scan_b（B，CH4，SCCM），full_scale=0；其余 4 台占位设备 disabled；io_daemon=true）。用已安装 exe 不带 `--config` 运行 `--port-report --port-report-json` rc=0：COM3/COM4 present、open_ok=true、verdict 端口可打开 → 确认默认数据目录读到生产配置。
+4. **入口**：
+   - 主入口：公共桌面 `Alicat Manifold Vision.lnk` → `C:\Program Files\Alicat Manifold Vision\AlicatFlowConsole.exe`（安装器创建）；开始菜单 → Alicat Manifold Vision → Alicat Manifold Vision（同 target；同目录另有“卸载 Alicat Manifold Vision”）。
+   - 新增 `C:\AlicatRig\启动 Alicat Manifold Vision.lnk` → Rust exe（WorkingDirectory=安装目录）。
+   - 回滚入口：`C:\AlicatRig\回滚 启动 Python 20261217-fix2.lnk` → `C:\AlicatRig\AlicatFlowConsole-20261217-fix2\AlicatFlowConsole\AlicatFlowConsole.exe`（旧 exe sha 前缀 6516020F5E2EF171，文件未动）。
+   - 操作员说明：`C:\AlicatRig\SWITCH-RUST-20261221.md`（入口、配置、备份、回滚步骤、已知状态）。
+   - 旧 Python 部署目录（fix2 及更早的 `AlicatFlowConsole\` 等）与旧数据目录**未修改**；此前旧部署没有桌面/开始菜单快捷方式（直接运行 exe），本次未删除任何旧文件。`C:\Users\...\AlicatRig\*.lnk` 两个新快捷方式文件名在首轮因 stdin 编码出现乱码，已用 base64 UTF-8 重建并核对目标路径。
+5. **回滚**：关闭 Rust 窗口；任务管理器结束 `AlicatFlowConsole.exe` 进程（含 `--daemon`）；双击 `回滚 启动 Python 20261217-fix2.lnk`（旧配置/数据未动，无需恢复）。卸载 Rust：开始菜单“卸载 Alicat Manifold Vision”（默认保留数据目录 `C:\ProgramData\AlicatFlowConsole`）。备份在 `C:\AlicatRig\_rust-backup-20261221\`。
+6. 临时 staging `C:\AlicatRig\_rust-accept`（安装包副本、gui 脚本、截图、日志、配置副本）在记账后删除；证据已取回本仓库。
+
+### 7.4 真桌面验收中发现并修复的缺陷（均含回归测试，commit 见下）
+
+1. **GUI 启动伴随黑色控制台窗口**：release 构建未设 windows subsystem → 以 `Start-Process` 启动时除主窗口外另有标题为 exe 路径的黑色控制台窗（993×519，抢占前台），首次验收时真实鼠标点击全部落在该控制台窗口上（`Find-AppWindow` 找到的第一个窗口）。修复：`alicat-app/src/main.rs`、`alicat-setup/src/bin/setup.rs`、`uninstaller.rs` 加 `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`（debug 保留控制台便于 `cargo run`/测试；GUI 子系统进程在 stdout 被重定向时仍能输出，CLI 模式/脚本捕获不受影响）。关联修复 `rust/packaging/build-release.ps1`：GUI 子系统 `setup.exe --pack-payload` 用 `&` 调用不等待且 `$LASTEXITCODE` 为空 → 改用 `ProcessStartInfo`（UseShellExecute=false）+ WaitForExit + ExitCode（同时避开 Windows PowerShell 5.1 在环境含 NO_PROXY/no_proxy 重复键时 Start-Process 的 “Item has already been added” 报错）。PE 头复核：dist 中三轮二进制 subsystem 均为 2（GUI）；真桌面复测无控制台窗口（`7.2）。
+2. **加载工作簿后诊断仍报“还没有加载 Excel 工况表”**：Rust `UiState::load_workbook` 只写 `workbook_path`，未像 Python `_apply_workbook` 那样更新 `cfg.excel.path` 与 `cfg.excel.header_signature`；诊断规则 `diagnostics::analyze`（`cfg.excel.path.trim().is_empty()`）与设置页“工作簿路径”读的是后者。修复：load_workbook 成功时写入两者（失败不改原值）。回归测试 `load_workbook_updates_cfg_excel_path_like_python_and_clears_the_diagnostics_hint`；真桌面 d3-13 诊断对话框显示“共 0 项”。
+3. **未连接时只显示“尚未扫描设备”占位符（不列出已配置设备）**：非 demo 启动、配置含启用设备但尚未连接时，`scanned = demo || connected` 为假 → 右侧显示虚线占位“尚未扫描设备”，与 Python 立即列出已配置设备离线卡片（离线 / 等待数据 + 过滤行）不一致。修复：`scanned = !state.snapshots.is_empty()`（`UiState::new` 已为启用设备生成 offline_snapshot，与 Python `_enabled_devices()` 一致）；并新增 `UiState::device_summary_label()`（移植 `_update_connection_pill`：未连接或总数为 0 → “未连接”，否则 “{online}/{total} 在线”）用于面板右上摘要。回归测试 `snapshot_main_disconnected_shows_configured_devices`（断言“未连接”、4 个离线 snapshot）与新快照 `docs/rust-verify/ui/main_disconnected.png`；真桌面 n2-01 显示 He/CH4 两张离线卡片。
+4. **非缺陷说明**：以生产配置（含 4 台停用的重复 Unit ID 占位设备）运行 `--demo` 时模拟器报“模拟器启动失败：模拟设备的 Unit ID 必须唯一”并 0/2 在线——与 Python `SimulatorBus(cfg.devices)` 行为一致（本地用参考 venv 实测：追加一个停用的重复 Unit 设备 → `ValueError 模拟设备的 Unit ID 必须唯一`）。demo 应使用 `config.example.json`（4 个唯一 Unit）。
+
+### 7.5 验证
+
+- `cargo test --workspace` → **rc=0，214 passed**（app bin 42 = 原 40 + 2 个新回归测试；cli tests 14、core lib 75、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、self_delete 1、wizard 2）。
+- 环境说明：本轮新会话中 `tools.pwsh` 启动的原生子进程对工作区外（`%TEMP%`、`~/.dsh`）写入报 `PermissionDenied (os error 5)`（PowerShell/cmd 自身可写；用最小 Rust 探针复现；工作区内可写），6 个既有测试因使用 `std::env::temp_dir()` 建临时目录而失败。将 `TEMP`/`TMP` 指向工作区内 `rust\.scratch\tmp` 后全量通过（214/214）。属会话沙箱环境限制，非代码缺陷（同一代码前一轮 212/212）。测试后 `rust\.scratch` 已清理。
+- 真桌面证据：`docs/rust-verify/real-acceptance/desktop/` 15 张真实屏幕抓取 PNG（1400×860 窗口区域）+ 3 份 payload 日志（`gui-accept-d3-demo.log`、`gui-accept-d4-demo.log`、`gui-accept-n2-normal.log`）。全屏桌面截图（含其他个人窗口）与原生文件对话框截图未入库（隐私）。
+
+### 7.6 仍未完成
+
+- **仪表级只读/写入验收**：用户明确“1 等到后面我去办公室了在做，目前不在”——待办公室现场给仪表上电、接在 COM3/COM4 后重跑 `--probe-hardware --read-only`、`--scan` 等；任何通气类写入仍禁止。
+- 其余 UI 细节（FlowGauge 观察窗口放大/粒子流/渐变弧、悬停/告警态多尺寸矩阵、`_headline_tone`/`_daemon_status` 位图、任务栏图标等）；Authenticode 代码签名与 ico PE 资源嵌入。

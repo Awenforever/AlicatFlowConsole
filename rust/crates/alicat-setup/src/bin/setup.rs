@@ -1,6 +1,10 @@
 //! Alicat Manifold Vision setup.exe (Rust rewrite): silent install + JSON report.
 //! The egui wizard window is the next P5 step; without --silent the CLI reports rc 2.
 
+// Windowed release build: the installer wizard must not open a console window next to it.
+// Redirected stdout still works for the silent CLI and the JSON report is also written to --output.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use alicat_setup::installer::{self, DryRun, InstallPlan, RealEffects, Scope, ScopeKind, SideEffects, UninstallPlan};
 use clap::Parser;
 use std::path::PathBuf;

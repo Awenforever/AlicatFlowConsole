@@ -1,7 +1,7 @@
 # P6 切换收口手册（草稿 · 待用户授权执行）
 
 > 读者：项目维护者 / 操作员。用途：把 Rust 版 Alicat Manifold Vision 从 "功能基本齐备、离屏已验证" 推进到 "可替换旧 Python 部署"。
-> 状态（2026-12-20 更新）：用户已当窗授权在 **ustc-mw** 做真机验收（真实安装/卸载/升级/写入/执行，**禁止通气**）。已完成：真实安装（user/machine 作用域）、升级、卸载与修复后的自删除复测；只读 CLI 探测（串口可开、仪表当前无应答，Rust 与旧 Python 同结果）。详见 [REAL-ACCEPTANCE.md](REAL-ACCEPTANCE.md)。真实桌面 GUI（部分）：2026-12-20 16:47 在 ustc-mw 会话 1 用 InteractiveToken 任务启动了已安装的 Rust 窗口（标题 AlicatFlowConsole、1400×860、responding），应用自抓帧正常（见 REAL-ACCEPTANCE.md §5）；但控制台当前锁屏，屏幕级目视与真实鼠标/键盘交互验收待操作员解锁后补做。仍待：仪表上电后的仪表级只读验收、旧 Python 部署的实际切换（未做）。
+> 状态（2026-12-21 02:40 更新）：**P6 切换已在 ustc-mw 实际执行**（用户 2026-12-21 00:55 授权 1/2/3：仪表级验收留待用户在办公室现场做；真桌面屏幕级验收与旧 Python 部署切换已授权）。最终构建 = HEAD `11fc28d` + 3 项桌面验收修复（GUI 子系统去黑窗、load_workbook 写 cfg.excel.path、未连接列出已配置离线卡片）；machine 安装升级到 `C:\Program Files\Alicat Manifold Vision`（exe sha 前缀 7cafa1943223cae8）；生产配置取自旧 Python fix2（COM3=A He SLPM、COM4=B CH4 SCCM）写入 `C:\ProgramData\AlicatFlowConsole\config.json`；主入口=公共桌面/开始菜单/`C:\AlicatRig\启动 Alicat Manifold Vision.lnk` → Rust；回滚入口 `C:\AlicatRig\回滚 启动 Python 20261217-fix2.lnk` → 旧 Python exe（旧目录/数据未动）；备份 `C:\AlicatRig\_rust-backup-20261221\`；说明 `C:\AlicatRig\SWITCH-RUST-20261221.md`。真桌面交互验收（真实鼠标/键盘/屏幕像素，3 个 pass）已通过，详见 [REAL-ACCEPTANCE.md](REAL-ACCEPTANCE.md) §7。**仍未完成**：仪表级只读/写入验收（待仪表上电；通气类写入禁止）、其余 UI 细节（悬停态等）、代码签名/ico。
 > 基线：分支 `rust-rewrite/2026-12`（P5c 第十一段后）、总账见 `docs/rust-verify/STATUS.md` 与 `P4-REPORT.md` / `P5-REPORT.md`。
 > 事实日期：2026-12-20（Asia/Shanghai）。
 

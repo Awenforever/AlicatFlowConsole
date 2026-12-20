@@ -1,0 +1,44 @@
+﻿02:35:45 payload session=1 interactive=True user=wmw
+02:35:45 logonui=0
+02:35:45 screen=1920x1080 at 0,0
+02:35:45 existing processes before launch=0
+02:35:45 started pid=71876 mode=demo args=--demo --config C:\AlicatRig\_rust-accept\gui\demo-config.json --excel C:\AlicatRig\_rust-accept\gui\demo-workbook.xlsx
+02:35:46 window hwnd=46996934 title=[AlicatFlowConsole] rect=104,104 1400x860
+02:35:52 window repositioned rect=100,50 1400x860
+02:35:53 alive responding=True wsMB=344 mainTitle=[AlicatFlowConsole]
+02:35:53 foreground after activate=[AlicatFlowConsole]
+02:35:53 shot d3-00-desktop 1920x1080 bytes=1536722
+02:35:53 shot d3-01-initial 1400x860 bytes=228926
+02:35:54 hover d3-02-hover-card screen 1100,300
+02:35:55 shot d3-02-hover-card 1400x860 bytes=229074
+02:35:56 click d3-03-readonly-on rel 676,57 screen 776,107 foreground=[AlicatFlowConsole]
+02:35:56 shot d3-03-readonly-on 1400x860 bytes=228746
+02:35:58 click d3-04-readonly-off rel 676,57 screen 776,107 foreground=[AlicatFlowConsole]
+02:35:58 shot d3-04-readonly-off 1400x860 bytes=229916
+02:36:00 click d3-05-grid rel 1352,116 screen 1452,166 foreground=[AlicatFlowConsole]
+02:36:00 shot d3-05-grid 1400x860 bytes=232895
+02:36:02 click d3-06-list rel 1352,116 screen 1452,166 foreground=[AlicatFlowConsole]
+02:36:02 shot d3-06-list 1400x860 bytes=229576
+02:36:04 click d3-07-settings-open rel 398,57 screen 498,107 foreground=[AlicatFlowConsole]
+02:36:04 shot d3-07-settings-open 1400x860 bytes=169536
+02:36:05 esc d3-08-settings-closed
+02:36:05 shot d3-08-settings-closed 1400x860 bytes=230261
+02:36:07 click d3-09-help-open rel 805,57 screen 905,107 foreground=[AlicatFlowConsole]
+02:36:07 shot d3-09-help-open 1400x860 bytes=198646
+02:36:08 esc d3-10-help-closed
+02:36:08 shot d3-10-help-closed 1400x860 bytes=230172
+02:36:10 click d3-11-about-open rel 867,57 screen 967,107 foreground=[AlicatFlowConsole]
+02:36:10 shot d3-11-about-open 1400x860 bytes=201802
+02:36:11 esc d3-12-about-closed
+02:36:11 shot d3-12-about-closed 1400x860 bytes=230099
+02:36:13 click d3-13-diagnostics-open rel 474,57 screen 574,107 foreground=[AlicatFlowConsole]
+02:36:13 shot d3-13-diagnostics-open 1400x860 bytes=160340
+02:36:14 esc d3-14-diagnostics-closed
+02:36:14 shot d3-14-diagnostics-closed 1400x860 bytes=229871
+02:36:16 click d3-15-scan-open rel 310,57 screen 410,107 foreground=[AlicatFlowConsole]
+02:36:16 shot d3-15-scan-open 1400x860 bytes=170011
+02:36:17 esc d3-16-scan-closed
+02:36:17 shot d3-16-scan-closed 1400x860 bytes=230225
+02:36:19 closed gracefully=True
+02:36:20 processes after close=0
+02:36:20 done

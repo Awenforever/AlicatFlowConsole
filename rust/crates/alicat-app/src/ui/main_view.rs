@@ -1175,14 +1175,20 @@ impl MainView {
     // ================================================================ device panel
     fn paint_devices(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
         let grid = self.state.view_mode == ViewMode::Grid;
-        let scanned = self.state.demo || self.state.connected;
+        // Configured (enabled) devices are listed as offline snapshots from the start (state.rs
+        // offline_snapshot), exactly like Python's _enabled_devices() cards: they must show as 离线 /
+        // 等待数据 and stay filterable before the first connection. (true-desktop finding on ustc-mw,
+        // 2026-12-21: a production config with 2 enabled devices showed the "尚未扫描设备" placeholder.)
+        let scanned = !self.state.snapshots.is_empty();
         let p = ui.painter_at(rect);
         widgets::rounded(&p, rect, 14, SURFACE, Some(LINE));
         let cy = rect.top() + 25.0;
         widgets::icon(&p, Rect::from_min_size(pos2(rect.left() + 16.0, cy - 9.0), vec2(18.0, 18.0)), Icon::Refresh, ACCENT, 1.7);
         widgets::text(&p, pos2(rect.left() + 43.0, cy), Align2::LEFT_CENTER, "MFC 设备监控", theme::semibold(15.5), INK);
-        let (summary, s_color) = if !scanned { ("未连接".to_string(), MUTED) }
-            else { (format!("{}/{} 在线", self.state.online_count(), self.state.enabled_count()), MUTED_TEXT) };
+        // Python _update_connection_pill: f"{online}/{total} 在线" if self.connected and total else "未连接"
+        // Python _update_connection_pill: f"{online}/{total} 在线" if connected and total else "未连接"
+        let summary = self.state.device_summary_label();
+        let s_color = if self.state.connected { MUTED_TEXT } else { MUTED };
         let grid_rect = Rect::from_min_size(pos2(rect.right() - 32.0, cy - 8.0), vec2(16.0, 16.0));
         let grid_resp = ui.interact(grid_rect.expand(4.0), ui.id().with("dev_grid"), Sense::click());
         if grid_resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); widgets::rounded(&p, grid_rect.expand(5.0), 6, MUTED_BG, None); }

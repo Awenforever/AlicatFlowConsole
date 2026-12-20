@@ -1469,3 +1469,43 @@ fn status_strip_meta_chips_and_hold_label_follow_python() {
     assert_eq!(source_cell_text(&json!(false)), "否");
     assert_eq!(source_cell_text(&serde_json::Value::Null), "");
 }
+
+
+#[test]
+fn load_workbook_updates_cfg_excel_path_like_python_and_clears_the_diagnostics_hint() {
+    // true-desktop finding (ustc-mw, 2026-12-21): after --excel / "打开 Excel" the diagnostics dialog
+    // still said "还没有加载 Excel 工况表" because Rust kept the path only in workbook_path while the
+    // diagnostics rule reads cfg.excel.path. Python's _apply_workbook sets cfg.excel.path = data.path
+    // and cfg.excel.header_signature = signature on every load.
+    let mut state = UiState::demo_from_config(demo_config(), "demo".into(), false, true);
+    state.poll_now();
+    assert_eq!(state.cfg.excel.path, "", "demo config starts without a workbook path");
+    let hint = |s: &UiState| alicat_core::diagnostics::analyze(&s.cfg, &s.snapshots, None, s.connected, s.read_only)
+        .into_iter().any(|f| f.title == "还没有加载 Excel 工况表");
+    assert!(hint(&state), "before loading the hint is present");
+    let book = worktree().join("data/实验工况表.xlsx").to_string_lossy().to_string();
+    assert!(state.load_workbook(&book));
+    assert_eq!(state.cfg.excel.path, book, "cfg.excel.path is set to the loaded workbook");
+    assert_eq!(state.workbook_path, book);
+    assert!(!state.cfg.excel.header_signature.is_empty(), "header signature recorded like Python");
+    assert!(!hint(&state), "the diagnostics hint must disappear once a workbook is loaded");
+    // a failed load leaves the previous path untouched
+    assert!(!state.load_workbook(&worktree().join("data/does-not-exist.xlsx").to_string_lossy().to_string()));
+    assert_eq!(state.cfg.excel.path, book, "failed load keeps the previous workbook path");
+}
+
+
+#[test]
+fn snapshot_main_disconnected_shows_configured_devices() {
+    // true-desktop finding (ustc-mw, 2026-12-21): a real (non-demo) launch with a config whose enabled
+    // devices exist but are not connected yet showed the "尚未扫描设备" placeholder, while Python
+    // lists the configured cards as 离线 / 等待数据 with the filter row and "未连接" summary.
+    let cfg = demo_config();
+    let state = UiState::new(cfg, "config.example.json".into(), false, false);
+    assert!(!state.connected);
+    assert_eq!(state.snapshots.len(), 4, "configured devices exist as offline snapshots before connecting");
+    assert_eq!(state.online_count(), 0);
+    assert_eq!(state.device_summary_label(), "未连接", "Python shows 未连接 until connected");
+    let path = render(MainView::new(state), "ui_main_disconnected.png");
+    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+}

@@ -53,8 +53,19 @@ if (Test-Path -LiteralPath $assetDir) {
 }
 $payload = Join-Path $OutputDir "payload.zip"
 if (Test-Path -LiteralPath $payload) { Remove-Item -LiteralPath $payload -Force }
-& $setupExe --pack-payload $appDir --output $payload
-if ($LASTEXITCODE -ne 0) { throw "payload packing failed ($LASTEXITCODE)" }
+# Release setup.exe is a windowed (GUI-subsystem) binary: plain & invocation returns before it
+# finishes, so the pack step has to be waited on explicitly and its exit code read from the process.
+# (Start-Process is avoided here: Windows PowerShell 5.1 throws on hosts whose environment carries
+# both NO_PROXY and no_proxy. ProcessStartInfo with UseShellExecute=$false waits for GUI-subsystem
+# binaries and exposes the real exit code.)
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = $setupExe
+$psi.Arguments = '--pack-payload "' + $appDir + '" --output "' + $payload + '"'
+$psi.UseShellExecute = $false
+$pack = [System.Diagnostics.Process]::Start($psi)
+$pack.WaitForExit()
+if ($pack.ExitCode -ne 0) { throw "payload packing failed ($($pack.ExitCode))" }
+if (-not (Test-Path -LiteralPath $payload)) { throw "payload packing produced no archive: $payload" }
 Copy-Item -LiteralPath $setupExe -Destination (Join-Path $installerDir "setup.exe") -Force
 Copy-Item -LiteralPath $payload -Destination (Join-Path $installerDir "payload.zip") -Force
 Write-Host ("staged app:      " + $appDir)

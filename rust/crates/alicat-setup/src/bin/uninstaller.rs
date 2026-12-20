@@ -1,5 +1,8 @@
 //! AlicatFlowConsole-uninstall.exe (Rust rewrite): silent uninstall; UI comes with the shared wizard.
 
+// Windowed release build: no console window next to the uninstaller wizard / explorer launch.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use clap::Parser;
 use std::path::PathBuf;
 

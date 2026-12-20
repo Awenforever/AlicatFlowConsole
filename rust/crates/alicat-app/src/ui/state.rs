@@ -446,7 +446,13 @@ impl UiState {
                 let mut stats = ExperimentStats::with_path(self.stats_path.clone());
                 stats.open(path, &signature);
                 self.stats = Some(stats);
-                self.workbook_path = path.to_string();
+                let loaded_path = if data.path.is_empty() { path.to_string() } else { data.path.clone() };
+                self.workbook_path = loaded_path.clone();
+                // Python's _apply_workbook sets cfg.excel.path / header_signature on every load; the
+                // diagnostics rule "还没有加载 Excel 工况表" and the settings dialog read that path.
+                // (true-desktop finding on ustc-mw, 2026-12-21: loading via --excel left the path empty)
+                self.cfg.excel.path = loaded_path;
+                self.cfg.excel.header_signature = signature.clone();
                 self.workbook = Some(data);
                 self.selected_condition = if first { Some(0) } else { None };
                 self.push_log("INFO", format!("已加载 {n} 条工况，{sheets} 个 sheet。"));
@@ -889,6 +895,11 @@ impl UiState {
 
     pub fn online_count(&self) -> usize { self.snapshots.iter().filter(|s| s.online).count() }
     pub fn enabled_count(&self) -> usize { self.snapshots.len() }
+    /// Header summary of the device panel (port of main_window._update_connection_pill's label):
+    /// "未连接" until connected, then "{online}/{enabled} 在线".
+    pub fn device_summary_label(&self) -> String {
+        if self.connected && self.enabled_count() > 0 { format!("{}/{} 在线", self.online_count(), self.enabled_count()) } else { "未连接".to_string() }
+    }
 
     pub fn filtered_snapshots(&self) -> Vec<&DeviceSnapshot> {
         let q = self.search.trim().to_lowercase();

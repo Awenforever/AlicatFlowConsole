@@ -3,6 +3,12 @@
 //! P1 wires the read-only diagnostic CLI modes (gas catalogue, port report, scan).
 //! P2/P5 wire the bench/diagnostic modes; P3 the daemon; P4 the real egui UI.
 
+// Release builds are windowed applications: launching the GUI must not open a black console
+// window next to it (true-desktop finding on ustc-mw, 2026-12-21). CLI modes still write to
+// stdout when it is redirected (pipes / --output), which is how scripts and tests capture them.
+// Debug builds keep the console subsystem so `cargo run` / tests see output directly.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod ui;
 
 use alicat_core::config::{config_path, load_config, APP_NAME};

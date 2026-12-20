@@ -1,0 +1,28 @@
+﻿02:36:35 payload session=1 interactive=True user=wmw
+02:36:35 logonui=0
+02:36:35 screen=1920x1080 at 0,0
+02:36:35 existing processes before launch=0
+02:36:35 started pid=80732 mode=demo args=--demo --config C:\AlicatRig\_rust-accept\gui\demo-config.json --excel C:\AlicatRig\_rust-accept\gui\demo-workbook.xlsx
+02:36:36 window hwnd=27789464 title=[AlicatFlowConsole] rect=156,156 1400x860
+02:36:42 window repositioned rect=100,50 1400x860
+02:36:42 alive responding=True wsMB=344 mainTitle=[AlicatFlowConsole]
+02:36:42 foreground after activate=[AlicatFlowConsole]
+02:36:42 shot d4-00-desktop 1920x1080 bytes=1537487
+02:36:42 shot d4-01-initial 1400x860 bytes=229043
+02:36:44 hover d4-02-hover-card screen 1100,300
+02:36:44 shot d4-02-hover-card 1400x860 bytes=229219
+02:36:46 click d4-03-next-condition rel 955,790 screen 1055,840 foreground=[AlicatFlowConsole]
+02:36:46 shot d4-03-next-condition 1400x860 bytes=229685
+02:36:48 click d4-04-reload rel 181,57 screen 281,107 foreground=[AlicatFlowConsole]
+02:36:48 shot d4-04-reload 1400x860 bytes=230150
+02:36:50 click d4-05-openexcel rel 76,57 screen 176,107 foreground=[AlicatFlowConsole]
+02:36:50 shot d4-05-openexcel 1400x860 bytes=181845
+02:36:51 shot d4-06-openexcel-desktop 1920x1080 bytes=1328536
+02:36:51 shot d4-06-openexcel-win 1400x860 bytes=181872
+02:36:51 foreground after open-excel=[选择 Excel 工况表] pid=80732
+02:36:51 titled windows=GameViewerPrivateWindowName (pid 33592) ; GameViewerPrivateWindowName (pid 33592) ; SearchBarWindow (pid 21404) ; Qoder Companion Activity (pid 26924) ; Qoder Desktop Pet (pid 26924) ; 选择 Excel 工况表 (pid 80732) ; AlicatFlowConsole (pid 80732) ; 中国科学技术大学 和另外 25 个页面 - 王梦文 - Microsoft​ Edge (pid 8664) ; Photos and Videos (pid 44444) ; Experimental investigation of the flame extinction processes of nonpremixed methane flames inside an air coflow diluted with CO2, N2, or Ar.pdf - 福昕高级PDF编辑器 (pid 19176) ; C:\Users\Administrator\OneDrive\学习学习学习\博士开题 和 8 个其他选项卡 - 文件资源管理器 (pid 7668) ; \\192.168.124.12\personal_folder\Augenstern\2026-12-09-铁路验收PPT - 文件资源管理器 (pid 7668) ; ChatGPT (pid 75416) ; 设置 (pid 54680) ; 设置 (pid 30344) ; F:\wmw\D盘\第一党支部\24级博士一支部\入党材料填写 和 1 个其他选项卡 - 文件资源管理器 (pid 7668) ; Khaldi - 2012 - Controlling Gravity Impact on Diffusion Flames by .pdf - Khaldi - 2012 - Zotero (pid 54900) ; 任务管理器 (pid 24364) ; Windows 输入体验 (pid 20160) ; Windows PowerShell (pid 21716) ; Qoder CN (pid 26924) ; 网易UU远程 (pid 41360) ; Clash Verge (pid 6212) ; Weixin (pid 44444) ; Program Manager (pid 7668)
+02:36:52 foreground after esc=[AlicatFlowConsole] pid=80732
+02:36:52 shot d4-07-after-openexcel-esc 1400x860 bytes=229539
+02:36:55 closed gracefully=True
+02:36:56 processes after close=0
+02:36:56 done

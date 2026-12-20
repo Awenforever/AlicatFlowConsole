@@ -1,0 +1,23 @@
+﻿02:36:58 payload session=1 interactive=True user=wmw
+02:36:58 logonui=0
+02:36:58 screen=1920x1080 at 0,0
+02:36:58 existing processes before launch=0
+02:36:58 started pid=82204 mode=normal args=
+02:37:00 window hwnd=85073990 title=[AlicatFlowConsole] rect=26,26 1400x860
+02:37:05 window repositioned rect=100,50 1400x860
+02:37:06 alive responding=True wsMB=341 mainTitle=[AlicatFlowConsole]
+02:37:06 foreground after activate=[AlicatFlowConsole]
+02:37:06 shot n2-00-desktop 1920x1080 bytes=1407345
+02:37:06 shot n2-01-initial 1400x860 bytes=99202
+02:37:06 proc 82204 :: "C:\Program Files\Alicat Manifold Vision\AlicatFlowConsole.exe" 
+02:37:06 proc 49216 :: "C:\Program Files\Alicat Manifold Vision\AlicatFlowConsole.exe" --daemon --daemon-port 8766 --config C:\ProgramData\AlicatFlowConsole\config.json
+02:37:10 shot normal-02-after-wait 1400x860 bytes=99202
+02:37:10 second instance pid=66676
+02:37:11 second instance exited=True code=2
+02:37:11 windows titled [AlicatFlowConsole] after second launch=1
+02:37:13 closed gracefully=True
+02:37:14 processes after close=1
+02:37:14   after: 49216 :: "C:\Program Files\Alicat Manifold Vision\AlicatFlowConsole.exe" --daemon --daemon-port 8766 --config C:\ProgramData\AlicatFlowConsole\config.json
+02:37:14 stopped daemon pid=49216
+02:37:15 processes after daemon cleanup=0
+02:37:15 done
