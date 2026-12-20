@@ -41,3 +41,14 @@
 - 代码：旧 Python checkout 分支 `refactor/compact-card-2026-12-01` 保持不动（当前 `3138d28`），回滚即恢复旧入口/旧构建产物。
 - 配置/数据：切换前复制的配置、实验统计、数据目录原样恢复；Rust 与 Python 配置 schema v1 兼容。
 - 安装器：卸载器保留数据目录（默认）或按 `--remove-data`；测试机可整机快照回滚。
+
+## 7. 切换后的构建迭代（2026-12-21）
+
+| 时间 | 代码 HEAD | app sha256[0:16] | payload | 说明 |
+|---|---|---|---|---|
+| 02:35 | `b625a9f` | `7cafa1943223cae8` | `eb5c0a73b62d5e65` | P6 首次切换 |
+| 03:34 | `5720e0a` / 文档 `44ec694` | `34c7286072411d61` | `81ea23f4ebd44cc8` | port-report `likely_holders` 不再自列 |
+| 05:15 | `c25b991` | `8507a7e1ddddc1ec` | `61a03002ee9211e4` | 任务栏/窗口图标 + PE 图标资源 + VERSIONINFO + AppUserModelID |
+| 06:13 | `b255359` | `936702bc55f14c97` | `bc7f7a786c761f83` | 只读药丸/degraded 闪烁/FlowGauge/MiniGauge/保温窗口+自动步进/session.json+raw logger（截至该 HEAD 的全部改动均已部署） |
+
+每次均以 `setup.exe --silent --scope machine` 升级到 ustc-mw（rc=0，含 certificate 步骤）并复核 VersionInfo、`--port-report`（GameViewer* 仅此、COM3/COM4 open_ok）、配置 sha `F1787D3A535C30D5` 不变、staging 删除、进程 0；详见 REAL-ACCEPTANCE.md §7.7–§7.9。
