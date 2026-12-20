@@ -2,6 +2,7 @@ pub mod dialogs;
 pub mod flow_gauge;
 pub mod fonts;
 pub mod main_view;
+pub mod mini_gauge;
 pub mod scan_dialog;
 pub mod state;
 pub mod theme;

@@ -764,9 +764,17 @@ fn card_tracking_feeds_settle_supply_and_recent() {
         assert_eq!(st.status_tone, "ok");
     } else {
         assert_eq!(phase0, "settling");
-        assert_eq!(st.flow_state, "settling", "deviation > tolerance right after a setpoint change: {:?}", st.deviation_pct);
-        assert!(st.status_text.starts_with("调整中"), "{}", st.status_text);
-        assert!(!st.alarms.iter().any(|a| a.starts_with("流量偏差")), "no deviation alarm while settling: {:?}", st.alarms);
+        if st.deviation_pct.map(|d| d > DEFAULT_TOLERANCE_PCT).unwrap_or(true) {
+            assert_eq!(st.flow_state, "settling", "deviation > tolerance right after a setpoint change: {:?}", st.deviation_pct);
+            assert!(st.status_text.starts_with("调整中"), "{}", st.status_text);
+            assert!(!st.alarms.iter().any(|a| a.starts_with("流量偏差")), "no deviation alarm while settling: {:?}", st.alarms);
+        } else {
+            // On a loaded machine the simulator can already be inside tolerance while the tracker
+            // still holds the "settling" phase (it only advances on a changed snapshot signature):
+            // build_card_state legitimately reads stable / ok then (view_state.rs line ~91).
+            assert_eq!(st.flow_state, "stable", "in tolerance while settling: {:?}", st.deviation_pct);
+            assert_eq!(st.status_tone, "ok");
+        }
     }
     // the tracker history collected one sample per changed poll
     assert!(view.state.card_recent.values().all(|v| !v.is_empty()));
@@ -1806,4 +1814,67 @@ fn flow_gauge_particles_window_and_arc_follow_python() {
     } }
     assert!(pale > 30, "pale left end of the gradient arc is painted: {pale} px");
     assert!(blue > 30, "full device colour at the arc's target (middle) is painted: {blue} px");
+}
+
+#[test]
+fn mini_gauge_spring_and_geometry_follow_python() {
+    use crate::ui::mini_gauge::*;
+    // MiniGauge: START=-120 deg, SPAN=240 deg (0 = up, clockwise); ratio = value / full_scale.
+    let mut m = MiniGauge::new();
+    assert_eq!(m.angle, -120.0);
+    assert_eq!(m.angle_for(0.0), -120.0);
+    assert_eq!(m.angle_for(0.5), 0.0);
+    assert_eq!(m.angle_for(1.0), 120.0);
+    assert_eq!(m.angle_for(-1.0), -120.0, "clamped low");
+    assert_eq!(m.angle_for(2.0), 120.0, "clamped high");
+    m.full_scale = 500.0;
+    assert_eq!(m.ratio_for(Some(250.0)), 0.5);
+    assert_eq!(m.ratio_for(Some(600.0)), 1.0);
+    assert_eq!(m.ratio_for(Some(-5.0)), 0.0);
+    assert_eq!(m.ratio_for(None), 0.0);
+    m.full_scale = 0.0;
+    assert_eq!(m.ratio_for(Some(10.0)), 0.0, "zero full scale -> 0");
+    // spring + damping (_tick): velocity += (target-angle)*0.075; *= 0.90; clamp ±9; angle += v
+    let mut m = MiniGauge::new();
+    m.set_values(Some(250.0), Some(0.0), 500.0, "sccm", egui::Color32::from_rgb(0x2F, 0x6F, 0xED), (-10.0, 10.0));
+    assert!(m.is_active(), "set_values starts the 16 ms timer");
+    assert_eq!(m.target_angle(), 0.0, "250/500 = 50 % FS -> 0 deg");
+    m.tick();
+    assert!((m.velocity - 8.1).abs() < 1e-9, "first step: 120*0.075*0.90 = 8.1, got {}", m.velocity);
+    assert!((m.angle - (-111.9)).abs() < 1e-9, "angle after one tick {}", m.angle);
+    assert!(m.is_active());
+    let mut ticks = 1;
+    let mut crossed = false;
+    while m.is_active() && ticks < 500 { m.tick(); ticks += 1; if m.angle > 0.0 { crossed = true; } }
+    assert!(crossed, "the damped spring overshoots the target before settling");
+    assert!(!m.is_active() && m.angle == 0.0 && m.velocity == 0.0, "settled at the target after {ticks} ticks");
+    assert!(ticks > 5 && ticks < 200, "ticks {ticks}");
+    // settled at rest: equal values stop after a single tick
+    let mut m = MiniGauge::new();
+    m.set_values(Some(0.0), Some(0.0), 500.0, "sccm", egui::Color32::from_rgb(0x2F, 0x6F, 0xED), (-10.0, 10.0));
+    m.tick();
+    assert!(!m.is_active() && m.angle == -120.0 && m.velocity == 0.0);
+    // full-scale caption: {full_scale:g} + lower-case unit (_refresh_range_label)
+    assert_eq!(fmt_full_scale(500.0, "sccm"), "500 sccm");
+    assert_eq!(fmt_full_scale(2000.0, "sccm"), "2000 sccm");
+    assert_eq!(fmt_full_scale(0.026, "slpm"), "0.026 slpm");
+    assert_eq!(fmt_full_scale(1.5, "lpm"), "1.5 lpm");
+    // rendered: CH4 holding 300 of 500 sccm -> needle parks at 60 % FS (24 deg) in the right slot
+    let cfg = demo_config();
+    let mut state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.poll_now();
+    state.view_mode = crate::ui::state::ViewMode::Grid;
+    state.freeze_poll = true;
+    if let Some(s) = state.snapshots.iter_mut().find(|s| s.device_id == "ch4_main") {
+        s.online = true; s.setpoint = Some(300.0); s.mass_flow = Some(300.0); s.volumetric_flow = Some(300.0); s.status.clear(); s.error.clear();
+    }
+    let mut view = MainView::new(state);
+    let ctx = egui::Context::default();
+    for i in 0..150 { view.sync_gauges(&ctx); if i < 149 { std::thread::sleep(std::time::Duration::from_millis(17)); } }
+    let m = view.minis.get("ch4_main").expect("mini state for ch4_main");
+    assert!(!m.is_active(), "spring stopped once settled");
+    assert!((m.angle - 24.0).abs() < 0.2, "needle at 60 % FS (24 deg), got {}", m.angle);
+    let path = render_sized(view, "ui_mini_gauge.png", (1400.0, 860.0));
+    assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
 }

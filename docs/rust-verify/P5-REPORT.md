@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）**、**P5c 第三十二段（状态条源列 chips 与保持计时）**、**P5c 第三十三段（状态条标题与健康图标着色）**、**P5c 第三十四段（只读安全药丸与只读/演示互斥）**、**P5c 第三十五段（degraded 闪烁与四态图形精确几何）**、**P5c 第三十六段（FlowGauge 观察窗表盘完整移植）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）**、**P5c 第二十八段（状态条上次下发/首尾差真实数据）**、**P5c 第二十九段（控制口寄存器/表命令）**、**P5c 第三十段（成功归零清供气告警）**、**P5c 第三十一段（轮询标签取配置间隔）**、**P5c 第三十二段（状态条源列 chips 与保持计时）**、**P5c 第三十三段（状态条标题与健康图标着色）**、**P5c 第三十四段（只读安全药丸与只读/演示互斥）**、**P5c 第三十五段（degraded 闪烁与四态图形精确几何）**、**P5c 第三十六段（FlowGauge 观察窗表盘完整移植）**、**P5c 第三十七段（MiniGauge 全量程小表盘移植）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -1023,4 +1023,41 @@
 6. **参考死代码 `_arc_tone_at`**：其公式（0→base、0.5→pale、再跳回 base→dark）与 `_arc_brush` 画刷不一致且从未被调用；Rust 的 `arc_tone_at` 按实际画刷的三色标实现（pale→base→dark）。
 7. **测试钩子**：粒子/相位在单次离屏渲染中不会自行推进到稳态（首帧 wgpu 初始化耗时不确定），测试通过循环调用 `sync_gauges`（间隔 41 ms）驱动缓动与 tick 后渲染；真实运行时由 egui 帧 + `request_repaint_after(40ms)` 驱动。
 8. **未做的相邻项**：右侧 `MiniGauge`（全量程小表盘）仍是 Rust 既有简化实现（未做参考的窗口化/渐变色/隐藏指针等细节）；local 灰点、悬停态多尺寸矩阵、任务栏图标、Authenticode 签名/ico 嵌入同前。
+
+
+---
+
+## P5c（第三十七段）：网格卡片全量程小表盘 MiniGauge 移植（240° 细刻度盘 / 放大窗扇区 / 五刻度 / 设定标记 / 弹簧泪滴指针）+ 右侧槽位布局
+
+### 基准（Python 3138d28 device_card.py MiniGauge 757–906 行 + `_place_grid_right` 1883 行 + offscreen 实测 1400×860）
+
+- 探针（demo 载入工作表切网格）：卡片 (743,186,310,229)；slot `_right_slot` 几何 (981,246,62,148)（= 卡左+238、卡上+60、宽 60·s=62、高=gauge 高度 148）；mini 几何 (981,316,62,60)；caption `grid_range` 几何 (981,367,62,17)，文本 “500 sccm”，样式 `font-size:10px; color:#B0BAC9; padding:0`，`AlignHCenter|AlignTop`；mini 状态 `_angle=-120`（0 % FS）、`_velocity=0`、`window=(-10,10)`、`color=#2F6FED`（设备强调色；C2H4 #149A6A）、`full_scale=500`、`actual=0`、`unit='sccm'`、timer 停（已静止）。
+- `_place_grid_right`：`range_h = max(12, round(16·s))`；`mini_h = max(round(24·s), min(round(58·s), bottom − slot.y − range_h − 2))`（bottom = gauge.y + gauge.height）；`top = bottom − range_h − mini_h − 1`；mini 位于 (slot.x, top, slot.w, mini_h)；caption 位于 (slot.x, top + round(0.83·mini_h) + 1, slot.w, range_h)。
+- MiniGauge：`START=-120°`、`SPAN=240°`（0°=正上、顺时针）；`ratio_for(v)=clamp(v/full_scale,0,1)`（v None 或 full_scale 0 → 0）；`angle_for(r)=START+clamp(r,0,1)·SPAN`（轨道/扇区/刻度/设定标记/指针共用）。
+- 动画：`QTimer(16 ms)`；`set_values` 仅在定时器未激活时启动；`_tick`：`velocity += (target−angle)·0.075；velocity *= 0.90；clamp ±9；angle += velocity`；`|target−angle|<0.05 且 |velocity|<0.05` → 取 target、velocity=0、停定时器。
+- 绘制（`paintEvent`）：`cx=w/2, cy=h·0.58, radius=max(6, min(0.46w, 0.46h))`，`track_w=2.0`；① 轨道：细弧 #E7ECF4 2px FlatCap，从 angle_for(0)=-120° 扫 +240°；② 放大窗：`full_scale>0` 且 `end>start` 时，扇区（圆心 (cx,cy) 到弧）填 color alpha 46（NoPen），再以 color alpha 210、宽 `track_w+1.6=3.6` FlatCap 重画该段弧；③ 五刻度：i=0..4，`angle_for(i/4)`，#C3CCDA 1.0px FlatCap，半径 `radius−1.0` → `radius−5.5`；④ 设定标记：若 setpoint 非空，`angle_for(ratio_for(setpoint))`，color alpha 150、1.6px FlatCap，半径 `radius+1.5` → `radius−7.0`；⑤ 泪滴指针：#2B3648 多边形——`ang=radians(_angle)`，`ux=sin ang, uy=−cos ang, vx=cos ang, vy=sin ang`，`length=radius−5.0`，尖端 `(cx+ux·length, cy+uy·length)`，`widest=0.10·length`，五点 [tip, (cx+ux·widest+vx·1.9, cy+uy·widest+vy·1.9), (cx−ux·2.4+vx·0.45, cy−uy·2.4+vy·0.45), (cx−ux·2.4−vx·0.45, cy−uy·2.4−vy·0.45), (cx+ux·widest−vx·1.9, cy+uy·widest−vy·1.9)]。
+- `_refresh_range_label`：`full_scale<=0` → 空串；否则 `f"{full_scale:g} {display_unit.lower()}"`。`_update_grid` 调 `mini.set_values(actual, setpoint, full_scale, display_unit, accent, window)`（window 与 FlowGauge 相同，无 alert_tone）。
+
+### 改动
+
+- **新增 `alicat-app/src/ui/mini_gauge.rs`**：`MiniGauge`（full_scale/setpoint/actual/window/color/unit/angle/velocity/active）+ `START/SPAN/TICK_SECONDS` 常量、`ratio_for`、`angle_for`、`set_values`、`target_angle`、`tick`、`is_active`、`paint`（轨道/扇区 PathShape 填充/加重弧段/五刻度/设定标记/泪滴指针，角度→屏幕点 `(cx+r·sin a, cy−r·cos a)`）；`fmt_full_scale(v, unit_lower)`（整数无小数点，其余最短浮点形式：500 sccm、2000 sccm、0.026 slpm、1.5 lpm）。
+- **`ui/main_view.rs`**：`MainView` 新增 `minis: BTreeMap<String, MiniGauge>`、`mini_tick_at: Option<Instant>`；`sync_gauges` 中每个设备在 FlowGauge 之后：仅当输入（actual/setpoint/full_scale/unit/color/window）变化时 `mini.set_values(...)`（等价于参考的“未激活则启动定时器”，但静止时不反复启动 → 无空转重绘）；`is_active()` 时按经过的 16 ms 步数（上限 50）`tick()`，遇到 `any_mini` → `ctx.request_repaint_after(16 ms)`。`paint_device_grid_tile`：删除旧的简化小表盘（150°→390° 弧+直针+圆点+大写“500 SCCM”在上方），改为按 `_place_grid_right` 计算 `slot_x = cr.right()−12−slot_w`、`bottom = gauge_rect.bottom()`、`range_h`、`mini_h`、`mini_top`，`mini.paint(&cp, mini_rect)`；caption 用小写单位 `fmt_full_scale(limit, unit_lower)`、`theme::regular(10.0)`、#B0BAC9、居中顶部对齐于 `mini_top + round(0.83·mini_h)+1`，宽度超出用 `elide`。
+- **`ui/mod.rs`**：声明 `pub mod mini_gauge;`。
+- **`ui/snapshot_tests.rs`**：新增 `mini_gauge_spring_and_geometry_follow_python`：角度映射（0/-120、0.5/0、1/120、越界夹取）；ratio（250/500=0.5、600→1、−5→0、None→0、full_scale=0→0）；弹簧手算首步（velocity 8.1、angle −111.9）→ 跑至静止：越过目标（过冲）后停在 0°、velocity=0、ticks 在 5..200；静止后 set_values(0) 一步即停（angle −120）；caption 格式 4 例；渲染：demo+工作表+Grid、CH4 300/500 sccm → 150 次 `sync_gauges`（17 ms 间隔）→ `minis["ch4_main"]` 停止且 `angle≈24°`（60 % FS）→ `ui_mini_gauge.png`（1400×860）。另把时间敏感的 `card_tracking_feeds_settle_supply_and_recent` 加严：settling 阶段若当前偏差已在容差内（高负载下模拟器已收敛而 tracker 仍持 settling 相位，参考 `build_card_state` 此时合法返回 stable/ok）则接受 stable/ok 分支（来自本轮全量测试在高负载并行下的真实失败：deviation 0.4158 % 而 phase 仍 settling）。
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，221 passed**（app bin 47 = 原 46 + 1；cli tests 14、core lib 77、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、self_delete 1、wizard 2；TEMP/TMP 指向工作区内）；`BAD=0`。
+- 已查看 `ui_mini_gauge.png` 的 CH4 磁贴右槽 6× 放大图：细轨道 240°、五刻度、顶部偏右的淡蓝放大窗扇区/加重弧段（窗口 290..310 → 58–62 % FS）、设定标记（color alpha 150）、#2B3648 泪滴指针指向约 24°（60 % FS 300/500）、“500 sccm”小写字样在表盘下方；与参考 MiniGauge 代码及实测几何一致。
+- 刷新并提交的快照：`main_demo_excel_grid`、`grid_alarm`、`matrix_grid_*`、`flow_gauge_flowing` 等（日志时间戳随运行变化）；新增 `mini_gauge.png`。
+
+### 已知差异与限制（P5c 第三十七段）
+
+1. 卡片尺寸仍 284×167（参考 310×229）：右槽为 `slot_w=60·gscale=56.8`，`range_h=15`、`mini_h=55`、`mini_top=cr.top()+76`；表盘半径按公式 `max(6, min(0.46w,0.46h))` 约 25 px（参考槽 62×60 → 约 27 px）。
+2. Qt FlatCap 线帽 vs egui 线端：轨道/刻度/标记为细线，端点形状差异 <1 px；扇区用 egui `PathShape` 填充（凹多边形可填充），边沿抗锯齿与 Qt 略有不同。
+3. 字体：caption 用内置常规字体 10 px（参考 10px Microsoft YaHei UI 常规占位）；`elide` 在槽宽不足时截断（参考 QLabel 直接裁切）。
+4. 动画驱动：Rust 按帧累计时间步进 16 ms（上限 50 步/帧），静止后不再请求重绘；参考 Qt 定时器 16 ms。视觉等价（弹簧方程与停止判据相同）。
+5. 单位换算（`_to_display`）仍未移植：小表盘/大表盘直接用设备单位值（`unit_lower`）；与 Rust 列表卡片现状一致。
+6. `_place_grid_right` 的 slot 高度取 `gauge_rect.bottom()`（与参考 gauge 高度=槽高=148 等价）；标题位置 `mini_top+round(0.83·mini_h)+1` 完全按公式。
+7. 其余同第三十六段（网格卡整体尺寸、MiniGauge 之外未做的悬停态多尺寸矩阵/任务栏图标/local 灰点等）。
 

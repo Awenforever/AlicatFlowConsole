@@ -55,6 +55,10 @@ pub struct MainView {
     pub gauge_window_half: std::collections::BTreeMap<String, f64>,
     /// Last time the 40 ms dial ticks were applied.
     gauge_tick_at: Option<std::time::Instant>,
+    /// Full-scale manometers at the right of the grid tiles (port of device_card.MiniGauge).
+    pub minis: std::collections::BTreeMap<String, crate::ui::mini_gauge::MiniGauge>,
+    /// Last time the 16 ms spring ticks were applied.
+    mini_tick_at: Option<std::time::Instant>,
 }
 
 /// Painted geometry of the main regions of the window.
@@ -286,7 +290,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), last_layout: MainLayout::default(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), last_layout: MainLayout::default(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -786,12 +790,18 @@ impl MainView {
             None => 0,
         };
         self.gauge_tick_at = Some(now);
+        let mini_ticks = match self.mini_tick_at {
+            Some(t) => ((now.duration_since(t).as_secs_f64() / crate::ui::mini_gauge::MiniGauge::TICK_SECONDS).floor().clamp(0.0, 50.0)) as usize,
+            None => 0,
+        };
+        if mini_ticks > 0 || self.mini_tick_at.is_none() { self.mini_tick_at = Some(now); }
         // tile width from the last painted devices panel (tile = (cards width - gap) / 2, like paint_devices)
         let panel_w = self.last_layout.devices.width();
         let tile_w = if panel_w > 0.0 { ((panel_w - 32.0 - 10.0) / 2.0).floor() } else { 300.0 };
         let scale = (tile_w / 300.0).clamp(0.8, 2.6);
         let tol = self.state.cfg.ui_gauge_tolerance_pct;
         let mut any_active = false;
+        let mut any_mini = false;
         for si in 0..self.state.snapshots.len() {
             let snap = self.state.snapshots[si].clone();
             let Some(device_index) = self.state.cfg.devices.iter().position(|d| d.id == snap.device_id) else { continue; };
@@ -817,8 +827,19 @@ impl MainView {
                 for _ in 0..ticks { g.tick(); }
                 any_active = true;
             }
+            // full-scale manometer (MiniGauge: 16 ms spring, started by set_values and stopped once
+            // settled; restarted only when its inputs change so an idle dial costs no repaints)
+            let m = self.minis.entry(snap.device_id.clone()).or_insert_with(crate::ui::mini_gauge::MiniGauge::new);
+            let changed = m.actual != snap.mass_flow || m.setpoint != snap.setpoint || m.full_scale != full
+                || m.unit != unit_lower || m.color != color || m.window != window;
+            if changed { m.set_values(snap.mass_flow, snap.setpoint, full, &unit_lower, color, window); }
+            if m.is_active() {
+                for _ in 0..mini_ticks { m.tick(); if !m.is_active() { break; } }
+                if m.is_active() { any_mini = true; }
+            }
         }
         if any_active { ctx.request_repaint_after(std::time::Duration::from_millis(40)); }
+        if any_mini { ctx.request_repaint_after(std::time::Duration::from_millis(16)); }
     }
 
     /// The toolbar's 只读模式 button (port of main_window.set_read_only_mode): when switching
@@ -1510,18 +1531,24 @@ impl MainView {
         let value = snap.mass_flow.unwrap_or(0.0);
         let frac = if limit > 0.0 { (value / limit).clamp(0.0, 1.0) } else { 0.0 };
 
-        // secondary mini dial (full scale)
-        let mx = cr.left() + cr.width() * 0.80;
-        let my = top + 108.0;
-        let mr = 17.0;
-        let label = format!("{:.0} {}", if limit > 0.0 { limit } else { 0.0 }, unit_upper);
-        widgets::text(&cp, pos2(mx, my - 30.0), Align2::CENTER_CENTER, &label, theme::regular(9.5), MUTED);
-        let mini_track = arc_points(pos2(mx, my), mr, 150.0, 390.0);
-        cp.add(egui::Shape::line(mini_track, Stroke::new(2.4, Color32::from_rgb(0xD5, 0xDD, 0xE8))));
-        let needle_angle = (150.0_f32 + 240.0 * frac as f32).to_radians();
-        let tip = pos2(mx + (mr - 4.0) * needle_angle.cos(), my + (mr - 4.0) * needle_angle.sin());
-        cp.line_segment([pos2(mx, my), tip], Stroke::new(1.6, Color32::from_rgb(0x34, 0x40, 0x54)));
-        cp.circle_filled(pos2(mx, my), 1.9, Color32::from_rgb(0x34, 0x40, 0x54));
+        // right slot: full-scale manometer (port of device_card.MiniGauge, painted from the state
+        // sync_gauges keeps) and the caption hung under the dial — device_card._place_grid_right:
+        // range_h = max(12, round(16*s)); mini_h = max(round(24*s), min(round(58*s), avail));
+        // top = gauge bottom - range_h - mini_h - 1; caption at top + round(0.83*mini_h) + 1.
+        let slot_x = cr.right() - 12.0 - slot_w;
+        let bottom = gauge_rect.bottom();
+        let range_h = (16.0 * gscale).round().max(12.0);
+        let avail = bottom - (cr.top() + 60.0) - range_h - 2.0;
+        let mini_h = (24.0 * gscale).round().max((58.0 * gscale).round().min(avail));
+        let mini_top = bottom - range_h - mini_h - 1.0;
+        let mini_rect = Rect::from_min_size(pos2(slot_x, mini_top), vec2(slot_w, mini_h));
+        if let Some(m) = self.minis.get(&snap.device_id) { m.paint(&cp, mini_rect); }
+        if limit > 0.0 {
+            let caption = crate::ui::mini_gauge::fmt_full_scale(limit, &unit_lower);
+            let cf = theme::regular(10.0);
+            let shown = widgets::elide(ui, &caption, &cf, slot_w);
+            widgets::text(&cp, pos2(slot_x + slot_w / 2.0, mini_top + (0.83 * mini_h).round() + 1.0), Align2::CENTER_TOP, &shown, cf, Color32::from_rgb(0xB0, 0xBA, 0xC9));
+        }
 
         // bottom telemetry row
         let ty = top + 148.0;
