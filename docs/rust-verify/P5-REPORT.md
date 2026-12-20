@@ -1,7 +1,7 @@
 # Rust 重写 · P5 报告（安装器 / 卸载器 / 诊断 / Modbus）
 
 > 日期：2026-12-20 · 分支 `rust-rewrite/2026-12` · 基线 `7c79e44`（P4d 第二段）
-> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）** 已落地；其余见文末“剩余”与 STATUS.md。
+> 按轮次追加：**P5a（安装/卸载核心 + 静默 CLI）**、**P5b（egui 向导）**、**P5c 第一段（Modbus 协议层 + demo_profile）**、**P5c 第二段（回环控制口）**、**P5c 第三段（诊断分析 + 诊断对话框）**、**P5c 第四段（诊断修复动作接线）**、**P5c 第五段（Excel 原生文件选择器 + 诊断内联错误）**、**P5c 第六段（Shell Folders 注册表解析）**、**P5c 第七段（高 DPI 缩放 --ui-scale）**、**P5c 第八段（启动闪屏）**、**P5c 第九段（ModbusBus）**、**P5c 第十段（ModbusBus 接线 + --modbus-* CLI）**、**P5c 第十一段（alicatd 接入 bus_select）**、**P5c 第十二段（payload.zip 打包辅助）**、**P5c 第十三段（诊断隐藏项计数修正）**、**P5c 第十四段（发布物暂存脚本 + README）**、**P5c 第十五段（release 构建与暂存实测）**、**P5c 第十六段（暂存随包证书与图标）**、**P5c 第十七段（日志滚动条可拖拽 + 日志卡片宽度修正）**、**P5c 第十八段（工作表侧栏迷你地图）**、**P5c 第十九段（提示条 Toast + 流动数值重叠修正）**、**P5c 第二十段（流动中卡片物理提示条）**、**P5c 第二十一段（告警态设备卡片）**、**P5c 第二十二段（卡片运行时跟踪接线）**、**P5c 第二十三段（卡片状态着墨）**、**P5c 第二十四段（扫描设备对话框）**、**P5c 第二十五段（网格态卡片状态着色/徽标/告警条）**、**P5c 第二十六段（扫描对话框补全：合并当前会话设备/跳过已连接端口/应用后重载工作簿）**、**P5c 第二十七段（主窗口多尺寸矩阵）** 已落地；其余见文末“剩余”与 STATUS.md。
 
 ## P5a：安装器/卸载器核心逻辑（Rust）+ 静默 CLI
 
@@ -707,4 +707,32 @@
 3. 应用后重载工作簿为同步调用（Python 为后台线程 `_reload_workbook_in_background`）；重载会重置 `selected_condition = Some(0)`（同 `load_workbook` 行为），重载失败时沿用 `load_workbook` 自身的 ERROR 日志（“加载 Excel 失败：…”），不覆盖扫描成功的 toast。
 4. 合并行与扫描行的 `description`/`port` 文本取自扫描结果（如“内置模拟器 · 无需串口”），不改成“当前连接 · 扫描期间保持连接”（仅当该设备在结果中缺失、由 known 追加时才显示该描述，同 Python）。
 5. 其余限制同 P5c 第二十四段（无 180ms 延迟自动扫描、无 known 设备列宽/行 tooltip 等）。
+
+
+---
+
+## P5c（第二十七段）：主窗口多尺寸矩阵——布局不变量 + 像素断言 + 6 张快照
+
+### 改动
+
+| 文件 | 内容 |
+|---|---|
+| alicat-app/src/ui/main_view.rs | ① 新增 `MainLayout { window, toolbar, workbook, logs, devices, status }`（`Rect` 集合，手动实现 `Default` 为 `Rect::NOTHING`）与 MainView 字段 `pub last_layout: MainLayout`——在 `paint()` 每帧末尾把实际绘制的中心区域矩形写入（窗口矩形、工具栏、工况表、日志卡、设备监控栏、状态条）；② 新增 `render_offscreen_with_layout(view, width, height) -> Result<(image::RgbaImage, MainLayout), String>`：与 `render_offscreen` 相同的 kittest/wgpu 离屏路径，额外返回最后一帧的 `last_layout`；`render_offscreen` 改为调用它并只取图像 |
+| alicat-app/src/ui/snapshot_tests.rs | 新增 `ui_size_matrix_layout_invariants_and_snapshots`：对 `[ViewMode::List, ViewMode::Grid]` × 尺寸 `(1120×720, 1680×1000, 1920×1080)`（1400×860 的列表/网格已有既有快照）各渲染一次 demo+工作簿状态，保存 `ui_matrix_{list|grid}_{W}x{H}.png`（已复制到 `docs/rust-verify/ui/matrix/`）；每个尺寸断言：① 图像尺寸等于窗口请求尺寸、文件 > 30 KB；② 几何不变量（以实际绘制窗口矩形为基准——kittest harness 默认给视图 Ui 内缩 8px，故 `window.min=(8,8)`、宽高为请求值 −16）：`toolbar.top = window.top+34`、高 44；`workbook.left = window.left+16`、`devices.right = window.right−16`；`status.height=28` 且 `status.bottom = window.bottom`；`logs.left = workbook.left` 且 `logs.right = workbook.right`（日志卡与工况表同宽同列）；`logs.top = workbook.bottom+12`；`devices.left = workbook.right+12`、`devices.top = workbook.top`、`devices.bottom = logs.bottom = status.top−10`；右栏宽度 = `round((window.width−44) × frac)`（List 0.449 / Grid 0.353），`workbook.width + 12 + devices.width = window.width−32`（两列加间距恰好填满内容宽度）；`workbook.height>250`、`logs.height>200`；③ 像素不变量：在设备栏矩形内逐行（步长 2）扫描，主题前四个设备色（#2F6FED、#149A6A、#E58A2B、#8B5CF6）各至少出现 20 个像素（四台 demo 设备在列表/网格两种模式下都按时绘制）；状态条内深色像素（R,G<200）>5（状态条有文字/图标而非只有底色） |
+| docs/rust-verify/ui/matrix/ | 新增 6 张：`matrix_list_1120x720.png`、`matrix_list_1680x1000.png`、`matrix_list_1920x1080.png`、`matrix_grid_1120x720.png`、`matrix_grid_1680x1000.png`、`matrix_grid_1920x1080.png` |
+
+### 验证
+
+- `cargo test --workspace` → **rc=0，200 passed**（app bin 36：原 35 + 1（该测试单独耗时约 22 s，含 6 次 wgpu 离屏渲染与像素扫描）；core lib 71、cli tests 14、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3 + installer 7 + wizard 2）
+- 已查看 `matrix_list_1120x720.png`：窗口最小时刻为列表模式——工况表 6 列可见（Sheet、序号、压力、稀释剂、总烃 XF、CH4 mol%）+ 水平滚动；日志卡与工况表同宽；右栏 4 张卡片（CH4、C2H4、N2 可见，Air 在下方可滚动，底部动作条“上一工况/下一工况/应用/自动步进/全部归零”完整）；状态条完整显示
+- 已查看 `matrix_grid_1920x1080.png`：大尺寸网格模式——工况表 11 列全显、日志卡同宽；右栏 2×2 四个方格（CH4、C2H4、N2、Air）整齐显示，各带弧表盘（蓝/绿/橙/紫）、设定值、全量程小表盘与遥测；动作条位于右下
+- 过程：首版不变量以 (0,0) 为窗口原点 → 实测 kittest 传入的 Ui 内缩 8px（window.min=(8,8)），改为以 `lay.window` 为基准；宽度和断言误用 `total`（应为 `window.width−32`）→ 修正为 `workbook.width+12+devices.width == window.width−32`
+
+### 已知差异与限制（P5c 第二十七段）
+
+1. 矩阵以“主窗口 + demo 四台设备”为单位（列表/网格 × 3 个尺寸，加上既有的 1400×860 共 8 张），不是 Python `tools/card_matrix.py` 那样脱离窗口单独构建设备卡的多状态矩阵（4 种状态 × 多个宽度 × 悬停态）；悬停态、告警态下的多尺寸组合未纳入本轮快照。
+2. 断言为布局几何不变量 + 设备色/状态条像素存在性，不是逐像素与参考图的回归比对（参考图无这些尺寸，故采用不变量）。
+3. 8px 内缩来自 egui_kittest 的默认样式边距：离屏快照中的 `lay.window` 为 (8,8)-(w−8,h−8)；真实窗口中 If eframe 根 Ui 的边距不同，绝对坐标会随之平移（布局比例不变）。
+4. `last_layout` 只在无闪屏（`splash_until` 已过）时写入；模态对话框打开时不改变 `last_layout`（记录的是底层主窗口区域）。
+5. 单测运行时长增加约 22 s（app bin 总计约 60 s）。
 

@@ -1143,3 +1143,66 @@ fn grid_tile_state_ink_alert_badge_and_snapshot() {
     let path = render_sized(view, "ui_grid_alarm.png", (1400.0, 860.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
 }
+
+
+#[test]
+fn ui_size_matrix_layout_invariants_and_snapshots() {
+    use crate::ui::main_view::render_offscreen_with_layout;
+    use crate::ui::state::ViewMode;
+    use crate::ui::theme;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let sizes = [(1120.0_f32, 720.0_f32), (1680.0, 1000.0), (1920.0, 1080.0)];
+    for mode in [ViewMode::List, ViewMode::Grid] {
+        let tag = if mode == ViewMode::List { "list" } else { "grid" };
+        for (w, h) in sizes {
+            let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+            assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+            state.view_mode = mode;
+            state.poll_now();
+            let (image, lay) = render_offscreen_with_layout(MainView::new(state), w, h).expect("wgpu render");
+            assert_eq!(image.dimensions(), (w as u32, h as u32), "{tag} {w}x{h}: image size");
+            let name = format!("ui_matrix_{tag}_{}x{}.png", w as u32, h as u32);
+            let path = out_dir().join(&name);
+            image.save(&path).expect("save png");
+            assert!(std::fs::metadata(&path).unwrap().len() > 30_000, "{name}: rendered content is too small");
+            // ---- geometry invariants at every size (relative to the painted window rect; the
+            // kittest harness hands the view a Ui inset by the default 8px style margin) ----
+            assert_eq!(lay.window.min, egui::pos2(8.0, 8.0), "{tag} {w}x{h}: harness inset");
+            assert_eq!((lay.window.width(), lay.window.height()), (w - 16.0, h - 16.0), "{tag} {w}x{h}: window rect size");
+            let (wx, wy, ww, wh) = (lay.window.left(), lay.window.top(), lay.window.width(), lay.window.height());
+            assert_eq!(lay.toolbar.top(), wy + 34.0, "toolbar sits under the title bar");
+            assert_eq!(lay.toolbar.height(), 44.0);
+            assert_eq!(lay.workbook.left(), wx + 16.0, "{tag} {w}: left margin");
+            assert_eq!(lay.devices.right(), wx + ww - 16.0, "{tag} {w}: right margin");
+            assert_eq!(lay.status.height(), 28.0);
+            assert_eq!(lay.status.bottom(), wy + wh, "status strip hugs the bottom edge");
+            assert_eq!(lay.logs.left(), lay.workbook.left(), "log card shares the left column");
+            assert_eq!(lay.logs.right(), lay.workbook.right(), "log card width == workbook width");
+            assert_eq!(lay.logs.top(), lay.workbook.bottom() + 12.0, "12px gap between workbook and logs");
+            assert_eq!(lay.devices.left(), lay.workbook.right() + 12.0, "12px gap between columns");
+            assert_eq!(lay.devices.top(), lay.workbook.top());
+            assert_eq!(lay.devices.bottom(), lay.status.top() - 10.0);
+            assert_eq!(lay.logs.bottom(), lay.status.top() - 10.0);
+            let total = ww - 32.0 - 12.0;
+            let frac = if mode == ViewMode::Grid { 0.353 } else { 0.449 };
+            let want_right = (total * frac).round();
+            assert!((lay.devices.width() - want_right).abs() < 0.01, "{tag} {w}: devices width {} expected {want_right}", lay.devices.width());
+            assert!((lay.workbook.width() + 12.0 + lay.devices.width() - (ww - 32.0)).abs() < 0.01, "workbook + gap + devices fill the content width");
+            assert!(lay.workbook.height() > 250.0, "{tag} {w}x{h}: workbook height {}", lay.workbook.height());
+            assert!(lay.logs.height() > 200.0, "{tag} {w}x{h}: log height {}", lay.logs.height());
+            // ---- pixel invariants: the four demo meters are drawn in their device colours inside the panel ----
+            let x0 = lay.devices.left() as u32; let x1 = lay.devices.right() as u32;
+            let y0 = lay.devices.top() as u32; let y1 = lay.devices.bottom() as u32;
+            for (i, c) in theme::DEVICE_COLORS.iter().take(4).enumerate() {
+                let want = [c.r(), c.g(), c.b()];
+                let mut count = 0u32;
+                for y in (y0..y1).step_by(2) { for x in x0..x1 { let p = image.get_pixel(x, y); if p[0] == want[0] && p[1] == want[1] && p[2] == want[2] { count += 1; } } }
+                assert!(count >= 20, "{tag} {w}x{h}: device colour #{i} found in only {count} sampled pixels");
+            }
+            // the status strip carries ink (text/icons), not just the background
+            let mut strip_ink = 0u32;
+            for y in (lay.status.top() as u32 + 2)..(lay.status.bottom() as u32 - 1) { for x in (0..w as u32).step_by(2) { let p = image.get_pixel(x, y); if p[0] < 200 && p[1] < 200 { strip_ink += 1; } } }
+            assert!(strip_ink > 5, "{tag} {w}x{h}: status strip appears empty");
+        }
+    }
+}

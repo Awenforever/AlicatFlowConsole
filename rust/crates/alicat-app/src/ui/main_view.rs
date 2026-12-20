@@ -41,6 +41,15 @@ pub struct MainView {
     pub toast: Option<ToastState>,
     /// State of the scan-devices dialog (worker, rows, ticks).
     pub scan: crate::ui::scan_dialog::ScanState,
+    /// Painted geometry of the main regions (updated on every paint; read by layout tests).
+    pub last_layout: MainLayout,
+}
+
+/// Painted geometry of the main regions of the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MainLayout { pub window: Rect, pub toolbar: Rect, pub workbook: Rect, pub logs: Rect, pub devices: Rect, pub status: Rect }
+impl Default for MainLayout {
+    fn default() -> Self { Self { window: Rect::NOTHING, toolbar: Rect::NOTHING, workbook: Rect::NOTHING, logs: Rect::NOTHING, devices: Rect::NOTHING, status: Rect::NOTHING } }
 }
 
 /// Port of theme.py dim_color: desaturate (s × (1 − amount·0.55)) and darken (v × (1 − amount·0.28)) in HSV.
@@ -265,7 +274,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), last_layout: MainLayout::default(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -536,6 +545,7 @@ impl MainView {
         p.rect_filled(strip, CornerRadius::ZERO, TOOLBAR_BG);
         p.line_segment([pos2(rect.left(), strip.top()), pos2(rect.right(), strip.top())], Stroke::new(1.0, LINE));
         self.paint_status(ui, strip);
+        self.last_layout = MainLayout { window: rect, toolbar, workbook: left_top, logs: left_bottom, devices: right, status: strip };
 
         // ------------------------------------------------------------- modal dialog
         if self.dialog != Dialog::None {
@@ -1673,6 +1683,12 @@ impl MainView {
 /// Render the view offscreen through the same egui/wgpu path used by the snapshot tests.
 /// Used by --snapshot / --screenshot / --ui-smoke (no desktop window is opened).
 pub fn render_offscreen(view: MainView, width: f32, height: f32) -> Result<image::RgbaImage, String> {
+    Ok(render_offscreen_with_layout(view, width, height)?.0)
+}
+
+/// Like render_offscreen, but also returns the geometry painted on the last frame
+/// (layout invariants at arbitrary window sizes).
+pub fn render_offscreen_with_layout(view: MainView, width: f32, height: f32) -> Result<(image::RgbaImage, MainLayout), String> {
     let mut harness: egui_kittest::Harness<MainView> = egui_kittest::Harness::builder()
         .wgpu()
         .with_size(egui::vec2(width, height))
@@ -1681,7 +1697,9 @@ pub fn render_offscreen(view: MainView, width: f32, height: f32) -> Result<image
         .build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
     harness.step();
     harness.step();
-    harness.render()
+    let layout = harness.state().last_layout;
+    let image = harness.render()?;
+    Ok((image, layout))
 }
 
 impl eframe::App for MainView {
