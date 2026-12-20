@@ -478,11 +478,16 @@ pub fn uninstall(plan: &mut UninstallPlan, effects: &mut dyn SideEffects, progre
 
 /// Delete the install tree after this process exits (the uninstaller lives inside it).
 pub fn schedule_self_delete(install_dir: &Path) -> std::io::Result<()> {
-    let script = "@echo off\r\nping -n 2 127.0.0.1 >nul\r\nfor /L %%i in (1,1,30) do (\r\n  if not exist \"%~1\" goto :eof\r\n  rd /s /q \"%~1\" >nul 2>nul\r\n  ping -n 1 127.0.0.1 >nul\r\n)\r\n";
+    // Real-machine finding (ustc-mw, 2026-12-20): the uninstaller leaves itself (and the install
+    // directory) behind because a running exe cannot delete itself. A detached cmd waits for this
+    // process to exit, then removes the whole tree. It must not run with its CWD inside the tree
+    // (otherwise "rd /s /q" fails with a sharing violation), and it deletes its own script.
+    let script = "@echo off\r\nsetlocal\r\nset \"DIR=%~1\"\r\nif not defined DIR exit /b 0\r\nping -n 2 127.0.0.1 >nul\r\nfor /L %%i in (1,1,40) do (\r\n  if not exist \"%DIR%\" goto :done\r\n  rd /s /q \"%DIR%\" >nul 2>nul\r\n  ping -n 1 127.0.0.1 >nul\r\n)\r\n:done\r\ndel /f /q \"%~f0\" >nul 2>nul\r\nexit /b 0\r\n";
     let path = std::env::temp_dir().join(format!("alicat-self-delete-{}.cmd", std::process::id()));
     { let mut f = fs::File::create(&path)?; f.write_all(script.as_bytes())?; }
     let mut cmd = Command::new("cmd.exe");
     cmd.args(["/c", &path.to_string_lossy(), &install_dir.to_string_lossy()]);
+    cmd.current_dir(std::env::temp_dir());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

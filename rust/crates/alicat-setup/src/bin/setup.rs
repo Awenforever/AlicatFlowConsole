@@ -78,6 +78,11 @@ fn run(args: &Args, effects: &mut dyn SideEffects) -> i32 {
         let text = serde_json::to_string_pretty(&result).unwrap_or_default();
         write_output(&text, &args.output);
         println!("{}", serde_json::to_string(&result).unwrap_or_default());
+        if !args.dry_side_effects {
+            if let Err(e) = installer::schedule_self_delete(&install_dir) {
+                eprintln!("警告：无法安排删除安装目录（{}）：{e}", install_dir.display());
+            }
+        }
         return 0;
     }
     if !args.silent {

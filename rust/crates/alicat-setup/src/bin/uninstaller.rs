@@ -26,7 +26,7 @@ fn main() {
     if !install_dir.exists() { eprintln!("找不到已安装的 AlicatFlowConsole。"); std::process::exit(1); }
     let kind = alicat_setup::installer::installed_scope(&install_dir);
     let scope = alicat_setup::installer::Scope::detect(kind);
-    let mut plan = alicat_setup::installer::UninstallPlan::new(install_dir, scope);
+    let mut plan = alicat_setup::installer::UninstallPlan::new(install_dir.clone(), scope);
     plan.remove_data = args.remove_data; plan.trust_certificate = !args.no_cert;
     let mut dry = alicat_setup::installer::DryRun::default();
     let mut real = alicat_setup::installer::RealEffects;
@@ -37,4 +37,11 @@ fn main() {
     let text = serde_json::to_string_pretty(&result).unwrap_or_default();
     if !args.output.is_empty() { let _ = std::fs::write(&args.output, &text); }
     println!("{}", serde_json::to_string(&result).unwrap_or_default());
+    // The running uninstaller cannot delete itself: hand the install tree to a detached cmd that
+    // waits for this process to exit (skipped for dry runs, which must not touch anything).
+    if !args.dry_side_effects {
+        if let Err(e) = alicat_setup::installer::schedule_self_delete(&install_dir) {
+            eprintln!("警告：无法安排删除安装目录（{}）：{e}", install_dir.display());
+        }
+    }
 }

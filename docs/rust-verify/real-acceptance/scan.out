@@ -1,0 +1,13 @@
+{
+  "app": "AlicatFlowConsole",
+  "config": "C:\\AlicatRig\\_rust-accept\\AlicatFlowConsole\\AlicatFlowConsole-data\\config.json",
+  "found": [],
+  "mode": "scan",
+  "port_errors": {},
+  "ports": [
+    "COM1",
+    "COM3",
+    "COM4"
+  ],
+  "time": "2026-12-20T16:01:38"
+}

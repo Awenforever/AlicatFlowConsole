@@ -1,0 +1,29 @@
+{
+  "data_dir": "C:\\Users\\Administrator\\AppData\\Local\\AlicatFlowConsole-data",
+  "data_dir_writable": true,
+  "scope": "user",
+  "steps": [
+    "payload",
+    "data-pointer",
+    "desktop-shortcut",
+    "start-menu-shortcut",
+    "registry"
+  ],
+  "target": "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Alicat Manifold Vision",
+  "uninstall_entry": {
+    "DisplayIcon": "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Alicat Manifold Vision\\AlicatFlowConsole.exe",
+    "DisplayName": "Alicat Manifold Vision",
+    "DisplayVersion": "0.4.0",
+    "EstimatedSize": 67912,
+    "InstallDate": "20261220",
+    "InstallLocation": "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Alicat Manifold Vision",
+    "NoModify": 1,
+    "NoRepair": 1,
+    "Publisher": "Alicat Lab",
+    "QuietUninstallString": "\"C:\\Users\\Administrator\\AppData\\Local\\Programs\\Alicat Manifold Vision\\AlicatFlowConsole-uninstall.exe\" --silent",
+    "UninstallString": "\"C:\\Users\\Administrator\\AppData\\Local\\Programs\\Alicat Manifold Vision\\AlicatFlowConsole-uninstall.exe\""
+  },
+  "warnings": [
+    "certutil: "
+  ]
+}

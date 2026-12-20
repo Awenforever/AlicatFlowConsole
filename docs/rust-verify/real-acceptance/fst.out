@@ -1,0 +1,38 @@
+{
+  "app": "AlicatFlowConsole",
+  "apply_message": "已应用 selftest · self-test · #1",
+  "apply_ok": true,
+  "apply_skew_ms": 0.013900000000000001,
+  "config": "C:\\ProgramData\\AlicatFlowConsole\\config.json",
+  "connect": "已连接 4/4 台设备。",
+  "excel": "",
+  "excel_conditions": 0,
+  "excel_note": "no Excel supplied; using synthetic condition",
+  "ok": true,
+  "online": 4,
+  "setpoints": [
+    {
+      "device": "ch4_main",
+      "readback": 100.0,
+      "target": 100.0
+    },
+    {
+      "device": "c2h4_500",
+      "readback": 100.0,
+      "target": 100.0
+    },
+    {
+      "device": "n2_250",
+      "readback": 100.0,
+      "target": 100.0
+    },
+    {
+      "device": "ch4_coflow",
+      "readback": 100.0,
+      "target": 100.0
+    }
+  ],
+  "shut_message": "全部归零完成。",
+  "shut_ok": true,
+  "time": "2026-12-20T16:26:12"
+}
