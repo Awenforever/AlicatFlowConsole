@@ -1511,12 +1511,24 @@ impl MainView {
             let w = tw + 28.0;
             let r = Rect::from_min_size(pos2(bx - w, by), vec2(w, 32.0));
             let resp = ui.interact(r, ui.id().with(("formula_btn", *choice)), Sense::click());
+            let hovered = resp.hovered();
+            let pressed = resp.is_pointer_button_down_on();
+            if hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+            // Button states follow theme.py DIALOG_BUTTON_QSS via dialogs::button_palette:
+            // primary ACCENT -> hover #245FD8 -> pressed #1D4ED8; ordinary hover #F2F4F7 / border
+            // #B8C4D3 / text #344054, pressed #E9EEF5 / #101828. The destructive button keeps its red
+            // outline and ink in every state and takes the ordinary hover / pressed fill.
             let (fill, border, ink) = match *choice {
-                2 => (ACCENT, ACCENT, Color32::WHITE),
-                1 => (SURFACE, Color32::from_rgb(0xF1, 0xC4, 0xC1), ERROR),
-                _ => (SURFACE, INPUT_LINE, MUTED_TEXT),
+                2 => dialogs::button_palette(dialogs::ButtonKind::Primary, hovered, pressed, true),
+                0 => {
+                    if hovered || pressed { dialogs::button_palette(dialogs::ButtonKind::Ordinary, hovered, pressed, true) }
+                    else { (SURFACE, INPUT_LINE, MUTED_TEXT) }
+                }
+                _ => {
+                    let fill = if pressed { Color32::from_rgb(0xE9, 0xEE, 0xF5) } else if hovered { Color32::from_rgb(0xF2, 0xF4, 0xF7) } else { SURFACE };
+                    (fill, Color32::from_rgb(0xF1, 0xC4, 0xC1), ERROR)
+                }
             };
-            let fill = if resp.hovered() && *choice == 2 { Color32::from_rgb(0x25, 0x5F, 0xE6) } else { fill };
             widgets::rounded(&p, r, 8, fill, Some(border));
             widgets::text(&p, r.center(), Align2::CENTER_CENTER, label, f, ink);
             if resp.clicked() { clicked = Some(*choice); }
@@ -3323,6 +3335,57 @@ mod dblclick_tests {
         img3.save(out_dir.join("formula_prompt.png")).expect("save prompt png");
         let _ = std::fs::remove_dir_all(&dir_d);
         let _ = (out_dir);
+    }
+
+
+    #[test]
+    fn formula_prompt_buttons_follow_the_dialog_hover_states() {
+        use crate::ui::main_view::{render_offscreen_at_pointer, render_offscreen_with_layout};
+        let _guard = crate::ui::snapshot_tests::RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (w, h) = (1400.0_f32, 860.0_f32);
+        let make = |tag: &str| {
+            let (_dir, mut v) = dblclick_tests::demo_view(tag);
+            v.state.selected_condition = Some(0);
+            v.formula_prompt = Some(FormulaPrompt {
+                cells: vec!["101.325kPa H4".to_string()],
+                edits: vec![],
+                source: std::path::PathBuf::from("实验工况表.xlsx"),
+            });
+            v
+        };
+        let bbox = |img: &image::RgbaImage, c: (u8, u8, u8), xa: u32, xb: u32, ya: u32, yb: u32| -> (usize, u32, u32, u32, u32) {
+            let (mut n, mut x0, mut y0, mut x1, mut y1) = (0usize, u32::MAX, u32::MAX, 0u32, 0u32);
+            for y in ya..yb { for x in xa..xb { let p = img.get_pixel(x, y); if p[0] == c.0 && p[1] == c.1 && p[2] == c.2 { n += 1; x0 = x0.min(x); y0 = y0.min(y); x1 = x1.max(x); y1 = y1.max(y); } } }
+            (n, x0, y0, x1, y1)
+        };
+        // (a) the prompt in its idle state: the primary 写入副本 button is the only ACCENT block
+        let (img0, _) = render_offscreen_with_layout(make("hover-base"), w, h).expect("render");
+        let (accent, x0, y0, x1, y1) = bbox(&img0, (0x31, 0x6C, 0xF4), 0, w as u32, 0, h as u32);
+        assert!(accent > 1500, "idle primary button accent pixels: {accent}");
+        assert!(x1 - x0 > 40 && (15..=40).contains(&(y1 - y0)), "accent pixels form one button rect: {x0},{y0}..{x1},{y1}");
+        let (pcx, pcy) = (((x0 + x1) as f32) / 2.0, ((y0 + y1) as f32) / 2.0);
+        let max_in = |img: &image::RgbaImage, c: (u8, u8, u8), r: (u32, u32, u32, u32)| -> usize {
+            let (mut n, _, _, _, _) = bbox(img, c, r.0, r.1 + 1, r.2, r.3 + 1); n
+        };
+        // (b) pointer resting on the primary button -> fill #245FD8 (QPushButton#primary:hover)
+        let (img1, _) = render_offscreen_at_pointer(make("hover-primary"), w, h, Some((pcx, pcy))).expect("render hover");
+        let hover_fill = max_in(&img1, (0x24, 0x5F, 0xD8), (x0, x1, y0, y1));
+        let idle_left = max_in(&img1, (0x31, 0x6C, 0xF4), (x0, x1, y0, y1));
+        assert!(hover_fill > 1500, "hovered primary fill #245FD8 inside the button: {hover_fill} px");
+        assert!(idle_left * 50 < accent, "idle accent #316CF4 is gone from the hovered button: {idle_left} of {accent}");
+        // the rest of the card keeps its idle colours (the button to the right stays red-outlined)
+        assert_eq!(max_in(&img1, (0xF1, 0xC4, 0xC1), (x1 + 2, (x1 + 200).min(w as u32), y0.saturating_sub(2), y1 + 2)), max_in(&img0, (0xF1, 0xC4, 0xC1), (x1 + 2, (x1 + 200).min(w as u32), y0.saturating_sub(2), y1 + 2)), "destructive button border unchanged while the primary is hovered");
+        // (c) pointer on the ordinary 取消 button (the INPUT_LINE border to the left of the primary)
+        let (border_px, bx0, by0, bx1, by1) = bbox(&img0, (0xE4, 0xE9, 0xF0), 0, x0.saturating_sub(20), y0.saturating_sub(3), y1 + 4);
+        assert!(border_px >= 40, "ordinary button border pixels left of the primary: {border_px} at {bx0},{by0}..{bx1},{by1}");
+        assert!(bx1 - bx0 > 30 && (15..=40).contains(&(by1 - by0)), "ordinary button rect: {bx0},{by0}..{bx1},{by1}");
+        let (ccx, ccy) = (((bx0 + bx1) as f32) / 2.0, ((by0 + by1) as f32) / 2.0);
+        let (img2, _) = render_offscreen_at_pointer(make("hover-cancel"), w, h, Some((ccx, ccy))).expect("render hover cancel");
+        let cancel_hover_fill = max_in(&img2, (0xF2, 0xF4, 0xF7), (bx0, bx1, by0, by1));
+        let cancel_hover_border = max_in(&img2, (0xB8, 0xC4, 0xD3), (bx0, bx1, by0, by1));
+        assert!(cancel_hover_fill > 100, "hovered ordinary button fill #F2F4F7: {cancel_hover_fill} px");
+        assert!(cancel_hover_border >= 30, "hovered ordinary button border #B8C4D3: {cancel_hover_border} px");
+        assert_eq!(max_in(&img2, (0x24, 0x5F, 0xD8), (x0, x1, y0, y1)), 0, "primary stays idle while the pointer is on 取消");
     }
 
 }

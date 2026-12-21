@@ -151,22 +151,54 @@ fn header(ui: &Ui, p: &egui::Painter, rect: Rect, title: &str) -> bool {
     resp.clicked()
 }
 
+/// Roles of the dialog buttons (theme.py DIALOG_BUTTON_QSS: QPushButton / QPushButton#primary).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ButtonKind { Ordinary, Primary }
+
+/// Colours (fill, border, text) of one dialog button in the Qt stylesheet states:
+///   QPushButton:hover { background:#F2F4F7; border-color:#B8C4D3; color:#344054; }
+///   QPushButton:pressed { background:#E9EEF5; border-color:#B8C4D3; color:#101828; }
+///   QPushButton:disabled { color:#98A2B3; background:#F9FAFB; border-color:#E4E7EC; }
+///   QPushButton#primary { background:#316CF4; border-color:#316CF4; color:#FFFFFF; }
+///   QPushButton#primary:hover { background:#245FD8; border-color:#245FD8; }
+///   QPushButton#primary:pressed { background:#1D4ED8; border-color:#1D4ED8; }
+/// The idle ordinary button keeps this app's FIELD_LINE border and INK label (the colours the
+/// dialog fields already use); hover / pressed / disabled follow the stylesheet verbatim.
+pub fn button_palette(kind: ButtonKind, hovered: bool, pressed: bool, enabled: bool) -> (Color32, Color32, Color32) {
+    if !enabled { return (Color32::from_rgb(0xF9, 0xFA, 0xFB), Color32::from_rgb(0xE4, 0xE7, 0xEC), Color32::from_rgb(0x98, 0xA2, 0xB3)); }
+    match kind {
+        ButtonKind::Primary => {
+            if pressed { (Color32::from_rgb(0x1D, 0x4E, 0xD8), Color32::from_rgb(0x1D, 0x4E, 0xD8), Color32::WHITE) }
+            else if hovered { (Color32::from_rgb(0x24, 0x5F, 0xD8), Color32::from_rgb(0x24, 0x5F, 0xD8), Color32::WHITE) }
+            else { (ACCENT, ACCENT, Color32::WHITE) }
+        }
+        ButtonKind::Ordinary => {
+            if pressed { (Color32::from_rgb(0xE9, 0xEE, 0xF5), Color32::from_rgb(0xB8, 0xC4, 0xD3), Color32::from_rgb(0x10, 0x18, 0x28)) }
+            else if hovered { (Color32::from_rgb(0xF2, 0xF4, 0xF7), Color32::from_rgb(0xB8, 0xC4, 0xD3), Color32::from_rgb(0x34, 0x40, 0x54)) }
+            else { (SURFACE, FIELD_LINE, INK) }
+        }
+    }
+}
+
 fn ghost(ui: &Ui, p: &egui::Painter, rect: Rect, label: &str, enabled: bool, id: egui::Id) -> bool {
     let resp = ui.interact(rect, id, Sense::click());
-    if resp.hovered() && enabled { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-    let fill = if resp.hovered() && enabled { Color32::from_rgb(0xF3, 0xF6, 0xFB) } else { SURFACE };
-    widgets::rounded(p, rect, 8, fill, Some(if enabled { FIELD_LINE } else { Color32::from_rgb(0xE8, 0xEC, 0xF2) }));
-    let color = if enabled { INK } else { Color32::from_rgb(0xA9, 0xB4, 0xC3) };
+    let hovered = resp.hovered() && enabled;
+    let pressed = resp.is_pointer_button_down_on() && enabled;
+    if hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+    let (fill, border, color) = button_palette(ButtonKind::Ordinary, hovered, pressed, enabled);
+    widgets::rounded(p, rect, 8, fill, Some(border));
     widgets::text(p, rect.center(), Align2::CENTER_CENTER, label, theme::regular(12.5), color);
     resp.clicked() && enabled
 }
 
 fn primary(ui: &Ui, p: &egui::Painter, rect: Rect, label: &str, id: egui::Id) -> bool {
     let resp = ui.interact(rect, id, Sense::click());
-    if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-    let fill = if resp.hovered() { Color32::from_rgb(0x25, 0x5F, 0xE6) } else { ACCENT };
-    widgets::rounded(p, rect, 8, fill, None);
-    widgets::text(p, rect.center(), Align2::CENTER_CENTER, label, theme::medium(12.5), Color32::WHITE);
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    if hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+    let (fill, border, color) = button_palette(ButtonKind::Primary, hovered, pressed, true);
+    widgets::rounded(p, rect, 8, fill, Some(border));
+    widgets::text(p, rect.center(), Align2::CENTER_CENTER, label, theme::medium(12.5), color);
     resp.clicked()
 }
 
@@ -841,4 +873,21 @@ mod tests {
         assert_eq!(draft.rows[0].port, "COM3");
         assert_eq!(draft.selected, None);
     }
+
+    #[test]
+    fn dialog_button_palette_matches_the_python_stylesheet_states() {
+        let rgb = |r: u8, g: u8, b: u8| Color32::from_rgb(r, g, b);
+        let white = Color32::WHITE;
+        // ordinary: idle (app FIELD_LINE border, INK label) / hover / pressed / disabled
+        assert_eq!(button_palette(ButtonKind::Ordinary, false, false, true), (SURFACE, FIELD_LINE, INK));
+        assert_eq!(button_palette(ButtonKind::Ordinary, true, false, true), (rgb(0xF2, 0xF4, 0xF7), rgb(0xB8, 0xC4, 0xD3), rgb(0x34, 0x40, 0x54)));
+        assert_eq!(button_palette(ButtonKind::Ordinary, true, true, true), (rgb(0xE9, 0xEE, 0xF5), rgb(0xB8, 0xC4, 0xD3), rgb(0x10, 0x18, 0x28)));
+        assert_eq!(button_palette(ButtonKind::Ordinary, false, false, false), (rgb(0xF9, 0xFA, 0xFB), rgb(0xE4, 0xE7, 0xEC), rgb(0x98, 0xA2, 0xB3)));
+        // primary: #316CF4 -> hover #245FD8 -> pressed #1D4ED8, always white text
+        assert_eq!(button_palette(ButtonKind::Primary, false, false, true), (ACCENT, ACCENT, white));
+        assert_eq!(button_palette(ButtonKind::Primary, true, false, true), (rgb(0x24, 0x5F, 0xD8), rgb(0x24, 0x5F, 0xD8), white));
+        assert_eq!(button_palette(ButtonKind::Primary, true, true, true), (rgb(0x1D, 0x4E, 0xD8), rgb(0x1D, 0x4E, 0xD8), white));
+        assert_eq!(ACCENT, rgb(0x31, 0x6C, 0xF4));
+    }
+
 }

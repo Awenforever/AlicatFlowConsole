@@ -1730,3 +1730,31 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 3. 模态快照的 `FormulaPrompt` 是手工构造的（`edits` 含一条 `101.325kPa H4` 的 CellEdit，未真正写入文件；取消由 `answer_formula_prompt` 的测试覆盖）；未截取“写入原文件”/“写入副本”按钮的悬停态。
 4. 未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
 
+---
+
+## P5c（第五十六段）：对话框按钮悬停/按下/禁用状态对齐 Python `DIALOG_BUTTON_QSS` ＋ 公式确认模态按钮悬停像素验证
+
+### 背景与基准（Python alicat_console/ui/theme.py DIALOG_BUTTON_QSS）
+
+- `QPushButton`：白底、`1px solid #D0D5DD` 边框、文字 `#344054`；`:hover` → 背景 `#F2F4F7`、边框 `#B8C4D3`、文字 `#344054`；`:pressed` → 背景 `#E9EEF5`、边框 `#B8C4D3`、文字 `#101828`；`:disabled` → 文字 `#98A2B3`、背景 `#F9FAFB`、边框 `#E4E7EC`。
+- `QPushButton#primary`：背景/边框 `#316CF4`、白字；`:hover` → `#245FD8`；`:pressed` → `#1D4ED8`。`QPushButton#ghost`：`:hover` 背景 `#F2F4F7`、文字 `#344054`；`:pressed` 背景 `#E9EEF5`、文字 `#101828`。
+- Rust 此前：`dialogs.rs` `ghost()` 悬停底色为 `#F3F6FB`（边框、字色不变，无按下态，禁用态 `#E8ECF2`/`#A9B4C3`）；`primary()` 悬停底色 `#255FE6`（非 `#245FD8`，无按下态）；`main_view::paint_formula_prompt` 的三个按钮中只有“写入副本”有悬停变色（`#255FE6`），“取消”“写入原文件”无悬停/按下态。
+
+### 改动
+
+- `ui/dialogs.rs`：新增 `pub enum ButtonKind { Ordinary, Primary }` 与 `pub fn button_palette(kind, hovered, pressed, enabled) -> (fill, border, text)`——按下优先于悬停；普通按钮：空闲 `(SURFACE, FIELD_LINE, INK)`（保留本应用对话框字段的既有空闲配色），悬停 `(#F2F4F7, #B8C4D3, #344054)`，按下 `(#E9EEF5, #B8C4D3, #101828)`，禁用 `(#F9FAFB, #E4E7EC, #98A2B3)`；主按钮：空闲 `(ACCENT #316CF4, 同色, 白)`，悬停 `(#245FD8, #245FD8, 白)`，按下 `(#1D4ED8, #1D4ED8, 白)`，禁用同普通禁用。`ghost()`/`primary()` 改为：`hovered = resp.hovered() && enabled`、`pressed = resp.is_pointer_button_down_on() && enabled`，用 `button_palette` 取配色绘制（`rounded(p, rect, 8, fill, Some(border))`；主按钮边框=填充色，空闲外观与之前一致）。
+- `ui/main_view.rs` `paint_formula_prompt`：“写入副本”→ `button_palette(Primary, hovered, pressed, true)`；“取消”→ 空闲 `(SURFACE, INPUT_LINE, MUTED_TEXT)`，悬停/按下用 `button_palette(Ordinary, …)`（悬停 `#F2F4F7` 底、`#B8C4D3` 边框、`#344054` 字；按下 `#E9EEF5` 底、`#101828` 字）；“写入原文件”（破坏性按钮）各状态保留红边 `#F1C4C1` 与红字 `ERROR`，悬停/按下底色取普通按钮的 `#F2F4F7` / `#E9EEF5`；悬停时设手型光标。
+- **测试**：`dialogs::tests::dialog_button_palette_matches_the_python_stylesheet_states`（表驱动断言上述全部状态）；`main_view::link_tests::formula_prompt_buttons_follow_the_dialog_hover_states`（离屏 1400×860，`render_offscreen_with_layout` 无指针基线 + `render_offscreen_at_pointer` 真实 `PointerMoved`）：基线中强调色 `#316CF4` > 1500 px 且像素构成一个按钮矩形（宽 > 40、高 15..=40）；指针移到该矩形中心 → 按钮内 `#245FD8` > 1500 px、`#316CF4` 残留 < 基线/50，右侧“写入原文件”的红边 `#F1C4C1` 像素数不变；在基线图中定位主按钮左侧的 `#E4E9F0`（INPUT_LINE）边框像素得“取消”按钮矩形（≥ 40 px，宽 > 30、高 15..=40），指针移到其中心 → 该矩形内 `#F2F4F7` > 100 px、`#B8C4D3` 边框 ≥ 30 px，同时主按钮内 `#245FD8` = 0（仍为空闲）。
+
+### 验证
+
+- `cargo test --workspace --offline` → rc=0、**274 passed**（app bin 84 = 82 + 1 像素测试 + 1 对话框单测；其余同前；BAD=0）。
+
+### 已知差异与限制（P5c 第五十六段）
+
+1. 普通对话框按钮空闲态仍用本应用既有的 `FIELD_LINE`(`#D5DCE6`) 边框与 `INK`(`#182235`) 字色（Python `DIALOG_BUTTON_QSS` 空闲为 `#D0D5DD` 边框、`#344054` 字）；只对齐了悬停/按下/禁用三态与主按钮的空闲/悬停/按下色。既有对话框快照因此不变。
+2. 破坏性按钮“写入原文件”非 Qt 原生 `QMessageBox` 按钮：红边红字在各状态保留，悬停/按下只换底色（Qt 普通按钮悬停会把文字/边框改成 `#344054`/`#B8C4D3`）。
+3. 键盘焦点态（`:focus` 边框 `#84ADFF`）未实现；`QPushButton#primary:focus` 文字白色已恒为白。`dialogs.rs` 内其它自绘按钮（设置/设备对话框内的字段、标签页、卡片头等，`dialogs.rs` 中其余 `hovered()` 处）未在本段逐一核对；本段只改 `ghost()`/`primary()` 两个通用按钮函数及公式确认模态三个按钮。
+4. 按下态由 `Response::is_pointer_button_down_on()` 判定（鼠标按住该按钮）；仅经表驱动配色单测覆盖，未在离屏渲染中模拟鼠标按下（按下时 `hovered()` 亦为真，故按下判定优先于悬停）；悬停像素测试只覆盖公式确认模态的两个按钮（主按钮与“取消”），其它对话框的悬停色由 `button_palette` 单测覆盖。
+5. 未在真实桌面/真实鼠标下复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+
