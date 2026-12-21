@@ -1702,3 +1702,31 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 4. `visible_source_letters` 按当前选中行表的列取字母；跨表行（其它 sheet）仍用这些字母找 `(sheet, source_row, letter)`（与第五十三段相同的近似）。
 5. `_indicator_prev_row` 的近似（`select_prev` 仅由 `Action::SelectCondition` 更新）同第五十二段；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
 
+---
+
+## P5c（第五十五段）：链接 Excel 新 UI 的离屏快照与像素验证（表头 Link 图标着色、单元格内联编辑器、公式确认模态）
+
+### 背景
+
+第五十至五十四段把 Link 按钮/内联编辑/公式确认/外部保存监视/表格着色/行指示动画接进了 `paint_workbook` 等绘制路径，但当时只经 `cargo check`、逻辑测试与全量测试全绿验证；文档“已知差异”里仍写着“UI 交互未纳入离屏像素测试”。本段补上这三处可见 UI 的离屏渲染快照与像素断言。
+
+### 改动（测试与证据）
+
+- `ui/main_view.rs` `link_tests` 新增 `link_ui_snapshots_linked_header_inline_editor_and_formula_prompt`（demo 状态 + `data/实验工况表.xlsx` 副本、`render_offscreen_with_layout(…, 1400, 860)`、`RENDER_LOCK` 串行）：
+  - (a) 未链接基线：workbook 表头右侧图标带（x ∈ [workbook.right−125, −40]，y ∈ [top+8, +48]）中 `#475467`（MUTED_TEXT，图标默认色）像素 ≥ 20，`#175CD3` 像素 = 0。
+  - (b) 点击链接后（`toggle_source_link` → `source_linked = true`）：同一带 `#175CD3` 像素 ≥ 6（实测 13；1.5 px 图标笔画有抗锯齿，精确命中色较少），保存 `rust/target/ui-snapshots/workbook_linked_header.png`。
+  - (c) `begin_cell_edit(0, "H")` + buffer `123.25`、`scroll_table_x = 450`（H 列滚入视野）后渲染：workbook 区域内强调色 `#316CF4` 像素 ≥ 120（编辑框 1 px 圆角蓝边），保存 `cell_edit_inline.png`。目视裁剪确认：第一行 `CH4 MFC (sccm)` 列显示白底蓝框的输入框，内为 `123.25`；同图可见映射列设备浅底（CH4 MFC 淡蓝、C2H4 MFC 淡绿、稀释剂 MFC 淡橙）、选中行浅蓝行底与左侧蓝色行标记、表头右侧四个图标。
+  - (d) 置 `formula_prompt = Some(FormulaPrompt { cells: ["101.325kPa H4", "101.325kPa I4"], edits: […], source: … })` 后渲染：与同状态无弹窗基线相比，隔 4 px 采样的亮度总和下降 > 5%（遮罩 `Color32::from_black_alpha(80)`）；中心卡片区域（窗口中心 ±240×130）纯白像素 > 15000（卡片底）、强调色 `#316CF4` 像素 > 1500（默认按钮“写入副本”）；保存 `formula_prompt.png`。目视裁剪确认：卡片有橙色警告图标、标题“该列是公式”、正文“这次要写入的 2 个单元格是公式:”“101.325kPa H4、101.325kPa I4”“写回原文件后，公式结果要等 Excel 重新计算才可见。”，右下三个按钮“取消”/“写入副本”（蓝底白字，默认）/“写入原文件”（红字红边），背景被半透明遮罩压暗。
+- 三张快照入证据：`docs/rust-verify/ui/workbook_linked_header.png`、`cell_edit_inline.png`、`formula_prompt.png`（1400×860）。
+
+### 验证
+
+- `cargo test --workspace --offline` → rc=0、**272 passed**（app bin 82 = 81 + 1；其余同前；BAD=0）。
+
+### 已知差异与限制（P5c 第五十五段）
+
+1. 快照为离屏 wgpu 渲染（kittest Harness，无真实窗口/鼠标）：验证了“处于该状态时画出来的像素”，未验证真实指针双击、键入文字、按 Enter/Esc、鼠标点击公式按钮的输入链路，也未在 ustc-mw 真桌面复验；后端正由 `link_tests`/`dblclick_tests` 覆盖。
+2. 图标/文字的精确 RGB 像素数受抗锯齿影响（如链接图标 `#175CD3` 精确像素仅 13），断言阈值按实测放宽并保留“未链接时该色为 0”的对照。
+3. 模态快照的 `FormulaPrompt` 是手工构造的（`edits` 含一条 `101.325kPa H4` 的 CellEdit，未真正写入文件；取消由 `answer_formula_prompt` 的测试覆盖）；未截取“写入原文件”/“写入副本”按钮的悬停态。
+4. 未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+

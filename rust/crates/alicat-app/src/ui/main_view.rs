@@ -3247,4 +3247,82 @@ mod dblclick_tests {
         let _ = std::fs::remove_dir_all(&dir_c);
     }
 
+
+    #[test]
+    fn link_ui_snapshots_linked_header_inline_editor_and_formula_prompt() {
+        use crate::ui::main_view::render_offscreen_with_layout;
+        let _guard = crate::ui::snapshot_tests::RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let out_dir = std::env::var("ALICAT_RUST_SNAPSHOT_DIR").map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../rust/target/ui-snapshots"));
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let count = |img: &image::RgbaImage, c: (u8, u8, u8), x0: u32, y0: u32, x1: u32, y1: u32| -> usize {
+            let mut n = 0;
+            for y in y0..y1 { for x in x0..x1 { let p = img.get_pixel(x, y); if p[0] == c.0 && p[1] == c.1 && p[2] == c.2 { n += 1; } } }
+            n
+        };
+        let (w, h) = (1400.0_f32, 860.0_f32);
+        // (a) baseline (unlinked) against the linked header icon colour #175CD3
+        let (dir_a, mut va) = dblclick_tests::demo_view("ui-base");
+        va.state.selected_condition = Some(0);
+        let (img0, lay0) = render_offscreen_with_layout(va, w, h).expect("wgpu render");
+        let wbr = lay0.workbook;
+        let (hx0, hy0, hx1, hy1) = ((wbr.right() - 125.0) as u32, (wbr.top() + 8.0) as u32, (wbr.right() - 40.0) as u32, (wbr.top() + 48.0) as u32);
+        let blue_unlinked = count(&img0, (0x47, 0x54, 0x67), hx0, hy0, hx1, hy1);
+        let linked_blue_unlinked = count(&img0, (0x17, 0x5C, 0xD3), hx0, hy0, hx1, hy1);
+        assert!(blue_unlinked >= 20, "unlinked link icon uses #475467: {blue_unlinked} px");
+        assert_eq!(linked_blue_unlinked, 0, "no linked colour before linking");
+        let _ = std::fs::remove_dir_all(&dir_a);
+        // (b) linked: the header link icon turns #175CD3; snapshot ui/workbook_linked_header.png
+        let (dir_b, mut vb) = dblclick_tests::demo_view("ui-linked");
+        vb.state.selected_condition = Some(0);
+        vb.toggle_source_link();
+        assert!(vb.state.source_linked);
+        let (img1, lay1) = render_offscreen_with_layout(vb, w, h).expect("wgpu render");
+        let wbr1 = lay1.workbook;
+        let (hx0, hy0, hx1, hy1) = ((wbr1.right() - 125.0) as u32, (wbr1.top() + 8.0) as u32, (wbr1.right() - 40.0) as u32, (wbr1.top() + 48.0) as u32);
+        let blue_linked = count(&img1, (0x17, 0x5C, 0xD3), hx0, hy0, hx1, hy1);
+        // a 1.5 px icon stroke is anti-aliased: only a handful of pixels hit the exact colour
+        assert!(blue_linked >= 6, "linked link icon uses #175CD3: {blue_linked} px");
+        img1.save(out_dir.join("workbook_linked_header.png")).expect("save linked png");
+        let _ = std::fs::remove_dir_all(&dir_b);
+        // (c) inline editor open on row 1 column H (scrolled into view): white cell box with the accent border
+        let (dir_c, mut vc) = dblclick_tests::demo_view("ui-editor");
+        vc.state.selected_condition = Some(0);
+        vc.scroll_table_x = 450.0;
+        vc.begin_cell_edit(0, "H");
+        vc.cell_edit.as_mut().unwrap().buffer = "123.25".into();
+        let (img2, lay2) = render_offscreen_with_layout(vc, w, h).expect("wgpu render");
+        let wbr2 = lay2.workbook;
+        let editor_area = |img: &image::RgbaImage, c: (u8, u8, u8)| -> usize {
+            count(img, c, (wbr2.left() + 60.0) as u32, (wbr2.top() + 60.0) as u32, (wbr2.right() - 20.0) as u32, (wbr2.bottom() - 20.0) as u32)
+        };
+        let accent = editor_area(&img2, (0x31, 0x6C, 0xF4));
+        assert!(accent >= 120, "editor border / focus accent pixels in the table area: {accent}");
+        img2.save(out_dir.join("cell_edit_inline.png")).expect("save editor png");
+        let _ = std::fs::remove_dir_all(&dir_c);
+        // (d) the “该列是公式” prompt: scrim + card + the accent default button; cancel keeps nothing pending
+        let (dir_d, mut vd) = dblclick_tests::demo_view("ui-formula");
+        vd.state.selected_condition = Some(0);
+        let (base_d, _) = render_offscreen_with_layout({ let mut v = dblclick_tests::demo_view("ui-formula-base").1; v.state.selected_condition = Some(0); v }, w, h).expect("wgpu render");
+        vd.formula_prompt = Some(FormulaPrompt {
+            cells: vec!["101.325kPa H4".to_string(), "101.325kPa I4".to_string()],
+            edits: vec![alicat_core::excel_write::CellEdit::new("101.325kPa", 4, "H", "12")],
+            source: std::path::PathBuf::from("实验工况表.xlsx"),
+        });
+        let (img3, _lay3) = render_offscreen_with_layout(vd, w, h).expect("wgpu render");
+        let lum = |img: &image::RgbaImage| -> u64 { let mut s = 0u64; for y in (0..h as u32).step_by(4) { for x in (0..w as u32).step_by(4) { let p = img.get_pixel(x, y); s += p[0] as u64 + p[1] as u64 + p[2] as u64; } } s };
+        let l_base = lum(&base_d);
+        let l_prompt = lum(&img3);
+        assert!(l_prompt < l_base * 95 / 100, "scrim darkens the window: base {l_base} prompt {l_prompt}");
+        // the card is centred: find the accent default button (写入副本) inside the card rectangle
+        let (cx0, cy0, cx1, cy1) = (((w / 2.0) - 240.0) as u32, ((h / 2.0) - 130.0) as u32, ((w / 2.0) + 240.0) as u32, ((h / 2.0) + 130.0) as u32);
+        let card_white = count(&img3, (0xFF, 0xFF, 0xFF), cx0, cy0, cx1, cy1);
+        let card_accent = count(&img3, (0x31, 0x6C, 0xF4), cx0, cy0, cx1, cy1);
+        assert!(card_white > 15000, "prompt card surface: {card_white} px");
+        assert!(card_accent > 1500, "accent primary button 写入副本: {card_accent} px");
+        img3.save(out_dir.join("formula_prompt.png")).expect("save prompt png");
+        let _ = std::fs::remove_dir_all(&dir_d);
+        let _ = (out_dir);
+    }
+
 }
