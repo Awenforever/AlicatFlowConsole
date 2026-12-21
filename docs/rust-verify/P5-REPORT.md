@@ -1331,3 +1331,17 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 3. PositionAtCenter 的行高/几何用 Rust 表格既有常量（ROW_H=27.85、表头区 6+28+6、底部 20），首帧前回退 11 行；Python 由 Qt 自行滚到可视中央，像素可能相差不足半行。
 4. Python `_locate_current` 在 `index != current_index` 时调用 `select_index(index)`（还会刷新详情/进度/动作按钮）；Rust 只把 `selected_condition` 设为该索引（其余界面由状态派生刷新），`last_apply` 对应的已应用显示沿用原有渲染。
 5. 本段为逻辑验证（无新视觉快照）；随后本轮的部署段把 HEAD 新构建升级到 ustc-mw（见 REAL-ACCEPTANCE `7.10 / P6-CUTOVER `7）。
+
+---
+
+## P5c（第四十四段 · 调查记录，无代码落地）：Windows 11 任务栏按钮图标仍为通用图标
+
+本节不改变任何代码（试验分支已回退，HEAD 仍为 `19df023`）。完整事实与数据见 `docs/rust-verify/REAL-ACCEPTANCE.md` `7.11` 与两张证据条（`docs/rust-verify/real-acceptance/desktop/win11-taskbar-generic.png`、`win11-taskbar-external-probe-brand.png`）。
+
+- **现象**：ustc-mw 真桌面会话 1 中运行已安装构建（`a74e733cb791d1d7`）或暂存候选构建，Windows 11 任务栏按钮显示通用窗口图标；应用自绘标题栏品牌红标、exe 内嵌图标资源、桌面快捷方式图标均正常。
+- **关键对照**：对正在运行的窗口从 PowerShell 外部发送 `WM_SETICON`（`LoadLibraryExW(exe, 0, LOAD_LIBRARY_AS_DATAFILE)` → `LoadImageW(…, 1, IMAGE_ICON, 32/16, 0)` → `ICON_BIG`+`ICON_SMALL`）后，任务栏按钮立刻显示品牌红标 → 资源/句柄有效，任务栏能显示该窗口的品牌图标。
+- **查明的 eframe 行为**：`eframe 0.38.1` 的 `AppTitleIconSetter::update()` 每帧 `pre_update` 调用 `set_app_icon_windows`，用 `viewport.icon` 的 RGBA 数据经 `CreateIconFromResourceEx` 重建 `ICON_BIG/ICON_SMALL`；一旦 `GetActiveWindow()` 非空即覆盖应用设置的图标，成功后停止。传 `IconData::default()` 可令其保持惰性（此时 winit 创建期也不设图标）。
+- **试过但无效（任务栏仍通用）**：应用内首帧 `WM_SETICON`（仅 `ICON_BIG`；`ICON_SMALL+ICON_BIG`；模块句柄 `LR_SHARED` 与 `LoadLibraryExW` 数据文件两种载入；大→小顺序）；关掉 eframe setter 后 `WM_GETICON` 确认句柄即自身所设且稳定（t+2/4/6 s 同值）；首帧后每帧重发至 2.5 s；窗口隐藏创建→首帧设图标→`ViewportCommand::Visible(true)` 再显示；首帧 + 2.5 s 单次刷新；去掉显式 AUMID。窗口本体/标题/尺寸/`responding` 均正常。
+- **推测**：任务栏按钮在窗口初次显示时取样后，不再因应用内早期 `WM_SETICON` 刷新；外部探针成功时窗口已可见约 1 分钟并被 `SetForegroundWindow` 激活。尚未找到可靠的应用内触发方式。
+- **状态**：仍为已知未解决差距（记入 REAL-ACCEPTANCE `7.11、STATUS 未完成项）；安装构建未变（`a74e733cb791d1d7`）。
+
