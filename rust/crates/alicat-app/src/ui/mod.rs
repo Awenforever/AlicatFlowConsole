@@ -2,6 +2,7 @@ pub mod card_ring;
 pub mod dialogs;
 pub mod flow_gauge;
 pub mod fonts;
+pub mod help_content;
 pub mod import_dialog;
 pub mod main_view;
 pub mod mini_gauge;

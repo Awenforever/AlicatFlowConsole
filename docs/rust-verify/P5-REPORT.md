@@ -1758,3 +1758,38 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 4. 按下态由 `Response::is_pointer_button_down_on()` 判定（鼠标按住该按钮）；仅经表驱动配色单测覆盖，未在离屏渲染中模拟鼠标按下（按下时 `hovered()` 亦为真，故按下判定优先于悬停）；悬停像素测试只覆盖公式确认模态的两个按钮（主按钮与“取消”），其它对话框的悬停色由 `button_palette` 单测覆盖。
 5. 未在真实桌面/真实鼠标下复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
 
+---
+
+## P5c（第五十七段）：帮助对话框——搜索框实装、问答全文对齐 Python（6 节 25 条）、答案区可滚动；内置字体子集补 U+2460–24FF（①②③④）
+
+### 背景与基准（Python alicat_console/ui/help_dialog.py）
+
+- `HelpDialog`（`show_help` 每次 `new HelpDialog(self)` → 每次打开都是空搜索、第 1 节、滚到顶）：标题“帮助与常见问题”；右侧 `QLineEdit` 搜索框（`placeholder '搜索问题…'`、`setClearButtonEnabled(True)`、宽 240、`textChanged → _filter`）；左侧 6 节索引；右侧 `QScrollArea` 内的问答卡片表。
+- `_render(query)`：`needle = query.strip().lower()`；对 `SECTIONS` 每一节：有 needle 时取 `needle in (question + answer).lower()` 的条目（跨所有节），否则只取当前选中节的条目；有命中即先画节标题（`12px semibold #475467`）再逐条画卡片（问题 `12.5px semibold #101828`、答案 `12px #475467`，均可换行）；一个都没命中时显示 `没有匹配的问题。`（`#667085`，12px）。
+- `SECTIONS`：6 节 25 条（开始使用 3、读数与物理量 7、写入与 EEPROM 磨损 5、实验工况表 3、诊断与故障 4、数据与文件 3）。其中“读数与物理量 / 卡片上都会出现哪些提示、告警和异常？”“写入与 EEPROM 磨损 / 为什么改单位/改气体/调零会有磨损？”等答案使用 ①②③④（U+2460–2463）。
+- Rust 此前（P4b）：搜索框只是画出来的占位文字“搜索问题…”，不可点击/输入；内容为缩写的 `TOPICS`/`QA`（6 节 13 条、文字与 Python 不同）；一次只显示选中节，且在面板底部直接 `break`（无滚动）。
+
+### 改动
+
+- **新增 `rust/crates/alicat-app/src/ui/help_content.rs`**（`ui/mod.rs` 注册 `pub mod help_content;`）：由 Python `SECTIONS` 逐字生成的 `pub const SECTIONS: [(&str, &[(&str, &str)]); 6]`（25 条问答原文，Rust 原始字符串 `r#"…"#`；`total_entries()`）。
+- **`ui/dialogs.rs`**：
+  - `DialogState` 新增 `pub help_search: String`、`pub help_scroll: f32`（默认空 / 0）。
+  - 新增纯函数 `pub fn help_matches(query: &str, topic: usize) -> Vec<(usize, Vec<usize>)>`：逐条实现 `_render` 的选择规则（`query.trim().to_lowercase()` 与 `format!("{q}{a}").to_lowercase()` 的子串匹配；空查询只取 `si == topic`；topic 越界且空查询则什么都不显示）。
+  - `paint_help` 重写：搜索框为真实 `egui::TextEdit`（提示文字“搜索问题…”，输入变化时把 `help_scroll` 归零），非空时右侧画“×”清除按钮（相当于 `setClearButtonEnabled`，点击清空并归零滚动）；左栏 6 节目录沿用原样式；右栏先按当前查询测量排版（每节一个 12px semibold `#475467` 标题行 + 白卡片：问题 12.5 semibold INK 可换行、答案 12 regular `#475467` 可换行，卡高由行数算出），鼠标在面板上滚轮（`smooth_scroll_delta.y`）滚动 `help_scroll` 并钳位到 `total_h`；用面板裁剪的 painter 绘制；内容高于面板时在右侧画细滚动条（轨道 `#DDE3EA`、滑块 `#B0BCCB`，高度按比例、最小 24 px）；无命中时显示“没有匹配的问题。”（`#667085`，12px）；“关闭”主按钮不变。
+- **`ui/main_view.rs`**：`Action::Help` 打开对话框时重置 `help_topic = 0`、清空 `help_search`、`help_scroll = 0.0`（对齐 Python 每次新建 HelpDialog）；`main_view::link_tests` 新增 `opening_help_starts_fresh_like_a_new_python_help_dialog`。
+- **内置字体子集**：Python 全文里出现 ①②③④（U+2460–2463）在 Rust 的 `assets/fonts-subset` 中缺字形（原 `subset_fonts.py` 范围未含 U+2460–24FF；Qt 会回退系统 CJK 字体，egui 无系统回退，调试构建直接 panic `No glyph for "①" (U+2460) in Proportional`）。新增 **`rust/tools/subset_fonts.py`**（移植 `tools/subset_fonts.py`：相同字面、选项、名称表、`drop_tables=["DSIG"]`、固定 `head.modified=3849984000`，仅在 `UNICODES` 增加 `U+2460-24FF`），用参考 checkout 的 venv（fontTools 4.69.1）从 `assets/fonts` 原始完整字体重新生成 6 个 `assets/fonts-subset/*.ttf`：Inter-Regular 106,060→106,084 B、Inter-Medium 106,108→106,132 B、Inter-SemiBold 106,272→106,296 B、InvictusSansSC-Regular 5,407,260→5,435,564 B、InvictusSansSC-Medium 5,381,048→5,409,376 B、InvictusSansSC-Semibold 5,367,372→5,395,692 B（各约 +0.5%；①②③④ 六个字体均含）。校验：帮助全文缺字形字符数 0（原 4）；扫描 `rust/crates` 全部 `.rs` 源码的非 ASCII 字符，未发现两个常规字重子集都缺的字符。
+- **测试**：`dialogs::tests::help_matches_filters_like_python_and_carries_the_full_python_content`（6 节 25 条与各节条数；空查询只显示选中节、越界节为空；`"  eeprom "` 跨节命中且每条命中均含该词、总数与独立计算一致；`flowvision` 只出现在末节答案却可命中；`调零` 命中 EEPROM 节问题条目；查询与所选节无关；无匹配返回空）；`snapshot_tests::help_dialog_search_filters_the_whole_sheet_and_scrolls`（离屏 752×640：默认/查询 `EEPROM`/无匹配/第 2 节滚到 400 px/第 2 节顶部 五张渲染；默认↔搜索、默认↔无匹配、第 2 节顶部↔滚动 差异像素均 > 20000；保存 `help_search_eeprom.png`、`help_scrolled.png`、`help_no_match.png`）；`main_view::link_tests::opening_help_starts_fresh_like_a_new_python_help_dialog`（打开帮助后 topic 0、搜索空、滚动 0）。
+
+### 验证
+
+- `cargo test --workspace --offline` → rc=0、**277 passed**（app bin 87 = 85 + 2；其余同前；BAD=0）。
+- 已目视三张离屏快照：① 搜索 `EEPROM` → 仅显示“写入与 EEPROM 磨损”节标题及两张命中卡（“为什么改单位/改气体/调零会有磨损？”“调零有什么限制？”），搜索框内为 `EEPROM` 且右侧有 × 清除钮；② 第 2 节 `读数与物理量` 滚动后：可见“工作点 %FS 是什么？”等卡片，答案中 ①②③④ 正常渲染（“分四层：①状态徽标…②红色告警条…③黄色提示条…④数字颜色…”），面板右侧细滚动条可见；③ 无匹配查询 → 显示“没有匹配的问题。”。证据：`docs/rust-verify/ui/help_search_eeprom.png`、`help_scrolled.png`、`help_no_match.png`。
+
+### 已知差异与限制（P5c 第五十七段）
+
+1. 帮助对话框尺寸仍为 Rust 既有 752×640（Python `resize(980, 640)`）；答案面板保留 Rust 既有灰底（`#EEF1F5`）+ 白卡片样式，未改成 Python `QDialog #F5F7FA` 底色 + `QListWidget#helpIndex` / `QFrame#helpCard`（`#E7ECF3` 边框、10px 圆角、列表项委托）的完整外观；只对齐了正文文字/标题/空状态的颜色与字号以及搜索/过滤/滚动行为。
+2. 滚动仅支持鼠标滚轮（指针在答案面板上时）；滚动条为按比例绘制的指示条，不可拖拽、不可点击轨道、无键盘翻页；搜索框的 × 只在文本非空时显示。
+3. 匹配为大小写不敏感子串（对 `问题+答案` 拼接串）；Python `str.lower()` 与 Rust `to_lowercase()` 对个别 Unicode 字符（如 İ）的折叠结果可能不同；不做分词/模糊匹配（与 Python 相同）。
+4. 字体子集新增 U+2460–24FF 后六个 TTF 体积各增约 0.5%（合计约 +78 KB），仅验证了字体覆盖与测试全绿，未重新构建 release/PF 安装包复核产物体积（构建产物预算 I4 未重测）。
+5. 测试用预置 `help_search` 字符串与离屏渲染验证（未模拟键入字符/点击 ×/滚轮事件的完整输入链路）；真实桌面未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+

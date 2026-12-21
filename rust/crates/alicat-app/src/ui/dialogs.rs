@@ -108,6 +108,10 @@ impl SerialDraft {
 
 pub struct DialogState {
     pub help_topic: usize,
+    /// Help dialog search box text (help_dialog.HelpDialog.search); empty = show the selected section.
+    pub help_search: String,
+    /// Help dialog answer sheet scroll offset in px (QScrollArea).
+    pub help_scroll: f32,
     pub settings_tab: usize,
     pub device_tab: usize,
     pub search: String,
@@ -118,7 +122,7 @@ pub struct DialogState {
     pub diagnostics: Vec<alicat_core::diagnostics::Finding>,
 }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new() } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new() } }
 }
 
 /// Text input styled like the reference fields.
@@ -233,35 +237,6 @@ fn wrapped(ui: &Ui, text: &str, font: &egui::FontId, max_w: f32) -> Vec<String> 
     if !current.is_empty() { lines.push(current); }
     lines
 }
-
-const TOPICS: [&str; 6] = ["开始使用", "读数与物理量", "写入与 EEPROM 磨损", "实验工况表", "诊断与故障", "数据与文件"];
-const QA: [&[(&str, &str)]; 6] = [
-    &[
-        ("怎么连接设备？", "点工具栏「扫描设备」。软件按串口配置逐个 Unit 轮询，读到数据即在线。首次使用前请在「全局设置 → 串口」里确认每个串口组的 COM 号或 VID/PID。"),
-        ("只读模式是什么意思？", "只读模式下所有写入命令在传输层被拒绝，卡片上的设定值与单位/气体按钮只会记录成待下发，不会真的发给设备。适合看实验、不适合调设备。"),
-        ("界面上的数字多久刷新一次？", "轮询 200 ms 一轮，三台设备约 220 ms 走完，界面约 4–5 Hz 更新。"),
-    ],
-    &[
-        ("表压、温度、体积流量、质量流量各是什么？", "表压是相对当地大气压的压差；体积流量是实际工况下的体积；质量流量是标准状态下的等效体积流量（sccm/slpm）。"),
-        ("为什么质量流量与设定值有偏差？", "气体种类、温度、压力与背压都会影响实际流量；控制稳定后偏差通常在满量程的 1% 以内。"),
-    ],
-    &[
-        ("哪些操作会写设备？", "应用工况、手动设定、气体/单位切换、值零（tare）与全部归零都会写设备；tare 会写 EEPROM，有寿命限制，请控制次数。"),
-        ("tare 前要注意什么？", "必须先确认管路无流量，并在弹窗中明确确认；软件按最小间隔限制重复值零。"),
-    ],
-    &[
-        ("Excel 需要什么格式？", "支持通用多表布局与平面单表布局：自动探测表头行与映射列（压力、稀释剂、各 MFC 目标流量），合并单元格会向下填充。"),
-        ("加载后可以修改吗？", "可以在设备设置中修改列映射与换算（比例/偏移）；修改只影响本机配置，不会改 Excel 文件。"),
-    ],
-    &[
-        ("设备离线怎么办？", "先看「诊断 → 链路检查」：区分串口打不开、有数据但非应答、设备无回应；再检查 COM 号、VID/PID 与供电。"),
-        ("日志在哪里？", "运行日志面板可按级别筛选；会话目录中同时保存 events/measurements/apply_log CSV 与原始串口日志。"),
-    ],
-    &[
-        ("数据保存在哪里？", "默认在程序数据目录（AlicatFlowConsole-data）：配置、实验计时与 sessions 子目录。"),
-        ("怎么备份？", "复制整个数据目录即可；Excel 写回前会自动备份到备份目录。"),
-    ],
-];
 
 /// Paint one dialog inside rect. Returns an action for the caller to apply.
 pub fn paint(ui: &mut Ui, rect: Rect, state: &UiState, dialog: Dialog, dstate: &mut DialogState, mark: Option<&TextureHandle>) -> Option<DialogResult> {
@@ -386,44 +361,131 @@ fn paint_about(ui: &mut Ui, rect: Rect, p: &egui::Painter, mark: Option<&Texture
     None
 }
 
+/// Python help_dialog._render(query): with a non-empty query every entry of any section whose
+/// question + answer contains it (case-insensitive) is listed under its section heading; with an
+/// empty query only the selected section's entries are listed. Returns the sections to show with
+/// their entry indices.
+pub fn help_matches(query: &str, topic: usize) -> Vec<(usize, Vec<usize>)> {
+    let needle = query.trim().to_lowercase();
+    let mut out = Vec::new();
+    for (si, (_name, items)) in crate::ui::help_content::SECTIONS.iter().enumerate() {
+        let mut picked = Vec::new();
+        for (ei, (q, a)) in items.iter().enumerate() {
+            if !needle.is_empty() {
+                if format!("{q}{a}").to_lowercase().contains(&needle) { picked.push(ei); }
+            } else if si == topic {
+                picked.push(ei);
+            }
+        }
+        if !picked.is_empty() { out.push((si, picked)); }
+    }
+    out
+}
+
 fn paint_help(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &mut DialogState) -> Option<DialogResult> {
+    use crate::ui::help_content::SECTIONS;
     if header(ui, p, rect, "帮助") { return Some(DialogResult::Close); }
     let left = rect.left() + 24.0;
     widgets::text(p, pos2(left, rect.top() + 78.0), Align2::LEFT_CENTER, "帮助与常见问题", theme::semibold(14.5), INK);
+    // search box (Python: QLineEdit, placeholder 搜索问题…, clear button, textChanged -> _filter)
     let search = Rect::from_min_size(pos2(rect.right() - 24.0 - 236.0, rect.top() + 62.0), vec2(236.0, 28.0));
     widgets::rounded(p, search, 8, SURFACE, Some(FIELD_LINE));
-    widgets::text(p, pos2(search.left() + 10.0, search.center().y), Align2::LEFT_CENTER, "搜索问题…", theme::regular(12.5), MUTED);
+    let right_pad = if dstate.help_search.is_empty() { 8.0 } else { 26.0 };
+    let inner = Rect::from_min_max(pos2(search.left() + 9.0, search.top() + 4.0), pos2(search.right() - right_pad, search.bottom() - 4.0));
+    let hint = egui::RichText::new("搜索问题…").font(theme::regular(12.5)).color(MUTED);
+    let resp = ui.put(inner, egui::TextEdit::singleline(&mut dstate.help_search).id(ui.id().with("help_search"))
+        .frame(egui::Frame::new().fill(Color32::TRANSPARENT)).hint_text(hint).font(theme::regular(12.5)).text_color(INK).margin(egui::Margin::same(0)));
+    if resp.changed() { dstate.help_scroll = 0.0; }
+    if !dstate.help_search.is_empty() {
+        let clear = Rect::from_center_size(pos2(search.right() - 14.0, search.center().y), vec2(16.0, 16.0));
+        let cresp = ui.interact(clear, ui.id().with("help_search_clear"), Sense::click());
+        if cresp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); widgets::rounded(p, clear, 4, MUTED_BG, None); }
+        widgets::text(p, clear.center(), Align2::CENTER_CENTER, "×", theme::regular(13.0), MUTED_TEXT);
+        if cresp.clicked() { dstate.help_search.clear(); dstate.help_scroll = 0.0; }
+    }
 
     let body_top = rect.top() + 104.0;
     let body_bottom = rect.bottom() - 68.0;
     let nav = Rect::from_min_max(pos2(left, body_top), pos2(left + 178.0, body_bottom));
     card(p, nav);
-    for (i, topic) in TOPICS.iter().enumerate() {
+    for (i, (topic, _items)) in SECTIONS.iter().enumerate() {
         let r = Rect::from_min_size(pos2(nav.left() + 8.0, nav.top() + 10.0 + i as f32 * 33.0), vec2(nav.width() - 16.0, 28.0));
         let resp = ui.interact(r, ui.id().with(("help_topic", i)), Sense::click());
         if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         if dstate.help_topic == i { widgets::rounded(p, r, 6, ACCENT_SOFT, None); }
         let active = dstate.help_topic == i;
-        widgets::text(p, pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, topic, if active { theme::medium(12.5) } else { theme::regular(12.5) }, if active { ACCENT_TEXT } else { INK });
+        widgets::text(p, pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, *topic, if active { theme::medium(12.5) } else { theme::regular(12.5) }, if active { ACCENT_TEXT } else { INK });
         if resp.clicked() { dstate.help_topic = i; }
     }
     let pane = Rect::from_min_max(pos2(nav.right() + 14.0, body_top), pos2(rect.right() - 24.0, body_bottom));
-    widgets::rounded(p, pane, 6, Color32::from_rgb(0xEE, 0xF1, 0xF5), None);
-    let topic = dstate.help_topic.min(TOPICS.len() - 1);
-    widgets::text(p, pos2(pane.left() + 14.0, pane.top() + 20.0), Align2::LEFT_CENTER, TOPICS[topic], theme::semibold(12.0), Color32::from_rgb(0x59, 0x65, 0x78));
-    let mut y = pane.top() + 38.0;
+    let cp = ui.painter_at(pane);
+    widgets::rounded(&cp, pane, 6, Color32::from_rgb(0xEE, 0xF1, 0xF5), None);
+    // answer sheet: lay out every heading / card first so the scroll offset can be clamped, then paint
+    // through the pane-clipped painter (Python: QScrollArea around the QVBoxLayout sheet).
+    enum HelpRow { Heading { text: &'static str, y: f32 }, Card { q: Vec<String>, a: Vec<String>, y: f32, h: f32 } }
+    let qf = theme::semibold(12.5);
     let af = theme::regular(12.0);
-    for (q, a) in QA[topic].iter() {
-        let lines = wrapped(ui, a, &af, pane.width() - 24.0 - 28.0);
-        let card_h = 16.0 + 21.0 + lines.len() as f32 * 19.0 + 14.0;
-        let qr = Rect::from_min_size(pos2(pane.left() + 12.0, y), vec2(pane.width() - 24.0, card_h));
-        if qr.bottom() > pane.bottom() - 4.0 { break; }
-        card(p, qr);
-        widgets::text(p, pos2(qr.left() + 14.0, qr.top() + 24.0), Align2::LEFT_CENTER, q, theme::semibold(13.0), INK);
-        for (li, line) in lines.iter().enumerate() {
-            widgets::text(p, pos2(qr.left() + 14.0, qr.top() + 50.0 + li as f32 * 19.0), Align2::LEFT_CENTER, line, af.clone(), MUTED);
+    let hf = theme::semibold(12.0);
+    let card_w = pane.width() - 24.0;
+    let text_w = (card_w - 28.0).max(40.0);
+    let groups = help_matches(&dstate.help_search, dstate.help_topic);
+    let mut rows: Vec<HelpRow> = Vec::new();
+    let mut total_h = 0.0_f32;
+    for (si, entries) in &groups {
+        rows.push(HelpRow::Heading { text: SECTIONS[*si].0, y: total_h });
+        total_h += 30.0;
+        for ei in entries {
+            let (q, a) = SECTIONS[*si].1[*ei];
+            let ql = wrapped(ui, q, &qf, text_w);
+            let al = wrapped(ui, a, &af, text_w);
+            let h = 12.0 + ql.len() as f32 * 20.0 + 6.0 + al.len() as f32 * 19.0 + 12.0;
+            rows.push(HelpRow::Card { q: ql, a: al, y: total_h, h });
+            total_h += h + 12.0;
         }
-        y = qr.bottom() + 12.0;
+    }
+    let max_scroll = (total_h + 10.0 - pane.height()).max(0.0);
+    if ui.rect_contains_pointer(pane) {
+        let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+        if dy != 0.0 { dstate.help_scroll -= dy; }
+    }
+    dstate.help_scroll = dstate.help_scroll.clamp(0.0, max_scroll);
+    let scroll = dstate.help_scroll;
+    if groups.is_empty() {
+        // Python: 没有匹配的问题。 (color #667085, 12px)
+        widgets::text(&cp, pos2(pane.left() + 14.0, pane.top() + 20.0), Align2::LEFT_CENTER, "没有匹配的问题。", theme::regular(12.0), Color32::from_rgb(0x66, 0x70, 0x85));
+    }
+    for row in &rows {
+        match row {
+            HelpRow::Heading { text, y } => {
+                let ty = pane.top() + 10.0 + *y - scroll;
+                if ty + 12.0 < pane.top() || ty - 12.0 > pane.bottom() { continue; }
+                widgets::text(&cp, pos2(pane.left() + 14.0, ty + 9.0), Align2::LEFT_CENTER, *text, hf.clone(), Color32::from_rgb(0x47, 0x54, 0x67));
+            }
+            HelpRow::Card { q, a, y, h } => {
+                let qr = Rect::from_min_size(pos2(pane.left() + 12.0, pane.top() + 10.0 + *y - scroll), vec2(card_w, *h));
+                if qr.bottom() < pane.top() - 2.0 || qr.top() > pane.bottom() + 2.0 { continue; }
+                card(&cp, qr);
+                let mut ty = qr.top() + 24.0;
+                for line in q {
+                    widgets::text(&cp, pos2(qr.left() + 14.0, ty), Align2::LEFT_CENTER, line, qf.clone(), INK);
+                    ty += 20.0;
+                }
+                ty += 5.0;
+                for line in a {
+                    widgets::text(&cp, pos2(qr.left() + 14.0, ty), Align2::LEFT_CENTER, line, af.clone(), Color32::from_rgb(0x47, 0x54, 0x67));
+                    ty += 19.0;
+                }
+            }
+        }
+    }
+    if max_scroll > 0.0 {
+        // thin scrollbar of the answer sheet (visible only while the content is taller than the pane)
+        let track = Rect::from_min_size(pos2(pane.right() - 8.0, pane.top() + 4.0), vec2(4.0, pane.height() - 8.0));
+        cp.rect_filled(track, CornerRadius::same(2), Color32::from_rgb(0xDD, 0xE3, 0xEA));
+        let thumb_h = (track.height() * track.height() / total_h).max(24.0).min(track.height());
+        let frac = (scroll / max_scroll).clamp(0.0, 1.0);
+        let ty = track.top() + (track.height() - thumb_h) * frac;
+        cp.rect_filled(Rect::from_min_size(pos2(track.left(), ty), vec2(4.0, thumb_h)), CornerRadius::same(2), Color32::from_rgb(0xB0, 0xBC, 0xCB));
     }
     let btn = Rect::from_min_size(pos2(rect.right() - 24.0 - 64.0, rect.bottom() - 50.0), vec2(64.0, 30.0));
     if primary(ui, p, btn, "关闭", ui.id().with("help_close")) { return Some(DialogResult::Close); }
@@ -888,6 +950,40 @@ mod tests {
         assert_eq!(button_palette(ButtonKind::Primary, true, false, true), (rgb(0x24, 0x5F, 0xD8), rgb(0x24, 0x5F, 0xD8), white));
         assert_eq!(button_palette(ButtonKind::Primary, true, true, true), (rgb(0x1D, 0x4E, 0xD8), rgb(0x1D, 0x4E, 0xD8), white));
         assert_eq!(ACCENT, rgb(0x31, 0x6C, 0xF4));
+    }
+
+
+    #[test]
+    fn help_matches_filters_like_python_and_carries_the_full_python_content() {
+        use crate::ui::help_content::{SECTIONS, total_entries};
+        assert_eq!(SECTIONS.len(), 6);
+        assert_eq!(total_entries(), 25, "Python SECTIONS has 25 entries");
+        assert_eq!(SECTIONS.iter().map(|(_, i)| i.len()).collect::<Vec<_>>(), vec![3, 7, 5, 3, 4, 3]);
+        assert_eq!(SECTIONS[0].0, "开始使用");
+        assert_eq!(SECTIONS[5].0, "数据与文件");
+        // empty query -> only the selected section's entries
+        assert_eq!(help_matches("", 0), vec![(0, vec![0, 1, 2])]);
+        assert_eq!(help_matches("   ", 1), vec![(1, (0..7).collect::<Vec<_>>())]);
+        assert!(help_matches("", 99).is_empty(), "out-of-range topic shows nothing");
+        // a query searches every section, case-insensitively, on question + answer
+        let eeprom = help_matches("  eeprom ", 0);
+        assert!(eeprom.iter().any(|(s, _)| *s == 2), "写入与 EEPROM 磨损 section hit: {eeprom:?}");
+        for (si, entries) in &eeprom {
+            for ei in entries { let (q, a) = SECTIONS[*si].1[*ei]; assert!(format!("{q}{a}").to_lowercase().contains("eeprom"), "{q}"); }
+        }
+        let expected: usize = SECTIONS.iter().map(|(_, items)| items.iter().filter(|(q, a)| format!("{q}{a}").to_lowercase().contains("eeprom")).count()).sum();
+        assert!(expected >= 2);
+        assert_eq!(eeprom.iter().map(|(_, e)| e.len()).sum::<usize>(), expected);
+        // a term that only appears in an answer of the last section (气体列表从哪来？ mentions FlowVision)
+        let hit = help_matches("flowvision", 0);
+        assert!(hit.iter().any(|(s, e)| *s == 5 && e.contains(&2)), "气体列表 entry: {hit:?}");
+        // a Chinese term from a question of the EEPROM section
+        let q = help_matches("调零", 0);
+        assert!(q.iter().any(|(s, e)| *s == 2 && e.contains(&4)), "调零有什么限制: {q:?}");
+        // the query ignores which topic is selected
+        assert_eq!(help_matches("flowvision", 0), help_matches("flowvision", 4));
+        // no match -> nothing (the dialog then shows 没有匹配的问题。)
+        assert!(help_matches("zzzz-no-such-topic", 0).is_empty());
     }
 
 }

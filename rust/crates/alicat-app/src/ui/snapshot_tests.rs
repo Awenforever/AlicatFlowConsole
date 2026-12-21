@@ -2672,4 +2672,46 @@ fn hover_matrix_device_card_ring_in_list_and_grid_views() {
         assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
     }
     let _ = std::fs::remove_dir_all(&dir);
+
+
+
+}
+
+#[test]
+fn help_dialog_search_filters_the_whole_sheet_and_scrolls() {
+    // Python help_dialog: typing into 搜索问题… re-renders the sheet with every matching entry from
+    // all sections under its heading; no match shows 没有匹配的问题。; the sheet lives in a scroll area.
+    use crate::ui::main_view::render_offscreen;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let make = |query: &str, topic: usize, scroll: f32| {
+        let mut view = MainView::dialog_only(UiState::new(plain_config(), "config.example.json".into(), false, false), crate::ui::Dialog::Help);
+        view.dialog_state.help_topic = topic;
+        view.dialog_state.help_search = query.to_string();
+        view.dialog_state.help_scroll = scroll;
+        view
+    };
+    let img0 = render_offscreen(make("", 0, 0.0), 752.0, 640.0).expect("wgpu render help default");
+    let img1 = render_offscreen(make("EEPROM", 0, 0.0), 752.0, 640.0).expect("wgpu render help search");
+    let img2 = render_offscreen(make("zzzz-no-such-topic", 0, 0.0), 752.0, 640.0).expect("wgpu render help empty");
+    let img3 = render_offscreen(make("", 1, 400.0), 752.0, 640.0).expect("wgpu render help scrolled");
+    let img4 = render_offscreen(make("", 1, 0.0), 752.0, 640.0).expect("wgpu render help topic 2 top");
+    let diff = |a: &image::RgbaImage, b: &image::RgbaImage| -> usize {
+        let mut n = 0; for y in 0..a.height() { for x in 0..a.width() { if a.get_pixel(x, y) != b.get_pixel(x, y) { n += 1; } } } n
+    };
+    let d_search = diff(&img0, &img1);
+    let d_empty = diff(&img0, &img2);
+    let d_scroll = diff(&img4, &img3);
+    println!("help: default-vs-EEPROM {d_search} px, default-vs-nomatch {d_empty} px, topic2 top-vs-scrolled {d_scroll} px");
+    assert!(d_search > 20_000, "a search replaces the sheet content: {d_search} px changed");
+    assert!(d_empty > 20_000, "a query without matches replaces the sheet content: {d_empty} px changed");
+    assert!(d_scroll > 20_000, "topic 2 (7 entries) is taller than the pane: scrolling changes the sheet ({d_scroll} px)");
+    let path = out_dir().join("help_search_eeprom.png");
+    img1.save(&path).expect("save help search png");
+    assert!(std::fs::metadata(&path).unwrap().len() > 10_000);
+    out_dir_helper_save(&img3, "help_scrolled.png");
+    out_dir_helper_save(&img2, "help_no_match.png");
+}
+
+fn out_dir_helper_save(img: &image::RgbaImage, name: &str) {
+    img.save(out_dir().join(name)).expect("save png");
 }

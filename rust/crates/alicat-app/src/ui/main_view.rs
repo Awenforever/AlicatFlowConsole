@@ -846,7 +846,13 @@ impl MainView {
             Action::Diagnostics => { self.open_diagnostics(); }
             Action::ToggleDemo => self.state.toggle_demo(),
             Action::ToggleReadOnly => self.toggle_read_only(),
-            Action::Help => { self.dialog = Dialog::Help; }
+            Action::Help => {
+                // Python show_help builds a fresh HelpDialog(self) every time: empty search, topic 0, top
+                self.dialog = Dialog::Help;
+                self.dialog_state.help_topic = 0;
+                self.dialog_state.help_search.clear();
+                self.dialog_state.help_scroll = 0.0;
+            }
             Action::About => { self.dialog = Dialog::About; }
             Action::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; }
             Action::ToggleLogSearch => { self.state.log_search_open = !self.state.log_search_open; if !self.state.log_search_open { self.state.log_search.clear(); } }
@@ -3386,6 +3392,22 @@ mod dblclick_tests {
         assert!(cancel_hover_fill > 100, "hovered ordinary button fill #F2F4F7: {cancel_hover_fill} px");
         assert!(cancel_hover_border >= 30, "hovered ordinary button border #B8C4D3: {cancel_hover_border} px");
         assert_eq!(max_in(&img2, (0x24, 0x5F, 0xD8), (x0, x1, y0, y1)), 0, "primary stays idle while the pointer is on 取消");
+    }
+
+
+    #[test]
+    fn opening_help_starts_fresh_like_a_new_python_help_dialog() {
+        let (dir, mut view) = dblclick_tests::demo_view("help-reset");
+        view.dialog_state.help_topic = 3;
+        view.dialog_state.help_search = "EEPROM".into();
+        view.dialog_state.help_scroll = 120.0;
+        let ctx = egui::Context::default();
+        view.handle_action(&ctx, Action::Help);
+        assert_eq!(view.dialog, Dialog::Help);
+        assert_eq!(view.dialog_state.help_topic, 0, "topic 0 selected again");
+        assert!(view.dialog_state.help_search.is_empty(), "search box cleared");
+        assert_eq!(view.dialog_state.help_scroll, 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }
