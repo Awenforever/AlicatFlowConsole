@@ -69,6 +69,11 @@ pub struct MainView {
     pub import: crate::ui::import_dialog::ImportState,
     /// Inline editor of one source-table cell (double-click on the cell).
     pub cell_edit: Option<CellEditor>,
+    /// Pending 'apply current condition' scheduled by a double-click on a non-editable cell
+    /// (main_window._later(470|220, self.apply_current)).
+    pub pending_apply_at: Option<std::time::Instant>,
+    /// Selection before the latest click moved it (Python _indicator_prev_row: the marker's origin).
+    pub select_prev: Option<usize>,
     /// “该列是公式” prompt shown when pending edits hit formula cells while linked.
     pub formula_prompt: Option<FormulaPrompt>,
     /// Hover ring progress of every device card (device_card.CardBorder hover animation).
@@ -324,7 +329,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -712,6 +717,11 @@ impl MainView {
             // keep polling for external saves while the link is on (cheap stat call, throttled inside watch_tick)
             self.poll_source_watch();
         }
+        // double-click apply scheduled by handle_cell_double_click (470 / 220 ms)
+        if let Some(due) = self.pending_apply_at {
+            let now = std::time::Instant::now();
+            if now >= due { self.tick_pending_apply(now); } else { ctx.request_repaint_after(due.saturating_duration_since(now)); }
+        }
         // ------------------------------------------------------------- actions
         for action in actions { self.handle_action(&ctx, action); }
         // ------------------------------------------------------------- toast (above the status strip, top-most)
@@ -822,7 +832,10 @@ impl MainView {
                 ctx.copy_text(text);
             }
             Action::LogFilter(f) => self.state.log_filter = f,
-            Action::SelectCondition(i) => self.state.selected_condition = Some(i),
+            Action::SelectCondition(i) => {
+                if self.state.selected_condition != Some(i) { self.select_prev = self.state.selected_condition; }
+                self.state.selected_condition = Some(i);
+            }
             Action::ToggleGrid => {
                 self.state.view_mode = match self.state.view_mode { ViewMode::List => ViewMode::Grid, ViewMode::Grid => ViewMode::List };
                 self.scroll_cards = 0.0;
@@ -901,6 +914,7 @@ impl MainView {
         let name = cond.display_name();
         // status-strip detail of the apply: row, duration and (with several writes) the skew
         self.state.last_apply = Some(crate::ui::state::LastApply { index: target_index, duration_ms: result.duration_ms, skew_ms: result.skew_ms, success: ok });
+        self.state.status_detail.clear(); // main_window._status_detail = the apply detail (starts with 上次下发)
         if ok {
             // a fresh successful apply clears stale supply warnings (main_window.on_apply_finished)
             self.state.clear_supply_warnings();
@@ -1246,7 +1260,6 @@ impl MainView {
         if let Some(b) = &backup { msg.push_str(&format!("；写入前已备份 {}", b.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())); }
         self.state.push_log("INFO", msg);
         self.state.action_note = format!("已写入 {name}");
-        self.state.status_detail = format!("已同步 {count} 处修改到 {name}");
         true
     }
 
@@ -1262,6 +1275,30 @@ impl MainView {
                 let _ = self.write_pending_to(&p.source.clone(), &copy, &p.edits);
             }
             _ => { self.state.push_log("INFO", "链接同步已取消，表格里的修改仍保留在本次会话。".to_string()); }
+        }
+    }
+
+    /// main_window._on_cell_double_clicked: a double-click on a source cell that may be edited opens the
+    /// inline editor; any other cell schedules apply_current when not read-only — after 470 ms when
+    /// the click moved the selection to another row (the marker slides first), else after 220 ms.
+    pub fn handle_cell_double_click(&mut self, row_idx: usize, letter: Option<&str>) {
+        if row_idx >= self.state.conditions().len() { return; }
+        if let Some(letter) = letter {
+            if !letter.trim().is_empty() && self.cell_editable(row_idx, letter) {
+                self.begin_cell_edit(row_idx, letter);
+                return;
+            }
+        }
+        if self.state.read_only { return; }
+        let previous = self.select_prev;
+        let delay_ms = if previous.is_some() && previous != Some(row_idx) { 470 } else { 220 };
+        self.pending_apply_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(delay_ms));
+    }
+
+    /// Fire the double-click apply once its delay elapsed (main_window: _later(470|220, apply_current)).
+    pub fn tick_pending_apply(&mut self, now: std::time::Instant) {
+        if let Some(due) = self.pending_apply_at {
+            if now >= due { self.pending_apply_at = None; self.apply_selected(); }
         }
     }
 
@@ -1592,7 +1629,7 @@ impl MainView {
                             let x0 = col_x(i); let x1 = x0 + widths[i];
                             if pos.x >= x0 && pos.x < x1 { hit_letter = Some(letter.clone()); break; }
                         }
-                        if let Some(letter) = hit_letter { if self.cell_editable(row_idx, &letter) { self.begin_cell_edit(row_idx, &letter); } }
+                        self.handle_cell_double_click(row_idx, hit_letter.as_deref());
                     }
                 }
             }
@@ -2828,5 +2865,96 @@ mod link_tests {
         assert!(view.cell_editable(0, "H"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+
+#[cfg(test)]
+mod dblclick_tests {
+    use super::*;
+
+    fn demo_view(tag: &str) -> (std::path::PathBuf, MainView) {
+        let dir = std::env::temp_dir().join(format!("alicat-dbl-{tag}-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut cfg = alicat_core::config::load_config(Some(root.join("config.example.json").as_path())).unwrap();
+        for (m, col) in cfg.excel.mappings.iter_mut().zip(["H", "I", "J", "K"]) { m.column = col.to_string(); }
+        let copy = dir.join("实验工况表.xlsx");
+        std::fs::copy(root.join("data/实验工况表.xlsx"), &copy).unwrap();
+        let mut state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
+        state.set_session_base(dir.join("logs"));
+        assert!(state.load_workbook(copy.to_str().unwrap()));
+        state.poll_now();
+        (dir, MainView::new(state))
+    }
+
+    #[test]
+    fn double_click_on_a_plain_cell_schedules_apply_with_the_python_delay() {
+        use std::time::{Duration, Instant};
+        let (dir, mut view) = demo_view("apply");
+        assert!(view.state.connected && !view.state.read_only, "demo state is connected and writable");
+        let ctx = egui::Context::default();
+        view.handle_action(&ctx, Action::SelectCondition(3));
+        assert_eq!(view.state.selected_condition, Some(3));
+        assert_eq!(view.select_prev, Some(0), "first click remembered the previous row");
+        // plain cell (no source letter) on the newly selected row -> apply after 470 ms
+        view.handle_cell_double_click(3, None);
+        assert!(view.cell_edit.is_none());
+        let due = view.pending_apply_at.expect("apply scheduled");
+        let left = due.saturating_duration_since(Instant::now());
+        assert!(left > Duration::from_millis(380) && left <= Duration::from_millis(470), "moved row delay 470 ms, got {left:?}");
+        let before = view.state.logs.len();
+        view.tick_pending_apply(due - Duration::from_millis(1));
+        assert!(view.pending_apply_at.is_some(), "not yet due");
+        assert!(!view.state.logs.iter().skip(before).any(|l| l.text.starts_with("已应用 ") || l.text.starts_with("应用 ")));
+        view.tick_pending_apply(due);
+        assert!(view.pending_apply_at.is_none());
+        assert!(view.state.last_apply.is_some(), "apply ran");
+        assert!(view.state.logs.iter().skip(before).any(|l| l.text.starts_with("已应用 ") || l.text.starts_with("应用 ")), "{:?}", view.state.logs.iter().skip(before).map(|l| &l.text).collect::<Vec<_>>());
+        // same row again (no previous movement) -> 220 ms; a plain/uneditable value cell also applies
+        view.select_prev = Some(3);
+        view.pending_apply_at = None;
+        view.handle_cell_double_click(3, Some("H"));
+        let due = view.pending_apply_at.expect("apply scheduled");
+        let left = due.saturating_duration_since(Instant::now());
+        assert!(left > Duration::from_millis(130) && left <= Duration::from_millis(220), "same row delay 220 ms, got {left:?}");
+        // read-only: no apply is scheduled
+        view.pending_apply_at = None;
+        view.state.read_only = true;
+        view.handle_cell_double_click(3, None);
+        assert!(view.pending_apply_at.is_none(), "read-only never schedules an apply");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn double_click_on_an_editable_cell_opens_the_editor_instead_of_applying() {
+        let (dir, mut view) = demo_view("edit");
+        view.begin_cell_edit(0, "H");
+        view.cell_edit.as_mut().unwrap().buffer = "oops".into();
+        view.commit_cell_edit();
+        assert!(view.cell_editable(0, "H"));
+        view.handle_cell_double_click(0, Some("H"));
+        assert!(view.cell_edit.is_some(), "inline editor opened");
+        assert!(view.pending_apply_at.is_none(), "no apply scheduled for an editable cell");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn status_detail_other_than_an_apply_resets_the_apply_labels_like_python() {
+        let (dir, mut view) = demo_view("detail");
+        let idx = view.state.conditions().iter().position(|c| c.dwell_seconds.is_none() && c.errors.is_empty()).unwrap_or(0);
+        view.state.selected_condition = Some(idx);
+        view.apply_selected_for_test();
+        assert!(view.state.dwell.is_none(), "chosen condition carries no hold window");
+        let (apply, _skew) = view.state.apply_status_labels();
+        assert!(apply.starts_with("上次下发"), "{apply}");
+        assert!(view.state.status_detail.is_empty(), "apply clears the stale detail");
+        view.state.status_detail = "源 Excel 正被占用，未写入".into();
+        assert_eq!(view.state.apply_status_labels(), ("上次下发: —".to_string(), "首尾差: —".to_string()));
+        view.apply_selected_for_test();
+        assert!(view.state.status_detail.is_empty());
+        assert!(view.state.apply_status_labels().0.starts_with("上次下发"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
 
 }

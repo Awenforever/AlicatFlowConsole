@@ -895,6 +895,10 @@ impl UiState {
     pub fn apply_status_labels(&self) -> (String, String) {
         let dash = ("上次下发: —".to_string(), "首尾差: —".to_string());
         if !self.connected { return dash; }
+        // main_window._refresh_status: detail_text = _status_detail or "" — the apply / skew labels are
+        // only split out of a detail that starts with 上次下发; any other detail (e.g. 源 Excel 正被
+        // 占用，未写入) shows the dashes.
+        if !self.status_detail.is_empty() && !self.status_detail.starts_with("上次下发") { return dash; }
         // while a hold window runs Python's status detail reads 保温 … and the strip shows dashes
         // (main_window._update_dwell_status -> _refresh_status); the real labels come back afterwards
         if self.dwell.is_some() { return dash; }

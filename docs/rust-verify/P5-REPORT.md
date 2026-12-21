@@ -1608,3 +1608,36 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. 内联编辑门槛已对齐 Python（仅已修正/异常格可双击进入编辑）；Python 双击非编辑单元格会触发“应用当前工况”（带行指示器滑动动画与 470 ms 延迟应用），Rust 未实现该路径（双击仅在选择行上无额外动作）。
 7. 监视/重载的 UI 交互（轮询调用点在 `paint()`、`request_repaint_after`）未用离屏/真实桌面指针事件验证；`watch_tick`/`reload_linked_source` 行为由 3 个 `link_tests` 覆盖。未在真实 Excel 保存文件的情况下验证（测试用核心 `write_cell_values` 模拟外部程序改写文件）。未改动 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
 
+---
+
+## P5c（第五十二段）：表格双击非编辑单元格 → 延迟应用当前工况（470 / 220 ms）；状态条“上次下发/首尾差”与 `_status_detail` 对齐
+
+### 背景与基准（Python main_window）
+
+- `_on_cell_double_clicked`：若该格是“已修正/有异常”的来源格 → `editItem` 返回；否则 `if not self.read_only`：`previous = _indicator_prev_row / _indicator_row / current_index`（第一次点击已经把选择移到新行，`previous` 是标记原来所在行）；`previous is not None and previous != index` → 播放行指示器滑动动画（120+170+140 ms，三阶段挤压-移动-回弹）并 `_later(470, self.apply_current)`；否则脉冲标记并 `_later(220, self.apply_current)`。`apply_current` 在延迟到期时应用“当时选中的工况”。
+- `_refresh_status`：`detail_text = _status_detail or ""`；若 `detail_text.startswith("上次下发")` → 从中拆出 `上次下发`（选中行等于已应用行时去掉行号；带耗时 `· N ms`）与 `首尾差`；否则 `apply_label = "上次下发: —"`、`skew_label = "首尾差: —"`。成功同步（`_sync_pending_to_source`）不改 `_status_detail`；`_status_detail` 在应用流程中会被设为应用详情（以“上次下发”开头）。
+
+### 改动
+
+- `ui/main_view.rs`：`MainView` 新字段 `pending_apply_at: Option<Instant>`（双击安排的应用到期时刻）与 `select_prev: Option<usize>`（最近一次点击移动选择前的行，对应 `_indicator_prev_row`）。`Action::SelectCondition(i)` 处理：若选择确实变化则先记 `select_prev` 再设 `selected_condition`。
+- `handle_cell_double_click(row_idx, letter)`：行越界忽略；若 `letter` 非空且 `cell_editable` → `begin_cell_edit` 并返回（不安排应用）；否则若 `read_only` → 不安排；否则按 `select_prev.is_some() && select_prev != Some(row_idx)` 取延迟 470 ms，否则 220 ms，设 `pending_apply_at = now + delay`。`paint_workbook` 的双击处理改为 `self.handle_cell_double_click(row_idx, hit_letter.as_deref())`（包括 Sheet 列等无列字母单元格）。
+- `tick_pending_apply(now)`：到期 → 清 `pending_apply_at` 并 `apply_selected()`（即 `apply_current`：应用到期时当前选中的工况；`apply_selected` 自带未连接/只读/无工况的拒绝与提示、demo 走模拟器、真机走引擎写入）。`paint()` 在动作循环前处理：到期即 tick，未到期 `request_repaint_after` 到到期时刻。
+- `apply_selected`：写入 `last_apply` 之后 `status_detail.clear()`（对应 Python 应用流程把 `_status_detail` 设为应用详情）。`write_pending_to`：不再在成功同步后写 `status_detail`（Python 成功同步不改 `_status_detail`；仍更新 `action_note`）。
+- `ui/state.rs` `apply_status_labels`：在“未连接/保持窗口”判定之后新增——`status_detail` 非空且不以 `上次下发` 开头 → 返回 `("上次下发: —", "首尾差: —")`（对齐 Python `detail_text` 非 `上次下发` 分支；例如链接同步因文件被占用而跳过时写入的 `源 Excel 正被占用，未写入` 会让两标签显示破折号，直到下一次应用清掉它）。
+- **3 个新测试**（`main_view::dblclick_tests`，demo 状态：`config.example.json` 4 设备 + `data/实验工况表.xlsx` 副本 + `demo_from_config(..., false, true)` + `poll_now()`）：
+  - `double_click_on_a_plain_cell_schedules_apply_with_the_python_delay`：`SelectCondition(3)` 后 `select_prev == Some(0)`；双击无列字母格 → 不开编辑器、`pending_apply_at` 剩余 ∈ (380, 470] ms；`tick_pending_apply(due − 1 ms)` 未触发；`tick_pending_apply(due)` 清空并产生 `last_apply` 与“已应用/应用 …”日志；同行再双击（`select_prev = Some(3)`，给字母 `H` 但非可编辑）→ 延迟 ∈ (130, 220] ms；`read_only = true` 时不安排。
+  - `double_click_on_an_editable_cell_opens_the_editor_instead_of_applying`：先把 0 行 H 列改成 `oops` → 异常 → `cell_editable` 为真；`handle_cell_double_click(0, Some("H"))` → 打开 `cell_edit` 且 `pending_apply_at` 为空。
+  - `status_detail_other_than_an_apply_resets_the_apply_labels_like_python`：对无保温、无错误的工况 `apply_selected_for_test()` → `last_apply`、`status_detail` 为空、`apply_status_labels().0` 以 `上次下发` 开头；设 `status_detail = "源 Excel 正被占用，未写入"` → 两标签均为破折号；再次应用 → `status_detail` 清空、标签恢复。
+
+### 验证
+
+- `cargo test --workspace --offline` → rc=0、**267 passed**（app bin 77 = 74 + 3 `dblclick_tests`；其余同前；BAD=0）；`link_tests` 7 测仍全过（其中锁定测试仍断言 `status_detail == "源 Excel 正被占用，未写入"`）。
+
+### 已知差异与限制（P5c 第五十二段）
+
+1. 行指示器动画（三阶段挤压-移动-回弹 120+170+140 ms、颜色插值、`_pulse_row_indicator` 脉冲）未实现：本段只对齐“双击后的延迟应用”时序（470/220 ms）；Rust 的行标记是每行固定绘制的 gutter 竖条，无滑动/脉冲动画。
+2. `select_prev` 由 `Action::SelectCondition` 更新（点击/程序选择同一路径）；若选择由其它代码直接改 `selected_condition`（如 `locate_current`、`PrevCondition/NextCondition`、集合导航、重载保选中行），`select_prev` 不更新 → 随后双击按 220 ms 处理（Python 的 `_indicator_prev_row` 也只在动画时更新，同类近似）。
+3. 双击延迟到期时应用“当前选中的工况”（同 Python `apply_current`）；若到期前用户已在编辑单元格/弹出公式确认框，`paint()` 仍会触发应用（Python 的 `QTimer.singleShot` 同样不取消）——记录为与 Python 相同的行为，未额外加取消逻辑。
+4. `status_detail` 除本段两处（锁定写入、应用清空）外没有其它写入点：Python 还会为 `正在连接/正在应用/正在归零/正在扫描/手动设定…` 等设置 `_status_detail`；Rust 的 `apply_status_labels` 用 `last_apply`/`dwell`/`connected` 重建“上次下发/首尾差”，未逐一移植这些瞬态明细的显示（headline 聚合逻辑 Rust 用 `headline_tone` 另行实现，未改）。
+5. 双击路径的行为由 3 个 `dblclick_tests`（直接调用 `handle_cell_double_click`/`tick_pending_apply`）及既有 `link_tests` 覆盖；`paint_workbook` 中双击 → `handle_cell_double_click` 的指针事件路径、延迟到期 `request_repaint_after` 未用离屏/真实桌面指针事件验证，也未在 ustc-mw 真桌面复测（未改动安装，仍为第四十六段签名版 `491c09fdf5d4487d`）。
+
