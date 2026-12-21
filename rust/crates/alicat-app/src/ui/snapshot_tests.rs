@@ -3186,3 +3186,177 @@ fn card_gear_hovers_presses_and_opens_device_settings_like_python() {
         }
     }
 }
+
+/// SimulatorBus with the gas write accepted (the demo simulator refuses remote gas changes by design).
+/// Returns the poll frame as the write reply so Engine::change_gas records the success path.
+struct GasAcceptBus(alicat_core::simulator::SimulatorBus);
+impl alicat_core::bus::FlowBus for GasAcceptBus {
+    fn connect(&mut self) -> alicat_core::error::CoreResult<()> { alicat_core::bus::FlowBus::connect(&mut self.0) }
+    fn disconnect(&mut self) { alicat_core::bus::FlowBus::disconnect(&mut self.0) }
+    fn poll_device(&mut self, d: &alicat_core::model::DeviceConfig) -> alicat_core::error::CoreResult<alicat_core::model::Frame> { alicat_core::bus::FlowBus::poll_device(&mut self.0, d) }
+    fn set_setpoint(&mut self, d: &alicat_core::model::DeviceConfig, v: f64) -> alicat_core::error::CoreResult<alicat_core::model::Frame> { alicat_core::bus::FlowBus::set_setpoint(&mut self.0, d, v) }
+    fn shut_device(&mut self, d: &alicat_core::model::DeviceConfig) -> alicat_core::error::CoreResult<alicat_core::model::Frame> { alicat_core::bus::FlowBus::shut_device(&mut self.0, d) }
+    fn hold_closed(&mut self, d: &alicat_core::model::DeviceConfig) -> alicat_core::error::CoreResult<alicat_core::model::Frame> { alicat_core::bus::FlowBus::hold_closed(&mut self.0, d) }
+    fn cancel_hold(&mut self, d: &alicat_core::model::DeviceConfig) -> alicat_core::error::CoreResult<alicat_core::model::Frame> { alicat_core::bus::FlowBus::cancel_hold(&mut self.0, d) }
+    fn set_gas(&mut self, d: &alicat_core::model::DeviceConfig, _gas: &str) -> alicat_core::error::CoreResult<alicat_core::model::Frame> { alicat_core::bus::FlowBus::poll_device(&mut self.0, d) }
+    fn set_units(&mut self, d: &alicat_core::model::DeviceConfig, u: &str) -> alicat_core::error::CoreResult<String> { alicat_core::bus::FlowBus::set_units(&mut self.0, d, u) }
+    fn detect_setpoint_dialect(&mut self, d: &alicat_core::model::DeviceConfig) -> String { alicat_core::bus::FlowBus::detect_setpoint_dialect(&mut self.0, d) }
+    fn read_info(&mut self, d: &alicat_core::model::DeviceConfig) -> alicat_core::error::CoreResult<alicat_core::bus::InfoRead> { alicat_core::bus::FlowBus::read_info(&mut self.0, d) }
+    fn read_data_table(&mut self, d: &alicat_core::model::DeviceConfig) -> alicat_core::error::CoreResult<Vec<String>> { alicat_core::bus::FlowBus::read_data_table(&mut self.0, d) }
+    fn read_manufacturer(&mut self, d: &alicat_core::model::DeviceConfig) -> alicat_core::error::CoreResult<Vec<String>> { alicat_core::bus::FlowBus::read_manufacturer(&mut self.0, d) }
+    fn tare_device(&mut self, d: &alicat_core::model::DeviceConfig) -> alicat_core::error::CoreResult<String> { alicat_core::bus::FlowBus::tare_device(&mut self.0, d) }
+    fn set_read_only(&mut self, f: bool) { alicat_core::bus::FlowBus::set_read_only(&mut self.0, f) }
+    fn take_write_note(&mut self) -> String { alicat_core::bus::FlowBus::take_write_note(&mut self.0) }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+}
+
+#[test]
+fn gas_button_hover_opens_the_menu_and_picking_writes_the_gas_like_python() {
+    // device_card.gas_button (QToolButton#gasButton, InstantPopup): hover text #316CF4, pointing hand,
+    // tooltip 选择气体; click opens the gas menu (POPUP_STYLE QMenu: white, border #D0D5DD, radius 8,
+    // padding 5; items #1D2939, selected #EFF4FF/#1D4ED8; current gas checked); picking a gas calls
+    // main_window.change_device_gas → engine.change_gas → on_gas_finished (INFO log + toast, config).
+    use egui_kittest::Harness;
+    use crate::ui::state::{EngineHandle, ViewMode};
+    let mk_state = |read_only: bool, connect: bool| -> UiState {
+        let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), read_only, connect);
+        if connect { state.poll_now(); }
+        state.freeze_poll = true;
+        state
+    };
+    // (a) disconnected: WARN log + warn toast, config untouched
+    let mut view = MainView::new(mk_state(false, false));
+    view.change_gas_selected("ch4_main", "N2O");
+    assert_eq!(view.state.cfg.devices[0].gas, "CH4");
+    assert!(view.state.logs.last().unwrap().text.ends_with("尚未连接，无法写入气体。"), "{:?}", view.state.logs.last().map(|l| &l.text));
+    assert_eq!(view.toast.as_ref().map(|t| (t.text.as_str(), t.tone.as_str(), t.hold_ms)), Some(("尚未连接设备，气体未写入", "warn", 3000)));
+    // (b) read-only: the engine refuses → WARN log + warn toast, config untouched
+    let mut view = MainView::new(mk_state(true, true));
+    view.change_gas_selected("ch4_main", "N2O");
+    assert_eq!(view.state.cfg.devices[0].gas, "CH4");
+    assert_eq!(view.state.logs.last().unwrap().level, "WARN");
+    assert!(view.state.logs.last().unwrap().text.contains("只读安全模式"), "{:?}", view.state.logs.last().map(|l| &l.text));
+    assert_eq!(view.toast.as_ref().map(|t| t.tone.as_str()), Some("warn"));
+    // (c) connected demo: the simulator refuses remote gas changes by design → WARN log + warn toast
+    let mut view = MainView::new(mk_state(false, true));
+    let before = view.state.logs.len();
+    view.change_gas_selected("ch4_main", "CH4");
+    assert_eq!(view.state.logs.len(), before, "picking the current gas does nothing");
+    view.change_gas_selected("ch4_main", "N2O");
+    assert_eq!(view.state.cfg.devices[0].gas, "CH4", "a refused write leaves the config alone");
+    assert_eq!(view.state.logs.last().unwrap().level, "WARN");
+    assert!(view.state.logs.last().unwrap().text.contains("模拟设备不支持远程改气体"), "{:?}", view.state.logs.last().map(|l| &l.text));
+    assert_eq!(view.toast.as_ref().map(|t| t.tone.as_str()), Some("warn"));
+    // (c2) a bus that accepts the gas write: success path — UI config follows, INFO log + info toast
+    let mut st_ok = mk_state(false, true);
+    let sim = alicat_core::simulator::SimulatorBus::new(&st_ok.cfg.devices, 0.0, false, 0.0).expect("sim bus");
+    let mut eng = alicat_core::engine::Engine::new(st_ok.cfg.clone(), Box::new(GasAcceptBus(sim)));
+    assert!(eng.connect().connected);
+    st_ok.engine = Some(EngineHandle::direct(eng));
+    let mut view = MainView::new(st_ok);
+    view.change_gas_selected("ch4_main", "CH4");
+    let n_before = view.state.logs.len();
+    view.change_gas_selected("ch4_main", "N2O");
+    assert_eq!(view.state.cfg.devices[0].gas, "N2O", "the UI config follows the written gas");
+    assert_eq!(view.state.logs.len(), n_before + 1, "one INFO log line for the write");
+    let msg = &view.state.logs.last().unwrap().text;
+    assert_eq!(view.state.logs.last().unwrap().level, "INFO");
+    assert!(msg.contains("气体已写入设备并回读确认 → N2O"), "{msg}");
+    assert_eq!(view.toast.as_ref().map(|t| t.tone.as_str()), Some("info"));
+    assert!(view.toast.as_ref().unwrap().text.ends_with(&format!(": {msg}")), "toast = label: message");
+    // (d) offscreen (list view): hover colour on the gas button, popup opens, item hover + click picks
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let build = |state: UiState| -> Harness<MainView> {
+        let mut v = MainView::new(state);
+        v.card_rings.set_instant(true);
+        let mut harness: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+            .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+        harness.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+        harness.step(); harness.step();
+        harness
+    };
+    let count_in = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as u32..=r.bottom().ceil() as u32 { for x in r.left().floor() as u32..=r.right().ceil() as u32 {
+            if x < img.width() && y < img.height() { let p = img.get_pixel(x, y); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let mut st0 = mk_state(false, true); st0.view_mode = ViewMode::List;
+    let mut h0 = build(st0);
+    let gas_btn = h0.state().last_gas_rects.iter().find(|(id, _)| id == "ch4_main").map(|(_, r)| *r).expect("gas button rect");
+    let img0 = h0.render().expect("wgpu render baseline");
+    assert_eq!(count_in(&img0, gas_btn, [0x31, 0x6C, 0xF4]), 0, "the gas name is ink-coloured at rest");
+    let gases = alicat_core::gases::gas_names();
+    let n2o_idx = gases.iter().position(|g| g == "N2O").expect("N2O in the catalogue");
+    assert!(gases.len() >= 100, "the catalogue lists the ~127 Alicat gases ({} here)", gases.len());
+    // hover: text turns #316CF4, pointing-hand cursor; menu stays closed
+    let mut st1 = mk_state(false, true); st1.view_mode = ViewMode::List;
+    let mut h1 = build(st1);
+    let centre = gas_btn.center();
+    h1.event(egui::Event::PointerMoved(centre));
+    h1.step(); h1.step();
+    let img1 = h1.render().expect("wgpu render hover");
+    let hover_ink = count_in(&img1, gas_btn, [0x31, 0x6C, 0xF4]);
+    assert!(hover_ink > 30, "hovered gas name text turns #316CF4 ({hover_ink} px)");
+    assert!(h1.state().gas_menu.is_none(), "hovering does not open the menu");
+    img1.save(out_dir().join("gas_button_hover_list.png")).expect("save png");
+    // click: the popup opens with the catalogue list
+    h1.event(egui::Event::PointerButton { pos: centre, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h1.step();
+    h1.event(egui::Event::PointerButton { pos: centre, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h1.step(); h1.step();
+    assert_eq!(h1.state().gas_menu.as_ref().map(|m| m.device_id.as_str()), Some("ch4_main"), "clicking the gas button opens its menu");
+    let rect = h1.state().last_gas_menu_rect.expect("popup rect recorded");
+    assert!(rect.left() >= gas_btn.left() - 1.0 && rect.top() >= gas_btn.bottom(), "popup hangs below the gas button: {rect:?} vs {gas_btn:?}");
+    assert!(rect.width() >= 130.0 && rect.height() > 300.0, "popup geometry {rect:?}");
+    let img2 = h1.render().expect("wgpu render menu open");
+    // white panel + #D0D5DD 1px border around it
+    let panel_white = count_in(&img2, rect.shrink(2.0), [255, 255, 255]);
+    let border_px = count_in(&img2, rect.expand(1.5), [0xD0, 0xD5, 0xDD]);
+    assert!(panel_white > rect.width() as usize * rect.height() as usize / 2, "white menu panel ({panel_white} px)");
+    assert!(border_px > 200, "rounded #D0D5DD popup border ({border_px} px)");
+    img2.save(out_dir().join("gas_menu_open_list.png")).expect("save png");
+    // hover the N2O item: #EFF4FF row background, text #1D4ED8
+    let idx = n2o_idx;
+    let item_y = rect.top() + 6.0 + idx as f32 * 30.0 + 15.0;
+    assert!(item_y < rect.bottom() - 12.0, "N2O item ({idx}) visible in the popup without scrolling: {item_y} vs {rect:?}");
+    let item_rect = egui::Rect::from_min_size(egui::pos2(rect.left() + 6.0, item_y - 15.0), egui::vec2(rect.width() - 12.0, 30.0));
+    h1.event(egui::Event::PointerMoved(egui::pos2(item_rect.center().x, item_y)));
+    h1.step(); h1.step();
+    let img3 = h1.render().expect("wgpu render menu hover");
+    let sel_bg = count_in(&img3, item_rect, [0xEF, 0xF4, 0xFF]);
+    let sel_ink = count_in(&img3, item_rect, [0x1D, 0x4E, 0xD8]);
+    assert!(sel_bg > item_rect.width() as usize * 12, "hovered item background #EFF4FF ({sel_bg} px)");
+    assert!(sel_ink > 10, "hovered item text #1D4ED8 ({sel_ink} px)");
+    img3.save(out_dir().join("gas_menu_hover_item.png")).expect("save png");
+    // click the item: the menu closes and the write goes to the demo simulator (refused by design)
+    h1.event(egui::Event::PointerButton { pos: egui::pos2(item_rect.center().x, item_y), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h1.step();
+    h1.event(egui::Event::PointerButton { pos: egui::pos2(item_rect.center().x, item_y), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h1.step(); h1.step();
+    assert!(h1.state().gas_menu.is_none(), "picking an item closes the menu");
+    assert!(h1.state().state.logs.last().unwrap().text.contains("模拟设备不支持远程改气体"), "the picked gas is sent to the engine: {:?}", h1.state().state.logs.last().map(|l| &l.text));
+    assert_eq!(h1.state().state.cfg.devices[0].gas, "CH4", "the demo simulator refuses the gas change");
+    // reopen, then a click outside closes the popup without a write; Esc closes too
+    h1.event(egui::Event::PointerMoved(centre)); h1.step(); h1.step();
+    h1.event(egui::Event::PointerButton { pos: centre, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
+    h1.event(egui::Event::PointerButton { pos: centre, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    assert!(h1.state().gas_menu.is_some(), "clicking the gas button again reopens the menu");
+    let logs_open = h1.state().state.logs.len();
+    let outside = egui::pos2(5.0, 400.0);
+    h1.event(egui::Event::PointerMoved(outside)); h1.step();
+    h1.event(egui::Event::PointerButton { pos: outside, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
+    h1.event(egui::Event::PointerButton { pos: outside, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    assert!(h1.state().gas_menu.is_none(), "a click outside closes the popup");
+    assert_eq!(h1.state().state.logs.len(), logs_open, "closing without picking writes nothing");
+    h1.event(egui::Event::PointerMoved(centre)); h1.step(); h1.step();
+    h1.event(egui::Event::PointerButton { pos: centre, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
+    h1.event(egui::Event::PointerButton { pos: centre, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    assert!(h1.state().gas_menu.is_some());
+    h1.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+    h1.step(); h1.step();
+    assert!(h1.state().gas_menu.is_none(), "Esc closes the popup");
+    assert_eq!(h1.state().state.logs.len(), logs_open, "Esc writes nothing");
+}

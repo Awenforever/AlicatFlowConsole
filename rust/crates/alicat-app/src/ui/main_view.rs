@@ -74,6 +74,15 @@ pub struct FormulaPrompt {
     pub source: std::path::PathBuf,
 }
 
+/// Gas picker popup opened from a card's gas button (device_card._gas_menu → main_window.change_device_gas).
+#[derive(Clone, Debug)]
+pub struct GasMenu {
+    pub device_id: String,
+    pub scroll: f32,
+    /// The click that opened the popup lands in the same frame: ignore outside clicks on that frame.
+    pub just_opened: bool,
+}
+
 pub struct MainView {
     pub state: UiState,
     mark: Option<egui::TextureHandle>,
@@ -139,6 +148,12 @@ pub struct MainView {
     pub(crate) link_pulse_override_ms: Option<u64>,
     /// When each device card entered the connecting state (CardBorder._pulse animation start).
     pub(crate) link_pulse_start: std::collections::BTreeMap<String, std::time::Instant>,
+    /// Open gas picker popup of a card header (None when closed).
+    pub gas_menu: Option<GasMenu>,
+    /// Device id + gas button rect painted on the last frame (popup anchor / tests).
+    pub last_gas_rects: Vec<(String, Rect)>,
+    /// Geometry of the gas popup painted on the last frame (tests).
+    pub last_gas_menu_rect: Option<Rect>,
     /// Inline manual-setpoint editor on a device card (device_card.SetpointEditor in plain mode):
     /// Some((device id, text buffer)) while the operator is typing a new setpoint into a card.
     pub manual_edit: Option<(String, String)>,
@@ -400,7 +415,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -764,6 +779,120 @@ impl MainView {
         }
     }
 
+    /// main_window.change_device_gas + on_gas_finished: write the picked gas through the engine.
+    /// Refused while disconnected (WARN log + toast). On success the UI config follows the engine,
+    /// real hardware persists the config, a toast reports the engine message; failure logs WARN.
+    pub fn change_gas_selected(&mut self, device_id: &str, gas: &str) {
+        let Some(device) = self.state.cfg.devices.iter().find(|d| d.id == device_id).cloned() else { return; };
+        if gas.is_empty() || device.gas == gas { return; }
+        if !self.state.connected || self.state.engine.is_none() {
+            self.state.push_log("WARN", format!("{}: 尚未连接，无法写入气体。", device.label));
+            self.show_toast("尚未连接设备，气体未写入", "warn", 3000);
+            return;
+        }
+        let result = self.state.engine.as_mut().map(|e| e.change_gas(device_id, gas));
+        match result {
+            Some((ok, msg)) => {
+                if ok {
+                    if let Some(d) = self.state.cfg.devices.iter_mut().find(|d| d.id == device_id) { d.gas = gas.to_string(); }
+                    if !self.state.demo {
+                        let _ = alicat_core::config::save_config(&self.state.cfg, self.state.config_path_override.as_deref());
+                    }
+                    self.state.push_log("INFO", msg.clone());
+                    self.show_toast(format!("{}: {}", device.label, msg), "info", 3200);
+                } else {
+                    self.state.push_log("WARN", msg.clone());
+                    self.show_toast(format!("{}: {}", device.label, msg), "warn", 4000);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Gas picker popup of a card header (device_card._gas_menu: the ~127 catalogue gases, the current
+    /// gas checked; QMenu style background #FFFFFF, border #D0D5DD, radius 8, padding 5; items 30 px
+    /// high, radius 5, text #1D2939; selected item #EFF4FF / #1D4ED8). Clicking an item picks it; a
+    /// click elsewhere or Esc closes the popup.
+    fn paint_gas_menu(&mut self, ui: &mut Ui) {
+        let Some(menu) = self.gas_menu.clone() else { return; };
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) { self.gas_menu = None; return; }
+        let mut names = alicat_core::gases::gas_names();
+        let current = self.state.cfg.devices.iter().find(|d| d.id == menu.device_id).map(|d| d.gas.clone()).unwrap_or_default();
+        // Python _ensure_gas_menu: a gas missing from the catalogue is listed first
+        if !current.is_empty() && !names.iter().any(|g| g == &current) { names.insert(0, current.clone()); }
+        let anchor = self.last_gas_rects.iter().find(|(id, _)| *id == menu.device_id).map(|(_, r)| *r);
+        let Some(btn) = anchor else { self.gas_menu = None; return; };
+        let screen = ui.max_rect();
+        let font = theme::regular(12.5);
+        let text_w = names.iter().map(|n| widgets::text_width(ui, n, &font)).fold(0.0_f32, f32::max);
+        let pad = 6.0_f32; // 5 px QMenu padding + 1 px border
+        let item_h = 30.0_f32;
+        let w = (text_w + 30.0 + 14.0 + pad * 2.0).max(130.0);
+        let full_h = names.len() as f32 * item_h + pad * 2.0;
+        let max_h = ((screen.bottom() - btn.bottom() - 10.0).min(380.0)).max(120.0);
+        let h = full_h.min(max_h);
+        let x = if btn.left() + w > screen.right() - 6.0 { screen.right() - 6.0 - w } else { btn.left() };
+        let rect = Rect::from_min_size(pos2(x, btn.bottom() + 2.0), vec2(w, h));
+        self.last_gas_menu_rect = Some(rect);
+        // The popup grabs the pointer like a Qt popup: a click anywhere outside closes it (the click that
+        // opened the popup arrives on the opening frame and must not close it again).
+        if !menu.just_opened {
+            let backdrop = ui.interact(screen, ui.id().with("gas_menu_backdrop"), Sense::click());
+            if backdrop.clicked() {
+                let inside = ui.ctx().pointer_interact_pos().map(|pos| rect.contains(pos)).unwrap_or(false);
+                if !inside { self.gas_menu = None; return; }
+            }
+        }
+        let pop = ui.interact(rect, ui.id().with("gas_menu"), Sense::click());
+        let hover_pos = ui.ctx().pointer_hover_pos().filter(|pos| rect.contains(*pos));
+        if hover_pos.is_some() {
+            let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+            if dy != 0.0 {
+                let max_scroll = (full_h - h).max(0.0);
+                self.gas_menu.as_mut().map(|m| m.scroll = (m.scroll - dy).clamp(0.0, max_scroll));
+            }
+        }
+        let scroll = self.gas_menu.as_ref().map(|m| m.scroll).unwrap_or(0.0);
+        let p = ui.painter_at(rect.expand(1.0));
+        p.rect_filled(rect, CornerRadius::same(8), Color32::from_rgb(0xD0, 0xD5, 0xDD));
+        p.rect_filled(rect.shrink(1.0), CornerRadius::same(7), Color32::WHITE);
+        let inner = rect.shrink(pad);
+        let cp = ui.painter_at(inner);
+        let mut clicked_idx: Option<usize> = None;
+        let first = (scroll / item_h).floor().max(0.0) as usize;
+        let last = (((scroll + inner.height()) / item_h).ceil() as usize + 1).min(names.len());
+        let check_ink = Color32::from_rgb(0x1D, 0x4E, 0xD8);
+        for (i, g) in names.iter().enumerate().take(last).skip(first) {
+            let ir = Rect::from_min_size(pos2(inner.left(), inner.top() + i as f32 * item_h - scroll), vec2(inner.width(), item_h));
+            if ir.bottom() < inner.top() - 1.0 || ir.top() > inner.bottom() + 1.0 { continue; }
+            let hovered = hover_pos.map(|pos| ir.contains(pos)).unwrap_or(false);
+            if hovered { cp.rect_filled(ir, CornerRadius::same(5), Color32::from_rgb(0xEF, 0xF4, 0xFF)); }
+            let ink = if hovered { check_ink } else { Color32::from_rgb(0x1D, 0x29, 0x39) };
+            widgets::text(&cp, pos2(ir.left() + 30.0, ir.center().y), Align2::LEFT_CENTER, g, font.clone(), ink);
+            if *g == current {
+                // checked action: the 14 px check indicator at the left of the row
+                let cx = ir.left() + 10.0; let cy = ir.center().y;
+                cp.line_segment([pos2(cx, cy), pos2(cx + 3.5, cy + 4.0)], Stroke::new(2.0, check_ink));
+                cp.line_segment([pos2(cx + 3.5, cy + 4.0), pos2(cx + 10.0, cy - 4.0)], Stroke::new(2.0, check_ink));
+            }
+            if hovered && pop.clicked() { clicked_idx = Some(i); }
+        }
+        if full_h > h {
+            // thin scroll indicator on the right edge when the catalogue is taller than the popup
+            let track = Rect::from_min_size(pos2(rect.right() - 8.0, inner.top()), vec2(4.0, inner.height()));
+            let thumb_h = (inner.height() * inner.height() / full_h).max(24.0).min(inner.height());
+            let frac = (scroll / (full_h - h).max(1.0)).clamp(0.0, 1.0);
+            let ty = track.top() + (track.height() - thumb_h) * frac;
+            p.rect_filled(track, CornerRadius::same(2), Color32::from_rgb(0xE4, 0xE7, 0xEC));
+            p.rect_filled(Rect::from_min_size(pos2(track.left(), ty), vec2(4.0, thumb_h)), CornerRadius::same(2), Color32::from_rgb(0xB0, 0xBC, 0xCB));
+        }
+        if let Some(i) = clicked_idx {
+            let chosen = names[i].clone();
+            self.gas_menu = None;
+            self.change_gas_selected(&menu.device_id, &chosen);
+        } else if let Some(m) = self.gas_menu.as_mut() { m.just_opened = false; }
+    }
+
     pub fn paint(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.ensure_boot(&ctx);
@@ -881,6 +1010,8 @@ impl MainView {
         }
         // ------------------------------------------------------------- actions
         for action in actions { self.handle_action(&ctx, action); }
+        // ------------------------------------------------------------- gas picker popup (over the cards)
+        if self.dialog == Dialog::None && self.gas_menu.is_some() { self.paint_gas_menu(ui); } else if self.gas_menu.is_none() { self.last_gas_menu_rect = None; }
         // ------------------------------------------------------------- toast (above the status strip, top-most)
         if self.dialog == Dialog::None { self.paint_toast(ui, rect); }
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -2274,6 +2405,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // device_card.CardBorder hover ring: the pointer over a card targets its ring at 1.0,
         // elsewhere 0.0; the 150 ms OutCubic animation is ticked here (paint takes &mut self).
         self.last_card_rects.clear();
+        self.last_gas_rects.clear();
         let ring_now = std::time::Instant::now();
         let cards_resp = ui.interact(cards_rect, ui.id().with("dev_cards"), Sense::hover());
         // CardBorder._paint_link_bar: a card that is connecting (offline with a retry pending) shows
@@ -2433,9 +2565,18 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let glyph_y = top + 26.0;
         widgets::device_glyph(&cp, Rect::from_min_size(pos2(cr.left() + 17.0, glyph_y - 8.0), vec2(16.0, 16.0)), &name, color);
         let name_font = theme::semibold(18.0);
-        widgets::text(&cp, pos2(cr.left() + 38.0, glyph_y), Align2::LEFT_CENTER, &name, name_font.clone(), INK);
         let name_w = widgets::text_width(ui, &name, &name_font);
-        widgets::icon(&cp, Rect::from_min_size(pos2(cr.left() + 38.0 + name_w + 3.0, glyph_y + 1.0), vec2(8.0, 8.0)), Icon::ChevronDown, Color32::from_rgb(0x8A, 0x94, 0xA6), 1.3);
+        // device_card.gas_button (QToolButton#gasButton, InstantPopup): the gas glyph + name + chevron form
+        // the button; hover turns the text #316CF4, pointing-hand cursor, tooltip 选择气体; clicking opens
+        // the gas menu (main_window.change_device_gas on selection).
+        let gas_btn = Rect::from_min_max(pos2(cr.left() + 13.0, glyph_y - 13.0), pos2(cr.left() + 38.0 + name_w + 16.0, glyph_y + 13.0));
+        let gas_resp = ui.interact(gas_btn, ui.id().with(("card_gas", snap.device_id.as_str())), Sense::click());
+        if gas_resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        let gas_ink = if gas_resp.hovered() { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { INK };
+        widgets::text(&cp, pos2(cr.left() + 38.0, glyph_y), Align2::LEFT_CENTER, &name, name_font.clone(), gas_ink);
+        widgets::icon(&cp, Rect::from_min_size(pos2(cr.left() + 38.0 + name_w + 3.0, glyph_y + 1.0), vec2(8.0, 8.0)), Icon::ChevronDown, if gas_resp.hovered() { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { Color32::from_rgb(0x8A, 0x94, 0xA6) }, 1.3);
+        let gas_clicked = gas_resp.on_hover_text("选择气体").clicked();
+        self.last_gas_rects.push((snap.device_id.clone(), gas_btn));
         let identity = format!("Unit {}", snap.unit_id);
         let id_font = theme::regular(11.0);
         let id_x = cr.left() + 38.0 + name_w + 16.0;
@@ -2597,14 +2738,15 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             cp.line_segment([pos2(tx, ty), pos2(tx + 8.0, ty)], Stroke::new(1.6, Color32::from_rgb(0xA8, 0xB2, 0xC0)));
         }
     // apply the inline editor outcome after all borrows of the card data ended
+    let card_device_id = snap.device_id.clone();
     if sp_action.is_some() || sp_clicked {
-        let id = snap.device_id.clone();
         let typed = self.manual_edit.as_ref().map(|(_, b)| b.trim().to_string()).unwrap_or_default();
         if let Some(submit) = sp_action {
             self.end_manual_edit();
-            if submit { self.submit_manual_setpoint(&id, &typed); }
-        } else { self.begin_manual_edit(&id, &sp_text); }
+            if submit { self.submit_manual_setpoint(&card_device_id, &typed); }
+        } else { self.begin_manual_edit(&card_device_id, &sp_text); }
     }
+    if gas_clicked { self.gas_menu = Some(GasMenu { device_id: card_device_id.clone(), scroll: 0.0, just_opened: true }); }
     if gear_clicked { self.handle_action(ui.ctx(), Action::OpenDevice(device_index)); }
     // hover / edit ring over the whole card (device_card.CardBorder.paintEvent): the state ink
     // (set_tone_ink) at alpha int(235*progress), pen 1.6, rounded 9.6, inset 1.1 — painted last
@@ -2639,8 +2781,16 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         widgets::device_glyph(&cp, Rect::from_min_size(pos2(cr.left() + 19.0, glyph_y - 9.0), vec2(18.0, 18.0)), &name, color);
         let name_font = theme::semibold(19.0);
         let name_w = widgets::text_width(ui, &name, &name_font);
-        widgets::text(&cp, pos2(cr.left() + 40.0, glyph_y), Align2::LEFT_CENTER, &name, name_font, INK);
-        widgets::icon(&cp, Rect::from_min_size(pos2(cr.left() + 40.0 + name_w + 3.0, glyph_y + 1.0), vec2(8.0, 8.0)), Icon::ChevronDown, Color32::from_rgb(0x8A, 0x94, 0xA6), 1.3);
+        // device_card.gas_button (QToolButton#gasButton, InstantPopup): gas glyph + name + chevron; hover
+        // text #316CF4, pointing-hand cursor, tooltip 选择气体; click opens the gas menu.
+        let gas_btn = Rect::from_min_max(pos2(cr.left() + 15.0, glyph_y - 14.0), pos2(cr.left() + 40.0 + name_w + 16.0, glyph_y + 14.0));
+        let gas_resp = ui.interact(gas_btn, ui.id().with(("card_gas", snap.device_id.as_str())), Sense::click());
+        if gas_resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        let gas_ink = if gas_resp.hovered() { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { INK };
+        widgets::text(&cp, pos2(cr.left() + 40.0, glyph_y), Align2::LEFT_CENTER, &name, name_font, gas_ink);
+        widgets::icon(&cp, Rect::from_min_size(pos2(cr.left() + 40.0 + name_w + 3.0, glyph_y + 1.0), vec2(8.0, 8.0)), Icon::ChevronDown, if gas_resp.hovered() { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { Color32::from_rgb(0x8A, 0x94, 0xA6) }, 1.3);
+        let gas_clicked = gas_resp.on_hover_text("选择气体").clicked();
+        self.last_gas_rects.push((snap.device_id.clone(), gas_btn));
         // identity text
         // identity text
         let detail = device.map(|d| nameplate_detail(&d.label, &d.gas)).filter(|s| !s.is_empty()).unwrap_or_else(|| {
@@ -2830,14 +2980,15 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
     // (set_tone_ink) at alpha int(235*progress), pen 1.6, rounded 9.6, inset 1.1 — painted last
     // like Qt's overlay CardBorder widget.
     // apply the inline editor outcome after all borrows of the card data ended
+    let card_device_id = snap.device_id.clone();
     if sp_action.is_some() || sp_clicked {
-        let id = snap.device_id.clone();
         let typed = self.manual_edit.as_ref().map(|(_, b)| b.trim().to_string()).unwrap_or_default();
         if let Some(submit) = sp_action {
             self.end_manual_edit();
-            if submit { self.submit_manual_setpoint(&id, &typed); }
-        } else { self.begin_manual_edit(&id, &setpoint); }
+            if submit { self.submit_manual_setpoint(&card_device_id, &typed); }
+        } else { self.begin_manual_edit(&card_device_id, &setpoint); }
     }
+    if gas_clicked { self.gas_menu = Some(GasMenu { device_id: card_device_id.clone(), scroll: 0.0, just_opened: true }); }
     if gear_clicked { self.handle_action(ui.ctx(), Action::OpenDevice(device_index)); }
     crate::ui::card_ring::paint_ring(&cp, cr, rail_color, ring);
     }

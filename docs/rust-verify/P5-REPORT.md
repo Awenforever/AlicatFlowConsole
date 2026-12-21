@@ -2000,3 +2000,40 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 3. tooltip 用 egui `on_hover_text`（未在离屏测试中像素断言气泡），不是 Qt `QToolTip` 样式。
 4. 点击后直接调用既有的 `Action::OpenDevice(index)`（同步切换 `dialog`）；Python 有 `_prebuilt_device` 预热复用路径，Rust 无此缓存（打开时由 `paint_device` 现算）。
 5. 仅离屏 wgpu + kittest 注入的 `PointerMoved`/`PointerButton` 事件；未在真实桌面复验鼠标悬停/点击；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第六十四段）：设备卡片气体按钮（`gasButton`）与气体选择菜单——悬停文字 `#316CF4`、手型光标、tooltip“选择气体”、点击弹出气体目录菜单（当前气体打勾、悬停行 `#EFF4FF`/`#1D4ED8`、滚轮滚动）、选中 → `change_gas_selected`（Python `change_device_gas` + `on_gas_finished`）
+
+### 背景与基准（Python alicat_console/ui/device_card.py、main_window.py、ui/theme.py）
+
+- `gas_button = QToolButton`：`objectName("gasButton")`、`InstantPopup`、仅文字（设备气体名，缺省“气体”）、`PointingHandCursor`、`AutoRaise`、tooltip“选择气体”；样式 `QToolButton#gasButton { border:none; background:transparent; font-weight:700; font-size:17px; color:#182235; padding:0 1px; } :hover { color:#316CF4; }`，菜单指示器宽 9px；右侧紧跟身份文本（`Unit A · 铭牌`）。
+- `_ensure_gas_menu`：菜单打开时填充 `gases.gas_names()`（约 127 条；当前气体不在目录里则插到最前）；每条为可勾选 `QAction`（当前气体选中）；`triggered → gas_change_requested(id, gas)`。菜单样式 `POPUP_STYLE`：`QMenu { background:#FFFFFF; color:#1D2939; border:1px solid #D0D5DD; border-radius:8px; padding:5px; } QMenu::item { padding:7px 28px 7px 12px; border-radius:5px; } QMenu::item:selected { background:#EFF4FF; color:#1D4ED8; } QMenu::indicator { width:14px; height:14px; }`。
+- `main_window.change_device_gas(id, gas)`：设备不存在 / 气体为空 / 与当前相同 → 什么都不做；未连接 → WARN 日志 `"{label}: 尚未连接，无法写入气体。"` + toast `"尚未连接设备，气体未写入"`（warn，3000 ms）；否则 `worker.change_gas(id, gas)`（写设备并回读，经引擎校验：只读拒绝、其他设备设定值非零拒绝、EEPROM 写入预算）。`on_gas_finished(id, ok, message)`：成功 → 持久化配置、重建卡片、INFO 日志 `message`、toast `"{label}: {message}"`（info，3200 ms）；失败 → WARN 日志 `message`、toast（warn，4000 ms）。
+- Rust 此前：卡片头部的气体名（字形 + 名称 + ▾）只是静态文字；Rust 引擎已有 `change_gas`（只读/设定值非零/EEPROM 预算/落盘校验与消息）与 `gases::gas_names()` 目录，但 `MainView` 从未调用 `change_gas`（仅控制口命令路径在 `state.rs` 里用过）。
+
+### 改动
+
+- **`ui/main_view.rs`**：
+  - 新增 `pub struct GasMenu { pub device_id: String, pub scroll: f32, pub just_opened: bool }`；`MainView` 新增 `pub gas_menu: Option<GasMenu>`、`pub last_gas_rects: Vec<(String, Rect)>`（每帧卡片气体按钮矩形，弹窗锚点/测试用；在 `paint_devices` 开头与 `last_card_rects` 一起清空）、`pub last_gas_menu_rect: Option<Rect>`（测试用）。
+  - 网格/列表两处卡片画笔：气体字形 + 气体名 + ▾ 组成 `gas_btn` 命中区（网格 `cr.left()+13 .. 38+name_w+16`、高 ±13；列表 `cr.left()+15 .. 40+name_w+16`、高 ±14），`ui.interact(…, ("card_gas", device_id), Sense::click())`；悬停 → `CursorIcon::PointingHand`、气体名与 ▾ 变 `#316CF4`（静止为 `INK` / `#8A94A6`）；`on_hover_text("选择气体")`；点击记 `gas_clicked`，画笔末尾 `self.gas_menu = Some(GasMenu { device_id, scroll: 0.0, just_opened: true })`。
+  - 新增 `pub fn change_gas_selected(&mut self, device_id, gas)`：移植 `change_device_gas`/`on_gas_finished`——未知设备/空气体/与当前相同直接返回；未连接 → WARN 日志 + `show_toast("尚未连接设备，气体未写入", "warn", 3000)`；否则调 `engine.change_gas`，成功时把 `state.cfg` 中该设备 `gas` 改为新值（否则卡片仍显示旧气体）、非演示态保存配置、记 INFO 日志 `msg` 与 `show_toast("{label}: {msg}", "info", 3200)`；失败记 WARN 日志 `msg` 与 warn toast（4000 ms）。
+  - 新增 `fn paint_gas_menu(&mut self, ui)`：在 `paint()` 末尾（模态框之外、toast 之前）绘制。目录 = `alicat_core::gases::gas_names()`，当前气体不在目录中则插到最前；弹窗在气体按钮下方 2 px、左缘对齐按钮（超出窗口右缘则左移），宽 = 最长气体名 + 内边距、高 = 条目数 × 30 + 12（上限 380 且不超过窗口底部）；白底、`#D0D5DD` 1 px 圆角 8 边框；每行高 30、圆角 5，文字 `#1D2939` 12.5px，当前气体行左侧画蓝色（`#1D4ED8`）对勾；指针悬停行 `#EFF4FF` 底、`#1D4ED8` 字；内容超出时右侧画细滚动条，指针在弹窗上滚轮滚动（钳位）；首帧跳过“外点关闭”判定（`just_opened`），之后点击弹窗外任意处或按 Esc 关闭；点击条目 → 关闭菜单并 `change_gas_selected(device_id, 该气体)`。
+- **测试**：`snapshot_tests::gas_button_hover_opens_the_menu_and_picking_writes_the_gas_like_python`（另含测试替身 `GasAcceptBus`——包裹 `SimulatorBus`，仅把 `set_gas` 改为返回一次轮询帧，用于走通成功分支）：
+  - (a) 未连接：`change_gas_selected("ch4_main","N2O")` → WARN 日志 `…尚未连接，无法写入气体。`、toast `("尚未连接设备，气体未写入","warn",3000)`、配置不变；
+  - (b) 只读：引擎拒绝 → WARN 日志含“只读安全模式”、warn toast、配置不变；
+  - (c) 连接后的演示态：选当前 `CH4` 不产生任何日志；选 `N2O` → 演示模拟器按设计拒绝（`模拟设备不支持远程改气体`）→ WARN 日志 + warn toast、配置仍为 `CH4`；
+  - (c2) `GasAcceptBus` 成功分支：选 `N2O` → `state.cfg.devices[0].gas == "N2O"`、恰多一条 INFO 日志（含 `气体已写入设备并回读确认 → N2O`）、info toast 文本 = `"{label}: {msg}"`；
+  - (d) 离屏 wgpu 1400×860 列表视图：静止时气体按钮内 `#316CF4` 像素 0；指针移到按钮中心 → 名称变 `#316CF4`（>30 px）、菜单未开（存 `gas_button_hover_list.png`）；点击 → `gas_menu.device_id == "ch4_main"`、弹窗矩形在按钮下方且宽 ≥130、高 >300；弹窗内白色面板 > 一半面积、`#D0D5DD` 圆角边框 >200 px（存 `gas_menu_open_list.png`）；指针移到 `N2O` 条目（`gas_names()` 中的下标，无需滚动可见）→ 该行 `#EFF4FF` 底 > 行宽×12 px、`#1D4ED8` 文字 >10 px（存 `gas_menu_hover_item.png`）；点击条目 → 菜单关闭、引擎收到 `N2O`（演示态 WARN 日志含模拟器拒绝消息、配置仍 `CH4`）；再次打开后点击弹窗外 (5,400) → 菜单关闭且日志条数不变；再次打开后按 Esc → 菜单关闭且无写入。
+
+### 验证
+
+- `cargo test --workspace --offline` → rc=0、**286 passed**（app bin 93 = 92 + 1；core lib 92、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）。
+- 目视快照裁剪：悬停时卡片头 “CH4” 及 ▾ 变蓝、手型光标；菜单为白底圆角面板，列出 Air、Ar、✔ CH4、CO、CO2、C2H6、H2、He、N2、N2O（悬停行浅蓝底蓝字）、Ne、O2…，右侧细滚动条可见。证据：`docs/rust-verify/ui/gas_button_hover_list.png`、`gas_menu_open_list.png`、`gas_menu_hover_item.png`。
+
+### 已知差异与限制（P5c 第六十四段）
+
+1. 菜单不支持键盘导航（上下键/回车选择/首字母跳转）与搜索过滤，只支持鼠标悬停 + 点击、滚轮滚动、Esc/外点关闭；弹出方向固定向下（空间不足时仅限制高度并滚动，不会向上弹出）。
+2. 气体按钮的 ▾ 是 Rust 既有 8px `Icon::ChevronDown` 笔画（Python 为 `menu-indicator` 宽 9px 的资源绘制），悬停时与文字一起变 `#316CF4`（Python 仅文字变色）；点击热区比文字更宽（含字形与 ▾）。
+3. 演示模式（模拟器）下 `change_gas` 按设计总被拒绝（“模拟设备不支持远程改气体”），因此演示态选气体会得到 WARN + warn toast；成功分支仅由测试替身 `GasAcceptBus` 覆盖，未在真实仪表上验证气体写入/回读（写 EEPROM，属真机写操作，需当窗授权）。
+4. Python `on_gas_finished` 成功后会 `_rebuild_cards`（重建卡片控件）；Rust 卡片每帧由状态直接绘制，改 `state.cfg` 后下一帧即显示新气体，无需重建。工具提示为 egui `on_hover_text`。保存配置仅非演示态执行（与 Rust `apply_scan_config` 的“演示名plate不落盘”约定一致）。
+5. 仅离屏 wgpu + kittest 注入事件；未在真实桌面复验鼠标操作；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
