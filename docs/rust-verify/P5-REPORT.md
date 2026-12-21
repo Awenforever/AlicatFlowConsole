@@ -1565,3 +1565,46 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 8. `write_pending_to` 的备份目录固定为 `<session_base 父目录>/excel-backups`（`session_base` 默认 `app_data_dir()/logs` → 即 `app_data_dir()/excel-backups`，同 Python `logs_dir().parent / "excel-backups"`）；未读取 Python 的 `cfg.excel_backup_dir` 自定义路径（Rust 配置模型无此字段）。
 9. 表格内联编辑的 UI 交互（双击命中、TextEdit 焦点、Enter/Esc、Link 图标颜色、公式模态）仅经 `cargo check` 与 `workspace` 测试全绿验证，未纳入离屏像素/指针事件测试，也未在真实桌面验证；后端行为由 4 个 `link_tests` 覆盖。未改动 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
 
+---
+
+## P5c（第五十一段）：链接 Excel 的 UI 接线（下）：外部保存监视、400 ms 合并、同步保护期推迟、重载并保留选中行；内联编辑门槛与状态细节
+
+### 背景与基准（Python main_window：QFileSystemWatcher 流程）
+
+- `toggle_source_link`：开启时 `self._source_watcher.addPath(path)`；关闭时移除所有监视。
+- `_on_source_file_changed(path)`：未链接 → 返回；取 `mtime = os.path.getmtime(path)`；若 `_source_expected_mtime` 非空且 `abs(mtime − expected) < 0.05` → 视为自己写入的回声，忽略；否则清空 `_source_expected_mtime` 并 `_source_reload_timer.start(400)`（同一计时器重启 → 突发保存合并为最后一次后 400 ms）。
+- `_reload_linked_source`：未链接或无工作簿 → 返回；`path = workbook.path or cfg.excel.path`；若 `_source_sync_guard − now > 0` → 计时器重排在 `remaining×1000 + 60` ms 后；否则 `_start_background_reload(path)`（后台线程 `load_workbook_data`）。
+- `_linked_source_loaded`（后台结果）：错误 → 日志 `链接同步失败（Excel → 表）：{error}`；否则 `_reload_linked_source_apply(data)`：记住旧选中行的 `(sheet, source_row)` → `self.workbook = data`、按当前 `_sheet_visible_columns` 重新过滤出 `conditions` → `_pending_edits.clear()` → 重建表列并重填 → 按 `(sheet, source_row)` 找新索引（找不到 → 0，越界钳位），`select_index` → 更新表头/进度/动作 → `_source_sync_guard = now + 0.8 s` → 确保监视该路径 → 日志 `链接同步：源 Excel → 表，已重新载入 {len(self.conditions)} 条工况。`
+- `_on_cell_double_clicked` 的编辑门槛：只有 `(cond.sheet, source_row, LETTER) in _edited_cells` 或 `_cell_anomalies(cond, letter)` 非空时才 `editItem`。
+- `_refresh_status` 中 `_status_detail` 的用途：`detail = _status_detail or STATE_TEXT[...]`（仅 `startswith("手动设定")` 时当作 headline；否则 state==ready 时仍按设备 tone 聚合 headline）；`detail_text` 只对 `startswith("上次下发")` 的文本拆分出上次下发/首尾差。
+
+### 改动
+
+- `ui/state.rs`：`UiState` 新增 `source_watch_path: String`、`source_watch_mtime: Option<SystemTime>`、`source_watch_checked_at: Option<Instant>`（默认空）。
+- `ui/main_view.rs`：
+  - `watch_tick(now)` / `poll_source_watch()`（`watch_tick(Instant::now())`）：以轮询 `fs::metadata(path).modified()` 代替 `QFileSystemWatcher`（每 250 ms 最多一次）：首次见到该路径只记录基线；mtime 变化时：若 `source_expected_mtime` 与 mtime 相差 < 50 ms → 回声，忽略；否则清 expected 并 `source_reload_at = now + 400 ms`（每次新变化都重启 → 合并突发）；计时器到期时若 `source_sync_guard_until` 未过 → `source_reload_at = now + 剩余 + 60 ms`（推迟），否则重载。
+  - `reload_linked_source()`：未链接/无工作簿/无路径 → false；同步调用 `load_workbook_data(cfg.excel, path, devices)`；失败 → ERROR 日志 `链接同步失败（Excel → 表）：{e}`，表格保持不变；成功 → `apply_linked_reload`。
+  - `apply_linked_reload(data, path)`：保存 `workbook_full`（全量）→ 以当前 `sheet_visible_columns` 过滤出 `workbook.conditions`（无则按保存的列配置规范化）→ `selected_condition` 按旧 `(sheet, source_row)` 在新表中查找（找不到 → 0，钳位）→ `pending_edits.clear()` → guard = now + 800 ms → `source_watch_path/mtime` 更新为新文件 → 日志 `链接同步：源 Excel → 表，已重新载入 {n} 条工况。`”。
+  - `toggle_source_link`：开启时记录 `source_watch_path/mtime/checked_at`（`addPath`），关闭时清空并取消 `source_reload_at`（`removePath`）。
+  - `write_pending_to`：写后让监视基线跟随自己的写入（`source_watch_mtime = expected_mtime`、`source_watch_path = 工作簿路径`、`source_watch_checked_at = now`）→ 自己的写不会触发重载。
+  - `paint()`：在动作循环之前，链接开启且未在编辑/公式确认时调用 `poll_source_watch()`，有 `source_reload_at` 时按到期时间 `request_repaint_after`。
+  - `cell_editable(index, letter)`：`edited_cells` 命中或 `cell_anomalies` 非空才可编辑；双击处理器改为 `if self.cell_editable(row_idx, &letter) { self.begin_cell_edit(...) }`（对齐 Python 默认门槛；直接调 `begin_cell_edit` 仍可打开任意来源列）。
+- **3 个新测试**（`main_view::link_tests`，真实演示工作簿副本）：
+  - `external_save_is_coalesced_deferred_by_the_guard_and_reloads_keeping_the_selected_row`：链接开启并选中第 6 行 → 外部（直接用核心 `write_cell_values`）把第 6 行与第 1 行的 H 列改为 321.5 / 77.7 → 塞入一条 pending → `watch_tick(t0+300 ms)` 检测到变化、`source_reload_at` 非空、表格尚未重载 → `watch_tick(t0+760 ms)`（原定 t0+700 到期）被 0.8 s 同步保护期推迟（到期时间 > t0+800）→ `watch_tick(t0+1000 ms)` 完成重载：仍 318 条、选中仍为第 6 行（按 sheet+source_row 保持）、第 6 行 ch4_main=321.5、第 1 行=77.7、`pending_edits` 被清空、日志 `链接同步：源 Excel → 表，已重新载入 318 条工况。`
+  - `own_write_is_not_reloaded_and_an_external_save_is`：链接下提交 111.5 → `pending_edits` 空、`source_watch_mtime == source_expected_mtime`；两次 `watch_tick`（+300 ms、+1500 ms）后 `source_reload_at` 为空且没有“源 Excel → 表”日志（自己的写入不被当作外部保存）；等 120 ms（超过 50 ms 回声窗口）后外部改写为 222.5 → `watch_tick(t0+1800 ms)` 检测到、`watch_tick(t0+2300 ms)` 重载为 222.5；关闭链接后外部改写 333.5 → 两次 tick 不再重载（仍 222.5）。
+  - `inline_editor_gate_follows_python_edited_or_anomaly_rule`：新鲜且合法的单元格 `cell_editable` = false（空列字母也 false）；写入 `oops` → 有异常 → true；改回 `50` → 无异常但已修正 → true。
+
+### 验证
+
+- `cargo test --workspace --offline` → rc=0、**264 passed**（app bin 74 = 71 + 3 `link_tests`；其余同前；BAD=0）。
+
+### 已知差异与限制（P5c 第五十一段）
+
+1. 监视以 250 ms 的 `metadata().modified()` 轮询实现（无 `notify`/`QFileSystemWatcher` 依赖）；WPF 重载在 UI 线程同步完成（Python 在后台线程解析）；对 318 条工作簿实测重载无卡顿问题未单独测；重载粒度 = 轮询间隔（最多晚 ~250 ms 发现）+ 400 ms 合并 + 保护期。
+2. 计时器基准：Python `_source_sync_guard = time.monotonic() + …`；Rust `source_sync_guard_until: Option<Instant>`，同样基于 `Instant`；调用 `watch_tick` 注入的时间在测试中为合成时间，生产使用 `Instant::now()`。
+3. 回声判定只比较 `source_expected_mtime` 与 mtime 的 50 ms 窗口（同 Python）；若外部程序恰在我们写入后 50 ms 内改动文件，会被当作回声忽略（同 Python）。
+4. 重载后不清 `edited_cells`（同 Python；Python 的表样式重建会重新按 `_edited_cells` 给已修正格上色——Rust 同样按集合绘制）；重载不清 `last_apply`（同 Python 的 `applied_index`）；重载后 `stats`（ExperimentStats）未重建/重开（Python `_reload_linked_source_apply` 也不触碰 stats）。
+5. `status_detail`：仅写入 `UiState`；Python `_refresh_status` 也只有 `startswith("手动设定")` 时才把它当作状态条 headline（“源 Excel 正被占用，未写入”在 Python 里也不会显示为 headline，仅可能进入 `detail_text` 的非 `上次下发` 分支——Rust 未在状态条复刻该分支）；状态条显示仍为既有内容。
+6. 内联编辑门槛已对齐 Python（仅已修正/异常格可双击进入编辑）；Python 双击非编辑单元格会触发“应用当前工况”（带行指示器滑动动画与 470 ms 延迟应用），Rust 未实现该路径（双击仅在选择行上无额外动作）。
+7. 监视/重载的 UI 交互（轮询调用点在 `paint()`、`request_repaint_after`）未用离屏/真实桌面指针事件验证；`watch_tick`/`reload_linked_source` 行为由 3 个 `link_tests` 覆盖。未在真实 Excel 保存文件的情况下验证（测试用核心 `write_cell_values` 模拟外部程序改写文件）。未改动 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+

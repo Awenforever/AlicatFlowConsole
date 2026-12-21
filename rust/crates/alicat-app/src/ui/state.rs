@@ -374,7 +374,13 @@ pub struct UiState {
     /// Pending coalesced reload of an externally saved source workbook (400 ms timer).
     pub source_reload_at: Option<Instant>,
     /// main_window._status_detail text (e.g. 源 Excel 正被占用，未写入).
-    pub status_detail: String,    /// Running hold window (保温) with its steady-state summary recorder, if any.
+    pub status_detail: String,
+    /// Running hold window (保温) with its steady-state summary recorder, if any.
+    /// Poll-based source-file watcher (QFileSystemWatcher substitute): path being watched, its
+    /// last seen mtime and the last time we polled it (throttled to 250 ms).
+    pub source_watch_path: String,
+    pub source_watch_mtime: Option<std::time::SystemTime>,
+    pub source_watch_checked_at: Option<Instant>,
     pub dwell: Option<DwellState>,
     pub auto_step: bool,
     pub demo_latency_s: f64,
@@ -448,7 +454,7 @@ impl UiState {
             card_settle: std::collections::BTreeMap::new(), card_recent: std::collections::BTreeMap::new(), card_sig: std::collections::BTreeMap::new(), recent_actuals: std::collections::BTreeMap::new(),
             supply_monitor: alicat_core::supply::SupplyMonitor::new(4.0, 3.0), supply_warnings: std::collections::BTreeMap::new(), supply_log_seen: std::collections::BTreeMap::new(),
             poll_ms: 0.0, started: Instant::now(),
-            connected_at: None, action_note: String::new(), last_apply: None, condition_applied_at: None, sheet_visible_columns: None, table_columns_key: String::new(), workbook_full: None, dwell: None, auto_step: false, source_linked: false, edited_cells: std::collections::BTreeSet::new(), pending_edits: std::collections::BTreeMap::new(), source_sync_guard_until: None, source_expected_mtime: None, source_reload_at: None, status_detail: String::new(), demo_latency_s: 0.012,
+            connected_at: None, action_note: String::new(), last_apply: None, condition_applied_at: None, sheet_visible_columns: None, table_columns_key: String::new(), workbook_full: None, dwell: None, auto_step: false, source_linked: false, edited_cells: std::collections::BTreeSet::new(), pending_edits: std::collections::BTreeMap::new(), source_sync_guard_until: None, source_expected_mtime: None, source_reload_at: None, status_detail: String::new(), source_watch_path: String::new(), source_watch_mtime: None, source_watch_checked_at: None, demo_latency_s: 0.012,
             view_mode,
             bridge: None, bridge_queue: None, control_zero_at: Vec::new(),
         }

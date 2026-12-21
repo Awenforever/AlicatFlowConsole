@@ -703,6 +703,15 @@ impl MainView {
 
         // ------------------------------------------------------------- formula prompt (link sync)
         if self.formula_prompt.is_some() { self.paint_formula_prompt(ui, rect); }
+        // ------------------------------------------------------------- linked workbook watcher
+        // (QFileSystemWatcher + 400 ms coalescing timer + 0.8 s guard deferral)
+        if self.state.source_linked && self.state.source_reload_at.is_some() && self.cell_edit.is_none() && self.formula_prompt.is_none() {
+            self.poll_source_watch();
+            if let Some(due) = self.state.source_reload_at { ctx.request_repaint_after(due.saturating_duration_since(std::time::Instant::now())); }
+        } else if self.state.source_linked && self.state.source_reload_at.is_none() {
+            // keep polling for external saves while the link is on (cheap stat call, throttled inside watch_tick)
+            self.poll_source_watch();
+        }
         // ------------------------------------------------------------- actions
         for action in actions { self.handle_action(&ctx, action); }
         // ------------------------------------------------------------- toast (above the status strip, top-most)
@@ -1155,11 +1164,22 @@ impl MainView {
         if !self.state.source_linked {
             if path.is_empty() { self.state.source_linked = false; return; }
             self.state.source_linked = true;
-            self.state.source_sync_guard_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(800));
+            let now = std::time::Instant::now();
+            self.state.source_sync_guard_until = Some(now + std::time::Duration::from_millis(800));
+            // QFileSystemWatcher.addPath: start watching this path from its current mtime
+            self.state.source_watch_path = path.clone();
+            self.state.source_watch_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            self.state.source_watch_checked_at = Some(now);
+            self.state.source_reload_at = None;
             if !self.state.pending_edits.is_empty() { let _ = self.sync_pending_to_source(); }
             self.state.push_log("INFO", format!("已链接源 Excel：{path}；双向实时同步开启。"));
         } else {
             self.state.source_linked = false;
+            // QFileSystemWatcher.removePath: forget the watch and any pending reload
+            self.state.source_watch_path.clear();
+            self.state.source_watch_mtime = None;
+            self.state.source_watch_checked_at = None;
+            self.state.source_reload_at = None;
             self.state.push_log("INFO", "已取消源 Excel 链接；双向同步停止。".to_string());
         }
     }
@@ -1213,6 +1233,10 @@ impl MainView {
             Err(e) => { self.state.push_log("ERROR", format!("链接同步失败（表 → Excel）：{e}")); return false; }
         };
         self.state.source_expected_mtime = std::fs::metadata(target).ok().and_then(|m| m.modified().ok());
+        // our own write is not an external change: the watcher's baseline follows it
+        self.state.source_watch_mtime = self.state.source_expected_mtime;
+        self.state.source_watch_path = self.source_workbook_path();
+        self.state.source_watch_checked_at = Some(std::time::Instant::now());
         self.state.pending_edits.clear();
         self.state.source_sync_guard_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(1000));
         let mut detail = report.applied.iter().take(20).cloned().collect::<Vec<_>>().join("；");
@@ -1239,6 +1263,102 @@ impl MainView {
             }
             _ => { self.state.push_log("INFO", "链接同步已取消，表格里的修改仍保留在本次会话。".to_string()); }
         }
+    }
+
+    /// Python's editable-cell gate (_on_cell_double_clicked): a source cell opens the inline editor only
+    /// when it was already edited once or currently shows an anomaly.
+    pub fn cell_editable(&self, index: usize, letter: &str) -> bool {
+        let letter = letter.trim().to_uppercase();
+        if letter.is_empty() { return false; }
+        let Some(cond) = self.state.workbook.as_ref().and_then(|w| w.conditions.get(index)) else { return false };
+        if self.state.edited_cells.contains(&(cond.sheet.clone(), cond.source_row, letter.clone())) { return true; }
+        !self.state.cell_anomalies(cond, &letter).is_empty()
+    }
+
+    /// main_window._on_source_file_changed + _reload_linked_source: detect an external save of the
+    /// linked workbook by polling its mtime (every 250 ms), ignore the echo of our own write (mtime
+    /// within 50 ms of source_expected_mtime), coalesce bursts for 400 ms and defer while the sync
+    /// guard is active, then reload the table.
+    pub fn poll_source_watch(&mut self) { self.watch_tick(std::time::Instant::now()); }
+
+    pub fn watch_tick(&mut self, now: std::time::Instant) {
+        use std::time::Duration;
+        if !self.state.source_linked { return; }
+        let path = self.source_workbook_path();
+        if path.is_empty() { return; }
+        let due_poll = self.state.source_watch_checked_at.map(|t| now.saturating_duration_since(t) >= Duration::from_millis(250)).unwrap_or(true);
+        if due_poll {
+            self.state.source_watch_checked_at = Some(now);
+            let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            if self.state.source_watch_path != path {
+                self.state.source_watch_path = path.clone();
+                self.state.source_watch_mtime = mtime;
+                self.state.source_reload_at = None;
+            } else if mtime != self.state.source_watch_mtime {
+                self.state.source_watch_mtime = mtime;
+                let echo = match (self.state.source_expected_mtime, mtime) {
+                    (Some(exp), Some(m)) => m.duration_since(exp).or_else(|_| exp.duration_since(m)).map(|d| d < Duration::from_millis(50)).unwrap_or(false),
+                    _ => false,
+                };
+                if !echo {
+                    if self.state.source_expected_mtime.is_some() { self.state.source_expected_mtime = None; }
+                    self.state.source_reload_at = Some(now + Duration::from_millis(400));
+                }
+            }
+        }
+        if let Some(due) = self.state.source_reload_at {
+            if now >= due {
+                let guard_left = self.state.source_sync_guard_until.map(|t| t.saturating_duration_since(now)).unwrap_or_default();
+                if !guard_left.is_zero() {
+                    self.state.source_reload_at = Some(now + guard_left + Duration::from_millis(60));
+                } else {
+                    self.state.source_reload_at = None;
+                    let _ = self.reload_linked_source();
+                }
+            }
+        }
+    }
+
+    /// main_window._reload_linked_source / _start_background_reload: re-read the linked workbook and
+    /// apply it (the Rust load is synchronous; a failure is logged and leaves the table as it was).
+    pub fn reload_linked_source(&mut self) -> bool {
+        if !self.state.source_linked { return false; }
+        let Some(_) = self.state.workbook.as_ref() else { return false };
+        let path = self.source_workbook_path();
+        if path.is_empty() { return false; }
+        match alicat_core::excel::load_workbook_data(&self.state.cfg.excel, Some(&path), &self.state.cfg.devices) {
+            Ok(data) => { self.apply_linked_reload(data, &path); true }
+            Err(e) => { self.state.push_log("ERROR", format!("链接同步失败（Excel → 表）：{e}")); false }
+        }
+    }
+
+    /// main_window._reload_linked_source_apply: replace the workbook with the freshly parsed data,
+    /// re-filter with the current visible columns, clear pending edits, keep the selection on the
+    /// same (sheet, source_row) when it still exists (else row 0), re-arm the sync guard for 0.8 s.
+    fn apply_linked_reload(&mut self, mut data: alicat_core::model::WorkbookData, path: &str) {
+        let full = data.clone();
+        let normalized = match self.state.sheet_visible_columns.clone() {
+            Some(m) => m,
+            None => {
+                let key = alicat_core::sheet_columns::workbook_key(&data);
+                let saved = self.state.cfg.ui_sheet_columns.get(&key).cloned();
+                alicat_core::sheet_columns::normalize_sheet_columns(&data, saved.as_ref())
+            }
+        };
+        data.conditions = alicat_core::sheet_columns::filter_conditions(&data.conditions, &normalized);
+        let n = data.conditions.len();
+        let old = self.state.selected_condition.and_then(|i| self.state.workbook.as_ref().and_then(|w| w.conditions.get(i).map(|c| (c.sheet.clone(), c.source_row))));
+        let target = old.and_then(|(sheet, row)| data.conditions.iter().position(|c| c.sheet == sheet && c.source_row == row)).unwrap_or(0);
+        self.state.workbook_full = Some(full);
+        self.state.workbook = Some(data);
+        self.state.workbook_path = path.to_string();
+        self.state.selected_condition = if n == 0 { None } else { Some(target.min(n - 1)) };
+        self.state.pending_edits.clear();
+        self.state.source_sync_guard_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(800));
+        self.state.source_watch_path = path.to_string();
+        self.state.source_watch_mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        self.state.push_log("INFO", format!("链接同步：源 Excel → 表，已重新载入 {n} 条工况。"));
+        self.state.action_note = format!("已重新载入 {n} 条工况");
     }
 
     fn paint_formula_prompt(&mut self, ui: &Ui, window: Rect) {
@@ -1472,7 +1592,7 @@ impl MainView {
                             let x0 = col_x(i); let x1 = x0 + widths[i];
                             if pos.x >= x0 && pos.x < x1 { hit_letter = Some(letter.clone()); break; }
                         }
-                        if let Some(letter) = hit_letter { self.begin_cell_edit(row_idx, &letter); }
+                        if let Some(letter) = hit_letter { if self.cell_editable(row_idx, &letter) { self.begin_cell_edit(row_idx, &letter); } }
                     }
                 }
             }
@@ -2608,4 +2728,105 @@ mod link_tests {
         assert_eq!(sheet.raw(cond0.source_row as usize, col), serde_json::json!(77.5));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn external_save_is_coalesced_deferred_by_the_guard_and_reloads_keeping_the_selected_row() {
+        use std::time::{Duration, Instant};
+        let (dir, mut view, copy) = setup("watch");
+        let cond5 = view.state.conditions()[5].clone();
+        let cond0 = view.state.conditions()[0].clone();
+        view.state.selected_condition = Some(5);
+        view.toggle_source_link();
+        let t0 = Instant::now();
+        // another program saves two changed cells
+        let edits = vec![
+            alicat_core::excel_write::CellEdit::new(&cond5.sheet, cond5.source_row, "H", "321.5"),
+            alicat_core::excel_write::CellEdit::new(&cond0.sheet, cond0.source_row, "H", "77.7"),
+        ];
+        alicat_core::excel_write::write_cell_values(&copy, &copy, &edits).unwrap();
+        // a queued edit that the reload must drop
+        view.state.pending_edits.insert((cond5.sheet.clone(), cond5.source_row, "I".into()), Some("55".into()));
+        view.watch_tick(t0 + Duration::from_millis(300));
+        assert!(view.state.source_reload_at.is_some(), "change detected, 400 ms coalescing timer armed");
+        assert!(!view.state.pending_edits.is_empty());
+        assert_eq!(view.state.conditions()[5].targets.get("ch4_main").copied(), cond5.targets.get("ch4_main").copied(), "table not reloaded yet");
+        // at the timer's due time (t0+700) the 0.8 s sync guard still holds -> reload pushed back
+        view.watch_tick(t0 + Duration::from_millis(760));
+        assert!(view.state.source_reload_at.is_some(), "deferred behind the sync guard");
+        assert!(view.state.source_reload_at.unwrap() > t0 + Duration::from_millis(800));
+        view.watch_tick(t0 + Duration::from_millis(1000));
+        assert!(view.state.source_reload_at.is_none());
+        let conds = view.state.conditions();
+        assert_eq!(conds.len(), 318);
+        assert_eq!(view.state.selected_condition, Some(5), "selection kept by (sheet, source_row)");
+        assert_eq!(conds[5].sheet, cond5.sheet);
+        assert_eq!(conds[5].source_row, cond5.source_row);
+        assert!((conds[5].targets.get("ch4_main").copied().unwrap() - 321.5).abs() < 1e-9);
+        assert!((conds[0].targets.get("ch4_main").copied().unwrap() - 77.7).abs() < 1e-9);
+        assert!(view.state.pending_edits.is_empty(), "pending edits cleared by the reload");
+        assert!(log_has(&view, "链接同步：源 Excel → 表，已重新载入 318 条工况。"), "{:?}", view.state.logs.iter().rev().take(4).map(|l| &l.text).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn own_write_is_not_reloaded_and_an_external_save_is() {
+        use std::time::{Duration, Instant};
+        let (dir, mut view, copy) = setup("echo");
+        let cond0 = view.state.conditions()[0].clone();
+        view.toggle_source_link();
+        view.begin_cell_edit(0, "H");
+        view.cell_edit.as_mut().unwrap().buffer = "111.5".into();
+        view.commit_cell_edit();
+        assert!(view.state.pending_edits.is_empty());
+        assert_eq!(view.state.source_watch_mtime, view.state.source_expected_mtime, "watcher baseline follows our own write");
+        let logs_before = view.state.logs.len();
+        let t0 = Instant::now();
+        view.watch_tick(t0 + Duration::from_millis(300));
+        view.watch_tick(t0 + Duration::from_millis(1500));
+        assert!(view.state.source_reload_at.is_none());
+        assert!(!view.state.logs.iter().skip(logs_before).any(|l| l.text.contains("源 Excel → 表")), "our own write must not reload the table");
+        // an external save is picked up after the sync guard (t0+1000 ms)
+        // Wait > 50 ms first: an mtime within 50 ms of our own write is the echo window
+        // (main_window._on_source_file_changed: abs(mtime - expected) < 0.05).
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let edits = vec![alicat_core::excel_write::CellEdit::new(&cond0.sheet, cond0.source_row, "H", "222.5")];
+        alicat_core::excel_write::write_cell_values(&copy, &copy, &edits).unwrap();
+        view.watch_tick(t0 + Duration::from_millis(1800));
+        assert!(view.state.source_reload_at.is_some(), "external change detected");
+        view.watch_tick(t0 + Duration::from_millis(2300));
+        assert!(view.state.source_reload_at.is_none());
+        assert!((view.state.conditions()[0].targets.get("ch4_main").copied().unwrap() - 222.5).abs() < 1e-9);
+        assert!(log_has(&view, "链接同步：源 Excel → 表，已重新载入 318 条工况。"));
+        // unlinking removes the watch: later external saves are ignored
+        view.toggle_source_link();
+        let edits2 = vec![alicat_core::excel_write::CellEdit::new(&cond0.sheet, cond0.source_row, "H", "333.5")];
+        alicat_core::excel_write::write_cell_values(&copy, &copy, &edits2).unwrap();
+        view.watch_tick(t0 + Duration::from_millis(3000));
+        view.watch_tick(t0 + Duration::from_millis(4000));
+        assert!(view.state.source_reload_at.is_none());
+        assert!((view.state.conditions()[0].targets.get("ch4_main").copied().unwrap() - 222.5).abs() < 1e-9, "no reload after unlink");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inline_editor_gate_follows_python_edited_or_anomaly_rule() {
+        let (dir, mut view, _copy) = setup("gate");
+        // a fresh, valid cell is not editable by double-click (Python: only edited or anomalous cells)
+        assert!(!view.cell_editable(0, "H"));
+        assert!(!view.cell_editable(0, ""));
+        // an invalid value makes the cell anomalous -> editable
+        view.begin_cell_edit(0, "H");
+        view.cell_edit.as_mut().unwrap().buffer = "oops".into();
+        view.commit_cell_edit();
+        assert!(!view.state.cell_anomalies(&view.state.conditions()[0], "H").is_empty());
+        assert!(view.cell_editable(0, "H"));
+        // fixing it marks the cell edited -> still editable without anomalies
+        view.begin_cell_edit(0, "H");
+        view.cell_edit.as_mut().unwrap().buffer = "50".into();
+        view.commit_cell_edit();
+        assert!(view.state.cell_anomalies(&view.state.conditions()[0], "H").is_empty());
+        assert!(view.cell_editable(0, "H"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }
