@@ -3497,3 +3497,172 @@ fn gas_menu_keyboard_navigation_moves_highlight_and_enter_picks_like_python() {
     assert!(h1.state().gas_menu.is_none(), "Space closes the popup");
     assert_eq!(h1.state().state.logs.len(), logs_before_space + 3, "Space committed the highlighted gas (EEPROM WARN + engine ERROR + UI WARN)");
 }
+
+#[test]
+fn source_binding_rebinds_revalidates_and_unbinds_like_python() {
+    // main_window.change_device_source / unbind_device_source / _declared_from_header / _live_flow_reason /
+    // _block_source_change ported to MainView: a column belongs to one device, a bound column frees only
+    // via unbind, the header's declared gas/unit are applied (gas overwritten + ok toast, unit converted
+    // via mapping.scale + warn toast, nothing declared → warn toast), targets revalidated, config saved.
+    use alicat_core::config::{load_config, save_config};
+    let dir = std::env::temp_dir().join(format!("alicat-srcbind-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = load_config(Some(worktree().join("config.example.json").as_path())).unwrap();
+    let mut state = UiState::new(cfg, "config.json".into(), false, false);
+    let cfg_path = dir.join("config.json");
+    state.config_path_override = Some(cfg_path.clone());
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    let baseline = state.cfg.clone();
+    let mut view = MainView::new(state);
+    let col = |v: &MainView, id: &str| -> String { v.state.cfg.excel.mappings.iter().find(|m| m.device_id == id && m.enabled).map(|m| m.column.clone()).unwrap_or_default() };
+    let header = |v: &MainView, id: &str| -> String { v.state.cfg.excel.mappings.iter().find(|m| m.device_id == id && m.enabled).map(|m| m.header.clone()).unwrap_or_default() };
+    let scale = |v: &MainView, id: &str| -> f64 { v.state.cfg.excel.mappings.iter().find(|m| m.device_id == id && m.enabled).map(|m| m.scale).unwrap_or(0.0) };
+    let unit = |v: &MainView, id: &str| -> String { v.state.cfg.excel.mappings.iter().find(|m| m.device_id == id && m.enabled).map(|m| m.unit.clone()).unwrap_or_default() };
+    let gas = |v: &MainView, id: &str| -> String { v.state.cfg.devices.iter().find(|d| d.id == id).map(|d| d.gas.clone()).unwrap_or_default() };
+    let label_of = |id: &str| -> String { baseline.devices.iter().find(|d| d.id == id).unwrap().label.clone() };
+    assert_eq!((col(&view, "ch4_main").as_str(), col(&view, "c2h4_500").as_str(), col(&view, "n2_250").as_str(), col(&view, "ch4_coflow").as_str()), ("H", "I", "J", "K"));
+    let t0_ch4 = view.state.conditions()[0].targets.get("ch4_main").copied().expect("initial target");
+    let t0_c2h4 = view.state.conditions()[0].targets.get("c2h4_500").copied().expect("initial target");
+    assert!((t0_ch4 - 196.6998284302373).abs() < 1e-6, "H column raw value × 1.0: {t0_ch4}");
+    assert!((t0_c2h4 - 65.56660947674578).abs() < 1e-6, "{t0_c2h4}");
+
+    // (1) a source column belongs to exactly one device: ERROR log + status detail, nothing changes
+    let n = view.state.logs.len();
+    assert!(!view.change_device_source("n2_250", "I", "C2H4 MFC (sccm)"));
+    assert_eq!(view.state.logs.len(), n + 1);
+    let l = view.state.logs.last().unwrap();
+    assert_eq!(l.level, "ERROR");
+    assert_eq!(l.text, format!("{}: 不能关联 I · C2H4 MFC (sccm)，该列已绑定设备 {}（c2h4_500）。请先解除该设备的关联，或为它选择另一列。", label_of("n2_250"), label_of("c2h4_500")));
+    assert_eq!(view.state.status_detail, format!("来源列 I 已被 {} 占用", label_of("c2h4_500")));
+    assert_eq!(col(&view, "n2_250"), "J", "the refused device keeps its column");
+    assert!(view.toast.is_none(), "no toast for the ownership refusal");
+
+    // (2) unbind frees a column: mapping column/header cleared, targets recomputed, config saved, INFO log
+    view.unbind_device_source("c2h4_500");
+    assert_eq!(col(&view, "c2h4_500"), "");
+    assert_eq!(header(&view, "c2h4_500"), "");
+    assert!(view.state.conditions()[0].targets.get("c2h4_500").is_none(), "unbound device no longer has a target");
+    assert!(view.state.conditions()[0].targets.contains_key("ch4_main"), "other devices keep their targets");
+    let l = view.state.logs.last().unwrap();
+    assert_eq!(l.level, "INFO");
+    assert_eq!(l.text, format!("{}: 已解除来源列 I 的绑定，该列现在可供其他设备使用。", label_of("c2h4_500")));
+    let saved = load_config(Some(cfg_path.as_path())).unwrap();
+    let sm = saved.excel.mappings.iter().find(|m| m.device_id == "c2h4_500").unwrap();
+    assert_eq!((sm.column.as_str(), sm.header.as_str()), ("", ""), "the unbind is persisted to the config file");
+    // unbinding again is a harmless INFO no-op
+    let n = view.state.logs.len();
+    view.unbind_device_source("c2h4_500");
+    assert_eq!(view.state.logs.len(), n + 1);
+    assert_eq!(view.state.logs.last().unwrap().text, format!("{}: 没有需要解除的来源列绑定。", label_of("c2h4_500")));
+
+    // (3) rebind the freed device to column G whose header declares neither a gas nor a unit
+    let n = view.state.logs.len();
+    assert!(view.change_device_source("c2h4_500", "G", "稀释剂 (mol%)"));
+    assert_eq!(col(&view, "c2h4_500"), "G");
+    assert_eq!(header(&view, "c2h4_500"), "稀释剂 (mol%)");
+    assert_eq!(unit(&view, "c2h4_500"), "", "parse_declared_unit finds no unit in 稀释剂 (mol%)");
+    let new_logs: Vec<(String, String)> = view.state.logs[n..].iter().map(|l| (l.level.clone(), l.text.clone())).collect();
+    assert_eq!(new_logs[0], ("WARN".into(), format!("{}: 表头未声明单位，倍率保持 1；请确认列值与设备单位一致。", label_of("c2h4_500"))));
+    assert_eq!(new_logs[1], ("INFO".into(), format!("{}: 已按表头同步（来源列未声明单位与气体）。", label_of("c2h4_500"))));
+    assert_eq!(new_logs[2], ("INFO".into(), "设备 c2h4_500: 来源列改为 G；快速检查发现 0 个异常单元格。".into()));
+    assert_eq!(new_logs[3], ("INFO".into(), "c2h4_500: 已关联，当前工况的目标值为 0；按“应用”后才会下发。".into()));
+    {
+        let tt = view.toast.as_ref().expect("toast shown");
+        assert_eq!(tt.text, format!("{}: 来源列没有单位与气体，请自行确认参数是否正确。", label_of("c2h4_500")));
+        assert_eq!((tt.tone.as_str(), tt.hold_ms), ("warn", 3800));
+    }
+    assert_eq!(scale(&view, "c2h4_500"), 1.0, "scale keeps its value when no factor is declared");
+    let t0_g = view.state.conditions()[0].targets.get("c2h4_500").copied().expect("target recomputed for G");
+    let raw_g = view.state.conditions()[0].source_values.get("G").cloned().unwrap_or(serde_json::Value::Null);
+    let (expected_g, _) = alicat_core::excel::parse_number(&raw_g);
+    assert!((t0_g - expected_g.unwrap_or(0.0)).abs() < 1e-9, "target = G raw × 1.0: {t0_g}");
+    let saved = load_config(Some(cfg_path.as_path())).unwrap();
+    assert_eq!(saved.excel.mappings.iter().find(|m| m.device_id == "c2h4_500").unwrap().column, "G");
+
+    // (4) rebind ch4_main to column I: the header declares C2H4 → the column wins over the instrument gas
+    view.unbind_device_source("ch4_main");
+    assert_eq!(col(&view, "ch4_main"), "");
+    let n = view.state.logs.len();
+    assert!(view.change_device_source("ch4_main", "I", "C2H4 MFC (sccm)"));
+    assert_eq!(gas(&view, "ch4_main"), "C2H4", "the gas is overwritten from the header declaration");
+    assert_eq!(col(&view, "ch4_main"), "I");
+    assert_eq!(unit(&view, "ch4_main"), "SCCM");
+    assert_eq!(scale(&view, "ch4_main"), 1.0, "same unit → no conversion factor");
+    let new_logs: Vec<(String, String)> = view.state.logs[n..].iter().map(|l| (l.level.clone(), l.text.clone())).collect();
+    assert_eq!(new_logs[0], ("INFO".into(), format!("{}: 已按表头同步（气体 CH4 → C2H4）。", label_of("ch4_main"))));
+    assert_eq!(new_logs[1], ("INFO".into(), "设备 ch4_main: 来源列改为 I；快速检查发现 0 个异常单元格。".into()));
+    let t0_i = view.state.conditions()[0].targets.get("ch4_main").copied().expect("target recomputed for I");
+    assert!((t0_i - t0_c2h4).abs() < 1e-9, "ch4_main now reads the I column raw value: {t0_i}");
+    assert_eq!(view.toast.as_ref().map(|t| (t.text.clone(), t.tone.clone(), t.hold_ms)), Some((format!("{}: 气体已按来源列覆写为 C2H4。", label_of("ch4_main")), "ok".into(), 3200)));
+    let saved = load_config(Some(cfg_path.as_path())).unwrap();
+    assert_eq!(saved.devices.iter().find(|d| d.id == "ch4_main").unwrap().gas, "C2H4", "the gas overwrite is persisted");
+    assert_eq!(saved.excel.mappings.iter().find(|m| m.device_id == "ch4_main").unwrap().column, "I");
+
+    // (5) rebind ch4_coflow to column J whose header declares SLPM (device unit SCCM) → software ×1000, no device write
+    view.unbind_device_source("n2_250");
+    assert_eq!(col(&view, "n2_250"), "");
+    let n = view.state.logs.len();
+    assert!(view.change_device_source("ch4_coflow", "J", "稀释剂 MFC (slpm)"));
+    assert_eq!(col(&view, "ch4_coflow"), "J");
+    assert_eq!(unit(&view, "ch4_coflow"), "SLPM", "parse_declared_unit fills mapping.unit");
+    assert_eq!(scale(&view, "ch4_coflow"), 1000.0, "SLPM source → SCCM device: scale = 1000");
+    assert_eq!(gas(&view, "ch4_coflow"), "CH4", "no gas token in the header → the device gas is untouched");
+    assert_eq!(view.state.cfg.devices.iter().find(|d| d.id == "ch4_coflow").unwrap().unit, "SCCM", "the instrument unit is never overwritten");
+    let new_logs: Vec<(String, String)> = view.state.logs[n..].iter().map(|l| (l.level.clone(), l.text.clone())).collect();
+    assert_eq!(new_logs[0], ("INFO".into(), format!("{}: 已按表头同步（来源列 SLPM → 设备 SCCM，软件 ×1000 换算）。", label_of("ch4_coflow"))));
+    assert_eq!(new_logs[1], ("INFO".into(), "设备 ch4_coflow: 来源列改为 J；快速检查发现 0 个异常单元格。".into()));
+    assert!(new_logs[2].1.starts_with("ch4_coflow: 已关联，当前工况的目标值为 "), "{:?}", new_logs[2]);
+    assert_eq!(view.toast.as_ref().map(|t| (t.text.clone(), t.tone.clone(), t.hold_ms)), Some((format!("{}: 来源列没有气体，请自行确认参数是否正确。", label_of("ch4_coflow")), "warn".into(), 3600)));
+    let raw_j0 = view.state.conditions()[0].source_values.get("J").cloned().unwrap_or(serde_json::Value::Null);
+    let (raw_j0, _) = alicat_core::excel::parse_number(&raw_j0);
+    let t0_j = view.state.conditions()[0].targets.get("ch4_coflow").copied().expect("target recomputed for J");
+    assert!((t0_j - raw_j0.unwrap_or(0.0) * 1000.0).abs() < 1e-6, "target = J raw × 1000: {t0_j}");
+    let saved = load_config(Some(cfg_path.as_path())).unwrap();
+    let sm = saved.excel.mappings.iter().find(|m| m.device_id == "ch4_coflow").unwrap();
+    assert_eq!((sm.column.as_str(), sm.unit.as_str(), sm.scale), ("J", "SLPM", 1000.0));
+
+    // (6) live-flow guard: any enabled meter with a commanded non-zero setpoint blocks rebind and unbind
+    let idx0 = view.state.snapshots.iter().position(|s| s.device_id == "ch4_main").unwrap();
+    view.state.snapshots[idx0].setpoint = Some(12.5);
+    let n = view.state.logs.len();
+    assert!(!view.change_device_source("ch4_coflow", "H", "CH4 MFC (sccm)"));
+    assert_eq!(view.state.logs.len(), n + 1);
+    let l = view.state.logs.last().unwrap();
+    assert_eq!(l.level, "WARN");
+    assert_eq!(l.text, format!("{}: 有设备非零，禁止更换来源列（{}: 设定 12.5 SCCM）。请先全部归零。", label_of("ch4_coflow"), label_of("ch4_main")));
+    assert_eq!(view.toast.as_ref().map(|t| (t.text.as_str(), t.tone.as_str(), t.hold_ms)), Some(("有设备非零，请先全部归零再改来源列", "warn", 3200)));
+    assert_eq!(col(&view, "ch4_coflow"), "J", "the blocked rebind changed nothing");
+    view.unbind_device_source("ch4_coflow");
+    assert_eq!(col(&view, "ch4_coflow"), "J", "the blocked unbind changed nothing");
+    let l = view.state.logs.last().unwrap();
+    assert!(l.text.contains("禁止解除来源列绑定（") && l.text.ends_with("）。请先全部归零。"), "{}", l.text);
+    // a commanded zero does not block (only |setpoint| > 1e-9 does)
+    view.state.snapshots[idx0].setpoint = Some(0.0);
+    view.unbind_device_source("ch4_coflow");
+    assert_eq!(col(&view, "ch4_coflow"), "", "zero setpoint: the unbind goes through");
+
+    // (7) in-flow warning: the device is actually flowing — only the binding changes, nothing is written
+    let idxf = view.state.snapshots.iter().position(|s| s.device_id == "c2h4_500").unwrap();
+    view.state.snapshots[idxf].online = true;
+    view.state.snapshots[idxf].mass_flow = Some(200.0);
+    let n = view.state.logs.len();
+    assert!(view.change_device_source("c2h4_500", "K", "co-flow"));
+    let new_logs: Vec<(String, String)> = view.state.logs[n..].iter().map(|l| (l.level.clone(), l.text.clone())).collect();
+    assert_eq!(new_logs[0], ("WARN".into(), format!("{}: 设备仍在出流 200，仅更换来源列，未下发任何数值。", label_of("c2h4_500"))));
+    assert_eq!(new_logs[1], ("WARN".into(), format!("{}: 表头未声明单位，倍率保持 1；请确认列值与设备单位一致。", label_of("c2h4_500"))));
+    assert_eq!(col(&view, "c2h4_500"), "K");
+    assert_eq!(gas(&view, "c2h4_500"), "C2H4", "co-flow declares no gas: the gas stays");
+    assert_eq!(view.state.logs.iter().filter(|l| l.text.contains("已关联，当前工况的目标值为")).count() >= 1, true);
+
+    // (8) demo mode never writes the config file; a fresh temp path is left untouched
+    let demo_cfg = load_config(Some(worktree().join("config.example.json").as_path())).unwrap();
+    let mut dstate = UiState::new(demo_cfg, "config.json".into(), true, false);
+    let demo_path = dir.join("demo-config.json");
+    dstate.config_path_override = Some(demo_path.clone());
+    assert!(dstate.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    let mut dview = MainView::new(dstate);
+    dview.unbind_device_source("n2_250");
+    assert!(!demo_path.exists(), "demo mode does not persist the config");
+    let _ = save_config;
+}

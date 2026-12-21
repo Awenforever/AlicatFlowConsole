@@ -2109,3 +2109,43 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 2. `header_tokens` 为 `pub`（Python 为私有）以便测试与后续复用；仅暴露纯字符串结果，不涉及 UI 或状态。
 3. 对 `detect_gas` 第二轮子串匹配，Python 按别名表顺序（CH4、C2H4…AIR、HE、AR）；本实现相同顺序，故同一表头含多个中文别名时命中结果与 Python 一致（如同时含“空气”与“氩”时先命中 AIR）。
 4. 无 UI 快照（纯逻辑模块）；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第六十七段）：来源列绑定逻辑移植到 `MainView`——`change_device_source` / `unbind_device_source` / `declared_from_header` / `live_flow_reason` / `block_source_change`（Python `main_window` 同名方法）
+
+### 背景与基准（Python main_window.change_device_source / unbind_device_source / _declared_from_header / _live_flow_reason / _block_source_change）
+
+- 来源列绑定决定“哪个 Excel 数字喂给哪台流量计”。Python 规则：① 任一启用设备有非零设定值（`_live_flow_reason`：`|setpoint| > 1e-9`）时禁止改绑/解绑——WARN 日志 `"{label}: 有设备非零，禁止{action}（{reason}）。请先全部归零。"`（`reason` = `"{label}: 设定 {setpoint:g} {unit}"`，action 为“更换来源列”/“解除来源列绑定”）+ toast `"有设备非零，请先全部归零再改来源列"`（warn，3200 ms）；② 一列只属于一台设备：被其他启用映射占用时 ERROR 日志 `"{label}: 不能关联 {column} · {header}，该列已绑定设备 {other}（{owner}）。请先解除该设备的关联，或为它选择另一列。"` + `status_detail = "来源列 {column} 已被 {other} 占用"`，不改配置；③ 设备仍在出流（`is_flowing(actual, full_scale)`，仅在线快照）时 WARN `"{label}: 设备仍在出流 {actual:.3g}，仅更换来源列，未下发任何数值。"`（只记日志，不拦截、不下发）；④ 在 `cfg.excel.mappings` 找该设备的启用映射（无则新建并追加）：写 `column`/`header`、`unit = parse_declared_unit(header)`；若表头未声明单位（`detect_unit(header) is None`）WARN `"{label}: 表头未声明单位，倍率保持 {scale:g}；请确认列值与设备单位一致。"`；⑤ `_declared_from_header`：候选文本 = 表头 + 该列前 40 条工况的非空单元格文本；`detect_gas`/`detect_unit`（第六十六段已移植）找声明——气体不同 → 设备 `gas` 被表头覆写（note `"气体 {previous} → {gas}"`，toast `"{label}: 气体已按来源列覆写为 {gas}。"` tone ok 3200）；单位不同 → 不改设备单位，而把 `conversion_factor(declared, device.unit)` 写进 `mapping.scale`（note `"来源列 {declared} → 设备 {unit}"` + `"，软件 ×{factor:g} 换算"` 或 `"，倍率未知"`，toast warn 3600 `"{label}: 来源列单位 {declared} 与设备 {unit} 不同，软件会自动换算，不改设备单位。"`）；都没声明 → note `"来源列未声明单位与气体"` + toast warn 3800；缺单位 / 缺气体分别 warn 3600 `"{label}: 来源列没有单位，请自行确认参数是否正确。"` / `"{label}: 来源列没有气体，请自行确认参数是否正确。"`；⑥ 有 notes → INFO `"{label}: 已按表头同步（...）。"`（notes 以“；”连接）；⑦ 持久化配置（`_persist_config`：demo 模式不写盘）；⑧ `_revalidate_device_mapping`（调用 core `excel::revalidate_device_mapping` 重算该设备全部工况的 raw/target/errors/warnings）；⑨ INFO `"设备 {device_id}: 来源列改为 {column}；快速检查发现 {checked} 个异常单元格。"`（`checked` = `cell_anomalies` 非空的工况数）；⑩ 有工况时 INFO `"{device_id}: 已关联，当前工况的目标值为 {target:g 或 —}；按“应用”后才会下发。"`；返回 `True`。
+- `unbind_device_source`：先过 `_block_source_change("解除来源列绑定")`；无启用映射或 `column` 为空 → INFO `"{label}: 没有需要解除的来源列绑定。"`；否则清 `mapping.column`、`mapping.header`、持久化、`retarget_conditions(conditions, mappings)` 重算目标值、INFO `"{label}: 已解除来源列 {column} 的绑定，该列现在可供其他设备使用。"`。选择一列即绑定，所以解绑必须清空 `column`（否则界面说“已解绑”而设备仍被喂数）。
+- Rust 此时：core 已有 `revalidate_device_mapping`、`retarget_conditions`、`parse_declared_unit`、`conversion_factor`、`is_flowing`、第六十六段的 `header_truth`；但 `MainView` 没有这些方法，卡片 `source_btn` 仍是静态图标（未接线）。
+
+### 改动（rust/crates/alicat-app/src/ui/main_view.rs，紧随 change_gas_selected 之后新增）
+
+- `fn live_flow_reason(&self) -> String`：遍历 `state.snapshots`（启用设备），`setpoint.abs() > 1e-9` → `"{label}: 设定 {format_g(setpoint, 6)} {unit}"`，否则空串。
+- `fn block_source_change(&mut self, action, device_id) -> bool`：reason 非空则 WARN 日志 + `show_toast("有设备非零，请先全部归零再改来源列", "warn", 3200)`，返回 `true`。
+- `fn declared_from_header(&mut self, device_index, header, column) -> Vec<String>`：候选 = 表头 + `workbook.conditions.iter().take(40)` 中 `source_values[column]` 的非空文本；`header_truth::detect_gas` / `detect_unit`；气体不同 → 改 `cfg.devices[idx].gas`、note、ok toast 3200；单位不同 → `mapping.scale = factor`（仅 factor 为 Some 时）、note（`，软件 ×{format_g(factor,6)} 换算` / `，倍率未知`）、warn toast 3600；都无 → note + warn toast 3800；仅缺单位 → warn toast 3600；仅缺气体 → warn toast 3600；返回 notes。
+- `pub fn change_device_source(&mut self, device_id, column, header) -> bool`：按上面 ①–⑩ 顺序实现——`block_source_change("更换来源列")` → 占用检查（`cfg.excel.mappings` 中 `enabled && column == column && device_id != id`；ERROR 日志 + `state.status_detail`）→ 出流 WARN（`format_g(actual, 3)`）→ 找/建映射并写 `column/header/unit` → 未声明单位 WARN（`format_g(scale, 6)`）→ `declared_from_header` + “已按表头同步” INFO → 非 demo 时 `config::save_config(&cfg, config_path_override)`（失败 WARN 日志）→ `excel::revalidate_device_mapping(&mut wb.conditions, &devices, &mapping)` → 统计 `cell_anomalies` 非空工况数并 INFO → 有工况时按 `selected_condition`（缺省 0）取 `targets[device_id]` 记 INFO（`format_g(target, 6)` 或 “—”）→ 返回 `true`。
+- `pub fn unbind_device_source(&mut self, device_id)`：`block_source_change("解除来源列绑定")` → 无启用映射或 `column` 空 → INFO “没有需要解除的来源列绑定。”→ 清 `column`/`header` → 非 demo 保存配置 → `excel::retarget_conditions(&mut wb.conditions, &mappings)` → INFO “已解除来源列 {column} 的绑定，该列现在可供其他设备使用。”。
+- **测试**：`snapshot_tests::source_binding_rebinds_revalidates_and_unbinds_like_python`（`config.example.json` + 加载 `data/实验工况表.xlsx`；`config_path_override` 指向临时目录；非 demo、未连接；8 组断言）：
+  - 初始：四台设备映射列 H/I/J/K；`conditions[0].targets["ch4_main"] ≈ 196.6998284302373`（H 列 ×1.0）、`["c2h4_500"] ≈ 65.56660947674578`；
+  - (1) 占用：`change_device_source("n2_250", "I", "C2H4 MFC (sccm)")` → `false`、恰多一条 ERROR 日志（全文逐字比对，含“不能关联 I · C2H4 MFC (sccm)，该列已绑定设备 …（c2h4_500）…”）、`status_detail == "来源列 I 已被 … 占用"`、n2_250 仍 J、无 toast；
+  - (2) 解绑：`unbind_device_source("c2h4_500")` → `column/header` 清空、`conditions[0].targets` 不再有 `c2h4_500`（其他设备目标保留）、INFO 日志、临时 `config.json` 中该映射 `column==""` 且 `header==""`；再次解绑 → INFO `"…没有需要解除的来源列绑定。"`；
+  - (3) 改绑到 `G`（表头 `"稀释剂 (mol%)"` 无气体无单位）：返回 `true`；`column=="G"`、`unit==""`、`scale==1.0`；日志依次为 WARN `"…表头未声明单位，倍率保持 1；请确认列值与设备单位一致。"` → INFO `"…已按表头同步（来源列未声明单位与气体）。"` → INFO `"设备 c2h4_500: 来源列改为 G；快速检查发现 0 个异常单元格。"` → INFO `"c2h4_500: 已关联，当前工况的目标值为 0；按“应用”后才会下发。"`；toast = `("…来源列没有单位与气体，请自行确认参数是否正确。", "warn", 3800)`；`targets["c2h4_500"] == G 列原始值 × 1.0`；配置已保存 `column=="G"`；
+  - (4) 改绑 `ch4_main` 到 `I`（表头 `"C2H4 MFC (sccm)"`）：`device.gas` 由 `CH4` 被覆写为 `C2H4`、`column=="I"`、`unit=="SCCM"`、`scale==1.0`；日志 INFO `"…已按表头同步（气体 CH4 → C2H4）。"` → INFO `"设备 ch4_main: 来源列改为 I；快速检查发现 0 个异常单元格。"`；toast = `("…气体已按来源列覆写为 C2H4。", "ok", 3200)`；`targets["ch4_main"]` 变为 I 列原始值（与之前 `c2h4_500` 的 I 列目标相等）；保存的配置里设备气体 `C2H4`、映射列 `I`；
+  - (5) 先解绑 `n2_250`，再把 `ch4_coflow` 改绑到 `J`（表头 `"稀释剂 MFC (slpm)"`）：`unit=="SLPM"`、`scale==1000.0`、设备气体仍 `CH4`、设备单位仍 `SCCM`（绝不覆写仪表单位）；日志 INFO `"…已按表头同步（来源列 SLPM → 设备 SCCM，软件 ×1000 换算）。"` → INFO `"设备 ch4_coflow: 来源列改为 J；快速检查发现 0 个异常单元格。"` → INFO `"ch4_coflow: 已关联，当前工况的目标值为 …"`；toast = `("…来源列没有气体，请自行确认参数是否正确。", "warn", 3600)`；`targets["ch4_coflow"] == J 列原始值 × 1000.0`（1e-6 容差）；保存的配置 `(column, unit, scale) == ("J", "SLPM", 1000.0)`；
+  - (6) 非零设定值守卫：`snapshots[ch4_main].setpoint = Some(12.5)` → `change_device_source("ch4_coflow", "H", …)` 返回 `false`、WARN `"…有设备非零，禁止更换来源列（…: 设定 12.5 SCCM）。请先全部归零。"`、toast `("有设备非零，请先全部归零再改来源列", "warn", 3200)`、列仍 J；`unbind_device_source("ch4_coflow")` 同样被拦（WARN 含“禁止解除来源列绑定（”并以“）。请先全部归零。”结尾）、列仍 J；设定值改为 `Some(0.0)` 后解绑生效（列清空）；
+  - (7) 出流告警：`snapshots[c2h4_500].online = true; mass_flow = Some(200.0)` → `change_device_source("c2h4_500", "K", "co-flow")` 返回 `true`，首条日志 WARN `"…设备仍在出流 200，仅更换来源列，未下发任何数值。"`、次条 WARN `"…表头未声明单位，倍率保持 1；请确认列值与设备单位一致。"`、`column=="K"`、气体仍 `C2H4`（co-flow 不声明气体）；
+  - (8) demo 模式（`UiState::new(cfg, …, true, false)`）解绑 `n2_250` 后临时 `demo-config.json` 不存在（不写盘）。
+
+### 验证
+
+- `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 source_binding_rebinds` → rc=0、**1 passed**；`cargo test --workspace --offline` → rc=0、**293 passed**（app bin 95 = 94 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）。
+- 临时配置写在测试专用 `%TEMP%` 子目录（`alicat-srcbind-*`），不触碰用户配置；工作簿只从 `data/实验工况表.xlsx` 读取，未写回。
+
+### 已知差异与限制（P5c 第六十七段）
+
+1. **尚无 UI 入口**：卡片头部的 `source_btn` 仍是静态图标——悬停 `#EFF4FF`/按下 `#E0EAFF`/选中 `#EFF4FF` 与设备色图标、tooltip“选择来源列（可拖到表格列上直接关联）”、点击进入“选来源列”模式（表头高亮 + 点击绑定 + Esc 取消）、拖到表格列、右键菜单（“选择来源列…”/“解除来源列绑定”）以及表头/单元格的来源列着色与 `"H ← label"` tooltip、状态条“源列”chip 刷新均未接线；本段只移植了逻辑并有测试。
+2. Python `_persist_config` 是 300 ms 合并去抖写盘；Rust `change_device_source`/`unbind_device_source` 在非 demo 时立即写盘（与既有 `change_gas_selected` 等一致），失败只记 WARN 日志；demo 不写盘一致。
+3. Python `show_toast` 多次调用可同时排队/叠加；Rust `MainView.toast` 只有一条（后写覆盖前写）——例如 (5) 先弹“来源列单位 SLPM 与设备 SCCM 不同…”（warn 3600）随后被“来源列没有气体…”（warn 3600）覆盖，测试断言的是最后一条。
+4. `_declared_from_header` 的 `interactive` 参数在 Rust 无对应（Python 当前调用也不弹窗）；`_refresh_source_column_colors`/`_refresh_cell_styles`/`_update_cards` 在 Rust 由每帧重绘直接反映（待接线后验证）。Rust `cell_anomalies` 为 Python `_cell_anomalies` 的既有实现，checked 计数基于它。
+5. 未处理 Python `on_gas_finished` / 设备设置对话框等的联动；未在真实桌面或真实 Excel 链接（写回源文件）路径上验证；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。

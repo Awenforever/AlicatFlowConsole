@@ -811,6 +811,190 @@ impl MainView {
         }
     }
 
+    /// main_window._live_flow_reason: why a source binding must not change right now, or "" if it may.
+    /// Only a commanded (non-zero) setpoint blocks a rebinding — the measured value sits in the noise floor
+    /// even at rest, so it must not lock the columns.
+    fn live_flow_reason(&self) -> String {
+        for snap in &self.state.snapshots {
+            if let Some(setpoint) = snap.setpoint {
+                if setpoint.abs() > 1e-9 {
+                    let (label, unit) = self.state.cfg.devices.iter().find(|d| d.id == snap.device_id)
+                        .map(|d| (d.label.clone(), d.unit.clone())).unwrap_or_else(|| (snap.device_id.clone(), String::new()));
+                    return format!("{label}: 设定 {} {unit}", alicat_core::util::format_g(setpoint, 6));
+                }
+            }
+        }
+        String::new()
+    }
+
+    /// main_window._block_source_change: WARN log + toast when any meter has a commanded non-zero setpoint.
+    fn block_source_change(&mut self, action: &str, device_id: &str) -> bool {
+        let reason = self.live_flow_reason();
+        if reason.is_empty() { return false; }
+        let label = self.state.cfg.devices.iter().find(|d| d.id == device_id && d.enabled).map(|d| d.label.clone()).unwrap_or_else(|| device_id.to_string());
+        let message = format!("{label}: 有设备非零，禁止{action}（{reason}）。请先全部归零。");
+        self.state.push_log("WARN", message);
+        self.show_toast("有设备非零，请先全部归零再改来源列", "warn", 3200);
+        true
+    }
+
+    /// main_window._declared_from_header: propose the gas/unit the source column declares (the header text
+    /// plus the first 40 non-empty cells of that column), then report what would change. Gas differs → the
+    /// column wins (device.gas rewritten, ok toast); unit differs → never overwrite the instrument, store the
+    /// conversion factor as mapping.scale (warn toast); neither declared → warn toast asking to check.
+    fn declared_from_header(&mut self, device_index: usize, header: &str, column: &str) -> Vec<String> {
+        let mut notes: Vec<String> = Vec::new();
+        let mut candidates: Vec<String> = vec![header.to_string()];
+        if let Some(wb) = self.state.workbook.as_ref() {
+            for cond in wb.conditions.iter().take(40) {
+                if let Some(v) = cond.source_values.get(column) {
+                    let text = match v { serde_json::Value::String(s) => s.clone(), serde_json::Value::Null => continue, other => other.to_string() };
+                    let text = text.trim().to_string();
+                    if !text.is_empty() { candidates.push(text); }
+                }
+            }
+        }
+        let gas = candidates.iter().find_map(|t| alicat_core::header_truth::detect_gas(t));
+        let unit = candidates.iter().find_map(|t| alicat_core::header_truth::detect_unit(t));
+        let (label, cur_gas, cur_unit, dev_id) = {
+            let d = &self.state.cfg.devices[device_index];
+            (if d.label.is_empty() { d.id.clone() } else { d.label.clone() }, d.gas.clone(), d.unit.clone(), d.id.clone())
+        };
+        if let Some(gas) = &gas {
+            if alicat_core::protocol::normalize_gas(&cur_gas) != *gas {
+                let previous = if cur_gas.is_empty() { "—".to_string() } else { cur_gas.clone() };
+                self.state.cfg.devices[device_index].gas = gas.clone();
+                notes.push(format!("气体 {previous} → {gas}"));
+                self.show_toast(format!("{label}: 气体已按来源列覆写为 {gas}。"), "ok", 3200);
+            }
+        }
+        if let Some(unit) = &unit {
+            if alicat_core::units::normalize_unit(&cur_unit) != *unit {
+                let declared = alicat_core::units::normalize_unit(unit);
+                let factor = alicat_core::units::conversion_factor(&declared, &cur_unit);
+                if let Some(f) = factor {
+                    if let Some(m) = self.state.cfg.excel.mappings.iter_mut().find(|m| m.device_id == dev_id && m.enabled) { m.scale = f; }
+                }
+                notes.push(format!("来源列 {declared} → 设备 {cur_unit}") + &match factor {
+                    Some(f) => format!("，软件 ×{} 换算", alicat_core::util::format_g(f, 6)),
+                    None => "，倍率未知".to_string(),
+                });
+                self.show_toast(format!("{label}: 来源列单位 {declared} 与设备 {cur_unit} 不同，软件会自动换算，不改设备单位。"), "warn", 3600);
+            }
+        }
+        if gas.is_none() && unit.is_none() {
+            notes.push("来源列未声明单位与气体".to_string());
+            self.show_toast(format!("{label}: 来源列没有单位与气体，请自行确认参数是否正确。"), "warn", 3800);
+        } else if unit.is_none() {
+            self.show_toast(format!("{label}: 来源列没有单位，请自行确认参数是否正确。"), "warn", 3600);
+        } else if gas.is_none() {
+            self.show_toast(format!("{label}: 来源列没有气体，请自行确认参数是否正确。"), "warn", 3600);
+        }
+        notes
+    }
+
+    /// main_window.change_device_source: bind (or re-bind) a device to a workbook source column.
+    /// Rebinding only changes which number feeds the meter — nothing is pushed until 应用. Refused while any
+    /// enabled meter has a commanded non-zero setpoint; a column belongs to exactly one device (the transfer is
+    /// always unbind-then-bind); the header's declared gas/unit are applied via declared_from_header; the
+    /// device's raw/target/errors are revalidated across every condition; the UI config is persisted.
+    pub fn change_device_source(&mut self, device_id: &str, column: &str, header: &str) -> bool {
+        if self.block_source_change("更换来源列", device_id) { return false; }
+        let device_idx = self.state.cfg.devices.iter().position(|d| d.id == device_id && d.enabled);
+        let device_label = device_idx.map(|i| self.state.cfg.devices[i].label.clone()).unwrap_or_else(|| device_id.to_string());
+        // First-order error: a source column belongs to exactly one device. Reporting "量程超限" here would
+        // describe a consequence, not the cause.
+        if let Some(owner) = self.state.cfg.excel.mappings.iter().find(|m| m.enabled && m.column == column && m.device_id != device_id).map(|m| m.device_id.clone()) {
+            let other = self.state.cfg.devices.iter().find(|d| d.id == owner && d.enabled).map(|d| d.label.clone()).unwrap_or_else(|| owner.clone());
+            self.state.push_log("ERROR", format!("{device_label}: 不能关联 {column} · {header}，该列已绑定设备 {other}（{owner}）。请先解除该设备的关联，或为它选择另一列。"));
+            self.state.status_detail = format!("来源列 {column} 已被 {other} 占用");
+            return false;
+        }
+        // In-flow devices are reported in the log and on the card instead of a confirmation box: binding a
+        // column does not write a flow value.
+        let full_scale = device_idx.map(|i| self.state.cfg.devices[i].full_scale).unwrap_or(0.0);
+        let actual = self.state.snapshots.iter().find(|s| s.device_id == device_id).filter(|s| s.online).and_then(|s| s.mass_flow);
+        if alicat_core::physics::is_flowing(actual, full_scale) {
+            self.state.push_log("WARN", format!("{device_label}: 设备仍在出流 {}，仅更换来源列，未下发任何数值。", alicat_core::util::format_g(actual.unwrap_or(0.0), 3)));
+        }
+        let parsed_unit = alicat_core::units::parse_declared_unit(header);
+        let declared_unit = alicat_core::header_truth::detect_unit(header);
+        let m_idx = match self.state.cfg.excel.mappings.iter().position(|m| m.device_id == device_id && m.enabled) {
+            Some(i) => i,
+            None => {
+                self.state.cfg.excel.mappings.push(alicat_core::model::MappingConfig { device_id: device_id.to_string(), ..Default::default() });
+                self.state.cfg.excel.mappings.len() - 1
+            }
+        };
+        {
+            let m = &mut self.state.cfg.excel.mappings[m_idx];
+            m.column = column.to_string();
+            m.header = header.to_string();
+            m.unit = parsed_unit;
+        }
+        // A header that declares no unit leaves the scale at 1.0 (or its previous factor), which is only right
+        // when the sheet already uses the device unit. Say so instead of letting a mismatch surface later.
+        if !header.is_empty() && declared_unit.is_none() {
+            let scale_now = self.state.cfg.excel.mappings[m_idx].scale;
+            self.state.push_log("WARN", format!("{device_label}: 表头未声明单位，倍率保持 {}；请确认列值与设备单位一致。", alicat_core::util::format_g(scale_now, 6)));
+        }
+        if let Some(idx) = device_idx {
+            let notes = self.declared_from_header(idx, header, column);
+            if !notes.is_empty() {
+                self.state.push_log("INFO", format!("{device_label}: 已按表头同步（{}）。", notes.join("；")));
+            }
+        }
+        if !self.state.demo {
+            if let Err(e) = alicat_core::config::save_config(&self.state.cfg, self.state.config_path_override.as_deref()) {
+                self.state.push_log("WARN", format!("保存配置失败：{e}"));
+            }
+        }
+        let mapping_now = self.state.cfg.excel.mappings[m_idx].clone();
+        let devices = self.state.cfg.devices.clone();
+        if let Some(wb) = self.state.workbook.as_mut() {
+            alicat_core::excel::revalidate_device_mapping(&mut wb.conditions, &devices, &mapping_now);
+        }
+        let checked = self.state.workbook.as_ref().map(|wb| wb.conditions.iter().filter(|c| !self.state.cell_anomalies(c, column).is_empty()).count()).unwrap_or(0);
+        self.state.push_log("INFO", format!("设备 {device_id}: 来源列改为 {column}；快速检查发现 {checked} 个异常单元格。"));
+        let n_cond = self.state.conditions().len();
+        if n_cond > 0 {
+            let idx = self.state.selected_condition.unwrap_or(0).min(n_cond - 1);
+            let target = self.state.conditions()[idx].targets.get(device_id).copied();
+            let shown = target.map(|t| alicat_core::util::format_g(t, 6)).unwrap_or_else(|| "—".to_string());
+            self.state.push_log("INFO", format!("{device_id}: 已关联，当前工况的目标值为 {shown}；按“应用”后才会下发。"));
+        }
+        true
+    }
+
+    /// main_window.unbind_device_source: drop a device's source-column binding. This is the only way to free
+    /// a column for another device: a column in use is never stolen silently. Choosing a column IS the binding,
+    /// so unbinding clears mapping.column and mapping.header, persists, recomputes the condition targets and logs.
+    pub fn unbind_device_source(&mut self, device_id: &str) {
+        if self.block_source_change("解除来源列绑定", device_id) { return; }
+        let label = self.state.cfg.devices.iter().find(|d| d.id == device_id && d.enabled).map(|d| d.label.clone()).unwrap_or_else(|| device_id.to_string());
+        let Some(m_idx) = self.state.cfg.excel.mappings.iter().position(|m| m.device_id == device_id && m.enabled) else {
+            self.state.push_log("INFO", format!("{label}: 没有需要解除的来源列绑定。"));
+            return;
+        };
+        let column = self.state.cfg.excel.mappings[m_idx].column.clone();
+        if column.is_empty() {
+            self.state.push_log("INFO", format!("{label}: 没有需要解除的来源列绑定。"));
+            return;
+        }
+        self.state.cfg.excel.mappings[m_idx].column.clear();
+        self.state.cfg.excel.mappings[m_idx].header.clear();
+        if !self.state.demo {
+            if let Err(e) = alicat_core::config::save_config(&self.state.cfg, self.state.config_path_override.as_deref()) {
+                self.state.push_log("WARN", format!("保存配置失败：{e}"));
+            }
+        }
+        let mappings = self.state.cfg.excel.mappings.clone();
+        if let Some(wb) = self.state.workbook.as_mut() {
+            alicat_core::excel::retarget_conditions(&mut wb.conditions, &mappings);
+        }
+        self.state.push_log("INFO", format!("{label}: 已解除来源列 {column} 的绑定，该列现在可供其他设备使用。"));
+    }
+
     /// Gas picker popup of a card header (device_card._gas_menu: the ~127 catalogue gases, the current
     /// gas checked; QMenu style background #FFFFFF, border #D0D5DD, radius 8, padding 5; items 30 px
     /// high, radius 5, text #1D2939; selected item #EFF4FF / #1D4ED8). Clicking an item picks it; a
