@@ -2074,3 +2074,38 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 2. 指针在弹窗内时鼠标悬停优先于键盘高亮（`hover_idx.or(menu.active)`），与 Qt 的 activeAction 一致但指针不动时键盘移动仍会移动高亮（指针所在行不会立即抢回，除非指针移动产生新的 hover 帧）；
 3. 弹窗打开首帧只在 `active == None` 时定位到当前气体；重新打开菜单会新建 `GasMenu`（`active: None`）所以高亮总是回到当前气体，不记忆上次键盘位置；
 4. 菜单仍无搜索过滤、无向上弹出；演示模拟器按设计拒绝气体写入（成功路径只由 `GasAcceptBus` 测试替身覆盖）；仅离屏 wgpu + 注入事件，未在真实桌面用物理键盘复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第六十六段）：表头声明解析移植到 core——`header_truth`（`detect_gas` / `detect_unit` / `header_tokens` / `GAS_TOKENS` / `header_flow_units`），为来源列绑定流程（`change_device_source` → `_declared_from_header`）打基础
+
+### 背景与基准（Python `alicat_console/header_truth.py`）
+
+- 工况表由人工维护，表头可能写成 `"CH4 (SCCM)"`、`"ch4_sccm"`、`"甲烷流量 SCCM"`、`"C2H4 - sccm"`……表头是操作员对这一列含义的声明，优先于仪表回读的气体。来源列绑定（`main_window.change_device_source` → `_declared_from_header` → `detect_gas(text) / detect_unit(text)`）和后续表头未声明单位告警都需要这两个函数；Rust 此前只有 `units::parse_declared_unit`（解析单位词给映射 `unit` 字段用），没有 `detect_gas` / `detect_unit`。
+- Python 实现：`GAS_TOKENS` 13 个规范气体 → 别名列表（化学式、带 Unicode 下标写法、英文名、中文名，最长/最具体在前）；`FLOW_UNITS = tuple(u for u in _ALL_FLOW_UNITS if u != "SLM")`（9 个：SCCM、NCCM、CCM、MLPM、SLPM、NLPM、LPM、SCMH、CMM）；`_tokens(text)`：`strip().upper()` → 正则 `CO[\s_-]*FLOW` 归一为 `COFLOW` → 用 `[^0-9A-Z\u4e00-\u9fff\u2080-\u2089]+` 切分 → 去掉空串与流描述词 `{"COFLOW","CFLOW","FLOW"}`；`detect_gas`：先按顺序找“整词相等”的别名（`"PARAMETER"` 里的 AR、`"H2S"` 里的 H2、`"Heater power"` 里的 HE 都不算），再无别名匹配时对含 CJK 字符的别名做子串匹配（`"甲烷流量"`、`"氮气流量"` 这类黏连写法）；`detect_unit`：整词相等，`"slm"` 不是 `"SLPM"`（排除 SLM，避免猜错单位导致静默换算）。
+
+### 改动
+
+- 新增 **`rust/crates/alicat-core/src/header_truth.rs`**（`lib.rs` 增 `pub mod header_truth;`）：
+  - `pub const GAS_TOKENS: &[(&str, &[&str])]`——13 组（CH4、C2H4、C2H2、C2H6、C3H8、CO2、CO、N2、H2、O2、AIR、HE、AR）与 Python 完全相同的别名表（含 `CH₄`/`C₂H₄`/`CO₂`/`N₂`/`O₂`/`H₂`/`C₂H₂` 下标写法与中文名）。
+  - `pub fn header_flow_units() -> Vec<&'static str>`：`units::FLOW_UNITS` 去掉 `SLM`（9 个，顺序同 Python）；`CO_FLOW_RE`（`CO[\s_-]*FLOW`）与 `SPLIT_RE`（`[^0-9A-Z\u{4e00}-\u{9fff}\u{2080}-\u{2089}]+`）用 `LazyLock` 缓存；`FLOW_WORDS = ["COFLOW","CFLOW","FLOW"]`。
+  - `fn header_tokens(text: &str) -> Vec<String>`：`trim` → `to_uppercase` → `CO_FLOW_RE.replace_all(…, "COFLOW")` → `SPLIT_RE.split` → 过滤空串与 `FLOW_WORDS`。
+  - `pub fn detect_gas(header: &str) -> Option<String>`：空 tokens → `None`；第一轮整词相等（别名 `to_uppercase().replace(' ', "")` 与 token 比较）；第二轮仅 CJK 别名做 token 子串匹配；否则 `None`。
+  - `pub fn detect_unit(header: &str) -> Option<String>`：整词相等，按 `header_flow_units()` 顺序返回首个命中。
+- **测试（`header_truth::tests`，5 个）**：
+  - `gas_tokens_are_exact_and_specific`：`"CH4 (SCCM)"`→CH4、`"ch4_sccm"`→CH4、`"甲烷流量 SCCM"`→CH4、`"C2H4 - sccm"`→C2H4、`"C2H4"` 不误判为 CH4、`"CH4_COFLOW_SCCM"`→CH4、`"co-flow SCCM"`→None、`"流量 SCCM"`→None、`"PARAMETER"`→None、`"H2S"`→None、`"Heater power"`→None、空串/空白→None；
+  - `gas_aliases_and_chinese_names`：下标式 `"CH₄ 流量 (SCCM)"`→CH4、`"C₂H₄ sccm"`→C2H4、`"air sccm"`→AIR、`"空气 (SLPM)"`→AIR、`"氮气流量"`→N2、`"二氧化碳 SCCM"`→CO2、`"ethylene (SLPM)"`→C2H4、`"CO SCCM"`→CO、`"CO2 SCCM"`→CO2、`"H2 SCCM"`→H2、`"O2 SCCM"`→O2、`"Ar sccm"`→AR；
+  - `unit_tokens_exclude_slm_and_need_exact_match`：`"CH4 (SLPM)"`→SLPM、`"air sccm"`→SCCM、`"nothing here"`→None、`"CH4 (slm)"`→None、`"CH4 (mlpm)"`→MLPM、`"SCCM/SLPM"`→SCCM（按单位表顺序）、`header_flow_units().len() == 9` 且不含 `SLM`；
+  - `tokenizer_folds_co_flow_and_keeps_subscripts_and_digits`：`header_tokens("ch₄ flow 500")` → `["CH₄", "500"]`；`"CO-FLOW_CH4"` → `["CH4"]`（COFLOW 作为流描述词被丢弃）；`"CO-FLOW"`、`"CO FLOW"` → 空；`"   "` → 空；
+  - `matches_the_python_reference_on_fifty_headers`：50 条表头的对照表——用参考 checkout（`alicat_console.header_truth` @ `3138d28`，旧 Python 仓 venv 运行只读探针）算出每条表头的 `(detect_gas, detect_unit)`（含 `"CH₄ 流量 (SCCM)"`、`"CO₂ 流量 (NLPM)"`、`"N₂ flow LPM"`、`"乙炔流量"`、`"氦气流量 mlpm"`、`"CMM 流量"`→`(None, "CMM")`、`"CO_FLOW_SCCM"`→`(None, "SCCM")`、`"CH4 + N2 (SCCM)"`→CH4、`"NH3 (SCCM)"`、`"SO2 SCCM"` 等歧义/对抗样本），Rust 结果逐条与 Python 一致；并断言 `header_flow_units()` 等于 Python `FLOW_UNITS` 的 9 项序列。
+
+### 验证
+
+- `cargo test -p alicat-core --lib --offline header_truth` → rc=0、**5 passed**；`cargo test --workspace --offline` → rc=0、**292 passed**（core lib 97 = 92 + 5；app bin 94、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）。
+- 对照方法：`<旧 Python 仓>/runtime/ht_probe.py`（只读调用 `alicat_console.header_truth`，收尾已删）输出 JSON → 生成对照表写入测试；探针首跑因 Windows 控制台 GBK 编码写 `CH₄` 报 `UnicodeEncodeError`，加 `sys.stdout.reconfigure(encoding="utf-8")` 后正常。
+
+### 已知差异与限制（P5c 第六十六段）
+
+1. 本段只把纯函数移植进 core 并有测试；**尚未接线**：`UiState` 的 `change_device_source` / `unbind_device_source` / `_declared_from_header` 以及卡片头部 `source_btn` 的悬停/按下/选中态、点击进入“选来源列”模式、拖到表格列、右键菜单（“选择来源列…”/“解除来源列绑定”）、表格表头/单元格的来源列着色与拾取高亮都还没做，仍是 Python 控制、Rust 静态图标。
+2. `header_tokens` 为 `pub`（Python 为私有）以便测试与后续复用；仅暴露纯字符串结果，不涉及 UI 或状态。
+3. 对 `detect_gas` 第二轮子串匹配，Python 按别名表顺序（CH4、C2H4…AIR、HE、AR）；本实现相同顺序，故同一表头含多个中文别名时命中结果与 Python 一致（如同时含“空气”与“氩”时先命中 AIR）。
+4. 无 UI 快照（纯逻辑模块）；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。

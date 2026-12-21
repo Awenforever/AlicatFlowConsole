@@ -20,6 +20,7 @@ pub mod excel;
 pub mod excel_write;
 pub mod experiment_stats;
 pub mod gases;
+pub mod header_truth;
 pub mod model;
 pub mod physics;
 pub mod portinfo;
