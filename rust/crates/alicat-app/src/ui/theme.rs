@@ -43,6 +43,7 @@ pub fn device_color(index: usize) -> Color32 { DEVICE_COLORS[index % DEVICE_COLO
 pub fn semibold(size: f32) -> FontId { FontId::new(size, FontFamily::Name("semibold".into())) }
 pub fn medium(size: f32) -> FontId { FontId::new(size, FontFamily::Name("medium".into())) }
 pub fn regular(size: f32) -> FontId { FontId::new(size, FontFamily::Proportional) }
+pub fn mono(size: f32) -> FontId { FontId::new(size, FontFamily::Name("mono".into())) }
 
 /// Install the light instrument theme (applied once per Context).
 pub fn apply(ctx: &egui::Context) {

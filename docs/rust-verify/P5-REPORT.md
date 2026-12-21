@@ -2513,3 +2513,45 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 3. 圆点用 egui `circle_filled` 抗锯齿圆（半径 3.422 px），Qt 在 11 px 图标里栅格化同一几何；边缘过渡像素略有不同（测试只对中心/内 2 px 与 4.7 px 外取样）。
 4. 本段只对齐筛选芯片；日志**行**（时间戳/级别徽标/正文）的布局与配色沿用既有实现，未在本段与 Python `_metrics`/`logBadge` 逐项对照；日志面板标题图标/标题字体、搜索框、最新胶囊等亦未改。
 5. 仅离屏 wgpu + kittest；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第七十七段）：运行日志行（时间戳 / 级别徽标 / 正文）对齐 Python `log_panel._build_row / _fill_row / _metrics` + `theme.qss` + 内联徽标样式——行高 24 → 27 px（3 + 21 + 3），列位 8 / 65 / 115，徽标 42×21 圆角 10（`LEVEL_STYLE`），正文 `#344054` 12.6 px，时间戳等宽字体 `#667085` 10.8 px，悬停条直角 `#F8FAFC`；新增 DEBUG「调试」徽标与 `COND` 级别
+
+### 背景与基准（实测 Python，非推断）
+
+- `theme.qss`（assets/theme.qss）：`QFrame#logRow { background:transparent; border:none; border-radius:0; }`、`QFrame#logRow:hover { background:#F8FAFC; }`；`QLabel#logTime { color:#667085; font-size:10.8px; font-family:"SF Mono","Cascadia Mono",Consolas,monospace; }`；`QLabel#logMessage { color:#344054; font-size:12.6px; font-family:"Inter",…; }`；`QLabel#logBadge { border-radius:7px; font-size:10px; font-weight:600; }` 但每行 `_fill_row` 用内联 `setStyleSheet` 覆盖为 `background:{bg}; color:{fg}; border-radius:10px; padding:0px; font-size:11px; font-weight:600;`，故徽标生效样式为圆角 10、11 px、600。
+- `log_panel.py`：`_build_row` 为 `QHBoxLayout`，边距 `(8,3,8,3)`、间距 8，子项依次 `stamp`（固定宽 `stamp_w`、高 `max(text_h+inset,badge_h)`）、`badge`（固定 `42×21` 等）、`message`（展开、换行、可选正文、上边距 `inset`）；`_metrics` 用探针 QLabel 量字体：`widths = max(42, advance(name)+16)`、`badge_h = max(21, fm.height()+6)`、`text_h = message_fm.height()`、`inset = max(0,(badge_h−text_h)//2)`、`stamp_w = advance("00:00:00")+2`；单行行高 `_row_height = max(text_h+inset, badge_h)+6 = 27`。
+- **实测**（用参考 checkout 的 `.venv` PySide6、`QT_QPA_PLATFORM=offscreen`、载入 `assets/theme.qss` 与 `alicat_console.ui.fonts.install_macos_like_font()` 的真实 Inter 字体后调用 `LogPanel._metrics()` / `_row_height` / `_build_row` / `_fill_row`）：`badge_h=21`、`text_h=16`、`inset=2`、`stamp_w=49`、`widths` 全为 42（信息/工况/告警/错误/调试/全部）；单行行高 27 px；stamp 固定 49×21（字体解析到回退 11 px 等宽，高 14）；badge 42×21（Inter 11 px 600，高 14）；message Inter 13 px（QSS 12.6 px 取整）400，高 16；`LEVEL_STYLE`：INFO `(#EFF4FF,#2563EB)`、COND `(#E8F7EF,#067647)`、WARN `(#FEF3E2,#B54708)`、ERROR `(#FEECEC,#C0322F)`、DEBUG `(#F2F4F7,#667085)`；`LEVEL_NAMES`：ALL 全部 / COND 工况 / INFO 信息 / WARN 告警 / ERROR 错误 / DEBUG 调试。
+- Rust 第七十六段：行高 24 px 固定；时间戳 `theme::regular(11.0)` 色 `MUTED #64748B` 位于 `body.left()+6`；徽标 34×18 圆角 4 位于 `body.left()+66`，字 `regular(10.5)`，只有 CONDITION/工况→工况（底色 `SUCCESS_BG #ECFDF3`）、WARN/WARNING/告警→告警、ERROR/错误→错误、其余→信息（字 `ACCENT_TEXT #1D4ED8`，未区分 DEBUG/调 试）；正文 `regular(12.5)` 色 `INK #182235` 位于 `body.left()+112`，单行省略；悬停条圆角 4。
+
+### 改动
+
+- `ui/fonts.rs` `install`：保留 egui 自带等宽字面（`FontDefinitions::default()` 的 Monospace 家族）为命名家族 `"mono"`（`fonts.families.insert(FontFamily::Name("mono".into()), default_mono)`），再按原样改写 Monospace 家族。`ui/theme.rs` 新增 `pub fn mono(size: f32) -> FontId`（`FontFamily::Name("mono")`）。
+- `ui/state.rs` `LogFilter::matches`：Condition 同时接受 `"COND"`（Python 级别名），保留 `"CONDITION" | "工况"`。
+- `ui/main_view.rs` `paint_logs`：
+  - `row_h = 27.0`（行距、可见行数、悬停行命中、滚动总高 `entries.len()*27` 均随之）；悬停条 `painters.rect_filled(row_rect, CornerRadius::ZERO, #F8FAFC)`（原半径 4）。
+  - 行内布局按 `_build_row`：时间戳 `widgets::text(pos2(body.left()+8.0, y), LEFT_CENTER, time, theme::mono(10.8), #667085)`；徽标 `Rect::from_min_size(pos2(body.left()+65.0, row_top+3.0), vec2(42.0, 21.0))`（8+49+8=65；行顶 +3），`rect_filled(br, CornerRadius::same(10), bg)`，文字 `theme::semibold(11.0)` 居中；正文起点 `body.left()+115.0`（65+42+8），可用宽 `body.right() − (body.left()+115) − 8`（= 行宽 − 16 − 49 − 8 − 42 − 8），字体 `theme::regular(12.6)`，色 `#344054`，仍单行 `elide`。
+  - 徽标映射（`LEVEL_STYLE` / `LEVEL_NAMES`）：`"CONDITION" | "COND" | "工况" => ("工况", #E8F7EF, #067647)`；`"WARN" | "WARNING" | "告警" => ("告警", #FEF3E2, #B54708)`；`"ERROR" | "错误" => ("错误", #FEECEC, #C0322F)`；`"DEBUG" | "调试" => ("调试", #F2F4F7, #667085)`；其余 `("信息", #EFF4FF, #2563EB)`。
+- **测试**（离屏 wgpu 1400×860 列表、`plain_config()` 离线 `UiState::new` 推入 5 条固定时间日志：INFO「已加载 318 条工况，6 个 sheet。」、CONDITION「已应用 101.325kPa / N2 3:1 (富甲烷) #1：4 台设备写入完成」、WARN「CH4 · MC-L-500：接近满量程 96%」、ERROR「COM3 读取超时（Unit A）」、DEBUG「调试：轮询周期 1000 ms」；新测 `snapshot_tests::log_rows_match_theme_qss_typography_and_badges_like_python`）：
+  - 5 行 27 px 不溢出（`body.height ≥ 5·27+1`）；逐行验证徽标：`42×21` 位于 `(body.left+65, row_top+3)`——底色像素 >300 且无其它等级底色/字色；上边 `row_top+3`、下边 `row_top+23` 为底色，`+2`/`+24` 不是底色；左缘 `x=65`、右缘 `x=106` 为底色，`64`/`107` 不是；圆角 10：左上/右下角像素非底色；徽标文字在文字色下 ≥ 8 px 居中（bbox 中心 ±1 px，左右至少留 3 px）；
+  - 时间戳：`body.left+8` 起、宽 38–54 px（8 个等宽字符）、止于 `body.left+64` 之前（不压徽标列）；模糊匹配蓝灰抗锯齿墨迹（`b ≥ g ≥ r`、各混合值）>60 px 且纯 `#667085` 核心 ≥3 px，垂直中心在行内 11.5–15.5；
+  - 间距：`108..114` 间整数像素列（按 body.left 小数边推导 `floor(left+108)+1 ..= floor(left+115)−1`）在行内 1..26 行像素全为纯白（徽标与正文间 8 px 空隙无墨迹）；
+  - 正文：`body.left+115` 起（首像素距起点 ≤3 px）、止于右边界内；深蓝灰墨迹（`#344054` 与白混合）>100 px 且纯 `#344054` 核心 ≥5 px；字形 y 在 `row_top+3..24` 带内且中心在 `row_top+12..15`；正文区不含旧墨色 `#182235`；
+  - 行距：第 k 行徽标顶 `body.top + k·27 + 3` 为该行底色、`prev+24` 不是下一行底色；
+  - 悬停：指针移到第一行右侧空白（`body.right−40, body.top+13.5`）两帧后：`(body.left+1, body.top+1)` 与 `(body.right−2, body.top+26)` 均为 `#F8FAFC`（直角，无圆角）；第二行仍纯白；间隙列（`body.left+110`）显示 `#F8FAFC` 悬停底；徽标仍盖在悬停底上（底色像素 >300）；存 `log_rows_typography.png`、`log_rows_hover.png`。
+  - 既有测试随行高更新：`hover_matrix_log_rows_highlight_at_three_sizes` —— `row_h = 27`，日志由 6 条改为 5 条（6·27=162 在 1180×700 会溢出并把尾部对齐滚动随手改偏移，使固定行带假设失效），并断言三尺寸下 5 行不溢出、18 px 滚动条条带不出现；`log_scrollbar_drag_mapping_and_scrolled_snapshot` `scroll_log = 27·25`；`log_panel_follows_the_newest_line_and_the_latest_pill_resumes` `max_scroll = 80·27 − body.height`、`max2 = 86·27 − body.height`。
+
+### 验证
+
+- `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 log_rows_match` → rc=0、**1 passed**；`-- --test-threads=1 log_` → 21 passed（前期首版因 6 行在 1180×700 溢出、时间戳/正文细笔画纯色像素少、小数坐标下间隙列取样偏 1 列、取样点落在正文字形或测试指针箭头上逐项修正）；`cargo test --workspace --offline` → rc=0、**303 passed**（app bin 105 = 104 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0）。
+- 目视（裁剪日志面板）：时间戳为等宽数字 `#667085`；徽标依次 信息（浅蓝底/蓝字）、工况（浅绿底 `#E8F7EF`/绿字 `#067647`）、告警（浅橙底/橙字）、错误（浅红底/红字）；正文颜色比旧版更柔和（`#344054`）且起始位置与徽标间距 8 px；悬停第一行时为整行直角浅灰底 `#F8FAFC`（徽标盖在其上）。
+- **文档快照刷新**：新增 `docs/rust-verify/ui/log_rows_typography.png`、`log_rows_hover.png`；刷新 `logs_follow_latest.png`、`logs_follow_resumed.png`、`logs_follow_tail.png`、`logs_scrolled.png`、`hover_log_row_1180x700.png`、`hover_log_row_1400x860.png`、`hover_log_row_1700x1000.png` 及 8 张 `main_*` 主窗口图；其余含主窗背景旧快照未全量重同步。
+
+### 已知差异与限制（P5c 第七十七段）
+
+1. **不换行**：Python `message` 是 `setWordWrap(True)` 并按键测多行高度（如 `应用成功 · 工况 1\n耗时 1.25 s` 两行 → 46 px；`_row_height` 按 `boundingRect(TextWordWrap)` 计算），Rust 仍为固定 27 px 单行并在超宽时省略号截断；多行行高、文本选择（`TextSelectableByMouse`）与 `_display_message` 把「应用成功：…，耗时…」拆两行的改写未移植。
+2. **级别归类**：Python `LogPanel.append` 用 `classify_level` 把以「应用成功：/全部归零完成/部分归零/手动设定 」开头的 INFO 归为 `COND`；Rust 由调用方以 `"CONDITION"` 级别写入工况成功日志（并新接受 `"COND"`），没有对 INFO 正文做前缀归类。
+3. **时间戳字体**：Python QSS 首选 SF Mono / Cascadia Mono / Consolas；参考 checkout 的 offscreen PySide6 实测没有任何系统等宽字体族，回退到 Qt 默认等宽（与 Windows 桌面实际会选到的 Consolas 可能有差异）。Rust 用 egui 自带等宽字面 Hack（未内嵌 SF Mono/Cascadia/Consolas，均为系统或商业字体，未随包分发），数字字形与列宽略有不同；列宽固定按实测 `stamp_w = 49` 留位，8 字符实测约 44–50 px 不越入徽标列。
+4. **字体度量来源**：数值取自 offscreen PySide6 + 参考仓 `assets/fonts` 的完整 Inter（未使用子集字体）；Windows 真桌面 Qt 度量可能差 1 px（如 `badge_h`/行高），未在真桌面实测。
+5. 面板外框/内外边距仍沿用 Rust 既有近似（`body = logs.left+10 / top+46 / right−10 / bottom−8`，日志标题区未改）；本段只对齐行内布局与行高。滚动位置、悬停命中和可滚动内容高度都按固定 27 px 计算（与单行行高一致）。
+6. 其它同前：仅离屏 wgpu + kittest；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。

@@ -2864,7 +2864,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // rows geometry first: the header's 最新 pill and the follow pinning need the entry list
         let body = Rect::from_min_max(pos2(rect.left() + 10.0, rect.top() + 46.0), pos2(rect.right() - 10.0, rect.bottom() - 8.0));
         let entries: Vec<&LogEntry> = self.state.logs.iter().filter(|e| self.state.log_filter.matches(e) && self.state.log_matches_search(e)).collect();
-        let row_h = 24.0_f32;
+        let row_h = 27.0_f32;
         let total_h_now = entries.len() as f32 * row_h;
         let max_scroll_now = (total_h_now - body.height()).max(0.0);
         // Python log_panel: _follow (default True) pins the view to the newest line whenever the rows
@@ -2949,21 +2949,36 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             if y < body.top() - 2.0 || y > body.bottom() + 2.0 { continue; }
             if hover_row == Some(vis) {
                 let row_rect = Rect::from_min_size(pos2(body.left(), y - row_h / 2.0), vec2(body.width() - if overflowing { 18.0 } else { 0.0 }, row_h));
-                painters.rect_filled(row_rect, CornerRadius::same(4), Color32::from_rgb(0xF8, 0xFA, 0xFC));
+                // QFrame#logRow { background:transparent; border:none; border-radius:0 } / :hover { #F8FAFC }
+                painters.rect_filled(row_rect, CornerRadius::ZERO, Color32::from_rgb(0xF8, 0xFA, 0xFC));
             }
-            widgets::text(&painters, pos2(body.left() + 6.0, y), Align2::LEFT_CENTER, &entry.time, theme::regular(11.0), MUTED);
+            // log_panel._build_row/_fill_row + theme.qss (row height 27 = 3 + 21 + 3):
+            //   QHBoxLayout margins (8, 3, 8, 3), spacing 8; [stamp 49×21][badge 42×21][message …]
+            //   stamp: QLabel#logTime color #667085, 10.8 px monospace (egui bundled mono face; no SF Mono/
+            //          Cascadia Mono/Consolas in the bundle); stamp width = advance("00:00:00") + 2 = 49 px
+            //   badge: inline style background/color from LEVEL_STYLE, border-radius 10px, font-size 11px,
+            //          font-weight 600 (semibold), fixed 42×21 (max(42, advance + 16) × max(21, height + 6))
+            //   message: QLabel#logMessage color #344054, 12.6 px regular; x = 8 + 49 + 8 + 42 + 8 = 115,
+            //          right margin 8 (Python word-wraps; Rust keeps a single elided line for now)
+            let row_top = y - row_h / 2.0;
+            widgets::text(&painters, pos2(body.left() + 8.0, y), Align2::LEFT_CENTER, &entry.time, theme::mono(10.8), Color32::from_rgb(0x66, 0x70, 0x85));
+            // LEVEL_STYLE: INFO (#EFF4FF, #2563EB) · COND (#E8F7EF, #067647) · WARN (#FEF3E2, #B54708) ·
+            // ERROR (#FEECEC, #C0322F) · DEBUG (#F2F4F7, #667085); LEVEL_NAMES: 信息 / 工况 / 告警 / 错误 / 调试
             let (badge_text, bg, fg) = match entry.level.as_str() {
-                "CONDITION" | "工况" => ("工况", SUCCESS_BG, SUCCESS_TEXT),
-                "WARN" | "WARNING" | "告警" => ("告警", WARN_BG, WARNING),
-                "ERROR" | "错误" => ("错误", ERROR_BG, ERROR),
-                _ => ("信息", INFO_BG, ACCENT_TEXT),
+                "CONDITION" | "COND" | "工况" => ("工况", Color32::from_rgb(0xE8, 0xF7, 0xEF), Color32::from_rgb(0x06, 0x76, 0x47)),
+                "WARN" | "WARNING" | "告警" => ("告警", Color32::from_rgb(0xFE, 0xF3, 0xE2), Color32::from_rgb(0xB5, 0x47, 0x08)),
+                "ERROR" | "错误" => ("错误", Color32::from_rgb(0xFE, 0xEC, 0xEC), Color32::from_rgb(0xC0, 0x32, 0x2F)),
+                "DEBUG" | "调试" => ("调试", Color32::from_rgb(0xF2, 0xF4, 0xF7), Color32::from_rgb(0x66, 0x70, 0x85)),
+                _ => ("信息", Color32::from_rgb(0xEF, 0xF4, 0xFF), Color32::from_rgb(0x25, 0x63, 0xEB)),
             };
-            let br = Rect::from_min_size(pos2(body.left() + 66.0, y - 9.0), vec2(34.0, 18.0));
-            painters.rect_filled(br, CornerRadius::same(4), bg);
-            widgets::text(&painters, br.center(), Align2::CENTER_CENTER, badge_text, theme::regular(10.5), fg);
-            let max_w = body.right() - (body.left() + 112.0) - 8.0;
-            let msg = widgets::elide(ui, &entry.text, &theme::regular(12.5), max_w);
-            widgets::text(&painters, pos2(body.left() + 112.0, y), Align2::LEFT_CENTER, &msg, theme::regular(12.5), INK);
+            let br = Rect::from_min_size(pos2(body.left() + 65.0, row_top + 3.0), vec2(42.0, 21.0));
+            painters.rect_filled(br, CornerRadius::same(10), bg);
+            widgets::text(&painters, br.center(), Align2::CENTER_CENTER, badge_text, theme::semibold(11.0), fg);
+            let msg_x = body.left() + 115.0;
+            let max_w = body.right() - msg_x - 8.0;
+            let msg_font = theme::regular(12.6);
+            let msg = widgets::elide(ui, &entry.text, &msg_font, max_w);
+            widgets::text(&painters, pos2(msg_x, y), Align2::LEFT_CENTER, &msg, msg_font, Color32::from_rgb(0x34, 0x40, 0x54));
         }
         // scrollbar thumb (draggable: grab the thumb, or click the track to jump there)
         let total_h = entries.len() as f32 * row_h;

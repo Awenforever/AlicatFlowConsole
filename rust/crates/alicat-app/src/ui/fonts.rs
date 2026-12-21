@@ -26,6 +26,9 @@ pub fn install(ctx: &Context) {
     let prop = fonts.families.entry(FontFamily::Proportional).or_default();
     prop.insert(0, "inter-regular".into());
     prop.push("sc-regular".into());
+    // keep egui's bundled monospace face (Hack) as a named family for tabular timestamps
+    let default_mono = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
+    fonts.families.insert(FontFamily::Name("mono".into()), default_mono);
     let mono = fonts.families.entry(FontFamily::Monospace).or_default();
     mono.insert(0, "inter-regular".into());
     mono.push("sc-regular".into());

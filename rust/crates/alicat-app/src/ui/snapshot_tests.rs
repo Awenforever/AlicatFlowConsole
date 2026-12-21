@@ -538,7 +538,7 @@ fn log_scrollbar_drag_mapping_and_scrolled_snapshot() {
     let mut view = MainView::new(state);
     for i in 0..40 { view.state.logs.push(crate::ui::state::LogEntry { time: format!("09:{:02}:{:02}", i / 2, (i * 7) % 60), level: if i % 7 == 0 { "WARN".into() } else if i % 11 == 0 { "ERROR".into() } else { "INFO".into() }, text: format!("滚动测试日志 #{i}：演示设备读数刷新、状态核对与日志缓存行") }); }
     view.log_follow = false; // a scrolled-away view (the follow mode would pin the tail)
-    view.scroll_log = 24.0 * 25.0;
+    view.scroll_log = 27.0 * 25.0;
     let path = render_sized(view, "ui_logs_scrolled.png", (1400.0, 860.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
 }
@@ -2529,7 +2529,8 @@ fn hover_matrix_log_rows_highlight_at_three_sizes() {
         state.push_log("WARN", "CH4 · MC-L-500：接近满量程 96%".into());
         state.push_log("ERROR", "COM3 读取超时（Unit A）".into());
         state.push_log("INFO", "轮询恢复：4/4 在线".into());
-        state.push_log("WARN", "供气压力偏低：N2 稀释剂".into());
+        // five 27 px rows fit the body at every size below, so the list never overflows/scrolls here
+        // (six rows would pin the tail at 1180x700 and shift the bands by the scroll offset)
         // fixed timestamps so the two renders (baseline / pointer) differ only by the hover paint
         for (i, e) in state.logs.iter_mut().enumerate() { e.time = format!("12:00:{:02}", i); }
         state
@@ -2546,11 +2547,12 @@ fn hover_matrix_log_rows_highlight_at_three_sizes() {
         let body_bottom = logs.bottom() - 8.0;
         let body_left = logs.left() + 10.0;
         let body_right = logs.right() - 10.0;
-        let row_h = 24.0f32;
+        let row_h = 27.0f32;
         let visible = ((body_bottom - body_top) / row_h).floor();
         assert!(visible >= 3.0, "{label}: log body height {} fits only {visible} rows", body_bottom - body_top);
-        // paint_logs clears an 18 px strip for the scrollbar only when the list overflows (6 logs here)
-        let overflowing = 6.0 * row_h > (body_bottom - body_top);
+        // paint_logs clears an 18 px strip for the scrollbar only when the list overflows (5 logs here)
+        let overflowing = 5.0 * row_h > (body_bottom - body_top);
+        assert!(!overflowing, "{label}: five 27 px rows fit without scrolling (body height {})", body_bottom - body_top);
         let band = |row: usize| -> (u32, u32, u32, u32) {
             let x1 = if overflowing { body_right - 18.0 } else { body_right };
             (body_left as u32, (body_top + row as f32 * row_h).floor() as u32, x1.ceil() as u32, (body_top + (row as f32 + 1.0) * row_h).ceil() as u32)
@@ -2743,7 +2745,7 @@ fn log_panel_follows_the_newest_line_and_the_latest_pill_resumes() {
     let logs = harness.state().last_layout.logs;
     assert!(logs.width() > 400.0 && logs.height() > 120.0, "demo log panel laid out: {logs:?}");
     let body = egui::Rect::from_min_max(egui::pos2(logs.left() + 10.0, logs.top() + 46.0), egui::pos2(logs.right() - 10.0, logs.bottom() - 8.0));
-    let max_scroll = (80.0 * 24.0 - body.height()).max(0.0);
+    let max_scroll = (80.0 * 27.0 - body.height()).max(0.0);
     assert!(max_scroll > 200.0, "80 lines overflow the log body: max_scroll={max_scroll}");
     let header = egui::Rect::from_min_max(egui::pos2(logs.left(), logs.top()), egui::pos2(logs.right(), logs.top() + 46.0));
     let stats = |img: &image::RgbaImage, c: [u8; 3]| -> (usize, f32, f32, f32, f32) {
@@ -2802,7 +2804,7 @@ fn log_panel_follows_the_newest_line_and_the_latest_pill_resumes() {
     // (e) new lines arriving while following keep the newest line in view
     for i in 80..86 { harness.state_mut().state.logs.push(LogEntry { time: "12:01:00".into(), level: "INFO".into(), text: format!("行 {i:02} 新到") }); }
     harness.step(); harness.step();
-    let max2 = (86.0 * 24.0 - body.height()).max(0.0);
+    let max2 = (86.0 * 27.0 - body.height()).max(0.0);
     assert!(harness.state().log_follow);
     assert!((harness.state().scroll_log - max2).abs() < 0.01, "new lines grow the pinned offset: {} vs {max2}", harness.state().scroll_log);
     let img = harness.render().expect("render new lines");
@@ -5267,4 +5269,156 @@ fn log_filter_chips_match_tab_qss_and_dots_like_python() {
     assert_eq!(count_in(&img2, warn_r, bg_act), 0, "no hover highlight on the chips (no :hover rule in TAB_QSS)");
     assert_eq!(count_in(&img2, warn_r, fg_act), 0, "hover does not change the inactive ink");
     assert!(count_in(&img2, warn_r, fg) > 1, "hover keeps the inactive ink");
+}
+
+#[test]
+fn log_rows_match_theme_qss_typography_and_badges_like_python() {
+    // Python LogPanel._build_row/_fill_row + _metrics (measured with the real Inter fonts: badge_h 21, text_h 16,
+    // inset 2, stamp_w 49, all badge widths 42, single-line row height 27) and the inline badge style
+    // (LEVEL_STYLE background/color, border-radius 10px, font-size 11px, weight 600) + theme.qss:
+    //   QFrame#logRow:hover #F8FAFC (radius 0) · QLabel#logTime #667085 10.8px monospace ·
+    //   QLabel#logBadge 42×21 · QLabel#logMessage #344054 12.6px · layout margins (8,3,8,3) spacing 8.
+    use egui_kittest::Harness;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-logrows-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::new(plain_config(), "config.example.json".into(), false, false);
+    state.set_session_base(dir.clone());
+    state.push_log("INFO", "已加载 318 条工况，6 个 sheet。".into());
+    state.push_log("CONDITION", "已应用 101.325kPa / N2 3:1 (富甲烷) #1：4 台设备写入完成".into());
+    state.push_log("WARN", "CH4 · MC-L-500：接近满量程 96%".into());
+    state.push_log("ERROR", "COM3 读取超时（Unit A）".into());
+    state.push_log("DEBUG", "调试：轮询周期 1000 ms".into());
+    for (i, e) in state.logs.iter_mut().enumerate() { e.time = format!("12:00:{i:02}"); }
+    let mut v = MainView::new(state);
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h1.step(); h1.step();
+    let logs = h1.state().last_layout.logs;
+    let body = egui::Rect::from_min_max(egui::pos2(logs.left() + 10.0, logs.top() + 46.0), egui::pos2(logs.right() - 10.0, logs.bottom() - 8.0));
+    assert!(body.height() >= 5.0 * 27.0 + 1.0, "five 27 px rows fit the log body without overflow ({body:?})");
+    let img0 = h1.render().expect("wgpu render log rows");
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let count = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let bbox = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> Option<(f32, f32, f32, f32, usize)> {
+        let (mut x0, mut x1, mut y0, mut y1, mut n) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN, 0usize);
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; let (fx, fy) = (x as f32, y as f32); x0 = x0.min(fx); x1 = x1.max(fx); y0 = y0.min(fy); y1 = y1.max(fy); } }
+        } }
+        if n == 0 { None } else { Some((x0, x1, y0, y1, n)) }
+    };
+    let white = [0xFFu8, 0xFF, 0xFF];
+    let hover_bg = [0xF8u8, 0xFA, 0xFC];
+    let stamp_ink = [0x66u8, 0x70, 0x85];
+    let msg_ink = [0x34u8, 0x40, 0x54];
+    // (level in the log, badge label colour bg, badge ink) — Python LEVEL_STYLE / LEVEL_NAMES
+    let rows: [([u8; 3], [u8; 3]); 5] = [
+        ([0xEF, 0xF4, 0xFF], [0x25, 0x63, 0xEB]), // INFO 信息
+        ([0xE8, 0xF7, 0xEF], [0x06, 0x76, 0x47]), // COND 工况
+        ([0xFE, 0xF3, 0xE2], [0xB5, 0x47, 0x08]), // WARN 告警
+        ([0xFE, 0xEC, 0xEC], [0xC0, 0x32, 0x2F]), // ERROR 错误
+        ([0xF2, 0xF4, 0xF7], [0x66, 0x70, 0x85]), // DEBUG 调试
+    ];
+    let names = ["信息", "工况", "告警", "错误", "调试"];
+    for (k, &(fill, ink)) in rows.iter().enumerate() {
+        let row_top = body.top() + k as f32 * 27.0;
+        let yr = egui::Rect::from_min_max(egui::pos2(body.left(), row_top), egui::pos2(body.right(), row_top + 27.0));
+        // row background is white (not hovered)
+        assert_eq!(px(&img0, body.left() + 110.0, row_top + 13.0), white, "row {k}: no hover colour without a pointer (sampled in the empty gap before the message)");
+        // badge: 42×21 at x = 8 + 49 + 8 = 65, y = row_top + 3 (contents margin 3); radius 10; LEVEL_STYLE colours
+        let br = egui::Rect::from_min_size(egui::pos2(body.left() + 65.0, row_top + 3.0), egui::vec2(42.0, 21.0));
+        let nfill = count(&img0, br, fill);
+        assert!(nfill > 300, "row {k} ({}): badge fill {fill:?} ({nfill} px in {br:?})", names[k]);
+        let nink = count(&img0, br.shrink2(egui::vec2(4.0, 3.0)), ink);
+        assert!(nink > 8, "row {k} ({}): badge label 11 px semibold in {ink:?} ({nink} px)", names[k]);
+        for (j, &(of, oi)) in rows.iter().enumerate() {
+            if j != k { assert_eq!(count(&img0, br, of), 0, "row {k}: no other level background inside the badge"); assert_eq!(count(&img0, br.shrink2(egui::vec2(4.0, 3.0)), oi), 0, "row {k}: no other level ink inside the badge"); }
+        }
+        // glyphs of the badge in the ink colour sit centred: their bbox is inside the badge with ≥ 4 px margins
+        let (ix0, ix1, iy0, iy1, _) = bbox(&img0, br.shrink2(egui::vec2(3.0, 3.0)), ink).expect("badge text pixels");
+        assert!(ix0 >= br.left() + 3.0 && ix1 <= br.right() - 3.0 && (iy0 + iy1) / 2.0 >= br.center().y - 1.0 && (iy0 + iy1) / 2.0 <= br.center().y + 1.0, "row {k}: badge text centred ({ix0}..{ix1}, {iy0}..{iy1}) in {br:?}");
+        // 21 px tall: top edge at row_top+3, bottom edge row_top+23; nothing outside 3..24
+        let cx = br.left() + 21.0;
+        assert_eq!(px(&img0, cx, row_top + 3.0), fill, "row {k}: badge top edge at row_top+3 (contents margin 3)");
+        assert_ne!(px(&img0, cx, row_top + 2.0), fill, "row {k}: nothing painted above the badge box");
+        assert_eq!(px(&img0, cx, row_top + 23.0), fill, "row {k}: badge bottom edge at row_top+23 (21 px tall)");
+        assert_ne!(px(&img0, cx, row_top + 24.0), fill, "row {k}: nothing painted below the badge box");
+        assert_eq!(px(&img0, br.left(), br.center().y), fill, "row {k}: badge left edge at body.left+65");
+        assert_ne!(px(&img0, br.left() - 1.0, br.center().y), fill, "row {k}: badge does not start left of x=65");
+        assert_eq!(px(&img0, br.right() - 1.0, br.center().y), fill, "row {k}: badge right edge at body.left+107 (42 px wide)");
+        assert_ne!(px(&img0, br.right(), br.center().y), fill, "row {k}: badge does not extend past x=107");
+        // radius 10: the square corner pixel is unfilled, the top edge away from the corners is filled
+        // (br.left+21 is the centre column: the top/bottom samples above already cover that; corners: br.left+0/br.right-1 at row_top+3)
+        assert_ne!(px(&img0, br.left(), row_top + 3.0), fill, "row {k}: radius-10 top-left corner is not filled");
+        assert_ne!(px(&img0, br.right() - 1.0, row_top + 23.0), fill, "row {k}: radius-10 bottom-right corner is not filled");
+        // stamp: monospace 10.8 px in #667085 starting at body.left+8, ending before the badge (x=65)
+        let sr = egui::Rect::from_min_max(egui::pos2(body.left(), row_top), egui::pos2(body.left() + 65.0, row_top + 27.0));
+        // the thin antialiased monospace strokes blend into the white row, so the stamp is measured as
+        // bluish-grey ink (every blend of #667085 with white has g ≤ b and r ≤ g; pure #667085 is 102,112,133)
+        let mut sb = (f32::MAX, f32::MIN, f32::MAX, f32::MIN, 0usize);
+        for yy in row_top.floor() as i32..(row_top + 27.0).ceil() as i32 { for xx in sr.left().floor() as i32..sr.right().floor() as i32 {
+            let p = px(&img0, xx as f32, yy as f32);
+            if p[2] >= p[1] && p[1] >= p[0] && p[0] < 245 && (p[2] - p[0]) >= 10 && p[1] < 250 { sb.0 = sb.0.min(xx as f32); sb.1 = sb.1.max(xx as f32); sb.2 = sb.2.min(yy as f32); sb.3 = sb.3.max(yy as f32); sb.4 += 1; }
+        } }
+        let (sx0, sx1, sy0, sy1, sn) = sb;
+        assert!(sn > 60, "row {k}: stamp drawn in #667085 antialiased ink ({sn} px)");
+        // the solid core pixels of the strokes are the exact #667085 colour
+        assert!(count(&img0, sr, stamp_ink) >= 3, "row {k}: stamp solid strokes in #667085 ({})", count(&img0, sr, stamp_ink));
+        assert!(sx0 >= sr.left() + 7.0 && sx0 <= sr.left() + 10.0, "row {k}: stamp starts at body.left+8 ({sx0} vs {})", sr.left());
+        assert!(sy0 >= row_top + 1.0 && sy1 <= row_top + 26.0, "row {k}: stamp stays inside its row ({sy0}..{sy1})");
+        assert!(sx1 < body.left() + 64.0, "row {k}: 8-character stamp ends before the badge column ({sx1})");
+        assert!(sx1 - sx0 >= 38.0 && sx1 - sx0 <= 54.0, "row {k}: stamp spans {} px (8 monospace digits at 10.8 px)", sx1 - sx0);
+        assert!((sy0 + sy1) / 2.0 >= row_top + 11.5 && (sy0 + sy1) / 2.0 <= row_top + 15.5, "row {k}: stamp vertically centred in the row ({sy0}..{sy1})");
+        // 8 px gap between stamp column (ends x=57) and badge, 8 px between badge (ends 107) and message (starts 115)
+        // integer pixel columns strictly inside the 8 px gap (body.left() is fractional, so derive the columns
+        // from the fractional edge positions: floor(left+108)+1 ..= floor(left+115)-1)
+        let gx0 = (body.left() + 108.0).floor() as u32 + 1;
+        let gx1 = (body.left() + 115.0).floor() as u32;
+        assert!(gx1 > gx0 + 3, "row {k}: gap spans several pixel columns ({gx0}..{gx1})");
+        for yy in row_top.floor() as u32 + 1..(row_top + 27.0).floor() as u32 { for xx in gx0..gx1 {
+            assert_eq!(px(&img0, xx as f32, yy as f32), white, "row {k}: ink at x={xx} (rel {:.1}), the 8 px gap between badge and message must stay white", xx as f32 - body.left());
+        } }
+        // message: 12.6 px regular in #344054 starting at x = 115, vertically centred on the row
+        let mr = egui::Rect::from_min_max(egui::pos2(body.left() + 115.0, row_top), egui::pos2(body.right() - 8.0, row_top + 27.0));
+        // antialiased 12.6 px glyph strokes: measure bluish-dark ink (blends of #344054 with white keep r ≤ g ≤ b
+        // and stay below #C8) for the extents, and require some solid core pixels of the exact #344054 colour
+        let mut mb = (f32::MAX, f32::MIN, f32::MAX, f32::MIN, 0usize);
+        for yy in mr.top().floor() as i32..mr.bottom().ceil() as i32 { for xx in mr.left().floor() as i32..mr.right().ceil() as i32 {
+            let p = px(&img0, xx as f32, yy as f32);
+            if p[2] > p[1] && p[1] >= p[0] && p[2] < 200 && p[0] < 160 { mb.0 = mb.0.min(xx as f32); mb.1 = mb.1.max(xx as f32); mb.2 = mb.2.min(yy as f32); mb.3 = mb.3.max(yy as f32); mb.4 += 1; }
+        } }
+        let (mx0, mx1, my0, my1, mn) = mb;
+        assert!(mn > 100, "row {k}: message drawn in dark bluish ink (#344054 blends) ({mn} px)");
+        let solid_msg = count(&img0, mr, msg_ink);
+        assert!(solid_msg >= 5, "row {k}: message has solid #344054 pixels ({solid_msg})");
+        assert!(mx0 >= mr.left() && mx0 <= mr.left() + 3.0, "row {k}: message starts at body.left+115 ({mx0})");
+        assert!(mx1 < mr.right(), "row {k}: message stays inside the right margin");
+        assert!(my0 >= row_top + 3.0 && my1 <= row_top + 24.0, "row {k}: message glyphs sit in the 21 px content band ({my0}..{my1})");
+        assert!((my0 + my1) / 2.0 >= row_top + 12.0 && (my0 + my1) / 2.0 <= row_top + 15.0, "row {k}: message vertically centred ({my0}..{my1})");
+        // the old ink (#182235) is gone from the message area and the old 24 px pitch would put row k+1 at +24
+        assert_eq!(count(&img0, mr, [0x18, 0x22, 0x35]), 0, "row {k}: message no longer uses INK #182235");
+    }
+    // row pitch: row 1 badge top is exactly 27 px below row 0 badge top (and row 2 below row 1)
+    for k in 1..5 { let prev = body.top() + (k - 1) as f32 * 27.0 + 3.0; let this = body.top() + k as f32 * 27.0 + 3.0; assert_eq!(px(&img0, body.left() + 86.0, prev), rows[k - 1].0, "row {} badge top at {prev}", k - 1); assert_eq!(px(&img0, body.left() + 86.0, this), rows[k].0, "row {k} badge top at {this} = prev + 27"); assert_ne!(px(&img0, body.left() + 86.0, prev + 24.0), rows[k].0, "row {k}: badge does not start 24 px after the previous one"); }
+    img0.save(out_dir().join("log_rows_typography.png")).expect("save png");
+    // hover: QFrame#logRow:hover #F8FAFC fills the whole 27 px row band with square corners
+    // hover over the empty right part of the first row so the test pointer's arrow does not cover the gap sample
+    let hover_pt = egui::pos2(body.right() - 40.0, body.top() + 13.5);
+    h1.event(egui::Event::PointerMoved(hover_pt)); h1.step(); h1.step();
+    let img1 = h1.render().expect("wgpu render log row hover");
+    assert_eq!(px(&img1, body.left() + 1.0, body.top() + 1.0), hover_bg, "hovered first row: square top-left corner is #F8FAFC (radius 0)");
+    assert_eq!(px(&img1, body.right() - 2.0, body.top() + 27.0 - 1.0), hover_bg, "hovered first row: square bottom-right corner is #F8FAFC");
+    assert_eq!(px(&img1, body.left() + 110.0, body.top() + 27.0 + 13.0), white, "second row stays white");
+    assert_eq!(px(&img1, body.left() + 110.0, body.top() + 13.5), hover_bg, "the gap between badge and message shows the hover fill");
+    assert!(count(&img1, egui::Rect::from_min_size(egui::pos2(body.left() + 65.0, body.top() + 3.0), egui::vec2(42.0, 21.0)), rows[0].0) > 300, "badge still painted over the hover fill");
+    img1.save(out_dir().join("log_rows_hover.png")).expect("save png");
 }

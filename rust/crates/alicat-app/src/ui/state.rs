@@ -291,7 +291,7 @@ impl LogFilter {
     pub fn matches(&self, e: &LogEntry) -> bool {
         match self {
             LogFilter::All => true,
-            LogFilter::Condition => e.level == "CONDITION" || e.level == "工况",
+            LogFilter::Condition => e.level == "CONDITION" || e.level == "COND" || e.level == "工况",
             LogFilter::Info => e.level == "INFO" || e.level == "信息",
             LogFilter::Warn => e.level == "WARN" || e.level == "告警" || e.level == "WARNING",
             LogFilter::Error => e.level == "ERROR" || e.level == "错误",
