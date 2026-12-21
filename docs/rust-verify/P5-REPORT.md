@@ -1938,3 +1938,32 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 4. 非数字提示中 Python 用 `repr(text)`（单引号），Rust 用 `{text:?}`（双引号）；提交时 Rust 先 `trim()` 再解析，与 Python `str.strip()` 等价。
 5. 未在真实桌面复验点击/键入/中文输入法；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
 
+---
+
+## P5c（第六十二段）：手动设定值编辑器打磨——聚焦全选（selectAll）+ 选区配色 `#2F6FED`/白字 + tooltip（“设定值（单位）· Enter 确认” / 禁用“连接后可手动设定”）
+
+### 背景与基准（Python device_card.SetpointInput / SetpointEditor）
+
+- `SetpointEditor._submit` → `_set_manual_editing(active=True)`：`self.setpoint_box.input.selectAll()`（并在下一事件循环再选一次）——进入编辑即全选当前数字，直接键入即可覆盖；选中背景 `#2F6FED`、选中文字 `#FFFFFF`（`selection-background-color / selection-color`）。
+- `SetpointInput.setToolTip`：`SetpointEditor.set_value` 设 `f"设定值（{self.unit}）· Enter 确认"`；`set_enabled(False)` 时设为“连接后可手动设定”。
+- Rust 第六十一段遗留：聚焦后光标停在文本末尾、无全选；选区用 egui 默认青绿色；tooltip 未显示。
+
+### 改动
+
+- **`ui/main_view.rs`**（列表/网格两处编辑分支）：首帧 `request_focus()` 之后，加载该 `TextEdit` 的 `egui::text_edit::TextEditState`（`load(ctx, te_id).unwrap_or_default()`），把光标设为全选范围 `TextCursorState::set_char_range(Some(egui::text::CCursorRange::two(CCursor::new(0), CCursor::new(buf.chars().count()))))` 再 `store(ctx, te_id)`——进入编辑即全选，键入覆盖整段数字。
+- `ui.put(er, TextEdit…)` 包在 `ui.scope(|ui| { … })` 中：`ui.visuals_mut().selection.bg_fill = Color32::from_rgb(0x2F, 0x6F, 0xED)`、`selection.stroke = Stroke::new(1.0, Color32::WHITE)`——选区蓝底白字，对齐 `QLineEdit#setpointInput` 的 `selection-background-color:#2F6FED; selection-color:#FFFFFF`（仅作用于该编辑器）。
+- 非编辑时设定数字的点击命中区增加 `resp.on_hover_text(tip)`：`manual_setpoint_enabled()` 为真时 `设定值（{unit}）· Enter 确认`（网格用 `unit_upper`、列表用设备配置单位 `device.unit`，缺省为大写显示单位）；否则 `连接后可手动设定`。
+- **测试更新**：`snapshot_tests::manual_setpoint_inline_edit_validates_submits_and_keeps_the_card_ring` 的 harness 交互段改为：进入编辑后首帧缓冲仍为 `0.000`，直接投递 `Event::Text("12.5")` → 缓冲变为 `12.5`（验证全选覆盖，不再先手工清空缓冲）；随后 Enter 提交、`手动设定完成`、日志 `手动设定 12.5000 SCCM`、轮询后 `setpoint == 12.5`；Esc 与失焦取消分支不变。两张快照随重跑更新。
+
+### 验证
+
+- `cargo test --workspace --offline` → rc=0、**284 passed**（app bin 91、core lib 92、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）。
+- 目视更新后的快照裁剪：列表卡片“设定流量 **0.000**（蓝底白字选中）sccm”，网格卡片“设定 **0.000**（蓝底白字选中）sccm”，编辑卡仍有蓝色身份色环；快照 `docs/rust-verify/ui/manual_edit_list.png`、`manual_edit_grid.png` 已更新。
+
+### 已知差异与限制（P5c 第六十二段）
+
+1. tooltip 用 egui 自带 `on_hover_text`（浅色圆角气泡、默认浮现延迟），不是 Qt `QToolTip` 的逐像素样式（`#FFFFFF` 底、`#DDE3EC` 边框、6px 圆角、11px 字号）；未在离屏测试中逐像素断言 tooltip 气泡，只验证了代码路径与其余断言。
+2. 全选只在进入编辑的首帧设置一次；若之后焦点转移到别处又回来，egui 自身的选区行为生效（Python 也在后续 `singleShot` 再选一次；Rust 未重复设置）。
+3. egui 的选中文字用 `selection.stroke` 颜色绘制，实际渲染为白字蓝底（目视确认）；不同字体下选区矩形宽度由 egui 版面决定。
+4. 第六十一段的其余限制不变：忙碌分支未移植、非数字提示用双引号、未在真实桌面复验点击/键入/中文输入法；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+

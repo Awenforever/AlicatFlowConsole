@@ -2476,8 +2476,22 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             let er = Rect::from_min_size(pos2(cr.left() + 42.0, sy - 10.0), vec2(widgets::text_width(ui, "0.0000", &sp_font).max(sp_w) + 42.0, 20.0));
             let te_id = ui.id().with(("manual_setpoint", snap.device_id.as_str()));
             if let Some((_, buf)) = self.manual_edit.as_mut() {
-                let resp = ui.put(er, egui::TextEdit::singleline(buf).id(te_id).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).font(sp_font.clone()).text_color(sp_ink).margin(egui::Margin::symmetric(0, 2)));
-                if self.manual_focus_pending { resp.request_focus(); self.manual_focus_pending = false; }
+                // SetpointInput focus style: selection-background-color #2F6FED; selection text #FFFFFF
+                let resp = ui.scope(|ui| {
+                    ui.visuals_mut().selection.bg_fill = Color32::from_rgb(0x2F, 0x6F, 0xED);
+                    ui.visuals_mut().selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
+                    ui.put(er, egui::TextEdit::singleline(buf).id(te_id).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).font(sp_font.clone()).text_color(sp_ink).margin(egui::Margin::symmetric(0, 2)))
+                }).inner;
+                if self.manual_focus_pending {
+                    resp.request_focus();
+                    // device_card._set_manual_editing: input.selectAll() when the editor takes focus so
+                    // the operator can type over the whole number (egui keeps the selection in TextEditState).
+                    let mut ts = egui::text_edit::TextEditState::load(ui.ctx(), te_id).unwrap_or_default();
+                    let n = buf.chars().count();
+                    ts.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
+                    ts.store(ui.ctx(), te_id);
+                    self.manual_focus_pending = false;
+                }
                 if ui.input(|i| i.key_pressed(egui::Key::Escape)) { sp_action = Some(false); }
                 else if resp.lost_focus() { sp_action = Some(ui.input(|i| i.key_pressed(egui::Key::Enter))); }
             }
@@ -2490,6 +2504,9 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                 let hit = Rect::from_min_size(pos2(cr.left() + 42.0, sy - 10.0), vec2(sp_w + 6.0, 20.0));
                 let resp = ui.interact(hit, ui.id().with(("sp_hit", snap.device_id.as_str())), Sense::click());
                 if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::Text); }
+                // SetpointEditor tooltip: 设定值（{unit}）· Enter 确认, or 连接后可手动设定 when disabled
+                let tip = if self.manual_setpoint_enabled() { format!("设定值（{unit_upper}）· Enter 确认") } else { "连接后可手动设定".to_string() };
+                let resp = resp.on_hover_text(tip);
                 if resp.clicked() { sp_clicked = true; }
             }
         }
@@ -2720,8 +2737,22 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             let er = Rect::from_min_size(pos2(set_x - 2.0, v_y - 9.0), vec2(widgets::text_width(ui, "0.0000", &sf).max(sw) + 14.0, 22.0));
             let te_id = ui.id().with(("manual_setpoint", snap.device_id.as_str()));
             if let Some((_, buf)) = self.manual_edit.as_mut() {
-                let resp = ui.put(er, egui::TextEdit::singleline(buf).id(te_id).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).font(sf.clone()).text_color(sp_ink).margin(egui::Margin::symmetric(2, 2)));
-                if self.manual_focus_pending { resp.request_focus(); self.manual_focus_pending = false; }
+                // SetpointInput focus style: selection-background-color #2F6FED; selection text #FFFFFF
+                let resp = ui.scope(|ui| {
+                    ui.visuals_mut().selection.bg_fill = Color32::from_rgb(0x2F, 0x6F, 0xED);
+                    ui.visuals_mut().selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
+                    ui.put(er, egui::TextEdit::singleline(buf).id(te_id).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).font(sf.clone()).text_color(sp_ink).margin(egui::Margin::symmetric(2, 2)))
+                }).inner;
+                if self.manual_focus_pending {
+                    resp.request_focus();
+                    // device_card._set_manual_editing: input.selectAll() when the editor takes focus so
+                    // the operator can type over the whole number (egui keeps the selection in TextEditState).
+                    let mut ts = egui::text_edit::TextEditState::load(ui.ctx(), te_id).unwrap_or_default();
+                    let n = buf.chars().count();
+                    ts.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
+                    ts.store(ui.ctx(), te_id);
+                    self.manual_focus_pending = false;
+                }
                 if ui.input(|i| i.key_pressed(egui::Key::Escape)) { sp_action = Some(false); }
                 else if resp.lost_focus() { sp_action = Some(ui.input(|i| i.key_pressed(egui::Key::Enter))); }
             }
@@ -2734,6 +2765,9 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                 let hit = Rect::from_min_size(pos2(set_x - 2.0, v_y - 9.0), vec2(sw + 6.0, 22.0));
                 let resp = ui.interact(hit, ui.id().with(("sp_hit", snap.device_id.as_str())), Sense::click());
                 if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::Text); }
+                // SetpointEditor tooltip: 设定值（{unit}）· Enter 确认, or 连接后可手动设定 when disabled
+                let tip = if self.manual_setpoint_enabled() { format!("设定值（{}）· Enter 确认", device.map(|d| d.unit.clone()).unwrap_or_else(|| unit.to_uppercase())) } else { "连接后可手动设定".to_string() };
+                let resp = resp.on_hover_text(tip);
                 if resp.clicked() { sp_clicked = true; }
             }
         }

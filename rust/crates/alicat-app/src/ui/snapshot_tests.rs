@@ -3060,12 +3060,11 @@ fn manual_setpoint_inline_edit_validates_submits_and_keeps_the_card_ring() {
         }
         img1.save(out_dir().join(format!("manual_edit_{tag}.png"))).expect("save png");
         if mode == ViewMode::List {
-            // typing goes into the inline editor (the buffer was focused by the first frame)
-            h1.state_mut().manual_edit = Some(("ch4_main".into(), String::new()));
-            h1.step();
+            // the first focused frame selected the whole number (Python selectAll): typing replaces it
+            assert_eq!(h1.state().manual_edit.as_ref().map(|(_, b)| b.as_str()), Some("0.000"));
             h1.event(egui::Event::Text("12.5".into()));
             h1.step();
-            assert_eq!(h1.state().manual_edit.as_ref().map(|(_, b)| b.as_str()), Some("12.5"), "typed text lands in the inline buffer");
+            assert_eq!(h1.state().manual_edit.as_ref().map(|(_, b)| b.as_str()), Some("12.5"), "typing over the selected number replaces it");
             // Enter confirms: the write runs, the editor closes, the detail reads 手动设定完成
             h1.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
             h1.step(); h1.step();
