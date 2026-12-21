@@ -2359,3 +2359,39 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 2. `Action::OpenExcel` / `ShowColumns` / `Reload` 在打开对话框前就取消拾取；Python 是应用对话框结果（`_apply_workbook` / `_apply_sheet_columns`）时才重建取消——用户取消对话框时 Python 的拾取仍在，Rust 已取消。差异只在“拾取中打开列选择对话框又取消”这一组合；考虑 Rust 的对话框会盖住蒙层与表格，提前取消更一致。
 3. 设备/串口设置保存、气体修改成功后的取消只在保存成功分支调用；保存失败（如磁盘错误）时配置不变，Python 也不会走到重建。
 4. 仅离屏 wgpu + kittest，`handle_action` 以 `egui::Context::default()` 调用（这些分支不使用 `ctx`）；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第七十三段）：工况表标题栏与日志标题栏“安静按钮”悬停/选中态对齐 Python——去掉多画的第 4 个齿轮图标；表格标题栏三枚 24×24 安静按钮（`_quiet_tool`：眼睛 显示列 / 链接 链接 Excel / 靶心 定位当前工况）按 `SectionHeader.trailing` 6 px 间距、末枚距面板右缘 12 px 摆放，悬停 `#F2F4F7` 圆角 4，链接按钮选中（已链接）`#EAF2FF` 圆角 4 + 图标 `#175CD3`；进度标签右缘距眼睛按钮 6 px；日志面板标题栏图标按钮（搜索/复制/清空）24×24 圆角 5 悬停 `#F2F4F7`、图标 `#667085`
+
+### 背景与基准（Python main_window._quiet_tool / _build_toolbar / _build_condition_column / SectionHeader（components.py:614-641）/ _update_link_button / log_panel._icon_button / ICON_QSS）
+
+- 工况表标题栏是 `SectionHeader("实验工况表", "", "table")`：`row` 布局 `spacing 8`、`trailing` 布局 `spacing 6`，依次加入 `progress_label`（`"0 / 0"`）、`column_btn = _quiet_tool("quietButton", "eye", "显示列")`、`link_btn = _quiet_tool("linkButton", "link", "链接 Excel", checkable=True)`、`locate_btn = _quiet_tool("locateButton", "locate", "定位当前工况")`——**只有三枚**。`_quiet_tool`：`QToolButton` 24×24、图标 16×16 `#475467`、`:hover { background:#F2F4F7; border-radius:4px; }`；可勾选者再加 `:checked { background:#EAF2FF; border-radius:4px; }`（写在 `:hover` 之后，选中时悬停底色仍为 `#EAF2FF`）。`_update_link_button`：`link_btn.setChecked(self._source_linked)`、图标颜色 `#175CD3`（已链接）或 `#475467`、tooltip `已链接 Excel` / `链接 Excel`。条件列面板 `sectionPanel` 布局边距 12/10/12/10 → 末枚按钮右缘 = 面板右缘 − 12，三枚中心间距 30 px；进度标签右缘 = 眼睛按钮左缘 − 6。
+- `log_panel._icon_button`：`QToolButton#logIconButton` 24×24、图标 16 `#667085`、`ICON_QSS`：`border-radius:5px`、`:hover { background:#F2F4F7; }`；搜索按钮打开搜索时在 Python 里是隐藏图标按钮、字段浮在其下方（Rust 沿用此前实现：保留图标并以强调色/`ACCENT_SOFT` 表示搜索框打开，本段不改）。
+- Rust 第七十二段：`paint_workbook` 标题栏画了 **4** 个图标（Eye、Link、Target、**Gear**），第 4 个齿轮既无对应 Python 控件也无动作；间距 25 px、16×16 图标框外扩 5 px 画 26×26 圆角 6 的 `#F2F4F7` 悬停底；无选中态底色；进度标签在图标组左侧 12 px。日志标题栏图标悬停画的是 26×26 圆角 6，图标色 `#475467`。与参考图 `docs/rust-ref/main_demo_excel.png` 对比：参考图只有眼睛/链接/靶心三枚，Rust 旧快照多出一枚齿轮。
+
+### 改动（rust/crates/alicat-app/src/ui/main_view.rs）
+
+- `paint_workbook` 标题栏：图标数组改为 `[Icon::Eye, Icon::Link, Icon::Target]`（删除 `Icon::Gear`）；三枚 24×24 按钮框（`btn = 24`、`gap = 6`、末枚右缘 `rect.right() − 12`；按钮框左缘 `ix = rect.right() − 12 − 3·24 − 2·6`，图标 16×16 居中于按钮框）；`ui.interact` 命中区即 24×24 按钮框。底色：`i == 1 && source_linked` → 圆角 4 `#EAF2FF`（选中，优先）；否则悬停 → 圆角 4 `MUTED_BG`（`#F2F4F7`）。图标颜色：链接按钮已链接 `#175CD3` / 未链接 `#475467`，其余 `MUTED_TEXT`（`#475467`）。三枚按钮的 tooltip/动作（显示列 / 链接 Excel·已链接 Excel / 定位当前工况）不变；进度标签改为 `pos2(ix − 6.0, cy)` 右对齐（距眼睛按钮框左缘 6 px）。
+- `paint_logs` 标题栏图标按钮：命中框与背景框改为 `r.expand(4.0)`（24×24，原先是 26×26），悬停圆角 5 `#F2F4F7`；搜索框打开时仍叠 `ACCENT_SOFT`（圆角 5）与强调色图标；静止图标色改为 `#667085`（`Color32::from_rgb(0x66, 0x70, 0x85)`，原 `MUTED_TEXT` `#475467`）。图标仍画在 16×16 的 `r` 内。
+- **测试**：`snapshot_tests::workbook_and_log_header_quiet_buttons_hover_like_python`（离屏 wgpu 1400×860 列表、演示态 `demo_from_config + poll_now` 加载 `data/实验工况表.xlsx`、`freeze_poll`，用 `last_layout.workbook / logs` 计算按钮位置：眼睛 `right−84`、链接 `right−54`、靶心 `right−24`（`cy = wb.top()+26`）；日志搜索 `right−84`、复制 `right−58`、清空 `right−32`（`cy = logs.top()+24`））：
+  - (1) 基线：三个按钮 24×24 框内无 `#F2F4F7`、无 `#EAF2FF`，各有 >5 px `#475467` 图标像素；在进度标签右侧（`wb.right()−100 .. wb.right()−12`）按列扫描非白像素得**恰好 3 个**字形簇，各宽 9–18 px、中心与三枚按钮中心偏差 ≤3 px，最右字形落在靶心按钮内（`≥ wb.right()−19`）——多出的齿轮不存在；
+  - (2) 进度标签：`wb.right()−150 .. −100` 带内最右墨迹像素位于 `wb.right()−107 .. −100`（右缘 ≈ right−102，即眼睛按钮左缘 −6）；
+  - (3) 悬停眼睛：24×24 框内 `#F2F4F7` >200 px、外扩 2 px 的环内无新增（底只落在 24×24 内）、四角像素未被填充（圆角 4）、上边中部被填充、图标仍 `#475467`；链接与靶心框无填充；存 `workbook_header_eye_hover.png`；
+  - (4) 悬停链接：链接框 `#F2F4F7` >200 px、眼睛框填充消失；存 `workbook_header_link_hover.png`；悬停靶心：靶心框 `#F2F4F7` >200 px、不外扩、链接框填充消失；存 `workbook_header_target_hover.png`；
+  - (5) `state.source_linked = true`（已链接）：链接按钮框 `#EAF2FF` >200 px、框内无 `#F2F4F7`、图标 `#175CD3` >5 px；眼睛框无 `#EAF2FF`；存 `workbook_header_link_checked.png`；悬停已选中链接按钮 → 仍 `#EAF2FF` 且无 `#F2F4F7`（选中底色胜过悬停，对应 QSS 规则顺序）；此时悬停眼睛 → 眼睛框 `#F2F4F7` >200 px、链接仍 `#EAF2FF`；取消链接 → 链接框无 `#EAF2FF`、无填充（指针在眼睛上）；
+  - (6) 日志标题栏三枚图标按钮：静止时框内无 `#F2F4F7`、各 >5 px `#667085` 图标像素；悬停搜索 → 24×24 框内 `#F2F4F7` >200 px、环比框内计数相等（不外扩）、圆角 5 使左上角像素未填充、复制/清空框无填充；存 `log_icon_search_hover.png`；悬停复制 → 复制框 >200 px、搜索框填充消失；存 `log_icon_copy_hover.png`；悬停清空 → 清空框 >200 px、复制框填充消失。
+
+### 验证
+
+- `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 workbook_and_log_header_quiet_buttons` → rc=0、**1 passed**；`cargo test --workspace --offline` → rc=0、**299 passed**（app bin 101 = 100 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）。
+- 目视（放大 4× 裁剪）：悬停眼睛/链接/靶心时 24×24 圆角浅灰底（`#F2F4F7`）只包住对应图标；已链接时链接按钮为浅蓝底（`#EAF2FF`）+ 蓝色图标，与参考图 `docs/rust-ref/main_demo_excel.png` 的三枚图标排列（进度「1 / 318」、眼睛、链接、靶心；中心距 30 px）一致；日志搜索/复制图标悬停为 24×24 圆角 5 浅灰底。
+- 参考图对照（像素列簇）：参考 Python 截图三枚图标中心在 x≈679.5 / 709.5 / 739.5（间距 30，末枚中心 = 面板右缘 − 24）；Rust 改为 24+6 px 布局后三枚中心为 `wb.right()−84` / `−54` / `−24`，与参考的相对关系一致（Rust 面板右缘本身比参考窄约 2 px，属既有布局近似）。
+- **文档快照同步**：本段的标题栏改动会出现在所有主窗口截图里（旧 `docs/rust-verify/ui/main_*.png` 仍显示 4 枚图标）。已用本轮全量测试重新生成的离屏图更新 `docs/rust-verify/ui/` 的 8 张主窗口图（`main_demo_excel_selected.png`、`main_demo_excel_grid.png`、`main_readonly.png`、`main_small_1120x720.png`、`main_hidpi_125.png`、`main_hidpi_150.png`、`main_empty_demo.png`、`main_disconnected.png`）、`workbook_linked_header.png`（已链接态的选中底），并新增 6 张悬停/选中快照（`workbook_header_eye_hover.png`、`workbook_header_link_hover.png`、`workbook_header_target_hover.png`、`workbook_header_link_checked.png`、`log_icon_search_hover.png`、`log_icon_copy_hover.png`）。其余 50 余张含主窗口背景的旧快照（对话框、提示条、状态条等）未在本段重拷——它们与当前离屏输出本就存在本段之前累积的漂移（例如 `dialog_settings.png` 仅 52 px 差异在主窗背景右下角），全量重同步另做。
+
+### 已知差异与限制（P5c 第七十三段）
+
+1. `Icon::Link` 字形是小横链节（“-o-o-”横排），Python 参考图里的 `link` 图标是斜向的链环；这是既有自绘图标的形状近似，本段未重画图标（只改颜色/底色/位置）。
+2. Rust 面板右缘比参考窄约 2 px（既有左右列布局近似），三枚按钮与进度标签均按 Rust 自己的 `rect.right()` 定位，所以相对面板的间距与参考一致、绝对 x 差 1–2 px。
+3. 已链接的选中底色用 `source_linked` 状态直接绘制（轮到下一帧即生效，与 Python `_update_link_button` 同步 `setChecked` 等价）；未链接时「链接 Excel」的 tooltip/动作仍走既有实现；悬停 tooltip 气泡本身未做像素断言（只断言底色/字形）。
+4. 日志搜索按钮：Python 打开搜索时隐藏图标、把 220×26 的字段浮在其下方；Rust 仍在此前实现上保留图标并用强调色/`ACCENT_SOFT` 表示打开（本段把它也改为 24×24 圆角 5，未改「保留图标」这一差异）。日志图标尺寸仍为 16 px 渲染（Python iconSize 15×15）。
+5. 其他自绘控件的悬停/按下/禁用态（工具栏按钮、日志筛选 chip、公式提示按钮等）仍未纳入悬停态像素矩阵；仅离屏 wgpu + kittest；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。

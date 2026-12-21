@@ -2306,13 +2306,23 @@ impl MainView {
         let progress = format!("{selected_no} / {total}");
         let pf = theme::regular(12.0);
         let pw = widgets::text_width(ui, &progress, &pf);
-        let icons = [Icon::Eye, Icon::Link, Icon::Target, Icon::Gear];
-        let mut ix = rect.right() - 18.0 - icons.len() as f32 * 25.0;
+        // main_window._quiet_tool + SectionHeader.trailing: three 24×24 quiet QToolButtons — 显示列 (eye),
+        // 链接 Excel (link, checkable), 定位当前工况 (target) — 6 px apart with the last one 12 px inside the
+        // panel (sectionPanel margins 12/10/12/10); icons 16×16. QSS: :hover background #F2F4F7 radius 4;
+        // :checked (link while _source_linked) background #EAF2FF radius 4 and icon #175CD3 (else #475467).
+        // (No fourth button: the condition header has exactly column_btn, link_btn, locate_btn.)
+        let icons = [Icon::Eye, Icon::Link, Icon::Target];
+        let btn = 24.0_f32;
+        let gap = 6.0_f32;
+        let last_right = rect.right() - 12.0;
+        let mut ix = last_right - icons.len() as f32 * btn - (icons.len() as f32 - 1.0) * gap; // eye box left
         for (i, ic) in icons.iter().enumerate() {
-            let r = Rect::from_min_size(pos2(ix + i as f32 * 25.0, cy - 8.0), vec2(16.0, 16.0));
-            let resp = ui.interact(r.expand(4.0), ui.id().with(("wbic", i)), Sense::click());
-            if resp.hovered() { widgets::rounded(&p, r.expand(5.0), 6, MUTED_BG, None); }
+            let br = Rect::from_min_size(pos2(ix + i as f32 * (btn + gap), cy - btn / 2.0), vec2(btn, btn));
+            let r = Rect::from_center_size(br.center(), vec2(16.0, 16.0));
+            let resp = ui.interact(br, ui.id().with(("wbic", i)), Sense::click());
             let linked = self.state.source_linked;
+            if i == 1 && linked { widgets::rounded(&p, br, 4, Color32::from_rgb(0xEA, 0xF2, 0xFF), None); }
+            else if resp.hovered() { widgets::rounded(&p, br, 4, MUTED_BG, None); }
             let icon_color = if i == 1 { if linked { Color32::from_rgb(0x17, 0x5C, 0xD3) } else { Color32::from_rgb(0x47, 0x54, 0x67) } } else { MUTED_TEXT };
             widgets::icon(&p, r, *ic, icon_color, 1.5);
             if i == 0 {
@@ -2332,7 +2342,8 @@ impl MainView {
                 if resp.clicked() { actions.push(Action::LocateCurrent); }
             }
         }
-        widgets::text(&p, pos2(ix - 12.0, cy), Align2::RIGHT_CENTER, &progress, pf, MUTED);
+        // the progress label shares the trailing row (SectionHeader.trailing spacing 6): right edge 6 px left of the eye button
+        widgets::text(&p, pos2(ix - 6.0, cy), Align2::RIGHT_CENTER, &progress, pf, MUTED);
 
         let body = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 50.0), pos2(rect.right() - 8.0, rect.bottom() - 10.0));
         let bp = ui.painter_at(body);
@@ -2792,10 +2803,15 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         for (i, (ic, act)) in icons.iter().enumerate() {
             let shift = if i < 2 { icon_shift } else { 0.0 };
             let r = Rect::from_min_size(pos2(rect.right() - 18.0 - 26.0 * (3 - i) as f32 + 4.0 - shift, cy - 8.0), vec2(16.0, 16.0));
-            let resp = ui.interact(r.expand(4.0), ui.id().with(("lgic", i)), Sense::click());
-            if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); widgets::rounded(&p, r.expand(5.0), 6, MUTED_BG, None); }
-            if i == 0 && self.state.log_search_open { widgets::rounded(&p, r.expand(5.0), 6, ACCENT_SOFT, None); }
-            widgets::icon(&p, r, *ic, if i == 0 && self.state.log_search_open { ACCENT } else { MUTED_TEXT }, 1.5);
+            // log_panel._icon_button + ICON_QSS: a 24×24 QToolButton, radius 5, :hover background #F2F4F7,
+            // icon #667085 (16 px in a 15 px icon box). Rust keeps the search glyph visible while the search
+            // field is open (accent tint) instead of hiding the button like Qt.
+            let bx = r.expand(4.0);
+            let resp = ui.interact(bx, ui.id().with(("lgic", i)), Sense::click());
+            let search_open = i == 0 && self.state.log_search_open;
+            if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); widgets::rounded(&p, bx, 5, MUTED_BG, None); }
+            if search_open { widgets::rounded(&p, bx, 5, ACCENT_SOFT, None); }
+            widgets::icon(&p, r, *ic, if search_open { ACCENT } else { Color32::from_rgb(0x66, 0x70, 0x85) }, 1.5);
             if resp.clicked() { actions.push(act.clone()); }
         }
         if show_latest {

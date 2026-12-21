@@ -4451,3 +4451,166 @@ fn source_pick_is_cancelled_when_cards_rebuild_like_python() {
     assert!(h1.state().source_pick.is_none());
     assert_eq!(h1.state().state.cfg.excel.mappings.iter().find(|m| m.device_id == "ch4_main").map(|m| m.column.clone()).unwrap_or_default(), "G");
 }
+
+#[test]
+fn workbook_and_log_header_quiet_buttons_hover_like_python() {
+    // main_window._quiet_tool + SectionHeader.trailing (condition header): exactly three 24×24 quiet buttons
+    // — 显示列 (eye), 链接 Excel (link, checkable), 定位当前工况 (target) — 6 px apart, the last one 12 px
+    // inside the panel; :hover background #F2F4F7 radius 4; :checked (linked) background #EAF2FF radius 4
+    // (wins over hover) with the icon #175CD3 instead of #475467; the progress label sits 6 px left of the eye.
+    // log_panel._icon_button + ICON_QSS: search/copy/clear are 24×24 buttons, radius 5, :hover #F2F4F7, icon #667085.
+    use egui_kittest::Harness;
+    use crate::ui::state::ViewMode;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-quiet-hover-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.poll_now();
+    state.config_path_override = Some(dir.join("config.json"));
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.freeze_poll = true;
+    state.view_mode = ViewMode::List;
+    let mut v = MainView::new(state);
+    v.card_rings.set_instant(true);
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h1.step(); h1.step();
+    let count_in = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let white = [255u8, 255, 255];
+    let muted_bg = [0xF2u8, 0xF4, 0xF7];
+    let checked_bg = [0xEAu8, 0xF2, 0xFF];
+    let icon_grey = [0x47u8, 0x54, 0x67];
+    let link_blue = [0x17u8, 0x5C, 0xD3];
+    let log_icon_grey = [0x66u8, 0x70, 0x85];
+    let box24 = |c: egui::Pos2| egui::Rect::from_center_size(c, egui::vec2(24.0, 24.0));
+    let img0 = h1.render().expect("wgpu render baseline");
+    let wb = h1.state().last_layout.workbook;
+    let logs = h1.state().last_layout.logs;
+    let cy = wb.top() + 26.0;
+    let eye_c = egui::pos2(wb.right() - 84.0, cy);
+    let link_c = egui::pos2(wb.right() - 54.0, cy);
+    let tgt_c = egui::pos2(wb.right() - 24.0, cy);
+    assert!(box24(tgt_c).right() <= wb.right() - 11.9, "the target button ends 12 px inside the panel");
+
+    // (1) baseline: three glyph clusters right of the progress label, no hover fill, ink #475467
+    for (name, c) in [("eye", eye_c), ("link", link_c), ("target", tgt_c)] {
+        assert_eq!(count_in(&img0, box24(c), muted_bg), 0, "{name}: no hover fill at rest");
+        assert_eq!(count_in(&img0, box24(c), checked_bg), 0, "{name}: no checked fill at rest");
+        assert!(count_in(&img0, box24(c), icon_grey) > 5, "{name}: glyph drawn in #475467 ({} px)", count_in(&img0, box24(c), icon_grey));
+    }
+    let band = (cy - 11.0) as u32..=(cy + 11.0) as u32;
+    let clusters = |img: &image::RgbaImage, x0: u32, x1: u32| -> Vec<(u32, u32)> {
+        let mut out: Vec<(u32, u32)> = Vec::new();
+        let mut cur: Option<(u32, u32)> = None;
+        for x in x0..x1 {
+            let dark = band.clone().any(|y| { let p = img.get_pixel(x, y); !(p[0] == white[0] && p[1] == white[1] && p[2] == white[2]) });
+            if dark { cur = Some(match cur { Some((a, _)) => (a, x), None => (x, x) }); } else if let Some(c) = cur.take() { out.push(c); }
+        }
+        if let Some(c) = cur { out.push(c); }
+        out
+    };
+    let glyphs = clusters(&img0, (wb.right() - 100.0) as u32, (wb.right() - 12.0) as u32);
+    assert_eq!(glyphs.len(), 3, "exactly three quiet buttons (eye, link, target) — no fourth gear icon: {glyphs:?}");
+    for (k, (c, center)) in glyphs.iter().zip([eye_c, link_c, tgt_c].iter()).enumerate() {
+        let mid = (c.0 + c.1) as f32 / 2.0;
+        assert!((mid - center.x).abs() <= 3.0, "glyph cluster #{k} centred on its 24 px button (mid {mid}, button centre {})", center.x);
+        assert!((c.1 - c.0) >= 9 && (c.1 - c.0) <= 18, "glyph cluster #{k} is a 16 px icon ({c:?})");
+    }
+    assert!(glyphs[2].1 as f32 >= wb.right() - 19.0, "the rightmost glyph sits in the target button, nothing right of it ({:?})", glyphs[2]);
+
+    // (2) progress label: right edge 6 px left of the eye button box (right − 102)
+    let mut pmax = 0i32;
+    for x in (wb.right() as i32 - 150)..(wb.right() as i32 - 100) {
+        if ((cy - 8.0) as u32..=(cy + 8.0) as u32).any(|y| { let p = img0.get_pixel(x as u32, y); !(p[0] == 255 && p[1] == 255 && p[2] == 255) }) { pmax = x; }
+    }
+    assert!(pmax >= wb.right() as i32 - 107 && pmax <= wb.right() as i32 - 100, "progress count ends at right−102 (rightmost ink px at right−{})", wb.right() as i32 - pmax);
+
+    // (3) hovering the eye button fills its 24×24 radius-4 box with #F2F4F7; the neighbours stay clear
+    h1.event(egui::Event::PointerMoved(eye_c)); h1.step(); h1.step();
+    let img1 = h1.render().expect("wgpu render eye hover");
+    let n = count_in(&img1, box24(eye_c), muted_bg);
+    assert!(n > 200, "eye hover fill #F2F4F7 ({n} px in the 24×24 box)");
+    assert_eq!(count_in(&img1, box24(eye_c).expand(2.0), muted_bg), n, "the hover fill stays inside the 24×24 button (no ring outside)");
+    assert_eq!(count_in(&img1, box24(link_c), muted_bg), 0, "link button not filled while the eye is hovered");
+    assert_eq!(count_in(&img1, box24(tgt_c), muted_bg), 0, "target button not filled while the eye is hovered");
+    assert!(count_in(&img1, box24(eye_c), icon_grey) > 5, "glyph keeps #475467 on hover");
+    let corner = img1.get_pixel(box24(eye_c).left() as u32, box24(eye_c).top() as u32);
+    assert!(!(corner[0] == muted_bg[0] && corner[1] == muted_bg[1] && corner[2] == muted_bg[2]), "radius 4: the square corner pixel stays unfilled ({corner:?})");
+    let topmid = img1.get_pixel((box24(eye_c).left() as u32) + 8, box24(eye_c).top() as u32);
+    assert!(topmid[0] == muted_bg[0] && topmid[1] == muted_bg[1] && topmid[2] == muted_bg[2], "the top edge away from the corners is filled ({topmid:?})");
+    img1.save(out_dir().join("workbook_header_eye_hover.png")).expect("save png");
+
+    // (4) link hover, then target hover
+    h1.event(egui::Event::PointerMoved(link_c)); h1.step(); h1.step();
+    let img2 = h1.render().expect("wgpu render link hover");
+    assert!(count_in(&img2, box24(link_c), muted_bg) > 200, "link hover fill #F2F4F7");
+    assert_eq!(count_in(&img2, box24(eye_c), muted_bg), 0, "eye fill cleared when the pointer moves to the link");
+    img2.save(out_dir().join("workbook_header_link_hover.png")).expect("save png");
+    h1.event(egui::Event::PointerMoved(tgt_c)); h1.step(); h1.step();
+    let img3 = h1.render().expect("wgpu render target hover");
+    assert!(count_in(&img3, box24(tgt_c), muted_bg) > 200, "target hover fill #F2F4F7");
+    assert_eq!(count_in(&img3, box24(link_c), muted_bg), 0, "link fill cleared when the pointer moves to the target");
+    assert_eq!(count_in(&img3, box24(tgt_c).expand(2.0), muted_bg), count_in(&img3, box24(tgt_c), muted_bg), "target hover fill stays inside the 24×24 button");
+    img3.save(out_dir().join("workbook_header_target_hover.png")).expect("save png");
+
+    // (5) linked → the link button is checked: #EAF2FF fill + #175CD3 icon at rest, filled even while hovered
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step();
+    h1.state_mut().state.source_linked = true; h1.step(); h1.step();
+    let img4 = h1.render().expect("wgpu render link checked");
+    assert!(count_in(&img4, box24(link_c), checked_bg) > 200, "checked link button has the #EAF2FF fill ({} px)", count_in(&img4, box24(link_c), checked_bg));
+    assert_eq!(count_in(&img4, box24(link_c), muted_bg), 0, "checked fill is #EAF2FF not #F2F4F7");
+    assert!(count_in(&img4, box24(link_c), link_blue) > 5, "linked icon turns #175CD3");
+    assert_eq!(count_in(&img4, box24(eye_c), checked_bg), 0, "only the link button is checked");
+    img4.save(out_dir().join("workbook_header_link_checked.png")).expect("save png");
+    h1.event(egui::Event::PointerMoved(link_c)); h1.step(); h1.step();
+    let img5 = h1.render().expect("wgpu render checked link hover");
+    assert!(count_in(&img5, box24(link_c), checked_bg) > 200, "checked fill stays #EAF2FF while hovered (QSS :checked comes after :hover)");
+    assert_eq!(count_in(&img5, box24(link_c), muted_bg), 0, "no #F2F4F7 over the checked button");
+    h1.event(egui::Event::PointerMoved(eye_c)); h1.step(); h1.step();
+    let img6 = h1.render().expect("wgpu render eye hover while linked");
+    assert!(count_in(&img6, box24(eye_c), muted_bg) > 200, "eye still hovers normally while the link is checked");
+    assert!(count_in(&img6, box24(link_c), checked_bg) > 200, "the checked link keeps its fill");
+    h1.state_mut().state.source_linked = false; h1.step(); h1.step();
+    let img7 = h1.render().expect("wgpu render link unchecked");
+    assert_eq!(count_in(&img7, box24(link_c), checked_bg), 0, "unlinked: checked fill gone");
+    assert_eq!(count_in(&img7, box24(link_c), muted_bg), 0, "unlinked: no fill on the link; the pointer is on the eye");
+    assert!(count_in(&img7, box24(eye_c), muted_bg) > 200, "eye stays hovered after unlinking");
+
+    // (6) log panel header icon buttons: 24×24, radius 5, hover #F2F4F7, icon #667085
+    let lcy = logs.top() + 24.0;
+    let search_c = egui::pos2(logs.right() - 84.0, lcy);
+    let copy_c = egui::pos2(logs.right() - 58.0, lcy);
+    let clear_c = egui::pos2(logs.right() - 32.0, lcy);
+    for (name, c) in [("search", search_c), ("copy", copy_c), ("clear", clear_c)] {
+        assert_eq!(count_in(&img0, box24(c), muted_bg), 0, "log {name}: no hover fill at rest");
+        assert!(count_in(&img0, box24(c), log_icon_grey) > 5, "log {name}: glyph drawn in #667085 ({} px)", count_in(&img0, box24(c), log_icon_grey));
+    }
+    h1.event(egui::Event::PointerMoved(search_c)); h1.step(); h1.step();
+    let img8 = h1.render().expect("wgpu render log search hover");
+    let n = count_in(&img8, box24(search_c), muted_bg);
+    assert!(n > 200, "log search hover fill #F2F4F7 on its 24×24 box ({n} px)");
+    assert_eq!(count_in(&img8, box24(search_c).expand(2.0), muted_bg), n, "log search hover fill stays inside the 24×24 button");
+    assert_eq!(count_in(&img8, box24(copy_c), muted_bg), 0, "copy not filled while search is hovered");
+    assert_eq!(count_in(&img8, box24(clear_c), muted_bg), 0, "clear not filled while search is hovered");
+    let corner = img8.get_pixel(box24(search_c).left() as u32, box24(search_c).top() as u32);
+    assert!(!(corner[0] == muted_bg[0] && corner[1] == muted_bg[1] && corner[2] == muted_bg[2]), "log button radius 5: corner pixel unfilled ({corner:?})");
+    img8.save(out_dir().join("log_icon_search_hover.png")).expect("save png");
+    h1.event(egui::Event::PointerMoved(copy_c)); h1.step(); h1.step();
+    let img9 = h1.render().expect("wgpu render log copy hover");
+    assert!(count_in(&img9, box24(copy_c), muted_bg) > 200, "log copy hover fill #F2F4F7");
+    assert_eq!(count_in(&img9, box24(search_c), muted_bg), 0, "search fill cleared when the pointer moves to copy");
+    img9.save(out_dir().join("log_icon_copy_hover.png")).expect("save png");
+    h1.event(egui::Event::PointerMoved(clear_c)); h1.step(); h1.step();
+    let img10 = h1.render().expect("wgpu render log clear hover");
+    assert!(count_in(&img10, box24(clear_c), muted_bg) > 200, "log clear hover fill #F2F4F7");
+    assert_eq!(count_in(&img10, box24(copy_c), muted_bg), 0, "copy fill cleared when the pointer moves to clear");
+}
