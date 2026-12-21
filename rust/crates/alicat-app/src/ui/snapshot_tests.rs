@@ -4614,3 +4614,333 @@ fn workbook_and_log_header_quiet_buttons_hover_like_python() {
     assert!(count_in(&img10, box24(clear_c), muted_bg) > 200, "log clear hover fill #F2F4F7");
     assert_eq!(count_in(&img10, box24(copy_c), muted_bg), 0, "copy fill cleared when the pointer moves to clear");
 }
+
+#[test]
+fn card_drag_grip_reorders_and_persists_ui_card_order_like_python() {
+    // device_card.DragHandle (drag_handle.py: 18×18 six-dot grip, #C6CDD8 / hover #98A2B3, tooltip 拖动排序)
+    // + card_board.py in-place reorder (follow the pointer, candidate slot held 90 ms, order written on drop)
+    // + main_window._rebuild_cards / _on_card_order_changed (cfg.ui_card_order decides the order; persisted).
+    use egui_kittest::Harness;
+    use crate::ui::state::ViewMode;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-carddrag-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.poll_now();
+    state.config_path_override = Some(dir.join("config.json"));
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.freeze_poll = true;
+    state.view_mode = ViewMode::List;
+    let mut v = MainView::new(state);
+    v.card_rings.set_instant(true);
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h1.step(); h1.step();
+    let count_in = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let rest_dot = [0xC6u8, 0xCD, 0xD8];
+    let hover_dot = [0x98u8, 0xA2, 0xB3];
+    let old_square = [0xC3u8, 0xCC, 0xD8];
+    let order_ids = |st: &MainView| -> Vec<String> { st.last_card_rects.iter().map(|(id, _)| id.clone()).collect() };
+    let rect_of = |st: &MainView, id: &str| -> egui::Rect { st.last_card_rects.iter().find(|(d, _)| d == id).map(|(_, r)| *r).expect("card rect") };
+    let grip_of = |st: &MainView, id: &str| -> egui::Rect { st.last_drag_handle_rects.iter().find(|(d, _)| d == id).map(|(_, r)| *r).expect("grip rect") };
+    let press = |h: &mut Harness<MainView>, pos: egui::Pos2, on: bool| {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: on, modifiers: Default::default() }); h.step();
+    };
+    let base = vec!["ch4_main".to_string(), "c2h4_500".into(), "n2_250".into(), "ch4_coflow".into()];
+
+    // (1) baseline: four grips in card order, 18×18, right margin 11 px, centred on the header glyph line;
+    //     rest dots #C6CDD8; the old static 2×2 #C3CCD8 squares are gone
+    assert_eq!(order_ids(h1.state()), base);
+    assert_eq!(h1.state().last_drag_handle_rects.len(), 4, "one grip per card");
+    for (id, cr) in h1.state().last_card_rects.clone() {
+        let g = grip_of(h1.state(), &id);
+        assert!((g.width() - 18.0).abs() < 0.01 && (g.height() - 18.0).abs() < 0.01, "grip is 18×18: {g:?}");
+        assert!((g.right() - (cr.right() - 11.0)).abs() < 0.01, "{id}: list right margin 11 px (grip {g:?} card {cr:?})");
+        assert!((g.center().y - (cr.top() + 28.0)).abs() < 0.01, "{id}: centred on the header glyph line");
+    }
+    let img0 = h1.render().expect("wgpu render baseline");
+    let g0 = grip_of(h1.state(), "ch4_main");
+    let rest_n = count_in(&img0, g0, rest_dot);
+    assert!(rest_n >= 3, "rest dots are drawn in #C6CDD8 ({rest_n} solid px in the 18×18 grip; the rest of each 1.15 px-radius dot is antialiased)");
+    assert_eq!(count_in(&img0, g0, hover_dot), 0, "no hover-coloured dots at rest");
+    assert_eq!(count_in(&img0, g0, old_square), 0, "the old 2×2 square stand-in glyph is gone");
+    // six dots: 3 rows × 2 columns. Ink = any pixel clearly darker than the white card; cluster the ink
+    // rows and columns inside the 18×18 grip and check the dot centres at (6|11, 5|9.5|14) from the origin.
+    let ink = |img: &image::RgbaImage, r: egui::Rect| -> Vec<(u32, u32)> {
+        let mut pts = Vec::new();
+        for y in r.top().floor() as u32..r.bottom().ceil() as u32 { for x in r.left().floor() as u32..r.right().ceil() as u32 {
+            let p = img.get_pixel(x, y); if p[0] < 243 || p[1] < 243 || p[2] < 243 { pts.push((x, y)); }
+        } }
+        pts
+    };
+    let clusters = |mut vals: Vec<u32>| -> Vec<(u32, u32)> {
+        vals.sort(); vals.dedup();
+        let mut out: Vec<(u32, u32)> = Vec::new();
+        for v in vals { match out.last_mut() { Some((_, b)) if v <= *b + 1 => *b = v, _ => out.push((v, v)) } }
+        out
+    };
+    let pts = ink(&img0, g0);
+    let rows = clusters(pts.iter().map(|p| p.1).collect());
+    let cols = clusters(pts.iter().map(|p| p.0).collect());
+    assert_eq!(rows.len(), 3, "three dot rows inside the grip: {rows:?}");
+    assert_eq!(cols.len(), 2, "two dot columns inside the grip: {cols:?}");
+    for (k, (a, b)) in rows.iter().enumerate() {
+        let want = g0.top() + 5.0 + k as f32 * 4.5;
+        let mid = (*a as f32 + *b as f32 + 1.0) / 2.0;
+        assert!((mid - want).abs() <= 0.8, "dot row {k} centred at y={want}: ink rows {a}..={b} (mid {mid})");
+        assert!(*b - *a <= 4, "dot row {k} is a dotted row, not a bar ({a}..={b})");
+    }
+    for (k, (a, b)) in cols.iter().enumerate() {
+        let want = g0.left() + 6.0 + k as f32 * 5.0;
+        let mid = (*a as f32 + *b as f32 + 1.0) / 2.0;
+        assert!((mid - want).abs() <= 0.8, "dot column {k} centred at x={want}: ink cols {a}..={b} (mid {mid})");
+        assert!(*b - *a <= 4, "dot column {k} is a dotted column ({a}..={b})");
+    }
+    // 6 dots of radius 1.15 px over pixels: ~4.7 touched pixels each (measured 28 px in total, far from 6 squares)
+    assert!(pts.len() >= 18 && pts.len() <= 54, "ink pixels form six small dots ({} px in total)", pts.len());
+
+    // (2) hover: the grip turns #98A2B3; the other three stay at rest. The pointer hovers the grip near its
+    //     lower-left corner: kittest paints the mouse arrow from the pointer down-right, which would cover the
+    //     dots when hovering their centre (evidence snapshot card_drag_grip_hover.png shows that arrow).
+    h1.event(egui::Event::PointerMoved(egui::pos2(g0.left() + 3.5, g0.bottom() - 1.0))); h1.step(); h1.step();
+    let img1 = h1.render().expect("wgpu render hover");
+    img1.save(out_dir().join("card_drag_grip_hover.png")).expect("save png");
+    // hover recolours the dots from #C6CDD8 (max channel 216) to #98A2B3 (max channel 179): count core pixels
+    // whose every channel is below 195 — none at rest, the dot cores on hover (antialiased rims blend to white).
+    let dark = |img: &image::RgbaImage, r: egui::Rect| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as u32..r.bottom().ceil() as u32 { for x in r.left().floor() as u32..r.right().ceil() as u32 {
+            let p = img.get_pixel(x, y); if p[0] < 195 && p[1] < 195 && p[2] < 195 { n += 1; }
+        } }
+        n
+    };
+    assert_eq!(dark(&img0, g0), 0, "at rest no grip pixel is darker than #C6CDD8 (max channel 216)");
+    let hov_n = count_in(&img1, g0, hover_dot);
+    let hov_dark = dark(&img1, g0);
+    assert!(hov_dark >= 8, "hovered grip dots darken to #98A2B3 ({hov_dark} core px; {hov_n} exact-colour px)");
+    assert_eq!(count_in(&img1, g0, rest_dot), 0, "hover switches all six dots");
+    // the darker dots produce a wider antialiased fringe (so the <243 ink mask merges rows on hover): cluster only
+    // the dot cores (every channel below 200) — still three dotted rows × two dotted columns at the same centres.
+    let dot_band = egui::Rect::from_min_size(g0.min, egui::vec2(18.0, 16.0)); // rows above the pointer arrow tip
+    let pts1: Vec<(u32, u32)> = {
+        let mut v = Vec::new();
+        for y in dot_band.top().floor() as u32..dot_band.bottom().ceil() as u32 { for x in dot_band.left().floor() as u32..dot_band.right().ceil() as u32 {
+            let p = img1.get_pixel(x, y); if p[0] < 200 && p[1] < 200 && p[2] < 200 { v.push((x, y)); }
+        } }
+        v
+    };
+    assert!(pts1.len() >= 8, "the six hovered dots leave dark cores ({}) px", pts1.len());
+    let rows1 = clusters(pts1.iter().map(|p| p.1).collect());
+    let cols1 = clusters(pts1.iter().map(|p| p.0).collect());
+    assert_eq!(rows1.len(), 3, "hover keeps three separate dot rows: {rows1:?}");
+    assert_eq!(cols1.len(), 2, "hover keeps two separate dot columns: {cols1:?}");
+    for (k, (a, b)) in rows1.iter().enumerate() {
+        let mid = (*a as f32 + *b as f32 + 1.0) / 2.0;
+        assert!((mid - (g0.top() + 5.0 + k as f32 * 4.5)).abs() <= 0.8, "hovered dot row {k} stays centred ({a}..={b}, mid {mid})");
+    }
+    for (k, (a, b)) in cols1.iter().enumerate() {
+        let mid = (*a as f32 + *b as f32 + 1.0) / 2.0;
+        assert!((mid - (g0.left() + 6.0 + k as f32 * 5.0)).abs() <= 0.8, "hovered dot column {k} stays centred ({a}..={b}, mid {mid})");
+    }
+    for other in ["c2h4_500", "n2_250", "ch4_coflow"] {
+        let go = grip_of(h1.state(), other);
+        assert!(count_in(&img1, go, rest_dot) >= 3, "{other}: grip stays #C6CDD8 while another is hovered");
+        assert_eq!(dark(&img1, go), 0, "{other}: not darkened");
+    }
+    img1.save(out_dir().join("card_drag_grip_hover.png")).expect("save png");
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step();
+
+    // (3) cfg.ui_card_order decides the order: listed ids first (unknown ones ignored), then the rest
+    h1.state_mut().state.cfg.ui_card_order = vec!["ghost".into(), "n2_250".into(), "ch4_coflow".into()];
+    h1.step(); h1.step();
+    let saved_order = vec!["n2_250".to_string(), "ch4_coflow".into(), "ch4_main".into(), "c2h4_500".into()];
+    assert_eq!(order_ids(h1.state()), saved_order, "cards follow ui_card_order, missing ids are skipped, unlisted devices keep config order");
+    assert_eq!(h1.state().card_display_order(), saved_order);
+    let n2_top = rect_of(h1.state(), "n2_250").top();
+    assert!((grip_of(h1.state(), "n2_250").center().y - (n2_top + 28.0)).abs() < 0.01, "the grip travels with its card");
+    // grid view keeps the same order; grip right margin 9 px, header glyph line top+26
+    h1.state_mut().state.view_mode = ViewMode::Grid; h1.step(); h1.step();
+    assert_eq!(order_ids(h1.state()), saved_order);
+    for (id, cr) in h1.state().last_card_rects.clone() {
+        let g = grip_of(h1.state(), &id);
+        assert!((g.width() - 18.0).abs() < 0.01 && (g.height() - 18.0).abs() < 0.01);
+        assert!((g.right() - (cr.right() - 9.0)).abs() < 0.01, "{id}: grid right margin 9 px");
+        assert!((g.center().y - (cr.top() + 26.0)).abs() < 0.01, "{id}: grid header glyph line");
+    }
+    h1.state_mut().state.view_mode = ViewMode::List;
+    h1.state_mut().state.cfg.ui_card_order.clear();
+    h1.step(); h1.step();
+    assert_eq!(order_ids(h1.state()), base);
+
+    // (4) list drag: press ch4_main's grip, move 10 px down → the dragged card follows the pointer;
+    //     move onto the third card's slot → candidate held; nothing changes before 90 ms; after it the
+    //     board order changes in place, cfg is only written on drop (demo: not persisted to disk)
+    let g = grip_of(h1.state(), "ch4_main");
+    let cards = h1.state().last_card_rects.clone();
+    h1.event(egui::Event::PointerMoved(g.center())); h1.step(); h1.step();
+    press(&mut h1, g.center(), true);
+    let p1 = egui::pos2(g.center().x, g.center().y + 10.0);
+    h1.event(egui::Event::PointerMoved(p1)); h1.step(); h1.step();
+    let d = h1.state().card_drag.clone().expect("drag started after the pointer moved past the threshold");
+    assert_eq!(d.device_id, "ch4_main");
+    assert_eq!(d.original, base);
+    assert_eq!(d.order, base, "no reorder before a candidate is held");
+    let follow_grip = grip_of(h1.state(), "ch4_main");
+    assert!((follow_grip.center().y - (g.center().y + 10.0)).abs() < 1.6, "the dragged card follows the pointer: grip centre {} vs pointer {}", follow_grip.center().y, g.center().y + 10.0);
+    // the raised card keeps its ring at 1.0 while dragging (set_drag_active(True))
+    let ring_now = h1.state().card_rings.value("ch4_main", std::time::Instant::now());
+    assert!(ring_now > 0.99, "dragged card ring stays fully lit ({ring_now})");
+    let img2 = h1.render().expect("wgpu render dragged card");
+    // the pointer (and its harness arrow) sits on the grip centre while dragging: check the first dot row above it
+    let first_row = egui::Rect::from_min_size(follow_grip.min + egui::vec2(3.0, 2.0), egui::vec2(13.0, 6.0));
+    assert!(dark(&img2, first_row) >= 2, "dragged grip is in the active #98A2B3 colour ({} dark px in the first dot row)", dark(&img2, first_row));
+    assert_eq!(count_in(&img2, follow_grip, rest_dot), 0, "dragged grip dots are not the rest colour");
+    img2.save(out_dir().join("card_drag_active_list.png")).expect("save png");
+    let p2 = cards[2].1.center(); // the third slot (n2_250) before the drag
+    h1.event(egui::Event::PointerMoved(p2)); h1.step();
+    let d = h1.state().card_drag.clone().unwrap();
+    assert_eq!(d.candidate, Some(2), "pointer over the third slot makes index 2 the candidate");
+    assert_eq!(d.order, base, "the candidate is not committed immediately");
+    h1.step();
+    assert_eq!(h1.state().card_drag.as_ref().unwrap().order, base, "still uncommitted before the 90 ms hold");
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    h1.step(); h1.step();
+    let after = vec!["c2h4_500".to_string(), "n2_250".into(), "ch4_main".into(), "ch4_coflow".into()];
+    let d = h1.state().card_drag.clone().unwrap();
+    assert_eq!(d.order, after, "after the 90 ms hold the slot commits: rest[..2] + dragged + rest[2..]");
+    assert!(d.candidate.is_none(), "candidate cleared after the commit");
+    assert!(d.follow.abs() < 0.01, "the follow offset snaps back to the layout slot after a commit");
+    assert!(h1.state().state.cfg.ui_card_order.is_empty(), "cfg.ui_card_order is written only when the drag ends");
+    h1.step();
+    assert_eq!(order_ids(h1.state()), after, "the board shows the new order in place");
+    let img3 = h1.render().expect("wgpu render committed order");
+    img3.save(out_dir().join("card_drag_committed_list.png")).expect("save png");
+    press(&mut h1, p2, false); h1.step(); h1.step();
+    assert!(h1.state().card_drag.is_none(), "release ends the drag");
+    assert_eq!(h1.state().state.cfg.ui_card_order, after, "a changed order is written to cfg.ui_card_order on drop");
+    assert!(!dir.join("config.json").exists(), "demo mode does not persist the preference (main_window._persist_config skips when demo)");
+    assert_eq!(order_ids(h1.state()), after);
+
+    // (5) hysteresis: 40 ms is not enough; moving to another slot drops the candidate; a drop that ends
+    //     where it began changes nothing (cfg keeps the previous order)
+    let g_c2 = grip_of(h1.state(), "c2h4_500");
+    let cards = h1.state().last_card_rects.clone();
+    h1.event(egui::Event::PointerMoved(g_c2.center())); h1.step(); h1.step();
+    press(&mut h1, g_c2.center(), true);
+    h1.event(egui::Event::PointerMoved(egui::pos2(g_c2.center().x, g_c2.center().y + 10.0))); h1.step(); h1.step();
+    assert_eq!(h1.state().card_drag.as_ref().map(|d| d.device_id.clone()), Some("c2h4_500".to_string()));
+    let q1 = cards[1].1.center();
+    h1.event(egui::Event::PointerMoved(q1)); h1.step();
+    assert_eq!(h1.state().card_drag.as_ref().unwrap().candidate, Some(1));
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    h1.event(egui::Event::PointerMoved(egui::pos2(q1.x + 3.0, q1.y + 2.0))); h1.step();
+    assert_eq!(h1.state().card_drag.as_ref().unwrap().order, after, "40 ms hold is below the 90 ms threshold: no commit");
+    assert_eq!(h1.state().card_drag.as_ref().unwrap().candidate, Some(1));
+    // wobble back to its own slot: the candidate is discarded, nothing commits
+    let own = cards[0].1.center();
+    h1.event(egui::Event::PointerMoved(own)); h1.step();
+    assert!(h1.state().card_drag.as_ref().unwrap().candidate.is_none(), "back over its own slot the candidate is cleared");
+    std::thread::sleep(std::time::Duration::from_millis(110));
+    h1.step(); h1.step();
+    assert_eq!(h1.state().card_drag.as_ref().unwrap().order, after, "no reorder happened");
+    press(&mut h1, own, false); h1.step(); h1.step();
+    assert!(h1.state().card_drag.is_none());
+    assert_eq!(h1.state().state.cfg.ui_card_order, after, "an unchanged drag leaves cfg.ui_card_order as it was");
+
+    // (6) grid drag: drop the last tile onto the first cell → it becomes the first card
+    h1.state_mut().state.view_mode = ViewMode::Grid; h1.step(); h1.step();
+    assert_eq!(order_ids(h1.state()), after);
+    let tiles = h1.state().last_card_rects.clone();
+    assert_eq!(tiles.len(), 4);
+    let g_last = grip_of(h1.state(), "ch4_coflow");
+    h1.event(egui::Event::PointerMoved(g_last.center())); h1.step(); h1.step();
+    press(&mut h1, g_last.center(), true);
+    h1.event(egui::Event::PointerMoved(egui::pos2(g_last.center().x, g_last.center().y + 10.0))); h1.step(); h1.step();
+    assert_eq!(h1.state().card_drag.as_ref().map(|d| d.device_id.clone()), Some("ch4_coflow".to_string()));
+    let first = tiles[0].1.center();
+    h1.event(egui::Event::PointerMoved(first)); h1.step();
+    assert_eq!(h1.state().card_drag.as_ref().unwrap().candidate, Some(0), "first grid cell is index 0");
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    h1.step(); h1.step();
+    let grid_after = vec!["ch4_coflow".to_string(), "c2h4_500".into(), "n2_250".into(), "ch4_main".into()];
+    assert_eq!(h1.state().card_drag.as_ref().unwrap().order, grid_after);
+    press(&mut h1, first, false); h1.step(); h1.step();
+    assert!(h1.state().card_drag.is_none());
+    assert_eq!(h1.state().state.cfg.ui_card_order, grid_after, "grid drag writes the reordered ids");
+    assert_eq!(order_ids(h1.state()), grid_after, "the grid shows the new order (two columns, row-major)");
+    let img4 = h1.render().expect("wgpu render reordered grid");
+    img4.save(out_dir().join("card_drag_grid_reordered.png")).expect("save png");
+    let _ = img4;
+
+    // (7) outside demo mode a changed order is persisted to the config file (_persist_config → save_config)
+    let cfg_path = dir.join("persist.json");
+    let mut st2 = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    st2.config_path_override = Some(cfg_path.clone());
+    assert!(st2.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    st2.view_mode = ViewMode::List;
+    let mut v2 = MainView::new(st2);
+    v2.card_rings.set_instant(true);
+    let mut h2: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v2);
+    h2.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h2.step(); h2.step();
+    assert!(!h2.state().state.demo);
+    assert_eq!(order_ids(h2.state()), base, "offline configured devices are listed in config order");
+    let g2 = grip_of(h2.state(), "ch4_main");
+    let t2 = h2.state().last_card_rects.clone();
+    h2.event(egui::Event::PointerMoved(g2.center())); h2.step(); h2.step();
+    let himg = h2.render().expect("h2 hover render");
+    press(&mut h2, g2.center(), true);
+    h2.event(egui::Event::PointerMoved(egui::pos2(g2.center().x, g2.center().y + 10.0))); h2.step(); h2.step();
+    assert_eq!(h2.state().card_drag.as_ref().map(|d| d.device_id.clone()), Some("ch4_main".to_string()), "drag works on offline cards too");
+    let tp = t2[2].1.center();
+    h2.event(egui::Event::PointerMoved(tp)); h2.step();
+    assert_eq!(h2.state().card_drag.as_ref().unwrap().candidate, Some(2));
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    h2.step(); h2.step();
+    press(&mut h2, tp, false); h2.step(); h2.step();
+    assert!(h2.state().card_drag.is_none());
+    assert_eq!(h2.state().state.cfg.ui_card_order, after);
+    assert!(cfg_path.exists(), "the reordered configuration is saved to disk outside demo mode");
+    let saved = alicat_core::config::load_config(Some(cfg_path.as_path())).expect("saved config loads");
+    assert_eq!(saved.ui_card_order, after, "ui_card_order round-trips through the saved config file");
+    assert!(saved.devices.iter().all(|d| d.enabled), "saving the order does not drop devices");
+
+    // (8) offline cards keep live header actions. This test found that the offline branch of the list card
+    //     returned early before the shared action tail, so gear / source / gas / grip input on offline cards
+    //     showed hover and press feedback but never acted (the old unexplained "non-demo harness card buttons
+    //     do not fire" observation); the branch now falls through to the tail like the Python card.
+    let c2 = rect_of(h2.state(), "c2h4_500");
+    let gear_c = egui::pos2(c2.right() - 68.0, c2.top() + 28.0); // settings_btn: 20×20 box centred on ic(right−75)
+    h2.event(egui::Event::PointerMoved(gear_c)); h2.step(); h2.step();
+    press(&mut h2, gear_c, true); press(&mut h2, gear_c, false); h2.step(); h2.step();
+    assert_eq!(h2.state().dialog, crate::ui::dialogs::Dialog::Device(1), "gear on an offline card opens that device's settings");
+    h2.state_mut().dialog = crate::ui::dialogs::Dialog::None; h2.step(); h2.step();
+    let c1 = rect_of(h2.state(), "ch4_main");
+    let src_c = egui::pos2(c1.right() - 49.0, c1.top() + 28.0); // source_btn: 20×20 box centred on ic(right−56)
+    h2.event(egui::Event::PointerMoved(src_c)); h2.step(); h2.step();
+    press(&mut h2, src_c, true); press(&mut h2, src_c, false); h2.step(); h2.step();
+    assert_eq!(h2.state().source_pick.as_deref(), Some("ch4_main"), "source button on an offline card starts the pick");
+    assert!(h2.state().spotlight_start.is_some(), "the pick spotlight starts too");
+    h2.state_mut().cancel_source_pick(); h2.step(); h2.step();
+    // and the grip drag still works after those interactions
+    let g3 = grip_of(h2.state(), "ch4_main");
+    let r3 = h2.state().last_card_rects.clone();
+    h2.event(egui::Event::PointerMoved(g3.center())); h2.step(); h2.step();
+    press(&mut h2, g3.center(), true);
+    h2.event(egui::Event::PointerMoved(egui::pos2(g3.center().x, g3.center().y + 10.0))); h2.step(); h2.step();
+    assert_eq!(h2.state().card_drag.as_ref().map(|d| d.device_id.clone()), Some("ch4_main".to_string()));
+    let back = r3[0].1.center();
+    h2.event(egui::Event::PointerMoved(back)); h2.step();
+    press(&mut h2, back, false); h2.step(); h2.step();
+    assert!(h2.state().card_drag.is_none());
+    assert_eq!(h2.state().state.cfg.ui_card_order, after, "a drag released in its own slot keeps the saved order");
+}

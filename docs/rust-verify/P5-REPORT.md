@@ -2395,3 +2395,54 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 3. 已链接的选中底色用 `source_linked` 状态直接绘制（轮到下一帧即生效，与 Python `_update_link_button` 同步 `setChecked` 等价）；未链接时「链接 Excel」的 tooltip/动作仍走既有实现；悬停 tooltip 气泡本身未做像素断言（只断言底色/字形）。
 4. 日志搜索按钮：Python 打开搜索时隐藏图标、把 220×26 的字段浮在其下方；Rust 仍在此前实现上保留图标并用强调色/`ACCENT_SOFT` 表示打开（本段把它也改为 24×24 圆角 5，未改「保留图标」这一差异）。日志图标尺寸仍为 16 px 渲染（Python iconSize 15×15）。
 5. 其他自绘控件的悬停/按下/禁用态（工具栏按钮、日志筛选 chip、公式提示按钮等）仍未纳入悬停态像素矩阵；仅离屏 wgpu + kittest；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第七十四段）：设备卡片拖拽排序（`device_card.DragHandle` + `card_board` 就地重排 + `cfg.ui_card_order`）——六点拖拽手柄（18×18，3 行 × 2 列圆点，静止 `#C6CDD8` / 悬停 `#98A2B3`，tooltip「拖动排序」，张手/握手光标）；卡片按 `cfg.ui_card_order` 排序（列出的 id 在前、未知 id 忽略、其余按配置顺序）；列表/网格两视图拖动重排（被拖卡片跟随指针并置顶、候选槽位保持 90 ms 才提交、松手把新顺序写入 `ui_card_order` 并在非演示模式持久化）；同时修复离线卡片头部按钮/手柄输入被提前 `return` 吞掉的缺陷
+
+### 背景与基准（Python drag_handle.py、card_board.py、main_window._rebuild_cards / _on_card_order_changed / _persist_config、device_card.py）
+
+- `DragHandle`（drag_handle.py）：紧凑六点手柄，无边框、始终占位；`setFixedSize(18,18)`、`setCursor(Qt.OpenHandCursor)`、`setToolTip("拖动排序")`、`WA_Hover`。`paintEvent`：颜色 `#98A2B3`（悬停）否则 `#C6CDD8`；`step_x = 5.0`、`step_y = 4.5`、`dot = 1.15`；3 行 × 2 列圆点在 `(6.0 + col·5.0, 5.0 + row·4.5)`，半径 1.15。
+- `device_card._build_header`：头部右侧 `actions`（间距 2）依次 `settings_btn`、`source_btn`、`drag_handle`——手柄最右，两种视图都有（列表根边距 11/16/11/4、网格 9/6/9/5，`card_metrics`）。Rust 第七十三段之前：列表/网格卡片最右画的是一个静态的 `Icon::Grid`（2×2 方块 `#C3CCD8`，无交互）冒充手柄，既不能悬停也不能拖。
+- `card_board.eventFilter`：左键按在手柄上记 `_pending_drag_id` 与按下点、设握手光标并抓鼠标；移动且曼哈顿距离 ≥ 4 px 才进入 `_begin_inplace_drag`（设 `_dragging_id`、记 `_drag_original_order`、`card.set_drag_active(True)` → 边界环常亮 + `ClosedHandCursor`、`raise_` 置顶）。`_drag_move`：无重排动画时卡片随指针纵向跟随（`card.move(x, y + dy)`）；`_target_index` 求目标槽；目标 ≠ 当前时作为候选，**同一候选需保持 90 ms**（`now - _drag_candidate_at >= 0.09`）才提交 `new_order = rest[:target] + [id] + rest[target:]`，提交后随动画开始把卡片吸回布局槽（跟随归零）。`_finish_inplace_drag`：`set_drag_active(False)`，顺序变了才发 `order_changed`；`_on_card_order_changed` 写 `cfg.ui_card_order = list(order)` 并 `_persist_config()`（`demo` 时直接返回不写盘；否则去抖后 `save_config`）。
+- `_target_index(device_id, x, y)`（板内坐标，y 含滚动偏移）：`rest` = 当前顺序去掉被拖卡片；列表：`slot_h = max(rest 卡片高) + 8`，`index = int((y + 4) // slot_h)` 钳到 `[0, len(rest)]`；网格：`slot_w = max(rest 宽) + 8`、`slot_h = max(rest 高) + 8`、`cols = _columns()`，`col = clamp(int(x // slot_w), 0, cols−1)`、`row = max(0, int((y + 4) // slot_h))`、`target = clamp(row·cols + col, 0, len(rest))`。
+- `main_window._rebuild_cards`（1456-1462 / 1577-1583）：`order = [d for d in cfg.ui_card_order if d in ids]`，再把未列出的设备按 `ids` 顺序追加。
+- **顺带发现的缺陷**：Rust `paint_device_card`（列表卡片）在 `!online` 分支（离线卡片占位数值画完后）提前 `return;`，绕过了函数末尾统一处理交互结果的代码——离线卡片上齿轮、来源按钮、气体按钮、拖拽手柄的悬停/按下视觉正常，但点击/拖动结果从不生效。这解释了此前各轮记录中"非 demo 离屏 harness（未连接、无 engine）卡片头部按钮点击不触发"的未解现象：并非 harness 或非 demo 的问题，而是离线卡片走了提前返回。演示模式已连接、卡片在线，所以演示态测试一直正常。真实使用中离线/未连接设备卡片上的这些按钮同样失效。
+
+### 改动（rust/crates/alicat-app/src/ui/main_view.rs）
+
+- 新结构 `pub struct CardDrag { device_id, order, original, candidate, candidate_since, last_y, follow }`（`_dragging_id` / `_order` / `_drag_original_order` / 候选目标及其起始时刻 / 指针 y / 被拖卡片纵向跟随偏移）；`pub struct CardDragGeom { board, scroll, grid, heights, widths, default_h, default_w, gap }`（每帧记录板视口、滚动、模式、各可见卡片尺寸与默认尺寸/间距）；`pub(crate) struct CardGripEvent { rect, drag_started, dragged, drag_stopped }`。`MainView` 新增 `pub card_drag: Option<CardDrag>`、`card_drag_geom: CardDragGeom`（手写 `Default`，`board: Rect::NOTHING`）、`pub last_drag_handle_rects: Vec<(String, Rect)>`（每帧清空记录，供测试与悬停定位）。
+- `pub(crate) fn card_display_order(&self) -> Vec<String>`：快照 id 全表；有 `card_drag` 时用其 `order`，否则用 `cfg.ui_card_order`；列出的 id（存在于快照、去重）在前，其余按快照顺序追加。
+- `pub(crate) fn card_target_index(&self, order, device_id, pos, g) -> usize`：`_target_index` 的移植（见上；`x = pos.x − board.left`、`y = pos.y − board.top + scroll`；Rust 网格 2 列，间距用网格实际 `gap = 10`、`tile_h = 167`，因此槽高为 `max(rest 高) + gap`）。
+- `pub(crate) fn begin_card_drag(&mut self, device_id, pos: Option<Pos2>)`：在板顺序含该设备时建立 `CardDrag`（`original = order`、`last_y = pos.y`、`follow = 0`）。
+- `pub(crate) fn update_card_drag(&mut self, ui: &Ui, pos: Option<Pos2>)`：`follow += pos.y − last_y`、更新 `last_y`；求 `target` 与当前下标 `current`；`target == current` → 清候选；候选不同 → 记 `candidate = Some(target)`、`candidate_since = now` 并 `request_repaint_after(95 ms)`；候选相同但未满 90 ms → `request_repaint_after(10 ms)` 继续等；满 90 ms → 计算 `rest[..t] + [id] + rest[t..]`，若变化则写回 `d.order`、清候选、`follow = 0`、`last_y = pos.y`（卡片吸回新槽）。提交前 `cfg.ui_card_order` 不变。
+- `pub(crate) fn finish_card_drag(&mut self)`：`take()` 掉 `card_drag`；顺序与 `original` 相同 → 什么都不做；不同 → `cfg.ui_card_order = order`，非演示模式调用 `alicat_core::config::save_config(&cfg, config_path_override)`（失败写 WARN 日志 `保存配置失败：…`）；演示模式不写盘（对应 `_persist_config` 在 demo 时直接返回）。
+- 关联函数 `fn card_drag_grip(ui: &mut Ui, cp: &Painter, cr: Rect, glyph_y: f32, device_id: &str, is_grid: bool) -> CardGripEvent`：`hr` = 18×18、纵向以 `glyph_y` 居中、右缘由卡片右缘减 11（列表）或 9（网格）；`ui.interact(hr, ("card_drag", device_id), Sense::click_and_drag())`；拖动中设 `CursorIcon::Grabbing`，悬停设 `CursorIcon::Grab`；颜色 `hovered || dragged → #98A2B3` 否则 `#C6CDD8`；3 行 × 2 列 `cp.circle_filled(hr.min + (6 + col·5, 5 + row·4.5), 1.15, color)`；`on_hover_text("拖动排序")`；返回三个事件标志。
+- 卡片画笔：列表卡片删去在线/离线两分支里的静态 `Icon::Grid`（`ic(right−35)`），在线分支结束后（离线分支之后）统一调用 `card_drag_grip(ui, &cp, cr, glyph_y, id, false)` 并记录 `last_drag_handle_rects`、暂存 `grip_id / 按下原点 `grip_pos = press_origin().or(pointer_interact_pos())` 与事件；网格卡片把 `small(right−22)` 的 `Icon::Grid` 换成 `card_drag_grip(…, true)`。事件在函数末尾（借结束之后）处理：`drag_started → begin_card_drag(&grip_id, grip_pos)`、`dragged → update_card_drag(ui, pointer_interact_pos())`、`drag_stopped → finish_card_drag()`（用按下原点作为跟随起点，卡片从按下位置随指针移动）。
+- `paint_devices`：`visible_idx` 改为按 `card_display_order()` 遍历、按 id 查快照下标后再套搜索/状态筛选（筛选只隐藏卡片不改变顺序）；循环前清空 `last_drag_handle_rects`；两个分支分别写入 `card_drag_geom`（网格：可见瓦片宽高；列表：可见卡片高度，含流动卡片的额外 24 px 条）；被拖卡片不在循环里画，记入 `deferred`，循环结束后以 `cr.translate(vec2(0, follow))` 最后绘制（等效 `card.raise_`）；被拖卡片的悬停环目标强制 1.0（`set_drag_active(True)` 的边界环常亮）；列表与网格均如此。
+- **离线卡片提前返回修复**：列表 `paint_device_card` 中 `!online` 占位分支原本末尾 `paint_ring(...); return;`，现改为 `} else {` 包住仅在线渲染的正文（`actual`/设定值/内联编辑/刻度/物理提示条），离线分支落入统一的动作收尾（气体菜单、来源拖拽/右键菜单/拾取、齿轮打开设备设置、边界环、拖拽手柄事件）；`decimals`、`setpoint`、`sp_action`、`sp_clicked` 提到分支之前声明（离线卡片 `sp_action` 恒为 `None`、`sp_clicked` 恒 `false`，不会进入内联编辑）。离线卡片的绘制内容与顺序不变（环仍只在末尾画一次）。
+- **测试**：`snapshot_tests::card_drag_grip_reorders_and_persists_ui_card_order_like_python`（离屏 wgpu 1400×860；演示态 + 加载 `data/实验工况表.xlsx`，另建非演示未连接 `UiState::new(…, false, false)` + 加载工作簿的 `h2`），8 组：
+  - (1) 基线：4 张卡片顺序为配置顺序 `ch4_main, c2h4_500, n2_250, ch4_coflow`；4 个手柄各 18×18、右缘 = 卡片右缘 − 11、中心 y = 卡片顶 + 28；手柄内 `#C6CDD8` 实心像素 ≥ 3（实测 4，半径 1.15 的圆点其余为抗锯齿过渡）；无悬停色；旧 `#C3CCD8` 方块 0 px；墨迹行列聚类 = 3 行 × 2 列：行中心在 `top + 5/9.5/14`、列中心在 `left + 6/11`（±0.8 px），每行/列宽 ≤ 4 px 的断续点状，墨迹总数 28 px（18–54 之间，远小于方块）；
+  - (2) 悬停手柄（指针放在手柄左下角，避开 kittest 绘制的鼠标箭头）：圆点变 `#98A2B3`（实心/暗核心 ≥ 8 px，`#C6CDD8` 0 px），暗核心仍分 3 行 × 2 列、中心不变，邻卡三枚手柄仍 `#C6CDD8`、无暗核心；存 `card_drag_grip_hover.png`；
+  - (3) `cfg.ui_card_order = ["ghost", "n2_250", "ch4_coflow"]` → 卡片顺序 `n2_250, ch4_coflow, ch4_main, c2h4_500`（未知 id 忽略、未列出的按配置顺序追加），`card_display_order()` 相同，`n2_250` 手柄随卡片移动；切网格：顺序不变、手柄 18×18、右缘 = 瓦片右缘 − 9、中心 y = 瓦片顶 + 26；清空后回列表恢复配置顺序；
+  - (4) 列表拖动：按 `ch4_main` 手柄中心、指针下移 10 px → 拖动开始（`device_id ch4_main`、`original` = 基线顺序、`order` 未变）；手柄中心跟随到按下点下移 10 px（±1.6 px），被拖卡片环 `1.0`；渲染其手柄为活动色 `#98A2B3`，存 `card_drag_active_list.png`；指针移到第三张卡片中心（`n2_250` 原槽位）→ `candidate == Some(2)`、`order` 仍不变；再走一帧仍不变；休眠 120 ms 后走帧 → `order == [c2h4_500, n2_250, ch4_main, ch4_coflow]`、`candidate None`、`follow` 归零，但 `cfg.ui_card_order` 仍为空（松手才写）；再走一帧画面顺序已变（存 `card_drag_committed_list.png`）；松开 → `card_drag None`、`cfg.ui_card_order` = 新顺序，演示模式下不产生配置文件（`config.json` 不存在）；
+  - (5) 滞后与来回摆动：拖 `c2h4_500` 到第二槽 → `candidate Some(1)`，只等 40 ms → 顺序不变（未满 90 ms）；指针移回自己槽位 → 候选清空，再等 110 ms 也不提交；松手 → `card_drag None`、`cfg.ui_card_order` 保持原值；
+  - (6) 网格拖动：最后一张 `ch4_coflow` 的瓦片手柄拖到第一格中心 → `candidate Some(0)`，等 120 ms 提交 → 顺序 `ch4_coflow, c2h4_500, n2_250, ch4_main`；松手 → `cfg.ui_card_order` 写入；画面顺序（按行优先两列）相同，存 `card_drag_grid_reordered.png`（Air/C2H4 上排、N2/CH4 下排）；
+  - (7) 非演示未连接状态（离线卡片）：同样能拖动重排；松手后 `config_path_override` 指向的 `persist.json` 被写出，`alicat_core::config::load_config` 读回 `ui_card_order` 等于新顺序，设备一个不少；
+  - (8) 离线卡片头部动作恢复：点 `c2h4_500` 离线卡片的齿轮（中心 `(right−68, top+28)`）→ `dialog == Dialog::Device(1)`；复位后点 `ch4_main` 离线卡片的来源按钮（中心 `(right−49, top+28)`）→ `source_pick == Some("ch4_main")` 且蒙层启动；取消后再拖手柄（下移 10 px → 拖动开始；回自己槽位松手）→ 顺序与已保存的 `ui_card_order` 都不变。
+
+### 验证
+
+- `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 card_drag_grip_reorders` → rc=0、**1 passed**；`cargo test --workspace --offline` → rc=0、**300 passed**（app bin 102 = 101 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）。
+- 目视快照（已拷入 `docs/rust-verify/ui/`）：`card_drag_grip_hover.png`（第一张卡片右下角六点手柄加深为 `#98A2B3`，其余三张卡片手柄为浅色 `#C6CDD8`；箭头为 kittest 绘制的测试指针）、`card_drag_active_list.png`（拖动中：被拖卡片下移 10 px 跟随指针并带蓝色活动环，手柄活动色）、`card_drag_committed_list.png`（列表顺序变为 C2H4、N2、CH4、co-flow）、`card_drag_grid_reordered.png`（2×2 网格：Air 左上、C2H4 右上、N2 左下、CH4 右下，手柄在各瓦片右上角）。参考图 `docs/rust-ref/main_demo_excel.png` 中列表卡片最右端即六点手柄（两列三行浅灰圆点），位置与 Rust 版重合（右缘距卡片右边约 11 px、纵向在头部字形线上）。
+- 本轮改动的可见影响只限手柄（替换旧 2×2 方块）与离线卡片动作恢复；未重新同步旧的对话框/提示条等快照（沿用第七十三段说明）。
+
+### 已知差异与限制（P5c 第七十四段）
+
+1. **未移植动画**：`card_board._animate_cards` 重排时 145 ms OutCubic 几何补间未做；提交后卡片直接落到新槽位（跟随偏移归零）。拖动中的“跟随指针”已做（纵向）。
+2. **未移植自动滚动**：`_autoscroll`（指针距滚动区上下 28 px 时每次 ±18 px）未做，长列表拖到可见区域之外需要先滚动再拖。
+3. 拖动起始阈值：这里用 egui 的 `click_and_drag` 判定（指针移动超过点击容差即 `drag_started`），Python 为按下后曼哈顿距离 ≥ 4 px 才进入拖动；按下时 Qt 立即可见“握手”光标，Rust 悬停为张手、拖动中为握手。
+4. 槽位计算：列表用当前可见卡片的高度（过滤隐藏/滚出视野的卡片按默认 113 + 间距 8 计），Python 用板上全部卡片控件的实际高度；网格 Rust 间距 10、瓦片高 167，Python 间距 8、高度随宽度按比例，所以同一指针位置两边的目标槽可能相差一格（均按各自几何自洽）。
+5. 拖动中被拖卡片被推迟到最后绘制（等效 `raise_`），其在 `last_card_rects` 中记录的是布局槽位而非视觉位置（视觉位置由 `last_drag_handle_rects` 给出）；拖动期间打开对话框等（如工具条）不会取消拖动，但指针释放时若卡片不再被绘制（如滚出视野）不会触发 `drag_stopped`，`card_drag` 可能残留到下一次交互——未做强制清理；未测试多指针/触屏。
+6. 手柄颜色/几何按 `drag_handle.py`（`#C6CDD8` / `#98A2B3`、半径 1.15 圆点）绘制，egui 圆点抗锯齿后仅 4 个左右像素为精确色，其余为过渡色，与 Qt 的亚像素覆盖略有差别；tooltip 气泡未做像素断言。
+7. 离线卡片提前返回的修复同时影响未连接/离线状态下所有列表卡片的交互：新增测试只覆盖齿轮打开设备设置、来源按钮进入拾取、手柄拖动；离线卡片上的气体菜单、来源右键菜单、来源按钮拖到表格未单独补测（逻辑与在线同一路径，全量既有测试通过）。`ui_view_mode` 等其它持久化路径未变。
+8. 仅离屏 wgpu + kittest（含非演示未连接状态）；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
