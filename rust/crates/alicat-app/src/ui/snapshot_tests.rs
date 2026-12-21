@@ -2935,3 +2935,166 @@ fn reconnecting_card_link_bar_pulses_in_the_device_colour_like_card_border() {
         }
     }
 }
+
+#[test]
+fn manual_setpoint_inline_edit_validates_submits_and_keeps_the_card_ring() {
+    // Port of device_card.SetpointEditor / SetpointInput (plain mode) with main_window._on_manual_editing,
+    // _manual_setpoint_requested and on_manual_finished: the setpoint number itself is the inline
+    // line edit; Enter submits and Esc cancels; while a card is edited its ring stays at 1.0 even
+    // with the pointer elsewhere (device_card._set_manual_editing → _animate_border(1.0 if active ...)).
+    use egui_kittest::Harness;
+    use crate::ui::state::{LastApply, ViewMode};
+    let mk = |read_only: bool, connect: bool, mode: ViewMode| -> MainView {
+        let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), read_only, connect);
+        if connect { state.poll_now(); }
+        state.freeze_poll = true;
+        state.view_mode = mode;
+        let mut v = MainView::new(state);
+        v.card_rings.set_instant(true);
+        v
+    };
+    // (a) disconnected: not editable, submit is refused with the Python detail + WARN line
+    let mut view = mk(false, false, ViewMode::List);
+    assert!(!view.manual_setpoint_enabled());
+    view.begin_manual_edit("ch4_main", "0.000");
+    assert!(view.manual_edit.is_none(), "editing cannot start while disconnected");
+    view.submit_manual_setpoint("ch4_main", "12.5");
+    assert_eq!(view.state.status_detail, "手动设定失败 · 尚未连接");
+    assert!(view.state.logs.last().unwrap().text.ends_with("尚未连接，忽略手动设定。"), "{:?}", view.state.logs.last().map(|l| &l.text));
+    // (b) read-only: not editable, submit is refused with the read-only detail
+    let mut view = mk(true, true, ViewMode::List);
+    assert!(!view.manual_setpoint_enabled());
+    view.begin_manual_edit("ch4_main", "0.000");
+    assert!(view.manual_edit.is_none(), "read-only mode disables the inline editor");
+    view.submit_manual_setpoint("ch4_main", "12.5");
+    assert_eq!(view.state.status_detail, "手动设定失败 · 只读模式");
+    assert!(view.state.logs.last().unwrap().text.ends_with("只读模式禁止手动设定。"));
+    // (c) connected demo: editing state, status detail and the validation ladder
+    let mut view = mk(false, true, ViewMode::List);
+    assert!(view.manual_setpoint_enabled());
+    let label = demo_config().devices[0].label.clone();
+    view.begin_manual_edit("ch4_main", "0.000");
+    assert_eq!(view.manual_edit.as_ref().map(|(id, b)| (id.clone(), b.clone())), Some(("ch4_main".to_string(), "0.000".to_string())));
+    assert_eq!(view.state.status_detail, format!("手动设定 · {label} · Enter 确认 · Esc 取消"));
+    assert_eq!(view.state.apply_status_labels().0, "上次下发: —", "the manual detail hides the apply labels");
+    view.end_manual_edit();
+    assert!(view.manual_edit.is_none());
+    assert_eq!(view.state.status_detail, "尚未应用工况", "no applied condition yet");
+    view.state.last_apply = Some(LastApply { index: 2, duration_ms: 120.0, skew_ms: None, success: true });
+    view.begin_manual_edit("ch4_main", "1.0");
+    view.end_manual_edit();
+    assert_eq!(view.state.status_detail, "已应用工况", "an applied condition reads 已应用工况 on leaving the editor");
+    let mut submit = |view: &mut MainView, text: &str| { view.end_manual_edit(); view.submit_manual_setpoint("ch4_main", text); };
+    submit(&mut view, "abc");
+    assert_eq!(view.state.status_detail, "手动设定失败 · 请输入数字");
+    assert_eq!(view.state.logs.last().unwrap().text, format!("{label}: 手动设定不是数字：\"abc\""));
+    submit(&mut view, "-1");
+    assert_eq!(view.state.status_detail, "手动设定失败 · 必须是非负有限数字");
+    submit(&mut view, "nan");
+    assert_eq!(view.state.status_detail, "手动设定失败 · 必须是非负有限数字");
+    view.state.cfg.devices[0].full_scale = 0.0;
+    submit(&mut view, "12.5");
+    assert_eq!(view.state.status_detail, "手动设定失败 · 满量程未确认");
+    assert!(view.state.logs.last().unwrap().text.ends_with("满量程/最大设定未确认，禁止手动写入。"));
+    view.state.cfg.devices[0].full_scale = 500.0;
+    submit(&mut view, "600");
+    assert_eq!(view.state.status_detail, "手动设定失败 · 上限 500 SCCM");
+    assert!(view.state.last_apply.is_some(), "a refused manual write leaves the applied state alone");
+    // rounding: 12.34567 with 4 decimals -> 12.3457; INFO note, status detail, engine log, success
+    let logs_before = view.state.logs.len();
+    submit(&mut view, " 12.34567 ");
+    let new_logs: Vec<&str> = view.state.logs[logs_before..].iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(new_logs.len(), 2, "rounding INFO + engine result: {new_logs:?}");
+    assert_eq!(new_logs[0], format!("{label}: 手动输入 12.3457 按 4 位四舍五入为 12.3457。"));
+    assert!(new_logs[1].starts_with(&format!("{label}: 手动设定 12.3457 SCCM")), "{new_logs:?}");
+    assert_eq!(view.state.status_detail, "手动设定完成");
+    assert!(view.state.last_apply.is_none(), "a successful manual write clears the applied condition (applied_index = None)");
+    view.state.poll_now();
+    assert!((view.state.snapshots[0].setpoint.unwrap_or(0.0) - 12.3457).abs() < 1e-6, "the demo meter took the rounded setpoint: {:?}", view.state.snapshots[0].setpoint);
+    assert_eq!(view.state.apply_status_labels().0, "上次下发: —");
+    view.state.freeze_poll = true;
+    // (d) offscreen: editing keeps the card ring at 1.0 with the pointer far away (list + grid)
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    for mode in [ViewMode::List, ViewMode::Grid] {
+        let tag = if mode == ViewMode::Grid { "grid" } else { "list" };
+        let build = |view: MainView| -> Harness<MainView> {
+            let mut harness: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+                .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+            harness.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+            harness.step(); harness.step();
+            harness
+        };
+        let mut h0 = build(mk(false, true, mode));
+        let rects0 = h0.state().last_card_rects.clone();
+        let img0 = h0.render().expect("wgpu render baseline");
+        let mut ev = mk(false, true, mode);
+        ev.begin_manual_edit("ch4_main", "0.000");
+        let mut h1 = build(ev);
+        assert!(h1.state().manual_edit.is_some());
+        assert!(!h1.state().manual_focus_pending, "{tag}: the first frame requested focus for the inline editor");
+        let rects1 = h1.state().last_card_rects.clone();
+        let img1 = h1.render().expect("wgpu render editing");
+        let (_, cr0) = rects0.iter().find(|(id, _)| id == "ch4_main").expect("first card");
+        let (_, cr1) = rects1.iter().find(|(id, _)| id == "ch4_main").expect("first card");
+        assert_eq!(cr0, cr1, "{tag}: editing does not move the cards");
+        // perimeter band of a card: the 2.4 px inside its outline
+        let band_changed = |a: &image::RgbaImage, b: &image::RgbaImage, r: egui::Rect| -> usize {
+            let (mut changed, mut total) = (0usize, 0usize);
+            let (x0, y0, x1, y1) = (r.left().floor() as u32, r.top().floor() as u32, r.right().ceil() as u32, r.bottom().ceil() as u32);
+            for y in y0..=y1 { for x in x0..=x1 {
+                let dx = (x as f32 - r.left()).min(r.right() - x as f32);
+                let dy = (y as f32 - r.top()).min(r.bottom() - y as f32);
+                if !(0.0..=2.4).contains(&dx.min(dy)) { continue; }
+                total += 1;
+                let (p, q) = (a.get_pixel(x, y), b.get_pixel(x, y));
+                if p[0] != q[0] || p[1] != q[1] || p[2] != q[2] { changed += 1; }
+            } }
+            let _ = total;
+            changed
+        };
+        let changed = band_changed(&img0, &img1, *cr0);
+        assert!(changed >= 150, "{tag}: the edited card keeps its ring with the pointer away ({changed} outline pixels changed)");
+        for (id, r) in rects0.iter().filter(|(id, _)| id != "ch4_main") {
+            assert_eq!(band_changed(&img0, &img1, *r), 0, "{tag}: card {id} keeps its outline");
+        }
+        img1.save(out_dir().join(format!("manual_edit_{tag}.png"))).expect("save png");
+        if mode == ViewMode::List {
+            // typing goes into the inline editor (the buffer was focused by the first frame)
+            h1.state_mut().manual_edit = Some(("ch4_main".into(), String::new()));
+            h1.step();
+            h1.event(egui::Event::Text("12.5".into()));
+            h1.step();
+            assert_eq!(h1.state().manual_edit.as_ref().map(|(_, b)| b.as_str()), Some("12.5"), "typed text lands in the inline buffer");
+            // Enter confirms: the write runs, the editor closes, the detail reads 手动设定完成
+            h1.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+            h1.step(); h1.step();
+            assert!(h1.state().manual_edit.is_none(), "Enter closes the editor");
+            assert_eq!(h1.state().state.status_detail, "手动设定完成");
+            assert!(h1.state().state.logs.iter().any(|l| l.text.contains("手动设定 12.5000 SCCM")), "{:?}", h1.state().state.logs.iter().rev().take(3).map(|l| &l.text).collect::<Vec<_>>());
+            h1.state_mut().state.freeze_poll = false;
+            h1.state_mut().state.poll_now();
+            assert!((h1.state().state.snapshots[0].setpoint.unwrap_or(0.0) - 12.5).abs() < 1e-6);
+            h1.state_mut().state.freeze_poll = true;
+            // Esc cancels: the editor closes and the detail falls back without a write
+            h1.state_mut().begin_manual_edit("ch4_main", "12.5000");
+            h1.step(); h1.step();
+            assert!(h1.state().manual_edit.is_some(), "editing reopened");
+            let before = h1.state().state.logs.len();
+            h1.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+            h1.step(); h1.step();
+            assert!(h1.state().manual_edit.is_none(), "Esc closes the editor");
+            assert_eq!(h1.state().state.status_detail, "尚未应用工况", "Esc cancels without writing (manual write cleared the applied state)");
+            assert_eq!(h1.state().state.logs.len(), before, "Esc writes nothing and logs nothing");
+            // clicking elsewhere (focus lost without Enter) also closes the editor without writing
+            h1.state_mut().begin_manual_edit("ch4_main", "12.5000");
+            h1.step(); h1.step();
+            h1.event(egui::Event::PointerButton { pos: egui::pos2(5.0, 300.0), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+            h1.step();
+            h1.event(egui::Event::PointerButton { pos: egui::pos2(5.0, 300.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+            h1.step(); h1.step();
+            assert!(h1.state().manual_edit.is_none(), "focus lost closes the editor");
+            assert_eq!(h1.state().state.logs.len(), before, "no write on focus loss");
+        }
+    }
+}

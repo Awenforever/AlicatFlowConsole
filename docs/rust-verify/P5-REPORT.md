@@ -1899,3 +1899,42 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 4. 仅对设备卡片侧轨做了脉冲；同一 `CardBorder` 的 `_pulse` 还驱动 `paint_link_bar`（同一处），未涉及状态徽标“连接中”几何、或 `_editing` 编辑态加粗环（仍记为未移植）。
 5. 仅离屏 wgpu 测试与函数单测；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
 
+---
+
+## P5c（第六十一段）：设备卡片内联手动设定值编辑（SetpointEditor/SetpointInput plain 模式）——点击数字进入编辑、Enter 提交（含 Python 校验阶梯与明细文案）、Esc/失焦取消、编辑态环保持
+
+### 背景与基准（Python alicat_console/ui/device_card.py、ui/main_window.py）
+
+- `SetpointEditor.input`（`SetpointInput`）：普通模式（`set_plain(True)`，列表与网格卡片都是）下设定值本身就是 `QLineEdit`：透明背景、无边框、`13px`（列表）/`15.5px`（网格）`font-weight:600`、颜色随卡片状态（`set_tone_ink`：error `#C0322F` / warn `#B54708` / muted `#98A2B3` / 其它 `#182235`）；聚焦时同样无边框，仅选中背景 `#2F6FED`、白字；禁用时 `#98A2B3`。行编辑右侧是单位（网格是单独的 `grid_setpoint_unit`）。
+- 信号：`input.returnPressed → SetpointEditor._submit()`（`text = input.text().strip()`、`clearFocus()`、`submitted.emit(text)`）→ 卡片 `manual_setpoint_requested(device.id, text)` → 主窗 `_manual_setpoint_requested`；`input.cancelled`（Esc）→ `_cancel()`（恢复显示值、`clearFocus()`、`cancelled.emit()`）→ `_cancel_manual_edit()`；`focus_changed(True/False)` → 卡片 `_on_manual_focus` → `_set_manual_editing(active)`（`_border.set_editing(active)`、`_animate_border(1.0 if active or underMouse() else 0.0)`——编辑中即使指针移开卡片，悬停环也保持 1.0）→ `manual_editing_changed.emit(id, active)` → 主窗 `_on_manual_editing`。
+- `main_window._update_actions`：`manual_enabled = connected and not busy and not read_only`；变化时 `card.set_manual_enabled(enabled)`，禁用时 `_set_manual_editing(False)`。
+- `_on_manual_editing(id, active)`：active → `_status_detail = f"手动设定 · {label} · Enter 确认 · Esc 取消"`，禁用导航快捷键；active=False 且 `_status_detail` 以“手动设定”开头 → `"尚未应用工况" if applied_index is None else "已应用工况"`。
+- `_manual_setpoint_requested(id, text)` 校验阶梯（失败时设置 `_status_detail`，部分记 WARN 日志）：未连接 → “手动设定失败 · 尚未连接” + `"{label}: 尚未连接，忽略手动设定。"`；只读 → “手动设定失败 · 只读模式” + `"{label}: 只读模式禁止手动设定。"`；忙（connecting/applying/shutting/scanning）→ “手动设定失败 · 当前忙”；`float(text)` 失败 → “手动设定失败 · 请输入数字” + `"{label}: 手动设定不是数字：{text!r}"`；非有限或负数 → “手动设定失败 · 必须是非负有限数字”；`full_scale <= 0 or max_setpoint <= 0` → “手动设定失败 · 满量程未确认” + `"{label}: 满量程/最大设定未确认，禁止手动写入。"`；`target = round_to_decimals(raw, decimals)`、`limit = min(full_scale, max_setpoint)`，`target > limit + 1e-12` → `f"手动设定失败 · 上限 {limit:g} {unit}"`；若 `abs(raw - target) > 1e-12` 记 INFO `"{label}: 手动输入 {raw:g} 按 {decimals} 位四舍五入为 {target:.{decimals}f}。"`；写入前 `_status_detail = f"手动设定 · {label} → {target:.{decimals}f} {unit}"`，随后 `worker.manual_setpoint(id, target)`。
+- `on_manual_finished(ok, message)`：记 INFO/ERROR `message`；`_status_detail = "手动设定完成" if ok else "手动设定失败"`；成功时 `applied_index = None`（“上次下发”标签回到带行号、当前工况计时回到 —）。
+- Rust 此前：设备卡（列表/网格）只把设定值画成静态文字——卡片上没有手动设定入口（`MainView` 从未调用 `manual_setpoint`），`D5` 记为“部分（P2a：Engine::manual_setpoint 精度/守卫已移植；卡片 UI 在 P4）”；`G3` 记“编辑态环（内联编辑器）未移植”。
+
+### 改动
+
+- **`ui/main_view.rs`**：
+  - `MainView` 新增 `pub manual_edit: Option<(String, String)>`（设备 id、输入缓冲）与 `pub(crate) manual_focus_pending: bool`（首帧把焦点交给内联编辑器）。
+  - 新增方法：`pub fn manual_setpoint_enabled(&self) -> bool`（`connected && !read_only`）；`pub fn begin_manual_edit(&mut self, device_id, initial)`（仅启用且设备在线时开始；缓冲为当前显示数字（“—”或空则空串）；置状态明细 `"手动设定 · {label} · Enter 确认 · Esc 取消"`）；`pub fn end_manual_edit(&mut self)`（清除编辑状态与待聚焦标志；若明细以“手动设定”开头则改为 `已应用工况`/`尚未应用工况`，依据 `last_apply.success`）；`pub fn submit_manual_setpoint(&mut self, device_id, text)`（逐条移植 `_manual_setpoint_requested` 的校验阶梯与日志/明细文案，最后调用 `engine.manual_setpoint` 并记 INFO/ERROR、置 `手动设定完成`/`手动设定失败`，成功时 `last_apply = None`）。
+  - `paint_devices`：进入绘制前，若正处于编辑但已不可编辑或设备离线 → `end_manual_edit()`（对应 `set_manual_enabled(False)`）；取 `editing_card` 并在列表/网格两处悬停环目标改为 `hovered || editing_this`（编辑中保持 1.0）。
+  - `paint_device_grid_tile` / `paint_device_card` 改为 `&mut self`、`ui: &mut Ui`（需要 `ui.put`）：当该卡处于编辑时，在设定值原位置放置 `egui::TextEdit::singleline`（透明背景、无边框、与显示同字体同色、边距贴紧）；首帧 `request_focus()`；Esc → 取消；`lost_focus()` → 若有 Enter 键按下则提交，否则取消（失焦不写入）；编辑中仍在原位置画单位文字（`sccm`）。非编辑时照旧画数字与单位，并在数字上放一处 `Sense::click()` 命中区：仅当设备在线且 `manual_setpoint_enabled()` 时，悬停显示 `CursorIcon::Text`（I 形光标）、点击 → `begin_manual_edit`。函数末尾（所有 `snap`/`device` 借用结束后）统一应用结果：提交 → `end_manual_edit()` 后 `submit_manual_setpoint(id, typed.trim())`；点击 → `begin_manual_edit(id, 当前显示值)`。
+- **测试**：`snapshot_tests::manual_setpoint_inline_edit_validates_submits_and_keeps_the_card_ring`：
+  - 逻辑：未连接时 `manual_setpoint_enabled()` 假、`begin_manual_edit` 不生效、提交给出“手动设定失败 · 尚未连接”与 WARN 日志；只读时同样不可编辑、提交给出“手动设定失败 · 只读模式”；连接后的演示态：对 `ch4_main` 以 `0.000` 调 `begin_manual_edit` → 缓冲 `0.000`、明细 `手动设定 · CH4 · MC-L-500 · 500 SCCM · Enter 确认 · Esc 取消`、“上次下发: —”；`end_manual_edit` → “尚未应用工况”（有成功 `last_apply` 时为“已应用工况”）；校验阶梯：`abc`→“请输入数字”+WARN 原文（`…手动设定不是数字："abc"`）、`-1`/`nan`→“必须是非负有限数字”、`full_scale=0`→“满量程未确认”+WARN、`600`→“上限 500 SCCM”且不清除 `last_apply`；输入带首尾空格的 `12.34567` → 四舍五入为 `12.3457`：新增两条日志（INFO `…手动输入 12.3457 按 4 位四舍五入为 12.3457。` + 引擎 `…手动设定 12.3457 SCCM…`），明细 `手动设定完成`，`last_apply` 被清空，再 `poll_now()` 后演示仪表 `setpoint == 12.3457`。
+  - 离屏 wgpu 1400×860（列表与网格）：指针固定在 (5,5)（远离卡片）渲染基线，与 `begin_manual_edit` 后渲染对比——编辑中的 `ch4_main` 卡片轮廓带（内缩 2.4 px）有 ≥150 个像素变化（环保持显示），其余三张卡 0 变化；卡片矩形不变；首帧后 `manual_focus_pending` 为假。保存 `manual_edit_list.png`、`manual_edit_grid.png`。
+  - 列表视图 harness 交互：清空缓冲后投递 `Event::Text("12.5")` → 缓冲为 `12.5`；投递 Enter 键 → 编辑器关闭、明细 `手动设定完成`、日志含 `手动设定 12.5000 SCCM`、轮询后 `snapshots[0].setpoint == 12.5`；再次 `begin_manual_edit` 后投递 Esc → 编辑器关闭、明细回到 `尚未应用工况`、日志条数不变（无写入）；再次打开后把指针按下/释放在左栏空白处（失焦）→ 编辑器关闭、无写入。
+
+### 验证
+
+- `cargo test --workspace --offline` → rc=0、**284 passed**（app bin 91 = 90 + 1；core lib 92、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）。
+- 目视两张快照及放大裁剪：列表卡片 CH4 显示“设定流量 0.000▏sccm”，数字后有编辑光标，整张卡有蓝色身份色环（指针在窗口左上角 (5,5)）；网格 CH4 卡片显示“设定 0.000▏sccm”，同样带蓝环。证据：`docs/rust-verify/ui/manual_edit_list.png`、`manual_edit_grid.png`。
+
+### 已知差异与限制（P5c 第六十一段）
+
+1. 焦点进入编辑器时 Python 会 `selectAll()` 选中全部数字（便于直接键入替换）；Rust 的 `request_focus()` 光标停在文本末尾，未实现全选高亮（选区背景 `#2F6FED` 未专门设置，用 egui 默认选择色）。
+2. `SetpointInput` 的 tooltip“设定值（{unit}）· Enter 确认”/禁用时“连接后可手动设定”未显示为提示气泡。
+3. Python `_manual_setpoint_requested` 的“忙碌”分支（`手动设定失败 · 当前忙`，状态处于 connecting/applying/shutting/scanning）在 Rust 未移植——Rust 界面没有异步忙状态，引擎操作同步完成；对应地，Python 先做配置层校验再交 worker 由引擎二次校验，Rust 同样先做配置层校验，再由引擎做在线/状态/气体/单位等二次校验（引擎拒绝时明细为“手动设定失败”并记 ERROR，同 `on_manual_finished(false)`）。
+4. 非数字提示中 Python 用 `repr(text)`（单引号），Rust 用 `{text:?}`（双引号）；提交时 Rust 先 `trim()` 再解析，与 Python `str.strip()` 等价。
+5. 未在真实桌面复验点击/键入/中文输入法；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+

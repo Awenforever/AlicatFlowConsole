@@ -139,6 +139,11 @@ pub struct MainView {
     pub(crate) link_pulse_override_ms: Option<u64>,
     /// When each device card entered the connecting state (CardBorder._pulse animation start).
     pub(crate) link_pulse_start: std::collections::BTreeMap<String, std::time::Instant>,
+    /// Inline manual-setpoint editor on a device card (device_card.SetpointEditor in plain mode):
+    /// Some((device id, text buffer)) while the operator is typing a new setpoint into a card.
+    pub manual_edit: Option<(String, String)>,
+    /// Focus the inline setpoint editor on its first painted frame.
+    pub(crate) manual_focus_pending: bool,
     /// Grid-tile observation dials (port of device_card.FlowGauge), keyed by device id.
     pub gauges: std::collections::BTreeMap<String, crate::ui::flow_gauge::FlowGauge>,
     /// Observation-window half width per device (port of DeviceCard._window_half).
@@ -395,7 +400,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -673,6 +678,92 @@ impl MainView {
     }
 
     /// Paint the whole window into the Ui area (used by eframe and by snapshot tests).
+    /// Manual setpoint editing is available while connected, idle and not read-only
+    /// (main_window._update_actions: manual_enabled = connected and not busy and not read_only;
+    /// the Rust UI has no asynchronous busy state).
+    pub fn manual_setpoint_enabled(&self) -> bool { self.state.connected && !self.state.read_only }
+
+    /// Start typing into a card's setpoint (device_card.SetpointEditor in plain mode: the setpoint
+    /// number itself is the line edit). main_window._on_manual_editing(active=True) sets the detail.
+    pub fn begin_manual_edit(&mut self, device_id: &str, initial: &str) {
+        if !self.manual_setpoint_enabled() { return; }
+        let Some(snap) = self.state.snapshots.iter().find(|s| s.device_id == device_id) else { return; };
+        if !snap.online { return; }
+        let text = if initial.trim().is_empty() || initial == "—" { String::new() } else { initial.trim().to_string() };
+        let label = self.state.cfg.devices.iter().find(|d| d.id == device_id).map(|d| d.label.clone()).unwrap_or_else(|| device_id.to_string());
+        self.manual_edit = Some((device_id.to_string(), text));
+        self.manual_focus_pending = true;
+        self.state.status_detail = format!("手动设定 · {label} · Enter 确认 · Esc 取消");
+    }
+
+    /// Leave the inline setpoint editor. main_window._on_manual_editing(active=False): when the
+    /// detail still belongs to the manual edit it falls back to 已应用工况 / 尚未应用工况.
+    pub fn end_manual_edit(&mut self) {
+        self.manual_focus_pending = false;
+        if self.manual_edit.take().is_some() && self.state.status_detail.starts_with("手动设定") {
+            let applied = self.state.last_apply.as_ref().map(|a| a.success).unwrap_or(false);
+            self.state.status_detail = if applied { "已应用工况" } else { "尚未应用工况" }.to_string();
+        }
+    }
+
+    /// main_window._manual_setpoint_requested: validate the typed text, then write it through the
+    /// engine. Pre-write validation failures leave the specific 手动设定失败 · … detail and (where
+    /// Python logs) a WARN line; the engine's own refusals end as 手动设定失败 + ERROR log
+    /// (main_window.on_manual_finished). A successful manual write clears the applied condition
+    /// (applied_index = None → Rust last_apply = None).
+    pub fn submit_manual_setpoint(&mut self, device_id: &str, text: &str) {
+        let Some(device) = self.state.cfg.devices.iter().find(|d| d.id == device_id).cloned() else { return; };
+        let label = device.label.clone();
+        let text = text.trim().to_string();
+        if !self.state.connected || self.state.engine.is_none() {
+            self.state.status_detail = "手动设定失败 · 尚未连接".into();
+            self.state.push_log("WARN", format!("{label}: 尚未连接，忽略手动设定。"));
+            return;
+        }
+        if self.state.read_only {
+            self.state.status_detail = "手动设定失败 · 只读模式".into();
+            self.state.push_log("WARN", format!("{label}: 只读模式禁止手动设定。"));
+            return;
+        }
+        let raw_value = match text.parse::<f64>() {
+            Ok(v) => v,
+            Err(_) => {
+                self.state.status_detail = "手动设定失败 · 请输入数字".into();
+                self.state.push_log("WARN", format!("{label}: 手动设定不是数字：{text:?}"));
+                return;
+            }
+        };
+        if !raw_value.is_finite() || raw_value < 0.0 {
+            self.state.status_detail = "手动设定失败 · 必须是非负有限数字".into();
+            return;
+        }
+        if device.full_scale <= 0.0 || device.max_setpoint <= 0.0 {
+            self.state.status_detail = "手动设定失败 · 满量程未确认".into();
+            self.state.push_log("WARN", format!("{label}: 满量程/最大设定未确认，禁止手动写入。"));
+            return;
+        }
+        let decimals = device.decimals.max(0) as usize;
+        let target = alicat_core::protocol::round_to_decimals(raw_value, device.decimals);
+        let limit = device.full_scale.min(device.max_setpoint);
+        if target > limit + 1e-12 {
+            self.state.status_detail = format!("手动设定失败 · 上限 {} {}", crate::ui::state::fmt_general(limit), device.unit);
+            return;
+        }
+        if (raw_value - target).abs() > 1e-12 {
+            self.state.push_log("INFO", format!("{label}: 手动输入 {} 按 {} 位四舍五入为 {:.*}。", crate::ui::state::fmt_general(raw_value), device.decimals, decimals, target));
+        }
+        self.state.status_detail = format!("手动设定 · {label} → {:.*} {}", decimals, target, device.unit);
+        let result = self.state.engine.as_mut().map(|e| e.manual_setpoint(device_id, target));
+        match result {
+            Some((ok, msg)) => {
+                self.state.push_log(if ok { "INFO" } else { "ERROR" }, msg);
+                self.state.status_detail = if ok { "手动设定完成" } else { "手动设定失败" }.to_string();
+                if ok { self.state.last_apply = None; }
+            }
+            None => { self.state.status_detail = "手动设定失败".to_string(); }
+        }
+    }
+
     pub fn paint(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.ensure_boot(&ctx);
@@ -2102,6 +2193,12 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
     // ================================================================ device panel
     fn paint_devices(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
         let grid = self.state.view_mode == ViewMode::Grid;
+        // set_manual_enabled(False) ends an open setpoint edit (read-only toggled, disconnected, device offline)
+        if let Some((id, _)) = self.manual_edit.clone() {
+            let online = self.state.snapshots.iter().find(|s| s.device_id == id).map(|s| s.online).unwrap_or(false);
+            if !self.manual_setpoint_enabled() || !online { self.end_manual_edit(); }
+        }
+        let editing_card: Option<String> = self.manual_edit.as_ref().map(|(id, _)| id.clone());
         // Configured (enabled) devices are listed as offline snapshots from the start (state.rs
         // offline_snapshot), exactly like Python's _enabled_devices() cards: they must show as 离线 /
         // 等待数据 and stay filterable before the first connection. (true-desktop finding on ustc-mw,
@@ -2212,7 +2309,10 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                 let cr = Rect::from_min_size(pos2(tx, ty), vec2(tile_w, tile_h));
                 let id = self.state.snapshots[si].device_id.clone();
                 let hovered = ui.rect_contains_pointer(cr.intersect(cards_rect));
-                self.card_rings.set_target(&id, if hovered { 1.0 } else { 0.0 }, ring_now);
+                // device_card._set_manual_editing/_animate_border: while the card's setpoint is being edited
+                // the ring stays at 1.0 even when the pointer leaves (leaveEvent → 0.0 unless editing)
+                let editing_this = editing_card.as_deref() == Some(id.as_str());
+                self.card_rings.set_target(&id, if hovered || editing_this { 1.0 } else { 0.0 }, ring_now);
                 let ring = self.card_rings.value(&id, ring_now);
                 self.last_card_rects.push((id, cr));
                 if cr.bottom() < cards_rect.top() - 1.0 || cr.top() > cards_rect.bottom() + 1.0 { continue; }
@@ -2238,7 +2338,10 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                 y += h + card_gap;
                 let id = self.state.snapshots[si].device_id.clone();
                 let hovered = ui.rect_contains_pointer(cr.intersect(cards_rect));
-                self.card_rings.set_target(&id, if hovered { 1.0 } else { 0.0 }, ring_now);
+                // device_card._set_manual_editing/_animate_border: while the card's setpoint is being edited
+                // the ring stays at 1.0 even when the pointer leaves (leaveEvent → 0.0 unless editing)
+                let editing_this = editing_card.as_deref() == Some(id.as_str());
+                self.card_rings.set_target(&id, if hovered || editing_this { 1.0 } else { 0.0 }, ring_now);
                 let ring = self.card_rings.value(&id, ring_now);
                 self.last_card_rects.push((id, cr));
                 if cr.bottom() < cards_rect.top() - 1.0 || cr.top() > cards_rect.bottom() + 1.0 { continue; }
@@ -2304,7 +2407,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         }
     }
 
-    fn paint_device_grid_tile(&self, ui: &Ui, cr: Rect, clip: Rect, si: usize, ring: f32, pulse: Option<u8>) {
+    fn paint_device_grid_tile(&mut self, ui: &mut Ui, cr: Rect, clip: Rect, si: usize, ring: f32, pulse: Option<u8>) {
         let snap: &DeviceSnapshot = &self.state.snapshots[si];
         let device = self.state.cfg.devices.iter().find(|d| d.id == snap.device_id);
         let device_index = self.state.cfg.devices.iter().position(|d| d.id == snap.device_id).unwrap_or(si);
@@ -2362,9 +2465,34 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         widgets::text(&cp, pos2(cr.left() + 18.0, sy), Align2::LEFT_CENTER, "设定", sf_label, MUTED);
         let sp_text = if snap.online { fmt_num(snap.setpoint, decimals) } else { "—".to_string() };
         let sp_font = theme::semibold(13.0);
-        widgets::text(&cp, pos2(cr.left() + 44.0, sy), Align2::LEFT_CENTER, &sp_text, sp_font.clone(), sp_ink);
         let sp_w = widgets::text_width(ui, &sp_text, &sp_font);
-        widgets::text(&cp, pos2(cr.left() + 44.0 + sp_w + 4.0, sy + 1.0), Align2::LEFT_CENTER, &unit_lower, theme::regular(10.5), MUTED);
+        // Inline manual setpoint editor (device_card.SetpointEditor / SetpointInput in plain mode):
+        // the number itself is the line edit — transparent, no border, semibold ink in the card tone;
+        // Enter confirms (_submit → returnPressed), Esc cancels (_cancel); a click on the number starts.
+        let editing_here = self.manual_edit.as_ref().map(|(id, _)| id == &snap.device_id).unwrap_or(false);
+        let mut sp_action: Option<bool> = None; // Some(true) submit, Some(false) cancel
+        let mut sp_clicked = false;
+        if editing_here {
+            let er = Rect::from_min_size(pos2(cr.left() + 42.0, sy - 10.0), vec2(widgets::text_width(ui, "0.0000", &sp_font).max(sp_w) + 42.0, 20.0));
+            let te_id = ui.id().with(("manual_setpoint", snap.device_id.as_str()));
+            if let Some((_, buf)) = self.manual_edit.as_mut() {
+                let resp = ui.put(er, egui::TextEdit::singleline(buf).id(te_id).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).font(sp_font.clone()).text_color(sp_ink).margin(egui::Margin::symmetric(0, 2)));
+                if self.manual_focus_pending { resp.request_focus(); self.manual_focus_pending = false; }
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) { sp_action = Some(false); }
+                else if resp.lost_focus() { sp_action = Some(ui.input(|i| i.key_pressed(egui::Key::Enter))); }
+            }
+            // the unit stays beside the number while editing (grid_setpoint_unit is its own widget in Qt)
+            widgets::text(&cp, pos2(cr.left() + 44.0 + sp_w + 4.0, sy + 1.0), Align2::LEFT_CENTER, &unit_lower, theme::regular(10.5), MUTED);
+        } else {
+            widgets::text(&cp, pos2(cr.left() + 44.0, sy), Align2::LEFT_CENTER, &sp_text, sp_font.clone(), sp_ink);
+            widgets::text(&cp, pos2(cr.left() + 44.0 + sp_w + 4.0, sy + 1.0), Align2::LEFT_CENTER, &unit_lower, theme::regular(10.5), MUTED);
+            if snap.online && self.manual_setpoint_enabled() {
+                let hit = Rect::from_min_size(pos2(cr.left() + 42.0, sy - 10.0), vec2(sp_w + 6.0, 20.0));
+                let resp = ui.interact(hit, ui.id().with(("sp_hit", snap.device_id.as_str())), Sense::click());
+                if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::Text); }
+                if resp.clicked() { sp_clicked = true; }
+            }
+        }
         // grid alert overlay (device_card._place_alert_overlay fallback): one short line on the
         // empty right side of the set-point row, never over the dial or the numbers
         if let Some((line, atone)) = cstate.as_ref().and_then(grid_alert) {
@@ -2438,13 +2566,22 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             tx += 16.0;
             cp.line_segment([pos2(tx, ty), pos2(tx + 8.0, ty)], Stroke::new(1.6, Color32::from_rgb(0xA8, 0xB2, 0xC0)));
         }
+    // apply the inline editor outcome after all borrows of the card data ended
+    if sp_action.is_some() || sp_clicked {
+        let id = snap.device_id.clone();
+        let typed = self.manual_edit.as_ref().map(|(_, b)| b.trim().to_string()).unwrap_or_default();
+        if let Some(submit) = sp_action {
+            self.end_manual_edit();
+            if submit { self.submit_manual_setpoint(&id, &typed); }
+        } else { self.begin_manual_edit(&id, &sp_text); }
+    }
     // hover / edit ring over the whole card (device_card.CardBorder.paintEvent): the state ink
     // (set_tone_ink) at alpha int(235*progress), pen 1.6, rounded 9.6, inset 1.1 — painted last
     // like Qt's overlay CardBorder widget.
     crate::ui::card_ring::paint_ring(&cp, cr, rail_color, ring);
     }
 
-    fn paint_device_card(&self, ui: &Ui, cr: Rect, clip: Rect, si: usize, ring: f32, pulse: Option<u8>) {
+    fn paint_device_card(&mut self, ui: &mut Ui, cr: Rect, clip: Rect, si: usize, ring: f32, pulse: Option<u8>) {
         let snap: &DeviceSnapshot = &self.state.snapshots[si];
         let device = self.state.cfg.devices.iter().find(|d| d.id == snap.device_id);
         let device_index = self.state.cfg.devices.iter().position(|d| d.id == snap.device_id).unwrap_or(si);
@@ -2572,9 +2709,34 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let set_x = cr.left() + 110.0_f32.max(23.0 + aw + 4.0 + unit_w + 14.0);
         widgets::text(&cp, pos2(set_x, l_y), Align2::LEFT_CENTER, "设定流量", lf.clone(), MUTED);
         let sf = theme::semibold(13.5);
-        widgets::text(&cp, pos2(set_x, v_y + 1.0), Align2::LEFT_CENTER, &setpoint, sf.clone(), sp_ink);
         let sw = widgets::text_width(ui, &setpoint, &sf);
-        widgets::text(&cp, pos2(set_x + sw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
+        // Inline manual setpoint editor (device_card.SetpointEditor / SetpointInput in plain mode):
+        // the number itself is the line edit — transparent, no border, semibold ink in the card tone;
+        // Enter confirms (_submit → returnPressed), Esc cancels (_cancel); a click on the number starts.
+        let editing_here = self.manual_edit.as_ref().map(|(id, _)| id == &snap.device_id).unwrap_or(false);
+        let mut sp_action: Option<bool> = None; // Some(true) submit, Some(false) cancel
+        let mut sp_clicked = false;
+        if editing_here {
+            let er = Rect::from_min_size(pos2(set_x - 2.0, v_y - 9.0), vec2(widgets::text_width(ui, "0.0000", &sf).max(sw) + 14.0, 22.0));
+            let te_id = ui.id().with(("manual_setpoint", snap.device_id.as_str()));
+            if let Some((_, buf)) = self.manual_edit.as_mut() {
+                let resp = ui.put(er, egui::TextEdit::singleline(buf).id(te_id).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).font(sf.clone()).text_color(sp_ink).margin(egui::Margin::symmetric(2, 2)));
+                if self.manual_focus_pending { resp.request_focus(); self.manual_focus_pending = false; }
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) { sp_action = Some(false); }
+                else if resp.lost_focus() { sp_action = Some(ui.input(|i| i.key_pressed(egui::Key::Enter))); }
+            }
+            // the unit stays beside the number while editing
+            widgets::text(&cp, pos2(set_x + sw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
+        } else {
+            widgets::text(&cp, pos2(set_x, v_y + 1.0), Align2::LEFT_CENTER, &setpoint, sf.clone(), sp_ink);
+            widgets::text(&cp, pos2(set_x + sw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
+            if snap.online && self.manual_setpoint_enabled() {
+                let hit = Rect::from_min_size(pos2(set_x - 2.0, v_y - 9.0), vec2(sw + 6.0, 22.0));
+                let resp = ui.interact(hit, ui.id().with(("sp_hit", snap.device_id.as_str())), Sense::click());
+                if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::Text); }
+                if resp.clicked() { sp_clicked = true; }
+            }
+        }
         // gauge ticks + flow bar (hidden on narrow cards where they would collide with values)
         if cr.width() >= 540.0 {
             let tiny = theme::regular(8.5);
@@ -2606,6 +2768,15 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
     // hover / edit ring over the whole card (device_card.CardBorder.paintEvent): the state ink
     // (set_tone_ink) at alpha int(235*progress), pen 1.6, rounded 9.6, inset 1.1 — painted last
     // like Qt's overlay CardBorder widget.
+    // apply the inline editor outcome after all borrows of the card data ended
+    if sp_action.is_some() || sp_clicked {
+        let id = snap.device_id.clone();
+        let typed = self.manual_edit.as_ref().map(|(_, b)| b.trim().to_string()).unwrap_or_default();
+        if let Some(submit) = sp_action {
+            self.end_manual_edit();
+            if submit { self.submit_manual_setpoint(&id, &typed); }
+        } else { self.begin_manual_edit(&id, &setpoint); }
+    }
     crate::ui::card_ring::paint_ring(&cp, cr, rail_color, ring);
     }
 
