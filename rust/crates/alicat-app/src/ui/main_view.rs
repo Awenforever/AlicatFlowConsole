@@ -2445,6 +2445,19 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             widgets::text(&cp, pos2(id_x, glyph_y + 1.0), Align2::LEFT_CENTER, &id_text, id_font, SUBTLE);
         }
         let small = |x: f32| Rect::from_min_size(pos2(x, glyph_y - 6.5), vec2(13.0, 13.0));
+        // device_card.settings_btn (QToolButton#cardAction): the gear opens this device's settings dialog;
+        // 20x20 hit area, radius 5, hover #F2F4F7, pressed #E9EEF5, pointing-hand cursor, tooltip
+        // 设备设置（这台流量计） (configure_requested → main_window.open_device_config).
+        let gear_rect = Rect::from_center_size(small(right - 62.0).center(), vec2(20.0, 20.0));
+        let gear_resp = ui.interact(gear_rect, ui.id().with(("card_gear", snap.device_id.as_str())), Sense::click());
+        let gear_hovered = gear_resp.hovered();
+        let gear_pressed = gear_resp.is_pointer_button_down_on();
+        if gear_hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        if gear_hovered || gear_pressed {
+            cp.rect_filled(gear_rect, CornerRadius::same(5), if gear_pressed { Color32::from_rgb(0xE9, 0xEE, 0xF5) } else { Color32::from_rgb(0xF2, 0xF4, 0xF7) });
+        }
+        let gear_resp = gear_resp.on_hover_text("设备设置（这台流量计）");
+        let gear_clicked = gear_resp.clicked();
         widgets::icon(&cp, small(right - 62.0), Icon::Gear, MUTED_TEXT, 1.5);
         widgets::icon(&cp, small(right - 42.0), Icon::List, MUTED_TEXT, 1.5);
         widgets::icon(&cp, small(right - 22.0), Icon::Grid, Color32::from_rgb(0xC3, 0xCC, 0xD8), 1.5);
@@ -2592,6 +2605,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             if submit { self.submit_manual_setpoint(&id, &typed); }
         } else { self.begin_manual_edit(&id, &sp_text); }
     }
+    if gear_clicked { self.handle_action(ui.ctx(), Action::OpenDevice(device_index)); }
     // hover / edit ring over the whole card (device_card.CardBorder.paintEvent): the state ink
     // (set_tone_ink) at alpha int(235*progress), pen 1.6, rounded 9.6, inset 1.1 — painted last
     // like Qt's overlay CardBorder widget.
@@ -2659,6 +2673,19 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let icon_y = glyph_y - 7.0;
         let ic = |x: f32| Rect::from_min_size(pos2(x, icon_y), vec2(14.0, 14.0));
         let dash = |x: f32| cp.line_segment([pos2(x, glyph_y), pos2(x + 12.0, glyph_y)], Stroke::new(1.6, Color32::from_rgb(0xA8, 0xB2, 0xC0)));
+        // device_card.settings_btn (QToolButton#cardAction): the gear opens this device's settings dialog;
+        // 20x20 hit area, radius 5, hover #F2F4F7, pressed #E9EEF5, pointing-hand cursor, tooltip
+        // 设备设置（这台流量计）; drawn before the icons so the glyph sits on top of the hover fill.
+        let gear_rect = Rect::from_center_size(ic(right - 75.0).center(), vec2(20.0, 20.0));
+        let gear_resp = ui.interact(gear_rect, ui.id().with(("card_gear", snap.device_id.as_str())), Sense::click());
+        let gear_hovered = gear_resp.hovered();
+        let gear_pressed = gear_resp.is_pointer_button_down_on();
+        if gear_hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        if gear_hovered || gear_pressed {
+            cp.rect_filled(gear_rect, CornerRadius::same(5), if gear_pressed { Color32::from_rgb(0xE9, 0xEE, 0xF5) } else { Color32::from_rgb(0xF2, 0xF4, 0xF7) });
+        }
+        let gear_resp = gear_resp.on_hover_text("设备设置（这台流量计）");
+        let gear_clicked = gear_resp.clicked();
         if online {
             widgets::icon(&cp, ic(temp_icon_x), Icon::Gauge, Color32::from_rgb(0xD9, 0x4F, 0x4F), 1.5);
             widgets::text(&cp, pos2(temp_x, glyph_y), Align2::LEFT_CENTER, &temp, tf.clone(), MUTED_TEXT);
@@ -2811,6 +2838,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             if submit { self.submit_manual_setpoint(&id, &typed); }
         } else { self.begin_manual_edit(&id, &setpoint); }
     }
+    if gear_clicked { self.handle_action(ui.ctx(), Action::OpenDevice(device_index)); }
     crate::ui::card_ring::paint_ring(&cp, cr, rail_color, ring);
     }
 

@@ -3097,3 +3097,92 @@ fn manual_setpoint_inline_edit_validates_submits_and_keeps_the_card_ring() {
         }
     }
 }
+
+#[test]
+fn card_gear_hovers_presses_and_opens_device_settings_like_python() {
+    // device_card.settings_btn (QToolButton#cardAction): 20x20 hit area, radius 5, hover #F2F4F7,
+    // pressed #E9EEF5, pointing-hand cursor, tooltip 设备设置（这台流量计）; clicked → configure_requested
+    // → main_window.open_device_config(device.id) → the device settings dialog for THAT device.
+    use egui_kittest::Harness;
+    use crate::ui::state::ViewMode;
+    use crate::ui::Dialog;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let mk_view = |mode: ViewMode| -> MainView {
+        let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        state.poll_now();
+        state.freeze_poll = true;
+        state.view_mode = mode;
+        let mut v = MainView::new(state);
+        v.card_rings.set_instant(true);
+        v
+    };
+    let build = |view: MainView| -> Harness<MainView> {
+        let mut harness: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+            .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+        harness.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+        harness.step(); harness.step();
+        harness
+    };
+    let count_in = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as u32..=r.bottom().ceil() as u32 { for x in r.left().floor() as u32..=r.right().ceil() as u32 {
+            let p = img.get_pixel(x, y); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; }
+        } }
+        n
+    };
+    for mode in [ViewMode::List, ViewMode::Grid] {
+        let tag = if mode == ViewMode::Grid { "grid" } else { "list" };
+        let mut h0 = build(mk_view(mode));
+        let rects = h0.state().last_card_rects.clone();
+        let img0 = h0.render().expect("wgpu render baseline");
+        let (_, cr) = rects.iter().find(|(id, _)| id == "ch4_main").expect("first card");
+        // gear icon centre: list painter ic(right-75) with glyph_y = top+28, icon_y = glyph_y-7;
+        // grid painter small(right-62) with glyph_y = top+26
+        let center = if mode == ViewMode::Grid { egui::pos2(cr.right() - 62.0 + 6.5, cr.top() + 26.0) } else { egui::pos2(cr.right() - 75.0 + 7.0, cr.top() + 28.0) };
+        let gear = egui::Rect::from_center_size(center, egui::vec2(20.0, 20.0));
+        let idle = count_in(&img0, gear, [0xF2, 0xF4, 0xF7]);
+        let idle_p = count_in(&img0, gear, [0xE9, 0xEE, 0xF5]);
+        assert_eq!(idle, 0, "{tag}: no hover fill without the pointer");
+        assert_eq!(idle_p, 0, "{tag}: no pressed fill without the pointer");
+        // hover: rounded #F2F4F7 background under the gear glyph
+        let mut h1 = build(mk_view(mode));
+        h1.event(egui::Event::PointerMoved(center));
+        h1.step(); h1.step();
+        let img1 = h1.render().expect("wgpu render hover");
+        let hover_n = count_in(&img1, gear, [0xF2, 0xF4, 0xF7]);
+        assert!(hover_n > 150, "{tag}: hovered gear shows the #F2F4F7 fill ({hover_n} of 400 px; the glyph and rounded corners cover the rest)");
+        assert_eq!(count_in(&img1, gear, [0xE9, 0xEE, 0xF5]), 0, "{tag}: not pressed yet");
+        // the fill stays inside the 20x20 hit area: just outside it no #F2F4F7 ring appears
+        let outer_left = egui::Rect::from_min_size(egui::pos2(gear.left() - 14.0, gear.top()), egui::vec2(12.0, 20.0));
+        assert_eq!(count_in(&img1, outer_left, [0xF2, 0xF4, 0xF7]), count_in(&img0, outer_left, [0xF2, 0xF4, 0xF7]), "{tag}: hover fill confined to the gear hit area");
+        img1.save(out_dir().join(format!("card_gear_hover_{tag}.png"))).expect("save png");
+        // pressed: #E9EEF5 while the button is held down
+        h1.event(egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        h1.step(); h1.step();
+        let img2 = h1.render().expect("wgpu render pressed");
+        let press_n = count_in(&img2, gear, [0xE9, 0xEE, 0xF5]);
+        assert!(press_n > 150, "{tag}: pressed gear shows the #E9EEF5 fill ({press_n} px)");
+        assert!(count_in(&img2, gear, [0xF2, 0xF4, 0xF7]) < 20, "{tag}: hover fill replaced by the pressed fill");
+        // release: a click opens the device settings dialog for this card's device (ch4_main = index 0)
+        assert_eq!(h1.state().dialog, Dialog::None);
+        h1.event(egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        h1.step(); h1.step();
+        assert_eq!(h1.state().dialog, Dialog::Device(0), "{tag}: clicking the gear opens 设备设置 for ch4_main");
+        assert_eq!(h1.state().dialog_state.device_tab, 0);
+        // the second card's gear opens the dialog on that device (c2h4_500 = index 1)
+        if mode == ViewMode::List {
+            let mut h2 = build(mk_view(mode));
+            let (_, cr2) = rects.iter().find(|(id, _)| id == "c2h4_500").expect("second card");
+            let c2 = egui::pos2(cr2.right() - 75.0 + 7.0, cr2.top() + 28.0);
+            h2.event(egui::Event::PointerMoved(c2));
+            h2.step(); h2.step();
+            h2.event(egui::Event::PointerButton { pos: c2, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+            h2.step();
+            h2.event(egui::Event::PointerButton { pos: c2, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+            h2.step(); h2.step();
+            assert_eq!(h2.state().dialog, Dialog::Device(1), "second card's gear opens that device");
+            assert_eq!(h2.state().dialog_state.device_tab, 1);
+        }
+    }
+}

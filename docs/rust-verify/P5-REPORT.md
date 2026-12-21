@@ -1967,3 +1967,36 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 3. egui 的选中文字用 `selection.stroke` 颜色绘制，实际渲染为白字蓝底（目视确认）；不同字体下选区矩形宽度由 egui 版面决定。
 4. 第六十一段的其余限制不变：忙碌分支未移植、非数字提示用双引号、未在真实桌面复验点击/键入/中文输入法；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
 
+---
+
+## P5c（第六十三段）：设备卡片齿轮按钮——`settings_btn`（`QToolButton#cardAction`）悬停 `#F2F4F7` / 按下 `#E9EEF5` / 手型光标 / tooltip“设备设置（这台流量计）” / 点击打开该设备的设备设置对话框
+
+### 背景与基准（Python device_card.py、main_window.py）
+
+- `DeviceCard.settings_btn`：`setObjectName("cardAction")`、`icon("settings", "#667085", 15)`、`setIconSize(15,15)`、`setFixedSize(20, 20)`、`setAutoRaise(True)`、`setCursor(Qt.PointingHandCursor)`、`setToolTip("设备设置（这台流量计）")`；样式 `QToolButton#cardAction { border:none; background:transparent; border-radius:5px; padding:0; } :hover { background:#F2F4F7; } :pressed { background:#E9EEF5; }`。
+- `settings_btn.clicked → configure_requested.emit(self.device.id)` → 主窗 `open_device_config(device_id)`：按设备 id 找到设备，打开该设备的 `DeviceConfigDialog`（列表/网格两种卡片都有该按钮，位于右上角动作区，前于 source_btn 与拖动把手）。
+- Rust 此前：卡片头部（列表：`ic(right - 75.0)`；网格：`small(right - 62.0)`）的齿轮图标只是用 `widgets::icon` 静态绘制，没有命中区、悬停/按下反馈或点击行为；`Action::OpenDevice(i)` 处理器（`dialog = Dialog::Device(i); device_tab = i`）已存在但无人发出。
+
+### 改动
+
+- **`ui/main_view.rs`**：
+  - `paint_device_grid_tile`（齿轮图标绘制之前）与 `paint_device_card`（列表：`let ic/dash` 之后、`if online` 之前）：以齿轮图标中心取 20×20 命中矩形 `gear_rect`，`ui.interact(gear_rect, ui.id().with(("card_gear", snap.device_id)), Sense::click())`；悬停时 `set_cursor_icon(CursorIcon::PointingHand)`；悬停或按下时先以 `CornerRadius::same(5)` 画圆角底（按下 `#E9EEF5`、否则 `#F2F4F7`）再画原图标（图标在底色之上）；`on_hover_text("设备设置（这台流量计）")`；点击记录 `gear_clicked`。
+  - 两个画笔函数末尾（与手动设定编辑结果同样的借用结束处）：`if gear_clicked { self.handle_action(ui.ctx(), Action::OpenDevice(device_index)); }`——`device_index` 为该快照在 `cfg.devices` 中的下标，打开 `Dialog::Device(index)` 且 `device_tab = index`，即该卡片对应设备的设备设置页。离线卡片同样可点（Python 的 settings_btn 不随在线状态禁用）。
+- **测试**：`snapshot_tests::card_gear_hovers_presses_and_opens_device_settings_like_python`（离屏 wgpu 1400×860，`ViewMode::List` 与 `ViewMode::Grid`；演示态 `poll_now() + freeze_poll`，`card_rings` 即时模式）：
+  - 指针远离 (5,5) 的基线：20×20 齿轮区域内 `#F2F4F7` 与 `#E9EEF5` 像素均为 0；
+  - 指针移到齿轮中心（列表 `(cr.right()−68, cr.top()+28)`；网格 `(cr.right()−55.5, cr.top()+26)`）：齿轮区域内 `#F2F4F7` 实测 **212** 像素（>150；徽标与圆角占去其余），`#E9EEF5` 为 0；齿轮左侧紧邻的 12×20 区域 `#F2F4F7` 计数与基线相同（底色只在命中区内）；存 `card_gear_hover_list.png`、`card_gear_hover_grid.png`；
+  - 在原位按下鼠标左键并保持：齿轮区域内 `#E9EEF5` > 150 像素、`#F2F4F7` 残留 < 20（被按下色替换）；
+  - 释放：`dialog == Dialog::Device(0)`、`device_tab == 0`（第一张卡 `ch4_main`）；另用新 harness 悬停并点击第二张卡 `c2h4_500` 的齿轮 → `Dialog::Device(1)`、`device_tab == 1`（打开的是“这张卡”的设备）。
+
+### 验证
+
+- `cargo test --workspace --offline` → rc=0、**285 passed**（app bin 92 = 91 + 1；core lib 92、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）。
+- 目视两张快照裁剪：列表卡片头部齿轮周围出现浅灰圆角底（`#F2F4F7`）与手型光标；网格卡片左上齿轮同样带浅灰圆角底与手型光标，其余图标不变。证据：`docs/rust-verify/ui/card_gear_hover_list.png`、`card_gear_hover_grid.png`。
+
+### 已知差异与限制（P5c 第六十三段）
+
+1. 卡片头部其余图标（蓝色滑块、方向箭头“—”、列表/网格小图标等）仍为装饰性绘制，未加命中区或悬停态；Python 对应区域的 `source_btn`（`#EFF4FF` 悬停、`#E0EAFF` 按下、`#EFF4FF` 选中，tooltip“选择来源列（可拖到表格列上直接关联）”）、气体下拉 `gasButton`（悬停文字 `#316CF4`）、单位按钮 `unitButton`（悬停文字 `#316CF4`）与拖动把手在 Rust 仍未移植为可交互控件。
+2. 齿轮命中区为 20×20 圆角 5（对齐 `setFixedSize(20, 20)`/`border-radius:5px`），但图标仍是 Rust 既有 `Icon::Gear` 14px（列表）/13px（网格）笔画图标，不是 Qt 的 `settings` 15px 资源位图；底色在图标下方先画、图标后画（等价于 Qt 的图标在背景之上）。
+3. tooltip 用 egui `on_hover_text`（未在离屏测试中像素断言气泡），不是 Qt `QToolTip` 样式。
+4. 点击后直接调用既有的 `Action::OpenDevice(index)`（同步切换 `dialog`）；Python 有 `_prebuilt_device` 预热复用路径，Rust 无此缓存（打开时由 `paint_device` 现算）。
+5. 仅离屏 wgpu + kittest 注入的 `PointerMoved`/`PointerButton` 事件；未在真实桌面复验鼠标悬停/点击；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
