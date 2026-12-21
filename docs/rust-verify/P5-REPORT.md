@@ -1489,3 +1489,39 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 4. 环的像素矩阵仅覆盖 1400×860 的列表态与网格态第 1 张卡（健康设备色）；warn/error 墨色、离线灰、滚动后卡片、多尺寸矩阵未单独做像素断言（颜色分支 `rail_color` 已有既有快照覆盖：`ui/card_flow_visual.png`、`ui/grid_alarm.png`）。
 5. 动画的单元测试用显式 `Instant` 验证时序；离屏快照用 `instant` 模式（不验证真实 16 ms 重绘节拍）；真桌面悬停目视未复测（需桌面会话；本轮未动 ustc-mw）。新代码尚未 release/部署（安装仍为第四十六段签名版 `491c09fdf5d4487d`）。
 
+
+---
+
+## P5c（第四十九段）：链接源 Excel 写回内核（`alicat-core/src/excel_write.rs`：单元格写回 / 备份 / 占用检测）
+
+### 背景与基准（Python main_window `_sync_pending_to_source` / `_backup_source` / `_source_is_locked`）
+
+- 表头 Link“链接 Excel”（`_quiet_tool("linkButton", "link", "链接 Excel", checkable=True)`，D2 行仍标“未移植”）打开后，表格里编辑的单元格（`_pending_edits[(sheet, row, letter)] = raw`）会写回源工作簿：openpyxl `load_workbook(path, data_only=False, keep_vba=path.lower().endswith(".xlsm"))` → 对每个待写单元格检查公式（`isinstance(cell.value, str) and cell.value.startswith("=")` → 弹出“该列是公式”对话框：写入原文件 / 写入副本 `{stem}.alicat{suffix}` / 取消）→ `_backup_source`（写前备份到 `excel_backup_dir` 或 `logs_dir().parent / "excel-backups"`，文件名 `{stem}.{YYYYMMDD-HHMMSS}{suffix}`，按 mtime 只保留最近 10 份，失败仅 WARN）→ 逐单元格 `value = number（_parse_number ok）/ None（blank）/ raw 字符串（invalid）` → `wb.save(target)` → 记录 target mtime 作为“自己写入的回声” → 日志 `链接同步：表 → {name}，N 处修改（sheet R行 列: old -> raw；…）[；写入前已备份 …]`。
+- `_source_is_locked`：存在 `~$<name>` 锁文件，或 `open(path, "r+b")` 抛 `PermissionError` → 视为被 Excel 占用（跳过写入，状态细节“源 Excel 正被占用，未写入”）。
+- Rust 此前：无 xlsx 写回能力（`alicat-core/src/excel.rs` 只读：calamine + merged-cell XML），表格也无编辑与 Link 按钮——本段先落地**内核写回层**（纯函数、可测试），UI 接线（Link 按钮、可编辑单元格、pending edits、监视线程、公式对话框、状态细节）留待后续段落。
+
+### 改动
+
+- **新增 `rust/crates/alicat-core/src/excel_write.rs`**（`lib.rs` 注册 `pub mod excel_write;`）；`rust/Cargo.toml` workspace 依赖与 `alicat-core/Cargo.toml` 增加 `quick-xml = "0.41"`（已在 `Cargo.lock` 中，经 calamine 传递；本次只加直接依赖边，`Cargo.lock` 更新了 alicat-core 的依赖列表；离线 `cargo test --offline` 通过）。
+  - **数据**：`CellEdit { sheet, row: i64, letter, raw }`（`CellEdit::new` 自动把列字母转大写）；`WriteReport { applied: Vec<String>, formulas: Vec<String>, skipped: Vec<String>, sheets_written: Vec<String> }`——`applied` 行格式与 Python 相同（`"{sheet} R{row} {LETTER}: {old} -> {raw}"`，新建单元格/新行的 old 为 `None`，旧值为空也记 `None`；公式单元格旧值显示为 `=B2*2`）；`formulas` 为 `"{sheet} {LETTER}{row}"`（原单元格含 `<f>`）；`skipped` 为 `"{sheet} R{row} {LETTER}"`（工作表名不存在，对应 Python `if sheet not in wb.sheetnames: continue`）。
+  - **工作表解析**：`sheet_entries(bytes)` 读 `xl/workbook.xml` 的 `<sheet name r:id>` + `xl/_rels/workbook.xml.rels` 的 `Id → Target`（`/xl/…` 去前导 `/`，相对目标补 `xl/` 前缀，目标不存在于压缩包则忽略）；`shared_strings` 解析 `xl/sharedStrings.xml` 的 `<si>`（含 `<r><t>` 富文本 run 拼接；处理 quick-xml 0.41 把 `&lt;` 等实体引用作为独立 `Event::GeneralRef` 事件的行为：数值字符引用 `resolve_char_ref`、命名实体 lt/gt/amp/quot/apos）。
+  - **写回**：`edit_workbook_bytes(src, edits) -> Result<(Vec<u8>, WriteReport), String>`：对每个被编辑的工作表 XML 流式扫描（`quick_xml::Reader` + `buffer_position` 取原始片段）：只重写命中的 `<row>`——逐 `<c>` 元素按列定位（支持无 `r` 属性的顺序列），命中单元格保留 `s`（样式）属性并按 `value_of_raw` 生成：数值 `<c r="…" s="…"><v>10.5</v></c>`（去掉原 `t`/`<f>`/`<v>`）；空白 `<c r="…" s="…"/>`；文本 `<c r="…" s="…" t="inlineStr"><is><t xml:space="preserve">…</t></is></c>`（XML 转义 `& < >`）；不存在的列按列序插入新 `<c>`（无样式）；不存在的行在 `</sheetData>` 之前按行序插入新 `<row r="N">`；其余行与其它所有 XML 片段按原字节原样输出。压缩包写回：未改动条目一律 `ZipFile::raw_copy_file`（原始压缩数据与元数据原样复制——宏 `xl/vbaProject.bin`、`sharedStrings.xml`、`styles.xml`、其它工作表等逐字节相同）；被重写的表按原压缩方法写回。
+  - **值规则**：`value_of_raw` 复用 `crate::excel::parse_number`（`"   "`/空 → Blank；`1,234.5` → 1234.5；`-1.5e2` → -150；`abc`、`1,23` → Text）。
+  - **文件层**：`write_cell_values(src, dst, edits)`：读 src → 生成新字节 → 写同目录临时文件 `.{name}.alicat-tmp-{pid}` → `rename` 覆盖 dst（失败删临时文件并报错，不截断工作簿）；`write_source_with_backup(src, backup_dir, edits) -> (WriteReport, Option<PathBuf>)`：先 `backup_source`（失败只返回 None，同 Python 仅 WARN）再原地写入；`backup_source(path, backup_dir, stamp) -> Result<PathBuf, String>`：`create_dir_all`、复制为 `{stem}.{stamp}{suffix}`、列出同前缀后缀文件按 mtime 排序，超出 10 份删除最旧（不删刚写的）；`source_is_locked(path)`：`~$<name>` 存在 → true；否则 `OpenOptions::new().read(true).write(true).open`：`Ok` → false，`PermissionDenied` → true，其它错误 → false（同 Python 的 `except OSError: return False`）。
+- **9 个单测**（`excel_write::tests`，内含用 `zip::ZipWriter` 构造的最小 xlsx：两个工作表（其中第二张名为 `Data & More`、Target 为绝对路径 `/xl/worksheets/sheet2.xml`）、`sharedStrings.xml`（含 `Row &lt;x&gt;`）、`styles.xml`、伪 `vbaProject.bin`）：`sheet_entries_resolve_names_and_targets`；`numeric_edit_roundtrips_through_calamine_and_keeps_other_entries_byte_identical`；`formula_cells_are_reported_and_replaced_by_values`；`new_cell_and_new_row_are_inserted_in_order_and_text_is_escaped`；`invalid_numbers_become_text_and_thousands_separators_are_numbers`；`unknown_sheet_is_skipped_and_second_sheet_uses_its_own_xml`；`write_cell_values_saves_to_another_file_and_leaves_the_source_alone`；`lock_detection_sees_the_tilde_file_and_backups_are_pruned_to_ten`；`real_demo_workbook_edit_roundtrips_and_every_other_entry_survives`（真实演示工作簿 `data/实验工况表.xlsx` 副本：第一条工况 CH4 目标列 H 改为 `123.25` → `write_source_with_backup` → 正常 `load_workbook_data` 重载：318 条不变、第一条 `ch4_main` 目标 196.6998… → 123.25、其余 317 条 `targets`/`errors` 完全相同、`display_columns` 不变、备份内容等于原文件、除被重写的那一张工作表压缩包条目名与顺序不变且其余条目逐字节相同）。
+
+### 验证
+
+- `cargo test --workspace --offline` → rc=0、**254 passed**（core lib 90 = 原 81 + 9；app bin 67、cli tests 14、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、self_delete 1、wizard 2；BAD=0）。
+- 读取侧完全用现有的 `crate::excel::open_workbook`（calamine）与 `load_workbook_data` 验证写回结果，未放宽任何既有断言。
+
+### 已知差异与限制（P5c 第四十九段）
+
+1. **仅内核层**：UI 尚未接线——表头 Link“链接 Excel”按钮/图标着色（`#175CD3` 已链接 / `#475467` 未链接，tooltip“已链接 Excel”/“链接 Excel”）、工况表格内联编辑（双击/键入编辑、Enter 提交/Esc 取消）、`_pending_edits`/`_edited_cells`/`_source_linked` 状态、公式对话框（写入原文件/写入副本/取消）、`_source_sync_guard` 抖动窗口、文件监视（`QFileSystemWatcher` → 400 ms 合并 → 后台重载并保持选中行）、状态细节“源 Excel 正被占用，未写入”、日志与提示条均未做；这些是后续段落的工作。
+2. 合并单元格：openpyxl 对属于合并区域非左上角的 `MergedCell` 赋值会抛异常（链接同步失败）；本实现按 XML 直接改写该 `<c>`（不报错）——行为不同，UI 接线时应在上层拒绝写入合并区域或对齐 Python 的失败路径。
+3. 仅支持 xlsx/xlsm（OOXML zip）；`.xls`（BIFF）不支持（openpyxl 亦不支持）。xlsm 的宏/其它条目逐字节保留，但未设置 `calcPr fullCalcOnLoad` 之类的重算标志（openpyxl 默认也不设置；公式重算依赖 Excel 自身行为，Python 侧的“该列是公式”警告对话框即为此而设）。
+4. 被替换的单元格只保留 `s` 样式属性；同一 `<c>` 上的其它少见属性（如 `cm`/`vm` 单元格元数据、`ph`）会随替换丢失；数值按 Rust 最短往返十进制输出（如 `10.5`、`-150`），不写科学计数法；字符串一律写成 `inlineStr`（openpyxl 写共享字符串表）——calamine 与 Excel 均可读，但不会复用 `sharedStrings.xml`。共享公式/数组公式不展开（原样属于“被替换即消失”的公式，报表为 `formulas` 条目）。
+5. `backup_stamp` 用 `chrono::Local::now().format("%Y%m%d-%H%M%S")`（与 Python `%Y%m%d-%H%M%S` 相同，本地时区）；同一秒内两次备份会得到相同文件名并覆盖前一备份（Python `shutil.copy2` 同样会覆盖）。备份失败按 Python 语义只降级为“无备份”提示（由调用方记录）。
+6. `source_is_locked` 以 `r+b` 实际打开文件探测（同 Python）：对只读介质/无写权限的源文件会返回 true（视为占用）。未在真实 Excel 打开文件的情况下验证 `~$` 锁文件行为（单测用自建 `~$book.xlsx` 验证检测逻辑）。
+7. 写回在单元测试与演示工作簿副本上验证，未对真实用户的源 Excel 文件执行写入，也未在真实桌面用 Excel 打开验证写回后的文件外观。
+

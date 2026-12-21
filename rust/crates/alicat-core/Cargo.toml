@@ -13,3 +13,4 @@ chrono.workspace = true
 calamine.workspace = true
 zip.workspace = true
 sha2.workspace = true
+quick-xml.workspace = true

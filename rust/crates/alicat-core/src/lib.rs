@@ -17,6 +17,7 @@ pub mod dwell;
 pub mod engine;
 pub mod error;
 pub mod excel;
+pub mod excel_write;
 pub mod experiment_stats;
 pub mod gases;
 pub mod model;
