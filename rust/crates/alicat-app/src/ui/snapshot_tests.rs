@@ -4812,21 +4812,68 @@ fn card_drag_grip_reorders_and_persists_ui_card_order_like_python() {
     assert_eq!(d.order, base, "the candidate is not committed immediately");
     h1.step();
     assert_eq!(h1.state().card_drag.as_ref().unwrap().order, base, "still uncommitted before the 90 ms hold");
+    // freeze the 145 ms reorder glide (card_board._animate_cards) at t = 0 for exact position checks
+    h1.state_mut().card_anim_override_ms = Some(0);
+    let pre_commit_paint = h1.state().last_card_paint_rects.clone();
+    assert!(h1.state().card_anim.is_none(), "no glide before the commit");
     std::thread::sleep(std::time::Duration::from_millis(120));
     h1.step(); h1.step();
     let after = vec!["c2h4_500".to_string(), "n2_250".into(), "ch4_main".into(), "ch4_coflow".into()];
     let d = h1.state().card_drag.clone().unwrap();
     assert_eq!(d.order, after, "after the 90 ms hold the slot commits: rest[..2] + dragged + rest[2..]");
     assert!(d.candidate.is_none(), "candidate cleared after the commit");
-    assert!(d.follow.abs() < 0.01, "the follow offset snaps back to the layout slot after a commit");
+    assert!(d.follow.abs() < 0.01, "the follow offset is handed over to the glide after a commit");
     assert!(h1.state().state.cfg.ui_card_order.is_empty(), "cfg.ui_card_order is written only when the drag ends");
+    // the commit started the glide: from = the cards' pre-commit painted rects (the dragged card included
+    // its follow offset); at t = 0 they are painted exactly where they were
+    let anim_from = h1.state().card_anim.as_ref().expect("reorder glide started at the commit").from.clone();
+    for (id, r) in &pre_commit_paint {
+        let f = anim_from.iter().find(|(d, _)| d == id).map(|(_, r)| *r).unwrap_or_else(|| panic!("no from rect for {id}"));
+        assert!((f.min.x - r.min.x).abs() < 0.01 && (f.min.y - r.min.y).abs() < 0.01 && (f.max.y - r.max.y).abs() < 0.01, "{id}: glide starts from the pre-commit painted rect ({f:?} vs {r:?})");
+    }
+    let paint0 = h1.state().last_card_paint_rects.clone();
+    assert_eq!(paint0.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), after, "cards are painted in the new order while gliding");
+    for (id, r) in &pre_commit_paint {
+        let p = paint0.iter().find(|(d, _)| d == id).map(|(_, r)| *r).unwrap();
+        assert!((p.min.x - r.min.x).abs() < 0.01 && (p.min.y - r.min.y).abs() < 0.01 && (p.max.y - r.max.y).abs() < 0.01, "{id}: at t=0 painted exactly at its pre-commit rect ({p:?} vs {r:?})");
+    }
     h1.step();
-    assert_eq!(order_ids(h1.state()), after, "the board shows the new order in place");
+    assert_eq!(order_ids(h1.state()), after, "the layout slots already follow the new order");
+    // at 72 ms of 145 ms the OutCubic ease is 1 − (1 − 72/145)³ ≈ 0.872: each card is painted at the
+    // interpolated rect between where it was and its new slot
+    h1.state_mut().card_anim_override_ms = Some(72);
+    h1.step();
+    let ease = crate::ui::card_ring::out_cubic(72.0 / 145.0);
+    let layout_mid = h1.state().last_card_rects.clone();
+    let paint_mid = h1.state().last_card_paint_rects.clone();
+    for (id, lr) in &layout_mid {
+        let f = anim_from.iter().find(|(d, _)| d == id).map(|(_, r)| *r).unwrap();
+        let p = paint_mid.iter().find(|(d, _)| d == id).map(|(_, r)| *r).unwrap();
+        let exp_top = f.top() + (lr.top() - f.top()) * ease;
+        let exp_bot = f.bottom() + (lr.bottom() - f.bottom()) * ease;
+        assert!((p.top() - exp_top).abs() < 0.05 && (p.bottom() - exp_bot).abs() < 0.05, "{id}: at 72 ms painted at the OutCubic-interpolated rect ({p:?}, expected top {exp_top:.2} bottom {exp_bot:.2}, from {f:?}, slot {lr:?})");
+    }
+    let c2_paint = paint_mid.iter().find(|(d, _)| d == "c2h4_500").map(|(_, r)| *r).unwrap();
+    let c2_layout = layout_mid.iter().find(|(d, _)| d == "c2h4_500").map(|(_, r)| *r).unwrap();
+    let c2_from = anim_from.iter().find(|(d, _)| d == "c2h4_500").map(|(_, r)| *r).unwrap();
+    assert!(c2_paint.top() > c2_layout.top() + 1.0 && c2_paint.top() < c2_from.top() - 1.0, "c2h4_500 is mid-flight from its old slot ({c2_from:?}) to the first slot ({c2_layout:?}): painted {c2_paint:?}");
+    let img_mid = h1.render().expect("wgpu render glide mid");
+    img_mid.save(out_dir().join("card_drag_glide_mid_list.png")).expect("save png");
+    // after 145 ms the glide is finished and the animation state is dropped; cards rest in their slots
+    h1.state_mut().card_anim_override_ms = Some(200);
+    h1.step(); h1.step();
+    assert!(h1.state().card_anim.is_none(), "the glide is dropped once 145 ms have passed");
+    let paint_final = h1.state().last_card_paint_rects.clone();
+    for (id, lr) in h1.state().last_card_rects.clone() {
+        let p = paint_final.iter().find(|(d, _)| d == &id).map(|(_, r)| *r).unwrap();
+        assert!((p.top() - lr.top()).abs() < 0.01 && (p.bottom() - lr.bottom()).abs() < 0.01 && (p.left() - lr.left()).abs() < 0.01, "{id}: settled card equals its layout slot ({p:?} vs {lr:?})");
+    }
     let img3 = h1.render().expect("wgpu render committed order");
     img3.save(out_dir().join("card_drag_committed_list.png")).expect("save png");
     press(&mut h1, p2, false); h1.step(); h1.step();
     assert!(h1.state().card_drag.is_none(), "release ends the drag");
     assert_eq!(h1.state().state.cfg.ui_card_order, after, "a changed order is written to cfg.ui_card_order on drop");
+    assert!(h1.state().card_anim.is_none(), "the drop re-applies the final order; already-at-slot cards settle at once (override 200 ms)");
     assert!(!dir.join("config.json").exists(), "demo mode does not persist the preference (main_window._persist_config skips when demo)");
     assert_eq!(order_ids(h1.state()), after);
 
@@ -4869,10 +4916,30 @@ fn card_drag_grip_reorders_and_persists_ui_card_order_like_python() {
     let first = tiles[0].1.center();
     h1.event(egui::Event::PointerMoved(first)); h1.step();
     assert_eq!(h1.state().card_drag.as_ref().unwrap().candidate, Some(0), "first grid cell is index 0");
+    h1.state_mut().card_anim_override_ms = Some(0);
+    h1.step(); // let the paint catch up with the moved pointer (the dragged tile's follow offset)
+    let grid_pre = h1.state().last_card_paint_rects.clone();
     std::thread::sleep(std::time::Duration::from_millis(120));
     h1.step(); h1.step();
     let grid_after = vec!["ch4_coflow".to_string(), "c2h4_500".into(), "n2_250".into(), "ch4_main".into()];
     assert_eq!(h1.state().card_drag.as_ref().unwrap().order, grid_after);
+    // grid glide: at t = 0 every tile is painted at its pre-commit rect although the slots already reordered
+    assert_eq!(order_ids(h1.state()), grid_after, "grid layout slots follow the new order at once");
+    let grid_from = h1.state().card_anim.as_ref().expect("grid glide started").from.clone();
+    let grid_paint0 = h1.state().last_card_paint_rects.clone();
+    for (id, r) in &grid_pre {
+        let p = grid_paint0.iter().find(|(d, _)| d == id).map(|(_, r)| *r).unwrap();
+        assert!((p.min.x - r.min.x).abs() < 0.01 && (p.min.y - r.min.y).abs() < 0.01, "{id}: grid tile at t=0 stays at its pre-commit rect ({p:?} vs {r:?})");
+        let f = grid_from.iter().find(|(d, _)| d == id).map(|(_, r)| *r).unwrap();
+        assert!((f.min.x - r.min.x).abs() < 0.01 && (f.min.y - r.min.y).abs() < 0.01, "{id}: grid glide starts from that rect ({f:?})");
+    }
+    h1.state_mut().card_anim_override_ms = Some(200); h1.step(); h1.step();
+    assert!(h1.state().card_anim.is_none(), "grid glide finished after 145 ms");
+    let grid_paint_end = h1.state().last_card_paint_rects.clone();
+    for (id, lr) in h1.state().last_card_rects.clone() {
+        let p = grid_paint_end.iter().find(|(d, _)| d == &id).map(|(_, r)| *r).unwrap();
+        assert!((p.min.x - lr.min.x).abs() < 0.01 && (p.min.y - lr.min.y).abs() < 0.01 && (p.max.x - lr.max.x).abs() < 0.01, "{id}: settled grid tile equals its slot ({p:?} vs {lr:?})");
+    }
     press(&mut h1, first, false); h1.step(); h1.step();
     assert!(h1.state().card_drag.is_none());
     assert_eq!(h1.state().state.cfg.ui_card_order, grid_after, "grid drag writes the reordered ids");
@@ -4909,6 +4976,9 @@ fn card_drag_grip_reorders_and_persists_ui_card_order_like_python() {
     press(&mut h2, tp, false); h2.step(); h2.step();
     assert!(h2.state().card_drag.is_none());
     assert_eq!(h2.state().state.cfg.ui_card_order, after);
+    // the changed drop starts the 145 ms glide: let it finish before clicking cards by their slot rects
+    h2.state_mut().card_anim_override_ms = Some(200); h2.step(); h2.step();
+    assert!(h2.state().card_anim.is_none(), "the drop glide finished");
     assert!(cfg_path.exists(), "the reordered configuration is saved to disk outside demo mode");
     let saved = alicat_core::config::load_config(Some(cfg_path.as_path())).expect("saved config loads");
     assert_eq!(saved.ui_card_order, after, "ui_card_order round-trips through the saved config file");
@@ -4943,4 +5013,140 @@ fn card_drag_grip_reorders_and_persists_ui_card_order_like_python() {
     press(&mut h2, back, false); h2.step(); h2.step();
     assert!(h2.state().card_drag.is_none());
     assert_eq!(h2.state().state.cfg.ui_card_order, after, "a drag released in its own slot keeps the saved order");
+}
+
+#[test]
+fn card_drag_autoscrolls_near_viewport_edges_like_python() {
+    // card_board._autoscroll: while dragging, a pointer within 28 px of the top of the board scrolls it up
+    // by 18 px per move, within 28 px of the bottom scrolls it down by 18 px (clamped to the scrollbar range);
+    // nothing happens when the content fits or the pointer is elsewhere. The dragged card is raised and keeps
+    // following the pointer, so it stays painted even after its old layout slot has scrolled out of view.
+    use egui_kittest::Harness;
+    use crate::ui::state::ViewMode;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-autoscroll-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // three rings of offline devices: 12 enabled cards overflow the board (4 cards alone would fit)
+    let mut cfg = demo_config();
+    let ring_one = cfg.devices.clone();
+    for k in 2..=3 {
+        for d in &ring_one {
+            let mut e = d.clone();
+            e.id = format!("{}_{k}", d.id);
+            cfg.devices.push(e);
+        }
+    }
+    cfg.ui_card_order.clear();
+    let mut st = UiState::new(cfg, "config.example.json".into(), false, false);
+    st.config_path_override = Some(dir.join("config.json"));
+    st.view_mode = ViewMode::List;
+    let mut v = MainView::new(st);
+    v.card_rings.set_instant(true);
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h1.step(); h1.step();
+    let grip_of = |st: &MainView, id: &str| -> egui::Rect { st.last_drag_handle_rects.iter().find(|(d, _)| d == id).map(|(_, r)| *r).expect("grip rect") };
+    let paint_of = |st: &MainView, id: &str| -> egui::Rect { st.last_card_paint_rects.iter().find(|(d, _)| d == id).map(|(_, r)| *r).expect("card painted") };
+    let layout_of = |st: &MainView, id: &str| -> egui::Rect { st.last_card_rects.iter().find(|(d, _)| d == id).map(|(_, r)| *r).expect("card layout slot") };
+    let press = |h: &mut Harness<MainView>, pos: egui::Pos2, on: bool| {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: on, modifiers: Default::default() }); h.step();
+    };
+
+    // (1) 12 offline cards in config order; the board overflows so scrolling is possible
+    assert_eq!(h1.state().last_card_rects.len(), 12);
+    assert_eq!(h1.state().last_card_rects[0].0, "ch4_main");
+    let board = h1.state().card_drag_geom.board;
+    let total_h = h1.state().card_drag_geom.total_h;
+    let max_scroll = (total_h - board.height()).max(0.0);
+    assert!(max_scroll > 300.0, "12 cards overflow the board by {max_scroll} px (total {total_h}, board {})", board.height());
+    assert_eq!(h1.state().card_drag_geom.scroll, 0.0, "board starts at the top");
+    assert!(h1.state().card_drag_geom.scroll == 0.0 && h1.state().card_drag_geom.grid == false);
+
+    // (2) lift the first card; freeze the hysteresis clock so the bottom candidate never commits during the loop
+    let g = grip_of(h1.state(), "ch4_main");
+    h1.event(egui::Event::PointerMoved(g.center())); h1.step(); h1.step();
+    press(&mut h1, g.center(), true);
+    h1.event(egui::Event::PointerMoved(egui::pos2(g.center().x, g.center().y + 10.0))); h1.step(); h1.step();
+    assert_eq!(h1.state().card_drag.as_ref().map(|d| d.device_id.clone()), Some("ch4_main".to_string()));
+    h1.state_mut().card_drag_clock_override = Some(std::time::Instant::now());
+    let base_order: Vec<String> = h1.state().last_card_rects.iter().map(|(id, _)| id.clone()).collect();
+    assert_eq!(base_order.len(), 12);
+    assert_eq!(h1.state().state.cfg.ui_card_order, Vec::<String>::new());
+
+    // (3) pointer into the bottom 28 px zone → candidate = end of the board, scroll +18 px per frame
+    let bp = egui::pos2(g.center().x, board.bottom() - 10.0);
+    // board-local content y of the pointer = screen y − board.top + scroll; slot height = tallest remaining
+    // card + gap (here all offline cards are 113 px high, gap 8); the target is clamped to the 11 remaining cards
+    let max_h = h1.state().card_drag_geom.heights.iter().map(|(_, h)| *h).fold(0.0_f32, f32::max);
+    let slot_h = max_h + h1.state().card_drag_geom.gap;
+    let target_at = |scroll: f32| -> usize { (((bp.y - board.top() + scroll + 4.0) / slot_h).floor().max(0.0) as usize).min(11) };
+    h1.event(egui::Event::PointerMoved(bp)); h1.step();
+    assert_eq!(h1.state().card_drag.as_ref().unwrap().candidate, Some(target_at(0.0)), "bottom zone targets the slot under the pointer at scroll 0 (rest has 11 cards)");
+    assert!(target_at(0.0) < 11, "at scroll 0 the bottom of the viewport is still above the end of the 12-card board");
+    assert_eq!(h1.state().card_drag.as_ref().unwrap().order, base_order, "the candidate is not committed while the clock is frozen");
+    assert_eq!(h1.state().card_drag_geom.scroll, 0.0, "the frame that moved the pointer still painted at scroll 0");
+    let drag_start_paint: Vec<egui::Rect> = h1.state().last_card_paint_rects.iter().map(|(_, r)| *r).collect();
+    let ch4_cr = layout_of(h1.state(), "ch4_main");
+    assert!((paint_of(h1.state(), "ch4_main").top() - ch4_cr.top() - 10.0).abs() < 0.6, "before the pointer went down the lifted card sat 10 px below its slot");
+    let n_steps = (max_scroll / 18.0).ceil() as usize + 4;
+    let mut scrolls: Vec<f32> = Vec::new();
+    let mut paints: Vec<egui::Rect> = Vec::new();
+    let mut slots: Vec<egui::Rect> = Vec::new();
+    for _ in 0..n_steps {
+        h1.step();
+        scrolls.push(h1.state().card_drag_geom.scroll);
+        paints.push(paint_of(h1.state(), "ch4_main"));
+        slots.push(layout_of(h1.state(), "ch4_main"));
+    }
+    let _ = drag_start_paint;
+    // 18 px per frame until the scrollbar maximum, then clamped there
+    for i in 0..scrolls.len() {
+        let want = (18.0 * (i + 1) as f32).min(max_scroll);
+        assert!((scrolls[i] - want).abs() < 0.01, "frame {i}: scroll {} px, expected {want} px (18 px per move, clamped at {max_scroll})", scrolls[i]);
+    }
+    assert!((scrolls[0] - 18.0).abs() < 0.01, "the first autoscroll step moves 18 px");
+    assert_eq!(*scrolls.last().unwrap(), max_scroll, "the board ends clamped at its scrollbar maximum");
+    assert!(scrolls.len() >= 18, "enough frames to pass the threshold: {} frames", scrolls.len());
+    // the raised card follows the pointer: its painted rect stays put while the layout slot scrolls up
+    for i in 1..paints.len() {
+        assert!((paints[i].top() - paints[0].top()).abs() < 0.01 && (paints[i].bottom() - paints[0].bottom()).abs() < 0.01, "frame {i}: dragged card keeps following the pointer while the board scrolls ({:?} vs {:?})", paints[i], paints[0]);
+    }
+    for i in 1..slots.len() {
+        assert!((slots[i - 1].top() - slots[i].top() - 18.0).abs() < 0.01 || slots[i].top() < board.top() - 1.0, "layout slot moves up by 18 px per scroll step while inside the board");
+    }
+    assert!(slots.last().unwrap().bottom() < board.top(), "the dragged card's old layout slot has scrolled completely out of the viewport");
+    // the raised card is painted under the pointer (its grip follows the pointer; the 113 px card extends below
+    // the viewport and is clipped by the board rect when drawn)
+    assert!((paints.last().unwrap().top() - (bp.y - 28.0)).abs() < 1.0, "yet the raised card is still painted under the pointer: top {} vs pointer−28 {}", paints.last().unwrap().top(), bp.y - 28.0);
+    assert!(paints.last().unwrap().top() > board.top() && paints.last().unwrap().top() < board.bottom(), "the raised card's top edge sits inside the viewport");
+    let d = h1.state().card_drag.clone().expect("drag survives autoscroll even when its layout slot is scrolled away");
+    assert_eq!(target_at(max_scroll), 11, "scrolled to the very bottom the pointer now points at the last slot");
+    assert_eq!(d.candidate, Some(11), "the candidate followed the autoscroll to the end of the board");
+    // follow = pointer travel since the press (bp.y − grip centre at press) + the scroll travelled (each scroll
+    // step adds its delta so the card stays under the pointer while its layout slot moves up)
+    assert!((d.follow - (bp.y - g.center().y + scrolls.last().unwrap())).abs() < 1.5, "the follow offset grew with the scroll ({} vs {})", d.follow, bp.y - g.center().y + scrolls.last().unwrap());
+    assert_eq!(h1.state().state.cfg.ui_card_order, Vec::<String>::new(), "nothing is committed or saved during the autoscroll");
+
+    // (4) pointer back in the middle: no autoscroll while it is outside both 28 px zones
+    h1.event(egui::Event::PointerMoved(board.center())); h1.step(); h1.step(); h1.step();
+    assert_eq!(h1.state().card_drag_geom.scroll, max_scroll, "scrolling stops once the pointer leaves the edge zones");
+    assert!(h1.state().card_drag.is_some());
+
+    // (5) pointer into the top 28 px zone → scroll up by 18 px per frame
+    let tp = egui::pos2(g.center().x, board.top() + 10.0);
+    h1.event(egui::Event::PointerMoved(tp)); h1.step(); h1.step();
+    assert_eq!(h1.state().card_drag_geom.scroll, max_scroll - 18.0, "the top zone scrolls up 18 px per move");
+    h1.step();
+    assert_eq!(h1.state().card_drag_geom.scroll, max_scroll - 36.0);
+
+    // (6) release in the middle: the drag ends unchanged (frozen clock → the candidate never committed)
+    let mid = board.center();
+    h1.event(egui::Event::PointerMoved(mid)); h1.step();
+    press(&mut h1, mid, false); h1.step(); h1.step();
+    assert!(h1.state().card_drag.is_none(), "release ends the drag");
+    assert_eq!(h1.state().state.cfg.ui_card_order, Vec::<String>::new(), "an uncommitted drag changes nothing");
+    assert!(h1.state().card_anim.is_none(), "no glide for an unchanged drag");
 }

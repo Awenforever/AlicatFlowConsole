@@ -127,9 +127,26 @@ pub struct CardDragGeom {
     pub default_h: f32,
     pub default_w: f32,
     pub gap: f32,
+    /// Total content height of the board in its current layout (QScrollArea vertical scrollbar range).
+    pub total_h: f32,
 }
 impl Default for CardDragGeom {
-    fn default() -> Self { Self { board: Rect::NOTHING, scroll: 0.0, grid: false, heights: Vec::new(), widths: Vec::new(), default_h: 0.0, default_w: 0.0, gap: 0.0 } }
+    fn default() -> Self { Self { board: Rect::NOTHING, scroll: 0.0, grid: false, heights: Vec::new(), widths: Vec::new(), default_h: 0.0, default_w: 0.0, gap: 0.0, total_h: 0.0 } }
+}
+
+/// card_board._animate_cards: after a reorder commit (and when a changed drag is dropped) every card glides
+/// from the rect it had at that moment (`from`, keyed by device id) to its new layout slot rect over 145 ms
+/// with an OutCubic ease. The dragged card does not follow the pointer while this animation runs.
+#[derive(Clone, Debug)]
+pub struct CardAnim {
+    pub start: std::time::Instant,
+    pub from: Vec<(String, Rect)>,
+}
+
+/// Linear blend of two rects (card_board's QPropertyAnimation on geometry: start/end rect, OutCubic progress).
+fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
+    let l = |x: f32, y: f32| x + (y - x) * t;
+    Rect::from_min_max(pos2(l(a.min.x, b.min.x), l(a.min.y, b.min.y)), pos2(l(a.max.x, b.max.x), l(a.max.y, b.max.y)))
 }
 
 /// Outcome of the per-frame grip widget (device_card.DragHandle) for the card being painted.
@@ -236,6 +253,14 @@ pub struct MainView {
     pub card_drag_geom: CardDragGeom,
     /// 18×18 drag-grip rects painted on the last frame (tests: hover / press positions).
     pub last_drag_handle_rects: Vec<(String, Rect)>,
+    /// Running reorder glide (card_board._animate_cards), None when cards rest in their layout slots.
+    pub card_anim: Option<CardAnim>,
+    /// Test hook: freezes the reorder glide at this many ms after it started (145 ms = finished).
+    pub card_anim_override_ms: Option<u64>,
+    /// Test hook: fixes the clock the reorder hysteresis reads (None = Instant::now()).
+    pub card_drag_clock_override: Option<std::time::Instant>,
+    /// Rect each card was painted at on the last frame (layout slot + reorder glide + drag follow), tests.
+    pub last_card_paint_rects: Vec<(String, Rect)>,
     /// Inline manual-setpoint editor on a device card (device_card.SetpointEditor in plain mode):
     /// Some((device id, text buffer)) while the operator is typing a new setpoint into a card.
     pub manual_edit: Option<(String, String)>,
@@ -497,7 +522,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -3012,57 +3037,135 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         self.card_drag = Some(CardDrag { device_id: device_id.to_string(), original: order.clone(), order, candidate: None, candidate_since: None, last_y: pos.y, follow: 0.0 });
     }
 
-    /// card_board._drag_move: the dragged card follows the pointer vertically while its slot is stable;
-    /// the slot under the pointer becomes a candidate and is committed only after it is held for 90 ms
-    /// (hysteresis — a boundary wobble must not flip two cards back and forth). A committed reorder snaps
-    /// the follow offset back to 0 (the layout snaps the card to its new slot) and restarts the hysteresis.
+    /// Progress of the reorder glide (card_board._animate_cards: 145 ms, OutCubic): Some(eased 0..1) while it
+    /// is still running, None when there is no animation or it has finished. card_anim_override_ms freezes
+    /// the clock for tests (145 or more = finished).
+    pub(crate) fn card_anim_progress(&self) -> Option<f32> {
+        let a = self.card_anim.as_ref()?;
+        let ms = self.card_anim_override_ms.unwrap_or_else(|| a.start.elapsed().as_millis() as u64);
+        if ms >= 145 { return None; }
+        Some(crate::ui::card_ring::out_cubic(ms as f32 / 145.0))
+    }
+
+    /// Where the cards are right now — the old_geometry snapshot _animate_cards reads before re-laying out:
+    /// mid-glide cards are at their interpolated rects, the dragged card includes its follow offset.
+    fn card_visual_rects_now(&self) -> Vec<(String, Rect)> {
+        let ease = self.card_anim_progress().unwrap_or(1.0);
+        let follow = self.card_drag.as_ref().map(|d| (d.device_id.clone(), d.follow));
+        self.last_card_rects.iter().map(|(id, layout)| {
+            let mut r = *layout;
+            if ease < 1.0 {
+                if let Some(a) = &self.card_anim {
+                    if let Some((_, f)) = a.from.iter().find(|(d, _)| d == id) { r = lerp_rect(*f, *layout, ease); }
+                }
+            }
+            if let Some((fid, f)) = &follow { if fid == id && *f != 0.0 { r = r.translate(vec2(0.0, *f)); } }
+            (id.clone(), r)
+        }).collect()
+    }
+
+    /// Start (or restart) the 145 ms glide from where the cards are at this instant to their layout slots.
+    fn start_card_anim(&mut self) {
+        let from = self.card_visual_rects_now();
+        self.card_anim = Some(CardAnim { start: std::time::Instant::now(), from });
+    }
+
+    /// card_board._drag_move: the dragged card follows the pointer vertically while no reorder animation is
+    /// running; the slot under the pointer becomes a candidate and is committed only after it is held for
+    /// 90 ms (hysteresis — a boundary wobble must not flip two cards back and forth). A committed reorder
+    /// starts the 145 ms glide from the pre-commit geometry to the new slots (the follow offset is absorbed
+    /// by the animation) and restarts the hysteresis. Near the top/bottom 28 px of the viewport the board
+    /// auto-scrolls 18 px per move (card_board._autoscroll).
     pub(crate) fn update_card_drag(&mut self, ui: &Ui, pos: Option<Pos2>) {
         let Some(pos) = pos else { return; };
-        let now = std::time::Instant::now();
+        let now = self.card_drag_clock_override.unwrap_or_else(std::time::Instant::now);
         let geom = self.card_drag_geom.clone();
         let Some((target, current)) = self.card_drag.as_ref().map(|d| {
             (self.card_target_index(&d.order, &d.device_id, pos, &geom), d.order.iter().position(|x| x == &d.device_id).unwrap_or(0))
         }) else { return; };
-        let Some(d) = self.card_drag.as_mut() else { return; };
-        let dy = pos.y - d.last_y;
-        if dy != 0.0 { d.follow += dy; }
-        d.last_y = pos.y;
-        if target == current { d.candidate = None; d.candidate_since = None; return; }
-        match d.candidate {
-            Some(c) if c == target => {
-                let held = d.candidate_since.map(|s| now.saturating_duration_since(s).as_millis() >= 90).unwrap_or(false);
-                if held {
-                    let mut rest = d.order.clone(); rest.remove(current);
-                    let t = target.min(rest.len());
-                    let mut new_order: Vec<String> = rest[..t].to_vec();
-                    new_order.push(d.device_id.clone());
-                    new_order.extend_from_slice(&rest[t..]);
-                    if new_order != d.order {
-                        d.order = new_order;
-                        d.candidate = None; d.candidate_since = None;
-                        d.follow = 0.0; d.last_y = pos.y;
+        // "Follow the pointer while the slot is stable; the layout snaps the card back whenever a reorder
+        // animation starts."
+        let animating = self.card_anim_progress().is_some();
+        let mut committed = false;
+        {
+            let Some(d) = self.card_drag.as_mut() else { return; };
+            let dy = pos.y - d.last_y;
+            if dy != 0.0 && !animating { d.follow += dy; }
+            d.last_y = pos.y;
+            if target == current {
+                d.candidate = None; d.candidate_since = None;
+            } else {
+                match d.candidate {
+                    Some(c) if c == target => {
+                        let held = d.candidate_since.map(|s| now.saturating_duration_since(s).as_millis() >= 90).unwrap_or(false);
+                        if held {
+                            let mut rest = d.order.clone(); rest.remove(current);
+                            let t = target.min(rest.len());
+                            let mut new_order: Vec<String> = rest[..t].to_vec();
+                            new_order.push(d.device_id.clone());
+                            new_order.extend_from_slice(&rest[t..]);
+                            if new_order != d.order {
+                                d.order = new_order;
+                                d.candidate = None; d.candidate_since = None;
+                                committed = true;
+                            }
+                        } else { ui.ctx().request_repaint_after(std::time::Duration::from_millis(10)); }
                     }
-                } else { ui.ctx().request_repaint_after(std::time::Duration::from_millis(10)); }
+                    _ => {
+                        d.candidate = Some(target);
+                        d.candidate_since = Some(now);
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(95));
+                    }
+                }
             }
-            _ => {
-                d.candidate = Some(target);
-                d.candidate_since = Some(now);
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(95));
+        }
+        if committed {
+            // _apply_order(animate=True): the old geometry is still the pre-commit one (the dragged card
+            // includes its follow offset); after the snapshot the follow offset is handed over to the glide.
+            self.start_card_anim();
+            if let Some(d) = self.card_drag.as_mut() { d.follow = 0.0; d.last_y = pos.y; }
+        }
+        // card_board._autoscroll: only when the board can scroll; local_y < 28 scrolls up, beyond
+        // viewport height − 28 scrolls down, 18 px per move. The dragged card keeps following the pointer,
+        // so its follow offset grows with the scroll (the layout slot moves up by the same amount).
+        let max_scroll = (geom.total_h - geom.board.height()).max(0.0);
+        if max_scroll > 0.0 {
+            let mut delta = 0.0_f32;
+            if pos.y < geom.board.top() + 28.0 { delta = -18.0; }
+            else if pos.y > geom.board.bottom() - 28.0 { delta = 18.0; }
+            if delta != 0.0 {
+                let new_scroll = (geom.scroll + delta).clamp(0.0, max_scroll);
+                let actual = new_scroll - geom.scroll;
+                if actual.abs() > 0.01 {
+                    self.scroll_cards = new_scroll;
+                    if !animating && !committed {
+                        if let Some(d) = self.card_drag.as_mut() { d.follow += actual; }
+                    }
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+                }
             }
         }
     }
 
-    /// card_board._finish_inplace_drag + main_window._on_card_order_changed: a drag that changed the order
-    /// writes cfg.ui_card_order and persists the config (main_window._persist_config skips saving in demo
-    /// mode). An unchanged drag leaves the config untouched.
+    /// card_board._finish_inplace_drag + main_window._on_card_order_changed: the drag ends; a changed order
+    /// is written to cfg.ui_card_order and persisted outside demo mode (_persist_config skips saving in
+    /// demo). _stop_animation + _apply_order(animate=changed): changed → glide from the current geometry to
+    /// the final slots; unchanged → snap back to the slots with no animation.
     pub(crate) fn finish_card_drag(&mut self) {
-        let Some(d) = self.card_drag.take() else { return; };
-        if d.order == d.original { return; }
-        self.state.cfg.ui_card_order = d.order;
-        if !self.state.demo {
-            if let Err(e) = alicat_core::config::save_config(&self.state.cfg, self.state.config_path_override.as_deref()) {
-                self.state.push_log("WARN", format!("保存配置失败：{e}"));
+        let Some((changed, order)) = self.card_drag.as_ref().map(|d| (d.order != d.original, d.order.clone())) else { return; };
+        if changed {
+            let from = self.card_visual_rects_now();
+            self.card_drag = None;
+            self.state.cfg.ui_card_order = order;
+            if !self.state.demo {
+                if let Err(e) = alicat_core::config::save_config(&self.state.cfg, self.state.config_path_override.as_deref()) {
+                    self.state.push_log("WARN", format!("保存配置失败：{e}"));
+                }
             }
+            self.card_anim = Some(CardAnim { start: std::time::Instant::now(), from });
+        } else {
+            self.card_drag = None;
+            self.card_anim = None;
         }
     }
 
@@ -3182,6 +3285,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         self.last_gas_rects.clear();
         self.last_source_rects.clear();
         self.last_drag_handle_rects.clear();
+        self.last_card_paint_rects.clear();
         let ring_now = std::time::Instant::now();
         let cards_resp = ui.interact(cards_rect, ui.id().with("dev_cards"), Sense::hover());
         // CardBorder._paint_link_bar: a card that is connecting (offline with a retry pending) shows
@@ -3204,41 +3308,49 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             let gap = 10.0_f32;
             let tile_w = ((cards_rect.width() - gap) / 2.0).floor();
             let tile_h = 167.0_f32;
+            let rows = (visible_idx.len() + 1) / 2;
+            let total_h = rows as f32 * (tile_h + gap) - gap;
             self.card_drag_geom = CardDragGeom { board: cards_rect, scroll: self.scroll_cards, grid: true,
                 heights: visible_idx.iter().map(|&si| (self.state.snapshots[si].device_id.clone(), tile_h)).collect(),
                 widths: visible_idx.iter().map(|&si| (self.state.snapshots[si].device_id.clone(), tile_w)).collect(),
-                default_h: tile_h, default_w: tile_w, gap };
-            let rows = (visible_idx.len() + 1) / 2;
-            let total_h = rows as f32 * (tile_h + gap) - gap;
+                default_h: tile_h, default_w: tile_w, gap, total_h };
             if cards_resp.hovered() {
                 let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
                 if dy != 0.0 { self.scroll_cards = (self.scroll_cards - dy).clamp(0.0, (total_h - cards_rect.height()).max(0.0)); }
             }
             let dragged_id = self.card_drag.as_ref().map(|d| d.device_id.clone());
+            let drag_follow = self.card_drag.as_ref().map(|d| d.follow).unwrap_or(0.0);
             let mut deferred: Option<(Rect, usize, f32, Option<u8>)> = None;
+            // reorder glide (card_board._animate_cards): cards are painted at from→slot interpolated rects.
+            let ease = self.card_anim_progress().unwrap_or(1.0);
+            let anim_from: Vec<(String, Rect)> = self.card_anim.as_ref().map(|a| a.from.clone()).unwrap_or_default();
             for (n, &si) in visible_idx.iter().enumerate() {
                 let col = n % 2; let row = n / 2;
                 let tx = cards_rect.left() + col as f32 * (tile_w + gap);
                 let ty = cards_rect.top() + row as f32 * (tile_h + gap) - self.scroll_cards;
                 let cr = Rect::from_min_size(pos2(tx, ty), vec2(tile_w, tile_h));
                 let id = self.state.snapshots[si].device_id.clone();
-                let hovered = ui.rect_contains_pointer(cr.intersect(cards_rect));
+                let drag_this = dragged_id.as_deref() == Some(id.as_str());
+                let mut vr = cr;
+                if ease < 1.0 { if let Some((_, f)) = anim_from.iter().find(|(d, _)| d == &id) { vr = lerp_rect(*f, cr, ease); } }
+                if drag_this { vr = vr.translate(vec2(0.0, drag_follow)); }
+                let hovered = ui.rect_contains_pointer(vr.intersect(cards_rect));
                 // device_card._set_manual_editing/_animate_border: while the card's setpoint is being edited
                 // the ring stays at 1.0 even when the pointer leaves (leaveEvent → 0.0 unless editing);
                 // set_drag_active(True) keeps the ring on while the card is being reordered.
                 let editing_this = editing_card.as_deref() == Some(id.as_str());
-                let drag_this = dragged_id.as_deref() == Some(id.as_str());
                 self.card_rings.set_target(&id, if hovered || editing_this || drag_this { 1.0 } else { 0.0 }, ring_now);
                 let ring = self.card_rings.value(&id, ring_now);
                 self.last_card_rects.push((id.clone(), cr));
-                if cr.bottom() < cards_rect.top() - 1.0 || cr.top() > cards_rect.bottom() + 1.0 { continue; }
-                if drag_this { deferred = Some((cr, si, ring, link_pulse[si])); continue; }
-                self.paint_device_grid_tile(ui, cr, cards_rect, si, ring, link_pulse[si]);
+                self.last_card_paint_rects.push((id.clone(), vr));
+                // the dragged card is raised (card.raise_()) and always painted, even when its old layout slot
+                // has scrolled out of the viewport during autoscroll (it sits under the pointer).
+                if drag_this { deferred = Some((vr, si, ring, link_pulse[si])); continue; }
+                if vr.bottom() < cards_rect.top() - 1.0 || vr.top() > cards_rect.bottom() + 1.0 { continue; }
+                self.paint_device_grid_tile(ui, vr, cards_rect, si, ring, link_pulse[si]);
             }
-            // the dragged card is raised (card.raise_()) and follows the pointer vertically.
-            if let Some((cr, si, ring, pulse)) = deferred {
-                let off = self.card_drag.as_ref().map(|d| d.follow).unwrap_or(0.0);
-                self.paint_device_grid_tile(ui, cr.translate(vec2(0.0, off)), cards_rect, si, ring, pulse);
+            if let Some((vr, si, ring, pulse)) = deferred {
+                self.paint_device_grid_tile(ui, vr, cards_rect, si, ring, pulse);
             }
         } else {
             let card_h = 113.0_f32; let card_gap = 8.0;
@@ -3248,40 +3360,53 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                 let device = self.state.cfg.devices.iter().find(|d| d.id == snap.device_id);
                 card_h + if device.map(|d| card_strip_with(snap, d, &self.card_inputs_for(d)).is_some()).unwrap_or(false) { STRIP_EXTRA_H } else { 0.0 }
             }).collect();
+            let total_h: f32 = heights.iter().map(|h| h + card_gap).sum::<f32>() - card_gap;
             self.card_drag_geom = CardDragGeom { board: cards_rect, scroll: self.scroll_cards, grid: false,
                 heights: visible_idx.iter().zip(heights.iter()).map(|(&si, &h)| (self.state.snapshots[si].device_id.clone(), h)).collect(),
-                widths: Vec::new(), default_h: card_h, default_w: cards_rect.width(), gap: card_gap };
-            let total_h: f32 = heights.iter().map(|h| h + card_gap).sum::<f32>() - card_gap;
+                widths: Vec::new(), default_h: card_h, default_w: cards_rect.width(), gap: card_gap, total_h };
             if cards_resp.hovered() {
                 let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
                 if dy != 0.0 { self.scroll_cards = (self.scroll_cards - dy).clamp(0.0, (total_h - cards_rect.height()).max(0.0)); }
             }
             let mut y = cards_rect.top() - self.scroll_cards;
             let dragged_id = self.card_drag.as_ref().map(|d| d.device_id.clone());
+            let drag_follow = self.card_drag.as_ref().map(|d| d.follow).unwrap_or(0.0);
             let mut deferred: Option<(Rect, usize, f32, Option<u8>)> = None;
+            // reorder glide (card_board._animate_cards): cards are painted at from→slot interpolated rects.
+            let ease = self.card_anim_progress().unwrap_or(1.0);
+            let anim_from: Vec<(String, Rect)> = self.card_anim.as_ref().map(|a| a.from.clone()).unwrap_or_default();
             for (n, &si) in visible_idx.iter().enumerate() {
                 let h = heights[n];
                 let cr = Rect::from_min_size(pos2(cards_rect.left(), y), vec2(cards_rect.width(), h));
                 y += h + card_gap;
                 let id = self.state.snapshots[si].device_id.clone();
-                let hovered = ui.rect_contains_pointer(cr.intersect(cards_rect));
+                let drag_this = dragged_id.as_deref() == Some(id.as_str());
+                let mut vr = cr;
+                if ease < 1.0 { if let Some((_, f)) = anim_from.iter().find(|(d, _)| d == &id) { vr = lerp_rect(*f, cr, ease); } }
+                if drag_this { vr = vr.translate(vec2(0.0, drag_follow)); }
+                let hovered = ui.rect_contains_pointer(vr.intersect(cards_rect));
                 // device_card._set_manual_editing/_animate_border: while the card's setpoint is being edited
                 // the ring stays at 1.0 even when the pointer leaves (leaveEvent → 0.0 unless editing);
                 // set_drag_active(True) keeps the ring on while the card is being reordered.
                 let editing_this = editing_card.as_deref() == Some(id.as_str());
-                let drag_this = dragged_id.as_deref() == Some(id.as_str());
                 self.card_rings.set_target(&id, if hovered || editing_this || drag_this { 1.0 } else { 0.0 }, ring_now);
                 let ring = self.card_rings.value(&id, ring_now);
                 self.last_card_rects.push((id.clone(), cr));
-                if cr.bottom() < cards_rect.top() - 1.0 || cr.top() > cards_rect.bottom() + 1.0 { continue; }
-                if drag_this { deferred = Some((cr, si, ring, link_pulse[si])); continue; }
-                self.paint_device_card(ui, cr, cards_rect, si, ring, link_pulse[si]);
+                self.last_card_paint_rects.push((id.clone(), vr));
+                // the dragged card is raised (card.raise_()) and always painted, even when its old layout slot
+                // has scrolled out of the viewport during autoscroll (it sits under the pointer).
+                if drag_this { deferred = Some((vr, si, ring, link_pulse[si])); continue; }
+                if vr.bottom() < cards_rect.top() - 1.0 || vr.top() > cards_rect.bottom() + 1.0 { continue; }
+                self.paint_device_card(ui, vr, cards_rect, si, ring, link_pulse[si]);
             }
-            // the dragged card is raised (card.raise_()) and follows the pointer vertically.
-            if let Some((cr, si, ring, pulse)) = deferred {
-                let off = self.card_drag.as_ref().map(|d| d.follow).unwrap_or(0.0);
-                self.paint_device_card(ui, cr.translate(vec2(0.0, off)), cards_rect, si, ring, pulse);
+            if let Some((vr, si, ring, pulse)) = deferred {
+                self.paint_device_card(ui, vr, cards_rect, si, ring, pulse);
             }
+        }
+        // card_board._finish_animation: when the 145 ms glide is over the animation state is dropped.
+        if self.card_anim.is_some() {
+            if self.card_anim_progress().is_none() { self.card_anim = None; }
+            else { ui.ctx().request_repaint_after(std::time::Duration::from_millis(16)); }
         }
         if any_pulse || self.card_rings.any_active(ring_now) { ui.ctx().request_repaint_after(std::time::Duration::from_millis(16)); }
 

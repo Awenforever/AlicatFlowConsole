@@ -2446,3 +2446,36 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. 手柄颜色/几何按 `drag_handle.py`（`#C6CDD8` / `#98A2B3`、半径 1.15 圆点）绘制，egui 圆点抗锯齿后仅 4 个左右像素为精确色，其余为过渡色，与 Qt 的亚像素覆盖略有差别；tooltip 气泡未做像素断言。
 7. 离线卡片提前返回的修复同时影响未连接/离线状态下所有列表卡片的交互：新增测试只覆盖齿轮打开设备设置、来源按钮进入拾取、手柄拖动；离线卡片上的气体菜单、来源右键菜单、来源按钮拖到表格未单独补测（逻辑与在线同一路径，全量既有测试通过）。`ui_view_mode` 等其它持久化路径未变。
 8. 仅离屏 wgpu + kittest（含非演示未连接状态）；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第七十五段）：卡片拖拽排序（续）——重排 145 ms OutCubic 几何滑移（`card_board._animate_cards`）+ 拖动边缘自动滚动（`card_board._autoscroll`）
+
+### 背景与基准（Python card_board.py）
+
+- `_animate_cards(old, target)`（289-304）：`_apply_order(animate=True)` 先把每张卡片的当前几何记为 `old_geometry`，按新顺序布局得到 `target` 后再把每张卡片设回旧几何并用 `QPropertyAnimation(card, b"geometry")` 145 ms、`OutCubic` 从旧几何动画到新几何；`_finish_animation` 清 `_anim_group`、重新启用布局并 `_enforce_grid_geometry`。提交候选时 `_drag_move` 调 `_apply_order(animate=True)`；松手 `_finish_inplace_drag`：`changed = order != original`，`_stop_animation` 后 `_apply_order(animate=changed)`——顺序变了就再从当前几何做一次 145 ms 动画，没变就立即贴回布局槽（无动画）。
+- `_drag_move` 的跟随：`if self._anim_group is None: dy = pos.y() − _drag_last_y; card.move(x, y + dy)`——**动画进行中卡片不手动跟随**（由动画驱动），`_drag_last_y` 仍每帧更新；动画结束后继续按指针位移跟随。
+- `_autoscroll(global_pos)`（439-450）：滚动区垂直滚动条 `maximum() <= minimum()` 时不滚动；否则指针在视口内 `local.y < 28` → `value − 18`；`local.y > viewport.height() − 28` → `value + 18`（每帧一次）。在 `_drag_move` 的各个分支（同槽、候选变化、候选提交后）以及 `_drag_tick`（自动滚动定时器）里调用；候选同槽时也调用。被拖卡片被 `raise_()` 置顶、且随指针移动（滚动时板内容随滚动上移，卡片在板内坐标中下移同样多 → 视觉上仍停在指针处）。
+- Rust 第七十四段：候选提交/松手后卡片直接落到新槽（无滑移）；无自动滚动；被拖卡片若布局槽滚出视口会被裁剪跳过绘制。
+
+### 改动（rust/crates/alicat-app/src/ui/main_view.rs）
+
+- 新结构 `pub struct CardAnim { start: Instant, from: Vec<(String, Rect)> }`（动画起点时刻 + 开始瞬间各卡片所在矩形，按设备 id）；自由函数 `fn lerp_rect(a, b, t)`（四边线性插值）。
+- `MainView` 新增 `pub card_anim: Option<CardAnim>`、`pub card_anim_override_ms: Option<u64>`（测试钩子：把滑移冻结在开始后 N 毫秒，≥145 视为完成）、`pub card_drag_clock_override: Option<Instant>`（测试钩子：固定拖动滞后判定用的时钟）、`pub last_card_paint_rects: Vec<(String, Rect)>`（每帧记录每张卡片实际绘制的矩形 = 布局槽 ± 滑移插值 + 被拖卡片的跟随偏移）。`CardDragGeom` 新增 `pub total_h: f32`（列表/网格内容总高，自动滚动的上界基数）。
+- `pub(crate) fn card_anim_progress(&self) -> Option<f32>`：动画存在且经过毫秒 `ms < 145` → `Some(out_cubic(ms / 145))`，否则 `None`（无动画或已结束）。`fn card_visual_rects_now(&self) -> Vec<(String, Rect)>`：当前各卡片视觉矩形（滑移中取 `lerp(from, layout, ease)`，被拖卡片再加 `follow`）——即 `_animate_cards` 读取的 `old_geometry`。`fn start_card_anim(&mut self)`：`from = card_visual_rects_now()`、`start = Instant::now()`。
+- `update_card_drag`：① 每帧先看 `animating = card_anim_progress().is_some()`；只有 `!animating` 时才把 `dy` 累加到 `follow`（动画中不手动跟随；`last_y` 仍更新）。② 候选保持 90 ms 提交顺序变化后置 `committed` 标记，离开可变借用后：`self.start_card_anim()`（此时被拖卡片仍带 `follow` 偏移，`from` 记录的是它提交前的视觉位置）再把 `follow = 0`、`last_y = pos.y`——跟随偏移交给滑移动画。③ 自动滚动（同函数末尾，候选提交/未提交都会走）：`max_scroll = (geom.total_h − geom.board.height()).max(0)`；`max_scroll > 0` 时指针 `y < board.top() + 28` → `delta = −18`，`y > board.bottom() − 28` → `delta = +18`；`new_scroll = (geom.scroll + delta).clamp(0, max_scroll)`；有实际变化时写 `scroll_cards`，并在非动画、非本帧刚提交时把变化量加到被拖卡片的 `follow`（板内容上移 Δ 而卡片仍停在指针处），`request_repaint_after(16 ms)` 让自动滚动持续。
+- `finish_card_drag`：读 `(changed, order)`；`changed` → 先 `from = card_visual_rects_now()`（含被拖卡片当前跟随位置/进行中的滑移插值）再清 `card_drag`、写 `cfg.ui_card_order` 并（非演示）保存、设 `card_anim = Some(CardAnim { start: now, from })`——对应 `_stop_animation` + `_apply_order(animate=True)`；未变 → 清 `card_drag` 与 `card_anim`（贴回布局槽，无动画）。
+- `paint_devices` 两个分支：循环前取 `ease = card_anim_progress().unwrap_or(1.0)` 与 `anim_from`；每张卡片计算布局槽 `cr` 后求视觉矩形 `vr`（`ease < 1` 时 `vr = lerp(from[id], cr, ease)`；被拖卡片再加 `drag_follow`）；悬停判断用 `vr`；`last_card_rects` 仍记布局槽 `cr`，新增 `last_card_paint_rects` 记 `vr`；普通卡片在视口外则跳过绘制，**被拖卡片不再受布局槽裁剪**（`raise_` 后的卡片总在指针处绘制，旧槽滚出视口也不丢）。延迟绘制直接使用 `vr`（不再在末尾额外加偏移）。分支结束、绘制完成后：若 `card_anim` 存在而 `card_anim_progress()` 为 `None` → 丢弃 `card_anim`（`_finish_animation`）；仍在进行则 `request_repaint_after(16 ms)`。
+- **测试**：（a）扩展现有 `card_drag_grip_reorders_and_persists_ui_card_order_like_python`：列表提交时冻结 `card_anim_override_ms = Some(0)`——断言 `card_anim.from` 等于提交前各卡片绘制的矩形（含被拖卡片的跟随偏移），t=0 绘制矩形与提交前逐张相同（虽已按新顺序绘制），布局槽顺序已是新顺序；令 `Some(72)` 走一帧——按 `out_cubic(72/145) ≈ 0.8724` 逐张核对 `top/bottom = lerp(from, slot, ease)`（±0.05 px），且 `c2h4_500` 处于旧槽与新槽之间（中段截图 `card_drag_glide_mid_list.png`）；令 `Some(200)` 走两帧——`card_anim` 被丢弃、各卡片绘制矩形等于布局槽；松手（顺序已变、卡片已在槽位）再启动一次滑移并立即完成，cfg 写入、演示不写盘。网格提交同样：t=0 各瓦片仍在提交前矩形（`c2h4_500` 等在旧槽）、布局槽已是新顺序；`Some(200)` 后滑移结束各瓦片等于槽位；快照 `card_drag_committed_list.png`、`card_drag_grid_reordered.png` 均为滑移结束后渲染。非演示 `h2` 松手后把滑移推进到 200 ms 再点卡片。（b）新增 `snapshot_tests::card_drag_autoscrolls_near_viewport_edges_like_python`（离屏 wgpu 1400×860；非演示未连接 `UiState::new`，`demo_config()` 的四台设备再复制两圈共 12 台离线设备 → 12 张离线卡片，内容总高 `total_h` 超出板高 300 px 以上）：(1) 初始 12 张卡片、`ch4_main` 在首位、`card_drag_geom.scroll == 0`、`max_scroll > 300`；(2) 按 `ch4_main` 手柄并下移 10 px 开始拖动，设 `card_drag_clock_override = Some(now)` 冻结滞后时钟；(3) 指针移到板底上方 10 px（底部 28 px 区）：当帧候选 = 按当前滚动 0 求出的槽位（`(bp.y − board.top + 4) / slot_h`，< 11），不提交；之后连走 `ceil(max_scroll/18)+4` 帧，每帧记录的 `card_drag_geom.scroll` 依次为 `min(18·(i+1), max_scroll)`（±0.01），首帧 18 px、最终被钳在 `max_scroll`；整个过程中被拖卡片绘制矩形 `top/bottom` 保持不变（±0.01，始终跟随指针），其布局槽每帧上移 18 px 直到完全滚出视口上方（`slot.bottom < board.top`），而卡片仍在指针处绘制（`top ≈ bp.y − 28`）；拖动仍在（`card_drag.is_some()`），候选随滚动走到 `Some(11)`（内容末尾），`follow == bp.y − 握柄按下中心 y + max_scroll`（±1.5），`cfg.ui_card_order` 仍为空；(4) 指针移回板中部连走三帧：`scroll == max_scroll` 不再变化；(5) 指针移到板顶下方 10 px：两帧后 `scroll == max_scroll − 18`、再一帧 `max_scroll − 36`（顶部区每帧上滚 18 px）；(6) 移回中部松手：`card_drag == None`、`ui_card_order` 仍空（时钟冻结候选未提交）、`card_anim == None`（未变的拖动无滑移）。
+
+### 验证
+
+- `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 card_drag_` → rc=0、**2 passed**（`card_drag_grip_reorders_…`、`card_drag_autoscrolls_…`）；`cargo test --workspace --offline` → rc=0、**301 passed**（app bin 103 = 102 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）。
+- 目视：`card_drag_glide_mid_list.png`（72 ms 冻结帧）——C2H4 已近第一槽、N2 仍在其槽位下方滑行（与上下卡片间隙明显不等）、被拖的 CH4 带蓝环仍在向下滑向第三槽、指针箭头位于其上方，直观显示 `from→slot` 的插值过程；`card_drag_committed_list.png` 与 `card_drag_grid_reordered.png` 已是滑移结束后的静止画面（与第七十四段一致）。4 张既有拖拽快照重新拷入 `docs/rust-verify/ui/`（与旧文件差异仅在日志面板区 y≥650：日志文本随时间/运行实例而变，卡片区逐像素不变），并新增 `card_drag_glide_mid_list.png`。
+
+### 已知差异与限制（P5c 第七十五段）
+
+1. 滑移用每帧实时 `Instant::elapsed` 计算（约 16 ms 步进重绘），非 Qt 的属性动画对象；结束时直接从插值切到槽位（OutCubic 在 t=1 导数为 0，无跳变）。测试用 `card_anim_override_ms` 冻结在 0/72/200 ms 验证两端与中点，未逐帧验证 60 fps 平滑度。
+2. 自动滚动按每帧一次 +18 px 实现（Python 主路径 `_drag_move` 每次移动事件 +18，另有一个 30 ms 的 `_drag_tick` 定时器在拖住不动时继续滚动；Rust 在按住期间每帧 `update_card_drag` 均调用，约每 16 ms 一次，节奏略快于 Qt 的 30 ms 定时路径、与移动事件路径一致）；滚动上限按 Rust 自己的 `total_h − board.height()`。
+3. 拖动中被拖卡片绘制矩形 = 布局槽经滑移插值（无滑移时为槽）+ 跟随偏移；视觉裁剪由 `cards_rect` 完成，卡片矩形本身可超出视口下缘（被裁剪）。悬停环判定用视觉矩形。
+4. `update_card_drag` 新增测试钩子 `card_drag_clock_override`（固定滞后判定时钟）与 `card_anim_override_ms`、`last_card_paint_rects`；这些字段仅测试使用，正常运行时为 `None`/空且每帧重算。原有滞后测试仍用真实休眠 40/110/120 ms。
+5. 其它同第七十四段：拖动起始阈值用 egui 判定（非曼哈顿 ≥4 px）、光标 `Grab`/`Grabbing`（非 Qt 手形）、网格几何与 Python 略有差异、tooltip 未断言、仅离屏 kittest（含非演示未连接状态），未在真实桌面复验，未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
