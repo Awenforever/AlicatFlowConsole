@@ -261,6 +261,8 @@ pub struct MainView {
     pub card_drag_clock_override: Option<std::time::Instant>,
     /// Rect each card was painted at on the last frame (layout slot + reorder glide + drag follow), tests.
     pub last_card_paint_rects: Vec<(String, Rect)>,
+    /// Filter chip rects of the log panel header on the last frame (tests: chip colours / click targets).
+    pub last_log_chip_rects: Vec<(LogFilter, Rect)>,
     /// Inline manual-setpoint editor on a device card (device_card.SetpointEditor in plain mode):
     /// Some((device id, text buffer)) while the operator is typing a new setpoint into a card.
     pub manual_edit: Option<(String, String)>,
@@ -522,7 +524,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -2814,35 +2816,50 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
 
     fn paint_logs(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
         let p = ui.painter_at(rect);
+        self.last_log_chip_rects.clear();
         widgets::rounded(&p, rect, 14, SURFACE, Some(LINE));
         let cy = rect.top() + 24.0;
         widgets::icon(&p, Rect::from_min_size(pos2(rect.left() + 16.0, cy - 9.0), vec2(18.0, 18.0)), Icon::Book, ACCENT, 1.7);
         widgets::text(&p, pos2(rect.left() + 43.0, cy), Align2::LEFT_CENTER, "运行日志", theme::semibold(15.5), INK);
-        // filter chips
+        // filter chips (log_panel._header tab_buttons + _update_tabs): QToolButton#logTab, fixed height 24,
+        // ToolButtonTextBesideIcon with an 11×11 "dot" icon (icons.py: a circle of radius 5.6 on the 18 px
+        // canvas → radius 5.6·11/18 ≈ 3.42 px). TAB_QSS: background #F6F8FB, color #667085, weight 600,
+        // border-radius 10, padding 2px 7px, font-size 10.8px; TAB_QSS_ACTIVE: background #D6E6FF, color
+        // #0B4FD8, weight 700. TAB_DOTS: COND #12B76A, INFO #2563EB, WARN #B54708, ERROR #C0322F; ALL has
+        // no dot. Header spacing 6. (Only Inter Medium/SemiBold are embedded, so both weights draw with the
+        // SemiBold face.)
         let filters = [LogFilter::All, LogFilter::Condition, LogFilter::Info, LogFilter::Warn, LogFilter::Error];
-        let dot_colors = [ACCENT_TEXT, SUCCESS, Color32::from_rgb(0x2E, 0x90, 0xFF), Color32::from_rgb(0xE0, 0x6B, 0x1F), ERROR];
-        let cf = theme::medium(11.5);
+        let dot_colors: [Option<Color32>; 5] = [None, Some(Color32::from_rgb(0x12, 0xB7, 0x6A)), Some(Color32::from_rgb(0x25, 0x63, 0xEB)), Some(Color32::from_rgb(0xB5, 0x47, 0x08)), Some(Color32::from_rgb(0xC0, 0x32, 0x2F))];
+        let tab_qss_bg = Color32::from_rgb(0xF6, 0xF8, 0xFB);
+        let tab_qss_active_bg = Color32::from_rgb(0xD6, 0xE6, 0xFF);
+        let tab_qss_fg = Color32::from_rgb(0x66, 0x70, 0x85);
+        let tab_qss_active_fg = Color32::from_rgb(0x0B, 0x4F, 0xD8);
+        let cf = theme::semibold(10.8);
         let mut x = rect.left() + 124.0;
-        let chip_y = cy - 13.0;
+        let chip_y = cy - 12.0;
         for (i, f) in filters.iter().enumerate() {
             let label = f.label();
             let count = self.state.log_count(*f);
             let text = format!("{label} {count}");
             let tw = widgets::text_width(ui, &text, &cf);
-            let w = 10.0 + 8.0 + 4.0 + tw + 10.0 - if *f == LogFilter::All { 17.0 } else { 0.0 };
-            let r = Rect::from_min_size(pos2(x, chip_y), vec2(w, 26.0));
+            let has_dot = dot_colors[i].is_some();
+            // padding 7 px left/right; an 11 px icon before the text when the chip has a dot
+            let w = tw + 14.0 + if has_dot { 11.0 } else { 0.0 };
+            let r = Rect::from_min_size(pos2(x, chip_y), vec2(w, 24.0));
             let active = self.state.log_filter == *f;
             let resp = ui.interact(r, ui.id().with(("lf", i)), Sense::click());
             if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-            widgets::pill(&p, r, if active { Color32::from_rgb(0xDF, 0xEA, 0xFF) } else { CHIP_BG }, None);
-            if *f != LogFilter::All {
-                p.circle_filled(pos2(r.left() + 12.0, r.center().y), 3.0, dot_colors[i]);
-                widgets::text(&p, pos2(r.left() + 20.0, r.center().y), Align2::LEFT_CENTER, &text, cf.clone(), if active { ACCENT_TEXT } else { MUTED_TEXT });
+            self.last_log_chip_rects.push((*f, r));
+            widgets::rounded(&p, r, 10, if active { tab_qss_active_bg } else { tab_qss_bg }, None);
+            let ink = if active { tab_qss_active_fg } else { tab_qss_fg };
+            if let Some(dot) = dot_colors[i] {
+                p.circle_filled(pos2(r.left() + 7.0 + 5.5, r.center().y), 5.6 * 11.0 / 18.0, dot);
+                widgets::text(&p, pos2(r.left() + 7.0 + 11.0, r.center().y), Align2::LEFT_CENTER, &text, cf.clone(), ink);
             } else {
-                widgets::text(&p, pos2(r.center().x, r.center().y), Align2::CENTER_CENTER, &text, cf.clone(), if active { ACCENT_TEXT } else { MUTED_TEXT });
+                widgets::text(&p, pos2(r.center().x, r.center().y), Align2::CENTER_CENTER, &text, cf.clone(), ink);
             }
             if resp.clicked() { actions.push(Action::LogFilter(*f)); }
-            x += w + 7.0;
+            x += w + 6.0;
         }
         // rows geometry first: the header's 最新 pill and the follow pinning need the entry list
         let body = Rect::from_min_max(pos2(rect.left() + 10.0, rect.top() + 46.0), pos2(rect.right() - 10.0, rect.bottom() - 8.0));

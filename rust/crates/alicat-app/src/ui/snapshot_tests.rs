@@ -5150,3 +5150,121 @@ fn card_drag_autoscrolls_near_viewport_edges_like_python() {
     assert_eq!(h1.state().state.cfg.ui_card_order, Vec::<String>::new(), "an uncommitted drag changes nothing");
     assert!(h1.state().card_anim.is_none(), "no glide for an unchanged drag");
 }
+
+#[test]
+fn log_filter_chips_match_tab_qss_and_dots_like_python() {
+    // log_panel.TAB_QSS / TAB_QSS_ACTIVE / TAB_DOTS / icons.py "dot": chips are 24 px high with radius 10;
+    // inactive #F6F8FB bg + #667085 text (weight 600), active #D6E6FF bg + #0B4FD8 text (weight 700), 10.8 px;
+    // 7 px padding, 11 px dot box (radius 5.6·11/18 ≈ 3.42 px) with the TAB_DOTS colour before the label.
+    use egui_kittest::Harness;
+    use crate::ui::state::{LogFilter, ViewMode};
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-logchips-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.poll_now();
+    state.config_path_override = Some(dir.join("config.json"));
+    state.freeze_poll = true;
+    state.push_log("WARN", "冒烟告警：测试用例".into());
+    state.push_log("ERROR", "冒烟错误：测试用例".into());
+    state.view_mode = ViewMode::List;
+    let mut v = MainView::new(state);
+    v.card_rings.set_instant(true);
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h1.step(); h1.step();
+    let count_in = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let bg = [0xF6u8, 0xF8, 0xFB];
+    let bg_act = [0xD6u8, 0xE6, 0xFF];
+    let fg = [0x66u8, 0x70, 0x85];
+    let fg_act = [0x0Bu8, 0x4F, 0xD8];
+    let dots: [Option<[u8; 3]>; 5] = [None, Some([0x12, 0xB7, 0x6A]), Some([0x25, 0x63, 0xEB]), Some([0xB5, 0x47, 0x08]), Some([0xC0, 0x32, 0x2F])];
+    let logs = h1.state().last_layout.logs;
+    let chips = h1.state().last_log_chip_rects.clone();
+    assert_eq!(chips.iter().map(|(f, _)| *f).collect::<Vec<_>>(), vec![LogFilter::All, LogFilter::Condition, LogFilter::Info, LogFilter::Warn, LogFilter::Error], "five chips in Python TAB_KEYS order");
+    // (1) geometry: 24 px high, 6 px apart, inside the log panel header row
+    for (i, &(f, r)) in chips.iter().enumerate() {
+        assert!((r.height() - 24.0).abs() < 0.01, "{f:?}: chip height 24 px ({r:?})");
+        assert!(r.width() >= 40.0, "{f:?}: chip wide enough for its label ({r:?})");
+        assert!(r.left() > logs.left() && r.right() < logs.right(), "{f:?}: chip lies inside the log panel");
+        assert!(r.top() > logs.top() && r.bottom() < logs.top() + 48.0, "{f:?}: chip sits in the header row of the panel ({r:?})");
+        if i > 0 { assert!(((r.left() - chips[i - 1].1.right()) - 6.0).abs() < 0.01, "{f:?}: header spacing 6 px between chips ({} vs {})", r.left(), chips[i - 1].1.right()); }
+    }
+
+    // (2) baseline (全部 active): active chip #D6E6FF / #0B4FD8; the others #F6F8FB / #667085 with their dots
+    let img0 = h1.render().expect("wgpu render log chips");
+    for (i, &(f, r)) in chips.iter().enumerate() {
+        let active = f == LogFilter::All;
+        let fill = if active { bg_act } else { bg };
+        let ink = if active { fg_act } else { fg };
+        let nfill = count_in(&img0, r, fill);
+        assert!(nfill > 60, "{f:?}: fill {:?} ({nfill} px in {r:?})", fill);
+        assert_eq!(count_in(&img0, r, if active { bg } else { bg_act }), 0, "{f:?}: the other state background is absent");
+        let nink = count_in(&img0, r, ink);
+        assert!(nink > 1, "{f:?}: label drawn in {ink:?} ({nink} px)");
+        assert_eq!(count_in(&img0, r, if active { fg } else { fg_act }), 0, "{f:?}: the other state ink is absent");
+        // radius 10: the square corner is not filled, the top edge away from the corners is
+        assert_ne!(px(&img0, r.left(), r.top()), fill, "{f:?}: radius-10 corner pixel stays unfilled");
+        assert_eq!(px(&img0, r.left() + 12.0, r.top()), fill, "{f:?}: top edge away from the corners is filled");
+        assert_eq!(px(&img0, r.left() + 12.0, r.bottom() - 0.01), fill, "{f:?}: bottom edge away from the corners is filled");
+        match dots[i] {
+            None => {
+                assert_eq!(count_in(&img0, r, dots[1].unwrap()), 0, "全部 has no dot");
+            }
+            Some(dot) => {
+                let nd = count_in(&img0, r, dot);
+                assert!(nd >= 14, "{f:?}: dot drawn in {dot:?} ({nd} px)");
+                assert_eq!(px(&img0, r.left() + 12.5, r.center().y), dot, "{f:?}: dot centred in its 11 px box at left+12.5 ({dot:?})");
+                // radius 3.42 px: 2 px right of the centre the dot is solid, 4.7 px out it has ended (the rim is
+                // antialiased: an 11 px box scaled dot of radius 5.6·11/18)
+                assert_eq!(px(&img0, r.left() + 14.0, r.center().y), dot, "{f:?}: dot is solid 2 px from its centre");
+                assert_ne!(px(&img0, r.left() + 17.2, r.center().y), dot, "{f:?}: dot does not extend 4.7 px from its centre");
+
+                for (k, other_dot) in dots.iter().enumerate() {
+                    if k != i { if let Some(od) = other_dot { assert_eq!(count_in(&img0, r, *od), 0, "{f:?}: no other level dot colour inside this chip"); } }
+                }
+            }
+        }
+    }
+    img0.save(out_dir().join("log_chips_all_active.png")).expect("save png");
+
+    // (3) clicking 信息 2 moves the active style to that chip; the others revert to TAB_QSS
+    let info_r = chips[2].1;
+    h1.event(egui::Event::PointerMoved(info_r.center())); h1.step(); h1.step();
+    h1.event(egui::Event::PointerButton { pos: info_r.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
+    h1.event(egui::Event::PointerButton { pos: info_r.center(), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    assert_eq!(h1.state().state.log_filter, LogFilter::Info, "clicking the 信息 chip selects that filter");
+    let chips2 = h1.state().last_log_chip_rects.clone();
+    assert_eq!(chips2.len(), 5);
+    let img1 = h1.render().expect("wgpu render log chips info active");
+    for (i, &(f, r)) in chips2.iter().enumerate() {
+        let active = f == LogFilter::Info;
+        let fill = if active { bg_act } else { bg };
+        let ink = if active { fg_act } else { fg };
+        assert!(count_in(&img1, r, fill) > 60, "{f:?}: after the click, fill {:?} ({})", fill, count_in(&img1, r, fill));
+        assert_eq!(count_in(&img1, r, if active { bg } else { bg_act }), 0, "{f:?}: the other state background is absent after the click");
+        assert!(count_in(&img1, r, ink) > 1, "{f:?}: after the click, label ink {ink:?} ({})", count_in(&img1, r, ink));
+        assert_eq!(count_in(&img1, r, if active { fg } else { fg_act }), 0, "{f:?}: the other state ink is absent after the click");
+        if let Some(dot) = dots[i] { assert_eq!(px(&img1, r.left() + 12.5, r.center().y), dot, "{f:?}: dot colour unchanged by selection"); }
+    }
+    img1.save(out_dir().join("log_chips_info_active.png")).expect("save png");
+
+    // (4) QToolButton#logTab has no :hover rule: hovering an inactive chip does not change its fill or ink
+    let warn_r = chips2[3].1;
+    h1.event(egui::Event::PointerMoved(warn_r.center())); h1.step(); h1.step();
+    let img2 = h1.render().expect("wgpu render log chips hover");
+    assert!(count_in(&img2, warn_r, bg) > 60, "hovered inactive 告警 chip keeps the TAB_QSS fill");
+    assert_eq!(count_in(&img2, warn_r, bg_act), 0, "no hover highlight on the chips (no :hover rule in TAB_QSS)");
+    assert_eq!(count_in(&img2, warn_r, fg_act), 0, "hover does not change the inactive ink");
+    assert!(count_in(&img2, warn_r, fg) > 1, "hover keeps the inactive ink");
+}

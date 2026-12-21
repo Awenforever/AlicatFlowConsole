@@ -2479,3 +2479,37 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 3. 拖动中被拖卡片绘制矩形 = 布局槽经滑移插值（无滑移时为槽）+ 跟随偏移；视觉裁剪由 `cards_rect` 完成，卡片矩形本身可超出视口下缘（被裁剪）。悬停环判定用视觉矩形。
 4. `update_card_drag` 新增测试钩子 `card_drag_clock_override`（固定滞后判定时钟）与 `card_anim_override_ms`、`last_card_paint_rects`；这些字段仅测试使用，正常运行时为 `None`/空且每帧重算。原有滞后测试仍用真实休眠 40/110/120 ms。
 5. 其它同第七十四段：拖动起始阈值用 egui 判定（非曼哈顿 ≥4 px）、光标 `Grab`/`Grabbing`（非 Qt 手形）、网格几何与 Python 略有差异、tooltip 未断言、仅离屏 kittest（含非演示未连接状态），未在真实桌面复验，未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第七十六段）：运行日志面板筛选芯片（`log_panel.TAB_QSS / TAB_QSS_ACTIVE / TAB_DOTS`）对齐 Python——24 px 高圆角 10 芯片：未选中 `#F6F8FB` 底 + `#667085` 字，选中 `#D6E6FF` 底 + `#0B4FD8` 字，字号 10.8 px 半粗；圆点颜色改为 `COND #12B76A / INFO #2563EB / WARN #B54708 / ERROR #C0322F`、半径 5.6·11/18 ≈ 3.42 px；内边距 7 px、图标 11 px、间距 6 px；无悬停高亮
+
+### 背景与基准（Python log_panel.py / icons.py）
+
+- `TAB_QSS`（log_panel.py:56-59）：`background:#F6F8FB; color:#667085; font-weight:600; border:none; border-radius:10px; padding:2px 7px; font-size:10.8px;`；`TAB_QSS_ACTIVE`（60-63）：`background:#D6E6FF; color:#0B4FD8; font-weight:700;` 其余相同。`_update_tabs` 为每个标签写文字 `"{LEVEL_NAMES[key]} {counts[key]}"`、`setChecked(key == filter)`，仅在筛选改变时切换 `setStyleSheet(TAB_QSS_ACTIVE if key == filter else TAB_QSS)`。标签是 `QToolButton`：`objectName "logTab"`、`setFixedHeight(24)`、`ToolButtonTextBesideIcon`、`PointingHandCursor`；非 ALL 的标签在文字左侧放 `icon("dot", dot, 11)`（`setIconSize(11,11)`）。
+- `icons.py:350-353`：`"dot"` 图标在 18 px 画布上是圆心 `(9, 9)`、半径 `5.6` 的实心圆 → 11 px 图标尺寸下半径 `5.6·11/18 ≈ 3.42 px`。`TAB_DOTS`（log_panel.py:44-45）：`COND "#12B76A"、INFO "#2563EB"、WARN "#B54708"、ERROR "#C0322F"`；ALL 无圆点。头部 `QHBoxLayout` 间距 6。`QToolButton#logTab` 没有 `:hover` 规则 → 悬停不变色。
+- Rust 第七十五段：芯片是 26 px 高的 `widgets::pill`（半径 13），`theme::medium(11.5)` 文字，底色选中 `#DFEAFF` / 未选中 `CHIP_BG #F1F5F9`，文字选中 `ACCENT_TEXT #1D4ED8` / 未选中 `MUTED_TEXT #475467`；圆点半径 3.0 px、颜色 `[ACCENT_TEXT(未用), SUCCESS #16A34A, #2E90FF, #E06B1F, ERROR]`（COND/INFO/WARN 与 Python 不一致）。
+
+### 改动（rust/crates/alicat-app/src/ui/main_view.rs）
+
+- `paint_logs` 筛选芯片循环重写：定义 `tab_qss_bg = #F6F8FB`、`tab_qss_active_bg = #D6E6FF`、`tab_qss_fg = #667085`、`tab_qss_active_fg = #0B4FD8`；字体 `theme::semibold(10.8)`（原 medium 11.5）；圆点表 `dot_colors: [Option<Color32>; 5] = [None, Some(#12B76A), Some(#2563EB), Some(#B54708), Some(#C0322F)]`。
+- 每个芯片：宽度 `tw + 14 + if has_dot { 11 } else { 0 }`（左右内边距各 7 px，有圆点时加 11 px 图标位）；矩形 `Rect::from_min_size(pos2(x, cy − 12), vec2(w, 24))`（高 24）；`widgets::rounded(&p, r, 10, if active { #D6E6FF } else { #F6F8FB }, None)`（圆角 10，原 pill 半径 13）；文字色 `active → #0B4FD8` 否则 `#667085`；有圆点 → `p.circle_filled(pos2(r.left() + 7.0 + 5.5, r.center().y), 5.6 * 11.0 / 18.0, dot)`（圆心 = 左内边距 7 + 11 px 图标盒中心 5.5，半径 3.422 px），文字左对齐于 `r.left() + 7 + 11`；ALL 无圆点，文字在芯片内居中；间距由 7 改为 6（`x += w + 6`）。悬停仍只改手型光标、不改底色（与 `TAB_QSS` 无 `:hover` 一致）；点击仍发 `Action::LogFilter(*f)`。起始 x 仍为 `rect.left() + 124.0`（未改标题区布局）。
+- 测试钩子：`MainView` 新增 `pub last_log_chip_rects: Vec<(LogFilter, Rect)>`，`paint_logs` 开头清空、每个芯片绘制前记录其矩形（供测试点击与像素核对）。
+- **测试**：`snapshot_tests::log_filter_chips_match_tab_qss_and_dots_like_python`（离屏 wgpu 1400×860 列表、演示态 `demo_from_config + poll_now`，再推入一条 WARN 与一条 ERROR 日志使计数多样）：
+  - (1) 几何：`last_log_chip_rects` 恰 5 项、顺序 `[All, Condition, Info, Warn, Error]`（`TAB_KEYS`）；每个芯片高 24 px、宽 ≥ 40、位于日志面板内且在头部行（顶在面板顶下方 48 px 内）；相邻芯片间距 6 px（±0.01）；
+  - (2) 基线（全部选中）：全部芯片底色 `#D6E6FF` > 60 px 且不含 `#F6F8FB`，文字色 `#0B4FD8` > 1 px 且不含 `#667085`；其余四个底色 `#F6F8FB` > 60 px 且不含 `#D6E6FF`，文字 `#667085` > 1 px 且不含 `#0B4FD8`；圆角 10——左上/边界角像素不是底色、上边与下边距角 12 px 处是底色；有圆点芯片：对应圆点色 `≥ 14 px`，圆点中心 `(left + 12.5, cy)` 为该色，向中心右 2 px 仍为纯色、右 4.7 px 已不是该色（半径 3.42 px 的圆）；芯片内不出现其它等级的圆点色；ALL 芯片无圆点色；圆点色依次 `#12B76A / #2563EB / #B54708 / #C0322F`；存 `log_chips_all_active.png`；
+  - (3) 点击「信息 2」芯片中心（按下+松开）→ `log_filter == Info`；重绘后 Info 芯片为 `#D6E6FF` 底 + `#0B4FD8` 字（不含另一态的底色/字色），其余四个回到 `#F6F8FB` 底 + `#667085` 字；各芯片圆点颜色不因选中改变；存 `log_chips_info_active.png`；
+  - (4) 悬停未选中的「告警 1」芯片两帧：底色仍 `#F6F8FB`、无 `#D6E6FF` 高亮、文字仍 `#667085` 而非 `#0B4FD8`（`logTab` 无 `:hover` 规则）。
+
+### 验证
+
+- `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 log_filter_chips` → rc=0、**1 passed**；`cargo test --workspace --offline` → rc=0、**302 passed**（app bin 104 = 103 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）。
+- 目视（裁剪日志面板头部）：选中「全部 8」为浅蓝底 `#D6E6FF` + 深蓝字 `#0B4FD8`，其余「工况 0 / 信息 6 / 告警 1 / 错误 1」为极浅灰蓝底 `#F6F8FB` + 灰字 `#667085`，圆点依次绿、蓝、橙、红（与 Python 参考图 `docs/rust-ref/log_panel.png` 的配色与形状一致）；点击后「信息 6」变选中蓝，指针箭头为 kittest 测试指针。
+- **文档快照刷新**：本段改动出现在所有含主窗口/日志面板的快照里。用本轮全量测试重新生成的离屏图更新 `docs/rust-verify/ui/`：新快照 `log_chips_all_active.png`、`log_chips_info_active.png`；日志相关 `logs_follow_latest.png`、`logs_follow_resumed.png`、`logs_follow_tail.png`、`logs_scrolled.png`、`hover_log_row_1180x700.png`、`hover_log_row_1400x860.png`、`hover_log_row_1700x1000.png`；主窗口 8 张 `main_demo_excel_selected.png`、`main_demo_excel_grid.png`、`main_readonly.png`、`main_small_1120x720.png`、`main_hidpi_125.png`、`main_hidpi_150.png`、`main_empty_demo.png`、`main_disconnected.png`。其余含主窗背景的旧快照（对话框、提示条、状态条、卡片特写等）仍为旧版，未全量重同步。
+
+### 已知差异与限制（P5c 第七十六段）
+
+1. **字重**：Python 未选中 600、选中 700，本项目内嵌字体只有 Inter Medium / SemiBold（及中文 Medium / SemiBold），已用 `theme::semibold(10.8)` 对应两者——选中态没有比 SemiBold 更重的字面，粗细差异比 Qt 略小（颜色、字号、底色的状态区分完整）。
+2. 芯片水平起点仍固定为日志面板左缘 + 124 px（按 Rust 的标题宽度近似），每次点击后的可用宽度由 Rust 的 `widgets::text_width` 计算；与 Qt `QFontMetrics` 的像素宽度可能相差 1–3 px，故芯片绝对位置/宽度与 Python 参考图并非逐像素相同（顺序、间距、颜色、圆角、圆点位置关系一致）。
+3. 圆点用 egui `circle_filled` 抗锯齿圆（半径 3.422 px），Qt 在 11 px 图标里栅格化同一几何；边缘过渡像素略有不同（测试只对中心/内 2 px 与 4.7 px 外取样）。
+4. 本段只对齐筛选芯片；日志**行**（时间戳/级别徽标/正文）的布局与配色沿用既有实现，未在本段与 Python `_metrics`/`logBadge` 逐项对照；日志面板标题图标/标题字体、搜索框、最新胶囊等亦未改。
+5. 仅离屏 wgpu + kittest；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
