@@ -52,5 +52,6 @@
 | 06:13 | `b255359` | `936702bc55f14c97` | `bc7f7a786c761f83` | 只读药丸/degraded 闪烁/FlowGauge/MiniGauge/保温窗口+自动步进/session.json+raw logger（截至该 HEAD 的全部改动均已部署） |
 | 07:10 | `e813ba1` | `a74e733cb791d1d7` | `d8139c9ea3b382ec` | 每表可见列子集（ui_sheet_columns 非交互契约）、ExcelImportDialog 导入预览与选择列对话框、显示列重开、重新加载走对话框、定位当前工况、applied 标记随加载/改列清除（REAL-ACCEPTANCE §7.10） |
 | 08:30 | P5c 第四十五段 | `0f11d02fbd63f224` | `addb888e8ab2b10f` | Windows 任务栏按钮图标修复（P5c 第四十五段：taskbar_icon.py + win_anim.py 移植——ExtractIconExW + WM_SETICON + SetClassLongPtrW 窗口类图标；eframe setter 惰性）；REAL-ACCEPTANCE §7.12 |
+| 08:41 | P5c 第四十六段 | `491c09fdf5d4487d` | `3d994c3f39f7ea7e` | Authenticode 签名构建（sign-build.ps1：app/uninstaller 签后打 payload，setup 再签；安装 exe 在 ustc-mw 验证 Status=Valid，Signer CN=Alicat Lab，DigiCert 时间戳）；REAL-ACCEPTANCE §7.13 |
 
 每次均以 `setup.exe --silent --scope machine` 升级到 ustc-mw（rc=0，含 certificate 步骤）并复核 VersionInfo、`--port-report`（GameViewer* 仅此、COM3/COM4 open_ok）、配置 sha `F1787D3A535C30D5` 不变、staging 删除、进程 0；详见 REAL-ACCEPTANCE.md §7.7–§7.9。

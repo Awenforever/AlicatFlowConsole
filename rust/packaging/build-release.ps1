@@ -35,6 +35,14 @@ foreach ($exe in @($appExe, $uninstallerExe, $setupExe)) {
 }
 Copy-Item -LiteralPath $appExe -Destination (Join-Path $appDir "AlicatFlowConsole.exe") -Force
 Copy-Item -LiteralPath $uninstallerExe -Destination (Join-Path $appDir "AlicatFlowConsole-uninstall.exe") -Force
+# Optional Authenticode signing of the payload binaries (Rust counterpart of tools/sign_build.ps1).
+# sign-build.ps1 prints a note and exits 0 when the git-ignored signing\alicat-codesign.pfx is
+# absent, so an unsigned build still works; when present the payload carries signed exes.
+$signScript = Join-Path $scriptDir 'sign-build.ps1'
+if (Test-Path -LiteralPath $signScript) {
+    & $signScript -Repo $wt -Dist $OutputDir -Paths @((Join-Path $appDir 'AlicatFlowConsole.exe'), (Join-Path $appDir 'AlicatFlowConsole-uninstall.exe'))
+    if ($LASTEXITCODE -ne 0) { throw "signing the payload binaries failed ($LASTEXITCODE)" }
+}
 $cfg = Join-Path $wt "config.example.json"
 if (Test-Path -LiteralPath $cfg) { Copy-Item -LiteralPath $cfg -Destination (Join-Path $appDir "config.example.json") -Force }
 # certificates + icon from the repository assets (the installer looks for the two .cer files under _internal\assets)
@@ -67,6 +75,12 @@ $pack.WaitForExit()
 if ($pack.ExitCode -ne 0) { throw "payload packing failed ($($pack.ExitCode))" }
 if (-not (Test-Path -LiteralPath $payload)) { throw "payload packing produced no archive: $payload" }
 Copy-Item -LiteralPath $setupExe -Destination (Join-Path $installerDir "setup.exe") -Force
+# Sign setup.exe after it was copied into the installer folder (the payload was packed above, so
+# the archive already holds the signed app + uninstaller).
+if (Test-Path -LiteralPath $signScript) {
+    & $signScript -Repo $wt -Dist $OutputDir -Paths @((Join-Path $installerDir 'setup.exe'))
+    if ($LASTEXITCODE -ne 0) { throw "signing setup.exe failed ($LASTEXITCODE)" }
+}
 Copy-Item -LiteralPath $payload -Destination (Join-Path $installerDir "payload.zip") -Force
 Write-Host ("staged app:      " + $appDir)
 Write-Host ("installer files: " + $installerDir + "\setup.exe + payload.zip")

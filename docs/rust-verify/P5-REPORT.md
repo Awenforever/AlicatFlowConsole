@@ -1384,3 +1384,38 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. eframe `AppTitleIconSetter` 被 `IconData::default()` 置为惰性后，winit 创建窗口时不带图标（约首帧前 <100 ms），随后 `taskbar_icon` 立即设置；离屏渲染/测试不受影响。
 6. 未做 Native 单元测试（Win32 调用需真实窗口）；由 2 个纯函数单测 + ustc-mw 真桌面截屏与 `taskbar-icon.log` 证据覆盖。
 
+
+---
+
+## P5c（第四十六段）：Authenticode 代码签名（rust/packaging/sign-build.ps1 + build-release.ps1 集成）
+
+### 背景与基准（Python tools/sign_build.ps1、tools/make_cert.py、docs/代码签名.md、FEATURE-CHECKLIST I3）
+
+- Python 仓库用本机测试 CA（`CN=Alicat Lab Root CA, O=Alicat, OU=Manifold Vision, C=CN`）签发的代码签名叶证书（`CN=Alicat Lab, O=Alicat, OU=Manifold Vision, C=CN`，指纹 `ACA01F1160A258B90AC878F2863919796AA3C390`，2026-12-03..2031-12-04，Digital Signature）签名发行 exe；私钥材料 `signing/alicat-codesign.pfx` + `signing/pfx-password.txt` 在 `.gitignore` 中（`tracked signing files` 为空），公开半部为 `assets/alicat-codesign.cer`（指纹与 pfx 证书一致）与 `assets/alicat-root.cer`（根 CA 指纹 `1C2ADD836C655B16494D809DE54374521D09CC37`），安装器 `certificate` 步骤负责把根证书导入目标机。
+- `tools/sign_build.ps1`：`EphemeralKeySet` 打开 pfx → 目标 `dist\AlicatFlowConsole\AlicatFlowConsole.exe`、`…-uninstall.exe`、`dist\installer\*.exe` → 已由同证书签名则跳过；否则 `Set-AuthenticodeSignature -Certificate … -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com'`，异常时离线重试。`build.ps1` 的签名顺序（I3）：先签 app/uninstaller → 打 payload → 签 setup。
+- Rust 侧此前：`rust/packaging/build-release.ps1` 只做暂存 + `setup --pack-payload`；三份 exe 未签名（`Get-AuthenticodeSignature` = NotSigned）。
+
+### 改动
+
+- **新增 `rust/packaging/sign-build.ps1`**（Rust 对应物）：
+  - 参数 `-Repo`（默认 worktree 根）、`-Dist`（默认 `rust\dist`）、`-Paths`（默认 dist 的 app exe / uninstaller / installer\setup.exe 及 installer\*.exe）、`-Offline`（跳过时间戳尝试）。
+  - 签名材料：`$env:ALICAT_SIGN_PFX`（可选）+ `$env:ALICAT_SIGN_PASSWORD`，否则 `<Repo>\signing\alicat-codesign.pfx` + `signing\pfx-password.txt`；缺失 → 打印 `no signing material - skipping signature` 并 `exit 0`（未签名构建照常可用，同 Python）。
+  - 逐文件：已由同证书签名 → `already signed`；否则 `Set-AuthenticodeSignature -HashAlgorithm SHA256`，先带 DigiCert 时间戳、失败（`-ErrorAction Stop` 捕获）回退离线；**签后重新 `Get-AuthenticodeSignature` 读最终状态**（`Set-AuthenticodeSignature` 的返回对象曾对已 Valid 的文件报 `UnknownError`），打印 `signed: <name> [<Status>] timestamps=<…>`；有非 Valid 时打印 `StatusMessage` 并 `exit 2`，否则 `exit 0`。
+- **`rust/packaging/build-release.ps1`**：复制 app + uninstaller 到 `dist\AlicatFlowConsole` 后、`setup --pack-payload` **之前**调用 `sign-build.ps1 -Repo $wt -Dist $OutputDir -Paths @(app, uninstaller)`（payload 里即签名后的 exe）；复制 `setup.exe` 到 `dist\installer` 之后再对 `installer\setup.exe` 调用一次；任一失败抛错。
+- 工作区：把主 checkout 的 `signing\{alicat-codesign.pfx,pfx-password.txt,cert.json,make-cert.ps1}` 复制进 worktree 的 `signing\`（gitignored，`git status` 不显示，不入库）。
+
+### 验证
+
+- **本地暂存**（`build-release.ps1 -Profile release -SkipBuild` rc=0；TIMESTAMP 成功/失败混合）：`dist\AlicatFlowConsole\AlicatFlowConsole.exe` 38,563,360 B sha256[0:16] `491c09fdf5d4487d` **Valid**（时间戳 DigiCert SHA256 RSA4096 Timestamp Responder 2026 1）；`AlicatFlowConsole-uninstall.exe` 31,559,616 B sha `8dae7a43422bd909` **Valid**（离线，无时间戳）；`installer\setup.exe` 31,968,800 B sha `e288667c7daae06d` **Valid**（带 DigiCert 时间戳）；`installer\payload.zip` 36,576,116 B sha `3d994c3f39f7ea7e`（由签名后的 app/uninstaller 打包）。三份 Signer 均为 `CN=Alicat Lab, O=Alicat, OU=Manifold Vision, C=CN`。`cargo test --workspace` 仍 **240 passed / BAD=0**（无 Rust 源码改动）。
+- **部署 ustc-mw（08:41）**：已签名的 `setup.exe --silent --scope machine` rc=0（steps=payload,data-pointer,desktop-shortcut,start-menu-shortcut,certificate,registry，warnings=[]）：升级前 `0f11d02fbd63f224`（`NotSigned`，mtime 08:30:53）→ **`491c09fdf5d4487d`**（38,563,360 B，mtime 08:41:38）；VersionInfo 正确。
+- **目标机验证**：安装 exe `Get-AuthenticodeSignature` → **Status=Valid**（“签名已通过验证。”），Signer `CN=Alicat Lab, O=Alicat, OU=Manifold Vision, C=CN` 指纹 `ACA01F11…`（2026-12-03..2031-12-04），TimeStamper `CN=DigiCert SHA256 RSA4096 Timestamp Responder 2026 1`，SignatureType=Authenticode；`AlicatFlowConsole-uninstall.exe` → **Valid**（sha `8dae7a43422bd909`）。`Cert:\LocalMachine\Root` 与 `Cert:\CurrentUser\Root` 均有 `Alicat Lab Root CA`（1C2ADD83…）。
+- **升级后功能复核**：`--port-report --port-report-json` rc=0（likely_holders=GameViewer*，present=COM1,COM3,COM4，COM3:True COM4:True）；`--gas-catalogue` rc=0 count=127；config sha `F1787D3A535C30D5` 未变；桌面快捷方式指向安装 exe；签名后的安装构建 08:42:26 在会话 1 运行：标题 `AlicatFlowConsole`、responding=true、**任务栏按钮仍为红色品牌图标**（证据条 `docs/rust-verify/real-acceptance/desktop/win11-taskbar-signed-installed.png`；`taskbar-icon.log` 新条目 hwnd=48831634、extracted=2、big=1969166651 small=1111169319）；新会话目录 `20261221-084227-70396-1`；收尾进程 0、staging 已删、无计划任务残留。
+
+### 已知差异与限制（P5c 第四十六段）
+
+1. 证书为本机测试 CA 自签（同 Python `docs/代码签名.md`）：只有在导入了 `assets\alicat-root.cer` 的机器上（ustc-mw 由安装器 `certificate` 步骤导入）验证为 Valid；其它机器仍提示未知发布者，除非管理员导入根证书。非真实商业 CA 签名。
+2. 时间戳依赖公网 `http://timestamp.digicert.com`：本次 app/setup 成功带时间戳，uninstaller 失败回退为离线签名（无时间戳；证书过期后该签名验证会受影响，当前有效期至 2031-12-04）；每次重签带时间戳的文件哈希会变（app/setup 不固定，uninstaller 离线时固定 `8dae7a43422bd909`）。
+3. 验证用 PowerShell `Set-AuthenticodeSignature`/`Get-AuthenticodeSignature`（与 Python `tools/sign_build.ps1` 相同），不经 `signtool.exe`；未做 RFC3161 之外的额外校验（如 `tools/verify_trust.py` 的完整信任链脚本未移植）。
+4. `signing\` 目录（pfx + 口令）为 gitignored 的本机密材料，不在 worktree 提交中；在新 worktree/新机器构建签名版需先放入（或设 `ALICAT_SIGN_PFX`/`ALICAT_SIGN_PASSWORD`）；缺少时构建退化为未签名（提示一行）。
+5. 已签名安装包未在 ustc-mw 上再执行卸载/重装流程（沿用既有卸载器验证）；未在其它机器（无根证书）上观察“未知发布者”弹窗差异。
+
