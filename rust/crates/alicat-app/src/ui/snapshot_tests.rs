@@ -33,7 +33,7 @@ fn demo_config() -> AppConfig {
 
 /// wgpu/egui_kittest rendering is not safe to run from several test threads at once
 /// (parallel devices caused an access violation), so renders are serialized here.
-static RENDER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static RENDER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn render_sized(view: MainView, name: &str, size: (f32, f32)) -> PathBuf {
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());

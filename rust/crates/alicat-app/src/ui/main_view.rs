@@ -1445,6 +1445,19 @@ impl MainView {
         if let Some(c) = clicked { self.answer_formula_prompt(c); }
     }
 
+    /// main_window._row_marker_color: the current-row marker is red (#D92D20) when a visible source
+    /// cell that was not edited shows an anomaly, amber (#B54708) when some cell was edited and clean,
+    /// blue (#245FD8) otherwise.
+    fn row_marker_color(&self, cond: &alicat_core::model::Condition, letters: &[String]) -> Color32 {
+        let mut edited_any = false;
+        for letter in letters {
+            let key = (cond.sheet.clone(), cond.source_row, letter.clone());
+            if self.state.edited_cells.contains(&key) { edited_any = true; continue; }
+            if !self.state.cell_anomalies(cond, letter).is_empty() { return Color32::from_rgb(0xD9, 0x2D, 0x20); }
+        }
+        if edited_any { Color32::from_rgb(0xB5, 0x47, 0x08) } else { Color32::from_rgb(0x24, 0x5F, 0xD8) }
+    }
+
     fn paint_workbook(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
         let p = ui.painter_at(rect);
         widgets::rounded(&p, rect, 14, SURFACE, Some(LINE));
@@ -1563,6 +1576,8 @@ impl MainView {
             }
         }
         let rp = ui.painter_at(rows_rect);
+        // visible source letters of the table (main_window._header_source_letters): used by _row_marker_color
+        let marker_letters: Vec<String> = cols.iter().filter(|(_, l)| !l.is_empty()).map(|(_, l)| l.to_uppercase()).collect();
         let first = (self.scroll_table_y / row_h).floor() as usize;
         let last = (((self.scroll_table_y + rows_rect.height()) / row_h).ceil() as usize).min(conditions.len());
         for idx in first..last {
@@ -1575,7 +1590,7 @@ impl MainView {
             // gutter marker
             let gy = y + row_h / 2.0;
             if idx == sel {
-                rp.rect_filled(Rect::from_center_size(pos2(rows_rect.left() + 13.0, gy), vec2(4.0, 14.0)), CornerRadius::same(2), ACCENT);
+                rp.rect_filled(Rect::from_center_size(pos2(rows_rect.left() + 13.0, gy), vec2(4.0, 14.0)), CornerRadius::same(2), self.row_marker_color(cond, &marker_letters));
             } else if cond.sequence.is_empty() || idx == 0 || conditions.get(idx.wrapping_sub(1)).map(|c| c.sequence == "1").unwrap_or(false) {
                 rp.rect_filled(Rect::from_center_size(pos2(rows_rect.left() + 13.0, gy), vec2(4.0, 9.0)), CornerRadius::same(2), Color32::from_rgb(0x9D, 0xB4, 0xF5));
             } else {
@@ -1599,19 +1614,28 @@ impl MainView {
                 };
                 let clip = Rect::from_min_max(pos2(x0.max(rows_rect.left() + gutter), y), pos2(x1.min(rows_rect.right()), y + row_h));
                 let cp = ui.painter_at(clip);
-                // main_window._style_source_cell: abnormal cells get the red tint (#FECDCA / #912018);
-                // edited-but-clean cells show amber ink (#B54708).
+                // main_window._style_source_cell: a cell mapped to a device carries that device's 6 % tint;
+                // abnormal cells get the red tint (#FECDCA / #912018); edited-but-clean cells show amber
+                // ink (#B54708).
                 let mut ink = INK;
+                let mut bg: Option<Color32> = None;
                 if !cell_letter.is_empty() {
+                    let mapping = self.state.cfg.excel.mappings.iter().find(|m| m.column.trim().eq_ignore_ascii_case(&cell_letter));
+                    if let Some(m) = mapping {
+                        if let Some(di) = self.state.cfg.devices.iter().position(|d| d.id == m.device_id) {
+                            bg = Some(Self::device_cell_tint(theme::device_color(di)));
+                        }
+                    }
                     let edited = self.state.edited_cells.contains(&(cond.sheet.clone(), cond.source_row, cell_letter.clone()));
                     let anomalies = self.state.cell_anomalies(cond, &cell_letter);
                     if !anomalies.is_empty() {
-                        cp.rect_filled(clip, CornerRadius::ZERO, Color32::from_rgb(0xFE, 0xCD, 0xCA));
+                        bg = Some(Color32::from_rgb(0xFE, 0xCD, 0xCA));
                         ink = Color32::from_rgb(0x91, 0x20, 0x18);
                     } else if edited {
                         ink = Color32::from_rgb(0xB5, 0x47, 0x08);
                     }
                 }
+                if let Some(bg) = bg { cp.rect_filled(clip, CornerRadius::ZERO, bg); }
                 if value.is_empty() { continue; }
                 widgets::text(&cp, pos2((x0 + x1) / 2.0, gy), Align2::CENTER_CENTER, &value, rf.clone(), ink);
             }
@@ -1726,6 +1750,17 @@ impl MainView {
     }
 
     // ================================================================ log panel
+/// theme.mix_with_white (amount 0..1: 0 = colour, 1 = white) — used for the 6 % device tint of
+/// table cells mapped to a device (main_window._device_tint -> tint(colour, 0.94)).
+pub fn mix_with_white(color: Color32, amount: f32) -> Color32 {
+    let a = amount.clamp(0.0, 1.0);
+    let mix = |c: u8| -> u8 { (c as f32 + (255.0 - c as f32) * a).round().clamp(0.0, 255.0) as u8 };
+    Color32::from_rgb(mix(color.r()), mix(color.g()), mix(color.b()))
+}
+
+/// Device tint of a mapped table cell: colour mixed 94 % toward white (main_window._device_tint).
+pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color, 0.94) }
+
     fn paint_logs(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
         let p = ui.painter_at(rect);
         widgets::rounded(&p, rect, 14, SURFACE, Some(LINE));
@@ -2871,7 +2906,7 @@ mod link_tests {
 mod dblclick_tests {
     use super::*;
 
-    fn demo_view(tag: &str) -> (std::path::PathBuf, MainView) {
+    pub(super) fn demo_view(tag: &str) -> (std::path::PathBuf, MainView) {
         let dir = std::env::temp_dir().join(format!("alicat-dbl-{tag}-{}-{}", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2956,5 +2991,66 @@ mod dblclick_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+
+    #[test]
+    fn mapped_cells_are_device_tinted_and_the_selected_row_marker_follows_state_colours() {
+        use crate::ui::main_view::render_offscreen_with_layout;
+        let _guard = crate::ui::snapshot_tests::RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let count = |img: &image::RgbaImage, c: (u8, u8, u8), x0: u32, y0: u32, x1: u32, y1: u32| -> usize {
+            let mut n = 0;
+            for y in y0..y1 { for x in x0..x1 { let p = img.get_pixel(x, y); if p[0] == c.0 && p[1] == c.1 && p[2] == c.2 { n += 1; } } }
+            n
+        };
+        // (a) clean linked-ready state: device tint on mapped cells, blue #245FD8 selected-row marker
+        let (dir_a, mut va) = dblclick_tests::demo_view("tint-clean");
+        va.state.selected_condition = Some(0);
+        va.scroll_table_x = 450.0; // bring the mapped columns H..K into view (the table is wider than its card)
+        let (img, lay) = render_offscreen_with_layout(va, 1400.0, 860.0).expect("wgpu render");
+        let tint = MainView::device_cell_tint(crate::ui::theme::device_color(0));
+        let tc = (tint.r(), tint.g(), tint.b());
+        assert_eq!(tc, (243, 246, 254), "CH4 #2F6FED mixed 94 % toward white");
+        let wb = lay.workbook;
+        let tinted = count(&img, tc, wb.left() as u32, wb.top() as u32, wb.right() as u32, wb.bottom() as u32);
+        assert!(tinted > 2000, "device-tinted table cells: {tinted} px of {tc:?}");
+        let (gx0, gy0, gx1, gy1) = (wb.left() as u32, wb.top() as u32 + 60, wb.left() as u32 + 40, wb.top() as u32 + 140);
+        let blue = count(&img, (0x24, 0x5F, 0xD8), gx0, gy0, gx1, gy1);
+        assert!(blue >= 10, "clean selected-row marker is blue #245FD8: {blue} px");
+        let _ = std::fs::remove_dir_all(&dir_a);
+        // (b) the selected row shows an anomaly -> red #D92D20 marker and the #FECDCA abnormal cell
+        let (dir_b, mut vb) = dblclick_tests::demo_view("tint-anomaly");
+        vb.state.selected_condition = Some(0);
+        vb.scroll_table_x = 450.0; // bring the mapped columns H..K into view (the table is wider than its card)
+        // an anomaly on a NOT-edited cell (column I -> c2h4_500): shift its offset so the target goes
+        // negative; Python's _row_marker_color skips edited cells in the red pass, so the red marker
+        // needs an untouched anomalous cell (load-time anomalies; cell_anomalies computes it live here).
+        if let Some(m) = vb.state.cfg.excel.mappings.iter_mut().find(|m| m.column.trim() == "I") { m.offset = -1000.0; }
+        vb.begin_cell_edit(0, "H");
+        vb.cell_edit.as_mut().unwrap().buffer = "oops".into();
+        vb.commit_cell_edit();
+        let (img_b, lay_b) = render_offscreen_with_layout(vb, 1400.0, 860.0).expect("wgpu render");
+        let wbb = lay_b.workbook;
+        let red = count(&img_b, (0xD9, 0x2D, 0x20), wbb.left() as u32, wbb.top() as u32 + 60, wbb.left() as u32 + 40, wbb.top() as u32 + 140);
+        assert!(red >= 10, "anomalous selected-row marker is red #D92D20: {red} px");
+        let abnormal = count(&img_b, (0xFE, 0xCD, 0xCA), wbb.left() as u32, wbb.top() as u32, wbb.right() as u32, wbb.bottom() as u32);
+        assert!(abnormal > 300, "abnormal cell background #FECDCA: {abnormal} px");
+        let _ = std::fs::remove_dir_all(&dir_b);
+        // (c) edited and clean -> amber #B54708 marker (and amber ink in the edited cell)
+        let (dir_c, mut vc) = dblclick_tests::demo_view("tint-edited");
+        vc.state.selected_condition = Some(0);
+        vc.scroll_table_x = 450.0; // bring the mapped columns H..K into view (the table is wider than its card)
+        vc.begin_cell_edit(0, "H");
+        vc.cell_edit.as_mut().unwrap().buffer = "50".into();
+        vc.commit_cell_edit();
+        assert!(vc.state.cell_anomalies(&vc.state.conditions()[0], "H").is_empty());
+        let (img_c, lay_c) = render_offscreen_with_layout(vc, 1400.0, 860.0).expect("wgpu render");
+        let wbc = lay_c.workbook;
+        let amber = count(&img_c, (0xB5, 0x47, 0x08), wbc.left() as u32, wbc.top() as u32 + 60, wbc.left() as u32 + 40, wbc.top() as u32 + 140);
+        assert!(amber >= 10, "edited selected-row marker is amber #B54708: {amber} px");
+        let amber_ink = count(&img_c, (0xB5, 0x47, 0x08), wbc.left() as u32, wbc.top() as u32, wbc.right() as u32, wbc.bottom() as u32);
+        // glyph anti-aliasing leaves only a few exact #B54708 pixels; the marker alone is in the gutter
+        assert!(amber_ink > amber, "amber ink in the edited cell (total {amber_ink} px incl. {amber} marker px)");
+        let _ = std::fs::remove_dir_all(&dir_c);
+    }
 
 }

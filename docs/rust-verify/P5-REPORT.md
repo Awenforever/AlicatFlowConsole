@@ -1641,3 +1641,33 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 4. `status_detail` 除本段两处（锁定写入、应用清空）外没有其它写入点：Python 还会为 `正在连接/正在应用/正在归零/正在扫描/手动设定…` 等设置 `_status_detail`；Rust 的 `apply_status_labels` 用 `last_apply`/`dwell`/`connected` 重建“上次下发/首尾差”，未逐一移植这些瞬态明细的显示（headline 聚合逻辑 Rust 用 `headline_tone` 另行实现，未改）。
 5. 双击路径的行为由 3 个 `dblclick_tests`（直接调用 `handle_cell_double_click`/`tick_pending_apply`）及既有 `link_tests` 覆盖；`paint_workbook` 中双击 → `handle_cell_double_click` 的指针事件路径、延迟到期 `request_repaint_after` 未用离屏/真实桌面指针事件验证，也未在 ustc-mw 真桌面复测（未改动安装，仍为第四十六段签名版 `491c09fdf5d4487d`）。
 
+---
+
+## P5c（第五十三段）：工况表单元格设备色浅底（`_device_tint`）与选中行标记状态色（`_row_marker_color`）——像素验证
+
+### 背景与基准（Python main_window）
+
+- `_style_source_cell`：`mappings = self._mappings_for_letter(letter)`；非空时 `device, mapping = mappings[0]`，`item.setBackground(self._device_tint(device.id))`、`item.setForeground(_INK_PRIMARY)`；异常 → `#FECDCA` 底 + `#912018` 字；否则已修正 → `#B54708` 字。
+- `_device_tint(device_id)`：`tint(self._device_color(device_id), 0.94)`；`theme.tint(hex, amount) = QColor(mix_with_white(hex, amount))`；`mix_with_white`：“amount 0..1: 0 = color, 1 = white”，`r = round(r + (255−r)·amount)`（g、b 同）；`_device_color(device_id) = device_color(self._device_index(device_id))` → `DEVICE_COLORS[index % 8]`（`#2F6FED`, `#149A6A`, `#E58A2B`, `#8B5CF6`, …）。
+- `_row_marker_color(row)`：`letters = [letter for letter in _header_source_letters if letter and (allowed is None or letter.upper() in allowed)]`；第一轮：对 `letters` 中不在 `_edited_cells` 的格，若 `_cell_anomalies(cond, letter)` 非空 → `#D92D20`（红）；第二轮：任一格在 `_edited_cells` → `#B54708`（琥珀）；否则 `#245FD8`（蓝）。该颜色用于当前行指示器（`indicator.set_color(...)`）。
+
+### 改动（`ui/main_view.rs`）
+
+- 新增 `MainView::mix_with_white(color, amount)`（f32 混合并四舍五入）与 `MainView::device_cell_tint(color) = mix_with_white(color, 0.94)`（CH4 `#2F6FED` → (243,246,254)）。
+- `paint_workbook` 单元格循环：先按 `cfg.excel.mappings` 中列字母（不区分大小写）找到第一条映射，再取其 `device_id` 在 `cfg.devices` 中的下标 → `bg = Some(device_cell_tint(theme::device_color(index)))`；异常 → `bg = #FECDCA`、字色 `#912018`；否则已修正 → 字色 `#B54708`（保留设备浅底）；在文本前对单元格裁剪矩形填充 `bg`（空格子也填）。
+- `row_marker_color(cond, letters)`（`_row_marker_color` 移植）：letters = 可见来源列字母（大写）；第一轮跳过已修正格、未修正格有异常 → 红 `#D92D20`；第二轮见已修正 → 琥珀 `#B54708`；否则蓝 `#245FD8`。`paint_workbook` 的选中行 gutter 竖条（4×14 圆角 2）改用该颜色（原为固定 `ACCENT`）。
+- `ui/snapshot_tests.rs`：`RENDER_LOCK` 改为 `pub(crate)`，供主视图测试串行化 wgpu 渲染。
+- **新测试** `main_view::link_tests::mapped_cells_are_device_tinted_and_the_selected_row_marker_follows_state_colours`（demo 状态 + `data/实验工况表.xlsx` 副本、选中第 1 行、`scroll_table_x = 450` 把 H..K 列滚入视野、`render_offscreen_with_layout(…, 1400, 860)`）：(a) 干净状态：全图 `(243,246,254)` 像素 > 2000（设备色浅底；同时断言 `device_cell_tint(device_color(0)) == (243,246,254)`），workbook 左侧 gutter 带（x ∈ [workbook.left, +40]，y ∈ [top+60, top+140]）蓝色 `#245FD8` 像素 ≥ 10；(b) 把列 I 映射（c2h4_500）的 `offset` 设为 −1000 → 未修正的 I 列格出现“目标 < 0”异常；再把选中行 H 改成 `oops`（该格异常红底）→ gutter 带红色 `#D92D20` 像素 ≥ 10、全图 `#FECDCA` > 300；(c) 选中行 H 改成合法的 `50`（已修正无异常）→ gutter 带琥珀 `#B54708` ≥ 10，且 workbook 区域该色像素数大于 gutter 计数（已修正格的琥珀色文字，实测 48 > 44；字形抗锯齿使精确同色像素很少）。
+
+### 验证
+
+- `cargo test --workspace --offline` → rc=0、**268 passed**（app bin 78 = 77 + 1；其余同前；BAD=0）。
+
+### 已知差异与限制（P5c 第五十三段）
+
+1. 行标记颜色只用于选中行的 gutter 竖条；Rust 每行还有“组首/其它行”的浅蓝小条与灰色短点（Rust 自己的 gutter 绘制，无 Python 对应物）保持原样；Python 的行指示器滑动/脉冲动画仍未移植（只有颜色）。
+2. Python 的 `_header_source_letters` 只含表格列（按表头列名跨表映射），Rust 的 `marker_letters` 取当前 `cols` 的来源列字母；同样按 `(sheet, source_row, LETTER)` 找 `edited_cells` 与 `cell_anomalies`——跨表时若另一表的列字母不同（Rust 这里仍用当前表的字母），行为与 Python 的“按列名找该行自己表的字母”略有差别（与单元格异常着色路径的既有近似一致）。
+3. 设备色浅底/异常红底覆盖整格矩形（无圆角、无 padding 差异）；`selected` 行的 `SELECTED_BG` 仍在单元格底色之前绘制（单元格底色覆盖其上，与 Python item 背景一致）。设备颜色按 `cfg.devices` 中映射设备下标取 `theme::device_color`（`DEVICE_COLORS[index % 8]`），与卡片配色同源。
+4. 浅底颜色混合按 f32 `round` 计算（Python `round` 对 .5 为银行家舍入）：在 0.94 系数下测试所用设备色不受影响；极端颜色可能差 1。
+5. 像素断言为精确 RGB 计数（egui 填充无抗锯齿）；未在真实桌面目视复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+
