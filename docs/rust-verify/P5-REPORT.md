@@ -1450,3 +1450,42 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 4. 离屏渲染的指针为 kittest Harness 注入的 `PointerMoved` 事件，非真实桌面鼠标（真实桌面 Hover 设备卡验证见 REAL-ACCEPTANCE `7.2：卡片悬停态当时未移植）。
 5. 本轮未改 ustc-mw 安装（仍为 `4212347` 对应的签名构建 `491c09fdf5d4487d`）；新代码尚未重新 release/部署。
 
+
+---
+
+## P5c（第四十八段）：设备卡片悬停/编辑环（device_card.CardBorder 进度环移植：150 ms OutCubic）＋ 列表/网格双视图像素矩阵
+
+### 背景与基准（Python device_card.py CardBorder）
+
+- `class CardBorder(QWidget)`：覆盖在卡片上的动画圆角环（“Re-applying a stylesheet on hover/focus re-polishes the whole card… Painting a single rounded rect is cheap”）。
+  - `DeviceCard.enterEvent` → `_animate_border(1.0)`；`leaveEvent` → 若未在编辑 `_animate_border(0.0)`；`_animate_border`：`if self._editing: target = 1.0`，`anim.stop(); anim.setStartValue(self._border.progress); anim.setEndValue(target); anim.start()`。
+  - `QPropertyAnimation(self._border, b"progress")`：`setDuration(150)`，`setEasingCurve(QEasingCurve.OutCubic)`（1 − (1−t)³）；初始 progress 0。
+  - `set_tone_ink(tone)`：环颜色跟随侧轨/读数墨色 `{"error": "#C0322F", "warn": "#B54708"}.get(tone, self._accent)`（即卡片设备色）。
+  - `paintEvent`：`_paint_link_bar`（Rust 已移植为卡片左侧色条）；`alpha = self._progress`；`if alpha > 0.004`：颜色 = 墨色 `alpha = int(235 * alpha)`；`rect = QRectF(self.rect()).adjusted(1.1, 1.1, -1.1, -1.1)`；`QPen(color, 1.6)` 无刷；`drawRoundedRect(rect, 9.6, 9.6)`。
+- Rust 之前：卡片侧轨/描边为静态（`widgets::rounded(&cp, cr, 10, SURFACE, Some(CARD_LINE))`），无悬停/编辑环；REAL-ACCEPTANCE `7.2 记录的“悬停设备卡未见悬停变色”即此缺口。
+
+### 改动
+
+- **新增 `rust/crates/alicat-app/src/ui/card_ring.rs`**（`ui/mod.rs` 注册 `pub mod card_ring;`）：
+  - 纯函数 `out_cubic(t) = 1 − (1−t)³`（钳位 0..1）；`ring_alpha(progress)`：`progress.clamp(0,1) > 0.004` 时 `(235.0 * p).round()` 否则 0。
+  - `RING_MS = 150.0`；`RingAnim { start, target, t0 }`：`value(now) = start + (target − start)·out_cubic(ms/150)`（ms ≥ 150 → target）；`active(now)`。
+  - `CardRings`（`BTreeMap<String, RingAnim>`，按设备 id）：`set_target(id, target, now)`——同目标不重启；无记录且目标 0 忽略；否则从当前进度起 150 ms 动画（下一帧重设同目标为 no-op；进入/离开/回退中再进入都从当前值重新起算，同 Qt `setStartValue(progress)`）；`value(id, now)`；`any_active(now)`；测试钩子 `instant: bool`（`set_instant(true)`：新目标立即到达，使离屏快照与帧时序无关）。
+  - `paint_ring(painter, card, ink, progress)`：alpha 为 0 不画；否则 `rect_stroke(card.shrink(1.1), CornerRadius::same(10), Stroke::new(1.6, Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), alpha)), StrokeKind::Middle)`（egui 圆角半径为整数：9.6 → 10）。
+  - 3 个单测：`easing_and_alpha_match_the_qt_animation`（OutCubic 0/0.5=0.875/1、alpha 0/0.004→0/0.005→1/0.5→118/1→235）、`hover_animates_in_150ms_out_cubic_and_reverses_from_the_current_value`（显式 `Instant`：0→1 在 75 ms 为 0.875、150 ms 为 1；离开从 1 反向 75 ms 为 0.125；回退中再进入从当前值 0→1；同目标不重启；另一设备独立）、`instant_mode_reaches_the_target_immediately`。
+- **`ui/main_view.rs`**：`MainView` 新增 `pub card_rings: crate::ui::card_ring::CardRings` 与 `pub last_card_rects: Vec<(String, Rect)>`（上一帧各卡片设备 id + 矩形，供布局/悬停测试）。`paint_devices`：`last_card_rects.clear()`、`let ring_now = Instant::now()`；网格与列表两个循环中每张卡计算 `hovered = ui.rect_contains_pointer(cr.intersect(cards_rect))` → `card_rings.set_target(&id, if hovered { 1.0 } else { 0.0 }, ring_now)` → `let ring = card_rings.value(&id, ring_now)` → 记录矩形（在可见性 `continue` 之前，保证滚出视野的卡也会回落）→ 传给 painter；循环后 `if card_rings.any_active(ring_now) { request_repaint_after(16 ms) }`。`paint_device_grid_tile` / `paint_device_card` 增加 `ring: f32` 参数，在函数末尾（列表态离线早退分支同样）调用 `card_ring::paint_ring(&cp, cr, rail_color, ring)`——即侧轨/读数同墨色（`rail_color` 已是 error 红 / warn 琥珀 / 设备色），最后绘制覆盖全卡。
+- **`ui/snapshot_tests.rs` 新增 `hover_matrix_device_card_ring_in_list_and_grid_views`**：demo 配置（4 设备）在 **列表态与网格态** 各 1400×860：用 `egui_kittest::Harness` 直接渲染（`card_rings.set_instant(true)`），无指针基线 vs 指针移到第 1 张卡（ch4_main，CH4 健康 → 墨色即设备色 #2F6FED）中心（真实 `PointerMoved`）：断言 4 张卡矩形不变；基线四张卡 2.4 px 外圈带内“环样蓝”像素均为 0；悬停卡外圈带内环样蓝像素 ≥ 150；带内变化像素 ≥ 150；其余三张卡外圈带变化像素为 0；保存 `ui/hover_card_ring_list.png`、`ui/hover_card_ring_grid.png`。环样蓝判定：`b > 195 && r < 175 && (b − r) > 70 && 90 < g < 215`（环 1.6 px 跨在卡片 1 px #E9EEF4 描边上且带抗锯齿，实测像素 (95,144,239)/(101,148,241)，满覆盖理论混合色为 (63,122,238)）。
+
+### 验证
+
+- `cargo test --workspace` → rc=0、**245 passed**（app bin 67 = 原 63 + 3 单测 + 1 离屏测试；cli tests 14、core lib 81、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、self_delete 1、wizard 2；BAD=0）。
+- 测试实测输出：list —— 基线四张卡外圈 (near 0, changed 0, 4074 px)；悬停卡 `(near 2636, changed 2660)`；其余卡 changed 0。grid —— 基线四张卡 (0, 0, 2268 px)；悬停卡 `(near 1432, changed 1456)`；其余卡 changed 0。
+- 已查看两张裁剪图：列表态第 1 张 CH4 卡外圈为整圈蓝色（#2F6FED，alpha 235）圆角环，第二张 C2H4 卡与网格态其余三张卡保持浅灰描边；环覆盖卡片圆角边缘并位于全部内容之上；指针位于卡内。证据：`docs/rust-verify/ui/hover_card_ring_list.png`、`hover_card_ring_grid.png`。
+
+### 已知差异与限制（P5c 第四十八段）
+
+1. 编辑态（`_editing` → 环保持 1.0、`set_editing`）未移植：Rust 卡片没有内联设定值编辑器（设定值经设备对话框修改），故只有悬停驱动环；设备对话框打开时卡片不显示编辑环。
+2. 圆角半径取整数 10（Qt 9.6）；线段宽度 1.6、内缩 1.1、alpha `int(235·progress)`、OutCubic 150 ms 与 Qt 一致。egui 抗锯齿实现不同，实测描边落在相邻两行像素（(95,144,239)/(101,148,241)）。
+3. 悬停判定用 `ui.rect_contains_pointer(cr ∩ cards_rect)`：指针在卡片被裁剪后的可见部分即算悬停；Qt `enterEvent` 对整卡 widget 生效（部分滚出视野时等价）。不处理“模态对话框吞掉 Leave 事件”一类 Qt 特例（Rust 中指针位置直接查询，无残留悬停态）。
+4. 环的像素矩阵仅覆盖 1400×860 的列表态与网格态第 1 张卡（健康设备色）；warn/error 墨色、离线灰、滚动后卡片、多尺寸矩阵未单独做像素断言（颜色分支 `rail_color` 已有既有快照覆盖：`ui/card_flow_visual.png`、`ui/grid_alarm.png`）。
+5. 动画的单元测试用显式 `Instant` 验证时序；离屏快照用 `instant` 模式（不验证真实 16 ms 重绘节拍）；真桌面悬停目视未复测（需桌面会话；本轮未动 ustc-mw）。新代码尚未 release/部署（安装仍为第四十六段签名版 `491c09fdf5d4487d`）。
+

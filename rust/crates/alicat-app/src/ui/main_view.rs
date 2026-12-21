@@ -47,6 +47,10 @@ pub struct MainView {
     pub scan: crate::ui::scan_dialog::ScanState,
     /// Excel import preview dialog working state (dialogs.ExcelImportDialog).
     pub import: crate::ui::import_dialog::ImportState,
+    /// Hover ring progress of every device card (device_card.CardBorder hover animation).
+    pub card_rings: crate::ui::card_ring::CardRings,
+    /// Device id + rect of every card rect computed on the last frame (layout / hover tests).
+    pub last_card_rects: Vec<(String, Rect)>,
     /// Painted geometry of the main regions (updated on every paint; read by layout tests).
     pub last_layout: MainLayout,
     /// Degraded daemon glyph blink (port of StatusStrip._daemon_timer): the instant the link
@@ -296,7 +300,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -1495,6 +1499,10 @@ impl MainView {
             }
             true
         }).map(|(i, _)| i).collect();
+        // device_card.CardBorder hover ring: the pointer over a card targets its ring at 1.0,
+        // elsewhere 0.0; the 150 ms OutCubic animation is ticked here (paint takes &mut self).
+        self.last_card_rects.clear();
+        let ring_now = std::time::Instant::now();
         let cards_resp = ui.interact(cards_rect, ui.id().with("dev_cards"), Sense::hover());
         if grid {
             let gap = 10.0_f32;
@@ -1511,8 +1519,13 @@ impl MainView {
                 let tx = cards_rect.left() + col as f32 * (tile_w + gap);
                 let ty = cards_rect.top() + row as f32 * (tile_h + gap) - self.scroll_cards;
                 let cr = Rect::from_min_size(pos2(tx, ty), vec2(tile_w, tile_h));
+                let id = self.state.snapshots[si].device_id.clone();
+                let hovered = ui.rect_contains_pointer(cr.intersect(cards_rect));
+                self.card_rings.set_target(&id, if hovered { 1.0 } else { 0.0 }, ring_now);
+                let ring = self.card_rings.value(&id, ring_now);
+                self.last_card_rects.push((id, cr));
                 if cr.bottom() < cards_rect.top() - 1.0 || cr.top() > cards_rect.bottom() + 1.0 { continue; }
-                self.paint_device_grid_tile(ui, cr, cards_rect, si);
+                self.paint_device_grid_tile(ui, cr, cards_rect, si, ring);
             }
         } else {
             let card_h = 113.0_f32; let card_gap = 8.0;
@@ -1532,10 +1545,16 @@ impl MainView {
                 let h = heights[n];
                 let cr = Rect::from_min_size(pos2(cards_rect.left(), y), vec2(cards_rect.width(), h));
                 y += h + card_gap;
+                let id = self.state.snapshots[si].device_id.clone();
+                let hovered = ui.rect_contains_pointer(cr.intersect(cards_rect));
+                self.card_rings.set_target(&id, if hovered { 1.0 } else { 0.0 }, ring_now);
+                let ring = self.card_rings.value(&id, ring_now);
+                self.last_card_rects.push((id, cr));
                 if cr.bottom() < cards_rect.top() - 1.0 || cr.top() > cards_rect.bottom() + 1.0 { continue; }
-                self.paint_device_card(ui, cr, cards_rect, si);
+                self.paint_device_card(ui, cr, cards_rect, si, ring);
             }
         }
+        if self.card_rings.any_active(ring_now) { ui.ctx().request_repaint_after(std::time::Duration::from_millis(16)); }
 
         // action bar
         let by = rect.bottom() - 52.0;
@@ -1594,7 +1613,7 @@ impl MainView {
         }
     }
 
-    fn paint_device_grid_tile(&self, ui: &Ui, cr: Rect, clip: Rect, si: usize) {
+    fn paint_device_grid_tile(&self, ui: &Ui, cr: Rect, clip: Rect, si: usize, ring: f32) {
         let snap: &DeviceSnapshot = &self.state.snapshots[si];
         let device = self.state.cfg.devices.iter().find(|d| d.id == snap.device_id);
         let device_index = self.state.cfg.devices.iter().position(|d| d.id == snap.device_id).unwrap_or(si);
@@ -1725,9 +1744,13 @@ impl MainView {
             tx += 16.0;
             cp.line_segment([pos2(tx, ty), pos2(tx + 8.0, ty)], Stroke::new(1.6, Color32::from_rgb(0xA8, 0xB2, 0xC0)));
         }
+    // hover / edit ring over the whole card (device_card.CardBorder.paintEvent): the state ink
+    // (set_tone_ink) at alpha int(235*progress), pen 1.6, rounded 9.6, inset 1.1 — painted last
+    // like Qt's overlay CardBorder widget.
+    crate::ui::card_ring::paint_ring(&cp, cr, rail_color, ring);
     }
 
-    fn paint_device_card(&self, ui: &Ui, cr: Rect, clip: Rect, si: usize) {
+    fn paint_device_card(&self, ui: &Ui, cr: Rect, clip: Rect, si: usize, ring: f32) {
         let snap: &DeviceSnapshot = &self.state.snapshots[si];
         let device = self.state.cfg.devices.iter().find(|d| d.id == snap.device_id);
         let device_index = self.state.cfg.devices.iter().position(|d| d.id == snap.device_id).unwrap_or(si);
@@ -1830,6 +1853,10 @@ impl MainView {
             widgets::text(&cp, pos2(cr.left() + 110.0, v_y + 2.0), Align2::LEFT_CENTER, "—", vf, Color32::from_rgb(0x9A, 0xA6, 0xB8));
             widgets::text(&cp, pos2(cr.left() + 41.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
             widgets::text(&cp, pos2(cr.left() + 126.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
+            // hover / edit ring over the whole card (device_card.CardBorder.paintEvent): the state ink
+            // (set_tone_ink) at alpha int(235*progress), pen 1.6, rounded 9.6, inset 1.1 — painted last
+            // like Qt's overlay CardBorder widget.
+            crate::ui::card_ring::paint_ring(&cp, cr, rail_color, ring);
             return;
         }
         let decimals = device.map(|d| d.decimals.max(0) as usize).unwrap_or(3).min(3);
@@ -1879,6 +1906,10 @@ impl MainView {
                 widgets::text(&cp, pos2(rect_strip.left() + 8.0, rect_strip.center().y), Align2::LEFT_CENTER, &shown, f, fg);
             }
         }
+    // hover / edit ring over the whole card (device_card.CardBorder.paintEvent): the state ink
+    // (set_tone_ink) at alpha int(235*progress), pen 1.6, rounded 9.6, inset 1.1 — painted last
+    // like Qt's overlay CardBorder widget.
+    crate::ui::card_ring::paint_ring(&cp, cr, rail_color, ring);
     }
 
     // ================================================================ status strip

@@ -1,3 +1,4 @@
+pub mod card_ring;
 pub mod dialogs;
 pub mod flow_gauge;
 pub mod fonts;

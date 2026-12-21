@@ -2591,3 +2591,85 @@ fn hover_matrix_log_rows_highlight_at_three_sizes() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn hover_matrix_device_card_ring_in_list_and_grid_views() {
+    // device_card.CardBorder: hovering a card animates progress 0 -> 1 (150 ms OutCubic) and paints
+    // a ring of the card ink (set_tone_ink: warn #B54708 / error #C0322F / else the device colour)
+    // at alpha int(235 * progress), inset 1.1 px, radius 9.6, pen 1.6; leaving animates back to 0.
+    // Here the pointer is placed on the first card with a real PointerMoved event; the ring
+    // animation runs in instant mode so the snapshot does not depend on frame timing.
+    use crate::ui::state::ViewMode;
+    use egui_kittest::Harness;
+    fn render(state: UiState, w: f32, h: f32, pointer: Option<(f32, f32)>) -> (image::RgbaImage, Vec<(String, egui::Rect)>) {
+        let mut view = MainView::new(state);
+        view.card_rings.set_instant(true);
+        let mut harness: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+            .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+        harness.step(); harness.step();
+        if let Some((x, y)) = pointer { harness.event(egui::Event::PointerMoved(egui::pos2(x, y))); harness.step(); harness.step(); }
+        let rects = harness.state().last_card_rects.clone();
+        let img = harness.render().expect("wgpu render");
+        (img, rects)
+    }
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("alicat-ui-ring-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let make = |mode: ViewMode| {
+        let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        state.view_mode = mode;
+        state.poll_now();
+        state
+    };
+    // healthy first demo card: set_tone_ink falls back to the device colour (CH4 #2F6FED)
+    let ink = egui::Color32::from_rgb(0x2F, 0x6F, 0xED);
+    assert_eq!(crate::ui::theme::device_color(0), ink);
+    // The ring is 1.6 px wide and straddles the card's own 1 px CARD_LINE border, so its pixels are
+    // anti-aliased mixtures of ink (alpha 235) with white / #E9EEF4: observed (95,144,239) on the
+    // top edge and (101,148,241) below it, versus #E9EEF4 / white without the ring. Ring-like =
+    // clearly blue and clearly darker in red than any card outline colour.
+    let blend = |c: u8| -> u8 { ((c as u32 * 235 + 255 * 20 + 127) / 255) as u8 };
+    let want = (blend(ink.r()), blend(ink.g()), blend(ink.b()));
+    let ring_like = |p: &image::Rgba<u8>| -> bool { p[2] > 195 && p[0] < 175 && (p[2] as i32 - p[0] as i32) > 70 && p[1] > 90 && p[1] < 215 };
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let _ = &dir;
+    for (mode, tag) in [(ViewMode::List, "list"), (ViewMode::Grid, "grid")] {
+        let (base, rects0) = render(make(mode), w, h, None);
+        assert_eq!(rects0.len(), 4, "{tag}: four demo cards");
+        assert_eq!(rects0[0].0, "ch4_main");
+        let r0 = rects0[0].1;
+        let (hover, rects1) = render(make(mode), w, h, Some((r0.center().x, r0.center().y)));
+        assert_eq!(rects1, rects0, "{tag}: hover does not move the cards");
+        // perimeter band of a card: the 2.4 px inside its outline (the ring strokes 0.3..1.9 px in)
+        let band_stats = |img: &image::RgbaImage, r: egui::Rect| -> (usize, usize, usize) {
+            let (mut near, mut changed, mut total) = (0usize, 0usize, 0usize);
+            let (x0, y0, x1, y1) = (r.left().floor() as u32, r.top().floor() as u32, r.right().ceil() as u32, r.bottom().ceil() as u32);
+            for y in y0..=y1 { for x in x0..=x1 {
+                let dx = (x as f32 - r.left()).min(r.right() - x as f32);
+                let dy = (y as f32 - r.top()).min(r.bottom() - y as f32);
+                if !(0.0..=2.4).contains(&dx.min(dy)) { continue; }
+                total += 1;
+                let p = img.get_pixel(x, y);
+                if *base.get_pixel(x, y) != image::Rgba([p[0], p[1], p[2], p[3]]) { changed += 1; }
+                if ring_like(p) { near += 1; }
+            } }
+            (near, changed, total)
+        };
+        let mut base_near = Vec::new();
+        for (_, r) in &rects0 { base_near.push(band_stats(&base, *r)); }
+        let hov0 = band_stats(&hover, r0);
+        let mut others_changed = 0usize;
+        for (_, r) in rects1.iter().skip(1) { others_changed += band_stats(&hover, *r).1; }
+        println!("{tag}: want ring colour {want:?}; baseline bands {base_near:?}; hovered card {hov0:?}; other cards changed {others_changed}");
+        for (near, changed, total) in &base_near { assert_eq!(*near, 0, "{tag}: no ring ink on any card without a pointer ({near}/{total}, changed {changed})"); }
+        assert!(hov0.0 >= 150, "{tag}: hovered card outline shows the ring ink in only {} of {} perimeter pixels (changed {})", hov0.0, hov0.2, hov0.1);
+        assert!(hov0.1 >= 150, "{tag}: hovered card perimeter changed by only {} pixels", hov0.1);
+        assert_eq!(others_changed, 0, "{tag}: cards that are not hovered keep their outline");
+        let name = format!("hover_card_ring_{tag}.png");
+        let path = out_dir().join(&name);
+        hover.save(&path).expect("save ring png");
+        assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
