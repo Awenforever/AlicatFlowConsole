@@ -263,6 +263,8 @@ pub struct MainView {
     pub last_card_paint_rects: Vec<(String, Rect)>,
     /// Filter chip rects of the log panel header on the last frame (tests: chip colours / click targets).
     pub last_log_chip_rects: Vec<(LogFilter, Rect)>,
+    /// Toolbar button rects on the last frame in paint order (tests: geometry / hover / pressed states).
+    pub last_toolbar_rects: Vec<(String, Rect)>,
     /// Inline manual-setpoint editor on a device card (device_card.SetpointEditor in plain mode):
     /// Some((device id, text buffer)) while the operator is typing a new setpoint into a card.
     pub manual_edit: Option<(String, String)>,
@@ -524,7 +526,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -1479,9 +1481,11 @@ impl MainView {
         self.paint_titlebar(ui, Rect::from_min_size(rect.min, vec2(w, title_h)), &mut actions);
 
         // ------------------------------------------------------------- toolbar
-        let toolbar = Rect::from_min_size(pos2(rect.left(), rect.top() + title_h), vec2(w, 44.0));
-        p.rect_filled(toolbar, CornerRadius::ZERO, TOOLBAR_BG);
-        p.line_segment([pos2(rect.left(), toolbar.bottom()), pos2(rect.right(), toolbar.bottom())], Stroke::new(1.0, LINE));
+        let toolbar = Rect::from_min_size(pos2(rect.left(), rect.top() + title_h), vec2(w, 46.0));
+        // QToolBar { background:#FFFFFF; border:none; border-bottom:1px solid #E7ECF3; spacing:3px; padding:0 } + main_window._build_toolbar:
+        // fixed height 46, layout margins (0,4,10,4), icon 18×18, ToolButtonTextBesideIcon
+        p.rect_filled(toolbar, CornerRadius::ZERO, SURFACE);
+        p.rect_filled(Rect::from_min_size(pos2(rect.left(), toolbar.bottom() - 1.0), vec2(w, 1.0)), CornerRadius::ZERO, Color32::from_rgb(0xE7, 0xEC, 0xF3));
         self.paint_toolbar(ui, toolbar, &mut actions);
 
         // ------------------------------------------------------------- layout
@@ -1932,47 +1936,86 @@ impl MainView {
 
     // ================================================================ toolbar
     fn paint_toolbar(&mut self, ui: &Ui, rect: Rect, actions: &mut Vec<Action>) {
+        // main_window._build_toolbar + theme.qss generic QToolButton rules (measured with PySide6 offscreen,
+        // Fusion + theme.qss + Inter): toolbar 46 px tall, white with a 1 px #E7ECF3 bottom border; buttons
+        // 32 px tall at y = top + 3, first at left + 7, 3 px apart, separators 27 px wide with the 1 px
+        // #E7ECF3 line at +13; width = text advance (Inter 13 px medium) + 55; icon 18×18 at x + 12, y + 7;
+        // label at x + 34 (4 px gap). QToolButton: transparent, border 1px transparent, radius 9,
+        // padding 4px 11px, color #344054, 13 px weight 500; :hover background #F5F8FC border-color
+        // #EDF1F6; :pressed background #EAF0F8; :checked background #EEF4FF color #1D4ED8 border-color
+        // #D6E3FF weight 600; :disabled color #B0B8C4. Later rules win: checked overrides hover/pressed.
         let p = ui.painter_at(rect);
+        self.last_toolbar_rects.clear();
         struct Item { label: &'static str, icon: Icon, color: Color32, enabled: bool, active: bool, action: Action }
         let has_book = self.state.workbook.is_some();
+        // icon colours = main_window._build_toolbar: excel #15803D, reload/scan #2563EB, sliders #475467,
+        // diagnostics #0E7490; checkable buttons without a colour use icons.icon()'s default #475467
         let items: Vec<Option<Item>> = vec![
-            Some(Item { label: "打开 Excel", icon: Icon::Table, color: Color32::from_rgb(0x16, 0xA3, 0x4A), enabled: true, active: false, action: Action::OpenExcel }),
-            Some(Item { label: "重新加载", icon: Icon::Refresh, color: ACCENT, enabled: has_book, active: false, action: Action::Reload }),
+            Some(Item { label: "打开 Excel", icon: Icon::Table, color: Color32::from_rgb(0x15, 0x80, 0x3D), enabled: true, active: false, action: Action::OpenExcel }),
+            Some(Item { label: "重新加载", icon: Icon::Refresh, color: Color32::from_rgb(0x25, 0x63, 0xEB), enabled: has_book, active: false, action: Action::Reload }),
             None,
-            Some(Item { label: "扫描设备", icon: Icon::Antenna, color: ACCENT, enabled: true, active: false, action: Action::Scan }),
+            Some(Item { label: "扫描设备", icon: Icon::Antenna, color: Color32::from_rgb(0x25, 0x63, 0xEB), enabled: true, active: false, action: Action::Scan }),
             Some(Item { label: "全局设置", icon: Icon::Sliders, color: MUTED_TEXT, enabled: true, active: false, action: Action::Settings }),
-            Some(Item { label: "诊断", icon: Icon::Pulse, color: Color32::from_rgb(0x0E, 0x93, 0x84), enabled: true, active: false, action: Action::Diagnostics }),
+            Some(Item { label: "诊断", icon: Icon::Pulse, color: Color32::from_rgb(0x0E, 0x74, 0x90), enabled: true, active: false, action: Action::Diagnostics }),
             None,
-            Some(Item { label: "演示模式", icon: Icon::Play, color: ACCENT, enabled: true, active: self.state.demo, action: Action::ToggleDemo }),
+            Some(Item { label: "演示模式", icon: Icon::Play, color: MUTED_TEXT, enabled: true, active: self.state.demo, action: Action::ToggleDemo }),
             Some(Item { label: "只读模式", icon: Icon::Lock, color: MUTED_TEXT, enabled: true, active: self.state.read_only, action: Action::ToggleReadOnly }),
             None,
             Some(Item { label: "帮助", icon: Icon::Help, color: MUTED_TEXT, enabled: true, active: false, action: Action::Help }),
             Some(Item { label: "关于", icon: Icon::Info, color: MUTED_TEXT, enabled: true, active: false, action: Action::About }),
         ];
-        let font = theme::regular(12.5);
+        let font = theme::medium(13.0);
+        let font_checked = theme::semibold(13.0);
         let h = 32.0;
-        let y = rect.center().y - h / 2.0;
-        let mut x = rect.left() + 8.0;
+        let y = rect.top() + 3.0;
+        let mut x = rect.left() + 7.0;
+        let qss_hover_bg = Color32::from_rgb(0xF5, 0xF8, 0xFC);
+        let qss_hover_border = Color32::from_rgb(0xED, 0xF1, 0xF6);
+        let qss_pressed_bg = Color32::from_rgb(0xEA, 0xF0, 0xF8);
+        let qss_checked_bg = Color32::from_rgb(0xEE, 0xF4, 0xFF);
+        let qss_checked_border = Color32::from_rgb(0xD6, 0xE3, 0xFF);
+        let qss_base_ink = Color32::from_rgb(0x34, 0x40, 0x54);
+        let qss_checked_ink = ACCENT_TEXT; // #1D4ED8
+        let qss_disabled_ink = Color32::from_rgb(0xB0, 0xB8, 0xC4);
+        let sep_ink = Color32::from_rgb(0xE7, 0xEC, 0xF3);
         for item in items {
             match item {
                 None => {
-                    widgets::vsep(&p, x + 11.0, rect.top() + 11.0, rect.bottom() - 11.0);
-                    x += 23.0;
+                    // QToolBar::separator { width:1px; background:#E7ECF3; margin:7px 10px; }: the previous button
+                    // already advanced x by spacing 3, so the separator item is 10 + 1 + 10 + 3 = 24 px and its
+                    // line sits at x + 10 (prev_end + 13); prev_end → next_start = 27 px like the Qt measurement
+                    p.rect_filled(Rect::from_min_size(pos2((x + 10.0).round(), rect.top().round() + 7.0), vec2(1.0, 31.0)), CornerRadius::ZERO, sep_ink);
+                    x += 24.0;
                 }
                 Some(it) => {
                     let tw = widgets::text_width(ui, it.label, &font);
-                    let bw = 10.0 + 17.0 + 6.0 + tw + 12.0;
+                    let bw = tw + 55.0;
                     let br = Rect::from_min_size(pos2(x, y), vec2(bw, h));
+                    self.last_toolbar_rects.push((it.label.to_string(), br));
                     let resp = ui.interact(br, ui.id().with(("tb", it.label)), Sense::click());
-                    if resp.hovered() && it.enabled { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-                    if it.active { widgets::rounded(&p, br, 8, ACCENT_SOFT, None); }
-                    else if resp.hovered() && it.enabled { widgets::rounded(&p, br, 8, Color32::from_rgb(0xED, 0xF2, 0xFA), None); }
-                    let icon_color = if it.enabled { it.color } else { Color32::from_rgb(0xC7, 0xD0, 0xDB) };
-                    widgets::icon(&p, Rect::from_min_size(pos2(x + 10.0, br.center().y - 8.0), vec2(16.0, 16.0)), it.icon, icon_color, 1.6);
-                    let text_color = if it.enabled { INK } else { Color32::from_rgb(0xB0, 0xBC, 0xCB) };
-                    widgets::text(&p, pos2(x + 10.0 + 17.0 + 6.0, br.center().y), Align2::LEFT_CENTER, it.label, font.clone(), text_color);
+                    // QToolButton in a toolbar uses the default arrow cursor (no PointingHandCursor)
+                    let hovered = resp.hovered() && it.enabled;
+                    let pressed = resp.is_pointer_button_down_on() && it.enabled;
+                    let r9 = CornerRadius::same(9);
+                    let inside = egui::StrokeKind::Inside;
+                    if it.active && it.enabled {
+                        // :checked (declared after :hover/:pressed in theme.qss, so it wins while hovered)
+                        p.rect_filled(br, r9, qss_checked_bg);
+                        p.rect_stroke(br, r9, Stroke::new(1.0, qss_checked_border), inside);
+                    } else if pressed {
+                        p.rect_filled(br, r9, qss_pressed_bg);
+                        p.rect_stroke(br, r9, Stroke::new(1.0, qss_hover_border), inside);
+                    } else if hovered {
+                        p.rect_filled(br, r9, qss_hover_bg);
+                        p.rect_stroke(br, r9, Stroke::new(1.0, qss_hover_border), inside);
+                    }
+                    let icon_color = if it.enabled { it.color } else { qss_disabled_ink };
+                    widgets::icon(&p, Rect::from_min_size(pos2(x + 12.0, y + 7.0), vec2(18.0, 18.0)), it.icon, icon_color, 1.6);
+                    let text_color = if !it.enabled { qss_disabled_ink } else if it.active { qss_checked_ink } else { qss_base_ink };
+                    let tf = if it.active && it.enabled { font_checked.clone() } else { font.clone() };
+                    widgets::text(&p, pos2(x + 34.0, br.center().y), Align2::LEFT_CENTER, it.label, tf, text_color);
                     if resp.clicked() && it.enabled { actions.push(it.action); }
-                    x += bw + 2.0;
+                    x += bw + 3.0;
                 }
             }
         }

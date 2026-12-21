@@ -2555,3 +2555,51 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 4. **字体度量来源**：数值取自 offscreen PySide6 + 参考仓 `assets/fonts` 的完整 Inter（未使用子集字体）；Windows 真桌面 Qt 度量可能差 1 px（如 `badge_h`/行高），未在真桌面实测。
 5. 面板外框/内外边距仍沿用 Rust 既有近似（`body = logs.left+10 / top+46 / right−10 / bottom−8`，日志标题区未改）；本段只对齐行内布局与行高。滚动位置、悬停命中和可滚动内容高度都按固定 27 px 计算（与单行行高一致）。
 6. 其它同前：仅离屏 wgpu + kittest；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第七十八段）：主工具栏对齐 Python `QToolBar` + 通用 `QToolButton` QSS（`theme.qss` 第 16–35 行）+ `main_window._build_toolbar`——工具栏高 44 → 46 px、白底 + 1 px `#E7ECF3` 底边；按钮 32 px 高（`top+3`）、首个 `left+7`、间隔 3 px、分隔条 27 px（1 px `#E7ECF3` 线在 `+13`，`top+7..37`）；宽度 = 文字步进 + 55；图标 18×18 于 `x+12, y+7`、文字于 `x+34`、13 px medium（选中 semibold）；状态：未选中透明/`#344054`、悬停 `#F5F8FC` + `#EDF1F6` 边、按下 `#EAF0F8`、选中 `#EEF4FF` + `#D6E3FF` 边 + `#1D4ED8`（后声明规则优先：选中压过悬停/按下）、禁用 `#B0B8C4`；图标颜色改为 `#15803D / #2563EB / #475467 / #0E7490`（演示图标不再用强调色）
+
+### 背景与基准（Python QSS + offscreen PySide6 实测）
+
+- `assets/theme.qss`：`QToolBar { background:#FFFFFF; border:none; border-bottom:1px solid #E7ECF3; border-radius:0; spacing:3px; padding:0 }`；`QToolBar::separator { width:1px; background:#E7ECF3; margin:7px 10px }`；通用 `QToolButton { background:transparent; border:1px solid transparent; border-radius:9px; padding:4px 11px; color:#344054; font-size:13px; font-weight:500; font-family:Inter… }`；`:hover { background:#F5F8FC; border-color:#EDF1F6 }`；`:pressed { background:#EAF0F8 }`；`:checked { background:#EEF4FF; color:#1D4ED8; border-color:#D6E3FF; font-weight:600 }`；`:disabled { color:#B0B8C4 }`。
+- `main_window._build_toolbar`：`QToolBar` 固定高 46、`layout().setContentsMargins(0,4,10,4)`、`setIconSize(18,18)`、`ToolButtonTextBesideIcon`；动作顺序：打开 Excel（excel, `#15803D`）· 重新加载（reload, `#2563EB`）│ 扫描设备（scan, `#2563EB`）· 全局设置（sliders, `#475467`）· 诊断（diagnostics, `#0E7490`）│ 演示模式（demo, 可勾选，无颜色 → `icons.icon` 默认 `#475467`）· 只读模式（readonly, 可勾选，默认 `#475467`）│ 帮助（help, 默认 `#475467`）· 关于（about, 默认 `#475467`）；末尾弹性空白。
+- **实测**（参考 checkout `.venv` PySide6 offscreen、`app.setStyle("Fusion")`、载入 `theme.qss` 与 `alicat_console.ui.fonts.install_macos_like_font()` 的真实 Inter 后构造同样的 `QToolBar` 并 `grab()` 按钮图像）：工具栏 1400×46；按钮 y=3、高 32；x 依次 `7, 127, 261, 371, 481, 589, 699, 833, 917`；宽依次 `117, 107, 107, 107, 81, 107, 107, 81, 81`；标签步进宽 `62, 52, 52, 52, 26, 52, 52, 26, 26` → **overhead 恒为 55 px**；按钮字体 Inter 13 px weight 500；分隔条占 27 px（前按钮末 → 后按钮首），1 px 线在 `prev_end+13`；底边线在工具栏最后一行 y=45，色 `#E7ECF3`；分隔线 y 从 `top+7` 到 `top+37`；勾选的「演示模式」：内部填充 `#EEF4FF`、边 `#D6E3FF`（角部混色）、文字 `#1D4ED8`（600），图标仍为 `#475467`；禁用「重新加载」：无底/边（透明），文字 `#B0B8C4`，图标灰化同色系；悬停（offscreen 指针初始落在「打开 Excel」上）：填充 `#F5F8FC`、边 `#EDF1F6`。图标墨迹在 18×18 盒内（如打开 Excel 图标像素 x 15..30 y 8..23；诊断 15..30 y 11..21），标签墨迹起于 `x+34…35`。
+- Rust 第七十七段：工具栏高 44、底色 `TOOLBAR_BG #F8FAFC`、底边线 `LINE #E2E8F0` 画在 `toolbar.bottom()`；字体 `regular(12.5)`；按钮高 32、`y = center − 16`、首按钮 `left+8`、宽 `10+17+6+tw+12 = tw+45`、间距 2 px；分隔条 `vsep(x+11, top+11..bottom−11)` 用 `LINE` 色、步进 23；图标 16×16 于 `x+10, center−8`、线宽 1.6；悬停 `#EDF2FA` 圆角 8；选中 `ACCENT_SOFT #EAF1FF` 圆角 8；文字 `INK #182235` / 禁用 `#B0BCCB`；图标色：Excel `#16A34A`、重新加载/扫描 `ACCENT #316CF4`、全局设置 `#475467`、诊断 `#0E9384`、演示 `ACCENT`、只读/帮助/关于 `#475467`；悬停设手型光标。
+
+### 改动（rust/crates/alicat-app/src/ui/main_view.rs）
+
+- `paint` 工具栏矩形：高 `46.0`；底色 `SURFACE`（#FFFFFF）；底边线改为 `rect_filled(Rect::from_min_size(pos2(rect.left(), toolbar.bottom() − 1.0), vec2(w, 1.0)), 0, #E7ECF3)`（整数对齐的 1 px 横条，位于工具栏最后一行；原为 `line_segment` 于 `bottom()`）。
+- `paint_toolbar` 重写：
+  - 动作与图标色：打开 Excel `Icon::Table #15803D`；重新加载 `Icon::Refresh #2563EB`（禁用条件仍为无工作簿）；扫描设备 `Icon::Antenna #2563EB`；全局设置 `Icon::Sliders #475467`；诊断 `Icon::Pulse #0E7490`；演示模式 `Icon::Play #475467`（勾选态 `self.state.demo`）；只读模式 `Icon::Lock #475467`（勾选态 `self.state.read_only`）；帮助 `Icon::Help #475467`；关于 `Icon::Info #475467`。
+  - 字体 `theme::medium(13.0)`，勾选文字 `theme::semibold(13.0)`；按钮高 32、`y = rect.top()+3`、起始 `x = rect.left()+7`；宽 `bw = text_width(medium 13, label) + 55.0`；按钮间距 `x += bw + 3`。分隔条：`p.rect_filled(Rect::from_min_size(pos2((x+10).round(), rect.top().round()+7), vec2(1, 31)), 0, #E7ECF3)` 并 `x += 24`（前一按钮已加 3 px → 前末到后首 27 px，线在 `prev_end+13`，y 覆盖 `top+7..37`）。
+  - 状态（圆角 9、1 px 内描边 `StrokeKind::Inside`；`hovered = resp.hovered() && enabled`、`pressed = resp.is_pointer_button_down_on() && enabled`）：① `active && enabled`（checked 优先，对应 QSS 中 `:checked` 声明在 `:hover/:pressed` 之后）→ 填充 `#EEF4FF` + 描边 `#D6E3FF`；② `pressed` → 填充 `#EAF0F8` + 描边 `#EDF1F6`；③ `hovered` → 填充 `#F5F8FC` + 描边 `#EDF1F6`；④ 其余透明无描边；禁用按钮不绘制任何悬停/按下底。
+  - 图标 `widgets::icon(&p, Rect::from_min_size(pos2(x+12.0, y+7.0), vec2(18.0, 18.0)), icon, icon_color, 1.6)`；`icon_color = if enabled { it.color } else { #B0B8C4 }`；文字位于 `pos2(x+34.0, br.center().y)`（左对齐、垂直居中），`text_color = 禁用 #B0B8C4 / 选中 #1D4ED8 / 其余 #344054`。
+  - 去掉悬停手型光标（Qt 工具栏 `QToolButton` 默认箭头光标）；点击仍 `resp.clicked() && enabled` → `actions.push`。
+  - 测试钩子：`MainView` 新增 `pub last_toolbar_rects: Vec<(String, Rect)>`，`paint_toolbar` 每帧清空并按顺序记录每个按钮矩形。
+- **测试**：`snapshot_tests::toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python`（离屏 wgpu 1400×860，演示态 `demo_from_config + poll_now + load_workbook`，冻结轮询）：
+  - (1) `last_layout.toolbar.height() == 46`；`last_toolbar_rects` 九个按钮顺序为 `[打开 Excel, 重新加载, 扫描设备, 全局设置, 诊断, 演示模式, 只读模式, 帮助, 关于]`；每个高 32、`top = toolbar.top+3`、宽与 Qt 实测差 ≤ 4 px（Rust 实测 117.7 / 107 / 107 / 107 / 81 / 107 / 107 / 81 / 81）、x 与 Qt 差 ≤ 5 px（首个恰为 left+7）；相邻间距：普通 3 px、跨分隔条 27 px（0-1、2-3、3-4、5-6、7-8 为 3；1-2、4-5、6-7 为 27，全部 ±0.01）；
+  - (2) 基线：工具栏背景纯白（空隙列 x=left+250, y=top+20）；最后一行 y=bottom−1 为 `#E7ECF3`、上一行为白；三个分隔条：`round(prev.right+13)` 列在 `top+20` 为 `#E7ECF3`、左右邻列纯白（1 px 宽）、`top+7` 与 `top+37` 为分隔色、`top+6` 与 `top+38` 为白；
+  - (3) 勾选「演示模式」（demo 默认开）：矩形内 `#EEF4FF` 填充 > 500 px、`#D6E3FF` 描边 > 80 px；文字区 `#1D4ED8` > 5 px 且无 `#344054`；图标区仍有 `#475467` 墨迹（near ±30）> 15 px；
+  - (4) 透明常态四枚（打开 Excel / 扫描设备 / 全局设置 / 诊断）：内部点（left+50, top+4）纯白；文字区 `#344054` > 5 px；图标盒（x+12..30, y+7..25）内各自颜色 `#15803D` / `#2563EB` / `#475467` / `#0E7490` 邻近色（±45）> 12 px；扫描设备图标盒无 `#475467`、全局设置图标盒无 `#2563EB`；
+  - (5) 有工作簿时「重新加载」可用：文字 `#344054` > 5 px、图标 `#2563EB` near > 12 px；
+  - (6) 悬停「全局设置」两帧：`#F5F8FC` 填充 > 500 px、`#EDF1F6` 描边 > 80 px、文字仍 `#344054`、无 `#EEF4FF`；邻居扫描设备仍透明白；勾选的演示模式仍 `#EEF4FF`；存 `toolbar_hover_settings.png`；
+  - (7) 悬停已勾选的「演示模式」：仍 `#EEF4FF` > 500 px、`#D6E3FF` > 80 px，矩形内 `#F5F8FC` 与 `#EDF1F6` 均为 0（checked 压过 hover）；存 `toolbar_hover_checked_demo.png`；
+  - (8) 按下「诊断」：`#EAF0F8` 填充 > 400 px、`#EDF1F6` 描边 > 80 px、无 `#F5F8FC`、文字仍 `#344054`；存 `toolbar_pressed_diag.png`；随后指针移出（5,5）再松开 → `dialog == Dialog::None`（移出取消点击，未打开对话框）；
+  - (9) 无工作簿离线态 `UiState::new(plain_config())`：「重新加载」禁用——无底/边（内部点白）、文字 `#B0B8C4` > 5 px 且无 `#344054`、图标盒内 `#B0B8C4` 邻近色 > 15 px 且 `#2563EB` 邻近色为 0；打开 Excel 仍 `#344054`；悬停禁用的「重新加载」两帧：矩形内 `#F5F8FC` 与 `#EDF1F6` 均为 0、文字仍 `#B0B8C4`；存 `toolbar_disabled_reload_hover.png`；基线存 `toolbar_baseline_checked.png`。
+- 既有测更新：矩阵几何断言 `lay.toolbar.height() == 44.0` → `46.0`（其余几何不变量全过，未再改）。
+
+### 验证
+
+- `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 toolbar_buttons_match` → rc=0、**1 passed**（首轮因分隔条步进多加 3 px 致按钮整体错位 3 px：None 分支由 `x += 27` 改为 `x += 24`、线由 `x+13` 改为 `x+10` 后通过）；`cargo test --workspace --offline` → rc=0、**304 passed**（app bin 106 = 105 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）。
+- 目视（裁剪 1030×54 工具栏条）：基线——白底、底部 1 px 浅线、三条 1 px 分隔线；「打开 Excel」绿色表格图标、「重新加载」蓝色刷新、「扫描设备」蓝色天线、「全局设置」灰色滑杆、「诊断」青色脉搏线、「演示模式」为浅蓝底 `#EEF4FF` + 蓝边 `#D6E3FF` + 深蓝加粗文字（灰色播放图标）、「只读模式」锁、「帮助」问号、「关于」信息图标；悬停「全局设置」呈 `#F5F8FC` 底 + `#EDF1F6` 边；按下「诊断」呈较深 `#EAF0F8` 底 + 边；无工作簿态「重新加载」整体灰 `#B0B8C4`，悬停其上无底色/边（测试指针箭头可见）。
+- **docs 快照全量重同步**：本轮全量测试重生成后，把 `docs/rust-verify/ui/` 中所有能在 `rust/target/ui-snapshots/` 找到对应文件的 89 张旧快照全部替换为当前构建的输出（此前多轮累积的漂移一次性收敛；`exe_icon_extracted.png` 非测试产物保留原样）；新增 5 张 `toolbar_baseline_checked.png`、`toolbar_hover_settings.png`、`toolbar_pressed_diag.png`、`toolbar_hover_checked_demo.png`、`toolbar_disabled_reload_hover.png`。target 中未被测试引用/临时性质的文件（`dbg_h2_hover.png`、`ui_matrix_*.png`、`ui_toast_expired.png`）未纳入 docs。
+
+### 已知差异与限制（P5c 第七十八段）
+
+1. **图标字形**：仍用 Rust 的矢量 `widgets::icon`（18×18 盒、线宽 1.6）近似 Python `icons.py` 在 18×18 画布上的 QPainter 路径；本段只按实测对齐了图标盒位置（`x+12, y+7`）与颜色，字形笔画与抗锯齿细节未逐图标比对（测试只验颜色墨迹在盒内）。
+2. **宽度/位置**：按钮宽 = Rust `text_width(Inter Medium 13)` + 55；「打开 Excel」Rust 步进 62.7 px 比 Qt 62 px 宽 0.7 px，后续按钮累计右移 +0.7 px（其余标签宽度恰为 107/81）。勾选态文字用 semibold(13)，按钮宽仍按 medium 计算（与 Qt 实测 107/81 一致）。
+3. **按下态**：PySide6 offscreen 截图未取得按下样本（仅 QSS 明确 `:pressed { background:#EAF0F8 }`）；Rust 按下时保留 `#EDF1F6` 边（对应指针仍在按钮上时 `:hover` 的 border-color 与 `:pressed` 背景叠加）。「勾选 + 按下」与「禁用 + 按下」组合未逐态验证。
+4. **禁用**：Qt 用样式把图标调色为禁用外观；Rust 直接把图标与文字画成 `#B0B8C4`（近似，非 Qt 的精确去饱和算法）。禁用的「重新加载」悬停无底无边，依据是 QSS 无 `:disabled:hover` 规则且 disabled 控件不走 hover 画法——未在真桌面 Qt 上验证该假设。
+5. 工具栏高度 44 → 46 px 使下方全部内容相对旧 Rust 构建下移 2 px（按 Python `QToolBar` 固定高修正）；标题栏高度（34）未在本段与 Python 复测；状态条底色 `TOOLBAR_BG #F8FAFC` 未改（只把工具栏改为 QToolBar QSS 的白色）。
+6. 去掉悬停手型光标仅按 Python 代码（`_build_toolbar`/`_action` 未设 `PointingHandCursor`）判断，kittest 像素测试无法断言光标形状。
+7. 字体度量来自 offscreen PySide6（Fusion + 真实 Inter）；Windows 真桌面 Qt 度量可能差约 1 px；仅离屏 wgpu + kittest，未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。

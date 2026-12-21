@@ -1193,7 +1193,7 @@ fn ui_size_matrix_layout_invariants_and_snapshots() {
             assert_eq!((lay.window.width(), lay.window.height()), (w - 16.0, h - 16.0), "{tag} {w}x{h}: window rect size");
             let (wx, wy, ww, wh) = (lay.window.left(), lay.window.top(), lay.window.width(), lay.window.height());
             assert_eq!(lay.toolbar.top(), wy + 34.0, "toolbar sits under the title bar");
-            assert_eq!(lay.toolbar.height(), 44.0);
+            assert_eq!(lay.toolbar.height(), 46.0, "toolbar 46 px like QToolBar fixed height");
             assert_eq!(lay.workbook.left(), wx + 16.0, "{tag} {w}: left margin");
             assert_eq!(lay.devices.right(), wx + ww - 16.0, "{tag} {w}: right margin");
             assert_eq!(lay.status.height(), 28.0);
@@ -5421,4 +5421,182 @@ fn log_rows_match_theme_qss_typography_and_badges_like_python() {
     assert_eq!(px(&img1, body.left() + 110.0, body.top() + 13.5), hover_bg, "the gap between badge and message shows the hover fill");
     assert!(count(&img1, egui::Rect::from_min_size(egui::pos2(body.left() + 65.0, body.top() + 3.0), egui::vec2(42.0, 21.0)), rows[0].0) > 300, "badge still painted over the hover fill");
     img1.save(out_dir().join("log_rows_hover.png")).expect("save png");
+}
+
+#[test]
+fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
+    // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
+    // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;
+    // buttons 32 px tall at toolbar.top + 3, first at left + 7, 3 px apart, separators 27 px wide with a 1 px
+    // #E7ECF3 line at +13 spanning toolbar.top+7..+37; button widths = text advance + 55 (117/107/107/107/
+    // 81/107/107/81/81); 18×18 icon at x + 12, y + 7; label at x + 34; Inter 13 px medium; base ink #344054;
+    // :hover #F5F8FC + border #EDF1F6; :pressed #EAF0F8; :checked #EEF4FF + #1D4ED8 + border #D6E3FF +
+    // weight 600 (wins over hover/pressed); :disabled ink #B0B8C4 (icon too).
+    use egui_kittest::Harness;
+    use crate::ui::state::ViewMode;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-toolbar-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.poll_now();
+    state.config_path_override = Some(dir.join("config.json"));
+    state.freeze_poll = true;
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.view_mode = ViewMode::List;
+    let mut v = MainView::new(state);
+    v.card_rings.set_instant(true);
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h1.step(); h1.step();
+    let lay = h1.state().last_layout;
+    let toolbar = lay.toolbar;
+    assert_eq!(toolbar.height(), 46.0, "QToolBar fixed height 46");
+    let rects = h1.state().last_toolbar_rects.clone();
+    let labels: Vec<&str> = rects.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(labels, vec!["打开 Excel", "重新加载", "扫描设备", "全局设置", "诊断", "演示模式", "只读模式", "帮助", "关于"], "toolbar buttons in _build_toolbar order");
+    // (1) geometry measured from Python: x = 7,127,261,371,481,589,699,833,917 · y = top+3 · 32 px tall
+    let widths = [117.0_f32, 107.0, 107.0, 107.0, 81.0, 107.0, 107.0, 81.0, 81.0];
+    let xs = [7.0_f32, 127.0, 261.0, 371.0, 481.0, 589.0, 699.0, 833.0, 917.0];
+    let mut report = String::new();
+    for (i, (l, r)) in rects.iter().enumerate() {
+        report.push_str(&format!("{l}: x={:.1} w={:.1} y={:.1} h={:.1}; ", r.left() - toolbar.left(), r.width(), r.top() - toolbar.top(), r.height()));
+        assert!((r.height() - 32.0).abs() < 0.01, "{l}: button 32 px tall ({r:?})");
+        assert!((r.top() - (toolbar.top() + 3.0)).abs() < 0.01, "{l}: button top at toolbar.top + 3 ({r:?})");
+        assert!((r.width() - widths[i]).abs() <= 4.0, "{l}: width {:.1} vs Qt {:.1} (text advance + 55); {report}", r.width(), widths[i]);
+        assert!((r.left() - (toolbar.left() + xs[i])).abs() <= 5.0, "{l}: x {:.1} vs Qt {:.1}; {report}", r.left() - toolbar.left(), xs[i]);
+    }
+    // spacing: 3 px between plain neighbours, 27 px around a separator
+    for (a, b, gap) in [(0usize, 1usize, 3.0_f32), (1, 2, 27.0), (2, 3, 3.0), (3, 4, 3.0), (4, 5, 27.0), (5, 6, 3.0), (6, 7, 27.0), (7, 8, 3.0)] {
+        let got = rects[b].1.left() - rects[a].1.right();
+        assert!((got - gap).abs() < 0.01, "gap between {} and {} is {got} px, expected {gap}", labels[a], labels[b]);
+    }
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let count = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let near = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3], tol: i32| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if (p[0] as i32 - c[0] as i32).abs() <= tol && (p[1] as i32 - c[1] as i32).abs() <= tol && (p[2] as i32 - c[2] as i32).abs() <= tol { n += 1; } }
+        } }
+        n
+    };
+    let white = [0xFFu8, 0xFF, 0xFF];
+    let hover_bg = [0xF5u8, 0xF8, 0xFC];
+    let hover_border = [0xEDu8, 0xF1, 0xF6];
+    let pressed_bg = [0xEAu8, 0xF0, 0xF8];
+    let checked_bg = [0xEEu8, 0xF4, 0xFF];
+    let checked_border = [0xD6u8, 0xE3, 0xFF];
+    let base_ink = [0x34u8, 0x40, 0x54];
+    let checked_ink = [0x1Du8, 0x4E, 0xD8];
+    let disabled_ink = [0xB0u8, 0xB8, 0xC4];
+    let sep_ink = [0xE7u8, 0xEC, 0xF3];
+    let icon_rect = |r: egui::Rect| egui::Rect::from_min_size(egui::pos2(r.left() + 12.0, r.top() + 7.0), egui::vec2(18.0, 18.0));
+    let text_rect = |r: egui::Rect| egui::Rect::from_min_max(egui::pos2(r.left() + 34.0, r.top() + 3.0), egui::pos2(r.right() - 2.0, r.bottom() - 3.0));
+    // (2) baseline: white toolbar, crisp #E7ECF3 bottom border (last row) and separators at +13
+    let img0 = h1.render().expect("wgpu render toolbar baseline");
+    assert_eq!(px(&img0, toolbar.left() + 250.0, toolbar.top() + 20.0), white, "toolbar background is white");
+    let bb = toolbar.bottom().floor() as u32 - 1;
+    assert_eq!(px(&img0, toolbar.left() + 300.0, bb as f32), sep_ink, "1 px #E7ECF3 bottom border on the last toolbar row");
+    assert_eq!(px(&img0, toolbar.left() + 300.0, bb as f32 - 1.0), white, "row above the bottom border is white");
+    for i in [1usize, 4, 6] {
+        let sx = (rects[i].1.right() + 13.0).round();
+        assert_eq!(px(&img0, sx, toolbar.top() + 20.0), sep_ink, "separator after {}: 1 px #E7ECF3 line", labels[i]);
+        assert_eq!(px(&img0, sx - 1.0, toolbar.top() + 20.0), white, "separator is 1 px wide (left neighbour white)");
+        assert_eq!(px(&img0, sx + 1.0, toolbar.top() + 20.0), white, "separator is 1 px wide (right neighbour white)");
+        assert_eq!(px(&img0, sx, toolbar.top() + 7.0), sep_ink, "separator starts at toolbar.top + 7");
+        assert_eq!(px(&img0, sx, toolbar.top() + 37.0), sep_ink, "separator ends at toolbar.top + 37");
+        assert_eq!(px(&img0, sx, toolbar.top() + 6.0), white, "nothing above the separator");
+        assert_eq!(px(&img0, sx, toolbar.top() + 38.0), white, "nothing below the separator");
+    }
+    // (3) checked 演示模式: #EEF4FF fill, #D6E3FF border, #1D4ED8 semibold label, icon stays #475467
+    let demo = rects[5].1;
+    assert!(count(&img0, demo, checked_bg) > 500, "checked 演示模式 fill #EEF4FF ({} px)", count(&img0, demo, checked_bg));
+    assert!(count(&img0, demo, checked_border) > 80, "checked 演示模式 border #D6E3FF ({} px)", count(&img0, demo, checked_border));
+    assert!(count(&img0, text_rect(demo), checked_ink) > 5, "checked label in #1D4ED8 ({} px)", count(&img0, text_rect(demo), checked_ink));
+    assert_eq!(count(&img0, text_rect(demo), base_ink), 0, "checked label is not #344054");
+    assert!(near(&img0, icon_rect(demo), [0x47, 0x54, 0x67], 30) > 15, "checked button keeps its #475467 icon ({} px)", near(&img0, icon_rect(demo), [0x47, 0x54, 0x67], 30));
+    // (4) normal 扫描设备: transparent (white), #344054 label, #2563EB icon; 全局设置 #475467; 诊断 #0E7490; 打开 Excel #15803D
+    for (idx, icon_col, name) in [(0usize, [0x15u8, 0x80, 0x3D], "#15803D"), (2, [0x25, 0x63, 0xEB], "#2563EB"), (3, [0x47, 0x54, 0x67], "#475467"), (4, [0x0E, 0x74, 0x90], "#0E7490")] {
+        let r = rects[idx].1;
+        assert_eq!(px(&img0, r.left() + 50.0, r.top() + 4.0), white, "{}: transparent (white) unfocused background", labels[idx]);
+        assert!(count(&img0, text_rect(r), base_ink) > 5, "{}: label ink #344054 ({} px)", labels[idx], count(&img0, text_rect(r), base_ink));
+        let n_icon = near(&img0, icon_rect(r), icon_col, 45);
+        assert!(n_icon > 12, "{}: icon drawn in {name} inside the 18×18 box at x+12,y+7 ({n_icon} px)", labels[idx]);
+        assert!(n_icon * 3 > count(&img0, icon_rect(r), icon_col), "{}: plenty of icon ink in {name}", labels[idx]);
+    }
+    let scan = rects[2].1;
+    assert_eq!(count(&img0, icon_rect(scan), [0x47, 0x54, 0x67]), 0, "扫描设备 icon is #2563EB, not the old #475467 mix");
+    let settings = rects[3].1;
+    assert_eq!(count(&img0, icon_rect(settings), [0x25, 0x63, 0xEB]), 0, "全局设置 icon is #475467");
+    // (5) disabled 重新加载 (no reload while a workbook IS loaded? it is enabled here; verify enabled + colour)
+    // — to exercise :disabled use a state without a workbook below.
+    let reload = rects[1].1;
+    assert!(count(&img0, text_rect(reload), base_ink) > 5, "with a workbook loaded 重新加载 is enabled and uses #344054");
+    assert!(near(&img0, icon_rect(reload), [0x25, 0x63, 0xEB], 45) > 12, "重新加载 icon #2563EB");
+    img0.save(out_dir().join("toolbar_baseline_checked.png")).expect("save png");
+    // (6) hover 全局设置: #F5F8FC fill + #EDF1F6 border, label stays #344054; neighbours untouched
+    h1.event(egui::Event::PointerMoved(settings.center())); h1.step(); h1.step();
+    let img1 = h1.render().expect("wgpu render toolbar hover");
+    assert!(count(&img1, settings, hover_bg) > 500, "hovered 全局设置 fill #F5F8FC ({} px)", count(&img1, settings, hover_bg));
+    assert!(count(&img1, settings, hover_border) > 80, "hovered 全局设置 border #EDF1F6 ({} px)", count(&img1, settings, hover_border));
+    assert!(count(&img1, text_rect(settings), base_ink) > 5, "hovered label keeps #344054");
+    assert_eq!(count(&img1, settings, checked_bg), 0, "hover is not the checked fill");
+    assert_eq!(px(&img1, scan.left() + 50.0, scan.top() + 4.0), white, "neighbour 扫描设备 stays transparent");
+    assert!(count(&img1, demo, checked_bg) > 500, "checked 演示模式 unchanged while hovering another button");
+    img1.save(out_dir().join("toolbar_hover_settings.png")).expect("save png");
+    // (7) hover over the checked 演示模式: :checked wins (no #F5F8FC, fill stays #EEF4FF, border #D6E3FF)
+    h1.event(egui::Event::PointerMoved(demo.center())); h1.step(); h1.step();
+    let img2 = h1.render().expect("wgpu render toolbar hover checked");
+    assert!(count(&img2, demo, checked_bg) > 500, "checked button keeps #EEF4FF while hovered");
+    assert_eq!(count(&img2, demo, hover_bg), 0, "checked rule overrides :hover (no #F5F8FC in the button)");
+    assert!(count(&img2, demo, checked_border) > 80, "checked border #D6E3FF stays (hover border does not win)");
+    assert_eq!(count(&img2, demo, hover_border), 0, "no #EDF1F6 hover border on the checked button");
+    img2.save(out_dir().join("toolbar_hover_checked_demo.png")).expect("save png");
+    // (8) pressed 诊断: #EAF0F8 fill + #EDF1F6 border; releasing away from the button triggers nothing
+    let diag = rects[4].1;
+    h1.event(egui::Event::PointerMoved(diag.center())); h1.step(); h1.step();
+    h1.event(egui::Event::PointerButton { pos: diag.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step(); h1.step();
+    let img3 = h1.render().expect("wgpu render toolbar pressed");
+    assert!(count(&img3, diag, pressed_bg) > 400, "pressed 诊断 fill #EAF0F8 ({} px)", count(&img3, diag, pressed_bg));
+    assert!(count(&img3, diag, hover_border) > 80, "pressed 诊断 keeps the #EDF1F6 border ({} px)", count(&img3, diag, hover_border));
+    assert_eq!(count(&img3, diag, hover_bg), 0, "pressed fill replaces the hover fill");
+    assert!(count(&img3, text_rect(diag), base_ink) > 5, "pressed label keeps #344054");
+    img3.save(out_dir().join("toolbar_pressed_diag.png")).expect("save png");
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step();
+    h1.event(egui::Event::PointerButton { pos: egui::pos2(5.0, 5.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    assert!(matches!(h1.state().dialog, crate::ui::Dialog::None), "moving off 诊断 before releasing cancels the click (no dialog opened)");
+    // (9) hovering a disabled button shows no hover styling (state without a workbook → 重新加载 disabled)
+    let mut st2 = UiState::new(plain_config(), "config.example.json".into(), false, false);
+    st2.set_session_base(dir.clone());
+    st2.view_mode = ViewMode::List;
+    let mut v2 = MainView::new(st2);
+    v2.card_rings.set_instant(true);
+    let mut h2: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v2);
+    h2.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h2.step(); h2.step();
+    let r2 = h2.state().last_toolbar_rects.clone();
+    assert_eq!(r2.len(), 9);
+    let dis = r2[1].1;
+    assert!(!h2.state().state.workbook.is_some(), "no workbook → 重新加载 disabled");
+    let img4 = h2.render().expect("wgpu render toolbar disabled");
+    assert_eq!(px(&img4, dis.left() + 50.0, dis.top() + 4.0), white, "disabled 重新加载 has no fill");
+    assert!(count(&img4, text_rect(dis), disabled_ink) > 5, "disabled label #B0B8C4 ({} px)", count(&img4, text_rect(dis), disabled_ink));
+    assert_eq!(count(&img4, text_rect(dis), base_ink), 0, "disabled label is not #344054");
+    assert!(near(&img4, icon_rect(dis), disabled_ink, 35) > 15, "disabled icon greyed to #B0B8C4 ({} px)", near(&img4, icon_rect(dis), disabled_ink, 35));
+    assert_eq!(near(&img4, icon_rect(dis), [0x25, 0x63, 0xEB], 45), 0, "disabled icon is not blue #2563EB");
+    assert!(count(&img4, text_rect(r2[0].1), base_ink) > 5, "打开 Excel stays enabled");
+    h2.event(egui::Event::PointerMoved(dis.center())); h2.step(); h2.step();
+    let img5 = h2.render().expect("wgpu render toolbar disabled hover");
+    assert_eq!(count(&img5, dis, hover_bg), 0, "hovering a disabled button paints no #F5F8FC fill");
+    assert_eq!(count(&img5, dis, hover_border), 0, "hovering a disabled button paints no #EDF1F6 border");
+    assert!(count(&img5, text_rect(dis), disabled_ink) > 5, "disabled label stays #B0B8C4 on hover");
+    img5.save(out_dir().join("toolbar_disabled_reload_hover.png")).expect("save png");
 }
