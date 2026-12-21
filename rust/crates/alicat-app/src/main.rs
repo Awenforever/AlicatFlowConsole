@@ -823,7 +823,13 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
         .with_inner_size([1400.0, 860.0])
         .with_min_inner_size([1100.0, 700.0])
         .with_decorations(false);
-    if let Some(icon) = app_icon() { viewport = viewport.with_icon(icon); }
+    // The window icons are installed by MainView::ui -> ui::taskbar_icon::force_taskbar_icon (the
+    // Python reference's taskbar_icon.py: ExtractIconExW + WM_SETICON + SetClassLongPtrW). An empty
+    // viewport icon keeps eframe's AppTitleIconSetter inert (it otherwise rebuilds ICON_BIG/SMALL
+    // from this RGBA data every frame once the window is active and overwrote the app's icons —
+    // ustc-mw 2026-12-21, REAL-ACCEPTANCE §7.11).
+    viewport = viewport.with_icon(egui::IconData::default());
+    let _ = app_icon();
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native(
         "Alicat Manifold Vision",

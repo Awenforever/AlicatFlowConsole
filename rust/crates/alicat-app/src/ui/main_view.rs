@@ -32,6 +32,10 @@ pub struct MainView {
     dialog_only: bool,
     /// UI zoom factor (high-DPI screens: 1.25 / 1.5); applied once in ensure_boot.
     pub ui_scale: f32,
+    /// Windows chrome pass state (taskbar icon + DWM transitions; see apply_platform_chrome).
+    platform_chrome_at: Option<std::time::Instant>,
+    platform_chrome_passes: u8,
+    platform_chrome_done: bool,
     /// Startup splash (600x400 surface, painted until this instant).
     pub splash_until: Option<std::time::Instant>,
     pub splash_total_ms: u64,
@@ -292,7 +296,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -2009,8 +2013,41 @@ pub fn render_offscreen_with_layout(view: MainView, width: f32, height: f32) -> 
     Ok((image, layout))
 }
 
+impl MainView {
+    /// Windows chrome from the Python reference: `force_taskbar_icon` (taskbar_icon.py) installs the
+    /// exe's own large/small icon as the window icon AND the window-class icon (WM_SETICON +
+    /// SetClassLongPtrW), `disable_transitions` (win_anim.py) switches the DWM open/close animation
+    /// off. Python calls force_taskbar_icon when the window is built and again in showEvent; here
+    /// the first pass runs on the first frame with a window and a second pass 800 ms later.
+    fn apply_platform_chrome(&mut self, frame: &eframe::Frame) {
+        if self.platform_chrome_done { return; }
+        let first = *self.platform_chrome_at.get_or_insert_with(std::time::Instant::now);
+        let Some(hwnd) = frame_hwnd(frame) else { return; };
+        let second = self.platform_chrome_passes >= 1;
+        if second && first.elapsed().as_millis() < 800 { return; }
+        let log = alicat_core::config::app_data_dir().join("logs").join("taskbar-icon.log");
+        crate::ui::taskbar_icon::force_taskbar_icon(hwnd, Some(&log));
+        if !second { crate::ui::taskbar_icon::disable_transitions(hwnd); }
+        self.platform_chrome_passes = self.platform_chrome_passes.saturating_add(1);
+        if second { self.platform_chrome_done = true; }
+    }
+}
+
+/// HWND of the eframe window behind this frame, if it is a native Windows window.
+#[cfg(windows)]
+fn frame_hwnd(frame: &eframe::Frame) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match frame.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
+        _ => None,
+    }
+}
+#[cfg(not(windows))]
+fn frame_hwnd(_frame: &eframe::Frame) -> Option<isize> { None }
+
 impl eframe::App for MainView {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.apply_platform_chrome(frame);
         self.paint(ui);
     }
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { [0.961, 0.969, 0.980, 1.0] }

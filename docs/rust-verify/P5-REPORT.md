@@ -1345,3 +1345,42 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 - **推测**：任务栏按钮在窗口初次显示时取样后，不再因应用内早期 `WM_SETICON` 刷新；外部探针成功时窗口已可见约 1 分钟并被 `SetForegroundWindow` 激活。尚未找到可靠的应用内触发方式。
 - **状态**：仍为已知未解决差距（记入 REAL-ACCEPTANCE `7.11、STATUS 未完成项）；安装构建未变（`a74e733cb791d1d7`）。
 
+
+---
+
+## P5c（第四十五段）：Windows 任务栏按钮图标修复（taskbar_icon.py + win_anim.py 移植）
+
+### 背景与根因
+
+`7.11`（第四十四段调查）记录了负结果：应用内只发 `WM_SETICON` 时窗口 `WM_GETICON` 已是自身句柄，但 Windows 11 任务栏按钮仍显示通用窗口图标。随后读 Python 参考发现 ``alicat_console/taskbar_icon.py`（`force_taskbar_icon`）正是同一问题的专门修复，并且还配有 `win_anim.py`（`disable_transitions`）：
+
+- `force_taskbar_icon(window)`：用 `shell32!ExtractIconExW(sys.executable, 0, &big, &small, 1)` 取 exe 自带的大/小图标句柄；对 `(32, ICON_BIG=1, GCLP_HICON=-14, big)` 与 `(16, ICON_SMALL=0, GCLP_HICONSM=-34, small)` 逐个：`SendMessageW(hwnd, WM_SETICON, which, handle)` **并且** `SetClassLongPtrW(hwnd, index, handle)`（把图标同时设成**窗口类图标**）；把 `hwnd/exe/extracted/big/small/size/which/load/seticon_old/class_old/big_now/small_now` 追加写到 `<app_data_dir>/logs/taskbar-icon.log`。由 `app.py`（构建窗口后、显示前）与 `main_window.showEvent`（显示时）调用。
+- `disable_transitions(window)`：`DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED=3, &1, 4)` 关闭 DWM 开/关窗过渡动画。
+
+第四十四段缺的正是**窗口类图标**（`GCLP_HICON/GCLP_HICONSM`）这一半。
+
+### 改动
+
+- **新增 `rust/crates/alicat-app/src/ui/taskbar_icon.rs`**（`ui/mod.rs` 注册）：`pub fn force_taskbar_icon(hwnd: isize, log_path: Option<&Path>)`、`pub fn disable_transitions(hwnd: isize)`（`#[cfg(all(windows, target_pointer_width = "64"))]` 实现；其它平台空操作）；链接 `shell32/user32/dwmapi`；`ExtractIconExW → WM_SETICON + SetClassLongPtrW` 顺序与 Python 相同，日志行 `size={size} which={which} index={index} load={handle} seticon_old={sent} class_old={class_old}`、`big_now=… small_now=…`；纯函数 `icon_step_line`/`icon_now_line` + `append_log` 各 1 个单测。
+- **`ui/main_view.rs`**：`MainView` 新增 `platform_chrome_at: Option<Instant>`、`platform_chrome_passes: u8`、`platform_chrome_done: bool`；`impl eframe::App for MainView` 的 `ui()` 首行调用 `self.apply_platform_chrome(frame)`：首个有窗口的帧执行第一次（`force_taskbar_icon` + `disable_transitions`），800 ms 后执行第二次（仅 `force_taskbar_icon`），对应 Python“构建窗口后 + showEvent”；`frame_hwnd(frame)` 从 `eframe::Frame` 的 `raw_window_handle::HasWindowHandle` 取 Win32 HWND；日志路径 `alicat_core::config::app_data_dir()/logs/taskbar-icon.log`（安装版即 `C:\ProgramData\AlicatFlowConsole\logs\taskbar-icon.log`；暂存版在 `<exe目录>/AlicatFlowConsole-data/logs/`）。
+- **`alicat-app/src/main.rs`**：视口图标由 `viewport.with_icon(app_icon())` 改为 `viewport.with_icon(egui::IconData::default())`（eframe `AppTitleIconSetter` 对空图标保持惰性：`new()` 把 `IconData::default()` 当 `None`，不再每帧用 RGBA 数据覆盖窗口图标；winit 创建期也不设图标——图标统一由 `taskbar_icon` 设）；`app_icon()/ico_largest_png()` 保留并标 `#[allow(dead_code)]`（含既有单测的 ico 解析仍可用）。
+- **`alicat-app/Cargo.toml`**：加 `raw-window-handle = "0.6"`（与 eframe 依赖的 0.6.2 同版）。
+
+### 验证
+
+- `cargo test --workspace` → rc=0，**240 passed**（app bin 62 = 原 60 + 2：`taskbar_icon::tests::diagnostic_lines_match_the_python_log_format`、`append_log_creates_the_directory_and_appends`；cli tests 14、core lib 81、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、self_delete 1、wizard 2；BAD=0）。
+- **真桌面（ustc-mw 会话 1，`logonui=0`；`gui-taskbar-check.ps1`：启动→`SetForegroundWindow`→4 s 后整屏截屏）**：
+  - 暂存候选（08:26:34，stage80）：任务栏按钮由通用窗口图形变为**红色品牌图标**（证据条 `docs/rust-verify/real-acceptance/desktop/win11-taskbar-fixed-staging.png`）；`taskbar-icon.log`：`hwnd=4201102 exe=…\stage80\AlicatFlowConsole.exe`、`extracted=2 big=208147803 small=1177423227`、`size=32 which=1 index=-14 load=208147803 seticon_old=0 class_old=0`、`size=16 which=0 index=-34 load=1177423227 seticon_old=0 class_old=0`、`big_now=208147803 small_now=1177423227`；800 ms 后第二次：`load=549332431/117774089`、`seticon_old/class_old=上一次句柄`、`big_now/small_now=新句柄`。
+  - 安装构建（`0f11d02fbd63f224`，08:30:53 升级）：08:31:14 运行安装 exe → 标题 `AlicatFlowConsole`、`responding=true`、前台=该窗口、**任务栏按钮=红色品牌图标**（证据条 `win11-taskbar-fixed-installed.png`）；`C:\ProgramData\AlicatFlowConsole\logs\taskbar-icon.log`：`hwnd=38408048 exe=C:\Program Files\Alicat Manifold Vision\AlicatFlowConsole.exe`、`extracted=2`、第一次 `seticon_old=0 class_old=0`、第二次 `seticon_old/class_old=1191187135/354424737`、`big_now=774839627 small_now=1493246209`。
+  - 附带：该次真实启动产生 `C:\ProgramData\AlicatFlowConsole\logs\20261221-083115-47376-1`（7 个文件），`session.json` 核实为 `app=AlicatFlowConsole version=0.4.0 started=2026-12-21T08:31:15 runtime=rust 0.4.0 (windows x86_64) read_only=False demo=False devices=6 ports=2 poll=200`（第四十段 `write_session_meta` 首次真机验证）。
+- **部署（ustc-mw）**：release 构建（本段代码）`AlicatFlowConsole.exe` 38,555,648 B、sha256[0:16] `0f11d02fbd63f224`（VersionInfo：FileDescription/ProductName `Alicat Manifold Vision`、FileVersion `0.4.0`、OriginalFilename `AlicatFlowConsole.exe`）；payload `addb888e8ab2b10f`（setup `119e9b6793cae744` / uninstaller `eb49159f20ff5ec5` 不变）；`setup.exe --silent --scope machine` rc=0（steps=payload,data-pointer,desktop-shortcut,start-menu-shortcut,certificate,registry，warnings=[]），升级前 `a74e733cb791d1d7` → `0f11d02fbd63f224`（mtime 08:30:53）。升级后只读 CLI：`--port-report --port-report-json` rc=0（likely_holders=GameViewer*，present=COM1,COM3,COM4，COM3:True COM4:True）；`--gas-catalogue` rc=0 count=127；配置 sha `F1787D3A535C30D5` 未变；桌面快捷方式指向安装 exe；收尾后进程 0、staging 已删、无 dsh-session1-* 任务残留。
+
+### 已知差异与限制（P5c 第四十五段）
+
+1. 图标来源为 exe 内嵌图标组（`build.rs` 的 `1 ICON assets/alicat.ico`），与 Python `ExtractIconExW(sys.executable)` 相同；在未用 rc.exe 嵌入资源的开发构建（缺 SDK）中 `extracted` 可能为 0 → 窗口无图标（与未嵌入资源一致，仅 warning）。
+2. `force_taskbar_icon` 在首帧与 800 ms 后各调用一次（Python：构建窗口后 + showEvent）；每次都会 `ExtractIconExW` 新建 HICON（Python 同样每次新建、不释放；进程生命周期内 2 次，可忽略）。
+3. `disable_transitions` 与 Python 一样失败静默（不返回错误）；未单独验证 DWM 动画效果。
+4. 只在 ustc-mw（1920×1080，Windows 11，会话 1 交互式计划任务启动）真桌面验证；未在“双击桌面快捷方式”路径、高 DPI 或多显示器下复测，Alt+Tab/任务视图图标未单独截图（同一数据源）。
+5. eframe `AppTitleIconSetter` 被 `IconData::default()` 置为惰性后，winit 创建窗口时不带图标（约首帧前 <100 ms），随后 `taskbar_icon` 立即设置；离屏渲染/测试不受影响。
+6. 未做 Native 单元测试（Win32 调用需真实窗口）；由 2 个纯函数单测 + ustc-mw 真桌面截屏与 `taskbar-icon.log` 证据覆盖。
+

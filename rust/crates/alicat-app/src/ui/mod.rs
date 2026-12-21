@@ -6,6 +6,7 @@ pub mod main_view;
 pub mod mini_gauge;
 pub mod scan_dialog;
 pub mod state;
+pub mod taskbar_icon;
 pub mod theme;
 pub mod widgets;
 
