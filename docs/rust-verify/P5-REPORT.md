@@ -2192,3 +2192,45 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 4. 拾取模式点击表头只在 `paint_workbook` 的表头带注册命中区；表格行点击（`wb_rows`）不变；非拾取态表头不可点（与 Rust 既有行为一致）。Esc 取消条件为“无模态对话框且未在行内编辑”，与 Python 快捷键使能一致；未处理“打开模态对话框时拾取仍保持”的显式清理。
 5. 测试环境观察：在非 demo 的离屏 harness 状态（`UiState::new(…, false, false)`，未连接、无 engine）里，卡片头部按钮（来源与齿轮均如此）的悬停/按下视觉正常但释放后的 `clicked()` 未触发；改用 `demo_from_config`（已连接演示态）后全部通过。原因未查明，需在真实桌面非演示窗口里复核卡片按钮点击。
 6. 仅离屏 wgpu + kittest 注入事件；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第六十九段）：来源列选择 UI（下·一）——已绑定列的表头着色（设备色 94 % tint + 4 px 左侧竖条 + tooltip `"{column} ← {label}"`）、拾取悬停列跟随指针（在表头上或该列行区域上都算悬停）、悬停列单元格蓝色蒙层；绑定列悬停优先级与 Python `paintSection` 一致
+
+### 背景与基准（Python table_delegate.DeviceHeaderView.paintSection / main_window._refresh_source_column_colors / _set_pick_hover / DeviceCellDelegate.paint）
+
+- `paintSection`：`color = self.device_colors.get(logical_index)`（`_refresh_source_column_colors` 为每个已绑定设备列写入 `device_colors[col] = _device_color(device.id)`、`tooltips[col] = f"{mapping.column} ← {device.label}"`）；`eligible = pick_mode and logical_index in pick_columns`；`hovered = eligible and logical_index == hovered_section`。底色优先级：有 `color` → `tint(color, 0.94)`（向白混合 94 %）并在左缘画 4 px 设备色竖条；否则 `hovered` → `#DDEBFF`；否则白。底部 1 px `#EEF2F6` 分隔线；`eligible` 时在底缘画 2 px `pick_color`（拾取设备色）条。文字：`hovered` 或 `eligible` → `#175CD3`，否则 `#101828`（即悬停与“仅合格”同色）。
+- `_set_pick_hover(column)`：若 `0 <= column < len(_header_source_letters)` 且该列有来源字母 → `eligible = column` 否则 `-1`；写入 `header.hovered_section` 与委托 `delegate.hover_column`。`eventFilter` 在指针于表格视口或表头视口移动时调用 `_set_pick_hover(columnAt(x))`（只看列不看行），离开两个视口 → `-1`。`DeviceCellDelegate.paint` 末尾：`if self.pick_mode and self.hover_column == index.column(): fillRect(option.rect, QColor(49, 108, 244, 30))`——半透明蓝蒙层画在文字之上。
+- Rust 第六十八段：表头拾取模式只在指针直接落在表头上时高亮该列；已绑定列没有设备色表头/tooltip；单元格没有悬停蒙层。
+
+### 改动（rust/crates/alicat-app/src/ui/main_view.rs）
+
+- 新增 `pub(crate) fn source_column_header(&self, letter: &str) -> Option<(Color32, String)>`：在 `cfg.excel.mappings` 找 `enabled` 且 `column` 非空、与 `letter` 去空白忽略大小写相等的映射 → 设备下标 → `(theme::device_color(di), format!("{} ← {}", m.column, label))`；空字母或未绑定 → `None`。
+- `paint_workbook` 表头：
+  - `hover_pick: Option<(usize, String)>`：拾取中且指针位于表头带或行区域（`header_y..rows_bottom`、`band_left..body.right()`）时，按 `pointer.x` 找所在列；该列有来源字母 → `Some((i, letter))`，Sheet 列或区域外 → `None`。表头 `hovered = eligible && hover_pick.0 == i`（指针在该列行区域上时表头同样算悬停）。
+  - 底色：`bound → Self::device_cell_tint(color)`（`mix_with_white(color, 0.94)`，与 `tint(color, 0.94)` 相同）→ 否则 `hovered → #DDEBFF` → 否则 `SURFACE`；已绑定列左缘 4 px 设备色竖条；底部：`eligible` 用 `pick_color`（拾取设备色）3 px，否则 1 px `#EEF2F6`（沿用第六十八段）。
+  - 文字色：`hovered || eligible → #175CD3`，否则 `INK`（未拾取的已绑定列保持墨色文字叠在 tint 上）；表头文字/基线同前。
+  - tooltip：已绑定列注册 `ui.interact(clip, ("wb_header_tip", i), Sense::hover()).on_hover_text(tip)`（`tip = "{column} ← {label}"`，始终生效，含拾取中）。
+  - 手型光标条件改为 `band_resp.hovered() && hover_pick.is_some()`。
+- `paint_workbook` 行循环：单元格文字绘制之后，若 `hover_pick` 有字母且该格 `cell_letter` 与之忽略大小写相等且非空 → 在格子裁剪矩形上叠 `Color32::from_rgba_unmultiplied(49, 108, 244, 30)`（文字之上，等价于委托在 `super().paint` 之后的 `fillRect`）；空值格也叠。
+- **测试**：`snapshot_tests::source_column_header_tint_veil_and_tooltip_like_python`（离屏 wgpu 1400×860 列表视图，演示态 `demo_from_config + poll_now` 后加载 `data/实验工况表.xlsx`，`freeze_poll`、`card_rings` 即时；因工作簿面板较窄，用 `set_table_scroll_for_test(610.0, 0.0)` 横向滚到可见 `F..K`，记录列：`F:56-80`（裁切）、`G:80-195`、`H:195-328`、`I:328-469`、`J:469-610`、`K:610-690`）：
+  - (1) `source_column_header` 文本：`"H"` → `(theme::device_color(0), "H ← {label}")`、小写 `"h"` 同样命中（大小写不敏感）、`I/J/K` 各自颜色与 `"{letter} ← {label}"`；`"G"` 与 `""` → `None`；
+  - (2) 非拾取基线渲染：已绑定列 `H/I/J/K` 表头内（收缩 1 px）`device_cell_tint(device_color(i))` 像素 > 列宽×10；设备色像素 ≥ 80（4 px 竖条）；表头内 `#175CD3` 0 px、`#DDEBFF` 0 px；未绑定 `G` 表头收缩 1 px 后为白色 > 列宽×10 且无设备色；存 `workbook_source_columns.png`；
+  - (3) 非拾取时悬停已绑定表头 `H`：仍无 `#175CD3` 文字、无 `#DDEBFF`、tint 仍在（非合格列无悬停态）；
+  - (4) 进入拾取（`toggle_source_pick("ch4_main")`）且指针在 (5,5)：`H` 与 `G` 表头文字变 `#175CD3`（>5 px）；`H` 保持设备 tint 且无 `#DDEBFF`；列 `H` 与 `G` 的第 2 行单元格与基线逐像素相同（无悬停就没有蒙层）；
+  - (5) 拾取中把指针移到已绑定列 `H` 的表头中心：`H` 表头文字计数与未悬停时相差 ≤12 px（同色 `#175CD3`，差异来自指针光标覆盖）、表头内 `#DDEBFF` 0 px、tint 仍覆盖（> 列宽×10）、`H` 列单元格与未悬停时相比变化 >200 px（蒙层）；`I` 列单元格不变（0 px）；存 `source_pick_hover_bound_column.png`；
+  - (6) 拾取中把指针移到 `I` 列第 2 行单元格（行区域、不在表头）：`I` 表头文字计数与未悬停时相同（仍 `#175CD3`）、表头逐像素与未悬停时完全一致（`diff == 0`：绑定列表头悬停/不悬停同貌）、`I` 列单元格变化 >200 px、`H` 列单元格不变；存 `source_pick_hover_rows.png`；
+  - (7) 拾取中悬停未绑定列 `G` 表头：`G` 表头 `#DDEBFF` > 列宽×8 px、`G` 列单元格变化 >200 px，`I` 列不变；存 `source_pick_hover_unbound_column.png`。
+
+### 验证
+
+- `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 source_column_header_tint` → rc=0、**1 passed**；`cargo test --workspace --offline` → rc=0、**295 passed**（app bin 97 = 96 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）。
+- 第六十八段的 `source_button_hover_toggles_pick_and_header_click_binds_like_python` 末段随新行为更新：该测试先把 `ch4_main` 改绑到 `G`，于是 `G` 成为已绑定列——拾取转移给 `c2h4_500` 后，`G` 表头保留 `ch4_main` 的浅色 tint（`#F3F6FE`）与 4 px 设备色 `#2F6FED` 竖条，而底部 2 px 拾取条为第二台设备色 `#149A6A`；断言改为“`#149A6A` 拾取条 > 列宽、旧设备色只以 4 px 绑定竖条形式出现（≤ 4×28+4 px）、tint 仍在”。
+- 目视快照裁剪（`docs/rust-verify/ui/workbook_source_columns.png`、`source_pick_hover_bound_column.png`、`source_pick_hover_rows.png`、`source_pick_hover_unbound_column.png`）：基线表头 `稀释剂 (mol%)`、`CH4 MFC (sccm)`、`C2H4 MFC (sccm)`、`稀释剂 MFC (slpm)`、`co-flow` 各带设备色 tint 与左缘 4 px 竖条（H 未滚动到时可见到 G 及其右侧）；拾取时所有合格表头蓝字 + 蓝色底线；悬停已绑定 `H` 表头或悬停 `I` 行时该列单元格整列出现半透明蓝蒙层、对应表头保持自身 tint；悬停未绑定 `G` 时 `G` 表头呈 `#DDEBFF` 且整列单元格出现蒙层。
+
+### 已知差异与限制（P5c 第六十九段）
+
+1. **尚未移植**：源按钮拖拽到表头（`SourceButton` `drag_started/moved/finished` → `_on_source_drag_*`）、右键菜单 `_source_menu`（“选择来源列…”/“解除来源列绑定”）、拾取时聚光遮罩 `_show_spotlight()`、状态条“源列”chip 的动态刷新；本次也没有单独渲染/断言 tooltip 气泡本身（只验证了文本助手 `source_column_header` 与 tooltip 的 hover 交互已注册，气泡样式为 egui 默认）。
+2. `hover_pick` 仅在指针位于表格区域（表头带顶到行区底、`band_left..body.right()`）时解析；Python `eventFilter` 对表格视口/表头视口 `columnAt(x)` 的行为等价但滚动条所在窄带不在两者视口内，此处近似；横向滚动时列按当前 `col_x` 计算。
+3. 单元格蒙层只加在 `cell_letter` 与悬停列字母相同的格子（跨表行按 `display_columns` 映射到同一字母）；`Sheet` 列与无字母列不蒙层。蒙层颜色为 `rgba(49,108,244,30)`，egui 以线性预乘方式叠加，实际像素与 Qt `fillRect` 的合成可能有 1–2 级色差（测试以“逐像素变化量”判定而非固定颜色）。
+4. 若配置里出现两行/两设备绑定同一列（正常流程被占用检查阻止），`source_column_header` 取 `mappings` 中第一条匹配的启用映射；Python `_refresh_source_column_colors` 按 `_devices` 顺序写入、后者覆盖前者——异常数据下可能不同，正常配置一致。
+5. 测试用离屏演示态（`demo_from_config` + 已加载工作簿）；非 demo 离屏状态的卡片按钮点击问题仍未解释，真桌面未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。

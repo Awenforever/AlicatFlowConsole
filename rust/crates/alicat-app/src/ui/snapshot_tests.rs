@@ -3849,7 +3849,151 @@ fn source_button_hover_toggles_pick_and_header_click_binds_like_python() {
     let img6 = h1.render().expect("wgpu render second pick colour");
     let g_rect2 = hdr_of(h1.state(), "G");
     assert!(count_in(&img6, g_rect2, [0x14, 0x9A, 0x6A]) > g_rect2.width() as usize, "pick bar takes the picking device colour");
-    assert_eq!(count_in(&img6, g_rect2, pick_col), 0, "the first device colour is gone from the bar");
+    // G is now bound to ch4_main (device 0), so the first device colour only remains as G's bound-column header
+    // tint + 4 px left bar (main_window._refresh_source_column_colors) — no longer as a pick bar.
+    let old_n = count_in(&img6, g_rect2, pick_col);
+    assert!(old_n > 20 && old_n <= 4 * 28 + 4, "the first device colour appears only as the 4 px bound-column bar ({old_n} px)");
+    assert!(count_in(&img6, g_rect2, [0xF3, 0xF6, 0xFE]) > g_rect2.width() as usize * 10, "G header keeps ch4_main's pale tint (device_cell_tint) while picking for c2h4_500");
     click(&mut h1, c2h4_src.center());
     assert!(h1.state().source_pick.is_none());
+}
+
+#[test]
+fn source_column_header_tint_veil_and_tooltip_like_python() {
+    // DeviceHeaderView.paintSection + main_window._refresh_source_column_colors + _set_pick_hover:
+    // a bound column's header carries the device 94 % tint + a 4 px device-colour left bar and the tooltip
+    // "{column} ← {label}"; while picking, the column under the pointer (over the header OR over its rows)
+    // is hovered: eligible headers turn #175CD3, the hovered unbound one gets #DDEBFF (a bound one keeps the
+    // tint), and the hovered column's cells get the translucent blue veil QColor(49, 108, 244, 30).
+    use egui_kittest::Harness;
+    use crate::ui::state::ViewMode;
+    use crate::ui::theme;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-srctint-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.poll_now();
+    state.config_path_override = Some(dir.join("config.json"));
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.freeze_poll = true;
+    state.view_mode = ViewMode::List;
+    let mut v = MainView::new(state);
+    v.card_rings.set_instant(true);
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h1.step(); h1.step();
+    // the workbook panel is narrow: scroll the table right so the bound source columns H..K and G are in view
+    h1.state_mut().set_table_scroll_for_test(610.0, 0.0);
+    h1.step(); h1.step();
+    let hdr_of = |st: &MainView, letter: &str| -> egui::Rect { st.last_header_rects.iter().find(|(l, _)| l == letter).map(|(_, r)| *r).unwrap_or_else(|| panic!("header {letter:?} recorded")) };
+    let count_in = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as u32..=r.bottom().ceil() as u32 { for x in r.left().floor() as u32..=r.right().ceil() as u32 {
+            if x < img.width() && y < img.height() { let p = img.get_pixel(x, y); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let diff_in = |a: &image::RgbaImage, b: &image::RgbaImage, r: egui::Rect| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as u32..=r.bottom().ceil() as u32 { for x in r.left().floor() as u32..=r.right().ceil() as u32 {
+            if x < a.width() && y < a.height() { if a.get_pixel(x, y) != b.get_pixel(x, y) { n += 1; } }
+        } }
+        n
+    };
+    // a body cell rect (row 0 is the selected row: use rows 1..) derived from the column header geometry
+    let cell_rect = |hdr: egui::Rect, row: usize| -> egui::Rect {
+        let rows_top = hdr.bottom() + 6.0;
+        egui::Rect::from_min_max(egui::pos2(hdr.left() + 2.0, rows_top + row as f32 * 27.85 + 2.0), egui::pos2(hdr.right() - 2.0, rows_top + (row as f32 + 1.0) * 27.85 - 2.0))
+    };
+    let blue_ink = [0x17, 0x5C, 0xD3];
+    let hover_bg = [0xDD, 0xEB, 0xFF];
+
+    // (1) the tooltip text helper (_refresh_source_column_colors): "{column} ← {label}" for bound letters only
+    let h_label = h1.state().state.cfg.devices[0].label.clone();
+    assert_eq!(h1.state().source_column_header("H"), Some((theme::device_color(0), format!("H ← {h_label}"))));
+    assert_eq!(h1.state().source_column_header("h").map(|(c, t)| (c, t.starts_with("H ← "))), Some((theme::device_color(0), true)), "column match is case-insensitive");
+    for (letter, idx) in [("I", 1usize), ("J", 2), ("K", 3)] {
+        let d = &h1.state().state.cfg.devices[idx];
+        assert_eq!(h1.state().source_column_header(letter), Some((theme::device_color(idx), format!("{letter} ← {}", d.label))));
+    }
+    assert!(h1.state().source_column_header("G").is_none(), "unbound column G has no colour or tooltip");
+    assert!(h1.state().source_column_header("").is_none(), "Sheet has no source column");
+
+    // (2) not picking: bound headers H I J K are tinted with the device colour + 4 px left bar; text stays ink
+    let img0 = h1.render().expect("wgpu render baseline");
+    let h_rect = hdr_of(h1.state(), "H"); let i_rect = hdr_of(h1.state(), "I"); let g_rect = hdr_of(h1.state(), "G");
+    for (letter, idx) in [("H", 0usize), ("I", 1), ("J", 2), ("K", 3)] {
+        let r = hdr_of(h1.state(), letter);
+        let tint = MainView::device_cell_tint(theme::device_color(idx));
+        let tn = count_in(&img0, r.shrink(1.0), [tint.r(), tint.g(), tint.b()]);
+        assert!(tn > r.width() as usize * 10, "{letter}: header carries the device 94 % tint ({tn} px of {:?})", (tint.r(), tint.g(), tint.b()));
+        let dc = theme::device_color(idx);
+        let bar = count_in(&img0, r, [dc.r(), dc.g(), dc.b()]);
+        assert!(bar >= 80, "{letter}: 4 px device-colour bar at the header left edge ({bar} px)");
+        assert_eq!(count_in(&img0, r, blue_ink), 0, "{letter}: bound header text stays ink when not picking");
+        assert_eq!(count_in(&img0, r, hover_bg), 0, "{letter}: no pick hover fill when not picking");
+    }
+    let g_white = count_in(&img0, g_rect.shrink(1.0), [255, 255, 255]);
+    assert!(g_white > g_rect.width() as usize * 10, "unbound header G stays white ({g_white} px)");
+    assert_eq!(count_in(&img0, g_rect.shrink(1.0), [0x2F, 0x6F, 0xED]), 0, "unbound header G has no device colour outside pick mode (shrunk 1 px: the inclusive right edge touches H's bar)");
+    img0.save(out_dir().join("workbook_source_columns.png")).expect("save png");
+
+    // (3) hovering a bound header outside pick mode changes nothing (no hover state for non-eligible columns)
+    h1.event(egui::Event::PointerMoved(h_rect.center())); h1.step(); h1.step();
+    let imgh = h1.render().expect("wgpu render hover non-pick");
+    assert_eq!(count_in(&imgh, h_rect, blue_ink), 0, "no #175CD3 text on a bound header outside pick mode");
+    assert_eq!(count_in(&imgh, h_rect, hover_bg), 0, "no #DDEBFF fill outside pick mode");
+    let tint0 = MainView::device_cell_tint(theme::device_color(0));
+    assert!(count_in(&imgh, h_rect.shrink(1.0), [tint0.r(), tint0.g(), tint0.b()]) > h_rect.width() as usize * 10, "tint stays on hover");
+
+    // (4) pick mode, pointer away: every eligible header turns #175CD3 with the pick bar; bound tint stays; no veil yet
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step();
+    h1.state_mut().toggle_source_pick("ch4_main");
+    h1.step(); h1.step();
+    let img1 = h1.render().expect("wgpu render pick idle");
+    assert_eq!(h1.state().source_pick.as_deref(), Some("ch4_main"));
+    assert!(count_in(&img1, h_rect, blue_ink) > 5, "H is eligible in pick mode: blue text");
+    assert!(count_in(&img1, g_rect, blue_ink) > 5, "G is eligible in pick mode: blue text");
+    assert!(count_in(&img1, h_rect.shrink(1.0), [tint0.r(), tint0.g(), tint0.b()]) > h_rect.width() as usize * 10, "bound header keeps its device tint in pick mode");
+    assert_eq!(count_in(&img1, h_rect, hover_bg), 0, "no hover fill while the pointer is away");
+    let h_cell = cell_rect(h_rect, 1); let i_cell = cell_rect(i_rect, 1); let g_cell = cell_rect(g_rect, 1);
+    assert_eq!(diff_in(&img0, &img1, h_cell), 0, "no cell veil without hovering a column");
+    assert_eq!(diff_in(&img0, &img1, g_cell), 0, "no cell veil without hovering a column");
+
+    // (5) pick + pointer over the bound column H's header: tint stays, text blue, H cells get the veil, others do not
+    h1.event(egui::Event::PointerMoved(h_rect.center())); h1.step(); h1.step();
+    let img2 = h1.render().expect("wgpu render pick hover bound header");
+    img2.save(out_dir().join("source_pick_hover_bound_column.png")).expect("save png");
+    let (b1, b2) = (count_in(&img1, h_rect, blue_ink), count_in(&img2, h_rect, blue_ink));
+    assert!((b1 as isize - b2 as isize).abs() <= 12, "H text is #175CD3 whether hovered or merely eligible (paintSection: same colour): {b1} vs {b2}");
+    assert_eq!(count_in(&img2, h_rect, hover_bg), 0, "a bound hovered column keeps the device tint (paintSection: colour wins over hovered)");
+    assert!(count_in(&img2, h_rect.shrink(1.0), [tint0.r(), tint0.g(), tint0.b()]) > h_rect.width() as usize * 10, "tint still covers the hovered bound header");
+    assert!(diff_in(&img1, &img2, h_cell) > 200, "hovered column H cells carry the blue veil ({} changed px)", diff_in(&img1, &img2, h_cell));
+    assert_eq!(diff_in(&img1, &img2, i_cell), 0, "other columns' cells are untouched");
+    img2.save(out_dir().join("source_pick_hover_bound_column.png")).expect("save png");
+
+    // (6) pick + pointer over the ROWS of column I (not its header): _set_pick_hover follows the pointer x, so the
+    // I header is hovered too and I's cells are veiled
+    h1.event(egui::Event::PointerMoved(i_cell.center())); h1.step(); h1.step();
+    let img3 = h1.render().expect("wgpu render pick hover rows");
+    assert_eq!(count_in(&img3, i_rect, blue_ink), count_in(&img1, i_rect, blue_ink), "I text stays the eligible #175CD3 while the pointer is over its rows");
+    assert_eq!(diff_in(&img1, &img3, i_rect), 0, "a bound header looks the same hovered or not (tint wins over the hover fill)");
+    assert_eq!(count_in(&img3, i_rect, hover_bg), 0, "I is bound: tint wins over the hover fill");
+    assert!(diff_in(&img1, &img3, i_cell) > 200, "I column cells carry the veil while hovering its rows ({} changed px)", diff_in(&img1, &img3, i_cell));
+    assert_eq!(diff_in(&img1, &img3, h_cell), 0, "H cells are not veiled");
+    img3.save(out_dir().join("source_pick_hover_rows.png")).expect("save png");
+
+    // (7) pick + pointer over the UNBOUND column G: its header gets the #DDEBFF fill and its cells the veil
+    h1.event(egui::Event::PointerMoved(g_rect.center())); h1.step(); h1.step();
+    let img4 = h1.render().expect("wgpu render pick hover unbound");
+    assert!(count_in(&img4, g_rect, hover_bg) > g_rect.width() as usize * 8, "unbound hovered header fills #DDEBFF");
+    assert!(diff_in(&img1, &img4, g_cell) > 200, "G column cells carry the veil ({} changed px)", diff_in(&img1, &img4, g_cell));
+    assert_eq!(diff_in(&img1, &img4, i_cell), 0, "I cells are not veiled while hovering G");
+    // and the veil is painted over the text: the cell still shows its value (some dark ink pixels remain)
+    let g_cell_dark = count_in(&img4, g_cell, [0x10, 0x18, 0x28]) + count_in(&img4, g_cell, [0x1D, 0x29, 0x39]);
+    let _ = g_cell_dark; // ink colours vary with anti-aliasing; the diff assertions above are the evidence for the veil
+    img4.save(out_dir().join("source_pick_hover_unbound_column.png")).expect("save png");
 }

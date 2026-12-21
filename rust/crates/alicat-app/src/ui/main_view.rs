@@ -1002,6 +1002,16 @@ impl MainView {
         self.state.push_log("INFO", format!("{label}: 已解除来源列 {column} 的绑定，该列现在可供其他设备使用。"));
     }
 
+    /// main_window._refresh_source_column_colors: a source column bound to a device carries that device's
+    /// colour in the workbook header (94 % tint background + 4 px left bar) and the tooltip "{column} ← {label}".
+    pub(crate) fn source_column_header(&self, letter: &str) -> Option<(Color32, String)> {
+        if letter.is_empty() { return None; }
+        let m = self.state.cfg.excel.mappings.iter().find(|m| m.enabled && !m.column.trim().is_empty() && m.column.trim().eq_ignore_ascii_case(letter))?;
+        let di = self.state.cfg.devices.iter().position(|d| d.id == m.device_id)?;
+        let label = self.state.cfg.devices[di].label.clone();
+        Some((theme::device_color(di), format!("{} ← {}", m.column, label)))
+    }
+
     /// main_window._begin_source_pick / _cancel_source_pick: toggle the “选来源列” mode from a card's source
     /// button. Needs a loaded workbook with source columns, else WARN log + warn toast (notify 2800 ms).
     /// Clicking the same card's button again (or Esc) cancels; another device's button moves the pick there.
@@ -2179,16 +2189,34 @@ impl MainView {
         let col_x = |i: usize| -> f32 { body.left() + gutter + widths[..i].iter().sum::<f32>() - scroll_x };
         // header (clipped)
         bp.with_clip_rect(body).rect_filled(Rect::from_min_max(pos2(body.left(), header_y - 2.0), pos2(body.right(), header_y + header_h + 2.0)), CornerRadius::ZERO, SURFACE);
-        // Source-column pick mode (main_window._begin_source_pick + DeviceHeaderView.set_pick_mode/paintSection):
-        // while a card is picking, every header with a source letter is eligible — text #175CD3 and a 2 px
-        // bottom bar in the picking device's colour; the hovered eligible header gets the #DDEBFF fill. A
-        // 1 px #EEF2F6 rule runs under every ineligible section; those keep the ink text on white.
+        // Source-column header painting (DeviceHeaderView.set_pick_mode / paintSection + main_window._refresh_source_column_colors):
+        // a column bound to a device is tinted with that device colour (94 % toward white) and carries a 4 px
+        // device-colour bar at its left edge, with the tooltip "{column} ← {label}" (also outside pick mode).
+        // While a card is picking, every header with a source letter is eligible — text #175CD3 and a 2 px
+        // bottom bar in the picking device's colour; the hovered eligible column (pointer over its header OR over
+        // its cells: main_window._set_pick_hover) gets the #DDEBFF fill unless it is bound (the device tint wins,
+        // as in paintSection). Ineligible sections keep the ink text on white with a 1 px #EEF2F6 bottom rule.
         let pick_dev = self.source_pick.clone();
         let pick_color = pick_dev.as_ref().and_then(|id| self.state.cfg.devices.iter().position(|d| d.id == *id)).map(theme::device_color).unwrap_or(ACCENT);
         let band_left = body.left() + gutter;
         let header_band = Rect::from_min_max(pos2(band_left, header_y), pos2(body.right(), header_y + header_h));
         let pointer = ui.ctx().pointer_hover_pos();
-        let mut hovered_col: i64 = -1;
+        // hovered pick column: the pointer over the header band or over the table rows resolves to the column under
+        // its x (main_window._set_pick_hover → DeviceHeaderView.hovered_section / delegate.hover_column).
+        let hover_pick: Option<(usize, String)> = pick_dev.as_ref().and_then(|_| {
+            let pos = pointer?;
+            if pos.y < header_y || pos.y > rows_bottom || pos.x < band_left || pos.x > body.right() { return None; }
+            for (i, (_, letter)) in cols.iter().enumerate() {
+                let x0 = col_x(i); let x1 = x0 + widths[i];
+                if x1 < band_left || x0 > body.right() - 2.0 { continue; }
+                let clip = Rect::from_min_max(pos2(x0.max(band_left), header_y), pos2(x1.min(body.right()), header_y + header_h));
+                if pos.x >= clip.left() && pos.x <= clip.right() {
+                    if letter.is_empty() { return None; }
+                    return Some((i, letter.clone()));
+                }
+            }
+            None
+        });
         for (i, (label, letter)) in cols.iter().enumerate() {
             let x0 = col_x(i); let x1 = x0 + widths[i];
             if x1 < band_left || x0 > body.right() - 2.0 { continue; }
@@ -2196,24 +2224,32 @@ impl MainView {
             let has_letter = !letter.is_empty();
             self.last_header_rects.push((letter.clone(), clip)); // empty letter = a column that cannot feed a meter (Sheet)
             let eligible = pick_dev.is_some() && has_letter;
-            let hovered = eligible && pointer.map(|pos| clip.contains(pos)).unwrap_or(false);
-            if hovered { hovered_col = i as i64; }
-            bp.with_clip_rect(clip).rect_filled(clip, CornerRadius::ZERO, if hovered { Color32::from_rgb(0xDD, 0xEB, 0xFF) } else { SURFACE });
+            let hovered = eligible && hover_pick.as_ref().map(|(hi, _)| *hi == i).unwrap_or(false);
+            let bound = if has_letter { self.source_column_header(letter) } else { None };
+            let bg = if let Some((c, _)) = &bound { Self::device_cell_tint(*c) } else if hovered { Color32::from_rgb(0xDD, 0xEB, 0xFF) } else { SURFACE };
+            bp.with_clip_rect(clip).rect_filled(clip, CornerRadius::ZERO, bg);
+            if let Some((c, _)) = &bound {
+                bp.with_clip_rect(clip).rect_filled(Rect::from_min_max(pos2(clip.left(), header_y), pos2(clip.left() + 4.0, header_y + header_h)), CornerRadius::ZERO, *c);
+            }
             let rule_y = clip.bottom() - if eligible { 3.0 } else { 1.0 };
             bp.with_clip_rect(clip).rect_filled(Rect::from_min_max(pos2(clip.left(), rule_y), pos2(clip.right(), clip.bottom())),
                 CornerRadius::ZERO, if eligible { pick_color } else { Color32::from_rgb(0xEE, 0xF2, 0xF6) });
             let hp = ui.painter_at(clip);
             let text = widgets::elide(ui, label, &hf, (widths[i] - 10.0).max(10.0));
-            let ink = if eligible { Color32::from_rgb(0x17, 0x5C, 0xD3) } else { INK };
+            let ink = if hovered || eligible { Color32::from_rgb(0x17, 0x5C, 0xD3) } else { INK };
             let text_y = header_y + (header_h - if eligible { 2.0 } else { 0.0 }) / 2.0;
             widgets::text(&hp, pos2((x0 + x1) / 2.0, text_y), Align2::CENTER_CENTER, &text, hf.clone(), ink);
+            if let Some((_, tip)) = &bound {
+                // header tooltip from _refresh_source_column_colors: "{column} ← {label}"
+                let _ = ui.interact(clip, ui.id().with(("wb_header_tip", i)), Sense::hover()).on_hover_text(tip);
+            }
         }
         if let Some(dev) = pick_dev.clone() {
             // Header click while picking (main_window._on_header_clicked): an eligible column binds this device
             // via change_device_source; a column without a source letter only sets the status detail and the
             // pick mode stays active. The clicked section is resolved from the pointer position.
             let band_resp = ui.interact(header_band, ui.id().with("wb_header_pick"), Sense::click());
-            if band_resp.hovered() && hovered_col >= 0 { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+            if band_resp.hovered() && hover_pick.is_some() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
             if band_resp.clicked() {
                 if let Some(pos) = ui.ctx().pointer_interact_pos() {
                     let mut outcome: Option<(String, String)> = None;
@@ -2315,8 +2351,16 @@ impl MainView {
                     }
                 }
                 if let Some(bg) = bg { cp.rect_filled(clip, CornerRadius::ZERO, bg); }
-                if value.is_empty() { continue; }
-                widgets::text(&cp, pos2((x0 + x1) / 2.0, gy), Align2::CENTER_CENTER, &value, rf.clone(), ink);
+                if !value.is_empty() {
+                    widgets::text(&cp, pos2((x0 + x1) / 2.0, gy), Align2::CENTER_CENTER, &value, rf.clone(), ink);
+                }
+                // pick mode: the hovered column's cells get the translucent blue veil (QColor(49, 108, 244, 30)),
+                // painted after the text like DeviceCellDelegate.paint.
+                if let Some((_, hl)) = &hover_pick {
+                    if !cell_letter.is_empty() && cell_letter.eq_ignore_ascii_case(hl) {
+                        cp.rect_filled(clip, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(49, 108, 244, 30));
+                    }
+                }
             }
         }
         // ---- row marker animations (main_window._slide_row_indicator / _pulse_row_indicator) ----
