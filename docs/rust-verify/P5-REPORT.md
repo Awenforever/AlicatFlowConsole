@@ -1525,3 +1525,43 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. `source_is_locked` 以 `r+b` 实际打开文件探测（同 Python）：对只读介质/无写权限的源文件会返回 true（视为占用）。未在真实 Excel 打开文件的情况下验证 `~$` 锁文件行为（单测用自建 `~$book.xlsx` 验证检测逻辑）。
 7. 写回在单元测试与演示工作簿副本上验证，未对真实用户的源 Excel 文件执行写入，也未在真实桌面用 Excel 打开验证写回后的文件外观。
 
+
+---
+
+## P5c（第五十段）：链接 Excel 的 UI 接线（上）：表格内联编辑、待写队列、Link 按钮、写回同步与公式确认（外部保存监视未做）
+
+### 背景与基准（Python main_window：表格编辑 + `_source_linked` 流程）
+
+- 进入编辑：`table.setEditTriggers(QAbstractItemView.DoubleClicked)`；`_on_cell_double_clicked` 只对“已修正过的单元格”或“有异常的单元格”调用 `table.editItem(item)`（其它双击走“应用当前工况”）；`_on_source_item_changed` 提交：`cond.source_values[letter] = text if text.strip() else None` → `_pending_edits[(sheet, source_row, UPPER_LETTER)] = 该值` → `_edited_cells.add(key)` → 对映射到该列的设备逐个 `_revalidate_device_mapping(device.id)` → 若 `_source_linked` 则 `_sync_pending_to_source()` → 刷新单元格样式 → 日志 `编辑 {sheet} 第 {row} 行 {LETTER} 列；仍有 N 项异常。/；数值已通过检查。` + `已同步到源 Excel。/未链接源 Excel，修改仅本次会话生效。`。
+- 单元格样式（`_style_source_cell`）：映射到设备的列有设备色浅底；`_cell_anomalies(cond, letter)` 非空 → 背景 `#FECDCA`、字色 `#912018`；否则若在 `_edited_cells` → 字色 `#B54708`（“已修正”）。
+- 表头 Link 按钮（`_quiet_tool("linkButton", "link", "链接 Excel", checkable=True)`）：图标色 `#175CD3`（已链接）/ `#475467`（未链接），tooltip `已链接 Excel`/`链接 Excel`；`toggle_source_link`：无路径时不能开启；开启时设 `_source_sync_guard = now + 0.8 s`、若 `_pending_edits` 非空立即同步、日志 `已链接源 Excel：{path}；双向实时同步开启。`；关闭时日志 `已取消源 Excel 链接；双向同步停止。`。
+- `_sync_pending_to_source`：无待写 → true；无路径 → ERROR `链接同步失败：没有 Excel 文件路径。`；`_source_is_locked` → ERROR `链接同步已跳过：文件正被 Excel 打开。请先保存并关闭该文件。` + `_status_detail = "源 Excel 正被占用，未写入"`；待写命中公式单元格 → 弹“该列是公式”对话框（写入原文件 / 写入副本 `{stem}.alicat{suffix}` / 取消，默认写入副本）；否则写前备份 → 写回 → 记录 `_source_expected_mtime` → 清空 `_pending_edits` → `_source_sync_guard = now + 1.0 s` → 日志 `链接同步：表 → {name}，N 处修改（sheet R行 列: old -> raw；…）` + `；写入前已备份 {backup.name}`。
+- `_revalidate_device_mapping`：清除以 `{device_id} ` 开头的旧 errors/warnings → 按 `source_values[letter]` 重算 `raw[device_id]`；invalid → error `… 的 Excel 值不是有效数字：{raw!r}。`；blank 按策略 `zero`/`hold`/`error`；target 非有限、< 0、超 `limit`（`min(full_scale, max_setpoint)` 或 `max_setpoint`）→ 错误并移除 target/previous；否则写 target 并记 previous。
+
+### 改动
+
+- **核心（`alicat-core`）**：
+  - `excel_write.rs` 新增 `formula_cells(path, edits) -> Result<Vec<String>, String>`（返回命中公式的待写目标 `"Sheet H12"`；`split_ref` 解析 `r="H12"`；无 `r` 的单元格不误报）；2 个单测（最小 xlsx 只报 `Sheet1 C2`；真实演示工作簿可读不报错）。
+  - `excel.rs` 新增 `revalidate_device_mapping(conditions, devices, mapping)`（移植 `_revalidate_device_mapping`，错误/警告文案同 Python 的编辑路径）；`tests/excel_tests.rs` 新增 `revalidate_device_mapping_matches_python_pending_edit_rules`（有效/非法/空值 error/超限/空值 zero/hold/无关设备不动）。
+- **应用（`alicat-app`）**：
+  - `ui/state.rs` `UiState` 新增 `source_linked`、`edited_cells: BTreeSet<(sheet,row,LETTER)>`、`pending_edits: BTreeMap<key, Option<String>>`、`source_sync_guard_until`、`source_expected_mtime`、`source_reload_at`、`status_detail`；方法 `mappings_for_letter`、`cell_anomalies(cond, letter)`（移植 `_cell_anomalies`：非数字/空值/目标非有限/< 0/超限文案 + `fmt_g` 6 位有效数字）。
+  - `ui/main_view.rs` 新增 `CellEditor`/`FormulaPrompt` 结构、`MainView.cell_edit`/`formula_prompt` 字段与 `Action::ToggleSourceLink`；方法 `begin_cell_edit(index, letter)`、`commit_cell_edit()`/`commit_cell_text(ed)`（`_on_source_item_changed`）、`toggle_source_link()`、`sync_pending_to_source()`、`write_pending_to(source, target, edits)`、`answer_formula_prompt(choice)`（1 原文件 / 2 副本 / 0 取消）、`excel_backup_dir()`（`<session_base 父目录>/excel-backups`）、`paint_formula_prompt`。
+  - `paint_workbook`：表头 Link 图标按已链接状态着色（`#175CD3`/`#475467`）、tooltip `链接 Excel`/`已链接 Excel`、点击 → `ToggleSourceLink`；表格行单元格按 `_style_source_cell` 着色——异常 → `#FECDCA` 底 + `#912018` 字色，已编辑且无异常 → `#B54708` 字色；`scroll_area_resp.double_clicked()` 命中来源列单元格 → `begin_cell_edit`；编辑中在该单元格位置绘制白底蓝框 `TextEdit`（首帧 `request_focus`），Enter（或失焦）提交、Esc 取消；`paint()` 在对话框之后、动作之前调用 `paint_formula_prompt`（遮罩 + 卡片“该列是公式” + 说明文字 + 预览前 6 个 `Sheet H12` + 按钮 写入原文件 / 写入副本（主色，默认）/ 取消；Enter 取默认、Esc 取消）。
+- **4 个应用层测试**（`main_view::link_tests`，真实演示工作簿 `data/实验工况表.xlsx` 副本 + 映射列 H/I/J/K + 临时 `session_base`）：`unlinked_edit_updates_the_table_row_and_queues_the_pending_write`（开始编辑：列/表/行/初始文本；空列字母不开编辑器；提交 `123.25` → pending/edited 键、条件 targets[ch4_main] = 123.25、`source_values["H"]` 为字符串、无错误、日志“编辑 … 数值已通过检查。未链接源 Excel，修改仅本次会话生效。”、磁盘不变；非法 `abc` → 无 target、1 项异常“非数字”、日志“仍有 1 项异常”；空白 → pending 为 None）；`linked_edit_writes_back_to_the_source_with_a_backup`（开启链接日志；编辑提交 → pending 清空、日志含 `链接同步：表 → 实验工况表.xlsx，1 处修改（{sheet} R{row} H: ` 与 `-> 123.25）` 与 `写入前已备份 实验工况表.`；备份文件 1 个且内容=原始文件、源文件已改写；重载 `load_workbook_data` 318 条、第一条 ch4_main=123.25、第二条 targets 与内存一致；关闭链接日志、之后编辑保持 pending、文件不变）；`locked_source_skips_sync_until_the_lock_is_gone`（建 `~$实验工况表.xlsx` → 提交时 ERROR 日志、`status_detail="源 Excel 正被占用，未写入"`、pending 保留、文件未改；删锁后 `sync_pending_to_source()` 成功 → 重载第一条 ch4_main=88.5）；`formula_prompt_cancel_keeps_pending_and_copy_writes_the_alternative_file`（手工构造 FormulaPrompt：取消 → pending 保留、日志“链接同步已取消，表格里的修改仍保留在本次会话。”、文件未改；写入副本 → `实验工况表.alicat.xlsx` 生成、原文件不变、pending 清空、有备份；`open_workbook` 读副本 `{sheet} H{row}` = 77.5）。
+
+### 验证
+
+- `cargo test --workspace --offline` → rc=0、**261 passed**（app bin 71 = 67 + 4 link_tests；core lib 92 = 90 + 2；excel tests 6 = 5 + 1；其余同前；BAD=0）。既有 71 个 app 测试（含全部离屏渲染快照）在修改后的 `paint_workbook` 下仍全绿。
+
+### 已知差异与限制（P5c 第五十段）
+
+1. **未做（下一段）**：外部保存监视（`QFileSystemWatcher` → 400 ms 合并 → 后台重载 → `_reload_linked_source_apply` 保留选中行 (sheet, source_row) 与清 pending）；`_source_sync_guard` 与 `_source_expected_mtime` 字段已建但尚无监视读取它们；`source_reload_at` 未用。
+2. 进入编辑的条件：本实现对所有来源列单元格双击都可编辑；Python 默认只有“已修正”或“异常”单元格进入编辑（其余双击走应用当前工况）。行双击的“应用当前工况”路径亦未实现。
+3. `status_detail` 只写入 `UiState`，状态条尚未显示该文本（Python 会被 `_refresh_status` 显示）；`action_note` 已更新。
+4. 单元格样式只做了异常底色/字色与已修正字色；映射到设备的列的设备色浅底（`_device_tint`）仍未做（既有差距）；行标记（gutter 竖条）红/琥珀/蓝的状态色未做（仍是既有固定色）；异常单元格的 tooltip（`异常单元格（双击编辑）` 列表）未做。
+5. 编辑提交后 pending 值为 None（空白格）时，写回的 `applied` 日志行是 `… -> ` 而不是 Python 的 `… -> None`（核心层 `CellEdit.raw` 为字符串，空串即 blank）。
+6. 只重校验/更新 `workbook.conditions`（当前可见、经列过滤后的条件表），未同步 `workbook_full.conditions`；重新加载工作簿后 `edited_cells`/`pending_edits` 不清空（Python 加载新表时不清 `_edited_cells` 但会清 `_pending_edits`，Rust 这里两者都未清——记录为差异）。
+7. 公式确认对话框为本应用自绘模态（非 Qt `QMessageBox`），按钮顺序/外观按既有对话框风格（写入原文件 / 写入副本 / 取消），Enter=写入副本、Esc=取消；未在真实桌面用鼠标点击验证（逻辑由 `answer_formula_prompt` 测试覆盖）。公式检测只覆盖 `pending_edits` 中命中的单元格（与 Python 同）。
+8. `write_pending_to` 的备份目录固定为 `<session_base 父目录>/excel-backups`（`session_base` 默认 `app_data_dir()/logs` → 即 `app_data_dir()/excel-backups`，同 Python `logs_dir().parent / "excel-backups"`）；未读取 Python 的 `cfg.excel_backup_dir` 自定义路径（Rust 配置模型无此字段）。
+9. 表格内联编辑的 UI 交互（双击命中、TextEdit 焦点、Enter/Esc、Link 图标颜色、公式模态）仅经 `cargo check` 与 `workspace` 测试全绿验证，未纳入离屏像素/指针事件测试，也未在真实桌面验证；后端行为由 4 个 `link_tests` 覆盖。未改动 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+

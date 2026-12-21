@@ -524,6 +524,64 @@ pub fn edit_workbook_bytes(src: &[u8], edits: &[CellEdit]) -> Result<(Vec<u8>, W
     Ok((cursor.into_inner(), report))
 }
 
+fn split_ref(r: &str) -> Option<(i64, String)> {
+    let i = r.find(|c: char| c.is_ascii_digit())?;
+    let (letters, digits) = r.split_at(i);
+    if letters.is_empty() { return None; }
+    digits.parse::<i64>().ok().map(|row| (row, letters.to_uppercase()))
+}
+
+/// "Sheet H12" for every edit whose target cell currently holds a formula — main_window's
+/// isinstance(cell.value, str) and cell.value.startswith("=") check that opens the
+/// “该列是公式” dialog (write original / write copy / cancel) before saving.
+pub fn formula_cells(path: &Path, edits: &[CellEdit]) -> Result<Vec<String>, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("读取源文件失败：{e}"))?;
+    let sheets = sheet_entries(&bytes)?;
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).map_err(|e| format!("无法读取 Excel 压缩包：{e}"))?;
+    let mut per_sheet: BTreeMap<String, Vec<(String, i64, String)>> = BTreeMap::new();
+    for e in edits {
+        if sheets.contains_key(&e.sheet) {
+            per_sheet.entry(e.sheet.clone()).or_default().push((e.letter.clone(), e.row, format!("{} {}{}", e.sheet, e.letter, e.row)));
+        }
+    }
+    let mut found: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (sheet, list) in &per_sheet {
+        let entry = &sheets[sheet];
+        let Some(xml) = zip_text(&mut zip, entry) else { continue };
+        let mut rd = Reader::from_str(&xml);
+        loop {
+            let before = rd.buffer_position() as usize;
+            let ev = rd.read_event().map_err(|e| format!("工作表 XML 解析失败：{e}"))?;
+            match ev {
+                Event::Start(ref e) if local(e.name().as_ref()) == b"c" => {
+                    let a = attrs(e)?;
+                    let r = attr_val(&a, "r");
+                    let mut end = None;
+                    loop {
+                        let ev2 = rd.read_event().map_err(|e| format!("工作表 XML 解析失败：{e}"))?;
+                        if let Event::End(ref e2) = ev2 {
+                            if local(e2.name().as_ref()) == b"c" { end = Some(rd.buffer_position() as usize); break; }
+                        }
+                        if matches!(ev2, Event::Eof) { break; }
+                    }
+                    if let (Some(r), Some(end)) = (r, end) {
+                        if formula_text(&xml[before..end]).is_some() {
+                            if let Some((row, letters)) = split_ref(&r) {
+                                for (letter, erow, disp) in list {
+                                    if *erow == row && letter.eq_ignore_ascii_case(&letters) { found.insert(disp.clone()); }
+                                }
+                            }
+                        }
+                    }
+                }
+                Event::Eof => break,
+                _ => {}
+            }
+        }
+    }
+    Ok(edits.iter().filter_map(|e| { let d = format!("{} {}{}", e.sheet, e.letter, e.row); if found.contains(&d) { Some(d) } else { None } }).collect())
+}
+
 fn backup_stamp() -> String {
     chrono::Local::now().format("%Y%m%d-%H%M%S").to_string()
 }
@@ -773,6 +831,32 @@ mod tests {
         let (out0, report0) = edit_workbook_bytes(&src, &[]).unwrap();
         assert!(report0.applied.is_empty() && report0.sheets_written.is_empty());
         assert_eq!(entry(&out0, "xl/worksheets/sheet1.xml"), entry(&src, "xl/worksheets/sheet1.xml"));
+    }
+
+    #[test]
+    fn formula_cells_reports_only_the_edited_formula_cells() {
+        let dir = temp_dir("formula");
+        let p = dir.join("book.xlsx");
+        std::fs::write(&p, sample_xlsx()).unwrap();
+        let edits = vec![
+            CellEdit::new("Sheet1", 2, "B", "1"), // plain number
+            CellEdit::new("Sheet1", 2, "C", "2"), // =B2*2
+            CellEdit::new("Sheet1", 9, "C", "2"), // row does not exist -> not a formula
+            CellEdit::new("Nope", 2, "C", "2"),   // unknown sheet
+        ];
+        let f = formula_cells(&p, &edits).unwrap();
+        assert_eq!(f, vec!["Sheet1 C2".to_string()]);
+        assert_eq!(formula_cells(&p, &[]).unwrap(), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn formula_cells_reads_the_real_demo_workbook_without_error() {
+        let src_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../data/实验工况表.xlsx");
+        if !src_path.exists() { return; }
+        let edits = vec![CellEdit::new("101.325kPa", 4, "H", "1"), CellEdit::new("101.325kPa", 4, "F", "1")];
+        let f = formula_cells(&src_path, &edits).unwrap();
+        for item in &f { assert!(item.starts_with("101.325kPa "), "{item}"); }
     }
 
     #[test]

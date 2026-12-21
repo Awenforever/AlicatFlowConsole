@@ -118,3 +118,54 @@ fn reference_config_workbook_and_retarget() {
     let err = load_workbook_data(&bad_sheets, Some(path.to_str().unwrap()), &cfg.devices).err().unwrap();
     assert!(err.to_string().contains("找不到工作表"));
 }
+
+#[test]
+fn revalidate_device_mapping_matches_python_pending_edit_rules() {
+    use alicat_core::excel::revalidate_device_mapping;
+    use alicat_core::model::Condition;
+    let mut cfg = default_config();
+    let device = cfg.devices.iter().find(|d| d.id == "ch4_main").cloned().expect("ch4_main device");
+    let mut mapping = cfg.excel.mappings.iter().find(|m| m.device_id == "ch4_main").cloned().expect("ch4_main mapping");
+    mapping.column = "H".into(); mapping.column = "H".into();
+    mapping.scale = 1.0; mapping.offset = 0.0; mapping.blank = "error".into();
+    let mk = |sheet: &str, row: i64, h: Value| {
+        let mut c = Condition { sheet: sheet.into(), source_row: row, ..Default::default() };
+        c.source_values.insert("H".into(), h);
+        c.errors.push("ch4_main 旧错误".into());
+        c.errors.push("other 旧错误".into());
+        c.warnings.push("ch4_main 旧警告".into());
+        c
+    };
+    let mut conds = vec![mk("S", 2, json!("10")), mk("S", 3, json!("abc")), mk("S", 4, json!("20")), mk("S", 5, json!(null)), mk("S", 6, json!("999999"))];
+    conds[0].targets.insert("ch4_main".into(), -1.0);
+    revalidate_device_mapping(&mut conds, &cfg.devices, &mapping);
+    // row 1: valid -> target 10, raw 10, stale device messages cleared, other owners kept
+    assert_eq!(conds[0].targets.get("ch4_main").copied(), Some(10.0));
+    assert_eq!(conds[0].raw.get("ch4_main").copied().flatten(), Some(10.0));
+    assert_eq!(conds[0].errors, vec!["other 旧错误".to_string()]);
+    assert!(conds[0].warnings.is_empty());
+    // row 2: invalid -> error + no target + raw None
+    assert!(!conds[1].targets.contains_key("ch4_main"));
+    assert_eq!(conds[1].raw.get("ch4_main").copied().flatten(), None);
+    assert!(conds[1].errors.iter().any(|e| e == "ch4_main 的 Excel 值不是有效数字：'abc'。"), "{:?}", conds[1].errors);
+    // row 3: valid again
+    assert_eq!(conds[2].targets.get("ch4_main").copied(), Some(20.0));
+    // row 4: blank with policy error -> error, no target
+    assert!(!conds[3].targets.contains_key("ch4_main"));
+    assert!(conds[3].errors.iter().any(|e| e == "ch4_main 的 Excel 单元格为空。"), "{:?}", conds[3].errors);
+    // row 5: above limit -> error naming the limit, no target
+    assert!(!conds[4].targets.contains_key("ch4_main"));
+    let limit = device.full_scale.min(device.max_setpoint);
+    assert!(conds[4].errors.iter().any(|e| e.contains("超出允许上限") && e.contains(&format!("{limit}"))), "{:?} in {:?}", conds[4].errors, limit);
+    // blank policy zero: warning + target 0
+    mapping.blank = "zero".into();
+    let mut cs = vec![mk("S", 2, json!(null))];
+    revalidate_device_mapping(&mut cs, &cfg.devices, &mapping);
+    assert_eq!(cs[0].targets.get("ch4_main").copied(), Some(0.0));
+    assert!(cs[0].warnings.iter().any(|w| w == "ch4_main 空值，按空值策略填 0。"));
+    // unknown device: untouched
+    let mut m2 = mapping.clone(); m2.device_id = "nope".into();
+    let before = conds.clone();
+    revalidate_device_mapping(&mut conds, &cfg.devices, &m2);
+    assert_eq!(conds, before);
+}

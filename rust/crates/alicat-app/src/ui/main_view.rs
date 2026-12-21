@@ -12,7 +12,27 @@ use serde_json::Value;
 const STRIP_EXTRA_H: f32 = 24.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Action { OpenExcel, Reload, ShowColumns, LocateCurrent, Scan, Settings, Diagnostics, ToggleDemo, ToggleReadOnly, Help, About, PrevCondition, NextCondition, Apply, AutoStep, ShutAll, ClearLogs, CopyLogs, LogFilter(LogFilter), SelectCondition(usize), ToggleGrid, OpenDevice(usize), CycleFilter(usize), ToggleLogSearch }
+enum Action { OpenExcel, Reload, ShowColumns, LocateCurrent, ToggleSourceLink, Scan, Settings, Diagnostics, ToggleDemo, ToggleReadOnly, Help, About, PrevCondition, NextCondition, Apply, AutoStep, ShutAll, ClearLogs, CopyLogs, LogFilter(LogFilter), SelectCondition(usize), ToggleGrid, OpenDevice(usize), CycleFilter(usize), ToggleLogSearch }
+
+/// One open inline cell editor (main_window: QTableWidget.editItem on a double-clicked source cell).
+#[derive(Clone, Debug)]
+pub struct CellEditor {
+    /// Index into state.workbook.conditions.
+    pub index: usize,
+    pub sheet: String,
+    pub source_row: i64,
+    pub letter: String,
+    pub buffer: String,
+    pub just_opened: bool,
+}
+
+/// Pending write-back waiting for the answer to “该列是公式” (write original / write copy / cancel).
+#[derive(Clone, Debug)]
+pub struct FormulaPrompt {
+    pub cells: Vec<String>,
+    pub edits: Vec<alicat_core::excel_write::CellEdit>,
+    pub source: std::path::PathBuf,
+}
 
 pub struct MainView {
     pub state: UiState,
@@ -47,6 +67,10 @@ pub struct MainView {
     pub scan: crate::ui::scan_dialog::ScanState,
     /// Excel import preview dialog working state (dialogs.ExcelImportDialog).
     pub import: crate::ui::import_dialog::ImportState,
+    /// Inline editor of one source-table cell (double-click on the cell).
+    pub cell_edit: Option<CellEditor>,
+    /// “该列是公式” prompt shown when pending edits hit formula cells while linked.
+    pub formula_prompt: Option<FormulaPrompt>,
     /// Hover ring progress of every device card (device_card.CardBorder hover animation).
     pub card_rings: crate::ui::card_ring::CardRings,
     /// Device id + rect of every card rect computed on the last frame (layout / hover tests).
@@ -300,7 +324,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -677,6 +701,8 @@ impl MainView {
             }
         }
 
+        // ------------------------------------------------------------- formula prompt (link sync)
+        if self.formula_prompt.is_some() { self.paint_formula_prompt(ui, rect); }
         // ------------------------------------------------------------- actions
         for action in actions { self.handle_action(&ctx, action); }
         // ------------------------------------------------------------- toast (above the status strip, top-most)
@@ -746,6 +772,7 @@ impl MainView {
             Action::OpenExcel => self.pick_excel(),
             Action::ShowColumns => self.reopen_import_preview(),
             Action::LocateCurrent => self.locate_current(),
+            Action::ToggleSourceLink => self.toggle_source_link(),
             Action::Reload => {
                 // Python reload_excel: cfg.excel.path -> load_excel(path, interactive=True); empty -> choose_excel()
                 let path = self.state.cfg.excel.path.clone();
@@ -1077,6 +1104,190 @@ impl MainView {
     }
 
     // ================================================================ workbook panel
+    // ---- link source Excel: inline cell editing, pending edits, write-back (main_window) ----
+
+    /// Start editing one source cell of the table row at `index` (column `letter`).
+    pub fn begin_cell_edit(&mut self, index: usize, letter: &str) {
+        let letter = letter.trim().to_uppercase();
+        if letter.is_empty() { return; }
+        let Some(cond) = self.state.workbook.as_ref().and_then(|w| w.conditions.get(index)) else { return };
+        let sheet = cond.sheet.clone();
+        let source_row = cond.source_row;
+        let key = (sheet.clone(), source_row, letter.clone());
+        let buffer = if let Some(raw) = self.state.pending_edits.get(&key) { raw.clone().unwrap_or_default() }
+            else { match cond.source_values.get(&letter) { Some(v) => fmt_value(v), None => String::new() } };
+        self.cell_edit = Some(CellEditor { index, sheet, source_row, letter, buffer, just_opened: true });
+    }
+
+    /// main_window._on_source_item_changed: commit the open editor's text into the condition, queue
+    /// the pending write-back, revalidate the devices mapped to the column, sync when linked, log.
+    pub fn commit_cell_edit(&mut self) {
+        if let Some(ed) = self.cell_edit.take() { self.commit_cell_text(ed); }
+    }
+
+    fn commit_cell_text(&mut self, ed: CellEditor) {
+        let text = ed.buffer.clone();
+        let letter = ed.letter.clone();
+        let key = (ed.sheet.clone(), ed.source_row, letter.clone());
+        let value: Option<String> = if text.trim().is_empty() { None } else { Some(text.clone()) };
+        if let Some(wb) = self.state.workbook.as_mut() {
+            if let Some(cond) = wb.conditions.get_mut(ed.index) {
+                cond.source_values.insert(letter.clone(), match &value { Some(t) => serde_json::Value::String(t.clone()), None => serde_json::Value::Null });
+            }
+        }
+        self.state.pending_edits.insert(key.clone(), value);
+        self.state.edited_cells.insert(key);
+        let mappings: Vec<alicat_core::model::MappingConfig> = self.state.mappings_for_letter(&letter).into_iter().cloned().collect();
+        if let Some(wb) = self.state.workbook.as_mut() {
+            for m in &mappings { alicat_core::excel::revalidate_device_mapping(&mut wb.conditions, &self.state.cfg.devices, m); }
+        }
+        if self.state.source_linked { let _ = self.sync_pending_to_source(); }
+        let anomalies = { let conds = self.state.conditions(); conds.get(ed.index).map(|c| self.state.cell_anomalies(c, &letter).len()).unwrap_or(0) };
+        let scope = if self.state.source_linked { "已同步到源 Excel。" } else { "未链接源 Excel，修改仅本次会话生效。" };
+        let tail = if anomalies > 0 { format!("；仍有 {anomalies} 项异常。") } else { "；数值已通过检查。".to_string() };
+        self.state.push_log("INFO", format!("编辑 {} 第 {} 行 {letter} 列{tail}{scope}", ed.sheet, ed.source_row));
+        self.state.action_note = format!("编辑 {} R{} {letter}", ed.sheet, ed.source_row);
+    }
+
+    /// main_window.toggle_source_link.
+    pub fn toggle_source_link(&mut self) {
+        let path = self.source_workbook_path();
+        if !self.state.source_linked {
+            if path.is_empty() { self.state.source_linked = false; return; }
+            self.state.source_linked = true;
+            self.state.source_sync_guard_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(800));
+            if !self.state.pending_edits.is_empty() { let _ = self.sync_pending_to_source(); }
+            self.state.push_log("INFO", format!("已链接源 Excel：{path}；双向实时同步开启。"));
+        } else {
+            self.state.source_linked = false;
+            self.state.push_log("INFO", "已取消源 Excel 链接；双向同步停止。".to_string());
+        }
+    }
+
+    fn source_workbook_path(&self) -> String {
+        let p = self.state.workbook.as_ref().map(|w| w.path.clone()).unwrap_or_default();
+        if p.is_empty() { self.state.cfg.excel.path.clone() } else { p }
+    }
+
+    /// Path of the backup folder: <logs_dir>/../excel-backups (main_window._source_backup_dir).
+    pub fn excel_backup_dir(&self) -> std::path::PathBuf {
+        self.state.session_base.parent().map(|p| p.join("excel-backups")).unwrap_or_else(|| self.state.session_base.join("excel-backups"))
+    }
+
+    /// main_window._sync_pending_to_source: write the queued edits back to the source workbook.
+    /// Returns true when the pending queue was flushed; formula cells raise the “该列是公式” prompt first.
+    pub fn sync_pending_to_source(&mut self) -> bool {
+        if self.state.pending_edits.is_empty() { return true; }
+        let path = self.source_workbook_path();
+        if path.is_empty() { self.state.push_log("ERROR", "链接同步失败：没有 Excel 文件路径。".to_string()); return false; }
+        let source = std::path::PathBuf::from(&path);
+        if alicat_core::excel_write::source_is_locked(&source) {
+            self.state.push_log("ERROR", "链接同步已跳过：文件正被 Excel 打开。请先保存并关闭该文件。".to_string());
+            self.state.status_detail = "源 Excel 正被占用，未写入".to_string();
+            return false;
+        }
+        let edits: Vec<alicat_core::excel_write::CellEdit> = self.state.pending_edits.iter()
+            .map(|((sheet, row, letter), raw)| alicat_core::excel_write::CellEdit::new(sheet, *row, letter, raw.as_deref().unwrap_or(""))).collect();
+        let formulas = match alicat_core::excel_write::formula_cells(&source, &edits) {
+            Ok(f) => f,
+            Err(e) => { self.state.push_log("ERROR", format!("链接同步失败（读取源文件）：{e}")); return false; }
+        };
+        if !formulas.is_empty() {
+            self.formula_prompt = Some(FormulaPrompt { cells: formulas, edits, source });
+            return false;
+        }
+        self.write_pending_to(&source, &source, &edits)
+    }
+
+    fn write_pending_to(&mut self, source: &std::path::Path, target: &std::path::Path, edits: &[alicat_core::excel_write::CellEdit]) -> bool {
+        let count = self.state.pending_edits.len();
+        let backup_dir = self.excel_backup_dir();
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let backup_src = if target.exists() { target } else { source };
+        let backup = match alicat_core::excel_write::backup_source(backup_src, &backup_dir, &stamp) {
+            Ok(p) => Some(p),
+            Err(e) => { self.state.push_log("WARN", format!("写入前备份失败：{e}")); None }
+        };
+        let report = match alicat_core::excel_write::write_cell_values(source, target, edits) {
+            Ok(r) => r,
+            Err(e) => { self.state.push_log("ERROR", format!("链接同步失败（表 → Excel）：{e}")); return false; }
+        };
+        self.state.source_expected_mtime = std::fs::metadata(target).ok().and_then(|m| m.modified().ok());
+        self.state.pending_edits.clear();
+        self.state.source_sync_guard_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(1000));
+        let mut detail = report.applied.iter().take(20).cloned().collect::<Vec<_>>().join("；");
+        if report.applied.len() > 20 { detail.push_str(&format!("；等共 {} 处", report.applied.len())); }
+        let name = target.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut msg = format!("链接同步：表 → {name}，{count} 处修改（{detail}）");
+        if let Some(b) = &backup { msg.push_str(&format!("；写入前已备份 {}", b.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())); }
+        self.state.push_log("INFO", msg);
+        self.state.action_note = format!("已写入 {name}");
+        self.state.status_detail = format!("已同步 {count} 处修改到 {name}");
+        true
+    }
+
+    /// Answer the formula prompt: 1 = 写入原文件, 2 = 写入副本 ({stem}.alicat{suffix}), 0 = 取消.
+    pub fn answer_formula_prompt(&mut self, choice: u8) {
+        let Some(p) = self.formula_prompt.take() else { return };
+        match choice {
+            1 => { let _ = self.write_pending_to(&p.source.clone(), &p.source, &p.edits); }
+            2 => {
+                let stem = p.source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let suffix = p.source.extension().map(|s| format!(".{}", s.to_string_lossy())).unwrap_or_default();
+                let copy = p.source.with_file_name(format!("{stem}.alicat{suffix}"));
+                let _ = self.write_pending_to(&p.source.clone(), &copy, &p.edits);
+            }
+            _ => { self.state.push_log("INFO", "链接同步已取消，表格里的修改仍保留在本次会话。".to_string()); }
+        }
+    }
+
+    fn paint_formula_prompt(&mut self, ui: &Ui, window: Rect) {
+        let Some(prompt) = self.formula_prompt.clone() else { return };
+        let _ = ui.interact(window, ui.id().with("formula_scrim"), Sense::click());
+        let p = ui.painter_at(window);
+        p.rect_filled(window, CornerRadius::ZERO, Color32::from_black_alpha(80));
+        let card = Rect::from_center_size(window.center(), vec2(470.0_f32.min(window.width() - 24.0), 250.0_f32.min(window.height() - 24.0)));
+        widgets::rounded(&p, card, 12, SURFACE, Some(LINE));
+        widgets::icon(&p, Rect::from_min_size(pos2(card.left() + 20.0, card.top() + 18.0), vec2(18.0, 18.0)), Icon::Warning, Color32::from_rgb(0xB5, 0x47, 0x08), 1.6);
+        widgets::text(&p, pos2(card.left() + 46.0, card.top() + 27.0), Align2::LEFT_CENTER, "该列是公式", theme::semibold(14.5), INK);
+        let body = theme::regular(12.5);
+        let preview: Vec<String> = prompt.cells.iter().take(6).cloned().collect();
+        let lines = format!("这次要写入的 {} 个单元格是公式：\n\n{}\n\n写回原文件后，公式结果要等 Excel 重新计算才可见。", prompt.cells.len(), preview.join("、"));
+        let mut ty = card.top() + 54.0;
+        for line in lines.split('\n') {
+            if line.is_empty() { ty += 10.0; continue; }
+            let shown = widgets::elide(ui, line, &body, card.width() - 44.0);
+            widgets::text(&p, pos2(card.left() + 22.0, ty), Align2::LEFT_TOP, &shown, body.clone(), MUTED_TEXT);
+            ty += 20.0;
+        }
+        let labels = [("取消", 0u8), ("写入副本", 2u8), ("写入原文件", 1u8)];
+        let mut bx = card.right() - 22.0;
+        let by = card.bottom() - 20.0 - 32.0;
+        let mut clicked: Option<u8> = None;
+        for (label, choice) in labels.iter().rev() {
+            let f = theme::medium(12.5);
+            let tw = widgets::text_width(ui, label, &f);
+            let w = tw + 28.0;
+            let r = Rect::from_min_size(pos2(bx - w, by), vec2(w, 32.0));
+            let resp = ui.interact(r, ui.id().with(("formula_btn", *choice)), Sense::click());
+            let (fill, border, ink) = match *choice {
+                2 => (ACCENT, ACCENT, Color32::WHITE),
+                1 => (SURFACE, Color32::from_rgb(0xF1, 0xC4, 0xC1), ERROR),
+                _ => (SURFACE, INPUT_LINE, MUTED_TEXT),
+            };
+            let fill = if resp.hovered() && *choice == 2 { Color32::from_rgb(0x25, 0x5F, 0xE6) } else { fill };
+            widgets::rounded(&p, r, 8, fill, Some(border));
+            widgets::text(&p, r.center(), Align2::CENTER_CENTER, label, f, ink);
+            if resp.clicked() { clicked = Some(*choice); }
+            bx -= w + 8.0;
+        }
+        if clicked.is_none() {
+            if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) { clicked = Some(0); }
+            else if ui.ctx().input(|i| i.key_pressed(egui::Key::Enter)) { clicked = Some(2); }
+        }
+        if let Some(c) = clicked { self.answer_formula_prompt(c); }
+    }
+
     fn paint_workbook(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
         let p = ui.painter_at(rect);
         widgets::rounded(&p, rect, 14, SURFACE, Some(LINE));
@@ -1094,12 +1305,19 @@ impl MainView {
             let r = Rect::from_min_size(pos2(ix + i as f32 * 25.0, cy - 8.0), vec2(16.0, 16.0));
             let resp = ui.interact(r.expand(4.0), ui.id().with(("wbic", i)), Sense::click());
             if resp.hovered() { widgets::rounded(&p, r.expand(5.0), 6, MUTED_BG, None); }
-            widgets::icon(&p, r, *ic, if i == 3 { MUTED_TEXT } else { MUTED_TEXT }, 1.5);
+            let linked = self.state.source_linked;
+            let icon_color = if i == 1 { if linked { Color32::from_rgb(0x17, 0x5C, 0xD3) } else { Color32::from_rgb(0x47, 0x54, 0x67) } } else { MUTED_TEXT };
+            widgets::icon(&p, r, *ic, icon_color, 1.5);
             if i == 0 {
                 // Python column_btn (eye, tooltip 显示列) -> _reopen_import_preview
                 let resp = resp.on_hover_text("显示列");
                 if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
                 if resp.clicked() { actions.push(Action::ShowColumns); }
+            } else if i == 1 {
+                // Python linkButton (link, tooltip 链接 Excel / 已链接 Excel, checkable) -> toggle_source_link
+                let resp = resp.on_hover_text(if linked { "已链接 Excel" } else { "链接 Excel" });
+                if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                if resp.clicked() { actions.push(Action::ToggleSourceLink); }
             } else if i == 2 {
                 // Python locate_btn (target, tooltip 定位当前工况) -> _locate_current
                 let resp = resp.on_hover_text("定位当前工况");
@@ -1210,8 +1428,8 @@ impl MainView {
             for (i, (label, letter)) in cols.iter().enumerate() {
                 let x0 = col_x(i); let x1 = x0 + widths[i];
                 if x1 < rows_rect.left() + gutter || x0 > rows_rect.right() - 4.0 { continue; }
+                let mut cell_letter = String::new();
                 let value: String = if i == 0 { cond.sheet.clone() } else {
-                    // find the same column label in this row's sheet
                     let mut src = None;
                     if cond.sheet == sheet { src = Some(letter.clone()); }
                     else {
@@ -1219,12 +1437,71 @@ impl MainView {
                             if lab == label { if let Some((s, l)) = key.split_once('!') { if s == cond.sheet { src = Some(l.to_string()); break; } } }
                         }
                     }
+                    cell_letter = src.clone().unwrap_or_default().to_uppercase();
                     match src.and_then(|l| cond.source_values.get(&l)) { Some(v) => fmt_value(v), None => String::new() }
                 };
-                if value.is_empty() { continue; }
                 let clip = Rect::from_min_max(pos2(x0.max(rows_rect.left() + gutter), y), pos2(x1.min(rows_rect.right()), y + row_h));
                 let cp = ui.painter_at(clip);
-                widgets::text(&cp, pos2((x0 + x1) / 2.0, gy), Align2::CENTER_CENTER, &value, rf.clone(), INK);
+                // main_window._style_source_cell: abnormal cells get the red tint (#FECDCA / #912018);
+                // edited-but-clean cells show amber ink (#B54708).
+                let mut ink = INK;
+                if !cell_letter.is_empty() {
+                    let edited = self.state.edited_cells.contains(&(cond.sheet.clone(), cond.source_row, cell_letter.clone()));
+                    let anomalies = self.state.cell_anomalies(cond, &cell_letter);
+                    if !anomalies.is_empty() {
+                        cp.rect_filled(clip, CornerRadius::ZERO, Color32::from_rgb(0xFE, 0xCD, 0xCA));
+                        ink = Color32::from_rgb(0x91, 0x20, 0x18);
+                    } else if edited {
+                        ink = Color32::from_rgb(0xB5, 0x47, 0x08);
+                    }
+                }
+                if value.is_empty() { continue; }
+                widgets::text(&cp, pos2((x0 + x1) / 2.0, gy), Align2::CENTER_CENTER, &value, rf.clone(), ink);
+            }
+        }
+        // double-click on a source cell opens the inline editor (QTableWidget DoubleClicked; only
+        // source columns — the Sheet column and spacer have no letter).
+        if scroll_area_resp.double_clicked() && self.cell_edit.is_none() && self.formula_prompt.is_none() {
+            if let Some(pos) = ui.ctx().pointer_interact_pos() {
+                if pos.y >= rows_top && pos.y <= rows_bottom && pos.x >= rows_rect.left() + gutter && pos.x <= rows_rect.right() - 4.0 {
+                    let row_idx = ((pos.y - rows_top + self.scroll_table_y) / row_h) as usize;
+                    if row_idx < conditions.len() {
+                        let mut hit_letter: Option<String> = None;
+                        for (i, (_label, letter)) in cols.iter().enumerate() {
+                            if letter.is_empty() { continue; }
+                            let x0 = col_x(i); let x1 = x0 + widths[i];
+                            if pos.x >= x0 && pos.x < x1 { hit_letter = Some(letter.clone()); break; }
+                        }
+                        if let Some(letter) = hit_letter { self.begin_cell_edit(row_idx, &letter); }
+                    }
+                }
+            }
+        }
+        // inline editor overlay: Enter / focus-out commits, Esc cancels
+        if let Some(mut ed) = self.cell_edit.take() {
+            let y = rows_top + ed.index as f32 * row_h - self.scroll_table_y;
+            let col_hit = cols.iter().enumerate().find(|(_, (_l, letter))| letter.eq_ignore_ascii_case(&ed.letter)).map(|(i, _)| i);
+            let visible = y + row_h > rows_top && y < rows_bottom;
+            let mut finished: Option<(bool, CellEditor)> = None;
+            if let (Some(ci), true) = (col_hit, visible) {
+                let x0 = col_x(ci); let x1 = x0 + widths[ci];
+                let cell_rect = Rect::from_min_max(pos2(x0.max(rows_rect.left() + gutter) + 1.0, y + 1.0), pos2(x1.min(rows_rect.right()) - 1.0, y + row_h - 1.0));
+                if cell_rect.width() > 12.0 {
+                    let ep = ui.painter_at(rows_rect);
+                    ep.rect_filled(cell_rect, CornerRadius::same(4), SURFACE);
+                    ep.rect_stroke(cell_rect, CornerRadius::same(4), Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
+                    let inner = cell_rect.shrink2(vec2(4.0, 2.0));
+                    let resp = ui.put(inner, egui::TextEdit::singleline(&mut ed.buffer).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).font(theme::regular(12.5)).text_color(INK).margin(egui::Margin::same(0)));
+                    if ed.just_opened { resp.request_focus(); ed.just_opened = false; }
+                    let (esc, enter) = ui.ctx().input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter)));
+                    if esc { finished = Some((false, ed)); }
+                    else if enter && resp.has_focus() { finished = Some((true, ed)); }
+                    else if resp.lost_focus() { finished = Some((true, ed)); }
+                    else { self.cell_edit = Some(ed); }
+                } else { self.cell_edit = Some(ed); }
+            } else { self.cell_edit = Some(ed); }
+            if let Some((commit, ed)) = finished {
+                if commit { self.commit_cell_text(ed); }
             }
         }
         // horizontal scrollbar
@@ -2160,5 +2437,175 @@ fn dashed_round_rect(p: &egui::Painter, rect: Rect, radius: f32, stroke: Stroke)
             t += step; acc += step;
             if acc >= period - 0.0001 { on = !on; acc = 0.0; }
         }
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+    use alicat_core::config::default_config;
+
+    fn setup(tag: &str) -> (std::path::PathBuf, MainView, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("alicat-link-{tag}-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../data/实验工况表.xlsx");
+        let copy = dir.join("实验工况表.xlsx");
+        std::fs::copy(&src, &copy).unwrap();
+        let mut cfg = default_config();
+        for (m, col) in cfg.excel.mappings.iter_mut().zip(["H", "I", "J", "K"]) { m.column = col.to_string(); }
+        let mut state = UiState::new(cfg, "config.json".into(), false, false);
+        state.set_session_base(dir.join("logs"));
+        assert!(state.load_workbook(copy.to_str().unwrap()));
+        (dir, MainView::new(state), copy)
+    }
+
+    fn log_has(view: &MainView, needle: &str) -> bool { view.state.logs.iter().any(|l| l.text.contains(needle)) }
+
+    #[test]
+    fn unlinked_edit_updates_the_table_row_and_queues_the_pending_write() {
+        let (dir, mut view, copy) = setup("unlinked");
+        let before_bytes = std::fs::read(&copy).unwrap();
+        let cond0 = view.state.conditions()[0].clone();
+        let old_target = cond0.targets.get("ch4_main").copied().unwrap();
+        assert_ne!(old_target, 123.25);
+        view.begin_cell_edit(0, "h");
+        let ed = view.cell_edit.clone().expect("editor opened");
+        assert_eq!(ed.letter, "H");
+        assert_eq!(ed.sheet, cond0.sheet);
+        assert_eq!(ed.source_row, cond0.source_row);
+        assert!(!ed.buffer.is_empty(), "editor starts with the displayed cell text: {}", ed.buffer);
+        // source column with no letter (Sheet) does not open an editor
+        view.cell_edit = None; view.begin_cell_edit(0, ""); assert!(view.cell_edit.is_none());
+        view.begin_cell_edit(0, "H");
+        view.cell_edit.as_mut().unwrap().buffer = "123.25".into();
+        view.commit_cell_edit();
+        assert!(view.cell_edit.is_none());
+        let key = (cond0.sheet.clone(), cond0.source_row, "H".to_string());
+        assert_eq!(view.state.pending_edits.get(&key), Some(&Some("123.25".to_string())));
+        assert!(view.state.edited_cells.contains(&key));
+        let after = &view.state.conditions()[0];
+        assert!(cond0.source_row == after.source_row);
+        assert!((after.targets.get("ch4_main").copied().unwrap() - 123.25).abs() < 1e-9);
+        assert_eq!(after.source_values.get("H"), Some(&serde_json::Value::String("123.25".into())));
+        assert!(after.errors.is_empty(), "{:?}", after.errors);
+        assert!(log_has(&view, &format!("编辑 {} 第 {} 行 H 列；数值已通过检查。未链接源 Excel，修改仅本次会话生效。", cond0.sheet, cond0.source_row)), "logs: {:?}", view.state.logs.iter().map(|l| &l.text).collect::<Vec<_>>());
+        assert!(!view.state.source_linked);
+        assert_eq!(std::fs::read(&copy).unwrap(), before_bytes, "unlinked edits never touch the workbook");
+        // an invalid value is flagged: red cell + no target + log counts the anomalies
+        view.begin_cell_edit(0, "H");
+        view.cell_edit.as_mut().unwrap().buffer = "abc".into();
+        view.commit_cell_edit();
+        let after = &view.state.conditions()[0];
+        assert!(!after.targets.contains_key("ch4_main"));
+        let anomalies = view.state.cell_anomalies(after, "H");
+        assert_eq!(anomalies.len(), 1, "{anomalies:?}");
+        assert!(anomalies[0].contains("非数字"), "{anomalies:?}");
+        assert!(log_has(&view, "；仍有 1 项异常。未链接源 Excel"), "{:?}", view.state.logs.last().map(|l| &l.text));
+        // and a blank (empty editor text) is a pending None
+        view.begin_cell_edit(0, "H");
+        view.cell_edit.as_mut().unwrap().buffer = "   ".into();
+        view.commit_cell_edit();
+        assert_eq!(view.state.pending_edits.get(&key), Some(&None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn linked_edit_writes_back_to_the_source_with_a_backup() {
+        let (dir, mut view, copy) = setup("linked");
+        let original = std::fs::read(&copy).unwrap();
+        let cond0 = view.state.conditions()[0].clone();
+        assert!(!view.state.source_linked);
+        view.toggle_source_link();
+        assert!(view.state.source_linked);
+        assert!(log_has(&view, &format!("已链接源 Excel：{}；双向实时同步开启。", copy.to_string_lossy())), "{:?}", view.state.logs.last().map(|l| &l.text));
+        view.begin_cell_edit(0, "H");
+        view.cell_edit.as_mut().unwrap().buffer = "123.25".into();
+        view.commit_cell_edit();
+        assert!(view.state.pending_edits.is_empty(), "flushed to the workbook");
+        let logs: Vec<String> = view.state.logs.iter().map(|l| l.text.clone()).collect();
+        let sync = logs.iter().rev().find(|t| t.starts_with("链接同步：表 → ")).cloned().expect("sync log line");
+        assert!(sync.contains(&format!("实验工况表.xlsx，1 处修改（{} R{} H: ", cond0.sheet, cond0.source_row)), "{sync}");
+        assert!(sync.ends_with("-> 123.25）") || sync.contains("-> 123.25）；"), "{sync}");
+        assert!(sync.contains("；写入前已备份 实验工况表."), "{sync}");
+        assert!(log_has(&view, "已同步到源 Excel。"));
+        // the workbook on disk carries the new value and still loads as the same condition table
+        let backups: Vec<_> = std::fs::read_dir(view.excel_backup_dir()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(backups.len(), 1, "{backups:?}");
+        let backup_path = view.excel_backup_dir().join(&backups[0]);
+        assert_eq!(std::fs::read(&backup_path).unwrap(), original, "the backup is the untouched workbook");
+        assert_ne!(std::fs::read(&copy).unwrap(), original, "the source workbook was rewritten");
+        let mut cfg2 = alicat_core::config::default_config();
+        for (m, col) in cfg2.excel.mappings.iter_mut().zip(["H", "I", "J", "K"]) { m.column = col.to_string(); }
+        let data = alicat_core::excel::load_workbook_data(&cfg2.excel, Some(copy.to_str().unwrap()), &cfg2.devices).unwrap();
+        assert_eq!(data.conditions.len(), 318);
+        assert!((data.conditions[0].targets.get("ch4_main").copied().unwrap() - 123.25).abs() < 1e-9);
+        assert_eq!(data.conditions[1].targets, view.state.conditions()[1].targets);
+        // toggling off stops syncing: the next edit stays pending and the file is untouched
+        view.toggle_source_link();
+        assert!(!view.state.source_linked);
+        assert!(log_has(&view, "已取消源 Excel 链接；双向同步停止。"));
+        let before = std::fs::read(&copy).unwrap();
+        view.begin_cell_edit(0, "H");
+        view.cell_edit.as_mut().unwrap().buffer = "55".into();
+        view.commit_cell_edit();
+        assert_eq!(view.state.pending_edits.len(), 1);
+        assert_eq!(std::fs::read(&copy).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn locked_source_skips_sync_until_the_lock_is_gone() {
+        let (dir, mut view, copy) = setup("locked");
+        let cond0 = view.state.conditions()[0].clone();
+        view.toggle_source_link();
+        let lock = dir.join("~$实验工况表.xlsx");
+        std::fs::write(&lock, b"excel lock").unwrap();
+        let before = std::fs::read(&copy).unwrap();
+        view.begin_cell_edit(0, "H");
+        view.cell_edit.as_mut().unwrap().buffer = "88.5".into();
+        view.commit_cell_edit();
+        assert!(log_has(&view, "链接同步已跳过：文件正被 Excel 打开。请先保存并关闭该文件。"), "{:?}", view.state.logs.iter().map(|l| &l.text).collect::<Vec<_>>());
+        assert_eq!(view.state.status_detail, "源 Excel 正被占用，未写入");
+        assert_eq!(view.state.pending_edits.len(), 1, "the edit stays queued");
+        assert_eq!(std::fs::read(&copy).unwrap(), before, "the workbook is not touched while locked");
+        std::fs::remove_file(&lock).unwrap();
+        assert!(view.sync_pending_to_source());
+        assert!(view.state.pending_edits.is_empty());
+        let mut cfg2 = alicat_core::config::default_config();
+        for (m, col) in cfg2.excel.mappings.iter_mut().zip(["H", "I", "J", "K"]) { m.column = col.to_string(); }
+        let data = alicat_core::excel::load_workbook_data(&cfg2.excel, Some(copy.to_str().unwrap()), &cfg2.devices).unwrap();
+        assert!((data.conditions[0].targets.get("ch4_main").copied().unwrap() - 88.5).abs() < 1e-9, "row {} H", cond0.source_row);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn formula_prompt_cancel_keeps_pending_and_copy_writes_the_alternative_file() {
+        let (dir, mut view, copy) = setup("formula");
+        let cond0 = view.state.conditions()[0].clone();
+        let key = (cond0.sheet.clone(), cond0.source_row, "H".to_string());
+        let edit = alicat_core::excel_write::CellEdit::new(&cond0.sheet, cond0.source_row, "H", "77.5");
+        let original = std::fs::read(&copy).unwrap();
+        // cancel: pending edits stay, workbook untouched
+        view.state.pending_edits.insert(key.clone(), Some("77.5".into()));
+        view.formula_prompt = Some(FormulaPrompt { cells: vec![format!("{} H{}", cond0.sheet, cond0.source_row)], edits: vec![edit.clone()], source: copy.clone() });
+        view.answer_formula_prompt(0);
+        assert!(view.formula_prompt.is_none());
+        assert_eq!(view.state.pending_edits.len(), 1);
+        assert!(log_has(&view, "链接同步已取消，表格里的修改仍保留在本次会话。"));
+        assert_eq!(std::fs::read(&copy).unwrap(), original);
+        // copy: writes <stem>.alicat.xlsx, leaves the original alone, clears pending
+        view.formula_prompt = Some(FormulaPrompt { cells: vec![format!("{} H{}", cond0.sheet, cond0.source_row)], edits: vec![edit.clone()], source: copy.clone() });
+        view.answer_formula_prompt(2);
+        let copy_file = dir.join("实验工况表.alicat.xlsx");
+        assert!(copy_file.exists(), "copy workbook written");
+        assert_eq!(std::fs::read(&copy).unwrap(), original, "original untouched when writing the copy");
+        assert!(view.state.pending_edits.is_empty());
+        assert!(log_has(&view, "；写入前已备份 实验工况表."), "{:?}", view.state.logs.iter().map(|l| &l.text).collect::<Vec<_>>());
+        let wb = alicat_core::excel::open_workbook(&copy_file).unwrap();
+        let sheet = wb.sheet(&cond0.sheet).unwrap();
+        let col = alicat_core::excel::column_index("H").unwrap();
+        assert_eq!(sheet.raw(cond0.source_row as usize, col), serde_json::json!(77.5));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

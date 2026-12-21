@@ -361,7 +361,20 @@ pub struct UiState {
     /// The complete workbook of the last load (all conditions, unfiltered): _apply_sheet_columns
     /// re-filters from this list when the column choice changes, like Python's self.workbook.
     pub workbook_full: Option<alicat_core::model::WorkbookData>,
-    /// Running hold window (保温) with its steady-state summary recorder, if any.
+    // ---- link source Excel (main_window._source_linked / _pending_edits / _edited_cells) ----
+    pub source_linked: bool,
+    /// Edited source cells: (sheet, source_row, LETTER).
+    pub edited_cells: std::collections::BTreeSet<(String, i64, String)>,
+    /// Table edits waiting to be written to the source workbook; None = blank cell.
+    pub pending_edits: std::collections::BTreeMap<(String, i64, String), Option<String>>,
+    /// _source_sync_guard: ignore watcher echoes until this instant.
+    pub source_sync_guard_until: Option<Instant>,
+    /// mtime of the last write we made to the source (echo detection).
+    pub source_expected_mtime: Option<std::time::SystemTime>,
+    /// Pending coalesced reload of an externally saved source workbook (400 ms timer).
+    pub source_reload_at: Option<Instant>,
+    /// main_window._status_detail text (e.g. 源 Excel 正被占用，未写入).
+    pub status_detail: String,    /// Running hold window (保温) with its steady-state summary recorder, if any.
     pub dwell: Option<DwellState>,
     pub auto_step: bool,
     pub demo_latency_s: f64,
@@ -435,7 +448,7 @@ impl UiState {
             card_settle: std::collections::BTreeMap::new(), card_recent: std::collections::BTreeMap::new(), card_sig: std::collections::BTreeMap::new(), recent_actuals: std::collections::BTreeMap::new(),
             supply_monitor: alicat_core::supply::SupplyMonitor::new(4.0, 3.0), supply_warnings: std::collections::BTreeMap::new(), supply_log_seen: std::collections::BTreeMap::new(),
             poll_ms: 0.0, started: Instant::now(),
-            connected_at: None, action_note: String::new(), last_apply: None, condition_applied_at: None, sheet_visible_columns: None, table_columns_key: String::new(), workbook_full: None, dwell: None, auto_step: false, demo_latency_s: 0.012,
+            connected_at: None, action_note: String::new(), last_apply: None, condition_applied_at: None, sheet_visible_columns: None, table_columns_key: String::new(), workbook_full: None, dwell: None, auto_step: false, source_linked: false, edited_cells: std::collections::BTreeSet::new(), pending_edits: std::collections::BTreeMap::new(), source_sync_guard_until: None, source_expected_mtime: None, source_reload_at: None, status_detail: String::new(), demo_latency_s: 0.012,
             view_mode,
             bridge: None, bridge_queue: None, control_zero_at: Vec::new(),
         }
@@ -1245,6 +1258,58 @@ impl UiState {
     pub fn selected(&self) -> Option<&Condition> {
         let w = self.workbook.as_ref()?;
         self.selected_condition.and_then(|i| w.conditions.get(i))
+    }
+
+    /// main_window._mappings_for_letter: mappings whose column letter equals `letter` (case-insensitive).
+    pub fn mappings_for_letter(&self, letter: &str) -> Vec<&alicat_core::model::MappingConfig> {
+        let upper = letter.trim().to_uppercase();
+        self.cfg.excel.mappings.iter().filter(|m| !m.column.trim().is_empty() && m.column.trim().to_uppercase() == upper).collect()
+    }
+
+    /// main_window._cell_anomalies: problems of one source cell for the devices mapped to its column.
+    pub fn cell_anomalies(&self, cond: &Condition, letter: &str) -> Vec<String> {
+        let mut messages: Vec<String> = Vec::new();
+        let raw = cond.source_values.get(letter).cloned().unwrap_or(serde_json::Value::Null);
+        let (number, status) = alicat_core::excel::parse_number(&raw);
+        for mapping in self.mappings_for_letter(letter) {
+            let label = self.cfg.devices.iter().find(|d| d.id == mapping.device_id).map(|d| d.label.clone()).unwrap_or_else(|| mapping.device_id.clone());
+            if status == "invalid" {
+                let shown = match &raw { serde_json::Value::String(s) => format!("'{s}'"), other => other.to_string() };
+                messages.push(format!("{label}: 非数字 {shown}"));
+                continue;
+            }
+            if status == "blank" { messages.push(format!("{label}: 空值")); continue; }
+            let target = number.unwrap_or(0.0) * mapping.scale + mapping.offset;
+            if !target.is_finite() { messages.push(format!("{label}: 目标值不是有限数字")); continue; }
+            if target < 0.0 { messages.push(format!("{label}: 目标 {} < 0", Self::fmt_g(target))); }
+            let device = self.cfg.devices.iter().find(|d| d.id == mapping.device_id);
+            if let Some(device) = device {
+                let limit = if device.full_scale > 0.0 { device.full_scale.min(device.max_setpoint) } else { device.max_setpoint };
+                if limit > 0.0 && target.abs() > limit + 1e-9 {
+                    messages.push(format!("{label}: 目标 {} 超出 {} {}", Self::fmt_g(target), Self::fmt_g(limit), device.unit));
+                }
+            }
+        }
+        messages
+    }
+
+    /// Python format(x, "g"): 6 significant digits, plain decimal when moderate.
+    fn fmt_g(x: f64) -> String {
+        if !x.is_finite() { return format!("{x}"); }
+        if x == 0.0 { return "0".to_string(); }
+        let mag = x.abs().log10().floor() as i32;
+        if (-4..6).contains(&mag) {
+            let digits = (5 - mag).max(0) as usize;
+            let s = format!("{:.*}", digits, x);
+            let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+            s
+        } else {
+            let s = format!("{:.*e}", 5, x);
+            let (mant, exp) = s.split_once('e').unwrap_or((&s, "0"));
+            let mant = mant.trim_end_matches('0').trim_end_matches('.');
+            let e: i32 = exp.parse().unwrap_or(0);
+            format!("{mant}e{:+03}", e)
+        }
     }
 
     pub fn condition_index_for_device(&self, device_id: &str) -> usize {

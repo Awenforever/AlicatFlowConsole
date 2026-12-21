@@ -596,3 +596,69 @@ pub fn retarget_conditions(conditions: &mut [Condition], mappings: &[MappingConf
         cond.targets = targets;
     }
 }
+
+/// main_window._revalidate_device_mapping: after one table cell was edited, recompute this
+/// device's raw value / target / errors / warnings across every condition. Errors and warnings
+/// owned by the device (prefix "<device_id> ") are cleared first, then regenerated from the
+/// current source_values[letter]; blank policy ("zero" / "hold") and limits are applied per row.
+pub fn revalidate_device_mapping(conditions: &mut [Condition], devices: &[DeviceConfig], mapping: &MappingConfig) {
+    let device_id = mapping.device_id.as_str();
+    let Some(device) = devices.iter().find(|d| d.id == device_id) else { return };
+    let letter = mapping.column.trim().to_uppercase();
+    if letter.is_empty() { return; }
+    let prefix = format!("{device_id} ");
+    let mut previous: BTreeMap<String, f64> = BTreeMap::new();
+    for cond in conditions.iter_mut() {
+        cond.errors.retain(|e| !e.starts_with(&prefix));
+        cond.warnings.retain(|w| !w.starts_with(&prefix));
+        let raw_value = cond.source_values.get(&letter).cloned().unwrap_or(Value::Null);
+        let (mut number, status) = parse_number(&raw_value);
+        cond.raw.insert(device_id.to_string(), number);
+        if status == "invalid" {
+            let shown = match &raw_value { Value::String(s) => format!("'{s}'"), other => other.to_string() };
+            cond.errors.push(format!("{device_id} 的 Excel 值不是有效数字：{shown}。"));
+            cond.targets.remove(device_id);
+            previous.remove(&cond.sheet);
+            continue;
+        }
+        if status == "blank" {
+            if mapping.blank == "zero" {
+                number = Some(0.0);
+                cond.warnings.push(format!("{device_id} 空值，按空值策略填 0。"));
+            } else if mapping.blank == "hold" && previous.contains_key(&cond.sheet) {
+                number = previous.get(&cond.sheet).copied();
+                let shown = number.unwrap_or(0.0);
+                cond.warnings.push(format!("{device_id} 空值，沿用上一工况 {shown:.4}。"));
+            } else {
+                let msg = if mapping.blank == "hold" { format!("{device_id} 空值且没有可沿用的上一工况。") } else { format!("{device_id} 的 Excel 单元格为空。") };
+                cond.errors.push(msg);
+                cond.targets.remove(device_id);
+                previous.remove(&cond.sheet);
+                continue;
+            }
+        }
+        let base = number.unwrap_or(0.0);
+        let target = base * mapping.scale + mapping.offset;
+        if !target.is_finite() {
+            cond.errors.push(format!("{device_id} 目标值不是有限数字。"));
+            cond.targets.remove(device_id);
+            previous.remove(&cond.sheet);
+            continue;
+        }
+        let limit = if device.full_scale > 0.0 { device.full_scale.min(device.max_setpoint) } else { device.max_setpoint };
+        if target < 0.0 {
+            cond.errors.push(format!("{device_id} 目标 {} < 0。", number_text(target)));
+        }
+        if limit > 0.0 && target.abs() > limit + 1e-9 {
+            cond.errors.push(format!("{device_id} 目标 {} 超出允许上限 {}。", number_text(target), number_text(limit)));
+        }
+        if cond.errors.iter().any(|e| e.starts_with(&prefix)) {
+            cond.targets.remove(device_id);
+            previous.remove(&cond.sheet);
+        } else {
+            cond.targets.insert(device_id.to_string(), target);
+            previous.insert(cond.sheet.clone(), target);
+        }
+    }
+}
+
