@@ -3360,3 +3360,140 @@ fn gas_button_hover_opens_the_menu_and_picking_writes_the_gas_like_python() {
     assert!(h1.state().gas_menu.is_none(), "Esc closes the popup");
     assert_eq!(h1.state().state.logs.len(), logs_open, "Esc writes nothing");
 }
+
+#[test]
+fn gas_menu_keyboard_navigation_moves_highlight_and_enter_picks_like_python() {
+    // Qt QMenu keyboard behaviour ported to the gas popup: Up/Down move the highlight (wrapping),
+    // Home/End jump to the ends, typing a letter jumps to the next gas starting with it, Enter/Space
+    // picks the highlighted gas, Esc closes without writing. The first frame highlights the current gas.
+    use egui_kittest::Harness;
+    use crate::ui::state::ViewMode;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let mk_state = |read_only: bool, connect: bool| -> UiState {
+        let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), read_only, connect);
+        if connect { state.poll_now(); }
+        state.freeze_poll = true;
+        state.view_mode = ViewMode::List;
+        state
+    };
+    let build = |state: UiState| -> Harness<MainView> {
+        let mut v = MainView::new(state);
+        v.card_rings.set_instant(true);
+        let mut harness: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+            .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+        harness.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+        harness.step(); harness.step();
+        harness
+    };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+        h.step(); h.step();
+    };
+    let text = |h: &mut Harness<MainView>, s: &str| {
+        h.event(egui::Event::Text(s.to_string()));
+        h.step(); h.step();
+    };
+    let gases = alicat_core::gases::gas_names();
+    let idx = |g: &str| gases.iter().position(|n| n == g).unwrap_or_else(|| panic!("{g} in catalogue"));
+    let n = gases.len();
+    let ch4 = idx("CH4");
+    assert!(n >= 20);
+    let mut h1 = build(mk_state(false, true));
+    let gas_btn = h1.state().last_gas_rects.iter().find(|(id, _)| id == "ch4_main").map(|(_, r)| *r).expect("gas button rect");
+    let centre = gas_btn.center();
+    // open the menu with a real pointer click
+    h1.event(egui::Event::PointerMoved(centre)); h1.step(); h1.step();
+    h1.event(egui::Event::PointerButton { pos: centre, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
+    h1.event(egui::Event::PointerButton { pos: centre, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    assert!(h1.state().gas_menu.is_some(), "menu open");
+    // first frame: the highlight sits on the current gas (CH4)
+    assert_eq!(h1.state().gas_menu.as_ref().and_then(|m| m.active), Some(ch4), "current gas highlighted on open");
+    // Down moves to the next gas; the row is painted with the #EFF4FF fill / #1D4ED8 text even though the pointer is on the button
+    key(&mut h1, egui::Key::ArrowDown);
+    assert_eq!(h1.state().gas_menu.as_ref().and_then(|m| m.active), Some(ch4 + 1), "ArrowDown moves the highlight");
+    let rect = h1.state().last_gas_menu_rect.expect("popup rect");
+    let img = h1.render().expect("wgpu render keyboard highlight");
+    let count_in = |r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut k = 0usize;
+        for y in r.top().floor() as u32..=r.bottom().ceil() as u32 { for x in r.left().floor() as u32..=r.right().ceil() as u32 {
+            if x < img.width() && y < img.height() { let p = img.get_pixel(x, y); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { k += 1; } }
+        } }
+        k
+    };
+    let row_of = |i: usize, scroll: f32| -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(rect.left() + 6.0, rect.top() + 6.0 + i as f32 * 30.0 - scroll), egui::vec2(rect.width() - 12.0, 30.0))
+    };
+    let a1 = row_of(ch4 + 1, 0.0);
+    assert!(count_in(a1, [0xEF, 0xF4, 0xFF]) > a1.width() as usize * 12, "keyboard-highlighted row shows the #EFF4FF fill");
+    let ink_n = count_in(a1, [0x1D, 0x4E, 0xD8]);
+    img.save(out_dir().join("gas_menu_keyboard_highlight.png")).expect("save png");
+    assert!(ink_n > 2, "keyboard-highlighted row text is #1D4ED8 ({ink_n} px)");
+    let cur_row = row_of(ch4, 0.0);
+    assert_eq!(count_in(cur_row.shrink(1.0), [0xEF, 0xF4, 0xFF]), 0, "the previous row is no longer highlighted");
+    // Up wraps back to the current gas and then one before it; Down/Up are symmetric
+    key(&mut h1, egui::Key::ArrowUp);
+    assert_eq!(h1.state().gas_menu.as_ref().and_then(|m| m.active), Some(ch4));
+    key(&mut h1, egui::Key::ArrowUp);
+    assert_eq!(h1.state().gas_menu.as_ref().and_then(|m| m.active), Some(ch4 - 1));
+    key(&mut h1, egui::Key::Home);
+    assert_eq!(h1.state().gas_menu.as_ref().and_then(|m| m.active), Some(0), "Home jumps to the first gas");
+    key(&mut h1, egui::Key::ArrowUp);
+    assert_eq!(h1.state().gas_menu.as_ref().and_then(|m| m.active), Some(n - 1), "ArrowUp from the first row wraps to the last");
+    let m = h1.state().gas_menu.clone().unwrap();
+    assert!(m.scroll > 0.0, "highlighting the last row scrolls the popup ({}), so it stays visible", m.scroll);
+    let img2 = h1.render().expect("wgpu render scrolled to end");
+    let last_row = egui::Rect::from_min_size(egui::pos2(rect.left() + 6.0, rect.bottom() - 6.0 - 30.0), egui::vec2(rect.width() - 12.0, 30.0));
+    let mut k = 0usize;
+    for y in last_row.top().floor() as u32..=last_row.bottom().ceil() as u32 { for x in last_row.left().floor() as u32..=last_row.right().ceil() as u32 {
+        if x < img2.width() && y < img2.height() { let p = img2.get_pixel(x, y); if p[0] == 0xEF && p[1] == 0xF4 && p[2] == 0xFF { k += 1; } }
+    } }
+    assert!(k > last_row.width() as usize * 12, "the last row is visible and highlighted after scrolling ({k} px)");
+    img2.save(out_dir().join("gas_menu_keyboard_end.png")).expect("save png");
+    key(&mut h1, egui::Key::End);
+    assert_eq!(h1.state().gas_menu.as_ref().and_then(|m| m.active), Some(n - 1), "End jumps to the last gas");
+    key(&mut h1, egui::Key::Home);
+    assert_eq!(h1.state().gas_menu.as_ref().and_then(|m| m.active), Some(0));
+    assert_eq!(h1.state().gas_menu.as_ref().map(|m| m.scroll), Some(0.0), "back at the top the popup scrolls up again");
+    // type-ahead: "N" from the first row jumps to the next gas starting with N; a second "N" to the one after it
+    let first_n = (1..n).find(|&i| gases[i].to_ascii_uppercase().starts_with('N')).expect("a gas starting with N");
+    text(&mut h1, "N");
+    assert_eq!(h1.state().gas_menu.as_ref().and_then(|m| m.active), Some(first_n), "typing N jumps to {}", gases[first_n]);
+    let second_n = ((first_n + 1)..n).chain(0..first_n).find(|&i| gases[i].to_ascii_uppercase().starts_with('N')).expect("a second gas starting with N");
+    text(&mut h1, "N");
+    assert_eq!(h1.state().gas_menu.as_ref().and_then(|m| m.active), Some(second_n), "typing N again jumps to {}", gases[second_n]);
+    // a non-alphanumeric character does not move the highlight
+    text(&mut h1, "!");
+    assert_eq!(h1.state().gas_menu.as_ref().and_then(|m| m.active), Some(second_n), "punctuation is ignored");
+    // Enter commits the highlighted gas to the engine (demo simulator refuses the write by design)
+    let logs_before = h1.state().state.logs.len();
+    key(&mut h1, egui::Key::Enter);
+    assert!(h1.state().gas_menu.is_none(), "Enter closes the popup");
+    let last = h1.state().state.logs.last().expect("log line").text.clone();
+    assert_eq!(h1.state().state.logs.len(), logs_before + 3, "Enter wrote once (EEPROM WARN + engine ERROR + UI WARN): {last}");
+    let tail3: Vec<(String, String)> = h1.state().state.logs.iter().rev().take(3).map(|l| (l.level.clone(), l.text.clone())).collect();
+    assert!(tail3.iter().any(|(lv, t)| lv == "WARN" && t.contains("EEPROM 写入 改气体")), "EEPROM wear note logged: {tail3:?}");
+    assert!(tail3.iter().any(|(lv, t)| lv == "ERROR" && t.contains("气体写入失败")), "engine ERROR logged: {tail3:?}");
+    assert!(last.contains("气体写入失败") && last.contains("模拟设备不支持远程改气体"), "{last}");
+    // Esc closes without writing; reopening starts the highlight on the current gas again
+    assert_eq!(h1.state().state.cfg.devices[0].gas, "CH4");
+    h1.event(egui::Event::PointerMoved(centre)); h1.step(); h1.step();
+    h1.event(egui::Event::PointerButton { pos: centre, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
+    h1.event(egui::Event::PointerButton { pos: centre, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    assert!(h1.state().gas_menu.is_some());
+    assert_eq!(h1.state().gas_menu.as_ref().and_then(|m| m.active), Some(ch4));
+    let logs_open = h1.state().state.logs.len();
+    key(&mut h1, egui::Key::ArrowDown);
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().gas_menu.is_none(), "Esc closes the popup");
+    assert_eq!(h1.state().state.logs.len(), logs_open, "Esc writes nothing");
+    // Space also commits the highlighted gas
+    h1.event(egui::Event::PointerMoved(centre)); h1.step(); h1.step();
+    h1.event(egui::Event::PointerButton { pos: centre, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
+    h1.event(egui::Event::PointerButton { pos: centre, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    key(&mut h1, egui::Key::ArrowDown);
+    let logs_before_space = h1.state().state.logs.len();
+    key(&mut h1, egui::Key::Space);
+    assert!(h1.state().gas_menu.is_none(), "Space closes the popup");
+    assert_eq!(h1.state().state.logs.len(), logs_before_space + 3, "Space committed the highlighted gas (EEPROM WARN + engine ERROR + UI WARN)");
+}

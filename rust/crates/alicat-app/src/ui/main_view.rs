@@ -79,6 +79,8 @@ pub struct FormulaPrompt {
 pub struct GasMenu {
     pub device_id: String,
     pub scroll: f32,
+    /// Keyboard-highlighted row (Qt QMenu activeAction); None until the first frame defaults to the current gas.
+    pub active: Option<usize>,
     /// The click that opened the popup lands in the same frame: ignore outside clicks on that frame.
     pub just_opened: bool,
 }
@@ -831,6 +833,8 @@ impl MainView {
         let full_h = names.len() as f32 * item_h + pad * 2.0;
         let max_h = ((screen.bottom() - btn.bottom() - 10.0).min(380.0)).max(120.0);
         let h = full_h.min(max_h);
+        let inner_h = (h - pad * 2.0).max(0.0);
+        let max_scroll = (full_h - h).max(0.0);
         let x = if btn.left() + w > screen.right() - 6.0 { screen.right() - 6.0 - w } else { btn.left() };
         let rect = Rect::from_min_size(pos2(x, btn.bottom() + 2.0), vec2(w, h));
         self.last_gas_menu_rect = Some(rect);
@@ -845,29 +849,76 @@ impl MainView {
         }
         let pop = ui.interact(rect, ui.id().with("gas_menu"), Sense::click());
         let hover_pos = ui.ctx().pointer_hover_pos().filter(|pos| rect.contains(*pos));
+        let inner = rect.shrink(pad);
+        let mut scroll = menu.scroll.clamp(0.0, max_scroll);
+        let n = names.len();
+        // Row under the pointer (if any); it takes the highlight like QMenu::item:selected.
+        let mut hover_idx: Option<usize> = None;
+        if let Some(pos) = hover_pos {
+            let row = ((pos.y - inner.top() + scroll) / item_h).floor();
+            if row >= 0.0 && (row as usize) < n { hover_idx = Some(row as usize); }
+        }
+        // Wheel over the popup scrolls the catalogue (clamped).
         if hover_pos.is_some() {
             let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
-            if dy != 0.0 {
-                let max_scroll = (full_h - h).max(0.0);
-                self.gas_menu.as_mut().map(|m| m.scroll = (m.scroll - dy).clamp(0.0, max_scroll));
+            if dy != 0.0 { scroll = (scroll - dy).clamp(0.0, max_scroll); }
+        }
+        // Keyboard (Qt QMenu): Up/Down move the highlight (wrapping), Home/End jump to the ends, Enter/Space
+        // (or a click) picks the highlighted gas, Esc closes, typing a letter jumps to the next gas that
+        // starts with it. The first frame highlights the current gas so Enter there is a harmless no-op.
+        let mut active: Option<usize> = hover_idx.or(menu.active).or_else(|| names.iter().position(|g| *g == current));
+        let mut moved = false;
+        let mut key_commit = false;
+        ui.input(|i| {
+            for ev in &i.events {
+                match ev {
+                    egui::Event::Key { key, pressed: true, .. } => match key {
+                        egui::Key::ArrowDown => { if n > 0 { active = Some(match active { Some(a) => (a + 1) % n, None => 0 }); moved = true; } }
+                        egui::Key::ArrowUp => { if n > 0 { active = Some(match active { Some(a) => (a + n - 1) % n, None => n - 1 }); moved = true; } }
+                        egui::Key::Home => { if n > 0 { active = Some(0); moved = true; } }
+                        egui::Key::End => { if n > 0 { active = Some(n - 1); moved = true; } }
+                        egui::Key::Enter | egui::Key::Space => { key_commit = true; }
+                        _ => {}
+                    },
+                    egui::Event::Text(t) => {
+                        let typed = t.trim();
+                        if let Some(ch) = typed.chars().next() {
+                            let up = ch.to_ascii_uppercase();
+                            if up.is_ascii_alphanumeric() {
+                                let start = active.map(|a| a + 1).unwrap_or(0);
+                                for step in 0..n {
+                                    let idx = (start + step) % n;
+                                    if names[idx].to_ascii_uppercase().starts_with(up) { active = Some(idx); moved = true; break; }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+        if moved {
+            if let Some(a) = active {
+                let top = a as f32 * item_h;
+                if top < scroll { scroll = top; }
+                if top + item_h > scroll + inner_h { scroll = top + item_h - inner_h; }
+                scroll = scroll.clamp(0.0, max_scroll);
             }
         }
-        let scroll = self.gas_menu.as_ref().map(|m| m.scroll).unwrap_or(0.0);
         let p = ui.painter_at(rect.expand(1.0));
         p.rect_filled(rect, CornerRadius::same(8), Color32::from_rgb(0xD0, 0xD5, 0xDD));
         p.rect_filled(rect.shrink(1.0), CornerRadius::same(7), Color32::WHITE);
-        let inner = rect.shrink(pad);
         let cp = ui.painter_at(inner);
         let mut clicked_idx: Option<usize> = None;
         let first = (scroll / item_h).floor().max(0.0) as usize;
-        let last = (((scroll + inner.height()) / item_h).ceil() as usize + 1).min(names.len());
+        let last = (((scroll + inner_h) / item_h).ceil() as usize + 1).min(n);
         let check_ink = Color32::from_rgb(0x1D, 0x4E, 0xD8);
         for (i, g) in names.iter().enumerate().take(last).skip(first) {
             let ir = Rect::from_min_size(pos2(inner.left(), inner.top() + i as f32 * item_h - scroll), vec2(inner.width(), item_h));
             if ir.bottom() < inner.top() - 1.0 || ir.top() > inner.bottom() + 1.0 { continue; }
-            let hovered = hover_pos.map(|pos| ir.contains(pos)).unwrap_or(false);
-            if hovered { cp.rect_filled(ir, CornerRadius::same(5), Color32::from_rgb(0xEF, 0xF4, 0xFF)); }
-            let ink = if hovered { check_ink } else { Color32::from_rgb(0x1D, 0x29, 0x39) };
+            let highlighted = Some(i) == active;
+            if highlighted { cp.rect_filled(ir, CornerRadius::same(5), Color32::from_rgb(0xEF, 0xF4, 0xFF)); }
+            let ink = if highlighted { check_ink } else { Color32::from_rgb(0x1D, 0x29, 0x39) };
             widgets::text(&cp, pos2(ir.left() + 30.0, ir.center().y), Align2::LEFT_CENTER, g, font.clone(), ink);
             if *g == current {
                 // checked action: the 14 px check indicator at the left of the row
@@ -875,7 +926,7 @@ impl MainView {
                 cp.line_segment([pos2(cx, cy), pos2(cx + 3.5, cy + 4.0)], Stroke::new(2.0, check_ink));
                 cp.line_segment([pos2(cx + 3.5, cy + 4.0), pos2(cx + 10.0, cy - 4.0)], Stroke::new(2.0, check_ink));
             }
-            if hovered && pop.clicked() { clicked_idx = Some(i); }
+            if hover_idx == Some(i) && pop.clicked() { clicked_idx = Some(i); }
         }
         if full_h > h {
             // thin scroll indicator on the right edge when the catalogue is taller than the popup
@@ -886,11 +937,20 @@ impl MainView {
             p.rect_filled(track, CornerRadius::same(2), Color32::from_rgb(0xE4, 0xE7, 0xEC));
             p.rect_filled(Rect::from_min_size(pos2(track.left(), ty), vec2(4.0, thumb_h)), CornerRadius::same(2), Color32::from_rgb(0xB0, 0xBC, 0xCB));
         }
-        if let Some(i) = clicked_idx {
-            let chosen = names[i].clone();
-            self.gas_menu = None;
-            self.change_gas_selected(&menu.device_id, &chosen);
-        } else if let Some(m) = self.gas_menu.as_mut() { m.just_opened = false; }
+        let commit = clicked_idx.or(if key_commit { active } else { None });
+        if let Some(i) = commit {
+            if i < n {
+                let chosen = names[i].clone();
+                self.gas_menu = None;
+                self.change_gas_selected(&menu.device_id, &chosen);
+                return;
+            }
+        }
+        if let Some(m) = self.gas_menu.as_mut() {
+            m.scroll = scroll;
+            m.active = active;
+            m.just_opened = false;
+        }
     }
 
     pub fn paint(&mut self, ui: &mut Ui) {
@@ -2746,7 +2806,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             if submit { self.submit_manual_setpoint(&card_device_id, &typed); }
         } else { self.begin_manual_edit(&card_device_id, &sp_text); }
     }
-    if gas_clicked { self.gas_menu = Some(GasMenu { device_id: card_device_id.clone(), scroll: 0.0, just_opened: true }); }
+    if gas_clicked { self.gas_menu = Some(GasMenu { device_id: card_device_id.clone(), scroll: 0.0, active: None, just_opened: true }); }
     if gear_clicked { self.handle_action(ui.ctx(), Action::OpenDevice(device_index)); }
     // hover / edit ring over the whole card (device_card.CardBorder.paintEvent): the state ink
     // (set_tone_ink) at alpha int(235*progress), pen 1.6, rounded 9.6, inset 1.1 — painted last
@@ -2988,7 +3048,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             if submit { self.submit_manual_setpoint(&card_device_id, &typed); }
         } else { self.begin_manual_edit(&card_device_id, &setpoint); }
     }
-    if gas_clicked { self.gas_menu = Some(GasMenu { device_id: card_device_id.clone(), scroll: 0.0, just_opened: true }); }
+    if gas_clicked { self.gas_menu = Some(GasMenu { device_id: card_device_id.clone(), scroll: 0.0, active: None, just_opened: true }); }
     if gear_clicked { self.handle_action(ui.ctx(), Action::OpenDevice(device_index)); }
     crate::ui::card_ring::paint_ring(&cp, cr, rail_color, ring);
     }

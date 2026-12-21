@@ -2037,3 +2037,40 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 3. 演示模式（模拟器）下 `change_gas` 按设计总被拒绝（“模拟设备不支持远程改气体”），因此演示态选气体会得到 WARN + warn toast；成功分支仅由测试替身 `GasAcceptBus` 覆盖，未在真实仪表上验证气体写入/回读（写 EEPROM，属真机写操作，需当窗授权）。
 4. Python `on_gas_finished` 成功后会 `_rebuild_cards`（重建卡片控件）；Rust 卡片每帧由状态直接绘制，改 `state.cfg` 后下一帧即显示新气体，无需重建。工具提示为 egui `on_hover_text`。保存配置仅非演示态执行（与 Rust `apply_scan_config` 的“演示名plate不落盘”约定一致）。
 5. 仅离屏 wgpu + kittest 注入事件；未在真实桌面复验鼠标操作；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第六十五段）：气体选择菜单键盘导航（Qt `QMenu` 行为）——↑/↓ 移动高亮（循环）、Home/End 跳首尾并滚动、字母键首字母跳转（type-ahead）、Enter/Space 选中高亮项、Esc 关闭；首帧高亮当前气体
+
+### 背景与基准（Qt QMenu / Python device_card._ensure_gas_menu）
+
+- Python 气体菜单是真正的 `QMenu`（`menu.addAction(gas)`、可勾选）。`QMenu` 原生键盘行为：↑/↓ 在当前可见条目间移动 `activeAction` 高亮（首尾循环）、Home/End 跳到首/末项、键入字母跳转到下一个以该字母开头的条目、Enter/Return/Space 触发高亮项（`triggered → gas_change_requested`）、Esc 关闭。当前选中的动作用 `QMenu::item:selected`（`#EFF4FF` 底、`#1D4ED8` 字）显示高亮。
+- 第六十四段的 Rust 实现只支持鼠标悬停 + 点击、滚轮滚动、Esc/外点关闭；自绘弹窗没有键盘高亮。
+
+### 改动（`rust/crates/alicat-app/src/ui/main_view.rs`）
+
+- `GasMenu` 新增 `pub active: Option<usize>`（键盘高亮的条目下标；`None` 时首帧取当前气体的位置）；两处创建菜单处补 `active: None`。
+- `paint_gas_menu`：
+  - 先按指针位置算 `hover_idx`（指针在弹窗内时所在行），再算 `active = hover_idx.or(menu.active).or_else(|| names.iter().position(|g| *g == current))`；滚轮照旧（钳位）。
+  - 读取本帧输入事件：`ArrowDown` → 下一项（到末尾回到 0）；`ArrowUp` → 上一项（到 0 回到末项）；`Home`/`End` → 首/末项；`Enter`/`Space` 按下 → `key_commit = true`；`Event::Text(t)` 取 `trim()` 后首字符，若是 ASCII 字母数字则从当前项的下一项开始循环找第一个以该字符（忽略大小写）开头的气体，找到即高亮（重复按同一字母在匹配项间轮转；标点/空白忽略）。
+  - 高亮变化（`moved`）后把高亮行保持在可视区：若行顶在 `scroll` 之上则 `scroll = 行顶`；若行底超过可见底则 `scroll = 行底 − 内高`；最后钳位到 `[0, full_h − h]`。
+  - 行绘制改用 `highlighted = Some(i) == active`：高亮行 `#EFF4FF` 底（圆角 5）+ `#1D4ED8` 字；当前气体的蓝色对勾不变。
+  - 提交：`commit = clicked_idx.or(if key_commit { active } else { None })`；有则关闭菜单并 `change_gas_selected(device_id, &names[i])` 后返回；否则写回 `m.scroll`、`m.active`、`m.just_opened = false`。
+- **测试**：`snapshot_tests::gas_menu_keyboard_navigation_moves_highlight_and_enter_picks_like_python`（离屏 wgpu 1400×860 列表视图、演示态；通过 `Harness::event` 注入真实 `Event::Key`/`Event::Text`）：
+  - 指针点开菜单 → `gas_menu.active == Some(CH4 下标)`（首帧高亮当前气体）；
+  - `ArrowDown` → 高亮 `CH4+1`；渲染像素：该行 `#EFF4FF` 底 > 行宽×12 px、`#1D4ED8` 字 >2 px（存 `gas_menu_keyboard_highlight.png`）；上一行（`CH4`）无 `#EFF4FF`；
+  - `ArrowUp` 回 `CH4`，再 `ArrowUp` 到 `CH4−1`；`Home` → `Some(0)`；再 `ArrowUp` → `Some(n−1)`（首行上绕到末行）且 `menu.scroll > 0`（弹窗滚动使末行可见）；渲染确认最底行 `#EFF4FF` 高亮 > 行宽×12 px（存 `gas_menu_keyboard_end.png`）；`End` → `Some(n−1)`；`Home` → `Some(0)` 且 `scroll == 0.0`；
+  - type-ahead：`Event::Text("N")` → 从首行之后第一个以 N 开头的条目；再 `"N"` → 下一个以 N 开头的条目；`"!"` 不移动高亮；
+  - `Enter` → 菜单关闭、日志恰增 3 条（引擎 EEPROM 写入 WARN `EEPROM 写入 改气体（1/2）` + 引擎 ERROR `气体写入失败：…模拟设备不支持远程改气体` + 界面 WARN `气体写入失败：…`）、配置仍 `CH4`（演示模拟器按设计拒绝）；
+  - 重新打开 → 高亮重置为当前气体 `CH4`；`ArrowDown` 后 `Esc` → 菜单关闭、日志条数不变；再打开 `ArrowDown` 后 `Space` → 菜单关闭、日志恰增 3 条（Space 提交高亮项）。
+
+### 验证
+
+- `cargo test --workspace --offline` → rc=0、**287 passed**（app bin 94 = 93 + 1；core lib 92、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）；既有的鼠标测试 `gas_button_hover_opens_the_menu_and_picking_writes_the_gas_like_python` 仍通过（仅离屏点击/悬停，行为不变）。
+- 目视快照裁剪（`docs/rust-verify/ui/gas_menu_keyboard_highlight.png`、`gas_menu_keyboard_end.png`）：打开后按 ↓ → 列表 “✔ CH4” 下方 “CO” 一行呈浅蓝底蓝字高亮；按 ↑ 从首行绕到末行 → 弹窗滚到底部，末行 “D2” 呈浅蓝底蓝字高亮。
+
+### 已知差异与限制（P5c 第六十五段）
+
+1. 首字母跳转按动作顺序（目录顺序）线性查找下一个匹配项，与 Qt `QMenu` 类似但未实现多字符前缀累积（如连续快速键入 “N2” 只按最后一个字符 “2” 搜索——实际实现为每个字符独立跳转：先 N 到 N2，再 “2” 从 N2 的下一项找以 2 开头的项，找不到则停在原处）与按住重复的节流；未实现右键/菜单键/PageUp/PageDown；
+2. 指针在弹窗内时鼠标悬停优先于键盘高亮（`hover_idx.or(menu.active)`），与 Qt 的 activeAction 一致但指针不动时键盘移动仍会移动高亮（指针所在行不会立即抢回，除非指针移动产生新的 hover 帧）；
+3. 弹窗打开首帧只在 `active == None` 时定位到当前气体；重新打开菜单会新建 `GasMenu`（`active: None`）所以高亮总是回到当前气体，不记忆上次键盘位置；
+4. 菜单仍无搜索过滤、无向上弹出；演示模拟器按设计拒绝气体写入（成功路径只由 `GasAcceptBus` 测试替身覆盖）；仅离屏 wgpu + 注入事件，未在真实桌面用物理键盘复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
