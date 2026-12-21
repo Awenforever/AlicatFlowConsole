@@ -1868,3 +1868,34 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 4. 1000 条上限按 `push_log` 调用裁剪，未改 Python 的按级别计数缓存（Rust `log_count` 每次实时统计，无需同步递减）。
 5. 测试用离屏 wgpu 与真实 `PointerMoved`/`MouseWheel`/`PointerButton` 事件验证（kittest 步进，非真实桌面）；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
 
+---
+
+## P5c（第六十段）：设备卡片侧轨重连脉冲——CardBorder._paint_link_bar（connecting：设备色、透明度 `int(70 + 170·pulse)`、900 ms InOutSine 循环）
+
+### 背景与基准（Python alicat_console/ui/device_card.py CardBorder）
+
+- `CardBorder._paint_link_bar`：`h = height()`，`h <= 18` 不画；`_link == "offline"` → 颜色 `#CBD5E1`、alpha 255；`"connecting"` → 颜色 `self._color`（卡片墨色/设备色）、alpha `int(70 + 170 * self._pulse)`；否则（online）→ `self._color`、alpha 255。条带矩形 `QRectF(1.4, 9.0, 3.2, max(1.0, h - 18.0))`、圆角 1.6。
+- `set_link_state(mode)`：模式变化时 `self._border.set_link(mode)`；进入 `"connecting"` 时 `set_pulse(0.0)` 并启动 `_pulse` 动画；离开时停止动画并 `set_pulse(1.0)`。`_pulse = QPropertyAnimation(self._border, b"pulse")`：时长 900 ms、起始 0.0、结束 1.0、缓动 `QEasingCurve.InOutSine`、`setLoopCount(-1)`（无限循环）。
+- Rust 此前（第四十八段之后）：列表/网格卡片的左侧竖条（`main_view.rs` `paint_device_grid_tile` / `paint_device_card`）只有两态——离线 `#CBD5E1`、在线状态墨色（error 红 / warn 琥珀 / 否则设备色）；`CardState.status_tone == "connecting"`（离线且 `retry_count != 0`，`view_state.rs`）时因为 `online == false` 仍画成灰色，没有重连脉冲动画（FEATURE-CHECKLIST G3 记为“重连脉冲仍未做”）。
+
+### 改动
+
+- **`ui/main_view.rs`**：
+  - 新增常量与纯函数：`pub const LINK_PULSE_MS: u64 = 900`；`pub fn link_pulse_value(elapsed_ms: u64) -> f32`（`t = (elapsed_ms mod 900) / 900`，`0.5·(1 − cos(π t))`，即 Qt `InOutSine` 的 0→1→0 循环）；`pub fn link_bar_alpha(pulse: f32) -> u8`（`(70 + 170·clamp(pulse)).round()`）。
+  - `MainView` 新增 `pub(crate) link_pulse_start: BTreeMap<String, Instant>`（记录每张卡进入 connecting 的时刻；离开 connecting 即移除，再次进入时从 0 开始——对应 `set_link_state` 的 `set_pulse(0)`/重新 `start()`）与测试用 `pub(crate) link_pulse_override_ms: Option<u64>`。
+  - `paint_devices` 在进入列表/网格循环前为每张快照计算 `link_pulse: Vec<Option<u8>>`：`!snap.online && snap.retry_count != 0` 的卡片取 `Some(link_bar_alpha(link_pulse_value(elapsed)))`（`elapsed` 默认取真实经过时间，测试可用 `link_pulse_override_ms` 固定相位）；只要有一张卡在脉冲就 `request_repaint_after(16 ms)` 驱动动画。
+  - `paint_device_grid_tile(…, pulse: Option<u8>)` 与 `paint_device_card(…, pulse: Option<u8>)`：侧轨颜色 `if let Some(alpha) = pulse { Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha) } else if !online { #CBD5E1 } else { error 红 / warn 琥珀 / 设备色 }`——connecting 时用设备本色（`self._color`，不随 error/warn 状态墨色）加脉冲透明度；在线/离线两态不变。
+- **测试**：`snapshot_tests::reconnecting_card_link_bar_pulses_in_the_device_colour_like_card_border`：纯函数断言（`LINK_PULSE_MS == 900`；`link_pulse_value(0)=0`、`(225)≈0.14645`、`(450)=0.5`、`(675)≈0.85355`、`(900)=0` 回环、`(1350)=0.5`；`link_bar_alpha` 0→70、0.14645→95、0.5→155、1→240、>1 钳位 240）。离屏 wgpu 1400×860、列表与网格两种视图：取第 2 张卡（C2H4，设备色 `#149A6A`）卡片矩形左侧竖条中心列（`cr.left()+7`，`cr.top()+10 .. cr.bottom()-10`）的中位像素与整列一致性：① 在线 → `[20,154,106]`（设备色全不透明）且整列 ≥50 行同色；② 离线（`retry_count = 0`）→ `#CBD5E1`；③ connecting（`online=false, retry_count=1`，`freeze_poll = true` 防止 harness 多帧重绘覆盖手工快照）在相位 0 / 450 / 899 ms → 实测中位像素分别为 `[190,227,214]`（alpha 70）、`[112,194,164]`（alpha 155）、`[34,160,115]`（alpha 240），与按 premultiplied 混合到白卡上的期望值逐通道相等；同时第一张健康卡（`ch4_main`）的竖条始终保持 `#2F6FED` 不受影响。断言通过的实测输出已打印（list/grid 两视图六组值一致）。
+
+### 验证
+
+- `cargo test --workspace --offline` → rc=0、**283 passed**（app bin 90 = 89 + 1；core lib 92、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0）。运行环境为 `CARGO_PROFILE_TEST_DEBUG=0` / `CARGO_PROFILE_DEV_DEBUG=0`（宿主磁盘高负载，默认 profile 会长时间链接；只关调试信息，不改测试代码）。
+
+### 已知差异与限制（P5c 第六十段）
+
+1. 侧轨在 Rust 中以 `rect_filled(bar, CornerRadius::same(2), …)` 绘制，矩形为 `(cr.left()+5, cr.top()+8)–(cr.left()+9, cr.bottom()-8)`（宽 4、上下各留 8）；Python `CardBorder._paint_link_bar` 用 `QRectF(1.4, 9.0, 3.2, max(1.0, h-18))`（相对卡宽 3.2、上下 9）。脉冲颜色/透明度/时长/缓动对齐，但条带几何沿用 Rust 既有画法未改成 3.2/9 像素；也没有实现 Qt 的 `h <= 18` 跳过条件（Rust 列表卡高 113、网格 167，均不触发）。
+2. 卡片墨色：Python `self._color` 在 `set_tone_ink` 后可能被替换为 warn/error 状态色（本移植在在线时已如此）；connecting 卡片按 `CardBorder._paint_link_bar` 用 `self._color`（如果 Python 此时已把 `_color` 改成状态色，Rust 用 `theme::device_color` 可能不同）——因 connecting 时 `online=false`、`tone` 为 `""`，Rust 传入的设备色即基础身份色；未逐态核对 Python `set_tone_ink` 与 `_color` 的交互。
+3. 相位时间基准：Rust 用 `Instant::now()` 记录首次观察到 connecting 的时刻并在 `paint` 中读取；Qt 用 `QPropertyAnimation` 由事件循环驱动；离屏快照用 `link_pulse_override_ms` 固定相位。进入 connecting 的“首帧从 0 开始”语义一致，但两端的首帧时机可能有 ≤1 帧差异。
+4. 仅对设备卡片侧轨做了脉冲；同一 `CardBorder` 的 `_pulse` 还驱动 `paint_link_bar`（同一处），未涉及状态徽标“连接中”几何、或 `_editing` 编辑态加粗环（仍记为未移植）。
+5. 仅离屏 wgpu 测试与函数单测；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+

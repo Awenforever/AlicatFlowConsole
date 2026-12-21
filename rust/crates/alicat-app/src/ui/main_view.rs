@@ -135,6 +135,10 @@ pub struct MainView {
     pub(crate) blink_link: Option<crate::ui::state::LinkState>,
     /// Test hook: pins the degraded-blink phase (milliseconds since entering degraded).
     pub(crate) blink_override_ms: Option<u64>,
+    /// Test override for the card link-bar pulse clock (elapsed ms since the card started connecting).
+    pub(crate) link_pulse_override_ms: Option<u64>,
+    /// When each device card entered the connecting state (CardBorder._pulse animation start).
+    pub(crate) link_pulse_start: std::collections::BTreeMap<String, std::time::Instant>,
     /// Grid-tile observation dials (port of device_card.FlowGauge), keyed by device id.
     pub gauges: std::collections::BTreeMap<String, crate::ui::flow_gauge::FlowGauge>,
     /// Observation-window half width per device (port of DeviceCard._window_half).
@@ -308,6 +312,21 @@ pub fn sheet_groups(conditions: &[alicat_core::model::Condition]) -> Vec<(String
     groups
 }
 
+/// device_card.CardBorder link bar pulse (QPropertyAnimation b"pulse", 900 ms, InOutSine, loop -1):
+/// while a card is connecting the side bar is the device colour with alpha int(70 + 170 * pulse);
+/// offline cards use #CBD5E1 and online cards the device colour at full alpha.
+pub const LINK_PULSE_MS: u64 = 900;
+
+/// Pulse value 0..1 of the loop at `elapsed_ms` since the card entered the connecting state
+/// (Qt InOutSine easing of t = (elapsed mod 900) / 900: (1 - cos(pi t)) / 2).
+pub fn link_pulse_value(elapsed_ms: u64) -> f32 {
+    let t = (elapsed_ms % LINK_PULSE_MS) as f32 / LINK_PULSE_MS as f32;
+    0.5 * (1.0 - (std::f32::consts::PI * t).cos())
+}
+
+/// CardBorder._paint_link_bar alpha while connecting: int(70 + 170 * pulse).
+pub fn link_bar_alpha(pulse: f32) -> u8 { (70.0 + 170.0 * pulse.clamp(0.0, 1.0)).round() as u8 }
+
 /// The sheet rail (mini-map) only appears when the workbook has more than one distinct sheet.
 pub fn sheet_rail_visible(conditions: &[alicat_core::model::Condition]) -> bool {
     let mut first: Option<&str> = None;
@@ -376,7 +395,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -2160,6 +2179,22 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         self.last_card_rects.clear();
         let ring_now = std::time::Instant::now();
         let cards_resp = ui.interact(cards_rect, ui.id().with("dev_cards"), Sense::hover());
+        // CardBorder._paint_link_bar: a card that is connecting (offline with a retry pending) shows
+        // its side bar in the device colour, pulsing alpha int(70 + 170 * pulse) over a looping 900 ms
+        // InOutSine; the pulse restarts when the card enters the connecting state (set_link_state).
+        let link_now = std::time::Instant::now();
+        let mut link_pulse: Vec<Option<u8>> = vec![None; self.state.snapshots.len()];
+        let mut any_pulse = false;
+        for (si, snap) in self.state.snapshots.iter().enumerate() {
+            if !snap.online && snap.retry_count != 0 {
+                let start = *self.link_pulse_start.entry(snap.device_id.clone()).or_insert(link_now);
+                let elapsed = self.link_pulse_override_ms.unwrap_or_else(|| link_now.saturating_duration_since(start).as_millis() as u64);
+                link_pulse[si] = Some(link_bar_alpha(link_pulse_value(elapsed)));
+                any_pulse = true;
+            } else {
+                self.link_pulse_start.remove(&snap.device_id);
+            }
+        }
         if grid {
             let gap = 10.0_f32;
             let tile_w = ((cards_rect.width() - gap) / 2.0).floor();
@@ -2181,7 +2216,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                 let ring = self.card_rings.value(&id, ring_now);
                 self.last_card_rects.push((id, cr));
                 if cr.bottom() < cards_rect.top() - 1.0 || cr.top() > cards_rect.bottom() + 1.0 { continue; }
-                self.paint_device_grid_tile(ui, cr, cards_rect, si, ring);
+                self.paint_device_grid_tile(ui, cr, cards_rect, si, ring, link_pulse[si]);
             }
         } else {
             let card_h = 113.0_f32; let card_gap = 8.0;
@@ -2207,10 +2242,10 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                 let ring = self.card_rings.value(&id, ring_now);
                 self.last_card_rects.push((id, cr));
                 if cr.bottom() < cards_rect.top() - 1.0 || cr.top() > cards_rect.bottom() + 1.0 { continue; }
-                self.paint_device_card(ui, cr, cards_rect, si, ring);
+                self.paint_device_card(ui, cr, cards_rect, si, ring, link_pulse[si]);
             }
         }
-        if self.card_rings.any_active(ring_now) { ui.ctx().request_repaint_after(std::time::Duration::from_millis(16)); }
+        if any_pulse || self.card_rings.any_active(ring_now) { ui.ctx().request_repaint_after(std::time::Duration::from_millis(16)); }
 
         // action bar
         let by = rect.bottom() - 52.0;
@@ -2269,7 +2304,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         }
     }
 
-    fn paint_device_grid_tile(&self, ui: &Ui, cr: Rect, clip: Rect, si: usize, ring: f32) {
+    fn paint_device_grid_tile(&self, ui: &Ui, cr: Rect, clip: Rect, si: usize, ring: f32, pulse: Option<u8>) {
         let snap: &DeviceSnapshot = &self.state.snapshots[si];
         let device = self.state.cfg.devices.iter().find(|d| d.id == snap.device_id);
         let device_index = self.state.cfg.devices.iter().position(|d| d.id == snap.device_id).unwrap_or(si);
@@ -2277,7 +2312,10 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let online = snap.online;
         let cstate = device.map(|d| card_view_state(snap, d, &self.card_inputs_for(d)));
         let tone: &str = if online { cstate.as_ref().map(|s| s.status_tone).unwrap_or("ok") } else { "" };
-        let rail_color = if !online { Color32::from_rgb(0xCB, 0xD5, 0xE1) }
+        // side bar (CardBorder._paint_link_bar): connecting → device colour with the pulse alpha;
+        // offline → #CBD5E1; online → the state ink (identity colour unless warn/error)
+        let rail_color = if let Some(alpha) = pulse { Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha) }
+            else if !online { Color32::from_rgb(0xCB, 0xD5, 0xE1) }
             else { match tone { "error" => Color32::from_rgb(0xC0, 0x32, 0x2F), "warn" => Color32::from_rgb(0xB5, 0x47, 0x08), _ => color } };
         let gauge_color = gauge_tone_color(tone, color);
         let sp_ink = match tone { "error" => Color32::from_rgb(0xC0, 0x32, 0x2F), "warn" => Color32::from_rgb(0xB5, 0x47, 0x08), "muted" => Color32::from_rgb(0x98, 0xA2, 0xB3), _ => INK };
@@ -2406,7 +2444,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
     crate::ui::card_ring::paint_ring(&cp, cr, rail_color, ring);
     }
 
-    fn paint_device_card(&self, ui: &Ui, cr: Rect, clip: Rect, si: usize, ring: f32) {
+    fn paint_device_card(&self, ui: &Ui, cr: Rect, clip: Rect, si: usize, ring: f32, pulse: Option<u8>) {
         let snap: &DeviceSnapshot = &self.state.snapshots[si];
         let device = self.state.cfg.devices.iter().find(|d| d.id == snap.device_id);
         let device_index = self.state.cfg.devices.iter().position(|d| d.id == snap.device_id).unwrap_or(si);
@@ -2415,11 +2453,14 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let cstate = device.map(|d| card_view_state(snap, d, &self.card_inputs_for(d)));
         // state ink (device_card.set_tone_ink): a red alarm must not sit beside a green identity rail
         let tone = if online { cstate.as_ref().map(|s| s.status_tone).unwrap_or("ok") } else { "" };
-        let rail_color = if !online { Color32::from_rgb(0xCB, 0xD5, 0xE1) }
+        // side bar (CardBorder._paint_link_bar): connecting → device colour with the pulse alpha;
+        // offline → #CBD5E1; online → the state ink
+        let rail_color = if let Some(alpha) = pulse { Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha) }
+            else if !online { Color32::from_rgb(0xCB, 0xD5, 0xE1) }
             else { match tone { "error" => Color32::from_rgb(0xC0, 0x32, 0x2F), "warn" => Color32::from_rgb(0xB5, 0x47, 0x08), _ => color } };
         let cp = ui.painter_at(cr.intersect(clip));
         widgets::rounded(&cp, cr, 10, SURFACE, Some(CARD_LINE));
-        // side bar: follows the state ink when online (grey when offline, like CardBorder._paint_link_bar)
+        // side bar: grey offline, state ink online, pulsing device colour while connecting
         let bar = Rect::from_min_max(pos2(cr.left() + 5.0, cr.top() + 8.0), pos2(cr.left() + 9.0, cr.bottom() - 8.0));
         cp.rect_filled(bar, CornerRadius::same(2), rail_color);
         let gas = if snap.gas.is_empty() { device.map(|d| d.gas.clone()).unwrap_or_default() } else { snap.gas.clone() };

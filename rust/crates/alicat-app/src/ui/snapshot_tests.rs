@@ -2846,3 +2846,92 @@ fn log_panel_caps_at_1000_entries_and_search_matches_message_only_like_python() 
     assert!(state.log_matches_search(&entry), "blank query matches everything");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn reconnecting_card_link_bar_pulses_in_the_device_colour_like_card_border() {
+    // device_card.CardBorder._paint_link_bar: offline bar #CBD5E1; connecting bar = device identity
+    // colour with alpha int(70 + 170 * pulse) where pulse is a looping 900 ms InOutSine animation;
+    // online bar = the device colour at full alpha. Checked in list and grid card layouts.
+    use egui_kittest::Harness;
+    use crate::ui::main_view::{link_bar_alpha, link_pulse_value, LINK_PULSE_MS};
+    use crate::ui::state::ViewMode;
+    assert_eq!(LINK_PULSE_MS, 900);
+    assert_eq!(link_pulse_value(0), 0.0);
+    assert!((link_pulse_value(225) - 0.146_446_6).abs() < 1e-4);
+    assert!((link_pulse_value(450) - 0.5).abs() < 1e-6);
+    assert!((link_pulse_value(675) - 0.853_553_4).abs() < 1e-4);
+    assert!(link_pulse_value(900).abs() < 1e-6, "the pulse loops back to 0 after 900 ms");
+    assert!((link_pulse_value(1350) - 0.5).abs() < 1e-6);
+    assert_eq!(link_bar_alpha(0.0), 70);
+    assert_eq!(link_bar_alpha(0.146_446_6), 95);
+    assert_eq!(link_bar_alpha(0.5), 155);
+    assert_eq!(link_bar_alpha(1.0), 240);
+    assert_eq!(link_bar_alpha(1.5), 240, "clamped");
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let expected = |base: [u8; 3], alpha: u8| -> [i32; 3] {
+        // egui premultiplies the colour, the painter blends it over the white card
+        [0, 1, 2].map(|i| (base[i] as f32 * alpha as f32 / 255.0).round() as i32 + (255 - alpha) as i32)
+    };
+    for mode in [ViewMode::List, ViewMode::Grid] {
+        let tag = if mode == ViewMode::Grid { "grid" } else { "list" };
+        let mk_state = |st: &str| -> UiState {
+            let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+            state.view_mode = mode;
+            state.poll_now();
+            state.freeze_poll = true; // the harness paints several frames: keep the crafted snapshot states
+            if st != "online" {
+                state.snapshots[1].online = false;
+                state.snapshots[1].retry_count = if st == "connecting" { 1 } else { 0 };
+            }
+            state
+        };
+        let device_color = crate::ui::theme::device_color(1);
+        let base = [device_color.r(), device_color.g(), device_color.b()];
+        let render_with = |mut view: MainView| -> (image::RgbaImage, [u8; 3], usize, String) {
+            let id = view.state.snapshots[1].device_id.clone();
+            let mut harness: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+                .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+            harness.step(); harness.step();
+            let rects = harness.state().last_card_rects.clone();
+            let (_, cr) = rects.iter().find(|(cid, _)| *cid == id).unwrap_or_else(|| panic!("{tag}: card rect for {id}: {rects:?}"));
+            let cr = *cr;
+            let img = harness.render().expect("wgpu render");
+            // centre column of the 4 px side bar
+            let x = (cr.left() + 7.0).round() as u32;
+            let y0 = (cr.top() + 10.0).round() as u32; let y1 = (cr.bottom() - 10.0).round() as u32;
+            let mut strip = Vec::new();
+            for y in y0..=y1 { let p = img.get_pixel(x, y); strip.push([p[0], p[1], p[2]]); }
+            let mid = strip[strip.len() / 2];
+            let same = strip.iter().filter(|c| **c == mid).count();
+            // untouched anchor: the healthy first card keeps its full device colour bar
+            let (_, cr0) = rects.iter().find(|(cid, _)| *cid == "ch4_main").expect("first card");
+            let c0 = crate::ui::theme::device_color(0);
+            let p0 = img.get_pixel((cr0.left() + 7.0).round() as u32, (cr0.top() + 10.0).round() as u32);
+            assert_eq!([p0[0], p0[1], p0[2]], [c0.r(), c0.g(), c0.b()], "{tag}: healthy card bar unaffected");
+            (img, mid, same, id)
+        };
+        // online: full device colour
+        let (_img, mid, same, _id) = render_with(MainView::new(mk_state("online")));
+        assert_eq!(mid, base, "{tag}: online bar is the device colour at full alpha");
+        assert!(same >= 50, "{tag}: the bar spans the card height ({same} rows)");
+        // offline without retries: grey #CBD5E1
+        let (_img, mid, same, _id) = render_with(MainView::new(mk_state("offline")));
+        assert_eq!(mid, [0xCB, 0xD5, 0xE1], "{tag}: offline bar is #CBD5E1");
+        assert!(same >= 50);
+        // connecting: device colour with the looping pulse alpha 70 + 170 * InOutSine(t)
+        for ms in [0u64, 450, 899] {
+            let state = mk_state("connecting");
+            let mut view = MainView::new(state);
+            view.link_pulse_override_ms = Some(ms);
+            let (_img, mid, same, _id) = render_with(view);
+            let alpha = link_bar_alpha(link_pulse_value(ms));
+            let want = expected(base, alpha);
+            let close = (0..3).all(|i| (mid[i] as i32 - want[i]).abs() <= 2);
+            assert!(close, "{tag}: connecting pulse at {ms} ms (alpha {alpha}) should be {want:?}, got {mid:?}");
+            assert!(same >= 50, "{tag}: pulsing bar spans the card height ({same} rows)");
+            assert_ne!(mid, base, "{tag}/{ms}: connecting bar is translucent, not the full device colour");
+            println!("{tag}: connecting pulse {ms} ms alpha {alpha} -> {mid:?} (want {want:?})");
+        }
+    }
+}
