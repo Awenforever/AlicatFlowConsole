@@ -2149,3 +2149,46 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 3. Python `show_toast` 多次调用可同时排队/叠加；Rust `MainView.toast` 只有一条（后写覆盖前写）——例如 (5) 先弹“来源列单位 SLPM 与设备 SCCM 不同…”（warn 3600）随后被“来源列没有气体…”（warn 3600）覆盖，测试断言的是最后一条。
 4. `_declared_from_header` 的 `interactive` 参数在 Rust 无对应（Python 当前调用也不弹窗）；`_refresh_source_column_colors`/`_refresh_cell_styles`/`_update_cards` 在 Rust 由每帧重绘直接反映（待接线后验证）。Rust `cell_anomalies` 为 Python `_cell_anomalies` 的既有实现，checked 计数基于它。
 5. 未处理 Python `on_gas_finished` / 设备设置对话框等的联动；未在真实桌面或真实 Excel 链接（写回源文件）路径上验证；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第六十八段）：来源列选择 UI（上）——卡片 `source_btn` 可交互（悬停 `#EFF4FF` / 按下 `#E0EAFF` / 选中 `#EFF4FF` + 设备色图标 / 手型光标 / tooltip / 点击切换拾取模式）+ 工况表表头拾取模式（合格列 `#175CD3` + 2 px 设备色底线、悬停 `#DDEBFF`、点击绑定 → `change_device_source`、无字母列只设 `status_detail`、Esc 取消）
+
+### 背景与基准（Python device_card.SourceButton / main_window._begin_source_pick / _cancel_source_pick / _on_header_clicked / table_delegate.DeviceHeaderView）
+
+- 卡片头部 `source_btn = SourceButton`（`QToolButton#sourceButton`，`setCheckable(True)`、`setAutoRaise`、`setFixedSize(20, 20)`、`setIconSize(15, 15)`、`setFocusPolicy(NoFocus)`、`PointingHandCursor`、tooltip `"选择来源列（可拖到表格列上直接关联）"`）；样式 `QToolButton#sourceButton { border:none; background:transparent; border-radius:5px; padding:0; } :hover { background:#EFF4FF; } :pressed { background:#E0EAFF; } :checked { background:#EFF4FF; }`。图标为 16×16 自绘三根竖条：`_set_source_icon(active)`——`active` 时用设备色 `self.color`，否则 `#667085`。`set_source_pick(active)`：`setChecked(active)`、换图标色、tooltip 在选中时变为 `"点击表头选择来源；Esc 取消"`。
+- `_begin_source_pick(device_id)`：没有工况或没有可用列 → `notify("WARN", "来源列来自工况表表头；请先打开 Excel，再选择来源列。", "请先打开 Excel 工况表", 2800)`（WARN 日志 + warn toast 2800 ms）；点同一设备再点一次 → `_cancel_source_pick` 取消；否则取消旧拾取、置 `_source_pick_device_id`、该卡片 `set_source_pick(True)`、表头 `set_pick_mode(True, pick_columns, 设备色)`、委托 `pick_mode = True`、`_show_spotlight()`。Esc 快捷键（`_source_shortcut`）→ `_cancel_source_pick`；手动编辑设定值时快捷键临时禁用以让 Esc 归编辑器。
+- `DeviceHeaderView.paintSection`（拾取模式）：合格列（有来源字母）= 文字 `#175CD3` + 底部 2 px 设备色条；悬停的合格列再加 `#DDEBFF` 底色；合格列文字居中；非合格列保持白底墨色文字；每段底部 1 px `#EEF2F6` 分隔线。`_on_header_clicked(index)`：无来源字母的列 → `status_detail = "该列不能作为流量来源"`（保持拾取模式、不写日志）；否则取列字母/表头，先 `_cancel_source_pick` 再 `change_device_source(device_id, letter, header)`。
+- Rust 此前（第六十七段）：绑定逻辑已移植，但卡片头部“三竖条”图标（列表 `ic(right - 56.0)`、网格 `small(right - 42.0)` 处的 `Icon::List`）是静态绘制；表头只是文字。
+
+### 改动（rust/crates/alicat-app/src/ui/main_view.rs）
+
+- `MainView` 新增字段 `pub source_pick: Option<String>`（拾取设备 id，对应 `_source_pick_device_id`）、`pub last_source_rects: Vec<(String, Rect)>`（每帧各卡片 20×20 命中矩形；`paint_devices` 开头与 `last_card_rects` 一起清空）、`pub last_header_rects: Vec<(String, Rect)>`（每帧表头各列字母 + 裁剪后矩形；空字母 = `Sheet` 列；`paint_workbook` 开头清空）。
+- 新增 `pub fn toggle_source_pick(&mut self, device_id)`：无工况或无来源列 → WARN 日志 + `show_toast("请先打开 Excel 工况表", "warn", 2800)`；同一设备已在拾取 → `cancel_source_pick`；未知/禁用设备忽略；否则 `source_pick = Some(device_id)`（换卡片即把拾取移到新设备）。新增 `pub fn cancel_source_pick(&mut self)`（置 `None`）。
+- `paint_device_grid_tile`（网格，图标中心 `small(right - 42.0).center()`）与 `paint_device_card`（列表，`ic(right - 56.0).center()`）：20×20 命中矩形 `Rect::from_center_size(…, vec2(20.0, 20.0))`，`ui.interact(…, ("card_source", device_id), Sense::click())`；悬停 → `CursorIcon::PointingHand`；按下 → 画 `#E0EAFF` 圆角 5 底；否则悬停或选中 → `#EFF4FF`；`on_hover_text`：选中时 `点击表头选择来源；Esc 取消`，否则 `选择来源列（可拖到表格列上直接关联）`；图标色：选中 → 设备色 `color`，否则 `MUTED_TEXT`；记 `src_clicked` 与命中矩形。两个画笔末尾（借用结束后）`if src_clicked { self.toggle_source_pick(&card_device_id); }`。列表视图原先在线/离线两个分支里各画一次的静态 `Icon::List` 移除，改由命中块统一绘制（网格同理替换）。
+- `paint_workbook` 表头循环：每列裁剪矩形记入 `last_header_rects`；`has_letter = !letter.is_empty()`、`eligible = source_pick.is_some() && has_letter`；合格列：底色白（悬停 `#DDEBFF`）、文字 `#175CD3`、文字中心上移 1 px 给底线让位、底部 2 px 条用拾取设备颜色（`theme::device_color(设备下标)`，越界退化 `ACCENT`）；非合格列：白底墨色文字 + 底部 1 px `#EEF2F6` 线。
+- 拾取时表头交互：整个表头带 `ui.interact(header_band, "wb_header_pick", Sense::click())`；悬停在合格列上 → 手型光标；点击 → 从指针位置找命中的列：无字母列 → `state.status_detail = "该列不能作为流量来源"`（不改拾取状态、不写日志）；有字母 → `cancel_source_pick()` 然后 `change_device_source(&dev, &letter, &label)`（表头全文取自 `cols` 原标签而非省略后的显示文本）。
+- `paint()` 开头（`tick_dwell` 之后）：`source_pick.is_some() && dialog == None && manual_edit.is_none() && Esc 按下` → `cancel_source_pick()`——对应 `_source_shortcut` 在手写设定值编辑器/模态对话框占有 Esc 时不抢 Esc。
+- **测试**：`snapshot_tests::source_button_hover_toggles_pick_and_header_click_binds_like_python`（离屏 wgpu 1400×860 列表视图，演示态 `demo_from_config + poll_now` 再加载 `data/实验工况表.xlsx`，`freeze_poll`、`card_rings.set_instant(true)`）：
+  - (a) 无工作簿：点 `ch4_main` 的来源按钮 → `source_pick` 仍 `None`、WARN 日志 `"来源列来自工况表表头；请先打开 Excel，再选择来源列。"`、toast `("请先打开 Excel 工况表", "warn", 2800)`、`last_header_rects` 为空；
+  - (b) 载入工作簿：`last_source_rects` 4 项、每个 20×20；`ch4_main` 命中矩形中心 x = 卡片右缘 − 49（即 `ic(right-56)` 的中心）；静止渲染：命中区内 `#EFF4FF` 0 px、`#E0EAFF` 0 px、深色图标像素 >20、设备色 `#2F6FED` 0 px；
+  - (c) 悬停：命中区内 `#EFF4FF` >150 px（实测 211）、深色图标仍在、`#E0EAFF` 0、`source_pick` 仍 `None`；存 `source_button_hover_list.png`；
+  - (d) 按住：`#E0EAFF` >150 px 且 `#EFF4FF` <20 px；释放 → `source_pick == Some("ch4_main")`；选中态渲染：`#EFF4FF` >150 px、设备色 `#2F6FED` >5 px、深色像素 <30；存 `source_pick_active_list.png`；进入拾取不改绑定（仍 `H`）；
+  - (e) 拾取模式表头：合格列 `G` 文字 `#175CD3` >10 px、底部设备色条 > 列宽 px、无悬停底色；`Sheet` 列（无字母）无 `#175CD3`、设备色 <10 px（仅边界抗锯齿）；指针移到 `G` 表头中心 → 该矩形 `#DDEBFF` > 列宽×8 px；存 `source_pick_header_hover.png`；
+  - (f) 点击悬停中的 `G` 表头 → `source_pick == None`、`ch4_main` 映射列变为 `G`、气体仍 `CH4`、`scale == 1.0`；日志含 `"设备 ch4_main: 来源列改为 G；快速检查发现 …"` 与 `"ch4_main: 已关联，当前工况的目标值为 …"`；`conditions[0].targets["ch4_main"] == G 列原始值 × 1.0`；
+  - (g) 再点来源按钮进入拾取 → 点击 `Sheet` 表头：`status_detail == "该列不能作为流量来源"`、`source_pick` 仍 `Some("ch4_main")`、列仍 `G`、日志条数不变；
+  - (h) 置 `manual_edit = Some(("ch4_main", "0.000"))` 后按 Esc：第一下取消行内设定值编辑、拾取仍在；第二下 Esc 取消拾取；列仍 `G`；
+  - (i) 再点 `ch4_main` 来源按钮进入拾取、再点同一按钮 → 取消；再进入拾取后点 `c2h4_500` 的来源按钮 → `source_pick == Some("c2h4_500")`（拾取转移），渲染表头底线变为第二台设备色 `#149A6A` 且第一台设备色消失；再点 `c2h4_500` 按钮 → `None`。
+
+### 验证
+
+- `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 source_button_hover_toggles` → rc=0、**1 passed**；`cargo test --workspace --offline` → rc=0、**294 passed**（app bin 96 = 95 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）；既有 `card_gear_hovers_presses_and_opens_device_settings_like_python` 仍通过。
+- 目视快照裁剪：选中态卡片头部三竖条图标变为设备蓝 `#2F6FED`、带 `#EFF4FF` 圆角底、手型光标；拾取模式表头 `序号`、`压力 P (kPa)`、`稀释剂`、`总烃 XF`、`CH4 (mol%)`、`C2H4 (mol%)`、`稀释剂 (…` 全部蓝字 + 蓝色底线，悬停的 `稀释剂` 列底色 `#DDEBFF`，`Sheet` 列为墨色无底线。快照拷入 `docs/rust-verify/ui/source_button_hover_list.png`、`source_pick_active_list.png`、`source_pick_header_hover.png`。
+
+### 已知差异与限制（P5c 第六十八段）
+
+1. **尚未移植**：源按钮拖拽到表头（Python `SourceButton` 的 `drag_started/moved/finished` → `_on_source_drag_*`）、右键菜单 `_source_menu`（“选择来源列…”/“解除来源列绑定”）、拾取时的聚光遮罩 `_show_spotlight()`、委托 `hover_column` 对悬停列单元格的 `QColor(49, 108, 244, 30)` 叠加、已绑定列的表头着色 `_refresh_source_column_colors`（tint + 4 px 设备色竖条 + `"H ← label"` tooltip，非拾取态）与单元格 tint；状态条“源列”chip 仍按既有实现读取映射。
+2. 图标：卡片“三竖条”仍是 Rust 既有 `Icon::List` 笔画图标（静止色为 `theme::MUTED_TEXT` `#475467`，Python 为 `#667085` 自绘 16×16 位图）；选中时染设备色一致。网格视图同一命中块已接线但无单独像素断言（测试只覆盖列表视图）。
+3. 列表视图里齿轮（中心 `right-75`）与来源按钮（中心 `right-56`）两个 20×20 命中矩形有 1 px 重叠（圆心距 19 px）；中心点击不受影响，重叠条带上的点击归属由 egui 后者优先（来源按钮）。
+4. 拾取模式点击表头只在 `paint_workbook` 的表头带注册命中区；表格行点击（`wb_rows`）不变；非拾取态表头不可点（与 Rust 既有行为一致）。Esc 取消条件为“无模态对话框且未在行内编辑”，与 Python 快捷键使能一致；未处理“打开模态对话框时拾取仍保持”的显式清理。
+5. 测试环境观察：在非 demo 的离屏 harness 状态（`UiState::new(…, false, false)`，未连接、无 engine）里，卡片头部按钮（来源与齿轮均如此）的悬停/按下视觉正常但释放后的 `clicked()` 未触发；改用 `demo_from_config`（已连接演示态）后全部通过。原因未查明，需在真实桌面非演示窗口里复核卡片按钮点击。
+6. 仅离屏 wgpu + kittest 注入事件；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。

@@ -156,6 +156,13 @@ pub struct MainView {
     pub last_gas_rects: Vec<(String, Rect)>,
     /// Geometry of the gas popup painted on the last frame (tests).
     pub last_gas_menu_rect: Option<Rect>,
+    /// Source-column pick mode (main_window._source_pick_device_id): the card whose source_btn is checked,
+    /// or None. Esc / a second click on the checked button / a completed pick leave the mode.
+    pub source_pick: Option<String>,
+    /// Device id + 20x20 source-button hit rect painted on the last frame (tests).
+    pub last_source_rects: Vec<(String, Rect)>,
+    /// Column letter + clipped header rect painted on the last frame of the workbook table (tests).
+    pub last_header_rects: Vec<(String, Rect)>,
     /// Inline manual-setpoint editor on a device card (device_card.SetpointEditor in plain mode):
     /// Some((device id, text buffer)) while the operator is typing a new setpoint into a card.
     pub manual_edit: Option<(String, String)>,
@@ -417,7 +424,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -995,6 +1002,33 @@ impl MainView {
         self.state.push_log("INFO", format!("{label}: 已解除来源列 {column} 的绑定，该列现在可供其他设备使用。"));
     }
 
+    /// main_window._begin_source_pick / _cancel_source_pick: toggle the “选来源列” mode from a card's source
+    /// button. Needs a loaded workbook with source columns, else WARN log + warn toast (notify 2800 ms).
+    /// Clicking the same card's button again (or Esc) cancels; another device's button moves the pick there.
+    pub fn toggle_source_pick(&mut self, device_id: &str) {
+        let has_conditions = !self.state.conditions().is_empty();
+        let has_columns = self.state.workbook.as_ref().map(|w| w.display_columns.iter().any(|(k, _)| {
+            let letter = match k.split_once('!') { Some((_, l)) => l, None => k.as_str() };
+            !letter.trim().is_empty()
+        })).unwrap_or(false);
+        if !has_conditions || !has_columns {
+            self.state.push_log("WARN", "来源列来自工况表表头；请先打开 Excel，再选择来源列。".into());
+            self.show_toast("请先打开 Excel 工况表", "warn", 2800);
+            return;
+        }
+        if self.source_pick.as_deref() == Some(device_id) {
+            self.cancel_source_pick();
+            return;
+        }
+        if !self.state.cfg.devices.iter().any(|d| d.id == device_id && d.enabled) { return; }
+        self.source_pick = Some(device_id.to_string());
+    }
+
+    /// Leave the source-column pick mode (Esc, a second click on the checked button, or a completed pick).
+    pub fn cancel_source_pick(&mut self) {
+        self.source_pick = None;
+    }
+
     /// Gas picker popup of a card header (device_card._gas_menu: the ~127 catalogue gases, the current
     /// gas checked; QMenu style background #FFFFFF, border #D0D5DD, radius 8, padding 5; items 30 px
     /// high, radius 5, text #1D2939; selected item #EFF4FF / #1D4ED8). Clicking an item picks it; a
@@ -1142,6 +1176,11 @@ impl MainView {
         self.ensure_boot(&ctx);
         self.state.tick();
         self.tick_dwell(&ctx);
+        // main_window._source_shortcut (Esc → _cancel_source_pick), disabled while the inline setpoint editor
+        // owns Esc and while a modal dialog is open (that Esc closes the dialog instead).
+        if self.source_pick.is_some() && self.dialog == Dialog::None && self.manual_edit.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.cancel_source_pick();
+        }
         // Startup splash: shown briefly after boot; paints the 600x400 surface and returns early.
         if let Some(until) = self.splash_until {
             let now = std::time::Instant::now();
@@ -2050,6 +2089,7 @@ impl MainView {
 
     fn paint_workbook(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
         let p = ui.painter_at(rect);
+        self.last_header_rects.clear();
         widgets::rounded(&p, rect, 14, SURFACE, Some(LINE));
         let cy = rect.top() + 26.0;
         widgets::icon(&p, Rect::from_min_size(pos2(rect.left() + 17.0, cy - 9.0), vec2(18.0, 18.0)), Icon::Table, ACCENT, 1.7);
@@ -2139,14 +2179,60 @@ impl MainView {
         let col_x = |i: usize| -> f32 { body.left() + gutter + widths[..i].iter().sum::<f32>() - scroll_x };
         // header (clipped)
         bp.with_clip_rect(body).rect_filled(Rect::from_min_max(pos2(body.left(), header_y - 2.0), pos2(body.right(), header_y + header_h + 2.0)), CornerRadius::ZERO, SURFACE);
-        for (i, (label, _)) in cols.iter().enumerate() {
+        // Source-column pick mode (main_window._begin_source_pick + DeviceHeaderView.set_pick_mode/paintSection):
+        // while a card is picking, every header with a source letter is eligible — text #175CD3 and a 2 px
+        // bottom bar in the picking device's colour; the hovered eligible header gets the #DDEBFF fill. A
+        // 1 px #EEF2F6 rule runs under every ineligible section; those keep the ink text on white.
+        let pick_dev = self.source_pick.clone();
+        let pick_color = pick_dev.as_ref().and_then(|id| self.state.cfg.devices.iter().position(|d| d.id == *id)).map(theme::device_color).unwrap_or(ACCENT);
+        let band_left = body.left() + gutter;
+        let header_band = Rect::from_min_max(pos2(band_left, header_y), pos2(body.right(), header_y + header_h));
+        let pointer = ui.ctx().pointer_hover_pos();
+        let mut hovered_col: i64 = -1;
+        for (i, (label, letter)) in cols.iter().enumerate() {
             let x0 = col_x(i); let x1 = x0 + widths[i];
-            if x1 < body.left() + gutter || x0 > body.right() - 2.0 { continue; }
-            let clipped_x = x0.max(body.left() + gutter);
-            let clip = Rect::from_min_max(pos2(clipped_x, header_y), pos2(x1.min(body.right()), header_y + header_h));
+            if x1 < band_left || x0 > body.right() - 2.0 { continue; }
+            let clip = Rect::from_min_max(pos2(x0.max(band_left), header_y), pos2(x1.min(body.right()), header_y + header_h));
+            let has_letter = !letter.is_empty();
+            self.last_header_rects.push((letter.clone(), clip)); // empty letter = a column that cannot feed a meter (Sheet)
+            let eligible = pick_dev.is_some() && has_letter;
+            let hovered = eligible && pointer.map(|pos| clip.contains(pos)).unwrap_or(false);
+            if hovered { hovered_col = i as i64; }
+            bp.with_clip_rect(clip).rect_filled(clip, CornerRadius::ZERO, if hovered { Color32::from_rgb(0xDD, 0xEB, 0xFF) } else { SURFACE });
+            let rule_y = clip.bottom() - if eligible { 3.0 } else { 1.0 };
+            bp.with_clip_rect(clip).rect_filled(Rect::from_min_max(pos2(clip.left(), rule_y), pos2(clip.right(), clip.bottom())),
+                CornerRadius::ZERO, if eligible { pick_color } else { Color32::from_rgb(0xEE, 0xF2, 0xF6) });
             let hp = ui.painter_at(clip);
             let text = widgets::elide(ui, label, &hf, (widths[i] - 10.0).max(10.0));
-            widgets::text(&hp, pos2((x0 + x1) / 2.0, header_y + header_h / 2.0), Align2::CENTER_CENTER, &text, hf.clone(), INK);
+            let ink = if eligible { Color32::from_rgb(0x17, 0x5C, 0xD3) } else { INK };
+            let text_y = header_y + (header_h - if eligible { 2.0 } else { 0.0 }) / 2.0;
+            widgets::text(&hp, pos2((x0 + x1) / 2.0, text_y), Align2::CENTER_CENTER, &text, hf.clone(), ink);
+        }
+        if let Some(dev) = pick_dev.clone() {
+            // Header click while picking (main_window._on_header_clicked): an eligible column binds this device
+            // via change_device_source; a column without a source letter only sets the status detail and the
+            // pick mode stays active. The clicked section is resolved from the pointer position.
+            let band_resp = ui.interact(header_band, ui.id().with("wb_header_pick"), Sense::click());
+            if band_resp.hovered() && hovered_col >= 0 { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+            if band_resp.clicked() {
+                if let Some(pos) = ui.ctx().pointer_interact_pos() {
+                    let mut outcome: Option<(String, String)> = None;
+                    for (i, (label, letter)) in cols.iter().enumerate() {
+                        let x0 = col_x(i); let x1 = x0 + widths[i];
+                        if x1 < band_left || x0 > body.right() - 2.0 { continue; }
+                        let clip = Rect::from_min_max(pos2(x0.max(band_left), header_y), pos2(x1.min(body.right()), header_y + header_h));
+                        if clip.contains(pos) { outcome = Some((letter.clone(), label.clone())); break; }
+                    }
+                    if let Some((letter, label)) = outcome {
+                        if letter.is_empty() {
+                            self.state.status_detail = "该列不能作为流量来源".to_string();
+                        } else {
+                            self.cancel_source_pick();
+                            self.change_device_source(&dev, &letter, &label);
+                        }
+                    }
+                }
+            }
         }
         // body interaction
         let rows_rect = Rect::from_min_max(pos2(body.left(), rows_top), pos2(body.right(), rows_bottom));
@@ -2650,6 +2736,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // elsewhere 0.0; the 150 ms OutCubic animation is ticked here (paint takes &mut self).
         self.last_card_rects.clear();
         self.last_gas_rects.clear();
+        self.last_source_rects.clear();
         let ring_now = std::time::Instant::now();
         let cards_resp = ui.interact(cards_rect, ui.id().with("dev_cards"), Sense::hover());
         // CardBorder._paint_link_bar: a card that is connecting (offline with a retry pending) shows
@@ -2844,7 +2931,25 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let gear_resp = gear_resp.on_hover_text("设备设置（这台流量计）");
         let gear_clicked = gear_resp.clicked();
         widgets::icon(&cp, small(right - 62.0), Icon::Gear, MUTED_TEXT, 1.5);
-        widgets::icon(&cp, small(right - 42.0), Icon::List, MUTED_TEXT, 1.5);
+        // device_card.source_btn (SourceButton → QToolButton#sourceButton, checkable, 20x20, radius 5,
+        // pointing hand): a click toggles the source-column pick mode for this card. Checked (picking):
+        // fill #EFF4FF and the icon takes the device colour; at rest #667085. Hover #EFF4FF, pressed
+        // #E0EAFF. Tooltip 选择来源列（可拖到表格列上直接关联）, or 点击表头选择来源；Esc 取消 while picking.
+        let src_rect = Rect::from_center_size(small(right - 42.0).center(), vec2(20.0, 20.0));
+        let src_resp = ui.interact(src_rect, ui.id().with(("card_source", snap.device_id.as_str())), Sense::click());
+        let src_hovered = src_resp.hovered();
+        let src_pressed = src_resp.is_pointer_button_down_on();
+        let src_active = self.source_pick.as_deref() == Some(snap.device_id.as_str());
+        if src_hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        if src_pressed {
+            cp.rect_filled(src_rect, CornerRadius::same(5), Color32::from_rgb(0xE0, 0xEA, 0xFF));
+        } else if src_hovered || src_active {
+            cp.rect_filled(src_rect, CornerRadius::same(5), Color32::from_rgb(0xEF, 0xF4, 0xFF));
+        }
+        let src_resp = src_resp.on_hover_text(if src_active { "点击表头选择来源；Esc 取消" } else { "选择来源列（可拖到表格列上直接关联）" });
+        let src_clicked = src_resp.clicked();
+        widgets::icon(&cp, small(right - 42.0), Icon::List, if src_active { color } else { MUTED_TEXT }, 1.5);
+        self.last_source_rects.push((snap.device_id.clone(), src_rect));
         widgets::icon(&cp, small(right - 22.0), Icon::Grid, Color32::from_rgb(0xC3, 0xCC, 0xD8), 1.5);
         // status badge floats under the gear icon (device_card._place_status_badge): warn/error/muted/connecting only
         if let Some((text, bg, fg)) = cstate.as_ref().and_then(grid_badge) {
@@ -2991,6 +3096,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         } else { self.begin_manual_edit(&card_device_id, &sp_text); }
     }
     if gas_clicked { self.gas_menu = Some(GasMenu { device_id: card_device_id.clone(), scroll: 0.0, active: None, just_opened: true }); }
+    if src_clicked { self.toggle_source_pick(&card_device_id); }
     if gear_clicked { self.handle_action(ui.ctx(), Action::OpenDevice(device_index)); }
     // hover / edit ring over the whole card (device_card.CardBorder.paintEvent): the state ink
     // (set_tone_ink) at alpha int(235*progress), pen 1.6, rounded 9.6, inset 1.1 — painted last
@@ -3080,6 +3186,26 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         }
         let gear_resp = gear_resp.on_hover_text("设备设置（这台流量计）");
         let gear_clicked = gear_resp.clicked();
+        // device_card.source_btn (SourceButton → QToolButton#sourceButton, checkable, 20x20, radius 5,
+        // pointing hand): a click toggles the source-column pick mode for this card. Checked (picking):
+        // fill #EFF4FF and the icon takes the device colour; at rest #667085. Hover #EFF4FF, pressed
+        // #E0EAFF. Tooltip 选择来源列（可拖到表格列上直接关联）, or 点击表头选择来源；Esc 取消 while picking.
+        // Drawn before the icon branches so the glyph sits on top of the fill.
+        let src_rect = Rect::from_center_size(ic(right - 56.0).center(), vec2(20.0, 20.0));
+        let src_resp = ui.interact(src_rect, ui.id().with(("card_source", snap.device_id.as_str())), Sense::click());
+        let src_hovered = src_resp.hovered();
+        let src_pressed = src_resp.is_pointer_button_down_on();
+        let src_active = self.source_pick.as_deref() == Some(snap.device_id.as_str());
+        if src_hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        if src_pressed {
+            cp.rect_filled(src_rect, CornerRadius::same(5), Color32::from_rgb(0xE0, 0xEA, 0xFF));
+        } else if src_hovered || src_active {
+            cp.rect_filled(src_rect, CornerRadius::same(5), Color32::from_rgb(0xEF, 0xF4, 0xFF));
+        }
+        let src_resp = src_resp.on_hover_text(if src_active { "点击表头选择来源；Esc 取消" } else { "选择来源列（可拖到表格列上直接关联）" });
+        let src_clicked = src_resp.clicked();
+        widgets::icon(&cp, ic(right - 56.0), Icon::List, if src_active { color } else { MUTED_TEXT }, 1.5);
+        self.last_source_rects.push((snap.device_id.clone(), src_rect));
         if online {
             widgets::icon(&cp, ic(temp_icon_x), Icon::Gauge, Color32::from_rgb(0xD9, 0x4F, 0x4F), 1.5);
             widgets::text(&cp, pos2(temp_x, glyph_y), Align2::LEFT_CENTER, &temp, tf.clone(), MUTED_TEXT);
@@ -3088,7 +3214,6 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             widgets::icon(&cp, ic(right - 112.0), Icon::Sliders, ACCENT, 1.5);
             dash(right - 92.0);
             widgets::icon(&cp, ic(right - 75.0), Icon::Gear, MUTED_TEXT, 1.5);
-            widgets::icon(&cp, ic(right - 56.0), Icon::List, MUTED_TEXT, 1.5);
             widgets::icon(&cp, ic(right - 35.0), Icon::Grid, Color32::from_rgb(0xC3, 0xCC, 0xD8), 1.5);
             if let Some((text, bg, fg)) = &badge {
                 let br = Rect::from_min_size(pos2(temp_icon_x - 12.0 - badge_w, glyph_y - 10.0), vec2(badge_w, 20.0));
@@ -3107,7 +3232,6 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             widgets::icon(&cp, ic(right - 112.0), Icon::Sliders, ACCENT, 1.5);
             dash(right - 92.0);
             widgets::icon(&cp, ic(right - 75.0), Icon::Gear, MUTED_TEXT, 1.5);
-            widgets::icon(&cp, ic(right - 56.0), Icon::List, MUTED_TEXT, 1.5);
             widgets::icon(&cp, ic(right - 35.0), Icon::Grid, Color32::from_rgb(0xC3, 0xCC, 0xD8), 1.5);
         }
 
@@ -3233,6 +3357,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         } else { self.begin_manual_edit(&card_device_id, &setpoint); }
     }
     if gas_clicked { self.gas_menu = Some(GasMenu { device_id: card_device_id.clone(), scroll: 0.0, active: None, just_opened: true }); }
+    if src_clicked { self.toggle_source_pick(&card_device_id); }
     if gear_clicked { self.handle_action(ui.ctx(), Action::OpenDevice(device_index)); }
     crate::ui::card_ring::paint_ring(&cp, cr, rail_color, ring);
     }

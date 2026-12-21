@@ -3666,3 +3666,190 @@ fn source_binding_rebinds_revalidates_and_unbinds_like_python() {
     assert!(!demo_path.exists(), "demo mode does not persist the config");
     let _ = save_config;
 }
+
+#[test]
+fn source_button_hover_toggles_pick_and_header_click_binds_like_python() {
+    // device_card.source_btn (SourceButton → QToolButton#sourceButton, checkable, 20x20, radius 5):
+    // hover #EFF4FF, pressed #E0EAFF, checked #EFF4FF with the icon in the device colour (else #667085),
+    // tooltip 选择来源列（可拖到表格列上直接关联） / 点击表头选择来源；Esc 取消. main_window._begin_source_pick
+    // toggles the mode; DeviceHeaderView pick mode paints eligible headers #175CD3 + a 2 px device-colour
+    // bottom bar and the hovered one #DDEBFF; _on_header_clicked binds via change_device_source; a column
+    // without a source letter only sets status_detail; Esc / a second click cancels.
+    use alicat_core::config::load_config;
+    use egui_kittest::Harness;
+    use crate::ui::state::ViewMode;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-srcpick-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg_path = dir.join("config.json");
+    let mk_state = |load: bool| -> UiState {
+        let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        state.poll_now();
+        state.config_path_override = Some(cfg_path.clone());
+        if load { assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref())); }
+        state.freeze_poll = true;
+        state.view_mode = ViewMode::List;
+        state
+    };
+    let build = |state: UiState| -> Harness<MainView> {
+        let mut v = MainView::new(state);
+        v.card_rings.set_instant(true);
+        let mut harness: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+            .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+        harness.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+        harness.step(); harness.step();
+        harness
+    };
+    let count_in = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as u32..=r.bottom().ceil() as u32 { for x in r.left().floor() as u32..=r.right().ceil() as u32 {
+            if x < img.width() && y < img.height() { let p = img.get_pixel(x, y); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let src_of = |st: &MainView, id: &str| -> egui::Rect { st.last_source_rects.iter().find(|(d, _)| d == id).map(|(_, r)| *r).expect("source rect recorded") };
+    let hdr_of = |st: &MainView, letter: &str| -> egui::Rect { st.last_header_rects.iter().find(|(l, _)| l == letter).map(|(_, r)| *r).unwrap_or_else(|| panic!("header {letter:?} recorded; have {:?}", st.last_header_rects.iter().map(|(l, _)| l.clone()).collect::<Vec<_>>())) };
+    let click = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let esc = |h: &mut Harness<MainView>| {
+        h.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let col_of = |st: &MainView, id: &str| -> String { st.state.cfg.excel.mappings.iter().find(|m| m.device_id == id && m.enabled).map(|m| m.column.clone()).unwrap_or_default() };
+    let pick_col = [0x2F, 0x6F, 0xED]; // theme::DEVICE_COLORS[0] = ch4_main colour
+    let muted = [0x47, 0x54, 0x67];    // theme::MUTED_TEXT at rest
+
+    // (a) no workbook yet: the source button click only warns (notify 2800 ms), pick mode stays off
+    let mut h0 = build(mk_state(false));
+    let src0 = src_of(h0.state(), "ch4_main");
+    click(&mut h0, src0.center());
+    assert!(h0.state().source_pick.is_none(), "no workbook → no pick mode");
+    let l = h0.state().state.logs.last().expect("log line");
+    assert_eq!(l.level, "WARN");
+    assert_eq!(l.text, "来源列来自工况表表头；请先打开 Excel，再选择来源列。");
+    assert_eq!(h0.state().toast.as_ref().map(|t| (t.text.clone(), t.tone.clone(), t.hold_ms)), Some(("请先打开 Excel 工况表".to_string(), "warn".to_string(), 2800)));
+    assert!(h0.state().last_header_rects.is_empty());
+    // (b) workbook loaded: four source buttons, a 20x20 hit area each, centred on the icon (list: ic(right-56))
+    let mut h1 = build(mk_state(true));
+    assert_eq!(h1.state().last_source_rects.len(), 4);
+    let ch4_src = src_of(h1.state(), "ch4_main");
+    let c2h4_src = src_of(h1.state(), "c2h4_500");
+    assert_eq!((ch4_src.width(), ch4_src.height()), (20.0, 20.0));
+    let (_, cr) = h1.state().last_card_rects.iter().find(|(id, _)| id == "ch4_main").cloned().unwrap();
+    assert!((ch4_src.center().x - (cr.right() - 56.0 + 7.0)).abs() < 0.01, "source hit rect centred on the right-56 icon: {:?} vs card right {}", ch4_src.center(), cr.right());
+    let img0 = h1.render().expect("wgpu render baseline");
+    assert_eq!(count_in(&img0, ch4_src, [0xEF, 0xF4, 0xFF]), 0, "no hover/checked fill at rest");
+    assert_eq!(count_in(&img0, ch4_src, [0xE0, 0xEA, 0xFF]), 0, "no pressed fill at rest");
+    let dark_in = |img: &image::RgbaImage, r: egui::Rect| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as u32..=r.bottom().ceil() as u32 { for x in r.left().floor() as u32..=r.right().ceil() as u32 {
+            if x < img.width() && y < img.height() { let p = img.get_pixel(x, y); if p[2] < 0xA0 && p[0] < 0x80 { n += 1; } }
+        } }
+        n
+    };
+    assert!(dark_in(&img0, ch4_src) > 20, "the three-bar icon (muted dark strokes) is drawn at rest: {} dark px", dark_in(&img0, ch4_src));
+    assert_eq!(count_in(&img0, ch4_src, pick_col), 0, "not in the device colour at rest");
+    assert!(h1.state().source_pick.is_none());
+
+    // (c) hover: #EFF4FF fill under the icon, icon still muted, no pick yet
+    h1.event(egui::Event::PointerMoved(ch4_src.center())); h1.step(); h1.step();
+    let img1 = h1.render().expect("wgpu render hover");
+    let hover_n = count_in(&img1, ch4_src, [0xEF, 0xF4, 0xFF]);
+    assert!(hover_n > 150, "hovered source button shows the #EFF4FF fill ({hover_n} of 400 px)");
+    assert!(dark_in(&img1, ch4_src) > 20, "icon stays muted while merely hovered: {} dark px", dark_in(&img1, ch4_src));
+    assert_eq!(count_in(&img1, ch4_src, pick_col), 0, "not device-coloured on hover");
+    assert_eq!(count_in(&img1, ch4_src, [0xE0, 0xEA, 0xFF]), 0);
+    assert!(h1.state().source_pick.is_none(), "hover does not enter the pick mode");
+    img1.save(out_dir().join("source_button_hover_list.png")).expect("save png");
+
+    // (d) pressed: #E0EAFF replaces the hover fill; releasing toggles the pick mode on
+    h1.event(egui::Event::PointerButton { pos: ch4_src.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h1.step(); h1.step();
+    let img2 = h1.render().expect("wgpu render pressed");
+    let press_n = count_in(&img2, ch4_src, [0xE0, 0xEA, 0xFF]);
+    assert!(press_n > 150, "pressed source button shows the #E0EAFF fill ({press_n} px)");
+    assert!(count_in(&img2, ch4_src, [0xEF, 0xF4, 0xFF]) < 20, "pressed fill replaces the hover fill");
+    h1.event(egui::Event::PointerButton { pos: ch4_src.center(), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h1.step(); h1.step();
+    assert_eq!(h1.state().source_pick.as_deref(), Some("ch4_main"), "releasing toggles the pick mode for that card");
+    let img3 = h1.render().expect("wgpu render checked");
+    let checked_n = count_in(&img3, ch4_src, [0xEF, 0xF4, 0xFF]);
+    assert!(checked_n > 150, "checked source button keeps the #EFF4FF fill ({checked_n} px)");
+    let ink_n = count_in(&img3, ch4_src, pick_col);
+    assert!(ink_n > 5, "checked icon takes the device colour #2F6FED ({ink_n} px)");
+    assert!(dark_in(&img3, ch4_src) < 30, "the muted icon is replaced by the device-colour one ({} dark px)", dark_in(&img3, ch4_src));
+    img3.save(out_dir().join("source_pick_active_list.png")).expect("save png");
+    assert_eq!(h1.state().state.cfg.excel.mappings.iter().find(|m| m.device_id == "ch4_main").unwrap().column, "H", "entering pick mode binds nothing");
+
+    // (e) eligible headers: #175CD3 text + 2 px device-colour bottom bar; hovering G paints #DDEBFF
+    let g_rect = hdr_of(h1.state(), "G");
+    let sheet_rect = hdr_of(h1.state(), "");
+    assert!(g_rect.width() > 30.0 && g_rect.height() == 28.0, "G header rect {g_rect:?}");
+    let img4 = h1.render().expect("wgpu render pick mode");
+    let blue_ink = [0x17, 0x5C, 0xD3];
+    assert!(count_in(&img4, g_rect, blue_ink) > 10, "eligible header text turns #175CD3 while picking");
+    assert!(count_in(&img4, g_rect, pick_col) > g_rect.width() as usize, "2 px device-colour bar under the eligible header");
+    assert_eq!(count_in(&img4, g_rect, [0xDD, 0xEB, 0xFF]), 0, "no hover fill before the pointer is on the header");
+    assert!(count_in(&img4, sheet_rect, blue_ink) == 0, "the Sheet column (no source letter) is not eligible");
+    assert!(count_in(&img4, sheet_rect, pick_col) < 10, "no pick bar under the ineligible header (only boundary anti-aliasing): {} px", count_in(&img4, sheet_rect, pick_col));
+    h1.event(egui::Event::PointerMoved(g_rect.center())); h1.step(); h1.step();
+    let img5 = h1.render().expect("wgpu render header hover");
+    let hov = count_in(&img5, g_rect, [0xDD, 0xEB, 0xFF]);
+    assert!(hov > g_rect.width() as usize * 8, "hovered eligible header fills #DDEBFF ({hov} px)");
+    img5.save(out_dir().join("source_pick_header_hover.png")).expect("save png");
+
+    // (f) clicking the hovered header binds the picking card to that column through change_device_source
+    click(&mut h1, g_rect.center());
+    assert!(h1.state().source_pick.is_none(), "a completed pick leaves the pick mode");
+    assert_eq!(col_of(h1.state(), "ch4_main"), "G", "ch4_main is now bound to column G");
+    assert_eq!(h1.state().state.cfg.devices.iter().find(|d| d.id == "ch4_main").unwrap().gas, "CH4", "稀释剂 (mol%) declares no gas: unchanged");
+    assert_eq!(h1.state().state.cfg.excel.mappings.iter().find(|m| m.device_id == "ch4_main").unwrap().scale, 1.0);
+    let texts: Vec<String> = h1.state().state.logs.iter().rev().take(3).map(|l| l.text.clone()).collect();
+    assert!(texts.iter().any(|t| t.contains("设备 ch4_main: 来源列改为 G；快速检查发现 ")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with("ch4_main: 已关联，当前工况的目标值为 ")), "{texts:?}");
+    let raw_g = h1.state().state.conditions()[0].source_values.get("G").cloned().unwrap_or(serde_json::Value::Null);
+    let (raw_g, _) = alicat_core::excel::parse_number(&raw_g);
+    let t0 = h1.state().state.conditions()[0].targets.get("ch4_main").copied().expect("target for G");
+    assert!((t0 - raw_g.unwrap_or(0.0)).abs() < 1e-9, "target = G raw × 1.0: {t0}");
+
+    // (g) re-enter pick, click the ineligible Sheet header: status detail only, pick stays active, no log
+    click(&mut h1, ch4_src.center());
+    assert_eq!(h1.state().source_pick.as_deref(), Some("ch4_main"));
+    let logs_before = h1.state().state.logs.len();
+    click(&mut h1, sheet_rect.center());
+    assert_eq!(h1.state().state.status_detail, "该列不能作为流量来源");
+    assert_eq!(h1.state().source_pick.as_deref(), Some("ch4_main"), "an ineligible header does not cancel the pick");
+    assert_eq!(col_of(h1.state(), "ch4_main"), "G", "the binding is unchanged");
+    assert_eq!(h1.state().state.logs.len(), logs_before, "no log line for the refused column");
+
+    // (h) Esc is owned by the inline setpoint editor first: it cancels the edit, the pick stays; the next Esc cancels the pick
+    h1.state_mut().manual_edit = Some(("ch4_main".into(), "0.000".into()));
+    h1.state_mut().manual_focus_pending = false;
+    esc(&mut h1);
+    assert!(h1.state().manual_edit.is_none(), "first Esc cancels the inline setpoint edit");
+    assert_eq!(h1.state().source_pick.as_deref(), Some("ch4_main"), "the pick mode survives while the editor owned Esc");
+    esc(&mut h1);
+    assert!(h1.state().source_pick.is_none(), "Esc cancels the pick mode");
+    assert_eq!(col_of(h1.state(), "ch4_main"), "G");
+
+    // (i) toggling: a second click on the checked button cancels; another card's button moves the pick there
+    click(&mut h1, ch4_src.center());
+    assert_eq!(h1.state().source_pick.as_deref(), Some("ch4_main"));
+    click(&mut h1, ch4_src.center());
+    assert!(h1.state().source_pick.is_none(), "a second click on the same source button cancels the pick");
+    click(&mut h1, ch4_src.center());
+    click(&mut h1, c2h4_src.center());
+    assert_eq!(h1.state().source_pick.as_deref(), Some("c2h4_500"), "another card's source button takes over the pick");
+    // the new pick's colour is the second device colour #149A6A under the eligible headers
+    let img6 = h1.render().expect("wgpu render second pick colour");
+    let g_rect2 = hdr_of(h1.state(), "G");
+    assert!(count_in(&img6, g_rect2, [0x14, 0x9A, 0x6A]) > g_rect2.width() as usize, "pick bar takes the picking device colour");
+    assert_eq!(count_in(&img6, g_rect2, pick_col), 0, "the first device colour is gone from the bar");
+    click(&mut h1, c2h4_src.center());
+    assert!(h1.state().source_pick.is_none());
+}
