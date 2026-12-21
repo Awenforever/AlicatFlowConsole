@@ -106,6 +106,11 @@ pub struct Wizard {
     pub editing_target: bool,
     rx: Option<Receiver<WorkerMsg>>,
     started: bool,
+    /// Set when a real (non dry-run) install finished with the 立即启动 box ticked: the app to
+    /// start when 完成 closes the wizard (Python InstallerWindow._finish).
+    pub pending_launch: Option<PathBuf>,
+    /// Outcome of the last launch attempt (None = not attempted).
+    pub launch_result: Option<Result<u32, String>>,
     mark: Option<TextureHandle>,
     booted: bool,
 }
@@ -119,7 +124,7 @@ impl Wizard {
         Self {
             mode, step: Step::Welcome, scope, target: target.to_string_lossy().to_string(), shortcut: true, launch: true,
             remove_data: false, progress: 0, progress_text: "准备中…".into(), result: None, notes: Vec::new(), error: None,
-            version: version.to_string(), dry_run, payload: None, editing_target: false, rx: None, started: false, mark: None, booted: false,
+            version: version.to_string(), dry_run, payload: None, editing_target: false, rx: None, started: false, pending_launch: None, launch_result: None, mark: None, booted: false,
         }
     }
 
@@ -196,6 +201,38 @@ impl Wizard {
         });
     }
 
+    /// Called when a worker reports success (pump, Done arm): remember the directory to launch when
+    /// 完成 is pressed, if this is a real install with 立即启动 ticked whose target exists.
+    /// Python _finish: launch only when the checkbox is ticked, the install succeeded and the
+    /// target directory exists; dry runs never start a process.
+    pub fn note_finished(&mut self, result: &serde_json::Value) {
+        if self.install_done(result) {
+            if let Some(target) = result.get("target").and_then(|v| v.as_str()) {
+                let dir = PathBuf::from(target);
+                if dir.exists() && self.launch { self.pending_launch = Some(dir); }
+            }
+        }
+    }
+
+    /// True for a finished install in a real (non dry-run) run. Uninstall completions and dry runs
+    /// never trigger a launch.
+    pub fn install_done(&self, result: &serde_json::Value) -> bool {
+        !self.dry_run && !self.is_uninstall() && self.step == Step::Done && result.get("target").and_then(|v| v.as_str()).is_some()
+    }
+
+    /// 完成 clicked on the Done page: start the installed app when pending (Python _finish does this
+    /// after closing the window). Returns the spawned child id, an error text, or None when nothing
+    /// was requested. The launch attempt is taken once, so repeated calls do not spawn twice.
+    pub fn take_launch(&mut self) -> Option<std::io::Result<u32>> {
+        let dir = self.pending_launch.take()?;
+        let exe = dir.join(installer::EXE_NAME);
+        let outcome = installer::launch_installed(&exe, &dir);
+        match outcome {
+            Ok(child) => { self.launch_result = Some(Ok(child.id())); Some(Ok(child.id())) }
+            Err(e) => { self.launch_result = Some(Err(e.to_string())); Some(Err(e)) }
+        }
+    }
+
     /// Drain worker messages (call every frame; tests call it in a loop).
     pub fn pump(&mut self) {
         let mut messages: Vec<WorkerMsg> = Vec::new();
@@ -209,6 +246,7 @@ impl Wizard {
                     self.progress = 100;
                     self.step = Step::Done;
                     self.notes = result.get("notes").and_then(|n| n.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+                    self.note_finished(&result);
                     self.result = Some(result);
                     self.rx = None;
                 }
@@ -247,13 +285,19 @@ impl Wizard {
         let drag = ui.interact(head, ui.id().with("wiz_drag"), Sense::click_and_drag());
         if drag.drag_started() { ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag); }
         let mut close = dot_resp.clicked();
+        let mut finish_clicked = false;
         let body = Rect::from_min_max(pos2(card.left() + 32.0, card.top() + 40.0), pos2(card.right() - 32.0, card.bottom() - 24.0));
         match self.step {
             Step::Welcome => close |= self.paint_welcome(ui, &p, body),
             Step::Progress | Step::Failed => close |= self.paint_progress(ui, &p, body),
-            Step::Done => close |= self.paint_done(ui, &p, body),
+            Step::Done => { let (c, finished) = self.paint_done(ui, &p, body); close |= c; finish_clicked = finished; }
         }
-        if close { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
+        if close {
+            // Only the 完成 button triggers the launch (Python InstallerWindow._finish is connected to
+            // that button; closing the window with the red dot or Alt+F4 does not start the app).
+            if self.step == Step::Done && finish_clicked { let _ = self.take_launch(); }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 
     fn checkbox(&self, ui: &Ui, p: &egui::Painter, x: f32, cy: f32, label: &str, checked: bool, id: egui::Id) -> bool {
@@ -388,8 +432,8 @@ impl Wizard {
         false
     }
 
-    /// Done page. Returns true to close.
-    fn paint_done(&mut self, ui: &mut Ui, p: &egui::Painter, body: Rect) -> bool {
+    /// Done page. Returns (close the window, 完成 was clicked).
+    fn paint_done(&mut self, ui: &mut Ui, p: &egui::Painter, body: Rect) -> (bool, bool) {
         let uninstall = self.is_uninstall();
         let mid_x = body.center().x;
         let mut y = body.top() + 18.0;
@@ -435,7 +479,8 @@ impl Wizard {
         if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         rounded(p, r, 8, if resp.hovered() { ACCENT_HOVER } else { ACCENT }, None);
         p.text(r.center(), Align2::CENTER_CENTER, label, f, Color32::WHITE);
-        resp.clicked()
+        let clicked = resp.clicked();
+        (clicked, clicked)
     }
 }
 

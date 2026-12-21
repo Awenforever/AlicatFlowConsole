@@ -98,12 +98,49 @@ fn parse_reg_query(output: &str, name: &str) -> Option<String> {
 
 /// Resolve a Shell Folder (e.g. Desktop, Programs, Common Programs) through the registry
 /// the way Explorer does; honours redirected folders such as D:\VaLentines\Desktop.
-fn query_shell_folder(name: &str, machine: bool) -> Option<PathBuf> {
-    let key = if machine { r"HKLM\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders" } else { r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders" };
+/// `reg query <key> /v <name>` value text or None (key/value missing, or empty REG_SZ).
+fn query_reg_string(key: &str, name: &str) -> Option<String> {
     let output = Command::new("reg").args(["query", key, "/v", name]).output().ok()?;
     if !output.status.success() { return None; }
     let text = String::from_utf8_lossy(&output.stdout);
-    let raw = parse_reg_query(&text, name)?;
+    parse_reg_query(&text, name)
+}
+
+/// Registry path of the Add/Remove Programs entry written by install() (HKCU or HKLM).
+pub fn uninstall_key_name(kind: ScopeKind) -> String {
+    let hive = if kind.is_machine() { "HKLM" } else { "HKCU" };
+    format!("{hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{UNINSTALL_KEY}")
+}
+
+/// Python installer.__main__._install_dir_from_registry: the first non-empty InstallLocation of the
+/// HKCU entry, else the HKLM one (None when neither is present).
+pub fn install_dir_from_locations(user: Option<&str>, machine: Option<&str>) -> Option<PathBuf> {
+    for value in [user, machine].into_iter().flatten() {
+        if !value.is_empty() { return Some(PathBuf::from(value)); }
+    }
+    None
+}
+
+/// Live lookup of the installed directory through the Uninstall\AlicatFlowConsole InstallLocation
+/// value (user scope first, then machine scope), as `setup --uninstall` without --dir does.
+pub fn registry_install_dir() -> Option<PathBuf> {
+    let user = query_reg_string(&uninstall_key_name(ScopeKind::User), "InstallLocation");
+    let machine = query_reg_string(&uninstall_key_name(ScopeKind::Machine), "InstallLocation");
+    install_dir_from_locations(user.as_deref(), machine.as_deref())
+}
+
+/// Start the freshly installed application (Python InstallerWindow._finish:
+/// subprocess.Popen([target / EXE_NAME], cwd=target)). The child is detached from the installer:
+/// stdio goes to null and the Child handle may be dropped (the process keeps running).
+pub fn launch_installed(exe: &Path, cwd: &Path) -> std::io::Result<std::process::Child> {
+    Command::new(exe).current_dir(cwd).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()
+}
+
+/// Resolve a Shell Folder (e.g. Desktop, Programs, Common Programs) through the registry
+/// the way Explorer does; honours redirected folders such as D:\VaLentines\Desktop.
+fn query_shell_folder(name: &str, machine: bool) -> Option<PathBuf> {
+    let key = if machine { r"HKLM\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders" } else { r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders" };
+    let raw = query_reg_string(key, name)?;
     let expanded = expand_env_vars(&raw)?;
     if expanded.is_empty() { None } else { Some(PathBuf::from(expanded)) }
 }
@@ -146,10 +183,7 @@ impl Scope {
             self.roots.appdata.join("Microsoft/Windows/Start Menu/Programs")
         }
     }
-    pub fn uninstall_key(&self) -> String {
-        let hive = if self.kind.is_machine() { "HKLM" } else { "HKCU" };
-        format!("{hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{UNINSTALL_KEY}")
-    }
+    pub fn uninstall_key(&self) -> String { uninstall_key_name(self.kind) }
     pub fn cert_store_root(&self) -> &'static str { if self.kind.is_machine() { "LocalMachine" } else { "CurrentUser" } }
 }
 
@@ -585,4 +619,51 @@ mod tests {
         let _ = detected.desktop_dir();
         let _ = detected.start_menu_dir();
     }
+
+    #[test]
+    fn uninstall_lookup_prefers_the_user_scope_and_skips_empty_locations() {
+        // Python _install_dir_from_registry: (USER_SCOPE, MACHINE_SCOPE), first non-empty wins
+        let user = r"C:\Users\wmw\AppData\Local\Programs\Alicat Manifold Vision";
+        let machine = r"C:\Program Files\Alicat Manifold Vision";
+        assert_eq!(install_dir_from_locations(Some(user), Some(machine)), Some(PathBuf::from(user)));
+        assert_eq!(install_dir_from_locations(None, Some(machine)), Some(PathBuf::from(machine)));
+        assert_eq!(install_dir_from_locations(Some(""), Some(machine)), Some(PathBuf::from(machine)));
+        assert_eq!(install_dir_from_locations(Some(""), Some("")), None);
+        assert_eq!(install_dir_from_locations(None, None), None);
+        // the keys the lookup queries are the ones install() writes
+        assert_eq!(uninstall_key_name(ScopeKind::User), r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AlicatFlowConsole");
+        assert_eq!(uninstall_key_name(ScopeKind::Machine), r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\AlicatFlowConsole");
+        let base = std::env::temp_dir().join("alicat-setup-uninstall-key-test");
+        let roots = Roots { local_appdata: base.join("Local"), program_files: base.join("PF"), program_data: base.join("PD"), userprofile: base.join("User"), appdata: base.join("AppData"), public: base.join("Public") };
+        assert_eq!(Scope::with_roots(ScopeKind::User, roots.clone()).uninstall_key(), uninstall_key_name(ScopeKind::User));
+        assert_eq!(Scope::with_roots(ScopeKind::Machine, roots).uninstall_key(), uninstall_key_name(ScopeKind::Machine));
+        // reg.exe output rows of the value parse like the Shell Folders value
+        let row = "\r\nHKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\AlicatFlowConsole\r\n    InstallLocation    REG_SZ    C:\\Program Files\\Alicat Manifold Vision\r\n";
+        assert_eq!(parse_reg_query(row, "InstallLocation").as_deref(), Some(machine));
+        assert_eq!(parse_reg_query("ERROR: The system was unable to find the specified registry key or value.", "InstallLocation"), None);
+        // live lookup is read-only and non-fatal whatever the machine holds
+        let _ = registry_install_dir();
+    }
+
+    #[test]
+    fn launch_installed_starts_the_exe_in_the_install_directory() {
+        // A harmless system exe (where.exe with no arguments prints usage and exits) stands in for
+        // AlicatFlowConsole.exe: proves the spawn helper starts a process with the given cwd and
+        // does not tie its stdio to the installer.
+        let cwd = std::env::temp_dir().join(format!("alicat-setup-launch-test-{}", std::process::id()));
+        fs::create_dir_all(&cwd).unwrap();
+        let probe = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:/Windows".into())).join("System32/where.exe");
+        if probe.exists() {
+            let mut child = launch_installed(&probe, &cwd).expect("spawn helper");
+            assert!(child.id() != 0);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            let mut status = None;
+            while std::time::Instant::now() < deadline { if let Some(s) = child.try_wait().unwrap() { status = Some(s); break; } std::thread::sleep(std::time::Duration::from_millis(20)); }
+            assert!(status.is_some(), "the spawned helper exits without waiting for the installer");
+        }
+        // a missing exe is reported as an error, not a silent success
+        assert!(launch_installed(&cwd.join("no-such-app.exe"), &cwd).is_err());
+        let _ = fs::remove_dir_all(&cwd);
+    }
+
 }

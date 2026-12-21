@@ -1793,3 +1793,40 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 4. 字体子集新增 U+2460–24FF 后六个 TTF 体积各增约 0.5%（合计约 +78 KB），仅验证了字体覆盖与测试全绿，未重新构建 release/PF 安装包复核产物体积（构建产物预算 I4 未重测）。
 5. 测试用预置 `help_search` 字符串与离屏渲染验证（未模拟键入字符/点击 ×/滚轮事件的完整输入链路）；真实桌面未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
 
+---
+
+## P5c（第五十八段）：安装器——`setup --uninstall` 无 `--dir` 时查注册表 `InstallLocation`（HKCU→HKLM）；向导“完成”时按“立即启动”勾选启动已安装程序
+
+### 背景与基准（Python installer/__main__.py、installer/ui.py、installer/system.py）
+
+- `installer/__main__.py _install_dir_from_registry()`：依次读 `USER_SCOPE.uninstall_key`、`MACHINE_SCOPE.uninstall_key` 的 `InstallLocation` 字符串（`system.get_registry_string`：`winreg.OpenKey` 失败返回空串），取第一个非空值；`run_uninstall` 中无 `--dir` 时用它，找不到或目录不存在则输出“找不到已安装的 AlicatFlowConsole。”（静默模式 `print` 后返回 1；界面模式弹 `QMessageBox.information` 后返回 1）。
+- `installer/ui.py InstallerWindow._finish()`（连接在“完成”按钮）：`launch = launch_check.isChecked()`、`target = Path(self.result.get("target", ""))`；先 `close()`，若 `launch and target.exists()` 则 `subprocess.Popen([str(target / actions.EXE_NAME)], cwd=str(target))`。安装页完成时（`_on_finished`）：失败页隐藏“完成”；取消按钮隐藏；“立即启动 Alicat Manifold Vision”复选框默认勾选（`setChecked(True)`）。非“完成”方式关窗不会启动。
+- Rust 此前：`setup.rs` `--uninstall` 且 `--dir` 为空时：静默模式打印“找不到已安装的 AlicatFlowConsole。”返回 1（不查注册表）；非静默模式打印“请用 --dir 指定已安装目录（注册表 InstallLocation 查询尚未实现）。”返回 2。`installer::InstallPlan.launch_after` 字段存在但无任何代码使用；`wizard.rs` 的“完成”只关闭窗口，“立即启动 Alicat Manifold Vision”复选框不产生任何动作。
+
+### 改动
+
+- **`alicat-setup/src/installer.rs`**：
+  - 抽出 `fn query_reg_string(key, name) -> Option<String>`（`reg query <key> /v <name>` + `parse_reg_query`，键值缺失/空串→`None`），`query_shell_folder` 改用它（行为不变）。
+  - 新增 `pub fn uninstall_key_name(kind: ScopeKind) -> String`（`Scope::uninstall_key` 改为调用它，安装写入与卸载查询共用同一路径：`{HKCU|HKLM}\Software\Microsoft\Windows\CurrentVersion\Uninstall\AlicatFlowConsole`）。
+  - 新增 `pub fn install_dir_from_locations(user: Option<&str>, machine: Option<&str>) -> Option<PathBuf>`（用户作用域优先、跳过空串）与 `pub fn registry_install_dir() -> Option<PathBuf>`（实时只读查询 HKCU 再 HKLM 的 `InstallLocation`）。
+  - 新增 `pub fn launch_installed(exe: &Path, cwd: &Path) -> std::io::Result<Child>`：`Command::new(exe).current_dir(cwd)`，`stdin/stdout/stderr` 均 `Stdio::null()`（子进程脱离安装器，不继承句柄）。
+- **`alicat-setup/src/bin/setup.rs`**：`--uninstall` 且 `--dir` 为空时改用 `installer::registry_install_dir()`；`None` → 打印“找不到已安装的 AlicatFlowConsole。”（stderr）返回 1（与 Python 静默模式一致；原非静默的“尚未实现”分支删除）。
+- **`alicat-setup/src/wizard.rs`**：
+  - `Wizard` 新增 `pub pending_launch: Option<PathBuf>`、`pub launch_result: Option<Result<u32, String>>`；新增 `pub fn note_finished(&mut self, result)`（工作线程成功消息到达时调用，取代原来的内联判断）与 `pub fn install_done(&self, result) -> bool`（仅当非 dry-run、非卸载、`step == Done` 且结果带 `target` 才可能排队启动）。
+  - `pub fn take_launch(&mut self) -> Option<std::io::Result<u32>>`：取出 `pending_launch`（只取一次，不会重复启动），以安装目录为 cwd 启动 `AlicatFlowConsole.exe`，把结果（子进程 pid 或错误文本）记入 `launch_result`。
+  - `paint()`：`paint_done` 返回 `(close, finished)`；只有 `finish_clicked`（点“完成”）且处于 `Step::Done` 时才调用 `take_launch()` 然后关窗——红点关窗不启动（对齐 Python 只有“完成”按钮连接 `_finish`）。dry-run、未勾选“立即启动”、卸载完成、目标目录不存在都不会排队启动。
+- **测试**：`installer::tests::uninstall_lookup_prefers_the_user_scope_and_skips_empty_locations`（用户优先、回退机器、空串跳过、都为 None；`uninstall_key_name` 与 `Scope::uninstall_key` 一致且等于安装器写入的键；`reg query` 输出行解析 `REG_SZ` 带空格路径、错误文本→None；`registry_install_dir()` 只读且不 panic）；`installer::tests::launch_installed_starts_the_exe_in_the_install_directory`（以 `where.exe` 作替身：`launch_installed` 能启动、pid 非 0、子进程自行退出且不受安装器 stdin/stdout/stderr 影响；不存在的 exe 返回 `Err`）；`tests/wizard_tests.rs::finish_launches_the_installed_app_only_for_a_real_ticked_install`（把 `where.exe` 复制为临时安装目录下的 `AlicatFlowConsole.exe`：(a) 真实安装 + 勾选 + 目标存在 → `note_finished` 只排队不立即启动，`take_launch` 启动一次并返回 pid，再次调用返回 `None`；(b) 未勾选 → 不排队；(c) dry-run → `install_done` 为 false、不排队；(d) 卸载完成 → 不排队；(e) 目标目录不存在 → 不排队）。
+
+### 验证
+
+- `cargo test --workspace --offline` → rc=0、**280 passed**（app bin 87、core lib 92、alicat-setup lib 5 = 3 + 2、installer 7、self_delete 1、wizard 3 = 2 + 1、其余同前；BAD=0）。
+- 实测 CLI：`cargo run -q -p alicat-setup --bin setup --offline -- --uninstall --silent --dry-side-effects`（无 `--dir`；invictus 的 HKCU/HKLM 均无 `Uninstall\AlicatFlowConsole` 键，`reg query` 实测 rc=1）→ 输出“找不到已安装的 AlicatFlowConsole。”、rc=1。
+
+### 已知差异与限制（P5c 第五十八段）
+
+1. 注册表查询走 `reg.exe query`（与已有 `query_shell_folder` 同一方式），未改用 `windows-sys` `RegOpenKeyExW`；非 ASCII 键值输出依赖 `reg.exe` 控制台编码（`InstallLocation` 通常为 ASCII 路径）。`scope_for` 的机器/用户判定仍由 `installed_scope` 按安装目录推断（未变）。
+2. 非静默 `--uninstall` 无 `--dir` 且注册表无条目时打印到 stderr 并返回 1（Python 是 `QMessageBox.information` 后返回 1）；非静默向导仍由 `wizard::launch` 打开同名向导窗口。
+3. “立即启动”只在真实（非 dry-run）安装的“完成”按钮上触发；测试以 `where.exe` 替身验证了 `launch_installed`/`take_launch` 的进程启动、只启动一次与各不触发条件，未在真实桌面用真实 payload 安装包点击“完成”复验（会写真实注册表/快捷方式/启动真实程序，属于需要真机授权的动作）；`launch_result` 目前只记录不显示。
+4. 未重新构建/签名 release 安装包；ustc-mw 安装仍为第四十六段签名版 `491c09fdf5d4487d`；未在真机测试无 `--dir` 的卸载（会实际卸载 ustc-mw 的安装，属于破坏性动作，未获当窗授权）。
+5. `uninstaller.exe` 无 `--dir` 时仍用自身所在目录（与 Python `uninstall_main._install_dir` 一致，本就如此）；`setup.exe` 的 `--uninstall` 才查注册表。
+

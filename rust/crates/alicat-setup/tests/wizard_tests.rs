@@ -114,3 +114,61 @@ fn wizard_install_then_uninstall_flow_with_dry_run() {
     assert!(!target.join("AlicatFlowConsole.exe").exists());
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn finish_launches_the_installed_app_only_for_a_real_ticked_install() {
+    let base = tmp("launch");
+    let scope = Scope::with_roots(ScopeKind::User, roots(&base));
+    let target = base.join("Program/Alicat Manifold Vision");
+    std::fs::create_dir_all(&target).unwrap();
+    // where.exe copied under the app's exe name: spawning it with no arguments prints usage and exits,
+    // so take_launch() can be observed without starting the real console.
+    let probe = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:/Windows".into())).join("System32/where.exe");
+    if !probe.exists() { let _ = std::fs::remove_dir_all(&base); return; }
+    std::fs::copy(&probe, target.join(EXE_NAME)).unwrap();
+    let result = serde_json::json!({ "target": target.to_string_lossy() });
+
+    // (a) real install, box ticked, target exists -> pending; 完成 (take_launch) starts it exactly once
+    let mut w = Wizard::new(Mode::Install, "0.4.0", false).with_scope(scope.clone(), target.clone(), None);
+    w.step = Step::Done; w.launch = true;
+    assert!(w.install_done(&result));
+    w.note_finished(&result);
+    assert_eq!(w.pending_launch.as_deref(), Some(target.as_path()), "launch is deferred until 完成");
+    let first = w.take_launch().expect("take_launch returns an outcome");
+    let pid = match first { Ok(pid) => pid, Err(e) => panic!("spawn failed: {e}") };
+    assert!(pid != 0);
+    assert!(matches!(w.launch_result, Some(Ok(p)) if p == pid));
+    assert!(w.pending_launch.is_none());
+    assert!(w.take_launch().is_none(), "the launch is taken only once");
+    // let the probe process finish
+    std::thread::sleep(Duration::from_millis(300));
+
+    // (b) box unticked -> nothing to launch
+    let mut off = Wizard::new(Mode::Install, "0.4.0", false).with_scope(scope.clone(), target.clone(), None);
+    off.step = Step::Done; off.launch = false;
+    off.note_finished(&result);
+    assert!(off.pending_launch.is_none());
+    assert!(off.take_launch().is_none());
+
+    // (c) dry run never queues a launch even with the box ticked
+    let mut dry = Wizard::new(Mode::Install, "0.4.0", true).with_scope(scope.clone(), target.clone(), None);
+    dry.step = Step::Done; dry.launch = true;
+    assert!(!dry.install_done(&result));
+    dry.note_finished(&result);
+    assert!(dry.pending_launch.is_none());
+
+    // (d) uninstall completions never launch anything
+    let mut un = Wizard::new(Mode::Uninstall { install_dir: target.clone() }, "0.4.0", false).with_scope(scope.clone(), target.clone(), None);
+    un.step = Step::Done; un.launch = true;
+    assert!(!un.install_done(&result));
+    un.note_finished(&result);
+    assert!(un.pending_launch.is_none());
+
+    // (e) a ticked install whose target directory disappeared is not launched
+    let mut gone = Wizard::new(Mode::Install, "0.4.0", false).with_scope(scope, target.clone(), None);
+    gone.step = Step::Done; gone.launch = true;
+    let missing = serde_json::json!({ "target": base.join("does-not-exist").to_string_lossy() });
+    gone.note_finished(&missing);
+    assert!(gone.pending_launch.is_none());
+    let _ = std::fs::remove_dir_all(&base);
+}

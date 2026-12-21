@@ -63,11 +63,14 @@ fn run(args: &Args, effects: &mut dyn SideEffects) -> i32 {
     }
     if args.uninstall {
         let scope_kind = match parse_scope(args.scope.as_deref()) { Ok(k) => k, Err(e) => { eprintln!("{e}"); return 2; } };
-        if args.dir.is_empty() {
-            if !args.silent { eprintln!("请用 --dir 指定已安装目录（注册表 InstallLocation 查询尚未实现）。"); return 2; }
-            eprintln!("找不到已安装的 AlicatFlowConsole。"); return 1;
-        }
-        let install_dir = PathBuf::from(&args.dir);
+        // Python __main__._install_dir_from_registry: no --dir -> InstallLocation from the
+        // uninstall entry (HKCU first, then HKLM).
+        let install_dir = if args.dir.is_empty() {
+            match installer::registry_install_dir() {
+                Some(dir) => dir,
+                None => { eprintln!("找不到已安装的 AlicatFlowConsole。"); return 1; }
+            }
+        } else { PathBuf::from(&args.dir) };
         if !install_dir.exists() { eprintln!("找不到已安装的 AlicatFlowConsole。"); return 1; }
         let kind = if args.scope.is_none() { installer::installed_scope(&install_dir) } else { scope_kind };
         let scope = Scope::detect(kind);
