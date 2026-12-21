@@ -2506,3 +2506,88 @@ fn locate_current_centres_the_applied_condition_and_selects_it() {
     assert!(view.state.last_apply.is_none(), "_apply_workbook clears the applied mark");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn hover_matrix_log_rows_highlight_at_three_sizes() {
+    use crate::ui::render_offscreen_at_pointer;
+    // log_panel.py: QFrame#logRow { background:transparent } / QFrame#logRow:hover { background:#F8FAFC }.
+    // The pointer is moved onto the second visible log row (real RawInput PointerMoved through the
+    // kittest harness); that row's band turns #F8FAFC while its neighbours keep the card's white.
+    // Rendered at three window sizes; the hovered images are saved as ui/hover_log_row_<w>x<h>.png.
+    fn make_state(dir: &std::path::Path) -> UiState {
+        let cfg = plain_config();
+        let mut state = UiState::new(cfg, "config.example.json".into(), false, false);
+        state.set_session_base(dir.to_path_buf());
+        state.push_log("INFO", "已加载 318 条工况，6 个 sheet。".into());
+        state.push_log("CONDITION", "已应用 101.325kPa / N2 3:1 (富甲烷) #1：4 台设备写入完成".into());
+        state.push_log("WARN", "CH4 · MC-L-500：接近满量程 96%".into());
+        state.push_log("ERROR", "COM3 读取超时（Unit A）".into());
+        state.push_log("INFO", "轮询恢复：4/4 在线".into());
+        state.push_log("WARN", "供气压力偏低：N2 稀释剂".into());
+        // fixed timestamps so the two renders (baseline / pointer) differ only by the hover paint
+        for (i, e) in state.logs.iter_mut().enumerate() { e.time = format!("12:00:{:02}", i); }
+        state
+    }
+    let dir = std::env::temp_dir().join(format!("alicat-ui-hover-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = (248u8, 250u8, 252u8); // #F8FAFC
+    for (w, h, label) in [(1180.0f32, 700.0f32, "1180x700"), (1400.0, 860.0, "1400x860"), (1700.0, 1000.0, "1700x1000")] {
+        // baseline: no pointer at all
+        let (plain, layout) = render_offscreen_at_pointer(MainView::new(make_state(&dir)), w, h, None).expect("render");
+        let logs = layout.logs;
+        let body_top = logs.top() + 46.0;
+        let body_bottom = logs.bottom() - 8.0;
+        let body_left = logs.left() + 10.0;
+        let body_right = logs.right() - 10.0;
+        let row_h = 24.0f32;
+        let visible = ((body_bottom - body_top) / row_h).floor();
+        assert!(visible >= 3.0, "{label}: log body height {} fits only {visible} rows", body_bottom - body_top);
+        // paint_logs clears an 18 px strip for the scrollbar only when the list overflows (6 logs here)
+        let overflowing = 6.0 * row_h > (body_bottom - body_top);
+        let band = |row: usize| -> (u32, u32, u32, u32) {
+            let x1 = if overflowing { body_right - 18.0 } else { body_right };
+            (body_left as u32, (body_top + row as f32 * row_h).floor() as u32, x1.ceil() as u32, (body_top + (row as f32 + 1.0) * row_h).ceil() as u32)
+        };
+        let count_base = |img: &image::RgbaImage, row: usize| -> usize {
+            let (x0, y0, x1, y1) = band(row);
+            let mut n = 0;
+            for y in y0..y1 { for x in x0..x1 { let p = img.get_pixel(x, y); if p[0] == base.0 && p[1] == base.1 && p[2] == base.2 { n += 1; } } }
+            n
+        };
+        for row in 0..3 { assert_eq!(count_base(&plain, row), 0, "{label}: no hover colour without a pointer (row {row})"); }
+        // hover the second row
+        let px = body_left + 80.0;
+        let py = body_top + // row 1 band, vertically centred
+            1.5 * row_h;
+        let (hover, layout2) = render_offscreen_at_pointer(MainView::new(make_state(&dir)), w, h, Some((px, py))).expect("render hover");
+        assert_eq!(layout2.logs, logs);
+        let hovered = count_base(&hover, 1);
+        // the hover band is (body_right-30-body_left) wide and up to row_h tall; text covers part of it
+        let band_area = ((body_right - 30.0 - body_left) * row_h) as usize;
+        assert!(hovered * 100 >= band_area * 35, "{label}: hovered row shows only {hovered} of {band_area} pixels in #F8FAFC");
+        assert_eq!(count_base(&hover, 0), 0, "{label}: row above the pointer stays white");
+        assert_eq!(count_base(&hover, 2), 0, "{label}: row below the pointer stays white");
+        // the rest of the window is identical: the hover only repaints the hovered row band
+        let (bx0, by0, bx1, by1) = band(1);
+        let mut diff_outside = 0usize;
+        let mut diff_inside = 0usize;
+        let mut diff_status = 0usize;
+        for y in 0..(h as u32) { for x in 0..(w as u32) {
+            if plain.get_pixel(x, y) != hover.get_pixel(x, y) {
+                // glyph anti-aliasing blends with the new row background a few pixels below the band
+                if x >= bx0 && x < bx1 && y >= by0 && y < by1 + 6 { diff_inside += 1; }
+                else if y >= layout.status.top() as u32 && y <= layout.status.bottom() as u32 { diff_status += 1; }
+                else { diff_outside += 1; }
+            }
+        } }
+        assert!(diff_inside > 500, "{label}: hovered band changed by {diff_inside} pixels");
+        // the status strip carries the live clock text; only it may differ between the two renders
+        assert_eq!(diff_outside, 0, "{label}: pixels outside the hovered row / status strip changed ({diff_outside}; status {diff_status}; band {bx0},{by0}..{bx1},{by1})");
+        let name = format!("hover_log_row_{label}.png");
+        let path = out_dir().join(&name);
+        hover.save(&path).expect("save hover png");
+        assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

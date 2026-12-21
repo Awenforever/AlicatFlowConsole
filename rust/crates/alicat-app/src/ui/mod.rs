@@ -11,7 +11,7 @@ pub mod theme;
 pub mod widgets;
 
 pub use dialogs::Dialog;
-pub use main_view::{render_offscreen, MainView};
+pub use main_view::{render_offscreen, render_offscreen_at_pointer, MainView};
 pub use state::UiState;
 
 #[cfg(test)]

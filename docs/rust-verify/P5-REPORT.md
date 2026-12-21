@@ -1419,3 +1419,34 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 4. `signing\` 目录（pfx + 口令）为 gitignored 的本机密材料，不在 worktree 提交中；在新 worktree/新机器构建签名版需先放入（或设 `ALICAT_SIGN_PFX`/`ALICAT_SIGN_PASSWORD`）；缺少时构建退化为未签名（提示一行）。
 5. 已签名安装包未在 ustc-mw 上再执行卸载/重装流程（沿用既有卸载器验证）；未在其它机器（无根证书）上观察“未知发布者”弹窗差异。
 
+
+---
+
+## P5c（第四十七段）：日志行悬停高亮（log_panel.py `QFrame#logRow:hover`）与悬停态多尺寸像素矩阵
+
+### 背景与基准
+
+- Python `alicat_console/ui/log_panel.py`：`CONTENT_QSS` —— `QFrame#logRow { background:transparent; border:none; }` / `QFrame#logRow:hover { background:#F8FAFC; }`；日志图标按钮 `QToolButton#logIconButton:hover { background:#F2F4F7; }`（Rust 已有：`paint_logs` 中三个图标 `resp.hovered()` 画 `MUTED_BG`(#F2F4F7) 圆角底）。滚动条柄悬停 `#94A3B8` 与 `ResizeVertical` 光标已于第十七段实现。
+- Rust 此前日志行没有悬停高亮（`paint_logs` 只画行文本/徽标与滚动条）。
+- “悬停态多尺寸矩阵”是 STATUS/FEATURE-CHECKLIST G17 长期列出的验证缺口：此前没有任何测试把指针放到控件上比较悬停前后像素。
+
+### 改动
+
+- **`ui/main_view.rs` `paint_logs`**：行循环前计算 `hover_row: Option<usize>`——指针（`ui.ctx().pointer_hover_pos()`）须在日志行区 `body` 内；列表溢出（`entries.len()·24 > body.height()`）时排除右侧 24 px 滚动条带；否则 `row = floor((pos.y − body.top() + scroll_log) / row_h)`（`row_h = 24`）。行循环中 `hover_row == Some(vis)` 时在文本之前用 `painters` 画 `Rect::from_min_size(pos2(body.left(), y − row_h/2), vec2(body.width() − if overflowing {18.0} else {0.0}, row_h))`，圆角 4，颜色 `#F8FAFC`（`painters` 已裁剪到行体，不越出日志卡片内缘）。
+- **`ui/main_view.rs` 新增 `pub fn render_offscreen_at_pointer(view, width, height, pointer: Option<(f32,f32)>) -> Result<(RgbaImage, MainLayout), String>`**（`ui/mod.rs` 重导出）：与 `render_offscreen_with_layout` 相同的 egui_kittest wgpu 离屏 Harness，先步进两帧建立布局，再向 Harness 队列里投递真实的 `egui::Event::PointerMoved(pos)` 并再步进两帧，然后导出图像与最后布局；`None` 等价于无指针渲染。
+- **`ui/snapshot_tests.rs` 新增 `hover_matrix_log_rows_highlight_at_three_sizes`**：六个固定级别/时间的日志（时间戳固定 `12:00:00…` 以便像素可重复），在 **(1180×700, 1400×860, 1700×1000)** 三个窗口尺寸下：无指针基线 → 指针移到第 2 条可见日志行带中心 → 比较。断言：三个尺寸日志体都能容纳 ≥3 行；基线三行内 `#F8FAFC` 像素均为 0；悬停渲染中悬停行带内 `#F8FAFC` 像素 ≥ 带面积 35%（实测约 4 成多，其余被时间/徽标/文本覆盖）；其上/下一行带内 `#F8FAFC` 像素为 0；悬停带内变化像素 >500；**带外与状态条之外的变化像素为 0**（状态条含实时时钟文本，单独归类不比较）；把悬停图像保存为 `rust/target/ui-snapshots/hover_log_row_<W>x<H>.png`（>20 KB）。测试内注释写明判定口径（溢出时 18 px 滚动条让位、字形抗锯齿可溢到带下 6 px 内）。
+
+### 验证
+
+- `cargo test --workspace` → rc=0、**241 passed**（app bin 63 = 原 62 + 1；cli tests 14、core lib 81、config 9、daemon 11、discovery 11、engine 14、excel 5、protocol 17、setup lib 3、register_tests 3、installer 7、self_delete 1、wizard 2；BAD=0）。
+- 已查看 1400×860 悬停快照裁剪：日志面板第二行“工况 已应用 101.325kPa / N2 3:1 (富甲烷) #1：4 台设备写入完成”整行（时间戳左侧到行尾）为浅灰 `#F8FAFC` 条带，第一行与第三行保持白底；鼠标指针在悬停行左部；其余界面不变。三张快照入证据：`docs/rust-verify/ui/hover_log_row_1180x700.png`、`hover_log_row_1400x860.png`、`hover_log_row_1700x1000.png`。
+- 调试过程中修正的判定：① 起初把“带外 0 差异”设为全局零，见 3765 px 差异 → 定位到状态条实时时钟（文本每秒变化）→ 状态条单列；② 随后 1180×700 仍有 446 px → 带边界取整问题 → 带按喷涂矩形精确取整；③ 最后 734/446 px 来自日志列表未溢出时右侧 18 px 涂色让位（测试口径误减）与字形抗锯齿溢出带底 6 px → 测试口径修正为与实现一致（溢出判断在测试内独立计算），全部通过。
+
+### 已知差异与限制（P5c 第四十七段）
+
+1. 仅实现日志行悬停底色（`#F8FAFC`，圆角 4——Python `QFrame` 无圆角声明，Qt 默认 0；Rust 用 4 与卡片内其它行高亮一致）；Qt 悬停在“整行 QFrame”，Rust 行带不含右侧滚动条槽（溢出时）且不覆盖卡片内 10 px 外边距。
+2. 其余 Python `:hover` 规则中尚未移植/未核对的：日志级别筛选芯片、日志“最新”按钮、设备卡片上 `setpointCheck/sourceButton/gasButton/cardAction/unitButton`（卡片内可点击控件本来多未移植）、`QAbstractItemView::item:hover { #F5F8FF/#1D4ED8 }`（日志搜索下拉/扫描表等列表项）、`QPushButton:hover`（对话框普通按钮当前部分已有手工 hover 配色）、`QSplitter::handle:hover`、帮助/配置树 `QTreeView::item:hover`。本段只处理日志行 + 建立可复用的“指针驱动离屏渲染”测试原语。
+3. 悬停矩阵目前只覆盖日志行这一种悬停态 × 三种尺寸；工具条按钮/图标按钮/设备卡片/表格行等其它悬停态尚未纳入像素矩阵；也不含按下（pressed）/聚焦（focus）态。
+4. 离屏渲染的指针为 kittest Harness 注入的 `PointerMoved` 事件，非真实桌面鼠标（真实桌面 Hover 设备卡验证见 REAL-ACCEPTANCE `7.2：卡片悬停态当时未移植）。
+5. 本轮未改 ustc-mw 安装（仍为 `4212347` 对应的签名构建 `491c09fdf5d4487d`）；新代码尚未重新 release/部署。
+

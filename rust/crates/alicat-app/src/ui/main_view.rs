@@ -1352,10 +1352,24 @@ impl MainView {
         }
         let painters = ui.painter_at(body);
         let max_rows = (body.height() / row_h).ceil() as usize + 1;
+        // Hover highlight of one row (log_panel.py: QFrame#logRow:hover { background:#F8FAFC }).
+        // The pointer must be inside the rows area and clear of the scrollbar strip when the list
+        // overflows; Python hits the whole QFrame of the row, so the band spans the row height.
+        let overflowing = entries.len() as f32 * row_h > body.height();
+        let hover_row: Option<usize> = ui.ctx().pointer_hover_pos().and_then(|pos| {
+            if pos.x < body.left() || pos.x > body.right() || pos.y < body.top() || pos.y > body.bottom() { return None; }
+            if overflowing && pos.x >= rect.right() - 24.0 { return None; }
+            let v = ((pos.y - body.top() + self.scroll_log) / row_h).floor();
+            if v < 0.0 { None } else { Some(v as usize) }
+        });
         let first = (self.scroll_log / row_h).floor() as usize;
         for (vis, entry) in entries.iter().enumerate().skip(first).take(max_rows) {
             let y = body.top() + vis as f32 * row_h - self.scroll_log + row_h / 2.0;
             if y < body.top() - 2.0 || y > body.bottom() + 2.0 { continue; }
+            if hover_row == Some(vis) {
+                let row_rect = Rect::from_min_size(pos2(body.left(), y - row_h / 2.0), vec2(body.width() - if overflowing { 18.0 } else { 0.0 }, row_h));
+                painters.rect_filled(row_rect, CornerRadius::same(4), Color32::from_rgb(0xF8, 0xFA, 0xFC));
+            }
             widgets::text(&painters, pos2(body.left() + 6.0, y), Align2::LEFT_CENTER, &entry.time, theme::regular(11.0), MUTED);
             let (badge_text, bg, fg) = match entry.level.as_str() {
                 "CONDITION" | "工况" => ("工况", SUCCESS_BG, SUCCESS_TEXT),
@@ -1995,6 +2009,28 @@ impl MainView {
 /// Used by --snapshot / --screenshot / --ui-smoke (no desktop window is opened).
 pub fn render_offscreen(view: MainView, width: f32, height: f32) -> Result<image::RgbaImage, String> {
     Ok(render_offscreen_with_layout(view, width, height)?.0)
+}
+
+/// Offscreen render with the pointer resting at `pointer` (so hover states are painted), returning
+/// the image and the layout of the last frame. `None` renders without a pointer, like
+/// render_offscreen_with_layout. Used by the hover-state tests.
+pub fn render_offscreen_at_pointer(view: MainView, width: f32, height: f32, pointer: Option<(f32, f32)>) -> Result<(image::RgbaImage, MainLayout), String> {
+    let mut harness: egui_kittest::Harness<MainView> = egui_kittest::Harness::builder()
+        .wgpu()
+        .with_size(egui::vec2(width, height))
+        .with_max_steps(8)
+        .with_accessibility_check(false)
+        .build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harness.step();
+    harness.step();
+    if let Some((x, y)) = pointer {
+        harness.event(egui::Event::PointerMoved(egui::pos2(x, y)));
+        harness.step();
+        harness.step();
+    }
+    let layout = harness.state().last_layout;
+    let image = harness.render()?;
+    Ok((image, layout))
 }
 
 /// Like render_offscreen, but also returns the geometry painted on the last frame
