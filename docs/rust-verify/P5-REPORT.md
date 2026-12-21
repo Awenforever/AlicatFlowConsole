@@ -2323,3 +2323,39 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 4. 拦截只对左键生效（`Sense::click`）；右键/中键点在蒙层区无动作，与 Python `SpotlightOverlay.mousePressEvent` 一致。拾取中拖动滚动条或点击卡片都被蒙层拦截（与 Python mask 一致）；拖动来源按钮的拖拽由 egui 绑定在原控件 id 上，不受蒙层影响（第七十段测试在 `spotlight_override_ms = Some(0)` 下通过；开启蒙层的拖动未单独测试）。
 5. 淡入用每帧 `start.elapsed()` 驱动 `request_repaint_after(16 ms)`（30 fps 级别），不是 Qt 的 60 fps 属性动画；测试只验证 t=0 与 t≥130 ms 两端，未对中间帧像素做断言。
 6. 仅离屏 wgpu + kittest；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第七十二段）：来源列选择 UI（收尾）——卡片“重建”类动作取消进行中的拾取（对应 Python `main_window._rebuild_cards` 开头的 `if self._source_pick_device_id is not None: self._cancel_source_pick()`）
+
+### 背景与基准
+
+- Python `_rebuild_cards`（main_window.py:1440-1444）：若正在拾取来源列则先 `_cancel_source_pick()` 再重建卡片；调用点：启动建卡（894）、应用显示列/列可见性（3155，`_apply_sheet_columns` 后）、切换列表/网格视图（3864，`_rebuild_after_mode_switch`）、设备设置保存后（4205）、气体修改完成（4244，`on_gas_finished` ok 分支）、设置应用与扫描结果应用（5199、5319，随后若 `cfg.excel.path` 非空重载工作簿）。取消会同时清卡片 `set_source_pick(False)`、表头 `set_pick_mode(False)`、委托 `pick_mode/hover_column` 并把聚光遮罩 `hide()`。
+- Rust 第七十一段之前：拾取状态只由 Esc、再次点击同一来源按钮、表头点击完成、拖放结束、点击蒙层区或来自右键菜单的“选择来源列…”清除；工具栏动作或对话框应用（切换视图、切换演示/只读、打开 Excel / 显示列 / 重新加载、保存设置、改气体、应用扫描/导入）都不会取消拾取。
+
+### 改动（rust/crates/alicat-app/src/ui/main_view.rs）
+
+- 新增对 `self.cancel_source_pick()` 的调用（每个都标注对应 `main_window._rebuild_cards` 语义）：
+  - `apply_import_outcome` 的 `ImportOutcome::Apply` 分支开头（应用列选择 / 新工作簿 → 重建）；
+  - `apply_scan_selection` 开头（应用扫描结果 → 重建）；
+  - 设备设置保存成功分支（`设备设置已保存` 日志前）；串口设置保存成功分支（`串口设置已保存` 日志前）；串口组改端口函数（在 `apply_config_and_save` 前）；
+  - `change_gas` 的 `Some((ok, msg))` ok 分支（`on_gas_finished`）；
+  - `handle_action`：`Action::OpenExcel` / `Action::ShowColumns` / `Action::Reload` 进入前；`Action::ToggleDemo` 之后；`Action::ToggleGrid` 在改 `view_mode` 前；`toggle_read_only` 在 `set_read_only` 之后（含其中先退出演示的分支）。
+- 供测试调用：`enum Action` 与 `fn handle_action` 提升为 `pub(crate)`（无行为变化）。
+- **测试**：`snapshot_tests::source_pick_is_cancelled_when_cards_rebuild_like_python`（离屏 wgpu 1400×860 列表、演示态 `demo_from_config+poll_now` 加载 `data/实验工况表.xlsx`、`card_rings` 即时；`spotlight_override_ms=Some(200)` 进入拾取并确认 `source_pick==Some("ch4_main")`、`spotlight_start.is_some()`）：
+  - (1) `handle_action(ToggleGrid)` → `source_pick==None`、`spotlight_start==None`、`view_mode==Grid`；网格视图下再次拾取后 `ToggleGrid` 回列表 → 同样取消、`view_mode==List`；
+  - (2) `handle_action(ToggleDemo)` → 取消、`demo==false`；再次 `ToggleDemo` 回到演示；
+  - (3) `toggle_read_only()` → 取消、`read_only==true`、`demo==false`（只读优先：先退出演示）；再切回只读关并 `ToggleDemo` 恢复；
+  - (4) `handle_action(ShowColumns)` → 取消、`dialog==Import`（随后测试复位对话框）；`handle_action(Reload)` → 取消（随后复位并 `import.close()`）；
+  - (5) 取消后重新拾取仍正常：点击 `G` 表头中心 → `source_pick==None`、`ch4_main` 映射列变 `G`。
+
+### 验证
+
+- `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 source_pick_is_cancelled` → rc=0、**1 passed**；`cargo test --workspace --offline` → rc=0、**298 passed**（app bin 100 = 99 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）。
+- 本段无新快照（仅状态变化断言）；来源列选择 UI 相关测试（六十八–七十二段新增的 5 个快照测试 `source_button_hover_toggles_…`、`source_column_header_tint_…`、`source_button_context_menu_and_drag_…`、`source_pick_spotlight_…`、`source_pick_is_cancelled_…`，以及既有的 `source_binding_rebinds_…` 与 `link_tests`）全部通过。
+
+### 已知差异与限制（P5c 第七十二段）
+
+1. Rust 没有“重建卡片”的显式步骤（卡片每帧按 `state.cfg.devices` 绘制），因此本段是在 Python `_rebuild_cards` 的各个调用点对应的动作处理处显式调用 `cancel_source_pick()`；个别只在 Python 重建时顺带发生的路径（如后台工作簿重载完成的回调、连接硬件后自动退出演示的 `_leave_demo` 路径——Rust 中对应 `toggle_read_only` 已覆盖、以及 `_apply_sheet_columns` 由导入对话框路径覆盖）没有逐一枚举；若未来新增修改设备/工作簿/视图的动作，需同样记得取消拾取。
+2. `Action::OpenExcel` / `ShowColumns` / `Reload` 在打开对话框前就取消拾取；Python 是应用对话框结果（`_apply_workbook` / `_apply_sheet_columns`）时才重建取消——用户取消对话框时 Python 的拾取仍在，Rust 已取消。差异只在“拾取中打开列选择对话框又取消”这一组合；考虑 Rust 的对话框会盖住蒙层与表格，提前取消更一致。
+3. 设备/串口设置保存、气体修改成功后的取消只在保存成功分支调用；保存失败（如磁盘错误）时配置不变，Python 也不会走到重建。
+4. 仅离屏 wgpu + kittest，`handle_action` 以 `egui::Context::default()` 调用（这些分支不使用 `ctx`）；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。

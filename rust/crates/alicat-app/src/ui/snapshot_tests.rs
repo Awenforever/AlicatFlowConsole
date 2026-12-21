@@ -4365,3 +4365,89 @@ fn source_pick_spotlight_dims_everything_but_the_table_hole() {
     let img5 = h1.render().expect("wgpu render after esc");
     assert_eq!(diff_in(&img0, &img5, outside), 0, "after Esc the panels are back to baseline");
 }
+
+#[test]
+fn source_pick_is_cancelled_when_cards_rebuild_like_python() {
+    // main_window._rebuild_cards(): whenever the cards are rebuilt (view-mode switch, demo toggle, read-only
+    // switch, applied settings/scan/gas/import) an active source pick is cancelled (spotlight hidden too).
+    use egui_kittest::Harness;
+    use crate::ui::main_view::Action;
+    use crate::ui::state::ViewMode;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-rebuild-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.poll_now();
+    state.config_path_override = Some(dir.join("config.json"));
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.freeze_poll = true;
+    state.view_mode = ViewMode::List;
+    let mut v = MainView::new(state);
+    v.card_rings.set_instant(true);
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h1.step(); h1.step();
+    let ctx = egui::Context::default();
+    let enter = |h: &mut Harness<MainView>| { h.state_mut().spotlight_override_ms = Some(200); h.state_mut().toggle_source_pick("ch4_main"); h.step(); h.step(); assert_eq!(h.state().source_pick.as_deref(), Some("ch4_main")); assert!(h.state().spotlight_start.is_some()); };
+    let gone = |st: &MainView, what: &str| { assert!(st.source_pick.is_none(), "{what}: the pick is cancelled"); assert!(st.spotlight_start.is_none(), "{what}: the spotlight is hidden"); };
+
+    // (1) switching to the grid view (Action::ToggleGrid → _rebuild_after_mode_switch → _rebuild_cards)
+    enter(&mut h1);
+    h1.state_mut().handle_action(&ctx, Action::ToggleGrid);
+    gone(h1.state(), "ToggleGrid");
+    assert_eq!(h1.state().state.view_mode, ViewMode::Grid);
+    h1.step(); h1.step();
+    // the grid view can pick again and keeps the same cancel-on-rebuild rule
+    enter(&mut h1);
+    h1.state_mut().handle_action(&ctx, Action::ToggleGrid);
+    gone(h1.state(), "ToggleGrid back to list");
+    assert_eq!(h1.state().state.view_mode, ViewMode::List);
+
+    // (2) leaving demo mode (Action::ToggleDemo → rebuild)
+    enter(&mut h1);
+    h1.state_mut().handle_action(&ctx, Action::ToggleDemo);
+    gone(h1.state(), "ToggleDemo");
+    assert!(!h1.state().state.demo, "demo mode was left");
+    h1.state_mut().handle_action(&ctx, Action::ToggleDemo);
+    assert!(h1.state().state.demo, "demo mode is back");
+    h1.step(); h1.step();
+
+    // (3) switching read-only on while demo runs (toggle_read_only → leave demo → rebuild)
+    enter(&mut h1);
+    h1.state_mut().toggle_read_only();
+    gone(h1.state(), "toggle_read_only");
+    assert!(h1.state().state.read_only);
+    assert!(!h1.state().state.demo, "read-only wins over demo: the simulated rig was left first");
+    h1.state_mut().toggle_read_only();
+    h1.state_mut().handle_action(&ctx, Action::ToggleDemo);
+    assert!(h1.state().state.demo);
+    h1.step(); h1.step();
+
+    // (4) opening the Excel picker / column chooser / reload (they change columns on apply → rebuild)
+    enter(&mut h1);
+    h1.state_mut().handle_action(&ctx, Action::ShowColumns);
+    gone(h1.state(), "ShowColumns");
+    assert_eq!(h1.state().dialog, crate::ui::dialogs::Dialog::Import, "the import dialog is open");
+    h1.state_mut().dialog = crate::ui::dialogs::Dialog::None;
+    h1.step(); h1.step();
+    enter(&mut h1);
+    h1.state_mut().handle_action(&ctx, Action::Reload);
+    gone(h1.state(), "Reload");
+    h1.state_mut().dialog = crate::ui::dialogs::Dialog::None;
+    h1.state_mut().import.close();
+    h1.step(); h1.step();
+
+    // (5) the cancelled pick leaves everything else intact: a fresh pick works and binds normally
+    h1.state_mut().toggle_source_pick("ch4_main");
+    h1.step(); h1.step();
+    assert_eq!(h1.state().source_pick.as_deref(), Some("ch4_main"));
+    let g_rect = h1.state().last_header_rects.iter().find(|(l, _)| l == "G").map(|(_, r)| *r).expect("G header recorded");
+    h1.event(egui::Event::PointerMoved(g_rect.center())); h1.step(); h1.step();
+    h1.event(egui::Event::PointerButton { pos: g_rect.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
+    h1.event(egui::Event::PointerButton { pos: g_rect.center(), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    assert!(h1.state().source_pick.is_none());
+    assert_eq!(h1.state().state.cfg.excel.mappings.iter().find(|m| m.device_id == "ch4_main").map(|m| m.column.clone()).unwrap_or_default(), "G");
+}

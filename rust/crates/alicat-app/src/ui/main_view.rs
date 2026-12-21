@@ -12,7 +12,7 @@ use serde_json::Value;
 const STRIP_EXTRA_H: f32 = 24.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Action { OpenExcel, Reload, ShowColumns, LocateCurrent, ToggleSourceLink, Scan, Settings, Diagnostics, ToggleDemo, ToggleReadOnly, Help, About, PrevCondition, NextCondition, Apply, AutoStep, ShutAll, ClearLogs, CopyLogs, LogFilter(LogFilter), SelectCondition(usize), ToggleGrid, OpenDevice(usize), CycleFilter(usize), ToggleLogSearch }
+pub(crate) enum Action { OpenExcel, Reload, ShowColumns, LocateCurrent, ToggleSourceLink, Scan, Settings, Diagnostics, ToggleDemo, ToggleReadOnly, Help, About, PrevCondition, NextCondition, Apply, AutoStep, ShutAll, ClearLogs, CopyLogs, LogFilter(LogFilter), SelectCondition(usize), ToggleGrid, OpenDevice(usize), CycleFilter(usize), ToggleLogSearch }
 
 /// main_window._slide_row_indicator: three sequential geometry phases over 430 ms — squeeze the
 /// marker on the old row (120 ms InCubic), travel as a hairline (170 ms InOutCubic), grow on the
@@ -522,6 +522,8 @@ impl MainView {
         match outcome {
             crate::ui::import_dialog::ImportOutcome::Cancel => { self.import.close(); self.dialog = Dialog::None; }
             crate::ui::import_dialog::ImportOutcome::Apply(selected) => {
+                // main_window._rebuild_cards(): the cards are rebuilt when the columns/workbook change → cancel a source pick.
+                self.cancel_source_pick();
                 if self.import.from_current {
                     self.state.apply_sheet_columns(&selected);
                 } else if let Some(data) = self.import.data.take() {
@@ -563,6 +565,8 @@ impl MainView {
     pub(crate) fn apply_scan_selection(&mut self, devices: &[alicat_core::discovery::DiscoveredDevice]) {
         self.scan.close();
         self.dialog = Dialog::None;
+        // main_window._rebuild_cards(): applying scan results rebuilds the cards → cancel a source pick.
+        self.cancel_source_pick();
         match self.state.apply_scan_result(devices) {
             Ok(out) => {
                 if out.selected == 0 { return; }
@@ -606,6 +610,8 @@ impl MainView {
                 match outcome {
                     Ok(()) => match self.state.apply_config_and_save(cfg) {
                         Ok(path) => {
+                            // main_window._rebuild_cards(): a saved device config rebuilds the cards → cancel a source pick.
+                            self.cancel_source_pick();
                             self.state.push_log("INFO", format!("设备设置已保存：{}", path.display()));
                             self.dialog = Dialog::None; self.dialog_state.device_draft = None; self.dialog_state.error = None;
                         }
@@ -630,6 +636,8 @@ impl MainView {
                 match outcome {
                     Ok(cfg) => match self.state.apply_config_and_save(cfg) {
                         Ok(path) => {
+                            // main_window._rebuild_cards(): a saved serial config rebuilds the cards → cancel a source pick.
+                            self.cancel_source_pick();
                             self.state.push_log("INFO", format!("串口设置已保存：{}", path.display()));
                             self.dialog_state.serial_draft = None; self.dialog_state.error = None; self.dialog = Dialog::None;
                         }
@@ -683,6 +691,7 @@ impl MainView {
         let mut cfg = self.state.cfg.clone();
         let port = cfg.ports.iter_mut().find(|p| p.id == port_id).ok_or_else(|| format!("找不到串口组 {port_id}"))?;
         port.port = chosen.clone();
+        self.cancel_source_pick(); // main_window._rebuild_cards(): port change rebuilds the cards
         let path = self.state.apply_config_and_save(cfg)?;
         Ok(Some(format!("串口组 {port_id}：{old_port} → {chosen}（已保存 {}）", path.display())))
     }
@@ -832,6 +841,8 @@ impl MainView {
         match result {
             Some((ok, msg)) => {
                 if ok {
+                    // main_window.on_gas_finished: a gas change rebuilds the cards → cancel a source pick.
+                    self.cancel_source_pick();
                     if let Some(d) = self.state.cfg.devices.iter_mut().find(|d| d.id == device_id) { d.gas = gas.to_string(); }
                     if !self.state.demo {
                         let _ = alicat_core::config::save_config(&self.state.cfg, self.state.config_path_override.as_deref());
@@ -1545,13 +1556,15 @@ impl MainView {
         self.state.push_log("INFO", "诊断完成：已生成诊断结果".into());
     }
 
-    fn handle_action(&mut self, ctx: &egui::Context, action: Action) {
+    pub(crate) fn handle_action(&mut self, ctx: &egui::Context, action: Action) {
         match action {
-            Action::OpenExcel => self.pick_excel(),
-            Action::ShowColumns => self.reopen_import_preview(),
+            Action::OpenExcel => { self.cancel_source_pick(); self.pick_excel(); },
+            Action::ShowColumns => { self.cancel_source_pick(); self.reopen_import_preview(); },
             Action::LocateCurrent => self.locate_current(),
             Action::ToggleSourceLink => self.toggle_source_link(),
             Action::Reload => {
+                // Python reload_excel reloads the table/cards → cancel a source pick.
+                self.cancel_source_pick();
                 // Python reload_excel: cfg.excel.path -> load_excel(path, interactive=True); empty -> choose_excel()
                 let path = self.state.cfg.excel.path.clone();
                 if path.is_empty() { self.pick_excel(); } else { self.open_import_dialog(&path); }
@@ -1559,7 +1572,7 @@ impl MainView {
             Action::Scan => { self.open_scan_dialog(); }
             Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.error = None; }
             Action::Diagnostics => { self.open_diagnostics(); }
-            Action::ToggleDemo => self.state.toggle_demo(),
+            Action::ToggleDemo => { self.state.toggle_demo(); self.cancel_source_pick(); },
             Action::ToggleReadOnly => self.toggle_read_only(),
             Action::Help => {
                 // Python show_help builds a fresh HelpDialog(self) every time: empty search, topic 0, top
@@ -1602,6 +1615,8 @@ impl MainView {
                 self.state.selected_condition = Some(i);
             }
             Action::ToggleGrid => {
+                // main_window._rebuild_after_mode_switch → _rebuild_cards: switching view cancels a source pick.
+                self.cancel_source_pick();
                 self.state.view_mode = match self.state.view_mode { ViewMode::List => ViewMode::Grid, ViewMode::Grid => ViewMode::List };
                 self.scroll_cards = 0.0;
             }
@@ -1792,6 +1807,7 @@ impl MainView {
         let v = !self.state.read_only;
         if v && self.state.demo { self.state.toggle_demo(); }
         self.state.set_read_only(v);
+        self.cancel_source_pick();
     }
 
     /// Test hook: same as clicking 只读模式.
