@@ -186,6 +186,12 @@ pub struct MainView {
     pub source_menu: Option<SourceMenu>,
     /// Geometry of the source context menu painted on the last frame (tests).
     pub last_source_menu_rect: Option<Rect>,
+    /// SpotlightOverlay (main_window._show_spotlight): when the 130 ms fade-in started (None = overlay hidden).
+    pub spotlight_start: Option<std::time::Instant>,
+    /// Test hook: freeze the spotlight fade at this many ms (like link_pulse_override_ms).
+    pub spotlight_override_ms: Option<u64>,
+    /// The hole the spotlight leaves undimmed on the last frame: the workbook panel + table (tests).
+    pub last_spotlight_hole: Option<Rect>,
     /// Inline manual-setpoint editor on a device card (device_card.SetpointEditor in plain mode):
     /// Some((device id, text buffer)) while the operator is typing a new setpoint into a card.
     pub manual_edit: Option<(String, String)>,
@@ -447,7 +453,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -1053,6 +1059,8 @@ impl MainView {
         if !self.state.cfg.devices.iter().any(|d| d.id == device_id && d.enabled) { return; }
         if self.source_pick.is_some() { self.cancel_source_pick(); }
         self.source_pick = Some(device_id.to_string());
+        // main_window._show_spotlight: the dimming overlay fades in over 130 ms (OutCubic) from 0 to 1.
+        self.spotlight_start = Some(std::time::Instant::now());
     }
 
     /// A click on a card's source button toggles the pick mode: clicking the already-checked card's button
@@ -1068,6 +1076,61 @@ impl MainView {
     /// Leave the source-column pick mode (Esc, a second click on the checked button, or a completed pick).
     pub fn cancel_source_pick(&mut self) {
         self.source_pick = None;
+        // main_window._cancel_source_pick: the spotlight overlay is hidden at once.
+        self.spotlight_start = None;
+    }
+
+    /// components.SpotlightOverlay (main_window._show_spotlight): a full-window veil QColor(15, 23, 42, 80)
+    /// (alpha scaled by the 130 ms OutCubic fade-in) with a rounded-14 hole over the workbook panel and
+    /// condition table (_spotlight_hole), plus a 1 px #8FB4FF outline at alpha 220 around the hole expanded
+    /// by 2 px with radius 16. A left click on the dimmed area cancels the pick (SpotlightOverlay.clicked →
+    /// _cancel_source_pick); clicks inside the hole pass through to the table as before.
+    fn paint_source_spotlight(&mut self, ui: &mut Ui, window: Rect) {
+        if self.source_pick.is_none() { return; }
+        let Some(start) = self.spotlight_start else { return; };
+        let Some(hole_raw) = self.last_spotlight_hole else { return; };
+        let elapsed = self.spotlight_override_ms.unwrap_or_else(|| start.elapsed().as_millis() as u64);
+        let t = (elapsed as f32 / 130.0).clamp(0.0, 1.0);
+        let opacity = 1.0 - (1.0 - t).powi(3);
+        if t < 1.0 { ui.ctx().request_repaint_after(std::time::Duration::from_millis(16)); }
+        if opacity <= 0.0 { return; }
+        let hole = hole_raw.intersect(window);
+        let p = ui.painter_at(window);
+        let dim = Color32::from_rgba_unmultiplied(15, 23, 42, (80.0 * opacity).round() as u8);
+        let top = Rect::from_min_max(window.min, pos2(window.max.x, hole.top()));
+        let bottom = Rect::from_min_max(pos2(window.min.x, hole.bottom()), window.max);
+        let left = Rect::from_min_max(pos2(window.min.x, hole.top()), pos2(hole.left(), hole.bottom()));
+        let right = Rect::from_min_max(pos2(hole.right(), hole.top()), window.max);
+        for r in [top, bottom, left, right] { if r.width() > 0.0 && r.height() > 0.0 { p.rect_filled(r, CornerRadius::ZERO, dim); } }
+        // rounded-14 corners: the square corner minus the quarter disc, as a triangle fan from the corner point
+        let r = 14.0_f32.min(hole.width() / 2.0).min(hole.height() / 2.0);
+        if r > 0.5 {
+            let corners = [(hole.left_top(), vec2(1.0, 1.0)), (hole.right_top(), vec2(-1.0, 1.0)), (hole.right_bottom(), vec2(-1.0, -1.0)), (hole.left_bottom(), vec2(1.0, -1.0))];
+            for (c, dir) in corners {
+                let centre = c + dir * r;
+                let n = 8usize;
+                let mut mesh = egui::Mesh::default();
+                mesh.vertices.push(egui::epaint::Vertex { pos: c, uv: egui::epaint::WHITE_UV, color: dim });
+                for k in 0..=n {
+                    let a = std::f32::consts::FRAC_PI_2 * (k as f32 / n as f32);
+                    let pos = pos2(centre.x - dir.x * r * a.cos(), centre.y - dir.y * r * a.sin());
+                    mesh.vertices.push(egui::epaint::Vertex { pos, uv: egui::epaint::WHITE_UV, color: dim });
+                }
+                for k in 0..n { mesh.indices.extend_from_slice(&[0, (k + 1) as u32, (k + 2) as u32]); }
+                p.add(egui::Shape::mesh(mesh));
+            }
+        }
+        // outline: _path(2) with radius 14 + 2 = 16, pen QColor(143, 180, 255, 220) at the overlay opacity
+        let pen = Color32::from_rgba_unmultiplied(143, 180, 255, (220.0 * opacity).round() as u8);
+        p.rect_stroke(hole.expand(2.0), CornerRadius::same(16), Stroke::new(1.0, pen), egui::StrokeKind::Middle);
+        // a left click on the dimmed area cancels the pick (the overlay mask lets clicks inside the hole through)
+        let mut cancel = false;
+        for (i, r) in [top, bottom, left, right].iter().enumerate() {
+            if r.width() <= 0.0 || r.height() <= 0.0 { continue; }
+            let resp = ui.interact(*r, ui.id().with(("spotlight_backdrop", i)), Sense::click());
+            if resp.clicked() { cancel = true; }
+        }
+        if cancel { self.cancel_source_pick(); }
     }
 
     /// main_window._on_source_drag_started: pressing a source button and dragging past the threshold begins
@@ -1364,6 +1427,8 @@ impl MainView {
         p.line_segment([pos2(rect.left(), strip.top()), pos2(rect.right(), strip.top())], Stroke::new(1.0, LINE));
         self.paint_status(ui, strip);
         self.last_layout = MainLayout { window: rect, toolbar, workbook: left_top, logs: left_bottom, devices: right, status: strip };
+        // ------------------------------------------------------------- source-pick spotlight (dims all but the table)
+        self.paint_source_spotlight(ui, rect);
 
         // ------------------------------------------------------------- modal dialog
         if self.dialog != Dialog::None {
@@ -2215,6 +2280,7 @@ impl MainView {
         self.last_header_rects.clear();
         self.last_header_labels.clear();
         self.last_pick_area = None;
+        self.last_spotlight_hole = None;
         widgets::rounded(&p, rect, 14, SURFACE, Some(LINE));
         let cy = rect.top() + 26.0;
         widgets::icon(&p, Rect::from_min_size(pos2(rect.left() + 17.0, cy - 9.0), vec2(18.0, 18.0)), Icon::Table, ACCENT, 1.7);
@@ -2299,6 +2365,8 @@ impl MainView {
         let header_h = 28.0;
         let rows_top = header_y + header_h + 6.0;
         let rows_bottom = body.bottom() - 10.0;
+        // main_window._spotlight_hole: the SectionHeader + table bounding box grown by 6 px (the undimmed hole).
+        self.last_spotlight_hole = Some(Rect::from_min_max(pos2(rect.left() - 6.0, rect.top() - 6.0), pos2(body.right() + 6.0, rows_bottom + 6.0)));
         let row_h = 27.85_f32;
         let scroll_x = self.scroll_table_x;
         let col_x = |i: usize| -> f32 { body.left() + gutter + widths[..i].iter().sum::<f32>() - scroll_x };

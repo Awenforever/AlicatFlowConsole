@@ -3696,6 +3696,7 @@ fn source_button_hover_toggles_pick_and_header_click_binds_like_python() {
     let build = |state: UiState| -> Harness<MainView> {
         let mut v = MainView::new(state);
         v.card_rings.set_instant(true);
+        v.spotlight_override_ms = Some(0); // the pick-spotlight veil is frozen at opacity 0 here: these assertions use undimmed colours
         let mut harness: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
             .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
         harness.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
@@ -3881,6 +3882,7 @@ fn source_column_header_tint_veil_and_tooltip_like_python() {
     state.view_mode = ViewMode::List;
     let mut v = MainView::new(state);
     v.card_rings.set_instant(true);
+    v.spotlight_override_ms = Some(0); // the pick-spotlight veil is frozen at opacity 0 here: these assertions use undimmed colours
     let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
         .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
     h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
@@ -4020,6 +4022,7 @@ fn source_button_context_menu_and_drag_bind_like_python() {
     state.view_mode = ViewMode::List;
     let mut v = MainView::new(state);
     v.card_rings.set_instant(true);
+    v.spotlight_override_ms = Some(0); // the pick-spotlight veil is frozen at opacity 0 here: these assertions use undimmed colours
     let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
         .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
     h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
@@ -4226,4 +4229,139 @@ fn source_button_context_menu_and_drag_bind_like_python() {
     assert_eq!(h1.state().state.logs.len(), logs_before, "no log line for the refused column");
     esc(&mut h1);
     assert!(h1.state().source_pick.is_none(), "Esc cancels the pick left active by the ineligible drop");
+}
+
+#[test]
+fn source_pick_spotlight_dims_everything_but_the_table_hole() {
+    // components.SpotlightOverlay + main_window._show_spotlight / _spotlight_hole / _cancel_source_pick:
+    // while picking, a veil QColor(15, 23, 42, 80) (fading in 0→1 over 130 ms OutCubic) dims the whole
+    // window except a rounded-14 hole over the workbook panel + table; a 1 px rgba(143,180,255,220) outline
+    // sits 2 px outside the hole (radius 16); a left click on the dimmed area cancels the pick, clicks inside
+    // the hole still reach the table.
+    use egui_kittest::Harness;
+    use crate::ui::state::ViewMode;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-spot-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.poll_now();
+    state.config_path_override = Some(dir.join("config.json"));
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.freeze_poll = true;
+    state.view_mode = ViewMode::List;
+    let mut v = MainView::new(state);
+    v.card_rings.set_instant(true);
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h1.step(); h1.step();
+    let diff_in = |a: &image::RgbaImage, b: &image::RgbaImage, r: egui::Rect| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as u32..=r.bottom().ceil() as u32 { for x in r.left().floor() as u32..=r.right().ceil() as u32 {
+            if x < a.width() && y < a.height() && a.get_pixel(x, y) != b.get_pixel(x, y) { n += 1; }
+        } }
+        n
+    };
+    let blend = |c: u8, d: f32| -> i32 { (c as f32 * (1.0 - 80.0 / 255.0) + d * (80.0 / 255.0)).round() as i32 };
+    let hole = h1.state().last_spotlight_hole.expect("spotlight hole recorded for the loaded workbook");
+    let layout = h1.state().last_layout;
+    let sheet_rect = h1.state().last_header_rects.iter().find(|(l, _)| l.is_empty()).map(|(_, r)| *r).expect("Sheet header recorded");
+    let g_rect = h1.state().last_header_rects.iter().find(|(l, _)| l == "G").map(|(_, r)| *r).expect("G header recorded");
+    let img0 = h1.render().expect("wgpu render baseline");
+    assert!(h1.state().spotlight_start.is_none(), "no overlay before picking");
+    assert!(hole.contains(g_rect.center()), "the hole covers the table headers ({hole:?} vs {g_rect:?})");
+    assert!(!hole.contains(layout.devices.center()), "the device panel lies outside the hole");
+
+    // (1) pick mode starts the 130 ms fade-in; frozen at 200 ms the veil is fully opaque
+    h1.state_mut().spotlight_override_ms = Some(200);
+    h1.state_mut().toggle_source_pick("ch4_main");
+    assert!(h1.state().spotlight_start.is_some(), "spotlight_start set when the pick begins");
+    h1.step(); h1.step();
+    assert_eq!(h1.state().source_pick.as_deref(), Some("ch4_main"));
+    let img1 = h1.render().expect("wgpu render spotlight");
+    let outside = egui::Rect::from_min_max(layout.devices.min + egui::vec2(40.0, 60.0), layout.devices.min + egui::vec2(120.0, 76.0));
+    let mut worst = 0i32; let mut darker = 0usize;
+    for y in outside.top() as u32..outside.bottom() as u32 { for x in outside.left() as u32..outside.right() as u32 {
+        let a = img0.get_pixel(x, y); let b = img1.get_pixel(x, y);
+        for (ch, d) in [15.0f32, 23.0, 42.0].iter().enumerate() {
+            let dev = (b[ch] as i32 - blend(a[ch], *d)).abs();
+            if dev > worst { worst = dev; }
+        }
+        if (b[0] as u32 + b[1] as u32 + b[2] as u32) < (a[0] as u32 + a[1] as u32 + a[2] as u32) { darker += 1; }
+    } }
+    assert!(worst <= 4, "device-panel pixels equal the baseline blended with QColor(15,23,42,80): worst channel deviation {worst}");
+    assert_eq!(darker, (outside.width() as usize) * (outside.height() as usize), "every sampled pixel outside the hole got darker");
+    img1.save(out_dir().join("source_pick_spotlight.png")).expect("save png");
+
+    // (2) the hole is not dimmed: table rows and the (ineligible) Sheet header are untouched
+    let rows_inside = egui::Rect::from_min_max(egui::pos2(hole.left() + 30.0, hole.top() + 96.0), egui::pos2(hole.left() + 140.0, hole.top() + 112.0));
+    assert_eq!(diff_in(&img0, &img1, rows_inside), 0, "table rows inside the hole are not dimmed");
+    assert_eq!(diff_in(&img0, &img1, sheet_rect.shrink(2.0)), 0, "the Sheet header inside the hole is not dimmed (and stays ink: it is not eligible)");
+    let title_px = egui::pos2(hole.left() + 8.0, hole.top() + 8.0);
+    assert_eq!(img0.get_pixel(title_px.x as u32, title_px.y as u32), img1.get_pixel(title_px.x as u32, title_px.y as u32), "inside the rounded corner the workbook title area is undimmed");
+
+    // (3) the rounded corner itself (square corner minus the quarter disc) is dimmed
+    // (points on the outline arc like (2,3)/(3,2) are excluded: the stroke sits 2 px outside the hole edge)
+    for (dx, dy) in [(1u32, 1u32), (2, 2), (1, 3), (3, 1)] {
+        let x = hole.left() as u32 + dx; let y = hole.top() as u32 + dy;
+        let a = img0.get_pixel(x, y); let b = img1.get_pixel(x, y);
+        for (ch, d) in [15.0f32, 23.0, 42.0].iter().enumerate() {
+            assert!((b[ch] as i32 - blend(a[ch], *d)).abs() <= 6, "corner pixel ({dx},{dy}) channel {ch} is dimmed: baseline {a:?} → {b:?}");
+        }
+    }
+
+    // (4) outline: a bluish 1 px line at hole.top() - 2 (rho ≈ 98), absent in the plain dim band at hole.top() - 6
+    let blue_run = |y: u32| -> usize {
+        (hole.left() as u32 + 40..hole.right() as u32 - 40).filter(|&x| { let p = img1.get_pixel(x, y); p[2] as i32 - p[0] as i32 > 55 }).count()
+    };
+    let span = (hole.right() as u32 - 40) - (hole.left() as u32 + 40);
+    let oy = (hole.top() - 2.0).round() as u32;
+    let mut best = 0usize;
+    for y in oy.saturating_sub(1)..=oy + 1 { best = best.max(blue_run(y)); }
+    assert!(best > span as usize * 8 / 10, "the hole outline runs along hole.top()-2: {best}/{span} bluish px");
+    assert!(blue_run((hole.top() - 6.0) as u32) < span as usize / 10, "no outline in the plain dim band above it");
+
+    // (5) a left click on the dimmed area cancels the pick (SpotlightOverlay.clicked → _cancel_source_pick)
+    let target = layout.logs.center();
+    let logs_before = h1.state().state.logs.len();
+    h1.event(egui::Event::PointerMoved(target)); h1.step(); h1.step();
+    h1.event(egui::Event::PointerButton { pos: target, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
+    h1.event(egui::Event::PointerButton { pos: target, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    assert!(h1.state().source_pick.is_none(), "clicking the dimmed area cancels the pick");
+    assert!(h1.state().spotlight_start.is_none(), "the overlay is hidden right away");
+    assert_eq!(h1.state().state.logs.len(), logs_before, "the cancelling click logs nothing");
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step();
+    let img2 = h1.render().expect("wgpu render after cancel");
+    assert_eq!(diff_in(&img0, &img2, outside), 0, "after cancelling the veil is gone and the panels are back to baseline");
+
+    // (6) clicks inside the hole still reach the table: clicking header G while picking binds ch4_main to G
+    h1.state_mut().toggle_source_pick("ch4_main"); h1.step(); h1.step();
+    let g_rect = h1.state().last_header_rects.iter().find(|(l, _)| l == "G").map(|(_, r)| *r).expect("G header recorded");
+    h1.event(egui::Event::PointerMoved(g_rect.center())); h1.step(); h1.step();
+    h1.event(egui::Event::PointerButton { pos: g_rect.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
+    h1.event(egui::Event::PointerButton { pos: g_rect.center(), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    assert!(h1.state().source_pick.is_none(), "the pick completed from inside the hole");
+    assert_eq!(h1.state().state.cfg.excel.mappings.iter().find(|m| m.device_id == "ch4_main").map(|m| m.column.clone()).unwrap_or_default(), "G", "the header click inside the hole bound ch4_main to G");
+    assert!(h1.state().spotlight_start.is_none(), "the overlay is gone after the completed pick");
+
+    // (7) fade-in: at 0 ms the opacity is 0 (nothing dimmed), at 200 ms it is fully dimmed
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step();
+    h1.state_mut().spotlight_override_ms = Some(0);
+    h1.state_mut().toggle_source_pick("ch4_main"); h1.step(); h1.step();
+    let img3 = h1.render().expect("wgpu render fade 0 ms");
+    assert_eq!(diff_in(&img0, &img3, outside), 0, "at t=0 the OutCubic fade has opacity 0: nothing dimmed yet");
+    h1.state_mut().spotlight_override_ms = Some(200);
+    h1.step(); h1.step();
+    let img4 = h1.render().expect("wgpu render fade done");
+    assert!(diff_in(&img0, &img4, outside) > 1000, "after the fade the device panel is dimmed again ({} changed px)", diff_in(&img0, &img4, outside));
+
+    // (8) Esc cancels the pick and hides the overlay
+    h1.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h1.step();
+    h1.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h1.step(); h1.step();
+    assert!(h1.state().source_pick.is_none(), "Esc cancels the pick");
+    assert!(h1.state().spotlight_start.is_none(), "Esc hides the overlay");
+    let img5 = h1.render().expect("wgpu render after esc");
+    assert_eq!(diff_in(&img0, &img5, outside), 0, "after Esc the panels are back to baseline");
 }

@@ -2278,3 +2278,48 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 3. 拖动期间“按下”视觉沿用 `is_pointer_button_down_on`（离开按钮后仍为按下色 `#E0EAFF`，与 Qt `setDown(True)` 相似）；拖动时画十字光标仅在来源按钮的响应里设置（指针移到别处时由该帧的拖动状态设置，因为 `dragged()` 在拖动期间持续为真）。
 4. 菜单打开时与拾取/其它弹窗的互斥未做特别处理：菜单与气体菜单、拾取模式可同时存在（Esc 会先取消拾取再/同时关闭菜单——实现上 `paint()` 开头的 Esc 处理与 `paint_source_menu` 的 Esc 在同一帧都会生效）；Python 中 `QMenu` 打开时独占键盘，Esc 只关菜单。测试未覆盖该组合。菜单关闭逻辑在 `dialog == Some` 时不绘制（此时 `last_source_menu_rect` 置空）。
 5. 测试仅覆盖列表视图（网格使用同一命中块，已接线但未单独像素断言）；仅离屏 wgpu + kittest 注入事件；演示态 + 已加载工作簿；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第七十一段）：来源列选择 UI（下·三）——拾取聚光遮罩 `SpotlightOverlay`（`_show_spotlight / _spotlight_hole / _cancel_source_pick`）：`QColor(15,23,42,80)` 全窗蒙层 + 圆角 14 的表格开洞 + 洞外 2 px `#8FB4FF` 1 px 描边 + 130 ms OutCubic 淡入；点击蒙层区域取消拾取，洞内点击照常到达表格
+
+### 背景与基准（Python components.SpotlightOverlay（components.py:534-584）、main_window._show_spotlight / _spotlight_hole / _cancel_source_pick / resizeEvent）
+
+- `SpotlightOverlay`：全窗口子控件，无系统背景、不取焦点；`_hole` 为表格开洞矩形，`_radius = 14`，`_opacity` 默认 1.0、初始隐藏。`set_hole(hole)`：`setGeometry(parent.rect())`，并用 `QRegion(rect).subtracted(圆角 hole 区域)` 作为 mask（蒙层区域吃鼠标，洞内事件透传）；`set_opacity(v)` 钳位 `[0,1]`。`paintEvent`：`painter.setOpacity(self._opacity)` 后 `fillRect(rect, QColor(15, 23, 42, 80))`（全窗，mask 自动裁掉开洞），抗锯齿再把 `_path(2)`（hole 外扩 2 px、半径 14+2=16 的圆角矩形路径）用画笔 `QColor(143, 180, 255, 220)`（默认 1 px 宽）描边。`mousePressEvent`：左键 → 发 `clicked`（接 `_cancel_source_pick`）；其它键交给默认处理（不取消）。
+- `_show_spotlight`：首次创建时连接 `clicked → _cancel_source_pick`，并建立 `QPropertyAnimation(opacityValue)` 130 ms、`startValue 0.0`、`endValue 1.0`、`OutCubic`；每次显示重置 `set_hole(_spotlight_hole())`、`set_opacity(0.0)`、`show()`、`raise()`、重启动画。`_cancel_source_pick` 中 `_spotlight.hide()`。窗口尺寸变化时若遮罩可见则更新 `set_hole`。
+- `_spotlight_hole`：`header_pos = condition_header.mapTo(self, 0)`（`condition_header = SectionHeader("实验工况表")` 标题条，main_window.py:950）、`table_pos = table.mapTo(self, 0)`；`left = min(header.x, table.x) - 6`、`top = header.y - 6`、`right = table.x + table.width + 6`、`bottom = table.y + table.height + 6`。
+- Rust 第七十段：拾取模式只改表头/卡片视觉；没有蒙层，也不拦截洞外点击。
+
+### 改动（rust/crates/alicat-app/src/ui/main_view.rs）
+
+- `MainView` 新增 `pub spotlight_start: Option<Instant>`（拾取开始时置 `Some(now)` —— `begin_source_pick` 在把 `source_pick` 设为 `Some(id)` 之后设置；`cancel_source_pick` 清 `None`）、`pub spotlight_override_ms: Option<u64>`（测试钩子，冻结淡入进度，仿 `link_pulse_override_ms`）、`pub last_spotlight_hole: Option<Rect>`（每帧在 `paint_workbook` 记录；无工作簿时清空）。
+- `paint_workbook`：在算出 `rows_bottom` 之后记录 `last_spotlight_hole = Rect::from_min_max(pos2(rect.left() - 6.0, rect.top() - 6.0), pos2(body.right() + 6.0, rows_bottom + 6.0))`——工作簿面板左上外扩 6 px 到表体右下外扩 6 px（对应 `SectionHeader` + 表格包围盒外扩 6 px）。
+- 新增 `fn paint_source_spotlight(&mut self, ui: &mut Ui, window: Rect)`，在 `paint()` 中紧跟 `paint_status` / `last_layout` 赋值之后调用（在模态对话框、气体菜单、来源右键菜单、toast 之下）：仅当 `source_pick.is_some()` 且 `spotlight_start`、`last_spotlight_hole` 存在时生效。
+  - 淡入：`elapsed = spotlight_override_ms.unwrap_or(start.elapsed().as_millis())`；`t = (elapsed / 130.0).clamp(0,1)`；`opacity = 1 − (1 − t)³`（OutCubic）；`t < 1` 时 `request_repaint_after(16 ms)`；`opacity ≤ 0` 时直接返回（不画、不注册拦截）。
+  - 蒙层：`dim = rgba(15, 23, 42, round(80 · opacity))`；把 window 减去开洞（取与 window 的交集）分成上/下/左/右四个矩形用 `rect_filled` 铺满；四个圆角（半径 14，取不超过洞宽/洞高一半）用 8 段三角扇网格（从角点扇形三角化“方角减四分之一圆”区域）补齐，实现圆角开洞。
+  - 描边：`rect_stroke(hole.expand(2.0), CornerRadius::same(16), Stroke::new(1.0, rgba(143, 180, 255, round(220 · opacity))), StrokeKind::Middle)`。
+  - 拦截：对四个蒙层矩形分别 `ui.interact(r, ("spotlight_backdrop", i), Sense::click())`（最后注册，位于所有面板/卡片之上）；任意一个 `clicked()` → `cancel_source_pick()`（对应 `SpotlightOverlay.clicked → _cancel_source_pick`）。洞内不注册拦截，点击照常到达表头命中区/行区；拦截为仅左键 `Sense::click`——右键点在蒙层上无动作（与 Python `mousePressEvent` 只看 `LeftButton` 一致）。
+- **测试**：`snapshot_tests::source_pick_spotlight_dims_everything_but_the_table_hole`（离屏 wgpu 1400×860 列表、演示态 + 加载 `data/实验工况表.xlsx`）：
+  - 基线（未拾取）：`spotlight_start == None`；开洞矩形存在、包含 `G` 表头中心、不含设备面板中心；
+  - (1) 冻结 `spotlight_override_ms = Some(200)` 后 `toggle_source_pick("ch4_main")` → `spotlight_start.is_some()`、`source_pick == Some("ch4_main")`；渲染与基线比较：设备面板内 80×16 采样区每个像素的 RGB 与 `round(base·(1−80/255) + {15,23,42}·80/255)` 的偏差 ≤4（实测满足），且全部变暗；存 `source_pick_spotlight.png`；
+  - (2) 洞内不变暗：表体行内矩形、非合格 `Sheet` 表头（`shrink(2.0)`）与基线逐像素相同（diff 0）；圆角内一点（`hole.left+8, hole.top+8`，距圆角圆心 <14）与基线像素相同；
+  - (3) 圆角阴影区（方角减四分之一圆，取样 (1,1)、(2,2)、(1,3)、(3,1)；排除落在描边圆弧上的 (2,3)/(3,2)）按 `round(base·(1−80/255) + dim·80/255)` 变暗，偏差 ≤6；
+  - (4) 描边：在 `hole.top()−2` 附近一行内 `b−r > 55` 的像素 > 水平跨度 80 %（实测满足），而纯蒙层带 `hole.top()−6` 行 < 10 %；
+  - (5) 左键点击蒙层区（`last_layout.logs` 中心）：`source_pick == None`、`spotlight_start == None`、日志条数不变；指针移开后再渲染，设备面板采样区与基线逐像素相同（蒙层消失、无残留）；
+  - (6) 洞内点击仍到表格：再次进入拾取，点击 `G` 表头中心 → 拾取完成（`source_pick == None`）、`ch4_main` 映射列变为 `G`、`spotlight_start == None`；
+  - (7) 淡入：`spotlight_override_ms = Some(0)` 进入拾取 → 设备面板采样区与基线逐像素相同（t=0 不透明度 0）；改 `Some(200)` 再渲染 → 采样区变化 >1000 px（已完全变暗）；
+  - (8) Esc 取消拾取并隐藏蒙层：`source_pick == None`、`spotlight_start == None`，设备面板采样区恢复与基线逐像素相同。
+- **旧测试调整**：`source_button_hover_toggles_…`、`source_column_header_tint_…`、`source_button_context_menu_and_drag_…` 三个用例在构造 `MainView` 后把 `spotlight_override_ms` 固定为 `Some(0)`（蒙层不透明度 0 → 不绘制也不拦截），因为它们断言的是未调暗的按钮/表头像素与卡片上的右键菜单；真实拾取时卡片被蒙层覆盖是 Python 的行为。
+
+### 验证
+
+- `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 source_pick_spotlight` → rc=0、**1 passed**；`cargo test --workspace --offline` → rc=0、**297 passed**（app bin 99 = 98 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）。
+- 目视 `docs/rust-verify/ui/source_pick_spotlight.png`（整窗与左上角裁剪）：整个窗口（工具栏、卡片、日志、状态条）被半透明深色蒙层压暗；工作簿面板（标题条 + 表头 + 行）保持原样并带一圈细蓝色圆角描边，表头合格列蓝字可见、圆角处蒙层贴合。
+
+### 已知差异与限制（P5c 第七十一段）
+
+1. 开洞矩形是 Rust 版工作簿面板 + 表体的近似（`rect.left()−6, rect.top()−6` 到 `body.right()+6, rows_bottom+6`），Python 用 `SectionHeader` 与 `table` 控件的实际几何 ±6 px；两者在边距上可能差几个像素；窗口尺寸变化时每帧重算（等价于 `resizeEvent` 里的 `set_hole`）。
+2. 圆角用 8 段三角扇近似四分之一圆、无抗锯齿（边缘有轻微锯齿感，目视不明显）；Python `QPainterPath` 抗锯齿。描边用 egui `rect_stroke`（Middle 1 px），角落处与 Qt 路径描边的像素略有出入（测试只对直线段做像素断言）。
+3. 蒙层在 `paint()` 中排在 toast、气体菜单、来源右键菜单之前绘制——拾取中若同时打开其它弹窗/提示，它们不被压暗（Python 中 `QMenu`/tooltip 为独立窗口亦在遮罩之上；toast 是主窗子控件，Python 中会被遮罩盖住，Rust 中在遮罩之上——差异极小，未测试该组合）。
+4. 拦截只对左键生效（`Sense::click`）；右键/中键点在蒙层区无动作，与 Python `SpotlightOverlay.mousePressEvent` 一致。拾取中拖动滚动条或点击卡片都被蒙层拦截（与 Python mask 一致）；拖动来源按钮的拖拽由 egui 绑定在原控件 id 上，不受蒙层影响（第七十段测试在 `spotlight_override_ms = Some(0)` 下通过；开启蒙层的拖动未单独测试）。
+5. 淡入用每帧 `start.elapsed()` 驱动 `request_repaint_after(16 ms)`（30 fps 级别），不是 Qt 的 60 fps 属性动画；测试只验证 t=0 与 t≥130 ms 两端，未对中间帧像素做断言。
+6. 仅离屏 wgpu + kittest；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
