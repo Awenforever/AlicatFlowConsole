@@ -309,9 +309,14 @@ fn log_search_matches_text_time_and_level() {
     state.log_search = "超时".into();
     let hits: Vec<&str> = state.logs.iter().filter(|e| state.log_matches_search(e)).map(|e| e.text.as_str()).collect();
     assert_eq!(hits, vec!["设备 A 超时"]);
+    // Python log_panel._matches searches the message text only: an entry's level is not searchable
     state.log_search = "info".into();
-    let hits = state.logs.iter().filter(|e| state.log_matches_search(e)).count();
-    assert!(hits >= 1);
+    assert_eq!(state.logs.iter().filter(|e| state.log_matches_search(e)).count(), 0, "the INFO level name of an entry is not a search hit");
+    state.log_search = "error".into();
+    assert_eq!(state.logs.iter().filter(|e| state.log_matches_search(e)).count(), 0, "the ERROR level name is not a search hit");
+    state.log_search = "已连接".into();
+    let hits: Vec<&str> = state.logs.iter().filter(|e| state.log_matches_search(e)).map(|e| e.text.as_str()).collect();
+    assert_eq!(hits, vec!["已连接 4/4 台设备"]);
     state.log_search = "no-such-text-xyz".into();
     assert_eq!(state.logs.iter().filter(|e| state.log_matches_search(e)).count(), 0);
     state.log_search.clear();
@@ -532,6 +537,7 @@ fn log_scrollbar_drag_mapping_and_scrolled_snapshot() {
     let state = UiState::demo_from_config(demo_config(), "demo".into(), false, true);
     let mut view = MainView::new(state);
     for i in 0..40 { view.state.logs.push(crate::ui::state::LogEntry { time: format!("09:{:02}:{:02}", i / 2, (i * 7) % 60), level: if i % 7 == 0 { "WARN".into() } else if i % 11 == 0 { "ERROR".into() } else { "INFO".into() }, text: format!("滚动测试日志 #{i}：演示设备读数刷新、状态核对与日志缓存行") }); }
+    view.log_follow = false; // a scrolled-away view (the follow mode would pin the tail)
     view.scroll_log = 24.0 * 25.0;
     let path = render_sized(view, "ui_logs_scrolled.png", (1400.0, 860.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
@@ -2714,4 +2720,129 @@ fn help_dialog_search_filters_the_whole_sheet_and_scrolls() {
 
 fn out_dir_helper_save(img: &image::RgbaImage, name: &str) {
     img.save(out_dir().join(name)).expect("save png");
+
+}
+
+#[test]
+fn log_panel_follows_the_newest_line_and_the_latest_pill_resumes() {
+    // Python log_panel: _follow (default True) pins the list to the tail (_scroll_to_bottom); scrolling
+    // away sets _follow False and shows logLatestButton (最新, bg #EAF2FF, hover #DDEBFF, #175CD3 text,
+    // radius 12, 24px tall, chevron); clicking it (_resume_follow) pins the tail again and hides it.
+    use egui_kittest::Harness;
+    use crate::ui::state::LogEntry;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.poll_now();
+    state.logs.clear();
+    for i in 0..80 { state.logs.push(LogEntry { time: format!("12:00:{:02}", i % 60), level: "INFO".into(), text: format!("行 {i:02} 轮询正常") }); }
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let view = MainView::new(state);
+    let mut harness: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harness.step(); harness.step();
+    let logs = harness.state().last_layout.logs;
+    assert!(logs.width() > 400.0 && logs.height() > 120.0, "demo log panel laid out: {logs:?}");
+    let body = egui::Rect::from_min_max(egui::pos2(logs.left() + 10.0, logs.top() + 46.0), egui::pos2(logs.right() - 10.0, logs.bottom() - 8.0));
+    let max_scroll = (80.0 * 24.0 - body.height()).max(0.0);
+    assert!(max_scroll > 200.0, "80 lines overflow the log body: max_scroll={max_scroll}");
+    let header = egui::Rect::from_min_max(egui::pos2(logs.left(), logs.top()), egui::pos2(logs.right(), logs.top() + 46.0));
+    let stats = |img: &image::RgbaImage, c: [u8; 3]| -> (usize, f32, f32, f32, f32) {
+        let (mut n, mut x0, mut x1, mut y0, mut y1) = (0usize, f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for y in header.top().floor() as u32..header.bottom().ceil() as u32 { for x in header.left().floor() as u32..header.right().ceil() as u32 {
+            let p = img.get_pixel(x, y);
+            if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; let (fx, fy) = (x as f32, y as f32); x0 = x0.min(fx); x1 = x1.max(fx); y0 = y0.min(fy); y1 = y1.max(fy); }
+        } }
+        (n, x0, x1, y0, y1)
+    };
+    // (a) following by default: pinned to the newest line, no pill in the header
+    assert!(harness.state().log_follow, "follow is on by default");
+    assert!((harness.state().scroll_log - max_scroll).abs() < 0.01, "pinned to the tail: {} vs {max_scroll}", harness.state().scroll_log);
+    let img = harness.render().expect("render follow");
+    img.save(out_dir().join("logs_follow_tail.png")).expect("save tail png");
+    let (n_idle, _, _, _, _) = stats(&img, [0xEA, 0xF2, 0xFF]);
+    assert_eq!(n_idle, 0, "no 最新 pill while following");
+    // newest line "行 79 轮询正常" is in the painted body: sample its text row against the same row of the unfiltered image? just check the scroll math below
+    // (b) wheel up over the rows: follow turns off, the pill appears
+    harness.event(egui::Event::PointerMoved(body.center()));
+    harness.step(); harness.step();
+    let before = harness.state().scroll_log;
+    harness.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, 6.0), modifiers: Default::default(), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown });
+    for _ in 0..4 { harness.step(); }
+    let after = harness.state().scroll_log;
+    assert!(after < before - 1.0, "wheel up scrolls away from the tail: {before} -> {after}");
+    assert!(!harness.state().log_follow, "scrolling away clears follow");
+    let img = harness.render().expect("render pill");
+    let (n_pill, x0, x1, y0, y1) = stats(&img, [0xEA, 0xF2, 0xFF]);
+    assert!(n_pill > 500, "最新 pill background #EAF2FF in the header: {n_pill} px");
+    assert!((x1 - x0) > 40.0 && (x1 - x0) < 90.0 && (y1 - y0 + 1.0) >= 20.0 && (y1 - y0 + 1.0) <= 24.0, "pill geometry {x0}..{x1} x {y0}..{y1}");
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    img.save(out_dir().join("logs_follow_latest.png")).expect("save latest pill png");
+    // (c) hovering the pill: background #DDEBFF (logLatestButton:hover)
+    harness.event(egui::Event::PointerMoved(egui::pos2(cx, cy)));
+    harness.step(); harness.step();
+    let img = harness.render().expect("render pill hover");
+    let (n_hover, _, _, _, _) = stats(&img, [0xDD, 0xEB, 0xFF]);
+    let (n_idle_hover, _, _, _, _) = stats(&img, [0xEA, 0xF2, 0xFF]);
+    assert!(n_hover > 500, "hovered pill background #DDEBFF: {n_hover} px");
+    assert!(n_idle_hover * 50 < n_pill, "idle pill colour is gone while hovered: {n_idle_hover}");
+    assert!(harness.state().scroll_log == after, "hovering does not scroll");
+    // (d) clicking the pill resumes following: pinned to the tail, pill disappears
+    harness.event(egui::Event::PointerButton { pos: egui::pos2(cx, cy), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    harness.step();
+    harness.event(egui::Event::PointerButton { pos: egui::pos2(cx, cy), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    harness.step(); harness.step();
+    assert!(harness.state().log_follow, "clicking 最新 resumes follow");
+    assert!((harness.state().scroll_log - max_scroll).abs() < 0.01, "pinned back to the tail: {} vs {max_scroll}", harness.state().scroll_log);
+    let img = harness.render().expect("render resumed");
+    assert_eq!(stats(&img, [0xEA, 0xF2, 0xFF]).0, 0, "pill hidden after resuming");
+    assert_eq!(stats(&img, [0xDD, 0xEB, 0xFF]).0, 0, "no hover colour left either");
+    // move the pointer away so the row hover does not affect the next step
+    harness.event(egui::Event::PointerMoved(egui::pos2(10.0, 10.0)));
+    harness.step();
+    // (e) new lines arriving while following keep the newest line in view
+    for i in 80..86 { harness.state_mut().state.logs.push(LogEntry { time: "12:01:00".into(), level: "INFO".into(), text: format!("行 {i:02} 新到") }); }
+    harness.step(); harness.step();
+    let max2 = (86.0 * 24.0 - body.height()).max(0.0);
+    assert!(harness.state().log_follow);
+    assert!((harness.state().scroll_log - max2).abs() < 0.01, "new lines grow the pinned offset: {} vs {max2}", harness.state().scroll_log);
+    let img = harness.render().expect("render new lines");
+    let path = out_dir().join("logs_follow_resumed.png");
+    img.save(&path).expect("save png");
+}
+
+#[test]
+fn log_panel_caps_at_1000_entries_and_search_matches_message_only_like_python() {
+    // Python LogPanel: max_entries = 1000 (append drops the oldest rows once len > max_entries);
+    // _matches: query = search.text().strip().casefold(); query in entry.message.casefold().
+    use crate::ui::state::{LogEntry, LogFilter, MAX_LOG_ENTRIES};
+    let dir = std::env::temp_dir().join(format!("alicat-log-cap-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.session_base = dir.clone();
+    state.logs.clear();
+    assert_eq!(MAX_LOG_ENTRIES, 1000);
+    for i in 0..1005 { state.push_log("INFO", format!("第 {i} 条")); }
+    assert_eq!(state.logs.len(), 1000, "capped at 1000 rows after 1005 appends");
+    assert_eq!(state.logs.first().unwrap().text, "第 5 条", "oldest five rows were dropped");
+    assert_eq!(state.logs.last().unwrap().text, "第 1004 条");
+    assert_eq!(state.log_count(LogFilter::All), 1000);
+    for i in 1005..1008 { state.push_log("WARN", format!("第 {i} 条")); }
+    assert_eq!(state.logs.len(), 1000);
+    assert_eq!(state.logs.first().unwrap().text, "第 8 条");
+    assert_eq!(state.logs.last().unwrap().text, "第 1007 条");
+    assert_eq!(state.log_count(LogFilter::Warn), 3);
+    assert_eq!(state.log_count(LogFilter::Info), 997);
+    // search only looks at the message text (trimmed, case-insensitive)
+    let entry = LogEntry { time: "12:34:56".into(), level: "WARN".into(), text: "MFC 轮询正常 Polling".into() };
+    state.log_search = "polling".into();
+    assert!(state.log_matches_search(&entry), "case-insensitive message match");
+    state.log_search = "  轮询  ".into();
+    assert!(state.log_matches_search(&entry), "query is trimmed");
+    state.log_search = "12:34".into();
+    assert!(!state.log_matches_search(&entry), "timestamps are not searched");
+    state.log_search = "WARN".into();
+    assert!(!state.log_matches_search(&entry), "levels are not searched");
+    state.log_search = "   ".into();
+    assert!(state.log_matches_search(&entry), "blank query matches everything");
+    let _ = std::fs::remove_dir_all(&dir);
 }

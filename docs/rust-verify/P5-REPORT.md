@@ -1830,3 +1830,41 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 4. 未重新构建/签名 release 安装包；ustc-mw 安装仍为第四十六段签名版 `491c09fdf5d4487d`；未在真机测试无 `--dir` 的卸载（会实际卸载 ustc-mw 的安装，属于破坏性动作，未获当窗授权）。
 5. `uninstaller.exe` 无 `--dir` 时仍用自身所在目录（与 Python `uninstall_main._install_dir` 一致，本就如此）；`setup.exe` 的 `--uninstall` 才查注册表。
 
+---
+
+## P5c（第五十九段）：运行日志面板——自动跟随最新（`_follow`/`_scroll_to_bottom`）、“最新”按钮（`logLatestButton` 含悬停 `#DDEBFF`）、1000 条上限（`max_entries`）、搜索只匹配消息正文
+
+### 背景与基准（Python alicat_console/ui/log_panel.py）
+
+- `_follow` 默认 `True`；每次行同步（`_sync_rows`，含追加与筛选）后若 `_follow` 则 `_scroll_to_bottom()`（把滚动条设到最大值）；`_on_scroll(value)`：`_follow = value >= maximum - 4`；`_update_latest_button()`：`latest_btn.setVisible(not self._follow and bool(self.entries))`；`_resume_follow()`：`_follow = True; _scroll_to_bottom(); _update_latest_button()`。
+- `latest_btn`（`QToolButton#logLatestButton`，文本“最新”，`chevron` 图标 `#175CD3` 12px，高 24，圆角 12，padding 2px 9px，10.5px semibold，tooltip“回到最新”）：默认背景 `#EAF2FF`、文字 `#175CD3`，`:hover` 背景 `#DDEBFF`；位于头部右侧 search / copy 图标与 clear（trash）图标之间，显示时把左边控件挤开（Qt 布局）。
+- `max_entries = 1000`：`append` 中 `len(self.entries) > max_entries` 时丢弃最旧的行并同步各计数。
+- `_matches(entry)`：`query = self.search.text().strip().casefold(); return not (query and query not in entry.message.casefold())`——只匹配消息正文（不匹配时间戳或级别名）。
+- Rust 此前：`MainView.scroll_log` 初值 0 且只在滚轮/拖动滚动条时改变——新日志追加后停在顶部、最新行看不到；没有“最新”按钮/跟随状态；`UiState::push_log` 无上限裁剪；`log_matches_search` 匹配正文+时间戳+级别名。
+
+### 改动
+
+- **`ui/state.rs`**：新增 `pub const MAX_LOG_ENTRIES: usize = 1000`；`push_log` 追加后若 `logs.len() > MAX_LOG_ENTRIES` 则 `drain(0..drop)` 丢弃最旧行；`log_matches_search` 改为只匹配 `e.text`（`trim().to_lowercase()` 子串，与 Python `strip().casefold()` 等价）。
+- **`ui/main_view.rs`**：
+  - `MainView` 新增 `pub(crate) log_follow: bool`（`new()` 中为 `true`）。
+  - `paint_logs` 调整顺序：先算出行区域 `body`、过滤后的 `entries`、`total_h_now`、`max_scroll_now`；若 `log_follow` 则 `scroll_log = max_scroll_now`（钉在最新行），否则钳位到 `[0, max_scroll_now]` 且当 `scroll_log >= max_scroll_now - 4.0` 时恢复 `log_follow = true`（对应 `_on_scroll`）。
+  - 当 `!log_follow && !entries.is_empty()` 时在头部绘制“最新”胶囊：尺寸 = 9 + 12 + 3 + 文本宽 + 9、高 24、圆角由 `widgets::pill`；背景 `#EAF2FF`、悬停 `#DDEBFF`、文字与 12px `Icon::ChevronDown` 为 `#175CD3`、字体 `theme::semibold(10.5)`；悬停手型光标；点击 → `log_follow = true; scroll_log = max_scroll_now`。胶囊右缘在 trash 图标命中区左侧 6px，可见时把 search / copy 图标（及打开的日志搜索框）整体左移 `latest_w + 10.0`（对应 Qt 布局中显示 latest_btn 把左边控件挤开）。
+  - 滚轮：`v = (scroll_log - dy).clamp(0, max_scroll_now)`，随后 `log_follow = v >= max_scroll_now - 4.0`（`_on_scroll` 语义）；拖动滚动条滑块后同样更新 `log_follow`。
+- **测试**：
+  - `snapshot_tests::log_panel_follows_the_newest_line_and_the_latest_pill_resumes`（1400×860 离屏 wgpu，80 条日志使列表溢出）：默认 `log_follow` 为真且 `scroll_log == max_scroll`（1764），头部无 `#EAF2FF`；指针移到日志区滚轮上滚（真实 `MouseWheel` 事件）→ `scroll_log` 减小、`log_follow` 为假，头部出现 `#EAF2FF` 胶囊（>500 px，宽 40..90、高 20..24）、保存 `logs_follow_latest.png`；指针移到胶囊上 → `#DDEBFF` > 500 px 且 `#EAF2FF` 几乎消失、`scroll_log` 不变；在胶囊上按下并释放鼠标 → `log_follow` 恢复为真、`scroll_log == max_scroll`、`#EAF2FF` 与 `#DDEBFF` 均为 0；随后再追加 6 条新日志 → 仍跟随、`scroll_log` 增长到新 `max_scroll`；保存 `logs_follow_tail.png`（跟随态）与 `logs_follow_resumed.png`（恢复态）。
+  - `snapshot_tests::log_panel_caps_at_1000_entries_and_search_matches_message_only_like_python`：`push_log` 1005 条后 `logs.len() == 1000`、首条为“第 5 条”、末条“第 1004 条”；再追加 3 条 WARN → 仍 1000 条、首条“第 8 条”、`log_count(Warn) == 3`、`log_count(Info) == 997`；搜索 `polling` / “  轮询  ” 命中正文，搜索 `12:34`（时间）与 `WARN`（级别名）不命中，纯空白查询匹配全部。
+  - 原测试更新：`log_search_matches_text_time_and_level`（旧名保留）改为断言级别名 `info`/`error` 不再是搜索命中、正文“已连接”命中（对齐 Python `_matches`）；`log_scrollbar_drag_mapping_and_scrolled_view` 风格测试（`ui_logs_scrolled.png`）显式设 `view.log_follow = false` 后再设 `scroll_log`（模拟用户已滚离尾部）。`external_save_is_coalesced_deferred_by_the_guard_and_reloads_keeping_the_selected_row` 改为以 `toggle_source_link` 存入的 `source_watch_checked_at` / `source_sync_guard_until` 为时间锚点（原写法假设真实时间在两次语句间流逝 < 40 ms，重负载下曾失败；现完全确定）。
+
+### 验证
+
+- `cargo test --workspace --offline` → rc=0、**282 passed**（app bin 89 = 87 + 2；core lib 92、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0）。注：本轮执行环境磁盘 I/O 队列持续 45–54（DSH 进程与同步进程大量读写），默认 profile 下 link.exe 两次长时间停滞；最终全量测试以 `CARGO_PROFILE_TEST_DEBUG=0`、`CARGO_PROFILE_DEV_DEBUG=0`（关闭测试/开发 profile 的调试信息、仅影响链接体积与速度，不改变测试代码）运行通过；一次该模式下的并行全量运行曾出现 `0xC0000005` 异常退出（同一批测试随后单独运行与再次全量运行均通过；日志中 `daemon_degraded_glyph_blinks_every_650ms_like_python` 曾提示运行超过 60 秒，疑与机器高负载有关，未复现）。
+- 目视两张快照：`docs/rust-verify/ui/logs_follow_latest.png`——运行日志头部右侧在复制与清空图标之间出现浅蓝圆角“最新”胶囊（带下箭头），列表显示“行 73 … 行 79”，滚动条在偏下位置但未到底（对应滚离尾部）；`logs_follow_tail.png`——无胶囊，列表钉在最新“行 79 轮询正常”在底部；`logs_follow_resumed.png` 为点击“最新”后的恢复态（同跟随态）。
+
+### 已知差异与限制（P5c 第五十九段）
+
+1. “最新”按钮的图标为通用下箭头 `Icon::ChevronDown`（12px、`#175CD3`），未单独做 Qt 资源里的 `chevron` 位图；未显示 `QToolTip`“回到最新”（Rust 自绘界面暂无通用 tooltip 层）；布局间距按现有图标列推算（胶囊在 trash 左侧 6 px），与 Qt 头部逐像素未对照。
+2. 跟随判定阈值与 Python 相同为 `maximum - 4`（单位 px）；Python 的 `_scroll_to_bottom` 用 `QTimer.singleShot(0, _pin)` 二次钉底以补偿折行行高变化，Rust 行为固定 24px 行高，每次绘制直接钉底；尚未支持 Python 中行文本折行的变高行（本段未改行高）。
+3. `log_matches_search` 只匹配正文后，旧行为（按时间戳/级别名搜索）不再可用——这是向 Python `_matches` 对齐；`UiState::logs` 中由测试直接 `push` 的条目不受 1000 条上限约束（只有 `push_log` 裁剪；生产代码只有 `push_log` 写入）。
+4. 1000 条上限按 `push_log` 调用裁剪，未改 Python 的按级别计数缓存（Rust `log_count` 每次实时统计，无需同步递减）。
+5. 测试用离屏 wgpu 与真实 `PointerMoved`/`MouseWheel`/`PointerButton` 事件验证（kittest 步进，非真实桌面）；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+

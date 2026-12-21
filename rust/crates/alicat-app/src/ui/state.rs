@@ -278,6 +278,9 @@ impl ControlHost for ControlBridge {
 #[derive(Clone, Debug)]
 pub struct LogEntry { pub time: String, pub level: String, pub text: String }
 
+/// LogPanel.max_entries in the Python reference: the panel keeps only the newest 1000 rows.
+pub const MAX_LOG_ENTRIES: usize = 1000;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LogFilter { All, Condition, Info, Warn, Error }
 
@@ -630,6 +633,8 @@ impl UiState {
     pub fn push_log(&mut self, level: &str, text: String) {
         self.ensure_logger();
         self.logs.push(LogEntry { time: hhmmss(), level: level.to_string(), text: text.clone() });
+        // Python LogPanel.append: len(self.entries) > self.max_entries (1000) drops the oldest rows.
+        if self.logs.len() > MAX_LOG_ENTRIES { let drop = self.logs.len() - MAX_LOG_ENTRIES; self.logs.drain(0..drop); }
         if let Some(logger) = self.logger.as_mut() {
             logger.ui_log(level, &text, None);
             logger.event(level, &text, "", "");
@@ -963,9 +968,11 @@ impl UiState {
     }
 
     pub fn log_matches_search(&self, e: &LogEntry) -> bool {
+        // Python LogPanel._matches: query = self.search.text().strip().casefold(); query in entry.message.casefold()
+        // (the message text only — not the timestamp or level).
         let q = self.log_search.trim().to_lowercase();
         if q.is_empty() { return true; }
-        e.text.to_lowercase().contains(&q) || e.time.contains(&q) || e.level.to_lowercase().contains(&q)
+        e.text.to_lowercase().contains(&q)
     }
 
     /// Drain the raw serial frames queued by the direct-connect bus into the session's

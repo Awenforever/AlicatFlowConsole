@@ -82,6 +82,9 @@ pub struct MainView {
     scroll_table_y: f32,
     scroll_table_x: f32,
     pub(crate) scroll_log: f32,
+    /// Log panel follow mode (Python LogPanel._follow, default true): pinned to the newest line until
+    /// the user scrolls away from the tail; the 最新 pill resumes it.
+    pub(crate) log_follow: bool,
     scroll_cards: f32,
     /// Grab offset inside the log scrollbar thumb while dragging (None when idle).
     log_drag_offset: Option<f32>,
@@ -373,7 +376,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -1941,18 +1944,54 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             if resp.clicked() { actions.push(Action::LogFilter(*f)); }
             x += w + 7.0;
         }
+        // rows geometry first: the header's 最新 pill and the follow pinning need the entry list
+        let body = Rect::from_min_max(pos2(rect.left() + 10.0, rect.top() + 46.0), pos2(rect.right() - 10.0, rect.bottom() - 8.0));
+        let entries: Vec<&LogEntry> = self.state.logs.iter().filter(|e| self.state.log_filter.matches(e) && self.state.log_matches_search(e)).collect();
+        let row_h = 24.0_f32;
+        let total_h_now = entries.len() as f32 * row_h;
+        let max_scroll_now = (total_h_now - body.height()).max(0.0);
+        // Python log_panel: _follow (default True) pins the view to the newest line whenever the rows
+        // are synced (_scroll_to_bottom); _on_scroll sets _follow = value >= maximum - 4, so reaching
+        // the tail again (or the list becoming short enough to clamp) resumes following. The 最新 pill
+        // (logLatestButton) is shown while not following and there are entries; clicking it calls
+        // _resume_follow.
+        if self.log_follow {
+            self.scroll_log = max_scroll_now;
+        } else {
+            self.scroll_log = self.scroll_log.clamp(0.0, max_scroll_now);
+            if self.scroll_log >= max_scroll_now - 4.0 { self.log_follow = true; }
+        }
+        let show_latest = !self.log_follow && !entries.is_empty();
+        let latest_font = theme::semibold(10.5);
+        let latest_w = 9.0 + 12.0 + 3.0 + widgets::text_width(ui, "最新", &latest_font) + 9.0;
+        // the pill sits between the copy and clear icon buttons and pushes search/copy left (as the
+        // Qt header layout does when latest_btn is shown)
+        let icon_shift = if show_latest { latest_w + 10.0 } else { 0.0 };
         // right icons
         let icons = [(Icon::Search, Action::ToggleLogSearch), (Icon::Copy, Action::CopyLogs), (Icon::Trash, Action::ClearLogs)];
         for (i, (ic, act)) in icons.iter().enumerate() {
-            let r = Rect::from_min_size(pos2(rect.right() - 18.0 - 26.0 * (3 - i) as f32 + 4.0, cy - 8.0), vec2(16.0, 16.0));
+            let shift = if i < 2 { icon_shift } else { 0.0 };
+            let r = Rect::from_min_size(pos2(rect.right() - 18.0 - 26.0 * (3 - i) as f32 + 4.0 - shift, cy - 8.0), vec2(16.0, 16.0));
             let resp = ui.interact(r.expand(4.0), ui.id().with(("lgic", i)), Sense::click());
             if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); widgets::rounded(&p, r.expand(5.0), 6, MUTED_BG, None); }
             if i == 0 && self.state.log_search_open { widgets::rounded(&p, r.expand(5.0), 6, ACCENT_SOFT, None); }
             widgets::icon(&p, r, *ic, if i == 0 && self.state.log_search_open { ACCENT } else { MUTED_TEXT }, 1.5);
             if resp.clicked() { actions.push(act.clone()); }
         }
+        if show_latest {
+            let pr = Rect::from_min_size(pos2(rect.right() - 50.0 - latest_w, cy - 12.0), vec2(latest_w, 24.0));
+            let resp = ui.interact(pr, ui.id().with("log_latest"), Sense::click());
+            let hovered = resp.hovered();
+            if hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+            // logLatestButton: background #EAF2FF, hover #DDEBFF, color #175CD3, radius 12, padding
+            // 2px 9px, 10.5px semibold; 12px chevron icon in #175CD3 before the label
+            widgets::pill(&p, pr, if hovered { Color32::from_rgb(0xDD, 0xEB, 0xFF) } else { Color32::from_rgb(0xEA, 0xF2, 0xFF) }, None);
+            widgets::icon(&p, Rect::from_min_size(pos2(pr.left() + 9.0, pr.center().y - 6.0), vec2(12.0, 12.0)), Icon::ChevronDown, Color32::from_rgb(0x17, 0x5C, 0xD3), 1.5);
+            widgets::text(&p, pos2(pr.left() + 24.0, pr.center().y), Align2::LEFT_CENTER, "最新", latest_font.clone(), Color32::from_rgb(0x17, 0x5C, 0xD3));
+            if resp.clicked() { self.log_follow = true; self.scroll_log = max_scroll_now; }
+        }
         if self.state.log_search_open {
-            let sr = Rect::from_min_size(pos2((rect.right() - 18.0 - 26.0 * 3.0 - 190.0).max(x + 6.0), cy - 13.0), vec2(182.0, 26.0));
+            let sr = Rect::from_min_size(pos2((rect.right() - 18.0 - 26.0 * 3.0 - 190.0 - icon_shift).max(x + 6.0), cy - 13.0), vec2(182.0, 26.0));
             widgets::rounded(&p, sr, 8, SURFACE, Some(INPUT_LINE));
             let mut query = self.state.log_search.clone();
             let inner = sr.shrink2(vec2(8.0, 3.0));
@@ -1960,16 +1999,15 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             let resp = ui.put(inner, egui::TextEdit::singleline(&mut query).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).hint_text(hint).font(theme::regular(11.5)).text_color(INK).margin(egui::Margin::symmetric(0, 3)));
             if resp.changed() { self.state.log_search = query; }
         }
-        // rows
-        let body = Rect::from_min_max(pos2(rect.left() + 10.0, rect.top() + 46.0), pos2(rect.right() - 10.0, rect.bottom() - 8.0));
-        let bp = ui.painter_at(body);
-        let _ = bp;
-        let entries: Vec<&LogEntry> = self.state.logs.iter().filter(|e| self.state.log_filter.matches(e) && self.state.log_matches_search(e)).collect();
-        let row_h = 24.0_f32;
         let rows_resp = ui.interact(body, ui.id().with("log_rows"), Sense::hover());
         if rows_resp.hovered() {
             let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
-            if dy != 0.0 { self.scroll_log = (self.scroll_log - dy).clamp(0.0, (entries.len() as f32 * row_h - body.height()).max(0.0)); }
+            if dy != 0.0 {
+                let v = (self.scroll_log - dy).clamp(0.0, max_scroll_now);
+                self.scroll_log = v;
+                // _on_scroll: valueChanged fires for wheel, track and programmatic changes alike
+                self.log_follow = v >= max_scroll_now - 4.0;
+            }
         }
         let painters = ui.painter_at(body);
         let max_rows = (body.height() / row_h).ceil() as usize + 1;
@@ -2027,6 +2065,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                 if let Some(pos) = resp.interact_pointer_pos() {
                     let grab = self.log_drag_offset.unwrap_or(thumb_h / 2.0).clamp(0.0, thumb_h);
                     self.scroll_log = scroll_from_thumb_drag(pos.y, body.top(), body.height(), thumb_h, grab, max_scroll);
+                    self.log_follow = self.scroll_log >= max_scroll - 4.0;
                 }
             }
             if resp.drag_stopped() { self.log_drag_offset = None; }
@@ -2951,13 +2990,17 @@ mod link_tests {
 
     #[test]
     fn external_save_is_coalesced_deferred_by_the_guard_and_reloads_keeping_the_selected_row() {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
         let (dir, mut view, copy) = setup("watch");
         let cond5 = view.state.conditions()[5].clone();
         let cond0 = view.state.conditions()[0].clone();
         view.state.selected_condition = Some(5);
         view.toggle_source_link();
-        let t0 = Instant::now();
+        // All synthetic tick times are anchored to the watch clock the toggle stored, so the test does
+        // not depend on how long the machine takes between two statements (it used to assume < 40 ms).
+        let t0 = view.state.source_watch_checked_at.expect("toggle arms the watch clock");
+        let guard = view.state.source_sync_guard_until.expect("toggle arms the 0.8 s sync guard");
+        assert_eq!(guard.saturating_duration_since(t0), Duration::from_millis(800), "guard = toggle time + 800 ms");
         // another program saves two changed cells
         let edits = vec![
             alicat_core::excel_write::CellEdit::new(&cond5.sheet, cond5.source_row, "H", "321.5"),
@@ -2967,14 +3010,17 @@ mod link_tests {
         // a queued edit that the reload must drop
         view.state.pending_edits.insert((cond5.sheet.clone(), cond5.source_row, "I".into()), Some("55".into()));
         view.watch_tick(t0 + Duration::from_millis(300));
-        assert!(view.state.source_reload_at.is_some(), "change detected, 400 ms coalescing timer armed");
+        assert_eq!(view.state.source_reload_at, Some(t0 + Duration::from_millis(700)), "change detected, 400 ms coalescing timer armed");
         assert!(!view.state.pending_edits.is_empty());
         assert_eq!(view.state.conditions()[5].targets.get("ch4_main").copied(), cond5.targets.get("ch4_main").copied(), "table not reloaded yet");
         // at the timer's due time (t0+700) the 0.8 s sync guard still holds -> reload pushed back
-        view.watch_tick(t0 + Duration::from_millis(760));
+        let t_due = t0 + Duration::from_millis(720);
+        view.watch_tick(t_due);
         assert!(view.state.source_reload_at.is_some(), "deferred behind the sync guard");
-        assert!(view.state.source_reload_at.unwrap() > t0 + Duration::from_millis(800));
-        view.watch_tick(t0 + Duration::from_millis(1000));
+        assert!(view.state.source_reload_at.unwrap() > guard, "pushed past the guard");
+        assert_eq!(view.state.source_reload_at, Some(t_due + Duration::from_millis(80) + Duration::from_millis(60)), "guard_left + 60 ms");
+        // once the guard has expired the deferred reload runs
+        view.watch_tick(guard + Duration::from_millis(80));
         assert!(view.state.source_reload_at.is_none());
         let conds = view.state.conditions();
         assert_eq!(conds.len(), 318);
