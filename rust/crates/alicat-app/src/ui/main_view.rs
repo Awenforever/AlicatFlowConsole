@@ -85,6 +85,18 @@ pub struct GasMenu {
     pub just_opened: bool,
 }
 
+/// Right-click context menu of a card's source button (device_card._source_menu):
+/// "选择来源列…" (enabled) and "解除来源列绑定" (only when this device has a bound column).
+#[derive(Clone, Debug)]
+pub struct SourceMenu {
+    pub device_id: String,
+    /// Click position (global / window coordinates): the popup's top-left, clamped to the screen.
+    pub pos: Pos2,
+    pub bound: bool,
+    /// The right-click that opened the popup lands in the same frame: ignore outside clicks on that frame.
+    pub just_opened: bool,
+}
+
 pub struct MainView {
     pub state: UiState,
     mark: Option<egui::TextureHandle>,
@@ -163,6 +175,17 @@ pub struct MainView {
     pub last_source_rects: Vec<(String, Rect)>,
     /// Column letter + clipped header rect painted on the last frame of the workbook table (tests).
     pub last_header_rects: Vec<(String, Rect)>,
+    /// Header label of each column recorded in last_header_rects (same order; _on_header_clicked uses it as header).
+    pub last_header_labels: Vec<String>,
+    /// Table area of the condition table on the last frame (header band top .. rows bottom, band left .. body right):
+    /// the region where a source-button drag is dropped (_column_at_global).
+    pub last_pick_area: Option<Rect>,
+    /// A drag from a card's source button is in progress (_source_drag_active): pick mode began on drag start.
+    pub source_drag_active: bool,
+    /// Open right-click menu of a source button (device_card._source_menu).
+    pub source_menu: Option<SourceMenu>,
+    /// Geometry of the source context menu painted on the last frame (tests).
+    pub last_source_menu_rect: Option<Rect>,
     /// Inline manual-setpoint editor on a device card (device_card.SetpointEditor in plain mode):
     /// Some((device id, text buffer)) while the operator is typing a new setpoint into a card.
     pub manual_edit: Option<(String, String)>,
@@ -424,7 +447,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -1012,10 +1035,10 @@ impl MainView {
         Some((theme::device_color(di), format!("{} ← {}", m.column, label)))
     }
 
-    /// main_window._begin_source_pick / _cancel_source_pick: toggle the “选来源列” mode from a card's source
-    /// button. Needs a loaded workbook with source columns, else WARN log + warn toast (notify 2800 ms).
-    /// Clicking the same card's button again (or Esc) cancels; another device's button moves the pick there.
-    pub fn toggle_source_pick(&mut self, device_id: &str) {
+    /// main_window._begin_source_pick: start the “选来源列” pick mode for this card. Needs a loaded workbook
+    /// with source columns, else WARN log + warn toast (notify 2800 ms). A pick already running for another
+    /// card is cancelled first; called for the card that is already picking it is a no-op (drag start path).
+    pub fn begin_source_pick(&mut self, device_id: &str) {
         let has_conditions = !self.state.conditions().is_empty();
         let has_columns = self.state.workbook.as_ref().map(|w| w.display_columns.iter().any(|(k, _)| {
             let letter = match k.split_once('!') { Some((_, l)) => l, None => k.as_str() };
@@ -1026,17 +1049,106 @@ impl MainView {
             self.show_toast("请先打开 Excel 工况表", "warn", 2800);
             return;
         }
+        if self.source_pick.as_deref() == Some(device_id) { return; }
+        if !self.state.cfg.devices.iter().any(|d| d.id == device_id && d.enabled) { return; }
+        if self.source_pick.is_some() { self.cancel_source_pick(); }
+        self.source_pick = Some(device_id.to_string());
+    }
+
+    /// A click on a card's source button toggles the pick mode: clicking the already-checked card's button
+    /// again cancels (main_window._begin_source_pick: same device → _cancel_source_pick).
+    pub fn toggle_source_pick(&mut self, device_id: &str) {
         if self.source_pick.as_deref() == Some(device_id) {
             self.cancel_source_pick();
             return;
         }
-        if !self.state.cfg.devices.iter().any(|d| d.id == device_id && d.enabled) { return; }
-        self.source_pick = Some(device_id.to_string());
+        self.begin_source_pick(device_id);
     }
 
     /// Leave the source-column pick mode (Esc, a second click on the checked button, or a completed pick).
     pub fn cancel_source_pick(&mut self) {
         self.source_pick = None;
+    }
+
+    /// main_window._on_source_drag_started: pressing a source button and dragging past the threshold begins
+    /// the pick mode for that card if it is not already picking (no workbook → the usual warning, no pick),
+    /// and marks the drag active so the table column under the pointer is highlighted (_set_pick_hover).
+    pub fn begin_source_drag(&mut self, device_id: &str) {
+        self.begin_source_pick(device_id);
+        if self.source_pick.as_deref() == Some(device_id) { self.source_drag_active = true; }
+    }
+
+    /// main_window._on_source_drag_finished + _column_at_global + _on_header_clicked: releasing a source-button
+    /// drag over the header band or the rows area resolves to the column under the pointer — an eligible
+    /// column binds the picking device via change_device_source, a letterless one (Sheet) only sets the status
+    /// detail and keeps the pick; released anywhere else the pick is cancelled.
+    pub fn finish_source_drag(&mut self, pos: Option<Pos2>) {
+        self.source_drag_active = false;
+        let (Some(pos), Some(area), Some(dev)) = (pos, self.last_pick_area, self.source_pick.clone()) else {
+            if pos.is_some() { self.cancel_source_pick(); }
+            return;
+        };
+        if !area.contains(pos) { self.cancel_source_pick(); return; }
+        let hit = self.last_header_rects.iter().enumerate()
+            .find(|(_, (_, r))| pos.x >= r.left() && pos.x <= r.right())
+            .map(|(i, (letter, _))| (letter.clone(), self.last_header_labels.get(i).cloned().unwrap_or_default()));
+        let Some((letter, label)) = hit else { self.cancel_source_pick(); return; };
+        if letter.is_empty() {
+            self.state.status_detail = "该列不能作为流量来源".to_string();
+        } else {
+            self.cancel_source_pick();
+            self.change_device_source(&dev, &letter, &label);
+        }
+    }
+
+    /// device_card._source_menu: the right-click menu of a card's source button — “选择来源列…” (behaves like
+    /// a click on the button: begins the pick, or cancels it when this card is already picking) and “解除来源列
+    /// 绑定” (only when this device has a bound column → unbind_device_source). Esc or a click outside closes it.
+    fn paint_source_menu(&mut self, ui: &mut Ui) {
+        let Some(menu) = self.source_menu.clone() else { return; };
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) { self.source_menu = None; return; }
+        let screen = ui.max_rect();
+        let font = theme::regular(12.5);
+        let items: [(&str, bool); 2] = [("选择来源列…", true), ("解除来源列绑定", menu.bound)];
+        let text_w = items.iter().map(|(t, _)| widgets::text_width(ui, t, &font)).fold(0.0_f32, f32::max);
+        let pad = 6.0_f32;
+        let item_h = 30.0_f32;
+        let w = (text_w + 30.0 + 14.0 + pad * 2.0).max(140.0);
+        let h = items.len() as f32 * item_h + pad * 2.0;
+        let x = menu.pos.x.min(screen.right() - w - 6.0).max(screen.left() + 6.0);
+        let y = menu.pos.y.min(screen.bottom() - h - 6.0).max(screen.top() + 6.0);
+        let rect = Rect::from_min_size(pos2(x, y), vec2(w, h));
+        self.last_source_menu_rect = Some(rect);
+        if !menu.just_opened {
+            let backdrop = ui.interact(screen, ui.id().with("source_menu_backdrop"), Sense::click());
+            if backdrop.clicked() {
+                let inside = ui.ctx().pointer_interact_pos().map(|pos| rect.contains(pos)).unwrap_or(false);
+                if !inside { self.source_menu = None; return; }
+            }
+        }
+        let pop = ui.interact(rect, ui.id().with("source_menu"), Sense::click());
+        let hover_pos = ui.ctx().pointer_hover_pos().filter(|pos| rect.contains(*pos));
+        let inner = rect.shrink(pad);
+        let p = ui.painter_at(rect.expand(1.0));
+        p.rect_filled(rect, CornerRadius::same(8), Color32::from_rgb(0xD0, 0xD5, 0xDD));
+        p.rect_filled(rect.shrink(1.0), CornerRadius::same(7), Color32::WHITE);
+        let cp = ui.painter_at(inner);
+        let mut clicked: Option<usize> = None;
+        for (i, (text, enabled)) in items.iter().enumerate() {
+            let ir = Rect::from_min_size(pos2(inner.left(), inner.top() + i as f32 * item_h), vec2(inner.width(), item_h));
+            let hovered = *enabled && hover_pos.map(|pos| ir.contains(pos)).unwrap_or(false);
+            if hovered { cp.rect_filled(ir, CornerRadius::same(5), Color32::from_rgb(0xEF, 0xF4, 0xFF)); }
+            let ink = if !*enabled { Color32::from_rgb(0x98, 0xA2, 0xB3) } else if hovered { Color32::from_rgb(0x1D, 0x4E, 0xD8) } else { Color32::from_rgb(0x1D, 0x29, 0x39) };
+            widgets::text(&cp, pos2(ir.left() + 30.0, ir.center().y), Align2::LEFT_CENTER, text, font.clone(), ink);
+            if hovered && pop.clicked() { clicked = Some(i); }
+        }
+        if let Some(0) = clicked {
+            self.source_menu = None;
+            self.toggle_source_pick(&menu.device_id);
+        } else if let Some(1) = clicked {
+            self.source_menu = None;
+            self.unbind_device_source(&menu.device_id);
+        } else if let Some(m) = self.source_menu.as_mut() { m.just_opened = false; }
     }
 
     /// Gas picker popup of a card header (device_card._gas_menu: the ~127 catalogue gases, the current
@@ -1305,6 +1417,7 @@ impl MainView {
         for action in actions { self.handle_action(&ctx, action); }
         // ------------------------------------------------------------- gas picker popup (over the cards)
         if self.dialog == Dialog::None && self.gas_menu.is_some() { self.paint_gas_menu(ui); } else if self.gas_menu.is_none() { self.last_gas_menu_rect = None; }
+        if self.dialog == Dialog::None && self.source_menu.is_some() { self.paint_source_menu(ui); } else if self.source_menu.is_none() { self.last_source_menu_rect = None; }
         // ------------------------------------------------------------- toast (above the status strip, top-most)
         if self.dialog == Dialog::None { self.paint_toast(ui, rect); }
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -2100,6 +2213,8 @@ impl MainView {
     fn paint_workbook(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
         let p = ui.painter_at(rect);
         self.last_header_rects.clear();
+        self.last_header_labels.clear();
+        self.last_pick_area = None;
         widgets::rounded(&p, rect, 14, SURFACE, Some(LINE));
         let cy = rect.top() + 26.0;
         widgets::icon(&p, Rect::from_min_size(pos2(rect.left() + 17.0, cy - 9.0), vec2(18.0, 18.0)), Icon::Table, ACCENT, 1.7);
@@ -2200,7 +2315,12 @@ impl MainView {
         let pick_color = pick_dev.as_ref().and_then(|id| self.state.cfg.devices.iter().position(|d| d.id == *id)).map(theme::device_color).unwrap_or(ACCENT);
         let band_left = body.left() + gutter;
         let header_band = Rect::from_min_max(pos2(band_left, header_y), pos2(body.right(), header_y + header_h));
-        let pointer = ui.ctx().pointer_hover_pos();
+        // _column_at_global: a source-button drag dropped over the header band or over the rows binds the column
+        // under the pointer. Recorded every frame for finish_source_drag.
+        self.last_pick_area = Some(Rect::from_min_max(pos2(band_left, header_y), pos2(body.right(), rows_bottom)));
+        // While a source-button drag is running the hover position is suppressed by egui: follow the latest
+        // pointer position instead so the column under the pointer stays highlighted (_set_pick_hover).
+        let pointer = if self.source_drag_active { ui.ctx().pointer_latest_pos() } else { ui.ctx().pointer_hover_pos() };
         // hovered pick column: the pointer over the header band or over the table rows resolves to the column under
         // its x (main_window._set_pick_hover → DeviceHeaderView.hovered_section / delegate.hover_column).
         let hover_pick: Option<(usize, String)> = pick_dev.as_ref().and_then(|_| {
@@ -2223,6 +2343,7 @@ impl MainView {
             let clip = Rect::from_min_max(pos2(x0.max(band_left), header_y), pos2(x1.min(body.right()), header_y + header_h));
             let has_letter = !letter.is_empty();
             self.last_header_rects.push((letter.clone(), clip)); // empty letter = a column that cannot feed a meter (Sheet)
+            self.last_header_labels.push(label.clone());
             let eligible = pick_dev.is_some() && has_letter;
             let hovered = eligible && hover_pick.as_ref().map(|(hi, _)| *hi == i).unwrap_or(false);
             let bound = if has_letter { self.source_column_header(letter) } else { None };
@@ -2980,11 +3101,20 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // fill #EFF4FF and the icon takes the device colour; at rest #667085. Hover #EFF4FF, pressed
         // #E0EAFF. Tooltip 选择来源列（可拖到表格列上直接关联）, or 点击表头选择来源；Esc 取消 while picking.
         let src_rect = Rect::from_center_size(small(right - 42.0).center(), vec2(20.0, 20.0));
-        let src_resp = ui.interact(src_rect, ui.id().with(("card_source", snap.device_id.as_str())), Sense::click());
+        // SourceButton also supports press-and-drag onto the table: Sense::click_and_drag; a drag past the egui
+        // threshold starts the pick (drag_started), the pointer column is highlighted while dragging and the
+        // release over the header band / rows binds (drag_stopped → finish_source_drag). Right-click opens the
+        // context menu (device_card._source_menu).
+        let src_resp = ui.interact(src_rect, ui.id().with(("card_source", snap.device_id.as_str())), Sense::click_and_drag());
+        let src_dragging = src_resp.dragged();
+        let src_drag_started = src_resp.drag_started();
+        let src_drag_stopped = src_resp.drag_stopped();
+        let src_menu_pos = if src_resp.secondary_clicked() { ui.ctx().pointer_interact_pos() } else { None };
         let src_hovered = src_resp.hovered();
         let src_pressed = src_resp.is_pointer_button_down_on();
         let src_active = self.source_pick.as_deref() == Some(snap.device_id.as_str());
-        if src_hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        if src_dragging { ui.ctx().set_cursor_icon(CursorIcon::Crosshair); }
+        else if src_hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         if src_pressed {
             cp.rect_filled(src_rect, CornerRadius::same(5), Color32::from_rgb(0xE0, 0xEA, 0xFF));
         } else if src_hovered || src_active {
@@ -3140,6 +3270,12 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         } else { self.begin_manual_edit(&card_device_id, &sp_text); }
     }
     if gas_clicked { self.gas_menu = Some(GasMenu { device_id: card_device_id.clone(), scroll: 0.0, active: None, just_opened: true }); }
+    if src_drag_started { self.begin_source_drag(&card_device_id); }
+    if src_drag_stopped { self.finish_source_drag(ui.ctx().pointer_interact_pos()); }
+    if let Some(mpos) = src_menu_pos {
+        let bound = self.state.cfg.excel.mappings.iter().any(|m| m.enabled && m.device_id == card_device_id && !m.column.trim().is_empty());
+        self.source_menu = Some(SourceMenu { device_id: card_device_id.clone(), pos: mpos, bound, just_opened: true });
+    }
     if src_clicked { self.toggle_source_pick(&card_device_id); }
     if gear_clicked { self.handle_action(ui.ctx(), Action::OpenDevice(device_index)); }
     // hover / edit ring over the whole card (device_card.CardBorder.paintEvent): the state ink
@@ -3236,11 +3372,20 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // #E0EAFF. Tooltip 选择来源列（可拖到表格列上直接关联）, or 点击表头选择来源；Esc 取消 while picking.
         // Drawn before the icon branches so the glyph sits on top of the fill.
         let src_rect = Rect::from_center_size(ic(right - 56.0).center(), vec2(20.0, 20.0));
-        let src_resp = ui.interact(src_rect, ui.id().with(("card_source", snap.device_id.as_str())), Sense::click());
+        // SourceButton also supports press-and-drag onto the table: Sense::click_and_drag; a drag past the egui
+        // threshold starts the pick (drag_started), the pointer column is highlighted while dragging and the
+        // release over the header band / rows binds (drag_stopped → finish_source_drag). Right-click opens the
+        // context menu (device_card._source_menu).
+        let src_resp = ui.interact(src_rect, ui.id().with(("card_source", snap.device_id.as_str())), Sense::click_and_drag());
+        let src_dragging = src_resp.dragged();
+        let src_drag_started = src_resp.drag_started();
+        let src_drag_stopped = src_resp.drag_stopped();
+        let src_menu_pos = if src_resp.secondary_clicked() { ui.ctx().pointer_interact_pos() } else { None };
         let src_hovered = src_resp.hovered();
         let src_pressed = src_resp.is_pointer_button_down_on();
         let src_active = self.source_pick.as_deref() == Some(snap.device_id.as_str());
-        if src_hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        if src_dragging { ui.ctx().set_cursor_icon(CursorIcon::Crosshair); }
+        else if src_hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         if src_pressed {
             cp.rect_filled(src_rect, CornerRadius::same(5), Color32::from_rgb(0xE0, 0xEA, 0xFF));
         } else if src_hovered || src_active {
@@ -3401,6 +3546,12 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         } else { self.begin_manual_edit(&card_device_id, &setpoint); }
     }
     if gas_clicked { self.gas_menu = Some(GasMenu { device_id: card_device_id.clone(), scroll: 0.0, active: None, just_opened: true }); }
+    if src_drag_started { self.begin_source_drag(&card_device_id); }
+    if src_drag_stopped { self.finish_source_drag(ui.ctx().pointer_interact_pos()); }
+    if let Some(mpos) = src_menu_pos {
+        let bound = self.state.cfg.excel.mappings.iter().any(|m| m.enabled && m.device_id == card_device_id && !m.column.trim().is_empty());
+        self.source_menu = Some(SourceMenu { device_id: card_device_id.clone(), pos: mpos, bound, just_opened: true });
+    }
     if src_clicked { self.toggle_source_pick(&card_device_id); }
     if gear_clicked { self.handle_action(ui.ctx(), Action::OpenDevice(device_index)); }
     crate::ui::card_ring::paint_ring(&cp, cr, rail_color, ring);

@@ -2234,3 +2234,47 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 3. 单元格蒙层只加在 `cell_letter` 与悬停列字母相同的格子（跨表行按 `display_columns` 映射到同一字母）；`Sheet` 列与无字母列不蒙层。蒙层颜色为 `rgba(49,108,244,30)`，egui 以线性预乘方式叠加，实际像素与 Qt `fillRect` 的合成可能有 1–2 级色差（测试以“逐像素变化量”判定而非固定颜色）。
 4. 若配置里出现两行/两设备绑定同一列（正常流程被占用检查阻止），`source_column_header` 取 `mappings` 中第一条匹配的启用映射；Python `_refresh_source_column_colors` 按 `_devices` 顺序写入、后者覆盖前者——异常数据下可能不同，正常配置一致。
 5. 测试用离屏演示态（`demo_from_config` + 已加载工作簿）；非 demo 离屏状态的卡片按钮点击问题仍未解释，真桌面未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第七十段）：来源列选择 UI（下·二）——卡片来源按钮右键菜单（`device_card._source_menu`：“选择来源列…” / “解除来源列绑定” 可禁用）+ 从来源按钮按下拖动到工况表表头/行区域绑定（`SourceButton` 拖拽 → `_on_source_drag_started/moved/finished` → `_column_at_global` → `_on_header_clicked`）
+
+### 背景与基准（Python device_card.SourceButton / _source_menu，main_window._on_source_drag_* / _column_at_global）
+
+- `SourceButton`（`QToolButton` 子类）：左键按下记录起点并 `setDown(True)`；按住移动且曼哈顿距离 ≥ 5 px 才进入拖动并发出 `drag_started`，之后每次移动发 `drag_moved(pos)`；释放时若在拖动 → `drag_finished(pos)`，否则发 `activated`（普通点击 → `source_pick_requested → _begin_source_pick`）。右键不进入该逻辑，由 `customContextMenuRequested → _source_menu(pos)` 处理。
+- `_source_menu(pos)`：`QMenu`（未套 `POPUP_STYLE`）两项——“选择来源列…”→ `source_pick_requested.emit(device.id)` → `_begin_source_pick`（同一设备已在拾取则取消）；“解除来源列绑定”→ `unbind_requested → unbind_device_source`，仅当 `mapping is not None and bool(mapping.column)` 时启用。
+- `_on_source_drag_started(device_id)`：若 `_source_pick_device_id != device_id` 先 `_begin_source_pick(device_id)`；置 `_source_drag_active = True`、`setCursor(Qt.CrossCursor)`。`_on_source_drag_moved`：`column = _column_at_global(pos)` ≥ 0 → `_set_pick_hover(column)` 否则 `_set_pick_hover(-1)`。`_on_source_drag_finished`：`_source_drag_active = False`、恢复光标；`column ≥ 0 → _on_header_clicked(column)` 否则 `_cancel_source_pick()`。
+- `_column_at_global(pos)`：指针在表头视口内 → `header.logicalIndexAt(local)`；在表格视口内 → `table.columnAt(local.x())`；否则 `-1`（即表头带或行区域都算，只看列 x；含 Sheet 列）。`_on_header_clicked(index)`：无来源字母 → `status_detail = "该列不能作为流量来源"`（保持拾取）；有字母 → `_cancel_source_pick()` 再 `change_device_source(id, letter, header)`。
+- Rust 第六十九段：来源按钮只有 `Sense::click()`（点击切换拾取）；无右键菜单；绑定需先点击按钮再点表头。
+
+### 改动（rust/crates/alicat-app/src/ui/main_view.rs）
+
+- 新增 `pub struct SourceMenu { pub device_id: String, pub pos: Pos2, pub bound: bool, pub just_opened: bool }`；`MainView` 新增 `pub source_drag_active: bool`、`pub source_menu: Option<SourceMenu>`、`pub last_source_menu_rect: Option<Rect>`（测试）、`pub last_header_labels: Vec<String>`（与 `last_header_rects` 同序的表头全文）、`pub last_pick_area: Option<Rect>`（表头带顶到行区底、`band_left..body.right()`，每帧记录于 `paint_workbook`）。
+- 拾取入口拆分：`pub fn begin_source_pick(device_id)`（`_begin_source_pick`：无工况/无来源列 → WARN 日志 + warn toast 2800；同一设备已在拾取 → 无操作；未知/禁用设备忽略；否则取消旧拾取并置 `Some(id)`）、`pub fn toggle_source_pick(device_id)`（同一设备 → 取消；否则 `begin_source_pick`）。
+- `pub fn begin_source_drag(device_id)`（`_on_source_drag_started`）：`begin_source_pick(device_id)`，若拾取确为该设备则 `source_drag_active = true`。`pub fn finish_source_drag(pos: Option<Pos2>)`（`_on_source_drag_finished` + `_column_at_global` + `_on_header_clicked`）：清 `source_drag_active`；位置/区域/拾取设备缺失或位置不在 `last_pick_area` → `cancel_source_pick()`；在 `last_header_rects` 中找 `x` 覆盖该点的列（用 `last_header_labels` 取表头全文）——空字母（Sheet）→ `status_detail = "该列不能作为流量来源"`（拾取保持、不写日志）；有字母 → `cancel_source_pick()` 后 `change_device_source(&dev, &letter, &label)`。
+- 卡片绘制（列表 + 网格）：`card_source` 交互改为 `Sense::click_and_drag()`；`src_resp.drag_started()/dragged()/drag_stopped()`、`src_resp.secondary_clicked()`。拖动中光标 `CursorIcon::Crosshair`，否则悬停仍手型；按下填充不变。画笔末尾（借用结束后）：`drag_started → begin_source_drag`；`drag_stopped → finish_source_drag(pointer_interact_pos())`；`secondary_clicked → source_menu = Some(SourceMenu { device_id, pos, bound, just_opened: true })`（`bound` = 该设备存在启用且列非空的映射）；`clicked → toggle_source_pick` 不变。
+- `paint_workbook`：`pointer` 在 `source_drag_active` 时取 `pointer_latest_pos()`（egui 在拖动期间抑制 `pointer_hover_pos`），否则仍用 `pointer_hover_pos()`——拖动中列高亮沿用第六十九段的 `hover_pick` 逻辑（表头或行区域）；每帧清空并记录 `last_header_labels`、`last_pick_area`。
+- 新增 `fn paint_source_menu(&mut self, ui)`（在 `paint()` 中排在 `paint_gas_menu` 之后、仅在 `dialog == None` 时）：Esc 关闭；面板 = 6 px 内边距 + 两项各 30 px（“选择来源列…”始终启用，“解除来源列绑定”仅 `menu.bound`）；白底圆角 8、`#D0D5DD` 1 px 边框；启用项文字 `#1D2939`、悬停 `#EFF4FF` 底 + `#1D4ED8` 字；禁用项 `#98A2B3` 文字、无悬停底色、点击无效且菜单保持打开（Qt 禁用动作语义）；首帧跳过“外点关闭”（`just_opened`），之后点面板外或 Esc 关闭；点第 1 项 → 关闭并 `toggle_source_pick(device_id)`（与 `source_pick_requested → _begin_source_pick` 相同：同设备已在拾取则取消）；点第 2 项（启用）→ 关闭并 `unbind_device_source(device_id)`。面板左上角在点击位置，越界钳位到窗口内。
+- **测试**：`snapshot_tests::source_button_context_menu_and_drag_bind_like_python`（离屏 wgpu 1400×860 列表、演示态 `demo_from_config + poll_now` + 加载 `data/实验工况表.xlsx`、`freeze_poll`、未滚动；10 组）：
+  - (1) 右键 `ch4_main` 来源按钮：`source_menu.device_id == "ch4_main"`、`bound == true`、`source_pick` 仍 `None`；面板矩形 ≥140 宽、高 ≈ 72（两项 30 px + 6 px 内边距）、位于点击附近；渲染：白色面板 > 半面积、`#D0D5DD` 边框 > 100 px、两项文字均为 `#1D2939`（>5 px）、尚无 `#EFF4FF` 高亮；存 `source_menu_open.png`；
+  - (2) 悬停第 2 项：该项 `#EFF4FF` 底 > 项宽×12 px（实测 3118 px）、`#1D4ED8` 字 > 5 px；第 1 项（收缩 3 px）无 `#EFF4FF`（原始计数含面板圆角外的底层像素）；存 `source_menu_hover_unbind.png`；
+  - (3) 点第 2 项 → 菜单关闭、`ch4_main` 映射列变为空（从 H 解绑）、新增日志含 `"{label}: 已解除来源列 H 的绑定，该列现在可供其他设备使用。"`、`source_pick` 仍 `None`；
+  - (4) 再次右键（现已解绑）：`bound == false`；悬停第 2 项 → 该项文字 `#98A2B3` > 5 px、无 `#1D2939`、无 `#EFF4FF` 底；点击该项 → 菜单保持打开、日志条数不变；存 `source_menu_unbound_disabled.png`；
+  - (5) 悬停并点击第 1 项“选择来源列…” → 菜单关闭、`source_pick == Some("ch4_main")`；随后 Esc → `source_pick == None`；
+  - (6) `ch4_main` 正在拾取时再右键并点第 1 项 → `source_pick == None`（同设备再选即取消，对应 `_begin_source_pick`）；
+  - (7) 右键 `c2h4_500` 来源按钮 → 菜单 `device_id == "c2h4_500"`、`bound == true`；点面板外 (5,700) → 菜单关闭、列仍 `I`、日志条数不变；再右键后 Esc → 菜单关闭、列仍 `I`；
+  - (8) 拖动：在 `c2h4_500` 来源按钮上按下左键 → 指针右移 30 px → `source_pick == Some("c2h4_500")` 且 `source_drag_active == true`；指针移到表头 `G` 中心 → 仍拖动中，渲染 `G` 表头 `#DDEBFF` > 列宽×8 px（存 `source_drag_hover_g.png`）；在 `G` 中心释放 → `source_drag_active == false`、`source_pick == None`、`c2h4_500` 映射列变为 `G`、日志含 `"设备 c2h4_500: 来源列改为 G；快速检查发现 …"`、气体仍 `C2H4`（`稀释剂 (mol%)` 未声明气体）、无残留菜单；
+  - (9) 在 `n2_250` 来源按钮上按下并拖动启动拾取后，把指针移到表格外 (300,820) 释放 → `source_drag_active == false`、`source_pick == None`（取消）、`n2_250` 映射仍为原列 `J`；
+  - (10) 在 `ch4_coflow` 来源按钮上拖动启动拾取 → 移到 `Sheet` 表头中心释放 → `status_detail == "该列不能作为流量来源"`、`source_pick == Some("ch4_coflow")` 保持、映射仍为原列 `K`、无新增日志；Esc 取消拾取。
+
+### 验证
+
+- `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 source_button_context_menu` → rc=0、**1 passed**；`cargo test --workspace --offline` → rc=0、**296 passed**（app bin 98 = 97 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）；既有 `source_button_hover_toggles_…`、`source_column_header_tint_…`、`card_gear_hovers_…` 仍通过（`Sense::click_and_drag` 后普通点击仍触发 `clicked()`）。
+- 目视快照裁剪（`docs/rust-verify/ui/source_menu_open.png`、`source_menu_hover_unbind.png`、`source_menu_unbound_disabled.png`、`source_drag_hover_g.png`）：菜单为白底圆角面板、两项“选择来源列…”/“解除来源列绑定”；悬停第二项呈浅蓝底蓝字；解绑后再次打开第二项为灰色禁用字；拖动悬停时表头 `稀释剂 (mol%)` 呈 `#DDEBFF` 底、蓝字 + 第二台设备色（`#149A6A`）2 px 底线、整列单元格蓝色蒙层，指针为十字光标。
+
+### 已知差异与限制（P5c 第七十段）
+
+1. **尚未移植**：拾取时的聚光遮罩 `_show_spotlight()`、状态条“源列”chip 动态刷新；右键菜单用本项目自绘弹窗（白底/`#D0D5DD` 边框/`#EFF4FF` 悬停/`#98A2B3` 禁用字，与 `POPUP_STYLE` 同款），Python `_source_menu` 用的是未套 `POPUP_STYLE` 的默认 `QMenu`，两者外观不可能逐像素相同。
+2. 拖动阈值用 egui 自带的拖拽判定（约 6 px，按下后移动超过阈值即 `drag_started`），Python 为曼哈顿距离 ≥ 5 px；拖动中未实现 `_on_source_drag_moved` 单独事件，而是让既有 `hover_pick` 每帧按指针位置解析列（等价结果；指针在表格外时不高亮）；`source_drag_active` 仅在拾取成功建立（有工作簿）时置位，无工作簿时拖动不会进入拾取也不会绑定（与 Python 拖动时仍置 `_source_drag_active=True` 但无拾取设备时 `_on_header_clicked` 直接返回的结果一致）。
+3. 拖动期间“按下”视觉沿用 `is_pointer_button_down_on`（离开按钮后仍为按下色 `#E0EAFF`，与 Qt `setDown(True)` 相似）；拖动时画十字光标仅在来源按钮的响应里设置（指针移到别处时由该帧的拖动状态设置，因为 `dragged()` 在拖动期间持续为真）。
+4. 菜单打开时与拾取/其它弹窗的互斥未做特别处理：菜单与气体菜单、拾取模式可同时存在（Esc 会先取消拾取再/同时关闭菜单——实现上 `paint()` 开头的 Esc 处理与 `paint_source_menu` 的 Esc 在同一帧都会生效）；Python 中 `QMenu` 打开时独占键盘，Esc 只关菜单。测试未覆盖该组合。菜单关闭逻辑在 `dialog == Some` 时不绘制（此时 `last_source_menu_rect` 置空）。
+5. 测试仅覆盖列表视图（网格使用同一命中块，已接线但未单独像素断言）；仅离屏 wgpu + kittest 注入事件；演示态 + 已加载工作簿；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。

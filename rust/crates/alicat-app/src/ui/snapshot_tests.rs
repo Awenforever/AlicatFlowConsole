@@ -3910,6 +3910,8 @@ fn source_column_header_tint_veil_and_tooltip_like_python() {
     };
     let blue_ink = [0x17, 0x5C, 0xD3];
     let hover_bg = [0xDD, 0xEB, 0xFF];
+    let menu_hover = [0xEF, 0xF4, 0xFF];
+    let _ = menu_hover;
 
     // (1) the tooltip text helper (_refresh_source_column_colors): "{column} ← {label}" for bound letters only
     let h_label = h1.state().state.cfg.devices[0].label.clone();
@@ -3996,4 +3998,232 @@ fn source_column_header_tint_veil_and_tooltip_like_python() {
     let g_cell_dark = count_in(&img4, g_cell, [0x10, 0x18, 0x28]) + count_in(&img4, g_cell, [0x1D, 0x29, 0x39]);
     let _ = g_cell_dark; // ink colours vary with anti-aliasing; the diff assertions above are the evidence for the veil
     img4.save(out_dir().join("source_pick_hover_unbound_column.png")).expect("save png");
+}
+
+#[test]
+fn source_button_context_menu_and_drag_bind_like_python() {
+    // device_card._source_menu (right-click on the source button → QMenu: "选择来源列…" always, "解除来源列绑定"
+    // only when this device has a bound column) and SourceButton press-and-drag onto the table
+    // (main_window._on_source_drag_started/moved/finished + _column_at_global + _on_header_clicked).
+    use egui_kittest::Harness;
+    use crate::ui::state::ViewMode;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-srcmenu-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.poll_now();
+    state.config_path_override = Some(dir.join("config.json"));
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.freeze_poll = true;
+    state.view_mode = ViewMode::List;
+    let mut v = MainView::new(state);
+    v.card_rings.set_instant(true);
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h1.step(); h1.step();
+    let count_in = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as u32..=r.bottom().ceil() as u32 { for x in r.left().floor() as u32..=r.right().ceil() as u32 {
+            if x < img.width() && y < img.height() { let p = img.get_pixel(x, y); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let src_of = |st: &MainView, id: &str| -> egui::Rect { st.last_source_rects.iter().find(|(d, _)| d == id).map(|(_, r)| *r).expect("source rect recorded") };
+    let hdr_of = |st: &MainView, letter: &str| -> egui::Rect { st.last_header_rects.iter().find(|(l, _)| l == letter).map(|(_, r)| *r).expect("header recorded") };
+    let col_of = |st: &MainView, id: &str| -> String { st.state.cfg.excel.mappings.iter().find(|m| m.device_id == id && m.enabled).map(|m| m.column.clone()).unwrap_or_default() };
+    let mv_pos = |p: egui::Pos2| egui::Event::PointerMoved(p);
+    let press = |h: &mut Harness<MainView>, pos: egui::Pos2, b: egui::PointerButton, on: bool| {
+        h.event(egui::Event::PointerButton { pos, button: b, pressed: on, modifiers: Default::default() }); h.step();
+    };
+    let right_click = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(mv_pos(pos)); h.step(); h.step();
+        press(h, pos, egui::PointerButton::Secondary, true);
+        press(h, pos, egui::PointerButton::Secondary, false);
+        h.step(); h.step();
+    };
+    let esc = |h: &mut Harness<MainView>| {
+        h.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let ch4_src = src_of(h1.state(), "ch4_main");
+    let c2h4_src = src_of(h1.state(), "c2h4_500");
+    let n2_src = src_of(h1.state(), "n2_250");
+    let coflow_src = src_of(h1.state(), "ch4_coflow");
+    let g_rect = hdr_of(h1.state(), "G");
+    let sheet_rect = hdr_of(h1.state(), "");
+    assert!(h1.state().last_pick_area.is_some(), "the table pick area is recorded");
+    let hover_bg = [0xDD, 0xEB, 0xFF];
+    let menu_hover = [0xEF, 0xF4, 0xFF];
+    let sel_fg = [0x1D, 0x4E, 0xD8];
+    let item_ink = [0x1D, 0x29, 0x39];
+    let disabled_ink = [0x98, 0xA2, 0xB3];
+
+    // (1) right-click a bound card's source button: menu opens at the click with both items enabled
+    right_click(&mut h1, ch4_src.center());
+    let menu = h1.state().source_menu.clone().expect("context menu open");
+    assert_eq!(menu.device_id, "ch4_main");
+    assert!(menu.bound, "ch4_main is bound to H");
+    assert!(h1.state().source_pick.is_none(), "opening the menu does not enter pick mode");
+    let rect = h1.state().last_source_menu_rect.expect("menu rect recorded");
+    assert!(rect.width() >= 140.0 && (rect.height() - 72.0).abs() < 0.6, "two 30 px items + 6 px padding: {rect:?}");
+    assert!(rect.left() >= 0.0 && rect.bottom() <= h && (rect.contains(ch4_src.center()) || rect.right() >= ch4_src.center().x), "menu near the click: {rect:?}");
+    let img = h1.render().expect("wgpu render menu");
+    let inner = rect.shrink(6.0);
+    let item0 = egui::Rect::from_min_size(inner.min, egui::vec2(inner.width(), 30.0));
+    let item1 = item0.translate(egui::vec2(0.0, 30.0));
+    assert!(count_in(&img, rect.shrink(2.0), [255, 255, 255]) > (rect.width() * rect.height() / 2.0) as usize, "white menu panel");
+    assert!(count_in(&img, rect.expand(1.5), [0xD0, 0xD5, 0xDD]) > 100, "rounded #D0D5DD border");
+    assert!(count_in(&img, item0, item_ink) > 5, "item 1 text (#1D2939)");
+    assert!(count_in(&img, item1, item_ink) > 5, "item 2 text (#1D2939, enabled)");
+    assert_eq!(count_in(&img, rect, menu_hover), 0, "no highlighted item before hover");
+    img.save(out_dir().join("source_menu_open.png")).expect("save png");
+
+    // (2) hovering item 2 highlights it (#EFF4FF / #1D4ED8); item 1 stays plain
+    h1.event(mv_pos(item1.center())); h1.step(); h1.step();
+    let img = h1.render().expect("wgpu render menu hover");
+    img.save(out_dir().join("source_menu_hover_unbind.png")).expect("save png");
+    let hv = count_in(&img, item1, menu_hover);
+    assert!(hv > item1.width() as usize * 12, "hovered item background #EFF4FF ({hv} px)");
+    assert!(count_in(&img, item1, sel_fg) > 5, "hovered item text #1D4ED8");
+    let it0_eff = count_in(&img, item0.shrink(3.0), menu_hover);
+    assert_eq!(it0_eff, 0, "item 1 not highlighted (shrunk 3 px; raw count {})", count_in(&img, item0, menu_hover));
+    img.save(out_dir().join("source_menu_hover_unbind.png")).expect("save png");
+
+    // (3) clicking "解除来源列绑定" closes the menu and unbinds the device (column + header cleared, INFO log)
+    let logs_before = h1.state().state.logs.len();
+    press(&mut h1, item1.center(), egui::PointerButton::Primary, true);
+    press(&mut h1, item1.center(), egui::PointerButton::Primary, false);
+    h1.step(); h1.step();
+    assert!(h1.state().source_menu.is_none(), "a chosen item closes the menu");
+    assert_eq!(col_of(h1.state(), "ch4_main"), "", "ch4_main unbound from H");
+    let new_logs: Vec<String> = h1.state().state.logs[logs_before..].iter().map(|l| l.text.clone()).collect();
+    assert!(new_logs.iter().any(|t| t == &format!("{}: 已解除来源列 H 的绑定，该列现在可供其他设备使用。", h1.state().state.cfg.devices[0].label)), "{new_logs:?}");
+    assert!(h1.state().source_pick.is_none());
+
+    // (4) right-click again: now unbound → "解除来源列绑定" is disabled (#98A2B3, no hover fill, click does nothing)
+    right_click(&mut h1, ch4_src.center());
+    let menu = h1.state().source_menu.clone().expect("menu open again");
+    assert_eq!(menu.device_id, "ch4_main");
+    assert!(!menu.bound, "ch4_main is no longer bound");
+    let rect = h1.state().last_source_menu_rect.expect("menu rect");
+    let inner = rect.shrink(6.0);
+    let item0 = egui::Rect::from_min_size(inner.min, egui::vec2(inner.width(), 30.0));
+    let item1 = item0.translate(egui::vec2(0.0, 30.0));
+    h1.event(mv_pos(item1.center())); h1.step(); h1.step();
+    let img = h1.render().expect("wgpu render menu disabled");
+    assert!(count_in(&img, item1, disabled_ink) > 5, "disabled item text is #98A2B3");
+    assert_eq!(count_in(&img, item1, item_ink), 0, "disabled item is not drawn in the enabled ink");
+    assert_eq!(count_in(&img, item1, menu_hover), 0, "a disabled item shows no hover fill");
+    img.save(out_dir().join("source_menu_unbound_disabled.png")).expect("save png");
+    let logs_before = h1.state().state.logs.len();
+    press(&mut h1, item1.center(), egui::PointerButton::Primary, true);
+    press(&mut h1, item1.center(), egui::PointerButton::Primary, false);
+    h1.step(); h1.step();
+    assert!(h1.state().source_menu.is_some(), "clicking the disabled item leaves the menu open (Qt semantics)");
+    assert_eq!(h1.state().state.logs.len(), logs_before, "and triggers nothing");
+
+    // (5) clicking "选择来源列…" closes the menu and begins the pick for that card; Esc then cancels it
+    h1.event(mv_pos(item0.center())); h1.step(); h1.step();
+    press(&mut h1, item0.center(), egui::PointerButton::Primary, true);
+    press(&mut h1, item0.center(), egui::PointerButton::Primary, false);
+    h1.step(); h1.step();
+    assert!(h1.state().source_menu.is_none(), "menu closed after choosing the first item");
+    assert_eq!(h1.state().source_pick.as_deref(), Some("ch4_main"), "选择来源列… begins the pick for ch4_main");
+    esc(&mut h1);
+    assert!(h1.state().source_pick.is_none(), "Esc cancels the pick");
+
+    // (6) same-device semantics: while ch4_main is picking, its menu's "选择来源列…" cancels the pick
+    //     (source_pick_requested → _begin_source_pick: same device → _cancel_source_pick)
+    h1.state_mut().toggle_source_pick("ch4_main");
+    assert_eq!(h1.state().source_pick.as_deref(), Some("ch4_main"));
+    h1.step(); h1.step();
+    right_click(&mut h1, ch4_src.center());
+    let rect = h1.state().last_source_menu_rect.expect("menu rect");
+    let item0 = egui::Rect::from_min_size(rect.shrink(6.0).min, egui::vec2(rect.width() - 12.0, 30.0));
+    h1.event(mv_pos(item0.center())); h1.step(); h1.step();
+    press(&mut h1, item0.center(), egui::PointerButton::Primary, true);
+    press(&mut h1, item0.center(), egui::PointerButton::Primary, false);
+    h1.step(); h1.step();
+    assert!(h1.state().source_menu.is_none());
+    assert!(h1.state().source_pick.is_none(), "choosing 选择来源列… for the card already picking cancels the pick");
+
+    // (7) outside click and Esc close the menu without any action
+    right_click(&mut h1, c2h4_src.center());
+    let menu = h1.state().source_menu.clone().expect("menu open for c2h4_500");
+    assert_eq!(menu.device_id, "c2h4_500");
+    assert!(menu.bound, "c2h4_500 is bound to I");
+    let logs_before = h1.state().state.logs.len();
+    let outside = egui::pos2(5.0, 700.0);
+    h1.event(mv_pos(outside)); h1.step();
+    press(&mut h1, outside, egui::PointerButton::Primary, true);
+    press(&mut h1, outside, egui::PointerButton::Primary, false);
+    h1.step(); h1.step();
+    assert!(h1.state().source_menu.is_none(), "a click outside closes the menu");
+    assert_eq!(col_of(h1.state(), "c2h4_500"), "I", "closing without choosing binds nothing");
+    assert_eq!(h1.state().state.logs.len(), logs_before);
+    right_click(&mut h1, c2h4_src.center());
+    assert!(h1.state().source_menu.is_some());
+    esc(&mut h1);
+    assert!(h1.state().source_menu.is_none(), "Esc closes the menu");
+    assert_eq!(col_of(h1.state(), "c2h4_500"), "I");
+
+    // (8) press-and-drag from c2h4_500's source button onto the unbound header G: dragging starts the pick,
+    //     the column under the pointer is highlighted, releasing on the header binds the device to G
+    let g_rect = hdr_of(h1.state(), "G");
+    h1.event(mv_pos(c2h4_src.center())); h1.step(); h1.step();
+    press(&mut h1, c2h4_src.center(), egui::PointerButton::Primary, true);
+    h1.event(mv_pos(egui::pos2(c2h4_src.center().x + 30.0, c2h4_src.center().y))); h1.step(); h1.step();
+    assert_eq!(h1.state().source_pick.as_deref(), Some("c2h4_500"), "dragging past the threshold begins the pick for that card");
+    assert!(h1.state().source_drag_active, "the source drag is active");
+    h1.event(mv_pos(g_rect.center())); h1.step(); h1.step();
+    assert!(h1.state().source_drag_active, "still dragging over the table");
+    let img = h1.render().expect("wgpu render drag hover");
+    assert!(count_in(&img, g_rect, hover_bg) > g_rect.width() as usize * 8, "the column under the dragged pointer is highlighted (#DDEBFF)");
+    img.save(out_dir().join("source_drag_hover_g.png")).expect("save png");
+    let logs_before = h1.state().state.logs.len();
+    press(&mut h1, g_rect.center(), egui::PointerButton::Primary, false);
+    h1.step(); h1.step();
+    assert!(!h1.state().source_drag_active, "the drag ends on release");
+    assert!(h1.state().source_pick.is_none(), "a completed drag leaves the pick mode");
+    assert_eq!(col_of(h1.state(), "c2h4_500"), "G", "dropping on header G binds c2h4_500 to G");
+    let new_logs: Vec<String> = h1.state().state.logs[logs_before..].iter().map(|l| l.text.clone()).collect();
+    assert!(new_logs.iter().any(|t| t.contains("设备 c2h4_500: 来源列改为 G；快速检查发现 ")), "{new_logs:?}");
+    assert_eq!(h1.state().state.cfg.devices.iter().find(|d| d.id == "c2h4_500").unwrap().gas, "C2H4", "稀释剂 (mol%) declares no gas: unchanged");
+    assert!(h1.state().source_menu.is_none(), "no context menu left open after the drag");
+
+    // (9) drag released outside the table: the pick is cancelled and nothing is bound
+    let j_before = col_of(h1.state(), "n2_250");
+    h1.event(mv_pos(n2_src.center())); h1.step(); h1.step();
+    press(&mut h1, n2_src.center(), egui::PointerButton::Primary, true);
+    h1.event(mv_pos(egui::pos2(n2_src.center().x + 30.0, n2_src.center().y))); h1.step(); h1.step();
+    assert_eq!(h1.state().source_pick.as_deref(), Some("n2_250"));
+    assert!(h1.state().source_drag_active);
+    let outside = egui::pos2(300.0, 820.0);
+    h1.event(mv_pos(outside)); h1.step(); h1.step();
+    press(&mut h1, outside, egui::PointerButton::Primary, false);
+    h1.step(); h1.step();
+    assert!(!h1.state().source_drag_active);
+    assert!(h1.state().source_pick.is_none(), "releasing outside the table cancels the pick");
+    assert_eq!(col_of(h1.state(), "n2_250"), j_before, "nothing was bound by the cancelled drag");
+
+    // (10) drag released over the letterless Sheet column: only the status detail is set and the pick stays
+    let k_before = col_of(h1.state(), "ch4_coflow");
+    h1.event(mv_pos(coflow_src.center())); h1.step(); h1.step();
+    press(&mut h1, coflow_src.center(), egui::PointerButton::Primary, true);
+    h1.event(mv_pos(egui::pos2(coflow_src.center().x + 30.0, coflow_src.center().y))); h1.step(); h1.step();
+    assert_eq!(h1.state().source_pick.as_deref(), Some("ch4_coflow"));
+    h1.event(mv_pos(sheet_rect.center())); h1.step(); h1.step();
+    let logs_before = h1.state().state.logs.len();
+    press(&mut h1, sheet_rect.center(), egui::PointerButton::Primary, false);
+    h1.step(); h1.step();
+    assert!(!h1.state().source_drag_active);
+    assert_eq!(h1.state().state.status_detail, "该列不能作为流量来源", "dropping on Sheet reports the refusal");
+    assert_eq!(h1.state().source_pick.as_deref(), Some("ch4_coflow"), "the pick stays active after an ineligible drop");
+    assert_eq!(col_of(h1.state(), "ch4_coflow"), k_before, "the binding is unchanged");
+    assert_eq!(h1.state().state.logs.len(), logs_before, "no log line for the refused column");
+    esc(&mut h1);
+    assert!(h1.state().source_pick.is_none(), "Esc cancels the pick left active by the ineligible drop");
 }
