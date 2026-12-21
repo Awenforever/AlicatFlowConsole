@@ -14,6 +14,46 @@ const STRIP_EXTRA_H: f32 = 24.0;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Action { OpenExcel, Reload, ShowColumns, LocateCurrent, ToggleSourceLink, Scan, Settings, Diagnostics, ToggleDemo, ToggleReadOnly, Help, About, PrevCondition, NextCondition, Apply, AutoStep, ShutAll, ClearLogs, CopyLogs, LogFilter(LogFilter), SelectCondition(usize), ToggleGrid, OpenDevice(usize), CycleFilter(usize), ToggleLogSearch }
 
+/// main_window._slide_row_indicator: three sequential geometry phases over 430 ms — squeeze the
+/// marker on the old row (120 ms InCubic), travel as a hairline (170 ms InOutCubic), grow on the
+/// new row (140 ms OutBack); recoloured to the new row's marker colour when the travel starts.
+#[derive(Clone, Debug)]
+pub struct RowIndicatorSlide { pub from_row: usize, pub to_row: usize, pub from_color: Color32, pub to_color: Color32, pub t0: std::time::Instant }
+
+/// main_window._pulse_row_indicator / IndicatorRipple: a fading ring growing out of the marker.
+#[derive(Clone, Debug)]
+pub struct RowIndicatorRipple { pub row: usize, pub color: Color32, pub t0: std::time::Instant }
+
+/// SLIDE_MS phases: squeeze, travel, grow.
+pub const SLIDE_SQUEEZE_MS: f32 = 120.0;
+pub const SLIDE_TRAVEL_MS: f32 = 170.0;
+pub const SLIDE_GROW_MS: f32 = 140.0;
+pub const SLIDE_TOTAL_MS: f32 = 430.0;
+pub const RIPPLE_MS: f32 = 520.0;
+
+/// QEasingCurve.InCubic.
+pub fn ease_in_cubic(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); t * t * t }
+/// QEasingCurve.InOutCubic.
+pub fn ease_in_out_cubic(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 } }
+/// QEasingCurve.OutCubic.
+pub fn ease_out_cubic(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); 1.0 - (1.0 - t).powi(3) }
+/// QEasingCurve.OutBack with the default overshoot 1.70158.
+pub fn ease_out_back(t: f32) -> f32 {
+    let s = 1.70158_f32;
+    let u = t.clamp(0.0, 1.0) - 1.0;
+    1.0 + (s + 1.0) * u * u * u + s * u * u
+}
+/// Milliseconds since an animation started (egui frame time is not used; the animations are driven
+/// by wall-clock milliseconds like Qt's QPropertyAnimation).
+pub fn animate_now_ms(t0: std::time::Instant) -> f32 { std::time::Instant::now().saturating_duration_since(t0).as_millis() as f32 }
+
+/// IndicatorRipple: grow = 6 + 34 * progress; alpha = int(150 * (1 - progress)^1.5).
+pub fn ripple_radius(progress: f32) -> f32 { 6.0 + 34.0 * progress.clamp(0.0, 1.0) }
+pub fn ripple_alpha(progress: f32) -> u8 {
+    let p = progress.clamp(0.0, 1.0);
+    if p <= 0.004 { 0 } else { (150.0 * (1.0 - p).powf(1.5)).clamp(0.0, 255.0) as u8 }
+}
+
 /// One open inline cell editor (main_window: QTableWidget.editItem on a double-clicked source cell).
 #[derive(Clone, Debug)]
 pub struct CellEditor {
@@ -72,6 +112,10 @@ pub struct MainView {
     /// Pending 'apply current condition' scheduled by a double-click on a non-editable cell
     /// (main_window._later(470|220, self.apply_current)).
     pub pending_apply_at: Option<std::time::Instant>,
+    /// Running row-marker slide animation (main_window._slide_row_indicator, 120+170+140 ms).
+    pub row_indicator_slide: Option<RowIndicatorSlide>,
+    /// Running re-apply ripple in the marker gutter (main_window._pulse_row_indicator / IndicatorRipple, 520 ms).
+    pub row_indicator_ripple: Option<RowIndicatorRipple>,
     /// Selection before the latest click moved it (Python _indicator_prev_row: the marker's origin).
     pub select_prev: Option<usize>,
     /// “该列是公式” prompt shown when pending edits hit formula cells while linked.
@@ -329,7 +373,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -1291,8 +1335,48 @@ impl MainView {
         }
         if self.state.read_only { return; }
         let previous = self.select_prev;
+        let now = std::time::Instant::now();
+        let letters = self.visible_source_letters();
+        let new_color = self.state.conditions().get(row_idx).map(|c| self.row_marker_color(c, &letters));
+        if let (Some(p), Some(new_color)) = (previous, new_color) {
+            if p != row_idx {
+                if let Some(from_color) = self.state.conditions().get(p).map(|c| self.row_marker_color(c, &letters)) {
+                    // _slide_row_indicator: squeeze on the old row, travel, grow on the new row
+                    self.row_indicator_slide = Some(RowIndicatorSlide { from_row: p, to_row: row_idx, from_color, to_color: new_color, t0: now });
+                    self.row_indicator_ripple = None;
+                }
+            } else {
+                // _pulse_row_indicator: a ring grows out of the marker and fades (marker keeps its geometry)
+                self.row_indicator_ripple = Some(RowIndicatorRipple { row: row_idx, color: new_color, t0: now });
+                self.row_indicator_slide = None;
+            }
+        } else if let Some(color) = new_color {
+            self.row_indicator_ripple = Some(RowIndicatorRipple { row: row_idx, color, t0: now });
+            self.row_indicator_slide = None;
+        }
         let delay_ms = if previous.is_some() && previous != Some(row_idx) { 470 } else { 220 };
-        self.pending_apply_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(delay_ms));
+        self.pending_apply_at = Some(now + std::time::Duration::from_millis(delay_ms));
+    }
+
+    /// Source column letters of the selected row's sheet in table order, upper-cased and filtered by
+    /// the per-sheet visible-column choice (main_window._header_source_letters for the table columns).
+    pub fn visible_source_letters(&self) -> Vec<String> {
+        let Some(wb) = self.state.workbook.as_ref() else { return Vec::new() };
+        let conditions = &wb.conditions;
+        if conditions.is_empty() { return Vec::new(); }
+        let sel = self.state.selected_condition.unwrap_or(0).min(conditions.len() - 1);
+        let sheet = conditions[sel].sheet.clone();
+        let allowed = self.state.sheet_visible_columns.as_ref().and_then(|m| m.get(&sheet)).cloned();
+        let first_sheet = wb.sheets.first().cloned().unwrap_or_default();
+        let mut out = Vec::new();
+        for (key, _label) in wb.display_columns.iter() {
+            let (col_sheet, letter): (&str, &str) = match key.split_once('!') { Some((s, l)) => (s, l), None => (first_sheet.as_str(), key.as_str()) };
+            if col_sheet != sheet { continue; }
+            let upper = letter.to_uppercase();
+            if let Some(set) = &allowed { if !set.contains(&upper) { continue; } }
+            out.push(upper);
+        }
+        out
     }
 
     /// Fire the double-click apply once its delay elapsed (main_window: _later(470|220, apply_current)).
@@ -1577,7 +1661,7 @@ impl MainView {
         }
         let rp = ui.painter_at(rows_rect);
         // visible source letters of the table (main_window._header_source_letters): used by _row_marker_color
-        let marker_letters: Vec<String> = cols.iter().filter(|(_, l)| !l.is_empty()).map(|(_, l)| l.to_uppercase()).collect();
+        let marker_letters: Vec<String> = self.visible_source_letters();
         let first = (self.scroll_table_y / row_h).floor() as usize;
         let last = (((self.scroll_table_y + rows_rect.height()) / row_h).ceil() as usize).min(conditions.len());
         for idx in first..last {
@@ -1590,7 +1674,10 @@ impl MainView {
             // gutter marker
             let gy = y + row_h / 2.0;
             if idx == sel {
-                rp.rect_filled(Rect::from_center_size(pos2(rows_rect.left() + 13.0, gy), vec2(4.0, 14.0)), CornerRadius::same(2), self.row_marker_color(cond, &marker_letters));
+                // while a slide animation runs the moving marker below stands in for the static bar
+                if self.row_indicator_slide.is_none() {
+                    rp.rect_filled(Rect::from_center_size(pos2(rows_rect.left() + 13.0, gy), vec2(4.0, 14.0)), CornerRadius::same(2), self.row_marker_color(cond, &marker_letters));
+                }
             } else if cond.sequence.is_empty() || idx == 0 || conditions.get(idx.wrapping_sub(1)).map(|c| c.sequence == "1").unwrap_or(false) {
                 rp.rect_filled(Rect::from_center_size(pos2(rows_rect.left() + 13.0, gy), vec2(4.0, 9.0)), CornerRadius::same(2), Color32::from_rgb(0x9D, 0xB4, 0xF5));
             } else {
@@ -1638,6 +1725,49 @@ impl MainView {
                 if let Some(bg) = bg { cp.rect_filled(clip, CornerRadius::ZERO, bg); }
                 if value.is_empty() { continue; }
                 widgets::text(&cp, pos2((x0 + x1) / 2.0, gy), Align2::CENTER_CENTER, &value, rf.clone(), ink);
+            }
+        }
+        // ---- row marker animations (main_window._slide_row_indicator / _pulse_row_indicator) ----
+        // Painted in the gutter band, clipped to the workbook card so the ripple may overflow the
+        // 24 px gutter (Python's IndicatorRipple is an overlay in the gutter for the same reason).
+        let gp = ui.painter_at(Rect::from_min_max(pos2(rect.left() + 1.0, rows_rect.top()), rows_rect.max));
+        if let Some(anim) = self.row_indicator_slide.clone() {
+            let el = animate_now_ms(anim.t0);
+            if el >= SLIDE_TOTAL_MS {
+                self.row_indicator_slide = None;
+            } else {
+                let cy_old = rows_top + anim.from_row as f32 * row_h - self.scroll_table_y + row_h / 2.0;
+                let cy_new = rows_top + anim.to_row as f32 * row_h - self.scroll_table_y + row_h / 2.0;
+                let cx = rows_rect.left() + 13.0;
+                let (y, h, color) = if el < SLIDE_SQUEEZE_MS {
+                    let k = ease_in_cubic(el / SLIDE_SQUEEZE_MS);
+                    (cy_old, 14.0 + (2.0 - 14.0) * k, anim.from_color)
+                } else if el < SLIDE_SQUEEZE_MS + SLIDE_TRAVEL_MS {
+                    let k = ease_in_out_cubic((el - SLIDE_SQUEEZE_MS) / SLIDE_TRAVEL_MS);
+                    (cy_old + (cy_new - cy_old) * k, 2.0, anim.to_color)
+                } else {
+                    let k = ease_out_back((el - SLIDE_SQUEEZE_MS - SLIDE_TRAVEL_MS) / SLIDE_GROW_MS);
+                    (cy_new, 2.0 + (14.0 - 2.0) * k, anim.to_color)
+                };
+                gp.rect_filled(Rect::from_center_size(pos2(cx, y), vec2(4.0, h.max(2.0))), CornerRadius::same(2), color);
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+            }
+        }
+        if let Some(rip) = self.row_indicator_ripple.clone() {
+            let el = animate_now_ms(rip.t0);
+            if el >= RIPPLE_MS {
+                self.row_indicator_ripple = None;
+            } else {
+                let p = ease_out_cubic(el / RIPPLE_MS);
+                let alpha = ripple_alpha(p);
+                if alpha > 0 {
+                    let cy = rows_top + rip.row as f32 * row_h - self.scroll_table_y + row_h / 2.0;
+                    let grow = ripple_radius(p);
+                    let color = Color32::from_rgba_unmultiplied(rip.color.r(), rip.color.g(), rip.color.b(), alpha);
+                    gp.add(egui::Shape::ellipse_stroke(pos2(rows_rect.left() + 13.0, cy), vec2(grow, grow * 1.15), Stroke::new(2.6, color)));
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+                ui.ctx().request_repaint();
             }
         }
         // double-click on a source cell opens the inline editor (QTableWidget DoubleClicked; only
@@ -2988,6 +3118,70 @@ mod dblclick_tests {
         view.apply_selected_for_test();
         assert!(view.state.status_detail.is_empty());
         assert!(view.state.apply_status_labels().0.starts_with("上次下发"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn row_marker_easing_and_ripple_curves_match_the_qt_animation() {
+        assert_eq!(ease_in_cubic(0.0), 0.0);
+        assert!((ease_in_cubic(0.5) - 0.125).abs() < 1e-6);
+        assert_eq!(ease_in_cubic(1.0), 1.0);
+        assert!((ease_in_out_cubic(0.25) - 0.0625).abs() < 1e-6);
+        assert!((ease_in_out_cubic(0.5) - 0.5).abs() < 1e-6);
+        assert!((ease_in_out_cubic(0.75) - 0.9375).abs() < 1e-6);
+        assert!((ease_out_cubic(0.5) - 0.875).abs() < 1e-6);
+        assert_eq!(ease_out_back(0.0), 0.0);
+        assert!((ease_out_back(1.0) - 1.0).abs() < 1e-5);
+        assert!(ease_out_back(0.5) > 1.0, "OutBack overshoots (1.0877 at t=0.5): {}", ease_out_back(0.5));
+        assert!(ease_out_back(0.5) < 1.1);
+        assert_eq!(ripple_radius(0.0), 6.0);
+        assert_eq!(ripple_radius(1.0), 40.0);
+        assert_eq!(ripple_alpha(0.0), 0);
+        assert_eq!(ripple_alpha(0.004), 0);
+        assert_eq!(ripple_alpha(0.5), 53);
+        assert_eq!(ripple_alpha(1.0), 0);
+        assert_eq!(SLIDE_TOTAL_MS, SLIDE_SQUEEZE_MS + SLIDE_TRAVEL_MS + SLIDE_GROW_MS);
+    }
+
+    #[test]
+    fn double_click_moved_row_slides_the_marker_and_same_row_ripples_it() {
+        let (dir, mut view) = dblclick_tests::demo_view("anim");
+        let ctx = egui::Context::default();
+        let blue = egui::Color32::from_rgb(0x24, 0x5F, 0xD8);
+        view.handle_action(&ctx, Action::SelectCondition(3));
+        view.handle_cell_double_click(3, None);
+        let slide = view.row_indicator_slide.clone().expect("moved row: slide animation");
+        assert_eq!((slide.from_row, slide.to_row), (0, 3));
+        assert_eq!((slide.from_color, slide.to_color), (blue, blue), "clean rows use the blue #245FD8 marker");
+        assert!(view.row_indicator_ripple.is_none());
+        assert!(view.pending_apply_at.is_some(), "the 470 ms apply is still scheduled");
+        // same row again -> ripple, the slide is dropped
+        view.select_prev = Some(3);
+        view.handle_cell_double_click(3, None);
+        assert!(view.row_indicator_slide.is_none());
+        let rip = view.row_indicator_ripple.clone().expect("same row: ripple animation");
+        assert_eq!(rip.row, 3);
+        assert_eq!(rip.color, blue);
+        view.handle_cell_double_click(3, None);
+        assert!(view.pending_apply_at.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn slide_colours_come_from_row_marker_color_including_anomalies() {
+        let (dir, mut view) = dblclick_tests::demo_view("anim-color");
+        // column I mapping offset -1000: untouched I cells become anomalous -> red markers
+        if let Some(m) = view.state.cfg.excel.mappings.iter_mut().find(|m| m.column.trim() == "I") { m.offset = -1000.0; }
+        let red = egui::Color32::from_rgb(0xD9, 0x2D, 0x20);
+        let ctx = egui::Context::default();
+        view.handle_action(&ctx, Action::SelectCondition(0));
+        // the click moved from row 2 to row 0: slide from row 2 to row 0, both markers red
+        view.select_prev = Some(2);
+        view.handle_cell_double_click(0, None);
+        let slide = view.row_indicator_slide.clone().expect("slide");
+        assert_eq!((slide.from_row, slide.to_row), (2, 0));
+        assert_eq!(slide.from_color, red, "row 2 has an untouched anomalous I cell");
+        assert_eq!(slide.to_color, red, "row 0 too");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1671,3 +1671,34 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 4. 浅底颜色混合按 f32 `round` 计算（Python `round` 对 .5 为银行家舍入）：在 0.94 系数下测试所用设备色不受影响；极端颜色可能差 1。
 5. 像素断言为精确 RGB 计数（egui 填充无抗锯齿）；未在真实桌面目视复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
 
+---
+
+## P5c（第五十四段）：行标记滑动与重应用涟漪动画（`_slide_row_indicator` / `_pulse_row_indicator` + `IndicatorRipple` 移植）
+
+### 背景与基准（Python main_window）
+
+- `_slide_row_indicator(old_row, new_row)`：三段顺序动画——① 旧行指示器整块（`old_rect`）压成细线 `squeeze_old = QRect(old.left, old.center.y−1, old.width, 2)`，120 ms `InCubic`；② 细线从旧行移到新行 `squeeze_new`，170 ms `InOutCubic`；③ 在新行长回整块 `new_rect`，140 ms `OutBack`（默认 overshoot 1.70158）。颜色：`old_color = _row_marker_color(old_row)`、`new_color = _row_marker_color(new_row)`，先设旧色，在第二段开始时（`currentAnimationChanged` 且 index==1）切到新色，结束保持新色。
+- `_pulse_row_indicator()`：不改变标记几何；按 `_row_marker_color(current_index)` 设标记色后启动 `IndicatorRipple`：进度 0→1，520 ms `OutCubic`；`paintEvent`：`if progress <= 0.004: return`；`grow = 6.0 + 34.0 * progress`；`alpha = int(150 * (1 − progress)^1.5)`；`QPen(colour, 2.6)` 无刷；`drawEllipse(centre, grow, grow * 1.15)`。
+- `_on_cell_double_clicked`（非编辑格且非只读）：`previous is not None and previous != index` → `_slide_row_indicator(previous, index)` + `_later(470, apply_current)`；否则 `_pulse_row_indicator()` + `_later(220, apply_current)`。
+
+### 改动（`ui/main_view.rs`）
+
+- 新增结构 `RowIndicatorSlide { from_row, to_row, from_color, to_color, t0 }`、`RowIndicatorRipple { row, color, t0 }` 及 `MainView.row_indicator_slide` / `row_indicator_ripple` 字段；常量 `SLIDE_SQUEEZE_MS=120`、`SLIDE_TRAVEL_MS=170`、`SLIDE_GROW_MS=140`、`SLIDE_TOTAL_MS=430`、`RIPPLE_MS=520`。
+- 缓动/涟漪纯函数：`ease_in_cubic`（t³）、`ease_in_out_cubic`、`ease_out_cubic`、`ease_out_back`（overshoot 1.70158）、`ripple_radius(p)=6+34p`、`ripple_alpha(p)=int(150·(1−p)^1.5)`（`p ≤ 0.004` → 0）、`animate_now_ms(t0)`。
+- `handle_cell_double_click`：非编辑格且非只读时，在安排延迟应用之前按 Python 规则启动动画——`visible_source_letters()` 取当前选中表可见来源列字母，算 `row_marker_color`：跨行（`select_prev` 为 Some(p) 且 p ≠ row_idx）→ `RowIndicatorSlide { from_row: p, to_row: row_idx, from_color: 旧行标记色, to_color: 新行标记色 }` 并清空 ripple；同行或无 `select_prev` → `RowIndicatorRipple { row: row_idx, color: 新行标记色 }` 并清空 slide。
+- `visible_source_letters()`：按 `workbook.display_columns`（键 `"sheet!letter"` 或首表裸键）取当前选中行表的列字母（大写、按 `sheet_visible_columns` 过滤）；`paint_workbook` 的 `marker_letters` 改用它（此前直接用 `cols` 的字母）。
+- `paint_workbook`：滑动动画进行时选中行不再画静态 gutter 竖条（由动画标记代替）；行循环之后在 gutter 带（裁剪到 workbook 卡片 `rect.left()+1 .. rows_rect`）绘制：滑动标记（x = rows_rect.left()+13，宽 4，圆角 2，高度/位置按三段曲线：旧行中心 y 14→2、线高 2 从旧行移到新行、新行中心 y 2→14（OutBack 过冲钳制下限 2），第二段起用 `to_color`）；涟漪（`egui::Shape::ellipse_stroke(center, vec2(grow, grow*1.15), Stroke::new(2.6, color with alpha))`）；两者到期（≥430 / ≥520 ms）自动清除，进行中 `request_repaint_after(16 ms)`。
+- **3 个新测试**（`dblclick_tests`）：`row_marker_easing_and_ripple_curves_match_the_qt_animation`（InCubic 0.5→0.125；InOutCubic 0.25→0.0625、0.5→0.5、0.75→0.9375；OutCubic 0.5→0.875；OutBack 0→0、1→1、0.5→(1.0,1.1) 过冲；ripple_radius 6→40；ripple_alpha 0/0.004→0、0.5→53、1→0；三段时长相加 430）；`double_click_moved_row_slides_the_marker_and_same_row_ripples_it`（demo：`SelectCondition(3)` 后双击 → `row_indicator_slide` from 0 to 3、两色均为蓝 `#245FD8`、ripple 空、pending_apply 仍在；同行再双击 → slide 空、ripple row 3 蓝色）；`slide_colours_come_from_row_marker_color_including_anomalies`（列 I 映射 offset −1000 → 未编辑 I 列格异常 → 从第 2 行滑到第 0 行：两色均红 `#D92D20`）。
+
+### 验证
+
+- `cargo test --workspace --offline` → rc=0、**271 passed**（app bin 81 = 78 + 3 `dblclick_tests`；其余同前；BAD=0）。
+
+### 已知差异与限制（P5c 第五十四段）
+
+1. 动画几何沿用 Rust gutter 竖条（4 px 宽 × 14 px 高、x = rows_rect.left()+13、圆角 2），不是 Qt 的 12×16 `_indicator_rect`；颜色切换沿用 Python 的“第二段开始时切新色”；OutBack 过冲只体现在高度（最小 2 px）。
+2. 动画按墙钟毫秒（`Instant::now()`）驱动并 `request_repaint_after(16 ms)`；测试用 `demo_view` 检查动画状态/颜色/缓动纯函数，未对动画中间帧做像素断言（时序相关），也未在真实桌面观察 60 fps 效果。
+3. `egui::Shape::ellipse_stroke` 的椭圆半径按 `vec2(grow, grow*1.15)` 传入（egui 半径语义）；颜色 alpha 用 `int(150·(1−p)^1.5)`（截断，同 Python `int`）。裁剪区为 workbook 卡片内（Python `IndicatorRipple` 铺在 gutter 父控件上），向左最多扩到卡片左缘 +1 px，涟漪左半可能被卡片边界裁掉（Python gutter 宽度限制类似）。
+4. `visible_source_letters` 按当前选中行表的列取字母；跨表行（其它 sheet）仍用这些字母找 `(sheet, source_row, letter)`（与第五十三段相同的近似）。
+5. `_indicator_prev_row` 的近似（`select_prev` 仅由 `Action::SelectCondition` 更新）同第五十二段；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+
