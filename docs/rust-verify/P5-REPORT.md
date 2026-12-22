@@ -3751,3 +3751,45 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. **其它日志候选仍未对齐**（如「配置已变更：守护进程已按新配置重启。」「自动连接失败；工作线程会按退避时间继续重试…」「自动识别设定精度为 N 位小数。」「只读安全模式：未执行零点校验。」「正在按新配置自动重连。」以及设备单位切换、内存诊断等系列）；诊断对话框结构性缺口、设置串口表可编辑差异、数值栏格式等既有差异沿用第九十三–九十九段。
 7. 仅离屏 wgpu/kittest 与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
 
+
+---
+
+## P5c（第一百零一段）：自动识别设定精度——`on_snapshots` 采纳 snapshot.decimals（更新内存配置/直连引擎四舍五入 + INFO 日志）
+
+### 背景与基准（Python `main_window.py` `on_snapshots` 约 3554–3570）
+
+- `if not _accept_worker_signals or not self.connected: return`；`self._last_snapshots = {s.device_id: s for s in snapshots}`；`_feed_dwell_samples()`；然后 `for device in self._devices`（启用的设备）：`snap = self._last_snapshots.get(device.id)`；`if snap is not None and snap.decimals != device.decimals:`
+  - `device.decimals = snap.decimals`；`precision_changed = True`；
+  - `self._append_log("INFO", f"{device.label}: 自动识别设定精度为 {device.decimals} 位小数。")`。
+- Python 的 `snapshot.decimals` 由 worker/engine 在每帧回包上用 `infer_setpoint_decimals` 从设定值回显推断；主窗口把它采纳回设备对象（内存 cfg），设定值显示、手动输入舍入、条件应用都随之用新精度。
+- **Rust 改动前**：`engine.rs` 每帧已算出 `snapshot.decimals = infer_setpoint_decimals(…)`（`infer_setpoint_decimals` 已移植），但 `UiState::update_card_tracking`/`tick`/`poll_now` 从不比较 `snapshot.decimals` 与 `cfg.devices[].decimals`：`UiState::cfg` 保持配置值、**不记「自动识别设定精度为 N 位小数。」**；直连引擎 `EngineHandle::direct` 里的 `Engine::cfg` 也是独立拷贝，手动/条件舍入仍用旧精度。结果：界面/舍入精度与真机回显不一致时不会自动纠正。
+
+### 改动（`rust/crates/alicat-app/src/ui/state.rs`）
+
+- `EngineHandle` 新方法 `pub fn adopt_decimals(&mut self, device_id: &str, decimals: i64)`：仅对 `direct` 引擎，在其 `Engine::cfg.devices` 中按 id 找到设备并更新 `decimals`（`daemon` 句柄不动——daemon 拥有服务端自己的配置，与 Python daemon worker 的配置边界一致）。
+- `UiState::update_card_tracking(now)`：在 `self.feed_dwell_samples();` 之后、构造 `devices` 克隆之前，按 Python `on_snapshots` 采纳精度：
+  - 遍历 `self.cfg.devices`（仅 `d.enabled`），找 `self.snapshots` 中同 `device_id` 的快照；若存在且 `snap.decimals != d.decimals` 收入 `(idx, device_id, label, decimals)` 列表；
+  - 对每个变化：`self.cfg.devices[idx].decimals = decimals`；`if let Some(engine) = self.engine.as_mut() { engine.adopt_decimals(&device_id, decimals); }`；`self.push_log("INFO", format!("{label}: 自动识别设定精度为 {decimals} 位小数。"))`。
+  - `update_card_tracking` 本身在 `!self.connected` 时早退（与 Python `if not self.connected: return` 一致），`tick` 仅连接且轮询到期时调用、`poll_now` 强制调用。
+
+### 验证
+
+- 新测 `snapshot_tests::auto_detected_setpoint_precision_updates_cfg_engine_and_logs_like_python_on_snapshots`：
+  1. `UiState::demo_from_config(demo_config(), …, false, true)` 已连接；`poll_now()` 后取设备 0 快照的 `detected = snap.decimals`（demo 模拟器回包推断值）；
+  2. 把 `state.cfg.devices[0].decimals` 与直连引擎侧（`state.engine.as_mut().unwrap().adopt_decimals(&dev0, wrong)`）都设为错误精度 `wrong = detected + 1`；
+  3. 记录日志条数后 `poll_now()`：新日志含 `INFO "{label}: 自动识别设定精度为 {detected} 位小数。"`（精确比较）；`state.cfg.devices[0].decimals == detected`；
+  4. 直连引擎侧也跟随：`state.engine.as_mut().unwrap().manual_setpoint(&dev0, 1.23456)` 返回 `ok`（demo 内存模拟器，不触真实硬件/串口），回复文本含 `手动设定 1.23` 或 `手动设定 1.24`（按检测到的 `detected` 位四舍五入），且不含按旧精度 `wrong` 格式化的 `手动设定 1.234`/`1.2`；
+  5. 再次 `poll_now()`：无重复「自动识别设定精度」日志；整段日志中该条恰好出现 1 次（精度已相等，后续轮询跳过）。
+- 运行：新测单跑 **1 passed**（0.62 s）；全量 `cargo test --workspace --offline` → rc=0、**327 passed**（app bin 129 = 128 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 404.93 s）。
+- **docs 快照同步**：`docs/rust-verify/ui` 127 张既有快照重写（离屏 wgpu 字节每次运行非完全确定，同往轮）；无新增/删除正式快照（demo 模拟器回包精度与配置一致，不产生新的演示日志行）。
+
+### 已知差异与限制（P5c 第一百零一段）
+
+1. **仅直连引擎内部同步精度**：`EngineHandle::adopt_decimals` 只更新 `direct` 引擎的 `cfg.devices[].decimals`；`daemon` 模式下 `DaemonEngine` 的服务端引擎配置在 daemon 进程内，UI 不能改其内存配置（`snapshot_list` 中的 `decimals` 会被 UI 采纳并记日志，但 daemon 进程内手动/条件舍入仍按 daemon 启动时配置的精度，直到重启/重载）。Python daemon 模式的服务端同样拥有独立配置，但未逐场景探针其是否另有精度同步协议。
+2. **精度不回写配置文件**：与 Python `device.decimals = snap.decimals` 只改内存对象一致，Rust 只改 `UiState::cfg` 内存副本，不 `save_config`；重启后按配置文件的 `decimals` 开始，再次连上真机后由首次轮询重新采纳并记日志（若回显精度与配置不同）。未验证 Python 是否会把检测精度持久化到 `config.json`（源码该处无保存调用）。
+3. **触发时机**：采纳在 `update_card_tracking` 内（`tick` 每 200 ms 轮询到期且已连接、或 `poll_now` 强制轮询后）；Python 在 `on_snapshots` 每次快照信号时。离线快照（`snap.online == false`）在 Rust 仍参与比较（与 Python `snap is not None` 一致——Python 同样不看 `online`；离线快照通常保留旧 `decimals`）。仅遍历启用的设备（Python `self._devices` 为启用设备列表）。
+4. **测试用 `manual_setpoint` 的文本断言较宽松**（`detected` 具体值取决于 demo 模拟器回包，可能是 2 或 3 位；测试断言 `1.23` 或 `1.24` 二者之一且不含旧精度格式），并依赖 demo 模拟器接受一次内存手动设定（不写真实串口）；未在真实仪表上验证精度自动识别（属于仪表级验收范围）。
+5. **`precision_changed` 的其它副作用**：Python 置位后用于刷新卡片/状态控件；Rust 卡片每帧从 `cfg` 读取 `device.decimals`，配置一改即生效（未逐控件核对 Python 的 `precision_changed` 是否还触发其它刷新）。
+6. **其它日志候选仍未对齐**（「配置已变更：守护进程已按新配置重启。」「自动连接失败；工作线程会按退避时间继续重试，详见后续日志。」「只读安全模式：未执行零点校验。」（UI 侧；Rust 引擎侧 `tare_device` 返回「{label}: 只读安全模式，未执行零点校验。」为引擎内在文案，UI 诊断对话框尚无「零点校验」按钮——属诊断对话框结构性缺口）「已重置曲线与日志缓冲。」（Rust 无内存诊断/重置缓冲面板）以及设备单位切换、内存诊断等系列）；诊断对话框结构性缺口、设置串口表可编辑差异、数值栏格式等既有差异沿用第九十三–一百段。
+7. 仅离屏 wgpu/kittest 与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
+

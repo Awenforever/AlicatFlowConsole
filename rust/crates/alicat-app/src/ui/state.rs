@@ -118,6 +118,14 @@ impl EngineHandle {
         if let Some(d) = self.daemon.as_mut() { let _ = d.poll_all(); }
         else if let Some(e) = self.direct.as_mut() { e.poll_all(); }
     }
+    /// Adopt the setpoint precision inferred from the device's setpoint echo into the direct engine's copy of the
+    /// configuration, so its manual/condition rounding uses the detected decimals (main_window.on_snapshots mutates
+    /// `device.decimals` on the shared device objects; the daemon owns its own server-side configuration).
+    pub fn adopt_decimals(&mut self, device_id: &str, decimals: i64) {
+        if let Some(e) = self.direct.as_mut() {
+            if let Some(d) = e.cfg.devices.iter_mut().find(|d| d.id == device_id) { d.decimals = decimals; }
+        }
+    }
     pub fn snapshot_list(&mut self) -> Vec<DeviceSnapshot> {
         if let Some(d) = self.daemon.as_mut() { return d.snapshot_list().unwrap_or_else(|_| d.snapshots().values().cloned().collect()); }
         if let Some(e) = self.direct.as_mut() { return e.snapshot_list(); }
@@ -1147,6 +1155,21 @@ impl UiState {
             return;
         }
         self.feed_dwell_samples();
+        // main_window.on_snapshots: for every enabled device whose snapshot reports a different setpoint precision
+        // than the configured one, adopt the detected decimals (log once per change) — the experiment display,
+        // manual rounding and (direct engine) the worker-side rounding all follow the detected precision.
+        let precision_changes: Vec<(usize, String, String, i64)> = self.cfg.devices.iter().enumerate()
+            .filter(|(_, d)| d.enabled)
+            .filter_map(|(idx, d)| {
+                let snap = self.snapshots.iter().find(|s| s.device_id == d.id)?;
+                if snap.decimals != d.decimals { Some((idx, d.id.clone(), d.label.clone(), snap.decimals)) } else { None }
+            })
+            .collect();
+        for (idx, device_id, label, decimals) in precision_changes {
+            if let Some(d) = self.cfg.devices.get_mut(idx) { d.decimals = decimals; }
+            if let Some(engine) = self.engine.as_mut() { engine.adopt_decimals(&device_id, decimals); }
+            self.push_log("INFO", format!("{label}: 自动识别设定精度为 {decimals} 位小数。"));
+        }
         let devices = self.cfg.devices.clone();
         for device in &devices {
             let snap = self.snapshots.iter().find(|s| s.device_id == device.id).cloned();

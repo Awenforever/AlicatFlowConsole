@@ -10000,3 +10000,39 @@ fn workbook_load_logs_timing_reset_warnings_and_abnormal_cell_counts_like_python
     assert!(st2.logs.iter().any(|e| e.text == "已加载 3 条工况，2 个 sheet。"), "the load summary is still logged");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn auto_detected_setpoint_precision_updates_cfg_engine_and_logs_like_python_on_snapshots() {
+    // main_window.on_snapshots: for device in self._devices: snap = _last_snapshots.get(device.id); if snap is not
+    // None and snap.decimals != device.decimals: device.decimals = snap.decimals; precision_changed = True;
+    // _append_log("INFO", f"{device.label}: 自动识别设定精度为 {device.decimals} 位小数。"). Rust inferred
+    // snapshot.decimals from the setpoint echo in the engine but never adopted it into UiState::cfg or the direct
+    // engine's config, so manual rounding kept the old precision and no log appeared.
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    assert!(state.connected);
+    let dev0 = state.cfg.devices[0].id.clone();
+    let label0 = state.cfg.devices[0].label.clone();
+    state.poll_now();
+    let detected = state.snapshots.iter().find(|s| s.device_id == dev0).expect("device 0 snapshot").decimals;
+    // pretend the configured precision is wrong on both sides (UiState::cfg and the direct engine's copy)
+    let wrong = detected + 1;
+    state.cfg.devices[0].decimals = wrong;
+    state.engine.as_mut().unwrap().adopt_decimals(&dev0, wrong);
+    let n = state.logs.len();
+    state.poll_now();
+    let new_logs: Vec<(String, String)> = state.logs.iter().skip(n).map(|e| (e.level.clone(), e.text.clone())).collect();
+    let expect = format!("{label0}: 自动识别设定精度为 {detected} 位小数。");
+    assert!(new_logs.iter().any(|(lvl, t)| lvl == "INFO" && *t == expect), "auto precision log: {new_logs:?}");
+    assert_eq!(state.cfg.devices[0].decimals, detected, "UiState::cfg adopts the snapshot decimals");
+    // the direct engine's copy follows too: a manual setpoint is rounded to the detected decimals in its reply
+    let (ok, msg) = state.engine.as_mut().unwrap().manual_setpoint(&dev0, 1.23456);
+    assert!(ok, "demo simulator accepts a manual setpoint: {msg}");
+    assert!(msg.contains("手动设定 1.23") || msg.contains("手动设定 1.24"), "engine rounds with the adopted {detected} decimals: {msg}");
+    assert!(!msg.contains(&format!("手动设定 {:.*}", wrong as usize, 1.23456)), "engine does not keep the stale precision: {msg}");
+    // no repeat log while the precision stays equal (second poll; even beyond the 3 s dedup window it would skip)
+    let n2 = state.logs.len();
+    state.poll_now();
+    assert!(!state.logs.iter().skip(n2).any(|e| e.text.contains("自动识别设定精度")), "no repeated precision log: {:?}", state.logs.iter().skip(n2).map(|e| e.text.clone()).collect::<Vec<_>>());
+    assert_eq!(state.logs.iter().filter(|e| e.text == expect).count(), 1, "the precision log appears exactly once");
+}
