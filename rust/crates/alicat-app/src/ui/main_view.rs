@@ -1398,8 +1398,10 @@ impl MainView {
                 }
             }
             Err(e) => {
-                self.state.push_log("ERROR", e.clone());
-                self.show_toast(e, "error", 4200);
+                // main_window: _append_log("ERROR", f"应用扫描结果失败：{exc}") + show_toast(same, "error", 4200)
+                let msg = format!("应用扫描结果失败：{e}");
+                self.state.push_log("ERROR", msg.clone());
+                self.show_toast(msg, "error", 4200);
             }
         }
     }
@@ -2279,6 +2281,8 @@ impl MainView {
                 };
                 if self.dialog == Dialog::Scan {
                     self.scan.poll();
+                    // main_window.on_scan_finished: the finished scan appends its completion line to the log
+                    if let Some(msg) = self.scan.take_log() { self.state.push_log("INFO", msg); }
                     if let Some(outcome) = crate::ui::scan_dialog::paint(ui, dr, &self.state, &mut self.scan) {
                         self.apply_scan_outcome(outcome);
                     }

@@ -3607,3 +3607,51 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. **范围/步长来源**：按 Python `compact_device_dialog` 硬编码于调用点（`(0.0, 1e9, 1.0, 3)` 等），未从配置文件读取；若 Python 侧以后改范围/小数位/步长需同步。
 7. **覆盖范围**：只接入了设备对话框的 5 个 `QDoubleSpinBox`；`SettingsDialog` 其它标签页的隐藏微调框在 Rust 设置对话框里本来就是只读 `kv` 展示（无输入框），未接 spin 菜单；其它对话框/安装器向导的数值控件（egui 自绘）未逐一探查是否有 Qt spinbox 对应物。
 8. 其它既有差异沿用第九十三–九十六段（设置对话框串口表 Rust 可编辑 vs Python 只读无菜单；诊断只读 `QPlainTextEdit` 面板菜单/选择未做；富文本/选区带宽度等）。仅离屏 wgpu + kittest（900×640 dialog_only）与 PySide6 offscreen 探针；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
+
+---
+
+## P5c（第九十八段）：三条日志文案对齐 Python（扫描完成 `on_scan_finished`、演示模式开启 `set_demo_mode(True)`、应用扫描结果失败包装）
+
+### 背景与调研
+
+- 本轮先核对「诊断对话框只读 `QPlainTextEdit` 面板」的可行性：Python `compact_diagnostics.py` 的 `DiagnosticDialog`（`resize(1180,720)`、标题「诊断」）是带 `QTabWidget` 的完整页面——标签「问题 / 设备 / 串口 / 通信原帧 / 配置」，其中「通信原帧」(`log_text = _pane()`) 与「配置」(`config_text = _pane()`) 是 `QPlainTextEdit(); setReadOnly(True)`（`_pane(size=11)`）；另有 `link_panel = _pane(10)`（串口自检输出，默认隐藏，`maxHeight 190`）、`summary` 标签、问题卡片（`issueRow`）、底部按钮组（复制报告 / 导出诊断报告 / 打开日志目录 / 重新诊断 / 串口自检 …）。而 Rust `dialogs.rs::paint_diagnostics` 目前只画「诊断结果 · 共 N 项」+ 严重度计数 pills + 问题卡片（标题/详情/`fix_hint`「改用」按钮）+ 底部按钮，**没有标签页、没有设备表/串口页、没有通信原帧/配置文本窗格、没有自检输出窗格**——即它是一个简化的发现项卡片视图，而非 `DiagnosticDialog` 的完整移植。补齐只读 `QPlainTextEdit` 菜单/选择的前提是先移植整套标签页与文本窗格（含数据来源、复制/导出、滚动保持等），超出单段范围；本段只登记为结构性缺口（见限制），不假装已做。
+- 同轮对 Python 日志文案做了启发式清点：从 `alicat_console` 下 `_append_log` / `_log` 调用中提取含中文的字符串字面量 139 条（去重），在 Rust 源码里搜索对应中文片段，57 条未直接命中（多数因 `{插值}` 截断、措辞略异或已改写）。人工抽查出三条**明确缺失/措辞不一致**且范围可控的日志，本段对齐：
+
+| 触发 | Python（`main_window.py`） | Rust 改动前 |
+|---|---|---|
+| 扫描完成 | `on_scan_finished(found)`：空 → `_append_log("INFO", "扫描完成：未发现设备。")`；非空 → `_append_log("INFO", f"扫描完成：发现 {len(found)} 台设备（" + " · ".join(lines[:8]) + "）")`，`lines = [f"{port} {unit_id}" for item in found]`；取消不记 | Rust 只在扫描对话框状态行写 `扫描完成：{} 个串口，发现 {} 台 Alicat`（仍保留在对话框里），**主窗口日志无任何扫描完成条目** |
+| 开启演示模式 | `set_demo_mode(True)`：`if read_only: set_read_only_mode(False)`（日志「只读安全模式已关闭…」）之后、重建前 `_append_log("INFO", "演示模式已开启。")` | `UiState::toggle_demo` 开启分支只调用 `set_read_only(false)` → `start_simulator()` → `connect()`，**没有「演示模式已开启。」** |
+| 应用扫描结果失败 | `_append_log("ERROR", f"应用扫描结果失败：{exc}")` + `show_toast(f"应用扫描结果失败：{exc}", "error", 4200)` | `apply_scan_selection` 的 `Err(e)`：`push_log("ERROR", e.clone())` + `show_toast(e, "error", 4200)`，**缺「应用扫描结果失败：」前缀** |
+
+### 改动
+
+- **`rust/crates/alicat-app/src/ui/scan_dialog.rs`**
+  - `ScanState` 新增 `pub pending_log: Option<String>`（Default 初始化 `None`；注释：扫描完成时产生的 `on_scan_finished` 日志行，由主视图 `take_log()` 取走一次；运行中/取消/已取走时为 `None`）。
+  - `finish(result)`：在算完 `progress` 后按 Python 规则生成 `pending_log`——`cancelled`（`issues` 含「取消」）→ `None`；`result.devices.is_empty()` → `Some("扫描完成：未发现设备。")`；否则 `Some(format!("扫描完成：发现 {} 台设备（{}）", result.devices.len(), result.devices.iter().take(8).map(|d| format!("{} {}", d.port, d.unit_id)).collect::<Vec<_>>().join(" · ")))`（`·` = U+00B7 中点，与 Python 相同；即使有打不开的串口 `issues`，空设备仍记「未发现设备」。）
+  - 新方法 `pub fn take_log(&mut self) -> Option<String> { self.pending_log.take() }`。
+  - 扫描对话框自身的 `progress` 状态行（「扫描完成：1 个串口，发现 4 台 Alicat」等）保持不变。
+- **`rust/crates/alicat-app/src/ui/main_view.rs`**
+  - `paint()` 的 `Dialog::Scan` 分支：`self.scan.poll();` 之后、调用 `scan_dialog::paint` 之前：`if let Some(msg) = self.scan.take_log() { self.state.push_log("INFO", msg); }`——每帧取一次，只进日志一次；日志面板（若可见）同帧随后的绘制即包含该行。
+  - `apply_scan_selection` 的 `Err(e)` 分支：`let msg = format!("应用扫描结果失败：{e}"); self.state.push_log("ERROR", msg.clone()); self.show_toast(msg, "error", 4200);`（日志与 toast 同一文本，toast tone error、4200 ms 不变）。
+- **`rust/crates/alicat-app/src/ui/state.rs`**
+  - `toggle_demo()` 开启分支：`if self.read_only { self.set_read_only(false); }` 之后、`self.demo = true; self.start_simulator();` 之前插入 `self.push_log("INFO", "演示模式已开启。".into());`（顺序对齐 Python：只读关闭日志 → 演示模式已开启。 → 模拟器启动日志 → 连接日志）。退出分支文案未动（已是「已退出演示模式：演示设备与连接已清理。」）。
+
+### 验证
+
+- 新测 `snapshot_tests::scan_finish_demo_enable_and_scan_apply_error_logs_match_python_wording`：
+  1. **演示扫描**：`MainView::dialog_only(UiState::demo_from_config(...), Dialog::Scan)` → `open_scan_dialog()`（4 台 DEMO）→ `scan.pending_log.is_some()`；用离屏 wgpu 1120×620 Harness 绘制：日志出现恰 1 条 `INFO`「`扫描完成：发现 4 台设备（DEMO A · DEMO B · DEMO C · DEMO D）`」（按 `rows` 的 `port unit_id` 拼出期望串比较），`scan.pending_log == None`；再步进两帧条数仍 1（不重复）。另先用 `render_sized(view, "dbg_scan_finish_log.png", …)` 渲染确认可正常绘制（该图仅留在 target 调试名，不入 docs）。注：测试初版在持有 `RENDER_LOCK` 的情况下调用会再次加锁的 `render_sized` 造成自锁挂起（进程 CPU 0）——已改为只在自建 Harness 段前取锁、其余交给 `render_sized` 自身加锁。
+  2. **空结果**：`ScanState::start_stub` 返回 `devices: vec![], issues: vec!["COM2: 拒绝访问"]` → poll 至结束 → `take_log() == Some("扫描完成：未发现设备。")`，再取为 `None`（只取一次）。
+  3. **取消**：stub 返回 `issues: vec!["扫描已取消。"]` → `progress == "扫描已取消。"`、`take_log() == None`（取消不记日志）。
+  4. **超过 8 台**：stub 返回 10 台 `COM1 A … COM10 J` → 日志为「`扫描完成：发现 10 台设备（COM1 A · COM2 B · COM3 C · COM4 D · COM5 E · COM6 F · COM7 G · COM8 H）`」（计数 10、只列前 8、` · ` 连接）。
+  5. **演示开启日志顺序**：`UiState::new(demo_config(), …, demo=false, read_only=true)` → `toggle_demo()`：`demo && connected && !read_only` 为真；日志中 `只读安全模式已关闭…` 位置 < `演示模式已开启。`（`INFO`）位置 < `模拟器已启动…` 位置；再 `toggle_demo()` 退出仍记「已退出演示模式：演示设备与连接已清理。」。
+  6. **应用扫描失败**：非演示 `UiState::new(..., demo=false, read_only=false)`，`config_path_override = Some(<临时目录>/blocker/config.json)`（`blocker` 是普通文件，令保存失败）→ `MainView::apply_scan_selection(&[DiscoveredDevice{port:"COM9", unit_id:"A", …}])` → 最近一条 `ERROR` 日志以「`应用扫描结果失败：`」开头且含「保存配置失败」；`toast.tone == "error"`、`toast.text == 日志文本`（同一前缀文本）、`toast.hold_ms == 4200`；清理临时目录。
+- 运行：新测单跑 **1 passed**（5.36 s）；全量 `cargo test --workspace --offline` → rc=0、**324 passed**（app bin 126 = 125 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 342.59 s）。既有 `scan_dialog_demo_table_snapshot_and_apply`、`scan_dialog_worker_poll_and_cancel` 等全过（扫描对话框状态行文案未变）。
+- **docs 快照同步**：`docs/rust-verify/ui` 123 张既有快照重写（离屏 wgpu 字节每次运行非完全确定，同往轮；新增的「演示模式已开启。」日志使含日志面板的界面截图随之更新）；无新增/删除正式快照。
+
+### 已知差异与限制（P5c 第九十八段）
+
+1. **扫描完成日志的数据口径**：Rust 的 `result.devices` 在 `finish` 里已与 `known_devices`（当前活动会话设备）合并（`merge_known`，让在线仪表显示为已连接并保留）；Python `on_scan_finished(found)` 的 `found` 是本次扫描发现的列表（含演示 4 台）；因此当有已连接设备被合并时，Rust 日志的计数/条目可能比 Python 多出会话设备（未逐场景探针 Python 的 `found` 是否含 connected 项）。演示扫描 4 台与探针一致；真实多设备场景未验证。
+2. **取消与关闭**：取消（`issues` 含「取消」）不记日志（对齐「取消不触发 on_scan_finished」的推断，未逐键探针 Python 对话框 reject 路径）；若扫描完成但对话框在下一帧绘制前被外部关闭，`pending_log` 不会被取走（无日志）——正常 UI 路径关闭即取消。
+3. **诊断对话框结构性缺口（未做）**：Rust 诊断对话框是简化发现项卡片视图；Python `compact_diagnostics.DiagnosticDialog` 的 5 个标签页（问题/设备/串口/通信原帧/配置）、两个只读 `QPlainTextEdit` 窗格（`log_text` 通信原帧、`config_text` 配置）与 `link_panel`（串口自检输出）及其右键菜单（`QPlainTextEdit` 标准只读菜单：Copy/Select All/…）、文本选择、滚动保持（`_set_text_keeping_scroll`）、复制/导出报告/打开日志目录/重新诊断/串口自检按钮均未移植。要做「诊断只读面板菜单与选择」需先整体移植该对话框（建议另开多段任务）。
+4. **日志文案只对齐本段三条**：启发式清点 139 条中文日志字面量（57 条未直接命中，含插值/改写误报），人工抽查仍有其它疑似未对齐/缺失项（例如「配置已变更：守护进程已按新配置重启。」「实验计时已随工作簿切换清零。」「有 N 条工况存在列/量程错误…」「稳态摘要写入失败…」「自动连接失败；工作线程会按退避时间继续重试…」「自动识别设定精度为 N 位小数。」「只读安全模式：未执行零点校验。」「正在按新配置自动重连。」等），部分可能已用不同措辞存在于其它模块，未逐条核对；完整逐条对照仍是后续工作。
+5. **其它既有差异**沿用第九十三–九十七段（设置对话框串口表 Rust 可编辑 vs Python 只读无菜单；Rust 数值栏无千分位/后缀 " mm"、超范围键入不自动夹取、Step 不写 Undoer；菜单快捷键只显示不执行等）。仅离屏 wgpu + kittest 与 PySide6 offscreen；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。

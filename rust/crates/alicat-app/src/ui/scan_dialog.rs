@@ -47,13 +47,16 @@ pub struct ScanState {
     /// connected meters show as connected and are kept while their ports are skipped.
     pub known_devices: Vec<DiscoveredDevice>,
     pub connected_ports: std::collections::BTreeSet<String>,
+    /// main_window.on_scan_finished log line produced by the finished scan (taken once by the main view;
+    /// None while running, after a cancel, or once consumed).
+    pub pending_log: Option<String>,
     shared: Option<Arc<Mutex<Shared>>>,
     cancel: Option<Arc<AtomicBool>>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 impl Default for ScanState {
     fn default() -> Self {
-        Self { running: false, progress: "准备扫描…".into(), result: None, rows: Vec::new(), selected: Vec::new(), error: None, scroll: 0.0, started: false, pulse_started: Instant::now(), known_devices: Vec::new(), connected_ports: std::collections::BTreeSet::new(), shared: None, cancel: None, handle: None }
+        Self { running: false, progress: "准备扫描…".into(), result: None, rows: Vec::new(), selected: Vec::new(), error: None, scroll: 0.0, started: false, pulse_started: Instant::now(), known_devices: Vec::new(), connected_ports: std::collections::BTreeSet::new(), pending_log: None, shared: None, cancel: None, handle: None }
     }
 }
 
@@ -139,6 +142,12 @@ impl ScanState {
             else { format!("扫描完成：{} 个串口，发现 {} 台 Alicat", result.ports.len(), result.devices.len()) };
         let summary = if !cancelled && !result.issues.is_empty() { format!("{base}；{} 个串口无法打开", result.issues.len()) } else { base };
         self.progress = summary;
+        // main_window.on_scan_finished (INFO): empty → 扫描完成：未发现设备。; otherwise
+        // 扫描完成：发现 N 台设备（<port> <unit_id> · …） with at most 8 entries; a cancelled scan logs nothing.
+        self.pending_log = if cancelled { None } else if result.devices.is_empty() { Some("扫描完成：未发现设备。".to_string()) } else {
+            let lines: Vec<String> = result.devices.iter().take(8).map(|d| format!("{} {}", d.port, d.unit_id)).collect();
+            Some(format!("扫描完成：发现 {} 台设备（{}）", result.devices.len(), lines.join(" · ")))
+        };
         self.rows = result.devices.clone();
         self.selected = self.rows.iter().map(|d| d.selected).collect();
         self.result = Some(result);
@@ -155,6 +164,9 @@ impl ScanState {
         self.handle = None; self.shared = None; self.cancel = None;
         self.running = false;
     }
+
+    /// Take the completion log line of a finished scan (main view pushes it into the log panel once).
+    pub fn take_log(&mut self) -> Option<String> { self.pending_log.take() }
 
     pub fn toggle_row(&mut self, i: usize) {
         if let Some(s) = self.selected.get_mut(i) { *s = !*s; }

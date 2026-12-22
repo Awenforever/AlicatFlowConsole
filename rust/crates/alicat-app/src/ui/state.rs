@@ -559,6 +559,8 @@ impl UiState {
             // Demo and read-only are opposite promises (Python set_demo_mode: "Turning demo on
             // leaves read-only first") — the switch logs 只读安全模式已关闭 before the simulator starts.
             if self.read_only { self.set_read_only(false); }
+            // main_window.set_demo_mode(True) logs 演示模式已开启。 after clearing read-only and before the rebuild
+            self.push_log("INFO", "演示模式已开启。".into());
             self.demo = true;
             self.start_simulator();
             self.connect();

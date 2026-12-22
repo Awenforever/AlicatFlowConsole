@@ -9692,3 +9692,99 @@ fn device_spin_boxes_context_menu_and_step_like_python_double_spinbox() {
     assert!(h1.state().dialog_state.dev_pipe_ctx.menu.is_none(), "clicking 取消 closes the spin menu");
     assert_eq!(h1.state().dialog, crate::ui::Dialog::Device(0), "the closing click was swallowed: the dialog stays open");
 }
+
+
+#[test]
+fn scan_finish_demo_enable_and_scan_apply_error_logs_match_python_wording() {
+    // main_window.on_scan_finished logs the completion line to the main log panel:
+    //   no devices → "扫描完成：未发现设备。"
+    //   found → "扫描完成：发现 {n} 台设备（" + " · ".join(f"{port} {unit_id}" for found[:8]) + "）" (INFO)
+    // main_window.set_demo_mode(True): after clearing read-only (只读安全模式已关闭…) it appends "演示模式已开启。"
+    // before rebuilding/starting the simulator. Applying scanned devices wraps a failure as
+    // "应用扫描结果失败：{exc}" in both the ERROR log and the error toast (4200 ms).
+    use egui_kittest::Harness;
+    use crate::ui::state::LogFilter;
+    use crate::ui::scan_dialog::ScanState;
+    use alicat_core::discovery::{DiscoveredDevice, DiscoveryResult, DiscoveryResult as DR};
+    // (1) demo scan: the completion line is pushed once when the dialog is painted, not duplicated afterwards
+    let cfg = demo_config();
+    let state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
+    let mut view = MainView::dialog_only(state, crate::ui::Dialog::Scan);
+    view.open_scan_dialog();
+    assert_eq!(view.scan.rows.len(), 4);
+    let lines: Vec<String> = view.scan.rows.iter().take(8).map(|d| format!("{} {}", d.port, d.unit_id)).collect();
+    let expected = format!("扫描完成：发现 {} 台设备（{}）", view.scan.rows.len(), lines.join(" · "));
+    assert!(view.scan.pending_log.is_some(), "the finished scan queues its completion line");
+    let _ = render_sized(view, "dbg_scan_finish_log.png", (1120.0, 620.0));
+    // render_sized consumes the view; rebuild the same scenario to inspect the state after one paint
+    let cfg = demo_config();
+    let state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
+    let mut view = MainView::dialog_only(state, crate::ui::Dialog::Scan);
+    view.open_scan_dialog();
+    // wgpu renders are serialized: render_sized locked RENDER_LOCK for its own call above; take it for our harness now
+    let _harness_guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1120.0, 620.0)).with_max_steps(8)
+        .with_step_dt(1.0 / 60.0).with_accessibility_check(false).build_ui_state(|ui, v: &mut MainView| { v.paint(ui); }, view);
+    h.step(); h.step();
+    let hits: Vec<_> = h.state().state.logs.iter().filter(|e| e.text == expected).collect();
+    assert_eq!(hits.len(), 1, "the demo scan completion line is logged once: {:?}", h.state().state.logs.iter().map(|e| e.text.clone()).collect::<Vec<_>>());
+    assert_eq!(hits[0].level, "INFO");
+    assert_eq!(h.state().scan.pending_log, None, "the queued line is consumed by the paint");
+    h.step(); h.step();
+    assert_eq!(h.state().state.logs.iter().filter(|e| e.text == expected).count(), 1, "later frames do not repeat the completion line");
+    assert_eq!(h.state().state.log_count(LogFilter::Info), h.state().state.logs.iter().filter(|e| e.level == "INFO").count());
+    // (2) zero devices → "扫描完成：未发现设备。" (also when some ports could not be opened); taken once
+    let mut scan = ScanState::default();
+    scan.start_stub(|_| DiscoveryResult { devices: vec![], ports: vec![], issues: vec!["COM2: 拒绝访问".into()] });
+    for _ in 0..300 { scan.poll(); if !scan.running { break; } std::thread::sleep(std::time::Duration::from_millis(5)); }
+    assert!(!scan.running);
+    assert_eq!(scan.take_log().as_deref(), Some("扫描完成：未发现设备。"), "empty scan result logs 扫描完成：未发现设备。");
+    assert_eq!(scan.take_log(), None, "the queued log is taken only once");
+    // (3) cancelled scan → no log line
+    let mut scan2 = ScanState::default();
+    scan2.start_stub(|_| DiscoveryResult { devices: vec![], ports: vec![], issues: vec!["扫描已取消。".into()] });
+    for _ in 0..300 { scan2.poll(); if !scan2.running { break; } std::thread::sleep(std::time::Duration::from_millis(5)); }
+    assert_eq!(scan2.progress, "扫描已取消。");
+    assert_eq!(scan2.take_log(), None, "a cancelled scan logs nothing");
+    // (4) more than 8 devices: at most 8 "port unit" entries, count still the full length
+    let devs: Vec<DiscoveredDevice> = (0..10).map(|i| DiscoveredDevice { port: format!("COM{}", i + 1), unit_id: ((b'A' + i as u8) as char).to_string(), ..DiscoveredDevice::default() }).collect();
+    let mut scan3 = ScanState::default();
+    scan3.start_stub(move |_| DiscoveryResult { devices: devs, ports: vec![], issues: vec![] });
+    for _ in 0..300 { scan3.poll(); if !scan3.running { break; } std::thread::sleep(std::time::Duration::from_millis(5)); }
+    let log3 = scan3.take_log().expect("log for 10 devices");
+    let want3 = format!("扫描完成：发现 10 台设备（{}）", (0..8).map(|i| format!("COM{} {}", i + 1, (b'A' + i as u8) as char)).collect::<Vec<_>>().join(" · "));
+    assert_eq!(log3, want3, "lines[:8] joined with  ·  (middle dot)");
+    let _ = DR::default;
+    // (5) enabling demo mode from read-only logs 演示模式已开启。 after 只读安全模式已关闭… and before the simulator starts
+    let mut st = UiState::new(demo_config(), "config.example.json".into(), false, true);
+    assert!(!st.demo && st.read_only && !st.connected);
+    st.toggle_demo();
+    assert!(st.demo && st.connected && !st.read_only);
+    let idx_off = st.logs.iter().rposition(|e| e.text.contains("只读安全模式已关闭")).expect("read-only off logged");
+    let idx_on = st.logs.iter().rposition(|e| e.text == "演示模式已开启。").expect("演示模式已开启。 logged");
+    let idx_sim = st.logs.iter().rposition(|e| e.text.contains("模拟器已启动")).expect("simulator start logged");
+    assert!(idx_off < idx_on && idx_on < idx_sim, "order: read-only off ({idx_off}) → 演示模式已开启。 ({idx_on}) → simulator ({idx_sim})");
+    assert_eq!(st.logs[idx_on].level, "INFO");
+    // exiting demo keeps the existing wording
+    st.toggle_demo();
+    assert!(st.logs.iter().any(|e| e.text == "已退出演示模式：演示设备与连接已清理。"));
+    // (6) applying scan results that fail to persist: ERROR log and toast share the 应用扫描结果失败：… text
+    let tmpdir = std::env::temp_dir().join(format!("alicat-scanerr-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&tmpdir).unwrap();
+    let blocker = tmpdir.join("blocker");
+    std::fs::write(&blocker, b"x").unwrap();
+    let mut st2 = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    st2.config_path_override = Some(blocker.join("config.json"));
+    let mut view2 = MainView::new(st2);
+    let devices = vec![DiscoveredDevice { port: "COM9".into(), unit_id: "A".into(), gas: "CH4".into(), unit: "SCCM".into(), selected: true, ..DiscoveredDevice::default() }];
+    view2.apply_scan_selection(&devices);
+    let err_log = view2.state.logs.iter().rev().find(|e| e.level == "ERROR").expect("apply failure logged as ERROR");
+    assert!(err_log.text.starts_with("应用扫描结果失败："), "ERROR log wording: {}", err_log.text);
+    assert!(err_log.text.contains("保存配置失败"), "the underlying failure text follows the prefix: {}", err_log.text);
+    let toast = view2.toast.clone().expect("error toast shown");
+    assert_eq!(toast.tone, "error");
+    assert_eq!(toast.text, err_log.text, "the toast repeats the same 应用扫描结果失败：… text");
+    assert_eq!(toast.hold_ms, 4200);
+    let _ = std::fs::remove_dir_all(&tmpdir);
+}
