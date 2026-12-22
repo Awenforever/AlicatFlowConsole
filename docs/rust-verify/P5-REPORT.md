@@ -3305,3 +3305,63 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. **撤销历史**：新开手动编辑的首帧 `ts.clear_undoer()` 清空上一会话的 egui `Undoer`（对齐 Qt `setText` 清空 undo/redo 的文档化行为；未单独探针 Qt 的 undoEnabled）；同一会话内菜单动作与键入共用同一撤销栈，约 1 s 稳定期合并规则同前。
 7. **菜单动作不提交**：Cut/Delete 清空缓冲、Paste 填入文本后仍需 `Enter` 或第 (14) 步的提交路径才写入；此时按 `Enter` 提交的是缓冲文本（空白会走既有 `submit_manual_setpoint` 校验阶梯）。取消（第二次 `Esc`）恢复为快照当前值，不写日志、不写引擎。
 8. **其它输入控件仍未接入**：设置/设备设置对话框的 `text_input` 字段、导入对话框路径/文件名框、诊断面板纯文本区等仍没有右键菜单；共享助手已就位可直接复用。仅离屏 wgpu + kittest（1400×860）；真实桌面（高分屏、多显示器边界、真实右键/剪贴板事件、输入法）与仪表未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+
+---
+
+## P5c（第九十三段）：设备设置对话框「显示名称」字段（`DeviceConfigDialog.label_edit`，`QLineEdit`）右键菜单（第六个输入控件接入共享 `EditCtxState`）
+
+### 背景与基准（PySide6 offscreen 实测 `DeviceConfigDialog(cfg, cfg.devices[0], cfg.excel.mappings[0])`）
+
+- `compact_device_dialog.py` `DeviceConfigDialog._field`：`"line"`/默认 → `QLineEdit()`（可带 placeholder）；`"ro"` → `QLineEdit(); setReadOnly(True); setFocusPolicy(Qt.NoFocus)`；`"combo"` → `FlatCombo`（`QComboBox`）；`"spin"` → `QDoubleSpinBox`；`"check"` → `FlatCheckBox`。各卡片规格：`_IDENTITY` = `label_edit`（`"line"`，placeholder `例如 CH4 主流量`）、`unit_id_edit`（`"combo"` letters）、`port_combo`（`"combo"` ports）、`role_combo`（`"combo"` roles）；`_MEASURE` = `gas_combo`（`"combo"` gases）、`unit_combo`（`"ro"` 只读 QLineEdit）、`full_scale` / `max_setpoint` / `pipe_diameter`（`"spin"`）、`gas_check`（`"check"`）；`_SOURCE` = `"formula"`（combo + 两个 spin）+ `blank_combo`（`"combo"`）。**整个 `DeviceConfigDialog` 里唯一的可编辑 `QLineEdit` 是 `label_edit`（「显示名称」）**；`unit_combo` 是只读 `QLineEdit`（NoFocus）；其余在 Qt 是下拉框 / 数字微调框。
+- 离屏探针：`label_edit` = `QLineEdit`、`objectName == ""`、`contextMenuPolicy == DefaultContextMenu`、`enabled True`、`readOnly False`、`isClearButtonEnabled() False`、`placeholderText() == "例如 CH4 主流量"`、`text() == "CH4 主流量 (500 SCCM)"`、`geometry() == QRect(87, 36, 386, 32)`、`maxLength() == 32767`。右键菜单 **160×226**：空剪贴板且无历史 → 仅 `Select All` 启用；`insert("A")` 后剪贴板 `"XYZ"` → `Undo + Paste + Select All`；全文选中 → `Undo / Cut / Copy / Paste / Delete` 启用、**`Select All` 置灰**。
+- 同一探针顺带记录（供后续）：`unit_combo`（只读 `QLineEdit`、`focusPolicy 0`、`enabled True`、`text "SCCM"`、`DefaultContextMenu`）右键菜单 **160×77**，动作只有 `Copy`（无选区 → 禁用）＋分隔线＋`Select All`（启用）——只读 `QLineEdit` 的菜单与可编辑不同。`QDoubleSpinBox` 数字微调框的内嵌行编辑右键行为本段未探针完成（探针在该处停住，未取到结果）。
+- Rust 改动前：`dialogs.rs` `text_input(ui, p, rect, value, id, numeric)` 统一承担设备对话框所有文字/数字栏（显示名称 `dev_id_label`、`dev_id_unit`、`dev_id_port`、`dev_meas_gas`、`dev_meas_unit` 及数值栏），没有右键菜单。
+
+### 改动
+
+**rust/crates/alicat-app/src/ui/dialogs.rs**
+
+- `DialogState` 新字段 `pub dev_label_ctx: EditCtxState`（`Default` 里 `EditCtxState::default()`）。
+- 新助手 `#[allow(clippy::too_many_arguments)] fn text_input_ctx(ui, p, rect, value: &mut String, id: egui::Id, st: &mut EditCtxState, clipboard_has_text: &mut bool, clipboard_override: Option<&str>, others_blocking: bool) -> bool`：与 `text_input` 同样的外框（`widgets::rounded(p, rect, 8, SURFACE, Some(FIELD_LINE))`）与内框（左 +8、上 +4、右 −6、下 −4）；`clipboard_mirror_scan`；`edit_ctx_before_text(ui, st, id, rect, &mut text, clipboard_has_text, clipboard_override, others_blocking)`（命中矩形 = 整个字段 `rect`，368×30；菜单按点击点放 `QMenu`）；`TextEdit::singleline(&mut text).id(id)`（透明 `frame`、`theme::regular(12.5)`、`INK`、`margin symmetric(0, 3)` 与 `text_input` 一致）；`edit_ctx_after_text_input(ui, st, id, rect, &text, fr.pending_cursor, fr.refocus)`；`edit_ctx_paint(ui, st, id, &text, *clipboard_has_text)`；文本变化写回 `*value`；末尾在主键已抬起且本帧不是松开帧时清 `st.swallow_click`；返回 `resp.changed() || changed`。原 `text_input` 保留给数字/未接入栏。
+- `paint` 分发 `Dialog::Device(i) => paint_device(ui, rect, &p, state, dstate, i, clipboard_has_text, clipboard_override)`；`paint_device` 签名增 `clipboard_has_text / clipboard_override`，开头 `let edit_blocked = dstate.dev_label_ctx.blocked();`。
+- `paint_device` 内加 `!edit_blocked` 的交互：标题栏关闭圆点 `header(...) && !edit_blocked`；设备页签 `resp.hovered() && !edit_blocked` 手型、`resp.clicked() && !edit_blocked && !active`（不切到别的设备页）；实验角色字段 `clicked && !edit_blocked`（不轮换角色）；空值策略字段 `!edit_blocked && field(...)`（不轮换策略）；`应用前校验仪表回读` 复选框 `chk.clicked() && !edit_blocked`；底部 `取消` / `应用` / `保存` 三个按钮的返回值均加 `&& !edit_blocked`。（`edit_blocked` 在函数开头捕获一次；助手在两帧吞点击后于本帧中途清 `swallow_click`，而本帧余下控件用的仍是开头捕获的 `true`，下一帧才恢复。）
+- 显示名称栏改调 `text_input_ctx(ui, p, r, &mut draft.label, ui.id().with("dev_id_label"), &mut dstate.dev_label_ctx, clipboard_has_text, clipboard_override, false)`（同一 `egui::Id`，草稿结构不变）。
+- `dev_label_ctx.reset()` 的时机：`paint_device` 发现草稿需要重建（`device_draft.is_none() || device_draft_for != idx`，含切页/首次打开）；其余在 `main_view.rs`。
+
+**rust/crates/alicat-app/src/ui/main_view.rs**
+
+- 重置 `dialog_state.dev_label_ctx`：`DialogResult::Close`、`DialogResult::OpenDevice(i)`（切页签）、`DialogResult::Notify`（关窗）、`DialogResult::SaveDevice` 成功保存后（`dialog = None` 分支）、`DiagnosticFix` `"open_device"` 分支、`Action::OpenDevice(i)`、模态 `Esc` 关窗路径。
+- 模态 `Esc` 守卫改为 `help_edit_ctx.menu.is_none() && dev_label_ctx.menu.is_none()`：任一编辑菜单开着时第一次 `Esc` 只关菜单。
+- 跨面板封锁：`paint_workbook` 的 `table_blocked` 追加 `|| self.dialog_state.dev_label_ctx.blocked()`；`paint_logs` 的 `search_popup_open`、`paint_devices` 的 `panel_blocked` 追加 `|| self.dialog_state.dev_label_ctx.menu.is_some() || self.dialog_state.dev_label_ctx.swallow_click`。
+
+### 验证
+
+- 新测 `snapshot_tests::device_label_context_menu_edits_dialog_label_like_python_lineedit`（离屏 wgpu 900×640；`MainView::dialog_only(UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false), Dialog::Device(0))`；`clipboard_override = Some("")` → `Some("XYZ")`；step dt 1/60）：
+  - (1) `dialog == Device(0)`；草稿 `label` 等于配置里的显示名称；`dev_label_ctx.last_field` 已记录（368×30，中心在窗内）；无菜单；
+  - (2) 未动过、空剪贴板、无历史：次键点字段中心 → 菜单开、`active=None`、字段失焦；`search_menu_enabled == [Select All]`；菜单矩形 == `search_ctx_menu_rect(cp, win)`；渲染白底、左/底 1 px `#D0D5DD`、`count(#EAECF0)==264` 且位于 `y+66`/`y+187`；Undo/Redo/Cut/Copy/Paste/Delete 灰字（> 20 px）且无深字无胶囊；Select All 深字 → 存 `device_label_ctx_menu_select_all_only.png`；
+  - (3) 点 Select All → 菜单关、`last_cursor == Some((0, len))`、焦点回字段、草稿未变；
+  - (4) 键入 `"CH4 Main"` 替换全选 → 草稿 `label == "CH4 Main"`、光标 `(8,8)`；`state.cfg.devices[0].label` 仍是原值（未保存/应用不改配置）；步进 80 帧；
+  - (5) `clipboard_override = Some("XYZ")` → 右键 → `[Undo, Paste, Select All]`；悬停 Paste → 胶囊 `#EFF4FF` > 3000 px + 蓝字 `#1D4ED8` > 20 px → 存 `device_label_ctx_menu_hover_paste.png`；点 Paste → 草稿 `"CH4 MainXYZ"`、光标 `(11,11)`、菜单关、焦点回字段、`dialog == Device(0)`；
+  - (6) 键入 `"!"` → `"CH4 MainXYZ!"`；步进 80 帧；
+  - (7) 菜单 Select All → `(0,12)`；再右键 → `[Undo, Cut, Copy, Paste, Delete]`（Select All 置灰）；渲染 Select All 灰字且无深字、Cut 深字（> 0 px）、分隔线 264 → 存 `device_label_ctx_menu_whole_selection.png`；
+  - (8) Copy 按下帧 → `OutputCommand::CopyText == ["CH4 MainXYZ!"]`、菜单关、草稿不变、选区 `(0,12)` 保留、无 toast；
+  - (9) Cut 按下帧 → `CopyText == ["CH4 MainXYZ!"]`、草稿 `label == ""`、光标 `(0,0)`、焦点回字段；
+  - (10) 空文本右键 → `[Undo, Paste]`；点 Paste → `"XYZ"`、光标 `(3,3)`；右键 Undo → `""`；右键 Redo 可用 → Redo → `"XYZ"`、光标 `(3,3)`；
+  - (11) 菜单开着 `Esc` → 只关菜单、`dialog == Device(0)`、草稿仍 `"XYZ"`、焦点回字段；
+  - (12) 菜单开着时主键点底部「取消」按钮中心（`cancel.left()+28, save.top()+15`）→ 菜单关、`dialog == Device(0)`（点击被吞，取消没有关掉对话框）、草稿仍 `"XYZ"`、焦点回字段；
+  - (13) 菜单开着时主键点「应用前校验仪表回读」复选框中心（`(524+14+7, 214+340−34)`）→ 菜单关、`gas_check` 仍 `true`（点击被吞，未切换）、`dialog == Device(0)`、草稿仍 `"XYZ"`；
+  - (14) 无菜单再按 `Esc` → `dialog == None`；`dev_label_ctx.last_field == None` 且菜单 None（重置）；`state.cfg.devices[0].label` 仍为原值（取消对话框不保存）。
+- 运行：`cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 device_label_context_menu` → rc=0、**1 passed**（7.64 s）；`cargo test --workspace --offline` → rc=0、**319 passed**（app bin 121 = 120 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；`CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0`；app bin 411.81 s）。
+- 目视（166×232 裁剪 = 160×226 菜单 + 3 px 边，以 132 px `#EAECF0` 分隔线定位到菜单左上 `(320, 284)`）：`device_label_ctx_menu_select_all_only.png`——只有 `Select All`（All 的 A 下划线）与 `Ctrl+A` 深色，其余六项与两枚快捷键浅灰（左上角可见 kittest 画的鼠标指针）；`device_label_ctx_menu_hover_paste.png`——Paste 整条浅蓝胶囊 + 蓝字（P 下划线），Undo（U 下划线）与 Select All 深色，Redo/Cut/Copy/Delete 浅灰；`device_label_ctx_menu_whole_selection.png`——Undo / Cut / Copy / Paste / Delete 深色、Select All 浅灰；菜单四周可见设备设置对话框的卡片与字段底图；与 Python 探针的启用状态及日志/设备/帮助/单元格/设定点菜单画法一致。
+- **docs 快照同步**：`docs/rust-verify/ui/` 中 123 张旧快照替换为本轮全量测试输出；新增 `device_label_ctx_menu_select_all_only.png`、`device_label_ctx_menu_hover_paste.png`、`device_label_ctx_menu_whole_selection.png` 3 张。
+
+### 已知差异与限制（P5c 第九十三段）
+
+1. **通用限制沿用第八十八–九十二段**：窗内 `Foreground` Area 叠层非系统弹窗、无阴影、只在窗口矩形内翻转/夹紧 4 px 边距；剪贴板只在弹层打开时读一次 + 本应用镜像，读不到保持上一状态；Undo/Redo 由 egui `TextEdit` 的 `Undoer` 承担（约 1 s 稳定期合并）；键盘仅 `Esc` / `↑/↓` / `Enter`，无 Alt 助记符、←/→、Home/End、Tab；自动化测试全用 `clipboard_override`，未触碰系统剪贴板。
+2. **只接入了「显示名称」这一栏**：Qt 的这个对话框里它是唯一的可编辑 `QLineEdit`（`label_edit`，无清空按钮、placeholder `例如 CH4 主流量`——Rust 这栏沿用既有无占位文字的 `text_input` 外观）；其余行在 Qt 是 `QComboBox`（Unit ID / 串口组 / 实验角色 / 期望气体 / 空值策略）、`QDoubleSpinBox`（满量程 / 最大设定 / 管径 / 来源刻度与偏移）或只读 `QLineEdit`（单位）。Rust `paint_device` 目前把这些栏都画成 `text_input`（既有简化，不属本段范围），本段只把其中真 `QLineEdit` 的显示名称接入标准编辑菜单；数值栏与下拉框语义栏**没有**套用 QLineEdit 菜单（Qt 中下拉框/微调框的右键行为不同；`QDoubleSpinBox` 内嵌行编辑的右键菜单未探针完成）。
+3. **只读 `QLineEdit`（单位）在 Qt 有另一种菜单**：探针显示 `unit_combo` 右键是 `160×77`、仅 `Copy`（无选区禁用）+ 分隔线 + `Select All`；Rust 该栏目前是可输入样式的 `text_input` 且无菜单——既有差异，本段未改，仅记录。
+4. **命中区与几何**：命中矩形是整个 Rust 字段 `rect`（本测 900×640 `dialog_only` 下 368×30；Qt 真实 840×572 对话框里 `label_edit` 为 386×32）——Rust 对话框布局沿用既有自绘尺寸，本段未改；菜单按 `rect` 内点击点由共享规则放置。
+5. **弹层开着时**：对话框自身控件（标题栏关闭圆点、设备页签、角色/空值策略字段、气体校验复选框、取消/应用/保存按钮）按开头捕获的 `edit_blocked` 忽略悬停与点击；点弹层外只关弹层并被吞（第 (12)(13) 步验证点「取消」不关窗、点复选框不切换），焦点回到输入框；弹层开着时按 `Esc` 只关弹层（模态 Esc 守卫同时检查两个对话框字段的菜单），第二次 Esc 才关对话框（丢弃草稿，配置不变）。
+6. **持久化**：菜单动作只改 `DeviceDraft.label`；要点「应用/保存」才写入结果（本段测试走取消路径，确认 `cfg.devices[0].label` 不变）。切页签/重新打开对话框时 `paint_device` 按 `device_draft_for != idx` 重建草稿并 `reset()` 菜单状态，不残留旧菜单。
+7. **其它输入控件仍未接入**：全局设置对话框的端口/波特率等字段（`text_input`、表格内编辑）、设备对话框里被 Rust 画成文本的下拉/数值栏、导入对话框路径/文件名框（Rust 用原生文件对话框，不绘制 Python 的 `path_edit/name_edit`）、诊断对话框的只读 `QPlainTextEdit` 面板（其右键菜单为 Copy/Select All 类，未移植）等仍没有右键菜单。
+8. 仅离屏 wgpu + kittest（900×640）；真实桌面（高分屏、多显示器边界、真实右键/剪贴板事件、输入法）与仪表未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。

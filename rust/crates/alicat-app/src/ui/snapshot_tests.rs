@@ -8735,3 +8735,212 @@ fn setpoint_input_context_menu_edits_manual_setpoint_like_python_lineedit() {
     assert!(h2.state().state.last_apply.is_none());
     assert!(h2.state().setpoint_edit_ctx.last_field.is_none() && h2.state().setpoint_edit_ctx.menu.is_none(), "grid tile: state reset after submit");
 }
+
+
+#[test]
+fn device_label_context_menu_edits_dialog_label_like_python_lineedit() {
+    // compact_device_dialog.DeviceConfigDialog._field: the editable text rows are plain QLineEdit()s. The offscreen
+    // PySide6 probe of DeviceConfigDialog(cfg, cfg.devices[0], cfg.excel.mappings[0]) showed label_edit =
+    // QLineEdit (objectName '', placeholder 例如 CH4 主流量, text 'CH4 主流量 (500 SCCM)', geometry 386×32,
+    // DefaultContextMenu, no clear button): menu 160×226; empty clipboard, no history → only Select All; after
+    // inserting "A" with clipboard XYZ → Undo, Paste, Select All; whole selection → Undo, Cut, Copy, Paste, Delete
+    // (Select All greyed). (The dialog's 单位 field is a read-only QLineEdit whose menu is Copy + Select All only,
+    // 160×77 — Rust draws it as a text_input, not part of this part; the other rows are QComboBox / QDoubleSpinBox.)
+    // Rust: the 显示名称 field (dev_id_label) is the sixth input using the shared EditCtxState; while its menu is
+    // open the dialog's tabs, role / blank fields, gas check and footer buttons ignore the pointer.
+    use egui_kittest::Harness;
+    use crate::ui::main_view::{search_ctx_menu_rect, SEARCH_MENU_UNDO, SEARCH_MENU_REDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE, SEARCH_MENU_SELECT_ALL};
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (900.0_f32, 640.0_f32);
+    let win = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
+    let original = demo_config().devices[0].label.clone();
+    assert!(!original.is_empty());
+    let mut v = MainView::dialog_only(UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false), crate::ui::Dialog::Device(0));
+    v.clipboard_override = Some(String::new());
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_step_dt(1.0 / 60.0).with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step(); h1.step();
+    let rclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let press_copy_like = |h: &mut Harness<MainView>, pos: egui::Pos2| -> Vec<String> {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        let cmds: Vec<String> = h.output().platform_output.commands.iter().filter_map(|c| match c { egui::OutputCommand::CopyText(s) => Some(s.clone()), _ => None }).collect();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+        cmds
+    };
+    let type_text = |h: &mut Harness<MainView>, s: &str| { h.event(egui::Event::Text(s.to_string())); h.step(); h.step(); };
+    let settle = |h: &mut Harness<MainView>| { for _ in 0..80 { h.step(); } h.step(); };
+    let enabled_now = |h: &Harness<MainView>, id: egui::Id, q: &str| -> Vec<usize> {
+        let ts = egui::widgets::text_edit::TextEditState::load(&h.ctx, id).unwrap_or_default();
+        crate::ui::main_view::search_menu_enabled(q, &ts, h.state().clipboard_has_text)
+    };
+    let label = |h: &Harness<MainView>| -> String { h.state().dialog_state.device_draft.as_ref().map(|d| d.label.clone()).unwrap_or_default() };
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let count = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let white = [0xFFu8, 0xFF, 0xFF];
+    let border = [0xD0u8, 0xD5, 0xDD];
+    let sep = [0xEAu8, 0xEC, 0xF0];
+    let pill = [0xEFu8, 0xF4, 0xFF];
+    let ink = [0x1Du8, 0x29, 0x39];
+    let ink_sel = [0x1Du8, 0x4E, 0xD8];
+    let ink_dis = [0x8Eu8, 0x94, 0x9C];
+    // (1) the device dialog is open on device 0; the draft was built from the config; the 显示名称 field is recorded
+    assert_eq!(h1.state().dialog, crate::ui::Dialog::Device(0));
+    assert_eq!(label(&h1), original, "the draft starts from the configured label");
+    let (field_id, fr) = h1.state().dialog_state.dev_label_ctx.last_field.expect("display-name field recorded");
+    assert_eq!((fr.width(), fr.height()), (368.0, 30.0), "the 显示名称 field rect (identity card: 492 wide, value column from +108 to -16)");
+    assert!(win.contains(fr.center()));
+    assert!(h1.state().dialog_state.dev_label_ctx.menu.is_none());
+    let cp = fr.center();
+    // (2) right-click before any editing: empty clipboard, no undo history, no selection → only Select All enabled
+    rclick(&mut h1, cp);
+    let menu = h1.state().dialog_state.dev_label_ctx.menu.clone().expect("device label context menu open");
+    assert!(menu.active.is_none());
+    assert!(!h1.ctx.memory(|m| m.has_focus(field_id)), "the popup grabs the keyboard from the label field");
+    assert_eq!(enabled_now(&h1, field_id, &original), vec![SEARCH_MENU_SELECT_ALL], "pristine dialog label: only Select All (QLineEdit.setText created no undo history)");
+    let (mr, items) = h1.state().dialog_state.dev_label_ctx.last_menu.clone().expect("menu geometry");
+    assert_eq!(mr, search_ctx_menu_rect(cp, win), "popup placed by the shared QMenu rules");
+    let item = |id: usize| -> egui::Rect { items.iter().find(|(i, _)| *i == id).map(|(_, r)| *r).unwrap_or_else(|| panic!("item {id}")) };
+    let img0 = h1.render().expect("wgpu render device label menu");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 2.0), white, "white menu background");
+    assert_eq!(px(&img0, mr.left(), mr.top() + 50.0), border, "1 px #D0D5DD left border");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.bottom() - 1.0), border, "1 px #D0D5DD bottom border");
+    assert_eq!(count(&img0, mr, sep), 264, "two 132 px #EAECF0 separators");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 66.0), sep, "separator at y+66");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 187.0), sep, "separator at y+187");
+    for id in [SEARCH_MENU_UNDO, SEARCH_MENU_REDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE] {
+        assert!(count(&img0, item(id), ink_dis) > 20, "item {id} disabled (grey ink)");
+        assert_eq!(count(&img0, item(id), ink), 0, "item {id} has no enabled ink");
+        assert_eq!(count(&img0, item(id), pill), 0, "item {id} has no pill");
+    }
+    assert!(count(&img0, item(SEARCH_MENU_SELECT_ALL), ink) > 20, "Select All enabled (non-empty label, no selection)");
+    img0.save(out_dir().join("device_label_ctx_menu_select_all_only.png")).expect("save png");
+    // (3) click Select All: whole label selected, menu closed, focus back in the field
+    lclick(&mut h1, item(SEARCH_MENU_SELECT_ALL).center());
+    assert!(h1.state().dialog_state.dev_label_ctx.menu.is_none());
+    assert_eq!(h1.state().dialog_state.dev_label_ctx.last_cursor, Some((0, original.chars().count())), "Select All selected the whole label");
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "focus returns to the label field");
+    assert_eq!(label(&h1), original);
+    // (4) typing replaces the selection in the draft only (the saved config keeps the old label); settle the undo point
+    type_text(&mut h1, "CH4 Main");
+    h1.step();
+    assert_eq!(label(&h1), "CH4 Main", "typing over the selected label replaces it in the draft");
+    assert_eq!(h1.state().dialog_state.dev_label_ctx.last_cursor, Some((8, 8)));
+    assert_eq!(h1.state().state.cfg.devices[0].label, original, "the config is untouched until 保存/应用");
+    settle(&mut h1);
+    // (5) clipboard holds text: Undo, Paste, Select All; hover Paste → pill + blue; Paste inserts at the caret
+    h1.state_mut().clipboard_override = Some("XYZ".into());
+    rclick(&mut h1, cp);
+    assert_eq!(enabled_now(&h1, field_id, "CH4 Main"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_PASTE, SEARCH_MENU_SELECT_ALL], "typed label with history + clipboard text, no selection");
+    h1.event(egui::Event::PointerMoved(item(SEARCH_MENU_PASTE).center())); h1.step(); h1.step();
+    assert_eq!(h1.state().dialog_state.dev_label_ctx.menu.as_ref().and_then(|m| m.active), Some(SEARCH_MENU_PASTE), "hover Paste");
+    let img1 = h1.render().expect("wgpu render device label menu hover Paste");
+    assert!(count(&img1, item(SEARCH_MENU_PASTE), pill) > 3000 && count(&img1, item(SEARCH_MENU_PASTE), ink_sel) > 20, "Paste hover pill + blue text");
+    img1.save(out_dir().join("device_label_ctx_menu_hover_paste.png")).expect("save png");
+    lclick(&mut h1, item(SEARCH_MENU_PASTE).center());
+    assert!(h1.state().dialog_state.dev_label_ctx.menu.is_none());
+    assert_eq!(label(&h1), "CH4 MainXYZ", "Paste inserted the clipboard text at the caret of the dialog label");
+    assert_eq!(h1.state().dialog_state.dev_label_ctx.last_cursor, Some((11, 11)), "caret after the pasted text");
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "focus returns to the label field after Paste");
+    assert_eq!(h1.state().dialog, crate::ui::Dialog::Device(0), "the dialog stays open");
+    // (6) typing continues; settle
+    type_text(&mut h1, "!");
+    h1.step();
+    assert_eq!(label(&h1), "CH4 MainXYZ!", "the dialog label stays editable after the menu action");
+    settle(&mut h1);
+    // (7) whole text selected: Select All greyed out, Undo/Cut/Copy/Paste/Delete enabled
+    rclick(&mut h1, cp);
+    lclick(&mut h1, item(SEARCH_MENU_SELECT_ALL).center());
+    assert_eq!(h1.state().dialog_state.dev_label_ctx.last_cursor, Some((0, 12)), "whole label selected");
+    rclick(&mut h1, cp);
+    assert_eq!(enabled_now(&h1, field_id, "CH4 MainXYZ!"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE], "whole text selected: Select All disabled, Cut/Copy/Paste/Delete/Undo enabled");
+    let (mr3, items3) = h1.state().dialog_state.dev_label_ctx.last_menu.clone().expect("menu geometry 3");
+    let all3 = items3.iter().find(|(i, _)| *i == SEARCH_MENU_SELECT_ALL).map(|(_, r)| *r).unwrap();
+    let cut3 = items3.iter().find(|(i, _)| *i == SEARCH_MENU_CUT).map(|(_, r)| *r).unwrap();
+    let img2 = h1.render().expect("wgpu render device label menu whole selection");
+    assert_eq!(count(&img2, mr3, sep), 264, "separators drawn in the whole-selection state");
+    assert!(count(&img2, all3, ink_dis) > 20 && count(&img2, all3, ink) == 0, "Select All greyed out while the whole label is selected");
+    assert!(count(&img2, cut3, ink) > 0, "Cut enabled now");
+    img2.save(out_dir().join("device_label_ctx_menu_whole_selection.png")).expect("save png");
+    // (8) Copy: selected text goes to the clipboard, selection kept, draft unchanged, silent
+    let cmds_copy = press_copy_like(&mut h1, item(SEARCH_MENU_COPY).center());
+    assert_eq!(cmds_copy, vec!["CH4 MainXYZ!".to_string()], "menu Copy emits CopyText with the selected dialog label");
+    assert!(h1.state().dialog_state.dev_label_ctx.menu.is_none(), "Copy closes the menu");
+    assert_eq!(label(&h1), "CH4 MainXYZ!", "Copy does not change the label");
+    assert_eq!(h1.state().dialog_state.dev_label_ctx.last_cursor, Some((0, 12)), "Copy keeps the selection");
+    assert!(h1.state().toast.is_none());
+    // (9) Cut empties the label in the draft
+    rclick(&mut h1, cp);
+    let cmds_cut = press_copy_like(&mut h1, item(SEARCH_MENU_CUT).center());
+    assert_eq!(cmds_cut, vec!["CH4 MainXYZ!".to_string()], "Cut copies the selected dialog label");
+    assert!(h1.state().dialog_state.dev_label_ctx.menu.is_none());
+    assert_eq!(label(&h1), "", "Cut emptied the dialog label");
+    assert_eq!(h1.state().dialog_state.dev_label_ctx.last_cursor, Some((0, 0)));
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "focus returns to the label field after Cut");
+    // (10) Paste into the empty label; Undo removes the paste, Redo brings it back
+    rclick(&mut h1, cp);
+    assert_eq!(enabled_now(&h1, field_id, ""), vec![SEARCH_MENU_UNDO, SEARCH_MENU_PASTE], "empty label: Undo + Paste (Select All needs text)");
+    lclick(&mut h1, item(SEARCH_MENU_PASTE).center());
+    assert_eq!(label(&h1), "XYZ", "Paste into the emptied label");
+    assert_eq!(h1.state().dialog_state.dev_label_ctx.last_cursor, Some((3, 3)));
+    rclick(&mut h1, cp);
+    lclick(&mut h1, item(SEARCH_MENU_UNDO).center());
+    assert_eq!(label(&h1), "", "Undo reverts the paste in the dialog label");
+    rclick(&mut h1, cp);
+    assert!(enabled_now(&h1, field_id, "").contains(&SEARCH_MENU_REDO), "Redo enabled after Undo");
+    lclick(&mut h1, item(SEARCH_MENU_REDO).center());
+    assert_eq!(label(&h1), "XYZ", "Redo re-applies the paste");
+    assert_eq!(h1.state().dialog_state.dev_label_ctx.last_cursor, Some((3, 3)));
+    // (11) Esc with the menu open closes only the menu; the dialog stays on device 0, the draft and focus are kept
+    rclick(&mut h1, cp);
+    assert!(h1.state().dialog_state.dev_label_ctx.menu.is_some());
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().dialog_state.dev_label_ctx.menu.is_none(), "first Esc closes the popup");
+    assert_eq!(h1.state().dialog, crate::ui::Dialog::Device(0), "first Esc does not close the device dialog");
+    assert_eq!(label(&h1), "XYZ");
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "focus returns to the label field after Esc");
+    // (12) with the popup open a primary click on the footer 取消 button closes the popup and is swallowed
+    rclick(&mut h1, cp);
+    let save_left = w - 20.0 - 56.0;
+    let apply_left = save_left - 12.0 - 56.0;
+    let cancel_center = egui::pos2(apply_left - 12.0 - 56.0 + 28.0, h - 62.0 + 15.0);
+    lclick(&mut h1, cancel_center);
+    assert!(h1.state().dialog_state.dev_label_ctx.menu.is_none(), "clicking 取消 outside the menu closes the menu");
+    assert_eq!(h1.state().dialog, crate::ui::Dialog::Device(0), "the closing click was swallowed: 取消 did not close the dialog");
+    assert_eq!(label(&h1), "XYZ", "the draft is unchanged");
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "focus is back in the label field");
+    // (13) with the popup open a primary click on the 应用前校验仪表回读 checkbox is swallowed too (still checked)
+    assert_eq!(h1.state().dialog_state.device_draft.as_ref().map(|d| d.gas_check), Some(true));
+    rclick(&mut h1, cp);
+    // the measurement card starts at rect.left()+524 and ends at rect.right()-20: box_r.left() = 524 + 14, centre +7
+    let chk_center = egui::pos2(524.0 + 14.0 + 7.0, 214.0 + 340.0 - 34.0);
+    lclick(&mut h1, chk_center);
+    assert!(h1.state().dialog_state.dev_label_ctx.menu.is_none(), "clicking the checkbox outside the menu closes the menu");
+    assert_eq!(h1.state().dialog_state.device_draft.as_ref().map(|d| d.gas_check), Some(true), "the closing click was swallowed: the checkbox is still checked");
+    assert_eq!(h1.state().dialog, crate::ui::Dialog::Device(0));
+    assert_eq!(label(&h1), "XYZ");
+    // (14) a second Esc with no popup closes the dialog as before; the edit context state is reset and the config
+    // still carries the original label (nothing was saved)
+    key(&mut h1, egui::Key::Escape);
+    assert_eq!(h1.state().dialog, crate::ui::Dialog::None, "with no popup open Esc closes the device dialog");
+    assert!(h1.state().dialog_state.dev_label_ctx.last_field.is_none() && h1.state().dialog_state.dev_label_ctx.menu.is_none(), "the label edit context state is reset when the dialog closes");
+    assert_eq!(h1.state().state.cfg.devices[0].label, original, "cancelling the dialog leaves the configured label untouched");
+}

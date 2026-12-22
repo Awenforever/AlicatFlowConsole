@@ -1266,9 +1266,9 @@ impl MainView {
 
     pub(crate) fn apply_dialog_result(&mut self, result: DialogResult) {
         match result {
-            DialogResult::Close => { self.dialog = Dialog::None; self.dialog_state.help_edit_ctx.reset(); }
-            DialogResult::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_draft = None; self.dialog_state.error = None; }
-            DialogResult::Notify(msg) => { self.state.push_log("INFO", msg); self.dialog = Dialog::None; }
+            DialogResult::Close => { self.dialog = Dialog::None; self.dialog_state.help_edit_ctx.reset(); self.dialog_state.dev_label_ctx.reset(); }
+            DialogResult::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.dev_label_ctx.reset(); }
+            DialogResult::Notify(msg) => { self.state.push_log("INFO", msg); self.dialog = Dialog::None; self.dialog_state.dev_label_ctx.reset(); }
             DialogResult::SaveDevice(i, draft) => {
                 let mut cfg = self.state.cfg.clone();
                 let outcome: Result<(), String> = (|| {
@@ -1284,7 +1284,7 @@ impl MainView {
                             // main_window._rebuild_cards(): a saved device config rebuilds the cards → cancel a source pick.
                             self.cancel_source_pick();
                             self.state.push_log("INFO", format!("设备设置已保存：{}", path.display()));
-                            self.dialog = Dialog::None; self.dialog_state.device_draft = None; self.dialog_state.error = None;
+                            self.dialog = Dialog::None; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.dev_label_ctx.reset();
                         }
                         Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
                     },
@@ -1334,7 +1334,7 @@ impl MainView {
                         let id = data.get("device_id").and_then(|v| v.as_str()).unwrap_or("");
                         if let Some(i) = self.state.cfg.devices.iter().position(|d| d.id == id) {
                             self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i;
-                            self.dialog_state.device_draft = None; self.dialog_state.error = None;
+                            self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.dev_label_ctx.reset();
                         } else { self.dialog_state.error = Some(format!("找不到设备：{id}")); }
                     }
                     "port" | "port_options" => match self.apply_port_fix(&data) {
@@ -2120,11 +2120,12 @@ impl MainView {
         if self.dialog != Dialog::None {
             // Esc first closes an open edit context menu of the help search field (the popup grabs the keyboard);
             // only the next Esc closes the dialog
-            if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) && self.dialog_state.help_edit_ctx.menu.is_none() {
+            if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) && self.dialog_state.help_edit_ctx.menu.is_none() && self.dialog_state.dev_label_ctx.menu.is_none() {
                 if self.dialog == Dialog::Scan { self.scan.close(); }
                 if self.dialog == Dialog::Import { self.import.close(); }
                 self.dialog = Dialog::None;
                 self.dialog_state.help_edit_ctx.reset();
+                self.dialog_state.dev_label_ctx.reset();
             }
             if self.dialog != Dialog::None {
                 let (dw, dh) = self.dialog.size();
@@ -2261,7 +2262,7 @@ impl MainView {
                 self.dialog_state.help_edit_ctx.reset();
             }
             Action::About => { self.dialog = Dialog::About; }
-            Action::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; }
+            Action::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.dev_label_ctx.reset(); }
             Action::ToggleLogSearch => { self.state.log_search_open = !self.state.log_search_open; if !self.state.log_search_open { self.state.log_search.clear(); self.log_edit_ctx.reset(); } }
             Action::PrevCondition => { if let Some(i) = self.state.selected_condition { if i > 0 { self.state.selected_condition = Some(i - 1); self.scroll_table_to(i - 1); } } }
             Action::NextCondition => {
@@ -3075,7 +3076,7 @@ impl MainView {
         let p = ui.painter_at(rect);
         // while the inline cell editor's edit menu is open (or the closing click of the popup is pending) the
         // table's own controls ignore pointer hover, clicks and the wheel (the popup grabs press and release)
-        let table_blocked = self.cell_edit_ctx.blocked() || self.setpoint_edit_ctx.blocked();
+        let table_blocked = self.cell_edit_ctx.blocked() || self.setpoint_edit_ctx.blocked() || self.dialog_state.dev_label_ctx.blocked();
         self.last_header_rects.clear();
         self.last_header_labels.clear();
         self.last_pick_area = None;
@@ -3567,7 +3568,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // While the search field's context menu is open it grabs the pointer and keyboard like a QMenu popup: the
         // frame in which a click closes it must not also activate whatever widget sits underneath (header icons,
         // filter chips, 最新 pill, log rows). Captured before the search block may close or open the menu.
-        let search_popup_open = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click || self.dialog_state.help_edit_ctx.menu.is_some() || self.dialog_state.help_edit_ctx.swallow_click || self.cell_edit_ctx.menu.is_some() || self.cell_edit_ctx.swallow_click || self.setpoint_edit_ctx.menu.is_some() || self.setpoint_edit_ctx.swallow_click;
+        let search_popup_open = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click || self.dialog_state.help_edit_ctx.menu.is_some() || self.dialog_state.help_edit_ctx.swallow_click || self.cell_edit_ctx.menu.is_some() || self.cell_edit_ctx.swallow_click || self.setpoint_edit_ctx.menu.is_some() || self.setpoint_edit_ctx.swallow_click || self.dialog_state.dev_label_ctx.menu.is_some() || self.dialog_state.dev_label_ctx.swallow_click;
         let search_click_blocked = search_popup_open;
         let p = ui.painter_at(rect);
         self.last_log_chip_rects.clear();
@@ -4308,7 +4309,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let grid = self.state.view_mode == ViewMode::Grid;
         // QMenu grabs the mouse while an edit context menu (log or device search) is open: every pointer
         // handler of the device panel ignores presses/clicks/hover until the popup has closed and its click is done.
-        let panel_blocked = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click || self.dialog_state.help_edit_ctx.menu.is_some() || self.dialog_state.help_edit_ctx.swallow_click || self.cell_edit_ctx.menu.is_some() || self.cell_edit_ctx.swallow_click || self.setpoint_edit_ctx.menu.is_some() || self.setpoint_edit_ctx.swallow_click;
+        let panel_blocked = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click || self.dialog_state.help_edit_ctx.menu.is_some() || self.dialog_state.help_edit_ctx.swallow_click || self.cell_edit_ctx.menu.is_some() || self.cell_edit_ctx.swallow_click || self.setpoint_edit_ctx.menu.is_some() || self.setpoint_edit_ctx.swallow_click || self.dialog_state.dev_label_ctx.menu.is_some() || self.dialog_state.dev_label_ctx.swallow_click;
         // set_manual_enabled(False) ends an open setpoint edit (read-only toggled, disconnected, device offline)
         if let Some((id, _)) = self.manual_edit.clone() {
             let online = self.state.snapshots.iter().find(|s| s.device_id == id).map(|s| s.online).unwrap_or(false);

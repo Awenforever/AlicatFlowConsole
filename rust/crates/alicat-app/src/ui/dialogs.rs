@@ -115,6 +115,8 @@ pub struct DialogState {
     pub help_scroll: f32,
     /// Standard edit context menu state of the help search field (QLineEdit, part 90).
     pub help_edit_ctx: EditCtxState,
+    /// Standard edit context menu state of the device dialog's 显示名称 field (compact_device_dialog label_edit, QLineEdit, part 93).
+    pub dev_label_ctx: EditCtxState,
     pub settings_tab: usize,
     pub device_tab: usize,
     pub search: String,
@@ -125,7 +127,7 @@ pub struct DialogState {
     pub diagnostics: Vec<alicat_core::diagnostics::Finding>,
 }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new() } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new() } }
 }
 
 /// Text input styled like the reference fields.
@@ -138,6 +140,30 @@ fn text_input(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id
     if numeric { let filtered: String = text.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect(); if filtered != text { text = filtered; } }
     let changed = text != *value;
     if changed { *value = text; }
+    resp.changed() || changed
+}
+
+/// Text input with QLineEdit's standard edit context menu (compact_device_dialog's editable QLineEdit fields:
+/// only 显示名称 / label_edit is a plain editable QLineEdit in the Python dialog — the unit field is a read-only
+/// QLineEdit and the other fields are QComboBox / QDoubleSpinBox). Same shared EditCtxState helpers as the five
+/// search / inline inputs; the menu covers the whole field rect.
+#[allow(clippy::too_many_arguments)]
+fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, st: &mut EditCtxState, clipboard_has_text: &mut bool, clipboard_override: Option<&str>, others_blocking: bool) -> bool {
+    widgets::rounded(p, rect, 8, SURFACE, Some(FIELD_LINE));
+    let mut text = value.clone();
+    let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 4.0), pos2(rect.right() - 6.0, rect.bottom() - 4.0));
+    clipboard_mirror_scan(ui, clipboard_has_text);
+    let fr = edit_ctx_before_text(ui, st, id, rect, &mut text, clipboard_has_text, clipboard_override, others_blocking);
+    let resp = ui.put(inner, egui::TextEdit::singleline(&mut text).id(id).frame(egui::Frame::new().fill(Color32::TRANSPARENT))
+        .font(theme::regular(12.5)).text_color(INK).margin(egui::Margin::symmetric(0, 3)));
+    edit_ctx_after_text_input(ui, st, id, rect, &text, fr.pending_cursor, fr.refocus);
+    edit_ctx_paint(ui, st, id, &text, *clipboard_has_text);
+    let changed = text != *value;
+    if changed { *value = text.clone(); }
+    // the swallowed press is over once the primary button is up and its release frame has passed (the dialog
+    // widgets gate on the blocked() value captured at the top of their paint function for this whole frame)
+    let (pd, pr) = ui.ctx().input(|i| (i.pointer.primary_down(), i.pointer.any_released()));
+    if st.swallow_click && !pd && !pr { st.swallow_click = false; }
     resp.changed() || changed
 }
 
@@ -250,7 +276,7 @@ pub fn paint(ui: &mut Ui, rect: Rect, state: &UiState, dialog: Dialog, dstate: &
         Dialog::Help => paint_help(ui, rect, &p, dstate, clipboard_has_text, clipboard_override),
         Dialog::About => paint_about(ui, rect, &p, mark),
         Dialog::Settings => paint_settings(ui, rect, &p, state, dstate),
-        Dialog::Device(i) => paint_device(ui, rect, &p, state, dstate, i),
+        Dialog::Device(i) => paint_device(ui, rect, &p, state, dstate, i, clipboard_has_text, clipboard_override),
         Dialog::Diagnostics => paint_diagnostics(ui, rect, &p, dstate),
         Dialog::Scan => None, // painted by main_view through ui::scan_dialog (needs its own worker state)
         Dialog::Import => None, // painted by main_view through ui::import_dialog (needs its own preview state)
@@ -725,8 +751,11 @@ fn paint_settings_kv(ui: &Ui, p: &egui::Painter, card_rect: Rect, title: &str, r
     }
 }
 
-fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dstate: &mut DialogState, index: usize) -> Option<DialogResult> {
-    if header(ui, p, rect, "设备设置") { return Some(DialogResult::Close); }
+fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dstate: &mut DialogState, index: usize, clipboard_has_text: &mut bool, clipboard_override: Option<&str>) -> Option<DialogResult> {
+    // QMenu mouse grab: while the 显示名称 field's edit menu is open (or the release of the press that closed it is
+    // pending) the dialog's own widgets ignore pointer input and the wheel.
+    let edit_blocked = dstate.dev_label_ctx.blocked();
+    if header(ui, p, rect, "设备设置") && !edit_blocked { return Some(DialogResult::Close); }
     let devices = &state.cfg.devices;
     if devices.is_empty() { return None; }
     let idx = index.min(devices.len() - 1);
@@ -741,10 +770,10 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
         let tw = widgets::text_width(ui, &label, &f).max(30.0);
         let r = Rect::from_min_size(pos2(tx, tab_y), vec2(tw + 16.0, 30.0));
         let resp = ui.interact(r, ui.id().with(("dev_tab", i)), Sense::click());
-        if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        if resp.hovered() && !edit_blocked { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         widgets::text(p, pos2(r.center().x, r.center().y), Align2::CENTER_CENTER, &label, f, if active { INK } else { MUTED });
         if active { p.line_segment([pos2(r.left() + 8.0, r.bottom() - 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0)], Stroke::new(2.0, ACCENT)); }
-        if resp.clicked() && !active { dstate.device_tab = i; return Some(DialogResult::OpenDevice(i)); }
+        if resp.clicked() && !edit_blocked && !active { dstate.device_tab = i; return Some(DialogResult::OpenDevice(i)); }
         tx += tw + 34.0;
     }
     p.line_segment([pos2(rect.left() + 20.0, tab_y + 30.0), pos2(rect.right() - 20.0, tab_y + 30.0)], Stroke::new(1.0, LINE));
@@ -753,6 +782,7 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
         dstate.device_draft = Some(DeviceDraft::from_device_with_cfg(device, &state.cfg));
         dstate.device_draft_for = idx;
         dstate.error = None;
+        dstate.dev_label_ctx.reset();
     }
 
     // ---------------------------------------------- readback card
@@ -797,7 +827,7 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
             widgets::text(p, pos2(idc.left() + 96.0, cy), Align2::RIGHT_CENTER, label, theme::regular(12.5), MUTED);
             let r = Rect::from_min_size(pos2(idc.left() + 108.0, cy - 15.0), vec2(idc.width() - 108.0 - 16.0, 30.0));
             match i {
-                0 => { text_input(ui, p, r, &mut draft.label, ui.id().with("dev_id_label"), false); }
+                0 => { text_input_ctx(ui, p, r, &mut draft.label, ui.id().with("dev_id_label"), &mut dstate.dev_label_ctx, clipboard_has_text, clipboard_override, false); }
                 1 => { text_input(ui, p, r, &mut draft.unit_id, ui.id().with("dev_id_unit"), false); }
                 2 => { text_input(ui, p, r, &mut draft.port_id, ui.id().with("dev_id_port"), false); }
                 _ => {
@@ -805,7 +835,7 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
                     let shown = ROLES[ri].1.to_string();
                     let clicked = field(ui, p, r, &shown, false, ui.id().with("dev_id_role"));
                     widgets::icon(p, Rect::from_min_size(pos2(r.right() - 24.0, r.center().y - 6.0), vec2(12.0, 12.0)), Icon::ChevronDown, MUTED_TEXT, 1.6);
-                    if clicked { draft.role = ROLES[(ri + 1) % ROLES.len()].0.to_string(); }
+                    if clicked && !edit_blocked { draft.role = ROLES[(ri + 1) % ROLES.len()].0.to_string(); }
                 }
             }
         }
@@ -831,7 +861,7 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
         let draft = dstate.device_draft.as_mut().unwrap();
         let blanks = [("error", "报错并阻止应用"), ("zero", "按 0 处理"), ("last", "沿用上一值")];
         let bi = blanks.iter().position(|(k, _)| *k == draft.blank).unwrap_or(0);
-        if field(ui, p, r3, blanks[bi].1, true, ui.id().with("dev_src_blank")) { draft.blank = blanks[(bi + 1) % blanks.len()].0.to_string(); }
+        if !edit_blocked && field(ui, p, r3, blanks[bi].1, true, ui.id().with("dev_src_blank")) { draft.blank = blanks[(bi + 1) % blanks.len()].0.to_string(); }
     }
     p.line_segment([pos2(ds.left() + 20.0, ds.top() + 116.0), pos2(ds.right() - 20.0, ds.top() + 116.0)], Stroke::new(1.0, Color32::from_rgb(0xEF, 0xF2, 0xF7)));
 
@@ -866,16 +896,16 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     p.rect_filled(box_r, CornerRadius::same(3), if checked { ACCENT } else { SURFACE });
     if checked { widgets::icon(p, box_r, Icon::Check, Color32::WHITE, 1.5); }
     else { p.rect_stroke(box_r, CornerRadius::same(3), Stroke::new(1.0, FIELD_LINE), egui::StrokeKind::Inside); }
-    if chk.clicked() { if let Some(d) = dstate.device_draft.as_mut() { d.gas_check = !d.gas_check; } }
+    if chk.clicked() && !edit_blocked { if let Some(d) = dstate.device_draft.as_mut() { d.gas_check = !d.gas_check; } }
     widgets::text(p, pos2(box_r.right() + 8.0, chk_y), Align2::LEFT_CENTER, "应用前校验仪表回读", theme::regular(11.5), INK);
 
     // ---------------------------------------------- footer
     let save = Rect::from_min_size(pos2(rect.right() - 20.0 - 56.0, rect.top() + 578.0), vec2(56.0, 30.0));
     let apply = Rect::from_min_size(pos2(save.left() - 12.0 - 56.0, save.top()), vec2(56.0, 30.0));
     let cancel = Rect::from_min_size(pos2(apply.left() - 12.0 - 56.0, save.top()), vec2(56.0, 30.0));
-    if ghost(ui, p, cancel, "取消", true, ui.id().with("device_cancel")) { return Some(DialogResult::Close); }
-    let apply_clicked = ghost(ui, p, apply, "应用", true, ui.id().with("device_apply"));
-    let save_clicked = primary(ui, p, save, "保存", ui.id().with("device_save"));
+    if ghost(ui, p, cancel, "取消", true, ui.id().with("device_cancel")) && !edit_blocked { return Some(DialogResult::Close); }
+    let apply_clicked = ghost(ui, p, apply, "应用", true, ui.id().with("device_apply")) && !edit_blocked;
+    let save_clicked = primary(ui, p, save, "保存", ui.id().with("device_save")) && !edit_blocked;
     if let Some(err) = &dstate.error { widgets::text(p, pos2(cancel.left() - 12.0, save.center().y), Align2::RIGHT_CENTER, &widgets::elide(ui, err, &theme::regular(11.5), 320.0), theme::regular(11.5), ERROR); }
     if save_clicked || apply_clicked {
         if let Some(draft) = dstate.device_draft.clone() {
