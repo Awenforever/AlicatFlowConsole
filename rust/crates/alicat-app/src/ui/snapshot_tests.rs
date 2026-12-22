@@ -9788,3 +9788,136 @@ fn scan_finish_demo_enable_and_scan_apply_error_logs_match_python_wording() {
     assert_eq!(toast.hold_ms, 4200);
     let _ = std::fs::remove_dir_all(&tmpdir);
 }
+
+
+#[test]
+fn settings_save_logs_and_auto_reconnect_like_python_open_device_and_settings() {
+    // main_window.open_device_config: when the device dialog is accepted it saves the device + mapping, logs
+    //   "{device.label}: 设备设置已保存；气体 {gas}，单位 {unit}，" + ("来源列 " + column | "未关联来源列") + "。"
+    // (device.label is the pre-edit device object), and when _link_config_changed(before, after) is true (port list:
+    // id/port/baud/vid/pid/serial_number; device list: id/enabled/port_id/unit_id) it stops the worker and calls
+    // connect_clicked() if (was_connected or cfg.ui_scan_confirmed or demo).
+    // main_window.open_settings: saves cfg and logs INFO
+    //   link changed & will reconnect → "设置已保存；串口/设备连接换过，正在按新配置自动重连。"
+    //   link changed & no reconnect    → "设置已保存；连接未改动，保持在线。"
+    //   link unchanged                 → "设置已保存；本次改动不影响连接，保持在线。"
+    // then connects when will_reconnect. Rust previously logged "设备设置已保存：<path>" / "串口设置已保存：<path>"
+    // and never reconnected. This test drives MainView::apply_dialog_result with demo mode (simulator, safe).
+    use crate::ui::dialogs::{DeviceDraft, DialogResult};
+    use crate::ui::Dialog;
+    use alicat_core::model::MappingConfig;
+    let dir = std::env::temp_dir().join(format!("alicat-saves-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sims = |v: &MainView| -> usize { v.state.logs.iter().filter(|e| e.text.contains("模拟器已启动")).count() };
+    // (1) device save that does not touch the live link: gas / unit / label only → summary log, no reconnect
+    {
+        let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        state.config_path_override = Some(dir.join("cfg1.json"));
+        let dev0 = state.cfg.devices[0].id.clone();
+        if let Some(m) = state.cfg.excel.mappings.iter_mut().find(|m| m.device_id == dev0) { m.column = "E".into(); }
+        else { state.cfg.excel.mappings.push(MappingConfig { device_id: dev0.clone(), column: "E".into(), header: "CH4".into(), ..MappingConfig::default() }); }
+        let mut view = MainView::new(state);
+        let old_label = view.state.cfg.devices[0].label.clone();
+        let mut draft = DeviceDraft::from_device_with_cfg(&view.state.cfg.devices[0], &view.state.cfg);
+        draft.label = "新名称".into(); draft.gas = "C2H6".into(); draft.unit = "SLPM".into(); draft.full_scale = "800.000".into();
+        let sims_before = sims(&view); let conn_before = view.state.connected_at; let n = view.state.logs.len();
+        view.apply_dialog_result(DialogResult::SaveDevice(0, draft));
+        let new_logs: Vec<(String, String)> = view.state.logs.iter().skip(n).map(|e| (e.level.clone(), e.text.clone())).collect();
+        let expect = format!("{old_label}: 设备设置已保存；气体 C2H6，单位 SLPM，来源列 E。");
+        assert!(new_logs.iter().any(|(lvl, t)| lvl == "INFO" && *t == expect), "device save summary (old label, new gas/unit, mapping column): {new_logs:?}");
+        assert_eq!(view.state.cfg.devices[0].label, "新名称");
+        assert_eq!(view.state.cfg.devices[0].gas, "C2H6");
+        assert_eq!(view.state.cfg.devices[0].unit, "SLPM");
+        assert_eq!(view.state.cfg.devices[0].full_scale, 800.0);
+        assert!(view.dialog == Dialog::None, "the dialog closes after saving");
+        assert_eq!(sims(&view), sims_before, "a non-link edit keeps the live connection (no simulator restart)");
+        assert_eq!(view.state.connected_at, conn_before, "no reconnect happened");
+        assert!(dir.join("cfg1.json").exists(), "the configuration was persisted");
+    }
+    // (1b) no mapping for the device → 未关联来源列
+    {
+        let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        state.config_path_override = Some(dir.join("cfg1b.json"));
+        state.cfg.excel.mappings.clear();
+        let mut view = MainView::new(state);
+        let old_label = view.state.cfg.devices[0].label.clone();
+        let mut draft = DeviceDraft::from_device_with_cfg(&view.state.cfg.devices[0], &view.state.cfg);
+        draft.gas = "CH4".into();
+        let n = view.state.logs.len();
+        view.apply_dialog_result(DialogResult::SaveDevice(0, draft));
+        let expect = format!("{old_label}: 设备设置已保存；气体 CH4，单位 {}，未关联来源列。", view.state.cfg.devices[0].unit);
+        assert!(view.state.logs.iter().skip(n).any(|e| e.level == "INFO" && e.text == expect), "no mapping → 未关联来源列: {:?}", view.state.logs.iter().skip(n).map(|e| e.text.clone()).collect::<Vec<_>>());
+    }
+    // (2) device save that changes the live link (Unit ID): summary log, simulator restarted, reconnected
+    {
+        let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        state.config_path_override = Some(dir.join("cfg2.json"));
+        let mut view = MainView::new(state);
+        let old_label = view.state.cfg.devices[0].label.clone();
+        let old_uid = view.state.cfg.devices[0].unit_id.clone();
+        // demo devices use A..D; a unique id keeps the simulator validation happy on reconnect
+        let new_uid = if old_uid.eq_ignore_ascii_case("Z") { "Y" } else { "Z" };
+        let mut draft = DeviceDraft::from_device_with_cfg(&view.state.cfg.devices[0], &view.state.cfg);
+        draft.unit_id = new_uid.to_string();
+        let sims_before = sims(&view); let conn_before = view.state.connected_at; let n = view.state.logs.len();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        view.apply_dialog_result(DialogResult::SaveDevice(0, draft));
+        assert_eq!(view.state.cfg.devices[0].unit_id, new_uid);
+        let new_logs: Vec<String> = view.state.logs.iter().skip(n).map(|e| e.text.clone()).collect();
+        assert!(new_logs.iter().any(|t| t.starts_with(&format!("{old_label}: 设备设置已保存；气体 "))), "summary logged: {new_logs:?}");
+        // (the repeated 模拟器已启动 line is deduplicated within 3 s like Python _append_log, so the proof of the
+        // reconnect is the connection timestamp plus the fresh session snapshot)
+        let _ = sims_before;
+        assert!(view.state.connected, "connected again after the reconnect");
+        assert!(view.state.connected_at > conn_before, "connected_at moved → a new session was established");
+        assert!(view.state.snapshots.iter().any(|s| s.unit_id == new_uid), "the new session polls the edited device under its new Unit ID: {:?}", view.state.snapshots.iter().map(|s| s.unit_id.clone()).collect::<Vec<_>>());
+    }
+    // (3) serial save that changes the live link in demo mode → reconnect wording + reconnect
+    {
+        let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        state.config_path_override = Some(dir.join("cfg3.json"));
+        let mut view = MainView::new(state);
+        let mut rows = view.state.cfg.ports.clone(); rows[0].baud = 9600;
+        let conn_before = view.state.connected_at; let n = view.state.logs.len();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        view.apply_dialog_result(DialogResult::SaveSerial(rows));
+        let new_logs: Vec<String> = view.state.logs.iter().skip(n).map(|e| e.text.clone()).collect();
+        assert!(new_logs.iter().any(|t| t == "设置已保存；串口/设备连接换过，正在按新配置自动重连。"), "serial link-change log: {new_logs:?}");
+        assert_eq!(view.state.cfg.ports[0].baud, 9600);
+        assert!(view.dialog == Dialog::None && view.dialog_state.serial_draft.is_none());
+        assert!(view.state.connected, "the serial change reconnects in demo mode");
+        assert!(view.state.connected_at > conn_before, "connected_at moved → reconnect after the serial change");
+        assert!(dir.join("cfg3.json").exists());
+    }
+    // (4) serial save that leaves the link signature unchanged → no reconnect, wording 本次改动不影响连接
+    {
+        let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        state.config_path_override = Some(dir.join("cfg4.json"));
+        let mut view = MainView::new(state);
+        let rows = view.state.cfg.ports.clone();
+        let sims_before = sims(&view); let conn_before = view.state.connected_at; let n = view.state.logs.len();
+        view.apply_dialog_result(DialogResult::SaveSerial(rows));
+        let new_logs: Vec<String> = view.state.logs.iter().skip(n).map(|e| e.text.clone()).collect();
+        assert!(new_logs.iter().any(|t| t == "设置已保存；本次改动不影响连接，保持在线。"), "unchanged link log: {new_logs:?}");
+        assert_eq!(sims(&view), sims_before, "no reconnect for an unchanged serial table");
+        assert_eq!(view.state.connected_at, conn_before);
+        assert!(view.state.connected);
+    }
+    // (5) serial link change with no session, no scan confirmation and no demo → wording 连接未改动，保持在线。 and no
+    // connect attempt (connect_real is never called here)
+    {
+        let mut state = UiState::new(demo_config(), "config.example.json".into(), false, true);
+        state.config_path_override = Some(dir.join("cfg5.json"));
+        assert!(!state.connected && !state.demo && !state.cfg.ui_scan_confirmed);
+        let mut view = MainView::new(state);
+        let mut rows = view.state.cfg.ports.clone(); rows[0].baud = 4800;
+        let n = view.state.logs.len();
+        view.apply_dialog_result(DialogResult::SaveSerial(rows));
+        let new_logs: Vec<String> = view.state.logs.iter().skip(n).map(|e| e.text.clone()).collect();
+        assert!(new_logs.iter().any(|t| t == "设置已保存；连接未改动，保持在线。"), "link changed without a live session: {new_logs:?}");
+        assert_eq!(view.state.cfg.ports[0].baud, 4800);
+        assert!(!view.state.connected, "no reconnect without a session / scan confirmation / demo");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

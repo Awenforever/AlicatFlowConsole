@@ -3655,3 +3655,52 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 3. **诊断对话框结构性缺口（未做）**：Rust 诊断对话框是简化发现项卡片视图；Python `compact_diagnostics.DiagnosticDialog` 的 5 个标签页（问题/设备/串口/通信原帧/配置）、两个只读 `QPlainTextEdit` 窗格（`log_text` 通信原帧、`config_text` 配置）与 `link_panel`（串口自检输出）及其右键菜单（`QPlainTextEdit` 标准只读菜单：Copy/Select All/…）、文本选择、滚动保持（`_set_text_keeping_scroll`）、复制/导出报告/打开日志目录/重新诊断/串口自检按钮均未移植。要做「诊断只读面板菜单与选择」需先整体移植该对话框（建议另开多段任务）。
 4. **日志文案只对齐本段三条**：启发式清点 139 条中文日志字面量（57 条未直接命中，含插值/改写误报），人工抽查仍有其它疑似未对齐/缺失项（例如「配置已变更：守护进程已按新配置重启。」「实验计时已随工作簿切换清零。」「有 N 条工况存在列/量程错误…」「稳态摘要写入失败…」「自动连接失败；工作线程会按退避时间继续重试…」「自动识别设定精度为 N 位小数。」「只读安全模式：未执行零点校验。」「正在按新配置自动重连。」等），部分可能已用不同措辞存在于其它模块，未逐条核对；完整逐条对照仍是后续工作。
 5. **其它既有差异**沿用第九十三–九十七段（设置对话框串口表 Rust 可编辑 vs Python 只读无菜单；Rust 数值栏无千分位/后缀 " mm"、超范围键入不自动夹取、Step 不写 Undoer；菜单快捷键只显示不执行等）。仅离屏 wgpu + kittest 与 PySide6 offscreen；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
+
+---
+
+## P5c（第九十九段）：设置保存日志文案对齐 Python + 按需自动重连（`open_device_config` 设备摘要日志 / `open_settings` 串口保存三态日志与 `_link_config_changed` 重连判定）
+
+### 背景与基准（Python `main_window.py` 源码路径）
+
+- **`open_device_config(device_id)`（约 5136–5212）**：设备对话框接受后把编辑写回 `cfg`（`new_device` / `new_mapping`）并保存；随后记 `INFO`：`f"{device.label}: 设备设置已保存；气体 {dialog.result_device.gas}，单位 {dialog.result_device.unit}，" + ("来源列 " + dialog.result_mapping.column if dialog.result_mapping.column else "未关联来源列") + "。"` —— `device.label` 是打开对话框前的旧 `device` 对象（`self.cfg.devices[i] = new_device` 替换后局部变量仍指旧对象；改显示名后日志仍用旧名，照搬此行为），气体/单位取新设备，来源列取新 mapping 的 `column`（空则「未关联来源列」）。
+- **重连判定**：`needs_reconnect = _link_config_changed(wire_before, self.cfg)`；`was_connected = bool(self.worker)`；若 `needs_reconnect and self.worker: self.stop_worker()`；保存/`_rebuild_cards` 后 `if needs_reconnect and (was_connected or cfg.ui_scan_confirmed or demo): self.connect_clicked()`。
+- **`_link_config_changed(before, after)`（5215–5233）**：只比较活跃串口链——端口排序元组 `(p.id, p.port, p.baud, p.vid, p.pid, p.serial_number)` 与设备排序元组 `(d.id, bool(d.enabled), d.port_id, d.unit_id)`；显示名、气体、单位、安全限值、Excel 映射 scale/offset/blank 等不触发断连。
+- **`open_settings()`（约 5295–5334）**：`needs_reconnect = _link_config_changed(before, self.cfg)`、`was_connected = bool(self.worker)`、`will_reconnect = needs_reconnect and bool(was_connected or cfg.ui_scan_confirmed or demo)`；保存后记 `INFO`：改链且重连 →「设置已保存；串口/设备连接换过，正在按新配置自动重连。」；改链不重连 →「设置已保存；连接未改动，保持在线。」；未改链 →「设置已保存；本次改动不影响连接，保持在线。」；然后 `if will_reconnect: self.connect_clicked()`。
+- **Rust 改动前**：`DialogResult::SaveDevice` 成功只记 `INFO "设备设置已保存：{path}"` 并关框；`DialogResult::SaveSerial` 成功只记 `INFO "串口设置已保存：{path}"` 并关框；**两者都不做连接判定/重连**（改了 Unit ID/波特率后旧会话仍按旧配置跑，直到用户手动重连）。
+
+### 改动
+
+**`rust/crates/alicat-app/src/ui/main_view.rs`**
+
+- 新自由函数 `link_config_changed(before, after) -> bool`（`impl MainView` 前）：按 Python `_link_config_changed` 比较端口元组 `(id, port, baud, vid, pid, serial_number)` 与设备元组 `(id, enabled, port_id, unit_id)`（各自排序后比较）。
+- `DialogResult::SaveDevice(i, draft)`：记 `before_cfg = self.state.cfg.clone()` 与 `old_label = before_cfg.devices[i].label`；校验/应用时先在块内 `draft.apply_to(device)` 并取出 `(gas, unit, device_id)`（避免与后续可变借用冲突），再 `draft.apply_mappings(&mut cfg, &device_id)`，从 `cfg.excel.mappings` 查该设备的 `column`；`Ok((gas, unit, column))`：保存前算 `link_changed = link_config_changed(&before_cfg, &cfg)`、`was_connected = self.state.connected`、`will_reconnect = link_changed && (was_connected || cfg.ui_scan_confirmed || self.state.demo)`；保存成功后 `cancel_source_pick()`；按 Python 记 `INFO "{old_label}: 设备设置已保存；气体 {gas}，单位 {unit}，来源列 {column}。"` 或 `"…，未关联来源列。"`；关对话框/清草稿/复位编辑菜单；`if link_changed && was_connected { self.state.disconnect(); }`；`if will_reconnect { self.state.reconnect_with_current_cfg(); }`。保存失败/校验失败的既有 ERROR/WARN 文案不变。
+- `DialogResult::SaveSerial(rows)`：校验与构造 `cfg` 不变；保存前算 `link_changed / was_connected / will_reconnect`（同上）；保存成功后 `cancel_source_pick()`；按 Python 记三态之一 `INFO`（`"设置已保存；串口/设备连接换过，正在按新配置自动重连。"` / `"设置已保存；连接未改动，保持在线。"` / `"设置已保存；本次改动不影响连接，保持在线。"`）；清 `serial_draft`/`error`、关对话框；`if link_changed && was_connected { self.state.disconnect(); }`；`if will_reconnect { self.state.reconnect_with_current_cfg(); }`。旧「设备设置已保存：{path}」「串口设置已保存：{path}」不再输出。
+
+**`rust/crates/alicat-app/src/ui/state.rs`**
+
+- 新方法 `pub fn reconnect_with_current_cfg(&mut self)`：`if self.connected { self.disconnect(); }` → `self.engine = None` → `self.snapshots.clear()` → `self.reset_card_tracking()` → `if self.demo { self.start_simulator(); self.connect(); } else { self.connect_real(); }`（原 `apply_scan_result` 的重连步骤提出来共用）。
+- `apply_scan_result` 改为调用 `self.reconnect_with_current_cfg()`（行为不变；`apply_scan_config`、`ScanApplyOutcome` 同前）。
+
+### 验证
+
+- 新测 `snapshot_tests::settings_save_logs_and_auto_reconnect_like_python_open_device_and_settings`（全部基于离屏 `UiState` 与 demo 模拟器/未连接态，不触真实串口；`config_path_override` 指向临时目录，结尾清理）：
+  1. **设备保存·不改链**：demo 已连接 4 台；给 device0 设 mapping column `"E"`，`DeviceDraft::from_device_with_cfg` 改 `label="新名称"`、`gas="C2H6"`、`unit="SLPM"`、`full_scale="800.000"` → `apply_dialog_result(SaveDevice(0, draft))`：新日志恰为 `INFO "CH4 · MC-L-500 · 500 SCCM: 设备设置已保存；气体 C2H6，单位 SLPM，来源列 E。"`（**旧 label**、新气体/单位、来源列）；`cfg` 已更新（label/gas/unit/full_scale=800.0）；对话框关闭；「模拟器已启动」条数不变、`connected_at` 不变（未重连）；临时 `cfg1.json` 已写。
+  2. **设备保存·无 mapping**：清空 `cfg.excel.mappings` 后保存气体 `"CH4"` → 日志以「，未关联来源列。」结尾。
+  3. **设备保存·改链**：把 `draft.unit_id` 由 demo 的 `"A"` 改为唯一 `"Z"`（先写 `"B"` 会触发演示模拟器校验「模拟设备的 Unit ID 必须唯一」失败——测试已改唯一值）→ 保存后：摘要日志照常；`connected_at > 之前`（发生重连）；`connected` 为真；`snapshots` 中出现 `unit_id == "Z"`（新会话按新配置轮询）。重复的「演示模式：模拟器已启动」日志因 3 s 去重不新增，故用连接时间戳 + 新会话快照证明重连。
+  4. **串口保存·改链**：demo 已连接；`cfg.ports[0].baud` `19200→9600` 作为 `SaveSerial(rows)` → 新日志含「设置已保存；串口/设备连接换过，正在按新配置自动重连。」；`cfg.ports[0].baud == 9600`；对话框关闭、`serial_draft == None`；`connected_at > 之前`（重连）；临时 `cfg3.json` 已写。
+  5. **串口保存·不改链**：原样 rows 提交 → 日志「设置已保存；本次改动不影响连接，保持在线。」；`connected_at` 不变；仍在线。
+  6. **串口保存·改链但无会话无确认非演示**：`UiState::new(demo_config(), …, demo=false, read_only=true)`（`connected=false、ui_scan_confirmed=false、demo=false`），改 `baud=4800` → 日志「设置已保存；连接未改动，保持在线。」；`cfg.ports[0].baud == 4800`；`!connected`（未调用 `connect_real`，不接触真实硬件）。
+- 运行：新测单跑 **1 passed**（3.86 s）；全量 `cargo test --workspace --offline` → rc=0、**325 passed**（app bin 127 = 126 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 341.01 s）。
+- **docs 快照同步**：`docs/rust-verify/ui` 119 张既有快照重写（离屏 wgpu 字节每次运行非完全确定，同往轮）；无新增/删除正式快照。
+
+### 已知差异与限制（P5c 第九十九段）
+
+1. **非演示 `will_reconnect` 路径未在测试中触发**：当 `link_changed && !was_connected && (ui_scan_confirmed || demo)` 且非演示时，`reconnect_with_current_cfg` 会调用 `connect_real()`（可能拉起 alicatd 或打开真实串口）；测试只用 demo 模拟器与「不重连」的非演示未连接态覆盖，未在无仪表环境下实际执行非演示重连（与既有 `apply_scan_result` 同一风险面，未改其逻辑只提方法）。
+2. **设备保存的日志用旧 `label`**：照搬 Python `open_device_config` 里 `device` 仍是打开对话框前对象的行为（改显示名后摘要仍写旧名）；气体/单位取新设备；若 Python 实际因其它引用改为新名，此处会与真实运行略有出入（按源码字面）。
+3. **摘要中的 `column`**：Rust 的 mapping `column` 在设备对话框里不可改（来源列下拉为静态展示），日志中的 `column` 是保存后 `cfg.excel.mappings` 里该设备的既有列（有 mapping 且 column 非空 →「来源列 X」；否则「未关联来源列」）——与 Python `dialog.result_mapping.column` 在「列不可改」时等价。
+4. **保存后的其它副作用**：Python `open_device_config` 保存后会 `_reload_workbook_in_background()` 以新 mapping（scale/offset/blank）重算工作簿并 `_rebuild_cards()`；Rust 只做 `cancel_source_pick()` + 保存 cfg + 按需重连，**未重新加载工作簿**（scale/offset/blank 改动需用户手动重新加载才作用于表格；卡片从 cfg 读取会自动更新）。既有差异，本段未改。
+5. **Python 的「保存时换来源列且当前有实时流量 → 阻止更改」门控**（`_live_flow_reason/_block_source_change`）未移植——Rust 设备对话框本就不能改来源列，暂不触发；若日后开放列编辑需补。
+6. **`was_connected` 近似**：Rust 用 `self.state.connected` 近似 Python `bool(self.worker)`（正在连接/尚未成功的 worker 在 Rust 里 connected=false），极端连接中保存的差异未验证。
+7. **串口保存日志三态**：未改链分支由原样 rows 覆盖；只改 `protocol`/`timeout_ms`/`retries` 等不在 `_link_config_changed` 元组里的字段在 Python 也算未改链 → 同一日志，Rust `link_config_changed` 同样只看元组字段，一致。
+8. 其它既有差异沿用第九十三–九十八段（诊断对话框结构性缺口；设置对话框串口表 Rust 可编辑 vs Python 只读表；Rust 数值栏无千分位/后缀 " mm" 等；其它日志候选未逐条对齐）。仅离屏 wgpu/kittest 与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
+

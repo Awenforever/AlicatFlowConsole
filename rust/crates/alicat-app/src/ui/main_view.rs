@@ -1262,6 +1262,20 @@ pub fn cell_editor_rect(col_left: f32, col_w: f32, row_top: f32, row_h: f32) -> 
     Rect::from_min_size(pos2(col_left + 2.0, row_top + 1.0), vec2(w, h))
 }
 
+/// main_window._link_config_changed: true when a configuration edit touches the live serial link — the port
+/// list (id, port, baud, vid, pid, serial number) or the device list (id, enabled, port_id, unit_id). Display
+/// labels, gases, units, safety limits, scale/offset/blank mappings can change without dropping a connection.
+fn link_config_changed(before: &alicat_core::model::AppConfig, after: &alicat_core::model::AppConfig) -> bool {
+    let ports = |cfg: &alicat_core::model::AppConfig| -> Vec<(String, String, i64, String, String, String)> {
+        let mut v: Vec<_> = cfg.ports.iter().map(|p| (p.id.clone(), p.port.clone(), p.baud, p.vid.clone(), p.pid.clone(), p.serial_number.clone())).collect();
+        v.sort(); v
+    };
+    let devices = |cfg: &alicat_core::model::AppConfig| -> Vec<(String, bool, String, String)> {
+        let mut v: Vec<_> = cfg.devices.iter().map(|d| (d.id.clone(), d.enabled, d.port_id.clone(), d.unit_id.clone())).collect();
+        v.sort(); v
+    };
+    ports(before) != ports(after) || devices(before) != devices(after)
+}
 impl MainView {
     pub fn new(state: UiState) -> Self {
         Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
@@ -1412,28 +1426,50 @@ impl MainView {
             DialogResult::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.reset_device_edit_ctxs(); }
             DialogResult::Notify(msg) => { self.state.push_log("INFO", msg); self.dialog = Dialog::None; self.dialog_state.reset_device_edit_ctxs(); }
             DialogResult::SaveDevice(i, draft) => {
+                // main_window.open_device_config: save the edited device, log the summary, and reconnect when the edit
+                // touched the live link (ports / device list / port_id / unit_id) while a session was running, a real
+                // scan had confirmed the wiring, or demo mode is on.
+                let before_cfg = self.state.cfg.clone();
+                let old_label = before_cfg.devices.get(i).map(|d| d.label.clone()).unwrap_or_default();
                 let mut cfg = self.state.cfg.clone();
-                let outcome: Result<(), String> = (|| {
-                    let device = cfg.devices.get_mut(i).ok_or_else(|| "设备不存在".to_string())?;
-                    let device_id = device.id.clone();
-                    draft.apply_to(device)?;
+                let outcome: Result<(String, String, String), String> = (|| {
+                    let (gas, unit, device_id) = {
+                        let device = cfg.devices.get_mut(i).ok_or_else(|| "设备不存在".to_string())?;
+                        draft.apply_to(device)?;
+                        (device.gas.clone(), device.unit.clone(), device.id.clone())
+                    };
                     draft.apply_mappings(&mut cfg, &device_id)?;
-                    Ok(())
+                    let column = cfg.excel.mappings.iter().find(|m| m.device_id == device_id).map(|m| m.column.clone()).unwrap_or_default();
+                    Ok((gas, unit, column))
                 })();
                 match outcome {
-                    Ok(()) => match self.state.apply_config_and_save(cfg) {
-                        Ok(path) => {
-                            // main_window._rebuild_cards(): a saved device config rebuilds the cards → cancel a source pick.
-                            self.cancel_source_pick();
-                            self.state.push_log("INFO", format!("设备设置已保存：{}", path.display()));
-                            self.dialog = Dialog::None; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.reset_device_edit_ctxs();
+                    Ok((gas, unit, column)) => {
+                        let link_changed = link_config_changed(&before_cfg, &cfg);
+                        let was_connected = self.state.connected;
+                        let will_reconnect = link_changed && (was_connected || cfg.ui_scan_confirmed || self.state.demo);
+                        match self.state.apply_config_and_save(cfg) {
+                            Ok(_path) => {
+                                // main_window._rebuild_cards(): a saved device config rebuilds the cards → cancel a source pick.
+                                self.cancel_source_pick();
+                                // main_window.open_device_config: f"{device.label}: 设备设置已保存；气体 {gas}，单位 {unit}，" +
+                                // ("来源列 " + mapping.column if column else "未关联来源列") + "。" (device.label is the
+                                // pre-edit device object, as in Python).
+                                let src = if column.is_empty() { "未关联来源列".to_string() } else { format!("来源列 {column}") };
+                                self.state.push_log("INFO", format!("{old_label}: 设备设置已保存；气体 {gas}，单位 {unit}，{src}。"));
+                                self.dialog = Dialog::None; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.reset_device_edit_ctxs();
+                                if link_changed && was_connected { self.state.disconnect(); }
+                                if will_reconnect { self.state.reconnect_with_current_cfg(); }
+                            }
+                            Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
                         }
-                        Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
-                    },
+                    }
                     Err(msg) => { self.state.push_log("WARN", format!("设备设置无效：{msg}")); self.dialog_state.error = Some(msg); }
                 }
             }
             DialogResult::SaveSerial(rows) => {
+                // main_window.open_settings: persist the serial table; log the link-change verdict and reconnect when
+                // the change touched the live link while connected, scan-confirmed or in demo mode.
+                let before_cfg = self.state.cfg.clone();
                 let outcome: Result<alicat_core::model::AppConfig, String> = (|| {
                     if rows.is_empty() { return Err("至少保留一个串口组".into()); }
                     let mut seen = std::collections::BTreeSet::new();
@@ -1447,15 +1483,26 @@ impl MainView {
                     Ok(cfg)
                 })();
                 match outcome {
-                    Ok(cfg) => match self.state.apply_config_and_save(cfg) {
-                        Ok(path) => {
-                            // main_window._rebuild_cards(): a saved serial config rebuilds the cards → cancel a source pick.
-                            self.cancel_source_pick();
-                            self.state.push_log("INFO", format!("串口设置已保存：{}", path.display()));
-                            self.dialog_state.serial_draft = None; self.dialog_state.error = None; self.dialog = Dialog::None;
+                    Ok(cfg) => {
+                        let link_changed = link_config_changed(&before_cfg, &cfg);
+                        let was_connected = self.state.connected;
+                        let will_reconnect = link_changed && (was_connected || cfg.ui_scan_confirmed || self.state.demo);
+                        match self.state.apply_config_and_save(cfg) {
+                            Ok(_path) => {
+                                // main_window._rebuild_cards(): a saved serial config rebuilds the cards → cancel a source pick.
+                                self.cancel_source_pick();
+                                // main_window.open_settings: INFO log lines (identical wording)
+                                let msg = if link_changed {
+                                    if will_reconnect { "设置已保存；串口/设备连接换过，正在按新配置自动重连。" } else { "设置已保存；连接未改动，保持在线。" }
+                                } else { "设置已保存；本次改动不影响连接，保持在线。" };
+                                self.state.push_log("INFO", msg.to_string());
+                                self.dialog_state.serial_draft = None; self.dialog_state.error = None; self.dialog = Dialog::None;
+                                if link_changed && was_connected { self.state.disconnect(); }
+                                if will_reconnect { self.state.reconnect_with_current_cfg(); }
+                            }
+                            Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
                         }
-                        Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
-                    },
+                    }
                     Err(msg) => { self.state.push_log("WARN", format!("串口设置无效：{msg}")); self.dialog_state.error = Some(msg); }
                 }
             }

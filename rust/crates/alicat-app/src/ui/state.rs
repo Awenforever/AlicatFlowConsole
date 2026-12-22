@@ -1474,14 +1474,22 @@ impl UiState {
         if discovered.is_empty() { return Ok(ScanApplyOutcome::default()); }
         let (out, reconnect) = self.apply_scan_config(discovered)?;
         if !reconnect { return Ok(out); }
+        self.reconnect_with_current_cfg();
+        Ok(ScanApplyOutcome { selected: out.selected, unchanged: false, reconnected: self.connected })
+    }
+
+    /// Tear down the live engine (if any) and connect again with the current configuration — the steps
+    /// apply_scan_result used after a wiring change (demo restarts its simulator, real hardware reconnects via
+    /// connect_real). Shared with the settings-save flows (main_window.open_settings / open_device_config).
+    pub fn reconnect_with_current_cfg(&mut self) {
         if self.connected { self.disconnect(); }
         self.engine = None;
         self.snapshots.clear();
         self.reset_card_tracking();
         if self.demo { self.start_simulator(); self.connect(); }
         else { self.connect_real(); }
-        Ok(ScanApplyOutcome { selected: out.selected, unchanged: false, reconnected: self.connected })
     }
+
 
     /// First half of apply_scan_result without touching the engine: update (and for real
     /// hardware persist) the configuration. Returns the outcome and whether the wire changed
