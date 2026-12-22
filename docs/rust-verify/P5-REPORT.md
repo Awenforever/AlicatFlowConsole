@@ -3414,3 +3414,71 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. **右键命中区**变为 `editor_rect`（编辑器框，96–143 宽 × ~24 高），不再是整列裁剪框；菜单规则/快捷键/启用态沿用第九十一段测试（已按新打开状态更新两处期望与一处快照名）。
 7. **其它既有差异未改**：字体族（Rust 未打包 SF Mono/Cascadia/Consolas，用默认等宽）；Qt 的 `setFixedHeight(max(22, rect.height()-3))` 与 `updateEditorGeometry` 的 `min(...,26)` 冲突由固定高覆盖——Rust 用探针观测到的实际值 `max(22, row_h−4)`；表格整体行高/列宽不自本段调整。
 8. 仅离屏 wgpu + kittest（1400×860）与 PySide6 offscreen；真实桌面（高分屏、多显示器、输入法、真实鼠标）与仪表未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+
+---
+
+## P5c（第九十五段）：只读 `QLineEdit` 菜单变体（`RO_MENU_ITEMS` 160×77：Copy + Select All）与设备对话框「单位」字段只读化（`unit_combo` `setReadOnly(True)`）
+
+### 背景与基准（PySide6 offscreen 实测真实控件）
+
+- 第九十四段收尾时调研「其余输入控件右键菜单」：先核对 Python 全局设置对话框的串口表是否可编辑——`compact_settings.SettingsDialog._build_ports` 对 `port_table` 调 `readonly_table(table)`（`components.py`：`setEditTriggers(NoEditTriggers)`、选行、无网格）。离屏探针（`SettingsDialog(cfg)`，`resize(1080,740)`，`show` 后 `processEvents`）：
+  - `port_table`：`rowCount 1`（config.example.json 一个串口）、`cols 7`、`editTriggers == NoEditTriggers` True、`contextMenuPolicy` DefaultContextMenu、`rowHeight(0) 33`；`item(0,1).text() == ''`（示例配置 COM 为空）；
+  - `editItem(item)` 是程序直调、绕过 `editTriggers`，会临时建一个编辑器（`findChildren(QLineEdit)` 出现一个可见空名编辑器）；但真实鼠标/键盘交互不会进入编辑；对单元格视口发 `QContextMenuEvent` 后顶层可见 `QMenu` 数 = 0；
+  - `SettingsDialog` 里的 `QLineEdit` 只有 7 个 `qt_spinbox_lineedit`（数值微调框的内部行编辑，默认隐藏，非用户可直接右键的独立输入框）。
+  - 结论：**Python 全局设置对话框的依赖配置是只读表（无编辑、无菜单）**——Rust 侧该对话框「串口/波特率」两个 `text_input` 是 Rust 既有的可编辑差异（见限制），不应再给它接 `QLineEdit` 菜单。
+- 于是剩下的真 `QLineEdit` 只读字段只有 `compact_device_dialog.DeviceConfigDialog` 的「单位」行：`rows` 定义 `("unit_combo", "ro", "单位", {"placeholder": "—"})`；`_make_widget` `ro` 分支 `QLineEdit(); setReadOnly(True); setFocusPolicy(Qt.NoFocus)`；加载时 `unit_combo.setText(device.unit or "—")`；保存时 `dev.unit = unit_combo.text().strip() or dev.unit`（只读展示，不从界面改值）。
+- 探针（`DeviceConfigDialog(cfg, cfg.devices[0], cfg.excel.mappings[0])` offscreen `show`）：
+  - `unit_combo`：`text() == 'SCCM'`、`isReadOnly() True`、`placeholderText() == '—'`、`focusPolicy() 0`（NoFocus）、`clearButtonEnabled False`、`cursorPosition 4`、`selectedText() ''`；`contextMenuPolicy` DefaultContextMenu。
+  - 向它发 `QContextMenuEvent` → 顶层 `QMenu`：**160×77**，actions：`('&Copy\tCtrl+C', enabled=False, sep=False)`、`('', enabled=True, sep=True)`、`('Select All\tCtrl+A', enabled=True, sep=False)`（无选区、文本非空）。
+  - `setSelection(0, len)` 后：`Copy enabled、Select All disabled`；`setText('')`（空文本）：两者皆 disabled。
+  - 抓图 `py_ro_menu_no_selection.png`（160×77）像素分析：白底、1 px `#D0D5DD` 边框、圆角；分隔线仅一条 `#EAECF0` 132 px 宽，`x 14..145`、行 `y=38`；文字行带 `y 16..27`（Copy）与 `y 52..61`（Select All）；控件左上圆角等与 9 项菜单同款。⇒ 与 9 项菜单同一布局节奏：项 148×28 于 `x+6`，Copy 顶 `y=6`（底 34，+4 → 分隔线 38，+6 → 下一项 44..72，底边距 5）。
+  - 抓图查看：`py_ro_menu_no_selection.png` 为两行 "Copy  Ctrl+C"（灰）/ 分隔线 / "Select All  Ctrl+A"（深）；下划线助记符 C 与 All 里的 A 与 9 项菜单一致（Qt 同一 `createStandardContextMenu` 模板）。
+- Rust 改动前：设备对话框「单位」行用 `text_input(..., &mut draft.unit, …)` 可聚焦可键入可粘贴（且没有任何右键菜单），与 Qt 的只读 `QLineEdit` 行为不一致。
+
+### 改动
+
+**`rust/crates/alicat-app/src/ui/main_view.rs`（共享菜单：第七种字段类型的只读变体）**
+
+- 常量：`pub const RO_MENU_ITEMS: [(usize, f32, &str, usize, &str); 2] = [(SEARCH_MENU_COPY, 6.0, "Copy", 0, "Ctrl+C"), (SEARCH_MENU_SELECT_ALL, 44.0, "Select All", 7, "Ctrl+A")]`；`pub const RO_MENU_SEPARATOR: f32 = 38.0`（复用 9 项菜单的 item id：`Copy=3`、`Select All=6`，绘制/助记符/快捷键渲染同一套代码）。
+- `SearchCtxMenu` 增 `pub read_only: bool`（打开时 `read_only: st.read_only`）；`EditCtxState` 增 `pub read_only: bool`（非 Default 自动置位：只读调用方每帧在助手前设 `true`；`reset()` 仍清回 false）。
+- 几何：抽出 `ctx_menu_rect_sized(pos, window, w, h)`（同一四边翻转/夹取规则）；`search_ctx_menu_rect` = 160×226；新 `pub fn ro_search_ctx_menu_rect(pos, window) -> Rect` = 160×77；通用 `ctx_menu_rect(menu, window)`、`ctx_menu_item_rects(menu, mr)`（只读走新 `ro_search_ctx_menu_item_rects`：Copy 顶 6、Select All 顶 44，各 148×28 于 `mr.left+6`）、`ctx_menu_enabled(menu, query, state, clipboard)`。
+- 启用规则：新 `pub fn ro_search_menu_enabled(query, state) -> Vec<usize>`：选区非空 → `Copy`；文本非空且当前选区不是全文 → `Select All`（与探针三态完全一致：无选区→仅 Select All；全选→仅 Copy；空文本→无）。
+- `edit_ctx_before_text` / `edit_ctx_paint`：菜单矩形、项矩形、启用集、绘制项表与分隔线表都按 `menu.read_only` 选择（9 项仍是 `SEARCH_MENU_ITEMS` / `SEARCH_MENU_SEPARATORS` [66,187]）；激活动作沿用原 `Copy`（取本字段 `TextEditState` 选区写入剪贴板）/ `Select All`（把 `(0,len)` 写进 `TextEditState` 并作为 `pending_cursor` 由 `edit_ctx_after_text_input` 落存）。
+
+**`rust/crates/alicat-app/src/ui/dialogs.rs`（只读字段与设备对话框接线）**
+
+- `DialogState` 增 `pub dev_unit_ctx: EditCtxState`；在设备对话框草稿重建、关闭、`OpenDevice`、`Notify`、`SaveDevice` 成功、诊断修复进入设备对话框、Esc 关闭等所有原 `dev_label_ctx.reset()` 处同步 `dev_unit_ctx.reset()`。
+- 新助手 `readonly_text_input_ctx(ui, p, rect, value, id, st, clipboard_has_text, clipboard_override, others_blocking)`：
+  - 画与 `text_input` 同款的圆角 8 `SURFACE` 底 + `FIELD_LINE` 边；`st.read_only = true`；`clipboard_mirror_scan`；`edit_ctx_before_text(...)`；**不画 `TextEdit`**（只读字段不可聚焦、不可键入、无光标）；
+  - 自绘文本（`theme::regular(12.5)`、`tx = rect.left()+10`、垂直居中）：从 `TextEditState::load(ui.ctx(), id)` 取选区 `(lo,hi)`（夹到字符数）；有选区时按 `widgets::text_width` 切三段：前缀 `INK`、选区块 `#2F6FED`（圆角 2、高 16 居中）+ 选区文字白色 `#FFFFFF`、后缀 `INK`；无选区且有文本画整段 `INK`；空文本画占位 "—"（`MUTED`，对齐 Qt `placeholderText "—"`）；
+  - `edit_ctx_after_text_input(...)`（写入 `pending_cursor`、记录 `last_field/last_cursor`、保持选区状态）→ `edit_ctx_paint(...)` → 与其它字段同款 `swallow_click` 抬键清理。
+- `paint_device`：顶部改为 `label_blocked = dev_label_ctx.blocked(); unit_blocked = dev_unit_ctx.blocked(); edit_blocked = label_blocked || unit_blocked`（两个字段互为 `others_blocking`：一个菜单开着时右键另一个字段只关旧菜单、不立刻开新菜单，对齐 `QMenu` 抓取）；「单位」行 `i == 1` 改调 `readonly_text_input_ctx(ui, p, r, &draft.unit, ui.id().with("dev_meas_unit"), &mut dstate.dev_unit_ctx, clipboard_has_text, clipboard_override, label_blocked)`；草稿重置同步 `dev_unit_ctx.reset()`。
+- `main_view.rs`：所有阻塞表达式（`table_blocked`、`search_popup_open`、`panel_blocked`、内联编辑器 `others`）追加 `dev_unit_ctx.blocked()` / `menu.is_some() || swallow_click`；模态 Esc 守卫加 `dev_unit_ctx.menu.is_none()`；各处 `dev_label_ctx.reset()` 处同步 `dev_unit_ctx.reset()`。
+
+### 验证
+
+- 新测 `snapshot_tests::device_unit_readonly_lineedit_context_menu_copies_selection_like_python`（离屏 wgpu 900×640，dialog_only 设备对话框 Device(0)，`clipboard_override = Some("")`）：
+  - (a) `ro_search_ctx_menu_rect(pos2(880,620), win) == (720,543,160,77)`（靠窗缘向左/上翻转，共用 9 项菜单夹取规则）；
+  - (1) `dev_unit_ctx.last_field` 记录的单位字段矩形 `250×28`（测量卡 340 宽：`340−78−12 × 28`）、在窗内；`read_only` 标志为真；`last_cursor == None`（只读字段无选区无光标）；未选中时渲染无 `#2F6FED` 像素；草稿 `unit == "SCCM"`；
+  - (2) 右键 → `menu.read_only`、`last_menu` 矩形 == `ro_search_ctx_menu_rect(cp, 有效面板 rect)`（kittest 根 Ui 内缩 8 px 的中央面板边距：字段靠右，菜单向左翻转到点击点左侧 `mr.right()==cp.x.round()`；对原始 900×640 窗则恰可放右侧 `(735,345,160,77)`）；项矩形 == `ro_search_ctx_menu_item_rects(mr)`；启用集 == `[Select All]`（无选区：Copy 禁用）；`h1.render()`：白底、左/下 1 px `#D0D5DD` 边、整菜单内 `#EAECF0` 分隔线像素恰 132（仅一条，`y+38`，`y+66` 处为白）、Copy 灰字（`ink_dis` >20 且 `ink` = 0）、Select All 深字（`ink` >20）、无悬停 pill → `device_unit_ctx_menu_select_all_only.png`；
+  - (3) `Esc` 仅关菜单，对话框仍 Device(0)，`last_cursor` 仍 None；
+  - (4) 右键 → 点 Select All → 菜单关闭，`last_cursor == Some((0, 4))`；渲染：单位字段内 `#2F6FED` 选区块像素 > 20（实测整窗选区 bbox `x 620..657, y 337..352`），选区块内/附近白色字形像素 > 5 → `device_unit_readonly_selected.png`；
+  - (5) 再右键：启用集 == `[Copy]`（全文已选 ⇒ Select All 置灰）；渲染：Copy 深字、Select All 灰字（`ink`=0）→ `device_unit_ctx_menu_copy_selected.png`；
+  - (6) 点 Copy：`OutputCommand::CopyText == ["SCCM"]`、菜单关闭、选区保留 `(0,4)`、草稿 `unit` 不变；
+  - (7) 菜单开着时左键点底部「取消」按钮（`(716,593)`）：菜单关闭且点击被吞（`dialog` 仍 Device(0)、草稿不变）；
+  - (8) 关闭菜单后左键点单位字段再键入 `"XYZ"`：草稿 `unit` 仍 `"SCCM"`（无 `TextEdit`，不可键入/不可聚焦）；
+  - (9) 无菜单时 `Esc` 关闭对话框；`dev_unit_ctx.last_field/last_menu` 已重置。
+- 回归：`cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 device` → **15 passed**（含第九十三段 `device_label_context_menu_edits_dialog_label_like_python_lineedit`、`snapshot_dialog_device`、设备筛选/卡片/搜索等）；新测单跑 **1 passed**（5.52 s）；全量 `cargo test --workspace --offline` → rc=0、**321 passed**（app bin 123 = 122 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 333.65 s）。
+- 目视（最近邻放大）：选中态——「期望气体 CH4」与「满量程 500.000」之间「单位」行白底圆角 8 字段里 `SCCM` 整段蓝底白字（`#2F6FED` 选区块高 16 px、白字）；无选区菜单——Copy 灰、Select All 深；全选后菜单——Copy 深、Select All 灰；两态分隔线位置/留白与 `py_ro_menu_no_selection.png` 一致。
+- **docs 快照同步**：`docs/rust-verify/ui` 128 张既有快照重写（与往轮一致：离屏 wgpu 快照字节每次运行非完全确定）；新增 `device_unit_ctx_menu_select_all_only.png`、`device_unit_ctx_menu_copy_selected.png`、`device_unit_readonly_selected.png` 3 张；无旧快照删除。
+
+### 已知差异与限制（P5c 第九十五段）
+
+1. **只读字段自绘**：`单位` 现在是自绘只读展示（与 `text_input` 同款圆角 8 白底 + `FIELD_LINE` 边框），文本 `theme::regular(12.5)` 与其它字段一致；Qt `unit_combo` 是 `QLineEdit` 走全局 QSS（字号 12.5 左右、高 28、焦点框在只读/NoFocus 下不出现）。选区块高 16 px、圆角 2 为自定绘制（Qt 选区块高度随字体行高、矩形无圆角感）；文本用 Rust 字体（Inter/Invictus 度量）而非 Qt 默认字体。
+2. **`单位` 只读后的语义**：草稿 `draft.unit` 仍来自 `device.unit` 并在保存时写回（`dev.unit = unit_combo.text().strip() or dev.unit` 等价），界面无法改它——此前 Rust 可直接键入改单位，属行为收紧（对齐 Python）；空单位显示占位 "—"（`MUTED`，与 Qt `placeholderText` 的灰字近似；Qt 占位色未逐像素比对）。
+3. **菜单键盘/鼠标**：只读菜单沿用共享键盘规则（Esc/↑/↓/Enter，↑↓ 只在启用项间移动——只读菜单只有一个启用项时即停在该项）；Qt `QMenu` 对分隔线/助记符（`Ctrl+C`/`Ctrl+A` 快捷键本身未实现，与其他菜单一致只显示文本）不额外处理。菜单在窗口/对话框边缘的翻转规则为同一套 4 px 夹取（已用 900×640 面板内侧的真实翻转覆盖）；滚动/高分屏/真实指针未复验。
+4. **两个字段的菜单互斥**：`显示名称` 与 `单位` 互为 `others_blocking`——一个菜单开着时右键另一个字段只关闭旧菜单（`QMenu` 抓取语义），需要再点一次才打开新菜单；左键点其它控件同样先被吞掉关闭菜单。
+5. **只读字段焦点**：共享助手在菜单动作后会 `request_focus(field_id)`（为可编辑字段恢复焦点用），对只读字段该 id 无 `TextEdit` 控件：只写 egui 内存焦点、无可视光标/不可键入；不影响其它控件（点击/菜单仍正常）。
+6. **设置对话框串口表**：探针确认 Python `SettingsDialog` 的 `port_table` 为 `NoEditTriggers` 只读表、右键无菜单（`editItem` 程序直调除外）；Rust 该对话框「串口 / 波特率」仍为可编辑 `text_input` 且无右键菜单——**既有功能差异，不在本段改动**（若要完全对齐需把这两列改为只读展示 + 依赖「添加/删除/用作选中串口的 COM」按钮，会改变既有可编辑能力，留待拍板）。
+7. **未覆盖**：诊断对话框只读 `QPlainTextEdit` 面板（Rust 为 painter 自绘、无文本选择模型）的右键菜单（Qt 为 `QPlainTextEdit` 标准只读菜单：Copy/Select All 等，160×226 或带额外项）与可选择性；Excel 导入对话框的 `path_edit/name_edit`（Rust 用原生文件对话框，不绘制）；设备对话框在 Qt 里为下拉框/微调框的其它行（`QComboBox/QDoubleSpinBox`，内部 `qt_spinbox_lineedit`）的右键行为未探针未对齐；三击选段；其余自绘控件悬停/聚焦态。
+8. 仅离屏 wgpu + kittest（900×640 dialog_only）与 PySide6 offscreen；真实桌面、真实鼠标/屏幕像素与仪表未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。

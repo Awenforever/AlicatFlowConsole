@@ -117,6 +117,8 @@ pub struct DialogState {
     pub help_edit_ctx: EditCtxState,
     /// Standard edit context menu state of the device dialog's 显示名称 field (compact_device_dialog label_edit, QLineEdit, part 93).
     pub dev_label_ctx: EditCtxState,
+    /// Read-only QLineEdit menu state of the device dialog's 单位 field (compact_device_dialog unit_combo, setReadOnly(True), part 95).
+    pub dev_unit_ctx: EditCtxState,
     pub settings_tab: usize,
     pub device_tab: usize,
     pub search: String,
@@ -127,7 +129,7 @@ pub struct DialogState {
     pub diagnostics: Vec<alicat_core::diagnostics::Finding>,
 }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new() } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new() } }
 }
 
 /// Text input styled like the reference fields.
@@ -165,6 +167,49 @@ fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String
     let (pd, pr) = ui.ctx().input(|i| (i.pointer.primary_down(), i.pointer.any_released()));
     if st.swallow_click && !pd && !pr { st.swallow_click = false; }
     resp.changed() || changed
+}
+
+/// Read-only text field with the read-only QLineEdit's context menu (DeviceConfigDialog's 单位 field is a
+/// QLineEdit with setReadOnly(True) and Qt.NoFocus: PySide6 offscreen probe → menu 160×77 with only
+/// "&Copy\tCtrl+C" (enabled with a non-empty selection) + separator + "Select All\tCtrl+A" (enabled when there is
+/// text and the selection is not the whole text); no caret, focusPolicy NoFocus). The value cannot be typed into:
+/// no TextEdit is drawn; the selection set by the menu (Select All) is painted as the #2F6FED block with white
+/// glyphs (palette Highlight / HighlightedText) and kept in the field's TextEditState, so Copy copies it.
+#[allow(clippy::too_many_arguments)]
+fn readonly_text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &str, id: egui::Id, st: &mut EditCtxState, clipboard_has_text: &mut bool, clipboard_override: Option<&str>, others_blocking: bool) {
+    widgets::rounded(p, rect, 8, SURFACE, Some(FIELD_LINE));
+    st.read_only = true;
+    let mut text = value.to_string();
+    clipboard_mirror_scan(ui, clipboard_has_text);
+    let fr = edit_ctx_before_text(ui, st, id, rect, &mut text, clipboard_has_text, clipboard_override, others_blocking);
+    // paint the value (the field has no caret / no typing): optional #2F6FED selection from the stored range
+    let ts = egui::widgets::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+    let n = text.chars().count();
+    let (lo, hi) = ts.cursor.char_range().map(|r| { let r = r.as_sorted_char_range(); (r.start.0.min(n), r.end.0.min(n)) }).unwrap_or((0, 0));
+    let f = theme::regular(12.5);
+    let tx = rect.left() + 10.0;
+    let cy = rect.center().y;
+    if lo < hi {
+        let prefix: String = text.chars().take(lo).collect();
+        let mid: String = text.chars().skip(lo).take(hi - lo).collect();
+        let suffix: String = text.chars().skip(hi).collect();
+        let wpre = if prefix.is_empty() { 0.0 } else { widgets::text_width(ui, &prefix, &f) };
+        let wmid = widgets::text_width(ui, &mid, &f);
+        if !prefix.is_empty() { widgets::text(p, pos2(tx, cy), Align2::LEFT_CENTER, &prefix, f.clone(), INK); }
+        let sel = Rect::from_min_size(pos2(tx + wpre, cy - 8.0), vec2(wmid.max(3.0), 16.0));
+        p.rect_filled(sel, CornerRadius::same(2), Color32::from_rgb(0x2F, 0x6F, 0xED));
+        widgets::text(p, pos2(tx + wpre, cy), Align2::LEFT_CENTER, &mid, f.clone(), Color32::WHITE);
+        if !suffix.is_empty() { widgets::text(p, pos2(tx + wpre + wmid, cy), Align2::LEFT_CENTER, &suffix, f.clone(), INK); }
+    } else if text.is_empty() {
+        // Qt placeholder "—" (placeholderText of the ro field)
+        widgets::text(p, pos2(tx, cy), Align2::LEFT_CENTER, "—", f, MUTED);
+    } else {
+        widgets::text(p, pos2(tx, cy), Align2::LEFT_CENTER, &text, f, INK);
+    }
+    edit_ctx_after_text_input(ui, st, id, rect, &text, fr.pending_cursor, fr.refocus);
+    edit_ctx_paint(ui, st, id, &text, *clipboard_has_text);
+    let (pd, pr) = ui.ctx().input(|i| (i.pointer.primary_down(), i.pointer.any_released()));
+    if st.swallow_click && !pd && !pr { st.swallow_click = false; }
 }
 
 const RED_DOT: Color32 = Color32::from_rgb(0xF0, 0x4F, 0x45);
@@ -752,9 +797,11 @@ fn paint_settings_kv(ui: &Ui, p: &egui::Painter, card_rect: Rect, title: &str, r
 }
 
 fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dstate: &mut DialogState, index: usize, clipboard_has_text: &mut bool, clipboard_override: Option<&str>) -> Option<DialogResult> {
-    // QMenu mouse grab: while the 显示名称 field's edit menu is open (or the release of the press that closed it is
-    // pending) the dialog's own widgets ignore pointer input and the wheel.
-    let edit_blocked = dstate.dev_label_ctx.blocked();
+    // QMenu mouse grab: while the 显示名称 / 单位 field's edit menus are open (or the release of the press that closed one
+    // is pending) the dialog's own widgets ignore pointer input and the wheel.
+    let label_blocked = dstate.dev_label_ctx.blocked();
+    let unit_blocked = dstate.dev_unit_ctx.blocked();
+    let edit_blocked = label_blocked || unit_blocked;
     if header(ui, p, rect, "设备设置") && !edit_blocked { return Some(DialogResult::Close); }
     let devices = &state.cfg.devices;
     if devices.is_empty() { return None; }
@@ -783,6 +830,7 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
         dstate.device_draft_for = idx;
         dstate.error = None;
         dstate.dev_label_ctx.reset();
+        dstate.dev_unit_ctx.reset();
     }
 
     // ---------------------------------------------- readback card
@@ -827,7 +875,7 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
             widgets::text(p, pos2(idc.left() + 96.0, cy), Align2::RIGHT_CENTER, label, theme::regular(12.5), MUTED);
             let r = Rect::from_min_size(pos2(idc.left() + 108.0, cy - 15.0), vec2(idc.width() - 108.0 - 16.0, 30.0));
             match i {
-                0 => { text_input_ctx(ui, p, r, &mut draft.label, ui.id().with("dev_id_label"), &mut dstate.dev_label_ctx, clipboard_has_text, clipboard_override, false); }
+                0 => { text_input_ctx(ui, p, r, &mut draft.label, ui.id().with("dev_id_label"), &mut dstate.dev_label_ctx, clipboard_has_text, clipboard_override, unit_blocked); }
                 1 => { text_input(ui, p, r, &mut draft.unit_id, ui.id().with("dev_id_unit"), false); }
                 2 => { text_input(ui, p, r, &mut draft.port_id, ui.id().with("dev_id_port"), false); }
                 _ => {
@@ -880,7 +928,8 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
             let r = Rect::from_min_size(pos2(mc.left() + 78.0, cy - 14.0), vec2(mc.width() - 78.0 - 12.0, 28.0));
             match i {
                 0 => { text_input(ui, p, r, &mut draft.gas, ui.id().with("dev_meas_gas"), false); }
-                1 => { text_input(ui, p, r, &mut draft.unit, ui.id().with("dev_meas_unit"), false); }
+                // 单位: a read-only QLineEdit (unit_combo, setReadOnly(True), NoFocus) — not editable; right-click menu = Copy + Select All
+                1 => { readonly_text_input_ctx(ui, p, r, &draft.unit, ui.id().with("dev_meas_unit"), &mut dstate.dev_unit_ctx, clipboard_has_text, clipboard_override, label_blocked); }
                 2 => { text_input(ui, p, r, &mut draft.full_scale, ui.id().with("dev_meas_full"), true); }
                 3 => { text_input(ui, p, r, &mut draft.max_setpoint, ui.id().with("dev_meas_max"), true); }
                 _ => { text_input(ui, p, r, &mut draft.pipe_diameter, ui.id().with("dev_meas_pipe"), true); }

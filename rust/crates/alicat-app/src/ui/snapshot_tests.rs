@@ -9088,3 +9088,165 @@ fn cell_editor_geometry_look_and_select_all_like_python_delegate() {
     assert!(h1.state().state.logs.iter().skip(logs_before).any(|l| l.text.starts_with("编辑 ") && l.text.contains(" E 列")), "the commit logged the edit");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn device_unit_readonly_lineedit_context_menu_copies_selection_like_python() {
+    // compact_device_dialog DeviceConfigDialog: the 单位 row is kind "ro" → QLineEdit(); setReadOnly(True);
+    // setFocusPolicy(Qt.NoFocus); setPlaceholderText("—") and shows device.unit (or "—"). Offscreen PySide6 probe of
+    // DeviceConfigDialog(cfg, cfg.devices[0], cfg.excel.mappings[0]): unit_combo = QLineEdit (readOnly True,
+    // focusPolicy 0, enabled True, text "SCCM", contextMenuPolicy DefaultContextMenu, no clear button). Its context
+    // menu is the read-only QLineEdit menu: 160×77, "&Copy\tCtrl+C" (enabled only with a non-empty selection),
+    // separator 132×1 #EAECF0 at y+38, "Select All\tCtrl+A" at y+44 (enabled when there is text and the selection is
+    // not the whole text). Rust: the unit field is no longer a text_input but a read-only field painted with the
+    // value (or the "—" placeholder), its selection painted #2F6FED with white glyphs; sixth/seventh menu kind:
+    // the shared EditCtxState with read_only = true (RO_MENU_ITEMS), Copy + Select All only.
+    use egui_kittest::Harness;
+    use crate::ui::main_view::{ro_search_ctx_menu_rect, ro_search_ctx_menu_item_rects, ro_search_menu_enabled, SEARCH_MENU_COPY, SEARCH_MENU_SELECT_ALL};
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (900.0_f32, 640.0_f32);
+    let win = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
+    // (a) geometry helper: 160×77 with the same flip/clamp rules as the 9-item menu
+    let flipped = ro_search_ctx_menu_rect(egui::pos2(880.0, 620.0), win);
+    assert_eq!((flipped.left(), flipped.top(), flipped.width(), flipped.height()), (720.0, 543.0, 160.0, 77.0), "RO menu flips left/up near the window edge");
+    let unit_text = demo_config().devices[0].unit.clone();
+    assert!(!unit_text.is_empty(), "the demo device has a unit");
+    let mut v = MainView::dialog_only(UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false), crate::ui::Dialog::Device(0));
+    v.clipboard_override = Some(String::new());
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_step_dt(1.0 / 60.0).with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step(); h1.step();
+    let rclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let press_copy_like = |h: &mut Harness<MainView>, pos: egui::Pos2| -> Vec<String> {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        let cmds: Vec<String> = h.output().platform_output.commands.iter().filter_map(|c| match c { egui::OutputCommand::CopyText(s) => Some(s.clone()), _ => None }).collect();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+        cmds
+    };
+    let type_text = |h: &mut Harness<MainView>, s: &str| { h.event(egui::Event::Text(s.to_string())); h.step(); h.step(); };
+    let enabled_now = |h: &Harness<MainView>, id: egui::Id, q: &str| -> Vec<usize> {
+        let ts = egui::widgets::text_edit::TextEditState::load(&h.ctx, id).unwrap_or_default();
+        ro_search_menu_enabled(q, &ts)
+    };
+    let unit = |h: &Harness<MainView>| -> String { h.state().dialog_state.device_draft.as_ref().map(|d| d.unit.clone()).unwrap_or_default() };
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let count = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let white = [0xFFu8, 0xFF, 0xFF];
+    let border = [0xD0u8, 0xD5, 0xDD];
+    let sep = [0xEAu8, 0xEC, 0xF0];
+    let ink = [0x1Du8, 0x29, 0x39];
+    let ink_dis = [0x8Eu8, 0x94, 0x9C];
+    let sel_bg = [0x2Fu8, 0x6F, 0xED];
+    // (1) the 单位 field is recorded (266×28 at 900×640 dialog_only), shows device.unit, read-only: no selection yet
+    assert_eq!(h1.state().dialog, crate::ui::Dialog::Device(0));
+    assert_eq!(unit(&h1), unit_text, "the draft carries the configured unit");
+    let (uid, ur) = h1.state().dialog_state.dev_unit_ctx.last_field.expect("unit field recorded");
+    assert_eq!((ur.width(), ur.height()), (250.0, 28.0), "the 单位 field rect in the measurement card (900×640 dialog_only: measurement card 340 wide; field = 340−78−12 × 28)");
+    assert!(win.contains(ur.center()));
+    assert!(h1.state().dialog_state.dev_unit_ctx.read_only, "the unit field owns the read-only QLineEdit menu kind");
+    assert!(h1.state().dialog_state.dev_unit_ctx.last_cursor.is_none(), "read-only field with NoFocus: nothing selected, no caret");
+    assert!(count(&h1.render().unwrap(), ur, sel_bg) == 0, "the unselected read-only field shows no selection block");
+    let cp = ur.center();
+    // (2) right-click: read-only menu 160×77 — Copy greyed (no selection), Select All enabled
+    rclick(&mut h1, cp);
+    let menu = h1.state().dialog_state.dev_unit_ctx.menu.clone().expect("unit read-only menu open");
+    assert!(menu.read_only && menu.active.is_none());
+    assert_eq!(enabled_now(&h1, uid, &unit_text), vec![SEARCH_MENU_SELECT_ALL], "no selection: Copy disabled, Select All enabled (text present)");
+    let (mr, items) = h1.state().dialog_state.dev_unit_ctx.last_menu.clone().expect("menu geometry");
+    // the kittest root Ui is inset by the central-panel margin (8 px): the field sits near the right edge, so the
+    // 160×77 RO menu flips to the left of the click point (QMenu rule), while against the raw 900×640 window it would fit right
+    let eff = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(w - 8.0, h - 8.0));
+    assert_eq!(mr, ro_search_ctx_menu_rect(cp, eff), "RO menu 160×77 placed by the shared QMenu rules (flips left at the dialog's right edge)");
+    assert_eq!(mr.right(), cp.x.round(), "flipped left: the menu's right edge sits at the click x");
+    assert_eq!(mr.top(), cp.y.round(), "fits below the click: no vertical flip");
+    assert_eq!(ro_search_ctx_menu_rect(cp, win), egui::Rect::from_min_size(egui::pos2(735.0, 345.0), egui::vec2(160.0, 77.0)), "against the raw 900×640 window the menu would sit to the right");
+    assert_eq!(items, ro_search_ctx_menu_item_rects(mr), "RO item geometry: Copy at y+6, Select All at y+44, 148×28 at x+6");
+    let item = |id: usize| -> egui::Rect { items.iter().find(|(i, _)| *i == id).map(|(_, r)| *r).unwrap_or_else(|| panic!("item {id}")) };
+    let img0 = h1.render().expect("wgpu render RO menu (select all only)");
+    img0.save(out_dir().join("device_unit_ctx_menu_select_all_only.png")).expect("save png");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 2.0), white, "white menu background");
+    assert_eq!(px(&img0, mr.left(), mr.top() + 40.0), border, "1 px #D0D5DD left border");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.bottom() - 1.0), border, "1 px #D0D5DD bottom border");
+    assert_eq!(count(&img0, mr, sep), 132, "exactly one 132 px #EAECF0 separator in the 160×77 menu");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 38.0), sep, "the separator sits at y+38 like the Qt probe");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 66.0), white, "no separator at y+66 (that is the 9-item menu)");
+    assert!(count(&img0, item(SEARCH_MENU_COPY), ink_dis) > 20 && count(&img0, item(SEARCH_MENU_COPY), ink) == 0, "Copy greyed out without a selection");
+    assert!(count(&img0, item(SEARCH_MENU_SELECT_ALL), ink) > 20, "Select All enabled (dark ink)");
+    assert_eq!(count(&img0, item(SEARCH_MENU_COPY), sel_bg) + count(&img0, item(SEARCH_MENU_SELECT_ALL), sel_bg), 0, "no hover pill");
+    // (3) Esc closes the popup only; the dialog stays on device 0 and nothing is selected
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().dialog_state.dev_unit_ctx.menu.is_none() && h1.state().dialog == crate::ui::Dialog::Device(0));
+    assert!(h1.state().dialog_state.dev_unit_ctx.last_cursor.is_none());
+    // (4) Select All through the menu selects the whole unit text; the read-only field paints it #2F6FED with white glyphs
+    rclick(&mut h1, cp);
+    let all_rect = item(SEARCH_MENU_SELECT_ALL);
+    lclick(&mut h1, all_rect.center());
+    assert!(h1.state().dialog_state.dev_unit_ctx.menu.is_none(), "the menu closes after Select All");
+    assert_eq!(h1.state().dialog_state.dev_unit_ctx.last_cursor, Some((0, unit_text.chars().count())), "Select All selected the whole unit");
+    let img1 = h1.render().expect("wgpu render read-only field with selection");
+    img1.save(out_dir().join("device_unit_readonly_selected.png")).expect("save png");
+    let n_sel = count(&img1, ur, sel_bg);
+    assert!(n_sel > 20, "the read-only field paints the #2F6FED selection block over the unit ({n_sel} px)");
+    // white glyph pixels inside the selection block region (selection-color #FFFFFF)
+    let mut white_in_sel = 0usize;
+    for y in (ur.top().floor() as i32)..(ur.bottom().ceil() as i32) { for x in (ur.left().floor() as i32)..(ur.right().ceil() as i32) {
+        if n_sel > 0 && px(&img1, x as f32, y as f32) == sel_bg {
+            for dx in -4i32..=4 { for dy in -7i32..=7 { let q = px(&img1, (x + dx) as f32, (y + dy) as f32); if q == white { white_in_sel += 1; } } }
+        }
+    } }
+    assert!(white_in_sel > 5, "sel_pixels: {n_sel}, white glyph px near the selection: {white_in_sel}");
+    // (5) right-click again: Copy enabled (selection), Select All greyed out (the whole text is selected)
+    rclick(&mut h1, cp);
+    assert_eq!(enabled_now(&h1, uid, &unit_text), vec![SEARCH_MENU_COPY], "with the whole text selected: Copy enabled, Select All disabled");
+    let (mr2, items2) = h1.state().dialog_state.dev_unit_ctx.last_menu.clone().expect("menu geometry 2");
+    assert_eq!(mr2, mr);
+    let item2 = |id: usize| -> egui::Rect { items2.iter().find(|(i, _)| *i == id).map(|(_, r)| *r).unwrap_or_else(|| panic!("item {id}")) };
+    let img2 = h1.render().expect("wgpu render RO menu (copy enabled)");
+    img2.save(out_dir().join("device_unit_ctx_menu_copy_selected.png")).expect("save png");
+    assert!(count(&img2, item2(SEARCH_MENU_COPY), ink) > 20, "Copy enabled (dark ink)");
+    assert!(count(&img2, item2(SEARCH_MENU_SELECT_ALL), ink_dis) > 20 && count(&img2, item2(SEARCH_MENU_SELECT_ALL), ink) == 0, "Select All greyed out once the whole text is selected");
+    // (6) Copy: the selected unit text goes to the clipboard, the selection stays, the menu closes
+    let copied = press_copy_like(&mut h1, item2(SEARCH_MENU_COPY).center());
+    assert_eq!(copied, vec![unit_text.clone()], "RO menu Copy emits CopyText with the selected unit");
+    assert!(h1.state().dialog_state.dev_unit_ctx.menu.is_none(), "Copy closes the menu");
+    assert_eq!(h1.state().dialog_state.dev_unit_ctx.last_cursor, Some((0, unit_text.chars().count())), "Copy keeps the selection");
+    assert_eq!(unit(&h1), unit_text, "the unit value is unchanged");
+    // (7) with the popup open a primary click on the footer 取消 button closes the menu and is swallowed
+    rclick(&mut h1, cp);
+    let save_left = w - 20.0 - 56.0;
+    let apply_left = save_left - 12.0 - 56.0;
+    let cancel_center = egui::pos2(apply_left - 12.0 - 56.0 + 28.0, h - 62.0 + 15.0);
+    lclick(&mut h1, cancel_center);
+    assert!(h1.state().dialog_state.dev_unit_ctx.menu.is_none(), "clicking 取消 closes the read-only menu");
+    assert_eq!(h1.state().dialog, crate::ui::Dialog::Device(0), "the closing click was swallowed: the dialog stays open");
+    assert_eq!(unit(&h1), unit_text);
+    // (8) the field is read-only: clicking it and typing changes nothing (no TextEdit, NoFocus)
+    lclick(&mut h1, ur.center());
+    type_text(&mut h1, "XYZ");
+    h1.step();
+    assert_eq!(unit(&h1), unit_text, "typing into the read-only 单位 field does nothing");
+    assert_eq!(h1.state().dialog_state.device_draft.as_ref().map(|d| d.unit.as_str()), Some(unit_text.as_str()));
+    // (9) Esc (no popup) closes the dialog; the unit edit context state is reset
+    key(&mut h1, egui::Key::Escape);
+    assert_eq!(h1.state().dialog, crate::ui::Dialog::None, "Esc closes the device dialog");
+    assert!(h1.state().dialog_state.dev_unit_ctx.last_field.is_none() && h1.state().dialog_state.dev_unit_ctx.menu.is_none(), "the unit context state is reset on close");
+}

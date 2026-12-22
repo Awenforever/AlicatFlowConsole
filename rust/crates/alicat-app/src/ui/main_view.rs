@@ -378,14 +378,25 @@ pub const SEARCH_MENU_ITEMS: [(usize, f32, &str, usize, &str); 7] = [
 ];
 pub const SEARCH_MENU_SEPARATORS: [f32; 2] = [66.0, 187.0];
 
+/// Read-only QLineEdit context menu (QLineEdit::createStandardContextMenu on a setReadOnly(True) field, e.g.
+/// DeviceConfigDialog.unit_combo): only "&Copy\tCtrl+C", one separator and "Select All\tCtrl+A". PySide6 offscreen
+/// probe of the read-only 单位 field: menu 160×77, separator 132×1 #EAECF0 at y+38, Copy item at y+6 and
+/// Select All item at y+44 (148×28 at x+6); Copy enabled only with a non-empty selection of this field;
+/// Select All enabled when there is text and the selection is not already the whole text; focusPolicy NoFocus.
+pub const RO_MENU_ITEMS: [(usize, f32, &str, usize, &str); 2] = [
+    (SEARCH_MENU_COPY, 6.0, "Copy", 0, "Ctrl+C"),
+    (SEARCH_MENU_SELECT_ALL, 44.0, "Select All", 7, "Ctrl+A"),
+];
+pub const RO_MENU_SEPARATOR: f32 = 38.0;
+
 /// Open context menu of the log search field: popup point + highlighted item (None at rest).
 #[derive(Clone, Debug, PartialEq)]
-pub struct SearchCtxMenu { pub pos: Pos2, pub active: Option<usize> }
+pub struct SearchCtxMenu { pub pos: Pos2, pub active: Option<usize>, /// true = read-only QLineEdit menu (160×77, Copy + Select All only)
+    pub read_only: bool }
 
 /// QMenu geometry for the search field menu: 160×226, pixel-snapped, kept inside the window (4 px margin)
 /// by flipping left / up.
-pub fn search_ctx_menu_rect(pos: Pos2, window: Rect) -> Rect {
-    let (w, h) = (160.0_f32, 226.0_f32);
+fn ctx_menu_rect_sized(pos: Pos2, window: Rect, w: f32, h: f32) -> Rect {
     let (px, py) = (pos.x.round(), pos.y.round());
     let mut x = px;
     let mut y = py;
@@ -394,6 +405,33 @@ pub fn search_ctx_menu_rect(pos: Pos2, window: Rect) -> Rect {
     if y + h > window.bottom() - 4.0 { y = (py - h).max(window.top() + 4.0); }
     if y + h > window.bottom() - 4.0 { y = (window.bottom() - 4.0 - h).max(window.top() + 4.0); }
     Rect::from_min_size(pos2(x, y), vec2(w, h))
+}
+pub fn search_ctx_menu_rect(pos: Pos2, window: Rect) -> Rect { ctx_menu_rect_sized(pos, window, 160.0, 226.0) }
+/// Read-only QLineEdit menu geometry: 160×77, same flip-left/up keep-inside-window rules.
+pub fn ro_search_ctx_menu_rect(pos: Pos2, window: Rect) -> Rect { ctx_menu_rect_sized(pos, window, 160.0, 77.0) }
+/// Menu rectangle of an open popup according to its kind.
+pub fn ctx_menu_rect(menu: &SearchCtxMenu, window: Rect) -> Rect { if menu.read_only { ro_search_ctx_menu_rect(menu.pos, window) } else { search_ctx_menu_rect(menu.pos, window) } }
+/// Item rectangles (id, rect) of the read-only QLineEdit menu.
+pub fn ro_search_ctx_menu_item_rects(mr: Rect) -> Vec<(usize, Rect)> {
+    RO_MENU_ITEMS.iter().map(|&(id, top, _, _, _)| (id, Rect::from_min_size(pos2(mr.left() + 6.0, mr.top() + top), vec2(148.0, 28.0)))).collect()
+}
+pub fn ctx_menu_item_rects(menu: &SearchCtxMenu, mr: Rect) -> Vec<(usize, Rect)> {
+    if menu.read_only { ro_search_ctx_menu_item_rects(mr) } else { search_ctx_menu_item_rects(mr) }
+}
+/// Enabled items of the read-only QLineEdit menu: Copy needs a non-empty selection of this field; Select All is
+/// enabled only when there is text and the selection is not already the whole text (probed on the read-only field).
+pub fn ro_search_menu_enabled(query: &str, state: &egui::widgets::text_edit::TextEditState) -> Vec<usize> {
+    let n = query.chars().count();
+    let range = state.cursor.char_range();
+    let (lo, hi) = range.map(|r| { let r = r.as_sorted_char_range(); (r.start.0.min(n), r.end.0.min(n)) }).unwrap_or((0, 0));
+    let has_sel = lo < hi;
+    let mut v = Vec::new();
+    if has_sel { v.push(SEARCH_MENU_COPY); }
+    if n > 0 && !(has_sel && lo == 0 && hi == n) { v.push(SEARCH_MENU_SELECT_ALL); }
+    v
+}
+pub fn ctx_menu_enabled(menu: &SearchCtxMenu, query: &str, state: &egui::widgets::text_edit::TextEditState, clipboard_has_text: bool) -> Vec<usize> {
+    if menu.read_only { ro_search_menu_enabled(query, state) } else { search_menu_enabled(query, state, clipboard_has_text) }
 }
 
 /// Item rectangles (id, rect) of the search field menu for a menu rectangle.
@@ -444,6 +482,9 @@ pub struct EditCtxState {
     pub swallow_click: bool,
     pub last_field: Option<(egui::Id, Rect)>,
     pub last_cursor: Option<(usize, usize)>,
+    /// The field owns a read-only QLineEdit menu (160×77, Copy + Select All only). Not reset by Default: the
+    /// read-only callers set it on every frame before running the helpers.
+    pub read_only: bool,
 }
 
 impl EditCtxState {
@@ -500,7 +541,7 @@ pub fn edit_ctx_before_text(
                 let keep = if st.press_saved { st.press_cursor } else { egui::widgets::text_edit::TextEditState::load(ui.ctx(), field_id).unwrap_or_default().cursor.char_range() };
                 st.press_saved = false; st.press_cursor = None;
                 if let Some(has) = edit_ctx_clipboard_has_text(clipboard_override) { *clipboard_has_text = has; }
-                st.menu = Some(SearchCtxMenu { pos, active: None });
+                st.menu = Some(SearchCtxMenu { pos, active: None, read_only: st.read_only });
                 st.cursor_hold = keep;
                 ui.memory_mut(|m| m.surrender_focus(field_id));
                 opened_now = true;
@@ -513,10 +554,10 @@ pub fn edit_ctx_before_text(
     let mut pending_cursor: Option<egui::text_selection::CCursorRange> = None;
     let menu_now = if opened_now { None } else { st.menu.clone() };
     if let Some(menu) = menu_now {
-        let mr = search_ctx_menu_rect(menu.pos, ui.max_rect());
-        let items = search_ctx_menu_item_rects(mr);
+        let mr = ctx_menu_rect(&menu, ui.max_rect());
+        let items = ctx_menu_item_rects(&menu, mr);
         let mut ts = egui::widgets::text_edit::TextEditState::load(ui.ctx(), field_id).unwrap_or_default();
-        let enabled = search_menu_enabled(query, &ts, *clipboard_has_text);
+        let enabled = ctx_menu_enabled(&menu, query, &ts, *clipboard_has_text);
         let n_chars = query.chars().count();
         let range0 = ts.cursor.char_range();
         let (sel_lo, sel_hi) = range0.map(|r| { let r = r.as_sorted_char_range(); (r.start.0.min(n_chars), r.end.0.min(n_chars)) }).unwrap_or((0, 0));
@@ -664,20 +705,22 @@ pub fn edit_ctx_after_text_input(
 /// itself is drawn at absolute window coordinates in the same Area.
 pub fn edit_ctx_paint(ui: &mut Ui, st: &mut EditCtxState, field_id: egui::Id, query: &str, clipboard_has_text: bool) {
     if let Some(menu) = st.menu.clone() {
-        let mr = search_ctx_menu_rect(menu.pos, ui.max_rect());
-        let items = search_ctx_menu_item_rects(mr);
+        let mr = ctx_menu_rect(&menu, ui.max_rect());
+        let items = ctx_menu_item_rects(&menu, mr);
         let ts = egui::widgets::text_edit::TextEditState::load(ui.ctx(), field_id).unwrap_or_default();
-        let enabled = search_menu_enabled(query, &ts, clipboard_has_text);
+        let enabled = ctx_menu_enabled(&menu, query, &ts, clipboard_has_text);
+        let defs: &[(usize, f32, &str, usize, &str)] = if menu.read_only { &RO_MENU_ITEMS } else { &SEARCH_MENU_ITEMS };
+        let seps: &[f32] = if menu.read_only { &[RO_MENU_SEPARATOR] } else { &SEARCH_MENU_SEPARATORS };
         let screen = ui.ctx().content_rect();
         egui::Area::new(field_id.with("edit_ctx_popup")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ui.ctx(), |ui| {
             let _grab = ui.allocate_exact_size(screen.size(), egui::Sense::click());
             let wp = ui.painter();
             wp.rect_filled(mr, CornerRadius::same(8), SURFACE);
             wp.rect_stroke(mr, CornerRadius::same(8), Stroke::new(1.0, Color32::from_rgb(0xD0, 0xD5, 0xDD)), egui::StrokeKind::Inside);
-            for &sy in SEARCH_MENU_SEPARATORS.iter() {
+            for &sy in seps.iter() {
                 wp.rect_filled(Rect::from_min_size(pos2(mr.left() + 14.0, mr.top() + sy), vec2(132.0, 1.0)), CornerRadius::ZERO, Color32::from_rgb(0xEA, 0xEC, 0xF0));
             }
-            for &(id, top, label, mnemonic, shortcut) in SEARCH_MENU_ITEMS.iter() {
+            for &(id, top, label, mnemonic, shortcut) in defs.iter() {
                 let r = Rect::from_min_size(pos2(mr.left() + 6.0, mr.top() + top), vec2(148.0, 28.0));
                 let is_enabled = enabled.contains(&id);
                 let selected = menu.active == Some(id) && is_enabled;
@@ -1279,9 +1322,9 @@ impl MainView {
 
     pub(crate) fn apply_dialog_result(&mut self, result: DialogResult) {
         match result {
-            DialogResult::Close => { self.dialog = Dialog::None; self.dialog_state.help_edit_ctx.reset(); self.dialog_state.dev_label_ctx.reset(); }
-            DialogResult::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.dev_label_ctx.reset(); }
-            DialogResult::Notify(msg) => { self.state.push_log("INFO", msg); self.dialog = Dialog::None; self.dialog_state.dev_label_ctx.reset(); }
+            DialogResult::Close => { self.dialog = Dialog::None; self.dialog_state.help_edit_ctx.reset(); self.dialog_state.dev_label_ctx.reset(); self.dialog_state.dev_unit_ctx.reset(); }
+            DialogResult::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.dev_label_ctx.reset(); self.dialog_state.dev_unit_ctx.reset(); }
+            DialogResult::Notify(msg) => { self.state.push_log("INFO", msg); self.dialog = Dialog::None; self.dialog_state.dev_label_ctx.reset(); self.dialog_state.dev_unit_ctx.reset(); }
             DialogResult::SaveDevice(i, draft) => {
                 let mut cfg = self.state.cfg.clone();
                 let outcome: Result<(), String> = (|| {
@@ -1297,7 +1340,7 @@ impl MainView {
                             // main_window._rebuild_cards(): a saved device config rebuilds the cards → cancel a source pick.
                             self.cancel_source_pick();
                             self.state.push_log("INFO", format!("设备设置已保存：{}", path.display()));
-                            self.dialog = Dialog::None; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.dev_label_ctx.reset();
+                            self.dialog = Dialog::None; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.dev_label_ctx.reset(); self.dialog_state.dev_unit_ctx.reset();
                         }
                         Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
                     },
@@ -1347,7 +1390,7 @@ impl MainView {
                         let id = data.get("device_id").and_then(|v| v.as_str()).unwrap_or("");
                         if let Some(i) = self.state.cfg.devices.iter().position(|d| d.id == id) {
                             self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i;
-                            self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.dev_label_ctx.reset();
+                            self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.dev_label_ctx.reset(); self.dialog_state.dev_unit_ctx.reset();
                         } else { self.dialog_state.error = Some(format!("找不到设备：{id}")); }
                     }
                     "port" | "port_options" => match self.apply_port_fix(&data) {
@@ -2133,12 +2176,12 @@ impl MainView {
         if self.dialog != Dialog::None {
             // Esc first closes an open edit context menu of the help search field (the popup grabs the keyboard);
             // only the next Esc closes the dialog
-            if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) && self.dialog_state.help_edit_ctx.menu.is_none() && self.dialog_state.dev_label_ctx.menu.is_none() {
+            if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) && self.dialog_state.help_edit_ctx.menu.is_none() && self.dialog_state.dev_label_ctx.menu.is_none() && self.dialog_state.dev_unit_ctx.menu.is_none() {
                 if self.dialog == Dialog::Scan { self.scan.close(); }
                 if self.dialog == Dialog::Import { self.import.close(); }
                 self.dialog = Dialog::None;
                 self.dialog_state.help_edit_ctx.reset();
-                self.dialog_state.dev_label_ctx.reset();
+                self.dialog_state.dev_label_ctx.reset(); self.dialog_state.dev_unit_ctx.reset();
             }
             if self.dialog != Dialog::None {
                 let (dw, dh) = self.dialog.size();
@@ -2275,7 +2318,7 @@ impl MainView {
                 self.dialog_state.help_edit_ctx.reset();
             }
             Action::About => { self.dialog = Dialog::About; }
-            Action::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.dev_label_ctx.reset(); }
+            Action::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.dev_label_ctx.reset(); self.dialog_state.dev_unit_ctx.reset(); }
             Action::ToggleLogSearch => { self.state.log_search_open = !self.state.log_search_open; if !self.state.log_search_open { self.state.log_search.clear(); self.log_edit_ctx.reset(); } }
             Action::PrevCondition => { if let Some(i) = self.state.selected_condition { if i > 0 { self.state.selected_condition = Some(i - 1); self.scroll_table_to(i - 1); } } }
             Action::NextCondition => {
@@ -3089,7 +3132,7 @@ impl MainView {
         let p = ui.painter_at(rect);
         // while the inline cell editor's edit menu is open (or the closing click of the popup is pending) the
         // table's own controls ignore pointer hover, clicks and the wheel (the popup grabs press and release)
-        let table_blocked = self.cell_edit_ctx.blocked() || self.setpoint_edit_ctx.blocked() || self.dialog_state.dev_label_ctx.blocked();
+        let table_blocked = self.cell_edit_ctx.blocked() || self.setpoint_edit_ctx.blocked() || self.dialog_state.dev_label_ctx.blocked() || self.dialog_state.dev_unit_ctx.blocked();
         self.last_header_rects.clear();
         self.last_header_labels.clear();
         self.last_pick_area = None;
@@ -3467,7 +3510,7 @@ impl MainView {
                     if ed.just_opened { ui.ctx().data_mut(|d| d.remove::<egui::widgets::text_edit::TextEditState>(field_id)); }
                     clipboard_mirror_scan(ui, &mut self.clipboard_has_text);
                     let was_blocked = self.cell_edit_ctx.blocked();
-                    let others = self.log_edit_ctx.blocked() || self.dev_edit_ctx.blocked() || self.dialog_state.help_edit_ctx.blocked() || self.dialog_state.dev_label_ctx.blocked();
+                    let others = self.log_edit_ctx.blocked() || self.dev_edit_ctx.blocked() || self.dialog_state.help_edit_ctx.blocked() || self.dialog_state.dev_label_ctx.blocked() || self.dialog_state.dev_unit_ctx.blocked();
                     let fr = edit_ctx_before_text(ui, &mut self.cell_edit_ctx, field_id, editor_rect, &mut ed.buffer, &mut self.clipboard_has_text, self.clipboard_override.as_deref(), others);
                     // the editor is a child of the table viewport in Qt: clip it to the rows area (a min-width editor
                     // may overhang a narrow column into its neighbours, but never outside the viewport)
@@ -3609,7 +3652,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // While the search field's context menu is open it grabs the pointer and keyboard like a QMenu popup: the
         // frame in which a click closes it must not also activate whatever widget sits underneath (header icons,
         // filter chips, 最新 pill, log rows). Captured before the search block may close or open the menu.
-        let search_popup_open = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click || self.dialog_state.help_edit_ctx.menu.is_some() || self.dialog_state.help_edit_ctx.swallow_click || self.cell_edit_ctx.menu.is_some() || self.cell_edit_ctx.swallow_click || self.setpoint_edit_ctx.menu.is_some() || self.setpoint_edit_ctx.swallow_click || self.dialog_state.dev_label_ctx.menu.is_some() || self.dialog_state.dev_label_ctx.swallow_click;
+        let search_popup_open = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click || self.dialog_state.help_edit_ctx.menu.is_some() || self.dialog_state.help_edit_ctx.swallow_click || self.cell_edit_ctx.menu.is_some() || self.cell_edit_ctx.swallow_click || self.setpoint_edit_ctx.menu.is_some() || self.setpoint_edit_ctx.swallow_click || self.dialog_state.dev_label_ctx.menu.is_some() || self.dialog_state.dev_label_ctx.swallow_click || self.dialog_state.dev_unit_ctx.menu.is_some() || self.dialog_state.dev_unit_ctx.swallow_click;
         let search_click_blocked = search_popup_open;
         let p = ui.painter_at(rect);
         self.last_log_chip_rects.clear();
@@ -4350,7 +4393,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let grid = self.state.view_mode == ViewMode::Grid;
         // QMenu grabs the mouse while an edit context menu (log or device search) is open: every pointer
         // handler of the device panel ignores presses/clicks/hover until the popup has closed and its click is done.
-        let panel_blocked = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click || self.dialog_state.help_edit_ctx.menu.is_some() || self.dialog_state.help_edit_ctx.swallow_click || self.cell_edit_ctx.menu.is_some() || self.cell_edit_ctx.swallow_click || self.setpoint_edit_ctx.menu.is_some() || self.setpoint_edit_ctx.swallow_click || self.dialog_state.dev_label_ctx.menu.is_some() || self.dialog_state.dev_label_ctx.swallow_click;
+        let panel_blocked = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click || self.dialog_state.help_edit_ctx.menu.is_some() || self.dialog_state.help_edit_ctx.swallow_click || self.cell_edit_ctx.menu.is_some() || self.cell_edit_ctx.swallow_click || self.setpoint_edit_ctx.menu.is_some() || self.setpoint_edit_ctx.swallow_click || self.dialog_state.dev_label_ctx.menu.is_some() || self.dialog_state.dev_label_ctx.swallow_click || self.dialog_state.dev_unit_ctx.menu.is_some() || self.dialog_state.dev_unit_ctx.swallow_click;
         // set_manual_enabled(False) ends an open setpoint edit (read-only toggled, disconnected, device offline)
         if let Some((id, _)) = self.manual_edit.clone() {
             let online = self.state.snapshots.iter().find(|s| s.device_id == id).map(|s| s.online).unwrap_or(false);
