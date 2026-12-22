@@ -6483,3 +6483,160 @@ fn device_filter_popup_scrolls_long_lists_and_device_search_clears_like_python()
     // (8) short search field (< 54 px in a narrow panel) keeps working without the clear button
     // (no × drawn when the field cannot hold it; covered by construction — field ≥ 72 px in practice).
 }
+
+#[test]
+fn device_filter_popup_scrollbar_drag_and_track_click_like_python() {
+    // QListWidget native vertical scrollbar inside the CleanCombo popup list: pressing the groove above /
+    // below the handle pages by one page (pageStep = viewport height = 8·28 = 224 px), pressing the handle
+    // grabs it and dragging maps the pointer through the free travel (track − handle = 220 − 160 = 60 px)
+    // onto [0, max_scroll = 84 px]. The handle never picks an item and the popup stays open.
+    use egui_kittest::Harness;
+    use crate::ui::state::ViewMode;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-popsb-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cfg = demo_config();
+    let ring_one = cfg.devices.clone();
+    for k in 0..6 {
+        let mut e = ring_one[k % ring_one.len()].clone();
+        e.id = format!("{}_x{k}", ring_one[k % ring_one.len()].id);
+        cfg.devices.push(e);
+    }
+    cfg.ui_card_order.clear();
+    let mut st = UiState::new(cfg, "config.example.json".into(), false, false);
+    st.config_path_override = Some(dir.join("config.json"));
+    st.view_mode = ViewMode::List;
+    let mut v = MainView::new(st);
+    v.card_rings.set_instant(true);
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    let press = |h: &mut Harness<MainView>, pos: egui::Pos2, on: bool| {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: on, modifiers: Default::default() }); h.step();
+    };
+    let click = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let wheel = |h: &mut Harness<MainView>, dy: f32| {
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), modifiers: Default::default(), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown });
+        h.step();
+    };
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h1.step(); h1.step();
+    let field0 = h1.state().last_filter_fields.iter().find(|(i, _)| *i == 0).map(|(_, r)| *r).unwrap();
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let white = [0xFFu8, 0xFF, 0xFF];
+    let handle = [0xCBu8, 0xD5, 0xE1];
+    let rows_of = |h: &Harness<MainView>| -> Vec<usize> { h.state().last_filter_popup.as_ref().map(|(_, _, r)| r.iter().map(|(i, _)| *i).collect()).unwrap_or_default() };
+    click(&mut h1, field0.center());
+    assert_eq!(h1.state().filter_open, Some(0));
+    let (_, popup, _) = h1.state().last_filter_popup.clone().expect("popup");
+    let track_top = popup.top() + 8.0;
+    let track_h = 220.0_f32;
+    let handle_h = 160.0_f32; // 220 · 224 / 308
+    let span = track_h - handle_h; // 60 px of free travel
+    let max_scroll = 84.0_f32;
+    let hx = popup.right() - 11.5; // middle of the 7 px bar [right−15, right−8]
+    assert_eq!(h1.state().filter_scroll, 0.0);
+    assert!(h1.state().filter_scroll_drag.is_none());
+    // (1) click the groove below the handle → page down by view_h = 224 px, clamped to 84 (the bottom)
+    let below = egui::pos2(hx, track_top + handle_h + 20.0);
+    click(&mut h1, below);
+    assert_eq!(h1.state().filter_scroll, max_scroll, "track click below the handle pages to the bottom (84 px)");
+    assert!(h1.state().filter_scroll_drag.is_none(), "a track click does not start a thumb drag");
+    assert_eq!(rows_of(&h1), vec![3usize, 4, 5, 6, 7, 8, 9, 10], "bottom window after paging down");
+    assert_eq!(h1.state().filter_open, Some(0), "clicking the scrollbar keeps the popup open");
+    // (2) click the groove above the handle → page up by 224 px, clamped to 0 (the top)
+    let above = egui::pos2(hx, track_top + 5.0);
+    click(&mut h1, above);
+    assert_eq!(h1.state().filter_scroll, 0.0, "track click above the handle pages back to the top");
+    assert_eq!(rows_of(&h1), (0..8).collect::<Vec<_>>());
+    assert_eq!(h1.state().state.filter_device, "", "scrollbar clicks never pick a device");
+    // (3) drag the thumb: press 20 px into the handle (grab 20), move 30 px down → 30/60 of the range = 42 px
+    let p0 = egui::pos2(hx, track_top + 20.0);
+    h1.event(egui::Event::PointerMoved(p0)); h1.step(); h1.step();
+    press(&mut h1, p0, true); h1.step();
+    assert_eq!(h1.state().filter_scroll_drag, Some(20.0), "pressing the handle grabs it at the pointer offset (20 px)");
+    assert_eq!(h1.state().filter_scroll, 0.0, "grabbing without moving does not scroll");
+    let p1 = egui::pos2(hx, track_top + 50.0);
+    h1.event(egui::Event::PointerMoved(p1)); h1.step(); h1.step();
+    assert!((h1.state().filter_scroll - 42.0).abs() < 0.01, "dragging 30 px of the 60 px travel = half the 84 px range: {}", h1.state().filter_scroll);
+    assert_eq!(rows_of(&h1), vec![1usize, 2, 3, 4, 5, 6, 7, 8], "scroll 42 px → start floor(42/28) = 1 → rows 1..=8");
+    assert_eq!(h1.state().state.filter_device, "", "dragging the thumb never picks an item");
+    let img = h1.render().expect("wgpu render dragged thumb");
+    let hy = track_top + span * (42.0 / max_scroll); // track_top + 30
+    assert!((hy - (track_top + 30.0)).abs() < 0.01);
+    assert_eq!(px(&img, hx, hy + 1.0), handle, "handle top at track_top + 30 for scroll 42");
+    assert_eq!(px(&img, hx, hy - 1.0), white, "groove above the dragged handle is transparent");
+    assert_eq!(px(&img, hx, hy + handle_h - 1.0), handle, "handle bottom at track_top + 30 + 160 − 1");
+    assert_eq!(px(&img, hx, hy + handle_h + 1.0), white, "groove below the dragged handle is transparent");
+    img.save(out_dir().join("device_filter_popup_scrollbar_dragged.png")).expect("save png");
+    // (4) drag past the bottom: clamped to 84; releasing outside the popup ends the drag and keeps the popup open
+    let p_far = egui::pos2(hx, popup.bottom() + 40.0);
+    h1.event(egui::Event::PointerMoved(p_far)); h1.step(); h1.step();
+    assert_eq!(h1.state().filter_scroll, max_scroll, "dragging beyond the track clamps at the maximum");
+    press(&mut h1, p_far, false); h1.step(); h1.step();
+    assert!(h1.state().filter_scroll_drag.is_none(), "releasing ends the thumb drag");
+    assert_eq!(h1.state().filter_open, Some(0), "the popup stays open after dragging its scrollbar");
+    assert_eq!(h1.state().filter_scroll, max_scroll);
+    assert_eq!(rows_of(&h1), vec![3usize, 4, 5, 6, 7, 8, 9, 10]);
+    let img2 = h1.render().expect("wgpu render thumb at bottom after drag");
+    assert_eq!(px(&img2, hx, track_top + span), handle, "thumb top at the bottom position (track_top + 60)");
+    assert_eq!(px(&img2, hx, track_top + span - 1.0), white, "groove above the thumb at the bottom position");
+    assert_eq!(px(&img2, hx, track_top + track_h - 1.0), handle, "thumb bottom on the track bottom");
+    // (5) from the bottom, press the thumb centre (grab 80) and drag to track_top + 80 → scroll 0
+    let pb = egui::pos2(hx, track_top + span + 80.0);
+    h1.event(egui::Event::PointerMoved(pb)); h1.step(); h1.step();
+    press(&mut h1, pb, true); h1.step();
+    assert_eq!(h1.state().filter_scroll_drag, Some(80.0), "grab offset 80 px inside the handle at the bottom");
+    let pt = egui::pos2(hx, track_top + 80.0);
+    h1.event(egui::Event::PointerMoved(pt)); h1.step(); h1.step();
+    assert_eq!(h1.state().filter_scroll, 0.0, "dragging the thumb back up to grab 0 maps to scroll 0");
+    assert_eq!(rows_of(&h1), (0..8).collect::<Vec<_>>());
+    press(&mut h1, pt, false); h1.step(); h1.step();
+    assert!(h1.state().filter_scroll_drag.is_none());
+    // (6) press the handle and release without moving: grab then release, no page jump, no pick
+    let ph = egui::pos2(hx, track_top + 30.0);
+    h1.event(egui::Event::PointerMoved(ph)); h1.step(); h1.step();
+    press(&mut h1, ph, true); h1.step();
+    assert_eq!(h1.state().filter_scroll_drag, Some(30.0));
+    assert_eq!(h1.state().filter_scroll, 0.0, "pressing the handle does not page");
+    press(&mut h1, ph, false); h1.step(); h1.step();
+    assert!(h1.state().filter_scroll_drag.is_none());
+    assert_eq!(h1.state().filter_scroll, 0.0);
+    assert_eq!(h1.state().filter_open, Some(0), "popup still open");
+    assert_eq!(h1.state().state.filter_device, "");
+    // (7) the wheel keeps working after scrollbar interaction
+    h1.event(egui::Event::PointerMoved(popup.center())); h1.step(); h1.step();
+    let mut guard = 0;
+    while h1.state().filter_scroll <= 0.0 && guard < 30 { wheel(&mut h1, -6.0); guard += 1; }
+    assert!(h1.state().filter_scroll > 0.0, "wheel down still scrolls the list after dragging the thumb");
+    // (8) short list (no scrollbar): pressing the right strip of the popup area is inert
+    let mut st2 = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    st2.config_path_override = Some(dir.join("config2.json"));
+    st2.view_mode = ViewMode::List;
+    let mut v2 = MainView::new(st2);
+    v2.card_rings.set_instant(true);
+    let mut h2: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v2);
+    h2.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h2.step(); h2.step();
+    let f2 = h2.state().last_filter_fields.iter().find(|(i, _)| *i == 0).map(|(_, r)| *r).unwrap();
+    click(&mut h2, f2.center());
+    let (_, popup_s, _) = h2.state().last_filter_popup.clone().expect("short popup");
+    assert_eq!(h2.state().filter_scroll, 0.0);
+    // where the bar would be (popup.right − 11.5) the rows extend to popup.right − 6 (no strip): pressing
+    // there is an ordinary row click that picks item 1 (first device), not a scrollbar interaction
+    let strip_s = egui::pos2(popup_s.right() - 11.5, popup_s.top() + 6.0 + 28.0 + 14.0);
+    let (_, _, rows_s) = h2.state().last_filter_popup.clone().expect("short popup rows");
+    assert!(rows_s[1].1.contains(strip_s), "without a scrollbar the row reaches the inner right edge of the popup");
+    click(&mut h2, strip_s);
+    assert_eq!(h2.state().filter_scroll, 0.0, "a fitting list has no scrollbar to drag or page");
+    assert!(h2.state().filter_scroll_drag.is_none());
+    assert_eq!(h2.state().filter_open, None, "the press picked the row underneath");
+    let first_id = h2.state().state.cfg.devices[0].id.clone();
+    assert_eq!(h2.state().state.filter_device, first_id, "picking item 1 (the first device) sets its id");
+}

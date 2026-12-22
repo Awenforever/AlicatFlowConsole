@@ -344,6 +344,8 @@ pub struct MainView {
     pub filter_open: Option<usize>,
     /// Scroll offset (px) of the open filter popup list (0 ..= (items−8)·28 when more than 8 items).
     pub filter_scroll: f32,
+    /// While the popup scrollbar handle is being dragged: grab offset (px) inside the handle; None otherwise.
+    pub filter_scroll_drag: Option<f32>,
     /// Clear (×) button rect of the device search field on the last frame; None while the field is empty.
     pub last_dev_search_clear: Option<Rect>,
     /// Highlighted item inside the open filter popup (pointer hover or keyboard Up/Down).
@@ -617,7 +619,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -3503,7 +3505,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             if ui.ctx().input(|i| i.pointer.any_pressed()) {
                 let in_field = self.last_filter_fields.iter().any(|(i, r)| *i == oi && r.contains(pos));
                 let in_popup = self.last_filter_popup.as_ref().map(|(_, r, _)| r.contains(pos)).unwrap_or(false);
-                if !in_field && !in_popup { self.filter_open = None; self.filter_hover = None; self.filter_scroll = 0.0; }
+                if !in_field && !in_popup { self.filter_open = None; self.filter_hover = None; self.filter_scroll = 0.0; self.filter_scroll_drag = None; }
             }
         }
         self.last_filter_fields.clear();
@@ -3522,7 +3524,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             let cyy = r.center().y;
             p.add(egui::Shape::line(vec![pos2(cx - 4.0, cyy - 2.0), pos2(cx, cyy + 2.0), pos2(cx + 4.0, cyy - 2.0)], Stroke::new(1.6, chevron_ink)));
             if resp.clicked() {
-                if open { self.filter_open = None; self.filter_hover = None; self.filter_scroll = 0.0; }
+                if open { self.filter_open = None; self.filter_hover = None; self.filter_scroll = 0.0; self.filter_scroll_drag = None; }
                 else {
                     let items = self.filter_combo_items(i);
                     let sel = self.filter_combo_selected(i, &items);
@@ -3568,7 +3570,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             }
             if sr_focused { p.rect_stroke(sr, CornerRadius::same(8), Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside); }
             // clicking the search field closes any open filter popup
-            if sr_focused { self.filter_open = None; self.filter_hover = None; self.filter_scroll = 0.0; }
+            if sr_focused { self.filter_open = None; self.filter_hover = None; self.filter_scroll = 0.0; self.filter_scroll_drag = None; }
         }
 
         // cards area
@@ -3824,7 +3826,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         if let Some(oi) = self.filter_open {
             if let Some(&(_, field_r)) = self.last_filter_fields.iter().find(|(i, _)| *i == oi) {
                 let items = self.filter_combo_items(oi);
-                if items.is_empty() { self.filter_open = None; self.filter_scroll = 0.0; } else {
+                if items.is_empty() { self.filter_open = None; self.filter_scroll = 0.0; self.filter_scroll_drag = None; } else {
                     let selected = self.filter_combo_selected(oi, &items);
                     let rows_shown = items.len().min(8);
                     let view_h = rows_shown as f32 * 28.0;
@@ -3845,6 +3847,39 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                             let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
                             if dy != 0.0 { scroll = (scroll - dy).clamp(0.0, max_scroll); }
                         }
+                    }
+                    // QScrollBar drag / track click (native QListWidget scrollbar): pressing the handle grabs it
+                    // (grab offset kept in filter_scroll_drag) and dragging maps the pointer through the free
+                    // travel (track height − handle height) onto [0, max_scroll]; pressing the groove above or
+                    // below the handle pages by one viewport (view_h = 224 px, Qt's pageStep).
+                    let track_h = view_h - 4.0; // 220 px between the QSS 2 px margins
+                    let handle_h_sb = (track_h * view_h / content_h).max(20.0).min(track_h);
+                    if max_scroll > 0.0 {
+                        let track = Rect::from_min_size(pos2(popup.right() - 6.0 - 9.0, popup.top() + 6.0 + 2.0), vec2(7.0, track_h));
+                        let hit = Rect::from_min_max(pos2(popup.right() - 6.0 - 9.0, popup.top() + 6.0), pos2(popup.right() - 6.0, popup.bottom() - 6.0));
+                        let sresp = ui.interact(hit, ui.id().with(("filter_sbar", oi)), Sense::click_and_drag());
+                        if sresp.is_pointer_button_down_on() {
+                            if let Some(pos) = sresp.interact_pointer_pos() {
+                                if self.filter_scroll_drag.is_none() && ui.ctx().input(|i| i.pointer.any_pressed()) {
+                                    // fresh press: on the handle → grab; on the groove → page up / down
+                                    let hy_now = track.top() + (track_h - handle_h_sb) * (scroll / max_scroll).clamp(0.0, 1.0);
+                                    if pos.y >= hy_now && pos.y <= hy_now + handle_h_sb {
+                                        self.filter_scroll_drag = Some((pos.y - hy_now).clamp(0.0, handle_h_sb));
+                                    } else if pos.y < hy_now {
+                                        scroll = (scroll - view_h).clamp(0.0, max_scroll);
+                                    } else {
+                                        scroll = (scroll + view_h).clamp(0.0, max_scroll);
+                                    }
+                                } else if let Some(grab) = self.filter_scroll_drag {
+                                    let span = (track_h - handle_h_sb).max(0.001);
+                                    scroll = (((pos.y - grab - track.top()) / span) * max_scroll).clamp(0.0, max_scroll);
+                                }
+                            }
+                        } else if self.filter_scroll_drag.is_some() {
+                            self.filter_scroll_drag = None;
+                        }
+                    } else if self.filter_scroll_drag.is_some() {
+                        self.filter_scroll_drag = None;
                     }
                     let sb_w = if max_scroll > 0.0 { 9.0 } else { 0.0 }; // 7 px QScrollBar (margin 2) inside the list
                     let start = ((scroll / 28.0).floor() as usize).min(items.len() - rows_shown);
@@ -3876,7 +3911,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                         scroll = scroll.clamp(0.0, max_scroll);
                     }
                     let mut picked: Option<usize> = rows.iter().find(|(_, _, _, clk)| *clk).map(|(ii, _, _, _)| *ii);
-                    if esc { self.filter_open = None; self.filter_hover = None; self.filter_scroll = 0.0; }
+                    if esc { self.filter_open = None; self.filter_hover = None; self.filter_scroll = 0.0; self.filter_scroll_drag = None; }
                     else {
                         if enter { picked = Some(cursor); }
                         for &(ii, row, _, _) in &rows {
@@ -3906,7 +3941,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                                 self.apply_filter_choice(oi, &val);
                                 self.filter_open = None;
                                 self.filter_hover = None;
-                                self.filter_scroll = 0.0;
+                                self.filter_scroll = 0.0; self.filter_scroll_drag = None;
                             }
                             None => {
                                 self.filter_hover = Some(cursor);

@@ -2779,3 +2779,43 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. **滚轮归属**：弹层只通过「上一帧弹层矩形 + 指针在内」抑制卡片板的滚轮（打开的第一帧无滚轮事件，无实际影响）；日志列表/工况表位于窗口左侧，不会被设备面板的弹层覆盖；若未来布局变化使其它可滚区域与弹层重叠，未必都被抑制。
 6. **清除按钮**：用 egui `Icon::X`（10×10，线宽 1.5）自绘在 18×18 命中区、距字段右缘 9 px；Qt Fusion 的清除按钮是样式标准图标（通常 16 px），字形与尺寸可能略有差异；悬停色 `#475467` 是自定的反馈（Qt 清除按钮悬停外观未实测）；字段宽 ≤ 54 px 或文本为空时不画；点击清空后焦点是否仍留在输入框未与 Qt 逐例对照；QLineEdit 文本选择/右键菜单仍未实现。
 7. 其余同前：弹层仍是窗内叠层（非系统顶层窗口，受主窗口裁剪、无阴影、按窗口矩形上翻）；筛选仅会话内；egui 子集 Inter 字体；仅离屏 wgpu + kittest；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第八十三段）：设备筛选弹层滚动条交互——拖动滑块（按下抓取偏移 + 按自由行程线性映射）与点击轨道翻页（pageStep = 视口高 224 px）；滑块交互不选中行、弹层保持打开
+
+### 背景与基准（Qt QScrollBar of QListWidget）
+
+- 第八十二段已绘制出 7 px `#CBD5E1` 滑块，但只是静态显示：滚轮与键盘能滚动列表，鼠标按住滑块或点击轨道无反应。Python `CleanCombo` 的列表是 `QListWidget`，其原生垂直 `QScrollBar` 支持：① 点击滑块（`SC_ScrollBarSlider`）抓住并拖动——滑块在轨道内按 `sliderPositionFromValue(min, max, value, span)` 与指针位置线性对应，自由行程 = 轨道高 − 滑块高；② 点击滑块上方/下方的槽（`SC_ScrollBarSubPage / AddPage`）按 `pageStep` 翻页——`QAbstractScrollArea` 把滚动条 `pageStep` 设为视口像素高（此处视口高 8·28 = 224 px）；③ 拖动/翻页只改滚动条值，不改变列表当前项，也不触发列表项点击。
+- 第八十二段实测几何（11 项、8 行窗口）：轨道高 220 px（`[popup.top()+8, popup.bottom()−8]`）、滑块高 160 px（`220·224/308`）、最大滚动 84 px（`(11−8)·28`）、自由行程 60 px。
+
+### 改动（rust/crates/alicat-app/src/ui/main_view.rs）
+
+- `MainView` 新字段 `pub filter_scroll_drag: Option<f32>`：滑块被按住拖动时保存「按下点距滑块顶端的偏移 px」（grab），否则 `None`；初始化 `None`，所有弹层关闭路径（`filter_scroll = 0.0` 的 6 处：字段再点切换关、点外按下、Esc、取项、聚焦搜索框、空项）一并清零。
+- `paint_devices` 弹层块内在计算 `start` 之前加入滚动条交互（仅 `max_scroll > 0`）：
+  - `track_h = view_h − 4.0`（220）、`handle_h_sb = (track_h·view_h/content_h).max(20).min(track_h)`（11 项 = 160）；`track = (popup.right()−15, popup.top()+8, 7×220)`；命中区 `hit = [popup.right()−15, popup.right()−6] × [popup.top()+6, popup.bottom()−6]`（7 px 滑块 + 2 px 边距的整个条带；行矩形右缘止于 `popup.right()−15`，互不重叠）；`ui.interact(hit, ("filter_sbar", oi), Sense::click_and_drag())`。
+  - 按住（`sresp.is_pointer_button_down_on()`）且取到 `interact_pointer_pos` 时：若 `filter_scroll_drag.is_none() && pointer.any_pressed()`（本帧新按下）：先算当前滑块顶 `hy_now = track.top() + (track_h − handle_h_sb)·(scroll/max_scroll)`；落点在 `[hy_now, hy_now+handle_h_sb]` → `filter_scroll_drag = Some((pos.y − hy_now).clamp(0, handle_h_sb))`（抓住滑块，不滚动）；落点在滑块上方 → `scroll = (scroll − view_h).clamp(0, max_scroll)`；下方 → `scroll = (scroll + view_h).clamp(0, max_scroll)`（一次翻一页 224 px）。否则若已有 grab：`span = (track_h − handle_h_sb).max(0.001)`，`scroll = (((pos.y − grab − track.top()) / span)·max_scroll).clamp(0, max_scroll)`。
+  - 未按住（松开或从未按下）→ `filter_scroll_drag = None`；`max_scroll == 0` 时同样清空（短列表无滚动条可抓）。
+  - 不设置光标图标（Qt 原生滚动条为箭头光标）；交互只改 `scroll`，后续 `rows`/高亮/`last_filter_popup` 以及末尾写回的 `filter_scroll` 自然使用新值；不触及 `cursor`/`selected`，不触发 `picked`。
+- **测试**：`snapshot_tests::device_filter_popup_scrollbar_drag_and_track_click_like_python`（离屏 wgpu 1400×860，10 台设备离线 `UiState::new`（4 台演示 + 6 台克隆），另 `h2` 为原始 4 台短列表）：
+  - (1) 打开设备弹层（`scroll == 0.0`、`filter_scroll_drag == None`）；点击滑块下方槽（`(popup.right−11.5, track_top+160+20)`）→ 翻页 +224 被钳到 `84.0`、仍无 grab、可见项 `3..=10`、弹层仍打开；
+  - (2) 点击滑块上方槽（`track_top+5`）→ 翻页 −224 钳到 `0.0`、可见项 `0..=7`、`state.filter_device` 仍为空（滚动条点击从不选设备）；
+  - (3) 拖动滑块：指针到 `track_top+20` 按下 → `filter_scroll_drag == Some(20.0)`（抓取偏移 20 px）、未移动时 `scroll` 仍 0.0；移到 `track_top+50`（拖了 30 px = 自由行程 60 的一半）→ `scroll == 42.0`（±0.01）、可见项 `1..=8`（`floor(42/28)=1`）、`filter_device` 仍空；渲染：滑块顶移到 `track_top+30`（`+31` 为滑块色、`+29` 为白）、滑块底像素在 `track_top+30+160−1` 为滑块色、`+161` 为白；存 `device_filter_popup_scrollbar_dragged.png`；
+  - (4) 继续拖到弹层下方之外（`popup.bottom+40`）→ `scroll` 钳在 `84.0`；在窗外松开 → `filter_scroll_drag == None`、弹层仍打开、`scroll` 仍 84.0、可见项 `3..=10`；渲染：滑块顶在 `track_top+60` 为滑块色、`+59` 为白、轨道最后一行 `track_top+219` 为滑块色；
+  - (5) 在底部按住滑块中心（`track_top+60+80`）→ `filter_scroll_drag == Some(80.0)`；向上拖到 `track_top+80` → `scroll == 0.0`（`(80−80)/60·84`）、可见项 `0..=7`；松开 → `None`；
+  - (6) 在 `track_top+30` 按住滑块不动 → `Some(30.0)`、`scroll` 仍 0.0（按滑块不翻页）；松开 → `None`、`scroll == 0.0`、弹层仍开、`filter_device` 仍空；
+  - (7) 拖动滑块后滚轮仍有效：指针移到弹层中心滚轮向下（delta.y −6）→ `filter_scroll > 0`；
+  - (8) 短列表（4 台设备，5 项，无滚动条）：原条带位置（`popup.right−11.5`, 第 1 行中心）落在行矩形内（无滚动条时行宽到 `popup.right−6`）；点击它是一次普通行点击——选中第 1 项（首台设备）→ `filter_open == None`、`state.filter_device == 首台设备 id`、`filter_scroll == 0.0`、无 grab。
+
+### 验证
+
+- `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 device_filter_popup_scrollbar_drag` → rc=0、**1 passed**（首轮仅最后一组失败：短列表那个「条带位置」其实是行内容，点击选中了该行——修正断言为预期选中首台设备后通过）；`-- --test-threads=1 device_` → **10 passed**（含第八十一段、第八十二段测试均仍通过）；`cargo test --workspace --offline` → rc=0、**309 passed**（app bin 111 = 110 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）。
+- 目视裁剪（290×250）：拖动中帧——字段「全部设备」保持蓝聚焦边，弹层可见行自 `CH4·A` 起（= 项 1..8，滚动 42 px），右侧 7 px 灰蓝滑块位于轨道中段（顶在 `track_top+30`）、指针箭头停在滑块上，弹层保持打开、无行被选中 pill。
+- **docs 快照同步**：`docs/rust-verify/ui/` 中 96 张旧快照替换为本轮全量测试输出；新增 `device_filter_popup_scrollbar_dragged.png`（`exe_icon_extracted.png` 保留原样）。
+
+### 已知差异与限制（P5c 第八十三段）
+
+1. **按住不自动连翻**：Qt `QScrollBar` 点击槽按住时会按 autoRepeat 定时连翻；Rust 每次新按下只翻一页（224 px），按住不动不再翻。
+2. **命中区**：滚动条命中区宽 9 px（7 px 滑块 + 2 px 边距条带，高 224 px），与绘制条带一致；Qt 命中宽取决于样式对 `margin` 的解释（7 或 9/11 px），可能差 1–2 px。
+3. **拖动映射**：绝对线性映射 `(pos.y − grab − track.top)/(track_h − handle_h)·max_scroll`（对应 `sliderPositionFromValue`），按像素连续取样（egui 每帧），无 Qt 的整数像素量化/平台滑块吸附；拖动中若滚轮也滚动会在下一帧被拖动位置覆盖。
+4. **光标**：保持默认箭头（未设 `ResizeVertical`）；Qt 原生滚动条同为箭头光标，未在真机对照。
+5. 其它同第八十二段：弹层为窗内叠层；滚动条几何按 QSS 推导；无键盘调节滚动条（Qt 列表 `NoFocus` 亦然）；仅离屏 wgpu + kittest；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
