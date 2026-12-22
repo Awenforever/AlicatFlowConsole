@@ -605,20 +605,29 @@ fn toast_geometry_tone_snapshot_and_expiry() {
     let mut view = MainView::new(state);
     view.state.selected_condition = Some(0);
     view.apply_selected_for_test();
-    let toast = view.toast.clone().expect("apply_selected should raise a toast");
+    // main_window.on_apply_finished: a successful apply logs the engine's own 应用成功：…，耗时 … ms line (INFO →
+    // classified COND) and raises NO toast
+    assert!(view.toast.is_none(), "a successful apply raises no toast");
+    assert!(view.state.logs.iter().any(|l| l.level == "COND" && l.text.starts_with("应用成功：")), "the engine success line is the apply log entry");
+    // an "ok" toast for the snapshot: the log copy button (copied → 已复制 N 条日志到剪贴板, ok, 1800 ms)
+    let ctx = egui::Context::default();
+    view.handle_action(&ctx, crate::ui::main_view::Action::CopyLogs);
+    let toast = view.toast.clone().expect("CopyLogs should raise an ok toast");
     assert_eq!(toast.tone, "ok");
-    assert!(toast.text.starts_with("已应用 "), "{}", toast.text);
+    assert!(toast.text.starts_with("已复制 ") && toast.text.ends_with(" 条日志到剪贴板"), "{}", toast.text);
     assert_eq!(toast.hold_ms, 1800);
     let path = render_sized(view, "ui_toast.png", (1400.0, 860.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
 
-    // warnings / errors use their own tone and hold time
+    // warnings use their own tone and hold time: shut-all without a connection → WARN + toast 尚未连接设备 (warn, 2200)
     let mut view = MainView::new(UiState::new(demo_config(), "config.example.json".into(), true, false));
+    view.toast = None;
     view.apply_selected_for_test();
-    // no workbook loaded -> "没有可应用的工况" warn toast
+    assert!(view.toast.is_none(), "no conditions loaded → apply_current returns silently (no toast, no log)");
+    assert!(view.state.logs.iter().all(|l| !l.text.contains("没有可应用的工况")), "the old Rust-only warn line is gone");
+    view.shut_all_for_test();
     let t = view.toast.clone().unwrap();
-    assert_eq!(t.tone, "warn");
-    assert_eq!(t.hold_ms, 1800);
+    assert_eq!((t.text.as_str(), t.tone.as_str(), t.hold_ms), ("尚未连接设备", "warn", 2200));
     // an expired toast is dropped and nothing is painted
     view.toast = Some(crate::ui::main_view::ToastState { text: "过期的提示".into(), tone: "error".into(), until: std::time::Instant::now() - std::time::Duration::from_millis(1), hold_ms: 4000 });
     let path = render_sized(view, "ui_toast_expired.png", (1400.0, 860.0));
@@ -5733,8 +5742,11 @@ fn log_rows_wrap_multi_line_and_highlight_search_matches_like_python() {
     {
         let st = &mut h1.state_mut().state;
         st.logs.clear();
+        // main_window._append_log dedup lives on the window (_log_recent): LogPanel.clear() empties the rows but
+        // not the dedup table, so the phase-A line "第一行\n第二行" would be dropped if pushed again within 3 s;
+        // phase B therefore uses a distinct two-line message (its second line is still 第二行 for the search below).
         st.push_log("INFO", "Timeout TIMEOUT timeout 提示".into());
-        st.push_log("INFO", "第一行\n第二行".into());
+        st.push_log("INFO", "上层行\n第二行".into());
         st.push_log("INFO", "无关键字行".into());
         for (i, e) in st.logs.iter_mut().enumerate() { e.time = format!("12:00:{i:02}"); }
     }
@@ -7029,4 +7041,162 @@ fn push_log_classifies_levels_and_dedups_within_three_seconds_like_python() {
     // different message → accepted immediately
     state.push_log("INFO", "手动设定 y".into());
     assert_eq!(state.logs.len(), 14);
+}
+
+#[test]
+fn apply_and_shut_all_validation_chain_and_finish_logs_match_python_apply_current() {
+    // main_window.apply_current / shut_all gate order + messages + toasts, and on_apply_finished /
+    // on_shut_finished: a failed run appends ERROR result.message (identical repeats are deduplicated) and
+    // raises the error toast (4000 ms); a successful run appends NO UI summary line and raises NO toast —
+    // the engine own INFO "应用成功：{name}，耗时 {ms} ms…" / "全部归零完成。" lines (classified COND) are
+    // the log entries.
+    use alicat_core::model::{ApplyResult, ShutResult};
+    let dir = std::env::temp_dir().join(format!("alicat-applygates-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.set_session_base(dir.clone());
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.poll_now();
+    let mut view = MainView::new(state);
+    view.state.selected_condition = Some(0);
+    let name = view.state.conditions()[0].display_name();
+    assert!(view.state.connected && view.state.engine.is_some());
+    assert!(view.state.cfg.excel.mappings.iter().any(|m| !m.column.trim().is_empty()), "the demo workbook gives the devices column mappings");
+    let tail = |v: &MainView, from: usize| -> Vec<(String, String)> { v.state.logs.iter().skip(from).map(|l| (l.level.clone(), l.text.clone())).collect() };
+    let pair = |lv: &str, tx: &str| -> (String, String) { (lv.to_string(), tx.to_string()) };
+    let toast_of = |v: &MainView| -> Option<(String, String, u64)> { v.toast.as_ref().map(|t| (t.text.clone(), t.tone.clone(), t.hold_ms)) };
+    // (a) _table_edit_active: an open inline cell editor swallows apply_current silently
+    view.begin_cell_edit(0, "H");
+    assert!(view.cell_edit.is_some(), "the inline editor opened on an editable cell");
+    view.toast = None;
+    let n = view.state.logs.len();
+    view.apply_selected_for_test();
+    assert!(view.cell_edit.is_some(), "the editor stays open");
+    assert!(tail(&view, n).is_empty() && view.toast.is_none() && view.state.last_apply.is_none(), "no log, no toast, no write while editing");
+    view.cell_edit = None;
+    // (b) read-only is the first gate: it wins even when the device is also disconnected
+    view.state.read_only = true;
+    view.state.connected = false;
+    let n = view.state.logs.len();
+    view.apply_selected_for_test();
+    assert_eq!(tail(&view, n), vec![pair("WARN", "只读安全模式：只读模式下不能写任何流量设定。")]);
+    assert_eq!(toast_of(&view), Some(("只读模式下不能写流量设定".into(), "warn".into(), 2200)));
+    assert!(view.state.last_apply.is_none(), "nothing was written");
+    view.state.read_only = false;
+    view.state.connected = true;
+    // (c) no conditions at all (no workbook): silent return — no toast, no "没有可应用的工况" line
+    let mut v2 = MainView::new(UiState::new(demo_config(), "config.example.json".into(), true, false));
+    v2.apply_selected_for_test();
+    assert!(v2.toast.is_none() && v2.state.logs.iter().all(|l| !l.text.contains("没有可应用的工况") && !l.text.contains("尚未连接设备")));
+    // (d) gate order: no mapping with a column comes before the row-error check; both are WARN + warn toast
+    let cond0 = view.state.conditions()[0].clone();
+    let errs2 = vec!["H 列：CH4 的值无效。".to_string(), "G 列：超出允许上限。".to_string()];
+    view.state.workbook.as_mut().unwrap().conditions[0].errors = errs2.clone();
+    let saved_cols: Vec<(String, String)> = view.state.cfg.excel.mappings.iter().map(|m| (m.device_id.clone(), m.column.clone())).collect();
+    for m in &mut view.state.cfg.excel.mappings { m.column.clear(); }
+    view.toast = None;
+    let n = view.state.logs.len();
+    view.apply_selected_for_test();
+    assert_eq!(tail(&view, n), vec![pair("WARN", "还没有任何设备关联来源列，未执行任何写入；请在设备卡片的来源按钮中选择列。")], "the mapping gate fires before the row-error gate");
+    assert_eq!(toast_of(&view), Some(("没有已关联的设备来源列，未写入".into(), "warn".into(), 2600)));
+    for (id, col) in &saved_cols { if let Some(m) = view.state.cfg.excel.mappings.iter_mut().find(|m| &m.device_id == id) { m.column = col.clone(); } }
+    assert!(view.state.cfg.excel.mappings.iter().any(|m| !m.column.is_empty()));
+    // (d2) row errors: "{name} 存在 N 个错误：{errs up to 8 joined by ；}。双击异常单元格可修改。"
+    let n = view.state.logs.len();
+    view.apply_selected_for_test();
+    let expect_err = format!("{name} 存在 2 个错误：{}。双击异常单元格可修改。", errs2.join("；"));
+    assert_eq!(tail(&view, n), vec![pair("WARN", &expect_err)]);
+    assert_eq!(toast_of(&view), Some(("该工况有 2 处错误，双击单元格修改".into(), "warn".into(), 3200)));
+    let errs10: Vec<String> = (1..=10).map(|i| format!("错{i}")).collect();
+    view.state.workbook.as_mut().unwrap().conditions[0].errors = errs10.clone();
+    let n = view.state.logs.len();
+    view.apply_selected_for_test();
+    let expect10 = format!("{name} 存在 10 个错误：{}。双击异常单元格可修改。", errs10.iter().take(8).cloned().collect::<Vec<_>>().join("；"));
+    assert_eq!(tail(&view, n), vec![pair("WARN", &expect10)], "only the first 8 errors are listed, the count is the full length");
+    assert_eq!(toast_of(&view), Some(("该工况有 10 处错误，双击单元格修改".into(), "warn".into(), 3200)));
+    view.state.workbook.as_mut().unwrap().conditions[0].errors.clear();
+    // (e) not connected: WARN + toast 尚未连接设备 (2600)
+    view.state.connected = false;
+    let n = view.state.logs.len();
+    view.apply_selected_for_test();
+    assert_eq!(tail(&view, n), vec![pair("WARN", "尚未连接设备，未执行应用；没有硬件时可勾选顶部“演示模式”。")]);
+    assert_eq!(toast_of(&view), Some(("尚未连接设备".into(), "warn".into(), 2600)));
+    view.state.connected = true;
+    // (f) success: the engine line is the only new 应用成功 log; no UI summary, no toast
+    view.toast = None;
+    let n = view.state.logs.len();
+    view.apply_selected_for_test();
+    let new_logs = tail(&view, n);
+    let ok_lines: Vec<&(String, String)> = new_logs.iter().filter(|(_, t)| t.starts_with("应用成功：")).collect();
+    assert_eq!(ok_lines.len(), 1, "exactly one 应用成功 line from the engine: {new_logs:?}");
+    assert_eq!(ok_lines[0].0, "COND", "INFO + 应用成功： prefix is classified COND");
+    let prefix = format!("应用成功：{name}，耗时 ");
+    assert!(ok_lines[0].1.starts_with(&prefix) && ok_lines[0].1.ends_with(" ms"), "engine wording 应用成功：name，耗时 ms ms[，首尾差 … ms]: {}", ok_lines[0].1);
+    assert!(!new_logs.iter().any(|(_, t)| t.contains("已应用 ") || t.starts_with("应用 ") || t.starts_with("应用失败")), "no Rust-only UI summary lines: {new_logs:?}");
+    assert!(view.toast.is_none(), "a successful apply raises no toast");
+    let la = view.state.last_apply.clone().expect("last_apply recorded");
+    assert!(la.success && la.index == 0 && la.duration_ms > 0.0);
+    assert!(view.state.apply_status_labels().0.starts_with("上次下发"), "{:?}", view.state.apply_status_labels());
+    assert!(view.state.action_note.starts_with("已生效 "), "status caption ready → 已生效 ms: {}", view.state.action_note);
+    // (g) failed apply (synthetic result through on_apply_finished): ERROR result.message + error toast 4000
+    view.toast = None;
+    let n = view.state.logs.len();
+    let fail_msg = "应用失败：ch4_main: 回读 setpoint=None，超出容差 1";
+    view.finish_apply(&cond0, 0, ApplyResult { success: false, message: fail_msg.into(), duration_ms: 12.0, ..Default::default() });
+    assert_eq!(tail(&view, n), vec![pair("ERROR", fail_msg)], "the failed apply appends ERROR result.message");
+    assert_eq!(toast_of(&view), Some(("应用失败，详见运行日志".into(), "error".into(), 4000)));
+    let la = view.state.last_apply.clone().unwrap();
+    assert!(!la.success && (la.duration_ms - 12.0).abs() < 1e-9);
+    assert_eq!(view.state.action_note, "应用失败");
+    // (g2) an identical ERROR line already delivered by the engine is deduplicated (same raw level + message, 3 s)
+    view.state.push_log("ERROR", fail_msg.into()); // as the engine line would have arrived
+    let n = view.state.logs.len();
+    view.finish_apply(&cond0, 0, ApplyResult { success: false, message: fail_msg.into(), ..Default::default() });
+    assert!(tail(&view, n).is_empty(), "on_apply_finished ERROR repeat dropped by the dedup: {:?}", tail(&view, n));
+    // (g3) success without any entry is turned into a failure (on_apply_finished rewrite)
+    view.toast = None;
+    let n = view.state.logs.len();
+    view.finish_apply(&cond0, 0, ApplyResult { success: true, message: "已应用 X".into(), entries: vec![], duration_ms: 0.5, ..Default::default() });
+    assert_eq!(tail(&view, n), vec![pair("ERROR", "应用未产生任何设备写入，已按失败处理。")]);
+    assert_eq!(toast_of(&view), Some(("应用失败，详见运行日志".into(), "error".into(), 4000)));
+    assert!(!view.state.last_apply.as_ref().unwrap().success);
+    // (h) shut_all gates: read-only (2200) then not connected (2200), each with its own WARN wording
+    view.state.read_only = true;
+    view.toast = None;
+    let n = view.state.logs.len();
+    view.shut_all_for_test();
+    assert_eq!(tail(&view, n), vec![pair("WARN", "只读安全模式：禁止归零/关阀写入。")]);
+    assert_eq!(toast_of(&view), Some(("只读模式下不能归零".into(), "warn".into(), 2200)));
+    view.state.read_only = false;
+    view.state.connected = false;
+    let n = view.state.logs.len();
+    view.shut_all_for_test();
+    assert_eq!(tail(&view, n), vec![pair("WARN", "尚未连接设备，无法归零。")]);
+    assert_eq!(toast_of(&view), Some(("尚未连接设备".into(), "warn".into(), 2200)));
+    view.state.connected = true;
+    // (i) shut-all success: the engine line 全部归零完成。 (INFO → COND) only; no 全部归零：… summary, no toast
+    view.toast = None;
+    let n = view.state.logs.len();
+    view.shut_all_for_test();
+    let shut_logs = tail(&view, n);
+    assert_eq!(shut_logs, vec![pair("COND", "全部归零完成。")], "only the engine line, classified COND: {shut_logs:?}");
+    assert!(view.toast.is_none(), "a successful shut-all raises no toast");
+    assert!(view.state.condition_applied_at.is_none());
+    assert_eq!(view.state.action_note, "已全部归零");
+    // (j) partial failure (synthetic ShutResult): ERROR result.message + error toast 4000; a repeat of the engine
+    // line is deduplicated
+    view.toast = None;
+    let n = view.state.logs.len();
+    let partial = "部分归零：n2_250: 零写入失败";
+    view.finish_shut(ShutResult { success: false, message: partial.into(), ..Default::default() });
+    assert_eq!(tail(&view, n), vec![pair("ERROR", partial)]);
+    assert_eq!(toast_of(&view), Some(("归零未完成，详见运行日志".into(), "error".into(), 4000)));
+    assert_eq!(view.state.action_note, "归零失败");
+    view.state.push_log("ERROR", partial.into()); // as the engine line would have arrived
+    let n = view.state.logs.len();
+    view.finish_shut(ShutResult { success: false, message: partial.into(), ..Default::default() });
+    assert!(tail(&view, n).is_empty(), "the identical ERROR repeat is dropped: {:?}", tail(&view, n));
+    let _ = view.state.logger.as_mut().map(|l| l.close());
+    let _ = std::fs::remove_dir_all(&dir);
 }

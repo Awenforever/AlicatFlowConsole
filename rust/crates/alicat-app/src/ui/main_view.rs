@@ -4,7 +4,7 @@ use crate::ui::state::{LogEntry, LogFilter, UiState, ViewMode};
 use crate::ui::dialogs::{self, Dialog, DialogResult, DialogState};
 use crate::ui::theme::{self, *};
 use crate::ui::widgets::{self, Icon};
-use alicat_core::model::{Condition, DeviceSnapshot};
+use alicat_core::model::{ApplyResult, Condition, DeviceSnapshot, ShutResult};
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use serde_json::Value;
 
@@ -1938,60 +1938,123 @@ impl MainView {
     /// Test hook: run one hold-window clock tick exactly as a paint frame would.
     pub(crate) fn tick_dwell_for_test(&mut self, ctx: &egui::Context) { self.tick_dwell(ctx); }
 
+    /// main_window.apply_current validation chain (order matters — the first failing gate returns):
+    /// an open inline table editor → silent; read-only → WARN 只读安全模式：只读模式下不能写任何流量设定。+
+    /// toast 只读模式下不能写流量设定 (warn 2200); no conditions → silent; no mapping with a column → WARN
+    /// 还没有任何设备关联来源列… + toast 没有已关联的设备来源列，未写入 (warn 2600); the row carries errors →
+    /// WARN "{name} 存在 N 个错误：…。双击异常单元格可修改。" + toast 该工况有 N 处错误，双击单元格修改 (warn
+    /// 3200); not connected → WARN 尚未连接设备，未执行应用；没有硬件时可勾选顶部“演示模式”。 + toast
+    /// 尚未连接设备 (warn 2600). Only then the engine runs; its own log lines are queued (worker.log).
     fn apply_selected(&mut self) {
-        let Some(cond) = self.state.selected().cloned() else { self.state.push_log("WARN", "没有可应用的工况".into()); self.show_toast("没有可应用的工况", "warn", 1800); return; };
-        if !self.state.connected { self.state.push_log("WARN", "设备未连接，无法应用工况".into()); self.show_toast("请先连接设备", "warn", 1800); return; }
-        if self.state.read_only { self.state.push_log("WARN", "只读模式下不能应用工况".into()); self.show_toast("只读模式下不能应用工况", "warn", 1800); return; }
+        // _table_edit_active: the guarded shortcut does nothing while a cell editor is open
+        if self.cell_edit.is_some() { return; }
+        if self.state.read_only {
+            self.state.push_log("WARN", "只读安全模式：只读模式下不能写任何流量设定。".into());
+            self.show_toast("只读模式下不能写流量设定", "warn", 2200);
+            return;
+        }
+        if self.state.conditions().is_empty() { return; }
+        let cond = match self.state.selected_condition.and_then(|i| self.state.conditions().get(i)) { Some(c) => c.clone(), None => self.state.conditions()[0].clone() };
+        if !self.state.cfg.excel.mappings.iter().any(|m| !m.column.trim().is_empty()) {
+            self.state.push_log("WARN", "还没有任何设备关联来源列，未执行任何写入；请在设备卡片的来源按钮中选择列。".into());
+            self.show_toast("没有已关联的设备来源列，未写入", "warn", 2600);
+            return;
+        }
+        if !cond.errors.is_empty() {
+            self.state.push_log("WARN", format!("{} 存在 {} 个错误：{}。双击异常单元格可修改。", cond.display_name(), cond.errors.len(), cond.errors.iter().take(8).cloned().collect::<Vec<_>>().join("；")));
+            self.show_toast(format!("该工况有 {} 处错误，双击单元格修改", cond.errors.len()), "warn", 3200);
+            return;
+        }
+        if !self.state.connected || self.state.engine.is_none() {
+            self.state.push_log("WARN", "尚未连接设备，未执行应用；没有硬件时可勾选顶部“演示模式”。".into());
+            self.show_toast("尚未连接设备", "warn", 2600);
+            return;
+        }
         let target_index = self.state.selected_condition.unwrap_or(0);
-        let Some(engine) = self.state.engine.as_mut() else { return; };
-        let result = engine.apply_condition(&cond);
-        let summary = if result.success { format!("已应用 {}：{}", cond.display_name(), result.message) } else { format!("应用 {} 失败：{}", cond.display_name(), result.message) };
-        let level = if result.success { "CONDITION" } else { "WARN" };
-        if result.success { self.state.record_apply(&cond); }
+        let result = match self.state.engine.as_mut() { Some(engine) => engine.apply_condition(&cond), None => return };
+        self.finish_apply(&cond, target_index, result);
+    }
+
+    /// main_window.on_apply_finished: session.apply_result(result); a result claiming success without any
+    /// entry is turned into "应用未产生任何设备写入，已按失败处理。"; engine log lines are delivered first
+    /// (worker.log → _append_log runs while the work is happening); a failed apply appends ERROR
+    /// result.message (a repeat of the engine's own ERROR 应用失败：… line is dropped by the 3 s dedup) and
+    /// raises the error toast 应用失败，详见运行日志 (4000 ms); a successful apply appends nothing — the
+    /// engine's INFO "应用成功：{name}，耗时 {ms} ms[，首尾差 {ms} ms]" line (classified COND) is the log
+    /// entry — and raises no toast.
+    pub(crate) fn finish_apply(&mut self, cond: &Condition, target_index: usize, mut result: ApplyResult) {
+        if result.success && result.entries.is_empty() {
+            result.success = false;
+            result.message = "应用未产生任何设备写入，已按失败处理。".into();
+        }
+        self.state.finalize_logs();
         self.state.log_apply(&result);
-        self.state.push_log(level, summary.clone());
         let ok = result.success;
-        let name = cond.display_name();
+        if !ok { self.state.push_log("ERROR", result.message.clone()); }
         // status-strip detail of the apply: row, duration and (with several writes) the skew
         self.state.last_apply = Some(crate::ui::state::LastApply { index: target_index, duration_ms: result.duration_ms, skew_ms: result.skew_ms, success: ok });
         self.state.status_detail.clear(); // main_window._status_detail = the apply detail (starts with 上次下发)
         if ok {
+            self.state.record_apply(cond);
             // a fresh successful apply clears stale supply warnings (main_window.on_apply_finished)
             self.state.clear_supply_warnings();
             // ...and restarts the "当前工况 {时长}" hold timer (main_window._condition_applied_at)
             self.state.condition_applied_at = Some(std::time::Instant::now());
             // ...and opens the 保温 hold window when the condition carries a dwell time (main_window._maybe_start_dwell)
             self.state.maybe_start_dwell(Some(target_index));
+            // _set_state("ready", f"已生效 {result.duration_ms:.0f} ms")
+            self.state.action_note = format!("已生效 {:.0} ms", result.duration_ms);
+        } else {
+            self.state.action_note = "应用失败".into();
+            self.show_toast("应用失败，详见运行日志", "error", 4000);
         }
-        self.state.action_note = summary;
         self.state.finalize_logs();
-        if ok { self.show_toast(format!("已应用 {name}"), "ok", 1800); } else { self.show_toast("应用失败，详见运行日志", "error", 4000); }
     }
 
     /// Test hook: run the apply action exactly as the button would.
     pub(crate) fn apply_selected_for_test(&mut self) { self.apply_selected(); }
 
+    /// main_window.shut_all: read-only → WARN 只读安全模式：禁止归零/关阀写入。 + toast 只读模式下不能归零
+    /// (warn 2200); not connected → WARN 尚未连接设备，无法归零。 + toast 尚未连接设备 (warn 2200); otherwise a
+    /// running hold window is dropped without a summary (全部归零：已取消保温窗口。) and the engine shuts all.
     fn shut_all(&mut self) {
-        if !self.state.connected { self.state.push_log("WARN", "设备未连接，无法归零".into()); self.show_toast("请先连接设备", "warn", 1800); return; }
-        if self.state.read_only { self.state.push_log("WARN", "只读模式下不能归零".into()); self.show_toast("只读模式下不能归零", "warn", 1800); return; }
+        if self.state.read_only {
+            self.state.push_log("WARN", "只读安全模式：禁止归零/关阀写入。".into());
+            self.show_toast("只读模式下不能归零", "warn", 2200);
+            return;
+        }
+        if !self.state.connected || self.state.engine.is_none() {
+            self.state.push_log("WARN", "尚未连接设备，无法归零。".into());
+            self.show_toast("尚未连接设备", "warn", 2200);
+            return;
+        }
         // main_window.shut_all: a running hold window is dropped without a summary before 归零
         self.state.cancel_dwell("全部归零");
-        let Some(engine) = self.state.engine.as_mut() else { return; };
-        let result = engine.shut_all();
-        let msg = if result.success { format!("全部归零：{}", result.message) } else { format!("全部归零失败：{}", result.message) };
-        if result.success { self.state.record_shut(); }
+        let Some(result) = self.state.engine.as_mut().map(|e| e.shut_all()) else { return; };
+        self.finish_shut(result);
+    }
+
+    /// main_window.on_shut_finished: engine lines first; a failed shut-all appends ERROR result.message (a
+    /// repeat of the engine's own ERROR 部分归零：… line is dropped by the 3 s dedup) and raises the error toast
+    /// 归零未完成，详见运行日志 (4000 ms); a successful one appends nothing more (the engine's INFO 全部归零完成。
+    /// line is classified COND) and raises no toast.
+    pub(crate) fn finish_shut(&mut self, result: ShutResult) {
+        self.state.finalize_logs();
         self.state.log_shut(&result);
-        self.state.push_log(if result.success { "INFO" } else { "WARN" }, msg.clone());
         let ok = result.success;
+        if !ok { self.state.push_log("ERROR", result.message.clone()); }
         if ok {
+            self.state.record_shut();
             // a successful shut-all opens every valve: stale supply verdicts no longer apply
             self.state.clear_supply_warnings();
             // ...and ends the hold timer (main_window.on_shut_finished: _condition_applied_at = None)
             self.state.condition_applied_at = None;
+            self.state.action_note = "已全部归零".into();
+        } else {
+            self.state.action_note = "归零失败".into();
+            self.show_toast("归零未完成，详见运行日志", "error", 4000);
         }
-        self.state.action_note = msg;
         self.state.finalize_logs();
-        if ok { self.show_toast("已全部归零", "ok", 1800); } else { self.show_toast("归零未完成，详见运行日志", "error", 4000); }
     }
 
     /// Test hook: run the shut-all action exactly as the button would.
@@ -5301,11 +5364,15 @@ mod dblclick_tests {
         let before = view.state.logs.len();
         view.tick_pending_apply(due - Duration::from_millis(1));
         assert!(view.pending_apply_at.is_some(), "not yet due");
-        assert!(!view.state.logs.iter().skip(before).any(|l| l.text.starts_with("已应用 ") || l.text.starts_with("应用 ")));
+        assert!(!view.state.logs.iter().skip(before).any(|l| l.text.starts_with("应用成功：") || l.text.starts_with("应用失败：")));
         view.tick_pending_apply(due);
         assert!(view.pending_apply_at.is_none());
         assert!(view.state.last_apply.is_some(), "apply ran");
-        assert!(view.state.logs.iter().skip(before).any(|l| l.text.starts_with("已应用 ") || l.text.starts_with("应用 ")), "{:?}", view.state.logs.iter().skip(before).map(|l| &l.text).collect::<Vec<_>>());
+        // on_apply_finished adds no UI summary line: the engine's own INFO 应用成功：…，耗时 … ms line is the log
+        let after: Vec<&crate::ui::state::LogEntry> = view.state.logs.iter().skip(before).collect();
+        assert!(after.iter().any(|l| l.level == "COND" && l.text.starts_with("应用成功：") && l.text.contains("，耗时 ") && l.text.ends_with(" ms")), "{:?}", after.iter().map(|l| (&l.level, &l.text)).collect::<Vec<_>>());
+        assert!(!after.iter().any(|l| l.text.contains("已应用 ") || l.text.starts_with("应用 ")), "no UI summary line like 已应用 …：… any more: {:?}", after.iter().map(|l| &l.text).collect::<Vec<_>>());
+        assert!(view.toast.is_none(), "a successful apply raises no toast");
         // same row again (no previous movement) -> 220 ms; a plain/uneditable value cell also applies
         view.select_prev = Some(3);
         view.pending_apply_at = None;
