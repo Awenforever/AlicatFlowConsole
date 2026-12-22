@@ -3533,3 +3533,77 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. **选择带宽度**：整段带从 `msg_x` 到 galley 末行文字右缘（多行时每行各自从 `msg_x` 到该行文字末）；Qt `QLabel` 的行尾选择块可能延伸到可用宽度（尤其空行/换行处），未逐像素对照（肉眼：两行图第二行带止于 `s` 之后，与拖动全选截图一致）。
 7. **spinbox 右键菜单（本轮新发现，未实现）**：Python 设备对话框的 5 个 `QDoubleSpinBox` 右键弹 `QMenu` 160×291，13 项含 `Step up / Step down`；Rust 这些数值栏是 `text_input`（可键入数字、无菜单），要实现需新增 291 px 菜单变体并为每个字段实现 `singleStep/decimals/范围/合法值` 的步进与启停规则——本段未动，登记为后续差距。`QComboBox`（`FlatCombo`）右键无菜单已探针确认，Rust 组合字段行为一致（点击展开/循环，无右键菜单）。
 8. **设置对话框串口表**仍为既有差异（Python `NoEditTriggers` 只读无菜单、Rust 可编辑两栏，第九十五段已记）；诊断只读 `QPlainTextEdit` 面板菜单/选择仍未做；其它既有差异沿用第九十三–九十五段。仅离屏 wgpu + kittest 与 PySide6 offscreen，真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
+
+---
+
+## P5c（第九十七段）：`QDoubleSpinBox` 右键菜单第三种变体（160×291，九项 + `Step up` / `Step down`）与设备对话框 5 个数值栏的步进
+
+### 背景与基准（PySide6 offscreen 实测真实 `DeviceConfigDialog` 的 `QDoubleSpinBox`）
+
+- 第九十六段顺手探针发现：Python 设备对话框 5 个数值栏是 `QDoubleSpinBox`，右键弹 160×291 菜单（含 `Step up / Step down`）。本段补齐实现。
+- 配置（`compact_device_dialog._MEASURE / _SOURCE` + `_spin` / `_spin(lo,hi,decimals,width)` + `opts.get("group") → setGroupSeparatorShown(True)` + `setSuffix`；`singleStep` 未设 = 默认 1.0）：
+  - `full_scale` 满量程：range `(0, 1e9)`、decimals 3、group True；`max_setpoint` 最大设定：同；`pipe_diameter` 管径：range `(0, 1000)`、decimals 2、suffix `" mm"`；`source_scale` 换算比例：range `(-1e9, 1e9)`、decimals 6；`source_offset` 换算偏移：同。
+  - 探针打印每框：range/decimals/step/suffix/prefix/groupSep/text/value 全部一致（`'1.000000'`、`'0.000000'`、`'500.000'`、`'500.000'`、`'0.00 mm'`）；`setValue(1234.5)` 后 full_scale `text '1,234.500'`（千分位）、pipe `text '1000.00 mm'`（setValue 自行夹到 1000）。
+- 右键菜单（发 `QContextMenuEvent` 给 spinbox 或其内部 `lineEdit` 相同；内部 `lineEdit` `contextMenuPolicy NoContextMenu`）：`QMenu` **160×291**，actions 13 项：`[('&Undo\tCtrl+Z'), ('&Redo\tCtrl+Y'), sep, ('Cu&t\tCtrl+X'), ('&Copy\tCtrl+C'), ('&Paste\tCtrl+V'), ('Delete'), sep, ('&Select All\tCtrl+A'), sep, ('&Step up'), ('Step &down'), sep]`（最后一项是分隔线 action，但抓图无对应横线）。
+- 抓图 `py_spinbox_menu.png`（160×291）像素分析：白底、1 px `#D0D5DD` 边、圆角；`#EAECF0` 132 px 分隔线在 `y=66、187、224`（`x 14..145`）；文字带 `y 15..27 / 43..55 / 80..92 / 108..120 / 136..148 / 164..174 / 201..213 / 238..250 / 266..278` ⇒ 项 148×28 于 `x+6`：Undo 顶 6、Redo 34、Cut 71、Copy 99、Paste 127、Delete 155、Select All 192、Step up 230、Step down 258；底 286+5=291。下划线：`U`ndo、`R`edo、Cu`t`、`C`opy、`P`aste、Delete（无）、`S`elect All（与 `QLineEdit` 菜单的 Select `A`ll 不同：这里 action 文本是 `&Select All`）、`S`tep up、Step `d`own。
+- 启用态探针（5 框默认 + 全选 + 剪贴板 + 极值）：
+  - 默认（无选区、空剪贴板、无撤销历史）：Undo/Redo/Cut/Copy/Paste/Delete 全灰；**Select All 可**；Step up 可；Step down：`source_scale 1.0`（min −1e9）可、`source_offset 0.0`（0 > −1e9）可、`full_scale 500`、`max_setpoint 500` 可、`pipe_diameter 0.0`（= min 0）**灰**。
+  - `full_scale.lineEdit().selectAll()` 后：Cut/Copy/Delete 可，**Select All 仍可**（与 QLineEdit 菜单「全文选中时 Select All 置灰」不同）。
+  - 剪贴板 `"12"`：Paste 可。
+  - `setValue(max)`（full_scale 1e9 / pipe 1000）：Step up **灰**、Step down 可；`setValue(min)`：Step up 可、Step down **灰**。
+  - `stepBy(1)` 效果：full_scale 500 → `value 501.0 text '501.000'`；999.999 → `1000.999 '1,000.999'`；0 + (−1) → `0.0 '0.000'`（夹在 min）；1234.5 + 1 → `1235.5 '1,235.500'`；pipe 10 → `11.0 '11.00 mm'`；1000 + 1 → `1000.0 '1000.00 mm'`（夹在 max）。
+- Rust 改动前：5 个数值栏是 `text_input(ui, p, r, &mut draft.xxx, id, true)`（数字过滤、无菜单、无步进）；`text_input_ctx`（第九十三段为显示名称）只支持 `QLineEdit` 9 项菜单；共享 `EditCtxState` 只有 `read_only` 两种菜单类型。
+
+### 改动
+
+**`rust/crates/alicat-app/src/ui/main_view.rs`（共享菜单：第三种类型 `spin`）**
+
+- 常量：`SPIN_MENU_STEP_UP = 7`、`SPIN_MENU_STEP_DOWN = 8`（沿用 0–6 的 `SEARCH_MENU_*` id）；`SPIN_MENU_ITEMS: [(usize, f32, &str, usize, &str); 9]` = Undo 6/「Undo」/0/「Ctrl+Z」、Redo 34/「Redo」/0/「Ctrl+Y」、Cut 71/「Cut」/2/「Ctrl+X」、Copy 99/「Copy」/0/「Ctrl+C」、Paste 127/「Paste」/0/「Ctrl+V」、Delete 155/「Delete」/`usize::MAX`/「」、Select All 192/「Select All」/**0**/「Ctrl+A」、Step up 230/「Step up」/0/「」、Step down 258/「Step down」/**5**/「」；`SPIN_MENU_SEPARATORS: [f32; 3] = [66.0, 187.0, 224.0]`（尾部分隔 action 不画线）。注释记录全部探针数字。
+- `SpinSpec { value: f64, min: f64, max: f64, step: f64, decimals: usize }`：`can_step_up = value.is_finite() && value < max`、`can_step_down = value.is_finite() && value > min`（文本不可解析时 value = NaN ⇒ 两项皆灰）；`stepped_text(up)`：`v = (value ± step).min(max).max(min)`，按 `decimals` 四舍五入为 `format!("{:.*}", decimals, v)`，舍入后为 0 时强制 `+0.0`（不出 `-0.000`）；**不输出千分位与后缀**（Rust 数值栏是纯数字 `text_input`，不含 Qt 的 `" mm"`/逗号，见限制）。
+- `SearchCtxMenu` 增 `pub spin: bool`；`EditCtxState` 增 `pub spin: bool`、`pub spin_spec: Option<SpinSpec>`（同 `read_only`：调用方每帧在助手前设置；`reset()` 清回默认）；`EditCtxFrame` 增 `pub step: Option<bool>`（本帧激活了 Step up=true / Step down=false）。
+- 分发：`ctx_menu_rect`：`spin → ctx_menu_rect_sized(pos, window, 160.0, 291.0)`；新 `pub fn spin_ctx_menu_item_rects(mr)`（项表映射为 148×28 于 `x+6`）；`ctx_menu_item_rects` 加 spin 分支；新 `pub fn spin_menu_enabled(query, state, clipboard_has_text, spec: Option<&SpinSpec>) -> Vec<usize>`：Undo/Redo 由 `TextEditState.undoer()`；Cut/Copy/Delete 需选区非空；Paste 需剪贴板镜像有文本；**`n > 0` 即含 Select All（不因全文已选而置灰，对齐探针 `&Select All`）**；按 `spec` 加 `SPIN_MENU_STEP_UP` / `SPIN_MENU_STEP_DOWN`；`ctx_menu_enabled(menu, query, state, clipboard_has_text, spec)` 加 spin 分支（新增 `spec` 参数，9 项/只读分支忽略之）。
+- `edit_ctx_before_text`：打开菜单时 `spin: st.spin`；启用集传 `st.spin_spec.as_ref()`；函数顶部声明 `let mut step: Option<bool> = None`；动作 match 增 `SPIN_MENU_STEP_UP => { step = Some(true); }`、`SPIN_MENU_STEP_DOWN => { step = Some(false); }`（与其它动作一样 `close = true`）；返回 `EditCtxFrame { pending_cursor, refocus, step }`。
+- `edit_ctx_paint`：启用集传 spec；`defs` / `seps` 三选一（只读 `RO_MENU_ITEMS` / `RO_MENU_SEPARATOR`；spin `SPIN_MENU_ITEMS` / `SPIN_MENU_SEPARATORS`；否则 9 项表）。
+
+**`rust/crates/alicat-app/src/ui/dialogs.rs`（设备对话框 5 个数值栏接入 spin 菜单）**
+
+- `DialogState` 增 5 个字段：`dev_full_ctx`、`dev_max_ctx`、`dev_pipe_ctx`、`dev_scale_ctx`、`dev_offset_ctx`（均为 `EditCtxState`，默认初始化）；新方法 `reset_device_edit_ctxs()`（一次性 reset 显示名称/单位/5 个数值栏，共 7 个）、`device_edit_blocked()`（7 个任一 `blocked()`）、`device_edit_menu_open()`（7 个任一 `menu.is_some()`）。
+- `text_input_ctx(...)` 末尾新增参数 `numeric: bool, spin_bounds: Option<(f64, f64, f64, usize)>`（返回值仍表示值变化）：在 `edit_ctx_before_text` 前设定菜单类型——`st.read_only = false`；`Some((min,max,step,decimals))` → 解析 `text.trim().parse::<f64>()`（有限值，否则 NaN）→ `st.spin = true; st.spin_spec = Some(SpinSpec{value,min,max,step,decimals})`；`None` → `st.spin = false; st.spin_spec = None`。`TextEdit` 之后：`numeric` 时沿用原字符过滤（数字/`.`/`-`）；若 `fr.step` 为 `Some(up)` 且 spec.value 有限 → `new_text = spec.stepped_text(up)`，与当前文本不同则替换文本、置 `pending_cursor = 一光标在末尾`、`stepped = true`；随后 `edit_ctx_after_text_input(... pending_cursor ...)` → `edit_ctx_paint` → 写回 `*value` → 同款 `swallow_click` 清理；返回 `resp.changed() || stepped || changed`。显示名称调用改为 `text_input_ctx(..., others_blocked, false, None)`。
+- 新包装 `spin_input_ctx(ui, p, rect, value, id, st, bounds, clipboard_has_text, clipboard_override, others_blocking)` → `text_input_ctx(..., true, Some(bounds))`。
+- `paint_device`：顶部改为 `let edit_blocked = dstate.device_edit_blocked(); let others_blocked = edit_blocked;`（7 个字段互为 `others_blocking`：一个菜单开着时右键另一字段只关旧菜单、不立刻开新菜单，对齐 `QMenu` 鼠标抓取；对话框所有按钮/下拉/复选框/底部按钮仍按顶部捕获的 `edit_blocked` 门控）；草稿重建处改调 `dstate.reset_device_edit_ctxs()`。
+- 数值栏调用：
+  - `full_scale` → `spin_input_ctx(..., &mut dstate.dev_full_ctx, (0.0, 1e9, 1.0, 3), clipboard_has_text, clipboard_override, others_blocked)`；
+  - `max_setpoint` → `dev_max_ctx`，同 bounds `(0.0, 1e9, 1.0, 3)`；
+  - `pipe_diameter` → `dev_pipe_ctx`，`(0.0, 1000.0, 1.0, 2)`；
+  - `source_scale` → `dev_scale_ctx`，`(-1e9, 1e9, 1.0, 6)`；
+  - `source_offset` → `dev_offset_ctx`，`(-1e9, 1e9, 1.0, 6)`。
+- `main_view.rs`：把原 `dev_label_ctx`/`dev_unit_ctx` 的成对表达式/复位/互斥列表统一换成 `DialogState` 的 `reset_device_edit_ctxs()` / `device_edit_blocked()` / `device_edit_menu_open()`（`table_blocked`、`search_popup_open`、`panel_blocked`、内联编辑器 `others`、模态 Esc 守卫、7 处 `result` 收尾复位与 `Action::OpenDevice`）。
+
+### 验证
+
+- 新测 `snapshot_tests::device_spin_boxes_context_menu_and_step_like_python_double_spinbox`（离屏 wgpu 900×640 dialog_only Device(0)，`clipboard_override = Some("")`）：
+  - (a) `SpinSpec` 算术对齐 Qt 探针：500→`"501.000"`、999.999→`"1000.999"`、0−1→`"0.000"`、1234.5+1→`"1235.500"`、1e9 仍 `"1000000000.000"`；pipe 10→`"11.00"`、1234.5 夹到 `"1000.00"`；offset 0−1→`"-1.000000"`；NaN ⇒ 两项不可步进。
+  - (1) 5 栏 `last_field` 均有记录、在面板内（`dev_full_ctx` 字段 250×28）、`spin && !read_only && menu.none && spin_spec.is_some()`；spec：full `(500.0, 0.0, 1.0, 3)`、pipe `(0.0, 0.0, 1000.0, 1.0, 2)`、scale `(1.0, -1e9, 1e9, 1.0, 6)`、offset `(0.0, -1e9, 1e9, 1.0, 6)`；草稿初值 `500.000 / 500.000 / 0.00 / 1.000000 / 0.000000`。
+  - (2) 右键满量程：`menu.spin && !menu.read_only`；启用集 `[Select All, Step up, Step down]`；`last_menu` 矩形 == `ctx_menu_rect(&menu, eff)` 且 160×291；项 == `ctx_menu_item_rects`（Step up 顶 `+230`、Step down 顶 `+258`）；渲染：白底、左/下 1 px `#D0D5DD` 边、整菜单 `#EAECF0` 像素恰 132×3、分隔线仅 `y+66/187/224`（`y+285` 为白，尾分隔 action 无横线）；Undo/Redo/Cut/Copy/Paste/Delete 灰字（`ink_dis` > 20 且 `ink` = 0）；Select All / Step up / Step down 深字 → 存 `device_spin_ctx_menu_default.png`。
+  - (3) 点 Step up：菜单关闭、`full_scale == "501.000"`、下一帧 `last_cursor == Some((7, 7))`（光标在末尾）；再 Step down → `"500.000"`。
+  - (4) 设 `"1000000000.000"`：启用集（滤去测试程序改值留下的 Undo/Redo 后）`[Select All, Step down]`；渲染 Step up 灰、Step down 深 → 存 `device_spin_ctx_menu_at_max.png`；点 Step down → `"999999999.000"`。设 `"0.000"`：启用集 `[Select All, Step up]`（Step down 灰）；Esc 关闭。
+  - (5) 管径：初值 `"0.00"` 时启用集 `[Select All, Step up]`（探针：pipe 最小 0.0 时 Step down 灰）；Step up → `"1.00"`、再 Step up → `"2.00"`；设 `"999.5"` → Step up 夹到 `"1000.00"`；到 1000.00 时启用集 `[Select All, Step down]`（Step up 灰，对齐探针）；Esc。
+  - (6) 换算比例 `"1.000000"` 启用 `[Select All, Step up, Step down]` → Step up → `"2.000000"`；偏移 `"0.000000"` 启用同三（min −1e9，0 > min）→ Step down → `"-1.000000"`。
+  - (7) 全选状态：菜单点 Select All → `last_cursor == Some((0, 7))`；再右键启用集 `[Cut, Copy, Delete, Select All, Step up, Step down]`（**Select All 仍启用**，对齐探针 `&Select All`）；渲染 Cut/Copy/Delete/Select All 深字（Delete 细字形实测 14 px，阈值 > 8）、Paste 仍灰 → 存 `device_spin_ctx_menu_selection.png`；Esc。`clipboard_override = Some("12")` 后启用集含 Paste；点 Paste → 草稿 `full_scale == "12"`（替换全选）；清剪贴板后 Step up → `"13.000"`（从当前文本解析 12.0 再按 3 位小数格式化）。
+  - (8) 设 `"abc"`：spec.value NaN，启用集中无 Step up / Step down（数字过滤后文本为空，Select All 也不启用）。
+  - (9) 互斥：满量程菜单开着时右键管径 → 满量程菜单关、管径菜单**未**开；再次右键管径 → 管径菜单开。
+  - (10) 管径菜单开着时左键点底部「取消」→ 菜单关且点击被吞（仍 Device(0)）。
+- 回归：`cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 device` → **16 passed**（新增本测 + 原 15 条：device_label/unit 菜单测试、snapshot_dialog_device、筛选/卡片/搜索等；81.21 s）；新测单跑 4.15 s；全量 `cargo test --workspace --offline` → rc=0、**323 passed**（app bin 125 = 124 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 342.79 s）。
+- 目视（2× 最近邻放大）：默认态——Undo/Redo/Cut/Copy/Paste/Delete 灰、`S̲elect All`（S 下划线）与 `S̲tep up`、Step `d̲own` 深色，三条分隔线位置与 Qt 抓图 `py_spinbox_menu.png` 相同；全选态——Undo、Cut、Copy、Delete、Select All、Step up、Step down 深色，Redo/Paste 灰。
+- **docs 快照同步**：`docs/rust-verify/ui` 127 张既有快照重写（离屏 wgpu 字节每次运行非完全确定，同往轮）；新增 `device_spin_ctx_menu_default.png`、`device_spin_ctx_menu_at_max.png`、`device_spin_ctx_menu_selection.png` 3 张；无删除。
+
+### 已知差异与限制（P5c 第九十七段）
+
+1. **文本格式（既有差异，步进沿用）**：Rust 数值栏是纯数字输入框，显示/回写为 `"501.000"`、`"1000.00"` 等**无千分位逗号、无后缀 " mm"** 的固定小数位数字；Qt `QDoubleSpinBox` 显示 `"1,000.999"`（full_scale/max_setpoint `setGroupSeparatorShown(True)`）与 `"11.00 mm"`（suffix）。本段步进输出与 Rust 既有草稿格式一致（`format!("{:.*}", decimals, v)`），未改栏位外观/解析以支持逗号与后缀。
+2. **数值范围语义**：Qt `QDoubleSpinBox` 在 `setValue/键入校验` 时把值夹在 `[min,max]` 并格式化为固定小数；Rust 草稿是可自由键入的字符串（如 `"999.5"`、`"1234.5"`、`"-"`、`""`），仅在步进时按 spec 夹取；若当前解析值已超范围（如 pipe 键入 `"1234.5"` > max 1000）则 `Step up` 视为不可用（`value < max` 为假），Qt 则在键入/设值时已夹到 1000。`apply_to` 的既有校验不变。
+3. **Undo/Redo**：菜单的 Undo/Redo 来自 egui `TextEdit` 的 `Undoer`（键入/剪切/粘贴产生历史）；**Step up/down 改写不写入 Undoer**（程序性改值），Qt 步进是否进入撤销栈未探针；测试中程序性改草稿会让 Undo 变可用，启用集断言只比对除 Undo/Redo 外的项（默认初始态独立验证过六项全灰）。
+4. **步进后的光标/选择**：Step 后文本替换为固定小数位字符串、光标放末尾（`pending_cursor = 末尾`）；Qt 步进后选区/光标位置未逐项探针。若新文本与旧文本相同（已在极值）则不发动作变化。
+5. **菜单键盘**：沿用共享键盘规则（Esc/↑/↓/Enter，↑↓ 只在启用项间循环）；`Ctrl+Z/Y/X/C/V/A` 仅显示文本、快捷键本身未实现（与其它菜单一致）；菜单项助记符下划线按抓图设置（`Select All` 为 S——与 `QLineEdit` 菜单的 A 不同；`Step down` 为 d）。
+6. **范围/步长来源**：按 Python `compact_device_dialog` 硬编码于调用点（`(0.0, 1e9, 1.0, 3)` 等），未从配置文件读取；若 Python 侧以后改范围/小数位/步长需同步。
+7. **覆盖范围**：只接入了设备对话框的 5 个 `QDoubleSpinBox`；`SettingsDialog` 其它标签页的隐藏微调框在 Rust 设置对话框里本来就是只读 `kv` 展示（无输入框），未接 spin 菜单；其它对话框/安装器向导的数值控件（egui 自绘）未逐一探查是否有 Qt spinbox 对应物。
+8. 其它既有差异沿用第九十三–九十六段（设置对话框串口表 Rust 可编辑 vs Python 只读无菜单；诊断只读 `QPlainTextEdit` 面板菜单/选择未做；富文本/选区带宽度等）。仅离屏 wgpu + kittest（900×640 dialog_only）与 PySide6 offscreen 探针；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。

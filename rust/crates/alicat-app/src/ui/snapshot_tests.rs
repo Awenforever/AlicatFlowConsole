@@ -9424,3 +9424,271 @@ fn log_message_triple_click_selects_whole_message_and_drag_is_ignored_like_pytho
     press(&mut h1, q0, false); h1.step(); h1.step();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn device_spin_boxes_context_menu_and_step_like_python_double_spinbox() {
+    // compact_device_dialog _MEASURE/_SOURCE spin rows (QDoubleSpinBox): full_scale / max_setpoint range 0..1e9
+    // decimals 3 singleStep 1.0 (setGroupSeparatorShown True → "1,234.500"), pipe_diameter 0..1000 decimals 2
+    // suffix " mm", source scale / offset −1e9..1e9 decimals 6. PySide6 offscreen probe of DeviceConfigDialog:
+    // right-click on any spin box → QMenu 160×291 with 13 actions [&Undo Ctrl+Z, &Redo Ctrl+Y, sep, Cu&t Ctrl+X,
+    // &Copy Ctrl+C, &Paste Ctrl+V, Delete, sep, &Select All Ctrl+A, sep, &Step up, Step &down, sep (trailing, no
+    // line)]; grab: separators 132×1 #EAECF0 at y+66, y+187, y+224; items 148×28 at x+6: Undo 6, Redo 34, Cut 71,
+    // Copy 99, Paste 127, Delete 155, Select All 192, Step up 230, Step down 258. Enabled: default → only Select All
+    // + Step up + Step down (Step down greyed on pipe_diameter at its minimum 0.0); with everything selected →
+    // Cut/Copy/Delete enabled and Select All STILL enabled (&Select All, unlike QLineEdit's Select &All); clipboard
+    // text → Paste enabled; at maximum → Step up disabled; at minimum → Step down disabled. stepBy(1): 500 → 501.000,
+    // 999.999 → 1,000.999, 0 − 1 → 0.000, 1234.5 + 1 → 1,235.500; pipe 10 → 11.00 mm, 1000 + 1 stays 1000.00 mm.
+    // Rust: numeric fields use spin_input_ctx (text_input_ctx with numeric filter + SpinSpec) and the shared menu
+    // helpers gain a third kind (menu.spin): 160×291, SPIN_MENU_ITEMS, spin_menu_enabled; Step actions rewrite the
+    // value as plain fixed-decimal digits (Rust's numeric fields have no suffix / group separators) and move the
+    // caret to the end.
+    use egui_kittest::Harness;
+    use crate::ui::main_view::{ctx_menu_rect, ctx_menu_item_rects, spin_menu_enabled, SPIN_MENU_STEP_UP, SPIN_MENU_STEP_DOWN, SpinSpec,
+        SEARCH_MENU_UNDO, SEARCH_MENU_REDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE, SEARCH_MENU_SELECT_ALL};
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // (a) SpinSpec arithmetic: decimals, rounding, clamping (Qt probe numbers; Rust formatting is plain)
+    let s = SpinSpec { value: 500.0, min: 0.0, max: 1e9, step: 1.0, decimals: 3 };
+    assert_eq!(s.stepped_text(true), "501.000");
+    assert_eq!(SpinSpec { value: 999.999, ..s.clone() }.stepped_text(true), "1000.999");
+    assert_eq!(SpinSpec { value: 0.0, ..s.clone() }.stepped_text(false), "0.000", "step down at the minimum clamps to 0");
+    assert_eq!(SpinSpec { value: 1234.5, ..s.clone() }.stepped_text(true), "1235.500");
+    assert_eq!(SpinSpec { value: 1e9, ..s.clone() }.stepped_text(true), "1000000000.000", "step up at the maximum stays");
+    assert!(!SpinSpec { value: 1e9, ..s.clone() }.can_step_up() && SpinSpec { value: 1e9, ..s.clone() }.can_step_down());
+    assert!(!SpinSpec { value: 0.0, ..s.clone() }.can_step_down() && SpinSpec { value: 0.0, ..s.clone() }.can_step_up());
+    let pipe = SpinSpec { value: 10.0, min: 0.0, max: 1000.0, step: 1.0, decimals: 2 };
+    assert_eq!(pipe.stepped_text(true), "11.00");
+    assert_eq!(SpinSpec { value: 1234.5, ..pipe.clone() }.stepped_text(true), "1000.00", "step clamps to the pipe range 1000");
+    let off = SpinSpec { value: 0.0, min: -1e9, max: 1e9, step: 1.0, decimals: 6 };
+    assert_eq!(off.stepped_text(false), "-1.000000");
+    let bad = SpinSpec { value: f64::NAN, ..s.clone() };
+    assert!(!bad.can_step_up() && !bad.can_step_down(), "invalid text disables both step items");
+    // (b) harness: dialog_only Device(0) at 900×640
+    let (w, h) = (900.0_f32, 640.0_f32);
+    let eff = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(w - 8.0, h - 8.0));
+    let mut v = MainView::dialog_only(UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false), crate::ui::Dialog::Device(0));
+    v.clipboard_override = Some(String::new());
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_step_dt(1.0 / 60.0).with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step(); h1.step();
+    let rclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let count = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { if px(img, x as f32, y as f32) == c { n += 1; } }
+        } }
+        n
+    };
+    let white = [0xFFu8, 0xFF, 0xFF];
+    let border = [0xD0u8, 0xD5, 0xDD];
+    let sep = [0xEAu8, 0xEC, 0xF0];
+    let ink = [0x1Du8, 0x29, 0x39];
+    let ink_dis = [0x8Eu8, 0x94, 0x9C];
+    let ts_of = |h: &Harness<MainView>, id: egui::Id| -> egui::widgets::text_edit::TextEditState { egui::widgets::text_edit::TextEditState::load(&h.ctx, id).unwrap_or_default() };
+    // the probe's Qt spin boxes have no undo history after setValue(); the test's programmatic value edits leave an
+    // egui undo entry behind, so Undo/Redo availability is filtered out of these enabled-set comparisons
+    let ctx_menu_enabled = |menu: &crate::ui::main_view::SearchCtxMenu, q: &str, ts: &egui::widgets::text_edit::TextEditState, clip: bool, spec: Option<&SpinSpec>| -> Vec<usize> {
+        let _ = menu;
+        let mut v = spin_menu_enabled(q, ts, clip, spec);
+        v.retain(|i| *i != SEARCH_MENU_UNDO && *i != SEARCH_MENU_REDO);
+        v
+    };
+    let item = |items: &Vec<(usize, egui::Rect)>, id: usize| -> egui::Rect { items.iter().find(|(i, _)| *i == id).map(|(_, r)| *r).unwrap_or_else(|| panic!("item {id}")) };
+    // (1) the five numeric fields are recorded with the spin menu kind and their specs
+    assert_eq!(h1.state().dialog, crate::ui::Dialog::Device(0));
+    let (full_id, full_rect) = h1.state().dialog_state.dev_full_ctx.last_field.expect("满量程 field recorded");
+    let (_max_id, max_rect) = h1.state().dialog_state.dev_max_ctx.last_field.expect("最大设定 field recorded");
+    let (pipe_id, pipe_rect) = h1.state().dialog_state.dev_pipe_ctx.last_field.expect("管径 field recorded");
+    let (scale_id, scale_rect) = h1.state().dialog_state.dev_scale_ctx.last_field.expect("换算比例 field recorded");
+    let (off_id, off_rect) = h1.state().dialog_state.dev_offset_ctx.last_field.expect("换算偏移 field recorded");
+    assert_eq!((full_rect.width(), full_rect.height()), (250.0, 28.0));
+    assert!(eff.contains(full_rect.center()) && eff.contains(max_rect.center()) && eff.contains(pipe_rect.center()) && eff.contains(scale_rect.center()) && eff.contains(off_rect.center()));
+    for st in [&h1.state().dialog_state.dev_full_ctx, &h1.state().dialog_state.dev_max_ctx, &h1.state().dialog_state.dev_pipe_ctx, &h1.state().dialog_state.dev_scale_ctx, &h1.state().dialog_state.dev_offset_ctx] {
+        assert!(st.spin && !st.read_only && st.menu.is_none() && st.spin_spec.is_some());
+    }
+    let spec_full = h1.state().dialog_state.dev_full_ctx.spin_spec.clone().expect("spec recorded");
+    assert_eq!((spec_full.value, spec_full.min, spec_full.step, spec_full.decimals), (500.0, 0.0, 1.0, 3));
+    let spec_pipe = h1.state().dialog_state.dev_pipe_ctx.spin_spec.clone().unwrap();
+    assert_eq!((spec_pipe.value, spec_pipe.min, spec_pipe.max, spec_pipe.step, spec_pipe.decimals), (0.0, 0.0, 1000.0, 1.0, 2));
+    let spec_scale = h1.state().dialog_state.dev_scale_ctx.spin_spec.clone().unwrap();
+    assert_eq!((spec_scale.value, spec_scale.min, spec_scale.max, spec_scale.step, spec_scale.decimals), (1.0, -1e9, 1e9, 1.0, 6));
+    let spec_off = h1.state().dialog_state.dev_offset_ctx.spin_spec.clone().unwrap();
+    assert_eq!((spec_off.value, spec_off.min, spec_off.max, spec_off.step, spec_off.decimals), (0.0, -1e9, 1e9, 1.0, 6));
+    {
+        let d = h1.state().dialog_state.device_draft.as_ref().unwrap();
+        assert_eq!((d.full_scale.as_str(), d.max_setpoint.as_str(), d.pipe_diameter.as_str(), d.source_scale.as_str(), d.source_offset.as_str()), ("500.000", "500.000", "0.00", "1.000000", "0.000000"));
+    }
+    let fc = full_rect.center();
+    // (2) right-click 满量程: spin menu 160×291, 9 items, separators at y+66/187/224, default enabled set
+    rclick(&mut h1, fc);
+    let menu = h1.state().dialog_state.dev_full_ctx.menu.clone().expect("spin menu open");
+    assert!(menu.spin && !menu.read_only);
+    assert_eq!(ctx_menu_enabled(&menu, "500.000", &ts_of(&h1, full_id), h1.state().clipboard_has_text, h1.state().dialog_state.dev_full_ctx.spin_spec.as_ref()),
+        vec![SEARCH_MENU_SELECT_ALL, SPIN_MENU_STEP_UP, SPIN_MENU_STEP_DOWN], "default 500.000: Select All + Step up + Step down (no history, no selection, empty clipboard)");
+    let (mr, items) = h1.state().dialog_state.dev_full_ctx.last_menu.clone().expect("geometry");
+    assert_eq!(mr, ctx_menu_rect(&menu, eff), "spin menu 160×291 placed by the shared QMenu rules");
+    assert_eq!((mr.width(), mr.height()), (160.0, 291.0));
+    assert_eq!(items, ctx_menu_item_rects(&menu, mr));
+    assert_eq!(item(&items, SPIN_MENU_STEP_UP).top(), mr.top() + 230.0);
+    assert_eq!(item(&items, SPIN_MENU_STEP_DOWN).top(), mr.top() + 258.0);
+    let img0 = h1.render().expect("wgpu render spin menu default");
+    img0.save(out_dir().join("device_spin_ctx_menu_default.png")).expect("save png");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 2.0), white, "white menu background");
+    assert_eq!(px(&img0, mr.left(), mr.top() + 150.0), border, "1 px #D0D5DD left border");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.bottom() - 1.0), border, "1 px #D0D5DD bottom border");
+    assert_eq!(count(&img0, mr, sep), 132 * 3, "three 132 px #EAECF0 separators in the 160×291 spin menu");
+    for sy in [66.0_f32, 187.0, 224.0] {
+        assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + sy), sep, "separator at y+{sy}");
+    }
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 285.0), white, "the trailing Qt separator action draws no line");
+    for id in [SEARCH_MENU_UNDO, SEARCH_MENU_REDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE] {
+        assert!(count(&img0, item(&items, id), ink_dis) > 20 && count(&img0, item(&items, id), ink) == 0, "item {id} disabled (grey ink)");
+    }
+    for id in [SEARCH_MENU_SELECT_ALL, SPIN_MENU_STEP_UP, SPIN_MENU_STEP_DOWN] {
+        assert!(count(&img0, item(&items, id), ink) > 20, "item {id} enabled (dark ink: {} px)", count(&img0, item(&items, id), ink));
+    }
+    // (3) Step up: value becomes 501.000, caret at the end, menu closes; Step down returns to 500.000
+    lclick(&mut h1, item(&items, SPIN_MENU_STEP_UP).center());
+    assert!(h1.state().dialog_state.dev_full_ctx.menu.is_none(), "Step up closes the menu");
+    assert_eq!(h1.state().dialog_state.device_draft.as_ref().unwrap().full_scale, "501.000", "Step up adds singleStep 1.0 and formats with the field's 3 decimals");
+    h1.step();
+    assert_eq!(h1.state().dialog_state.dev_full_ctx.last_cursor, Some((7, 7)), "the caret sits at the end of the rewritten value");
+    rclick(&mut h1, fc);
+    let (_, items) = h1.state().dialog_state.dev_full_ctx.last_menu.clone().unwrap();
+    lclick(&mut h1, item(&items, SPIN_MENU_STEP_DOWN).center());
+    assert_eq!(h1.state().dialog_state.device_draft.as_ref().unwrap().full_scale, "500.000", "Step down subtracts singleStep 1.0");
+    // (4) at the maximum: Step up disabled, Step down enabled (render check); Step down gives max − 1
+    h1.state_mut().dialog_state.device_draft.as_mut().unwrap().full_scale = "1000000000.000".into();
+    h1.step();
+    rclick(&mut h1, fc);
+    let (_, items_max) = h1.state().dialog_state.dev_full_ctx.last_menu.clone().expect("geometry at max");
+    assert_eq!(ctx_menu_enabled(&h1.state().dialog_state.dev_full_ctx.menu.clone().unwrap(), "1000000000.000", &ts_of(&h1, full_id), false, h1.state().dialog_state.dev_full_ctx.spin_spec.as_ref()), vec![SEARCH_MENU_SELECT_ALL, SPIN_MENU_STEP_DOWN], "at the maximum: Step up disabled");
+    let img1 = h1.render().expect("wgpu render spin menu at max");
+    img1.save(out_dir().join("device_spin_ctx_menu_at_max.png")).expect("save png");
+    assert!(count(&img1, item(&items_max, SPIN_MENU_STEP_UP), ink_dis) > 20 && count(&img1, item(&items_max, SPIN_MENU_STEP_UP), ink) == 0, "Step up greyed at the maximum");
+    assert!(count(&img1, item(&items_max, SPIN_MENU_STEP_DOWN), ink) > 20, "Step down still enabled at the maximum");
+    lclick(&mut h1, item(&items_max, SPIN_MENU_STEP_DOWN).center());
+    assert_eq!(h1.state().dialog_state.device_draft.as_ref().unwrap().full_scale, "999999999.000", "Step down from the maximum gives max − 1");
+    // at the minimum 0.000: Step down disabled, Step up enabled
+    h1.state_mut().dialog_state.device_draft.as_mut().unwrap().full_scale = "0.000".into();
+    h1.step();
+    rclick(&mut h1, fc);
+    assert_eq!(ctx_menu_enabled(&h1.state().dialog_state.dev_full_ctx.menu.clone().unwrap(), "0.000", &ts_of(&h1, full_id), false, h1.state().dialog_state.dev_full_ctx.spin_spec.as_ref()), vec![SEARCH_MENU_SELECT_ALL, SPIN_MENU_STEP_UP], "at the minimum: Step down disabled");
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().dialog_state.dev_full_ctx.menu.is_none());
+    // (5) 管径: 0.00 at its minimum → [Select All, Step up]; stepping shows 2 decimals; clamp at 1000
+    let pc = pipe_rect.center();
+    rclick(&mut h1, pc);
+    assert_eq!(ctx_menu_enabled(&h1.state().dialog_state.dev_pipe_ctx.menu.clone().unwrap(), "0.00", &ts_of(&h1, pipe_id), false, h1.state().dialog_state.dev_pipe_ctx.spin_spec.as_ref()), vec![SEARCH_MENU_SELECT_ALL, SPIN_MENU_STEP_UP], "pipe at minimum 0.0: Step down greyed (probe)");
+    let (_, pi) = h1.state().dialog_state.dev_pipe_ctx.last_menu.clone().unwrap();
+    lclick(&mut h1, item(&pi, SPIN_MENU_STEP_UP).center());
+    assert_eq!(h1.state().dialog_state.device_draft.as_ref().unwrap().pipe_diameter, "1.00", "pipe uses 2 decimals");
+    rclick(&mut h1, pc);
+    let (_, pi) = h1.state().dialog_state.dev_pipe_ctx.last_menu.clone().unwrap();
+    lclick(&mut h1, item(&pi, SPIN_MENU_STEP_UP).center());
+    assert_eq!(h1.state().dialog_state.device_draft.as_ref().unwrap().pipe_diameter, "2.00");
+    // value 999.5 + 1 clamps to the pipe range maximum 1000 (probe: stepBy(1) from 1000 stays 1000.00 mm)
+    h1.state_mut().dialog_state.device_draft.as_mut().unwrap().pipe_diameter = "999.5".into();
+    h1.step();
+    rclick(&mut h1, pc);
+    let (_, pi) = h1.state().dialog_state.dev_pipe_ctx.last_menu.clone().unwrap();
+    lclick(&mut h1, item(&pi, SPIN_MENU_STEP_UP).center());
+    assert_eq!(h1.state().dialog_state.device_draft.as_ref().unwrap().pipe_diameter, "1000.00", "Step up clamps to the pipe range maximum 1000 and formats 2 decimals");
+    h1.step();
+    rclick(&mut h1, pc);
+    let menu_pipe_max = h1.state().dialog_state.dev_pipe_ctx.menu.clone().unwrap();
+    assert_eq!(ctx_menu_enabled(&menu_pipe_max, "1000.00", &ts_of(&h1, pipe_id), false, h1.state().dialog_state.dev_pipe_ctx.spin_spec.as_ref()), vec![SEARCH_MENU_SELECT_ALL, SPIN_MENU_STEP_DOWN], "pipe at 1000.00 (maximum): Step up disabled, Step down enabled (probe)");
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().dialog_state.dev_pipe_ctx.menu.is_none());
+    assert_eq!(h1.state().dialog_state.device_draft.as_ref().unwrap().pipe_diameter, "1000.00");
+    // (6) 来源换算比例 / 偏移: decimals 6, negative offset step
+    rclick(&mut h1, scale_rect.center());
+    let menu_s = h1.state().dialog_state.dev_scale_ctx.menu.clone().expect("scale menu");
+    assert_eq!(ctx_menu_enabled(&menu_s, "1.000000", &ts_of(&h1, scale_id), false, h1.state().dialog_state.dev_scale_ctx.spin_spec.as_ref()), vec![SEARCH_MENU_SELECT_ALL, SPIN_MENU_STEP_UP, SPIN_MENU_STEP_DOWN], "scale 1.0 inside −1e9..1e9: both steps enabled");
+    let (_, si) = h1.state().dialog_state.dev_scale_ctx.last_menu.clone().unwrap();
+    lclick(&mut h1, item(&si, SPIN_MENU_STEP_UP).center());
+    assert_eq!(h1.state().dialog_state.device_draft.as_ref().unwrap().source_scale, "2.000000");
+    rclick(&mut h1, off_rect.center());
+    let menu_o = h1.state().dialog_state.dev_offset_ctx.menu.clone().expect("offset menu");
+    assert_eq!(ctx_menu_enabled(&menu_o, "0.000000", &ts_of(&h1, off_id), false, h1.state().dialog_state.dev_offset_ctx.spin_spec.as_ref()), vec![SEARCH_MENU_SELECT_ALL, SPIN_MENU_STEP_UP, SPIN_MENU_STEP_DOWN], "offset 0.0 is above its minimum −1e9: both steps enabled");
+    let (_, oi) = h1.state().dialog_state.dev_offset_ctx.last_menu.clone().unwrap();
+    lclick(&mut h1, item(&oi, SPIN_MENU_STEP_DOWN).center());
+    assert_eq!(h1.state().dialog_state.device_draft.as_ref().unwrap().source_offset, "-1.000000", "offset steps down to a negative 6-decimal value");
+    // (7) selection + clipboard states: select all through the menu → Cut/Copy/Delete enabled and Select All STILL enabled
+    h1.state_mut().dialog_state.device_draft.as_mut().unwrap().full_scale = "500.000".into();
+    h1.step();
+    rclick(&mut h1, fc);
+    let (_, items) = h1.state().dialog_state.dev_full_ctx.last_menu.clone().unwrap();
+    lclick(&mut h1, item(&items, SEARCH_MENU_SELECT_ALL).center());
+    assert!(h1.state().dialog_state.dev_full_ctx.menu.is_none());
+    h1.step();
+    assert_eq!(h1.state().dialog_state.dev_full_ctx.last_cursor, Some((0, 7)), "Select All selected the whole value");
+    rclick(&mut h1, fc);
+    let menu_sel = h1.state().dialog_state.dev_full_ctx.menu.clone().unwrap();
+    assert_eq!(ctx_menu_enabled(&menu_sel, "500.000", &ts_of(&h1, full_id), false, h1.state().dialog_state.dev_full_ctx.spin_spec.as_ref()),
+        vec![SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_DELETE, SEARCH_MENU_SELECT_ALL, SPIN_MENU_STEP_UP, SPIN_MENU_STEP_DOWN], "whole value selected: Cut/Copy/Delete enabled, &Select All stays enabled in the spin box menu (probe)");
+    let (_, items_sel) = h1.state().dialog_state.dev_full_ctx.last_menu.clone().unwrap();
+    let img2 = h1.render().expect("wgpu render spin menu selection");
+    img2.save(out_dir().join("device_spin_ctx_menu_selection.png")).expect("save png");
+    for id in [SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_DELETE, SEARCH_MENU_SELECT_ALL] {
+        assert!(count(&img2, item(&items_sel, id), ink) > 8, "item {id} dark ink with a selection (Delete's thin glyphs give 14 exact ink px)");
+    }
+    assert!(count(&img2, item(&items_sel, SEARCH_MENU_PASTE), ink_dis) > 20 && count(&img2, item(&items_sel, SEARCH_MENU_PASTE), ink) == 0, "Paste still greyed (empty clipboard)");
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().dialog_state.dev_full_ctx.menu.is_none());
+    // clipboard text enables Paste; pasting "12" replaces the selection → value 12, next Step up formats 13.000
+    h1.state_mut().clipboard_override = Some("12".into());
+    h1.step();
+    rclick(&mut h1, fc);
+    let menu_p = h1.state().dialog_state.dev_full_ctx.menu.clone().unwrap();
+    assert_eq!(ctx_menu_enabled(&menu_p, "500.000", &ts_of(&h1, full_id), true, h1.state().dialog_state.dev_full_ctx.spin_spec.as_ref()),
+        vec![SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE, SEARCH_MENU_SELECT_ALL, SPIN_MENU_STEP_UP, SPIN_MENU_STEP_DOWN], "clipboard text enables Paste");
+    let (_, items_p) = h1.state().dialog_state.dev_full_ctx.last_menu.clone().unwrap();
+    lclick(&mut h1, item(&items_p, SEARCH_MENU_PASTE).center());
+    h1.step();
+    assert_eq!(h1.state().dialog_state.device_draft.as_ref().unwrap().full_scale, "12", "Paste replaced the selected value with the clipboard text");
+    h1.state_mut().clipboard_override = Some(String::new());
+    h1.step();
+    rclick(&mut h1, fc);
+    let (_, items_p2) = h1.state().dialog_state.dev_full_ctx.last_menu.clone().unwrap();
+    lclick(&mut h1, item(&items_p2, SPIN_MENU_STEP_UP).center());
+    assert_eq!(h1.state().dialog_state.device_draft.as_ref().unwrap().full_scale, "13.000", "the stepped value is parsed from the current text and reformatted (12 → 13.000)");
+    // (8) invalid text disables both step items
+    h1.state_mut().dialog_state.device_draft.as_mut().unwrap().full_scale = "abc".into();
+    h1.step();
+    rclick(&mut h1, fc);
+    let menu_bad = h1.state().dialog_state.dev_full_ctx.menu.clone().expect("menu open on invalid text");
+    assert!(h1.state().dialog_state.dev_full_ctx.spin_spec.as_ref().unwrap().value.is_nan(), "unparseable text → NaN spec");
+    let en_bad = ctx_menu_enabled(&menu_bad, "", &ts_of(&h1, full_id), false, h1.state().dialog_state.dev_full_ctx.spin_spec.as_ref());
+    assert!(!en_bad.contains(&SPIN_MENU_STEP_UP) && !en_bad.contains(&SPIN_MENU_STEP_DOWN), "invalid text disables Step up and Step down: {en_bad:?}");
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().dialog_state.dev_full_ctx.menu.is_none());
+    // (9) mutual exclusion: with the 满量程 menu open a right-click on 管径 only closes it; a second right-click opens 管径
+    rclick(&mut h1, fc);
+    assert!(h1.state().dialog_state.dev_full_ctx.menu.is_some());
+    rclick(&mut h1, pc);
+    assert!(h1.state().dialog_state.dev_full_ctx.menu.is_none(), "right-click on another spin field closes the open menu");
+    assert!(h1.state().dialog_state.dev_pipe_ctx.menu.is_none(), "…but does not open the other field's menu in the same click");
+    rclick(&mut h1, pc);
+    assert!(h1.state().dialog_state.dev_pipe_ctx.menu.is_some(), "second right-click opens the 管径 menu");
+    // (10) with a spin menu open a primary click on the footer 取消 closes the menu and is swallowed
+    let save_left = w - 20.0 - 56.0;
+    let apply_left = save_left - 12.0 - 56.0;
+    let cancel_center = egui::pos2(apply_left - 12.0 - 56.0 + 28.0, h - 62.0 + 15.0);
+    lclick(&mut h1, cancel_center);
+    assert!(h1.state().dialog_state.dev_pipe_ctx.menu.is_none(), "clicking 取消 closes the spin menu");
+    assert_eq!(h1.state().dialog, crate::ui::Dialog::Device(0), "the closing click was swallowed: the dialog stays open");
+}

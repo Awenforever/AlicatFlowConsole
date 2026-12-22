@@ -1,7 +1,7 @@
 //! Modal dialogs: Help, About, Global settings, Device settings (egui painter replicas).
 
 use crate::ui::state::UiState;
-use crate::ui::main_view::{EditCtxState, edit_ctx_before_text, edit_ctx_after_text_input, edit_ctx_paint, clipboard_mirror_scan};
+use crate::ui::main_view::{EditCtxState, SpinSpec, edit_ctx_before_text, edit_ctx_after_text_input, edit_ctx_paint, clipboard_mirror_scan};
 use crate::ui::theme::{self, *};
 use crate::ui::widgets::{self, Icon};
 use alicat_core::model::{AppConfig, DeviceConfig, PortConfig};
@@ -119,6 +119,13 @@ pub struct DialogState {
     pub dev_label_ctx: EditCtxState,
     /// Read-only QLineEdit menu state of the device dialog's 单位 field (compact_device_dialog unit_combo, setReadOnly(True), part 95).
     pub dev_unit_ctx: EditCtxState,
+    /// QDoubleSpinBox-menu states of the device dialog's five numeric fields (part 97): 满量程, 最大设定, 管径,
+    /// 来源换算比例, 来源换算偏移.
+    pub dev_full_ctx: EditCtxState,
+    pub dev_max_ctx: EditCtxState,
+    pub dev_pipe_ctx: EditCtxState,
+    pub dev_scale_ctx: EditCtxState,
+    pub dev_offset_ctx: EditCtxState,
     pub settings_tab: usize,
     pub device_tab: usize,
     pub search: String,
@@ -129,7 +136,25 @@ pub struct DialogState {
     pub diagnostics: Vec<alicat_core::diagnostics::Finding>,
 }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new() } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new() } }
+}
+
+impl DialogState {
+    /// Drop every edit-menu state of the device dialog's text fields (显示名称, 单位, five spin boxes).
+    pub fn reset_device_edit_ctxs(&mut self) {
+        self.dev_label_ctx.reset(); self.dev_unit_ctx.reset();
+        self.dev_full_ctx.reset(); self.dev_max_ctx.reset(); self.dev_pipe_ctx.reset(); self.dev_scale_ctx.reset(); self.dev_offset_ctx.reset();
+    }
+    /// True while any device-dialog text-field menu is open or its closing press release is pending.
+    pub fn device_edit_blocked(&self) -> bool {
+        self.dev_label_ctx.blocked() || self.dev_unit_ctx.blocked() || self.dev_full_ctx.blocked() || self.dev_max_ctx.blocked()
+            || self.dev_pipe_ctx.blocked() || self.dev_scale_ctx.blocked() || self.dev_offset_ctx.blocked()
+    }
+    /// True while any device-dialog text-field menu is open (Esc guard).
+    pub fn device_edit_menu_open(&self) -> bool {
+        self.dev_label_ctx.menu.is_some() || self.dev_unit_ctx.menu.is_some() || self.dev_full_ctx.menu.is_some() || self.dev_max_ctx.menu.is_some()
+            || self.dev_pipe_ctx.menu.is_some() || self.dev_scale_ctx.menu.is_some() || self.dev_offset_ctx.menu.is_some()
+    }
 }
 
 /// Text input styled like the reference fields.
@@ -150,15 +175,43 @@ fn text_input(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id
 /// QLineEdit and the other fields are QComboBox / QDoubleSpinBox). Same shared EditCtxState helpers as the five
 /// search / inline inputs; the menu covers the whole field rect.
 #[allow(clippy::too_many_arguments)]
-fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, st: &mut EditCtxState, clipboard_has_text: &mut bool, clipboard_override: Option<&str>, others_blocking: bool) -> bool {
+fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, st: &mut EditCtxState, clipboard_has_text: &mut bool, clipboard_override: Option<&str>, others_blocking: bool, numeric: bool, spin_bounds: Option<(f64, f64, f64, usize)>) -> bool {
     widgets::rounded(p, rect, 8, SURFACE, Some(FIELD_LINE));
     let mut text = value.clone();
     let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 4.0), pos2(rect.right() - 6.0, rect.bottom() - 4.0));
     clipboard_mirror_scan(ui, clipboard_has_text);
+    // menu kind of this field: plain editable QLineEdit, read-only (handled elsewhere) or QDoubleSpinBox
+    st.read_only = false;
+    match spin_bounds {
+        Some((min, max, step, decimals)) => {
+            let v = text.trim().parse::<f64>().ok().filter(|v| v.is_finite()).unwrap_or(f64::NAN);
+            st.spin = true;
+            st.spin_spec = Some(SpinSpec { value: v, min, max, step, decimals });
+        }
+        None => { st.spin = false; st.spin_spec = None; }
+    }
     let fr = edit_ctx_before_text(ui, st, id, rect, &mut text, clipboard_has_text, clipboard_override, others_blocking);
     let resp = ui.put(inner, egui::TextEdit::singleline(&mut text).id(id).frame(egui::Frame::new().fill(Color32::TRANSPARENT))
         .font(theme::regular(12.5)).text_color(INK).margin(egui::Margin::symmetric(0, 3)));
-    edit_ctx_after_text_input(ui, st, id, rect, &text, fr.pending_cursor, fr.refocus);
+    if numeric { let filtered: String = text.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect(); if filtered != text { text = filtered; } }
+    // spin box Step up / Step down: value ± singleStep clamped to [min, max], formatted with the field's decimals
+    // (Rust's numeric fields are plain digit inputs: no suffix / group separators); caret moves to the end.
+    let mut pending_cursor = fr.pending_cursor;
+    let mut stepped = false;
+    if let Some(up) = fr.step {
+        if let Some(spec) = st.spin_spec.clone() {
+            if spec.value.is_finite() {
+                let new_text = spec.stepped_text(up);
+                if new_text != text {
+                    text = new_text;
+                    stepped = true;
+                    let n = text.chars().count();
+                    pending_cursor = Some(egui::text_selection::CCursorRange::one(egui::text::CCursor::new(n)));
+                }
+            }
+        }
+    }
+    edit_ctx_after_text_input(ui, st, id, rect, &text, pending_cursor, fr.refocus);
     edit_ctx_paint(ui, st, id, &text, *clipboard_has_text);
     let changed = text != *value;
     if changed { *value = text.clone(); }
@@ -166,7 +219,15 @@ fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String
     // widgets gate on the blocked() value captured at the top of their paint function for this whole frame)
     let (pd, pr) = ui.ctx().input(|i| (i.pointer.primary_down(), i.pointer.any_released()));
     if st.swallow_click && !pd && !pr { st.swallow_click = false; }
-    resp.changed() || changed
+    resp.changed() || stepped || changed
+}
+
+/// Numeric field with the QDoubleSpinBox context menu (160×291, Step up / Step down): bounds = (min, max, step,
+/// decimals) as configured in compact_device_dialog (_MEASURE full_scale/max_setpoint 0..1e9 decimals 3, pipe
+/// 0..1000 decimals 2; source scale/offset −1e9..1e9 decimals 6; singleStep default 1.0).
+#[allow(clippy::too_many_arguments)]
+fn spin_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, st: &mut EditCtxState, bounds: (f64, f64, f64, usize), clipboard_has_text: &mut bool, clipboard_override: Option<&str>, others_blocking: bool) -> bool {
+    text_input_ctx(ui, p, rect, value, id, st, clipboard_has_text, clipboard_override, others_blocking, true, Some(bounds))
 }
 
 /// Read-only text field with the read-only QLineEdit's context menu (DeviceConfigDialog's 单位 field is a
@@ -799,9 +860,11 @@ fn paint_settings_kv(ui: &Ui, p: &egui::Painter, card_rect: Rect, title: &str, r
 fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dstate: &mut DialogState, index: usize, clipboard_has_text: &mut bool, clipboard_override: Option<&str>) -> Option<DialogResult> {
     // QMenu mouse grab: while the 显示名称 / 单位 field's edit menus are open (or the release of the press that closed one
     // is pending) the dialog's own widgets ignore pointer input and the wheel.
-    let label_blocked = dstate.dev_label_ctx.blocked();
-    let unit_blocked = dstate.dev_unit_ctx.blocked();
-    let edit_blocked = label_blocked || unit_blocked;
+    // while any text-field / spin-box menu of this dialog is open (or the release of the press that closed it is
+    // pending) the dialog's own widgets ignore pointer input and the wheel; every field treats all the others as
+    // blocking so a right-click on another field only closes the open menu (QMenu mouse grab).
+    let edit_blocked = dstate.device_edit_blocked();
+    let others_blocked = edit_blocked;
     if header(ui, p, rect, "设备设置") && !edit_blocked { return Some(DialogResult::Close); }
     let devices = &state.cfg.devices;
     if devices.is_empty() { return None; }
@@ -829,8 +892,7 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
         dstate.device_draft = Some(DeviceDraft::from_device_with_cfg(device, &state.cfg));
         dstate.device_draft_for = idx;
         dstate.error = None;
-        dstate.dev_label_ctx.reset();
-        dstate.dev_unit_ctx.reset();
+        dstate.reset_device_edit_ctxs();
     }
 
     // ---------------------------------------------- readback card
@@ -875,7 +937,7 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
             widgets::text(p, pos2(idc.left() + 96.0, cy), Align2::RIGHT_CENTER, label, theme::regular(12.5), MUTED);
             let r = Rect::from_min_size(pos2(idc.left() + 108.0, cy - 15.0), vec2(idc.width() - 108.0 - 16.0, 30.0));
             match i {
-                0 => { text_input_ctx(ui, p, r, &mut draft.label, ui.id().with("dev_id_label"), &mut dstate.dev_label_ctx, clipboard_has_text, clipboard_override, unit_blocked); }
+                0 => { text_input_ctx(ui, p, r, &mut draft.label, ui.id().with("dev_id_label"), &mut dstate.dev_label_ctx, clipboard_has_text, clipboard_override, others_blocked, false, None); }
                 1 => { text_input(ui, p, r, &mut draft.unit_id, ui.id().with("dev_id_unit"), false); }
                 2 => { text_input(ui, p, r, &mut draft.port_id, ui.id().with("dev_id_port"), false); }
                 _ => {
@@ -899,10 +961,10 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     let x_cy = ds.top() + 52.0;
     widgets::text(p, pos2(cb.right() + 12.0, x_cy), Align2::CENTER_CENTER, "×", theme::regular(12.5), MUTED);
     let r1 = Rect::from_min_size(pos2(cb.right() + 22.0, ds.top() + 37.0), vec2(84.0, 30.0));
-    { let draft = dstate.device_draft.as_mut().unwrap(); text_input(ui, p, r1, &mut draft.source_scale, ui.id().with("dev_src_scale"), true); }
+    { let draft = dstate.device_draft.as_mut().unwrap(); spin_input_ctx(ui, p, r1, &mut draft.source_scale, ui.id().with("dev_src_scale"), &mut dstate.dev_scale_ctx, (-1e9, 1e9, 1.0, 6), clipboard_has_text, clipboard_override, others_blocked); }
     widgets::text(p, pos2(r1.right() + 12.0, x_cy), Align2::CENTER_CENTER, "+", theme::regular(12.5), MUTED);
     let r2 = Rect::from_min_size(pos2(r1.right() + 22.0, ds.top() + 37.0), vec2(84.0, 30.0));
-    { let draft = dstate.device_draft.as_mut().unwrap(); text_input(ui, p, r2, &mut draft.source_offset, ui.id().with("dev_src_offset"), true); }
+    { let draft = dstate.device_draft.as_mut().unwrap(); spin_input_ctx(ui, p, r2, &mut draft.source_offset, ui.id().with("dev_src_offset"), &mut dstate.dev_offset_ctx, (-1e9, 1e9, 1.0, 6), clipboard_has_text, clipboard_override, others_blocked); }
     widgets::text(p, pos2(ds.left() + 96.0, ds.top() + 94.0), Align2::RIGHT_CENTER, "空值策略", theme::regular(12.5), MUTED);
     let r3 = Rect::from_min_size(pos2(ds.left() + 108.0, ds.top() + 79.0), vec2(360.0, 30.0));
     {
@@ -929,10 +991,10 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
             match i {
                 0 => { text_input(ui, p, r, &mut draft.gas, ui.id().with("dev_meas_gas"), false); }
                 // 单位: a read-only QLineEdit (unit_combo, setReadOnly(True), NoFocus) — not editable; right-click menu = Copy + Select All
-                1 => { readonly_text_input_ctx(ui, p, r, &draft.unit, ui.id().with("dev_meas_unit"), &mut dstate.dev_unit_ctx, clipboard_has_text, clipboard_override, label_blocked); }
-                2 => { text_input(ui, p, r, &mut draft.full_scale, ui.id().with("dev_meas_full"), true); }
-                3 => { text_input(ui, p, r, &mut draft.max_setpoint, ui.id().with("dev_meas_max"), true); }
-                _ => { text_input(ui, p, r, &mut draft.pipe_diameter, ui.id().with("dev_meas_pipe"), true); }
+                1 => { readonly_text_input_ctx(ui, p, r, &draft.unit, ui.id().with("dev_meas_unit"), &mut dstate.dev_unit_ctx, clipboard_has_text, clipboard_override, others_blocked); }
+                2 => { spin_input_ctx(ui, p, r, &mut draft.full_scale, ui.id().with("dev_meas_full"), &mut dstate.dev_full_ctx, (0.0, 1e9, 1.0, 3), clipboard_has_text, clipboard_override, others_blocked); }
+                3 => { spin_input_ctx(ui, p, r, &mut draft.max_setpoint, ui.id().with("dev_meas_max"), &mut dstate.dev_max_ctx, (0.0, 1e9, 1.0, 3), clipboard_has_text, clipboard_override, others_blocked); }
+                _ => { spin_input_ctx(ui, p, r, &mut draft.pipe_diameter, ui.id().with("dev_meas_pipe"), &mut dstate.dev_pipe_ctx, (0.0, 1000.0, 1.0, 2), clipboard_has_text, clipboard_override, others_blocked); }
             }
         }
     }
