@@ -2603,3 +2603,52 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. 工具栏高度 44 → 46 px 使下方全部内容相对旧 Rust 构建下移 2 px（按 Python `QToolBar` 固定高修正）；标题栏高度（34）未在本段与 Python 复测；状态条底色 `TOOLBAR_BG #F8FAFC` 未改（只把工具栏改为 QToolBar QSS 的白色）。
 6. 去掉悬停手型光标仅按 Python 代码（`_build_toolbar`/`_action` 未设 `PointingHandCursor`）判断，kittest 像素测试无法断言光标形状。
 7. 字体度量来自 offscreen PySide6（Fusion + 真实 Inter）；Windows 真桌面 Qt 度量可能差约 1 px；仅离屏 wgpu + kittest，未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第七十九段）：运行日志行（续）——正文换行与可变行高（`log_panel._row_height` / `_display_message`）+ 搜索命中高亮（`_highlighted`）：单行 27 px、每多一行 +19 px（实测 Qt 行距）；超宽消息按宽度折行不再截断；时间戳/徽标保持顶部对齐；搜索词命中片段背景 `#FFF1B8`、文字 `#7A4F01`（大小写不敏感、非重叠、可跨换行后的任意一行）
+
+### 背景与基准（Python log_panel.py）
+
+- `_display_message`（291-297）：`text = entry.message.strip()`；若以 `"应用成功："` 开头且含 `"，耗时"`：`condition, timing = text[len("应用成功："):].split("，耗时", 1)` → `f"应用成功 · {condition}\n耗时 {timing}"`；否则显示 strip 后的原文。
+- `_row_height`（387-403）：`message_width = max(40, width − 16 − stamp_w − 8 − badge_w − 8)`（width = `max(80, content.width())` 滚动区内容宽；stamp_w 49、badge_w 42）；`message_fm.boundingRect(QRect(0,0,message_width,10000), Qt.TextWordWrap, text)`；`height = max(text_h + inset, badge_h) + 6`（= 27），若 `rect.height() > text_h`（16）则 `height = max(rect.height() + inset, badge_h) + 6`。实测（前面量得 text_h 16、inset 2、badge_h 21；boundingRect 单行 19、两行 38、三行 57）：1 行 27、2 行 46、3 行 65 → **行高 = 27 + 19·(行数−1)**。每行高度逐条计算并累加（`total = sum(heights)`），滚动、悬停命中、总内容高都按各自行高。
+- 布局：`_build_row` `QHBoxLayout` 子项全部 `Qt.AlignTop`：`stamp`（固定高 `max(text_h+inset, badge_h)=21`）、`badge`（固定 42×21）贴在行顶（上边距 3），`message` `setWordWrap(True)`、`AlignTop|AlignLeft`、`setContentsMargins(0, inset, 0, 0)` → 文本自 `row_top + 3 + 2 = row_top + 5` 起，行距 19 px；行高增加只向下延伸，徽标/时间戳不随行居中。
+- `_highlighted`（592-607）：`query = self.search.text().strip()`；空 → None；否则 `re.finditer(re.escape(query), text, re.IGNORECASE)` 逐个非重叠匹配，匹配段包 `<span style="background:#FFF1B8; color:#7A4F01;">…</span>`，其余原文 `html.escape` 且 `\n → <br>`（RichText 自动换行）；搜索为空时关闭高亮。搜索关闭（焦点离开/清空）时 `log_search` 被清空，故高亮仅在搜索框有内容时出现。
+- Rust 第七十八段：行高固定 27 px；正文单行 `widgets::elide` 省略号截断、无换行；无搜索高亮；`_display_message` 未实现；时间戳/徽标已按行顶对齐画但只在 27 px 行内验证过。
+
+### 改动（rust/crates/alicat-app/src/ui/main_view.rs）
+
+- 模块级新函数：
+  - `fn log_display_message(raw: &str) -> String`：复刻 `_display_message`（trim；`"应用成功："` 前缀 + 首次 `"，耗时"` 拆分 → `"应用成功 · {condition}\n耗时 {timing}"`）。
+  - `fn log_text_hash(s: &str) -> u64`：`DefaultHasher` 对显示文本取 64 位哈希（换行高度缓存键）。
+  - `fn log_highlight_ranges(text: &str, query: &str) -> Vec<(usize, usize)>`：`query.trim()` 为空返回空；从左到右找非重叠匹配（等价 `re.finditer(re.escape(q), text, IGNORECASE)`）：在每个字符边界尝试把后续字符串小写化到与 `query.to_lowercase()` 等长，相等则记录原始字节范围并跳到匹配末尾，否则前进一个字符。ASCII 大小写不敏感、CJK 精确匹配；不解释正则元字符（与 Python `re.escape` 一致）。
+  - `fn log_message_layout(text: &str, query: &str, font: FontId, max_w: f32) -> egui::text::LayoutJob`：`halign = LEFT`、`wrap.max_width = max_w`；普通片段 `TextFormat { font_id: 12.6 regular, color: #344054, line_height: Some(19.0) }`；命中片段 `{ color: #7A4F01, background: #FFF1B8, line_height: Some(19.0) }`——行高 19 px 对齐 Qt `boundingRect` 行距；默认 `expand_bg 1.0` 让高亮底略超出字形 1 px。
+- `MainView` 新字段：`log_wrap_cache: HashMap<(u64, u32), u32>`（(显示文本哈希, 换行宽度 bits) → 行数；超过 8192 条清空）与测试钩子 `pub last_log_row_rects: Vec<(usize, Rect, u32)>`（每帧清空；记录实际绘制的行：过滤后条目下标、行矩形、折行行数）。
+- `paint_logs`：
+  - 行高计算：`row_h = 27.0`、`msg_font = regular(12.6)`、`msg_x = body.left()+115`、`msg_max_w = max(40, body.right() − msg_x − 8)`（= 宽 − 123，与 Python `width − 16 − 49 − 8 − 42 − 8` 一致）；`displays = entries.map(log_display_message)`；对每条取缓存或 `ui.painter().layout(display, msg_font, #344054, msg_max_w)` 得 `galley.rows.len().max(1)` 存入缓存；`heights[i] = 27 + 19·(lines−1)`；`row_offsets` 前缀和；`total_h_now = Σ heights`、`max_scroll_now = max(0, total_h_now − body.height())`（跟随固定、最新胶囊、滚轮、滚动条拖动/滑块比例全部改用可变内容总高）。
+  - 可变行高定位：`row_at(content_y)` 在 `row_offsets` 上二分并检查 `content_y < offset + height`（落在行间空隙/末尾空白返回 None）；`hover_row` 用指针 y 换算内容坐标后 `row_at`（仍在指针位于 body 内、溢出时不落滚动条条带）；首个绘制行 `first = row_at(scroll_log).unwrap_or(0)`；逐行 `row_top = body.top() + row_offsets[vis] − scroll_log`，行顶越过 `body.bottom()+2` 即 `break`，行底在 `body.top()−2` 之上则 `continue`（不再用固定行数上限）。
+  - 绘制：悬停底覆盖整行可变高度（`rect_filled(row_rect, ZERO, #F8FAFC)`）；记录 `last_log_row_rects.push((vis, row_rect(width=body.width()), line_counts[vis]))`；时间戳纵坐标固定为 `row_top + 13.5`（21 px 内容带中心：3 + 10.5）、徽标矩形固定于 `(body.left()+65, row_top+3)` 42×21——多行行只向下延伸；正文：`let job = log_message_layout(&displays[vis], &query, msg_font.clone(), msg_max_w); let galley = painters.layout_job(job); painters.galley(pos2(msg_x, row_top + 5.0), galley, #344054);`，其中 `query = self.state.log_search.trim()`（搜索框关闭时状态清空 → 无高亮，与 Python 一致）。
+- **测试**：`snapshot_tests::log_rows_wrap_multi_line_and_highlight_search_matches_like_python`（离屏 wgpu 1400×1000，离线 `UiState::new(plain_config())`，`log_follow=false; scroll_log=0` 以固定从顶部显示）：
+  - 阶段 A（4 条日志：`"  短消息  "`、`"第一行\n第二行"`、`"  应用成功：工况 1，耗时 1.25 s  "`、长中文段落 2×「轮询恢复：设备在线，流量稳定，压力正常，温度正常，设定值保持，持续监测中。」）：`last_log_row_rects` 4 行全绘制；行 0：1 行 27 px、首墨迹 x=115±3（trim 后无前导空白）；行 1：2 行 46 px；行 2（成功改写）：2 行 46 px，上下两带均有墨迹且第二行首墨迹从 x=115 起（「耗时 …」另起一行左对齐）；行 3（自动折行）：`lines ≥ 2` 且 `height == 27 + 19·(lines−1)`，上行与下一 19 px 行均有墨迹（egui 折行支持无空格中文）；四行首尾相接（下一行 top == 上一行 bottom ±0.01）且行 0 top == body.top；行 1（46 px）徽标只在 `top+3..24`（y+20 为徽标填充色、y+26 既非徽标色亦为白底）、时间戳只在顶部带（下带无 `#667085` 墨迹）；无搜索时正文区无 `#FFF1B8`/`#7A4F01`；存 `log_rows_wrapped.png`；
+  - 悬停 46 px 行的第二行（`row1.top+36`）：整行 46 px 为 `#F8FAFC`（左上角 y+1 与左下角 y+45 均为悬停底，直角），上一行仍白，第二行文字仍绘于悬停底之上；存 `log_rows_wrapped_hover.png`；
+  - 阶段 B（清空重推 3 条：`"Timeout TIMEOUT timeout 提示"`、`"第一行\n第二行"`、`"无关键字行"`，固定时间，搜索前 3 行）：
+    - 查询 `"timeout"`（`log_search_open=true`）：过滤后仅 1 行（27 px）；消息区 `#FFF1B8` 高亮底 > 80 px、`#7A4F01` 高亮字 > 5 px；尾部未命中「提示」仍为正常墨迹 `#344054`（抗锯齿墨迹掩码 > 15 px）；高亮底 bbox 起于 x=115±3 且止于行右侧之前（只覆盖命中词，不铺满整行）；大小写三种写法均命中；存 `log_search_highlight_ascii.png`；
+    - 查询 `"第二行"`：过滤后仅 2 行 46 px 的折行条目（行高保持 46）；第一行带（row_top+4..24）无 `#FFF1B8`、无 `#7A4F01`、正常墨迹 > 30 px；第二行带（row_top+26..45）高亮底 > 30 px、高亮字 > 3 px、正常墨迹掩码 == 0（该行整行被高亮）；存 `log_search_highlight_wrapped.png`；
+    - 查询无命中 → `last_log_row_rects` 为空且渲染不 panic；关闭搜索并清空查询 → 3 行全部回来且无 `#FFF1B8` 高亮底。
+  - 既有 33 条名称含 `log` 的测试（`hover_matrix_log_rows_highlight_at_three_sizes`、`log_rows_match_theme_qss_typography_and_badges_like_python` 等）在 galley 渲染下全部保持通过（第七十七段的 42×21 徽标、等宽时间戳、`#344054` 12.6 px 墨迹带、悬停条、`logs_scrolled` / `logs_follow` 行高常量仍成立）。
+
+### 验证
+
+- `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 log_rows_wrap` → rc=0、**1 passed**（首轮 4 px 纯色墨迹样本过少且 bbox 偏移 → 改用抗锯齿感知墨迹掩码；第二轮折行高亮首行带误采到第二行高亮底上扩 1 px 的边界行 → 首行带右界由 `top+25` 收到 `top+24` 后通过）；`cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 log` → 33 passed；`cargo test --workspace --offline` → rc=0、**305 passed**（app bin 107 = 106 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）。
+- 目视裁剪（`docs/rust-verify/ui/`）：`log_rows_wrapped.png`——「短消息」单行；「第一行 / 第二行」两行同一徽标与时间戳贴着行顶，第二行左对齐于正文列；`log_search_highlight_ascii.png`——搜索框内 `timeout`，正文「Timeout TIMEOUT timeout」三段均带琥珀色 `#FFF1B8` 底与棕色 `#7A4F01` 字，尾部「提示」保持正常深灰；`log_search_highlight_wrapped.png`——搜索框内「第二行」，折行条目的第一行「第一行」正常、第二行「第二行」整段高亮。
+- **docs 快照同步**：`docs/rust-verify/ui/` 中有 80 张旧快照因日志行渲染变化而更新（主要内容含日志面板的主窗口/对话框/日志相关图），新增 `log_rows_wrapped.png`、`log_rows_wrapped_hover.png`、`log_search_highlight_ascii.png`、`log_search_highlight_wrapped.png` 4 张（`exe_icon_extracted.png` 保留原样）；target 中调试/矩阵临时文件未纳入。
+
+### 已知差异与限制（P5c 第七十九段）
+
+1. **折行算法**：换行由 egui 的文本布局完成（空格/标点/中日韩字符间断行），与 Qt `TextWordWrap` 的断行点不保证逐字符一致（超长无空格英文单词、行首标点禁则、混排边界等）；行高公式相同但用的是 egui 给出的行数；字体为内嵌子集 Inter/SC 与 Qt 完整字体的步进差也可能让临界宽度的文本在不同位置换行。测试只覆盖了无空格中文段落与显式 `\n`，未对任意文本逐例对照 Qt 断行位置。
+2. **行内基线**：用 `TextFormat.line_height = Some(19.0)` 强制 Qt 实测的 19 px 行距，egui 在 19 px 行盒内垂直居中字形（Qt 按字体 ascent 放置），首行起点统一为 `row_top+5`（3+inset 2）；像素测试验证了上下行带与起始 x，未逐像素比对字形基线。
+3. **高亮样式**：egui `TextFormat.background` 带默认 `expand_bg = 1.0`（底色比字形矩形四周各外扩约 1 px，逐行矩形、不合并成整段连续块；空格本身无底色），Python RichText span 由 Qt 排版成连续文本块底色；颜色（`#FFF1B8` 底、`#7A4F01` 字）一致。
+4. **大小写折叠**：大小写不敏感通过逐字符 `to_lowercase()` 前缀比较实现，覆盖 ASCII/CJK/多数脚本；对会扩展长度的特殊折叠（如 `ß` ↔ `ss`）与 Python `re.IGNORECASE` 的 Unicode 行为可能不同；查询按字面匹配（不解析正则元字符），与 `re.escape` 一致。
+5. **文本选择**：`TextSelectableByMouse`（可拖选/复制部分日志正文）仍未实现；清空/复制按钮行为不变。
+6. `_display_message` 的「应用成功：…，耗时…」两行改写已实现并由测试用 Python 风格文本验证，但 Rust 自身应用成功日志文案是「已应用 …：…」（单行显示），所以正常操作不会触发该改写；两条实现路径的日志文案差异仍未统一（属既有行为）。
+7. 性能：行高缓存按 (显示文本 64 位哈希, 宽度) 索引（哈希碰撞概率可忽略；超过 8192 条清空重算）；每帧仅对实际绘制的行重建 `LayoutJob` galley，新文本首次测量用 `Painter::layout`（无高亮格式、同字体同宽）。
+8. 仅离屏 wgpu + kittest；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。

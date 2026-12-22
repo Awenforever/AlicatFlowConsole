@@ -5600,3 +5600,173 @@ fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python
     assert!(count(&img5, text_rect(dis), disabled_ink) > 5, "disabled label stays #B0B8C4 on hover");
     img5.save(out_dir().join("toolbar_disabled_reload_hover.png")).expect("save png");
 }
+
+#[test]
+fn log_rows_wrap_multi_line_and_highlight_search_matches_like_python() {
+    // log_panel: _display_message (strip + two-line rewrite of "应用成功：…，耗时…"), _row_height
+    // (word-wrapped message height: 27 px single line, +19 px per extra line), _highlighted (search matches
+    // get background #FFF1B8 and ink #7A4F01, case-insensitive, non-overlapping) and top alignment of
+    // stamp / badge on multi-line rows (QHBoxLayout AlignTop, badge y = row_top + 3, 21 px tall).
+    use egui_kittest::Harness;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 1000.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-logwrap-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::new(plain_config(), "config.example.json".into(), false, false);
+    state.set_session_base(dir.clone());
+    state.push_log("INFO", "  短消息  ".into());
+    state.push_log("INFO", "第一行\n第二行".into());
+    state.push_log("INFO", "  应用成功：工况 1，耗时 1.25 s  ".into());
+    let long_msg = "轮询恢复：设备在线，流量稳定，压力正常，温度正常，设定值保持，持续监测中。".repeat(2);
+    state.push_log("INFO", long_msg.clone());
+    for (i, e) in state.logs.iter_mut().enumerate() { e.time = format!("12:00:{i:02}"); }
+    let mut v = MainView::new(state);
+    v.log_follow = false; v.scroll_log = 0.0;
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h1.step(); h1.step();
+    let logs = h1.state().last_layout.logs;
+    let body = egui::Rect::from_min_max(egui::pos2(logs.left() + 10.0, logs.top() + 46.0), egui::pos2(logs.right() - 10.0, logs.bottom() - 8.0));
+    let msg_x = body.left() + 115.0;
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let count = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let bbox = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> Option<(f32, f32, f32, f32, usize)> {
+        let (mut x0, mut x1, mut y0, mut y1, mut n) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN, 0usize);
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; let (fx, fy) = (x as f32, y as f32); x0 = x0.min(fx); x1 = x1.max(fx); y0 = y0.min(fy); y1 = y1.max(fy); } }
+        } }
+        if n == 0 { None } else { Some((x0, x1, y0, y1, n)) }
+    };
+    // antialiased 12.6 px strokes: normal message ink is bluish-dark (every blend of #344054 with a light
+    // background keeps b ≥ g ≥ r and stays below #C8); the highlight ink #7A4F01 is warm (b < g) and is
+    // therefore never counted by this mask
+    let msg_ink = [0x34u8, 0x40, 0x54];
+    let ink_mask = |img: &image::RgbaImage, r: egui::Rect| -> (f32, f32, f32, f32, usize) {
+        let (mut x0, mut x1, mut y0, mut y1, mut n) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN, 0usize);
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[2] > p[1] && p[1] >= p[0] && p[2] < 200 && p[0] < 160 { n += 1; let (fx, fy) = (x as f32, y as f32); x0 = x0.min(fx); x1 = x1.max(fx); y0 = y0.min(fy); y1 = y1.max(fy); } }
+        } }
+        if n == 0 { (f32::NAN, f32::NAN, f32::NAN, f32::NAN, 0) } else { (x0, x1, y0, y1, n) }
+    };
+    let ink_count = |img: &image::RgbaImage, r: egui::Rect| -> usize { ink_mask(img, r).4 };
+    let hl_bg = [0xFFu8, 0xF1, 0xB8];
+    let hl_ink = [0x7Au8, 0x4F, 0x01];
+    let hover_bg = [0xF8u8, 0xFA, 0xFC];
+    let white = [0xFFu8, 0xFF, 0xFF];
+    let badge_info = [0xEFu8, 0xF4, 0xFF];
+    // (1) phase A: _display_message + wrapped heights for four rows
+    let rows = h1.state().last_log_row_rects.clone();
+    assert!(rows.len() >= 4, "all four rows painted at scroll 0: {:?} (body {body:?})", rows);
+    let row = |idx: usize| -> (egui::Rect, u32) { rows.iter().find(|(i, _, _)| *i == idx).map(|(_, r, n)| (*r, *n)).unwrap_or_else(|| panic!("row {idx} painted")) };
+    let (r0, n0) = row(0);
+    let (r1, n1) = row(1);
+    let (r2, n2) = row(2);
+    let (r3, n3) = row(3);
+    assert_eq!((n0, r0.height()), (1, 27.0), "trimmed short message: one line, 27 px");
+    assert_eq!((n1, r1.height()), (2, 46.0), "explicit newline → 2 lines → 27 + 19 = 46 px");
+    assert_eq!((n2, r2.height()), (2, 46.0), "应用成功：…，耗时… rewritten to two lines → 46 px");
+    assert!(n3 >= 2, "long CJK message wraps without spaces: {n3} lines ({} chars)", long_msg.chars().count());
+    assert_eq!(r3.height(), 27.0 + 19.0 * (n3 as f32 - 1.0), "auto-wrapped row height = 27 + 19·(lines−1)");
+    assert!((r0.top() - body.top()).abs() < 0.01, "first row at the top of the body at scroll 0");
+    assert!((r1.top() - r0.bottom()).abs() < 0.01 && (r2.top() - r1.bottom()).abs() < 0.01 && (r3.top() - r2.bottom()).abs() < 0.01, "rows stack by their own heights: {:?}", rows.iter().map(|(i, r, _)| (*i, r.top(), r.bottom())).collect::<Vec<_>>());
+    let img0 = h1.render().expect("wgpu render wrapped rows");
+    let msg_area = |r: egui::Rect| egui::Rect::from_min_max(egui::pos2(msg_x, r.top() + 2.0), egui::pos2(body.right() - 8.0, r.bottom() - 2.0));
+    let upper = |r: egui::Rect| egui::Rect::from_min_max(egui::pos2(msg_x, r.top() + 4.0), egui::pos2(body.right() - 8.0, r.top() + 24.0));
+    let lower = |r: egui::Rect| egui::Rect::from_min_max(egui::pos2(msg_x, r.top() + 26.0), egui::pos2(body.right() - 8.0, r.top() + 45.0));
+    // row 0: trimmed single line starts at msg_x
+    let (x0, _, _, _, c0) = ink_mask(&img0, msg_area(r0));
+    assert!(c0 > 15 && x0 >= msg_x - 0.5 && x0 <= msg_x + 3.0, "trimmed message ink starts at x=115 ({x0} vs {msg_x}, {c0} px)");
+    // row 1: both lines carry normal ink; badge stays 21 px tall at the top; stamp only in the first band
+    assert!(ink_count(&img0, upper(r1)) > 30, "row 1 upper line ink ({})", ink_count(&img0, upper(r1)));
+    assert!(ink_count(&img0, lower(r1)) > 30, "row 1 second line ink below y+26 ({})", ink_count(&img0, lower(r1)));
+    assert_eq!(count(&img0, msg_area(r1), hl_bg), 0, "no highlight without a search query");
+    assert_eq!(count(&img0, msg_area(r1), hl_ink), 0, "no highlight ink without a search query");
+    assert_eq!(px(&img0, body.left() + 86.0, r1.top() + 20.0), badge_info, "row 1 badge fill at its top (y+3..y+24)");
+    assert_ne!(px(&img0, body.left() + 86.0, r1.top() + 26.0), badge_info, "badge is only 21 px tall; nothing below y+24 on the 46 px row");
+    assert_eq!(px(&img0, body.left() + 86.0, r1.top() + 26.0), white, "row background below the badge stays white");
+    let stamp_band = |r: egui::Rect| egui::Rect::from_min_max(egui::pos2(body.left() + 6.0, r.top()), egui::pos2(body.left() + 64.0, r.top() + 27.0));
+    assert!(bbox(&img0, stamp_band(r1), [0x66, 0x70, 0x85]).map(|b| b.4).unwrap_or(0) >= 3, "row 1 stamp in the top band");
+    let stamp_lower = egui::Rect::from_min_max(egui::pos2(body.left() + 6.0, r1.top() + 29.0), egui::pos2(body.left() + 64.0, r1.top() + 45.0));
+    assert_eq!(bbox(&img0, stamp_lower, [0x66, 0x70, 0x85]).map(|b| b.4).unwrap_or(0), 0, "stamp is top-aligned: nothing in the second line band");
+    // row 2: the rewritten two-line success message draws both lines; the second line ("耗时 …") starts at msg_x
+    assert!(ink_count(&img0, upper(r2)) > 30, "success row first line ink ({})", ink_count(&img0, upper(r2)));
+    let (lx0, _, _, _, lc) = ink_mask(&img0, lower(r2));
+    assert!(lc > 20 && lx0 >= msg_x - 0.5 && lx0 <= msg_x + 3.0, "rewritten second line starts at x=115 ({lx0} vs {msg_x}, {lc} px)");
+    // row 3: auto-wrapped long CJK paragraph has ink on its second line too
+    assert!(ink_count(&img0, upper(r3)) > 30, "auto-wrapped first line ink ({})", ink_count(&img0, upper(r3)));
+    assert!(ink_count(&img0, lower(r3)) > 30, "auto-wrapped continuation ink on the next 19 px line ({})", ink_count(&img0, lower(r3)));
+    img0.save(out_dir().join("log_rows_wrapped.png")).expect("save png");
+    // (2) hover over the second line of the 46 px row highlights the whole 46 px row band (radius 0)
+    let hover_pt = egui::pos2(body.left() + 300.0, r1.top() + 36.0);
+    h1.event(egui::Event::PointerMoved(hover_pt)); h1.step(); h1.step();
+    let img_h = h1.render().expect("wgpu render wrapped hover");
+    assert_eq!(px(&img_h, body.left() + 1.0, r1.top() + 1.0), hover_bg, "hovered multi-line row: top-left corner #F8FAFC");
+    assert_eq!(px(&img_h, body.left() + 1.0, r1.top() + 45.0), hover_bg, "hovered multi-line row: bottom-left corner #F8FAFC (full 46 px band)");
+    assert_eq!(px(&img_h, body.left() + 1.0, r0.top() + 1.0), white, "row above stays white");
+    assert!(ink_count(&img_h, lower(r1)) > 30, "second-line text still painted over the hover fill ({})", ink_count(&img_h, lower(r1)));
+    img_h.save(out_dir().join("log_rows_wrapped_hover.png")).expect("save png");
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step();
+    // (3) phase B: search highlight (#FFF1B8 background, #7A4F01 ink), case-insensitive, wrapped rows too
+    {
+        let st = &mut h1.state_mut().state;
+        st.logs.clear();
+        st.push_log("INFO", "Timeout TIMEOUT timeout 提示".into());
+        st.push_log("INFO", "第一行\n第二行".into());
+        st.push_log("INFO", "无关键字行".into());
+        for (i, e) in st.logs.iter_mut().enumerate() { e.time = format!("12:00:{i:02}"); }
+    }
+    h1.state_mut().log_follow = false; h1.state_mut().scroll_log = 0.0;
+    h1.step(); h1.step();
+    assert_eq!(h1.state().last_log_row_rects.len(), 3, "three rows before searching");
+    // ASCII query, different cases: the whole ASCII part of the message is highlighted, CJK tail normal
+    { let st = &mut h1.state_mut().state; st.log_search_open = true; st.log_search = "timeout".into(); }
+    h1.step(); h1.step(); h1.step();
+    let rows1 = h1.state().last_log_row_rects.clone();
+    assert_eq!(rows1.len(), 1, "search filters the log to the one matching row: {:?}", rows1);
+    let (s0, sn0) = (rows1[0].1, rows1[0].2);
+    assert_eq!((sn0, s0.height()), (1, 27.0));
+    let img1 = h1.render().expect("wgpu render search highlight ascii");
+    let hl_area = msg_area(s0);
+    let nbg = count(&img1, hl_area, hl_bg);
+    let nhl = count(&img1, hl_area, hl_ink);
+    assert!(nbg > 80, "highlight background #FFF1B8 over the matching words ({nbg} px)");
+    assert!(nhl > 5, "highlight ink #7A4F01 on the matching glyphs ({nhl} px)");
+    assert!(ink_count(&img1, hl_area) > 15, "non-matching tail keeps normal ink #344054 ({})", ink_count(&img1, hl_area));
+    let (hx0, hx1, _, _, _) = bbox(&img1, hl_area, hl_bg).expect("highlight bbox");
+    assert!(hx0 >= msg_x - 1.5 && hx0 <= msg_x + 3.0, "first highlighted word starts at x=115 ({hx0})");
+    assert!(hx1 < body.right() - 60.0, "highlight covers only the matched words, not the whole row ({hx1} vs {})", body.right());
+    img1.save(out_dir().join("log_search_highlight_ascii.png")).expect("save png");
+    // CJK query inside the second line of a wrapped row: only that line is highlighted, the first stays normal
+    h1.state_mut().state.log_search = "第二行".into();
+    h1.step(); h1.step(); h1.step();
+    let rows2 = h1.state().last_log_row_rects.clone();
+    assert_eq!(rows2.len(), 1, "search filters the log to the wrapped two-line row");
+    let (s1, sn1) = (rows2[0].1, rows2[0].2);
+    assert_eq!((sn1, s1.height()), (2, 46.0), "wrapped row keeps its 46 px height while filtered");
+    let img2 = h1.render().expect("wgpu render search highlight wrapped");
+    assert_eq!(count(&img2, upper(s1), hl_bg), 0, "first line has no highlight background");
+    assert_eq!(count(&img2, upper(s1), hl_ink), 0, "first line has no highlight ink");
+    assert!(ink_count(&img2, upper(s1)) > 30, "first line keeps normal ink #344054 ({})", ink_count(&img2, upper(s1)));
+    assert!(count(&img2, lower(s1), hl_bg) > 30, "second line highlight background #FFF1B8 ({})", count(&img2, lower(s1), hl_bg));
+    assert!(count(&img2, lower(s1), hl_ink) > 3, "second line highlight ink #7A4F01 ({})", count(&img2, lower(s1), hl_ink));
+    assert_eq!(ink_count(&img2, lower(s1)), 0, "the fully highlighted second line has no normal ink left");
+    img2.save(out_dir().join("log_search_highlight_wrapped.png")).expect("save png");
+    // query with no matches → no rows; clearing search brings all three rows back without highlight
+    h1.state_mut().state.log_search = "不存在的关键字xyz".into();
+    h1.step(); h1.step();
+    assert_eq!(h1.state().last_log_row_rects.len(), 0, "no matching rows");
+    let _ = h1.render().expect("render empty result list");
+    { let st = &mut h1.state_mut().state; st.log_search_open = false; st.log_search.clear(); }
+    h1.step(); h1.step(); h1.step();
+    assert_eq!(h1.state().last_log_row_rects.len(), 3, "closing the search shows all rows again");
+    let img3 = h1.render().expect("wgpu render cleared search");
+    assert_eq!(count(&img3, msg_area(h1.state().last_log_row_rects[0].1), hl_bg), 0, "cleared search leaves no highlight background");
+}

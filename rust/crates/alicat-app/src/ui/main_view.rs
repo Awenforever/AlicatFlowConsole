@@ -149,6 +149,72 @@ fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
     Rect::from_min_max(pos2(l(a.min.x, b.min.x), l(a.min.y, b.min.y)), pos2(l(a.max.x, b.max.x), l(a.max.y, b.max.y)))
 }
 
+/// log_panel._display_message: strip the message; a success line "应用成功：<cond>，耗时 <t>" is rewritten
+/// into the two-line form "应用成功 · <cond>\n耗时 <t>" (split on the first "，耗时").
+fn log_display_message(raw: &str) -> String {
+    let text = raw.trim();
+    if let Some(rest) = text.strip_prefix("应用成功：") {
+        if let Some((condition, timing)) = rest.split_once("，耗时") {
+            return format!("应用成功 · {condition}\n耗时 {timing}");
+        }
+    }
+    text.to_string()
+}
+
+/// Stable content hash for the wrapped-line cache (DefaultHasher over the whole display text).
+fn log_text_hash(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+/// log_panel._highlighted: non-overlapping occurrences of the trimmed search query, case-insensitive
+/// like re.finditer(re.escape(query), text, re.IGNORECASE); returns byte ranges into `text`.
+fn log_highlight_ranges(text: &str, query: &str) -> Vec<(usize, usize)> {
+    let q = query.trim();
+    if q.is_empty() || text.is_empty() { return Vec::new(); }
+    let ql = q.to_lowercase();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < text.len() {
+        let mut low = String::new();
+        let mut end: Option<usize> = None;
+        for (off, ch) in text[i..].char_indices() {
+            low.extend(ch.to_lowercase());
+            if low.len() >= ql.len() {
+                if low == ql { end = Some(i + off + ch.len_utf8()); }
+                break;
+            }
+        }
+        match end {
+            Some(e) => { out.push((i, e)); i = e; }
+            None => { i += text[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1); }
+        }
+    }
+    out
+}
+
+/// Lay out one log message as a word-wrapped galley: QLabel#logMessage 12.6 px regular #344054 with
+/// 19 px line pitch (Qt boundingRect line spacing), search matches in background #FFF1B8 / ink #7A4F01.
+fn log_message_layout(text: &str, query: &str, font: egui::FontId, max_w: f32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.halign = egui::Align::LEFT;
+    job.wrap.max_width = max_w;
+    let normal = egui::TextFormat { font_id: font.clone(), color: Color32::from_rgb(0x34, 0x40, 0x54), line_height: Some(19.0), ..Default::default() };
+    let hl = egui::TextFormat { font_id: font, color: Color32::from_rgb(0x7A, 0x4F, 0x01), background: Color32::from_rgb(0xFF, 0xF1, 0xB8), line_height: Some(19.0), ..Default::default() };
+    let ranges = log_highlight_ranges(text, query);
+    if ranges.is_empty() { job.append(text, 0.0, normal); return job; }
+    let mut cursor = 0usize;
+    for (s, e) in ranges {
+        if s > cursor { job.append(&text[cursor..s], 0.0, normal.clone()); }
+        job.append(&text[s..e], 0.0, hl.clone());
+        cursor = e;
+    }
+    if cursor < text.len() { job.append(&text[cursor..], 0.0, normal); }
+    job
+}
+
 /// Outcome of the per-frame grip widget (device_card.DragHandle) for the card being painted.
 pub(crate) struct CardGripEvent { pub rect: Rect, pub drag_started: bool, pub dragged: bool, pub drag_stopped: bool }
 
@@ -265,6 +331,10 @@ pub struct MainView {
     pub last_log_chip_rects: Vec<(LogFilter, Rect)>,
     /// Toolbar button rects on the last frame in paint order (tests: geometry / hover / pressed states).
     pub last_toolbar_rects: Vec<(String, Rect)>,
+    /// Wrapped-line cache for log rows: (hash of display text, wrap width bits) → line count.
+    log_wrap_cache: std::collections::HashMap<(u64, u32), u32>,
+    /// Log row rects painted on the last frame: (filtered entry index, rect, wrapped line count), tests.
+    pub last_log_row_rects: Vec<(usize, Rect, u32)>,
     /// Inline manual-setpoint editor on a device card (device_card.SetpointEditor in plain mode):
     /// Some((device id, text buffer)) while the operator is typing a new setpoint into a card.
     pub manual_edit: Option<(String, String)>,
@@ -526,7 +596,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -2860,6 +2930,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
     fn paint_logs(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
         let p = ui.painter_at(rect);
         self.last_log_chip_rects.clear();
+        self.last_log_row_rects.clear();
         widgets::rounded(&p, rect, 14, SURFACE, Some(LINE));
         let cy = rect.top() + 24.0;
         widgets::icon(&p, Rect::from_min_size(pos2(rect.left() + 16.0, cy - 9.0), vec2(18.0, 18.0)), Icon::Book, ACCENT, 1.7);
@@ -2907,8 +2978,31 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // rows geometry first: the header's 最新 pill and the follow pinning need the entry list
         let body = Rect::from_min_max(pos2(rect.left() + 10.0, rect.top() + 46.0), pos2(rect.right() - 10.0, rect.bottom() - 8.0));
         let entries: Vec<&LogEntry> = self.state.logs.iter().filter(|e| self.state.log_filter.matches(e) && self.state.log_matches_search(e)).collect();
+        // row geometry: log_panel._display_message + _row_height — the message is word-wrapped at
+        // message_width = max(40, width − 16 − 49 − 8 − 42 − 8) and every row is max(rect_h + inset, badge_h) + 6:
+        // 27 px for one line and +19 px per extra line (Qt boundingRect line pitch of the 12.6 px font).
+        // Wrapped line counts are cached per (display text, wrap width).
         let row_h = 27.0_f32;
-        let total_h_now = entries.len() as f32 * row_h;
+        let msg_font = theme::regular(12.6);
+        let msg_x = body.left() + 115.0;
+        let msg_max_w = (body.right() - msg_x - 8.0).max(40.0);
+        let displays: Vec<String> = entries.iter().map(|e| log_display_message(&e.text)).collect();
+        let mut line_counts: Vec<u32> = Vec::with_capacity(entries.len());
+        let width_bits = msg_max_w.to_bits();
+        for d in &displays {
+            let key = (log_text_hash(d), width_bits);
+            if let Some(&n) = self.log_wrap_cache.get(&key) { line_counts.push(n); continue; }
+            let g = ui.painter().layout(d.clone(), msg_font.clone(), Color32::from_rgb(0x34, 0x40, 0x54), msg_max_w);
+            let n = g.rows.len().max(1) as u32;
+            if self.log_wrap_cache.len() > 8192 { self.log_wrap_cache.clear(); }
+            self.log_wrap_cache.insert(key, n);
+            line_counts.push(n);
+        }
+        let heights: Vec<f32> = line_counts.iter().map(|&n| row_h + 19.0 * n.saturating_sub(1) as f32).collect();
+        let mut row_offsets: Vec<f32> = Vec::with_capacity(entries.len());
+        let mut acc = 0.0_f32;
+        for h in &heights { row_offsets.push(acc); acc += *h; }
+        let total_h_now = acc;
         let max_scroll_now = (total_h_now - body.height()).max(0.0);
         // Python log_panel: _follow (default True) pins the view to the newest line whenever the rows
         // are synced (_scroll_to_bottom); _on_scroll sets _follow = value >= maximum - 4, so reaching
@@ -2975,36 +3069,45 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             }
         }
         let painters = ui.painter_at(body);
-        let max_rows = (body.height() / row_h).ceil() as usize + 1;
         // Hover highlight of one row (log_panel.py: QFrame#logRow:hover { background:#F8FAFC }).
         // The pointer must be inside the rows area and clear of the scrollbar strip when the list
-        // overflows; Python hits the whole QFrame of the row, so the band spans the row height.
-        let overflowing = entries.len() as f32 * row_h > body.height();
+        // overflows; Python hits the whole QFrame of the row, so the band spans the whole (possibly
+        // multi-line) row. Rows have variable height → locate the row containing the content y.
+        let overflowing = total_h_now > body.height();
+        let row_at = |content_y: f32| -> Option<usize> {
+            if content_y < 0.0 || entries.is_empty() { return None; }
+            let i = match row_offsets.binary_search_by(|o| o.partial_cmp(&content_y).unwrap_or(std::cmp::Ordering::Less)) { Ok(i) => i, Err(i) => i.saturating_sub(1) };
+            if content_y < row_offsets[i] + heights[i] { Some(i) } else { None }
+        };
         let hover_row: Option<usize> = ui.ctx().pointer_hover_pos().and_then(|pos| {
             if pos.x < body.left() || pos.x > body.right() || pos.y < body.top() || pos.y > body.bottom() { return None; }
             if overflowing && pos.x >= rect.right() - 24.0 { return None; }
-            let v = ((pos.y - body.top() + self.scroll_log) / row_h).floor();
-            if v < 0.0 { None } else { Some(v as usize) }
+            row_at(pos.y - body.top() + self.scroll_log)
         });
-        let first = (self.scroll_log / row_h).floor() as usize;
-        for (vis, entry) in entries.iter().enumerate().skip(first).take(max_rows) {
-            let y = body.top() + vis as f32 * row_h - self.scroll_log + row_h / 2.0;
-            if y < body.top() - 2.0 || y > body.bottom() + 2.0 { continue; }
+        let first = row_at(self.scroll_log).unwrap_or(0);
+        let query = self.state.log_search.trim().to_string();
+        for vis in first..entries.len() {
+            let row_top = body.top() + row_offsets[vis] - self.scroll_log;
+            let rh = heights[vis];
+            if row_top >= body.bottom() + 2.0 { break; }
+            if row_top + rh < body.top() - 2.0 { continue; }
+            let entry = entries[vis];
             if hover_row == Some(vis) {
-                let row_rect = Rect::from_min_size(pos2(body.left(), y - row_h / 2.0), vec2(body.width() - if overflowing { 18.0 } else { 0.0 }, row_h));
+                let row_rect = Rect::from_min_size(pos2(body.left(), row_top), vec2(body.width() - if overflowing { 18.0 } else { 0.0 }, rh));
                 // QFrame#logRow { background:transparent; border:none; border-radius:0 } / :hover { #F8FAFC }
                 painters.rect_filled(row_rect, CornerRadius::ZERO, Color32::from_rgb(0xF8, 0xFA, 0xFC));
             }
-            // log_panel._build_row/_fill_row + theme.qss (row height 27 = 3 + 21 + 3):
-            //   QHBoxLayout margins (8, 3, 8, 3), spacing 8; [stamp 49×21][badge 42×21][message …]
-            //   stamp: QLabel#logTime color #667085, 10.8 px monospace (egui bundled mono face; no SF Mono/
-            //          Cascadia Mono/Consolas in the bundle); stamp width = advance("00:00:00") + 2 = 49 px
+            self.last_log_row_rects.push((vis, Rect::from_min_size(pos2(body.left(), row_top), vec2(body.width(), rh)), line_counts[vis]));
+            // log_panel._build_row/_fill_row + theme.qss: QHBoxLayout margins (8, 3, 8, 3), spacing 8,
+            // children aligned to the top of the contents box (row_top + 3):
+            //   stamp: QLabel#logTime color #667085, 10.8 px monospace, vertical centre of the 21 px band
             //   badge: inline style background/color from LEVEL_STYLE, border-radius 10px, font-size 11px,
-            //          font-weight 600 (semibold), fixed 42×21 (max(42, advance + 16) × max(21, height + 6))
-            //   message: QLabel#logMessage color #344054, 12.6 px regular; x = 8 + 49 + 8 + 42 + 8 = 115,
-            //          right margin 8 (Python word-wraps; Rust keeps a single elided line for now)
-            let row_top = y - row_h / 2.0;
-            widgets::text(&painters, pos2(body.left() + 8.0, y), Align2::LEFT_CENTER, &entry.time, theme::mono(10.8), Color32::from_rgb(0x66, 0x70, 0x85));
+            //          font-weight 600 (semibold), fixed 42×21 at x = 8 + 49 + 8 = 65, y = row_top + 3
+            //   message: QLabel#logMessage color #344054, 12.6 px regular, word-wrapped at width − 16 − 49 −
+            //          8 − 42 − 8, top at row_top + 3 + inset(2) = row_top + 5, x = 115; search matches are
+            //          highlighted (_highlighted: background #FFF1B8, color #7A4F01)
+            let base_y = row_top + 13.5;
+            widgets::text(&painters, pos2(body.left() + 8.0, base_y), Align2::LEFT_CENTER, &entry.time, theme::mono(10.8), Color32::from_rgb(0x66, 0x70, 0x85));
             // LEVEL_STYLE: INFO (#EFF4FF, #2563EB) · COND (#E8F7EF, #067647) · WARN (#FEF3E2, #B54708) ·
             // ERROR (#FEECEC, #C0322F) · DEBUG (#F2F4F7, #667085); LEVEL_NAMES: 信息 / 工况 / 告警 / 错误 / 调试
             let (badge_text, bg, fg) = match entry.level.as_str() {
@@ -3017,14 +3120,13 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             let br = Rect::from_min_size(pos2(body.left() + 65.0, row_top + 3.0), vec2(42.0, 21.0));
             painters.rect_filled(br, CornerRadius::same(10), bg);
             widgets::text(&painters, br.center(), Align2::CENTER_CENTER, badge_text, theme::semibold(11.0), fg);
-            let msg_x = body.left() + 115.0;
-            let max_w = body.right() - msg_x - 8.0;
-            let msg_font = theme::regular(12.6);
-            let msg = widgets::elide(ui, &entry.text, &msg_font, max_w);
-            widgets::text(&painters, pos2(msg_x, y), Align2::LEFT_CENTER, &msg, msg_font, Color32::from_rgb(0x34, 0x40, 0x54));
+            let job = log_message_layout(&displays[vis], &query, msg_font.clone(), msg_max_w);
+            let galley = painters.layout_job(job);
+            painters.galley(pos2(msg_x, row_top + 5.0), galley, Color32::from_rgb(0x34, 0x40, 0x54));
         }
         // scrollbar thumb (draggable: grab the thumb, or click the track to jump there)
-        let total_h = entries.len() as f32 * row_h;
+        let total_h = total_h_now;
+
         if total_h > body.height() {
             let max_scroll = (total_h - body.height()).max(1.0);
             let thumb_h = (body.height() * body.height() / total_h).max(24.0);
