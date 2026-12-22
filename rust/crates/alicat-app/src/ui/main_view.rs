@@ -1122,6 +1122,19 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
     label.to_string()
 }
 
+/// Qt DeviceCellDelegate.createEditor / updateEditorGeometry for the inline table cell editor (table_delegate.py):
+/// the real conditions table centres every column (main_window: item.setTextAlignment(Qt.AlignCenter)), so the
+/// editor sits at rect.left()+2; height = setFixedHeight(max(22, visualRect.height()-3)) = max(22, row_h-4) with
+/// y = rect.top()+1; width = min(max(96, sizeHint=143), max(96, visualRect.width()-4)) = min(143, max(96, col_w-5)).
+/// Numbers verified with an offscreen PySide6 probe of the real delegate: colW 200 / rowH 34 → 143×30, colW 80 /
+/// rowH 34 → 96×30, colW 120 / rowH 28 → 115×24 (the right-aligned probe case sits at rect.right()-width-2; the
+/// real table never right-aligns cells).
+pub fn cell_editor_rect(col_left: f32, col_w: f32, row_top: f32, row_h: f32) -> Rect {
+    let w = (col_w - 5.0).max(96.0).min(143.0);
+    let h = (row_h - 4.0).max(22.0);
+    Rect::from_min_size(pos2(col_left + 2.0, row_top + 1.0), vec2(w, h))
+}
+
 impl MainView {
     pub fn new(state: UiState) -> Self {
         Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
@@ -3434,12 +3447,18 @@ impl MainView {
             let mut finished: Option<(bool, CellEditor)> = None;
             if let (Some(ci), true) = (col_hit, visible) {
                 let x0 = col_x(ci); let x1 = x0 + widths[ci];
-                let cell_rect = Rect::from_min_max(pos2(x0.max(rows_rect.left() + gutter) + 1.0, y + 1.0), pos2(x1.min(rows_rect.right()) - 1.0, y + row_h - 1.0));
-                if cell_rect.width() > 12.0 {
+                // the cell is on screen horizontally (existing guard: the clipped cell box is wider than 12 px)
+                let visible_w = x1.min(rows_rect.right()) - x0.max(rows_rect.left() + gutter) - 2.0;
+                if visible_w > 12.0 {
+                    // QLineEdit#cellEditor at the Qt delegate geometry and look (table_delegate.DeviceCellDelegate.
+                    // createEditor / updateEditorGeometry, probed offscreen): white, 1 px #316CF4 border, radius 4,
+                    // mono 12 px #182235, padding 0 5px + textMargins 4, text centred (Qt.AlignCenter), the whole
+                    // value selected when the editor opens (QTimer.singleShot(0, editor.selectAll)).
+                    let editor_rect = cell_editor_rect(x0, widths[ci], y, row_h);
                     let ep = ui.painter_at(rows_rect);
-                    ep.rect_filled(cell_rect, CornerRadius::same(4), SURFACE);
-                    ep.rect_stroke(cell_rect, CornerRadius::same(4), Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
-                    let inner = cell_rect.shrink2(vec2(4.0, 2.0));
+                    ep.rect_filled(editor_rect, CornerRadius::same(4), Color32::WHITE);
+                    ep.rect_stroke(editor_rect, CornerRadius::same(4), Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
+                    let inner = Rect::from_min_max(pos2(editor_rect.left() + 10.0, editor_rect.top() + 1.0), pos2(editor_rect.right() - 10.0, editor_rect.bottom() - 1.0));
                     // QLineEdit#cellEditor (table_delegate.DeviceCellDelegate.createEditor) keeps QLineEdit's default
                     // context menu: the standard edit menu through the shared EditCtxState helpers (fourth user).
                     let field_id = ui.id().with("cell_editor_input");
@@ -3448,11 +3467,33 @@ impl MainView {
                     if ed.just_opened { ui.ctx().data_mut(|d| d.remove::<egui::widgets::text_edit::TextEditState>(field_id)); }
                     clipboard_mirror_scan(ui, &mut self.clipboard_has_text);
                     let was_blocked = self.cell_edit_ctx.blocked();
-                    let others = self.log_edit_ctx.blocked() || self.dev_edit_ctx.blocked() || self.dialog_state.help_edit_ctx.blocked();
-                    let fr = edit_ctx_before_text(ui, &mut self.cell_edit_ctx, field_id, cell_rect, &mut ed.buffer, &mut self.clipboard_has_text, self.clipboard_override.as_deref(), others);
-                    let resp = ui.put(inner, egui::TextEdit::singleline(&mut ed.buffer).id(field_id).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).font(theme::regular(12.5)).text_color(INK).margin(egui::Margin::same(0)));
-                    if ed.just_opened { resp.request_focus(); ed.just_opened = false; }
-                    edit_ctx_after_text_input(ui, &mut self.cell_edit_ctx, field_id, cell_rect, &ed.buffer, fr.pending_cursor, fr.refocus);
+                    let others = self.log_edit_ctx.blocked() || self.dev_edit_ctx.blocked() || self.dialog_state.help_edit_ctx.blocked() || self.dialog_state.dev_label_ctx.blocked();
+                    let fr = edit_ctx_before_text(ui, &mut self.cell_edit_ctx, field_id, editor_rect, &mut ed.buffer, &mut self.clipboard_has_text, self.clipboard_override.as_deref(), others);
+                    // the editor is a child of the table viewport in Qt: clip it to the rows area (a min-width editor
+                    // may overhang a narrow column into its neighbours, but never outside the viewport)
+                    let saved_clip = ui.clip_rect();
+                    ui.set_clip_rect(saved_clip.intersect(rows_rect));
+                    let resp = ui.scope(|ui| {
+                        // QSS selection-background-color #2F6FED / selection-color #FFFFFF (palette Highlight)
+                        ui.visuals_mut().selection.bg_fill = Color32::from_rgb(0x2F, 0x6F, 0xED);
+                        ui.visuals_mut().selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
+                        ui.put(inner, egui::TextEdit::singleline(&mut ed.buffer).id(field_id)
+                            .frame(egui::Frame::new().fill(Color32::TRANSPARENT))
+                            .font(theme::mono(12.0)).text_color(INK)
+                            .horizontal_align(egui::Align::Center)
+                            .margin(egui::Margin::symmetric(0, 2)))
+                    }).inner;
+                    ui.set_clip_rect(saved_clip);
+                    if ed.just_opened {
+                        resp.request_focus();
+                        // QTimer.singleShot(0, editor.selectAll): the whole value starts selected, typing replaces it
+                        let mut ts = egui::text_edit::TextEditState::load(ui.ctx(), field_id).unwrap_or_default();
+                        let n = ed.buffer.chars().count();
+                        ts.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
+                        ts.store(ui.ctx(), field_id);
+                        ed.just_opened = false;
+                    }
+                    edit_ctx_after_text_input(ui, &mut self.cell_edit_ctx, field_id, editor_rect, &ed.buffer, fr.pending_cursor, fr.refocus);
                     let (esc, enter) = ui.ctx().input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter)));
                     // the popup grabs the keyboard and the focus: Enter/Esc/lost-focus must not commit while it is open
                     let popup_holds = was_blocked || self.cell_edit_ctx.menu.is_some();

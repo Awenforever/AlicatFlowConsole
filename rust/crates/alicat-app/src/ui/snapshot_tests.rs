@@ -8252,13 +8252,14 @@ fn cell_editor_context_menu_edits_buffer_without_committing_like_python_lineedit
     assert_eq!(buf(&h1), first_text, "the buffer starts with the source value");
     assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "the freshly opened editor holds the keyboard focus");
     let cp = cell_rect.center();
-    let row_h = cell_rect.height() + 2.0;
-    // (2) pristine buffer, empty clipboard, no undo history: only Select All is enabled
+    let row_h = 27.85_f32; // the table's row pitch (ROW_H)
+    // (2) the editor opens with the whole value selected (Qt QTimer selectAll, part 94); pristine buffer, empty
+    // clipboard, no undo history, whole value selected → Cut/Copy/Delete enabled, Select All greyed out
     rclick(&mut h1, cp);
     let menu = h1.state().cell_edit_ctx.menu.clone().expect("cell editor context menu open");
     assert!(menu.active.is_none());
     assert!(!h1.ctx.memory(|m| m.has_focus(field_id)), "the popup grabs the keyboard from the editor");
-    assert_eq!(enabled_now(&h1, field_id, &first_text), vec![SEARCH_MENU_SELECT_ALL], "pristine buffer: only Select All");
+    assert_eq!(enabled_now(&h1, field_id, &first_text), vec![SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_DELETE], "whole value selected on open: Cut/Copy/Delete enabled; no history → no Undo; empty clipboard → no Paste; Select All greyed out (Qt rule)");
     assert!(h1.state().cell_edit.is_some(), "right-clicking keeps the inline editor open");
     let (mr, items) = h1.state().cell_edit_ctx.last_menu.clone().expect("menu geometry");
     assert_eq!(mr, search_ctx_menu_rect(cp, win), "the popup is placed by the shared QMenu rules inside the window");
@@ -8270,19 +8271,23 @@ fn cell_editor_context_menu_edits_buffer_without_committing_like_python_lineedit
     assert_eq!(count(&img0, mr, sep), 264, "two 132 px #EAECF0 separators");
     assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 66.0), sep, "separator at y+66");
     assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 187.0), sep, "separator at y+187");
-    for id in [SEARCH_MENU_UNDO, SEARCH_MENU_REDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE] {
+    for id in [SEARCH_MENU_UNDO, SEARCH_MENU_REDO, SEARCH_MENU_SELECT_ALL] {
         assert!(count(&img0, item(id), ink_dis) > 20, "item {id} disabled (grey ink)");
         assert_eq!(count(&img0, item(id), ink), 0, "item {id} has no enabled ink");
-        assert_eq!(count(&img0, item(id), pill), 0, "item {id} has no pill");
     }
-    assert!(count(&img0, item(SEARCH_MENU_SELECT_ALL), ink) > 20, "Select All enabled (non-empty text, no selection)");
-    img0.save(out_dir().join("cell_editor_ctx_menu_select_all_only.png")).expect("save png");
-    // (3) Select All via the menu selects the whole initial value; typing replaces it with 60 (not committed yet)
-    lclick(&mut h1, item(SEARCH_MENU_SELECT_ALL).center());
+    for id in [SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_DELETE] {
+        assert!(count(&img0, item(id), ink) > 0, "item {id} enabled (dark ink: {} px)", count(&img0, item(id), ink));
+    }
+    for id in [SEARCH_MENU_UNDO, SEARCH_MENU_REDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE, SEARCH_MENU_SELECT_ALL] {
+        assert_eq!(count(&img0, item(id), pill), 0, "no hover pill on item {id}");
+    }
+    img0.save(out_dir().join("cell_editor_ctx_menu_open_selection.png")).expect("save png");
+    // (3) Esc closes the popup only: focus returns, the whole value is still selected; typing replaces it with 60
+    key(&mut h1, egui::Key::Escape);
     assert!(h1.state().cell_edit_ctx.menu.is_none());
-    assert_eq!(h1.state().cell_edit_ctx.last_cursor, Some((0, first_text.chars().count())), "Select All selected the whole cell text");
-    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "focus returns to the editor after the menu action");
-    assert!(h1.state().cell_edit.is_some(), "the editor is still open");
+    assert!(h1.state().cell_edit.is_some(), "Esc with the popup open does not cancel the edit");
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "focus returns to the editor after Esc");
+    assert_eq!(h1.state().cell_edit_ctx.last_cursor, Some((0, first_text.chars().count())), "the selectAll selection is kept after the popup closes");
     type_text(&mut h1, "60");
     h1.step();
     assert_eq!(buf(&h1), "60", "typing replaces the selected buffer");
@@ -8399,21 +8404,28 @@ fn cell_editor_context_menu_edits_buffer_without_committing_like_python_lineedit
     assert_eq!(buf(&h1), first_text, "reopened editor starts from the uncommitted original value");
     let (field_id2, rect2) = h1.state().cell_edit_ctx.last_field.expect("reopened editor field recorded");
     let cp2 = rect2.center();
+    // the reopened editor selects its whole value again (selectAll) and its undo history was cleared (fresh QLineEdit):
+    // with the clipboard mirror still holding text the menu offers Cut/Copy/Paste/Delete — no Undo, no Select All
+    assert_eq!(h1.state().cell_edit_ctx.last_cursor, Some((0, first_text.chars().count())), "the reopened editor selects the whole restored value");
     rclick(&mut h1, cp2);
-    // a reopened editor is a fresh QLineEdit in Qt: its undo history is gone, the clipboard mirror still holds text → Paste + Select All
-    assert_eq!(enabled_now(&h1, field_id2, &first_text), vec![SEARCH_MENU_PASTE, SEARCH_MENU_SELECT_ALL], "fresh editor: no Undo (history cleared on reopen), Paste (clipboard text), Select All");
-    let all2 = h1.state().cell_edit_ctx.last_menu.clone().unwrap().1.iter().find(|(i, _)| *i == SEARCH_MENU_SELECT_ALL).map(|(_, r)| *r).unwrap();
-    lclick(&mut h1, all2.center());
-    assert!(h1.state().cell_edit_ctx.menu.is_none());
-    assert_eq!(h1.state().cell_edit_ctx.last_cursor, Some((0, first_text.chars().count())));
+    assert_eq!(enabled_now(&h1, field_id2, &first_text), vec![SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE], "fresh editor: no Undo (history cleared on reopen), whole value selected → Cut/Copy/Paste/Delete, Select All greyed out");
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().cell_edit_ctx.menu.is_none() && h1.state().cell_edit.is_some(), "Esc only closes the popup");
+    assert_eq!(h1.state().cell_edit_ctx.last_cursor, Some((0, first_text.chars().count())), "the selection survives the popup");
     type_text(&mut h1, "55");
     h1.step();
-    assert_eq!(buf(&h1), "55", "Select All + typing replaced the reopened buffer");
+    assert_eq!(buf(&h1), "55", "typing over the reopened selectAll selection replaced the buffer");
     settle(&mut h1);
     rclick(&mut h1, cp2);
     assert!(h1.state().cell_edit_ctx.menu.is_some(), "menu open before the row click");
     assert_eq!(h1.state().state.selected_condition, Some(0));
-    let row2 = egui::pos2(rect2.center().x, rect2.center().y + 2.0 * row_h);
+    // a point on another table row (two rows below the edited one) that lies outside the open popup
+    let (mr_open, _) = h1.state().cell_edit_ctx.last_menu.clone().expect("menu rect before the row click");
+    let mut row2 = egui::pos2(rect2.center().x, rect2.top() + 2.0 * row_h + 0.5 * row_h);
+    if mr_open.contains(row2) || (row2.x >= mr_open.left() && row2.x <= mr_open.right()) {
+        row2.x = if mr_open.right() + 40.0 < win.right() - 20.0 { mr_open.right() + 40.0 } else { mr_open.left() - 40.0 };
+    }
+    assert!(!mr_open.contains(row2), "the row click target lies outside the popup: {row2:?} vs menu {mr_open:?}");
     lclick(&mut h1, row2);
     assert!(h1.state().cell_edit_ctx.menu.is_none(), "clicking another row closes the popup");
     assert_eq!(h1.state().state.selected_condition, Some(0), "the closing click was swallowed: the table did not select row 2");
@@ -8943,4 +8955,136 @@ fn device_label_context_menu_edits_dialog_label_like_python_lineedit() {
     assert_eq!(h1.state().dialog, crate::ui::Dialog::None, "with no popup open Esc closes the device dialog");
     assert!(h1.state().dialog_state.dev_label_ctx.last_field.is_none() && h1.state().dialog_state.dev_label_ctx.menu.is_none(), "the label edit context state is reset when the dialog closes");
     assert_eq!(h1.state().state.cfg.devices[0].label, original, "cancelling the dialog leaves the configured label untouched");
+}
+
+
+#[test]
+fn cell_editor_geometry_look_and_select_all_like_python_delegate() {
+    // table_delegate.DeviceCellDelegate.createEditor / updateEditorGeometry (probed offscreen with PySide6: colW 200 /
+    // rowH 34 → QLineEdit#cellEditor geometry 143×30 at rect.left()+2, y=rect.top()+1; colW 80 / rowH 34 → 96×30;
+    // colW 120 / rowH 28 → 115×24): height = setFixedHeight(max(22, visualRect.height()-3)) = max(22, rowH-4);
+    // width = min(max(96, sizeHint=143), max(96, visualRect.width()-4)) = min(143, max(96, colW-5)); the real
+    // conditions table sets Qt.AlignCenter on every item, so x = rect.left()+2 and the editor text is centred.
+    // Look (grab pixels): white face, 1 px #316CF4 border, radius 4, mono 12 px semibold #182235, padding 0 5px +
+    // textMargins 4, selection #2F6FED / white text; QTimer.singleShot(0, editor.selectAll) → the value opens fully
+    // selected so typing replaces it. Rust: cell_editor_rect() + mono 12 centred TextEdit + selectAll on just_opened.
+    use egui_kittest::Harness;
+    use crate::ui::main_view::cell_editor_rect;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // (a) the geometry helper reproduces the probed Qt numbers
+    let r = cell_editor_rect(50.0, 200.0, 0.0, 34.0);
+    assert_eq!((r.left(), r.top(), r.width(), r.height()), (52.0, 1.0, 143.0, 30.0), "Qt probe: colW 200 rowH 34 → 143×30 at rect.left()+2, rect.top()+1");
+    let r = cell_editor_rect(50.0, 80.0, 0.0, 34.0);
+    assert_eq!((r.left(), r.width(), r.height()), (52.0, 96.0, 30.0), "Qt probe: colW 80 rowH 34 → 96×30");
+    let r = cell_editor_rect(50.0, 120.0, 0.0, 28.0);
+    assert_eq!((r.width(), r.height()), (115.0, 24.0), "Qt probe: colW 120 rowH 28 → 115×24");
+    assert_eq!(cell_editor_rect(50.0, 40.0, 0.0, 18.0).height(), 22.0, "height clamps at 22 for tiny rows");
+    // (b) offscreen render of the real inline editor on row 0 column E (demo workbook: 75)
+    let dir = std::env::temp_dir().join(format!("alicat-celllook-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false);
+    state.set_session_base(dir.clone());
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    let mut v = MainView::new(state);
+    v.state.selected_condition = Some(0);
+    v.clipboard_override = Some(String::new());
+    v.begin_cell_edit(0, "E");
+    let first = v.cell_edit.as_ref().expect("inline editor opened on E").buffer.clone();
+    assert!(!first.is_empty());
+    let logs_before = v.state.logs.len();
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_step_dt(1.0 / 60.0).with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step(); h1.step();
+    let type_text = |h: &mut Harness<MainView>, s: &str| { h.event(egui::Event::Text(s.to_string())); h.step(); h.step(); };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let settle = |h: &mut Harness<MainView>| { for _ in 0..80 { h.step(); } h.step(); };
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let sel_stats = |img: &image::RgbaImage, er: egui::Rect| -> (usize, f32, usize, usize) {
+        let c = [0x2Fu8, 0x6F, 0xED];
+        let (mut n, mut minx, mut maxx, mut miny, mut maxy) = (0usize, i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+        for y in er.top().ceil() as i32..er.bottom().floor() as i32 { for x in er.left().ceil() as i32..er.right().floor() as i32 {
+            let p = img.get_pixel(x as u32, y as u32);
+            if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; minx = minx.min(x); maxx = maxx.max(x); miny = miny.min(y); maxy = maxy.max(y); }
+        } }
+        let centre = if n > 0 { (minx + maxx + 1) as f32 / 2.0 } else { 0.0 };
+        (n, centre, if n > 0 { (maxy - miny + 1) as usize } else { 0 }, if n > 0 { (maxx - minx + 1) as usize } else { 0 })
+    };
+    // (1) recorded editor rect: Qt geometry with the Rust table's row pitch (27.85) and column widths
+    let (field_id, er) = h1.state().cell_edit_ctx.last_field.expect("cell editor rect recorded");
+    assert!((er.height() - 23.85).abs() < 0.05, "editor height = max(22, row_h-4) = 23.85 for the 27.85 px Rust row: {er:?}");
+    assert!(er.width() >= 96.0 && er.width() <= 143.0, "editor width = min(143, max(96, colW-5)): {er:?}");
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "the freshly opened editor holds the keyboard focus");
+    assert_eq!(h1.state().cell_edit_ctx.last_cursor, Some((0, first.chars().count())), "QTimer.singleShot(0, editor.selectAll): the whole value is selected when the editor opens (buffer {first:?})");
+    // (2) rendered look: #316CF4 1 px border, white face, blue #2F6FED selection with white glyphs, centred
+    let img = h1.render().expect("wgpu render opened cell editor");
+    img.save(out_dir().join("cell_editor_selected_look.png")).expect("save png");
+    let acc = [0x31u8, 0x6C, 0xF4];
+    let white = [0xFFu8, 0xFF, 0xFF];
+    let near_acc = |p: [u8; 3]| p[2] > 220 && p[0] < 140 && p[1] < 170 && p[2] > p[0];
+    let band_count = |r: (i32, i32, i32, i32)| -> usize {
+        let mut n = 0usize;
+        for y in r.1..=r.3 { for x in r.0..=r.2 { if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() && near_acc(px(&img, x as f32, y as f32)) { n += 1; } } }
+        n
+    };
+    let (l, t, rgt, b) = (er.left().floor() as i32, er.top().floor() as i32, er.right().ceil() as i32, er.bottom().ceil() as i32);
+    let cx0 = er.center().x.floor() as i32;
+    let cy0 = er.center().y.floor() as i32;
+    assert!(band_count((l + 8, t - 1, rgt - 8, t + 1)) > 30, "1 px #316CF4 top border along the straight edge");
+    assert!(band_count((l + 8, b - 2, rgt - 8, b)) > 30, "1 px #316CF4 bottom border along the straight edge");
+    assert!(band_count((l - 1, t + 8, l + 1, b - 8)) > 8, "1 px #316CF4 left border");
+    assert!(band_count((rgt - 2, t + 8, rgt, b - 8)) > 8, "1 px #316CF4 right border");
+    let _ = (cx0, cy0);
+    assert_eq!(px(&img, er.left() + 6.0, er.top() + 5.0), white, "white editor face");
+    let (n_sel, sel_centre, sel_h, sel_w) = sel_stats(&img, er);
+    assert!(n_sel > 30, "selectAll paints the #2F6FED selection over the value ({n_sel} px)");
+    assert!((sel_centre - er.center().x).abs() <= 3.5, "the editor text is centred (Qt.AlignCenter): selection centre {sel_centre} vs editor centre {}", er.center().x);
+    assert!(sel_h >= 10 && sel_h <= 20, "selection band height {sel_h} px inside the 23.85 px editor");
+    // white glyph pixels inside the selection bbox: selection-color #FFFFFF
+    let mut glyph_white = 0usize;
+    let x0 = er.center().x - sel_w as f32 / 2.0 - 4.0; let x1 = x0 + sel_w as f32 + 8.0;
+    for y in er.top().ceil() as i32..er.bottom().floor() as i32 { for x in er.left().ceil() as i32..er.right().floor() as i32 {
+        if (x as f32) >= er.center().x - sel_w as f32 / 2.0 - 2.0 && (x as f32) <= er.center().x + sel_w as f32 / 2.0 + 2.0 {
+            let p = img.get_pixel(x as u32, y as u32);
+            if p[0] == 255 && p[1] == 255 && p[2] == 255 { glyph_white += 1; }
+        }
+    } }
+    let _ = (x0, x1);
+    assert!(glyph_white > 5, "selected text is drawn white on the blue highlight ({glyph_white} white glyph pixels)");
+    img.save(out_dir().join("cell_editor_selected_look.png")).expect("save png");
+    // (3) typing replaces the whole selected value; the editor rect stays put while typing
+    type_text(&mut h1, "9");
+    h1.step();
+    assert_eq!(h1.state().cell_edit.as_ref().map(|e| e.buffer.as_str()), Some("9"), "typing replaces the selected value (selectAll on open)");
+    assert_eq!(h1.state().cell_edit_ctx.last_cursor, Some((1, 1)));
+    type_text(&mut h1, ".5");
+    h1.step();
+    assert_eq!(h1.state().cell_edit.as_ref().map(|e| e.buffer.as_str()), Some("9.5"), "typing continues in the same editor");
+    let (_, er2) = h1.state().cell_edit_ctx.last_field.expect("rect while typing");
+    assert_eq!(er2, er, "the editor keeps its fixed geometry while typing");
+    settle(&mut h1);
+    let img2 = h1.render().expect("wgpu render typed cell editor");
+    let (n_sel2, _, _, _) = sel_stats(&img2, er2);
+    assert!(n_sel2 <= 4, "no selection highlight once the caret is collapsed ({n_sel2} px)");
+    img2.save(out_dir().join("cell_editor_typed_look.png")).expect("save png");
+    // (4) Esc cancels without committing; reopening starts from the source value with selectAll again; Enter commits
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().cell_edit.is_none(), "Esc cancels the inline edit");
+    assert!(h1.state().state.pending_edits.is_empty(), "a cancelled edit commits nothing");
+    assert_eq!(h1.state().state.logs.len(), logs_before, "a cancelled edit logs nothing");
+    h1.state_mut().begin_cell_edit(0, "E");
+    h1.step(); h1.step(); h1.step();
+    assert_eq!(h1.state().cell_edit.as_ref().map(|e| e.buffer.as_str()), Some(first.as_str()), "reopened editor restores the source value");
+    assert_eq!(h1.state().cell_edit_ctx.last_cursor, Some((0, first.chars().count())), "reopened editor selects the whole value again");
+    type_text(&mut h1, "61.25");
+    h1.step();
+    assert_eq!(h1.state().cell_edit.as_ref().map(|e| e.buffer.as_str()), Some("61.25"), "typing over the reopened selection replaces it");
+    key(&mut h1, egui::Key::Enter);
+    assert!(h1.state().cell_edit.is_none(), "Enter commits the inline edit");
+    assert!(h1.state().state.pending_edits.values().any(|v| v.as_deref() == Some("61.25")), "the committed value is queued in pending_edits: {:?}", h1.state().state.pending_edits);
+    assert!(h1.state().state.logs.iter().skip(logs_before).any(|l| l.text.starts_with("编辑 ") && l.text.contains(" E 列")), "the commit logged the edit");
+    let _ = std::fs::remove_dir_all(&dir);
 }

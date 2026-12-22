@@ -3365,3 +3365,52 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. **持久化**：菜单动作只改 `DeviceDraft.label`；要点「应用/保存」才写入结果（本段测试走取消路径，确认 `cfg.devices[0].label` 不变）。切页签/重新打开对话框时 `paint_device` 按 `device_draft_for != idx` 重建草稿并 `reset()` 菜单状态，不残留旧菜单。
 7. **其它输入控件仍未接入**：全局设置对话框的端口/波特率等字段（`text_input`、表格内编辑）、设备对话框里被 Rust 画成文本的下拉/数值栏、导入对话框路径/文件名框（Rust 用原生文件对话框，不绘制 Python 的 `path_edit/name_edit`）、诊断对话框的只读 `QPlainTextEdit` 面板（其右键菜单为 Copy/Select All 类，未移植）等仍没有右键菜单。
 8. 仅离屏 wgpu + kittest（900×640）；真实桌面（高分屏、多显示器边界、真实右键/剪贴板事件、输入法）与仪表未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+
+---
+
+## P5c（第九十四段）：表格内联单元格编辑器外观与打开行为对齐 Qt 委托（`cell_editor_rect` 几何公式、白底 1 px `#316CF4` 圆角 4、等宽 12 px 居中、选区 `#2F6FED`/白字、打开即全选 `selectAll`）
+
+### 背景与基准（PySide6 offscreen 实测真实 `DeviceCellDelegate` + `QTableWidget`）
+
+- 第九十一段只把编辑器的右键菜单接进了共享 `EditCtxState`，并明确记下两处既有的「肉眼差异」：Rust 编辑器画在整个裁剪后的单元格框上（透明边框风格 `theme::regular(12.5)`、左对齐、无打开全选），而 Qt `table_delegate.DeviceCellDelegate`：
+  - `createEditor`：`QLineEdit#cellEditor`，`font-size:12px; font-weight:600; font-family:'SF Mono','Cascadia Mono','Consolas',monospace; color:#182235; background:#FFFFFF; border:1px solid #316CF4; border-radius:4px; padding:0 5px; selection-background-color:#2F6FED; selection-color:#FFFFFF`（`:focus` 同款）；palette Highlight `#2F6FED` / HighlightedText `#FFFFFF`；`setTextMargins(4,0,4,0)`；`setFixedHeight(max(22, option.rect.height()-3))`；`editingFinished → _commit_and_close`；`QTimer.singleShot(0, editor.selectAll)`。
+  - `updateEditorGeometry`：`height = min(max(22, rect.height()-3), 26)`（随后被 `setFixedHeight` 覆盖为 `max(22, option.rect.height()-3)`）；`hint = editor.sizeHint().width()`；`width = min(max(96, hint), max(96, rect.width()-4))`；右对齐列 `x = rect.right() - width - 2`，否则 `x = rect.left() + 2`；`y = rect.top() + 1`。
+  - 真实条件表对所有列 `item.setTextAlignment(Qt.AlignCenter)`（`main_window.py` 两处：`_style_source_cell` 与 `_fill_table`），行高 27（间隔行 22）⇒ 编辑器实际用 `x = rect.left()+2`、文字水平居中（`Qt.AlignCenter | Qt.AlignVCenter` = 132）。
+- 离屏探针（`QTableWidget` + `DeviceCellDelegate`，`editItem` 真实触发 `createEditor` / `updateEditorGeometry` / `QTimer`；打印 geometry / visualItemRect / font / palette / margins / sizeHint / selectedText 并 `grab()` 像素分析）：
+  - 右对齐对照：`colW 200, rowH 34` → 单元格 visual rect `(50,0,199,33)` → 编辑器 `(103,1,143,30)`（`rect.right()=248 → 248−143−2=103`）；`colW 80, rowH 34` → `(30,1,96,30)`（`128−96−2`）；`colW 120, rowH 28` → `(51,1,115,24)`；左对齐对照 `colW 200, rowH 34` → `(52,1,143,30)`。
+  - 居中（真实表）：`colW 96, rowH 27` → `(52,1,96,23)`、`align 132`；`colW 140, rowH 27` → `(52,1,135,23)`。
+  - `sizeHint().width() == 143`（各文本长度一致）；`textMargins() == (4,0,4,0)`；`font() == SF Mono 12 px weight 600（bold）`；`selectedText()` 在 `singleShot` 后等于整段文本（`"75"`、`"196.6998"`、30 位长数字均全选）；palette foreground `#182235`、Highlight `#2F6FED`、HighlightedText `#FFFFFF`；`hasFrame() False`（边框由 QSS 画）。
+  - `grab()` 像素（96×30 / 143×30 / 96×23）：1 px `#316CF4` 边框在四边（四边形内部描边，圆角 4 的角像素为抗锯齿混色）、白底 `#FFFFFF`、选区整块 `#2F6FED` + 白字、文字/选区离边框约 10–12 px。
+- Rust 改动前（第九十一段之后）：编辑器仍画在「裁剪后的单元格框」`cell_rect = (max(x0, rows.left+gutter)+1, y+1)..(min(x1, rows.right)−1, y+row_h−1)` 上（整列宽），`SURFACE` 填充 + `ACCENT` 1 px 描边圆角 4，`inner = cell_rect.shrink2(4,2)`，`TextEdit` 用 `theme::regular(12.5)` / `INK` / `margin same(0)` / 左对齐，打开时不选中任何文本（光标位置由 egui 决定）。
+
+### 改动（rust/crates/alicat-app/src/ui/main_view.rs）
+
+- 新自由函数 `pub fn cell_editor_rect(col_left: f32, col_w: f32, row_top: f32, row_h: f32) -> Rect`：`w = (col_w - 5.0).max(96.0).min(143.0)`（`col_w−1−4` 对应 visual rect 宽 `colW−1`；`143` = 探针 `sizeHint`）；`h = (row_h - 4.0).max(22.0)`（`max(22, visualRect.height()−3)`，visualRect 高 `rowH−1`）；原点 `(col_left + 2.0, row_top + 1.0)`（真实表居中列非右对齐）。附文档注释记录探针数字。
+- 内联编辑器块：
+  - 可见性守卫保持原意（裁剪后单元格可视宽 > 12）：`visible_w = x1.min(rows_rect.right()) − x0.max(rows_rect.left()+gutter) − 2.0`；
+  - `let editor_rect = cell_editor_rect(x0, widths[ci], y, row_h);`（`y = rows_top + index*row_h − scroll_table_y`；Rust 表行距 `row_h = 27.85` ⇒ 编辑器高 `23.85`、顶 `y+1`）；`ep.rect_filled(editor_rect, CornerRadius::same(4), Color32::WHITE)` + `ep.rect_stroke(..., Stroke::new(1.0, ACCENT), StrokeKind::Inside)`（1 px `#316CF4` 内描边圆角 4；`ACCENT` 即 `#316CF4`）；`inner = (editor_rect.left()+10, top+1)..(right−10, bottom−1)`（QSS 1 px 边 + `padding 0 5px` + `textMargins 4` ⇒ 文本距外缘 ≈ 10 px）；
+  - 菜单助手（第九十一段）的命中矩形改用 `editor_rect`（右键命中整个编辑器框）；`others` 追加 `dialog_state.dev_label_ctx.blocked()`；
+  - 视口裁剪：保存 `ui.clip_rect()` → `ui.set_clip_rect(saved.intersect(rows_rect))` 包住 `ui.put` → 还原（`col_w−5 < 96` 的窄列上 96 px 最小宽编辑器的溢出会被裁掉，不会画到右侧设备面板上；等价 Qt 里编辑器是 viewport 子控件）；
+  - `TextEdit` 放进 `ui.scope`：`ui.visuals_mut().selection.bg_fill = Color32::from_rgb(0x2F,0x6F,0xED)`、`selection.stroke = Stroke::new(1.0, Color32::WHITE)`；`frame(TRANSPARENT)`、`font(theme::mono(12.0))`、`text_color(INK)`（`INK == #182235`）、`horizontal_align(egui::Align::Center)`、`margin(Margin::symmetric(0, 2))`；
+  - `if ed.just_opened`：`resp.request_focus()`、载入 `TextEditState`（此时刚被清空，见第九十一段）→ `cursor.set_char_range(Some(CCursorRange::two(0, chars().count())))` → `store` → `ed.just_opened = false`（对齐 `QTimer.singleShot(0, editor.selectAll)`：打开即全选，直接键入覆盖整段旧值）；随后 `edit_ctx_after_text_input(...)`（把 `pending_cursor/cursor_hold` 写回，菜单动作后仍生效）。
+
+### 验证
+
+- 新测 `snapshot_tests::cell_editor_geometry_look_and_select_all_like_python_delegate`（离屏 wgpu 1400×860；`UiState::demo_from_config(demo_config(), …, false, false)` + `set_session_base(临时目录)` + `load_workbook(dist/data/实验工况表.xlsx)`；`begin_cell_edit(0, "E")`；step dt 1/60）：
+  - (a) 几何助手复现探针数字：`cell_editor_rect(50,200,0,34) == (52,1,143,30)`；`(50,80,0,34) → 96×30`；`(50,120,0,28) → 115×24`；`(50,40,0,18).height() == 22`（下限夹紧）；
+  - (b) 渲染与行为：(1) `last_field` 记录 `editor_rect`：高 `23.85 ± 0.05`（Rust 行距 27.85 − 4）、宽 `∈ [96,143]`；`field_id` 持焦点；`last_cursor == Some((0, len))`（打开即全选，缓冲为源值）；(2) `h1.render()`：上/下/左/右直边各有连续 1 px `#316CF4` 蓝边（色带计数通过）、面内白底 `#FFFFFF`、`#2F6FED` 选区像素 > 30（实测 124 px 聚类）、选区中心与编辑器中心水平差 ≤ 3.5 px（居中，`Qt.AlignCenter`）、选区带高 10–20 px、选区框内白色字形像素 > 5（`#FFFFFF` 选区文字）→ 存 `cell_editor_selected_look.png`；(3) 键入 `"9"` → 缓冲 `"9"`、光标 `(1,1)`（全选被替换）；键入 `".5"` → `"9.5"`；编辑器矩形与打字前完全相同（固定几何）；步进 80 帧；选区折叠后 `#2F6FED` 像素 ≤ 4 → 存 `cell_editor_typed_look.png`；(4) `Esc` 取消：`cell_edit == None`、`pending_edits` 空、日志条数未变；重开 `begin_cell_edit(0,"E")`：缓冲回到源值、`last_cursor == Some((0, len))`（再次全选）；键入 `"61.25"` 替换；`Enter` 提交：`cell_edit == None`、`pending_edits` 含 `"61.25"`、日志出现「编辑 … E 列」行。
+- 既有 `cell_editor_context_menu_edits_buffer_without_committing_like_python_lineedit` 按新打开状态更新（其余步骤原样）：第 (2) 步未动过+空剪贴板+无历史、打开即全选 ⇒ 菜单 `[Cut, Copy, Delete]`（`Select All` 因全文选中置灰、无 `Undo`、无 `Paste`），快照改名为 `cell_editor_ctx_menu_open_selection.png`（旧 `cell_editor_ctx_menu_select_all_only.png` 从 docs 删除）；第 (3) 步 `Esc` 只关弹层（选区保留 `(0, len)`、焦点回编辑器），直接键入 `"60"` 替换全选；第 (13) 步重开：`last_cursor == Some((0, len))`（全选恢复后的值），右键 `[Cut, Copy, Paste, Delete]`（撤销历史已清、剪贴板镜像有文本、全文选中故 `Select All` 置灰），`Esc` 后键入 `"55"` 替换；点另一行的目标点按固定行距 27.85 计算并确保落在弹层矩形之外。
+- 运行：`cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 cell_editor_`（两条）→ rc=0、**2 passed**（18.03 s）；`cargo test --workspace --offline` → rc=0、**320 passed**（app bin 122 = 121 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；`CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0`；app bin 347.02 s）。
+- 目视（4× 最近邻放大裁剪，`.scratch` 临时）：打开帧——浅蓝选中行上白底圆角 4 的蓝边输入框，中央 `#2F6FED` 选区块内白色等宽 `"75"` + 选区后端一条浅蓝光标；键入帧——同一位置的框内居中深色等宽 `"9.5"` + 光标，无选区。对照 Python 居中探针抓图 `py_cell_editor_center_col96_row27.png`（96×23、`align 132`、全选 `"75"`）：同为白底圆角 4 蓝边、居中蓝底白字选区块，布局一致；差异为字体粗细/字形度量与光标颜色（见限制）。
+- **docs 快照同步**：`docs/rust-verify/ui/` 122 张旧快照替换；删除改名前的 `cell_editor_ctx_menu_select_all_only.png`；新增 `cell_editor_ctx_menu_open_selection.png`、`cell_editor_selected_look.png`、`cell_editor_typed_look.png` 3 张。（同步脚本一度误把 `ui_matrix_*`/`ui_toast_expired` 拷入 docs，已当场删除；最终 git 仅 122 处修改 + 1 删除 + 3 新增。）
+
+### 已知差异与限制（P5c 第九十四段）
+
+1. **字体粗细**：Qt QSS 用 SF Mono / Cascadia Mono / Consolas 12 px、weight 600（粗体）；Rust 用内置的 `theme::mono(12.0)`（egui 默认等宽族，无粗体字面）——字号一致、字重略轻，字形度量略异（选区块宽/高相差约 1–3 px：Rust `"75"` 选区实测 13×14 px，Qt 居中抓图约 14×15 px）。若要逐像素一致需另打包粗体等宽字体（未做）。
+2. **几何基准**：`cell_editor_rect` 的公式与探针数值完全一致，但喂进去的是 Rust 自绘表格的行距 `27.85` 与既有列宽（Qt 行高 27、列宽按 Qt 字号/度量）⇒ Rust 编辑器高 `23.85`（Qt 23），宽 `min(143, max(96, Rust 列宽−5))`（与 Rust 原编辑器覆盖整列不同：现在最宽 143、最窄 96，窄列上会溢出到相邻列——与 Qt 相同，并被裁剪在表格行区内；靠右缘的部分会被裁掉）。
+3. **光标颜色**：选区折叠后的插入光标 egui 用其文本光标色（放大图里呈浅蓝竖条）；Qt 抓图里选区末端的 caret 为深色竖条。选区色 `#2F6FED` / 白字与 Qt 一致。
+4. **打开即全选**：在 `just_opened` 帧通过写 `TextEditState.cursor` 设定 `(0, n)`；egui 在此帧之后照常绘制选区。不产生撤销历史（全选不是文本变更）；键入/菜单 Cut/Paste 等仍走既有 `Undoer`。全选后立刻按方向键等光标操作行为由 egui 决定（Qt 一致：方向键折叠选区；两种方向键折叠的差异未逐键对照）。
+5. **裁剪**：编辑器绘制经 `ui.set_clip_rect(saved.intersect(rows_rect))` 裁到行区（等价 Qt viewport 子控件）；若将来引入表头/滚动条覆盖层需确认层级——当前菜单弹层（Foreground Area）仍在最上，编辑器在表格行区。横向不可见（裁剪后可视宽 ≤ 12）的单元格仍不打开可见编辑器（既有守卫）。
+6. **右键命中区**变为 `editor_rect`（编辑器框，96–143 宽 × ~24 高），不再是整列裁剪框；菜单规则/快捷键/启用态沿用第九十一段测试（已按新打开状态更新两处期望与一处快照名）。
+7. **其它既有差异未改**：字体族（Rust 未打包 SF Mono/Cascadia/Consolas，用默认等宽）；Qt 的 `setFixedHeight(max(22, rect.height()-3))` 与 `updateEditorGeometry` 的 `min(...,26)` 冲突由固定高覆盖——Rust 用探针观测到的实际值 `max(22, row_h−4)`；表格整体行高/列宽不自本段调整。
+8. 仅离屏 wgpu + kittest（1400×860）与 PySide6 offscreen；真实桌面（高分屏、多显示器、输入法、真实鼠标）与仪表未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
