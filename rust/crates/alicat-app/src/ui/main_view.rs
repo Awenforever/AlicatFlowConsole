@@ -3386,19 +3386,29 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let scanned = !self.state.snapshots.is_empty();
         let p = ui.painter_at(rect);
         widgets::rounded(&p, rect, 14, SURFACE, Some(LINE));
-        let cy = rect.top() + 25.0;
+        // right_panel layout margins (12,10,12,10) + 1 px border; header row 30 px tall from rect.top()+11
+        let cy = rect.top() + 26.0;
         widgets::icon(&p, Rect::from_min_size(pos2(rect.left() + 16.0, cy - 9.0), vec2(18.0, 18.0)), Icon::Refresh, ACCENT, 1.7);
         widgets::text(&p, pos2(rect.left() + 43.0, cy), Align2::LEFT_CENTER, "MFC 设备监控", theme::semibold(15.5), INK);
-        // Python _update_connection_pill: f"{online}/{total} 在线" if self.connected and total else "未连接"
-        // Python _update_connection_pill: f"{online}/{total} 在线" if connected and total else "未连接"
+        // Python _update_connection_pill: f"{online}/{total} 在线" if self.connected and total else "未连接";
+        // QLabel#sectionCount { color:#64748B; font-size:10.5px } (11 px regular), 7 px left of the view button
         let summary = self.state.device_summary_label();
-        let s_color = if self.state.connected { MUTED_TEXT } else { MUTED };
-        let grid_rect = Rect::from_min_size(pos2(rect.right() - 32.0, cy - 8.0), vec2(16.0, 16.0));
-        let grid_resp = ui.interact(grid_rect.expand(4.0), ui.id().with("dev_grid"), Sense::click());
-        if grid_resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); widgets::rounded(&p, grid_rect.expand(5.0), 6, MUTED_BG, None); }
-        widgets::icon(&p, grid_rect, if grid { Icon::List } else { Icon::Grid }, if scanned { ACCENT } else { MUTED_TEXT }, 1.6);
+        let s_color = MUTED; // #64748B
+        // ViewToggleButton (main_window.ViewToggleButton + theme.qss QToolButton#viewFlip, later duplicate rules
+        // win): fixed 34×30 at the right edge of the header content (rect.right() − 1 − 12), 17×17 icon in
+        // #316CF4 (icons.py grid/list glyph), PointingHandCursor, tooltip 切换到列表 / 切换到网格; transparent
+        // base, border none, radius 8, :hover background #F2F7FF, :pressed background #EAF1FF.
+        let grid_btn = Rect::from_min_size(pos2(rect.right() - 13.0 - 34.0, rect.top() + 11.0), vec2(34.0, 30.0));
+        let grid_resp = ui.interact(grid_btn, ui.id().with("dev_grid"), Sense::click());
+        let ghover = grid_resp.hovered();
+        let gpressed = grid_resp.is_pointer_button_down_on();
+        if ghover || gpressed { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        if gpressed { widgets::rounded(&p, grid_btn, 8, Color32::from_rgb(0xEA, 0xF1, 0xFF), None); }
+        else if ghover { widgets::rounded(&p, grid_btn, 8, Color32::from_rgb(0xF2, 0xF7, 0xFF), None); }
+        widgets::icon(&p, Rect::from_center_size(grid_btn.center(), vec2(17.0, 17.0)), if grid { Icon::List } else { Icon::Grid }, ACCENT, 1.6);
+        let grid_resp = grid_resp.on_hover_text(if grid { "切换到列表" } else { "切换到网格" });
         if grid_resp.clicked() { actions.push(Action::ToggleGrid); }
-        widgets::text(&p, pos2(grid_rect.left() - 10.0, cy), Align2::RIGHT_CENTER, &summary, theme::regular(12.0), s_color);
+        widgets::text(&p, pos2(grid_btn.left() - 7.0, cy), Align2::RIGHT_CENTER, &summary, theme::regular(11.0), s_color);
 
         if !scanned {
             let body = Rect::from_min_max(pos2(rect.left() + 16.0, rect.top() + 46.0), pos2(rect.right() - 16.0, rect.bottom() - 10.0));
@@ -3407,36 +3417,55 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             return;
         }
 
-        // filter row
-        let fy = rect.top() + 47.0;
-        let mut x = rect.left() + 16.0;
-        let (combos, cw): (Vec<String>, Vec<f32>) = if grid {
-            (vec![self.state.filter_device.clone(), self.state.filter_status.clone()], vec![130.0, 130.0])
-        } else {
-            (vec![self.state.filter_device.clone(), self.state.filter_status.clone(), self.state.filter_kind.clone()], vec![104.0, 106.0, 106.0])
-        };
+        // filter row: main_window._build_device_column filter_bar (QFrame#filterBar transparent, QHBoxLayout
+        // margins (7,5,7,5) spacing 6) with three CleanCombo fields (deviceFilter) and the deviceSearch line edit.
+        // Measured with PySide6 offscreen: filter bar top = rect.top()+48, fields y = top+53 and 32 px tall;
+        // combos 126 px wide (min 88) in both view modes, search stretches to rect.right()−20 (min 72).
+        // CleanCombo.paintEvent: rounded rect radius 7, fill #FFFFFF, border #D0D5DD (focused #84ADFF), text
+        // #1D2939 11 px regular elided at width − 46 drawn from x + 10, chevron pen #667085 width 1.6:
+        // (cx−4, cy−2) → (cx, cy+2) → (cx+4, cy−2) with cx = width − 17.
+        let fy = rect.top() + 53.0;
+        let field_h = 32.0_f32;
+        let inner_w = rect.width() - 40.0; // filter bar from rect.left()+20 to rect.right()−20
+        let combo_gap = 6.0_f32;
+        let combo_w = ((inner_w - 3.0 * combo_gap - 72.0) / 3.0).floor().clamp(88.0, 126.0);
+        let mut x = rect.left() + 20.0;
+        let combos = [self.state.filter_device.clone(), self.state.filter_status.clone(), self.state.filter_kind.clone()];
+        let combo_ink = Color32::from_rgb(0x1D, 0x29, 0x39);
+        let combo_border = Color32::from_rgb(0xD0, 0xD5, 0xDD);
+        let chevron_ink = Color32::from_rgb(0x66, 0x70, 0x85);
         for (i, text) in combos.iter().enumerate() {
-            let r = Rect::from_min_size(pos2(x, fy), vec2(cw[i], 30.0));
+            let r = Rect::from_min_size(pos2(x, fy), vec2(combo_w, field_h));
             let resp = ui.interact(r, ui.id().with(("combo", i)), Sense::click());
             if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-            widgets::rounded(&p, r, 8, SURFACE, Some(INPUT_LINE));
-            let f = theme::regular(11.5);
-            let t = widgets::elide(ui, text, &f, cw[i] - 32.0);
-            widgets::text(&p, pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, &t, f.clone(), INK);
-            widgets::icon(&p, Rect::from_min_size(pos2(r.right() - 22.0, r.center().y - 6.0), vec2(12.0, 12.0)), Icon::ChevronDown, MUTED_TEXT, 1.6);
+            // CleanCombo draws its own field; there is no :hover change (only the pointing-hand cursor), and
+            // the focused border #84ADFF belongs to the open popup, which Rust does not show yet (see report).
+            widgets::rounded(&p, r, 7, SURFACE, Some(combo_border));
+            let f = theme::regular(11.0);
+            let t = widgets::elide(ui, text, &f, r.width() - 46.0);
+            widgets::text(&p, pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, &t, f.clone(), combo_ink);
+            let cx = r.right() - 17.0;
+            let cyy = r.center().y;
+            p.add(egui::Shape::line(vec![pos2(cx - 4.0, cyy - 2.0), pos2(cx, cyy + 2.0), pos2(cx + 4.0, cyy - 2.0)], Stroke::new(1.6, chevron_ink)));
             if resp.clicked() { actions.push(Action::CycleFilter(i)); }
-            x += cw[i] + 8.0;
+            x += combo_w + combo_gap;
         }
-        let sr = Rect::from_min_max(pos2(x, fy), pos2(rect.right() - 16.0, fy + 30.0));
-        widgets::rounded(&p, sr, 8, Color32::from_rgb(0xFB, 0xFC, 0xFD), Some(Color32::from_rgb(0xE9, 0xEE, 0xF4)));
-        widgets::icon(&p, Rect::from_min_size(pos2(sr.left() + 9.0, sr.center().y - 7.0), vec2(14.0, 14.0)), Icon::Search, SUBTLE, 1.5);
-        if sr.width() > 60.0 {
+        // QLineEdit#deviceSearch: background #FFFFFF, border 1px #E2E8F0, radius 8, padding 6px 9px, color
+        // #344054, font-size 10.5px (11 px regular); :focus border 1px #316CF4; leading search action icon
+        // 14 px #98A2B3; placeholder 搜索设备（名称、Unit、Bus、状态…）
+        let sr = Rect::from_min_max(pos2(x, fy), pos2(rect.right() - 20.0, fy + field_h));
+        widgets::rounded(&p, sr, 8, SURFACE, Some(LINE)); // LINE #E2E8F0
+        widgets::icon(&p, Rect::from_min_size(pos2(sr.left() + 9.0, sr.center().y - 7.0), vec2(14.0, 14.0)), Icon::Search, SUBTLE, 1.4);
+        let mut sr_focused = false;
+        if sr.width() > 36.0 {
             let mut query = self.state.search.clone();
-            let edit_rect = Rect::from_min_max(pos2(sr.left() + 27.0, sr.top() + 4.0), pos2(sr.right() - 6.0, sr.bottom() - 4.0));
-            let hint = egui::RichText::new("搜索设备（名称、Unit…").font(theme::regular(11.5)).color(SUBTLE);
-            let resp = ui.put(edit_rect, egui::TextEdit::singleline(&mut query).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).hint_text(hint).font(theme::regular(11.5)).text_color(INK).margin(egui::Margin::symmetric(0, 3)));
+            let edit_rect = Rect::from_min_max(pos2(sr.left() + 36.0, sr.top() + 4.0), pos2(sr.right() - 9.0, sr.bottom() - 4.0));
+            let hint = egui::RichText::new("搜索设备（名称、Unit、Bus、状态…）").font(theme::regular(11.0)).color(SUBTLE);
+            let resp = ui.put(edit_rect, egui::TextEdit::singleline(&mut query).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).hint_text(hint).font(theme::regular(11.0)).text_color(Color32::from_rgb(0x34, 0x40, 0x54)).margin(egui::Margin::ZERO));
+            sr_focused = resp.has_focus();
             if resp.changed() { self.state.search = query; }
         }
+        if sr_focused { p.rect_stroke(sr, CornerRadius::same(8), Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside); }
 
         // cards area
         let cards_rect = Rect::from_min_max(pos2(rect.left() + 16.0, rect.top() + 92.0), pos2(rect.right() - 16.0, rect.bottom() - 56.0));

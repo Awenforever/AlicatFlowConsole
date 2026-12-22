@@ -5770,3 +5770,189 @@ fn log_rows_wrap_multi_line_and_highlight_search_matches_like_python() {
     let img3 = h1.render().expect("wgpu render cleared search");
     assert_eq!(count(&img3, msg_area(h1.state().last_log_row_rects[0].1), hl_bg), 0, "cleared search leaves no highlight background");
 }
+
+#[test]
+fn device_panel_header_view_toggle_and_filter_fields_match_python_qss() {
+    // main_window.ViewToggleButton + theme.qss QToolButton#viewFlip (later duplicate rules win): 34×30,
+    // 17×17 #316CF4 icon, tooltip, radius 8, :hover #F2F7FF, :pressed #EAF1FF; sectionCount label 11 px
+    // #64748B placed 7 px left of it. CleanCombo.paintEvent: radius 7, white fill, border #D0D5DD, text
+    // #1D2939 11 px from x+10 elided at width−46, chevron pen #667085 1.6 at cx = width−17; QLineEdit#deviceSearch:
+    // white fill, border #E2E8F0, radius 8, 32 px tall, 14 px #98A2B3 leading icon, placeholder starts ~x+38,
+    // :focus border #316CF4; filter bar margins (7,5,7,5), spacing 6: three combos (126 px, min 88) + search.
+    use egui_kittest::Harness;
+    use crate::ui::state::ViewMode;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-devfilter-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.poll_now();
+    state.config_path_override = Some(dir.join("config.json"));
+    state.freeze_poll = true;
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.view_mode = ViewMode::List;
+    let mut v = MainView::new(state);
+    v.card_rings.set_instant(true);
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h1.step(); h1.step();
+    let dev = h1.state().last_layout.devices;
+    let vb = egui::Rect::from_min_size(egui::pos2(dev.right() - 13.0 - 34.0, dev.top() + 11.0), egui::vec2(34.0, 30.0));
+    let inner_w = dev.width() - 40.0;
+    let cw = ((inner_w - 3.0 * 6.0 - 72.0) / 3.0).floor().clamp(88.0, 126.0);
+    assert_eq!(cw, 126.0, "list mode at 1400 px: combos take their Python sizeHint width 126 (devices width {})", dev.width());
+    let combo_rect = |i: usize| egui::Rect::from_min_size(egui::pos2(dev.left() + 20.0 + i as f32 * (cw + 6.0), dev.top() + 53.0), egui::vec2(cw, 32.0));
+    let sr = egui::Rect::from_min_max(egui::pos2(dev.left() + 20.0 + 3.0 * (cw + 6.0), dev.top() + 53.0), egui::pos2(dev.right() - 20.0, dev.top() + 85.0));
+    assert!((sr.width() - (dev.width() - 436.0)).abs() < 0.01 && sr.width() >= 72.0, "search stretches to the right margin: {:?} ({})", sr, sr.width());
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let count = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let near = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3], tol: i32| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if (p[0] as i32 - c[0] as i32).abs() <= tol && (p[1] as i32 - c[1] as i32).abs() <= tol && (p[2] as i32 - c[2] as i32).abs() <= tol { n += 1; } }
+        } }
+        n
+    };
+    let dark_bbox = |img: &image::RgbaImage, r: egui::Rect, thresh: u32| -> (f32, f32, f32, f32, usize) {
+        let (mut x0, mut x1, mut y0, mut y1, mut n) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN, 0usize);
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if (p[0] as u32 + p[1] as u32 + p[2] as u32) < thresh { n += 1; let (fx, fy) = (x as f32, y as f32); x0 = x0.min(fx); x1 = x1.max(fx); y0 = y0.min(fy); y1 = y1.max(fy); } }
+        } }
+        (x0, x1, y0, y1, n)
+    };
+    let white = [0xFFu8, 0xFF, 0xFF];
+    let accent = [0x31u8, 0x6C, 0xF4];
+    let hover_bg = [0xF2u8, 0xF7, 0xFF];
+    let pressed_bg = [0xEAu8, 0xF1, 0xFF];
+    let combo_border = [0xD0u8, 0xD5, 0xDD];
+    let combo_ink = [0x1Du8, 0x29, 0x39];
+    let chevron_ink = [0x66u8, 0x70, 0x85];
+    let line = [0xE2u8, 0xE8, 0xF0];
+    let m_ink = [0x64u8, 0x74, 0x8B];
+    let subtle = [0x98u8, 0xA2, 0xB3];
+    // (1) baseline: view button 34×30 with the accent icon and no fill; count label #64748B 11 px left of it
+    let img0 = h1.render().expect("wgpu render device filter baseline");
+    assert_eq!(px(&img0, vb.left() + 3.0, vb.top() + 3.0), white, "view button has a transparent base; only hover/pressed paint a fill");
+    assert_eq!(px(&img0, vb.center().x, vb.top()), white, "no border on the view button");
+    let n_blue = near(&img0, vb, accent, 40);
+    assert!(n_blue > 20, "view button icon in #316CF4 ({n_blue} px)");
+    let icon_box = egui::Rect::from_center_size(vb.center(), egui::vec2(17.0, 17.0));
+    let (ix0, ix1, iy0, iy1, _) = dark_bbox(&img0, vb, 720);
+    assert!(ix0 >= icon_box.left() - 0.5 && ix1 <= icon_box.right() + 0.5 && iy0 >= icon_box.top() - 0.5 && iy1 <= icon_box.bottom() + 0.5, "icons.py 17×17 glyph ink inside the centred 17×17 box ({ix0}..{ix1}, {iy0}..{iy1}) vs {icon_box:?}");
+    let count_area = egui::Rect::from_min_max(egui::pos2(vb.left() - 80.0, vb.top()), egui::pos2(vb.left() - 4.0, vb.bottom()));
+    assert!(near(&img0, count_area, m_ink, 25) > 15, "device summary label in #64748B ({})", near(&img0, count_area, m_ink, 25));
+    // (2) three CleanCombo fields in list mode
+    for i in 0..3usize {
+        let r = combo_rect(i);
+        assert_eq!(px(&img0, r.center().x, r.top()), combo_border, "combo {i}: 1 px #D0D5DD top border");
+        assert_eq!(px(&img0, r.left(), r.center().y), combo_border, "combo {i}: #D0D5DD left border");
+        assert_eq!(px(&img0, r.right() - 1.0, r.center().y), combo_border, "combo {i}: #D0D5DD right border");
+        assert_eq!(px(&img0, r.left(), r.top()), white, "combo {i}: radius-7 corner is not border coloured");
+        assert_eq!(px(&img0, r.left() + 40.0, r.top() + 3.0), white, "combo {i}: white fill");
+        assert_eq!(px(&img0, r.center().x, r.bottom() - 1.0), combo_border, "combo {i}: bottom border on the last row");
+        let text_area = egui::Rect::from_min_max(egui::pos2(r.left() + 4.0, r.top() + 4.0), egui::pos2(r.right() - 34.0, r.bottom() - 4.0));
+        let (tx0, _, ty0, ty1, _) = dark_bbox(&img0, text_area, 560);
+        assert!(tx0 >= r.left() + 9.0 && tx0 <= r.left() + 13.0, "combo {i}: label starts at x+10 ({tx0} vs {})", r.left());
+        assert!(((ty0 + ty1) / 2.0 - r.center().y).abs() <= 1.5, "combo {i}: label vertically centred ({ty0}..{ty1} in {:?})", r);
+        let exact_ink = count(&img0, text_area, combo_ink);
+        let exact_old = count(&img0, text_area, [0x18, 0x22, 0x35]);
+        assert!(exact_ink >= 1, "combo {i}: text drawn in #1D2939 ({exact_ink} exact px)");
+        assert_eq!(exact_old, 0, "combo {i}: no old INK #182235 text");
+        let chev_area = egui::Rect::from_min_max(egui::pos2(r.right() - 30.0, r.center().y - 8.0), egui::pos2(r.right() - 6.0, r.center().y + 8.0));
+        let n_ch = near(&img0, chev_area, chevron_ink, 40);
+        assert!(n_ch > 6, "combo {i}: chevron in #667085 ({n_ch} px)");
+        let (cx0, cx1, cy0, cy1, _) = dark_bbox(&img0, chev_area, 620);
+        assert!((((cx0 + cx1) / 2.0) - (r.right() - 17.0)).abs() <= 1.5 && (((cy0 + cy1) / 2.0) - r.center().y).abs() <= 1.5, "combo {i}: chevron centred at (width−17, height/2): ({cx0}..{cx1}, {cy0}..{cy1}) vs ({}, {})", r.right() - 17.0, r.center().y);
+        assert_eq!(px(&img0, r.right() - 17.0, r.center().y - 3.0), white, "combo {i}: above the chevron apex is white");
+        if i > 0 { assert!((r.left() - combo_rect(i - 1).right() - 6.0).abs() < 0.01, "combo {i}: 6 px spacing"); }
+    }
+    // (3) deviceSearch line edit: white fill, #E2E8F0 border, radius 8, leading icon, placeholder, stretching
+    assert!((sr.left() - combo_rect(2).right() - 6.0).abs() < 0.01, "search follows the third combo with 6 px spacing");
+    assert_eq!(px(&img0, sr.center().x, sr.top()), line, "search box: 1 px #E2E8F0 top border");
+    assert_eq!(px(&img0, sr.left(), sr.center().y), line, "search box: #E2E8F0 left border");
+    assert_eq!(px(&img0, sr.left(), sr.top()), white, "search box: radius-8 corner is not border coloured");
+    assert_eq!(px(&img0, sr.left() + 60.0, sr.top() + 3.0), white, "search box: white fill");
+    let icon_area = egui::Rect::from_min_max(egui::pos2(sr.left() + 6.0, sr.center().y - 8.0), egui::pos2(sr.left() + 25.0, sr.center().y + 8.0));
+    let (sx0, sx1, sy0, sy1, sn) = dark_bbox(&img0, icon_area, 720);
+    assert!(sn > 15 && sx0 >= sr.left() + 7.0 && sx1 <= sr.left() + 24.0 && (sy0 + sy1) / 2.0 >= sr.center().y - 1.5 && (sy0 + sy1) / 2.0 <= sr.center().y + 1.5, "search box: 14 px leading magnifier at x+9 ({sx0}..{sx1}, {sy0}..{sy1})");
+    let hint_area = egui::Rect::from_min_max(egui::pos2(sr.left() + 30.0, sr.top() + 4.0), egui::pos2(sr.right() - 4.0, sr.bottom() - 4.0));
+    let (hx0, hx1, _, _, hn) = dark_bbox(&img0, hint_area, 700);
+    assert!(hn > 30, "search box: placeholder text visible ({hn} px)");
+    assert!(hx0 >= sr.left() + 35.0 && hx0 <= sr.left() + 41.0, "search box: placeholder ink starts around x+38 ({hx0} vs {})", sr.left());
+    assert!(hx1 < sr.right() - 4.0, "search box: placeholder stays inside the field ({hx1} vs {})", sr.right());
+    assert!(near(&img0, sr, subtle, 30) > 8, "search box: placeholder / icon drawn in the #98A2B3 grey family");
+    img0.save(out_dir().join("device_header_filter_baseline.png")).expect("save png");
+    // (4) hover the view button: radius-8 #F2F7FF fill, icon stays accent, count label unchanged
+    h1.event(egui::Event::PointerMoved(vb.center())); h1.step(); h1.step();
+    let img1 = h1.render().expect("wgpu render view hover");
+    let nh = count(&img1, vb, hover_bg);
+    assert!(nh > 500, "hovered view button fill #F2F7FF ({nh} px)");
+    assert_eq!(count(&img1, vb, pressed_bg), 0, "hover is not the pressed fill");
+    assert_eq!(px(&img1, vb.left(), vb.top()), white, "hover fill keeps the radius-8 rounded corner");
+    assert_eq!(px(&img1, vb.left() + 2.0, vb.center().y), hover_bg, "hover fill reaches the left edge at mid height");
+    assert!(near(&img1, vb, accent, 40) > 20, "hovered view button keeps the #316CF4 icon");
+    assert_eq!(px(&img1, combo_rect(0).left() + 40.0, combo_rect(0).top() + 3.0), white, "combos untouched while the view button is hovered");
+    img1.save(out_dir().join("device_header_filter_view_hover.png")).expect("save png");
+    // (5) press the view button: #EAF1FF fill; releasing away cancels the click (view stays List)
+    h1.event(egui::Event::PointerButton { pos: vb.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step(); h1.step();
+    let img2 = h1.render().expect("wgpu render view pressed");
+    let np = count(&img2, vb, pressed_bg);
+    assert!(np > 500, "pressed view button fill #EAF1FF ({np} px)");
+    assert_eq!(count(&img2, vb, hover_bg), 0, "pressed fill replaces the hover fill");
+    img2.save(out_dir().join("device_header_filter_view_pressed.png")).expect("save png");
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step();
+    h1.event(egui::Event::PointerButton { pos: egui::pos2(5.0, 5.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    assert_eq!(h1.state().state.view_mode, ViewMode::List, "moving off the view button before releasing cancels the toggle");
+    // (6) hovering a combo changes nothing (CleanCombo has no hover paint)
+    let c0 = combo_rect(0);
+    h1.event(egui::Event::PointerMoved(c0.center())); h1.step(); h1.step();
+    let img3 = h1.render().expect("wgpu render combo hover");
+    assert_eq!(px(&img3, c0.left() + 40.0, c0.top() + 3.0), white, "hovered combo keeps its white fill");
+    assert_eq!(px(&img3, c0.center().x, c0.top()), combo_border, "hovered combo keeps the #D0D5DD border (no hover rule)");
+    assert_eq!(count(&img3, c0, [0xC5, 0xD4, 0xE8]), 0, "combo does not take the generic QComboBox:hover border (#C5D4E8) — CleanCombo paints itself");
+    // (7) focusing the search field turns its border #316CF4; clicking elsewhere restores #E2E8F0
+    h1.event(egui::Event::PointerMoved(sr.center())); h1.step();
+    h1.event(egui::Event::PointerButton { pos: sr.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
+    h1.event(egui::Event::PointerButton { pos: sr.center(), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    let img4 = h1.render().expect("wgpu render search focus");
+    assert_eq!(px(&img4, sr.center().x, sr.top()), accent, "focused deviceSearch border #316CF4 on the top edge");
+    assert_eq!(px(&img4, sr.left(), sr.center().y), accent, "focused deviceSearch border #316CF4 on the left edge");
+    assert_eq!(count(&img4, sr, line), 0, "old #E2E8F0 border is fully replaced while focused");
+    img4.save(out_dir().join("device_header_filter_search_focus.png")).expect("save png");
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step();
+    h1.event(egui::Event::PointerButton { pos: egui::pos2(5.0, 5.0), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
+    h1.event(egui::Event::PointerButton { pos: egui::pos2(5.0, 5.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    let img5 = h1.render().expect("wgpu render search blurred");
+    assert_eq!(px(&img5, sr.center().x, sr.top()), line, "blurred deviceSearch border is #E2E8F0 again");
+    assert_eq!(count(&img5, sr, accent), 0, "no accent border left after blur");
+    // (8) grid mode still shows all three combos + the search box (narrower panel → combo width shrinks)
+    h1.state_mut().state.view_mode = ViewMode::Grid;
+    h1.step(); h1.step();
+    let dev_g = h1.state().last_layout.devices;
+    let inner_g = dev_g.width() - 40.0;
+    let cw_g = ((inner_g - 3.0 * 6.0 - 72.0) / 3.0).floor().clamp(88.0, 126.0);
+    assert!(cw_g < 126.0 && cw_g >= 88.0, "grid panel {} px → combos shrink to {cw_g} px (min 88)", dev_g.width());
+    let sr_g_right = dev_g.right() - 20.0;
+    let sr_g_left = dev_g.left() + 20.0 + 3.0 * (cw_g + 6.0);
+    assert!(sr_g_right - sr_g_left >= 72.0, "search keeps its 72 px minimum in grid mode ({} px)", sr_g_right - sr_g_left);
+    let img6 = h1.render().expect("wgpu render device filter grid");
+    for i in 0..3usize {
+        let r = egui::Rect::from_min_size(egui::pos2(dev_g.left() + 20.0 + i as f32 * (cw_g + 6.0), dev_g.top() + 53.0), egui::vec2(cw_g, 32.0));
+        assert_eq!(px(&img6, r.center().x, r.top()), combo_border, "grid mode: combo {i} present with #D0D5DD border");
+        assert_eq!(px(&img6, r.left() + 40.0, r.top() + 3.0), white, "grid mode: combo {i} white fill");
+        let text_area = egui::Rect::from_min_max(egui::pos2(r.left() + 4.0, r.top() + 4.0), egui::pos2(r.right() - 34.0, r.bottom() - 4.0));
+        assert!(count(&img6, text_area, combo_ink) >= 1, "grid mode: combo {i} label in #1D2939");
+    }
+    let sr_g = egui::Rect::from_min_max(egui::pos2(sr_g_left, dev_g.top() + 53.0), egui::pos2(sr_g_right, dev_g.top() + 85.0));
+    assert_eq!(px(&img6, sr_g.center().x, sr_g.top()), line, "grid mode: deviceSearch still present with #E2E8F0 border");
+    assert_eq!(px(&img6, sr_g.left() + 20.0, sr_g.top() + 3.0), white, "grid mode: search fill white");
+    img6.save(out_dir().join("device_header_filter_grid.png")).expect("save png");
+}
