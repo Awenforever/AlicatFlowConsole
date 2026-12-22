@@ -344,6 +344,7 @@ pub fn log_ctx_menu_rect(pos: Pos2, window: Rect) -> Rect {
 fn log_menu_item_text(painter: &egui::Painter, left_x: f32, cy: f32, text: &str, mnemonic: usize, ink: Color32) {
     let galley = painter.layout_no_wrap(text.to_string(), theme::regular(13.3), ink);
     let top = cy - galley.size().y / 2.0;
+    if mnemonic == usize::MAX { painter.galley(pos2(left_x, top), galley, ink); return; }
     if let Some(row) = galley.rows.first() {
         if let Some(g) = row.glyphs.get(mnemonic) {
             let x0 = left_x + row.pos.x + g.pos.x;
@@ -353,6 +354,78 @@ fn log_menu_item_text(painter: &egui::Painter, left_x: f32, cy: f32, text: &str,
         }
     }
     painter.galley(pos2(left_x, top), galley, ink);
+}
+
+/// Standard edit-menu items of the log search box (QLineEdit#logSearch, DefaultContextMenu → QLineEdit's
+/// createStandardContextMenu): Undo, Redo, ─, Cut, Copy, Paste, Delete, ─, Select All. Offsets are relative
+/// to the menu top-left: items 148×28 at x+6; separator lines 132×1 at y+66 and y+187 (9 px blocks with the
+/// line centred); total 160×226 (theme.qss QMenu rules).
+pub const SEARCH_MENU_UNDO: usize = 0;
+pub const SEARCH_MENU_REDO: usize = 1;
+pub const SEARCH_MENU_CUT: usize = 2;
+pub const SEARCH_MENU_COPY: usize = 3;
+pub const SEARCH_MENU_PASTE: usize = 4;
+pub const SEARCH_MENU_DELETE: usize = 5;
+pub const SEARCH_MENU_SELECT_ALL: usize = 6;
+pub const SEARCH_MENU_ITEMS: [(usize, f32, &str, usize, &str); 7] = [
+    (SEARCH_MENU_UNDO, 6.0, "Undo", 0, "Ctrl+Z"),
+    (SEARCH_MENU_REDO, 34.0, "Redo", 0, "Ctrl+Y"),
+    (SEARCH_MENU_CUT, 71.0, "Cut", 2, "Ctrl+X"),
+    (SEARCH_MENU_COPY, 99.0, "Copy", 0, "Ctrl+C"),
+    (SEARCH_MENU_PASTE, 127.0, "Paste", 0, "Ctrl+V"),
+    (SEARCH_MENU_DELETE, 155.0, "Delete", usize::MAX, ""),
+    (SEARCH_MENU_SELECT_ALL, 192.0, "Select All", 7, "Ctrl+A"),
+];
+pub const SEARCH_MENU_SEPARATORS: [f32; 2] = [66.0, 187.0];
+
+/// Open context menu of the log search field: popup point + highlighted item (None at rest).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchCtxMenu { pub pos: Pos2, pub active: Option<usize> }
+
+/// QMenu geometry for the search field menu: 160×226, pixel-snapped, kept inside the window (4 px margin)
+/// by flipping left / up.
+pub fn search_ctx_menu_rect(pos: Pos2, window: Rect) -> Rect {
+    let (w, h) = (160.0_f32, 226.0_f32);
+    let (px, py) = (pos.x.round(), pos.y.round());
+    let mut x = px;
+    let mut y = py;
+    if x + w > window.right() - 4.0 { x = (px - w).max(window.left() + 4.0); }
+    if x + w > window.right() - 4.0 { x = (window.right() - 4.0 - w).max(window.left() + 4.0); }
+    if y + h > window.bottom() - 4.0 { y = (py - h).max(window.top() + 4.0); }
+    if y + h > window.bottom() - 4.0 { y = (window.bottom() - 4.0 - h).max(window.top() + 4.0); }
+    Rect::from_min_size(pos2(x, y), vec2(w, h))
+}
+
+/// Item rectangles (id, rect) of the search field menu for a menu rectangle.
+pub fn search_ctx_menu_item_rects(mr: Rect) -> Vec<(usize, Rect)> {
+    SEARCH_MENU_ITEMS.iter().map(|&(id, top, _, _, _)| (id, Rect::from_min_size(pos2(mr.left() + 6.0, mr.top() + top), vec2(148.0, 28.0)))).collect()
+}
+
+/// Enabled items of the search field menu, like QLineEdit::createStandardContextMenu: Undo / Redo from the
+/// edit history; Cut / Copy / Delete need a non-empty selection of this field; Paste needs clipboard text
+/// (tracked mirror — see MainView::clipboard_has_text); Select All needs non-empty text.
+pub fn search_menu_enabled(query: &str, state: &egui::widgets::text_edit::TextEditState, clipboard_has_text: bool) -> Vec<usize> {
+    let n = query.chars().count();
+    let range = state.cursor.char_range();
+    let (lo, hi) = range.map(|r| { let r = r.as_sorted_char_range(); (r.start.0.min(n), r.end.0.min(n)) }).unwrap_or((0, 0));
+    let has_sel = lo < hi;
+    let cur = (range.unwrap_or_else(|| egui::text_selection::CCursorRange::one(egui::text::CCursor::new(0))), query.to_string());
+    let undoer = state.undoer();
+    let mut v = Vec::new();
+    if undoer.has_undo(&cur) { v.push(SEARCH_MENU_UNDO); }
+    if undoer.has_redo(&cur) { v.push(SEARCH_MENU_REDO); }
+    if has_sel { v.push(SEARCH_MENU_CUT); v.push(SEARCH_MENU_COPY); }
+    if clipboard_has_text { v.push(SEARCH_MENU_PASTE); }
+    if has_sel { v.push(SEARCH_MENU_DELETE); }
+    if n > 0 { v.push(SEARCH_MENU_SELECT_ALL); }
+    v
+}
+
+fn search_slice_chars(s: &str, a: usize, b: usize) -> String { s.chars().skip(a).take(b.saturating_sub(a)).collect() }
+fn search_replace_chars(s: &str, a: usize, b: usize, ins: &str) -> String {
+    let pre: String = s.chars().take(a).collect();
+    let post: String = s.chars().skip(b).collect();
+    format!("{pre}{ins}{post}")
 }
 
 pub struct MainView {
@@ -380,6 +453,32 @@ pub struct MainView {
     pub log_ctx_menu: Option<LogCtxMenu>,
     /// Menu rect + item pill rects painted on the last frame (tests).
     pub last_log_menu: Option<(Rect, Vec<(usize, Rect)>)>,
+    /// Open context menu of the log search field (None when closed).
+    pub search_ctx_menu: Option<SearchCtxMenu>,
+    /// Search-field menu rect + item rects painted on the last frame (tests).
+    pub last_search_menu: Option<(Rect, Vec<(usize, Rect)>)>,
+    /// Mirror of "the clipboard holds text": updated when this app copies text, when a paste event arrives,
+    /// and (re)read from the system clipboard when the search menu opens. Drives the Paste item's enabled state.
+    pub clipboard_has_text: bool,
+    /// Test hook: when set, Paste inserts this text (and enables the item) instead of touching the system clipboard.
+    pub clipboard_override: Option<String>,
+    /// Cursor chosen by a search-menu command, held across the pointer release of the activating click (egui
+    /// surrenders the field's focus on that release because the pointer is outside the field, which would
+    /// otherwise collapse the selection to its primary end). Cleared once the pointer is up.
+    pub search_cursor_hold: Option<egui::text_selection::CCursorRange>,
+    /// Cursor range of the search field captured at a secondary-button press inside it (before the TextEdit
+    /// would move the caret to the pointer); consumed when the context menu opens on release. `true` in
+    /// `search_press_saved` marks it as valid (the saved range itself may legitimately be None).
+    pub search_press_cursor: Option<egui::text_selection::CCursorRange>,
+    pub search_press_saved: bool,
+    /// True from the press that activates a search-menu item or closes the popup outside it until the primary
+    /// button is released: the popup grabs both press and release like a QMenu, so the release must not count
+    /// as a click on whatever header icon / chip / row lies under the pointer.
+    pub search_swallow_click: bool,
+    /// Search field id + outer rect on the last frame it was open (tests).
+    pub last_search_field: Option<(egui::Id, Rect)>,
+    /// Selection of the search field on the last frame: sorted (start, end) character indices, None without a cursor.
+    pub last_search_cursor: Option<(usize, usize)>,
     scroll_cards: f32,
     /// Grab offset inside the log scrollbar thumb while dragging (None when idle).
     log_drag_offset: Option<f32>,
@@ -761,7 +860,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, search_ctx_menu: None, last_search_menu: None, clipboard_has_text: false, clipboard_override: None, search_cursor_hold: None, search_press_cursor: None, search_press_saved: false, search_swallow_click: false, last_search_field: None, last_search_cursor: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -1893,7 +1992,7 @@ impl MainView {
             }
             Action::About => { self.dialog = Dialog::About; }
             Action::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; }
-            Action::ToggleLogSearch => { self.state.log_search_open = !self.state.log_search_open; if !self.state.log_search_open { self.state.log_search.clear(); } }
+            Action::ToggleLogSearch => { self.state.log_search_open = !self.state.log_search_open; if !self.state.log_search_open { self.state.log_search.clear(); self.search_ctx_menu = None; } }
             Action::PrevCondition => { if let Some(i) = self.state.selected_condition { if i > 0 { self.state.selected_condition = Some(i - 1); self.scroll_table_to(i - 1); } } }
             Action::NextCondition => {
                 let n = self.state.conditions().len();
@@ -3165,6 +3264,11 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
     }
 
     fn paint_logs(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
+        // While the search field's context menu is open it grabs the pointer and keyboard like a QMenu popup: the
+        // frame in which a click closes it must not also activate whatever widget sits underneath (header icons,
+        // filter chips, 最新 pill, log rows). Captured before the search block may close or open the menu.
+        let search_popup_open = self.search_ctx_menu.is_some();
+        let search_click_blocked = search_popup_open || self.search_swallow_click;
         let p = ui.painter_at(rect);
         self.last_log_chip_rects.clear();
         self.last_log_row_rects.clear();
@@ -3199,7 +3303,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             let r = Rect::from_min_size(pos2(x, chip_y), vec2(w, 24.0));
             let active = self.state.log_filter == *f;
             let resp = ui.interact(r, ui.id().with(("lf", i)), Sense::click());
-            if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+            if resp.hovered() && !search_click_blocked { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
             self.last_log_chip_rects.push((*f, r));
             widgets::rounded(&p, r, 10, if active { tab_qss_active_bg } else { tab_qss_bg }, None);
             let ink = if active { tab_qss_active_fg } else { tab_qss_fg };
@@ -3209,7 +3313,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             } else {
                 widgets::text(&p, pos2(r.center().x, r.center().y), Align2::CENTER_CENTER, &text, cf.clone(), ink);
             }
-            if resp.clicked() { actions.push(Action::LogFilter(*f)); }
+            if resp.clicked() && !search_click_blocked { actions.push(Action::LogFilter(*f)); }
             x += w + 6.0;
         }
         // rows geometry first: the header's 最新 pill and the follow pinning need the entry list
@@ -3269,37 +3373,243 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             let bx = r.expand(4.0);
             let resp = ui.interact(bx, ui.id().with(("lgic", i)), Sense::click());
             let search_open = i == 0 && self.state.log_search_open;
-            if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); widgets::rounded(&p, bx, 5, MUTED_BG, None); }
+            if resp.hovered() && !search_click_blocked { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); widgets::rounded(&p, bx, 5, MUTED_BG, None); }
             if search_open { widgets::rounded(&p, bx, 5, ACCENT_SOFT, None); }
             widgets::icon(&p, r, *ic, if search_open { ACCENT } else { Color32::from_rgb(0x66, 0x70, 0x85) }, 1.5);
-            if resp.clicked() { actions.push(act.clone()); }
+            if resp.clicked() && !search_click_blocked { actions.push(act.clone()); }
         }
         if show_latest {
             let pr = Rect::from_min_size(pos2(rect.right() - 50.0 - latest_w, cy - 12.0), vec2(latest_w, 24.0));
             let resp = ui.interact(pr, ui.id().with("log_latest"), Sense::click());
-            let hovered = resp.hovered();
+            let hovered = resp.hovered() && !search_click_blocked;
             if hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
             // logLatestButton: background #EAF2FF, hover #DDEBFF, color #175CD3, radius 12, padding
             // 2px 9px, 10.5px semibold; 12px chevron icon in #175CD3 before the label
             widgets::pill(&p, pr, if hovered { Color32::from_rgb(0xDD, 0xEB, 0xFF) } else { Color32::from_rgb(0xEA, 0xF2, 0xFF) }, None);
             widgets::icon(&p, Rect::from_min_size(pos2(pr.left() + 9.0, pr.center().y - 6.0), vec2(12.0, 12.0)), Icon::ChevronDown, Color32::from_rgb(0x17, 0x5C, 0xD3), 1.5);
             widgets::text(&p, pos2(pr.left() + 24.0, pr.center().y), Align2::LEFT_CENTER, "最新", latest_font.clone(), Color32::from_rgb(0x17, 0x5C, 0xD3));
-            if resp.clicked() { self.log_follow = true; self.scroll_log = max_scroll_now; }
+            if resp.clicked() && !search_click_blocked { self.log_follow = true; self.scroll_log = max_scroll_now; }
         }
         if self.state.log_search_open {
             let sr = Rect::from_min_size(pos2((rect.right() - 18.0 - 26.0 * 3.0 - 190.0 - icon_shift).max(x + 6.0), cy - 13.0), vec2(182.0, 26.0));
             widgets::rounded(&p, sr, 8, SURFACE, Some(INPUT_LINE));
+            let field_id = ui.id().with("log_search_input");
             let mut query = self.state.log_search.clone();
+            // clipboard mirror: egui emits Paste / Copy / Cut events for the focused text field
+            let mut clip_seen = self.clipboard_has_text;
+            ui.ctx().input(|i| { for e in &i.events {
+                match e {
+                    egui::Event::Paste(t) if !t.is_empty() => clip_seen = true,
+                    egui::Event::Copy | egui::Event::Cut => clip_seen = true,
+                    _ => {}
+                }
+            }});
+            self.clipboard_has_text = clip_seen;
+            let pointer_pos = ui.ctx().pointer_latest_pos();
+            let primary_pressed = ui.ctx().input(|i| i.pointer.primary_pressed());
+            // A right-click on a QLineEdit leaves its selection/caret alone. egui's TextEdit however moves the caret
+            // to the pointer on the secondary press itself, so remember the range when the secondary button goes
+            // down inside the field and use it when the click (release) opens the menu below.
+            if ui.ctx().input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary)) && pointer_pos.map(|p| sr.contains(p)).unwrap_or(false) {
+                self.search_press_cursor = egui::widgets::text_edit::TextEditState::load(ui.ctx(), field_id).unwrap_or_default().cursor.char_range();
+                self.search_press_saved = true;
+            }
+            let secondary_clicked = ui.ctx().input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary));
+            if secondary_clicked && self.search_ctx_menu.is_none() && self.log_ctx_menu.is_none() {
+                if let Some(pos) = ui.ctx().pointer_latest_pos() {
+                    if sr.contains(pos) {
+                        let keep = if self.search_press_saved { self.search_press_cursor } else { egui::widgets::text_edit::TextEditState::load(ui.ctx(), field_id).unwrap_or_default().cursor.char_range() };
+                        self.search_press_saved = false; self.search_press_cursor = None;
+                        if let Some(t) = &self.clipboard_override { self.clipboard_has_text = !t.is_empty(); }
+                        else {
+                            let has = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()).map(|t| !t.is_empty()).unwrap_or(false);
+                            if has { self.clipboard_has_text = true; }
+                        }
+                        self.search_ctx_menu = Some(SearchCtxMenu { pos, active: None });
+                        self.log_ctx_menu = None;
+                        self.search_cursor_hold = keep;
+                        ui.memory_mut(|m| m.surrender_focus(field_id));
+                    }
+                }
+            }
+            // ---- context menu of the search field (QLineEdit#logSearch DefaultContextMenu → the standard edit
+            // menu). Handled before the TextEdit so the activating click never reaches the field; while open the
+            // popup holds the keyboard (focus was surrendered on open, restored on close like a QMenu popup).
+            let mut consumed_press = false;
+            let mut refocus = false;
+            // cursor to restore AFTER the TextEdit ran this frame: the activating press/release of a menu item can
+            // reach the field's Response (pointer far outside it) and would otherwise collapse/reposition the caret
+            let mut pending_cursor: Option<egui::text_selection::CCursorRange> = None;
+            if let Some(menu) = self.search_ctx_menu.clone() {
+                let mr = search_ctx_menu_rect(menu.pos, ui.max_rect());
+                let items = search_ctx_menu_item_rects(mr);
+                let mut st = egui::widgets::text_edit::TextEditState::load(ui.ctx(), field_id).unwrap_or_default();
+                let enabled = search_menu_enabled(&query, &st, self.clipboard_has_text);
+                let n_chars = query.chars().count();
+                let range0 = st.cursor.char_range();
+                let (sel_lo, sel_hi) = range0.map(|r| { let r = r.as_sorted_char_range(); (r.start.0.min(n_chars), r.end.0.min(n_chars)) }).unwrap_or((0, 0));
+                let cur_state = (range0.unwrap_or_else(|| egui::text_selection::CCursorRange::one(egui::text::CCursor::new(0))), query.clone());
+                let mut active = menu.active;
+                let mut close = false;
+                let (up, down, enter, esc, secondary) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape), i.pointer.button_clicked(egui::PointerButton::Secondary)));
+                if secondary && !pointer_pos.map(|p| mr.contains(p)).unwrap_or(false) { close = true; }
+                if (down || up) && !enabled.is_empty() {
+                    let cur = active.and_then(|a| enabled.iter().position(|x| *x == a));
+                    active = Some(match (cur, up) {
+                        (None, false) => enabled[0],
+                        (None, true) => enabled[enabled.len() - 1],
+                        (Some(i), false) => enabled[(i + 1) % enabled.len()],
+                        (Some(i), true) => enabled[(i + enabled.len() - 1) % enabled.len()],
+                    });
+                }
+                let pointer_moved = ui.ctx().input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_))));
+                if pointer_moved { if let Some(p) = pointer_pos {
+                    if let Some((id, _)) = items.iter().find(|(_, r)| r.contains(p)) {
+                        active = if enabled.contains(id) { Some(*id) } else { None };
+                    } else if mr.contains(p) { active = None; }
+                } }
+                let mut activate: Option<usize> = None;
+                if primary_pressed {
+                    consumed_press = true;
+                    // the popup grabs press and release: swallow the release of this press the way QMenu does
+                    self.search_swallow_click = true;
+                    match pointer_pos {
+                        Some(p) if mr.contains(p) => { if let Some((id, _)) = items.iter().find(|(_, r)| r.contains(p)) { if enabled.contains(id) { activate = Some(*id); } } }
+                        _ => { close = true; }
+                    }
+                }
+                if enter { if let Some(a) = active { if enabled.contains(&a) { activate = Some(a); } } }
+                if esc { close = true; }
+                if let Some(a) = activate {
+                    close = true;
+                    match a {
+                        SEARCH_MENU_UNDO | SEARCH_MENU_REDO => {
+                            // egui's TextEdit history (the undoer the field itself uses for Ctrl+Z / Ctrl+Y)
+                            let mut u = st.undoer();
+                            let res = if a == SEARCH_MENU_UNDO { u.undo(&cur_state).cloned() } else { u.redo(&cur_state).cloned() };
+                            if let Some((rng, txt)) = res { query = txt; st.cursor.set_char_range(Some(rng)); pending_cursor = Some(rng); }
+                            st.set_undoer(u);
+                        }
+                        SEARCH_MENU_CUT => {
+                            let sel = search_slice_chars(&query, sel_lo, sel_hi);
+                            if !sel.is_empty() {
+                                ui.ctx().copy_text(sel);
+                                self.clipboard_has_text = true;
+                                query = search_replace_chars(&query, sel_lo, sel_hi, "");
+                                let new_range = egui::text_selection::CCursorRange::one(egui::text::CCursor::new(sel_lo));
+                                st.cursor.set_char_range(Some(new_range));
+                                pending_cursor = Some(new_range);
+                                // an edit command closes the current undo step (Qt: one undo per cut/paste/delete)
+                                let mut u = st.undoer();
+                                u.feed_state(ui.input(|i| i.time), &(new_range, query.clone()));
+                                u.add_undo(&(new_range, query.clone()));
+                                st.set_undoer(u);
+                            }
+                        }
+                        SEARCH_MENU_COPY => {
+                            let sel = search_slice_chars(&query, sel_lo, sel_hi);
+                            if !sel.is_empty() { ui.ctx().copy_text(sel); self.clipboard_has_text = true; }
+                        }
+                        SEARCH_MENU_PASTE => {
+                            let clip: Option<String> = if let Some(t) = &self.clipboard_override { Some(t.clone()) } else { arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()) };
+                            if let Some(t) = clip {
+                                let t: String = t.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).collect();
+                                if !t.is_empty() {
+                                    query = search_replace_chars(&query, sel_lo, sel_hi, &t);
+                                    let pos = sel_lo + t.chars().count();
+                                    let new_range = egui::text_selection::CCursorRange::one(egui::text::CCursor::new(pos));
+                                    st.cursor.set_char_range(Some(new_range));
+                                pending_cursor = Some(new_range);
+                                    let mut u = st.undoer();
+                                    u.feed_state(ui.input(|i| i.time), &(new_range, query.clone()));
+                                    u.add_undo(&(new_range, query.clone()));
+                                    st.set_undoer(u);
+                                    self.clipboard_has_text = true;
+                                }
+                            }
+                        }
+                        SEARCH_MENU_DELETE => {
+                            if sel_lo < sel_hi {
+                                query = search_replace_chars(&query, sel_lo, sel_hi, "");
+                                let new_range = egui::text_selection::CCursorRange::one(egui::text::CCursor::new(sel_lo));
+                                st.cursor.set_char_range(Some(new_range));
+                                pending_cursor = Some(new_range);
+                                let mut u = st.undoer();
+                                u.feed_state(ui.input(|i| i.time), &(new_range, query.clone()));
+                                u.add_undo(&(new_range, query.clone()));
+                                st.set_undoer(u);
+                            }
+                        }
+                        _ => {
+                            let all = egui::text_selection::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n_chars));
+                            st.cursor.set_char_range(Some(all));
+                            pending_cursor = Some(all);
+                        }
+                    }
+                    st.store(ui.ctx(), field_id);
+                    self.state.log_search = query.clone();
+                }
+                if let Some(rng) = pending_cursor { self.search_cursor_hold = Some(rng); }
+                if close { self.search_ctx_menu = None; refocus = true; } else if let Some(m) = self.search_ctx_menu.as_mut() { m.active = active; }
+            }
             let inner = sr.shrink2(vec2(8.0, 3.0));
             let hint = egui::RichText::new("搜索日志…").font(theme::regular(11.5)).color(SUBTLE);
-            let resp = ui.put(inner, egui::TextEdit::singleline(&mut query).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).hint_text(hint).font(theme::regular(11.5)).text_color(INK).margin(egui::Margin::symmetric(0, 3)));
-            if resp.changed() { self.state.log_search = query; }
-        }
+            let resp = ui.put(inner, egui::TextEdit::singleline(&mut query).id(field_id).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).hint_text(hint).font(theme::regular(11.5)).text_color(INK).margin(egui::Margin::symmetric(0, 3)));
+            if resp.changed() { self.state.log_search = query.clone(); }
+            if let Some(rng) = pending_cursor.or(self.search_cursor_hold) {
+                let mut st2 = egui::widgets::text_edit::TextEditState::load(ui.ctx(), field_id).unwrap_or_default();
+                st2.cursor.set_char_range(Some(rng));
+                st2.store(ui.ctx(), field_id);
+                // re-assert focus after the TextEdit ran: on the release frame of the activating click egui
+                // surrendered the focus (SurrenderFocusOn::Clicks because the pointer is outside the field)
+                // after an activation (menu closed) re-assert focus on every held frame, including the release of
+                // the activating click where egui surrendered it; a hold from opening the menu keeps focus off. Nor is
+                // the field's focus granted back while the menu is still open.
+                if pending_cursor.is_some() || refocus || self.search_ctx_menu.is_none() { ui.memory_mut(|m| m.request_focus(field_id)); }
+                // while the menu is open the unfocused TextEdit collapses the selection every frame: keep re-applying
+                // the held range until the menu has closed and the pointer is up
+                if self.search_ctx_menu.is_none() && !ui.ctx().input(|i| i.pointer.any_down()) { self.search_cursor_hold = None; }
+            }
+            if refocus { ui.memory_mut(|m| m.request_focus(field_id)); }
+            self.last_search_field = Some((field_id, sr));
+            {
+                let st_now = egui::widgets::text_edit::TextEditState::load(ui.ctx(), field_id).unwrap_or_default();
+                let n_now = query.chars().count();
+                self.last_search_cursor = st_now.cursor.char_range().map(|r| { let r = r.as_sorted_char_range(); (r.start.0.min(n_now), r.end.0.min(n_now)) });
+            }
+            if let Some(menu) = self.search_ctx_menu.clone() {
+                let mr = search_ctx_menu_rect(menu.pos, ui.max_rect());
+                let items = search_ctx_menu_item_rects(mr);
+                let st = egui::widgets::text_edit::TextEditState::load(ui.ctx(), field_id).unwrap_or_default();
+                let enabled = search_menu_enabled(&query, &st, self.clipboard_has_text);
+                // painted in a foreground Area: it also takes the pointer hit (so the activating click cannot move
+                // the field's caret) and keeps the menu above the log rows
+                egui::Area::new(ui.id().with("log_search_ctx_popup")).order(egui::Order::Foreground).fixed_pos(mr.min).show(ui.ctx(), |ui| {
+                    let _ = ui.allocate_exact_size(mr.size(), egui::Sense::click());
+                    let wp = ui.painter();
+                    wp.rect_filled(mr, CornerRadius::same(8), SURFACE);
+                    wp.rect_stroke(mr, CornerRadius::same(8), Stroke::new(1.0, Color32::from_rgb(0xD0, 0xD5, 0xDD)), egui::StrokeKind::Inside);
+                    for &sy in SEARCH_MENU_SEPARATORS.iter() {
+                        wp.rect_filled(Rect::from_min_size(pos2(mr.left() + 14.0, mr.top() + sy), vec2(132.0, 1.0)), CornerRadius::ZERO, Color32::from_rgb(0xEA, 0xEC, 0xF0));
+                    }
+                    for &(id, top, label, mnemonic, shortcut) in SEARCH_MENU_ITEMS.iter() {
+                        let r = Rect::from_min_size(pos2(mr.left() + 6.0, mr.top() + top), vec2(148.0, 28.0));
+                        let is_enabled = enabled.contains(&id);
+                        let selected = menu.active == Some(id) && is_enabled;
+                        if selected { wp.rect_filled(r, CornerRadius::same(5), Color32::from_rgb(0xEF, 0xF4, 0xFF)); }
+                        let ink = if !is_enabled { Color32::from_rgb(0x8E, 0x94, 0x9C) } else if selected { Color32::from_rgb(0x1D, 0x4E, 0xD8) } else { Color32::from_rgb(0x1D, 0x29, 0x39) };
+                        log_menu_item_text(wp, r.left() + 12.0, r.center().y, label, mnemonic, ink);
+                        if !shortcut.is_empty() { widgets::text(wp, pos2(r.right() - 28.0, r.center().y), Align2::RIGHT_CENTER, shortcut, theme::regular(13.3), ink); }
+                    }
+                });
+                self.last_search_menu = Some((mr, items));
+            } else { self.last_search_menu = None; }
+        } else { self.last_search_field = None; self.last_search_cursor = None; self.last_search_menu = None; self.search_ctx_menu = None; self.search_cursor_hold = None; self.search_swallow_click = false; }
         let rows_id = ui.id().with("log_rows");
         // ClickFocus on the rows area (QLabel TextSelectableByMouse has Qt.ClickFocus): a press inside a message
         // focuses the rows so Ctrl+C reaches the selection.
         let rows_resp = ui.interact(body, rows_id, Sense::click());
-        if rows_resp.hovered() {
+        if rows_resp.hovered() && !search_click_blocked {
             let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
             if dy != 0.0 {
                 let v = (self.scroll_log - dy).clamp(0.0, max_scroll_now);
@@ -3319,11 +3629,11 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             let i = match row_offsets.binary_search_by(|o| o.partial_cmp(&content_y).unwrap_or(std::cmp::Ordering::Less)) { Ok(i) => i, Err(i) => i.saturating_sub(1) };
             if content_y < row_offsets[i] + heights[i] { Some(i) } else { None }
         };
-        let hover_row: Option<usize> = ui.ctx().pointer_hover_pos().and_then(|pos| {
+        let hover_row: Option<usize> = if search_click_blocked { None } else { ui.ctx().pointer_hover_pos().and_then(|pos| {
             if pos.x < body.left() || pos.x > body.right() || pos.y < body.top() || pos.y > body.bottom() { return None; }
             if overflowing && pos.x >= rect.right() - 24.0 { return None; }
             row_at(pos.y - body.top() + self.scroll_log)
-        });
+        }) };
         let first = row_at(self.scroll_log).unwrap_or(0);
         let query = self.state.log_search.trim().to_string();
         // Text selection (log_panel.py QLabel#logMessage TextSelectableByMouse): the selection belongs to one
@@ -3373,7 +3683,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // secondary click anywhere else only closes an open menu. While the menu is open it grabs the pointer:
         // Esc / a click outside closes it, a click on an item activates it, and the click never reaches the rows.
         let secondary_clicked = ui.ctx().input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary));
-        if secondary_clicked {
+        if secondary_clicked && !search_click_blocked {
             match pointer_pos.and_then(&msg_hit) {
                 Some((k, _)) => {
                     let e = entries[row_paints[k].0];
@@ -3431,7 +3741,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                 match a {
                     LOG_MENU_COPY => {
                         // QTextControl copy: the selected text of this label to the clipboard (silent, selection kept)
-                        if let Some(text) = self.log_selected_text() { self.log_sel_copied = Some(text.clone()); ui.ctx().copy_text(text); }
+                        if let Some(text) = self.log_selected_text() { self.log_sel_copied = Some(text.clone()); ui.ctx().copy_text(text); self.clipboard_has_text = true; }
                     }
                     _ => {
                         // Select All: whole display text of this label selected (anchor 0 → focus = character count)
@@ -3447,7 +3757,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             if close { self.log_ctx_menu = None; self.log_sel_dragging = false; }
             else if let Some(m) = self.log_ctx_menu.as_mut() { m.active = active; }
         }
-        if primary_pressed && !menu_consumed_press {
+        if primary_pressed && !menu_consumed_press && !search_click_blocked {
             if let Some(pos) = pointer_pos {
                 let hit = msg_hit(pos);
                 match hit {
@@ -3472,7 +3782,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                     None => { self.log_sel = None; self.log_sel_dragging = false; self.log_sel_word = false; }
                 }
             }
-        } else if primary_down {
+        } else if primary_down && !search_click_blocked {
             if self.log_sel_dragging {
                 if let (Some(pos), Some(sel)) = (pointer_pos, self.log_sel.as_ref()) {
                     if let Some((vis, row_top, _, galley, _)) = row_paints.iter().find(|(vis, ..)| sel.same_row(entries[*vis])) {
@@ -3488,7 +3798,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             }
         } else {
             self.log_sel_dragging = false;
-            if double_clicked {
+            if double_clicked && !search_click_blocked {
                 // second release within the double-click delay: select the word under the pointer (word mode stays
                 // on the selection until a new single click creates a caret)
                 if let Some(pos) = pointer_pos {
@@ -3511,8 +3821,8 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // Ctrl+C copies the selected message text (QLabel handles Ctrl+C while clicked/focused); silent, like Qt — the selection stays.
         // (the Key event carries its own modifiers; InputState::modifiers mirrors RawInput.modifiers which test harnesses may not set)
         let ctrl_c = ui.ctx().input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::C, pressed: true, modifiers, .. } if modifiers.command || modifiers.ctrl)));
-        if ctrl_c && ui.ctx().memory(|m| m.focused().is_none() || m.focused() == Some(rows_id)) {
-            if let Some(text) = self.log_selected_text() { self.log_sel_copied = Some(text.clone()); ui.ctx().copy_text(text); }
+        if ctrl_c && !search_click_blocked && ui.ctx().memory(|m| m.focused().is_none() || m.focused() == Some(rows_id)) {
+            if let Some(text) = self.log_selected_text() { self.log_sel_copied = Some(text.clone()); ui.ctx().copy_text(text); self.clipboard_has_text = true; }
         }
         for (vis, row_top, rh, galley, sel_range) in row_paints {
             let entry = entries[vis];
@@ -3627,6 +3937,8 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             }
             self.last_log_menu = Some((mr, vec![(LOG_MENU_COPY, copy_r), (LOG_MENU_SELECT_ALL, all_r)]));
         }
+        // the swallowed primary press is over once the button is released
+        if self.search_swallow_click && !ui.ctx().input(|i| i.pointer.primary_down()) { self.search_swallow_click = false; }
     }
 
     // ================================================================ device panel

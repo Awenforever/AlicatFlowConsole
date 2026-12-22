@@ -7435,3 +7435,294 @@ fn log_message_context_menu_copy_and_select_all_like_python_label() {
     assert_eq!((tiny.left(), tiny.top()), (4.0, 4.0), "clamped to the top-left margin when the window is smaller than the menu");
     let _ = (sep, white);
 }
+
+
+#[test]
+fn log_search_context_menu_undo_redo_cut_copy_paste_delete_select_all_like_python_lineedit() {
+    // QLineEdit#logSearch has the default context menu: QLineEdit's createStandardContextMenu() — Undo, Redo,
+    // ─, Cut, Copy, Paste, Delete, ─, Select All — styled by theme.qss QMenu rules (160×226: items 148×28 at
+    // x+6, top 6/34/71/99/127/155/192; separator lines 132×1 at y+66 and y+187). Offscreen PySide6 probe of the
+    // real LogPanel (log_panel.py) recorded the enabled rules: Undo/Redo from the edit history; Cut/Copy/Delete
+    // need a selection in the field; Paste needs clipboard text; Select All needs non-empty text; triggering
+    // Select All keeps the menu open (popup grabs the mouse; the item's own keyboard shortcut path differs).
+    use egui_kittest::Harness;
+    use crate::ui::main_view::{search_ctx_menu_rect, search_ctx_menu_item_rects, search_menu_enabled,
+        SEARCH_MENU_UNDO, SEARCH_MENU_REDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE, SEARCH_MENU_SELECT_ALL};
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 1000.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-searchmenu-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::new(plain_config(), "config.example.json".into(), false, false);
+    state.set_session_base(dir.clone());
+    state.push_log("INFO", "应用成功：工况 1，耗时 1.25 s".into());
+    state.push_log("WARN", "CH4 轮询正常".into());
+    state.log_search_open = true;
+    let mut v = MainView::new(state);
+    v.clipboard_override = Some("XYZ".into());
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_step_dt(1.0 / 60.0).with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step();
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let count = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let rclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let type_text = |h: &mut Harness<MainView>, s: &str| { h.event(egui::Event::Text(s.to_string())); h.step(); h.step(); };
+    let settle = |h: &mut Harness<MainView>| { for _ in 0..80 { h.step(); } h.step(); };
+    let copied = |h: &Harness<MainView>| -> Vec<String> { h.output().platform_output.commands.iter().filter_map(|c| match c { egui::OutputCommand::CopyText(s) => Some(s.clone()), _ => None }).collect() };
+    let enabled_now = |h: &Harness<MainView>, id: egui::Id, q: &str| -> Vec<usize> {
+        let st = egui::widgets::text_edit::TextEditState::load(&h.ctx, id).unwrap_or_default();
+        search_menu_enabled(q, &st, h.state().clipboard_has_text)
+    };
+    let white = [0xFFu8, 0xFF, 0xFF];
+    let border = [0xD0u8, 0xD5, 0xDD];
+    let sep = [0xEAu8, 0xEC, 0xF0];
+    let pill = [0xEFu8, 0xF4, 0xFF];
+    let ink = [0x1Du8, 0x29, 0x39];
+    let ink_sel = [0x1Du8, 0x4E, 0xD8];
+    let ink_dis = [0x8Eu8, 0x94, 0x9C];
+    // (1) the search field is open: 182×26, empty, unfocused
+    let (field_id, sr) = h1.state().last_search_field.expect("search field recorded");
+    assert_eq!(sr.size(), egui::vec2(182.0, 26.0));
+    assert_eq!(h1.state().state.log_search, "");
+    assert!(!h1.ctx.memory(|m| m.has_focus(field_id)), "no focus before clicking the field");
+    assert_eq!(h1.state().last_search_cursor, None, "egui has no cursor state before the first interaction");
+    // click into the field → focus, then type "abc def"
+    lclick(&mut h1, sr.center());
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "primary click focuses the search field");
+    type_text(&mut h1, "abc def");
+    h1.step(); h1.step();
+    assert_eq!(h1.state().state.log_search, "abc def", "typing goes into the search field");
+    assert_eq!(h1.state().last_search_cursor, Some((7, 7)), "caret at the end of the typed text");
+    assert_eq!(h1.state().last_log_row_rects.len(), 0, "the query filters out both log rows");
+    settle(&mut h1); // let egui's TextEdit undoer commit the typed state as an undo point (> stable_time 1 s)
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)));
+    // (2) right-click inside the field with no selection and text present (clipboard mirror "XYZ")
+    let cp = egui::pos2(sr.left() + 60.0, sr.center().y);
+    rclick(&mut h1, cp);
+    let menu = h1.state().search_ctx_menu.clone().expect("search context menu open");
+    assert!(menu.active.is_none(), "no item highlighted at open");
+    assert_eq!((menu.pos.x, menu.pos.y), (cp.x, cp.y), "menu remembers the request point");
+    assert!(!h1.ctx.memory(|m| m.has_focus(field_id)), "the popup grabs the keyboard like a QMenu (field focus surrendered)");
+    assert_eq!(enabled_now(&h1, field_id, "abc def"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_PASTE, SEARCH_MENU_SELECT_ALL], "no selection: only Undo (typed text settled), Paste (clipboard text) and Select All (non-empty text) are enabled");
+    let (mr, items) = h1.state().last_search_menu.clone().expect("menu geometry recorded");
+    // the dialog-free window is 1000 px tall and the log panel sits near its bottom: 226 px do not fit below the
+    // pointer, so the menu flips above it (as Qt does near a screen edge); x stays at the pointer
+    assert_eq!((mr.left(), mr.width(), mr.height()), (cp.x.round(), 160.0, 226.0), "QMenu sizeHint 160×226 (pixel-snapped) at the pointer x");
+    assert_eq!(mr.top(), cp.y.round() - 226.0, "menu flipped above the pointer because it would overflow the window bottom");
+    assert_eq!(mr.bottom(), cp.y.round(), "menu bottom edge sits at the request point");
+    let item = |id: usize| -> egui::Rect { items.iter().find(|(i, _)| *i == id).map(|(_, r)| *r).unwrap_or_else(|| panic!("item {id}")) };
+    for (id, top) in [(SEARCH_MENU_UNDO, 6.0), (SEARCH_MENU_REDO, 34.0), (SEARCH_MENU_CUT, 71.0), (SEARCH_MENU_COPY, 99.0), (SEARCH_MENU_PASTE, 127.0), (SEARCH_MENU_DELETE, 155.0), (SEARCH_MENU_SELECT_ALL, 192.0)] {
+        let r = item(id);
+        assert_eq!((r.left(), r.top(), r.width(), r.height()), (mr.left() + 6.0, mr.top() + top, 148.0, 28.0), "item {id} geometry");
+        if id == SEARCH_MENU_SELECT_ALL { assert_eq!(r.bottom(), mr.bottom() - 6.0, "last item ends 6 px above the menu bottom (padding 5 + border 1)"); }
+    }
+    assert_eq!(items.len(), 7);
+    let img0 = h1.render().expect("wgpu render search menu, no selection");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 2.0), white, "white menu background inside the top border");
+    assert_eq!(px(&img0, mr.left(), mr.top() + 50.0), border, "1 px #D0D5DD left border");
+    assert_eq!(px(&img0, mr.right() - 1.0, mr.top() + 50.0), border, "1 px #D0D5DD right border");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.bottom() - 1.0), border, "1 px #D0D5DD bottom border");
+    assert_eq!(count(&img0, mr, sep), 264, "two 132 px #EAECF0 separator lines");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 66.0), sep, "first separator at y+66");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 187.0), sep, "second separator at y+187");
+    assert_eq!(count(&img0, item(SEARCH_MENU_UNDO), ink) > 20, true, "enabled Undo drawn in #1D2939 ({} px)", count(&img0, item(SEARCH_MENU_UNDO), ink));
+    assert!(count(&img0, item(SEARCH_MENU_REDO), ink_dis) > 20, "disabled Redo drawn in #8E949C ({} px)", count(&img0, item(SEARCH_MENU_REDO), ink_dis));
+    assert_eq!(count(&img0, item(SEARCH_MENU_REDO), ink), 0, "no enabled ink in disabled Redo");
+    assert_eq!(count(&img0, item(SEARCH_MENU_CUT), ink), 0, "Cut disabled without a selection");
+    assert!(count(&img0, item(SEARCH_MENU_CUT), ink_dis) > 20);
+    assert_eq!(count(&img0, item(SEARCH_MENU_COPY), ink), 0, "Copy disabled without a selection");
+    assert!(count(&img0, item(SEARCH_MENU_PASTE), ink) > 20, "Paste enabled (clipboard has text)");
+    assert_eq!(count(&img0, item(SEARCH_MENU_DELETE), ink), 0, "Delete disabled without a selection");
+    assert!(count(&img0, item(SEARCH_MENU_SELECT_ALL), ink) > 20, "Select All enabled (non-empty text)");
+    for id in [SEARCH_MENU_UNDO, SEARCH_MENU_REDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE, SEARCH_MENU_SELECT_ALL] { assert_eq!(count(&img0, item(id), pill), 0, "no pill at rest (item {id})"); }
+    assert!(count(&img0, item(SEARCH_MENU_PASTE), ink) > 20);
+    img0.save(out_dir().join("log_search_ctx_menu_no_selection.png")).expect("save png");
+    // (3) hover the enabled Undo: #EFF4FF pill (radius 5) + #1D4ED8 text; hovering the disabled Redo clears it
+    h1.event(egui::Event::PointerMoved(item(SEARCH_MENU_UNDO).center())); h1.step(); h1.step();
+    assert_eq!(h1.state().search_ctx_menu.as_ref().and_then(|m| m.active), Some(SEARCH_MENU_UNDO), "hover highlights enabled Undo");
+    let img1 = h1.render().expect("wgpu render search menu hover Undo");
+    assert!(count(&img1, item(SEARCH_MENU_UNDO), pill) > 3000, "hovered Undo pill #EFF4FF ({} px)", count(&img1, item(SEARCH_MENU_UNDO), pill));
+    assert!(count(&img1, item(SEARCH_MENU_UNDO), ink_sel) > 20, "hovered Undo text #1D4ED8 ({} px)", count(&img1, item(SEARCH_MENU_UNDO), ink_sel));
+    assert_eq!(count(&img1, item(SEARCH_MENU_UNDO), ink), 0, "no #1D2939 left in the selected item");
+    img1.save(out_dir().join("log_search_ctx_menu_hover_undo.png")).expect("save png");
+    h1.event(egui::Event::PointerMoved(item(SEARCH_MENU_REDO).center())); h1.step(); h1.step();
+    assert_eq!(h1.state().search_ctx_menu.as_ref().and_then(|m| m.active), None, "hovering the disabled Redo does not highlight it");
+    // keyboard: Down moves through enabled items only → Undo, Paste, Select All, Undo ...
+    key(&mut h1, egui::Key::ArrowDown);
+    assert_eq!(h1.state().search_ctx_menu.as_ref().and_then(|m| m.active), Some(SEARCH_MENU_UNDO), "Down: first enabled item is Undo");
+    key(&mut h1, egui::Key::ArrowDown);
+    assert_eq!(h1.state().search_ctx_menu.as_ref().and_then(|m| m.active), Some(SEARCH_MENU_PASTE), "Down skips disabled Redo/Cut/Copy -> Paste");
+    key(&mut h1, egui::Key::ArrowDown);
+    assert_eq!(h1.state().search_ctx_menu.as_ref().and_then(|m| m.active), Some(SEARCH_MENU_SELECT_ALL), "Down skips disabled Delete -> Select All");
+    key(&mut h1, egui::Key::ArrowDown);
+    assert_eq!(h1.state().search_ctx_menu.as_ref().and_then(|m| m.active), Some(SEARCH_MENU_UNDO), "Down wraps to Undo");
+    // (4) click Select All: selects the whole text of the field, closes the menu, focus returns to the field
+    lclick(&mut h1, item(SEARCH_MENU_SELECT_ALL).center());
+    assert!(h1.state().search_ctx_menu.is_none(), "activating an item closes the menu");
+    assert!(h1.state().last_search_menu.is_none());
+    assert_eq!(h1.state().state.log_search, "abc def", "Select All does not change the text");
+    assert_eq!(h1.state().last_search_cursor, Some((0, 7)), "Select All selects the whole text (0..7)");
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "focus returns to the field after the menu closes");
+    // (5) right-click again with a selection: Cut / Copy / Delete are enabled now
+    rclick(&mut h1, cp);
+    assert!(h1.state().search_ctx_menu.is_some());
+    assert_eq!(enabled_now(&h1, field_id, &h1.state().state.log_search), vec![SEARCH_MENU_UNDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE, SEARCH_MENU_SELECT_ALL], "selection enables Cut/Copy/Delete");
+    assert_eq!(h1.state().last_search_cursor, Some((0, 7)), "right-click keeps the selection");
+    h1.event(egui::Event::PointerMoved(item(SEARCH_MENU_CUT).center())); h1.step(); h1.step();
+    assert_eq!(h1.state().search_ctx_menu.as_ref().and_then(|m| m.active), Some(SEARCH_MENU_CUT));
+    let img2 = h1.render().expect("wgpu render search menu hover Cut");
+    assert!(count(&img2, item(SEARCH_MENU_CUT), pill) > 3000 && count(&img2, item(SEARCH_MENU_CUT), ink_sel) > 20, "Cut hover pill + blue text ({} / {} px)", count(&img2, item(SEARCH_MENU_CUT), pill), count(&img2, item(SEARCH_MENU_CUT), ink_sel));
+    img2.save(out_dir().join("log_search_ctx_menu_selection_hover_cut.png")).expect("save png");
+    // (6) Copy: the selected text goes to the clipboard on the press frame, the text and selection stay, no toast
+    h1.event(egui::Event::PointerMoved(item(SEARCH_MENU_COPY).center())); h1.step(); h1.step();
+    assert_eq!(h1.state().search_ctx_menu.as_ref().and_then(|m| m.active), Some(SEARCH_MENU_COPY));
+    h1.event(egui::Event::PointerButton { pos: item(SEARCH_MENU_COPY).center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
+    let cmds_copy = copied(&h1);
+    assert!(h1.state().search_ctx_menu.is_none(), "Copy closes the menu");
+    h1.event(egui::Event::PointerButton { pos: item(SEARCH_MENU_COPY).center(), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    assert_eq!(cmds_copy, vec!["abc def".to_string()], "menu Copy emits OutputCommand::CopyText with the selected text");
+    assert_eq!(copied(&h1).len(), 0, "no repeated copy on later frames");
+    assert_eq!(h1.state().state.log_search, "abc def", "Copy leaves the text alone");
+    assert_eq!(h1.state().last_search_cursor, Some((0, 7)), "Copy keeps the selection");
+    assert!(h1.state().toast.is_none(), "menu Copy is silent (no toast)");
+    // (7) Paste (clipboard_override "XYZ"): replaces the selection, caret after the inserted text, menu closed
+    rclick(&mut h1, cp);
+    lclick(&mut h1, item(SEARCH_MENU_PASTE).center());
+    assert!(h1.state().search_ctx_menu.is_none());
+    assert_eq!(h1.state().state.log_search, "XYZ", "Paste replaces the selected text");
+    assert_eq!(h1.state().last_search_cursor, Some((3, 3)), "caret sits after the pasted text");
+    settle(&mut h1);
+    // (8) Select All via keyboard (Down skips disabled items) then Cut: copies "XYZ", empties the field
+    rclick(&mut h1, sr.center());
+    key(&mut h1, egui::Key::ArrowDown); // Undo
+    key(&mut h1, egui::Key::ArrowDown); // Paste
+    key(&mut h1, egui::Key::ArrowDown); // Select All (no selection yet → Cut/Copy/Delete disabled)
+    assert_eq!(h1.state().search_ctx_menu.as_ref().and_then(|m| m.active), Some(SEARCH_MENU_SELECT_ALL), "Down reaches Select All past the disabled Cut/Copy/Delete");
+    key(&mut h1, egui::Key::Enter);
+    assert!(h1.state().search_ctx_menu.is_none(), "Enter activates Select All and closes the menu");
+    assert_eq!(h1.state().last_search_cursor, Some((0, 3)), "Select All selected XYZ");
+    rclick(&mut h1, cp);
+    assert_eq!(enabled_now(&h1, field_id, "XYZ"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE, SEARCH_MENU_SELECT_ALL]);
+    h1.event(egui::Event::PointerMoved(item(SEARCH_MENU_CUT).center())); h1.step(); h1.step();
+    h1.event(egui::Event::PointerButton { pos: item(SEARCH_MENU_CUT).center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
+    let cmds_cut = copied(&h1);
+    h1.event(egui::Event::PointerButton { pos: item(SEARCH_MENU_CUT).center(), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    assert_eq!(cmds_cut, vec!["XYZ".to_string()], "Cut copies the selected text");
+    assert!(h1.state().search_ctx_menu.is_none(), "Cut closes the menu");
+    assert_eq!(h1.state().state.log_search, "", "Cut removes the selected text from the field");
+    assert_eq!(h1.state().last_search_cursor, Some((0, 0)), "caret at the cut position");
+    assert!(h1.state().clipboard_has_text, "the clipboard mirror stays true after Cut");
+    assert!(h1.state().toast.is_none(), "menu Cut is silent");
+    // (9) type "hello" again, settle the undo point
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "the field is focused again after Cut");
+    type_text(&mut h1, "hello");
+    h1.step();
+    assert_eq!(h1.state().state.log_search, "hello");
+    settle(&mut h1);
+    // Select All → Delete: removes the selected text
+    rclick(&mut h1, cp);
+    assert_eq!(enabled_now(&h1, field_id, "hello"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_PASTE, SEARCH_MENU_SELECT_ALL]);
+    lclick(&mut h1, item(SEARCH_MENU_SELECT_ALL).center());
+    assert_eq!(h1.state().last_search_cursor, Some((0, 5)));
+    rclick(&mut h1, cp);
+    h1.event(egui::Event::PointerMoved(item(SEARCH_MENU_DELETE).center())); h1.step(); h1.step();
+    assert_eq!(h1.state().search_ctx_menu.as_ref().and_then(|m| m.active), Some(SEARCH_MENU_DELETE), "hover Delete");
+    let img3 = h1.render().expect("wgpu render search menu hover Delete");
+    assert!(count(&img3, item(SEARCH_MENU_DELETE), pill) > 3000 && count(&img3, item(SEARCH_MENU_DELETE), ink_sel) >= 8, "Delete hover pill + blue text (Delete has no mnemonic underline and no shortcut; exact-colour blue pixels are sparser than for items with a right-aligned shortcut): pill {} px, blue ink {} px, active {:?}", count(&img3, item(SEARCH_MENU_DELETE), pill), count(&img3, item(SEARCH_MENU_DELETE), ink_sel), h1.state().search_ctx_menu.as_ref().and_then(|m| m.active));
+    img3.save(out_dir().join("log_search_ctx_menu_selection_hover_delete.png")).expect("save png");
+    lclick(&mut h1, item(SEARCH_MENU_DELETE).center());
+    assert!(h1.state().search_ctx_menu.is_none());
+    assert_eq!(h1.state().state.log_search, "", "Delete removes the selected text without touching the clipboard");
+    assert_eq!(h1.state().last_search_cursor, Some((0, 0)));
+    assert_eq!(copied(&h1).len(), 0, "Delete copies nothing");
+    // (10) Undo via the menu restores "hello"; Redo brings the empty text back
+    rclick(&mut h1, cp);
+    assert_eq!(enabled_now(&h1, field_id, ""), vec![SEARCH_MENU_UNDO, SEARCH_MENU_PASTE], "empty text: only Undo and Paste enabled");
+    lclick(&mut h1, item(SEARCH_MENU_UNDO).center());
+    assert!(h1.state().search_ctx_menu.is_none());
+    assert_eq!(h1.state().state.log_search, "hello", "Undo restores the text before the Delete");
+    assert_eq!(h1.state().last_search_cursor, Some((5, 5)));
+    rclick(&mut h1, cp);
+    assert_eq!(enabled_now(&h1, field_id, "hello"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_REDO, SEARCH_MENU_PASTE, SEARCH_MENU_SELECT_ALL], "after Undo: Redo enabled; deeper history (typed, pasted, cut steps) keeps Undo available too");
+    h1.event(egui::Event::PointerMoved(item(SEARCH_MENU_REDO).center())); h1.step(); h1.step();
+    assert_eq!(h1.state().search_ctx_menu.as_ref().and_then(|m| m.active), Some(SEARCH_MENU_REDO), "hover enabled Redo");
+    let img4 = h1.render().expect("wgpu render search menu hover Redo");
+    assert!(count(&img4, item(SEARCH_MENU_REDO), pill) > 3000 && count(&img4, item(SEARCH_MENU_REDO), ink_sel) > 20, "Redo hover pill + blue text ({} / {} px)", count(&img4, item(SEARCH_MENU_REDO), pill), count(&img4, item(SEARCH_MENU_REDO), ink_sel));
+    img4.save(out_dir().join("log_search_ctx_menu_hover_redo.png")).expect("save png");
+    lclick(&mut h1, item(SEARCH_MENU_REDO).center());
+    assert!(h1.state().search_ctx_menu.is_none(), "Redo closes the menu");
+    assert_eq!(h1.state().state.log_search, "", "Redo re-applies the Delete");
+    assert_eq!(h1.state().last_search_cursor, Some((0, 0)));
+    // (11) clipboard without text: Paste disabled (greyed), a click on it does nothing, the menu stays open
+    h1.state_mut().clipboard_override = Some(String::new());
+    rclick(&mut h1, cp);
+    assert!(!h1.state().clipboard_has_text, "empty clipboard mirror after the menu opened");
+    assert_eq!(enabled_now(&h1, field_id, ""), vec![SEARCH_MENU_UNDO], "empty text + empty clipboard: only Undo enabled");
+    let (mr2, items2) = h1.state().last_search_menu.clone().expect("menu geometry");
+    let _ = mr2;
+    let paste_r = items2.iter().find(|(i, _)| *i == SEARCH_MENU_PASTE).map(|(_, r)| *r).unwrap();
+    let img5 = h1.render().expect("wgpu render search menu paste disabled");
+    assert!(count(&img5, paste_r, ink_dis) > 20, "Paste greyed out when the clipboard is empty ({} px)", count(&img5, paste_r, ink_dis));
+    assert_eq!(count(&img5, paste_r, ink), 0, "no enabled ink in the disabled Paste");
+    img5.save(out_dir().join("log_search_ctx_menu_paste_disabled.png")).expect("save png");
+    h1.event(egui::Event::PointerMoved(paste_r.center())); h1.step(); h1.step();
+    assert_eq!(h1.state().search_ctx_menu.as_ref().and_then(|m| m.active), None, "disabled Paste does not highlight on hover");
+    lclick(&mut h1, paste_r.center());
+    assert!(h1.state().search_ctx_menu.is_some(), "clicking the disabled Paste leaves the menu open");
+    assert_eq!(h1.state().state.log_search, "", "nothing pasted");
+    // clicking the separator block keeps the menu open too
+    lclick(&mut h1, egui::pos2(paste_r2_left(&items2), paste_r2_sep_y(&items2, mr_top_of(&mr2, &items2))));
+    assert!(h1.state().search_ctx_menu.is_some(), "clicking the separator keeps the search menu open");
+    // Esc closes and returns focus to the field without changing the text
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().search_ctx_menu.is_none(), "Esc closes the search menu");
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "Esc returns focus to the field");
+    assert_eq!(h1.state().state.log_search, "");
+    // (12) a primary click outside an open menu closes it and is swallowed: the header Trash icon neither clears
+    // logs nor does the click reach a filter chip
+    let logs = h1.state().last_layout.logs;
+    let trash_pt = egui::pos2(logs.right() - 40.0 + 8.0, logs.top() + 24.0);
+    let n_logs = h1.state().state.logs.len();
+    let filter_before = h1.state().state.log_filter;
+    h1.state_mut().clipboard_override = Some("XYZ".into());
+    rclick(&mut h1, cp);
+    assert!(h1.state().search_ctx_menu.is_some());
+    lclick(&mut h1, trash_pt);
+    assert!(h1.state().search_ctx_menu.is_none(), "clicking outside closes the search menu");
+    assert_eq!(h1.state().state.logs.len(), n_logs, "the Trash icon was not activated by the closing click (logs kept)");
+    assert_eq!(h1.state().state.log_filter, filter_before, "the filter is unchanged");
+    // (13) a secondary click outside an open menu closes it (no message menu is opened at the same time)
+    rclick(&mut h1, cp);
+    assert!(h1.state().search_ctx_menu.is_some());
+    rclick(&mut h1, egui::pos2(logs.left() + 40.0, logs.top() + 24.0)); // header title area
+    assert!(h1.state().search_ctx_menu.is_none(), "secondary click outside closes the search menu");
+    assert!(h1.state().log_ctx_menu.is_none(), "and does not open another menu");
+    // (14) placement helper: 1400×1000 window, request (1350, 950) → flips left and up: (1190, 724)
+    let win = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1400.0, 1000.0));
+    let far = search_ctx_menu_rect(egui::pos2(1350.0, 950.0), win);
+    assert_eq!((far.left(), far.top(), far.width(), far.height()), (1190.0, 724.0, 160.0, 226.0));
+    let tiny = search_ctx_menu_rect(egui::pos2(100.0, 100.0), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(120.0, 60.0)));
+    assert_eq!((tiny.left(), tiny.top()), (4.0, 4.0));
+    let _ = (border, white, search_ctx_menu_item_rects(far));
+}
+fn paste_r2_left(items: &[(usize, egui::Rect)]) -> f32 { items.iter().min_by(|a, b| a.1.top().partial_cmp(&b.1.top()).unwrap()).map(|(_, r)| r.left() + 60.0).unwrap_or(0.0) }
+fn mr_top_of(mr: &egui::Rect, _items: &[(usize, egui::Rect)]) -> f32 { mr.top() }
+fn paste_r2_sep_y(_items: &[(usize, egui::Rect)], mr_top: f32) -> f32 { mr_top + 66.0 }

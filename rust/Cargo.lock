@@ -160,6 +160,7 @@ name = "alicat-app"
 version = "0.4.0"
 dependencies = [
  "alicat-core",
+ "arboard",
  "chrono",
  "clap",
  "eframe",
