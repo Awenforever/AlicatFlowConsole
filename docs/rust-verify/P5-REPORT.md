@@ -3704,3 +3704,50 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 7. **串口保存日志三态**：未改链分支由原样 rows 覆盖；只改 `protocol`/`timeout_ms`/`retries` 等不在 `_link_config_changed` 元组里的字段在 Python 也算未改链 → 同一日志，Rust `link_config_changed` 同样只看元组字段，一致。
 8. 其它既有差异沿用第九十三–九十八段（诊断对话框结构性缺口；设置对话框串口表 Rust 可编辑 vs Python 只读表；Rust 数值栏无千分位/后缀 " mm" 等；其它日志候选未逐条对齐）。仅离屏 wgpu/kittest 与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
 
+
+---
+
+## P5c（第一百段）：工作簿加载日志对齐 Python `_apply_workbook`（实验计时清零行、数据警告前 20 条、工况错误/回退与异常单元格计数 WARN）
+
+### 背景与基准（Python `main_window.py` `_apply_workbook` 约 3121–3186）
+
+- `changed = self.experiment_stats.open(data.path, workbook_key)`；`if changed and self.experiment_stats.applied_count == 0: _append_log("INFO", "实验计时已随工作簿切换清零。")`——在加载摘要**之前**记录（实验计时跟工作簿走，不随来源列映射改动作废）。
+- 重建表/卡片后记 `INFO f"已加载 {len(self.conditions)} 条工况，{len(data.sheets)} 个 sheet。"`（工况数为按可见列过滤后的 `self.conditions`）。
+- `for warning in data.warnings[:20]: _append_log("WARN", warning)`（最多前 20 条解析警告）。
+- `bad = sum(1 for c in self.conditions if c.errors)` → 非零记 `WARN "有 {bad} 条工况存在列/量程错误，应用前会被拦截。"`
+- `warned = sum(1 for c in self.conditions if c.warnings)` → 非零记 `WARN "有 {warned} 条工况使用了空值/精度回退，应用时会记录警告。"`
+- `abnormal = sum(1 for cond in self.conditions for letter in (cond.source_values or {}) if self._cell_anomalies(cond, letter))` → 非零记 `WARN "有 {abnormal} 个已关联单元格异常（淡红色）；双击可编辑。"`
+- **Rust 改动前**：`UiState::apply_workbook_data` 里 `stats.open(path, &signature)` 返回值被丢弃（不记实验计时清零行）；只记 `INFO "已加载 {n} 条工况，{sheets} 个 sheet。"`；**不记 `data.warnings`，也不记 bad/warned/abnormal 三条计数警告**。`cell_anomalies` 已在前段移植（返回该单元格异常消息列表，空 = 正常）。
+
+### 改动（`rust/crates/alicat-app/src/ui/state.rs`）
+
+- `apply_workbook_data`：
+  - `let stats_changed = stats.open(path, &signature);` 接着 `let timing_reset = stats_changed && stats.applied_count() == 0;`（在 `stats` 被移入 `self.stats` 前求值）；
+  - 在 `self.workbook = Some(data)`、`selected_condition`、`last_apply = None` 之后：`if timing_reset { self.push_log("INFO", "实验计时已随工作簿切换清零。".into()); }` 然后才记 `已加载 {n} 条工况，{sheets} 个 sheet。`（顺序同 Python：清零行 → 加载摘要 → 警告）；
+  - 随后在一个不可变借用块内从 `self.workbook` 统计数据：`bad = conditions.iter().filter(|c| !c.errors.is_empty()).count()`、`warned = conditions.iter().filter(|c| !c.warnings.is_empty()).count()`、`abnormal = conditions.iter().map(|cond| cond.source_values.keys().filter(|letter| !self.cell_anomalies(cond, letter).is_empty()).count()).sum()`，并克隆 `warnings`；
+  - 依次：`for warning in warnings.iter().take(20) { self.push_log("WARN", warning.clone()); }`；`if bad > 0` → 记 `有 {bad} 条工况存在列/量程错误，应用前会被拦截。`；`if warned > 0` → 记 `有 {warned} 条工况使用了空值/精度回退，应用时会记录警告。`；`if abnormal > 0` → 记 `有 {abnormal} 个已关联单元格异常（淡红色）；双击可编辑。`（全部 `WARN`）。
+  - `apply_sheet_columns`（显示列切换重过滤）不改动（Python `_apply_sheet_columns` 同样不输出这些加载警告）。
+
+### 验证
+
+- 新测 `snapshot_tests::workbook_load_logs_timing_reset_warnings_and_abnormal_cell_counts_like_python`（临时目录承载 `stats_path`/`config_path_override`/`set_session_base`，结尾清理；不碰真实用户数据）：
+  1. **真实工作簿首次加载**：`UiState::new(plain_config(), …)` + `load_workbook(dist/data/实验工况表.xlsx)`：日志出现 `INFO 实验计时已随工作簿切换清零。`，其下标 < `已加载 …` 摘要；该工作簿无 WARN（既有 `demo_state_flow_and_workbook` 的 `log_count(Warn)==0` 断言仍通过）。
+  2. **合成第二工作簿**（在全新的 `UiState` + 全新 `stats2.json` 上，避免 3 s 同文去重吞掉清零行）：取真实 `workbook_full` 截成 3 条真实工况，选 `config.example.json` 中一条非空 `mapping.column` 的字母 `letter`，给工况 0/2 `errors` 各加一条、工况 1/2 `warnings` 各加一条，并给工况 0/2 的 `source_values[letter]` 写入 `oops`（非数字 → `cell_anomalies` 非空）；另设 `data.warnings = 22 条「解析警告 i」、`data.sheets` 改为 2 个；按 `normalize_sheet_columns(&data, None)` 生成的可见列调用 `apply_workbook_data(…, "…/合成.xlsx", …, false)`：
+     - 日志顺序：`实验计时已随工作簿切换清零。`（INFO）→ `已加载 3 条工况，2 个 sheet。`（INFO）→ 首条 `解析警告 0`（WARN）→ … → `解析警告 19` → bad → warned → abnormal（断言各下标严格递增）；
+     - 22 条解析警告中恰前 20 条（0..19）以 `WARN` 记录，`解析警告 20`/`21` 不出现；
+     - `WARN 有 2 条工况存在列/量程错误，应用前会被拦截。`、`WARN 有 2 条工况使用了空值/精度回退，应用时会记录警告。`；
+     - `WARN 有 {expected_abnormal} 个已关联单元格异常（淡红色）；双击可编辑。`，其中 `expected_abnormal` 由测试在调用前用 `state.cell_anomalies` 对 3 条工况全部 `source_values` 字母累加求得（≥2，含刚写入的两个 `oops` 及采样真实行里本就存在的异常）。
+  3. **同一工作簿再次加载**：等出 3 s 去重窗口（`sleep(3150ms)`）、清空 `logs` 后再 `apply_workbook_data` 同一路径/签名：**不出现**「实验计时已随工作簿切换清零。」（`ExperimentStats::open` 判定未变更），但 `已加载 3 条工况，2 个 sheet。`仍记录。
+- 运行：新测单跑 **1 passed**（3.70 s）；全量 `cargo test --workspace --offline` → rc=0、**326 passed**（app bin 128 = 127 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 422.09 s）。
+- **docs 快照同步**：`docs/rust-verify/ui` 126 张既有快照重写（离屏 wgpu 字节每次运行非完全确定；含日志面板且加载过工作簿的界面可见新增的计时清零/摘要/警告行）；无新增/删除正式快照。
+
+### 已知差异与限制（P5c 第一百段）
+
+1. **`data.warnings` 内容取决于核心解析器**：Rust 日志只透传 `WorkbookData.warnings`（与 Python 同名列表）；若两边 Excel 解析器对同一文件产生的警告文本/条数不同，日志随之不同（本段未逐文件对比两套解析器的 warnings 文案；真实 `实验工况表.xlsx` 在 Rust 无 WARN，Python 侧未重新探针该文件是否也无警告）。
+2. **实验计时清零条件**：Python `if changed and applied_count == 0`；Rust `ExperimentStats::open` 在 `changed` 时清空 `applied_ids`（`applied_count()==0`），因此条件等价于 `changed`；若 Python `open` 在 `changed` 时保留 `applied_count` 的某些分支（如仅路径变、签名同？）行为可能不同——按 Rust 现有 stats 实现与测试场景（新 key → 清零行；同 key → 无清零行）验证，未穷举全部 Python stats 分支。
+3. **去重**：`push_log` 与 Python `_append_log` 一样对 3 s 内完全相同的（级别、文本）去重；同一文件 3 s 内重复加载不会重复出现清零行/摘要（符合 Python）。测试通过「全新 stats 文件的新 state」与「等出 3 s 窗口」避免去重干扰断言。
+4. **异常计数口径**：`abnormal` 为条件 × `source_values` 中每个字母调用 `cell_anomalies` 非空的次数（Python `_cell_anomalies(cond, letter)` 同理）；Rust `cell_anomalies` 的消息格式（如 `目标 … 超出 …`）属前段移植，计数只看是否非空，格式化差异不影响计数；但若两套 `parse_number` 对边界字符串（空串/科学计数法/全角）判定不同，计数可能不同（沿用既有解析器差异）。
+5. **`apply_sheet_columns`（显示列重过滤）** 不重打这些加载日志（按 Python `_apply_sheet_columns` 无相应日志；未逐行探针其是否另有日志）。
+6. **其它日志候选仍未对齐**（如「配置已变更：守护进程已按新配置重启。」「自动连接失败；工作线程会按退避时间继续重试…」「自动识别设定精度为 N 位小数。」「只读安全模式：未执行零点校验。」「正在按新配置自动重连。」以及设备单位切换、内存诊断等系列）；诊断对话框结构性缺口、设置串口表可编辑差异、数值栏格式等既有差异沿用第九十三–九十九段。
+7. 仅离屏 wgpu/kittest 与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
+

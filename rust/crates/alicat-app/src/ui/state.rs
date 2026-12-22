@@ -615,7 +615,10 @@ impl UiState {
         let first = !data.conditions.is_empty();
         let signature = data.stats.get("signature").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let mut stats = ExperimentStats::with_path(self.stats_path.clone());
-        stats.open(path, &signature);
+        let stats_changed = stats.open(path, &signature);
+        // main_window._apply_workbook: changed = experiment_stats.open(...); the clock-reset line is logged later when
+        // changed and no condition has been applied yet (the clock is tied to the workbook, not to source mappings).
+        let timing_reset = stats_changed && stats.applied_count() == 0;
         self.stats = Some(stats);
         let loaded_path = if data.path.is_empty() { path.to_string() } else { data.path.clone() };
         self.workbook_path = loaded_path.clone();
@@ -636,7 +639,21 @@ impl UiState {
         self.selected_condition = if first { Some(0) } else { None };
         // Python _apply_workbook: applied_index = None, applied_history.clear()
         self.last_apply = None;
+        // main_window._apply_workbook: the clock reset line precedes the load summary; then up to 20 workbook
+        // warnings and the three condition/cell summary warnings (same wording / counts as Python)
+        if timing_reset { self.push_log("INFO", "实验计时已随工作簿切换清零。".into()); }
         self.push_log("INFO", format!("已加载 {n} 条工况，{sheets} 个 sheet。"));
+        let (warnings, bad, warned, abnormal) = {
+            let wb = self.workbook.as_ref().unwrap();
+            let bad = wb.conditions.iter().filter(|c| !c.errors.is_empty()).count();
+            let warned = wb.conditions.iter().filter(|c| !c.warnings.is_empty()).count();
+            let abnormal: usize = wb.conditions.iter().map(|cond| cond.source_values.keys().filter(|letter| !self.cell_anomalies(cond, letter).is_empty()).count()).sum();
+            (wb.warnings.clone(), bad, warned, abnormal)
+        };
+        for warning in warnings.iter().take(20) { self.push_log("WARN", warning.clone()); }
+        if bad > 0 { self.push_log("WARN", format!("有 {bad} 条工况存在列/量程错误，应用前会被拦截。")); }
+        if warned > 0 { self.push_log("WARN", format!("有 {warned} 条工况使用了空值/精度回退，应用时会记录警告。")); }
+        if abnormal > 0 { self.push_log("WARN", format!("有 {abnormal} 个已关联单元格异常（淡红色）；双击可编辑。")); }
         self.action_note = format!("已加载 {n} 条工况");
         true
     }

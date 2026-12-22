@@ -9921,3 +9921,82 @@ fn settings_save_logs_and_auto_reconnect_like_python_open_device_and_settings() 
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn workbook_load_logs_timing_reset_warnings_and_abnormal_cell_counts_like_python() {
+    // main_window._apply_workbook: changed = experiment_stats.open(path, workbook_key); if changed and
+    // applied_count == 0 → INFO 实验计时已随工作簿切换清零。 (logged before the summary); then INFO
+    // 已加载 {n} 条工况，{sheets} 个 sheet。; then every data.warnings[:20] as WARN; then WARN
+    // 有 {bad} 条工况存在列/量程错误，应用前会被拦截。 (conditions with errors); WARN
+    // 有 {warned} 条工况使用了空值/精度回退，应用时会记录警告。 (conditions with warnings); WARN
+    // 有 {abnormal} 个已关联单元格异常（淡红色）；双击可编辑。 (sum over conditions × source_values keys of
+    // _cell_anomalies(cond, letter) being non-empty). Rust previously logged only 已加载 …。
+    let dir = std::env::temp_dir().join(format!("alicat-wblogs-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::new(plain_config(), "config.example.json".into(), false, false);
+    state.set_session_base(dir.clone());
+    state.stats_path = dir.join("stats.json");
+    state.config_path_override = Some(dir.join("cfg.json"));
+    // (1) real workbook, fresh stats file: the clock-reset line precedes the load summary
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    let texts: Vec<String> = state.logs.iter().map(|e| e.text.clone()).collect();
+    let i_timing = texts.iter().position(|t| t == "实验计时已随工作簿切换清零。").unwrap_or_else(|| panic!("first load logs the clock reset: {texts:?}"));
+    let i_loaded = texts.iter().position(|t| t.starts_with("已加载 ")).expect("load summary");
+    assert!(i_timing < i_loaded, "clock reset line ({i_timing}) before 已加载 ({i_loaded})");
+    assert_eq!(state.logs[i_timing].level, "INFO");
+    // (2) fresh state/stats file + a synthetic second workbook built from three real conditions: parser warnings,
+    // bad rows, fallback rows and abnormal cells (the fresh stats file guarantees the clock-reset line is not
+    // swallowed by the 3 s identical-log dedup)
+    let mut data = state.workbook_full.clone().expect("full workbook kept");
+    data.conditions.truncate(3);
+    let letter = state.cfg.excel.mappings.iter().find(|m| !m.column.trim().is_empty()).expect("config.example.json maps a column").column.trim().to_uppercase();
+    data.conditions[0].errors.push("列/量程错误 A".into());
+    data.conditions[2].errors.push("列/量程错误 B".into());
+    data.conditions[1].warnings.push("回退 B".into());
+    data.conditions[2].warnings.push("回退 C".into());
+    for i in [0usize, 2] { data.conditions[i].source_values.insert(letter.clone(), serde_json::json!("oops")); }
+    let expected_abnormal: usize = data.conditions.iter().map(|c| c.source_values.keys().filter(|l| !state.cell_anomalies(c, l).is_empty()).count()).sum();
+    assert!(expected_abnormal >= 2, "the two oops cells are abnormal (plus any real anomalies in the sampled rows): {expected_abnormal}");
+    data.warnings = (0..22).map(|i| format!("解析警告 {i}")).collect();
+    data.sheets = vec![data.sheets[0].clone(), "额外 sheet".into()];
+    let selections = alicat_core::sheet_columns::normalize_sheet_columns(&data, None);
+    let path2 = format!("{}/合成.xlsx", dir.display());
+    let mut st2 = UiState::new(plain_config(), "config.example.json".into(), false, false);
+    st2.set_session_base(dir.clone());
+    st2.stats_path = dir.join("stats2.json");
+    st2.config_path_override = Some(dir.join("cfg2.json"));
+    assert!(st2.apply_workbook_data(data, &path2, &selections, false));
+    let logs = &st2.logs;
+    let find = |pred: &dyn Fn(&str) -> bool| -> Option<usize> { logs.iter().position(|e| pred(&e.text)) };
+    let i_timing2 = find(&|t| t == "实验计时已随工作簿切换清零。").unwrap_or_else(|| panic!("new workbook key logs the clock reset: {:?}", logs.iter().map(|e| (e.level.clone(), e.text.clone())).collect::<Vec<_>>()));
+    let i_loaded2 = find(&|t| t == "已加载 3 条工况，2 个 sheet。").expect("summary counts filtered conditions and sheets");
+    assert!(i_timing2 < i_loaded2);
+    assert_eq!(logs[i_timing2].level, "INFO");
+    assert_eq!(logs[i_loaded2].level, "INFO");
+    let i_first_warning = find(&|t| t == "解析警告 0").expect("first parser warning");
+    assert_eq!(logs[i_first_warning].level, "WARN");
+    for i in 0..20 { assert!(logs.iter().any(|e| e.level == "WARN" && e.text == format!("解析警告 {i}")), "workbook warning {i} logged as WARN"); }
+    assert!(!logs.iter().any(|e| e.text == "解析警告 20" || e.text == "解析警告 21"), "only the first 20 workbook warnings are logged");
+    let i_parser19 = find(&|t| t == "解析警告 19").unwrap();
+    let i_bad = find(&|t| t == "有 2 条工况存在列/量程错误，应用前会被拦截。").expect("bad-conditions warning");
+    let i_warned = find(&|t| t == "有 2 条工况使用了空值/精度回退，应用时会记录警告。").expect("fallback-conditions warning");
+    let ab_text = format!("有 {expected_abnormal} 个已关联单元格异常（淡红色）；双击可编辑。");
+    let i_ab = find(&|t| t == ab_text.as_str()).unwrap_or_else(|| panic!("abnormal-cells warning {ab_text:?}: {:?}", logs.iter().map(|e| (e.level.clone(), e.text.clone())).collect::<Vec<_>>()));
+    assert_eq!(logs[i_bad].level, "WARN");
+    assert_eq!(logs[i_warned].level, "WARN");
+    assert_eq!(logs[i_ab].level, "WARN");
+    assert!(i_loaded2 < i_first_warning && i_first_warning < i_parser19 && i_parser19 < i_bad && i_bad < i_warned && i_warned < i_ab,
+        "order: timing → 已加载 → 20 parser warnings → bad → warned → abnormal (indices {i_timing2},{i_loaded2},{i_first_warning},{i_parser19},{i_bad},{i_warned},{i_ab})");
+    // (3) loading the same workbook key again leaves the experiment clock alone → no clock-reset line. Wait out the
+    // 3 s identical-log dedup window first so an erroneously emitted line could not be hidden.
+    let data2 = st2.workbook_full.clone().expect("workbook_full");
+    let selections2 = alicat_core::sheet_columns::normalize_sheet_columns(&data2, None);
+    std::thread::sleep(std::time::Duration::from_millis(3150));
+    st2.logs.clear();
+    assert!(st2.apply_workbook_data(data2, &path2, &selections2, false));
+    assert!(!st2.logs.iter().any(|e| e.text == "实验计时已随工作簿切换清零。"), "same workbook → stats unchanged → no clock-reset line: {:?}", st2.logs.iter().map(|e| e.text.clone()).collect::<Vec<_>>());
+    assert!(st2.logs.iter().any(|e| e.text == "已加载 3 条工况，2 个 sheet。"), "the load summary is still logged");
+    let _ = std::fs::remove_dir_all(&dir);
+}
