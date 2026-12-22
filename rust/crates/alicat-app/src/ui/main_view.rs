@@ -765,6 +765,11 @@ pub struct MainView {
     pub log_sel_dragging: bool,
     /// Word-granular drag: the selection was started by a double-click (Qt word mode).
     pub log_sel_word: bool,
+    /// Click counting of the last primary press inside a log message for the Qt triple-click block selection
+    /// (press-time counter: 1 → 2 → 3 → 1 again; limits = egui InputOptions defaults 0.3 s / 6 px).
+    pub log_click_time: f64,
+    pub log_click_pos: Option<egui::Pos2>,
+    pub log_click_count: u32,
     /// Selection bands painted on the last frame (tests).
     pub last_log_sel_rects: Vec<Rect>,
     /// Last text copied out of a message selection by Ctrl+C (test hook; the selection copy is silent).
@@ -1180,7 +1185,7 @@ pub fn cell_editor_rect(col_left: f32, col_w: f32, row_top: f32, row_h: f32) -> 
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -3956,20 +3961,40 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                         let entry = entries[vis];
                         let n_chars = displays[vis].chars().count();
                         let ci = ci.min(n_chars);
-                        // Qt word mode: pressing inside the word selected by a double-click and dragging extends
-                        // that selection word by word (the anchor stays at the word's start)
-                        let word_drag = self.log_sel_word && self.log_sel.as_ref().map(|s| s.same_row(entry) && { let (a, b) = s.range(); a < b && ci >= a && ci < b }).unwrap_or(false);
-                        if word_drag {
-                            self.log_sel_dragging = true;
-                        } else {
-                            self.log_sel = Some(LogSelection { time: entry.time.clone(), level: entry.level.clone(), text: entry.text.clone(), anchor: ci, focus: ci });
-                            self.log_sel_dragging = true;
+                        // Qt QWidgetTextControl triple-click (probed on a QLabel TextSelectableByMouse with a wrapped
+                        // message): the third press within the double-click interval selects the whole message block
+                        // immediately, a drag while holding does not change it, and a fourth rapid click starts over
+                        // as a single click (caret, selection cleared). Press-time counting like Qt's tripleClickTimer:
+                        // the limits are egui's click-counter defaults (InputOptions max_double_click_delay 0.3 s,
+                        // max_click_dist 6 px); after a triple the next click resets the count to 1.
+                        let now = ui.ctx().input(|i| i.time);
+                        let within = self.log_click_pos.map(|p| (now - self.log_click_time) < 0.3 && p.distance_sq(pos) < 36.0).unwrap_or(false);
+                        let count = if within && self.log_click_count < 3 { self.log_click_count + 1 } else { 1 };
+                        self.log_click_time = now;
+                        self.log_click_pos = Some(pos);
+                        self.log_click_count = count;
+                        if count == 3 {
+                            // triple-click: select the whole message (the single text block of the QLabel), no drag after
+                            self.log_sel = Some(LogSelection { time: entry.time.clone(), level: entry.level.clone(), text: entry.text.clone(), anchor: 0, focus: n_chars });
+                            self.log_sel_dragging = false;
                             self.log_sel_word = false;
-                            // QLabel TextSelectableByMouse has ClickFocus: the rows take keyboard focus so Ctrl+C reaches the selection
                             ui.memory_mut(|m| m.request_focus(rows_id));
+                        } else {
+                            // Qt word mode: pressing inside the word selected by a double-click and dragging extends
+                            // that selection word by word (the anchor stays at the word's start)
+                            let word_drag = self.log_sel_word && self.log_sel.as_ref().map(|s| s.same_row(entry) && { let (a, b) = s.range(); a < b && ci >= a && ci < b }).unwrap_or(false);
+                            if word_drag {
+                                self.log_sel_dragging = true;
+                            } else {
+                                self.log_sel = Some(LogSelection { time: entry.time.clone(), level: entry.level.clone(), text: entry.text.clone(), anchor: ci, focus: ci });
+                                self.log_sel_dragging = true;
+                                self.log_sel_word = false;
+                                // QLabel TextSelectableByMouse has ClickFocus: the rows take keyboard focus so Ctrl+C reaches the selection
+                                ui.memory_mut(|m| m.request_focus(rows_id));
+                            }
                         }
                     }
-                    None => { self.log_sel = None; self.log_sel_dragging = false; self.log_sel_word = false; }
+                    None => { self.log_sel = None; self.log_sel_dragging = false; self.log_sel_word = false; self.log_click_count = 0; self.log_click_pos = None; }
                 }
             }
         } else if primary_down && !search_click_blocked {

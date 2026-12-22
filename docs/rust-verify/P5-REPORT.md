@@ -3482,3 +3482,54 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. **设置对话框串口表**：探针确认 Python `SettingsDialog` 的 `port_table` 为 `NoEditTriggers` 只读表、右键无菜单（`editItem` 程序直调除外）；Rust 该对话框「串口 / 波特率」仍为可编辑 `text_input` 且无右键菜单——**既有功能差异，不在本段改动**（若要完全对齐需把这两列改为只读展示 + 依赖「添加/删除/用作选中串口的 COM」按钮，会改变既有可编辑能力，留待拍板）。
 7. **未覆盖**：诊断对话框只读 `QPlainTextEdit` 面板（Rust 为 painter 自绘、无文本选择模型）的右键菜单（Qt 为 `QPlainTextEdit` 标准只读菜单：Copy/Select All 等，160×226 或带额外项）与可选择性；Excel 导入对话框的 `path_edit/name_edit`（Rust 用原生文件对话框，不绘制）；设备对话框在 Qt 里为下拉框/微调框的其它行（`QComboBox/QDoubleSpinBox`，内部 `qt_spinbox_lineedit`）的右键行为未探针未对齐；三击选段；其余自绘控件悬停/聚焦态。
 8. 仅离屏 wgpu + kittest（900×640 dialog_only）与 PySide6 offscreen；真实桌面、真实鼠标/屏幕像素与仪表未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+
+---
+
+## P5c（第九十六段）：日志消息三击选整段（`QLabel#logMessage` `TextSelectableByMouse` 的段落块选择）——按下即选整条消息、按住拖动不改变选择、第四次快速点击退回插入光标
+
+### 背景与基准（PySide6 offscreen 实测真实 `QLabel` 行为）
+
+- 日志消息在 Python `log_panel.py` 是 `message = QLabel(""); message.setObjectName("logMessage"); message.setWordWrap(True); message.setAlignment(Qt.AlignTop | Qt.AlignLeft); message.setTextInteractionFlags(Qt.TextSelectableByMouse)`（一个消息 = 一个 `QLabel` = 一个文本块；搜索高亮时文本是富文本 `<span>`，但块结构仍是单个段落）。Rust 既有选择模型只做了拖选（字符/granular）与双击选词（`log_sel_word` 词模式拖选），没有三击。
+- 探针 1（独立 `QLabel` 498 宽，对象名 `logMessage`、自动换行、`TextSelectableByMouse`、Inter 13 px、加载应用的 `GLASS_STYLE + TOOLTIP_QSS`）：直接发 `QMouseEvent`：单击 → `selectedText() ''`；双击（`MouseButtonPress` + `MouseButtonDblClick` + release）→ `'已连接到设备'`；再第三次 `MouseButtonPress`（不 release）→ `'已连接到设备 A：COM3 @ 19200 (ASCII)'`（整条消息）。另一标签用 `QTest.mouseClick` + `QTest.mouseDClick` + `QTest.mouseClick` 同样得到整条消息。
+- 探针 2（自动换行的 `QLabel` 338×48，113 字符英文消息）：三击第三按下后 `selectedText` 长度 113（整段，跨两视觉行）；按住继续把指针拖到 x=80→160：仍 113；松开：仍 113；**第四次快速点击（press+release）→ `selectedText() ''`**（清空成插入光标，不选中）。
+- 探针 3（`DeviceConfigDialog` 其余控件右键，因本轮调研顺手确认）：
+  - 5 个 `QDoubleSpinBox`（满量程 `'500.000'`、最大设定 `'500.000'`、管径 `'0.00 mm'`、来源 scale `'1.000000'`、offset `'0.000000'`）：右键（发 `QContextMenuEvent` 给 spinbox 或其内部 `lineEdit` 都一样）弹出 `QMenu` **160×291**，13 项：`[Undo(灰), Redo(灰), sep, Cut(灰), Copy(灰), Paste(灰), Delete(灰), sep, Select All(可), sep, Step up(可), Step down(可), sep]`（即 `QAbstractSpinBox` 上下文菜单带 `Step up/Step down`；内部 `lineEdit` `contextMenuPolicy == NoContextMenu`，由 spinbox 统一处理）。
+  - 6 个 `FlatCombo`（`QComboBox` 不可编辑）：`DefaultContextMenu` 但右键后 300 ms 内可见 `QMenu` 数 **0**（无菜单）。
+  - 结论：Qt 里真正的 `QLineEdit` 家族菜单除已做 9 项/只读 77 px 外还有 spinbox 的 291 px 变体（含步进项，需每个数值框的 `singleStep`/范围语义）——见限制；组合框无菜单。
+- Rust 改动前：日志消息按下 → 只设锚点/焦点（字符或词模式拖选）；egui 0.38.1 的 `PointerState` 有 `button_double_clicked` 与 `button_triple_clicked`（后者在 release 帧报告，`click_count` 连续快速点击始终封顶为 3：第四次快速点击也会报 triple）——若只在 release 用 `triple_clicked` 无法做到 Qt 的「第三下按下即整段、第四下点击退回单光标」。Rust `LogSelection { time, level, text, anchor, focus }` 以 `displays[vis]`（`log_display_message` 之后的显示文本）字符下标计；整段 = `(0, chars().count())`，与右键菜单「全选」动作相同。
+
+### 改动（`rust/crates/alicat-app/src/ui/main_view.rs`）
+
+- `MainView` 新增字段（`log_sel_word` 之后）：
+  - `pub log_click_time: f64`、`pub log_click_pos: Option<egui::Pos2>`、`pub log_click_count: u32`（注释：Qt 三击块选择的按下时计数；上限取 egui `InputOptions` 默认 `max_double_click_delay `= 0.3 s、`max_click_dist `= 6 px；到 3 之后下一次点击重新从 1 计）。
+  - `MainView::new` 初始化 `log_click_time: 0.0, log_click_pos: None, log_click_count: 0`。
+- 日志消息主键按下处理（`primary_pressed && !menu_consumed_press && !search_click_blocked` 分支，命中消息文本 `Some((k, ci))`）：
+  - 先做按下时计数：`let now = ui.ctx().input(|i| i.time); let within = self.log_click_pos.map(|p| (now - self.log_click_time) < 0.3 && p.distance_sq(pos) < 36.0).unwrap_or(false); let count = if within && self.log_click_count < 3 { self.log_click_count + 1 } else { 1 }; self.log_click_time = now; self.log_click_pos = Some(pos); self.log_click_count = count;`
+  - `count == 3`：立即设 `LogSelection { time, level, text, anchor: 0, focus: n_chars }`，`log_sel_dragging = false`（不进入拖动：后续按住移动不改选择，对齐探针 2），`log_sel_word = false`，`request_focus(rows_id)`（`ClickFocus` 语义：Ctrl+C 能到达选择）。
+  - 其它（`count` 1/2/4…）：沿用原逻辑——词模式内按下保持词模式拖选，否则新光标/字符拖选；第二次释放仍由既有 `double_clicked` 选词分支处理（`button_double_clicked` 只在 `click.is_double()` 即 2 连击时为真，三次/四次的 release 不触发它）。
+  - 命中非消息文本（`None`）：清选择外同时 `log_click_count = 0; log_click_pos = None`（点击他处重新计数）。
+- 既有测试 `log_message_text_selection_drag_double_click_ctrl_c_and_copy_feedback_like_python` 一处按新行为修正：双击选词「Polling」后原本**立即**在词内按下开始词模式拖选——按 Qt 语义这第三下会是三击整段；真实操作需等三击计时窗口（>0.4 s）过后再按才能词模式拖选。在该处 `press(&mut h1, probe, true)` 前插入 `pause(&mut h1)`（24 帧 = 0.4 s，与测试内既有 `pause` 一致），其余期望不变。
+
+### 验证
+
+- 新测 `snapshot_tests::log_message_triple_click_selects_whole_message_and_drag_is_ignored_like_python`（离屏 wgpu 1400×1000，`UiState::new(plain_config(), …)` + 3 条日志：INFO 两行「应用成功 · 工况 1 / 耗时  1.25 s」、WARN「CH4 轮询正常 Polling 失败」、ERROR「加载失败：文件被占用」；`log_follow=false, scroll_log=0`；step dt 1/60）：
+  - (1) 在 WARN 行「Polling」（`msg_x + 95`）快速三击：第 1 击后仅光标、第 2 击释放后选词 `"Polling"`、`log_sel_word == true`、`log_click_count == 2`；第 3 次按下后 `log_click_count == 3`，`log_sel.range() == (0, chars1.len())`、`log_selected_text() == 整条 WARN 消息`、`level == "WARN"`、`!log_sel_word && !log_sel_dragging`（按下即整段，不是词模式、不在拖动）。
+  - (2) 仍按住时把指针移到 `msg_x+300` 与 `msg_x−8`（行外）：`range` 不变（整条），选择带仍 1 条、`left == msg_x`、`top == r1.top+5`、右缘覆盖整条消息；`h1.render()`：`#308CC6` 选区像素 > 250、实白像素 > 4 且浅色字像素 > 100（白字蓝底）、选区带内部（shrink 4,1）暗色墨迹像素 **0**、ERROR 行选区蓝像素 0 → 存 `log_text_selection_triple_click.png`（渲染前把指针停到 (5,5)，避免渲染器画出的鼠标箭头覆盖文字）。
+  - (3) 松开保持整条；`Ctrl+C` → `OutputCommand::CopyText == [整条 WARN 显示文本]`、`log_sel_copied == Some(同一文本)`，其余输出不变。
+  - (4) 第 4 次快速点击（同点 `msg_x+95`）：`log_click_count == 1`（计数重置）、`log_sel.range().0 == .1`（退回折叠光标）、`log_selected_text() == None`；释放后仍是折叠光标（egui 该快速 release 仍报 triple，但不再触发选择），对齐探针 2 的 `selectedText ''`。
+  - (5) 在两行消息第 0 行第一行（`msg_x+30`, `r0.top()+5+9.5`）快速三击：`range() == (0, chars0.len())`（含显式换行符）、`log_selected_text() == 完整两行显示文本`；下一帧重绘后 `last_log_sel_rects.len() == 2`（两条 19 px 带，top 分别 `r0.top+5` 与 `+19`、left 均 `msg_x`）；`render()` 两带 `#308CC6` 各 > 60 px → 存 `log_text_selection_triple_click_wrapped.png`；松开保持。
+  - (6) 等 0.4 s 后在原处按下：`log_click_count == 1`、进入普通字符拖选（`log_sel_dragging && !log_sel_word`）、整段选择折叠为光标（非词模式再拖）。
+- 回归：`cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 log_message_` → **3 passed**（新测 + 既有拖选/双击/右键菜单两测；新测单跑 4.41 s）；全量 `cargo test --workspace --offline` → rc=0、**322 passed**（app bin 124 = 123 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 337.73 s）。
+- 目视（2× 最近邻放大）：单行选中图——WARN 行整条「CH4 轮询正常 Polling 失败」蓝底白字、上下行不着色、无鼠标箭头；两行选中图——第 0 行「应用成功 · 工况 1」与第二行「耗时  1.25 s」两段都蓝底白字（换行后两行分别成带）。
+- **docs 快照同步**：`docs/rust-verify/ui` 125 张既有快照重写（离屏 wgpu 字节每次运行非完全确定，同往轮）；新增 `log_text_selection_triple_click.png`、`log_text_selection_triple_click_wrapped.png` 2 张；无删除。
+
+### 已知差异与限制（P5c 第九十六段）
+
+1. **点击计数阈值**：按下时计数器用 0.3 s / 6 px（与 egui `InputOptions` 默认及 `button_double_clicked` 一致，也与既有测试的 `pause` 24 帧配合）；Qt 的 `QApplication.doubleClickInterval()` 默认 400 ms、`startDragDistance` 默认 10 px（Windows 可能随系统设置不同）。>0.3 s 且 <0.4 s 的第三下 Rust 当作新单击、Qt 仍可能算三击；>6 px 且 <10 px 的微小漂移同理。未读取系统设置项。
+2. **第四击之后的序列**：Rust 自己把计数在第 3 次后重置为 1，因此第 4 下是单击（清空成光标，对齐探针）；但第 5 下起 egui 的 `button_triple_clicked`/`button_double_clicked` 基于它自己的 3 连击封顶计数，第 5 下（距第 4 下 <0.3 s）可能不被判为双击词选（Qt 会按第 4、5 下组成新的双击选词）。四击以上连点属边界，未做全序列对齐。
+3. **块选择后的拖动**：整段选中后按住拖动不改变选择（对齐探针 2）；但松开按钮之后再拖不会「续选」（Qt 同样如此：松开后下一按是新的单击/拖选）。从整段带内起拖总是新选择（`log_sel_word == false`）。
+4. **词模式拖选时序**：既有双击后立即按住拖动（不松开第二次按下）仍按原 egui 路径（词模式在 release 帧才置位）；双击后要再次按下并在词内拖选，须等三击窗口过去（已按 Qt 语义调整既有测试的 `pause`）；真实用户的双击-拖词（按住第二下不放）行为未逐毫秒验证。
+5. **Qt 富文本**：搜索高亮时 Qt 的 `QLabel` 文本为 `<span>` 富文本，块选择返回纯文本；Rust 在 `displays[vis]` 纯文本上做 `(0,len)` 整段，与右键「全选」一致；选区绘制继续压制搜索高亮底色（沿用既有测试覆盖），三击+搜索同时出现的新截图未单独存（逻辑同全选）。
+6. **选择带宽度**：整段带从 `msg_x` 到 galley 末行文字右缘（多行时每行各自从 `msg_x` 到该行文字末）；Qt `QLabel` 的行尾选择块可能延伸到可用宽度（尤其空行/换行处），未逐像素对照（肉眼：两行图第二行带止于 `s` 之后，与拖动全选截图一致）。
+7. **spinbox 右键菜单（本轮新发现，未实现）**：Python 设备对话框的 5 个 `QDoubleSpinBox` 右键弹 `QMenu` 160×291，13 项含 `Step up / Step down`；Rust 这些数值栏是 `text_input`（可键入数字、无菜单），要实现需新增 291 px 菜单变体并为每个字段实现 `singleStep/decimals/范围/合法值` 的步进与启停规则——本段未动，登记为后续差距。`QComboBox`（`FlatCombo`）右键无菜单已探针确认，Rust 组合字段行为一致（点击展开/循环，无右键菜单）。
+8. **设置对话框串口表**仍为既有差异（Python `NoEditTriggers` 只读无菜单、Rust 可编辑两栏，第九十五段已记）；诊断只读 `QPlainTextEdit` 面板菜单/选择仍未做；其它既有差异沿用第九十三–九十五段。仅离屏 wgpu + kittest 与 PySide6 offscreen，真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。

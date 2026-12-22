@@ -6853,6 +6853,9 @@ fn log_message_text_selection_drag_double_click_ctrl_c_and_copy_feedback_like_py
     // the right extends the selection word by word to the end of the message ("Polling 失败")
     let far = egui::pos2(msg_x + 320.0, r1.top() + 14.0);
     assert!(h1.state().log_sel_word, "the selection stays in word mode after the double-click");
+    // part 96: pressing inside the word right after the double-click would be a triple click (whole block); Qt's
+    // triple-click timer expires after the double-click delay, so wait it out before starting the word-mode drag
+    pause(&mut h1);
     press(&mut h1, probe, true); h1.step();
     assert_eq!(sel_text(&h1).as_deref(), Some("Polling"), "pressing inside the word selection keeps it (no caret collapse)");
     h1.event(egui::Event::PointerMoved(far)); h1.step(); h1.step();
@@ -9249,4 +9252,175 @@ fn device_unit_readonly_lineedit_context_menu_copies_selection_like_python() {
     key(&mut h1, egui::Key::Escape);
     assert_eq!(h1.state().dialog, crate::ui::Dialog::None, "Esc closes the device dialog");
     assert!(h1.state().dialog_state.dev_unit_ctx.last_field.is_none() && h1.state().dialog_state.dev_unit_ctx.menu.is_none(), "the unit context state is reset on close");
+}
+
+
+#[test]
+fn log_message_triple_click_selects_whole_message_and_drag_is_ignored_like_python() {
+    // Python log_panel: QLabel#logMessage is a QLabel with TextSelectableByMouse (word wrap, one text block per
+    // message). Offscreen PySide6 probes of QLabels with the same flags/font/word wrap:
+    //  - single click: selectedText ''; double-click: the word under the pointer; a third press (QEvent
+    //    MouseButtonPress after press+dblclick+release, or QTest click, mouseDClick, click) immediately selects the
+    //    WHOLE message (also on a wrapped 338×48 two-line label: 113 chars of 113);
+    //  - while the third press is held, moving the pointer does not change the block selection (still 113 chars) and
+    //    the release keeps it;
+    //  - a fourth rapid click clears the selection to a plain caret (selectedText '').
+    // Rust: press-time click counter in MainView (log_click_time / log_click_pos / log_click_count; 0.3 s and 6 px =
+    // egui click-counter defaults; after 3 the next click resets to 1); count 3 selects anchor 0..chars and does not
+    // start a drag; the existing double-click word selection on release is unchanged.
+    use egui_kittest::Harness;
+    use crate::ui::main_view::log_display_message;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 1000.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-logtriple-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::new(plain_config(), "config.example.json".into(), false, false);
+    state.set_session_base(dir.clone());
+    state.push_log("INFO", "  应用成功：工况 1，耗时 1.25 s  ".into());
+    state.push_log("WARN", "CH4 轮询正常 Polling 失败".into());
+    state.push_log("ERROR", "加载失败：文件被占用".into());
+    for (i, e) in state.logs.iter_mut().enumerate() { e.time = format!("12:00:{i:02}"); }
+    let mut v = MainView::new(state);
+    v.log_follow = false; v.scroll_log = 0.0;
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step();
+    let logs = h1.state().last_layout.logs;
+    let body = egui::Rect::from_min_max(egui::pos2(logs.left() + 10.0, logs.top() + 46.0), egui::pos2(logs.right() - 10.0, logs.bottom() - 8.0));
+    let msg_x = body.left() + 115.0;
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let count_px = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { if px(img, x as f32, y as f32) == c { n += 1; } }
+        } }
+        n
+    };
+    let dark = |img: &image::RgbaImage, r: egui::Rect| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = px(img, x as f32, y as f32); if p[0] < 120 && p[1] < 110 && p[2] < 130 { n += 1; } }
+        } }
+        n
+    };
+    let light = |img: &image::RgbaImage, r: egui::Rect| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = px(img, x as f32, y as f32); if p[0] > 110 && p[1] > 160 && p[2] > 180 { n += 1; } }
+        } }
+        n
+    };
+    let hl_blue = [0x30u8, 0x8C, 0xC6];
+    let white = [0xFFu8, 0xFF, 0xFF];
+    let rows = h1.state().last_log_row_rects.clone();
+    let row = |idx: usize| -> (egui::Rect, u32) { rows.iter().find(|(i, _, _)| *i == idx).map(|(_, r, n)| (*r, *n)).unwrap_or_else(|| panic!("row {idx} painted")) };
+    let (r0, n0) = row(0); let (r1, n1) = row(1); let (r2, n2) = row(2);
+    assert_eq!((n0, n1, n2), (2, 1, 1), "row 0 is the two-line apply line; rows 1 and 2 are single lines");
+    let disp0 = log_display_message(&h1.state().state.logs[0].text.clone());
+    let disp1 = log_display_message(&h1.state().state.logs[1].text.clone());
+    let chars0: Vec<char> = disp0.chars().collect();
+    let chars1: Vec<char> = disp1.chars().collect();
+    let sel_text = |h: &Harness<MainView>| -> Option<String> { h.state().log_selected_text() };
+    let pause = |h: &mut Harness<MainView>| { for _ in 0..24 { h.step(); } };
+    let press = |h: &mut Harness<MainView>, pos: egui::Pos2, on: bool| {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: on, modifiers: Default::default() }); h.step();
+    };
+    // (1) triple-click the word "Polling" in the single-line WARN row (msg_x + 95 is inside Polling, as in the
+    // double-click test): click 1 → caret, click 2 → word selected on release, click 3 press → whole message
+    let probe = egui::pos2(msg_x + 95.0, r1.top() + 14.0);
+    pause(&mut h1);
+    h1.event(egui::Event::PointerMoved(probe)); h1.step(); h1.step();
+    press(&mut h1, probe, true); press(&mut h1, probe, false);
+    press(&mut h1, probe, true); press(&mut h1, probe, false);
+    h1.step();
+    assert_eq!(sel_text(&h1).as_deref(), Some("Polling"), "the second click still selects the word on release");
+    assert!(h1.state().log_sel_word && h1.state().log_click_count == 2);
+    press(&mut h1, probe, true);
+    assert_eq!(h1.state().log_click_count, 3, "the third press within the delay is a triple click");
+    let sel = h1.state().log_sel.clone().expect("triple-click selection");
+    assert_eq!(sel.range(), (0, chars1.len()), "the third press immediately selects the whole message block (Qt QLabel triple-click)");
+    assert_eq!(sel_text(&h1).as_deref(), Some(disp1.as_str()), "the selection is the whole WARN message");
+    assert_eq!(sel.level.as_str(), "WARN");
+    assert!(h1.state().last_log_sel_rects.is_empty() || { let s = h1.state().last_log_sel_rects.clone(); s.len() == 1 && (s[0].right() - msg_x) > 100.0 }, "the painted band spans the message");
+    // (2) moving the pointer while the third press is held leaves the block selection unchanged (Qt probe: 113 → 113)
+    h1.event(egui::Event::PointerMoved(egui::pos2(msg_x + 300.0, r1.top() + 14.0))); h1.step(); h1.step();
+    h1.event(egui::Event::PointerMoved(egui::pos2(msg_x - 8.0, r1.top() + 4.0))); h1.step(); h1.step();
+    let sel = h1.state().log_sel.clone().expect("still selected");
+    assert_eq!(sel.range(), (0, chars1.len()), "dragging after the triple-click press does not change the block selection");
+    assert!(!h1.state().log_sel_word && !h1.state().log_sel_dragging, "block selection: no word mode, no drag");
+    let bands = h1.state().last_log_sel_rects.clone();
+    assert_eq!(bands.len(), 1, "one band for the single-line message: {bands:?}");
+    let band = bands[0];
+    assert!((band.left() - msg_x).abs() < 0.75, "the block band starts at the message left edge (x=115)");
+    assert!((band.top() - (r1.top() + 5.0)).abs() < 0.5, "band top = row_top + 5");
+    assert!(band.right() >= msg_x + 130.0, "the band spans the full message, not just the word: right {}", band.right());
+    // park the pointer away from the log rows before rendering (the renderer draws the mouse cursor; it must not
+    // cover the selected text) — still holding the button: the block selection does not change
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step();
+    assert_eq!(h1.state().log_sel.as_ref().map(|s| s.range()), Some((0, chars1.len())), "moving the held pointer away keeps the block selection");
+    let img1 = h1.render().expect("wgpu render triple-click block selection");
+    img1.save(out_dir().join("log_text_selection_triple_click.png")).expect("save png");
+    assert!(count_px(&img1, band, hl_blue) > 250, "the whole message is highlighted #308CC6 ({} px)", count_px(&img1, band, hl_blue));
+    assert!(count_px(&img1, band, white) > 4 && light(&img1, band) > 100, "the block text is white-on-blue: {} solid / {} light px", count_px(&img1, band, white), light(&img1, band));
+    let inner = band.shrink2(egui::vec2(4.0, 1.0));
+    let mut darks = Vec::new();
+    for y in inner.top().floor() as i32..=inner.bottom().ceil() as i32 { for x in inner.left().floor() as i32..=inner.right().ceil() as i32 { let p = px(&img1, x as f32, y as f32); if p[0] < 120 && p[1] < 110 && p[2] < 130 { darks.push((x, y, p)); } } }
+    assert!(darks.is_empty(), "no dark ink remains strictly inside the selected block: {} px {:?} (band {:?})", darks.len(), &darks[..darks.len().min(14)], band);
+    let row2 = egui::Rect::from_min_max(egui::pos2(msg_x, r2.top() + 5.0), egui::pos2(msg_x + 180.0, r2.top() + 24.0));
+    assert_eq!(count_px(&img1, row2, hl_blue), 0, "other log rows stay unhighlighted");
+    // (3) release keeps the block selection; Ctrl+C copies the whole message
+    press(&mut h1, egui::pos2(msg_x + 300.0, r1.top() + 14.0), false); h1.step(); h1.step();
+    assert_eq!(sel_text(&h1).as_deref(), Some(disp1.as_str()), "the block selection survives the release");
+    h1.event(egui::Event::Key { key: egui::Key::C, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::CTRL }); h1.step();
+    let copied: Vec<String> = h1.output().platform_output.commands.iter().filter_map(|c| match c { egui::OutputCommand::CopyText(s) => Some(s.clone()), _ => None }).collect();
+    assert_eq!(copied, vec![disp1.clone()], "Ctrl+C copies the whole triple-clicked message");
+    assert_eq!(h1.state().log_sel_copied.clone(), Some(disp1.clone()));
+    h1.event(egui::Event::Key { key: egui::Key::C, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::CTRL }); h1.step(); h1.step();
+    // (4) a fourth rapid click starts the count over as a single click: caret, selection cleared; the rapid release
+    // (which egui counts as a triple release) does not reselect
+    let p4 = egui::pos2(msg_x + 95.0, r1.top() + 14.0);
+    h1.event(egui::Event::PointerMoved(p4)); h1.step();
+    press(&mut h1, p4, true);
+    assert_eq!(h1.state().log_click_count, 1, "the fourth quick click resets the count to 1 (Qt clears the selection)");
+    let sel = h1.state().log_sel.clone().expect("caret after the fourth click");
+    assert_eq!(sel.range().0, sel.range().1, "the fourth click collapses the block selection to a caret");
+    assert!(sel_text(&h1).is_none());
+    press(&mut h1, p4, false); h1.step(); h1.step();
+    let sel = h1.state().log_sel.clone().expect("the caret stays");
+    assert_eq!(sel.range().0, sel.range().1, "the rapid release does not turn the caret into a word or block selection");
+    assert!(sel_text(&h1).is_none());
+    // (5) triple-click on the wrapped two-line message of row 0: the whole message (with its newline) is selected
+    // and both visual lines are painted as bands
+    pause(&mut h1);
+    let q0 = egui::pos2(msg_x + 30.0, r0.top() + 5.0 + 9.5);
+    h1.event(egui::Event::PointerMoved(q0)); h1.step(); h1.step();
+    press(&mut h1, q0, true); press(&mut h1, q0, false);
+    press(&mut h1, q0, true); press(&mut h1, q0, false);
+    press(&mut h1, q0, true);
+    assert_eq!(h1.state().log_click_count, 3);
+    let sel = h1.state().log_sel.clone().expect("triple-click on the two-line row");
+    assert_eq!(sel.range(), (0, chars0.len()), "whole multi-line message selected, including the newline");
+    assert_eq!(sel_text(&h1).as_deref(), Some(disp0.as_str()));
+    h1.step(); // next frame paints the bands of the selection set by this press
+    let bands2 = h1.state().last_log_sel_rects.clone();
+    assert_eq!(bands2.len(), 2, "both visual lines of the wrapped message are highlighted: {bands2:?}");
+    assert!((bands2[0].top() - (r0.top() + 5.0)).abs() < 0.5 && (bands2[1].top() - (r0.top() + 5.0 + 19.0)).abs() < 0.5, "bands on the two 19 px lines: {:?}", bands2.iter().map(|b| (b.top(), b.height())).collect::<Vec<_>>());
+    assert!((bands2[0].left() - msg_x).abs() < 0.75 && (bands2[1].left() - msg_x).abs() < 0.75, "both bands start at the message left edge");
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step();
+    let img2 = h1.render().expect("wgpu render triple-click two-line block");
+    assert!(count_px(&img2, bands2[0], hl_blue) > 60 && count_px(&img2, bands2[1], hl_blue) > 60, "both message lines are highlighted ({} / {} px)", count_px(&img2, bands2[0], hl_blue), count_px(&img2, bands2[1], hl_blue));
+    img2.save(out_dir().join("log_text_selection_triple_click_wrapped.png")).expect("save png");
+    press(&mut h1, q0, false); h1.step(); h1.step();
+    assert_eq!(sel_text(&h1).as_deref(), Some(disp0.as_str()), "the two-line block selection survives the release");
+    // (6) after the click delay a press inside the block is an ordinary single press (not word mode): it collapses
+    // the block selection to a caret and starts a normal character drag
+    pause(&mut h1);
+    press(&mut h1, q0, true);
+    assert_eq!(h1.state().log_click_count, 1, "a later press starts a fresh count");
+    assert!(h1.state().log_sel_dragging && !h1.state().log_sel_word, "a normal press-drag after the delay");
+    let sel = h1.state().log_sel.clone().expect("fresh press");
+    assert_eq!(sel.range().0, sel.range().1, "pressing after the delay collapses the block selection to a caret");
+    press(&mut h1, q0, false); h1.step(); h1.step();
+    let _ = std::fs::remove_dir_all(&dir);
 }
