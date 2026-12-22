@@ -8428,3 +8428,310 @@ fn cell_editor_context_menu_edits_buffer_without_committing_like_python_lineedit
     assert!(h1.state().cell_edit_ctx.last_field.is_none() && h1.state().cell_edit_ctx.menu.is_none(), "the edit context state is reset after commit");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn setpoint_input_context_menu_edits_manual_setpoint_like_python_lineedit() {
+    // device_card.SetpointInput subclasses QLineEdit (objectName setpointInput, plain mode inside SetpointEditor);
+    // it overrides only focus/key events (Esc → cancelled), not the context menu policy. Offscreen PySide6 probe of
+    // SetpointEditor('sccm'): contextMenuPolicy DefaultContextMenu, text '50.0000'; empty clipboard, no selection →
+    // only Select All enabled; clipboard 'XYZ' → Paste + Select All; whole text selected → Cut/Copy/Paste/Delete,
+    // Select All greyed out (the Qt rule); Esc without a popup emits cancelled; set_enabled(False) → right-click
+    // opens NO menu. Rust: fifth user of the shared EditCtxState; while the popup is up (or its closing click is
+    // being swallowed) the setpoint editor stays open — Esc/Enter/lost-focus neither submit nor cancel — and the
+    // card controls ignore the pointer; the first Esc closes only the popup, the second cancels the edit; a new
+    // edit session starts with a cleared undo history (Qt setText clears undo/redo).
+    use egui_kittest::Harness;
+    use crate::ui::state::ViewMode;
+    use crate::ui::main_view::{search_ctx_menu_rect, SEARCH_MENU_UNDO, SEARCH_MENU_REDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE, SEARCH_MENU_SELECT_ALL};
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let win = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
+    let mk = |mode: ViewMode| -> MainView {
+        let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        state.poll_now();
+        state.freeze_poll = true;
+        state.view_mode = mode;
+        let mut v = MainView::new(state);
+        v.card_rings.set_instant(true);
+        v.clipboard_override = Some(String::new());
+        v.begin_manual_edit("ch4_main", "0.000");
+        v
+    };
+    let build = |view: MainView| -> Harness<MainView> {
+        let mut harness: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+            .with_step_dt(1.0 / 60.0).with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+        harness.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+        harness.step(); harness.step(); harness.step();
+        harness
+    };
+    let rclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let press_copy_like = |h: &mut Harness<MainView>, pos: egui::Pos2| -> Vec<String> {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        let cmds: Vec<String> = h.output().platform_output.commands.iter().filter_map(|c| match c { egui::OutputCommand::CopyText(s) => Some(s.clone()), _ => None }).collect();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+        cmds
+    };
+    let type_text = |h: &mut Harness<MainView>, s: &str| { h.event(egui::Event::Text(s.to_string())); h.step(); h.step(); };
+    let settle = |h: &mut Harness<MainView>| { for _ in 0..80 { h.step(); } h.step(); };
+    let enabled_now = |h: &Harness<MainView>, id: egui::Id, q: &str| -> Vec<usize> {
+        let ts = egui::widgets::text_edit::TextEditState::load(&h.ctx, id).unwrap_or_default();
+        crate::ui::main_view::search_menu_enabled(q, &ts, h.state().clipboard_has_text)
+    };
+    let buf = |h: &Harness<MainView>| -> String { h.state().manual_edit.as_ref().map(|(_, b)| b.clone()).unwrap_or_default() };
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let count = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let white = [0xFFu8, 0xFF, 0xFF];
+    let border = [0xD0u8, 0xD5, 0xDD];
+    let sep = [0xEAu8, 0xEC, 0xF0];
+    let pill = [0xEFu8, 0xF4, 0xFF];
+    let ink = [0x1Du8, 0x29, 0x39];
+    let ink_sel = [0x1Du8, 0x4E, 0xD8];
+    let ink_dis = [0x8Eu8, 0x94, 0x9C];
+    // ================= list view (paint_device_grid_tile) =================
+    let mut h1 = build(mk(ViewMode::List));
+    let logs_before = h1.state().state.logs.len();
+    assert_eq!(h1.state().manual_edit.as_ref().map(|(id, b)| (id.as_str(), b.as_str())), Some(("ch4_main", "0.000")));
+    assert!(!h1.state().manual_focus_pending, "the first frame requested focus and selected all");
+    assert!(h1.state().state.status_detail.starts_with("手动设定 · "), "editing shows the 手动设定 detail");
+    // (1) the inline editor was recorded and holds the focus with the whole number selected (selectAll on open)
+    let (te_id, er) = h1.state().setpoint_edit_ctx.last_field.expect("setpoint editor field recorded");
+    assert!(er.width() > 40.0 && er.height() >= 20.0, "setpoint editor rect {:?}", er);
+    assert!(win.contains(er.center()), "the first card's setpoint is inside the window {:?}", er);
+    assert!(h1.ctx.memory(|m| m.has_focus(te_id)), "the freshly opened setpoint editor holds the keyboard focus");
+    assert_eq!(h1.state().setpoint_edit_ctx.last_cursor, Some((0, 5)), "selectAll selected the whole 0.000");
+    let cp = er.center();
+    // (2) whole text selected, empty clipboard, no undo history: Cut/Copy/Delete enabled, Select All greyed out
+    rclick(&mut h1, cp);
+    let menu = h1.state().setpoint_edit_ctx.menu.clone().expect("setpoint edit context menu open");
+    assert!(menu.active.is_none());
+    assert!(!h1.ctx.memory(|m| m.has_focus(te_id)), "the popup grabs the keyboard from the setpoint input");
+    assert_eq!(enabled_now(&h1, te_id, "0.000"), vec![SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_DELETE], "whole number selected: Cut/Copy/Delete, Select All disabled, clipboard empty → no Paste, no history → no Undo");
+    assert!(h1.state().manual_edit.is_some(), "right-clicking keeps the manual setpoint editor open");
+    assert!(h1.state().state.status_detail.starts_with("手动设定 · "), "the editing detail stays");
+    let (mr, items) = h1.state().setpoint_edit_ctx.last_menu.clone().expect("menu geometry");
+    assert_eq!(mr, search_ctx_menu_rect(cp, win), "popup placed by the shared QMenu rules");
+    let item = |id: usize| -> egui::Rect { items.iter().find(|(i, _)| *i == id).map(|(_, r)| *r).unwrap_or_else(|| panic!("item {id}")) };
+    let img0 = h1.render().expect("wgpu render setpoint menu (initial selection)");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 2.0), white, "white menu background");
+    assert_eq!(px(&img0, mr.left(), mr.top() + 50.0), border, "1 px #D0D5DD left border");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.bottom() - 1.0), border, "1 px #D0D5DD bottom border");
+    assert_eq!(count(&img0, mr, sep), 264, "two 132 px #EAECF0 separators");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 66.0), sep, "separator at y+66");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 187.0), sep, "separator at y+187");
+    for id in [SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_DELETE] {
+        assert!(count(&img0, item(id), ink) > 0, "item {id} enabled (dark ink: {} px)", count(&img0, item(id), ink));
+    }
+    for id in [SEARCH_MENU_UNDO, SEARCH_MENU_REDO, SEARCH_MENU_PASTE, SEARCH_MENU_SELECT_ALL] {
+        assert!(count(&img0, item(id), ink_dis) > 20, "item {id} disabled (grey ink)");
+        assert_eq!(count(&img0, item(id), ink), 0, "item {id} has no enabled ink");
+    }
+    for id in [SEARCH_MENU_UNDO, SEARCH_MENU_REDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE, SEARCH_MENU_SELECT_ALL] {
+        assert_eq!(count(&img0, item(id), pill), 0, "item {id} has no pill");
+    }
+    img0.save(out_dir().join("setpoint_ctx_menu_initial_selection.png")).expect("save png");
+    // (3) Esc closes the popup only: the editor stays open (Esc did not reach SetpointInput.keyPressEvent), focus returns
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().setpoint_edit_ctx.menu.is_none(), "Esc closes the setpoint edit menu");
+    assert!(h1.state().manual_edit.is_some(), "Esc with the popup open does not cancel the manual edit");
+    assert!(h1.state().state.status_detail.starts_with("手动设定 · "), "still editing");
+    assert!(h1.ctx.memory(|m| m.has_focus(te_id)), "focus returns to the setpoint input after Esc");
+    assert_eq!(buf(&h1), "0.000");
+    // (4) the number is all selected: typing replaces it; 80 idle frames commit the egui undo point
+    type_text(&mut h1, "12.5");
+    h1.step();
+    assert_eq!(buf(&h1), "12.5", "typing over the selected number replaces it");
+    assert_eq!(h1.state().setpoint_edit_ctx.last_cursor, Some((4, 4)));
+    assert!(h1.state().state.status_detail.starts_with("手动设定 · "), "nothing submitted yet");
+    settle(&mut h1);
+    // (5) clipboard holds text, caret at the end: Undo, Paste, Select All; hover Paste → pill + blue; Paste inserts at caret
+    h1.state_mut().clipboard_override = Some("XYZ".into());
+    rclick(&mut h1, cp);
+    assert_eq!(enabled_now(&h1, te_id, "12.5"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_PASTE, SEARCH_MENU_SELECT_ALL], "typed text with history + clipboard text, no selection");
+    h1.event(egui::Event::PointerMoved(item(SEARCH_MENU_PASTE).center())); h1.step(); h1.step();
+    assert_eq!(h1.state().setpoint_edit_ctx.menu.as_ref().and_then(|m| m.active), Some(SEARCH_MENU_PASTE), "hover Paste");
+    let img1 = h1.render().expect("wgpu render setpoint menu hover Paste");
+    assert!(count(&img1, item(SEARCH_MENU_PASTE), pill) > 3000 && count(&img1, item(SEARCH_MENU_PASTE), ink_sel) > 20, "Paste hover pill + blue text ({} / {} px)", count(&img1, item(SEARCH_MENU_PASTE), pill), count(&img1, item(SEARCH_MENU_PASTE), ink_sel));
+    img1.save(out_dir().join("setpoint_ctx_menu_hover_paste.png")).expect("save png");
+    lclick(&mut h1, item(SEARCH_MENU_PASTE).center());
+    assert!(h1.state().setpoint_edit_ctx.menu.is_none());
+    assert_eq!(buf(&h1), "12.5XYZ", "Paste inserted the clipboard text at the caret of the setpoint buffer");
+    assert_eq!(h1.state().setpoint_edit_ctx.last_cursor, Some((7, 7)), "caret after the pasted text");
+    assert!(h1.state().manual_edit.is_some(), "the setpoint editor stays open after Paste");
+    assert!(h1.ctx.memory(|m| m.has_focus(te_id)), "focus returns to the setpoint input after Paste");
+    assert!(h1.state().state.status_detail.starts_with("手动设定 · "), "a menu action does not submit the manual setpoint");
+    // (6) typing continues in the editor; settle
+    type_text(&mut h1, "!");
+    h1.step();
+    assert_eq!(buf(&h1), "12.5XYZ!", "the setpoint input stays editable after the menu action");
+    settle(&mut h1);
+    // (7) whole text selected again: Select All greyed out, Cut/Copy/Paste/Delete/Undo enabled
+    rclick(&mut h1, cp);
+    lclick(&mut h1, item(SEARCH_MENU_SELECT_ALL).center());
+    assert_eq!(h1.state().setpoint_edit_ctx.last_cursor, Some((0, 8)), "whole number selected");
+    rclick(&mut h1, cp);
+    assert_eq!(enabled_now(&h1, te_id, "12.5XYZ!"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE], "whole text selected: Select All disabled, Cut/Copy/Paste/Delete/Undo enabled");
+    let (mr3, items3) = h1.state().setpoint_edit_ctx.last_menu.clone().expect("menu geometry 3");
+    let all3 = items3.iter().find(|(i, _)| *i == SEARCH_MENU_SELECT_ALL).map(|(_, r)| *r).unwrap();
+    let cut3 = items3.iter().find(|(i, _)| *i == SEARCH_MENU_CUT).map(|(_, r)| *r).unwrap();
+    let img2 = h1.render().expect("wgpu render setpoint menu whole selection");
+    assert_eq!(count(&img2, mr3, sep), 264, "separators drawn in the whole-selection state");
+    assert!(count(&img2, all3, ink_dis) > 20 && count(&img2, all3, ink) == 0, "Select All greyed out while the whole buffer is selected");
+    assert!(count(&img2, cut3, ink) > 20, "Cut enabled now");
+    img2.save(out_dir().join("setpoint_ctx_menu_whole_selection.png")).expect("save png");
+    // (8) Copy: selected text goes to the clipboard, selection kept, editor open, silent
+    let cmds_copy = press_copy_like(&mut h1, item(SEARCH_MENU_COPY).center());
+    assert_eq!(cmds_copy, vec!["12.5XYZ!".to_string()], "menu Copy emits CopyText with the selected setpoint buffer");
+    assert!(h1.state().setpoint_edit_ctx.menu.is_none(), "Copy closes the menu");
+    assert_eq!(buf(&h1), "12.5XYZ!", "Copy does not change the buffer");
+    assert_eq!(h1.state().setpoint_edit_ctx.last_cursor, Some((0, 8)), "Copy keeps the selection");
+    assert!(h1.state().manual_edit.is_some() && h1.state().toast.is_none(), "editor still open, no toast");
+    // (9) Cut empties the buffer (still editing, not submitted)
+    rclick(&mut h1, cp);
+    let cmds_cut = press_copy_like(&mut h1, item(SEARCH_MENU_CUT).center());
+    assert_eq!(cmds_cut, vec!["12.5XYZ!".to_string()], "Cut copies the selected setpoint buffer");
+    assert!(h1.state().setpoint_edit_ctx.menu.is_none());
+    assert_eq!(buf(&h1), "", "Cut emptied the inline setpoint buffer");
+    assert_eq!(h1.state().setpoint_edit_ctx.last_cursor, Some((0, 0)));
+    assert!(h1.state().manual_edit.is_some(), "Cut does not close the editor");
+    assert!(h1.ctx.memory(|m| m.has_focus(te_id)), "focus returns to the setpoint input after Cut");
+    // (10) Paste into the empty buffer; Undo removes the paste, Redo brings it back
+    rclick(&mut h1, cp);
+    assert_eq!(enabled_now(&h1, te_id, ""), vec![SEARCH_MENU_UNDO, SEARCH_MENU_PASTE], "empty buffer: Undo + Paste (Select All needs text)");
+    lclick(&mut h1, item(SEARCH_MENU_PASTE).center());
+    assert_eq!(buf(&h1), "XYZ", "Paste into the emptied buffer");
+    assert_eq!(h1.state().setpoint_edit_ctx.last_cursor, Some((3, 3)));
+    assert!(h1.state().manual_edit.is_some());
+    rclick(&mut h1, cp);
+    lclick(&mut h1, item(SEARCH_MENU_UNDO).center());
+    assert_eq!(buf(&h1), "", "Undo reverts the paste in the inline setpoint buffer");
+    assert!(h1.state().manual_edit.is_some(), "Undo does not close the setpoint editor");
+    rclick(&mut h1, cp);
+    assert!(enabled_now(&h1, te_id, "").contains(&SEARCH_MENU_REDO), "Redo enabled after Undo");
+    lclick(&mut h1, item(SEARCH_MENU_REDO).center());
+    assert_eq!(buf(&h1), "XYZ", "Redo re-applies the paste");
+    assert_eq!(h1.state().setpoint_edit_ctx.last_cursor, Some((3, 3)));
+    // (11) Select All + Delete: buffer emptied without copying
+    rclick(&mut h1, cp);
+    lclick(&mut h1, item(SEARCH_MENU_SELECT_ALL).center());
+    assert_eq!(h1.state().setpoint_edit_ctx.last_cursor, Some((0, 3)));
+    rclick(&mut h1, cp);
+    let cmds_del = press_copy_like(&mut h1, item(SEARCH_MENU_DELETE).center());
+    assert!(cmds_del.is_empty(), "Delete copies nothing");
+    assert_eq!(buf(&h1), "", "Delete removed the selected setpoint buffer");
+    assert_eq!(h1.state().setpoint_edit_ctx.last_cursor, Some((0, 0)));
+    assert!(h1.state().manual_edit.is_some() && h1.state().setpoint_edit_ctx.menu.is_none());
+    // (12) Esc with the popup open closes only the popup; the NEXT Esc cancels the manual edit (no submit, no log)
+    rclick(&mut h1, cp);
+    assert!(h1.state().setpoint_edit_ctx.menu.is_some());
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().setpoint_edit_ctx.menu.is_none(), "first Esc closes the popup");
+    assert!(h1.state().manual_edit.is_some(), "first Esc does not cancel the manual edit");
+    assert!(h1.ctx.memory(|m| m.has_focus(te_id)), "focus returns to the input after the popup closed");
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().manual_edit.is_none(), "second Esc cancels the inline setpoint edit");
+    assert_eq!(h1.state().state.status_detail, "尚未应用工况", "leaving the editor restores the apply detail");
+    assert!(h1.state().state.last_apply.is_none(), "a cancelled manual edit writes nothing");
+    assert_eq!(h1.state().state.logs.len(), logs_before, "a cancelled manual edit logs nothing");
+    assert!(h1.state().setpoint_edit_ctx.last_field.is_none() && h1.state().setpoint_edit_ctx.menu.is_none(), "the setpoint edit context state is reset when the editor closes");
+    // (13) reopen: a new edit session has no undo history (Qt setText/_cancel clears undo/redo), selectAll selects
+    // the whole restored number, typing 42 replaces it; the menu shows Undo (fresh typing) + Paste + Select All
+    h1.state_mut().begin_manual_edit("ch4_main", "0.000");
+    h1.step(); h1.step(); h1.step();
+    assert_eq!(buf(&h1), "0.000", "reopened setpoint editor starts from the restored current value");
+    let (te_id2, er2) = h1.state().setpoint_edit_ctx.last_field.expect("reopened setpoint editor recorded");
+    assert!(h1.ctx.memory(|m| m.has_focus(te_id2)), "the reopened editor holds focus");
+    assert_eq!(h1.state().setpoint_edit_ctx.last_cursor, Some((0, 5)), "selectAll selected the whole restored value");
+    // fresh session: no Undo/Redo, no selection? the whole text is selected → Cut/Copy enabled, Select All disabled, Paste enabled (clipboard mirror holds text)
+    rclick(&mut h1, er.center());
+    assert_eq!(enabled_now(&h1, te_id2, "0.000"), vec![SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE], "fresh session: no Undo/Redo (history cleared on reopen), whole text selected → Cut/Copy/Paste/Delete, Select All disabled");
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().setpoint_edit_ctx.menu.is_none() && h1.state().manual_edit.is_some());
+    assert!(h1.ctx.memory(|m| m.has_focus(te_id2)));
+    type_text(&mut h1, "42");
+    h1.step();
+    assert_eq!(buf(&h1), "42", "typing over the selected restored number replaces it");
+    settle(&mut h1);
+    rclick(&mut h1, er.center());
+    assert_eq!(enabled_now(&h1, te_id2, "42"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_PASTE, SEARCH_MENU_SELECT_ALL], "typed 42 (history) + clipboard text + no selection");
+    // (14) with the popup open, a primary click on another card's gas button closes the popup and is swallowed:
+    // the gas picker does not open and the setpoint edit continues; Enter then submits the manual setpoint
+    let other_gas = h1.state().last_gas_rects.iter().find(|(id, _)| id != "ch4_main").map(|(_, r)| r.center()).expect("another card's gas button");
+    let h1_mut = &mut h1;
+    let gas_before = h1_mut.state().gas_menu.is_some();
+    assert!(!gas_before);
+    lclick(h1_mut, other_gas);
+    assert!(h1.state().setpoint_edit_ctx.menu.is_none(), "clicking the other card's gas button closes the popup");
+    assert!(h1.state().gas_menu.is_none(), "the closing click was swallowed: the gas picker did not open");
+    assert!(h1.state().manual_edit.is_some(), "the setpoint editor stayed open");
+    assert_eq!(buf(&h1), "42", "the buffer is unchanged by the swallowed click");
+    assert!(h1.ctx.memory(|m| m.has_focus(te_id2)), "focus is back in the setpoint input");
+    h1.step(); h1.step();
+    key(&mut h1, egui::Key::Enter);
+    assert!(h1.state().manual_edit.is_none(), "Enter submits and closes the manual setpoint editor");
+    assert_eq!(h1.state().state.status_detail, "手动设定完成", "the demo meter accepted 42");
+    assert!(h1.state().state.last_apply.is_none(), "a successful manual write clears the applied condition");
+    assert!(h1.state().state.logs.len() > logs_before, "the manual write logged");
+    assert!(h1.state().setpoint_edit_ctx.last_field.is_none() && h1.state().setpoint_edit_ctx.menu.is_none(), "state reset after submit");
+    // ================= grid view (paint_device_card) =================
+    let mut h2 = build(mk(ViewMode::Grid));
+    assert_eq!(buf(&h2), "0.000");
+    let (gid, ger) = h2.state().setpoint_edit_ctx.last_field.expect("grid tile setpoint editor recorded");
+    assert!(ger.height() >= 20.0 && ger.width() > 40.0, "grid setpoint editor rect {:?}", ger);
+    assert!(win.contains(ger.center()));
+    assert_eq!(h2.state().setpoint_edit_ctx.last_cursor, Some((0, 5)));
+    let gcp = ger.center();
+    rclick(&mut h2, gcp);
+    assert!(h2.state().setpoint_edit_ctx.menu.is_some(), "grid tile: the same menu opens on the setpoint input");
+    assert_eq!(h2.state().setpoint_edit_ctx.last_menu.as_ref().map(|(r, _)| *r), Some(search_ctx_menu_rect(gcp, win)), "grid tile menu placement uses the shared rules");
+    assert_eq!(enabled_now(&h2, gid, "0.000"), vec![SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_DELETE], "grid tile: whole number selected, empty clipboard");
+    assert!(h2.state().manual_edit.is_some(), "grid tile: right-click keeps the editor open");
+    key(&mut h2, egui::Key::Escape);
+    assert!(h2.state().setpoint_edit_ctx.menu.is_none() && h2.state().manual_edit.is_some(), "grid tile: first Esc closes only the popup");
+    assert!(h2.ctx.memory(|m| m.has_focus(gid)));
+    type_text(&mut h2, "7.5");
+    h2.step();
+    assert_eq!(buf(&h2), "7.5", "grid tile: typing over the selected number replaces it");
+    settle(&mut h2);
+    rclick(&mut h2, gcp);
+    assert_eq!(enabled_now(&h2, gid, "7.5"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_SELECT_ALL], "grid tile: typed 7.5 (history), empty clipboard, no selection");
+    let gitems = h2.state().setpoint_edit_ctx.last_menu.clone().unwrap().1;
+    let gsel = gitems.iter().find(|(i, _)| *i == SEARCH_MENU_SELECT_ALL).map(|(_, r)| *r).unwrap();
+    lclick(&mut h2, gsel.center());
+    assert!(h2.state().setpoint_edit_ctx.menu.is_none());
+    assert_eq!(h2.state().setpoint_edit_ctx.last_cursor, Some((0, 3)), "grid tile: menu Select All selected 7.5");
+    assert!(h2.ctx.memory(|m| m.has_focus(gid)));
+    // whole text selected: Cut/Copy/Delete enabled (no clipboard text in this harness → no Paste)
+    rclick(&mut h2, gcp);
+    assert_eq!(enabled_now(&h2, gid, "7.5"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_DELETE], "grid tile: whole text selected → Select All disabled");
+    let gitems2 = h2.state().setpoint_edit_ctx.last_menu.clone().unwrap().1;
+    let gcopy = gitems2.iter().find(|(i, _)| *i == SEARCH_MENU_COPY).map(|(_, r)| *r).unwrap();
+    let gcmds = press_copy_like(&mut h2, gcopy.center());
+    assert_eq!(gcmds, vec!["7.5".to_string()], "grid tile: menu Copy emits CopyText");
+    assert!(h2.state().setpoint_edit_ctx.menu.is_none() && h2.state().manual_edit.is_some());
+    assert_eq!(buf(&h2), "7.5");
+    h2.step(); h2.step();
+    key(&mut h2, egui::Key::Enter);
+    assert!(h2.state().manual_edit.is_none(), "grid tile: Enter submits and closes the setpoint editor");
+    assert!(h2.state().state.last_apply.is_none());
+    assert!(h2.state().setpoint_edit_ctx.last_field.is_none() && h2.state().setpoint_edit_ctx.menu.is_none(), "grid tile: state reset after submit");
+}

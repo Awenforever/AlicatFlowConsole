@@ -3243,3 +3243,65 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. **空/纯空白文本**：菜单 `Cut`/`Delete` 清空缓冲区后仍需 `Enter`/失焦才提交（与手键清空一致，`commit_cell_text` 会把空白转为 `None` 并记日志）；菜单动作本身不提交。
 7. **其它输入控件仍未接入**：设置/设备设置对话框的 `text_input` 字段、设备卡片手动设定点 `setpointInput`（列表/网格两处）、导入对话框路径/文件名框、诊断面板纯文本区等仍没有右键菜单；共享助手已就位可直接复用。
 8. 仅离屏 wgpu + kittest（1400×860）；真实桌面（高分屏、多显示器边界、真实右键/剪贴板事件、输入法）与仪表未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+
+---
+
+## P5c（第九十二段）：设备卡片手动设定点输入（`SetpointInput` / `QLineEdit#setpointInput`，卡片列表与网格两处）右键菜单（第五个输入控件接入共享 `EditCtxState`）+ 手动编辑重开时清空撤销历史
+
+### 背景与基准（PySide6 offscreen 实测 `SetpointEditor("sccm")` 的 `input`）
+
+- `device_card.py` `SetpointInput(QLineEdit)`：`setObjectName("setpointInput")`、`setAlignment(Qt.AlignRight | Qt.AlignVCenter)`、`setFixedHeight(22)`、tooltip `输入后 Enter 确认`、基础 QSS（等宽 11 px、`#101828`、白底、1 px `rgba(185,198,216,0.75)` 边、圆角 6、`padding 2px 5px`、选区 `#2F6FED` / 白字；`:focus` 2 px `#2F6FED` 边；`:disabled` `#98A2B3` on `rgba(248,250,252,0.7)`）、palette Highlight `#2F6FED` / HighlightedText `#FFFFFF`；但卡片使用 `SetpointEditor.set_plain(True)`：输入框变成「数字本身就是输入框」——透明底、无边框、`padding 0`、文字颜色由 `set_tone` 按卡片状态设置（`#182235` / `#98A2B3` / 告警 `#C0322F` / `#B54708`），无 caption 与确认勾。只覆写 `focusInEvent`/`focusOutEvent`（发 `focus_changed`）与 `keyPressEvent`（`Qt.Key_Escape → cancelled.emit()` 并 `accept()`，其余交 `super`）；**未覆写 `contextMenuEvent`、未改 `contextMenuPolicy`** → `QLineEdit` 默认 `DefaultContextMenu` → `createStandardContextMenu()`（与第八十八–九十段探针过的 `QLineEdit` 同类）。`SetpointEditor`：`_submit()`（trim → `clearFocus` → `submitted`）、`_cancel()`（`setText` 回显当前值 → `clearFocus` → `cancelled`）、`set_enabled(enabled)` → `input.setEnabled` + check；`set_value` 仅在输入框无焦点时 `setText`。
+- 离屏探针（`SetpointEditor("sccm", 4, compact=False)` → `set_value(50.0)` → `set_plain(True)` → `show()`）：`type(s).__name__ == SetpointInput`、`isinstance(s, QLineEdit)`、`objectName == setpointInput`、`contextMenuPolicy == DefaultContextMenu`、`isEnabled() == True`、`isReadOnly() == False`、`maxLength() == 32767`、`text() == "50.0000"`、`geometry() == QRect(6, 1, 56, 22)`、`isVisible() == True`。右键菜单 **160×226**：空剪贴板且无选区 → 仅 `Select All` 启用（`Undo/Redo/Cut/Copy/Paste/Delete` 禁用，`setText` 不产生撤销历史）；剪贴板 `"XYZ"` → `Paste + Select All`；`setSelection(0, len)` 全文选中 + 剪贴板 `XYZ` → `Cut/Copy/Paste/Delete` 启用、**`Select All` 置灰**（第九十段的 Qt 规则）；无菜单时 `Esc` → 发出 `cancelled` 信号、文本仍 `"50.0000"`（实际 `_cancel` 里 `setText` 回显）；`set_enabled(False)` 后右键 → **不弹菜单**（禁用控件不响应右键）。
+- Rust 改动前：`paint_device_grid_tile`（`ViewMode::List` 的列表卡片行）与 `paint_device_card`（`ViewMode::Grid` 的网格卡片）两处编辑分支用 `ui.put(er, egui::TextEdit::singleline(buf).id(te_id).frame(透明).font(...).text_color(sp_ink).margin(...))`（`te_id = ui.id().with(("manual_setpoint", device_id))`）：点击设定点数字（`sp_hit`）→ `begin_manual_edit`（`manual_focus_pending` 首帧 `request_focus` + 全选）；`Esc` → 取消；`resp.lost_focus()` → 若同时按了 `Enter` 则提交，否则取消；没有右键菜单。
+
+### 改动（rust/crates/alicat-app/src/ui/main_view.rs）
+
+- `MainView` 新字段 `pub setpoint_edit_ctx: EditCtxState`（默认构造）；`begin_manual_edit` 末尾 `self.setpoint_edit_ctx.reset()`；`end_manual_edit` 开头 `self.setpoint_edit_ctx.reset()`（所有关闭路径：取消、提交、只读/掉线自动结束）。
+- 跨面板封锁：`paint_workbook` 顶部 `table_blocked = self.cell_edit_ctx.blocked() || self.setpoint_edit_ctx.blocked()`；`paint_logs` 的 `search_popup_open` 与 `paint_devices` 的 `panel_blocked` 追加 `self.setpoint_edit_ctx.menu.is_some() || self.setpoint_edit_ctx.swallow_click`；`paint_devices` 末尾（把原来的 `}    }` 拆开）在主键已抬起且本帧不是松开帧时清 `setpoint_edit_ctx.swallow_click`。
+- 卡片控件封锁：`paint_device_grid_tile` 与 `paint_device_card` 开头（`let cp = ui.painter_at(cr.intersect(clip));` 之后）`let card_blocked = self.setpoint_edit_ctx.blocked();`，两个函数里逐项加 `!card_blocked`：
+  - 气体按钮 `gas_resp`：悬停手型/文字色/箭头色改用 `gas_hovered = gas_resp.hovered() && !card_blocked`；`gas_clicked = if card_blocked { false } else { gas_resp.on_hover_text("选择气体").clicked() }`（弹层开着/吞点击期不弹气体选择弹层、不显 tooltip）；
+  - 齿轮按钮 `gear_resp`：`gear_hovered`、`gear_pressed` 加 `!card_blocked`；`on_hover_text` 仅在未封锁时调用；`gear_clicked = gear_resp.clicked() && !card_blocked`（不误开设备设置对话框）；
+  - 来源按钮 `src_resp`（`Sense::click_and_drag`）：`src_dragging / src_drag_started / src_drag_stopped / src_menu_pos / src_hovered / src_pressed` 全部加 `!card_blocked`，`on_hover_text` 仅未封锁时调用，`src_clicked = src_resp.clicked() && !card_blocked`（右键不误开来源菜单、不误开始拖拽/选择来源）；
+  - 设定点命中区 `sp_hit`（未编辑时）：悬停 I 形光标加 `!card_blocked`、tooltip 仅未封锁时调用、`resp.clicked() && !card_blocked` 才 `sp_clicked = true`（弹层外点击落到别的卡片设定点上不会切换编辑对象）。
+  （弹层开着时全窗 `Foreground` Area 已接管 `Response` 命中；关闭弹层的按压在 Area 仍在的帧、松开在 Area 已消失的下一帧——松手帧靠仍为真的 `swallow_click`（`card_blocked`）挡住卡片控件。气体按钮、齿轮、来源按钮都是 `Response` 驱动，故逐项加门控。）
+- **两处编辑分支重写**（列表 `paint_device_grid_tile` 与网格 `paint_device_card`，逻辑相同、仅外观参数不同）：
+  - `clipboard_mirror_scan(ui, &mut self.clipboard_has_text)`；`was_blocked = self.setpoint_edit_ctx.blocked()`；`others = self.log_edit_ctx.blocked() || self.dev_edit_ctx.blocked() || self.cell_edit_ctx.blocked() || self.dialog_state.help_edit_ctx.blocked()`；
+  - `let fr = edit_ctx_before_text(ui, &mut self.setpoint_edit_ctx, te_id, er, buf, &mut self.clipboard_has_text, self.clipboard_override.as_deref(), others)`：命中矩形 `er`（该编辑分支原本 `ui.put` 的透明文字区；列表 `er = (cr.left()+42, sy−10, max(text_width("0.0000"), sp_w)+42, 20)`，网格 `er = (set_x−2, v_y−9, max(text_width("0.0000"), sw)+14, 22)`）；菜单按 `er` 的点击点放 `QMenu`；
+  - `TextEdit` 仍在 `ui.scope` 内以 `te_id` 渲染（选区色 `#2F6FED` / 白字、透明 `frame`、字体与文字色不变）；随后 `edit_ctx_after_text_input(ui, &mut self.setpoint_edit_ctx, te_id, er, buf.as_str(), fr.pending_cursor, fr.refocus)`；
+  - `if self.manual_focus_pending { resp.request_focus(); let mut ts = TextEditState::load(…).unwrap_or_default(); ts.clear_undoer(); …selectAll (0..n)…; ts.store(…); self.manual_focus_pending = false; }` —— **新增 `ts.clear_undoer()`**：每次新开手动编辑等同 Qt `setText` 清空 undo/redo 历史（新测首版在第二次进入编辑时看到 `Undo` 仍可用而抓到；Qt `QLineEdit::setText` 清撤销栈是其文档化行为）；
+  - `let popup_holds = was_blocked || self.setpoint_edit_ctx.menu.is_some(); if !popup_holds { if input(Escape) { sp_action = Some(false); } else if resp.lost_focus() { sp_action = Some(input(Enter)); } }` —— 菜单开着（含本帧刚被次键点开）或关闭菜单的点击仍在吞掉期：**不提交、不取消**（Esc 被 `edit_ctx_before_text` 消费为关菜单；Enter 被消费为激活菜单项；`lost_focus` 因弹层夺焦被忽略），编辑器保持打开；菜单关闭后助手把焦点还给 `te_id`，下一次 `Esc` 才取消、`Enter` 才提交；
+  - `edit_ctx_paint(ui, &mut self.setpoint_edit_ctx, te_id, buf.as_str(), self.clipboard_has_text)`。
+
+### 验证
+
+- 新测 `snapshot_tests::setpoint_input_context_menu_edits_manual_setpoint_like_python_lineedit`（离屏 wgpu 1400×860；`UiState::demo_from_config(demo_config(), …, false, true)` + `poll_now()` + `freeze_poll = true`；`card_rings.set_instant(true)`；`clipboard_override = Some("")` → `Some("XYZ")`；`begin_manual_edit("ch4_main", "0.000")`；step dt 1/60）：
+  - **列表视图（`ViewMode::List` → `paint_device_grid_tile`）**
+    (1) `manual_edit == Some(("ch4_main","0.000"))`、`manual_focus_pending` 已清、`status_detail` 以 `手动设定 · ` 开头；`setpoint_edit_ctx.last_field` 已记录（`er` 宽 > 40、高 ≥ 20、中心在窗内）；`te_id` 持有键盘焦点；`last_cursor == Some((0,5))`（首帧 `selectAll` 选中了整个 `0.000`）；
+    (2) 全文选中、剪贴板空、无历史：次键点 `er` 中心 → 菜单开、`active=None`、`te_id` 失焦、`manual_edit` 仍 Some、状态栏仍是 `手动设定 · …`；`search_menu_enabled == [Cut, Copy, Delete]`；菜单矩形 == `search_ctx_menu_rect(cp, win)`；渲染：白底、左/底 1 px `#D0D5DD`、`count(#EAECF0)==264` 且位于 `y+66`/`y+187`；Cut/Copy/Delete 深字（> 0 px）；Undo/Redo/Paste/Select All 灰字（> 20 px）且无深字；所有项无胶囊 → 存 `setpoint_ctx_menu_initial_selection.png`；
+    (3) `Esc` → 只关菜单；`manual_edit` 仍 Some、状态栏仍 `手动设定 · …`（Esc 没有到达 `SetpointInput.keyPressEvent` 的取消分支）；焦点回 `te_id`；缓冲仍 `"0.000"`；
+    (4) 全选状态下键入 `"12.5"` → 缓冲 `"12.5"`、光标 `(4,4)`、仍 `手动设定 · …`（未提交）；步进 80 帧提交撤销点；
+    (5) `clipboard_override = Some("XYZ")` → 右键 → `[Undo, Paste, Select All]`；悬停 Paste → 胶囊 `#EFF4FF` > 3000 px + 蓝字 `#1D4ED8` > 20 px → 存 `setpoint_ctx_menu_hover_paste.png`；点 Paste → 光标处插入 → 缓冲 `"12.5XYZ"`、光标 `(7,7)`、`manual_edit` 仍 Some、焦点回 `te_id`、状态栏仍 `手动设定 · …`（菜单动作不提交手动设定）；
+    (6) 键入 `"!"` → `"12.5XYZ!"`（菜单动作后仍可键入）；步进 80 帧；
+    (7) 菜单 Select All → `(0,8)`；再右键 → `[Undo, Cut, Copy, Paste, Delete]`（全文选中 `Select All` 置灰）；渲染 Select All 灰字且无深字、Cut 深字、分隔线 264 → 存 `setpoint_ctx_menu_whole_selection.png`；
+    (8) Copy（悬停 + 按下帧）→ 按下帧 `OutputCommand::CopyText == ["12.5XYZ!"]`、菜单关、缓冲不变、选区 `(0,8)` 保留、`manual_edit` 仍 Some、无 toast；
+    (9) Cut → 按下帧 `CopyText == ["12.5XYZ!"]`、缓冲 `""`、光标 `(0,0)`、`manual_edit` 仍 Some、焦点回 `te_id`；
+    (10) 空缓冲 + 剪贴板镜像有文本：右键 → `[Undo, Paste]`（Select All 需文本）；点 Paste → `"XYZ"`、光标 `(3,3)`；右键 Undo → `""`；右键 Redo 可用 → 点 Redo → `"XYZ"`、光标 `(3,3)`；
+    (11) 菜单 Select All → `(0,3)`；再右键点 Delete → 不产生复制命令、缓冲 `""`、光标 `(0,0)`、`manual_edit` 仍 Some、菜单关；
+    (12) 菜单开着 `Esc` → 只关菜单、`manual_edit` 仍 Some、焦点回 `te_id`；再按 `Esc`（无菜单）→ 取消手动编辑：`manual_edit == None`、`status_detail == "尚未应用工况"`（离开编辑的回落文案）、`last_apply == None`、日志条数未变（取消不写不打日志）、`setpoint_edit_ctx.last_field == None` 且菜单 None；
+    (13) `begin_manual_edit("ch4_main", "0.000")` 重开：缓冲 `"0.000"`、`last_field` 重新记录、`te_id2` 持焦点、`last_cursor == Some((0,5))`（`selectAll` 选中恢复后的数值）；右键 → `[Cut, Copy, Paste, Delete]`（**没有 Undo/Redo**：新开编辑清空撤销历史；剪贴板镜像仍有文本故 Paste 可用；全文选中故 Select All 不可用、Cut/Copy/Delete 可用）；`Esc` 只关菜单（`manual_edit` 仍 Some、焦点回 `te_id2`）；键入 `"42"` 替换全选 → 缓冲 `"42"`；80 帧；右键 → `[Undo, Paste, Select All]`；
+    (14) 菜单开着时主键点击另一张卡片（`c2h4_500`）的气体按钮中心（取自 `last_gas_rects`）→ 菜单关、`gas_menu == None`（关闭弹层的点击被吞，气体选择弹层没有误开）、`manual_edit` 仍 Some、缓冲仍 `"42"`、焦点回 `te_id2`；步进后按 `Enter` → 提交并关闭：`manual_edit == None`、`status_detail == "手动设定完成"`（demo 流量计接受 42）、`last_apply == None`（成功手动写入清空已应用工况）、日志增加、`setpoint_edit_ctx.last_field == None` 且菜单 None；
+  - **网格视图（`ViewMode::Grid` → `paint_device_card`）**：`last_field` 已记录（`er` 高 ≥ 20、宽 > 40、中心在窗内）、首帧 `selectAll` 光标 `(0,5)`；右键 `er` 中心 → 菜单开且矩形 == `search_ctx_menu_rect(gcp, win)`、`[Cut, Copy, Delete]`、`manual_edit` 仍 Some；`Esc` 只关菜单（编辑器仍开、焦点回 `gid`）；键入 `"7.5"` 替换全选 → 缓冲 `"7.5"`；80 帧；右键 → `[Undo, Select All]`；点菜单 Select All → 光标 `(0,3)`、焦点回 `gid`；再右键 → `[Undo, Cut, Copy, Delete]`（全文选中 Select All 置灰、剪贴板空无 Paste）；Copy 按下帧 `CopyText == ["7.5"]`、菜单关、缓冲不变、编辑器仍开；按 `Enter` → 提交关闭、`last_apply == None`、`setpoint_edit_ctx` 状态重置。
+- 运行：`cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 setpoint_input_context_menu` → rc=0、**1 passed**（9.22 s）；`cargo test --workspace --offline` → rc=0、**318 passed**（app bin 120 = 119 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；`CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0`；app bin 451.82 s）。
+- 目视（166×232 裁剪 = 160×226 菜单 + 3 px 边，以 132 px `#EAECF0` 分隔线定位到菜单左上 `(937, 273)`）：`setpoint_ctx_menu_initial_selection.png`——Cut（C 下划线）/ Copy（C 下划线）/ Delete（无下划线）深色，Undo / Redo / Paste / Select All 浅灰；`setpoint_ctx_menu_hover_paste.png`——Paste 整条浅蓝胶囊 + 蓝字（P 下划线），Undo（U 下划线）与 Select All 深色，其余浅灰；`setpoint_ctx_menu_whole_selection.png`——Undo / Cut / Copy / Paste / Delete 深色、Select All 浅灰；菜单周围可见卡片标题（sccm 等）与状态条底图；与 Python 探针的启用状态、以及日志/设备/帮助/单元格菜单的画法一致。
+- **docs 快照同步**：`docs/rust-verify/ui/` 中 121 张旧快照替换为本轮全量测试输出；新增 `setpoint_ctx_menu_initial_selection.png`、`setpoint_ctx_menu_hover_paste.png`、`setpoint_ctx_menu_whole_selection.png` 3 张。
+
+### 已知差异与限制（P5c 第九十二段）
+
+1. **通用限制沿用第八十八–九十一段**：窗内 `Foreground` Area 叠层非系统弹窗、无阴影、只在窗口矩形内翻转/夹紧 4 px 边距；剪贴板只在弹层打开时读一次 + 本应用镜像，读不到保持上一状态；Undo/Redo 由 egui `TextEdit` 的 `Undoer` 承担（约 1 s 稳定期合并）；键盘仅 `Esc` / `↑/↓` / `Enter`，无 Alt 助记符、←/→、Home/End、Tab；自动化测试全用 `clipboard_override`，未触碰系统剪贴板。
+2. **只有「正在编辑」的设定点才是输入控件**：Rust 平时把设定点画成文字（无输入框），点击符合条件（已连接、非只读、设备在线）的数字进入编辑后才出现 `TextEdit`；未进入编辑时右键无菜单——与 Qt 禁用态（离线/只读/未连接 `set_enabled(False)`）右键不弹菜单的探针结果一致；但 Qt 启用且**未进入编辑**时 `SetpointInput` 本身就是可聚焦的输入框（点击即获焦开始编辑）——Rust 的「先点击进入编辑、首帧全选」交互是既有设计，本段未改。
+3. **命中区 `er` 比可见数字宽**：`er` 是编辑分支原本 `ui.put` 的透明文字区（列表：宽 `max(text_width("0.0000"), sp_w)+42`、高 20；网格：宽 `max(text_width("0.0000"), sw)+14`、高 22），比 Qt plain 模式 `SetpointInput` 的固定宽度（`max(48, 文本宽+4)`、高 22）宽；在 `er` 内任意位置右键都会开菜单，数字右侧的空白也算命中。字段外观（透明无边框、文字色随 tone、选区 `#2F6FED` / 白字、字体）沿用 Rust 既有自绘外观，本段未改。
+4. **弹层开着时编辑器保持打开**：`Esc` / `Enter` / 失焦既不能提交也不能取消；第一次 `Esc` 只关弹层（不会触发 `SetpointInput.keyPressEvent` 的取消），第二次 `Esc` 才取消；弹层关后焦点回到输入框（助手请求焦点）。Qt 的 `QLineEdit` 在弹出菜单夺焦时会不会发出 `focusOutEvent` → `SetpointEditor` 的 `editing_changed(false)` 甚至误提交，未单独探针确认；Rust 选择与其它四个输入控件一致的「弹层期间不提交不取消」，若实机 Qt 行为不同以实机为准。
+5. **弹层外点击被吞**：菜单开着时点击别的卡片/按钮/表格/日志，只关闭菜单并把焦点还给设定点输入框，不触发下层控件（第 (14) 步验证点另一张卡片的气体按钮不会开气体选择弹层）；之后需再点一次别处才会按原逻辑失焦（未按 Enter → 取消手动编辑），或按 `Enter` 提交、`Esc` 取消。
+6. **撤销历史**：新开手动编辑的首帧 `ts.clear_undoer()` 清空上一会话的 egui `Undoer`（对齐 Qt `setText` 清空 undo/redo 的文档化行为；未单独探针 Qt 的 undoEnabled）；同一会话内菜单动作与键入共用同一撤销栈，约 1 s 稳定期合并规则同前。
+7. **菜单动作不提交**：Cut/Delete 清空缓冲、Paste 填入文本后仍需 `Enter` 或第 (14) 步的提交路径才写入；此时按 `Enter` 提交的是缓冲文本（空白会走既有 `submit_manual_setpoint` 校验阶梯）。取消（第二次 `Esc`）恢复为快照当前值，不写日志、不写引擎。
+8. **其它输入控件仍未接入**：设置/设备设置对话框的 `text_input` 字段、导入对话框路径/文件名框、诊断面板纯文本区等仍没有右键菜单；共享助手已就位可直接复用。仅离屏 wgpu + kittest（1400×860）；真实桌面（高分屏、多显示器边界、真实右键/剪贴板事件、输入法）与仪表未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。

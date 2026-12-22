@@ -736,6 +736,8 @@ pub struct MainView {
     pub dev_edit_ctx: EditCtxState,
     /// Standard edit context menu state of the inline table cell editor (QLineEdit#cellEditor).
     pub cell_edit_ctx: EditCtxState,
+    /// Standard edit context menu state of the inline manual setpoint input (QLineEdit#setpointInput, plain mode).
+    pub setpoint_edit_ctx: EditCtxState,
     /// Mirror of "the clipboard holds text": updated when this app copies text, when a paste event arrives,
     /// and read from the system clipboard when an edit menu opens. Drives the Paste item's enabled state.
     pub clipboard_has_text: bool,
@@ -1122,7 +1124,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -1425,11 +1427,13 @@ impl MainView {
         self.manual_edit = Some((device_id.to_string(), text));
         self.manual_focus_pending = true;
         self.state.status_detail = format!("手动设定 · {label} · Enter 确认 · Esc 取消");
+        self.setpoint_edit_ctx.reset();
     }
 
     /// Leave the inline setpoint editor. main_window._on_manual_editing(active=False): when the
     /// detail still belongs to the manual edit it falls back to 已应用工况 / 尚未应用工况.
     pub fn end_manual_edit(&mut self) {
+        self.setpoint_edit_ctx.reset();
         self.manual_focus_pending = false;
         if self.manual_edit.take().is_some() && self.state.status_detail.starts_with("手动设定") {
             let applied = self.state.last_apply.as_ref().map(|a| a.success).unwrap_or(false);
@@ -3071,7 +3075,7 @@ impl MainView {
         let p = ui.painter_at(rect);
         // while the inline cell editor's edit menu is open (or the closing click of the popup is pending) the
         // table's own controls ignore pointer hover, clicks and the wheel (the popup grabs press and release)
-        let table_blocked = self.cell_edit_ctx.blocked();
+        let table_blocked = self.cell_edit_ctx.blocked() || self.setpoint_edit_ctx.blocked();
         self.last_header_rects.clear();
         self.last_header_labels.clear();
         self.last_pick_area = None;
@@ -3563,7 +3567,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // While the search field's context menu is open it grabs the pointer and keyboard like a QMenu popup: the
         // frame in which a click closes it must not also activate whatever widget sits underneath (header icons,
         // filter chips, 最新 pill, log rows). Captured before the search block may close or open the menu.
-        let search_popup_open = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click || self.dialog_state.help_edit_ctx.menu.is_some() || self.dialog_state.help_edit_ctx.swallow_click || self.cell_edit_ctx.menu.is_some() || self.cell_edit_ctx.swallow_click;
+        let search_popup_open = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click || self.dialog_state.help_edit_ctx.menu.is_some() || self.dialog_state.help_edit_ctx.swallow_click || self.cell_edit_ctx.menu.is_some() || self.cell_edit_ctx.swallow_click || self.setpoint_edit_ctx.menu.is_some() || self.setpoint_edit_ctx.swallow_click;
         let search_click_blocked = search_popup_open;
         let p = ui.painter_at(rect);
         self.last_log_chip_rects.clear();
@@ -4304,7 +4308,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let grid = self.state.view_mode == ViewMode::Grid;
         // QMenu grabs the mouse while an edit context menu (log or device search) is open: every pointer
         // handler of the device panel ignores presses/clicks/hover until the popup has closed and its click is done.
-        let panel_blocked = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click || self.dialog_state.help_edit_ctx.menu.is_some() || self.dialog_state.help_edit_ctx.swallow_click || self.cell_edit_ctx.menu.is_some() || self.cell_edit_ctx.swallow_click;
+        let panel_blocked = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click || self.dialog_state.help_edit_ctx.menu.is_some() || self.dialog_state.help_edit_ctx.swallow_click || self.cell_edit_ctx.menu.is_some() || self.cell_edit_ctx.swallow_click || self.setpoint_edit_ctx.menu.is_some() || self.setpoint_edit_ctx.swallow_click;
         // set_manual_enabled(False) ends an open setpoint edit (read-only toggled, disconnected, device offline)
         if let Some((id, _)) = self.manual_edit.clone() {
             let online = self.state.snapshots.iter().find(|s| s.device_id == id).map(|s| s.online).unwrap_or(false);
@@ -4843,7 +4847,11 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                     }
                 }
             }
-        }    }
+        }
+        // the swallowed press is over once the primary button is up and its release frame has passed
+        let (pd, pr) = ui.ctx().input(|i| (i.pointer.primary_down(), i.pointer.any_released()));
+        if self.setpoint_edit_ctx.swallow_click && !pd && !pr { self.setpoint_edit_ctx.swallow_click = false; }
+    }
 
     fn paint_device_grid_tile(&mut self, ui: &mut Ui, cr: Rect, clip: Rect, si: usize, ring: f32, pulse: Option<u8>) {
         let snap: &DeviceSnapshot = &self.state.snapshots[si];
@@ -4861,6 +4869,8 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let gauge_color = gauge_tone_color(tone, color);
         let sp_ink = match tone { "error" => Color32::from_rgb(0xC0, 0x32, 0x2F), "warn" => Color32::from_rgb(0xB5, 0x47, 0x08), "muted" => Color32::from_rgb(0x98, 0xA2, 0xB3), _ => INK };
         let cp = ui.painter_at(cr.intersect(clip));
+        // while the inline setpoint edit menu is open (or its closing click is pending) the card controls ignore pointers
+        let card_blocked = self.setpoint_edit_ctx.blocked();
         widgets::rounded(&cp, cr, 10, SURFACE, Some(CARD_LINE));
         let bar = Rect::from_min_max(pos2(cr.left() + 5.0, cr.top() + 8.0), pos2(cr.left() + 9.0, cr.bottom() - 8.0));
         cp.rect_filled(bar, CornerRadius::same(2), rail_color);
@@ -4877,11 +4887,12 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // the gas menu (main_window.change_device_gas on selection).
         let gas_btn = Rect::from_min_max(pos2(cr.left() + 13.0, glyph_y - 13.0), pos2(cr.left() + 38.0 + name_w + 16.0, glyph_y + 13.0));
         let gas_resp = ui.interact(gas_btn, ui.id().with(("card_gas", snap.device_id.as_str())), Sense::click());
-        if gas_resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-        let gas_ink = if gas_resp.hovered() { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { INK };
+        let gas_hovered = gas_resp.hovered() && !card_blocked;
+        if gas_hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        let gas_ink = if gas_hovered { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { INK };
         widgets::text(&cp, pos2(cr.left() + 38.0, glyph_y), Align2::LEFT_CENTER, &name, name_font.clone(), gas_ink);
-        widgets::icon(&cp, Rect::from_min_size(pos2(cr.left() + 38.0 + name_w + 3.0, glyph_y + 1.0), vec2(8.0, 8.0)), Icon::ChevronDown, if gas_resp.hovered() { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { Color32::from_rgb(0x8A, 0x94, 0xA6) }, 1.3);
-        let gas_clicked = gas_resp.on_hover_text("选择气体").clicked();
+        widgets::icon(&cp, Rect::from_min_size(pos2(cr.left() + 38.0 + name_w + 3.0, glyph_y + 1.0), vec2(8.0, 8.0)), Icon::ChevronDown, if gas_hovered { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { Color32::from_rgb(0x8A, 0x94, 0xA6) }, 1.3);
+        let gas_clicked = if card_blocked { false } else { gas_resp.on_hover_text("选择气体").clicked() };
         self.last_gas_rects.push((snap.device_id.clone(), gas_btn));
         let identity = format!("Unit {}", snap.unit_id);
         let id_font = theme::regular(11.0);
@@ -4897,14 +4908,14 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // 设备设置（这台流量计） (configure_requested → main_window.open_device_config).
         let gear_rect = Rect::from_center_size(small(right - 62.0).center(), vec2(20.0, 20.0));
         let gear_resp = ui.interact(gear_rect, ui.id().with(("card_gear", snap.device_id.as_str())), Sense::click());
-        let gear_hovered = gear_resp.hovered();
-        let gear_pressed = gear_resp.is_pointer_button_down_on();
+        let gear_hovered = gear_resp.hovered() && !card_blocked;
+        let gear_pressed = gear_resp.is_pointer_button_down_on() && !card_blocked;
         if gear_hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         if gear_hovered || gear_pressed {
             cp.rect_filled(gear_rect, CornerRadius::same(5), if gear_pressed { Color32::from_rgb(0xE9, 0xEE, 0xF5) } else { Color32::from_rgb(0xF2, 0xF4, 0xF7) });
         }
-        let gear_resp = gear_resp.on_hover_text("设备设置（这台流量计）");
-        let gear_clicked = gear_resp.clicked();
+        let gear_resp = if card_blocked { gear_resp } else { gear_resp.on_hover_text("设备设置（这台流量计）") };
+        let gear_clicked = gear_resp.clicked() && !card_blocked;
         widgets::icon(&cp, small(right - 62.0), Icon::Gear, MUTED_TEXT, 1.5);
         // device_card.source_btn (SourceButton → QToolButton#sourceButton, checkable, 20x20, radius 5,
         // pointing hand): a click toggles the source-column pick mode for this card. Checked (picking):
@@ -4916,12 +4927,12 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // release over the header band / rows binds (drag_stopped → finish_source_drag). Right-click opens the
         // context menu (device_card._source_menu).
         let src_resp = ui.interact(src_rect, ui.id().with(("card_source", snap.device_id.as_str())), Sense::click_and_drag());
-        let src_dragging = src_resp.dragged();
-        let src_drag_started = src_resp.drag_started();
-        let src_drag_stopped = src_resp.drag_stopped();
-        let src_menu_pos = if src_resp.secondary_clicked() { ui.ctx().pointer_interact_pos() } else { None };
-        let src_hovered = src_resp.hovered();
-        let src_pressed = src_resp.is_pointer_button_down_on();
+        let src_dragging = src_resp.dragged() && !card_blocked;
+        let src_drag_started = src_resp.drag_started() && !card_blocked;
+        let src_drag_stopped = src_resp.drag_stopped() && !card_blocked;
+        let src_menu_pos = if src_resp.secondary_clicked() && !card_blocked { ui.ctx().pointer_interact_pos() } else { None };
+        let src_hovered = src_resp.hovered() && !card_blocked;
+        let src_pressed = src_resp.is_pointer_button_down_on() && !card_blocked;
         let src_active = self.source_pick.as_deref() == Some(snap.device_id.as_str());
         if src_dragging { ui.ctx().set_cursor_icon(CursorIcon::Crosshair); }
         else if src_hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
@@ -4930,8 +4941,8 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         } else if src_hovered || src_active {
             cp.rect_filled(src_rect, CornerRadius::same(5), Color32::from_rgb(0xEF, 0xF4, 0xFF));
         }
-        let src_resp = src_resp.on_hover_text(if src_active { "点击表头选择来源；Esc 取消" } else { "选择来源列（可拖到表格列上直接关联）" });
-        let src_clicked = src_resp.clicked();
+        let src_resp = if card_blocked { src_resp } else { src_resp.on_hover_text(if src_active { "点击表头选择来源；Esc 取消" } else { "选择来源列（可拖到表格列上直接关联）" }) };
+        let src_clicked = src_resp.clicked() && !card_blocked;
         widgets::icon(&cp, small(right - 42.0), Icon::List, if src_active { color } else { MUTED_TEXT }, 1.5);
         self.last_source_rects.push((snap.device_id.clone(), src_rect));
         // right-most: device_card.drag_handle (DragHandle, 18×18 six-dot grip) replaces the old stand-in glyph
@@ -4970,24 +4981,41 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             let er = Rect::from_min_size(pos2(cr.left() + 42.0, sy - 10.0), vec2(widgets::text_width(ui, "0.0000", &sp_font).max(sp_w) + 42.0, 20.0));
             let te_id = ui.id().with(("manual_setpoint", snap.device_id.as_str()));
             if let Some((_, buf)) = self.manual_edit.as_mut() {
+                // SetpointInput is a QLineEdit subclass that only overrides key/focus events: it keeps QLineEdit's
+                // default context menu (part 92) — the standard edit menu through the shared EditCtxState, fifth
+                // user. Handled before the TextEdit; while the popup is open (or the click that closed it is being
+                // swallowed) the editor stays open: Esc / Enter / lost-focus neither submit nor cancel, and focus
+                // returns to the field once the menu closes.
+                clipboard_mirror_scan(ui, &mut self.clipboard_has_text);
+                let was_blocked = self.setpoint_edit_ctx.blocked();
+                let others = self.log_edit_ctx.blocked() || self.dev_edit_ctx.blocked() || self.cell_edit_ctx.blocked() || self.dialog_state.help_edit_ctx.blocked();
+                let fr = edit_ctx_before_text(ui, &mut self.setpoint_edit_ctx, te_id, er, buf, &mut self.clipboard_has_text, self.clipboard_override.as_deref(), others);
                 // SetpointInput focus style: selection-background-color #2F6FED; selection text #FFFFFF
                 let resp = ui.scope(|ui| {
                     ui.visuals_mut().selection.bg_fill = Color32::from_rgb(0x2F, 0x6F, 0xED);
                     ui.visuals_mut().selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
                     ui.put(er, egui::TextEdit::singleline(buf).id(te_id).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).font(sp_font.clone()).text_color(sp_ink).margin(egui::Margin::symmetric(0, 2)))
                 }).inner;
+                edit_ctx_after_text_input(ui, &mut self.setpoint_edit_ctx, te_id, er, buf.as_str(), fr.pending_cursor, fr.refocus);
                 if self.manual_focus_pending {
                     resp.request_focus();
                     // device_card._set_manual_editing: input.selectAll() when the editor takes focus so
                     // the operator can type over the whole number (egui keeps the selection in TextEditState).
                     let mut ts = egui::text_edit::TextEditState::load(ui.ctx(), te_id).unwrap_or_default();
+                    // a new manual edit starts like a fresh QLineEdit (Qt's set_value/_cancel call setText, which clears
+                    // the undo/redo history): drop the previous session's Undoer so Undo/Redo start disabled
+                    ts.clear_undoer();
                     let n = buf.chars().count();
                     ts.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
                     ts.store(ui.ctx(), te_id);
                     self.manual_focus_pending = false;
                 }
-                if ui.input(|i| i.key_pressed(egui::Key::Escape)) { sp_action = Some(false); }
-                else if resp.lost_focus() { sp_action = Some(ui.input(|i| i.key_pressed(egui::Key::Enter))); }
+                let popup_holds = was_blocked || self.setpoint_edit_ctx.menu.is_some();
+                if !popup_holds {
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) { sp_action = Some(false); }
+                    else if resp.lost_focus() { sp_action = Some(ui.input(|i| i.key_pressed(egui::Key::Enter))); }
+                }
+                edit_ctx_paint(ui, &mut self.setpoint_edit_ctx, te_id, buf.as_str(), self.clipboard_has_text);
             }
             // the unit stays beside the number while editing (grid_setpoint_unit is its own widget in Qt)
             widgets::text(&cp, pos2(cr.left() + 44.0 + sp_w + 4.0, sy + 1.0), Align2::LEFT_CENTER, &unit_lower, theme::regular(10.5), MUTED);
@@ -4997,11 +5025,11 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             if snap.online && self.manual_setpoint_enabled() {
                 let hit = Rect::from_min_size(pos2(cr.left() + 42.0, sy - 10.0), vec2(sp_w + 6.0, 20.0));
                 let resp = ui.interact(hit, ui.id().with(("sp_hit", snap.device_id.as_str())), Sense::click());
-                if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::Text); }
+                if resp.hovered() && !card_blocked { ui.ctx().set_cursor_icon(CursorIcon::Text); }
                 // SetpointEditor tooltip: 设定值（{unit}）· Enter 确认, or 连接后可手动设定 when disabled
                 let tip = if self.manual_setpoint_enabled() { format!("设定值（{unit_upper}）· Enter 确认") } else { "连接后可手动设定".to_string() };
-                let resp = resp.on_hover_text(tip);
-                if resp.clicked() { sp_clicked = true; }
+                let resp = if card_blocked { resp } else { resp.on_hover_text(tip) };
+                if resp.clicked() && !card_blocked { sp_clicked = true; }
             }
         }
         // grid alert overlay (device_card._place_alert_overlay fallback): one short line on the
@@ -5121,6 +5149,8 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             else if !online { Color32::from_rgb(0xCB, 0xD5, 0xE1) }
             else { match tone { "error" => Color32::from_rgb(0xC0, 0x32, 0x2F), "warn" => Color32::from_rgb(0xB5, 0x47, 0x08), _ => color } };
         let cp = ui.painter_at(cr.intersect(clip));
+        // while the inline setpoint edit menu is open (or its closing click is pending) the card controls ignore pointers
+        let card_blocked = self.setpoint_edit_ctx.blocked();
         widgets::rounded(&cp, cr, 10, SURFACE, Some(CARD_LINE));
         // side bar: grey offline, state ink online, pulsing device colour while connecting
         let bar = Rect::from_min_max(pos2(cr.left() + 5.0, cr.top() + 8.0), pos2(cr.left() + 9.0, cr.bottom() - 8.0));
@@ -5137,11 +5167,12 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // text #316CF4, pointing-hand cursor, tooltip 选择气体; click opens the gas menu.
         let gas_btn = Rect::from_min_max(pos2(cr.left() + 15.0, glyph_y - 14.0), pos2(cr.left() + 40.0 + name_w + 16.0, glyph_y + 14.0));
         let gas_resp = ui.interact(gas_btn, ui.id().with(("card_gas", snap.device_id.as_str())), Sense::click());
-        if gas_resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-        let gas_ink = if gas_resp.hovered() { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { INK };
+        let gas_hovered = gas_resp.hovered() && !card_blocked;
+        if gas_hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        let gas_ink = if gas_hovered { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { INK };
         widgets::text(&cp, pos2(cr.left() + 40.0, glyph_y), Align2::LEFT_CENTER, &name, name_font, gas_ink);
-        widgets::icon(&cp, Rect::from_min_size(pos2(cr.left() + 40.0 + name_w + 3.0, glyph_y + 1.0), vec2(8.0, 8.0)), Icon::ChevronDown, if gas_resp.hovered() { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { Color32::from_rgb(0x8A, 0x94, 0xA6) }, 1.3);
-        let gas_clicked = gas_resp.on_hover_text("选择气体").clicked();
+        widgets::icon(&cp, Rect::from_min_size(pos2(cr.left() + 40.0 + name_w + 3.0, glyph_y + 1.0), vec2(8.0, 8.0)), Icon::ChevronDown, if gas_hovered { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { Color32::from_rgb(0x8A, 0x94, 0xA6) }, 1.3);
+        let gas_clicked = if card_blocked { false } else { gas_resp.on_hover_text("选择气体").clicked() };
         self.last_gas_rects.push((snap.device_id.clone(), gas_btn));
         // identity text
         // identity text
@@ -5180,14 +5211,14 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // 设备设置（这台流量计）; drawn before the icons so the glyph sits on top of the hover fill.
         let gear_rect = Rect::from_center_size(ic(right - 75.0).center(), vec2(20.0, 20.0));
         let gear_resp = ui.interact(gear_rect, ui.id().with(("card_gear", snap.device_id.as_str())), Sense::click());
-        let gear_hovered = gear_resp.hovered();
-        let gear_pressed = gear_resp.is_pointer_button_down_on();
+        let gear_hovered = gear_resp.hovered() && !card_blocked;
+        let gear_pressed = gear_resp.is_pointer_button_down_on() && !card_blocked;
         if gear_hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         if gear_hovered || gear_pressed {
             cp.rect_filled(gear_rect, CornerRadius::same(5), if gear_pressed { Color32::from_rgb(0xE9, 0xEE, 0xF5) } else { Color32::from_rgb(0xF2, 0xF4, 0xF7) });
         }
-        let gear_resp = gear_resp.on_hover_text("设备设置（这台流量计）");
-        let gear_clicked = gear_resp.clicked();
+        let gear_resp = if card_blocked { gear_resp } else { gear_resp.on_hover_text("设备设置（这台流量计）") };
+        let gear_clicked = gear_resp.clicked() && !card_blocked;
         // device_card.source_btn (SourceButton → QToolButton#sourceButton, checkable, 20x20, radius 5,
         // pointing hand): a click toggles the source-column pick mode for this card. Checked (picking):
         // fill #EFF4FF and the icon takes the device colour; at rest #667085. Hover #EFF4FF, pressed
@@ -5199,12 +5230,12 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // release over the header band / rows binds (drag_stopped → finish_source_drag). Right-click opens the
         // context menu (device_card._source_menu).
         let src_resp = ui.interact(src_rect, ui.id().with(("card_source", snap.device_id.as_str())), Sense::click_and_drag());
-        let src_dragging = src_resp.dragged();
-        let src_drag_started = src_resp.drag_started();
-        let src_drag_stopped = src_resp.drag_stopped();
-        let src_menu_pos = if src_resp.secondary_clicked() { ui.ctx().pointer_interact_pos() } else { None };
-        let src_hovered = src_resp.hovered();
-        let src_pressed = src_resp.is_pointer_button_down_on();
+        let src_dragging = src_resp.dragged() && !card_blocked;
+        let src_drag_started = src_resp.drag_started() && !card_blocked;
+        let src_drag_stopped = src_resp.drag_stopped() && !card_blocked;
+        let src_menu_pos = if src_resp.secondary_clicked() && !card_blocked { ui.ctx().pointer_interact_pos() } else { None };
+        let src_hovered = src_resp.hovered() && !card_blocked;
+        let src_pressed = src_resp.is_pointer_button_down_on() && !card_blocked;
         let src_active = self.source_pick.as_deref() == Some(snap.device_id.as_str());
         if src_dragging { ui.ctx().set_cursor_icon(CursorIcon::Crosshair); }
         else if src_hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
@@ -5213,8 +5244,8 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         } else if src_hovered || src_active {
             cp.rect_filled(src_rect, CornerRadius::same(5), Color32::from_rgb(0xEF, 0xF4, 0xFF));
         }
-        let src_resp = src_resp.on_hover_text(if src_active { "点击表头选择来源；Esc 取消" } else { "选择来源列（可拖到表格列上直接关联）" });
-        let src_clicked = src_resp.clicked();
+        let src_resp = if card_blocked { src_resp } else { src_resp.on_hover_text(if src_active { "点击表头选择来源；Esc 取消" } else { "选择来源列（可拖到表格列上直接关联）" }) };
+        let src_clicked = src_resp.clicked() && !card_blocked;
         widgets::icon(&cp, ic(right - 56.0), Icon::List, if src_active { color } else { MUTED_TEXT }, 1.5);
         self.last_source_rects.push((snap.device_id.clone(), src_rect));
         if online {
@@ -5299,24 +5330,37 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             let er = Rect::from_min_size(pos2(set_x - 2.0, v_y - 9.0), vec2(widgets::text_width(ui, "0.0000", &sf).max(sw) + 14.0, 22.0));
             let te_id = ui.id().with(("manual_setpoint", snap.device_id.as_str()));
             if let Some((_, buf)) = self.manual_edit.as_mut() {
+                // SetpointInput keeps QLineEdit's default context menu (part 92), shared EditCtxState helpers.
+                clipboard_mirror_scan(ui, &mut self.clipboard_has_text);
+                let was_blocked = self.setpoint_edit_ctx.blocked();
+                let others = self.log_edit_ctx.blocked() || self.dev_edit_ctx.blocked() || self.cell_edit_ctx.blocked() || self.dialog_state.help_edit_ctx.blocked();
+                let fr = edit_ctx_before_text(ui, &mut self.setpoint_edit_ctx, te_id, er, buf, &mut self.clipboard_has_text, self.clipboard_override.as_deref(), others);
                 // SetpointInput focus style: selection-background-color #2F6FED; selection text #FFFFFF
                 let resp = ui.scope(|ui| {
                     ui.visuals_mut().selection.bg_fill = Color32::from_rgb(0x2F, 0x6F, 0xED);
                     ui.visuals_mut().selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
                     ui.put(er, egui::TextEdit::singleline(buf).id(te_id).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).font(sf.clone()).text_color(sp_ink).margin(egui::Margin::symmetric(2, 2)))
                 }).inner;
+                edit_ctx_after_text_input(ui, &mut self.setpoint_edit_ctx, te_id, er, buf.as_str(), fr.pending_cursor, fr.refocus);
                 if self.manual_focus_pending {
                     resp.request_focus();
                     // device_card._set_manual_editing: input.selectAll() when the editor takes focus so
                     // the operator can type over the whole number (egui keeps the selection in TextEditState).
                     let mut ts = egui::text_edit::TextEditState::load(ui.ctx(), te_id).unwrap_or_default();
+                    // a new manual edit starts like a fresh QLineEdit (Qt's set_value/_cancel call setText, which clears
+                    // the undo/redo history): drop the previous session's Undoer so Undo/Redo start disabled
+                    ts.clear_undoer();
                     let n = buf.chars().count();
                     ts.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
                     ts.store(ui.ctx(), te_id);
                     self.manual_focus_pending = false;
                 }
-                if ui.input(|i| i.key_pressed(egui::Key::Escape)) { sp_action = Some(false); }
-                else if resp.lost_focus() { sp_action = Some(ui.input(|i| i.key_pressed(egui::Key::Enter))); }
+                let popup_holds = was_blocked || self.setpoint_edit_ctx.menu.is_some();
+                if !popup_holds {
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) { sp_action = Some(false); }
+                    else if resp.lost_focus() { sp_action = Some(ui.input(|i| i.key_pressed(egui::Key::Enter))); }
+                }
+                edit_ctx_paint(ui, &mut self.setpoint_edit_ctx, te_id, buf.as_str(), self.clipboard_has_text);
             }
             // the unit stays beside the number while editing
             widgets::text(&cp, pos2(set_x + sw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
@@ -5326,11 +5370,11 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             if snap.online && self.manual_setpoint_enabled() {
                 let hit = Rect::from_min_size(pos2(set_x - 2.0, v_y - 9.0), vec2(sw + 6.0, 22.0));
                 let resp = ui.interact(hit, ui.id().with(("sp_hit", snap.device_id.as_str())), Sense::click());
-                if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::Text); }
+                if resp.hovered() && !card_blocked { ui.ctx().set_cursor_icon(CursorIcon::Text); }
                 // SetpointEditor tooltip: 设定值（{unit}）· Enter 确认, or 连接后可手动设定 when disabled
                 let tip = if self.manual_setpoint_enabled() { format!("设定值（{}）· Enter 确认", device.map(|d| d.unit.clone()).unwrap_or_else(|| unit.to_uppercase())) } else { "连接后可手动设定".to_string() };
-                let resp = resp.on_hover_text(tip);
-                if resp.clicked() { sp_clicked = true; }
+                let resp = if card_blocked { resp } else { resp.on_hover_text(tip) };
+                if resp.clicked() && !card_blocked { sp_clicked = true; }
             }
         }
         // gauge ticks + flow bar (hidden on narrow cards where they would collide with values)
