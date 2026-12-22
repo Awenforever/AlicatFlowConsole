@@ -7200,3 +7200,238 @@ fn apply_and_shut_all_validation_chain_and_finish_logs_match_python_apply_curren
     let _ = view.state.logger.as_mut().map(|l| l.close());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn log_message_context_menu_copy_and_select_all_like_python_label() {
+    // QLabel#logMessage has contextMenuPolicy DefaultContextMenu: right-clicking it pops QTextControl's
+    // standard context menu for a read-only selectable label — "Copy" (enabled only when THIS label has a
+    // selection), a separator and "Select All" (always enabled) — styled by theme.qss QMenu rules
+    // (white, 1 px #D0D5DD border, radius 8, padding 5, items 148×28, separator 1 px #EAECF0 with 4 px
+    // margins, selected item #EFF4FF / #1D4ED8, radius 5). Right-click on the stamp or anywhere else shows no
+    // menu; opening does not change the selection; clicking an item runs it and closes the menu.
+    use egui_kittest::Harness;
+    use crate::ui::main_view::{log_ctx_menu_rect, LOG_MENU_COPY, LOG_MENU_SELECT_ALL};
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 1000.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-logmenu-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::new(plain_config(), "config.example.json".into(), false, false);
+    state.set_session_base(dir.clone());
+    state.push_log("INFO", "  应用成功：工况 1，耗时 1.25 s  ".into());
+    state.push_log("WARN", "CH4 轮询正常 Polling 失败".into());
+    state.push_log("ERROR", "加载失败：文件被占用".into());
+    for (i, e) in state.logs.iter_mut().enumerate() { e.time = format!("12:00:{i:02}"); }
+    let mut v = MainView::new(state);
+    v.log_follow = false; v.scroll_log = 0.0;
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_step_dt(1.0 / 60.0).with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h1.step(); h1.step();
+    let logs = h1.state().last_layout.logs;
+    let body = egui::Rect::from_min_max(egui::pos2(logs.left() + 10.0, logs.top() + 46.0), egui::pos2(logs.right() - 10.0, logs.bottom() - 8.0));
+    let msg_x = body.left() + 115.0;
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let count = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let rclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let rows = h1.state().last_log_row_rects.clone();
+    let row = |idx: usize| -> egui::Rect { rows.iter().find(|(i, _, _)| *i == idx).map(|(_, r, _)| *r).unwrap_or_else(|| panic!("row {idx} painted")) };
+    let r0 = row(0); let r1 = row(1); let r2 = row(2);
+    let white = [0xFFu8, 0xFF, 0xFF];
+    let border = [0xD0u8, 0xD5, 0xDD];
+    let sep = [0xEAu8, 0xEC, 0xF0];
+    let pill = [0xEFu8, 0xF4, 0xFF];
+    let ink = [0x1Du8, 0x29, 0x39];
+    let ink_sel = [0x1Du8, 0x4E, 0xD8];
+    let ink_dis = [0x8Eu8, 0x94, 0x9C];
+    let hl_blue = [0x30u8, 0x8C, 0xC6];
+    let copied_cmds = |h: &Harness<MainView>| -> Vec<String> { h.output().platform_output.commands.iter().filter_map(|c| match c { egui::OutputCommand::CopyText(s) => Some(s.clone()), _ => None }).collect() };
+    assert!(h1.state().log_ctx_menu.is_none() && h1.state().last_log_menu.is_none(), "no menu initially");
+    // (1) right-click on the first message line with no selection → menu at the pointer, Copy disabled
+    let click1 = egui::pos2(msg_x + 30.0, r0.top() + 14.5);
+    rclick(&mut h1, click1);
+    let menu = h1.state().log_ctx_menu.clone().expect("context menu open");
+    assert_eq!((menu.time.as_str(), menu.level.as_str()), ("12:00:00", "INFO"), "the menu belongs to the right-clicked label");
+    assert!(menu.active.is_none());
+    let (mr, items) = h1.state().last_log_menu.clone().expect("menu geometry recorded");
+    assert_eq!((mr.left(), mr.top(), mr.width(), mr.height()), (click1.x.round(), click1.y.round(), 160.0, 77.0), "QMenu sizeHint 160×77 at the pointer (snapped to whole window pixels like Qt popups)");
+    let copy_r = items.iter().find(|(i, _)| *i == LOG_MENU_COPY).map(|(_, r)| *r).unwrap();
+    let all_r = items.iter().find(|(i, _)| *i == LOG_MENU_SELECT_ALL).map(|(_, r)| *r).unwrap();
+    assert_eq!((copy_r.left(), copy_r.top(), copy_r.width(), copy_r.height()), (mr.left() + 6.0, mr.top() + 6.0, 148.0, 28.0), "Copy item geometry from QSS padding 5 + border 1");
+    assert_eq!((all_r.left(), all_r.top(), all_r.width(), all_r.height()), (mr.left() + 6.0, mr.top() + 43.0, 148.0, 28.0), "Select All item below the 9 px separator block");
+    let img0 = h1.render().expect("wgpu render menu without selection");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 2.0), white, "menu background white inside the top border");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 30.0), white, "menu background white");
+    assert_eq!(px(&img0, mr.left(), mr.top() + 30.0), border, "1 px #D0D5DD border on the left edge");
+    assert_eq!(px(&img0, mr.right() - 1.0, mr.top() + 30.0), border, "1 px #D0D5DD border on the right edge");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.bottom() - 1.0), border, "1 px #D0D5DD border on the bottom edge");
+    assert_ne!(px(&img0, mr.left(), mr.top()), border, "rounded corner (radius 8) leaves the corner pixel transparent");
+    assert_ne!(px(&img0, mr.left(), mr.top()), white, "rounded corner reveals the panel underneath");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 38.0), sep, "separator line #EAECF0 at y + 38");
+    assert_eq!(count(&img0, mr, sep), 132, "132 px wide separator line (148 − 2·8 margins)");
+    assert_eq!(px(&img0, mr.left() + 12.0, mr.top() + 38.0), white, "separator starts 8 px inside the item column (x = left + 14)");
+    assert_eq!(px(&img0, mr.left() + 147.0, mr.top() + 38.0), white, "separator ends 8 px before the item column right edge (left + 146)");
+    assert!(count(&img0, copy_r, pill) == 0, "Copy is not highlighted at rest");
+    assert!(count(&img0, copy_r, ink_dis) > 20, "disabled Copy is drawn in the 50 % blend #8E949C ({} px)", count(&img0, copy_r, ink_dis));
+    assert_eq!(count(&img0, copy_r, ink), 0, "no enabled ink #1D2939 in the disabled Copy item");
+    assert!(count(&img0, all_r, ink) > 20, "Select All is enabled (#1D2939 ink: {} px)", count(&img0, all_r, ink));
+    assert_eq!(count(&img0, all_r, pill), 0, "no pill at rest");
+    assert!(count(&img0, all_r.shrink2(egui::vec2(10.0, 4.0)), ink) > 20, "Select All label + shortcut drawn inside the item");
+    img0.save(out_dir().join("log_ctx_menu_no_selection.png")).expect("save png");
+    // (2) hovering Select All: #EFF4FF pill radius 5 with #1D4ED8 text
+    h1.event(egui::Event::PointerMoved(all_r.center())); h1.step(); h1.step();
+    assert_eq!(h1.state().log_ctx_menu.as_ref().and_then(|m| m.active), Some(LOG_MENU_SELECT_ALL), "hover selects Select All");
+    let img1 = h1.render().expect("wgpu render menu hover");
+    assert!(count(&img1, all_r, pill) > 3000, "hovered item pill #EFF4FF fills the 148×28 rounded rect ({} px)", count(&img1, all_r, pill));
+    let c11 = px(&img1, all_r.left() + 1.0, all_r.top() + 1.0);
+    assert!(c11 != pill && c11[0] >= 240 && c11[1] >= 240 && c11[2] >= 245, "pill corner is rounded (radius 5): pixel (1,1) is only lightly tinted: {c11:?}");
+    assert_eq!(px(&img1, all_r.left() + 4.0, all_r.top() + 1.0), pill, "pill colour 4 px from the left on the first row");
+    assert!(count(&img1, all_r, ink_sel) > 20, "selected text turns #1D4ED8 ({} px)", count(&img1, all_r, ink_sel));
+    assert_eq!(count(&img1, all_r, ink), 0, "no #1D2939 left in the selected item");
+    assert_eq!(count(&img1, copy_r, pill), 0, "Copy stays unhighlighted while Select All is hovered");
+    img1.save(out_dir().join("log_ctx_menu_hover_select_all.png")).expect("save png");
+    // hovering the disabled Copy item does not highlight it
+    h1.event(egui::Event::PointerMoved(copy_r.center())); h1.step(); h1.step();
+    assert_eq!(h1.state().log_ctx_menu.as_ref().and_then(|m| m.active), None, "disabled Copy does not highlight on hover");
+    assert!(h1.state().log_ctx_menu.is_some(), "menu still open");
+    // (3) clicking Select All selects the whole display text of the label (both lines) and closes the menu
+    lclick(&mut h1, all_r.center());
+    assert!(h1.state().log_ctx_menu.is_none(), "activating an item closes the menu");
+    assert!(h1.state().last_log_menu.is_none(), "no menu painted any more");
+    let sel = h1.state().log_sel.clone().expect("Select All created a selection");
+    let disp0 = "应用成功 · 工况 1\n耗时  1.25 s";
+    assert_eq!(sel.range(), (0, disp0.chars().count()), "the whole display text is selected");
+    assert_eq!(h1.state().log_selected_text().as_deref(), Some(disp0));
+    assert!(!h1.state().log_sel_word, "Select All is a character selection, not word mode");
+    let bands = h1.state().last_log_sel_rects.clone();
+    assert_eq!(bands.len(), 2, "both lines of the two-line message are highlighted: {bands:?}");
+    let img2 = h1.render().expect("wgpu render after Select All");
+    assert!(count(&img2, bands[0], hl_blue) > 150 && count(&img2, bands[1], hl_blue) > 80, "both selection bands filled ({} / {} px)", count(&img2, bands[0], hl_blue), count(&img2, bands[1], hl_blue));
+    assert_eq!(copied_cmds(&h1).len(), 0, "Select All copies nothing");
+    // (4) right-click again on the same label: Copy is enabled now
+    rclick(&mut h1, click1);
+    let (mr, items) = h1.state().last_log_menu.clone().expect("menu reopened");
+    let copy_r = items.iter().find(|(i, _)| *i == LOG_MENU_COPY).map(|(_, r)| *r).unwrap();
+    let all_r = items.iter().find(|(i, _)| *i == LOG_MENU_SELECT_ALL).map(|(_, r)| *r).unwrap();
+    let img3 = h1.render().expect("wgpu render menu with selection");
+    assert!(count(&img3, copy_r, ink) > 20, "enabled Copy is drawn in #1D2939 ({} px)", count(&img3, copy_r, ink));
+    // (#1D2939 anti-aliased to 50 % over white equals #8E949C, so a few exact grey pixels can come from the enabled
+    // glyph edges; the disabled rendering is dominated by #8E949C instead)
+    assert!(count(&img3, copy_r, ink_dis) * 4 < count(&img3, copy_r, ink), "no disabled grey dominance when a selection exists ({} grey vs {} dark)", count(&img3, copy_r, ink_dis), count(&img3, copy_r, ink));
+    assert_eq!(h1.state().log_selected_text().as_deref(), Some(disp0), "right-click does not change the selection");
+    img3.save(out_dir().join("log_ctx_menu_copy_enabled.png")).expect("save png");
+    // hover Copy → pill; click → copies the selected text to the clipboard, closes the menu, keeps the selection
+    h1.event(egui::Event::PointerMoved(copy_r.center())); h1.step(); h1.step();
+    assert_eq!(h1.state().log_ctx_menu.as_ref().and_then(|m| m.active), Some(LOG_MENU_COPY), "hover selects the enabled Copy");
+    let img4 = h1.render().expect("wgpu render Copy hover");
+    assert!(count(&img4, copy_r, pill) > 3000 && count(&img4, copy_r, ink_sel) > 20, "Copy hover pill + blue text ({} / {} px)", count(&img4, copy_r, pill), count(&img4, copy_r, ink_sel));
+    img4.save(out_dir().join("log_ctx_menu_hover_copy.png")).expect("save png");
+    // (the copy command is emitted on the press frame that activates the item; read the output of that frame)
+    h1.event(egui::Event::PointerMoved(copy_r.center())); h1.step(); h1.step();
+    h1.event(egui::Event::PointerButton { pos: copy_r.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
+    let cmds_on_copy = copied_cmds(&h1);
+    assert!(h1.state().log_ctx_menu.is_none(), "Copy closes the menu");
+    h1.event(egui::Event::PointerButton { pos: copy_r.center(), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    assert_eq!(cmds_on_copy, vec![disp0.to_string()], "Copy puts the selected text on the clipboard (OutputCommand::CopyText)");
+    assert_eq!(copied_cmds(&h1).len(), 0, "the copy command was emitted once, not repeated on later frames");
+    assert_eq!(h1.state().log_sel_copied.as_deref(), Some(disp0), "the copied text is recorded");
+    assert_eq!(h1.state().log_selected_text().as_deref(), Some(disp0), "the selection stays after Copy");
+    assert!(h1.state().toast.is_none(), "menu Copy is silent like Ctrl+C (no toast)");
+    // (5) right-click on ANOTHER label (row 1) while row 0 is selected: the menu belongs to row 1 → Copy disabled
+    let click2 = egui::pos2(msg_x + 40.0, r1.top() + 14.0);
+    rclick(&mut h1, click2);
+    let menu = h1.state().log_ctx_menu.clone().expect("menu for row 1");
+    assert_eq!(menu.time, "12:00:01", "the menu targets the label under the pointer (row 1, the WARN entry)");
+    let (mr, items) = h1.state().last_log_menu.clone().expect("menu geometry");
+    let copy_r = items.iter().find(|(i, _)| *i == LOG_MENU_COPY).map(|(_, r)| *r).unwrap();
+    let img5 = h1.render().expect("wgpu render row1 menu");
+    assert_eq!(count(&img5, copy_r, ink), 0, "Copy is disabled for row 1 (the selection on row 0 does not enable it)");
+    assert!(count(&img5, copy_r, ink_dis) > 20, "Copy greyed out for row 1");
+    assert_eq!(h1.state().log_sel.as_ref().map(|s| s.time.as_str()), Some("12:00:00"), "the selection on row 0 is untouched by opening the menu on row 1");
+    img5.save(out_dir().join("log_ctx_menu_other_row_disabled_copy.png")).expect("save png");
+    // clicking the disabled Copy item: nothing happens (menu stays, clipboard untouched, selection untouched)
+    lclick(&mut h1, copy_r.center());
+    assert!(h1.state().log_ctx_menu.is_some(), "clicking a disabled action leaves the menu open");
+    assert_eq!(copied_cmds(&h1).len(), 0, "nothing copied by the disabled Copy");
+    assert_eq!(h1.state().log_sel.as_ref().map(|s| s.time.as_str()), Some("12:00:00"));
+    // Esc closes without changing anything
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().log_ctx_menu.is_none(), "Esc closes the menu");
+    assert_eq!(h1.state().log_sel.as_ref().map(|s| s.time.as_str()), Some("12:00:00"), "Esc keeps the existing selection");
+    // (6) keyboard: Down moves through enabled items only (Copy disabled → Select All), Enter activates it
+    rclick(&mut h1, click2);
+    assert!(h1.state().log_ctx_menu.is_some());
+    key(&mut h1, egui::Key::ArrowDown);
+    assert_eq!(h1.state().log_ctx_menu.as_ref().and_then(|m| m.active), Some(LOG_MENU_SELECT_ALL), "Down skips the disabled Copy");
+    key(&mut h1, egui::Key::ArrowDown);
+    assert_eq!(h1.state().log_ctx_menu.as_ref().and_then(|m| m.active), Some(LOG_MENU_SELECT_ALL), "single enabled item stays highlighted");
+    key(&mut h1, egui::Key::ArrowUp);
+    assert_eq!(h1.state().log_ctx_menu.as_ref().and_then(|m| m.active), Some(LOG_MENU_SELECT_ALL), "Up also stays on the only enabled item");
+    key(&mut h1, egui::Key::Enter);
+    assert!(h1.state().log_ctx_menu.is_none(), "Enter activates and closes");
+    assert_eq!(h1.state().log_selected_text().as_deref(), Some("CH4 轮询正常 Polling 失败"), "Select All from the keyboard selected row 1 entirely");
+    let img6 = h1.render().expect("wgpu render row1 selected");
+    let bands = h1.state().last_log_sel_rects.clone();
+    assert_eq!(bands.len(), 1);
+    assert!(count(&img6, bands[0], hl_blue) > 150, "row 1 fully highlighted ({} px)", count(&img6, bands[0], hl_blue));
+    // (7) right-click on the stamp column shows no menu and closes an open one without clearing the selection
+    rclick(&mut h1, egui::pos2(msg_x - 60.0, r2.top() + 14.0));
+    assert!(h1.state().log_ctx_menu.is_none(), "no menu on the timestamp label");
+    let click3 = egui::pos2(msg_x + 30.0, r2.top() + 14.0);
+    rclick(&mut h1, click3);
+    assert_eq!(h1.state().log_ctx_menu.as_ref().map(|m| m.time.as_str()), Some("12:00:02"), "menu opened on the ERROR row");
+    rclick(&mut h1, egui::pos2(logs.left() + 30.0, logs.top() + 20.0)); // header area of the log card
+    assert!(h1.state().log_ctx_menu.is_none(), "a secondary click outside any message closes the menu");
+    assert_eq!(h1.state().log_selected_text().as_deref(), Some("CH4 轮询正常 Polling 失败"), "the selection survives");
+    // (8) primary click outside the open menu closes it and is swallowed (does not move the caret); inside the
+    // padding / separator it only keeps the menu open
+    rclick(&mut h1, click3);
+    let (mr, items) = h1.state().last_log_menu.clone().expect("error row menu");
+    let sep_pt = egui::pos2(mr.left() + 80.0, mr.top() + 38.0);
+    lclick(&mut h1, sep_pt);
+    assert!(h1.state().log_ctx_menu.is_some(), "a click on the separator keeps the menu open");
+    assert_eq!(h1.state().log_selected_text().as_deref(), Some("CH4 轮询正常 Polling 失败"), "separator click changes nothing");
+    let outside = egui::pos2(msg_x + 60.0, r0.top() + 14.5); // on row 0's label, outside the menu
+    lclick(&mut h1, outside);
+    assert!(h1.state().log_ctx_menu.is_none(), "a click outside closes the menu");
+    assert_eq!(h1.state().log_selected_text().as_deref(), Some("CH4 轮询正常 Polling 失败"), "the outside click was swallowed: the row 1 selection and caret are unchanged");
+    // (9) a right-click with a selection on the SAME label: Copy is enabled; Down starts on Copy, then Select All
+    rclick(&mut h1, click2);
+    let (mr, items) = h1.state().last_log_menu.clone().expect("row 1 menu with its own selection");
+    assert_eq!(mr.top(), click2.y.round());
+    key(&mut h1, egui::Key::ArrowDown);
+    assert_eq!(h1.state().log_ctx_menu.as_ref().and_then(|m| m.active), Some(LOG_MENU_COPY), "Down starts on the enabled Copy");
+    key(&mut h1, egui::Key::ArrowDown);
+    assert_eq!(h1.state().log_ctx_menu.as_ref().and_then(|m| m.active), Some(LOG_MENU_SELECT_ALL), "second Down moves to Select All");
+    let img7 = h1.render().expect("wgpu render keyboard highlight");
+    let all_r = items.iter().find(|(i, _)| *i == LOG_MENU_SELECT_ALL).map(|(_, r)| *r).unwrap();
+    assert!(count(&img7, all_r, pill) > 3000, "keyboard-highlighted item shows the pill like hover");
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().log_ctx_menu.is_none());
+    // (10) placement helper: flip left / up near the window edges and clamp inside the window
+    let win = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1400.0, 1000.0));
+    let far = log_ctx_menu_rect(egui::pos2(1350.0, 950.0), win);
+    assert_eq!((far.left(), far.top(), far.width(), far.height()), (1190.0, 873.0, 160.0, 77.0), "flips left and up to stay within 4 px of the window edge");
+    let tiny = log_ctx_menu_rect(egui::pos2(100.0, 100.0), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(120.0, 60.0)));
+    assert_eq!((tiny.left(), tiny.top()), (4.0, 4.0), "clamped to the top-left margin when the window is smaller than the menu");
+    let _ = (sep, white);
+}

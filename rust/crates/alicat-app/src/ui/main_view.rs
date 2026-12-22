@@ -312,6 +312,49 @@ impl LogSelection {
     pub fn same_row(&self, e: &crate::ui::state::LogEntry) -> bool { self.time == e.time && self.level == e.level && self.text == e.text }
 }
 
+/// Context-menu item ids of the log message menu (QLabel DefaultContextMenu → QTextControl's standard
+/// context menu for a read-only selectable label: Copy, separator, Select All).
+pub const LOG_MENU_COPY: usize = 0;
+pub const LOG_MENU_SELECT_ALL: usize = 1;
+
+/// Open context menu of a log message label. `pos` is the window position where it was requested;
+/// `active` is the highlighted (hovered or keyboard-moved) item id. The menu acts on the label it was
+/// opened on (identified by its entry triple), like each QLabel having its own text control.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LogCtxMenu { pub time: String, pub level: String, pub text: String, pub pos: Pos2, pub active: Option<usize> }
+
+/// QMenu geometry from theme.qss: border 1 + padding 5 → item x+6; items 148×28 at y+6 and y+43; a 9 px
+/// separator block between them (1 px line #EAECF0 at y+38); total 160×77. Placed at the requested point
+/// and kept inside the window (margin 4 px): flips to the left / above when it would overflow.
+pub fn log_ctx_menu_rect(pos: Pos2, window: Rect) -> Rect {
+    let (w, h) = (160.0_f32, 77.0_f32);
+    // like Qt popups, the menu sits on whole window pixels so its 1 px border stays crisp
+    let (px, py) = (pos.x.round(), pos.y.round());
+    let mut x = px;
+    let mut y = py;
+    if x + w > window.right() - 4.0 { x = (px - w).max(window.left() + 4.0); }
+    if x + w > window.right() - 4.0 { x = (window.right() - 4.0 - w).max(window.left() + 4.0); }
+    if y + h > window.bottom() - 4.0 { y = (py - h).max(window.top() + 4.0); }
+    if y + h > window.bottom() - 4.0 { y = (window.bottom() - 4.0 - h).max(window.top() + 4.0); }
+    Rect::from_min_size(pos2(x, y), vec2(w, h))
+}
+
+/// One QMenu::item text with a Qt mnemonic: `&Copy` → Copy with the C underlined, `Select &All` → Select All
+/// with the A underlined. Drawn as a single-line galley; the underline is a 1 px stroke under the glyph.
+fn log_menu_item_text(painter: &egui::Painter, left_x: f32, cy: f32, text: &str, mnemonic: usize, ink: Color32) {
+    let galley = painter.layout_no_wrap(text.to_string(), theme::regular(13.3), ink);
+    let top = cy - galley.size().y / 2.0;
+    if let Some(row) = galley.rows.first() {
+        if let Some(g) = row.glyphs.get(mnemonic) {
+            let x0 = left_x + row.pos.x + g.pos.x;
+            // Glyph::pos.y is the BASELINE relative to the row (epaint Glyph docs): underline just below it
+            let uy = top + row.pos.y + g.pos.y + 1.5;
+            painter.rect_filled(Rect::from_min_size(pos2(x0, uy), vec2(g.size().x, 1.0)), CornerRadius::ZERO, ink);
+        }
+    }
+    painter.galley(pos2(left_x, top), galley, ink);
+}
+
 pub struct MainView {
     pub state: UiState,
     mark: Option<egui::TextureHandle>,
@@ -333,6 +376,10 @@ pub struct MainView {
     pub last_log_sel_rects: Vec<Rect>,
     /// Last text copied out of a message selection by Ctrl+C (test hook; the selection copy is silent).
     pub log_sel_copied: Option<String>,
+    /// Open context menu of a log message label (None when closed).
+    pub log_ctx_menu: Option<LogCtxMenu>,
+    /// Menu rect + item pill rects painted on the last frame (tests).
+    pub last_log_menu: Option<(Rect, Vec<(usize, Rect)>)>,
     scroll_cards: f32,
     /// Grab offset inside the log scrollbar thumb while dragging (None when idle).
     log_drag_offset: Option<f32>,
@@ -714,7 +761,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, last_log_sel_rects: Vec::new(), log_sel_copied: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -3286,6 +3333,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             if !entries.iter().any(|e| sel.same_row(e)) { self.log_sel = None; self.log_sel_dragging = false; self.log_sel_word = false; }
         }
         self.last_log_sel_rects.clear();
+        self.last_log_menu = None;
         // First pass: lay out every visible message (one galley per row), reused for hit testing, the
         // selection bands and painting.
         let mut row_paints: Vec<(usize, f32, f32, std::sync::Arc<egui::Galley>, Option<(usize, usize)>)> = Vec::new();
@@ -3311,14 +3359,97 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // egui reports a click on release (PointerEvent::Released with the click count): a double-click is true
         // on the release frame of the second click, never on a press frame.
         let double_clicked = ui.ctx().input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
-        if primary_pressed {
+        // the scrollbar strip is not part of the labels (Qt rows are laid out left of the scrollbar); a hit on a
+        // message label gives (row index in row_paints, character offset of the galley cursor)
+        let msg_hit = |pos: Pos2| -> Option<(usize, usize)> {
+            let in_rows = body.contains(pos) && !(overflowing && pos.x >= rect.right() - 24.0);
+            if !in_rows { return None; }
+            row_paints.iter().position(|(_, row_top, _, galley, _)| msg_label_rect(*row_top, galley).contains(pos))
+                .and_then(|k| { let (_, row_top, _, galley, _) = &row_paints[k]; Some((k, galley.cursor_from_pos(vec2(pos.x - msg_x, pos.y - (*row_top + 5.0))).index.0)) })
+        };
+        // ---- log message context menu (QLabel DefaultContextMenu → QTextControl standard menu for a read-only
+        // selectable label: Copy (enabled only when this label has a non-empty selection), separator, Select All).
+        // Qt pops it at a secondary click on the label (Windows: on release) without touching the selection; a
+        // secondary click anywhere else only closes an open menu. While the menu is open it grabs the pointer:
+        // Esc / a click outside closes it, a click on an item activates it, and the click never reaches the rows.
+        let secondary_clicked = ui.ctx().input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary));
+        if secondary_clicked {
+            match pointer_pos.and_then(&msg_hit) {
+                Some((k, _)) => {
+                    let e = entries[row_paints[k].0];
+                    self.log_ctx_menu = Some(LogCtxMenu { time: e.time.clone(), level: e.level.clone(), text: e.text.clone(), pos: pointer_pos.unwrap_or(pos2(0.0, 0.0)), active: None });
+                }
+                None => { self.log_ctx_menu = None; }
+            }
+        }
+        let mut menu_consumed_press = false;
+        if let Some(menu) = self.log_ctx_menu.clone() {
+            let mr = log_ctx_menu_rect(menu.pos, ui.max_rect());
+            let copy_r = Rect::from_min_size(pos2(mr.left() + 6.0, mr.top() + 6.0), vec2(148.0, 28.0));
+            let all_r = Rect::from_min_size(pos2(mr.left() + 6.0, mr.top() + 43.0), vec2(148.0, 28.0));
+            let can_copy = self.log_sel.as_ref().map(|s| s.time == menu.time && s.level == menu.level && s.text == menu.text && s.range().0 < s.range().1).unwrap_or(false);
+            let enabled: Vec<usize> = if can_copy { vec![LOG_MENU_COPY, LOG_MENU_SELECT_ALL] } else { vec![LOG_MENU_SELECT_ALL] };
+            let mut active = menu.active;
+            let mut close = false;
+            let (up, down, enter, esc) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+            if down || up {
+                // QMenu keyboard navigation: moves only through enabled items (Copy is skipped while disabled)
+                let cur = active.and_then(|a| enabled.iter().position(|x| *x == a));
+                active = Some(match (cur, up) {
+                    (None, false) => enabled[0],
+                    (None, true) => enabled[enabled.len() - 1],
+                    (Some(i), false) => enabled[(i + 1) % enabled.len()],
+                    (Some(i), true) => enabled[(i + enabled.len() - 1) % enabled.len()],
+                });
+            }
+            // hover inside the popup: when the pointer actually moves, the item under it is the highlighted one —
+            // enabled items light up, a disabled item, the separator or the padding clears the highlight (QMenu
+            // never selects a disabled action). A resting pointer must not wipe the keyboard-set highlight (after
+            // opening, the pointer sits on the menu's padding at the click point), and a pointer outside the popup
+            // leaves it alone too.
+            let pointer_moved = ui.ctx().input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_))));
+            if pointer_moved {
+                if let Some(p) = pointer_pos {
+                    if copy_r.contains(p) { active = if can_copy { Some(LOG_MENU_COPY) } else { None }; }
+                    else if all_r.contains(p) { active = Some(LOG_MENU_SELECT_ALL); }
+                    else if mr.contains(p) { active = None; }
+                }
+            }
+            let mut activate: Option<usize> = None;
+            if primary_pressed {
+                menu_consumed_press = true;
+                match pointer_pos {
+                    Some(p) if copy_r.contains(p) => { if can_copy { activate = Some(LOG_MENU_COPY); } } // disabled Copy: nothing happens, the menu stays
+                    Some(p) if all_r.contains(p) => { activate = Some(LOG_MENU_SELECT_ALL); }
+                    Some(p) if mr.contains(p) => {} // separator / padding: stays open
+                    _ => { close = true; } // click outside the popup closes it
+                }
+            }
+            if enter { if let Some(a) = active { if enabled.contains(&a) { activate = Some(a); } } }
+            if esc { close = true; }
+            if let Some(a) = activate {
+                match a {
+                    LOG_MENU_COPY => {
+                        // QTextControl copy: the selected text of this label to the clipboard (silent, selection kept)
+                        if let Some(text) = self.log_selected_text() { self.log_sel_copied = Some(text.clone()); ui.ctx().copy_text(text); }
+                    }
+                    _ => {
+                        // Select All: whole display text of this label selected (anchor 0 → focus = character count)
+                        let n = log_display_message(&menu.text).chars().count();
+                        self.log_sel = Some(LogSelection { time: menu.time.clone(), level: menu.level.clone(), text: menu.text.clone(), anchor: 0, focus: n });
+                        self.log_sel_word = false;
+                        self.log_sel_dragging = false;
+                        ui.memory_mut(|m| m.request_focus(rows_id));
+                    }
+                }
+                close = true;
+            }
+            if close { self.log_ctx_menu = None; self.log_sel_dragging = false; }
+            else if let Some(m) = self.log_ctx_menu.as_mut() { m.active = active; }
+        }
+        if primary_pressed && !menu_consumed_press {
             if let Some(pos) = pointer_pos {
-                // the scrollbar strip is not part of the labels (Qt rows are laid out left of the scrollbar)
-                let in_rows = body.contains(pos) && !(overflowing && pos.x >= rect.right() - 24.0);
-                let hit = if in_rows {
-                    row_paints.iter().position(|(_, row_top, _, galley, _)| msg_label_rect(*row_top, galley).contains(pos))
-                        .and_then(|k| { let (_, row_top, _, galley, _) = &row_paints[k]; Some((k, galley.cursor_from_pos(vec2(pos.x - msg_x, pos.y - (*row_top + 5.0))).index.0)) })
-                } else { None };
+                let hit = msg_hit(pos);
                 match hit {
                     Some((k, ci)) => {
                         let vis = row_paints[k].0;
@@ -3377,8 +3508,6 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                 }
             }
         }
-        // Ctrl+C copies the selected message text (QLabel TextSelectableByMouse handles Ctrl+C while clicked /
-        // focused); silent, like Qt — the selection stays.
         // Ctrl+C copies the selected message text (QLabel handles Ctrl+C while clicked/focused); silent, like Qt — the selection stays.
         // (the Key event carries its own modifiers; InputState::modifiers mirrors RawInput.modifiers which test harnesses may not set)
         let ctrl_c = ui.ctx().input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::C, pressed: true, modifiers, .. } if modifiers.command || modifiers.ctrl)));
@@ -3468,6 +3597,35 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         } else {
             self.log_drag_offset = None;
             self.last_log_scroll_geom = None;
+        }
+
+        // ---- log message context menu (drawn on the window painter, above the rows and the scrollbar) ----
+        if let Some(menu) = self.log_ctx_menu.clone() {
+            let mr = log_ctx_menu_rect(menu.pos, ui.max_rect());
+            let copy_r = Rect::from_min_size(pos2(mr.left() + 6.0, mr.top() + 6.0), vec2(148.0, 28.0));
+            let all_r = Rect::from_min_size(pos2(mr.left() + 6.0, mr.top() + 43.0), vec2(148.0, 28.0));
+            let can_copy = self.log_sel.as_ref().map(|s| s.time == menu.time && s.level == menu.level && s.text == menu.text && s.range().0 < s.range().1).unwrap_or(false);
+            let wp = ui.painter();
+            // QMenu { background:#FFFFFF; color:#1D2939; border:1px solid #D0D5DD; border-radius:8px; padding:5px; }
+            wp.rect_filled(mr, CornerRadius::same(8), SURFACE);
+            wp.rect_stroke(mr, CornerRadius::same(8), Stroke::new(1.0, Color32::from_rgb(0xD0, 0xD5, 0xDD)), egui::StrokeKind::Inside);
+            // QMenu::separator { height:1px; background:#EAECF0; margin:4px 8px; } → the 9 px block between the items
+            wp.rect_filled(Rect::from_min_size(pos2(mr.left() + 14.0, mr.top() + 38.0), vec2(132.0, 1.0)), CornerRadius::ZERO, Color32::from_rgb(0xEA, 0xEC, 0xF0));
+            // QMenu::item { padding:6px 28px 6px 12px; border-radius:5px; } / QMenu::item:selected { background:#EFF4FF;
+            // color:#1D4ED8; } — text at the item's left + 12 vertically centred, the shortcut right-aligned at
+            // item.right() − 28; disabled actions use Fusion's 50 % blend of #1D2939 with white (#8E949C).
+            let items: [(usize, Rect, &str, usize, &str, bool); 2] = [
+                (LOG_MENU_COPY, copy_r, "Copy", 0, "Ctrl+C", can_copy),
+                (LOG_MENU_SELECT_ALL, all_r, "Select All", 7, "Ctrl+A", true), // "Select &All": the A at index 7
+            ];
+            for (id, r, label, mnemonic, shortcut, enabled) in items {
+                let selected = menu.active == Some(id) && enabled;
+                if selected { wp.rect_filled(r, CornerRadius::same(5), Color32::from_rgb(0xEF, 0xF4, 0xFF)); }
+                let ink = if !enabled { Color32::from_rgb(0x8E, 0x94, 0x9C) } else if selected { Color32::from_rgb(0x1D, 0x4E, 0xD8) } else { Color32::from_rgb(0x1D, 0x29, 0x39) };
+                log_menu_item_text(wp, r.left() + 12.0, r.center().y, label, mnemonic, ink);
+                widgets::text(wp, pos2(r.right() - 28.0, r.center().y), Align2::RIGHT_CENTER, shortcut, theme::regular(13.3), ink);
+            }
+            self.last_log_menu = Some((mr, vec![(LOG_MENU_COPY, copy_r), (LOG_MENU_SELECT_ALL, all_r)]));
         }
     }
 

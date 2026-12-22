@@ -2960,3 +2960,48 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. **文案/提示范围**：本段只对齐 apply/shut 两条路径的门禁文案、日志与提示条；其它日志（扫描、气体、来源列、会话等）未逐条与 Python 对照；`action_note` 写入 `已生效 {ms} ms` / `应用失败` / `已全部归零` / `归零失败` 对应 Python `_set_state` 的说明文字，Rust 状态条对 `action_note` 的呈现方式未在本段改动。
 6. 失败分支的 `finish_apply` / `finish_shut` 以合成结果注入验证（演示模拟器不产生失败）；未在真实串口/仪表上触发写入失败或部分归零。
 7. 仅离屏/单元测试；真实桌面与仪表未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+
+---
+
+## P5c（第八十七段）：日志消息右键菜单（`QLabel` `DefaultContextMenu` → `QTextControl` 标准菜单：`Copy` / 分隔线 / `Select All`）+「Copy」仅当该标签自身有选区时启用
+
+### 背景与基准（PySide6 offscreen 实测：log_panel.py + theme.qss QMenu 规则）
+
+- `log_panel._build_row` 的消息是 `QLabel#logMessage`（`TextSelectableByMouse`，`contextMenuPolicy = DefaultContextMenu`）：离屏右键该标签会弹出 `QTextControl` 的标准只读文本上下文菜单 `QMenu`——动作依次为 `"&Copy\tCtrl+C"`（仅当**该标签**有选区时可点，否则禁用）、分隔线、 `"Select All\tCtrl+A"`（始终可点）；在时间戳标签等其它位置右键不出菜单。菜单弹出位置为请求点（Qt 在屏幕边界内翻转/夹紧）。触发 `Select All` 会选中该标签全部显示文本（含 `U+2029` 段分隔；复制到剪贴板时还原为 `\n`）；触发 `Copy` 把该标签选区文本写入剪贴板。
+- `theme.qss` 的 `QMenu` 规则：`QMenu { background:#FFFFFF; color:#1D2939; border:1px solid #D0D5DD; border-radius:8px; padding:5px; }`、`QMenu::item { padding:6px 28px 6px 12px; border-radius:5px; }`、`QMenu::item:selected { background:#EFF4FF; color:#1D4ED8; }`、`QMenu::separator { height:1px; background:#EAECF0; margin:4px 8px; }`。离屏抓图实测：菜单 `160×77`；`actionGeometry` = Copy `(6,6,148,28)`、分隔线块 `(6,34,148,9)`、Select All `(6,43,148,28)`；分隔线位于 `y+38`、宽 `132`（148 − 8·2）；禁用 Copy 文字为 Fusion 50% 混合色 `≈#8E949C`、无高亮底；悬停项为 `#EFF4FF` 圆角 5 胶囊（148×28 内 3574 px）+ `#1D4ED8` 文字；菜单字体 Inter 10 pt（≈13.3 px）；打开时无高亮项，按 `Down` 只落在可用项（Copy 禁用时直接是 Select All）。
+- Rust 第八十六段之前：日志消息无任何右键菜单（`DefaultContextMenu` 未移植）；本轮补上。
+
+### 改动（rust/crates/alicat-app/src/ui/main_view.rs）
+
+- 新 `pub const LOG_MENU_COPY: usize = 0`、`pub const LOG_MENU_SELECT_ALL: usize = 1`；`pub struct LogCtxMenu { pub time: String, pub level: String, pub text: String, pub pos: Pos2, pub active: Option<usize> }`（所属条目的三元组——菜单作用于打开它的那个标签，如同每个 QLabel 各有一套文本控制；`pos` 为请求点；`active` 为当前高亮项）。`MainView` 新字段 `pub log_ctx_menu: Option<LogCtxMenu>`、`pub last_log_menu: Option<(Rect, Vec<(usize, Rect)>)>`（上一帧菜单矩形与两项的条目矩形，测试钩子）；初始化 `None`。
+- `pub fn log_ctx_menu_rect(pos: Pos2, window: Rect) -> Rect`：`160×77`；先把 `pos` 取整到整像素（像 Qt 弹出窗口，使 1 px 边框清晰）；若右/下越出窗口 −4 px 则翻到左侧/上方（`pos − size`），仍越界则夹紧到窗口内 `4 px` 边距。
+- `fn log_menu_item_text(painter, left_x, cy, text, mnemonic, ink)`：`layout_no_wrap(text, theme::regular(13.3), ink)` 后以 `cy` 垂直居中画 galley；助记符下划线画在对应字形基线下方 `1.5 px`（`Glyph::pos.y` 即基线，`row.pos.y + g.pos.y + 1.5`），宽 = 该字形 advance，1 px 实色。
+- `paint_logs` 内新增消息命中闭包 `msg_hit(pos) -> Option<(row_paints 下标, 字符偏移)>`（`body` 内、溢出时避开滚动条条带 `rect.right−24`、落在该行消息标签矩形内；用 `galley.cursor_from_pos` 求字符偏移），按下/双击分支复用它。
+- 菜单事件（在行绘制前处理）：**次键点击**（`pointer.button_clicked(Secondary)`，egui 在松开时报告一次 click）若命中某消息标签 → 打开/替换为该标签的菜单（`pos = 指针`、`active = None`、不改选区）；未命中（时间戳、徽标、面板、其它控件）→ 关闭。菜单已开时：`Esc` 关闭；`↑/↓` 只在**可用项**间移动高亮（Copy 禁用时直接 Select All，单项时原地不动）；**指针真实移动**（本帧有 `PointerMoved` 事件）时：指向可用项 → 该项高亮；指向禁用 Copy、分隔线或内边距 → 清除高亮；指针在菜单外不动高亮（QMenu 不会选中禁用动作；静止的指针不得抹掉键盘高亮）；`Enter` 激活当前高亮的可用项。**主键按下**：命中可用项 → 激活；命中禁用 Copy → 无事发生（菜单保持打开）；命中分隔线/内边距 → 保持打开；落在菜单外 → 关闭菜单且该次按下被吞掉（不传给日志行，光标/选区不变）。激活 `Copy`：`ctx.copy_text(log_selected_text())` 并记 `log_sel_copied`（静默、无提示条、选区保留）；激活 `Select All`：设 `log_sel = Some(LogSelection { 该标签三元组, anchor: 0, focus: 显示文本字符数 })`、`log_sel_word = false`、`log_sel_dragging = false`、`rows_id` 取焦。激活后关闭菜单。
+- **绘制**（`paint_logs` 末尾、行列与滚动条之后，用窗口 painter）：圆角 8 白底 `SURFACE` + 1 px `#D0D5DD` 内描边；分隔线 `rect_filled((left+14, top+38), 132×1, #EAECF0)`；两项：Copy `(left+6, top+6, 148×28)`、Select All `(left+6, top+43, 148×28)`；高亮项 `rect_filled(item, CornerRadius 5, #EFF4FF)`；文字色：禁用 `#8E949C`，高亮 `#1D4ED8`，其余 `#1D2939`；标签文字自 `item.left()+12` 垂直居中（`theme::regular(13.3)`），Copy 的 C 下划线、Select All 的 A 下划线（`"Select All"` 下标 7 = A）；快捷键 `Ctrl+C` / `Ctrl+A` 右对齐于 `item.right()−28` 同色；记录 `last_log_menu`（菜单矩形 + 两项矩形）。
+
+### 验证
+
+- 新测 `snapshot_tests::log_message_context_menu_copy_and_select_all_like_python_label`（离屏 wgpu 1400×1000，`plain_config()` 离线 + `set_session_base` 临时目录，三条日志：INFO `"  应用成功：工况 1，耗时 1.25 s  "`、WARN `"CH4 轮询正常 Polling 失败"`、ERROR `"加载失败：文件被占用"`，时间 12:00:00..02；`log_follow=false`、`scroll_log=0`；harness `with_step_dt(1.0/60.0)`）：
+  - (1) 在首行消息 `(msg_x+30, row0.top+14.5)` 次键点击（无选区）：菜单打开、归属 `("12:00:00","INFO")`、`active=None`；`last_log_menu` 菜单 `(click.x.round, click.y.round, 160, 77)`（整像素对齐）；Copy 条目 `(left+6, top+6, 148, 28)`、Select All `(left+6, top+43, 148, 28)`；渲染：顶边内 2 px 白、左/右/底边 1 px `#D0D5DD`、圆角左上角像素既非边框色也非白（透出下层）；`y+38` 处分隔线 `#EAECF0` 恰 132 px、左端 `left+14` 起（`left+12` 与 `left+147` 为白）；无高亮胶囊；禁用 Copy 文字 `#8E949C` > 20 px 且无 `#1D2939`；Select All `#1D2939` > 20 px、无胶囊 → 存 `log_ctx_menu_no_selection.png`；
+  - (2) 悬停 Select All：`active == Some(1)`；渲染 `#EFF4FF` > 3000 px（148×28 圆角 5；条目内 (1,1) 仅轻微染色非胶囊色、(4,1) 为胶囊色）、文字 `#1D4ED8` > 20 px、无 `#1D2939`、Copy 无胶囊 → 存 `log_ctx_menu_hover_select_all.png`；再悬停禁用 Copy：`active == None`（不点亮）、菜单仍开；
+  - (3) 点击 Select All：菜单关闭、`last_log_menu` 为 None；`log_sel.range() == (0, 显示文本字符数)`（显示文本 `应用成功 · 工况 1\n耗时  1.25 s`）、`log_selected_text()` 为该全文、`log_sel_word == false`；高亮带 2 条（两行）且均填充 `#308CC6`（> 150 / > 80 px）；未产生任何 `CopyText` 命令；
+  - (4) 再次右击同一标签：Copy 启用（`#1D2939` > 20 px；禁用灰像素数 < 深色像素数的 1/4——#1D2939 抗锯齿到 50% 恰等于 #8E949C，可能有极少数巧合像素）、选区不变 → 存 `log_ctx_menu_copy_enabled.png`；悬停 Copy → 胶囊 `#EFF4FF` > 3000 px + 蓝字 > 20 px → 存 `log_ctx_menu_hover_copy.png`；点击 Copy：在按下帧读到 `OutputCommand::CopyText == [显示全文]`（后续帧不重复）、`log_sel_copied` 同值、选区保留、无 toast、菜单关闭；
+  - (5) 在第 0 行有选区时右击第 1 行（WARN）：菜单归属 `12:00:01`，Copy 禁用（`#1D2939` == 0、`#8E949C` > 20 px），第 0 行选区不受影响 → 存 `log_ctx_menu_other_row_disabled_copy.png`；点击禁用 Copy：菜单保持打开、无复制、选区不变；`Esc` 关闭且保留选区；
+  - (6) 键盘：在第 1 行重开菜单后 `↓` 跳过禁用 Copy 直接高亮 Select All，再 `↓`/`↑` 仍停在唯一可用项，`Enter` 激活并关闭 → 第 1 行全文 `"CH4 轮询正常 Polling 失败"` 被选中、该行 `#308CC6` > 150 px；
+  - (7) 在时间戳列（`msg_x−60`）右击不出菜单；在第 2 行（ERROR）打开后右击日志卡片头部（消息之外）→ 菜单关闭且原选区保留；
+  - (8) 打开 ERROR 行菜单后主键点击分隔线（`left+80, top+38`）→ 菜单保持打开、选区不变；主键点击菜单外（第 0 行标签上）→ 菜单关闭且该次点击被吞掉（第 1 行选区/光标不变）；
+  - (9) 第 1 行自身有选区时右击它：`↓` → Copy、`↓` → Select All（渲染可见胶囊 > 3000 px，键盘高亮与悬停同样显示胶囊）；`Esc` 关闭；
+  - (10) 放置函数：窗口 1400×1000 内请求点 `(1350,950)` → 菜单翻转至 `(1190, 873)`（左、上翻，距边 4 px）；窗口 120×60 小于菜单时夹紧到 `(4,4)`。
+- 运行：`cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 log_message_context_menu` → rc=0、**1 passed**（11.21 s）；`cargo test --workspace --offline` → rc=0、**313 passed**（app bin 115 = 114 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；`CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0`）。过程：一次 `link.exe` 停滞约 16 分钟后终止重试（环境问题，非代码）；另一次全量测试运行被并发会话中断，重跑完整通过。
+- 目视（480×231，即 160×77 菜单的 3× 最近邻放大；裁剪依据 `#EAECF0` 132 px 分隔线定位）：无选区帧——白底圆角 8 细边，首项「Copy Ctrl+C」浅灰（C 带下划线），中隔浅灰细线，次项「Select All Ctrl+A」深色（All 的 A 带下划线）；悬停 Select All 帧——第二项整条浅蓝胶囊 + 蓝色文字（A 下划线保持）；悬停 Copy 帧——第一项浅蓝胶囊 + 蓝字、C 下划线，第二项恢复深色；对照 Python 原图（`py_ctx_nosel.png` / `py_ctx_hover_selectall.png`）：布局、配色、分隔线、助记符下划线一致。
+- **docs 快照同步**：`docs/rust-verify/ui/` 中 102 张旧快照替换为本轮全量测试输出；新增 `log_ctx_menu_no_selection.png`、`log_ctx_menu_hover_select_all.png`、`log_ctx_menu_copy_enabled.png`、`log_ctx_menu_hover_copy.png`、`log_ctx_menu_other_row_disabled_copy.png` 5 张。
+
+### 已知差异与限制（P5c 第八十七段）
+
+1. **窗内叠层不是系统弹出窗口**：QMenu 是独立顶层弹窗，可超出主窗口并带系统阴影/半透明；Rust 用窗口 painter 叠画，受主窗口裁剪，无阴影；放置只在窗口矩形内翻转/夹紧（`160×77`、4 px 边距、整像素对齐）。
+2. **助记符**：下划线始终显示（离屏 Qt 抓图亦然）；`Alt+C` / `Alt+A` 键盘助记符未实现；助记符位置按 Qt 文案：Copy 的 C（下标 0）、Select All 的 A（`"Select All"` 下标 7）；文本整体作为普通标签绘制再叠下划线，字形度量与 Qt 10 pt Inter 可能差 1 px。
+3. **键盘**：仅 `Esc` 关闭、`↑/↓` 在可用项间移动、`Enter` 激活；`Home/End`、`←/→`、首字母跳转、`Alt` 助记符、按住重复未实现；鼠标滚轮/拖动不适用。
+4. **触发与指针**：右击在松开（egui `button_clicked(Secondary)`）时打开；按下未松不开；悬停高亮只在指针**实际移动**时更新（静止指针不抹掉键盘高亮，与 QMenu 行为一致）；弹出不移动 QLabel 文本光标（同探针：选区不变）。
+5. **只实现日志消息标签的菜单**：其它控件的 Qt 右键菜单（如日志搜索框 QLineEdit 的标准编辑菜单：剪切/复制/粘贴/删除/全选）未移植；本菜单的 `Copy` 复制经 `ctx.copy_text`（`OutputCommand::CopyText`）命令层验证，未回读系统剪贴板；`Select All` 的选中文本不含 Qt `selectedText()` 里的 `U+2029` 段分隔（Rust 直接以显示文本 `\n` 作为 `log_selected_text` 与复制内容，粘贴出去与 Qt 剪贴板一致）。
+6. 仅离屏 wgpu + kittest；真实桌面（高分屏、多显示器边界、真实右键事件）与仪表未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
