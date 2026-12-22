@@ -10036,3 +10036,84 @@ fn auto_detected_setpoint_precision_updates_cfg_engine_and_logs_like_python_on_s
     assert!(!state.logs.iter().skip(n2).any(|e| e.text.contains("自动识别设定精度")), "no repeated precision log: {:?}", state.logs.iter().skip(n2).map(|e| e.text.clone()).collect::<Vec<_>>());
     assert_eq!(state.logs.iter().filter(|e| e.text == expect).count(), 1, "the precision log appears exactly once");
 }
+
+
+#[test]
+fn connect_result_logs_match_python_on_connected() {
+    // main_window.on_connected (≈3370–3418): a failed result logs result.message as ERROR; every result.warnings
+    // entry is WARN; whenever the (device_id, online, error) signature of result.snapshots changes, each snapshot
+    // logs INFO "设备连接：{label} · Unit {unit_id} · 在线" or WARN "设备连接：{label} · Unit {unit_id} · 离线
+    // （{error}）" (label = configured device label, fallback snap.device_id); stop_worker resets the signature
+    // (_connection_log_sig = None). Rust previously logged none of these in UiState::connect.
+    // (The Python WARN "自动连接失败；工作线程会按退避时间继续重试，详见后续日志。" belongs to the worker's
+    // auto-connect backoff loop, which Rust's direct engine does not have — not emitted, recorded as limitation.)
+    use alicat_core::bus::{FlowBus, InfoRead};
+    use alicat_core::error::{CoreError, CoreResult};
+    use alicat_core::model::{DeviceConfig, Frame};
+    struct StubBus { fail_connect: bool }
+    impl FlowBus for StubBus {
+        fn connect(&mut self) -> CoreResult<()> {
+            if self.fail_connect { Err(CoreError::Transport("COM测试: 拒绝访问".into())) } else { Ok(()) }
+        }
+        fn disconnect(&mut self) {}
+        fn poll_device(&mut self, _d: &DeviceConfig) -> CoreResult<Frame> { Err(CoreError::Transport("模拟超时".into())) }
+        fn set_setpoint(&mut self, _d: &DeviceConfig, _v: f64) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn shut_device(&mut self, _d: &DeviceConfig) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn hold_closed(&mut self, _d: &DeviceConfig) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn cancel_hold(&mut self, _d: &DeviceConfig) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn set_gas(&mut self, _d: &DeviceConfig, _g: &str) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn set_units(&mut self, _d: &DeviceConfig, _u: &str) -> CoreResult<String> { Err(CoreError::Transport("模拟".into())) }
+        fn detect_setpoint_dialect(&mut self, _d: &DeviceConfig) -> String { "明文".into() }
+        fn read_info(&mut self, _d: &DeviceConfig) -> CoreResult<InfoRead> { Err(CoreError::Transport("模拟".into())) }
+        fn read_data_table(&mut self, _d: &DeviceConfig) -> CoreResult<Vec<String>> { Err(CoreError::Transport("模拟".into())) }
+        fn read_manufacturer(&mut self, _d: &DeviceConfig) -> CoreResult<Vec<String>> { Err(CoreError::Transport("模拟".into())) }
+        fn tare_device(&mut self, _d: &DeviceConfig) -> CoreResult<String> { Err(CoreError::Transport("模拟".into())) }
+        fn set_read_only(&mut self, _f: bool) {}
+        fn take_write_note(&mut self) -> String { String::new() }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+    }
+    // (1) demo connect: one 在线 INFO line per enabled device, in snapshot order, label from cfg
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    assert!(state.connected);
+    let expected_online: Vec<String> = state.snapshots.iter().map(|s| {
+        let label = state.cfg.devices.iter().find(|d| d.id == s.device_id).map(|d| d.label.clone()).unwrap_or_else(|| s.device_id.clone());
+        format!("INFO|设备连接：{label} · Unit {} · 在线", s.unit_id)
+    }).collect();
+    let conn_lines = |st: &UiState| -> Vec<String> { st.logs.iter().filter(|e| e.text.starts_with("设备连接：")).map(|e| format!("{}|{}", e.level, e.text)).collect() };
+    assert_eq!(conn_lines(&state), expected_online, "each enabled device logs one 在线 line with its configured label");
+    assert_eq!(conn_lines(&state).len(), state.cfg.devices.iter().filter(|d| d.enabled).count());
+    // same signature on a second connect → no repeated lines
+    let before = conn_lines(&state).len();
+    state.connect();
+    assert_eq!(conn_lines(&state).len(), before, "unchanged (device_id, online, error) signature logs nothing new");
+    // disconnect resets the signature (main_window.stop_worker) → reconnect logs the lines again
+    state.disconnect();
+    assert!(state.connection_log_sig.is_none(), "disconnect clears the connection log signature");
+    std::thread::sleep(std::time::Duration::from_millis(3100)); // wait out the 3 s identical-log dedup window (same as Python _append_log)
+    state.connect();
+    assert!(state.connected, "demo reconnect works: {}", state.connect_message);
+    assert_eq!(conn_lines(&state).len(), before * 2, "after disconnect the same snapshots log the device lines again");
+    // (2) open-but-no-response: connected true, snapshots offline with errors → WARN 离线（error） lines
+    let cfg = demo_config();
+    let mut st2 = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    st2.engine = Some(crate::ui::state::EngineHandle::direct(alicat_core::engine::Engine::new(cfg.clone(), Box::new(StubBus { fail_connect: false }))));
+    st2.connect();
+    assert!(st2.connected, "engine reports connected when ports opened but no device answered: {}", st2.connect_message);
+    assert_eq!(st2.snapshots.len(), cfg.devices.iter().filter(|d| d.enabled).count());
+    for snap in &st2.snapshots {
+        let label = cfg.devices.iter().find(|d| d.id == snap.device_id).map(|d| d.label.clone()).unwrap_or_else(|| snap.device_id.clone());
+        let prefix = format!("设备连接：{label} · Unit {} · 离线", snap.unit_id);
+        assert!(st2.logs.iter().any(|e| e.level == "WARN" && e.text.starts_with(&prefix) && e.text.contains("（") && e.text.contains("模拟超时")), "offline line with error for {label}: {:?}", st2.logs.iter().map(|e| (e.level.clone(), e.text.clone())).collect::<Vec<_>>());
+    }
+    // (3) bus connect failure: ERROR result.message, WARN each warning, no device lines, snapshots cleared
+    let mut st3 = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    st3.engine = Some(crate::ui::state::EngineHandle::direct(alicat_core::engine::Engine::new(cfg.clone(), Box::new(StubBus { fail_connect: true }))));
+    st3.connect();
+    assert!(!st3.connected && st3.connect_failed);
+    assert_eq!(st3.connect_message, "连接失败：COM测试: 拒绝访问");
+    assert!(st3.logs.iter().any(|e| e.level == "ERROR" && e.text == "连接失败：COM测试: 拒绝访问"), "failed connect ERROR message: {:?}", st3.logs.iter().map(|e| (e.level.clone(), e.text.clone())).collect::<Vec<_>>());
+    assert!(st3.logs.iter().any(|e| e.level == "WARN" && e.text == "COM测试: 拒绝访问"), "engine warning logged as WARN");
+    assert!(!st3.logs.iter().any(|e| e.text.starts_with("设备连接：")), "no device connection lines when there are no snapshots");
+    assert!(st3.snapshots.is_empty(), "failed connect adopts the empty result snapshot list like Python _last_snapshots");
+    assert!(!st3.logs.iter().any(|e| e.text.contains("自动连接失败")), "the worker auto-connect backoff warning is not emitted (no worker retry loop in Rust)");
+}

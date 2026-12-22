@@ -3793,3 +3793,52 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. **其它日志候选仍未对齐**（「配置已变更：守护进程已按新配置重启。」「自动连接失败；工作线程会按退避时间继续重试，详见后续日志。」「只读安全模式：未执行零点校验。」（UI 侧；Rust 引擎侧 `tare_device` 返回「{label}: 只读安全模式，未执行零点校验。」为引擎内在文案，UI 诊断对话框尚无「零点校验」按钮——属诊断对话框结构性缺口）「已重置曲线与日志缓冲。」（Rust 无内存诊断/重置缓冲面板）以及设备单位切换、内存诊断等系列）；诊断对话框结构性缺口、设置串口表可编辑差异、数值栏格式等既有差异沿用第九十三–一百段。
 7. 仅离屏 wgpu/kittest 与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
 
+
+---
+
+## P5c（第一百零二段）：连接结果日志对齐 Python `on_connected`（失败 ERROR 消息、引擎警告 WARN、`设备连接` 在线/离线行与签名去重、断开清签名）
+
+### 背景与基准（Python `main_window.py` `on_connected` 约 3370–3418 / `stop_worker` 3359）
+
+- 失败：`if not result.connected: self._append_log("ERROR", result.message)`；
+- 警告：`for warning in result.warnings: self._append_log("WARN", warning)`；
+- 设备连接行（按签名去重）：`connection_sig = tuple((snap.device_id, snap.online, snap.error) for snap in result.snapshots)`；`if connection_sig != self._connection_log_sig:` 更新签名并对每个快照：
+  - 在线 → `INFO f"设备连接：{label} · Unit {snap.unit_id} · 在线"`；
+  - 离线 → `WARN f"设备连接：{label} · Unit {snap.unit_id} · 离线" + (f"（{snap.error}）" if snap.error else "")`；
+  - `label = device.label if device else snap.device_id`（`device` 取自 `self._devices` 启用设备列表）；
+- `stop_worker` 里 `self._connection_log_sig = None`（断开后下次连接重新输出设备行）；
+- 失败分支另有 `WARN "自动连接失败；工作线程会按退避时间继续重试，详见后续日志。"`（属于 worker 自动重连退避循环：`worker.py` `_connect_attempts`/`_next_connect_retry`，失败还由 worker 发 `自动连接失败（第 N 次）：…`，恢复时发 `自动连接恢复成功（此前失败 N 次）。`）。
+- **Rust 改动前**：`UiState::connect` 只更新 `connected/connect_failed/connect_message/snapshots` 并 `drain_logs()`——**不记失败 ERROR 消息、不记 `result.warnings`、不记任何 `设备连接` 行**，也没有签名去重记忆；失败时未把 `snapshots` 替换为 `result.snapshots`（Python `_last_snapshots = result.snapshots` 失败时为空）。
+
+### 改动（`rust/crates/alicat-app/src/ui/state.rs`）
+
+- `UiState` 新字段 `pub connection_log_sig: Option<Vec<(String, bool, String)>>`（注释对应 `main_window._connection_log_sig`；`UiState::new` 初始化为 `None`）。
+- `UiState::disconnect`：在 `connected = false` 后 `self.connection_log_sig = None;`（对应 `stop_worker`）。
+- `UiState::connect`：
+  - 失败时 `self.snapshots = result.snapshots.clone()`（对齐 `_last_snapshots = result.snapshots`，失败通常为空）；成功仍为 `engine.snapshot_list()`；
+  - `if !result.connected { self.push_log("ERROR", result.message.clone()); }`；
+  - `for warning in &result.warnings { self.push_log("WARN", warning.clone()); }`；
+  - 计算 `sig = result.snapshots.iter().map(|s| (s.device_id.clone(), s.online, s.error.clone())).collect()`；若 `connection_log_sig != Some(sig)` 则记录签名并逐个快照输出：在线 `INFO "设备连接：{label} · Unit {unit_id} · 在线"`；离线 `WARN "设备连接：{label} · Unit {unit_id} · 离线"`（`snap.error` 非空时追加 `（{error}）`）；`label` 取 `self.cfg.devices` 中同 id 设备的 label，否则 `snap.device_id`；
+  - 顺序同 Python：失败 ERROR → 警告 WARN → 设备连接行（随后才 `drain_logs` 合并引擎自身日志）。
+- **未输出**「自动连接失败；工作线程会按退避时间继续重试，详见后续日志。」与 worker 的「自动连接失败（第 N 次）/自动连接恢复成功」——Rust 没有 worker 自动重连退避循环（见限制 1）。
+
+### 验证
+
+- 新测 `snapshot_tests::connect_result_logs_match_python_on_connected`（测试内定义 `StubBus: FlowBus`，`fail_connect` 控制 connect 失败或成功，poll 等其余操作返回错误；不触真实串口）：
+  1. **demo 连接**：`UiState::demo_from_config(demo_config(), …, false, true)` 已连接 → 日志中 `设备连接：…` 行恰为启用设备数（4）条，按快照顺序、级别 `INFO`、文本等于用配置标签拼出的 `"设备连接：{label} · Unit {unit_id} · 在线"`；再次 `state.connect()` 签名不变 → 不新增行；`disconnect()` 后 `connection_log_sig.is_none()`；等待 3.1 s 出同文去重窗口再 `connect()` → 设备行再次输出（累计 8 条）且 `connected` 为真。
+  2. **串口打开但无设备应答**：`StubBus { fail_connect: false }`：`connect` 成功、poll 返回「模拟超时」→ `st2.connected == true`（消息为引擎「串口已打开，但没有任何受控设备响应…」），`snapshots` 为 4 条离线快照；每个设备都有 `WARN` 行以 `"设备连接：{label} · Unit {unit_id} · 离线"` 开头并含 `（…模拟超时…）`。
+  3. **总线连接失败**：`StubBus { fail_connect: true }`（connect 返回 `COM测试: 拒绝访问`）→ `connected == false`、`connect_failed == true`、`connect_message == "连接失败：COM测试: 拒绝访问"`；日志含 `ERROR "连接失败：COM测试: 拒绝访问"`（即 result.message）与 `WARN "COM测试: 拒绝访问"`（即 result.warnings 条目）；无任何 `设备连接：` 行；`snapshots.is_empty()`；且不出现 `自动连接失败` 行（无 worker 重试循环，见限制）。
+- 运行：新测单跑 **1 passed**（3.91 s，含 3.1 s 去重等待）；全量 `cargo test --workspace --offline` → rc=0、**328 passed**（app bin 130 = 129 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 351.32 s）。既有测试全过（含 `daemon_real_connect` 类测试与 demo 状态流；新增的 4 条 demo 连接行未破坏任何既有日志计数断言）。
+- **docs 快照同步**：`docs/rust-verify/ui` 127 张既有快照重写（离屏 wgpu 字节非完全确定；含日志面板的界面现在可见 `设备连接：… 在线` 行，更接近 Python）；无新增/删除正式快照。
+
+### 已知差异与限制（P5c 第一百零二段）
+
+1. **worker 自动重连退避循环未移植**：Python `worker.py` 连接失败后按 `delay = min(30.0, 2.0 ** min(attempts, 5))` 自动重试并输出「自动连接失败（第 N 次）：…；…s 后重试。」/「自动连接恢复成功（此前失败 N 次）。」，主窗口失败时另记 `WARN 自动连接失败；工作线程会按退避时间继续重试，详见后续日志。`；Rust `UiState::connect` 失败后不会自动重新连接（需用户手动重连/应用扫描结果/设置保存触发），因此**未输出**这两类文案（避免声称不存在的重试行为）。这是既有功能差异；是否在 Rust 中实现安全的后台连接重试（需考虑真实串口反复打开的风险与用户当窗授权边界）留待后续拍板/单独立项。
+2. **失败时的快照清空**：Python `_last_snapshots = result.snapshots`（失败时为空列表）；Rust 现在失败也把 `state.snapshots` 置为 `result.snapshots`（通常空）。UI 卡片/表格据 `snapshots` 绘制为离线占位（与 Python 失败后卡片重建相似），未逐一对比失败后卡片外观快照。
+3. **成功但部分设备离线时的连接行**：Rust 离线行含引擎 poll_one 给出的 `snap.error`（测试为「模拟超时」）；真实环境 `snap.error` 文本由引擎/协议层生成，可能与 Python worker 的 `snap.error` 文案（如 `#0 超时` 等）略有差异；在线/离线行前缀「设备连接：{label} · Unit {unit_id} · …」已对齐。`label` 查 `self.cfg.devices`（全部设备）而非仅启用列表，同 id 结果一致（启用设备的 label 相同）。
+4. **demo 连接的 4 条在线行**：与 Python `on_connected` 在 demo 模式同样会记这些行一致；它们出现在 demo 初始日志中，因此所有含日志面板的 demo 快照内容随之变化（已重写 127 张）。
+5. **成功结果的 `warnings` 路径**：demo 成功无警告、测试 StubBus 的成功路径也无警告（空）；仅失败路径覆盖了 `result.warnings` → WARN 的记录。部分串口打开失败（`串口 {port_id}: …` 提示、占用程序提示）走同一循环，未在真实串口上验证。
+6. **重复去重**：`push_log` 3 s 同文去重与 Python `_append_log` 一致；测试用 `sleep 3.1 s` 等出窗口验证断开重连后设备行重新出现。
+7. **其它日志候选仍未对齐**：「配置已变更：守护进程已按新配置重启。」（daemon 生命周期，Rust 走 `daemon_boot::prepare_daemon_for_connect` 的 messages 以 INFO 记录——文案可能不同，未逐条对照 `daemon_boot` 的 log 回调文案）；「只读安全模式：未执行零点校验。」（UI 诊断对话框无零点校验按钮）；「已重置曲线与日志缓冲。」（无内存诊断面板）；设备单位切换、内存诊断等；诊断对话框结构性缺口、设置串口表可编辑差异、数值栏格式等既有差异沿用第九十三–一百零一段。
+8. 仅离屏 wgpu/kittest、桩总线与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
+

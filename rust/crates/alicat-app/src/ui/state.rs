@@ -363,6 +363,8 @@ pub struct UiState {
     pub connected: bool,
     pub connect_message: String,
     pub connect_failed: bool,
+    /// main_window._connection_log_sig: (device_id, online, error) per snapshot when the per-device 设备连接 lines were last logged; reset on disconnect.
+    pub connection_log_sig: Option<Vec<(String, bool, String)>>,
     pub workbook: Option<WorkbookData>,
     pub workbook_path: String,
     pub selected_condition: Option<usize>,
@@ -494,7 +496,7 @@ impl UiState {
             cfg, config_label, demo, read_only, engine: None,
             pending_logs: Arc::new(Mutex::new(Vec::new())),
             raw_queue: Arc::new(Mutex::new(Vec::new())),
-            snapshots, connected: false, connect_message: String::new(), connect_failed: false,
+            snapshots, connected: false, connect_message: String::new(), connect_failed: false, connection_log_sig: None,
             workbook: None, workbook_path: String::new(), selected_condition: None,
             logs: Vec::new(), log_filter: LogFilter::All,
             filter_device: String::new(), filter_status: "全部状态".into(), filter_kind: "按设备类型".into(),
@@ -542,6 +544,27 @@ impl UiState {
         if result.connected {
             self.connected_at = Some(Instant::now());
             self.snapshots = engine.snapshot_list();
+        } else {
+            // main_window.on_connected: last snapshots = {s.device_id: s for s in result.snapshots}
+            self.snapshots = result.snapshots.clone();
+        }
+        // main_window.on_connected: a failed connection logs its message as ERROR; engine warnings are WARN; the
+        // per-device 设备连接 lines are logged only when the (device_id, online, error) signature changes.
+        if !result.connected { self.push_log("ERROR", result.message.clone()); }
+        for warning in &result.warnings { self.push_log("WARN", warning.clone()); }
+        let sig: Vec<(String, bool, String)> = result.snapshots.iter().map(|s| (s.device_id.clone(), s.online, s.error.clone())).collect();
+        if self.connection_log_sig.as_ref() != Some(&sig) {
+            self.connection_log_sig = Some(sig);
+            for snap in &result.snapshots {
+                let label = self.cfg.devices.iter().find(|d| d.id == snap.device_id).map(|d| d.label.clone()).unwrap_or_else(|| snap.device_id.clone());
+                if snap.online {
+                    self.push_log("INFO", format!("设备连接：{label} · Unit {} · 在线", snap.unit_id));
+                } else {
+                    let mut line = format!("设备连接：{label} · Unit {} · 离线", snap.unit_id);
+                    if !snap.error.is_empty() { line.push_str(&format!("（{}）", snap.error)); }
+                    self.push_log("WARN", line);
+                }
+            }
         }
         self.drain_logs();
         self.last_poll = Some(Instant::now());
@@ -551,6 +574,8 @@ impl UiState {
     pub fn disconnect(&mut self) {
         if let Some(engine) = self.engine.as_mut() { engine.disconnect(); }
         self.connected = false;
+        // main_window.stop_worker: _connection_log_sig = None
+        self.connection_log_sig = None;
         self.connected_at = None;
         self.control_zero_at.clear();
         self.reset_card_tracking();
