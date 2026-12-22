@@ -2734,3 +2734,48 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. 筛选状态仅保存在会话内（与 Python 的控件状态一致，不写配置）；`filter_device` 由「显示文本」改为「设备 id（空 = 全部）」，无持久化迁移问题。`state.filtered_snapshots` 用默认卡片输入（无 settle/历史/供气告警）计算需关注与 status_text，仅一处测试在用；设备面板使用完整实时输入。
 7. 弹层项字体 egui 子集 Inter 13 px（QSS 13 px），宽度可能与 Qt 差 1–2 px；弹层文字/边框抗锯齿与 Qt 的 QPainter 路径略有差异；弹层背景为不透明纯白（Python 弹层透明底上画白圆角，视觉相同）。
 8. 仅离屏 wgpu + kittest；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第八十二段）：设备筛选弹层续——`CleanCombo` 列表滚轮滚动、键盘 EnsureVisible、7 px 滚动条（`#CBD5E1` 滑块）、打开时 `scrollToItem` 显示当前项；设备搜索框清除按钮（`setClearButtonEnabled`）；键盘当前项与鼠标悬停行分离（`_RowDelegate` 的 `Selected | MouseOver`）
+
+### 背景与基准（Python clean_combo.py / QListWidget）
+
+- `CleanCombo` 的弹出列表是 `QListWidget`（行高 28、统一尺寸、`ScrollPerPixel`、焦点 `NoFocus`、鼠标跟踪）。行数超过 `MAX_ROWS = 8` 时，`showPopup` 设 `ScrollBarPolicy = AsNeeded`（否则 `AlwaysOff`），并先把当前项设为 `currentRow` 且 `scrollToItem(cur)`（EnsureVisible：当前项在视口外时滚到刚好可见——在下方则贴底、在上方则贴顶）。列表自身样式表：`QScrollBar:vertical { width:7px; background:transparent; margin:2px; }`、`QScrollBar::handle:vertical { background:#CBD5E1; border-radius:3px; min-height:20px; }`、`add-line/sub-line { height:0 }`（只设置在 `_list` 自己的样式表里，没有 `:hover` 规则；通用主题里的 `#94A3B8` 悬停色被更具体的控件样式覆盖——按此假设 Rust 滑块恒为 `#CBD5E1`）。滚动条位于列表右缘内侧，行视口因此变窄约 7–9 px。
+- 滚轮：`QListWidget`（`QAbstractItemView::wheelEvent`）随滚轮按行（`ScrollPerPixel` 下按像素步进）滚动并夹在滚动范围内；键盘：`currentRow` 随 `ArrowUp/ArrowDown` 移动，视图自动保证当前项可见（EnsureVisible）；`mousePressEvent`/点击项才把当前项改成所选项（`_pick`）。
+- `_RowDelegate`：`active = State_Selected | State_MouseOver`——当前项（选中态）与鼠标悬停行**各自**显示 `#EFF4FF` pill + `#1D4ED8` 字；悬停不改变当前项，键盘移动以当前项为准。
+- `_build_device_column`：`device_search.setClearButtonEnabled(True)`——Qt 在 QLineEdit 右侧放一个清除按钮（有文本时出现），点击清空文本；`setPlaceholderText` 在空文本时显示。
+- Rust 第八十一段：弹层固定显示前 8 项（`start` 由当前高亮下标推导），没有滚轮、没有滚动条、无 `scrollToItem` 持久偏移；单一 `filter_hover` 同时充当「键盘高亮」与「悬停行」，且悬停覆盖发生在键盘移动之后（指针停在某行时按方向键会被悬停行吞掉）；设备搜索框无清除按钮。
+
+### 改动（rust/crates/alicat-app/src/ui/main_view.rs）
+
+- `MainView` 新字段：`pub filter_scroll: f32`（弹层列表滚动偏移，px，范围 `0..=max_scroll`，`max_scroll = (items.len() − 8)·28`）、`pub last_dev_search_clear: Option<Rect>`（上一帧搜索框清除按钮矩形，空文本或字段过窄时为 `None`）；初始化 `0.0` / `None`。
+- 打开弹层时（字段点击）：求当前选中下标 `sel`；`filter_scroll = match sel { Some(s) if s >= 8 => (s + 1 − 8) as f32 * 28.0, _ => 0.0 }`——对应 `showPopup` 的 `scrollToItem`（当前项位于第 8 行之后时滚到 8 行窗口的底行）。所有关闭路径（再点字段切换关、点外按下、Esc、选中取项、聚焦搜索框）将 `filter_scroll = 0.0`。
+- **滚轮归属**：在 `paint_devices` 卡片区开始时计算 `popup_takes_wheel = filter_open.is_some() && pointer_hover_pos 落在上一帧 `last_filter_popup` 弹层矩形内`；卡片板（网格与列表两处）的滚轮处理改为 `if cards_resp.hovered() && !popup_takes_wheel { … }`，避免弹层打开时滚轮同时滚动下层卡片板（Python 弹层是独立窗口，滚轮只到列表）。
+- 弹层几何与滚动：`view_h = rows_shown·28`、`content_h = items.len()·28`、`max_scroll = (content_h − view_h).max(0)`、`scroll = filter_scroll.clamp(0, max_scroll)`；弹层打开且 `max_scroll > 0` 且指针在弹层内时读 `smooth_scroll_delta.y`：`scroll = (scroll − dy).clamp(0, max_scroll)`；`sb_w = if max_scroll > 0 { 9.0 } else { 0.0 }`；`start = floor(scroll / 28.0).min(items.len() − rows_shown)`；行矩形宽 `pw − 12 − sb_w`（溢出时余出 7 px 滚动条 + 2 px 边距的条带）。
+- **键盘当前项与悬停分离**：`cursor = filter_hover.or(selected).unwrap_or(0)`（当前项，打开时等于选中项）；`ArrowDown/ArrowUp` 移动 `cursor` 并夹在 `0..len−1`；`hovered_item` 每帧由 `rows` 的悬停结果得出，不再写回 `cursor`/`filter_hover`；仅当本帧按了 `↑/↓` 时执行 EnsureVisible：`top_px = cursor·28`；`top_px < scroll → scroll = top_px`；`top_px + 28 > scroll + view_h → scroll = top_px + 28 − view_h`；再 clamp（纯滚轮滚动不会弹回当前项）；pill 高亮条件 `selected == Some(ii) || cursor == ii || hovered_item == Some(ii)`；`Enter` 取 `cursor`、点击取被点行；未取项时写回 `filter_hover = Some(cursor)`、`filter_scroll = scroll`。
+- **滚动条绘制**（仅在 `max_scroll > 0` 时）：轨道 `track = [popup.right() − 6 − 9, popup.right() − 6 − 2] × [popup.top() + 6 + 2, popup.bottom() − 6 − 2]`（宽 7 px、高 220 px = 8·28 − 4）；滑块高 `handle_h = (track.height()·view_h / content_h).max(20).min(track.height())`；`hy = track.top() + (track.height() − handle_h)·(scroll / max_scroll)`；`rect_filled(7 × handle_h, CornerRadius::same(3), #CBD5E1)`（轨道透明，无悬停变色）。
+- **设备搜索框清除按钮**：`has_text = !state.search.is_empty()`；有文本时输入区右界缩至 `sr.right() − 9 − 18`；当 `has_text && sr.width() > 54` 时：`cb = (sr.right() − 9 − 18, sr.center().y − 9, 18×18)`，`ui.interact(cb, "dev_search_clear", Sense::click())`，悬停设手型光标，图标 `Icon::X` 画在 `Rect::from_center_size(cb.center(), 10×10)`、线宽 1.5、颜色 `#98A2B3` 常态 / `#475467` 悬停；记录 `last_dev_search_clear = Some(cb)`；点击 → `self.state.search.clear()`（卡片筛选随文本清空而恢复全部）。每帧搜索框绘制开始时清 `None`。
+- **测试**：`snapshot_tests::device_filter_popup_scrolls_long_lists_and_device_search_clears_like_python`（离屏 wgpu 1400×860 列表；`cfg` = `demo_config()` 的 4 台设备 + 6 台克隆（id 后缀 `_x0.._x5`）共 10 台；离线 `UiState::new` 产生 10 个离线快照；第二只 harness `h2` 用原始 4 台演示配置）：
+  - (1) 点设备字段打开弹层：11 项 → 行 `0..=7`；弹层 `(field.left, 180, 8·28+12=236)`；行宽 `180 − 12 − 9 = 159`、第 8 行底 == 弹层底 − 6；轨道 `x popup.right−15 .. popup.right−8`（7 px）、`y popup.top+8 .. popup.bottom−8`（220）；滑块高 `220·224/308 = 160`；像素：`#CBD5E1` 总数 > 500、滑块顶行 = 轨道顶、滑块底像素在 `track_top+159`、`track_top+160` 为白（轨道透明）、滑块左/右各留 1 px 与 2 px 空白边距、条带左右边界恰在 `right−15` 与 `right−9`；未选中行 1 的右缘外侧（`sb_x0 − 1`）纯白、条带内为滑块色；选中项「全部设备」在变窄后的行内 pill > 80 px；存 `device_filter_popup_scrolled_top.png`；
+  - (2) 指针移到弹层中心后滚轮向下（`MouseWheel Point delta.y = −6.0`）：`filter_scroll > 0` 且 ≤ 84；继续滚至 84.0（11 项：(11−8)·28）；期间 `card_drag_geom.scroll` 不变（下层卡片板没有被一起滚动）；可见项变为 `3..=10`；`handle` 顶端在 `track_top + 60`、底端在轨道底、轨道顶部为白；末行 10 未被选中/悬停无 pill；存 `device_filter_popup_scrolled_bottom.png`；
+  - (3) 滚轮向上（delta.y = +6.0）回到 `0.0`，可见项恢复 `0..=7`；
+  - (4) 悬停第 7 行：`filter_hover` 仍为 `Some(0)`（悬停不移动键盘当前项）；该行显示 pill、当前行 0 仍保留 pill。指针移到滚动条条带上（不悬停任何行）后连按 8 次 `ArrowDown`：`filter_hover == Some(8)`、`filter_scroll == 28.0`（EnsureVisible 恰好一行）、可见项 `1..=8`、第 8 行显示 pill → 存 `device_filter_popup_keyboard_scrolled.png`；再按 2 次 → `Some(10)`、滚动 84.0；再按仍为 10；按 3 次 `ArrowUp` → `Some(7)`、滚动仍 84.0（可见窗内不滚）；再按 5 次 → `Some(2)`、滚动 `56.0`、可见项 `2..=9`；再按 2 次 → 滚动 0.0；Esc 关闭且 `filter_scroll == 0.0`、`last_filter_popup == None`；
+  - (5) 重开弹层（滚动 0.0）→ 滚轮到底 84.0 → 点第 10 项行 → 弹层关闭、`state.filter_device == ids[9]`、仅该设备卡片可见；再重开 → `filter_scroll == 84.0`（`scrollToItem` 把当前深项滚到窗口底部）、可见项 `3..=10`、该行 pill > 80 px、首可见行（项 3）无 pill → 存 `device_filter_popup_deep_selected.png`；指针移到条带，连按 10 次 `ArrowUp` → `Some(0)`、滚动 0.0，`Enter` → `filter_device == ""`、弹层关闭、10 张卡片全部恢复；
+  - (6) 4 台设备的短列表（5 项 ≤ 8）：弹层 `180×152`、5 行、行宽 `168`（无滚动条条带）；弹层内缩 10 px 区域内 `#CBD5E1` 像素 0（外圈圆角处显示的是背后的卡片，故内缩取样）、条带位置为白色；指针移到弹层中心滚轮 10 次 → `filter_scroll` 恒 0.0、仍 5 行 → 存 `device_filter_popup_short.png`；
+  - (7) 搜索清除按钮：初始 `last_dev_search_clear == None`；`state.search = "CH4"` 后可见卡片数 == 按 label/gas/unit_id/id/端口标签 计算出的命中数（≥2 且 <10）；`last_dev_search_clear == Some(cb)` 18×18、右边 == 搜索框右 − 9；渲染：`#98A2B3` 邻近（±30）> 4 px、`#475467` 邻近（±22）== 0、按钮角像素白 → 存 `device_search_clear_button_rest.png`；悬停 → `#475467` 邻近 > 4 px、精确 `#98A2B3` 像素 0、精确 `#475467` 像素 > 0、查询不变 → 存 `device_search_clear_button.png`；点击 → `state.search == ""`、`last_dev_search_clear == None`、10 张卡片恢复。
+
+### 验证
+
+- `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 device_filter_` → **2 passed**（新测 + 第八十一段的 `device_filter_cleancombo_popup_and_filter_semantics_like_python` 仍通过）；`cargo test --workspace --offline` → rc=0、**308 passed**（app bin 110 = 109 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；以 `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0` 运行）。
+- 目视裁剪（290×250 弹层区域）：顶部帧——字段「全部设备」亮蓝聚焦边，弹层 8 行（全部设备 pill 蓝字，其后 CH4 · A / C2H4 · B / N2 · C / Air · D / CH4 · A / C2H4 · B / N2 · C…），右侧 7 px 灰蓝圆角滑块自上而下延伸约 160 px，其下轨道透明；滚到底帧——「全部设备」滚出视野，首行变为 N2 · C，指针所在行显示浅蓝 pill 蓝字，滑块贴在轨道底部；深项被选后重开帧——字段文字变为所选设备（如「C2H4 · B…」），弹层停在底部、底行带 pill；清除按钮裁剪（2×）：放大镜 + 输入文字 + 右端 10 px 细「×」浅灰，悬停时更深。
+- **docs 快照同步**：`docs/rust-verify/ui/` 中 92 张旧快照替换为本轮全量测试输出（设备面板/弹层相关图及随运行时刻变化的整套窗口图）；新增 `device_filter_popup_scrolled_top.png`、`device_filter_popup_scrolled_bottom.png`、`device_filter_popup_keyboard_scrolled.png`、`device_filter_popup_deep_selected.png`、`device_filter_popup_short.png`、`device_search_clear_button_rest.png`、`device_search_clear_button.png` 7 张（`exe_icon_extracted.png` 保留原样）。
+
+### 已知差异与限制（P5c 第八十二段）
+
+1. **滚动条不可拖动**：Rust 只绘制滑块并按滚动/键盘移动它；拖动滑块、点击轨道翻页未实现（Python 的 QListWidget 原生滚动条支持拖拽与点击）。滚动仅支持滚轮与键盘 ↑/↓。
+2. **滚轮步进**：Rust 读 `smooth_scroll_delta.y`（egui 的平滑像素量，测试用 delta = ±6.0）；Qt `ScrollPerPixel` 下滚轮一格通常滚 `wheelScrollLines(3) × singleStep` 像素。两者每格像素数可能不同，但都夹在 `[0, (n−8)·28]`；触摸板惯性/平滑由 egui 处理。
+3. **当前项模型**：`filter_hover` 现在等价于 Qt 的 `currentRow`（打开时为选中项，↑/↓/Enter 移动），悬停行是每帧从 `rows` 派生、不写回状态。视觉上 pill 出现于「选中项 / 当前项 / 悬停行」，与 `_RowDelegate` `Selected | MouseOver` 一致；但 Qt 的 `currentIndex` 只在选取时改变，而 Rust 的 `filter_hover` 在未选取时也会随 ↑/↓ 改变（下次打开时重新以选中项初始化，因此外部不可见）。
+4. **滚动条几何**：轨道位置/7 px 宽/2 px 边距/圆角 3/最小高 20 按 QSS 数值与列表高 220 px 推导；滑块高度用 `track·view/content` 近似 Qt 样式的最小值约束；溢出时行宽余出 9 px 条带（7 + 2），Qt 视口实际减宽取决于样式 margin 的解释（7 或 11 px），可能有几像素差别。滑块颜色恒为 `#CBD5E1`（假设列表自身样式表覆盖通用主题的悬停色 `#94A3B8`）。
+5. **滚轮归属**：弹层只通过「上一帧弹层矩形 + 指针在内」抑制卡片板的滚轮（打开的第一帧无滚轮事件，无实际影响）；日志列表/工况表位于窗口左侧，不会被设备面板的弹层覆盖；若未来布局变化使其它可滚区域与弹层重叠，未必都被抑制。
+6. **清除按钮**：用 egui `Icon::X`（10×10，线宽 1.5）自绘在 18×18 命中区、距字段右缘 9 px；Qt Fusion 的清除按钮是样式标准图标（通常 16 px），字形与尺寸可能略有差异；悬停色 `#475467` 是自定的反馈（Qt 清除按钮悬停外观未实测）；字段宽 ≤ 54 px 或文本为空时不画；点击清空后焦点是否仍留在输入框未与 Qt 逐例对照；QLineEdit 文本选择/右键菜单仍未实现。
+7. 其余同前：弹层仍是窗内叠层（非系统顶层窗口，受主窗口裁剪、无阴影、按窗口矩形上翻）；筛选仅会话内；egui 子集 Inter 字体；仅离屏 wgpu + kittest；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。

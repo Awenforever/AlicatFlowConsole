@@ -342,6 +342,10 @@ pub struct MainView {
     pub last_toolbar_rects: Vec<(String, Rect)>,
     /// Open CleanCombo dropdown: Some(combo index 0..=2) while a filter popup is shown.
     pub filter_open: Option<usize>,
+    /// Scroll offset (px) of the open filter popup list (0 ..= (items−8)·28 when more than 8 items).
+    pub filter_scroll: f32,
+    /// Clear (×) button rect of the device search field on the last frame; None while the field is empty.
+    pub last_dev_search_clear: Option<Rect>,
     /// Highlighted item inside the open filter popup (pointer hover or keyboard Up/Down).
     pub filter_hover: Option<usize>,
     /// Filter field rects drawn on the last frame: (combo index, rect); hidden combos are absent.
@@ -613,7 +617,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -3499,7 +3503,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             if ui.ctx().input(|i| i.pointer.any_pressed()) {
                 let in_field = self.last_filter_fields.iter().any(|(i, r)| *i == oi && r.contains(pos));
                 let in_popup = self.last_filter_popup.as_ref().map(|(_, r, _)| r.contains(pos)).unwrap_or(false);
-                if !in_field && !in_popup { self.filter_open = None; self.filter_hover = None; }
+                if !in_field && !in_popup { self.filter_open = None; self.filter_hover = None; self.filter_scroll = 0.0; }
             }
         }
         self.last_filter_fields.clear();
@@ -3518,11 +3522,15 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             let cyy = r.center().y;
             p.add(egui::Shape::line(vec![pos2(cx - 4.0, cyy - 2.0), pos2(cx, cyy + 2.0), pos2(cx + 4.0, cyy - 2.0)], Stroke::new(1.6, chevron_ink)));
             if resp.clicked() {
-                if open { self.filter_open = None; self.filter_hover = None; }
+                if open { self.filter_open = None; self.filter_hover = None; self.filter_scroll = 0.0; }
                 else {
                     let items = self.filter_combo_items(i);
+                    let sel = self.filter_combo_selected(i, &items);
                     self.filter_open = Some(i);
-                    self.filter_hover = self.filter_combo_selected(i, &items);
+                    self.filter_hover = sel;
+                    // showPopup: scrollToItem(current) — an item below the first 8 rows is brought in at the
+                    // bottom of the 8-row window (Qt EnsureVisible)
+                    self.filter_scroll = match sel { Some(s) if s >= 8 => (s + 1 - 8) as f32 * 28.0, _ => 0.0 };
                 }
             }
             x += combo_w + combo_gap;
@@ -3531,21 +3539,36 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // #344054, font-size 10.5px (11 px regular); :focus border 1px #316CF4; leading search action icon
         // 14 px #98A2B3; placeholder 搜索设备（名称、Unit、Bus、状态…）
         let mut sr_focused = false;
+        self.last_dev_search_clear = None;
         if show_search {
             let sr = Rect::from_min_max(pos2(x, fy), pos2(rect.right() - 20.0, fy + field_h));
             widgets::rounded(&p, sr, 8, SURFACE, Some(LINE)); // LINE #E2E8F0
             widgets::icon(&p, Rect::from_min_size(pos2(sr.left() + 9.0, sr.center().y - 7.0), vec2(14.0, 14.0)), Icon::Search, SUBTLE, 1.4);
+            // QLineEdit.setClearButtonEnabled(True): while the field has text a small × sits at its right end
+            // and clears the text on click; the editable text area shrinks by the button's width.
+            let has_text = !self.state.search.is_empty();
             if sr.width() > 36.0 {
                 let mut query = self.state.search.clone();
-                let edit_rect = Rect::from_min_max(pos2(sr.left() + 36.0, sr.top() + 4.0), pos2(sr.right() - 9.0, sr.bottom() - 4.0));
+                let edit_right = sr.right() - 9.0 - if has_text { 18.0 } else { 0.0 };
+                let edit_rect = Rect::from_min_max(pos2(sr.left() + 36.0, sr.top() + 4.0), pos2(edit_right.max(sr.left() + 40.0), sr.bottom() - 4.0));
                 let hint = egui::RichText::new("搜索设备（名称、Unit、Bus、状态…）").font(theme::regular(11.0)).color(SUBTLE);
                 let resp = ui.put(edit_rect, egui::TextEdit::singleline(&mut query).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).hint_text(hint).font(theme::regular(11.0)).text_color(Color32::from_rgb(0x34, 0x40, 0x54)).margin(egui::Margin::ZERO));
                 sr_focused = resp.has_focus();
                 if resp.changed() { self.state.search = query; }
             }
+            if has_text && sr.width() > 54.0 {
+                let cb = Rect::from_min_size(pos2(sr.right() - 9.0 - 18.0, sr.center().y - 9.0), vec2(18.0, 18.0));
+                let cresp = ui.interact(cb, ui.id().with("dev_search_clear"), Sense::click());
+                let chov = cresp.hovered();
+                if chov { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                let cink = if chov { Color32::from_rgb(0x47, 0x54, 0x67) } else { Color32::from_rgb(0x98, 0xA2, 0xB3) };
+                widgets::icon(&p, Rect::from_center_size(cb.center(), vec2(10.0, 10.0)), Icon::X, cink, 1.5);
+                self.last_dev_search_clear = Some(cb);
+                if cresp.clicked() { self.state.search.clear(); }
+            }
             if sr_focused { p.rect_stroke(sr, CornerRadius::same(8), Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside); }
             // clicking the search field closes any open filter popup
-            if sr_focused { self.filter_open = None; self.filter_hover = None; }
+            if sr_focused { self.filter_open = None; self.filter_hover = None; self.filter_scroll = 0.0; }
         }
 
         // cards area
@@ -3609,6 +3632,10 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         self.last_card_paint_rects.clear();
         let ring_now = std::time::Instant::now();
         let cards_resp = ui.interact(cards_rect, ui.id().with("dev_cards"), Sense::hover());
+        // While a filter popup is open and the pointer is over it, the wheel belongs to the popup list
+        // (Python: the popup is its own window) — the card board must not scroll underneath.
+        let popup_takes_wheel = self.filter_open.is_some() && ui.ctx().pointer_hover_pos()
+            .and_then(|pos| self.last_filter_popup.as_ref().map(|(_, r, _)| r.contains(pos))).unwrap_or(false);
         // CardBorder._paint_link_bar: a card that is connecting (offline with a retry pending) shows
         // its side bar in the device colour, pulsing alpha int(70 + 170 * pulse) over a looping 900 ms
         // InOutSine; the pulse restarts when the card enters the connecting state (set_link_state).
@@ -3635,7 +3662,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                 heights: visible_idx.iter().map(|&si| (self.state.snapshots[si].device_id.clone(), tile_h)).collect(),
                 widths: visible_idx.iter().map(|&si| (self.state.snapshots[si].device_id.clone(), tile_w)).collect(),
                 default_h: tile_h, default_w: tile_w, gap, total_h };
-            if cards_resp.hovered() {
+            if cards_resp.hovered() && !popup_takes_wheel {
                 let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
                 if dy != 0.0 { self.scroll_cards = (self.scroll_cards - dy).clamp(0.0, (total_h - cards_rect.height()).max(0.0)); }
             }
@@ -3685,7 +3712,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             self.card_drag_geom = CardDragGeom { board: cards_rect, scroll: self.scroll_cards, grid: false,
                 heights: visible_idx.iter().zip(heights.iter()).map(|(&si, &h)| (self.state.snapshots[si].device_id.clone(), h)).collect(),
                 widths: Vec::new(), default_h: card_h, default_w: cards_rect.width(), gap: card_gap, total_h };
-            if cards_resp.hovered() {
+            if cards_resp.hovered() && !popup_takes_wheel {
                 let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
                 if dy != 0.0 { self.scroll_cards = (self.scroll_cards - dy).clamp(0.0, (total_h - cards_rect.height()).max(0.0)); }
             }
@@ -3797,45 +3824,81 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         if let Some(oi) = self.filter_open {
             if let Some(&(_, field_r)) = self.last_filter_fields.iter().find(|(i, _)| *i == oi) {
                 let items = self.filter_combo_items(oi);
-                if items.is_empty() { self.filter_open = None; } else {
+                if items.is_empty() { self.filter_open = None; self.filter_scroll = 0.0; } else {
                     let selected = self.filter_combo_selected(oi, &items);
                     let rows_shown = items.len().min(8);
-                    let start = match self.filter_hover.or(selected) { Some(sel) if sel >= rows_shown => sel + 1 - rows_shown, _ => 0 };
+                    let view_h = rows_shown as f32 * 28.0;
+                    let content_h = items.len() as f32 * 28.0;
+                    let max_scroll = (content_h - view_h).max(0.0);
+                    let mut scroll = self.filter_scroll.clamp(0.0, max_scroll);
                     let pw = field_r.width().max(180.0);
-                    let ph = rows_shown as f32 * 28.0 + 12.0;
+                    let ph = view_h + 12.0;
                     let wrect = ui.max_rect();
                     let mut py = field_r.bottom();
                     if py + ph > wrect.bottom() - 4.0 && field_r.top() - ph >= wrect.top() + 4.0 { py = field_r.top() - ph; }
                     let popup = Rect::from_min_size(pos2(field_r.left(), py), vec2(pw, ph));
+                    // Wheel over the open popup scrolls its list (QListWidget, ScrollPerPixel); consumed here,
+                    // and the card board below skips the wheel while the pointer is over the popup.
+                    if max_scroll > 0.0 {
+                        let over = ui.ctx().pointer_hover_pos().map(|pos| popup.contains(pos)).unwrap_or(false);
+                        if over {
+                            let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+                            if dy != 0.0 { scroll = (scroll - dy).clamp(0.0, max_scroll); }
+                        }
+                    }
+                    let sb_w = if max_scroll > 0.0 { 9.0 } else { 0.0 }; // 7 px QScrollBar (margin 2) inside the list
+                    let start = ((scroll / 28.0).floor() as usize).min(items.len() - rows_shown);
                     let pp = ui.painter();
                     pp.rect_filled(popup, CornerRadius::same(10), SURFACE);
                     pp.rect_stroke(popup, CornerRadius::same(10), Stroke::new(1.0, combo_border), egui::StrokeKind::Inside);
                     let mut rows: Vec<(usize, Rect, bool, bool)> = Vec::new();
                     for vis in 0..rows_shown {
                         let ii = start + vis;
-                        let row = Rect::from_min_size(pos2(popup.left() + 6.0, popup.top() + 6.0 + vis as f32 * 28.0), vec2(pw - 12.0, 28.0));
+                        let row = Rect::from_min_size(pos2(popup.left() + 6.0, popup.top() + 6.0 + vis as f32 * 28.0), vec2(pw - 12.0 - sb_w, 28.0));
                         let resp = ui.interact(row, ui.id().with(("filter_item", oi, ii)), Sense::click());
                         rows.push((ii, row, resp.hovered(), resp.clicked()));
                     }
                     let (up, down, enter, esc) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-                    let mut active = self.filter_hover.or(selected).unwrap_or(0).min(items.len() - 1);
-                    if down { active = (active + 1).min(items.len() - 1); }
-                    if up { active = active.saturating_sub(1); }
-                    if let Some(&(ii, _, true, _)) = rows.iter().find(|(_, _, hov, _)| *hov) { active = ii; }
+                    // Qt keeps two distinct notions: the current index (moved by Up/Down/Enter — our
+                    // filter_hover, initialised to the selected item on open) and the mouse-hovered row
+                    // (MouseOver). Both, plus the selected item, show the pill; only the current index is
+                    // moved by the keyboard.
+                    let mut cursor = self.filter_hover.or(selected).unwrap_or(0).min(items.len() - 1);
+                    if down { cursor = (cursor + 1).min(items.len() - 1); }
+                    if up { cursor = cursor.saturating_sub(1); }
+                    let hovered_item: Option<usize> = rows.iter().find(|(_, _, hov, _)| *hov).map(|(ii, _, _, _)| *ii);
+                    // Up/Down keep the current item inside the 8-row window by scrolling (Qt EnsureVisible);
+                    // a wheel scroll alone never snaps back to it.
+                    if up || down {
+                        let top_px = cursor as f32 * 28.0;
+                        if top_px < scroll { scroll = top_px; }
+                        if top_px + 28.0 > scroll + view_h { scroll = top_px + 28.0 - view_h; }
+                        scroll = scroll.clamp(0.0, max_scroll);
+                    }
                     let mut picked: Option<usize> = rows.iter().find(|(_, _, _, clk)| *clk).map(|(ii, _, _, _)| *ii);
-                    if esc { self.filter_open = None; self.filter_hover = None; }
+                    if esc { self.filter_open = None; self.filter_hover = None; self.filter_scroll = 0.0; }
                     else {
-                        if enter { picked = Some(active); }
+                        if enter { picked = Some(cursor); }
                         for &(ii, row, _, _) in &rows {
                             let pill = Rect::from_min_max(pos2(row.left(), row.top() + 4.0), pos2(row.right(), row.top() + 24.0));
                             // _RowDelegate: active = Selected | MouseOver → both the current item and the
                             // hovered/keyboard-highlighted row show the pill
-                            let is_active = selected == Some(ii) || active == ii;
+                            let is_active = selected == Some(ii) || cursor == ii || hovered_item == Some(ii);
                             if is_active { pp.rect_filled(pill, CornerRadius::same(6), Color32::from_rgb(0xEF, 0xF4, 0xFF)); }
                             let ink = if is_active { Color32::from_rgb(0x1D, 0x4E, 0xD8) } else { Color32::from_rgb(0x1D, 0x29, 0x39) };
                             let lf = theme::regular(13.0);
                             let txt = widgets::elide(ui, &items[ii].0, &lf, pill.width() - 20.0);
                             widgets::text(pp, pos2(pill.left() + 10.0, pill.center().y), Align2::LEFT_CENTER, &txt, lf, ink);
+                        }
+                        // QListWidget stylesheet: QScrollBar:vertical { width:7px; background:transparent; margin:2px; }
+                        // QScrollBar::handle:vertical { background:#CBD5E1; border-radius:3px; min-height:20px; }
+                        // (shown only when the list overflows 8 rows; no hover rule in the combo's own sheet)
+                        if max_scroll > 0.0 {
+                            let track = Rect::from_min_max(pos2(popup.right() - 6.0 - 9.0, popup.top() + 6.0 + 2.0), pos2(popup.right() - 6.0 - 2.0, popup.bottom() - 6.0 - 2.0));
+                            let handle_h = (track.height() * view_h / content_h).max(20.0).min(track.height());
+                            let frac = (scroll / max_scroll).clamp(0.0, 1.0);
+                            let hy = track.top() + (track.height() - handle_h) * frac;
+                            pp.rect_filled(Rect::from_min_size(pos2(track.left(), hy), vec2(track.width(), handle_h)), CornerRadius::same(3), Color32::from_rgb(0xCB, 0xD5, 0xE1));
                         }
                         match picked {
                             Some(ii) => {
@@ -3843,10 +3906,12 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                                 self.apply_filter_choice(oi, &val);
                                 self.filter_open = None;
                                 self.filter_hover = None;
+                                self.filter_scroll = 0.0;
                             }
                             None => {
-                                self.filter_hover = Some(active);
-                                if active < start || active >= start + rows_shown { ui.ctx().request_repaint(); }
+                                self.filter_hover = Some(cursor);
+                                self.filter_scroll = scroll;
+                                if cursor < start || cursor >= start + rows_shown { ui.ctx().request_repaint(); }
                                 let item_rects: Vec<(usize, Rect)> = rows.iter().map(|&(ii, row, _, _)| (ii, row)).collect();
                                 self.last_filter_popup = Some((oi, popup, item_rects));
                             }

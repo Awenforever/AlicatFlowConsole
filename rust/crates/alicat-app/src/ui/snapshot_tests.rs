@@ -6212,3 +6212,274 @@ fn device_filter_cleancombo_popup_and_filter_semantics_like_python() {
     assert_eq!(h1.state().last_filter_fields.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![0usize, 1], "grid view hides the role filter");
     assert!(h1.state().last_layout.devices.width() >= 430.0, "search stays visible in grid view");
 }
+
+#[test]
+fn device_filter_popup_scrolls_long_lists_and_device_search_clears_like_python() {
+    // CleanCombo popup with more than MAX_ROWS (8) items: the QListWidget scrolls (wheel, keyboard
+    // EnsureVisible) and shows its 7 px scrollbar (#CBD5E1 handle, radius 3, min-height 20, 2 px margin);
+    // the popup keeps the current item in view when opened (scrollToItem). QLineEdit#deviceSearch has
+    // setClearButtonEnabled(True): a small × at the right end clears the text and is absent while empty.
+    use egui_kittest::Harness;
+    use crate::ui::state::ViewMode;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-popupscroll-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // ten devices in config order: demo_config() four + six clones with unique ids
+    let mut cfg = demo_config();
+    let ring_one = cfg.devices.clone();
+    for k in 0..6 {
+        let mut e = ring_one[k % ring_one.len()].clone();
+        e.id = format!("{}_x{k}", ring_one[k % ring_one.len()].id);
+        cfg.devices.push(e);
+    }
+    cfg.ui_card_order.clear();
+    let ids: Vec<String> = cfg.devices.iter().map(|d| d.id.clone()).collect();
+    assert_eq!(ids.len(), 10);
+    let mut st = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    st.config_path_override = Some(dir.join("config.json"));
+    st.view_mode = ViewMode::List;
+    assert_eq!(st.snapshots.len(), 10, "offline snapshots for all ten configured devices");
+    let mut v = MainView::new(st);
+    v.card_rings.set_instant(true);
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    let click = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let wheel = |h: &mut Harness<MainView>, dy: f32| {
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), modifiers: Default::default(), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown });
+        h.step();
+    };
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h1.step(); h1.step();
+    let dev = h1.state().last_layout.devices;
+    let fields = h1.state().last_filter_fields.clone();
+    assert_eq!(fields.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![0usize, 1, 2], "1400 px list view shows all three filter fields");
+    let field0 = fields.iter().find(|(i, _)| *i == 0).map(|(_, r)| *r).unwrap();
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let count = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let near = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3], tol: i32| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if (p[0] as i32 - c[0] as i32).abs() <= tol && (p[1] as i32 - c[1] as i32).abs() <= tol && (p[2] as i32 - c[2] as i32).abs() <= tol { n += 1; } }
+        } }
+        n
+    };
+    let white = [0xFFu8, 0xFF, 0xFF];
+    let handle = [0xCBu8, 0xD5, 0xE1];
+    let pill_bg = [0xEFu8, 0xF4, 0xFF];
+    let visible_ids = |st: &MainView| -> Vec<String> { st.last_card_rects.iter().map(|(id, _)| id.clone()).collect() };
+    assert_eq!(visible_ids(h1.state()).len(), 10, "ten cards visible initially");
+    assert!(h1.state().last_dev_search_clear.is_none(), "no clear button while the search field is empty");
+    // (1) open the device filter popup: 11 items → 8 rows shown, scrollbar at the top
+    click(&mut h1, field0.center());
+    assert_eq!(h1.state().filter_open, Some(0));
+    let (_, popup, rows) = h1.state().last_filter_popup.clone().expect("device popup");
+    assert_eq!(rows.iter().map(|(i, _)| *i).collect::<Vec<_>>(), (0..8).collect::<Vec<_>>(), "first 8 items visible at scroll 0");
+    assert_eq!((popup.left(), popup.width(), popup.height()), (field0.left(), 180.0, 8.0 * 28.0 + 12.0), "popup width max(180, field), height 8*28 + 12");
+    assert_eq!((rows[0].1.left(), rows[0].1.width()), (popup.left() + 6.0, 180.0 - 12.0 - 9.0), "rows shrink by the 9 px scrollbar strip (7 px bar + margin)");
+    assert!(((rows[7].1.bottom()) - (popup.bottom() - 6.0)).abs() < 0.01, "8 rows fill the popup inner height");
+    let img0 = h1.render().expect("wgpu render scrolled popup top");
+    let sb_x0 = popup.right() - 6.0 - 9.0; // track left
+    let sb_x1 = popup.right() - 6.0 - 2.0; // track right (exclusive)
+    assert_eq!(sb_x1 - sb_x0, 7.0, "7 px scrollbar");
+    let handle_x = (sb_x0 + sb_x1) / 2.0;
+    let track_top = popup.top() + 6.0 + 2.0;
+    let track_bot = popup.bottom() - 6.0 - 2.0;
+    let track_h = track_bot - track_top;
+    let expect_h = (track_h * 224.0 / 308.0).max(20.0); // 11 items: viewport 8·28 of content 11·28
+    assert!((expect_h - 160.0).abs() < 0.01, "handle height = track * 224/308 = {expect_h}");
+    assert!(count(&img0, popup, handle) > 500, "scrollbar handle #CBD5E1 drawn ({} px)", count(&img0, popup, handle));
+    assert_eq!(px(&img0, handle_x, track_top), handle, "handle starts at the top of the track (scroll 0)");
+    assert_eq!(px(&img0, handle_x, track_top + expect_h - 1.0), handle, "handle bottom edge right at track_top + height - 1");
+    assert_eq!(px(&img0, handle_x, track_top + expect_h), white, "below the handle the groove is transparent (white popup)");
+    // (row 1 is unselected: no pill reaches the strip; the top row's selected pill ends exactly at sb_x0)
+    assert_eq!(px(&img0, sb_x0 - 1.0, rows[1].1.center().y), white, "nothing drawn left of the 7 px bar beside an unselected row");
+    assert_eq!(px(&img0, sb_x0 + 3.0, rows[1].1.center().y), handle, "the bar runs continuously beside every row");
+    assert_eq!(px(&img0, sb_x1, track_top + 5.0), white, "2 px transparent margin right of the bar");
+    assert_eq!(px(&img0, sb_x0, track_top + 5.0), handle, "bar left edge at popup.right − 15");
+    assert_eq!(px(&img0, sb_x1 - 1.0, track_top + 5.0), handle, "bar right edge at popup.right − 9");
+    // the rightmost 9 px of the list area are free of text/pill and rows end at popup.right − 15
+    assert!(count(&img0, egui::Rect::from_min_size(egui::pos2(popup.left() + 6.0, popup.top() + 6.0), egui::vec2(rows[0].1.width() - 1.0, 28.0)), pill_bg) > 80, "selected 全部设备 keeps its pill in the narrower row");
+    img0.save(out_dir().join("device_filter_popup_scrolled_top.png")).expect("save png");
+    // (2) wheel down over the popup: its list scrolls (the card board underneath does not)
+    h1.event(egui::Event::PointerMoved(popup.center())); h1.step(); h1.step();
+    let cards_scroll_before = h1.state().card_drag_geom.scroll;
+    let mut guard = 0;
+    while h1.state().filter_scroll <= 0.0 && guard < 30 { wheel(&mut h1, -6.0); guard += 1; }
+    assert!(h1.state().filter_scroll > 0.0, "wheel down scrolls the popup list ({} px after {guard} notches)", h1.state().filter_scroll);
+    assert!(h1.state().filter_scroll <= 84.0 + 0.01, "scroll stays within 0..=(11−8)·28 = 84");
+    let mut guard = 0;
+    while h1.state().filter_scroll < 84.0 - 0.01 && guard < 80 { wheel(&mut h1, -6.0); guard += 1; }
+    assert_eq!(h1.state().filter_scroll, 84.0, "wheel down reaches the bottom clamp (11 items: (11−8)·28 = 84 px)");
+    assert_eq!(h1.state().card_drag_geom.scroll, cards_scroll_before, "the card board underneath does not scroll while the popup takes the wheel");
+    let (_, popup2, rows2) = h1.state().last_filter_popup.clone().expect("popup still open");
+    assert_eq!(rows2.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![3usize, 4, 5, 6, 7, 8, 9, 10], "bottom window shows items 3..=10");
+    let img1 = h1.render().expect("wgpu render scrolled popup bottom");
+    let hy = track_top + (track_h - expect_h);
+    assert_eq!(px(&img1, handle_x, hy), handle, "handle top at the bottom scroll position");
+    assert_eq!(px(&img1, handle_x, track_bot - 1.0), handle, "handle bottom sits on the track bottom");
+    assert_eq!(px(&img1, handle_x, track_top + 2.0), white, "top of the track is empty at the bottom position");
+    assert_eq!(count(&img1, rows2[7].1, pill_bg), 0, "last row 10 is not selected/hovered (pointer is over another row) — no pill");
+    img1.save(out_dir().join("device_filter_popup_scrolled_bottom.png")).expect("save png");
+    // (3) wheel up returns to the top
+    let mut guard = 0;
+    while h1.state().filter_scroll > 0.01 && guard < 120 { wheel(&mut h1, 6.0); guard += 1; }
+    assert_eq!(h1.state().filter_scroll, 0.0, "wheel up returns to the top");
+    let (_, _, rows3) = h1.state().last_filter_popup.clone().expect("popup still open");
+    assert_eq!(rows3.iter().map(|(i, _)| *i).collect::<Vec<_>>(), (0..8).collect::<Vec<_>>());
+    // (4) keyboard: Down moves the highlight and scrolls it into view (EnsureVisible); a plain wheel scroll never snaps back
+    let strip = egui::pos2(popup.right() - 11.0, popup.top() + 9.0); // inside the popup, on the scrollbar strip: no row hovered
+    h1.event(egui::Event::PointerMoved(strip)); h1.step(); h1.step();
+    // Qt _RowDelegate: MouseOver gives the hovered row a pill independently of the current index,
+    // which the keyboard moves; hovering must not move the keyboard cursor.
+    let r7 = rows3[7].1.center();
+    h1.event(egui::Event::PointerMoved(r7)); h1.step(); h1.step();
+    assert_eq!(h1.state().filter_hover, Some(0), "hovering the last visible row leaves the current index at 全部设备");
+    let img_h = h1.render().expect("wgpu render popup hover");
+    assert!(count(&img_h, rows3[7].1, pill_bg) > 80, "hovered row 7 gets its own pill ({} px)", count(&img_h, rows3[7].1, pill_bg));
+    assert!(count(&img_h, rows3[0].1, pill_bg) > 80, "the current row 0 keeps its pill while another row is hovered");
+    h1.event(egui::Event::PointerMoved(strip)); h1.step(); h1.step();
+    for _ in 0..8 { key(&mut h1, egui::Key::ArrowDown); }
+    assert_eq!(h1.state().filter_hover, Some(8), "eight Down presses move the current index from 0 to 8");
+    assert_eq!(h1.state().filter_scroll, 28.0, "item 8 scrolls into view at the bottom (EnsureVisible: one row, 28 px)");
+    let (_, _, rows4) = h1.state().last_filter_popup.clone().expect("popup");
+    assert_eq!(rows4.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![1usize, 2, 3, 4, 5, 6, 7, 8], "window shifts to items 1..=8");
+    assert_eq!(h1.state().filter_hover, Some(8), "item 8 is the highlighted one");
+    let img2 = h1.render().expect("wgpu render keyboard scrolled");
+    let row8 = rows4[7].1;
+    assert!(count(&img2, row8, pill_bg) > 80, "keyboard-highlighted item 8 shows its pill in the bottom row ({} px)", count(&img2, row8, pill_bg));
+    img2.save(out_dir().join("device_filter_popup_keyboard_scrolled.png")).expect("save png");
+    key(&mut h1, egui::Key::ArrowDown); key(&mut h1, egui::Key::ArrowDown);
+    assert_eq!(h1.state().filter_hover, Some(10));
+    assert_eq!(h1.state().filter_scroll, 84.0, "Down to item 10 clamps at the bottom (84 px)");
+    key(&mut h1, egui::Key::ArrowDown);
+    assert_eq!(h1.state().filter_hover, Some(10), "Down at the last item stays there");
+    key(&mut h1, egui::Key::ArrowUp); key(&mut h1, egui::Key::ArrowUp); key(&mut h1, egui::Key::ArrowUp);
+    assert_eq!(h1.state().filter_hover, Some(7));
+    assert_eq!(h1.state().filter_scroll, 84.0, "moving up inside the visible window does not scroll");
+    for _ in 0..5 { key(&mut h1, egui::Key::ArrowUp); }
+    assert_eq!(h1.state().filter_hover, Some(2));
+    // item 2 sits above the window at scroll 84 (rows 3..=10): top_px = 56 < 84 → scroll becomes 56
+    assert_eq!(h1.state().filter_scroll, 56.0, "Up to item 2 scrolls just enough to show it (56 px)");
+    let (_, _, rows5) = h1.state().last_filter_popup.clone().expect("popup");
+    assert_eq!(rows5.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![2usize, 3, 4, 5, 6, 7, 8, 9]);
+    for _ in 0..2 { key(&mut h1, egui::Key::ArrowUp); }
+    assert_eq!(h1.state().filter_scroll, 0.0, "Up to item 0 scrolls back to the top");
+    key(&mut h1, egui::Key::Escape);
+    assert_eq!(h1.state().filter_open, None);
+    assert_eq!(h1.state().filter_scroll, 0.0);
+    assert!(h1.state().last_filter_popup.is_none());
+    // (5) pick a deep item by clicking; reopening shows it (scrollToItem → it sits at the bottom of the window)
+    click(&mut h1, field0.center());
+    let (_, popup_b, _) = h1.state().last_filter_popup.clone().expect("popup reopened");
+    assert_eq!(h1.state().filter_scroll, 0.0, "reopening on 全部设备 starts at the top");
+    h1.event(egui::Event::PointerMoved(popup_b.center())); h1.step();
+    let mut guard = 0;
+    while h1.state().filter_scroll < 84.0 - 0.01 && guard < 120 { wheel(&mut h1, -6.0); guard += 1; }
+    assert_eq!(h1.state().filter_scroll, 84.0);
+    let (_, _, rows_b) = h1.state().last_filter_popup.clone().expect("popup bottom");
+    let last_row = rows_b.iter().find(|(ii, _)| *ii == 10).map(|(_, r)| *r).expect("item 10 row");
+    click(&mut h1, last_row.center());
+    assert_eq!(h1.state().filter_open, None, "picking closes the popup");
+    assert_eq!(h1.state().state.filter_device, ids[9], "the clicked deep item stores the last device id");
+    assert_eq!(visible_ids(h1.state()), vec![ids[9].clone()], "only that device card remains");
+    // reopen: the selected item (index 10) is scrolled into view at the bottom: scroll = (10+1−8)*28 = 84
+    click(&mut h1, field0.center());
+    assert_eq!(h1.state().filter_scroll, 84.0, "showPopup scrollToItem: the current deep item is brought into view");
+    let (_, _, rows_c) = h1.state().last_filter_popup.clone().expect("popup with deep selection");
+    assert_eq!(rows_c.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![3usize, 4, 5, 6, 7, 8, 9, 10]);
+    let img3 = h1.render().expect("wgpu render deep selection");
+    let deep_row = rows_c[7].1;
+    assert!(count(&img3, deep_row, pill_bg) > 80, "the selected deep device row shows its pill ({} px)", count(&img3, deep_row, pill_bg));
+    assert_eq!(count(&img3, rows_c[0].1, pill_bg), 0, "the first visible row (item 3) carries no pill");
+    img3.save(out_dir().join("device_filter_popup_deep_selected.png")).expect("save png");
+    // keyboard back to 全部设备: Down/Up keeps things visible; 10 × Up lands on item 0 at scroll 0, Enter picks it
+    h1.event(egui::Event::PointerMoved(strip)); h1.step(); h1.step();
+    for _ in 0..10 { key(&mut h1, egui::Key::ArrowUp); }
+    assert_eq!(h1.state().filter_hover, Some(0));
+    assert_eq!(h1.state().filter_scroll, 0.0);
+    key(&mut h1, egui::Key::Enter);
+    assert_eq!(h1.state().state.filter_device, "", "Enter on 全部设备 clears the device key");
+    assert_eq!(h1.state().filter_open, None);
+    assert_eq!(visible_ids(h1.state()).len(), 10, "all ten cards are back");
+    // (6) a short list (5 items ≤ 8) has no scrollbar, full-width rows and ignores the wheel
+    let mut st2 = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    st2.config_path_override = Some(dir.join("config2.json"));
+    st2.view_mode = ViewMode::List;
+    let mut v2 = MainView::new(st2);
+    v2.card_rings.set_instant(true);
+    let mut h2: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v2);
+    h2.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h2.step(); h2.step();
+    let f2 = h2.state().last_filter_fields.iter().find(|(i, _)| *i == 0).map(|(_, r)| *r).unwrap();
+    click(&mut h2, f2.center());
+    let (_, popup_s, rows_s) = h2.state().last_filter_popup.clone().expect("short popup");
+    assert_eq!(rows_s.len(), 5, "全部设备 + four devices");
+    assert_eq!((popup_s.width(), popup_s.height()), (180.0, 5.0 * 28.0 + 12.0));
+    assert_eq!(rows_s[0].1.width(), 168.0, "no scrollbar strip: rows keep the full inner width");
+    let img4 = h2.render().expect("wgpu render short popup");
+    // (the popup's rounded corners reveal the cards behind, so check the popup interior)
+    assert_eq!(count(&img4, popup_s.shrink(10.0), handle), 0, "no scrollbar handle when the list fits 8 rows");
+    assert_eq!(px(&img4, sb_x0 + 3.0, rows_s[0].1.center().y + 10.0), white, "no bar at the right strip of a fitting list (white popup)");
+    img4.save(out_dir().join("device_filter_popup_short.png")).expect("save png");
+    let c_s = popup_s.center();
+    h2.event(egui::Event::PointerMoved(c_s)); h2.step(); h2.step();
+    for _ in 0..10 { wheel(&mut h2, -6.0); }
+    assert_eq!(h2.state().filter_scroll, 0.0, "wheel does nothing when the list fits");
+    assert_eq!(h2.state().last_filter_popup.as_ref().map(|(_, _, r)| r.len()), Some(5));
+    // (7) deviceSearch clear button: × appears only with text, light grey #98A2B3, darker #475467 on hover,
+    // clears the query on click and the filters follow the text as it is typed/cleared
+    assert!(h1.state().last_dev_search_clear.is_none());
+    let q = "CH4";
+    let expect_hits: Vec<String> = cfg.devices.iter().filter(|d| {
+        let hay = format!("{} {} {} {}", d.label, d.gas, d.unit_id, d.id).to_lowercase();
+        let pl = cfg.ports.iter().find(|p| p.id == d.port_id).map(|p| if p.port.trim().is_empty() { p.id.clone() } else { p.port.trim().to_string() }).unwrap_or_else(|| if d.port_id.is_empty() { "未配置串口".into() } else { d.port_id.clone() });
+        hay.contains(&q.to_lowercase()) || pl.to_lowercase().contains(&q.to_lowercase())
+    }).map(|d| d.id.clone()).collect();
+    assert!(expect_hits.len() >= 2 && expect_hits.len() < 10, "CH4 matches a subset of the ten devices: {expect_hits:?}");
+    h1.state_mut().state.search = q.to_string();
+    h1.step(); h1.step();
+    assert_eq!(visible_ids(h1.state()).len(), expect_hits.len(), "search CH4 filters the cards ({:?} vs {expect_hits:?})", visible_ids(h1.state()));
+    let cb = h1.state().last_dev_search_clear.expect("clear button shown while the search has text");
+    let dev_now = h1.state().last_layout.devices;
+    let sr_right = dev_now.right() - 20.0;
+    assert_eq!((cb.width(), cb.height()), (18.0, 18.0));
+    assert_eq!(cb.right(), sr_right - 9.0, "clear button sits 9 px from the field right edge");
+    assert!(cb.left() >= fields.iter().find(|(i, _)| *i == 2).unwrap().1.right(), "clear button inside the search field");
+    let img5 = h1.render().expect("wgpu render clear button");
+    let n_subtle = near(&img5, cb, [0x98, 0xA2, 0xB3], 30);
+    let n_muted = near(&img5, cb, [0x47, 0x54, 0x67], 22);
+    assert!(n_subtle > 4, "× drawn in light grey #98A2B3 at rest ({n_subtle} px)");
+    assert_eq!(n_muted, 0, "no dark ink at rest");
+    assert_eq!(px(&img5, cb.left() + 1.0, cb.top() + 1.0), white, "× glyph does not fill the button corner");
+    img5.save(out_dir().join("device_search_clear_button_rest.png")).expect("save png");
+    h1.event(egui::Event::PointerMoved(cb.center())); h1.step(); h1.step();
+    let img6 = h1.render().expect("wgpu render clear button hover");
+    assert!(near(&img6, cb, [0x47, 0x54, 0x67], 22) > 4, "hovered × darkens to #475467 ({} px)", near(&img6, cb, [0x47, 0x54, 0x67], 22));
+    // (near() ±12 would also catch 50 % blends of #475467 with white, so compare the solid ink colours)
+    assert_eq!(count(&img6, cb, [0x98, 0xA2, 0xB3]), 0, "no light-grey #98A2B3 ink remains while hovered");
+    assert!(count(&img5, cb, [0x98, 0xA2, 0xB3]) > 0, "solid #98A2B3 pixels at rest");
+    assert!(count(&img6, cb, [0x47, 0x54, 0x67]) > 0, "solid #475467 pixels on hover");
+    assert_eq!(h1.state().state.search, q, "hovering does not change the query");
+    click(&mut h1, cb.center());
+    assert_eq!(h1.state().state.search, "", "clicking × clears the search text");
+    assert!(h1.state().last_dev_search_clear.is_none(), "× disappears once the field is empty again");
+    assert_eq!(visible_ids(h1.state()).len(), 10, "all ten cards visible again after clearing the search");
+    // (8) short search field (< 54 px in a narrow panel) keeps working without the clear button
+    // (no × drawn when the field cannot hold it; covered by construction — field ≥ 72 px in practice).
+}
