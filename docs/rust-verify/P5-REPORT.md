@@ -2819,3 +2819,54 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 3. **拖动映射**：绝对线性映射 `(pos.y − grab − track.top)/(track_h − handle_h)·max_scroll`（对应 `sliderPositionFromValue`），按像素连续取样（egui 每帧），无 Qt 的整数像素量化/平台滑块吸附；拖动中若滚轮也滚动会在下一帧被拖动位置覆盖。
 4. **光标**：保持默认箭头（未设 `ResizeVertical`）；Qt 原生滚动条同为箭头光标，未在真机对照。
 5. 其它同第八十二段：弹层为窗内叠层；滚动条几何按 QSS 推导；无键盘调节滚动条（Qt 列表 `NoFocus` 亦然）；仅离屏 wgpu + kittest；未在真实桌面复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第八十四段）：日志面板续——消息正文文本选择（`TextSelectableByMouse`：拖选、双击选词、词模式拖动扩展、Ctrl+C 复制选区、点击别处清除、选区覆盖搜索高亮）+「复制可见日志」对齐 `copy_visible / toPlainText` 与提示条
+
+### 背景与基准（PySide6 offscreen 实测 + log_panel.py / main_window.py）
+
+- `log_panel._build_row`：每行是 `QFrame#logRow`，消息是 `QLabel("")`（objectName `logMessage`，`setWordWrap(True)`，`AlignTop|AlignLeft`，`setTextInteractionFlags(Qt.TextSelectableByMouse)`）。用 PySide6 + Fusion + `theme.qss` 离屏实测：消息标签在行内 x=115、top=row_top+3（内容边距上 2 px，即文字顶 = row_top+5），两行消息标签高 40（19 px/行 + 2）；标签调色板 `Highlight = #308cc6`、`HighlightedText = #ffffff`；对两行改写后的 `应用成功 · …` 调 `setSelection(0, 6)` 后，高亮包围盒相对标签为 x 0..58（59 px 宽）、y 2..20（19 px 高），即整行文字盒高亮、字变白；标签 `focusPolicy = ClickFocus`、`contextMenuPolicy = DefaultContextMenu`。`QTest.keyClick(msg, Ctrl+C)` 把选区文本写入剪贴板（无提示条、选区保留）。
+- `LogPanel.copy_visible`：把 `toPlainText()` 写剪贴板并 `copied.emit(len(visible_entries()))`；`toPlainText() = "\n".join(f"[{stamp}] {level} {message}" for visible_entries)`，可见 = 当前筛选页签（`ALL/COND/INFO/WARN/ERROR`）且搜索词（仅匹配 `message`，`strip().casefold()`）的条目；`level` 是 `append` 时归类后的值（`classify_level`：`WARNING→WARN`，INFO 且消息以 `应用成功：/全部归零完成/部分归零/手动设定 ` 开头 → `COND`）；`message` 是原始消息（渲染时才 `strip` / 两行改写）。实测：无筛选 → 四条 `[09:50:00] COND 应用成功：…` 等；筛选 INFO → 仅 INFO 行；再搜「轮询」→ 仅命中行；筛选 WARN（无 WARN 行）或搜索无命中 → 空串。`main_window._on_logs_copied(count)`：`count > 0` → `show_toast(f"已复制 {count} 条日志到剪贴板")`（ok，默认 1800 ms）；否则 `show_toast("没有可复制的日志", tone="warn")`。
+- Rust 第八十一段之前：消息由自绘 `galley` 直接画出，没有文本选择；`Action::CopyLogs` 把 `state.logs` 全部行按 `"{time} {level} {text}"`（无方括号、不筛选、无提示条）复制。
+
+### 改动（rust/crates/alicat-app/src/ui/main_view.rs）
+
+- 新 `pub struct LogSelection { pub time: String, pub level: String, pub text: String, pub anchor: usize, pub focus: usize }`（所在行的条目三元组 + 显示文本中的字符偏移，非字节；`range()` 归一；`same_row(&LogEntry)`）；`MainView` 新字段 `pub log_sel: Option<LogSelection>`、`pub log_sel_dragging: bool`、`pub log_sel_word: bool`（双击词选区仍处于词模式）、`pub last_log_sel_rects: Vec<Rect>`（上一帧高亮带，测试钩子）、`pub log_sel_copied: Option<String>`（Ctrl+C 复制出的文本，测试钩子）。
+- `log_message_layout(text, query, font, max_w, sel: Option<(usize, usize)>)`：在搜索命中区间之外再按选区字符区间（`char_to_byte` 转字节）切分 `LayoutJob`；选中字符格式 `{ color: #FFFFFF, background: 透明, line_height 19 }`（搜索命中的 `#FFF1B8/#7A4F01` 被选区取代）；其余不变（普通 `#344054`、命中 `#7A4F01 on #FFF1B8`）。
+- 新辅助：`fn char_to_byte(s, ci)`；`pub fn log_word_range(text, ci) -> (usize, usize)`（非 CJK 字母数字/下划线连续段为词；CJK 表意字（U+3400–4DBF、4E00–9FFF、F900–FAFF、20000–2A6DF、2A700–2EBEF、30000–3134F）每字单独成词；其余字符（空格、标点、→）为单字符词；文本尾偏移为空）；`pub fn log_selection_bands(galley, a, b) -> Vec<Rect>`（按 `galley.rows` 的 `char_count_excluding_newline/including_newline` 累计每视觉行的字符基址，取 `galley.pos_from_cursor(CCursor::new(基址+局部列))` 的 x 与行 min_y/max_y 组成高亮带；跨行时每行一带，到行尾则到该行文字右缘）；`fn log_level_token(level) -> &'static str`（`CONDITION|COND|工况→COND`、`WARN|WARNING|告警→WARN`、`ERROR|错误→ERROR`、`DEBUG|调试→DEBUG`、其余 `INFO`）。
+- `log_display_message` 改为 `pub`；新方法 `pub fn log_selected_text(&self) -> Option<String>`（显示文本 —— QLabel 上看到的 `log_display_message` 文本 —— 的选区字符；空选区/无选区返回 None）。
+- `paint_logs`：`rows_resp` id 提为 `rows_id = ui.id().with("log_rows")` 并改 `Sense::click()`（QLabel `TextSelectableByMouse` 的 `ClickFocus`：在消息内按下即 `memory.request_focus(rows_id)`，Ctrl+C 才送达选区）。
+- 行绘制改为两遍：先为可见行构建 `row_paints: Vec<(vis, row_top, rh, Arc<Galley>, Option<(a,b)>)>`（所选行的 galley 以选区格式排版）；随后在绘制前处理指针与键盘：
+  - 选区归属检查：若 `log_sel` 的条目已不在当前筛选/搜索后的 `entries` 中（页签/搜索改变或 1000 条上限淘汰）则清除选区与拖动状态；`last_log_sel_rects.clear()`。
+  - 消息标签矩形（命中区）：x `msg_x..msg_x+max(msg_max_w, galley.width)`、y `row_top+3..row_top+5+galley.height`；滚动条条带（溢出时 `x ≥ rect.right−24`）与正文区之外不算命中。
+  - 主键按下（`primary_pressed`）：命中某行 → `ci = galley.cursor_from_pos(vec2(x−msg_x, y−(row_top+5))).index.0`（夹到字符数）；若 `log_sel_word` 且按点落在当前词选区内 → 保持选区、进入词模式拖动；否则建立零宽光标选区（anchor=focus=ci）、`log_sel_dragging=true`、`log_sel_word=false`、请求行焦点；未命中任何消息 → 清除选区。
+  - 主键按住且拖动：对所选行的 galley 求光标（上下越界由 `cursor_from_pos` 夹到开头/结尾，与 QLabel 拖动越出标签一致）；字符模式 `focus=ci`；词模式（双击产生）`focus = idx ≥ anchor ? 该处词尾 : 该处词首`；`anchor` 不动。
+  - 主键松开帧：`log_sel_dragging=false`；egui 在**松开帧**报告双击（`pointer.button_double_clicked(Primary)`，且 0.3 s 内同点两次释放、60 Hz 步进下两次点击间隔 2 帧）→ 命中行取 `ci` 后设 `anchor=ws, focus=we`（`log_word_range`）、`log_sel_word=true`、请求行焦点。
+  - Ctrl+C：检查 `Event::Key { key: C, pressed: true, modifiers }` 且 `modifiers.command || modifiers.ctrl`（用事件自带修饰键）；当 `memory.focused()` 为空或等于 `rows_id` 时，`ctx.copy_text(log_selected_text())` 并记 `log_sel_copied`；静默、不改选区（与 QLabel 相同）。
+  - 绘制：每行先画时间戳与徽标；消息原点 `origin=(msg_x, row_top+5)`；若该行有选区，对 `log_selection_bands(&galley, a, b)` 每条带 `rect_filled(带平移至 origin, ZERO, #308CC6)` 并记入 `last_log_sel_rects`；再 `painters.galley(origin, galley, #344054)`（选中字符已是白色）。
+- `Action::CopyLogs`：`visible = logs.filter(log_filter.matches && log_matches_search)`；`text = visible.map(|e| format!("[{}] {} {}", e.time, log_level_token(&e.level), e.text)).join("\n")`；`ctx.copy_text(text)`；`n = visible.len()`；`n > 0 → show_toast(format!("已复制 {n} 条日志到剪贴板"), "ok", 1800)`，否则 `show_toast("没有可复制的日志", "warn", 1800)`。
+
+### 验证
+
+- 新测 `snapshot_tests::log_message_text_selection_drag_double_click_ctrl_c_and_copy_feedback_like_python`（离屏 wgpu 1400×1000；`plain_config()` 离线状态 + `set_session_base`；四条日志：INFO `"  应用成功：工况 1，耗时 1.25 s  "`、WARN `"CH4 轮询正常 Polling 失败"`、ERROR `"加载失败：文件被占用"`、INFO `"  应用成功：工况 2，耗时 0.50 s  "`，时间置 `12:00:00..03`；`log_follow=false`、`scroll_log=0`；harness `with_step_dt(1.0/60.0)` 使两次点击落在 egui 0.3 s 双击窗口内）：
+  - (1) 第一行内拖选：在 `(msg_x+1, row_top+14.5)` 按下 → `anchor=focus=0`、`log_sel_dragging=true`、无文本无高亮带；拖到 `msg_x+60` → `range=(0,7)`、`log_selected_text() == "应用成功 · "`（显示文本 `应用成功 · 工况 1\n耗时  1.25 s` 的前 7 字）；松开后选区保留；高亮带 1 条：left=`msg_x`（±0.75）、top=`row_top+5`（±0.5）、高 19（±1）、宽 30..80；渲染：`#308CC6` > 150 px、纯白 > 4 px 且浅色字形混色 > 40 px、带内深色墨 ≤ 10 px（含像素循环多吃到的下一个字边缘列；内缩 4 px 后为 0）、未选中余段深色墨 > 15 px、第二行无蓝色 → 存 `log_text_selection_drag.png`；
+  - (2) Ctrl+C（`Event::Key C + Modifiers::CTRL`）：`OutputCommand::CopyText` 列表 == `["应用成功 · "]`、`log_sel_copied` 记录同值、选区保留、无 toast（QLabel 的 Ctrl+C 静默）；
+  - (3) 点在级别徽标列（`msg_x−55`，非消息标签）→ 选区清除；渲染该带内 `#308CC6` 为 0；
+  - (4) 从第二行（`msg_x+60, row_top+33.5`）向左上拖到第一行（`msg_x+30, row_top+14.5`）：维持 `anchor > focus`（右到左）、选中文本含换行、高亮带 2 条（分别位于 19 px 的两行）、两条均填充 > 60 px → 存 `log_text_selection_multiline.png`；
+  - (5) 在 WARN 行 `msg_x+95` 单击 → 零宽光标 `ci=10`，`log_word_range` 给出 `"Polling"`（9..16）；暂停 24 帧（0.4 s，重置 egui 点击计数）后连续两次按下/松开 → 双击释放帧选区 `(9,16)`、文本 `"Polling"`、`log_sel_word=true`；渲染该带蓝色 > 40 px、浅色字 > 25 px → 存 `log_text_selection_word.png`；词模式拖动：在词内按下（选区保持不塌成光标）拖到 `msg_x+320` → 文本 `"Polling 失败"`（anchor 9、focus 20：按整词扩展到行尾）；再暂停后在 `msg_x+45` 对 CJK 字符双击 → 只选中该单个表意字（`(ci, ci+1)`，且属于「轮询正常」）；
+  - (6) 搜索 `"失败"`：可见行为原 WARN 行与 ERROR 行（vis 0/1，列表上移重排：`rows6[0].top == r0.top`、ERROR 行顶 = 顶+27）；留在 WARN 行的选区保留（该行仍可见）；渲染 ERROR 行未选中时黄色 `#FFF1B8` > 20 px；从 ERROR 行首拖到 `msg_x+300` → 选中全文 `"加载失败：文件被占用"`；高亮带 `#308CC6` > 200 px、带内 `#FFF1B8` 为 0（搜索黄底被选区覆盖）、纯白 > 4 px 且浅色字 > 80 px → 存 `log_text_selection_over_search.png`；
+  - (7) 复制可见（`handle_action(&egui::Context::default(), Action::CopyLogs)`，读该 ctx 的 `OutputCommand::CopyText` 与 `toast`）：清空搜索 → 剪贴板 == `"[12:00:00] INFO   应用成功：工况 1，耗时 1.25 s  \n[12:00:01] WARN CH4 轮询正常 Polling 失败\n[12:00:02] ERROR 加载失败：文件被占用\n[12:00:03] INFO   应用成功：工况 2，耗时 0.50 s  "`（原始未 trim 消息、方括号时间缀、级别词）、toast `("已复制 4 条日志到剪贴板","ok",1800)`；搜索 `"失败"` → 仅两条（WARN、ERROR）且 toast「已复制 2 条日志到剪贴板」；页签 `Error` + 搜索 `"失败"` → 仅 ERROR 一条；搜索 `"没有这种内容"` → 剪贴板设为空串 `""`、toast `("没有可复制的日志","warn",1800)`；
+  - (8) 在第 3 行选区存在时把页签切到 `Warn`（该行不再可见）→ `log_sel == None`、`log_selected_text() == None`、无高亮带。
+- 运行：`cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 log_message_text_selection` → rc=0、**1 passed**（调试过程中修正：`log_display_message` 实测输出 `耗时  1.25 s` 双空格；纯白像素阈值过高（12.6 px 细字仅 13 个纯白像素）→ 改「纯白少量 + 浅色混色多量」；带右缘像素循环含到下一字边缘列 → 带内深色墨改为 ≤10 且内缩 4 px 为 0；测试双击需 60 Hz 步进 + 暂停 0.4 s 重置点击计数且要在暂停后发**两次**成对点击——egui 在松开帧报告双击、0.3 s 内同点两次释放才是 count=2，之前误把探针单击+成对点击混算成 3 击；egui `button_double_clicked` 只在 release 帧为真 → 重写指针处理：按下建光标、松开帧判双击成词选区并置词模式、词模式内按下+拖动按词扩展；Ctrl+C 改读 `Event::Key` 自带 `modifiers`（kittest 的 `RawInput.modifiers` 未随事件设置）；筛选搜索后可见行 vis 重新编号）。`-- --test-threads=1 log_`（改动后、新测写入前）→ **22 passed**（既有日志测试全部不回归）；`cargo test --workspace --offline` → rc=0、**310 passed**（app bin 112 = 111 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；`CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0`）。
+- 目视裁剪（760×230 日志区域）：`log_text_selection_drag.png` —— 第一行「应用成功 ·」蓝底白字，其后「工况 1」与第二行「耗时 1.25 s」为深色字；`log_text_selection_multiline.png` —— 第一行自「成功」附近到行尾与第二行整行「耗时 1.25 s」各一段蓝底白字（跨显式换行两段高亮）；`log_text_selection_word.png` —— WARN 行「CH4 轮询正常 Polling 失败」中的「Polling」单独蓝底白字；`log_text_selection_over_search.png` —— 搜索「失败」后仅 WARN、ERROR 两行且上移至列表顶；未选中的 WARN 行「失败」仍是黄色 `#FFF1B8` 底棕字，ERROR 行整条「加载失败：文件被占用」为蓝底白字、其中「失败」不再是黄色。
+- **docs 快照同步**：`docs/rust-verify/ui/` 中 98 张旧快照替换为本轮全量测试输出；新增 `log_text_selection_drag.png`、`log_text_selection_multiline.png`、`log_text_selection_word.png`、`log_text_selection_over_search.png` 4 张（`exe_icon_extracted.png` 保留原样）。
+
+### 已知差异与限制（P5c 第八十四段）
+
+1. **选择范围**：与 QLabel 相同，仅限单条消息正文；不能跨行/跨控件选择，时间戳与级别徽标不可选。
+2. **选词规则**：非 CJK 字母数字/下划线连续段成词；每个 CJK 表意字单独成词；空格/标点/箭头等为单字符词。Qt `QTextControl` 的 UAX #29 字边界细节可能不同（例如「应用成功」是否整词、数字/下划线/变音符/连字符边界），未逐字符与 Qt 对照；三击选整段未实现（egui 的第三击按普通单击处理成光标）；词模式拖动为近似：按住已选词内拖动时以原词首为 anchor、按新位置所在词的首/尾扩展。
+3. **右键菜单**：QLabel `DefaultContextMenu`（`QTextControl` 标准菜单，含 Copy）未实现；Ctrl+C 仅在日志行持有焦点或没有其它控件持有焦点时生效（不抢 TextEdit 的复制）；egui 只在松开帧报告双击，因此双击的首击会先落一个零宽光标、松开帧才变词选区（视觉一致）；QLabel 的光标闪烁/IME 未模拟。
+4. **选区生命周期**：Rust 选区随条目保留（滚动离开视野仍保留，比 Qt 更强——Qt 行控件滚出 overscan 回收进池后选择丢失）；仅当筛选/搜索使该行不可见，或 1000 条上限淘汰该条目时清除。行身份是 (stamp, level, message) 三元组：完全相同的两行会共享同一选区高亮（无唯一 id）。
+5. **选区与搜索命中**：选中字符一律白字、其下搜索命中黄底被选区蓝底覆盖（按 Qt 选区覆盖富文本处理；Python 探针用纯文本 `setSelection` 测得高亮/字色，未对 RichText 命中在选区内单独截色）；选区色取自离屏 Fusion 调色板 `Highlight #308cc6 / HighlightedText #ffffff`，真实桌面若调色板不同 Rust 仍固定此二值。
+6. **复制按钮**：写剪贴板走 egui `ctx.copy_text`（`OutputCommand::CopyText`，由宿主后端落到系统剪贴板），本轮在命令层验证、未回读系统剪贴板；格式 `[stamp] LEVEL message` 中 LEVEL 用 `log_level_token` 把 Rust 原始级别归一为 Python 存储值（`CONDITION→COND` 等）；但 Python `append` 会把以 `应用成功：/全部归零完成/部分归零/手动设定 ` 开头的 INFO 归类成 COND，Rust `push_log` 仍按传入 level 原样存储（归类本身未在本段改动）；空可见列表仍把剪贴板设为空串（同 Python）。
+7. 仅离屏 wgpu + kittest（60 Hz 步进模拟双击与 Ctrl+C 事件）；真实桌面键盘/剪贴板/右键未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。

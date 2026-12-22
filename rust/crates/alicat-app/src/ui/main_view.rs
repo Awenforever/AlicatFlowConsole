@@ -151,7 +151,7 @@ fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
 
 /// log_panel._display_message: strip the message; a success line "应用成功：<cond>，耗时 <t>" is rewritten
 /// into the two-line form "应用成功 · <cond>\n耗时 <t>" (split on the first "，耗时").
-fn log_display_message(raw: &str) -> String {
+pub fn log_display_message(raw: &str) -> String {
     let text = raw.trim();
     if let Some(rest) = text.strip_prefix("应用成功：") {
         if let Some((condition, timing)) = rest.split_once("，耗时") {
@@ -195,23 +195,94 @@ fn log_highlight_ranges(text: &str, query: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// Character index → byte offset in a UTF-8 string (clamped to the end).
+fn char_to_byte(s: &str, ci: usize) -> usize { s.char_indices().nth(ci).map(|(b, _)| b).unwrap_or(s.len()) }
+
+/// Word range around character index `ci` for double-click selection (QLabel / QTextControl word mode):
+/// a run of non-CJK alphanumeric characters or underscore is a word; a CJK ideograph is a word by itself
+/// (UAX #29 word boundaries treat ideographs as single-character words); any other character (space,
+/// punctuation, arrow) is a single-character word. An offset at the end of the text selects nothing.
+pub fn log_word_range(text: &str, ci: usize) -> (usize, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    if ci >= chars.len() { return (ci, ci); }
+    let is_cjk = |c: char| matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2A6DF | 0x2A700..=0x2EBEF | 0x30000..=0x3134F);
+    let is_word = |c: char| !is_cjk(c) && (c.is_alphanumeric() || c == '_');
+    if !is_word(chars[ci]) { return (ci, ci + 1); }
+    let mut a = ci;
+    while a > 0 && is_word(chars[a - 1]) { a -= 1; }
+    let mut b = ci + 1;
+    while b < chars.len() && is_word(chars[b]) { b += 1; }
+    (a, b)
+}
+
+/// The level token Python's LogPanel stores in LogEntry.level (log_panel.classify_level output: INFO / COND /
+/// WARN / ERROR / DEBUG) for the raw levels Rust's UiState keeps ("CONDITION", "INFO", "WARN", ...).
+fn log_level_token(level: &str) -> &'static str {
+    match level {
+        "CONDITION" | "COND" | "工况" => "COND",
+        "WARN" | "WARNING" | "告警" => "WARN",
+        "ERROR" | "错误" => "ERROR",
+        "DEBUG" | "调试" => "DEBUG",
+        _ => "INFO",
+    }
+}
+
+/// Selection bands of the character range [a, b) inside a laid-out galley, in galley coordinates: one band
+/// per visual row the range touches, from the cursor position of its first character to that of its last
+/// one. A range running past a row's visible characters reaches that row's right text edge.
+pub fn log_selection_bands(galley: &egui::Galley, a: usize, b: usize) -> Vec<Rect> {
+    let mut out = Vec::new();
+    if a >= b || galley.rows.is_empty() { return out; }
+    let mut base = 0usize;
+    for row in &galley.rows {
+        let n = row.char_count_excluding_newline().0; // glyphs on this visual row (no implicit newline)
+        let full = row.char_count_including_newline().0;
+        let row_start = base;
+        let row_excl_end = row_start + n;
+        let row_full_end = row_start + full;
+        base = row_full_end;
+        if b <= row_start { break; }
+        if a >= row_full_end { continue; }
+        let s_local = if a <= row_start { 0 } else { (a - row_start).min(n) };
+        let e_local = if b >= row_excl_end { n } else { b - row_start };
+        if e_local <= s_local { continue; }
+        let r0 = galley.pos_from_cursor(egui::text::CCursor::new(row_start + s_local));
+        let r1 = galley.pos_from_cursor(egui::text::CCursor::new(row_start + e_local));
+        let (x0, x1) = (r0.min.x, r1.min.x);
+        if x1 <= x0 { continue; }
+        out.push(Rect::from_min_max(pos2(x0, r0.min.y), pos2(x1, r0.max.y)));
+    }
+    out
+}
+
 /// Lay out one log message as a word-wrapped galley: QLabel#logMessage 12.6 px regular #344054 with
 /// 19 px line pitch (Qt boundingRect line spacing), search matches in background #FFF1B8 / ink #7A4F01.
-fn log_message_layout(text: &str, query: &str, font: egui::FontId, max_w: f32) -> egui::text::LayoutJob {
+/// `sel` (character range): the selected characters are drawn white (QLabel palette HighlightedText
+/// #FFFFFF) with no background — the caller paints the palette Highlight #308CC6 bands underneath; the
+/// search-match background/ink is suppressed on selected characters, as Qt paints selection over rich text.
+fn log_message_layout(text: &str, query: &str, font: egui::FontId, max_w: f32, sel: Option<(usize, usize)>) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.halign = egui::Align::LEFT;
     job.wrap.max_width = max_w;
     let normal = egui::TextFormat { font_id: font.clone(), color: Color32::from_rgb(0x34, 0x40, 0x54), line_height: Some(19.0), ..Default::default() };
-    let hl = egui::TextFormat { font_id: font, color: Color32::from_rgb(0x7A, 0x4F, 0x01), background: Color32::from_rgb(0xFF, 0xF1, 0xB8), line_height: Some(19.0), ..Default::default() };
+    let hl = egui::TextFormat { font_id: font.clone(), color: Color32::from_rgb(0x7A, 0x4F, 0x01), background: Color32::from_rgb(0xFF, 0xF1, 0xB8), line_height: Some(19.0), ..Default::default() };
+    let selected = egui::TextFormat { font_id: font, color: Color32::WHITE, background: Color32::TRANSPARENT, line_height: Some(19.0), ..Default::default() };
     let ranges = log_highlight_ranges(text, query);
-    if ranges.is_empty() { job.append(text, 0.0, normal); return job; }
-    let mut cursor = 0usize;
-    for (s, e) in ranges {
-        if s > cursor { job.append(&text[cursor..s], 0.0, normal.clone()); }
-        job.append(&text[s..e], 0.0, hl.clone());
-        cursor = e;
+    let sel_bytes = sel.and_then(|(a, b)| { let (s, e) = (char_to_byte(text, a), char_to_byte(text, b)); if s < e { Some((s, e)) } else { None } });
+    if ranges.is_empty() && sel_bytes.is_none() { job.append(text, 0.0, normal); return job; }
+    let mut bounds: Vec<usize> = vec![0, text.len()];
+    for &(s, e) in &ranges { bounds.push(s); bounds.push(e); }
+    if let Some((s, e)) = sel_bytes { bounds.push(s); bounds.push(e); }
+    bounds.sort_unstable();
+    bounds.dedup();
+    for pair in bounds.windows(2) {
+        let (s, e) = (pair[0], pair[1]);
+        if s >= e { continue; }
+        let in_sel = sel_bytes.map(|(ss, se)| s >= ss && e <= se).unwrap_or(false);
+        let in_hl = ranges.iter().any(|&(ms, me)| s >= ms && e <= me);
+        let fmt = if in_sel { selected.clone() } else if in_hl { hl.clone() } else { normal.clone() };
+        job.append(&text[s..e], 0.0, fmt);
     }
-    if cursor < text.len() { job.append(&text[cursor..], 0.0, normal); }
     job
 }
 
@@ -227,6 +298,17 @@ fn port_label_for(cfg: &alicat_core::model::AppConfig, d: &alicat_core::model::D
 /// Outcome of the per-frame grip widget (device_card.DragHandle) for the card being painted.
 pub(crate) struct CardGripEvent { pub rect: Rect, pub drag_started: bool, pub dragged: bool, pub drag_stopped: bool }
 
+/// Selected text inside one log message (log_panel.py: QLabel#logMessage with Qt.TextSelectableByMouse).
+/// The row it belongs to is identified by its entry (stamp, raw level, raw message); anchor/focus are
+/// character offsets (NOT bytes) into that row's display text (log_display_message). Selection is confined
+/// to one message, like the QLabel; anchor > focus when the drag went right-to-left.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LogSelection { pub time: String, pub level: String, pub text: String, pub anchor: usize, pub focus: usize }
+impl LogSelection {
+    pub fn range(&self) -> (usize, usize) { (self.anchor.min(self.focus), self.anchor.max(self.focus)) }
+    pub fn same_row(&self, e: &crate::ui::state::LogEntry) -> bool { self.time == e.time && self.level == e.level && self.text == e.text }
+}
+
 pub struct MainView {
     pub state: UiState,
     mark: Option<egui::TextureHandle>,
@@ -238,6 +320,16 @@ pub struct MainView {
     /// Log panel follow mode (Python LogPanel._follow, default true): pinned to the newest line until
     /// the user scrolls away from the tail; the 最新 pill resumes it.
     pub(crate) log_follow: bool,
+    /// Log message text selection (QLabel#logMessage TextSelectableByMouse); None when nothing is selected.
+    pub log_sel: Option<LogSelection>,
+    /// True while the primary button is held after a press inside a log message (drag-select).
+    pub log_sel_dragging: bool,
+    /// Word-granular drag: the selection was started by a double-click (Qt word mode).
+    pub log_sel_word: bool,
+    /// Selection bands painted on the last frame (tests).
+    pub last_log_sel_rects: Vec<Rect>,
+    /// Last text copied out of a message selection by Ctrl+C (test hook; the selection copy is silent).
+    pub log_sel_copied: Option<String>,
     scroll_cards: f32,
     /// Grab offset inside the log scrollbar thumb while dragging (None when idle).
     log_drag_offset: Option<f32>,
@@ -619,7 +711,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, last_log_sel_rects: Vec::new(), log_sel_copied: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -1762,8 +1854,17 @@ impl MainView {
             Action::ShutAll => self.shut_all(),
             Action::ClearLogs => { self.state.logs.clear(); }
             Action::CopyLogs => {
-                let text = self.state.logs.iter().map(|e| format!("{} {} {}", e.time, e.level, e.text)).collect::<Vec<_>>().join("\n");
+                // log_panel.copy_visible + toPlainText: only the rows currently visible (log filter tab and
+                // search applied), formatted "[stamp] LEVEL message"; the copied signal raises a toast
+                // (main_window._on_logs_copied): "已复制 N 条日志到剪贴板" or warn "没有可复制的日志".
+                let visible: Vec<&LogEntry> = self.state.logs.iter()
+                    .filter(|e| self.state.log_filter.matches(e) && self.state.log_matches_search(e)).collect();
+                let text = visible.iter().map(|e| format!("[{}] {} {}", e.time, log_level_token(&e.level), e.text))
+                    .collect::<Vec<_>>().join("\n");
                 ctx.copy_text(text);
+                let n = visible.len();
+                if n > 0 { self.show_toast(format!("已复制 {n} 条日志到剪贴板"), "ok", 1800); }
+                else { self.show_toast("没有可复制的日志", "warn", 1800); }
             }
             Action::LogFilter(f) => self.state.log_filter = f,
             Action::SelectCondition(i) => {
@@ -2938,6 +3039,18 @@ pub fn mix_with_white(color: Color32, amount: f32) -> Color32 {
 /// Device tint of a mapped table cell: colour mixed 94 % toward white (main_window._device_tint).
 pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color, 0.94) }
 
+    /// The text selected inside one log message (None when nothing is selected). Offsets are character
+    /// indices into the row's display text — the text the QLabel shows (log_display_message).
+    pub fn log_selected_text(&self) -> Option<String> {
+        let sel = self.log_sel.as_ref()?;
+        let (a, b) = sel.range();
+        if a >= b { return None; }
+        let disp = log_display_message(&sel.text);
+        let chars: Vec<char> = disp.chars().collect();
+        if a >= chars.len() { return None; }
+        Some(chars[a..b.min(chars.len())].iter().collect())
+    }
+
     fn paint_logs(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
         let p = ui.painter_at(rect);
         self.last_log_chip_rects.clear();
@@ -3069,7 +3182,10 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             let resp = ui.put(inner, egui::TextEdit::singleline(&mut query).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).hint_text(hint).font(theme::regular(11.5)).text_color(INK).margin(egui::Margin::symmetric(0, 3)));
             if resp.changed() { self.state.log_search = query; }
         }
-        let rows_resp = ui.interact(body, ui.id().with("log_rows"), Sense::hover());
+        let rows_id = ui.id().with("log_rows");
+        // ClickFocus on the rows area (QLabel TextSelectableByMouse has Qt.ClickFocus): a press inside a message
+        // focuses the rows so Ctrl+C reaches the selection.
+        let rows_resp = ui.interact(body, rows_id, Sense::click());
         if rows_resp.hovered() {
             let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
             if dy != 0.0 {
@@ -3097,11 +3213,113 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         });
         let first = row_at(self.scroll_log).unwrap_or(0);
         let query = self.state.log_search.trim().to_string();
+        // Text selection (log_panel.py QLabel#logMessage TextSelectableByMouse): the selection belongs to one
+        // row; it stays while that entry is still among the filtered entries (scrolling, new rows arriving)
+        // and is dropped when the filter/search hides it or the 1000-row cap evicts it.
+        if let Some(sel) = &self.log_sel {
+            if !entries.iter().any(|e| sel.same_row(e)) { self.log_sel = None; self.log_sel_dragging = false; self.log_sel_word = false; }
+        }
+        self.last_log_sel_rects.clear();
+        // First pass: lay out every visible message (one galley per row), reused for hit testing, the
+        // selection bands and painting.
+        let mut row_paints: Vec<(usize, f32, f32, std::sync::Arc<egui::Galley>, Option<(usize, usize)>)> = Vec::new();
         for vis in first..entries.len() {
             let row_top = body.top() + row_offsets[vis] - self.scroll_log;
             let rh = heights[vis];
             if row_top >= body.bottom() + 2.0 { break; }
             if row_top + rh < body.top() - 2.0 { continue; }
+            let entry = entries[vis];
+            let sel_range = self.log_sel.as_ref().filter(|s| s.same_row(entry)).and_then(|s| { let (a, b) = s.range(); if a < b { Some((a, b)) } else { None } });
+            let job = log_message_layout(&displays[vis], &query, msg_font.clone(), msg_max_w, sel_range);
+            let galley = painters.layout_job(job);
+            row_paints.push((vis, row_top, rh, galley, sel_range));
+        }
+        // QLabel geometry of a row's message: x = 115 (after margins, stamp 49, spacing 8, badge 42, spacing 8),
+        // top = row_top + 3 with a 2 px top inset, spanning the whole message column (msg_max_w).
+        let msg_label_rect = |row_top: f32, galley: &egui::Galley| -> Rect {
+            Rect::from_min_max(pos2(msg_x, row_top + 3.0), pos2(msg_x + msg_max_w.max(galley.size().x), row_top + 5.0 + galley.size().y))
+        };
+        let pointer_pos = ui.ctx().pointer_latest_pos();
+        let primary_pressed = ui.ctx().input(|i| i.pointer.primary_pressed());
+        let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
+        // egui reports a click on release (PointerEvent::Released with the click count): a double-click is true
+        // on the release frame of the second click, never on a press frame.
+        let double_clicked = ui.ctx().input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
+        if primary_pressed {
+            if let Some(pos) = pointer_pos {
+                // the scrollbar strip is not part of the labels (Qt rows are laid out left of the scrollbar)
+                let in_rows = body.contains(pos) && !(overflowing && pos.x >= rect.right() - 24.0);
+                let hit = if in_rows {
+                    row_paints.iter().position(|(_, row_top, _, galley, _)| msg_label_rect(*row_top, galley).contains(pos))
+                        .and_then(|k| { let (_, row_top, _, galley, _) = &row_paints[k]; Some((k, galley.cursor_from_pos(vec2(pos.x - msg_x, pos.y - (*row_top + 5.0))).index.0)) })
+                } else { None };
+                match hit {
+                    Some((k, ci)) => {
+                        let vis = row_paints[k].0;
+                        let entry = entries[vis];
+                        let n_chars = displays[vis].chars().count();
+                        let ci = ci.min(n_chars);
+                        // Qt word mode: pressing inside the word selected by a double-click and dragging extends
+                        // that selection word by word (the anchor stays at the word's start)
+                        let word_drag = self.log_sel_word && self.log_sel.as_ref().map(|s| s.same_row(entry) && { let (a, b) = s.range(); a < b && ci >= a && ci < b }).unwrap_or(false);
+                        if word_drag {
+                            self.log_sel_dragging = true;
+                        } else {
+                            self.log_sel = Some(LogSelection { time: entry.time.clone(), level: entry.level.clone(), text: entry.text.clone(), anchor: ci, focus: ci });
+                            self.log_sel_dragging = true;
+                            self.log_sel_word = false;
+                            // QLabel TextSelectableByMouse has ClickFocus: the rows take keyboard focus so Ctrl+C reaches the selection
+                            ui.memory_mut(|m| m.request_focus(rows_id));
+                        }
+                    }
+                    None => { self.log_sel = None; self.log_sel_dragging = false; self.log_sel_word = false; }
+                }
+            }
+        } else if primary_down {
+            if self.log_sel_dragging {
+                if let (Some(pos), Some(sel)) = (pointer_pos, self.log_sel.as_ref()) {
+                    if let Some((vis, row_top, _, galley, _)) = row_paints.iter().find(|(vis, ..)| sel.same_row(entries[*vis])) {
+                        let n_chars = displays[*vis].chars().count();
+                        let idx = galley.cursor_from_pos(vec2(pos.x - msg_x, pos.y - (*row_top + 5.0))).index.0.min(n_chars);
+                        let anchor = sel.anchor;
+                        let word_mode = self.log_sel_word;
+                        // Qt: word-mode drag extends by whole words, character drag by one character
+                        let focus = if word_mode { let (ws, we) = log_word_range(&displays[*vis], idx); if idx >= anchor { we } else { ws } } else { idx };
+                        if let Some(s) = self.log_sel.as_mut() { s.focus = focus; }
+                    }
+                }
+            }
+        } else {
+            self.log_sel_dragging = false;
+            if double_clicked {
+                // second release within the double-click delay: select the word under the pointer (word mode stays
+                // on the selection until a new single click creates a caret)
+                if let Some(pos) = pointer_pos {
+                    let in_rows = body.contains(pos) && !(overflowing && pos.x >= rect.right() - 24.0);
+                    let hit = if in_rows {
+                        row_paints.iter().position(|(_, row_top, _, galley, _)| msg_label_rect(*row_top, galley).contains(pos))
+                            .and_then(|k| { let (vis, row_top, _, galley, _) = &row_paints[k]; Some((*vis, galley.cursor_from_pos(vec2(pos.x - msg_x, pos.y - (*row_top + 5.0))).index.0)) })
+                    } else { None };
+                    if let Some((vis, ci)) = hit {
+                        let entry = entries[vis];
+                        let ci = ci.min(displays[vis].chars().count());
+                        let (ws, we) = log_word_range(&displays[vis], ci);
+                        self.log_sel = Some(LogSelection { time: entry.time.clone(), level: entry.level.clone(), text: entry.text.clone(), anchor: ws, focus: we });
+                        self.log_sel_word = true;
+                        ui.memory_mut(|m| m.request_focus(rows_id));
+                    }
+                }
+            }
+        }
+        // Ctrl+C copies the selected message text (QLabel TextSelectableByMouse handles Ctrl+C while clicked /
+        // focused); silent, like Qt — the selection stays.
+        // Ctrl+C copies the selected message text (QLabel handles Ctrl+C while clicked/focused); silent, like Qt — the selection stays.
+        // (the Key event carries its own modifiers; InputState::modifiers mirrors RawInput.modifiers which test harnesses may not set)
+        let ctrl_c = ui.ctx().input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::C, pressed: true, modifiers, .. } if modifiers.command || modifiers.ctrl)));
+        if ctrl_c && ui.ctx().memory(|m| m.focused().is_none() || m.focused() == Some(rows_id)) {
+            if let Some(text) = self.log_selected_text() { self.log_sel_copied = Some(text.clone()); ui.ctx().copy_text(text); }
+        }
+        for (vis, row_top, rh, galley, sel_range) in row_paints {
             let entry = entries[vis];
             if hover_row == Some(vis) {
                 let row_rect = Rect::from_min_size(pos2(body.left(), row_top), vec2(body.width() - if overflowing { 18.0 } else { 0.0 }, rh));
@@ -3131,10 +3349,19 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             let br = Rect::from_min_size(pos2(body.left() + 65.0, row_top + 3.0), vec2(42.0, 21.0));
             painters.rect_filled(br, CornerRadius::same(10), bg);
             widgets::text(&painters, br.center(), Align2::CENTER_CENTER, badge_text, theme::semibold(11.0), fg);
-            let job = log_message_layout(&displays[vis], &query, msg_font.clone(), msg_max_w);
-            let galley = painters.layout_job(job);
-            painters.galley(pos2(msg_x, row_top + 5.0), galley, Color32::from_rgb(0x34, 0x40, 0x54));
+            let origin = pos2(msg_x, row_top + 5.0);
+            if let Some((a, b)) = sel_range {
+                // QLabel selection: palette Highlight #308CC6 behind the text; the galley (see log_message_layout)
+                // already draws the selected characters in palette HighlightedText #FFFFFF without background.
+                for band in log_selection_bands(&galley, a, b) {
+                    let r = Rect::from_min_max(pos2(origin.x + band.min.x, origin.y + band.min.y), pos2(origin.x + band.max.x, origin.y + band.max.y));
+                    painters.rect_filled(r, CornerRadius::ZERO, Color32::from_rgb(0x30, 0x8C, 0xC6));
+                    self.last_log_sel_rects.push(r);
+                }
+            }
+            painters.galley(origin, galley, Color32::from_rgb(0x34, 0x40, 0x54));
         }
+
         // scrollbar thumb (draggable: grab the thumb, or click the track to jump there)
         let total_h = total_h_now;
 

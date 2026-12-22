@@ -6640,3 +6640,282 @@ fn device_filter_popup_scrollbar_drag_and_track_click_like_python() {
     let first_id = h2.state().state.cfg.devices[0].id.clone();
     assert_eq!(h2.state().state.filter_device, first_id, "picking item 1 (the first device) sets its id");
 }
+
+#[test]
+fn log_message_text_selection_drag_double_click_ctrl_c_and_copy_feedback_like_python() {
+    // Python log_panel: QLabel#logMessage is TextSelectableByMouse — drag selects text inside one message,
+    // double-click selects a word (word-mode drag extends by words), Ctrl+C copies the selection to the
+    // clipboard silently; the selection uses the Fusion palette Highlight #308CC6 with HighlightedText
+    // #FFFFFF. log_panel.copy_visible/toPlainText + main_window._on_logs_copied: the copy button copies only
+    // the visible rows (tab filter + search) as "[stamp] LEVEL message" and toasts a feedback.
+    use egui_kittest::Harness;
+    use crate::ui::main_view::{Action, log_display_message};
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 1000.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-logsel-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::new(plain_config(), "config.example.json".into(), false, false);
+    state.set_session_base(dir.clone());
+    state.push_log("INFO", "  应用成功：工况 1，耗时 1.25 s  ".into());
+    state.push_log("WARN", "CH4 轮询正常 Polling 失败".into());
+    state.push_log("ERROR", "加载失败：文件被占用".into());
+    state.push_log("INFO", "  应用成功：工况 2，耗时 0.50 s  ".into());
+    for (i, e) in state.logs.iter_mut().enumerate() { e.time = format!("12:00:{i:02}"); }
+    let mut v = MainView::new(state);
+    v.log_follow = false; v.scroll_log = 0.0;
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8).with_step_dt(1.0 / 60.0) // 60 Hz steps: two clicks 2 steps apart stay inside egui's 0.3 s double-click window (default step_dt is 0.25 s)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h1.step(); h1.step();
+    let logs = h1.state().last_layout.logs;
+    let body = egui::Rect::from_min_max(egui::pos2(logs.left() + 10.0, logs.top() + 46.0), egui::pos2(logs.right() - 10.0, logs.bottom() - 8.0));
+    let msg_x = body.left() + 115.0;
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let count = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let dark = |img: &image::RgbaImage, r: egui::Rect| -> usize { // dark message ink (never the #308CC6 / #FFFFFF selection colours)
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] < 120 && p[1] < 110 && p[2] < 130 { n += 1; } }
+        } }
+        n
+    };
+    let light = |img: &image::RgbaImage, r: egui::Rect| -> usize { // white-ish antialiased glyph ink over the blue band
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] > 110 && p[1] > 160 && p[2] > 180 { n += 1; } }
+        } }
+        n
+    };
+    let hl_blue = [0x30u8, 0x8C, 0xC6];
+    let white = [0xFFu8, 0xFF, 0xFF];
+    let hl_bg = [0xFFu8, 0xF1, 0xB8];
+    let rows = h1.state().last_log_row_rects.clone();
+    let row = |idx: usize| -> (egui::Rect, u32) { rows.iter().find(|(i, _, _)| *i == idx).map(|(_, r, n)| (*r, *n)).unwrap_or_else(|| panic!("row {idx} painted")) };
+    let (r0, n0) = row(0); let (r1, n1) = row(1); let (r2, n2) = row(2);
+    assert_eq!((n0, n1, n2), (2, 1, 1), "row 0 is the rewritten two-line apply line; rows 1 and 2 are single lines");
+    let disp0 = log_display_message(&h1.state().state.logs[0].text.clone());
+    let disp1 = log_display_message(&h1.state().state.logs[1].text.clone());
+    let disp2 = log_display_message(&h1.state().state.logs[2].text.clone());
+    assert_eq!(disp0, "应用成功 · 工况 1\n耗时  1.25 s", "log_display_message keeps the space after 耗时 (format 耗时 + space + timing, timing keeps its leading space)");
+    assert_eq!(disp1, "CH4 轮询正常 Polling 失败");
+    let chars0: Vec<char> = disp0.chars().collect();
+    let chars1: Vec<char> = disp1.chars().collect();
+    let chars2: Vec<char> = disp2.chars().collect();
+    let sel_text = |h: &Harness<MainView>| -> Option<String> { h.state().log_selected_text() };
+    // egui counts clicks within 0.3 s: 24 frames at 60 Hz (0.4 s) reset the click count so the next press starts a fresh click
+    let pause = |h: &mut Harness<MainView>| { for _ in 0..24 { h.step(); } };
+    let press = |h: &mut Harness<MainView>, pos: egui::Pos2, on: bool| {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: on, modifiers: Default::default() }); h.step();
+    };
+    let line1_y = r0.top() + 5.0 + 9.5; // first text line of the two-line row (galley top + half of the 19 px line)
+    let line2_y = r0.top() + 5.0 + 19.0 + 9.5;
+    assert!(h1.state().log_sel.is_none() && h1.state().last_log_sel_rects.is_empty(), "nothing is selected initially");
+    // (1) drag-select inside the first line of row 0: press near the first character, drag 60 px to the right
+    let p0 = egui::pos2(msg_x + 1.0, line1_y);
+    h1.event(egui::Event::PointerMoved(p0)); h1.step(); h1.step();
+    press(&mut h1, p0, true); h1.step();
+    let sel = h1.state().log_sel.clone().expect("a press inside the message starts a selection");
+    assert_eq!((sel.anchor, sel.focus), (0, 0), "press at the left edge anchors before the first character");
+    assert!(h1.state().log_sel_dragging, "dragging flag set while the button is held");
+    assert!(h1.state().last_log_sel_rects.is_empty() && sel_text(&h1).is_none(), "an empty selection paints nothing");
+    let p1 = egui::pos2(msg_x + 60.0, line1_y);
+    h1.event(egui::Event::PointerMoved(p1)); h1.step(); h1.step();
+    let sel = h1.state().log_sel.clone().expect("selection");
+    let (a, b) = sel.range();
+    assert_eq!(a, 0);
+    assert!(b >= 4 && b <= 9, "60 px into the 12.6 px line selects the first few characters: {b} ({:?})", chars0[..b].iter().collect::<String>());
+    let expect1: String = chars0[..b].iter().collect();
+    assert!(expect1.starts_with("应用成功"), "the selected prefix starts with 应用成功: {expect1:?}");
+    assert_eq!(sel_text(&h1).as_deref(), Some(expect1.as_str()), "log_selected_text returns the characters under the drag");
+    assert_eq!((sel.time.as_str(), sel.level.as_str()), ("12:00:00", "INFO"), "the selection belongs to row 0");
+    press(&mut h1, p1, false); h1.step(); h1.step();
+    assert!(!h1.state().log_sel_dragging, "releasing ends the drag");
+    assert_eq!(sel_text(&h1).as_deref(), Some(expect1.as_str()), "the selection survives the release");
+    let bands = h1.state().last_log_sel_rects.clone();
+    assert_eq!(bands.len(), 1, "a single-line range paints one band: {bands:?}");
+    let band = bands[0];
+    assert!((band.left() - msg_x).abs() < 0.75, "the band starts at the left edge of the message (x=115): {} vs {msg_x}", band.left());
+    assert!((band.top() - (r0.top() + 5.0)).abs() < 0.5, "the band starts at the galley top (row_top + 5): {} vs {}", band.top(), r0.top() + 5.0);
+    assert!((band.height() - 19.0).abs() < 1.0, "one 19 px line high: {}", band.height());
+    assert!(band.width() > 30.0 && band.width() < 80.0, "band covers the dragged prefix: width {}", band.width());
+    let img1 = h1.render().expect("wgpu render drag selection");
+    assert!(count(&img1, band, hl_blue) > 150, "Fusion palette Highlight #308CC6 fills the band ({} px)", count(&img1, band, hl_blue));
+    assert!(count(&img1, band, white) > 4 && light(&img1, band) > 40, "selected characters are drawn in HighlightedText #FFFFFF: {} solid white px, {} light glyph px", count(&img1, band, white), light(&img1, band));
+    // (the inclusive pixel loop clips the first column of the next unselected glyph at the band right edge)
+    assert!(dark(&img1, band) <= 10, "no dark #344054 ink remains under the selection ({} px, next glyph edge only)", dark(&img1, band));
+    assert_eq!(dark(&img1, band.shrink2(egui::vec2(4.0, 1.0))), 0, "strictly inside the band (4 px clear of the glyph edges) there is only blue/white ink");
+    let rest1 = egui::Rect::from_min_max(egui::pos2(band.right() + 4.0, line1_y - 8.0), egui::pos2(msg_x + 150.0, line1_y + 8.0));
+    assert!(dark(&img1, rest1) > 15, "the unselected rest of the line keeps its dark ink ({} px)", dark(&img1, rest1));
+    assert_eq!(count(&img1, egui::Rect::from_min_max(egui::pos2(msg_x, line2_y - 9.0), egui::pos2(msg_x + 100.0, line2_y + 9.0)), hl_blue), 0, "the second line is not highlighted");
+    img1.save(out_dir().join("log_text_selection_drag.png")).expect("save png");
+    // (2) Ctrl+C copies the selected text to the clipboard (egui OutputCommand::CopyText), silently: the
+    // selection stays and no toast appears
+    h1.event(egui::Event::Key { key: egui::Key::C, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::CTRL });
+    h1.step();
+    let copied: Vec<String> = h1.output().platform_output.commands.iter().filter_map(|c| match c { egui::OutputCommand::CopyText(s) => Some(s.clone()), _ => None }).collect();
+    assert_eq!(h1.state().log_sel_copied.clone(), Some(expect1.clone()), "the Ctrl+C branch ran with the log rows focused (selection {expect1:?})");
+    assert_eq!(copied, vec![expect1.clone()], "Ctrl+C with the log rows focused copies the selected characters; output commands: {:?}", h1.output().platform_output.commands.len());
+    h1.event(egui::Event::Key { key: egui::Key::C, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::CTRL });
+    h1.step(); h1.step();
+    assert_eq!(sel_text(&h1).as_deref(), Some(expect1.as_str()), "the selection stays after Ctrl+C");
+    assert!(h1.state().toast.is_none(), "the QLabel Ctrl+C copy is silent (no toast)");
+    // (3) a press outside any message clears the selection (and paints no band)
+    let elsewhere = egui::pos2(msg_x - 55.0, line1_y); // on the level badge column, not a message label
+    h1.event(egui::Event::PointerMoved(elsewhere)); h1.step(); h1.step();
+    press(&mut h1, elsewhere, true); h1.step();
+    assert!(h1.state().log_sel.is_none() && sel_text(&h1).is_none(), "clicking the badge clears the message selection");
+    press(&mut h1, elsewhere, false); h1.step(); h1.step();
+    let img2 = h1.render().expect("wgpu render after clear");
+    assert_eq!(count(&img2, band, hl_blue), 0, "the highlight band is gone after the selection is cleared");
+    assert!(h1.state().last_log_sel_rects.is_empty());
+    // (4) right-to-left drag across the line break of the two-line row: two bands, the selected text contains the newline
+    let p2 = egui::pos2(msg_x + 60.0, line2_y);
+    h1.event(egui::Event::PointerMoved(p2)); h1.step(); h1.step();
+    press(&mut h1, p2, true); h1.step();
+    let anchor2 = h1.state().log_sel.as_ref().unwrap().anchor;
+    assert!(anchor2 > chars0.iter().position(|c| *c == '\n').unwrap(), "pressing on line 2 anchors after the newline (anchor {anchor2})");
+    let p3 = egui::pos2(msg_x + 30.0, line1_y);
+    h1.event(egui::Event::PointerMoved(p3)); h1.step(); h1.step();
+    let sel = h1.state().log_sel.clone().expect("selection");
+    let (a, b) = sel.range();
+    assert!(sel.anchor > sel.focus, "dragging up-left keeps anchor > focus (right-to-left)");
+    let expect4: String = chars0[a..b].iter().collect();
+    assert!(expect4.contains('\n'), "the range crosses the explicit newline: {expect4:?}");
+    assert_eq!(sel_text(&h1).as_deref(), Some(expect4.as_str()));
+    let bands4 = h1.state().last_log_sel_rects.clone();
+    assert_eq!(bands4.len(), 2, "the range touches both visual rows: {bands4:?}");
+    assert!((bands4[0].top() - (r0.top() + 5.0)).abs() < 0.5 && (bands4[1].top() - (r0.top() + 5.0 + 19.0)).abs() < 0.5, "bands on the two 19 px lines: {:?}", bands4.iter().map(|b| (b.top(), b.height())).collect::<Vec<_>>());
+    let img4 = h1.render().expect("wgpu render multi-line selection");
+    assert!(count(&img4, bands4[0], hl_blue) > 60 && count(&img4, bands4[1], hl_blue) > 60, "both bands are filled ({} / {} px)", count(&img4, bands4[0], hl_blue), count(&img4, bands4[1], hl_blue));
+    assert!((bands4[0].right() - msg_x - 100.0).abs() < 120.0, "first band ends where the cursor sits on line 1");
+    img4.save(out_dir().join("log_text_selection_multiline.png")).expect("save png");
+    press(&mut h1, p3, false); h1.step(); h1.step();
+    // (5) double-click selects the word under the pointer (Latin run) and a single CJK ideograph
+    let probe_x = msg_x + 95.0;
+    let probe = egui::pos2(probe_x, r1.top() + 14.0);
+    h1.event(egui::Event::PointerMoved(probe)); h1.step(); h1.step();
+    press(&mut h1, probe, true); h1.step(); press(&mut h1, probe, false); h1.step(); h1.step();
+    let ci_probe = h1.state().log_sel.as_ref().and_then(|s| { let (a, b) = s.range(); if a == b { Some(a) } else { None } }).expect("a single click leaves a collapsed caret");
+    let (wa, wb) = crate::ui::main_view::log_word_range(&disp1, ci_probe);
+    let word: String = chars1[wa..wb].iter().collect();
+    assert_eq!(word, "Polling", "x = msg_x + 95 lands inside Polling (caret at char {ci_probe})");
+    assert!(sel_text(&h1).is_none(), "a single click selects nothing");
+    pause(&mut h1); // > 0.3 s: the next press starts a fresh click count
+    press(&mut h1, probe, true); press(&mut h1, probe, false); // first click (single)
+    assert!(sel_text(&h1).is_none(), "the first click of the pair only places the caret");
+    press(&mut h1, probe, true); press(&mut h1, probe, false); // second click within the double-click delay
+    // (egui reports the double-click on the release frame of the second click)
+    h1.step(); h1.step();
+    let sel = h1.state().log_sel.clone().expect("double-click selects the word");
+    assert_eq!(sel.range(), (wa, wb), "double-click on Polling selects the whole Latin word");
+    assert_eq!(sel_text(&h1).as_deref(), Some("Polling"));
+    assert_eq!(sel.level.as_str(), "WARN");
+    let img5 = h1.render().expect("wgpu render word selection");
+    let bands5 = h1.state().last_log_sel_rects.clone();
+    assert_eq!(bands5.len(), 1);
+    assert!(count(&img5, bands5[0], hl_blue) > 40 && light(&img5, bands5[0]) > 25, "the word is highlighted white-on-blue ({} blue / {} light px)", count(&img5, bands5[0], hl_blue), light(&img5, bands5[0]));
+    img5.save(out_dir().join("log_text_selection_word.png")).expect("save png");
+    // word-mode drag: the double-click selection is in word mode — pressing inside it and dragging far to
+    // the right extends the selection word by word to the end of the message ("Polling 失败")
+    let far = egui::pos2(msg_x + 320.0, r1.top() + 14.0);
+    assert!(h1.state().log_sel_word, "the selection stays in word mode after the double-click");
+    press(&mut h1, probe, true); h1.step();
+    assert_eq!(sel_text(&h1).as_deref(), Some("Polling"), "pressing inside the word selection keeps it (no caret collapse)");
+    h1.event(egui::Event::PointerMoved(far)); h1.step(); h1.step();
+    let sel = h1.state().log_sel.clone().expect("word-mode drag selection");
+    assert!(sel.anchor <= wa && sel.focus >= wb, "the anchor stays at the word and the focus reaches the end: {:?}", sel.range());
+    assert_eq!(sel_text(&h1).as_deref(), Some("Polling 失败"), "word-mode drag extends by whole words to the end of the line");
+    press(&mut h1, far, false); h1.step(); h1.step();
+    // double-click on a CJK ideograph selects just that character (UAX #29 single-character words)
+    pause(&mut h1);
+    let cjk = egui::pos2(msg_x + 45.0, r1.top() + 14.0);
+    h1.event(egui::Event::PointerMoved(cjk)); h1.step(); h1.step();
+    press(&mut h1, cjk, true); h1.step(); press(&mut h1, cjk, false); h1.step(); h1.step();
+    let ci_cjk = h1.state().log_sel.as_ref().and_then(|s| { let (a, b) = s.range(); if a == b { Some(a) } else { None } }).expect("collapsed caret");
+    let cjk_char: String = chars1[ci_cjk].to_string();
+    assert!("轮询正常".contains(&cjk_char), "x = msg_x + 45 lands inside the CJK run: {cjk_char:?} at {ci_cjk}");
+    pause(&mut h1);
+    press(&mut h1, cjk, true); press(&mut h1, cjk, false);
+    press(&mut h1, cjk, true); press(&mut h1, cjk, false); h1.step(); h1.step();
+    assert_eq!(sel_text(&h1).as_deref(), Some(cjk_char.as_str()), "double-click on an ideograph selects that single character");
+    assert_eq!(h1.state().log_sel.as_ref().map(|s| s.range()), Some((ci_cjk, ci_cjk + 1)));
+    // (6) selection over a search match: the #FFF1B8 search background / #7A4F01 ink is replaced by the selection
+    h1.state_mut().state.log_search = "失败".into();
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step();
+    let rows6 = h1.state().last_log_row_rects.clone();
+    // search 失败 leaves two visible rows: vis 0 = the WARN row (was row 1), vis 1 = the ERROR row (was row 2)
+    assert_eq!(rows6.iter().map(|(i, ..)| *i).collect::<Vec<_>>(), vec![0usize, 1], "only the two matching rows are listed");
+    let (r2b, _) = rows6.iter().find(|(i, _, _)| *i == 1).map(|(_, r, n)| (*r, *n)).unwrap();
+    assert_eq!((rows6[0].1.top(), r2b.top()), (r0.top(), r0.top() + 27.0), "the filtered list reflows: the 27 px WARN row at the top of the body, the ERROR row right below it");
+    assert!(sel_text(&h1).is_some(), "row 1 (the WARN row) also contains 失败 and stays visible, so its selection stays");
+    let img6 = h1.render().expect("wgpu render search highlight");
+    assert!(count(&img6, egui::Rect::from_min_max(egui::pos2(msg_x, r2b.top() + 5.0), egui::pos2(msg_x + 140.0, r2b.top() + 24.0)), hl_bg) > 20, "the unselected ERROR row shows the yellow search background");
+    // select the whole ERROR message with a drag far to the right: the match inside becomes white-on-blue
+    let e0 = egui::pos2(msg_x + 1.0, r2b.top() + 14.0);
+    let e1 = egui::pos2(msg_x + 300.0, r2b.top() + 14.0);
+    h1.event(egui::Event::PointerMoved(e0)); h1.step(); h1.step();
+    press(&mut h1, e0, true); h1.step();
+    h1.event(egui::Event::PointerMoved(e1)); h1.step(); h1.step();
+    press(&mut h1, e1, false); h1.step(); h1.step();
+    let expect6: String = disp2.clone();
+    assert_eq!(sel_text(&h1).as_deref(), Some(expect6.as_str()), "dragging past the end selects the whole ERROR message");
+    let bands6 = h1.state().last_log_sel_rects.clone();
+    assert_eq!(bands6.len(), 1);
+    let img7 = h1.render().expect("wgpu render selection over match");
+    assert!(count(&img7, bands6[0], hl_blue) > 200, "the selection covers the whole message ({} px of #308CC6)", count(&img7, bands6[0], hl_blue));
+    assert_eq!(count(&img7, bands6[0], hl_bg), 0, "the yellow search background is suppressed under the selection");
+    assert!(count(&img7, bands6[0], white) > 4 && light(&img7, bands6[0]) > 80, "selected characters (including the match) are white: {} solid / {} light px", count(&img7, bands6[0], white), light(&img7, bands6[0]));
+    img7.save(out_dir().join("log_text_selection_over_search.png")).expect("save png");
+    // (7) copy_visible (Action::CopyLogs): only visible rows (tab filter + search), "[stamp] LEVEL message"
+    let ctx = egui::Context::default();
+    h1.state_mut().state.log_search.clear();
+    h1.state_mut().handle_action(&ctx, Action::CopyLogs);
+    let cmds: Vec<egui::OutputCommand> = ctx.output(|o| o.commands.clone());
+    let copied_all = cmds.iter().find_map(|c| match c { egui::OutputCommand::CopyText(s) => Some(s.clone()), _ => None }).expect("CopyLogs copies to the clipboard");
+    assert_eq!(copied_all, "[12:00:00] INFO   应用成功：工况 1，耗时 1.25 s  \n[12:00:01] WARN CH4 轮询正常 Polling 失败\n[12:00:02] ERROR 加载失败：文件被占用\n[12:00:03] INFO   应用成功：工况 2，耗时 0.50 s  ", "toPlainText format [stamp] LEVEL message with the raw (untrimmed) message; no filter/search → all four rows");
+    let t = h1.state().toast.clone().expect("copied toast");
+    assert_eq!((t.text.as_str(), t.tone.as_str(), t.hold_ms), ("已复制 4 条日志到剪贴板", "ok", 1800), "main_window._on_logs_copied toast (ok, 1800 ms)");
+    // with the search active (失败 matches rows 1 and 2)
+    h1.state_mut().state.log_search = "失败".into();
+    let ctx2 = egui::Context::default();
+    h1.state_mut().handle_action(&ctx2, Action::CopyLogs);
+    let copied_search = ctx2.output(|o| o.commands.iter().find_map(|c| match c { egui::OutputCommand::CopyText(s) => Some(s.clone()), _ => None })).expect("copied");
+    assert_eq!(copied_search, "[12:00:01] WARN CH4 轮询正常 Polling 失败\n[12:00:02] ERROR 加载失败：文件被占用", "only the visible rows (search 失败); raw message without the trailing spaces of the apply lines");
+    assert_eq!(h1.state().toast.as_ref().map(|t| (t.text.as_str(), t.tone.as_str())), Some(("已复制 2 条日志到剪贴板", "ok")));
+    // tab filter ERROR → one visible row; then a search with no match → nothing copied + warn toast
+    h1.state_mut().state.log_filter = crate::ui::state::LogFilter::Error;
+    let ctx3 = egui::Context::default();
+    h1.state_mut().handle_action(&ctx3, Action::CopyLogs);
+    let copied_err = ctx3.output(|o| o.commands.iter().find_map(|c| match c { egui::OutputCommand::CopyText(s) => Some(s.clone()), _ => None })).expect("copied");
+    assert_eq!(copied_err, "[12:00:02] ERROR 加载失败：文件被占用", "tab filter ERROR limits the copy to ERROR rows");
+    assert_eq!(h1.state().toast.as_ref().map(|t| (t.text.as_str(), t.tone.as_str())), Some(("已复制 1 条日志到剪贴板", "ok")));
+    h1.state_mut().state.log_search = "没有这种内容".into();
+    let ctx4 = egui::Context::default();
+    h1.state_mut().handle_action(&ctx4, Action::CopyLogs);
+    let copied_none = ctx4.output(|o| o.commands.iter().find_map(|c| match c { egui::OutputCommand::CopyText(s) => Some(s.clone()), _ => None })).expect("clipboard is set even when empty");
+    assert_eq!(copied_none, "", "no visible rows → the clipboard gets an empty string (toPlainText of an empty list)");
+    assert_eq!(h1.state().toast.as_ref().map(|t| (t.text.as_str(), t.tone.as_str(), t.hold_ms)), Some(("没有可复制的日志", "warn", 1800)), "empty copy is reported with a warn toast");
+    // (8) the selection is dropped when its row is filtered out / hidden (the QLabel row gets recycled)
+    h1.state_mut().state.log_filter = crate::ui::state::LogFilter::All;
+    h1.state_mut().state.log_search = String::new();
+    h1.step(); h1.step();
+    let rows8 = h1.state().last_log_row_rects.clone();
+    let (r3, _) = rows8.iter().find(|(i, _, _)| *i == 3).map(|(_, r, n)| (*r, *n)).unwrap();
+    let s0 = egui::pos2(msg_x + 1.0, r3.top() + 14.0);
+    h1.event(egui::Event::PointerMoved(s0)); h1.step(); h1.step();
+    press(&mut h1, s0, true); h1.step();
+    h1.event(egui::Event::PointerMoved(egui::pos2(msg_x + 50.0, r3.top() + 14.0))); h1.step(); h1.step();
+    press(&mut h1, egui::pos2(msg_x + 50.0, r3.top() + 14.0), false); h1.step(); h1.step();
+    assert!(sel_text(&h1).is_some(), "a selection exists on row 3");
+    h1.state_mut().state.log_filter = crate::ui::state::LogFilter::Warn;
+    h1.step(); h1.step();
+    assert!(h1.state().log_sel.is_none() && sel_text(&h1).is_none(), "changing the log tab so the selected row disappears clears the selection");
+    assert!(h1.state().last_log_sel_rects.is_empty());
+}
