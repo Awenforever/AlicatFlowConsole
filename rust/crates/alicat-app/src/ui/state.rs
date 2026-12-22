@@ -452,7 +452,7 @@ impl UiState {
             snapshots, connected: false, connect_message: String::new(), connect_failed: false,
             workbook: None, workbook_path: String::new(), selected_condition: None,
             logs: Vec::new(), log_filter: LogFilter::All,
-            filter_device: "全部设备".into(), filter_status: "全部状态".into(), filter_kind: "按设备类型".into(),
+            filter_device: String::new(), filter_status: "全部状态".into(), filter_kind: "按设备类型".into(),
             search: String::new(), last_poll: None, freeze_poll: false,
             card_settle: std::collections::BTreeMap::new(), card_recent: std::collections::BTreeMap::new(), card_sig: std::collections::BTreeMap::new(), recent_actuals: std::collections::BTreeMap::new(),
             supply_monitor: alicat_core::supply::SupplyMonitor::new(4.0, 3.0), supply_warnings: std::collections::BTreeMap::new(), supply_log_seen: std::collections::BTreeMap::new(),
@@ -1345,20 +1345,39 @@ impl UiState {
         if self.connected && self.enabled_count() > 0 { format!("{}/{} 在线", self.online_count(), self.enabled_count()) } else { "未连接".to_string() }
     }
 
+    /// main_window._apply_device_filters with default card inputs (the device panel itself uses the full
+    /// view state with live settle/history/supply inputs): deviceFilter picks a device id ("" = all),
+    /// statusFilter is 全部状态 / 在线 / 需关注 (status_tone warn|error or connection reconnecting) / 离线,
+    /// role_filter maps 燃料 fuel · 稀释气 diluent · 伴流气体 coflow · 未分类 unknown, and the search text
+    /// matches label · gas · unit_id · port label · device id · status text · warning text (case-insensitive).
     pub fn filtered_snapshots(&self) -> Vec<&DeviceSnapshot> {
         let q = self.search.trim().to_lowercase();
+        let role_want: Option<&'static str> = match self.filter_kind.as_str() {
+            "燃料" => Some("fuel"), "稀释气" => Some("diluent"), "伴流气体" => Some("coflow"), "未分类" => Some("unknown"), _ => None,
+        };
         self.snapshots.iter().filter(|s| {
             let device = self.cfg.devices.iter().find(|d| d.id == s.device_id);
-            if self.filter_device != "全部设备" {
-                if let Some(d) = device { if d.unit_id != self.filter_device.replace("Unit ", "") && d.gas != self.filter_device { return false; } }
-            }
+            if !self.filter_device.is_empty() && s.device_id != self.filter_device { return false; }
+            let state = device.map(|d| alicat_core::view_state::build_card_state(d, Some(s), alicat_core::view_state::DEFAULT_TOLERANCE_PCT, "", &[], None));
             match self.filter_status.as_str() {
                 "在线" => if !s.online { return false; },
                 "离线" => if s.online { return false; },
+                "需关注" => { let concern = state.as_ref().map(|st| matches!(st.status_tone, "warn" | "error") || st.connection == "reconnecting").unwrap_or(false); if !concern { return false; } },
                 _ => {}
             }
+            if let Some(want) = role_want {
+                let role = device.map(|d| d.role.trim().to_lowercase()).unwrap_or_default();
+                let role = if role.is_empty() { "unknown".to_string() } else { role };
+                if role != want { return false; }
+            }
             if !q.is_empty() {
-                let hay = format!("{} {} {} {}", s.device_id, s.unit_id, s.gas, device.map(|d| d.label.clone()).unwrap_or_default()).to_lowercase();
+                let label = device.map(|d| d.label.clone()).unwrap_or_default();
+                let port_label = device.map(|d| {
+                    self.cfg.ports.iter().find(|p| p.id == d.port_id).map(|p| if p.port.trim().is_empty() { p.id.clone() } else { p.port.trim().to_string() })
+                        .unwrap_or_else(|| if d.port_id.is_empty() { "未配置串口".to_string() } else { d.port_id.clone() })
+                }).unwrap_or_default();
+                let status_text = state.as_ref().map(|st| st.status_text.clone()).unwrap_or_default();
+                let hay = format!("{label} {} {} {port_label} {} {status_text}", s.gas, s.unit_id, s.device_id).to_lowercase();
                 if !hay.contains(&q) { return false; }
             }
             true

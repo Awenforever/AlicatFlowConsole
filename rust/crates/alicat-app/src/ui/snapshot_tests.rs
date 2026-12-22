@@ -5933,26 +5933,282 @@ fn device_panel_header_view_toggle_and_filter_fields_match_python_qss() {
     let img5 = h1.render().expect("wgpu render search blurred");
     assert_eq!(px(&img5, sr.center().x, sr.top()), line, "blurred deviceSearch border is #E2E8F0 again");
     assert_eq!(count(&img5, sr, accent), 0, "no accent border left after blur");
-    // (8) grid mode still shows all three combos + the search box (narrower panel → combo width shrinks)
+    // (8) grid mode: the panel narrows below 560 px → _update_panel_controls hides the role filter; it stays
+    // ≥ 430 px, so device + status combos and the search box are shown (role_filter.setVisible(width >= 560),
+    // device_search.setVisible(width >= 430) in main_window._update_panel_controls).
     h1.state_mut().state.view_mode = ViewMode::Grid;
     h1.step(); h1.step();
     let dev_g = h1.state().last_layout.devices;
+    assert!(dev_g.width() < 560.0 && dev_g.width() >= 430.0, "grid panel width {} is in [430, 560): role filter hidden, search visible", dev_g.width());
+    let fields_g = h1.state().last_filter_fields.clone();
+    assert_eq!(fields_g.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![0usize, 1], "grid mode draws only the device and status combos");
     let inner_g = dev_g.width() - 40.0;
-    let cw_g = ((inner_g - 3.0 * 6.0 - 72.0) / 3.0).floor().clamp(88.0, 126.0);
-    assert!(cw_g < 126.0 && cw_g >= 88.0, "grid panel {} px → combos shrink to {cw_g} px (min 88)", dev_g.width());
+    let cw_g = ((inner_g - 2.0 * 6.0 - 72.0) / 2.0).floor().clamp(88.0, 126.0);
+    assert_eq!(cw_g, 126.0, "two combos keep their 126 px width; the search box takes the rest");
+    let sr_g_left = dev_g.left() + 20.0 + 2.0 * (cw_g + 6.0);
     let sr_g_right = dev_g.right() - 20.0;
-    let sr_g_left = dev_g.left() + 20.0 + 3.0 * (cw_g + 6.0);
-    assert!(sr_g_right - sr_g_left >= 72.0, "search keeps its 72 px minimum in grid mode ({} px)", sr_g_right - sr_g_left);
+    assert_eq!(sr_g_left, fields_g[1].1.right() + 6.0, "search follows the second combo with 6 px spacing");
+    assert!((sr_g_right - sr_g_left - (inner_g - 2.0 * (cw_g + 6.0))).abs() < 0.01, "search width {} ({} px)", sr_g_right - sr_g_left, sr_g_right - sr_g_left);
     let img6 = h1.render().expect("wgpu render device filter grid");
-    for i in 0..3usize {
+    for i in 0..2usize {
         let r = egui::Rect::from_min_size(egui::pos2(dev_g.left() + 20.0 + i as f32 * (cw_g + 6.0), dev_g.top() + 53.0), egui::vec2(cw_g, 32.0));
         assert_eq!(px(&img6, r.center().x, r.top()), combo_border, "grid mode: combo {i} present with #D0D5DD border");
         assert_eq!(px(&img6, r.left() + 40.0, r.top() + 3.0), white, "grid mode: combo {i} white fill");
         let text_area = egui::Rect::from_min_max(egui::pos2(r.left() + 4.0, r.top() + 4.0), egui::pos2(r.right() - 34.0, r.bottom() - 4.0));
         assert!(count(&img6, text_area, combo_ink) >= 1, "grid mode: combo {i} label in #1D2939");
     }
+    // where the role combo would have been, the search box now sits: #E2E8F0 border, no #D0D5DD combo
+    assert_eq!(count(&img6, egui::Rect::from_min_size(egui::pos2(sr_g_left, dev_g.top() + 53.0), egui::vec2(10.0, 32.0)), combo_border), 0, "no third combo in grid mode (role filter hidden below 560 px)");
     let sr_g = egui::Rect::from_min_max(egui::pos2(sr_g_left, dev_g.top() + 53.0), egui::pos2(sr_g_right, dev_g.top() + 85.0));
     assert_eq!(px(&img6, sr_g.center().x, sr_g.top()), line, "grid mode: deviceSearch still present with #E2E8F0 border");
     assert_eq!(px(&img6, sr_g.left() + 20.0, sr_g.top() + 3.0), white, "grid mode: search fill white");
     img6.save(out_dir().join("device_header_filter_grid.png")).expect("save png");
+}
+
+#[test]
+fn device_filter_cleancombo_popup_and_filter_semantics_like_python() {
+    // CleanCombo popup (clean_combo.py _PopupFrame/_RowDelegate/showPopup/_pick/keyPressEvent) and
+    // main_window._apply_device_filters + _update_panel_controls.
+    use egui_kittest::Harness;
+    use crate::ui::state::ViewMode;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let dir = std::env::temp_dir().join(format!("alicat-devpopup-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.poll_now();
+    state.config_path_override = Some(dir.join("config.json"));
+    state.freeze_poll = true;
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.view_mode = ViewMode::List;
+    // deterministic card states: all four online & healthy (tone ok, status 在线, status_text "在线")
+    {
+        let ids: Vec<String> = state.snapshots.iter().map(|s| s.device_id.clone()).collect();
+        for s in state.snapshots.iter_mut() {
+            s.online = true; s.error.clear(); s.status.clear(); s.mass_flow = None; s.setpoint = None; s.retry_count = 0;
+            if let Some(d) = state.cfg.devices.iter().find(|d| d.id == s.device_id) { s.gas = d.gas.clone(); }
+        }
+        assert_eq!(ids.len(), 4, "demo config has four devices");
+    }
+    let mut v = MainView::new(state);
+    v.card_rings.set_instant(true);
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    let press = |h: &mut Harness<MainView>, pos: egui::Pos2, on: bool| {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: on, modifiers: Default::default() }); h.step();
+    };
+    let click = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h1.step(); h1.step();
+    let dev = h1.state().last_layout.devices;
+    let fields = h1.state().last_filter_fields.clone();
+    assert_eq!(fields.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![0usize, 1, 2], "list mode 1400 px: three filter fields + search");
+    let field = |i: usize| fields.iter().find(|(k, _)| *k == i).map(|(_, r)| *r).expect("field rect");
+    assert!(h1.state().last_filter_popup.is_none());
+    let visible_ids = |st: &MainView| -> Vec<String> { st.last_card_rects.iter().map(|(id, _)| id.clone()).collect() };
+    assert_eq!(visible_ids(h1.state()).len(), 4, "all four cards visible initially");
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let count = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let near = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3], tol: i32| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if (p[0] as i32 - c[0] as i32).abs() <= tol && (p[1] as i32 - c[1] as i32).abs() <= tol && (p[2] as i32 - c[2] as i32).abs() <= tol { n += 1; } }
+        } }
+        n
+    };
+    let white = [0xFFu8, 0xFF, 0xFF];
+    let border = [0xD0u8, 0xD5, 0xDD];
+    let focus_border = [0x84u8, 0xAD, 0xFF];
+    let pill_bg = [0xEFu8, 0xF4, 0xFF];
+    let pill_ink = [0x1Du8, 0x4E, 0xD8];
+    let item_ink = [0x1Du8, 0x29, 0x39];
+    // (1) open the status filter popup (field 1): CleanCombo focus border, popup geometry & pixels
+    let f1 = field(1);
+    click(&mut h1, f1.center());
+    assert_eq!(h1.state().filter_open, Some(1), "clicking 全部状态 opens its popup");
+    let (oi, popup, items) = h1.state().last_filter_popup.clone().expect("popup geometry");
+    assert_eq!(oi, 1);
+    assert_eq!(items.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![0usize, 1, 2, 3], "状态 items: 全部状态 / 在线 / 需关注 / 离线");
+    assert_eq!((popup.left(), popup.top(), popup.width(), popup.height()), (f1.left(), f1.bottom(), 180.0, 4.0 * 28.0 + 12.0), "popup at field bottom-left, width max(180, field width), height rows*28 + 2*6");
+    for (k, (_, row)) in items.iter().enumerate() {
+        assert_eq!((row.left(), row.top(), row.width(), row.height()), (popup.left() + 6.0, popup.top() + 6.0 + k as f32 * 28.0, popup.width() - 12.0, 28.0), "item row {k}");
+    }
+    let img0 = h1.render().expect("wgpu render status popup");
+    assert_eq!(px(&img0, f1.center().x, f1.top()), focus_border, "the open combo field takes the #84ADFF focus border");
+    assert_eq!(px(&img0, f1.left(), f1.center().y), focus_border, "focus border on the left edge too");
+    assert_eq!(px(&img0, field(0).center().x, field(0).top()), border, "other fields keep #D0D5DD");
+    assert_eq!(px(&img0, popup.center().x, popup.top()), border, "popup: 1 px #D0D5DD top border");
+    assert_eq!(px(&img0, popup.left(), popup.center().y), border, "popup: 1 px #D0D5DD left border");
+    assert_eq!(px(&img0, popup.left(), popup.top()), white, "popup: radius-10 corner is not border coloured");
+    assert_eq!(px(&img0, popup.left() + 30.0, popup.top() + 3.0), white, "popup: white fill in the 6 px top padding");
+    let pill = |row: egui::Rect| egui::Rect::from_min_max(egui::pos2(row.left(), row.top() + 4.0), egui::pos2(row.right(), row.top() + 24.0));
+    let p0 = pill(items[0].1);
+    let p1 = pill(items[1].1);
+    assert!(count(&img0, p0, pill_bg) > 100, "selected item 全部状态 shows the #EFF4FF pill ({})", count(&img0, p0, pill_bg));
+    assert!(near(&img0, p0, pill_ink, 35) > 8, "selected item label in #1D4ED8 ({})", near(&img0, p0, pill_ink, 35));
+    assert_eq!(count(&img0, p1, pill_bg), 0, "unselected 在线 row has no pill fill");
+    assert!(near(&img0, p1, item_ink, 25) > 8, "unselected label in #1D2939 ({})", near(&img0, p1, item_ink, 25));
+    assert_eq!(px(&img0, p0.left(), p0.top()), white, "pill radius-6 corner stays unfilled");
+    assert_eq!(px(&img0, p0.left() + 2.0, p0.center().y), pill_bg, "pill fill reaches the left edge at mid height");
+    assert_eq!(px(&img0, items[1].1.left() + 20.0, items[1].1.top() + 2.0), white, "rows are transparent outside the 20 px pill (top 4 px of row)");
+    img0.save(out_dir().join("device_filter_popup_status.png")).expect("save png");
+    // (2) hover item 2 (需关注): hovered row gets the pill too; the selected row keeps its pill
+    h1.event(egui::Event::PointerMoved(items[2].1.center())); h1.step(); h1.step();
+    let img1 = h1.render().expect("wgpu render status popup hover");
+    let p2 = pill(items[2].1);
+    assert!(count(&img1, p2, pill_bg) > 100, "hovered 需关注 row pill #EFF4FF ({})", count(&img1, p2, pill_bg));
+    assert!(near(&img1, p2, pill_ink, 35) > 8, "hovered 需关注 label #1D4ED8");
+    assert!(count(&img1, p0, pill_bg) > 100, "selected 全部状态 keeps its pill while another row is hovered");
+    assert_eq!(count(&img1, p1, pill_bg), 0, "row 在线 stays unhighlighted");
+    img1.save(out_dir().join("device_filter_popup_status_hover.png")).expect("save png");
+    // (3) pick 需关注 → popup closes, filter_status applied: healthy devices → no cards; tone error / reconnecting → shown
+    click(&mut h1, items[2].1.center());
+    assert_eq!(h1.state().filter_open, None, "picking closes the popup");
+    assert!(h1.state().last_filter_popup.is_none());
+    assert_eq!(h1.state().state.filter_status, "需关注");
+    assert_eq!(visible_ids(h1.state()).len(), 0, "all four healthy devices are filtered out by 需关注");
+    // device 0: comm error → status_tone error; device 1: offline with retry_count != 0 → connection reconnecting
+    h1.state_mut().log_follow = true;
+    h1.state_mut().state.snapshots[0].error = "超时".into();
+    { let s = &mut h1.state_mut().state.snapshots[1]; s.online = false; s.retry_count = 2; }
+    h1.step(); h1.step();
+    let ids_concern: Vec<String> = visible_ids(h1.state());
+    assert_eq!(ids_concern.len(), 2, "需关注 shows the error device and the reconnecting device: {ids_concern:?}");
+    let id0 = h1.state().state.snapshots[0].device_id.clone();
+    let id1 = h1.state().state.snapshots[1].device_id.clone();
+    assert!(ids_concern.contains(&id0) && ids_concern.contains(&id1));
+    // search by status text (通讯异常) — not part of the old id/unit/gas/label haystack
+    h1.state_mut().state.filter_status = "全部状态".into();
+    h1.state_mut().state.search = "通讯异常".into();
+    h1.step(); h1.step();
+    assert_eq!(visible_ids(h1.state()), vec![id0.clone()], "search matches status_text 通讯异常 of device 0");
+    h1.state_mut().state.search = "重连中".into();
+    h1.step(); h1.step();
+    assert_eq!(visible_ids(h1.state()), vec![id1.clone()], "search matches status_text 重连中 of the reconnecting device");
+    // search by port label (main_window._port_label), by label, and no-match
+    let cfg = h1.state().state.cfg.clone();
+    let port_of = |id: &str| -> (String, String, String) {
+        let d = cfg.devices.iter().find(|d| d.id == id).expect("device");
+        let pl = cfg.ports.iter().find(|p| p.id == d.port_id).map(|p| if p.port.trim().is_empty() { p.id.clone() } else { p.port.trim().to_string() }).unwrap_or_else(|| if d.port_id.is_empty() { "未配置串口".into() } else { d.port_id.clone() });
+        (pl, d.label.clone(), d.gas.clone())
+    };
+    let (port0, _, _) = port_of(&id0);
+    let (port1, _, _) = port_of(&id1);
+    if port0 != port1 {
+        h1.state_mut().state.search = port0.to_lowercase();
+        h1.step(); h1.step();
+        let expect: Vec<String> = cfg.devices.iter().filter(|d| { let pl = cfg.ports.iter().find(|p| p.id == d.port_id).map(|p| if p.port.trim().is_empty() { p.id.clone() } else { p.port.trim().to_string() }).unwrap_or_else(|| if d.port_id.is_empty() { "未配置串口".into() } else { d.port_id.clone() }); pl.to_lowercase() == port0.to_lowercase() }).map(|d| d.id.clone()).collect();
+        assert_eq!(visible_ids(h1.state()), expect, "search matches the port label ({port0})");
+    }
+    let (_, label2, _) = port_of(&h1.state().state.snapshots[2].device_id.clone());
+    h1.state_mut().state.search = label2.to_lowercase();
+    h1.step(); h1.step();
+    assert!(visible_ids(h1.state()).contains(&h1.state().state.snapshots[2].device_id.clone()), "search matches device label/substring");
+    h1.state_mut().state.search = "no-such-device-xyz".into();
+    h1.step(); h1.step();
+    assert_eq!(visible_ids(h1.state()).len(), 0, "unmatched search shows no cards");
+    h1.state_mut().state.search.clear();
+    // reset the simulated failures
+    { let st = &mut h1.state_mut().state; st.snapshots[0].error.clear(); let s = &mut st.snapshots[1]; s.online = true; s.retry_count = 0; }
+    h1.step(); h1.step();
+    assert_eq!(visible_ids(h1.state()).len(), 4);
+    // (4) role filter: 燃料 fuel · 稀释气 diluent · 伴流气体 coflow · 未分类 unknown
+    let role_ids = |st: &MainView, want: &str| -> Vec<String> {
+        st.state.cfg.devices.iter().filter(|d| { let role = if d.role.trim().is_empty() { "unknown" } else { d.role.trim() }; d.enabled && role == want }).map(|d| d.id.clone()).collect()
+    };
+    for (label, role) in [("燃料", "fuel"), ("稀释气", "diluent"), ("伴流气体", "coflow"), ("未分类", "unknown")] {
+        h1.state_mut().state.filter_kind = label.to_string();
+        h1.step(); h1.step();
+        let got = visible_ids(h1.state());
+        let expect = role_ids(h1.state(), role);
+        assert_eq!(got.len(), expect.len(), "role filter {label} shows {} cards: {got:?}", expect.len());
+        for id in &expect { assert!(got.contains(id), "role filter {label}: {id} visible"); }
+    }
+    h1.state_mut().state.filter_kind = "按设备类型".into();
+    h1.step(); h1.step();
+    assert_eq!(visible_ids(h1.state()).len(), 4);
+    // role filter is hidden below a 560 px panel (grid view) — tested via fields in the previous test; here
+    // exercise its popup items in list mode: open field 2 and pick 燃料 by click
+    click(&mut h1, field(2).center());
+    let (oi2, _popup2, items2) = h1.state().last_filter_popup.clone().expect("role popup");
+    assert_eq!(oi2, 2);
+    assert_eq!(items2.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![0usize, 1, 2, 3, 4], "role items: 按设备类型 / 燃料 / 稀释气 / 伴流气体 / 未分类");
+    click(&mut h1, items2[1].1.center());
+    assert_eq!(h1.state().filter_open, None);
+    assert_eq!(h1.state().state.filter_kind, "燃料");
+    assert_eq!(visible_ids(h1.state()).len(), role_ids(h1.state(), "fuel").len(), "clicking 燃料 in the popup applies the role filter");
+    // (5) device filter popup: items [全部设备, "{gas or label} · unit_id" …] in card order, click picks device id
+    h1.state_mut().state.filter_kind = "按设备类型".into();
+    h1.step(); h1.step();
+    click(&mut h1, field(0).center());
+    let (oi0, popup0, items0) = h1.state().last_filter_popup.clone().expect("device popup");
+    assert_eq!(oi0, 0);
+    assert_eq!(items0.len(), 5, "全部设备 + four devices");
+    assert_eq!(popup0.height(), 5.0 * 28.0 + 12.0);
+    let imgd = h1.render().expect("wgpu render device popup");
+    assert_eq!(px(&imgd, popup0.center().x, popup0.top()), border, "device popup border");
+    assert!(count(&imgd, pill(items0[0].1), pill_bg) > 100, "全部设备 selected in the device popup");
+    let device_ids: Vec<String> = h1.state().state.snapshots.iter().map(|s| s.device_id.clone()).collect();
+    let pick_id = device_ids[2].clone();
+    click(&mut h1, items0[3].1.center());
+    assert_eq!(h1.state().filter_open, None);
+    assert_eq!(h1.state().state.filter_device, pick_id, "picking the third device stores its id (currentData)");
+    assert_eq!(visible_ids(h1.state()), vec![pick_id.clone()], "device filter shows only that device");
+    // reopen: the selected item is the picked device; pick 全部设备 again → all four cards, filter cleared
+    click(&mut h1, field(0).center());
+    let (_, _, items0b) = h1.state().last_filter_popup.clone().expect("device popup again");
+    let imgd2 = h1.render().expect("wgpu render device popup selected");
+    assert!(count(&imgd2, pill(items0b[3].1), pill_bg) > 100, "the picked device row is the selected pill on reopen");
+    assert_eq!(count(&imgd2, pill(items0b[0].1), pill_bg), 0, "全部设备 is no longer highlighted");
+    click(&mut h1, items0b[0].1.center());
+    assert_eq!(h1.state().state.filter_device, "");
+    assert_eq!(visible_ids(h1.state()).len(), 4);
+    // (6) toggling, Esc, outside click, keyboard Down+Enter
+    click(&mut h1, field(1).center());
+    assert_eq!(h1.state().filter_open, Some(1));
+    click(&mut h1, field(1).center());
+    assert_eq!(h1.state().filter_open, None, "clicking the open field again closes its popup");
+    click(&mut h1, field(1).center());
+    assert_eq!(h1.state().filter_open, Some(1));
+    key(&mut h1, egui::Key::Escape);
+    assert_eq!(h1.state().filter_open, None, "Esc closes the popup");
+    click(&mut h1, field(1).center());
+    assert_eq!(h1.state().filter_open, Some(1));
+    let outside = egui::pos2(dev.right() - 70.0, dev.bottom() - 140.0);
+    click(&mut h1, outside);
+    assert_eq!(h1.state().filter_open, None, "a press outside the popup and its field closes it");
+    assert_eq!(visible_ids(h1.state()).len(), 4);
+    // keyboard: open status popup with pointer away, Down moves the highlight from 全部状态 (0) to 在线 (1), Enter picks
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step();
+    h1.state_mut().filter_hover = Some(0);
+    h1.state_mut().filter_open = Some(1);
+    h1.step(); h1.step();
+    assert!(h1.state().last_filter_popup.is_some());
+    key(&mut h1, egui::Key::ArrowDown);
+    assert_eq!(h1.state().filter_hover, Some(1), "Down moves the popup highlight to the next item");
+    key(&mut h1, egui::Key::Enter);
+    assert_eq!(h1.state().filter_open, None, "Enter picks the highlighted item and closes the popup");
+    assert_eq!(h1.state().state.filter_status, "在线", "the keyboard-picked status is applied (在线: all four are online)");
+    assert_eq!(visible_ids(h1.state()).len(), 4);
+    h1.state_mut().state.filter_status = "全部状态".into();
+    h1.step(); h1.step();
+    // grid view narrows the panel below 560 px: role field hidden, device + status + search remain
+    h1.state_mut().state.view_mode = ViewMode::Grid;
+    h1.step(); h1.step();
+    assert_eq!(h1.state().last_filter_fields.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![0usize, 1], "grid view hides the role filter");
+    assert!(h1.state().last_layout.devices.width() >= 430.0, "search stays visible in grid view");
 }

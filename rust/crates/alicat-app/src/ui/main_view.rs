@@ -12,7 +12,7 @@ use serde_json::Value;
 const STRIP_EXTRA_H: f32 = 24.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) enum Action { OpenExcel, Reload, ShowColumns, LocateCurrent, ToggleSourceLink, Scan, Settings, Diagnostics, ToggleDemo, ToggleReadOnly, Help, About, PrevCondition, NextCondition, Apply, AutoStep, ShutAll, ClearLogs, CopyLogs, LogFilter(LogFilter), SelectCondition(usize), ToggleGrid, OpenDevice(usize), CycleFilter(usize), ToggleLogSearch }
+pub(crate) enum Action { OpenExcel, Reload, ShowColumns, LocateCurrent, ToggleSourceLink, Scan, Settings, Diagnostics, ToggleDemo, ToggleReadOnly, Help, About, PrevCondition, NextCondition, Apply, AutoStep, ShutAll, ClearLogs, CopyLogs, LogFilter(LogFilter), SelectCondition(usize), ToggleGrid, OpenDevice(usize), ToggleLogSearch }
 
 /// main_window._slide_row_indicator: three sequential geometry phases over 430 ms — squeeze the
 /// marker on the old row (120 ms InCubic), travel as a hairline (170 ms InOutCubic), grow on the
@@ -215,6 +215,15 @@ fn log_message_layout(text: &str, query: &str, font: egui::FontId, max_w: f32) -
     job
 }
 
+/// main_window._port_label: the serial port name of the configured port (port.port trimmed) or its id;
+/// "未配置串口" when the device has no port_id.
+fn port_label_for(cfg: &alicat_core::model::AppConfig, d: &alicat_core::model::DeviceConfig) -> String {
+    for port in &cfg.ports {
+        if port.id == d.port_id { return if port.port.trim().is_empty() { port.id.clone() } else { port.port.trim().to_string() }; }
+    }
+    if d.port_id.is_empty() { "未配置串口".to_string() } else { d.port_id.clone() }
+}
+
 /// Outcome of the per-frame grip widget (device_card.DragHandle) for the card being painted.
 pub(crate) struct CardGripEvent { pub rect: Rect, pub drag_started: bool, pub dragged: bool, pub drag_stopped: bool }
 
@@ -331,6 +340,14 @@ pub struct MainView {
     pub last_log_chip_rects: Vec<(LogFilter, Rect)>,
     /// Toolbar button rects on the last frame in paint order (tests: geometry / hover / pressed states).
     pub last_toolbar_rects: Vec<(String, Rect)>,
+    /// Open CleanCombo dropdown: Some(combo index 0..=2) while a filter popup is shown.
+    pub filter_open: Option<usize>,
+    /// Highlighted item inside the open filter popup (pointer hover or keyboard Up/Down).
+    pub filter_hover: Option<usize>,
+    /// Filter field rects drawn on the last frame: (combo index, rect); hidden combos are absent.
+    pub last_filter_fields: Vec<(usize, Rect)>,
+    /// Open filter popup on the last frame: (combo index, popup rect, [(item index, row rect)]).
+    pub last_filter_popup: Option<(usize, Rect, Vec<(usize, Rect)>)>,
     /// Wrapped-line cache for log rows: (hash of display text, wrap width bits) → line count.
     log_wrap_cache: std::collections::HashMap<(u64, u32), u32>,
     /// Log row rects painted on the last frame: (filtered entry index, rect, wrapped line count), tests.
@@ -596,7 +613,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -1729,18 +1746,6 @@ impl MainView {
             Action::About => { self.dialog = Dialog::About; }
             Action::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; }
             Action::ToggleLogSearch => { self.state.log_search_open = !self.state.log_search_open; if !self.state.log_search_open { self.state.log_search.clear(); } }
-            Action::CycleFilter(which) => {
-                if which == 0 {
-                    let mut options: Vec<String> = vec!["全部设备".into()];
-                    for d in &self.state.cfg.devices { let g = if d.gas.is_empty() { d.label.clone() } else { d.gas.clone() }; if !options.contains(&g) { options.push(g); } }
-                    let idx = options.iter().position(|o| *o == self.state.filter_device).map(|i| i + 1).unwrap_or(0);
-                    self.state.filter_device = options[idx % options.len()].clone();
-                } else if which == 1 {
-                    let options = ["全部状态", "在线", "离线"];
-                    let idx = options.iter().position(|o| *o == self.state.filter_status).map(|i| i + 1).unwrap_or(0);
-                    self.state.filter_status = options[idx % options.len()].to_string();
-                }
-            }
             Action::PrevCondition => { if let Some(i) = self.state.selected_condition { if i > 0 { self.state.selected_condition = Some(i - 1); self.scroll_table_to(i - 1); } } }
             Action::NextCondition => {
                 let n = self.state.conditions().len();
@@ -3371,6 +3376,51 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         CardGripEvent { rect: hr, drag_started: resp.drag_started(), dragged: resp.dragged(), drag_stopped: resp.drag_stopped() }
     }
 
+    /// CleanCombo dropdown items for the three device filter fields (main_window._build_device_column):
+    /// combo 0 (deviceFilter): [("全部设备", ""), ("{gas or label} · {unit_id}", device_id) …] in card board order
+    /// (the combo's currentData is the device id; rebuild keeps the selection by data);
+    /// combo 1 (status_filter): 全部状态 / 在线 / 需关注 / 离线;
+    /// combo 2 (role_filter): 按设备类型 / 燃料 / 稀释气 / 伴流气体 / 未分类.
+    fn filter_combo_items(&self, combo: usize) -> Vec<(String, String)> {
+        match combo {
+            0 => {
+                let mut items = vec![("全部设备".to_string(), String::new())];
+                for id in self.card_display_order() {
+                    let snap = self.state.snapshots.iter().find(|s| s.device_id == id);
+                    let dev = self.state.cfg.devices.iter().find(|d| d.id == id);
+                    let gas = dev.map(|d| d.gas.clone()).filter(|g| !g.is_empty()).or_else(|| snap.map(|s| s.gas.clone()).filter(|g| !g.is_empty())).unwrap_or_default();
+                    let label = dev.map(|d| d.label.clone()).unwrap_or_default();
+                    let head = if gas.is_empty() { label } else { gas };
+                    let unit = dev.map(|d| d.unit_id.clone()).filter(|u| !u.is_empty()).or_else(|| snap.map(|s| s.unit_id.clone())).unwrap_or_default();
+                    items.push((format!("{head} · {unit}"), id));
+                }
+                items
+            }
+            1 => ["全部状态", "在线", "需关注", "离线"].iter().map(|s| (s.to_string(), s.to_string())).collect(),
+            _ => ["按设备类型", "燃料", "稀释气", "伴流气体", "未分类"].iter().map(|s| (s.to_string(), s.to_string())).collect(),
+        }
+    }
+
+    /// Text shown inside the closed field of combo `combo` (currentText).
+    fn filter_combo_text(&self, combo: usize) -> String {
+        match combo {
+            0 => self.filter_combo_items(0).into_iter().find(|(_, v)| *v == self.state.filter_device).map(|(t, _)| t).unwrap_or_else(|| "全部设备".to_string()),
+            1 => self.state.filter_status.clone(),
+            _ => self.state.filter_kind.clone(),
+        }
+    }
+
+    /// Index of the current value inside combo `combo`'s items (for the popup's selected pill).
+    fn filter_combo_selected(&self, combo: usize, items: &[(String, String)]) -> Option<usize> {
+        let cur = match combo { 0 => &self.state.filter_device, 1 => &self.state.filter_status, _ => &self.state.filter_kind };
+        items.iter().position(|(_, v)| v == cur)
+    }
+
+    /// Pick item `value` of combo `combo` (_apply_device_filters reads currentData/currentText).
+    fn apply_filter_choice(&mut self, combo: usize, value: &str) {
+        match combo { 0 => self.state.filter_device = value.to_string(), 1 => self.state.filter_status = value.to_string(), _ => self.state.filter_kind = value.to_string() }
+    }
+
     fn paint_devices(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
         let grid = self.state.view_mode == ViewMode::Grid;
         // set_manual_enabled(False) ends an open setpoint edit (read-only toggled, disconnected, device offline)
@@ -3418,69 +3468,134 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         }
 
         // filter row: main_window._build_device_column filter_bar (QFrame#filterBar transparent, QHBoxLayout
-        // margins (7,5,7,5) spacing 6) with three CleanCombo fields (deviceFilter) and the deviceSearch line edit.
-        // Measured with PySide6 offscreen: filter bar top = rect.top()+48, fields y = top+53 and 32 px tall;
-        // combos 126 px wide (min 88) in both view modes, search stretches to rect.right()−20 (min 72).
-        // CleanCombo.paintEvent: rounded rect radius 7, fill #FFFFFF, border #D0D5DD (focused #84ADFF), text
-        // #1D2939 11 px regular elided at width − 46 drawn from x + 10, chevron pen #667085 width 1.6:
-        // (cx−4, cy−2) → (cx, cy+2) → (cx+4, cy−2) with cx = width − 17.
+        // margins (7,5,7,5) spacing 6) with CleanCombo fields (deviceFilter) and the deviceSearch line edit.
+        // _update_panel_controls: role_filter is visible only when the panel is ≥ 560 px wide and
+        // device_search only when ≥ 430 px (right_panel width). At 1400 px the list panel is ≈ 602 px (all
+        // three combos + search), the narrower grid panel ≈ 473 px (device + status + search).
+        // Measured with PySide6 offscreen: fields y = rect.top()+53 and 32 px tall; combos 126 px wide
+        // (min 88), search stretches to rect.right()−20 (min 72).
+        // CleanCombo.paintEvent: rounded rect radius 7, fill #FFFFFF, border #D0D5DD (focused / popup open
+        // #84ADFF), text #1D2939 11 px regular elided at width − 46 drawn from x + 10, chevron pen #667085
+        // width 1.6: (cx−4, cy−2) → (cx, cy+2) → (cx+4, cy−2) with cx = width − 17.
         let fy = rect.top() + 53.0;
         let field_h = 32.0_f32;
+        let show_role = rect.width() >= 560.0;
+        let show_search = rect.width() >= 430.0;
         let inner_w = rect.width() - 40.0; // filter bar from rect.left()+20 to rect.right()−20
         let combo_gap = 6.0_f32;
-        let combo_w = ((inner_w - 3.0 * combo_gap - 72.0) / 3.0).floor().clamp(88.0, 126.0);
+        let mut combos: Vec<usize> = vec![0, 1];
+        if show_role { combos.push(2); }
+        let gap_count = (combos.len() as f32 - 1.0) + if show_search { 1.0 } else { 0.0 };
+        let search_reserve = if show_search { 72.0 } else { 0.0 };
+        let combo_w = ((inner_w - combo_gap * gap_count - search_reserve) / combos.len() as f32).floor().clamp(88.0, 126.0);
         let mut x = rect.left() + 20.0;
-        let combos = [self.state.filter_device.clone(), self.state.filter_status.clone(), self.state.filter_kind.clone()];
         let combo_ink = Color32::from_rgb(0x1D, 0x29, 0x39);
         let combo_border = Color32::from_rgb(0xD0, 0xD5, 0xDD);
+        let combo_focus_border = Color32::from_rgb(0x84, 0xAD, 0xFF);
         let chevron_ink = Color32::from_rgb(0x66, 0x70, 0x85);
-        for (i, text) in combos.iter().enumerate() {
+        // A press anywhere outside the open popup and its field closes the popup (CleanCombo.eventFilter);
+        // the field rects / popup rect are those painted on the previous frame.
+        if let (Some(oi), Some(pos)) = (self.filter_open, ui.ctx().pointer_latest_pos()) {
+            if ui.ctx().input(|i| i.pointer.any_pressed()) {
+                let in_field = self.last_filter_fields.iter().any(|(i, r)| *i == oi && r.contains(pos));
+                let in_popup = self.last_filter_popup.as_ref().map(|(_, r, _)| r.contains(pos)).unwrap_or(false);
+                if !in_field && !in_popup { self.filter_open = None; self.filter_hover = None; }
+            }
+        }
+        self.last_filter_fields.clear();
+        for &i in &combos {
+            let text = self.filter_combo_text(i);
             let r = Rect::from_min_size(pos2(x, fy), vec2(combo_w, field_h));
+            self.last_filter_fields.push((i, r));
             let resp = ui.interact(r, ui.id().with(("combo", i)), Sense::click());
             if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-            // CleanCombo draws its own field; there is no :hover change (only the pointing-hand cursor), and
-            // the focused border #84ADFF belongs to the open popup, which Rust does not show yet (see report).
-            widgets::rounded(&p, r, 7, SURFACE, Some(combo_border));
+            let open = self.filter_open == Some(i);
+            widgets::rounded(&p, r, 7, SURFACE, Some(if open { combo_focus_border } else { combo_border }));
             let f = theme::regular(11.0);
-            let t = widgets::elide(ui, text, &f, r.width() - 46.0);
+            let t = widgets::elide(ui, &text, &f, r.width() - 46.0);
             widgets::text(&p, pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, &t, f.clone(), combo_ink);
             let cx = r.right() - 17.0;
             let cyy = r.center().y;
             p.add(egui::Shape::line(vec![pos2(cx - 4.0, cyy - 2.0), pos2(cx, cyy + 2.0), pos2(cx + 4.0, cyy - 2.0)], Stroke::new(1.6, chevron_ink)));
-            if resp.clicked() { actions.push(Action::CycleFilter(i)); }
+            if resp.clicked() {
+                if open { self.filter_open = None; self.filter_hover = None; }
+                else {
+                    let items = self.filter_combo_items(i);
+                    self.filter_open = Some(i);
+                    self.filter_hover = self.filter_combo_selected(i, &items);
+                }
+            }
             x += combo_w + combo_gap;
         }
         // QLineEdit#deviceSearch: background #FFFFFF, border 1px #E2E8F0, radius 8, padding 6px 9px, color
         // #344054, font-size 10.5px (11 px regular); :focus border 1px #316CF4; leading search action icon
         // 14 px #98A2B3; placeholder 搜索设备（名称、Unit、Bus、状态…）
-        let sr = Rect::from_min_max(pos2(x, fy), pos2(rect.right() - 20.0, fy + field_h));
-        widgets::rounded(&p, sr, 8, SURFACE, Some(LINE)); // LINE #E2E8F0
-        widgets::icon(&p, Rect::from_min_size(pos2(sr.left() + 9.0, sr.center().y - 7.0), vec2(14.0, 14.0)), Icon::Search, SUBTLE, 1.4);
         let mut sr_focused = false;
-        if sr.width() > 36.0 {
-            let mut query = self.state.search.clone();
-            let edit_rect = Rect::from_min_max(pos2(sr.left() + 36.0, sr.top() + 4.0), pos2(sr.right() - 9.0, sr.bottom() - 4.0));
-            let hint = egui::RichText::new("搜索设备（名称、Unit、Bus、状态…）").font(theme::regular(11.0)).color(SUBTLE);
-            let resp = ui.put(edit_rect, egui::TextEdit::singleline(&mut query).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).hint_text(hint).font(theme::regular(11.0)).text_color(Color32::from_rgb(0x34, 0x40, 0x54)).margin(egui::Margin::ZERO));
-            sr_focused = resp.has_focus();
-            if resp.changed() { self.state.search = query; }
+        if show_search {
+            let sr = Rect::from_min_max(pos2(x, fy), pos2(rect.right() - 20.0, fy + field_h));
+            widgets::rounded(&p, sr, 8, SURFACE, Some(LINE)); // LINE #E2E8F0
+            widgets::icon(&p, Rect::from_min_size(pos2(sr.left() + 9.0, sr.center().y - 7.0), vec2(14.0, 14.0)), Icon::Search, SUBTLE, 1.4);
+            if sr.width() > 36.0 {
+                let mut query = self.state.search.clone();
+                let edit_rect = Rect::from_min_max(pos2(sr.left() + 36.0, sr.top() + 4.0), pos2(sr.right() - 9.0, sr.bottom() - 4.0));
+                let hint = egui::RichText::new("搜索设备（名称、Unit、Bus、状态…）").font(theme::regular(11.0)).color(SUBTLE);
+                let resp = ui.put(edit_rect, egui::TextEdit::singleline(&mut query).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).hint_text(hint).font(theme::regular(11.0)).text_color(Color32::from_rgb(0x34, 0x40, 0x54)).margin(egui::Margin::ZERO));
+                sr_focused = resp.has_focus();
+                if resp.changed() { self.state.search = query; }
+            }
+            if sr_focused { p.rect_stroke(sr, CornerRadius::same(8), Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside); }
+            // clicking the search field closes any open filter popup
+            if sr_focused { self.filter_open = None; self.filter_hover = None; }
         }
-        if sr_focused { p.rect_stroke(sr, CornerRadius::same(8), Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside); }
 
         // cards area
         let cards_rect = Rect::from_min_max(pos2(rect.left() + 16.0, rect.top() + 92.0), pos2(rect.right() - 16.0, rect.bottom() - 56.0));
         // main_window._rebuild_cards order: cfg.ui_card_order first, then the remaining devices; while a
         // drag runs, the board's live order is shown (CardDrag.order). Filters hide cards without changing order.
         let display_order: Vec<String> = self.card_display_order();
+        // main_window._apply_device_filters: deviceFilter matches the device id (currentData; "" = all),
+        // statusFilter: 在线 / 离线 / 需关注 (status_tone warn|error or connection reconnecting),
+        // role_filter: 燃料 fuel · 稀释气 diluent · 伴流气体 coflow · 未分类 unknown, and the search text
+        // is matched (case-insensitive) against label · gas · unit_id · port label · device id · status text ·
+        // warning text (疑似供气异常 …). Filters hide cards without changing the board order.
+        let q = self.state.search.trim().to_lowercase();
+        let status_key = self.state.filter_status.clone();
+        let role_want: Option<&'static str> = match self.state.filter_kind.as_str() {
+            "燃料" => Some("fuel"), "稀释气" => Some("diluent"), "伴流气体" => Some("coflow"), "未分类" => Some("unknown"), _ => None,
+        };
+        let device_key = self.state.filter_device.clone();
         let visible_idx: Vec<usize> = display_order.iter().filter_map(|id| {
             let si = self.state.snapshots.iter().position(|s| &s.device_id == id)?;
             let s = &self.state.snapshots[si];
-            let q = self.state.search.trim().to_lowercase();
-            if self.state.filter_status == "在线" && !s.online { return None; }
-            if self.state.filter_status == "离线" && s.online { return None; }
+            if !device_key.is_empty() && s.device_id != device_key { return None; }
+            let d = self.state.cfg.devices.iter().find(|d| d.id == s.device_id);
+            let view = d.map(|d| {
+                let inp = self.card_inputs_for(d);
+                let cs = card_view_state(s, d, &inp);
+                let warn = inp.supply_warning.map(|w| format!("疑似供气异常：{}", w.text)).unwrap_or_default();
+                (cs.status_tone, cs.connection, cs.status_text, warn)
+            });
+            match status_key.as_str() {
+                "在线" => if !s.online { return None; },
+                "离线" => if s.online { return None; },
+                "需关注" => {
+                    let concern = view.as_ref().map(|(tone, conn, _, _)| matches!(*tone, "warn" | "error") || *conn == "reconnecting").unwrap_or(false);
+                    if !concern { return None; }
+                }
+                _ => {}
+            }
+            if let Some(want) = role_want {
+                let role = d.map(|d| d.role.trim().to_lowercase()).unwrap_or_default();
+                let role = if role.is_empty() { "unknown".to_string() } else { role };
+                if role != want { return None; }
+            }
             if !q.is_empty() {
-                let d = self.state.cfg.devices.iter().find(|d| d.id == s.device_id);
-                let hay = format!("{} {} {} {}", s.device_id, s.unit_id, s.gas, d.map(|d| d.label.clone()).unwrap_or_default()).to_lowercase();
+                let label = d.map(|d| d.label.clone()).unwrap_or_default();
+                let gas = d.map(|d| d.gas.clone()).filter(|g| !g.is_empty()).unwrap_or_else(|| s.gas.clone());
+                let port_label = d.map(|d| port_label_for(&self.state.cfg, d)).unwrap_or_default();
+                let status_text = view.as_ref().map(|x| x.2.clone()).unwrap_or_default();
+                let warning_text = view.as_ref().map(|x| x.3.clone()).unwrap_or_default();
+                let hay = format!("{label} {gas} {} {port_label} {} {status_text} {warning_text}", s.unit_id, s.device_id).to_lowercase();
                 if !hay.contains(&q) { return None; }
             }
             Some(si)
@@ -3671,7 +3786,75 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             }
             bx += widths[i].min(avail) + gap;
         }
-    }
+
+        // ---- CleanCombo dropdown popup (clean_combo.py _PopupFrame + _RowDelegate + showPopup/_pick) ----
+        // White rounded-10 frame with a 1 px #D0D5DD border and 6 px padding; rows 28 px tall, at most 8
+        // rows; each row's 20 px inset pill is #EFF4FF with #1D4ED8 text when it is the current item or
+        // hovered, else #1D2939 on transparent; list font 13 px regular; popup width max(180, field width);
+        // shown below the field, flipped above when it would cross the window bottom and fits above;
+        // Esc closes, Up/Down move the highlight, Enter picks, clicking a row picks it (_pick).
+        self.last_filter_popup = None;
+        if let Some(oi) = self.filter_open {
+            if let Some(&(_, field_r)) = self.last_filter_fields.iter().find(|(i, _)| *i == oi) {
+                let items = self.filter_combo_items(oi);
+                if items.is_empty() { self.filter_open = None; } else {
+                    let selected = self.filter_combo_selected(oi, &items);
+                    let rows_shown = items.len().min(8);
+                    let start = match self.filter_hover.or(selected) { Some(sel) if sel >= rows_shown => sel + 1 - rows_shown, _ => 0 };
+                    let pw = field_r.width().max(180.0);
+                    let ph = rows_shown as f32 * 28.0 + 12.0;
+                    let wrect = ui.max_rect();
+                    let mut py = field_r.bottom();
+                    if py + ph > wrect.bottom() - 4.0 && field_r.top() - ph >= wrect.top() + 4.0 { py = field_r.top() - ph; }
+                    let popup = Rect::from_min_size(pos2(field_r.left(), py), vec2(pw, ph));
+                    let pp = ui.painter();
+                    pp.rect_filled(popup, CornerRadius::same(10), SURFACE);
+                    pp.rect_stroke(popup, CornerRadius::same(10), Stroke::new(1.0, combo_border), egui::StrokeKind::Inside);
+                    let mut rows: Vec<(usize, Rect, bool, bool)> = Vec::new();
+                    for vis in 0..rows_shown {
+                        let ii = start + vis;
+                        let row = Rect::from_min_size(pos2(popup.left() + 6.0, popup.top() + 6.0 + vis as f32 * 28.0), vec2(pw - 12.0, 28.0));
+                        let resp = ui.interact(row, ui.id().with(("filter_item", oi, ii)), Sense::click());
+                        rows.push((ii, row, resp.hovered(), resp.clicked()));
+                    }
+                    let (up, down, enter, esc) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+                    let mut active = self.filter_hover.or(selected).unwrap_or(0).min(items.len() - 1);
+                    if down { active = (active + 1).min(items.len() - 1); }
+                    if up { active = active.saturating_sub(1); }
+                    if let Some(&(ii, _, true, _)) = rows.iter().find(|(_, _, hov, _)| *hov) { active = ii; }
+                    let mut picked: Option<usize> = rows.iter().find(|(_, _, _, clk)| *clk).map(|(ii, _, _, _)| *ii);
+                    if esc { self.filter_open = None; self.filter_hover = None; }
+                    else {
+                        if enter { picked = Some(active); }
+                        for &(ii, row, _, _) in &rows {
+                            let pill = Rect::from_min_max(pos2(row.left(), row.top() + 4.0), pos2(row.right(), row.top() + 24.0));
+                            // _RowDelegate: active = Selected | MouseOver → both the current item and the
+                            // hovered/keyboard-highlighted row show the pill
+                            let is_active = selected == Some(ii) || active == ii;
+                            if is_active { pp.rect_filled(pill, CornerRadius::same(6), Color32::from_rgb(0xEF, 0xF4, 0xFF)); }
+                            let ink = if is_active { Color32::from_rgb(0x1D, 0x4E, 0xD8) } else { Color32::from_rgb(0x1D, 0x29, 0x39) };
+                            let lf = theme::regular(13.0);
+                            let txt = widgets::elide(ui, &items[ii].0, &lf, pill.width() - 20.0);
+                            widgets::text(pp, pos2(pill.left() + 10.0, pill.center().y), Align2::LEFT_CENTER, &txt, lf, ink);
+                        }
+                        match picked {
+                            Some(ii) => {
+                                let val = items[ii].1.clone();
+                                self.apply_filter_choice(oi, &val);
+                                self.filter_open = None;
+                                self.filter_hover = None;
+                            }
+                            None => {
+                                self.filter_hover = Some(active);
+                                if active < start || active >= start + rows_shown { ui.ctx().request_repaint(); }
+                                let item_rects: Vec<(usize, Rect)> = rows.iter().map(|&(ii, row, _, _)| (ii, row)).collect();
+                                self.last_filter_popup = Some((oi, popup, item_rects));
+                            }
+                        }
+                    }
+                }
+            }
+        }    }
 
     fn paint_device_grid_tile(&mut self, ui: &mut Ui, cr: Rect, clip: Rect, si: usize, ring: f32, pulse: Option<u8>) {
         let snap: &DeviceSnapshot = &self.state.snapshots[si];
