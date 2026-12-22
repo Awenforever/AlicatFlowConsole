@@ -8178,3 +8178,253 @@ fn help_search_context_menu_edits_help_query_like_python_lineedit() {
     key(&mut h1, egui::Key::Escape);
     assert_eq!(h1.state().dialog, crate::ui::Dialog::None, "with no popup open Esc closes the help dialog");
 }
+
+
+#[test]
+fn cell_editor_context_menu_edits_buffer_without_committing_like_python_lineedit() {
+    // table_delegate.DeviceCellDelegate.createEditor builds a plain QLineEdit#cellEditor (frame off, mono 12 px,
+    // white / #316CF4 border, radius 4) and does not change its context menu policy: right-clicking inside the
+    // inline editor pops QLineEdit::createStandardContextMenu() — the same 160×226 nine-action menu as the log /
+    // device / help search fields (part 91, fourth user of the shared EditCtxState). While that popup is up the
+    // cell editor stays open (no Enter/Esc commit, no focus-out commit) and the table's own controls ignore the
+    // pointer; the first Esc closes only the popup, the next Esc cancels the edit, Enter afterwards commits.
+    use egui_kittest::Harness;
+    use crate::ui::main_view::{search_ctx_menu_rect, SEARCH_MENU_UNDO, SEARCH_MENU_REDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE, SEARCH_MENU_SELECT_ALL};
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("alicat-cellctx-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false);
+    state.set_session_base(dir.clone());
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    let mut v = MainView::new(state);
+    v.state.selected_condition = Some(0);
+    v.clipboard_override = Some(String::new());
+    v.begin_cell_edit(0, "E");
+    let first_text = v.cell_edit.as_ref().expect("inline editor opened on E").buffer.clone();
+    assert!(!first_text.is_empty(), "row 0 column H starts with a source value");
+    let logs_before = v.state.logs.len();
+    let (w, h) = (1400.0_f32, 860.0_f32);
+    let win = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_step_dt(1.0 / 60.0).with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step(); h1.step();
+    let rclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let type_text = |h: &mut Harness<MainView>, s: &str| { h.event(egui::Event::Text(s.to_string())); h.step(); h.step(); };
+    let settle = |h: &mut Harness<MainView>| { for _ in 0..80 { h.step(); } h.step(); };
+    let copied = |h: &Harness<MainView>| -> Vec<String> { h.output().platform_output.commands.iter().filter_map(|c| match c { egui::OutputCommand::CopyText(s) => Some(s.clone()), _ => None }).collect() };
+    let enabled_now = |h: &Harness<MainView>, id: egui::Id, q: &str| -> Vec<usize> {
+        let ts = egui::widgets::text_edit::TextEditState::load(&h.ctx, id).unwrap_or_default();
+        crate::ui::main_view::search_menu_enabled(q, &ts, h.state().clipboard_has_text)
+    };
+    let buf = |h: &Harness<MainView>| -> String { h.state().cell_edit.as_ref().map(|e| e.buffer.clone()).unwrap_or_default() };
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let count = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let white = [0xFFu8, 0xFF, 0xFF];
+    let border = [0xD0u8, 0xD5, 0xDD];
+    let sep = [0xEAu8, 0xEC, 0xF0];
+    let pill = [0xEFu8, 0xF4, 0xFF];
+    let ink = [0x1Du8, 0x29, 0x39];
+    let ink_sel = [0x1Du8, 0x4E, 0xD8];
+    let ink_dis = [0x8Eu8, 0x94, 0x9C];
+    // (1) the editor is open and its TextEdit is recorded: field id + outer cell editor rect, focused
+    let (field_id, cell_rect) = h1.state().cell_edit_ctx.last_field.expect("cell editor field recorded");
+    assert!(cell_rect.width() > 12.0 && cell_rect.height() > 18.0, "cell editor rect {:?}", cell_rect);
+    assert!(win.contains(cell_rect.center()), "the E cell of row 0 is inside the window {:?}", cell_rect);
+    assert_eq!(buf(&h1), first_text, "the buffer starts with the source value");
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "the freshly opened editor holds the keyboard focus");
+    let cp = cell_rect.center();
+    let row_h = cell_rect.height() + 2.0;
+    // (2) pristine buffer, empty clipboard, no undo history: only Select All is enabled
+    rclick(&mut h1, cp);
+    let menu = h1.state().cell_edit_ctx.menu.clone().expect("cell editor context menu open");
+    assert!(menu.active.is_none());
+    assert!(!h1.ctx.memory(|m| m.has_focus(field_id)), "the popup grabs the keyboard from the editor");
+    assert_eq!(enabled_now(&h1, field_id, &first_text), vec![SEARCH_MENU_SELECT_ALL], "pristine buffer: only Select All");
+    assert!(h1.state().cell_edit.is_some(), "right-clicking keeps the inline editor open");
+    let (mr, items) = h1.state().cell_edit_ctx.last_menu.clone().expect("menu geometry");
+    assert_eq!(mr, search_ctx_menu_rect(cp, win), "the popup is placed by the shared QMenu rules inside the window");
+    let item = |id: usize| -> egui::Rect { items.iter().find(|(i, _)| *i == id).map(|(_, r)| *r).unwrap_or_else(|| panic!("item {id}")) };
+    let img0 = h1.render().expect("wgpu render cell editor menu");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 2.0), white, "white menu background");
+    assert_eq!(px(&img0, mr.left(), mr.top() + 50.0), border, "1 px #D0D5DD left border");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.bottom() - 1.0), border, "1 px #D0D5DD bottom border");
+    assert_eq!(count(&img0, mr, sep), 264, "two 132 px #EAECF0 separators");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 66.0), sep, "separator at y+66");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 187.0), sep, "separator at y+187");
+    for id in [SEARCH_MENU_UNDO, SEARCH_MENU_REDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE] {
+        assert!(count(&img0, item(id), ink_dis) > 20, "item {id} disabled (grey ink)");
+        assert_eq!(count(&img0, item(id), ink), 0, "item {id} has no enabled ink");
+        assert_eq!(count(&img0, item(id), pill), 0, "item {id} has no pill");
+    }
+    assert!(count(&img0, item(SEARCH_MENU_SELECT_ALL), ink) > 20, "Select All enabled (non-empty text, no selection)");
+    img0.save(out_dir().join("cell_editor_ctx_menu_select_all_only.png")).expect("save png");
+    // (3) Select All via the menu selects the whole initial value; typing replaces it with 60 (not committed yet)
+    lclick(&mut h1, item(SEARCH_MENU_SELECT_ALL).center());
+    assert!(h1.state().cell_edit_ctx.menu.is_none());
+    assert_eq!(h1.state().cell_edit_ctx.last_cursor, Some((0, first_text.chars().count())), "Select All selected the whole cell text");
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "focus returns to the editor after the menu action");
+    assert!(h1.state().cell_edit.is_some(), "the editor is still open");
+    type_text(&mut h1, "60");
+    h1.step();
+    assert_eq!(buf(&h1), "60", "typing replaces the selected buffer");
+    assert!(h1.state().state.pending_edits.is_empty(), "editing the inline buffer does not commit anything yet");
+    assert_eq!(h1.state().state.logs.len(), logs_before, "no edit log line before the editor commits");
+    settle(&mut h1);
+    // (4) buffer 60 with undo history: Undo + Select All
+    rclick(&mut h1, cp);
+    assert_eq!(enabled_now(&h1, field_id, "60"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_SELECT_ALL], "typed text with history: Undo + Select All (clipboard empty → no Paste)");
+    let (mr1, items1) = h1.state().cell_edit_ctx.last_menu.clone().expect("menu geometry 2");
+    let all1 = items1.iter().find(|(i, _)| *i == SEARCH_MENU_SELECT_ALL).map(|(_, r)| *r).unwrap();
+    let undo1 = items1.iter().find(|(i, _)| *i == SEARCH_MENU_UNDO).map(|(_, r)| *r).unwrap();
+    let img1 = h1.render().expect("wgpu render cell editor menu undo + select all");
+    assert!(count(&img1, undo1, ink) > 20, "Undo enabled");
+    assert!(count(&img1, all1, ink) > 20, "Select All enabled");
+    assert_eq!(count(&img1, mr1, sep), 264, "separators still drawn");
+    img1.save(out_dir().join("cell_editor_ctx_menu_undo_select_all.png")).expect("save png");
+    // (5) Esc closes the popup only: the editor stays open, focus returns, the buffer is intact
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().cell_edit_ctx.menu.is_none(), "Esc closes the cell editor menu");
+    assert!(h1.state().cell_edit.is_some(), "Esc with the popup open does not cancel the edit");
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "focus returns to the editor after Esc");
+    assert_eq!(buf(&h1), "60");
+    // (6) clipboard holds text: Undo, Paste, Select All; hover Paste gives the pill + blue text; Paste inserts at the caret
+    h1.state_mut().clipboard_override = Some("XYZ".into());
+    rclick(&mut h1, cp);
+    assert_eq!(enabled_now(&h1, field_id, "60"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_PASTE, SEARCH_MENU_SELECT_ALL], "clipboard text enables Paste");
+    h1.event(egui::Event::PointerMoved(item(SEARCH_MENU_PASTE).center())); h1.step(); h1.step();
+    assert_eq!(h1.state().cell_edit_ctx.menu.as_ref().and_then(|m| m.active), Some(SEARCH_MENU_PASTE), "hover Paste");
+    let img2 = h1.render().expect("wgpu render cell editor menu hover Paste");
+    assert!(count(&img2, item(SEARCH_MENU_PASTE), pill) > 3000 && count(&img2, item(SEARCH_MENU_PASTE), ink_sel) > 20, "Paste hover pill + blue text");
+    img2.save(out_dir().join("cell_editor_ctx_menu_hover_paste.png")).expect("save png");
+    lclick(&mut h1, item(SEARCH_MENU_PASTE).center());
+    assert!(h1.state().cell_edit_ctx.menu.is_none());
+    assert_eq!(buf(&h1), "60XYZ", "Paste inserted the clipboard text at the caret of the editor buffer");
+    assert_eq!(h1.state().cell_edit_ctx.last_cursor, Some((5, 5)), "caret after the pasted text");
+    assert!(h1.state().cell_edit.is_some(), "the editor stays open after Paste");
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "focus returns to the editor after Paste");
+    assert!(h1.state().state.pending_edits.is_empty(), "still nothing committed");
+    // (7) typing continues in the editor; settle commits the undo point
+    type_text(&mut h1, "!");
+    h1.step();
+    assert_eq!(buf(&h1), "60XYZ!", "the editor is still editable after the menu action");
+    settle(&mut h1);
+    // (8) whole text selected: Select All greyed out, Cut/Copy/Paste/Delete enabled (Qt rule)
+    rclick(&mut h1, cp);
+    lclick(&mut h1, item(SEARCH_MENU_SELECT_ALL).center());
+    assert_eq!(h1.state().cell_edit_ctx.last_cursor, Some((0, 6)), "whole buffer selected");
+    rclick(&mut h1, cp);
+    assert_eq!(enabled_now(&h1, field_id, "60XYZ!"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE], "whole text selected: Select All disabled, Cut/Copy/Delete enabled");
+    let (mr3, items3) = h1.state().cell_edit_ctx.last_menu.clone().expect("menu geometry 3");
+    let all3 = items3.iter().find(|(i, _)| *i == SEARCH_MENU_SELECT_ALL).map(|(_, r)| *r).unwrap();
+    let cut3 = items3.iter().find(|(i, _)| *i == SEARCH_MENU_CUT).map(|(_, r)| *r).unwrap();
+    let img3 = h1.render().expect("wgpu render cell editor menu whole selection");
+    assert!(count(&img3, mr3, sep) == 264, "separators drawn in the whole-selection state");
+    assert!(count(&img3, all3, ink_dis) > 20 && count(&img3, all3, ink) == 0, "Select All greyed out while the whole buffer is selected");
+    assert!(count(&img3, cut3, ink) > 20, "Cut enabled now");
+    img3.save(out_dir().join("cell_editor_ctx_menu_whole_selection.png")).expect("save png");
+    // (9) Copy: the selected buffer text goes to the clipboard, selection kept, editor open, silent
+    h1.event(egui::Event::PointerMoved(item(SEARCH_MENU_COPY).center())); h1.step(); h1.step();
+    h1.event(egui::Event::PointerButton { pos: item(SEARCH_MENU_COPY).center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
+    let cmds_copy = copied(&h1);
+    assert!(h1.state().cell_edit_ctx.menu.is_none(), "Copy closes the menu");
+    h1.event(egui::Event::PointerButton { pos: item(SEARCH_MENU_COPY).center(), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    assert_eq!(cmds_copy, vec!["60XYZ!".to_string()], "menu Copy emits CopyText with the selected editor buffer");
+    assert_eq!(buf(&h1), "60XYZ!", "Copy does not change the buffer");
+    assert_eq!(h1.state().cell_edit_ctx.last_cursor, Some((0, 6)), "Copy keeps the selection");
+    assert!(h1.state().cell_edit.is_some() && h1.state().toast.is_none(), "editor still open, no toast");
+    // (10) Cut empties the buffer (still editing, not committed)
+    rclick(&mut h1, cp);
+    h1.event(egui::Event::PointerMoved(item(SEARCH_MENU_CUT).center())); h1.step(); h1.step();
+    h1.event(egui::Event::PointerButton { pos: item(SEARCH_MENU_CUT).center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
+    let cmds_cut = copied(&h1);
+    h1.event(egui::Event::PointerButton { pos: item(SEARCH_MENU_CUT).center(), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    assert_eq!(cmds_cut, vec!["60XYZ!".to_string()], "Cut copies the selected buffer");
+    assert!(h1.state().cell_edit_ctx.menu.is_none());
+    assert_eq!(buf(&h1), "", "Cut emptied the inline editor buffer");
+    assert_eq!(h1.state().cell_edit_ctx.last_cursor, Some((0, 0)));
+    assert!(h1.state().cell_edit.is_some(), "Cut does not close the editor");
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "focus returns to the editor after Cut");
+    // (11) Paste into the empty buffer; Undo removes the paste, Redo brings it back
+    rclick(&mut h1, cp);
+    assert_eq!(enabled_now(&h1, field_id, ""), vec![SEARCH_MENU_UNDO, SEARCH_MENU_PASTE], "empty buffer: Undo + Paste");
+    lclick(&mut h1, item(SEARCH_MENU_PASTE).center());
+    assert_eq!(buf(&h1), "XYZ", "Paste into the emptied buffer");
+    assert_eq!(h1.state().cell_edit_ctx.last_cursor, Some((3, 3)));
+    assert!(h1.state().cell_edit.is_some());
+    rclick(&mut h1, cp);
+    lclick(&mut h1, item(SEARCH_MENU_UNDO).center());
+    assert_eq!(buf(&h1), "", "Undo reverts the paste in the inline buffer");
+    assert!(h1.state().cell_edit.is_some(), "Undo does not close the editor");
+    rclick(&mut h1, cp);
+    assert!(enabled_now(&h1, field_id, "").contains(&SEARCH_MENU_REDO), "Redo enabled after Undo");
+    lclick(&mut h1, item(SEARCH_MENU_REDO).center());
+    assert_eq!(buf(&h1), "XYZ", "Redo re-applies the paste");
+    assert_eq!(h1.state().cell_edit_ctx.last_cursor, Some((3, 3)));
+    // (12) Esc with the popup open closes only the popup; the NEXT Esc cancels the edit without committing
+    rclick(&mut h1, cp);
+    assert!(h1.state().cell_edit_ctx.menu.is_some());
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().cell_edit_ctx.menu.is_none(), "first Esc closes the popup");
+    assert!(h1.state().cell_edit.is_some(), "first Esc does not cancel the edit");
+    assert_eq!(buf(&h1), "XYZ");
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().cell_edit.is_none(), "second Esc cancels the inline edit");
+    assert!(h1.state().state.pending_edits.is_empty(), "a cancelled edit commits nothing");
+    assert!(h1.state().cell_edit_ctx.last_field.is_none(), "the editor's edit context state is reset when it closes");
+    assert!(h1.state().state.logs.iter().skip(logs_before).all(|l| !l.text.starts_with("编辑 ")), "no edit log line from the cancelled edit");
+    // (13) reopen the editor: the original value is back; the menu edits it to 55; then with the popup open a click
+    // on another table row closes the popup and is swallowed (no row selection), the editor keeps its text and
+    // Enter commits it to pending_edits + log
+    h1.state_mut().begin_cell_edit(0, "E");
+    h1.step(); h1.step(); h1.step();
+    assert_eq!(buf(&h1), first_text, "reopened editor starts from the uncommitted original value");
+    let (field_id2, rect2) = h1.state().cell_edit_ctx.last_field.expect("reopened editor field recorded");
+    let cp2 = rect2.center();
+    rclick(&mut h1, cp2);
+    // a reopened editor is a fresh QLineEdit in Qt: its undo history is gone, the clipboard mirror still holds text → Paste + Select All
+    assert_eq!(enabled_now(&h1, field_id2, &first_text), vec![SEARCH_MENU_PASTE, SEARCH_MENU_SELECT_ALL], "fresh editor: no Undo (history cleared on reopen), Paste (clipboard text), Select All");
+    let all2 = h1.state().cell_edit_ctx.last_menu.clone().unwrap().1.iter().find(|(i, _)| *i == SEARCH_MENU_SELECT_ALL).map(|(_, r)| *r).unwrap();
+    lclick(&mut h1, all2.center());
+    assert!(h1.state().cell_edit_ctx.menu.is_none());
+    assert_eq!(h1.state().cell_edit_ctx.last_cursor, Some((0, first_text.chars().count())));
+    type_text(&mut h1, "55");
+    h1.step();
+    assert_eq!(buf(&h1), "55", "Select All + typing replaced the reopened buffer");
+    settle(&mut h1);
+    rclick(&mut h1, cp2);
+    assert!(h1.state().cell_edit_ctx.menu.is_some(), "menu open before the row click");
+    assert_eq!(h1.state().state.selected_condition, Some(0));
+    let row2 = egui::pos2(rect2.center().x, rect2.center().y + 2.0 * row_h);
+    lclick(&mut h1, row2);
+    assert!(h1.state().cell_edit_ctx.menu.is_none(), "clicking another row closes the popup");
+    assert_eq!(h1.state().state.selected_condition, Some(0), "the closing click was swallowed: the table did not select row 2");
+    assert!(h1.state().cell_edit.is_some(), "the editor stayed open after the swallowed click");
+    assert_eq!(buf(&h1), "55", "the buffer is unchanged by the swallowed click");
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id2)), "focus is back in the editor after the popup closed");
+    h1.step(); h1.step();
+    key(&mut h1, egui::Key::Enter);
+    assert!(h1.state().cell_edit.is_none(), "Enter commits the inline edit");
+    assert!(h1.state().state.pending_edits.values().any(|v| v.as_deref() == Some("55")), "the committed text is queued in pending_edits: {:?}", h1.state().state.pending_edits);
+    assert!(h1.state().state.logs.iter().skip(logs_before).any(|l| l.text.starts_with("编辑 ") && l.text.contains(" E 列")), "the commit logged the edit");
+    assert!(h1.state().cell_edit_ctx.last_field.is_none() && h1.state().cell_edit_ctx.menu.is_none(), "the edit context state is reset after commit");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -734,6 +734,8 @@ pub struct MainView {
     /// device search field: open popup, painted geometry, held cursor, saved press selection, click swallow.
     pub log_edit_ctx: EditCtxState,
     pub dev_edit_ctx: EditCtxState,
+    /// Standard edit context menu state of the inline table cell editor (QLineEdit#cellEditor).
+    pub cell_edit_ctx: EditCtxState,
     /// Mirror of "the clipboard holds text": updated when this app copies text, when a paste event arrives,
     /// and read from the system clipboard when an edit menu opens. Drives the Paste item's enabled state.
     pub clipboard_has_text: bool,
@@ -1120,7 +1122,7 @@ fn nameplate_detail(label: &str, gas: &str) -> String {
 
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -2684,6 +2686,7 @@ impl MainView {
 
     /// Start editing one source cell of the table row at `index` (column `letter`).
     pub fn begin_cell_edit(&mut self, index: usize, letter: &str) {
+        self.cell_edit_ctx.reset();
         let letter = letter.trim().to_uppercase();
         if letter.is_empty() { return; }
         let Some(cond) = self.state.workbook.as_ref().and_then(|w| w.conditions.get(index)) else { return };
@@ -2699,6 +2702,7 @@ impl MainView {
     /// the pending write-back, revalidate the devices mapped to the column, sync when linked, log.
     pub fn commit_cell_edit(&mut self) {
         if let Some(ed) = self.cell_edit.take() { self.commit_cell_text(ed); }
+        self.cell_edit_ctx.reset();
     }
 
     fn commit_cell_text(&mut self, ed: CellEditor) {
@@ -3065,6 +3069,9 @@ impl MainView {
 
     fn paint_workbook(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
         let p = ui.painter_at(rect);
+        // while the inline cell editor's edit menu is open (or the closing click of the popup is pending) the
+        // table's own controls ignore pointer hover, clicks and the wheel (the popup grabs press and release)
+        let table_blocked = self.cell_edit_ctx.blocked();
         self.last_header_rects.clear();
         self.last_header_labels.clear();
         self.last_pick_area = None;
@@ -3094,24 +3101,24 @@ impl MainView {
             let resp = ui.interact(br, ui.id().with(("wbic", i)), Sense::click());
             let linked = self.state.source_linked;
             if i == 1 && linked { widgets::rounded(&p, br, 4, Color32::from_rgb(0xEA, 0xF2, 0xFF), None); }
-            else if resp.hovered() { widgets::rounded(&p, br, 4, MUTED_BG, None); }
+            else if resp.hovered() && !table_blocked { widgets::rounded(&p, br, 4, MUTED_BG, None); }
             let icon_color = if i == 1 { if linked { Color32::from_rgb(0x17, 0x5C, 0xD3) } else { Color32::from_rgb(0x47, 0x54, 0x67) } } else { MUTED_TEXT };
             widgets::icon(&p, r, *ic, icon_color, 1.5);
             if i == 0 {
                 // Python column_btn (eye, tooltip 显示列) -> _reopen_import_preview
                 let resp = resp.on_hover_text("显示列");
-                if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-                if resp.clicked() { actions.push(Action::ShowColumns); }
+                if resp.hovered() && !table_blocked { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                if resp.clicked() && !table_blocked { actions.push(Action::ShowColumns); }
             } else if i == 1 {
                 // Python linkButton (link, tooltip 链接 Excel / 已链接 Excel, checkable) -> toggle_source_link
                 let resp = resp.on_hover_text(if linked { "已链接 Excel" } else { "链接 Excel" });
-                if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-                if resp.clicked() { actions.push(Action::ToggleSourceLink); }
+                if resp.hovered() && !table_blocked { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                if resp.clicked() && !table_blocked { actions.push(Action::ToggleSourceLink); }
             } else if i == 2 {
                 // Python locate_btn (target, tooltip 定位当前工况) -> _locate_current
                 let resp = resp.on_hover_text("定位当前工况");
-                if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-                if resp.clicked() { actions.push(Action::LocateCurrent); }
+                if resp.hovered() && !table_blocked { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                if resp.clicked() && !table_blocked { actions.push(Action::LocateCurrent); }
             }
         }
         // the progress label shares the trailing row (SectionHeader.trailing spacing 6): right edge 6 px left of the eye button
@@ -3237,8 +3244,8 @@ impl MainView {
             // via change_device_source; a column without a source letter only sets the status detail and the
             // pick mode stays active. The clicked section is resolved from the pointer position.
             let band_resp = ui.interact(header_band, ui.id().with("wb_header_pick"), Sense::click());
-            if band_resp.hovered() && hover_pick.is_some() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-            if band_resp.clicked() {
+            if band_resp.hovered() && hover_pick.is_some() && !table_blocked { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+            if band_resp.clicked() && !table_blocked {
                 if let Some(pos) = ui.ctx().pointer_interact_pos() {
                     let mut outcome: Option<(String, String)> = None;
                     for (i, (label, letter)) in cols.iter().enumerate() {
@@ -3261,13 +3268,13 @@ impl MainView {
         // body interaction
         let rows_rect = Rect::from_min_max(pos2(body.left(), rows_top), pos2(body.right(), rows_bottom));
         let scroll_area_resp = ui.interact(rows_rect, ui.id().with("wb_rows"), Sense::click_and_drag());
-        if scroll_area_resp.hovered() {
+        if scroll_area_resp.hovered() && !table_blocked {
             let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
             let dx = ui.ctx().input(|i| i.smooth_scroll_delta.x);
             if dy != 0.0 { self.scroll_table_y = (self.scroll_table_y - dy).clamp(0.0, (conditions.len() as f32 * row_h - 10.0 * row_h).max(0.0)); }
             if dx != 0.0 { self.scroll_table_x = (self.scroll_table_x - dx).clamp(0.0, (table_w - (rows_rect.width() - gutter - 8.0)).max(0.0)); }
         }
-        if scroll_area_resp.clicked() {
+        if scroll_area_resp.clicked() && !table_blocked {
             if let Some(pos) = ui.ctx().pointer_interact_pos() {
                 if pos.y >= rows_top && pos.y <= rows_bottom {
                     let row = ((pos.y - rows_top + self.scroll_table_y) / row_h) as usize;
@@ -3396,7 +3403,7 @@ impl MainView {
         }
         // double-click on a source cell opens the inline editor (QTableWidget DoubleClicked; only
         // source columns — the Sheet column and spacer have no letter).
-        if scroll_area_resp.double_clicked() && self.cell_edit.is_none() && self.formula_prompt.is_none() {
+        if scroll_area_resp.double_clicked() && !table_blocked && self.cell_edit.is_none() && self.formula_prompt.is_none() {
             if let Some(pos) = ui.ctx().pointer_interact_pos() {
                 if pos.y >= rows_top && pos.y <= rows_bottom && pos.x >= rows_rect.left() + gutter && pos.x <= rows_rect.right() - 4.0 {
                     let row_idx = ((pos.y - rows_top + self.scroll_table_y) / row_h) as usize;
@@ -3413,6 +3420,8 @@ impl MainView {
             }
         }
         // inline editor overlay: Enter / focus-out commits, Esc cancels
+        // inline editor overlay: Enter / focus-out commits, Esc cancels — while its edit context menu is open the
+        // popup holds the keyboard and the pointer: no commit, the editor stays open (see part 91)
         if let Some(mut ed) = self.cell_edit.take() {
             let y = rows_top + ed.index as f32 * row_h - self.scroll_table_y;
             let col_hit = cols.iter().enumerate().find(|(_, (_l, letter))| letter.eq_ignore_ascii_case(&ed.letter)).map(|(i, _)| i);
@@ -3426,19 +3435,42 @@ impl MainView {
                     ep.rect_filled(cell_rect, CornerRadius::same(4), SURFACE);
                     ep.rect_stroke(cell_rect, CornerRadius::same(4), Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
                     let inner = cell_rect.shrink2(vec2(4.0, 2.0));
-                    let resp = ui.put(inner, egui::TextEdit::singleline(&mut ed.buffer).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).font(theme::regular(12.5)).text_color(INK).margin(egui::Margin::same(0)));
+                    // QLineEdit#cellEditor (table_delegate.DeviceCellDelegate.createEditor) keeps QLineEdit's default
+                    // context menu: the standard edit menu through the shared EditCtxState helpers (fourth user).
+                    let field_id = ui.id().with("cell_editor_input");
+                    // a newly opened editor is a fresh QLineEdit in Qt: drop the previous session's TextEdit state
+                    // (undo history, selection, caret) so reopening starts clean
+                    if ed.just_opened { ui.ctx().data_mut(|d| d.remove::<egui::widgets::text_edit::TextEditState>(field_id)); }
+                    clipboard_mirror_scan(ui, &mut self.clipboard_has_text);
+                    let was_blocked = self.cell_edit_ctx.blocked();
+                    let others = self.log_edit_ctx.blocked() || self.dev_edit_ctx.blocked() || self.dialog_state.help_edit_ctx.blocked();
+                    let fr = edit_ctx_before_text(ui, &mut self.cell_edit_ctx, field_id, cell_rect, &mut ed.buffer, &mut self.clipboard_has_text, self.clipboard_override.as_deref(), others);
+                    let resp = ui.put(inner, egui::TextEdit::singleline(&mut ed.buffer).id(field_id).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).font(theme::regular(12.5)).text_color(INK).margin(egui::Margin::same(0)));
                     if ed.just_opened { resp.request_focus(); ed.just_opened = false; }
+                    edit_ctx_after_text_input(ui, &mut self.cell_edit_ctx, field_id, cell_rect, &ed.buffer, fr.pending_cursor, fr.refocus);
                     let (esc, enter) = ui.ctx().input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter)));
-                    if esc { finished = Some((false, ed)); }
+                    // the popup grabs the keyboard and the focus: Enter/Esc/lost-focus must not commit while it is open
+                    let popup_holds = was_blocked || self.cell_edit_ctx.menu.is_some();
+                    if popup_holds {
+                        edit_ctx_paint(ui, &mut self.cell_edit_ctx, field_id, &ed.buffer, self.clipboard_has_text);
+                        self.cell_edit = Some(ed);
+                    } else if esc { finished = Some((false, ed)); }
                     else if enter && resp.has_focus() { finished = Some((true, ed)); }
                     else if resp.lost_focus() { finished = Some((true, ed)); }
-                    else { self.cell_edit = Some(ed); }
+                    else {
+                        edit_ctx_paint(ui, &mut self.cell_edit_ctx, field_id, &ed.buffer, self.clipboard_has_text);
+                        self.cell_edit = Some(ed);
+                    }
                 } else { self.cell_edit = Some(ed); }
             } else { self.cell_edit = Some(ed); }
             if let Some((commit, ed)) = finished {
+                self.cell_edit_ctx.reset();
                 if commit { self.commit_cell_text(ed); }
             }
-        }
+            // the swallowed press is over once the primary button is up and its release frame has passed
+            let (pd, pr) = ui.ctx().input(|i| (i.pointer.primary_down(), i.pointer.any_released()));
+            if self.cell_edit_ctx.swallow_click && !pd && !pr { self.cell_edit_ctx.swallow_click = false; }
+        } else { self.cell_edit_ctx.reset(); }
         // horizontal scrollbar
         let track = Rect::from_min_max(pos2(rows_rect.left() + gutter, rows_rect.bottom() + 2.0), pos2(rows_rect.right() - 4.0, rows_rect.bottom() + 6.0));
         let content_w = rows_rect.width() - gutter;
@@ -3463,7 +3495,7 @@ impl MainView {
         if rail_visible && !groups.is_empty() {
             let rail = Rect::from_min_max(pos2(rows_rect.left(), rows_top), pos2(rows_rect.left() + 12.0, rows_bottom));
             let resp = ui.interact(rail.expand(3.0), ui.id().with("sheet_rail"), Sense::click());
-            let hit = if resp.hovered() || resp.clicked() {
+            let hit = if (resp.hovered() || resp.clicked()) && !table_blocked {
                 ui.ctx().pointer_interact_pos().and_then(|pos| rail_hit_index(pos.y - rail.top(), rail.height(), groups.len()))
             } else { None };
             let centers = rail_bar_centers(rail.height(), groups.len());
@@ -3491,7 +3523,7 @@ impl MainView {
                     widgets::text(&p, tip.center(), Align2::CENTER_CENTER, label, font, Color32::WHITE);
                 }
             }
-            if resp.clicked() {
+            if resp.clicked() && !table_blocked {
                 if let Some(order) = hit {
                     let first = groups[order].1;
                     self.state.selected_condition = Some(first);
@@ -3531,7 +3563,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // While the search field's context menu is open it grabs the pointer and keyboard like a QMenu popup: the
         // frame in which a click closes it must not also activate whatever widget sits underneath (header icons,
         // filter chips, 最新 pill, log rows). Captured before the search block may close or open the menu.
-        let search_popup_open = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click || self.dialog_state.help_edit_ctx.menu.is_some() || self.dialog_state.help_edit_ctx.swallow_click;
+        let search_popup_open = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click || self.dialog_state.help_edit_ctx.menu.is_some() || self.dialog_state.help_edit_ctx.swallow_click || self.cell_edit_ctx.menu.is_some() || self.cell_edit_ctx.swallow_click;
         let search_click_blocked = search_popup_open;
         let p = ui.painter_at(rect);
         self.last_log_chip_rects.clear();
@@ -4272,7 +4304,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let grid = self.state.view_mode == ViewMode::Grid;
         // QMenu grabs the mouse while an edit context menu (log or device search) is open: every pointer
         // handler of the device panel ignores presses/clicks/hover until the popup has closed and its click is done.
-        let panel_blocked = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click || self.dialog_state.help_edit_ctx.menu.is_some() || self.dialog_state.help_edit_ctx.swallow_click;
+        let panel_blocked = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click || self.dialog_state.help_edit_ctx.menu.is_some() || self.dialog_state.help_edit_ctx.swallow_click || self.cell_edit_ctx.menu.is_some() || self.cell_edit_ctx.swallow_click;
         // set_manual_enabled(False) ends an open setpoint edit (read-only toggled, disconnected, device offline)
         if let Some((id, _)) = self.manual_edit.clone() {
             let online = self.state.snapshots.iter().find(|s| s.device_id == id).map(|s| s.online).unwrap_or(false);

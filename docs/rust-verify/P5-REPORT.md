@@ -3183,3 +3183,63 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. **清空 ×**：点击后 `request_focus` 让焦点留在字段（同设备搜索框）；清空不主动清空 egui `TextEdit` 的撤销历史（Qt `QLineEdit::clear()` 是否清撤销栈未探针），未在测试固定。
 6. **其它输入控件仍未接入**：设置对话框/设备设置对话框里的 `text_input` 文本框、表格内联编辑器 `cellEditor`、设备卡片手动设定点 `setpointInput`、工作表导入对话框的路径/文件名框等仍没有右键菜单；共享助手可直接复用。
 7. 仅离屏 wgpu + kittest；真实桌面（高分屏、多显示器边界、真实右键/剪贴板事件、输入法）与仪表未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+
+---
+
+## P5c（第九十一段）：表格内联单元格编辑器（`QLineEdit#cellEditor`）右键菜单（第四个输入控件接入共享 `EditCtxState`）+ 编辑器打开时重开清空 egui `TextEdit` 状态（撤销栈/选区/光标，等同新建 `QLineEdit`）
+
+### 背景与基准
+
+- `table_delegate.py` `DeviceCellDelegate.createEditor`：`super().createEditor` 返回 `QLineEdit` → `setObjectName("cellEditor")`、`setFrame(False)`、样式 `QLineEdit#cellEditor { font-size:12px; font-weight:600; font-family:mono; color:#182235; background:#FFFFFF; border:1px solid #316CF4; border-radius:4px; padding:0 5px; selection-background-color:#2F6FED; selection-color:#FFFFFF; }`（`:focus` 同款）、palette Highlight `#2F6FED` / HighlightedText `#FFFFFF`、`setTextMargins(4,0,4,0)`、`setFixedHeight(max(22, option.rect.height()-3))`、`editingFinished → _commit_and_close`（`commitData` + `closeEditor(SubmitModelCache)`，`_commit_done` 防重复）、`updateEditorGeometry`（高 `min(max(22, rect.height()-3), 26)`、宽 `min(max(96, hint), max(96, rect.width()-4))`、右对齐列贴右、`x=right-width-2` 或 `left+2`、`y=top+1`）、`destroyEditor` 断开信号、`QTimer.singleShot(0, editor.selectAll)`。**没有覆写 `contextMenuEvent`、没有改 `contextMenuPolicy`** → 沿用 `QLineEdit` 默认的 `DefaultContextMenu` → `createStandardContextMenu()`：与日志/设备/帮助搜索框同一套 9 个动作的 `QMenu`（`160×226`、`&Undo\tCtrl+Z` / `&Redo\tCtrl+Y` / 分隔线 / `Cu&t\tCtrl+X` / `&Copy\tCtrl+C` / `&Paste\tCtrl+V` / `Delete` / 分隔线 / `Select All\tCtrl+A`，启用规则含第九十段修正的「全文选中时 `Select All` 置灰」；整套菜单/规则/绘制已在第八十八–九十段用实际 `QLineEdit` 探针确认）。**说明**：本段没有单独跑「`QTableView.editItem` 打开委托编辑器再右键」的离屏探针（脚本化较重），委托编辑器的菜单结论来自类本身——`createEditor` 返回的就是普通 `QLineEdit`，未改菜单策略/事件；如日后实机发现委托编辑器另有行为，以实机为准。
+- Rust 改动前：`paint_workbook` 末尾的内联编辑器块用 `ui.put(inner, egui::TextEdit::singleline(&mut ed.buffer).frame(...).font(12.5).text_color(INK).margin(same(0)))`（无显式 id）：键入改 `ed.buffer`，`Enter`（有焦点）或 `resp.lost_focus()` 提交，`Esc` 取消，没有右键菜单；右键点单元格编辑器无反应。
+
+### 改动（rust/crates/alicat-app/src/ui/main_view.rs）
+
+- `MainView` 新字段 `pub cell_edit_ctx: EditCtxState`（`EditCtxState::default()`）。`begin_cell_edit` 开头 `self.cell_edit_ctx.reset()`（新开编辑器）；`commit_cell_edit` 提交后 `reset()`。
+- `paint_logs` 的 `search_popup_open`、`paint_devices` 的 `panel_blocked` 追加 `self.cell_edit_ctx.menu.is_some() || self.cell_edit_ctx.swallow_click`：单元格编辑器的编辑菜单开着（或关闭它的点击仍在吞掉期）时，日志面板与设备面板的指针处理同样封锁。
+- `paint_workbook` 开头（`let p = ui.painter_at(rect);` 之后）`let table_blocked = self.cell_edit_ctx.blocked();`，表格自身控件加 `!table_blocked`：
+  - 标题栏三个图标按钮（`wbic`）：悬停底色 `resp.hovered() && !table_blocked`、手型光标 ×3、点击 ×3（`ShowColumns` / `ToggleSourceLink` / `LocateCurrent`）；
+  - 列头选择带 `band_resp`：悬停手型、`clicked()`；
+  - 行区 `scroll_area_resp`（`Sense::click_and_drag`）：悬停滚轮 `hovered() && !table_blocked`、`clicked()`（`SelectCondition`）、`double_clicked() && !table_blocked && self.cell_edit.is_none() && self.formula_prompt.is_none()`（双击开新编辑器）；
+  - 工作表导轨 `sheet_rail`：悬停/点击高亮与点击跳转。
+  （弹层开着时全窗 `Foreground` Area 已接管 `Response` 命中；但关闭弹层的那次主键按下发生在弹层仍存在的帧、松开发生在 Area 已不在的下一帧——`Release` 帧靠仍为真的 `swallow_click`（`table_blocked`）挡住表格控件，未加门控时点另一行会在松手帧触发 `SelectCondition`，新测第 (13) 步验证了加门控后的结果。）
+- 内联编辑器块重写（`if let Some(mut ed) = self.cell_edit.take() { … }`）：
+  - `field_id = ui.id().with("cell_editor_input")`（显式 id，供 `TextEditState` 与菜单助手定位）；
+  - **新建即清空旧状态**：若 `ed.just_opened` 则 `ui.ctx().data_mut(|d| d.remove::<egui::widgets::text_edit::TextEditState>(field_id))` —— Qt 每次 `createEditor` 都是一个新的 `QLineEdit`（撤销栈、选区、光标全新）；egui 的 `TextEditState` 按 id 常驻，重开编辑器会继承上次的 `Undoer` 历史与选区（新测最初在重开后的右键菜单里看到 `Undo` 仍可用而抓到），清掉后重开等价新控件；
+  - `clipboard_mirror_scan(ui, &mut self.clipboard_has_text)`；`was_blocked = self.cell_edit_ctx.blocked()`；`others = self.log_edit_ctx.blocked() || self.dev_edit_ctx.blocked() || self.dialog_state.help_edit_ctx.blocked()`；
+  - `let fr = edit_ctx_before_text(ui, &mut self.cell_edit_ctx, field_id, cell_rect, &mut ed.buffer, &mut self.clipboard_has_text, self.clipboard_override.as_deref(), others)`：命中矩形为 `cell_rect`（带 `ACCENT` 描边的整个单元格编辑器外框，含 `inner` 的 4/2 px 内缩边距；等价 `QLineEdit` 整个控件）；菜单开着时按 `cell_rect` 放 `QMenu`；
+  - `TextEdit::singleline(&mut ed.buffer).id(field_id)`，样式（`frame` 透明、`theme::regular(12.5)`、`INK`、`margin same(0)`）与画法（`SURFACE` 填充 + `ACCENT` 1 px 描边、`inner = cell_rect.shrink2(vec2(4.0, 2.0))`）不变；
+  - `if ed.just_opened { resp.request_focus(); ed.just_opened = false; }`（原样）；`edit_ctx_after_text_input(ui, &mut self.cell_edit_ctx, field_id, cell_rect, &ed.buffer, fr.pending_cursor, fr.refocus)`；
+  - 键盘/焦点判定：`let (esc, enter) = …`；`let popup_holds = was_blocked || self.cell_edit_ctx.menu.is_some();`。`popup_holds` 为真（菜单开着——包括本帧刚被次键点开——或关闭菜单的点击仍在吞掉期）：**不提交、不取消**，调用 `edit_ctx_paint` 并 `self.cell_edit = Some(ed)` 保持编辑（`Esc` 在 `edit_ctx_before_text` 里已被消费为关菜单，本帧不会到达「取消」分支；`Enter` 被消费为激活菜单项；`resp.lost_focus()` 因弹层已夺焦而被忽略）。`popup_holds` 为假时按原规则：`esc` 取消、`enter && resp.has_focus()` 提交、`resp.lost_focus()` 提交、否则保持编辑并 `edit_ctx_paint`；
+  - `if let Some((commit, ed)) = finished { self.cell_edit_ctx.reset(); if commit { self.commit_cell_text(ed); } }`；随后 `let (pd, pr) = input(|i| (i.pointer.primary_down(), i.pointer.any_released())); if self.cell_edit_ctx.swallow_click && !pd && !pr { self.cell_edit_ctx.swallow_click = false; }`；没有打开的编辑器时 `self.cell_edit_ctx.reset()`。
+
+### 验证
+
+- 新测 `snapshot_tests::cell_editor_context_menu_edits_buffer_without_committing_like_python_lineedit`（离屏 wgpu 1400×860；`UiState::demo_from_config(demo_config(), …, false, false)` + `set_session_base(临时目录)` + `load_workbook(dist/data/实验工况表.xlsx)`；`begin_cell_edit(0, "E")`（E = `CH4 (mol%)` 列；最初用 H 列发现它在 1400 px 窗口的左侧面板里被水平裁掉、编辑器不渲染——H 是可见列但在可视区外，属既有表格横向裁剪行为，改测可见的 E 列）；`clipboard_override = Some("")` → `Some("XYZ")`；step dt 1/60）：
+  - (1) `cell_edit_ctx.last_field` 已记录（`cell_rect` 宽 > 12、高 > 18、中心在窗口内）；`buffer` 等于源值（非空）；字段持有键盘焦点；
+  - (2) 未改动、剪贴板空、无撤销历史：次键点 `cell_rect` 中心 → 菜单开、`active=None`、字段失焦、编辑器仍开着；`search_menu_enabled == [Select All]`；菜单矩形 == `search_ctx_menu_rect(cp, win)`；渲染：白底、左/底 1 px `#D0D5DD`、`count(#EAECF0)==264` 且位于 `y+66`/`y+187`；Undo/Redo/Cut/Copy/Paste/Delete 均灰字且无深字无胶囊；Select All 深字 → 存 `cell_editor_ctx_menu_select_all_only.png`；
+  - (3) 点 Select All → 菜单关、`last_cursor == Some((0, len))`、焦点回编辑器、编辑器仍开；键入 `"60"` → `buffer == "60"`；`pending_edits` 仍空、日志无新增（编辑缓冲区不提交）；步进 80 帧；
+  - (4) 有撤销历史：右键 → `[Undo, Select All]`；渲染 Undo 与 Select All 深字、分隔线 264 → 存 `cell_editor_ctx_menu_undo_select_all.png`；
+  - (5) `Esc` → 只关菜单、编辑器仍开、焦点回编辑器、`buffer == "60"`；
+  - (6) `clipboard_override = Some("XYZ")` → 右键 → `[Undo, Paste, Select All]`；悬停 Paste → 胶囊 `#EFF4FF` > 3000 px + 蓝字 `#1D4ED8` > 20 px → 存 `cell_editor_ctx_menu_hover_paste.png`；点 Paste → 在光标处插入 → `buffer == "60XYZ"`、光标 `(5,5)`、编辑器仍开、焦点回编辑器、`pending_edits` 仍空；
+  - (7) 键入 `"!"` → `"60XYZ!"`（菜单动作后仍可键入）；步进 80 帧；
+  - (8) 菜单 Select All → `(0,6)`；再右键 → `[Undo, Cut, Copy, Paste, Delete]`（全文选中 `Select All` 置灰）；渲染 Select All 灰字且无深字、Cut 深字、分隔线 264 → 存 `cell_editor_ctx_menu_whole_selection.png`；
+  - (9) 悬停 Copy 并按下 → 按下帧 `OutputCommand::CopyText == ["60XYZ!"]`、菜单关、`buffer` 不变、选区 `(0,6)` 保留、编辑器仍开、无 toast；
+  - (10) 悬停 Cut 并按下 → 按下帧 `CopyText == ["60XYZ!"]`、`buffer == ""`、光标 `(0,0)`、编辑器仍开、焦点回编辑器；
+  - (11) 空缓冲区 + 剪贴板镜像有文本：右键 → `[Undo, Paste]`；点 Paste → `"XYZ"`、光标 `(3,3)`、编辑器仍开；右键 Undo → `""`（编辑器仍开）；右键 Redo 可用 → 点 Redo → `"XYZ"`、光标 `(3,3)`；
+  - (12) 菜单开着按 `Esc` → 只关菜单、编辑器仍开、`buffer == "XYZ"`；再按 `Esc` → 取消编辑：`cell_edit == None`、`pending_edits` 空、`cell_edit_ctx.last_field == None`（状态已重置）、无「编辑 …」日志；
+  - (13) `begin_cell_edit(0, "E")` 重开：`buffer` 回到原始源值（上次取消未提交）；`last_field` 重新记录；右键 → `[Paste, Select All]`（**没有 Undo**：重开清空了 `TextEditState` 的撤销历史；剪贴板镜像仍有文本故 Paste 可用）→ 点 Select All → 键入 `"55"` → `buffer == "55"`；步进 80 帧；再右键（菜单开）→ 主键点第 3 行（下移两行）单元格中心 → 菜单关、`selected_condition` 仍 `Some(0)`（关闭弹层的点击被吞，表格没有选到第 3 行）、编辑器仍开、`buffer == "55"`、焦点回编辑器；再步进后按 `Enter` → 提交：`cell_edit == None`、`pending_edits` 含 `"55"`、日志出现「编辑 … E 列」行、`cell_edit_ctx.last_field == None` 且菜单为 None。
+- 运行：`cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 cell_editor_context_menu` → rc=0、**1 passed**（12.04 s）；`cargo test --workspace --offline` → rc=0、**317 passed**（app bin 119 = 118 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；`CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0`；app bin 541.45 s）。
+- 目视（166×232 裁剪 = 160×226 菜单 + 3 px 边，以 132 px `#EAECF0` 分隔线定位到菜单左上 `(528, 204)`）：`cell_editor_ctx_menu_select_all_only.png`——只有 `Select All`（All 的 A 下划线）与 `Ctrl+A` 深色，其余六项与两枚快捷键浅灰；`cell_editor_ctx_menu_undo_select_all.png`——Undo（U 下划线）/ Select All 深色；`cell_editor_ctx_menu_hover_paste.png`——Paste 整条浅蓝胶囊 + 蓝字（P 下划线），Undo / Select All 深色；`cell_editor_ctx_menu_whole_selection.png`——Undo / Cut / Copy / Paste / Delete 深色、Select All 浅灰；菜单四周可见表格行文字/网格底图；画法与日志/设备/帮助搜索菜单一致。
+- **docs 快照同步**：`docs/rust-verify/ui/` 中 117 张旧快照替换为本轮全量测试输出；新增 `cell_editor_ctx_menu_select_all_only.png`、`cell_editor_ctx_menu_undo_select_all.png`、`cell_editor_ctx_menu_hover_paste.png`、`cell_editor_ctx_menu_whole_selection.png` 4 张。
+
+### 已知差异与限制（P5c 第九十一段）
+
+1. **通用限制沿用第八十八–九十段**：窗内 `Foreground` Area 叠层非系统弹窗、无阴影、只在窗口矩形内翻转/夹紧 4 px 边距；剪贴板只在弹层打开时读一次 + 本应用镜像，读不到保持上一状态；Undo/Redo 由 egui `TextEdit` 的 `Undoer` 承担（约 1 s 稳定期合并）；键盘仅 `Esc` / `↑/↓` / `Enter`，无 Alt 助记符、←/→、Home/End、Tab；自动化测试全用 `clipboard_override`，未触碰系统剪贴板。
+2. **委托编辑器未单独离屏探针**：Qt 侧「在 `QTableView` 上实际打开委托编辑器后右键」未脚本化验证；结论基于 `table_delegate.py` `createEditor` 返回普通 `QLineEdit` 且未覆写菜单事件/策略，以及第八十八–九十段对实际 `QLineEdit` 的探针。另：Qt 的 `QLineEdit` 在弹出菜单夺焦时是否立即发出 `editingFinished` 从而使委托编辑器提交并关闭，未探针确认；Rust 采用与其它三个字段一致的做法——弹层开着期间编辑器保持打开（不因失焦提交）、关闭后焦点回到编辑器。若实机 Qt 行为不同，以实机为准。
+3. **命中区**为 `cell_rect`（整个带 `ACCENT` 描边的编辑器外框；内缩的 `TextEdit` 仍在其中）；右键不会命中表格其它区域。编辑器几何（`inner = cell_rect.shrink2(4,2)`、`ACCENT` 边、`theme::regular(12.5)` 等）沿用 Rust 既有自绘外观，未按 Qt 委托的 `updateEditorGeometry`（宽 `min(max(96,hint),…)`、高 ≤ 26、`padding 0 5px`、`textMargins 4`、等宽 12 px semibold）重排；该项是既有的外观差异，不属本段改动范围。
+4. **重开即新控件**：`just_opened` 帧清空 `TextEditState`（撤销栈、选区、光标），对齐 Qt 每次 `createEditor` 新建 `QLineEdit`；但 Qt 的 `QTimer.singleShot(0, editor.selectAll)`（打开即全选）Rust 仍未移植——打开后光标位置由 egui 默认决定（新测用菜单 `Select All` 精确选择，未依赖默认光标位置），属既有差异。
+5. **弹层外点击被吞**：弹层开着时点在别的单元格/行/工具栏/面板上，只关闭弹层并把焦点还给编辑器，不触发下层控件（第 (13) 步验证点第 3 行不会切换选中行）；之后需再点一次别处才会失焦提交，或按 `Enter` 提交、`Esc` 取消。Qt 侧对应行为未单独探针。
+6. **空/纯空白文本**：菜单 `Cut`/`Delete` 清空缓冲区后仍需 `Enter`/失焦才提交（与手键清空一致，`commit_cell_text` 会把空白转为 `None` 并记日志）；菜单动作本身不提交。
+7. **其它输入控件仍未接入**：设置/设备设置对话框的 `text_input` 字段、设备卡片手动设定点 `setpointInput`（列表/网格两处）、导入对话框路径/文件名框、诊断面板纯文本区等仍没有右键菜单；共享助手已就位可直接复用。
+8. 仅离屏 wgpu + kittest（1400×860）；真实桌面（高分屏、多显示器边界、真实右键/剪贴板事件、输入法）与仪表未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
