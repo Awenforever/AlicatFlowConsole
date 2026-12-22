@@ -281,6 +281,37 @@ pub struct LogEntry { pub time: String, pub level: String, pub text: String }
 /// LogPanel.max_entries in the Python reference: the panel keeps only the newest 1000 rows.
 pub const MAX_LOG_ENTRIES: usize = 1000;
 
+/// log_panel.CONDITION_PREFIXES: an INFO message whose raw text starts with one of these is shown as a
+/// 工况 (COND) row.
+pub const LOG_CONDITION_PREFIXES: [&str; 4] = ["应用成功：", "全部归零完成", "部分归零", "手动设定 "];
+
+/// log_panel.SUCCESS_TOKENS / LogEntry.success: stored on the Python entry (not painted by the Rust panel).
+pub const LOG_SUCCESS_TOKENS: [&str; 6] = ["成功", "已连接", "已加载", "已归零", "完成", "恢复正常"];
+
+/// log_panel.classify_level((level or "INFO").upper(), message): WARNING → WARN; INFO whose raw message
+/// (untrimmed) starts with a LOG_CONDITION_PREFIXES entry → COND; everything else keeps the upper-cased
+/// level (unknown levels stay as they are, like "FOO" → "FOO"). Rust's legacy spellings "CONDITION" /
+/// "工况" (COND) and the Chinese display words 告警 / 错误 / 调试 are normalised to the Python tokens
+/// INFO / COND / WARN / ERROR / DEBUG so that the stored level equals what Python's LogPanel keeps.
+pub fn classify_log_level(level: &str, message: &str) -> String {
+    let raw = if level.is_empty() { "INFO".to_string() } else { level.to_uppercase() };
+    let mapped = match raw.as_str() {
+        "WARNING" => "WARN".to_string(),
+        "CONDITION" | "COND" | "工况" => "COND".to_string(),
+        "告警" => "WARN".to_string(),
+        "错误" => "ERROR".to_string(),
+        "调试" => "DEBUG".to_string(),
+        other => other.to_string(),
+    };
+    if mapped == "INFO" && LOG_CONDITION_PREFIXES.iter().any(|p| message.starts_with(p)) { return "COND".to_string(); }
+    mapped
+}
+
+/// log_panel.append: success = level in (INFO, COND) and any SUCCESS_TOKENS in message (kept on the entry).
+pub fn log_entry_success(level: &str, message: &str) -> bool {
+    (level == "INFO" || level == "COND") && LOG_SUCCESS_TOKENS.iter().any(|t| message.contains(t))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LogFilter { All, Condition, Info, Warn, Error }
 
@@ -328,6 +359,10 @@ pub struct UiState {
     pub workbook_path: String,
     pub selected_condition: Option<usize>,
     pub logs: Vec<LogEntry>,
+    /// main_window._append_log dedup table: last accepted instant for each raw (level, message) pair.
+    log_recent: std::collections::HashMap<(String, String), Instant>,
+    /// Test hook: substitute clock for push_log's dedup window (None = std::time::Instant::now).
+    pub log_clock: Option<Instant>,
     pub log_filter: LogFilter,
     pub filter_device: String,
     pub filter_status: String,
@@ -445,6 +480,8 @@ impl UiState {
             session_dir: None,
             log_search: String::new(),
             log_search_open: false,
+            log_recent: std::collections::HashMap::new(),
+            log_clock: None,
             stats: None,
             cfg, config_label, demo, read_only, engine: None,
             pending_logs: Arc::new(Mutex::new(Vec::new())),
@@ -631,8 +668,26 @@ impl UiState {
     }
 
     pub fn push_log(&mut self, level: &str, text: String) {
+        // main_window._append_log: one line per event — a repeated identical (raw level, message) within
+        // 3.0 s is the same event and is dropped (the accepted timestamp is not refreshed, so a persistent
+        // repeat is accepted again once 3 s have passed since it was last recorded). The table is pruned
+        // to the last 30 s when it grows beyond 400 entries. The dedup uses the raw level, before
+        // LogPanel.append's classification, exactly like Python.
+        let now = self.log_clock.unwrap_or_else(Instant::now);
+        let key = (level.to_string(), text.clone());
+        if let Some(&seen) = self.log_recent.get(&key) {
+            if now.saturating_duration_since(seen) < std::time::Duration::from_millis(3000) { return; }
+        }
+        self.log_recent.insert(key, now);
+        if self.log_recent.len() > 400 {
+            let cutoff = now.checked_sub(std::time::Duration::from_secs(30));
+            self.log_recent.retain(|_, &mut v| Some(v) >= cutoff);
+        }
         self.ensure_logger();
-        self.logs.push(LogEntry { time: hhmmss(), level: level.to_string(), text: text.clone() });
+        // LogPanel.append → classify_level: the entry stores the classified Python level token (INFO / COND /
+        // WARN / ERROR / DEBUG); the session logger keeps receiving the raw level, as in Python (_append_log
+        // writes session.ui_log(level, …) before log_panel.append).
+        self.logs.push(LogEntry { time: hhmmss(), level: classify_log_level(level, &text), text: text.clone() });
         // Python LogPanel.append: len(self.entries) > self.max_entries (1000) drops the oldest rows.
         if self.logs.len() > MAX_LOG_ENTRIES { let drop = self.logs.len() - MAX_LOG_ENTRIES; self.logs.drain(0..drop); }
         if let Some(logger) = self.logger.as_mut() {

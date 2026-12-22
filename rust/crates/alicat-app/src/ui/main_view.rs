@@ -216,14 +216,17 @@ pub fn log_word_range(text: &str, ci: usize) -> (usize, usize) {
 }
 
 /// The level token Python's LogPanel stores in LogEntry.level (log_panel.classify_level output: INFO / COND /
-/// WARN / ERROR / DEBUG) for the raw levels Rust's UiState keeps ("CONDITION", "INFO", "WARN", ...).
-fn log_level_token(level: &str) -> &'static str {
+/// WARN / ERROR / DEBUG; unknown levels keep their upper-cased spelling). UiState::push_log already stores
+/// the classified token; this mapping also covers legacy spellings pushed straight into the list
+/// ("CONDITION", "WARNING", 告警 …) and leaves anything else untouched, like Python's toPlainText.
+fn log_level_token(level: &str) -> String {
     match level {
-        "CONDITION" | "COND" | "工况" => "COND",
-        "WARN" | "WARNING" | "告警" => "WARN",
-        "ERROR" | "错误" => "ERROR",
-        "DEBUG" | "调试" => "DEBUG",
-        _ => "INFO",
+        "CONDITION" | "COND" | "工况" => "COND".to_string(),
+        "WARN" | "WARNING" | "告警" => "WARN".to_string(),
+        "ERROR" | "错误" => "ERROR".to_string(),
+        "DEBUG" | "调试" => "DEBUG".to_string(),
+        "INFO" | "信息" => "INFO".to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -3338,13 +3341,18 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             let base_y = row_top + 13.5;
             widgets::text(&painters, pos2(body.left() + 8.0, base_y), Align2::LEFT_CENTER, &entry.time, theme::mono(10.8), Color32::from_rgb(0x66, 0x70, 0x85));
             // LEVEL_STYLE: INFO (#EFF4FF, #2563EB) · COND (#E8F7EF, #067647) · WARN (#FEF3E2, #B54708) ·
-            // ERROR (#FEECEC, #C0322F) · DEBUG (#F2F4F7, #667085); LEVEL_NAMES: 信息 / 工况 / 告警 / 错误 / 调试
-            let (badge_text, bg, fg) = match entry.level.as_str() {
+            // ERROR (#FEECEC, #C0322F) · DEBUG (#F2F4F7, #667085); LEVEL_NAMES: 信息 / 工况 / 告警 / 错误 / 调试;
+            // _fill_row: LEVEL_NAMES.get(entry.level, entry.level) — an unknown level shows its own text in the
+            // INFO colours (badge lookups fall back to LEVEL_STYLE["INFO"]).
+            let info_bg = Color32::from_rgb(0xEF, 0xF4, 0xFF);
+            let info_fg = Color32::from_rgb(0x25, 0x63, 0xEB);
+            let (badge_text, bg, fg): (&str, Color32, Color32) = match entry.level.as_str() {
                 "CONDITION" | "COND" | "工况" => ("工况", Color32::from_rgb(0xE8, 0xF7, 0xEF), Color32::from_rgb(0x06, 0x76, 0x47)),
                 "WARN" | "WARNING" | "告警" => ("告警", Color32::from_rgb(0xFE, 0xF3, 0xE2), Color32::from_rgb(0xB5, 0x47, 0x08)),
                 "ERROR" | "错误" => ("错误", Color32::from_rgb(0xFE, 0xEC, 0xEC), Color32::from_rgb(0xC0, 0x32, 0x2F)),
                 "DEBUG" | "调试" => ("调试", Color32::from_rgb(0xF2, 0xF4, 0xF7), Color32::from_rgb(0x66, 0x70, 0x85)),
-                _ => ("信息", Color32::from_rgb(0xEF, 0xF4, 0xFF), Color32::from_rgb(0x25, 0x63, 0xEB)),
+                "INFO" | "信息" => ("信息", info_bg, info_fg),
+                other => (other, info_bg, info_fg),
             };
             let br = Rect::from_min_size(pos2(body.left() + 65.0, row_top + 3.0), vec2(42.0, 21.0));
             painters.rect_filled(br, CornerRadius::same(10), bg);

@@ -2870,3 +2870,45 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. **选区与搜索命中**：选中字符一律白字、其下搜索命中黄底被选区蓝底覆盖（按 Qt 选区覆盖富文本处理；Python 探针用纯文本 `setSelection` 测得高亮/字色，未对 RichText 命中在选区内单独截色）；选区色取自离屏 Fusion 调色板 `Highlight #308cc6 / HighlightedText #ffffff`，真实桌面若调色板不同 Rust 仍固定此二值。
 6. **复制按钮**：写剪贴板走 egui `ctx.copy_text`（`OutputCommand::CopyText`，由宿主后端落到系统剪贴板），本轮在命令层验证、未回读系统剪贴板；格式 `[stamp] LEVEL message` 中 LEVEL 用 `log_level_token` 把 Rust 原始级别归一为 Python 存储值（`CONDITION→COND` 等）；但 Python `append` 会把以 `应用成功：/全部归零完成/部分归零/手动设定 ` 开头的 INFO 归类成 COND，Rust `push_log` 仍按传入 level 原样存储（归类本身未在本段改动）；空可见列表仍把剪贴板设为空串（同 Python）。
 7. 仅离屏 wgpu + kittest（60 Hz 步进模拟双击与 Ctrl+C 事件）；真实桌面键盘/剪贴板/右键未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+---
+
+## P5c（第八十五段）：日志级别归类与 `_append_log` 去重对齐 Python（`classify_level` + 3 秒同文案去重）+ 存储级别 token 归一（`CONDITION/WARNING → COND/WARN`）+ 未知级别徽标回退
+
+### 背景与基准（Python log_panel.py + main_window.py，实测 classify_level）
+
+- `log_panel.classify_level((level or "INFO").upper(), message)`：`"WARNING" → "WARN"`；`level == "INFO"` 且**原始消息**（未 `trim`）以 `CONDITION_PREFIXES = ("应用成功：", "全部归零完成", "部分归零", "手动设定 ")`（注意「手动设定」后有一个空格）之一开头 → `"COND"`；其余返回大写后的 level。实测：`("INFO","应用成功：工况 1，耗时 12 ms")→COND`；`("INFO","  应用成功：…")→INFO`（前导空格使 startswith 失败）；`("INFO","全部归零完成")→COND`；`("INFO","部分归零：2/4")→COND`；`("INFO","手动设定 ch4_main → …")→COND`；`("INFO","手动设定")→INFO`；`("INFO","手动设定·x")→INFO`；`("INFO","已加载 318 条工况")→INFO`；`("WARNING","通讯超时")→WARN`、`("warning","x")→WARN`、`("info","应用成功：x")→COND`、`("","应用成功：x")→COND`；`("COND","x")→COND`；`("DEBUG","x")→DEBUG`；`("ERROR","x")→ERROR`；`("FOO","x")→FOO`（未知级别原样保留）；`("CONDITION","x")→"CONDITION"`（Python 不改写这个拼写，见限制 2）。
+- `LogPanel.append`：`success = level in ("INFO", "COND") and any(t in message for t in SUCCESS_TOKENS)`，`SUCCESS_TOKENS = ("成功", "已连接", "已加载", "已归零", "完成", "恢复正常")`——存入 `LogEntry.success`，但行绘制不使用它（log_panel.py 里 success 只在定义与 append 出现）；存储级别就是归类后的 token（INFO / COND / WARN / ERROR / DEBUG）。`_fill_row` 徽标文字 `LEVEL_NAMES.get(entry.level, entry.level)`（未知级别显示其自身文字）、配色 `LEVEL_STYLE.get(level, LEVEL_STYLE["INFO"])`。
+- `main_window._append_log(level, message)`（所有 UI 与引擎日志的入口；`self.worker.log.connect(self._append_log)` 也走这里）：键 `(level, message)`（原始 level 大小写敏感）；`if now - seen.get(key, -1e9) < 3.0: return`（重复**不刷新**时间戳）；否则 `seen[key] = now`；`if len(seen) > 400` 剪枝到最近 30 s（`v >= now − 30`）；随后 `session.ui_log(level, message, stamp)`（**原始** level）→ `log_panel.append(level, message, stamp)`（此处才归类）→ `session.event(level, message)`。
+- Rust 此前：`UiState::push_log` 按传入 level 原样存储（应用路径传 `"CONDITION"`、测试也传 `"CONDITION"`（另有直接写入 `"COND"` 的条目））；无归类（INFO + 条件前缀仍显示「信息」且不计入「工况」页签）；无去重；`paint_logs` 对未知级别一律显示「信息」。
+
+### 改动
+
+**rust/crates/alicat-app/src/ui/state.rs**
+
+- 新增 `pub const LOG_CONDITION_PREFIXES: [&str; 4]`、`pub const LOG_SUCCESS_TOKENS: [&str; 6]`、`pub fn classify_log_level(level: &str, message: &str) -> String`（空 level 视为 INFO；先大写；`WARNING→WARN`；`CONDITION|COND|工况→COND`、`告警→WARN`、`错误→ERROR`、`调试→DEBUG`（Rust 遗留拼写归一，见限制 2）；`INFO` 且原始消息以四前缀之一开头 → `COND`；其余保持大写后的值，未知级别如 `FOO` 原样）、`pub fn log_entry_success(level, message) -> bool`（对应 Python entry.success 的计算；仅存逻辑、不参与绘制）。
+- `UiState` 新私有字段 `log_recent: HashMap<(String, String), Instant>`（去重表）与 `pub log_clock: Option<Instant>`（测试时钟，None 用 `Instant::now()`）。
+- `push_log` 重写：先按`原始` `(level, text)` 去重——命中且距上次接受 `< 3000 ms` 则直接返回（不刷新时间、不写 logger、不入列表）；否则记入 `log_recent`；表长 > 400 时只保留 `>= now − 30 s` 的项；然后 `ensure_logger`；列表推入 `LogEntry { time: hhmmss(), level: classify_log_level(level, &text), text }`（1000 条上限不变）；`logger.ui_log(level, &text, None)` / `logger.event(level, &text, "", "")` 仍用**原始** level（对应 Python `_append_log` 先写 session 再归类）。
+
+**rust/crates/alicat-app/src/ui/main_view.rs**
+
+- `log_level_token(level) -> String`：对已知/遗留拼写归一（`CONDITION|COND|工况→COND`、`WARN|WARNING|告警→WARN`、`ERROR|错误→ERROR`、`DEBUG|调试→DEBUG`、`INFO|信息→INFO`），**其余原样返回**（此前未知级别被归成 INFO，与 Python `toPlainText` 用存储值不符）；`Action::CopyLogs` 不变地使用它。
+- `paint_logs` 徽标：`INFO|信息` →（「信息」，INFO 配色）；未知级别 →（`entry.level` 自身文字，INFO 配色）——对齐 `LEVEL_NAMES.get(entry.level, entry.level)` 与 `LEVEL_STYLE.get(…, LEVEL_STYLE["INFO"])`。
+
+### 验证
+
+- 新测 `snapshot_tests::push_log_classifies_levels_and_dedups_within_three_seconds_like_python`（0.03 s，非渲染）：19 条 `classify_log_level` 用例逐一等于 Python 实测结果（含前导空格、`手动设定` 无空格、`手动设定·x`、大小写与空 level、未知 `FOO`、遗留 `CONDITION→COND`）；6 条 `log_entry_success`（INFO/ COND + 成功词 → true；WARN「已完成但有告警」→ false；DEBUG「已加载」→ false；无成功词 → false）；`push_log` 后存储级别 == `["COND", "WARN", "INFO", "INFO", "COND", "FOO", "COND"]`、页签计数 `(全部 7, 工况 3, 信息 2, 告警 1, 错误 0)`、时间戳仍为 HH:MM:SS 8 字符；去重：同一 `(INFO, "已加载 318 条工况，6 个 sheet。")` 在 `+1.0 s`、`+2.0 s` 被丢弃；`+3.0 s` 接受（判定为 `< 3000 ms` 丢弃）；`+4.0 s`、`+5.0 s` 又被丢弃（被丢弃的重复不刷新时间戳，上次接受在 +3.0 s）；`+6.0 s` 再接受；同一文案换原始级别 `WARNING` 是不同键（接受，存储为 `WARN`）；`INFO` 与 `info` 是两个键（都接受、都存 INFO）；归类为 COND 的消息按原始 `(INFO, message)` 去重（第二条丢弃、存 COND）；不同文案立即接受。
+- 既有测试按 Python 去重语义更新 3 处（首轮全量失败仅此 3 个，均为预期行为差异而非缺陷）：
+  - `gas_menu_keyboard_navigation_moves_highlight_and_enter_picks_like_python`：Space 的第二次失败写入只新增 **1** 条（此前期望 +3 → 12，现 9+1=10）——EEPROM 磨损提示计数推进为新文案 `"A: EEPROM 写入 改气体（2/2）"`（WARN）被接受；引擎 ERROR 与 UI WARN 与片刻前 Enter 那次文本相同被丢弃；断言新行级别 WARN、含 `EEPROM 写入 改气体（2/2）`，且新增段内无 `气体写入失败`。
+  - `scan_dialog_demo_table_snapshot_and_apply`：拓扑变化后的重载日志 `"已加载 318 条工况，6 个 sheet。"` 与首次加载同文（3 s 内）被丢弃 → `loads_after == loads_before`；重载本身仍由不同文案的 `"扫描结果已应用：已按新的设备与列映射重新加载工作簿"` 断言。
+  - `source_binding_rebinds_revalidates_and_unbinds_like_python` 第 (7) 步：`new_logs` 为 3 条 = [WARN `设备仍在出流 200，仅更换来源列，未下发任何数值。`, INFO `设备 c2h4_500: 来源列改为 K；快速检查发现 0 个异常单元格。`, INFO `c2h4_500: 已关联，当前工况的目标值为 164.257；按“应用”后才会下发。`]；片刻前已记录的同文 WARN `表头未声明单位，倍率保持 1…` 被丢弃（断言 `logs[..n]` 中已有该条）。
+- 运行：首轮全量 `cargo test --workspace --offline` → app bin 110 passed / 3 failed（上述三测）→ 改期望后逐个定向通过（gas_menu 1 passed、scan_dialog 1 passed、source_binding 1 passed）→ 再次全量 rc=0、**311 passed**（app bin 113 = 112 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；`CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0`）。
+- **docs 快照同步**：`docs/rust-verify/ui/` 中 102 张旧快照替换为本轮全量测试输出（多为含运行时刻/演示数值的窗口图）；本轮无新快照（新测不渲染）；`exe_icon_extracted.png` 保留原样。
+
+### 已知差异与限制（P5c 第八十五段）
+
+1. **session logger**：`logger.ui_log` / `logger.event` 继续收到原始 level（与 Python `_append_log` 一致：先 `session.ui_log(level, …)` 后 `log_panel.append` 才归类）；`LogEntry.success` 在 Rust 只以 `log_entry_success` 函数存在、不入结构（Python 也不据此着色/绘制）。
+2. **遗留拼写归一**：Python `classify_level("CONDITION", …)` 返回 `"CONDITION"` 原样；Rust 的 `classify_log_level` 把 `CONDITION/工况→COND`、`告警→WARN`、`错误→ERROR`、`调试→DEBUG`，因为 Rust 既有调用点/测试用 `CONDITION` 等表达同一级别——归一后存储 token 与 Python 的（INFO/COND/WARN/ERROR/DEBUG）一致；除此之外的未知级别按 Python 原样保留（大写后）。
+3. **去重时钟与边界**：用 `Instant::now()`（单调钟；测试用 `log_clock` 覆盖）；丢弃条件 `elapsed < 3000 ms`（恰 3.0 s 接受，同 Python `< 3.0` 秒）；剪枝 `len > 400` 时保留 `>= now − 30 s`（同 Python）；去重表键区分大小写（同 Python 元组键）。
+4. **仍存的消息文案差异（未在本段改动）**：Python 的 `应用成功：{cond}，耗时 {ms:.0f} ms`（engine.py）、`全部归零完成…` 等文案经 `classify_level` 成 COND；Rust 引擎/界面仍用 `已应用 …`、`全部归零：…` 等不同文案（应用成功路径以 `"CONDITION"` 推送 → 现存储为 COND）。**级别**已一致，**消息正文**仍是各自措辞，未逐字对齐；`state.rs`/`main_view.rs` 其它日志文案亦未逐条比对。
+5. **未知级别徽标**：显示存储的大写 token（如 `FOO`）于 INFO 配色，徽标仍为固定 42×21 无省略（Python `badge_widths.get(text, 42)` 同样默认 42，长 token 同样会溢出）；归类后 `INFO` 前缀消息的「工况」徽标与页签计数随之变化（如 `手动设定 …`、`全部归零完成` INFO 日志计入 COND）。
+6. 仅离屏/单元测试；真实桌面与仪表未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。

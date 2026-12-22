@@ -974,7 +974,9 @@ fn scan_dialog_demo_table_snapshot_and_apply() {
     assert!(!tmp.exists(), "demo changes are never persisted to disk");
     // a changed topology reloads the loaded workbook with the new device set/mappings
     let loads_after = view.state.logs.iter().filter(|l| l.text.starts_with("已加载 ")).count();
-    assert_eq!(loads_after, loads_before + 1, "workbook reloaded once after the topology changed");
+    // the reload logs the same text as the first load ("已加载 318 条工况，6 个 sheet。") within 3 s → dropped by
+    // main_window._append_log dedup; the reload itself is recorded by the (differing) line checked below
+    assert_eq!(loads_after, loads_before, "the identical 已加载 … line of the reload is deduplicated within 3 s (Python _append_log)");
     assert!(view.state.logs.iter().any(|l| l.text.contains("扫描结果已应用：已按新的设备与列映射重新加载工作簿")));
     assert_eq!(view.state.workbook.as_ref().map(|w| w.conditions.len()), Some(318));
 
@@ -3497,7 +3499,14 @@ fn gas_menu_keyboard_navigation_moves_highlight_and_enter_picks_like_python() {
     let logs_before_space = h1.state().state.logs.len();
     key(&mut h1, egui::Key::Space);
     assert!(h1.state().gas_menu.is_none(), "Space closes the popup");
-    assert_eq!(h1.state().state.logs.len(), logs_before_space + 3, "Space committed the highlighted gas (EEPROM WARN + engine ERROR + UI WARN)");
+    // main_window._append_log dedup (3 s, raw level + message): only the EEPROM wear note is new — its counter
+    // advanced to (2/2). The engine ERROR and the UI WARN of this second failed write have the same text as the
+    // Enter attempt moments earlier and are dropped.
+    assert_eq!(h1.state().state.logs.len(), logs_before_space + 1, "Space committed the highlighted gas: only the advanced EEPROM wear note is logged, the identical engine ERROR / UI WARN are deduplicated");
+    let last_space = h1.state().state.logs.last().unwrap().clone();
+    assert_eq!(last_space.level, "WARN", "the new line is the EEPROM wear note");
+    assert!(last_space.text.contains("EEPROM 写入 改气体（2/2）"), "{}", last_space.text);
+    assert!(!h1.state().state.logs[logs_before_space..].iter().any(|l| l.text.contains("气体写入失败")), "the identical engine ERROR and UI WARN were deduplicated");
 }
 
 #[test]
@@ -3652,7 +3661,13 @@ fn source_binding_rebinds_revalidates_and_unbinds_like_python() {
     assert!(view.change_device_source("c2h4_500", "K", "co-flow"));
     let new_logs: Vec<(String, String)> = view.state.logs[n..].iter().map(|l| (l.level.clone(), l.text.clone())).collect();
     assert_eq!(new_logs[0], ("WARN".into(), format!("{}: 设备仍在出流 200，仅更换来源列，未下发任何数值。", label_of("c2h4_500"))));
-    assert_eq!(new_logs[1], ("WARN".into(), format!("{}: 表头未声明单位，倍率保持 1；请确认列值与设备单位一致。", label_of("c2h4_500"))));
+    // the table-header unit WARN for this device was already logged moments earlier with the identical text → the
+    // 3 s dedup of main_window._append_log drops the repeat; the bind summary INFO is the only other new line
+    let unit_warn = format!("{}: 表头未声明单位，倍率保持 1；请确认列值与设备单位一致。", label_of("c2h4_500"));
+    assert!(view.state.logs[..n].iter().any(|l| l.level == "WARN" && l.text == unit_warn), "the header-unit WARN was already logged earlier");
+    assert_eq!(new_logs.len(), 3, "three new lines: the in-flow WARN, the bind summary INFO and the linked-target INFO: {new_logs:?}");
+    assert_eq!(new_logs[1], ("INFO".into(), "设备 c2h4_500: 来源列改为 K；快速检查发现 0 个异常单元格。".into()), "the identical header-unit WARN is deduplicated within 3 s, so the bind summary INFO follows directly");
+    assert!(new_logs[2].1.contains("已关联，当前工况的目标值为") && new_logs[2].1.contains("按“应用”后才会下发"), "{:?}", new_logs[2]);
     assert_eq!(col(&view, "c2h4_500"), "K");
     assert_eq!(gas(&view, "c2h4_500"), "C2H4", "co-flow declares no gas: the gas stays");
     assert_eq!(view.state.logs.iter().filter(|l| l.text.contains("已关联，当前工况的目标值为")).count() >= 1, true);
@@ -6918,4 +6933,100 @@ fn log_message_text_selection_drag_double_click_ctrl_c_and_copy_feedback_like_py
     h1.step(); h1.step();
     assert!(h1.state().log_sel.is_none() && sel_text(&h1).is_none(), "changing the log tab so the selected row disappears clears the selection");
     assert!(h1.state().last_log_sel_rects.is_empty());
+}
+
+#[test]
+fn push_log_classifies_levels_and_dedups_within_three_seconds_like_python() {
+    // log_panel.classify_level((level or "INFO").upper(), message): WARNING → WARN; INFO whose RAW message
+    // starts with 应用成功：/全部归零完成/部分归零/手动设定 (with the trailing space) → COND; everything else
+    // keeps the upper-cased level. main_window._append_log: an identical raw (level, message) repeated
+    // within 3.0 s is dropped and does not refresh the accepted timestamp; LogPanel.append then classifies
+    // the level for the row (the session logger still gets the raw level).
+    use crate::ui::state::{classify_log_level, log_entry_success, LogFilter};
+    let cases: [(&str, &str, &str); 19] = [
+        ("INFO", "应用成功：工况 1，耗时 12 ms", "COND"),
+        ("INFO", "  应用成功：工况 1，耗时 12 ms", "INFO"), // leading spaces stop startswith
+        ("INFO", "全部归零完成", "COND"),
+        ("INFO", "部分归零：2/4", "COND"),
+        ("INFO", "手动设定 ch4_main → 12.5 sccm", "COND"),
+        ("INFO", "手动设定", "INFO"), // the prefix carries the trailing space
+        ("INFO", "手动设定·x", "INFO"),
+        ("INFO", "已加载 318 条工况", "INFO"),
+        ("WARNING", "通讯超时", "WARN"),
+        ("warning", "x", "WARN"), // upper-cased first
+        ("info", "应用成功：x", "COND"),
+        ("", "应用成功：x", "COND"), // empty level acts as INFO
+        ("COND", "x", "COND"),
+        ("CONDITION", "x", "COND"), // Rust legacy spelling normalised to the Python token
+        ("DEBUG", "x", "DEBUG"),
+        ("ERROR", "x", "ERROR"),
+        ("FOO", "x", "FOO"), // unknown levels are kept, like Python
+        ("INFO", "已加载", "INFO"),
+        ("INFO", "响应成功", "INFO"), // only the start of the message counts
+    ];
+    for (lvl, msg, want) in cases {
+        assert_eq!(classify_log_level(lvl, msg), want, "classify_log_level({lvl:?}, {msg:?})");
+    }
+    // LogEntry.success (stored on the Python entry; the Rust panel does not paint it)
+    assert!(log_entry_success("INFO", "已加载 318 条工况，6 个 sheet。"));
+    assert!(log_entry_success("COND", "应用成功：工况 1，耗时 12 ms"));
+    assert!(log_entry_success("COND", "恢复正常"));
+    assert!(!log_entry_success("WARN", "已完成但有告警"), "success needs INFO or COND");
+    assert!(!log_entry_success("DEBUG", "已加载"), "DEBUG is not a success level");
+    assert!(!log_entry_success("INFO", "轮询正常"), "no success token");
+    // push_log: stored level = classified token, dedup on the raw (level, message) pair
+    let dir = std::env::temp_dir().join(format!("alicat-logclass-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::new(plain_config(), "config.example.json".into(), false, false);
+    state.set_session_base(dir.clone());
+    let base = std::time::Instant::now();
+    state.log_clock = Some(base);
+    state.push_log("INFO", "应用成功：工况 1，耗时 12 ms".into());
+    state.push_log("WARNING", "通讯超时".into());
+    state.push_log("INFO", "已加载 318 条工况，6 个 sheet。".into());
+    state.push_log("INFO", "  应用成功：工况 1，耗时 12 ms".into());
+    state.push_log("", "全部归零完成".into());
+    state.push_log("FOO", "x".into());
+    state.push_log("CONDITION", "已应用 101.325kPa / N2 3:1 (富甲烷) #1：4 台设备写入完成".into());
+    let levels: Vec<&str> = state.logs.iter().map(|e| e.level.as_str()).collect();
+    assert_eq!(levels, vec!["COND", "WARN", "INFO", "INFO", "COND", "FOO", "COND"], "stored level tokens are Python's (INFO / COND / WARN / ERROR / DEBUG, unknown kept)");
+    assert_eq!((state.log_count(LogFilter::All), state.log_count(LogFilter::Condition), state.log_count(LogFilter::Info), state.log_count(LogFilter::Warn), state.log_count(LogFilter::Error)), (7, 3, 2, 1, 0), "tab counts follow the classified levels");
+    assert!(state.logs.iter().all(|e| e.time.len() == 8 && e.time.as_bytes()[2] == b':'), "timestamps stay HH:MM:SS");
+    // same raw (level, message) inside 3.0 s → dropped; the accepted timestamp is NOT refreshed by drops
+    state.log_clock = Some(base + std::time::Duration::from_millis(1000));
+    state.push_log("INFO", "已加载 318 条工况，6 个 sheet。".into());
+    assert_eq!(state.logs.len(), 7, "repeat at +1.0 s is dropped");
+    state.log_clock = Some(base + std::time::Duration::from_millis(2000));
+    state.push_log("INFO", "已加载 318 条工况，6 个 sheet。".into());
+    assert_eq!(state.logs.len(), 7, "repeat at +2.0 s is dropped");
+    state.log_clock = Some(base + std::time::Duration::from_millis(3000));
+    state.push_log("INFO", "已加载 318 条工况，6 个 sheet。".into());
+    assert_eq!(state.logs.len(), 8, "at +3.0 s (not < 3.0 s) the event is accepted again");
+    state.log_clock = Some(base + std::time::Duration::from_millis(4000));
+    state.push_log("INFO", "已加载 318 条工况，6 个 sheet。".into());
+    assert_eq!(state.logs.len(), 8, "dropped repeats (+1 s, +2 s) did not refresh the timestamp: +4 s is still within 3 s of +3 s");
+    state.log_clock = Some(base + std::time::Duration::from_millis(5000));
+    state.push_log("INFO", "已加载 318 条工况，6 个 sheet。".into());
+    assert_eq!(state.logs.len(), 8, "+5 s is still within 3 s of +3 s");
+    state.log_clock = Some(base + std::time::Duration::from_millis(6000));
+    state.push_log("INFO", "已加载 318 条工况，6 个 sheet。".into());
+    assert_eq!(state.logs.len(), 9, "+6 s is 3 s after the last accepted one → accepted");
+    // the dedup key is the RAW (level, message): another level with the same message is a different event,
+    // and the raw level spelling is case-sensitive (Python tuple key)
+    state.push_log("WARNING", "已加载 318 条工况，6 个 sheet。".into());
+    assert_eq!(state.logs.len(), 10, "a different raw level is a different key");
+    assert_eq!(state.logs[9].level, "WARN");
+    state.push_log("INFO", "重复测试".into());
+    state.push_log("info", "重复测试".into());
+    assert_eq!(state.logs.len(), 12, "\"INFO\" and \"info\" are different raw levels for the dedup (both classify to INFO)");
+    assert_eq!((state.logs[10].level.as_str(), state.logs[11].level.as_str()), ("INFO", "INFO"));
+    // a message that classifies to COND dedups on its raw level "INFO" like any other
+    state.push_log("INFO", "手动设定 x".into());
+    state.push_log("INFO", "手动设定 x".into());
+    assert_eq!(state.logs.len(), 13, "the COND-classified message is deduplicated under (INFO, message)");
+    assert_eq!(state.logs[12].level, "COND");
+    // different message → accepted immediately
+    state.push_log("INFO", "手动设定 y".into());
+    assert_eq!(state.logs.len(), 14);
 }
