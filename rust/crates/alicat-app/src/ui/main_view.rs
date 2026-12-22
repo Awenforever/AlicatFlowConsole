@@ -417,7 +417,9 @@ pub fn search_menu_enabled(query: &str, state: &egui::widgets::text_edit::TextEd
     if has_sel { v.push(SEARCH_MENU_CUT); v.push(SEARCH_MENU_COPY); }
     if clipboard_has_text { v.push(SEARCH_MENU_PASTE); }
     if has_sel { v.push(SEARCH_MENU_DELETE); }
-    if n > 0 { v.push(SEARCH_MENU_SELECT_ALL); }
+    // Qt: Select All is enabled only when there is text and the selection is not already the whole text
+    // (probed on a bare QLineEdit and on the help dialog search: with all of "abcdef" selected it is greyed out)
+    if n > 0 && !(has_sel && lo == 0 && hi == n) { v.push(SEARCH_MENU_SELECT_ALL); }
     v
 }
 
@@ -691,7 +693,7 @@ pub fn edit_ctx_paint(ui: &mut Ui, st: &mut EditCtxState, field_id: egui::Id, qu
 
 
 /// Track "the clipboard holds text" from the text-editing events egui emits for the focused field.
-fn clipboard_mirror_scan(ui: &Ui, clipboard_has_text: &mut bool) {
+pub fn clipboard_mirror_scan(ui: &Ui, clipboard_has_text: &mut bool) {
     let mut seen = *clipboard_has_text;
     ui.ctx().input(|i| { for e in &i.events {
         match e {
@@ -1260,7 +1262,7 @@ impl MainView {
 
     pub(crate) fn apply_dialog_result(&mut self, result: DialogResult) {
         match result {
-            DialogResult::Close => { self.dialog = Dialog::None; }
+            DialogResult::Close => { self.dialog = Dialog::None; self.dialog_state.help_edit_ctx.reset(); }
             DialogResult::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_draft = None; self.dialog_state.error = None; }
             DialogResult::Notify(msg) => { self.state.push_log("INFO", msg); self.dialog = Dialog::None; }
             DialogResult::SaveDevice(i, draft) => {
@@ -2110,10 +2112,13 @@ impl MainView {
 
         // ------------------------------------------------------------- modal dialog
         if self.dialog != Dialog::None {
-            if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+            // Esc first closes an open edit context menu of the help search field (the popup grabs the keyboard);
+            // only the next Esc closes the dialog
+            if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) && self.dialog_state.help_edit_ctx.menu.is_none() {
                 if self.dialog == Dialog::Scan { self.scan.close(); }
                 if self.dialog == Dialog::Import { self.import.close(); }
                 self.dialog = Dialog::None;
+                self.dialog_state.help_edit_ctx.reset();
             }
             if self.dialog != Dialog::None {
                 let (dw, dh) = self.dialog.size();
@@ -2134,7 +2139,7 @@ impl MainView {
                     if let Some(outcome) = crate::ui::import_dialog::paint(ui, dr, &mut self.import) {
                         self.apply_import_outcome(outcome);
                     }
-                } else if let Some(result) = dialogs::paint(ui, dr, &self.state, self.dialog, &mut self.dialog_state, self.mark.as_ref()) {
+                } else if let Some(result) = dialogs::paint(ui, dr, &self.state, self.dialog, &mut self.dialog_state, self.mark.as_ref(), &mut self.clipboard_has_text, self.clipboard_override.as_deref()) {
                     self.apply_dialog_result(result);
                 }
             }
@@ -2247,6 +2252,7 @@ impl MainView {
                 self.dialog_state.help_topic = 0;
                 self.dialog_state.help_search.clear();
                 self.dialog_state.help_scroll = 0.0;
+                self.dialog_state.help_edit_ctx.reset();
             }
             Action::About => { self.dialog = Dialog::About; }
             Action::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; }
@@ -3525,7 +3531,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // While the search field's context menu is open it grabs the pointer and keyboard like a QMenu popup: the
         // frame in which a click closes it must not also activate whatever widget sits underneath (header icons,
         // filter chips, 最新 pill, log rows). Captured before the search block may close or open the menu.
-        let search_popup_open = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click;
+        let search_popup_open = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click || self.dialog_state.help_edit_ctx.menu.is_some() || self.dialog_state.help_edit_ctx.swallow_click;
         let search_click_blocked = search_popup_open;
         let p = ui.painter_at(rect);
         self.last_log_chip_rects.clear();
@@ -4266,7 +4272,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let grid = self.state.view_mode == ViewMode::Grid;
         // QMenu grabs the mouse while an edit context menu (log or device search) is open: every pointer
         // handler of the device panel ignores presses/clicks/hover until the popup has closed and its click is done.
-        let panel_blocked = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click;
+        let panel_blocked = self.log_edit_ctx.menu.is_some() || self.log_edit_ctx.swallow_click || self.dev_edit_ctx.menu.is_some() || self.dev_edit_ctx.swallow_click || self.dialog_state.help_edit_ctx.menu.is_some() || self.dialog_state.help_edit_ctx.swallow_click;
         // set_manual_enabled(False) ends an open setpoint edit (read-only toggled, disconnected, device offline)
         if let Some((id, _)) = self.manual_edit.clone() {
             let online = self.state.snapshots.iter().find(|s| s.device_id == id).map(|s| s.online).unwrap_or(false);

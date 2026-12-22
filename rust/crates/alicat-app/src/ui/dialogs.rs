@@ -1,6 +1,7 @@
 //! Modal dialogs: Help, About, Global settings, Device settings (egui painter replicas).
 
 use crate::ui::state::UiState;
+use crate::ui::main_view::{EditCtxState, edit_ctx_before_text, edit_ctx_after_text_input, edit_ctx_paint, clipboard_mirror_scan};
 use crate::ui::theme::{self, *};
 use crate::ui::widgets::{self, Icon};
 use alicat_core::model::{AppConfig, DeviceConfig, PortConfig};
@@ -112,6 +113,8 @@ pub struct DialogState {
     pub help_search: String,
     /// Help dialog answer sheet scroll offset in px (QScrollArea).
     pub help_scroll: f32,
+    /// Standard edit context menu state of the help search field (QLineEdit, part 90).
+    pub help_edit_ctx: EditCtxState,
     pub settings_tab: usize,
     pub device_tab: usize,
     pub search: String,
@@ -122,7 +125,7 @@ pub struct DialogState {
     pub diagnostics: Vec<alicat_core::diagnostics::Finding>,
 }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new() } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new() } }
 }
 
 /// Text input styled like the reference fields.
@@ -239,12 +242,12 @@ fn wrapped(ui: &Ui, text: &str, font: &egui::FontId, max_w: f32) -> Vec<String> 
 }
 
 /// Paint one dialog inside rect. Returns an action for the caller to apply.
-pub fn paint(ui: &mut Ui, rect: Rect, state: &UiState, dialog: Dialog, dstate: &mut DialogState, mark: Option<&TextureHandle>) -> Option<DialogResult> {
+pub fn paint(ui: &mut Ui, rect: Rect, state: &UiState, dialog: Dialog, dstate: &mut DialogState, mark: Option<&TextureHandle>, clipboard_has_text: &mut bool, clipboard_override: Option<&str>) -> Option<DialogResult> {
     let p = ui.painter_at(rect);
     p.rect_filled(rect, CornerRadius::same(12), BG);
     p.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
     match dialog {
-        Dialog::Help => paint_help(ui, rect, &p, dstate),
+        Dialog::Help => paint_help(ui, rect, &p, dstate, clipboard_has_text, clipboard_override),
         Dialog::About => paint_about(ui, rect, &p, mark),
         Dialog::Settings => paint_settings(ui, rect, &p, state, dstate),
         Dialog::Device(i) => paint_device(ui, rect, &p, state, dstate, i),
@@ -382,26 +385,41 @@ pub fn help_matches(query: &str, topic: usize) -> Vec<(usize, Vec<usize>)> {
     out
 }
 
-fn paint_help(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &mut DialogState) -> Option<DialogResult> {
+fn paint_help(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &mut DialogState, clipboard_has_text: &mut bool, clipboard_override: Option<&str>) -> Option<DialogResult> {
     use crate::ui::help_content::SECTIONS;
-    if header(ui, p, rect, "帮助") { return Some(DialogResult::Close); }
+    // QMenu mouse grab: while the help search field's edit menu is open (or the release of the press that closed
+    // it is pending) the dialog's own widgets ignore pointer input and the wheel.
+    let edit_blocked = dstate.help_edit_ctx.blocked();
+    if header(ui, p, rect, "帮助") && !edit_blocked { return Some(DialogResult::Close); }
     let left = rect.left() + 24.0;
     widgets::text(p, pos2(left, rect.top() + 78.0), Align2::LEFT_CENTER, "帮助与常见问题", theme::semibold(14.5), INK);
-    // search box (Python: QLineEdit, placeholder 搜索问题…, clear button, textChanged -> _filter)
+    // search box (Python: QLineEdit, placeholder 搜索问题…, clear button, textChanged -> _filter). It keeps
+    // QLineEdit's default context menu (part 90): the same QLineEdit::createStandardContextMenu() items, rules
+    // and QMenu painting as the log / device search fields, through the shared EditCtxState helpers.
     let search = Rect::from_min_size(pos2(rect.right() - 24.0 - 236.0, rect.top() + 62.0), vec2(236.0, 28.0));
     widgets::rounded(p, search, 8, SURFACE, Some(FIELD_LINE));
-    let right_pad = if dstate.help_search.is_empty() { 8.0 } else { 26.0 };
+    let field_id = ui.id().with("help_search");
+    let mut query = dstate.help_search.clone();
+    clipboard_mirror_scan(ui, clipboard_has_text);
+    let fr = edit_ctx_before_text(ui, &mut dstate.help_edit_ctx, field_id, search, &mut query, clipboard_has_text, clipboard_override, false);
+    let right_pad = if query.is_empty() { 8.0 } else { 26.0 };
     let inner = Rect::from_min_max(pos2(search.left() + 9.0, search.top() + 4.0), pos2(search.right() - right_pad, search.bottom() - 4.0));
     let hint = egui::RichText::new("搜索问题…").font(theme::regular(12.5)).color(MUTED);
-    let resp = ui.put(inner, egui::TextEdit::singleline(&mut dstate.help_search).id(ui.id().with("help_search"))
+    let resp = ui.put(inner, egui::TextEdit::singleline(&mut query).id(field_id)
         .frame(egui::Frame::new().fill(Color32::TRANSPARENT)).hint_text(hint).font(theme::regular(12.5)).text_color(INK).margin(egui::Margin::same(0)));
-    if resp.changed() { dstate.help_scroll = 0.0; }
-    if !dstate.help_search.is_empty() {
+    if resp.changed() || dstate.help_search != query { dstate.help_search = query.clone(); dstate.help_scroll = 0.0; }
+    edit_ctx_after_text_input(ui, &mut dstate.help_edit_ctx, field_id, search, &query, fr.pending_cursor, fr.refocus);
+    if !query.is_empty() {
         let clear = Rect::from_center_size(pos2(search.right() - 14.0, search.center().y), vec2(16.0, 16.0));
         let cresp = ui.interact(clear, ui.id().with("help_search_clear"), Sense::click());
-        if cresp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); widgets::rounded(p, clear, 4, MUTED_BG, None); }
+        if cresp.hovered() && !edit_blocked { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); widgets::rounded(p, clear, 4, MUTED_BG, None); }
         widgets::text(p, clear.center(), Align2::CENTER_CENTER, "×", theme::regular(13.0), MUTED_TEXT);
-        if cresp.clicked() { dstate.help_search.clear(); dstate.help_scroll = 0.0; }
+        if cresp.clicked() && !edit_blocked {
+            dstate.help_search.clear();
+            dstate.help_scroll = 0.0;
+            // QLineEdit's embedded clear button leaves the keyboard focus in the field
+            ui.memory_mut(|m| m.request_focus(field_id));
+        }
     }
 
     let body_top = rect.top() + 104.0;
@@ -411,11 +429,11 @@ fn paint_help(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &mut DialogSta
     for (i, (topic, _items)) in SECTIONS.iter().enumerate() {
         let r = Rect::from_min_size(pos2(nav.left() + 8.0, nav.top() + 10.0 + i as f32 * 33.0), vec2(nav.width() - 16.0, 28.0));
         let resp = ui.interact(r, ui.id().with(("help_topic", i)), Sense::click());
-        if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        if resp.hovered() && !edit_blocked { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         if dstate.help_topic == i { widgets::rounded(p, r, 6, ACCENT_SOFT, None); }
         let active = dstate.help_topic == i;
         widgets::text(p, pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, *topic, if active { theme::medium(12.5) } else { theme::regular(12.5) }, if active { ACCENT_TEXT } else { INK });
-        if resp.clicked() { dstate.help_topic = i; }
+        if resp.clicked() && !edit_blocked { dstate.help_topic = i; }
     }
     let pane = Rect::from_min_max(pos2(nav.right() + 14.0, body_top), pos2(rect.right() - 24.0, body_bottom));
     let cp = ui.painter_at(pane);
@@ -444,7 +462,7 @@ fn paint_help(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &mut DialogSta
         }
     }
     let max_scroll = (total_h + 10.0 - pane.height()).max(0.0);
-    if ui.rect_contains_pointer(pane) {
+    if ui.rect_contains_pointer(pane) && !edit_blocked {
         let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
         if dy != 0.0 { dstate.help_scroll -= dy; }
     }
@@ -488,7 +506,12 @@ fn paint_help(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &mut DialogSta
         cp.rect_filled(Rect::from_min_size(pos2(track.left(), ty), vec2(4.0, thumb_h)), CornerRadius::same(2), Color32::from_rgb(0xB0, 0xBC, 0xCB));
     }
     let btn = Rect::from_min_size(pos2(rect.right() - 24.0 - 64.0, rect.bottom() - 50.0), vec2(64.0, 30.0));
-    if primary(ui, p, btn, "关闭", ui.id().with("help_close")) { return Some(DialogResult::Close); }
+    if primary(ui, p, btn, "关闭", ui.id().with("help_close")) && !edit_blocked { return Some(DialogResult::Close); }
+    // draw (or clear) the popup; it is a foreground Area over the whole window and grabs the pointer
+    edit_ctx_paint(ui, &mut dstate.help_edit_ctx, field_id, &dstate.help_search, *clipboard_has_text);
+    // the swallowed press is over once the primary button is up and its release frame has passed
+    let (pd, pr) = ui.ctx().input(|i| (i.pointer.primary_down(), i.pointer.any_released()));
+    if dstate.help_edit_ctx.swallow_click && !pd && !pr { dstate.help_edit_ctx.swallow_click = false; }
     None
 }
 

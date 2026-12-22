@@ -7584,7 +7584,7 @@ fn log_search_context_menu_undo_redo_cut_copy_paste_delete_select_all_like_pytho
     // (5) right-click again with a selection: Cut / Copy / Delete are enabled now
     rclick(&mut h1, cp);
     assert!(h1.state().log_edit_ctx.menu.is_some());
-    assert_eq!(enabled_now(&h1, field_id, &h1.state().state.log_search), vec![SEARCH_MENU_UNDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE, SEARCH_MENU_SELECT_ALL], "selection enables Cut/Copy/Delete");
+    assert_eq!(enabled_now(&h1, field_id, &h1.state().state.log_search), vec![SEARCH_MENU_UNDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE], "selection enables Cut/Copy/Delete; Select All is greyed out while the whole text is selected (Qt rule)");
     assert_eq!(h1.state().log_edit_ctx.last_cursor, Some((0, 7)), "right-click keeps the selection");
     h1.event(egui::Event::PointerMoved(item(SEARCH_MENU_CUT).center())); h1.step(); h1.step();
     assert_eq!(h1.state().log_edit_ctx.menu.as_ref().and_then(|m| m.active), Some(SEARCH_MENU_CUT));
@@ -7620,7 +7620,7 @@ fn log_search_context_menu_undo_redo_cut_copy_paste_delete_select_all_like_pytho
     assert!(h1.state().log_edit_ctx.menu.is_none(), "Enter activates Select All and closes the menu");
     assert_eq!(h1.state().log_edit_ctx.last_cursor, Some((0, 3)), "Select All selected XYZ");
     rclick(&mut h1, cp);
-    assert_eq!(enabled_now(&h1, field_id, "XYZ"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE, SEARCH_MENU_SELECT_ALL]);
+    assert_eq!(enabled_now(&h1, field_id, "XYZ"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE], "the whole text is selected (0..3): Select All is disabled like in Qt");
     h1.event(egui::Event::PointerMoved(item(SEARCH_MENU_CUT).center())); h1.step(); h1.step();
     h1.event(egui::Event::PointerButton { pos: item(SEARCH_MENU_CUT).center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
     let cmds_cut = copied(&h1);
@@ -7876,7 +7876,7 @@ fn device_search_context_menu_edits_filter_text_like_python_lineedit() {
     assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "focus is back in the field");
     // (7) with the selection: Cut/Copy/Delete enabled. Copy keeps the text and the selection, emits CopyText
     rclick(&mut h1, cp);
-    assert_eq!(enabled_now(&h1, field_id, "CH4"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE, SEARCH_MENU_SELECT_ALL]);
+    assert_eq!(enabled_now(&h1, field_id, "CH4"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE], "the whole CH4 (0..3) is selected: Select All disabled like in Qt");
     assert_eq!(h1.state().dev_edit_ctx.last_cursor, Some((0, 3)), "right-click keeps the selection");
     h1.event(egui::Event::PointerMoved(item(SEARCH_MENU_CUT).center())); h1.step(); h1.step();
     assert_eq!(h1.state().dev_edit_ctx.menu.as_ref().and_then(|m| m.active), Some(SEARCH_MENU_CUT));
@@ -7957,4 +7957,224 @@ fn device_search_context_menu_edits_filter_text_like_python_lineedit() {
     assert_eq!(h1.state().state.search, "CH4", "a click on the clear button beneath the open menu does not clear the text");
     key(&mut h1, egui::Key::Escape);
     assert!(h1.state().dev_edit_ctx.menu.is_none(), "Esc closes the menu opened again");
+}
+
+
+#[test]
+fn help_search_context_menu_edits_help_query_like_python_lineedit() {
+    // help_dialog.HelpDialog.search is a plain QLineEdit (placeholder 搜索问题…, clear button, fixed width 240,
+    // PAGE_QSS white / #E1E7F0 border / radius 8). Offscreen PySide6 probe: contextMenuPolicy DefaultContextMenu
+    // → the same QLineEdit::createStandardContextMenu() as the log / device search fields (160×226, "&Undo\tCtrl+Z"
+    // … "Select All\tCtrl+A"); empty field → all disabled; typed "zero" with clipboard "XYZ" → Undo, Paste,
+    // Select All enabled; with all of the text selected Select All turns disabled (Qt greys it out when the
+    // selection already covers the whole text). Rust: third user of the shared EditCtxState; Esc first closes
+    // the menu (the dialog stays open), clicks outside the menu close it and are swallowed by the dialog widgets.
+    use egui_kittest::Harness;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (752.0_f32, 640.0_f32);
+    let mut v = MainView::dialog_only(UiState::new(plain_config(), "config.example.json".into(), false, false), crate::ui::Dialog::Help);
+    v.clipboard_override = Some(String::new());
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_step_dt(1.0 / 60.0).with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step();
+    let rclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let type_text = |h: &mut Harness<MainView>, s: &str| { h.event(egui::Event::Text(s.to_string())); h.step(); h.step(); };
+    let settle = |h: &mut Harness<MainView>| { for _ in 0..80 { h.step(); } h.step(); };
+    let copied = |h: &Harness<MainView>| -> Vec<String> { h.output().platform_output.commands.iter().filter_map(|c| match c { egui::OutputCommand::CopyText(s) => Some(s.clone()), _ => None }).collect() };
+    let enabled_now = |h: &Harness<MainView>, id: egui::Id, q: &str| -> Vec<usize> {
+        let ts = egui::widgets::text_edit::TextEditState::load(&h.ctx, id).unwrap_or_default();
+        crate::ui::main_view::search_menu_enabled(q, &ts, h.state().clipboard_has_text)
+    };
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let count = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if p[0] == c[0] && p[1] == c[1] && p[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    use crate::ui::main_view::{SEARCH_MENU_UNDO, SEARCH_MENU_REDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE, SEARCH_MENU_SELECT_ALL};
+    let white = [0xFFu8, 0xFF, 0xFF];
+    let border = [0xD0u8, 0xD5, 0xDD];
+    let sep = [0xEAu8, 0xEC, 0xF0];
+    let pill = [0xEFu8, 0xF4, 0xFF];
+    let ink = [0x1Du8, 0x29, 0x39];
+    let ink_sel = [0x1Du8, 0x4E, 0xD8];
+    let ink_dis = [0x8Eu8, 0x94, 0x9C];
+    // (1) dialog open on Help: search field recorded (236×28), empty text, no menu
+    assert_eq!(h1.state().dialog, crate::ui::Dialog::Help);
+    let (field_id, sr) = h1.state().dialog_state.help_edit_ctx.last_field.expect("help search field recorded");
+    assert_eq!((sr.width(), sr.height()), (236.0, 28.0), "help search box 236×28 (Rust layout; Qt fixed width 240)");
+    assert!(h1.state().dialog_state.help_search.is_empty());
+    assert!(h1.state().dialog_state.help_edit_ctx.last_menu.is_none());
+    let default_matches = crate::ui::dialogs::help_matches("", 0);
+    // (2) click into the field, type EEPROM → the sheet is filtered (help_matches differs), caret at the end
+    lclick(&mut h1, sr.center());
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "primary click focuses the help search field");
+    type_text(&mut h1, "EEPROM");
+    h1.step();
+    assert_eq!(h1.state().dialog_state.help_search, "EEPROM", "typing goes into the help search field");
+    assert_eq!(h1.state().dialog_state.help_edit_ctx.last_cursor, Some((6, 6)), "caret after the typed query");
+    assert_eq!(h1.state().dialog_state.help_scroll, 0.0, "a text change resets the answer sheet scroll");
+    assert_ne!(crate::ui::dialogs::help_matches("EEPROM", 0), default_matches, "the query filters the help sheet");
+    settle(&mut h1);
+    // (3) empty clipboard, no selection: right-click inside the field → Undo + Select All only
+    let cp = egui::pos2(sr.left() + 80.0, sr.top() + 14.0);
+    rclick(&mut h1, cp);
+    let menu = h1.state().dialog_state.help_edit_ctx.menu.clone().expect("help search context menu open");
+    assert!(menu.active.is_none());
+    assert!(!h1.ctx.memory(|m| m.has_focus(field_id)), "the popup grabs the keyboard");
+    assert_eq!(enabled_now(&h1, field_id, "EEPROM"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_SELECT_ALL], "typed text with history + non-empty text; clipboard empty → no Paste; no selection → no Cut/Copy/Delete");
+    let (mr, items) = h1.state().dialog_state.help_edit_ctx.last_menu.clone().expect("menu geometry");
+    assert_eq!((mr.left(), mr.top(), mr.width(), mr.height()), (cp.x.round(), cp.y.round(), 160.0, 226.0), "QMenu 160×226 at the pointer (fits inside the 752×640 dialog)");
+    let item = |id: usize| -> egui::Rect { items.iter().find(|(i, _)| *i == id).map(|(_, r)| *r).unwrap_or_else(|| panic!("item {id}")) };
+    let img0 = h1.render().expect("wgpu render help search menu");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 2.0), white, "white menu background");
+    assert_eq!(px(&img0, mr.left(), mr.top() + 50.0), border, "1 px #D0D5DD left border");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.bottom() - 1.0), border, "1 px #D0D5DD bottom border");
+    assert_eq!(count(&img0, mr, sep), 264, "two 132 px #EAECF0 separators");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 66.0), sep, "separator at y+66");
+    assert_eq!(px(&img0, mr.left() + 80.0, mr.top() + 187.0), sep, "separator at y+187");
+    assert!(count(&img0, item(SEARCH_MENU_UNDO), ink) > 20, "Undo enabled (dark ink)");
+    for id in [SEARCH_MENU_REDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE] {
+        assert!(count(&img0, item(id), ink_dis) > 20, "item {id} disabled (grey ink)");
+        assert_eq!(count(&img0, item(id), ink), 0, "item {id} has no enabled ink");
+        assert_eq!(count(&img0, item(id), pill), 0, "item {id} has no pill");
+    }
+    assert!(count(&img0, item(SEARCH_MENU_SELECT_ALL), ink) > 20, "Select All enabled (non-empty text, no selection)");
+    img0.save(out_dir().join("help_search_ctx_menu_undo_select_all.png")).expect("save png");
+    // (4) Esc closes the menu only: the help dialog stays open, focus returns to the field
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().dialog_state.help_edit_ctx.menu.is_none(), "Esc closes the help search menu");
+    assert_eq!(h1.state().dialog, crate::ui::Dialog::Help, "the first Esc does not close the help dialog (the popup grabs the keyboard)");
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "Esc returns focus to the field");
+    assert_eq!(h1.state().dialog_state.help_search, "EEPROM", "the text is unchanged");
+    // (5) clipboard holds text: right-click → Undo, Paste, Select All; hover Paste gives the pill + blue text
+    h1.state_mut().clipboard_override = Some("XYZ".into());
+    rclick(&mut h1, cp);
+    assert_eq!(enabled_now(&h1, field_id, "EEPROM"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_PASTE, SEARCH_MENU_SELECT_ALL], "clipboard text enables Paste");
+    h1.event(egui::Event::PointerMoved(item(SEARCH_MENU_PASTE).center())); h1.step(); h1.step();
+    assert_eq!(h1.state().dialog_state.help_edit_ctx.menu.as_ref().and_then(|m| m.active), Some(SEARCH_MENU_PASTE), "hover Paste");
+    let img1 = h1.render().expect("wgpu render help search menu hover Paste");
+    assert!(count(&img1, item(SEARCH_MENU_PASTE), pill) > 3000 && count(&img1, item(SEARCH_MENU_PASTE), ink_sel) > 20, "Paste hover pill + blue text ({} / {} px)", count(&img1, item(SEARCH_MENU_PASTE), pill), count(&img1, item(SEARCH_MENU_PASTE), ink_sel));
+    img1.save(out_dir().join("help_search_ctx_menu_hover_paste.png")).expect("save png");
+    // (6) click Select All: whole text selected, menu closed, focus in the field
+    lclick(&mut h1, item(SEARCH_MENU_SELECT_ALL).center());
+    assert!(h1.state().dialog_state.help_edit_ctx.menu.is_none());
+    assert_eq!(h1.state().dialog_state.help_edit_ctx.last_cursor, Some((0, 6)), "Select All selected the whole help query");
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "focus is back in the field");
+    // (7) with the WHOLE text selected Select All is greyed out (Qt rule, probed on the Python HelpDialog: after
+    // Select All of "zero" the Select All action reported enabled=False); Cut/Copy/Delete become enabled
+    rclick(&mut h1, cp);
+    assert_eq!(enabled_now(&h1, field_id, "EEPROM"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE], "whole text selected: Select All disabled, Cut/Copy/Delete enabled");
+    let (mr2, items2) = h1.state().dialog_state.help_edit_ctx.last_menu.clone().expect("menu geometry 2");
+    let all2 = items2.iter().find(|(i, _)| *i == SEARCH_MENU_SELECT_ALL).map(|(_, r)| *r).unwrap();
+    let img2 = h1.render().expect("wgpu render help search menu whole selection");
+    assert!(count(&img2, all2, ink_dis) > 20, "Select All greyed out while the whole text is selected ({} px)", count(&img2, all2, ink_dis));
+    assert_eq!(count(&img2, all2, ink), 0, "Select All has no enabled ink in that state");
+    assert!(count(&img2, items2.iter().find(|(i, _)| *i == SEARCH_MENU_CUT).map(|(_, r)| *r).unwrap(), ink) > 20, "Cut enabled now");
+    img2.save(out_dir().join("help_search_ctx_menu_whole_selection.png")).expect("save png");
+    let _ = mr2;
+    // (8) Copy: selected text goes to the clipboard, selection kept, text unchanged, silent
+    h1.event(egui::Event::PointerMoved(item(SEARCH_MENU_COPY).center())); h1.step(); h1.step();
+    h1.event(egui::Event::PointerButton { pos: item(SEARCH_MENU_COPY).center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
+    let cmds_copy = copied(&h1);
+    assert!(h1.state().dialog_state.help_edit_ctx.menu.is_none(), "Copy closes the menu");
+    h1.event(egui::Event::PointerButton { pos: item(SEARCH_MENU_COPY).center(), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    assert_eq!(cmds_copy, vec!["EEPROM".to_string()], "menu Copy emits CopyText with the selected help query");
+    assert_eq!(h1.state().dialog_state.help_search, "EEPROM");
+    assert_eq!(h1.state().dialog_state.help_edit_ctx.last_cursor, Some((0, 6)), "Copy keeps the selection");
+    assert!(h1.state().toast.is_none());
+    // (9) Cut: copies and empties the query → the sheet shows the default section again
+    rclick(&mut h1, cp);
+    h1.event(egui::Event::PointerMoved(item(SEARCH_MENU_CUT).center())); h1.step(); h1.step();
+    h1.event(egui::Event::PointerButton { pos: item(SEARCH_MENU_CUT).center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
+    let cmds_cut = copied(&h1);
+    h1.event(egui::Event::PointerButton { pos: item(SEARCH_MENU_CUT).center(), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h1.step(); h1.step();
+    assert_eq!(cmds_cut, vec!["EEPROM".to_string()], "Cut copies the selected help query");
+    assert!(h1.state().dialog_state.help_edit_ctx.menu.is_none());
+    assert_eq!(h1.state().dialog_state.help_search, "", "Cut removed the selected help query");
+    assert_eq!(h1.state().dialog_state.help_edit_ctx.last_cursor, Some((0, 0)));
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "focus is back in the field after Cut");
+    // (10) Paste (clipboard XYZ): query becomes XYZ, caret after it, focus stays in the field; typing continues
+    rclick(&mut h1, cp);
+    assert_eq!(enabled_now(&h1, field_id, ""), vec![SEARCH_MENU_UNDO, SEARCH_MENU_PASTE], "empty text: Undo + Paste (clipboard text)");
+    lclick(&mut h1, item(SEARCH_MENU_PASTE).center());
+    assert!(h1.state().dialog_state.help_edit_ctx.menu.is_none());
+    assert_eq!(h1.state().dialog_state.help_search, "XYZ", "Paste inserted the clipboard text");
+    assert_eq!(h1.state().dialog_state.help_edit_ctx.last_cursor, Some((3, 3)), "caret after the pasted text");
+    assert!(h1.ctx.memory(|m| m.has_focus(field_id)), "focus is back in the field after Paste");
+    type_text(&mut h1, "!");
+    h1.step();
+    assert_eq!(h1.state().dialog_state.help_search, "XYZ!", "typing continues in the field after the menu action");
+    settle(&mut h1);
+    // (11) Select All + Delete: query emptied without copying; Undo restores, Redo removes again
+    rclick(&mut h1, cp);
+    lclick(&mut h1, item(SEARCH_MENU_SELECT_ALL).center());
+    assert_eq!(h1.state().dialog_state.help_edit_ctx.last_cursor, Some((0, 4)));
+    rclick(&mut h1, cp);
+    lclick(&mut h1, item(SEARCH_MENU_DELETE).center());
+    assert!(h1.state().dialog_state.help_edit_ctx.menu.is_none());
+    assert_eq!(h1.state().dialog_state.help_search, "", "Delete removed the whole selected help query");
+    assert_eq!(h1.state().dialog_state.help_edit_ctx.last_cursor, Some((0, 0)));
+    assert_eq!(copied(&h1).len(), 0, "Delete copies nothing");
+    rclick(&mut h1, cp);
+    lclick(&mut h1, item(SEARCH_MENU_UNDO).center());
+    assert_eq!(h1.state().dialog_state.help_search, "XYZ!", "Undo restores the deleted help query");
+    assert_eq!(h1.state().dialog_state.help_edit_ctx.last_cursor, Some((4, 4)));
+    rclick(&mut h1, cp);
+    assert!(enabled_now(&h1, field_id, "XYZ!").contains(&SEARCH_MENU_REDO), "Redo enabled after Undo");
+    lclick(&mut h1, item(SEARCH_MENU_REDO).center());
+    assert_eq!(h1.state().dialog_state.help_search, "", "Redo re-applies the Delete");
+    // (12) typing again; with the menu open a primary click on the dialog's 关闭 button closes the menu and is
+    // swallowed: the help dialog stays open
+    type_text(&mut h1, "EEPROM");
+    h1.step();
+    settle(&mut h1);
+    rclick(&mut h1, cp);
+    assert!(h1.state().dialog_state.help_edit_ctx.menu.is_some());
+    let close_center = egui::pos2(w - 24.0 - 64.0 + 32.0, h - 50.0 + 15.0);
+    lclick(&mut h1, close_center);
+    assert!(h1.state().dialog_state.help_edit_ctx.menu.is_none(), "clicking the 关闭 button outside the menu closes the menu");
+    assert_eq!(h1.state().dialog, crate::ui::Dialog::Help, "the closing click was swallowed: the help dialog is still open");
+    assert_eq!(h1.state().dialog_state.help_search, "EEPROM");
+    // (13) a click on a left-hand topic row while the menu is open is swallowed too (topic unchanged)
+    assert_eq!(h1.state().dialog_state.help_topic, 0);
+    rclick(&mut h1, cp);
+    let topic_one = egui::pos2(24.0 + 8.0 + 81.0, 104.0 + 10.0 + 33.0 + 14.0);
+    lclick(&mut h1, topic_one);
+    assert!(h1.state().dialog_state.help_edit_ctx.menu.is_none(), "clicking a topic row closes the menu");
+    assert_eq!(h1.state().dialog_state.help_topic, 0, "the help topic was not switched by the swallowed click");
+    assert_eq!(h1.state().dialog, crate::ui::Dialog::Help);
+    // (14) the clear × sits under the popup at the opening point: clicking it while the menu is open only hits the
+    // popup (padding) → the menu stays open and the query is not cleared
+    rclick(&mut h1, cp);
+    let clear_center = egui::pos2(sr.right() - 14.0, sr.center().y);
+    lclick(&mut h1, clear_center);
+    assert!(h1.state().dialog_state.help_edit_ctx.menu.is_some(), "the clear × under the open popup is covered by it: the menu stays open");
+    assert_eq!(h1.state().dialog_state.help_search, "EEPROM", "the query was not cleared by the click on the popup");
+    key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().dialog_state.help_edit_ctx.menu.is_none(), "Esc closes the menu");
+    assert_eq!(h1.state().dialog, crate::ui::Dialog::Help, "the dialog is still open after the popup consumed Esc");
+    // (15) without a menu the clear × clears the query and keeps the keyboard focus in the field
+    lclick(&mut h1, clear_center);
+    assert_eq!(h1.state().dialog_state.help_search, "", "the clear button clears the help query again");
+    type_text(&mut h1, "ab");
+    h1.step();
+    assert_eq!(h1.state().dialog_state.help_search, "ab", "typing works right after clicking the clear button");
+    // (16) a second Esc (no menu open) closes the dialog as before
+    key(&mut h1, egui::Key::Escape);
+    assert_eq!(h1.state().dialog, crate::ui::Dialog::None, "with no popup open Esc closes the help dialog");
 }

@@ -3122,3 +3122,64 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. **剪贴板镜像**：`clipboard_mirror_scan` 在本帧出现 `Event::Paste/Copy/Cut` 时置真；`Action::CopyLogs` 与日志消息菜单 Copy/Cut、两处搜索框菜单 Copy/Cut 也置真；外部程序在弹层开着期间改变剪贴板不被感知；系统剪贴板不可读时保持上一状态（只把“有文本”打开）。自动化测试全部用 `clipboard_override` 驱动，未触碰测试机剪贴板。
 7. **其它 `QLineEdit` 未接入**：帮助对话框搜索框、工作表对话框的路径/文件名框、设置对话框的输入框、表格内联编辑器（`cellEditor`）、设备卡片手动设定点输入（`setpointInput`，只读态/可编辑态各有 QSS）等仍没有右键菜单；本段只完成日志搜索框 ＋ 设备搜索框两处，共享助手已就位供后续复用。
 8. 仅离屏 wgpu + kittest；真实桌面（高分屏、多显示器边界、真实右键/剪贴板事件、输入法）与仪表未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
+
+---
+
+## P5c（第九十段）：帮助对话框搜索框（`HelpDialog.search`）右键菜单（第三个 `QLineEdit` 接入共享 `EditCtxState`）+ 修正 `Select All` 启用规则（全文已被选中时置灰，与 Qt 一致）
+
+### 背景与基准（PySide6 offscreen 实测 `HelpDialog.search` + 裸 `QLineEdit`）
+
+- `help_dialog.py`：`self.search = QLineEdit()`（占位文字 `搜索问题…`、`setClearButtonEnabled(True)`、`setFixedWidth(240)`、`textChanged → _filter`），页面样式 `PAGE_QSS QLineEdit { background:#FFFFFF; border:1px solid #E1E7F0; border-radius:8px; padding:5px 10px; font-size:12px; color:#1D2939; }`。离屏探针：`contextMenuPolicy == DefaultContextMenu` → `QLineEdit::createStandardContextMenu()`：与日志/设备搜索框同一套 9 个动作、`160×226`；空字段且剪贴板空 → 9 个动作全部禁用；键入 `"zero"` 且剪贴板 `"XYZ"` → `Undo`、`Paste`、`Select All` 启用，其余禁用；触发 `Select All` 后 `selectedText() == "zero"`，**此时再弹菜单 `Select All` 变为禁用（False）**，`Cut`/`Copy`/`Delete` 启用；`Copy` 把 `"zero"` 写入剪贴板。
+- 为确认这是 Qt 的通用规则，又用裸 `QLineEdit`（`abcdef`）逐态探针：空串 → `Select All` 禁用；无选区（有文本）→ 启用；选区 `0..3` → 启用；选区 `1..5`（非全文）→ 启用；选区 `0..6`（全文）→ **禁用**；部分选区 → 启用。结论：`Select All` 仅在「文本非空且当前选区不等于全文」时启用。
+- Rust 第八十八/八十九段的 `search_menu_enabled` 只判断「文本非空」就推入 `Select All`——在全文已被选中时仍显示为可用，与 Qt 不一致；帮助对话框搜索框此前没有右键菜单。
+
+### 改动
+
+**rust/crates/alicat-app/src/ui/main_view.rs**
+
+- `pub fn search_menu_enabled`：`if n > 0 && !(has_sel && lo == 0 && hi == n) { v.push(SEARCH_MENU_SELECT_ALL); }`（`lo/hi` 为截到字符数的有序选区；`has_sel = lo < hi`）。日志搜索框、设备搜索框、帮助搜索框三处共用此规则：全文选中时 `Select All` 置灰。
+- `clipboard_mirror_scan` 改为 `pub` 供 `dialogs.rs` 调用。
+- `paint_logs` 顶部 `search_popup_open` 与 `paint_devices` 顶部 `panel_blocked` 追加 `self.dialog_state.help_edit_ctx.menu.is_some() || self.dialog_state.help_edit_ctx.swallow_click`：帮助搜索菜单开着（或关闭它的那次点击尚未松开完成）时，日志面板与设备面板的指针处理同样被封锁（弹层整窗 `Foreground` Area 接管 `Response` 命中，闸门管住原始输入路径）。
+- 模态对话框调用处：`dialogs::paint(ui, dr, &self.state, self.dialog, &mut self.dialog_state, self.mark.as_ref(), &mut self.clipboard_has_text, self.clipboard_override.as_deref())`（新增剪贴板镜像与测试钩子两个参数）。
+- 模态 `Escape`：仅当 `self.dialog_state.help_edit_ctx.menu.is_none()` 时才关闭对话框（弹层开着时第一次 `Esc` 只关闭菜单——由 `paint_help` 内的菜单助手处理；弹层抢键盘，同 `QMenu`）；关闭对话框（`Esc` 路径与 `DialogResult::Close` 路径）都 `self.dialog_state.help_edit_ctx.reset()`；`Action::Help` 打开帮助（等同 Python 每次 `new HelpDialog`）也 `reset()`。
+
+**rust/crates/alicat-app/src/ui/dialogs.rs**
+
+- 引入 `use crate::ui::main_view::{EditCtxState, edit_ctx_before_text, edit_ctx_after_text_input, edit_ctx_paint, clipboard_mirror_scan};`。
+- `DialogState` 新字段 `pub help_edit_ctx: EditCtxState`（`Default` 里 `EditCtxState::default()`）。
+- `pub fn paint` 签名增加 `clipboard_has_text: &mut bool, clipboard_override: Option<&str>` 并转交 `paint_help`。
+- `paint_help`：开头 `let edit_blocked = dstate.help_edit_ctx.blocked();`（菜单开着或吞点击激活中）；标题栏关闭圆点 `header(...) && !edit_blocked`；搜索框：`field_id = ui.id().with("help_search")`（与原先相同 id）、`query = dstate.help_search.clone()`、`clipboard_mirror_scan(ui, clipboard_has_text)`、`edit_ctx_before_text(ui, &mut dstate.help_edit_ctx, field_id, search, &mut query, clipboard_has_text, clipboard_override, false)`（`search` 为 236×28 外框，菜单可盖住右侧清空 × 与下方列表）→ `right_pad` 改按 `query.is_empty()` 计算（菜单刚粘贴进文本时同帧让出 × 的位置）→ `TextEdit::singleline(&mut query).id(field_id)`（字体 12.5、颜色 `INK`、占位文字、margin 不变）→ `if resp.changed() || dstate.help_search != query { dstate.help_search = query.clone(); dstate.help_scroll = 0.0; }`（保持「改动即重置滚动」；菜单动作改的文本同帧生效）→ `edit_ctx_after_text_input(ui, &mut dstate.help_edit_ctx, field_id, search, &query, fr.pending_cursor, fr.refocus)`。清空 ×：显示条件改按 `!query.is_empty()`，悬停/手型/点击加 `!edit_blocked`，点击清空后 `ui.memory_mut(|m| m.request_focus(field_id))`（Qt 内置清空按钮点完焦点仍在字段）。左侧目录项：悬停手型与 `resp.clicked() && !edit_blocked`；答案区滚轮 `ui.rect_contains_pointer(pane) && !edit_blocked`；底部 `关闭` 主按钮 `primary(...) && !edit_blocked`；函数末尾（关闭按钮之后）`edit_ctx_paint(ui, &mut dstate.help_edit_ctx, field_id, &dstate.help_search, *clipboard_has_text)`，并在主键已抬起且本帧不是松开帧时清 `swallow_click`。
+
+### 验证
+
+- 既有日志/设备搜索菜单测试按新 `Select All` 规则更新 3 处断言（全文选中后期望列表去掉 `SEARCH_MENU_SELECT_ALL`）：日志测试第 (5) 步（`EEPROM` 类似物 `abc def` 全选 `(0,7)` 后 → `[Undo, Cut, Copy, Paste, Delete]`）、第 (8) 步（`XYZ` 全选 `(0,3)` 后 → `[Undo, Cut, Copy, Paste, Delete]`）；设备测试第 (7) 步（`CH4` 全选 `(0,3)` 后 → 同）。其余断言不变。
+- 新测 `snapshot_tests::help_search_context_menu_edits_help_query_like_python_lineedit`（离屏 wgpu 752×640，`MainView::dialog_only(..., Dialog::Help)`，`clipboard_override = Some("")` → `Some("XYZ")`，step dt 1/60）：
+  - (1) `dialog == Help`；`dialog_state.help_edit_ctx.last_field` 存在、`236×28`；`help_search` 空；无菜单；
+  - (2) 主键点搜索框中心 → 字段获焦；键入 `"EEPROM"` → `help_search == "EEPROM"`、`last_cursor == Some((6,6))`、`help_scroll == 0.0`、`dialogs::help_matches("EEPROM", 0)` 与默认不同（答案表被筛选）；步进 80 帧提交撤销点；
+  - (3) 空剪贴板无选区，次键点击字段内 `(sr.left+80, sr.top+14)` → 菜单开、`active=None`、字段失焦；`search_menu_enabled == [Undo, Select All]`；菜单矩形 `(cp.x.round, cp.y.round, 160, 226)`（在 752×640 帮助对话框内无需翻转）；渲染：白底、左/底 1 px `#D0D5DD`、`count(#EAECF0)==264` 且位于 `y+66`/`y+187`、Undo 深字；Redo/Cut/Copy/Paste/Delete 均灰字无深字无胶囊；Select All 深字 → 存 `help_search_ctx_menu_undo_select_all.png`；
+  - (4) `Esc` → 菜单关、`dialog == Help`（第一次 Esc 不关闭对话框）、焦点回字段、文本不变；
+  - (5) `clipboard_override = Some("XYZ")` → 右键 → `[Undo, Paste, Select All]`；悬停 Paste → 胶囊 `#EFF4FF` > 3000 px + 蓝字 `#1D4ED8` > 20 px → 存 `help_search_ctx_menu_hover_paste.png`；
+  - (6) 点 Select All → 菜单关、`last_cursor == Some((0,6))`、焦点回字段；
+  - (7) 全文选中再右键 → `[Undo, Cut, Copy, Paste, Delete]`（**Select All 置灰**，Qt 规则）；渲染 Select All `#8E949C` > 20 px 且无 `#1D2939`、Cut 深字 > 20 px → 存 `help_search_ctx_menu_whole_selection.png`；
+  - (8) Copy（悬停 + 按下帧读命令）→ 按下帧 `OutputCommand::CopyText == ["EEPROM"]`、菜单关、文本不变、选区保留 `(0,6)`、无 toast；
+  - (9) Cut → 按下帧 `CopyText == ["EEPROM"]`、`help_search == ""`、光标 `(0,0)`、焦点回字段；
+  - (10) 空文本 + 剪贴板有文本，右键 → `[Undo, Paste]`；点 Paste → `help_search == "XYZ"`、光标 `(3,3)`、焦点回字段；键入 `"!"` → `"XYZ!"`（菜单动作后仍可键入）；步进 80 帧；
+  - (11) Select All → `(0,4)`；右键点 Delete → `help_search == ""`、光标 `(0,0)`、无复制命令；右键点 Undo → 恢复 `"XYZ!"`、光标 `(4,4)`；右键 → Redo 可用；点 Redo → 回到 `""`；
+  - (12) 键入 `"EEPROM"` 稳定后右键 → 主键点对话框底部「关闭」按钮中心（`(w−24−64+32, h−50+15)`）→ 菜单关、`dialog == Help`（该次点击被吞掉、未触发关闭）；
+  - (13) 右键 → 主键点左侧第 2 个目录项中心 → 菜单关、`help_topic == 0` 不变（点击被吞）；
+  - (14) 右键 → 主键点清空 ×（位于弹层覆盖范围内）→ 菜单保持打开、`help_search == "EEPROM"`（点击落在弹层内边距上，未清空）；`Esc` → 菜单关、`dialog == Help`；
+  - (15) 无菜单时点清空 × → `help_search == ""`；直接键入 `"ab"` → `help_search == "ab"`（清空后焦点留在字段）；
+  - (16) 无菜单时再按 `Esc` → `dialog == None`（恢复原有行为）。
+- 运行：`cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 help_search_context_menu` → rc=0、**1 passed**（7.56 s）；`cargo test --workspace --offline` → rc=0、**316 passed**（app bin 118 = 117 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；`CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0`）。
+- 目视（166×232 裁剪 = 160×226 菜单 + 3 px 边，以 132 px `#EAECF0` 分隔线定位到菜单左上 `(564, 84)`）：`help_search_ctx_menu_undo_select_all.png`——白底圆角 8 细边，Undo（U 下划线）/ Select All（All 的 A 下划线）深色带 Ctrl+Z / Ctrl+A，Redo（R）/ Cut（C）/ Copy（C）/ Paste（P）下划线、Delete 无下划线均浅灰；`help_search_ctx_menu_whole_selection.png`——Select All 变浅灰，Cut / Copy / Paste / Delete 变深色；两帧菜单周围可见帮助对话框的搜索框/目录/答案卡片底图；与日志/设备搜索菜单同一画法，和 Python 探针结果（全文选中后 `Select All` 禁用）一致。
+- **docs 快照同步**：`docs/rust-verify/ui/` 中 116 张旧快照替换为本轮全量测试输出；新增 `help_search_ctx_menu_undo_select_all.png`、`help_search_ctx_menu_hover_paste.png`、`help_search_ctx_menu_whole_selection.png` 3 张。
+
+### 已知差异与限制（P5c 第九十段）
+
+1. **通用限制沿用第八十八/八十九段**：窗内 `Foreground` Area 叠层非系统弹窗、无阴影、只在窗口矩形内翻转/夹紧 4 px 边距；剪贴板只在弹层打开时读一次 + 本应用镜像，读不到保持上一状态；Undo/Redo 由 egui `TextEdit` 的 `Undoer` 承担（约 1 s 稳定期合并）；键盘仅 `Esc` / `↑/↓` / `Enter`，无 Alt 助记符、←/→、Home/End、Tab；自动化测试全用 `clipboard_override`，未触碰系统剪贴板。
+2. **帮助搜索框几何**：Rust 为 `236×28`（沿用既有布局；Qt `setFixedWidth(240)`、实高 29 px，样式 `PAGE_QSS` 的 `#E1E7F0` 边/圆角 8 仍是既有自绘外观），本段未改字段本身外观，只加菜单；菜单本体仍按 `theme.qss` `QMenu` 规则 `160×226`。
+3. **对话框内的 `Esc` 语义**：弹层开着时第一次 `Esc` 只关菜单、第二次关对话框（对齐 `QMenu` 抢键盘）。其它关闭途径（标题栏关闭圆点、`关闭` 按钮、`DialogResult::Close`、`Action::Help` 重开）都会重置 `help_edit_ctx`；若将来有从帮助对话框直接跳到别的对话框且不经过上述路径的入口，需要在那里补 `reset()`（当前没有）。
+4. **`Select All` 规则修正影响三个字段**：日志搜索框、设备搜索框、帮助搜索框在「全文已被选中」时 `Select All` 一律置灰（与裸 `QLineEdit` 探针一致）；原有两处测试断言已更新。Qt 在只读字段上另有规则——本应用三个字段都是可编辑的，未涉及只读分支。
+5. **清空 ×**：点击后 `request_focus` 让焦点留在字段（同设备搜索框）；清空不主动清空 egui `TextEdit` 的撤销历史（Qt `QLineEdit::clear()` 是否清撤销栈未探针），未在测试固定。
+6. **其它输入控件仍未接入**：设置对话框/设备设置对话框里的 `text_input` 文本框、表格内联编辑器 `cellEditor`、设备卡片手动设定点 `setpointInput`、工作表导入对话框的路径/文件名框等仍没有右键菜单；共享助手可直接复用。
+7. 仅离屏 wgpu + kittest；真实桌面（高分屏、多显示器边界、真实右键/剪贴板事件、输入法）与仪表未复验；未改 ustc-mw 安装（仍为第四十六段签名版 `491c09fdf5d4487d`）。
