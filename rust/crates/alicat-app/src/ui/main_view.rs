@@ -1656,11 +1656,13 @@ impl MainView {
         }
         widgets::rounded(&p, card, 18, Color32::WHITE, Some(Color32::from_rgb(0xE4, 0xE7, 0xEC)));
         let cx = card.center().x;
-        let mark_h = 47.0_f32; let title_h = 30.0_f32; let bar_h = 5.0_f32; let status_h = 16.0_f32;
+        // Python startup_splash: alicat_mark_pixmap(84) is a SQUARE 84×84 pixmap (the asset is 96×96); drawing it 84×47
+        // stretched the round mark into a flat blob (operator report, real ustc-mw 2026-12-23)
+        let mark_h = 84.0_f32; let title_h = 30.0_f32; let bar_h = 5.0_f32; let status_h = 16.0_f32;
         let block_h = mark_h + 18.0 + title_h + 36.0 + bar_h + 12.0 + status_h;
         let mut y = card.top() + (card.height() - block_h) / 2.0;
         if let Some(mark) = &self.mark {
-            let r = Rect::from_center_size(pos2(cx, y + mark_h / 2.0), vec2(84.0, mark_h));
+            let r = Rect::from_center_size(pos2(cx, y + mark_h / 2.0), vec2(mark_h, mark_h));
             p.image(mark.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
         y += mark_h + 18.0;
@@ -3093,7 +3095,9 @@ impl MainView {
         let ver_font = theme::regular(11.0);
         let title_w = widgets::text_width(ui, title, &title_font);
         let ver_w = widgets::text_width(ui, " v0.4.0", &ver_font);
-        let mark_w = 30.0; let mark_h = 17.0;
+        // Python titlebar: self.mark.setPixmap(alicat_mark_pixmap(18)); self.mark.setFixedSize(18, 18) — square 18×18
+        // (was 30×17, which stretched the square 96×96 asset 1.76× horizontally and distorted the logo)
+        let mark_w = 18.0; let mark_h = 18.0;
         let total = mark_w + 8.0 + title_w + ver_w;
         let start = rect.center().x - total / 2.0;
         if let Some(mark) = &self.mark {

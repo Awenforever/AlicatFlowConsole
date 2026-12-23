@@ -1,0 +1,41 @@
+{
+  "ports": [
+    {
+      "port": "COM3",
+      "present": true,
+      "device": "Prolific USB-to-Serial Comm Port (COM3)",
+      "serial": "6",
+      "vid_pid": "067B:2303",
+      "expected_serial": "",
+      "serial_matches": null,
+      "open_ok": true,
+      "error_kind": "",
+      "error": "",
+      "verdict": "绔彛鍙墦寮€"
+    },
+    {
+      "port": "COM4",
+      "present": true,
+      "device": "USB Serial Port (COM4)",
+      "serial": "ABBCDSQPA",
+      "vid_pid": "0403:6001",
+      "expected_serial": "",
+      "serial_matches": null,
+      "open_ok": true,
+      "error_kind": "",
+      "error": "",
+      "verdict": "绔彛鍙墦寮€"
+    }
+  ],
+  "present": [
+    "COM1",
+    "COM3",
+    "COM4"
+  ],
+  "likely_holders": [
+    "GameViewer.exe",
+    "GameViewerHealthd.exe",
+    "GameViewerServer.exe",
+    "GameViewerService.exe"
+  ]
+}

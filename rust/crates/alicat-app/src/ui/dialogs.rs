@@ -1403,7 +1403,8 @@ fn paint_about(ui: &mut Ui, rect: Rect, p: &egui::Painter, mark: Option<&Texture
     if header(ui, p, rect, "关于") { return Some(DialogResult::Close); }
     let cx = rect.center().x;
     if let Some(tex) = mark {
-        let r = Rect::from_center_size(pos2(cx, rect.top() + 104.0), vec2(96.0, 54.0));
+        // square aspect (the mark asset is 96×96; 96×54 distorted it). 56×56 keeps a clear gap above the title.
+        let r = Rect::from_center_size(pos2(cx, rect.top() + 98.0), vec2(56.0, 56.0));
         p.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
     widgets::text(p, pos2(cx, rect.top() + 156.0), Align2::CENTER_CENTER, "Alicat Manifold Vision", theme::semibold(21.0), INK);

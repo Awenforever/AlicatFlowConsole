@@ -4556,3 +4556,49 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. **守卫逻辑未改**：设定值/流量归零检查、EEPROM 写入预算、同设备 600 s 间隔、只看在线设备等仍在 `Engine::tare_device` 内（工作线程上、移动后的引擎里执行）；完成归还的引擎保留 `eeprom_writes / `tare_at` 等状态，故调零后 10 分钟内再次调零仍被拒绝（既有守卫测试在异步往返后验证「距上次调零不足 600 秒」）。守护进程模式：`EngineHandle::daemon` 也在后台线程调用（`DaemonEngine` 为 Send，RPC 调零不阻塞 UI），但未对真实 daemon 测过；服务端舍入/行为差异沿用既有登记。
 7. **测试范围**：全部使用桩引擎（`SlowTareBus` / `panic_on_tare` / `StubTareBus`）与 demo 模拟器；**未对真实仪表执行任何 EEPROM 写入或调零**（真机写操作须用户当窗授权）；未在真实桌面测量多秒调零下的界面响应；`d3d10warp.dll` 偶发崩溃仍只以 `-- --test-threads=1` 串行缓解（非根因修复）；其它既有差异沿用第九十三–一百一十五段；未改旧 Python 参考（`3138d28`）；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
 
+
+
+---
+
+## P5c（第一百一十七段 · 真机验收驱动修复）：实例锁 PID 复用误判（startup.rs）＋ 品牌 logo 等比失真三处（标题栏 18×18、闪屏 84×84、关于 56×56）；ustc-mw 真机只读 / 真实桌面 GUI / 授权调零与气体写入验收
+
+> 完整记录、命令、原始 JSON/报告与截图索引见 `docs/rust-verify/real-acceptance/ustc-mw-20261223/REPORT.md`。本段为 2026-12-23 用户告知「ustc-mw 解锁、Alicat 设备上电」后在真机上做的验收与随之发现的两个真实缺陷的修复。
+
+### 背景与授权
+
+- 环境：ustc-mw（DESKTOP-MGCJK2F，100.69.4.101，用户 wmw，console 会话 1 已解锁）；COM3 Prolific USB-to-Serial、COM4 FTDI USB Serial Port 均 OK；旧安装为 2026-12-21 的第四十六段签名版 `491c09fdf5d4487d`；`config.json` sha256[:16] `f1787d3a535c30d5`（5976 B）。
+- 用户当窗授权（`ask_user_question`）：构建并升级安装最新版到 ustc-mw；CLI 只读 + GUI 只读查看/截图；写操作仅授权零点校验 Unit B·CH4（COM4）、零点校验 Unit A·He（COM3）、真实串口链路自检（link-check-live / 诊断对话框链路自检）、气体/单位等配置写入（写后回读并恢复）。**未授权通气类（设定值写入/应用工况）**——未执行任何设定值写入/应用工况/通气；单位切换未执行，仅气体切换一次并恢复。
+- 用户随后指出标题栏 Alicat logo 视觉畸变失真，要求注意视觉细节；并说明 ustc-mw 正由操作者使用屏幕 → **暂停一切抢占前台的操作**，已停止测试用 GUI 实例并删除 4 个交互计划任务；需前台的验收项攒到「待通知集中执行」清单（见 REPORT `8）。
+
+### 改动
+
+**`rust/crates/alicat-core/src/startup.rs`（实例锁 PID 复用修复）**
+- `process_alive(pid: u32, lock_epoch: Option<u64>)`（Windows）：`OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` → `GetProcessTimes` 取进程创建时间（FILETIME 转 Unix 秒）→ 与锁文件的写入时间戳比较（容差 +5 s）：`start_unix <= lock_epoch + 5` 才认为原主人仍存活；PID 已被复用（新进程晚于锁时间启动）→ 判陈旧并被 `acquire_instance_lock` 抢占；无时间戳的旧锁保守沿用 OpenProcess 结果。非 Windows 维持「死锁即抢」。
+- 新增单测：`lock_with_a_recycled_pid_that_started_after_the_lock_is_stolen`、`cfg(windows) lock_owned_by_a_live_process_that_started_before_the_lock_is_respected`。
+
+**品牌 logo 等比修复（素材 `assets/alicat_mark.png` 实测 96×96 正方形；Python 参考 titlebar.py 146–147 用 18×18、startup_splash.py 48 用 84×84）**
+- `rust/crates/alicat-app/src/ui/main_view.rs` `paint_titlebar`：`mark_w = 30.0; mark_h = 17.0` → **`mark_w = 18.0; mark_h = 18.0`**（原先横向拉伸 1.76×，与标题间距 8 px 不变）。
+- `rust/crates/alicat-app/src/ui/main_view.rs` `paint_splash`：`mark_h = 47.0` 且矩形 `vec2(84.0, mark_h)` → **`mark_h = 84.0`、矩形 `vec2(mark_h, mark_h)`**（原先 84×47 拉伸 1.79×）。
+- `rust/crates/alicat-app/src/ui/dialogs.rs` `paint_about`：矩形 `vec2(96.0, 54.0)` → **`vec2(56.0, 56.0)`**、中心 `rect.top() + 98.0`（原先 96×54 拉伸 1.78×；Python 关于页用 32×32 蓝色 about 图标的差异为既有差异，本轮只修等比）。
+- 其它 `p.image` 仅此三处；app_icon 取 ICO 最大 PNG 帧真实尺寸无拉伸。
+
+### 验证与真机结果（摘要）
+
+- **构建/部署**：构建 1（`c8f1426`：app `3b303c9fdbc43196` / setup `7080c32c834aa886` / payload `8a08b80620c02211`）→ 16:17:15 安装 Valid；构建 2（+实例锁修复：app `4b573defe5e3ef24` / setup `36299653b8f2a376` / payload `038c545410f5bfe9`）→ 16:49:48 安装 Valid；构建 3（+logo 修复，**当前安装**：app `ac01e1d7148c89fb` / uninstaller `3de094b0f88ce5a7` / setup `a9b488d1ba634361` / payload `4f04a94c822d2ea1`）→ 17:12:33 安装 Valid。三次 `setup.exe --silent --scope machine` rc=0，`config.json` 始终未变（`f1787d3a535c30d5` 5976 B），无旧部署/`C:\AlicatRig` 改动。
+- **实例锁缺陷实证**：构建 1 启动 GUI 立即退出（stderr「已经有一个 Alicat 控制台在运行…」）；锁文件残留 `70396 1797813746 running`，PID 70396 当时是 `msedge.exe` 渲染进程（启动 12/23 05:03:57）。修复后构建 2 在同一陈旧锁文件仍在磁盘时成功启动 GUI（会话 1，pid 82596，hwnd 41227766，responding），并记录既有 WARN「检测到上次会话未正常关闭（session.running 残留）…」。
+- **logo 修复验证**：离屏快照 `ui_startup_splash.png`、`ui_dialog_about.png` 已肉眼复核为方形品牌标；从更新后的 `main_readonly.png` 裁切放大标题栏可见 18×18 方形标；docs/ui 快照同步 136 张（无新增无删除）。构建 3 真实桌面复查待前台批次。
+- **CLI 只读真机（构建 1）**：`--port-report --port-report-json` rc=0（COM3/COM4 `open_ok=true`）；`--probe-hardware --samples 10` ok=true read_only=true 2/2 在线 10/10 样本（A：He SLPM 14.77 PSIA/31.84℃/流量 0/设定 0/延迟 42.8 ms；B：CH4 SCCM 14.80 PSIA/32.13℃/流量 0/设定 0/total 0/延迟 36.9 ms）；`--scan` rc=0 found 3 台（COM3 上 A/He 与 **E/Air** 都应答，COM4 上 B/CH4；E 未在 config 中启用，未擅自改配置）；`--link-check-live` rc=0 ok=true reused=true：COM3 bus1 A 轮询 48 B/33.1 ms、COM4 port2 B 轮询 59 B/36.6 ms，verdict 均「复用当前连接 · 链路正常」。旧版 `491c09` 15:55 只读 probe 也 ok=true 2/2 在线（A 曾首条超时 0.45 s 后自动重试恢复）。`--screenshot` 实测为离屏渲染不建窗口不连接（非真实桌面截图）。
+- **真实桌面 GUI（构建 2，会话 1，应用窗口区域截图 1400×860）**：① 启动未连接主窗口（`gui-01-app-start.png`，卡 He A·COM3 / CH4 B·COM4 离线待数据，日志含 session.running 残留 WARN 与控制口开启 INFO）；② 点诊断 → 对话框问题页 0/2、4 错误·2 警告（两台离线×2、两台没有满量程×2、尚未连接设备、未选来源列、未加载 Excel）`gui-02-diagnostics.png`；③ 点「重试连接」→ 真实经 alicatd 连接成功（日志 设备连接：He A·COM3 Unit A 在线 / CH4 B·COM4 Unit B 在线），主窗口 2/2 在线实时读数（He 0.000 slpm、CH4 0.00 sccm、压力 14.8 kPa、温度 32.0/32.4℃）`gui-03b-main-connected.png`；**同一击后还弹出了 He·A 设备设置对话框**（`gui-03-clickthrough-device-settings.png`，疑似诊断对话框关闭帧的点击穿透到下方主窗口设备卡，列前台批次复现定位）；④ 再次诊断：2/2 在线、2 错误·1 警告（余下为两台 full_scale=0 的「没有满量程」配置缺口与未选来源列）、40 ms 延迟、3 系统串口 `gui-04-diagnostics-connected.png`；⑤ 设备页实时表：He A·COM3 / A / 在线 / He / 0.000 / 0.000 / 0.00 / 延迟 33 与 CH4 B·COM4 / B / 在线 / CH4 / 0.000 / 0.000 / 0.00 / 延迟 42 `gui-05-devices-live.png`；⑥ 选 CH4 B 行后点零点校验 → 真实确认卡（「将对该设备执行一次调零（写 EEPROM）：CH4 B · COM4」及两条确认事项、EEPROM 10 分钟提示、红「调零」/「取消」）`gui-07-tare-B-confirm.png`。**未在 GUI 点「调零」**（操作者开始使用屏幕即停）。
+- **授权真机写操作（无窗口 daemon RPC，后台）**：`--daemon --daemon-port 47310`（RPC 47311）——① `tare_device ["scan_b", true, 600.0]` → [true, "CH4 B · COM4: 调零完成，调零后流量 Some(0.0)，压力 Some(14.81) PSIA。"]；`tare_device ["scan_a", true, 600.0]` → [true, "He A · COM3: 调零完成，调零后流量 Some(0.0)，压力 Some(14.78) PSIA。"]；同会话再调 scan_b → [false, "…距上次调零不足 600 秒，请等待 596 秒（保护 EEPROM）。"]；② 新 daemon 会话做气体写入/回读/恢复：BEFORE scan_b gas=CH4 SCCM → `change_gas ["scan_b","N2"]` [true, "…气体已写入设备并回读确认 → N2"] → snapshots scan_b gas=N2（流量 0，压力 14.81；scan_a 仍 He 14.78）→ `change_gas ["scan_b","CH4"]` [true, "…→ CH4"] → snapshots scan_b gas=CH4（流量 0，压力 14.81；scan_a 仍 He 14.79）。两次会话均 `disconnect` 后停止进程，procs=0，config 未变。原始报告 `daemon-tare-report.txt`、`daemon-gas-report.txt`。未执行单位切换。
+- **全量测试（本机，改动后）**：`cargo test --workspace --offline -- --test-threads=1` → **rc=0，356 passed，BAD=0**（app bin 154、core lib 101 = 99 + 2 新 startup 测试；app bin 711.30 s、整个 cargo 命令 1003.1 s；无 d3d10warp.dll 崩溃）。
+
+### 已知差异与限制（P5c 第一百一十七段）
+
+1. **前台验收未完成**：构建 3（logo 修复版 ac01e1d7148c89fb）的真实桌面窗口/闪屏/关于页尚未肉眼复查（只有离屏快照与旧构建 2 的真实截图）；GUI 端到端「调零」异步流程未在真实桌面执行（daemon RPC 已真机完成两台调零）；GUI 诊断「链路自检」按钮真机未测（代码仍 `live=None`，预期在 GUI 占用串口时复现打开失败，需前台确认并修复）；GUI 控制口气体写入/界面 toast/单位不一致提示未测；真实指针交互（滚轮、tooltip、文本选择复制、键盘导航、下拉）未在真实桌面复验。全部列入 REPORT `8 待用户通知后集中执行。
+2. **疑似点击穿透**：真实桌面点击诊断「重试连接」后连接成功，但关闭诊断对话框的同一击还触发了下方主窗口 He A 设备卡打开「设备设置」对话框（真实截图 gui-03-clickthrough-device-settings.png）；未能离线复现或排除自动化点击时序因素，尚未修复；列前台批次复现定位。
+3. **再次真机调零的注意**：`Engine::tare_device` 的 600 s / EEPROM 预算计数为引擎进程内内存态。`7.1` 已对两台真机各调零一次（EEPROM 已写）；GUI 若重新启动新引擎再点调零会再次真实写 EEPROM（daemon 会话已结束、不共享计数）。前台批次是否再做 GUI 真机调零需用户确认（或等 >10 分钟 / 只在 demo 桩验证 GUI 流程）。
+4. **发现但未改的真机配置**：scan_a/scan_b 的 `full_scale=0` 导致诊断两条「没有满量程」错误；COM3 上还应答 unit E（Air）未配置/未启用；是否补满量程或纳入第三台设备由用户拍板（未改 config）。
+5. **真机写操作范围**：只做了授权的调零（两台各一次）与气体切换/恢复（Unit B CH4→N2→CH4）；未做单位切换；未做任何设定值写入、应用工况或通气；未测 Modbus（配置为 ASCII 路径）。daemon RPC 测试使用构建 2（引擎代码与构建 3 相同，构建 3 仅改 UI 绘制）；构建 3 安装后未再跑写操作。旧版 `491c09` 的 probe 输出未存原始文件（仅记录数值）。
+6. **构建/签名/回滚**：三次升级均为同一本机测试 CA 签名（同第四十六段，非商业 CA；uninstaller 离线签名无时间戳）；旧版 `491c09` 的 setup/app 未单独保留在当前 dist（回滚需从原构建产物或 git 重新构建，旧版安装在升级时被覆盖）；安装器未做卸载/重装演练。
+7. **SSH 别名与环境**：本机 `~/.ssh/config.tailnet` 当前未解析 `ustc-mw` 别名（`ssh ustc-mw` 失败），本轮用显式 `-i ~/.ssh/id_tailnet wmw@100.69.4.101`；未修改 ssh 配置。远端临时目录/scratch 于收尾删除；本机与远端 scratch 清理见协作中心记录。其它既有差异沿用第九十三–一百一十六段。
+

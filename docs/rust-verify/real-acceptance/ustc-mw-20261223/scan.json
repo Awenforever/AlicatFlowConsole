@@ -1,0 +1,57 @@
+{
+  "app": "AlicatFlowConsole",
+  "config": "C:\\ProgramData\\AlicatFlowConsole\\config.json",
+  "found": [
+    {
+      "gas": "He",
+      "numeric": [
+        14.77,
+        31.84,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "port": "COM3",
+      "raw": "A +014.77 +031.84 +00.000 +00.000 00.000     He",
+      "status": [],
+      "unit": "A"
+    },
+    {
+      "gas": "Air",
+      "numeric": [
+        14.89,
+        28.21,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "port": "COM3",
+      "raw": "E +014.89 +028.21 +0000.0 +0000.0 0000.0     Air",
+      "status": [],
+      "unit": "E"
+    },
+    {
+      "gas": "CH4",
+      "numeric": [
+        14.8,
+        32.13,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "port": "COM4",
+      "raw": "B +014.80 +032.13 +000.00 +000.00 +000.00 +000000.0    CH4",
+      "status": [],
+      "unit": "B"
+    }
+  ],
+  "mode": "scan",
+  "port_errors": {},
+  "ports": [
+    "COM1",
+    "COM3",
+    "COM4"
+  ],
+  "time": "2026-12-23T16:19:53"
+}

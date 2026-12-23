@@ -1,0 +1,18 @@
+﻿daemon pid=14560
+
+connect ok=True
+
+BEFORE: scan_a: online=True gas=He unit=SLPM setpoint=0.0 mass=0.0 vol=0.0 pressure=14.79 | scan_b: online=True gas=CH4 unit=SCCM setpoint=0.0 mass=0.0 vol=0.0 pressure=14.81
+
+change_gas scan_b -> N2: {"ok":true,"result":[true,"CH4 B · COM4: 气体已写入设备并回读确认 → N2"]}
+
+AFTER_WRITE: scan_a: online=True gas=He unit=SLPM setpoint=0.0 mass=0.0 vol=0.0 pressure=14.78 | scan_b: online=True gas=N2 unit=SCCM setpoint=0.0 mass=0.0 vol=0.0 pressure=14.81
+
+change_gas scan_b -> CH4 (restore): {"ok":true,"result":[true,"CH4 B · COM4: 气体已写入设备并回读确认 → CH4"]}
+
+AFTER_RESTORE: scan_a: online=True gas=He unit=SLPM setpoint=0.0 mass=0.0 vol=0.0 pressure=14.79 | scan_b: online=True gas=CH4 unit=SCCM setpoint=0.0 mass=0.0 vol=0.0 pressure=14.81
+
+disconnect: {"ok":true,"result":null}
+
+daemon stopped
+
