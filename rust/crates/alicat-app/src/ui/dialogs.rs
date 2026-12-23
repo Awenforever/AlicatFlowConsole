@@ -188,12 +188,21 @@ pub struct DialogState {
     pub diag_port_menu: Option<String>,
     /// Diagnostics 问题 page scroll offset in px (Python QScrollArea#issuesScroll; 0 = top). Clamped to the content.
     pub diag_issues_scroll: f32,
+    /// Diagnostics 问题 page scrollbar thumb drag: pointer offset inside the thumb while dragging the thin indicator
+    /// (Python QScrollArea's platform scrollbar can be dragged as well as wheel-scrolled). None while not dragging.
+    pub diag_issues_drag: Option<f32>,
     /// Diagnostics 设备 table: device_id of the row currently under the pointer (None = no row hovered) and when that
     /// hover started. Python sets the four-line _device_row text as every cell's Qt tooltip; Qt shows it after a hover delay.
     pub diag_tip_hover: Option<String>,
     pub diag_tip_since: Option<std::time::Instant>,
     /// Diagnostics 设备 table scroll offset in px (Python QTableWidget vertical scroll; 0 = first row).
     pub diag_devices_scroll: f32,
+    /// Diagnostics 设备 table scrollbar thumb drag grab offset in px (same as diag_issues_drag; None while not dragging).
+    pub diag_devices_drag: Option<f32>,
+    /// Last painted scrollbar geometry of the 问题 page / 设备 table: (track rect, thumb height, max scroll), None when
+    /// the content fits. Same role as MainView.last_log_scroll_geom (lets tests aim pointer events at the real bar).
+    pub last_diag_issues_scroll_geom: Option<(Rect, f32, f32)>,
+    pub last_diag_devices_scroll_geom: Option<(Rect, f32, f32)>,
     /// Diagnostics read-only text panes (通信原帧 pane 0, 配置 pane 1, 链路自检 link panel pane 2): character selection
     /// (Python QPlainTextEdit read-only), drag state and the open right-click menu (pane, window position).
     pub diag_sel: Option<DiagTextSel>,
@@ -206,7 +215,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_sel: None, diag_sel_drag: false, diag_ctx: None } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None } }
 }
 
 impl DialogState {
@@ -830,6 +839,8 @@ fn paint_diag_issues(ui: &mut Ui, p: &egui::Painter, body: Rect, findings: &[ali
         card(p, row);
         widgets::text(p, pos2(row.left() + 16.0, row.top() + 22.0), Align2::LEFT_CENTER, "没有发现需要处理的问题", theme::semibold(13.0), INK);
         widgets::text(p, pos2(row.left() + 16.0, row.top() + 46.0), Align2::LEFT_CENTER, "连接、端口和配置都通过了当前检查。", theme::regular(12.0), MUTED);
+        dstate.diag_issues_drag = None;
+        dstate.last_diag_issues_scroll_geom = None;
         return None;
     }
     let top_pad = 8.0_f32;
@@ -927,13 +938,37 @@ fn paint_diag_issues(ui: &mut Ui, p: &egui::Painter, body: Rect, findings: &[ali
         y += h + gap;
     }
     if max_scroll > 0.0 {
-        // thin scroll indicator on the right edge of the viewport (QScrollArea's rounded scrollbar is a platform widget)
+        // thin scroll indicator on the right edge of the viewport (QScrollArea's rounded scrollbar is a platform widget).
+        // Like the log panel's scrollbar it can be dragged (grab the thumb, or press the track to jump there); the
+        // wheel over the body keeps working because its hit area ends where the scrollbar's starts.
         let track = Rect::from_min_max(pos2(body.right() - 6.0, body.top() + 4.0), pos2(body.right() - 2.0, body.bottom() - 4.0));
-        widgets::rounded(p, track, 2, Color32::from_rgba_unmultiplied(0x98, 0xA2, 0xB3, 40), None);
         let thumb_h = ((body.height() - 8.0) * (body.height() / content_h)).clamp(28.0, track.height());
+        let hit = Rect::from_min_max(pos2(body.right() - 10.0, track.top()), pos2(body.right(), track.bottom()));
+        dstate.last_diag_issues_scroll_geom = Some((track, thumb_h, max_scroll));
+        let resp = ui.interact(hit, ui.id().with("diag_issues_scrollbar"), Sense::click_and_drag());
+        if resp.hovered() || resp.is_pointer_button_down_on() { ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical); }
+        if resp.is_pointer_button_down_on() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if dstate.diag_issues_drag.is_none() && ui.ctx().input(|i| i.pointer.any_pressed()) {
+                    // fresh press: on the thumb → grab at the pointer offset; on the track → grab the thumb centre
+                    let top = track.top() + (dstate.diag_issues_scroll / max_scroll).clamp(0.0, 1.0) * (track.height() - thumb_h);
+                    dstate.diag_issues_drag = Some(if pos.y >= top && pos.y <= top + thumb_h { pos.y - top } else { thumb_h / 2.0 });
+                } else if let Some(grab) = dstate.diag_issues_drag {
+                    dstate.diag_issues_scroll = crate::ui::main_view::scroll_from_thumb_drag(pos.y, track.top(), track.height(), thumb_h, grab.clamp(0.0, thumb_h), max_scroll);
+                }
+            }
+        } else if dstate.diag_issues_drag.is_some() {
+            dstate.diag_issues_drag = None;
+        }
+        let active = resp.hovered() || resp.is_pointer_button_down_on();
+        let scroll = dstate.diag_issues_scroll.clamp(0.0, max_scroll);
+        widgets::rounded(p, track, 2, Color32::from_rgba_unmultiplied(0x98, 0xA2, 0xB3, 40), None);
         let t = (scroll / max_scroll).clamp(0.0, 1.0);
         let thumb = Rect::from_min_size(pos2(track.left(), track.top() + t * (track.height() - thumb_h)), vec2(track.width(), thumb_h));
-        widgets::rounded(p, thumb, 2, Color32::from_rgba_unmultiplied(0x98, 0xA2, 0xB3, 150), None);
+        widgets::rounded(p, thumb, 2, if active { Color32::from_rgb(0x98, 0xA2, 0xB3) } else { Color32::from_rgba_unmultiplied(0x98, 0xA2, 0xB3, 150) }, None);
+    } else {
+        dstate.diag_issues_drag = None;
+        dstate.last_diag_issues_scroll_geom = None;
     }
     // Open FlatCombo dropdown list for a port_options picker: a flat white panel 4 px below the field, 26 px rows,
     // hover wash, selected row accent. Picking a row only changes the stored index; 改用 applies it. A click elsewhere
@@ -1005,6 +1040,8 @@ fn paint_diag_devices(ui: &mut Ui, p: &egui::Painter, body: Rect, state: &UiStat
         widgets::text(p, pos2(body.center().x, body.top() + 78.0), Align2::CENTER_CENTER, "尚无设备快照", theme::regular(12.5), MUTED);
         dstate.diag_tip_hover = None;
         dstate.diag_tip_since = None;
+        dstate.diag_devices_drag = None;
+        dstate.last_diag_devices_scroll_geom = None;
         return;
     }
     // keyboard navigation (QTableWidget default): arrows move the current row, Home/End jump to first/last, and the
@@ -1068,14 +1105,37 @@ fn paint_diag_devices(ui: &mut Ui, p: &egui::Painter, body: Rect, state: &UiStat
         row_top += row_h;
     }
     if max_scroll > 0.0 {
-        // thin scroll indicator on the right edge (QTableWidget's rounded scrollbar is a platform widget)
+        // thin scroll indicator on the right edge (QTableWidget's rounded scrollbar is a platform widget); draggable
+        // like the log panel's scrollbar: grab the thumb, or press the track to jump there.
         let track = Rect::from_min_max(pos2(body.right() - 6.0, rows_top + 4.0), pos2(body.right() - 2.0, body.bottom() - 4.0));
-        widgets::rounded(p, track, 2, Color32::from_rgba_unmultiplied(0x98, 0xA2, 0xB3, 40), None);
         let inner_h = (viewport_h - 8.0).max(1.0);
         let thumb_h = (inner_h * (viewport_h / content_h)).clamp(28.0, track.height());
+        let hit = Rect::from_min_max(pos2(body.right() - 10.0, track.top()), pos2(body.right(), track.bottom()));
+        dstate.last_diag_devices_scroll_geom = Some((track, thumb_h, max_scroll));
+        let resp = ui.interact(hit, ui.id().with("diag_devices_scrollbar"), Sense::click_and_drag());
+        if resp.hovered() || resp.is_pointer_button_down_on() { ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical); }
+        if resp.is_pointer_button_down_on() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if dstate.diag_devices_drag.is_none() && ui.ctx().input(|i| i.pointer.any_pressed()) {
+                    // fresh press: on the thumb → grab at the pointer offset; on the track → grab the thumb centre
+                    let top = track.top() + (dstate.diag_devices_scroll / max_scroll).clamp(0.0, 1.0) * (track.height() - thumb_h);
+                    dstate.diag_devices_drag = Some(if pos.y >= top && pos.y <= top + thumb_h { pos.y - top } else { thumb_h / 2.0 });
+                } else if let Some(grab) = dstate.diag_devices_drag {
+                    dstate.diag_devices_scroll = crate::ui::main_view::scroll_from_thumb_drag(pos.y, track.top(), track.height(), thumb_h, grab.clamp(0.0, thumb_h), max_scroll);
+                }
+            }
+        } else if dstate.diag_devices_drag.is_some() {
+            dstate.diag_devices_drag = None;
+        }
+        let active = resp.hovered() || resp.is_pointer_button_down_on();
+        let scroll = dstate.diag_devices_scroll.clamp(0.0, max_scroll);
+        widgets::rounded(p, track, 2, Color32::from_rgba_unmultiplied(0x98, 0xA2, 0xB3, 40), None);
         let t = (scroll / max_scroll).clamp(0.0, 1.0);
         let thumb = Rect::from_min_size(pos2(track.left(), track.top() + t * (track.height() - thumb_h)), vec2(track.width(), thumb_h));
-        widgets::rounded(p, thumb, 2, Color32::from_rgba_unmultiplied(0x98, 0xA2, 0xB3, 150), None);
+        widgets::rounded(p, thumb, 2, if active { Color32::from_rgb(0x98, 0xA2, 0xB3) } else { Color32::from_rgba_unmultiplied(0x98, 0xA2, 0xB3, 150) }, None);
+    } else {
+        dstate.diag_devices_drag = None;
+        dstate.last_diag_devices_scroll_geom = None;
     }
     // hover bookkeeping for the row tooltip: moving to another row restarts the delay, leaving all rows clears it
     if dstate.diag_tip_hover.as_deref() != hovered_id.as_deref() {

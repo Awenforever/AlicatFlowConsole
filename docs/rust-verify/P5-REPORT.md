@@ -4948,3 +4948,35 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. 演示模式仍不写配置；模拟/测试引擎若成功连接也会触发（仅非 demo），测试已用临时 `config_path_override› 隔离。
 6. 仅状态级测试（StubBus/FlakyBus，无真实串口/daemon/仪表）；未改 Python 参考（3138d28）。
 
+
+---
+
+## P5c（第一百二十八段 · 真机验收驱动修复 ⑩）：诊断对话框「问题」页与「设备」表的滚动条可拖拽（对齐 Python QScrollArea / QTableWidget 平台滚动条：按下滑块抓取、拖动按行程映射、按轨道抓滑块中心、松开结束；光标 ResizeVertical，悬停/按下加深）
+
+> 续第 119–127 段。R144 仍按用户指示等通知再做 ustc-mw 部署/真机。诊断对话框的「问题」页（P5c 第一百一十二段）与「设备」表（第一百一十三/一百一十四段）此前只有鼠标滚轮滚动，右侧细滚动指示条是纯绘制的（`widgets::rounded›），拖不动；Python 里它们是 QScrollArea / QTableWidget，自带平台滚动条滑块可拖、轨道可点。本段把两处指示条做成与日志面板/过滤下拉相同的可交互滚动条（复用 `main_view::scroll_from_thumb_drag›）。
+
+### 基准（Python）
+- 诊断对话框「问题」页：issues_box 在 QScrollArea#issuesScroll 中，竖直滚动条滑块可拖、轨道可点击（Qt QScrollBar 行为）；「设备」页：QTableWidget 竖直滚动条同理。日志面板已按此对拍（R 前段：滑块拖拽 + 抓取偏移 + ResizeVertical 光标）。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/dialogs.rs›：
+  - `DialogState› 新字段：`pub diag_issues_drag: Option<f32>›、`pub diag_devices_drag: Option<f32>›（拖动时指针在滑块内的偏移，松开/无滚动条/空列表/签名变化/重新打开时清 None）；测试观测字段 `pub last_diag_issues_scroll_geom: Option<(Rect, f32, f32)>›、`pub last_diag_devices_scroll_geom: Option<(Rect, f32, f32)>›（上次绘制的 (轨道 Rect, 滑块高, max_scroll)，内容不溢出/空时为 None；与既有 `MainView.last_log_scroll_geom› 同角色，供测试把指针事件对准真实滚动条）。Default 初始化全部 None。
+  - `paint_diag_issues› 滚动条块（max_scroll > 0）：在轨道右侧画细条不变（track = body.right()-6..-2, top+4..bottom-4），新增命中区 `hit = (body.right()-10 .. body.right(), track.top()..track.bottom())›，`ui.interact(hit, id("diag_issues_scrollbar"), Sense::click_and_drag())›；悬停或按住时 `CursorIcon::ResizeVertical›；按下逻辑沿用过滤下拉的 `is_pointer_button_down_on()› 模式：当 `drag.is_none()› 且 `pointer.any_pressed()›（新按下）→ 指针在滑块内则 `Some(pos.y - thumb_top)›（抓取偏移），否则（按在轨道）`Some(thumb_h/2.0)›（抓滑块中心）；拖动中 → `diag_issues_scroll = scroll_from_thumb_drag(pos.y, track.top(), track.height(), thumb_h, grab.clamp(0,thumb_h), max_scroll)›（按行程映射并夹紧 0..max_scroll）；按住结束（不在按住）→ 清 `diag_issues_drag=None›；活动（hover/按住）时滑块色从 rgba(98,162,179,150) 加深为 rgb(98,162,179)（同日志面板）。空发现列表（"没有发现需要处理的问题"）与列表适配（max_scroll=0）时清 drag 与 geom。
+  - `paint_diag_devices› 滚动条块（max_scroll > 0）：同一实现（id("diag_devices_scrollbar")，track 基于 rows_top+4..body.bottom()-4，thumb_h = inner_h*(viewport_h/content_h).clamp(28, track.height())，hit = body.right()-10..body.right()）。空行（"尚无设备快照"）与适配时清 drag 与 geom。滚轮滚动/键盘 ↑↓/Home/End 自动滚入/行选择逻辑均未改（滚动条命中区在 body 最右 10 px，与滚轮 hover 判定 `body.contains(pos)› 兼容；行交互区用 `usable_right = body.right()-10›，不会与滚动条命中区重叠）。
+- `rust/crates/alicat-app/src/ui/main_view.rs›：`refresh_diagnostics› 在签名变化重置滚动偏移处同时清 `diag_issues_drag›；打开诊断对话框重置处清 `diag_issues_drag› 与 `diag_devices_drag›。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs›：新增 `diagnostics_scrollbars_drag_like_scroll_areas›。
+
+### 验证
+- 新测 `diagnostics_scrollbars_drag_like_scroll_areas›（wgpu Harness，dialog_only；两页都用绘制的 `last_diag_*_scroll_geom› 定位真实轨道/滑块，不硬编码 x）：
+  - 问题页（1280×860；12 条含 detail 的发现 → 内容 892，视口 598，max_scroll=294）：几何 max_scroll==294；指针移入轨道中间 x、滑块顶下 20 px 处按下 → `diag_issues_drag == Some(20.0)› 且偏移仍 0（只按不拖不滚动）；向下拖到「抓取点 + 半个行程」→ 偏移 ≈ max_scroll/2（容差 0.05）；继续拖过底部 → 夹到 max_scroll，抓取偏移仍 20；松开 → drag None、偏移保留 max；在滑块上方轨道按下 → 抓 thumb_h/2（不跳变）；再拖 +4 px → scroll_from_thumb_drag 按滑块中心映射（本处回到 0，已断言）；松开后 drag None；在滑块下方轨道按下 → 抓 thumb_h/2；拖到近底部 → 到 max_scroll；在底部时抓滑块顶下 10 px → Some(10.0)；拖到轨道上方 → 夹到 0；松开 drag None；把 findings 截到 2 条（内容适配）→ 偏移夹到 0、drag None、geom None。
+  - 设备页（1180×720；24 个快照候选 → 内容 720，视口 426，max_scroll=294；freeze_poll=true 防 demo 引擎覆盖）：几何 max_scroll==294；在滑块顶下 30 px 按下 → drag Some(30.0)、偏移 0、未选中任何行；拖满行程 → 偏移 ≈ max_scroll、仍无选中；拖回 1/4 行程 → 偏移 ≈ max_scroll*0.25；松开 → drag None、无选中；把 snapshots 截到 4 条（适配）→ 偏移 0、drag None、geom None。
+- 定向：`cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 diagnostics_› → **24 passed，0 failed**（64.32 s；含新测及全部既有诊断测试/快照）；新测单跑 1 passed（5.99 s；期间修正过测试对轨道按下的期望与用绘制几何定位）。
+- 全量 `cargo test --workspace --offline -- --test-threads=1› → **rc=0，367 passed，0 failed，BAD=0**（app bin 162 = 161+1，498.17 s；core lib 103，6.03 s；daemon_tests 14，12.07 s；config 9，0.35 s 等；整个 cargo 命令 584.7 s；无 d3d10warp.dll 崩溃）；无快照变化。
+
+### 已知差异与局限（P5c 第一百二十八段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–128 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. 自绘 4 px 细滚动条不是 Qt 平台滚动条的像素外观（宽度/圆角/悬停样式按既有 Rust 日志面板/过滤下拉的细条设计：轨道 rgba(152,162,179,40)、滑块 rgba(152,162,179,150)，活动时 rgb(152,162,179)）；命中区宽 10 px（轨道右侧 6 px + 向左 4 px 余量），光标 ResizeVertical。行为对齐（抓取偏移、中心抓取、按行程映射、夹紧、松开结束），外观为自绘细条。
+3. 按轨道不跳页（grab thumb centre，按下后需拖动才移动，或从按下点开始拖动直接映射）；与过滤下拉/日志面板实现一致。未做滚动的平滑惯性动画（与既有滚轮平滑无关）。
+4. 「问题」页在拖动同一帧里卡片仍按拖动前偏移绘制、滑块即时跟随，下一帧卡片才到新位置（与日志面板同，≤1 帧延迟）；egui 持续重绘使下一帧立即到来。
+5. 仅离屏 wgpu/kittest 与两个滚动条的拖拽行为测试（无真实桌面鼠标）；真桌面拖拽待构建 6 部署后在授权窗口复验。未改滚轮/键盘逻辑、未改其它页（串口表/文本窗格仍只有其既有滚动方式）；未改 Python 参考（3138d28）。
+

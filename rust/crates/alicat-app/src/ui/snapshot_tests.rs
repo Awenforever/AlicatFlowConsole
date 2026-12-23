@@ -11894,6 +11894,152 @@ fn diagnostics_issues_page_scrolls_all_findings_with_wheel_like_python() {
 }
 
 #[test]
+fn diagnostics_scrollbars_drag_like_scroll_areas() {
+    // Python's diagnostics 问题 page lives in a QScrollArea and the 设备 table is a QTableWidget: both show a platform
+    // scrollbar whose thumb can be dragged (and whose track can be clicked). Rust painted a thin scroll indicator that
+    // only followed the wheel; now the indicator is an interactive click-and-drag scrollbar using the same
+    // scroll_from_thumb_drag mapping as the log panel: pressing the thumb grabs it at the pointer offset, dragging
+    // moves the scroll offset proportionally (clamped), pressing the track grabs the thumb centre, releasing ends the
+    // drag, and a list that fits clears the drag state.
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    let press = |h: &mut Harness<MainView>, pos: egui::Pos2, on: bool| {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: on, modifiers: Default::default() }); h.step();
+    };
+    let move_to = |h: &mut Harness<MainView>, pos: egui::Pos2| { h.event(egui::Event::PointerMoved(pos)); h.step(); h.step(); };
+    // ---------------- 问题 page (dialog_only 1280×860: body 186..784, content right = 1272−18 = 1254, 12 detail cards → 892, max 294)
+    {
+        let state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        let mut view = MainView::dialog_only(state, Dialog::Diagnostics);
+        view.dialog_state.diag_tab = 0;
+        view.dialog_state.diagnostics = (0..12).map(|i| alicat_core::diagnostics::Finding {
+            severity: ["error", "warn", "info"][i % 3].to_string(),
+            title: format!("示例发现 {:02}", i + 1),
+            detail: format!("第 {} 条发现的说明文字。", i + 1),
+            fix: None, fix_hint: String::new(), data: serde_json::json!({}),
+        }).collect();
+        view.dialog_state.diag_issues_scroll = 0.0;
+        let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1280.0, 860.0)).with_max_steps(8)
+            .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+        harn.event(egui::Event::PointerMoved(egui::pos2(20.0, 20.0))); harn.step(); harn.step();
+        let (track, thumb_h, max_scroll) = harn.state().dialog_state.last_diag_issues_scroll_geom.expect("issues scrollbar geometry painted");
+        assert_eq!(max_scroll, 892.0 - 598.0, "12 detail cards in a 598 px viewport: 294 px of scroll range");
+        let track_top = track.top(); let track_h = track.height();
+        let travel = track_h - thumb_h;
+        let hx = track.center().x; // middle of the 4 px indicator [right-6, right-2]
+        assert_eq!(harn.state().dialog_state.diag_issues_scroll, 0.0);
+        assert!(harn.state().dialog_state.diag_issues_drag.is_none());
+        // (1) press 20 px into the thumb → grabbed at 20; no movement yet means no scroll
+        let p0 = egui::pos2(hx, track_top + 20.0);
+        move_to(&mut harn, p0);
+        press(&mut harn, p0, true); harn.step();
+        assert_eq!(harn.state().dialog_state.diag_issues_drag, Some(20.0), "pressing the thumb grabs it at the pointer offset");
+        assert_eq!(harn.state().dialog_state.diag_issues_scroll, 0.0, "grabbing without moving does not scroll");
+        // (2) drag half the travel → half the scroll range
+        let p1 = egui::pos2(hx, track_top + 20.0 + travel * 0.5);
+        move_to(&mut harn, p1);
+        let s_mid = harn.state().dialog_state.diag_issues_scroll;
+        assert!((s_mid - max_scroll * 0.5).abs() < 0.05, "dragging half the thumb travel scrolls half the range: {s_mid} vs {}", max_scroll * 0.5);
+        // (3) drag past the bottom → clamped at max, grab offset kept
+        move_to(&mut harn, egui::pos2(hx, track_top + 20.0 + travel + 80.0));
+        assert!((harn.state().dialog_state.diag_issues_scroll - max_scroll).abs() < 0.01, "dragging beyond the track clamps at the bottom: {}", harn.state().dialog_state.diag_issues_scroll);
+        assert_eq!(harn.state().dialog_state.diag_issues_drag, Some(20.0), "the grab offset is kept through the drag");
+        // (4) release → drag state cleared, offset kept
+        press(&mut harn, egui::pos2(hx, track_top + 20.0 + travel + 80.0), false); harn.step(); harn.step();
+        assert!(harn.state().dialog_state.diag_issues_drag.is_none(), "releasing ends the thumb drag");
+        assert!((harn.state().dialog_state.diag_issues_scroll - max_scroll).abs() < 0.01);
+        // (5) from the bottom, press the track above the thumb → the thumb centre is grabbed (press alone does not scroll);
+        //     dragging on centres the thumb on the pointer, which lands above the top here → clamps at 0
+        let pt = egui::pos2(hx, track_top + 40.0);
+        move_to(&mut harn, pt);
+        press(&mut harn, pt, true); harn.step();
+        assert_eq!(harn.state().dialog_state.diag_issues_drag, Some(thumb_h / 2.0), "pressing the track grabs the thumb centre");
+        move_to(&mut harn, egui::pos2(hx, track_top + 44.0));
+        assert_eq!(harn.state().dialog_state.diag_issues_scroll, 0.0, "track press above the thumb + drag maps through the thumb centre → top");
+        press(&mut harn, egui::pos2(hx, track_top + 44.0), false); harn.step(); harn.step();
+        assert!(harn.state().dialog_state.diag_issues_drag.is_none(), "releasing ends the track drag");
+        // (6) from the top, press the track below the thumb (thumb centre grabbed) and drag → clamps at the bottom
+        let pd = egui::pos2(hx, track_top + track_h - 20.0);
+        move_to(&mut harn, pd);
+        press(&mut harn, pd, true); harn.step();
+        assert_eq!(harn.state().dialog_state.diag_issues_drag, Some(thumb_h / 2.0), "pressing the track below the thumb grabs the thumb centre");
+        move_to(&mut harn, egui::pos2(hx, track_top + track_h - 24.0));
+        assert!((harn.state().dialog_state.diag_issues_scroll - max_scroll).abs() < 0.01, "track press below the thumb + drag lands at the bottom: {}", harn.state().dialog_state.diag_issues_scroll);
+        press(&mut harn, egui::pos2(hx, track_top + track_h - 24.0), false); harn.step(); harn.step();
+        assert!(harn.state().dialog_state.diag_issues_drag.is_none());
+        // (7) at the bottom, grab the thumb 10 px below its top and drag above the track → clamps at the top
+        let pb = egui::pos2(hx, track_top + travel + 10.0);
+        move_to(&mut harn, pb);
+        press(&mut harn, pb, true); harn.step();
+        assert_eq!(harn.state().dialog_state.diag_issues_drag, Some(10.0), "grab offset 10 px inside the thumb at the bottom position");
+        move_to(&mut harn, egui::pos2(hx, track_top - 40.0));
+        assert_eq!(harn.state().dialog_state.diag_issues_scroll, 0.0, "dragging above the track clamps at the top");
+        press(&mut harn, egui::pos2(hx, track_top - 40.0), false); harn.step(); harn.step();
+        assert!(harn.state().dialog_state.diag_issues_drag.is_none());
+        // (8) a list that fits has no scrollbar: the offset clamps to 0 and a stale drag state is cleared
+        harn.state_mut().dialog_state.diag_issues_drag = Some(12.0);
+        harn.state_mut().dialog_state.diagnostics.truncate(2);
+        harn.step(); harn.step();
+        assert_eq!(harn.state().dialog_state.diag_issues_scroll, 0.0);
+        assert!(harn.state().dialog_state.diag_issues_drag.is_none(), "no scrollbar → no drag state");
+        assert!(harn.state().dialog_state.last_diag_issues_scroll_geom.is_none(), "no geometry when the list fits");
+        drop(harn);
+    }
+    // ---------------- 设备 page (dialog_only 1180×720: body 194..652, content right = 1172−18 = 1154, rows_top 226, viewport 426, 24 rows → max 294)
+    {
+        let state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        let mut view = MainView::dialog_only(state, Dialog::Diagnostics);
+        view.state.freeze_poll = true;
+        let base: Vec<alicat_core::model::DeviceSnapshot> = view.state.snapshots.clone();
+        for i in 0..20usize {
+            let mut s = base[i % base.len()].clone();
+            s.device_id = format!("extra_{:02}", i + 1);
+            s.unit_id = format!("E{:02}", i + 1);
+            view.state.snapshots.push(s);
+        }
+        view.dialog_state.diag_tab = 1;
+        view.dialog_state.diag_ports = Some(Vec::new());
+        view.dialog_state.diag_refreshed_at = "12:00:00".into();
+        view.dialog_state.diagnostics = Vec::new();
+        let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1180.0, 720.0)).with_max_steps(8)
+            .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+        harn.event(egui::Event::PointerMoved(egui::pos2(20.0, 20.0))); harn.step(); harn.step();
+        let (track, thumb_h, max_scroll) = harn.state().dialog_state.last_diag_devices_scroll_geom.expect("devices scrollbar geometry painted");
+        assert_eq!(max_scroll, 720.0 - 426.0, "24 rows in a 426 px viewport: 294 px of scroll range");
+        let track_top = track.top(); let track_h = track.height();
+        let travel = track_h - thumb_h;
+        let hx = track.center().x;
+        assert_eq!(harn.state().dialog_state.diag_devices_scroll, 0.0);
+        assert!(harn.state().dialog_state.diag_devices_drag.is_none());
+        // (1) grab the thumb 30 px in, drag by the whole travel → bottom
+        let p0 = egui::pos2(hx, track_top + 30.0);
+        move_to(&mut harn, p0);
+        press(&mut harn, p0, true); harn.step();
+        assert_eq!(harn.state().dialog_state.diag_devices_drag, Some(30.0), "pressing the table thumb grabs it at the pointer offset");
+        assert_eq!(harn.state().dialog_state.diag_devices_scroll, 0.0);
+        assert!(harn.state().dialog_state.diag_selected_device.is_none(), "pressing the scrollbar does not select a row");
+        move_to(&mut harn, egui::pos2(hx, track_top + 30.0 + travel));
+        assert!((harn.state().dialog_state.diag_devices_scroll - max_scroll).abs() < 0.05, "dragging the table thumb through its travel reaches the bottom: {}", harn.state().dialog_state.diag_devices_scroll);
+        assert!(harn.state().dialog_state.diag_selected_device.is_none(), "dragging the scrollbar never selects a row");
+        // (2) quarter way back up
+        move_to(&mut harn, egui::pos2(hx, track_top + 30.0 + travel * 0.25));
+        assert!((harn.state().dialog_state.diag_devices_scroll - max_scroll * 0.25).abs() < 0.05, "dragging up a quarter of the travel scrolls a quarter of the range: {}", harn.state().dialog_state.diag_devices_scroll);
+        // (3) release clears the drag state
+        press(&mut harn, egui::pos2(hx, track_top + 30.0 + travel * 0.25), false); harn.step(); harn.step();
+        assert!(harn.state().dialog_state.diag_devices_drag.is_none(), "releasing ends the table thumb drag");
+        assert!(harn.state().dialog_state.diag_selected_device.is_none());
+        // (4) a short table (4 rows fit) clears the drag state and clamps the offset to 0
+        harn.state_mut().dialog_state.diag_devices_drag = Some(15.0);
+        harn.state_mut().state.snapshots.truncate(4);
+        harn.step(); harn.step();
+        assert_eq!(harn.state().dialog_state.diag_devices_scroll, 0.0, "4 rows fit → offset clamped to 0");
+        assert!(harn.state().dialog_state.diag_devices_drag.is_none(), "no scrollbar → no drag state");
+        assert!(harn.state().dialog_state.last_diag_devices_scroll_geom.is_none(), "no geometry when the table fits");
+        drop(harn);
+    }
+}
+
+#[test]
 fn diagnostics_dialog_issues_scrolled_snapshot() {
     // Reference rendering of the 问题 page scrolled to the middle of a longer list (scroll indicator on the right, all
     // cards painted in a clipped viewport, no 另有 N 项未显示 note).

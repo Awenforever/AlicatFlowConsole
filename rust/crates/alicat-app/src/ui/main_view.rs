@@ -2707,6 +2707,7 @@ impl MainView {
             self.dialog_state.diag_port_menu = None;
             // rebuilt cards (Python _fill_issues clears and re-inserts the widgets inside the scroll area) start at the top
             self.dialog_state.diag_issues_scroll = 0.0;
+            self.dialog_state.diag_issues_drag = None;
         }
         self.dialog_state.diagnostics = new_findings;
         self.dialog_state.diag_summary_override = None;
@@ -2830,9 +2831,11 @@ impl MainView {
         self.dialog_state.diag_port_pick.clear();
         self.dialog_state.diag_port_menu = None;
         self.dialog_state.diag_issues_scroll = 0.0;
+        self.dialog_state.diag_issues_drag = None;
         self.dialog_state.diag_tip_hover = None;
         self.dialog_state.diag_tip_since = None;
         self.dialog_state.diag_devices_scroll = 0.0;
+        self.dialog_state.diag_devices_drag = None;
         self.dialog_state.diag_sel = None;
         self.dialog_state.diag_sel_drag = false;
         self.dialog_state.diag_ctx = None;
