@@ -879,6 +879,12 @@ impl UiState {
         Some(format!("保温 {} · 剩余 {}s · 已采样 {}", d.condition, remaining.as_secs_f64().round() as i64, self.dwell_sample_count()))
     }
 
+    /// main_window._finish_dwell: a failed condition_summary write logs WARN 稳态摘要写入失败：{exc} and the per-row
+    /// 均值 lines are still emitted (logging must not break runs).
+    pub(crate) fn report_summary_result(&mut self, res: std::io::Result<()>) {
+        if let Err(exc) = res { self.push_log("WARN", format!("稳态摘要写入失败：{exc}")); }
+    }
+
     /// Port of _cancel_dwell: drop a running hold window without writing a summary.
     pub fn cancel_dwell(&mut self, reason: &str) {
         if self.dwell.take().is_some() {
@@ -900,9 +906,10 @@ impl UiState {
         if rows.is_empty() {
             self.push_log("WARN", format!("{name}: 保温期间没有采到样本。"));
         } else {
-            if let Some(logger) = self.logger.as_mut() {
-                logger.condition_summary(&name, &rows, elapsed);
-            }
+            let res = if let Some(logger) = self.logger.as_mut() {
+                logger.condition_summary(&name, &rows, elapsed)
+            } else { Ok(()) };
+            self.report_summary_result(res);
             for row in &rows {
                 let cond = row.get("condition").and_then(|v| v.as_str()).unwrap_or("");
                 let device = row.get("device_id").and_then(|v| v.as_str()).unwrap_or("");

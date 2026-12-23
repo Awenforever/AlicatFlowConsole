@@ -10390,3 +10390,25 @@ fn memory_watchdog_ladder_trims_buffers_writes_diagnostics_and_resets_like_pytho
     assert_eq!(tail[1], ("ERROR".to_string(), "内存 3200 MB 超过 3 GB，控制台将自行退出。".to_string()));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn steady_state_summary_write_failure_logs_warn_like_python_finish_dwell() {
+    // main_window._finish_dwell: try: self.session.condition_summary(recorder.condition_name, rows, elapsed)
+    // except Exception as exc: self._append_log("WARN", f"稳态摘要写入失败：{exc}"); then the per-row 均值 INFO lines
+    // are still emitted (logging must not break runs). Rust SessionLogger::condition_summary used to swallow
+    // write_all/flush errors; it now returns io::Result and UiState::finish_dwell reports the failure through
+    // report_summary_result (WARN 稳态摘要写入失败：{exc}).
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    let n = state.logs.len();
+    let err = std::io::Error::new(std::io::ErrorKind::Other, "磁盘已满");
+    state.report_summary_result(Err(err));
+    let last = state.logs.last().expect("log entry");
+    assert_eq!(last.level, "WARN");
+    assert_eq!(last.text, "稳态摘要写入失败：磁盘已满");
+    assert_eq!(state.logs.len(), n + 1);
+    // a successful summary write logs nothing
+    let n2 = state.logs.len();
+    state.report_summary_result(Ok(()));
+    assert_eq!(state.logs.len(), n2, "Ok(()) is silent");
+}

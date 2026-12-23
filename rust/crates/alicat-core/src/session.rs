@@ -252,9 +252,13 @@ impl SessionLogger {
         let _ = fs::write(self.dir.join("session.json"), text.as_bytes());
     }
 
-    pub fn condition_summary(&mut self, condition: &str, rows: &[Value], window_s: f64) {
-        if self.closed { return; }
+    /// Append one condition_summary.csv row per sampled device. Returns the first IO error so the window can log
+    /// main_window._finish_dwell's WARN 稳态摘要写入失败：{exc} (an already closed logger is a silent no-op like Python's
+    /// closed session object).
+    pub fn condition_summary(&mut self, condition: &str, rows: &[Value], window_s: f64) -> std::io::Result<()> {
+        if self.closed { return Ok(()); }
         let stamp = now_iso_ms();
+        let mut out = Ok(());
         for row in rows {
             let get = |key: &str| row.get(key).map(|v| match v {
                 Value::String(s) => s.clone(),
@@ -266,9 +270,10 @@ impl SessionLogger {
                 get("target"), get("mean"), get("min"), get("max"), get("std"),
                 get("setpoint_mean"), get("deviation_pct"), get("samples"), format!("{:?}", (window_s * 1000.0).round() / 1000.0),
             ];
-            let _ = self.summary.write_all(csv_line(&fields).as_bytes());
+            if let Err(e) = self.summary.write_all(csv_line(&fields).as_bytes()) { out = Err(e); break; }
         }
-        let _ = self.summary.flush();
+        if out.is_ok() { if let Err(e) = self.summary.flush() { out = Err(e); } }
+        out
     }
 
     pub fn path(&self, name: &str) -> PathBuf { self.dir.join(name) }
@@ -306,7 +311,7 @@ mod tests {
         let mut result = ApplyResult { success: true, message: "ok".into(), duration_ms: 12.3, skew_ms: Some(0.4), timestamp: "2026-12-20T01:00:00".into(), ..Default::default() };
         result.entries.push(ApplyEntry { device_id: "ch4_main".into(), unit_id: "A".into(), label: "CH4".into(), target: Some(10.0), readback: Some(10.0), actual: Some(9.9), unit: "SCCM".into(), status: vec!["HLD".into()], command: "AS10.0000".into(), frame: "A ...".into(), ..Default::default() });
         session.apply_result(&result);
-        session.condition_summary("selftest", &[serde_json::json!({"device_id":"ch4_main","unit_id":"A","unit":"SCCM","target":10.0,"mean":9.9,"min":9.8,"max":10.0,"std":0.1,"setpoint_mean":10.0,"deviation_pct":-1.0,"samples":5})], 30.0);
+        let _ = session.condition_summary("selftest", &[serde_json::json!({"device_id":"ch4_main","unit_id":"A","unit":"SCCM","target":10.0,"mean":9.9,"min":9.8,"max":10.0,"std":0.1,"setpoint_mean":10.0,"deviation_pct":-1.0,"samples":5})], 30.0);
         session.write_session_meta(&serde_json::json!({"excel": "x.xlsx"}));
         let dir = session.dir.clone();
         session.close();
@@ -349,4 +354,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let _ = std::fs::remove_dir_all(&base2);
     }
+    #[test]
+    fn condition_summary_reports_write_errors() {
+        let dir = tmp("summary_err");
+        let mut session = SessionLogger::new_in(&dir, "selftest").unwrap();
+        // replace the writable summary handle with a read-only one so write_all fails
+        let ro = std::fs::File::open(session.path("condition_summary.csv")).unwrap();
+        session.summary = ro;
+        let res = session.condition_summary("selftest", &[serde_json::json!({"device_id":"d","mean":1.0})], 2.0);
+        assert!(res.is_err(), "a read-only summary handle must surface the IO error: {res:?}");
+        // closed loggers are a silent no-op
+        session.closed = true;
+        assert!(session.condition_summary("selftest", &[], 0.0).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

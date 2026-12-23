@@ -4003,3 +4003,44 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 7. **首次全量测试异常退出**：见验证——第一次全量运行出现 `0xc0000005`（app 测试二进制、约 63 个测试后、wgpu 渲染类测试附近），立即重跑 332 全过；前一版（第一百零四段）全量 331 通过无此现象，本段新增逻辑不涉及渲染且新测不渲染，但无法证明与改动完全无关——记录为待观察的偶发崩溃（历史注释亦提到并行 wgpu 渲染曾出现 access violation，由 `RENDER_LOCK` 串行化渲染调用缓解）。若后续复现需进一步隔离（如测试线程数=1 或进程内并行限制）。
 8. 其它既有差异沿用第九十三–一百零四段（诊断对话框整体未移植、worker 自动重连退避循环未移植、daemon 判定/失败回写差异、设置串口表可编辑、数值栏格式、剩余日志候选如 `只读安全模式：未执行零点校验。`/单位切换等）；仅离屏 wgpu/kittest、合成样本与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
 
+
+---
+
+## P5c（第一百零六段）：稳态摘要写入失败 WARN 对齐 Python `_finish_dwell` + `condition_summary` 错误传播（并查明全量测试崩溃来自 `d3d10warp.dll`）
+
+### 背景与基准（Python `main_window.py` `_finish_dwell` 3518–3541；全量测试崩溃 WER 记录）
+
+- **Python `_finish_dwell`**：`rows = recorder.rows()`；`if rows:` → `try: self.session.condition_summary(recorder.condition_name, rows, elapsed) except Exception as exc: self._append_log("WARN", f"稳态摘要写入失败：{exc}")`；随后对每行仍然记 `INFO "{condition} · {device_id}: 均值 {mean:g}（{samples} 点，{elapsed:g}s，极差 {max - min:g}）"`（注释：logging must not break runs）；无样本时 `WARN "{name}: 保温期间没有采到样本。"`。
+- **Rust 改动前**：`SessionLogger::condition_summary` 返回 `()` 并用 `let _ = self.summary.write_all(...)` / `let _ = self.summary.flush()` **静默吞掉写入/刷新错误**；`UiState::finish_dwell` 调 `logger.condition_summary(&name, &rows, elapsed);` 后直接继续记均值行——写入失败时**不会记**「稳态摘要写入失败：…」WARN。
+- **全量测试崩溃 WER 查询（本段）**：对 08:49 与 09:11 两次 `0xc0000005` 退出，Windows 事件日志 Application Error 显示 `Faulting module name: d3d10warp.dll`（`C:\WINDOWS\SYSTEM32\d3d10warp.dll`，版本 10.0.26100.10248，异常码 0xc0000005，偏移 0x00000000000c869b / 0x00000000000c85de），WER bucket type 4 APPCRASH；即 **微软 WARP 软件 D3D 光栅化器**（wgpu 的软件适配器后端）崩溃，不是 Rust 业务逻辑错误。
+
+### 改动
+
+**`rust/crates/alicat-core/src/session.rs`**
+
+- `pub fn condition_summary(&mut self, condition: &str, rows: &[Value], window_s: f64) -> std::io::Result<()>`：已关闭 (`closed`) 仍返回 `Ok(())`（对应 Python 已关闭 session 的静默无操作）；逐行构造 csv 字段时遇 `write_all` 错误立即记下并 `break`；全部成功后 `flush` 出错同样返回 `Err`；返回首个 IO 错误。
+- 单测 `session::tests::condition_summary_reports_write_errors`：用 `SessionLogger::new_in` 创建后把 `session.summary` 句柄换成只读 `File::open` 的句柄（测试模块内可访问私有字段），`condition_summary` 返回 `Err`；置 `closed = true` 后返回 `Ok(())`。既有 `ui_and_apply_logs_are_written` 的调用改为 `let _ = …`。
+
+**`rust/crates/alicat-app/src/ui/state.rs`**
+
+- `UiState::finish_dwell`：`let res = if let Some(logger) = self.logger.as_mut() { logger.condition_summary(&name, &rows, elapsed) } else { Ok(()) };` `self.report_summary_result(res);`——随后每行均值 `INFO` 日志照常输出（无 logger 时视为 `Ok(())`，不记 WARN）。
+- 新关联函数 `pub(crate) fn report_summary_result(&mut self, res: std::io::Result<()>)`：`if let Err(exc) = res { self.push_log("WARN", format!("稳态摘要写入失败：{exc}")); }`（对应 Python `except Exception as exc` 的 WARN 文案；成功静默）。
+
+### 验证
+
+- 新测 `snapshot_tests::steady_state_summary_write_failure_logs_warn_like_python_finish_dwell`：demo 状态调 `report_summary_result(Err(io::Error::new(Other, "磁盘已满")))` → 新增且仅新增一条 `WARN "稳态摘要写入失败：磁盘已满"`；`report_summary_result(Ok(()))` → 不新增日志。
+- 新测 `session::tests::condition_summary_reports_write_errors`（core lib）：只读 `summary` 句柄 → `Err`；`closed` → `Ok`。新测单跑 core 1 passed（0.02 s）。
+- app 新测单跑 **1 passed**（1.32 s）。
+- **全量测试**：第一次运行 app 测试二进制再次在第 63 个测试后以 `0xc0000005` 退出（与上一轮相同位置附近），WER 确认故障模块为 `d3d10warp.dll`（见背景）；**立即重跑** rc=0 → **334 passed**（app bin 134 = 133 + 1；core lib 99 = 98 + 1；alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 356.93 s）。
+- **docs 快照同步**：`docs/rust-verify/ui` 125 张既有快照重写（离屏 wgpu 字节非完全确定）；无新增/删除正式快照。
+
+### 已知差异与限制（P5c 第一百零六段）
+
+1. **失败路径只在单元层面模拟**：真实进程中 `condition_summary` 写入 `condition_summary.csv` 的磁盘/句柄故障难以在离屏测试里自然触发，故通过 `SessionLogger::summary` 换只读句柄验证 `Err` 传播、通过 `UiState::report_summary_result(Err(…))` 验证 WARN 文案与静默成功路径；未在 `finish_dwell` 完整流程里用真实写失败验证「失败 WARN 后仍继续逐行 INFO」（代码顺序保证：`report_summary_result` 在均值日志循环之前调用且不提前返回）。
+2. **错误类型文案**：`std::io::Error` 的 `Display` 文案与 Python `OSError` 的 `str(exc)` 形式不同（如 Rust `"磁盘已满"`/`"The parameter is incorrect. (os error 87)"` vs Python `"[Errno 28] …"`）；WARN 前缀「稳态摘要写入失败：」一致，后续细节取决于底层错误文本。
+3. **Python 的 `except Exception` 捕获一切异常**（含非 IO 异常如 CSV 序列化问题）；Rust `condition_summary` 仅传播 `std::io::Result`（`write_all`/`flush` 的 IO 错误）；字段构造/JSON 读取均不会返回错误（`serde_json::Value` 的 `get/to_string` 无 panic 路径），故可观察错误面等价于 IO 错误。
+4. **全量测试崩溃根因（已查明，非业务逻辑）**：Windows 事件日志显示两次 `0xc0000005` 都发生在 `d3d10warp.dll`（微软 WARP 软件 D3D 光栅化器、wgpu 离屏渲染的后端）内部（不同偏移 0xc869b / 0xc85de），Rust 测试进程自身无业务 panic；两次都是「第一次失败、立即重跑全过」。推测与测试并行时多个 wgpu 离屏渲染（虽由 `RENDER_LOCK` 串行化渲染调用，但各测试仍创建/销毁 wgpu 设备与测试线程调度交错）触发 WARP 驱动/并发缺陷；本段未改动渲染代码。**仍属待缓解的测试稳定性问题**：可考虑后续把 wgpu 测试改为进程内单独串行（单线程或独立子进程/集成测试隔离）或固定 WGPU 后端/适配器；本轮未修改测试基础设施。
+5. **日志审计剩余候选**（本轮重新对 Python `alicat_console` 中日志/UI 字面量与 Rust 源码做启发式比对，剩余 30 条未命中）：绝大多数是 UI tooltip/对话框标题/占位文案或未移植结构（诊断对话框、设置 Excel/设备/显示页完整编辑、扫描/导入对话框细节、趋势图 `最近 60 秒` tooltip 等）；其中与未移植功能绑定的日志如「工作线程异常：{exc}」（Rust 无 worker 线程）、「模式正在切换，演示开关已复位，请稍后再试。」（Rust `toggle_demo` 同步无切换中状态）、「正在应用工况，完成后再关闭」关闭确认（Rust 同步应用无 `applying` 门控）、「请先连接设备」重连 toast（Rust 无独立重连按钮动作）均未实现——属既有功能差异而非单纯文案。
+6. 其它既有差异沿用第九十三–一百零五段（诊断对话框整体未移植、worker 自动重连退避循环未移植、daemon 判定/失败回写差异、设置串口表可编辑、数值栏格式、内存看门狗合成样本限制等）。
+7. 仅离屏 wgpu/kittest、core 单测与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
+
