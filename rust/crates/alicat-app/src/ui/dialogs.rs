@@ -187,9 +187,13 @@ pub struct DialogState {
     pub diag_port_menu: Option<String>,
     /// Diagnostics 问题 page scroll offset in px (Python QScrollArea#issuesScroll; 0 = top). Clamped to the content.
     pub diag_issues_scroll: f32,
+    /// Diagnostics 设备 table: device_id of the row currently under the pointer (None = no row hovered) and when that
+    /// hover started. Python sets the four-line _device_row text as every cell's Qt tooltip; Qt shows it after a hover delay.
+    pub diag_tip_hover: Option<String>,
+    pub diag_tip_since: Option<std::time::Instant>,
 }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0 } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_tip_hover: None, diag_tip_since: None } }
 }
 
 impl DialogState {
@@ -796,7 +800,11 @@ fn paint_diag_issues(ui: &mut Ui, p: &egui::Painter, body: Rect, findings: &[ali
 }
 
 /// The 设备 page: read-only table with Python DEVICE_HEADERS / DEVICE_WIDTHS (the last column takes the rest).
-fn paint_diag_devices(ui: &mut Ui, p: &egui::Painter, body: Rect, state: &UiState, selected: &mut Option<String>) {
+/// The 设备 page: read-only table with Python DEVICE_HEADERS / DEVICE_WIDTHS (the last column takes the rest). A mouse
+/// click selects a row; Up/Down/Home/End move the selection like QTableWidget's keyboard navigation (no current row →
+/// Down selects the first, Up selects the last, Home/End jump to the ends); hovering a row records diag_tip_hover /
+/// diag_tip_since so the caller shows the Python _device_row tooltip after a short hover delay.
+fn paint_diag_devices(ui: &mut Ui, p: &egui::Painter, body: Rect, state: &UiState, dstate: &mut DialogState) {
     let headers = ["设备", "Unit", "在线", "气体", "设定", "实际", "偏差 %", "延迟", "状态 / 错误"];
     let widths = [224.0_f32, 50.0, 50.0, 60.0, 92.0, 92.0, 66.0, 70.0];
     let mut xs: Vec<f32> = Vec::with_capacity(headers.len());
@@ -814,19 +822,36 @@ fn paint_diag_devices(ui: &mut Ui, p: &egui::Painter, body: Rect, state: &UiStat
     let rows = diagnostics_device_rows(state);
     if rows.is_empty() {
         widgets::text(p, pos2(body.center().x, body.top() + 78.0), Align2::CENTER_CENTER, "尚无设备快照", theme::regular(12.5), MUTED);
+        dstate.diag_tip_hover = None;
+        dstate.diag_tip_since = None;
         return;
+    }
+    // keyboard navigation (QTableWidget default): arrows move the current row, Home/End jump to first/last
+    let ids: Vec<String> = state.snapshots.iter().map(|s| s.device_id.clone()).collect();
+    if !ids.is_empty() {
+        let (home, end, up, down) = ui.ctx().input(|i| (
+            i.key_pressed(egui::Key::Home), i.key_pressed(egui::Key::End),
+            i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown)));
+        if home || end || up || down {
+            let cur = dstate.diag_selected_device.as_ref().and_then(|id| ids.iter().position(|x| x == id));
+            let next = if home { Some(0) } else if end { Some(ids.len() - 1) }
+                else if down { Some(cur.map(|i| (i + 1).min(ids.len() - 1)).unwrap_or(0)) }
+                else { Some(cur.map(|i| i.saturating_sub(1)).unwrap_or(ids.len() - 1)) };
+            if let Some(n) = next { dstate.diag_selected_device = Some(ids[n].clone()); }
+        }
     }
     let rf = theme::regular(12.0);
     let row_h = 30.0_f32;
     let mut row_top = body.top() + 32.0;
+    let mut hovered_id: Option<String> = None;
     for (ri, (values, _tip)) in rows.iter().enumerate() {
         if row_top + row_h > body.bottom() { break; }
         let dev_id = state.snapshots.get(ri).map(|s| s.device_id.clone()).unwrap_or_default();
         let hit = Rect::from_min_size(pos2(body.left(), row_top), vec2(body.width(), row_h));
         let resp = ui.interact(hit, ui.id().with(("diag_dev_row", ri)), Sense::click());
-        if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-        if resp.clicked() { *selected = Some(dev_id.clone()); }
-        if selected.as_deref() == Some(dev_id.as_str()) {
+        if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); hovered_id = Some(dev_id.clone()); }
+        if resp.clicked() { dstate.diag_selected_device = Some(dev_id.clone()); }
+        if dstate.diag_selected_device.as_deref() == Some(dev_id.as_str()) {
             widgets::rounded(p, hit.shrink2(vec2(0.0, 1.0)), 6, ACCENT_SOFT, None);
         } else if resp.hovered() {
             widgets::rounded(p, hit.shrink2(vec2(0.0, 1.0)), 6, Color32::from_rgb(0xF5, 0xF8, 0xFF), None);
@@ -844,6 +869,38 @@ fn paint_diag_devices(ui: &mut Ui, p: &egui::Painter, body: Rect, state: &UiStat
         }
         row_top += row_h;
         p.line_segment([pos2(body.left(), row_top), pos2(body.right(), row_top)], Stroke::new(1.0, Color32::from_rgb(0xEF, 0xF2, 0xF7)));
+    }
+    // hover bookkeeping for the row tooltip: moving to another row restarts the delay, leaving all rows clears it
+    if dstate.diag_tip_hover.as_deref() != hovered_id.as_deref() {
+        dstate.diag_tip_hover = hovered_id;
+        dstate.diag_tip_since = if dstate.diag_tip_hover.is_some() { Some(std::time::Instant::now()) } else { None };
+    }
+}
+
+/// Row tooltip panel (Python QTableWidgetItem.setToolTip from _device_row): a white rounded panel with a thin
+/// FIELD_LINE border and a soft shadow, 4 lines of regular 11.5 #101828 text (each elided to 540 px), placed at the
+/// pointer + (14, 18) and nudged back inside the dialog rect near the edges. The caller enforces the 500 ms hover delay.
+fn paint_diag_tooltip(ui: &Ui, p: &egui::Painter, dialog: Rect, text: &str, anchor: egui::Pos2) {
+    let font = theme::regular(11.5);
+    let pad_x = 10.0_f32;
+    let pad_y = 8.0_f32;
+    let line_h = 17.0_f32;
+    let lines: Vec<String> = text.lines().map(|l| widgets::elide(ui, l, &font, 540.0)).collect();
+    if lines.is_empty() { return; }
+    let text_w = lines.iter().map(|l| widgets::text_width(ui, l, &font)).fold(0.0_f32, f32::max);
+    let w = text_w + pad_x * 2.0;
+    let h = lines.len() as f32 * line_h + pad_y * 2.0 - 2.0;
+    let mut x = anchor.x + 14.0;
+    let mut y = anchor.y + 18.0;
+    if x + w > dialog.right() - 8.0 { x = anchor.x - 14.0 - w; }
+    if y + h > dialog.bottom() - 8.0 { y = anchor.y - 18.0 - h; }
+    x = x.clamp(dialog.left() + 8.0, (dialog.right() - 8.0 - w).max(dialog.left() + 8.0));
+    y = y.clamp(dialog.top() + 8.0, (dialog.bottom() - 8.0 - h).max(dialog.top() + 8.0));
+    let tr = Rect::from_min_size(pos2(x, y), vec2(w, h));
+    widgets::rounded(p, tr.translate(vec2(0.0, 2.0)), 6, Color32::from_rgba_unmultiplied(0x10, 0x18, 0x28, 22), None);
+    widgets::rounded(p, tr, 6, Color32::WHITE, Some(FIELD_LINE));
+    for (i, l) in lines.iter().enumerate() {
+        widgets::text(p, pos2(tr.left() + pad_x, tr.top() + pad_y + i as f32 * line_h + line_h / 2.0 - 1.0), Align2::LEFT_CENTER, l, font.clone(), Color32::from_rgb(0x10, 0x18, 0x28));
     }
 }
 
@@ -911,6 +968,11 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState
         if !state.snapshots.iter().any(|s| s.device_id == id) { dstate.diag_selected_device = None; }
     }
     let selected_id = dstate.diag_selected_device.clone();
+    // the row hover tooltip only exists on the 设备 page
+    if dstate.diag_tab != 1 && (dstate.diag_tip_hover.is_some() || dstate.diag_tip_since.is_some()) {
+        dstate.diag_tip_hover = None;
+        dstate.diag_tip_since = None;
+    }
     // Python _update_tare_state: not waiting, not read_only, on_tare available and a row selected
     let tare_enabled = !dstate.diag_tare_waiting && !state.read_only && selected_id.is_some();
     let left = rect.left() + 18.0;
@@ -984,7 +1046,7 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState
     let mut result: Option<DialogResult> = None;
     match dstate.diag_tab {
         0 => { if let Some(res) = paint_diag_issues(ui, p, body, &findings, dstate) { result = Some(res); } }
-        1 => paint_diag_devices(ui, p, body, state, &mut dstate.diag_selected_device),
+        1 => paint_diag_devices(ui, p, body, state, dstate),
         2 => paint_diag_ports(ui, p, body, state, &port_list, known, &findings),
         3 => { let text = diagnostics_raw_text(state); diagnostics_text_pane(ui, p, body, &text, &mut dstate.diag_raw_scroll, 11.0); }
         _ => { let text = diagnostics_config_text(state); diagnostics_text_pane(ui, p, body, &text, &mut dstate.diag_cfg_scroll, 11.0); }
@@ -1039,6 +1101,22 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState
             let _ = tx.send(payload);
         });
         dstate.diag_link_rx = Some(rx);
+    }
+    // 设备 row tooltip (Python QTableWidgetItem.setToolTip + Qt hover delay): after hovering the same row for 500 ms show
+    // its four-line tooltip near the pointer (nudged inside the dialog); not while the 零点校验 confirmation is open.
+    if dstate.diag_tab == 1 && dstate.diag_tare_confirm.is_none() {
+        if let (Some(hid), Some(since)) = (dstate.diag_tip_hover.clone(), dstate.diag_tip_since) {
+            if since.elapsed() >= std::time::Duration::from_millis(500) {
+                let rows = diagnostics_device_rows(state);
+                let idx = state.snapshots.iter().position(|s| s.device_id == hid);
+                if let Some((_values, tip)) = idx.and_then(|i| rows.get(i)) {
+                    // near the pointer; a pointer-less / outside view (offscreen snapshots) falls back to a fixed spot inside
+                    // the 设备 page so the reference rendering is deterministic
+                    let anchor = ui.input(|i| i.pointer.hover_pos()).filter(|pos| rect.contains(*pos)).unwrap_or(pos2(rect.left() + 590.0, rect.top() + 296.0));
+                    paint_diag_tooltip(ui, p, rect, tip, anchor);
+                }
+            }
+        }
     }
     // ---- 零点校验 confirmation (Python _start_tare's QMessageBox): modal card over the diagnostics dialog.
     // Title 零点校验; text 将对该设备执行一次调零（写 EEPROM）：{name}; informative text with the three warnings; buttons

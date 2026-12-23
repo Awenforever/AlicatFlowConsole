@@ -4364,3 +4364,45 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. **测试稳定性缓解不是根因修复**：本轮全量改用 `-- --test-threads=1` 让测试二进制内逐测试串行执行（wgpu/kittest 离屏渲染不再并发创建/销毁），是否长期消除 `d3d10warp.dll` 崩溃仍需后续轮次观察；默认的并行 `cargo test --workspace --offline` 仍可能在 WARP 中偶发 `0xc0000005`（R121/R122/R127 已由 WER 确认为 `d3d10warp.dll`，重跑均通过）；未改产品代码或测试基础设施（未做全局锁/隔离进程/固定适配器）。串行耗时明显长于并行（见全量结果）。
 7. **测试范围**：滚轮滚动在 `dialog_only` 离屏视图以合成发现验证（不涉及真实串口/会话/用户文件）；新快照为离屏 wgpu 渲染并已肉眼查看；真实桌面鼠标滚轮/触控板行为未复验（egui 平滑滚动在真窗口下可能有不同惯性）。旧 Python 参考仓未改（仍 `3138d28`）；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
 
+
+
+---
+
+## P5c（第一百一十三段）：诊断对话框「设备」页键盘行选择（↑/↓/Home/End）＋行悬停 tooltip（对齐 Python `QTableWidget` 键盘导航与 `_device_row` 的首选 tooltip / `QTableWidgetItem.setToolTip`）
+
+### 背景与基准（Python `compact_diagnostics.py` 342–389）
+
+- **`_device_row`（351–374）**：每行除 9 列显示值外还生成 `tooltip` 四行文本：`设备 {snap.device_id} · Unit {snap.unit_id} · 串口 {self._port_label(device)}` / `体积流量 {_fmt(volumetric_flow)} · 压力 {_fmt(pressure, 2)} · 温度 {_fmt(temperature, 1)}` / `重试 {retry_count} 次 · 固件 {firmware or '—'}` / `snap.raw or ''`（`_port_label`：配置中 `id == device.port_id` 的串口组 `port.strip() or id`，找不到设备或端口组则 fallback）。
+- **`_fill_devices`（376–389）**：每个单元格 `item = QTableWidgetItem(str(value)); item.setToolTip(tooltip)`——所以鼠标停在**该行任意单元格**上，Qt 在悬停延时后显示这四行 tooltip（QToolTip 的平台样式提示，Windows 上约数百毫秒；长行自动换行）；第 0 列另存 `Qt.UserRole = snap.device_id`。`readonly_table(table)` 使表格只读、单行选择（既有）。
+- **键盘**：`QTableWidget` 默认键位——↑/↓ 移动当前行（无当前行时 ↓ 选第一行、↑ 选最后一行），Home/End 跳到第一/最后（列 0）；选中行变化会触发 `itemSelectionChanged → _update_tare_state`（零点校验按钮随选中启用）。
+- **Rust 改动前**：第一百零九段实现了鼠标点击整行选中与按 `device_id` 保存；**没有键盘行选择**；`diagnostics_device_rows` 已生成四行 tooltip 文本但只用于「复制/导出报告」（第一百零八段限制 #1：「行 tooltip 悬停未在表格上做 hover 弹出」）。应用其它位置也未见真实 tooltip 绘制。
+
+### 改动
+
+**`rust/crates/alicat-app/src/ui/dialogs.rs`**
+
+- `DialogState` 新增 `diag_tip_hover: Option<String>`（当前指针悬停行的 `device_id`；None = 未悬停任何行）与 `diag_tip_since: Option<std::time::Instant>`（该悬停开始时刻）；`Default` 为 None/None。
+- `paint_diag_devices(ui, p, body, state, dstate: &mut DialogState)`（签名由 `&mut Option<String>` 改为整个 DialogState；直接使用 `dstate.diag_selected_device`）：空行时清空 hover/since 并返回；**键盘行选择**（QTableWidget 默认）：从 `ctx.input` 读 `key_pressed(Home / End / ArrowUp / ArrowDown)`；`ids` = 快照的 device_id 列表；`cur` = 当前选中设备在 ids 中的下标（无选中为 None）；目标：Home→0，End→`len−1`，↓→`cur.map(|i| (i+1).min(len−1)).unwrap_or(0)`，↑→`cur.map(|i| i.saturating_sub(1)).unwrap_or(len−1)`；写入 `dstate.diag_selected_device`（与点击共用同一状态，故零点校验按钮启用规则自动生效）。行交互逻辑不变（整行点击选中、悬停淡蓝底 + 手型光标、选中 `ACCENT_SOFT` 高亮），循环中记录 `hovered_id` = 本帧 `resp.hovered()` 的那一行 `device_id`；循环后若 `dstate.diag_tip_hover` 与 `hovered_id` 不同 → 更新之，并把 `diag_tip_since` 设为 `Some(Instant::now())`（有悬停）或 `None`（离开所有行）——换行重新计时，离开清除。
+- 新 `paint_diag_tooltip(ui, p, dialog, text, anchor)`：解析 tooltip 行（`text.lines()`，每行按 540 px 省略），regular 11.5 `#101828` 文字、行高 17、内边距 10×8；白底圆角 6 + `FIELD_LINE` 边框 + 柔和投影（向下偏移 2 px 的 `#101828` alpha 22 圆角底）；放在 `anchor + (14, 18)`，若右边超出对话框则翻到指针左侧、若底边超出则翻到指针上方，最后钳制在对话框内缩 8 px 内；纯绘制不注册交互（不拦截点击/滚轮）。
+- `paint_diagnostics`：标签页不是「设备」时清空 `diag_tip_hover / diag_tip_since`（切走再切回不会立即弹旧 tooltip）；在 footer/按钮处理之后、「零点校验」确认遮罩之前：若 `diag_tab == 1 && diag_tare_confirm.is_none()` 且 hover 存在且 `since.elapsed() >= 500 ms` → 由 `diagnostics_device_rows(state)` 取该 `device_id` 对应行的 tooltip 文本；锚点取 `pointer.hover_pos()`（须在对话框矩形内），否则用页面内固定回退点 `(rect.left()+590, rect.top()+296)`（仅离屏/无指针渲染会出现）；调 `paint_diag_tooltip`。
+- 调用点改为 `1 => paint_diag_devices(ui, p, body, state, dstate),`。
+
+**`rust/crates/alicat-app/src/ui/main_view.rs`**：`open_diagnostics` 额外复位 `diag_tip_hover = None`、`diag_tip_since = None`。
+
+### 验证
+
+- 新测 `snapshot_tests::diagnostics_device_table_keyboard_selection_and_row_tooltip_like_python`（`egui_kittest::Harness` 1280×860；demo 状态 4 台设备；非 dialog_only，对话框 1180×720 居中于 (50,70)，行中心 y=303/333/363/393、x=368）：初始无选中 → `ArrowDown` 选第一行 `ids[0]`；再 `ArrowDown` → `ids[1]`；`End` → `ids[3]`；`Home` → `ids[0]`；`ArrowUp` → 仍 `ids[0]`；连按 `ArrowDown` 6 次 → 停在最后一行 `ids[3]`；键盘选择不启动 tooltip（hover/since 仍 None）。另建无选中新视图按 `ArrowUp` → 选最后一行 `ids[3]`（对应 QTableWidget 无当前行时 ↑ 选末行）。鼠标悬停：移到第 0 行 (368,303) → `diag_tip_hover == Some(ids[0])` 且 `diag_tip_since.is_some()`；移到第 1 行 (368,333) → hover 变为 `ids[1]`、since 仍有值（重新计时）；移到对话框外 (20,20) → hover/since 均为 None；移回第 2 行 (368,363) → hover `ids[2]`；把 `diag_tab` 置 0 并渲染 → hover/since 被清空。单跑 **1 passed**（3.32 s）。',
+- 新测 `snapshot_tests::diagnostics_dialog_device_tooltip_snapshot`（`dialog_only` + Harness 1180×720，取 `RENDER_LOCK`；dialog_only 内容区 8 px 内缩 → 设备 body 顶 194、行自 226 起、行高 30 → 第 1 行中心 (326,271)）：先移开指针渲染，再 `PointerMoved(326,271)` 两帧 → `diag_tip_hover == Some(snapshots[1].device_id)`、`diag_tip_since.is_some()`；把 `diag_tip_since` 回拨 2 s（`Instant::now().checked_sub(2 s)`）并再渲染两帧（同行为 hovered，不被重置）→ `harness.render()` 得到 1180×720 图像保存为 **新正式快照** `ui_dialog_diagnostics_device_tooltip.png`。已肉眼查看：设备页（KPI 4/4、0 错误 · 0 警告、13 ms、2 系统串口；第 1 行 C2H4 选中淡蓝高亮）指针停在「在线」单元格上，其右下弹出白底圆角 tooltip（细边框 + 轻投影）四行：「设备 c2h4_500 · Unit B · 串口 bus1」「体积流量 0.000 · 压力 101.30 · 温度 24.0」「重试 0 次 · 固件 B 10v05」「B +0101.30 +024.00 +000.000 +000.000 +000.000 C2H4」。单跑 **1 passed**（2.38 s）。',
+- **全量（串行化，沿用第一百一十二段的缓解）**：`cargo test --workspace --offline -- --test-threads=1`：**首次即通过、rc=0** → **349 passed**（app bin 149 = 147 + 2 个新测；core lib 99、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 单测 444.58 s、整个 cargo 命令 506.1 s；串行运行一次通过无 WARP 崩溃，为缓解而非根因修复）。',
+- **docs 快照同步**：`docs/rust-verify/ui` 既有快照重写 + 新增 `dialog_diagnostics_device_tooltip.png`（docs 无 `ui_` 前缀）；无删除。
+
+### 已知差异与限制（P5c 第一百一十三段）
+
+1. **tooltip 延时/时机**：固定 500 ms（从同一行开始悬停计时；Qt 用平台样式提示 `SH_ToolTip_WakeUpDelay`，Windows 通常约 700 ms，不可配置）；主窗口每 200 ms 请求重绘，所以实际出现约 0.5–0.7 s；无淡入动画；Qt 点击会收起 tooltip，这里点击行后只要指针仍在该行 tooltip 会继续显示（延时已过）；按下/拖动不隐藏；换行重新计时、离开表格或切走标签页清除；零点校验确认卡打开时遮罩拦截 hover 不显示（行不再 hovered 并清空）。
+2. **tooltip 外观为 egui 近似**：白底圆角 6、`FIELD_LINE` 细边框、向下 2 px 的柔和投影、regular 11.5 `#101828`、内边距 10×8、行高 17；Qt 使用系统原生 tooltip（系统字体/内边距/圆角/阴影与 DPI 缩放）；每行按 540 px 省略（Python 第四行 `snap.raw` 不截断，很长时 Qt 会换行或加宽）；位置为指针 +(14,18)，靠右/靠下时翻到左侧/上方并钳在对话框内缩 8 px（QToolTip 按屏幕边界避让，细节可能不同）；不注册交互、不阻挡点击与滚轮。
+3. **无指针时的回退锚点**：离屏快照中指针不在对话框内时用固定回退点 `(left+590, top+296)`；真实应用总是有指针位置；该回退不影响正常交互。
+4. **键盘导航范围**：仅 `设备` 标签页显示时响应 ↑/↓/Home/End（直接读 `ctx.input`）；不支持 ←/→ 跨列移动（Qt 会在列间移动当前单元格）、PageUp/PageDown、首字母定位、Tab 焦点遍历；没有键盘焦点框/焦点指示，只有选中行高亮；未来若该页出现可编辑控件需避免按键冲突（当前没有）。Python `readonly_table` 的选择模式细节（单行/单单元格）本段未再核对，Rust 保持既有按 `device_id` 的单行选择。
+5. **不可见行**：设备表仍不可滚动（一屏约 15 行外不绘制）；若快照数量超出可见行数，`End` 仍会选择最后一台设备（状态中选中）但其行不在视口内、无自动滚动到选中行；tooltip 只对已绘制的设备行生效（未绘制行无交互）。其它表/卡片无 tooltip。
+6. **状态**：悬停状态仅存于 `DialogState`（`diag_tip_hover / diag_tip_since`），`open_diagnostics` 复位（无专门测试）；`refresh_diagnostics` 不触碰 hover（每帧由 `paint_diag_devices` 的 `resp.hovered()` 重算）；若设备快照列表在悬停中变化导致 `device_id` 不存在，hover id 不再匹配行 → 下一次设备页绘制清空。
+7. 其它既有差异沿用第九十三–一百一十二段（问题页仅滚轮滚动、只读窗格不可选/复制、零点校验同步、链路自检 `live=None`、worker 自动重连退避循环未移植、daemon 差异、内存看门狗合成样本限制、`d3d10warp.dll` 偶发崩溃与串行化缓解等）；仅离屏 wgpu/kittest 与源码对照；真实桌面 hover/延时/键盘未复验；未改旧 Python 参考（`3138d28`）；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
+

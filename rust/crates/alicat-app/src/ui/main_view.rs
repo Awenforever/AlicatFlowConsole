@@ -2617,6 +2617,8 @@ impl MainView {
         self.dialog_state.diag_port_pick.clear();
         self.dialog_state.diag_port_menu = None;
         self.dialog_state.diag_issues_scroll = 0.0;
+        self.dialog_state.diag_tip_hover = None;
+        self.dialog_state.diag_tip_since = None;
         self.dialog_state.error = None;
         self.refresh_diagnostics();
         self.dialog = Dialog::Diagnostics;

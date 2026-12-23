@@ -11330,3 +11330,111 @@ fn diagnostics_dialog_issues_scrolled_snapshot() {
     let p = render_sized(view, "ui_dialog_diagnostics_issues_scrolled.png", (1180.0, 720.0));
     assert!(std::fs::metadata(&p).unwrap().len() > 12_000);
 }
+
+
+#[test]
+fn diagnostics_device_table_keyboard_selection_and_row_tooltip_like_python() {
+    // QTableWidget keyboard navigation on the 设备 page (Down/Up move the current row, Home/End jump to the first/last; no
+    // current row → Down selects the first, Up the last) and the per-row tooltip hover bookkeeping behind
+    // QTableWidgetItem.setToolTip (diag_tip_hover / diag_tip_since; leaving the row or another tab clears it).
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    let state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    let ids: Vec<String> = state.snapshots.iter().map(|s| s.device_id.clone()).collect();
+    assert_eq!(ids.len(), 4);
+    let mut view = MainView::new(state);
+    view.dialog = Dialog::Diagnostics;
+    view.refresh_diagnostics();
+    view.dialog_state.diag_tab = 1;
+    view.dialog_state.diag_ports_at = Some(std::time::Instant::now());
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1280.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step();
+    let key = |hh: &mut Harness<MainView>, k: egui::Key| {
+        hh.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); hh.step();
+        hh.event(egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); hh.step(); hh.step();
+    };
+    let sel = |hh: &Harness<MainView>| hh.state().dialog_state.diag_selected_device.clone();
+    assert_eq!(sel(&harn), None);
+    key(&mut harn, egui::Key::ArrowDown);
+    assert_eq!(sel(&harn), Some(ids[0].clone()), "Down with no current row selects the first row");
+    key(&mut harn, egui::Key::ArrowDown);
+    assert_eq!(sel(&harn), Some(ids[1].clone()), "Down moves to the next row");
+    key(&mut harn, egui::Key::End);
+    assert_eq!(sel(&harn), Some(ids[3].clone()), "End jumps to the last row");
+    key(&mut harn, egui::Key::Home);
+    assert_eq!(sel(&harn), Some(ids[0].clone()), "Home jumps to the first row");
+    key(&mut harn, egui::Key::ArrowUp);
+    assert_eq!(sel(&harn), Some(ids[0].clone()), "Up on the first row stays there");
+    for _ in 0..6 { key(&mut harn, egui::Key::ArrowDown); }
+    assert_eq!(sel(&harn), Some(ids[3].clone()), "Down past the last row stays on the last row");
+    assert!(harn.state().dialog_state.diag_tip_hover.is_none() && harn.state().dialog_state.diag_tip_since.is_none(), "keyboard selection does not start a hover tooltip");
+    // a fresh view without a selected row: Up picks the last row
+    let state2 = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    let mut view2 = MainView::new(state2);
+    view2.dialog = Dialog::Diagnostics; view2.refresh_diagnostics(); view2.dialog_state.diag_tab = 1; view2.dialog_state.diag_ports_at = Some(std::time::Instant::now());
+    let mut h2: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1280.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view2);
+    h2.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h2.step(); h2.step();
+    h2.event(egui::Event::Key { key: egui::Key::ArrowUp, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h2.step();
+    h2.event(egui::Event::Key { key: egui::Key::ArrowUp, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h2.step(); h2.step();
+    assert_eq!(h2.state().dialog_state.diag_selected_device, Some(ids[3].clone()), "Up with no current row selects the last row");
+    drop(h2);
+    // hover: rows 0..3 centres at (368, 303/333/363/393) in the 1180×720 dialog centred at (50,70)
+    harn.event(egui::Event::PointerMoved(egui::pos2(368.0, 303.0))); harn.step(); harn.step();
+    assert_eq!(harn.state().dialog_state.diag_tip_hover.as_deref(), Some(ids[0].as_str()), "hovering row 0 records its device id");
+    assert!(harn.state().dialog_state.diag_tip_since.is_some(), "the 500 ms tooltip delay starts with the hover");
+    harn.event(egui::Event::PointerMoved(egui::pos2(368.0, 333.0))); harn.step(); harn.step();
+    assert_eq!(harn.state().dialog_state.diag_tip_hover.as_deref(), Some(ids[1].as_str()), "moving to another row switches the hovered device");
+    assert!(harn.state().dialog_state.diag_tip_since.is_some());
+    harn.event(egui::Event::PointerMoved(egui::pos2(20.0, 20.0))); harn.step(); harn.step();
+    assert!(harn.state().dialog_state.diag_tip_hover.is_none() && harn.state().dialog_state.diag_tip_since.is_none(), "leaving the table clears the hover and its timer");
+    harn.event(egui::Event::PointerMoved(egui::pos2(368.0, 363.0))); harn.step(); harn.step();
+    assert_eq!(harn.state().dialog_state.diag_tip_hover.as_deref(), Some(ids[2].as_str()));
+    harn.state_mut().dialog_state.diag_tab = 0;
+    harn.step(); harn.step();
+    assert!(harn.state().dialog_state.diag_tip_hover.is_none() && harn.state().dialog_state.diag_tip_since.is_none(), "switching away from the 设备 tab clears the hover");
+    drop(harn);
+}
+
+#[test]
+fn diagnostics_dialog_device_tooltip_snapshot() {
+    // Reference rendering of the 设备 row tooltip (Python _device_row tooltip: device · Unit · port / volumetric ·
+    // pressure · temperature / retries · firmware / raw frame) shown after the 500 ms hover delay, placed near the pointer.
+    // A real PointerMoved event hovers row 1 in a dialog_only Harness; the hover start time is then back-dated so the
+    // tooltip is already due when the image is captured with harness.render() (1180×720).
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    st.set_session_base(std::env::temp_dir().join(format!("alicat-tip-snap-{}", std::process::id())));
+    let sel = st.snapshots[1].device_id.clone();
+    let mut view = MainView::dialog_only(st, Dialog::Diagnostics);
+    view.dialog_state.diag_tab = 1;
+    view.dialog_state.diag_ports = Some(vec![
+        alicat_core::diagnostics::SystemPortInfo { device: "COM7".into(), description: "USB-SERIAL CH340".into(), vid: "1A86".into(), pid: "7523".into(), serial_number: "".into() },
+        alicat_core::diagnostics::SystemPortInfo { device: "COM11".into(), description: "USB Serial Port".into(), vid: "0403".into(), pid: "6001".into(), serial_number: "A50185Q0".into() },
+    ]);
+    view.dialog_state.diag_refreshed_at = "12:00:00".into();
+    let findings = alicat_core::diagnostics::analyze(&view.state.cfg, &view.state.snapshots, view.dialog_state.diag_ports.as_deref(), view.state.connected, view.state.read_only);
+    view.dialog_state.diagnostics = findings;
+    view.dialog_state.diag_selected_device = Some(sel.clone());
+    let rows = crate::ui::dialogs::diagnostics_device_rows(&view.state);
+    assert!(rows[1].1.contains("设备 ") && rows[1].1.lines().count() >= 4, "tooltip text: {}", rows[1].1);
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1180.0, 720.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(20.0, 20.0))); harn.step(); harn.step();
+    // dialog_only inside the Harness: the dialog fills the content rect (8 px inset → top 8), 设备 body top 194, rows start
+    // 226, 30 px tall → row 1 centre y = 271; columns x from 8+18 = 26, pick x = 326.
+    harn.event(egui::Event::PointerMoved(egui::pos2(326.0, 271.0))); harn.step(); harn.step();
+    assert_eq!(harn.state().dialog_state.diag_tip_hover.as_deref(), Some(sel.as_str()), "row 1 is hovered by the pointer");
+    assert!(harn.state().dialog_state.diag_tip_since.is_some());
+    harn.state_mut().dialog_state.diag_tip_since = Some(std::time::Instant::now().checked_sub(std::time::Duration::from_secs(2)).unwrap_or_else(std::time::Instant::now));
+    harn.step(); harn.step();
+    assert_eq!(harn.state().dialog_state.diag_tip_hover.as_deref(), Some(sel.as_str()), "the same row stays hovered");
+    let img = harn.render().expect("wgpu render");
+    assert_eq!(img.dimensions(), (1180, 720));
+    let path = out_dir().join("ui_dialog_diagnostics_device_tooltip.png");
+    img.save(&path).expect("save png");
+    drop(harn);
+}
