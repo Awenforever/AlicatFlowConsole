@@ -1548,6 +1548,52 @@ impl MainView {
                     other => { self.dialog_state.error = Some(format!("未实现的诊断修复动作：{other}")); }
                 }
             }
+            // DiagnosticsDialog footer / header actions.
+            DialogResult::DiagnosticCopyReport => {
+                let text = self.diagnostic_report_text();
+                let copied = arboard::Clipboard::new().ok().map(|mut c| c.set_text(text).is_ok()).unwrap_or(false);
+                self.dialog_state.diag_summary_override = Some(if copied { "报告已复制到剪贴板".to_string() } else { "复制失败：剪贴板不可用".to_string() });
+            }
+            DialogResult::DiagnosticExportReport => {
+                let default = format!("diagnostics-{}.txt", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+                if let Some(path) = rfd::FileDialog::new().set_title("导出诊断报告").set_file_name(&default).add_filter("文本文件", &["txt"]).save_file() {
+                    match self.write_diagnostic_report(&path) {
+                        Ok(()) => self.dialog_state.diag_summary_override = Some(format!("报告已保存：{}", path.display())),
+                        Err(e) => self.dialog_state.diag_summary_override = Some(format!("保存失败：{e}")),
+                    }
+                }
+            }
+            DialogResult::DiagnosticOpenLogDir => {
+                if let Some(logger) = self.state.logger.as_ref() {
+                    #[cfg(windows)]
+                    { let _ = std::process::Command::new("explorer").arg(&logger.dir).spawn(); }
+                    #[cfg(not(windows))]
+                    { let _ = std::process::Command::new("xdg-open").arg(&logger.dir).spawn(); }
+                }
+            }
+            DialogResult::DiagnosticAutoRepair => {
+                // Python auto_repair: apply every actionable port finding, reconnect (on_restart → connect_clicked), refresh,
+                // and show 已修复：A→B、…；正在重连… (or 已发起重连；没有可自动更正的端口。) in the summary line.
+                let findings = self.dialog_state.diagnostics.clone();
+                let mut fixed: Vec<String> = Vec::new();
+                for f in findings.iter().filter(|f| f.fix.as_deref() == Some("port")) {
+                    match self.apply_port_fix(&f.data) {
+                        Ok(Some(msg)) => {
+                            self.state.push_log("INFO", format!("诊断修复：{msg}"));
+                            if let Some(pf) = f.data.get("port_fix") {
+                                let old = pf.get("old_port").and_then(|v| v.as_str()).unwrap_or("");
+                                let new = pf.get("new_port").and_then(|v| v.as_str()).unwrap_or("");
+                                if !new.is_empty() { fixed.push(format!("{old}→{new}")); }
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => { self.state.push_log("ERROR", format!("诊断修复失败：{e}")); self.dialog_state.error = Some(e); }
+                    }
+                }
+                if self.state.demo { self.state.connect(); } else { self.state.connect_real(); }
+                self.refresh_diagnostics();
+                self.dialog_state.diag_summary_override = Some(if fixed.is_empty() { "已发起重连；没有可自动更正的端口。".to_string() } else { format!("已修复：{}；正在重连…", fixed.join("、")) });
+            }
         }
     }
 
@@ -2341,6 +2387,11 @@ impl MainView {
                 self.dialog_state.reset_device_edit_ctxs();
             }
             if self.dialog != Dialog::None {
+                // DiagnosticsDialog's 1 s QTimer refresh (dialog_only snapshot views freeze their hand-set state).
+                if self.dialog == Dialog::Diagnostics && !self.dialog_only
+                    && self.dialog_state.diag_last_refresh.map(|t| t.elapsed() >= std::time::Duration::from_secs(1)).unwrap_or(true) {
+                    self.refresh_diagnostics();
+                }
                 let (dw, dh) = self.dialog.size();
                 let dr = if self.dialog_only {
                     rect
@@ -2432,22 +2483,78 @@ impl MainView {
         widgets::text(&p, pos2(r.left() + 14.0 + 14.0 + 8.0, r.center().y), Align2::LEFT_CENTER, &t.text, font, Color32::WHITE);
     }
 
+    /// Re-run the diagnostics analysis for the open dialog (Python DiagnosticsDialog.refresh, 1 s timer): the system
+    /// ports are re-enumerated at most every 5 s (PORT_REFRESH_S), findings re-analyzed, the summary time updated and
+    /// any transient summary note cleared.
+    pub(crate) fn refresh_diagnostics(&mut self) {
+        use alicat_core::diagnostics::analyze;
+        let stale = self.dialog_state.diag_ports_at.map(|t| t.elapsed() >= std::time::Duration::from_secs(5)).unwrap_or(true);
+        if stale {
+            self.dialog_state.diag_ports = Some(crate::ui::dialogs::diagnostics_system_ports());
+            self.dialog_state.diag_ports_at = Some(std::time::Instant::now());
+        }
+        self.dialog_state.diagnostics = analyze(&self.state.cfg, &self.state.snapshots, self.dialog_state.diag_ports.as_deref(), self.state.connected, self.state.read_only);
+        self.dialog_state.diag_summary_override = None;
+        self.dialog_state.diag_refreshed_at = chrono::Local::now().format("%H:%M:%S").to_string();
+        self.dialog_state.diag_last_refresh = Some(std::time::Instant::now());
+    }
+
     /// Collect live findings (diagnostics::analyze) and open the diagnostics dialog.
     fn open_diagnostics(&mut self) {
-        use alicat_core::diagnostics::{analyze, SystemPortInfo};
-        // Enumerate system ports once (present_ports reads the Win32 serial list); split vid:pid like the Python rows.
-        let present = alicat_core::portinfo::present_ports();
-        let sys: Vec<SystemPortInfo> = present.iter().map(|(name, facts)| {
-            let mut parts = facts.vid_pid.splitn(2, ':');
-            let vid = parts.next().unwrap_or("").to_string();
-            let pid = parts.next().unwrap_or("").to_string();
-            SystemPortInfo { device: if facts.device.is_empty() { name.clone() } else { facts.device.clone() }, description: String::new(), vid, pid, serial_number: facts.serial.clone() }
-        }).collect();
-        let findings = analyze(&self.state.cfg, &self.state.snapshots, Some(&sys), self.state.connected, self.state.read_only);
-        self.dialog_state.diagnostics = findings;
+        self.dialog_state.diag_tab = 0;
+        self.dialog_state.diag_ports = None;
+        self.dialog_state.diag_ports_at = None;
+        self.dialog_state.diag_last_refresh = None;
+        self.dialog_state.diag_refreshed_at.clear();
+        self.dialog_state.diag_summary_override = None;
+        self.dialog_state.diag_raw_scroll = 0.0;
+        self.dialog_state.diag_cfg_scroll = 0.0;
         self.dialog_state.error = None;
+        self.refresh_diagnostics();
         self.dialog = Dialog::Diagnostics;
         self.state.push_log("INFO", "诊断完成：已生成诊断结果".into());
+    }
+
+    /// Python DiagnosticsDialog._report_text(): the plain-text diagnostics report used by 复制报告 and 导出报告….
+    pub(crate) fn diagnostic_report_text(&self) -> String {
+        use crate::ui::dialogs::{diag_severity_label, diagnostics_config_text, diagnostics_device_rows};
+        let snaps = &self.state.snapshots;
+        let online = snaps.iter().filter(|s| s.online).count();
+        let mut lines: Vec<String> = vec![
+            format!("诊断报告  {} {}", "Alicat Manifold Vision", env!("CARGO_PKG_VERSION")),
+            format!("生成时间  {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S")),
+            format!("设备      {online}/{} 在线", snaps.len()),
+            String::new(),
+            "== 问题 ==".to_string(),
+        ];
+        if self.dialog_state.diagnostics.is_empty() { lines.push("没有发现需要处理的问题。".to_string()); }
+        for f in &self.dialog_state.diagnostics {
+            lines.push(format!("[{}] {}", diag_severity_label(&f.severity), f.title));
+            if !f.detail.is_empty() { lines.push(format!("        {}", f.detail)); }
+        }
+        lines.push(String::new());
+        lines.push("== 系统串口 ==".to_string());
+        let ports = self.dialog_state.diag_ports.clone().unwrap_or_default();
+        if ports.is_empty() { lines.push("未发现系统串口。".to_string()); }
+        for p in &ports {
+            lines.push(format!("{} | {} | VID:PID={}:{} | S/N={}", p.device, p.description, p.vid, p.pid, p.serial_number));
+        }
+        lines.push(String::new());
+        lines.push("== 设备 ==".to_string());
+        lines.push("设备 | Unit | 在线 | 气体 | 设定 | 实际 | 偏差 % | 延迟 | 状态 / 错误".to_string());
+        for (values, tooltip) in diagnostics_device_rows(&self.state) {
+            lines.push(values.join(" | "));
+            if !tooltip.is_empty() { lines.push(format!("     {}", tooltip.replace('\n', " · "))); }
+        }
+        lines.push(String::new());
+        lines.push("== 配置（供技术支持排查）==".to_string());
+        lines.push(diagnostics_config_text(&self.state));
+        lines.join("\n")
+    }
+
+    /// Write the diagnostics report as UTF-8 text (Python _export_report's open(path, "w", encoding="utf-8")).
+    pub(crate) fn write_diagnostic_report(&self, path: &std::path::Path) -> Result<(), String> {
+        std::fs::write(path, self.diagnostic_report_text()).map_err(|e| e.to_string())
     }
 
     pub(crate) fn handle_action(&mut self, ctx: &egui::Context, action: Action) {

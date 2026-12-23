@@ -438,7 +438,11 @@ fn snapshot_dialog_diagnostics() {
     assert!(findings.iter().any(|f| f.title == "当前是只读模式"));
     let mut view = MainView::dialog_only(state, crate::ui::Dialog::Diagnostics);
     view.dialog_state.diagnostics = findings;
-    let path = render_sized(view, "ui_dialog_diagnostics.png", (720.0, 600.0));
+    // deterministic summary stamp and a known (empty) system-port list for the reference snapshot; dialog_only views
+    // do not run the 1 s refresh, so these stay fixed while the offscreen renderer paints.
+    view.dialog_state.diag_ports = Some(Vec::new());
+    view.dialog_state.diag_refreshed_at = "12:00:00".into();
+    let path = render_sized(view, "ui_dialog_diagnostics.png", (1180.0, 720.0));
     assert!(std::fs::metadata(&path).unwrap().len() > 12_000);
 }
 
@@ -10486,4 +10490,154 @@ fn exit_confirm_dialog_zero_state_choices_and_close_guard_like_python_close_even
     ro.freeze_poll = true;
     let v2 = MainView::dialog_only(ro, Dialog::ExitConfirm);
     render_sized(v2, "dbg_exit_confirm_readonly.png", (560.0, 340.0));
+}
+
+
+#[test]
+fn diagnostics_dialog_tabs_tables_report_and_auto_repair_like_python() {
+    // Port of compact_diagnostics.DiagnosticsDialog: summary "更新于 HH:MM:SS · 已连接 N 台设备 / 未连接设备", KPI cards
+    // (在线设备 online/total or 0/0, 需要关注 "E 错误 · W 警告", 平均延迟 avg ms or —, 系统串口 count), tabs
+    // 问题/设备/串口/通信原帧/配置, the read-only text panes (raw_serial.log tail 40 KB with the path header; config JSON),
+    // footer 复制报告 / 导出报告… / 打开日志目录 / 关闭, 一键修复 (auto_repair: apply every port finding then reconnect and
+    // set the summary note). refresh() is called on open and every second while the dialog is open (ports re-enumerated at
+    // most every 5 s). diagnostics_system_ports() keeps the COM name in the device field (analyze() compares it with cfg port).
+    use crate::ui::dialogs::{diagnostics_config_text, diagnostics_device_rows, diagnostics_raw_text, DialogResult, diag_severity_label};
+    use crate::ui::Dialog;
+    let dir = std::env::temp_dir().join(format!("alicat-diag-tabs-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.set_session_base(dir.join("logs"));
+    state.stats_path = dir.join("stats.json");
+    state.config_path_override = Some(dir.join("config.json"));
+    state.push_log("INFO", "诊断页测试日志".into()); // creates the session logger under the temp dir
+    assert!(state.logger.is_some());
+    let raw_path = diagnostics_raw_text(&state);
+    assert!(raw_path.contains("raw_serial.log") || raw_path.contains("尚未产生通信原帧。"), "raw text without frames: {raw_path}");
+    std::fs::write(state.logger.as_ref().unwrap().raw_path(), "[12:00:00] [bus1] TX 'AS10.0\\r'\n[12:00:00] [bus1] RX 'A +0010.00 +0500.00 +0020.00 +1000.0 CH4\\r'\n").unwrap();
+    let raw = diagnostics_raw_text(&state);
+    let rp = state.logger.as_ref().unwrap().raw_path().display().to_string();
+    assert!(raw.starts_with(&rp), "raw pane header is the raw_serial.log path: {raw}");
+    assert!(raw.contains("[bus1] TX 'AS10.0\\r'"), "raw pane shows the frames: {raw}");
+    assert!(raw.contains("[bus1] RX 'A +0010.00"), "raw pane shows received frames");
+    let cfg_text = diagnostics_config_text(&state);
+    let parsed: serde_json::Value = serde_json::from_str(&cfg_text).expect("config pane is JSON");
+    assert!(parsed.get("devices").and_then(|v| v.as_array()).map(|a| a.len() == 4).unwrap_or(false), "config JSON lists the devices");
+    assert!(cfg_text.contains('\n') && cfg_text.contains("  \"devices\""), "pretty-printed with 2-space indent");
+    // device rows: 4 demo snapshots with Python DEVICE_HEADERS values
+    let rows = diagnostics_device_rows(&state);
+    assert_eq!(rows.len(), 4);
+    let snap0 = state.snapshots[0].clone();
+    let dev0 = state.cfg.devices.iter().find(|d| d.id == snap0.device_id).unwrap().clone();
+    assert_eq!(rows[0].0[0], dev0.label);
+    assert_eq!(rows[0].0[1], snap0.unit_id);
+    assert_eq!(rows[0].0[2], if snap0.online { "在线" } else { "离线" });
+    assert_eq!(rows[0].0[4], format!("{:.3}", snap0.setpoint.unwrap_or(f64::NAN)));
+    assert_eq!(rows[0].0[5], format!("{:.3}", snap0.mass_flow.unwrap_or(f64::NAN)));
+    assert!(rows[0].1.contains(&format!("设备 {} · Unit {} · 串口 ", snap0.device_id, snap0.unit_id)), "tooltip line 1: {}", rows[0].1);
+    assert!(rows[0].1.contains("体积流量 "), "tooltip line 2: {}", rows[0].1);
+    assert!(rows[0].1.contains("重试 "), "tooltip line 3: {}", rows[0].1);
+    assert_eq!(diag_severity_label("error"), "错误");
+    assert_eq!(diag_severity_label("warn"), "警告");
+    assert_eq!(diag_severity_label("info"), "提示");
+
+    // open path: refresh_diagnostics fills ports, timestamp and findings and clears any transient note
+    let mut view = MainView::new(state);
+    view.dialog = Dialog::Diagnostics;
+    view.refresh_diagnostics();
+    assert!(view.dialog_state.diag_ports.is_some(), "refresh enumerates the system ports");
+    assert_eq!(view.dialog_state.diag_refreshed_at.len(), 8, "HH:MM:SS stamp: {}", view.dialog_state.diag_refreshed_at);
+    assert!(view.dialog_state.diag_last_refresh.is_some());
+    assert!(view.dialog_state.diag_summary_override.is_none());
+    let expected = alicat_core::diagnostics::analyze(&view.state.cfg, &view.state.snapshots, view.dialog_state.diag_ports.as_deref(), view.state.connected, view.state.read_only);
+    assert_eq!(view.dialog_state.diagnostics, expected);
+    view.dialog_state.diag_summary_override = Some("报告已复制到剪贴板".into());
+    view.refresh_diagnostics();
+    assert!(view.dialog_state.diag_summary_override.is_none(), "the next refresh clears the transient summary note");
+    // report text (复制报告 / 导出报告…)
+    view.dialog_state.diag_ports = Some(vec![alicat_core::diagnostics::SystemPortInfo { device: "COM9".into(), description: "USB Serial".into(), vid: "0403".into(), pid: "6001".into(), serial_number: "SN123".into() }]);
+    view.dialog_state.diagnostics = vec![alicat_core::diagnostics::Finding { severity: "warn".into(), title: "示例问题".into(), detail: "示例详情".into(), fix: None, fix_hint: String::new(), data: serde_json::json!({}) }];
+    let report = view.diagnostic_report_text();
+    assert!(report.starts_with("诊断报告  Alicat Manifold Vision "), "report header: {}", &report[..report.len().min(80)]);
+    assert!(report.contains("\n生成时间  "), "report timestamp line");
+    assert!(report.contains("\n设备      4/4 在线\n"), "report device summary");
+    assert!(report.contains("\n== 问题 ==\n[警告] 示例问题\n        示例详情\n"), "findings section: {report}");
+    assert!(report.contains("COM9 | USB Serial | VID:PID=0403:6001 | S/N=SN123"), "ports section");
+    assert!(report.contains("\n== 设备 ==\n设备 | Unit | 在线 | 气体 | 设定 | 实际 | 偏差 % | 延迟 | 状态 / 错误\n"), "device headers");
+    assert!(report.contains(&format!("{} | {} | {}", dev0.label, snap0.unit_id, if snap0.online { "在线" } else { "离线" })), "device row values joined with |");
+    assert!(report.contains("\n     "), "tooltip line prefixed with 5 spaces");
+    assert!(report.contains("\n== 配置（供技术支持排查）==\n{"), "config section");
+    let out = dir.join("diagnostics-20261223-120000.txt");
+    view.write_diagnostic_report(&out).unwrap();
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), report, "exported report is the same text");
+    // 一键修复: apply every port finding (data.port_fix), log 诊断修复：…, reconnect (demo simulator) and set the summary note
+    let port_id = view.state.cfg.ports[0].id.clone();
+    let old_port = view.state.cfg.ports[0].port.clone();
+    let fix_finding = alicat_core::diagnostics::Finding {
+        severity: "error".into(), title: format!("串口组 {port_id} 的端口不存在"), detail: "测试".into(), fix: Some("port".into()), fix_hint: "改用 COM77".into(),
+        data: serde_json::json!({"port_fix": {"port_id": port_id, "old_port": old_port, "new_port": "COM77", "candidates": [], "reason": "测试"}}),
+    };
+    view.dialog_state.diagnostics = vec![fix_finding];
+    view.apply_dialog_result(DialogResult::DiagnosticAutoRepair);
+    assert_eq!(view.dialog, Dialog::Diagnostics, "auto repair keeps the diagnostics dialog open");
+    assert_eq!(view.state.cfg.ports[0].port, "COM77");
+    let saved = alicat_core::config::load_config(Some(&dir.join("config.json"))).unwrap();
+    assert_eq!(saved.ports[0].port, "COM77", "the port fix is persisted");
+    assert!(view.state.logs.iter().any(|e| e.text.contains("诊断修复：串口组") && e.text.contains("COM77")), "port fix logged: {:?}", view.state.logs.iter().map(|e| e.text.clone()).collect::<Vec<_>>());
+    assert_eq!(view.dialog_state.diag_summary_override.as_deref(), Some(format!("已修复：{old_port}→COM77；正在重连…").as_str()));
+    assert!(view.state.demo && view.state.connected, "reconnected after the repair");
+    // auto repair without actionable ports: only reconnect + summary note
+    view.dialog_state.diagnostics = Vec::new();
+    view.apply_dialog_result(DialogResult::DiagnosticAutoRepair);
+    assert_eq!(view.dialog_state.diag_summary_override.as_deref(), Some("已发起重连；没有可自动更正的端口。"));
+    assert!(view.state.connected);
+    // diagnostics_system_ports keeps the COM name in device and splits VID/PID hex for the table (compare with transport)
+    let sys = crate::ui::dialogs::diagnostics_system_ports();
+    let listed = alicat_core::transport::list_serial_port_info();
+    assert_eq!(sys.len(), listed.len(), "one SystemPortInfo per system port");
+    for info in &listed {
+        let row = sys.iter().find(|s| s.device == info.device).unwrap_or_else(|| panic!("COM name kept in device for {}: {:?}", info.device, sys));
+        assert_eq!(row.description, info.description);
+        assert_eq!(row.vid, info.vid.map(|v| format!("{v:04X}")).unwrap_or_default());
+        assert_eq!(row.pid, info.pid.map(|v| format!("{v:04X}")).unwrap_or_default());
+        assert_eq!(row.serial_number, info.serial_number);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn diagnostics_dialog_reference_snapshots_for_the_new_tabs() {
+    // Reference renderings of the 设备 / 串口 / 通信原帧 / 配置 pages at the Python dialog size 1180×720.
+    use crate::ui::Dialog;
+    let dir = std::env::temp_dir().join(format!("alicat-diag-snap-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let make = |tab: usize, ports: Vec<alicat_core::diagnostics::SystemPortInfo>| -> MainView {
+        let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        // deterministic relative session folder so the 通信原帧 header path in the reference snapshot is stable
+        let rel_base = std::path::PathBuf::from("../../target/_diag_snap_logs/logs");
+        let _ = std::fs::remove_dir_all("../../target/_diag_snap_logs");
+        let logger = alicat_core::session::SessionLogger::new_in(&rel_base, "20261223-120000").unwrap();
+        let rawp = logger.raw_path().to_path_buf();
+        st.logger = Some(logger);
+        st.session_dir = Some(rel_base.join("20261223-120000"));
+        let _ = std::fs::write(rawp, "[12:00:00] [bus1] TX 'AS20.0\\r'\n[12:00:00] [bus1] RX 'A +0020.00 +0050.00 +0010.00 +1000.0 CH4\\r'\n[12:00:00.200] [bus1] TX 'A\\r'\n[12:00:00.214] [bus1] RX 'A +0020.00 +0050.00 +0010.00 +1000.0 CH4 +0000.00 +0020.00 +1000.0 +0025.0 +0020.0\\r'\n");
+        let mut view = MainView::dialog_only(st, Dialog::Diagnostics);
+        view.dialog_state.diag_tab = tab;
+        view.dialog_state.diag_ports = Some(ports);
+        view.dialog_state.diag_refreshed_at = "12:00:00".into();
+        let findings = alicat_core::diagnostics::analyze(&view.state.cfg, &view.state.snapshots, view.dialog_state.diag_ports.as_deref(), view.state.connected, view.state.read_only);
+        view.dialog_state.diagnostics = findings;
+        view
+    };
+    let fake_ports = vec![
+        alicat_core::diagnostics::SystemPortInfo { device: "COM7".into(), description: "USB-SERIAL CH340".into(), vid: "1A86".into(), pid: "7523".into(), serial_number: "".into() },
+        alicat_core::diagnostics::SystemPortInfo { device: "COM11".into(), description: "USB Serial Port".into(), vid: "0403".into(), pid: "6001".into(), serial_number: "A50185Q0".into() },
+    ];
+    for (tab, name) in [(1usize, "ui_dialog_diagnostics_devices.png"), (2, "ui_dialog_diagnostics_ports.png"), (3, "ui_dialog_diagnostics_raw.png"), (4, "ui_dialog_diagnostics_config.png")] {
+        let p = render_sized(make(tab, fake_ports.clone()), name, (1180.0, 720.0));
+        assert!(std::fs::metadata(&p).unwrap().len() > 12_000, "{name} written");
+    }
+    let _ = std::fs::remove_dir_all("../../target/_diag_snap_logs");
+    let _ = std::fs::remove_dir_all(&dir);
 }

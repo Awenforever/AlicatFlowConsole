@@ -18,7 +18,8 @@ impl Dialog {
             Dialog::About => (560.0, 388.0),
             Dialog::Settings => (984.0, 807.0),
             Dialog::Device(_) => (752.0, 623.0),
-            Dialog::Diagnostics => (720.0, 600.0),
+            // DiagnosticsDialog.resize(1180, 720)
+            Dialog::Diagnostics => (1180.0, 720.0),
             Dialog::Scan => (1120.0, 620.0),
             Dialog::Import => (1120.0, 700.0),
             // main_window closeEvent → ExitConfirmDialog: minimum width 430; content-sized height (title + wrapped note + buttons)
@@ -37,6 +38,10 @@ pub enum DialogResult {
     ExitCancel,
     ExitConfirm,
     ExitZero,
+    DiagnosticCopyReport,
+    DiagnosticExportReport,
+    DiagnosticOpenLogDir,
+    DiagnosticAutoRepair,
     DiagnosticFix(String, serde_json::Value),
 }
 
@@ -140,9 +145,25 @@ pub struct DialogState {
     pub serial_draft: Option<SerialDraft>,
     pub error: Option<String>,
     pub diagnostics: Vec<alicat_core::diagnostics::Finding>,
+    /// Diagnostics dialog tab: 0 问题 · 1 设备 · 2 串口 · 3 通信原帧 · 4 配置 (Python QTabWidget order).
+    pub diag_tab: usize,
+    /// System ports enumerated for the 串口 page / analysis (None = never enumerated; Python ports = None means the
+    /// enumeration failed and the port checks are skipped).
+    pub diag_ports: Option<Vec<alicat_core::diagnostics::SystemPortInfo>>,
+    /// When diag_ports was last enumerated (Python PORT_REFRESH_S = 5 s cache).
+    pub diag_ports_at: Option<std::time::Instant>,
+    /// When DiagnosticsDialog.refresh last ran (1 s timer in Python).
+    pub diag_last_refresh: Option<std::time::Instant>,
+    /// "HH:MM:SS" of the last refresh shown in the summary line.
+    pub diag_refreshed_at: String,
+    /// Transient summary replacement (报告已复制到剪贴板 / 报告已保存：… / 已修复：…；正在重连…), cleared by the next refresh.
+    pub diag_summary_override: Option<String>,
+    /// Vertical scroll offsets (in lines) of the read-only 通信原帧 / 配置 panes.
+    pub diag_raw_scroll: f32,
+    pub diag_cfg_scroll: f32,
 }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new() } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0 } }
 }
 
 impl DialogState {
@@ -389,7 +410,7 @@ pub fn paint(ui: &mut Ui, rect: Rect, state: &UiState, dialog: Dialog, dstate: &
         Dialog::About => paint_about(ui, rect, &p, mark),
         Dialog::Settings => paint_settings(ui, rect, &p, state, dstate),
         Dialog::Device(i) => paint_device(ui, rect, &p, state, dstate, i, clipboard_has_text, clipboard_override),
-        Dialog::Diagnostics => paint_diagnostics(ui, rect, &p, dstate),
+        Dialog::Diagnostics => paint_diagnostics(ui, rect, &p, state, dstate),
         Dialog::Scan => None, // painted by main_view through ui::scan_dialog (needs its own worker state)
         Dialog::Import => None, // painted by main_view through ui::import_dialog (needs its own preview state)
         Dialog::ExitConfirm => paint_exit_confirm(ui, rect, &p, state),
@@ -447,87 +468,366 @@ fn paint_exit_confirm(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiStat
     result
 }
 
-fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &mut DialogState) -> Option<DialogResult> {
-    use alicat_core::diagnostics::{SEVERITY_ERROR, SEVERITY_INFO, SEVERITY_WARN};
-    if header(ui, p, rect, "诊断") { return Some(DialogResult::Close); }
-    let left = rect.left() + 24.0;
-    let right = rect.right() - 24.0;
-    let findings = &dstate.diagnostics;
-    let count = |s: &str| findings.iter().filter(|f| f.severity == s).count();
-    let errors = count(SEVERITY_ERROR); let warns = count(SEVERITY_WARN); let infos = count(SEVERITY_INFO);
-    widgets::text(p, pos2(left, rect.top() + 78.0), Align2::LEFT_CENTER, &format!("诊断结果 · 共 {} 项", findings.len()), theme::semibold(14.5), INK);
-    // summary pills, right aligned
-    let mut x = right;
-    for (label, n, color) in [("提示", infos, Color32::from_rgb(0x98, 0xA2, 0xB3)), ("警告", warns, Color32::from_rgb(0xD9, 0x77, 0x06)), ("错误", errors, Color32::from_rgb(0xD9, 0x2D, 0x20))] {
-        let text = format!("{label} {n}");
-        let w = text.chars().count() as f32 * 8.0 + 26.0;
-        let pill = Rect::from_min_size(pos2(x - w, rect.top() + 65.0), vec2(w, 24.0));
-        widgets::rounded(p, pill, 12, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 22), None);
-        widgets::text(p, pill.center(), Align2::CENTER_CENTER, &text, theme::medium(11.5), color);
-        x -= w + 8.0;
+/// System ports for the diagnostics dialog (Python list_serial_port_info()): `device` is the COM name — analyze()
+/// and propose_port_fix() compare it with the configured port — `description` is the USB product / manufacturer.
+pub(crate) fn diagnostics_system_ports() -> Vec<alicat_core::diagnostics::SystemPortInfo> {
+    alicat_core::transport::list_serial_port_info().into_iter().map(|info| alicat_core::diagnostics::SystemPortInfo {
+        device: info.device.clone(),
+        description: info.description.clone(),
+        vid: info.vid.map(|v| format!("{v:04X}")).unwrap_or_default(),
+        pid: info.pid.map(|v| format!("{v:04X}")).unwrap_or_default(),
+        serial_number: info.serial_number.clone(),
+    }).collect()
+}
+
+/// Python DiagnosticsDialog._fmt: None → — else a fixed-point number.
+fn diag_fmt(value: Option<f64>, digits: usize) -> String {
+    match value { None => "—".to_string(), Some(v) => format!("{:.*}", digits, v) }
+}
+
+/// Severity chip label (错误 / 警告 / 提示) used by the issues cards and the text report.
+pub(crate) fn diag_severity_label(level: &str) -> &'static str { diag_severity_style(level).0 }
+
+/// Python SEVERITY_STYLE: (chip label, colour, tint).
+fn diag_severity_style(level: &str) -> (&'static str, Color32, Color32) {
+    use alicat_core::diagnostics::{SEVERITY_ERROR, SEVERITY_WARN};
+    if level == SEVERITY_ERROR { ("错误", Color32::from_rgb(0xF0, 0x44, 0x38), Color32::from_rgb(0xFE, 0xF3, 0xF2)) }
+    else if level == SEVERITY_WARN { ("警告", Color32::from_rgb(0xF7, 0x90, 0x09), Color32::from_rgb(0xFF, 0xF6, 0xED)) }
+    else { ("提示", Color32::from_rgb(0x31, 0x6C, 0xF4), Color32::from_rgb(0xEF, 0xF4, 0xFF)) }
+}
+
+/// Diagnostics 设备 page rows, one (values, tooltip) per snapshot (Python DiagnosticsDialog._device_row).
+pub(crate) fn diagnostics_device_rows(state: &UiState) -> Vec<(Vec<String>, String)> {
+    use alicat_core::protocol::gas_matches;
+    use alicat_core::view_state::deviation_pct;
+    state.snapshots.iter().map(|snap| {
+        let device = state.cfg.devices.iter().find(|d| d.id == snap.device_id && d.enabled);
+        let mismatch = device.map(|d| !snap.gas.is_empty() && !d.gas.is_empty() && !gas_matches(&d.gas, &snap.gas)).unwrap_or(false);
+        let gas = if mismatch { format!("{} → {}", device.map(|d| d.gas.as_str()).unwrap_or(""), snap.gas) }
+            else if !snap.gas.is_empty() { snap.gas.clone() }
+            else if let Some(d) = device { d.gas.clone() }
+            else { "—".to_string() };
+        let deviation = device.and_then(|d| deviation_pct(d, Some(snap))).map(|v| format!("{v:.2}")).unwrap_or_else(|| "—".to_string());
+        let mut status = if snap.status.is_empty() { "—".to_string() } else { snap.status.join(", ") };
+        if !snap.error.is_empty() { status.push_str(" / "); status.push_str(&snap.error); }
+        let latency = match snap.latency_ms { Some(v) if v != 0.0 => format!("{v:.0}"), _ => "—".to_string() };
+        let label = device.map(|d| if d.label.is_empty() { d.id.clone() } else { d.label.clone() }).unwrap_or_else(|| snap.device_id.clone());
+        let values = vec![
+            label.clone(), snap.unit_id.clone(), if snap.online { "在线".to_string() } else { "离线".to_string() }, gas,
+            diag_fmt(snap.setpoint, 3), diag_fmt(snap.mass_flow, 3), deviation, latency, status,
+        ];
+        let port_label = match device {
+            None => "—".to_string(),
+            Some(d) => state.cfg.ports.iter().find(|p| p.id == d.port_id).map(|p| {
+                let pn = p.port.trim();
+                if !pn.is_empty() { pn.to_string() } else if !p.id.is_empty() { p.id.clone() } else { "—".to_string() }
+            }).unwrap_or_else(|| if d.port_id.is_empty() { "—".to_string() } else { d.port_id.clone() }),
+        };
+        let tooltip = format!(
+            "设备 {} · Unit {} · 串口 {}\n体积流量 {} · 压力 {} · 温度 {}\n重试 {} 次 · 固件 {}\n{}",
+            snap.device_id, snap.unit_id, port_label,
+            diag_fmt(snap.volumetric_flow, 3), diag_fmt(snap.pressure, 2), diag_fmt(snap.temperature, 1),
+            snap.retry_count, if snap.firmware.is_empty() { "—" } else { snap.firmware.as_str() }, snap.raw);
+        (values, tooltip)
+    }).collect()
+}
+
+/// Python DiagnosticsDialog._log_tail(): the raw frame log path and the last 40 000 bytes of raw_serial.log; without a
+/// session → 本次运行没有日志目录。; without a file → 尚未产生通信原帧。 + the session directory.
+pub(crate) fn diagnostics_raw_text(state: &UiState) -> String {
+    let Some(logger) = state.logger.as_ref() else { return "本次运行没有日志目录。".to_string(); };
+    let path = logger.raw_path();
+    if !path.exists() { return format!("尚未产生通信原帧。\n{}", logger.dir.display()); }
+    use std::io::{Read, Seek, SeekFrom};
+    let mut data = String::new();
+    if let Ok(mut f) = std::fs::File::open(path) {
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        let _ = f.seek(SeekFrom::Start(len.saturating_sub(40_000)));
+        let mut buf = Vec::new();
+        let _ = f.read_to_end(&mut buf);
+        data = String::from_utf8_lossy(&buf).to_string();
     }
-    let body = Rect::from_min_max(pos2(left, rect.top() + 102.0), pos2(right, rect.bottom() - 66.0));
+    let body = if data.is_empty() { "尚未产生通信原帧。".to_string() } else { data };
+    format!("{}\n\n{}", path.display(), body)
+}
+
+/// Python config_as_json(cfg): json.dumps(asdict(cfg), ensure_ascii=False, indent=2).
+pub(crate) fn diagnostics_config_text(state: &UiState) -> String {
+    serde_json::to_string_pretty(&state.cfg).unwrap_or_default()
+}
+
+/// Read-only monospace scrollable text pane (QPlainTextEdit replica for the diagnostics 通信原帧 / 配置 tabs):
+/// long lines are elided at the right edge, the mouse wheel over the pane scrolls by lines (clamped).
+fn diagnostics_text_pane(ui: &mut Ui, p: &egui::Painter, rect: Rect, text: &str, scroll: &mut f32) {
+    widgets::rounded(p, rect, 6, SURFACE, Some(LINE));
+    let font = theme::mono(11.0);
+    let line_h = 16.0_f32;
+    let pad = 10.0_f32;
+    let lines: Vec<&str> = text.lines().collect();
+    let visible = (((rect.height() - pad * 2.0) / line_h).floor() as usize).max(1);
+    let max_scroll = lines.len().saturating_sub(visible) as f32;
+    let hovered = ui.input(|i| i.pointer.hover_pos()).map(|pos| rect.contains(pos)).unwrap_or(false);
+    if hovered {
+        let delta = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+        if delta != 0.0 { *scroll = (*scroll - delta / line_h).clamp(0.0, max_scroll); }
+    }
+    *scroll = scroll.clamp(0.0, max_scroll);
+    if lines.is_empty() { return; }
+    let clip = p.with_clip_rect(rect.shrink(3.0));
+    let first = scroll.floor() as usize;
+    let frac = *scroll - scroll.floor();
+    for i in 0..=visible {
+        let li = first + i;
+        if li >= lines.len() || i as f32 - frac >= visible as f32 { break; }
+        let y = rect.top() + pad + (i as f32 - frac) * line_h;
+        let elided = widgets::elide(ui, lines[li], &font, rect.width() - pad * 2.0);
+        widgets::text(&clip, pos2(rect.left() + pad, y + line_h * 0.5), Align2::LEFT_CENTER, &elided, font.clone(), INK);
+    }
+}
+
+/// The 问题 page: the findings cards (same look as the previous simplified diagnostics dialog) inside `body`.
+fn paint_diag_issues(ui: &mut Ui, p: &egui::Painter, body: Rect, findings: &[alicat_core::diagnostics::Finding]) -> Option<DialogResult> {
     let mut fix_action: Option<DialogResult> = None;
-    let error_text = dstate.error.clone();
     if findings.is_empty() {
-        widgets::text(p, pos2(rect.center().x, body.center().y), Align2::CENTER_CENTER, "未发现需要处理的问题", theme::regular(13.0), MUTED);
-    } else {
-        let mut y = body.top();
-        let max_shown = 8usize;
-        let mut shown = 0usize;
-        for (fi, f) in findings.iter().take(max_shown).enumerate() {
-            shown += 1;
-            let (strip, chip_text, color) = if f.severity == SEVERITY_ERROR { (SEVERITY_ERROR, "错误", Color32::from_rgb(0xD9, 0x2D, 0x20)) }
-                else if f.severity == SEVERITY_WARN { (SEVERITY_WARN, "警告", Color32::from_rgb(0xD9, 0x77, 0x06)) }
-                else if f.severity == SEVERITY_INFO { (SEVERITY_INFO, "提示", Color32::from_rgb(0x66, 0x70, 0x85)) }
-                else { ("", "信息", MUTED) };
-            let _ = strip;
-            let has_detail = !f.detail.is_empty();
-            let h = if has_detail { 66.0 } else { 44.0 };
-            let row = Rect::from_min_size(pos2(body.left(), y), vec2(body.width(), h));
-            card(p, row);
-            // severity strip on the left edge
-            widgets::rounded(p, Rect::from_min_size(row.min, vec2(4.0, row.height())), 2, color, None);
-            let chip = Rect::from_min_size(pos2(row.left() + 16.0, row.top() + 12.0), vec2(40.0, 20.0));
-            widgets::rounded(p, chip, 10, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 22), None);
-            widgets::text(p, chip.center(), Align2::CENTER_CENTER, chip_text, theme::medium(10.5), color);
-            let title_x = chip.right() + 10.0;
-            let max_title_w = (row.width() - (title_x - row.left()) - 130.0).max(60.0);
-            let title = widgets::elide(ui, &f.title, &theme::semibold(13.0), max_title_w);
-            widgets::text(p, pos2(title_x, chip.center().y), Align2::LEFT_CENTER, &title, theme::semibold(13.0), INK);
-            if !f.fix_hint.is_empty() {
-                let hint = widgets::elide(ui, &f.fix_hint, &theme::medium(12.0), 120.0);
-                let clickable = f.fix.is_some();
-                if clickable {
-                    let hw = hint.chars().count() as f32 * 8.0 + 20.0;
-                    let btn = Rect::from_min_size(pos2(row.right() - 10.0 - hw, chip.top() - 2.0), vec2(hw, 24.0));
-                    let resp = ui.interact(btn, ui.id().with(("diag_fix", fi)), Sense::click());
-                    if resp.hovered() { widgets::rounded(p, btn, 6, ACCENT_SOFT, None); ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-                    widgets::text(p, btn.center(), Align2::CENTER_CENTER, &hint, theme::medium(12.0), ACCENT);
-                    if resp.clicked() { fix_action = Some(DialogResult::DiagnosticFix(f.fix.clone().unwrap_or_default(), f.data.clone())); }
-                } else {
-                    widgets::text(p, pos2(row.right() - 16.0, chip.center().y), Align2::RIGHT_CENTER, &hint, theme::medium(12.0), ACCENT);
-                }
-            }
-            if has_detail {
-                let detail = widgets::elide(ui, &f.detail, &theme::regular(12.0), row.width() - 32.0);
-                widgets::text(p, pos2(row.left() + 16.0, row.top() + 46.0), Align2::LEFT_CENTER, &detail, theme::regular(12.0), MUTED);
-            }
-            y += h + 8.0;
-            if y + 44.0 > body.bottom() { break; }
-        }
-        if findings.len() > shown {
-            widgets::text(p, pos2(body.left(), (y + 12.0).min(body.bottom() - 8.0)), Align2::LEFT_CENTER, &format!("另有 {} 项未显示", findings.len() - shown), theme::regular(12.0), MUTED);
-        }
+        let row = Rect::from_min_size(pos2(body.left(), body.top()), vec2(body.width(), 66.0));
+        card(p, row);
+        widgets::text(p, pos2(row.left() + 16.0, row.top() + 22.0), Align2::LEFT_CENTER, "没有发现需要处理的问题", theme::semibold(13.0), INK);
+        widgets::text(p, pos2(row.left() + 16.0, row.top() + 46.0), Align2::LEFT_CENTER, "连接、端口和配置都通过了当前检查。", theme::regular(12.0), MUTED);
+        return None;
     }
-    if let Some(err) = &error_text {
-        let msg = widgets::elide(ui, err, &theme::regular(12.0), (rect.width() - 140.0).max(80.0));
-        widgets::text(p, pos2(left, rect.bottom() - 35.0), Align2::LEFT_CENTER, &msg, theme::regular(12.0), Color32::from_rgb(0xD9, 0x2D, 0x20));
+    let mut y = body.top();
+    let max_shown = 8usize;
+    let mut shown = 0usize;
+    for (fi, f) in findings.iter().take(max_shown).enumerate() {
+        let has_detail = !f.detail.is_empty();
+        let h = if has_detail { 66.0 } else { 44.0 };
+        if y + h > body.bottom() + 0.5 { break; }
+        shown += 1;
+        let (chip_text, color, tint) = diag_severity_style(&f.severity);
+        let row = Rect::from_min_size(pos2(body.left(), y), vec2(body.width(), h));
+        card(p, row);
+        widgets::rounded(p, Rect::from_min_size(row.min, vec2(4.0, row.height())), 2, color, None);
+        let chip_w = (chip_text.chars().count() as f32 * 11.0 + 16.0).max(44.0);
+        let chip = Rect::from_min_size(pos2(row.left() + 16.0, row.top() + 12.0), vec2(chip_w, 20.0));
+        widgets::rounded(p, chip, 10, tint, None);
+        widgets::text(p, chip.center(), Align2::CENTER_CENTER, chip_text, theme::medium(10.5), color);
+        let title_x = chip.right() + 10.0;
+        let max_title_w = (row.width() - (title_x - row.left()) - 140.0).max(60.0);
+        let title = widgets::elide(ui, &f.title, &theme::semibold(13.0), max_title_w);
+        widgets::text(p, pos2(title_x, chip.center().y), Align2::LEFT_CENTER, &title, theme::semibold(13.0), INK);
+        if !f.fix_hint.is_empty() {
+            let hint = widgets::elide(ui, &f.fix_hint, &theme::medium(12.0), 130.0);
+            let clickable = f.fix.is_some();
+            if clickable {
+                let hw = widgets::text_width(ui, &hint, &theme::medium(12.0)) + 24.0;
+                let btn = Rect::from_min_size(pos2(row.right() - 10.0 - hw, chip.top() - 2.0), vec2(hw, 24.0));
+                let resp = ui.interact(btn, ui.id().with(("diag_fix", fi)), Sense::click());
+                if resp.hovered() { widgets::rounded(p, btn, 6, ACCENT_SOFT, None); ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                widgets::text(p, btn.center(), Align2::CENTER_CENTER, &hint, theme::medium(12.0), ACCENT);
+                if resp.clicked() { fix_action = Some(DialogResult::DiagnosticFix(f.fix.clone().unwrap_or_default(), f.data.clone())); }
+            } else {
+                widgets::text(p, pos2(row.right() - 16.0, chip.center().y), Align2::RIGHT_CENTER, &hint, theme::medium(12.0), ACCENT);
+            }
+        }
+        if has_detail {
+            let detail = widgets::elide(ui, &f.detail, &theme::regular(12.0), row.width() - 32.0);
+            widgets::text(p, pos2(row.left() + 16.0, row.top() + 46.0), Align2::LEFT_CENTER, &detail, theme::regular(12.0), MUTED);
+        }
+        y += h + 8.0;
     }
-    if fix_action.is_some() { return fix_action; }
-    let btn = Rect::from_min_size(pos2(rect.right() - 24.0 - 64.0, rect.bottom() - 50.0), vec2(64.0, 30.0));
-    if primary(ui, p, btn, "关闭", ui.id().with("diag_close")) { return Some(DialogResult::Close); }
-    None
+    if findings.len() > shown && y + 16.0 <= body.bottom() + 12.0 {
+        widgets::text(p, pos2(body.left(), (y + 8.0).min(body.bottom() - 8.0)), Align2::LEFT_CENTER, &format!("另有 {} 项未显示", findings.len() - shown), theme::regular(12.0), MUTED);
+    }
+    fix_action
+}
+
+/// The 设备 page: read-only table with Python DEVICE_HEADERS / DEVICE_WIDTHS (the last column takes the rest).
+fn paint_diag_devices(ui: &mut Ui, p: &egui::Painter, body: Rect, state: &UiState) {
+    let headers = ["设备", "Unit", "在线", "气体", "设定", "实际", "偏差 %", "延迟", "状态 / 错误"];
+    let widths = [224.0_f32, 50.0, 50.0, 60.0, 92.0, 92.0, 66.0, 70.0];
+    let mut xs: Vec<f32> = Vec::with_capacity(headers.len());
+    let mut x = 0.0_f32;
+    for w in widths { xs.push(x); x += w; }
+    let last = xs.len(); xs.push(x);
+    let last_w = (body.width() - x - 2.0).max(120.0);
+    let col_w = |i: usize| if i < last { widths[i] } else { last_w };
+    let hf = theme::regular(11.5);
+    for (i, h) in headers.iter().enumerate() {
+        if i == 0 { widgets::text(p, pos2(body.left() + xs[i] + 8.0, body.top() + 16.0), Align2::LEFT_CENTER, h, hf.clone(), MUTED); }
+        else { widgets::text(p, pos2(body.left() + xs[i] + col_w(i) / 2.0, body.top() + 16.0), Align2::CENTER_CENTER, h, hf.clone(), MUTED); }
+    }
+    p.line_segment([pos2(body.left(), body.top() + 31.0), pos2(body.right(), body.top() + 31.0)], Stroke::new(1.0, LINE));
+    let rows = diagnostics_device_rows(state);
+    if rows.is_empty() {
+        widgets::text(p, pos2(body.center().x, body.top() + 78.0), Align2::CENTER_CENTER, "尚无设备快照", theme::regular(12.5), MUTED);
+        return;
+    }
+    let rf = theme::regular(12.0);
+    let row_h = 30.0_f32;
+    let mut row_top = body.top() + 32.0;
+    for (values, _tip) in &rows {
+        if row_top + row_h > body.bottom() { break; }
+        let cy = row_top + row_h / 2.0;
+        for (i, v) in values.iter().enumerate() {
+            let color = if i == 2 { if snap_online_text(v) { Color32::from_rgb(0x06, 0x76, 0x47) } else { Color32::from_rgb(0xB4, 0x23, 0x18) } } else { INK };
+            if i == 0 {
+                let t = widgets::elide(ui, v, &rf, col_w(i) - 12.0);
+                widgets::text(p, pos2(body.left() + xs[i] + 8.0, cy), Align2::LEFT_CENTER, &t, rf.clone(), color);
+            } else {
+                let t = widgets::elide(ui, v, &rf, col_w(i) - 6.0);
+                widgets::text(p, pos2(body.left() + xs[i] + col_w(i) / 2.0, cy), Align2::CENTER_CENTER, &t, rf.clone(), color);
+            }
+        }
+        row_top += row_h;
+        p.line_segment([pos2(body.left(), row_top), pos2(body.right(), row_top)], Stroke::new(1.0, Color32::from_rgb(0xEF, 0xF2, 0xF7)));
+    }
+}
+
+fn snap_online_text(v: &str) -> bool { v == "在线" }
+
+/// The 串口 page: system port table (Python PORT_HEADERS) + the 用途 owner column and the port_note line.
+fn paint_diag_ports(ui: &mut Ui, p: &egui::Painter, body: Rect, state: &UiState, ports: &[alicat_core::diagnostics::SystemPortInfo], known: bool, findings: &[alicat_core::diagnostics::Finding]) {
+    let headers = ["端口", "描述", "VID:PID", "序列号", "用途"];
+    let widths = [110.0_f32, 290.0, 130.0, 230.0];
+    let mut xs: Vec<f32> = Vec::with_capacity(headers.len());
+    let mut x = 0.0_f32;
+    for w in widths { xs.push(x); x += w; }
+    xs.push(x);
+    let last_w = (body.width() - x - 2.0).max(120.0);
+    let col_w = |i: usize| if i < widths.len() { widths[i] } else { last_w };
+    let hf = theme::regular(11.5);
+    for (i, h) in headers.iter().enumerate() {
+        widgets::text(p, pos2(body.left() + xs[i] + col_w(i) / 2.0, body.top() + 16.0), Align2::CENTER_CENTER, h, hf.clone(), MUTED);
+    }
+    p.line_segment([pos2(body.left(), body.top() + 31.0), pos2(body.right(), body.top() + 31.0)], Stroke::new(1.0, LINE));
+    let note_y = body.bottom() - 18.0;
+    let table_bottom = note_y - 22.0;
+    let owners: std::collections::BTreeMap<String, String> = state.cfg.ports.iter().filter(|p| !p.port.trim().is_empty()).map(|p| (p.port.trim().to_uppercase(), p.id.clone())).collect();
+    let rf = theme::regular(12.0);
+    let row_h = 30.0_f32;
+    let mut row_top = body.top() + 32.0;
+    for info in ports {
+        if row_top + row_h > table_bottom { break; }
+        let vidpid = if !info.vid.is_empty() && !info.pid.is_empty() { format!("{}:{}", info.vid, info.pid) } else { "—".to_string() };
+        let serial = if info.serial_number.is_empty() { "—".to_string() } else { info.serial_number.clone() };
+        let owner = owners.get(&info.device.trim().to_uppercase()).cloned().unwrap_or_else(|| "未使用".to_string());
+        let values = [info.device.clone(), info.description.clone(), vidpid, serial, owner];
+        let cy = row_top + row_h / 2.0;
+        for (i, v) in values.iter().enumerate() {
+            let t = widgets::elide(ui, v, &rf, col_w(i) - 6.0);
+            widgets::text(p, pos2(body.left() + xs[i] + col_w(i) / 2.0, cy), Align2::CENTER_CENTER, &t, rf.clone(), INK);
+        }
+        row_top += row_h;
+        p.line_segment([pos2(body.left(), row_top), pos2(body.right(), row_top)], Stroke::new(1.0, Color32::from_rgb(0xEF, 0xF2, 0xF7)));
+    }
+    let stale: Vec<&alicat_core::diagnostics::Finding> = findings.iter().filter(|f| f.title.contains("端口不存在")).collect();
+    let (note, warn): (String, bool) = if !stale.is_empty() {
+        let fixes: std::collections::BTreeSet<&str> = stale.iter().filter_map(|f| f.fix.as_deref()).collect();
+        let hint = if fixes.len() == 1 && fixes.contains("port") { "可点上方「一键修复」。" }
+            else if fixes.contains("port_options") { "需要在「问题」页里选择端口。" }
+            else { "请在「问题」页里查看原因。" };
+        (format!("{} 个串口组的 COM 口在这台电脑上找不到，{}", stale.len(), hint), true)
+    } else if !ports.is_empty() { (format!("共 {} 个系统串口。", ports.len()), false) }
+    else if !known { ("无法读取串口列表，可能是系统接口异常。".to_string(), true) }
+    else { ("没有找到系统串口，请检查 USB 连接。".to_string(), true) };
+    let color = if warn { Color32::from_rgb(0xB5, 0x47, 0x08) } else { Color32::from_rgb(0x66, 0x70, 0x85) };
+    let nf = theme::regular(11.5);
+    let elided = widgets::elide(ui, &note, &nf, body.width() - 4.0);
+    widgets::text(p, pos2(body.left() + 2.0, note_y), Align2::LEFT_CENTER, &elided, nf, color);
+}
+
+/// Diagnostics dialog replica of compact_diagnostics.DiagnosticsDialog: summary + 一键修复 + KPI cards + tabs
+/// (问题 / 设备 / 串口 / 通信原帧 / 配置) + footer (复制报告 / 导出报告… / 打开日志目录 / 关闭).
+fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {
+    use alicat_core::diagnostics::{SEVERITY_ERROR, SEVERITY_WARN};
+    if header(ui, p, rect, "诊断") { return Some(DialogResult::Close); }
+    let findings = dstate.diagnostics.clone();
+    let left = rect.left() + 18.0;
+    let right = rect.right() - 18.0;
+    let inner_w = right - left;
+    // ---- header row: summary (更新于 HH:MM:SS · 已连接 N 台设备 / 未连接设备) + 一键修复
+    let summary_y = rect.top() + 62.0;
+    let summary = if let Some(note) = dstate.diag_summary_override.clone() { note } else {
+        let stamp = if dstate.diag_refreshed_at.is_empty() { chrono::Local::now().format("%H:%M:%S").to_string() } else { dstate.diag_refreshed_at.clone() };
+        if state.connected { format!("更新于 {stamp} · 已连接 {} 台设备", state.snapshots.len()) } else { format!("更新于 {stamp} · 未连接设备") }
+    };
+    let sf = theme::regular(11.5);
+    let summary_elided = widgets::elide(ui, &summary, &sf, inner_w - 110.0);
+    widgets::text(p, pos2(left + 2.0, summary_y), Align2::LEFT_CENTER, &summary_elided, sf, Color32::from_rgb(0x66, 0x70, 0x85));
+    let repair_enabled = findings.iter().any(|f| matches!(f.fix.as_deref(), Some("restart") | Some("reconnect") | Some("port")));
+    let repair_r = Rect::from_min_size(pos2(right - 86.0, summary_y - 15.0), vec2(86.0, 30.0));
+    let repair_clicked = if repair_enabled { primary(ui, p, repair_r, "一键修复", ui.id().with("diag_repair")) } else { ghost(ui, p, repair_r, "一键修复", false, ui.id().with("diag_repair")); false };
+    // ---- KPI row (4 cards, fixed height 56)
+    let kpi_top = rect.top() + 84.0;
+    let kpi_h = 56.0_f32;
+    let gap = 10.0_f32;
+    let kpi_w = (inner_w - gap * 3.0) / 4.0;
+    let errors = findings.iter().filter(|f| f.severity == SEVERITY_ERROR).count();
+    let warns = findings.iter().filter(|f| f.severity == SEVERITY_WARN).count();
+    let online = state.snapshots.iter().filter(|s| s.online).count();
+    let kpi_online = if state.snapshots.is_empty() { "0/0".to_string() } else { format!("{online}/{}", state.snapshots.len()) };
+    let kpi_issues = format!("{errors} 错误 · {warns} 警告");
+    let latencies: Vec<f64> = state.snapshots.iter().filter(|s| s.online).filter_map(|s| s.latency_ms).collect();
+    let kpi_latency = if latencies.is_empty() { "—".to_string() } else { format!("{:.0} ms", latencies.iter().sum::<f64>() / latencies.len() as f64) };
+    let known = dstate.diag_ports.is_some();
+    let port_list = dstate.diag_ports.clone().unwrap_or_default();
+    let kpi_ports = port_list.len().to_string();
+    for (i, (val, cap)) in [(kpi_online, "在线设备"), (kpi_issues, "需要关注"), (kpi_latency, "平均延迟"), (kpi_ports, "系统串口")].into_iter().enumerate() {
+        let r = Rect::from_min_size(pos2(left + i as f32 * (kpi_w + gap), kpi_top), vec2(kpi_w, kpi_h));
+        card(p, r);
+        widgets::text(p, pos2(r.left() + 14.0, r.top() + 19.0), Align2::LEFT_CENTER, &val, theme::semibold(15.0), INK);
+        widgets::text(p, pos2(r.left() + 14.0, r.top() + 40.0), Align2::LEFT_CENTER, cap, theme::regular(11.0), MUTED);
+    }
+    // ---- tabs
+    let tabs = ["问题", "设备", "串口", "通信原帧", "配置"];
+    let tab_y = kpi_top + kpi_h + 6.0;
+    let mut tx = left + 2.0;
+    for (i, label) in tabs.iter().enumerate() {
+        let f = if dstate.diag_tab == i { theme::medium(13.0) } else { theme::regular(13.0) };
+        let tw = widgets::text_width(ui, label, &f).max(28.0);
+        let r = Rect::from_min_size(pos2(tx, tab_y), vec2(tw + 22.0, 32.0));
+        let resp = ui.interact(r, ui.id().with(("diag_tab", i)), Sense::click());
+        if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        widgets::text(p, r.center(), Align2::CENTER_CENTER, label, f.clone(), if dstate.diag_tab == i { ACCENT } else { INK });
+        if dstate.diag_tab == i { p.line_segment([pos2(r.center().x - tw / 2.0, r.bottom() - 1.0), pos2(r.center().x + tw / 2.0, r.bottom() - 1.0)], Stroke::new(2.0, ACCENT)); }
+        if resp.clicked() { dstate.diag_tab = i; }
+        tx += tw + 34.0;
+    }
+    p.line_segment([pos2(left, tab_y + 32.0), pos2(right, tab_y + 32.0)], Stroke::new(1.0, LINE));
+    let body = Rect::from_min_max(pos2(left, tab_y + 40.0), pos2(right, rect.bottom() - 60.0));
+    let mut result: Option<DialogResult> = None;
+    match dstate.diag_tab {
+        0 => { if let Some(res) = paint_diag_issues(ui, p, body, &findings) { result = Some(res); } }
+        1 => paint_diag_devices(ui, p, body, state),
+        2 => paint_diag_ports(ui, p, body, state, &port_list, known, &findings),
+        3 => { let text = diagnostics_raw_text(state); diagnostics_text_pane(ui, p, body, &text, &mut dstate.diag_raw_scroll); }
+        _ => { let text = diagnostics_config_text(state); diagnostics_text_pane(ui, p, body, &text, &mut dstate.diag_cfg_scroll); }
+    }
+    // ---- footer: 复制报告 / 导出报告… / 打开日志目录 on the left, 关闭 on the right
+    let by = rect.bottom() - 46.0;
+    let bh = 30.0_f32;
+    let bf = theme::regular(12.5);
+    let mut bx = left + 2.0;
+    for (label, id, enabled, action) in [
+        ("复制报告", "diag_copy", true, DialogResult::DiagnosticCopyReport),
+        ("导出报告…", "diag_export", true, DialogResult::DiagnosticExportReport),
+        ("打开日志目录", "diag_open_dir", state.logger.is_some(), DialogResult::DiagnosticOpenLogDir),
+    ] {
+        let w = widgets::text_width(ui, label, &bf) + 28.0;
+        let r = Rect::from_min_size(pos2(bx, by), vec2(w, bh));
+        if ghost(ui, p, r, label, enabled, ui.id().with(id)) { result = Some(action); }
+        bx += w + 8.0;
+    }
+    if let Some(err) = dstate.error.clone() {
+        let ef = theme::regular(12.0);
+        let avail = (right - 72.0 - bx - 12.0).max(80.0);
+        let msg = widgets::elide(ui, &err, &ef, avail);
+        widgets::text(p, pos2(right - 72.0 - 8.0, by + bh / 2.0), Align2::RIGHT_CENTER, &msg, ef, Color32::from_rgb(0xD9, 0x2D, 0x20));
+    }
+    let btn = Rect::from_min_size(pos2(right - 64.0, by), vec2(64.0, bh));
+    if primary(ui, p, btn, "关闭", ui.id().with("diag_close")) { result = Some(DialogResult::Close); }
+    if repair_clicked { result = Some(DialogResult::DiagnosticAutoRepair); }
+    result
 }
 
 fn paint_about(ui: &mut Ui, rect: Rect, p: &egui::Painter, mark: Option<&TextureHandle>) -> Option<DialogResult> {

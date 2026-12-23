@@ -277,6 +277,9 @@ impl SessionLogger {
     }
 
     pub fn path(&self, name: &str) -> PathBuf { self.dir.join(name) }
+
+    /// Path of the raw serial frame log (raw_serial.log) used by the diagnostics 通信原帧 pane.
+    pub fn raw_path(&self) -> &Path { &self.raw_path }
 }
 
 impl Drop for SessionLogger {
