@@ -12139,6 +12139,137 @@ fn diagnostics_ports_table_scrolls_and_drag_scrollbar_like_qtablewidget() {
 }
 
 #[test]
+fn diagnostics_ports_table_row_selection_and_keyboard_navigation_like_qtablewidget() {
+    // Python's port_table goes through readonly_table(): SelectRows / SingleSelection / NoEditTriggers, and a
+    // QTableWidget selects a row on click, moves the current row with ↑/↓/Home/End and scrolls it into view. Rust
+    // painted the 串口 table read-only with no selection; now a fully visible row highlights on hover (pointing hand),
+    // selects on click (accent row tint), and supports ↑/↓/Home/End with auto-scroll. Partially visible rows are not
+    // interactive; a selected port that disappears from the list loses the selection; tab switches keep it.
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    let mk_ports = |n: usize| -> Vec<alicat_core::diagnostics::SystemPortInfo> {
+        (0..n).map(|i| alicat_core::diagnostics::SystemPortInfo {
+            device: format!("COM{}", i + 1),
+            description: format!("示例串口设备 {}", i + 1),
+            vid: "0403".into(), pid: "6001".into(), serial_number: format!("SN{:04}", i + 1),
+        }).collect()
+    };
+    let state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    let mut view = MainView::dialog_only(state, Dialog::Diagnostics);
+    view.state.freeze_poll = true;
+    view.dialog_state.diag_tab = 2;
+    view.dialog_state.diag_ports = Some(mk_ports(30));
+    view.dialog_state.diag_ports_at = Some(std::time::Instant::now());
+    view.dialog_state.diag_refreshed_at = "12:00:00".into();
+    view.dialog_state.diagnostics = Vec::new();
+    assert!(view.dialog_state.diag_selected_port.is_none());
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1180.0, 720.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    let move_to = |h: &mut Harness<MainView>, pos: egui::Pos2| { h.event(egui::Event::PointerMoved(pos)); h.step(); h.step(); };
+    let press = |h: &mut Harness<MainView>, pos: egui::Pos2, on: bool| {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: on, modifiers: Default::default() }); h.step();
+    };
+    let click = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        move_to(h, pos);
+        press(h, pos, true); h.step();
+        press(h, pos, false); h.step(); h.step();
+    };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let sel = |h: &Harness<MainView>| h.state().dialog_state.diag_selected_port.clone();
+    let scroll = |h: &Harness<MainView>| h.state().dialog_state.diag_ports_scroll;
+    move_to(&mut harn, egui::pos2(20.0, 20.0));
+    // dialog_only 1180×720: body 194..652, left 26; table rows 226..612 (row h 30), first row centre y = 241;
+    // 30 rows → max scroll 514.
+    assert_eq!(scroll(&harn), 0.0);
+    // (1) click selects the row under the pointer (row 2 = COM3 at y 226+2·30+15 = 301)
+    click(&mut harn, egui::pos2(400.0, 301.0));
+    assert_eq!(sel(&harn), Some("COM3".to_string()), "clicking a ports row selects it");
+    assert_eq!(scroll(&harn), 0.0, "clicking a visible row does not scroll");
+    // clicking another row moves the single selection
+    click(&mut harn, egui::pos2(400.0, 271.0)); // row 1 centre (226+30+15)
+    assert_eq!(sel(&harn), Some("COM2".to_string()), "clicking another row replaces the selection");
+    // (2) keyboard: End selects the last row and scrolls it into view
+    move_to(&mut harn, egui::pos2(20.0, 20.0));
+    key(&mut harn, egui::Key::End);
+    assert_eq!(sel(&harn), Some("COM30".to_string()), "End selects the last port");
+    assert!((scroll(&harn) - 514.0).abs() < 0.01, "End scrolls the last row into view: {}", scroll(&harn));
+    key(&mut harn, egui::Key::Home);
+    assert_eq!(sel(&harn), Some("COM1".to_string()), "Home selects the first port");
+    assert_eq!(scroll(&harn), 0.0, "Home scrolls back to the top");
+    key(&mut harn, egui::Key::ArrowUp);
+    assert_eq!(sel(&harn), Some("COM1".to_string()), "Up on the first row stays there");
+    for _ in 0..5 { key(&mut harn, egui::Key::ArrowDown); }
+    assert_eq!(sel(&harn), Some("COM6".to_string()), "Down moves to the next row");
+    assert_eq!(scroll(&harn), 0.0, "rows still inside the viewport keep the offset");
+    for _ in 0..10 { key(&mut harn, egui::Key::ArrowDown); }
+    assert_eq!(sel(&harn), Some("COM16".to_string()));
+    // row 15 spans 450..480; the 386 px viewport must scroll to 480 − 386 = 94 to show it completely
+    assert!((scroll(&harn) - 94.0).abs() < 0.01, "Down scrolls just enough to reveal the new row: {}", scroll(&harn));
+    key(&mut harn, egui::Key::ArrowUp); key(&mut harn, egui::Key::ArrowUp);
+    assert_eq!(sel(&harn), Some("COM14".to_string()));
+    assert!((scroll(&harn) - 94.0).abs() < 0.01, "rows still visible keep the offset unchanged");
+    key(&mut harn, egui::Key::ArrowDown);
+    assert_eq!(sel(&harn), Some("COM15".to_string()));
+    assert!((scroll(&harn) - 94.0).abs() < 0.01);
+    for _ in 0..20 { key(&mut harn, egui::Key::ArrowUp); }
+    assert_eq!(sel(&harn), Some("COM1".to_string()), "Up past the first row stays on the first row");
+    assert_eq!(scroll(&harn), 0.0, "scrolling back to the first row returns to the top");
+    // (3) a scrolled table: row 2 is fully visible at scroll 60 (row_top = 226 + 2·30 − 60 = 226..256) and clickable
+    move_to(&mut harn, egui::pos2(20.0, 20.0));
+    harn.state_mut().dialog_state.diag_ports_scroll = 60.0;
+    harn.step(); harn.step();
+    assert_eq!(scroll(&harn), 60.0, "manual offset stays while the pointer is outside the body");
+    click(&mut harn, egui::pos2(400.0, 240.0));
+    assert_eq!(sel(&harn), Some("COM3".to_string()), "clicking a fully visible row in a scrolled ports table selects it");
+    // (4) dragging the scrollbar thumb changes the offset but never the selection
+    let (track, thumb_h, max_scroll) = harn.state().dialog_state.last_diag_ports_scroll_geom.expect("ports scrollbar geometry");
+    let hx = track.center().x;
+    let travel = track.height() - thumb_h;
+    move_to(&mut harn, egui::pos2(20.0, 20.0));
+    let p0 = egui::pos2(hx, track.top() + 10.0);
+    move_to(&mut harn, p0);
+    press(&mut harn, p0, true); harn.step();
+    move_to(&mut harn, egui::pos2(hx, track.top() + 10.0 + travel * 0.5));
+    assert!(scroll(&harn) > 60.0, "dragging the thumb scrolls the ports table: {}", scroll(&harn));
+    press(&mut harn, egui::pos2(hx, track.top() + 10.0 + travel * 0.5), false); harn.step(); harn.step();
+    assert_eq!(sel(&harn), Some("COM3".to_string()), "dragging the scrollbar never changes the selected port");
+    // (5) tab switches keep the table's selection (a QTableWidget keeps its current row while its tab is hidden)
+    harn.state_mut().dialog_state.diag_tab = 0;
+    harn.step(); harn.step();
+    assert_eq!(sel(&harn), Some("COM3".to_string()), "switching tabs keeps the ports selection");
+    harn.state_mut().dialog_state.diag_tab = 2;
+    harn.step(); harn.step();
+    assert_eq!(sel(&harn), Some("COM3".to_string()));
+    // (6) partially visible rows are painted clipped but are not interactive: at scroll 15 row 0 spans 211..241, its
+    //     visible strip is 226..241 (y 232); clicking there does nothing. Row 1 (241..271) is fully visible.
+    move_to(&mut harn, egui::pos2(20.0, 20.0));
+    harn.state_mut().dialog_state.diag_selected_port = None;
+    harn.state_mut().dialog_state.diag_ports_scroll = 15.0;
+    harn.step(); harn.step();
+    click(&mut harn, egui::pos2(400.0, 232.0));
+    assert!(sel(&harn).is_none(), "a partially visible row does not take clicks");
+    click(&mut harn, egui::pos2(400.0, 260.0));
+    assert_eq!(sel(&harn), Some("COM2".to_string()), "the fully visible row below it is selectable");
+    // (7) a port that disappears from the list loses the selection; Down then picks the first remaining row
+    move_to(&mut harn, egui::pos2(20.0, 20.0));
+    harn.state_mut().dialog_state.diag_ports = Some(mk_ports(1)); // only COM1 remains
+    harn.step(); harn.step();
+    assert_eq!(sel(&harn), None, "a selected port no longer listed loses its selection");
+    assert_eq!(scroll(&harn), 0.0, "the short list clamps the offset to 0");
+    key(&mut harn, egui::Key::ArrowDown);
+    assert_eq!(sel(&harn), Some("COM1".to_string()), "Down with no selection selects the first remaining port");
+    // a selection that still exists survives a refill (COM1 still listed after restoring the 30 ports)
+    move_to(&mut harn, egui::pos2(20.0, 20.0));
+    harn.state_mut().dialog_state.diag_ports = Some(mk_ports(30));
+    harn.step(); harn.step();
+    assert_eq!(sel(&harn), Some("COM1".to_string()), "a still-listed selected port keeps its selection across a list refill");
+    drop(harn);
+}
+
+#[test]
 fn diagnostics_dialog_issues_scrolled_snapshot() {
     // Reference rendering of the 问题 page scrolled to the middle of a longer list (scroll indicator on the right, all
     // cards painted in a clipped viewport, no 另有 N 项未显示 note).

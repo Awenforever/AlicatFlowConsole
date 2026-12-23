@@ -208,6 +208,9 @@ pub struct DialogState {
     pub diag_ports_scroll: f32,
     pub diag_ports_drag: Option<f32>,
     pub last_diag_ports_scroll_geom: Option<(Rect, f32, f32)>,
+    /// Diagnostics 串口 table current row (QTableWidget SelectRows/SingleSelection): device name (e.g. "COM3") of the
+    /// selected port; click or ↑/↓/Home/End move it and scroll the row into view; a port that disappears loses it.
+    pub diag_selected_port: Option<String>,
     /// Diagnostics read-only text panes (通信原帧 pane 0, 配置 pane 1, 链路自检 link panel pane 2): character selection
     /// (Python QPlainTextEdit read-only), drag state and the open right-click menu (pane, window position).
     pub diag_sel: Option<DiagTextSel>,
@@ -220,7 +223,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None } }
 }
 
 impl DialogState {
@@ -1188,6 +1191,31 @@ fn paint_diag_ports(ui: &mut Ui, p: &egui::Painter, body: Rect, state: &UiState,
         if dy != 0.0 { dstate.diag_ports_scroll = (dstate.diag_ports_scroll - dy).clamp(0.0, max_scroll); }
     }
     dstate.diag_ports_scroll = dstate.diag_ports_scroll.clamp(0.0, max_scroll);
+    // QTableWidget (SelectRows / SingleSelection, readonly_table) keyboard navigation: a selected port that is no
+    // longer listed loses its selection; arrows move the current row, Home/End jump to the first/last, and the newly
+    // selected row is scrolled into view — the same rules as the 设备 table.
+    let port_ids: Vec<String> = ports.iter().map(|p| p.device.clone()).collect();
+    if let Some(sel) = dstate.diag_selected_port.clone() {
+        if !port_ids.iter().any(|id| id == &sel) { dstate.diag_selected_port = None; }
+    }
+    if !port_ids.is_empty() {
+        let (home, end, up, down) = ui.ctx().input(|i| (
+            i.key_pressed(egui::Key::Home), i.key_pressed(egui::Key::End),
+            i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown)));
+        if home || end || up || down {
+            let cur = dstate.diag_selected_port.as_ref().and_then(|id| port_ids.iter().position(|x| x == id));
+            let next = if home { Some(0) } else if end { Some(port_ids.len() - 1) }
+                else if down { Some(cur.map(|i| (i + 1).min(port_ids.len() - 1)).unwrap_or(0)) }
+                else { Some(cur.map(|i| i.saturating_sub(1)).unwrap_or(port_ids.len() - 1)) };
+            if let Some(n) = next {
+                dstate.diag_selected_port = Some(port_ids[n].clone());
+                let top = n as f32 * row_h;
+                let s = dstate.diag_ports_scroll;
+                if top < s { dstate.diag_ports_scroll = top; }
+                else if top + row_h > s + viewport_h { dstate.diag_ports_scroll = (top + row_h - viewport_h).min(max_scroll); }
+            }
+        }
+    }
     let scroll = dstate.diag_ports_scroll;
     let mut xs: Vec<f32> = Vec::with_capacity(headers.len());
     let mut x = 0.0_f32;
@@ -1207,8 +1235,21 @@ fn paint_diag_ports(ui: &mut Ui, p: &egui::Painter, body: Rect, state: &UiState,
     let table_rect = Rect::from_min_max(pos2(body.left(), rows_top), pos2(usable_right, table_bottom));
     let clip = p.with_clip_rect(table_rect);
     let mut row_top = rows_top - scroll;
-    for info in ports {
+    for (pi, info) in ports.iter().enumerate() {
         if row_top + row_h > rows_top && row_top < table_bottom {
+            let fully_visible = row_top >= rows_top - 0.5 && row_top + row_h <= table_bottom + 0.5;
+            let hit = Rect::from_min_size(pos2(body.left(), row_top), vec2((usable_right - body.left()).max(40.0), row_h));
+            let mut is_hovered = false;
+            if fully_visible {
+                let resp = ui.interact(hit, ui.id().with(("diag_port_row", pi)), Sense::click());
+                if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); is_hovered = true; }
+                if resp.clicked() { dstate.diag_selected_port = Some(info.device.clone()); }
+            }
+            if dstate.diag_selected_port.as_deref() == Some(info.device.as_str()) {
+                widgets::rounded(&clip, hit.shrink2(vec2(0.0, 1.0)), 6, ACCENT_SOFT, None);
+            } else if is_hovered {
+                widgets::rounded(&clip, hit.shrink2(vec2(0.0, 1.0)), 6, Color32::from_rgb(0xF5, 0xF8, 0xFF), None);
+            }
             let vidpid = if !info.vid.is_empty() && !info.pid.is_empty() { format!("{}:{}", info.vid, info.pid) } else { "—".to_string() };
             let serial = if info.serial_number.is_empty() { "—".to_string() } else { info.serial_number.clone() };
             let owner = owners.get(&info.device.trim().to_uppercase()).cloned().unwrap_or_else(|| "未使用".to_string());

@@ -5017,3 +5017,42 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. 未改「通信原帧/配置/链路自检」文本窗格（已有自身滚动）；未改诊断其它页/按钮；未改滚轮/键盘逻辑。
 6. 仅离屏 wgpu/kittest（无真实桌面鼠标、无仪表）；真桌面滚动/拖拽待构建 6 部署后授权窗口复验；未改 Python 参考（3138d28）。
 
+
+---
+
+## P5c（第一百三十段 · 真机验收驱动修复 ⑫）：诊断「串口」表行选择与键盘导航（对齐 Python QTableWidget + `readonly_table` 的 SelectRows / SingleSelection + 默认点击选中、↑/↓/Home/End 自动滚入视口）
+
+> 续第 129 段。R146 仍按用户指示等通知再做 ustc-mw 部署/真机。第 129 段补了「串口」表的滚动，但表格行仍只是只读绘制：点不中、无选中高亮、无键盘导航；Python 的 `port_table = self._table(PORT_HEADERS)` 经 `components.readonly_table`（25–38）设了 `SelectRows / SingleSelection / NoEditTriggers`，QTableWidget 因此可点击选中行、↑/↓/Home/End 移动当前行并自动滚动到可见。本段把这一交互补齐（与「设备」表的既有选择/键盘行为一致），不改选中行之外的任何动作。
+
+### 基准（Python）
+- `alicat_console/ui/compact_diagnostics.py` 138–146 `_table(headers)`：QTableWidget，`use_rounded_scrollbars`、`readonly_table(table)`、无竖表头、无网格。
+- `alicat_console/ui/components.py` 25–38 `readonly_table`：`setShowGrid(False); verticalHeader().setVisible(False); setSelectionBehavior(SelectRows); setSelectionMode(SingleSelection); setEditTriggers(NoEditTriggers)`（注释：settings / scan dialog / diagnostics 三处表格共用同一形状）。
+- 171 `self.port_table = self._table(PORT_HEADERS)`；405–420 `_fill_ports` 不绑定选择动作（选中仅视觉）。Qt QTableWidget 默认：点击行选中该行；↑/↓ 移动 current row、Home/End 到首/末行，并确保当前行可见。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/dialogs.rs`：`DialogState` 新字段 `pub diag_selected_port: Option<String>`（选中端口的 device 名，如 "COM3"；Default None）。`paint_diag_ports`（第 129 段已改可滚动）：
+  - 在滚轮/偏移 clamp 之后、取 `scroll` 之前：若 `diag_selected_port` 不在当前 `ports` 的 device 列表中 → 清为 None（端口消息列表刷新后选中的端口消失即失去选择）；若 ports 非空，响应 `Home / End / ArrowUp / ArrowDown`（与「设备」表同规则）：`cur` 为当前选中下标（无则 None）；Home→0、End→末行、Down→`cur+1 夹到末`（无选中→首行）、Up→`cur−1`（无选中→末行）；设置 `diag_selected_port = Some(port_ids[n])`；按行位置 `top = n as f32 * row_h` 自动滚入视口：若 `top < scroll` → `scroll = top`；否则若 `top + row_h > scroll + viewport_h` → `scroll = (top + row_h − viewport_h).min(max_scroll)`（与「设备」表键盘自动滚入同一算法）。
+  - 行绘制循环改为 `for (pi, info) in ports.iter().enumerate()`；每行先算 `fully_visible = row_top >= rows_top - 0.5 && row_top + row_h <= table_bottom + 0.5` 与行命中矩形 `hit = Rect(body.left(), row_top, usable_right − body.left(), row_h)`；仅完全可见行 `ui.interact(hit, ui.id().with(("diag_port_row", pi)), Sense::click())`：hover → `CursorIcon::PointingHand` 且淡蓝悬停底 `#F5F8FF`；clicked → `diag_selected_port = Some(info.device.clone())`。选中行（无论是否刚点击）在行底绘制 `widgets::rounded(&clip, hit.shrink2(vec2(0.0, 1.0)), 6, ACCENT_SOFT, None)`（与设备表选中底同色）；部分可见行只裁剪绘制、不建交互（与设备表一致）。行命中区止于 `usable_right = body.right()-10`，与最右 10 px 滚动条命中区不重叠；文字/分隔线绘制不变。
+- `rust/crates/alicat-app/src/ui/main_view.rs`：打开诊断对话框重置处增加 `diag_selected_port = None`（重新打开为无选中；切换标签页保留选择，同 QTableWidget 隐藏页保留 selection）。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 `diagnostics_ports_table_row_selection_and_keyboard_navigation_like_qtablewidget`。
+
+### 验证
+- 新测 `diagnostics_ports_table_row_selection_and_keyboard_navigation_like_qtablewidget`（wgpu Harness，dialog_only 1180×720；demo UiState；freeze_poll；diag_tab=2；30 个 SystemPortInfo（COM1..COM30）；diag_ports_at=now、refreshed_at="12:00:00"、diagnostics 空）：body 194..652、left 26、表行 226..612（行高 30）、max_scroll 514。
+  (1) 指针 (20,20) 初始无选中；点击行 2 中心 (400,301) → `diag_selected_port == Some("COM3")`、偏移仍 0；点击行 1 中心 (400,271) → Some("COM2")（单选替换）。
+  (2) 键盘：指针移出 body 后 `End` → Some("COM30") 且 `diag_ports_scroll ≈ 514`（末行滚入视口）；`Home` → Some("COM1")、偏移 0；首行 `Up` 仍 COM1；5×`Down` → COM6、偏移仍 0（行 5 底 180 ≤ 386）；再 10×Down → COM16、偏移 ≈ 94（行 15 跨 450..480，480−386=94）；2×Up → COM14、偏移仍 94（仍可见）；1×Down → COM15、偏移仍 94；20×Up → COM1、偏移 0。
+  (3) 手工把 `diag_ports_scroll=60`（指针在 body 外）→ 偏移保持 60；点击 (400,240)（行 2 在该滚动下位于 226..256 完全可见）→ 选中 COM3。
+  (4) 拖滚动条滑块（抓取点 track.top()+10、拖到半行程处——起点在滑块上方故按轨道抓 thumb 中心）：偏移变大（>60）但 `diag_selected_port` 仍 Some("COM3")（拖动滚动条不改选择，命中区不与行区重叠）；松开后仍 COM3。
+  (5) 切到标签 0 再切回 2：选择仍为 COM3（隐藏页保留选择）。
+  (6) 指针移出、清空选中、设 `diag_ports_scroll=15`：行 0 跨 211..241 仅底段 226..241 可见——点击 (400,232) 不选中（部分可见行不交互）；点击 (400,260)（行 1 跨 241..271 完全可见）→ 选中 COM2。
+  (7) 列表截为 1 个端口（仅 COM1）：指针移出后重绘 → `diag_selected_port == None`（选中端口不在列表即清）、偏移夹 0；`Down` → 选中 COM1；再把列表恢复为 30 个端口（仍含 COM1）→ 选择保持 Some("COM1")（列表刷新按 device 名保留仍在列表中的选择）。
+- 定向 `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 diagnostics_` → **26 passed，0 failed**（88.77 s；新测单跑 4.73 s；编译+运行 99.6 s；含第 128/129 段滚动测试与全部既有诊断测试/参考快照，无快照变化）。
+- 全量 `cargo test --workspace --offline -- --test-threads=1` → **rc=0，369 passed，0 failed，BAD=0**（app bin 164 = 163+1，528.31 s；core lib 103，3.26 s；daemon_tests 14，11.54 s；config 9，0.20 s；其余同前；整个 cargo 命令 586.3 s；无 d3d10warp.dll 崩溃）；无快照变化。
+
+### 已知差异与局限（P5c 第一百三十段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–130 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. 选中行底色为既有 Rust 自绘 `ACCENT_SOFT`（与设备表/诊断其它选中态一致），悬停底 `#F5F8FF`，不是 Qt palette Highlight 的像素；选中状态无像素对拍（测试断言状态与滚动/选择逻辑）。
+3. 只做 ↑/↓/Home/End（与设备表既有范围一致），未做 QTableWidget 的 PageUp/PageDown 翻页；未做 type-ahead 搜索。
+4. 与 Python 一致，串口表选中仅视觉状态、没有下游动作（Python 未给 port_table 绑定 itemSelectionChanged）；本段未新增任何动作。点击完全可见行/键盘才改变选择；部分可见行不交互（同设备表）。端口列表刷新按 device 名保留仍在列表中的选择（Python setRowCount/setItem 也保留当前行/selection，行数变少时越界行消失）；打开诊断对话框（新窗口对象）时选择清零。
+5. 选中的键盘处理在「串口」页激活时生效（与设备页一致，不依赖 egui 焦点系统）；若同一帧同时有 Home/End 等按键与别的弹层（端口候选下拉/确认卡）不会出现在串口页，不构成冲突。
+6. 仅离屏 wgpu/kittest（无真实桌面鼠标/键盘、无仪表）；真桌面点击/键盘导航待构建 6 部署后授权窗口复验。未改其它页/文本窗格/滚动条实现（第 129 段共用 `diag_scrollbar` 未动）；未改 Python 参考（3138d28）。
+
