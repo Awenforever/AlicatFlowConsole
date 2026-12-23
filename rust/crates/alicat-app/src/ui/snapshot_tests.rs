@@ -568,6 +568,92 @@ fn control_port_set_steps_take_the_manual_setpoint_path_like_python() {
 }
 
 #[test]
+fn control_port_state_reply_matches_python_state_and_snapshot_contract() {
+    // control_port.py _state()/_snapshot() (lines 61–82): every configured device always carries its config
+    // fields id / unit (= d.unit_id) / label / unit_text (= d.unit) / full_scale / max_setpoint / enabled and,
+    // only when a snapshot exists for it, the live fields online / setpoint / mass_flow / pressure /
+    // temperature / gas / status (list of status tokens). Rust used to answer with a different shape
+    // (unit_label instead of unit_text, no enabled, no status, gas/online always present with config
+    // fallbacks), so a driver written against the Python contract hit missing keys.
+    use alicat_core::control_port::handle_request;
+    use crate::ui::state::ControlBridge;
+    use std::sync::{Arc, Mutex};
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.poll_now();
+    let cfg = state.cfg.clone();
+    let d0 = cfg.devices[0].clone();
+    assert!(d0.enabled && d0.unit == "SCCM" && d0.unit_id == "A");
+    let s0 = state.snapshots.iter_mut().find(|s| s.device_id == d0.id).expect("demo snapshot for the first device");
+    s0.online = true;
+    s0.setpoint = Some(3.25);
+    s0.mass_flow = Some(3.25);
+    s0.pressure = Some(14.7);
+    s0.temperature = Some(31.5);
+    s0.gas = "N2O".to_string(); // the live gas, deliberately different from the configured gas
+    s0.status = vec!["HLD".to_string(), "OVR".to_string()];
+    let snap = s0.clone();
+    assert_ne!(snap.gas, d0.gas);
+    let bridge = Arc::new(Mutex::new(ControlBridge::new(cfg.devices.clone(), state.read_only)));
+    state.attach_bridge(bridge.clone());
+    state.sync_bridge();
+    let reply = handle_request(&mut *bridge.lock().unwrap(), &cfg.devices, br#"{"cmd":"state"}"#);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["connected"], true);
+    assert_eq!(reply["read_only"], false);
+    assert_eq!(reply["devices"].as_array().unwrap().len(), cfg.devices.len(), "every configured device is listed");
+    let got = &reply["devices"][0];
+    let expected = serde_json::json!({
+        "id": d0.id, "unit": d0.unit_id, "label": d0.label, "unit_text": d0.unit,
+        "full_scale": d0.full_scale, "max_setpoint": d0.max_setpoint, "enabled": true,
+        "online": true, "setpoint": 3.25, "mass_flow": 3.25, "pressure": 14.7, "temperature": 31.5,
+        "gas": "N2O", "status": ["HLD", "OVR"],
+        "unit_label": snap.unit_label, "volumetric_flow": snap.volumetric_flow, "error": snap.error,
+    });
+    for (k, v) in expected.as_object().unwrap() {
+        assert_eq!(&got[k], v, "state field {k} differs: {got}");
+    }
+    assert_eq!(got["unit"], "A", "unit stays the unit id/letter like Python d.unit_id");
+    assert_eq!(got["unit_text"], "SCCM", "unit_text is the configured unit string (Python d.unit)");
+    assert_eq!(got["gas"], "N2O", "gas comes from the live snapshot, not a config fallback");
+    assert_eq!(got["enabled"], true);
+    assert!(got["status"].is_array(), "status is a list of tokens: {got}");
+    // no snapshot for the device (e.g. before the first poll): Python's _snapshot returns {} → only the
+    // seven config fields are present, with no online/gas/status/... fallbacks
+    state.snapshots.clear();
+    state.sync_bridge();
+    let reply2 = handle_request(&mut *bridge.lock().unwrap(), &cfg.devices, br#"{"cmd":"state"}"#);
+    let bare = &reply2["devices"][0];
+    for k in ["id", "unit", "label", "unit_text", "full_scale", "max_setpoint", "enabled"] {
+        assert!(bare.get(k).is_some(), "config field {k} is always present: {bare}");
+    }
+    for k in ["online", "setpoint", "mass_flow", "pressure", "temperature", "gas", "status", "unit_label", "volumetric_flow", "error"] {
+        assert!(bare.get(k).is_none(), "snapshot field {k} must be absent without a snapshot: {bare}");
+    }
+    assert_eq!(bare.as_object().unwrap().len(), 7, "exactly the Python config fields: {bare}");
+    assert_eq!(bare["unit_text"], "SCCM");
+    assert_eq!(bare["enabled"], true);
+    // a disabled device (never polled, so no snapshot) is still listed, with enabled=false
+    let mut cfg2 = cfg.clone();
+    cfg2.devices[1].enabled = false;
+    state.snapshots = vec![snap.clone()]; // the enabled first device still has its snapshot
+    state.snapshots.retain(|s| s.device_id != cfg2.devices[1].id);
+    let bridge2 = Arc::new(Mutex::new(ControlBridge::new(cfg2.devices.clone(), false)));
+    state.attach_bridge(bridge2.clone());
+    state.sync_bridge();
+    let reply3 = handle_request(&mut *bridge2.lock().unwrap(), &cfg2.devices, br#"{"cmd":"state"}"#);
+    assert_eq!(reply3["devices"].as_array().unwrap().len(), cfg2.devices.len(), "disabled devices are listed too");
+    let dis = &reply3["devices"][1];
+    assert_eq!(dis["id"], cfg2.devices[1].id);
+    assert_eq!(dis["enabled"], false);
+    assert_eq!(dis["unit_text"], cfg2.devices[1].unit);
+    assert!(dis.get("online").is_none() && dis.get("gas").is_none() && dis.get("status").is_none(), "no snapshot fields for a disabled device: {dis}");
+    // the enabled first device keeps its snapshot fields in the same reply
+    assert_eq!(reply3["devices"][0]["online"], true);
+    assert_eq!(reply3["devices"][0]["gas"], "N2O");
+    assert_eq!(reply3["devices"][0]["status"], serde_json::json!(["HLD", "OVR"]));
+}
+
+#[test]
 fn snapshot_dialog_diagnostics() {
     let cfg = plain_config();
     let mut state = UiState::new(cfg, "config.example.json".into(), false, false);

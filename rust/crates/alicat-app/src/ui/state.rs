@@ -254,17 +254,35 @@ impl ControlHost for ControlBridge {
     fn is_connected(&self) -> bool { self.connected }
     fn is_read_only(&self) -> bool { self.read_only }
     fn state_devices_json(&self) -> serde_json::Value {
+        // control_port.py _state() / _snapshot(): every configured device always carries its config fields
+        // id / unit (= d.unit_id) / label / unit_text (= configured d.unit) / full_scale / max_setpoint /
+        // enabled, and — only when a snapshot exists for it — the live fields online / setpoint / mass_flow /
+        // pressure / temperature / gas / status (the list of status tokens). The old Rust shape had
+        // unit_label instead of unit_text, no enabled, no status, and always emitted gas/online with config
+        // fallbacks, so a driver written against the Python contract missed keys.
         let list: Vec<serde_json::Value> = self.cfg_devices.iter().map(|d| {
-            let s = self.snapshots.iter().find(|s| s.device_id == d.id);
-            serde_json::json!({
-                "id": d.id, "label": d.label, "unit": d.unit_id, "gas": s.map(|s| s.gas.clone()).unwrap_or_else(|| d.gas.clone()),
-                "unit_label": s.map(|s| s.unit_label.clone()).unwrap_or_else(|| d.unit.clone()),
-                "online": s.map(|s| s.online).unwrap_or(false),
-                "setpoint": s.map(|s| s.setpoint), "mass_flow": s.map(|s| s.mass_flow), "volumetric_flow": s.map(|s| s.volumetric_flow),
-                "pressure": s.map(|s| s.pressure), "temperature": s.map(|s| s.temperature),
-                "full_scale": d.full_scale, "max_setpoint": d.max_setpoint,
-                "error": s.map(|s| s.error.clone()).unwrap_or_default(),
-            })
+            let mut o = serde_json::Map::new();
+            o.insert("id".into(), serde_json::json!(d.id));
+            o.insert("unit".into(), serde_json::json!(d.unit_id));
+            o.insert("label".into(), serde_json::json!(d.label));
+            o.insert("unit_text".into(), serde_json::json!(d.unit));
+            o.insert("full_scale".into(), serde_json::json!(d.full_scale));
+            o.insert("max_setpoint".into(), serde_json::json!(d.max_setpoint));
+            o.insert("enabled".into(), serde_json::json!(d.enabled));
+            if let Some(s) = self.snapshots.iter().find(|s| s.device_id == d.id) {
+                o.insert("online".into(), serde_json::json!(s.online));
+                o.insert("setpoint".into(), serde_json::json!(s.setpoint));
+                o.insert("mass_flow".into(), serde_json::json!(s.mass_flow));
+                o.insert("pressure".into(), serde_json::json!(s.pressure));
+                o.insert("temperature".into(), serde_json::json!(s.temperature));
+                o.insert("gas".into(), serde_json::json!(s.gas));
+                o.insert("status".into(), serde_json::json!(s.status));
+                // Rust-only extras kept for existing consumers of this bridge (not part of the Python reply).
+                o.insert("unit_label".into(), serde_json::json!(s.unit_label));
+                o.insert("volumetric_flow".into(), serde_json::json!(s.volumetric_flow));
+                o.insert("error".into(), serde_json::json!(s.error));
+            }
+            serde_json::Value::Object(o)
         }).collect();
         serde_json::Value::Array(list)
     }

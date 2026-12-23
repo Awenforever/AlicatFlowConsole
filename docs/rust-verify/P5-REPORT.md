@@ -4769,3 +4769,37 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 - 次日待办（详见 docs/rust-verify/real-acceptance/ustc-mw-20261223/REPORT.md §12）：核对在线/桌面 → scp + sha256 → setup --silent --scope machine 升级 → 验证 exe sha/Valid/config → 账本拒绝路径验证（临时账本 → tare_device scan_b 被 600 s 守卫拒绝，不发帧、不写 EEPROM → 删临时账本）→ 授权下控制口 gas（scan_b CH4→N2→CH4 观察日志/toast/卡片与回读、记录 config 变化）→ 控制口 set/zero 仅拒绝/WARN 路径（正数 set 被 above limit 0 拒；zero 端口接受但手动门槛 WARN 满量程未确认，不写设备）→ 收尾清理与记录。
 - 局限/风险：构建 5 尚未经任何真机/真桌面运行验证（仅离线 362 passed 测试与签名构建）；离线签名无可信时间戳；控制口 gas 真机会写 EEPROM 两次且 save_config 可能改变 config.json 哈希（须先备份并核对语义）；账本验证必须只测拒绝分支，避免任何真实 tare。
 
+
+---
+
+## P5c（第一百二十三段 · 真机验收驱动修复 ⑤）：控制口 `state` 回复对齐 Python `_state()/_snapshot()` 契约（补 `unit_text` / `enabled` / `status`，快照字段仅在存在快照时出现，`gas` 取实时快照）
+
+> 续第 119–122 段（调零账本、控制口 gas、控制口 set/zero、构建 5）。R139 在等用户通知再做 ustc-mw 部署/真机的窗口里，继续逐字段核对 Python `control_port.py` 的对外契约，发现 Rust 的 `state` 回复设备对象字段集合与 Python 不同。
+
+### 基准（Python `alicat_console/control_port.py` 61–82）
+- `_snapshot(device_id)`：`snap = window._last_snapshots.get(device_id)`；`None` → 返回 `{}`（**整体省略**快照字段）；否则 `{"online": bool(snap.online), "setpoint": snap.setpoint, "mass_flow": snap.mass_flow, "pressure": snap.pressure, "temperature": snap.temperature, "gas": snap.gas, "status": list(getattr(snap, "status", []) or [])}`。
+- `_state()`：`{"ok": True, "connected": bool(window.connected), "read_only": bool(window.read_only), "devices": [{"id": d.id, "unit": d.unit_id, "label": d.label, "unit_text": d.unit, "full_scale": d.full_scale, "max_setpoint": d.max_setpoint, "enabled": bool(d.enabled), **self._snapshot(d.id)} for d in window.cfg.devices]}`。
+- 即：每个配置设备**恒有** 7 个配置字段 `id / unit(=unit_id) / label / unit_text(=已配置单位串 d.unit) / full_scale / max_setpoint / enabled`；**仅当存在快照时**才带 7 个实时字段 `online / setpoint / mass_flow / pressure / temperature / gas / status`（`status` 为状态 token 列表，`gas` 为实时快照气体）。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/state.rs` `impl ControlHost for ControlBridge :: state_devices_json`：旧实现一次性 `json!({...})` 输出 `id/label/unit/gas/unit_label/online/setpoint/mass_flow/volumetric_flow/pressure/temperature/full_scale/max_setpoint/error`——缺 `unit_text`、`enabled`、`status`（按 Python 契约写的驱动会 KeyError）；`gas`/`unit_label`/`online` 等总在（无快照时用配置回落 `d.gas`/`d.unit`）。
+- 新实现：逐设备构 `serde_json::Map`：恒插入 `id`(=d.id)、`unit`(=d.unit_id)、`label`、`unit_text`(=d.unit)、`full_scale`、`max_setpoint`、`enabled`；若 `self.snapshots.iter().find(|s| s.device_id == d.id)` 命中则再插入 `online`、`setpoint`、`mass_flow`、`pressure`、`temperature`、`gas`(=s.gas 实时快照)、`status`(=s.status 数组)，并保留 Rust 既有额外字段 `unit_label`、`volumetric_flow`、`error`（仅在有快照时；不属于 Python 回复，保留供既有 Rust 消费方）。无快照时**只有** 7 个配置字段，无任何回落字段。
+- 未改 `alicat-core/src/control_port.rs`（`state` 仍 `{"ok":true,"connected","read_only","devices"}`）、未改 `ControlBridge` 结构/命令队列、未改其它命令。`devices` 仍列出 `cfg.devices` 全部设备（含 disabled）。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 `control_port_state_reply_matches_python_state_and_snapshot_contract`。
+
+### 验证
+- 新测 `control_port_state_reply_matches_python_state_and_snapshot_contract`（demo_config + UiState::demo_from_config(false,true) + poll_now + 手工给首设备快照设 online=true、setpoint/mass_flow=3.25、pressure=14.7、temperature=31.5、gas="N2O"（刻意 ≠ 配置气体 CH4）、status=["HLD","OVR"] + ControlBridge + sync_bridge + handle_request）：
+  - 有快照：reply ok/connected=true/read_only=false；devices 数量 = cfg.devices 数量；devices[0] 逐字段等于期望：id、unit="A"（unit_id）、label、unit_text="SCCM"（d.unit）、full_scale=500、max_setpoint=500、enabled=true、online=true、setpoint/mass_flow=3.25、pressure=14.7、temperature=31.5、gas="N2O"（实时快照而非配置回落）、status 为数组 ["HLD","OVR"]；Rust 额外字段 unit_label/volumetric_flow/error 仍在（= 快照值）。
+  - 无快照：清空 snapshots + sync_bridge 后 devices[0] 恰有 7 个配置字段（id/unit/label/unit_text/full_scale/max_setpoint/enabled），online/setpoint/mass_flow/pressure/temperature/gas/status/unit_label/volumetric_flow/error **全部不存在**；unit_text="SCCM"、enabled=true。
+  - 禁用设备：cfg2.devices[1].enabled=false 且无其快照（只留首设备快照）→ devices 仍列出全部设备；devices[1] enabled=false、unit_text=配置值、无 online/gas/status；同回复 devices[0] 仍有 online=true、gas="N2O"、status=["HLD","OVR"]。
+- 定向 `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 --nocapture control_port_` → **5 passed（6.59 s；编译+运行 126.3 s）**：control_port_bridge_executes_small_step_and_auto_zero、control_port_bridge_serves_register_tools、control_port_gas_command_takes_the_card_menu_path_like_python、control_port_set_steps_take_the_manual_setpoint_path_like_python、control_port_state_reply_matches_python_state_and_snapshot_contract。
+- 全量 `cargo test --workspace --offline -- --test-threads=1` → **rc=0，363 passed，0 failed，BAD=0**（app bin 158 = 157+1，592.72 s；core lib 103；daemon_tests 14；其余同前；整个 cargo 命令 693.2 s；无 d3d10warp.dll 崩溃）。无快照变化。
+
+### 已知差异与局限（P5c 第一百二十三段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不包含本段**；本段提交晚于构建 5，将进入构建 6（或下次重建）；本轮未重新构建、未部署 ustc-mw（按用户指示等其通知后再做 alicat 连接/验证）。
+2. Rust 在无快照时也不输出快照字段（与 Python `_snapshot → {}` 一致）；但 Rust `UiState::new` 会为启用设备预置离线快照（`offline_snapshot`：online=false、gas=配置气体…），所以**未连接**时 Rust 仍会输出这 7 个实时字段（值为离线占位），而 Python 未连接时 `_last_snapshots` 为空、不输出——这是 Rust 既有离线快照模型（卡片离线态展示）带来的差异，本段未改（避免影响卡片/快照测试）；连接并轮询后两者一致（实时快照）。
+3. Rust 保留三个 Python 没有的额外字段 `unit_label`（实时回读单位标签，如设备报的 SCCM/SLPM）、`volumetric_flow`、`error`，仅在存在快照时输出；Python 契约字段是子集，按 Python 契约读取的驱动不受影响。
+4. Rust 的 `gas` 命令对未知设备返回 `{"ok":false,"error":"unknown device '<id>'"}}`；Python `control_port.py` `gas` 未检查设备存在性（回 `ok:true` queued，随后 `change_device_gas` 对未知设备静默 return）。属既有更严格校验（与 set/zero 的 `unknown device` 一致），未改。
+5. 仅状态级测试（handle_request + ControlBridge，无 wgpu、无真实桌面/仪表）；构建 6 部署后真机 `state` 回复（scan_a/scan_b 的 unit_text="SLPM"/"SCCM"、enabled、status 等）待实测。
+6. 未改 Python 参考（3138d28）；未改构建 5 产物。
+
