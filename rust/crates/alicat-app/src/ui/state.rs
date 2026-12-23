@@ -415,6 +415,12 @@ pub struct UiState {
     pub connected: bool,
     pub connect_message: String,
     pub connect_failed: bool,
+    /// worker._connect_attempts: consecutive failed connect attempts since the last explicit connect request
+    /// or the last successful connect. Drives the retry backoff min(30, 2 ** min(attempts, 5)) s.
+    pub connect_attempts: u32,
+    /// worker._next_connect_retry: when the supervisor may attempt the transport again while disconnected.
+    /// Set by a failed connect, cleared on success and on an explicit connect request.
+    pub next_connect_retry: Option<Instant>,
     /// main_window._connection_log_sig: (device_id, online, error) per snapshot when the per-device 设备连接 lines were last logged; reset on disconnect.
     pub connection_log_sig: Option<Vec<(String, bool, String)>>,
     pub workbook: Option<WorkbookData>,
@@ -564,7 +570,7 @@ impl UiState {
             cfg, config_label, demo, read_only, engine: None,
             pending_logs: Arc::new(Mutex::new(Vec::new())),
             raw_queue: Arc::new(Mutex::new(Vec::new())),
-            snapshots, connected: false, connect_message: String::new(), connect_failed: false, connection_log_sig: None,
+            snapshots, connected: false, connect_message: String::new(), connect_failed: false, connect_attempts: 0, next_connect_retry: None, connection_log_sig: None,
             workbook: None, workbook_path: String::new(), selected_condition: None,
             logs: Vec::new(), log_filter: LogFilter::All,
             filter_device: String::new(), filter_status: "全部状态".into(), filter_kind: "按设备类型".into(),
@@ -603,8 +609,21 @@ impl UiState {
         }
     }
 
+    /// Explicit connect request (main_window.connect_clicked → worker.connect_devices): resets the worker's
+    /// auto-connect streak (_connect_attempts = 0, _next_connect_retry = 0.0) and attempts the transport once.
     pub fn connect(&mut self) {
+        self.connect_attempts = 0;
+        self.next_connect_retry = None;
+        self.connect_attempt();
+    }
+
+    /// worker._do_connect: one transport connect attempt on the existing engine. A failed attempt grows the
+    /// streak and schedules the supervisor retry min(30, 2 ** min(attempts, 5)) s later (2, 4, 8, 16, 30, 30 …);
+    /// UiState::tick fires the retry while disconnected and the deadline passed. A successful attempt resets
+    /// the streak and, when earlier attempts had failed, logs the worker's recovery line.
+    fn connect_attempt(&mut self) {
         let Some(engine) = self.engine.as_mut() else { return; };
+        let was_attempt = self.connect_attempts;
         let result = engine.connect();
         self.connected = result.connected;
         self.connect_failed = !result.connected;
@@ -615,6 +634,17 @@ impl UiState {
         } else {
             // main_window.on_connected: last snapshots = {s.device_id: s for s in result.snapshots}
             self.snapshots = result.snapshots.clone();
+        }
+        // worker._do_connect: the counter and its WARN are emitted before the result reaches on_connected
+        // (which logs the ERROR and the engine warnings below).
+        if result.connected {
+            self.connect_attempts = 0;
+            self.next_connect_retry = None;
+        } else {
+            self.connect_attempts = self.connect_attempts.saturating_add(1);
+            let delay = 2.0_f64.powi(self.connect_attempts.min(5) as i32).min(30.0);
+            self.next_connect_retry = Some(Instant::now() + Duration::from_secs_f64(delay));
+            self.push_log("WARN", format!("自动连接失败（第 {} 次）：{}；{:.0}s 后重试。", self.connect_attempts, result.message, delay));
         }
         // main_window.on_connected: a failed connection logs its message as ERROR; engine warnings are WARN; the
         // per-device 设备连接 lines are logged only when the (device_id, online, error) signature changes.
@@ -633,6 +663,20 @@ impl UiState {
                     self.push_log("WARN", line);
                 }
             }
+        }
+        // worker._do_connect after connected.emit / main_window.on_connected
+        if result.connected {
+            if was_attempt > 0 {
+                self.push_log("INFO", format!("自动连接恢复成功（此前失败 {was_attempt} 次）。"));
+            }
+            let total = result.snapshots.len();
+            let online = result.snapshots.iter().filter(|s| s.online).count();
+            if total > 0 && online == 0 {
+                self.push_log("WARN", "串口已打开但没有设备响应；将继续按设备进行轮询重试。".to_string());
+            }
+        } else {
+            // main_window.on_connected failure tail: the supervisor keeps retrying in the background
+            self.push_log("WARN", "自动连接失败；工作线程会按退避时间继续重试，详见后续日志。".to_string());
         }
         self.drain_logs();
         self.last_poll = Some(Instant::now());
@@ -1326,6 +1370,16 @@ impl UiState {
         }
         self.drain_logs();
         self.drain_bridge();
+        // worker.run supervisor branch: while disconnected, retry the transport once the backoff deadline passes
+        // (failed attempts set it in connect_attempt; freeze_poll keeps tests deterministic like the poll block).
+        if !self.connected && !self.freeze_poll {
+            if let Some(at) = self.next_connect_retry {
+                if Instant::now() >= at {
+                    self.next_connect_retry = None;
+                    self.connect_attempt();
+                }
+            }
+        }
         let due = self.last_poll.map(|t| t.elapsed() >= Duration::from_millis(200)).unwrap_or(true);
         if self.connected && due && !self.freeze_poll {
             let started = Instant::now();

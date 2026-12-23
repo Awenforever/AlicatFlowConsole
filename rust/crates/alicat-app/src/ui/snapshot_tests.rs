@@ -10345,8 +10345,10 @@ fn connect_result_logs_match_python_on_connected() {
     // logs INFO "设备连接：{label} · Unit {unit_id} · 在线" or WARN "设备连接：{label} · Unit {unit_id} · 离线
     // （{error}）" (label = configured device label, fallback snap.device_id); stop_worker resets the signature
     // (_connection_log_sig = None). Rust previously logged none of these in UiState::connect.
-    // (The Python WARN "自动连接失败；工作线程会按退避时间继续重试，详见后续日志。" belongs to the worker's
-    // auto-connect backoff loop, which Rust's direct engine does not have — not emitted, recorded as limitation.)
+    // The worker's auto-connect backoff loop (worker._do_connect / worker.run supervisor branch) is ported in
+    // part 125: a failed attempt logs WARN "自动连接失败（第 N 次）：…；Ns 后重试。" before on_connected's ERROR,
+    // on_connected adds the WARN "自动连接失败；工作线程会按退避时间继续重试，详见后续日志。", and a success
+    // with all devices silent adds WARN "串口已打开但没有设备响应；将继续按设备进行轮询重试。".
     use alicat_core::bus::{FlowBus, InfoRead};
     use alicat_core::error::{CoreError, CoreResult};
     use alicat_core::model::{DeviceConfig, Frame};
@@ -10415,9 +10417,145 @@ fn connect_result_logs_match_python_on_connected() {
     assert!(st3.logs.iter().any(|e| e.level == "WARN" && e.text == "COM测试: 拒绝访问"), "engine warning logged as WARN");
     assert!(!st3.logs.iter().any(|e| e.text.starts_with("设备连接：")), "no device connection lines when there are no snapshots");
     assert!(st3.snapshots.is_empty(), "failed connect adopts the empty result snapshot list like Python _last_snapshots");
-    assert!(!st3.logs.iter().any(|e| e.text.contains("自动连接失败")), "the worker auto-connect backoff warning is not emitted (no worker retry loop in Rust)");
+    let st3_lines: Vec<(String, String)> = st3.logs.iter().map(|e| (e.level.clone(), e.text.clone())).collect();
+    let pos = |needle: &str| st3_lines.iter().position(|(_, t)| t == needle).unwrap_or_else(|| panic!("missing log line {needle:?} in {st3_lines:?}"));
+    let worker_warn = pos("自动连接失败（第 1 次）：连接失败：COM测试: 拒绝访问；2s 后重试。");
+    let err = pos("连接失败：COM测试: 拒绝访问");
+    let tail = pos("自动连接失败；工作线程会按退避时间继续重试，详见后续日志。");
+    assert_eq!((st3.logs[worker_warn].level.as_str(), st3.logs[err].level.as_str(), st3.logs[tail].level.as_str()), ("WARN", "ERROR", "WARN"));
+    assert!(worker_warn < err && err < tail, "worker WARN first, then on_connected ERROR, then its retry WARN: {st3_lines:?}");
+    assert_eq!(st3.connect_attempts, 1, "one failed attempt");
+    assert!(st3.next_connect_retry.is_some(), "the supervisor retry is scheduled");
+    // the open-but-silent stub of (2) gets the worker's post-connect WARN
+    assert!(st2.logs.iter().any(|e| e.level == "WARN" && e.text == "串口已打开但没有设备响应；将继续按设备进行轮询重试。"), "open-but-silent WARN: {:?}", st2.logs.iter().map(|e| (e.level.clone(), e.text.clone())).collect::<Vec<_>>());
 }
 
+
+#[test]
+fn worker_auto_connect_retries_with_exponential_backoff_like_python() {
+    // worker.py: run() supervisor branch — while not connected and now >= _next_connect_retry → _do_connect();
+    // _do_connect: _connect_attempts += 1 on failure, delay = min(30.0, 2.0 ** min(_connect_attempts, 5)),
+    // _next_connect_retry = now + delay, WARN 「自动连接失败（第 N 次）：{message}；{delay:.0f}s 后重试。」;
+    // success: _connect_attempts = 0, _next_connect_retry = 0.0, if was_attempt: INFO 「自动连接恢复成功（此前
+    // 失败 {was_attempt} 次）。」; connect_devices() (explicit connect) resets the streak to 0 before attempting.
+    use alicat_core::bus::{FlowBus, InfoRead};
+    use alicat_core::error::{CoreError, CoreResult};
+    use alicat_core::model::{DeviceConfig, Frame};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    struct FlakyBus { attempts: Arc<AtomicUsize>, fail_first: usize }
+    impl FlowBus for FlakyBus {
+        fn connect(&mut self) -> CoreResult<()> {
+            let n = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            if n <= self.fail_first { Err(CoreError::Transport("COM测试: 拒绝访问".into())) } else { Ok(()) }
+        }
+        fn disconnect(&mut self) {}
+        fn poll_device(&mut self, _d: &DeviceConfig) -> CoreResult<Frame> { Err(CoreError::Transport("模拟超时".into())) }
+        fn set_setpoint(&mut self, _d: &DeviceConfig, _v: f64) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn shut_device(&mut self, _d: &DeviceConfig) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn hold_closed(&mut self, _d: &DeviceConfig) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn cancel_hold(&mut self, _d: &DeviceConfig) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn set_gas(&mut self, _d: &DeviceConfig, _g: &str) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn set_units(&mut self, _d: &DeviceConfig, _u: &str) -> CoreResult<String> { Err(CoreError::Transport("模拟".into())) }
+        fn detect_setpoint_dialect(&mut self, _d: &DeviceConfig) -> String { "明文".into() }
+        fn read_info(&mut self, _d: &DeviceConfig) -> CoreResult<InfoRead> { Err(CoreError::Transport("模拟".into())) }
+        fn read_data_table(&mut self, _d: &DeviceConfig) -> CoreResult<Vec<String>> { Err(CoreError::Transport("模拟".into())) }
+        fn read_manufacturer(&mut self, _d: &DeviceConfig) -> CoreResult<Vec<String>> { Err(CoreError::Transport("模拟".into())) }
+        fn tare_device(&mut self, _d: &DeviceConfig) -> CoreResult<String> { Err(CoreError::Transport("模拟".into())) }
+        fn set_read_only(&mut self, _f: bool) {}
+        fn take_write_note(&mut self) -> String { String::new() }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+    }
+    let cfg = demo_config();
+    let mk = |fail_first: usize| -> (UiState, Arc<AtomicUsize>) {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let mut st = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+        st.engine = Some(crate::ui::state::EngineHandle::direct(alicat_core::engine::Engine::new(cfg.clone(), Box::new(FlakyBus { attempts: attempts.clone(), fail_first }))));
+        st.logs.clear();
+        (st, attempts)
+    };
+    let warn_lines = |st: &UiState| -> Vec<String> { st.logs.iter().filter(|e| e.level == "WARN").map(|e| e.text.clone()).collect() };
+    // (1) explicit connect fails → attempt 1, 2 s backoff, the three WARN/ERROR lines of on_connected + worker
+    let (mut st, attempts) = mk(3);
+    assert!(st.next_connect_retry.is_none());
+    st.connect();
+    assert!(!st.connected && st.connect_failed);
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(st.connect_attempts, 1);
+    let wait = st.next_connect_retry.expect("retry scheduled").saturating_duration_since(std::time::Instant::now());
+    assert!(wait > std::time::Duration::from_millis(1500) && wait <= std::time::Duration::from_secs(2), "first delay is 2 s: {wait:?}");
+    let wl = warn_lines(&st);
+    assert_eq!(wl, vec![
+        "自动连接失败（第 1 次）：连接失败：COM测试: 拒绝访问；2s 后重试。".to_string(),
+        "COM测试: 拒绝访问".to_string(),
+        "自动连接失败；工作线程会按退避时间继续重试，详见后续日志。".to_string(),
+    ], "WARN lines of failed attempt 1: {wl:?}");
+    // (2) a tick before the deadline does nothing; a due retry runs the next attempt without a new connect() call
+    st.tick();
+    assert_eq!(attempts.load(Ordering::SeqCst), 1, "not due yet → no attempt");
+    st.next_connect_retry = Some(std::time::Instant::now() - std::time::Duration::from_millis(1));
+    st.tick();
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "tick fired the scheduled retry");
+    assert_eq!(st.connect_attempts, 2);
+    let wait = st.next_connect_retry.expect("retry scheduled").saturating_duration_since(std::time::Instant::now());
+    assert!(wait > std::time::Duration::from_millis(3500) && wait <= std::time::Duration::from_secs(4), "second delay is 4 s: {wait:?}");
+    assert!(st.logs.iter().any(|e| e.level == "WARN" && e.text == "自动连接失败（第 2 次）：连接失败：COM测试: 拒绝访问；4s 后重试。"), "{:?}", st.logs.iter().map(|e| (e.level.clone(), e.text.clone())).collect::<Vec<_>>());
+    // (3) third failure → 8 s backoff
+    st.next_connect_retry = Some(std::time::Instant::now() - std::time::Duration::from_millis(1));
+    st.tick();
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    assert_eq!(st.connect_attempts, 3);
+    let wait = st.next_connect_retry.expect("retry scheduled").saturating_duration_since(std::time::Instant::now());
+    assert!(wait > std::time::Duration::from_millis(7500) && wait <= std::time::Duration::from_secs(8), "third delay is 8 s: {wait:?}");
+    assert!(st.logs.iter().any(|e| e.level == "WARN" && e.text == "自动连接失败（第 3 次）：连接失败：COM测试: 拒绝访问；8s 后重试。"));
+    // (4) fourth attempt succeeds (fail_first = 3): streak reset, no deadline, recovery INFO, then the silent-device WARN
+    st.next_connect_retry = Some(std::time::Instant::now() - std::time::Duration::from_millis(1));
+    st.tick();
+    assert_eq!(attempts.load(Ordering::SeqCst), 4);
+    assert!(st.connected && !st.connect_failed, "attempt 4 connected: {}", st.connect_message);
+    assert_eq!(st.connect_attempts, 0, "success resets the streak");
+    assert!(st.next_connect_retry.is_none(), "success clears the retry deadline");
+    let lines: Vec<(String, String)> = st.logs.iter().map(|e| (e.level.clone(), e.text.clone())).collect();
+    let i_dev = lines.iter().position(|(_, t)| t.starts_with("设备连接：")).expect("device lines on the first successful connect");
+    let rec = lines.iter().position(|(l, t)| l == "INFO" && t == "自动连接恢复成功（此前失败 3 次）。").expect("recovery INFO");
+    let silent = lines.iter().position(|(l, t)| l == "WARN" && t == "串口已打开但没有设备响应；将继续按设备进行轮询重试。").expect("silent-device WARN");
+    assert!(i_dev < rec && rec < silent, "device lines, then recovery INFO, then the open-but-silent WARN: {lines:?}");
+    // (5) connected: even a stale deadline never triggers a retry; disconnect does not arm one by itself
+    st.next_connect_retry = Some(std::time::Instant::now() - std::time::Duration::from_millis(1));
+    st.tick();
+    assert_eq!(attempts.load(Ordering::SeqCst), 4, "no retry while connected");
+    st.next_connect_retry = None;
+    st.disconnect();
+    st.tick();
+    assert_eq!(attempts.load(Ordering::SeqCst), 4, "a plain disconnect arms no retry");
+    // (6) backoff table: 2, 4, 8, 16, 30, 30 … (capped at 30 s) and an explicit connect() resets the streak
+    let (mut st2, attempts2) = mk(100);
+    st2.connect();
+    let mut delays: Vec<u64> = Vec::new();
+    for _ in 0..6 {
+        let wait = st2.next_connect_retry.expect("deadline").saturating_duration_since(std::time::Instant::now());
+        delays.push(wait.as_secs() + u64::from(wait.subsec_millis() > 0));
+        st2.next_connect_retry = Some(std::time::Instant::now() - std::time::Duration::from_millis(1));
+        st2.tick();
+    }
+    assert_eq!(delays, vec![2, 4, 8, 16, 30, 30], "exponential backoff capped at 30 s");
+    assert_eq!(st2.connect_attempts, 7, "seven failed attempts in the streak");
+    assert_eq!(attempts2.load(Ordering::SeqCst), 7);
+    for n in 1..=7usize {
+        let delay = 2u64.pow((n as u32).min(5)).min(30);
+        assert!(st2.logs.iter().any(|e| e.level == "WARN" && e.text == format!("自动连接失败（第 {n} 次）：连接失败：COM测试: 拒绝访问；{delay}s 后重试。")), "attempt {n} WARN missing");
+    }
+    // explicit connect (worker.connect_devices) resets _connect_attempts / _next_connect_retry before attempting
+    st2.connect();
+    assert_eq!(st2.connect_attempts, 1, "explicit connect restarts the streak at the first failure");
+    let wait = st2.next_connect_retry.expect("deadline").saturating_duration_since(std::time::Instant::now());
+    assert!(wait > std::time::Duration::from_millis(1500) && wait <= std::time::Duration::from_secs(2), "explicit connect resets the backoff to 2 s: {wait:?}");
+    // (7) freeze_poll (test hook) also freezes the supervisor retry
+    st2.freeze_poll = true;
+    st2.next_connect_retry = Some(std::time::Instant::now() - std::time::Duration::from_millis(1));
+    st2.tick();
+    assert_eq!(attempts2.load(Ordering::SeqCst), 8, "freeze_poll suppresses the retry like the poll block");
+}
 
 #[test]
 fn daemon_restart_logs_match_python_prepare_daemon_for_connect() {

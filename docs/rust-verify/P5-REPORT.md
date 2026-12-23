@@ -4834,3 +4834,46 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 4. 既有差异保留：Rust `gas` 对未知设备回 error（Python 回 ok:true 后静默）；Rust 未连接时因预置离线快照仍输出 7 个实时字段（Python 未连接不输出）；Rust 多输出 unit_label/volumetric_flow/error（仅随快照）。
 5. 仅状态级测试（无 wgpu、无真实桌面/仪表）；构建 6 部署后真机 `state`/限值/新增设备路径待实测。未改 Python 参考（3138d28）。
 
+
+---
+
+## P5c（第一百二十五段 · 真机验收驱动修复 ⑦）：移植 worker 自动重连退避循环（对齐 Python `worker.run› 监督分支 / `_do_connect› / `connect_devices›）
+
+> 续第 119–124 段。R141 仍按用户指示等通知再做 ustc-mw 部署/真机。此前多个诊断段落把「worker 自动重连退避循环未移植」列为已知差异（Rust 连接失败后不会自己再试，只能等操作者点连接/诊断重连或重启）；本段补上：Python `worker.py› 的 supervisor 在未连接时按退避时间自动调用 `_do_connect()›，Rust 用 `UiState::tick()› 做同一件事。
+
+### 基准（Python）
+- `alicat_console/worker.py› 81–84 `connect_devices()›：`_connect_attempts = 0; _next_connect_retry = 0.0; _submit("connect")›（显式连接请求重置退避）。
+- 154–168 `run()› 监督分支：队列空闲（timeout=0.1）时 `if not self._connected and now >= self._next_connect_retry: self._busy = True; try: self._do_connect(); finally: self._busy = False; continue›；已连接时 `elif self._connected and (now - self._last_poll) >= interval: self._do_poll()›。
+- 237–291 `_do_connect()›：引擎已 connected 直接 return；`was_attempt = self._connect_attempts›；`state_changed("connecting","正在连接设备…")›；`result = engine.connect()›；`_connected = result.connected›；`connected.emit(result)›、`snapshots_changed.emit(...)›；成功：`_connect_attempts = 0; _next_connect_retry = 0.0; if was_attempt: log.emit("INFO", f"自动连接恢复成功（此前失败 {was_attempt} 次）。")›；`state, online, total = link_health(result.snapshots)›；`state_changed.emit(state, result.message)›；`if total and online == 0: log.emit("WARN", "串口已打开但没有设备响应；将继续按设备进行轮询重试。")›；失败：`_connect_attempts += 1; delay = min(30.0, 2.0 ** min(_connect_attempts, 5)); _next_connect_retry = monotonic() + delay; log.emit("WARN", f"自动连接失败（第 {self._connect_attempts} 次）：{result.message}；{delay:.0f}s 后重试。")›；`state_changed.emit("fault", result.message)›。
+- `ui/main_window.py› 3370–3418 `on_connected›：失败先记 ERROR `result.message›（3380–3381）、各 `result.warnings› 为 WARN（3382–3383）、设备连接行（3387–3402，签名变化才记）；失败尾部（3410–3414）`_status_detail = "连接失败"›、`_set_state("fault", result.message)›、`_append_log("WARN", "自动连接失败；工作线程会按退避时间继续重试，详见后续日志。")›。Qt 同线程信号顺序 → 失败日志顺序：worker WARN「自动连接失败（第 N 次）…」→ ERROR `result.message› → WARN engine warnings → [设备连接行] → 尾 WARN「自动连接失败；工作线程会…」；成功（此前无失败）→ 设备连接行 →（若全离线）WARN「串口已打开但没有设备响应…」；成功（此前失败 N 次）→ 设备连接行 → INFO「自动连接恢复成功（此前失败 N 次）。」→（若全离线）WARN「串口已打开但没有设备响应…」。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/state.rs›：
+  - `UiState› 新字段 `pub connect_attempts: u32›（worker._connect_attempts：最近一次显式连接/成功连接以来连续失败的次数）、`pub next_connect_retry: Option<Instant>›（worker._next_connect_retry：未连接时下次允许重试的时刻；失败设置，成功与显式 connect 清除）；构造函数初始 `0› / `None›。
+  - `pub fn connect(&mut self)› 改为「显式连接请求」（main_window.connect_clicked → worker.connect_devices）：先 `connect_attempts = 0; next_connect_retry = None;› 再 `self.connect_attempt()›。所有既有调用点（demo_from_config autoconnect、start_demo_with、connect_real、reconnect_with_current_cfg、state.rs:666 等）仍调 `connect()›，语义 = 显式请求重置后尝试一次。
+  - 新私有 `fn connect_attempt(&mut self)›（worker._do_connect 的一次尝试；原 `connect()› 实现迁移）：`was_attempt = self.connect_attempts›；`result = engine.connect()›；既有 connected/connect_failed/connect_message/snapshots 赋值不变。然后按 Python 顺序：成功 → `connect_attempts = 0; next_connect_retry = None›；失败 → `connect_attempts = saturating_add(1)›、`delay = 2.0_f64.powi(connect_attempts.min(5) as i32).min(30.0)›、`next_connect_retry = Some(Instant::now() + Duration::from_secs_f64(delay))›、`push_log("WARN", format!("自动连接失败（第 {} 次）：{}；{:.0}s 后重试。", self.connect_attempts, result.message, delay))›（在 on_connected 的 ERROR 之前）。接着既有 on_connected 日志（ERROR 失败消息 / WARN each result.warnings / 设备连接行仅签名变化时）。末尾新增 worker/on_connected 尾部：成功且 `was_attempt > 0› → INFO `自动连接恢复成功（此前失败 {was_attempt} 次）。›；若 `total > 0 && online == 0›（对 `result.snapshots› 计数）→ WARN `串口已打开但没有设备响应；将继续按设备进行轮询重试。›；失败 → WARN `自动连接失败；工作线程会按退避时间继续重试，详见后续日志。›。既有 drain_logs/last_poll/sync_bridge 不变。未改 `status_detail› / 状态机字段。
+  - `UiState::tick()›：在 `drain_logs(); drain_bridge();› 之后、轮询块之前加 supervisor 分支：`if !self.connected && !self.freeze_poll { if let Some(at) = self.next_connect_retry { if Instant::now() >= at { self.next_connect_retry = None; self.connect_attempt(); } } }›；把 `let due = ...› 行移到该分支之后，使重试成功时不与同一 tick 的轮询重复；`freeze_poll›（测试钩子）同时冻结重试，保证既有测试确定性。`poll_now()› / `disconnect()› 等未改（`disconnect()› 不新排重试；若之前有失败留下的 deadline，Python `_do_disconnect› 同样不清理，下一次 tick 仍会按监督逻辑重试——Rust 同）。`EngineHandle› / `Engine› / `main.rs› 未改。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs›：更新 `connect_result_logs_match_python_on_connected› 的注释与失败/全离线断言；新增 `worker_auto_connect_retries_with_exponential_backoff_like_python›。
+
+### 验证
+- 新测 `worker_auto_connect_retries_with_exponential_backoff_like_python›（`FlakyBus›：`attempts: Arc<AtomicUsize>› 计数，前 `fail_first› 次 connect 返回 Err「COM测试: 拒绝访问」，之后 Ok；poll_device 恒 Err「模拟超时」使全离线；`UiState::new(cfg, …, false, false)› + `EngineHandle::direct(Engine::new(cfg, FlakyBus))›，测试前清空 logs）：
+  (1) 显式 `connect()› 失败（fail_first=3）：attempts=1、`connect_attempts=1›、`next_connect_retry› 距今在 (1.5 s, 2 s]；WARN 列表恰为 [「自动连接失败（第 1 次）：连接失败：COM测试: 拒绝访问；2s 后重试。」, 「COM测试: 拒绝访问」, 「自动连接失败；工作线程会按退避时间继续重试，详见后续日志。」]。
+  (2) 未到期时 `tick()› 不再尝试（attempts 仍 1）；把 `next_connect_retry› 置为过去再 `tick()› → 自动第 2 次尝试（attempts=2）、`connect_attempts=2›、下次约 4 s、WARN 含「…第 2 次…4s 后重试。」。
+  (3) 再到期 tick → 第 3 次失败：attempts=3、约 8 s、WARN 含「…第 3 次…8s 后重试。」。
+  (4) 第 4 次尝试成功（n=4>3）：`connected=true›、`connect_attempts=0›、`next_connect_retry=None›；日志顺序：设备连接行 → INFO「自动连接恢复成功（此前失败 3 次）。」→ WARN「串口已打开但没有设备响应；将继续按设备进行轮询重试。」。
+  (5) 已连接时即使把 deadline 置为过去 tick 也不重试（attempts 仍 4）；普通 `disconnect()› 后 tick 不自行排重试（attempts 仍 4）。
+  (6) 退避表：fail_first=100，连续失败 7 次收集下一等待秒数（不足 1 s 进位）== **[2, 4, 8, 16, 30, 30]**（封顶 30 s），7 条 WARN「第 1..7 次：…；2/4/8/16/30/30s 后重试。」逐条存在；随后显式 `connect()›：重置后本次仍失败 → `connect_attempts=1›、下次约 2 s（回到第 1 次）。
+  (7) `freeze_poll=true› 时到期 tick 不重试（attempts 计数不变）。
+- 既有 `connect_result_logs_match_python_on_connected› 更新后通过：demo 连接在线 INFO、同签名不重复、断开后重连重记；st2（端口打开但无响应）connected=true 且 WARN「串口已打开但没有设备响应…」；st3 失败日志三行且顺序 worker WARN < ERROR < tail、`connect_attempts=1›、`next_connect_retry.is_some()›。
+- 定向：`cargo test -p alicat-app --bin AlicatFlowConsole --offline --no-run› rc=0（119.8 s，既有 warnings）；`--nocapture worker_auto_connect_retries_with_exponential_backoff_like_python› → 1 passed（0.06 s）；`--nocapture connect_result_logs_match_python_on_connected› → 1 passed（3.92 s）。
+- 全量 `cargo test --workspace --offline -- --test-threads=1› → **rc=0，365 passed，0 failed，BAD=0**（app bin 160 = 159+1，574.41 s；core lib 103，4.29 s；daemon_tests 14，13.78 s；config 9；其余同前；整个 cargo 命令 673 s——主机负载已恢复，比上一轮 2066.5 s 快很多；无 d3d10warp.dll 崩溃）。无快照变化。
+
+### 已知差异与局限（P5c 第一百二十五段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–125 段**（将进入构建 6 或下次重建）；本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. 重试在 `UiState::tick()›（UI 线程）同步执行 `engine.connect()›——与 Python 在 worker 线程执行不同：连接尝试期间界面会阻塞（直连串口打开失败通常很快；daemon RPC 有超时）。与既有显式 connect/reconnect 的同步模型一致，未引入后台连接线程。`tick()› 由 eframe 每帧（约 40 ms 重绘节拍）驱动，退避误差约一帧；窗口完全停止重绘则顺延到下一次 tick（与 Rust 既有轮询同）。
+3. 重试分支条件为 `!self.connected && !self.freeze_poll› + deadline；初始未连接且从未尝试（`next_connect_retry=None›，如多数离屏测试里手工构造的断开 UiState）不会自动起连；Python worker 启动后 `_next_connect_retry=0.0› 会立即尝试首连——Rust 的首连仍由 run_gui / connect_real() / demo_from_config(autoconnect) / start_demo_with 等触发（connect() 首次失败即排 2 s 重试）。若出现「有引擎但从未调用 connect()」的路径不会自动起连（既有架构）。
+4. 未移植 `state_changed("connecting"/"fault"/link_health state)› 状态机细节与 `_status_detail = "连接失败"› /「尚未应用工况」/ `_do_reconnect› 的独立日志（「重新连接：…」）；Rust 仍用 `connect_failed› / `LinkState› / `connect_message› 驱动界面。`reconnect_with_current_cfg› 显式重连失败也会进入同一退避循环（重试调用现有引擎的 connect()，不重复 connect_real() 的 daemon 准备/重建引擎步骤——与 Python worker 的 _do_connect 只用现有 engine 一致）。`connect_attempts› 为 u32 饱和自增（Python 不限整数，实际 ≥5 时延迟已封顶 30 s）。
+5. 日志行去重沿用 `push_log› 3 s 同文抑制（Python _append_log 同规则）：失败 ERROR `result.message› 每 2 s 重复时第 2 次会被去重；带「第 N 次」的 WARN 每次不同不会去重。
+6. 仅状态级测试（假 bus 翻转失败/成功，无真实串口/daemon/仪表）；真实机型上连接断开（如 USB 拔出/daemon 退出）后的自动恢复路径待构建 6 部署后实测（需用户通知；写类检测仍不跑）。
+7. Python 参考（3138d28）未改；旧差异（daemon 细节、完整状态机、内存看门狗等）沿用。
+
