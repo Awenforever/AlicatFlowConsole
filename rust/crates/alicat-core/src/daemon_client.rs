@@ -15,6 +15,9 @@ pub const CONNECT_TIMEOUT_S: f64 = 3.0;
 pub const CALL_TIMEOUT_S: f64 = 20.0;
 pub const CONNECT_TIMEOUT_S_LONG: f64 = 240.0;
 pub const PING_TIMEOUT_S: f64 = 0.6;
+/// Diagnostics 链路自检 in the daemon: live transports only poll the units (about half a second per port);
+/// a disconnected daemon opens the ports itself and may listen 2 s per port plus two 0.8 s polls per unit.
+pub const LINK_CHECK_TIMEOUT_S: f64 = 60.0;
 
 pub struct DaemonEngine {
     pub host: String,
@@ -209,6 +212,11 @@ impl DaemonEngine {
 
     pub fn stream_info(&mut self) -> CoreResult<Value> {
         self.call("stream", &[], CALL_TIMEOUT_S)
+    }
+
+    /// Diagnostics 链路自检, executed by the daemon on the serial transports it already owns (read-only polls).
+    pub fn link_check(&mut self) -> CoreResult<Value> {
+        self.call("link_check", &[], LINK_CHECK_TIMEOUT_S)
     }
 }
 

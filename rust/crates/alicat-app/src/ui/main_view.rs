@@ -1615,6 +1615,7 @@ impl MainView {
                 self.refresh_diagnostics();
                 self.dialog_state.diag_summary_override = Some(if fixed.is_empty() { "已发起重连；没有可自动更正的端口。".to_string() } else { format!("已修复：{}；正在重连…", fixed.join("、")) });
             }
+            DialogResult::DiagnosticLinkCheck => self.start_diagnostics_link(),
             DialogResult::DiagnosticTare(device_id) => {
                 // main_window._tare_from_diagnostics: read-only refuses with a WARN; otherwise worker.tare runs the guarded
                 // tare on the background thread (start_diagnostics_tare) and on_tare_finished logs the result when the job
@@ -2660,6 +2661,60 @@ impl MainView {
         self.dialog_state.diag_link_scroll = 0.0;
         let ok = payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
         self.dialog_state.diag_summary_override = Some(format!("链路自检：{}", if ok { "全部正常" } else { "有端口未通过" }));
+    }
+
+    /// Diagnostics 链路自检 start (Python DiagnosticsDialog._start_link_check + LinkCheckThread): disable the button
+    /// (text 自检中…), show 正在自检串口，约需 5-10 秒… in the link_panel and run alicat_core::linkcheck::link_check; a
+    /// panic becomes an error payload like LinkCheckThread.run's except Exception, and MainView::poll_diagnostics_link
+    /// collects the finished payload.
+    ///
+    /// The check must reuse the serial transports this application already holds (Python main_window._live_transports:
+    /// "The self test runs inside this process, which already owns the ports; hand it the live transports so it reports
+    /// the real link instead of 拒绝访问" — on ustc-mw the old live=None path failed with Access Denied on COM3/COM4
+    /// while alicatd was polling them):
+    ///  - I/O daemon mode: alicatd owns the ports, so a short-lived second RPC connection (fresh DaemonEngine on the
+    ///    same host/port) asks it to run the check on its live transports; the window's own engine socket is untouched
+    ///    and the report arrives through the channel like any other thread payload;
+    ///  - direct in-process engine with open serial transports: run it right here on those transports (the live path
+    ///    skips the 2 s passive listen and just polls the units, well under a second) and apply the report at once;
+    ///  - demo simulator / disconnected / no engine: detached cfg-only thread (the ports are free, so it opens them).
+    pub(crate) fn start_diagnostics_link(&mut self) {
+        if self.dialog_state.diag_link_rx.is_some() { return; }
+        self.dialog_state.diag_link_running = true;
+        self.dialog_state.diag_link_text = Some("正在自检串口，约需 5-10 秒…".to_string());
+        self.dialog_state.diag_link_scroll = 0.0;
+        if let Some(engine) = self.state.engine.as_mut() {
+            if let Some(payload) = engine.link_check_live_in_process() {
+                self.apply_diagnostics_link_report(payload);
+                return;
+            }
+        }
+        let cfg = self.state.cfg.clone();
+        let endpoint = self.state.engine.as_ref().and_then(|e| e.daemon_endpoint());
+        let (tx, rx) = std::sync::mpsc::channel::<serde_json::Value>();
+        std::thread::spawn(move || {
+            let payload = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some((host, port)) = endpoint {
+                    let mut client = alicat_core::daemon_client::DaemonEngine::new(&host, port, true);
+                    match client.link_check() {
+                        Ok(payload) => payload,
+                        Err(e) => serde_json::json!({"ok": false, "ports": [], "error": e.to_string()}),
+                    }
+                } else {
+                    alicat_core::linkcheck::link_check(&cfg, None)
+                }
+            })) {
+                Ok(payload) => payload,
+                Err(panic) => {
+                    let msg = panic.as_ref().downcast_ref::<&str>().map(|s| s.to_string())
+                        .or_else(|| panic.as_ref().downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "自检线程异常".to_string());
+                    serde_json::json!({"ok": false, "ports": [], "error": format!("RuntimeError: {msg}")})
+                }
+            };
+            let _ = tx.send(payload);
+        });
+        self.dialog_state.diag_link_rx = Some(rx);
     }
 
     /// Collect live findings (diagnostics::analyze) and open the diagnostics dialog.

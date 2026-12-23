@@ -11899,3 +11899,95 @@ fn diagnostics_tare_runs_off_the_ui_thread_like_python_worker() {
     assert!(!view2.dialog_state.diag_tare_waiting);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn diagnostics_link_check_runs_via_daemon_rpc_and_reuses_live_transports_like_python() {
+    // Python main_window._live_transports: "The self test runs inside this process, which already owns the ports; hand it
+    // the live transports so it reports the real link instead of 拒绝访问." In I/O daemon mode the daemon owns the
+    // serial transports, so clicking 链路自检 in the connected window must ask the daemon (method "link_check") instead
+    // of reopening COM3/COM4 from the window thread; the report arrives through the channel and shows the reused ports.
+    use crate::ui::state::EngineHandle;
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    use std::io::{Read, Write};
+    let dir = std::env::temp_dir().join(format!("alicat-link-daemon-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Mock daemon RPC: accept the window's out-of-band call, check it is "link_check", answer with a live-reused report.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let payload = serde_json::json!({
+        "app": "AlicatFlowConsole", "mode": "link-check", "units": ["A", "B"], "ok": true,
+        "ports": [
+            {"port_id": "bus1", "configured": "COM3", "resolved": "COM3",
+             "adapter": "Prolific USB-to-Serial Comm Port (COM3) · VID_067B&PID_2303 · 6",
+             "opened": true, "reused": true, "error": "", "verdict": "复用当前连接 · 链路正常", "listen_bytes": 0, "listen_hex": "",
+             "polls": [{"unit": "A", "bytes": 48, "hex": "41 20 2B 30 31 34 2E 37 38", "ms": 33.1, "error": ""},
+                       {"unit": "B", "bytes": 0, "hex": "", "ms": null, "error": "", "not_on_this_port": true}]},
+            {"port_id": "port2", "configured": "COM4", "resolved": "COM4",
+             "adapter": "USB Serial Port (COM4) · VID_0403&PID_6001 · ABBCDSQPA",
+             "opened": true, "reused": true, "error": "", "verdict": "复用当前连接 · 链路正常", "listen_bytes": 0, "listen_hex": "",
+             "polls": [{"unit": "A", "bytes": 0, "hex": "", "ms": null, "error": "", "not_on_this_port": true},
+                       {"unit": "B", "bytes": 59, "hex": "42 20 2B 30 31 34 2E 38 30", "ms": 36.6, "error": ""}]}
+        ]
+    });
+    let server = std::thread::spawn(move || -> (String, serde_json::Value) {
+        let (mut sock, _) = listener.accept().unwrap();
+        sock.set_read_timeout(Some(std::time::Duration::from_secs(15))).unwrap();
+        let mut hdr = [0u8; 4];
+        sock.read_exact(&mut hdr).unwrap();
+        let mut body = vec![0u8; u32::from_be_bytes(hdr) as usize];
+        sock.read_exact(&mut body).unwrap();
+        let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let bytes = serde_json::to_vec(&serde_json::json!({"ok": true, "result": payload})).unwrap();
+        sock.write_all(&(bytes.len() as u32).to_be_bytes()).unwrap();
+        sock.write_all(&bytes).unwrap();
+        sock.flush().unwrap();
+        (req["method"].as_str().unwrap_or("").to_string(), req["args"].clone())
+    });
+    // The dialog only needs a state; freeze the 200 ms polling so the daemon engine's own socket is not opened here.
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.set_session_base(dir.join("logs"));
+    state.stats_path = dir.join("stats.json");
+    state.config_path_override = Some(dir.join("config.json"));
+    state.freeze_poll = true;
+    state.engine = Some(EngineHandle::daemon(alicat_core::daemon_client::DaemonEngine::new("127.0.0.1", port, false)));
+    let mut view = MainView::new(state);
+    view.dialog = Dialog::Diagnostics;
+    view.refresh_diagnostics();
+    view.dialog_state.diag_report_dir = Some(dir.clone());
+    // daemon engine: no in-process reuse (the daemon owns the ports), endpoint is the configured daemon address
+    assert!(view.state.engine.as_mut().unwrap().link_check_live_in_process().is_none(), "a daemon engine never runs the check in-process");
+    assert_eq!(view.state.engine.as_ref().unwrap().daemon_endpoint(), Some(("127.0.0.1".to_string(), port)));
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1280.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step();
+    // 链路自检 button: 1180×720 dialog centred in 1280×860 → right = 1212, summary_y = 132; centre x = 1085
+    let link_btn = egui::pos2(1085.0, 132.0);
+    harn.event(egui::Event::PointerMoved(link_btn)); harn.step(); harn.step();
+    harn.event(egui::Event::PointerButton { pos: link_btn, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); harn.step();
+    harn.event(egui::Event::PointerButton { pos: link_btn, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); harn.step(); harn.step();
+    assert!(harn.state().dialog_state.diag_link_text.is_some(), "clicking 链路自检 opens the link_panel immediately");
+    let mut done = false;
+    for _ in 0..400 {
+        harn.step();
+        let txt = harn.state().dialog_state.diag_link_text.clone().unwrap_or_default();
+        if txt.contains("报告已保存：") { done = true; break; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(done, "the daemon answered and the report was collected: {:?}", harn.state().dialog_state.diag_link_text);
+    let (method, args) = server.join().unwrap();
+    assert_eq!(method, "link_check", "the window asks the daemon to run the check on its live transports");
+    assert!(args.as_array().map(|a| a.is_empty()).unwrap_or(false), "no arguments: the daemon uses its own config/transports");
+    let txt = harn.state().dialog_state.diag_link_text.clone().unwrap();
+    assert!(txt.contains("复用当前连接 · 链路正常"), "report shows the reused live transports instead of 串口打不开: {txt}");
+    assert!(!txt.contains("串口打不开") && !txt.contains("拒绝访问"), "no Access Denied with the live transports: {txt}");
+    assert_eq!(harn.state().dialog_state.diag_summary_override.as_deref(), Some("链路自检：全部正常"));
+    assert!(!harn.state().dialog_state.diag_link_running && harn.state().dialog_state.diag_link_rx.is_none(), "链路自检 re-enabled");
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("link-check.json")).expect("link-check.json written")).unwrap();
+    assert_eq!(saved["ok"], true);
+    assert_eq!(saved["ports"][0]["reused"], true);
+    assert_eq!(saved["ports"][1]["verdict"], "复用当前连接 · 链路正常");
+    drop(harn);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -296,3 +296,30 @@ fn slow_poll_does_not_stall_rpc() {
     drop(client);
     daemon.stop();
 }
+
+#[test]
+fn link_check_rpc_is_served_by_the_daemon_on_its_own_engine() {
+    // The window's 链路自检 must run in the process that owns the serial transports (Python main_window._live_transports);
+    // the daemon therefore exposes "link_check" and dispatches it while holding its engine lock (the poll loop is paused
+    // by rpc_busy). With a simulator bus there are no AlicatBus transports to reuse, so the check falls back to the config
+    // only: no configured ports here, so it completes immediately with the standard link-check payload.
+    use alicat_core::daemon::ALLOWED;
+    assert!(ALLOWED.contains(&"link_check"), "link_check must be an allowed daemon RPC method");
+    let mut cfg = default_config();
+    cfg.ports.clear();
+    cfg.crash_policy = "zero".into();
+    let bus = SimulatorBus::new(&cfg.devices, 0.0, false, 0.0).unwrap();
+    let mut daemon = IoDaemon::new(cfg, Box::new(bus), "127.0.0.1", 0, Some(0), 30.0, 0.05, false);
+    daemon.start().unwrap();
+    let mut engine = DaemonEngine::new("127.0.0.1", daemon.rpc_port, false);
+    let payload = engine.link_check().expect("link_check RPC returns the report payload");
+    assert_eq!(payload["app"], "AlicatFlowConsole");
+    assert_eq!(payload["mode"], "link-check");
+    assert_eq!(payload["ok"], false, "no ports → nothing responded");
+    assert!(payload["ports"].as_array().map(|a| a.is_empty()).unwrap_or(false), "no ports were opened: {payload}");
+    assert_eq!(payload["units"], json!(["A", "B", "C", "D"]));
+    // the daemon keeps answering ordinary calls afterwards (the engine lock was released)
+    assert_eq!(engine.call("connected", &[], 5.0).unwrap(), json!(false));
+    drop(engine);
+    daemon.stop();
+}

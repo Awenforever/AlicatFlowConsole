@@ -42,6 +42,7 @@ pub enum DialogResult {
     DiagnosticExportReport,
     DiagnosticOpenLogDir,
     DiagnosticAutoRepair,
+    DiagnosticLinkCheck,
     DiagnosticTare(String),
     DiagnosticFix(String, serde_json::Value),
 }
@@ -1314,27 +1315,12 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState
     if repair_clicked { result = Some(DialogResult::DiagnosticAutoRepair); }
     if tare_clicked { if let Some(id) = selected_id.clone() { dstate.diag_tare_confirm = Some(id); } }
     // Python _start_link_check: disable the button (text 自检中…), show 正在自检串口，约需 5-10 秒… in link_panel and run
-    // linkcheck::link_check on a background thread (it takes 5-10 s and touches the serial ports); a panic is turned into
-    // an error payload like LinkCheckThread.run's except Exception. The result is collected by MainView::poll_diagnostics_link.
+    // linkcheck::link_check. The view owns the engine (and alicatd owns the serial ports), so the check itself is started
+    // by MainView::start_diagnostics_link via DialogResult::DiagnosticLinkCheck: it must reuse the live transports this
+    // application already holds (Python main_window._live_transports), otherwise reopening COM3/COM4 while polled fails
+    // with 拒绝访问. Only the demo simulator / a disconnected engine fall back to a detached config-only thread.
     if link_clicked && dstate.diag_link_rx.is_none() {
-        dstate.diag_link_running = true;
-        dstate.diag_link_text = Some("正在自检串口，约需 5-10 秒…".to_string());
-        dstate.diag_link_scroll = 0.0;
-        let cfg = state.cfg.clone();
-        let (tx, rx) = std::sync::mpsc::channel::<serde_json::Value>();
-        std::thread::spawn(move || {
-            let payload = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| alicat_core::linkcheck::link_check(&cfg, None))) {
-                Ok(payload) => payload,
-                Err(panic) => {
-                    let msg = panic.as_ref().downcast_ref::<&str>().map(|s| s.to_string())
-                        .or_else(|| panic.as_ref().downcast_ref::<String>().cloned())
-                        .unwrap_or_else(|| "自检线程异常".to_string());
-                    serde_json::json!({"ok": false, "ports": [], "error": format!("RuntimeError: {msg}")})
-                }
-            };
-            let _ = tx.send(payload);
-        });
-        dstate.diag_link_rx = Some(rx);
+        result = Some(DialogResult::DiagnosticLinkCheck);
     }
     // read-only pane right-click menu (复制 / 全选) drawn above the panes and footer, below the 零点校验 confirmation
     paint_diag_text_menu(ui, p, rect, state, dstate);

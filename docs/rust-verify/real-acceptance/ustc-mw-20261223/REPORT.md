@@ -128,7 +128,7 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 
 ## 8. 待用户通知后集中执行的「占前台」批次
 
-用户 16:59 指示：把需要抢占 ustc-mw 桌面前台的操作攒在一起，等通知时集中做。下面全部**暂缓**（本轮只后台）：
+用户 16:59 指示：把需要抢占 ustc-mw 桌面前台的操作攒在一起，等通知时集中做。下面全部**暂缓**（本轮只后台；**19:11 用户解锁并授权后已执行部分项目，见 §11**）：
 
 1. **构建 3（logo 修复版 ac01e1d7148c89fb）真实桌面复查**：在会话 1 启动安装版，截应用窗口图确认标题栏 18×18 方形标的实际像素、启动闪屏 84×84（需在启动瞬间抓图或利用 splash 时长）、关于对话框方形标；顺带对照 Python 参考把其它视觉细节逐项检查（图标/按钮/字体/符号/间距/颜色/边框/圆角/底色）。
 2. **GUI 真机调零的剩余项**：Unit B 的 GUI 异步调零已在 16:58:04 真机完成（`7.0）；**Unit A 的 GUI 调零尚未做**，且 Unit B **不可再次调零**（已写两次 EEPROM：16:58:04 GUI + ~17:07 daemon）；操作者须知悉该重复写入。剩余可做：a) 确认卡→取消等不写设备的界面验证；b) 若用户同意 Unit A 真机再写一次（它已写过一次 daemon），才点调零；c) 或仅 demo/桩验证异步等待 UI（按钮禁用、日志/事件、恢复）。另：修「跨进程 600 s 守卫不共享」风险（持久化 tare 时间戳/启动时从 events/log 读取），待设计确认。
@@ -160,3 +160,22 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 | `gui-session-82596-ui.log` | **18:20 只读取证**：GUI 会话 `ui.log` 原文（607 B；含 16:53:42 连接、16:56:14 诊断、16:58:04 CH4 B 调零完成） |
 | `gui-session-82596-events.csv` | **18:20 只读取证**：同会话 `events.csv` 原文（918 B；含 device=scan_b 的「零点校验：CH4 B · COM4: 调零完成…」） |
 | `gui-link-check-access-denied.json` | **18:20 只读取证**：`logs/link-check.json` 原文（837 B；GUI 链路自检 ok=false，COM3/COM4「拒绝访问。」opened=false reused=false） |
+
+
+## 11. 前台批次（2026-12-23 19:11–19:37，用户解锁并授权操作桌面后执行）
+
+- 19:11 用户告知「这会儿可以操作桌面了，是安全的」。在会话 1 试抓窗口区域时连续两次得到 Windows 锁屏（山峰壁纸 + 19:12/19:13，LogonUI=1）→ 通过 ask_user_question 请用户解锁；用户确认「已解锁，继续前台批次」后重抓成功（gui-r134-03-unlocked.png，LogonUI=0，前台=应用 hwnd 12784618）。操作方式同 §6：计划任务 /ru wmw /it 运行驱动脚本，CopyFromScreen 只抓应用窗口矩形（1400×860）；19:37 已停止 GUI、删除任务并清理 scratch（桌面已归还，LogonUI=0）。
+- **构建 3（ac01e1d7148c89fb，logo 修复版）真实桌面复查**：
+  - 启动主窗口（build3-01-main-unconnected.png；标题栏 3× 放大 build3-titlebar-zoom3x.png）：**标题栏红色品牌标已是 18×18 方形**（此前 30×17 扁宽），与「Alicat Manifold Vision v0.4.0」水平居中；工具栏图标（打开 Excel 绿色表格 / 重新加载(禁用)灰 / 扫描设备 蓝天线 / 全局设置 蓝滑杆 / 诊断 青脉冲 / 演示模式 蓝三角 / 只读模式 灰锁 / 帮助 灰问号 / 关于 灰信息）排布与之前一致；两张设备卡 He·Unit A·COM3、CH4·Unit B·COM4 离线占位（— slpm / — sccm），日志两条：19:17:29 WARN session.running 残留（19:16 强杀旧实例遗留）、19:17:30 INFO 控制口开启 47321。
+  - **关于对话框**（build3-02-about.png，点击工具栏 关于；Esc 关闭）：遮罩 + 白色圆角对话框，头部红点「关于」，中央 **56×56 方形品牌标**（宽高比正常、白弧线清晰）、标题「Alicat Manifold Vision」、版本行「版本 v0.4.0 · Rust 纯原生重写（egui / eframe）」、分隔线、三行说明（纯 Rust 重写…／配置（schema v1）与 Excel 工况表格式与原版一致／原 Python 版本 0.4.0 · 2026-12）、右下蓝色圆角「关闭」按钮。
+  - **启动闪屏真实抓帧**（build3-03-splash-1582ms.png、build3-04-splash-2066ms.png；重启进程后 ~1.58 s/2.07 s 抓取）：浅灰底 + 大圆角白卡 + **84×84 方形品牌标** + 标题 + 蓝填充进度条 + 状态「正在准备…」→「正在检查配置与设备…」+ 右下 v0.4.0；品牌标形状正常无拉伸。
+  - 诊断：点工具栏 诊断 → 问题页 0/2 在线、4 错误·2 警告、3 系统串口（build3-06-diagnostics-unconnected.png，与 16:53 一致）；点「一键修复」(client 1051,132) → 经 alicatd 连接成功，**控制口 state：connected=true，scan_a online=true（He、SLPM、设定 0、流量 0、压力 14.78 PSIA、温度 32.51 ℃），scan_b online=true（CH4、SCCM、设定 0、流量 0、压力 14.83 PSIA、温度 32.67 ℃）**；问题页刷新为 2 错误·1 警告（He/CH4 没有满量程、2 台未选来源列、未加载 Excel；build3-07-diagnostics-connected.png，一键修复禁用、链路自检可用）。
+- **构建 4（链路自检修复版）构建/部署/真机回归**：
+  - 构建 4（本日源码 HEAD + 第一百一十八段）：app sha256[:16] **0930e976c87b0863**（40,078,880 B）；uninstaller b8539116ef9cbce0；setup **1ddb8d79c58dfb42**（32,059,424 B）；payload faad5303a4abffed（37,179,105 B）；构建签名均 Valid。静默安装 `setup.exe --silent --scope machine` rc=0，**19:33:12 安装 Valid**；config 仍 f1787d3a535c30d5 / 5976 B。
+  - 19:33:36 会话 1 启动安装版（pid 27692，hwnd 1315602，--control-port 47321）；诊断 → 一键修复 连接 2/2（控制口 state connected=true，两表 online、压力 14.80/14.83 PSIA、温度 32.49/32.63 ℃、设定/流量 0）；**19:34:28.7 点击「链路自检」(client 1145,132)**（此前 16:54:02 构建 2 同按钮 ok=false/「拒绝访问。」）。
+  - 结果：`C:\ProgramData\AlicatFlowConsole\logs\link-check.json` mtime **19:34:29**、1,781 B：**"ok": true**；bus1/COM3（Prolific USB-to-Serial Comm Port (COM3) · VID_067B&PID_2303 · 6）：opened=true、**reused=true**、error=""、listen_bytes=0、verdict **「复用当前连接 · 链路正常」**，poll A **48 字节 / 32.8 ms**，hex `41 20 2B 30 31 34 2E 37 39 … 48 65 0D`（`A +014.79 +032.50 +00.000 +00.000 00.000     He\r`），B not_on_this_port=true；port2/COM4（USB Serial Port (COM4) · VID_0403&PID_6001 · ABBCDSQPA）：opened=true、**reused=true**、error=""、verdict 同，poll B **63 字节 / 40.5 ms**，hex `42 20 2B 30 31 34 2E 38 33 … 43 48 34 20 48 4C 44 0D`（`B +014.83 +032.63 +0.000 +0.000 +0.000 +000000.0    CH4 HLD\r`），A not_on_this_port=true；units [A,B]。完整 JSON 副本 `build4-link-check-ok-reused.json`。
+  - 截图 build4-02-linkcheck-reused-ok.png：对话框下部 link_panel 显示「bus1 (COM3) / 适配器: Prolific USB-to-Serial Comm Port (COM3) · VID_067B&PID_2303 · 6 / 结论: 复用当前连接 · 链路正常 / 被动监听: 0 字节 / Unit A: 48 字节, 32.8 ms [hex] / Unit B: 0 字节, 无应答」「port2 (COM4) / 适配器: USB Serial Port (COM4) · VID_0403&PID_6001 · ABBCDSQPA / 结论: 复用当前连接 · 链路正常 / 被动监听: 0 字节 / Unit A: 0 字节, 无应答 / Unit B: 63 字节, 40.5 ms [hex]」；查询控制口 state 仍 connected=true 两台在线读数正常（未被自检干扰）。→ **真机回归通过：GUI 链路自检在 alicatd 占用串口时复用活动传输，不再 Access Denied。**
+  - 未改动设备状态：本轮无调零（Unit B 保持不再调零；Unit A 未再写 EEPROM）、无设定值/通气写入；仅连接轮询与只读链路自检。
+- 观察（未改，列 residual）：诊断对话框摘要行的「链路自检：全部正常」提示在点击后可见，但 1 秒一次的 refresh_diagnostics 用「更新于 HH:MM:SS · 已连接 N 台设备」覆盖它（19:34:31 截图即显示更新时间；link_panel 报告保留）；Python 参考的 summary note 是否常驻需下次逐行核对。另：本次是手动点「一键修复」连接（结果与 16:53 那次形态一致），再次印证该路径不写「诊断修复」日志。
+- 收尾（19:37，已执行）：停止 GUI/守护进程（procs=0）、删除计划任务 AlicatR134Gui / AlicatR134Tools、删除 `alicat-r134` 与 `alicat-deploy-r134`（temp alicat leftovers=0）；ustc-mw config 仍 f1787d3a535c30d5 / 5976 B；安装 app 仍 0930e976c87b0863（Valid，19:33:12）；LogonUI=0。桌面已归还用户。
+

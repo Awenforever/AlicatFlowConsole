@@ -4621,3 +4621,40 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 - 原写「③ 点重试连接 → 连接成功」不准确：连接发生在 16:53:42–47，早于我们 16:54:02 的点击，且无「诊断修复：已重试连接」日志 → 符合操作者点「一键修复」（DiagnosticAutoRepair：connect_real + refresh，不写该日志）。原写「同一击后还弹出设备设置（疑似点击穿透）」不成立：连接后问题页刷新，第一行是「He A·COM3 没有满量程 / 打开设备设置」，点击 (1203,287) 正落在该链接内 → 合法打开 Device(0)。原写「未在 GUI 点调零」不成立：16:58:04 GUI 真机调零 Unit B 完成（我们脚本未发确认点击，应为操作者点红色「调零」）。原写「GUI 链路自检未真机测试」改为：16:54:02 真机触发并失败（logs/link-check.json ok=false，COM3/COM4 拒绝访问、opened=false、reused=false、串口打不开）——已知 live=None 限制被真机确认，修复待前台批次。
 - 18:20 补记的离线 harness 复现（临时测试，未提交）：1400×860 wgpu，demo 状态把启用设备快照改离线后点击重试链接 (1226,286) → dialog=None、connected=true、日志「诊断修复：已重试连接」「已连接 4/4 台设备。」；无点击穿透。
 - 归因说明：16:53–16:58 操作者在场使用屏幕（与用户 16:59 原话一致），上述连接／链路自检／调零三处非我们脚本发出的操作应为操作者点击；无直接输入记录可 100% 证实是谁点击，故以「应为操作者」表述并保留原始日志为证。
+
+
+---
+
+## P5c（第一百一十八段 · 真机验收驱动修复 ②）：诊断「链路自检」复用活动串口传输（对齐 Python main_window._live_transports → LinkCheckThread live）——daemon 新 RPC link_check + direct 引擎复用 AlicatBus.transports
+
+> 真机证据：docs/rust-verify/real-acceptance/ustc-mw-20261223/REPORT.md §6.1、§11；gui-link-check-access-denied.json（修前构建 2，ok=false「拒绝访问。」）；build4-link-check-ok-reused.json、build4-02-linkcheck-reused-ok.png（修后构建 4）。
+
+### 背景
+- 2026-12-23 16:54:02 ustc-mw 构建 2（4b573defe5e3ef24）真机：alicatd 已占用 COM3/COM4 轮询时，诊断「链路自检」以 live=None 另开串口 → logs/link-check.json 837 B，ok=false，两串口 opened=false、reused=false、error「拒绝访问。」、verdict「串口打不开」。
+- Python 参考：ui/main_window.py:5351–5357 `_live_transports` 返回 `dict(worker.engine.bus.transports)`；5376–5379 open_diagnostics 注释 "The self test runs inside this process, which already owns the ports; hand it the live transports so it reports the real link instead of 拒绝访问" 并 `dialog.live_transports = self._live_transports`；ui/compact_diagnostics.py:488–497 `_start_link_check` → `LinkCheckThread(self.cfg, self, live=getattr(self, "live_transports", None))`；ui/diagnostics_dialog.py:60–69 `transports = self.live() if self.live is not None else None; payload = link_check(self.cfg, live=transports)`。Rust 前版 dialogs.rs 直接 `thread::spawn(... link_check(&cfg, None))`，未移植 live 复用。
+
+### 改动
+- `alicat-core/src/daemon.rs`：ALLOWED 19→20 加 `"link_check"`；dispatch 分支（持有 engine 锁时）：`let Engine { cfg, bus, .. } = &mut *eng; let live = bus.as_any_mut().downcast_mut::<AlicatBus>().map(|b| &mut b.transports); Ok(crate::linkcheck::link_check(cfg, live))`。在拥有串口的 daemon 进程内复用活动 AlicatBus 传输（reused=true 路径只逐单元轮询、跳过 2 s 被动监听）；`rpc_busy` 期间后台 poll_loop 暂停、engine 互斥锁串行；只读轮询不改设备状态。非 AlicatBus（模拟器/Modbus）downcast 失败 → live=None 回退为仅按配置检查。
+- `alicat-core/src/daemon_client.rs`：`LINK_CHECK_TIMEOUT_S = 60.0`；`DaemonEngine::link_check(&mut self) -> CoreResult<Value>` → `self.call("link_check", &[], LINK_CHECK_TIMEOUT_S)`。
+- `alicat-app/src/ui/state.rs` EngineHandle：`daemon_endpoint() -> Option<(String, u16)>`；`link_check_live_in_process() -> Option<serde_json::Value>`（仅 direct 引擎且 bus 为已打开传输的 AlicatBus：拆借 `cfg` 与 `&mut b.transports` 调 `link_check(cfg, live)`；daemon/Simulator/断开返回 None）。
+- `alicat-app/src/ui/dialogs.rs`：新增 `DialogResult::DiagnosticLinkCheck`；`if link_clicked && dstate.diag_link_rx.is_none() { result = Some(DialogResult::DiagnosticLinkCheck); }`（删去 dialogs.rs 里直接 `thread::spawn(link_check(&cfg, None))` 的旧代码）。
+- `alicat-app/src/ui/main_view.rs`：`apply_dialog_result` 新 arm `DialogResult::DiagnosticLinkCheck => self.start_diagnostics_link()`；新 `pub(crate) fn start_diagnostics_link(&mut self)`：置 diag_link_running=true、diag_link_text="正在自检串口，约需 5-10 秒…"、scroll=0；① direct 引擎有活动传输 → `engine.link_check_live_in_process()` 同步出报告（仅轮询，<1 s）→ `apply_diagnostics_link_report(payload)`；② `daemon_endpoint()` Some → 后台线程 `DaemonEngine::new(&host, port, true).link_check()`（独立短连接 TCP RPC；错误转 `{"ok":false,"ports":[],"error":…}`）；③ 其余（demo 模拟器/断开/无引擎）→ 后台线程 `link_check(&cfg, None)` 旧路径；panic 统一转 `RuntimeError: …` payload；`poll_diagnostics_link` / `apply_diagnostics_link_report` 未改（格式化、保存 logs/link-check.json、摘要覆盖、按钮恢复同前）。
+
+### 验证（离线）
+- core：`cargo test -p alicat-core --test daemon_tests --offline -- --test-threads=1 link_check_rpc_is_served_by_the_daemon_on_its_own_engine` → 1 passed（0.06 s）：ALLOWED 含 link_check；模拟器 daemon 启动后 DaemonEngine::link_check() 返回标准 payload（app=AlicatFlowConsole、mode=link-check、ok=false、ports=[]、units=[A,B,C,D]），随后 connected 调用正常（锁已释放）。
+- app：定向 `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 --nocapture diagnostics_link_check` → 2 passed（4.91 s）：新增 `diagnostics_link_check_runs_via_daemon_rpc_and_reuses_live_transports_like_python`（mock daemon RPC 服务器 + EngineHandle::daemon + 1280×860 wgpu harness 点击「链路自检」(1085,132)：请求 method=="link_check"、args==[]、in-process 复用对 daemon 返回 None、endpoint 一致、面板含「复用当前连接 · 链路正常」且无「串口打不开/拒绝访问」、summary「链路自检：全部正常」、running=false/rx None、写出 link-check.json ok=true reused=true）+ 既有 `diagnostics_link_check_button_spawns_thread_and_shows_report`（demo + 无端口，走回退线程，报告文本与旧断言一致）。
+- 全量：`cargo test --workspace --offline -- --test-threads=1` → rc=0，**358 passed，0 failed**（app bin 155=154+1、core lib 101、daemon_tests 14=13+1，其余同前；app bin 608.31 s；无 d3d10warp.dll 崩溃）。
+
+### 构建/部署/真机回归（2026-12-23 晚，用户解锁并授权桌面）
+- 构建 4：app `0930e976c87b0863`（40,078,880 B）；uninstaller b8539116ef9cbce0；setup `1ddb8d79c58dfb42`（32,059,424 B）；payload faad5303a4abffed（37,179,105 B）；均 Valid。`setup.exe --silent --scope machine` rc=0，19:33:12 安装 Valid；config 仍 f1787d3a535c30d5 / 5976 B。
+- 真机：19:33:36 启动会话 1 GUI（pid 27692，--control-port 47321）→ 诊断「一键修复」连接 2/2（state connected=true，A 14.80 PSIA/32.49 ℃，B 14.83 PSIA/32.63 ℃，设定/流量 0）→ 19:34:28.7 点击「链路自检」→ logs/link-check.json mtime 19:34:29、1781 B：ok=true；bus1/COM3 reused=true opened=true verdict「复用当前连接 · 链路正常」poll A 48 B / 32.8 ms（A +014.79 +032.50 … He\r）；port2/COM4 reused=true opened=true verdict 同 poll B 63 B / 40.5 ms（B +014.83 +032.63 … CH4 HLD\r）；两口的 not_on_this_port 正确跳过；截图 build4-02-linkcheck-reused-ok.png；控制口 state 仍 connected 2/2 在线。→ 真机回归通过。未调零、未写设定值、未通气。
+- 同批真桌面复查（构建 3 ac01e1d7148c89fb）：标题栏 18×18 方形标（3× 放大）、关于 56×56 方形标、启动闪屏真实抓帧 84×84 方形标 + 进度条/状态文案均肉眼确认；「一键修复」真实连接成功。图 build3-01…07、build4-02；证据副本见 REPORT §11。
+
+### 已知差异与局限（P5c 第一百一十八段）
+1. daemon `link_check` RPC 期间持有 engine 互斥锁并置 rpc_busy：后台 poll_loop 暂停、GUI 线程下一次 poll_all RPC 需等该锁（活动传输路径仅逐单元轮询，本次真机 0.1–0.2 s 级，整体点击→报告 <1 s）；不写设备状态但占用一次轮询间隔。
+2. live 复用仅限 AlicatBus 活动传输；ModbusBus（未启用）/SimulatorBus/断开/无引擎仍走「自己开端口」：断开时端口空闲所以合理；demo 无真实串口。
+3. direct 引擎复用路径在 UI 线程同步执行（仅轮询，不被动监听）；若 direct 引擎部分串口未打开，link_check 仍会对未打开端口尝试 open_raw（可能耗时或被其他进程占用）→ 此时可能阻塞 UI 数秒；daemon 模式无此问题（真机 ustc-mw 走 daemon）。
+4. 复用路径 listen_bytes 恒 0（跳过被动监听，与 CLI --link-check-live 相同；Python live 路径亦然）。
+5. 观察未改：点击后摘要行「链路自检：全部正常」会被 1 s 的 refresh_diagnostics 用「更新于 HH:MM:SS · 已连接 N 台设备」覆盖（报告面板保留）；Python summary note 是否常驻待核对。
+6. 本轮未再调零（Unit B 已写两次不得再调；Unit A GUI 调零仍需用户确认或改确认卡→取消/demo）、未做控制口气体 UI 反馈、未做真实指针交互（滚轮/tooltip/文本选择/键盘导航）；未改 Python 参考（3138d28 未动）、未改 ustc-mw 配置、未做 Unit E/full_scale 配置变更。
+

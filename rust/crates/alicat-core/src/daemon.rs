@@ -23,12 +23,12 @@ pub const DEFAULT_PORT: u16 = 8766;
 pub const CLIENT_TIMEOUT_S: f64 = 3.0;
 pub const POLL_INTERVAL_S: f64 = 0.2;
 
-pub const ALLOWED: [&str; 19] = [
+pub const ALLOWED: [&str; 20] = [
     "connect", "disconnect", "reconnect", "poll_all", "snapshot_list",
     "snapshots", "connected", "read_only", "apply_condition",
     "manual_setpoint", "shut_all", "change_gas", "change_units",
     "tare_device", "scan", "set_read_only", "last_write_note",
-    "stream", "tail",
+    "stream", "tail", "link_check",
 ];
 
 /// Small, stable view of a device reading (no data tables).
@@ -483,6 +483,17 @@ impl DaemonShared {
                 "scan" => serde_json::to_value(eng.scan()).map_err(|e| CoreError::Config(e.to_string())),
                 "set_read_only" => { eng.set_read_only(args.first().and_then(|v| v.as_bool()).unwrap_or(false)); Ok(Value::Null) }
                 "last_write_note" => Ok(json!("")),
+                "link_check" => {
+                    // Diagnostics 链路自检 runs inside the process that owns the serial ports. The window uses
+                    // the daemon's live transports here just like Python's main_window._live_transports hands
+                    // them to LinkCheckThread ("The self test runs inside this process, which already owns the
+                    // ports; hand it the live transports so it reports the real link instead of 拒绝访问"):
+                    // reopening COM3/COM4 from the window while alicatd polls them fails with Access Denied.
+                    // Only the poll loop is paused for the duration (rpc_busy) and no state is written.
+                    let Engine { cfg, bus, .. } = &mut *eng;
+                    let live = bus.as_any_mut().downcast_mut::<AlicatBus>().map(|b| &mut b.transports);
+                    Ok(crate::linkcheck::link_check(cfg, live))
+                }
                 other => Err(CoreError::Transport(format!("method not allowed: {other}"))),
             }
         })();

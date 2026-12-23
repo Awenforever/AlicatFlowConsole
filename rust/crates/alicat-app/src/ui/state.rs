@@ -103,6 +103,26 @@ impl EngineHandle {
     pub fn direct(engine: Engine) -> Self { Self { direct: Some(engine), daemon: None } }
     pub fn daemon(daemon: DaemonEngine) -> Self { Self { direct: None, daemon: Some(daemon) } }
     pub fn is_daemon(&self) -> bool { self.daemon.is_some() }
+    /// Endpoint of the I/O daemon when this window is served by alicatd. The diagnostics 链路自检 needs it to
+    /// ask the daemon (the process that owns the serial transports) to run the check on its live connections.
+    pub fn daemon_endpoint(&self) -> Option<(String, u16)> {
+        self.daemon.as_ref().map(|d| (d.host.clone(), d.port))
+    }
+    /// Run the diagnostics 链路自检 against the in-process serial transports this window already holds
+    /// (port of Python main_window._live_transports: the self test runs inside the process that owns the
+    /// ports, so it must be handed the live transports and report the real link instead of 拒绝访问).
+    /// Only a direct engine whose bus is an open AlicatBus qualifies; the daemon engine is handled by the
+    /// daemon's own "link_check" RPC and the demo simulator / a disconnected engine return None so the
+    /// caller falls back to the detached config-only check (the ports are free in those cases).
+    pub fn link_check_live_in_process(&mut self) -> Option<serde_json::Value> {
+        let e = self.direct.as_mut()?;
+        let has_live = e.bus.as_any_mut().downcast_mut::<AlicatBus>()
+            .map(|b| b.transports.values().any(|t| t.is_open())).unwrap_or(false);
+        if !has_live { return None; }
+        let Engine { cfg, bus, .. } = e;
+        let live = bus.as_any_mut().downcast_mut::<AlicatBus>().map(|b| &mut b.transports);
+        Some(alicat_core::linkcheck::link_check(cfg, live))
+    }
     pub fn connect(&mut self) -> ConnectionResult {
         if let Some(d) = self.daemon.as_mut() {
             return d.connect().unwrap_or_else(|e| ConnectionResult { connected: false, message: e.to_string(), ..ConnectionResult::default() });
