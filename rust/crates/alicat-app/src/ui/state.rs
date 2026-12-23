@@ -1945,7 +1945,34 @@ pub(crate) fn daemon_boot_level(message: &str) -> &'static str {
     pub fn from_config_file(config_file: Option<&str>, demo: bool, read_only: bool) -> Result<Self, String> {
         let cfg = load_config(config_file.map(Path::new)).map_err(|e| e.to_string())?;
         let label = config_file.map(|s| s.to_string()).unwrap_or_else(|| alicat_core::config::config_path().to_string_lossy().to_string());
-        Ok(UiState::new(cfg, label, demo, read_only))
+        let mut state = UiState::new(cfg, label, demo, read_only);
+        // main_window.__init__ 585: self._infer_missing_roles() runs once the window knows demo/read_only (UiState::new
+        // has applied the demo labels by now) and before anything reads roles; a change is persisted outside demo
+        // mode (_persist_config skips saving in demo, 3938–3939).
+        state.infer_missing_roles_and_persist();
+        Ok(state)
+    }
+
+    /// main_window._infer_missing_roles (3915–3930): give every device whose role is still unknown/empty one from
+    /// its gas (infer_role); a manual choice is never overridden; when anything changed the migrated config is
+    /// written (outside demo mode — _persist_config skips saving in demo). Called from from_config_file (the
+    /// window's startup path, like MainWindow.__init__ 585).
+    pub fn infer_missing_roles_and_persist(&mut self) {
+        let mut changed = false;
+        for device in self.cfg.devices.iter_mut() {
+            let role = device.role.trim().to_lowercase();
+            if !role.is_empty() && role != "unknown" { continue; }
+            let guessed = alicat_core::scan_apply::infer_role(&device.gas);
+            if guessed != "unknown" {
+                device.role = guessed.to_string();
+                changed = true;
+            }
+        }
+        if changed && !self.demo {
+            if let Err(e) = alicat_core::config::save_config(&self.cfg, self.config_path_override.as_deref()) {
+                self.push_log("WARN", format!("保存配置失败：{e}"));
+            }
+        }
     }
 
     /// Tick hook (Watchdog.update every 3 s in Python; sampled more often here): remember the peak private MiB.

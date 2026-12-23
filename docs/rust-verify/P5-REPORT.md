@@ -5386,3 +5386,40 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. 退出演示模式时 `restore_real_profile` 还原整份 cfg（含 `ui_view_mode`/`ui_view_mode_manual`），而 `state.view_mode` 不随之重算（沿用既有行为：演示里切过的视图在退出演示后仍保留在界面上，直到下一次切换把 cfg 更新为当时的视图）；与 Python 退出演示仅按恢复后的 cfg 重建卡片板的具体表现未逐项核对，留待窗口/视图模式整段统一处理。
 6. 测试为单元层直接调 `handle_action(Action::ToggleGrid)`（与网格按钮点击走同一分派；按钮点击路径已有既有快照测试覆盖）；临时目录在测试末尾清理；未做真桌面点击复验；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百三十八段）：启动时把未知设备角色按气体补全并持久化（对齐 Python `_infer_missing_roles` / `infer_role`）
+
+> 续第 137 段。R154 仍按用户指示等通知再做 ustc-mw 部署/真机。离线对照发现：Python 的 `MainWindow.__init__` 在 `_apply_demo_labels` / `read_only` 之后、会话记录器之前调用 `_infer_missing_roles()`（585），把旧配置里仍为 `unknown`/空 的 `device.role` 按 `device.gas` 推断为燃料/稀释气/伴流气体并把迁移结果保存（演示模式不保存）。Rust 的 `alicat_core::scan_apply::infer_role` 已在（并有单测），扫描应用/迁移路径也用它，但加载配置启动窗口时从不调用这份迁移——带 unknown/空 角色的旧配置启动后角色仍是未分类（卡片/筛选按 unknown 处理），也不会被写回。
+
+### 基准（Python，3138d28，未改）
+- 180–190 `infer_role(gas)`：`token = (gas or "").strip().upper()`；空 → `"unknown"`；`token in ROLE_BY_GAS` → 对应角色；否则首个满足 `token.startswith(key) or key in token` 的条目角色；都不中 → `"unknown"`。
+- 3915–3930 `_infer_missing_roles`：遍历 `self.cfg.devices`：若 `(device.role or "unknown").strip().lower() != "unknown"` 跳过（不覆盖手动选择）；`guessed = infer_role(device.gas or "")`；若 `guessed and guessed != "unknown"` → `device.role = guessed`、`changed = True`；循环后若 changed → `self._persist_config()`。
+- 583–585 调用点（注释：「Roles are filled in only once the window knows whether it is a demo (the migration persists the config, and that check needs self.demo).」）：`_apply_demo_labels(cfg)`（demo 时）、`self.read_only = read_only`、然后 `self._infer_missing_roles()`。
+- 3937–3939 `_persist_config`：`if self.demo: return`（演示模式下迁移只改内存，不写盘）。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/state.rs`：
+  - 新 `pub fn infer_missing_roles_and_persist(&mut self)`（对齐 3915–3930）：对 `self.cfg.devices` 每台设备取 `role = device.role.trim().to_lowercase()`；非空且不等于 `"unknown"` → 跳过（手动选择不覆盖）；否则 `guessed = alicat_core::scan_apply::infer_role(&device.gas)`；`guessed != "unknown"` → `device.role = guessed.to_string(); changed = true;`。循环后 `if changed && !self.demo` → `alicat_core::config::save_config(&self.cfg, self.config_path_override.as_deref())`，失败 `push_log("WARN", format!("保存配置失败：{e}"))`（迁移仍在内存生效）。演示模式（`self.demo`）只改内存不写盘（对应 `_persist_config` 的提前返回）。空/空白/`None` 语义：Python 的 `role or "unknown"` 把空串当 unknown；Rust 把空串当 unknown；`trim().to_lowercase()` 对齐 `strip().lower()`。
+  - `from_config_file`（启动路径）：改为 `let mut state = UiState::new(cfg, label, demo, read_only); state.infer_missing_roles_and_persist(); Ok(state)` —— `UiState::new` 已按 `demo` 应用演示标签（对齐 Python 先 `_apply_demo_labels` 再推断的顺序）；`from_config_file` 是 `run_gui`（真实窗口）、`snapshot_mode`（离屏快照）及 main.rs 的同名启动路径共用的入口，即窗口启动时迁移一次，与 `MainWindow.__init__` 的位置对应。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 `infer_missing_roles_migrates_unknown_roles_from_gas_at_startup_like_python`。
+
+### 验证
+新测 `infer_missing_roles_migrates_unknown_roles_from_gas_at_startup_like_python`（临时目录）：
+1. 非 demo 迁移+持久化：`load_config(config.example.json)` 四台角色 fuel/fuel/diluent/coflow；改为 devices[0].role=`"unknown"`（gas CH4 → fuel）、devices[1].role=`""`（空作 unknown；C2H4 → fuel）、devices[2].role=`" Unknown "`（gas N2 → diluent）、devices[3].role=`"coflow"`（gas CH4 会被推断为 fuel，但手动选择保持不变）；`UiState::new(cfg, …, false, false)` + 临时 `config_path_override`，调用前文件不存在；调用 `infer_missing_roles_and_persist()` → 角色变为 fuel / fuel / diluent / coflow（devices[3] 仍 coflow）；文件写出；`load_config(file)` 读回角色序列 fuel/fuel/diluent/coflow、各设备 label 与内存一致（整份配置写出）。
+2. 角色均已确定 → changed=false → 不写文件（路径不存在）。
+3. gas 无法映射（devices[0] role unknown、gas "MysteryMix"）→ 仍 unknown，changed 仍 false → 不写文件（"unknown → unknown is not a change"）。
+4. 演示态（`demo_from_config(demo_config(), …, false, true)` + 临时 override）：把 devices[1].role 置空（gas C2H4）、devices[2].role 置 `"unknown"`（gas N2）→ 调后为 fuel / diluent；临时文件**未**创建（演示不保存）。
+5. 启动钩子：把 role unknown 的配置写到临时文件（`save_config(Some(path))`；devices[0]、devices[2] 为 unknown）→ `UiState::from_config_file(Some(path), true, false)`（demo=true 以免写默认配置位置）→ 返回的 state 中 devices[0] 已是 fuel、devices[2] 已是 diluent、devices[1] fuel、devices[3] coflow；磁盘文件仍为 `"unknown"`（demo 启动不持久化迁移）。
+- 定向：新测 1 passed（0.70 s；编译+运行 99.4 s）。
+- 全量 `cargo test --workspace --offline -- --test-threads=1` → **rc=0，377 passed，0 failed，BAD=0**（app bin 172 = 171+1，482.07 s；core lib 103，3.23 s；daemon_tests 14，10.76 s；config 9，0.16 s；其余同前；整个 cargo 命令 542.3 s；无 d3d10warp.dll 崩溃）；新测与既有 `view_toggle_persists_ui_view_mode_and_manual_flag_like_python_on_view_toggle` 均 ok。
+
+### 已知差异与局限（P5c 第一百三十八段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–138 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. 复用的是既有 `alicat_core::scan_apply::infer_role`（其气体→角色映射与 Python `ROLE_BY_GAS` 的等价性由既有单测与扫描路径覆盖；本段未改映射）。
+3. 持久化时机：Python 走 250 ms 写合并定时器（`_persist_config` → `_flush_config`）；Rust 在 `from_config_file` 同步写一次（与既有 `finish_card_drag`/`ToggleGrid` 等配置写一致）；写失败记 WARN「保存配置失败：{e}」，迁移仍在内存生效。演示模式两侧都不写盘。
+4. `from_config_file` 在 Rust 中还被 `snapshot_mode`（‑‑snapshot/‑‑ui-smoke 的离屏启动）与非窗口模式共用：带 unknown 角色的真实配置在这些路径启动时也会做同样的内存迁移，非 demo 时会写回配置（与 Python 的 MainWindow 在离屏/窗口初始化时同样运行该迁移并持久化一致）；其它直接 `UiState::new` / `demo_from_config` 的构造（测试、工具）不会自动运行迁移，需显式调用 `infer_missing_roles_and_persist`。
+5. 测试全部用临时目录/临时配置文件；测试里 `from_config_file` 用 demo=true 调，以免触碰默认配置位置；真实默认配置位置未被测试写入；未做真桌面启动复验；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
+6. 迁移只运行一次（启动时）；运行中改设备气体（设备对话框等）不会再次自动改角色（Python 亦只在 `__init__` 调用 `_infer_missing_roles`；扫描/添加设备路径的 `infer_role` 是另一处，Rust 既有 `scan_apply` 已覆盖）。
+

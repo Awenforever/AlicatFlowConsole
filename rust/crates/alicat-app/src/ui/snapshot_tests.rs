@@ -6669,6 +6669,83 @@ fn view_toggle_persists_ui_view_mode_and_manual_flag_like_python_on_view_toggle(
 }
 
 #[test]
+fn infer_missing_roles_migrates_unknown_roles_from_gas_at_startup_like_python() {
+    // main_window._infer_missing_roles (3915–3930), called from MainWindow.__init__ (585) after demo labels and
+    // read_only: every device whose role is still "unknown" (or empty/None) gets infer_role(gas); a manual choice
+    // is never overridden; a change is persisted through _persist_config() — which returns early in demo mode
+    // (3938–3939). Rust runs the same migration from UiState::from_config_file (the window's startup path).
+    let dir = std::env::temp_dir().join(format!("alicat-roles-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let example = worktree().join("config.example.json");
+    // ---- non-demo: unknown / empty / padded-"unknown" roles are guessed from the gas and written back
+    let mut cfg = load_config(Some(example.as_path())).unwrap();
+    assert_eq!(cfg.devices.iter().map(|d| (d.gas.as_str(), d.role.as_str())).collect::<Vec<_>>(),
+        vec![("CH4", "fuel"), ("C2H4", "fuel"), ("N2", "diluent"), ("CH4", "coflow")]);
+    cfg.devices[0].role = "unknown".into();    // CH4 → fuel
+    cfg.devices[1].role = String::new();       // empty role counts as unknown (Python: role or "unknown"); C2H4 → fuel
+    cfg.devices[2].role = " Unknown ".into();  // strip().lower() == "unknown"; N2 → diluent
+    cfg.devices[3].role = "coflow".into();     // manual choice: gas CH4 would infer fuel, must stay coflow
+    let path = dir.join("migrated.json");
+    let mut st = UiState::new(cfg, "config.example.json".into(), false, false);
+    st.config_path_override = Some(path.clone());
+    assert!(!path.exists(), "nothing written before the migration runs");
+    st.infer_missing_roles_and_persist();
+    assert_eq!(st.cfg.devices[0].role, "fuel", "unknown role inferred from CH4");
+    assert_eq!(st.cfg.devices[1].role, "fuel", "empty role inferred from C2H4");
+    assert_eq!(st.cfg.devices[2].role, "diluent", "padded Unknown inferred from N2");
+    assert_eq!(st.cfg.devices[3].role, "coflow", "a manual role is never overridden");
+    assert!(path.exists(), "a change is persisted outside demo mode");
+    let saved = load_config(Some(path.as_path())).unwrap();
+    assert_eq!(saved.devices.iter().map(|d| d.role.as_str()).collect::<Vec<_>>(), vec!["fuel", "fuel", "diluent", "coflow"]);
+    assert_eq!(saved.devices.iter().map(|d| d.label.as_str()).collect::<Vec<_>>(), st.cfg.devices.iter().map(|d| d.label.as_str()).collect::<Vec<_>>(),
+        "full config written, other fields intact");
+    // ---- no unknown roles → no change → no write
+    let path2 = dir.join("nochange.json");
+    let mut st2 = UiState::new(load_config(Some(example.as_path())).unwrap(), "config.example.json".into(), false, false);
+    st2.config_path_override = Some(path2.clone());
+    st2.infer_missing_roles_and_persist();
+    assert_eq!(st2.cfg.devices.iter().map(|d| d.role.as_str()).collect::<Vec<_>>(), vec!["fuel", "fuel", "diluent", "coflow"]);
+    assert!(!path2.exists(), "unchanged roles do not rewrite the config");
+    // ---- a gas that maps to no role leaves the device unknown and counts as no change
+    let path3 = dir.join("unknowngas.json");
+    let mut cfg3 = load_config(Some(example.as_path())).unwrap();
+    cfg3.devices[0].role = "unknown".into();
+    cfg3.devices[0].gas = "MysteryMix".into();
+    let mut st3 = UiState::new(cfg3, "config.example.json".into(), false, false);
+    st3.config_path_override = Some(path3.clone());
+    st3.infer_missing_roles_and_persist();
+    assert_eq!(st3.cfg.devices[0].role, "unknown", "unrecognised gas keeps the fallback role");
+    assert!(!path3.exists(), "unknown → unknown is not a change; nothing persisted");
+    // ---- demo: inferred in memory, never written (_persist_config returns early in demo mode)
+    let demo_path = dir.join("demo.json");
+    let mut dst = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    dst.config_path_override = Some(demo_path.clone());
+    dst.cfg.devices[1].role = String::new();
+    dst.cfg.devices[2].role = "unknown".into();
+    dst.infer_missing_roles_and_persist();
+    assert_eq!(dst.cfg.devices[1].role, "fuel");
+    assert_eq!(dst.cfg.devices[2].role, "diluent");
+    assert!(!demo_path.exists(), "demo mode skips saving");
+    // ---- startup hook: from_config_file runs the migration (demo here so the real default config is never
+    // touched); the on-disk file keeps the unknown role because demo mode does not save
+    let mut startup_cfg = load_config(Some(example.as_path())).unwrap();
+    startup_cfg.devices[0].role = "unknown".into();
+    startup_cfg.devices[2].role = "unknown".into();
+    let startup_path = dir.join("startup.json");
+    alicat_core::config::save_config(&startup_cfg, Some(startup_path.as_path())).unwrap();
+    let startup = UiState::from_config_file(Some(startup_path.to_str().unwrap()), true, false).unwrap();
+    assert_eq!(startup.cfg.devices[0].role, "fuel", "from_config_file infers CH4 → fuel");
+    assert_eq!(startup.cfg.devices[2].role, "diluent", "from_config_file infers N2 → diluent");
+    assert_eq!(startup.cfg.devices[1].role, "fuel");
+    assert_eq!(startup.cfg.devices[3].role, "coflow");
+    let disk = load_config(Some(startup_path.as_path())).unwrap();
+    assert_eq!(disk.devices[0].role, "unknown", "demo startup does not persist the migration");
+    drop(startup);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;
