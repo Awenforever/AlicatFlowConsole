@@ -4406,3 +4406,49 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. **状态**：悬停状态仅存于 `DialogState`（`diag_tip_hover / diag_tip_since`），`open_diagnostics` 复位（无专门测试）；`refresh_diagnostics` 不触碰 hover（每帧由 `paint_diag_devices` 的 `resp.hovered()` 重算）；若设备快照列表在悬停中变化导致 `device_id` 不存在，hover id 不再匹配行 → 下一次设备页绘制清空。
 7. 其它既有差异沿用第九十三–一百一十二段（问题页仅滚轮滚动、只读窗格不可选/复制、零点校验同步、链路自检 `live=None`、worker 自动重连退避循环未移植、daemon 差异、内存看门狗合成样本限制、`d3d10warp.dll` 偶发崩溃与串行化缓解等）；仅离屏 wgpu/kittest 与源码对照；真实桌面 hover/延时/键盘未复验；未改旧 Python 参考（`3138d28`）；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
 
+
+
+---
+
+## P5c（第一百一十四段）：诊断对话框「设备」页可滚动（对齐 Python `QTableWidget` 竖直滚动）——裁剪视口、滚轮滚动与细滚动指示条、键盘选中行自动滚入视口
+
+### 背景与基准（Python `compact_diagnostics.py` 137–146、161–168、376–389）
+
+- Python 设备页就是 `QTableWidget`（`readonly_table` 只读、`use_rounded_scrollbars`）：行数超出可见高度时由 Qt 表视口竖直滚动（滚轮/拖拽/键盘 PageUp/PageDown/方向键），表头固定在顶部；`setWordWrap(True)`、列宽由 `_fit_device_columns` 适配、行高可因换行变化；用键盘 ↑/↓/Home/End 移动当前行时表格自动滚动使当前行可见（QAbstractItemView 默认行为）。当前选中行的逻辑与零点校验按钮沿用第一百零九/一百一十三段。
+- **Rust 改动前（第一百零八–一百一十三段）**：`paint_diag_devices` 从 `body.top()+32` 起逐行绘制，遇到 `row_top + row_h > body.bottom()` 直接 `break`——一屏约 14–15 行以外的设备行**完全不绘制、不可点击、不可悬停**，没有滚动条；第一百一十三段虽实现键盘选择，但 `End` 选中的末行仍在视口之外看不见（当段限制 #5 已登记）。
+
+### 改动
+
+**`rust/crates/alicat-app/src/ui/dialogs.rs`**
+
+- `DialogState` 新增 `diag_devices_scroll: f32`（设备表滚动偏移 px，0 = 首行；`Default` 0.0）。
+- `paint_diag_devices` 重写为滚动视口（保留鼠标点选、键盘选择、悬停 tooltip 计时逻辑）：
+  - 先取 `rows = diagnostics_device_rows(state)`、`rows_top = body.top() + 32`、`viewport_h = (body.bottom() − rows_top).max(0)`、`row_h = 30`、`content_h = rows.len() × 30`、`max_scroll = (content_h − viewport_h).max(0)`。
+  - 指针位于 `body` 内且行非空时取 `ctx.input(|i| i.smooth_scroll_delta.y)`：`diag_devices_scroll = (scroll − dy).clamp(0, max_scroll)`（带 egui 平滑惯性）；每帧总把偏移钳到 `[0, max_scroll]`（行数变少/窗口变高自动回夹，短表归 0）。滚轮不改变选中设备。
+  - 有溢出时右侧预留 10 px（`usable_right = body.right() − 10`），末列宽 `last_w = (usable_right − x − 2).max(120)` 相应收缩；表头文字、表头下分隔线、行内分隔线都画到 `usable_right`（表头仍固定在 `body.top()`，不随内容滚动）。
+  - **键盘导航 + 自动滚入视口**：Home→0、End→`len−1`、↓→`cur.map(|i| (i+1).min(len−1)).unwrap_or(0)`、↑→`cur.map(|i| i.saturating_sub(1)).unwrap_or(len−1)`（同第一百一十三段）；设置 `diag_selected_device` 后计算新行顶端 `top = n × 30`：若 `top < scroll` 则 `scroll = top`；若 `top + 30 > scroll + viewport_h` 则 `scroll = (top + 30 − viewport_h).min(max_scroll)`——即只滚到刚好把新选中行完整露出（QTableWidget 的 `scrollTo(current)` 默认 EnsureVisible 语义）；已在视口内的移动不改偏移；无当前行时 ↓ 选首行（在顶部）、↑ 选末行（滚到底）。
+  - **裁剪绘制**：`clip = p.with_clip_rect(body)`；行起点 `row_top = rows_top − scroll`，遍历全部行，仅绘制与行视口相交的行（`row_top + row_h > rows_top && row_top < body.bottom()`），超出上下边界部分由 `clip` 裁掉；选中高亮（`ACCENT_SOFT`）、悬停淡蓝底、文字、分隔线全部用 `clip` 绘制；分隔线只在 `sep_y ≤ body.bottom()+0.5` 时画。
+  - **交互仅限完全可见行**：`fully_visible = row_top >= rows_top − 0.5 && row_top + row_h <= body.bottom()+0.5` 时才 `ui.interact` 注册该行（点击选中、悬停淡蓝+手型、记录 `hovered_id`）；部分可见的行只画（裁剪），不可点、不可悬停、不触发 tooltip；不可见行不注册交互。
+  - **细滚动指示条**（`max_scroll > 0`）：轨道 `body.right()−6 .. −2`、上下距 `rows_top+4 .. body.bottom()−4`（`#98A2B3` alpha 40 圆角 2）；滑块高 `clamp((viewport_h − 8) × viewport_h / content_h, 28, 轨道高)`、位置按 `scroll / max_scroll` 线性映射（`#98A2B3` alpha 150）——非交互纯视觉（与第一百一十二段问题页同一风格）。
+  - 空表（rows 为空）仍画表头 + 「尚无设备快照」并清空 hover/since；悬停计时逻辑不变（仅完全可见行参与，换行重计、离开清除）。
+- 新 `paint_diag_tooltip`（第一百一十三段）未改动，仍在 `paint_diagnostics` 末尾按 `diag_tip_hover / diag_tip_since`（≥500 ms）绘制。
+
+**`rust/crates/alicat-app/src/ui/main_view.rs`**：`open_diagnostics` 额外复位 `diag_devices_scroll = 0.0`（与 hover/since 一起）。
+
+### 验证
+
+- 新测 `snapshot_tests::diagnostics_device_table_scrolls_and_keyboard_autoscroll_like_qtablewidget`（`dialog_only` + `egui_kittest::Harness` 1180×720；demo 状态在创建视图后追加 20 条克隆快照 `extra_01…extra_20`（`device_id`/`unit_id` 改为 `extra_xx`/`Exx`）并置 `view.state.freeze_poll = true`（否则 `tick()` 会按 4 台设备的 demo 引擎重新轮询覆盖合成快照）；共 24 行）。几何：Harness 内容区 8 px 内缩 → 对话框高 704 → `body` 顶 194/底 652、行视口自 226 起高 426；24 行内容高 720 → 最大滚动 **294**。断言：指针在 (500,400) 滚轮 −120 → `diag_devices_scroll > 0 且 ≤ 294，选中仍 None；再 −600 两次 → 钳制在 **294.0**（误差 <0.01）；+2000 → **0.0**；指针在 (20,20) 滚轮 −240 → 仍 0.0；把快照截成 4 条并手动置偏移 100 → 下一帧钳到 **0.0**（短表无滚动范围）；恢复 24 条后键盘：`End` → 选中 `ids[23]` 且偏移 **294.0**（末行滚入视口）；`Home` → 选中 `ids[0]` 且偏移 **0.0**；连按 `ArrowDown` 16 次 → 选中 `ids[16]`，第 16 行占 480..510 px，426 px 视口需滚到 `510 − 426 = 84` → 偏移 **84.0**（刚好露出）；再 `ArrowUp` 两次 → 选中 `ids[14]`、偏移仍 **84.0**（仍在视口内不变）；滚轮 −60 → 偏移 **> 84** 且选中仍 `ids[14]`（滚轮不改选中）；清空选中并把偏移置 0 后按 `ArrowUp` → 选中末行 `ids[23]` 且偏移 **294.0**。单跑 **1 passed**（2.30 s）。
+- 新测 `snapshot_tests::diagnostics_dialog_devices_scrolled_snapshot`：`dialog_only` 1180×720，demo 状态（先对 4 台设备算好 `analyze` 发现供 KPI「0 错误 · 0 警告」）+ 20 条合成快照（`setpoint` 5×(i+1)、`mass_flow` 2.5×(i+1)）并 `freeze_poll = true`；假系统端口表 COM7/COM11；更新于 12:00:00；选中 `extra_07`（视口内可见，淡蓝高亮）；`diag_devices_scroll = 90.0` → 新正式快照 `ui_dialog_diagnostics_devices_scrolled.png`；已肉眼查看：header「更新于 12:00:00 · 已连接 24 台设备」、KPI「24/24 在线设备」「0 错误 · 0 警告」「平均延迟」「2 系统串口」、标签页「设备」选中；表头固定一行；滚动区顶部第一行「Air · MFC 2 SLPM」被视口上缘裁掉一部分，其下完整显示 `extra_01 `…` extra_13`（设备名/Unit E01…/在线/气体/设定/实际/偏差—/延迟/状态—），`extra_07` 行淡蓝高亮，底部 `extra_14` 只露上缘；右侧细滚动指示条滑块位于上中部；footer 三按钮 + 关闭不变。单跑 **1 passed**（2.90 s）。
+- **全量（串行化，沿用第一百一十二段缓解）**：`cargo test --workspace --offline -- --test-threads=1`：**首次即通过、rc=0** → **351 passed**（app bin 151 = 149 + 2 个新测；core lib 99、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 单测 474.09 s、整个 cargo 命令 551.1 s；串行一次通过无 WARP 崩溃，为缓解而非根因修复）。
+- **docs 快照同步**：`docs/rust-verify/ui` 既有快照重写 + 新增 `dialog_diagnostics_devices_scrolled.png`（docs 无 `ui_` 前缀）；无删除。
+
+### 已知差异与限制（P5c 第一百一十四段）
+
+1. **滚动方式**：仅支持指针位于 `body`（含固定表头区域）时的滚轮（`smooth_scroll_delta`，带 egui 平滑惯性）；不支持拖拽/点击滚动条、键盘 PageUp/PageDown、触摸/拖动内容、滚轮水平分量；滚动指示条为纯视觉 4 px 细条（非平台圆角滚动条、不可交互），仅在行内容溢出时显示；键盘导航本身会自动滚动（见下）。
+2. **部分可见行**：按视口裁剪只画可见部分，但只有**完全**位于行视口内的行才注册交互（可点击选中、悬停淡蓝底+手型、触发 tooltip）；部分露出的行不可点、无悬停、无 tooltip，滚入完整后才有交互（Qt 中部分可见行/单元格的可见区域可点可悬停，且 QTableWidget 的当前行/选中高亮在部分可见时同样显示——Rust 对选中行仍绘制高亮，即使部分可见）；顶部被裁切的首行其文字上半被裁掉属正常裁剪。
+3. **布局为近似**：行高固定 30 px、单行省略；Python `setWordWrap(True)` + `_fit_device_columns` 允许单元格换行、行高随内容变化（长设备名/错误状态可能多行），并有交替行底色、网格/hover、原生滚动条宽度占用视口等细节；Rust 右侧预留 10 px 指示条、末列宽相应缩小（≥120 px），表头/分隔线画到 `usable_right`；空表、表头样式、既有 egui 行样式不变。
+4. **键盘自动滚动语义**：↑/↓/Home/End 移动后「刚好露出」新选中行（EnsureVisible 的最小滚动：上方被遮 → 行顶对齐视口顶；下方被遮 → 行底对齐视口底）；不支持的键（←/→ 跨列、PageUp/PageDown、首字母定位、Tab 焦点、焦点框）同第一百一十三段；鼠标点击/滚轮不触发额外滚动（点击只能点到完全可见行，故无越界）；若快照数减少或窗口变高，偏移在下一帧钳到新的 `max_scroll`（短表归 0）；打开对话框复位到顶部；`refresh_diagnostics` 不主动改偏移（每帧钳制）。`open_diagnostics` 的复位无专门测试。
+5. **tooltip 与滚动**：只有完全可见行参与 hover 计时与 tooltip（部分可见行无 tooltip）；上一段限制沿用——固定 500 ms 延时（Qt 约 700 ms 平台样式）、自绘外观近似、点击不隐藏、指针越界翻转与钳制、无指针回退锚点仅离屏快照。
+6. **测试说明**：合成 24 台设备通过「创建 `MainView::dialog_only` 之后向 `view.state.snapshots` 追加克隆并 `freeze_poll = true`」构造（`MainView::new` 会按 `cfg.devices` 规范化快照、`UiState::tick` 每 200 ms 会从 demo 引擎重轮询覆盖）；因此测试只覆盖绘制/滚动/键盘逻辑，不涉及真实 24 台设备或真实轮询；全部为离屏 wgpu/kittest，真实桌面滚轮/键盘/滚动指示条未复验。
+7. 其它既有差异沿用第九十三–一百一十三段（问题页仅滚轮滚动、只读窗格不可选/复制、零点校验同步、链路自检 `live=None`、worker 自动重连退避循环未移植、daemon 差异、内存看门狗合成样本限制、`d3d10warp.dll` 偶发崩溃与串行化缓解等）；未改旧 Python 参考（`3138d28`）；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
+

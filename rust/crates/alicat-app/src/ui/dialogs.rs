@@ -191,9 +191,11 @@ pub struct DialogState {
     /// hover started. Python sets the four-line _device_row text as every cell's Qt tooltip; Qt shows it after a hover delay.
     pub diag_tip_hover: Option<String>,
     pub diag_tip_since: Option<std::time::Instant>,
+    /// Diagnostics 设备 table scroll offset in px (Python QTableWidget vertical scroll; 0 = first row).
+    pub diag_devices_scroll: f32,
 }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_tip_hover: None, diag_tip_since: None } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0 } }
 }
 
 impl DialogState {
@@ -799,34 +801,52 @@ fn paint_diag_issues(ui: &mut Ui, p: &egui::Painter, body: Rect, findings: &[ali
     fix_action
 }
 
-/// The 设备 page: read-only table with Python DEVICE_HEADERS / DEVICE_WIDTHS (the last column takes the rest).
-/// The 设备 page: read-only table with Python DEVICE_HEADERS / DEVICE_WIDTHS (the last column takes the rest). A mouse
+/// The 设备 page: read-only table with Python DEVICE_HEADERS / DEVICE_WIDTHS (the last column takes the rest). Python's
+/// QTableWidget scrolls vertically; here the rows live in a clipped viewport scrolled by the mouse wheel over the body
+/// (smooth_scroll_delta, clamped to [0, content − viewport]) with a thin scroll indicator when they overflow. A mouse
 /// click selects a row; Up/Down/Home/End move the selection like QTableWidget's keyboard navigation (no current row →
-/// Down selects the first, Up selects the last, Home/End jump to the ends); hovering a row records diag_tip_hover /
-/// diag_tip_since so the caller shows the Python _device_row tooltip after a short hover delay.
+/// Down selects the first, Up selects the last, Home/End jump to the ends) and scroll the newly selected row into view.
+/// Hovering a fully visible row records diag_tip_hover / diag_tip_since so the caller shows the Python _device_row
+/// tooltip after a short hover delay. Partially visible rows are painted clipped but are not interactive until fully in
+/// the viewport.
 fn paint_diag_devices(ui: &mut Ui, p: &egui::Painter, body: Rect, state: &UiState, dstate: &mut DialogState) {
     let headers = ["设备", "Unit", "在线", "气体", "设定", "实际", "偏差 %", "延迟", "状态 / 错误"];
     let widths = [224.0_f32, 50.0, 50.0, 60.0, 92.0, 92.0, 66.0, 70.0];
+    let rows = diagnostics_device_rows(state);
+    let rows_top = body.top() + 32.0;
+    let viewport_h = (body.bottom() - rows_top).max(0.0);
+    let row_h = 30.0_f32;
+    let content_h = rows.len() as f32 * row_h;
+    let max_scroll = (content_h - viewport_h).max(0.0);
+    // wheel over the table body scrolls; a stale offset is always clamped (short list → 0)
+    let pointer_in_body = ui.input(|i| i.pointer.hover_pos()).map(|pos| body.contains(pos)).unwrap_or(false);
+    if pointer_in_body && !rows.is_empty() {
+        let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+        if dy != 0.0 { dstate.diag_devices_scroll = (dstate.diag_devices_scroll - dy).clamp(0.0, max_scroll); }
+    }
+    dstate.diag_devices_scroll = dstate.diag_devices_scroll.clamp(0.0, max_scroll);
     let mut xs: Vec<f32> = Vec::with_capacity(headers.len());
     let mut x = 0.0_f32;
     for w in widths { xs.push(x); x += w; }
     let last = xs.len(); xs.push(x);
-    let last_w = (body.width() - x - 2.0).max(120.0);
+    // leave 10 px on the right for the scroll indicator when the rows overflow
+    let usable_right = if max_scroll > 0.0 { body.right() - 10.0 } else { body.right() };
+    let last_w = (usable_right - x - 2.0).max(120.0);
     let col_w = |i: usize| if i < last { widths[i] } else { last_w };
     let hf = theme::regular(11.5);
     for (i, h) in headers.iter().enumerate() {
         if i == 0 { widgets::text(p, pos2(body.left() + xs[i] + 8.0, body.top() + 16.0), Align2::LEFT_CENTER, h, hf.clone(), MUTED); }
         else { widgets::text(p, pos2(body.left() + xs[i] + col_w(i) / 2.0, body.top() + 16.0), Align2::CENTER_CENTER, h, hf.clone(), MUTED); }
     }
-    p.line_segment([pos2(body.left(), body.top() + 31.0), pos2(body.right(), body.top() + 31.0)], Stroke::new(1.0, LINE));
-    let rows = diagnostics_device_rows(state);
+    p.line_segment([pos2(body.left(), body.top() + 31.0), pos2(usable_right, body.top() + 31.0)], Stroke::new(1.0, LINE));
     if rows.is_empty() {
         widgets::text(p, pos2(body.center().x, body.top() + 78.0), Align2::CENTER_CENTER, "尚无设备快照", theme::regular(12.5), MUTED);
         dstate.diag_tip_hover = None;
         dstate.diag_tip_since = None;
         return;
     }
-    // keyboard navigation (QTableWidget default): arrows move the current row, Home/End jump to first/last
+    // keyboard navigation (QTableWidget default): arrows move the current row, Home/End jump to first/last, and the
+    // newly selected row is scrolled into view
     let ids: Vec<String> = state.snapshots.iter().map(|s| s.device_id.clone()).collect();
     if !ids.is_empty() {
         let (home, end, up, down) = ui.ctx().input(|i| (
@@ -837,38 +857,63 @@ fn paint_diag_devices(ui: &mut Ui, p: &egui::Painter, body: Rect, state: &UiStat
             let next = if home { Some(0) } else if end { Some(ids.len() - 1) }
                 else if down { Some(cur.map(|i| (i + 1).min(ids.len() - 1)).unwrap_or(0)) }
                 else { Some(cur.map(|i| i.saturating_sub(1)).unwrap_or(ids.len() - 1)) };
-            if let Some(n) = next { dstate.diag_selected_device = Some(ids[n].clone()); }
+            if let Some(n) = next {
+                dstate.diag_selected_device = Some(ids[n].clone());
+                let top = n as f32 * row_h;
+                let s = dstate.diag_devices_scroll;
+                if top < s { dstate.diag_devices_scroll = top; }
+                else if top + row_h > s + viewport_h { dstate.diag_devices_scroll = (top + row_h - viewport_h).min(max_scroll); }
+            }
         }
     }
+    let scroll = dstate.diag_devices_scroll;
+    let clip = p.with_clip_rect(body);
     let rf = theme::regular(12.0);
-    let row_h = 30.0_f32;
-    let mut row_top = body.top() + 32.0;
+    let mut row_top = rows_top - scroll;
     let mut hovered_id: Option<String> = None;
     for (ri, (values, _tip)) in rows.iter().enumerate() {
-        if row_top + row_h > body.bottom() { break; }
-        let dev_id = state.snapshots.get(ri).map(|s| s.device_id.clone()).unwrap_or_default();
-        let hit = Rect::from_min_size(pos2(body.left(), row_top), vec2(body.width(), row_h));
-        let resp = ui.interact(hit, ui.id().with(("diag_dev_row", ri)), Sense::click());
-        if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); hovered_id = Some(dev_id.clone()); }
-        if resp.clicked() { dstate.diag_selected_device = Some(dev_id.clone()); }
-        if dstate.diag_selected_device.as_deref() == Some(dev_id.as_str()) {
-            widgets::rounded(p, hit.shrink2(vec2(0.0, 1.0)), 6, ACCENT_SOFT, None);
-        } else if resp.hovered() {
-            widgets::rounded(p, hit.shrink2(vec2(0.0, 1.0)), 6, Color32::from_rgb(0xF5, 0xF8, 0xFF), None);
-        }
-        let cy = row_top + row_h / 2.0;
-        for (i, v) in values.iter().enumerate() {
-            let color = if i == 2 { if snap_online_text(v) { Color32::from_rgb(0x06, 0x76, 0x47) } else { Color32::from_rgb(0xB4, 0x23, 0x18) } } else { INK };
-            if i == 0 {
-                let t = widgets::elide(ui, v, &rf, col_w(i) - 12.0);
-                widgets::text(p, pos2(body.left() + xs[i] + 8.0, cy), Align2::LEFT_CENTER, &t, rf.clone(), color);
-            } else {
-                let t = widgets::elide(ui, v, &rf, col_w(i) - 6.0);
-                widgets::text(p, pos2(body.left() + xs[i] + col_w(i) / 2.0, cy), Align2::CENTER_CENTER, &t, rf.clone(), color);
+        if row_top + row_h > rows_top && row_top < body.bottom() {
+            let dev_id = state.snapshots.get(ri).map(|s| s.device_id.clone()).unwrap_or_default();
+            let fully_visible = row_top >= rows_top - 0.5 && row_top + row_h <= body.bottom() + 0.5;
+            let hit = Rect::from_min_size(pos2(body.left(), row_top), vec2((usable_right - body.left()).max(40.0), row_h));
+            let mut is_hovered = false;
+            if fully_visible {
+                let resp = ui.interact(hit, ui.id().with(("diag_dev_row", ri)), Sense::click());
+                if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); hovered_id = Some(dev_id.clone()); is_hovered = true; }
+                if resp.clicked() { dstate.diag_selected_device = Some(dev_id.clone()); }
+            }
+            if dstate.diag_selected_device.as_deref() == Some(dev_id.as_str()) {
+                widgets::rounded(&clip, hit.shrink2(vec2(0.0, 1.0)), 6, ACCENT_SOFT, None);
+            } else if is_hovered {
+                widgets::rounded(&clip, hit.shrink2(vec2(0.0, 1.0)), 6, Color32::from_rgb(0xF5, 0xF8, 0xFF), None);
+            }
+            let cy = row_top + row_h / 2.0;
+            for (i, v) in values.iter().enumerate() {
+                let color = if i == 2 { if snap_online_text(v) { Color32::from_rgb(0x06, 0x76, 0x47) } else { Color32::from_rgb(0xB4, 0x23, 0x18) } } else { INK };
+                if i == 0 {
+                    let t = widgets::elide(ui, v, &rf, col_w(i) - 12.0);
+                    widgets::text(&clip, pos2(body.left() + xs[i] + 8.0, cy), Align2::LEFT_CENTER, &t, rf.clone(), color);
+                } else {
+                    let t = widgets::elide(ui, v, &rf, col_w(i) - 6.0);
+                    widgets::text(&clip, pos2(body.left() + xs[i] + col_w(i) / 2.0, cy), Align2::CENTER_CENTER, &t, rf.clone(), color);
+                }
+            }
+            let sep_y = row_top + row_h;
+            if sep_y <= body.bottom() + 0.5 {
+                clip.line_segment([pos2(body.left(), sep_y), pos2(usable_right, sep_y)], Stroke::new(1.0, Color32::from_rgb(0xEF, 0xF2, 0xF7)));
             }
         }
         row_top += row_h;
-        p.line_segment([pos2(body.left(), row_top), pos2(body.right(), row_top)], Stroke::new(1.0, Color32::from_rgb(0xEF, 0xF2, 0xF7)));
+    }
+    if max_scroll > 0.0 {
+        // thin scroll indicator on the right edge (QTableWidget's rounded scrollbar is a platform widget)
+        let track = Rect::from_min_max(pos2(body.right() - 6.0, rows_top + 4.0), pos2(body.right() - 2.0, body.bottom() - 4.0));
+        widgets::rounded(p, track, 2, Color32::from_rgba_unmultiplied(0x98, 0xA2, 0xB3, 40), None);
+        let inner_h = (viewport_h - 8.0).max(1.0);
+        let thumb_h = (inner_h * (viewport_h / content_h)).clamp(28.0, track.height());
+        let t = (scroll / max_scroll).clamp(0.0, 1.0);
+        let thumb = Rect::from_min_size(pos2(track.left(), track.top() + t * (track.height() - thumb_h)), vec2(track.width(), thumb_h));
+        widgets::rounded(p, thumb, 2, Color32::from_rgba_unmultiplied(0x98, 0xA2, 0xB3, 150), None);
     }
     // hover bookkeeping for the row tooltip: moving to another row restarts the delay, leaving all rows clears it
     if dstate.diag_tip_hover.as_deref() != hovered_id.as_deref() {

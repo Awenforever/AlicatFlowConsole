@@ -11438,3 +11438,125 @@ fn diagnostics_dialog_device_tooltip_snapshot() {
     img.save(&path).expect("save png");
     drop(harn);
 }
+
+
+#[test]
+fn diagnostics_device_table_scrolls_and_keyboard_autoscroll_like_qtablewidget() {
+    // Python's 设备 table is a QTableWidget (vertical scrolling + the current row is scrolled into view when keyboard
+    // navigation moves it). Rust paints the rows in a clipped viewport scrolled by the wheel over the body, clamps the
+    // offset to the content, shows a thin scroll indicator when overflowing, and scrolls a keyboard-selected row into view.
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    let state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    // MainView::new normalises the UiState (its snapshots come from the cfg devices), so the extra snapshots are added
+    // to the view's state afterwards to simulate a larger installation (24 devices).
+    let mut view = MainView::dialog_only(state, Dialog::Diagnostics);
+    view.state.freeze_poll = true; // the demo engine must not overwrite the synthetic 24-device snapshot list on tick()
+    let base: Vec<alicat_core::model::DeviceSnapshot> = view.state.snapshots.clone();
+    for i in 0..20usize {
+        let mut s = base[i % base.len()].clone();
+        s.device_id = format!("extra_{:02}", i + 1);
+        s.unit_id = format!("E{:02}", i + 1);
+        view.state.snapshots.push(s);
+    }
+    let all_snaps = view.state.snapshots.clone();
+    let ids: Vec<String> = view.state.snapshots.iter().map(|s| s.device_id.clone()).collect();
+    assert_eq!(ids.len(), 24);
+    view.dialog_state.diag_tab = 1;
+    view.dialog_state.diag_ports = Some(Vec::new());
+    view.dialog_state.diag_refreshed_at = "12:00:00".into();
+    view.dialog_state.diagnostics = Vec::new();
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1180.0, 720.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    let wheel = |h: &mut Harness<MainView>, dy: f32| {
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), modifiers: Default::default(), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown });
+        h.step(); h.step();
+    };
+    let key = |hh: &mut Harness<MainView>, k: egui::Key| {
+        hh.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); hh.step();
+        hh.event(egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); hh.step(); hh.step();
+    };
+    // dialog_only rect inside the Harness: 8 px inset, height 704 → body top 194, bottom 652; rows start at 226, row 30 px
+    // → viewport 426 px; 24 rows = 720 px → max scroll 294
+    let max_scroll = 720.0 - 426.0;
+    harn.event(egui::Event::PointerMoved(egui::pos2(20.0, 20.0))); harn.step(); harn.step();
+    assert_eq!(harn.state().dialog_state.diag_devices_scroll, 0.0);
+    harn.event(egui::Event::PointerMoved(egui::pos2(500.0, 400.0))); harn.step(); harn.step();
+    wheel(&mut harn, -120.0);
+    let s1 = harn.state().dialog_state.diag_devices_scroll;
+    assert!(s1 > 0.0 && s1 <= max_scroll + 0.01, "wheel down over the table scrolls: {s1}");
+    assert!(harn.state().dialog_state.diag_selected_device.is_none(), "scrolling does not change the selection");
+    wheel(&mut harn, -600.0); wheel(&mut harn, -600.0);
+    assert!((harn.state().dialog_state.diag_devices_scroll - max_scroll).abs() < 0.01, "clamped at the content height: {}", harn.state().dialog_state.diag_devices_scroll);
+    wheel(&mut harn, 2000.0);
+    assert_eq!(harn.state().dialog_state.diag_devices_scroll, 0.0, "back to the top");
+    harn.event(egui::Event::PointerMoved(egui::pos2(20.0, 20.0))); harn.step(); harn.step();
+    wheel(&mut harn, -240.0);
+    assert_eq!(harn.state().dialog_state.diag_devices_scroll, 0.0, "wheel outside the table body does nothing");
+    // a short table has no scroll range: stale offset clamps to 0
+    harn.state_mut().state.snapshots.truncate(4);
+    harn.state_mut().dialog_state.diag_devices_scroll = 100.0;
+    harn.step();
+    assert_eq!(harn.state().dialog_state.diag_devices_scroll, 0.0, "4 rows fit → offset clamped to 0");
+    harn.state_mut().state.snapshots = all_snaps;
+    harn.step(); harn.step();
+    // keyboard navigation scrolls the newly selected row into view
+    key(&mut harn, egui::Key::End);
+    assert_eq!(harn.state().dialog_state.diag_selected_device, Some(ids[23].clone()), "End selects the last device");
+    assert!((harn.state().dialog_state.diag_devices_scroll - max_scroll).abs() < 0.01, "End scrolls the last row into view: {}", harn.state().dialog_state.diag_devices_scroll);
+    key(&mut harn, egui::Key::Home);
+    assert_eq!(harn.state().dialog_state.diag_selected_device, Some(ids[0].clone()), "Home selects the first device");
+    assert_eq!(harn.state().dialog_state.diag_devices_scroll, 0.0, "Home scrolls back to the top");
+    for _ in 0..16 { key(&mut harn, egui::Key::ArrowDown); }
+    assert_eq!(harn.state().dialog_state.diag_selected_device, Some(ids[16].clone()));
+    // row 16 spans 480..510 px; the 426 px viewport must scroll to 510 − 426 = 84 to show it completely
+    assert!((harn.state().dialog_state.diag_devices_scroll - 84.0).abs() < 0.01, "Down scrolls just enough to reveal the new row: {}", harn.state().dialog_state.diag_devices_scroll);
+    key(&mut harn, egui::Key::ArrowUp); key(&mut harn, egui::Key::ArrowUp);
+    assert_eq!(harn.state().dialog_state.diag_selected_device, Some(ids[14].clone()));
+    assert!((harn.state().dialog_state.diag_devices_scroll - 84.0).abs() < 0.01, "rows still visible keep the offset unchanged");
+    // wheel scrolling keeps the selection; Up with no selection picks the last row and scrolls to it
+    harn.event(egui::Event::PointerMoved(egui::pos2(500.0, 400.0))); harn.step(); harn.step();
+    wheel(&mut harn, -60.0);
+    assert!(harn.state().dialog_state.diag_devices_scroll > 84.0, "wheel still scrolls after keyboard navigation");
+    assert_eq!(harn.state().dialog_state.diag_selected_device, Some(ids[14].clone()), "wheel does not change the selection");
+    harn.event(egui::Event::PointerMoved(egui::pos2(20.0, 20.0))); harn.step();
+    harn.state_mut().dialog_state.diag_selected_device = None;
+    harn.state_mut().dialog_state.diag_devices_scroll = 0.0;
+    harn.step();
+    key(&mut harn, egui::Key::ArrowUp);
+    assert_eq!(harn.state().dialog_state.diag_selected_device, Some(ids[23].clone()), "Up with no current row selects the last row");
+    assert!((harn.state().dialog_state.diag_devices_scroll - max_scroll).abs() < 0.01, "…and scrolls it into view");
+    drop(harn);
+}
+
+#[test]
+fn diagnostics_dialog_devices_scrolled_snapshot() {
+    // Reference rendering of the 设备 page with more rows than fit: fixed header, clipped scrolling rows, thin scroll
+    // indicator on the right, the keyboard-selected row highlighted.
+    use crate::ui::Dialog;
+    let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    st.set_session_base(std::env::temp_dir().join(format!("alicat-devices-snap-{}", std::process::id())));
+    let findings = alicat_core::diagnostics::analyze(&st.cfg, &st.snapshots, Some(&[]), true, false);
+    let mut view = MainView::dialog_only(st, Dialog::Diagnostics);
+    view.state.freeze_poll = true; // keep the synthetic 24-device snapshot list (tick() would re-poll the 4-device demo engine)
+    let base: Vec<alicat_core::model::DeviceSnapshot> = view.state.snapshots.clone();
+    for i in 0..20usize {
+        let mut s = base[i % base.len()].clone();
+        s.device_id = format!("extra_{:02}", i + 1);
+        s.unit_id = format!("E{:02}", i + 1);
+        s.setpoint = Some(5.0 * (i as f64 + 1.0));
+        s.mass_flow = Some(2.5 * (i as f64 + 1.0));
+        view.state.snapshots.push(s);
+    }
+    view.dialog_state.diag_tab = 1;
+    view.dialog_state.diag_ports = Some(vec![
+        alicat_core::diagnostics::SystemPortInfo { device: "COM7".into(), description: "USB-SERIAL CH340".into(), vid: "1A86".into(), pid: "7523".into(), serial_number: "".into() },
+        alicat_core::diagnostics::SystemPortInfo { device: "COM11".into(), description: "USB Serial Port".into(), vid: "0403".into(), pid: "6001".into(), serial_number: "A50185Q0".into() },
+    ]);
+    view.dialog_state.diag_refreshed_at = "12:00:00".into();
+    view.dialog_state.diagnostics = findings;
+    view.dialog_state.diag_selected_device = Some("extra_07".to_string());
+    view.dialog_state.diag_devices_scroll = 90.0;
+    let p = render_sized(view, "ui_dialog_diagnostics_devices_scrolled.png", (1180.0, 720.0));
+    assert!(std::fs::metadata(&p).unwrap().len() > 12_000);
+}
