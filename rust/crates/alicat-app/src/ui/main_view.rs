@@ -2431,7 +2431,12 @@ impl MainView {
         }
         // main_window._check_memory exit step: `self.close()` after writing diagnostics and logging the ERROR line;
         // or the user confirmed exit in the ExitConfirm dialog.
-        if self.state.exit_requested || self.exit_confirmed { ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close); }
+        if self.state.exit_requested || self.exit_confirmed {
+            // main_window.closeEvent 6267–6272 / 6310–6315: periodic timers stop and experiment_stats.close() runs
+            // before the window goes away (idempotent once closed).
+            self.state.close_stats_on_exit();
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         let ctx = ui.ctx().clone();
         self.ensure_boot(&ctx);
         self.state.tick();
@@ -3162,6 +3167,8 @@ impl MainView {
         self.state.status_detail.clear(); // main_window._status_detail = the apply detail (starts with 上次下发)
         if ok {
             self.state.record_apply(cond);
+            // main_window._record_experiment_apply 5754: self._experiment_idle_timer.stop()
+            self.state.stop_stats_idle();
             // a fresh successful apply clears stale supply warnings (main_window.on_apply_finished)
             self.state.clear_supply_warnings();
             // ...and restarts the "当前工况 {时长}" hold timer (main_window._condition_applied_at)
@@ -3213,6 +3220,8 @@ impl MainView {
         if !ok { self.state.push_log("ERROR", result.message.clone()); }
         if ok {
             self.state.record_shut();
+            // main_window.on_shut_finished 3684: self._experiment_idle_timer.start() (single shot 60 s idle settle)
+            self.state.arm_stats_idle(std::time::Instant::now());
             // a successful shut-all opens every valve: stale supply verdicts no longer apply
             self.state.clear_supply_warnings();
             // ...and ends the hold timer (main_window.on_shut_finished: _condition_applied_at = None)

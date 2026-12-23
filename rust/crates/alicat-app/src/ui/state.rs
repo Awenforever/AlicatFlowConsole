@@ -421,6 +421,10 @@ pub struct UiState {
     pub read_only: bool,
     pub engine: Option<EngineHandle>,
     pub stats: Option<ExperimentStats>,
+    /// main_window._experiment_idle_timer (660–663): single-shot 60 s timer armed by a successful shut-all
+    /// (3684), stopped by a successful apply (5754) or a workbook load (3137). When it fires
+    /// _settle_experiment_idle (5745–5747) closes the active experiment at its last real activity.
+    pub stats_idle_due: Option<Instant>,
     pub stats_path: PathBuf,
     pub profile_path: PathBuf,
     pub config_path_override: Option<PathBuf>,
@@ -598,7 +602,7 @@ impl UiState {
             log_search_open: false,
             log_recent: std::collections::HashMap::new(),
             log_clock: None,
-            stats: None,
+            stats: None, stats_idle_due: None,
             cfg, config_label, demo, read_only, identity_known, pre_demo_cfg, engine: None,
             pending_logs: Arc::new(Mutex::new(Vec::new())),
             raw_queue: Arc::new(Mutex::new(Vec::new())),
@@ -861,6 +865,9 @@ impl UiState {
         // changed and no condition has been applied yet (the clock is tied to the workbook, not to source mappings).
         let timing_reset = stats_changed && stats.applied_count() == 0;
         self.stats = Some(stats);
+        // main_window._apply_workbook 3137: self._experiment_idle_timer.stop() — loading a workbook cancels any
+        // pending idle settle (the freshly opened clock must not be settled by the old shut's timer).
+        self.stats_idle_due = None;
         let loaded_path = if data.path.is_empty() { path.to_string() } else { data.path.clone() };
         self.workbook_path = loaded_path.clone();
         // Python's _apply_workbook sets cfg.excel.path / header_signature on every load; the
@@ -1553,6 +1560,8 @@ impl UiState {
     /// Advance time: drain logs, poll the demo engine every 200 ms.
     pub fn tick(&mut self) {
         self.refresh_memory_peak();
+        // main_window._experiment_idle_timer (single shot 60 s): fire the settle once its deadline passed
+        self.tick_stats_idle(Instant::now());
         // main_window._memory_timer (5 s): sample the process and step down the memory ladder when needed
         if self.last_memory_check.map(|t| t.elapsed() >= Duration::from_secs(5)).unwrap_or(true) {
             self.last_memory_check = Some(Instant::now());
@@ -1835,6 +1844,37 @@ impl UiState {
     /// Record a successful shut-all (timing goes idle).
     pub fn record_shut(&mut self) {
         if let Some(stats) = self.stats.as_mut() { stats.record_shut(None); }
+    }
+
+    /// main_window._experiment_idle_timer interval (660–663): single shot, 60 000 ms.
+    pub const EXPERIMENT_IDLE_MS: u64 = 60_000;
+
+    /// main_window.on_shut_finished 3684: self._experiment_idle_timer.start() — a successful shut-all arms the
+    /// single-shot 60 s idle settle.
+    pub fn arm_stats_idle(&mut self, now: Instant) {
+        self.stats_idle_due = Some(now + Duration::from_millis(Self::EXPERIMENT_IDLE_MS));
+    }
+
+    /// main_window._record_experiment_apply 5754: self._experiment_idle_timer.stop() — a successful apply cancels
+    /// the pending idle settle (also done by a workbook load, _apply_workbook 3137).
+    pub fn stop_stats_idle(&mut self) { self.stats_idle_due = None; }
+
+    /// The single-shot timer firing: main_window._settle_experiment_idle (5745–5747) —
+    /// if experiment_stats.settle_idle() changed the stats, refresh the labels (the status strip re-reads
+    /// stats_summary() every frame in Rust). Ends the active session at its last real activity.
+    pub fn tick_stats_idle(&mut self, now: Instant) {
+        let Some(due) = self.stats_idle_due else { return; };
+        if now < due { return; }
+        self.stats_idle_due = None;
+        if let Some(stats) = self.stats.as_mut() { let _ = stats.settle_idle(None); }
+    }
+
+    /// main_window.closeEvent (6267–6272 / 6310–6315): the periodic timers are stopped and experiment_stats.close()
+    /// settles an active session (at the last active time when a shut-all already went idle, else now). Idempotent:
+    /// close() returns early once the session is inactive.
+    pub fn close_stats_on_exit(&mut self) {
+        self.stats_idle_due = None;
+        if let Some(stats) = self.stats.as_mut() { stats.close(); }
     }
 
     pub fn stats_summary(&self) -> String {

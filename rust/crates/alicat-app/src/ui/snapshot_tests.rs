@@ -6746,6 +6746,111 @@ fn infer_missing_roles_migrates_unknown_roles_from_gas_at_startup_like_python() 
 }
 
 #[test]
+fn experiment_idle_timer_arms_on_shut_settles_after_60s_and_stops_on_apply_or_workbook_load_like_python() {
+    // main_window._experiment_idle_timer (660–663): single shot, 60 000 ms, timeout → _settle_experiment_idle
+    // (5745–5747: experiment_stats.settle_idle() ends the active session at its last real activity).
+    // on_shut_finished success (3683–3684): experiment_stats.record_shut(); idle_timer.start().
+    // _record_experiment_apply (5749–5755): record_apply + idle_timer.stop().
+    // _apply_workbook (3137): idle_timer.stop(). closeEvent (6269 / 6312): experiment_stats.close().
+    let dir = std::env::temp_dir().join(format!("alicat-idle-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("experiment_stats.json");
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.poll_now();
+    state.freeze_poll = true;
+    state.stats_path = path.clone();
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    let mut view = MainView::new(state);
+    assert!(!view.state.stats.as_ref().unwrap().active);
+    assert_eq!(view.state.stats.as_ref().unwrap().applied_count(), 0);
+    assert!(view.state.stats_idle_due.is_none());
+    // ---- a successful apply records the condition, starts the clock and leaves no idle timer armed
+    view.state.selected_condition = Some(0);
+    view.apply_selected_for_test();
+    {
+        let st = view.state.stats.as_ref().unwrap();
+        assert!(st.active, "successful apply starts the active experiment clock");
+        assert!(!st.idle_pending);
+        assert_eq!(st.applied_count(), 1);
+        assert!(st.started_at.is_some() && st.last_active_at.is_some());
+    }
+    assert!(view.state.stats_idle_due.is_none(), "an apply does not arm the idle timer");
+    // ---- successful shut-all: record_shut + idle timer armed for now + 60 s
+    let before = std::time::Instant::now();
+    view.shut_all_for_test();
+    let due = view.state.stats_idle_due.expect("a successful shut-all arms the 60 s idle timer");
+    assert!(due >= before + std::time::Duration::from_millis(60_000), "deadline is 60 s ahead");
+    assert!(due <= std::time::Instant::now() + std::time::Duration::from_millis(60_000));
+    let stopped_at = {
+        let st = view.state.stats.as_ref().unwrap();
+        assert!(st.active && st.idle_pending, "shut-all marks the clock idle-pending");
+        st.last_active_at
+    };
+    // before the deadline: nothing settles
+    view.state.tick_stats_idle(due - std::time::Duration::from_millis(1));
+    {
+        let st = view.state.stats.as_ref().unwrap();
+        assert!(st.active && st.idle_pending, "1 ms before the deadline the clock is still pending");
+        assert_eq!(st.last_active_at, stopped_at);
+    }
+    assert!(view.state.stats_idle_due.is_some());
+    // at the deadline: settle at the last real activity, timer consumed, persisted
+    view.state.tick_stats_idle(due);
+    assert!(view.state.stats_idle_due.is_none(), "single shot: fired once and cleared");
+    let settled_total = {
+        let st = view.state.stats.as_ref().unwrap();
+        assert!(!st.active && !st.idle_pending && st.started_at.is_none(), "settle_idle ends the session");
+        assert!(st.accumulated_s >= 0.0);
+        assert_eq!(st.applied_count(), 1);
+        st.accumulated_s
+    };
+    let disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(disk["active"], serde_json::json!(false));
+    assert_eq!(disk["idle_pending"], serde_json::json!(false));
+    assert!(disk["started_at"].is_null());
+    // a later tick keeps the settled total frozen
+    view.state.tick_stats_idle(due + std::time::Duration::from_secs(600));
+    assert_eq!(view.state.stats.as_ref().unwrap().accumulated_s, settled_total);
+    // ---- apply before the deadline cancels the pending settle (_record_experiment_apply stops the timer)
+    view.apply_selected_for_test();
+    view.shut_all_for_test();
+    let old_due = view.state.stats_idle_due.expect("armed again after the second shut-all");
+    view.apply_selected_for_test(); // before old_due
+    assert!(view.state.stats_idle_due.is_none(), "a successful apply stops the idle timer");
+    view.state.tick_stats_idle(old_due);
+    {
+        let st = view.state.stats.as_ref().unwrap();
+        assert!(st.active && !st.idle_pending, "the old timer must not settle the new active session");
+        assert!(st.started_at.is_some());
+    }
+    // ---- a workbook load stops the idle timer too (_apply_workbook 3137)
+    view.shut_all_for_test();
+    assert!(view.state.stats_idle_due.is_some(), "armed after the third shut-all");
+    assert!(view.state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    assert!(view.state.stats_idle_due.is_none(), "loading a workbook stops the idle timer");
+    // ---- exit: experiment_stats.close() settles an active session (idle_pending → last active; else now)
+    view.apply_selected_for_test();
+    assert!(view.state.stats.as_ref().unwrap().active);
+    let acc_before = view.state.stats.as_ref().unwrap().accumulated_s;
+    view.state.close_stats_on_exit();
+    {
+        let st = view.state.stats.as_ref().unwrap();
+        assert!(!st.active && !st.idle_pending && st.started_at.is_none(), "close_stats_on_exit closes the active session");
+        assert!(st.accumulated_s >= acc_before);
+    }
+    view.state.close_stats_on_exit(); // idempotent
+    let disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(disk["active"], serde_json::json!(false));
+    assert_eq!(disk["idle_pending"], serde_json::json!(false));
+    // ---- a failed shut-all (read-only guard) does not arm the timer (on_shut_finished success branch only)
+    view.state.set_read_only(true);
+    view.shut_all_for_test();
+    assert!(view.state.stats_idle_due.is_none(), "a refused read-only shut-all does not arm the timer");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;

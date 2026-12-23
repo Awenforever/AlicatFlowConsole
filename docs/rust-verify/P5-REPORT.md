@@ -5423,3 +5423,59 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. 测试全部用临时目录/临时配置文件；测试里 `from_config_file` 用 demo=true 调，以免触碰默认配置位置；真实默认配置位置未被测试写入；未做真桌面启动复验；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
 6. 迁移只运行一次（启动时）；运行中改设备气体（设备对话框等）不会再次自动改角色（Python 亦只在 `__init__` 调用 `_infer_missing_roles`；扫描/添加设备路径的 `infer_role` 是另一处，Rust 既有 `scan_apply` 已覆盖）。
 
+
+---
+
+## P5c（第一百三十九段）：实验计时·60 s 空闲收尾定时器与退出结算（对齐 Python `_experiment_idle_timer` / `_settle_experiment_idle` / `_record_experiment_apply` / closeEvent `experiment_stats.close()`）
+
+> 续第 138 段。R155 仍按用户指示等通知再做 ustc-mw 部署/真机。离线对照发现：Rust 的 ExperimentStats 核心（record_apply / record_shut / settle_idle / close）早已移植并有测试，app 也调用了 open（load_workbook）、record_apply（apply 成功）、record_shut（shut-all 成功），但**从未布置/取消 60 s 的空闲收尾定时器，也从未在退出时调用 close()**——一次「全部归零」成功后计时记录保持 `active=true, idle_pending=true, started_at 非空` 无限挂起（experiment_stats.json 一直不落定），退出时也不在最后活动时刻结算。
+
+### 基准（Python，3138d28，未改）
+- 660–663 `_init_timers`：`_experiment_idle_timer = QTimer(self)`；`setSingleShot(True)`；`setInterval(60_000)`；`timeout → _settle_experiment_idle`。
+- 3683–3684 `on_shut_finished` 成功分支：`self.experiment_stats.record_shut()`；`self._experiment_idle_timer.start()`（失败分支不布置）。
+- 5745–5747 `_settle_experiment_idle`：`if self.experiment_stats.settle_idle(): self._update_experiment_stats()`（settle_idle 在最后真实活动时刻结束会话：accumulated += last_active − started；active=false、idle_pending=false、started_at=None）。
+- 5749–5755 `_record_experiment_apply`（apply 成功回调 3656 调用）：无工况返回；行 `self.experiment_stats.record_apply(cond.condition_id)`、`self._experiment_idle_timer.stop()`、刷新统计标签。
+- 3136–3139 `_apply_workbook`：`changed = self.experiment_stats.open(...)` 之后 `self._experiment_idle_timer.stop()`（重新载入工作簿取消挂起的空闲收尾）。
+- 6267–6272 与 6310–6315 `closeEvent`（程序化关闭 / 确认退出被接受，含归零后退出走 close()）：停止周期定时器、`self.experiment_stats.close()`（active 且未 idle_pending 时把 last_active_at 设为现在，随后 settle_idle；idle_pending 时在 last_active_at 结算；已 inactive 则无操作）。
+- Rust 核心 `alicat-core/src/experiment_stats.rs` 已有同名语义的 `record_apply / record_shut / settle_idle / close`（既有单测），本段不改核心。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/state.rs`：
+  - `UiState` 新字段 `pub stats_idle_due: Option<Instant>`（构造器 None）；注释写明它对应 `_experiment_idle_timer`（60 s 单发；shut 成功后布置、apply 成功或载入工作簿取消、到期 settle）。
+  - 新常量 `UiState::EXPERIMENT_IDLE_MS = 60_000`。
+  - 新 `pub fn arm_stats_idle(&mut self, now: Instant)`：`stats_idle_due = Some(now + 60 000 ms)`（对齐 3684 `idle_timer.start()`）。
+  - 新 `pub fn stop_stats_idle(&mut self)`：`stats_idle_due = None`（对齐 5754 / 3137 的 `stop()`）。
+  - 新 `pub fn tick_stats_idle(&mut self, now: Instant)`：未布置或未到期返回；到期消费单发（置 None）并 `stats.settle_idle(None)`（对齐 5745–5747；标签由每帧 `stats_summary()` 重算，无需显式刷新）。
+  - 新 `pub fn close_stats_on_exit(&mut self)`：`stats_idle_due = None`；`stats.close()`（幂等：inactive 时 close 提前返回）。
+  - `tick()` 开头（`refresh_memory_peak` 之后）每帧调 `tick_stats_idle(Instant::now())`（廉价检查，到期才结算）。
+  - `load_workbook`（工作簿应用处）：`self.stats = Some(stats)` 后清 `stats_idle_due`（对齐 3137；新打开/重开的时钟不会被上一次归零留下的定时器收尾）。
+- `rust/crates/alicat-app/src/ui/main_view.rs`：
+  - `finish_apply` 成功分支：`self.state.record_apply(cond)` 后 `self.state.stop_stats_idle()`（对齐 `_record_experiment_apply` 5754）。
+  - `finish_shut` 成功分支：`self.state.record_shut()` 后 `self.state.arm_stats_idle(Instant::now())`（对齐 3683–3684；失败分支不布置）。
+  - `paint` 退出分支：`if self.state.exit_requested || self.exit_confirmed` 内先 `self.state.close_stats_on_exit()` 再发 `ViewportCommand::Close`（对齐 closeEvent 6269 / 6312 的 `experiment_stats.close()`；幂等，ExitConfirm 确认、归零并退出成功、内存看门狗退出都走这里）。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 `experiment_idle_timer_arms_on_shut_settles_after_60s_and_stops_on_apply_or_workbook_load_like_python`。
+
+### 验证
+新测 `experiment_idle_timer_arms_on_shut_settles_after_60s_and_stops_on_apply_or_workbook_load_like_python`（demo 模拟器已连接；`poll_now`、`freeze_poll`、临时 `stats_path`；`load_workbook(实验工况表.xlsx)` 318 条；`MainView::new`；用显式 Instant 驱动 `tick_stats_idle`，不真等 60 s）：
+1. 初值：stats inactive、applied_count 0、stats_idle_due None。
+2. apply 成功（selected 0 → `apply_selected_for_test`）：active=true、idle_pending=false、applied_count=1、started_at/last_active_at 为 Some、stats_idle_due 仍 None。
+3. shut-all 成功（`shut_all_for_test`）：stats_idle_due = Some(due)，due ∈ [调用前 now+60 s, 调用后 now+60 s]；active=true、idle_pending=true、last_active_at 为 Some。
+4. `tick_stats_idle(due − 1 ms)`：仍 active && idle_pending、last_active_at 不变、due 仍在（未到期不结算）。
+5. `tick_stats_idle(due)`：stats_idle_due None（单发消费）；active=false、idle_pending=false、started_at None、accumulated_s ≥ 0、applied_count 1；磁盘 experiment_stats.json：active=false、idle_pending=false、started_at=null（settle 已保存）。
+6. 之后再 `tick_stats_idle(due + 600 s)`：accumulated_s 不变（已结算冻结）。
+7. 第二次 apply → shut-all → 得 old_due → 在 old_due 之前再 apply 成功：stats_idle_due 变 None（apply 停表）；再 `tick_stats_idle(old_due)`：新会话仍 active=true、idle_pending=false、started_at Some（旧定时器不会把新会话提前结算）。
+8. 第三次 shut-all → due Some；`load_workbook` 同一路径成功 → stats_idle_due None（载入工作簿停表）。
+9. apply 使 active=true；记 accumulated；`close_stats_on_exit()` → active=false、idle_pending=false、started_at None、accumulated ≥ 之前；再次调用幂等；磁盘 active=false、idle_pending=false。
+10. 只读下 `shut_all_for_test`（被只读守卫拒绝，不算成功）→ stats_idle_due 仍 None（只在成功分支布置）。
+- 定向：新测 1 passed（1.97 s；编译+运行 125.4 s）。
+- 全量 `cargo test --workspace --offline -- --test-threads=1` → **rc=0，378 passed，0 failed，BAD=0**（app bin 173 = 172+1，599.70 s；core lib 103，4.77 s；daemon_tests 14，13.48 s；config 9，0.20 s；其余同前；整个 cargo 命令 690.6 s（主机负载较高）；无 d3d10warp.dll 崩溃）；新测与既有 `infer_missing_roles_migrates_unknown_roles_from_gas_at_startup_like_python` 均 ok。
+
+### 已知差异与局限（P5c 第一百三十九段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–139 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. Python 用 QTimer 单发 60 s；Rust 以 `stats_idle_due: Option<Instant>` 存截止时刻、在 `UiState::tick()`（每帧）检查——到期结算最多延后到下一帧 tick；若窗口完全不 tick（不绘制）则相应延后；测试用 `tick_stats_idle(now)` 显式驱动，不依赖真实等待。
+3. Python `_settle_experiment_idle` 仅在 settle_idle 返回 True 时刷新标签；Rust 状态条每帧重算 `stats_summary()`，视觉等价。
+4. `close_stats_on_exit` 只在 paint 的退出分支（`exit_requested || exit_confirmed`）调用：对应 ExitConfirm「确认退出」、ExitConfirm「自动归零并退出」成功后的关闭、内存看门狗 exit_requested；进程被强杀/崩溃时不结算（Python closeEvent 同样不在强杀时运行）；没有把 `experiment_stats.close()` 挂到 `Drop for UiState`（避免测试/工具释放 state 时写统计文件）。
+5. `_record_experiment_apply` 在 Python 里用 `self.conditions[self.current_index].condition_id` 记录；Rust 仍沿用既有 `record_apply(cond)`（传入刚成功应用的工况；经 apply/上一/下一/自动步进/双击应用时两者一致），本段未改此口径。
+6. 退出时其它收尾（会话 logger.close 在 UiState Drop 既有；周期定时器停止等）沿用既有实现；本段只补实验计时相关（arm/stop/settle/close）。
+7. 核心 ExperimentStats 的 JSON 持久化与结算规则未改；测试用 demo 模拟器 + 临时 `stats_path`/临时目录（不触碰真实统计文件）；未做真桌面/真机复验；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
+
