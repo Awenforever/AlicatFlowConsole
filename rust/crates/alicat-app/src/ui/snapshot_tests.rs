@@ -6471,6 +6471,135 @@ fn keyboard_shortcuts_w_s_up_down_enter_f12_follow_python() {
 }
 
 #[test]
+fn device_alarm_mirror_logs_once_per_change_holds_clear_4s_and_skips_supply_duplicates_like_python() {
+    // main_window._log_device_alarms (5887–5955) + _alarm_kind (5958–5964), called from _update_cards (5884):
+    //   · alarm identity = text with [-+]?\d+(?:[.,]\d+)? → "#" (live numbers change, the event does not)
+    //   · the set (kind → (text, tone)) is compared with the last seen set; only changed kinds (new, or tone changed)
+    //     are logged, level ERROR when the card tone is "error" else WARN, as "{label}（{gas}） {text}", sorted(kind)
+    //   · 疑似供气异常… lines are always dropped (the supply monitor already logs the cause); 流量偏差… lines are dropped
+    //     while a supply warning is present; a flap inside the hold window is silent
+    //   · an emptied set is announced as INFO "{label}（{gas}） 告警解除" only after staying empty ≥ 4.0 s;
+    //     gas falls back to "—" when empty.
+    use alicat_core::view_state::CardState;
+    let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    let dev = st.cfg.devices.iter().find(|d| d.id == "ch4_main").unwrap().clone();
+    let dev2 = st.cfg.devices.iter().find(|d| d.id == "c2h4_500").unwrap().clone();
+    let label = format!("{}（{}）", dev.label, dev.gas);
+    let label2 = format!("{}（{}）", dev2.label, dev2.gas);
+    let card = |tone: &'static str, alarms: &[&str]| CardState {
+        online: true, connection: "online", deviation_pct: None, flow_state: "alarm", status_text: String::new(), status_tone: tone,
+        alarms: alarms.iter().map(|s| s.to_string()).collect(), gas_note: String::new(), physics_hint: String::new(), physics_warning: false,
+    };
+    let base = std::time::Instant::now();
+    let mut seq = 0u64;
+    let mut set_clock = |st: &mut UiState| { seq += 1; st.log_clock = Some(base + std::time::Duration::from_secs(seq * 4)); };
+    let lines = |st: &UiState| -> Vec<(String, String)> { st.logs.iter().filter(|l| l.text.starts_with(&label) || l.text.starts_with(&label2)).map(|l| (l.level.clone(), l.text.clone())).collect() };
+    // ---- 1) first alarm set: two kinds, card tone error → ERROR lines in sorted(kind) order (流量偏差 < 设备故障)
+    set_clock(&mut st);
+    st.log_device_alarms(&dev, &card("error", &["设备故障：ADC 饱和", "流量偏差 36.8%（超出 ±2%）"]), false, 10.0);
+    let ls = lines(&st);
+    assert_eq!(ls, vec![
+        ("ERROR".to_string(), format!("{label} 流量偏差 36.8%（超出 ±2%）")),
+        ("ERROR".to_string(), format!("{label} 设备故障：ADC 饱和")),
+    ], "first alarm set logs every kind, sorted by identity, level follows the card tone");
+    // ---- 2) the same set again: silent
+    set_clock(&mut st);
+    st.log_device_alarms(&dev, &card("error", &["设备故障：ADC 饱和", "流量偏差 36.8%（超出 ±2%）"]), false, 10.2);
+    assert_eq!(lines(&st).len(), 2, "an unchanged alarm set is silent");
+    // ---- 3) live numbers change inside the same identities: silent (digits/sign/decimal comma → "#")
+    set_clock(&mut st);
+    st.log_device_alarms(&dev, &card("error", &["设备故障：ADC 饱和", "流量偏差 41.5%（超出 ±2%）"]), false, 10.4);
+    assert_eq!(lines(&st).len(), 2, "a changing percentage/tolerance is the same kind → no new line");
+    // ---- 4) one kind drops out of the set: nothing is logged (and it is forgotten from the announced set)
+    set_clock(&mut st);
+    st.log_device_alarms(&dev, &card("error", &["设备故障：ADC 饱和"]), false, 10.6);
+    assert_eq!(lines(&st).len(), 2, "only changed kinds are logged; a partial clear is silent");
+    // ---- 5) that kind comes back with new numbers: re-announced with its current raw text
+    set_clock(&mut st);
+    st.log_device_alarms(&dev, &card("error", &["设备故障：ADC 饱和", "流量偏差 44.2%（超出 ±2%）"]), false, 10.8);
+    let ls = lines(&st);
+    assert_eq!(ls.len(), 3);
+    assert_eq!(ls[2], ("ERROR".to_string(), format!("{label} 流量偏差 44.2%（超出 ±2%）")), "a kind returning to the set is a new event");
+    // ---- 6) a new kind with a warn card tone → WARN
+    set_clock(&mut st);
+    st.log_device_alarms(&dev, &card("warn", &["流量偏差 44.2%（超出 ±2%）", "工作点 3%FS 偏低"]), false, 11.0);
+    let ls = lines(&st);
+    assert_eq!(ls.len(), 5, "tone change of 流量偏差 + the new kind 工作点 both log: {:?}", ls);
+    assert_eq!(ls[3], ("WARN".to_string(), format!("{label} 工作点 3%FS 偏低")), "sorted(kind): 工 (U+5DE5) sorts before 流 (U+6D41)");
+    assert_eq!(ls[4], ("WARN".to_string(), format!("{label} 流量偏差 44.2%（超出 ±2%）")));
+    // ---- 7) the whole set empties: held 4 s before 告警解除, then logged exactly once
+    set_clock(&mut st);
+    st.log_device_alarms(&dev, &card("ok", &[]), false, 20.0);
+    assert_eq!(lines(&st).len(), 5, "cleared set: no immediate line");
+    st.log_device_alarms(&dev, &card("ok", &[]), false, 23.9);
+    assert_eq!(lines(&st).len(), 5, "still inside the 4 s hold");
+    set_clock(&mut st);
+    st.log_device_alarms(&dev, &card("ok", &[]), false, 24.0);
+    let ls = lines(&st);
+    assert_eq!(ls.len(), 6, "告警解除 after staying empty 4.0 s: {:?}", ls);
+    assert_eq!(ls[5], ("INFO".to_string(), format!("{label} 告警解除")));
+    st.log_device_alarms(&dev, &card("ok", &[]), false, 30.0);
+    assert_eq!(lines(&st).len(), 6, "the clear is logged once");
+    // ---- 8) flap: alarm reappears inside the hold window → silent, the pending clear is dropped
+    set_clock(&mut st);
+    st.log_device_alarms(&dev, &card("error", &["通讯异常：串口超时 1"]), false, 40.0);
+    let ls = lines(&st);
+    assert_eq!(ls.len(), 7);
+    assert_eq!(ls[6], ("ERROR".to_string(), format!("{label} 通讯异常：串口超时 1")));
+    st.log_device_alarms(&dev, &card("ok", &[]), false, 40.2);
+    st.log_device_alarms(&dev, &card("error", &["通讯异常：串口超时 2"]), false, 41.0);
+    assert_eq!(lines(&st).len(), 7, "a flap back to the same kind inside the hold window is the same event → silent");
+    st.log_device_alarms(&dev, &card("ok", &[]), false, 42.0);
+    st.log_device_alarms(&dev, &card("ok", &[]), false, 45.9);
+    assert_eq!(lines(&st).len(), 7, "the hold restarts from the new clear (42.0)");
+    set_clock(&mut st);
+    st.log_device_alarms(&dev, &card("ok", &[]), false, 46.0);
+    let ls = lines(&st);
+    assert_eq!(ls.len(), 8);
+    assert_eq!(ls[7], ("INFO".to_string(), format!("{label} 告警解除")));
+    // ---- 9) supply duplicates are filtered: 疑似供气异常 always, 流量偏差 while a supply warning is present
+    set_clock(&mut st);
+    let supply_alarms = ["疑似供气异常：实际仅 68% 设定值（20.4/30 SCCM）", "流量偏差 36.8%（超出 ±2%）"];
+    st.log_device_alarms(&dev2, &card("warn", &supply_alarms), true, 50.0);
+    assert!(lines(&st).iter().all(|(_, t)| !t.starts_with(&label2)), "with a supply warning both supply-derived lines are dropped");
+    set_clock(&mut st);
+    st.log_device_alarms(&dev2, &card("warn", &supply_alarms), false, 50.2);
+    let ls: Vec<(String, String)> = lines(&st).into_iter().filter(|(_, t)| t.starts_with(&label2)).collect();
+    assert_eq!(ls, vec![("WARN".to_string(), format!("{label2} 流量偏差 36.8%（超出 ±2%）"))], "without a supply warning 流量偏差 is mirrored, 疑似供气异常 is never mirrored");
+    // ---- 10) gas fallback "—" when the device has no gas
+    let mut anon = dev.clone();
+    anon.label = "测试设备".into();
+    anon.gas = String::new();
+    set_clock(&mut st);
+    st.log_device_alarms(&anon, &card("warn", &["通讯异常：串口超时"]), false, 60.0);
+    assert!(st.logs.iter().any(|l| l.level == "WARN" && l.text == "测试设备（—） 通讯异常：串口超时"), "empty gas → （—）");
+    // ---- 11) wired through update_card_tracking (the poll path): a snapshot error shows up on the card state,
+    //         is mirrored once, and its clear is announced after 4 s of empty snapshots
+    let mut live = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    live.poll_now();
+    assert!(live.connected, "demo engine connected");
+    let label_live = { let d = live.cfg.devices.iter().find(|d| d.id == "ch4_main").unwrap(); format!("{}（{}）", d.label, d.gas) };
+    let idx = live.snapshots.iter().position(|s| s.device_id == "ch4_main").unwrap();
+    live.snapshots[idx].online = true;
+    live.snapshots[idx].error = "E1 串口超时".into();
+    live.update_card_tracking(1000.0);
+    let tail = |st: &UiState| st.logs.iter().filter(|l| l.text.starts_with(&label_live)).map(|l| (l.level.clone(), l.text.clone())).collect::<Vec<_>>();
+    assert_eq!(tail(&live), vec![("ERROR".to_string(), format!("{label_live} 通讯异常：E1 串口超时"))], "update_card_tracking mirrors the card's alarms: {:?}", tail(&live));
+    live.update_card_tracking(1000.2);
+    assert_eq!(tail(&live).len(), 1, "same snapshot again: no duplicate line");
+    live.snapshots[idx].error = String::new();
+    live.update_card_tracking(1002.0);
+    assert_eq!(tail(&live).len(), 1, "cleared: held, not announced yet");
+    live.update_card_tracking(1005.9);
+    assert_eq!(tail(&live).len(), 1, "still inside the 4 s hold");
+    live.update_card_tracking(1006.0);
+    let ls = tail(&live);
+    assert_eq!(ls.len(), 2, "告警解除 after 4 s: {:?}", ls);
+    assert_eq!(ls[1], ("INFO".to_string(), format!("{label_live} 告警解除")));
+    drop(st);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;

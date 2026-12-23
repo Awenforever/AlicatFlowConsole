@@ -471,6 +471,13 @@ pub struct UiState {
     pub supply_monitor: alicat_core::supply::SupplyMonitor,
     pub supply_warnings: std::collections::BTreeMap<String, alicat_core::supply::SupplyWarning>,
     supply_log_seen: std::collections::BTreeMap<String, String>,
+    /// main_window._alarm_seen: per-device alarm set last seen on the card — identity (numbers → "#") →
+    /// (raw text, status tone). The mirror only logs when this set changes.
+    alarm_seen: std::collections::BTreeMap<String, std::collections::BTreeMap<String, (String, &'static str)>>,
+    /// main_window._alarm_clear_at: per-device monotonic second the alarm set went empty (4 s hold before 告警解除).
+    alarm_clear_at: std::collections::BTreeMap<String, f64>,
+    /// main_window._alarm_logged: per-device alarm set already announced in the run log.
+    alarm_logged: std::collections::BTreeMap<String, std::collections::BTreeMap<String, (String, &'static str)>>,
     pub poll_ms: f64,
     /// Peak private memory MiB seen by memory_summary/refresh_memory_peak (Watchdog.peak_mb).
     pub memory_peak_mb: f64,
@@ -602,6 +609,7 @@ impl UiState {
             search: String::new(), last_poll: None, freeze_poll: false,
             card_settle: std::collections::BTreeMap::new(), card_recent: std::collections::BTreeMap::new(), card_sig: std::collections::BTreeMap::new(), recent_actuals: std::collections::BTreeMap::new(),
             supply_monitor: alicat_core::supply::SupplyMonitor::new(4.0, 3.0), supply_warnings: std::collections::BTreeMap::new(), supply_log_seen: std::collections::BTreeMap::new(),
+            alarm_seen: std::collections::BTreeMap::new(), alarm_clear_at: std::collections::BTreeMap::new(), alarm_logged: std::collections::BTreeMap::new(),
             poll_ms: 0.0, memory_peak_mb: 0.0, memory_level: "ok", memory_reduced: false, trend_shed: false, last_memory_check: Some(Instant::now()), memory_sample: None, exit_requested: false, started: Instant::now(),
             connected_at: None, action_note: String::new(), last_apply: None, condition_applied_at: None, sheet_visible_columns: None, table_columns_key: String::new(), workbook_full: None, dwell: None, auto_step: false, source_linked: false, edited_cells: std::collections::BTreeSet::new(), pending_edits: std::collections::BTreeMap::new(), source_sync_guard_until: None, source_expected_mtime: None, source_reload_at: None, status_detail: String::new(), source_watch_path: String::new(), source_watch_mtime: None, source_watch_checked_at: None, demo_latency_s: 0.012,
             view_mode,
@@ -1381,6 +1389,13 @@ impl UiState {
     pub fn update_card_tracking(&mut self, now: f64) {
         use alicat_core::view_state::{deviation_pct, SettleTracker, DEFAULT_TOLERANCE_PCT, SETTLE_SECONDS};
         if !self.connected {
+            // main_window._update_cards runs with no snapshots too (card.update_snapshot(None, …) → offline state,
+            // alarms empty): the alarm mirror then arms its 4 s clear hold and later logs 告警解除.
+            let devices = self.cfg.devices.clone();
+            for device in devices.iter().filter(|d| d.enabled) {
+                let card = alicat_core::view_state::build_card_state(device, None, DEFAULT_TOLERANCE_PCT, "", &[], None);
+                self.log_device_alarms(device, &card, false, now);
+            }
             if !self.supply_warnings.is_empty() || !self.supply_log_seen.is_empty() {
                 self.supply_monitor.reset(None); self.supply_warnings.clear(); self.supply_log_seen.clear();
             }
@@ -1446,7 +1461,93 @@ impl UiState {
                     if recent.len() > 60 { recent.drain(..20); }
                 }
             }
+            // main_window._update_cards → _log_device_alarms(device, card._state): mirror the card's alarm set into
+            // the run log once per change (only enabled devices own a card; card._state was just rebuilt by
+            // update_snapshot(snap, target, supply_warning) from the same inputs build_card_state uses here).
+            if device.enabled {
+                let settle = self.card_settle.get(&device.id).map(|t| t.phase).unwrap_or("");
+                let recent = self.card_recent.get(&device.id).map(|v| v.as_slice()).unwrap_or(&[]);
+                let warning = self.supply_warnings.get(&device.id);
+                let card = alicat_core::view_state::build_card_state(device, snap.as_ref(), DEFAULT_TOLERANCE_PCT, settle, recent, warning);
+                let supply_present = warning.is_some();
+                self.log_device_alarms(device, &card, supply_present, now);
+            }
         }
+    }
+
+    /// main_window._alarm_kind (5958–5964): alarm identity without its live numbers — the regex
+    /// [-+]?\d+(?:[.,]\d+)? replaced by "#", so a changing percentage is the same event.
+    fn alarm_kind(text: &str) -> String {
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = String::new();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            let signed = (c == '+' || c == '-') && i + 1 < chars.len() && chars[i + 1].is_ascii_digit();
+            if c.is_ascii_digit() || signed {
+                let mut j = i;
+                if !chars[j].is_ascii_digit() { j += 1; } // the sign
+                while j < chars.len() && chars[j].is_ascii_digit() { j += 1; }
+                if j + 1 < chars.len() && (chars[j] == '.' || chars[j] == ',') && chars[j + 1].is_ascii_digit() {
+                    j += 2; // separator + first fraction digit
+                    while j < chars.len() && chars[j].is_ascii_digit() { j += 1; }
+                }
+                out.push('#');
+                i = j;
+            } else {
+                out.push(c);
+                i += 1;
+            }
+        }
+        out
+    }
+
+    /// main_window._log_device_alarms (5887–5955): mirror card alarms into the run log, once per change.
+    /// Keyed on the alarm set itself (kind → (text, tone)) so a reading on the tolerance edge does not flood the
+    /// log. 疑似供气异常 lines are always dropped (the supply monitor already writes the cause), 流量偏差 lines too
+    /// while a supply warning is present; a severity (tone) change is a new event; an alarm set that empties must
+    /// stay empty for 4 s before "{label}（{gas}） 告警解除" is logged INFO.
+    pub(crate) fn log_device_alarms(&mut self, device: &alicat_core::model::DeviceConfig, state: &alicat_core::view_state::CardState, supply_warning: bool, now: f64) {
+        let mut texts: Vec<&String> = state.alarms.iter().filter(|t| !t.starts_with("疑似供气异常")).collect();
+        if supply_warning { texts.retain(|t| !t.starts_with("流量偏差")); }
+        let tone = state.status_tone;
+        let mut current: std::collections::BTreeMap<String, (String, &'static str)> = std::collections::BTreeMap::new();
+        for text in texts { current.insert(Self::alarm_kind(text), (text.clone(), tone)); }
+        let previous = self.alarm_seen.get(&device.id).cloned().unwrap_or_default();
+        let gas = if device.gas.is_empty() { "—" } else { device.gas.as_str() };
+        let label = format!("{}（{}）", device.label, gas);
+        if current == previous {
+            // A reading on the tolerance edge flips the set on and off every poll: hold the clear message so the
+            // log gets one event, not a flap.
+            if current.is_empty() {
+                if let Some(t0) = self.alarm_clear_at.get(&device.id).copied() {
+                    if now - t0 >= 4.0 {
+                        self.alarm_clear_at.remove(&device.id);
+                        self.alarm_logged.remove(&device.id);
+                        self.push_log("INFO", format!("{label} 告警解除"));
+                    }
+                }
+            }
+            return;
+        }
+        self.alarm_seen.insert(device.id.clone(), current.clone());
+        if !current.is_empty() {
+            self.alarm_clear_at.remove(&device.id);
+            let announced = self.alarm_logged.get(&device.id).cloned().unwrap_or_default();
+            // BTreeMap iteration = Python's sorted(changed) over the alarm identities.
+            let changed: Vec<(String, &'static str)> = current.iter()
+                .filter(|(kind, (_, tone_now))| announced.get(*kind).map(|(_, t)| t != tone_now).unwrap_or(true))
+                .map(|(_, (text, tone_now))| (text.clone(), *tone_now))
+                .collect();
+            for (text, tone_now) in changed {
+                let level = if tone_now == "error" { "ERROR" } else { "WARN" };
+                self.push_log(level, format!("{label} {text}"));
+            }
+            self.alarm_logged.insert(device.id.clone(), current);
+            return;
+        }
+        // The alarm set went empty: remember when, and only announce the clear once it stayed empty long enough.
+        if !previous.is_empty() { self.alarm_clear_at.insert(device.id.clone(), now); }
     }
 
     /// Advance time: drain logs, poll the demo engine every 200 ms.
@@ -1482,6 +1583,10 @@ impl UiState {
             let now_s = self.started.elapsed().as_secs_f64();
             self.record_recent_actuals();
             self.update_card_tracking(now_s);
+        } else if !self.connected && !self.freeze_poll {
+            // disconnected: cards show the offline state (no alarms) and main_window._update_cards keeps running,
+            // so the alarm mirror's 4 s clear hold can mature and log 告警解除.
+            self.update_card_tracking(self.started.elapsed().as_secs_f64());
         }
     }
 

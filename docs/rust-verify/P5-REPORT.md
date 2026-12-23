@@ -5289,3 +5289,62 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 7. 弹层门控：Rust 在 gas_menu / source_menu / filter_open / formula_prompt / 四个 EditCtxState.menu 打开时全部快捷键不触发（这些弹出层自己读 Up/Down/Enter）；对应 Qt popup 抓键盘。
 8. 未做真实桌面合成按键（真机键盘）复验；测试用 egui kittest 合成 Key 事件；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百三十六段）：设备卡片告警镜像到运行日志（对齐 Python `_log_device_alarms` / `_alarm_kind`：每次变化一条、数字归一、4 s「告警解除」保持、供气派生重复过滤）
+
+> 续第 135 段。R152 仍按用户指示等通知再做 ustc-mw 部署/真机。本段由 R151 收口后的离线对照调研发现：Python 的 `main_window._update_cards`（5866–5885）在刷新每张设备卡片后调用 `_log_device_alarms(device, card._state)`（5887–5955），把卡片上的告警以「每次变化一行」的方式镜像进运行日志，并在告警清空后保持 4 s 才写 INFO「… 告警解除」；Rust 此前只有供气监视器自己的行（state.rs `update_card_tracking` 的 `supply_log_seen` 分支），没有卡片告警镜像，也没有「告警解除」这一 INFO 行。
+
+### 基准（Python，3138d28，未改）
+- 调用点 5866–5885 `_update_cards`：对 `self._devices` 每台设备 `card.update_snapshot(snap, target, supply_warning)` 后取 `state = card._state`（DeviceViewState：`alarms`、`status_tone`、`supply_warning`），再 `_log_device_alarms(device, state)`（state 为 None 直接返回）。
+- 5887–5955 `_log_device_alarms`：
+  - 三个惰性字典（窗口生命周期内不清空）：`_alarm_seen`（上次看到的告警集合：kind → (text, tone)）、`_alarm_clear_at`（集合清空的单调时刻）、`_alarm_logged`（已播报的集合）。
+  - `texts = list(state.alarms)`；总是丢弃以「疑似供气异常」开头的行（供气监视器已写原因）；若 `state.supply_warning is not None` 再丢弃以「流量偏差」开头的行（偏差是同一原因的派生症状）。`tone = state.status_tone`。
+  - `current = { _alarm_kind(text): (text, tone) for text in texts }`（同 kind 后者覆盖前者）；`previous = seen.get(device.id, {})`；`label = f"{device.label}（{device.gas or '—'}）"`；`now = time.monotonic()`。
+  - 若 `current == previous`：仅当 `not current and device.id in pending` 且 `now − pending[device.id] >= 4.0` 时 `pending.pop` → `announced_all.pop(device.id)` → 写 INFO `f"{label} 告警解除"`；然后返回（抖动的告警在保持窗内回到同一集合＝同一事件，静默）。
+  - 否则 `seen[device.id] = current`；若 `current` 非空 → `pending.pop(device.id)`；`announced = announced_all.get(device.id, {})`；`changed = {kind for kind in current if kind not in announced or announced[kind][1] != current[kind][1]}`（新 kind 或 tone 变化才算新事件；百分比等实时数字变化不算）；对 `sorted(changed)` 逐个写 `level = "ERROR" if tone == "error" else "WARN"`、文本 `f"{label} {text}"`；然后 `announced_all[device.id] = current`；返回。
+  - 否则（当前集合为空且 previous 非空）→ `pending[device.id] = now`。
+- 5957–5964 `_alarm_kind(text)`（@staticmethod）：`re.sub(r"[-+]?\d+(?:[.,]\d+)?", "#", text)` — 带可选正负号、可选小数点/逗号小数的数字整体换成 `#`（如「流量偏差 36.8%（超出 ±2%）」→「流量偏差 #%（超出 ±#%）」）。
+- 说明：Python 的 `_alarm_seen / _alarm_clear_at / _alarm_logged` 从不清空（不随断开/重连/模式切换重置）。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/state.rs`：
+  - `UiState` 新字段（仿 Python 三字典，不随 `reset_card_tracking` 清空）：
+    - `alarm_seen: BTreeMap<String, BTreeMap<String, (String, &'static str)>>`（设备 → kind → (原文, tone)）
+    - `alarm_clear_at: BTreeMap<String, f64>`（设备 → 集合清空的单调秒）
+    - `alarm_logged: BTreeMap<String, BTreeMap<String, (String, &'static str)>>`（已播报集合）
+    构造器初始化为空。
+  - 新 `fn alarm_kind(text: &str) -> String`：无正则移植 `[-+]?\d+(?:[.,]\d+)?` → `#`（ASCII 数字、可选 ASCII +/− 后紧跟数字、可选 `.` 或 `,` 后跟至少一位数字；其余字符原样）。
+  - 新 `pub(crate) fn log_device_alarms(&mut self, device: &DeviceConfig, state: &CardState, supply_warning: bool, now: f64)`：逐条移植 5887–5955（见上）；`current` 用 `BTreeMap` 故 `changed` 迭代顺序即 Python 的 `sorted(kind)`；`supply_warning` 对应 `state.supply_warning is not None`（由调用方从 `supply_warnings.contains_key` 传入）；`gas` 为空串时取「—」；告警行 `ERROR`/`WARN` 由本次 `state.status_tone == "error"` 决定；清空保持 4.0 s 后写 INFO `"{label} 告警解除"`。
+  - `update_card_tracking(now)`：
+    - 已连接分支：每台设备在既有供气监视器 / settle / recent 更新之后，若 `device.enabled`，用与 `paint` 相同的输入 `build_card_state(device, snap.as_ref(), DEFAULT_TOLERANCE_PCT, settle, recent, warning)` 求卡片状态并调 `log_device_alarms(device, &card, warning.is_some(), now)`（对应 Python `card.update_snapshot(...)` 之后的 `_log_device_alarms(device, card._state)`）。
+    - 未连接分支：在清供气状态之前，对每台 enabled 设备以 `build_card_state(device, None, …, "", &[], None)`（离线状态、alarms 空）调 `log_device_alarms(…, false, now)`——对应 Python 断线后 `_update_cards` 仍以无快照的卡片状态运行、使清空保持窗（及 4 s 后的「告警解除」）能够成熟。
+  - `tick()`：已连接且到 200 ms 轮询点才调 `update_card_tracking` 的既有分支不变；新增 `else if !self.connected && !self.freeze_poll` 分支每帧以 `self.started.elapsed().as_secs_f64()` 调 `update_card_tracking`（断线时卡片无告警，供保持窗计时；`freeze_poll` 测试夹具不受影响）。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 `device_alarm_mirror_logs_once_per_change_holds_clear_4s_and_skips_supply_duplicates_like_python`。
+
+### 验证
+新测 `device_alarm_mirror_logs_once_per_change_holds_clear_4s_and_skips_supply_duplicates_like_python`（直接驱动 `UiState::new(demo_config(), …, false, false)` 的 `log_device_alarms`，用 `log_clock` 推进避免 3 s 同文去重干扰；末尾再经 `demo_from_config(…, false, true)` + `poll_now` + `update_card_tracking` 走真实接线）：
+1. 首次集合 {流量偏差 36.8%（超出 ±2%）, 设备故障：ADC 饱和}、卡 tone error → 两条 ERROR，按 kind 排序（流量偏差 < 设备故障）。
+2. 同一集合再调 → 静默（0 新行）。
+3. 同 kind 数字变化（36.8→41.5，±2 不变）→ 静默（kind 去数字）。
+4. 一个 kind 从集合掉出（只剩 设备故障）→ 静默（只记录变化；并从 announced 中移除该 kind）。
+5. 该 kind 带新数字回来（流量偏差 44.2%）→ 重新播报一条 ERROR，文本为当前原文 44.2%。
+6. tone 变 warn + 新增 kind「工作点 3%FS 偏低」→ 两条 WARN：排序 工作点（U+5DE5）在 流量偏差（U+6D41）之前；流量偏差因 tone error→warn 也重新播报。
+7. 集合清空 → 立即无行；+3.9 s 仍无；+4.0 s 写 INFO `"{label} 告警解除"`；再调不重复。
+8. 抖动：出现「通讯异常：串口超时 1」（ERROR）→ 清空（pending）→ 1 s 内以「…超时 2」回来（同 kind、同 tone）→ 静默、pending 清除；再次清空（42.0），45.9 不写、46.0 写第二次 INFO「告警解除」。
+9. 供气过滤（第二台设备）：alarms =「疑似供气异常：实际仅 68% 设定值（20.4/30 SCCM）」「流量偏差 36.8%（超出 ±2%）」，supply=true → 两行都不镜像（均静默）；同 alarms 但 supply=false → 只镜像 WARN「流量偏差 36.8%（超出 ±2%）」（「疑似供气异常」永不镜像）。
+10. 设备 gas 为空 → 标签回退 `"测试设备（—） 通讯异常：串口超时"`。
+11. 接线（Connected demo）：`poll_now` 后把 ch4_main 快照 `online=true, error="E1 串口超时"` → `update_card_tracking(1000.0)` 写入 ERROR `"{label（gas）} 通讯异常：E1 串口超时"`；再调（1000.2）无重复；清 error 后 1002.0 与 1005.9 仍无「告警解除」，1006.0 写 INFO `"… 告警解除"`；之后不再重复。
+- 定向：新测 1 passed（0.44 s；编译+运行 33.9 s）。
+- 全量 `cargo test --workspace --offline -- --test-threads=1` → **rc=0，375 passed，0 failed，BAD=0**（app bin 170 = 169+1，523.80 s；core lib 103，3.69 s；daemon_tests 14，13.64 s；config 9，0.20 s；其余同前；整个 cargo 命令 582.6 s；无 d3d10warp.dll 崩溃）；新测与既有 `keyboard_shortcuts_w_s_up_down_enter_f12_follow_python` 均 ok；既有测试未因新增告警镜像日志而失败。
+
+### 已知差异与局限（P5c 第一百三十六段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–136 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. 告警镜像接在 Rust 的 `update_card_tracking`（已连接时每个 200 ms 轮询周期一次；断线时 `tick` 每帧一次）——Python `_update_cards` 的其它调用触发点（选中工况 `select_index`、状态变化等）不额外调用；因 `CardState.alarms` 只取决于快照/供气/检定状态、与所选工况无关，实际镜像内容一致；时延最多一个轮询周期（200 ms）或保持窗到期后的下一帧。
+3. 设备卡片告警集合取 `build_card_state` 的输出（与 `paint` 同参：tolerance 默认 2%、settle 相位、recent、supply warning），与 Python `card._state` 的字段一一对应（alarms/status_tone）；Python `card.set_connecting()` 在 connecting/scanning 阶段的临时卡片状态不参与告警（其 alarms 为空）。
+4. `alarm_kind` 按 ASCII 数字/符号实现正则 `[-+]?\d+(?:[.,]\d+)?`（Python 的 `\d` 在 Unicode 模式下也匹配非 ASCII 数字；本应用产生的告警文本只用 ASCII 数字与 `±`，实测「±2」的 ± 不属于字符类、数字 2 被替换 → 「±#%」与 Python 相同）。
+5. 三个告警跟踪表与 Python 一样不随断开/重连/模式切换/`reset_card_tracking` 清空；切换演示/真实档若设备 id 相同且标签变化，下一行播报使用当前标签（与 Python 相同）。内存上每设备仅保留当前集合。
+6. 告警仍然同时显示在卡片上（既有）；本段只新增运行日志镜像。INFO「告警解除」会出现在日志面板与 events.csv（经既有 `push_log`/会话日志路径），并受既有 3 s 同文去重与 1000 条日志上限约束（与 Python 相同）。
+7. 仅在离屏/单元层验证（无窗口渲染需求）；未在真机/真桌面查看日志面板效果；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
+
