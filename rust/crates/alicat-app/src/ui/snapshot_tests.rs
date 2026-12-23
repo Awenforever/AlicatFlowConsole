@@ -6025,6 +6025,107 @@ fn log_rows_match_theme_qss_typography_and_badges_like_python() {
 }
 
 #[test]
+fn toolbar_reload_and_settings_enablement_follow_python_update_actions() {
+    // main_window._update_actions (6104–6136) toolbar enablement, probed offscreen against the Python reference:
+    //   action_reload.setEnabled(bool(self.cfg.excel.path))      — not "a workbook is loaded"
+    //   action_settings.setEnabled(not busy and (connected or self._identity_known))
+    //   open / scan / diagnostics / demo / read-only / help / about are never disabled by it.
+    // Probe (PySide6 offscreen, config.example.json):
+    //   A unconfirmed+disconnected, no workbook: reload=0 settings=0 (others 1)
+    //   B identity_known=True:                    reload=0 settings=1
+    //   C load_excel(...):                        reload=1 settings=1
+    //   D workbook loaded, identity_known=False:  reload=1 settings=0
+    //   F cfg.excel.path='' (workbook still in memory): reload=0
+    //   E connected=True (with a worker) & identity unknown: settings=1, view toggle enabled
+    // A disabled toolbar button ignores clicks (Python QAction disabled), and enabled 重新加载 with a path reopens the
+    // import preview instead of the native file picker.
+    use crate::ui::Dialog;
+    use crate::ui::state::ViewMode;
+    use egui_kittest::Harness;
+    let dir = std::env::temp_dir().join(format!("alicat-toolbar-enable-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wb_path = worktree().join("data/实验工况表.xlsx").to_string_lossy().to_string();
+    let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    st.config_path_override = Some(dir.join("config.json"));
+    st.freeze_poll = true;
+    st.view_mode = ViewMode::List;
+    let view = MainView::new(st);
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1400.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    let click = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let slot = |h: &Harness<MainView>, label: &str| -> bool {
+        h.state().last_toolbar_enabled.iter().find(|(l, _)| l == label).unwrap_or_else(|| panic!("toolbar item {label} painted")).1
+    };
+    let rect_of = |h: &Harness<MainView>, label: &str| -> egui::Rect {
+        h.state().last_toolbar_rects.iter().find(|(l, _)| l == label).map(|(_, r)| *r).expect("toolbar rect")
+    };
+    let park = |h: &mut Harness<MainView>| { h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); };
+    park(&mut harn);
+    // ---- A: unconfirmed, disconnected, no workbook
+    let labels: Vec<&str> = harn.state().last_toolbar_enabled.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(labels, vec!["打开 Excel", "重新加载", "扫描设备", "全局设置", "诊断", "演示模式", "只读模式", "帮助", "关于"], "toolbar order kept");
+    assert!(harn.state().last_toolbar_enabled.iter().all(|(l, e)| *e == (l != "重新加载" && l != "全局设置")), "A: only 重新加载 and 全局设置 are disabled: {:?}", harn.state().last_toolbar_enabled);
+    let settings_r = rect_of(&harn, "全局设置");
+    click(&mut harn, settings_r.center());
+    assert_eq!(harn.state().dialog, Dialog::None, "A: clicking the disabled 全局设置 does nothing");
+    let reload_r = rect_of(&harn, "重新加载");
+    click(&mut harn, reload_r.center());
+    assert_eq!(harn.state().dialog, Dialog::None, "A: clicking the disabled 重新加载 does nothing (no picker)");
+    // ---- B: identity known (e.g. a scan was applied) → settings enabled, reload still disabled without a path
+    park(&mut harn);
+    harn.state_mut().state.identity_known = true;
+    harn.step(); harn.step();
+    assert!(slot(&harn, "全局设置"), "B: identity_known → 全局设置 enabled");
+    assert!(!slot(&harn, "重新加载"), "B: still no cfg.excel.path → 重新加载 disabled");
+    assert!(harn.state().last_grid_rect.is_some());
+    { let r = rect_of(&harn, "全局设置"); click(&mut harn, r.center()); }
+    assert_eq!(harn.state().dialog, Dialog::Settings, "B: enabled 全局设置 opens the settings dialog");
+    harn.state_mut().dialog = Dialog::None;
+    park(&mut harn);
+    // ---- C: load the workbook (cfg.excel.path set) → reload enabled too
+    assert!(harn.state_mut().state.load_workbook(&wb_path));
+    harn.step(); harn.step();
+    assert!(slot(&harn, "全局设置") && slot(&harn, "重新加载"), "C: workbook loaded + identity known → both enabled");
+    // ---- D: identity unknown again (unconfirmed disconnected) with the workbook loaded → reload stays enabled, settings disables
+    park(&mut harn);
+    harn.state_mut().state.identity_known = false;
+    harn.step(); harn.step();
+    assert!(slot(&harn, "重新加载"), "D: workbook loaded + cfg.excel.path set → 重新加载 enabled");
+    assert!(!slot(&harn, "全局设置"), "D: unconfirmed + disconnected → 全局设置 disabled");
+    { let r = rect_of(&harn, "全局设置"); click(&mut harn, r.center()); }
+    assert_eq!(harn.state().dialog, Dialog::None, "D: clicking the disabled 全局设置 does nothing");
+    // enabled 重新加载 with a path → import preview (not the native file dialog)
+    { let r = rect_of(&harn, "重新加载"); click(&mut harn, r.center()); }
+    assert_eq!(harn.state().dialog, Dialog::Import, "D: enabled 重新加载 reopens the import preview for cfg.excel.path");
+    harn.state_mut().dialog = Dialog::None;
+    harn.state_mut().import.close();
+    park(&mut harn);
+    // ---- F: cfg.excel.path empty while the workbook is still in memory (after leaving demo, backup had no path):
+    //         Python disables reload; clicking it must do nothing (in particular not open the native file picker)
+    harn.state_mut().state.cfg.excel.path.clear();
+    harn.step(); harn.step();
+    assert!(harn.state().state.workbook.is_some(), "the workbook is still loaded in memory");
+    assert!(!slot(&harn, "重新加载"), "F: empty cfg.excel.path → 重新加载 disabled even though a workbook is loaded");
+    { let r = rect_of(&harn, "重新加载"); click(&mut harn, r.center()); }
+    assert_eq!(harn.state().dialog, Dialog::None, "F: clicking the disabled 重新加载 does nothing");
+    // ---- G: connected overrides an unknown identity for settings (and the view toggle)
+    park(&mut harn);
+    harn.state_mut().state.connected = true;
+    harn.step(); harn.step();
+    assert!(!harn.state().state.identity_known && harn.state().state.connected);
+    assert!(slot(&harn, "全局设置"), "connected → 全局设置 enabled");
+    { let r = rect_of(&harn, "全局设置"); click(&mut harn, r.center()); }
+    assert_eq!(harn.state().dialog, Dialog::Settings, "G: connected 全局设置 opens the settings dialog");
+    drop(harn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;

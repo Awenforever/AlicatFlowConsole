@@ -947,6 +947,9 @@ pub struct MainView {
     pub last_gas_rects: Vec<(String, Rect)>,
     /// View-toggle button rect painted on the last frame in the device-panel header (tests: enabled/disabled clicks).
     pub last_grid_rect: Option<Rect>,
+    /// Toolbar items painted on the last frame: (label, enabled) in `_build_toolbar` order (tests for _update_actions
+    /// enablement without painting pixel probes).
+    pub last_toolbar_enabled: Vec<(String, bool)>,
     /// Geometry of the gas popup painted on the last frame (tests).
     pub last_gas_menu_rect: Option<Rect>,
     /// Source-column pick mode (main_window._source_pick_device_id): the card whose source_btn is checked,
@@ -1297,7 +1300,7 @@ fn link_config_changed(before: &alicat_core::model::AppConfig, after: &alicat_co
 }
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { startup_connect_at: None, control_zero_at: Vec::new(), diag_tare_job: None, last_grid_rect: None, state, exit_confirmed: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { startup_connect_at: None, control_zero_at: Vec::new(), diag_tare_job: None, last_grid_rect: None, last_toolbar_enabled: Vec::new(), state, exit_confirmed: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -3272,16 +3275,24 @@ impl MainView {
         // #D6E3FF weight 600; :disabled color #B0B8C4. Later rules win: checked overrides hover/pressed.
         let p = ui.painter_at(rect);
         self.last_toolbar_rects.clear();
+        self.last_toolbar_enabled.clear();
         struct Item { label: &'static str, icon: Icon, color: Color32, enabled: bool, active: bool, action: Action }
-        let has_book = self.state.workbook.is_some();
+        // main_window._update_actions 6104–6136 enablement (the busy half is synchronous in Rust — no long-lived async
+        // busy state — so it is implicitly satisfied):
+        //   6108 action_reload.setEnabled(bool(self.cfg.excel.path)) — NOT workbook.is_some(): after leaving demo the
+        //        workbook can still be loaded while cfg.excel.path is empty (restored backup), and Python disables reload;
+        //   6115–6117 action_settings.setEnabled(not busy and (connected or self._identity_known)).
+        // The other toolbar actions (open/scan/diagnostics/demo/read-only/help/about) are never disabled by Python.
+        let reload_enabled = !self.state.cfg.excel.path.is_empty();
+        let settings_enabled = self.state.connected || self.state.identity_known;
         // icon colours = main_window._build_toolbar: excel #15803D, reload/scan #2563EB, sliders #475467,
         // diagnostics #0E7490; checkable buttons without a colour use icons.icon()'s default #475467
         let items: Vec<Option<Item>> = vec![
             Some(Item { label: "打开 Excel", icon: Icon::Table, color: Color32::from_rgb(0x15, 0x80, 0x3D), enabled: true, active: false, action: Action::OpenExcel }),
-            Some(Item { label: "重新加载", icon: Icon::Refresh, color: Color32::from_rgb(0x25, 0x63, 0xEB), enabled: has_book, active: false, action: Action::Reload }),
+            Some(Item { label: "重新加载", icon: Icon::Refresh, color: Color32::from_rgb(0x25, 0x63, 0xEB), enabled: reload_enabled, active: false, action: Action::Reload }),
             None,
             Some(Item { label: "扫描设备", icon: Icon::Antenna, color: Color32::from_rgb(0x25, 0x63, 0xEB), enabled: true, active: false, action: Action::Scan }),
-            Some(Item { label: "全局设置", icon: Icon::Sliders, color: MUTED_TEXT, enabled: true, active: false, action: Action::Settings }),
+            Some(Item { label: "全局设置", icon: Icon::Sliders, color: MUTED_TEXT, enabled: settings_enabled, active: false, action: Action::Settings }),
             Some(Item { label: "诊断", icon: Icon::Pulse, color: Color32::from_rgb(0x0E, 0x74, 0x90), enabled: true, active: false, action: Action::Diagnostics }),
             None,
             Some(Item { label: "演示模式", icon: Icon::Play, color: MUTED_TEXT, enabled: true, active: self.state.demo, action: Action::ToggleDemo }),
@@ -3318,6 +3329,7 @@ impl MainView {
                     let bw = tw + 55.0;
                     let br = Rect::from_min_size(pos2(x, y), vec2(bw, h));
                     self.last_toolbar_rects.push((it.label.to_string(), br));
+                    self.last_toolbar_enabled.push((it.label.to_string(), it.enabled));
                     let resp = ui.interact(br, ui.id().with(("tb", it.label)), Sense::click());
                     // QToolButton in a toolbar uses the default arrow cursor (no PointingHandCursor)
                     let hovered = resp.hovered() && it.enabled;

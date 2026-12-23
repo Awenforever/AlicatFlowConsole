@@ -5152,3 +5152,45 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. Python 读配置失败在 `load_config()` 会直接抛错；Rust 无备份时 `load_config` 失败只记 WARN 并保留当前 cfg（不崩），属防御性差异。
 6. 未做真实桌面渲染/交互复验；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百三十三段 · 真机验收驱动修复 ⑮）：工具栏「重新加载」「全局设置」的启用条件对齐 Python `_update_actions`（R148 发现的相邻差异）
+
+> 续第 132 段。R149 仍按用户指示等通知再做 ustc-mw 部署/真机。第 132 段探针发现 Python `action_reload.setEnabled(bool(cfg.excel.path))`，而 Rust 工具栏「重新加载」按 `workbook.is_some()` 启用；相邻的「全局设置」在 Python 受 `not busy and (connected or _identity_known)` 门控而 Rust 一直可点。本段据 Python 离屏探针对齐这两项（其余工具栏按钮 Python 从不禁用；busy 半门控在 Rust 同步模型下恒满足）。
+
+### 基准（Python，3138d28，未改）
+- `alicat_console/ui/main_window.py` 901–941 `_build_toolbar`：9 个 QAction 依次为 打开 Excel(action_open) / 重新加载(action_reload) / 扫描设备(action_scan) / 全局设置(action_settings) / 诊断(action_diag) / 演示模式(action_demo，可勾选) / 只读模式(action_readonly，可勾选) / 帮助(action_help) / 关于(action_about)，中间 3 个分隔符。
+- 6104–6136 `_update_actions`：`connected = bool(self.worker and self.connected); busy = self.state in ("connecting","applying","shutting","scanning")`；6108 `action_reload.setEnabled(bool(self.cfg.excel.path))`；6115–6117 `action_settings.setEnabled(not busy and (connected or self._identity_known))`；6126–6127 demo/readonly 仅受 `not busy`；其余工具栏 action 不禁用。`open_settings` 本身不检查 identity（门控在 action 启用态）。
+- **离屏探针**（PySide6 `QT_QPA_PLATFORM=offscreen`，config.example.json；未建 worker，故 `connected = bool(self.worker and self.connected)` 为 False）：
+  - A 未确认+未连接、无工作簿：open=1 reload=0 scan=1 settings=0 diag=1 demo=1 readonly=1 help=1 about=1，view_btn=0。
+  - B `_identity_known=True`（如扫描应用后）：reload=0 settings=1 view_btn=1。
+  - C `load_excel(data/实验工况表.xlsx, interactive=False)`：cfg.excel.path=该路径，reload=1 settings=1。
+  - D 工作簿已载入但 `_identity_known=False`、未连接：reload=1 settings=0。
+  - E 只置 `win.connected=True`（无 worker → 局部 connected=False）：settings 仍 0、reload=1、view_btn=1——settings 的 connected 指「经 worker 连接」。
+  - F 清空 cfg.excel.path（workbook 仍在内存）：reload=0（即使 connected=True）。
+  - G 设路径、未确认+未连接：reload=1 settings=0。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/main_view.rs` `paint_toolbar`：
+  - 删除 `let has_book = self.state.workbook.is_some();`；新增 `let reload_enabled = !self.state.cfg.excel.path.is_empty();`（对齐 6108）与 `let settings_enabled = self.state.connected || self.state.identity_known;`（对齐 6115–6117，注释注明 busy 半门控在 Rust 同步模型下恒满足、其余 action Python 不禁用）。「重新加载」项 `enabled: reload_enabled`；「全局设置」项 `enabled: settings_enabled`。禁用样式/无 hover/点击被 `resp.clicked() && it.enabled` 忽略等既有机制不变。
+  - 观测：新字段 `pub last_toolbar_enabled: Vec<(String, bool)>`（`paint_toolbar` 开头清空，逐项 push `(it.label.to_string(), it.enabled)`；MainView::new 初始 `Vec::new()`；与既有 `last_toolbar_rects` 并列，不改旧字段类型）。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 `toolbar_reload_and_settings_enablement_follow_python_update_actions`。
+
+### 验证
+- 新测 `toolbar_reload_and_settings_enablement_follow_python_update_actions`（wgpu Harness 1400×860；`UiState::new(demo_config(), …, false, false)` 未确认未连接；`freeze_poll=true`；temp config 覆盖；真实指针点击工具栏按钮中心）：
+  - A：9 项顺序与 `_build_toolbar` 一致；仅「重新加载」「全局设置」禁用，其余 7 项启用；点「全局设置」→ dialog 仍 None；点「重新加载」→ dialog 仍 None（不会弹原生文件框）。
+  - B：置 `identity_known=true` → 「全局设置」启用、「重新加载」仍禁用（无 cfg.excel.path）；点击「全局设置」→ `Dialog::Settings`；随后置 dialog None。
+  - C：`load_workbook(实验工况表.xlsx)`（设 cfg.excel.path）→ 两项都启用。
+  - D：置 `identity_known=false`（未确认+未连接，工作簿已载入）→ 「重新加载」仍启用、「全局设置」禁用；点「全局设置」→ dialog 仍 None；点「重新加载」→ `Dialog::Import`（走导入预览，不是原生文件框）；关闭对话框/导入状态。
+  - F：清空 `cfg.excel.path` 而 workbook 仍在内存 → 「重新加载」禁用；点击它 dialog 仍 None（不会弹原生文件框）——正是 R148 发现的场景。
+  - G：置 `connected=true`（identity_known 仍 false）→ 「全局设置」启用；点击 → `Dialog::Settings`。
+- 定向：新测 1 passed（2.77 s；编译+运行 81 s）；既有 `toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python` 重跑 1 passed（9.30 s；其夹具 demo 已连接且已 `load_workbook`，cfg.excel.path 非空，故「重新加载」仍启用、「全局设置」仍启用，像素快照断言不变）；`identity_known_gates_device_panel_and_view_toggle_like_python` 1 passed（4.26 s）；`demo_exit_restores_pre_demo_cfg_and_real_profile_like_python` 1 passed（2.25 s）。
+- 全量 `cargo test --workspace --offline -- --test-threads=1` → **rc=0，372 passed，0 failed，BAD=0**（app bin 167 = 166+1，472.98 s；core lib 103，3.10 s；daemon_tests 14，12.11 s；config 9，0.20 s；其余同前；整个 cargo 命令 544.8 s；无 d3d10warp.dll 崩溃）；新测与既有工具栏像素测试均 ok。
+
+### 已知差异与局限（P5c 第一百三十三段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–133 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. Python `_update_actions` 的 `busy` 半门控（connecting/applying/shutting/scanning）未移植——Rust 连接/应用/归零为同步调用，无常驻异步忙态；`connected = bool(self.worker and self.connected)` 的 worker 条件在 Rust 为 `state.connected`（Rust 无独立 worker 对象，语义等价：只有经引擎/守护进程连接成功才为真）。
+3. 本段只改工具栏两项启用条件；「打开 Excel/扫描设备/诊断/演示模式/只读模式/帮助/关于」在 Python 6104–6136 未受 _update_actions 门控（探针全为 1），Rust 保持启用。设置对话框自身的打开路径/内容未改；动作条（上一工况/应用/全部归零等）与 `_update_actions` 的同函数门控不在本段范围（既有差异，Rust 已有自己的 can_write/has_cond 条件）。
+4. 其他工具栏 tooltip/statusTip（Python 的 `tip/status_tip`）未改；未做真实桌面复验；未碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
+
