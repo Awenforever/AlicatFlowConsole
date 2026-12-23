@@ -6126,6 +6126,149 @@ fn toolbar_reload_and_settings_enablement_follow_python_update_actions() {
 }
 
 #[test]
+fn prev_next_condition_apply_like_python_and_action_bar_enablement_follow_update_actions() {
+    // main_window.next_condition / previous_condition (3720–3739; docs/使用说明.md §3 items 4–5, 9):
+    //   · 下一工况: read-only moves to the next row for preview only; otherwise the FIRST press applies the current row
+    //     (applied_index None → target = current), later presses advance one row and apply; past the last row → nothing.
+    //   · 上一工况: first row → nothing; otherwise move back one row and (unless read-only) apply it.
+    // main_window._update_actions 6109–6119:
+    //   previous enabled when current > 0; next disabled only at the last row when read_only or something is applied;
+    //   apply / shut need connected && !read_only; auto_step is never disabled.
+    // "did an apply just happen" is observed through condition_applied_at (a fresh Instant on every successful apply in
+    // finish_apply; the log dedup window would make counting 应用成功 lines fragile for repeated rows).
+    use std::time::Instant;
+    use crate::ui::main_view::Action;
+    use crate::ui::state::LastApply;
+    use egui_kittest::Harness;
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.poll_now();
+    state.freeze_poll = true;
+    let n = state.conditions().len();
+    assert_eq!(n, 318);
+    assert_eq!(state.selected_condition, Some(0));
+    assert!(state.last_apply.is_none(), "fresh workbook: nothing applied yet");
+    let view = MainView::new(state);
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1400.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    let park = |h: &mut Harness<MainView>| { h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); };
+    let click = |h: &mut Harness<MainView>, label: &str| {
+        let r = h.state().last_action_rects.iter().find(|(l, _)| l == label).map(|(_, r)| *r).unwrap_or_else(|| panic!("action bar button {label} painted"));
+        h.event(egui::Event::PointerMoved(r.center())); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos: r.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos: r.center(), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let enabled = |h: &Harness<MainView>, label: &str| -> bool { h.state().last_action_enabled.iter().find(|(l, _)| l == label).map(|(_, e)| *e).unwrap_or_else(|| panic!("action bar button {label} recorded")) };
+    let applied_at = |h: &Harness<MainView>| -> Option<Instant> { h.state().state.condition_applied_at };
+    let sel = |h: &Harness<MainView>| -> Option<usize> { h.state().state.selected_condition };
+    let applied = |h: &Harness<MainView>| -> Option<(usize, bool)> { h.state().state.last_apply.as_ref().map(|a| (a.index, a.success)) };
+    park(&mut harn);
+    // ---- layout / initial enablement
+    let labels: Vec<&str> = harn.state().last_action_enabled.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(labels, vec!["上一工况", "下一工况", "应用", "自动步进", "全部归零"], "action bar order kept");
+    assert_eq!(harn.state().last_action_rects.len(), 5);
+    assert!(!enabled(&harn, "上一工况"), "row 0 → 上一工况 disabled");
+    assert!(enabled(&harn, "下一工况"), "not at the last row, nothing applied → 下一工况 enabled");
+    assert!(enabled(&harn, "应用") && enabled(&harn, "全部归零") && enabled(&harn, "自动步进"), "demo connected, not read-only");
+    // ---- first 下一工况 with nothing applied: stays on the current row and APPLIES it
+    assert!(applied_at(&harn).is_none());
+    click(&mut harn, "下一工况");
+    assert_eq!(sel(&harn), Some(0), "first 下一工况 applies the current row instead of advancing");
+    assert_eq!(applied(&harn), Some((0, true)), "row 0 was applied");
+    let t0 = applied_at(&harn).expect("apply restarts the hold clock");
+    assert!(harn.state().state.logs.iter().any(|l| l.level == "COND" && l.text.starts_with("应用成功：")), "the engine success line is the apply log entry");
+    assert!(!enabled(&harn, "上一工况") && enabled(&harn, "下一工况"));
+    // ---- second 下一工况: advance one row and apply it
+    click(&mut harn, "下一工况");
+    assert_eq!(sel(&harn), Some(1), "later 下一工况 presses advance one row");
+    assert_eq!(applied(&harn), Some((1, true)));
+    let t1 = applied_at(&harn).expect("applied row 1");
+    assert!(t1 > t0, "a second successful apply happened");
+    assert!(enabled(&harn, "上一工况") && enabled(&harn, "下一工况"));
+    // ---- 上一工况: back one row and apply it
+    click(&mut harn, "上一工况");
+    assert_eq!(sel(&harn), Some(0));
+    assert_eq!(applied(&harn), Some((0, true)));
+    let t2 = applied_at(&harn).expect("applied row 0 again");
+    assert!(t2 > t1, "上一工况 applied the previous row");
+    assert!(!enabled(&harn, "上一工况"));
+    // clicking the disabled 上一工况 on row 0 does nothing (no apply)
+    click(&mut harn, "上一工况");
+    assert_eq!(sel(&harn), Some(0));
+    assert_eq!(applied_at(&harn), Some(t2), "disabled 上一工况 on row 0 does not apply");
+    assert_eq!(applied(&harn), Some((0, true)));
+    // ---- read-only: 上一/下一工况 only move the preview row (no apply); 应用/全部归零 disabled
+    park(&mut harn);
+    harn.state_mut().state.set_read_only(true);
+    harn.step(); harn.step();
+    assert!(!enabled(&harn, "应用") && !enabled(&harn, "全部归零"), "read-only disables 应用 and 全部归零");
+    assert!(enabled(&harn, "下一工况") && enabled(&harn, "自动步进"));
+    click(&mut harn, "下一工况");
+    assert_eq!(sel(&harn), Some(1), "read-only 下一工况 moves to the next row");
+    assert_eq!(applied_at(&harn), Some(t2), "read-only never applies");
+    assert_eq!(applied(&harn), Some((0, true)), "the applied index is untouched by read-only preview");
+    click(&mut harn, "下一工况");
+    assert_eq!(sel(&harn), Some(2));
+    assert!(enabled(&harn, "上一工况"));
+    click(&mut harn, "上一工况");
+    assert_eq!(sel(&harn), Some(1), "read-only 上一工况 moves back one row");
+    assert_eq!(applied_at(&harn), Some(t2), "still no apply");
+    // read-only at the last row: 下一工况 disabled (only previews, and there is no next row)
+    park(&mut harn);
+    harn.state_mut().state.selected_condition = Some(n - 1);
+    harn.step(); harn.step();
+    assert!(enabled(&harn, "上一工况") && !enabled(&harn, "下一工况"), "read-only last row → 下一工况 disabled");
+    click(&mut harn, "下一工况");
+    assert_eq!(sel(&harn), Some(n - 1), "disabled 下一工况 at the last row does nothing");
+    assert_eq!(applied_at(&harn), Some(t2));
+    // ---- back to write mode at the last row with nothing applied: 下一工况 enabled and applies the current row
+    harn.state_mut().state.set_read_only(false);
+    harn.state_mut().state.last_apply = None;
+    harn.step(); harn.step();
+    assert!(enabled(&harn, "应用") && enabled(&harn, "全部归零"));
+    assert!(enabled(&harn, "下一工况"), "last row, nothing applied, write mode → 下一工况 enabled (applies current)");
+    click(&mut harn, "下一工况");
+    assert_eq!(sel(&harn), Some(n - 1), "stays on the last row (target = current)");
+    assert_eq!(applied(&harn), Some((n - 1, true)));
+    let t3 = applied_at(&harn).expect("last row applied");
+    assert!(t3 > t2);
+    assert!(!enabled(&harn, "下一工况"), "last row with an applied condition → 下一工况 disabled");
+    click(&mut harn, "下一工况");
+    assert_eq!(applied_at(&harn), Some(t3), "disabled 下一工况 does nothing");
+    // a failed apply does not count as applied_index: last row + failed last_apply → 下一工况 enabled again
+    harn.state_mut().state.last_apply = Some(LastApply { index: n - 1, duration_ms: 0.0, skew_ms: None, success: false });
+    harn.step(); harn.step();
+    assert!(enabled(&harn, "下一工况"), "applied_index is only set on success → 下一工况 enabled after a failed apply");
+    click(&mut harn, "下一工况");
+    assert_eq!(applied(&harn), Some((n - 1, true)), "re-applying the last row succeeds in the simulator");
+    let t4 = applied_at(&harn).expect("re-apply recorded");
+    assert!(t4 > t3);
+    // ---- 上一工况 at the last row: back one row and apply it
+    click(&mut harn, "上一工况");
+    assert_eq!(sel(&harn), Some(n - 2));
+    assert_eq!(applied(&harn), Some((n - 2, true)));
+    let t5 = applied_at(&harn).expect("row n−2 applied");
+    assert!(t5 > t4);
+    // ---- direct actions do the same (shortcut/menu entry paths share handle_action)
+    park(&mut harn);
+    let ctx = egui::Context::default();
+    harn.state_mut().handle_action(&ctx, Action::NextCondition);
+    assert_eq!(sel(&harn), Some(n - 1), "Action::NextCondition advances from n−2 to n−1");
+    assert_eq!(applied(&harn), Some((n - 1, true)));
+    let t6 = applied_at(&harn).expect("row n−1 applied");
+    assert!(t6 > t5);
+    // next at the last row with an applied index → nothing
+    harn.state_mut().handle_action(&ctx, Action::NextCondition);
+    assert_eq!(sel(&harn), Some(n - 1));
+    assert_eq!(applied_at(&harn), Some(t6), "next past the last row does nothing");
+    harn.state_mut().handle_action(&ctx, Action::PrevCondition);
+    assert_eq!(sel(&harn), Some(n - 2));
+    assert_eq!(applied(&harn), Some((n - 2, true)));
+    assert!(applied_at(&harn).unwrap() > t6);
+    drop(harn);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;

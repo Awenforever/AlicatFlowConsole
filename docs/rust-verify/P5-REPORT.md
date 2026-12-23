@@ -5194,3 +5194,52 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 3. 本段只改工具栏两项启用条件；「打开 Excel/扫描设备/诊断/演示模式/只读模式/帮助/关于」在 Python 6104–6136 未受 _update_actions 门控（探针全为 1），Rust 保持启用。设置对话框自身的打开路径/内容未改；动作条（上一工况/应用/全部归零等）与 `_update_actions` 的同函数门控不在本段范围（既有差异，Rust 已有自己的 can_write/has_cond 条件）。
 4. 其他工具栏 tooltip/statusTip（Python 的 `tip/status_tip`）未改；未做真实桌面复验；未碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百三十四段 · 真机验收驱动修复 ⑯）：「上一工况 / 下一工况」在非只读时切换后应用（对齐 Python `previous_condition` / `next_condition`）＋动作条按钮启用条件对齐 `_update_actions`
+
+> 续第 133 段。R150 仍按用户指示等通知再做 ustc-mw 部署/真机。核对 Python 参考时发现一个此前未记录的功能差异：Rust 的动作条「上一工况 / 下一工况」只移动选中行（预览），而 Python 参考在非只读模式下会在切换后调用 `apply_current()` 把新工况写入设备；只读模式才只切换预览行。R149 的邻接条目还记录了动作条按钮（上一/下一/应用/全归零）的启用条件与 `_update_actions` 尚未对齐。本段按 Python 代码与 `docs/使用说明.md` 对齐两者。
+
+### 基准（Python，3138d28，未改）
+- `alicat_console/ui/main_window.py` 3720–3732 `next_condition`：空工况返回；`read_only` 时 `target = current_index + 1`，否则 `target = current_index if applied_index is None else current_index + 1`；`target >= len(conditions)` 返回（不动作）；`select_index(target)`；`if not self.read_only: self.apply_current()`。
+- 3734–3739 `previous_condition`：空或 `current_index <= 0` 返回；`select_index(current_index − 1)`；`if not self.read_only: self.apply_current()`。
+- 2773–2803 `select_index`：夹到 `[0, len−1]`，记 `_indicator_prev_row = previous`、设 `current_index`、`selectRow`/`scrollToItem`、刷新 header/cards/row states/actions、恢复水平滚动条、`_sync_row_indicator(animate=previous != index, old_row=previous)`。
+- 3650–3655 `on_apply_finished`：仅 `result.success` 时 `applied_index = target_index`、`applied_history.add(target_index)`；3129 / 1667 工作簿载入、列选择变更清 `applied_index` 与 `applied_history`；4788 手动设定成功也清 `applied_index`（Rust 对应 `last_apply = None` 已有）。
+- 6104–6120 `_update_actions`：`has = bool(self.conditions)`；`previous_btn.setEnabled(has and not busy and self.current_index > 0)`；`last = has and self.current_index >= len(self.conditions) − 1`；`can_next = has and not busy and not (last and (self.read_only or self.applied_index is not None))`；`next_btn.setEnabled(can_next)`；`apply_btn.setEnabled(has and connected and not busy and not self.read_only)`；`shut_btn.setEnabled(connected and not busy and not self.read_only)`；`auto_step_btn` 不在 _update_actions（始终不禁用，仅自动步进到末尾时 3551–3552 `setChecked(False)`）。
+- 文档旁证：Python 仓 `docs/使用说明.md` §3 日常操作：「4. 点“下一工况”：第一次应用当前行；之后前进一行并应用。5. 点“上一工况”：后退一行并应用；第一行时禁用。… 9. 只读安全模式下，上一/下一工况只切换预览行；应用/归零按钮禁用。」（该行为自提交 92a3b47，2026-11-15，进入参考；Python `README.md:167` 仍保留 v0.2.0 基线时「上一/下一工况只切换预览行，不写入」的旧句，属 README 滞后，未改 Python 仓。）
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/main_view.rs`：
+  - `handle_action`：`Action::PrevCondition => self.previous_condition()`、`Action::NextCondition => self.next_condition()`（原为仅设置 selected_condition + scroll_table_to）。
+  - 新私有助手 `fn select_condition_index(&mut self, index)`（对齐 `select_index` 的核心）：夹紧下标；下标变化时 `self.select_prev = self.state.selected_condition`（行标记滑动动画来源，同 `Action::SelectCondition`）；设 `selected_condition = Some(index)`；`scroll_table_to(index)`（其余 header/cards/row states 由每帧 paint 重算）。
+  - 新 `fn applied_condition_index(&self) -> Option<usize>`：`last_apply.as_ref().filter(|a| a.success).map(|a| a.index)`（Rust `last_apply` 失败也记录，Python `applied_index` 仅成功时设置）。
+  - 新 `pub(crate) fn previous_condition(&mut self)`：无工况或当前行（`selected_condition.unwrap_or(0)` 夹紧）为 0 → 返回；否则 `select_condition_index(current − 1)`，非只读再 `apply_selected()`。
+  - 新 `pub(crate) fn next_condition(&mut self)`：无工况返回；`current` 夹紧；`applied = applied_condition_index()`；`target = if read_only { current + 1 } else if applied.is_none() { current } else { current + 1 }`；`target >= n` 返回；`select_condition_index(target)`；非只读再 `apply_selected()`。应用走既有 `apply_selected`（校验链、引擎写入、`finish_apply`、只读二次拦截等均不变）。
+  - 动作条（`paint_devices` 末尾）：`has_cond` 改为 `n_cond > 0`（Python `has = bool(conditions)`，不再用 `selected().is_some()`）；新增 `cur_cond`（夹紧）、`last_cond = has_cond && cur_cond >= n_cond−1`、`has_applied = applied_condition_index().is_some()`；按钮启用：上一 `has_cond && cur_cond > 0`；下一 `has_cond && !(last_cond && (read_only || has_applied))`（末行且只读或已应用过才禁用；末行、写模式、尚未应用 → 仍可用，按下重新应用当前行）；应用/全部归零/自动步进保持既有表达（`has_cond && can_write`、`can_write`、true）。注释列 Python 行号。新增测试观测字段 `pub last_action_rects: Vec<(String, Rect)>`、`pub last_action_enabled: Vec<(String, bool)>`（每帧动作条块开头清空并逐按钮 push；占位分支（面板隐藏）也清空；MainView::new 初始空）。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 `prev_next_condition_apply_like_python_and_action_bar_enablement_follow_update_actions`。
+
+### 验证
+- 新测 `prev_next_condition_apply_like_python_and_action_bar_enablement_follow_update_actions`（wgpu Harness 1400×860；`UiState::demo_from_config(demo_config(), …, false, true)`（模拟器已连接、非只读）；`load_workbook(实验工况表.xlsx)` → 318 条、selected Some(0)、last_apply None；`poll_now`、`freeze_poll=true`；真实指针点击动作条按钮中心；「是否刚发生一次应用」以 `condition_applied_at` 的 Instant 变化为信号（避开日志 3 s 去重对重复行的干扰））：
+  - 布局/初值：动作条 5 项顺序与文本一致；第 0 行 → 上一禁用、下一启用、应用/全部归零/自动步进启用。
+  - 第一次「下一工况」（尚未应用）：仍停在 Some(0)、`last_apply == Some((0, true))`、`condition_applied_at` 由 None → Some、日志有 COND「应用成功：…」；上一仍禁用、下一启用。
+  - 第二次「下一工况」：Some(1) 且 `last_apply == Some((1, true))`、`condition_applied_at` 前进；上一启用。
+  - 「上一工况」：回 Some(0) 且 applied (0, true)、时刻前进；上一变禁用；再点禁用上一 → 选择与 applied/timestamp 全不变。
+  - 只读（`state.set_read_only(true)`）：应用/全部归零禁用、自动步进/下一启用；点「下一工况」→ Some(1)，applied 仍 (0, true)、timestamp 不变；再点 → Some(2)，上一启用；点「上一工况」→ Some(1)，timestamp 仍不变。
+  - 只读 + 末行（设 selected_condition = Some(317)）：上一启用、下一禁用；点下一 → 仍 317、timestamp 不变。
+  - 退出只读 + 清 `last_apply=None`（末行、未应用、写模式）：应用/全部归零启用，下一**启用**；点下一 → 仍 317、`last_apply == Some((317, true))`、timestamp 前进；之后下一变禁用；点禁用下一 → timestamp 不变。
+  - 把 `last_apply` 设为 `Some(LastApply { index: 317, success: false, … })`（模拟失败的应用不计入 applied_index）：下一仍启用；点下一 → 重新应用末行成功 `Some((317, true))`、timestamp 前进。
+  - 末行点「上一工况」→ Some(316) 且 applied (316, true)、timestamp 前进。
+  - 直接 `handle_action(Action::NextCondition)`（快捷键/菜单共用入口）→ Some(317) 并应用；再调 NextCondition（末行且已应用）→ 不动、timestamp 不变；`Action::PrevCondition` → Some(316) 并应用。
+- 定向：新测 1 passed（5.16 s；编译+运行 72.3 s）；相关既有测试重跑均通过：`apply_and_shut_all_validation_chain_and_finish_logs_match_python_apply_current`（0.90 s）；过滤 `dwell` 命中 `dwell_hold_window_records_summary_and_auto_steps_like_python`、`steady_state_summary_write_failure_logs_warn_like_python_finish_dwell` 2 passed（3.26 s）；过滤 `auto_step` 命中 `dwell_hold_window_records_summary_and_auto_steps_like_python` 1 passed（3.12 s）；过滤 `action_bar` 命中本新测 1 passed（5.52 s）。
+- 全量 `cargo test --workspace --offline -- --test-threads=1` → **rc=0，373 passed，0 failed，BAD=0**（app bin 168 = 167+1，467.76 s；core lib 103，3.52 s；daemon_tests 14，14.77 s；config 9，0.19 s；其余同前；整个 cargo 命令 544.4 s；无 d3d10warp.dll 崩溃）；新测与既有 dwell/auto-step/应用验证链测试均 ok。
+
+### 已知差异与局限（P5c 第一百三十四段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–134 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. 这是一个真实的行为变化：Rust 的「上一工况 / 下一工况」在非只读模式下现在会像 Python 参考一样写设备（应用新选工况）。只读模式下仍只移动预览行。任何原先依赖「Rust 的下一工况只预览」的旧文档/直觉应以本段为准；Rust 文档里没有关于上一/下一的旧承诺（旧 Python README 的那句是基线遗留，使用说明与代码一致）。
+3. Rust 主窗口的全局快捷键 W/↑（上一工况）、S/↓（下一工况）、Enter（应用）、F12（全部归零）仍未移植（本轮查证：main_view 仅对话框/输入控件处理 Enter/↑/↓；未找到 W/S/F12 动作绑定）。Python 使用说明把这些快捷键指向同一 `previous_condition`/`next_condition`/`apply_current`/…；Rust 一旦移植按键入口并调用 `handle_action(Action::Prev/NextCondition)` 即自动获得本段行为。属遗留差距，本段未做。
+4. Python `select_index` 还做 header/cards/row-states/actions 刷新、表格自动滚入与行标记动画同步；Rust 由每帧 paint 从状态重算对应显示，`scroll_table_to` 仍为既有近似（±11 行窗口）。行标记双击动画用 `select_prev` 的既有逻辑不变。
+5. `has_applied` 只看 `applied_index is not None`（是否成功应用过任意一行），与 Python 相同；不比较是否恰好当前行。失败的应用不计入（对齐 Python 只在成功时设置 applied_index）；Rust `last_apply` 仍记录失败（既有状态条用途）。
+6. 隔在只读下的 `apply_current` 中「已应用到哪一行」的其它状态（applied_history、状态条文字）等仍是既有实现；本轮未改 `_update_actions` 的 busy 半门控（Rust 同步模型）与动作条「自动步进」按钮的禁用条件（Python 从不禁用该按钮，Rust 一直 true）。
+7. 未做真实桌面复验（离屏 wgpu Harness 真实指针点击按钮 + 模拟器总线写入）；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
+

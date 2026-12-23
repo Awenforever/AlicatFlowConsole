@@ -950,6 +950,10 @@ pub struct MainView {
     /// Toolbar items painted on the last frame: (label, enabled) in `_build_toolbar` order (tests for _update_actions
     /// enablement without painting pixel probes).
     pub last_toolbar_enabled: Vec<(String, bool)>,
+    /// Action-bar buttons (上一工况/下一工况/应用/自动步进/全部归零) painted on the last frame: rect and enabled flag
+    /// (tests for _update_actions enablement and real pointer clicks on the buttons).
+    pub last_action_rects: Vec<(String, Rect)>,
+    pub last_action_enabled: Vec<(String, bool)>,
     /// Geometry of the gas popup painted on the last frame (tests).
     pub last_gas_menu_rect: Option<Rect>,
     /// Source-column pick mode (main_window._source_pick_device_id): the card whose source_btn is checked,
@@ -1300,7 +1304,7 @@ fn link_config_changed(before: &alicat_core::model::AppConfig, after: &alicat_co
 }
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { startup_connect_at: None, control_zero_at: Vec::new(), diag_tare_job: None, last_grid_rect: None, last_toolbar_enabled: Vec::new(), state, exit_confirmed: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { startup_connect_at: None, control_zero_at: Vec::new(), diag_tare_job: None, last_grid_rect: None, last_toolbar_enabled: Vec::new(), last_action_rects: Vec::new(), last_action_enabled: Vec::new(), state, exit_confirmed: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -2924,11 +2928,11 @@ impl MainView {
             Action::About => { self.dialog = Dialog::About; }
             Action::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.reset_device_edit_ctxs(); }
             Action::ToggleLogSearch => { self.state.log_search_open = !self.state.log_search_open; if !self.state.log_search_open { self.state.log_search.clear(); self.log_edit_ctx.reset(); } }
-            Action::PrevCondition => { if let Some(i) = self.state.selected_condition { if i > 0 { self.state.selected_condition = Some(i - 1); self.scroll_table_to(i - 1); } } }
-            Action::NextCondition => {
-                let n = self.state.conditions().len();
-                if let Some(i) = self.state.selected_condition { if i + 1 < n { self.state.selected_condition = Some(i + 1); self.scroll_table_to(i + 1); } }
-            }
+            // main_window.previous_condition / next_condition (3720–3739; docs/使用说明.md §3 items 4–5, 9): with
+            // read-only off these step AND apply the condition (next applies the current row first when nothing has
+            // been applied yet); read-only only moves the preview row. (Rust used to only select the neighbouring row.)
+            Action::PrevCondition => self.previous_condition(),
+            Action::NextCondition => self.next_condition(),
             Action::Apply => self.apply_selected(),
             Action::AutoStep => { let on = !self.state.auto_step; self.state.set_auto_step(on); self.state.action_note = if on { "自动步进：开".into() } else { "自动步进：关".into() }; }
             Action::ShutAll => { self.shut_all(); },
@@ -2993,6 +2997,48 @@ impl MainView {
         let target = index as f32 * 27.85;
         if target < self.scroll_table_y { self.scroll_table_y = target; }
         else if target > self.scroll_table_y + 11.0 * 27.85 { self.scroll_table_y = target - 11.0 * 27.85; }
+    }
+
+    /// main_window.select_index (2773–2803): make `index` the current condition (clamped to the loaded list), keep it
+    /// scrolled into view and remember the previous row for the marker slide (the slide only animates when it moved).
+    fn select_condition_index(&mut self, index: usize) {
+        let n = self.state.conditions().len();
+        if n == 0 { return; }
+        let index = index.min(n - 1);
+        if self.state.selected_condition != Some(index) { self.select_prev = self.state.selected_condition; }
+        self.state.selected_condition = Some(index);
+        self.scroll_table_to(index);
+    }
+
+    /// Applied-condition index for main_window._update_actions / next_condition: Python's applied_index is set on a
+    /// SUCCESSFUL apply (on_apply_finished 3650–3654) and cleared on workbook reload / column change / manual setpoint
+    /// success. Rust's last_apply is recorded for failed applies too, so only successful ones count here.
+    fn applied_condition_index(&self) -> Option<usize> {
+        self.state.last_apply.as_ref().filter(|a| a.success).map(|a| a.index)
+    }
+
+    /// main_window.previous_condition (3734–3739): nothing on the first row (or without conditions); otherwise select
+    /// the row above and, unless read-only, apply it.
+    pub(crate) fn previous_condition(&mut self) {
+        let n = self.state.conditions().len();
+        let current = self.state.selected_condition.unwrap_or(0).min(n.saturating_sub(1));
+        if n == 0 || current == 0 { return; }
+        self.select_condition_index(current - 1);
+        if !self.state.read_only { self.apply_selected(); }
+    }
+
+    /// main_window.next_condition (3720–3732): read-only moves to the next row for preview only; otherwise the first
+    /// press applies the current row (applied_index None → target = current), later presses advance one row and apply.
+    /// Nothing happens when the target is past the last row.
+    pub(crate) fn next_condition(&mut self) {
+        let n = self.state.conditions().len();
+        if n == 0 { return; }
+        let current = self.state.selected_condition.unwrap_or(0).min(n - 1);
+        let applied = self.applied_condition_index();
+        let target = if self.state.read_only { current + 1 } else if applied.is_none() { current } else { current + 1 };
+        if target >= n { return; }
+        self.select_condition_index(target);
+        if !self.state.read_only { self.apply_selected(); }
     }
 
     /// One frame of the hold-window clock (port of main_window's single-shot _dwell_timer and the
@@ -5079,6 +5125,8 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             self.last_filter_fields.clear();
             self.last_card_rects.clear();
             self.last_gas_rects.clear();
+            self.last_action_rects.clear();
+            self.last_action_enabled.clear();
             let body = Rect::from_min_max(pos2(rect.left() + 16.0, rect.top() + 46.0), pos2(rect.right() - 16.0, rect.bottom() - 10.0));
             dashed_round_rect(&p, body, 10.0, Stroke::new(1.0, Color32::from_rgb(0xCF, 0xD8, 0xE3)));
             widgets::text(&p, body.center(), Align2::CENTER_CENTER, "尚未扫描设备", theme::regular(12.5), MUTED);
@@ -5385,11 +5433,22 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         }
         if any_pulse || self.card_rings.any_active(ring_now) { ui.ctx().request_repaint_after(std::time::Duration::from_millis(16)); }
 
-        // action bar
+        // action bar — enablement = main_window._update_actions 6104–6120 (the busy half is synchronous in Rust):
+        //   previous_btn.setEnabled(has and not busy and current_index > 0)
+        //   last = has and current_index >= len(conditions) − 1
+        //   can_next = has and not busy and not (last and (read_only or applied_index is not None))
+        //   apply_btn = has and connected and not busy and not read_only;  shut_btn = connected and not busy and not read_only
+        //   auto_step_btn is never disabled.  has = bool(self.conditions) (not the selected row).
         let by = rect.bottom() - 52.0;
         let bh = 32.0;
-        let has_cond = self.state.selected().is_some();
+        let n_cond = self.state.conditions().len();
+        let has_cond = n_cond > 0;
+        let cur_cond = self.state.selected_condition.unwrap_or(0).min(n_cond.saturating_sub(1));
+        let last_cond = has_cond && cur_cond >= n_cond.saturating_sub(1);
+        let has_applied = self.applied_condition_index().is_some();
         let can_write = self.state.connected && !self.state.read_only;
+        self.last_action_rects.clear();
+        self.last_action_enabled.clear();
         let labels = ["上一工况", "下一工况", "应用", "自动步进", "全部归零"];
         let avail = rect.width() - 32.0;
         let gap = 8.0_f32;
@@ -5401,12 +5460,14 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         for (i, label) in labels.iter().enumerate() {
             let r = Rect::from_min_size(pos2(bx, by), vec2(widths[i].min(avail), bh));
             let (enabled, primary, danger) = match i {
-                0 => (has_cond && self.state.selected_condition.unwrap_or(0) > 0, false, false),
-                1 => (has_cond && self.state.selected_condition.unwrap_or(0) + 1 < self.state.conditions().len(), false, false),
+                0 => (has_cond && cur_cond > 0, false, false),
+                1 => (has_cond && !(last_cond && (self.state.read_only || has_applied)), false, false),
                 2 => (has_cond && can_write, true, false),
                 3 => (true, false, false),
                 _ => (can_write, false, true),
             };
+            self.last_action_rects.push((label.to_string(), r));
+            self.last_action_enabled.push((label.to_string(), enabled));
             let resp = ui.interact(r, ui.id().with(("act", i)), Sense::click());
             if resp.hovered() && enabled && !panel_blocked { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
             let (fill, border, text_color, icon_color) = if primary && enabled {
