@@ -2232,6 +2232,8 @@ impl MainView {
     }
 
     pub fn paint(&mut self, ui: &mut Ui) {
+        // main_window._check_memory exit step: `self.close()` after writing diagnostics and logging the ERROR line.
+        if self.state.exit_requested { ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close); }
         let ctx = ui.ctx().clone();
         self.ensure_boot(&ctx);
         self.state.tick();

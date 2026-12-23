@@ -3942,3 +3942,64 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 7. 其它既有差异沿用第九十三–一百零三段（诊断对话框结构性缺口、worker 自动重连退避循环未移植、daemon 判定/失败回写差异、设置串口表 Rust 可编辑、数值栏格式、剩余日志候选如 `只读安全模式：未执行零点校验。` 等）。
 8. 仅离屏 wgpu/kittest 与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
 
+
+---
+
+## P5c（第一百零五段）：内存看门狗阶梯行为对齐 Python（`_check_memory` warn/shed/exit：降频、停采+裁剪缓存、写内存诊断并退出；`_trim_buffers` / `_write_memory_diagnostics` / `write_diagnostics`）
+
+### 背景与基准（Python `main_window.py` `_memory_timer` 674–677 / `_check_memory` 5765–5795 / `_trim_buffers` 5797–5807 / `_write_memory_diagnostics` 5836–5844、`memory.py` `Watchdog` 118–147 / `write_diagnostics` 105–115）
+
+- **触发**：`_memory_timer` 每 **5 s** 调 `_check_memory()`：`value = memory_sample()`；`self._memory_sample = value`；`step = self._memory_watchdog.update(value)`。`Watchdog.update`：`peak_mb = max(peak_mb, value.private_mb)`；`level = level_for(value.private_mb)`；**仅当 level 高于当前阶梯时**更新 `self.level` 并返回新 level（`ok → warn → shed → exit` 单调阶梯；同级或更低返回 `None`）。
+- **warn 步**：`_memory_reduced = True`；`poll_interval_ms = max(1000, old or 200)`；`WARN "内存 {private_mb:.0f} MB 超过 1.5 GB，轮询已降到 1 Hz。"`。
+- **shed 步**：`_trend_shed = True`；`_trim_buffers()`（每设备 `_trend_history` 超 600 点只留最后 600；日志面板 `entries` 超 200 条只留最后 200 并重绘；`_update_cards()`）；`poll_interval_ms = 2000`；`ERROR "内存 {private_mb:.0f} MB 超过 2.5 GB，已停止曲线采集并裁剪缓存。"`；`_append_trends` 在 `_trend_shed` 时直接 return（停止曲线采集）。
+- **exit 步**：`_write_memory_diagnostics()` → 调 `memory.write_diagnostics(logs_dir(), {"summary": self._memory_summary(), "devices": [d.id for d in self._devices]})` 写 `<logs_dir>/memory-diagnostics-YYYYMMDD-HHMMSS.json`（`mkdir(parents=True, exist_ok=True)`；pretty JSON `indent=2`、`ensure_ascii=False`、UTF-8；缺 `at` 时补 `time.strftime("%Y-%m-%dT%H:%M:%S")`）；成功记 `INFO "内存诊断已写入 {path}"`，`OSError` 记 `ERROR "内存诊断写入失败：{exc}"`；随后 `ERROR "内存 {private_mb:.0f} MB 超过 3 GB，控制台将自行退出。"`；然后 `self.close()`。
+- **`_reset_buffers`** 清空趋势历史与日志视图、`_trend_shed = False`、`_memory_reduced = False`（**不降低** `_memory_watchdog.level` 阶梯、不恢复 `poll_interval_ms`），最后 `INFO "已重置曲线与日志缓冲。"`。
+- **Rust 改动前（第一百零四段后）**：只有采样/峰值/阈值/展示与重置缓冲；**没有** 5 s 检查定时器、阶梯状态、降频、停采/裁剪、内存诊断文件写入与退出。
+
+### 改动
+
+**`rust/crates/alicat-core/src/memory.rs`**
+
+- 新 `pub fn write_diagnostics(folder: &Path, mut payload: serde_json::Value) -> std::io::Result<PathBuf>`：`create_dir_all`；文件名 `memory-diagnostics-{YYYYMMDD-HHMMSS}.json`（`chrono::Local`）；payload 为对象且无 `at` 键时插入 `at = YYYY-MM-DDTHH:MM:SS`；`serde_json::to_string_pretty` 写 UTF-8（保留非 ASCII 原字符），返回路径。
+
+**`rust/crates/alicat-app/src/ui/state.rs`**
+
+- `UiState` 新字段：`memory_level: &'static str`（初值 `"ok"`，Watchdog.level 粘性阶梯）、`memory_reduced: bool`、`trend_shed: bool`、`last_memory_check: Option<Instant>`（初值 `Some(Instant::now())`，首次 5 s 后检查）、`memory_sample: Option<MemorySample>`、`exit_requested: bool`（初值 false）。
+- `tick()`：在 `refresh_memory_peak()` 之后，若 `last_memory_check` 距今 ≥ 5 s（或 None）则置为当前时间并调 `check_memory()`（真实 `memory::sample()`）；随后照常轮询/记录。
+- 新 `pub fn check_memory(&mut self)` → `check_memory_with_sample(alicat_core::memory::sample())`；新 `pub fn check_memory_with_sample(&mut self, value: Option<MemorySample>)`（便于以合成样本确定性测试阶梯）：样本两项 MiB 四舍五入 0.1 存入 `memory_sample`；`private_mb > memory_peak_mb` 时更新峰值；`level = level_for(private_mb)`；按 `rank(ok=0,warn=1,shed=2,exit=3)` 仅当高于 `self.memory_level` 时更新并执行对应步：
+  - `warn`：`memory_reduced = true`；`poll_interval_ms = max(1000, 旧值或 200)`；`push_log("WARN", format!("内存 {private_mb:.0} MB 超过 1.5 GB，轮询已降到 1 Hz。"))`；
+  - `shed`：`trend_shed = true`；`trim_buffers()`；`poll_interval_ms = 2000`；`push_log("ERROR", format!("内存 {private_mb:.0} MB 超过 2.5 GB，已停止曲线采集并裁剪缓存。"))`；
+  - `exit`：`write_memory_diagnostics()`；`push_log("ERROR", format!("内存 {private_mb:.0} MB 超过 3 GB，控制台将自行退出。"))`；`exit_requested = true`。
+- 新 `pub fn trim_buffers(&mut self)`：`card_recent` 每设备超 600 点留最后 600（现有 60 上限下为 no-op，占位对应 `_trend_history`）；`logs` 超 200 条时 `drain` 掉最旧至 200 条。
+- 新 `pub fn write_memory_diagnostics(&mut self)`：payload `{"summary": {memory_mb, working_set_mb, peak_mb, level, trend_points, log_rows, poll_ms}, "devices": [启用设备 id…]}`；写入 `self.session_base`（对应 Python `logs_dir()`）；成功 `push_log("INFO", format!("内存诊断已写入 {}", path.display()))`，失败 `push_log("ERROR", format!("内存诊断写入失败：{exc}"))`。
+- `memory_summary`：`level` 改为粘性——`if memory_level == "ok" { level_for(当前样本) } else { memory_level }`（对应 Python `watchdog.level`）。
+- `update_card_tracking`：当快照签名变化时仍更新 `card_settle`，但 `card_recent` 追加（曲线/卡片历史点）仅在 `!trend_shed` 时进行（对应 `_append_trends` 在 `_trend_shed` 时跳过）；`recent_actuals`（流量表观察窗）不受影响。
+- `reset_buffers`：在原有清空缓冲/峰值后增加 `memory_reduced = false; trend_shed = false;`（对齐 `_reset_buffers` 的 `_memory_reduced=False / _trend_shed=False`；不重置 `memory_level` 阶梯与 `poll_interval_ms`，同 Python 源码）。
+
+**`rust/crates/alicat-app/src/ui/main_view.rs`**
+
+- `paint` 开头：`if self.state.exit_requested { ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close); }`（对应 Python exit 步的 `self.close()`）。
+
+### 验证
+
+- 新测 `snapshot_tests::memory_watchdog_ladder_trims_buffers_writes_diagnostics_and_resets_like_python`（临时 `session_base/logs`、`stats_path`、`config_path_override`，结尾清理；用合成 `MemorySample` 走 `check_memory_with_sample`，不分配 GB 内存）：
+  1. **ok 样本** 100 MiB：仅记录样本/峰值（`memory_peak_mb == 100.0`、`memory_sample.private_mb == 100.0`），阶梯 ok、无日志、轮询仍 200 ms。
+  2. **warn 样本** 1600 MiB：`memory_level == "warn"`、`memory_reduced` 真、`poll_interval_ms == 1000`（200 → 1000）、峰值 1600；新增唯一日志 `WARN "内存 1600 MB 超过 1.5 GB，轮询已降到 1 Hz。"`；随后 warn 区间样本 1700：不再记日志（仅升阶才动作）但峰值升到 1700；`memory_summary().level == "warn"`（粘性）。
+  3. **shed 样本** 2600 MiB：先往日志塞到 >200 条（240 条唯一「看门狗测试日志 i」）：触发后 `memory_level=="shed"`、`trend_shed` 真、`poll_interval_ms == 2000`；`logs.len() == 201`（裁到最新 200 再追加 ERROR → 201；首条变为 `看门狗测试日志 41`）；最后一条 `ERROR "内存 2600 MB 超过 2.5 GB，已停止曲线采集并裁剪缓存。"`；停采验证：改动快照 `mass_flow` 使签名变化后 `update_card_tracking`，`card_recent` 各设备长度不变（未追加点）。
+  4. **重置缓冲**：`reset_buffers()` 后 `trend_shed/memory_reduced` 为假，`memory_level` 仍 `"shed"`（阶梯粘性同 Python）、`poll_interval_ms` 仍 2000；日志仅剩 `INFO "已重置曲线与日志缓冲。"`；`card_recent` 总点数 0。
+  5. **exit 样本** 3200 MiB：`memory_level == "exit"`、`exit_requested == true`；最后两条日志依次为 `INFO "内存诊断已写入 <path>"` 与 `ERROR "内存 3200 MB 超过 3 GB，控制台将自行退出。"`；`<session_base>` 下恰一个 `memory-diagnostics-YYYYMMDD-HHMMSS.json`（文件名长度校验日期时间格式）；解析 JSON：`summary.level=="exit"`、`summary.peak_mb==3200.0`、`summary.memory_mb>0`、`summary.log_rows==1`、`summary.poll_ms==2000`、`devices` 等于启用设备 id 列表（4 台 demo）、`at` 为 19 字符时间戳。
+  6. **写入失败**：`session_base` 指向普通文件 `blocker` → exit 样本触发：最后两条日志依次为 `ERROR "内存诊断写入失败：…"`、`ERROR "内存 3200 MB 超过 3 GB，控制台将自行退出。"`，`exit_requested` 仍为真。
+- 运行：新测单跑 **1 passed**（0.88 s）；全量 `cargo test --workspace --offline`：**第一次运行** app 测试二进制在第 63 个测试后以 `0xc0000005 STATUS_ACCESS_VIOLATION` 异常退出（日志末尾附近为 `flow_gauge_particles_window_and_arc_follow_python` / `flow_visual_colours_and_snapshot` 等离屏 wgpu 渲染测试；之前 `RENDER_LOCK` 仅串行化渲染调用，未复现原因）；**立即重跑** rc=0 → **332 passed**（app bin 133 = 132 + 1；core lib 98、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 388.36 s）。既有内存摘要/设置运行页测试全过。
+- **docs 快照同步**：`docs/rust-verify/ui` 128 张既有快照重写（离屏 wgpu 字节非完全确定）；无新增/删除正式快照（`dialog_settings_runtime.png` 已在库中）。
+
+### 已知差异与限制（P5c 第一百零五段）
+
+1. **阶梯触发只用合成样本测试**：真实 `check_memory` 由 `tick` 每 5 s 调一次（真实 `memory::sample()`），在测试/正常进程中内存远低于 1.5 GB 不会触发任何步；warn/shed/exit 的触发全部通过 `check_memory_with_sample(Some(合成样本))` 确定性验证，未在真实 1.5/2.5/3 GB 进程上验证（也不应在测试中分配 GB 级内存）。阶梯粘性与「同级不再记日志」经合成样本序列验证。
+2. **`memory_summary` 仍每次实时采样**：Python `_memory_summary` 用 `_memory_sample or memory_sample()`（5 s 内复用上次 `_check_memory` 的样本，峰值/level 来自 Watchdog）；Rust `memory_summary` 每次调用实时采样当前进程（`memory_sample` 字段仅记录 `check_memory` 的最近样本，未被 summary 复用），峰值由每 tick 的 `refresh_memory_peak` 与 `check_memory` 双向更新；显示 MB 可能在 5 s 窗口内与 Python 略异，level 阶梯/阈值一致。
+3. **`_trend_history`（600 点/设备趋势）仍未移植**：`trim_buffers` 对 `card_recent` 的 600 点裁剪在现有 60 点上限下为空操作；`trend_shed` 仅停止 `card_recent` 追加（对应 `_append_trends`），`recent_actuals`（流量表观察窗）与 `card_settle` 仍更新；Python `_trend_shed` 只停 `_append_trends`，但 Python 有独立趋势历史缓冲，Rust 两者不等价；`_memory_reduced` 标志在 Python 中仅置位/复位（本段同样保存字段，无其它读取点）。
+4. **退出动作**：Rust exit 步置 `exit_requested`，由 `MainView::paint` 发 `ViewportCommand::Close` 请求关闭窗口；Python `self.close()` 触发 `closeEvent`（含会话收尾等既有清理）。Rust 关闭路径的会话/引擎清理依赖既有 eframe 退出流程，未在本段改动，也未在 kittest 中实际执行关闭（新测只断言标志与日志/文件）；真实桌面退出行为未验证。
+5. **`write_memory_diagnostics` 细节**：文件名/pretty JSON/`at` 时间戳格式与 Python 同；同秒内多次写同名文件覆盖（Python 同样）；目录创建失败/写入失败统一映射为 `ERROR "内存诊断写入失败：{exc}"`（Python 仅捕 `OSError`）；payload `summary` 键与 `_memory_summary` 一致（`memory_mb/working_set_mb/peak_mb/level/trend_points/log_rows/poll_ms`），但 `trend_points` 仍为 `card_recent` 点数和、`level` 为粘性阶梯、`memory_mb` 为私有字节实时值；`devices` 用 `cfg.devices` 中 `enabled` 的 id（Python `self._devices`）。测试校验了写入内容关键字段。
+6. **`reset_buffers` 后 Warranty 状态**：与 Python 源码一致，重置只清 `trend_shed/memory_reduced` 与缓冲，不降 `memory_level`、不恢复 `poll_interval_ms`；因此若曾触发 warn/shed，重置后 `memory_summary().level` 仍显示粘性高等级、轮询间隔保持 1000/2000 ms，直至重启。这是照搬 Python 当前行为，未按 tooltip「内存状态回到正常」修正（若需修正须同时改 Python 参考/需求确认）。
+7. **首次全量测试异常退出**：见验证——第一次全量运行出现 `0xc0000005`（app 测试二进制、约 63 个测试后、wgpu 渲染类测试附近），立即重跑 332 全过；前一版（第一百零四段）全量 331 通过无此现象，本段新增逻辑不涉及渲染且新测不渲染，但无法证明与改动完全无关——记录为待观察的偶发崩溃（历史注释亦提到并行 wgpu 渲染曾出现 access violation，由 `RENDER_LOCK` 串行化渲染调用缓解）。若后续复现需进一步隔离（如测试线程数=1 或进程内并行限制）。
+8. 其它既有差异沿用第九十三–一百零四段（诊断对话框整体未移植、worker 自动重连退避循环未移植、daemon 判定/失败回写差异、设置串口表可编辑、数值栏格式、剩余日志候选如 `只读安全模式：未执行零点校验。`/单位切换等）；仅离屏 wgpu/kittest、合成样本与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
+

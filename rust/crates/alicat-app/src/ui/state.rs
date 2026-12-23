@@ -408,6 +408,14 @@ pub struct UiState {
     pub poll_ms: f64,
     /// Peak private memory MiB seen by memory_summary/refresh_memory_peak (Watchdog.peak_mb).
     pub memory_peak_mb: f64,
+    /// Watchdog.level: sticky ok → warn → shed → exit ladder (memory.py Watchdog.update returns a step only when it rises).
+    pub memory_level: &'static str,
+    pub memory_reduced: bool,
+    pub trend_shed: bool,
+    pub last_memory_check: Option<Instant>,
+    pub memory_sample: Option<alicat_core::memory::MemorySample>,
+    /// Set when the memory watchdog reaches exit; MainView sends ViewportCommand::Close (Python self.close()).
+    pub exit_requested: bool,
     pub started: Instant,
     pub connected_at: Option<Instant>,
     pub action_note: String,
@@ -519,7 +527,7 @@ impl UiState {
             search: String::new(), last_poll: None, freeze_poll: false,
             card_settle: std::collections::BTreeMap::new(), card_recent: std::collections::BTreeMap::new(), card_sig: std::collections::BTreeMap::new(), recent_actuals: std::collections::BTreeMap::new(),
             supply_monitor: alicat_core::supply::SupplyMonitor::new(4.0, 3.0), supply_warnings: std::collections::BTreeMap::new(), supply_log_seen: std::collections::BTreeMap::new(),
-            poll_ms: 0.0, memory_peak_mb: 0.0, started: Instant::now(),
+            poll_ms: 0.0, memory_peak_mb: 0.0, memory_level: "ok", memory_reduced: false, trend_shed: false, last_memory_check: Some(Instant::now()), memory_sample: None, exit_requested: false, started: Instant::now(),
             connected_at: None, action_note: String::new(), last_apply: None, condition_applied_at: None, sheet_visible_columns: None, table_columns_key: String::new(), workbook_full: None, dwell: None, auto_step: false, source_linked: false, edited_cells: std::collections::BTreeSet::new(), pending_edits: std::collections::BTreeMap::new(), source_sync_guard_until: None, source_expected_mtime: None, source_reload_at: None, status_detail: String::new(), source_watch_path: String::new(), source_watch_mtime: None, source_watch_checked_at: None, demo_latency_s: 0.012,
             view_mode,
             bridge: None, bridge_queue: None, control_zero_at: Vec::new(),
@@ -1248,9 +1256,12 @@ impl UiState {
                 let setpoint = snap.as_ref().and_then(|s| s.setpoint);
                 let tracker = self.card_settle.entry(device.id.clone()).or_insert_with(|| SettleTracker::new(SETTLE_SECONDS));
                 tracker.update(now, setpoint, dev, DEFAULT_TOLERANCE_PCT);
-                let recent = self.card_recent.entry(device.id.clone()).or_default();
-                recent.push(snap.as_ref().and_then(|s| s.mass_flow));
-                if recent.len() > 60 { recent.drain(..20); }
+                // main_window._append_trends: no curve samples while the memory watchdog has shed trend collection
+                if !self.trend_shed {
+                    let recent = self.card_recent.entry(device.id.clone()).or_default();
+                    recent.push(snap.as_ref().and_then(|s| s.mass_flow));
+                    if recent.len() > 60 { recent.drain(..20); }
+                }
             }
         }
     }
@@ -1258,6 +1269,11 @@ impl UiState {
     /// Advance time: drain logs, poll the demo engine every 200 ms.
     pub fn tick(&mut self) {
         self.refresh_memory_peak();
+        // main_window._memory_timer (5 s): sample the process and step down the memory ladder when needed
+        if self.last_memory_check.map(|t| t.elapsed() >= Duration::from_secs(5)).unwrap_or(true) {
+            self.last_memory_check = Some(Instant::now());
+            self.check_memory();
+        }
         self.drain_logs();
         self.drain_bridge();
         self.check_control_zero();
@@ -1663,7 +1679,7 @@ pub(crate) fn daemon_boot_level(message: &str) -> &'static str {
             memory_mb,
             working_set_mb,
             peak_mb: self.memory_peak_mb.max(memory_mb),
-            level: alicat_core::memory::level_for(memory_mb),
+            level: if self.memory_level == "ok" { alicat_core::memory::level_for(memory_mb) } else { self.memory_level },
             trend_points,
             log_rows: self.logs.len(),
             poll_ms: self.cfg.safety.poll_interval_ms,
@@ -1677,7 +1693,74 @@ pub(crate) fn daemon_boot_level(message: &str) -> &'static str {
         self.recent_actuals.clear();
         self.logs.clear();
         self.memory_peak_mb = 0.0;
+        // main_window._reset_buffers: _trend_shed = False; _memory_reduced = False (the watchdog level ladder, like Python, is not lowered)
+        self.memory_reduced = false;
+        self.trend_shed = false;
         self.push_log("INFO", "已重置曲线与日志缓冲。".into());
+    }
+
+    /// main_window._check_memory: sample the process (called by tick every 5 s).
+    pub fn check_memory(&mut self) { self.check_memory_with_sample(alicat_core::memory::sample()); }
+
+    /// main_window._check_memory / Watchdog.update: remember the sample and peak; when the private-MiB level rises a
+    /// step: warn → poll interval at least 1000 ms + WARN log; shed → trend_shed, _trim_buffers (last 200 logs), 2000 ms
+    /// poll + ERROR log; exit → write the memory diagnostics file (INFO or ERROR log) + ERROR log + exit_requested.
+    pub fn check_memory_with_sample(&mut self, value: Option<alicat_core::memory::MemorySample>) {
+        let Some(value) = value else { return; };
+        let round1 = |x: f64| (x * 10.0).round() / 10.0;
+        let sample = alicat_core::memory::MemorySample { working_set_mb: round1(value.working_set_mb), private_mb: round1(value.private_mb) };
+        self.memory_sample = Some(sample);
+        let private_mb = sample.private_mb;
+        if private_mb > self.memory_peak_mb { self.memory_peak_mb = private_mb; }
+        let level = alicat_core::memory::level_for(private_mb);
+        let rank = |l: &str| match l { "warn" => 1, "shed" => 2, "exit" => 3, _ => 0 };
+        if rank(level) <= rank(self.memory_level) { return; }
+        self.memory_level = level;
+        match level {
+            "warn" => {
+                self.memory_reduced = true;
+                let cur = if self.cfg.safety.poll_interval_ms <= 0 { 200 } else { self.cfg.safety.poll_interval_ms };
+                self.cfg.safety.poll_interval_ms = cur.max(1000);
+                self.push_log("WARN", format!("内存 {private_mb:.0} MB 超过 1.5 GB，轮询已降到 1 Hz。"));
+            }
+            "shed" => {
+                self.trend_shed = true;
+                self.trim_buffers();
+                self.cfg.safety.poll_interval_ms = 2000;
+                self.push_log("ERROR", format!("内存 {private_mb:.0} MB 超过 2.5 GB，已停止曲线采集并裁剪缓存。"));
+            }
+            "exit" => {
+                self.write_memory_diagnostics();
+                self.push_log("ERROR", format!("内存 {private_mb:.0} MB 超过 3 GB，控制台将自行退出。"));
+                self.exit_requested = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// main_window._trim_buffers: cap trend/curve buffers (600 points per device; Rust card_recent is already shorter)
+    /// and keep only the newest 200 log rows.
+    pub fn trim_buffers(&mut self) {
+        for v in self.card_recent.values_mut() {
+            if v.len() > 600 { let drop = v.len() - 600; v.drain(0..drop); }
+        }
+        if self.logs.len() > 200 { let drop = self.logs.len() - 200; self.logs.drain(0..drop); }
+    }
+
+    /// main_window._write_memory_diagnostics: write <session_base>/memory-diagnostics-YYYYMMDD-HHMMSS.json with the
+    /// memory summary and enabled device ids, logging INFO 内存诊断已写入 {path} or ERROR 内存诊断写入失败：{exc}.
+    pub fn write_memory_diagnostics(&mut self) {
+        let s = self.memory_summary();
+        let summary = serde_json::json!({
+            "memory_mb": s.memory_mb, "working_set_mb": s.working_set_mb, "peak_mb": s.peak_mb,
+            "level": s.level, "trend_points": s.trend_points, "log_rows": s.log_rows, "poll_ms": s.poll_ms
+        });
+        let devices: Vec<String> = self.cfg.devices.iter().filter(|d| d.enabled).map(|d| d.id.clone()).collect();
+        let payload = serde_json::json!({"summary": summary, "devices": devices});
+        match alicat_core::memory::write_diagnostics(&self.session_base, payload) {
+            Ok(path) => self.push_log("INFO", format!("内存诊断已写入 {}", path.display())),
+            Err(exc) => self.push_log("ERROR", format!("内存诊断写入失败：{exc}")),
+        }
     }
 
     pub fn elapsed_label(&self) -> String {

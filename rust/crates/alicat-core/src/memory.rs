@@ -60,6 +60,20 @@ pub fn memory_fraction(mb: Option<f64>) -> f32 {
     match mb { Some(v) if v.is_finite() => ((v / 256.0).clamp(0.04, 1.0)) as f32, _ => 0.0 }
 }
 
+/// alicat_console.memory.write_diagnostics: leave a machine-readable record next to the run logs —
+/// `<folder>/memory-diagnostics-YYYYMMDD-HHMMSS.json` with pretty UTF-8 JSON and an `at` timestamp default.
+pub fn write_diagnostics(folder: &std::path::Path, mut payload: serde_json::Value) -> std::io::Result<std::path::PathBuf> {
+    std::fs::create_dir_all(folder)?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let path = folder.join(format!("memory-diagnostics-{stamp}.json"));
+    if let serde_json::Value::Object(ref mut map) = payload {
+        map.entry("at".to_string()).or_insert_with(|| serde_json::Value::String(chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()));
+    }
+    let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string());
+    std::fs::write(&path, text)?;
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

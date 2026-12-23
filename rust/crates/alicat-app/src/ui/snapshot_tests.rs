@@ -10274,3 +10274,119 @@ fn settings_runtime_memory_summary_and_reset_buffers_like_python() {
     render_sized(v2, "ui_dialog_settings_runtime.png", (1100.0, 900.0));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn memory_watchdog_ladder_trims_buffers_writes_diagnostics_and_resets_like_python() {
+    // Python main_window._memory_timer (5 s) → _check_memory: Watchdog.update returns a step only when the level rises
+    // ok → warn → shed → exit. warn: _memory_reduced = True, poll_interval_ms = max(1000, old or 200), WARN
+    // "内存 {private_mb:.0f} MB 超过 1.5 GB，轮询已降到 1 Hz。"; shed: _trend_shed = True, _trim_buffers() (trend history
+    // capped 600, log view keeps the newest 200), poll_interval_ms = 2000, ERROR
+    // "内存 {private_mb:.0f} MB 超过 2.5 GB，已停止曲线采集并裁剪缓存。"; exit: _write_memory_diagnostics() (INFO
+    // "内存诊断已写入 {path}" or ERROR "内存诊断写入失败：{exc}"), ERROR
+    // "内存 {private_mb:.0f} MB 超过 3 GB，控制台将自行退出。", then self.close(). _reset_buffers clears trend history +
+    // log view, sets _trend_shed = False and _memory_reduced = False (watchdog level stays sticky), then INFO
+    // "已重置曲线与日志缓冲。". memory.write_diagnostics: <folder>/memory-diagnostics-YYYYMMDD-HHMMSS.json, pretty
+    // UTF-8 JSON, adds "at" when missing.
+    use alicat_core::memory::MemorySample;
+    let dir = std::env::temp_dir().join(format!("alicat-memwatch-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.set_session_base(dir.join("logs"));
+    state.stats_path = dir.join("stats.json");
+    state.config_path_override = Some(dir.join("cfg.json"));
+    state.poll_now();
+    assert_eq!(state.cfg.safety.poll_interval_ms, 200);
+    // fill the log view beyond 200 rows (unique lines) so shed's trim is observable
+    for i in 0..240 { state.push_log("INFO", format!("看门狗测试日志 {i}")); }
+    assert!(state.logs.len() > 200);
+    // (1) ok sample: only records the sample/peak, no step
+    let n0 = state.logs.len();
+    state.check_memory_with_sample(Some(MemorySample { working_set_mb: 50.0, private_mb: 100.0 }));
+    assert_eq!(state.memory_level, "ok");
+    assert!(!state.memory_reduced && !state.trend_shed);
+    assert_eq!(state.memory_peak_mb, 100.0);
+    assert_eq!(state.memory_sample.map(|s| s.private_mb), Some(100.0));
+    assert_eq!(state.cfg.safety.poll_interval_ms, 200);
+    assert_eq!(state.logs.len(), n0, "ok sample logs nothing");
+    // (2) warn sample 1600 MB: poll ≥ 1000 ms + WARN line; peak 1600
+    let n1 = state.logs.len();
+    state.check_memory_with_sample(Some(MemorySample { working_set_mb: 400.0, private_mb: 1600.0 }));
+    assert_eq!(state.memory_level, "warn");
+    assert!(state.memory_reduced);
+    assert_eq!(state.cfg.safety.poll_interval_ms, 1000);
+    assert_eq!(state.memory_peak_mb, 1600.0);
+    let new1: Vec<(String, String)> = state.logs.iter().skip(n1).map(|e| (e.level.clone(), e.text.clone())).collect();
+    assert_eq!(new1, vec![("WARN".to_string(), "内存 1600 MB 超过 1.5 GB，轮询已降到 1 Hz。".to_string())]);
+    // a later warn-range sample does not step again (Watchdog only returns rising steps) but still raises the peak
+    let n2 = state.logs.len();
+    state.check_memory_with_sample(Some(MemorySample { working_set_mb: 420.0, private_mb: 1700.0 }));
+    assert_eq!(state.logs.len(), n2, "rising within the same level does not log again");
+    assert_eq!(state.memory_peak_mb, 1700.0);
+    assert_eq!(state.memory_level, "warn");
+    assert_eq!(state.memory_summary().level, "warn", "summary reports the sticky watchdog level");
+    // (3) shed sample 2600 MB: trim logs to 200 then append the ERROR → 201 rows; 2000 ms poll; trend_shed set
+    state.check_memory_with_sample(Some(MemorySample { working_set_mb: 450.0, private_mb: 2600.0 }));
+    assert_eq!(state.memory_level, "shed");
+    assert!(state.trend_shed);
+    assert_eq!(state.cfg.safety.poll_interval_ms, 2000);
+    assert_eq!(state.logs.len(), 201, "log view trimmed to the newest 200 rows + the ERROR line");
+    let last = state.logs.last().unwrap();
+    assert_eq!(last.level, "ERROR");
+    assert_eq!(last.text, "内存 2600 MB 超过 2.5 GB，已停止曲线采集并裁剪缓存。");
+    assert_eq!(state.logs[0].text, "看门狗测试日志 41", "40 oldest rows dropped (240 + earlier lines - 200)");
+    // trend collection is halted: a changed card snapshot no longer appends to card_recent while trend_shed
+    let lens_before: Vec<usize> = state.card_recent.values().map(|v| v.len()).collect();
+    if let Some(s) = state.snapshots.get_mut(0) { s.mass_flow = Some(s.mass_flow.unwrap_or(0.0) + 0.001); }
+    state.update_card_tracking(123.0);
+    let lens_after: Vec<usize> = state.card_recent.values().map(|v| v.len()).collect();
+    assert_eq!(lens_after, lens_before, "no curve points appended while trend_shed is set");
+    // (4) 重置缓冲: clears buffers/flags (level ladder and poll interval stay as Python leaves them), INFO line only
+    state.reset_buffers();
+    assert!(!state.trend_shed);
+    assert!(!state.memory_reduced);
+    assert_eq!(state.memory_level, "shed", "watchdog level ladder is sticky like Python (reset only clears the flags)");
+    assert_eq!(state.cfg.safety.poll_interval_ms, 2000, "reset does not restore the poll interval (same as Python)");
+    assert_eq!(state.logs.len(), 1);
+    assert_eq!(state.logs[0].level, "INFO");
+    assert_eq!(state.logs[0].text, "已重置曲线与日志缓冲。");
+    assert_eq!(state.card_recent.values().map(|v| v.len()).sum::<usize>(), 0);
+    // (5) exit sample 3200 MB: diagnostics file written (INFO) then the ERROR exit line; exit_requested set for MainView
+    state.check_memory_with_sample(Some(MemorySample { working_set_mb: 500.0, private_mb: 3200.0 }));
+    assert_eq!(state.memory_level, "exit");
+    assert!(state.exit_requested, "MainView.paint sends ViewportCommand::Close when exit_requested");
+    let last2: Vec<(String, String)> = state.logs.iter().rev().take(2).rev().map(|e| (e.level.clone(), e.text.clone())).collect();
+    assert_eq!(last2[0].0, "INFO");
+    assert!(last2[0].1.starts_with("内存诊断已写入 "), "diagnostics INFO line first: {last2:?}");
+    let diag_path = last2[0].1.strip_prefix("内存诊断已写入 ").unwrap().to_string();
+    assert_eq!(last2[1], ("ERROR".to_string(), "内存 3200 MB 超过 3 GB，控制台将自行退出。".to_string()));
+    let logs_dir = dir.join("logs");
+    let files: Vec<String> = std::fs::read_dir(&logs_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.starts_with("memory-diagnostics-") && n.ends_with(".json")).collect();
+    assert_eq!(files.len(), 1, "one diagnostics file in the session/log folder: {files:?}");
+    let file_name = diag_path.rsplit(|c| c == '/' || c == '\\').next().unwrap().to_string();
+    assert_eq!(file_name, files[0]);
+    assert!(files[0].len() == "memory-diagnostics-YYYYMMDD-HHMMSS.json".len(), "timestamped name: {}", files[0]);
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&diag_path).unwrap()).unwrap();
+    assert_eq!(saved["summary"]["level"], "exit");
+    assert_eq!(saved["summary"]["peak_mb"], 3200.0);
+    assert!(saved["summary"]["memory_mb"].as_f64().unwrap() > 0.0);
+    assert_eq!(saved["summary"]["log_rows"], 1, "summary sampled before the diagnostics INFO line is appended");
+    assert_eq!(saved["summary"]["poll_ms"], 2000);
+    let devs: Vec<String> = saved["devices"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+    let expected_devs: Vec<String> = state.cfg.devices.iter().filter(|d| d.enabled).map(|d| d.id.clone()).collect();
+    assert_eq!(devs, expected_devs);
+    assert!(saved["at"].as_str().map(|s| s.len() == 19).unwrap_or(false), "at timestamp added: {:?}", saved["at"]);
+    // (6) diagnostics write failure: session_base points at a regular file → ERROR 内存诊断写入失败：… then the exit ERROR
+    let blocker = dir.join("blocker");
+    std::fs::write(&blocker, b"x").unwrap();
+    let mut st2 = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    st2.session_base = blocker;
+    st2.check_memory_with_sample(Some(MemorySample { working_set_mb: 500.0, private_mb: 3200.0 }));
+    assert!(st2.exit_requested);
+    let tail: Vec<(String, String)> = st2.logs.iter().rev().take(2).rev().map(|e| (e.level.clone(), e.text.clone())).collect();
+    assert_eq!(tail[0].0, "ERROR");
+    assert!(tail[0].1.starts_with("内存诊断写入失败："), "write failure logged as ERROR: {tail:?}");
+    assert_eq!(tail[1], ("ERROR".to_string(), "内存 3200 MB 超过 3 GB，控制台将自行退出。".to_string()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
