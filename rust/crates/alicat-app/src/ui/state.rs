@@ -1590,7 +1590,7 @@ impl UiState {
         });
         let mut messages: Vec<String> = Vec::new();
         let daemon_ready = daemon_boot::prepare_daemon_for_connect(&cfg, config_path.as_deref(), Some(&self.profile_path), &mut |m| messages.push(m.to_string()));
-        for m in messages { self.push_log("INFO", m); }
+        for m in messages { let level = Self::daemon_boot_level(&m); self.push_log(level, m); }
         if daemon_ready {
             let daemon = DaemonEngine::from_config(&cfg, self.read_only);
             self.engine = Some(EngineHandle::daemon(daemon));
@@ -1609,6 +1609,12 @@ impl UiState {
         }
         self.connect();
     }
+
+/// main_window._prepare_daemon_for_connect's log callback: daemon_boot messages are WARN when they mention 回退
+/// (fall back to the window-direct serial link), INFO otherwise.
+pub(crate) fn daemon_boot_level(message: &str) -> &'static str {
+    if message.contains("回退") { "WARN" } else { "INFO" }
+}
 
     /// True when the window is served by the I/O daemon rather than an in-process engine.
     pub fn uses_daemon(&self) -> bool { self.engine.as_ref().map(|e| e.is_daemon()).unwrap_or(false) }

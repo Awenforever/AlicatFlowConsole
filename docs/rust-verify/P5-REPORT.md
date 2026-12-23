@@ -3842,3 +3842,48 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 7. **其它日志候选仍未对齐**：「配置已变更：守护进程已按新配置重启。」（daemon 生命周期，Rust 走 `daemon_boot::prepare_daemon_for_connect` 的 messages 以 INFO 记录——文案可能不同，未逐条对照 `daemon_boot` 的 log 回调文案）；「只读安全模式：未执行零点校验。」（UI 诊断对话框无零点校验按钮）；「已重置曲线与日志缓冲。」（无内存诊断面板）；设备单位切换、内存诊断等；诊断对话框结构性缺口、设置串口表可编辑差异、数值栏格式等既有差异沿用第九十三–一百零一段。
 8. 仅离屏 wgpu/kittest、桩总线与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
 
+
+---
+
+## P5c（第一百零三段）：守护进程重启/回退日志文案对齐 Python `_prepare_daemon_for_connect` + `daemon_boot`（`配置已变更：守护进程已按新配置重启。` 与 `回退` 消息 WARN 级别）
+
+### 背景与基准（Python `main_window.py` `_prepare_daemon_for_connect` 约 3231–3267、`daemon_boot.py` 77–207）
+
+- Python `_prepare_daemon_for_connect`：daemon_boot 的 `log` 回调为 `lambda message: self._append_log("WARN" if "回退" in message else "INFO", message)`——含「回退」的消息记 WARN，其余 INFO。
+- 变更时（`changed`）：`self._flush_config()` → `ok = restart_daemon(self.cfg, log=…)`；`if ok: self._append_log("INFO", "配置已变更：守护进程已按新配置重启。")`——该行在 `restart_daemon` 的所有回调消息之后输出。未变更时 `ensure_daemon(cfg, log=…)`；`if not ok: cfg.io_daemon = False; _daemon_config_fp = None; return`（不再追加泛化回退消息，`ensure_daemon/restart_daemon` 自己已记具体原因）；成功且非变更时弹 toast「守护进程已就绪；扫描设备后由界面接管」（info 12000 ms）。
+- `daemon_boot` 自身消息（Python 与 Rust 已基本同名）：`守护进程未运行，已在后台启动 alicatd（端口 {port}）。`、`守护进程启动失败：{exc}；本次回退为窗口直连串口。`、`守护进程在限定时间内没有应答；本次回退为窗口直连串口。`、`关闭守护进程失败：{exc}`、`守护进程已安全归零并退出。`、`守护进程未在限定时间内退出。`、`旧守护进程未能停止；本次回退为窗口直连串口。`。
+- **Rust 改动前**：`daemon_boot.rs::prepare_daemon_for_connect` 在重启前先记 Rust 自有的 `配置指纹已变化：重启守护进程以载入新配置。`（Python 无）；重启/启动失败时另记 Rust 自有的 `守护进程未能就绪；本次回退为窗口直连串口。`；成功重启后**没有**「配置已变更：守护进程已按新配置重启。」；且 `UiState::connect_real` 把 `prepare_daemon_for_connect` 收集到的 `messages` **全部以 INFO** 记录（含带「回退」的失败消息）。
+
+### 改动
+
+**`rust/crates/alicat-core/src/daemon_boot.rs` `prepare_daemon_for_connect`**
+
+- 删除重启前的 `if was_running { log("配置指纹已变化：重启守护进程以载入新配置。"); }`；
+- `let ok = if was_running { restart_daemon(…) } else { ensure_daemon(…) };` 失败时不再追加 `守护进程未能就绪；本次回退为窗口直连串口。`（只保留 `restart_daemon`/`ensure_daemon` 自己记的具体原因行，均以「本次回退为窗口直连串口。」结尾或停止失败行）；
+- `if !ok { return false; }` 之后：`if was_running { log("配置已变更：守护进程已按新配置重启。"); }`——在重启成功、所有 daemon_boot 回调消息之后输出（对应 Python 主窗口在 `restart_daemon` 返回 `ok` 后记的 `INFO` 行）；随后写指纹不变。
+
+**`rust/crates/alicat-app/src/ui/state.rs`**
+
+- 在 `impl UiState` 内新增关联函数 `pub(crate) fn daemon_boot_level(message: &str) -> &'static str`：`if message.contains("回退") { "WARN" } else { "INFO" }`（对应 Python `lambda`）。
+- `UiState::connect_real`：`for m in messages { let level = Self::daemon_boot_level(&m); self.push_log(level, m); }`——含「回退」的 daemon_boot 消息记为 `WARN`，其余 `INFO`。
+
+### 验证
+
+- 新测 `snapshot_tests::daemon_restart_logs_match_python_prepare_daemon_for_connect`：
+  1. 级别映射：`UiState::daemon_boot_level` 对「守护进程启动失败：x；本次回退为窗口直连串口。」「旧守护进程未能停止；本次回退为窗口直连串口。」「守护进程在限定时间内没有应答；本次回退为窗口直连串口。」返回 `WARN`；对「配置已变更：守护进程已按新配置重启。」「守护进程未运行，已在后台启动 alicatd（端口 8767）。」「守护进程已安全归零并退出。」返回 `INFO`。
+  2. **重启成功路径（日志文案与顺序）**：启动进程内 `IoDaemon`（`SimulatorBus`、临时 RPC 端口），配置 `cfg.io_daemon = true`、`io_daemon_port = rpc_port`，临时 `daemon_profile.json` 预写旧指纹 `"old-fingerprint"`（触发 `PersistAndRestart`）；辅助线程监测旧 daemon 停机（端口不可连）后延迟 450 ms（让 `stop_daemon` 每 100 ms 的探活先看到旧监听已关闭）在同一端口绑定新 `TcpListener`（确保 `ensure_daemon` 的 TCP 探活返回就绪；`ensure_daemon` 会把当前测试可执行文件当作 alicatd 命令启动，子进程遇未知 `--daemon` 参数立即退出），调 `prepare_daemon_for_connect(&cfg, Some(config), Some(profile), &mut |m| logs.push(m))`：返回 `true`；日志顺序 `守护进程已安全归零并退出。` < `守护进程未运行，已在后台启动 alicatd（端口 {port}）。` < `配置已变更：守护进程已按新配置重启。` 且「配置已变更…」为**最后一条**；不含 `配置指纹已变化`/`守护进程未能就绪`/`回退`；`daemon_profile.json` 指纹已更新为 `config_fingerprint(&cfg)`；该行为 `INFO`。
+  3. **重启失败路径**：把 `cfg2.devices[0].gas` 改 `"He"`（指纹再次变化），监听已撤、daemon 已停：`prepare_daemon_for_connect` 返回 `false`；日志含 `守护进程未运行，已在后台启动 alicatd（端口…`（尝试启动）与 `守护进程在限定时间内没有应答；本次回退为窗口直连串口。`（等待约 6 s 超时后由 `ensure_daemon` 记）；**不含** `配置已变更`、`守护进程未能就绪`、`配置指纹已变化`；带「回退」的消息经 `daemon_boot_level` 映射为 `WARN`。
+- 运行：新测单跑 **1 passed**（7.83 s，含一次 6 s 的 `ensure_daemon` 超时等待）；全量 `cargo test --workspace --offline` → rc=0、**329 passed**（app bin 131 = 130 + 1；core lib 97、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 483.76 s）；既有 `daemon_backed_state_connects_applies_and_records_stats`、`daemon_profile_action_tracks_fingerprint`、`daemon_boot_helpers` 等全过。
+- **docs 快照同步**：`docs/rust-verify/ui` 127 张既有快照重写（离屏 wgpu 字节每次运行非完全确定，同往轮）；无新增/删除正式快照。
+
+### 已知差异与限制（P5c 第一百零三段）
+
+1. **Python 的 `_daemon_config_fp` 是进程内记忆，Rust 用 `daemon_profile.json` 磁盘指纹**：Python `changed = (_daemon_config_fp is not None and fingerprint != _daemon_config_fp)`——首次连接（无记忆）总是 `ensure_daemon`（已运行则不重启）；Rust `daemon_profile_action` 以磁盘 `fingerprint` 是否存在/相同判定，磁盘无指纹或不同都走 `PersistAndRestart`：若此时已有 daemon 在跑（如用户预先启动），Rust 会重启它并记「配置已变更：守护进程已按新配置重启。」，Python 首次连接则不会（后续连接才按记忆比较）。既有架构差异，本段只对齐文案/级别/顺序，未改判定逻辑。
+2. **Python 的 `_flush_config()` 与 `cfg.io_daemon = False` 回写**：Python 变更前先 flush 配置、失败时把内存 `cfg.io_daemon` 置 False 并清记忆；Rust `prepare_daemon_for_connect` 直接 `save_config`（成功才重启），失败时不改 `cfg.io_daemon`、不弹 toast「守护进程已就绪；扫描设备后由界面接管」（主窗口 toast 未移植到 `connect_real`）。下次连接 Rust 仍会按配置重试守护进程（配置文件里 `io_daemon` 仍 true），Python 本次会话已切换直连。未改（属既有连接生命周期差异）。
+3. **Rust 自有的额外日志仍保留**：`daemon_boot` 在 `!cfg.io_daemon` 时记「IO 守护进程已关闭：窗口直连串口。」（Python 直接静默返回）；`connect_real` 在 daemon 就绪后记 INFO「窗口经 alicatd 访问串口（IO 守护进程）」、回退直连时记 WARN「守护进程不可用：本次回退为窗口直连串口。」（Python 无对应行）；这些属 Rust 既有提示，未在本段删除（避免影响既有 UI 快照/测试预期），若要严格逐行一致需后续统一。
+4. **测试用 `ensure_daemon` 启动的是测试可执行文件而非真 alicatd**：新测的成功路径中 `ensure_daemon` 以当前测试进程 exe 加 `--daemon` 参数 spawn（子进程立即退出，由测试辅助线程绑定的临时 `TcpListener` 充当「就绪守护进程」），未验证真实 alicatd 进程的重启/退出文案与耗时；失败路径等待真实 6 s 超时。测试后确认无 `AlicatFlowConsole` 残留进程。
+5. **重启失败原因行**依赖 `stop_daemon/ensure_daemon` 既有文案（已与 Python 对齐逐字）；「守护进程未能停止」若因 `关闭守护进程失败：…` 或 `旧守护进程未能停止；本次回退为窗口直连串口。` 走同一路径，未逐一构造 RPC 失败场景测试（`stop_daemon` 既有测试覆盖基本停止）。
+6. **`daemon_boot_level` 放在 `impl UiState` 内作为关联函数**（`UiState::daemon_boot_level`），与 Python lambda 等价；仅 `connect_real` 使用。
+7. **其它日志候选仍未对齐**：「只读安全模式：未执行零点校验。」（UI 诊断对话框无零点校验按钮）、「已重置曲线与日志缓冲。」（无内存诊断面板）、设备单位切换日志、内存诊断等；诊断对话框结构性缺口、worker 自动重连退避循环未移植、设置串口表可编辑差异、数值栏格式等既有差异沿用第九十三–一百零二段。
+8. 仅离屏 wgpu/kittest、进程内 daemon/桩监听与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
+

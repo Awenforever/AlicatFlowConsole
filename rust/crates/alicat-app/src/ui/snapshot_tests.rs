@@ -10117,3 +10117,93 @@ fn connect_result_logs_match_python_on_connected() {
     assert!(st3.snapshots.is_empty(), "failed connect adopts the empty result snapshot list like Python _last_snapshots");
     assert!(!st3.logs.iter().any(|e| e.text.contains("自动连接失败")), "the worker auto-connect backoff warning is not emitted (no worker retry loop in Rust)");
 }
+
+
+#[test]
+fn daemon_restart_logs_match_python_prepare_daemon_for_connect() {
+    // Python main_window._prepare_daemon_for_connect: daemon_boot messages are logged with "WARN" if "回退" in message
+    // else "INFO"; on a config-fingerprint change it flushes the config, calls restart_daemon while daemon_boot logs
+    // 旧守护进程未能停止… / 关闭守护进程失败… / 守护进程已安全归零并退出。 / 守护进程未在限定时间内退出。 and then
+    // ensure_daemon logs 守护进程未运行，已在后台启动 alicatd（端口 N）。 / 守护进程启动失败：… / 守护进程在限定时间内没有应答…;
+    // if restart succeeded the window appends INFO 配置已变更：守护进程已按新配置重启。 (after the daemon_boot lines).
+    // Rust previously logged the Rust-only "配置指纹已变化：重启守护进程以载入新配置。" before restarting, a generic
+    // "守护进程未能就绪；本次回退为窗口直连串口。" on failure, and UiState::connect_real pushed every message as INFO.
+    use alicat_core::daemon::IoDaemon;
+    use alicat_core::daemon_boot::{config_fingerprint, prepare_daemon_for_connect};
+    use alicat_core::simulator::SimulatorBus;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    // severity mapping against Python's lambda
+    assert_eq!(crate::ui::state::UiState::daemon_boot_level("守护进程启动失败：x；本次回退为窗口直连串口。"), "WARN");
+    assert_eq!(crate::ui::state::UiState::daemon_boot_level("旧守护进程未能停止；本次回退为窗口直连串口。"), "WARN");
+    assert_eq!(crate::ui::state::UiState::daemon_boot_level("守护进程在限定时间内没有应答；本次回退为窗口直连串口。"), "WARN");
+    assert_eq!(crate::ui::state::UiState::daemon_boot_level("配置已变更：守护进程已按新配置重启。"), "INFO");
+    assert_eq!(crate::ui::state::UiState::daemon_boot_level("守护进程未运行，已在后台启动 alicatd（端口 8767）。"), "INFO");
+    assert_eq!(crate::ui::state::UiState::daemon_boot_level("守护进程已安全归零并退出。"), "INFO");
+    let base = plain_config();
+    let bus = SimulatorBus::new(&base.devices, 0.0, false, 0.0).unwrap();
+    let mut daemon = IoDaemon::new(base.clone(), Box::new(bus), "127.0.0.1", 0, Some(0), 30.0, 0.05, false);
+    daemon.start().unwrap();
+    let port = daemon.rpc_port;
+    let mut cfg = base.clone();
+    cfg.io_daemon = true;
+    cfg.io_daemon_host = "127.0.0.1".into();
+    cfg.io_daemon_port = port as i64;
+    let dir = std::env::temp_dir().join(format!("alicat-ui-daemonlogs-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let profile = dir.join("daemon_profile.json");
+    let config_path = dir.join("config.json");
+    std::fs::write(&profile, serde_json::json!({"fingerprint": "old-fingerprint"}).to_string()).unwrap();
+    // After the old in-process daemon is told to shut down (restart_daemon -> stop_daemon), a fresh TCP listener answers
+    // on the same port so ensure_daemon sees a ready daemon. ensure_daemon spawns this test executable as the alicatd
+    // command (it exits immediately on the unknown --daemon argument) and then polls daemon_reachable (TCP connect).
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop2 = stop.clone();
+    let rebind = std::thread::spawn(move || {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let mut went_down = false;
+        while std::time::Instant::now() < deadline {
+            let up = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(60)).is_ok();
+            if !up { went_down = true; break; }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        if !went_down { return; }
+        // stop_daemon polls every 100 ms; leave it enough time to notice the old socket closed before the port reopens
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        if let Ok(listener) = std::net::TcpListener::bind(addr) {
+            while !stop2.load(Ordering::SeqCst) { std::thread::sleep(std::time::Duration::from_millis(40)); }
+            drop(listener);
+        }
+    });
+    let mut logs: Vec<String> = Vec::new();
+    let ok = prepare_daemon_for_connect(&cfg, Some(&config_path), Some(&profile), &mut |m| logs.push(m.to_string()));
+    stop.store(true, Ordering::SeqCst);
+    let _ = rebind.join();
+    daemon.stop();
+    let pos = |needle: &str| logs.iter().position(|m| m.contains(needle));
+    assert!(ok, "restart path should succeed once a listener answers: {logs:?}");
+    let i_stop = pos("守护进程已安全归零并退出。").unwrap_or_else(|| panic!("stop log missing: {logs:?}"));
+    let i_spawn = pos(&format!("守护进程未运行，已在后台启动 alicatd（端口 {port}）。")).unwrap_or_else(|| panic!("ensure spawn log missing: {logs:?}"));
+    let i_changed = pos("配置已变更：守护进程已按新配置重启。").unwrap_or_else(|| panic!("restart summary log missing: {logs:?}"));
+    assert!(i_stop < i_spawn && i_spawn < i_changed, "order stop → spawn → 配置已变更: {logs:?}");
+    assert_eq!(i_changed, logs.len() - 1, "配置已变更 is the last log line (main_window logs it after restart_daemon succeeded): {logs:?}");
+    assert!(!logs.iter().any(|m| m.contains("配置指纹已变化") || m.contains("守护进程未能就绪")), "Rust-only intermediate lines are gone: {logs:?}");
+    assert!(!logs.iter().any(|m| m.contains("回退")), "a successful restart has no fallback line: {logs:?}");
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&profile).unwrap()).unwrap();
+    assert_eq!(saved["fingerprint"].as_str(), Some(config_fingerprint(&cfg).as_str()));
+    assert_eq!(crate::ui::state::UiState::daemon_boot_level(&logs[i_changed]), "INFO");
+    // (2) fingerprint changed again, no daemon running and none can come up: the specific ensure_daemon lines remain
+    // (spawn attempt + timeout fallback), no generic Rust-only line and no restart summary.
+    let mut cfg2 = cfg.clone();
+    cfg2.devices[0].gas = "He".into();
+    let mut logs2: Vec<String> = Vec::new();
+    let ok2 = prepare_daemon_for_connect(&cfg2, Some(&config_path), Some(&profile), &mut |m| logs2.push(m.to_string()));
+    assert!(!ok2, "no daemon can come up on port {port} any more: {logs2:?}");
+    assert!(logs2.iter().any(|m| m.contains("守护进程未运行，已在后台启动 alicatd（端口")), "spawn attempt logged: {logs2:?}");
+    assert!(logs2.iter().any(|m| m.contains("守护进程在限定时间内没有应答；本次回退为窗口直连串口。")), "timeout fallback line from ensure_daemon: {logs2:?}");
+    assert!(!logs2.iter().any(|m| m.contains("配置已变更") || m.contains("守护进程未能就绪") || m.contains("配置指纹已变化")), "no restart summary / Rust-only lines on failure: {logs2:?}");
+    assert_eq!(crate::ui::state::UiState::daemon_boot_level(logs2.iter().find(|m| m.contains("回退")).unwrap()), "WARN", "fallback messages become WARN in connect_real");
+    let _ = std::fs::remove_dir_all(&dir);
+}

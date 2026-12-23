@@ -245,12 +245,13 @@ pub fn prepare_daemon_for_connect(cfg: &AppConfig, config_path: Option<&Path>, p
                 return false;
             }
             let was_running = daemon_reachable(&host, port, 0.25);
-            if was_running { log("配置指纹已变化：重启守护进程以载入新配置。"); }
             let ok = if was_running { restart_daemon(cfg, log, 6.0, config_path) } else { ensure_daemon(cfg, log, 6.0, config_path) };
             if !ok {
-                log("守护进程未能就绪；本次回退为窗口直连串口。");
+                // daemon_boot.restart_daemon/ensure_daemon already logged the specific reason (ending with 本次回退为窗口直连串口。)
                 return false;
             }
+            // main_window._prepare_daemon_for_connect: if ok and the fingerprint changed → INFO line after the restart logs.
+            if was_running { log("配置已变更：守护进程已按新配置重启。"); }
             if let Err(exc) = write_profile_fingerprint(&profile, cfg) { log(&format!("写入守护进程配置指纹失败：{exc}")); }
             true
         }
