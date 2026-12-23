@@ -365,6 +365,7 @@ fn control_port_bridge_executes_small_step_and_auto_zero() {
     use std::sync::{Arc, Mutex};
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut state = UiState::demo_from_config(demo_config(), "demo".into(), false, true);
+    let label = state.cfg.devices[0].label.clone();
     let bridge = Arc::new(Mutex::new(crate::ui::state::ControlBridge::new(state.cfg.devices.clone(), state.read_only)));
     state.attach_bridge(bridge.clone());
     let host: Arc<Mutex<dyn alicat_core::control_port::ControlHost>> = bridge.clone();
@@ -380,6 +381,7 @@ fn control_port_bridge_executes_small_step_and_auto_zero() {
         reader.read_line(&mut reply).unwrap();
         serde_json::from_str(&reply).unwrap()
     };
+    let mut view = MainView::new(state);
     let state_reply = ask(r#"{"cmd":"state"}"#);
     assert_eq!(state_reply["ok"], true, "{state_reply}");
     assert_eq!(state_reply["connected"], true);
@@ -391,27 +393,33 @@ fn control_port_bridge_executes_small_step_and_auto_zero() {
     assert_eq!(step["ok"], true, "{step}");
     assert_eq!(step["value"], 20.0);
     assert_eq!(step["auto_zero_in_s"], 1.0);
-    // the UI thread executes queued commands in tick() and the engine reflects the setpoint
-    state.tick();
-    state.poll_now();
-    let snap = state.snapshots.iter().find(|s| s.device_id == "ch4_main").cloned().unwrap();
+    // the UI thread drains the bridge queue in tick(); MainView runs the step through submit_manual_setpoint
+    view.state.tick();
+    view.drain_control_steps();
+    view.state.poll_now();
+    let snap = view.state.snapshots.iter().find(|s| s.device_id == "ch4_main").cloned().unwrap();
     let sp = snap.setpoint.unwrap_or(f64::NAN);
     assert!((sp - 20.0).abs() < 1e-6, "setpoint {sp}");
-    assert!(state.logs.iter().any(|l| l.text.contains("控制口：ch4_main 设定 20")), "log missing");
+    assert!(view.state.logs.iter().any(|l| l.text == format!("控制口：{label} → 20.0000 SCCM（1 秒后自动归零）")), "control-step log missing: {:?}", view.state.logs.iter().map(|l| &l.text).collect::<Vec<_>>());
+    assert!(view.state.logs.iter().any(|l| l.text.starts_with(&format!("{label}: 手动设定 20.0000 SCCM"))), "the engine manual-setpoint line is logged");
+    assert_eq!(view.state.status_detail, "手动设定完成");
+    assert!(!view.state.logs.iter().any(|l| l.text.contains("控制口：ch4_main 设定")), "the old Rust-only control-port wording is gone");
     // 10% hard cap is refused before it reaches the UI
     let too_big = ask(r#"{"cmd":"set","device":"ch4_main","value":100}"#);
     assert_eq!(too_big["ok"], false);
     assert!(too_big["error"].as_str().unwrap().contains("more than 10% of full scale"), "{too_big}");
-    // after the hold expires the next tick returns the device to zero
+    // after the hold expires the next drain returns the device to zero through the same manual path
     std::thread::sleep(std::time::Duration::from_millis(1100));
-    state.tick();
-    state.poll_now();
-    let snap = state.snapshots.iter().find(|s| s.device_id == "ch4_main").cloned().unwrap();
+    view.state.tick();
+    view.drain_control_steps();
+    view.state.poll_now();
+    let snap = view.state.snapshots.iter().find(|s| s.device_id == "ch4_main").cloned().unwrap();
     let sp = snap.setpoint.unwrap_or(f64::NAN);
     assert!(sp.abs() < 1e-6, "auto-zero failed, setpoint {sp}");
-    assert!(state.logs.iter().any(|l| l.text.contains("控制口：ch4_main 自动归零")), "auto-zero log missing");
+    assert!(view.state.logs.iter().any(|l| l.text == format!("控制口：{label} 自动归零。")), "auto-zero log missing");
+    assert!(view.state.logs.iter().any(|l| l.text.starts_with(&format!("{label}: 手动设定 0.0000 SCCM"))), "the auto-zero went through the manual-setpoint path");
     // read-only refuses writes and the state reply mirrors the flag
-    state.set_read_only(true);
+    view.state.set_read_only(true);
     let refused = ask(r#"{"cmd":"set","device":"ch4_main","value":5}"#);
     assert_eq!(refused["ok"], false);
     assert_eq!(refused["error"], "read-only mode refuses writes");
@@ -419,10 +427,144 @@ fn control_port_bridge_executes_small_step_and_auto_zero() {
     assert_eq!(ro_state["read_only"], true);
     // stop the server first: the connection is gone, so verify the mirrored bridge state directly
     server.stop();
-    state.disconnect();
-    let offline = alicat_core::control_port::handle_request(&mut *bridge.lock().unwrap(), &state.cfg.devices, br#"{"cmd":"state"}"#);
+    view.state.disconnect();
+    let offline = alicat_core::control_port::handle_request(&mut *bridge.lock().unwrap(), &view.state.cfg.devices, br#"{"cmd":"state"}"#);
     assert_eq!(offline["ok"], true);
     assert_eq!(offline["connected"], false);
+}
+
+#[test]
+fn control_port_set_steps_take_the_manual_setpoint_path_like_python() {
+    // Python ControlServer's set/zero → window._run_control_step(device_id, value, hold_s) (main_window.py 4596–4618):
+    //   text = f"{value:.{device.decimals}f}"
+    //   INFO 「控制口：{label} → {text} {unit}（{hold_s:g} 秒后自动归零）」
+    //   self._manual_setpoint_requested(device_id, text)   ← the very path the card editor uses: rounding,
+    //       尚未连接 / 只读 / 非数字 / 非负有限 / 满量程未确认 / 上限 gates, status detail, engine log
+    //   if hold_s > 0: QTimer.singleShot(hold_s*1000, _auto_zero)   ← hold_s == 0 schedules nothing
+    // and _auto_zero (4620–4625): INFO 「控制口：{label} 自动归零。」 then _manual_setpoint_requested(device_id, "0").
+    // Rust used to call engine.manual_setpoint directly with Rust-only wording 「控制口：{id} 设定 {value}（{hold_s:.1}s
+    // 后自动归零）」 / 「控制口：{id} 自动归零」, skipped the manual gates and zeroed immediately when hold_s == 0.
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpStream;
+    use std::sync::{Arc, Mutex};
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.poll_now();
+    state.freeze_poll = true;
+    let cfg = state.cfg.clone();
+    let label = cfg.devices[0].label.clone();
+    assert_eq!(cfg.devices[0].decimals, 4);
+    let bridge = Arc::new(Mutex::new(crate::ui::state::ControlBridge::new(state.cfg.devices.clone(), state.read_only)));
+    state.attach_bridge(bridge.clone());
+    let host: Arc<Mutex<dyn alicat_core::control_port::ControlHost>> = bridge.clone();
+    let mut server = alicat_core::control_port::ControlServer::start(host, 0).expect("control port binds loopback");
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut ask = |line: &str| -> serde_json::Value {
+        stream.write_all(line.as_bytes()).unwrap();
+        stream.write_all(b"\n").unwrap();
+        stream.flush().unwrap();
+        let mut reply = String::new();
+        reader.read_line(&mut reply).unwrap();
+        serde_json::from_str(&reply).unwrap()
+    };
+    let mut view = MainView::new(state);
+    // flush the control server's startup audit line (本机控制口已开启…) out of the bridge log buffer first
+    view.state.tick();
+    view.drain_control_steps();
+    let texts = |v: &MainView| -> Vec<(String, String)> { v.state.logs.iter().map(|l| (l.level.clone(), l.text.clone())).collect() };
+    let setpoint = |v: &mut MainView| -> f64 {
+        v.state.poll_now();
+        v.state.snapshots.iter().find(|s| s.device_id == "ch4_main").and_then(|s| s.setpoint).unwrap_or(f64::NAN)
+    };
+    // (a) set 20.123456 with 4 decimals → text "20.1235": INFO control-step line first, then the manual-setpoint engine
+    //     line, NO extra rounding note (the text was already formatted, exactly like Python), status 手动设定完成
+    //     (hold_s 30 keeps the deadline far away from the rest of this test)
+    view.state.last_apply = Some(crate::ui::state::LastApply { index: 0, duration_ms: 1.0, skew_ms: None, success: true });
+    let r = ask(r#"{"cmd":"set","device":"ch4_main","value":20.123456,"hold_s":30}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["device"], "ch4_main");
+    assert_eq!(r["value"], 20.123456);
+    assert_eq!(r["auto_zero_in_s"], 30.0);
+    let before = texts(&view).len();
+    view.state.tick(); // drain_bridge only queues the request
+    assert!(view.state.logs.iter().all(|l| !l.text.starts_with("控制口：")), "nothing is logged before the view drains the request");
+    view.drain_control_steps();
+    let new_logs: Vec<(String, String)> = texts(&view).into_iter().skip(before).collect();
+    assert_eq!(new_logs.len(), 2, "control-step INFO + manual-setpoint engine line: {new_logs:?}");
+    assert_eq!(new_logs[0], ("INFO".to_string(), format!("控制口：{label} → 20.1235 SCCM（30 秒后自动归零）")));
+    assert_eq!(new_logs[1].0, "INFO");
+    assert!(new_logs[1].1.starts_with(&format!("{label}: 手动设定 20.1235 SCCM")), "{new_logs:?}");
+    assert_eq!(view.state.status_detail, "手动设定完成");
+    assert!(view.state.last_apply.is_none(), "a successful manual write clears the applied condition");
+    assert!(!view.state.logs.iter().any(|l| l.text.contains("四舍五入")), "no rounding note: the value was formatted first");
+    assert!((setpoint(&mut view) - 20.1235).abs() < 1e-6, "the demo meter took the 4-decimal text value");
+    assert_eq!(view.control_zero_at.len(), 1, "hold_s > 0 arms one auto-zero");
+    view.control_zero_at.clear(); // forget the 30 s deadline so the next sections are independent
+    // (b) hold_s: 0 → Python does NOT schedule an auto-zero (the value stays); Rust used to zero immediately
+    let r = ask(r#"{"cmd":"set","device":"ch4_main","value":5,"hold_s":0}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["auto_zero_in_s"], 0.0);
+    view.state.tick();
+    view.drain_control_steps();
+    assert!(view.state.logs.iter().any(|l| l.text == format!("控制口：{label} → 5.0000 SCCM（0 秒后自动归零）")), "the log line is still written for hold_s 0");
+    assert!(view.control_zero_at.is_empty(), "hold_s 0 arms no auto-zero deadline");
+    assert!((setpoint(&mut view) - 5.0).abs() < 1e-6, "the 5 SCCM step is applied");
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    view.state.tick();
+    view.drain_control_steps();
+    assert!(!view.state.logs.iter().any(|l| l.text == format!("控制口：{label} 自动归零。")), "no auto-zero after a hold_s 0 step");
+    assert!((setpoint(&mut view) - 5.0).abs() < 1e-6, "hold_s 0 leaves the setpoint in place (Python schedules nothing)");
+    // (c) a positive hold: when the deadline passes the auto-zero logs 「控制口：{label} 自动归零。」 and returns the
+    //     device to zero through the manual-setpoint path (engine line 手动设定 0.0000)
+    let r = ask(r#"{"cmd":"set","device":"ch4_main","value":10,"hold_s":0.25}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    view.state.tick();
+    view.drain_control_steps();
+    assert!((setpoint(&mut view) - 10.0).abs() < 1e-6, "10 SCCM applied");
+    assert_eq!(view.control_zero_at.len(), 1, "a positive hold_s arms exactly one deadline");
+    std::thread::sleep(std::time::Duration::from_millis(320));
+    let before = texts(&view).len();
+    view.state.tick();
+    view.drain_control_steps();
+    let new_logs: Vec<(String, String)> = texts(&view).into_iter().skip(before).collect();
+    assert_eq!(new_logs.len(), 2, "auto-zero INFO + manual-setpoint engine line: {new_logs:?}");
+    assert_eq!(new_logs[0], ("INFO".to_string(), format!("控制口：{label} 自动归零。")));
+    assert!(new_logs[1].1.starts_with(&format!("{label}: 手动设定 0.0000 SCCM")), "{new_logs:?}");
+    assert!(view.control_zero_at.is_empty(), "the deadline was consumed");
+    let sp = setpoint(&mut view);
+    assert!(sp.abs() < 1e-6, "auto-zero returned the setpoint to 0: {sp}");
+    // (d) zero with the default hold (30 s): accepted, logged as a formatted step, engine line follows
+    let r = ask(r#"{"cmd":"zero","device":"ch4_main"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["value"], 0.0);
+    assert_eq!(r["auto_zero_in_s"], 30.0);
+    let before = texts(&view).len();
+    view.state.tick();
+    view.drain_control_steps();
+    let new_logs: Vec<(String, String)> = texts(&view).into_iter().skip(before).collect();
+    assert_eq!(new_logs.first().map(|x| x.1.clone()), Some(format!("控制口：{label} → 0.0000 SCCM（30 秒后自动归零）")));
+    // (the engine's 「…手动设定 0.0000 SCCM」 line is identical to the auto-zero one logged a moment earlier and is
+    //  dropped by push_log's 3 s same-line rule, as in Python's _append_log; the status detail shows the write path ran)
+    assert_eq!(view.state.status_detail, "手动设定完成");
+    assert_eq!(view.control_zero_at.len(), 1, "zero's default 30 s hold arms an auto-zero (Python QTimer.singleShot)");
+    view.control_zero_at.clear();
+    // (e) the step really runs _manual_setpoint_requested: with the full scale unconfirmed, zero is accepted by the port
+    //     (0 is never above the limit) but refused by the manual gate with its WARN + status detail
+    view.state.cfg.devices[0].full_scale = 0.0;
+    let before = texts(&view).len();
+    let r = ask(r#"{"cmd":"zero","device":"ch4_main"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    view.state.tick();
+    view.drain_control_steps();
+    let new_logs: Vec<(String, String)> = texts(&view).into_iter().skip(before).collect();
+    assert!(new_logs.iter().any(|(lv, tx)| lv == "WARN" && tx == &format!("{label}: 满量程/最大设定未确认，禁止手动写入。")), "manual-path WARN: {new_logs:?}");
+    assert_eq!(view.state.status_detail, "手动设定失败 · 满量程未确认");
+    assert!(!new_logs.iter().any(|(_, tx)| tx.starts_with(&format!("{label}: 手动设定 0.0000"))), "nothing reached the engine: {new_logs:?}");
+    view.state.cfg.devices[0].full_scale = 500.0;
+    view.control_zero_at.clear();
+    server.stop();
+    drop(view);
 }
 
 #[test]

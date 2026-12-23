@@ -900,6 +900,10 @@ pub struct MainView {
     pub splash_status_override: Option<String>,
     /// Transient confirmation card docked above the status strip (see components.py Toast).
     pub toast: Option<ToastState>,
+    /// Deadlines of control-port small-step auto-zeros (Python QTimer.singleShot in _run_control_step).
+    /// When a deadline passes, control_auto_zero logs 「控制口：{label} 自动归零。」 and submits "0" through the
+    /// same manual-setpoint path the card editor uses.
+    pub control_zero_at: Vec<(String, std::time::Instant)>,
     /// State of the scan-devices dialog (worker, rows, ticks).
     pub scan: crate::ui::scan_dialog::ScanState,
     /// Excel import preview dialog working state (dialogs.ExcelImportDialog).
@@ -1287,7 +1291,7 @@ fn link_config_changed(before: &alicat_core::model::AppConfig, after: &alicat_co
 }
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { diag_tare_job: None, state, exit_confirmed: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { control_zero_at: Vec::new(), diag_tare_job: None, state, exit_confirmed: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -1789,6 +1793,52 @@ impl MainView {
         for (device_id, gas) in requests {
             self.change_gas_selected(&device_id, &gas);
         }
+    }
+
+    /// Execute everything the control port queued since the last frame and every small step whose hold time
+    /// expired (Python: ControlServer → _run_control_step / QTimer.singleShot → _auto_zero). Called once per
+    /// paint right after UiState::tick(); asks for a repaint at the next auto-zero deadline so the return to
+    /// zero is not delayed while the window is idle.
+    pub(crate) fn drain_control_requests(&mut self, ctx: &egui::Context) {
+        self.drain_control_gas();
+        self.drain_control_steps();
+        if let Some(next) = self.control_zero_at.iter().map(|(_, t)| *t).min() {
+            ctx.request_repaint_after(next.saturating_duration_since(std::time::Instant::now()));
+        }
+    }
+
+    /// Run queued control-port set/zero steps and due auto-zeros through submit_manual_setpoint.
+    pub(crate) fn drain_control_steps(&mut self) {
+        let steps = std::mem::take(&mut self.state.control_set_requests);
+        for (device_id, value, hold_s) in steps {
+            self.run_control_step(&device_id, value, hold_s);
+        }
+        let now = std::time::Instant::now();
+        let (due, rest): (Vec<_>, Vec<_>) = self.control_zero_at.drain(..).partition(|(_, t)| *t <= now);
+        self.control_zero_at = rest;
+        for (id, _) in due { self.control_auto_zero(&id); }
+    }
+
+    /// main_window._run_control_step: text = f"{value:.{decimals}f}"; INFO 「控制口：{label} → {text} {unit}
+    /// （{hold_s:g} 秒后自动归零）」; the value goes through the same manual-setpoint request as the card
+    /// editor (all of its gates, log lines and status detail apply); only hold_s > 0 arms the auto-zero.
+    fn run_control_step(&mut self, device_id: &str, value: f64, hold_s: f64) {
+        let Some(device) = self.state.cfg.devices.iter().find(|d| d.id == device_id).cloned() else { return; };
+        let text = format!("{:.*}", device.decimals.max(0) as usize, value);
+        self.state.push_log("INFO", format!("控制口：{} → {} {}（{} 秒后自动归零）", device.label, text, device.unit, hold_s));
+        self.submit_manual_setpoint(device_id, &text);
+        if hold_s > 0.0 {
+            self.control_zero_at.push((device_id.to_string(), std::time::Instant::now() + std::time::Duration::from_secs_f64(hold_s)));
+        }
+    }
+
+    /// main_window._auto_zero: INFO 「控制口：{label} 自动归零。」 then the same manual-setpoint request with "0"
+    /// (so a disconnected / read-only / unconfirmed-full-scale window gets the manual-path WARN lines instead of
+    /// a Rust-only 「自动归零失败」 wording).
+    fn control_auto_zero(&mut self, device_id: &str) {
+        let Some(device) = self.state.cfg.devices.iter().find(|d| d.id == device_id).cloned() else { return; };
+        self.state.push_log("INFO", format!("控制口：{} 自动归零。", device.label));
+        self.submit_manual_setpoint(device_id, "0");
     }
 
     /// main_window.change_device_gas + on_gas_finished: write the picked gas through the engine.
@@ -2346,8 +2396,9 @@ impl MainView {
         let ctx = ui.ctx().clone();
         self.ensure_boot(&ctx);
         self.state.tick();
-        // control-port "gas" requests (drain_bridge handed them over) take the same UI path as the card gas menu
-        self.drain_control_gas();
+        // control-port requests (drain_bridge handed them over) take the same UI paths as the card controls:
+        // set/zero → submit_manual_setpoint (Python _run_control_step / _auto_zero), gas → change_gas_selected
+        self.drain_control_requests(&ctx);
         // a background 零点校验 may finish at any time (even with the dialog closed): restore the engine, log, refresh
         self.poll_diagnostics_tare();
         self.tick_dwell(&ctx);

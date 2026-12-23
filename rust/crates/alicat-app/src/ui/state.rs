@@ -481,7 +481,10 @@ pub struct UiState {
     /// The bridge's command queue (cloned at attach time so taking commands never needs the
     /// bridge lock, which the control-port worker holds while waiting for a register reply).
     bridge_queue: Option<Arc<Mutex<Vec<ControlCommand>>>>,
-    pub control_zero_at: Vec<(String, Instant)>,
+    /// Control-port "set"/"zero" steps queued by drain_bridge (device_id, value, hold_s). The view executes
+    /// them through the same manual-setpoint path the card editor uses (Python _run_control_step ->
+    /// _manual_setpoint_requested) and owns the auto-zero deadlines (QTimer.singleShot in _run_control_step).
+    pub control_set_requests: Vec<(String, f64, f64)>,
     /// Control-port "gas" requests queued by drain_bridge; the view executes them through the same UI path
     /// as picking a gas in the card menu (change_gas_selected: write, config persistence, log, toast).
     pub control_gas_requests: Vec<(String, String)>,
@@ -553,7 +556,7 @@ impl UiState {
             poll_ms: 0.0, memory_peak_mb: 0.0, memory_level: "ok", memory_reduced: false, trend_shed: false, last_memory_check: Some(Instant::now()), memory_sample: None, exit_requested: false, started: Instant::now(),
             connected_at: None, action_note: String::new(), last_apply: None, condition_applied_at: None, sheet_visible_columns: None, table_columns_key: String::new(), workbook_full: None, dwell: None, auto_step: false, source_linked: false, edited_cells: std::collections::BTreeSet::new(), pending_edits: std::collections::BTreeMap::new(), source_sync_guard_until: None, source_expected_mtime: None, source_reload_at: None, status_detail: String::new(), source_watch_path: String::new(), source_watch_mtime: None, source_watch_checked_at: None, demo_latency_s: 0.012,
             view_mode,
-            bridge: None, bridge_queue: None, control_zero_at: Vec::new(), control_gas_requests: Vec::new(),
+            bridge: None, bridge_queue: None, control_set_requests: Vec::new(), control_gas_requests: Vec::new(),
         }
     }
 
@@ -624,7 +627,6 @@ impl UiState {
         // main_window.stop_worker: _connection_log_sig = None
         self.connection_log_sig = None;
         self.connected_at = None;
-        self.control_zero_at.clear();
         self.reset_card_tracking();
         self.drain_logs();
         self.sync_bridge();
@@ -1306,7 +1308,6 @@ impl UiState {
         }
         self.drain_logs();
         self.drain_bridge();
-        self.check_control_zero();
         let due = self.last_poll.map(|t| t.elapsed() >= Duration::from_millis(200)).unwrap_or(true);
         if self.connected && due && !self.freeze_poll {
             let started = Instant::now();
@@ -1379,16 +1380,17 @@ impl UiState {
         for cmd in commands {
             match cmd {
                 ControlCommand::Set { device_id, value, hold_s } => {
-                    let result = self.engine.as_mut().map(|e| e.manual_setpoint(&device_id, value));
-                    match result {
-                        Some((true, _)) => {
-                            self.push_log("INFO", format!("控制口：{device_id} 设定 {value}（{hold_s:.1}s 后自动归零）"));
-                            if hold_s <= 0.0 { self.auto_zero_device(&device_id); }
-                            else { self.control_zero_at.push((device_id, Instant::now() + Duration::from_secs_f64(hold_s))); }
-                        }
-                        Some((false, msg)) => self.push_log("ERROR", format!("控制口：{device_id} 写入被拒绝：{msg}")),
-                        None => self.push_log("ERROR", "控制口：没有可用引擎，写入被忽略".into()),
-                    }
+                    // Python ControlServer's set/zero command calls window._run_control_step(device_id, value, hold_s):
+                    // it logs 「控制口：{label} → {text} {unit}（{hold_s:g} 秒后自动归零）」, then runs the very same
+                    // _manual_setpoint_requested path as the card editor (rounding to the device decimals, the
+                    // 尚未连接 / 只读 / 非数字 / 非负有限 / 满量程未确认 / 上限 gates, status detail, engine log), and
+                    // only when hold_s > 0 schedules an auto-zero that logs 「控制口：{label} 自动归零。」 and again
+                    // goes through _manual_setpoint_requested("0"). The view owns that UI path and the timer, so
+                    // UiState only hands the step over; MainView::drain_control_steps runs it right after tick().
+                    // The old direct engine write used Rust-only wording (「控制口：{id} 设定 {value}（{hold_s:.1}s 后
+                    // 自动归零）」), skipped the manual gates, and zeroed immediately when hold_s was 0 (Python does
+                    // not schedule an auto-zero at all in that case).
+                    self.control_set_requests.push((device_id, value, hold_s));
                 }
                 ControlCommand::Gas { device_id, gas } => {
                     // Python ControlServer's "gas" command calls window.change_device_gas(device_id, gas) — the same
@@ -1427,23 +1429,6 @@ impl UiState {
         let logs = { b.try_lock().ok().map(|mut g| std::mem::take(&mut g.logs)).unwrap_or_default() };
         for (level, text) in logs { self.push_log(&level, text); }
         self.sync_bridge();
-    }
-
-    fn auto_zero_device(&mut self, device_id: &str) {
-        if let Some(engine) = self.engine.as_mut() {
-            let (ok, msg) = engine.manual_setpoint(device_id, 0.0);
-            if ok { self.push_log("INFO", format!("控制口：{device_id} 自动归零")); }
-            else { self.push_log("WARN", format!("控制口：{device_id} 自动归零失败：{msg}")); }
-        }
-    }
-
-    /// Return any small control-port step whose hold time elapsed back to zero.
-    pub fn check_control_zero(&mut self) {
-        if self.control_zero_at.is_empty() { return; }
-        let now = Instant::now();
-        let (due, rest): (Vec<_>, Vec<_>) = self.control_zero_at.drain(..).partition(|(_, t)| *t <= now);
-        self.control_zero_at = rest;
-        for (id, _) in due { self.auto_zero_device(&id); }
     }
 
     /// main_window._locate_current: which row 定位当前工况 goes to — the applied condition when the
