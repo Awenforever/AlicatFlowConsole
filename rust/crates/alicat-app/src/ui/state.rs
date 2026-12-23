@@ -340,6 +340,20 @@ impl LogFilter {
 
 pub fn hhmmss() -> String { Local::now().format("%H:%M:%S").to_string() }
 
+/// main_window._memory_summary(): values shown on the settings 运行 page (private/working-set MiB, peak private MiB,
+/// watchdog level, trend/card history points, log rows, configured poll interval).
+#[derive(Debug, Clone)]
+pub struct MemorySummary {
+    pub memory_mb: f64,
+    pub working_set_mb: f64,
+    pub peak_mb: f64,
+    pub level: &'static str,
+    pub trend_points: usize,
+    pub log_rows: usize,
+    pub poll_ms: i64,
+}
+
+
 pub struct UiState {
     pub cfg: AppConfig,
     pub config_label: String,
@@ -392,6 +406,8 @@ pub struct UiState {
     pub supply_warnings: std::collections::BTreeMap<String, alicat_core::supply::SupplyWarning>,
     supply_log_seen: std::collections::BTreeMap<String, String>,
     pub poll_ms: f64,
+    /// Peak private memory MiB seen by memory_summary/refresh_memory_peak (Watchdog.peak_mb).
+    pub memory_peak_mb: f64,
     pub started: Instant,
     pub connected_at: Option<Instant>,
     pub action_note: String,
@@ -503,7 +519,7 @@ impl UiState {
             search: String::new(), last_poll: None, freeze_poll: false,
             card_settle: std::collections::BTreeMap::new(), card_recent: std::collections::BTreeMap::new(), card_sig: std::collections::BTreeMap::new(), recent_actuals: std::collections::BTreeMap::new(),
             supply_monitor: alicat_core::supply::SupplyMonitor::new(4.0, 3.0), supply_warnings: std::collections::BTreeMap::new(), supply_log_seen: std::collections::BTreeMap::new(),
-            poll_ms: 0.0, started: Instant::now(),
+            poll_ms: 0.0, memory_peak_mb: 0.0, started: Instant::now(),
             connected_at: None, action_note: String::new(), last_apply: None, condition_applied_at: None, sheet_visible_columns: None, table_columns_key: String::new(), workbook_full: None, dwell: None, auto_step: false, source_linked: false, edited_cells: std::collections::BTreeSet::new(), pending_edits: std::collections::BTreeMap::new(), source_sync_guard_until: None, source_expected_mtime: None, source_reload_at: None, status_detail: String::new(), source_watch_path: String::new(), source_watch_mtime: None, source_watch_checked_at: None, demo_latency_s: 0.012,
             view_mode,
             bridge: None, bridge_queue: None, control_zero_at: Vec::new(),
@@ -1241,6 +1257,7 @@ impl UiState {
 
     /// Advance time: drain logs, poll the demo engine every 200 ms.
     pub fn tick(&mut self) {
+        self.refresh_memory_peak();
         self.drain_logs();
         self.drain_bridge();
         self.check_control_zero();
@@ -1623,6 +1640,44 @@ pub(crate) fn daemon_boot_level(message: &str) -> &'static str {
         let cfg = load_config(config_file.map(Path::new)).map_err(|e| e.to_string())?;
         let label = config_file.map(|s| s.to_string()).unwrap_or_else(|| alicat_core::config::config_path().to_string_lossy().to_string());
         Ok(UiState::new(cfg, label, demo, read_only))
+    }
+
+    /// Tick hook (Watchdog.update every 3 s in Python; sampled more often here): remember the peak private MiB.
+    pub fn refresh_memory_peak(&mut self) {
+        if let Some(s) = alicat_core::memory::sample() {
+            let private_mb = (s.private_mb * 10.0).round() / 10.0;
+            if private_mb > self.memory_peak_mb { self.memory_peak_mb = private_mb; }
+        }
+    }
+
+    /// main_window._memory_summary(): sample now (private/working-set MiB rounded to 0.1 like Python), report the peak
+    /// private MiB, level by the Python thresholds, poll interval and buffer sizes. Rust has no 600-point trend_history;
+    /// trend_points reports the per-device card history buffers (card_recent/recent_actuals) instead.
+    pub fn memory_summary(&self) -> MemorySummary {
+        let (working_set_mb, memory_mb) = match alicat_core::memory::sample() {
+            Some(s) => (((s.working_set_mb * 10.0).round() / 10.0), ((s.private_mb * 10.0).round() / 10.0)),
+            None => (0.0, 0.0),
+        };
+        let trend_points: usize = self.card_recent.values().map(|v| v.len()).sum();
+        MemorySummary {
+            memory_mb,
+            working_set_mb,
+            peak_mb: self.memory_peak_mb.max(memory_mb),
+            level: alicat_core::memory::level_for(memory_mb),
+            trend_points,
+            log_rows: self.logs.len(),
+            poll_ms: self.cfg.safety.poll_interval_ms,
+        }
+    }
+
+    /// main_window._reset_buffers(): operator escape hatch — drop trace history and the log view, reset the memory
+    /// peak state, then append the confirmation line (the log ends up holding just that INFO line).
+    pub fn reset_buffers(&mut self) {
+        self.card_recent.clear();
+        self.recent_actuals.clear();
+        self.logs.clear();
+        self.memory_peak_mb = 0.0;
+        self.push_log("INFO", "已重置曲线与日志缓冲。".into());
     }
 
     pub fn elapsed_label(&self) -> String {

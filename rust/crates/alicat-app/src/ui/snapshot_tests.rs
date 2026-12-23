@@ -10207,3 +10207,70 @@ fn daemon_restart_logs_match_python_prepare_daemon_for_connect() {
     assert_eq!(crate::ui::state::UiState::daemon_boot_level(logs2.iter().find(|m| m.contains("回退")).unwrap()), "WARN", "fallback messages become WARN in connect_real");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn settings_runtime_memory_summary_and_reset_buffers_like_python() {
+    // Python SettingsDialog._build_runtime (compact_settings.py ≈185–233) shows on the 运行 page: 运行状态 card
+    // rows 当前内存 {private_mb:.0} MB / 本次峰值 {peak_mb:.0} MB / 工作集 {working_set_mb:.0} MB / 轮询周期 {poll_ms} ms /
+    // 曲线点数 {trend_points} / 日志条数 {log_rows} / 内存状态 {正常|偏高（已降频）|过高（已停止曲线采集）|超限};
+    // QProgressBar range 0..3000 height 8 radius 4 chunk colour #12B76A/#F79009/#EF6820/#F04438 by level; hint
+    // "0 GB · 当前 {mb/1024:.2} GB · 告警 1.5 GB · 停止采集 2.5 GB"; label "内存偏高时会自动降频轮询，再高则停止曲线采集。";
+    // button 重置缓冲 (tooltip 清空曲线历史与日志视图，内存状态回到正常) → reset_buffers_requested → main_window._reset_buffers:
+    // clear trend history, reset memory flags, clear the log view, then INFO "已重置曲线与日志缓冲。".
+    // memory.py thresholds: warn 1536, shed 2560, exit 3072 MiB of private bytes.
+    use crate::ui::dialogs::DialogResult;
+    use crate::ui::Dialog;
+    let dir = std::env::temp_dir().join(format!("alicat-memsum-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.set_session_base(dir.clone());
+    state.stats_path = dir.join("stats.json");
+    state.config_path_override = Some(dir.join("cfg.json"));
+    state.poll_now();
+    state.push_log("INFO", "缓冲测试标记".into());
+    let s = state.memory_summary();
+    assert!(s.memory_mb > 0.0 && s.working_set_mb > 0.0, "process memory sample: {s:?}");
+    assert!(s.peak_mb >= s.memory_mb, "peak >= current: {s:?}");
+    assert_eq!(s.level, alicat_core::memory::level_for(s.memory_mb));
+    assert_eq!(s.level, "ok");
+    let trend_expected: usize = state.card_recent.values().map(|v| v.len()).sum();
+    assert_eq!(s.trend_points, trend_expected);
+    assert!(s.trend_points > 0, "card history populated by poll_now: {}", s.trend_points);
+    assert_eq!(s.log_rows, state.logs.len());
+    assert_eq!(s.poll_ms, state.cfg.safety.poll_interval_ms);
+    state.refresh_memory_peak();
+    assert!(state.memory_peak_mb > 0.0, "peak tracker recorded the private MiB sample");
+    assert_eq!(state.memory_peak_mb, (state.memory_peak_mb * 10.0).round() / 10.0, "peak rounded to 0.1 MiB like Python sample()");
+    // the 重置缓冲 button emits ResetBuffers (reset_buffers_requested) → main_view.apply_dialog_result → UiState::reset_buffers
+    let mut view = MainView::new(state);
+    view.apply_dialog_result(DialogResult::ResetBuffers);
+    assert_eq!(view.state.logs.len(), 1, "log view holds only the confirmation line: {:?}", view.state.logs.iter().map(|e| e.text.clone()).collect::<Vec<_>>());
+    assert_eq!(view.state.logs[0].level, "INFO");
+    assert_eq!(view.state.logs[0].text, "已重置曲线与日志缓冲。");
+    assert_eq!(view.state.memory_peak_mb, 0.0);
+    assert_eq!(view.state.recent_actuals.values().map(|v| v.len()).sum::<usize>(), 0, "recent flow history cleared");
+    assert_eq!(view.state.card_recent.values().map(|v| v.len()).sum::<usize>(), 0, "card/curve history cleared");
+    let after = view.state.memory_summary();
+    assert_eq!(after.trend_points, 0);
+    assert_eq!(after.log_rows, 1);
+    assert!(after.peak_mb >= after.memory_mb, "peak restarts from the fresh sample after reset: peak {} current {}", after.peak_mb, after.memory_mb);
+    assert_eq!(after.level, "ok");
+    // thresholds (memory.py WARN_MB 1536 / SHED_MB 2560 / EXIT_MB 3072)
+    assert_eq!(alicat_core::memory::level_for(1535.9), "ok");
+    assert_eq!(alicat_core::memory::level_for(1536.0), "warn");
+    assert_eq!(alicat_core::memory::level_for(2559.9), "warn");
+    assert_eq!(alicat_core::memory::level_for(2560.0), "shed");
+    assert_eq!(alicat_core::memory::level_for(3071.9), "shed");
+    assert_eq!(alicat_core::memory::level_for(3072.0), "exit");
+    // paint the 运行 tab (memory card with progress bar + 重置缓冲) for visual evidence
+    let mut st2 = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    st2.stats_path = dir.join("stats2.json");
+    st2.config_path_override = Some(dir.join("cfg2.json"));
+    st2.poll_now();
+    let mut v2 = MainView::dialog_only(st2, Dialog::Settings);
+    v2.dialog_state.settings_tab = 4;
+    render_sized(v2, "ui_dialog_settings_runtime.png", (1100.0, 900.0));
+    let _ = std::fs::remove_dir_all(&dir);
+}

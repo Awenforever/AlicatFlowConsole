@@ -3887,3 +3887,58 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 7. **其它日志候选仍未对齐**：「只读安全模式：未执行零点校验。」（UI 诊断对话框无零点校验按钮）、「已重置曲线与日志缓冲。」（无内存诊断面板）、设备单位切换日志、内存诊断等；诊断对话框结构性缺口、worker 自动重连退避循环未移植、设置串口表可编辑差异、数值栏格式等既有差异沿用第九十三–一百零二段。
 8. 仅离屏 wgpu/kittest、进程内 daemon/桩监听与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
 
+
+---
+
+## P5c（第一百零四段）：设置「运行」页内存状态卡 + 重置缓冲（Python `SettingsDialog._build_runtime` / `_reset_buffers` / `memory.py`）
+
+### 背景与基准（Python `compact_settings.py` `_build_runtime` 约 185–233、`main_window.py` `_reset_buffers` 5809–5820 / `_memory_summary` 5822–5834、`memory.py`）
+
+- **`memory.py`**：`WARN_MB = 1536`、`SHED_MB = 2560`、`EXIT_MB = 3072`；`MemorySample(working_set_mb, private_mb)` 由 `K32GetProcessMemoryInfo` 的 `PROCESS_MEMORY_COUNTERS_EX`（含 `PrivateUsage`）取得，各四舍五入到 0.1 MiB；`level_for(private_mb)`：`>=3072 exit`、`>=2560 shed`、`>=1536 warn`、否则 `ok`；`Watchdog.update` 记录 `peak_mb = max(peak, private_mb)`。
+- **`SettingsDialog._build_runtime`**（标签「运行」，5 个标签页之一）：卡片「运行状态」内两列键值行：`当前内存 {private_mb:.0} MB` / `本次峰值 {peak_mb:.0} MB`；`工作集 {working_set_mb:.0} MB` / `轮询周期 {poll_ms} ms`；`曲线点数 {trend_points}` / `日志条数 {log_rows}`；`内存状态 {正常|偏高（已降频）|过高（已停止曲线采集）|超限}`。下方 `QProgressBar`：`range 0..3000`、`value int(min(used,3000))`、`setTextVisible(False)`、`setFixedHeight(8)`、圆角 4、底 `#EEF2F6`、chunk 颜色按 level `ok #12B76A / warn #F79009 / shed #EF6820 / exit #F04438`；提示行 `0 GB · 当前 {used/1024:.2} GB · 告警 1.5 GB · 停止采集 2.5 GB`；说明 `内存偏高时会自动降频轮询，再高则停止曲线采集。`；卡片头右侧按钮 `重置缓冲`（tooltip `清空曲线历史与日志视图，内存状态回到正常`）→ `reset_buffers_requested` 信号 → 主窗口 `_reset_buffers()`。
+- **`_reset_buffers()`**：清空所有设备 `_trend_history`、`_trend_shed=False`、`_memory_reduced=False`、清空日志面板 `entries` 并重绘、更新卡片，最后 `_append_log("INFO", "已重置曲线与日志缓冲。")`（清空后日志视图只剩这一行）；**不改动设置对话框**。
+- **Rust 改动前**：`memory.rs` 只有 `current_working_set_mb`（footer 芯片用），无 private 采样、无阈值/level；`UiState` 无 memory summary / peak / reset buffers；设置对话框「运行」页只有 6 行 KV（IO 守护进程/守护主机/守护端口/崩溃策略/配置文件/运行模式，Rust 自有的简化展示），**没有内存状态卡、进度条、提示与重置缓冲按钮**；`logs` 无重置入口。
+
+### 改动
+
+**`rust/crates/alicat-core/src/memory.rs`**
+
+- 新 `pub struct MemorySample { pub working_set_mb: f64, pub private_mb: f64 }`；`ProcessMemoryCounters` 增 `private_usage: usize`（即 `PROCESS_MEMORY_COUNTERS_EX` 的 `PrivateUsage`），`pub fn sample() -> Option<MemorySample>` 返回工作集与私有字节 MiB（`K32GetProcessMemoryInfo`；非 Windows 返回 `None`）；`current_working_set_mb()` 改为 `sample().map(|s| s.working_set_mb)`（footer 行为不变）。
+- 常量 `WARN_MB = 1536.0`、`SHED_MB = 2560.0`、`EXIT_MB = 3072.0`；`pub fn level_for(private_mb: f64) -> &'static str` 按 Python 阈值返回 `"ok"/"warn"/"shed"/"exit"`；单测 `memory_levels_match_python_thresholds`（1535.9 ok / 1536 warn / 2559.9 warn / 2560 shed / 3071.9 shed / 3072 exit）。
+
+**`rust/crates/alicat-app/src/ui/state.rs`**
+
+- 新 `pub struct MemorySummary { memory_mb, working_set_mb, peak_mb, level, trend_points, log_rows, poll_ms }`（`#[derive(Debug, Clone)]`）。
+- `UiState` 新字段 `pub memory_peak_mb: f64`（`new` 为 0.0）；新方法 `pub fn refresh_memory_peak(&mut self)`：采样 private MiB 四舍五入 0.1 后取最大值写入 `memory_peak_mb`；`tick()` 开头调用（Python 是 3 s 定时器 `_refresh_memory_chip` → `Watchdog.update`；Rust 每次 tick 采样取峰）。
+- `pub fn memory_summary(&self) -> MemorySummary`：采样并四舍五入到 0.1 的 `working_set_mb/memory_mb`（私有字节）；`peak_mb = memory_peak_mb.max(memory_mb)`；`level = alicat_core::memory::level_for(memory_mb)`；`trend_points = sum(card_recent.values().map(len))`（Rust 无 600 点 `trend_history`，用卡片曲线历史缓冲代替）；`log_rows = self.logs.len()`；`poll_ms = self.cfg.safety.poll_interval_ms`。
+- `pub fn reset_buffers(&mut self)`：`card_recent.clear(); recent_actuals.clear(); logs.clear(); memory_peak_mb = 0.0;` 然后 `push_log("INFO", "已重置曲线与日志缓冲。".into())`——重置后日志只含这一条 INFO。
+
+**`rust/crates/alicat-app/src/ui/dialogs.rs`**
+
+- `DialogResult` 新增 `ResetBuffers`；设置「运行」页分支改为调用新 `paint_settings_runtime(ui, p, content, state) -> Option<DialogResult>`：先按原 `paint_settings_kv` 画 6 行运行信息（保持原有展示），其下画「运行状态」标题（semibold 13）与卡片头右侧「重置缓冲」ghost 按钮（84×30；点击返回 `DialogResult::ResetBuffers`）；4 行两列键值：`当前内存 {:.0} MB`/`本次峰值 {:.0} MB`、`工作集 {:.0} MB`/`轮询周期 {} ms`、`曲线点数`/`日志条数`、`内存状态`（`正常/偏高（已降频）/过高（已停止曲线采集）/超限`）；进度条 `Rect` 宽 `content.width()-48`、高 8、圆角 4、底 `#EEF2F6`、填充宽 `bar.width() * clamp(memory_mb,0,3000)/3000`，颜色按 level `#12B76A/#F79009/#EF6820/#F04438`；提示 `0 GB · 当前 {:.2} GB · 告警 1.5 GB · 停止采集 2.5 GB`（MUTED 11.5）与说明 `内存偏高时会自动降频轮询，再高则停止曲线采集。`（INK 12.0）。
+
+**`rust/crates/alicat-app/src/ui/main_view.rs`**
+
+- `apply_dialog_result` 新增分支：`DialogResult::ResetBuffers => { self.state.reset_buffers(); }`（保留对话框打开，对应 Python 点击重置缓冲不关闭设置对话框）。
+
+### 验证
+
+- 新测 `snapshot_tests::settings_runtime_memory_summary_and_reset_buffers_like_python`（临时 `stats_path/config_path_override/session_base` 于临时目录，结尾清理）：
+  1. demo 已连接状态 `poll_now()` 后取 `memory_summary()`：`memory_mb > 0 && working_set_mb > 0`、`peak_mb >= memory_mb`、`level == level_for(memory_mb) == "ok"`、`trend_points == sum(card_recent lens) > 0`、`log_rows == logs.len()`、`poll_ms == cfg.safety.poll_interval_ms`；`refresh_memory_peak()` 后 `memory_peak_mb > 0` 且已四舍五入到 0.1。
+  2. 经 `MainView::apply_dialog_result(DialogResult::ResetBuffers)`（模拟点击「重置缓冲」→ 信号 → `_reset_buffers`）：`logs.len() == 1`、唯一一条 `level=="INFO"` 文本 `"已重置曲线与日志缓冲。"`；`memory_peak_mb == 0.0`；`recent_actuals` 与 `card_recent` 清空（总点数 0）；再取 `memory_summary()`：`trend_points == 0`、`log_rows == 1`、`peak_mb >= memory_mb`、`level=="ok"`。
+  3. 阈值：`level_for(1535.9)=="ok"`、`1536=="warn"`、`2559.9=="warn"`、`2560=="shed"`、`3071.9=="shed"`、`3072=="exit"`。
+  4. 视觉证据：`MainView::dialog_only(demo_state, Dialog::Settings)` 设 `settings_tab = 4`，`render_sized(..., "ui_dialog_settings_runtime.png", (1100.0, 900.0))` → 新增正式快照 `docs/rust-verify/ui/dialog_settings_runtime.png`（docs 采用无 `ui_` 前缀命名；已肉眼查看：顶部设备与数据源表、标签「运行」高亮，卡片内 6 行运行信息后为「运行状态」与右侧「重置缓冲」按钮、两列 4 行（当前内存 389 MB / 本次峰值 389 MB、工作集 136 MB / 轮询周期 200 ms、曲线点数 4 / 日志条数 10、内存状态 正常）、绿色进度条约 1/8 宽、提示「0 GB · 当前 0.38 GB · 告警 1.5 GB · 停止采集 2.5 GB」与说明行，底部取消/应用/保存按钮）。
+- 运行：新测单跑 **1 passed**（3.69 s）；全量 `cargo test --workspace --offline` → rc=0、**331 passed**（app bin 132 = 131 + 1；core lib 98 = 97 + 1；alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 444.82 s）。
+- **docs 快照同步**：`docs/rust-verify/ui` 125 张既有快照重写（离屏 wgpu 字节每次运行非完全确定）；**新增** `dialog_settings_runtime.png` 一张；其余无增删。
+
+### 已知差异与限制（P5c 第一百零四段）
+
+1. **视觉布局非逐像素对齐**：Python「运行」页是单张「运行状态」卡片（键值与重置按钮在卡片头）；Rust 运行页沿用既有简化 KV 风格，在 6 行 Rust 自有运行信息（IO 守护进程/守护主机/守护端口/崩溃策略/配置文件/运行模式——Python 此页没有这些）下方追加内存卡，行间距/列位置/字体为本项目 egui 主题近似；未做 PySide6 offscreen 像素级对照。「重置缓冲」未实现 hover tooltip 文案（`清空曲线历史与日志视图，内存状态回到正常`），仅按钮与行为/日志。
+2. **曲线点数口径不同**：Python `trend_points = sum(len(h) for _trend_history.values())`（趋势图历史最多 600 点/设备）；Rust 未移植 `_trend_history`，用卡片曲线历史 `card_recent`（约 60 点上限）求和代替，数值口径更小；`_reset_buffers` 清空 `card_recent/recent_actuals`（Rust 的曲线/流量历史缓冲），不涉及不存在的 `trend_shed/memory_reduced` 标志；`card_sig/card_settle`（稳态判定）保留未清（Python 也不清 dwell recorder）。
+3. **内存看门狗行为未移植**：Python `Watchdog` 除展示外还在 warn 时降频轮询、shed 时停止曲线采集并 `_trim_buffers`（日志视图裁到 200 条、趋势裁到 600 点）、exit 时写内存诊断并退出；Rust 本段只实现采样、峰值、阈值分级与展示；**自动降频/停采/退出/`_write_memory_diagnostics`（退出写诊断文件与 `内存诊断已写入/写入失败` 日志）未实现**；Rust 日志保留上限仍 `MAX_LOG_ENTRIES = 1000`（未被 `_trim_buffers` 裁到 200）。正常内存下展示与重置缓冲行为一致。
+4. **采样时机**：Python 每 3 s 定时 `_refresh_memory_chip` 更新 `Watchdog` 峰值；Rust 在 `tick()`（每帧/轮询循环）调用 `refresh_memory_peak`，峰值采样更密；`memory_summary` 自身只读当前样本与已记峰值（`peak_mb = memory_peak_mb.max(当前)`），在从未 tick 的纯状态上峰值等于当前值。进程内存数值随平台/时刻变化，测试只断言 >0、四舍五入与 `peak>=current`，未固定具体 MB。
+5. **`memory_mb` 为私有字节（`PrivateUsage`）、`working_set_mb` 为工作集**：与 Python `MemorySample` 同源（`K32GetProcessMemoryInfo` 的 EX 结构）；footer 内存条仍按工作集/256 MiB 比例（既有行为未改）。新测截图中 389 MB 为私有字节、136 MB 为工作集，属正常差异。
+6. **点击路径**：测试通过 `MainView::apply_dialog_result(DialogResult::ResetBuffers)` 验证信号后处理，未用指针点击「重置缓冲」按钮坐标（按钮 id `settings_reset_buffers`、ghost 交互与其它按钮一致；快照确认绘制位置）；`重置缓冲` 点击后对话框保持打开且字段/错误状态不变（与 Python 一致）。
+7. 其它既有差异沿用第九十三–一百零三段（诊断对话框结构性缺口、worker 自动重连退避循环未移植、daemon 判定/失败回写差异、设置串口表 Rust 可编辑、数值栏格式、剩余日志候选如 `只读安全模式：未执行零点校验。` 等）。
+8. 仅离屏 wgpu/kittest 与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
+

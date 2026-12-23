@@ -1425,6 +1425,8 @@ impl MainView {
             DialogResult::Close => { self.dialog = Dialog::None; self.dialog_state.help_edit_ctx.reset(); self.dialog_state.reset_device_edit_ctxs(); }
             DialogResult::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.reset_device_edit_ctxs(); }
             DialogResult::Notify(msg) => { self.state.push_log("INFO", msg); self.dialog = Dialog::None; self.dialog_state.reset_device_edit_ctxs(); }
+            // main_window._reset_buffers (wired to SettingsDialog.reset_buffers_requested): clear curves/log view, keep the dialog open
+            DialogResult::ResetBuffers => { self.state.reset_buffers(); }
             DialogResult::SaveDevice(i, draft) => {
                 // main_window.open_device_config: save the edited device, log the summary, and reconnect when the edit
                 // touched the live link (ports / device list / port_id / unit_id) while a session was running, a real

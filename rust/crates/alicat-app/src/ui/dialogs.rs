@@ -31,6 +31,7 @@ pub enum DialogResult {
     Close, OpenDevice(usize), Notify(String),
     SaveDevice(usize, DeviceDraft),
     SaveSerial(Vec<PortConfig>),
+    ResetBuffers,
     DiagnosticFix(String, serde_json::Value),
 }
 
@@ -735,14 +736,7 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
             ("量程容差".to_string(), format!("{:.1} %", state.cfg.ui_gauge_tolerance_pct)),
             ("设备顺序".to_string(), if state.cfg.ui_card_order.is_empty() { "（配置顺序）".into() } else { state.cfg.ui_card_order.join(" → ") }),
         ]),
-        _ => paint_settings_kv(ui, p, content, "运行", &[
-            ("IO 守护进程".to_string(), if state.cfg.io_daemon { "开启（窗口经 alicatd 访问串口）".into() } else { "关闭（窗口直连串口）".into() }),
-            ("守护主机".to_string(), state.cfg.io_daemon_host.clone()),
-            ("守护端口".to_string(), format!("{}", state.cfg.io_daemon_port)),
-            ("崩溃策略".to_string(), if state.cfg.crash_policy == "keep" { "keep · 保持现状".into() } else { "zero · 全部归零并关阀".into() }),
-            ("配置文件".to_string(), state.config_label.clone()),
-            ("运行模式".to_string(), if state.demo { "演示（模拟器）" } else { "真实串口" }.to_string()),
-        ]),
+        _ => { if let Some(res) = paint_settings_runtime(ui, p, content, state) { result = Some(res); } }
     }
 
     // ------------------------------------------------ footer
@@ -842,6 +836,64 @@ fn paint_settings_serial(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state:
         }
     }
     None
+}
+
+/// Settings 运行 page: the Rust IO-daemon/status rows followed by Python SettingsDialog._build_runtime's 运行状态
+/// memory card (current private MB / peak / working set / poll period / trend points / log rows / level, the
+/// 0..3000 MiB progress bar colored by level, the GB hints and the 重置缓冲 button emitting ResetBuffers).
+fn paint_settings_runtime(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: &UiState) -> Option<DialogResult> {
+    let rows: Vec<(String, String)> = vec![
+        ("IO 守护进程".to_string(), if state.cfg.io_daemon { "开启（窗口经 alicatd 访问串口）".into() } else { "关闭（窗口直连串口）".into() }),
+        ("守护主机".to_string(), state.cfg.io_daemon_host.clone()),
+        ("守护端口".to_string(), format!("{}", state.cfg.io_daemon_port)),
+        ("崩溃策略".to_string(), if state.cfg.crash_policy == "keep" { "keep · 保持现状".into() } else { "zero · 全部归零并关阀".into() }),
+        ("配置文件".to_string(), state.config_label.clone()),
+        ("运行模式".to_string(), if state.demo { "演示（模拟器）" } else { "真实串口" }.to_string()),
+    ];
+    paint_settings_kv(ui, p, card_rect, "运行", &rows);
+    let stats = state.memory_summary();
+    let left = card_rect.left() + 20.0;
+    let title_y = card_rect.top() + 236.0;
+    widgets::text(p, pos2(left, title_y), Align2::LEFT_CENTER, "运行状态", theme::semibold(13.0), INK);
+    let mut result: Option<DialogResult> = None;
+    let reset_r = Rect::from_min_size(pos2(card_rect.right() - 20.0 - 84.0, title_y - 15.0), vec2(84.0, 30.0));
+    if ghost(ui, p, reset_r, "重置缓冲", true, ui.id().with("settings_reset_buffers")) { result = Some(DialogResult::ResetBuffers); }
+    let level_text = match stats.level { "warn" => "偏高（已降频）", "shed" => "过高（已停止曲线采集）", "exit" => "超限", _ => "正常" };
+    let lf = theme::regular(12.5);
+    let lx0 = left + 4.0; let vx0 = left + 92.0; let lx1 = left + 320.0; let vx1 = left + 420.0;
+    let lines: [(&str, String, &str, String); 4] = [
+        ("当前内存", format!("{:.0} MB", stats.memory_mb), "本次峰值", format!("{:.0} MB", stats.peak_mb)),
+        ("工作集", format!("{:.0} MB", stats.working_set_mb), "轮询周期", format!("{} ms", stats.poll_ms)),
+        ("曲线点数", stats.trend_points.to_string(), "日志条数", stats.log_rows.to_string()),
+        ("内存状态", level_text.to_string(), "", String::new()),
+    ];
+    let mut y = title_y + 28.0;
+    for (k1, v1, k2, v2) in lines {
+        widgets::text(p, pos2(lx0, y), Align2::LEFT_CENTER, k1, lf.clone(), MUTED);
+        widgets::text(p, pos2(vx0, y), Align2::LEFT_CENTER, &v1, lf.clone(), INK);
+        if !k2.is_empty() {
+            widgets::text(p, pos2(lx1, y), Align2::LEFT_CENTER, k2, lf.clone(), MUTED);
+            widgets::text(p, pos2(vx1, y), Align2::LEFT_CENTER, &v2, lf.clone(), INK);
+        }
+        y += 23.0;
+    }
+    // QProgressBar range 0..3000, value int(min(used, 3000)), fixed height 8, radius 4; chunk colour by level.
+    let bar = Rect::from_min_size(pos2(left + 4.0, y + 2.0), vec2(card_rect.width() - 48.0, 8.0));
+    p.rect_filled(bar, CornerRadius::same(4), Color32::from_rgb(0xEE, 0xF2, 0xF6));
+    let frac = (stats.memory_mb.clamp(0.0, 3000.0) / 3000.0) as f32;
+    if frac > 0.0 {
+        let color = match stats.level {
+            "warn" => Color32::from_rgb(0xF7, 0x90, 0x09),
+            "shed" => Color32::from_rgb(0xEF, 0x68, 0x20),
+            "exit" => Color32::from_rgb(0xF0, 0x44, 0x38),
+            _ => Color32::from_rgb(0x12, 0xB7, 0x6A),
+        };
+        p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), CornerRadius::same(4), color);
+    }
+    let hint = format!("0 GB · 当前 {:.2} GB · 告警 1.5 GB · 停止采集 2.5 GB", stats.memory_mb / 1024.0);
+    widgets::text(p, pos2(left + 4.0, bar.bottom() + 16.0), Align2::LEFT_CENTER, &hint, theme::regular(11.5), MUTED);
+    widgets::text(p, pos2(left + 4.0, bar.bottom() + 36.0), Align2::LEFT_CENTER, "内存偏高时会自动降频轮询，再高则停止曲线采集。", theme::regular(12.0), INK);
+    result
 }
 
 fn paint_settings_kv(ui: &Ui, p: &egui::Painter, card_rect: Rect, title: &str, rows: &[(String, String)]) {
