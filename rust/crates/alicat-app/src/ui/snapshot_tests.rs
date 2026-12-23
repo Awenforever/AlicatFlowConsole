@@ -10728,7 +10728,16 @@ fn diagnostics_dialog_tare_confirmation_flow_like_python_start_tare() {
     let logs_before = harn.state().state.logs.len();
     click(&mut harn, confirm_tare);
     assert!(harn.state().dialog_state.diag_tare_confirm.is_none(), "调零 closes the confirmation");
-    assert!(!harn.state().dialog_state.diag_tare_waiting, "the synchronous tare finished");
+    // the guarded tare now runs on a background thread (Python worker.tare): step frames until the paint poll collects it
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        harn.step();
+        if harn.state().diag_tare_job.is_none() && !harn.state().dialog_state.diag_tare_waiting { break; }
+        assert!(std::time::Instant::now() < deadline, "background tare did not finish in time");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(harn.state().state.engine.is_some(), "the engine handle comes back after the tare");
+    assert!(!harn.state().dialog_state.diag_tare_waiting, "on_tare_finished re-enables the button");
     let new_logs: Vec<(String, String)> = harn.state().state.logs.iter().skip(logs_before).map(|e| (e.level.clone(), e.text.clone())).collect();
     let (lvl, msg) = new_logs.iter().find(|(l, _)| l == "ERROR").unwrap_or_else(|| panic!("demo tare should end in an ERROR log, got {new_logs:?}")).clone();
     assert_eq!(lvl, "ERROR");
@@ -10811,11 +10820,21 @@ fn diagnostics_tare_result_logs_and_guards_like_python_on_tare_finished() {
         view.refresh_diagnostics();
         (view, calls, id, label)
     };
+    // the tare runs on a background thread now: poll it (as MainView::paint does every frame) until the job has finished
+    let settle = |view: &mut MainView| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while view.diag_tare_job.is_some() {
+            view.poll_diagnostics_tare();
+            assert!(std::time::Instant::now() < deadline, "background tare did not finish in time");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
     // (1) success: ok=true, setpoint 0, flow 0 → INFO message with 调零完成, event 零点校验：… with the device id
     let (mut view, calls, id, label) = make(0.0, 0.0, true);
     view.dialog_state.diag_tare_confirm = Some(id.clone());
     view.dialog_state.diag_tare_waiting = true;
     view.apply_dialog_result(DialogResult::DiagnosticTare(id.clone()));
+    settle(&mut view);
     assert_eq!(calls.load(Ordering::SeqCst), 1, "the bus tare command was sent once");
     assert!(view.dialog_state.diag_tare_confirm.is_none());
     assert!(!view.dialog_state.diag_tare_waiting, "on_tare_finished re-enables the button");
@@ -10829,6 +10848,7 @@ fn diagnostics_tare_result_logs_and_guards_like_python_on_tare_finished() {
     assert!(ev.contains(&id), "event device column carries the device id: {ev}");
     // (2) same device within 600 s → refused with ERROR, no second bus call
     view.apply_dialog_result(DialogResult::DiagnosticTare(id.clone()));
+    settle(&mut view);
     assert_eq!(calls.load(Ordering::SeqCst), 1, "EEPROM guard refuses before touching the bus");
     let e2 = view.state.logs.last().map(|e| (e.level.clone(), e.text.clone())).unwrap();
     assert_eq!(e2.0, "ERROR");
@@ -10836,6 +10856,7 @@ fn diagnostics_tare_result_logs_and_guards_like_python_on_tare_finished() {
     // (3) flow above 1 % of full scale → refused, nothing sent
     let (mut view, calls, id, _) = make(12.5, 0.0, true);
     view.apply_dialog_result(DialogResult::DiagnosticTare(id));
+    settle(&mut view);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let e3 = view.state.logs.last().map(|e| (e.level.clone(), e.text.clone())).unwrap();
     assert_eq!(e3.0, "ERROR");
@@ -10843,6 +10864,7 @@ fn diagnostics_tare_result_logs_and_guards_like_python_on_tare_finished() {
     // (4) setpoint not zero → refused, nothing sent
     let (mut view, calls, id, _) = make(0.0, 25.0, true);
     view.apply_dialog_result(DialogResult::DiagnosticTare(id));
+    settle(&mut view);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let e4 = view.state.logs.last().map(|e| (e.level.clone(), e.text.clone())).unwrap();
     assert_eq!(e4.0, "ERROR");
@@ -10850,6 +10872,7 @@ fn diagnostics_tare_result_logs_and_guards_like_python_on_tare_finished() {
     // (5) bus refuses the tare → ERROR with the engine's message (调零被拒绝), event level ERROR
     let (mut view, calls, id, _) = make(0.0, 0.0, false);
     view.apply_dialog_result(DialogResult::DiagnosticTare(id));
+    settle(&mut view);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let e5 = view.state.logs.last().map(|e| (e.level.clone(), e.text.clone())).unwrap();
     assert_eq!(e5.0, "ERROR");
@@ -10859,6 +10882,7 @@ fn diagnostics_tare_result_logs_and_guards_like_python_on_tare_finished() {
     // (6) no engine at all → Rust fallback ERROR message (Python would raise on a missing worker)
     view.state.engine = None;
     view.apply_dialog_result(DialogResult::DiagnosticTare("ch4_main".to_string()));
+    settle(&mut view);
     let e6 = view.state.logs.last().map(|e| (e.level.clone(), e.text.clone())).unwrap();
     assert_eq!(e6.0, "ERROR");
     assert!(e6.1.contains("没有可用引擎"), "no-engine fallback: {}", e6.1);
@@ -11701,4 +11725,177 @@ fn diagnostics_dialog_config_selection_menu_snapshot() {
     view.dialog_state.diag_ctx = Some((1, egui::pos2(560.0, 330.0)));
     let p = render_sized(view, "ui_dialog_diagnostics_config_selection_menu.png", (1180.0, 720.0));
     assert!(std::fs::metadata(&p).unwrap().len() > 12_000);
+}
+
+
+#[test]
+fn diagnostics_tare_runs_off_the_ui_thread_like_python_worker() {
+    // Python _tare_from_diagnostics → worker.tare runs the guarded tare on the serial worker thread, not on the UI thread;
+    // 零点校验 stays disabled until on_tare_finished. Rust moves the EngineHandle into a background thread: paint frames
+    // return immediately while the bus tare is blocked, the button stays disabled, polling pauses (engine None), and
+    // poll_diagnostics_tare (called every paint frame, also with the dialog closed) restores the engine, logs the result,
+    // appends the session event and re-enables the button. A panicking tare is caught and reported as RuntimeError.
+    use crate::ui::dialogs::DialogResult;
+    use crate::ui::Dialog;
+    use alicat_core::bus::{FlowBus, InfoRead};
+    use alicat_core::error::{CoreError, CoreResult};
+    use alicat_core::model::{DeviceConfig, Frame};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use egui_kittest::Harness;
+    struct SlowTareBus { release: Arc<AtomicBool>, entered: Arc<AtomicBool>, calls: Arc<AtomicUsize>, panic_on_tare: bool }
+    impl FlowBus for SlowTareBus {
+        fn connect(&mut self) -> CoreResult<()> { Ok(()) }
+        fn disconnect(&mut self) {}
+        fn poll_device(&mut self, d: &DeviceConfig) -> CoreResult<Frame> {
+            Ok(Frame { unit_id: d.unit_id.clone(), numeric: vec![14.7, 25.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                gas: if d.gas.is_empty() { "CH4".to_string() } else { d.gas.clone() }, status: Vec::new(),
+                raw: format!("{} +0014.70 +0025.00", d.unit_id), setpoint_index: 6, warnings: Vec::new() })
+        }
+        fn set_setpoint(&mut self, _d: &DeviceConfig, _v: f64) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn shut_device(&mut self, _d: &DeviceConfig) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn hold_closed(&mut self, _d: &DeviceConfig) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn cancel_hold(&mut self, _d: &DeviceConfig) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn set_gas(&mut self, _d: &DeviceConfig, _g: &str) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn set_units(&mut self, _d: &DeviceConfig, _u: &str) -> CoreResult<String> { Err(CoreError::Transport("模拟".into())) }
+        fn detect_setpoint_dialect(&mut self, _d: &DeviceConfig) -> String { "明文".into() }
+        fn read_info(&mut self, _d: &DeviceConfig) -> CoreResult<InfoRead> { Err(CoreError::Transport("模拟".into())) }
+        fn read_data_table(&mut self, _d: &DeviceConfig) -> CoreResult<Vec<String>> { Err(CoreError::Transport("模拟".into())) }
+        fn read_manufacturer(&mut self, _d: &DeviceConfig) -> CoreResult<Vec<String>> { Err(CoreError::Transport("模拟".into())) }
+        fn tare_device(&mut self, d: &DeviceConfig) -> CoreResult<String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.entered.store(true, Ordering::SeqCst);
+            if self.panic_on_tare { panic!("boom in tare"); }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !self.release.load(Ordering::SeqCst) {
+                if std::time::Instant::now() > deadline { return Err(CoreError::Transport("slow tare timed out".into())); }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Ok(format!("{} 调零完成；调零后流量 0.000", d.label))
+        }
+        fn set_read_only(&mut self, _f: bool) {}
+        fn take_write_note(&mut self) -> String { String::new() }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+    }
+    let dir = std::env::temp_dir().join(format!("alicat-tare-async-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let release = Arc::new(AtomicBool::new(false));
+    let entered = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let cfg = demo_config();
+    let engine = alicat_core::engine::Engine::new(cfg.clone(), Box::new(SlowTareBus { release: release.clone(), entered: entered.clone(), calls: calls.clone(), panic_on_tare: false }));
+    let mut st = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    st.set_session_base(dir.join("logs"));
+    st.stats_path = dir.join("stats.json");
+    st.config_path_override = Some(dir.join("config.json"));
+    st.engine = Some(crate::ui::state::EngineHandle::direct(engine));
+    st.connect();
+    assert!(st.connected, "slow-tare stub engine connects: {}", st.connect_message);
+    let id = st.snapshots[0].device_id.clone();
+    let mut view = MainView::new(st);
+    view.dialog = Dialog::Diagnostics;
+    view.refresh_diagnostics();
+    view.dialog_state.diag_tab = 1;
+    view.dialog_state.diag_ports_at = Some(std::time::Instant::now());
+    view.dialog_state.diag_selected_device = Some(id.clone());
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1280.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(20.0, 20.0))); harn.step(); harn.step();
+    let tare_btn = egui::pos2(1174.0, 132.0);
+    let click = |hh: &mut Harness<MainView>, pos: egui::Pos2| {
+        hh.event(egui::Event::PointerMoved(pos)); hh.step(); hh.step();
+        hh.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); hh.step();
+        hh.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); hh.step(); hh.step();
+    };
+    // open the confirmation through the real 零点校验 button and accept it with a direct DiagnosticTare result
+    click(&mut harn, tare_btn);
+    assert_eq!(harn.state().dialog_state.diag_tare_confirm.as_deref(), Some(id.as_str()), "零点校验 opens the confirmation for the selected device");
+    let t0 = std::time::Instant::now();
+    harn.state_mut().apply_dialog_result(DialogResult::DiagnosticTare(id.clone()));
+    let apply_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert!(apply_ms < 250.0, "apply_dialog_result returns immediately (the tare runs on a background thread): {apply_ms:.1} ms");
+    assert!(harn.state().diag_tare_job.is_some(), "a background tare job is in flight");
+    assert!(harn.state().state.engine.is_none(), "the engine handle lives in the worker thread while the tare runs");
+    assert!(harn.state().dialog_state.diag_tare_waiting, "the dialog waits for on_tare_finished (button disabled)");
+    assert!(harn.state().dialog_state.diag_tare_confirm.is_none());
+    // wait until the stub bus is actually inside tare_device
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !entered.load(Ordering::SeqCst) { assert!(std::time::Instant::now() < deadline, "worker never reached the bus"); std::thread::sleep(std::time::Duration::from_millis(2)); }
+    // UI frames keep completing while the tare is blocked: two paint frames, still waiting, no result logged yet
+    let logs_before = harn.state().state.logs.len();
+    let f0 = std::time::Instant::now();
+    harn.step(); harn.step();
+    let frames_ms = f0.elapsed().as_secs_f64() * 1000.0;
+    assert!(frames_ms < 2000.0, "paint frames are not blocked by the tare: {frames_ms:.1} ms for two frames");
+    assert!(harn.state().diag_tare_job.is_some() && harn.state().dialog_state.diag_tare_waiting, "still waiting while the bus is blocked");
+    assert_eq!(harn.state().state.logs.len(), logs_before, "no result is logged before the worker finishes");
+    // 零点校验 is disabled while waiting: clicking it opens no confirmation
+    click(&mut harn, tare_btn);
+    assert!(harn.state().dialog_state.diag_tare_confirm.is_none(), "零点校验 is disabled while the tare is waiting");
+    assert!(harn.state().diag_tare_job.is_some(), "still the same job (no second tare was started)");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the bus tare command was sent once");
+    // release the bus → the next paint frame polls the result, restores the engine, logs INFO + session event, re-enables
+    release.store(true, Ordering::SeqCst);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        harn.step();
+        if harn.state().diag_tare_job.is_none() { break; }
+        assert!(std::time::Instant::now() < deadline, "the finished tare was not collected");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(harn.state().state.engine.is_some(), "the engine handle is back in the UI state");
+    assert!(!harn.state().dialog_state.diag_tare_waiting, "on_tare_finished re-enables the button");
+    assert!(harn.state().dialog_state.diag_last_refresh.is_some());
+    let last = harn.state().state.logs.last().map(|e| (e.level.clone(), e.text.clone())).expect("a log line");
+    assert_eq!(last.0, "INFO", "success logs INFO with the raw engine message: {last:?}");
+    assert!(last.1.contains("调零完成") && last.1.contains("调零后流量"), "message: {}", last.1);
+    let ev = std::fs::read_to_string(harn.state().state.logger.as_ref().unwrap().dir.join("events.csv")).unwrap_or_default();
+    assert!(ev.contains("零点校验：") && ev.contains(&id) && ev.contains("INFO"), "session event appended with the device id: {ev}");
+    // the button works again after the finish
+    click(&mut harn, tare_btn);
+    assert_eq!(harn.state().dialog_state.diag_tare_confirm.as_deref(), Some(id.as_str()), "零点校验 is enabled again after on_tare_finished");
+    // closing the dialog does not cancel the job: it still restores the engine and logs when it completes
+    harn.state_mut().dialog_state.diag_tare_confirm = None;
+    release.store(false, Ordering::SeqCst);
+    let id2 = harn.state().state.snapshots.get(1).map(|s| s.device_id.clone()).unwrap_or_else(|| id.clone());
+    harn.state_mut().dialog = Dialog::None;
+    harn.state_mut().start_diagnostics_tare(id2.clone());
+    assert!(harn.state().diag_tare_job.is_some());
+    release.store(true, Ordering::SeqCst);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        harn.step();
+        if harn.state().diag_tare_job.is_none() { break; }
+        assert!(std::time::Instant::now() < deadline, "a job finishing with the dialog closed was not collected");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(harn.state().state.engine.is_some(), "engine restored even when the dialog was closed meanwhile");
+    assert!(!harn.state().dialog_state.diag_tare_waiting, "the waiting flag is cleared when the job finishes");
+    drop(harn);
+    // a panicking tare is caught on the worker thread → ERROR "RuntimeError: boom in tare"; the engine handle is lost
+    let release2 = Arc::new(AtomicBool::new(true));
+    let engine2 = alicat_core::engine::Engine::new(cfg.clone(), Box::new(SlowTareBus { release: release2, entered: Arc::new(AtomicBool::new(false)), calls: Arc::new(AtomicUsize::new(0)), panic_on_tare: true }));
+    let mut st2 = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    st2.set_session_base(dir.join("logs2"));
+    st2.stats_path = dir.join("stats2.json");
+    st2.config_path_override = Some(dir.join("config2.json"));
+    st2.engine = Some(crate::ui::state::EngineHandle::direct(engine2));
+    st2.connect();
+    let mut view2 = MainView::new(st2);
+    view2.dialog = Dialog::Diagnostics;
+    view2.refresh_diagnostics();
+    view2.start_diagnostics_tare(id.clone());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while view2.diag_tare_job.is_some() {
+        view2.poll_diagnostics_tare();
+        assert!(std::time::Instant::now() < deadline, "panicking tare was not reported");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let last2 = view2.state.logs.last().map(|e| (e.level.clone(), e.text.clone())).unwrap_or_default();
+    assert_eq!(last2.0, "ERROR", "a panicking tare logs ERROR: {last2:?}");
+    assert!(last2.1.starts_with("RuntimeError: ") && last2.1.contains("boom in tare"), "panic payload is reported like the Python worker's RuntimeError: {}", last2.1);
+    assert!(view2.state.engine.is_none(), "the engine handle is lost when the worker thread unwinds");
+    assert!(!view2.dialog_state.diag_tare_waiting);
+    let _ = std::fs::remove_dir_all(&dir);
 }

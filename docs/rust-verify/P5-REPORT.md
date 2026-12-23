@@ -4508,3 +4508,51 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. **文本来源与时效**：原始帧/配置文本来自既有 `diagnostics_raw_text` / `diagnostics_config_text`（诊断对话框每秒刷新可能更新其内容），选区保存为（行，列）坐标而非文本快照——若内容在选中后变化，复制/高亮按新文本的相同坐标取字符（可能对应不同文字），越界行列自动钳制；切换标签页、清空链路文本、关闭并重开对话框都会清除选区/菜单；`open_diagnostics` 复位无专门测试。右键不清除/不移动选区与插入点（Qt 在无选区时右键定位未实现）。
 7. **其它**：测试在 demo 状态 + 手工设置的 link panel 文本（ASCII + 一行 CJK）与配置 JSON 上完成，均为离屏 wgpu/kittest，真实桌面鼠标选区/系统剪贴板/右键菜单未复验；`d3d10warp.dll` 偶发崩溃仍靠 `-- --test-threads=1` 串行缓解（非根因修复）；其它既有差异沿用第九十三–一百一十四段（问题页/设备页仅滚轮滚动、设备表部分可见行不可交互、tooltip 固定 500 ms 延时等、零点校验同步、链路自检 `live=None`、worker 自动重连退避循环未移植、daemon 差异、内存看门狗合成样本限制等）；未改旧 Python 参考（`3138d28`）；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
 
+
+
+---
+
+## P5c（第一百一十六段）：诊断对话框零点校验异步化——受保护的调零在后台线程执行、每帧轮询回收结果，UI 不再被阻塞（对齐 Python `_tare_from_diagnostics` → `worker.tare` → `on_tare_finished`）
+
+### 背景与基准（Python `compact_diagnostics.py` 86、259–261、554–577；`ui/main_window.py` 4685–4707；`worker.py` 104、367）
+
+- **Python**：`_start_tare` 确认后 `self._tare_waiting = True; self.tare_btn.setEnabled(False)`，再调 `self._on_tare(device_id)` → `main_window._tare_from_diagnostics`（文档字符串：“Ask the worker to tare; it runs on the serial thread, not the UI.”）：只读 → `_append_log("WARN", "只读安全模式：未执行零点校验。")` 直接返回；否则 `self.worker.tare(device_id)` 入队即返回——**调零在串行工作线程执行，UI 线程继续刷新/响应**。工作线程完成后发 `tare_finished(device_id, ok, message)` → UI 槽 `on_tare_finished`：`_append_log("INFO" if ok else "ERROR", message)`；若有 `session` → `session.event(level, f"零点校验：{message}", device=device_id)`；`dialog.tare_btn.setEnabled(True); dialog.refresh(); _refresh_status()`。对话框 `refresh()` 末尾：`if self._tare_waiting and self.tare_btn.isEnabled(): self._tare_waiting = False`，随后 `_update_tare_state()`（`enabled = not _tare_waiting and not read_only and on_tare and selected`）。等待期间按钮保持禁用，其它按钮（一键修复/链路自检）不禁用；工作线程忙于调零时轮询自然暂停。
+- **Rust 改动前（第一百零九、一百二十五、一百二十六、一百三十一段）**：`apply_dialog_result(DiagnosticTare(id))` 在 UI 线程**同步**调用 `engine.tare_device(&id, true, 600.0)`——真实仪表调零通常需数秒（写 EEPROM、等稳定/应答），期间界面冻结、不重绘；`diag_tare_waiting` 仅在这次同步调用期间为真（函数一返回立即复位）。链路自检已在第一百一十段改为后台线程 + `mpsc` 通道轮询；本段把调零也异步化。
+
+### 改动
+
+**`rust/crates/alicat-app/src/ui/main_view.rs`**
+
+- 新 `pub struct DiagTareJob { pub device_id: String, pub rx: std::sync::mpsc::Receiver<(Option<EngineHandle>, (bool, String))> }`；`MainView` 新增字段 `pub diag_tare_job: Option<DiagTareJob>`（`MainView::new` 初始 None）。`EngineHandle`（含 `DaemonEngine`）与 `Engine`（`Box<dyn FlowBus: Send>`、`LogCallback: Send` 等）均为 `Send`，可整体移入后台线程。
+- `apply_dialog_result(DiagnosticTare(device_id))` 臂改为：关确认卡（`diag_tare_confirm = None`）→ `self.start_diagnostics_tare(device_id)`。
+- 新 `start_diagnostics_tare(&mut self, device_id: String)`：只读 → `push_log("WARN", "只读安全模式：未执行零点校验。")` 并返回（不碰引擎，不置等待）；否则 `self.state.engine.take()`——`None` → 走 `finish_diagnostics_tare(&device_id, false, "{id}: 没有可用引擎")`（ERROR 日志 + 会话事件 + 收尾）；`Some(engine)` → `diag_tare_waiting = true`；建 `mpsc::channel::<(Option<EngineHandle>, (bool, String))>`；`std::thread::spawn`：在 `catch_unwind(AssertUnwindSafe(move || { let mut engine = engine; let result = engine.tare_device(&id_for_thread, true, 600.0); (engine, result) }))` 中执行受保护的调零（守卫原样：`confirm_zero_flow = true`、`min_interval_s = 600`——设定值归零、流量归零、EEPROM 预算、同设备 10 分钟规则全在 `Engine::tare_device` 内）；`Ok((engine, result))` → `tx.send((Some(engine), result))`；`Err(payload)` → 取 `&str`/`String` 载荷为 `msg`，`tx.send((None, (false, format!("RuntimeError: {msg}"))))`；把 `DiagTareJob { device_id, rx }` 存入 `self.diag_tare_job` 后立即返回。
+- `MainView::paint`：在 `self.state.tick()` 之后、对话框绘制之前每帧调用 `self.poll_diagnostics_tare()`（对话框关闭、切换到其它对话框或 `dialog_only` 视图也照常回收）。
+- 新 `poll_diagnostics_tare(&mut self) -> bool`：取 `diag_tare_job` 的 `rx.try_recv()`：`Ok((engine, (ok, message)))` → `take()` 取出 job（含 `device_id`）；若 `engine` 为 Some 写回 `self.state.engine`；调 `finish_diagnostics_tare(&device_id, ok, message)`；返回 true。`Empty` → false。`Disconnected`（线程未发送结果就结束）→ take job，`finish_diagnostics_tare(&device_id, false, "{id}: 零点校验线程意外结束")`；返回 true。
+- 新 `finish_diagnostics_tare(&mut self, device_id: &str, ok: bool, message: String)`（对应 `on_tare_finished`）：`level = INFO / ERROR`；`push_log(level, message.clone())`（原始消息，无前缀）；`logger.event(level, &format!("零点校验：{message}"), "", device_id)`（会话事件带设备 id）；若 `self.diag_tare_job.is_none()` → `diag_tare_waiting = false`（回收完成或同步失败路径才解除等待）；若当前对话框是 `Diagnostics` → `refresh_diagnostics()`（重算发现/设备表/摘要刷新时间；按钮因 waiting=false 恢复启用）。
+- 等待期间 `UiState::tick` 因 `engine` 为 None 跳过轮询（快照保持调零前状态），与 Python 工作线程忙于 tare 时停止轮询一致；界面继续绘制，零点校验按钮由既有 `tare_enabled = !diag_tare_waiting && !read_only && selected.is_some()` 保持禁用。
+
+### 验证
+
+- 更新既有测 `diagnostics_dialog_tare_confirmation_flow_like_python_start_tare`：点击确认卡「调零」后（确认卡关闭）进入循环 `harn.step()` 直到 `diag_tare_job.is_none() && !diag_tare_waiting`（上限 10 s、每次 sleep 5 ms），随后断言 `state.engine.is_some()`（引擎句柄回到 UI）与 waiting=false；其余（ERROR 日志含设备名/拒绝原因、events.csv 含「零点校验：」+ 设备 id + ERROR、只读 WARN 不调用引擎、取消/Esc/红点/禁用按钮）断言全部保持通过。
+- 更新既有测 `diagnostics_tare_result_logs_and_guards_like_python_on_tare_finished`：新增 `settle(&mut view)` 闭包（每 2 ms 调 `view.poll_diagnostics_tare()` 直到 `diag_tare_job.is_none()`、上限 10 s），在 6 处 `apply_dialog_result(DiagnosticTare(...))` 之后调用；成功（INFO + 调零完成/调零后流量 + 事件带设备 id）、同设备 600 s 内二次拒绝（ERROR 距上次调零不足 600 秒/保护 EEPROM、总线不再调用）、流量 12.5 拒绝、设定值 25 未归零拒绝、总线拒绝（调零被拒绝/模拟设备不支持调零、事件 ERROR）、无引擎回退（ERROR 没有可用引擎）六种结果与改动前一致。
+- **新测 `diagnostics_tare_runs_off_the_ui_thread_like_python_worker`**（`egui_kittest::Harness` 1280×860 真实主视图 + 对话框；`StubTareBus` 改版 `SlowTareBus`：`tare_device` 置 `entered` 标志后阻塞等待 `release` 原子标志（每 2 ms 检查、10 s 超时），`calls` 计数，可配置 `panic_on_tare`；配置为 demo_config、`Engine::new` + `EngineHandle::direct`，界面先 `connect` 成功）：
+  1. 选中 `snapshots[0].device_id`，点击零点校验按钮 (1174,132) → 确认卡打开且目标为该设备；调 `apply_dialog_result(DiagnosticTare(id))`：耗时 **< 250 ms**（断言测得毫秒数），立即返回；随后 `diag_tare_job.is_some()`、`state.engine.is_none()`（句柄在工作线程）、`diag_tare_waiting`、确认卡已关。
+  2. 等待 `entered` 置位（≤5 s）证明工作线程已真正进入 `bus.tare_device` 且被阻塞；记录日志数后 **连续两次 `harn.step()`**，总耗时 **< 2000 ms**（实测数十毫秒级；UI 渲染不被调零阻塞）；此时 job 仍 Some、waiting 仍真、日志数未变（无提前结果）。
+  3. 等待期间再次点击零点校验按钮 → 不打开确认卡（按钮禁用）、job 仍为同一个、`calls == 1`（未发起第二次调零）。
+  4. `release = true` → 循环 `harn.step()` 直到 job 为 None（≤5 s）：`state.engine.is_some()`（句柄归还）、waiting=false、`diag_last_refresh.is_some()`；最后一条日志为 INFO 且含「调零完成」「调零后流量」；events.csv 含「零点校验：」、设备 id 与 INFO；再点零点校验按钮 → 确认卡重新打开（按钮恢复启用）。
+  5. 关闭对话框（`dialog = Dialog::None`）再发起第二个调零（`release=false` → job Some → `release=true` → 循环 step）：对话框已关闭仍能回收结果——引擎归还、waiting 清除。
+  6. 线程内 panic 路径：新视图 + `panic_on_tare: true` 的总线，`start_diagnostics_tare` → 轮询至 job None：最后日志为 ERROR 且以 `"RuntimeError: "` 开头并含 `"boom in tare"`；`state.engine.is_none()`（panic 展开时句柄被丢弃）、waiting=false。
+- 定向运行为 `-- --test-threads=1 tare` → **4 passed; 0 failed**（`diagnostics_dialog_tare_confirmation_flow_like_python_start_tare`、`diagnostics_dialog_tare_reference_snapshots`、`diagnostics_tare_result_logs_and_guards_like_python_on_tare_finished`、`diagnostics_tare_runs_off_the_ui_thread_like_python_worker`；共 12.69 s）。
+- **全量（串行化，沿用第一百一十二段缓解）**：`cargo test --workspace --offline -- --test-threads=1`：**首次即通过、rc=0** → **354 passed**（app bin 154 = 153 + 1 个新测；core lib 99、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 单测 578.22 s、整个 cargo 命令 690.6 s；本轮机器整体较上一轮慢约 1.4–1.5 倍；串行一次通过无 WARP 崩溃，为缓解而非根因修复）。
+- 本段无界面视觉改动（快照语义不变）；`docs/rust-verify/ui` 仅既有快照按惯例重写（数量见提交统计）。
+
+### 已知差异与限制（P5c 第一百一十六段）
+
+1. **引擎整体移交工作线程**：调零期间整个 `EngineHandle` 被 `take` 到后台线程（结束后随结果送回并写回 `state.engine`）。因此等待期间（a）主窗口轮询暂停、快照/延迟/在线状态停留在调零前（与 Python 工作线程忙于 tare 时停止轮询一致）；（b）其它需要引擎的操作（手动设定值、应用工况、安全关闭、切换气体/单位、重连、读取寄存器等）在此期间找不到引擎：`state.engine == None` → 多数表现为无动作或既有「没有可用引擎」提示，**不会像 Python 那样把 worker 调用排队、待调零结束后依次执行**——在真实仪表数秒的调零窗口内点击这些控件的操作会丢失/报错；零点校验按钮本身禁用，但一键修复/链路自检等头部按钮不禁用（同 Python），若点击可能因无引擎得到各自 fallback 结果（未逐一测试）。无共享锁/并发访问（句柄移动前已从 `UiState` 取出），不存在数据竞争。
+2. **单任务与重开对话框**：同一时刻只存在一个 `diag_tare_job`。同一对话框等待期间按钮禁用无法再点；若在调零进行中关闭并重新打开诊断对话框，`open_diagnostics` 按 Python 新建对话框语义把 `diag_tare_waiting` 置 false → 零点校验按钮看起来可用，但引擎仍在工作线程：确认后 `start_diagnostics_tare` 走无引擎路径，记录 ERROR「{id}: 没有可用引擎」及会话事件（不排队、不发起第二次调零；因 job 仍 Some，finish 不会把 waiting 置 false 之外的既有状态破坏），原调零继续运行并在完成时记录真实结果、归还引擎。Python 新对话框在 worker 忙时点调零会排队。
+3. **panic / 线程异常**：`catch_unwind` 捕获 panic → 以 ERROR「RuntimeError: {payload}」记录并写会话事件（对齐 Python 工作线程异常回报风格）；**但引擎句柄在线程展开时被丢弃**，`state.engine` 保持 None（`state.connected` 可能仍为 true，此时轮询停止、后续引擎操作得到「没有可用引擎」，需重连/重建引擎才能恢复）；Python 的 worker 线程若崩溃同样会失去工作线程。发送端未发送即断开时报告 ERROR「{id}: 零点校验线程意外结束」；正常路径由 `catch_unwind` 覆盖不会发生。未保留 `JoinHandle`（分离线程，同链路自检）；应用退出时若调零仍在运行，线程随进程结束被终止（未等待）。
+4. **结果回收时延**：`poll_diagnostics_tare` 在 `MainView::paint` 每帧调用；应用空闲时按既有节奏请求重绘（约 200 ms 周期），故真实仪表上从线程完成到日志/按钮恢复可能延迟至下一帧（通常 ≤ 数十毫秒、空闲最坏约 200 ms；Python 的跨线程信号同样要等 UI 事件循环）。等待期间确认卡已关闭、对话框保持打开、按钮禁用但无「调零中…」文字或进度动画（Python 亦只禁用按钮，无文字变化）。
+5. **无引擎/只读路径**：只读时点击零点校验按钮本就被禁用；直接以 `DiagnosticTare` 结果进入时只记 WARN 不调用引擎（原逻辑）。无引擎时仍记录 ERROR「{id}: 没有可用引擎」+ 会话事件「零点校验：{id}: 没有可用引擎」+ 收尾刷新（Rust fallback，Python 缺 worker 会抛异常）。`finish_diagnostics_tare` 只在当前对话框为 `Diagnostics` 时 `refresh_diagnostics()`（对话框关闭时仅记日志/事件，重开时 `open_diagnostics` 自会刷新）。
+6. **守卫逻辑未改**：设定值/流量归零检查、EEPROM 写入预算、同设备 600 s 间隔、只看在线设备等仍在 `Engine::tare_device` 内（工作线程上、移动后的引擎里执行）；完成归还的引擎保留 `eeprom_writes / `tare_at` 等状态，故调零后 10 分钟内再次调零仍被拒绝（既有守卫测试在异步往返后验证「距上次调零不足 600 秒」）。守护进程模式：`EngineHandle::daemon` 也在后台线程调用（`DaemonEngine` 为 Send，RPC 调零不阻塞 UI），但未对真实 daemon 测过；服务端舍入/行为差异沿用既有登记。
+7. **测试范围**：全部使用桩引擎（`SlowTareBus` / `panic_on_tare` / `StubTareBus`）与 demo 模拟器；**未对真实仪表执行任何 EEPROM 写入或调零**（真机写操作须用户当窗授权）；未在真实桌面测量多秒调零下的界面响应；`d3d10warp.dll` 偶发崩溃仍只以 `-- --test-threads=1` 串行缓解（非根因修复）；其它既有差异沿用第九十三–一百一十五段；未改旧 Python 参考（`3138d28`）；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
+

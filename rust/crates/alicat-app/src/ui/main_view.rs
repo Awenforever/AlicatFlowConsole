@@ -827,8 +827,14 @@ pub fn clipboard_mirror_scan(ui: &Ui, clipboard_has_text: &mut bool) {
     *clipboard_has_text = seen;
 }
 
+/// A running background 零点校验 (Python worker.tare on the serial thread): the device id and the channel on which
+/// the thread sends back the moved EngineHandle together with the (ok, message) result of engine.tare_device.
+pub struct DiagTareJob { pub device_id: String, pub rx: std::sync::mpsc::Receiver<(Option<crate::ui::state::EngineHandle>, (bool, String))> }
+
 pub struct MainView {
     pub state: UiState,
+    /// Background 零点校验 job in flight (None when idle); polled every frame by poll_diagnostics_tare.
+    pub diag_tare_job: Option<DiagTareJob>,
     mark: Option<egui::TextureHandle>,
     booted: bool,
     icons_tex: Option<egui::TextureHandle>,
@@ -1281,7 +1287,7 @@ fn link_config_changed(before: &alicat_core::model::AppConfig, after: &alicat_co
 }
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, exit_confirmed: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { diag_tare_job: None, state, exit_confirmed: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -1610,25 +1616,11 @@ impl MainView {
                 self.dialog_state.diag_summary_override = Some(if fixed.is_empty() { "已发起重连；没有可自动更正的端口。".to_string() } else { format!("已修复：{}；正在重连…", fixed.join("、")) });
             }
             DialogResult::DiagnosticTare(device_id) => {
-                // main_window._tare_from_diagnostics + on_tare_finished: read-only refuses with a WARN; otherwise the engine
-                // runs the guarded tare (confirm_zero_flow = true, min interval 600 s: setpoint zero, flow zero, EEPROM
-                // budget, same-device 10-minute rule). Rust's engine call is synchronous on the UI thread; the result is
-                // logged INFO (ok) / ERROR (refused) with the raw message, then appended as the session event
-                // 零点校验：{message} with the device id, and the diagnostics dialog is refreshed.
+                // main_window._tare_from_diagnostics: read-only refuses with a WARN; otherwise worker.tare runs the guarded
+                // tare on the background thread (start_diagnostics_tare) and on_tare_finished logs the result when the job
+                // completes (poll_diagnostics_tare -> finish_diagnostics_tare).
                 self.dialog_state.diag_tare_confirm = None;
-                if self.state.read_only {
-                    self.state.push_log("WARN", "只读安全模式：未执行零点校验。".into());
-                } else {
-                    self.dialog_state.diag_tare_waiting = true;
-                    let (ok, message) = match self.state.engine.as_mut() { Some(engine) => engine.tare_device(&device_id, true, 600.0), None => (false, format!("{device_id}: 没有可用引擎")) };
-                    let level = if ok { "INFO" } else { "ERROR" };
-                    self.state.push_log(level, message.clone());
-                    if let Some(logger) = self.state.logger.as_mut() {
-                        logger.event(level, &format!("零点校验：{message}"), "", &device_id);
-                    }
-                    self.dialog_state.diag_tare_waiting = false;
-                    self.refresh_diagnostics();
-                }
+                self.start_diagnostics_tare(device_id);
             }
         }
     }
@@ -2339,6 +2331,8 @@ impl MainView {
         let ctx = ui.ctx().clone();
         self.ensure_boot(&ctx);
         self.state.tick();
+        // a background 零点校验 may finish at any time (even with the dialog closed): restore the engine, log, refresh
+        self.poll_diagnostics_tare();
         self.tick_dwell(&ctx);
         // main_window._source_shortcut (Esc → _cancel_source_pick), disabled while the inline setpoint editor
         // owns Esc and while a modal dialog is open (that Esc closes the dialog instead).
@@ -2530,6 +2524,80 @@ impl MainView {
     /// Re-run the diagnostics analysis for the open dialog (Python DiagnosticsDialog.refresh, 1 s timer): the system
     /// ports are re-enumerated at most every 5 s (PORT_REFRESH_S), findings re-analyzed, the summary time updated and
     /// any transient summary note cleared.
+    /// main_window._tare_from_diagnostics + worker.tare, now asynchronous like Python's serial worker thread: read-only
+    /// refuses with a WARN and never touches the engine; otherwise the guarded tare (confirm_zero_flow = true,
+    /// min_interval_s = 600 — setpoint zero, flow zero, EEPROM budget, 10-minute rule) runs on a background thread while
+    /// the UI keeps painting and 零点校验 stays disabled (diag_tare_waiting). The whole EngineHandle is moved into the
+    /// thread and sent back with the result, so polling pauses meanwhile exactly as the busy Python worker stops polling.
+    /// A missing engine (or a tare already running) logs the Rust fallback ERROR "{id}: 没有可用引擎" and appends the
+    /// session event. A panicking tare is caught and reported as ERROR "RuntimeError: {msg}" (the engine handle is lost
+    /// in that case). Commands issued while the tare runs find no engine and are not queued (unlike the Python worker's
+    /// queued signals).
+    pub(crate) fn start_diagnostics_tare(&mut self, device_id: String) {
+        if self.state.read_only {
+            self.state.push_log("WARN", "只读安全模式：未执行零点校验。".into());
+            return;
+        }
+        let Some(engine) = self.state.engine.take() else {
+            self.finish_diagnostics_tare(&device_id, false, format!("{device_id}: 没有可用引擎"));
+            return;
+        };
+        self.dialog_state.diag_tare_waiting = true;
+        let (tx, rx) = std::sync::mpsc::channel::<(Option<crate::ui::state::EngineHandle>, (bool, String))>();
+        let id_for_thread = device_id.clone();
+        std::thread::spawn(move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let mut engine = engine;
+                let result = engine.tare_device(&id_for_thread, true, 600.0);
+                (engine, result)
+            }));
+            match outcome {
+                Ok((engine, result)) => { let _ = tx.send((Some(engine), result)); }
+                Err(payload) => {
+                    let msg = if let Some(s) = payload.downcast_ref::<&str>() { (*s).to_string() }
+                        else if let Some(s) = payload.downcast_ref::<String>() { s.clone() }
+                        else { "unknown panic".to_string() };
+                    let _ = tx.send((None, (false, format!("RuntimeError: {msg}"))));
+                }
+            }
+        });
+        self.diag_tare_job = Some(DiagTareJob { device_id, rx });
+    }
+
+    /// Collect a finished background 零点校验 on the UI thread (Python on_tare_finished; called every paint frame, also
+    /// with the dialog closed). Non-blocking: true when a finished job was consumed — the engine handle is put back and
+    /// the result is logged / the session event appended / the dialog refreshed — or when the sender is gone (reported as
+    /// ERROR "{id}: 零点校验线程意外结束").
+    pub(crate) fn poll_diagnostics_tare(&mut self) -> bool {
+        let Some(job) = self.diag_tare_job.as_ref() else { return false; };
+        match job.rx.try_recv() {
+            Ok((engine, (ok, message))) => {
+                let device_id = self.diag_tare_job.take().map(|j| j.device_id).unwrap_or_default();
+                if let Some(engine) = engine { self.state.engine = Some(engine); }
+                self.finish_diagnostics_tare(&device_id, ok, message);
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                let device_id = self.diag_tare_job.take().map(|j| j.device_id).unwrap_or_default();
+                self.finish_diagnostics_tare(&device_id, false, format!("{device_id}: 零点校验线程意外结束"));
+                true
+            }
+        }
+    }
+
+    /// Python on_tare_finished: _append_log("INFO" if ok else "ERROR", message) and session.event(level,
+    /// "零点校验：{message}", device=device_id); when the dialog exists its button is re-enabled (diag_tare_waiting =
+    /// false) and refresh() runs. Restoring the engine handle is done by poll_diagnostics_tare before calling this.
+    pub(crate) fn finish_diagnostics_tare(&mut self, device_id: &str, ok: bool, message: String) {
+        let level = if ok { "INFO" } else { "ERROR" };
+        self.state.push_log(level, message.clone());
+        if let Some(logger) = self.state.logger.as_mut() {
+            logger.event(level, &format!("零点校验：{message}"), "", device_id);
+        }
+        if self.diag_tare_job.is_none() { self.dialog_state.diag_tare_waiting = false; }
+        if self.dialog == Dialog::Diagnostics { self.refresh_diagnostics(); }
+    }
     pub(crate) fn refresh_diagnostics(&mut self) {
         use alicat_core::diagnostics::analyze;
         let stale = self.dialog_state.diag_ports_at.map(|t| t.elapsed() >= std::time::Duration::from_secs(5)).unwrap_or(true);
