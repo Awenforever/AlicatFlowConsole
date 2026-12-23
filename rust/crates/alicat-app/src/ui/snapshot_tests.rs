@@ -10397,10 +10397,27 @@ fn connect_result_logs_match_python_on_connected() {
     assert_eq!(conn_lines(&state).len(), before * 2, "after disconnect the same snapshots log the device lines again");
     // (2) open-but-no-response: connected true, snapshots offline with errors → WARN 离线（error） lines
     let cfg = demo_config();
+    let dir = std::env::temp_dir().join(format!("alicat-connect-logs-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg_path = dir.join("config.json");
     let mut st2 = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    st2.config_path_override = Some(cfg_path.clone());
+    assert!(!st2.cfg.ui_scan_confirmed, "the example profile starts unconfirmed");
     st2.engine = Some(crate::ui::state::EngineHandle::direct(alicat_core::engine::Engine::new(cfg.clone(), Box::new(StubBus { fail_connect: false }))));
     st2.connect();
     assert!(st2.connected, "engine reports connected when ports opened but no device answered: {}", st2.connect_message);
+    // main_window.on_connected: a successful real connect flips cfg.ui_scan_confirmed and persists the config
+    // (`if not self.demo and not self.cfg.ui_scan_confirmed: self.cfg.ui_scan_confirmed = True; self._persist_config()`)
+    assert!(st2.cfg.ui_scan_confirmed, "a successful real connect confirms the wiring identity");
+    let saved: alicat_core::model::AppConfig = alicat_core::config::load_config(Some(&cfg_path)).expect("config persisted on the first real connect");
+    assert!(saved.ui_scan_confirmed, "the persisted config carries ui_scan_confirmed=true");
+    assert_eq!(saved.devices.len(), cfg.devices.len());
+    // already confirmed: a later successful connect must not rewrite the config again (Python only persists when it flips)
+    std::fs::remove_file(&cfg_path).unwrap();
+    st2.connect();
+    assert!(st2.connected);
+    assert!(!cfg_path.exists(), "no second config write once ui_scan_confirmed is already true");
     assert_eq!(st2.snapshots.len(), cfg.devices.iter().filter(|d| d.enabled).count());
     for snap in &st2.snapshots {
         let label = cfg.devices.iter().find(|d| d.id == snap.device_id).map(|d| d.label.clone()).unwrap_or_else(|| snap.device_id.clone());
@@ -10428,6 +10445,16 @@ fn connect_result_logs_match_python_on_connected() {
     assert!(st3.next_connect_retry.is_some(), "the supervisor retry is scheduled");
     // the open-but-silent stub of (2) gets the worker's post-connect WARN
     assert!(st2.logs.iter().any(|e| e.level == "WARN" && e.text == "串口已打开但没有设备响应；将继续按设备进行轮询重试。"), "open-but-silent WARN: {:?}", st2.logs.iter().map(|e| (e.level.clone(), e.text.clone())).collect::<Vec<_>>());
+    // failed connect never confirms: give the failing state its own config path and check nothing was written
+    let st3_path = dir.join("config-st3.json");
+    let mut st4 = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    st4.config_path_override = Some(st3_path.clone());
+    st4.engine = Some(crate::ui::state::EngineHandle::direct(alicat_core::engine::Engine::new(cfg.clone(), Box::new(StubBus { fail_connect: true }))));
+    st4.connect();
+    assert!(!st4.connected && !st4.cfg.ui_scan_confirmed, "failed connect leaves the identity unconfirmed");
+    assert!(!st3_path.exists(), "no config write on a failed connect");
+    drop(st2); drop(st3); drop(st4);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 
@@ -10466,10 +10493,15 @@ fn worker_auto_connect_retries_with_exponential_backoff_like_python() {
         fn take_write_note(&mut self) -> String { String::new() }
         fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
     }
-    let cfg = demo_config();
+    let mut cfg = demo_config();
+    cfg.ui_scan_confirmed = false; // unconfirmed real profile: the first successful connect confirms + persists it
+    let dir = std::env::temp_dir().join(format!("alicat-backoff-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
     let mk = |fail_first: usize| -> (UiState, Arc<AtomicUsize>) {
         let attempts = Arc::new(AtomicUsize::new(0));
         let mut st = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+        st.config_path_override = Some(dir.join(format!("config-{fail_first}.json")));
         st.engine = Some(crate::ui::state::EngineHandle::direct(alicat_core::engine::Engine::new(cfg.clone(), Box::new(FlakyBus { attempts: attempts.clone(), fail_first }))));
         st.logs.clear();
         (st, attempts)
@@ -10515,6 +10547,10 @@ fn worker_auto_connect_retries_with_exponential_backoff_like_python() {
     assert!(st.connected && !st.connect_failed, "attempt 4 connected: {}", st.connect_message);
     assert_eq!(st.connect_attempts, 0, "success resets the streak");
     assert!(st.next_connect_retry.is_none(), "success clears the retry deadline");
+    // main_window.on_connected: the first successful real connect confirms the wiring identity and persists it
+    assert!(st.cfg.ui_scan_confirmed, "a successful real connect sets ui_scan_confirmed");
+    let saved_cfg: alicat_core::model::AppConfig = alicat_core::config::load_config(Some(&dir.join("config-3.json"))).expect("config persisted on the successful attempt");
+    assert!(saved_cfg.ui_scan_confirmed, "the saved config carries ui_scan_confirmed=true so the next launch auto-connects");
     let lines: Vec<(String, String)> = st.logs.iter().map(|e| (e.level.clone(), e.text.clone())).collect();
     let i_dev = lines.iter().position(|(_, t)| t.starts_with("设备连接：")).expect("device lines on the first successful connect");
     let rec = lines.iter().position(|(l, t)| l == "INFO" && t == "自动连接恢复成功（此前失败 3 次）。").expect("recovery INFO");
@@ -10555,6 +10591,8 @@ fn worker_auto_connect_retries_with_exponential_backoff_like_python() {
     st2.next_connect_retry = Some(std::time::Instant::now() - std::time::Duration::from_millis(1));
     st2.tick();
     assert_eq!(attempts2.load(Ordering::SeqCst), 8, "freeze_poll suppresses the retry like the poll block");
+    drop(st); drop(st2);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

@@ -4918,3 +4918,33 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. `startup_connect_wanted› 只看 ui_scan_confirmed 与 devices 非空（同 Python 条件）；设备全被禁用时仍会尝试一次并快速失败（随后按 R141 退避循环重试直到成功或窗口关闭）。
 7. 仅离屏/状态级测试（无真窗口、无仪表）；未改 Python 参考（3138d28）。
 
+
+---
+
+## P5c（第一百二十七段 · 真机验收驱动修复 ⑨）：首次真实连接成功即确认接线身份并持久化 `ui_scan_confirmed=true›（对齐 Python `on_connected›：`if not self.demo and not self.cfg.ui_scan_confirmed: self.cfg.ui_scan_confirmed = True; self._persist_config()›）——闭合 R142 启动自动连接的前置条件
+
+> 续第 126 段。R143 仍按用户指示等通知再做 ustc-mw 部署/真机。R142 移植了启动自动连接（`cfg.ui_scan_confirmed && !devices.is_empty()› 的真实配置 250 ms 后自行连接），但核对 `on_connected› 全文发现 Rust 从不因连接成功而设置/保存该标志：只有扫描应用 `scan_apply::apply_discovered› 会把它置 true 并保存。Python 的 `on_connected› 3373–3377 在每次真实连接成功时：若尚未确认（且非演示）→ 置 `cfg.ui_scan_confirmed = True› 并 `_persist_config()›。没有这一步，通过「一键修复」/设置重连/手动连接首次连上的真实配置在 Rust 里下次启动仍不会自动连接（R142 的定时器条件永不成立）；且控制口 `state› 的 `enabled› 等来自同一 cfg——持久化时机与 Python 不一致。
+
+### 基准（Python）
+- `alicat_console/ui/main_window.py› 3370–3377 `on_connected(result)›：`self.connected = bool(result.connected)›；`if result.connected: self._identity_known = True; if not self.demo and not self.cfg.ui_scan_confirmed: self.cfg.ui_scan_confirmed = True; self._persist_config()›；随后 `_update_identity_ui()›、快照/日志/设备连接行/状态更新。
+- `_persist_config()› 3937–3947：demo 直接 return；否则置 `_config_dirty = True› 并启动 250 ms 单次 QTimer（`CONFIG_WRITE_DELAY_MS = 250›，3935）；`_flush_config()› 3949–3954：若 dirty 且非 demo → 清 dirty → `save_config(self.cfg)›（默认配置路径；原子写）。
+- `_identity_known›（653 `bool(cfg.ui_scan_confirmed or demo)›、3374 置 True、5567/6116/6129 用于界面可见/可用性）是 Python 的界面态；Rust 无同名字段（属既有「完整状态机细节」差异，本段未引入）。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/state.rs› `UiState::connect_attempt(&mut self)›：在 `result.connected› / snapshots 赋值之后、worker/on_connected 日志之前新增：
+  `if result.connected && !self.demo && !self.cfg.ui_scan_confirmed { self.cfg.ui_scan_confirmed = true; if let Err(e) = alicat_core::config::save_config(&self.cfg, self.config_path_override.as_deref()) { self.push_log("WARN", format!("保存配置失败：{e}")); } }›。
+  与 Python 相同的条件（仅成功、仅非 demo、仅尚未确认时写一次）；持久化路径沿用 Rust 既有各处 `save_config(&self.cfg, self.config_path_override.as_deref())›（None → 默认配置路径，同 Python `save_config(self.cfg)›）；Rust 同步写（其他配置写入同为同步），失败记 WARN 且内存里的标志保留（下次成功连接仍会尝试写，因为只在 `!cfg.ui_scan_confirmed› 时写——注意：若首次写失败，标志已为 true，后续连接不会再重试写；此失败路径罕见，见局限）。连接失败不改标志、不写配置。演示模式不写。已确认配置不再重写。未改 `connect_real›、扫描/设置/控制口等其它保存路径。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs›：扩展 `connect_result_logs_match_python_on_connected›（st2 用临时 `config_path_override›，断言首次真实连接成功后 `cfg.ui_scan_confirmed == true› 且落盘配置里 `ui_scan_confirmed == true›、设备数一致；删除文件后再次成功连接不重写——已确认不再保存；新增 st4 失败连接：标志仍 false、不产生配置文件）；扩展 `worker_auto_connect_retries_with_exponential_backoff_like_python›（`mk› 的 UiState 设临时 `config_path_override›、cfg 显式 `ui_scan_confirmed=false›；第 4 次尝试成功后断言 `cfg.ui_scan_confirmed == true› 且 `config-3.json› 里 `ui_scan_confirmed == true›——下次启动即满足 R142 `startup_connect_wanted›；finally 清临时目录）。
+
+### 验证
+- 定向（改后）：`--nocapture connect_result_logs_match_python_on_connected› → 1 passed（4.10 s）；`--nocapture worker_auto_connect_retries_with_exponential_backoff_like_python› → 1 passed（0.11 s）；`--nocapture startup_auto_connect_follows_confirmed_profile_like_python_init_timer› → 1 passed（0.41 s）；编译 `--no-run› rc=0（16.7 s）。
+- 全量 `cargo test --workspace --offline -- --test-threads=1› → **rc=0，366 passed，0 failed，BAD=0**（app bin 161，463.82 s；core lib 103，3.92 s；daemon_tests 14，11.31 s；config 9，0.18 s；整个 cargo 命令 504.1 s；无 d3d10warp.dll 崩溃）；无快照变化。测试隔离核对：运行后 `rust/.scratch/tmp/AlicatFlowConsole› 未生成；既有 `rust/target/debug/AlicatFlowConsole-data› 内文件时间戳仍为 2026-12-20（未被本轮测试改写）。
+
+### 已知差异与局限（P5c 第一百二十七段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–127 段**；这些段将进入构建 6。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. Python 用 250 ms 去抖定时器（`_persist_config›/`_flush_config›，多次调用合并为一次写）；Rust 在成功连接时同步写一次（Rust 既有保存均为同步；连接是低频事件，写仅首次发生）。写失败时 Python 保持 dirty 并在下一次 flush 写；Rust 记 WARN 后标志已置 true，**不会在后续连接时重试保存**（与 Python 的 dirty 重试不同，属罕见失败路径的既有简化；下次扫描应用仍会保存）。未新增重试队列。
+3. 真实机器第一次以未确认配置经「一键修复」/设置重连成功后，会以既有 `save_config› 改写 config.json（写入 `ui_scan_confirmed=true› 及其它内存中当前配置字段；文件哈希会变，同 Python 行为）。真机验证时应先备份 config 并核对语义；ustc-mw 当前配置是否已为 true 未核实（等通知后读取确认）。
+4. 未移植 Python `_identity_known› 界面态及其对 `_update_identity_ui›/按钮可用性的影响（既有差异）；本段只让 cfg 标志与持久化对齐。
+5. 演示模式仍不写配置；模拟/测试引擎若成功连接也会触发（仅非 demo），测试已用临时 `config_path_override› 隔离。
+6. 仅状态级测试（StubBus/FlakyBus，无真实串口/daemon/仪表）；未改 Python 参考（3138d28）。
+

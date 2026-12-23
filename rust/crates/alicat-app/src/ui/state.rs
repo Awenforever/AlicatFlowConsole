@@ -646,6 +646,17 @@ impl UiState {
             // main_window.on_connected: last snapshots = {s.device_id: s for s in result.snapshots}
             self.snapshots = result.snapshots.clone();
         }
+        // main_window.on_connected (3373–3377): a successful real connect marks the wiring identity as known and
+        // persists it once — `if not self.demo and not self.cfg.ui_scan_confirmed: self.cfg.ui_scan_confirmed = True;
+        // self._persist_config()` — so the next launch auto-connects (R142 startup_connect_wanted). Python
+        // debounces the write 250 ms (CONFIG_WRITE_DELAY_MS); Rust saves synchronously like its other config writes.
+        // A failed save is a WARN and leaves the flag set in memory for this session.
+        if result.connected && !self.demo && !self.cfg.ui_scan_confirmed {
+            self.cfg.ui_scan_confirmed = true;
+            if let Err(e) = alicat_core::config::save_config(&self.cfg, self.config_path_override.as_deref()) {
+                self.push_log("WARN", format!("保存配置失败：{e}"));
+            }
+        }
         // worker._do_connect: the counter and its WARN are emitted before the result reaches on_connected
         // (which logs the ERROR and the engine warnings below).
         if result.connected {
