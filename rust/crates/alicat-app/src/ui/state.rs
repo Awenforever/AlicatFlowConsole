@@ -1770,6 +1770,19 @@ pub(crate) fn daemon_boot_level(message: &str) -> &'static str {
         }
     }
 
+    /// main_window._device_zero_state: unknown when no online snapshot; unzeroed when any online snapshot has a
+    /// non-zero setpoint or mass flow (abs > 1e-9); zero when every online device reads 0 / None.
+    pub fn device_zero_state(&self) -> &'static str {
+        let online: Vec<&DeviceSnapshot> = self.snapshots.iter().filter(|s| s.online).collect();
+        if online.is_empty() { return "unknown"; }
+        for snap in online {
+            for value in [snap.setpoint, snap.mass_flow] {
+                if let Some(v) = value { if v.abs() > 1e-9 { return "unzeroed"; } }
+            }
+        }
+        "zero"
+    }
+
     pub fn elapsed_label(&self) -> String {
         let secs = self.connected_at.map(|t| t.elapsed().as_secs()).unwrap_or(0);
         format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)

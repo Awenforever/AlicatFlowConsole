@@ -878,6 +878,9 @@ pub struct MainView {
     pub dialog: Dialog,
     pub dialog_state: DialogState,
     dialog_only: bool,
+    /// main_window closeEvent: set after the user chose 确认退出 or a successful 自动归零并退出; the window close request
+    /// is then allowed through (otherwise it is cancelled and the ExitConfirm dialog opens).
+    pub exit_confirmed: bool,
     /// UI zoom factor (high-DPI screens: 1.25 / 1.5); applied once in ensure_boot.
     pub ui_scale: f32,
     /// Windows chrome pass state (taskbar icon + DWM transitions; see apply_platform_chrome).
@@ -1278,7 +1281,7 @@ fn link_config_changed(before: &alicat_core::model::AppConfig, after: &alicat_co
 }
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { state, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { state, exit_confirmed: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -1427,6 +1430,15 @@ impl MainView {
             DialogResult::Notify(msg) => { self.state.push_log("INFO", msg); self.dialog = Dialog::None; self.dialog_state.reset_device_edit_ctxs(); }
             // main_window._reset_buffers (wired to SettingsDialog.reset_buffers_requested): clear curves/log view, keep the dialog open
             DialogResult::ResetBuffers => { self.state.reset_buffers(); }
+            // ExitConfirmDialog choices: 取消 keeps the window open; 确认退出 lets the next close request through;
+            // 自动归零并退出 runs shut_all (demo simulator or connected engine) and closes only when it succeeded
+            // (main_window _close_after_shut → on_shut_finished: on failure the window stays open with the error toast).
+            DialogResult::ExitCancel => { self.dialog = Dialog::None; }
+            DialogResult::ExitConfirm => { self.dialog = Dialog::None; self.exit_confirmed = true; }
+            DialogResult::ExitZero => {
+                self.dialog = Dialog::None;
+                if self.shut_all() { self.exit_confirmed = true; }
+            }
             DialogResult::SaveDevice(i, draft) => {
                 // main_window.open_device_config: save the edited device, log the summary, and reconnect when the edit
                 // touched the live link (ports / device list / port_id / unit_id) while a session was running, a real
@@ -2232,8 +2244,16 @@ impl MainView {
     }
 
     pub fn paint(&mut self, ui: &mut Ui) {
-        // main_window._check_memory exit step: `self.close()` after writing diagnostics and logging the ERROR line.
-        if self.state.exit_requested { ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close); }
+        // main_window.closeEvent: a spontaneous window close request is cancelled and opens the ExitConfirm dialog
+        // (确认退出？ with 取消 / 确认退出 / 自动归零并退出); programmatic exits (confirmed by the user, or the memory
+        // watchdog's exit step) go straight through.
+        if ui.ctx().input(|i| i.viewport().close_requested()) && !self.exit_confirmed && !self.state.exit_requested {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.dialog != Dialog::ExitConfirm { self.dialog = Dialog::ExitConfirm; }
+        }
+        // main_window._check_memory exit step: `self.close()` after writing diagnostics and logging the ERROR line;
+        // or the user confirmed exit in the ExitConfirm dialog.
+        if self.state.exit_requested || self.exit_confirmed { ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close); }
         let ctx = ui.ctx().clone();
         self.ensure_boot(&ctx);
         self.state.tick();
@@ -2466,7 +2486,7 @@ impl MainView {
             }
             Action::Apply => self.apply_selected(),
             Action::AutoStep => { let on = !self.state.auto_step; self.state.set_auto_step(on); self.state.action_note = if on { "自动步进：开".into() } else { "自动步进：关".into() }; }
-            Action::ShutAll => self.shut_all(),
+            Action::ShutAll => { self.shut_all(); },
             Action::ClearLogs => { self.state.logs.clear(); }
             Action::CopyLogs => {
                 // log_panel.copy_visible + toPlainText: only the rows currently visible (log filter tab and
@@ -2629,21 +2649,23 @@ impl MainView {
     /// main_window.shut_all: read-only → WARN 只读安全模式：禁止归零/关阀写入。 + toast 只读模式下不能归零
     /// (warn 2200); not connected → WARN 尚未连接设备，无法归零。 + toast 尚未连接设备 (warn 2200); otherwise a
     /// running hold window is dropped without a summary (全部归零：已取消保温窗口。) and the engine shuts all.
-    fn shut_all(&mut self) {
+    fn shut_all(&mut self) -> bool {
         if self.state.read_only {
             self.state.push_log("WARN", "只读安全模式：禁止归零/关阀写入。".into());
             self.show_toast("只读模式下不能归零", "warn", 2200);
-            return;
+            return false;
         }
         if !self.state.connected || self.state.engine.is_none() {
             self.state.push_log("WARN", "尚未连接设备，无法归零。".into());
             self.show_toast("尚未连接设备", "warn", 2200);
-            return;
+            return false;
         }
         // main_window.shut_all: a running hold window is dropped without a summary before 归零
         self.state.cancel_dwell("全部归零");
-        let Some(result) = self.state.engine.as_mut().map(|e| e.shut_all()) else { return; };
+        let Some(result) = self.state.engine.as_mut().map(|e| e.shut_all()) else { return false; };
+        let ok = result.success;
         self.finish_shut(result);
+        ok
     }
 
     /// main_window.on_shut_finished: engine lines first; a failed shut-all appends ERROR result.message (a
@@ -2670,7 +2692,7 @@ impl MainView {
     }
 
     /// Test hook: run the shut-all action exactly as the button would.
-    pub(crate) fn shut_all_for_test(&mut self) { self.shut_all(); }
+    pub(crate) fn shut_all_for_test(&mut self) { let _ = self.shut_all(); }
 
     /// One frame of the grid-tile observation dials (port of device_card.FlowGauge's set_values /
     /// paintEvent easing / 40 ms QTimer): refresh inputs, move the drawn fractions 22 % toward the

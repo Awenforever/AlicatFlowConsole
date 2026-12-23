@@ -9,7 +9,7 @@ use alicat_core::portinfo;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Dialog { None, Help, About, Settings, Device(usize), Diagnostics, Scan, Import }
+pub enum Dialog { None, Help, About, Settings, Device(usize), Diagnostics, Scan, Import, ExitConfirm }
 
 impl Dialog {
     pub fn size(&self) -> (f32, f32) {
@@ -21,6 +21,8 @@ impl Dialog {
             Dialog::Diagnostics => (720.0, 600.0),
             Dialog::Scan => (1120.0, 620.0),
             Dialog::Import => (1120.0, 700.0),
+            // main_window closeEvent → ExitConfirmDialog: minimum width 430; content-sized height (title + wrapped note + buttons)
+            Dialog::ExitConfirm => (460.0, 204.0),
             Dialog::None => (0.0, 0.0),
         }
     }
@@ -32,6 +34,9 @@ pub enum DialogResult {
     SaveDevice(usize, DeviceDraft),
     SaveSerial(Vec<PortConfig>),
     ResetBuffers,
+    ExitCancel,
+    ExitConfirm,
+    ExitZero,
     DiagnosticFix(String, serde_json::Value),
 }
 
@@ -387,8 +392,59 @@ pub fn paint(ui: &mut Ui, rect: Rect, state: &UiState, dialog: Dialog, dstate: &
         Dialog::Diagnostics => paint_diagnostics(ui, rect, &p, dstate),
         Dialog::Scan => None, // painted by main_view through ui::scan_dialog (needs its own worker state)
         Dialog::Import => None, // painted by main_view through ui::import_dialog (needs its own preview state)
+        Dialog::ExitConfirm => paint_exit_confirm(ui, rect, &p, state),
         Dialog::None => None,
     }
+}
+
+/// main_window.closeEvent's ExitConfirmDialog (dialogs.py): title 确认退出？ (16 px bold #101828); note by device zero
+/// state (unzeroed → 检测到设备仍有未归零的设定值。[+ reason when auto-zero is unavailable]; zero → 所有在线设备当前设定值为 0。;
+/// unknown → 设备状态未知（未连接或无在线设备），无法确认是否已归零。; 11 px #667085 wrapped); buttons in the
+/// order 取消 / 确认退出 (primary) / 自动归零并退出 (danger, only when unzeroed and can_zero).
+fn paint_exit_confirm(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState) -> Option<DialogResult> {
+    if header(ui, p, rect, "退出确认") { return Some(DialogResult::ExitCancel); }
+    let zero_state = state.device_zero_state();
+    let can_zero = zero_state == "unzeroed" && !state.read_only && state.connected && state.engine.is_some();
+    let reason = if state.read_only { "当前为只读模式，无法自动归零。" } else { "设备未连接，无法自动归零。" };
+    let note = match zero_state {
+        "unzeroed" => { let mut s = "检测到设备仍有未归零的设定值。".to_string(); if !can_zero && !reason.is_empty() { s.push_str(reason); } s }
+        "zero" => "所有在线设备当前设定值为 0。".to_string(),
+        _ => "设备状态未知（未连接或无在线设备），无法确认是否已归零。".to_string(),
+    };
+    let left = rect.left() + 22.0;
+    let title_y = rect.top() + 78.0;
+    widgets::text(p, pos2(left, title_y), Align2::LEFT_CENTER, "确认退出？", theme::semibold(16.0), Color32::from_rgb(0x10, 0x18, 0x28));
+    let nf = theme::regular(11.0);
+    let lines = wrapped(ui, &note, &nf, rect.width() - 44.0);
+    let mut ny = title_y + 28.0;
+    for line in lines.iter() {
+        widgets::text(p, pos2(left, ny), Align2::LEFT_CENTER, line, nf.clone(), Color32::from_rgb(0x66, 0x70, 0x85));
+        ny += 17.0;
+    }
+    // buttons right aligned, 8 px spacing, order 取消 / 确认退出 / [自动归零并退出]
+    let bh = 32.0; let by = rect.bottom() - 18.0 - bh;
+    let bf = theme::regular(12.5);
+    let width_of = |s: &str| widgets::text_width(ui, s, &bf) + 30.0;
+    let w_zero = width_of("自动归零并退出"); let w_confirm = width_of("确认退出"); let w_cancel = width_of("取消");
+    let mut bx = rect.right() - 22.0;
+    let mut result: Option<DialogResult> = None;
+    if zero_state == "unzeroed" && can_zero {
+        let r = Rect::from_min_size(pos2(bx - w_zero, by), vec2(w_zero, bh));
+        let resp = ui.interact(r, ui.id().with("exit_zero_btn"), Sense::click());
+        if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        let base = Color32::from_rgb(0xD9, 0x2D, 0x20);
+        let fill = if resp.is_pointer_button_down_on() { Color32::from_rgb(0xB4, 0x23, 0x18) } else if resp.hovered() { Color32::from_rgb(0xC8, 0x25, 0x1B) } else { base };
+        widgets::rounded(p, r, 8, fill, Some(fill));
+        widgets::text(p, r.center(), Align2::CENTER_CENTER, "自动归零并退出", theme::medium(12.5), Color32::WHITE);
+        if resp.clicked() { result = Some(DialogResult::ExitZero); }
+        bx -= w_zero + 8.0;
+    }
+    let r2 = Rect::from_min_size(pos2(bx - w_confirm, by), vec2(w_confirm, bh));
+    if primary(ui, p, r2, "确认退出", ui.id().with("exit_confirm_btn")) { result = Some(DialogResult::ExitConfirm); }
+    bx -= w_confirm + 8.0;
+    let r3 = Rect::from_min_size(pos2(bx - w_cancel, by), vec2(w_cancel, bh));
+    if ghost(ui, p, r3, "取消", true, ui.id().with("exit_cancel_btn")) { result = Some(DialogResult::ExitCancel); }
+    result
 }
 
 fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &mut DialogState) -> Option<DialogResult> {

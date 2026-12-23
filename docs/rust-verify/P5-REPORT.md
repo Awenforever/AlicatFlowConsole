@@ -4044,3 +4044,56 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. 其它既有差异沿用第九十三–一百零五段（诊断对话框整体未移植、worker 自动重连退避循环未移植、daemon 判定/失败回写差异、设置串口表可编辑、数值栏格式、内存看门狗合成样本限制等）。
 7. 仅离屏 wgpu/kittest、core 单测与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
 
+
+---
+
+## P5c（第一百零七段）：退出确认对话框对齐 Python `closeEvent` / `ExitConfirmDialog` / `_device_zero_state`（取消 / 确认退出 / 自动归零并退出，关闭请求拦截）
+
+### 背景与基准（Python `main_window.py` `closeEvent` 6261–6315 / `_device_zero_state` 6185–6200 / `on_shut_finished` 3693–3700、`dialogs.py` `ExitConfirmDialog` 95–150）
+
+- **Rust 改动前**：`eframe::App for MainView` 没有处理 `close_requested()`——点击窗口关闭按钮直接退出，**没有确认对话框、没有未归零提示、没有「自动归零并退出」选项**（Python 会拦截关闭请求并弹出模态退出确认）。这是安全相关差异。
+- **Python `_device_zero_state()`**：取所有 `online` 快照；无在线快照 → `"unknown"`；任一在线快照 `setpoint` 或 `mass_flow` 非空且 `abs(value) > 1e-9` → `"unzeroed"`；否则 `"zero"`。
+- **Python `closeEvent`**：`applying` 时 toast「正在应用工况，完成后再关闭」并 ignore（Rust 同步应用无 applying 状态，见限制）；否则计算 `zero_state = _device_zero_state()`、`can_zero = zero_state == "unzeroed" and not read_only and worker and connected`、`reason = "当前为只读模式，无法自动归零。" if read_only else "设备未连接，无法自动归零。"`；弹 `ExitConfirmDialog`；取消 → ignore；`choice == "zero"` → `_close_after_shut = True; shut_all(); ignore`（`on_shut_finished` 中成功才 `_force_close = True; close()`，失败保持打开并已有 toast「归零未完成，详见运行日志」）；否则执行收尾（`_stop_periodic_timers`/`_release_app_hooks`/`experiment_stats.close`/`stop_worker`/`_shutdown_daemon`/`session.close`）并 `event.accept()`。
+- **Python `ExitConfirmDialog`**：标题 `退出确认`（`setMinimumWidth(430)`、两侧边距 22/22、上下 20/18、间距 10）；标题标签 `确认退出？`（16px/700/#101828）；说明标签 `11px #667085` 自动换行：`unzeroed` → `检测到设备仍有未归零的设定值。` + （`not can_zero and can_zero_reason` 时追加原因）；`zero` → `所有在线设备当前设定值为 0。`；其他 → `设备状态未知（未连接或无在线设备），无法确认是否已归零。`；按钮右对齐间距 8：`取消`（普通）、`确认退出`（primary）、且仅当 `zero_state == "unzeroed" and can_zero` 时 `自动归零并退出`（danger）。
+
+### 改动
+
+**`rust/crates/alicat-app/src/ui/state.rs`**
+
+- 新 `pub fn device_zero_state(&self) -> &'static str`：按 Python `_device_zero_state` 逻辑遍历 `snapshots`（online 过滤；setpoint/mass_flow 任一 `Some` 且 `abs > 1e-9` → `"unzeroed"`；无 online → `"unknown"`；否则 `"zero"`）。
+
+**`rust/crates/alicat-app/src/ui/dialogs.rs`**
+
+- `Dialog` 增 `ExitConfirm`（`size()` = (460.0, 204.0)）；`DialogResult` 增 `ExitCancel / ExitConfirm / ExitZero`。
+- 新 `paint_exit_confirm(ui, rect, p, state)`：`header(..., "退出确认")`（点左上红点返回 `ExitCancel`）；标题 `确认退出？`（semibold 16.0 #101828）；按 `device_zero_state()` 生成说明（含只读/未连接原因追加），`wrapped` 换行以 regular 11.0 #667085 逐行绘制；底部右对齐按钮：`自动归零并退出`（仅 `unzeroed && can_zero`；红底 #D92D20 / hover #C8251B / pressed #B42318、白字、圆角 8、点击 → `ExitZero`）、`确认退出`（`primary` → `ExitConfirm`）、`取消`（`ghost` → `ExitCancel`）。
+
+**`rust/crates/alicat-app/src/ui/main_view.rs`**
+
+- `MainView` 新字段 `pub exit_confirmed: bool`（初值 false；用户选「确认退出」或「自动归零并退出」成功后置真）。
+- `paint` 开头：若 `ctx.input(|i| i.viewport().close_requested())` 且 `!exit_confirmed && !state.exit_requested` → 发 `ViewportCommand::CancelClose` 并（若当前不是 ExitConfirm）`self.dialog = Dialog::ExitConfirm`——拦截窗口关闭请求并弹确认框；若 `state.exit_requested || self.exit_confirmed` → 发 `ViewportCommand::Close`（内存看门狗 exit 步或已确认退出则放行）。
+- `apply_dialog_result` 新增：`ExitCancel` → 关闭对话框（`Dialog::None`，窗口保持）；`ExitConfirm` → 关框并 `exit_confirmed = true`（下一帧发 Close）；`ExitZero` → 关框并调用 `shut_all()`，**仅当返回 true** 才 `exit_confirmed = true`（失败保持窗口打开，已有 toast「归零未完成，详见运行日志」/只读 WARN）。
+- `shut_all(&mut self)` 改为返回 `bool`（只读/未连接返回 false；否则执行 `cancel_dwell("全部归零")` + 引擎 `shut_all()` → `finish_shut`，返回 `result.success`）；`Action::ShutAll` 与 `shut_all_for_test` 调用点相应调整。
+
+### 验证
+
+- 新测 `snapshot_tests::exit_confirm_dialog_zero_state_choices_and_close_guard_like_python_close_event`：
+  1. **`device_zero_state`**：demo 连接后初始为 zero（模拟器从 0 开始）；手工令在线设备 `setpoint=25, mass_flow=12.5` → `unzeroed`；改为全 0 → `zero`；`mass_flow=1e-10`（≤1e-9）仍 `zero`；`setpoint=-0.25` → `unzeroed`；全部 `online=false` → `unknown`。
+  2. **取消**：`dialog = ExitConfirm` → `apply_dialog_result(ExitCancel)` → `dialog == None`、`exit_confirmed == false`。
+  3. **确认退出**：`ExitConfirm` → 关框、`exit_confirmed == true`。
+  4. **自动归零并退出（成功）**：demo 模拟器（内存，无真实硬件）手设非零读数 → `ExitZero` → 关框、`exit_confirmed == true`、`state.action_note == "已全部归零"`、日志含「全部归零」、`poll_now()` 后 `device_zero_state() == "zero"`（模拟器设定值/流量归零）。
+  5. **自动归零并退出（失败保持打开）**：`read_only = true` 的 demo 状态 → `ExitZero` → 关框、`exit_confirmed == false`、日志含 `WARN "只读安全模式：禁止归零/关阀写入。"`、toast `"只读模式下不能归零"`。
+  6. **视觉证据**：`MainView::dialog_only(demo, Dialog::ExitConfirm)`（手设非零 + `freeze_poll = true` 防离屏渲染 tick 把手工快照覆盖成模拟器 0 值）`render_sized(..., "ui_dialog_exit_confirm.png", (560.0, 340.0))` → **新增正式快照** `docs/rust-verify/ui/dialog_exit_confirm.png`（已肉眼查看：左上红点 +「退出确认」、「确认退出？」、说明「检测到设备仍有未归零的设定值。」、右下三按钮「取消」（白）「确认退出」（蓝）「自动归零并退出」（红））；另渲染 `dbg_exit_confirm_readonly.png`（仅 target 调试图，不入 docs）确认只读变体：说明为「检测到设备仍有未归零的设定值。当前为只读模式，无法自动归零。」且只有「取消」「确认退出」两个按钮。
+- 运行：新测单跑 **1 passed**（5.13 s）；全量 `cargo test --workspace --offline` → **首次即 rc=0**、**335 passed**（app bin 135 = 134 + 1；core lib 99、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 331.75 s）——上两轮出现的 `d3d10warp.dll` 崩溃本次未复现。
+- **docs 快照同步**：`docs/rust-verify/ui` 129 张既有快照重写；**新增** `dialog_exit_confirm.png` 一张；其余无增删。
+
+### 已知差异与限制（P5c 第一百零七段）
+
+1. **真实窗口关闭请求路径未在真桌面/kittest 验证**：拦截逻辑使用 `ctx.input(|i| i.viewport().close_requested())` + `ViewportCommand::CancelClose`（egui 0.38.1 提供）；新测只验证 `device_zero_state`、三个 `DialogResult` 处理臂与对话框绘制，未真的向 winit 窗口发送 X 按钮关闭事件（真实桌面标题栏关闭后的对话框弹出/取消后保持窗口/确认后关闭行为未复验，属真桌面验收项）；`exit_confirmed` 后 `ViewportCommand::Close` 的 eframe 退出流程与内存看门狗 exit 共用既有路径。
+2. **Python `closeEvent` 的平台条件未照搬**：Python 仅在 `event.spontaneous()`、窗口 `isVisible()`、非 `closingDown()`、非 `_force_close` 时弹确认，否则直接收尾；Rust 对所有 `close_requested`（除 `exit_confirmed` / `state.exit_requested` 外）都弹确认——程序化关闭（如测试/系统关机触发的 close 请求、最小化/不可见时）可能也弹框。未模拟这些边界。
+3. **`applying` 门控未实现**：Python `if self.applying: show_toast("正在应用工况，完成后再关闭","warn",2600); event.ignore()`；Rust 的 `apply_current` 同步调用引擎（无后台 worker 的 `applying` 状态），关闭时不会出现该 toast/阻止；若同步应用阻塞 UI 线程期间用户点 X，事件在回到事件循环后处理（此时应用已完成）。属既有架构差异（worker 异步化未移植）。
+4. **`确认退出` 的收尾动作未逐项移植**：Python 确认退出后执行 `_stop_periodic_timers`、`_release_app_hooks`、`experiment_stats.close`、`stop_worker`、`_shutdown_daemon`（非演示/非 offscreen 时调用 `daemon_boot.stop_daemon`）、`session.close`、保存窗口几何等；Rust 目前依赖既有 eframe 退出流程：`UiState::drop` 关闭 `SessionLogger`（写结束标记）、`EngineHandle/DaemonEngine` 随 drop 断开；**未实现**：退出时主动 `stop_daemon`（关闭由本窗口启动的 alicatd；Rust `daemon_boot` 此前也没有窗口退出时的 stop 调用）、`_save_layout`（窗口几何记忆，Rust 配置字段可能存在但退出未写）、`_flush_config`。这些是既有退出流程差异，本段只补确认对话框与「归零并退出」语义。
+5. **「自动归零并退出」的失败判定**：Rust `shut_all()` 同步返回引擎 `ShutResult.success`；`ExitZero` 仅在 `true` 时设 `exit_confirmed`（对应 Python `on_shut_finished` 中 `_close_after_shut` 只在成功时关闭）。测试成功路径用 demo 内存模拟器，失败路径用 `read_only=true` 触发 `shut_all` 拒绝（非引擎部分失败）；真实硬件部分归零失败（`ShutResult.success=false` 且带部分结果）时同样保持打开的逻辑由 `shut_all` 返回值保证但未用桩引擎单独测试。
+6. **布局与样式为 egui 近似**：Python `ExitConfirmDialog` 用 `MacDialog`（可能无系统标题栏、圆角/阴影平台样式）；Rust 使用本项目统一的对话框卡片（左上红点 +「退出确认」header 来自本应用其它对话框样式）并置于 460×204 卡片；标题 16px bold、说明 11px #667085、按钮配色（primary #316CF4、danger #D92D20 非 Qt 主题里可能的具体 danger QSS 值）为近似；宽度 430 最小宽对应 460 渲染窗（含投影/边距），未做 PySide6 offscreen 像素级对照；窗口高度固定 204，超长说明（只读原因约 28 字）验证可容纳单行，更窄窗口缩放未适配。
+7. **toast 通知**：关闭取消/确认本身不记日志（Python 也不记）；只读自动归零失败复用既有 `shut_all` WARN + toast「只读模式下不能归零」；Python 的「归零未完成，详见运行日志」在 Rust `finish_shut` 已存在。
+8. 其它既有差异沿用第九十三–一百零六段（诊断对话框整体未移植、worker 自动重连退避循环未移植、daemon 退出停止与判定差异、设置串口表可编辑、数值栏格式、内存看门狗合成样本限制、`d3d10warp.dll` 偶发崩溃待缓解等）；仅离屏 wgpu/kittest 与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
+

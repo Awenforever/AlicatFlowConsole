@@ -10412,3 +10412,78 @@ fn steady_state_summary_write_failure_logs_warn_like_python_finish_dwell() {
     state.report_summary_result(Ok(()));
     assert_eq!(state.logs.len(), n2, "Ok(()) is silent");
 }
+
+
+#[test]
+fn exit_confirm_dialog_zero_state_choices_and_close_guard_like_python_close_event() {
+    // main_window.closeEvent (≈6261–6315) + dialogs.py ExitConfirmDialog (95–150): a spontaneous close request opens
+    // the modal 退出确认 dialog titled 确认退出？ with a note from _device_zero_state():
+    //   unzeroed → "检测到设备仍有未归零的设定值。" + (can_zero_reason when auto-zero is unavailable)
+    //   zero     → "所有在线设备当前设定值为 0。"
+    //   unknown  → "设备状态未知（未连接或无在线设备），无法确认是否已归零。"
+    // can_zero = zero_state == "unzeroed" and not read_only and worker connected; reason = 当前为只读模式，无法自动归零。
+    // when read_only else 设备未连接，无法自动归零。 Buttons 取消 / 确认退出 (primary) / 自动归零并退出 (danger, only when
+    // unzeroed and can_zero). 取消 → window stays; 确认退出 → window closes; 自动归零并退出 → shut_all() and the window
+    // closes only when it succeeded (_close_after_shut → on_shut_finished: failure stays with 归零未完成，详见运行日志).
+    // _device_zero_state: no online snapshot → unknown; any online snapshot with setpoint/mass_flow abs > 1e-9 → unzeroed; else zero.
+    use crate::ui::dialogs::DialogResult;
+    use crate::ui::Dialog;
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    assert!(state.connected);
+    // the demo simulator starts at zero; give the online devices a non-zero reading for the unzeroed case
+    state.snapshots[0].online = true; state.snapshots[0].setpoint = Some(25.0); state.snapshots[0].mass_flow = Some(12.5);
+    assert_eq!(state.device_zero_state(), "unzeroed", "non-zero setpoint/mass flow on an online device");
+    for s in state.snapshots.iter_mut() { s.online = true; s.setpoint = Some(0.0); s.mass_flow = Some(0.0); }
+    assert_eq!(state.device_zero_state(), "zero");
+    state.snapshots[0].mass_flow = Some(1e-10);
+    assert_eq!(state.device_zero_state(), "zero", "abs(value) <= 1e-9 is still considered zero");
+    state.snapshots[0].setpoint = Some(-0.25);
+    assert_eq!(state.device_zero_state(), "unzeroed");
+    for s in state.snapshots.iter_mut() { s.online = false; }
+    assert_eq!(state.device_zero_state(), "unknown");
+    // 取消: dialog closes, window is not confirmed for closing
+    let mut view = MainView::new(UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true));
+    view.dialog = Dialog::ExitConfirm;
+    view.apply_dialog_result(DialogResult::ExitCancel);
+    assert_eq!(view.dialog, Dialog::None);
+    assert!(!view.exit_confirmed);
+    // 确认退出: dialog closes and exit_confirmed lets the next close request through
+    view.dialog = Dialog::ExitConfirm;
+    view.apply_dialog_result(DialogResult::ExitConfirm);
+    assert_eq!(view.dialog, Dialog::None);
+    assert!(view.exit_confirmed);
+    // 自动归零并退出 on the demo simulator (in-memory, no hardware): shut_all succeeds → exit_confirmed, logs 全部归零
+    let mut view2 = MainView::new(UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true));
+    view2.state.snapshots[0].online = true; view2.state.snapshots[0].setpoint = Some(25.0); view2.state.snapshots[0].mass_flow = Some(12.5);
+    assert_eq!(view2.state.device_zero_state(), "unzeroed");
+    view2.dialog = Dialog::ExitConfirm;
+    view2.apply_dialog_result(DialogResult::ExitZero);
+    assert_eq!(view2.dialog, Dialog::None);
+    assert!(view2.exit_confirmed, "successful shut-all confirms the exit");
+    assert_eq!(view2.state.action_note, "已全部归零");
+    assert!(view2.state.logs.iter().any(|e| e.text.contains("全部归零")), "shut-all engine logs recorded: {:?}", view2.state.logs.iter().map(|e| e.text.clone()).collect::<Vec<_>>());
+    view2.state.poll_now();
+    assert_eq!(view2.state.device_zero_state(), "zero", "after the next poll the demo simulator readings are zero following shut-all");
+    // 自动归零并退出 failure path: read-only refuses shut_all → window stays open with the WARN + toast
+    let mut ro_state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    ro_state.read_only = true;
+    let mut view3 = MainView::new(ro_state);
+    view3.dialog = Dialog::ExitConfirm;
+    view3.apply_dialog_result(DialogResult::ExitZero);
+    assert_eq!(view3.dialog, Dialog::None);
+    assert!(!view3.exit_confirmed, "a failed shut-all must not close the window");
+    assert!(view3.state.logs.iter().any(|e| e.level == "WARN" && e.text == "只读安全模式：禁止归零/关阀写入。"), "refusal logged");
+    assert_eq!(view3.toast.as_ref().map(|t| t.text.as_str()), Some("只读模式下不能归零"));
+    // visual evidence: unzeroed + can_zero (three buttons incl. red 自动归零并退出) and the read-only variant (no zero button,
+    // note carries the 当前为只读模式，无法自动归零。 reason)
+    let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    st.snapshots[0].online = true; st.snapshots[0].setpoint = Some(25.0); st.snapshots[0].mass_flow = Some(12.5);
+    st.freeze_poll = true; // keep the hand-set non-zero snapshots while the offscreen renderer ticks the view
+    let v = MainView::dialog_only(st, Dialog::ExitConfirm);
+    render_sized(v, "ui_dialog_exit_confirm.png", (560.0, 340.0));
+    let mut ro = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    ro.read_only = true; ro.snapshots[0].online = true; ro.snapshots[0].setpoint = Some(25.0); ro.snapshots[0].mass_flow = Some(12.5);
+    ro.freeze_poll = true;
+    let v2 = MainView::dialog_only(ro, Dialog::ExitConfirm);
+    render_sized(v2, "dbg_exit_confirm_readonly.png", (560.0, 340.0));
+}
