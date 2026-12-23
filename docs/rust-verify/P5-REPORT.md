@@ -4320,3 +4320,47 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. **选择状态键/重置**：按 `port_fix.port_id` 记录（缺省 `"finding-{fi}"` 依赖卡片序号），同一 `port_id` 的两张卡会共享选择（`analyze` 不会对同一 `port_id` 产生两张端口卡）；刷新时仅当 findings 签名 `(severity, title, detail, fix_hint)` 变化才清空选择/关菜单（同 Python `_fill_issues` 重建规则）；候选列表变化而签名不变时旧下标保留并被 `min(len-1)` 钳制；`open_diagnostics` 的复位无专门测试；`refresh_diagnostics` 5 s 后重枚举真实系统端口可能使假端口表的测试状态改变（测试中在点击前刷新 `diag_ports_at`）。
 6. **测试范围**：GUI 交互在 demo 状态 + 假系统端口表上完成（不枚举、不打开真实串口）；`改用` 的保存写入临时覆盖配置路径、重连仅 demo `connect()`；非 demo `connect_real()` 与真实串口未测。下拉面板与 footer 重叠、多候选长列表滚动、键盘操作均未实现/未测。其它第一百零八–一百一十段差异（链路自检 live/线程生命周期、零点校验同步、文本窗格只读不可选、问题页无滚动等）与既有 P5c 差异不变；仅离屏 wgpu/kittest 与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
 
+
+
+---
+
+## P5c（第一百一十二段）：诊断对话框「问题」页可滚动（对齐 Python `QScrollArea#issuesScroll`）——展示全部发现、鼠标滚轮滚动、裁剪视口与细滚动指示条、移除 8 张上限与「另有 N 项未显示」；并记录全量测试串行化的 WARP 崩溃缓解
+
+### 背景与基准（Python `compact_diagnostics.py` 148–160、286–301、303–343；`assets/diagnostics.qss`）
+
+- Python `_build_tabs`（148–160）：`issues_page` 边距 `(8,8,8,8)`；`issues_area = QScrollArea()`（objectName `issuesScroll`，`setWidgetResizable(True)`，`FrameShape.NoFrame`）；`issues_host` 内 `issues_box = QVBoxLayout(host)`：`setContentsMargins(0, 8, 0, 4)`、`setSpacing(8)`、末尾 `addStretch(1)`；`issues_layout.addWidget(self.issues_area)`。QSS：`QScrollArea#issuesScroll` 透明无边框；`QFrame#issueRow { background:#FFFFFF; border:none; border-bottom:1px solid #F2F4F7; }`、hover `#FAFBFC`；`QLabel#issueTitle` 13px/600/#101828、`issueDetail` 11.5px #667085、`issueAction` 白底 #D0D5DD 边框圆角 7 padding 4×12 字 11.5 #344054 hover #F2F4F7。
+- `_fill_issues`（286–301）：找出全部问题，签名 `(severity,title,detail,fix_hint)` 不变则跳过重建；变了才清空 `issues_box` 再逐个插入卡片（或空态信息卡）。全部发现都显示在滚动区里，由 QScrollArea 负责滚动（竖直滚动条为 Qt 平台部件，滚轮/拖拽/键盘/触摸均可滚动）。
+- **Rust 改动前（第一百零八段起）**：问题页只在 `body` 内静态绘制最多 `max_shown = 8` 张卡片，放不下时在底部写「另有 N 项未显示」；不能滚动，也没有滚动条；>8 条发现时后面的永远看不到（第一百零八段限制已登记）。
+- **测试稳定性背景**：R127 的默认并行全量 `cargo test --workspace --offline` 在 app 二进制约 79 个测试后于 `d3d10warp.dll`（WARP 软件 D3D 光栅化器，10.0.26100.10248，offset `0xc8c13`）内 `0xc0000005` 崩溃，立即重跑通过（前几轮 R121/R122 也出现过，重跑均过）。怀疑与多个 wgpu/kittest 离屏实例并发创建/销毁时的 WARP 线程安全缺陷有关；串行运行（`-- --test-threads=1`）可避免 wgpu 并发。
+
+### 改动
+
+**`rust/crates/alicat-app/src/ui/dialogs.rs`**
+
+- `DialogState` 新增 `diag_issues_scroll: f32`（问题页滚动偏移 px；0 = 顶部）；`Default` 为 `0.0`。
+- `paint_diag_issues` 重写为滚动视口（保留 port_options 选择器/改用/下拉与 fix_hint 按钮逻辑）：空态卡片不变；非空时：
+  - 内容高度 `content_h = Σ(card_h + 8) − 8 + 8 + 4`，其中 `card_h = 66`（有详情）或 `44`（无详情）——即 Python `issues_box` 上边距 8、下边距 4、间距 8 的近似；`max_scroll = max(0, content_h − body.height())`。
+  - 鼠标位于 `body` 内时取 `ctx.input(|i| i.smooth_scroll_delta.y)`：`diag_issues_scroll = (scroll − dy).clamp(0, max_scroll)`（与其它列表同一平滑滚动机制，带 egui 的滚轮平滑惯性）；随后总把偏移钳到 `[0, max_scroll]`（内容变短时自动回夹）。
+  - 用 `p.with_clip_rect(body)` 得到裁剪画笔 `clip`：按 `y = body.top() + 8 − scroll` 依次排列**全部**发现卡片（无 8 张上限、无「另有 N 项未显示」），仅绘制与视口相交的卡片（`y + h > body.top() && y < body.bottom()`），超出上下边界的部分由 `clip` 裁掉；卡片宽度在有溢出时右侧预留 10 px 给滚动指示条（`content_right = body.right() − 10`），标题/详情的省略宽度相应收缩。
+  - 动作控件（port_options 的 120×26 选择器与「改用」、或 `fix_hint` 提示按钮）仅当所在卡片**完全**位于视口内时才绘制并注册交互（`row_fully_visible`）；部分可见的卡片只画卡片/文字（被裁剪），按钮待卡片完全滚入后才出现；不可见卡片不注册任何交互。
+  - 有溢出时在视口右缘画细滚动指示条：轨道 `body.right()−6 .. body.right()−2`（上下各内缩 4 px，`#98A2B3` alpha 40 圆角 2），滑块高 `clamp((body.height()−8) × body.height()/content_h, 28, 轨道高)`、位置按 `scroll/max_scroll` 线性映射（`#98A2B3` alpha 150）——非交互（不可拖拽/点击），仅为视觉提示（近似 QScrollArea 圆角滚动条）。
+  - 下拉列表仍在所有卡片之后用未裁剪的 `p` 绘制（同 Qt 弹出窗口不受滚动区裁剪）；仅当对应选择器本帧已绘制（卡片完全可见）时才有列表；点击别处关闭逻辑不变。
+- **`rust/crates/alicat-app/src/ui/main_view.rs`**：`open_diagnostics` 额外复位 `diag_issues_scroll = 0.0`；`refresh_diagnostics` 在 findings 签名变化时除清空选择/菜单外也把 `diag_issues_scroll` 置 0（对应 `_fill_issues` 清空并重建控件后回到顶部），签名不变则保留偏移（仅在绘制时钳制）。
+
+### 验证
+
+- 新测 `snapshot_tests::diagnostics_issues_page_scrolls_all_findings_with_wheel_like_python`（`egui_kittest::Harness` 1280×860、`MainView::dialog_only`：对话框占满窗口内容区 1280×844 → body 顶 186/底 784（高 598）；12 张带详情卡片：内容高 `12×74−8+8+4 = 892` → 最大滚动 294）：指针移到 body 内 (640,500)，滚轮向下 −120 → `diag_issues_scroll > 0 且 ≤ 294；继续 −600 两次 → 饱和并钳制在 **294.0**（误差 <0.01）；滚轮向上 +2000 → 回到 **0.0**；指针移到 body 外 (20,20) 再滚轮 −240 → 仍 0.0（视口外不滚动）；把发现截成 2 条并将偏移设为 100 → 下一帧钳到 **0.0**、再滚轮仍 0.0（矮列表无滚动范围）；指针移出 body 后把发现恢复为 12 条并手动置偏移 120 → 渲染一帧后仍为 **120.0**（签名不变保留偏移）；调用 `refresh_diagnostics()`（签名变化）→ 偏移复位为 **0.0**。单跑 **1 passed**（4.56 s）。
+- 新测 `snapshot_tests::diagnostics_dialog_issues_scrolled_snapshot`：`dialog_only` 1180×720，诊断=`analyze` 的真实发现（demo 已连接 + 空端口表）+ 10 条合成发现（错误/警告/提示轮换、偶数条带详情、奇数条无详情），偏移 `80.0` → 新正式快照 `ui_dialog_diagnostics_issues_scrolled.png`；已肉眼查看：顶部第一张卡片被视口上缘轻微裁切、其下依次完整显示「示例发现 01…07」（红/黄/蓝 severity 条与 chip、标题、单行详情），底部第 08 张只露上缘，右侧可见细滚动指示条（滑块在中部），header 三按钮/KPI「4 错误 · 3 警告」/标签页/footer 按钮照常，页面底部不再有「另有 N 项未显示」。单跑 **1 passed**（5.46 s）。
+- **全量（串行化缓解）**：`cargo test --workspace --offline -- --test-threads=1`：**首次即通过、rc=0** → **347 passed**（app bin 147 = 145 + 2 个新测；core lib 99、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 单测耗时 491.18 s、整个 cargo 命令 554.5 s；串行较默认并行约 380 s 慢约 45%，但一次通过无 WARP 崩溃；此为缓解而非根因修复）。
+- **docs 快照同步**：`docs/rust-verify/ui` 既有诊断问题页相关快照重写（首卡整体下移 8 px 以对齐 Python `issues_box` 上边距；诊断各页 header 三按钮不变）+ 新增 `dialog_diagnostics_issues_scrolled.png`；无删除。
+
+### 已知差异与限制（P5c 第一百一十二段）
+
+1. **滚动方式**：仅支持鼠标悬停在 `body` 上的滚轮（`smooth_scroll_delta`，带 egui 平滑惯性）；不支持拖拽/点击滚动条、键盘 PageUp/PageDown/方向键/Home/End、触摸或拖动内容；列表不在键盘焦点链中；无自动滚动到某条发现。滚动指示条为纯视觉细条（4 px 宽、非平台圆角滚动条、不可交互），有溢出时才显示。测试中注意到滚轮平滑惯性会残留若干帧（手动设置偏移需先把指针移出 body 再等一两帧），实际用户体感为平滑滚动。
+2. **部分可见卡片的动作控件**：卡片与文字按视口裁剪绘制，但「改用」/选择器/`fix_hint` 按钮只在卡片**完全**处于视口内时才绘制并可点击；Qt QScrollArea 中部分可见的按钮只要可见区域被点就可能触发（Rust 在卡片部分露出时不显示按钮，滚入后出现）。下拉列表打开时若滚轮把该卡片滚出视口，菜单状态保留（未绘制），滚回后重新出现，期间点击别处才会清除；下拉面板不受视口裁剪（同 Qt 弹出窗口），仍可能与 footer/确认层叠（footer 命中优先）。
+3. **布局为近似**：Rust 卡片固定高 66/44、详情单行为省略，Python `issueRow` 高度由内容决定（`issueDetail` 可换行、卡片底部 1 px #F2F4F7 分隔线、hover #FAFBFC、`issueAction` 白底描边按钮、标题后接 chip）；Rust 保持既有 egui 卡片样式（圆角白卡、左 severity 条、chip 在标题左）；顶部/底部/间距 8/4/8 px 与右侧 10 px 指示条预留对齐 Python 思路但非逐像素；空态卡不变。
+4. **复位规则**：打开对话框复位到顶部；findings 签名 `(severity,title,detail,fix_hint)` 变化时滚动偏移、port_options 选择与展开菜单一起复位/关闭；签名不变则保留（绘制时按当前最大滚动量钳制，若内容变短会立即回夹——Qt 滚动条同样会夹到新的最大值，但 Qt 可能保留原值直到下次滚动，细节未逐版本验证）。`open_diagnostics` 的复位无专门测试。
+5. **未改的既有差异**：只读窗格（通信原帧/配置/链路自检）仍不支持文本选择/复制/右键菜单/滚动条（本次仅问题页）；设备表仍不可滚动（一屏外行不可见不可选）、无行 tooltip 悬停；零点校验仍在 UI 线程同步；链路自检 `live=None`/线程生命周期、port_options 自绘下拉等第一百零八–一百一十一段差异不变。
+6. **测试稳定性缓解不是根因修复**：本轮全量改用 `-- --test-threads=1` 让测试二进制内逐测试串行执行（wgpu/kittest 离屏渲染不再并发创建/销毁），是否长期消除 `d3d10warp.dll` 崩溃仍需后续轮次观察；默认的并行 `cargo test --workspace --offline` 仍可能在 WARP 中偶发 `0xc0000005`（R121/R122/R127 已由 WER 确认为 `d3d10warp.dll`，重跑均通过）；未改产品代码或测试基础设施（未做全局锁/隔离进程/固定适配器）。串行耗时明显长于并行（见全量结果）。
+7. **测试范围**：滚轮滚动在 `dialog_only` 离屏视图以合成发现验证（不涉及真实串口/会话/用户文件）；新快照为离屏 wgpu 渲染并已肉眼查看；真实桌面鼠标滚轮/触控板行为未复验（egui 平滑滚动在真窗口下可能有不同惯性）。旧 Python 参考仓未改（仍 `3138d28`）；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
+

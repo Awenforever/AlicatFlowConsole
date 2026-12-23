@@ -185,9 +185,11 @@ pub struct DialogState {
     pub diag_port_pick: std::collections::BTreeMap<String, usize>,
     /// Key (port_fix.port_id) of the port_options picker whose dropdown list is currently open; None = closed.
     pub diag_port_menu: Option<String>,
+    /// Diagnostics 问题 page scroll offset in px (Python QScrollArea#issuesScroll; 0 = top). Clamped to the content.
+    pub diag_issues_scroll: f32,
 }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0 } }
 }
 
 impl DialogState {
@@ -644,10 +646,14 @@ fn diagnostics_text_pane(ui: &mut Ui, p: &egui::Painter, rect: Rect, text: &str,
 }
 
 /// The 问题 page: the findings cards (same look as the previous simplified diagnostics dialog) inside `body`.
-/// The 问题 page: the findings cards inside body. Cards whose fix is "port_options" carry a 120 px FlatCombo-style
-/// candidate picker (first candidate selected initially, dropdown list of the candidates) and a 改用 action button that
-/// returns DiagnosticFix("port_options", data with port_fix.new_port = the chosen candidate) — Python _issue_card's
-/// port_options branch + _apply_picked_port. Other cards keep the existing fix_hint action button.
+/// The 问题 page: the findings cards inside body. Python puts issues_box (margins 0,8,0,4; spacing 8; every card) in a
+/// QScrollArea#issuesScroll; here the cards are painted in a clipped viewport scrolled by the mouse wheel over the body
+/// (smooth_scroll_delta, clamped to the content) with a thin scroll indicator when the content is taller than the
+/// viewport, and every finding is shown (the old 8-card cap and 另有 N 项未显示 note are gone). Cards whose fix is
+/// "port_options" carry a 120 px FlatCombo-style candidate picker (first candidate selected initially, dropdown list of
+/// the candidates) and a 改用 action button returning DiagnosticFix("port_options", data with port_fix.new_port = the
+/// chosen candidate); other cards keep the fix_hint action button. Action controls are only drawn/interactive while
+/// their card is fully inside the viewport; partially visible cards are clipped at the body edges.
 fn paint_diag_issues(ui: &mut Ui, p: &egui::Painter, body: Rect, findings: &[alicat_core::diagnostics::Finding], dstate: &mut DialogState) -> Option<DialogResult> {
     let mut fix_action: Option<DialogResult> = None;
     let menu_at_start = dstate.diag_port_menu.clone();
@@ -658,89 +664,112 @@ fn paint_diag_issues(ui: &mut Ui, p: &egui::Painter, body: Rect, findings: &[ali
         widgets::text(p, pos2(row.left() + 16.0, row.top() + 46.0), Align2::LEFT_CENTER, "连接、端口和配置都通过了当前检查。", theme::regular(12.0), MUTED);
         return None;
     }
+    let top_pad = 8.0_f32;
+    let bottom_pad = 4.0_f32;
+    let gap = 8.0_f32;
+    let card_h = |f: &alicat_core::diagnostics::Finding| if f.detail.is_empty() { 44.0_f32 } else { 66.0_f32 };
+    let content_h: f32 = findings.iter().map(|f| card_h(f) + gap).sum::<f32>() - gap + top_pad + bottom_pad;
+    let max_scroll = (content_h - body.height()).max(0.0);
+    let hovered = ui.input(|i| i.pointer.hover_pos()).map(|pos| body.contains(pos)).unwrap_or(false);
+    if hovered {
+        let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+        if dy != 0.0 { dstate.diag_issues_scroll = (dstate.diag_issues_scroll - dy).clamp(0.0, max_scroll); }
+    }
+    dstate.diag_issues_scroll = dstate.diag_issues_scroll.clamp(0.0, max_scroll);
+    let scroll = dstate.diag_issues_scroll;
+    let clip = p.with_clip_rect(body);
+    // leave 10 px on the right for the scroll indicator when the list overflows
+    let content_right = if max_scroll > 0.0 { body.right() - 10.0 } else { body.right() };
     // (key, picker rect, candidates, selected index) of every drawn port_options picker this frame
     let mut pickers: Vec<(String, Rect, Vec<String>, usize)> = Vec::new();
-    let mut y = body.top();
-    let max_shown = 8usize;
-    let mut shown = 0usize;
-    for (fi, f) in findings.iter().take(max_shown).enumerate() {
+    let mut y = body.top() + top_pad - scroll;
+    for (fi, f) in findings.iter().enumerate() {
         let has_detail = !f.detail.is_empty();
-        let h = if has_detail { 66.0 } else { 44.0 };
-        if y + h > body.bottom() + 0.5 { break; }
-        shown += 1;
-        let (chip_text, color, tint) = diag_severity_style(&f.severity);
-        let row = Rect::from_min_size(pos2(body.left(), y), vec2(body.width(), h));
-        card(p, row);
-        widgets::rounded(p, Rect::from_min_size(row.min, vec2(4.0, row.height())), 2, color, None);
-        let chip_w = (chip_text.chars().count() as f32 * 11.0 + 16.0).max(44.0);
-        let chip = Rect::from_min_size(pos2(row.left() + 16.0, row.top() + 12.0), vec2(chip_w, 20.0));
-        widgets::rounded(p, chip, 10, tint, None);
-        widgets::text(p, chip.center(), Align2::CENTER_CENTER, chip_text, theme::medium(10.5), color);
-        let title_x = chip.right() + 10.0;
-        // right-side actions: port_options picker + 改用, or the plain fix_hint button
-        let is_port_picker = f.fix.as_deref() == Some("port_options");
-        let mut action_left = row.right() - 10.0;
-        let mut picker_rect_opt: Option<Rect> = None;
-        if is_port_picker {
-            let candidates: Vec<String> = f.data.get("port_fix").and_then(|v| v.get("candidates")).and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-            let key = f.data.get("port_fix").and_then(|v| v.get("port_id")).and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_else(|| format!("finding-{fi}"));
-            if !candidates.is_empty() {
-                let bf = theme::medium(12.0);
-                let btn_w = widgets::text_width(ui, "改用", &bf) + 24.0;
-                let btn = Rect::from_min_size(pos2(row.right() - 10.0 - btn_w, chip.center().y - 12.0), vec2(btn_w, 24.0));
-                let pick_w = 120.0_f32;
-                let picker = Rect::from_min_size(pos2(btn.left() - 6.0 - pick_w, chip.center().y - 13.0), vec2(pick_w, 26.0));
-                let idx = dstate.diag_port_pick.get(&key).copied().unwrap_or(0).min(candidates.len() - 1);
-                if field(ui, p, picker, &candidates[idx], true, ui.id().with(("diag_port_pick", fi))) {
-                    dstate.diag_port_menu = if dstate.diag_port_menu.as_deref() == Some(key.as_str()) { None } else { Some(key.clone()) };
-                }
-                let resp = ui.interact(btn, ui.id().with(("diag_port_apply", fi)), Sense::click());
-                if resp.hovered() { widgets::rounded(p, btn, 6, ACCENT_SOFT, None); ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-                widgets::text(p, btn.center(), Align2::CENTER_CENTER, "改用", bf.clone(), ACCENT);
-                if resp.clicked() {
-                    let mut data = f.data.clone();
-                    if let Some(obj) = data.get_mut("port_fix").and_then(|v| v.as_object_mut()) {
-                        obj.insert("new_port".to_string(), serde_json::Value::String(candidates[idx].clone()));
+        let h = card_h(f);
+        if y + h > body.top() && y < body.bottom() {
+            let row_fully_visible = y >= body.top() - 0.5 && y + h <= body.bottom() + 0.5;
+            let (chip_text, color, tint) = diag_severity_style(&f.severity);
+            let row = Rect::from_min_size(pos2(body.left(), y), vec2((content_right - body.left()).max(40.0), h));
+            card(&clip, row);
+            widgets::rounded(&clip, Rect::from_min_size(row.min, vec2(4.0, row.height())), 2, color, None);
+            let chip_w = (chip_text.chars().count() as f32 * 11.0 + 16.0).max(44.0);
+            let chip = Rect::from_min_size(pos2(row.left() + 16.0, row.top() + 12.0), vec2(chip_w, 20.0));
+            widgets::rounded(&clip, chip, 10, tint, None);
+            widgets::text(&clip, chip.center(), Align2::CENTER_CENTER, chip_text, theme::medium(10.5), color);
+            let title_x = chip.right() + 10.0;
+            // right-side actions: port_options picker + 改用, or the plain fix_hint button
+            let is_port_picker = f.fix.as_deref() == Some("port_options");
+            let mut action_left = row.right() - 10.0;
+            if is_port_picker {
+                let candidates: Vec<String> = f.data.get("port_fix").and_then(|v| v.get("candidates")).and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+                let key = f.data.get("port_fix").and_then(|v| v.get("port_id")).and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_else(|| format!("finding-{fi}"));
+                if !candidates.is_empty() {
+                    let bf = theme::medium(12.0);
+                    let btn_w = widgets::text_width(ui, "改用", &bf) + 24.0;
+                    let btn = Rect::from_min_size(pos2(row.right() - 10.0 - btn_w, chip.center().y - 12.0), vec2(btn_w, 24.0));
+                    let pick_w = 120.0_f32;
+                    let picker = Rect::from_min_size(pos2(btn.left() - 6.0 - pick_w, chip.center().y - 13.0), vec2(pick_w, 26.0));
+                    let idx = dstate.diag_port_pick.get(&key).copied().unwrap_or(0).min(candidates.len() - 1);
+                    action_left = picker.left();
+                    if row_fully_visible {
+                        if field(ui, p, picker, &candidates[idx], true, ui.id().with(("diag_port_pick", fi))) {
+                            dstate.diag_port_menu = if dstate.diag_port_menu.as_deref() == Some(key.as_str()) { None } else { Some(key.clone()) };
+                        }
+                        let resp = ui.interact(btn, ui.id().with(("diag_port_apply", fi)), Sense::click());
+                        if resp.hovered() { widgets::rounded(p, btn, 6, ACCENT_SOFT, None); ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                        widgets::text(p, btn.center(), Align2::CENTER_CENTER, "改用", bf.clone(), ACCENT);
+                        if resp.clicked() {
+                            let mut data = f.data.clone();
+                            if let Some(obj) = data.get_mut("port_fix").and_then(|v| v.as_object_mut()) {
+                                obj.insert("new_port".to_string(), serde_json::Value::String(candidates[idx].clone()));
+                            }
+                            fix_action = Some(DialogResult::DiagnosticFix("port_options".into(), data));
+                            dstate.diag_port_menu = None;
+                        }
+                        pickers.push((key, picker, candidates, idx));
                     }
-                    fix_action = Some(DialogResult::DiagnosticFix("port_options".into(), data));
-                    dstate.diag_port_menu = None;
                 }
-                action_left = picker.left();
-                picker_rect_opt = Some(picker);
-                pickers.push((key, picker, candidates, idx));
+            }
+            let max_title_w = (action_left - 10.0 - title_x).max(60.0);
+            let title = widgets::elide(ui, &f.title, &theme::semibold(13.0), max_title_w);
+            widgets::text(&clip, pos2(title_x, chip.center().y), Align2::LEFT_CENTER, &title, theme::semibold(13.0), INK);
+            if !is_port_picker && !f.fix_hint.is_empty() {
+                let hint = widgets::elide(ui, &f.fix_hint, &theme::medium(12.0), 130.0);
+                let clickable = f.fix.is_some();
+                if clickable {
+                    if row_fully_visible {
+                        let hw = widgets::text_width(ui, &hint, &theme::medium(12.0)) + 24.0;
+                        let btn = Rect::from_min_size(pos2(row.right() - 10.0 - hw, chip.top() - 2.0), vec2(hw, 24.0));
+                        let resp = ui.interact(btn, ui.id().with(("diag_fix", fi)), Sense::click());
+                        if resp.hovered() { widgets::rounded(p, btn, 6, ACCENT_SOFT, None); ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                        widgets::text(p, btn.center(), Align2::CENTER_CENTER, &hint, theme::medium(12.0), ACCENT);
+                        if resp.clicked() { fix_action = Some(DialogResult::DiagnosticFix(f.fix.clone().unwrap_or_default(), f.data.clone())); }
+                    }
+                } else {
+                    widgets::text(&clip, pos2(row.right() - 16.0, chip.center().y), Align2::RIGHT_CENTER, &hint, theme::medium(12.0), ACCENT);
+                }
+            }
+            if has_detail {
+                let detail_w = (action_left - 10.0 - (row.left() + 16.0)).max(60.0);
+                let detail = widgets::elide(ui, &f.detail, &theme::regular(12.0), detail_w);
+                widgets::text(&clip, pos2(row.left() + 16.0, row.top() + 46.0), Align2::LEFT_CENTER, &detail, theme::regular(12.0), MUTED);
             }
         }
-        let max_title_w = (action_left - 10.0 - title_x).max(60.0);
-        let title = widgets::elide(ui, &f.title, &theme::semibold(13.0), max_title_w);
-        widgets::text(p, pos2(title_x, chip.center().y), Align2::LEFT_CENTER, &title, theme::semibold(13.0), INK);
-        if picker_rect_opt.is_none() && !f.fix_hint.is_empty() {
-            let hint = widgets::elide(ui, &f.fix_hint, &theme::medium(12.0), 130.0);
-            let clickable = f.fix.is_some();
-            if clickable {
-                let hw = widgets::text_width(ui, &hint, &theme::medium(12.0)) + 24.0;
-                let btn = Rect::from_min_size(pos2(row.right() - 10.0 - hw, chip.top() - 2.0), vec2(hw, 24.0));
-                let resp = ui.interact(btn, ui.id().with(("diag_fix", fi)), Sense::click());
-                if resp.hovered() { widgets::rounded(p, btn, 6, ACCENT_SOFT, None); ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-                widgets::text(p, btn.center(), Align2::CENTER_CENTER, &hint, theme::medium(12.0), ACCENT);
-                if resp.clicked() { fix_action = Some(DialogResult::DiagnosticFix(f.fix.clone().unwrap_or_default(), f.data.clone())); }
-            } else {
-                widgets::text(p, pos2(row.right() - 16.0, chip.center().y), Align2::RIGHT_CENTER, &hint, theme::medium(12.0), ACCENT);
-            }
-        }
-        if has_detail {
-            let detail_w = (action_left - 10.0 - (row.left() + 16.0)).max(60.0);
-            let detail = widgets::elide(ui, &f.detail, &theme::regular(12.0), detail_w);
-            widgets::text(p, pos2(row.left() + 16.0, row.top() + 46.0), Align2::LEFT_CENTER, &detail, theme::regular(12.0), MUTED);
-        }
-        y += h + 8.0;
+        y += h + gap;
     }
-    if findings.len() > shown && y + 16.0 <= body.bottom() + 12.0 {
-        widgets::text(p, pos2(body.left(), (y + 8.0).min(body.bottom() - 8.0)), Align2::LEFT_CENTER, &format!("另有 {} 项未显示", findings.len() - shown), theme::regular(12.0), MUTED);
+    if max_scroll > 0.0 {
+        // thin scroll indicator on the right edge of the viewport (QScrollArea's rounded scrollbar is a platform widget)
+        let track = Rect::from_min_max(pos2(body.right() - 6.0, body.top() + 4.0), pos2(body.right() - 2.0, body.bottom() - 4.0));
+        widgets::rounded(p, track, 2, Color32::from_rgba_unmultiplied(0x98, 0xA2, 0xB3, 40), None);
+        let thumb_h = ((body.height() - 8.0) * (body.height() / content_h)).clamp(28.0, track.height());
+        let t = (scroll / max_scroll).clamp(0.0, 1.0);
+        let thumb = Rect::from_min_size(pos2(track.left(), track.top() + t * (track.height() - thumb_h)), vec2(track.width(), thumb_h));
+        widgets::rounded(p, thumb, 2, Color32::from_rgba_unmultiplied(0x98, 0xA2, 0xB3, 150), None);
     }
     // Open FlatCombo dropdown list for a port_options picker: a flat white panel 4 px below the field, 26 px rows,
     // hover wash, selected row accent. Picking a row only changes the stored index; 改用 applies it. A click elsewhere
-    // (menu already open before this frame and no row clicked) closes the list.
+    // (menu already open before this frame and no row clicked) closes the list. Drawn unclipped like a QComboBox popup.
     if let Some(open_key) = dstate.diag_port_menu.clone() {
         if let Some((_, pr, cands, sel)) = pickers.iter().find(|(k, _, _, _)| k == &open_key) {
             let w = pr.width().max(120.0);

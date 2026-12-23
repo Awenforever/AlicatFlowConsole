@@ -11238,3 +11238,95 @@ fn diagnostics_dialog_port_options_reference_snapshots() {
     assert!(std::fs::metadata(&p2).unwrap().len() > 12_000);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn diagnostics_issues_page_scrolls_all_findings_with_wheel_like_python() {
+    // Python wraps issues_box (every finding card, margins 0,8,0,4, spacing 8) in QScrollArea#issuesScroll. Rust now
+    // paints all findings in a clipped viewport scrolled by the mouse wheel over the body (smooth_scroll_delta, clamped
+    // to [0, content - viewport]) with a thin scroll indicator; no 8-card cap / 另有 N 项未显示 note any more.
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    let state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    let mut view = MainView::dialog_only(state, Dialog::Diagnostics);
+    view.dialog_state.diag_tab = 0;
+    let make_findings = |n: usize| -> Vec<alicat_core::diagnostics::Finding> {
+        (0..n).map(|i| alicat_core::diagnostics::Finding {
+            severity: ["error", "warn", "info"][i % 3].to_string(),
+            title: format!("示例发现 {:02}", i + 1),
+            detail: format!("第 {} 条发现的说明文字。", i + 1),
+            fix: None, fix_hint: String::new(), data: serde_json::json!({}),
+        }).collect()
+    };
+    view.dialog_state.diagnostics = make_findings(12);
+    view.dialog_state.diag_issues_scroll = 0.0;
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1280.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    let wheel = |h: &mut Harness<MainView>, dy: f32| {
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), modifiers: Default::default(), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown });
+        h.step(); h.step();
+    };
+    // dialog_only view: the dialog fills the harness rect (1280×844 after the 8 px top/bottom inset) → body top 186,
+    // bottom 784 (height 598); content = 12 detail cards: 12×74 - 8 + 8 + 4 = 892 → max scroll = 294
+    let max_scroll = 892.0 - 598.0;
+    harn.event(egui::Event::PointerMoved(egui::pos2(640.0, 500.0))); harn.step(); harn.step();
+    assert_eq!(harn.state().dialog_state.diag_issues_scroll, 0.0);
+    wheel(&mut harn, -120.0);
+    let s1 = harn.state().dialog_state.diag_issues_scroll;
+    assert!(s1 > 0.0 && s1 <= max_scroll + 0.01, "wheel down over the body scrolls the issues list: {s1}");
+    wheel(&mut harn, -600.0);
+    wheel(&mut harn, -600.0);
+    let s2 = harn.state().dialog_state.diag_issues_scroll;
+    assert!((s2 - max_scroll).abs() < 0.01, "scrolling past the end clamps to the content height: {s2} vs {max_scroll}");
+    wheel(&mut harn, 2000.0);
+    assert_eq!(harn.state().dialog_state.diag_issues_scroll, 0.0, "scrolling back up clamps to the top");
+    // the wheel only scrolls while the pointer is over the body
+    harn.event(egui::Event::PointerMoved(egui::pos2(20.0, 20.0))); harn.step(); harn.step();
+    wheel(&mut harn, -240.0);
+    assert_eq!(harn.state().dialog_state.diag_issues_scroll, 0.0, "wheel outside the issues body does nothing");
+    // a list that fits has no scroll range: a stale offset is clamped to 0 and the wheel does nothing
+    harn.event(egui::Event::PointerMoved(egui::pos2(640.0, 500.0))); harn.step(); harn.step();
+    harn.state_mut().dialog_state.diagnostics = make_findings(2);
+    harn.state_mut().dialog_state.diag_issues_scroll = 100.0;
+    harn.step();
+    assert_eq!(harn.state().dialog_state.diag_issues_scroll, 0.0, "short list clamps the offset to 0");
+    wheel(&mut harn, -240.0);
+    assert_eq!(harn.state().dialog_state.diag_issues_scroll, 0.0, "no scroll range with two cards");
+    // findings signature change (refresh_diagnostics) rebuilds the cards → back to the top. Park the pointer outside
+    // the body first so no residual smooth-scroll momentum from the wheel events is applied to the manual offset.
+    harn.event(egui::Event::PointerMoved(egui::pos2(20.0, 20.0))); harn.step(); harn.step(); harn.step();
+    harn.state_mut().dialog_state.diagnostics = make_findings(12);
+    harn.state_mut().dialog_state.diag_issues_scroll = 120.0;
+    harn.step();
+    assert_eq!(harn.state().dialog_state.diag_issues_scroll, 120.0, "unchanged signature keeps the scroll offset");
+    harn.state_mut().refresh_diagnostics();
+    assert_eq!(harn.state().dialog_state.diag_issues_scroll, 0.0, "a changed findings signature resets the scroll offset");
+    drop(harn);
+}
+
+#[test]
+fn diagnostics_dialog_issues_scrolled_snapshot() {
+    // Reference rendering of the 问题 page scrolled to the middle of a longer list (scroll indicator on the right, all
+    // cards painted in a clipped viewport, no 另有 N 项未显示 note).
+    use crate::ui::Dialog;
+    let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    st.set_session_base(std::env::temp_dir().join(format!("alicat-issues-snap-{}", std::process::id())));
+    let mut view = MainView::dialog_only(st, Dialog::Diagnostics);
+    view.dialog_state.diag_tab = 0;
+    view.dialog_state.diag_ports = Some(Vec::new());
+    view.dialog_state.diag_refreshed_at = "12:00:00".into();
+    let mut findings: Vec<alicat_core::diagnostics::Finding> = alicat_core::diagnostics::analyze(&view.state.cfg, &view.state.snapshots, Some(&[]), true, false);
+    for i in 0..10usize {
+        let with_detail = i % 2 == 0;
+        findings.push(alicat_core::diagnostics::Finding {
+            severity: ["error", "warn", "info"][i % 3].to_string(),
+            title: format!("示例发现 {:02}：{}", i + 1, ["端口不存在", "设备离线", "轮询延迟偏高", "尚未选择来源列"][i % 4]),
+            detail: if with_detail { format!("这是第 {} 条发现的说明文字，用于验证问题页可以滚动查看全部发现。", i + 1) } else { String::new() },
+            fix: None, fix_hint: String::new(), data: serde_json::json!({}),
+        });
+    }
+    view.dialog_state.diagnostics = findings;
+    view.dialog_state.diag_issues_scroll = 80.0;
+    let p = render_sized(view, "ui_dialog_diagnostics_issues_scrolled.png", (1180.0, 720.0));
+    assert!(std::fs::metadata(&p).unwrap().len() > 12_000);
+}

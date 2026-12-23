@@ -2546,6 +2546,8 @@ impl MainView {
         if sig_before != sig_after {
             self.dialog_state.diag_port_pick.clear();
             self.dialog_state.diag_port_menu = None;
+            // rebuilt cards (Python _fill_issues clears and re-inserts the widgets inside the scroll area) start at the top
+            self.dialog_state.diag_issues_scroll = 0.0;
         }
         self.dialog_state.diagnostics = new_findings;
         self.dialog_state.diag_summary_override = None;
@@ -2614,6 +2616,7 @@ impl MainView {
         // port_options pickers start again at their first candidate and no dropdown is open
         self.dialog_state.diag_port_pick.clear();
         self.dialog_state.diag_port_menu = None;
+        self.dialog_state.diag_issues_scroll = 0.0;
         self.dialog_state.error = None;
         self.refresh_diagnostics();
         self.dialog = Dialog::Diagnostics;
