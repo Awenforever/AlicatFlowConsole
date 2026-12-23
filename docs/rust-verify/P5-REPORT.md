@@ -4682,3 +4682,37 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 - 本段只提交代码与离线测试；**未构建、未部署 ustc-mw**（其安装仍为已真机验证的构建 4 §0930e976c87b0863§）。下次用户授权的窗口再构建（构建 5）部署；真机验证应避免任何真实 EEPROM 写入（例如仅确认账本路径/文件内容或不带真实设备的 daemon 测试）。
 - 局限：① 账本只作用于 §AlicatBus§ 真实串口总线；§ModbusBus§（未启用）仍无跨进程守卫；模拟器 / 测试 stub 不变。② 持久化只共享 600 s 间隔（§tare_at§），不共享每会话 EEPROM 预算 §eeprom_writes§（同进程仍 2 次/会话；跨进程只限时间间隔）。③ 检查与记账不是原子事务：两个进程在毫秒级同时预检同一 unit 时可能都通过（正常串行使用不会）；写账本失败静默 fail-open。④ 时钟为本机 Unix 时间；回拨按已过 0 s 等满间隔。⑤ 账本存 §<logs>/tare-history.json§，删除该文件即清掉跨进程历史；无 UI 展示/管理入口。⑥ 未做真机验证（待构建 5）。
 
+
+---
+
+## P5c（第一百二十段 · 真机验收驱动修复 ③）：控制口 `gas` 走与卡片气体菜单相同的 UI 路径（对齐 Python ControlServer → window.change_device_gas → worker.change_gas → on_gas_finished）
+
+> 动机：R133/R134 真机 daemon RPC 直测气体写入/回读/恢复后留下的残项「控制口 gas 经真实 GUI 的日志/卡片/toast 反馈」。离线逐行核对 Python 参考发现 Rust 控制口的 `gas` 路径与 Python 不一致（不是单纯未测）：Rust `UiState::drain_bridge` 直接 `engine.change_gas` 并记 Rust 自有日志，不更新配置/不落盘/不弹 toast/不取消来源列拾取。本段先离线对齐并加 GUI 测试；真机/真桌面复核待下次授权窗口。
+
+### 基准（Python）
+- `alicat_console/control_port.py` 155–164：`cmd == "gas"` → `gas` 空 → error "gas is required"；`window.read_only` → error "read-only mode refuses writes"；否则 `self.window.change_device_gas(device_id, gas)`，回复 `{"ok": True, "device": device_id, "gas": gas, "note": "queued; watch the log for the read-back result"}`。
+- `alicat_console/ui/main_window.py` 4228–4237 `change_device_gas`：设备不存在、`gas` 空、或 `device.gas == gas` → 直接 return（静默）；`worker is None or not connected` → WARN「{label}: 尚未连接，无法写入气体。」+ `show_toast("尚未连接设备，气体未写入", "warn", 3000)`；否则 `worker.change_gas(device_id, gas)`。
+- 4239–4249 `on_gas_finished`：成功 → `_persist_config()`、`_rebuild_cards()`、INFO `message`、`show_toast(f"{label}: {message}", "info", 3200)`；失败 → WARN `message`、`show_toast(f"{label}: {message}", "warn", 4000)`。engine.py 826：`msg = f"{device.label}: 气体已写入设备并回读确认 → {gas}"`（故成功 toast 文本与 Python 一样是「{label}: {label}: 气体已写入…」双 label，Rust 既有实现同此）。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/state.rs`：`UiState` 新字段 `pub control_gas_requests: Vec<(String, String)>`（构造 `Vec::new()`）。`drain_bridge` 的 `ControlCommand::Gas { device_id, gas }` 不再在此直接写引擎，改为 `self.control_gas_requests.push((device_id, gas))`；`ControlBridge` / `ControlHost` 与 `control_port.rs` 均不变（端口回复、只读拒绝、空 gas 拒绝同前）。`Set`/`zero`/寄存器/`state` 等命令不动。
+- `rust/crates/alicat-app/src/ui/main_view.rs`：`paint` 在 `self.state.tick()` 之后调用新 `fn drain_control_gas(&mut self)`：`std::mem::take(&mut self.state.control_gas_requests)`，逐个 `self.change_gas_selected(&device_id, &gas)`。`change_gas_selected` 是既有的 «main_window.change_device_gas + on_gas_finished» Rust 移植（卡片气体菜单也走它）：未连接 → WARN「{label}: 尚未连接，无法写入气体。」+ warn toast 3000「尚未连接设备，气体未写入」；写 → `engine.change_gas`；成功 → `cancel_source_pick()`、`cfg.devices[].gas = gas`、非 demo `save_config`、INFO engine message、info toast 3200「{label}: {message}」；失败 → WARN message、warn toast 4000；同气体/空 gas/未知设备 → 静默。
+- 同步更新 `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 `control_port_gas_command_takes_the_card_menu_path_like_python`。
+
+### 验证
+- 新测（1400×860 wgpu harness + 真实 TCP 回环 `ControlServer`/`ControlBridge` + 非 demo `plain_config` + 既有 `GasAcceptBus` 模拟器接受气体写 + 临时 `config.json`）：
+  (a) `{"cmd":"gas","device":"ch4_main","gas":"N2O"}` → 回复 ok=true / device=ch4_main / gas=N2O / note="queued; watch the log for the read-back result"；tick 前 `cfg.devices[0].gas == "CH4"`（尚未执行）；`harn.step()` 后 `cfg.devices[0].gas == "N2O"`；最后一条日志 INFO 含「气体已写入设备并回读确认 → N2O」；不再出现「控制口：ch4_main 气体切换为」；`toast` tone=info、hold_ms=3200、text == "{label}: {engine message}"；重新加载 `config.json` → `devices[0].gas == "N2O"`。
+  (b) 再次发相同 gas（= 配置当前 gas）→ 无新日志、无 toast（静默 no-op）。
+  (c) `connected = false` 后再发 `He` → 新日志 WARN 以「尚未连接，无法写入气体。」结尾；toast（「尚未连接设备，气体未写入」, warn, 3000）；cfg 仍 N2O。
+  (d) `read_only = true` 的 UiState + ControlBridge：控制口回复 ok=false / error="read-only mode refuses writes"；`ro_state.tick()` 后 `control_gas_requests` 为空且 cfg 仍 CH4（拒绝发生在端口层，不再进队列）。
+  定向运行：`cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 --nocapture control_port_gas_command_takes_the_card_menu_path_like_python` → **1 passed（4.72 s；编译 531.7 s）**。
+- 全量：`cargo test --workspace --offline -- --test-threads=1` → **rc=0，361 passed，0 failed，BAD=0**（app bin 156 = 155+1，642.81 s；core lib 103；daemon_tests 14；其余同前；无 d3d10warp.dll 崩溃）。
+
+### 已知差异与局限（P5c 第一百二十段）
+1. 仅离屏 harness + 回环 TCP + 模拟器总线验证，**不是真实桌面或真实仪表**；daemon 模式下 `engine.change_gas` 经 `DaemonEngine` RPC 成功后同样进入 `change_gas_selected` 的 cfg 更新 + 保存 + toast，但这条真机 GUI 路径（构建 5 部署后：控制口发 gas → 观察日志/toast/卡片 → 发回原 gas 恢复）**尚未在 ustc-mw 实测**（且写设备前需用户当窗授权；会写 EEPROM）。
+2. `Gas` 请求在 `UiState::drain_bridge` 入队后，要到下一次 `MainView::paint` 的 `tick()` 才执行（与 `Set` 相同）；只调用 `UiState::tick()`/`poll_now()` 而不经 MainView（纯状态测试）不会执行 gas 请求。eframe 持续重绘下延迟一帧（≤ 200 ms 轮询周期）。
+3. 卡片/监听状态里的 `gas` 仍依赖下一轮 `poll_all` 更新 `snap.gas`（与既有菜单路径一致）；本次测试用 `GasAcceptBus` 返回 poll 帧，未断言渲染像素。
+4. 成功 toast 文本包含双 label 前缀（engine message 自带 "{label}: "，`on_gas_finished` 再 prepend "{label}: "）——与 Python 一致，保持现状。
+5. 控制口 `set`/`zero` 的 Python 文案未对齐（既有差异，本段未动）：Python `_run_control_step` 记「控制口：{label} → {text} {unit}（{hold_s:g} 秒后自动归零）」并走 `_manual_setpoint_requested` 的完整手动设定校验链；Rust 仍是 `control_port` 的 10% 硬上限 + 引擎 `manual_setpoint` + 「控制口：{id} 设定 {value}（{hold_s:.1}s 后自动归零）」。寄存器/表命令、daemon 模式限制等同 P5c 第二段/第二十九段。
+6. 未改 Python 参考（3138d28）；未构建 release、未部署 ustc-mw（其安装仍为构建 4 §0930e976c87b0863§）。
+

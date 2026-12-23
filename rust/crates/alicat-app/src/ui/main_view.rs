@@ -1779,6 +1779,18 @@ impl MainView {
         }
     }
 
+    /// Execute control-port "gas" requests queued by UiState::drain_bridge. Python's ControlServer calls
+    /// window.change_device_gas(device_id, gas) directly — the very method the card gas menu uses — so the
+    /// request goes through change_gas_selected: engine write + read-back, cfg.devices[].gas update, config
+    /// persistence (non-demo), card rebuild/source-pick cancel, INFO/WARN log and toast (or the disconnected
+    /// WARN + "尚未连接设备，气体未写入" toast; unknown device / empty / current gas are silent no-ops).
+    fn drain_control_gas(&mut self) {
+        let requests = std::mem::take(&mut self.state.control_gas_requests);
+        for (device_id, gas) in requests {
+            self.change_gas_selected(&device_id, &gas);
+        }
+    }
+
     /// main_window.change_device_gas + on_gas_finished: write the picked gas through the engine.
     /// Refused while disconnected (WARN log + toast). On success the UI config follows the engine,
     /// real hardware persists the config, a toast reports the engine message; failure logs WARN.
@@ -2334,6 +2346,8 @@ impl MainView {
         let ctx = ui.ctx().clone();
         self.ensure_boot(&ctx);
         self.state.tick();
+        // control-port "gas" requests (drain_bridge handed them over) take the same UI path as the card gas menu
+        self.drain_control_gas();
         // a background 零点校验 may finish at any time (even with the dialog closed): restore the engine, log, refresh
         self.poll_diagnostics_tare();
         self.tick_dwell(&ctx);

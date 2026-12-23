@@ -482,6 +482,9 @@ pub struct UiState {
     /// bridge lock, which the control-port worker holds while waiting for a register reply).
     bridge_queue: Option<Arc<Mutex<Vec<ControlCommand>>>>,
     pub control_zero_at: Vec<(String, Instant)>,
+    /// Control-port "gas" requests queued by drain_bridge; the view executes them through the same UI path
+    /// as picking a gas in the card menu (change_gas_selected: write, config persistence, log, toast).
+    pub control_gas_requests: Vec<(String, String)>,
 }
 
 fn offline_snapshot(device: &alicat_core::model::DeviceConfig) -> DeviceSnapshot {
@@ -550,7 +553,7 @@ impl UiState {
             poll_ms: 0.0, memory_peak_mb: 0.0, memory_level: "ok", memory_reduced: false, trend_shed: false, last_memory_check: Some(Instant::now()), memory_sample: None, exit_requested: false, started: Instant::now(),
             connected_at: None, action_note: String::new(), last_apply: None, condition_applied_at: None, sheet_visible_columns: None, table_columns_key: String::new(), workbook_full: None, dwell: None, auto_step: false, source_linked: false, edited_cells: std::collections::BTreeSet::new(), pending_edits: std::collections::BTreeMap::new(), source_sync_guard_until: None, source_expected_mtime: None, source_reload_at: None, status_detail: String::new(), source_watch_path: String::new(), source_watch_mtime: None, source_watch_checked_at: None, demo_latency_s: 0.012,
             view_mode,
-            bridge: None, bridge_queue: None, control_zero_at: Vec::new(),
+            bridge: None, bridge_queue: None, control_zero_at: Vec::new(), control_gas_requests: Vec::new(),
         }
     }
 
@@ -1388,12 +1391,14 @@ impl UiState {
                     }
                 }
                 ControlCommand::Gas { device_id, gas } => {
-                    let result = self.engine.as_mut().map(|e| e.change_gas(&device_id, &gas));
-                    match result {
-                        Some((true, _)) => self.push_log("INFO", format!("控制口：{device_id} 气体切换为 {gas}")),
-                        Some((false, msg)) => self.push_log("ERROR", format!("控制口：气体切换失败：{msg}")),
-                        None => self.push_log("ERROR", "控制口：没有可用引擎，气体切换被忽略".into()),
-                    }
+                    // Python ControlServer's "gas" command calls window.change_device_gas(device_id, gas) — the same
+                    // operation as picking a gas in the card menu (worker.change_gas → on_gas_finished: persist
+                    // config, rebuild cards, INFO/WARN log + toast; disconnected → WARN + warn toast; current gas
+                    // or unknown device → silent). The write needs the view (toast, card rebuild/source-pick
+                    // cancel, config save), so UiState only hands the request over; MainView::drain_control_gas
+                    // runs change_gas_selected on the UI thread right after tick(). Keeping a direct engine write
+                    // here logged a Rust-only INFO/ERROR line and left cfg.devices[].gas and the config file stale.
+                    self.control_gas_requests.push((device_id, gas));
                 }
                 // ---- register / table tools: synchronous request/reply with the control-port worker ----
                 ControlCommand::ReadRegister { device_id, reg, reply } => {

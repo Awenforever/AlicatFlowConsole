@@ -11991,3 +11991,123 @@ fn diagnostics_link_check_runs_via_daemon_rpc_and_reuses_live_transports_like_py
     drop(harn);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn control_port_gas_command_takes_the_card_menu_path_like_python() {
+    // Python ControlServer's "gas" command calls window.change_device_gas(device_id, gas) — the same function the
+    // card gas menu uses — which goes worker.change_gas → on_gas_finished: engine write + read-back, INFO log,
+    // config persistence and info toast; a disconnected window gets WARN + "尚未连接设备，气体未写入" toast; a
+    // refused write (read-only / simulator) gets the engine's WARN message + warn toast and leaves cfg untouched;
+    // picking the gas the config already names is a silent no-op. Rust used to write the engine directly in
+    // UiState::drain_bridge and log a Rust-only "控制口：<id> 气体切换为 …" line, leaving cfg.devices[].gas and the
+    // config file stale and showing no toast.
+    use crate::ui::state::{ControlBridge, EngineHandle};
+    use egui_kittest::Harness;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpStream;
+    use std::sync::{Arc, Mutex};
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("alicat-ctl-gas-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg_path = dir.join("config.json");
+    let cfg = plain_config();
+    let label0 = cfg.devices[0].label.clone();
+    let _ = alicat_core::config::save_config(&cfg, Some(&cfg_path));
+    let sim = alicat_core::simulator::SimulatorBus::new(&cfg.devices, 0.0, false, 0.0).expect("sim bus");
+    let mut eng = alicat_core::engine::Engine::new(cfg.clone(), Box::new(GasAcceptBus(sim)));
+    assert!(eng.connect().connected, "fake gas-accepting simulator connects");
+    let snaps = eng.snapshot_list();
+    let mut state = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    state.config_path_override = Some(cfg_path.clone());
+    state.set_session_base(dir.join("logs"));
+    state.stats_path = dir.join("stats.json");
+    state.engine = Some(EngineHandle::direct(eng));
+    state.connected = true;
+    state.snapshots = snaps;
+    state.freeze_poll = true;
+    let bridge = Arc::new(Mutex::new(ControlBridge::new(state.cfg.devices.clone(), state.read_only)));
+    state.attach_bridge(bridge.clone());
+    let host: Arc<Mutex<dyn alicat_core::control_port::ControlHost>> = bridge.clone();
+    let mut server = alicat_core::control_port::ControlServer::start(host, 0).expect("control port binds loopback");
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut ask = |line: &str| -> serde_json::Value {
+        stream.write_all(line.as_bytes()).unwrap();
+        stream.write_all(b"\n").unwrap();
+        stream.flush().unwrap();
+        let mut reply = String::new();
+        reader.read_line(&mut reply).unwrap();
+        serde_json::from_str(&reply).unwrap()
+    };
+    let mut view = MainView::new(state);
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1400.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step();
+    // (a) the control port accepts the command and says it is queued
+    let reply = ask(r#"{"cmd":"gas","device":"ch4_main","gas":"N2O"}"#);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["device"], "ch4_main");
+    assert_eq!(reply["gas"], "N2O");
+    assert_eq!(reply["note"], "queued; watch the log for the read-back result");
+    assert_eq!(harn.state().state.cfg.devices[0].gas, "CH4", "nothing is written before the UI thread drains the queue");
+    // the next paint tick runs tick() → drain_bridge → drain_control_gas → change_gas_selected
+    harn.step(); harn.step();
+    assert_eq!(harn.state().state.cfg.devices[0].gas, "N2O", "the UI config follows the written gas like the gas menu path");
+    let last = harn.state().state.logs.last().expect("a log line for the write").clone();
+    assert_eq!(last.level, "INFO");
+    assert!(last.text.contains("气体已写入设备并回读确认 → N2O"), "engine message logged: {}", last.text);
+    assert!(!harn.state().state.logs.iter().any(|l| l.text.contains("控制口：ch4_main 气体切换为")), "the Rust-only control-port wording is gone");
+    let toast = harn.state().toast.as_ref().expect("an info toast, like on_gas_finished");
+    assert_eq!(toast.tone, "info");
+    assert_eq!(toast.hold_ms, 3200);
+    assert_eq!(toast.text, format!("{label0}: {}", last.text), "toast = label: engine message");
+    let saved: alicat_core::model::AppConfig = alicat_core::config::load_config(Some(&cfg_path)).unwrap();
+    assert_eq!(saved.devices[0].gas, "N2O", "the config file was persisted (on_gas_finished → _persist_config)");
+    // (b) asking for the gas the config already names is a silent no-op (change_device_gas early return)
+    harn.state_mut().toast = None;
+    let n_before = harn.state().state.logs.len();
+    let same = ask(r#"{"cmd":"gas","device":"ch4_main","gas":"N2O"}"#);
+    assert_eq!(same["ok"], true, "{same}");
+    harn.step(); harn.step();
+    assert_eq!(harn.state().state.logs.len(), n_before, "no log for picking the current gas");
+    assert!(harn.state().toast.is_none(), "no toast for picking the current gas");
+    // (c) disconnected window: WARN log + warn toast, config untouched
+    harn.state_mut().state.connected = false;
+    let disc = ask(r#"{"cmd":"gas","device":"ch4_main","gas":"He"}"#);
+    assert_eq!(disc["ok"], true, "the port queues it; change_device_gas reports the disconnected state: {disc}");
+    harn.step(); harn.step();
+    let last = harn.state().state.logs.last().expect("disconnected WARN").clone();
+    assert_eq!(last.level, "WARN");
+    assert!(last.text.ends_with("尚未连接，无法写入气体。"), "{}", last.text);
+    let toast = harn.state().toast.as_ref().expect("disconnected warn toast");
+    assert_eq!((toast.text.as_str(), toast.tone.as_str(), toast.hold_ms), ("尚未连接设备，气体未写入", "warn", 3000));
+    assert_eq!(harn.state().state.cfg.devices[0].gas, "N2O", "a disconnected window writes nothing");
+    // (d) read-only: the control port itself refuses before anything is queued (ControlHost read_only check)
+    let mut ro_state = UiState::new(plain_config(), "config.example.json".into(), false, true);
+    ro_state.read_only = true;
+    ro_state.freeze_poll = true;
+    let ro_bridge = Arc::new(Mutex::new(ControlBridge::new(ro_state.cfg.devices.clone(), ro_state.read_only)));
+    ro_state.attach_bridge(ro_bridge.clone());
+    let ro_host: Arc<Mutex<dyn alicat_core::control_port::ControlHost>> = ro_bridge.clone();
+    let mut ro_server = alicat_core::control_port::ControlServer::start(ro_host, 0).expect("read-only control port binds");
+    let mut ro_stream = TcpStream::connect(("127.0.0.1", ro_server.port)).unwrap();
+    ro_stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    let mut ro_reader = BufReader::new(ro_stream.try_clone().unwrap());
+    ro_stream.write_all(b"{\"cmd\":\"gas\",\"device\":\"ch4_main\",\"gas\":\"N2O\"}\n").unwrap();
+    ro_stream.flush().unwrap();
+    let mut ro_reply = String::new();
+    ro_reader.read_line(&mut ro_reply).unwrap();
+    let ro_reply: serde_json::Value = serde_json::from_str(&ro_reply).unwrap();
+    assert_eq!(ro_reply["ok"], false, "{ro_reply}");
+    assert_eq!(ro_reply["error"], "read-only mode refuses writes");
+    ro_state.tick();
+    assert!(ro_state.control_gas_requests.is_empty(), "a refused command never reaches the view queue");
+    assert_eq!(ro_state.cfg.devices[0].gas, "CH4");
+    ro_server.stop();
+    drop(harn);
+    server.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
