@@ -179,3 +179,25 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 已核对（19:53，读 Python 参考）：摘要行「链路自检：全部正常」在下一 tick 被「更新于 HH:MM:SS · 已连接 N 台设备」覆盖与 Python 一致，不是差异——`compact_diagnostics.py` 的 `refresh()`（239–256 行）每秒无条件 `self.summary.setText("更新于 " + …)`，`_on_link_report`（544–545 行）设置的「链路自检：全部正常」同样只显示到下一次刷新；link_panel 报告保留。另：本次是手动点「一键修复」连接（结果与 16:53 那次形态一致），再次印证该路径不写「诊断修复」日志。
 - 收尾（19:37，已执行）：停止 GUI/守护进程（procs=0）、删除计划任务 AlicatR134Gui / AlicatR134Tools、删除 `alicat-r134` 与 `alicat-deploy-r134`（temp alicat leftovers=0）；ustc-mw config 仍 f1787d3a535c30d5 / 5976 B；安装 app 仍 0930e976c87b0863（Valid，19:33:12）；LogonUI=0。桌面已归还用户。
 
+
+## 12. 构建 5（本地签名构建，未部署）与已获授权的次日验证清单（2026-12-23 22:20–22:35）
+
+- 用户当窗答复（ask_user_question，22:13 左右）：
+  - 「允许：构建并静默部署构建 5 + 只读验证（推荐）」。
+  - 真机控制口写入测试多选授权了两项：①「授权 gas 真机测试（Unit B：gas→N2 观察日志/toast/卡片 再发回 CH4 恢复）」；②「授权控制口 set/zero 真机测试（在当前 full_scale=0 配置下仅验证拒绝/WARN 路径，不写实际设定值）」。
+  - 但用户补充：「都授权。因为我已经下班了，所以机器已经关闭了。你可以等我明天通知的时候，再继续做你需要做的alicat 连接」。
+- 因此本轮（R138）**只在本机完成构建 5 的签名构建**；按用户指示**没有**做 ustc-mw 部署、SSH 操作、桌面操作或任何 Alicat 真机连接/写入。22:14 一次单次连通性探测（ping 与 TCP 22 端口）有应答，但未据此登录或操作；以用户「机器已关闭、等明天通知」为准（次日请先确认 ustc-mw 是否在线、桌面是否解锁）。
+- 构建 5 内容：源码 = HEAD `121d189a92a3c064ace63ee4ec14d87d8e36e343`（rust-rewrite/2026-12，含 R135 跨进程调零账本 `39dbc8c`、R136 控制口 gas 对齐 `13d0e20`、R137 控制口 set/zero 对齐 `121d189`）；构建命令 `rust/packaging/build-release.ps1 -Profile release`（CARGO_NET_OFFLINE=true）；rc=0，耗时 857.6 s；产物保留在 gitignored `rust/dist`（未提交二进制）：
+  - `rust/dist/AlicatFlowConsole/AlicatFlowConsole.exe`：40,084,416 B，sha256 `b807a2dc96dc9b03c8446ee39ec6daf88de423643041201bf8292778417f0ca6`（[:16] b807a2dc96dc9b03），Authenticode Valid，CN=Alicat Lab, O=Alicat, OU=Manifold Vision, C=CN（指纹 ACA01F1160A258B90AC878F2863919796AA3C390），FileVersion 0.4.0，mtime 2026-12-23 22:34:26。
+  - `rust/dist/AlicatFlowConsole/AlicatFlowConsole-uninstall.exe`：31,649,216 B，sha256 `acce1ed3f079fb70ae4b906d08b1a64d74e4332693b4dc39b7eca934a5b0e601`（acce1ed3f079fb70），Valid。
+  - `rust/dist/installer/setup.exe`：32,053,696 B，sha256 `e71370497dfb8642bced7ea7a6d1f64b41b554e5331e09c39eadfac90cee27a6`（e71370497dfb8642），Valid，mtime 22:34:45。
+  - `rust/dist/payload.zip`：37,174,775 B，sha256 `701258d719fc402c903e223a73c8cf3ee03815e4c5e1fa379cca9b0314ccbf88`（701258d719fc402c），mtime 22:34:44。
+  - 三个 exe 签名均 Valid 但 `timestamps=none`（本次构建环境离线未取时间戳，与前四次构建不同；签名证书指纹同前）。
+- 次日用户通知后待执行（均已获上述授权，但按用户要求等通知；执行前先确认机器在线/桌面可用）：
+  1. 核对 ustc-mw 当前安装（应仍为构建 4 `0930e976c87b0863`）与 `config.json`（`f1787d3a535c30d5` / 5976 B）；用 scp 传 build 5 的 setup.exe + payload.zip 并核对 sha256；`setup.exe --silent --scope machine` 静默升级；装后验证 exe sha=b807a2dc96dc9b03 Valid、config 未变。
+  2. 不写 EEPROM 的账本验证（构建 5 新功能）：确认 §C:\ProgramData\AlicatFlowConsole\logs/tare-history.json§ 路径由真实 AlicatBus 使用——可先在不断开设备的前提下（daemon RPC）放一个「unit B 最近刚调零」的临时账本（如 `{"version":1,"tare_at_unix":{"B":<当前 Unix 秒>}}`）→ 调 `tare_device ["scan_b",true,600.0]§ 期望返回 `[false,"…距上次调零不足 600 秒，请等待 … 秒（保护 EEPROM）。"]`（守卫在写设备前拒绝，不会触达仪表）→ 删除临时账本文件并确认；**不要**在无账本情况下调用真实 tare（会写 EEPROM；Unit B 已写两次）。「不写 EEPROM」这一条要严格执行：只验证拒绝路径。
+  3. 控制口 gas 真机测试（已授权）：构建 5 GUI 正常启动（`--control-port <port>`，会话 1 GUI / 若桌面不可用则先问用户），连接 2/2 后发 `{"cmd":"gas","device":"scan_b","gas":"N2"}` → 观察回复 ok/note、UI 日志 INFO「…气体已写入设备并回读确认 → N2」、info toast、卡片气体显示更新；再发 `{"cmd":"gas","device":"scan_b","gas":"CH4"}` 恢复 → 回读 snapshots/控制口 `state` 显示 gas=CH4、日志与 toast；确认 `config.json` 是否因保存被改（控制口路径会 save_config，可能改变文件哈希，需要记录前后值；恢复原气体 CH4 后配置内容应与原来等价，但哈希可能不同，结束时应核对配置语义或保留备份并说明）。注意该路径会写气体到设备 EEPROM 两次（N2、CH4），与之前 daemon 直测同类。
+  4. 控制口 set/zero 真机测试（已授权，仅拒绝/WARN 路径）：当前 scan_a/scan_b 配置 full_scale=0、max_setpoint=0 → 正数 `set` 预期被端口校验拒绝 `"<v> above limit 0"`（不写设备）；`zero` 预期端口接受（0.0）→ 走手动设定门槛记 INFO「控制口：… → 0.0000 …（30 秒后自动归零）」+ WARN「…: 满量程/最大设定未确认，禁止手动写入。」、status_detail「手动设定失败 · 满量程未确认」，不发设备写帧。记录控制口回复与 ui.log/events.csv 证据。**不要**为测试改 full_scale/max_setpoint（需另行授权）。
+  5. 验证后停止 GUI/daemon、删除远端临时目录与任务、确认 config 语义正确、桌面归还用户，并把结果写入 REPORT.md / P5-REPORT / 中心。
+- 本轮未改代码、未改 ustc-mw、未写仪表；工作树在 doc 提交后应 clean；构建产物与日志位于 gitignored `rust/dist` / scratch（scratch 于收尾清理）。
+

@@ -4753,3 +4753,19 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. 断开时不取消已排定的自动归零（MainView::control_zero_at 不在 disconnect 清空；到期会像 Python 一样记「控制口：…自动归零。」后由手动路径给出 WARN「…尚未连接，忽略手动设定。」）；未排定 set/zero 请求在 UiState::disconnect 后仍保留在 control_set_requests 中，下一次 drain 会以未连接 WARN 处理（Python 的 queued 请求随事件循环执行，行为相近）。故意未加 `control_set_requests.clear()`。
 7. 未改 Python 参考（3138d28）；未构建 release、未部署 ustc-mw（其安装仍为构建 4 §0930e976c87b0863§）。
 
+
+---
+
+## P5c（第一百二十二段 · 构建 5 本地签名构建，未部署）：rust-rewrite/2026-12 @ 121d189（含第 119–121 段三项修复）release 签名产物；按用户指示等次日通知再部署/真机复核
+
+- 2026-12-23 22:13 用户当窗授权：允许构建并静默部署构建 5 + 只读验证；同时授权控制口 gas 真机测试（Unit B：CH4→N2→CH4 恢复）与控制口 set/zero 真机测试（当前 full_scale=0 配置下仅验证拒绝/WARN 路径，不写实际设定值）。用户补充：已下班、机器已关闭，等明天通知时再继续 alicat 连接/验证。
+- 本轮只在本机执行 `rust/packaging/build-release.ps1 -Profile release`（源码 HEAD 121d189，CARGO_NET_OFFLINE=true）：rc=0，耗时 857.6 s。产物留在 gitignored `rust/dist`：
+  - app exe 40,084,416 B sha256 b807a2dc96dc9b03c8446ee39ec6daf88de423643041201bf8292778417f0ca6，Valid（CN=Alicat Lab…，FileVersion 0.4.0，mtime 2026-12-23 22:34:26）；
+  - uninstaller 31,649,216 B sha256 acce1ed3f079fb70ae4b906d08b1a64d74e4332693b4dc39b7eca934a5b0e601，Valid；
+  - setup.exe 32,053,696 B sha256 e71370497dfb8642bced7ea7a6d1f64b41b554e5331e09c39eadfac90cee27a6，Valid；
+  - payload.zip 37,174,775 B sha256 701258d719fc402c903e223a73c8cf3ee03815e4c5e1fa379cca9b0314ccbf88。
+  - 三个 exe 本次签名 Valid 但 timestamps=none（离线未取时间戳）。
+- 未部署 ustc-mw（仍应为构建 4 0930e976c87b0863 / config f1787d3a535c30d5）；未做 SSH 登录、桌面操作、仪表连接或任何写操作（22:14 单次 ping/TCP22 探测有应答，但按用户「机器已关闭、等明天通知」的指示未据此登录或操作）。
+- 次日待办（详见 docs/rust-verify/real-acceptance/ustc-mw-20261223/REPORT.md §12）：核对在线/桌面 → scp + sha256 → setup --silent --scope machine 升级 → 验证 exe sha/Valid/config → 账本拒绝路径验证（临时账本 → tare_device scan_b 被 600 s 守卫拒绝，不发帧、不写 EEPROM → 删临时账本）→ 授权下控制口 gas（scan_b CH4→N2→CH4 观察日志/toast/卡片与回读、记录 config 变化）→ 控制口 set/zero 仅拒绝/WARN 路径（正数 set 被 above limit 0 拒；zero 端口接受但手动门槛 WARN 满量程未确认，不写设备）→ 收尾清理与记录。
+- 局限/风险：构建 5 尚未经任何真机/真桌面运行验证（仅离线 362 passed 测试与签名构建）；离线签名无可信时间戳；控制口 gas 真机会写 EEPROM 两次且 save_config 可能改变 config.json 哈希（须先备份并核对语义）；账本验证必须只测拒绝分支，避免任何真实 tare。
+
