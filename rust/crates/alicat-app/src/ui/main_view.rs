@@ -945,6 +945,8 @@ pub struct MainView {
     pub gas_menu: Option<GasMenu>,
     /// Device id + gas button rect painted on the last frame (popup anchor / tests).
     pub last_gas_rects: Vec<(String, Rect)>,
+    /// View-toggle button rect painted on the last frame in the device-panel header (tests: enabled/disabled clicks).
+    pub last_grid_rect: Option<Rect>,
     /// Geometry of the gas popup painted on the last frame (tests).
     pub last_gas_menu_rect: Option<Rect>,
     /// Source-column pick mode (main_window._source_pick_device_id): the card whose source_btn is checked,
@@ -1295,7 +1297,7 @@ fn link_config_changed(before: &alicat_core::model::AppConfig, after: &alicat_co
 }
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { startup_connect_at: None, control_zero_at: Vec::new(), diag_tare_job: None, state, exit_confirmed: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { startup_connect_at: None, control_zero_at: Vec::new(), diag_tare_job: None, last_grid_rect: None, state, exit_confirmed: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -5027,7 +5029,12 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // offline_snapshot), exactly like Python's _enabled_devices() cards: they must show as 离线 /
         // 等待数据 and stay filterable before the first connection. (true-desktop finding on ustc-mw,
         // 2026-12-21: a production config with 2 enabled devices showed the "尚未扫描设备" placeholder.)
-        let scanned = !self.state.snapshots.is_empty();
+        // main_window._update_identity_ui 5567: show = bool(self._identity_known or self.connected). Until the wiring
+        // identity is known (or a connection is established) the card board, filter bar and action bar stay hidden and
+        // the dashed placeholder is shown; the view toggle in the header stays visible but disabled. (Rust previously
+        // keyed this on snapshots.is_empty(), which showed the offline cards for an unconfirmed profile — Python shows
+        // the placeholder there; confirmed profiles still list their offline cards before the first connect.)
+        let show_panel = self.state.identity_known || self.state.connected;
         let p = ui.painter_at(rect);
         widgets::rounded(&p, rect, 14, SURFACE, Some(LINE));
         // right_panel layout margins (12,10,12,10) + 1 px border; header row 30 px tall from rect.top()+11
@@ -5043,18 +5050,23 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // #316CF4 (icons.py grid/list glyph), PointingHandCursor, tooltip 切换到列表 / 切换到网格; transparent
         // base, border none, radius 8, :hover background #F2F7FF, :pressed background #EAF1FF.
         let grid_btn = Rect::from_min_size(pos2(rect.right() - 13.0 - 34.0, rect.top() + 11.0), vec2(34.0, 30.0));
+        self.last_grid_rect = Some(grid_btn);
         let grid_resp = ui.interact(grid_btn, ui.id().with("dev_grid"), Sense::click());
-        let ghover = grid_resp.hovered();
-        let gpressed = grid_resp.is_pointer_button_down_on();
+        let ghover = grid_resp.hovered() && show_panel;
+        let gpressed = grid_resp.is_pointer_button_down_on() && show_panel;
         if ghover || gpressed { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         if gpressed { widgets::rounded(&p, grid_btn, 8, Color32::from_rgb(0xEA, 0xF1, 0xFF), None); }
         else if ghover { widgets::rounded(&p, grid_btn, 8, Color32::from_rgb(0xF2, 0xF7, 0xFF), None); }
         widgets::icon(&p, Rect::from_center_size(grid_btn.center(), vec2(17.0, 17.0)), if grid { Icon::List } else { Icon::Grid }, ACCENT, 1.6);
         let grid_resp = grid_resp.on_hover_text(if grid { "切换到列表" } else { "切换到网格" });
-        if grid_resp.clicked() && !panel_blocked { actions.push(Action::ToggleGrid); }
+        if grid_resp.clicked() && !panel_blocked && show_panel { actions.push(Action::ToggleGrid); }
         widgets::text(&p, pos2(grid_btn.left() - 7.0, cy), Align2::RIGHT_CENTER, &summary, theme::regular(11.0), s_color);
 
-        if !scanned {
+        if !show_panel {
+            // the card board, filter bar and action bar are hidden (not painted): no geometry from earlier frames
+            self.last_filter_fields.clear();
+            self.last_card_rects.clear();
+            self.last_gas_rects.clear();
             let body = Rect::from_min_max(pos2(rect.left() + 16.0, rect.top() + 46.0), pos2(rect.right() - 16.0, rect.bottom() - 10.0));
             dashed_round_rect(&p, body, 10.0, Stroke::new(1.0, Color32::from_rgb(0xCF, 0xD8, 0xE3)));
             widgets::text(&p, body.center(), Align2::CENTER_CENTER, "尚未扫描设备", theme::regular(12.5), MUTED);

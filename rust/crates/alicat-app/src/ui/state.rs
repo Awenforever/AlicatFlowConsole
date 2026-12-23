@@ -407,6 +407,13 @@ pub struct UiState {
     pub cfg: AppConfig,
     pub config_label: String,
     pub demo: bool,
+    /// main_window._identity_known (653, 3374, 3892–3894, 4177): whether the wiring identity is known. The device
+    /// panel shows the card board / filter bar / action bar — and the view toggle is enabled — only while
+    /// `identity_known || connected` (_update_identity_ui: `show = bool(self._identity_known or self.connected)`);
+    /// otherwise the dashed "尚未扫描设备" placeholder is shown. Starts as `cfg.ui_scan_confirmed or demo`; a
+    /// successful connect (real or demo) or an applied scan sets it true; leaving demo recomputes
+    /// `cfg.ui_scan_confirmed and cfg.devices`.
+    pub identity_known: bool,
     pub read_only: bool,
     pub engine: Option<EngineHandle>,
     pub stats: Option<ExperimentStats>,
@@ -564,6 +571,7 @@ fn column_index(letter: &str) -> usize {
 
 impl UiState {
     pub fn new(cfg: AppConfig, config_label: String, demo: bool, read_only: bool) -> Self {
+        let identity_known = cfg.ui_scan_confirmed || demo; // main_window.__init__ 653
         let snapshots = cfg.devices.iter().filter(|d| d.enabled).map(offline_snapshot).collect();
         let view_mode = if cfg.ui_view_mode == "grid" { ViewMode::Grid } else { ViewMode::List };
         Self {
@@ -578,7 +586,7 @@ impl UiState {
             log_recent: std::collections::HashMap::new(),
             log_clock: None,
             stats: None,
-            cfg, config_label, demo, read_only, engine: None,
+            cfg, config_label, demo, read_only, identity_known, engine: None,
             pending_logs: Arc::new(Mutex::new(Vec::new())),
             raw_queue: Arc::new(Mutex::new(Vec::new())),
             snapshots, connected: false, connect_message: String::new(), connect_failed: false, connect_attempts: 0, next_connect_retry: None, connection_log_sig: None,
@@ -651,6 +659,10 @@ impl UiState {
         // self._persist_config()` — so the next launch auto-connects (R142 startup_connect_wanted). Python
         // debounces the write 250 ms (CONFIG_WRITE_DELAY_MS); Rust saves synchronously like its other config writes.
         // A failed save is a WARN and leaves the flag set in memory for this session.
+        if result.connected {
+            // main_window.on_connected 3374: if result.connected: self._identity_known = True (before the persist)
+            self.identity_known = true;
+        }
         if result.connected && !self.demo && !self.cfg.ui_scan_confirmed {
             self.cfg.ui_scan_confirmed = true;
             if let Err(e) = alicat_core::config::save_config(&self.cfg, self.config_path_override.as_deref()) {
@@ -720,6 +732,8 @@ impl UiState {
         if self.demo {
             if self.connected { self.disconnect(); }
             self.demo = false;
+            // main_window 3892–3894 (leaving demo): _identity_known = bool(cfg.ui_scan_confirmed and cfg.devices)
+            self.identity_known = self.cfg.ui_scan_confirmed && !self.cfg.devices.is_empty();
             self.push_log("INFO", "已退出演示模式：演示设备与连接已清理。".into());
         } else {
             // Demo and read-only are opposite promises (Python set_demo_mode: "Turning demo on
@@ -1719,6 +1733,8 @@ impl UiState {
             alicat_core::config::save_config(&new_cfg, self.config_path_override.as_deref()).map_err(|e| format!("保存配置失败：{e}"))?;
             self.cfg = new_cfg;
         }
+        // main_window._apply_discovered_devices 4177: self._identity_known = True (also in demo)
+        self.identity_known = true;
         self.push_log("INFO", format!("扫描选中 {} 台设备；正在建立连接。", selected));
         if self.connected && before == after {
             self.push_log("INFO", "设备与端口均未变化，保持现有连接不重连。".into());

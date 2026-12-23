@@ -1822,17 +1822,152 @@ fn load_workbook_updates_cfg_excel_path_like_python_and_clears_the_diagnostics_h
 
 #[test]
 fn snapshot_main_disconnected_shows_configured_devices() {
-    // true-desktop finding (ustc-mw, 2026-12-21): a real (non-demo) launch with a config whose enabled
-    // devices exist but are not connected yet showed the "尚未扫描设备" placeholder, while Python
-    // lists the configured cards as 离线 / 等待数据 with the filter row and "未连接" summary.
-    let cfg = demo_config();
+    // Python main_window._update_identity_ui (5564–5577; offscreen probe 2026-12-24): show = _identity_known or connected,
+    // and _identity_known starts as (cfg.ui_scan_confirmed or demo) (653).
+    // (a) An unconfirmed real profile (config.example.json: ui_scan_confirmed=false) that is not connected has
+    //     _identity_known=False → card_scroll / filter_bar / action_bar hidden, the dashed "尚未扫描设备" placeholder is
+    //     shown and view_btn is disabled. Rust previously keyed the placeholder on snapshots.is_empty() and wrongly
+    //     listed the offline cards here; the true-desktop ustc-mw finding was a confirmed profile.
+    let mut cfg = demo_config();
+    assert!(!cfg.ui_scan_confirmed);
+    let state = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    assert!(!state.connected && !state.identity_known, "unconfirmed profile starts with the identity unknown");
+    assert_eq!(state.snapshots.len(), 4, "configured devices exist as offline snapshots before connecting");
+    let path = render(MainView::new(state), "ui_main_unconfirmed_placeholder.png");
+    assert!(std::fs::metadata(&path).unwrap().len() > 12_000);
+    // (b) A confirmed profile (ui_scan_confirmed=true — written on the first successful connect / applied scan) has
+    //     the identity known before connecting: the configured cards are listed as 离线 / 等待数据 with the filter row
+    //     and the "未连接" summary.
+    cfg.ui_scan_confirmed = true;
     let state = UiState::new(cfg, "config.example.json".into(), false, false);
+    assert!(state.identity_known);
     assert!(!state.connected);
     assert_eq!(state.snapshots.len(), 4, "configured devices exist as offline snapshots before connecting");
     assert_eq!(state.online_count(), 0);
     assert_eq!(state.device_summary_label(), "未连接", "Python shows 未连接 until connected");
     let path = render(MainView::new(state), "ui_main_disconnected.png");
     assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
+}
+
+#[test]
+fn identity_known_gates_device_panel_and_view_toggle_like_python() {
+    // main_window._identity_known (653, 3374, 3892–3894, 4177) and _update_identity_ui (5564–5577), probed offscreen against
+    // the Python reference: init = cfg.ui_scan_confirmed or demo; a successful (real or demo) connect sets it True; applying
+    // scan results sets it True; leaving demo recomputes bool(cfg.ui_scan_confirmed and cfg.devices). The device panel shows
+    // the card board / filter bar / action bar — and the view toggle is enabled — only while identity_known or connected;
+    // otherwise the dashed placeholder is shown and the header toggle ignores clicks.
+    use crate::ui::state::ViewMode;
+    use alicat_core::discovery::DiscoveredDevice;
+    use egui_kittest::Harness;
+    let dir = std::env::temp_dir().join(format!("alicat-identity-known-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // ---- state transitions
+    let cfg = demo_config();
+    assert!(!cfg.ui_scan_confirmed);
+    let mut st = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    assert!(!st.identity_known, "unconfirmed real profile starts with unknown identity");
+    assert_eq!(st.snapshots.len(), 4, "offline snapshots exist but the panel stays hidden");
+    assert!(UiState::new(cfg.clone(), "config.example.json".into(), true, false).identity_known, "demo=True → identity known from init");
+    let mut cfg_ok = cfg.clone();
+    cfg_ok.ui_scan_confirmed = true;
+    assert!(UiState::new(cfg_ok.clone(), "config.example.json".into(), false, false).identity_known, "ui_scan_confirmed=true → identity known from init");
+    // a successful real connect sets identity_known (a simulator bus stands in for the transport; temp config override so
+    // the ui_scan_confirmed persist never touches the real profile)
+    st.config_path_override = Some(dir.join("config.json"));
+    let bus = alicat_core::simulator::SimulatorBus::new(&cfg.devices, 0.0, false, 0.0).expect("sim bus");
+    st.engine = Some(crate::ui::state::EngineHandle::direct(alicat_core::engine::Engine::new(cfg.clone(), Box::new(bus))));
+    st.connect();
+    assert!(st.connected, "simulated transport connects: {}", st.connect_message);
+    assert!(st.identity_known, "on_connected: a successful connect marks the identity known");
+    assert!(st.cfg.ui_scan_confirmed, "…and persists ui_scan_confirmed for a real profile (R143)");
+    // a connect that never succeeds leaves both flags unknown
+    let mut st_fail = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    st_fail.config_path_override = Some(dir.join("config2.json"));
+    st_fail.connect();
+    assert!(!st_fail.connected && !st_fail.identity_known && !st_fail.cfg.ui_scan_confirmed, "failed/absent connect leaves the identity unknown");
+    // applying scan results sets identity_known (main_window._apply_discovered_devices 4177), also before any reconnect
+    let found = alicat_core::discovery::DiscoveredDevice { port: "COM42".into(), unit_id: "G".into(), gas: "He".into(), unit: "SLPM".into(), decimals: 2, selected: true, ..DiscoveredDevice::default() };
+    let (out, _) = st_fail.apply_scan_config(&[found]).expect("scan applied");
+    assert_eq!(out.selected, 1);
+    assert!(st_fail.identity_known, "applying scan results marks the identity known");
+    // demo round trip: entering demo connects the simulator (on_connected → True); leaving recomputes
+    // bool(cfg.ui_scan_confirmed and cfg.devices) — false for an unconfirmed profile, true for a confirmed one
+    let mut st_trip = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    st_trip.config_path_override = Some(dir.join("config3.json"));
+    assert!(!st_trip.identity_known);
+    st_trip.toggle_demo();
+    assert!(st_trip.demo && st_trip.connected);
+    assert!(st_trip.identity_known, "entering demo connects the simulator → on_connected sets identity_known");
+    st_trip.toggle_demo();
+    assert!(!st_trip.demo && !st_trip.connected);
+    assert!(!st_trip.identity_known, "leaving demo recomputes bool(cfg.ui_scan_confirmed and cfg.devices) → false for an unconfirmed profile");
+    let mut st_trip2 = UiState::new(cfg_ok.clone(), "config.example.json".into(), false, false);
+    st_trip2.config_path_override = Some(dir.join("config4.json"));
+    st_trip2.toggle_demo();
+    assert!(st_trip2.demo && st_trip2.identity_known);
+    st_trip2.toggle_demo();
+    assert!(!st_trip2.demo);
+    assert!(st_trip2.identity_known, "leaving demo keeps a confirmed profile's identity known");
+    // ---- UI gating: unconfirmed + disconnected → placeholder, disabled view toggle
+    let mut st_ui = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    st_ui.freeze_poll = true;
+    let view = MainView::new(st_ui);
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1400.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    let click = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step();
+    assert_eq!(harn.state().state.view_mode, ViewMode::List);
+    assert!(!harn.state().state.identity_known && !harn.state().state.connected);
+    assert!(harn.state().last_card_rects.is_empty(), "unknown identity + disconnected: no device cards are painted (placeholder)");
+    assert!(harn.state().last_gas_rects.is_empty());
+    assert!(harn.state().last_filter_fields.is_empty(), "no filter bar in the placeholder state");
+    let g = harn.state().last_grid_rect.expect("the view toggle is still painted in the panel header");
+    click(&mut harn, g.center());
+    assert_eq!(harn.state().state.view_mode, ViewMode::List, "the view toggle is disabled while the identity is unknown and disconnected");
+    // identity becomes known (e.g. a scan was applied): cards + filter row appear and the toggle works
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step();
+    harn.state_mut().state.identity_known = true;
+    harn.step(); harn.step();
+    assert_eq!(harn.state().last_card_rects.len(), 4, "known identity: the four configured devices are listed offline");
+    assert_eq!(harn.state().last_gas_rects.len(), 4, "the cards are painted with their gas buttons");
+    assert!(!harn.state().last_filter_fields.is_empty(), "the filter bar is painted once the identity is known");
+    let g2 = harn.state().last_grid_rect.unwrap();
+    click(&mut harn, g2.center());
+    assert_eq!(harn.state().state.view_mode, ViewMode::Grid, "the view toggle works once the identity is known");
+    click(&mut harn, g2.center());
+    assert_eq!(harn.state().state.view_mode, ViewMode::List, "…and toggles back");
+    // back to unknown + disconnected: placeholder again, observations cleared, toggle ignores clicks
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step();
+    harn.state_mut().state.identity_known = false;
+    harn.step(); harn.step();
+    assert!(harn.state().last_card_rects.is_empty() && harn.state().last_gas_rects.is_empty() && harn.state().last_filter_fields.is_empty(), "hidden panel: no stale card/filter observations");
+    let g3 = harn.state().last_grid_rect.unwrap();
+    click(&mut harn, g3.center());
+    assert_eq!(harn.state().state.view_mode, ViewMode::List, "the toggle is disabled again when the identity becomes unknown and disconnected");
+    drop(harn);
+    // ---- connected overrides an unknown identity: show = identity_known or connected
+    let mut st2 = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    st2.freeze_poll = true;
+    let mut view2 = MainView::new(st2);
+    view2.state.freeze_poll = true;
+    view2.state.connected = true; // identity_known stays false
+    assert!(!view2.state.identity_known);
+    let mut h2: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1400.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view2);
+    h2.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h2.step(); h2.step();
+    assert!(h2.state().state.connected && !h2.state().state.identity_known);
+    assert_eq!(h2.state().last_card_rects.len(), 4, "connected → the panel shows even if the identity flag is not yet known");
+    assert!(!h2.state().last_filter_fields.is_empty());
+    let g4 = h2.state().last_grid_rect.unwrap();
+    click(&mut h2, g4.center());
+    assert_eq!(h2.state().state.view_mode, ViewMode::Grid, "connected → the view toggle is enabled");
+    drop(h2);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 
@@ -5276,7 +5411,9 @@ fn card_drag_grip_reorders_and_persists_ui_card_order_like_python() {
 
     // (7) outside demo mode a changed order is persisted to the config file (_persist_config → save_config)
     let cfg_path = dir.join("persist.json");
-    let mut st2 = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    let mut cfg2 = demo_config();
+    cfg2.ui_scan_confirmed = true; // confirmed profile: the offline configured devices are listed (Python _identity_known)
+    let mut st2 = UiState::new(cfg2, "config.example.json".into(), false, false);
     st2.config_path_override = Some(cfg_path.clone());
     assert!(st2.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
     st2.view_mode = ViewMode::List;
@@ -5365,6 +5502,7 @@ fn card_drag_autoscrolls_near_viewport_edges_like_python() {
         }
     }
     cfg.ui_card_order.clear();
+    cfg.ui_scan_confirmed = true; // confirmed profile: the offline configured devices are listed (Python _identity_known)
     let mut st = UiState::new(cfg, "config.example.json".into(), false, false);
     st.config_path_override = Some(dir.join("config.json"));
     st.view_mode = ViewMode::List;
@@ -6564,6 +6702,8 @@ fn device_filter_popup_scrolls_long_lists_and_device_search_clears_like_python()
     cfg.ui_card_order.clear();
     let ids: Vec<String> = cfg.devices.iter().map(|d| d.id.clone()).collect();
     assert_eq!(ids.len(), 10);
+    let mut cfg = cfg.clone();
+    cfg.ui_scan_confirmed = true; // confirmed profile: the ten offline configured devices are listed (Python _identity_known)
     let mut st = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
     st.config_path_override = Some(dir.join("config.json"));
     st.view_mode = ViewMode::List;
@@ -6744,7 +6884,9 @@ fn device_filter_popup_scrolls_long_lists_and_device_search_clears_like_python()
     assert_eq!(h1.state().filter_open, None);
     assert_eq!(visible_ids(h1.state()).len(), 10, "all ten cards are back");
     // (6) a short list (5 items ≤ 8) has no scrollbar, full-width rows and ignores the wheel
-    let mut st2 = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    let mut cfg2 = demo_config();
+    cfg2.ui_scan_confirmed = true; // confirmed profile: the offline configured devices are listed (Python _identity_known)
+    let mut st2 = UiState::new(cfg2, "config.example.json".into(), false, false);
     st2.config_path_override = Some(dir.join("config2.json"));
     st2.view_mode = ViewMode::List;
     let mut v2 = MainView::new(st2);
@@ -6832,6 +6974,7 @@ fn device_filter_popup_scrollbar_drag_and_track_click_like_python() {
         cfg.devices.push(e);
     }
     cfg.ui_card_order.clear();
+    cfg.ui_scan_confirmed = true; // confirmed profile: the offline configured devices are listed (Python _identity_known)
     let mut st = UiState::new(cfg, "config.example.json".into(), false, false);
     st.config_path_override = Some(dir.join("config.json"));
     st.view_mode = ViewMode::List;
@@ -6942,7 +7085,9 @@ fn device_filter_popup_scrollbar_drag_and_track_click_like_python() {
     while h1.state().filter_scroll <= 0.0 && guard < 30 { wheel(&mut h1, -6.0); guard += 1; }
     assert!(h1.state().filter_scroll > 0.0, "wheel down still scrolls the list after dragging the thumb");
     // (8) short list (no scrollbar): pressing the right strip of the popup area is inert
-    let mut st2 = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    let mut cfg2 = demo_config();
+    cfg2.ui_scan_confirmed = true; // confirmed profile: the offline configured devices are listed (Python _identity_known)
+    let mut st2 = UiState::new(cfg2, "config.example.json".into(), false, false);
     st2.config_path_override = Some(dir.join("config2.json"));
     st2.view_mode = ViewMode::List;
     let mut v2 = MainView::new(st2);
@@ -8054,6 +8199,7 @@ fn device_search_context_menu_edits_filter_text_like_python_lineedit() {
         cfg.devices.push(e);
     }
     cfg.ui_card_order.clear();
+    cfg.ui_scan_confirmed = true; // confirmed profile: the offline configured devices are listed (Python _identity_known)
     let mut st = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
     st.config_path_override = Some(dir.join("config.json"));
     st.view_mode = ViewMode::List;

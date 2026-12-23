@@ -5056,3 +5056,55 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. 选中的键盘处理在「串口」页激活时生效（与设备页一致，不依赖 egui 焦点系统）；若同一帧同时有 Home/End 等按键与别的弹层（端口候选下拉/确认卡）不会出现在串口页，不构成冲突。
 6. 仅离屏 wgpu/kittest（无真实桌面鼠标/键盘、无仪表）；真桌面点击/键盘导航待构建 6 部署后授权窗口复验。未改其它页/文本窗格/滚动条实现（第 129 段共用 `diag_scrollbar` 未动）；未改 Python 参考（3138d28）。
 
+
+---
+
+## P5c（第一百三十一段 · 真机验收驱动修复 ⑬）：主窗口 `_identity_known` 界面态（设备面板显隐 + 视图切换按钮启用），对齐 Python `main_window._identity_known` / `_update_identity_ui`
+
+> 续第 130 段。R147 仍按用户指示等通知再做 ustc-mw 部署/真机。第 127 段（R143）把「首次真实连接成功 → cfg.ui_scan_confirmed=true 并保存」的持久化语义对齐了 Python，但把 `_identity_known` 界面态列为未移植：Python 的 `show = _identity_known or connected` 决定右侧设备面板显示卡片板/过滤栏/操作栏还是「尚未扫描设备」占位，并决定标题行的列表/网格切换按钮是否可用。Rust 此前用 `!snapshots.is_empty()` 判断占位——对「未确认但配置里有设备」的真实 profile（例如 config.example.json：ui_scan_confirmed=false、4 台设备）会显示离线卡片，而 Python 显示占位。本段先对 Python 参考做离屏探针确认，再移植该状态。
+
+### 基准（Python，3138d28，未改）
+- `alicat_console/ui/main_window.py` 653：`self._identity_known = bool(cfg.ui_scan_confirmed or demo)`（__init__ 构卡片前；555 行调 `_update_identity_ui()`）。
+- 3370–3378 `on_connected`：`if result.connected: self._identity_known = True; if not self.demo and not self.cfg.ui_scan_confirmed: self.cfg.ui_scan_confirmed = True; self._persist_config()`，随后 `_update_identity_ui()`。
+- 3892–3909（退出演示、恢复真实配置后）：`self._identity_known = bool(self.cfg.ui_scan_confirmed and self.cfg.devices)`、`_update_identity_ui()`。
+- 4177–4180（`_apply_discovered_devices`，应用扫描结果）：`self._identity_known = True; if not self.demo: self.cfg.ui_scan_confirmed = True; self._update_identity_ui()`。
+- 5564–5577 `_update_identity_ui`：`show = bool(self._identity_known or self.connected)`；`card_scroll.setVisible(show)`；`device_placeholder.setVisible(not show)`；`filter_bar.setVisible(show)`；`view_btn.setEnabled(show and self.state not in ("connecting","applying","shutting","scanning"))`；`action_bar.setVisible(show)`（action_bar 在 right_panel 内，是 上一工况/下一工况/应用/自动步进/全部归零 那一行，1083–1098；view_btn 在 MFC 设备监控 标题行，1025–1027，标题行本身始终可见）。
+- 6116 / 6128–6130 `_update_actions`：`action_settings.setEnabled(not busy and (connected or self._identity_known))`；`view_btn.setEnabled(not busy and (self._identity_known or self.connected))`。
+- **离屏探针**（PySide6 `QT_QPA_PLATFORM=offscreen`，load_config(config.example.json) → MainWindow(cfg, demo=False)，processEvents 后读 isHidden/isEnabled）：ui_scan_confirmed=false、4 devices：
+  - initial：identity_known=False connected=False state=disconnected → card_scroll_hidden=True placeholder_hidden=False filter_bar_hidden=True action_bar_hidden=True view_btn_enabled=False；
+  - 置 identity_known=True + _update_identity_ui：card_scroll_hidden=False placeholder_hidden=True filter_bar_hidden=False action_bar_hidden=False view_btn_enabled=True；
+  - 再置 False：回到初始隐藏/禁用；
+  - connected=True 而 identity_known=False：card_scroll_hidden=False placeholder_hidden=True filter_bar_hidden=False action_bar_hidden=False view_btn_enabled=True。
+  （探针脚本只写在工作区 scratch，未改 Python 仓库。）
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/state.rs`：
+  - `UiState` 新字段 `pub identity_known: bool`（doc 注释列明 Python 行号与 `show = identity_known || connected` 规则）。
+  - `UiState::new`：开头 `let identity_known = cfg.ui_scan_confirmed || demo;`，结构体初始化填入 `identity_known`（构造 0 依赖）。
+  - `connect_attempt`：在 `result.connected` 分支、既有 R143 持久化之前加 `if result.connected { self.identity_known = true; }`（对齐 on_connected 3374；演示连接成功同样置真；失败不置）。
+  - `apply_scan_config`：cfg 更新与保存成功后、`扫描选中 …` 日志之前写 `self.identity_known = true;`（对齐 4177；demo 亦置）。
+  - `toggle_demo`：退出分支 `self.demo = false;` 之后加 `self.identity_known = self.cfg.ui_scan_confirmed && !self.cfg.devices.is_empty();`（对齐 3892–3894）。进入演示不直接置位——保持 Python 行为：随后演示连接成功由 on_connected 置真（若连接失败则保持原值）。
+- `rust/crates/alicat-app/src/ui/main_view.rs`：
+  - `paint_devices` 开头用 `let show_panel = self.state.identity_known || self.state.connected;` 取代 `let scanned = !self.state.snapshots.is_empty();`（注释记录 Python `_update_identity_ui` 5567 与旧行为差异）；占位分支 `if !scanned {` 改为 `if !show_panel {`：未知且未连接时仍是虚线圆角框 +「尚未扫描设备」并提前 return（因此卡片板、过滤栏、底部操作栏这一帧都不绘制，对齐 card_scroll/filter_bar/action_bar hidden）；另在该分支清空 `last_filter_fields/last_card_rects/last_gas_rects`（测试观测不残留旧帧几何）。`show_panel` 为真时即使 snapshots 为空也进入正常面板布局（空板 + 过滤栏 + 操作栏；Python 同：connected 或 identity_known 而无设备时也是 show）。
+  - 标题行视图切换按钮（34×30 `grid_btn`）：`ghover/gpressed` 均加 `&& show_panel`（禁用时无悬停/按下底、无 PointingHand），点击 `if grid_resp.clicked() && !panel_blocked && show_panel`（对齐 view_btn.setEnabled）。按钮本身仍绘制；`on_hover_text` 保留。新增测试观测字段 `pub last_grid_rect: Option<Rect>`（每帧记录 grid_btn；MainView::new 初始 None）。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：
+  - 更新 `snapshot_main_disconnected_shows_configured_devices`：Python 探针确认后拆成 (a) 未确认真实 profile（demo_config：ui_scan_confirmed=false）未连接 → identity_known=false → 占位（渲染 `ui_main_unconfirmed_placeholder.png`，92,076 B）；(b) 确认 profile（cfg.ui_scan_confirmed=true）未连接 → identity_known=true → 4 台离线卡片照常显示（渲染 `ui_main_disconnected.png`，156,904 B）并断言「未连接」摘要。
+  - 新增 `identity_known_gates_device_panel_and_view_toggle_like_python`（见验证）。
+  - 为保持 5 个既有设备面板测试的语义（它们用非 demo、未连接但期望看到离线卡片/过滤栏来测拖拽、滚动、搜索菜单），把它们的夹具改为「已确认 profile」：`cfg.ui_scan_confirmed = true`（测试名与断言不变；`card_drag_grip_reorders…`、`card_drag_autoscrolls…`、`device_filter_popup_scrolls_long_lists…`、`device_filter_popup_scrollbar_drag…`、`device_search_context_menu_edits…`；后两者各有第二个短列表视图 `cfg2` 也设为已确认）。
+
+### 验证
+- 新测 `identity_known_gates_device_panel_and_view_toggle_like_python`（wgpu Harness 1400×860；temp 配置覆盖，不触碰真实 profile）：
+  - 状态迁移：未确认真实 `UiState::new(demo_config(), …, false, false)` → `identity_known=false`（仍 4 个离线快照）；`demo=true` → true；`ui_scan_confirmed=true` → true；用 `SimulatorBus` 作为传输替身、temp `config_path_override` 连接成功 → `connected=true`、`identity_known=true`、`ui_scan_confirmed=true`；无引擎 `connect()`（不成功）→ `connected=false, identity_known=false, ui_scan_confirmed=false`；`apply_scan_config(&[DiscoveredDevice{COM42, G, He, SLPM, decimals 2, selected}])` → selected 1 且 `identity_known=true`；未确认时 `toggle_demo()` → demo 连接成功 → true，再 `toggle_demo()` 退出 → `identity_known=false`（false && 4 devices）；已确认 profile 进出 demo → 退出后 `identity_known=true`。
+  - UI：未确认+未连接 → 指针 (5,5)，`last_card_rects/last_gas_rects/last_filter_fields` 全空（占位），`last_grid_rect` 存在；点击切换按钮中心 → `view_mode` 仍 List（禁用）；置 `identity_known=true` 重绘 → 4 张卡片、4 个气体按钮、过滤字段非空；点击切换 → Grid；再点击 → List；置回 false → 观测清空、点击无效仍 List；另起未确认 `connected=true, identity_known=false`（freeze_poll）→ 4 卡片 + 过滤字段非空，点击切换 → Grid（connected 覆盖未知身份）。
+  - `snapshot_main_disconnected_shows_configured_devices` 通过：未确认占位 PNG 92,076 B、确认离线卡片 PNG 156,904 B。
+- 定向：通过（`identity_known_gates…` 3.69 s；`snapshot_main_disconnected…` 3.78 s）；5 个改为已确认夹具的测试单跑全部通过（`card_drag_grip_reorders` 10.28 s、`card_drag_autoscrolls` 1.69 s、`device_filter_popup_scrolls_long` 8.03 s、`device_filter_popup_scrollbar_drag` 3.32 s、`device_search_context_menu_edits` 5.25 s）。
+- 全量：第一次全量 rc=101 → **160 passed，5 failed**（正是上述 5 个用未确认 profile 夹具却期望离线卡片的测试：`card_drag_autoscrolls_near_viewport_edges_like_python`、`card_drag_grip_reorders_and_persists_ui_card_order_like_python`、`device_filter_popup_scrollbar_drag_and_track_click_like_python`、`device_filter_popup_scrolls_long_lists_and_device_search_clears_like_python`、`device_search_context_menu_edits_filter_text_like_python_lineedit`；逐个确认失败点后把夹具改为已确认 profile，未改产品代码去迁就测试）；修复夹具后全量重跑 → **rc=0，370 passed，0 failed，BAD=0**（app bin 165 = 164+1，486.19 s；core lib 103，3.85 s；daemon_tests 14，12.21 s；config 9，0.20 s；其余同前；整个 cargo 命令 530.2 s；无 d3d10warp.dll 崩溃）。
+
+### 已知差异与局限（P5c 第一百三十一段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–131 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. **次日在 ustc-mw 首启构建 6 时注意**：若其 `config.json` 的 `ui_scan_confirmed` 为 false，构建 6 GUI 启动后会显示「尚未扫描设备」占位（与 Python 一致），且不满足 R142 的 250 ms 自动连接条件；此时点工具栏「连接」（或扫描并应用）成功一次即把 `ui_scan_confirmed=true` 写入 config（R143，先备份核对哈希），之后列表/过滤栏/操作栏出现、下次启动自动连接。若其值本来就是 true，则与之前一样直接列出 2 台离线卡片并约 250 ms 后自动连接。必须先从 config 读取现值，不臆测。
+3. Python 的 `view_btn.setEnabled(not busy and (identity_known or connected))` 中 busy（connecting/applying/shutting/scanning）状态在 Rust 为同步调用、没有常驻异步忙态，故 Rust 只实现 show 这一半门控；`action_settings.setEnabled(not busy and (connected or _identity_known))` 的同类门控也未移植（Rust 工具栏设置按钮无此禁用态，既有差异）。
+4. Python `set_demo_mode(False)` 会从 `_pre_demo_cfg` 备份恢复整个 cfg（名称/标签/设备等）再按恢复后的 cfg 重算 `_identity_known`；Rust `toggle_demo(false)` 历来只有清 demo 标志/断开/日志（`start_simulator` 对 cfg 的 demo 标签是内存修改且不还原），本段只在其后按当前 cfg 重算 `identity_known`（本轮未改 demo 配置还原这一既有差异）。
+5. 未做真实桌面渲染的像素对拍（仅离屏 wgpu 渲染两张 PNG + 状态/交互断言 + Python 离屏探针）；占位图上「尚未扫描设备」的既有视觉未改（虚线圆角框、12.5 px 灰字）。未改工具栏（顶部）其它按钮、未改设备面板既有交互逻辑与布局几何（show_panel 为真时与之前完全一致）。
+6. 旧 `snapshot_main_disconnected_shows_configured_devices` 的注释曾称 Python 在未确认未连接时列出离线卡片——经离屏探针证实不准确，已改写；之前「2026-12-21 ustc-mw 离线卡片」真桌面发现对应的是已确认 profile。
+
