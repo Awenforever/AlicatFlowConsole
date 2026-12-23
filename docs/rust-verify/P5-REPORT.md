@@ -5102,7 +5102,7 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 
 ### 已知差异与局限（P5c 第一百三十一段）
 1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–131 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
-2. **次日在 ustc-mw 首启构建 6 时注意**：若其 `config.json` 的 `ui_scan_confirmed` 为 false，构建 6 GUI 启动后会显示「尚未扫描设备」占位（与 Python 一致），且不满足 R142 的 250 ms 自动连接条件；此时点工具栏「连接」（或扫描并应用）成功一次即把 `ui_scan_confirmed=true` 写入 config（R143，先备份核对哈希），之后列表/过滤栏/操作栏出现、下次启动自动连接。若其值本来就是 true，则与之前一样直接列出 2 台离线卡片并约 250 ms 后自动连接。必须先从 config 读取现值，不臆测。
+2. **次日在 ustc-mw 首启构建 6 时注意**：若其 `config.json` 的 `ui_scan_confirmed` 为 false，构建 6 GUI 启动后会显示「尚未扫描设备」占位（与 Python 一致），且不满足 R142 的 250 ms 自动连接条件；Python 与 Rust 都没有单独的「连接」工具栏按钮（connect_clicked 只由启动定时器、扫描应用、保存设置后的重连、诊断重连调用；工具条 9 项里也没有「连接」）；未确认 profile 的真实入口是工具栏「扫描设备」→ 勾选设备 → 应用（应用扫描结果会置 identity_known 与 `ui_scan_confirmed=true` 并重连，R143），或诊断页「一键修复」的 restart/reconnect；成功连接一次即把 `ui_scan_confirmed=true` 写入 config（R143，先备份核对哈希），之后列表/过滤栏/操作栏出现、下次启动自动连接。若其值本来就是 true，则与之前一样直接列出 2 台离线卡片并约 250 ms 后自动连接。必须先从 config 读取现值，不臆测。
 3. Python 的 `view_btn.setEnabled(not busy and (identity_known or connected))` 中 busy（connecting/applying/shutting/scanning）状态在 Rust 为同步调用、没有常驻异步忙态，故 Rust 只实现 show 这一半门控；`action_settings.setEnabled(not busy and (connected or _identity_known))` 的同类门控也未移植（Rust 工具栏设置按钮无此禁用态，既有差异）。
 4. Python `set_demo_mode(False)` 会从 `_pre_demo_cfg` 备份恢复整个 cfg（名称/标签/设备等）再按恢复后的 cfg 重算 `_identity_known`；Rust `toggle_demo(false)` 历来只有清 demo 标志/断开/日志（`start_simulator` 对 cfg 的 demo 标签是内存修改且不还原），本段只在其后按当前 cfg 重算 `identity_known`（本轮未改 demo 配置还原这一既有差异）。
 5. 未做真实桌面渲染的像素对拍（仅离屏 wgpu 渲染两张 PNG + 状态/交互断言 + Python 离屏探针）；占位图上「尚未扫描设备」的既有视觉未改（虚线圆角框、12.5 px 灰字）。未改工具栏（顶部）其它按钮、未改设备面板既有交互逻辑与布局几何（show_panel 为真时与之前完全一致）。
