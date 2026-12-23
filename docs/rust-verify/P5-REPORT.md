@@ -4803,3 +4803,34 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. 仅状态级测试（handle_request + ControlBridge，无 wgpu、无真实桌面/仪表）；构建 6 部署后真机 `state` 回复（scan_a/scan_b 的 unit_text="SLPM"/"SCCM"、enabled、status 等）待实测。
 6. 未改 Python 参考（3138d28）；未改构建 5 产物。
 
+
+---
+
+## P5c（第一百二十四段 · 真机验收驱动修复 ⑥）：控制口所见的设备配置随 UI 同步（对齐 Python ControlServer 每请求读 live `window.cfg.devices`；Rust `ControlBridge.cfg_devices` 在 `sync_bridge` 中镜像 `state.cfg.devices`）
+
+> 续第 119–123 段。R140 仍按用户指示等通知再做 ustc-mw 部署/真机；离线继续核对 Python `control_port.py` 的输入来源时发现：Python 的 `ControlServer` 每次请求直接读 `window.cfg.devices`（实时），而 Rust `ControlBridge` 的结构体字段 `cfg_devices` 只在 `attach_bridge`（`ControlBridge::new(cfg.devices.clone(), read_only)`，`main.rs` run_gui）时取一份拷贝，之后 `sync_bridge` 只同步 `connected / read_only / snapshots`——设置对话框改单位/满量程/启用、控制口 gas 成功后的 `save_config`（更新 `cfg.devices[].gas`）、扫描新增设备等都不会反映到控制口，直到重启 GUI。
+
+### 基准（Python）
+- `alicat_console/control_port.py`：`_state()`（75–81）遍历 `self.window.cfg.devices`；`_write()`（172–186）`next((d for d in window.cfg.devices if d.id == device_id), None)` 取 limit=min(full_scale,max_setpoint)；`gas`（155–164）不查设备（见第 123 段的既有更严格差异）。`serve_connection` 对应 Rust `handle_request(&mut *h, &devices, &line)`，其中 `devices = h.devices()`（`alicat-core/src/control_port.rs` 236–237）。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/state.rs` `UiState::sync_bridge`：在已有 `g.connected = self.connected; g.read_only = self.read_only; g.snapshots = self.snapshots.clone();` 之后加 `g.cfg_devices = self.cfg.devices.clone();`（附注释说明 Python 每请求读 live cfg）。`try_lock` 忙时本次跳过、下一 tick 再同步（既有行为）。`attach_bridge` 已调用 `sync_bridge`（初始化即同步）；`tick()`、`poll_now()`、`drain_bridge()`、`set_read_only`、`disconnect()` 等既有调用点都调用 `sync_bridge`，无需其它改动。`ControlBridge` 字段/接口、`control_port.rs`、`main.rs` 均未改。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 `control_port_bridge_sees_config_changes_like_python_window_cfg`。
+
+### 验证
+- 新测 `control_port_bridge_sees_config_changes_like_python_window_cfg`（demo_config + demo UiState(false, false) + freeze_poll + ControlBridge::new + attach_bridge + sync_bridge；ask 闭包每次取 `bridge.lock().unwrap().devices()` 作 `devices` 调 `handle_request`，与 `serve_connection` 相同）：
+  - 基线：`state` devices[0] unit_text="SCCM"、full_scale=500、max_setpoint=500、enabled=true；`set value 30` → ok=true（旧 500 限值下 6% ≤ 10%）；清掉 `control_set_requests`。
+  - 模拟设置对话框修改：devices[0].unit="SLPM"、full_scale=100、max_setpoint=100，devices[1].enabled=false → `sync_bridge()` 后 `state`：devices[0].unit_text="SLPM"、full_scale=100、max_setpoint=100；devices[1].enabled=false。
+  - 限值来自 live 配置：`set value 30` → ok=false 且错误含 "more than 10% of full scale"（新 10% 上限 10，旧为 50）；`set value 200` → ok=false 且错误含 "above limit 100"（旧为 500）；`set value 5` → ok=true（新限值 5%）。
+  - 扫描新增设备：向 cfg.devices push 一个 `id="scan_e"`、label="E · Air"、unit="SLPM"、full_scale=max_setpoint=10 的设备 → `sync_bridge()` 后 `state` devices 数量 = cfg.devices.len()（5），devices[4].id="scan_e"、unit_text="SLPM"；`gas device=scan_e gas=Air` → ok=true（不再被当作 unknown device，第 123 段备注的严格校验依赖 live 设备表）；`state.tick()` 后 `control_gas_requests.last() == Some(("scan_e","Air"))`（drain_bridge 交给视图）。
+- 为配合 `sync_bridge` 现在会镜像 cfg：既有第 123 段测试 `control_port_state_reply_matches_python_state_and_snapshot_contract` 的「禁用设备」段改为同时设 `state.cfg = cfg2.clone()` 并经 `bridge2.lock().unwrap().devices()` 取设备表（原先把旧 cfg2 直接传给 handle_request，会被镜像后的 live 值覆盖）；该测试其余断言不变并通过。第 123 段测试文件顶部增补 `ControlHost` trait 导入（调用 `.devices()` 所需），无行为变化。
+- 定向 `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 --nocapture control_port_` → **6 passed（测试 6.16 s）**：control_port_bridge_executes_small_step_and_auto_zero、control_port_bridge_sees_config_changes_like_python_window_cfg、control_port_bridge_serves_register_tools、control_port_gas_command_takes_the_card_menu_path_like_python、control_port_set_steps_take_the_manual_setpoint_path_like_python、control_port_state_reply_matches_python_state_and_snapshot_contract。
+- 全量 `cargo test --workspace --offline -- --test-threads=1` → **rc=0，364 passed，0 failed，BAD=0**（app bin 159 = 158+1，717.63 s；core lib 103，129.33 s；daemon_tests 14，54.28 s；config 9，73.20 s；其余同前；整个 cargo 命令 2066.5 s——本轮主机负载明显偏高，耗时约为前几轮 2–3 倍，结果无失败；无 d3d10warp.dll 崩溃）。无快照变化。
+
+### 已知差异与局限（P5c 第一百二十四段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123、124 段**；两段将进入构建 6。本轮未重新构建、未部署 ustc-mw（等用户通知后再做 alicat 连接/验证）。
+2. `sync_bridge` 用 `try_lock`：控制口工作线程正持有 bridge 锁等待寄存器回执时本次同步跳过，下一 tick/poll 再镜像（既有设计，避免界面线程阻塞）；对 `state`/`set`/`zero`/`gas` 等非阻塞请求，请求处理前最后一个 tick 的镜像值生效。
+3. 控制口 `gas` 成功写回后由视图线程更新 `state.cfg.devices[].gas` 并 `save_config`；该更新在下一 tick 经 `sync_bridge` 进入 bridge（此前测试覆盖的是 cfg 修改后的可见性，未单独断言 gas 路径后的 bridge 镜像，但同一 `sync_bridge` 机制）。
+4. 既有差异保留：Rust `gas` 对未知设备回 error（Python 回 ok:true 后静默）；Rust 未连接时因预置离线快照仍输出 7 个实时字段（Python 未连接不输出）；Rust 多输出 unit_label/volumetric_flow/error（仅随快照）。
+5. 仅状态级测试（无 wgpu、无真实桌面/仪表）；构建 6 部署后真机 `state`/限值/新增设备路径待实测。未改 Python 参考（3138d28）。
+

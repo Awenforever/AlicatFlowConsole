@@ -1384,6 +1384,11 @@ impl UiState {
             // lock is busy, the next tick mirrors the state instead.
             if let Ok(mut g) = b.try_lock() {
                 g.connected = self.connected; g.read_only = self.read_only; g.snapshots = self.snapshots.clone();
+                // Python's ControlServer reads window.cfg.devices live for every request (state's config
+                // fields, set/zero limits, gas's device existence). Rust's bridge holds a copy taken at
+                // attach time, so mirror the current config on every sync or settings edits / gas saves /
+                // scan-added devices would stay invisible to the control port until a restart.
+                g.cfg_devices = self.cfg.devices.clone();
             }
         }
     }

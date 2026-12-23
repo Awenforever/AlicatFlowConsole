@@ -575,7 +575,7 @@ fn control_port_state_reply_matches_python_state_and_snapshot_contract() {
     // temperature / gas / status (list of status tokens). Rust used to answer with a different shape
     // (unit_label instead of unit_text, no enabled, no status, gas/online always present with config
     // fallbacks), so a driver written against the Python contract hit missing keys.
-    use alicat_core::control_port::handle_request;
+    use alicat_core::control_port::{handle_request, ControlHost};
     use crate::ui::state::ControlBridge;
     use std::sync::{Arc, Mutex};
     let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
@@ -635,12 +635,14 @@ fn control_port_state_reply_matches_python_state_and_snapshot_contract() {
     // a disabled device (never polled, so no snapshot) is still listed, with enabled=false
     let mut cfg2 = cfg.clone();
     cfg2.devices[1].enabled = false;
+    state.cfg = cfg2.clone(); // sync_bridge mirrors state.cfg into the bridge, like a settings edit
     state.snapshots = vec![snap.clone()]; // the enabled first device still has its snapshot
     state.snapshots.retain(|s| s.device_id != cfg2.devices[1].id);
     let bridge2 = Arc::new(Mutex::new(ControlBridge::new(cfg2.devices.clone(), false)));
     state.attach_bridge(bridge2.clone());
     state.sync_bridge();
-    let reply3 = handle_request(&mut *bridge2.lock().unwrap(), &cfg2.devices, br#"{"cmd":"state"}"#);
+    let devices2 = bridge2.lock().unwrap().devices();
+    let reply3 = handle_request(&mut *bridge2.lock().unwrap(), &devices2, br#"{"cmd":"state"}"#);
     assert_eq!(reply3["devices"].as_array().unwrap().len(), cfg2.devices.len(), "disabled devices are listed too");
     let dis = &reply3["devices"][1];
     assert_eq!(dis["id"], cfg2.devices[1].id);
@@ -651,6 +653,72 @@ fn control_port_state_reply_matches_python_state_and_snapshot_contract() {
     assert_eq!(reply3["devices"][0]["online"], true);
     assert_eq!(reply3["devices"][0]["gas"], "N2O");
     assert_eq!(reply3["devices"][0]["status"], serde_json::json!(["HLD", "OVR"]));
+}
+
+#[test]
+fn control_port_bridge_sees_config_changes_like_python_window_cfg() {
+    // Python's ControlServer reads window.cfg.devices on every request (state's config fields, the
+    // set/zero limits and the gas device lookup all come from the live config). Rust's ControlBridge
+    // holds a copy passed to ControlBridge::new at attach time; sync_bridge must refresh it or every
+    // settings edit / gas save / scan-added device stays invisible to the control port until a restart.
+    use alicat_core::control_port::{handle_request, ControlHost};
+    use crate::ui::state::ControlBridge;
+    use std::sync::{Arc, Mutex};
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false);
+    state.freeze_poll = true;
+    let bridge = Arc::new(Mutex::new(ControlBridge::new(state.cfg.devices.clone(), state.read_only)));
+    state.attach_bridge(bridge.clone());
+    state.sync_bridge();
+    let ask = |line: &str| -> serde_json::Value {
+        let devices = bridge.lock().unwrap().devices(); // exactly what serve_connection passes to handle_request
+        handle_request(&mut *bridge.lock().unwrap(), &devices, line.as_bytes())
+    };
+    // baseline: the demo config of the first device (full_scale = max_setpoint = 500, unit SCCM)
+    let st = ask(r#"{"cmd":"state"}"#);
+    assert_eq!(st["devices"][0]["unit_text"], "SCCM", "{st}");
+    assert_eq!(st["devices"][0]["full_scale"], 500.0);
+    assert_eq!(st["devices"][0]["max_setpoint"], 500.0);
+    assert_eq!(st["devices"][0]["enabled"], true);
+    let cap = ask(r#"{"cmd":"set","device":"ch4_main","value":30}"#);
+    assert_eq!(cap["ok"], true, "30 SCCM is 6% of the old 500 SCCM limit: {cap}");
+    state.control_set_requests.clear();
+    // an operator edit (settings dialog): unit SLPM, full_scale = max_setpoint = 100, second device disabled
+    state.cfg.devices[0].unit = "SLPM".to_string();
+    state.cfg.devices[0].full_scale = 100.0;
+    state.cfg.devices[0].max_setpoint = 100.0;
+    state.cfg.devices[1].enabled = false;
+    state.sync_bridge();
+    let st = ask(r#"{"cmd":"state"}"#);
+    assert_eq!(st["devices"][0]["unit_text"], "SLPM", "unit_text follows the edited config: {st}");
+    assert_eq!(st["devices"][0]["full_scale"], 100.0);
+    assert_eq!(st["devices"][0]["max_setpoint"], 100.0);
+    assert_eq!(st["devices"][1]["enabled"], false, "enabled follows the edited config");
+    // set limits come from the live config: the 10% hard cap is now 10 (was 50) and above-limit is 100
+    let over = ask(r#"{"cmd":"set","device":"ch4_main","value":30}"#);
+    assert_eq!(over["ok"], false, "{over}");
+    assert!(over["error"].as_str().unwrap().contains("more than 10% of full scale"), "new cap applies: {over}");
+    let big = ask(r#"{"cmd":"set","device":"ch4_main","value":200}"#);
+    assert_eq!(big["ok"], false, "{big}");
+    assert!(big["error"].as_str().unwrap().contains("above limit 100"), "new limit applies: {big}");
+    let ok = ask(r#"{"cmd":"set","device":"ch4_main","value":5}"#);
+    assert_eq!(ok["ok"], true, "5 SCCM is 5% of the new 100 SCCM limit: {ok}");
+    // a scanner-added device becomes known to the control port after the next sync
+    let mut extra = state.cfg.devices[2].clone();
+    extra.id = "scan_e".to_string();
+    extra.label = "E · Air".to_string();
+    extra.unit = "SLPM".to_string();
+    extra.full_scale = 10.0;
+    extra.max_setpoint = 10.0;
+    state.cfg.devices.push(extra);
+    state.sync_bridge();
+    let st = ask(r#"{"cmd":"state"}"#);
+    assert_eq!(st["devices"].as_array().unwrap().len(), state.cfg.devices.len(), "the added device is listed: {st}");
+    assert_eq!(st["devices"][4]["id"], "scan_e");
+    assert_eq!(st["devices"][4]["unit_text"], "SLPM");
+    let gas = ask(r#"{"cmd":"gas","device":"scan_e","gas":"Air"}"#);
+    assert_eq!(gas["ok"], true, "the added device is no longer 'unknown device': {gas}");
+    state.tick(); // drain_bridge hands the queued gas request to the view
+    assert_eq!(state.control_gas_requests.last(), Some(&("scan_e".to_string(), "Air".to_string())));
 }
 
 #[test]
