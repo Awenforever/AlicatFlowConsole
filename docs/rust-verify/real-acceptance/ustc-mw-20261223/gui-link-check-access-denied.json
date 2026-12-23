@@ -1,0 +1,37 @@
+{
+  "app": "AlicatFlowConsole",
+  "mode": "link-check",
+  "ok": false,
+  "ports": [
+    {
+      "adapter": "Prolific USB-to-Serial Comm Port (COM3) · VID_067B&PID_2303 · 6",
+      "configured": "COM3",
+      "error": "拒绝访问。",
+      "listen_bytes": 0,
+      "listen_hex": "",
+      "opened": false,
+      "polls": [],
+      "port_id": "bus1",
+      "resolved": "COM3",
+      "reused": false,
+      "verdict": "串口打不开"
+    },
+    {
+      "adapter": "USB Serial Port (COM4) · VID_0403&PID_6001 · ABBCDSQPA",
+      "configured": "COM4",
+      "error": "拒绝访问。",
+      "listen_bytes": 0,
+      "listen_hex": "",
+      "opened": false,
+      "polls": [],
+      "port_id": "port2",
+      "resolved": "COM4",
+      "reused": false,
+      "verdict": "串口打不开"
+    }
+  ],
+  "units": [
+    "A",
+    "B"
+  ]
+}

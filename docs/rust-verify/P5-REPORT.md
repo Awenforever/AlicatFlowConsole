@@ -4568,7 +4568,7 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 
 - 环境：ustc-mw（DESKTOP-MGCJK2F，100.69.4.101，用户 wmw，console 会话 1 已解锁）；COM3 Prolific USB-to-Serial、COM4 FTDI USB Serial Port 均 OK；旧安装为 2026-12-21 的第四十六段签名版 `491c09fdf5d4487d`；`config.json` sha256[:16] `f1787d3a535c30d5`（5976 B）。
 - 用户当窗授权（`ask_user_question`）：构建并升级安装最新版到 ustc-mw；CLI 只读 + GUI 只读查看/截图；写操作仅授权零点校验 Unit B·CH4（COM4）、零点校验 Unit A·He（COM3）、真实串口链路自检（link-check-live / 诊断对话框链路自检）、气体/单位等配置写入（写后回读并恢复）。**未授权通气类（设定值写入/应用工况）**——未执行任何设定值写入/应用工况/通气；单位切换未执行，仅气体切换一次并恢复。
-- 用户随后指出标题栏 Alicat logo 视觉畸变失真，要求注意视觉细节；并说明 ustc-mw 正由操作者使用屏幕 → **暂停一切抢占前台的操作**，已停止测试用 GUI 实例并删除 4 个交互计划任务；需前台的验收项攒到「待通知集中执行」清单（见 REPORT `8）。
+- 用户随后指出标题栏 Alicat logo 视觉畸变失真，要求注意视觉细节；并说明 ustc-mw 正由操作者使用屏幕 → **暂停一切抢占前台的操作**，已停止测试用 GUI 实例并删除 4 个交互计划任务；需前台的验收项攒到「待通知集中执行」清单（见 REPORT.md §8）。
 
 ### 改动
 
@@ -4588,17 +4588,36 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 - **实例锁缺陷实证**：构建 1 启动 GUI 立即退出（stderr「已经有一个 Alicat 控制台在运行…」）；锁文件残留 `70396 1797813746 running`，PID 70396 当时是 `msedge.exe` 渲染进程（启动 12/23 05:03:57）。修复后构建 2 在同一陈旧锁文件仍在磁盘时成功启动 GUI（会话 1，pid 82596，hwnd 41227766，responding），并记录既有 WARN「检测到上次会话未正常关闭（session.running 残留）…」。
 - **logo 修复验证**：离屏快照 `ui_startup_splash.png`、`ui_dialog_about.png` 已肉眼复核为方形品牌标；从更新后的 `main_readonly.png` 裁切放大标题栏可见 18×18 方形标；docs/ui 快照同步 136 张（无新增无删除）。构建 3 真实桌面复查待前台批次。
 - **CLI 只读真机（构建 1）**：`--port-report --port-report-json` rc=0（COM3/COM4 `open_ok=true`）；`--probe-hardware --samples 10` ok=true read_only=true 2/2 在线 10/10 样本（A：He SLPM 14.77 PSIA/31.84℃/流量 0/设定 0/延迟 42.8 ms；B：CH4 SCCM 14.80 PSIA/32.13℃/流量 0/设定 0/total 0/延迟 36.9 ms）；`--scan` rc=0 found 3 台（COM3 上 A/He 与 **E/Air** 都应答，COM4 上 B/CH4；E 未在 config 中启用，未擅自改配置）；`--link-check-live` rc=0 ok=true reused=true：COM3 bus1 A 轮询 48 B/33.1 ms、COM4 port2 B 轮询 59 B/36.6 ms，verdict 均「复用当前连接 · 链路正常」。旧版 `491c09` 15:55 只读 probe 也 ok=true 2/2 在线（A 曾首条超时 0.45 s 后自动重试恢复）。`--screenshot` 实测为离屏渲染不建窗口不连接（非真实桌面截图）。
-- **真实桌面 GUI（构建 2，会话 1，应用窗口区域截图 1400×860）**：① 启动未连接主窗口（`gui-01-app-start.png`，卡 He A·COM3 / CH4 B·COM4 离线待数据，日志含 session.running 残留 WARN 与控制口开启 INFO）；② 点诊断 → 对话框问题页 0/2、4 错误·2 警告（两台离线×2、两台没有满量程×2、尚未连接设备、未选来源列、未加载 Excel）`gui-02-diagnostics.png`；③ 点「重试连接」→ 真实经 alicatd 连接成功（日志 设备连接：He A·COM3 Unit A 在线 / CH4 B·COM4 Unit B 在线），主窗口 2/2 在线实时读数（He 0.000 slpm、CH4 0.00 sccm、压力 14.8 kPa、温度 32.0/32.4℃）`gui-03b-main-connected.png`；**同一击后还弹出了 He·A 设备设置对话框**（`gui-03-clickthrough-device-settings.png`，疑似诊断对话框关闭帧的点击穿透到下方主窗口设备卡，列前台批次复现定位）；④ 再次诊断：2/2 在线、2 错误·1 警告（余下为两台 full_scale=0 的「没有满量程」配置缺口与未选来源列）、40 ms 延迟、3 系统串口 `gui-04-diagnostics-connected.png`；⑤ 设备页实时表：He A·COM3 / A / 在线 / He / 0.000 / 0.000 / 0.00 / 延迟 33 与 CH4 B·COM4 / B / 在线 / CH4 / 0.000 / 0.000 / 0.00 / 延迟 42 `gui-05-devices-live.png`；⑥ 选 CH4 B 行后点零点校验 → 真实确认卡（「将对该设备执行一次调零（写 EEPROM）：CH4 B · COM4」及两条确认事项、EEPROM 10 分钟提示、红「调零」/「取消」）`gui-07-tare-B-confirm.png`。**未在 GUI 点「调零」**（操作者开始使用屏幕即停）。
-- **授权真机写操作（无窗口 daemon RPC，后台）**：`--daemon --daemon-port 47310`（RPC 47311）——① `tare_device ["scan_b", true, 600.0]` → [true, "CH4 B · COM4: 调零完成，调零后流量 Some(0.0)，压力 Some(14.81) PSIA。"]；`tare_device ["scan_a", true, 600.0]` → [true, "He A · COM3: 调零完成，调零后流量 Some(0.0)，压力 Some(14.78) PSIA。"]；同会话再调 scan_b → [false, "…距上次调零不足 600 秒，请等待 596 秒（保护 EEPROM）。"]；② 新 daemon 会话做气体写入/回读/恢复：BEFORE scan_b gas=CH4 SCCM → `change_gas ["scan_b","N2"]` [true, "…气体已写入设备并回读确认 → N2"] → snapshots scan_b gas=N2（流量 0，压力 14.81；scan_a 仍 He 14.78）→ `change_gas ["scan_b","CH4"]` [true, "…→ CH4"] → snapshots scan_b gas=CH4（流量 0，压力 14.81；scan_a 仍 He 14.79）。两次会话均 `disconnect` 后停止进程，procs=0，config 未变。原始报告 `daemon-tare-report.txt`、`daemon-gas-report.txt`。未执行单位切换。
+- **真实桌面 GUI（构建 2，会话 1，应用窗口区域截图 1400×860；18:20 只读取证后更正，详见下方补记）**：① 启动未连接主窗口（`gui-01-app-start.png`，卡 He A·COM3 / CH4 B·COM4 离线待数据，日志含 session.running 残留 WARN 与控制口开启 INFO）；② 16:53:13 我们点诊断 → 对话框问题页 0/2、4 错误·2 警告（两台离线×2、两台没有满量程×2、尚未连接设备、未选来源列、未加载 Excel）`gui-02-diagnostics.png`；③ **16:53:42–47 真实 GUI 经 alicatd 连接成功**（ui.log/events.csv：窗口经 alicatd 访问串口；设备连接 He A·COM3 / CH4 B·COM4 两行），但**不是我们点「重试连接」触发**（我们下一次点击在 16:54:02；ui.log 无「诊断修复：已重试连接」→ 符合「一键修复」路径，应为操作者在窗口点击）；主窗口 2/2 在线实时读数（He 0.000 slpm、CH4 0.00 sccm、压力 14.8 kPa、温度 32.0/32.4℃）`gui-03b-main-connected.png`；④ **16:54:02 GUI「链路自检」被真机触发并失败**（`logs/link-check.json` ok=false，COM3/COM4 opened=false reused=false「拒绝访问。」verdict 串口打不开——alicatd 已占用串口，GUI 用 live=None 再开被拒；非我们点击，应为操作者）；⑤ 16:54:02–10 我们的点击 (1203,287) 弹出 He·A「设备设置」对话框 `gui-03-clickthrough-device-settings.png`——**不是点击穿透**：连接后问题页已刷新，第一行「He A·COM3 没有满量程」的「打开设备设置」链接像素区 x≈1179–1248、y≈283–292（在已连接诊断截图 `gui-04-diagnostics-connected.png` 实测；离线 harness 点击「重试连接」也证明无穿透）→ 正常打开 Device(0)；⑥ 16:56:14 再次诊断：2/2 在线、2 错误·1 警告（两台 full_scale=0「没有满量程」配置缺口 + 未选来源列）、40 ms、3 系统串口 `gui-04-diagnostics-connected.png`；⑦ 设备页实时表：He A·COM3 / A / 在线 / He / 0.000 / 0.000 / 0.00 / 延迟 33 与 CH4 B·COM4 / B / 在线 / CH4 / 0.000 / 0.000 / 0.00 / 延迟 42 `gui-05-devices-live.png`；⑧ 选 CH4 B 行（`gui-06-rowB-selected.png`）点零点校验 → 确认卡 `gui-07-tare-B-confirm.png`（两条确认、EEPROM 10 分钟提示、红「调零」/「取消」）。**我们的脚本只到确认卡，没点红色「调零」；但 16:58:04.294 GUI 真机调零 Unit B 完成**（ui.log/events.csv：调零后流量 Some(0.0)、压力 Some(14.81) PSIA；events device=scan_b「零点校验：CH4 B · COM4: 调零完成…」）——应为操作者在真实窗口点击。
+- **授权真机写操作（无窗口 daemon RPC，后台；GUI 已于 17:00 停止后执行，约 17:07–17:10）**：`--daemon --daemon-port 47310`（RPC 47311）——① `tare_device ["scan_b", true, 600.0]` → [true, "CH4 B · COM4: 调零完成，调零后流量 Some(0.0)，压力 Some(14.81) PSIA。"]（**Unit B 当天第二次真机调零**；第一次是 16:58:04 GUI）；`tare_device ["scan_a", true, 600.0]` → [true, "He A · COM3: 调零完成，调零后流量 Some(0.0)，压力 Some(14.78) PSIA。"]（Unit A 当天唯一一次）；同会话再调 scan_b → [false, "…距上次调零不足 600 秒，请等待 596 秒（保护 EEPROM）。"]；② 新 daemon 会话做气体写入/回读/恢复：BEFORE scan_b gas=CH4 SCCM → `change_gas ["scan_b","N2"]` [true, "…气体已写入设备并回读确认 → N2"] → snapshots scan_b gas=N2（流量 0，压力 14.81；scan_a 仍 He 14.78）→ `change_gas ["scan_b","CH4"]` [true, "…→ CH4"] → snapshots scan_b gas=CH4（流量 0，压力 14.81；scan_a 仍 He 14.79）。两次会话均 `disconnect` 后停止进程，procs=0，config 未变。原始报告 `daemon-tare-report.txt`、`daemon-gas-report.txt`。未执行单位切换。
 - **全量测试（本机，改动后）**：`cargo test --workspace --offline -- --test-threads=1` → **rc=0，356 passed，BAD=0**（app bin 154、core lib 101 = 99 + 2 新 startup 测试；app bin 711.30 s、整个 cargo 命令 1003.1 s；无 d3d10warp.dll 崩溃）。
 
-### 已知差异与限制（P5c 第一百一十七段）
+### 已知差异与限制（P5c 第一百一十七段；18:20 更正后）
 
-1. **前台验收未完成**：构建 3（logo 修复版 ac01e1d7148c89fb）的真实桌面窗口/闪屏/关于页尚未肉眼复查（只有离屏快照与旧构建 2 的真实截图）；GUI 端到端「调零」异步流程未在真实桌面执行（daemon RPC 已真机完成两台调零）；GUI 诊断「链路自检」按钮真机未测（代码仍 `live=None`，预期在 GUI 占用串口时复现打开失败，需前台确认并修复）；GUI 控制口气体写入/界面 toast/单位不一致提示未测；真实指针交互（滚轮、tooltip、文本选择复制、键盘导航、下拉）未在真实桌面复验。全部列入 REPORT `8 待用户通知后集中执行。
-2. **疑似点击穿透**：真实桌面点击诊断「重试连接」后连接成功，但关闭诊断对话框的同一击还触发了下方主窗口 He A 设备卡打开「设备设置」对话框（真实截图 gui-03-clickthrough-device-settings.png）；未能离线复现或排除自动化点击时序因素，尚未修复；列前台批次复现定位。
-3. **再次真机调零的注意**：`Engine::tare_device` 的 600 s / EEPROM 预算计数为引擎进程内内存态。`7.1` 已对两台真机各调零一次（EEPROM 已写）；GUI 若重新启动新引擎再点调零会再次真实写 EEPROM（daemon 会话已结束、不共享计数）。前台批次是否再做 GUI 真机调零需用户确认（或等 >10 分钟 / 只在 demo 桩验证 GUI 流程）。
-4. **发现但未改的真机配置**：scan_a/scan_b 的 `full_scale=0` 导致诊断两条「没有满量程」错误；COM3 上还应答 unit E（Air）未配置/未启用；是否补满量程或纳入第三台设备由用户拍板（未改 config）。
-5. **真机写操作范围**：只做了授权的调零（两台各一次）与气体切换/恢复（Unit B CH4→N2→CH4）；未做单位切换；未做任何设定值写入、应用工况或通气；未测 Modbus（配置为 ASCII 路径）。daemon RPC 测试使用构建 2（引擎代码与构建 3 相同，构建 3 仅改 UI 绘制）；构建 3 安装后未再跑写操作。旧版 `491c09` 的 probe 输出未存原始文件（仅记录数值）。
-6. **构建/签名/回滚**：三次升级均为同一本机测试 CA 签名（同第四十六段，非商业 CA；uninstaller 离线签名无时间戳）；旧版 `491c09` 的 setup/app 未单独保留在当前 dist（回滚需从原构建产物或 git 重新构建，旧版安装在升级时被覆盖）；安装器未做卸载/重装演练。
-7. **SSH 别名与环境**：本机 `~/.ssh/config.tailnet` 当前未解析 `ustc-mw` 别名（`ssh ustc-mw` 失败），本轮用显式 `-i ~/.ssh/id_tailnet wmw@100.69.4.101`；未修改 ssh 配置。远端临时目录/scratch 于收尾删除；本机与远端 scratch 清理见协作中心记录。其它既有差异沿用第九十三–一百一十六段。
+1. **前台验收未完成**：构建 3（logo 修复版 ac01e1d7148c89fb）的真实桌面窗口/闪屏/关于页尚未肉眼复查（只有离屏快照与旧构建 2 的真实截图）；GUI 控制口气体写入/界面 toast/单位不一致提示未测；真实指针交互（滚轮、tooltip、文本选择复制、键盘导航、下拉）未在真实桌面复验；**GUI 诊断「链路自检」在已连接（alicatd 占口）状态真机失败**（见下方补记第 2 条），修复后需真机回归。列 REPORT.md `8 待用户通知后集中执行。
+2. **重复真机调零（重要，更正）**：Unit B（scan_b / CH4 B · COM4）当天被真实调零 **两次**——16:58:04 经真实 GUI（确认卡后由操作者点击红色「调零」，events.csv 零点校验 device=scan_b）＋ 约 17:07–17:10 经 daemon RPC（当时误以为 GUI 未执行调零）。Unit A（scan_a / He A · COM3）仅 daemon RPC 一次。两次后读回均正常（B：流量 0.0、压力 14.81 PSIA；A：流量 0.0、压力 14.78 PSIA；随后气体测试及最终快照两台在线）。`Engine::tare_device` 的 600 s / EEPROM 预算计数只在引擎进程内存里（GUI 与 daemon 不共享），跨进程连续调零不会被拦——这是本轮暴露的真实设计风险；后续不得再对 Unit B 调零（除非用户明确同意），并考虑持久化/共享调零时间戳或启动时从事件日志恢复。
+3. **疑似点击穿透：撤回**（更正）。真实桌面「设备设置」对话框是重连后问题页刷新、我们点击 (1203,287) 落在第一行「没有满量程」的「打开设备设置」链接上的正常打开（gui-04 实测链接像素带 x≈1179–1248 / y≈283–292；离线 wgpu harness 点「重试连接」后 dialog=None、connected=true、日志「诊断修复：已重试连接」，无穿透）。不列修复项。
+4. **GUI 异步调零真机已跑通一次（Unit B）**：16:58:04 调零完成日志与事件写入 ui.log/events.csv（Some(0.0)/14.81 PSIA）；但我们的自动化没点确认按钮，触发者是操作者；无调零后界面截图（确认卡 `gui-07` 为调零前画面）。Unit A 的 GUI 调零未做；确认卡→取消 路径的离线测试既有。
+5. **发现但未改的真机配置**：scan_a/scan_b 的 `full_scale=0` 导致诊断两条「没有满量程」错误；COM3 上还应答 unit E（Air）未配置/未启用；是否补满量程或纳入第三台设备由用户拍板（未改 config）。
+6. **真机写操作范围**：只做了授权的调零（Unit A 一次 daemon；Unit B 两次：GUI + daemon，均经真实设备应答）与气体切换/恢复（Unit B CH4→N2→CH4）；未做单位切换；未做任何设定值写入、应用工况或通气；未测 Modbus（配置为 ASCII 路径）。daemon RPC 测试使用构建 2（引擎代码与构建 3 相同，构建 3 仅改 UI 绘制）；构建 3 安装后未再跑写操作。旧版 `491c09` 的 probe 输出未存原始文件（仅记录数值）。
+7. **构建/签名/回滚**：三次升级均为同一 invictus 测试 CA 签名（同第四十六段，非商业 CA；uninstaller 离线签名无时间戳）；旧版 `491c09` 的 setup/app 未单独保留在当前 dist（回滚需从原构建产物或 git 重新构建，旧版安装在升级时被覆盖）；安装器未做卸载/重装演练。
+8. **SSH 别名与环境**：invictus `~/.ssh/config.tailnet` 当前未解析 `ustc-mw` 别名（`ssh ustc-mw` 失败），本轮用显式 `-i ~/.ssh/id_tailnet wmw@100.69.4.101`；未修改 ssh 配置。远端临时目录/scratch 于收尾删除；其它既有差异沿用第九十三–一百一十六段。
 
+### 更正与补记（2026-12-23 18:20，只读拉取 ustc-mw GUI 会话日志后）
+
+18:20 从 ustc-mw 只读取回 GUI 进程（pid 82596）会话文件 `C:\ProgramData\AlicatFlowConsole\logs\20261223-165040-82596-1\{ui.log, events.csv}` 与 `logs\link-check.json`（已存仓库证据 `gui-session-82596-ui.log` 607 B、`gui-session-82596-events.csv` 918 B、`gui-link-check-access-denied.json` 837 B；均为原文副本，只读取证、未改 ustc-mw 配置）。events.csv 9 条事件：
+
+1. 16:50:40.036 WARN 检测到上次会话未正常关闭（session.running 残留）：请检查设备状态与上次实验数据。
+2. 16:50:40.411 INFO 本机控制口已开启：127.0.0.1:47321（仅本机）
+3. 16:53:13.208 INFO 诊断完成：已生成诊断结果
+4. 16:53:42.438 INFO 窗口经 alicatd 访问串口（IO 守护进程）
+5. 16:53:47.456 INFO 设备连接：He A · COM3 · Unit A · 在线
+6. 16:53:47.456 INFO 设备连接：CH4 B · COM4 · Unit B · 在线
+7. 16:56:14.785 INFO 诊断完成：已生成诊断结果
+8. **16:58:04.294 INFO CH4 B · COM4: 调零完成，调零后流量 Some(0.0)，压力 Some(14.81) PSIA。**
+9. **16:58:04.295 INFO device=scan_b 零点校验：CH4 B · COM4: 调零完成，调零后流量 Some(0.0)，压力 Some(14.81) PSIA。**
+
+结论（更正原记录）：
+- 原写「③ 点重试连接 → 连接成功」不准确：连接发生在 16:53:42–47，早于我们 16:54:02 的点击，且无「诊断修复：已重试连接」日志 → 符合操作者点「一键修复」（DiagnosticAutoRepair：connect_real + refresh，不写该日志）。原写「同一击后还弹出设备设置（疑似点击穿透）」不成立：连接后问题页刷新，第一行是「He A·COM3 没有满量程 / 打开设备设置」，点击 (1203,287) 正落在该链接内 → 合法打开 Device(0)。原写「未在 GUI 点调零」不成立：16:58:04 GUI 真机调零 Unit B 完成（我们脚本未发确认点击，应为操作者点红色「调零」）。原写「GUI 链路自检未真机测试」改为：16:54:02 真机触发并失败（logs/link-check.json ok=false，COM3/COM4 拒绝访问、opened=false、reused=false、串口打不开）——已知 live=None 限制被真机确认，修复待前台批次。
+- 18:20 补记的离线 harness 复现（临时测试，未提交）：1400×860 wgpu，demo 状态把启用设备快照改离线后点击重试链接 (1226,286) → dialog=None、connected=true、日志「诊断修复：已重试连接」「已连接 4/4 台设备。」；无点击穿透。
+- 归因说明：16:53–16:58 操作者在场使用屏幕（与用户 16:59 原话一致），上述连接／链路自检／调零三处非我们脚本发出的操作应为操作者点击；无直接输入记录可 100% 证实是谁点击，故以「应为操作者」表述并保留原始日志为证。
