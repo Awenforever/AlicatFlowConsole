@@ -203,6 +203,11 @@ pub struct DialogState {
     /// the content fits. Same role as MainView.last_log_scroll_geom (lets tests aim pointer events at the real bar).
     pub last_diag_issues_scroll_geom: Option<(Rect, f32, f32)>,
     pub last_diag_devices_scroll_geom: Option<(Rect, f32, f32)>,
+    /// Diagnostics 串口 table (Python QTableWidget port_table): vertical scroll offset px, scrollbar thumb drag grab
+    /// offset px and last painted scrollbar geometry (track, thumb height, max scroll) — same pattern as 设备.
+    pub diag_ports_scroll: f32,
+    pub diag_ports_drag: Option<f32>,
+    pub last_diag_ports_scroll_geom: Option<(Rect, f32, f32)>,
     /// Diagnostics read-only text panes (通信原帧 pane 0, 配置 pane 1, 链路自检 link panel pane 2): character selection
     /// (Python QPlainTextEdit read-only), drag state and the open right-click menu (pane, window position).
     pub diag_sel: Option<DiagTextSel>,
@@ -215,7 +220,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None } }
 }
 
 impl DialogState {
@@ -822,6 +827,38 @@ fn paint_diag_text_menu(ui: &mut Ui, p: &egui::Painter, window: Rect, state: &Ui
     }
 }
 
+/// Draggable thin scrollbar shared by the diagnostics lists/tables (问题, 设备, 串口) — the same interaction as
+/// the log panel and the device-filter dropdown: a 10 px hit strip at the body's right edge (the drawn 4 px bar
+/// sits at [track.left(), track.right()] with 2 px on its right), ResizeVertical cursor, press on the thumb grabs
+/// it at the pointer offset, press on the track grabs the thumb centre, dragging maps through the free travel with
+/// scroll_from_thumb_drag (clamped), releasing clears `drag`, and hover/drag ink deepens. Returns the new offset.
+fn diag_scrollbar(ui: &mut Ui, p: &egui::Painter, id: egui::Id, track: Rect, thumb_h: f32, max_scroll: f32, scroll: f32, drag: &mut Option<f32>) -> f32 {
+    let body_right = track.right() + 2.0;
+    let hit = Rect::from_min_max(pos2(body_right - 10.0, track.top()), pos2(body_right, track.bottom()));
+    let resp = ui.interact(hit, id, Sense::click_and_drag());
+    if resp.hovered() || resp.is_pointer_button_down_on() { ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical); }
+    let mut scroll = scroll.clamp(0.0, max_scroll);
+    if resp.is_pointer_button_down_on() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            if drag.is_none() && ui.ctx().input(|i| i.pointer.any_pressed()) {
+                // fresh press: on the thumb → grab at the pointer offset; on the track → grab the thumb centre
+                let top = track.top() + (scroll / max_scroll).clamp(0.0, 1.0) * (track.height() - thumb_h);
+                *drag = Some(if pos.y >= top && pos.y <= top + thumb_h { pos.y - top } else { thumb_h / 2.0 });
+            } else if let Some(grab) = *drag {
+                scroll = crate::ui::main_view::scroll_from_thumb_drag(pos.y, track.top(), track.height(), thumb_h, grab.clamp(0.0, thumb_h), max_scroll);
+            }
+        }
+    } else if drag.is_some() {
+        *drag = None;
+    }
+    let active = resp.hovered() || resp.is_pointer_button_down_on();
+    widgets::rounded(p, track, 2, Color32::from_rgba_unmultiplied(0x98, 0xA2, 0xB3, 40), None);
+    let t = (scroll / max_scroll).clamp(0.0, 1.0);
+    let thumb = Rect::from_min_size(pos2(track.left(), track.top() + t * (track.height() - thumb_h)), vec2(track.width(), thumb_h));
+    widgets::rounded(p, thumb, 2, if active { Color32::from_rgb(0x98, 0xA2, 0xB3) } else { Color32::from_rgba_unmultiplied(0x98, 0xA2, 0xB3, 150) }, None);
+    scroll
+}
+
 /// The 问题 page: the findings cards (same look as the previous simplified diagnostics dialog) inside `body`.
 /// The 问题 page: the findings cards inside body. Python puts issues_box (margins 0,8,0,4; spacing 8; every card) in a
 /// QScrollArea#issuesScroll; here the cards are painted in a clipped viewport scrolled by the mouse wheel over the body
@@ -943,29 +980,9 @@ fn paint_diag_issues(ui: &mut Ui, p: &egui::Painter, body: Rect, findings: &[ali
         // wheel over the body keeps working because its hit area ends where the scrollbar's starts.
         let track = Rect::from_min_max(pos2(body.right() - 6.0, body.top() + 4.0), pos2(body.right() - 2.0, body.bottom() - 4.0));
         let thumb_h = ((body.height() - 8.0) * (body.height() / content_h)).clamp(28.0, track.height());
-        let hit = Rect::from_min_max(pos2(body.right() - 10.0, track.top()), pos2(body.right(), track.bottom()));
         dstate.last_diag_issues_scroll_geom = Some((track, thumb_h, max_scroll));
-        let resp = ui.interact(hit, ui.id().with("diag_issues_scrollbar"), Sense::click_and_drag());
-        if resp.hovered() || resp.is_pointer_button_down_on() { ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical); }
-        if resp.is_pointer_button_down_on() {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                if dstate.diag_issues_drag.is_none() && ui.ctx().input(|i| i.pointer.any_pressed()) {
-                    // fresh press: on the thumb → grab at the pointer offset; on the track → grab the thumb centre
-                    let top = track.top() + (dstate.diag_issues_scroll / max_scroll).clamp(0.0, 1.0) * (track.height() - thumb_h);
-                    dstate.diag_issues_drag = Some(if pos.y >= top && pos.y <= top + thumb_h { pos.y - top } else { thumb_h / 2.0 });
-                } else if let Some(grab) = dstate.diag_issues_drag {
-                    dstate.diag_issues_scroll = crate::ui::main_view::scroll_from_thumb_drag(pos.y, track.top(), track.height(), thumb_h, grab.clamp(0.0, thumb_h), max_scroll);
-                }
-            }
-        } else if dstate.diag_issues_drag.is_some() {
-            dstate.diag_issues_drag = None;
-        }
-        let active = resp.hovered() || resp.is_pointer_button_down_on();
         let scroll = dstate.diag_issues_scroll.clamp(0.0, max_scroll);
-        widgets::rounded(p, track, 2, Color32::from_rgba_unmultiplied(0x98, 0xA2, 0xB3, 40), None);
-        let t = (scroll / max_scroll).clamp(0.0, 1.0);
-        let thumb = Rect::from_min_size(pos2(track.left(), track.top() + t * (track.height() - thumb_h)), vec2(track.width(), thumb_h));
-        widgets::rounded(p, thumb, 2, if active { Color32::from_rgb(0x98, 0xA2, 0xB3) } else { Color32::from_rgba_unmultiplied(0x98, 0xA2, 0xB3, 150) }, None);
+        dstate.diag_issues_scroll = diag_scrollbar(ui, p, ui.id().with("diag_issues_scrollbar"), track, thumb_h, max_scroll, scroll, &mut dstate.diag_issues_drag);
     } else {
         dstate.diag_issues_drag = None;
         dstate.last_diag_issues_scroll_geom = None;
@@ -1110,29 +1127,9 @@ fn paint_diag_devices(ui: &mut Ui, p: &egui::Painter, body: Rect, state: &UiStat
         let track = Rect::from_min_max(pos2(body.right() - 6.0, rows_top + 4.0), pos2(body.right() - 2.0, body.bottom() - 4.0));
         let inner_h = (viewport_h - 8.0).max(1.0);
         let thumb_h = (inner_h * (viewport_h / content_h)).clamp(28.0, track.height());
-        let hit = Rect::from_min_max(pos2(body.right() - 10.0, track.top()), pos2(body.right(), track.bottom()));
         dstate.last_diag_devices_scroll_geom = Some((track, thumb_h, max_scroll));
-        let resp = ui.interact(hit, ui.id().with("diag_devices_scrollbar"), Sense::click_and_drag());
-        if resp.hovered() || resp.is_pointer_button_down_on() { ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical); }
-        if resp.is_pointer_button_down_on() {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                if dstate.diag_devices_drag.is_none() && ui.ctx().input(|i| i.pointer.any_pressed()) {
-                    // fresh press: on the thumb → grab at the pointer offset; on the track → grab the thumb centre
-                    let top = track.top() + (dstate.diag_devices_scroll / max_scroll).clamp(0.0, 1.0) * (track.height() - thumb_h);
-                    dstate.diag_devices_drag = Some(if pos.y >= top && pos.y <= top + thumb_h { pos.y - top } else { thumb_h / 2.0 });
-                } else if let Some(grab) = dstate.diag_devices_drag {
-                    dstate.diag_devices_scroll = crate::ui::main_view::scroll_from_thumb_drag(pos.y, track.top(), track.height(), thumb_h, grab.clamp(0.0, thumb_h), max_scroll);
-                }
-            }
-        } else if dstate.diag_devices_drag.is_some() {
-            dstate.diag_devices_drag = None;
-        }
-        let active = resp.hovered() || resp.is_pointer_button_down_on();
         let scroll = dstate.diag_devices_scroll.clamp(0.0, max_scroll);
-        widgets::rounded(p, track, 2, Color32::from_rgba_unmultiplied(0x98, 0xA2, 0xB3, 40), None);
-        let t = (scroll / max_scroll).clamp(0.0, 1.0);
-        let thumb = Rect::from_min_size(pos2(track.left(), track.top() + t * (track.height() - thumb_h)), vec2(track.width(), thumb_h));
-        widgets::rounded(p, thumb, 2, if active { Color32::from_rgb(0x98, 0xA2, 0xB3) } else { Color32::from_rgba_unmultiplied(0x98, 0xA2, 0xB3, 150) }, None);
+        dstate.diag_devices_scroll = diag_scrollbar(ui, p, ui.id().with("diag_devices_scrollbar"), track, thumb_h, max_scroll, scroll, &mut dstate.diag_devices_drag);
     } else {
         dstate.diag_devices_drag = None;
         dstate.last_diag_devices_scroll_geom = None;
@@ -1174,39 +1171,71 @@ fn paint_diag_tooltip(ui: &Ui, p: &egui::Painter, dialog: Rect, text: &str, anch
 fn snap_online_text(v: &str) -> bool { v == "在线" }
 
 /// The 串口 page: system port table (Python PORT_HEADERS) + the 用途 owner column and the port_note line.
-fn paint_diag_ports(ui: &mut Ui, p: &egui::Painter, body: Rect, state: &UiState, ports: &[alicat_core::diagnostics::SystemPortInfo], known: bool, findings: &[alicat_core::diagnostics::Finding]) {
+fn paint_diag_ports(ui: &mut Ui, p: &egui::Painter, body: Rect, state: &UiState, ports: &[alicat_core::diagnostics::SystemPortInfo], known: bool, findings: &[alicat_core::diagnostics::Finding], dstate: &mut DialogState) {
     let headers = ["端口", "描述", "VID:PID", "序列号", "用途"];
     let widths = [110.0_f32, 290.0, 130.0, 230.0];
+    let note_y = body.bottom() - 18.0;
+    let table_bottom = note_y - 22.0;
+    let rows_top = body.top() + 32.0;
+    let viewport_h = (table_bottom - rows_top).max(0.0);
+    let row_h = 30.0_f32;
+    let content_h = ports.len() as f32 * row_h;
+    let max_scroll = (content_h - viewport_h).max(0.0);
+    // wheel over the body scrolls the table (Python QTableWidget port_table); a stale offset is always clamped
+    let pointer_in_body = ui.input(|i| i.pointer.hover_pos()).map(|pos| body.contains(pos)).unwrap_or(false);
+    if pointer_in_body && !ports.is_empty() {
+        let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+        if dy != 0.0 { dstate.diag_ports_scroll = (dstate.diag_ports_scroll - dy).clamp(0.0, max_scroll); }
+    }
+    dstate.diag_ports_scroll = dstate.diag_ports_scroll.clamp(0.0, max_scroll);
+    let scroll = dstate.diag_ports_scroll;
     let mut xs: Vec<f32> = Vec::with_capacity(headers.len());
     let mut x = 0.0_f32;
     for w in widths { xs.push(x); x += w; }
     xs.push(x);
-    let last_w = (body.width() - x - 2.0).max(120.0);
+    // leave 10 px on the right for the scroll indicator when the rows overflow (same as the 设备 table)
+    let usable_right = if max_scroll > 0.0 { body.right() - 10.0 } else { body.right() };
+    let last_w = (usable_right - body.left() - x - 2.0).max(120.0);
     let col_w = |i: usize| if i < widths.len() { widths[i] } else { last_w };
     let hf = theme::regular(11.5);
     for (i, h) in headers.iter().enumerate() {
         widgets::text(p, pos2(body.left() + xs[i] + col_w(i) / 2.0, body.top() + 16.0), Align2::CENTER_CENTER, h, hf.clone(), MUTED);
     }
-    p.line_segment([pos2(body.left(), body.top() + 31.0), pos2(body.right(), body.top() + 31.0)], Stroke::new(1.0, LINE));
-    let note_y = body.bottom() - 18.0;
-    let table_bottom = note_y - 22.0;
+    p.line_segment([pos2(body.left(), body.top() + 31.0), pos2(usable_right, body.top() + 31.0)], Stroke::new(1.0, LINE));
     let owners: std::collections::BTreeMap<String, String> = state.cfg.ports.iter().filter(|p| !p.port.trim().is_empty()).map(|p| (p.port.trim().to_uppercase(), p.id.clone())).collect();
     let rf = theme::regular(12.0);
-    let row_h = 30.0_f32;
-    let mut row_top = body.top() + 32.0;
+    let table_rect = Rect::from_min_max(pos2(body.left(), rows_top), pos2(usable_right, table_bottom));
+    let clip = p.with_clip_rect(table_rect);
+    let mut row_top = rows_top - scroll;
     for info in ports {
-        if row_top + row_h > table_bottom { break; }
-        let vidpid = if !info.vid.is_empty() && !info.pid.is_empty() { format!("{}:{}", info.vid, info.pid) } else { "—".to_string() };
-        let serial = if info.serial_number.is_empty() { "—".to_string() } else { info.serial_number.clone() };
-        let owner = owners.get(&info.device.trim().to_uppercase()).cloned().unwrap_or_else(|| "未使用".to_string());
-        let values = [info.device.clone(), info.description.clone(), vidpid, serial, owner];
-        let cy = row_top + row_h / 2.0;
-        for (i, v) in values.iter().enumerate() {
-            let t = widgets::elide(ui, v, &rf, col_w(i) - 6.0);
-            widgets::text(p, pos2(body.left() + xs[i] + col_w(i) / 2.0, cy), Align2::CENTER_CENTER, &t, rf.clone(), INK);
+        if row_top + row_h > rows_top && row_top < table_bottom {
+            let vidpid = if !info.vid.is_empty() && !info.pid.is_empty() { format!("{}:{}", info.vid, info.pid) } else { "—".to_string() };
+            let serial = if info.serial_number.is_empty() { "—".to_string() } else { info.serial_number.clone() };
+            let owner = owners.get(&info.device.trim().to_uppercase()).cloned().unwrap_or_else(|| "未使用".to_string());
+            let values = [info.device.clone(), info.description.clone(), vidpid, serial, owner];
+            let cy = row_top + row_h / 2.0;
+            for (i, v) in values.iter().enumerate() {
+                let t = widgets::elide(ui, v, &rf, col_w(i) - 6.0);
+                widgets::text(&clip, pos2(body.left() + xs[i] + col_w(i) / 2.0, cy), Align2::CENTER_CENTER, &t, rf.clone(), INK);
+            }
+            let sep_y = row_top + row_h;
+            if sep_y <= table_bottom + 0.5 {
+                clip.line_segment([pos2(body.left(), sep_y), pos2(usable_right, sep_y)], Stroke::new(1.0, Color32::from_rgb(0xEF, 0xF2, 0xF7)));
+            }
         }
         row_top += row_h;
-        p.line_segment([pos2(body.left(), row_top), pos2(body.right(), row_top)], Stroke::new(1.0, Color32::from_rgb(0xEF, 0xF2, 0xF7)));
+    }
+    if max_scroll > 0.0 {
+        // thin draggable scrollbar on the right edge (QTableWidget's rounded scrollbar is a platform widget)
+        let track = Rect::from_min_max(pos2(body.right() - 6.0, rows_top + 4.0), pos2(body.right() - 2.0, table_bottom - 4.0));
+        let inner_h = (viewport_h - 8.0).max(1.0);
+        let thumb_h = (inner_h * (viewport_h / content_h)).clamp(28.0, track.height());
+        dstate.last_diag_ports_scroll_geom = Some((track, thumb_h, max_scroll));
+        let scroll_now = dstate.diag_ports_scroll.clamp(0.0, max_scroll);
+        dstate.diag_ports_scroll = diag_scrollbar(ui, p, ui.id().with("diag_ports_scrollbar"), track, thumb_h, max_scroll, scroll_now, &mut dstate.diag_ports_drag);
+    } else {
+        dstate.diag_ports_drag = None;
+        dstate.last_diag_ports_scroll_geom = None;
     }
     let stale: Vec<&alicat_core::diagnostics::Finding> = findings.iter().filter(|f| f.title.contains("端口不存在")).collect();
     let (note, warn): (String, bool) = if !stale.is_empty() {
@@ -1318,7 +1347,7 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState
     match dstate.diag_tab {
         0 => { if let Some(res) = paint_diag_issues(ui, p, body, &findings, dstate) { result = Some(res); } }
         1 => paint_diag_devices(ui, p, body, state, dstate),
-        2 => paint_diag_ports(ui, p, body, state, &port_list, known, &findings),
+        2 => paint_diag_ports(ui, p, body, state, &port_list, known, &findings, dstate),
         3 => { let text = diagnostics_raw_text(state); let mut sc = dstate.diag_raw_scroll; diagnostics_text_pane(ui, p, body, &text, 11.0, 0, &mut sc, dstate); dstate.diag_raw_scroll = sc; }
         _ => { let text = diagnostics_config_text(state); let mut sc = dstate.diag_cfg_scroll; diagnostics_text_pane(ui, p, body, &text, 11.0, 1, &mut sc, dstate); dstate.diag_cfg_scroll = sc; }
     }

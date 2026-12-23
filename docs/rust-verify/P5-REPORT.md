@@ -4980,3 +4980,40 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 4. 「问题」页在拖动同一帧里卡片仍按拖动前偏移绘制、滑块即时跟随，下一帧卡片才到新位置（与日志面板同，≤1 帧延迟）；egui 持续重绘使下一帧立即到来。
 5. 仅离屏 wgpu/kittest 与两个滚动条的拖拽行为测试（无真实桌面鼠标）；真桌面拖拽待构建 6 部署后在授权窗口复验。未改滚轮/键盘逻辑、未改其它页（串口表/文本窗格仍只有其既有滚动方式）；未改 Python 参考（3138d28）。
 
+
+---
+
+## P5c（第一百二十九段 · 真机验收驱动修复 ⑪）：诊断对话框「串口」页表格可滚动（对齐 Python QTableWidget port_table）＋抽出共用 `diag_scrollbar`（问题/设备/串口三处同一实现）
+
+> 续第 128 段。R145 仍按用户指示等通知再做 ustc-mw 部署/真机。诊断「串口」页（`paint_diag_ports`）此前把系统串口列表画到表格底就 `break`——多出来的串口被静默丢弃，既不能滚轮也不能拖滚动条；Python 里 `self.port_table = self._table(PORT_HEADERS)` 是 QTableWidget，行数多时竖直滚动（滚轮 + 平台滚动条可拖）。本段给「串口」表补上滚轮滚动与可拖滚动条（与上一段的「设备」表同一套行为），并把三处滚动条交互抽成一个共用函数，去掉第 128 段遗留的两份重复代码。
+
+### 基准（Python）
+- `alicat_console/ui/compact_diagnostics.py` 169–178：`ports_page = QWidget(); ports_layout = QVBoxLayout(ports_page)（margins 0, spacing 8）`；`self.port_table = self._table(PORT_HEADERS)`（QTableWidget，可竖向滚动/拖滑块）；`ports_layout.addWidget(self.port_table, 1); self.port_note = QLabel(...); ports_layout.addWidget(port_note)`；`addTab(ports_page, "串口")`。405–420 `_fill_ports` 填全部系统串口行（端口/描述/VID:PID/序列号/用途）。Rust 的「串口」页布局（表头 5 列、底部提示行）沿用既有实现，只把表格体从「只画前 N 行」改为可滚动视口。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/dialogs.rs`：
+  - 新增共用 `fn diag_scrollbar(ui: &mut Ui, p: &egui::Painter, id: egui::Id, track: Rect, thumb_h: f32, max_scroll: f32, scroll: f32, drag: &mut Option<f32>) -> f32`：最右 10 px 命中条（body 右缘 = track.right() + 2）→ `ui.interact(hit, id, Sense::click_and_drag())`；hover/按住 `CursorIcon::ResizeVertical`；按住中（`is_pointer_button_down_on()`）：`drag.is_none() && pointer.any_pressed()`（新按下）→ 指针在滑块内 `Some(pos.y - thumb_top)`、否则（轨道）`Some(thumb_h/2)`；有 grab 时 `scroll = main_view::scroll_from_thumb_drag(pos.y, track.top(), track.height(), thumb_h, grab.clamp(0, thumb_h), max_scroll)`；不在按住 → 清 drag；画 4 px 轨道（rgba(152,162,179,40)）与滑块（静止 rgba(152,162,179,150)、活动 rgb(152,162,179)）；返回 clamps 后的新偏移。` `paint_diag_issues` 与 `paint_diag_devices` 第 128 段的两份内联滚动条代码改为调用该函数（行为不变，第 128 段测试继续覆盖）。
+  - `DialogState` 新字段 `pub diag_ports_scroll: f32`、`pub diag_ports_drag: Option<f32>`、`pub last_diag_ports_scroll_geom: Option<(Rect, f32, f32)>`（「串口」表滚动偏移、拖动抓取偏移、测试观测几何；Default 为 0.0/None/None）。
+  - `paint_diag_ports` 签名增 `dstate: &mut DialogState`（调用处 `2 => paint_diag_ports(ui, p, body, state, &port_list, known, &findings, dstate)`）。几何：`note_y = body.bottom()-18; table_bottom = note_y-22; rows_top = body.top()+32; viewport_h = (table_bottom-rows_top).max(0); row_h=30; content_h = ports.len()*30; max_scroll = (content_h - viewport_h).max(0)`。滚轮：指针在 `body` 内且 ports 非空时按 `smooth_scroll_delta.y` 调 `diag_ports_scroll` 并夹紧（与「设备」表同）。溢出时（max_scroll>0）右侧留 10 px：`usable_right = body.right()-10`（否则 body.right()），末列宽 `(usable_right - body.left() - x - 2).max(120)`，表头分隔线也画到 usable_right。表体用 `p.with_clip_rect(Rect(body.left(), rows_top, usable_right, table_bottom))` 裁剪；行 `row_top = rows_top - scroll` 逐行推进，仅当 `row_top+row_h > rows_top && row_top < table_bottom` 时绘制该行（居中列、`widgets::elide`、行底分隔线仅在 `sep_y <= table_bottom+0.5` 时画）并跳过不可见行——不再 `break` 截断。滚动条：track = (body.right()-6 .. body.right()-2, rows_top+4 .. table_bottom-4)，`inner_h = (viewport_h-8).max(1)`，`thumb_h = (inner_h * viewport_h/content_h).clamp(28, track.height())`；溢出时写 last_diag_ports_scroll_geom 并调 `diag_scrollbar(..., ui.id().with("diag_ports_scrollbar"), ...)`；否则清 `diag_ports_drag` 与几何。底部提示（stale/共 N 个系统串口/无法读取/没找到）文字与颜色未改，仍画在 note_y。
+- `rust/crates/alicat-app/src/ui/main_view.rs`：打开诊断对话框重置处增加 `diag_ports_scroll = 0.0; diag_ports_drag = None`（与问题/设备一致）。未改 `open_diagnostics` 其它字段、未改 refresh_diagnostics（端口列表刷新时偏移由每帧 clamp 处理，同 QTableWidget 夹紧行为）。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 `diagnostics_ports_table_scrolls_and_drag_scrollbar_like_qtablewidget`。
+
+### 验证
+- 新测 `diagnostics_ports_table_scrolls_and_drag_scrollbar_like_qtablewidget`（wgpu Harness，dialog_only 1180×720；demo UiState；diag_tab=2；diag_ports = 30 个 SystemPortInfo（COM1..COM30、描述「示例串口设备 N」、VID 0403/PID 6001、SN0001..）；diag_ports_at=now、refreshed_at="12:00:00"、diagnostics 空；freeze_poll=true）：
+  - 几何：`last_diag_ports_scroll_geom` 为 Some，max_scroll = 30×30 − 386 = **514**（body 194..652，提示行底上移 40 得表格 226..612 → 视口 386），与期望差 <0.01。
+  - 滚轮：指针 (20,20) 在 body 外滚轮 → 偏移仍 0；移入 body (500,400) 滚 −120 → 0 < s1 ≤ max；两次 −600 → 夹到 max_scroll；+3000 → 回 0。
+  - 拖拽滑块：指针按下轨道中 x、滑块顶下 25 px → `diag_ports_drag == Some(25.0)` 且偏移仍 0；拖到「抓取点 + 半行程」→ 偏移 ≈ max_scroll/2；拖过底 → 夹到 max_scroll 且 drag 仍 Some(25.0)；松开 → drag None、偏移保持 max。
+  - 底部抓滑块顶下 10 px → Some(10.0)；拖到轨道上方 → 夹到 0；松开 drag None。
+  - 按滑块下方轨道（轨道底 −20）→ 抓 `thumb_h/2`；拖到近底 → 偏移 ≈ max_scroll；松开 drag None。
+  - 截为 3 个端口（90 px < 386，适配）→ 偏移夹到 0、drag None、几何 None。
+- 定向 `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 diagnostics_` → **25 passed，0 failed**（63.95 s；含新测、第 128 段滚动条测试、全部既有诊断测试/参考快照——共用 helper 重构后问题/设备两页行为与像素未变，快照无变化）；新测单跑 1 passed（2.66 s；编译+运行 99.3 s）。
+- 全量 `cargo test --workspace --offline -- --test-threads=1` → **rc=0，368 passed，0 failed，BAD=0**（app bin 163 = 162+1，508.17 s；core lib 103，3.16 s；daemon_tests 14，12.17 s；config 9，0.15 s；其余同前；整个 cargo 命令 582.4 s；无 d3d10warp.dll 崩溃）；无快照变化。
+
+### 已知差异与局限（P5c 第一百二十九段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–129 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. 「串口」表与「设备」表/「问题」页共用自绘 4 px 细滚动条（命中 10 px、ResizeVertical、活动加深；外观非 Qt 平台滚动条像素）；按轨道不跳页（抓滑块中心，拖才动）；拖动同帧行位置滞后一帧。
+3. 串口表不像 QTableWidget 那样选中行/键盘导航（Python port_table 默认 SelectItems 可点选行；Rust 此前就只读绘制无选择，属既有差异，本段只补滚动）；滚轮只在 body 内生效（含底部提示行区域，同在 body 内的滚轮范围）。
+4. 串口列表刷新（refresh_diagnostics 每 5 s 取样）时偏移保留并 clamp（不重置到顶）；打开诊断对话框时串口表偏移归 0。若端口数在滚动中变化，滑块位置随内容高度重算。
+5. 未改「通信原帧/配置/链路自检」文本窗格（已有自身滚动）；未改诊断其它页/按钮；未改滚轮/键盘逻辑。
+6. 仅离屏 wgpu/kittest（无真实桌面鼠标、无仪表）；真桌面滚动/拖拽待构建 6 部署后授权窗口复验；未改 Python 参考（3138d28）。
+

@@ -2836,6 +2836,8 @@ impl MainView {
         self.dialog_state.diag_tip_since = None;
         self.dialog_state.diag_devices_scroll = 0.0;
         self.dialog_state.diag_devices_drag = None;
+        self.dialog_state.diag_ports_scroll = 0.0;
+        self.dialog_state.diag_ports_drag = None;
         self.dialog_state.diag_sel = None;
         self.dialog_state.diag_sel_drag = false;
         self.dialog_state.diag_ctx = None;
