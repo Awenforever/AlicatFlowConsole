@@ -414,6 +414,10 @@ pub struct UiState {
     /// successful connect (real or demo) or an applied scan sets it true; leaving demo recomputes
     /// `cfg.ui_scan_confirmed and cfg.devices`.
     pub identity_known: bool,
+    /// main_window._pre_demo_cfg (572, 3835, 3885–3887): the real-profile configuration saved before demo mode
+    /// rewrites the in-memory cfg (demo nameplate labels from start_simulator). Leaving demo restores it
+    /// (_restore_real_profile); None outside demo (or before any demo entry).
+    pub pre_demo_cfg: Option<AppConfig>,
     pub read_only: bool,
     pub engine: Option<EngineHandle>,
     pub stats: Option<ExperimentStats>,
@@ -572,6 +576,8 @@ fn column_index(letter: &str) -> usize {
 impl UiState {
     pub fn new(cfg: AppConfig, config_label: String, demo: bool, read_only: bool) -> Self {
         let identity_known = cfg.ui_scan_confirmed || demo; // main_window.__init__ 653
+        // main_window.__init__ 572: self._pre_demo_cfg = copy.deepcopy(cfg) if demo else None (taken before demo labels)
+        let pre_demo_cfg = if demo { Some(cfg.clone()) } else { None };
         let snapshots = cfg.devices.iter().filter(|d| d.enabled).map(offline_snapshot).collect();
         let view_mode = if cfg.ui_view_mode == "grid" { ViewMode::Grid } else { ViewMode::List };
         Self {
@@ -586,7 +592,7 @@ impl UiState {
             log_recent: std::collections::HashMap::new(),
             log_clock: None,
             stats: None,
-            cfg, config_label, demo, read_only, identity_known, engine: None,
+            cfg, config_label, demo, read_only, identity_known, pre_demo_cfg, engine: None,
             pending_logs: Arc::new(Mutex::new(Vec::new())),
             raw_queue: Arc::new(Mutex::new(Vec::new())),
             snapshots, connected: false, connect_message: String::new(), connect_failed: false, connect_attempts: 0, next_connect_retry: None, connection_log_sig: None,
@@ -732,19 +738,66 @@ impl UiState {
         if self.demo {
             if self.connected { self.disconnect(); }
             self.demo = false;
-            // main_window 3892–3894 (leaving demo): _identity_known = bool(cfg.ui_scan_confirmed and cfg.devices)
-            self.identity_known = self.cfg.ui_scan_confirmed && !self.cfg.devices.is_empty();
+            self.restore_real_profile();
             self.push_log("INFO", "已退出演示模式：演示设备与连接已清理。".into());
         } else {
             // Demo and read-only are opposite promises (Python set_demo_mode: "Turning demo on
             // leaves read-only first") — the switch logs 只读安全模式已关闭 before the simulator starts.
             if self.read_only { self.set_read_only(false); }
+            // main_window.set_demo_mode(True): if self.worker: self.stop_worker() — stop whatever engine is live first
+            // (start_simulator keeps an existing engine and would otherwise connect the real bus in demo mode)
+            if self.engine.is_some() {
+                if self.connected { self.disconnect(); }
+                self.engine = None;
+            }
+            // main_window.set_demo_mode 3835: self._pre_demo_cfg = copy.deepcopy(self.cfg) before _apply_demo_labels
+            self.pre_demo_cfg = Some(self.cfg.clone());
             // main_window.set_demo_mode(True) logs 演示模式已开启。 after clearing read-only and before the rebuild
             self.push_log("INFO", "演示模式已开启。".into());
             self.demo = true;
             self.start_simulator();
             self.connect();
         }
+    }
+
+    /// main_window._restore_real_profile (3883–3913) — undo the in-memory demo overrides when demo mode is left:
+    /// restore cfg from the _pre_demo_cfg backup (or reload the real profile like load_config() when there is none),
+    /// retarget the workbook conditions against the real mappings, recompute _identity_known, drop the demo session's
+    /// tracking/edits/supply verdicts and put the real profile's enabled devices back as offline snapshots
+    /// (_last_snapshots = {}, _rebuild_cards). The workbook itself is untouched.
+    fn restore_real_profile(&mut self) {
+        let backup = self.pre_demo_cfg.take();
+        self.cfg = match backup {
+            Some(cfg) => cfg,
+            None => {
+                // Python: self.cfg = copy.deepcopy(backup) if backup is not None else load_config()
+                let path = self.config_path_override.clone();
+                match alicat_core::config::load_config(path.as_deref()) {
+                    Ok(cfg) => cfg,
+                    Err(e) => { self.push_log("WARN", format!("读取配置失败：{e}")); self.cfg.clone() }
+                }
+            }
+        };
+        // Demo mode forces every mapping to be associated; the real profile has to drop those associations/targets again
+        // (main_window 3902–3905: if self.workbook is not None: retarget_conditions(self.conditions, self.cfg.excel.mappings))
+        if let Some(wb) = self.workbook.as_mut() {
+            alicat_core::excel::retarget_conditions(&mut wb.conditions, &self.cfg.excel.mappings);
+        }
+        // main_window 3892–3894: self._identity_known = bool(self.cfg.ui_scan_confirmed and self.cfg.devices)
+        self.identity_known = self.cfg.ui_scan_confirmed && !self.cfg.devices.is_empty();
+        // _trend_history.clear(); _supply_warnings.clear(); supply_monitor.reset(); _connection_log_sig = None
+        // (reset_card_tracking also drops card_settle/card_recent/card_sig/recent_actuals/supply_log_seen)
+        self.reset_card_tracking();
+        self.connection_log_sig = None;
+        // _edited_cells.clear(); _pending_edits.clear()
+        self.edited_cells.clear();
+        self.pending_edits.clear();
+        // _last_snapshots = {} then _rebuild_cards: the real profile's enabled devices are listed offline again (no
+        // simulated readings survive the demo session); connected/state was already cleared by disconnect()
+        self.connected = false;
+        self.snapshots = self.cfg.devices.iter().filter(|d| d.enabled).map(offline_snapshot).collect();
+        // _set_state("disconnected", "已退出演示模式")
+        self.status_detail = "已退出演示模式".to_string();
     }
 
     pub fn set_read_only(&mut self, value: bool) {

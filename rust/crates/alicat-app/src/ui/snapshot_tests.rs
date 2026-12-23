@@ -79,6 +79,139 @@ fn demo_state_flow_and_workbook() {
 }
 
 #[test]
+fn demo_exit_restores_pre_demo_cfg_and_real_profile_like_python() {
+    // main_window.set_demo_mode / _restore_real_profile (572, 3834–3853, 3883–3913):
+    // entering demo saves _pre_demo_cfg (deepcopy before demo nameplate labels) and stops the running worker/engine;
+    // leaving demo restores that cfg (labels/mappings), retargets the workbook conditions against the real mappings,
+    // recomputes _identity_known = bool(cfg.ui_scan_confirmed and cfg.devices), clears tracking/supply/edit state,
+    // drops the simulated snapshots and lists the real profile's enabled devices as offline snapshots again.
+    use alicat_core::bus::{FlowBus, InfoRead};
+    use alicat_core::error::{CoreError, CoreResult};
+    use alicat_core::model::{DeviceConfig, Frame};
+    struct DeadBus;
+    impl FlowBus for DeadBus {
+        fn connect(&mut self) -> CoreResult<()> { Err(CoreError::Transport("COM测试: 拒绝访问".into())) }
+        fn disconnect(&mut self) {}
+        fn poll_device(&mut self, _d: &DeviceConfig) -> CoreResult<Frame> { Err(CoreError::Transport("模拟超时".into())) }
+        fn set_setpoint(&mut self, _d: &DeviceConfig, _v: f64) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn shut_device(&mut self, _d: &DeviceConfig) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn hold_closed(&mut self, _d: &DeviceConfig) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn cancel_hold(&mut self, _d: &DeviceConfig) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn set_gas(&mut self, _d: &DeviceConfig, _g: &str) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn set_units(&mut self, _d: &DeviceConfig, _u: &str) -> CoreResult<String> { Err(CoreError::Transport("模拟".into())) }
+        fn detect_setpoint_dialect(&mut self, _d: &DeviceConfig) -> String { "明文".into() }
+        fn read_info(&mut self, _d: &DeviceConfig) -> CoreResult<InfoRead> { Err(CoreError::Transport("模拟".into())) }
+        fn read_data_table(&mut self, _d: &DeviceConfig) -> CoreResult<Vec<String>> { Err(CoreError::Transport("模拟".into())) }
+        fn read_manufacturer(&mut self, _d: &DeviceConfig) -> CoreResult<Vec<String>> { Err(CoreError::Transport("模拟".into())) }
+        fn tare_device(&mut self, _d: &DeviceConfig) -> CoreResult<String> { Err(CoreError::Transport("模拟".into())) }
+        fn set_read_only(&mut self, _f: bool) {}
+        fn take_write_note(&mut self) -> String { String::new() }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+    }
+    let dir = std::env::temp_dir().join(format!("alicat-demo-restore-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // ---- a confirmed real profile with its own (non-demo) labels and mappings, plus a loaded workbook
+    let mut cfg = demo_config();
+    cfg.ui_scan_confirmed = true;
+    cfg.devices[0].label = "CH4 真实铭牌 · 500 SCCM".into();
+    cfg.devices[1].label = "C2H4 真实铭牌 · 500 SCCM".into();
+    let real_cfg = cfg.clone();
+    let mut st = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    st.config_path_override = Some(dir.join("config.json"));
+    st.freeze_poll = true;
+    assert!(st.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    st.poll_now();
+    assert_eq!(st.conditions().len(), 318);
+    assert!(st.identity_known && !st.demo);
+    assert!(st.pre_demo_cfg.is_none(), "no demo backup outside demo mode");
+    assert!(st.conditions()[0].targets.contains_key("ch4_main"), "real profile target computed from mapping H");
+    // ---- enter demo: backup before demo labels, labels applied in memory, simulator connected
+    st.toggle_demo();
+    assert!(st.demo && st.connected, "simulator connected: {}", st.connect_message);
+    assert_eq!(st.cfg.devices[0].label, "CH4 · MC-L-500 · 500 SCCM", "demo nameplate labels applied in memory");
+    assert_eq!(st.cfg.devices[1].label, "C2H4 · 21-1-02-0-500-500 · #470593");
+    assert_eq!(st.pre_demo_cfg.as_ref().unwrap().devices[0].label, real_cfg.devices[0].label, "the pre-demo backup keeps the real labels");
+    assert!(st.snapshots.iter().all(|s| s.online), "simulated snapshots are online while in demo");
+    assert!(st.logs.iter().any(|e| e.text == "演示模式已开启。"));
+    // demo-session runtime state that _restore_real_profile must drop
+    st.edited_cells.insert(("101.325kPa".into(), 0, "H".into()));
+    st.pending_edits.insert(("101.325kPa".into(), 0, "H".into()), Some("1".into()));
+    st.supply_warnings.insert("ch4_main".into(), alicat_core::supply::SupplyWarning { severity: "warning".into(), text: "demo".into() });
+    st.recent_actuals.insert("ch4_main".into(), vec![Some(1.0)]);
+    st.connection_log_sig = Some(vec![("x".into(), true, String::new())]);
+    st.status_detail = "手动设定完成".into();
+    // simulate the demo-side association override: mapping H is treated as unassociated and the workbook is retargeted
+    st.cfg.excel.mappings[0].column.clear();
+    st.cfg.excel.mappings[0].header.clear();
+    {
+        let mappings = st.cfg.excel.mappings.clone();
+        if let Some(wb) = st.workbook.as_mut() { alicat_core::excel::retarget_conditions(&mut wb.conditions, &mappings); }
+    }
+    assert!(!st.conditions()[0].targets.contains_key("ch4_main"), "demo-side retarget dropped the target");
+    // ---- leave demo: restore, retarget, reset
+    st.toggle_demo();
+    assert!(!st.demo && !st.connected);
+    assert_eq!(st.cfg.devices[0].label, real_cfg.devices[0].label, "leaving demo restores the pre-demo real cfg (labels)");
+    assert_eq!(st.cfg.devices[1].label, real_cfg.devices[1].label);
+    assert_eq!(st.cfg.excel.mappings[0].column, "H", "…and the real mappings (not the demo-session override)");
+    assert_eq!(st.cfg.excel.mappings[0].header, real_cfg.excel.mappings[0].header);
+    assert!(st.pre_demo_cfg.is_none(), "the backup is consumed on restore");
+    assert!(st.identity_known, "restored confirmed profile → identity known");
+    assert!(st.conditions()[0].targets.contains_key("ch4_main"), "the workbook conditions are retargeted against the restored real mappings");
+    assert_eq!(st.conditions().len(), 318, "the workbook itself is untouched");
+    assert_eq!(st.snapshots.len(), 4);
+    assert!(st.snapshots.iter().all(|s| !s.online && s.mass_flow.is_none()), "real profile's enabled devices are listed as offline snapshots again (no simulated readings)");
+    assert!(st.edited_cells.is_empty() && st.pending_edits.is_empty(), "edited/pending cells cleared");
+    assert!(st.supply_warnings.is_empty() && st.recent_actuals.is_empty(), "supply verdicts and trend history cleared");
+    assert!(st.connection_log_sig.is_none(), "connection log signature cleared");
+    assert_eq!(st.status_detail, "已退出演示模式", "_set_state(\"disconnected\", \"已退出演示模式\")");
+    assert_eq!(st.logs.last().unwrap().text, "已退出演示模式：演示设备与连接已清理。", "exit line appended after the restore");
+    // ---- entering demo while a real engine is live stops it first (Python: if self.worker: self.stop_worker())
+    let mut cfg2 = demo_config(); // unconfirmed profile with a real (non-demo) nameplate
+    cfg2.devices[0].label = "CH4 真实铭牌 · 500 SCCM".into();
+    let mut st2 = UiState::new(cfg2.clone(), "config.example.json".into(), false, false);
+    st2.config_path_override = Some(dir.join("config2.json"));
+    st2.freeze_poll = true;
+    st2.engine = Some(crate::ui::state::EngineHandle::direct(alicat_core::engine::Engine::new(cfg2.clone(), Box::new(DeadBus))));
+    st2.connect();
+    assert!(!st2.connected && st2.engine.is_some(), "the real transport refused to open; its failing engine is still installed");
+    assert!(!st2.identity_known, "failed real connect never confirms identity");
+    st2.toggle_demo();
+    assert!(st2.demo, "demo is on");
+    assert!(st2.connected, "the failing real engine was torn down; the built-in simulator is connected instead");
+    assert!(st2.snapshots.iter().all(|s| s.online), "online simulated snapshots");
+    assert_eq!(st2.cfg.devices[0].label, "CH4 · MC-L-500 · 500 SCCM");
+    assert!(st2.identity_known, "demo connect marks the identity known");
+    st2.toggle_demo();
+    assert!(!st2.demo && !st2.connected);
+    assert_eq!(st2.cfg.devices[0].label, cfg2.devices[0].label, "the backup taken when toggling demo on is restored");
+    assert!(!st2.identity_known, "unconfirmed profile → identity unknown again after leaving demo");
+    assert!(st2.snapshots.iter().all(|s| !s.online));
+    // ---- unconfirmed real profile: leaving demo clears the identity again; snapshots stay offline for the placeholder
+    let cfg_u = demo_config(); // ui_scan_confirmed=false
+    let mut st3 = UiState::new(cfg_u.clone(), "config.example.json".into(), false, false);
+    st3.config_path_override = Some(dir.join("config3.json"));
+    st3.toggle_demo();
+    assert!(st3.demo && st3.connected && st3.identity_known);
+    st3.toggle_demo();
+    assert!(!st3.demo && !st3.connected);
+    assert!(!st3.identity_known, "unconfirmed restored profile → identity unknown (placeholder)");
+    assert_eq!(st3.snapshots.len(), 4);
+    assert!(st3.snapshots.iter().all(|s| !s.online), "offline snapshots listed but the panel shows the placeholder");
+    // ---- demo launched from config (demo_from_config): backup taken at construction (572); exit restores the real cfg
+    let mut st4 = UiState::demo_from_config(cfg_u.clone(), "config.example.json".into(), false, true);
+    st4.config_path_override = Some(dir.join("config4.json"));
+    assert!(st4.demo && st4.connected && st4.pre_demo_cfg.is_some(), "demo=True at init stores _pre_demo_cfg");
+    st4.toggle_demo();
+    assert_eq!(st4.cfg.devices[0].label, cfg_u.devices[0].label, "labels restored to the pre-demo cfg");
+    assert_eq!(st4.cfg.excel.mappings, real_cfg.excel.mappings, "cfg restored from the init backup");
+    assert!(!st4.identity_known);
+    assert!(st4.snapshots.iter().all(|s| !s.online));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn snapshot_small_window_layout() {
     let cfg = demo_config();
     let mut state = UiState::demo_from_config(cfg, "config.example.json".into(), false, true);
@@ -4839,10 +4972,16 @@ fn source_pick_is_cancelled_when_cards_rebuild_like_python() {
     let dir = std::env::temp_dir().join(format!("alicat-rebuild-{}-{}", std::process::id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     std::fs::create_dir_all(&dir).unwrap();
-    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
-    state.poll_now();
+    // Real profile first, load the workbook, then enter demo: _pre_demo_cfg (Python 3835) therefore carries the
+    // workbook path; leaving demo restores it and Action::Reload reloads through the import preview instead of the
+    // native file picker (which would block without a desktop).
+    let mut state = UiState::new(demo_config(), "config.example.json".into(), false, false);
     state.config_path_override = Some(dir.join("config.json"));
     assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.toggle_demo();
+    assert!(state.demo && state.connected);
+    assert_eq!(state.pre_demo_cfg.as_ref().map(|c| !c.excel.path.is_empty()), Some(true), "the demo backup carries the loaded workbook path");
+    state.poll_now();
     state.freeze_poll = true;
     state.view_mode = ViewMode::List;
     let mut v = MainView::new(state);

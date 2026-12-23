@@ -5108,3 +5108,47 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. 未做真实桌面渲染的像素对拍（仅离屏 wgpu 渲染两张 PNG + 状态/交互断言 + Python 离屏探针）；占位图上「尚未扫描设备」的既有视觉未改（虚线圆角框、12.5 px 灰字）。未改工具栏（顶部）其它按钮、未改设备面板既有交互逻辑与布局几何（show_panel 为真时与之前完全一致）。
 6. 旧 `snapshot_main_disconnected_shows_configured_devices` 的注释曾称 Python 在未确认未连接时列出离线卡片——经离屏探针证实不准确，已改写；之前「2026-12-21 ustc-mw 离线卡片」真桌面发现对应的是已确认 profile。
 
+
+---
+
+## P5c（第一百三十二段 · 真机验收驱动修复 ⑭）：退出演示模式还原真实配置（`_pre_demo_cfg` 备份 + `_restore_real_profile`），进入演示先停旧引擎
+
+> 续第 131 段。R148 仍按用户指示等通知再做 ustc-mw 部署/真机。第 131 段把「退出 demo 后只按当前 cfg 重算 identity_known、不还原 demo 对 cfg 的标签修改」列为既有差异；本段按 Python `main_window.set_demo_mode` / `_restore_real_profile` 补上备份与还原，并修掉「进入 demo 时若已有旧引擎（例如失败的真实引擎）会被 `start_simulator` 早退保留、随后 `connect()` 仍连旧总线」这一缺陷。
+
+### 基准（Python，3138d28，未改）
+- 572 `MainWindow.__init__`：`self._pre_demo_cfg = copy.deepcopy(cfg) if demo else None`（在 demo 标签之前）。
+- 3812–3859 `set_demo_mode`：`if self.worker: self.stop_worker()`；进入时 3835 `self._pre_demo_cfg = copy.deepcopy(self.cfg)`、`self.demo = True`、`self._apply_demo_labels(self.cfg)`、INFO「演示模式已开启。」；退出时 3848 `self.demo = False`、3852 `self._restore_real_profile()`、3853 INFO「已退出演示模式：演示设备与连接已清理。」。
+- 3883–3913 `_restore_real_profile`：`backup = self._pre_demo_cfg; self._pre_demo_cfg = None; self.cfg = copy.deepcopy(backup) if backup is not None else load_config()`；`_devices/_mappings` 重取；`_identity_known = bool(self.cfg.ui_scan_confirmed and self.cfg.devices)`；清 `_trend_history / _last_snapshots / _supply_warnings / supply_monitor.reset() / _connection_log_sig / _edited_cells / _pending_edits`；若 `workbook` 非空就 `retarget_conditions(self.conditions, self.cfg.excel.mappings)`（注释：demo 期间强制所有 mapping 关联，真实 profile 必须去掉这些关联与目标）；`state="disconnected"; connected=False; _set_state("disconnected", "已退出演示模式")`；随后 `_update_identity_ui` 等。Workbook 本身不动。
+- **离屏探针（PySide6 offscreen，只写 scratch）**：`MainWindow(load_config(config.example.json), demo=True)` → `_pre_demo_cfg.excel.path == ''`；随后 `load_excel(data/实验工况表.xlsx, interactive=False)` → `win.cfg.excel.path = <该路径>`、`win._pre_demo_cfg.excel.path 仍为 ''`；`set_demo_mode(False)` → `cfg.excel.path == ''`、`workbook.path 仍是该路径`、`action_reload.isEnabled() == False`（6108 `action_reload.setEnabled(bool(self.cfg.excel.path))`）。即：demo 期间载入的工作簿在退出 demo 后 cfg 里不再带路径（备份里没有），真实 profile 的其它字段整体回到进入 demo 之前的备份。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/state.rs`：
+  - `UiState` 新字段 `pub pre_demo_cfg: Option<AppConfig>`（doc 注释引 Python 行号）。`UiState::new`：`let pre_demo_cfg = if demo { Some(cfg.clone()) } else { None };`（572）并初始化。
+  - `toggle_demo` 退出分支：`disconnect`、`demo=false` 后调用新私有方法 `restore_real_profile()`，再写退出 INFO 日志（对齐 3852–3853 顺序；原第 131 段的内联 identity_known 重算移入 `restore_real_profile`）。
+  - `toggle_demo` 进入分支：清只读后，若 `engine.is_some()` 则（已连接先 `disconnect()`）`self.engine = None;`（对齐 3832–3833 `if self.worker: self.stop_worker()`；注意 Rust 原 `start_simulator` 在 engine 已存在时直接 return，不丢弃旧引擎就会用旧总线「演示连接」）；随后 `self.pre_demo_cfg = Some(self.cfg.clone());`（在 `start_simulator` 改标签之前，对齐 3835），再写「演示模式已开启。」日志、`demo=true`、`start_simulator()`、`connect()`。
+  - 新 `fn restore_real_profile(&mut self)`（对齐 3883–3913）：`backup = pre_demo_cfg.take()` → 有则 `self.cfg = backup`，无则 `load_config(self.config_path_override.as_deref())`（Python 的 `load_config()`；读取失败记 WARN 并保留当前 cfg）；若 `workbook` 存在 → `alicat_core::excel::retarget_conditions(&mut wb.conditions, &self.cfg.excel.mappings)`；`identity_known = cfg.ui_scan_confirmed && !cfg.devices.is_empty()`；`reset_card_tracking()`（清 card_settle/card_recent/card_sig/recent_actuals/supply_monitor/supply_warnings/supply_log_seen）＋ `connection_log_sig = None`；清 `edited_cells`、`pending_edits`；`connected = false`、snapshots 重建为真实 cfg 上 enabled 设备的离线快照（`offline_snapshot`，不含演示读数）；`status_detail = "已退出演示模式"`。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：
+  - 新增 `demo_exit_restores_pre_demo_cfg_and_real_profile_like_python`（见验证）。
+  - 既有 `source_pick_is_cancelled_when_cards_rebuild_like_python` 夹具调整：原夹具用 `demo_from_config`（构造即 demo，备份里 `cfg.excel.path` 为空）再 `load_workbook`，走新还原后 `Action::Reload` 看到空路径 → 调用原生文件选择框（rfd IFileOpenDialog）在无桌面测试里阻塞（见下「验证过程」）。改为真实流程：`UiState::new(demo_config(), …, false, false)` → load_workbook → `toggle_demo()` 进入 demo（备份携带工作簿路径，断言之）→ `poll_now` → freeze_poll → 建 Harness。测试步骤/断言未改。
+
+### 验证
+- 新测 `demo_exit_restores_pre_demo_cfg_and_real_profile_like_python`（全部 local，无网络/无串口；temp config 覆盖）：
+  - 已确认真实 profile（demo_config + `ui_scan_confirmed=true` + 两台真实铭牌标签）→ 载入 318 条工况工作簿 → poll_now：identity_known=true、`pre_demo_cfg==None`、第 0 条 targets 含 ch4_main（映射 H）。
+  - 进 demo（`toggle_demo`）：demo+connected（模拟器）；cfg 标签换成演示铭牌（"CH4 · MC-L-500 · 500 SCCM"、"C2H4 · 21-1-02-0-500-500 · #470593"）；备份里仍是真实标签；snapshots 全在线；有「演示模式已开启。」日志。
+  - 人为写入会话态（edited_cells、pending_edits、supply_warnings、recent_actuals、connection_log_sig、status_detail）并模拟 demo 侧映射覆盖（清 mapping H 的 column/header 后 retarget → 第 0 条 target 丢失）。
+  - 退 demo：!demo && !connected；cfg 标签回到真实铭牌；mappings[0] 还原为 H 与真实 header；备份被消费（None）；identity_known=true（确认 profile）；工作簿 318 条仍在，第 0 条 targets 重新含 ch4_main（按真实映射 retarget）；4 条快照全部离线且 mass_flow=None（无演示读数）；edited_cells/pending_edits/supply_warnings/recent_actuals 空、connection_log_sig None、status_detail=="已退出演示模式"；最后一条日志为「已退出演示模式：演示设备与连接已清理。」。
+  - 旧引擎被停：未确认 profile 装一个 `DeadBus`（connect 立即 Err 的真实传输替身）直连引擎 → `connect()` 失败但 engine 仍在；`toggle_demo()` → demo 且 connected（旧失败引擎被丢弃、模拟器连上）、snapshots 全在线、标签为演示铭牌、identity_known=true；再退 demo → 还原进入 demo 时的备份（真实铭牌）、identity_known=false（未确认）、snapshots 全离线。
+  - 未确认 profile 直接进出 demo → identity_known true→false、4 条离线快照（第 131 段的占位逻辑会显示占位）。
+  - `demo_from_config(…)`（构造即 demo）：`pre_demo_cfg.is_some()`；退出后标签/mappings 回到构造时传入的 cfg（572 备份）、identity_known=false、快照全离线。
+- 定向：新测 1 passed（1.90 s；编译+运行 32.3 s）；第 131 段新测 `identity_known_gates_device_panel_and_view_toggle_like_python` 重跑 1 passed（5.51 s）；`demo_state_flow_and_workbook`、`snapshot_main_readonly_after_demo_exit`、`snapshot_main_disconnected_shows_configured_devices` 均 1 passed。
+- 验证过程（如实记）：第一次全量跑到第 151 个测试 `source_pick_is_cancelled_when_cards_rebuild_like_python` 时进程空闲不打印（cargo/test 进程 CPU 不增、日志 20 分钟不增长）——停掉后单跑该测复现；在该测内临时加 eprintln 标记（已移除）定位到第 (4) 段 `Action::Reload`；原因如上：新还原逻辑使 `cfg.excel.path` 回到备份里的空串 → `handle_action(Reload)` 走 `pick_excel()` 原生文件框。用 Python 离屏探针确认 Python 在同序列下 `cfg.excel.path == ''` 且 `action_reload.isEnabled() == False`，即还原行为本身与 Python 一致；随后按真实流程调整该测试夹具（先进真实 profile 载工作簿再进 demo），该测单跑 1 passed（3.46 s；编译+运行 28.7 s）。另注：宿主当时负载 82%、空闲内存约 4 GB，期间一次 rustc 编译耗时 5 分 22 秒。
+- 全量 `cargo test --workspace --offline -- --test-threads=1`（修复夹具后重跑）→ **rc=0，371 passed，0 failed，BAD=0**（app bin 166 = 165+1，444.51 s；core lib 103，3.57 s；daemon_tests 14，10.97 s；config 9，0.18 s；其余同前；整个 cargo 命令 491.9 s；无 d3d10warp.dll 崩溃）；新测与调整过夹具的 source_pick 测试均 ok。
+
+### 已知差异与局限（P5c 第一百三十二段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–132 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. Python `set_demo_mode` 的 `_switching_mode` 重入守卫、`_rebuild_after_mode_switch/_finish_mode_switch` 的分步异步重建（含表格列重建、行状态刷新）、`_update_mode_labels`、`_update_progress` 等未移植（Rust 同步刷新，既有架构）；本段只补齐备份/还原/引擎停止与状态重置。
+3. Python `_restore_real_profile` 里的 `_update_*` 系列即时 UI 刷新在 Rust 由每帧 `paint` 读取状态自然完成；Rust 的 `last_apply/condition_applied_at` 等未在还原里清除（Python 也没有在本函数里清，它清的是 `_edited_cells/_pending_edits` 等所列项）。
+4. 发现一个相邻既有差异（本段未改）：工具栏「重新加载」的启用条件 Rust 为 `workbook.is_some()`，Python 为 `bool(cfg.excel.path)`（6108）。因此像本段探针那样「demo 中载入工作簿、退出 demo 后 cfg.excel.path 为空但 workbook 仍在」的状态下，Python 的重新加载按钮禁用（即使调用 `reload_excel` 也会回退到选文件框，3222–3226），Rust 工具栏却仍可点并会弹原生文件框。留待后续对齐；当前测试夹具已避开空路径触发原生框。
+5. Python 读配置失败在 `load_config()` 会直接抛错；Rust 无备份时 `load_config` 失败只记 WARN 并保留当前 cfg（不崩），属防御性差异。
+6. 未做真实桌面渲染/交互复验；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
+
