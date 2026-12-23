@@ -10,6 +10,7 @@ use crate::units::{normalize_unit, same_unit};
 use crate::util::format_g;
 use chrono::Local;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const PRESSURE_CONTROL: [&str; 6] = [
@@ -20,6 +21,43 @@ pub const PRESSURE_CONTROL: [&str; 6] = [
 pub type LogCallback = Box<dyn FnMut(&str, &str) + Send>;
 
 fn now_ts() -> String { Local::now().format("%Y-%m-%dT%H:%M:%S").to_string() }
+
+/// Cross-process tare guard ledger (see Engine::tare_device): last successful tare per physical unit id, Unix seconds.
+pub const TARE_HISTORY_FILE: &str = "tare-history.json";
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn tare_history_path() -> PathBuf { crate::config::logs_dir().join(TARE_HISTORY_FILE) }
+
+/// Seconds still to wait before this unit may be tared again, from a persisted ledger. None = not blocked.
+/// A timestamp in the future (clock moved back) counts as elapsed 0 and therefore waits the full interval.
+pub(crate) fn persisted_tare_wait(history: &BTreeMap<String, i64>, unit_id: &str, now_unix: i64, min_interval_s: f64) -> Option<i64> {
+    let last = *history.get(unit_id)?;
+    let elapsed = now_unix.saturating_sub(last).max(0) as f64;
+    if elapsed < min_interval_s { Some((min_interval_s - elapsed) as i64) } else { None }
+}
+
+/// Missing, unreadable or corrupt ledgers read as empty (fail open: an IO problem must not lock a device out).
+fn read_tare_history(path: &Path) -> BTreeMap<String, i64> {
+    let Ok(text) = std::fs::read_to_string(path) else { return BTreeMap::new(); };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { return BTreeMap::new(); };
+    value.get("tare_at_unix").and_then(|v| v.as_object())
+        .map(|m| m.iter().filter_map(|(k, v)| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).map(|n| (k.clone(), n))).collect())
+        .unwrap_or_default()
+}
+
+fn write_tare_history(path: &Path, history: &BTreeMap<String, i64>) {
+    if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+    let value = serde_json::json!({"version": 1, "tare_at_unix": history});
+    if let Ok(text) = serde_json::to_string_pretty(&value) {
+        let mut tmp = path.as_os_str().to_os_string();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        if std::fs::write(&tmp, text.as_bytes()).is_ok() { let _ = std::fs::rename(&tmp, path); }
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 struct RetryState {
@@ -906,6 +944,20 @@ impl Engine {
             }
         }
         if !confirm_zero_flow { return (false, format!("{}: 未确认零流量，已取消。", device.label)); }
+        // Cross-process EEPROM protection: the in-memory tare_at / eeprom_writes only cover this Engine (one process).
+        // On ustc-mw 2026-12-23 Unit B (CH4 B · COM4 / scan_b) was tared by the GUI at 16:58:04 and then again by
+        // alicatd's RPC at ~17:07 because neither process could see the other's timer (two EEPROM writes in ~10 min).
+        // For the real serial bus the last successful tare per physical unit id is persisted to <logs>/tare-history.json,
+        // so the 600 s guard now also holds across the window, alicatd and CLI processes. Simulator/stub buses have no
+        // EEPROM and keep the in-memory guard only.
+        let real_bus = self.bus.as_any_mut().downcast_mut::<crate::bus::AlicatBus>().is_some();
+        let history_path = tare_history_path();
+        if real_bus {
+            let history = read_tare_history(&history_path);
+            if let Some(wait_s) = persisted_tare_wait(&history, &device.unit_id, unix_now(), min_interval_s) {
+                return (false, format!("{}: 距上次调零不足 {} 秒，请等待 {} 秒（保护 EEPROM）。", device.label, min_interval_s as i64, wait_s.max(0)));
+            }
+        }
         let before = (snap.mass_flow, snap.pressure, snap.temperature);
         if let Err(exc) = self.note_eeprom_write(&device, "调零") {
             let msg = format!("{}: 调零被拒绝：{exc}", device.label);
@@ -917,6 +969,11 @@ impl Engine {
             Err(exc) => { let msg = format!("{}: 调零被拒绝：{exc}", device.label); self.log("ERROR", &msg); return (false, msg); }
         };
         self.tare_at.insert(device.id.clone(), Instant::now());
+        if real_bus {
+            let mut history = read_tare_history(&history_path);
+            history.insert(device.unit_id.clone(), unix_now());
+            write_tare_history(&history_path, &history);
+        }
         self.log("INFO", &format!("{}: 已发送调零命令 {}，设备应答 {:?}", device.label, build_tare(&device.unit_id), answer));
         let after_snap = match self.poll_one(&device, false, None) { Ok(s) => s, Err(e) => { return (false, format!("{}: 调零后轮询失败：{e}", device.label)); } };
         if !after_snap.online {
@@ -1075,5 +1132,39 @@ impl Engine {
             "reconnecting": total - online,
             "last_condition": self.last_condition.as_ref().map(|c| c.display_name()).unwrap_or_default(),
         })
+    }
+}
+
+
+#[cfg(test)]
+mod tare_history_guard_tests {
+    use super::*;
+
+    #[test]
+    fn persisted_tare_wait_is_zero_until_interval_elapsed() {
+        let mut h = BTreeMap::new();
+        assert_eq!(persisted_tare_wait(&h, "B", 1_000, 600.0), None, "an unknown unit is not blocked");
+        h.insert("B".to_string(), 1_000);
+        assert_eq!(persisted_tare_wait(&h, "B", 1_004, 600.0), Some(596), "596 s left after 4 s");
+        assert_eq!(persisted_tare_wait(&h, "B", 1_000, 600.0), Some(600));
+        assert_eq!(persisted_tare_wait(&h, "B", 999, 600.0), Some(600), "a future timestamp (clock moved back) waits the full interval");
+        assert_eq!(persisted_tare_wait(&h, "B", 1_600, 600.0), None, "at the interval boundary the guard opens");
+        assert_eq!(persisted_tare_wait(&h, "A", 1_004, 600.0), None, "another unit is independent");
+    }
+
+    #[test]
+    fn tare_history_roundtrips_and_ignores_corrupt_files() {
+        let dir = std::env::temp_dir().join(format!("alicat-tare-history-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let path = dir.join("tare-history.json");
+        let mut h = BTreeMap::new();
+        h.insert("B".to_string(), 1_798_000_000_i64);
+        write_tare_history(&path, &h);
+        assert_eq!(read_tare_history(&path).get("B").copied(), Some(1_798_000_000));
+        assert!(!path.with_extension("json.tmp").exists(), "atomic write leaves no temp file behind");
+        std::fs::write(&path, b"not json").unwrap();
+        assert!(read_tare_history(&path).is_empty(), "a corrupt ledger fails open (no device is locked out)");
+        assert!(read_tare_history(&dir.join("missing.json")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

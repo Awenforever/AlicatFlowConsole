@@ -4655,6 +4655,30 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 2. live 复用仅限 AlicatBus 活动传输；ModbusBus（未启用）/SimulatorBus/断开/无引擎仍走「自己开端口」：断开时端口空闲所以合理；demo 无真实串口。
 3. direct 引擎复用路径在 UI 线程同步执行（仅轮询，不被动监听）；若 direct 引擎部分串口未打开，link_check 仍会对未打开端口尝试 open_raw（可能耗时或被其他进程占用）→ 此时可能阻塞 UI 数秒；daemon 模式无此问题（真机 ustc-mw 走 daemon）。
 4. 复用路径 listen_bytes 恒 0（跳过被动监听，与 CLI --link-check-live 相同；Python live 路径亦然）。
-5. 观察未改：点击后摘要行「链路自检：全部正常」会被 1 s 的 refresh_diagnostics 用「更新于 HH:MM:SS · 已连接 N 台设备」覆盖（报告面板保留）；Python summary note 是否常驻待核对。
+5. 已核对非差异：点击后摘要行「链路自检：全部正常」会被 1 s 的 refresh_diagnostics 用「更新于 HH:MM:SS · 已连接 N 台设备」覆盖（报告面板保留）——Python `compact_diagnostics.py` 的 `refresh()`（239–256 行）每秒同样无条件 `self.summary.setText("更新于 " + …)`，`_on_link_report`（544–545 行）设置的摘要也显示到下一次刷新为止；行为一致。
 6. 本轮未再调零（Unit B 已写两次不得再调；Unit A GUI 调零仍需用户确认或改确认卡→取消/demo）、未做控制口气体 UI 反馈、未做真实指针交互（滚轮/tooltip/文本选择/键盘导航）；未改 Python 参考（3138d28 未动）、未改 ustc-mw 配置、未做 Unit E/full_scale 配置变更。
+
+
+---
+
+## P5c（第一百一十九段 · 跨进程调零守卫持久化）：真实串口总线的调零 600 s 间隔跨进程共享（<logs>/tare-history.json；Rust 安全增强，有意超出 Python 进程内守卫）
+
+> 动机（真机事故，2026-12-23 ustc-mw，REPORT.md §6.1/§7.0）：Unit B（CH4 B · COM4 / scan_b）16:58:04 经真实 GUI 调零成功，约 17:07 又经 alicatd daemon RPC 调零成功 —— 约 10 分钟内 EEPROM 实写两次。原因：§Engine::tare_device§ 的 600 s 间隔（§tare_at§）与 EEPROM 预算（§eeprom_writes§）只在引擎进程内存里，GUI/direct 引擎与 alicatd、CLI 之间互不可见（当时 daemon 内 600 s 守卫复验拒绝的是同一进程内第二次调用）。本段先把「同一物理设备 10 分钟内只调零一次」这条保护跨进程共享。
+
+### 改动（§rust/crates/alicat-core/src/engine.rs§）
+- 新常量 §TARE_HISTORY_FILE = "tare-history.json"§；新私有助手：§tare_history_path()§（§config::logs_dir()§ = app_data_dir()/logs；安装版经 exe 目录 §data-path.txt§ 解析到 §C:\ProgramData\AlicatFlowConsole\logs§，与 link-check.json、会话日志同处；GUI、alicatd、安装版 CLI 用同一 exe 目录 → 同一账本）；§unix_now()§；§persisted_tare_wait(history, unit_id, now_unix, min_interval_s) -> Option<i64>§；§read_tare_history(path) -> BTreeMap<String,i64>§（JSON §{"version":1,"tare_at_unix":{"<unit_id>":<unix秒>}}§；缺失/不可读/损坏 → 空表 **fail-open**：IO 问题绝不能把一台设备永久锁死）；§write_tare_history(path, history)§（写 §<path>.tmp§ 再 rename 原子替换）。
+- §Engine::tare_device§：在原有守卫（只读 / 未连接 / 离线 / 内存 600 s / 设定值归零 / 流量归零 / confirm_zero_flow）通过之后、§note_eeprom_write§ 与任何真实写设备动作之前：
+  - §real_bus = self.bus.as_any_mut().downcast_mut::<crate::bus::AlicatBus>().is_some()§ —— 只对真实串口总线生效；§SimulatorBus§ / 测试 stub 没有 EEPROM，不读写账本，行为完全不变（既有测试不受影响）。
+  - §real_bus§ 时读账本；若该物理 §unit_id§ 距上次成功调零 §< min_interval_s§ → 返回 §(false, "{label}: 距上次调零不足 {N} 秒，请等待 {wait} 秒（保护 EEPROM）。")§（与内存守卫同文案；不调用 §note_eeprom_write§、不发送任何串口帧）。时间戳在未来（时钟回拨）按已过 0 s 处理 → 等满整个间隔。
+  - §bus.tare_device(&device)§ 成功返回后：把 §unit_id → unix_now()§ 合并进账本并原子写回；随后照常轮询回读 / 记日志 / 更新内存 §tare_at§。
+- 以物理 §unit_id§ 为键（仪表接口字母 A/B…）：不同进程、不同配置设备 id（scan_a / scan_b 等）只要指向同一 unit 即共享保护；不同 unit 互相独立。
+- 不改 Python 参考（3138d28）；Python 的守卫为进程内（§worker.engine.tare_at§），本段是真实事故驱动的 Rust 安全增强 / 有意差异。
+
+### 验证（离线）
+- 定向：§cargo test -p alicat-core --lib --offline tare_history§ → **2 passed（0.14 s）**：§persisted_tare_wait_is_zero_until_interval_elapsed§（未知 unit 不阻止；4 s 后剩 596 s；同刻 600；未来时间戳 600；整 600 s 边界放行；另一 unit 独立）；§tare_history_roundtrips_and_ignores_corrupt_files§（写入/读回、无残留 .tmp、损坏 JSON fail-open 空表、缺失文件空表）。
+- 全量：§cargo test --workspace --offline -- --test-threads=1§ → **rc=0，360 passed，0 failed，BAD=0**（app bin 155 = 154+1；core lib 103 = 101+2 新测；daemon_tests 14；其余同前；app bin 590.14 s、整个 cargo 命令 1107.9 s；无 d3d10warp.dll 崩溃）。
+
+### 构建 / 部署 / 限制
+- 本段只提交代码与离线测试；**未构建、未部署 ustc-mw**（其安装仍为已真机验证的构建 4 §0930e976c87b0863§）。下次用户授权的窗口再构建（构建 5）部署；真机验证应避免任何真实 EEPROM 写入（例如仅确认账本路径/文件内容或不带真实设备的 daemon 测试）。
+- 局限：① 账本只作用于 §AlicatBus§ 真实串口总线；§ModbusBus§（未启用）仍无跨进程守卫；模拟器 / 测试 stub 不变。② 持久化只共享 600 s 间隔（§tare_at§），不共享每会话 EEPROM 预算 §eeprom_writes§（同进程仍 2 次/会话；跨进程只限时间间隔）。③ 检查与记账不是原子事务：两个进程在毫秒级同时预检同一 unit 时可能都通过（正常串行使用不会）；写账本失败静默 fail-open。④ 时钟为本机 Unix 时间；回拨按已过 0 s 等满间隔。⑤ 账本存 §<logs>/tare-history.json§，删除该文件即清掉跨进程历史；无 UI 展示/管理入口。⑥ 未做真机验证（待构建 5）。
 
