@@ -6600,6 +6600,75 @@ fn device_alarm_mirror_logs_once_per_change_holds_clear_4s_and_skips_supply_dupl
 }
 
 #[test]
+fn view_toggle_persists_ui_view_mode_and_manual_flag_like_python_on_view_toggle() {
+    // main_window._on_view_toggle (1431–1438): an explicit view toggle flips cfg.ui_view_mode, sets
+    // ui_view_mode_manual = true (so the panel-width rule never undoes the operator's pick) and calls
+    // _persist_config() — which skips saving in demo mode (3938–3939). The next launch builds its view from
+    // cfg.ui_view_mode (Rust UiState::new: view_mode = Grid when cfg.ui_view_mode == "grid").
+    use crate::ui::main_view::Action;
+    use crate::ui::state::ViewMode;
+    let ctx = egui::Context::default();
+    let dir = std::env::temp_dir().join(format!("alicat-viewpersist-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    // ---- real (non-demo) state with a temp config file: toggling grid and back writes the file each time
+    let cfg = load_config(Some(worktree().join("config.example.json").as_path())).unwrap();
+    assert_eq!(cfg.ui_view_mode, "list");
+    assert!(!cfg.ui_view_mode_manual);
+    let mut st = UiState::new(cfg, "config.example.json".into(), false, false);
+    st.config_path_override = Some(path.clone());
+    let mut view = MainView::new(st);
+    assert_eq!(view.state.view_mode, ViewMode::List);
+    assert!(!path.exists(), "no config written before the toggle");
+    view.handle_action(&ctx, Action::ToggleGrid);
+    assert_eq!(view.state.view_mode, ViewMode::Grid);
+    assert_eq!(view.state.cfg.ui_view_mode, "grid", "the explicit pick flips cfg.ui_view_mode in memory");
+    assert!(view.state.cfg.ui_view_mode_manual, "the explicit pick sets ui_view_mode_manual");
+    assert!(path.exists(), "non-demo toggle persists the config");
+    let saved = load_config(Some(path.as_path())).unwrap();
+    assert_eq!(saved.ui_view_mode, "grid");
+    assert!(saved.ui_view_mode_manual);
+    assert_eq!(saved.devices.len(), view.state.cfg.devices.len(), "full config written, not just the flag");
+    assert_eq!(saved.devices[0].label, view.state.cfg.devices[0].label);
+    // the next launch (fresh UiState from the saved file) starts in grid
+    let relaunch = UiState::new(load_config(Some(path.as_path())).unwrap(), "config.json".into(), false, false);
+    assert_eq!(relaunch.view_mode, ViewMode::Grid, "saved grid survives a restart");
+    // second toggle: back to list (manual flag stays true), file rewritten
+    view.handle_action(&ctx, Action::ToggleGrid);
+    assert_eq!(view.state.view_mode, ViewMode::List);
+    assert_eq!(view.state.cfg.ui_view_mode, "list");
+    assert!(view.state.cfg.ui_view_mode_manual, "manual stays true after toggling back");
+    let saved = load_config(Some(path.as_path())).unwrap();
+    assert_eq!((saved.ui_view_mode.as_str(), saved.ui_view_mode_manual), ("list", true));
+    let relaunch = UiState::new(load_config(Some(path.as_path())).unwrap(), "config.json".into(), false, false);
+    assert_eq!(relaunch.view_mode, ViewMode::List);
+    // a config whose saved mode is grid starts in grid (UiState::new reads cfg.ui_view_mode)
+    let mut grid_cfg = load_config(Some(worktree().join("config.example.json").as_path())).unwrap();
+    grid_cfg.ui_view_mode = "grid".into();
+    assert_eq!(UiState::new(grid_cfg, "config.example.json".into(), false, false).view_mode, ViewMode::Grid);
+    // ---- demo state: cfg follows the toggle in memory, but _persist_config skips saving in demo mode
+    let demo_path = dir.join("demo-config.json");
+    let mut dst = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    dst.poll_now();
+    dst.freeze_poll = true;
+    dst.config_path_override = Some(demo_path.clone());
+    let mut dview = MainView::new(dst);
+    dview.handle_action(&ctx, Action::ToggleGrid);
+    assert_eq!(dview.state.view_mode, ViewMode::Grid);
+    assert_eq!(dview.state.cfg.ui_view_mode, "grid", "demo cfg follows the toggle in memory (diagnostics 配置页 reads it)");
+    assert!(dview.state.cfg.ui_view_mode_manual);
+    assert!(!demo_path.exists(), "_persist_config skips saving in demo mode");
+    dview.handle_action(&ctx, Action::ToggleGrid);
+    assert_eq!(dview.state.view_mode, ViewMode::List);
+    assert_eq!(dview.state.cfg.ui_view_mode, "list");
+    assert!(dview.state.cfg.ui_view_mode_manual);
+    assert!(!demo_path.exists(), "still nothing written in demo mode");
+    drop(view); drop(dview);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;

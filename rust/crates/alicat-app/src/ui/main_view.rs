@@ -2992,6 +2992,17 @@ impl MainView {
                 self.cancel_source_pick();
                 self.state.view_mode = match self.state.view_mode { ViewMode::List => ViewMode::Grid, ViewMode::Grid => ViewMode::List };
                 self.scroll_cards = 0.0;
+                // main_window._on_view_toggle (1431–1438): the explicit pick flips cfg.ui_view_mode, sets
+                // ui_view_mode_manual = true ("an explicit pick wins over the panel-width rule from here on") and
+                // calls _persist_config() — which skips saving in demo mode (3938–3939). The in-memory cfg still
+                // follows the toggle in demo mode (diagnostics 配置页 etc. read cfg.ui_view_mode).
+                self.state.cfg.ui_view_mode = match self.state.view_mode { ViewMode::List => "list".into(), ViewMode::Grid => "grid".into() };
+                self.state.cfg.ui_view_mode_manual = true;
+                if !self.state.demo {
+                    if let Err(e) = alicat_core::config::save_config(&self.state.cfg, self.state.config_path_override.as_deref()) {
+                        self.state.push_log("WARN", format!("保存配置失败：{e}"));
+                    }
+                }
             }
         }
     }

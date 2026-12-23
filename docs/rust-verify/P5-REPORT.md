@@ -5348,3 +5348,41 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. 告警仍然同时显示在卡片上（既有）；本段只新增运行日志镜像。INFO「告警解除」会出现在日志面板与 events.csv（经既有 `push_log`/会话日志路径），并受既有 3 s 同文去重与 1000 条日志上限约束（与 Python 相同）。
 7. 仅在离屏/单元层验证（无窗口渲染需求）；未在真机/真桌面查看日志面板效果；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百三十七段）：视图切换（列表 ⇄ 网格）持久化 `ui_view_mode` 与 `ui_view_mode_manual`（对齐 Python `_on_view_toggle` / `_set_view_mode` / `_persist_config`）
+
+> 续第 136 段。R153 仍按用户指示等通知再做 ustc-mw 部署/真机。离线对照发现：Rust 的 `Action::ToggleGrid` 只翻转内存里的 `state.view_mode`（并清卡片滚动），既不更新 `cfg.ui_view_mode`（诊断「配置」页的「视图模式」读的是 cfg，切完仍显示旧模式），也不置 `cfg.ui_view_mode_manual = true`、不保存配置——重启后视图选择丢失（回到配置文件里的值）。Python 的 `_on_view_toggle`（1431–1438）明确把显式切换写入 cfg 并落盘（演示模式除外）。
+
+### 基准（Python，3138d28，未改）
+- 1431–1438 `_on_view_toggle`：`mode = "grid" if self.cfg.ui_view_mode == "list" else "list"`；`self.cfg.ui_view_mode_manual = True`（注释：「An explicit pick wins over the panel-width rule from here on.」）；`self._set_view_mode(mode, adjust_width=True, persist=False)`；`self._persist_config()`。
+- 1389–1419 `_set_view_mode(mode, adjust_width=False, persist=True, auto=False)`：规范化 mode；`changed = mode != self.cfg.ui_view_mode`；若 changed：`self.cfg.ui_view_mode = mode`；若 `persist` → `self._persist_config()`；`view_btn.set_mode(mode)`；切换卡片板、`_update_cards()`；若 `adjust_width` → `_adjust_panel_for_view(mode)`（面板目标宽 650/480，见 1204–1218）。
+- 3935–3954 `_persist_config` / `_flush_config`：`if self.demo: return`；否则 250 ms 单发定时器合并写，`save_config(self.cfg)`（演示模式下视图切换只改内存 cfg，不写盘）。
+- 1025 `self.view_btn = ViewToggleButton(self.cfg.ui_view_mode)`、1076 `self.card_board = self._boards[self.cfg.ui_view_mode]`：下次启动由 `cfg.ui_view_mode` 决定初始视图；5507–5510 `_restore_layout` 仅在无保存几何且非手动时把首启默认切到 grid（见局限）。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/main_view.rs` `handle_action` 的 `Action::ToggleGrid`（2990–3006）：在既有 `cancel_source_pick()`、`view_mode` 翻转、`scroll_cards = 0.0` 之后：
+  - `self.state.cfg.ui_view_mode = match self.state.view_mode { ViewMode::List => "list".into(), ViewMode::Grid => "grid".into() };`
+  - `self.state.cfg.ui_view_mode_manual = true;`（显式选择后不再被面板宽度规则推翻）
+  - `if !self.state.demo { if let Err(e) = alicat_core::config::save_config(&self.state.cfg, self.state.config_path_override.as_deref()) { self.state.push_log("WARN", format!("保存配置失败：{e}")); } }` —— 与既有卡片顺序持久化（`finish_card_drag` 5024–5028，注释「_persist_config skips saving in demo」）同一写法；演示模式只改内存 cfg（诊断「配置」页「视图模式」立即反映切换；退出演示时 `restore_real_profile` 照旧还原整份 cfg）。
+  - 注释写明 Python 行号与演示模式例外。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 `view_toggle_persists_ui_view_mode_and_manual_flag_like_python_on_view_toggle`。
+
+### 验证
+新测 `view_toggle_persists_ui_view_mode_and_manual_flag_like_python_on_view_toggle`：
+- 真实（非 demo）态：`load_config(config.example.json)`（ui_view_mode "list"、manual false）→ `UiState::new(cfg, …, false, false)` + 临时 `config_path_override` → `MainView::new`；初值 `view_mode == List`、配置文件尚未写；`handle_action(ToggleGrid)` → `view_mode == Grid`、`cfg.ui_view_mode == "grid"`、`cfg.ui_view_mode_manual == true`、配置文件已写出；`load_config(file)` 读回 `ui_view_mode == "grid"`、`ui_view_mode_manual == true`、设备数量与首个设备 label 与内存 cfg 相同（整份配置写出，不只是标志）；用读回的配置新建 `UiState::new(load_config(file), …, false, false)` → `view_mode == Grid`（下次启动保持网格）。
+- 再切一次：`view_mode == List`、`cfg.ui_view_mode == "list"`、manual 仍 true；文件读回 ("list", true)；再新建 UiState → `view_mode == List`。
+- `UiState::new` 对 `ui_view_mode == "grid"` 的配置直接给 `ViewMode::Grid`（构造器读取 cfg 的既有语义）。
+- 演示态（`demo_from_config(demo_config(), …, false, true)`，`poll_now`，`freeze_poll`，临时 `config_path_override`）：`handle_action(ToggleGrid)` → `view_mode == Grid`、`cfg.ui_view_mode == "grid"`、`cfg.ui_view_mode_manual == true`，但配置文件**未**创建（`_persist_config` 演示模式跳过保存）；再切回 → `view_mode == List`、`cfg.ui_view_mode == "list"`、manual 仍 true、仍未写文件。
+- 定向：新测 1 passed（0.53 s；编译+运行 39.9 s）。
+- 全量 `cargo test --workspace --offline -- --test-threads=1` → **rc=0，376 passed，0 failed，BAD=0**（app bin 171 = 170+1，476.02 s；core lib 103，3.83 s；daemon_tests 14，14.08 s；config 9，0.22 s；其余同前；整个 cargo 命令 537.6 s；无 d3d10warp.dll 崩溃）；新测与既有 `device_alarm_mirror_logs_once_per_change_holds_clear_4s_and_skips_supply_duplicates_like_python` 均 ok。
+
+### 已知差异与局限（P5c 第一百三十七段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–137 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. 本段只补「显式切换 → cfg.ui_view_mode / ui_view_mode_manual → 保存 / 演示不保存 → 下次构造读取」这一条链。Python `_on_view_toggle` 的 `adjust_width=True`（按 650/480 px 目标宽调整右栏）未移植：Rust 右栏宽仍为固定比例（列表 0.449、网格 0.353），不随切换调整分割条；改它会动全部布局快照，留待单独一段评估。
+3. Python 的 250 ms 写合并（`CONFIG_WRITE_DELAY_MS`/`_config_timer`/`_flush_config`）未移植：Rust 在切换当下同步写一次（与既有 `finish_card_drag` 等配置写一致）；写失败记 WARN「保存配置失败：{e}」且不阻断内存切换（Python `save_config` 异常在 `_flush_config` 定时器里，未加 try 捕获）。
+4. Python 的按面板宽度自动切换/按高度回落视图（`_check_panel_view_mode` 1305–1343、`_normalize_view_for_panel` 1375–1387、`GRID_AUTO_WIDTH=510`/`LIST_AUTO_WIDTH=610`/`HEIGHT_HYSTERESIS=28`、`_adjust_panel_for_view`/`_panel_target_width`）未移植：Rust 不会因右栏宽窄或窗口高度自动在列表/网格间切换，也不在切换时调整右栏宽度；本段置的 `ui_view_mode_manual=true` 为将来移植该规则准备好了语义。Python 首启（无保存几何且非手动）把初始视图从 cfg 的 list 切到 grid（`_restore_layout` 5507–5510）也未移植——Rust `run_gui` 仍以 1400×860 与 `cfg.ui_view_mode` 直接开窗。窗口几何/分割比例持久化（`ui_window_geometry` / `ui_splitter_state`，`_save_layout` 6198–6207、`_restore_layout` 5484–5510）同样未移植（配置字段已在 Rust `AppConfig` 中，但 Rust 不读不写）。
+5. 退出演示模式时 `restore_real_profile` 还原整份 cfg（含 `ui_view_mode`/`ui_view_mode_manual`），而 `state.view_mode` 不随之重算（沿用既有行为：演示里切过的视图在退出演示后仍保留在界面上，直到下一次切换把 cfg 更新为当时的视图）；与 Python 退出演示仅按恢复后的 cfg 重建卡片板的具体表现未逐项核对，留待窗口/视图模式整段统一处理。
+6. 测试为单元层直接调 `handle_action(Action::ToggleGrid)`（与网格按钮点击走同一分派；按钮点击路径已有既有快照测试覆盖）；临时目录在测试末尾清理；未做真桌面点击复验；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
+
