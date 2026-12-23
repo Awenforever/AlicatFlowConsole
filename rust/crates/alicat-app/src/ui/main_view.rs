@@ -1540,11 +1540,26 @@ impl MainView {
                             self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.reset_device_edit_ctxs();
                         } else { self.dialog_state.error = Some(format!("找不到设备：{id}")); }
                     }
-                    "port" | "port_options" => match self.apply_port_fix(&data) {
+                    "port" => match self.apply_port_fix(&data) {
                         Ok(Some(message)) => { self.state.push_log("INFO", format!("诊断修复：{message}")); self.dialog = Dialog::None; }
                         Ok(None) => { self.dialog_state.error = Some("没有可用的端口候选".into()); }
                         Err(e) => { self.state.push_log("ERROR", format!("诊断修复失败：{e}")); self.dialog_state.error = Some(e); }
                     },
+                    "port_options" => {
+                        // Python _apply_picked_port: port_fix.new_port = the picked candidate; _apply_port_fix (save +
+                        // INFO 诊断修复：…); if applied → _restart() (reconnect); refresh(). The dialog stays open and the
+                        // refreshed findings drop the stale-port card (and with it the picker).
+                        match self.apply_port_fix(&data) {
+                            Ok(Some(message)) => {
+                                self.state.push_log("INFO", format!("诊断修复：{message}"));
+                                self.dialog_state.diag_port_menu = None;
+                                if self.state.demo { self.state.connect(); } else { self.state.connect_real(); }
+                                self.refresh_diagnostics();
+                            }
+                            Ok(None) => { self.dialog_state.error = Some("没有可用的端口候选".into()); }
+                            Err(e) => { self.state.push_log("ERROR", format!("诊断修复失败：{e}")); self.dialog_state.error = Some(e); }
+                        }
+                    }
                     other => { self.dialog_state.error = Some(format!("未实现的诊断修复动作：{other}")); }
                 }
             }
@@ -2522,7 +2537,17 @@ impl MainView {
             self.dialog_state.diag_ports = Some(crate::ui::dialogs::diagnostics_system_ports());
             self.dialog_state.diag_ports_at = Some(std::time::Instant::now());
         }
-        self.dialog_state.diagnostics = analyze(&self.state.cfg, &self.state.snapshots, self.dialog_state.diag_ports.as_deref(), self.state.connected, self.state.read_only);
+        let new_findings = analyze(&self.state.cfg, &self.state.snapshots, self.dialog_state.diag_ports.as_deref(), self.state.connected, self.state.read_only);
+        // Python _fill_issues rebuilds the cards only when the findings signature (severity, title, detail, fix_hint)
+        // changes; the cards own the port_options pickers, so a changed signature resets the chosen candidates and
+        // closes an open dropdown (an unchanged signature keeps them).
+        let sig_before: Vec<(String, String, String, String)> = self.dialog_state.diagnostics.iter().map(|f| (f.severity.clone(), f.title.clone(), f.detail.clone(), f.fix_hint.clone())).collect();
+        let sig_after: Vec<(String, String, String, String)> = new_findings.iter().map(|f| (f.severity.clone(), f.title.clone(), f.detail.clone(), f.fix_hint.clone())).collect();
+        if sig_before != sig_after {
+            self.dialog_state.diag_port_pick.clear();
+            self.dialog_state.diag_port_menu = None;
+        }
+        self.dialog_state.diagnostics = new_findings;
         self.dialog_state.diag_summary_override = None;
         self.dialog_state.diag_refreshed_at = chrono::Local::now().format("%H:%M:%S").to_string();
         self.dialog_state.diag_last_refresh = Some(std::time::Instant::now());
@@ -2586,6 +2611,9 @@ impl MainView {
         self.dialog_state.diag_link_running = false;
         self.dialog_state.diag_link_text = None;
         self.dialog_state.diag_link_scroll = 0.0;
+        // port_options pickers start again at their first candidate and no dropdown is open
+        self.dialog_state.diag_port_pick.clear();
+        self.dialog_state.diag_port_menu = None;
         self.dialog_state.error = None;
         self.refresh_diagnostics();
         self.dialog = Dialog::Diagnostics;

@@ -4273,3 +4273,50 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. **报告文本细节**：`ms` 整数值按 Python `str(float)` 显示为 `800.0 ms`，非整数用 Rust `Display` 最短表示（一般与 Python `repr` 相同，极端浮点如 `1e-05` 可能显示为 `0.00001` 与 Python `1e-05` 不同）；`bytes` 字段缺失按 0；`poll.not_on_this_port` 的轮询在 Python `format_link_report` 中同样不过滤，Rust 也不过滤（会显示「无应答」）；`error` 字段若非字符串（Python 真值）Rust 仅取字符串。
 7. **摘要显示时长**：`apply_diagnostics_link_report` 设置 `diag_summary_override` 后，`paint` 的下一次 1 s 刷新会把它重置为「更新于 HH:MM:SS · …」（同 Python 1 s QTimer 覆盖 `summary`）；若 `paint` 长时间不运行（最小化等）则保持。`_on_link_done` 与 `_on_link_report` 在 Rust 合并为一次处理（收到 payload 即恢复按钮）。
 8. 其它既有差异沿用第九十三–一百零九段（worker 自动重连退避循环未移植、daemon 退出/判定差异、设置串口表可编辑、数值栏格式、内存看门狗合成样本限制、`d3d10warp.dll` 偶发崩溃等；诊断对话框仍余：问题页滚动、设备表行 tooltip 悬停/键盘选择、只读窗格选择/复制/右键菜单/滚动条、`port_options` 端口下拉选择器、零点校验同步执行等）；仅离屏 wgpu/kittest 与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
+
+
+---
+
+## P5c（第一百一十一段）：诊断对话框「问题」页 `port_options` 端口下拉选择器＋「改用」按钮（对齐 Python `_issue_card` 的 `port_options` 分支、`_apply_picked_port`、`_apply_port_fix`、`_restart`）——补上第一百零八段遗留的「多个候选端口只能静默取第一个」缺口
+
+### 背景与基准（Python `compact_diagnostics.py` 303–343、327–336、453–475、477–485）
+
+- **`_issue_card`（327–336）**：当 `finding.fix == "port_options"`（有多个候选端口、无法唯一确定替换端口时，由 `diagnostics.py` 163 行产生，`fix_hint = "选择端口"`）：`picker = FlatCombo(); picker.addItems(list(finding.data.get("port_fix", {}).get("candidates", [])))`；`picker.setFixedWidth(120)`，右侧 `row.addWidget(picker, 0, Qt.AlignVCenter)`；`apply_btn = QPushButton("改用")`（objectName `issueAction`），点击 → `self._apply_picked_port(target, box.currentText())`。其它 `finding.fix and finding.fix_hint` 的卡片仍是单个 `fix_hint` 按钮。FlatCombo 初始 `currentText()` 为候选列表第一项。
+- **`_apply_picked_port(finding, chosen)`（453–458）**：`port_fix = finding.data.get("port_fix")`；`if port_fix is None or not chosen: return`；`port_fix.new_port = chosen`；`if self._apply_port_fix(port_fix): self._restart()`；`self.refresh()`。
+- **`_apply_port_fix(port_fix)`（460–471）**：`if port_fix is None or not port_fix.new_port: return False`；在 `self.cfg.ports` 中按 `port_fix.port_id` 找目标（找不到返回 False）；`target.port = port_fix.new_port`；`on_save_config()`；若 session 存在 `session.event("INFO", f"诊断修复：串口组 {port_fix.port_id} 的 {port_fix.old_port} 改为 {port_fix.new_port}。")`；返回 True。
+- **`_restart`（473–475）**：`on_restart()`（主窗口 `connect_clicked`，异步重连）；之后 `refresh()` 重新分析并更新界面（摘要回到「更新于…」）。`_fill_issues`（286–301）只在 findings 签名 `(severity, title, detail, fix_hint)` 变化时重建卡片——签名变化后新卡片的 picker 回到第一候选；签名不变则保留用户已选候选。
+- **Rust 改动前**：所有带 `fix_hint` 且 `fix` 非空的发现（包括 `fix == "port_options"`）都画成同一个可点的提示按钮，点击返回 `DiagnosticFix(fix, data)`；`main_view` 的 `"port" | "port_options" =>` 臂统一调 `apply_port_fix(&data)`（`new_port` 非空用 `new_port`，否则取 `candidates` 第一个），成功即记 INFO 并 `dialog = Dialog::None` 关闭对话框。因此在有多个候选端口时**没有选择界面**：点一下就直接采用列表第一个候选并关闭对话框（第一百零八段限制 #6/#7 已登记）。
+### 改动
+
+**`rust/crates/alicat-app/src/ui/dialogs.rs`**
+
+- `DialogState` 新增：`diag_port_pick: std::collections::BTreeMap<String, usize>`（每个 `port_options` 选择器当前选中的候选下标，键为 `port_fix.port_id`，缺省/越界钳到 `0`，对应 FlatCombo 初始第一项）与 `diag_port_menu: Option<String>`（当前展开下拉列表的选择器键；`None` = 关闭）；`Default` 中为空表/`None`。
+- `paint_diag_issues(ui, p, body, findings, dstate: &mut DialogState)` 重写卡片循环：
+ - 记录帧首 `menu_at_start = dstate.diag_port_menu.clone()`；每张卡片右侧动作区从 `action_left = row.right() - 10` 起算。
+ - 发现 `fix == Some("port_options")` 且 `data.port_fix.candidates` 非空：取候选列表与键（`port_id`，缺失回退 `"finding-{fi}"`）；**「改用」** 按钮（accent 文字 `medium(12.0)`，宽 `text_width("改用") + 24`、高 24，贴右 `row.right() - 10`，悬停 `ACCENT_SOFT` 圆角 6 底 + 手型光标）在右；**选择器** 120×26 在「改用」左侧 6 px，复用现有 `field(ui, p, rect, &candidates[idx], true, id)`（白底圆角 8、`FIELD_LINE` 边框、regular 12.5 文本、右侧 ChevronDown 图标）；点击选择器切换 `diag_port_menu`（已开则关，否则设为该键）；点击「改用」克隆 `finding.data`、把 `port_fix.new_port` 设为 `candidates[idx]`、返回 `DiagnosticFix("port_options", data)` 并关闭菜单。
+ - 标题与详情的省略宽度按 `action_left` 收缩（标题 `action_left - 10 - title_x`，详情 `action_left - 10 - (row.left()+16)`，下限 60），使文字不压到选择器/按钮；`port_options` 卡片不再画 `fix_hint` 提示按钮；其它卡片保持原提示按钮逻辑不变；空态卡片不变。
+ - 下拉列表：所有卡片画完后，若 `diag_port_menu` 为 `Some(key)` 且该选择器本帧已绘制：在其下方 4 px 画白底圆角 8/`LINE` 边框面板，宽 `max(选择器宽, 120)`，高 `26 × 候选数 + 8`；每行 26 px、左右内缩 4 px，悬停手型 + `ACCENT_SOFT` 底；选中行 `ACCENT_SOFT` 底 + `ACCENT` `medium(12.5)` 文字，其余 `INK` `regular(12.5)`；行文字按行宽省略；点击行 → `diag_port_pick.insert(key, ci)`、`diag_port_menu = None`；若菜单在帧首已打开且本帧 `pointer.any_click()` 但未点中任何行 → 关闭列表（点别处收起）。
+**`rust/crates/alicat-app/src/ui/main_view.rs`**
+
+- `refresh_diagnostics`：先算 `new_findings`，与旧 discoveries 比较签名 `(severity, title, detail, fix_hint)`：不同 → `diag_port_pick.clear(); diag_port_menu = None`（对应 Python `_fill_issues` 签名变化重建卡片、选择器回到第一候选）；相同 → 保留选择与菜单状态；再写入 `diagnostics`。
+- `open_diagnostics`：额外复位 `diag_port_pick.clear()`、`diag_port_menu = None`。
+- `apply_dialog_result`：把原 `"port" | "port_options"` 拆为两臂。`"port"` 不变（应用、记 INFO、关闭对话框）。新 `"port_options"`（`_apply_picked_port`）：`apply_port_fix(&data)`：`Ok(Some(message))` → `push_log("INFO", format!("诊断修复：{message}"))`、清 `diag_port_menu`、demo `state.connect()` / 非 demo `state.connect_real()`（`_restart`）、`refresh_diagnostics()`——**对话框保持打开**（同 Python）；`Ok(None)` → `error = Some("没有可用的端口候选")`；`Err(e)` → `push_log("ERROR", format!("诊断修复失败：{e}"))` + `error = Some(e)`。
+
+### 验证
+
+- 新测 `snapshot_tests::diagnostics_port_options_picker_choose_and_apply_like_python`（`egui_kittest::Harness` + wgpu 1280×860；demo 状态把 `cfg.ports[0].port = "COM80"` 并清空其 VID/PID/序列号/描述，传入假系统端口表 [COM11, COM7] 并令 `diag_ports_at = now`，使真实 `diagnostics::analyze` 产生 `port_options` 发现；临时 `config_path_override` 保存配置）：
+ - 发现断言：存在 `fix == Some("port_options")` 的发现，标题 `"串口组 bus1 的端口不存在"`、`fix_hint == "选择端口"`、`data.port_fix.candidates == ["COM11", "COM7"]`（可用端口按名称排序）、详情含「可用端口：COM11、COM7」。
+ - 交互（问题页首张卡片几何：对话框 1180×720 居中于 (50,70)，body 顶 256，卡片高 66，chip 中心 y=278；选择器中心 (1088,278)，「改用」中心 (1178,278)，下拉行 0 中心 (1088,312)、行 1 中心 (1088,338)）：1) 初始无选择记录、无展开菜单（显示第一候选 COM11）。2) 点选择器 → `diag_port_menu == Some("bus1")`。3) 点别处 (500,520) → 菜单关闭、选择不变（仍默认 0）。4) 再开 → 点第二行 → `diag_port_pick.get("bus1") == Some(&1)`、菜单关闭、`cfg.ports[0].port` 仍 `"COM80"`（只选不改配置）。5) 再开 → 点第一行 → 记录 0；再开 → 点第二行 → 记录 1。6) 点「改用」→ `cfg.ports[0].port == "COM7"`；保存的 `config.json` 中 `ports[0].port == "COM7"`；日志含 `INFO` 行「诊断修复：串口组 bus1」且含「COM80 → COM7」；`dialog` 仍为 `Diagnostics`（不关闭）；demo 重连后 `connected` 真；刷新后的发现不再含 `port_options`（COM7 在假端口表中）；签名变化使 `diag_port_pick` 清空。单跑 **1 passed**（2.90 s）。
+- 新测 `snapshot_tests::diagnostics_dialog_port_options_reference_snapshots`：`dialog_only` 1180×720 渲染两张新正式快照并已肉眼查看：`ui_dialog_diagnostics_port_options.png`（问题页：KPI 1 错误 · 0 警告；首张错误卡红条/「错误」chip/标题「串口组 bus1 的端口不存在」/详情「配置的 COM80 …找不到；可用端口：COM11、COM7」；右侧白底圆角选择器「COM11 ⌄」+ 蓝色 accent「改用」；第二张「还没有加载 Excel 工况表」信息卡 + 右侧「打开全局设置」；header 三按钮与底部按钮照常）；`ui_dialog_diagnostics_port_options_open.png`（选择器显示「COM7 ⌄」，下方展开下拉面板：COM11 普通黑字、COM7 选中（浅蓝底 accent 字），面板浮于下一张卡片右侧之上）。单跑 **1 passed**（5.17 s）。
+- **全量**：**首次全量** `cargo test --workspace --offline` 在 app 二进制约 79 个测试通过后以 `0xc0000005` 异常退出（Windows Application Error 12:01:53：Faulting module name: `d3d10warp.dll`，version 10.0.26100.10248，Fault offset `0x00000000000c8c13`；WER 12:02:13 APPCRASH bucket type 4；即既有已知的 WARP 软件光栅化器偶发崩溃，非本轮业务代码）；**立即重跑** rc=0 → **345 passed**（app bin 145 = 140 + 3 + 2；core lib 99、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 379.42 s）。
+- **docs 快照同步**：`docs/rust-verify/ui` 若干既有快照重写 + 新增 `dialog_diagnostics_port_options.png`、`dialog_diagnostics_port_options_open.png` 两张（docs 无 `ui_` 前缀）；无删除。
+
+### 已知差异与限制（P5c 第一百一十一段）
+
+1. **自绘选择器/下拉列表非 Qt `FlatCombo`**：不支持键盘操作（上下键/Home/End/Enter/Esc/输入首字母定位）、无滚动条与动画、无平台弹出窗口样式；候选很多时面板会向卡片下方延伸并覆盖后续卡片，甚至可能超出对话框底部/与 footer、确认遮罩层叠（下拉在 footer 之前绘制，footer 按钮命中优先；实际候选为系统串口，通常很少）。点击别处收起依赖帧首菜单已打开且 `pointer.any_click()` 为真；菜单打开时点另一个选择器会直接切换到新键；Esc 不关闭下拉（仍走主窗口 Esc 关闭对话框逻辑）。
+2. **视觉为 egui 近似**：选择器用现有 `field` 辅助（白底圆角 8、`FIELD_LINE` 边框、regular 12.5、12 px ChevronDown）尺寸 120×26；「改用」为 accent 文字按钮（medium 12，悬停浅蓝底圆角 6），非 `QPushButton#issueAction` 的 Qt 样式；卡片仍是「severity chip 在标题左边」的既有 Rust 顺序（Python `_issue_card` 是标题后接 chip——第一百零八段起既有差异，未改）；标题/详情单行省略为选择器让位（Python 用布局 stretch + `wordWrap` 换行）。
+3. **应用语义差异**：Rust INFO 日志为既有 `apply_port_fix` 文案「诊断修复：串口组 {id}：{old} → {new}（已保存 {path}）」（Python `session.event` 为「诊断修复：串口组 {id} 的 {old} 改为 {new}。」）；重连在 UI 线程同步执行（demo `state.connect()` / 非 demo `state.connect_real()`），可能阻塞界面，Python `_restart` 经 worker 异步重连；刷新为同步 `refresh_diagnostics()`；对话框保持打开（同 Python `_apply_picked_port`，Rust 旧行为是关闭）。原「一键修复」（`DiagnosticAutoRepair`）仍只处理 `fix == "port"` 的发现，不代选 `port_options`（同 Python `auto_repair`）。
+4. **边界**：若 `fix == "port_options"` 但 `data.port_fix.candidates` 为空/缺失，则不画选择器、退回普通 `fix_hint` 提示按钮 → `DiagnosticFix("port_options", data)` → `apply_port_fix` 发现 `new_port` 为空再取 `candidates` 第一个（也不存在）→ `Ok(None)` → 错误提示「没有可用的端口候选」；Python 则是空 picker `currentText() == ""`，点「改用」时 `_apply_picked_port` 直接 return（无错误提示）。现实由 `analyze` 生成的 `port_options` 发现保证候选非空。`data` 缺 `port_fix` 时的 `new_port` 插入为无操作，仍返回原 `data`。
+5. **选择状态键/重置**：按 `port_fix.port_id` 记录（缺省 `"finding-{fi}"` 依赖卡片序号），同一 `port_id` 的两张卡会共享选择（`analyze` 不会对同一 `port_id` 产生两张端口卡）；刷新时仅当 findings 签名 `(severity, title, detail, fix_hint)` 变化才清空选择/关菜单（同 Python `_fill_issues` 重建规则）；候选列表变化而签名不变时旧下标保留并被 `min(len-1)` 钳制；`open_diagnostics` 的复位无专门测试；`refresh_diagnostics` 5 s 后重枚举真实系统端口可能使假端口表的测试状态改变（测试中在点击前刷新 `diag_ports_at`）。
+6. **测试范围**：GUI 交互在 demo 状态 + 假系统端口表上完成（不枚举、不打开真实串口）；`改用` 的保存写入临时覆盖配置路径、重连仅 demo `connect()`；非 demo `connect_real()` 与真实串口未测。下拉面板与 footer 重叠、多候选长列表滚动、键盘操作均未实现/未测。其它第一百零八–一百一十段差异（链路自检 live/线程生命周期、零点校验同步、文本窗格只读不可选、问题页无滚动等）与既有 P5c 差异不变；仅离屏 wgpu/kittest 与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
+

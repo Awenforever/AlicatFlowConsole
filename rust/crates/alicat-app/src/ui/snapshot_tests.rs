@@ -11108,3 +11108,133 @@ fn diagnostics_dialog_link_reference_snapshots() {
     let _ = std::fs::remove_dir_all("../../target/_diag_link_snap");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn diagnostics_port_options_picker_choose_and_apply_like_python() {
+    // compact_diagnostics._issue_card's port_options branch + _apply_picked_port: a finding whose fix is "port_options"
+    // (port_fix.candidates present, new_port empty) shows a 120 px candidate picker (first candidate selected) and a
+    // 改用 button; picking another candidate only changes the selection; 改用 returns DiagnosticFix("port_options",
+    // data with port_fix.new_port = chosen) which applies the port fix, logs 诊断修复：…, reconnects and refreshes while
+    // the diagnostics dialog stays open; the refreshed findings drop the stale-port card and reset the picker choices.
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    let dir = std::env::temp_dir().join(format!("alicat-port-pick-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.cfg.ports[0].port = "COM80".into();
+    for p in state.cfg.ports.iter_mut() { p.vid.clear(); p.pid.clear(); p.serial_number.clear(); p.description.clear(); }
+    state.set_session_base(dir.join("logs"));
+    state.stats_path = dir.join("stats.json");
+    state.config_path_override = Some(dir.join("config.json"));
+    state.push_log("INFO", "端口选择测试".into());
+    let fake_ports = vec![
+        alicat_core::diagnostics::SystemPortInfo { device: "COM11".into(), description: "USB Serial Port".into(), vid: "0403".into(), pid: "6001".into(), serial_number: "A50185Q0".into() },
+        alicat_core::diagnostics::SystemPortInfo { device: "COM7".into(), description: "USB-SERIAL CH340".into(), vid: "1A86".into(), pid: "7523".into(), serial_number: "".into() },
+    ];
+    let mut view = MainView::new(state);
+    view.dialog = Dialog::Diagnostics;
+    view.dialog_state.diag_ports = Some(fake_ports.clone());
+    view.dialog_state.diag_ports_at = Some(std::time::Instant::now());
+    view.refresh_diagnostics();
+    view.dialog_state.diag_report_dir = Some(dir.clone());
+    let find_picker = |v: &MainView| v.dialog_state.diagnostics.iter().find(|f| f.fix.as_deref() == Some("port_options")).cloned();
+    let f = find_picker(&view).expect("a stale port with several free candidates yields a port_options finding");
+    assert_eq!(f.title, "串口组 bus1 的端口不存在");
+    assert_eq!(f.fix_hint, "选择端口");
+    assert_eq!(f.data["port_fix"]["candidates"], serde_json::json!(["COM11", "COM7"]), "candidates are the free system ports in name order");
+    assert!(f.detail.contains("可用端口：COM11、COM7"), "detail lists the candidates: {}", f.detail);
+    view.dialog_state.diag_ports_at = Some(std::time::Instant::now());
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1280.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step();
+    let click = |hh: &mut Harness<MainView>, pos: egui::Pos2| {
+        hh.event(egui::Event::PointerMoved(pos)); hh.step(); hh.step();
+        hh.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); hh.step();
+        hh.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); hh.step(); hh.step();
+    };
+    // Geometry at 1280×860: dialog 1180×720 centred → min (50,70); 问题 page body top 256; first card 66 tall;
+    // chip centre y = 256+22 = 278; 改用 is right aligned (10 px margin, text + 24 wide ≈ 48); picker 120 wide, 6 px
+    // left of it (top 265, bottom 291); dropdown rows start at 299, 26 px each, 4 px inset.
+    let picker = egui::pos2(1088.0, 278.0);
+    let apply_btn = egui::pos2(1178.0, 278.0);
+    let item0 = egui::pos2(1088.0, 312.0);
+    let item1 = egui::pos2(1088.0, 338.0);
+    assert!(harn.state().dialog_state.diag_port_pick.is_empty(), "first candidate selected by default");
+    assert!(harn.state().dialog_state.diag_port_menu.is_none());
+    // open the dropdown
+    click(&mut harn, picker);
+    assert_eq!(harn.state().dialog_state.diag_port_menu.as_deref(), Some("bus1"), "clicking the picker opens its candidate list");
+    // clicking elsewhere closes it without changing the selection
+    click(&mut harn, egui::pos2(500.0, 520.0));
+    assert!(harn.state().dialog_state.diag_port_menu.is_none(), "a click elsewhere closes the list");
+    assert!(harn.state().dialog_state.diag_port_pick.is_empty(), "closing the list keeps the selection");
+    // reopen → pick the second candidate COM7
+    click(&mut harn, picker);
+    assert_eq!(harn.state().dialog_state.diag_port_menu.as_deref(), Some("bus1"));
+    click(&mut harn, item1);
+    assert_eq!(harn.state().dialog_state.diag_port_pick.get("bus1"), Some(&1usize), "COM7 selected");
+    assert!(harn.state().dialog_state.diag_port_menu.is_none(), "picking a row closes the list");
+    assert_eq!(harn.state().state.cfg.ports[0].port, "COM80", "picking alone does not touch the config");
+    // reopen → pick COM11 (index 0) then back to COM7
+    click(&mut harn, picker);
+    click(&mut harn, item0);
+    assert_eq!(harn.state().dialog_state.diag_port_pick.get("bus1"), Some(&0usize));
+    click(&mut harn, picker);
+    click(&mut harn, item1);
+    assert_eq!(harn.state().dialog_state.diag_port_pick.get("bus1"), Some(&1usize));
+    // 改用 applies the selected candidate: config saved, INFO log, reconnect, refresh, dialog stays open
+    harn.state_mut().dialog_state.diag_ports_at = Some(std::time::Instant::now()); // keep the fake system portrait fresh
+    click(&mut harn, apply_btn);
+    assert_eq!(harn.state().state.cfg.ports[0].port, "COM7", "改用 applies the selected candidate");
+    let saved = alicat_core::config::load_config(Some(&dir.join("config.json"))).unwrap();
+    assert_eq!(saved.ports[0].port, "COM7", "the port fix is persisted");
+    assert!(harn.state().state.logs.iter().any(|e| e.level == "INFO" && e.text.contains("诊断修复：串口组 bus1") && e.text.contains("COM80 → COM7")),
+        "log line: {:?}", harn.state().state.logs.iter().map(|e| e.text.clone()).collect::<Vec<_>>());
+    assert_eq!(harn.state().dialog, Dialog::Diagnostics, "the dialog stays open after applying a picked port");
+    assert!(harn.state().state.demo && harn.state().state.connected, "reconnected after the port fix");
+    assert!(find_picker(harn.state()).is_none(), "the refreshed findings no longer contain the stale-port picker");
+    assert!(harn.state().dialog_state.diag_port_pick.is_empty(), "the changed findings signature resets the picker choices");
+    drop(harn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn diagnostics_dialog_port_options_reference_snapshots() {
+    // Reference renderings of the 问题 page with a port_options card: closed picker showing the first candidate and the
+    // open candidate list with the second candidate selected.
+    use crate::ui::Dialog;
+    let dir = std::env::temp_dir().join(format!("alicat-port-pick-snap-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fake_ports = vec![
+        alicat_core::diagnostics::SystemPortInfo { device: "COM11".into(), description: "USB Serial Port".into(), vid: "0403".into(), pid: "6001".into(), serial_number: "A50185Q0".into() },
+        alicat_core::diagnostics::SystemPortInfo { device: "COM7".into(), description: "USB-SERIAL CH340".into(), vid: "1A86".into(), pid: "7523".into(), serial_number: "".into() },
+    ];
+    let make = |open: bool| -> MainView {
+        let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        st.cfg.ports[0].port = "COM80".into();
+        for p in st.cfg.ports.iter_mut() { p.vid.clear(); p.pid.clear(); p.serial_number.clear(); p.description.clear(); }
+        st.set_session_base(dir.join("logs"));
+        st.stats_path = dir.join("stats.json");
+        st.config_path_override = Some(dir.join("config.json"));
+        let mut view = MainView::dialog_only(st, Dialog::Diagnostics);
+        view.dialog_state.diag_tab = 0;
+        view.dialog_state.diag_ports = Some(fake_ports.clone());
+        view.dialog_state.diag_refreshed_at = "12:00:00".into();
+        let findings = alicat_core::diagnostics::analyze(&view.state.cfg, &view.state.snapshots, view.dialog_state.diag_ports.as_deref(), view.state.connected, view.state.read_only);
+        assert!(findings.iter().any(|f| f.fix.as_deref() == Some("port_options")));
+        view.dialog_state.diagnostics = findings;
+        if open {
+            view.dialog_state.diag_port_pick.insert("bus1".into(), 1);
+            view.dialog_state.diag_port_menu = Some("bus1".into());
+        }
+        view
+    };
+    let p1 = render_sized(make(false), "ui_dialog_diagnostics_port_options.png", (1180.0, 720.0));
+    let p2 = render_sized(make(true), "ui_dialog_diagnostics_port_options_open.png", (1180.0, 720.0));
+    assert!(std::fs::metadata(&p1).unwrap().len() > 12_000);
+    assert!(std::fs::metadata(&p2).unwrap().len() > 12_000);
+    let _ = std::fs::remove_dir_all(&dir);
+}
