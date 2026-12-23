@@ -809,6 +809,12 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
         }
     }
     let mut view = ui::MainView::new(state);
+    // main_window.__init__: `if demo or (cfg.ui_scan_confirmed and cfg.devices): _later(250, self.connect_clicked)`
+    // — a real profile confirmed by a scan reconnects by itself shortly after launch; demo already connected in
+    // demo_from_config(autoconnect = true) above. The timer is fired by MainView::paint (tick_startup_connect).
+    if !demo && ui::state::startup_connect_wanted(&view.state.cfg) {
+        view.startup_connect_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(ui::state::STARTUP_CONNECT_DELAY_MS));
+    }
     // session.json: the session folder describes itself for a later reader (app.py _write_session_meta)
     view.state.write_session_meta();
     view.ui_scale = if ui_scale.is_finite() && ui_scale > 0.0 { ui_scale } else { 1.0 };

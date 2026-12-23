@@ -392,6 +392,17 @@ pub struct MemorySummary {
 }
 
 
+/// main_window.__init__ schedules the first connect with `_later(250, self.connect_clicked)`.
+pub const STARTUP_CONNECT_DELAY_MS: u64 = 250;
+
+/// Python MainWindow.__init__ (≈561–565): "Demo starts with simulated hardware. A real profile starts
+/// connecting only after the first explicit scan has been confirmed; later launches reconnect
+/// automatically." — `if demo or (cfg.ui_scan_confirmed and cfg.devices): _later(250, self.connect_clicked)`.
+/// Demo mode is connected by demo_from_config(autoconnect) already; this is the real-profile condition.
+pub fn startup_connect_wanted(cfg: &AppConfig) -> bool {
+    cfg.ui_scan_confirmed && !cfg.devices.is_empty()
+}
+
 pub struct UiState {
     pub cfg: AppConfig,
     pub config_label: String,

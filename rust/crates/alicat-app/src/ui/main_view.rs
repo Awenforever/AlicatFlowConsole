@@ -893,6 +893,10 @@ pub struct MainView {
     platform_chrome_at: Option<std::time::Instant>,
     platform_chrome_passes: u8,
     platform_chrome_done: bool,
+    /// main_window.__init__'s `_later(250, self.connect_clicked)` for a real profile whose wiring was confirmed
+    /// by a scan (cfg.ui_scan_confirmed with devices): run_gui arms this deadline; paint fires connect_real()
+    /// when it passes, even while the splash is still on screen.
+    pub startup_connect_at: Option<std::time::Instant>,
     /// Startup splash (600x400 surface, painted until this instant).
     pub splash_until: Option<std::time::Instant>,
     pub splash_total_ms: u64,
@@ -1291,7 +1295,7 @@ fn link_config_changed(before: &alicat_core::model::AppConfig, after: &alicat_co
 }
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { control_zero_at: Vec::new(), diag_tare_job: None, state, exit_confirmed: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { startup_connect_at: None, control_zero_at: Vec::new(), diag_tare_job: None, state, exit_confirmed: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -1793,6 +1797,23 @@ impl MainView {
         for (device_id, gas) in requests {
             self.change_gas_selected(&device_id, &gas);
         }
+    }
+
+    /// main_window.__init__'s startup timer: a confirmed profile (cfg.ui_scan_confirmed with devices) connects
+    /// 250 ms after the window opens, like Python's _later(250, self.connect_clicked). run_gui arms the deadline;
+    /// this fires it even while the splash is still painted. Never double-connects: demo mode already connected
+    /// at construction and an explicit scan/repair/settings reconnect during the splash leaves an engine behind.
+    pub(crate) fn tick_startup_connect(&mut self, ctx: &egui::Context) {
+        let Some(due) = self.startup_connect_at else { return; };
+        let now = std::time::Instant::now();
+        if now < due {
+            ctx.request_repaint_after(due.saturating_duration_since(now));
+            return;
+        }
+        self.startup_connect_at = None;
+        if self.state.demo || self.state.connected || self.state.engine.is_some() { return; }
+        if !crate::ui::state::startup_connect_wanted(&self.state.cfg) { return; }
+        self.state.connect_real();
     }
 
     /// Execute everything the control port queued since the last frame and every small step whose hold time
@@ -2396,6 +2417,8 @@ impl MainView {
         let ctx = ui.ctx().clone();
         self.ensure_boot(&ctx);
         self.state.tick();
+        // main_window.__init__ _later(250, connect_clicked): a scan-confirmed real profile connects by itself
+        self.tick_startup_connect(&ctx);
         // control-port requests (drain_bridge handed them over) take the same UI paths as the card controls:
         // set/zero → submit_manual_setpoint (Python _run_control_step / _auto_zero), gas → change_gas_selected
         self.drain_control_requests(&ctx);

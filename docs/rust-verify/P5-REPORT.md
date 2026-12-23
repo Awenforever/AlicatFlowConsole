@@ -4877,3 +4877,44 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. 仅状态级测试（假 bus 翻转失败/成功，无真实串口/daemon/仪表）；真实机型上连接断开（如 USB 拔出/daemon 退出）后的自动恢复路径待构建 6 部署后实测（需用户通知；写类检测仍不跑）。
 7. Python 参考（3138d28）未改；旧差异（daemon 细节、完整状态机、内存看门狗等）沿用。
 
+
+---
+
+## P5c（第一百二十六段 · 真机验收驱动修复 ⑧）：启动自动连接——扫描确认过的真实配置在窗口打开约 250 ms 后自行连接（对齐 Python `MainWindow.__init__› 的 `if demo or (cfg.ui_scan_confirmed and cfg.devices): _later(250, self.connect_clicked)›）
+
+> 续第 119–125 段。R142 仍按用户指示等通知再做 ustc-mw 部署/真机。核对 Python 启动流程时发现：Python 窗口构造末尾对「演示模式，或已由扫描确认过接线（cfg.ui_scan_confirmed）且配置有设备的真实配置」用 QTimer 在 250 ms 后调用 connect_clicked()（注释：Demo starts with simulated hardware. A real profile starts connecting only after the first explicit scan has been confirmed; later launches reconnect automatically.）；Rust run_gui 只在 demo 模式用 demo_from_config(..., autoconnect=true) 立即连接，非演示的已确认配置从未自动发起首连——窗口打开后一直断开，直到操作者点「一键修复」/改设置触发重连。这解释了此前真机验收里「GUI 启动后未自动连、由一键修复产生连接」的现象。
+
+### 基准（Python）
+- `alicat_console/ui/main_window.py› 561–565（__init__ 末尾）：
+  `# Demo starts with simulated hardware.  A real profile starts connecting only after the first explicit scan has been confirmed; later launches reconnect automatically.›
+  `if demo or (cfg.ui_scan_confirmed and cfg.devices): _later(250, self.connect_clicked)›
+- `connect_clicked()› 3275–3305：停旧 worker → `_prepare_daemon_for_connect()› → 新建 EngineWorker → `worker.start(); worker.connect_devices()› → `_status_detail="正在连接"; _set_state("connecting","正在连接…")›。Rust 的对应物是既有 `UiState::connect_real()›（daemon 准备 + 建引擎 + connect()，设置保存/诊断重连路径已在用）。
+- 首次扫描确认前（ui_scan_confirmed=false）：不自动连接，等扫描应用（scan_apply::apply_discovered 设 ui_scan_confirmed=true 并重连）或使用者操作。演示模式 Rust 已在 demo_from_config(autoconnect=true) 同步连接。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/state.rs›：模块级新增 `pub const STARTUP_CONNECT_DELAY_MS: u64 = 250;› 与 `pub fn startup_connect_wanted(cfg: &AppConfig) -> bool { cfg.ui_scan_confirmed && !cfg.devices.is_empty() }›（注释说明即 Python __init__ 的真实配置条件；demo 另行处理）。
+- `rust/crates/alicat-app/src/ui/main_view.rs›：MainView 新字段 `pub startup_connect_at: Option<std::time::Instant>›（new 里 None；窗口级一次性定时器）。paint 在 `ensure_boot; state.tick()› 之后立即调 `self.tick_startup_connect(&ctx)›（在闪屏提前 return 之前，故闪屏显示期间也会触发，类似 Python 的 QTimer 在事件循环里照常触发）。新 `pub(crate) fn tick_startup_connect(&mut self, ctx: &egui::Context)›：未设 deadline 直接 return；未到期 `ctx.request_repaint_after(due - now)› 后 return；到期则清 `startup_connect_at=None›；若 `state.demo || state.connected || state.engine.is_some()› 则 return（不重复连接：demo 已在构造时连上；若闪屏期间用户/扫描/诊断重连已建引擎也不再动）；若 `!startup_connect_wanted(&state.cfg)› return；否则 `self.state.connect_real()›。未改 `connect_real› 本身，未改状态机字段。
+- `rust/crates/alicat-app/src/main.rs› run_gui：在 `let mut view = ui::MainView::new(state);› 之后追加 `if !demo && ui::state::startup_connect_wanted(&view.state.cfg) { view.startup_connect_at = Some(std::time::Instant::now() + Duration::from_millis(ui::state::STARTUP_CONNECT_DELAY_MS)); }›。离屏 `snapshot_mode›/`--snapshot› 不设该定时器（不影响快照与测试）。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs›：新增 `startup_auto_connect_follows_confirmed_profile_like_python_init_timer›；顺带加固 R134 的 `diagnostics_link_check_runs_via_daemon_rpc_and_reuses_live_transports_like_python›（见「测试稳定性」）。
+
+### 验证
+- 新测 `startup_auto_connect_follows_confirmed_profile_like_python_init_timer›（纯条件 + 定时器状态级；为不碰硬件用「io_daemon=false 且所有设备 enabled=false」的配置：connect_real 走直连分支但 AlicatBus 立即以「没有启用的设备/串口。」拒绝，不开任何串口）：
+  (1) `startup_connect_wanted›：ui_scan_confirmed=false → false（未确认配置等首次显式扫描）；true 且有设备 → true；清空 devices → false；`STARTUP_CONNECT_DELAY_MS == 250›。
+  (2) 未设 deadline 的 `MainView::tick_startup_connect(&ctx)› 不动作（engine None、attempts 0）。
+  (3) deadline 在未来（+250 ms）→ 不动作，deadline 保留。
+  (4) deadline 到期（置为过去）→ 定时器清空、engine 建立、日志含 INFO「IO 守护进程已关闭：窗口直连串口。」、connect_attempts=1（恰好一次尝试）、未连接、connect_message 含「没有启用的设备/串口」。
+  (5) 再次调用不再触发；即使重新置 deadline 并到期，因 engine 已存在也跳过（attempts 仍 1）。
+  (6) demo：demo_from_config(..., true) 构造即连接；对它设到期 deadline → 消费后无重连（connected 仍 true、attempts 0、无新日志）。
+  (7) 未确认配置（ui_scan_confirmed=false）到期定时器被消费但不建引擎不尝试（engine None、attempts 0）。
+- 首轮全量 `cargo test --workspace --offline -- --test-threads=1› 出现 1 个与本次改动无关的既有测试失败：`diagnostics_link_check_runs_via_daemon_rpc_and_reuses_live_transports_like_python›（R134 新增）第 12512 行断言 `diag_summary_override == Some("链路自检：全部正常")› 实际 None（app bin 160 passed/1 failed，487.60 s）。单独重跑该测试 1 passed（2.07 s）。原因：诊断对话框 1 s 刷新 `refresh_diagnostics()› 会把摘要覆盖清为 None（已核对与 Python compact_diagnostics.refresh() 一致）；该测试在 `Harness::step()› 循环里等报告落盘后立即断言覆盖仍在——负载高时单次 step 可能绘制多帧（或循环步耗时较长），收集到报告的那一步返回前 1 s 刷新就已覆盖。产品行为无需改；把该测试改为：循环中只要见到「报告已保存：」即结束并记录是否曾见 `Some("链路自检：全部正常")›，之后保留对报告文本/报告 JSON 的断言，再直接调用 `apply_diagnostics_link_report(saved)› 确定性断言它会设置摘要「链路自检：全部正常」（若刷新已提前覆盖则打印说明）。改后单跑 1 passed（2.15 s）。
+- 全量（加固后重跑）`cargo test --workspace --offline -- --test-threads=1› → **rc=0，366 passed，0 failed，BAD=0**（app bin 161 = 160+1，510.25 s；core lib 103，4.15 s；daemon_tests 14，16.38 s；config 9，0.18 s 等；整个 cargo 命令 570.2 s；无 d3d10warp.dll 崩溃）。无快照变化。
+
+### 已知差异与局限（P5c 第一百二十六段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–126 段**；这四段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. `connect_real()› 在 UI 线程（tick_startup_connect 内）同步执行：daemon 准备/建引擎/首轮连接期间界面短暂阻塞（与既有设置保存自动重连、诊断重连同一同步模型；Python 在 worker 线程）。闪屏每 40 ms 重绘保证了 250 ms 定时器及时触发（tick 里也 request_repaint_after）。
+3. `run_gui› 里才武装该定时器（需要真实 eframe 事件循环）；离屏 `snapshot_mode›/`--screenshot› 不自动连接，测试用手工设置的 `startup_connect_at› 驱动 `tick_startup_connect›。未针对 `run_gui› 本体做端到端测试（会启动真实窗口/可能触发真实连接）；下一次真机验收（构建 6 部署后）会直接观察：若 ustc-mw 的 config.json 里 `ui_scan_confirmed=true› 且有设备，GUI 启动约 250 ms 后应自动连上、无需点「一键修复」；若该字段为 false，则与 Python 一样保持断开直到显式扫描/操作（按实际配置判断，不臆测）。
+4. Rust 演示模式连接时机与 Python 略有不同（Rust 构造时立即连接，Python 是 250 ms 后 connect_clicked）；演示行为与既有测试不变，本段未动。
+5. 未改 `connect_real› 里的日志/界面状态（Python connect_clicked 设置 _status_detail「正在连接」/state「connecting」的状态机细节仍属既有差异）；未动「一键修复」、诊断重连、设置保存重连、扫描应用重连路径。
+6. `startup_connect_wanted› 只看 ui_scan_confirmed 与 devices 非空（同 Python 条件）；设备全被禁用时仍会尝试一次并快速失败（随后按 R141 退避循环重试直到成功或窗口关闭）。
+7. 仅离屏/状态级测试（无真窗口、无仪表）；未改 Python 参考（3138d28）。
+
