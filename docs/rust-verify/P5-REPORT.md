@@ -4452,3 +4452,59 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. **测试说明**：合成 24 台设备通过「创建 `MainView::dialog_only` 之后向 `view.state.snapshots` 追加克隆并 `freeze_poll = true`」构造（`MainView::new` 会按 `cfg.devices` 规范化快照、`UiState::tick` 每 200 ms 会从 demo 引擎重轮询覆盖）；因此测试只覆盖绘制/滚动/键盘逻辑，不涉及真实 24 台设备或真实轮询；全部为离屏 wgpu/kittest，真实桌面滚轮/键盘/滚动指示条未复验。
 7. 其它既有差异沿用第九十三–一百一十三段（问题页仅滚轮滚动、只读窗格不可选/复制、零点校验同步、链路自检 `live=None`、worker 自动重连退避循环未移植、daemon 差异、内存看门狗合成样本限制、`d3d10warp.dll` 偶发崩溃与串行化缓解等）；未改旧 Python 参考（`3138d28`）；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
 
+
+
+---
+
+## P5c（第一百一十五段）：诊断对话框只读文本窗格（通信原帧 / 配置 / 链路自检）字符级选择、Ctrl+C 复制、Ctrl+A 全选与右键菜单（复制 / 全选）——对齐 Python `QPlainTextEdit` 只读文本编辑器的文本选择与标准上下文菜单
+
+### 背景与基准（Python `compact_diagnostics.py` 179–180、`_pane()`）
+
+- Python 的三个只读窗格 `log_text`（通信原帧）、`config_text`（配置）与 `link_text`（链路自检报告）都是 `QPlainTextEdit` 只读（`setReadOnly(True)`、等宽字体、`NoWrap` 样式沿用既有 Rust 省略）：只读 QPlainTextEdit 仍允许 **Qt.TextSelectableByMouse 字符级选择**（按下拖动、跨行、双击选词、Shift+点击/方向键扩展）、选区以调色板 Highlight `#308CC6` 背景 + 白色文字绘制、`Ctrl+C` 复制选中文本（保持选区、无提示）、`Ctrl+A` 全选、右键弹出标准只读上下文菜单（复制 / 全选；不可用的撤销/重做/剪切/删除项通常禁用或省略，视平台而定）。
+- **Rust 改动前（第一百零八–一百一十四段）**：`diagnostics_text_pane` 是纯绘制 + 悬停滚轮的行列表（长行按窗格宽省略、行高 16、mono 11/10 px），**不能选择、不能复制、无右键菜单**（P5-REPORT 第一百零八段起每条限制重复登记：只读窗格不可选/复制/右键）。主窗口日志已有一套字符级选择（`LogSelection` / `log_selection_bands` / `log_ctx_menu_rect`），本段复用其选区带与菜单几何辅助。
+
+### 改动
+
+**`rust/crates/alicat-app/src/ui/dialogs.rs`**
+
+- 新增 `DiagTextSel { pane: u8, anchor: (usize, usize), focus: (usize, usize) }`（`Clone, Copy, Debug, PartialEq`；`pane`：0 = 通信原帧，1 = 配置，2 = 链路自检 link panel；`anchor/focus` 为（行下标，字符列）；反向拖动时 anchor > focus）。`DialogState` 新增 `diag_sel: Option<DiagTextSel>`、`diag_sel_drag: bool`、`diag_ctx: Option<(u8, egui::Pos2)>`（打开的右键菜单：所属 pane + 窗口坐标）；`Default` 为 None/false/None。`main_view` `open_diagnostics` 额外复位这三项。
+- `diag_sel_text(sel, text) -> String`（`pub(crate)`）：把 anchor/focus 规范化为有序区间并对当前文本的行数/字符数钳制；空选区返回空串；单行取字符子串，跨行用 `'\n'` 连接（首行余下部分 + 中间整行 + 末行前缀；末列 0 时带尾随换行，同 QPlainTextEdit 剪贴板文本格式）。`diag_sel_all(pane, text)`：`(0,0) → 末行行尾`；空文本返回 None。
+- `diagnostics_text_pane(ui, p, rect, text, font_size, pane, scroll, dstate)` 扩展（签名把 `scroll` 改为局部值交换以避开借用冲突）：
+  - 视觉基础不变（`SURFACE` 圆角 6 + `LINE` 边框、mono 字体、行高 16、内边距 10、长行 `elide` 绘制、悬停滚轮按行滚动与钳制）。窗格交互注册 `ui.interact(rect, id.with(("diag_text_pane", pane)), Sense::click_and_drag())`；悬停且菜单未开时设 I-beam 光标（`CursorIcon::Text`）。
+  - **字符级选择**：`diag_pane_cursor` 把指针位置映射为（行，列）：行 = `floor((y − text_top)/16) + first + frac` 钳到可见行范围；列 = 用 `Painter::layout_no_wrap` 对**整行**文本（不省略）的 galley 调 `cursor_from_pos(vec2((x − text_left).max(0), 8))` 得 `index.0` 并钳到行字符数（等宽 ASCII 与 CJK 回退字形都精确）。主键按下（且不在菜单打开帧、指针在窗格内）→ 设置 `diag_sel = {pane, anchor: cur, focus: cur}`、`diag_sel_drag = true`、`diag_ctx = None`；按住期间每帧把 `focus` 更新为当前指针的游标位置（拖动可跨行，含反向）；松开主键结束拖动（选区保留）。单击折叠为插入点式空选区。拖动指针超出窗格时行/列被钳制到可见窗格边缘，不自动滚动。
+  - **选区绘制**：对 `diag_sel` 属于本 pane 的有序区间，逐可见行计算本行内列区间 `[s_local, e_local)`，用 `crate::ui::main_view::log_selection_bands(&galley, s_local, e_local)` 得到逐行带，按 `(text_left + band.min.x, gy + band.min.y)`（`gy` 为行垂直居中偏移）换算并裁剪到窗格内缩 3 px，填充 `ACCENT_SOFT` 圆角 2 的浅蓝底（在墨色文字之下绘制）；CJK 行宽度由 galley 实测。
+  - **右键**：`button_clicked(Secondary)` 且指针在窗格内且菜单未开 → `diag_ctx = Some((pane, pointer_latest_pos))`、结束拖动；右键不清除/不改变选区、不移动插入点。菜单打开期间（本帧开始即 Some）窗格忽略主键按下/右键，避免在菜单下方开始新选区。
+- 新 `paint_diag_text_menu(ui, p, window, state, dstate)`：当 `diag_ctx = Some((pane, pos))` 时取该 pane 当前全文（0 原始帧/1 配置/2 链路报告），并排 160×77 的 QMenu 风格弹窗：几何复用 `main_view::log_ctx_menu_rect(pos, window)`（以对话框矩形为界翻转/钳制）；白色圆角 6 面板、`LINE` 细边框、下移 2 px 的柔和投影、`#EAECF0` 分隔线；两项：**复制**（仅当选区文本非空时启用；灰色 `#98A2B3` 禁用，启用时悬停 `ACCENT_SOFT` 底 + 手型；点击 `ctx.copy_text(sel_text)` 后关菜单，选区保留）与 **全选**（全文非空时启用；点击把 `diag_sel` 设为全文选区、结束拖动、关菜单）。点击禁用项不做任何事且菜单保持打开（QMenu 语义）；主键按下或右键点击在菜单矩形之外 → 关闭菜单（此次按下已被窗格忽略）。标签 `复制`/`全选` regular 13.0 `INK`（Qt 用系统字体与助记符下划线，未画下划线）。
+- `paint_diagnostics` 集成：
+  - 顶部陈旧清理：`diag_sel` 或 `diag_ctx` 所属 pane 已不可见（通信原帧需 `diag_tab == 3`、配置需 `diag_tab == 4`、link panel 需 `diag_link_text.is_some()`）→ 清除选区/拖动/菜单。点击切换标签页时同样清除 `diag_sel / diag_sel_drag / diag_ctx`。
+  - 分发：tab 3 → `diagnostics_text_pane(..., 11.0, 0, &mut sc, dstate)`；tab 4 → pane 1；link panel → pane 2（行高参数同前 10.0，字体 mono 10）。滚动偏移经局部变量写回 `diag_raw_scroll / diag_cfg_scroll / diag_link_scroll`。
+  - **Ctrl+C / Ctrl+A**（`diag_tare_confirm.is_none()` 时；直接检查 `Event::Key` 的 modifiers.command ‖ modifiers.ctrl——测试 harness 的 RawInput.modifiers 不可靠，与主窗口日志选择同一写法）：Ctrl+C → 若 `diag_sel` 有且其 pane 有文本，用 `diag_sel_text` 取文本非空则 `ui.ctx().copy_text(s)`（走 egui `OutputCommand::CopyText`，由 eframe 写入系统剪贴板；选区保留、无 toast）；Ctrl+A → 目标 pane 优先级：tab 3 → 0、tab 4 → 1，否则现有选区所属 pane，否则若 link panel 可见 → 2；取该 pane 全文并设为 `diag_sel_all`（`None` 则清空），结束拖动并关菜单。
+  - 菜单绘制插入在 footer/按钮处理之后、设备 tooltip 与零点校验确认遮罩之前：`paint_diag_text_menu(ui, p, rect, state, dstate)`。
+- `paint_diag_tooltip`、问题页/设备页滚动、port_options 选择器等既有逻辑未改。
+
+### 验证
+
+- 新测 `snapshot_tests::diagnostics_text_pane_selection_copy_and_context_menu_like_qplaintextedit`（`egui_kittest::Harness` 1280×860，demo 非 dialog_only：对话框 (50,70)-(1230,790)，`tab_y` 216、`footer_top` 730，link panel 高 190 位于 y 532..722 → 文本起点 (78,542)，行高 16，行中心 y=550/566/582/598；以 `diag_link_text = "alpha beta gamma\nsecond line 123\n第三行 mixed 中文\nlast"` 作为确定性夹具，pane 2）：
+  1. 指针移到 (74,550) → 主键按下 → `diag_sel = {pane:2, anchor:(0,0), focus:(0,0)}`、`diag_sel_drag = true`；拖到 (600,550) → 仍在第 0 行且 focus 列 > 0；拖到 (1200,566) → 松开 → `diag_sel = {pane:2, anchor:(0,0), focus:(1,15)}`（跨行，末尾列 = "second line 123" 15 个字符）、拖动结束。
+  2. Ctrl+C → `OutputCommand::CopyText` = `"alpha beta gamma\nsecond line 123"`（只读选区文本准确）。
+  3. Ctrl+A → `diag_sel = {anchor:(0,0), focus:(3,4)}`（末行 "last" 4 字符；含 CJK 行）；Ctrl+C → 复制全文 `link_text`。
+  4. 右键 (200,550) → `diag_ctx = Some((2, pos2(200,550)))`、选区保持；按 `log_ctx_menu_rect` 计算菜单，移动并点击「复制」项中心 → CopyText = 全文、`diag_ctx = None`、选区保持。
+  5. 在 (250,566) 再次右键 → 菜单打开；点击「全选」项 → `diag_ctx = None`、`diag_sel` 为全文选区。
+  6. 在 (100,550) 普通点击 → 选区折叠（anchor == focus）；Ctrl+C → 本次按键帧无 CopyText；在 (120,550) 右键并点击「复制」项 → 无 CopyText、`diag_ctx` 仍为 `Some((2, mpos3))`（禁用项点击不关闭菜单，同 QMenu）。
+  7. 移到 (500,300) 主键按下 → `diag_ctx = None`（菜单外点击关闭）。
+  8. 清空 `diag_link_text`（pane 消失）并渲染 → `diag_sel = None`、`diag_sel_drag = false`、`diag_ctx = None`（陈旧选区清除）。
+  单跑 **1 passed**（3.48 s）。
+- 新测 `snapshot_tests::diagnostics_dialog_config_selection_menu_snapshot`：`dialog_only` 1180×720，demo 状态并 `freeze_poll = true`，`diag_tab = 4`（配置，pane 1），假系统端口表为空，更新于 12:00:00；`diag_sel = {pane:1, anchor:(2,0), focus:(4,0)}`（选中 JSON 第 2–3 行）、`diag_ctx = Some((1, pos2(560,330)))` → 新正式快照 `ui_dialog_diagnostics_config_selection_menu.png`；已肉眼查看：配置标签页蓝色选中下划线，只读等宽 JSON（schema_version / profile_name / ports / devices …）中「"profile_name": "default",」与「"ports": [」两行整行出现浅蓝选区底色（文字仍为深色墨字），中部白色圆角右键菜单（细边框 + 轻投影）显示「复制」与分隔线下方的「全选」；header/KPI/标签页/footer 照常。单跑 **1 passed**（2.58 s）。
+- **全量（串行化，沿用第一百一十二段缓解）**：`cargo test --workspace --offline -- --test-threads=1`：**首次即通过、rc=0** → **353 passed**（app bin 153 = 151 + 2 个新测；core lib 99、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 单测 478.42 s、整个 cargo 命令 556 s；串行一次通过无 WARP 崩溃，为缓解而非根因修复）。
+- **docs 快照同步**：`docs/rust-verify/ui` 既有快照重写 + 新增 `dialog_diagnostics_config_selection_menu.png`（docs 无 `ui_` 前缀）；无删除。
+
+### 已知差异与限制（P5c 第一百一十五段）
+
+1. **选区交互范围**：仅按下拖动（跨行、可反向）与单击折叠；不支持双击选词、三击选行、Shift+点击扩展、键盘扩展选区（Shift+方向键/Home/End/Ctrl+方向键）、选区自动滚动到拖出窗格之外（指针超出窗格时行/列被钳到可见边缘，拖动中不滚动；可先松开再滚轮滚动，选区按行/列坐标保留并随滚动绘制）；无光标闪烁/光标绘制（选区折叠后仅隐藏，无可见插入符）；未实现自动滚动到末尾等。
+2. **命中测试与显示宽度不一致**：选区/光标几何用**整行** galley，而墨色文字仍按窗格宽度 `elide` 显示——当某行超宽被省略时，在省略号附近或其右侧点击/拖动可落到未显示的字符列，复制结果可能包含画面看不到的长行尾部（Python 完整显示/横向滚动整行）；选区带按全宽绘制但被窗格裁剪（内缩 3 px），所以看不到的部分也不显示高亮。长行显示行为沿用既有限制。
+3. **选区配色/形状**：浅蓝 `ACCENT_SOFT` 底色 + 深色墨字（既有 egui 风格），非 Qt 调色板 Highlight `#308CC6` + 白字；带为行高内 galley 行带、圆角 2 px；CJK 行宽度按回退字形实测。选区不做反白、不改变选中文字颜色。
+4. **右键菜单为精简近似**：仅「复制」「全选」两项；Qt 只读 QPlainTextEdit 的标准菜单还可能含禁用的撤销/重做/剪切/删除等项（依平台/翻译），未逐项复刻；面板 160×77 白色圆角 6 + `LINE` 边框 + 2 px 柔和投影 + `#EAECF0` 分隔线，标签 regular 13.0（Qt 13.3 系统字体与助记符下划线未画）；悬停 `ACCENT_SOFT`；禁用项文字 `#98A2B3`、点击不做任何事且菜单保持打开（QMenu 语义）；主键按下或右键在菜单外关闭；无 Esc 关闭菜单（Esc 仍按既有逻辑影响对话框/主窗口，不单独消费）、无菜单键盘导航（↑/↓/Enter）、无助记符；菜单位置以对话框矩形为界翻转/钳制（Qt 以屏幕/窗口为界，样式相关）；菜单与对话框内其它控件在极端重叠时按 egui 注册顺序命中（菜单项最后注册，通常优先）。
+5. **键盘快捷键**：Ctrl+C / Ctrl+A 在诊断对话框打开且零点校验确认卡未显示时生效（直接读 `Event::Key` 的 modifiers，测试 harness 也适用）；Ctrl+C 复制当前选区所属窗格（陈旧选区已清除，仅可见窗格）；Ctrl+A 优先当前标签页的文本窗格（tab 3 → 原帧、tab 4 → 配置），否则选区所属窗格，否则可见的链路自检面板——若标签页是 3/4 且链路自检面板同时可见而用户刚在链路面板里选择，Ctrl+A 会改选原帧/配置全文（小的优先级近似）；Windows/Linux 用 Ctrl、macOS 用 Command（二者皆接受）；实际系统剪贴板写入由 eframe 处理，测试只验证 `OutputCommand::CopyText`（同主窗口日志选择测试）；无 toast/状态提示（静默，同 Qt）；Ctrl+C 不消费其它控件文本（诊断页无文本输入框）。
+6. **文本来源与时效**：原始帧/配置文本来自既有 `diagnostics_raw_text` / `diagnostics_config_text`（诊断对话框每秒刷新可能更新其内容），选区保存为（行，列）坐标而非文本快照——若内容在选中后变化，复制/高亮按新文本的相同坐标取字符（可能对应不同文字），越界行列自动钳制；切换标签页、清空链路文本、关闭并重开对话框都会清除选区/菜单；`open_diagnostics` 复位无专门测试。右键不清除/不移动选区与插入点（Qt 在无选区时右键定位未实现）。
+7. **其它**：测试在 demo 状态 + 手工设置的 link panel 文本（ASCII + 一行 CJK）与配置 JSON 上完成，均为离屏 wgpu/kittest，真实桌面鼠标选区/系统剪贴板/右键菜单未复验；`d3d10warp.dll` 偶发崩溃仍靠 `-- --test-threads=1` 串行缓解（非根因修复）；其它既有差异沿用第九十三–一百一十四段（问题页/设备页仅滚轮滚动、设备表部分可见行不可交互、tooltip 固定 500 ms 延时等、零点校验同步、链路自检 `live=None`、worker 自动重连退避循环未移植、daemon 差异、内存看门狗合成样本限制等）；未改旧 Python 参考（`3138d28`）；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
+

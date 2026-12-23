@@ -11560,3 +11560,145 @@ fn diagnostics_dialog_devices_scrolled_snapshot() {
     let p = render_sized(view, "ui_dialog_diagnostics_devices_scrolled.png", (1180.0, 720.0));
     assert!(std::fs::metadata(&p).unwrap().len() > 12_000);
 }
+
+
+#[test]
+fn diagnostics_text_pane_selection_copy_and_context_menu_like_qplaintextedit() {
+    // Python's 通信原帧 / 配置 / 链路自检 panes are read-only QPlainTextEdits: drag selects characters, Ctrl+C copies,
+    // Ctrl+A selects all, the right-click menu offers Copy (enabled only with a selection) and Select All. Here the
+    // selection lives in DialogState (pane 2 = 链路自检 link panel used as the deterministic fixture), copy goes through
+    // egui's clipboard output (OutputCommand::CopyText) and the menu is a painted 160×77 popup.
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    let state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    let mut view = MainView::new(state);
+    view.dialog = Dialog::Diagnostics;
+    view.refresh_diagnostics();
+    view.dialog_state.diag_ports_at = Some(std::time::Instant::now());
+    view.dialog_state.diag_tab = 0;
+    let link_text = "alpha beta gamma\nsecond line 123\n第三行 mixed 中文\nlast";
+    view.dialog_state.diag_link_text = Some(link_text.to_string());
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1280.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(20.0, 20.0))); harn.step(); harn.step();
+    let press_at = |h: &mut Harness<MainView>, x: f32, y: f32, b: egui::PointerButton, pressed: bool| {
+        h.event(egui::Event::PointerButton { pos: egui::pos2(x, y), button: b, pressed, modifiers: Default::default() }); h.step();
+    };
+    let mv = |h: &mut Harness<MainView>, x: f32, y: f32| { h.event(egui::Event::PointerMoved(egui::pos2(x, y))); h.step(); };
+    let copied = |h: &Harness<MainView>| -> Vec<String> {
+        h.output().platform_output.commands.iter().filter_map(|c| match c { egui::OutputCommand::CopyText(t) => Some(t.clone()), _ => None }).collect()
+    };
+    // returns the CopyText commands emitted on the key-press frame (the release frame has none)
+    let ch = |h: &mut Harness<MainView>, k: egui::Key| -> Vec<String> {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::CTRL }); h.step();
+        let c: Vec<String> = h.output().platform_output.commands.iter().filter_map(|c| match c { egui::OutputCommand::CopyText(t) => Some(t.clone()), _ => None }).collect();
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::CTRL }); h.step();
+        c
+    };
+    // dialog (50,70)-(1230,790): tab_y 216, footer_top 730; link panel 190 px high at y 532..722 → pane text starts at
+    // (78,542), line height 16: line centres y = 550, 566, 582, 598.
+    // (1) press at the start of line 0 and drag past the end of line 1
+    harn.event(egui::Event::PointerMoved(egui::pos2(74.0, 550.0))); harn.step(); harn.step();
+    press_at(&mut harn, 74.0, 550.0, egui::PointerButton::Primary, true);
+    assert_eq!(harn.state().dialog_state.diag_sel, Some(crate::ui::dialogs::DiagTextSel { pane: 2, anchor: (0, 0), focus: (0, 0) }), "press starts a collapsed selection at the cursor");
+    assert!(harn.state().dialog_state.diag_sel_drag, "primary press starts the drag");
+    mv(&mut harn, 600.0, 550.0);
+    let mid = harn.state().dialog_state.diag_sel.unwrap();
+    assert_eq!(mid.pane, 2); assert_eq!(mid.anchor, (0, 0)); assert_eq!(mid.focus.0, 0, "still on line 0"); assert!(mid.focus.1 > 0, "the drag extends the focus along the line");
+    mv(&mut harn, 1200.0, 566.0);
+    press_at(&mut harn, 1200.0, 566.0, egui::PointerButton::Primary, false);
+    let sel = harn.state().dialog_state.diag_sel.unwrap();
+    assert_eq!(sel, crate::ui::dialogs::DiagTextSel { pane: 2, anchor: (0, 0), focus: (1, 15) }, "drag ends at the end of line 1 (右下超出文本 → 行尾)");
+    assert!(!harn.state().dialog_state.diag_sel_drag, "release ends the drag");
+    // (2) Ctrl+C copies the selection
+    let got = ch(&mut harn, egui::Key::C);
+    assert_eq!(got, vec!["alpha beta gamma\nsecond line 123".to_string()], "Ctrl+C copies the selected characters across the two lines");
+    // (3) Ctrl+A selects everything (with a CJK line), Ctrl+C copies the whole text
+    let _ = ch(&mut harn, egui::Key::A);
+    assert_eq!(harn.state().dialog_state.diag_sel, Some(crate::ui::dialogs::DiagTextSel { pane: 2, anchor: (0, 0), focus: (3, 4) }), "Ctrl+A selects from (0,0) to the end of the last line");
+    let got = ch(&mut harn, egui::Key::C);
+    assert_eq!(got, vec![link_text.to_string()], "Ctrl+C copies the whole pane text");
+    // (4) right-click opens the menu; 复制 copies the selection and closes the menu
+    harn.event(egui::Event::PointerMoved(egui::pos2(200.0, 550.0))); harn.step();
+    press_at(&mut harn, 200.0, 550.0, egui::PointerButton::Secondary, true);
+    press_at(&mut harn, 200.0, 550.0, egui::PointerButton::Secondary, false);
+    let mpos = egui::pos2(200.0, 550.0);
+    assert_eq!(harn.state().dialog_state.diag_ctx, Some((2, mpos)), "secondary click opens the pane context menu at the pointer");
+    assert_eq!(harn.state().dialog_state.diag_sel, Some(crate::ui::dialogs::DiagTextSel { pane: 2, anchor: (0, 0), focus: (3, 4) }), "right-click keeps the selection");
+    let dialog_rect = egui::Rect::from_min_max(egui::pos2(50.0, 70.0), egui::pos2(1230.0, 790.0));
+    let mr = crate::ui::main_view::log_ctx_menu_rect(mpos, dialog_rect);
+    let (cx, cy) = (mr.left() + 6.0 + (mr.width() - 12.0) / 2.0, mr.top() + 6.0 + 14.0);
+    mv(&mut harn, cx, cy);
+    press_at(&mut harn, cx, cy, egui::PointerButton::Primary, true);
+    press_at(&mut harn, cx, cy, egui::PointerButton::Primary, false);
+    assert_eq!(copied(&harn), vec![link_text.to_string()], "menu 复制 copies the selection");
+    assert_eq!(harn.state().dialog_state.diag_ctx, None, "activating 复制 closes the menu");
+    assert_eq!(harn.state().dialog_state.diag_sel, Some(crate::ui::dialogs::DiagTextSel { pane: 2, anchor: (0, 0), focus: (3, 4) }), "the selection stays after copying");
+    // (5) reopen the menu on line 1, 全选 selects everything and closes the menu
+    let mpos2 = egui::pos2(250.0, 566.0);
+    harn.event(egui::Event::PointerMoved(mpos2)); harn.step();
+    press_at(&mut harn, 250.0, 566.0, egui::PointerButton::Secondary, true);
+    press_at(&mut harn, 250.0, 566.0, egui::PointerButton::Secondary, false);
+    assert_eq!(harn.state().dialog_state.diag_ctx, Some((2, mpos2)));
+    let mr2 = crate::ui::main_view::log_ctx_menu_rect(mpos2, dialog_rect);
+    let (ax, ay) = (mr2.left() + 6.0 + (mr2.width() - 12.0) / 2.0, mr2.top() + 43.0 + 14.0);
+    mv(&mut harn, ax, ay);
+    press_at(&mut harn, ax, ay, egui::PointerButton::Primary, true);
+    press_at(&mut harn, ax, ay, egui::PointerButton::Primary, false);
+    assert_eq!(harn.state().dialog_state.diag_ctx, None, "activating 全选 closes the menu");
+    assert_eq!(harn.state().dialog_state.diag_sel, Some(crate::ui::dialogs::DiagTextSel { pane: 2, anchor: (0, 0), focus: (3, 4) }), "menu 全选 selects the whole pane");
+    // (6) a collapsed selection copies nothing; 复制 is disabled without a selection (clicking it only closes the menu)
+    mv(&mut harn, 100.0, 550.0);
+    press_at(&mut harn, 100.0, 550.0, egui::PointerButton::Primary, true);
+    press_at(&mut harn, 100.0, 550.0, egui::PointerButton::Primary, false);
+    let collapsed = harn.state().dialog_state.diag_sel.unwrap();
+    assert_eq!(collapsed.anchor, collapsed.focus, "a plain click collapses the selection to the caret");
+    let got = ch(&mut harn, egui::Key::C);
+    assert!(got.is_empty(), "Ctrl+C with an empty selection copies nothing");
+    let mpos3 = egui::pos2(120.0, 550.0);
+    harn.event(egui::Event::PointerMoved(mpos3)); harn.step();
+    press_at(&mut harn, 120.0, 550.0, egui::PointerButton::Secondary, true);
+    press_at(&mut harn, 120.0, 550.0, egui::PointerButton::Secondary, false);
+    let mr3 = crate::ui::main_view::log_ctx_menu_rect(mpos3, dialog_rect);
+    let (dx, dy) = (mr3.left() + 6.0 + (mr3.width() - 12.0) / 2.0, mr3.top() + 6.0 + 14.0);
+    mv(&mut harn, dx, dy);
+    press_at(&mut harn, dx, dy, egui::PointerButton::Primary, true);
+    press_at(&mut harn, dx, dy, egui::PointerButton::Primary, false);
+    assert!(copied(&harn).is_empty(), "复制 is disabled without a selection: nothing is copied");
+    assert_eq!(harn.state().dialog_state.diag_ctx, Some((2, mpos3)), "clicking the disabled 复制 item does nothing: the menu stays open (QMenu)");
+    // a primary press outside the menu closes it without touching the selection
+    harn.event(egui::Event::PointerMoved(mpos3)); harn.step();
+    press_at(&mut harn, 120.0, 550.0, egui::PointerButton::Secondary, true);
+    press_at(&mut harn, 120.0, 550.0, egui::PointerButton::Secondary, false);
+    assert!(harn.state().dialog_state.diag_ctx.is_some());
+    harn.event(egui::Event::PointerMoved(egui::pos2(500.0, 300.0))); harn.step();
+    press_at(&mut harn, 500.0, 300.0, egui::PointerButton::Primary, true);
+    press_at(&mut harn, 500.0, 300.0, egui::PointerButton::Primary, false);
+    assert_eq!(harn.state().dialog_state.diag_ctx, None, "a primary press outside closes the menu");
+    // (7) when the pane goes away (link panel text removed), its selection is dropped
+    harn.state_mut().dialog_state.diag_link_text = None;
+    harn.step(); harn.step();
+    assert_eq!(harn.state().dialog_state.diag_sel, None, "a selection whose pane is gone is cleared");
+    assert!(!harn.state().dialog_state.diag_sel_drag);
+    assert_eq!(harn.state().dialog_state.diag_ctx, None);
+    drop(harn);
+}
+
+#[test]
+fn diagnostics_dialog_config_selection_menu_snapshot() {
+    // Reference rendering of the read-only 配置 pane with a two-line character selection (ACCENT_SOFT bands behind
+    // the ink) and the open 复制 / 全选 context menu.
+    use crate::ui::Dialog;
+    let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    st.set_session_base(std::env::temp_dir().join(format!("alicat-sel-snap-{}", std::process::id())));
+    let mut view = MainView::dialog_only(st, Dialog::Diagnostics);
+    view.state.freeze_poll = true;
+    view.dialog_state.diag_tab = 4;
+    view.dialog_state.diag_ports = Some(vec![]);
+    view.dialog_state.diag_refreshed_at = "12:00:00".into();
+    view.dialog_state.diagnostics = Vec::new();
+    view.dialog_state.diag_sel = Some(crate::ui::dialogs::DiagTextSel { pane: 1, anchor: (2, 0), focus: (4, 0) });
+    view.dialog_state.diag_ctx = Some((1, egui::pos2(560.0, 330.0)));
+    let p = render_sized(view, "ui_dialog_diagnostics_config_selection_menu.png", (1180.0, 720.0));
+    assert!(std::fs::metadata(&p).unwrap().len() > 12_000);
+}

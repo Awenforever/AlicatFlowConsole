@@ -193,9 +193,19 @@ pub struct DialogState {
     pub diag_tip_since: Option<std::time::Instant>,
     /// Diagnostics 设备 table scroll offset in px (Python QTableWidget vertical scroll; 0 = first row).
     pub diag_devices_scroll: f32,
+    /// Diagnostics read-only text panes (通信原帧 pane 0, 配置 pane 1, 链路自检 link panel pane 2): character selection
+    /// (Python QPlainTextEdit read-only), drag state and the open right-click menu (pane, window position).
+    pub diag_sel: Option<DiagTextSel>,
+    pub diag_sel_drag: bool,
+    pub diag_ctx: Option<(u8, egui::Pos2)>,
 }
+
+/// Character-level selection inside one diagnostics text pane: pane 0 = 通信原帧, 1 = 配置, 2 = 链路自检 link panel;
+/// anchor/focus are (line index, character column) pairs (anchor > focus when the drag went right-to-left).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0 } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_sel: None, diag_sel_drag: false, diag_ctx: None } }
 }
 
 impl DialogState {
@@ -622,9 +632,49 @@ pub(crate) fn format_link_report(payload: &serde_json::Value) -> String {
     lines.join("\n").trim().to_string()
 }
 
-/// Read-only monospace scrollable text pane (QPlainTextEdit replica for the diagnostics 通信原帧 / 配置 / 链路自检 panes):
-/// long lines are elided at the right edge, the mouse wheel over the pane scrolls by lines (clamped).
-fn diagnostics_text_pane(ui: &mut Ui, p: &egui::Painter, rect: Rect, text: &str, scroll: &mut f32, font_size: f32) {
+/// Selected text of one diagnostics pane from its character selection (normalised anchor/focus, clamped to the
+/// current text). Lines are joined with '\n' (what QPlainTextEdit puts on the clipboard); an empty result means there
+/// is nothing to copy.
+pub(crate) fn diag_sel_text(sel: &DiagTextSel, text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() { return String::new(); }
+    let norm_one = |(l, c): (usize, usize)| -> (usize, usize) {
+        let li = l.min(lines.len() - 1);
+        (li, c.min(lines[li].chars().count()))
+    };
+    let a = norm_one(sel.anchor);
+    let b = norm_one(sel.focus);
+    let (a, b) = if a <= b { (a, b) } else { (b, a) };
+    if a == b { return String::new(); }
+    let mut out = String::new();
+    if a.0 == b.0 {
+        out.extend(lines[a.0].chars().skip(a.1).take(b.1 - a.1));
+    } else {
+        out.extend(lines[a.0].chars().skip(a.1));
+        for li in (a.0 + 1)..b.0 { out.push('\n'); out.push_str(lines[li]); }
+        out.push('\n');
+        out.extend(lines[b.0].chars().take(b.1));
+    }
+    out
+}
+
+/// 全选 selection for a pane: from (0,0) to the end of the last line.
+fn diag_sel_all(pane: u8, text: &str) -> Option<DiagTextSel> {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() { return None; }
+    let last = lines.len() - 1;
+    Some(DiagTextSel { pane, anchor: (0, 0), focus: (last, lines[last].chars().count()) })
+}
+
+/// Read-only monospace scrollable text pane (QPlainTextEdit read-only replica for the diagnostics 通信原帧 / 配置 /
+/// 链路自检 panes), with Qt TextSelectableByMouse-style character selection: press-drag selects characters across
+/// lines (a per-line galley gives exact cursor positions including CJK fallback glyphs), the selection is painted as
+/// ACCENT_SOFT bands behind the ink (Qt paints the palette Highlight #308CC6 with white text), Ctrl+C copies it through
+/// egui's clipboard output, Ctrl+A selects the whole pane, and the right-click menu offers 复制 (enabled only with a
+/// non-empty selection) and 全选. The wheel still scrolls by lines. Long lines are still elided for the ink while the
+/// hit-test galley uses the full line, so a drag beyond the elided width can reach characters that are not displayed
+/// (documented approximation); dragging does not auto-scroll the pane.
+fn diagnostics_text_pane(ui: &mut Ui, p: &egui::Painter, rect: Rect, text: &str, font_size: f32, pane: u8, scroll: &mut f32, dstate: &mut DialogState) {
     widgets::rounded(p, rect, 6, SURFACE, Some(LINE));
     let font = theme::mono(font_size);
     let line_h = 16.0_f32;
@@ -639,15 +689,126 @@ fn diagnostics_text_pane(ui: &mut Ui, p: &egui::Painter, rect: Rect, text: &str,
     }
     *scroll = scroll.clamp(0.0, max_scroll);
     if lines.is_empty() { return; }
-    let clip = p.with_clip_rect(rect.shrink(3.0));
     let first = scroll.floor() as usize;
     let frac = *scroll - scroll.floor();
+    let text_left = rect.left() + pad;
+    let text_top = rect.top() + pad;
+    let _resp = ui.interact(rect, ui.id().with(("diag_text_pane", pane)), Sense::click_and_drag());
+    if hovered && dstate.diag_ctx.is_none() { ui.ctx().set_cursor_icon(CursorIcon::Text); }
+    // the open context menu owns the press that opened / activated / dismissed it: panes ignore pointer presses meanwhile
+    let menu_open = dstate.diag_ctx.is_some();
+    let press = ui.ctx().input(|i| i.pointer.primary_pressed());
+    let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
+    let ptr = ui.ctx().pointer_interact_pos().or_else(|| ui.ctx().input(|i| i.pointer.hover_pos()));
+    if press && !menu_open && hovered {
+        if let Some(pos) = ptr {
+            let cur = diag_pane_cursor(p, &lines, &font, pos, text_left, text_top, line_h, first, frac, visible);
+            dstate.diag_sel = Some(DiagTextSel { pane, anchor: cur, focus: cur });
+            dstate.diag_sel_drag = true;
+            dstate.diag_ctx = None;
+        }
+    }
+    if dstate.diag_sel_drag {
+        if primary_down {
+            if let (Some(pos), Some(sel)) = (ptr, dstate.diag_sel.as_mut()) {
+                if sel.pane == pane {
+                    sel.focus = diag_pane_cursor(p, &lines, &font, pos, text_left, text_top, line_h, first, frac, visible);
+                }
+            }
+        } else {
+            dstate.diag_sel_drag = false;
+        }
+    }
+    let sec_clicked = ui.ctx().input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary));
+    if sec_clicked && !menu_open && hovered {
+        if let Some(pos) = ui.ctx().pointer_latest_pos() {
+            dstate.diag_ctx = Some((pane, pos));
+            dstate.diag_sel_drag = false;
+        }
+    }
+    let clip = p.with_clip_rect(rect.shrink(3.0));
+    let sel_range: Option<((usize, usize), (usize, usize))> = dstate.diag_sel.filter(|s| s.pane == pane).map(|s| {
+        let norm_one = |(l, c): (usize, usize)| { let li = l.min(lines.len() - 1); (li, c.min(lines[li].chars().count())) };
+        let a = norm_one(s.anchor);
+        let b = norm_one(s.focus);
+        if a <= b { (a, b) } else { (b, a) }
+    });
     for i in 0..=visible {
         let li = first + i;
         if li >= lines.len() || i as f32 - frac >= visible as f32 { break; }
-        let y = rect.top() + pad + (i as f32 - frac) * line_h;
+        let y = text_top + (i as f32 - frac) * line_h;
+        if let Some(((a0, ac), (b0, bc))) = sel_range {
+            if li >= a0 && li <= b0 && (a0 != b0 || ac != bc) {
+                let s_local = if li == a0 { ac } else { 0 };
+                let e_local = if li == b0 { bc } else { lines[li].chars().count() };
+                if e_local > s_local {
+                    let galley = p.layout_no_wrap(lines[li].to_string(), font.clone(), INK);
+                    let gy = y + (line_h - galley.size().y) / 2.0;
+                    for band in crate::ui::main_view::log_selection_bands(&galley, s_local, e_local) {
+                        let br = Rect::from_min_max(pos2(text_left + band.min.x, gy + band.min.y), pos2(text_left + band.max.x, gy + band.max.y));
+                        clip.rect_filled(br.intersect(rect.shrink(3.0)), 2.0, ACCENT_SOFT);
+                    }
+                }
+            }
+        }
         let elided = widgets::elide(ui, lines[li], &font, rect.width() - pad * 2.0);
-        widgets::text(&clip, pos2(rect.left() + pad, y + line_h * 0.5), Align2::LEFT_CENTER, &elided, font.clone(), INK);
+        widgets::text(&clip, pos2(text_left, y + line_h * 0.5), Align2::LEFT_CENTER, &elided, font.clone(), INK);
+    }
+}
+
+/// Maps a pointer position inside a diagnostics text pane to (line, character column) for the current scroll: the
+/// line comes from the vertical position clamped to the visible lines; the column from the laid-out full line's
+/// galley cursor (accurate for mono ASCII and CJK fallback glyphs alike). x beyond the text end → the line's char count.
+fn diag_pane_cursor(p: &egui::Painter, lines: &[&str], font: &egui::FontId, pos: egui::Pos2, text_left: f32, text_top: f32, line_h: f32, first: usize, frac: f32, visible: usize) -> (usize, usize) {
+    let idx_f = ((pos.y - text_top) / line_h) + first as f32 + frac;
+    let last_visible = (first + visible).min(lines.len() - 1);
+    let li = (idx_f.floor() as isize).clamp(first as isize, last_visible as isize) as usize;
+    let galley = p.layout_no_wrap(lines[li].to_string(), font.clone(), Color32::BLACK);
+    let local = vec2((pos.x - text_left).max(0.0), line_h * 0.5);
+    let col = galley.cursor_from_pos(local).index.0.min(lines[li].chars().count());
+    (li, col)
+}
+
+/// Right-click menu of the read-only diagnostics text panes (QPlainTextEdit's read-only context menu, trimmed to the
+/// two applicable actions): a 160×77 white QMenu-style popup at the secondary-click position (kept inside the dialog by
+/// log_ctx_menu_rect) with 复制 (enabled only with a non-empty selection) and 全选. 复制 writes the selected text via
+/// ctx.copy_text; 全选 selects the whole pane. A primary press or secondary click outside closes it; while open the
+/// panes ignore pointer presses so the activating click never starts a selection underneath.
+fn paint_diag_text_menu(ui: &mut Ui, p: &egui::Painter, window: Rect, state: &UiState, dstate: &mut DialogState) {
+    let Some((pane, pos)) = dstate.diag_ctx else { return; };
+    let text = match pane { 0 => diagnostics_raw_text(state), 1 => diagnostics_config_text(state), _ => dstate.diag_link_text.clone().unwrap_or_default() };
+    let sel_text = dstate.diag_sel.filter(|s| s.pane == pane).map(|s| diag_sel_text(&s, &text)).unwrap_or_default();
+    let has_sel = !sel_text.is_empty();
+    let can_all = !text.is_empty();
+    let mr = crate::ui::main_view::log_ctx_menu_rect(pos, window);
+    p.rect_filled(mr.translate(vec2(0.0, 2.0)), 6.0, Color32::from_rgba_unmultiplied(0x10, 0x18, 0x28, 20));
+    widgets::rounded(p, mr, 6, SURFACE, Some(LINE));
+    let copy_r = Rect::from_min_size(pos2(mr.left() + 6.0, mr.top() + 6.0), vec2(mr.width() - 12.0, 28.0));
+    let all_r = Rect::from_min_size(pos2(mr.left() + 6.0, mr.top() + 43.0), vec2(mr.width() - 12.0, 28.0));
+    let sep_y = mr.top() + 38.5;
+    p.line_segment([pos2(mr.left() + 6.0, sep_y), pos2(mr.right() - 6.0, sep_y)], Stroke::new(1.0, Color32::from_rgb(0xEA, 0xEC, 0xF0)));
+    let f = theme::regular(13.0);
+    let mut activate_copy = false;
+    let mut activate_all = false;
+    for (idx, (r, label, enabled)) in [(copy_r, "复制", has_sel), (all_r, "全选", can_all)].into_iter().enumerate() {
+        let resp = ui.interact(r, ui.id().with(("diag_text_menu", idx)), Sense::click());
+        if enabled && resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); p.rect_filled(r, 4.0, ACCENT_SOFT); }
+        widgets::text(p, pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, label, f.clone(), if enabled { INK } else { Color32::from_rgb(0x98, 0xA2, 0xB3) });
+        if enabled && resp.clicked() { if idx == 0 { activate_copy = true; } else { activate_all = true; } }
+    }
+    if activate_copy {
+        if has_sel { ui.ctx().copy_text(sel_text); }
+        dstate.diag_ctx = None;
+    } else if activate_all {
+        dstate.diag_sel = diag_sel_all(pane, &text);
+        dstate.diag_sel_drag = false;
+        dstate.diag_ctx = None;
+    } else {
+        let primary_pressed = ui.ctx().input(|i| i.pointer.primary_pressed());
+        let sec_clicked = ui.ctx().input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary));
+        let ppos = ui.ctx().pointer_interact_pos().or_else(|| ui.ctx().pointer_latest_pos());
+        let inside = ppos.map(|q| mr.contains(q)).unwrap_or(false);
+        if (primary_pressed || sec_clicked) && !inside { dstate.diag_ctx = None; }
     }
 }
 
@@ -1013,6 +1174,10 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState
         if !state.snapshots.iter().any(|s| s.device_id == id) { dstate.diag_selected_device = None; }
     }
     let selected_id = dstate.diag_selected_device.clone();
+    // a text-pane selection/menu only lives while its pane is on screen (通信原帧 = tab 3, 配置 = tab 4, link panel = text present)
+    let pane_gone = |pane: u8| -> bool { match pane { 0 => dstate.diag_tab != 3, 1 => dstate.diag_tab != 4, 2 => dstate.diag_link_text.is_none(), _ => true } };
+    if let Some(sel) = dstate.diag_sel { if pane_gone(sel.pane) { dstate.diag_sel = None; dstate.diag_sel_drag = false; } }
+    if let Some((pane, _)) = dstate.diag_ctx { if pane_gone(pane) { dstate.diag_ctx = None; } }
     // the row hover tooltip only exists on the 设备 page
     if dstate.diag_tab != 1 && (dstate.diag_tip_hover.is_some() || dstate.diag_tip_since.is_some()) {
         dstate.diag_tip_hover = None;
@@ -1074,7 +1239,7 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState
         if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         widgets::text(p, r.center(), Align2::CENTER_CENTER, label, f.clone(), if dstate.diag_tab == i { ACCENT } else { INK });
         if dstate.diag_tab == i { p.line_segment([pos2(r.center().x - tw / 2.0, r.bottom() - 1.0), pos2(r.center().x + tw / 2.0, r.bottom() - 1.0)], Stroke::new(2.0, ACCENT)); }
-        if resp.clicked() { dstate.diag_tab = i; }
+        if resp.clicked() { if dstate.diag_tab != i { dstate.diag_sel = None; dstate.diag_sel_drag = false; dstate.diag_ctx = None; } dstate.diag_tab = i; }
         tx += tw + 34.0;
     }
     p.line_segment([pos2(left, tab_y + 32.0), pos2(right, tab_y + 32.0)], Stroke::new(1.0, LINE));
@@ -1093,11 +1258,35 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState
         0 => { if let Some(res) = paint_diag_issues(ui, p, body, &findings, dstate) { result = Some(res); } }
         1 => paint_diag_devices(ui, p, body, state, dstate),
         2 => paint_diag_ports(ui, p, body, state, &port_list, known, &findings),
-        3 => { let text = diagnostics_raw_text(state); diagnostics_text_pane(ui, p, body, &text, &mut dstate.diag_raw_scroll, 11.0); }
-        _ => { let text = diagnostics_config_text(state); diagnostics_text_pane(ui, p, body, &text, &mut dstate.diag_cfg_scroll, 11.0); }
+        3 => { let text = diagnostics_raw_text(state); let mut sc = dstate.diag_raw_scroll; diagnostics_text_pane(ui, p, body, &text, 11.0, 0, &mut sc, dstate); dstate.diag_raw_scroll = sc; }
+        _ => { let text = diagnostics_config_text(state); let mut sc = dstate.diag_cfg_scroll; diagnostics_text_pane(ui, p, body, &text, 11.0, 1, &mut sc, dstate); dstate.diag_cfg_scroll = sc; }
     }
     if let Some((pr, text)) = &link_panel {
-        diagnostics_text_pane(ui, p, *pr, text, &mut dstate.diag_link_scroll, 10.0);
+        let mut sc = dstate.diag_link_scroll;
+        diagnostics_text_pane(ui, p, *pr, text, 10.0, 2, &mut sc, dstate);
+        dstate.diag_link_scroll = sc;
+    }
+    // read-only text panes: Ctrl+C copies the current selection (egui clipboard output), Ctrl+A selects the whole pane
+    // (通信原帧 tab 3 → pane 0, 配置 tab 4 → pane 1; otherwise the pane holding the selection, else a visible link panel).
+    // (the Key event carries its own modifiers; InputState::modifiers mirrors RawInput.modifiers which test harnesses may not set)
+    let ctrl_key = |key: egui::Key| ui.ctx().input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: k, pressed: true, modifiers, .. } if *k == key && (modifiers.command || modifiers.ctrl))));
+    let (cmd_c, cmd_a) = (ctrl_key(egui::Key::C), ctrl_key(egui::Key::A));
+    if dstate.diag_tare_confirm.is_none() && (cmd_c || cmd_a) {
+        let pane_text = |pane: u8| -> Option<String> { match pane { 0 => Some(diagnostics_raw_text(state)), 1 => Some(diagnostics_config_text(state)), 2 => dstate.diag_link_text.clone(), _ => None } };
+        if cmd_c {
+            if let Some(sel) = dstate.diag_sel {
+                if let Some(txt) = pane_text(sel.pane) { let s = diag_sel_text(&sel, &txt); if !s.is_empty() { ui.ctx().copy_text(s); } }
+            }
+        }
+        if cmd_a {
+            let pane = match dstate.diag_tab { 3 => Some(0u8), 4 => Some(1u8), _ => dstate.diag_sel.map(|s| s.pane).or_else(|| if dstate.diag_link_text.is_some() { Some(2) } else { None }) };
+            if let Some(pane) = pane {
+                let txt = pane_text(pane).unwrap_or_default();
+                dstate.diag_sel = diag_sel_all(pane, &txt);
+                dstate.diag_sel_drag = false;
+                dstate.diag_ctx = None;
+            }
+        }
     }
     // ---- footer: 复制报告 / 导出报告… / 打开日志目录 on the left, 关闭 on the right
     let by = rect.bottom() - 46.0;
@@ -1147,6 +1336,8 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState
         });
         dstate.diag_link_rx = Some(rx);
     }
+    // read-only pane right-click menu (复制 / 全选) drawn above the panes and footer, below the 零点校验 confirmation
+    paint_diag_text_menu(ui, p, rect, state, dstate);
     // 设备 row tooltip (Python QTableWidgetItem.setToolTip + Qt hover delay): after hovering the same row for 500 ms show
     // its four-line tooltip near the pointer (nudged inside the dialog); not while the 零点校验 confirmation is open.
     if dstate.diag_tab == 1 && dstate.diag_tare_confirm.is_none() {
