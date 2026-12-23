@@ -10898,3 +10898,213 @@ fn diagnostics_dialog_tare_reference_snapshots() {
     assert!(std::fs::metadata(&p2).unwrap().len() > 12_000);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn diagnostics_link_report_format_save_and_poll_like_python() {
+    // diagnostics_dialog.format_link_report + DiagnosticsDialog._on_link_report/_on_link_done: format the payload,
+    // append 自检本身出错：{error} when payload.error is present, save logs_dir()/link-check.json as pretty JSON and append
+    // 报告已保存：{path} (save errors ignored), replace link_panel text, re-enable 链路自检 and set the summary
+    // 链路自检：全部正常 / 有端口未通过. The background thread result is collected non-blockingly from a channel.
+    use crate::ui::dialogs::format_link_report;
+    use crate::ui::Dialog;
+    let dir = std::env::temp_dir().join(format!("alicat-link-report-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let payload = serde_json::json!({
+        "ok": true,
+        "ports": [
+            {"port_id": "bus1", "resolved": "COM11", "adapter": "USB Serial Port (COM11)", "verdict": "链路正常",
+             "listen_bytes": 3, "listen_hex": "0D 0A 41", "error": "",
+             "polls": [
+                {"unit": "A", "bytes": 91, "ms": 12.5, "hex": "41 20 ...", "error": ""},
+                {"unit": "B", "bytes": 0, "ms": null, "hex": "", "error": "timeout"},
+                {"unit": "C", "bytes": 4, "ms": 800.0, "hex": "", "error": ""}
+             ]},
+            {"port_id": "bus2", "resolved": "", "adapter": "", "verdict": "串口打不开",
+             "listen_bytes": 0, "listen_hex": "", "polls": [], "error": "拒绝访问"}
+        ]
+    });
+    let expected = [
+        "bus1（COM11）",
+        "  适配器：USB Serial Port (COM11)",
+        "  结论：链路正常",
+        "  被动监听：3 字节  [0D 0A 41]",
+        "    Unit A：91 字节，12.5 ms  [41 20 ...]",
+        "    Unit B：0 字节，无应答  错误：timeout",
+        "    Unit C：4 字节，800.0 ms",
+        "",
+        "bus2（未解析）",
+        "  打开失败：拒绝访问",
+        "  结论：串口打不开",
+        "  被动监听：0 字节",
+    ].join("\n");
+    assert_eq!(format_link_report(&payload), expected, "format_link_report matches Python format_link_report");
+    let none_ok = serde_json::json!({"ok": false, "ports": []});
+    assert_eq!(format_link_report(&none_ok), "没有任何设备应答。适配器在、串口能打开、但收不到字节，问题在适配器之后：仪表电源、或仪表侧的串口线。");
+    assert_eq!(format_link_report(&serde_json::json!({"ports": []})), format_link_report(&none_ok), "missing ok counts as not ok");
+
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.set_session_base(dir.join("logs"));
+    state.stats_path = dir.join("stats.json");
+    state.config_path_override = Some(dir.join("config.json"));
+    state.push_log("INFO", "链路自检测试".into());
+    let mut view = MainView::new(state);
+    view.dialog = Dialog::Diagnostics;
+    view.refresh_diagnostics();
+    view.dialog_state.diag_report_dir = Some(dir.clone());
+    // (c) ok payload applied: text + saved file + summary
+    view.apply_diagnostics_link_report(payload.clone());
+    let path = dir.join("link-check.json");
+    let expected_text = format!("{}\n\n报告已保存：{}", format_link_report(&payload), path.display());
+    assert_eq!(view.dialog_state.diag_link_text.as_deref(), Some(expected_text.as_str()));
+    assert!(!view.dialog_state.diag_link_running, "the button is re-enabled once the report is in");
+    assert!(view.dialog_state.diag_link_rx.is_none());
+    assert_eq!(view.dialog_state.diag_link_scroll, 0.0);
+    assert_eq!(view.dialog_state.diag_summary_override.as_deref(), Some("链路自检：全部正常"));
+    let raw = std::fs::read_to_string(&path).expect("link-check.json written");
+    let saved: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(saved, payload, "saved JSON round-trips the payload");
+    assert!(raw.contains("\n  \"ok\": true") && raw.contains("链路正常"), "pretty JSON, UTF-8 not escaped: {raw}");
+    // (d) error payload: 自检本身出错 appended, summary 有端口未通过, file updated
+    let bad = serde_json::json!({"ok": false, "ports": [], "error": "PermissionError: COM3 busy"});
+    view.apply_diagnostics_link_report(bad.clone());
+    let text = view.dialog_state.diag_link_text.clone().unwrap();
+    assert!(text.contains("没有任何设备应答。适配器在、串口能打开、但收不到字节"), "formatted body: {text}");
+    assert!(text.contains("\n\n自检本身出错：PermissionError: COM3 busy"), "error appended: {text}");
+    assert!(text.ends_with(&format!("\n\n报告已保存：{}", path.display())), "saved line last: {text}");
+    assert_eq!(view.dialog_state.diag_summary_override.as_deref(), Some("链路自检：有端口未通过"));
+    let saved_bad: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved_bad["error"], "PermissionError: COM3 busy");
+    // (e) save failure is silent: no 报告已保存 line, report text and summary unchanged otherwise
+    view.dialog_state.diag_report_dir = Some(dir.join("missing-subdir"));
+    view.apply_diagnostics_link_report(payload.clone());
+    assert_eq!(view.dialog_state.diag_link_text.as_deref(), Some(format_link_report(&payload).as_str()));
+    assert_eq!(view.dialog_state.diag_summary_override.as_deref(), Some("链路自检：全部正常"));
+    // (f) non-blocking channel polling: empty → still running with the placeholder text; payload → applied
+    view.dialog_state.diag_report_dir = Some(dir.clone());
+    let (tx, rx) = std::sync::mpsc::channel::<serde_json::Value>();
+    view.dialog_state.diag_link_rx = Some(rx);
+    view.dialog_state.diag_link_running = true;
+    view.dialog_state.diag_link_text = Some("正在自检串口，约需 5-10 秒…".into());
+    assert!(!view.poll_diagnostics_link(), "nothing to collect yet");
+    assert!(view.dialog_state.diag_link_running);
+    assert_eq!(view.dialog_state.diag_link_text.as_deref(), Some("正在自检串口，约需 5-10 秒…"));
+    tx.send(payload.clone()).unwrap();
+    assert!(view.poll_diagnostics_link(), "payload collected");
+    assert!(!view.dialog_state.diag_link_running && view.dialog_state.diag_link_rx.is_none());
+    assert!(view.dialog_state.diag_link_text.as_deref().unwrap().ends_with(&format!("报告已保存：{}", path.display())));
+    assert_eq!(view.dialog_state.diag_summary_override.as_deref(), Some("链路自检：全部正常"));
+    assert!(!view.poll_diagnostics_link(), "no second report");
+    // (g) a sender that died without sending re-enables the button (Disconnected)
+    let (tx2, rx2) = std::sync::mpsc::channel::<serde_json::Value>();
+    view.dialog_state.diag_link_rx = Some(rx2);
+    view.dialog_state.diag_link_running = true;
+    drop(tx2);
+    assert!(view.poll_diagnostics_link());
+    assert!(!view.dialog_state.diag_link_running && view.dialog_state.diag_link_rx.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn diagnostics_link_check_button_spawns_thread_and_shows_report() {
+    // compact_diagnostics._start_link_check: clicking 链路自检 disables the button (自检中…), shows
+    // 正在自检串口，约需 5-10 秒… in link_panel and runs the check on a background thread; the finished payload replaces the
+    // panel text, writes link-check.json and sets the summary. The config here has no ports, so the real
+    // alicat_core::linkcheck::link_check returns immediately without touching any serial port.
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    let dir = std::env::temp_dir().join(format!("alicat-link-click-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.cfg.ports.clear(); // no serial ports configured → link_check does not open anything
+    state.set_session_base(dir.join("logs"));
+    state.stats_path = dir.join("stats.json");
+    state.config_path_override = Some(dir.join("config.json"));
+    state.push_log("INFO", "链路自检按钮测试".into());
+    let mut view = MainView::new(state);
+    view.dialog = Dialog::Diagnostics;
+    view.refresh_diagnostics();
+    view.dialog_state.diag_report_dir = Some(dir.clone());
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1280.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step();
+    // 链路自检 is the middle header button: dialog 1180×720 centred at (50,70); right = 1212, summary_y = 132;
+    // 零点校验 76 wide at the right edge, 链路自检 86 wide 8 px to its left → centre x = 1212 - 76 - 8 - 43 = 1085.
+    let link_btn = egui::pos2(1085.0, 132.0);
+    harn.event(egui::Event::PointerMoved(link_btn)); harn.step(); harn.step();
+    harn.event(egui::Event::PointerButton { pos: link_btn, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); harn.step();
+    harn.event(egui::Event::PointerButton { pos: link_btn, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); harn.step(); harn.step();
+    assert!(harn.state().dialog_state.diag_link_text.is_some(), "clicking 链路自检 opens the link_panel");
+    let mut done = false;
+    for _ in 0..300 {
+        harn.step();
+        let txt = harn.state().dialog_state.diag_link_text.clone().unwrap_or_default();
+        if txt.contains("报告已保存：") { done = true; break; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(done, "the background check finished and its report was collected: {:?}", harn.state().dialog_state.diag_link_text);
+    let txt = harn.state().dialog_state.diag_link_text.clone().unwrap();
+    let path = dir.join("link-check.json");
+    assert!(txt.starts_with("没有任何设备应答。适配器在、串口能打开、但收不到字节，问题在适配器之后：仪表电源、或仪表侧的串口线。"), "empty-ports report body: {txt}");
+    assert!(txt.ends_with(&format!("\n\n报告已保存：{}", path.display())), "saved line: {txt}");
+    assert!(!harn.state().dialog_state.diag_link_running && harn.state().dialog_state.diag_link_rx.is_none(), "链路自检 re-enabled");
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("link-check.json written by the click flow")).unwrap();
+    assert_eq!(saved["mode"], "link-check");
+    assert_eq!(saved["ok"], false);
+    assert_eq!(saved["ports"].as_array().map(|a| a.len()), Some(0));
+    assert_eq!(saved["units"], serde_json::json!(["A", "B", "C", "D"]));
+    drop(harn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn diagnostics_dialog_link_reference_snapshots() {
+    // Reference renderings of the link_panel: while the self-check is running (自检中… disabled, placeholder text) and with
+    // the finished report (formatted report + 报告已保存：… line, 链路自检 enabled again, summary 链路自检：全部正常).
+    use crate::ui::Dialog;
+    let dir = std::env::temp_dir().join(format!("alicat-link-snap-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fake_ports = vec![
+        alicat_core::diagnostics::SystemPortInfo { device: "COM7".into(), description: "USB-SERIAL CH340".into(), vid: "1A86".into(), pid: "7523".into(), serial_number: "".into() },
+        alicat_core::diagnostics::SystemPortInfo { device: "COM11".into(), description: "USB Serial Port".into(), vid: "0403".into(), pid: "6001".into(), serial_number: "A50185Q0".into() },
+    ];
+    let payload = serde_json::json!({
+        "app": "AlicatFlowConsole", "mode": "link-check", "units": ["A", "B"], "ok": true,
+        "ports": [{"port_id": "bus1", "configured": "COM11", "resolved": "COM11", "adapter": "USB Serial Port (COM11)",
+                   "opened": true, "reused": false, "error": "", "verdict": "链路正常", "listen_bytes": 0, "listen_hex": "",
+                   "polls": [{"unit": "A", "bytes": 92, "hex": "41 20 2B 30 30 31 34 2E 37 30", "ms": 12.5, "error": ""},
+                             {"unit": "B", "bytes": 0, "hex": "", "ms": null, "error": ""}]}]
+    });
+    let make = |running: bool| -> MainView {
+        let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        st.set_session_base(dir.join("logs"));
+        st.stats_path = dir.join("stats.json");
+        st.config_path_override = Some(dir.join("config.json"));
+        let mut view = MainView::dialog_only(st, Dialog::Diagnostics);
+        view.dialog_state.diag_tab = 0;
+        view.dialog_state.diag_ports = Some(fake_ports.clone());
+        view.dialog_state.diag_refreshed_at = "12:00:00".into();
+        let findings = alicat_core::diagnostics::analyze(&view.state.cfg, &view.state.snapshots, view.dialog_state.diag_ports.as_deref(), view.state.connected, view.state.read_only);
+        view.dialog_state.diagnostics = findings;
+        if running {
+            view.dialog_state.diag_link_running = true;
+            view.dialog_state.diag_link_text = Some("正在自检串口，约需 5-10 秒…".into());
+        } else {
+            // deterministic relative report folder so the 报告已保存：… path in the reference snapshot is stable
+            view.dialog_state.diag_report_dir = Some(std::path::PathBuf::from("../../target/_diag_link_snap"));
+            let _ = std::fs::create_dir_all("../../target/_diag_link_snap");
+            view.apply_diagnostics_link_report(payload.clone());
+            assert!(view.dialog_state.diag_link_text.as_deref().map(|t| t.contains("报告已保存：")).unwrap_or(false), "snapshot report includes the saved line");
+        }
+        view
+    };
+    let p1 = render_sized(make(true), "ui_dialog_diagnostics_link_running.png", (1180.0, 720.0));
+    let p2 = render_sized(make(false), "ui_dialog_diagnostics_link_report.png", (1180.0, 720.0));
+    assert!(std::fs::metadata(&p1).unwrap().len() > 12_000);
+    assert!(std::fs::metadata(&p2).unwrap().len() > 12_000);
+    let _ = std::fs::remove_dir_all("../../target/_diag_link_snap");
+    let _ = std::fs::remove_dir_all(&dir);
+}

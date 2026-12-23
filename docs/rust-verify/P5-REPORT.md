@@ -4211,3 +4211,65 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 7. **「链路自检」按钮与 `link_panel` 仍未移植**（下一阶段）；header 现为「一键修复」「零点校验」两个按钮（Python 还有「链路自检」在二者之间）；问题页滚动、设备表行 tooltip、只读窗格选择/复制/菜单、`port_options` 端口下拉等第一百零八段列出的其余差异不变。
 8. 其它既有差异沿用第九十三–一百零八段（worker 自动重连退避循环未移植、daemon 退出/判定差异、设置串口表可编辑、数值栏格式、内存看门狗合成样本限制、`d3d10warp.dll` 偶发崩溃等）；仅离屏 wgpu/kittest 与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。
 
+
+
+---
+
+## P5c（第一百一十段）：诊断对话框重构第三步——「链路自检」按钮、后台线程运行 `linkcheck::link_check`、`link_panel` 只读报告窗格、`link-check.json` 落盘与摘要/状态（对齐 Python `_start_link_check` / `_on_link_report` / `_on_link_done` / `_detach_link_check` / `format_link_report` / `LinkCheckThread`）＋为 `mono` 字体家族补 CJK 回退
+
+### 背景与基准（Python `compact_diagnostics.py` 114–119、487–545；`diagnostics_dialog.py` 25–70；`linkcheck.py`）
+
+- **按钮**：header 右侧从左到右「一键修复」「链路自检」「零点校验」；「链路自检」为普通按钮，初始可用；点击后显示 `自检中…` 且禁用，完成后恢复「链路自检」并可用。
+- **`_start_link_check`**：若已有 `_link_thread` 直接返回；`link_btn.setEnabled(False); link_btn.setText("自检中…")`；`link_panel.setPlainText("正在自检串口，约需 5-10 秒…"); link_panel.setVisible(True)`；建 `LinkCheckThread(cfg, live=…)`（`report_ready → _on_link_report`，`finished → _on_link_done`）并 `start()`。
+- **`LinkCheckThread.run`**：在后台线程运行 `linkcheck.link_check(cfg, live=transports)`（逐个串口：适配器身份、被动监听、逐台轮询并记录字节/十六进制/毫秒）；任何异常都转成 `{"ok": False, "ports": [], "error": f"{type(exc).__name__}: {exc}"}` 后 emit（never let a thread die silently）。
+- **`_on_link_report(payload)`**：`text = format_link_report(payload)`；若 `payload.get("error")` 为真 → 追加 `"\n\n自检本身出错：" + payload["error"]`；尝试把 `json.dumps(payload, ensure_ascii=False, indent=2)` 写到 `logs_dir() / "link-check.json"`（失败静默忽略 `except Exception: pass`），成功则追加 `f"\n\n报告已保存：{path}"`；`link_panel.setPlainText(text); setVisible(True)`；`summary.setText("链路自检：" + ("全部正常" if payload.get("ok") else "有端口未通过"))`。
+- **`_on_link_done`**：恢复 `link_btn` 文本「链路自检」并启用，清空线程引用。
+- **`_detach_link_check`（closeEvent/reject）**：对话框关闭时若线程仍在运行，断开信号并把线程交给 `thread_guard.keep_alive`，让其继续跑完但不回传（Qt 析构运行中 QThread 会 abort 进程）。
+- **`format_link_report(payload)`**（diagnostics_dialog.py 25–47）：对 `payload["ports"]` 每个端口：首行 `"{port_id}（{resolved or 未解析}）"`；有 `adapter` → `"  适配器：{adapter}"`；有 `error` → `"  打开失败：{error}"`；`"  结论：{verdict}"`；`"  被动监听：{listen_bytes} 字节"` +（`listen_hex` 非空时 `"  [{listen_hex}]"`）；对 `polls` 每个：`ms = f"{poll['ms']} ms" if poll.get("ms") else "无应答"`，`detail = f"  [{poll['hex']}]" if hex else ""`，若有 `error` 则 `detail = f"  错误：{poll['error']}"`，行 `"    Unit {unit}：{bytes} 字节，{ms}{detail}"`；每个端口后空一行；若 `not payload.get("ok")` 追加 `没有任何设备应答。适配器在、串口能打开、但收不到字节，问题在适配器之后：仪表电源、或仪表侧的串口线。`；最后 `"\n".join(lines).strip()`。
+- **Rust 改动前**：`alicat-core::linkcheck::link_check(cfg, live) -> Value` 已存在（CLI `--link-check`/`--link-check-live` 在用，返回值含 `app/mode/units/ports/ok`，每个 port 有 `port_id/configured/resolved/adapter/opened/reused/error/verdict/listen_bytes/listen_hex/polls`，poll 有 `unit/bytes/hex/ms/error` 等）；**UI 没有「链路自检」按钮、没有 link_panel、没有 `format_link_report`、结果不落盘**。
+- **Rust 改动前字体**：`theme::mono` 用的命名家族 `"mono"` 只有 egui 自带 Hack 等拉丁字体；在 debug 下用该字体绘制中文会 panic（新测试实测 `No glyph for "没" (U+6CA1) in Name("mono")`）。Python 侧 `_mono_font` 靠 Qt 字体回退显示中文。
+
+### 改动
+
+**`rust/crates/alicat-app/src/ui/fonts.rs`**：命名家族 `"mono"` 在原有等宽字体之后追加随包的 `"sc-regular"`（Invictus Sans SC 子集）作为 CJK 回退；ASCII 仍由 Hack 等宽字体绘制（对齐不变），中文回退到随包中文字体（与 Qt 等宽字体 CJK 回退同思路）；`Monospace` 家族与其它家族不变。
+
+**`rust/crates/alicat-app/src/ui/dialogs.rs`**
+
+- `DialogState` 新增：`diag_link_running: bool`（Python `_link_thread is not None` 的状态面）、`diag_link_text: Option<String>`（`link_panel` 文本；`None` = 隐藏）、`diag_link_rx: Option<std::sync::mpsc::Receiver<serde_json::Value>>`（后台线程结果通道）、`diag_link_scroll: f32`（`link_panel` 行滚动偏移）、`diag_report_dir: Option<std::path::PathBuf>`（`link-check.json` 目录；`None` → `alicat_core::config::logs_dir()`；测试设临时目录避免写用户目录）。
+- `diagnostics_text_pane` 增参 `font_size: f32`（`通信原帧`/`配置` 11.0，`link_panel` 10.0 同 Python `_pane(10)`）。
+- 新 `pub(crate) fn format_link_report(payload: &serde_json::Value) -> String`：逐条复刻 Python（见上）；`ms` 为 0/缺失 → `无应答`，整数值的毫秒按 Python `str(float)` 写成 `800.0 ms`，非整数按最短表示（`12.5 ms`）；`bytes/listen_bytes` 取 `as_u64` 缺省 0；最后 `trim`（去首尾空白）。
+- `paint_diagnostics` header：右侧三按钮自右向左为「零点校验」76×30 ghost、「链路自检」86×30 ghost（`link_running = diag_link_running || diag_link_rx.is_some()` 时文字 `自检中…` 且禁用，否则「链路自检」可用）、「一键修复」86×30（primary/禁用 ghost），间距 8；summary 省略宽度 `inner_w - 292`。
+- `link_panel` 布局：当 `diag_link_text` 为 `Some` 时，在标签页区与 footer 之间预留面板（高 `190 px` 上限且保证上方内容至少约 110 px；`body` 底边上移到面板上方 10 px）；内容绘制后、footer 前调用 `diagnostics_text_pane(..., &mut dstate.diag_link_scroll, 10.0)`（等宽 10 px、只读、圆角边框、悬停滚轮按行滚动、超宽行省略、可见行裁剪）。
+- 点击可用的「链路自检」且当前无结果通道时（`_start_link_check`）：置 `diag_link_running = true`、`diag_link_text = Some("正在自检串口，约需 5-10 秒…")`、`diag_link_scroll = 0.0`；克隆 `state.cfg`，建 `std::sync::mpsc::channel`，`std::thread::spawn` 中执行 `std::panic::catch_unwind(AssertUnwindSafe(|| alicat_core::linkcheck::link_check(&cfg, None)))`：`Ok(payload)` 原样发送，`Err(panic)` 转成 `{"ok": false, "ports": [], "error": "RuntimeError: {msg}"}`（对应 `LinkCheckThread.run` 的 `except Exception`）并发送；接收端存入 `diag_link_rx`。（`live` 传 `None`：不复用窗口的串口传输，与 Python 未提供 `live_transports` 时一致。）
+
+**`rust/crates/alicat-app/src/ui/main_view.rs`**
+
+- `open_diagnostics`：额外复位 `diag_link_rx = None`、`diag_link_running = false`、`diag_link_text = None`、`diag_link_scroll = 0.0`（新对话框隐藏 `link_panel`、「链路自检」可用；仍在跑的后台线程任其孤悬跑完、结果丢弃，对应 `_detach_link_check` 的 `keep_alive`）。
+- 新 `pub(crate) fn poll_diagnostics_link(&mut self) -> bool`：对 `diag_link_rx` 非阻塞 `try_recv`：`Ok(payload)` → 清通道并 `apply_diagnostics_link_report(payload)` 返回 true；`Empty` → false；`Disconnected` → 清通道、`diag_link_running = false` 返回 true（按钮恢复可用）。
+- 新 `pub(crate) fn apply_diagnostics_link_report(&mut self, payload: serde_json::Value)`（`_on_link_report`）：`text = format_link_report(&payload)`；`payload["error"]` 非空字符串 → 追加 `"\n\n自检本身出错：{err}"`；`dir = diag_report_dir.unwrap_or_else(alicat_core::config::logs_dir)`、`path = dir.join("link-check.json")`；`serde_json::to_string_pretty(&payload)` 后 `std::fs::write`，成功 → 追加 `"\n\n报告已保存：{path.display()}"`，任何错误静默忽略；置 `diag_link_text = Some(text)`、`diag_link_running = false`、`diag_link_rx = None`、`diag_link_scroll = 0.0`；`diag_summary_override = Some("链路自检：全部正常" / "链路自检：有端口未通过")`（`ok` 非 bool/缺失 视为未通过）。
+- `paint` 模态分支内（`dialog == Diagnostics && !dialog_only`）：先做 1 s 诊断刷新（若到期），再 `poll_diagnostics_link()`——保证报告到达时设置的摘要不被同一帧的刷新立即覆盖（最多显示约 1 s，同 Python 1 s 定时器行为）。
+
+### 验证
+
+- 新测 `snapshot_tests::diagnostics_link_report_format_save_and_poll_like_python`：
+  - `format_link_report`：合成 payload（bus1 已解析 COM11 + 适配器 + verdict 链路正常 + listen 3 字节 hex 0D 0A 41 + polls：A 91 字节 12.5 ms 带 hex、B 0 字节 ms=null error=timeout、C 4 字节 ms=800.0、bus2 未解析无适配器 打开失败「拒绝访问」verdict 串口打不开）= 逐行精确等于 Python 输出（含 `bus1（COM11）`、`  适配器：…`、`  结论：链路正常`、`  被动监听：3 字节  [0D 0A 41]`、`    Unit A：91 字节，12.5 ms  [41 20 ...]`、`    Unit B：0 字节，无应答  错误：timeout`、`    Unit C：4 字节，800.0 ms`、`bus2（未解析）`、`  打开失败：拒绝访问` …）；`{"ok": false, "ports": []}` 与缺 `ok` 的 payload 均以「没有任何设备应答。…仪表侧的串口线。」结尾。
+  - `apply_diagnostics_link_report(ok payload)`（`diag_report_dir` = 临时目录）：`diag_link_text == format_link_report + "\n\n报告已保存：{tmp}\link-check.json"`；`diag_link_running` false、`diag_link_rx` None、`diag_link_scroll` 0.0；`diag_summary_override == Some("链路自检：全部正常")`；文件可 JSON 往返等于 payload，原文含 `"  \"ok\": true"` 与未转义的「链路正常」（pretty 2 空格、ensure_ascii=False 等价）。
+  - 错误 payload `{"ok": false, "ports": [], "error": "PermissionError: COM3 busy"}`：文本先有「没有任何设备应答…」再有 `"\n\n自检本身出错：PermissionError: COM3 busy"` 再以 `"\n\n报告已保存：…"` 结尾；摘要 `"链路自检：有端口未通过"`；文件更新含 error。
+  - 写入失败（`diag_report_dir` 指向不存在的子目录）：文本恰为 `format_link_report`（无「报告已保存」行），摘要仍设置——错误静默忽略。
+  - 通道非阻塞轮询：`(tx, rx)` 注入 `diag_link_rx`、`diag_link_running = true`、文本为「正在自检串口，约需 5-10 秒…」→ `poll_diagnostics_link()` false 且保持运行态与占位文本；`tx.send(payload)` 后 `poll` true → 文本替换为报告+保存行、running false、rx None、摘要 `全部正常`；再次 `poll` false。发送端直接 drop → `poll` true 且 running false、rx None。单跑随另两项 2 passed（3.10 s）。
+- 新测 `snapshot_tests::diagnostics_link_check_button_spawns_thread_and_shows_report`（`egui_kittest::Harness` + wgpu 1280×860；**`state.cfg.ports.clear()` 使真实 `linkcheck::link_check` 在无串口配置时立即返回，不打开任何串口**；`diag_report_dir` = 临时目录）：点击 header 中间按钮「链路自检」（1180×720 居中于 (50,70)，绝对坐标 (1085,132)）→ `diag_link_text` Some（打开 link_panel）；循环 `harn.step()` 直至文本含「报告已保存：」（最多 300 次 × 10 ms）→ 文本以「没有任何设备应答。适配器在、串口能打开、但收不到字节，问题在适配器之后：仪表电源、或仪表侧的串口线。」开头，以 `"\n\n报告已保存：{tmp}\link-check.json"` 结尾；`diag_link_running` false、`diag_link_rx` None（按钮恢复）；落盘 JSON：`mode == "link-check"`、`ok == false`、`ports == []`、`units == ["A","B","C","D"]`。单跑 passed（随另测 3.10 s；含 1 次线程往返）。
+- 新测 `snapshot_tests::diagnostics_dialog_link_reference_snapshots`：`dialog_only` 1180×720 渲染两张新正式快照并已肉眼查看：`ui_dialog_diagnostics_link_running.png`（header 三按钮：一键修复 禁用灰、「自检中…」禁用灰、零点校验 禁用灰；问题页照常；下方 `link_panel` 等宽 10 px 显示「正在自检串口，约需 5-10 秒…」）；`ui_dialog_diagnostics_link_report.png`（summary 行「链路自检：全部正常」；一键修复禁用灰、「链路自检」白底描边可用、零点校验禁用灰；link_panel 显示多行报告：bus1（COM11）/ 适配器：USB Serial Port (COM11) / 结论：链路正常 / 被动监听：0 字节 / Unit A：92 字节，12.5 ms  [41 20 2B 30 30 31 34 2E 37 30] / Unit B：0 字节，无应答；空行；「报告已保存：../../target/_diag_link_snap\link-check.json」——相对目录由测试创建后删除，保证快照稳定）。单跑 **1 passed**（4.94 s）。
+- **调试发现并修复**：首跑 `mono` 绘制中文时 debug panic `No glyph for "没" (U+6CA1) in Name("mono")`；在 `fonts.rs` 给 `"mono"` 加 `sc-regular` 回退后重新通过；全部 `diagnostics_*` 11 个既有/新增测试单跑通过（34.48 s）。
+- **全量**：**最终全量** `cargo test --workspace --offline` **首次即 rc=0** → **343 passed**（app bin 143 = 140 + 3 个新测；core lib 99、alicat-setup lib 5、installer 7、self_delete 1、wizard 3、excel tests 6、cli tests 14、config 9、daemon 11、discovery 11、engine 14、protocol 17、register_tests 3；BAD=0；app bin 359.38 s；`d3d10warp.dll` 崩溃本次未复现）；`diagnostics_*` 11 个测试单跑均过（34.48 s）。。
+- **docs 快照同步**：`docs/rust-verify/ui` 若干既有快照重写（诊断对话框 header 现为三个按钮，各诊断页快照均更新）+ 新增 `dialog_diagnostics_link_running.png`、`dialog_diagnostics_link_report.png` 两张（docs 无 `ui_` 前缀）；无删除。
+
+### 已知差异与限制（P5c 第一百一十段）
+
+1. **未执行真实链路自检**：为不触碰任何真实串口，自动化测试只在「`cfg.ports` 为空」的配置下真实点击「链路自检」，验证了按钮→后台线程→`linkcheck::link_check`→通道→`_on_link_report` 等价处理→落盘→界面文本的完整路径（该路径 0 端口立即返回）；**未对任何真实 COM 口运行链路自检**（打开/被动监听/轮询真实串口属只读诊断但需现场设备，本轮零真机操作，Python 的 `live_transports` 复用窗口连接也不在自动化测试中验证）。`format_link_report` 的完整输出仅以合成 payload 精确断言；真实 `link_check` 的 payload 字段类型（数值 ms、bytes、verdict 文案、`reused` 前缀「复用当前连接 · 」等）沿用既有 Rust core 实现，未逐字段与 Python `linkcheck.py` 的 JSON 对比（既有 CLI 测试覆盖）。
+2. **`live` 传 `None`**：Rust `link_check(&cfg, None)` 不复用窗口现有的串口传输（Python 在 `self._live_transports` 可用时传入以复用已打开端口，避免「拒绝访问」）；Rust 后台线程会自行打开配置的串口，若窗口正在占用这些串口则自检报告可能显示打不开/被占用——既有 Rust core 未提供窗口传输集合的共享句柄（`AlicatBus.transports` 在 `EngineHandle` 内且不可跨线程借用）。属功能差异。
+3. **线程生命周期**：后台线程通过 `std::thread::spawn` 分离运行，不 join、不可取消（同 Python 不能中断 `linkcheck`）；结果经 `mpsc::channel` 由 `MainView::paint` 每帧 `try_recv` 收集；对话框关闭/重开时丢弃接收端，线程跑完自然退出（对应 `_detach_link_check` `keep_alive`，但 Rust 没有显式 keep-alive 列表）；若线程 panic 已被 `catch_unwind` 转为错误 payload；若发送端因非 panic 原因消失则 `Disconnected` 仅恢复按钮、不改文本。`catch_unwind` 的 panic 消息前缀为 `RuntimeError:`（Python `LinkCheckThread` 捕获 `Exception` 用 `type(exc).__name__`；Rust panic 无异常类型，仅近似）。`link_check` 内部 IO 错误已由其自身处理（返回错误 payload 字段如 `error`），不会 panic。`open_diagnostics` 的重置无专门测试。
+4. **`link_panel` 为自绘只读窗格**（沿用 `diagnostics_text_pane`）：等宽 10 px、无文本选择/复制/右键菜单/键盘翻页/滚动条，鼠标悬停滚轮按行滚动；超宽行以 `…` 省略（Python `QPlainTextEdit` 可水平滚动/选择）；固定高 190 px（Python `setMaximumHeight(190)`，按内容可更矮；Rust 始终 190，且在窗口很矮时保证上方内容 ≥ 约 110 px、面板最小 60 px）。报告内中文由随包 `InvictusSansSC-Regular` 子集回退渲染，非等宽字形（与 Qt 回退到系统中文字体类似但字形不同）；ASCII 仍为 Hack 等宽。CJK 回退对现有 `theme::mono` 调用（时间戳、数值单元格等纯 ASCII）无视觉变化，但若以后在 mono 家族绘制子集未含的生僻汉字仍会在 debug 下 panic（子集仅覆盖应用已有文案；本次报告/错误/verdict 文案均为已有中文）。
+5. **保存位置**：Rust 写入 `alicat_core::config::logs_dir()/link-check.json`（与应用数据目录一致，即 `app_data_dir/logs`）；Python `logs_dir()` 为 Python 侧的日志目录，两者目录路径可能不同（名称同为 `logs/link-check.json`）；序列化 `serde_json::to_string_pretty`（2 空格、中文不转义，同 Python `ensure_ascii=False, indent=2`；字段顺序遵循 Rust `json!` 宏构造顺序：`app/mode/units/ports/ok` 等，与 Python 字典插入顺序未必一致；Rust payload 含 `not_on_this_port`/`attempts` 等额外字段，原样落盘）。`diag_report_dir` 测试钩子在生产为 `None`（默认 `logs_dir()`）。
+6. **报告文本细节**：`ms` 整数值按 Python `str(float)` 显示为 `800.0 ms`，非整数用 Rust `Display` 最短表示（一般与 Python `repr` 相同，极端浮点如 `1e-05` 可能显示为 `0.00001` 与 Python `1e-05` 不同）；`bytes` 字段缺失按 0；`poll.not_on_this_port` 的轮询在 Python `format_link_report` 中同样不过滤，Rust 也不过滤（会显示「无应答」）；`error` 字段若非字符串（Python 真值）Rust 仅取字符串。
+7. **摘要显示时长**：`apply_diagnostics_link_report` 设置 `diag_summary_override` 后，`paint` 的下一次 1 s 刷新会把它重置为「更新于 HH:MM:SS · …」（同 Python 1 s QTimer 覆盖 `summary`）；若 `paint` 长时间不运行（最小化等）则保持。`_on_link_done` 与 `_on_link_report` 在 Rust 合并为一次处理（收到 payload 即恢复按钮）。
+8. 其它既有差异沿用第九十三–一百零九段（worker 自动重连退避循环未移植、daemon 退出/判定差异、设置串口表可编辑、数值栏格式、内存看门狗合成样本限制、`d3d10warp.dll` 偶发崩溃等；诊断对话框仍余：问题页滚动、设备表行 tooltip 悬停/键盘选择、只读窗格选择/复制/右键菜单/滚动条、`port_options` 端口下拉选择器、零点校验同步执行等）；仅离屏 wgpu/kittest 与源码对照；真实桌面/指针/仪表未复验；未改 ustc-mw 安装（仍第四十六段签名版 `491c09fdf5d4487d`）。

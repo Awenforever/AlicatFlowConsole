@@ -169,9 +169,20 @@ pub struct DialogState {
     pub diag_tare_waiting: bool,
     /// Device id waiting for confirmation in the 零点校验 warning card (Python _start_tare's QMessageBox), None = closed.
     pub diag_tare_confirm: Option<String>,
+    /// 链路自检: true from clicking the button until the report has been consumed (Python _link_thread is not None).
+    pub diag_link_running: bool,
+    /// link_panel text (Python link_panel): None = hidden; 正在自检串口，约需 5-10 秒… while running; the formatted report
+    /// plus 自检本身出错：… and 报告已保存：{path} afterwards.
+    pub diag_link_text: Option<String>,
+    /// Receiver for the background link-check thread's JSON payload (None = no thread running / already collected).
+    pub diag_link_rx: Option<std::sync::mpsc::Receiver<serde_json::Value>>,
+    /// Vertical scroll offset (lines) of the link_panel pane.
+    pub diag_link_scroll: f32,
+    /// Directory for link-check.json (Python logs_dir(); None → alicat_core::config::logs_dir()). Tests set a temp dir.
+    pub diag_report_dir: Option<std::path::PathBuf>,
 }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None } }
 }
 
 impl DialogState {
@@ -564,11 +575,45 @@ pub(crate) fn diagnostics_config_text(state: &UiState) -> String {
     serde_json::to_string_pretty(&state.cfg).unwrap_or_default()
 }
 
-/// Read-only monospace scrollable text pane (QPlainTextEdit replica for the diagnostics 通信原帧 / 配置 tabs):
+/// Python diagnostics_dialog.format_link_report(payload): the plain-text 链路自检 report a person can act on.
+pub(crate) fn format_link_report(payload: &serde_json::Value) -> String {
+    let text_of = |v: Option<&serde_json::Value>| -> String { v.and_then(|x| x.as_str()).unwrap_or("").to_string() };
+    let mut lines: Vec<String> = Vec::new();
+    for port in payload.get("ports").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+        let resolved = text_of(port.get("resolved"));
+        lines.push(format!("{}（{}）", text_of(port.get("port_id")), if resolved.is_empty() { "未解析".to_string() } else { resolved }));
+        let adapter = text_of(port.get("adapter"));
+        if !adapter.is_empty() { lines.push(format!("  适配器：{adapter}")); }
+        let error = text_of(port.get("error"));
+        if !error.is_empty() { lines.push(format!("  打开失败：{error}")); }
+        lines.push(format!("  结论：{}", text_of(port.get("verdict"))));
+        let listen_bytes = port.get("listen_bytes").and_then(|v| v.as_u64()).unwrap_or(0);
+        let listen_hex = text_of(port.get("listen_hex"));
+        let mut line = format!("  被动监听：{listen_bytes} 字节");
+        if !listen_hex.is_empty() { line.push_str(&format!("  [{listen_hex}]")); }
+        lines.push(line);
+        for poll in port.get("polls").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+            let ms_value = poll.get("ms").and_then(|v| v.as_f64()).filter(|m| *m != 0.0);
+            let ms = match ms_value { Some(m) => format!("{} ms", if m.fract() == 0.0 { format!("{m:.1}") } else { format!("{m}") }), None => "无应答".to_string() };
+            let hex = text_of(poll.get("hex"));
+            let mut detail = if !hex.is_empty() { format!("  [{hex}]") } else { String::new() };
+            let poll_error = text_of(poll.get("error"));
+            if !poll_error.is_empty() { detail = format!("  错误：{poll_error}"); }
+            lines.push(format!("    Unit {}：{} 字节，{}{}", text_of(poll.get("unit")), poll.get("bytes").and_then(|v| v.as_u64()).unwrap_or(0), ms, detail));
+        }
+        lines.push(String::new());
+    }
+    if !payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+        lines.push("没有任何设备应答。适配器在、串口能打开、但收不到字节，问题在适配器之后：仪表电源、或仪表侧的串口线。".to_string());
+    }
+    lines.join("\n").trim().to_string()
+}
+
+/// Read-only monospace scrollable text pane (QPlainTextEdit replica for the diagnostics 通信原帧 / 配置 / 链路自检 panes):
 /// long lines are elided at the right edge, the mouse wheel over the pane scrolls by lines (clamped).
-fn diagnostics_text_pane(ui: &mut Ui, p: &egui::Painter, rect: Rect, text: &str, scroll: &mut f32) {
+fn diagnostics_text_pane(ui: &mut Ui, p: &egui::Painter, rect: Rect, text: &str, scroll: &mut f32, font_size: f32) {
     widgets::rounded(p, rect, 6, SURFACE, Some(LINE));
-    let font = theme::mono(11.0);
+    let font = theme::mono(font_size);
     let line_h = 16.0_f32;
     let pad = 10.0_f32;
     let lines: Vec<&str> = text.lines().collect();
@@ -777,14 +822,16 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState
         if state.connected { format!("更新于 {stamp} · 已连接 {} 台设备", state.snapshots.len()) } else { format!("更新于 {stamp} · 未连接设备") }
     };
     let sf = theme::regular(11.5);
-    let summary_elided = widgets::elide(ui, &summary, &sf, inner_w - 200.0);
+    let summary_elided = widgets::elide(ui, &summary, &sf, inner_w - 292.0);
     widgets::text(p, pos2(left + 2.0, summary_y), Align2::LEFT_CENTER, &summary_elided, sf, Color32::from_rgb(0x66, 0x70, 0x85));
     let repair_enabled = findings.iter().any(|f| matches!(f.fix.as_deref(), Some("restart") | Some("reconnect") | Some("port")));
-    // Python header order left→right: 一键修复, [链路自检], 零点校验 (still missing: 链路自检, stage 3). 取消/调零 live in the
-    // confirmation card below.
-    let repair_r = Rect::from_min_size(pos2(right - 76.0 - 8.0 - 86.0, summary_y - 15.0), vec2(86.0, 30.0));
+    // Python header order left→right: 一键修复, 链路自检, 零点校验 (取消/调零 live in the confirmation card below).
+    let link_r = Rect::from_min_size(pos2(right - 76.0 - 8.0 - 86.0, summary_y - 15.0), vec2(86.0, 30.0));
+    let repair_r = Rect::from_min_size(pos2(right - 76.0 - 8.0 - 86.0 - 8.0 - 86.0, summary_y - 15.0), vec2(86.0, 30.0));
     let tare_r = Rect::from_min_size(pos2(right - 76.0, summary_y - 15.0), vec2(76.0, 30.0));
+    let link_running = dstate.diag_link_running || dstate.diag_link_rx.is_some();
     let repair_clicked = if repair_enabled { primary(ui, p, repair_r, "一键修复", ui.id().with("diag_repair")) } else { ghost(ui, p, repair_r, "一键修复", false, ui.id().with("diag_repair")); false };
+    let link_clicked = if link_running { ghost(ui, p, link_r, "自检中…", false, ui.id().with("diag_link")); false } else { ghost(ui, p, link_r, "链路自检", true, ui.id().with("diag_link")) };
     let tare_clicked = ghost(ui, p, tare_r, "零点校验", tare_enabled, ui.id().with("diag_tare"));
     // ---- KPI row (4 cards, fixed height 56)
     let kpi_top = rect.top() + 84.0;
@@ -823,14 +870,26 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState
         tx += tw + 34.0;
     }
     p.line_segment([pos2(left, tab_y + 32.0), pos2(right, tab_y + 32.0)], Stroke::new(1.0, LINE));
-    let body = Rect::from_min_max(pos2(left, tab_y + 40.0), pos2(right, rect.bottom() - 60.0));
+    // The link_panel (QPlainTextEdit max height 190, mono 10) sits between the tabs widget and the footer when visible.
+    let footer_top = rect.bottom() - 60.0;
+    let (body, link_panel) = if let Some(text) = dstate.diag_link_text.clone() {
+        let avail = footer_top - 8.0 - (tab_y + 40.0);
+        let panel_h = 190.0_f32.min((avail - 110.0).max(60.0));
+        let pr = Rect::from_min_max(pos2(left, footer_top - 8.0 - panel_h), pos2(right, footer_top - 8.0));
+        (Rect::from_min_max(pos2(left, tab_y + 40.0), pos2(right, pr.top() - 10.0)), Some((pr, text)))
+    } else {
+        (Rect::from_min_max(pos2(left, tab_y + 40.0), pos2(right, footer_top)), None)
+    };
     let mut result: Option<DialogResult> = None;
     match dstate.diag_tab {
         0 => { if let Some(res) = paint_diag_issues(ui, p, body, &findings) { result = Some(res); } }
         1 => paint_diag_devices(ui, p, body, state, &mut dstate.diag_selected_device),
         2 => paint_diag_ports(ui, p, body, state, &port_list, known, &findings),
-        3 => { let text = diagnostics_raw_text(state); diagnostics_text_pane(ui, p, body, &text, &mut dstate.diag_raw_scroll); }
-        _ => { let text = diagnostics_config_text(state); diagnostics_text_pane(ui, p, body, &text, &mut dstate.diag_cfg_scroll); }
+        3 => { let text = diagnostics_raw_text(state); diagnostics_text_pane(ui, p, body, &text, &mut dstate.diag_raw_scroll, 11.0); }
+        _ => { let text = diagnostics_config_text(state); diagnostics_text_pane(ui, p, body, &text, &mut dstate.diag_cfg_scroll, 11.0); }
+    }
+    if let Some((pr, text)) = &link_panel {
+        diagnostics_text_pane(ui, p, *pr, text, &mut dstate.diag_link_scroll, 10.0);
     }
     // ---- footer: 复制报告 / 导出报告… / 打开日志目录 on the left, 关闭 on the right
     let by = rect.bottom() - 46.0;
@@ -857,6 +916,29 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState
     if primary(ui, p, btn, "关闭", ui.id().with("diag_close")) { result = Some(DialogResult::Close); }
     if repair_clicked { result = Some(DialogResult::DiagnosticAutoRepair); }
     if tare_clicked { if let Some(id) = selected_id.clone() { dstate.diag_tare_confirm = Some(id); } }
+    // Python _start_link_check: disable the button (text 自检中…), show 正在自检串口，约需 5-10 秒… in link_panel and run
+    // linkcheck::link_check on a background thread (it takes 5-10 s and touches the serial ports); a panic is turned into
+    // an error payload like LinkCheckThread.run's except Exception. The result is collected by MainView::poll_diagnostics_link.
+    if link_clicked && dstate.diag_link_rx.is_none() {
+        dstate.diag_link_running = true;
+        dstate.diag_link_text = Some("正在自检串口，约需 5-10 秒…".to_string());
+        dstate.diag_link_scroll = 0.0;
+        let cfg = state.cfg.clone();
+        let (tx, rx) = std::sync::mpsc::channel::<serde_json::Value>();
+        std::thread::spawn(move || {
+            let payload = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| alicat_core::linkcheck::link_check(&cfg, None))) {
+                Ok(payload) => payload,
+                Err(panic) => {
+                    let msg = panic.as_ref().downcast_ref::<&str>().map(|s| s.to_string())
+                        .or_else(|| panic.as_ref().downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "自检线程异常".to_string());
+                    serde_json::json!({"ok": false, "ports": [], "error": format!("RuntimeError: {msg}")})
+                }
+            };
+            let _ = tx.send(payload);
+        });
+        dstate.diag_link_rx = Some(rx);
+    }
     // ---- 零点校验 confirmation (Python _start_tare's QMessageBox): modal card over the diagnostics dialog.
     // Title 零点校验; text 将对该设备执行一次调零（写 EEPROM）：{name}; informative text with the three warnings; buttons
     // 调零 (danger, left) and 取消 (ghost, right = default; Esc or the red dot also cancel).

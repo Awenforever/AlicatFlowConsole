@@ -2414,9 +2414,12 @@ impl MainView {
             }
             if self.dialog != Dialog::None {
                 // DiagnosticsDialog's 1 s QTimer refresh (dialog_only snapshot views freeze their hand-set state).
-                if self.dialog == Dialog::Diagnostics && !self.dialog_only
-                    && self.dialog_state.diag_last_refresh.map(|t| t.elapsed() >= std::time::Duration::from_secs(1)).unwrap_or(true) {
-                    self.refresh_diagnostics();
+                if self.dialog == Dialog::Diagnostics && !self.dialog_only {
+                    if self.dialog_state.diag_last_refresh.map(|t| t.elapsed() >= std::time::Duration::from_secs(1)).unwrap_or(true) {
+                        self.refresh_diagnostics();
+                    }
+                    // collect a finished 链路自检 report after the 1 s refresh so its summary note stays visible for up to a second
+                    self.poll_diagnostics_link();
                 }
                 let (dw, dh) = self.dialog.size();
                 let dr = if self.dialog_only {
@@ -2525,6 +2528,43 @@ impl MainView {
         self.dialog_state.diag_last_refresh = Some(std::time::Instant::now());
     }
 
+    /// Collect a finished 链路自检 result on the UI thread (Python _on_link_report / _on_link_done). Non-blocking: returns
+    /// true when a payload was consumed or the sender is gone (then the button is re-enabled).
+    pub(crate) fn poll_diagnostics_link(&mut self) -> bool {
+        let Some(rx) = self.dialog_state.diag_link_rx.as_ref() else { return false; };
+        match rx.try_recv() {
+            Ok(payload) => { self.dialog_state.diag_link_rx = None; self.apply_diagnostics_link_report(payload); true }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.dialog_state.diag_link_rx = None;
+                self.dialog_state.diag_link_running = false;
+                true
+            }
+        }
+    }
+
+    /// Python DiagnosticsDialog._on_link_report: format the payload with format_link_report; when payload.error is
+    /// present append 自检本身出错：{error}; save the payload as pretty JSON to link-check.json in the logs directory
+    /// (Python logs_dir() / link-check.json; save failures are ignored) and append 报告已保存：{path} on success; replace
+    /// the link_panel text, re-enable 链路自检 (running = false) and set the summary 链路自检：全部正常 / 有端口未通过.
+    pub(crate) fn apply_diagnostics_link_report(&mut self, payload: serde_json::Value) {
+        let mut text = crate::ui::dialogs::format_link_report(&payload);
+        if let Some(err) = payload.get("error").and_then(|v| v.as_str()) {
+            if !err.is_empty() { text.push_str("\n\n自检本身出错："); text.push_str(err); }
+        }
+        let dir = self.dialog_state.diag_report_dir.clone().unwrap_or_else(alicat_core::config::logs_dir);
+        let path = dir.join("link-check.json");
+        if let Ok(json) = serde_json::to_string_pretty(&payload) {
+            if std::fs::write(&path, json).is_ok() { text.push_str(&format!("\n\n报告已保存：{}", path.display())); }
+        }
+        self.dialog_state.diag_link_text = Some(text);
+        self.dialog_state.diag_link_running = false;
+        self.dialog_state.diag_link_rx = None;
+        self.dialog_state.diag_link_scroll = 0.0;
+        let ok = payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        self.dialog_state.diag_summary_override = Some(format!("链路自检：{}", if ok { "全部正常" } else { "有端口未通过" }));
+    }
+
     /// Collect live findings (diagnostics::analyze) and open the diagnostics dialog.
     fn open_diagnostics(&mut self) {
         self.dialog_state.diag_tab = 0;
@@ -2540,6 +2580,12 @@ impl MainView {
         self.dialog_state.diag_selected_device = None;
         self.dialog_state.diag_tare_waiting = false;
         self.dialog_state.diag_tare_confirm = None;
+        // a fresh dialog starts with link_panel hidden and 链路自检 enabled; a still-running background check is left to
+        // finish orphaned (Python _detach_link_check keep_alive) and its report is discarded.
+        self.dialog_state.diag_link_rx = None;
+        self.dialog_state.diag_link_running = false;
+        self.dialog_state.diag_link_text = None;
+        self.dialog_state.diag_link_scroll = 0.0;
         self.dialog_state.error = None;
         self.refresh_diagnostics();
         self.dialog = Dialog::Diagnostics;

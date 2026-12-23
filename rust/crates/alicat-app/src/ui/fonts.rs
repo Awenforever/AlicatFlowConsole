@@ -27,7 +27,10 @@ pub fn install(ctx: &Context) {
     prop.insert(0, "inter-regular".into());
     prop.push("sc-regular".into());
     // keep egui's bundled monospace face (Hack) as a named family for tabular timestamps
-    let default_mono = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
+    // Hack stays first for aligned ASCII; the bundled Chinese subset is the fallback so CJK text in the diagnostics
+    // 链路自检 report / 通信原帧 / 配置 panes renders (Qt's monospace font falls back to a CJK face the same way).
+    let mut default_mono = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
+    default_mono.push("sc-regular".into());
     fonts.families.insert(FontFamily::Name("mono".into()), default_mono);
     let mono = fonts.families.entry(FontFamily::Monospace).or_default();
     mono.insert(0, "inter-regular".into());
