@@ -1594,6 +1594,27 @@ impl MainView {
                 self.refresh_diagnostics();
                 self.dialog_state.diag_summary_override = Some(if fixed.is_empty() { "已发起重连；没有可自动更正的端口。".to_string() } else { format!("已修复：{}；正在重连…", fixed.join("、")) });
             }
+            DialogResult::DiagnosticTare(device_id) => {
+                // main_window._tare_from_diagnostics + on_tare_finished: read-only refuses with a WARN; otherwise the engine
+                // runs the guarded tare (confirm_zero_flow = true, min interval 600 s: setpoint zero, flow zero, EEPROM
+                // budget, same-device 10-minute rule). Rust's engine call is synchronous on the UI thread; the result is
+                // logged INFO (ok) / ERROR (refused) with the raw message, then appended as the session event
+                // 零点校验：{message} with the device id, and the diagnostics dialog is refreshed.
+                self.dialog_state.diag_tare_confirm = None;
+                if self.state.read_only {
+                    self.state.push_log("WARN", "只读安全模式：未执行零点校验。".into());
+                } else {
+                    self.dialog_state.diag_tare_waiting = true;
+                    let (ok, message) = match self.state.engine.as_mut() { Some(engine) => engine.tare_device(&device_id, true, 600.0), None => (false, format!("{device_id}: 没有可用引擎")) };
+                    let level = if ok { "INFO" } else { "ERROR" };
+                    self.state.push_log(level, message.clone());
+                    if let Some(logger) = self.state.logger.as_mut() {
+                        logger.event(level, &format!("零点校验：{message}"), "", &device_id);
+                    }
+                    self.dialog_state.diag_tare_waiting = false;
+                    self.refresh_diagnostics();
+                }
+            }
         }
     }
 
@@ -2380,11 +2401,16 @@ impl MainView {
             // Esc first closes an open edit context menu of the help search field (the popup grabs the keyboard);
             // only the next Esc closes the dialog
             if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) && self.dialog_state.help_edit_ctx.menu.is_none() && !self.dialog_state.device_edit_menu_open() {
-                if self.dialog == Dialog::Scan { self.scan.close(); }
-                if self.dialog == Dialog::Import { self.import.close(); }
-                self.dialog = Dialog::None;
-                self.dialog_state.help_edit_ctx.reset();
-                self.dialog_state.reset_device_edit_ctxs();
+                if self.dialog == Dialog::Diagnostics && self.dialog_state.diag_tare_confirm.is_some() {
+                    // Esc rejects the 零点校验 confirmation (QMessageBox RejectRole) and leaves the diagnostics dialog open
+                    self.dialog_state.diag_tare_confirm = None;
+                } else {
+                    if self.dialog == Dialog::Scan { self.scan.close(); }
+                    if self.dialog == Dialog::Import { self.import.close(); }
+                    self.dialog = Dialog::None;
+                    self.dialog_state.help_edit_ctx.reset();
+                    self.dialog_state.reset_device_edit_ctxs();
+                }
             }
             if self.dialog != Dialog::None {
                 // DiagnosticsDialog's 1 s QTimer refresh (dialog_only snapshot views freeze their hand-set state).
@@ -2509,6 +2535,11 @@ impl MainView {
         self.dialog_state.diag_summary_override = None;
         self.dialog_state.diag_raw_scroll = 0.0;
         self.dialog_state.diag_cfg_scroll = 0.0;
+        // a newly opened dialog starts with no selected device row and no pending 零点校验 confirmation
+        // (Python builds a fresh DiagnosticsDialog: currentRow -1, _tare_waiting False)
+        self.dialog_state.diag_selected_device = None;
+        self.dialog_state.diag_tare_waiting = false;
+        self.dialog_state.diag_tare_confirm = None;
         self.dialog_state.error = None;
         self.refresh_diagnostics();
         self.dialog = Dialog::Diagnostics;

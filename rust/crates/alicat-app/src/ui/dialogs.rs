@@ -42,6 +42,7 @@ pub enum DialogResult {
     DiagnosticExportReport,
     DiagnosticOpenLogDir,
     DiagnosticAutoRepair,
+    DiagnosticTare(String),
     DiagnosticFix(String, serde_json::Value),
 }
 
@@ -161,9 +162,16 @@ pub struct DialogState {
     /// Vertical scroll offsets (in lines) of the read-only 通信原帧 / 配置 panes.
     pub diag_raw_scroll: f32,
     pub diag_cfg_scroll: f32,
+    /// Diagnostics 设备 page: device_id of the selected row (Python _selected_device_id(); the row's Qt.UserRole).
+    pub diag_selected_device: Option<String>,
+    /// True while a tare request is in flight (Python _tare_waiting). Rust tare is synchronous on the UI thread, so this
+    /// is only true around the call; it stays part of the 零点校验 button enable rule.
+    pub diag_tare_waiting: bool,
+    /// Device id waiting for confirmation in the 零点校验 warning card (Python _start_tare's QMessageBox), None = closed.
+    pub diag_tare_confirm: Option<String>,
 }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0 } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None } }
 }
 
 impl DialogState {
@@ -642,7 +650,7 @@ fn paint_diag_issues(ui: &mut Ui, p: &egui::Painter, body: Rect, findings: &[ali
 }
 
 /// The 设备 page: read-only table with Python DEVICE_HEADERS / DEVICE_WIDTHS (the last column takes the rest).
-fn paint_diag_devices(ui: &mut Ui, p: &egui::Painter, body: Rect, state: &UiState) {
+fn paint_diag_devices(ui: &mut Ui, p: &egui::Painter, body: Rect, state: &UiState, selected: &mut Option<String>) {
     let headers = ["设备", "Unit", "在线", "气体", "设定", "实际", "偏差 %", "延迟", "状态 / 错误"];
     let widths = [224.0_f32, 50.0, 50.0, 60.0, 92.0, 92.0, 66.0, 70.0];
     let mut xs: Vec<f32> = Vec::with_capacity(headers.len());
@@ -665,8 +673,18 @@ fn paint_diag_devices(ui: &mut Ui, p: &egui::Painter, body: Rect, state: &UiStat
     let rf = theme::regular(12.0);
     let row_h = 30.0_f32;
     let mut row_top = body.top() + 32.0;
-    for (values, _tip) in &rows {
+    for (ri, (values, _tip)) in rows.iter().enumerate() {
         if row_top + row_h > body.bottom() { break; }
+        let dev_id = state.snapshots.get(ri).map(|s| s.device_id.clone()).unwrap_or_default();
+        let hit = Rect::from_min_size(pos2(body.left(), row_top), vec2(body.width(), row_h));
+        let resp = ui.interact(hit, ui.id().with(("diag_dev_row", ri)), Sense::click());
+        if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        if resp.clicked() { *selected = Some(dev_id.clone()); }
+        if selected.as_deref() == Some(dev_id.as_str()) {
+            widgets::rounded(p, hit.shrink2(vec2(0.0, 1.0)), 6, ACCENT_SOFT, None);
+        } else if resp.hovered() {
+            widgets::rounded(p, hit.shrink2(vec2(0.0, 1.0)), 6, Color32::from_rgb(0xF5, 0xF8, 0xFF), None);
+        }
         let cy = row_top + row_h / 2.0;
         for (i, v) in values.iter().enumerate() {
             let color = if i == 2 { if snap_online_text(v) { Color32::from_rgb(0x06, 0x76, 0x47) } else { Color32::from_rgb(0xB4, 0x23, 0x18) } } else { INK };
@@ -742,6 +760,13 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState
     use alicat_core::diagnostics::{SEVERITY_ERROR, SEVERITY_WARN};
     if header(ui, p, rect, "诊断") { return Some(DialogResult::Close); }
     let findings = dstate.diagnostics.clone();
+    // a selected device that is no longer in the snapshots (reconnect / config change) loses its selection
+    if let Some(id) = dstate.diag_selected_device.clone() {
+        if !state.snapshots.iter().any(|s| s.device_id == id) { dstate.diag_selected_device = None; }
+    }
+    let selected_id = dstate.diag_selected_device.clone();
+    // Python _update_tare_state: not waiting, not read_only, on_tare available and a row selected
+    let tare_enabled = !dstate.diag_tare_waiting && !state.read_only && selected_id.is_some();
     let left = rect.left() + 18.0;
     let right = rect.right() - 18.0;
     let inner_w = right - left;
@@ -752,11 +777,15 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState
         if state.connected { format!("更新于 {stamp} · 已连接 {} 台设备", state.snapshots.len()) } else { format!("更新于 {stamp} · 未连接设备") }
     };
     let sf = theme::regular(11.5);
-    let summary_elided = widgets::elide(ui, &summary, &sf, inner_w - 110.0);
+    let summary_elided = widgets::elide(ui, &summary, &sf, inner_w - 200.0);
     widgets::text(p, pos2(left + 2.0, summary_y), Align2::LEFT_CENTER, &summary_elided, sf, Color32::from_rgb(0x66, 0x70, 0x85));
     let repair_enabled = findings.iter().any(|f| matches!(f.fix.as_deref(), Some("restart") | Some("reconnect") | Some("port")));
-    let repair_r = Rect::from_min_size(pos2(right - 86.0, summary_y - 15.0), vec2(86.0, 30.0));
+    // Python header order left→right: 一键修复, [链路自检], 零点校验 (still missing: 链路自检, stage 3). 取消/调零 live in the
+    // confirmation card below.
+    let repair_r = Rect::from_min_size(pos2(right - 76.0 - 8.0 - 86.0, summary_y - 15.0), vec2(86.0, 30.0));
+    let tare_r = Rect::from_min_size(pos2(right - 76.0, summary_y - 15.0), vec2(76.0, 30.0));
     let repair_clicked = if repair_enabled { primary(ui, p, repair_r, "一键修复", ui.id().with("diag_repair")) } else { ghost(ui, p, repair_r, "一键修复", false, ui.id().with("diag_repair")); false };
+    let tare_clicked = ghost(ui, p, tare_r, "零点校验", tare_enabled, ui.id().with("diag_tare"));
     // ---- KPI row (4 cards, fixed height 56)
     let kpi_top = rect.top() + 84.0;
     let kpi_h = 56.0_f32;
@@ -798,7 +827,7 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState
     let mut result: Option<DialogResult> = None;
     match dstate.diag_tab {
         0 => { if let Some(res) = paint_diag_issues(ui, p, body, &findings) { result = Some(res); } }
-        1 => paint_diag_devices(ui, p, body, state),
+        1 => paint_diag_devices(ui, p, body, state, &mut dstate.diag_selected_device),
         2 => paint_diag_ports(ui, p, body, state, &port_list, known, &findings),
         3 => { let text = diagnostics_raw_text(state); diagnostics_text_pane(ui, p, body, &text, &mut dstate.diag_raw_scroll); }
         _ => { let text = diagnostics_config_text(state); diagnostics_text_pane(ui, p, body, &text, &mut dstate.diag_cfg_scroll); }
@@ -827,6 +856,49 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState
     let btn = Rect::from_min_size(pos2(right - 64.0, by), vec2(64.0, bh));
     if primary(ui, p, btn, "关闭", ui.id().with("diag_close")) { result = Some(DialogResult::Close); }
     if repair_clicked { result = Some(DialogResult::DiagnosticAutoRepair); }
+    if tare_clicked { if let Some(id) = selected_id.clone() { dstate.diag_tare_confirm = Some(id); } }
+    // ---- 零点校验 confirmation (Python _start_tare's QMessageBox): modal card over the diagnostics dialog.
+    // Title 零点校验; text 将对该设备执行一次调零（写 EEPROM）：{name}; informative text with the three warnings; buttons
+    // 调零 (danger, left) and 取消 (ghost, right = default; Esc or the red dot also cancel).
+    if let Some(target) = dstate.diag_tare_confirm.clone() {
+        let _blocker = ui.interact(rect, ui.id().with("diag_tare_blocker"), Sense::click());
+        p.rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(90));
+        let card_r = Rect::from_center_size(rect.center(), vec2(560.0, 344.0));
+        widgets::rounded(p, card_r, 12, Color32::from_rgb(0xFC, 0xFD, 0xFE), Some(LINE));
+        let _ = ui.interact(card_r, ui.id().with("diag_tare_card"), Sense::click());
+        if header(ui, p, card_r, "零点校验") { dstate.diag_tare_confirm = None; }
+        let name = state.cfg.devices.iter().find(|d| d.id == target).map(|d| if d.label.is_empty() { d.id.clone() } else { d.label.clone() }).unwrap_or_else(|| target.clone());
+        let left = card_r.left() + 22.0;
+        let tf = theme::regular(13.5);
+        let text = widgets::elide(ui, &format!("将对该设备执行一次调零（写 EEPROM）：{name}"), &tf, card_r.width() - 44.0);
+        widgets::text(p, pos2(left, card_r.top() + 56.0), Align2::LEFT_CENTER, &text, tf, INK);
+        let nf = theme::regular(12.0);
+        let mut y = card_r.top() + 86.0;
+        for raw_line in ["调零前请确认：", "  1. 设定值已归零，设备没有在控制；", "  2. 气源已关断，流量读数为零。", "", "调零会写入设备 EEPROM；过于频繁会损伤 EEPROM，同一设备 10 分钟内只允许一次。", "", "继续吗？"] {
+            if raw_line.is_empty() { y += 9.0; continue; }
+            for piece in wrapped(ui, raw_line, &nf, card_r.width() - 44.0) {
+                widgets::text(p, pos2(left, y), Align2::LEFT_CENTER, &piece, nf.clone(), Color32::from_rgb(0x47, 0x54, 0x67));
+                y += 19.0;
+            }
+        }
+        let bh = 32.0_f32;
+        let by = card_r.bottom() - 20.0 - bh;
+        let w_cancel = 64.0_f32;
+        let w_tare = 64.0_f32;
+        let r_cancel = Rect::from_min_size(pos2(card_r.right() - 22.0 - w_cancel, by), vec2(w_cancel, bh));
+        let r_tare = Rect::from_min_size(pos2(card_r.right() - 22.0 - w_cancel - 8.0 - w_tare, by), vec2(w_tare, bh));
+        if ghost(ui, p, r_cancel, "取消", true, ui.id().with("diag_tare_cancel")) { dstate.diag_tare_confirm = None; }
+        let resp = ui.interact(r_tare, ui.id().with("diag_tare_accept"), Sense::click());
+        if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        let base = Color32::from_rgb(0xD9, 0x2D, 0x20);
+        let fill = if resp.is_pointer_button_down_on() { Color32::from_rgb(0xB4, 0x23, 0x18) } else if resp.hovered() { Color32::from_rgb(0xC8, 0x25, 0x1B) } else { base };
+        widgets::rounded(p, r_tare, 8, fill, Some(fill));
+        widgets::text(p, r_tare.center(), Align2::CENTER_CENTER, "调零", theme::medium(12.5), Color32::WHITE);
+        if resp.clicked() && dstate.diag_tare_confirm.is_some() {
+            dstate.diag_tare_confirm = None;
+            result = Some(DialogResult::DiagnosticTare(target.clone()));
+        }
+    }
     result
 }
 

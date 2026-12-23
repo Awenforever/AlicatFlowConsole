@@ -10641,3 +10641,260 @@ fn diagnostics_dialog_reference_snapshots_for_the_new_tabs() {
     let _ = std::fs::remove_dir_all("../../target/_diag_snap_logs");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn diagnostics_dialog_tare_confirmation_flow_like_python_start_tare() {
+    // compact_diagnostics._selected_device_id / _update_tare_state / _start_tare + main_window._tare_from_diagnostics:
+    // a device-table row click selects that device (row's device id); 零点校验 is enabled only when a row is selected and
+    // the state is not read-only; clicking it opens the warning confirmation 将对该设备执行一次调零（写 EEPROM）：{name}
+    // with 调零 / 取消; Esc, 取消 or the red dot close the card and leave the diagnostics dialog open; 调零 returns
+    // DialogResult::DiagnosticTare(id) which runs the guarded engine tare on this thread (read-only: WARN, no call).
+    use crate::ui::dialogs::DialogResult;
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    let dir = std::env::temp_dir().join(format!("alicat-diag-tare-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.set_session_base(dir.join("logs"));
+    state.stats_path = dir.join("stats.json");
+    state.config_path_override = Some(dir.join("config.json"));
+    state.push_log("INFO", "零点校验测试".into());
+    assert!(state.connected);
+    let id0 = state.snapshots[0].device_id.clone();
+    let id1 = state.snapshots[1].device_id.clone();
+    let label1 = state.cfg.devices.iter().find(|d| d.id == id1).map(|d| d.label.clone()).unwrap_or_default();
+    let mut view = MainView::new(state);
+    view.dialog = Dialog::Diagnostics;
+    view.refresh_diagnostics();
+    view.dialog_state.diag_tab = 1; // 设备 page
+    let (w, h) = (1280.0_f32, 860.0_f32);
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step();
+    let click = |hh: &mut Harness<MainView>, pos: egui::Pos2| {
+        hh.event(egui::Event::PointerMoved(pos)); hh.step(); hh.step();
+        hh.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); hh.step();
+        hh.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); hh.step(); hh.step();
+    };
+    let esc = |hh: &mut Harness<MainView>| {
+        hh.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); hh.step();
+        hh.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); hh.step(); hh.step();
+    };
+    // dialog geometry at 1280×860: the 1180×720 card is centred → min (50, 70); body top 256, rows start 288, 30 px tall
+    let row0 = egui::pos2(368.0, 303.0);
+    let row1 = egui::pos2(368.0, 333.0);
+    let tare_btn = egui::pos2(1174.0, 132.0); // right - 76..right at summary_y ± 15
+    let confirm_tare = egui::pos2(794.0, 566.0); // card 560×344 centred → bottom-right buttons (64 wide, 8 apart)
+    let confirm_cancel = egui::pos2(866.0, 566.0);
+    let confirm_dot = egui::pos2(360.0 + 22.0, 258.0 + 28.0);
+    assert_eq!(harn.state().dialog, Dialog::Diagnostics);
+    assert!(harn.state().dialog_state.diag_selected_device.is_none());
+    // no selection → 零点校验 disabled, clicking it does nothing
+    click(&mut harn, tare_btn);
+    assert!(harn.state().dialog_state.diag_tare_confirm.is_none(), "disabled 零点校验 ignores clicks without a selected row");
+    // click row 1 → its device id is selected
+    click(&mut harn, row1);
+    assert_eq!(harn.state().dialog_state.diag_selected_device.as_deref(), Some(id1.as_str()), "row click selects that snapshot's device id");
+    // click row 0 → selection moves
+    click(&mut harn, row0);
+    assert_eq!(harn.state().dialog_state.diag_selected_device.as_deref(), Some(id0.as_str()));
+    click(&mut harn, row1);
+    assert_eq!(harn.state().dialog_state.diag_selected_device.as_deref(), Some(id1.as_str()));
+    // 零点校验 → confirmation card for the selected device
+    click(&mut harn, tare_btn);
+    assert_eq!(harn.state().dialog_state.diag_tare_confirm.as_deref(), Some(id1.as_str()));
+    // Esc rejects the confirmation but keeps the diagnostics dialog open
+    esc(&mut harn);
+    assert!(harn.state().dialog_state.diag_tare_confirm.is_none(), "Esc cancels the 零点校验 confirmation");
+    assert_eq!(harn.state().dialog, Dialog::Diagnostics, "Esc on the confirmation keeps the diagnostics dialog open");
+    assert_eq!(harn.state().dialog_state.diag_tab, 1, "still on the 设备 page");
+    // reopen → 取消 closes only the card
+    click(&mut harn, tare_btn);
+    assert_eq!(harn.state().dialog_state.diag_tare_confirm.as_deref(), Some(id1.as_str()));
+    click(&mut harn, confirm_cancel);
+    assert!(harn.state().dialog_state.diag_tare_confirm.is_none(), "取消 closes the confirmation");
+    assert_eq!(harn.state().dialog, Dialog::Diagnostics);
+    // reopen → red dot of the card header also cancels
+    click(&mut harn, tare_btn);
+    assert!(harn.state().dialog_state.diag_tare_confirm.is_some());
+    click(&mut harn, confirm_dot);
+    assert!(harn.state().dialog_state.diag_tare_confirm.is_none(), "the red dot on the confirmation cancels it");
+    // reopen → 调零: the card closes and the tare result is applied (demo simulator refuses the EEPROM write → ERROR log,
+    // and the session event 零点校验：{message} is appended with the device id)
+    click(&mut harn, tare_btn);
+    assert!(harn.state().dialog_state.diag_tare_confirm.is_some());
+    let logs_before = harn.state().state.logs.len();
+    click(&mut harn, confirm_tare);
+    assert!(harn.state().dialog_state.diag_tare_confirm.is_none(), "调零 closes the confirmation");
+    assert!(!harn.state().dialog_state.diag_tare_waiting, "the synchronous tare finished");
+    let new_logs: Vec<(String, String)> = harn.state().state.logs.iter().skip(logs_before).map(|e| (e.level.clone(), e.text.clone())).collect();
+    let (lvl, msg) = new_logs.iter().find(|(l, _)| l == "ERROR").unwrap_or_else(|| panic!("demo tare should end in an ERROR log, got {new_logs:?}")).clone();
+    assert_eq!(lvl, "ERROR");
+    assert!(msg.contains(&label1) || msg.contains(&id1), "message names the device: {msg}");
+    assert!(msg.contains("模拟设备不支持调零") || msg.contains("不为零") || msg.contains("未归零") || msg.contains("尚未连接") || msg.contains("离线"), "refusal reason: {msg}");
+    let evfile = harn.state().state.logger.as_ref().unwrap().dir.join("events.csv");
+    let ev = std::fs::read_to_string(&evfile).unwrap_or_default();
+    assert!(ev.contains("零点校验："), "session event 零点校验： appended: {ev}");
+    assert!(ev.contains(&id1), "session event carries the device id {id1}");
+    assert!(ev.contains("ERROR"), "session event level is ERROR for a failed tare");
+    // read-only: _tare_from_diagnostics logs WARN 只读安全模式：未执行零点校验。 and never calls the engine
+    harn.state_mut().state.read_only = true;
+    let before = harn.state().state.logs.len();
+    harn.state_mut().apply_dialog_result(DialogResult::DiagnosticTare(id1.clone()));
+    let added: Vec<(String, String)> = harn.state().state.logs.iter().skip(before).map(|e| (e.level.clone(), e.text.clone())).collect();
+    assert!(added.iter().any(|(l, t)| l == "WARN" && t == "只读安全模式：未执行零点校验。"), "read-only WARN: {added:?}");
+    assert!(!added.iter().any(|(l, _)| l == "ERROR"), "no engine call in read-only mode: {added:?}");
+    assert!(harn.state().dialog_state.diag_tare_confirm.is_none());
+    drop(harn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn diagnostics_tare_result_logs_and_guards_like_python_on_tare_finished() {
+    // main_window.on_tare_finished: _append_log(INFO/ERROR, message) + session.event(level, "零点校验：{message}",
+    // device=device_id); engine.tare_device(confirm_zero_flow=True, min_interval_s=600) guards: EEPROM budget / same-device
+    // 10 minutes / setpoint not zero / flow not zero / zero-flow confirmation; failures send nothing and log ERROR.
+    use crate::ui::dialogs::DialogResult;
+    use crate::ui::Dialog;
+    use alicat_core::bus::{FlowBus, InfoRead};
+    use alicat_core::error::{CoreError, CoreResult};
+    use alicat_core::model::{DeviceConfig, Frame};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    struct StubTareBus { flow: f64, setpoint: f64, ok: bool, calls: Arc<AtomicUsize> }
+    impl FlowBus for StubTareBus {
+        fn connect(&mut self) -> CoreResult<()> { Ok(()) }
+        fn disconnect(&mut self) {}
+        fn poll_device(&mut self, d: &DeviceConfig) -> CoreResult<Frame> {
+            Ok(Frame { unit_id: d.unit_id.clone(), numeric: vec![14.7, 25.0, self.flow, self.flow, 0.0, 0.0, self.setpoint],
+                gas: if d.gas.is_empty() { "CH4".to_string() } else { d.gas.clone() }, status: Vec::new(),
+                raw: format!("{} +0014.70 +0025.00", d.unit_id), setpoint_index: 6, warnings: Vec::new() })
+        }
+        fn set_setpoint(&mut self, _d: &DeviceConfig, _v: f64) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn shut_device(&mut self, _d: &DeviceConfig) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn hold_closed(&mut self, _d: &DeviceConfig) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn cancel_hold(&mut self, _d: &DeviceConfig) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn set_gas(&mut self, _d: &DeviceConfig, _g: &str) -> CoreResult<Frame> { Err(CoreError::Transport("模拟".into())) }
+        fn set_units(&mut self, _d: &DeviceConfig, _u: &str) -> CoreResult<String> { Err(CoreError::Transport("模拟".into())) }
+        fn detect_setpoint_dialect(&mut self, _d: &DeviceConfig) -> String { "明文".into() }
+        fn read_info(&mut self, _d: &DeviceConfig) -> CoreResult<InfoRead> { Err(CoreError::Transport("模拟".into())) }
+        fn read_data_table(&mut self, _d: &DeviceConfig) -> CoreResult<Vec<String>> { Err(CoreError::Transport("模拟".into())) }
+        fn read_manufacturer(&mut self, _d: &DeviceConfig) -> CoreResult<Vec<String>> { Err(CoreError::Transport("模拟".into())) }
+        fn tare_device(&mut self, d: &DeviceConfig) -> CoreResult<String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.ok { Ok(format!("{} 调零应答", d.unit_id)) } else { Err(CoreError::Transport(format!("{}: 模拟设备不支持调零", d.label))) }
+        }
+        fn set_read_only(&mut self, _f: bool) {}
+        fn take_write_note(&mut self) -> String { String::new() }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+    }
+    let dir = std::env::temp_dir().join(format!("alicat-tare-guards-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let make = |flow: f64, setpoint: f64, ok: bool| -> (MainView, Arc<AtomicUsize>, String, String) {
+        let cfg = demo_config();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = alicat_core::engine::Engine::new(cfg.clone(), Box::new(StubTareBus { flow, setpoint, ok, calls: calls.clone() }));
+        let mut st = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+        st.set_session_base(dir.join("logs"));
+        st.stats_path = dir.join("stats.json");
+        st.config_path_override = Some(dir.join("config.json"));
+        st.engine = Some(crate::ui::state::EngineHandle::direct(engine));
+        st.connect();
+        assert!(st.connected, "stub engine connects: {}", st.connect_message);
+        let id = st.snapshots[0].device_id.clone();
+        let label = cfg.devices.iter().find(|d| d.id == id).unwrap().label.clone();
+        let mut view = MainView::new(st);
+        view.dialog = Dialog::Diagnostics;
+        view.refresh_diagnostics();
+        (view, calls, id, label)
+    };
+    // (1) success: ok=true, setpoint 0, flow 0 → INFO message with 调零完成, event 零点校验：… with the device id
+    let (mut view, calls, id, label) = make(0.0, 0.0, true);
+    view.dialog_state.diag_tare_confirm = Some(id.clone());
+    view.dialog_state.diag_tare_waiting = true;
+    view.apply_dialog_result(DialogResult::DiagnosticTare(id.clone()));
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the bus tare command was sent once");
+    assert!(view.dialog_state.diag_tare_confirm.is_none());
+    assert!(!view.dialog_state.diag_tare_waiting, "on_tare_finished re-enables the button");
+    assert!(view.dialog_state.diag_last_refresh.is_some(), "on_tare_finished refreshes the dialog");
+    let last = view.state.logs.last().map(|e| (e.level.clone(), e.text.clone())).expect("a log line");
+    assert_eq!(last.0, "INFO", "success logs INFO with the raw engine message: {last:?}");
+    assert!(last.1.contains(&label) && last.1.contains("调零完成") && last.1.contains("调零后流量"), "message: {}", last.1);
+    assert!(!last.1.starts_with("零点校验："), "the UI log line is the raw message (no prefix)");
+    let ev = std::fs::read_to_string(view.state.logger.as_ref().unwrap().dir.join("events.csv")).unwrap_or_default();
+    assert!(ev.contains(&format!("零点校验：{}", last.1)), "session event 零点校验：{{message}}: {ev}");
+    assert!(ev.contains(&id), "event device column carries the device id: {ev}");
+    // (2) same device within 600 s → refused with ERROR, no second bus call
+    view.apply_dialog_result(DialogResult::DiagnosticTare(id.clone()));
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "EEPROM guard refuses before touching the bus");
+    let e2 = view.state.logs.last().map(|e| (e.level.clone(), e.text.clone())).unwrap();
+    assert_eq!(e2.0, "ERROR");
+    assert!(e2.1.contains("距上次调零不足 600 秒") && e2.1.contains("保护 EEPROM"), "10-minute rule: {}", e2.1);
+    // (3) flow above 1 % of full scale → refused, nothing sent
+    let (mut view, calls, id, _) = make(12.5, 0.0, true);
+    view.apply_dialog_result(DialogResult::DiagnosticTare(id));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let e3 = view.state.logs.last().map(|e| (e.level.clone(), e.text.clone())).unwrap();
+    assert_eq!(e3.0, "ERROR");
+    assert!(e3.1.contains("流量读数 12.5，不为零；调零前必须关断气源。"), "flow guard: {}", e3.1);
+    // (4) setpoint not zero → refused, nothing sent
+    let (mut view, calls, id, _) = make(0.0, 25.0, true);
+    view.apply_dialog_result(DialogResult::DiagnosticTare(id));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let e4 = view.state.logs.last().map(|e| (e.level.clone(), e.text.clone())).unwrap();
+    assert_eq!(e4.0, "ERROR");
+    assert!(e4.1.contains("设定值为 25，未归零；调零前必须先把设定值归零并停止控制。"), "setpoint guard: {}", e4.1);
+    // (5) bus refuses the tare → ERROR with the engine's message (调零被拒绝), event level ERROR
+    let (mut view, calls, id, _) = make(0.0, 0.0, false);
+    view.apply_dialog_result(DialogResult::DiagnosticTare(id));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let e5 = view.state.logs.last().map(|e| (e.level.clone(), e.text.clone())).unwrap();
+    assert_eq!(e5.0, "ERROR");
+    assert!(e5.1.contains("调零被拒绝") && e5.1.contains("模拟设备不支持调零"), "bus error: {}", e5.1);
+    let ev5 = std::fs::read_to_string(view.state.logger.as_ref().unwrap().dir.join("events.csv")).unwrap_or_default();
+    assert!(ev5.contains("零点校验：") && ev5.lines().any(|l| l.contains("零点校验：") && l.contains("ERROR")), "failed tare event is ERROR: {ev5}");
+    // (6) no engine at all → Rust fallback ERROR message (Python would raise on a missing worker)
+    view.state.engine = None;
+    view.apply_dialog_result(DialogResult::DiagnosticTare("ch4_main".to_string()));
+    let e6 = view.state.logs.last().map(|e| (e.level.clone(), e.text.clone())).unwrap();
+    assert_eq!(e6.0, "ERROR");
+    assert!(e6.1.contains("没有可用引擎"), "no-engine fallback: {}", e6.1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn diagnostics_dialog_tare_reference_snapshots() {
+    // Reference renderings: the 设备 page with a selected row (零点校验 enabled) and the 零点校验 confirmation card.
+    use crate::ui::Dialog;
+    let dir = std::env::temp_dir().join(format!("alicat-diag-taresnap-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fake_ports = vec![
+        alicat_core::diagnostics::SystemPortInfo { device: "COM7".into(), description: "USB-SERIAL CH340".into(), vid: "1A86".into(), pid: "7523".into(), serial_number: "".into() },
+        alicat_core::diagnostics::SystemPortInfo { device: "COM11".into(), description: "USB Serial Port".into(), vid: "0403".into(), pid: "6001".into(), serial_number: "A50185Q0".into() },
+    ];
+    let make = |confirm: bool| -> MainView {
+        let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        st.set_session_base(dir.join("logs"));
+        st.stats_path = dir.join("stats.json");
+        st.config_path_override = Some(dir.join("config.json"));
+        let sel = st.snapshots[1].device_id.clone();
+        let mut view = MainView::dialog_only(st, Dialog::Diagnostics);
+        view.dialog_state.diag_tab = 1;
+        view.dialog_state.diag_ports = Some(fake_ports.clone());
+        view.dialog_state.diag_refreshed_at = "12:00:00".into();
+        let findings = alicat_core::diagnostics::analyze(&view.state.cfg, &view.state.snapshots, view.dialog_state.diag_ports.as_deref(), view.state.connected, view.state.read_only);
+        view.dialog_state.diagnostics = findings;
+        view.dialog_state.diag_selected_device = Some(sel.clone());
+        if confirm { view.dialog_state.diag_tare_confirm = Some(sel); }
+        view
+    };
+    let p1 = render_sized(make(false), "ui_dialog_diagnostics_devices_selected.png", (1180.0, 720.0));
+    let p2 = render_sized(make(true), "ui_dialog_diagnostics_tare_confirm.png", (1180.0, 720.0));
+    assert!(std::fs::metadata(&p1).unwrap().len() > 12_000);
+    assert!(std::fs::metadata(&p2).unwrap().len() > 12_000);
+    let _ = std::fs::remove_dir_all(&dir);
+}
