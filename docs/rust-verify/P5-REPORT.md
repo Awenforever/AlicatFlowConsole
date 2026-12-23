@@ -5243,3 +5243,49 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. 隔在只读下的 `apply_current` 中「已应用到哪一行」的其它状态（applied_history、状态条文字）等仍是既有实现；本轮未改 `_update_actions` 的 busy 半门控（Rust 同步模型）与动作条「自动步进」按钮的禁用条件（Python 从不禁用该按钮，Rust 一直 true）。
 7. 未做真实桌面复验（离屏 wgpu Harness 真实指针点击按钮 + 模拟器总线写入）；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百三十五段 · 真机验收驱动修复 ⑰）：主窗口全局快捷键 W/↑、S/↓、Enter、F12（对齐 Python `_shortcuts` 的 ApplicationShortcut）与焦点/对话框/编辑器门控
+
+> 续第 134 段。R151 仍按用户指示等通知再做 ustc-mw 部署/真机。第 134 段把「Rust 主窗口全局快捷键 W/↑、S/↓、Enter、F12 未移植」列为遗留差距；本段按 Python 参考（`main_window.py` 887–891 `_shortcuts`、512–517 助手、2466–2471 `_on_table_edit_state`、4479–4485 `_on_manual_editing`；`README.md` 快捷键与 `docs/使用说明.md`）补齐，并加上与 Qt 行为对应的门控（模态对话框、弹出菜单、文本焦点、修饰键）。
+
+### 基准（Python，3138d28，未改）
+- 512–517 `_shortcuts(owner, pairs)`：为每对 (key, slot) 建 `QShortcut(QKeySequence(key), owner)`，`setContext(Qt.ApplicationShortcut)`，`activated → slot`；返回 `_shortcuts`（全部）与 `_navigation_shortcuts`（除 "F12" 外的）。
+- 887–891：`("W", previous_condition), ("Up", previous_condition), ("S", next_condition), ("Down", next_condition), ("Return", apply_current), ("Enter", apply_current), ("F12", shut_all)`。
+- 2466–2471 `_on_table_edit_state(active)`：表格单元格编辑器激活时禁用 Return/Enter 两个 shortcut。
+- 4479–4485 `_on_manual_editing(device_id, active)`：设备卡片内联 setpoint 编辑器激活时禁用全部 `_navigation_shortcuts`（即除 F12 外的全部），并禁用 Esc source-pick shortcut；结束恢复（active=False）。4489–4495 状态行文字等既有行为。
+- `README.md`「快捷键：上一工况 W / ↑，下一工况 S / ↓，应用 Enter，全部归零 F12；… 手动设定文字获得焦点时，W/S/↑/↓/Enter 交给设定输入，Esc 取消。」`docs/使用说明.md` 快捷键小节同。
+- Qt 语义：QDialog 模态时主窗口快捷键被拦截；打开的弹出菜单（QMenu / CleanCombo 弹出列表）自己拥有方向键/Enter；文本框（搜索框、编辑器）获得焦点时字母/Enter 交给输入（ShortcutOverride）；`QKeySequence("W")` 等只匹配未加修饰键的序列（Ctrl+S、Shift+Enter 等是别的序列）。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/main_view.rs`：
+  - 新 `fn shortcut_overlay_open(&self) -> bool`：`gas_menu / source_menu / filter_open / formula_prompt` 或四个 `EditCtxState.menu`（setpoint / log / dev / cell）任一打开即 true（弹出层拥有方向键与 Enter，快捷键让路）。
+  - `paint` 在 splash 提前返回之后、`sync_gauges` 之后（每帧一次）：外层门控 `self.dialog == Dialog::None && !self.dialog_only && !self.shortcut_overlay_open()`；`typing = ctx.text_edit_focused()`；`nav_blocked = typing || self.manual_edit.is_some() || self.cell_edit.is_some()`；`apply_blocked = nav_blocked`。取「未加修饰键的按下事件」闭包 `plain_pressed(key)`：`ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: k, pressed: true, modifiers, .. } if *k == key && !modifiers.any())))`（egui 的 `key_pressed()` 忽略修饰键，且原始 `Event::Key` 不更新 `InputState.modifiers`，所以直接看事件自带的 modifiers）。分派：`!nav_blocked` 时 `W || ArrowUp → previous_condition()`、`S || ArrowDown → next_condition()`；`!apply_blocked && Enter → apply_selected()`；`F12 → shut_all()`（F12 不受 `nav_blocked` 限制，对齐 Python 只在 `_navigation_shortcuts` 中剔除 F12；也不受 `text_edit_focused` 阻挡，Qt 下 QLineEdit 不拦截 F12）。
+  - 门控理由逐条写入源码注释（引 Python 行号）。Esc（source pick）既有处理不变。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 `keyboard_shortcuts_w_s_up_down_enter_f12_follow_python`。
+
+### 验证
+- 新测 `keyboard_shortcuts_w_s_up_down_enter_f12_follow_python`（wgpu Harness 1400×860；demo 模拟器已连接非只读；`load_workbook(实验工况表.xlsx)` 318 条；`poll_now`；`freeze_poll`；合成 `egui::Event::Key` 按下/抬起事件；以 `selected_condition` / `last_apply` / `condition_applied_at`（Instant 前进）/ `action_note` / toast 观测）：
+  - 初始 sel Some(0)、last_apply None、applied_at None。`W`、`↑` 在第 0 行无效；`Ctrl+S`（Event::Key modifiers ctrl）无效（sel 0、applied None、applied_at None）——`QKeySequence("S")` 只匹配无修饰键。
+  - `S` → 首次下一：停 0 并应用 (0,true)、`applied_at` Some(t0)、日志 COND「应用成功：…」；再 `S` → Some(1) (1,true) t1>t0；`↓` → Some(2) (2,true) t2>t1；`↑` → Some(1) (1,true) t3>t2；`W` → Some(0) (0,true) t4>t3；再 `W` 在第 0 行无效（t4 不变）。
+  - `Enter` → 重新应用当前行 0 (0,true) t5>t4。
+  - `F12` → shut_all：日志出现新的 COND「全部归零…」、`action_note=="已全部归零"`、`condition_applied_at` None、快照流量全为 0；`last_apply` 仍 (0,true)（对齐 Python：归零不清 applied_index）。之后 `S` → Some(1) (1,true) t6（因 applied_index 仍存在 → 前进一步）。
+  - 只读（`state.set_read_only(true)`）：`S` → Some(2) 但 applied_at 仍 t6、last_apply (1,true)；`↓` → Some(3)；`↑` → Some(2)；`W` → Some(1)；`Enter` → toast「只读模式下不能写流量设定」+ WARN「只读安全模式：只读模式下不能写任何流量设定。」、applied_at 仍 t6；`F12` → toast「只读模式下不能归零」+ WARN「只读安全模式：禁止归零/关阀写入。」，归零日志计数与 action_note（先记 note_ro）不变、applied_at 仍 t6。
+  - 退出只读后打开 `Dialog::About`：`S`/`W`/`Enter`/`F12` 全无效（sel 1、last_apply (1,true)、applied_at t6、action_note 与打开对话框时一致）；关闭对话框。
+  - 打开设备过滤组合框弹出列表（`filter_open=Some(0)`、`filter_hover=Some(0)`）：`↓`、`S` 不改变 selected_condition（仍 1）与 applied_at（仍 t6）；关闭。
+  - 手动设定编辑器（`begin_manual_edit("ch4_main", "10")` 重绘后 manual_edit Some）：`S`/`W`/`↓`/`↑` 均不触发上一/下一（sel 1、applied_at t6、last_apply (1,true)、manual_edit 仍 Some）；`F12` 仍触发归零：`action_note=="已全部归零"`、applied_at None（引擎「全部归零完成。」行因 3 s 同文去重未再增行，用 action_note/applied_at 观测）；`end_manual_edit()` 后 `S` → Some(2) (2,true) t7 Some。
+  - 表格单元格编辑器（设 `cell_edit = Some(CellEditor{ index:0, sheet/source_row 取 cond0, letter:"H", buffer:"10", just_opened:false })` 重绘后 cell_edit Some）：`S`/`↓`/`Enter` 均不触发快捷键（sel 2、applied_at 不变、cell_edit 仍 Some）；清空 cell_edit 后 `Enter` → 应用 (2,true) t8>t7。
+- 定向：新测首轮FAIL（F12 日志被 3 s 同文去重 → 改观测 action_note/applied_at）；次轮FAIL（Ctrl+S 误触发：kittest 原始 `Event::Key` 不更新 `InputState.modifiers` → 改查 `Event::Key.modifiers`）；第三轮起通过：定向单跑 `keyboard_shortcuts_w_s_up_down_enter_f12_follow_python` 1 passed（6.38 s；编译+运行 26.4 s）；同轮相关既有测试：`prev_next_condition_apply_like_python_and_action_bar_enablement_follow_update_actions` 1 passed（5.10 s）、`toolbar_reload_and_settings_enablement_follow_python_update_actions` 1 passed（3.31 s）、`apply_and_shut_all_validation_chain_and_finish_logs_match_python_apply_current` 1 passed（1.12 s）、`source_pick_is_cancelled_when_cards_rebuild_like_python` 1 passed（4.29 s）（均 --test-threads=1）。
+- 全量 `cargo test --workspace --offline -- --test-threads=1` → **rc=0，374 passed，0 failed，BAD=0**（app bin 169 = 168+1，465.27 s；core lib 103，3.12 s；daemon_tests 14，11.35 s；config 9，0.21 s；其余同前；整个 cargo 命令 515.6 s；无 d3d10warp.dll 崩溃）；新测与既有 `prev_next_condition_apply…` 均 ok。
+
+### 已知差异与局限（P5c 第一百三十五段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–135 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. 主窗口快捷键在 Rust 是 `paint` 内每帧读取键事件（应用内全局；无独立 ApplicationShortcut 对象）；Rust 的对话框是窗口内模态，对话框打开时（`self.dialog != Dialog::None`）快捷键全部不触发；splash 期间（`paint` 提前返回）与 `dialog_only` 视图不触发。
+3. Python 同时绑定 "Return"（主键盘）与 "Enter"（小键盘）；egui 只有一个 `Key::Enter`，两者合为一个。
+4. 修饰键：Qt `QKeySequence("W")` 只匹配无修饰键；Rust 检查事件 `modifiers.any()` 为 false（Ctrl/Shift/Alt/Cmd 任一按下都不触发）。egui `key_pressed()` 忽略修饰键且 kittest 合成 `Event::Key` 不更新 `InputState.modifiers`，实现改为遍历 `events` 里的 `Event::Key{ pressed: true, .. }` 并看事件自带 modifiers；包含 key-repeat（与 Qt QShortcut 默认 autoRepeat=true 一致，按住 S 连续触发）。
+5. 表格单元格编辑器激活时 Python 仅显式禁用 Return/Enter（W/S/↑/↓ shortcut 名义上仍启用，但焦点 QLineEdit 会消费它们）；Rust 在 `cell_edit.is_some()` 或任何 TextEdit 有焦点时连 W/S/↑/↓ 一起不触发——实用行为一致（键留给编辑器），源码注释已说明。
+6. F12 在手动设定/表格编辑/文本焦点时仍可触发归零（同 Python：F12 不在 `_navigation_shortcuts`、QLineEdit 不拦截 F12）。真机提示：在卡片设定框里按 F12 会调用 shut_all（先经只读/未连接校验，非只读且已连接时会写零）。
+7. 弹层门控：Rust 在 gas_menu / source_menu / filter_open / formula_prompt / 四个 EditCtxState.menu 打开时全部快捷键不触发（这些弹出层自己读 Up/Down/Enter）；对应 Qt popup 抓键盘。
+8. 未做真实桌面合成按键（真机键盘）复验；测试用 egui kittest 合成 Key 事件；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
+

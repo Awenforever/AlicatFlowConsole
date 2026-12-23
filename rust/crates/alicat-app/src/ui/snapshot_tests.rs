@@ -6269,6 +6269,208 @@ fn prev_next_condition_apply_like_python_and_action_bar_enablement_follow_update
 }
 
 #[test]
+fn keyboard_shortcuts_w_s_up_down_enter_f12_follow_python() {
+    // main_window 887–891 _shortcuts: ("W", previous_condition), ("Up", previous_condition), ("S", next_condition),
+    // ("Down", next_condition), ("Return", apply_current), ("Enter", apply_current), ("F12", shut_all) — all with
+    // Qt.ApplicationShortcut. README 快捷键 / docs/使用说明.md: W 或 ↑ 上一工况；S 或 ↓ 下一工况；Enter 应用；F12 全部归零；
+    // 手动设定文字获得焦点时 W/S/↑/↓/Enter 交给设定输入，Esc 取消.
+    // Gating in the reference: _on_table_edit_state (2466–2471) disables Return/Enter while a table cell editor is
+    // active; _on_manual_editing (4479–4485) disables every navigation shortcut except F12 while a card's inline
+    // setpoint editor is active; a modal dialog blocks the main-window shortcuts; a popup owns the arrow/Enter keys.
+    use std::time::Instant;
+    use crate::ui::Dialog;
+    use crate::ui::main_view::CellEditor;
+    use egui_kittest::Harness;
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    assert!(state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    state.poll_now();
+    state.freeze_poll = true;
+    assert_eq!(state.selected_condition, Some(0));
+    assert!(state.last_apply.is_none() && state.condition_applied_at.is_none());
+    let view = MainView::new(state);
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1400.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let sel = |h: &Harness<MainView>| -> Option<usize> { h.state().state.selected_condition };
+    let applied = |h: &Harness<MainView>| -> Option<(usize, bool)> { h.state().state.last_apply.as_ref().map(|a| (a.index, a.success)) };
+    let applied_at = |h: &Harness<MainView>| -> Option<Instant> { h.state().state.condition_applied_at };
+    let shut_success_count = |h: &Harness<MainView>| -> usize { h.state().state.logs.iter().filter(|l| l.level == "COND" && l.text.starts_with("全部归零")).count() };
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step();
+    // ---- W / ↑ on row 0: 上一工况 on the first row does nothing (nothing applied yet, no timestamp)
+    key(&mut harn, egui::Key::W);
+    key(&mut harn, egui::Key::ArrowUp);
+    assert_eq!(sel(&harn), Some(0));
+    assert!(applied(&harn).is_none() && applied_at(&harn).is_none(), "上一工况 on row 0 does nothing");
+    // ---- modified key combinations are other QKeySequences: Ctrl+S is not the 下一工况 shortcut
+    harn.event(egui::Event::Key { key: egui::Key::S, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers { ctrl: true, ..Default::default() } }); harn.step();
+    harn.event(egui::Event::Key { key: egui::Key::S, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::default() }); harn.step(); harn.step();
+    assert_eq!(sel(&harn), Some(0), "Ctrl+S does not act as 下一工况");
+    assert!(applied(&harn).is_none() && applied_at(&harn).is_none(), "Ctrl+S does nothing (QKeySequence(\"S\") matches the plain key only)");
+    // ---- S: first 下一工况 applies the current row (applied_index None → target = current)
+    key(&mut harn, egui::Key::S);
+    assert_eq!(sel(&harn), Some(0), "S first applies the current row");
+    assert_eq!(applied(&harn), Some((0, true)));
+    let t0 = applied_at(&harn).expect("S applied row 0");
+    assert!(harn.state().state.logs.iter().any(|l| l.level == "COND" && l.text.starts_with("应用成功：")), "engine success line");
+    // ---- S again: advance one row and apply it
+    key(&mut harn, egui::Key::S);
+    assert_eq!(sel(&harn), Some(1), "second S advances and applies");
+    assert_eq!(applied(&harn), Some((1, true)));
+    let t1 = applied_at(&harn).expect("S applied row 1");
+    assert!(t1 > t0);
+    // ---- ↓ (Down): next_condition
+    key(&mut harn, egui::Key::ArrowDown);
+    assert_eq!(sel(&harn), Some(2), "Down is 下一工况");
+    assert_eq!(applied(&harn), Some((2, true)));
+    let t2 = applied_at(&harn).expect("Down applied row 2");
+    assert!(t2 > t1);
+    // ---- ↑ (Up): previous_condition
+    key(&mut harn, egui::Key::ArrowUp);
+    assert_eq!(sel(&harn), Some(1), "Up is 上一工况");
+    assert_eq!(applied(&harn), Some((1, true)));
+    let t3 = applied_at(&harn).expect("Up applied row 1");
+    assert!(t3 > t2);
+    // ---- W: previous_condition
+    key(&mut harn, egui::Key::W);
+    assert_eq!(sel(&harn), Some(0), "W is 上一工况");
+    assert_eq!(applied(&harn), Some((0, true)));
+    let t4 = applied_at(&harn).expect("W applied row 0");
+    assert!(t4 > t3);
+    // W again on the first row: nothing
+    key(&mut harn, egui::Key::W);
+    assert_eq!(sel(&harn), Some(0));
+    assert_eq!(applied_at(&harn), Some(t4), "W on row 0 does not apply");
+    // ---- Enter: apply_current (re-applies the current row)
+    key(&mut harn, egui::Key::Enter);
+    assert_eq!(sel(&harn), Some(0));
+    assert_eq!(applied(&harn), Some((0, true)));
+    let t5 = applied_at(&harn).expect("Enter applied row 0");
+    assert!(t5 > t4, "Enter = 应用 (re-applies the current row)");
+    // ---- F12: shut_all
+    let shuts0 = shut_success_count(&harn);
+    key(&mut harn, egui::Key::F12);
+    assert!(shut_success_count(&harn) > shuts0, "F12 shut all (全部归零… line logged)");
+    assert_eq!(harn.state().state.action_note, "已全部归零");
+    assert!(applied_at(&harn).is_none(), "a successful shut ends the hold clock");
+    assert_eq!(applied(&harn), Some((0, true)), "shut-all leaves applied_index (last_apply) untouched, like Python");
+    assert!(!harn.state().state.snapshots.iter().any(|s| s.mass_flow.unwrap_or(0.0) > 0.0), "simulated flows are zero after F12");
+    let shuts1 = shut_success_count(&harn);
+    // after shut-all applied_index is still set → S advances to row 1 and applies it
+    key(&mut harn, egui::Key::S);
+    assert_eq!(sel(&harn), Some(1), "after F12, S advances and applies");
+    assert_eq!(applied(&harn), Some((1, true)));
+    let t6 = applied_at(&harn).expect("row 1 applied after F12");
+    // ---- read-only: W/S/↑/↓ only preview; Enter and F12 hit their read-only guards (no write)
+    harn.state_mut().state.set_read_only(true);
+    harn.step(); harn.step();
+    key(&mut harn, egui::Key::S);
+    assert_eq!(sel(&harn), Some(2), "read-only S moves to the next row");
+    assert_eq!(applied_at(&harn), Some(t6), "read-only S never applies");
+    assert_eq!(applied(&harn), Some((1, true)));
+    key(&mut harn, egui::Key::ArrowDown);
+    assert_eq!(sel(&harn), Some(3));
+    assert_eq!(applied_at(&harn), Some(t6));
+    key(&mut harn, egui::Key::ArrowUp);
+    assert_eq!(sel(&harn), Some(2));
+    key(&mut harn, egui::Key::W);
+    assert_eq!(sel(&harn), Some(1));
+    assert_eq!(applied_at(&harn), Some(t6), "read-only W/↑ never applies");
+    let note_ro = harn.state().state.action_note.clone();
+    key(&mut harn, egui::Key::Enter);
+    assert_eq!(harn.state().toast.as_ref().map(|t| t.text.as_str()), Some("只读模式下不能写流量设定"), "Enter in read-only hits apply_current's guard");
+    assert!(harn.state().state.logs.iter().rev().any(|l| l.level == "WARN" && l.text == "只读安全模式：只读模式下不能写任何流量设定。"));
+    assert_eq!(applied_at(&harn), Some(t6));
+    key(&mut harn, egui::Key::F12);
+    assert_eq!(harn.state().toast.as_ref().map(|t| t.text.as_str()), Some("只读模式下不能归零"), "F12 in read-only hits shut_all's guard");
+    assert!(harn.state().state.logs.iter().rev().any(|l| l.level == "WARN" && l.text == "只读安全模式：禁止归零/关阀写入。"));
+    assert_eq!(shut_success_count(&harn), shuts1, "read-only F12 does not shut");
+    assert_eq!(harn.state().state.action_note, note_ro, "read-only F12 leaves the action note unchanged");
+    assert_eq!(applied_at(&harn), Some(t6));
+    harn.state_mut().state.set_read_only(false);
+    harn.step(); harn.step();
+    // ---- a modal dialog blocks every main-window shortcut
+    harn.state_mut().dialog = Dialog::About;
+    harn.step(); harn.step();
+    let note_dlg = harn.state().state.action_note.clone();
+    assert_ne!(note_dlg, "已全部归零");
+    key(&mut harn, egui::Key::S);
+    key(&mut harn, egui::Key::W);
+    key(&mut harn, egui::Key::Enter);
+    key(&mut harn, egui::Key::F12);
+    assert_eq!(sel(&harn), Some(1), "shortcuts are inactive while a dialog is open");
+    assert_eq!(applied_at(&harn), Some(t6));
+    assert_eq!(applied(&harn), Some((1, true)));
+    assert_eq!(shut_success_count(&harn), shuts1, "F12 does nothing while a dialog is open");
+    assert_eq!(harn.state().state.action_note, note_dlg, "F12 does nothing while a dialog is open (action note unchanged)");
+    harn.state_mut().dialog = Dialog::None;
+    harn.step(); harn.step();
+    // ---- an open popup (device filter combo list) owns the arrow keys: shortcuts stay out of its way
+    harn.state_mut().filter_open = Some(0);
+    harn.state_mut().filter_hover = Some(0);
+    harn.step(); harn.step();
+    key(&mut harn, egui::Key::ArrowDown);
+    key(&mut harn, egui::Key::S);
+    assert_eq!(sel(&harn), Some(1), "open popup: next_condition shortcut inactive");
+    assert_eq!(applied_at(&harn), Some(t6));
+    harn.state_mut().filter_open = None;
+    harn.state_mut().filter_hover = None;
+    harn.step(); harn.step();
+    // ---- a card's inline setpoint editor disables every navigation shortcut (W/S/↑/↓/Enter) but not F12
+    assert!(harn.state().manual_setpoint_enabled(), "demo connected, not read-only");
+    assert!(harn.state().state.snapshots.iter().find(|s| s.device_id == "ch4_main").map(|s| s.online).unwrap_or(false));
+    harn.state_mut().begin_manual_edit("ch4_main", "10");
+    harn.step(); harn.step();
+    assert!(harn.state().manual_edit.is_some(), "manual setpoint editor is active");
+    key(&mut harn, egui::Key::S);
+    key(&mut harn, egui::Key::W);
+    key(&mut harn, egui::Key::ArrowDown);
+    key(&mut harn, egui::Key::ArrowUp);
+    assert_eq!(sel(&harn), Some(1), "manual editing: W/S/↑/↓ go to the editor, not to previous/next_condition");
+    assert_eq!(applied_at(&harn), Some(t6));
+    assert_eq!(applied(&harn), Some((1, true)));
+    assert!(harn.state().manual_edit.is_some(), "the editor stays active while keys are typed");
+    // F12 is NOT one of the _navigation_shortcuts → it still triggers shut_all during manual editing
+    assert_ne!(harn.state().state.action_note, "已全部归零", "not shut before F12");
+    key(&mut harn, egui::Key::F12);
+    // (the engine's 全部归零完成。 line is dropped by the 3 s identical-log dedup after the earlier F12, so the
+    //  shut is observed through the action note / hold clock instead of the log count)
+    assert_eq!(harn.state().state.action_note, "已全部归零", "F12 remains enabled while the inline setpoint editor is active");
+    assert!(applied_at(&harn).is_none());
+    harn.state_mut().end_manual_edit();
+    harn.step(); harn.step();
+    assert!(harn.state().manual_edit.is_none());
+    // after the editor closes, S advances (applied_index still (1, _)) and applies row 2
+    key(&mut harn, egui::Key::S);
+    assert_eq!(sel(&harn), Some(2), "after leaving manual editing, S works again");
+    assert_eq!(applied(&harn), Some((2, true)));
+    let t7 = applied_at(&harn).expect("row 2 applied after manual edit");
+    // ---- a table cell editor disables Return/Enter (and the navigation shortcuts stay away while it is active)
+    let cond0 = harn.state().state.conditions()[0].clone();
+    harn.state_mut().cell_edit = Some(CellEditor { index: 0, sheet: cond0.sheet.clone(), source_row: cond0.source_row, letter: "H".into(), buffer: "10".into(), just_opened: false });
+    harn.step(); harn.step();
+    assert!(harn.state().cell_edit.is_some(), "cell editor active");
+    let t7_now = applied_at(&harn);
+    key(&mut harn, egui::Key::S);
+    key(&mut harn, egui::Key::ArrowDown);
+    key(&mut harn, egui::Key::Enter);
+    assert_eq!(sel(&harn), Some(2), "cell editing: S/↓/Enter do not drive condition shortcuts");
+    assert_eq!(applied_at(&harn), t7_now, "cell editing: Enter does not apply");
+    assert!(harn.state().cell_edit.is_some(), "the synthetic (unfocused) editor stays open");
+    harn.state_mut().cell_edit = None;
+    harn.state_mut().cell_edit_ctx.reset();
+    harn.step(); harn.step();
+    // ---- after the cell editor is closed, Enter applies the current row again
+    key(&mut harn, egui::Key::Enter);
+    assert_eq!(applied(&harn), Some((2, true)));
+    let t8 = applied_at(&harn).expect("Enter applied row 2");
+    assert!(t8 > t7, "after leaving the cell editor, Enter = 应用");
+    drop(harn);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;

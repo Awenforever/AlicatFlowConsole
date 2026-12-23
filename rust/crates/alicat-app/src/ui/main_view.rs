@@ -2412,6 +2412,15 @@ impl MainView {
         }
     }
 
+    /// True while a popup menu / prompt / combo list that owns the arrow and Enter keys is open over the main
+    /// window (QMenu / CleanCombo popup keyboard grab); the main-window keyboard shortcuts stay out of its way.
+    fn shortcut_overlay_open(&self) -> bool {
+        self.gas_menu.is_some() || self.source_menu.is_some() || self.filter_open.is_some()
+            || self.formula_prompt.is_some()
+            || self.setpoint_edit_ctx.menu.is_some() || self.log_edit_ctx.menu.is_some()
+            || self.dev_edit_ctx.menu.is_some() || self.cell_edit_ctx.menu.is_some()
+    }
+
     pub fn paint(&mut self, ui: &mut Ui) {
         // main_window.closeEvent: a spontaneous window close request is cancelled and opens the ExitConfirm dialog
         // (确认退出？ with 取消 / 确认退出 / 自动归零并退出); programmatic exits (confirmed by the user, or the memory
@@ -2458,6 +2467,29 @@ impl MainView {
             self.splash_until = None;
         }
         self.sync_gauges(&ctx);
+        // main_window keyboard shortcuts (887–891; README 快捷键 / docs/使用说明.md):
+        //   W / ↑ → previous_condition, S / ↓ → next_condition, Return / Enter → apply_current, F12 → shut_all.
+        // Qt ApplicationShortcut on the main window: inactive while a modal dialog is open. _on_manual_editing
+        // (4479–4485) disables every navigation shortcut except F12 while a card's inline setpoint editor is active;
+        // _on_table_edit_state (2466–2471) disables Return/Enter while a table cell editor is active. A focused text
+        // editor keeps letters and Enter for itself and an open popup owns the arrow / Enter keys → those states
+        // block the matching shortcut here (egui text_edit_focused()).
+        if self.dialog == Dialog::None && !self.dialog_only && !self.shortcut_overlay_open() {
+            let typing = ctx.text_edit_focused();
+            let nav_blocked = typing || self.manual_edit.is_some() || self.cell_edit.is_some();
+            let apply_blocked = nav_blocked; // manual edit + table cell edit both disable Return/Enter
+            // QKeySequence("W") / "Return" / "F12" match the unmodified key only: Ctrl+W, Shift+Enter, … are other
+            // sequences and must not trigger the slot. egui's key_pressed() ignores modifiers, so look at the key
+            // events themselves (Event::Key.modifiers) — InputState.modifiers is not updated by raw Event::Key input.
+            let plain_pressed = |key: egui::Key| ctx.input(|i| i.events.iter().any(|e| matches!(
+                e, egui::Event::Key { key: k, pressed: true, modifiers, .. } if *k == key && !modifiers.any())));
+            if !nav_blocked {
+                if plain_pressed(egui::Key::W) || plain_pressed(egui::Key::ArrowUp) { self.previous_condition(); }
+                else if plain_pressed(egui::Key::S) || plain_pressed(egui::Key::ArrowDown) { self.next_condition(); }
+            }
+            if !apply_blocked && plain_pressed(egui::Key::Enter) { self.apply_selected(); }
+            if plain_pressed(egui::Key::F12) { let _ = self.shut_all(); }
+        }
         let rect = ui.max_rect();
         let p = ui.painter_at(rect);
         p.rect_filled(rect, CornerRadius::ZERO, BG);
