@@ -7459,6 +7459,256 @@ fn trend_history_appends_every_callback_bounds_by_poll_capacity_and_clears_like_
 }
 
 #[test]
+fn trend_chart_geometry_axis_text_window_range_and_step_follow_python_flow_trend_chart() {
+    // ui/trend.py (3138d28) FlowTrendChart helpers, ported to ui/trend.rs:
+    //   _axis_text: |v|>=1000 → 0 decimals, >=10 → 1 decimal, else 2; _range: empty (0,1), flat pad
+    //     max(|v|*0.01, 0.02), else pad max(spread*0.18, |high|*0.005, 0.01); _window: right edge = newest
+    //     reading stamp (online actual, else online setpoint, else any), width = min(window_s>=10, max(1, span));
+    //     _range_values: visible window only, actual first (leading zeros dropped), setpoint fallback;
+    //     _line_points / _draw_setpoint_step: projection, gaps, zero-order-hold step on >0.25 px jumps.
+    use crate::ui::trend::{self, TrendPoint};
+    use egui::{pos2, vec2, Rect};
+    let pt = |t: f64, a: Option<f64>, sp: Option<f64>, online: bool| TrendPoint { t, actual: a, setpoint: sp, temperature: None, online };
+    // ---- _axis_text
+    assert_eq!(trend::axis_text(0.0), "0.00");
+    assert_eq!(trend::axis_text(9.994), "9.99");
+    assert_eq!(trend::axis_text(10.0), "10.0");
+    assert_eq!(trend::axis_text(12.34), "12.3");
+    assert_eq!(trend::axis_text(999.5), "999.5");
+    assert_eq!(trend::axis_text(1000.0), "1000");
+    assert_eq!(trend::axis_text(1234.6), "1235");
+    assert_eq!(trend::axis_text(-25.54), "-25.5");
+    // ---- _range
+    assert_eq!(trend::value_range(&[]), (0.0, 1.0));
+    assert_eq!(trend::value_range(&[100.0, 100.0]), (99.0, 101.0), "flat 100 → pad max(1.0, 0.02)");
+    assert_eq!(trend::value_range(&[0.0, 0.0]), (-0.02, 0.02), "flat 0 → pad 0.02");
+    let (lo, hi) = trend::value_range(&[10.0, 20.0]);
+    assert!((lo - 8.2).abs() < 1e-9 && (hi - 21.8).abs() < 1e-9, "spread 10 → pad 1.8: {lo} {hi}");
+    let (lo, hi) = trend::value_range(&[1000.0, 1001.0]);
+    assert!((lo - 994.995).abs() < 1e-9 && (hi - 1006.005).abs() < 1e-9, "spread 1 with high 1000 → pad 5.005: {lo} {hi}");
+    // ---- _window
+    assert_eq!(trend::chart_window(&[], 60.0), (0.0, 60.0));
+    assert_eq!(trend::chart_window(&[], 3.0), (0.0, 10.0), "window_s is floored at 10 s");
+    let one = vec![pt(100.0, Some(5.0), None, true)];
+    assert_eq!(trend::chart_window(&one, 60.0), (99.0, 100.0), "a single stamp spans the minimum 1 s");
+    let two = vec![pt(100.0, Some(5.0), None, true), pt(101.0, Some(6.0), None, true)];
+    assert_eq!(trend::chart_window(&two, 60.0), (100.0, 101.0), "a young trace grows from the left instead of squeezing right");
+    let long: Vec<TrendPoint> = (0..=300).map(|i| pt(i as f64, Some(1.0), None, true)).collect();
+    assert_eq!(trend::chart_window(&long, 60.0), (240.0, 300.0), "long history: the newest 60 s window");
+    let gapped = vec![pt(100.0, Some(5.0), None, true), pt(101.0, Some(6.0), None, true), pt(500.0, None, None, false), pt(501.0, Some(7.0), None, true)];
+    assert_eq!(trend::chart_window(&gapped, 60.0), (441.0, 501.0), "offline gap samples do not define the span");
+    let sp_only = vec![pt(10.0, None, Some(3.0), true), pt(20.0, None, Some(4.0), true)];
+    assert_eq!(trend::chart_window(&sp_only, 60.0), (10.0, 20.0), "no actuals → online set-point stamps");
+    let gaps_only = vec![pt(5.0, None, None, false), pt(9.0, None, None, false)];
+    assert_eq!(trend::chart_window(&gaps_only, 60.0), (5.0, 9.0), "no readings at all → every sample");
+    // ---- _range_values
+    let lead = vec![pt(0.0, Some(0.0), Some(70.0), true), pt(1.0, Some(0.0), Some(70.0), true), pt(2.0, Some(5.0), Some(70.0), true), pt(3.0, Some(0.0), Some(70.0), true), pt(4.0, Some(3.0), Some(70.0), true)];
+    assert_eq!(trend::range_values(&lead, 60.0), vec![5.0, 0.0, 3.0], "leading zero run dropped, genuine later zero kept, set-point not in range");
+    let allzero = vec![pt(0.0, Some(0.0), None, true), pt(1.0, Some(0.0), None, true)];
+    assert_eq!(trend::range_values(&allzero, 60.0), vec![0.0, 0.0], "all zero → unchanged");
+    let sp_fallback = vec![pt(0.0, None, Some(30.0), true), pt(1.0, None, Some(40.0), true), pt(2.0, None, None, true)];
+    assert_eq!(trend::range_values(&sp_fallback, 60.0), vec![30.0, 40.0], "no actual → set-point values");
+    let mut old_and_new = vec![pt(0.0, Some(999.0), None, true)];
+    for i in 1..=10 { old_and_new.push(pt(60.0 + i as f64, Some(i as f64), None, true)); }
+    let (x0, x1) = trend::chart_window(&old_and_new, 60.0);
+    assert_eq!((x0, x1), (10.0, 70.0));
+    assert_eq!(trend::range_values(&old_and_new, 60.0), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0], "only the visible window feeds the range");
+    // ---- _line_points / _project
+    let plot = Rect::from_min_size(pos2(0.0, 0.0), vec2(90.0, 36.0));
+    let lp = vec![pt(0.0, Some(0.0), None, true), pt(1.0, Some(0.0), None, true), pt(5.0, Some(5.0), None, true), pt(6.0, None, None, false), pt(10.0, Some(10.0), None, true), pt(20.0, Some(7.0), None, true)];
+    let pts = trend::actual_line_points(&lp, plot, 0.0, 10.0, 0.0, 10.0);
+    assert_eq!(pts.len(), 4, "offline and out-of-window samples are not line points: {pts:?}");
+    assert!(pts[0].is_none() && pts[1].is_none(), "the leading zero run is a gap, not a spike");
+    let p2 = pts[2].unwrap();
+    assert!((p2.x - 45.0).abs() < 1e-3 && (p2.y - 18.0).abs() < 1e-3, "t=5 of 0..10 → x 45, value 5 of 0..10 → y 18: {p2:?}");
+    let p3 = pts[3].unwrap();
+    assert!((p3.x - 90.0).abs() < 1e-3 && p3.y.abs() < 1e-3, "t=10 → x 90, value 10 → y 0: {p3:?}");
+    // clamping and a flat span
+    assert_eq!(trend::project_x(-5.0, plot, 0.0, 10.0), 0.0);
+    assert_eq!(trend::project_x(15.0, plot, 0.0, 10.0), 90.0);
+    assert_eq!(trend::project_x(5.0, plot, 10.0, 10.0), 0.0, "x1<=x0 → x=0");
+    // ---- runs
+    let a = pos2(1.0, 1.0); let b = pos2(2.0, 2.0); let c = pos2(3.0, 3.0); let d = pos2(4.0, 4.0); let e = pos2(5.0, 5.0); let f = pos2(6.0, 6.0);
+    let runs = trend::trace_runs(&[Some(a), Some(b), None, Some(c), None, None, Some(d), Some(e), Some(f), None]);
+    assert_eq!(runs, vec![vec![a, b], vec![c], vec![d, e, f]]);
+    // ---- _draw_setpoint_step
+    let sp_pts = vec![
+        pt(0.0, None, Some(2.0), true), pt(1.0, None, Some(2.0), true), pt(2.0, None, Some(8.0), true),
+        pt(3.0, None, None, false),
+        pt(5.0, None, Some(4.0), true), pt(6.0, None, Some(4.0), true),
+        pt(7.0, None, None, true),
+        pt(11.0, None, Some(2.0), true),
+    ];
+    let steps = trend::setpoint_step_runs(&sp_pts, plot, 0.0, 10.0, 0.0, 10.0);
+    assert_eq!(steps.len(), 2, "the offline, None and out-of-window samples break the step into runs: {steps:?}");
+    let r0 = &steps[0];
+    assert_eq!(r0.len(), 4, "a >0.25 px jump adds the horizontal-then-vertical corner: {r0:?}");
+    let approx = |p: egui::Pos2, x: f32, y: f32| (p.x - x).abs() < 1e-2 && (p.y - y).abs() < 1e-2;
+    assert!(approx(r0[0], 0.0, 28.8) && approx(r0[1], 9.0, 28.8), "flat set-point: {r0:?}");
+    assert!(approx(r0[2], 18.0, 28.8) && approx(r0[3], 18.0, 7.2), "step: horizontal to the new x at the old y, then vertical: {r0:?}");
+    assert!(approx(steps[1][0], 45.0, 21.6) && approx(steps[1][1], 54.0, 21.6));
+    // ---- empty states
+    assert_eq!(trend::empty_state_text(&[], false), Some("等待数据"));
+    assert_eq!(trend::empty_state_text(&[], true), Some("等待数据"));
+    assert_eq!(trend::empty_state_text(&[pt(1.0, None, None, false)], false), Some("已断开"), "history exists but no online reading");
+    let one_actual = vec![pt(1.0, Some(5.0), None, true)];
+    assert_eq!(trend::empty_state_text(&one_actual, false), Some("采集中…"), "full chart needs two actual samples");
+    assert_eq!(trend::empty_state_text(&one_actual, true), None, "compact chart draws from the first sample");
+    let sp_only2 = vec![pt(1.0, None, Some(5.0), true)];
+    assert_eq!(trend::empty_state_text(&sp_only2, false), Some("采集中…"), "only set-point samples: still collecting");
+    let two_actual = vec![pt(1.0, Some(5.0), None, true), pt(2.0, None, None, false), pt(3.0, Some(6.0), None, true)];
+    assert_eq!(trend::empty_state_text(&two_actual, false), None);
+    // ---- geometry helpers
+    let full = trend::chart_plot_full(Rect::from_min_size(pos2(10.0, 20.0), vec2(328.0, 49.0)));
+    assert!((full.left() - 44.0).abs() < 1e-4 && (full.top() - 26.0).abs() < 1e-4 && (full.width() - 289.0).abs() < 1e-4 && (full.height() - 36.0).abs() < 1e-4, "{full:?}");
+    assert!((full.right() - (10.0 + 328.0 - 5.0)).abs() < 1e-4 && (full.bottom() - (20.0 + 49.0 - 7.0)).abs() < 1e-4);
+    let (cp, top_h) = trend::chart_plot_compact(Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 30.0)));
+    assert!((top_h - 21.6).abs() < 1e-4 && (cp.left() - 1.0).abs() < 1e-4 && (cp.top() - 1.0).abs() < 1e-4 && (cp.width() - 98.0).abs() < 1e-4 && (cp.height() - 20.6).abs() < 1e-4, "compact plot {cp:?}");
+    let (cp2, top_h2) = trend::chart_plot_compact(Rect::from_min_size(pos2(0.0, 0.0), vec2(40.0, 8.0)));
+    assert!((top_h2 - 12.0).abs() < 1e-4 && (cp2.height() - 11.0).abs() < 1e-4, "compact top band is at least 12 px");
+    // ---- gradient colours
+    let color = egui::Color32::from_rgb(0x2F, 0x6F, 0xED);
+    let c_top = trend::area_color(color, full.top(), full);
+    assert_eq!(c_top, egui::Color32::from_rgba_unmultiplied(0x2F, 0x6F, 0xED, 46), "the device colour at alpha 46 at the plot top");
+    assert_eq!(c_top.a(), 46);
+    assert_eq!(trend::area_color(color, full.bottom(), full).a(), 0, "alpha 0 at the plot bottom");
+    assert_eq!(trend::area_color(color, full.center().y, full).a(), 23, "mid-height alpha 23");
+    assert_eq!(trend::area_color(color, full.top() - 100.0, full).a(), 46, "clamped above the plot");
+    assert_eq!(trend::TOOLTIP, "实际流量实线 · 设定流量虚线 · 最近 60 秒");
+}
+
+#[test]
+fn trend_chart_render_draws_actual_setpoint_area_axis_and_empty_states_in_list_cards() {
+    // device_card._build_list puts FlowTrendChart on the lower right of every list card (grid hides it).
+    // Reference geometry (offscreen PySide6 probe, 599×116 card): trend at x = right−340, y = top+43,
+    // width 328 (right−12), bottom 24 px above the card bottom. Full chart: 34 px gutter with high/mid/low
+    // labels (#AEB8C6), 1 px baseline #EDF1F6, actual trace in the device colour (1.5 px line, 1.8 px tail dot,
+    // vertical alpha-46→0 area under it), historical set-point step dashed in mix_with_white(colour, 0.35)
+    // (1.2 px, dash 3.0 / gap 2.5), empty states 等待数据 / 已断开 (#98A2B3) and 采集中… (#B0BAC9).
+    use crate::ui::trend::{self, TrendPoint};
+    use egui_kittest::Harness;
+    use std::collections::VecDeque;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("alicat-trend-render-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.set_session_base(dir.join("logs"));
+    state.stats_path = dir.join("stats.json");
+    state.config_path_override = Some(dir.join("cfg.json"));
+    state.poll_now();
+    state.freeze_poll = true;
+    assert_eq!(state.view_mode, crate::ui::state::ViewMode::List, "config.example.json is the list view");
+    state.trend_history.clear();
+    state.logs.clear();
+    let mut wave: VecDeque<TrendPoint> = VecDeque::new();
+    for i in 0..40 {
+        let x = i as f64;
+        wave.push_back(TrendPoint {
+            t: x,
+            actual: Some(52.0 + 24.0 * (x * 0.45).sin() + x * 0.4),
+            setpoint: Some(if i < 20 { 60.0 } else { 85.0 }),
+            temperature: Some(22.0 + 0.15 * x),
+            online: true,
+        });
+    }
+    state.trend_history.insert("ch4_main".into(), wave);
+    state.trend_history.insert("c2h4_500".into(), VecDeque::from(vec![TrendPoint { t: 1.0, actual: Some(12.0), setpoint: Some(12.0), temperature: Some(22.0), online: true }]));
+    // n2_250: no history at all → 等待数据
+    state.trend_history.insert("ch4_coflow".into(), VecDeque::from(vec![TrendPoint { t: 1.0, actual: None, setpoint: None, temperature: None, online: false }]));
+    let mut harness: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1400.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, MainView::new(state));
+    harness.step(); harness.step();
+    let rects = harness.state().last_card_rects.clone();
+    let img = harness.render().expect("wgpu render");
+    let docs = worktree().join("docs/rust-verify/ui");
+    let _ = std::fs::create_dir_all(&docs);
+    img.save(docs.join("ui_trend_chart_list.png")).expect("save evidence png");
+    let card = |id: &str| rects.iter().find(|(d, _)| d == id).map(|(_, r)| *r).unwrap_or_else(|| panic!("card rect for {id}: {rects:?}"));
+    let trend_rect = |cr: egui::Rect| egui::Rect::from_min_max(egui::pos2(cr.right() - 340.0, cr.top() + 43.0), egui::pos2(cr.right() - 12.0, cr.bottom() - 24.0));
+    let near = |p: &image::Rgba<u8>, c: (i32, i32, i32), tol: i32| (p[0] as i32 - c.0).abs() <= tol && (p[1] as i32 - c.1).abs() <= tol && (p[2] as i32 - c.2).abs() <= tol;
+    let count = |r: egui::Rect, pred: &dyn Fn(&image::Rgba<u8>) -> bool| -> usize {
+        let (w, h) = img.dimensions();
+        let mut n = 0;
+        for y in (r.top().floor().max(0.0) as u32)..(r.bottom().ceil().min(h as f32) as u32) {
+            for x in (r.left().floor().max(0.0) as u32)..(r.right().ceil().min(w as f32) as u32) { if pred(img.get_pixel(x, y)) { n += 1; } }
+        }
+        n
+    };
+    let cr0 = card("ch4_main");
+    let tr0 = trend_rect(cr0);
+    let plot = trend::chart_plot_full(tr0);
+    assert!((tr0.width() - 328.0).abs() < 0.01 && tr0.left() == cr0.right() - 340.0 && tr0.bottom() == cr0.bottom() - 24.0);
+    // (1) baseline #EDF1F6 across the plot bottom (1 px, allow antialias tolerance): the densest row of the
+    // near-baseline colour inside a card's chart area spans the plot width for the drawn chart and is short
+    // for text-only charts (an antialiased glyph edge may touch the same grey, but never across a row).
+    let densest_baseline_row = |_r: egui::Rect, region: egui::Rect| -> usize {
+        let (w, h) = img.dimensions();
+        let mut best = 0;
+        for y in (region.top().floor().max(0.0) as u32)..((region.bottom().ceil() as u32) + 2).min(h) {
+            let mut n = 0;
+            for x in (region.left().floor().max(0.0) as u32)..(region.right().ceil().min(w as f32) as u32) {
+                if near(img.get_pixel(x, y), (0xED, 0xF1, 0xF6), 4) { n += 1; }
+            }
+            if n > best { best = n; }
+        }
+        best
+    };
+    let baseline = densest_baseline_row(tr0, plot);
+    assert!(baseline >= (plot.width() as usize * 9 / 10), "baseline pixels across the plot bottom: {baseline} (plot width {})", plot.width());
+    // (2) axis labels #AEB8C6 live in the gutter left of the plot, not in the data area
+    let gutter = egui::Rect::from_min_max(egui::pos2(tr0.left(), tr0.top()), egui::pos2(plot.left(), tr0.bottom()));
+    let axis = count(gutter, &|p| near(p, (0xAE, 0xB8, 0xC6), 4));
+    assert!(axis >= 12, "gutter range labels drawn in #AEB8C6: {axis} px");
+    let axis_in_plot = count(plot, &|p| near(p, (0xAE, 0xB8, 0xC6), 2));
+    assert_eq!(axis_in_plot, 0, "axis label colour does not leak into the plot area");
+    // (3) the old placeholder's SUBTLE static ticks / bar are gone from the chart area
+    let subtle_old = count(tr0, &|p| near(p, (0x98, 0xA2, 0xB3), 2));
+    assert_eq!(subtle_old, 0, "no #98A2B3 placeholder text inside a chart that draws a trace");
+    // (4) actual flow trace: solid device colour #2F6FED inside the plot, with a tail dot at the right edge
+    let dev = (0x2F, 0x6F, 0xED);
+    let actual_px = count(plot, &|p| near(p, dev, 0));
+    assert!(actual_px >= 120, "solid actual trace in the device colour: {actual_px} px");
+    let tail_zone = egui::Rect::from_min_max(egui::pos2(plot.right() - 3.0, plot.top()), egui::pos2(plot.right(), plot.bottom()));
+    let tail_px = count(tail_zone, &|p| near(p, dev, 0));
+    assert!(tail_px >= 4, "1.8 px tail dot on the newest point at the right edge: {tail_px} px");
+    // (5) historical set-point step: dashed mix_with_white(#2F6FED, 0.35) = (120,161,243)
+    let dash = count(plot, &|p| near(p, (120, 161, 243), 2));
+    assert!(dash >= 20, "dashed set-point step line in the 35 %-white device colour: {dash} px");
+    // (6) gradient area under the trace: pixels whose (r,g,b) sit on the device colour blended onto white with
+    // alpha in (0, 46/255] (the vertical linear gradient alpha 46 → 0)
+    let area_px = count(plot, &|p| {
+        let a = (255.0 - p[0] as f64) / (255.0 - 0x2F as f64);
+        if !(0.015..=0.19).contains(&a) { return false; }
+        let pred_g = 255.0 - (255.0 - 0x6F as f64) * a;
+        let pred_b = 255.0 - (255.0 - 0xED as f64) * a;
+        (p[1] as f64 - pred_g).abs() <= 2.5 && (p[2] as f64 - pred_b).abs() <= 2.5
+    });
+    assert!(area_px >= 250, "soft gradient area under the actual trace: {area_px} px");
+    // (7) 采集中… (one online actual sample) in #B0BAC9 on the second card's chart
+    let tr1 = trend_rect(card("c2h4_500"));
+    let collecting = count(tr1, &|p| near(p, (0xB0, 0xBA, 0xC9), 3));
+    assert!(collecting >= 8, "采集中… text drawn for a single sample: {collecting} px");
+    let dev1 = (0x14, 0x9A, 0x6A);
+    assert_eq!(count(trend::chart_plot_full(tr1), &|p| near(p, dev1, 0)), 0, "a single sample draws no trace");
+    // (8) 等待数据 (no history) and 已断开 (only gap samples) in #98A2B3 on the third / fourth cards
+    let tr2 = trend_rect(card("n2_250"));
+    let waiting = count(tr2, &|p| near(p, (0x98, 0xA2, 0xB3), 3));
+    assert!(waiting >= 12, "等待数据 text on a card without history: {waiting} px");
+    let tr3 = trend_rect(card("ch4_coflow"));
+    let gone = count(tr3, &|p| near(p, (0x98, 0xA2, 0xB3), 3));
+    assert!(gone >= 8, "已断开 text on a card whose history has only gap markers: {gone} px");
+    // none of the text-only charts draws a baseline row or an axis label
+    for tr in [tr1, tr2, tr3] {
+        let pl = trend::chart_plot_full(tr);
+        let row = densest_baseline_row(tr, pl);
+        assert!(row < (pl.width() as usize) / 2, "text-only charts paint no baseline row: densest row {row} px of {}", pl.width());
+        assert_eq!(count(tr, &|p| near(p, (0xAE, 0xB8, 0xC6), 0)), 0, "text-only charts paint no axis labels (采集中… #B0BAC9 is only 2-3 units away and must not be miscounted)");
+    }
+    drop(harness);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;

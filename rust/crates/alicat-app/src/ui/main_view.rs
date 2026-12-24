@@ -6320,18 +6320,6 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                 if resp.clicked() && !card_blocked { sp_clicked = true; }
             }
         }
-        // gauge ticks + flow bar (hidden on narrow cards where they would collide with values)
-        if cr.width() >= 540.0 {
-            let tiny = theme::regular(8.5);
-            let tx = right - 340.0;
-            widgets::text(&cp, pos2(tx, cr.top() + 46.5), Align2::LEFT_CENTER, "0.02", tiny.clone(), SUBTLE);
-            widgets::text(&cp, pos2(tx, cr.top() + 64.5), Align2::LEFT_CENTER, "0.00", tiny.clone(), SUBTLE);
-            widgets::text(&cp, pos2(tx, cr.top() + 82.5), Align2::LEFT_CENTER, "-0.02", tiny, SUBTLE);
-            let bar_y = cr.top() + 66.5;
-            let bx0 = right - 294.0; let bx1 = right - 17.0;
-            cp.line_segment([pos2(bx0, bar_y), pos2(bx1, bar_y)], Stroke::new(2.0, fv.color));
-            cp.circle_filled(pos2(bx0, bar_y), 3.0, fv.color);
-        }
         // reserved bottom strip (only on cards that grew for it): the derived physics line of a
         // flowing meter — blue pill when consistent, amber pill when the ratio disagrees.
         if cr.height() > 113.0 + STRIP_EXTRA_H * 0.5 {
@@ -6349,6 +6337,24 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             }
         }
         } // end online body
+        // device_card._build_list: the FlowTrendChart sits on the lower-right of the list card (Python adds the
+        // trend widget to the list body only; the grid layout hides it and keeps its dial). Geometry probed on the
+        // reference (599×116 card): chart x = right−340, y = top+43, width 328 (right edge right−12), bottom
+        // 24 px above the card bottom → 49 px tall. Drawn for online AND offline cards: an offline card with a
+        // history still shows its last trace plus the gap, only an empty / data-less history shows words.
+        let trend_w = cr.width() - 352.0;
+        if trend_w >= 4.0 {
+            let trend_rect = Rect::from_min_max(pos2(cr.right() - 340.0, cr.top() + 43.0), pos2(cr.right() - 12.0, cr.bottom() - 24.0));
+            let window_s = self.state.cfg.ui_trend_window_s;
+            let points: &[crate::ui::trend::TrendPoint] = match self.state.trend_history.get_mut(&snap.device_id) {
+                Some(h) => h.make_contiguous(),
+                None => &[],
+            };
+            crate::ui::trend::paint(&cp, trend_rect, points, color, false, window_s);
+            // FlowTrendChart.setToolTip: 「实际流量实线 · 设定流量虚线 · 最近 60 秒」 (hover only; clicks pass through).
+            let tip = ui.interact(trend_rect, ui.id().with(("card_trend", snap.device_id.as_str())), Sense::hover());
+            if !card_blocked { let _ = tip.on_hover_text(crate::ui::trend::TOOLTIP); }
+        }
     // hover / edit ring over the whole card (device_card.CardBorder.paintEvent): the state ink
     // (set_tone_ink) at alpha int(235*progress), pen 1.6, rounded 9.6, inset 1.1 — painted last
     // like Qt's overlay CardBorder widget.
