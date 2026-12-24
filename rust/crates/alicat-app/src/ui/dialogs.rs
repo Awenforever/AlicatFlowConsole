@@ -59,6 +59,9 @@ pub enum DialogResult {
     RestartNow,
     /// … or 稍后 (keep running at the current zoom; the new scale applies on the next manual start).
     RestartLater,
+    /// compact_settings.SettingsDialog._save 675/679: OK of the QMessageBox.critical that a refused settings save
+    /// opens (also Esc / Enter / Space); the settings dialog stays open and its footer keeps the error text.
+    DismissErrorPrompt,
 }
 
 /// Editable working copy of one device shown in the device-settings dialog.
@@ -379,6 +382,11 @@ pub struct DialogState {
     /// Settings Excel page mapping table draft (lazily built from cfg + workbook columns on first paint).
     pub excel_draft: Option<ExcelDraft>,
     pub error: Option<String>,
+    /// compact_settings.SettingsDialog._save 672–680: the QMessageBox.critical shown on top of the still-open
+    /// settings dialog after a refused save — Some((title, lines)). Title 「设置校验失败」 with the first 10
+    /// validate_config errors one per line, or 「设置错误」 with 「无法读取输入：…」 for an unreadable input.
+    /// Dismissed by its OK button / Esc / Enter / Space; the footer error and the WARN log keep their wording.
+    pub error_prompt: Option<(String, Vec<String>)>,
     pub diagnostics: Vec<alicat_core::diagnostics::Finding>,
     /// Diagnostics dialog tab: 0 问题 · 1 设备 · 2 串口 · 3 通信原帧 · 4 配置 (Python QTabWidget order).
     pub diag_tab: usize,
@@ -464,7 +472,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
 }
 
 impl DialogState {
@@ -2075,6 +2083,36 @@ pub fn paint_restart_prompt(ui: &mut Ui, rect: Rect) -> Option<DialogResult> {
     if primary(ui, &p, restart, "重启", ui.id().with("restart_prompt_restart")) { result = Some(DialogResult::RestartNow); }
     if ghost(ui, &p, later, "稍后", true, ui.id().with("restart_prompt_later")) && result.is_none() { result = Some(DialogResult::RestartLater); }
     result
+}
+
+/// compact_settings.SettingsDialog._save 675/679: QMessageBox.critical(self, title, text) — a critical message
+/// box with its single OK button. The offscreen PySide6 probe of QMessageBox(QMessageBox.Critical, …, QMessageBox.Ok)
+/// read button(Ok).text() == "OK" (no translator installed). Painted in the Rust dialog style (white card,
+/// radius 12, #D0D5DD border) over a modal scrim like the 「需要重启」 prompt; title 15 px semibold and one
+/// regular 12.5 px line per error (first 10, long lines elided). Esc / Enter / Space are handled by MainView.
+pub fn error_prompt_layout(rect: Rect, line_count: usize) -> (Rect, Rect) {
+    let n = line_count.clamp(1, 10) as f32;
+    let w = 460.0_f32.min((rect.width() - 24.0).max(120.0));
+    let h = 74.0 + n * 21.0 + 54.0;
+    let card = Rect::from_center_size(rect.center(), vec2(w, h));
+    let ok = Rect::from_min_size(pos2(card.right() - 22.0 - 76.0, card.bottom() - 22.0 - 30.0), vec2(76.0, 30.0));
+    (card, ok)
+}
+
+pub fn paint_error_prompt(ui: &mut Ui, rect: Rect, title: &str, lines: &[String]) -> Option<DialogResult> {
+    let _ = ui.interact(rect, ui.id().with("error_prompt_scrim"), Sense::click());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(80));
+    let (card, ok) = error_prompt_layout(rect, lines.len());
+    widgets::rounded(&p, card, 12, SURFACE, Some(Color32::from_rgb(0xD0, 0xD5, 0xDD)));
+    widgets::text(&p, pos2(card.left() + 22.0, card.top() + 24.0), Align2::LEFT_CENTER, title, theme::semibold(15.0), INK);
+    let font = theme::regular(12.5);
+    for (i, line) in lines.iter().take(10).enumerate() {
+        let shown = widgets::elide(ui, line, &font, (card.width() - 44.0).max(20.0));
+        widgets::text(&p, pos2(card.left() + 22.0, card.top() + 62.0 + i as f32 * 21.0), Align2::LEFT_CENTER, &shown, font.clone(), INK);
+    }
+    if primary(ui, &p, ok, "OK", ui.id().with("error_prompt_ok")) { return Some(DialogResult::DismissErrorPrompt); }
+    None
 }
 
 /// Settings Excel page (compact_settings.SettingsDialog._build_excel 510–541 + _append_mapping_row 545–590 +

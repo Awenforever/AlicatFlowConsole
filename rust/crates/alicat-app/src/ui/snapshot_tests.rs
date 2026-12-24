@@ -7975,6 +7975,13 @@ fn settings_safety_page_edits_and_saves_through_the_dialog_like_python() {
     assert!(!dir.join("cfg-safety-ui.json").exists());
     assert_eq!(harn.state().state.cfg.safety.poll_interval_ms, 200);
     assert_eq!(draft(&harn).ramp_seconds, "12.5", "draft values remain after the rejected save");
+    // P5c 162: the refusal opened the QMessageBox.critical 「设置校验失败」 over the dialog; its OK button must be
+    // pressed before the dialog underneath accepts clicks again (while it is up the scrim swallows them).
+    assert_eq!(harn.state().dialog_state.error_prompt.clone(), Some(("设置校验失败".to_string(), vec!["轮询间隔必须在 100–10000 ms 之间".to_string()])));
+    let (_, ok) = crate::ui::dialogs::error_prompt_layout(harn.state().last_layout.window, 1);
+    lclick(&mut harn, ok.center());
+    assert!(harn.state().dialog_state.error_prompt.is_none() && harn.state().dialog == Dialog::Settings, "OK closes only the message box; the dialog and its footer error stay");
+    assert_eq!(harn.state().dialog_state.error.as_deref(), Some("轮询间隔必须在 100–10000 ms 之间"));
     // (7) fix the poll interval → 250 and take the evidence screenshot of the edited page
     lclick(&mut harn, egui::pos2(729.0, row_y(0.0)));
     ctrl_a(&mut harn);
@@ -8467,6 +8474,12 @@ fn settings_display_page_edits_and_saves_through_the_dialog_like_python() {
     assert!(!dir.join("cfg-display-ui.json").exists(), "nothing written on validation failure");
     assert_eq!(harn.state().state.cfg.ui_gauge_tolerance_pct, 2.0);
     assert_eq!((draft(&harn).trend_window_s.as_str(), draft(&harn).scale_mode.as_str(), draft(&harn).ui_scale.as_str()), ("120", "manual", "1.5"), "draft values remain after the rejected save");
+    // P5c 162: the refusal opened the QMessageBox.critical 「设置校验失败」; dismiss it with OK before editing again.
+    assert_eq!(harn.state().dialog_state.error_prompt.clone(), Some(("设置校验失败".to_string(), vec!["实际/设定容差必须在 0.1%–50% 之间".to_string()])));
+    let (_, ok) = crate::ui::dialogs::error_prompt_layout(harn.state().last_layout.window, 1);
+    lclick(&mut harn, ok.center());
+    assert!(harn.state().dialog_state.error_prompt.is_none() && harn.state().dialog == Dialog::Settings, "OK closes only the message box");
+    assert_eq!(harn.state().dialog_state.error.as_deref(), Some("实际/设定容差必须在 0.1%–50% 之间"), "footer error stays visible after OK");
     // (5) fix tolerance → 10 and save: persisted; the scale changed so the 「需要重启」 box opens over the dialog
     lclick(&mut harn, egui::pos2(324.0, row_y(0.0)));
     ctrl_a(&mut harn);
@@ -8887,6 +8900,12 @@ fn settings_excel_page_edits_and_saves_through_the_dialog_like_python() {
     let path = dir.join("cfg-excel-ui.json");
     assert!(!path.exists(), "nothing written by the rejected save");
     let kept = draft(&harn);
+    // P5c 162: an unreadable number opens QMessageBox.critical 「设置错误」 / 「无法读取输入：…」 (the _collect
+    // exception branch); OK closes only the box, then the dialog underneath accepts edits again.
+    assert_eq!(harn.state().dialog_state.error_prompt.clone(), Some(("设置错误".to_string(), vec!["无法读取输入：列映射倍率不是有效数字：1.5.2".to_string()])));
+    let (_, ok) = crate::ui::dialogs::error_prompt_layout(harn.state().last_layout.window, 1);
+    lclick(&mut harn, ok.center());
+    assert!(harn.state().dialog_state.error_prompt.is_none() && harn.state().dialog == Dialog::Settings, "OK closes only the message box");
     assert_eq!((kept.rows[0].scale.as_str(), kept.rows[0].offset.as_str(), kept.rows[0].blank.as_str(), kept.rows[2].scale.as_str()), ("0.5", "-0.25", "zero", "1.5.2"), "draft kept for correction");
     // (5) fix row 2 → 1000 and save: persisted, dialog closes, summary line logged last, connection untouched
     lclick(&mut harn, egui::pos2(scale_x, row_y(2.0))); ctrl_a(&mut harn); type_text(&mut harn, "1000");
@@ -9753,6 +9772,12 @@ fn settings_apply_button_stays_open_flashes_applied_then_save_closes_like_python
     assert_eq!(harn.state().dialog_state.error.as_deref(), Some("轮询间隔必须在 100–10000 ms 之间"));
     assert!(harn.state().dialog_state.settings_applied_at.is_none(), "a rejected apply does not start the 已应用 flash");
     assert!(!dir.join("apply.json").exists());
+    // P5c 162: the refusal opens the QMessageBox.critical (「设置校验失败」) over the dialog — the next click on 应用
+    // only reaches the dialog once its OK button dismissed the box (compact_settings._save returns to the dialog).
+    assert!(harn.state().dialog_state.error_prompt.is_some(), "a rejected apply opens the validation message box");
+    let (_, ok) = crate::ui::dialogs::error_prompt_layout(harn.state().last_layout.window, 1);
+    lclick(&mut harn, ok.center());
+    assert!(harn.state().dialog_state.error_prompt.is_none() && harn.state().dialog == Dialog::Settings, "OK closes only the message box");
     // (2) valid draft + 应用 → saved, dialog stays open, flash window starts, the button flag was consumed
     harn.state_mut().dialog_state.safety_draft.as_mut().unwrap().poll_ms = "450".into();
     lclick(&mut harn, apply);
@@ -17348,5 +17373,167 @@ fn automatic_panel_view_check_follows_python_rules_and_timer_arming() {
     assert!(cfg_path.exists(), "automatic width switch persists the config (persist=True)");
     let saved = alicat_core::config::load_config(Some(cfg_path.as_path())).unwrap();
     assert_eq!((saved.ui_view_mode.as_str(), saved.ui_view_mode_manual), ("grid", false), "the auto switch writes the mode but never sets the manual flag");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_validation_failure_opens_modal_message_box_like_python_critical() {
+    // P5c part 162: compact_settings.SettingsDialog._save 672–680 draws a QMessageBox.critical on top of the
+    // still-open settings dialog when a save is refused:
+    //   try: new = self._collect()
+    //   except Exception as exc: QMessageBox.critical(self, "设置错误", f"无法读取输入：{exc}"); return False
+    //   errors, _ = validate_config(new)
+    //   if errors: QMessageBox.critical(self, "设置校验失败", "\n".join(errors[:10])); return False
+    // Rust keeps the WARN log / footer wording and adds the modal box: title 「设置校验失败」 with the errors one
+    // per line (first 10) or 「设置错误」 + 「无法读取输入：…」 for an unreadable number. Its OK button reads "OK"
+    // (offscreen probe: QMessageBox(…, QMessageBox.Ok).button(Ok).text() == "OK"), Esc / Enter / Space press it,
+    // the scrim swallows clicks meant for the dialog underneath, and the dialog itself stays open.
+    use crate::ui::Dialog;
+    use crate::ui::dialogs::{DialogResult, ExcelDraft, SafetyDraft};
+    use crate::ui::main_view::settings_failure_prompt;
+    let dir = std::env::temp_dir().join(format!("alicat-error-prompt-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str| -> UiState {
+        let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+        st.config_path_override = Some(dir.join(format!("{name}.json")));
+        st.stats_path = dir.join(format!("{name}.stats.json"));
+        st.set_session_base(dir.join(format!("{name}.logs")));
+        st.freeze_poll = true;
+        st.logs.clear();
+        st
+    };
+    let mut v = MainView::dialog_only(mk("logic"), Dialog::Settings);
+    v.dialog_state.settings_tab = 2;
+    // (1) a draft range refusal: 「设置校验失败」 with the single message as its only line
+    let mut safety = SafetyDraft::from_cfg(&v.state.cfg);
+    safety.poll_ms = "50".into();
+    v.dialog_state.safety_draft = Some(safety);
+    v.apply_dialog_result(DialogResult::SaveSettings);
+    assert!(v.dialog == Dialog::Settings, "a refused save keeps the settings dialog open");
+    assert_eq!(v.dialog_state.error.as_deref(), Some("轮询间隔必须在 100–10000 ms 之间"), "footer error keeps its wording");
+    assert_eq!(v.dialog_state.error_prompt.clone(), Some(("设置校验失败".to_string(), vec!["轮询间隔必须在 100–10000 ms 之间".to_string()])));
+    assert_eq!(v.state.logs.last().map(|e| (e.level.as_str(), e.text.as_str())), Some(("WARN", "设置校验失败：轮询间隔必须在 100–10000 ms 之间")), "WARN log keeps its wording");
+    assert!(!dir.join("logic.json").exists(), "nothing was written");
+    // OK closes only the message box; the footer error stays and the dialog remains open
+    v.apply_dialog_result(DialogResult::DismissErrorPrompt);
+    assert!(v.dialog_state.error_prompt.is_none());
+    assert!(v.dialog == Dialog::Settings);
+    assert_eq!(v.dialog_state.error.as_deref(), Some("轮询间隔必须在 100–10000 ms 之间"));
+    v.dialog_state.safety_draft = None;
+
+    // (2) an unreadable number in the Excel mapping table: 「设置错误」 / 「无法读取输入：…」 (_collect exception)
+    let available = crate::ui::dialogs::available_columns(&v.state.cfg, v.state.workbook.as_ref());
+    let mut excel = ExcelDraft::from_cfg(&v.state.cfg, &available);
+    excel.rows[0].scale = "abc".into();
+    v.dialog_state.excel_draft = Some(excel);
+    v.apply_dialog_result(DialogResult::SaveSettings);
+    assert_eq!(v.dialog_state.error.as_deref(), Some("列映射倍率不是有效数字：abc"));
+    assert_eq!(v.dialog_state.error_prompt.clone(), Some(("设置错误".to_string(), vec!["无法读取输入：列映射倍率不是有效数字：abc".to_string()])));
+    assert_eq!(v.state.logs.last().map(|e| (e.level.as_str(), e.text.as_str())), Some(("WARN", "设置校验失败：列映射倍率不是有效数字：abc")), "the WARN log wording is unchanged");
+    v.apply_dialog_result(DialogResult::DismissErrorPrompt);
+    v.dialog_state.excel_draft = None;
+
+    // (3) validate_config errors: the box lists the errors one per line (first 10), the footer keeps them joined by 「；」
+    v.state.cfg.ports.clear();               // 没有配置任何串口。 + every device references a missing port
+    v.state.cfg.devices[0].full_scale = 0.0; // … 的满量程必须大于 0。
+    let mut probe_cfg = v.state.cfg.clone();
+    let (errs, _) = alicat_core::config::validate_config(&mut probe_cfg);
+    assert!(errs.len() >= 5, "several validate_config errors expected: {errs:?}");
+    v.apply_dialog_result(DialogResult::SaveSettings);
+    let joined = errs.join("；");
+    assert_eq!(v.dialog_state.error.as_deref(), Some(joined.as_str()), "footer keeps the joined errors");
+    assert_eq!(v.dialog_state.error_prompt.clone(), Some(("设置校验失败".to_string(), errs.iter().take(10).cloned().collect::<Vec<_>>())), "one line per error, first 10");
+    assert_eq!(v.state.logs.last().map(|e| e.text.clone()), Some(format!("设置校验失败：{joined}")));
+    // more than ten errors: the box keeps only the first ten
+    let many: Vec<String> = (1..=12).map(|i| format!("错误 {i}")).collect();
+    let (title, lines) = settings_failure_prompt("joined", Some(&many));
+    assert_eq!((title.as_str(), lines.len()), ("设置校验失败", 10));
+    assert_eq!(lines, many[..10].to_vec());
+    v.apply_dialog_result(DialogResult::DismissErrorPrompt);
+    assert!(v.dialog_state.error_prompt.is_none() && v.dialog == Dialog::Settings);
+    drop(v);
+
+    // (4) painted over the dialog through kittest: white card, OK dismisses, Esc / Enter dismiss, the dialog
+    // underneath is inert while the box is up, and a later valid save clears it and works as before
+    use egui_kittest::Harness;
+    let mut view = MainView::dialog_only(mk("ui"), Dialog::Settings);
+    view.dialog_state.settings_tab = 2;
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step(); harn.step();
+    let apply = egui::pos2(984.0 - 24.0 - 56.0 - 12.0 - 56.0 + 28.0, 807.0 - 52.0 + 15.0); // (864, 770)
+    let save = egui::pos2(984.0 - 24.0 - 56.0 + 28.0, 807.0 - 52.0 + 15.0); // (932, 770)
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let press_key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    assert!(harn.state().dialog == Dialog::Settings && harn.state().dialog_state.safety_draft.is_some());
+    assert!(harn.state().dialog_state.error_prompt.is_none(), "no box before a failure");
+    harn.state_mut().dialog_state.safety_draft.as_mut().unwrap().poll_ms = "50".into();
+    lclick(&mut harn, apply);
+    let prompt = harn.state().dialog_state.error_prompt.clone().expect("the validation message box is shown");
+    assert_eq!(prompt, ("设置校验失败".to_string(), vec!["轮询间隔必须在 100–10000 ms 之间".to_string()]));
+    assert!(harn.state().dialog == Dialog::Settings);
+    assert!(harn.state().dialog_state.settings_applied_at.is_none(), "no 已应用 flash after a refused save");
+    assert!(!dir.join("ui.json").exists(), "nothing written");
+    let rect = harn.state().last_layout.window;
+    let (card, ok) = crate::ui::dialogs::error_prompt_layout(rect, prompt.1.len());
+    assert!(rect.contains(card.center()) && card.width() >= 400.0 && card.height() >= 100.0, "card {card:?} inside painted rect {rect:?}");
+    let img = harn.render().expect("wgpu render validation box");
+    let px = |x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    assert_eq!(px(card.left() + card.width() / 2.0, card.top() + 43.0), [255, 255, 255], "white message box card between the title and the first line");
+    assert_eq!(px(card.left() + 80.0, card.top() + 2.0), [255, 255, 255], "title band inside the card is white too");
+    let mut ink = 0usize;
+    for y in (card.top() + 14.0) as u32..(card.top() + 34.0) as u32 { for x in (card.left() + 20.0) as u32..(card.left() + 160.0) as u32 {
+        let p = img.get_pixel(x, y); if p[0] < 120 && p[1] < 120 && p[2] < 130 { ink += 1; }
+    } }
+    assert!(ink > 20, "the title 「设置校验失败」 is painted as dark ink ({ink} px)");
+    // the scrim swallows a click aimed at 保存 underneath: nothing changes
+    lclick(&mut harn, save);
+    assert!(harn.state().dialog_state.error_prompt.is_some(), "clicking 保存 under the scrim does not dismiss the box");
+    assert!(harn.state().dialog == Dialog::Settings);
+    assert!(!dir.join("ui.json").exists(), "the covered 保存 button did nothing");
+    // the OK button dismisses the box only
+    lclick(&mut harn, ok.center());
+    assert!(harn.state().dialog_state.error_prompt.is_none(), "OK closes the message box");
+    assert!(harn.state().dialog == Dialog::Settings, "the settings dialog stays open");
+    assert_eq!(harn.state().dialog_state.error.as_deref(), Some("轮询间隔必须在 100–10000 ms 之间"), "footer error stays visible");
+    // a second refusal then Esc: Esc is the OK button here, not the dialog's close key
+    lclick(&mut harn, apply);
+    assert!(harn.state().dialog_state.error_prompt.is_some());
+    press_key(&mut harn, egui::Key::Escape);
+    assert!(harn.state().dialog_state.error_prompt.is_none(), "Esc dismisses the message box");
+    assert!(harn.state().dialog == Dialog::Settings, "the first Esc does not close the settings dialog while the box owned it");
+    // another refusal then Enter: same dismissal
+    lclick(&mut harn, apply);
+    assert!(harn.state().dialog_state.error_prompt.is_some());
+    press_key(&mut harn, egui::Key::Enter);
+    assert!(harn.state().dialog_state.error_prompt.is_none(), "Enter presses the default OK button");
+    assert!(harn.state().dialog == Dialog::Settings);
+    // Esc with no box up closes the dialog as before
+    press_key(&mut harn, egui::Key::Escape);
+    assert!(harn.state().dialog == Dialog::None, "without the box Esc closes the settings dialog like before");
+    drop(harn);
+    // (5) a later valid save clears the box/footer and flashes 已应用 as before
+    let mut v5 = MainView::dialog_only(mk("ok"), Dialog::Settings);
+    v5.dialog_state.settings_tab = 2;
+    let mut s5 = SafetyDraft::from_cfg(&v5.state.cfg);
+    s5.poll_ms = "50".into();
+    v5.dialog_state.safety_draft = Some(s5);
+    v5.apply_dialog_result(DialogResult::SaveSettings);
+    assert!(v5.dialog_state.error_prompt.is_some());
+    v5.dialog_state.safety_draft.as_mut().unwrap().poll_ms = "450".into();
+    v5.dialog_state.settings_apply_requested = true; // 应用
+    v5.apply_dialog_result(DialogResult::SaveSettings);
+    assert!(v5.dialog_state.error_prompt.is_none() && v5.dialog_state.error.is_none(), "a successful save clears the box and the footer error");
+    assert!(v5.dialog == Dialog::Settings && v5.dialog_state.settings_applied_at.is_some(), "应用 saves, flashes 已应用 and keeps the dialog open");
+    assert_eq!(v5.state.cfg.safety.poll_interval_ms, 450);
+    assert!(dir.join("ok.json").exists());
+    drop(v5);
     let _ = std::fs::remove_dir_all(&dir);
 }

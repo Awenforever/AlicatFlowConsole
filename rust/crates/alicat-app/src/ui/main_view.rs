@@ -1086,6 +1086,42 @@ impl Default for MainLayout {
     fn default() -> Self { Self { window: Rect::NOTHING, toolbar: Rect::NOTHING, workbook: Rect::NOTHING, logs: Rect::NOTHING, devices: Rect::NOTHING, status: Rect::NOTHING } }
 }
 
+/// Outcome error of the settings save arms (SaveSerial / SaveSafety / SaveDisplay / SaveExcel / SaveSettings): the
+/// message for the WARN log and the footer (unchanged wording — validate_config errors joined by 「；」) plus, for
+/// validate_config, the individual errors so the modal message box can list the first 10 one per line.
+#[derive(Clone, Debug)]
+pub(crate) struct SettingsSaveError {
+    pub msg: String,
+    pub validate_errors: Option<Vec<String>>,
+}
+impl SettingsSaveError {
+    /// A refusal raised before validate_config: a draft range check or a collect-time parse failure.
+    pub fn input(msg: impl Into<String>) -> Self { Self { msg: msg.into(), validate_errors: None } }
+    /// validate_config errors (compact_settings 679 joins the first 10 with newlines for QMessageBox.critical).
+    pub fn from_validate(errors: Vec<String>) -> Self { let msg = errors.join("；"); Self { msg, validate_errors: Some(errors) } }
+    /// compact_settings.SettingsDialog._save 672–680: the QMessageBox.critical title + body lines.
+    ///   try: new = self._collect()
+    ///   except Exception as exc: QMessageBox.critical(self, "设置错误", f"无法读取输入：{exc}"); return False
+    ///   errors, _ = validate_config(new)
+    ///   if errors: QMessageBox.critical(self, "设置校验失败", "\n".join(errors[:10])); return False
+    pub fn prompt(&self) -> (String, Vec<String>) { settings_failure_prompt(&self.msg, self.validate_errors.as_deref()) }
+}
+impl From<String> for SettingsSaveError { fn from(s: String) -> Self { Self::input(s) } }
+impl From<&str> for SettingsSaveError { fn from(s: &str) -> Self { Self::input(s) } }
+/// Title + body lines of the QMessageBox.critical a refused settings save opens: draft errors whose text says a typed
+/// value is not a readable number (「…不是有效数字…」) play the _collect exception (「设置错误」 / 「无法读取输入：…」);
+/// validate_config errors become 「设置校验失败」 with the first 10 errors as separate lines; every other refusal
+/// (range checks) is the validation box with the single message as its only line.
+pub(crate) fn settings_failure_prompt(msg: &str, validate_errors: Option<&[String]>) -> (String, Vec<String>) {
+    if let Some(errs) = validate_errors {
+        ("设置校验失败".into(), errs.iter().take(10).cloned().collect())
+    } else if msg.contains("不是有效数字") {
+        ("设置错误".into(), vec![format!("无法读取输入：{msg}")])
+    } else {
+        ("设置校验失败".into(), vec![msg.to_string()])
+    }
+}
+
 /// Port of theme.py dim_color: desaturate (s × (1 − amount·0.55)) and darken (v × (1 − amount·0.28)) in HSV.
 pub fn dim_color(c: Color32, amount: f32) -> Color32 {
     let (r, g, b) = (c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0);
@@ -1449,7 +1485,7 @@ impl MainView {
     /// Open the scan dialog and start a read-only discovery run (demo answers from the simulator).
     pub(crate) fn open_scan_dialog(&mut self) {
         self.dialog = Dialog::Scan;
-        self.dialog_state.error = None;
+        self.dialog_state.error = None; self.dialog_state.error_prompt = None;
         // describe the live session without touching its transports (main_window._scan_context)
         let live = self.state.connected && self.state.engine.is_some();
         let (known, ports) = alicat_core::scan_apply::scan_context(&self.state.cfg, &self.state.snapshots, live);
@@ -1555,7 +1591,7 @@ impl MainView {
     pub(crate) fn apply_dialog_result(&mut self, result: DialogResult) {
         match result {
             DialogResult::Close => { self.dialog = Dialog::None; self.dialog_state.help_edit_ctx.reset(); self.dialog_state.reset_device_edit_ctxs(); }
-            DialogResult::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.reset_device_edit_ctxs(); }
+            DialogResult::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.reset_device_edit_ctxs(); }
             DialogResult::Notify(msg) => { self.state.push_log("INFO", msg); self.dialog = Dialog::None; self.dialog_state.reset_device_edit_ctxs(); }
             // main_window._reset_buffers (wired to SettingsDialog.reset_buffers_requested): clear curves/log view, keep the dialog open
             DialogResult::ResetBuffers => { self.state.reset_buffers(); }
@@ -1602,7 +1638,7 @@ impl MainView {
                                 // pre-edit device object, as in Python).
                                 let src = if column.is_empty() { "未关联来源列".to_string() } else { format!("来源列 {column}") };
                                 self.state.push_log("INFO", format!("{old_label}: 设备设置已保存；气体 {gas}，单位 {unit}，{src}。"));
-                                self.dialog = Dialog::None; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.reset_device_edit_ctxs();
+                                self.dialog = Dialog::None; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.reset_device_edit_ctxs();
                                 if link_changed && was_connected { self.state.disconnect(); }
                                 if will_reconnect { self.state.reconnect_with_current_cfg(); }
                             }
@@ -1617,13 +1653,13 @@ impl MainView {
                 // the change touched the live link while connected, scan-confirmed or in demo mode.
                 let was_apply = self.take_settings_apply();
                 let before_cfg = self.state.cfg.clone();
-                let outcome: Result<alicat_core::model::AppConfig, String> = (|| {
+                let outcome: Result<alicat_core::model::AppConfig, SettingsSaveError> = (|| -> Result<alicat_core::model::AppConfig, SettingsSaveError> {
                     if rows.is_empty() { return Err("至少保留一个串口组".into()); }
                     let mut seen = std::collections::BTreeSet::new();
                     for p in &rows {
                         if p.id.trim().is_empty() { return Err("串口组 ID 不能为空".into()); }
-                        if !seen.insert(p.id.clone()) { return Err(format!("串口组 ID 重复：{}", p.id)); }
-                        if p.baud <= 0 { return Err(format!("{}: 波特率必须大于 0", p.id)); }
+                        if !seen.insert(p.id.clone()) { return Err(format!("串口组 ID 重复：{}", p.id).into()); }
+                        if p.baud <= 0 { return Err(format!("{}: 波特率必须大于 0", p.id).into()); }
                     }
                     let mut cfg = self.state.cfg.clone();
                     cfg.ports = rows;
@@ -1646,14 +1682,14 @@ impl MainView {
                                     if will_reconnect { "设置已保存；串口/设备连接换过，正在按新配置自动重连。" } else { "设置已保存；连接未改动，保持在线。" }
                                 } else { "设置已保存；本次改动不影响连接，保持在线。" };
                                 self.state.push_log("INFO", msg.to_string());
-                                self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.finish_settings_save(was_apply);
+                                self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.finish_settings_save(was_apply);
                                 if link_changed && was_connected { self.state.disconnect(); }
                                 if will_reconnect { self.state.reconnect_with_current_cfg(); }
                             }
                             Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
                         }
                     }
-                    Err(msg) => { self.state.push_log("WARN", format!("串口设置无效：{msg}")); self.dialog_state.error = Some(msg); }
+                    Err(e) => { let prompt = e.prompt(); self.state.push_log("WARN", format!("串口设置无效：{}", e.msg)); self.dialog_state.error = Some(e.msg); self.dialog_state.error_prompt = Some(prompt); }
                 }
             }
             DialogResult::SaveSafety(draft) => {
@@ -1662,11 +1698,11 @@ impl MainView {
                 // _save runs validate_config before persisting. Safety fields do not touch the live link, so the
                 // open_settings tail logs the generic saved line and never reconnects.
                 let was_apply = self.take_settings_apply();
-                let outcome: Result<alicat_core::model::AppConfig, String> = (|| {
+                let outcome: Result<alicat_core::model::AppConfig, SettingsSaveError> = (|| -> Result<alicat_core::model::AppConfig, SettingsSaveError> {
                     let mut cfg = self.state.cfg.clone();
                     draft.apply_to(&mut cfg)?;
                     let (errors, _warnings) = alicat_core::config::validate_config(&mut cfg);
-                    if !errors.is_empty() { return Err(errors.join("；")); }
+                    if !errors.is_empty() { return Err(SettingsSaveError::from_validate(errors)); }
                     Ok(cfg)
                 })();
                 match outcome {
@@ -1676,11 +1712,11 @@ impl MainView {
                             self.cancel_source_pick();
                             self.state.log_card_unit_declarations();
                             self.state.push_log("INFO", "设置已保存；本次改动不影响连接，保持在线。".into());
-                            self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.finish_settings_save(was_apply);
+                            self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.finish_settings_save(was_apply);
                         }
                         Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
                     },
-                    Err(msg) => { self.state.push_log("WARN", format!("安全设置无效：{msg}")); self.dialog_state.error = Some(msg); }
+                    Err(e) => { let prompt = e.prompt(); self.state.push_log("WARN", format!("安全设置无效：{}", e.msg)); self.dialog_state.error = Some(e.msg); self.dialog_state.error_prompt = Some(prompt); }
                 }
             }
             DialogResult::SaveDisplay(draft) => {
@@ -1692,11 +1728,11 @@ impl MainView {
                 // the dialog (重启 → relaunch after exit, 稍后 → keep running); the current zoom stays untouched.
                 let was_apply = self.take_settings_apply();
                 let before_cfg = self.state.cfg.clone();
-                let outcome: Result<alicat_core::model::AppConfig, String> = (|| {
+                let outcome: Result<alicat_core::model::AppConfig, SettingsSaveError> = (|| -> Result<alicat_core::model::AppConfig, SettingsSaveError> {
                     let mut cfg = self.state.cfg.clone();
                     draft.apply_to(&mut cfg)?;
                     let (errors, _warnings) = alicat_core::config::validate_config(&mut cfg);
-                    if !errors.is_empty() { return Err(errors.join("；")); }
+                    if !errors.is_empty() { return Err(SettingsSaveError::from_validate(errors)); }
                     Ok(cfg)
                 })();
                 match outcome {
@@ -1709,7 +1745,7 @@ impl MainView {
                                 self.cancel_source_pick();
                                 self.state.log_card_unit_declarations();
                                 self.state.push_log("INFO", "设置已保存；本次改动不影响连接，保持在线。".into());
-                                self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None;
+                                self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None;
                                 if scale_changed {
                                     // _save 687–695: the QMessageBox 「需要重启」 appears while the settings dialog is still
                                     // open; 保存 → accept() closes the dialog afterwards, 应用 → apply_changes() keeps it
@@ -1723,7 +1759,7 @@ impl MainView {
                             Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
                         }
                     }
-                    Err(msg) => { self.state.push_log("WARN", format!("显示设置无效：{msg}")); self.dialog_state.error = Some(msg); }
+                    Err(e) => { let prompt = e.prompt(); self.state.push_log("WARN", format!("显示设置无效：{}", e.msg)); self.dialog_state.error = Some(e.msg); self.dialog_state.error_prompt = Some(prompt); }
                 }
             }
             DialogResult::SaveExcel(draft) => {
@@ -1735,11 +1771,11 @@ impl MainView {
                 // workbook the same way apply_scan_result does, then the summary line; close the dialog.
                 let was_apply = self.take_settings_apply();
                 let available = dialogs::available_columns(&self.state.cfg, self.state.workbook.as_ref());
-                let outcome: Result<alicat_core::model::AppConfig, String> = (|| {
+                let outcome: Result<alicat_core::model::AppConfig, SettingsSaveError> = (|| -> Result<alicat_core::model::AppConfig, SettingsSaveError> {
                     let mut cfg = self.state.cfg.clone();
                     draft.apply_to(&mut cfg, &available)?;
                     let (errors, _warnings) = alicat_core::config::validate_config(&mut cfg);
-                    if !errors.is_empty() { return Err(errors.join("；")); }
+                    if !errors.is_empty() { return Err(SettingsSaveError::from_validate(errors)); }
                     Ok(cfg)
                 })();
                 match outcome {
@@ -1751,12 +1787,12 @@ impl MainView {
                                 let wb = self.state.workbook_path.clone();
                                 if !wb.is_empty() { let _ = self.state.load_workbook(&wb); }
                                 self.state.push_log("INFO", "设置已保存；本次改动不影响连接，保持在线。".into());
-                                self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.finish_settings_save(was_apply);
+                                self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.finish_settings_save(was_apply);
                             }
                             Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
                         }
                     }
-                    Err(msg) => { self.state.push_log("WARN", format!("Excel 映射无效：{msg}")); self.dialog_state.error = Some(msg); }
+                    Err(e) => { let prompt = e.prompt(); self.state.push_log("WARN", format!("Excel 映射无效：{}", e.msg)); self.dialog_state.error = Some(e.msg); self.dialog_state.error_prompt = Some(prompt); }
                 }
             }
             DialogResult::SaveSettings => {
@@ -1775,7 +1811,7 @@ impl MainView {
                 let excel = self.dialog_state.excel_draft.clone();
                 let safety = self.dialog_state.safety_draft.clone();
                 let display = self.dialog_state.display_draft.clone();
-                let outcome: Result<alicat_core::model::AppConfig, String> = (|| {
+                let outcome: Result<alicat_core::model::AppConfig, SettingsSaveError> = (|| -> Result<alicat_core::model::AppConfig, SettingsSaveError> {
                     let mut cfg = self.state.cfg.clone();
                     if let Some(s) = serial {
                         let rows = s.rows;
@@ -1783,8 +1819,8 @@ impl MainView {
                         let mut seen = std::collections::BTreeSet::new();
                         for p in &rows {
                             if p.id.trim().is_empty() { return Err("串口组 ID 不能为空".into()); }
-                            if !seen.insert(p.id.clone()) { return Err(format!("串口组 ID 重复：{}", p.id)); }
-                            if p.baud <= 0 { return Err(format!("{}: 波特率必须大于 0", p.id)); }
+                            if !seen.insert(p.id.clone()) { return Err(format!("串口组 ID 重复：{}", p.id).into()); }
+                            if p.baud <= 0 { return Err(format!("{}: 波特率必须大于 0", p.id).into()); }
                         }
                         cfg.ports = rows;
                     }
@@ -1792,7 +1828,7 @@ impl MainView {
                     if let Some(s) = safety { s.apply_to(&mut cfg)?; }
                     if let Some(d) = display { d.apply_to(&mut cfg)?; }
                     let (errors, _warnings) = alicat_core::config::validate_config(&mut cfg);
-                    if !errors.is_empty() { return Err(errors.join("；")); }
+                    if !errors.is_empty() { return Err(SettingsSaveError::from_validate(errors)); }
                     Ok(cfg)
                 })();
                 match outcome {
@@ -1812,7 +1848,7 @@ impl MainView {
                                     if will_reconnect { "设置已保存；串口/设备连接换过，正在按新配置自动重连。" } else { "设置已保存；连接未改动，保持在线。" }
                                 } else { "设置已保存；本次改动不影响连接，保持在线。" };
                                 self.state.push_log("INFO", msg.to_string());
-                                self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None;
+                                self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None;
                                 if link_changed && was_connected { self.state.disconnect(); }
                                 if will_reconnect { self.state.reconnect_with_current_cfg(); }
                                 if scale_changed { self.restart_prompt = true; self.dialog_state.settings_restart_pending_apply = was_apply; } else { self.finish_settings_save(was_apply); }
@@ -1820,7 +1856,7 @@ impl MainView {
                             Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
                         }
                     }
-                    Err(msg) => { self.state.push_log("WARN", format!("设置校验失败：{msg}")); self.dialog_state.error = Some(msg); }
+                    Err(e) => { let prompt = e.prompt(); self.state.push_log("WARN", format!("设置校验失败：{}", e.msg)); self.dialog_state.error = Some(e.msg); self.dialog_state.error_prompt = Some(prompt); }
                 }
             }
             DialogResult::RestartNow => {
@@ -1851,6 +1887,9 @@ impl MainView {
                     self.dialog_state.reset_device_edit_ctxs();
                 }
             }
+            // QMessageBox.critical of a refused save: OK (or Esc / Enter / Space) closes only the message box; the
+            // settings dialog stays open and keeps the footer error text.
+            DialogResult::DismissErrorPrompt => { self.dialog_state.error_prompt = None; }
             DialogResult::DiagnosticFix(fix, data) => {
                 match fix.as_str() {
                     "restart" | "reconnect" => {
@@ -1861,7 +1900,7 @@ impl MainView {
                     }
                     "open_settings" => {
                         self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0;
-                        self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None;
+                        self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None;
                         self.dialog_state.settings_apply_requested = false; self.dialog_state.settings_applied_at = None; self.dialog_state.settings_restart_pending_apply = false;
                         self.state.push_log("INFO", "诊断修复：打开全局设置".into());
                     }
@@ -1869,7 +1908,7 @@ impl MainView {
                         let id = data.get("device_id").and_then(|v| v.as_str()).unwrap_or("");
                         if let Some(i) = self.state.cfg.devices.iter().position(|d| d.id == id) {
                             self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i;
-                            self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.reset_device_edit_ctxs();
+                            self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.reset_device_edit_ctxs();
                         } else { self.dialog_state.error = Some(format!("找不到设备：{id}")); }
                     }
                     "port" => match self.apply_port_fix(&data) {
@@ -3067,11 +3106,17 @@ impl MainView {
         if self.dialog != Dialog::None {
             // The 「需要重启」 message box only exists on top of the settings dialog; any other dialog change drops it.
             if self.restart_prompt && self.dialog != Dialog::Settings { self.restart_prompt = false; }
-            // Esc first closes an open edit context menu of the help search field (the popup grabs the keyboard);
-            // only the next Esc closes the dialog. With the 「需要重启」 box open Esc is its reject button (稍后).
-            if self.restart_prompt && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+            // QMessageBox.critical of a refused save (compact_settings._save 675/679) grabs the keyboard: Esc, Enter
+            // and Space all press its default OK button and touch nothing else of the dialog behind it.
+            if self.dialog_state.error_prompt.is_some() {
+                let dismiss = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+                if dismiss { self.apply_dialog_result(DialogResult::DismissErrorPrompt); }
+            } else if self.restart_prompt && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+                // With the 「需要重启」 box open Esc is its reject button (稍后).
                 self.apply_dialog_result(DialogResult::RestartLater);
             } else if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) && self.dialog_state.help_edit_ctx.menu.is_none() && !self.dialog_state.device_edit_menu_open() {
+                // Esc first closes an open edit context menu of the help search field (the popup grabs the keyboard);
+                // only the next Esc closes the dialog.
                 if self.dialog == Dialog::Diagnostics && self.dialog_state.diag_tare_confirm.is_some() {
                     // Esc rejects the 零点校验 confirmation (QMessageBox RejectRole) and leaves the diagnostics dialog open
                     self.dialog_state.diag_tare_confirm = None;
@@ -3118,6 +3163,13 @@ impl MainView {
                 // compact_settings.SettingsDialog._save: the 「需要重启」 QMessageBox sits on top of the settings dialog.
                 if self.restart_prompt && self.dialog == Dialog::Settings {
                     if let Some(result) = dialogs::paint_restart_prompt(ui, rect) { self.apply_dialog_result(result); }
+                }
+                // _save 675/679: a refused save's QMessageBox.critical (「设置校验失败」 / 「设置错误」) sits on top of
+                // the settings dialog; its own scrim swallows clicks meant for the dialog underneath, and a text
+                // field that still had focus must not receive the OK keystrokes (stop its text input while shown).
+                if let Some((title, lines)) = self.dialog_state.error_prompt.clone() {
+                    ui.ctx().memory_mut(|m| m.stop_text_input());
+                    if let Some(result) = dialogs::paint_error_prompt(ui, rect, &title, &lines) { self.apply_dialog_result(result); }
                 }
             }
         }
@@ -3419,7 +3471,7 @@ impl MainView {
         self.dialog_state.diag_sel = None;
         self.dialog_state.diag_sel_drag = false;
         self.dialog_state.diag_ctx = None;
-        self.dialog_state.error = None;
+        self.dialog_state.error = None; self.dialog_state.error_prompt = None;
         self.refresh_diagnostics();
         self.dialog = Dialog::Diagnostics;
         self.state.push_log("INFO", "诊断完成：已生成诊断结果".into());
@@ -3481,7 +3533,7 @@ impl MainView {
                 if path.is_empty() { self.pick_excel(); } else { self.open_import_dialog(&path); }
             }
             Action::Scan => { self.open_scan_dialog(); }
-            Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.dialog_state.settings_apply_requested = false; self.dialog_state.settings_applied_at = None; self.dialog_state.settings_restart_pending_apply = false; }
+            Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.settings_apply_requested = false; self.dialog_state.settings_applied_at = None; self.dialog_state.settings_restart_pending_apply = false; }
             Action::Diagnostics => { self.open_diagnostics(); }
             Action::ToggleDemo => { self.state.toggle_demo(); self.cancel_source_pick(); },
             Action::ToggleReadOnly => self.toggle_read_only(),
