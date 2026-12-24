@@ -1717,6 +1717,69 @@ impl MainView {
                     Err(msg) => { self.state.push_log("WARN", format!("Excel 映射无效：{msg}")); self.dialog_state.error = Some(msg); }
                 }
             }
+            DialogResult::SaveSettings => {
+                // compact_settings.SettingsDialog._save 671–696 / _collect 706–746: 保存/应用 on the read-only 运行 tab is
+                // not tied to the visible page — _collect rebuilds a config copy from EVERY page (unvisited pages still
+                // hold the values they were opened with), validate_config runs and save_config persists the whole cfg.
+                // Rust keeps one lazily-created draft per page (None = page still at the cfg value, created when first
+                // painted), so collect = cfg clone + every Some draft applied in page order: ports → excel.mappings →
+                // safety/crash_policy → display. The runtime page itself has no draft. Tail effects follow open_settings:
+                // link changes take the SaveSerial wording/reconnect path, display scale changes open the restart prompt,
+                // a set workbook is reloaded like SaveExcel, then 保存 closes the dialog (invalid drafts keep it open).
+                let before_cfg = self.state.cfg.clone();
+                let available = dialogs::available_columns(&self.state.cfg, self.state.workbook.as_ref());
+                let serial = self.dialog_state.serial_draft.clone();
+                let excel = self.dialog_state.excel_draft.clone();
+                let safety = self.dialog_state.safety_draft.clone();
+                let display = self.dialog_state.display_draft.clone();
+                let outcome: Result<alicat_core::model::AppConfig, String> = (|| {
+                    let mut cfg = self.state.cfg.clone();
+                    if let Some(s) = serial {
+                        let rows = s.rows;
+                        if rows.is_empty() { return Err("至少保留一个串口组".into()); }
+                        let mut seen = std::collections::BTreeSet::new();
+                        for p in &rows {
+                            if p.id.trim().is_empty() { return Err("串口组 ID 不能为空".into()); }
+                            if !seen.insert(p.id.clone()) { return Err(format!("串口组 ID 重复：{}", p.id)); }
+                            if p.baud <= 0 { return Err(format!("{}: 波特率必须大于 0", p.id)); }
+                        }
+                        cfg.ports = rows;
+                    }
+                    if let Some(e) = excel { e.apply_to(&mut cfg, &available)?; }
+                    if let Some(s) = safety { s.apply_to(&mut cfg)?; }
+                    if let Some(d) = display { d.apply_to(&mut cfg)?; }
+                    let (errors, _warnings) = alicat_core::config::validate_config(&mut cfg);
+                    if !errors.is_empty() { return Err(errors.join("；")); }
+                    Ok(cfg)
+                })();
+                match outcome {
+                    Ok(cfg) => {
+                        let link_changed = link_config_changed(&before_cfg, &cfg);
+                        let was_connected = self.state.connected;
+                        let will_reconnect = link_changed && (was_connected || cfg.ui_scan_confirmed || self.state.demo);
+                        let scale_changed = cfg.ui_scale_mode != before_cfg.ui_scale_mode
+                            || (cfg.ui_scale * 10000.0).round() != (before_cfg.ui_scale * 10000.0).round();
+                        match self.state.apply_config_and_save(cfg) {
+                            Ok(_path) => {
+                                self.cancel_source_pick();
+                                self.state.log_card_unit_declarations();
+                                let wb = self.state.workbook_path.clone();
+                                if !wb.is_empty() { let _ = self.state.load_workbook(&wb); }
+                                let msg = if link_changed {
+                                    if will_reconnect { "设置已保存；串口/设备连接换过，正在按新配置自动重连。" } else { "设置已保存；连接未改动，保持在线。" }
+                                } else { "设置已保存；本次改动不影响连接，保持在线。" };
+                                self.state.push_log("INFO", msg.to_string());
+                                self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None;
+                                if link_changed && was_connected { self.state.disconnect(); }
+                                if will_reconnect { self.state.reconnect_with_current_cfg(); }
+                                if scale_changed { self.restart_prompt = true; } else { self.dialog = Dialog::None; }
+                            }
+                            Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
+                        }
+                    }
+                    Err(msg) => { self.state.push_log("WARN", format!("设置校验失败：{msg}")); self.dialog_state.error = Some(msg); }
+                }
+            }
             DialogResult::RestartNow => {
                 // QMessageBox 「重启」 (AcceptRole): SettingsDialog._save then restart_application() (relaunch.…):
                 // unlock → QProcess.startDetached(sys.executable, sys.argv[1:], cwd) → app.quit 150 ms later.

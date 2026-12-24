@@ -9541,6 +9541,118 @@ fn save_layout_on_exit_records_splitter_width_and_parse_restores_it() {
 }
 
 #[test]
+fn settings_runtime_tab_save_collects_every_page_like_python_save() {
+    // compact_settings.SettingsDialog._save 671–696 → _collect 706–746: 保存 on the read-only 运行 page still collects
+    // EVERY page (ports, excel.mappings, safety/crash_policy, display), validates and saves the whole config.
+    // Rust: the 保存 button on tab 4 emits DialogResult::SaveSettings and main_view applies every kept draft.
+    use egui_kittest::Harness;
+    use crate::ui::Dialog;
+    use crate::ui::dialogs::{DisplayDraft, SafetyDraft, SerialDraft};
+    let dir = std::env::temp_dir().join(format!("alicat-run-save-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mkstate = |name: &str| -> UiState {
+        let mut s = UiState::new(demo_config(), "config.example.json".into(), false, false);
+        s.config_path_override = Some(dir.join(name)); s.stats_path = dir.join(format!("{name}.stats.json"));
+        s.set_session_base(dir.join(format!("{name}.logs"))); s.freeze_poll = true; s.logs.clear(); s
+    };
+    // (1) drafts prepared on other pages + 保存 click on 运行 → everything applied, persisted, dialog closes
+    let mut view = MainView::dialog_only(mkstate("run-save.json"), Dialog::Settings);
+    view.dialog_state.settings_tab = 4;
+    let mut safety = SafetyDraft::from_cfg(&view.state.cfg);
+    safety.poll_ms = "500".into(); safety.ramp_seconds = "2.5".into(); safety.verify_tolerance = "0.125".into();
+    safety.on_failure = "hold".into(); safety.crash_policy = "keep".into();
+    view.dialog_state.safety_draft = Some(safety);
+    let mut display = DisplayDraft::from_cfg(&view.state.cfg);
+    display.gauge_tolerance = "7.5".into(); display.trend_window_s = "120".into(); // scale mode/scale unchanged → no restart prompt
+    view.dialog_state.display_draft = Some(display);
+    let mut serial = SerialDraft::from_ports(&view.state.cfg.ports); serial.rows[0].baud = 38400;
+    view.dialog_state.serial_draft = Some(serial);
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(8).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step(); harn.step();
+    assert_eq!(harn.state().dialog_state.settings_tab, 4, "run page open");
+    assert!(harn.state().dialog_state.safety_draft.is_some() && harn.state().dialog_state.display_draft.is_some() && harn.state().dialog_state.serial_draft.is_some(), "preset drafts survive painting the run page");
+    let save = egui::pos2(984.0 - 24.0 - 56.0 + 28.0, 807.0 - 52.0 + 15.0); // 56×30 button at right−80, bottom−52
+    harn.event(egui::Event::PointerMoved(save)); harn.step(); harn.step();
+    harn.event(egui::Event::PointerButton { pos: save, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); harn.step();
+    harn.event(egui::Event::PointerButton { pos: save, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); harn.step(); harn.step();
+    assert!(harn.state().dialog == Dialog::None, "保存 on the 运行 tab closes the dialog on success");
+    let cfg = &harn.state().state.cfg;
+    assert_eq!(cfg.safety.poll_interval_ms, 500); assert_eq!(cfg.safety.ramp_seconds, 2.5); assert_eq!(cfg.safety.verify_tolerance, 0.125);
+    assert_eq!(cfg.safety.on_failure, "hold"); assert_eq!(cfg.crash_policy, "keep"); assert!(cfg.safety.hard_shut);
+    assert_eq!(cfg.ui_gauge_tolerance_pct, 7.5); assert_eq!(cfg.ui_trend_window_s, 120.0);
+    assert_eq!(cfg.ports[0].baud, 38400, "serial draft applied from the run tab");
+    assert!(harn.state().dialog_state.safety_draft.is_none() && harn.state().dialog_state.display_draft.is_none() && harn.state().dialog_state.serial_draft.is_none() && harn.state().dialog_state.error.is_none());
+    assert_eq!(harn.state().state.logs.last().map(|e| (e.level.as_str(), e.text.as_str())), Some(("INFO", "设置已保存；连接未改动，保持在线。")), "baud changed the link config but nothing is connected/scan-confirmed → no reconnect");
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("run-save.json")).unwrap()).unwrap();
+    assert_eq!(saved["safety"]["poll_interval_ms"].as_i64(), Some(500));
+    assert_eq!(saved["safety"]["on_failure"].as_str(), Some("hold"));
+    assert_eq!(saved["crash_policy"].as_str(), Some("keep"));
+    assert_eq!(saved["ui_gauge_tolerance_pct"].as_f64(), Some(7.5));
+    assert_eq!(saved["ui_trend_window_s"].as_f64(), Some(120.0));
+    assert_eq!(saved["ports"][0]["baud"].as_i64(), Some(38400));
+    drop(harn);
+    // (2) invalid draft on another page → rejected, dialog stays open, nothing written, WARN
+    let mut view2 = MainView::dialog_only(mkstate("run-invalid.json"), Dialog::Settings);
+    view2.dialog_state.settings_tab = 4;
+    let mut bad = SafetyDraft::from_cfg(&view2.state.cfg); bad.poll_ms = "50".into();
+    view2.dialog_state.safety_draft = Some(bad);
+    let mut harn2: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(8).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view2);
+    harn2.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn2.step(); harn2.step();
+    harn2.event(egui::Event::PointerMoved(save)); harn2.step(); harn2.step();
+    harn2.event(egui::Event::PointerButton { pos: save, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); harn2.step();
+    harn2.event(egui::Event::PointerButton { pos: save, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); harn2.step(); harn2.step();
+    assert!(harn2.state().dialog == Dialog::Settings, "invalid draft keeps the settings dialog open");
+    assert_eq!(harn2.state().dialog_state.error.as_deref(), Some("轮询间隔必须在 100–10000 ms 之间"));
+    assert_eq!(harn2.state().state.logs.last().map(|e| (e.level.as_str(), e.text.as_str())), Some(("WARN", "设置校验失败：轮询间隔必须在 100–10000 ms 之间")));
+    assert!(!dir.join("run-invalid.json").exists(), "nothing written on a rejected save");
+    assert_eq!(harn2.state().state.cfg.safety.poll_interval_ms, 200, "cfg untouched (config.example.json poll 200 ms)");
+    drop(harn2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_save_result_applies_display_scale_change_and_prompts_restart_like_python_save() {
+    // compact_settings.SettingsDialog._save 681–696: a changed ui_scale_mode or ui_scale (rounded to 4 decimals)
+    // opens the 「需要重启」 message box while the settings dialog stays open; DialogResult::SaveSettings (run-tab
+    // 保存) shares that tail. With no drafts at all it still persists the current cfg, logs the generic line and
+    // closes the dialog.
+    use crate::ui::Dialog;
+    use crate::ui::dialogs::{DialogResult, DisplayDraft};
+    let dir = std::env::temp_dir().join(format!("alicat-run-scale-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mkstate = |name: &str| -> UiState {
+        let mut s = UiState::new(demo_config(), "config.example.json".into(), false, false);
+        s.config_path_override = Some(dir.join(name)); s.stats_path = dir.join(format!("{name}.stats.json"));
+        s.set_session_base(dir.join(format!("{name}.logs"))); s.freeze_poll = true; s.logs.clear(); s
+    };
+    let mut view = MainView::new(mkstate("scale.json"));
+    view.dialog = Dialog::Settings; view.dialog_state.settings_tab = 4;
+    let mut display = DisplayDraft::from_cfg(&view.state.cfg);
+    display.scale_mode = if view.state.cfg.ui_scale_mode == "manual" { "auto".into() } else { "manual".into() };
+    display.ui_scale = if (view.state.cfg.ui_scale - 1.75).abs() < 0.001 { "1.50".into() } else { "1.75".into() };
+    let want_mode = display.scale_mode.clone(); let want_scale: f64 = display.ui_scale.parse().unwrap();
+    view.dialog_state.display_draft = Some(display);
+    view.apply_dialog_result(DialogResult::SaveSettings);
+    assert!(view.restart_prompt, "changed scale opens the restart prompt");
+    assert!(view.dialog == Dialog::Settings, "settings dialog stays open behind the prompt");
+    assert_eq!(view.state.cfg.ui_scale_mode, want_mode); assert!((view.state.cfg.ui_scale - want_scale).abs() < 1e-9);
+    assert!(view.dialog_state.display_draft.is_none(), "drafts cleared after the save");
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("scale.json")).unwrap()).unwrap();
+    assert_eq!(saved["ui_scale_mode"].as_str(), Some(want_mode.as_str()));
+    assert_eq!(saved["ui_scale"].as_f64(), Some(want_scale));
+    // no drafts: plain save from the run tab
+    let mut view2 = MainView::new(mkstate("plain.json"));
+    view2.dialog = Dialog::Settings; view2.dialog_state.settings_tab = 4;
+    view2.apply_dialog_result(DialogResult::SaveSettings);
+    assert!(view2.dialog == Dialog::None && !view2.restart_prompt);
+    assert_eq!(view2.state.logs.last().map(|e| (e.level.as_str(), e.text.as_str())), Some(("INFO", "设置已保存；本次改动不影响连接，保持在线。")));
+    assert!(dir.join("plain.json").exists(), "current cfg persisted even with no drafts");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;

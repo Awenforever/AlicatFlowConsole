@@ -40,6 +40,10 @@ pub enum DialogResult {
     SaveDisplay(DisplayDraft),
     /// Settings Excel page (compact_settings.SettingsDialog._collect → cfg.excel.mappings).
     SaveExcel(ExcelDraft),
+    /// Settings 运行 page 保存/应用: compact_settings.SettingsDialog._save/_collect are not tied to the open tab —
+    /// every page is collected into a config copy, validated and saved. No payload: main_view applies every draft
+    /// kept in dialog_state (a page never opened has no draft and already holds its cfg values).
+    SaveSettings,
     ResetBuffers,
     ExitCancel,
     ExitConfirm,
@@ -2008,7 +2012,10 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
         } else if dstate.settings_tab == 1 {
             if let Some(draft) = dstate.excel_draft.clone() { return Some(DialogResult::SaveExcel(draft)); }
         } else {
-            return Some(DialogResult::Notify("保存设置：当前标签页为只读展示，字段编辑在串口、安全、显示、Excel 标签页与设备对话框中提供".into()));
+            // 运行 (runtime) page is read-only, but 保存/应用 is not: compact_settings.SettingsDialog._save 671–696
+            // calls _collect 706–746, which rebuilds the config from EVERY page regardless of the visible tab, then
+            // validate_config + save_config. Emit the collect-everything result (main_view applies all drafts).
+            return Some(DialogResult::SaveSettings);
         }
     }
     result
