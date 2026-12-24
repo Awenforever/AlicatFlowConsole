@@ -912,6 +912,23 @@ pub struct MainView {
     pub split_right_width: Option<f32>,
     /// True while the pointer hovers or drags the main splitter handle (painted #DBEAFE like the QSS :hover).
     pub splitter_hovered: bool,
+    /// main_window._auto_list_for_height: the grid fell back to the list because two grid rows cannot fit;
+    /// cleared by the automatic height recovery or by any deliberate view change (_set_view_mode(auto=False)).
+    pub auto_list_for_height: bool,
+    /// main_window._panel_view_timer (single-shot 140 ms → _check_panel_view_mode): when the next automatic view
+    /// check is due. Armed by a view toggle (_adjust_panel_for_view → _schedule_panel_view_check), by the end of a
+    /// splitter drag (_end_splitter_drag → _schedule_panel_view_check after the 120 ms settle) and by a window
+    /// size change (resizeEvent). The first painted frame never arms it, so the measured first-launch layout
+    /// (grid view + 52/48 balance) is kept — Python's first check sees the pre-balance 544 px panel.
+    pub panel_view_check_at: Option<std::time::Instant>,
+    /// main_window._splitter_settle (__init__ 881; 120 ms after the last splitter movement → _end_splitter_drag).
+    pub splitter_settle_at: Option<std::time::Instant>,
+    /// Window size of the previous painted frame; a later change schedules the automatic view check (resizeEvent).
+    pub(crate) auto_view_window: Option<(f32, f32)>,
+    /// When the main layout was painted for the first time: window-size changes within the first 600 ms are the
+    /// startup settle (egui applies the configured zoom factor on the frame after the first paint, which changes
+    /// the point-size of the same window) and are recorded without arming the view check.
+    pub(crate) auto_view_first_paint_at: Option<std::time::Instant>,
     /// Windows chrome pass state (taskbar icon + DWM transitions; see apply_platform_chrome).
     platform_chrome_at: Option<std::time::Instant>,
     platform_chrome_passes: u8,
@@ -1345,7 +1362,7 @@ impl MainView {
         // main_window._build_ui 894: self._rebuild_cards() → _make_card logs the unit declaration lines once at
         // window construction (the mappings come from the loaded config).
         state.log_card_unit_declarations();
-        Self { startup_connect_at: None, recovered_run: false, recovery_announce_at: None, control_zero_at: Vec::new(), diag_tare_job: None, last_grid_rect: None, last_toolbar_enabled: Vec::new(), last_action_rects: Vec::new(), last_action_enabled: Vec::new(), state, exit_confirmed: false, daemon_shutdown_done: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, restart_prompt: false, relaunch_requested: false, relaunch_signal: None, last_window_geometry: None, layout_saved_on_exit: false, split_right_width: None, splitter_hovered: false, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { startup_connect_at: None, recovered_run: false, recovery_announce_at: None, control_zero_at: Vec::new(), diag_tare_job: None, last_grid_rect: None, last_toolbar_enabled: Vec::new(), last_action_rects: Vec::new(), last_action_enabled: Vec::new(), state, exit_confirmed: false, daemon_shutdown_done: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, restart_prompt: false, relaunch_requested: false, relaunch_signal: None, last_window_geometry: None, layout_saved_on_exit: false, split_right_width: None, splitter_hovered: false, auto_list_for_height: false, panel_view_check_at: None, splitter_settle_at: None, auto_view_window: None, auto_view_first_paint_at: None, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -2128,6 +2145,97 @@ impl MainView {
             self.show_toast(message, "warn", 8000);
         }
         None
+    }
+
+    /// _check_panel_view_mode (1305–1343) on the Rust state: the panel width is the painted right column
+    /// (last_layout.devices), the height room is grid_height_room over the cards area of that panel with the
+    /// Python card_board constants, the card count is the enabled devices (state.snapshots, like len(board.cards) —
+    /// filters only hide cards). The rule order is Python's, see check_panel_view_mode.
+    ///
+    /// Automatic decisions follow _set_view_mode(mode, adjust_width=False, persist=True, auto=...): the width is
+    /// left alone (no _adjust_panel_for_view), cfg.ui_view_mode is written and persisted (_persist_config skips
+    /// demo mode), ui_view_mode_manual is not touched, and only a non-auto call clears auto_list_for_height.
+    pub(crate) fn tick_panel_view_check(&mut self, ctx: &egui::Context, now: std::time::Instant) {
+        use crate::ui::layout_rules::{auto_list_flag_after, check_panel_view_mode, grid_height_room, ViewRule};
+        self.panel_view_check_at = None;
+        // QApplication.mouseButtons() & Qt.LeftButton: a held button defers the decision (timer restarted).
+        let mouse_down = ctx.input(|i| i.pointer.any_down());
+        let d = self.last_layout.devices;
+        // cards area = device panel inset (16, 92) / (-16, -56) — the same rect paint_devices uses for the board.
+        let cards_w = (d.width() - 32.0).max(0.0);
+        let cards_h = (d.height() - 148.0).max(0.0);
+        let room = grid_height_room(self.state.snapshots.len(), cards_w, cards_h);
+        let rule = check_panel_view_mode(self.state.view_mode == ViewMode::Grid, self.state.cfg.ui_view_mode_manual,
+            self.auto_list_for_height, d.width(), room, mouse_down);
+        match rule {
+            ViewRule::Defer => {
+                self.panel_view_check_at = Some(now + std::time::Duration::from_millis(crate::ui::layout_rules::PANEL_VIEW_CHECK_MS));
+            }
+            ViewRule::None | ViewRule::TooNarrow => {}
+            ViewRule::AutoToList | ViewRule::AutoToGrid | ViewRule::WidthToGrid | ViewRule::WidthToList => {
+                let auto = matches!(rule, ViewRule::AutoToList | ViewRule::AutoToGrid);
+                let to_grid = matches!(rule, ViewRule::AutoToGrid | ViewRule::WidthToGrid);
+                self.auto_list_for_height = auto_list_flag_after(rule, self.auto_list_for_height);
+                self.apply_auto_view_mode(to_grid, auto, ctx);
+            }
+        }
+    }
+
+    /// _set_view_mode(mode, adjust_width=False, persist=True, auto) for an automatic decision: flips the view when
+    /// it differs from cfg.ui_view_mode, persists the cfg (demo mode follows in memory only, like _persist_config).
+    fn apply_auto_view_mode(&mut self, to_grid: bool, auto: bool, ctx: &egui::Context) {
+        if !auto { self.auto_list_for_height = false; }
+        let target = if to_grid { ViewMode::Grid } else { ViewMode::List };
+        if self.state.view_mode == target { return; }
+        self.state.view_mode = target;
+        self.state.cfg.ui_view_mode = if to_grid { "grid".into() } else { "list".into() };
+        if !self.state.demo {
+            if let Err(e) = alicat_core::config::save_config(&self.state.cfg, self.state.config_path_override.as_deref()) {
+                self.state.push_log("WARN", format!("保存配置失败：{e}"));
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// The single-shot timer side of the panel view rules (main_window.__init__ 876/881, resizeEvent 1138–1140,
+    /// _on_splitter_moved 1267, _end_splitter_drag 1285, _adjust_panel_for_view 1218):
+    ///  - a window size change between two painted frames restarts the 140 ms _panel_view_timer (resizeEvent);
+    ///    the first painted frame only records the size, so the first-launch layout is not re-decided (Python's
+    ///    first check sees the pre-balance 544 px splitter and keeps the grid view);
+    ///  - the 120 ms _splitter_settle of the last drag frame expires → _schedule_panel_view_check (+140 ms);
+    ///  - when the check deadline passes, tick_panel_view_check decides once on the current layout.
+    /// Asks egui to repaint at the earliest pending deadline.
+    pub(crate) fn poll_auto_view(&mut self, ctx: &egui::Context) {
+        let now = std::time::Instant::now();
+        let w = self.last_layout.window;
+        if w.width() > 0.0 && w.height() > 0.0 {
+            let size = (w.width(), w.height());
+            let first = *self.auto_view_first_paint_at.get_or_insert(now);
+            match self.auto_view_window {
+                None => self.auto_view_window = Some(size),
+                Some(prev) if (prev.0 - size.0).abs() > 0.01 || (prev.1 - size.1).abs() > 0.01 => {
+                    self.auto_view_window = Some(size);
+                    // A real resize after the startup settle restarts the 140 ms timer; the first 600 ms only
+                    // record the frame's size (zoom factor application / window show settle).
+                    if now.saturating_duration_since(first) >= std::time::Duration::from_millis(600) {
+                        self.panel_view_check_at = Some(now + std::time::Duration::from_millis(crate::ui::layout_rules::PANEL_VIEW_CHECK_MS));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(due) = self.splitter_settle_at {
+            if now >= due {
+                self.splitter_settle_at = None;
+                self.panel_view_check_at = Some(now + std::time::Duration::from_millis(crate::ui::layout_rules::PANEL_VIEW_CHECK_MS));
+            }
+        }
+        if let Some(due) = self.panel_view_check_at {
+            if now >= due { self.tick_panel_view_check(ctx, now); }
+        }
+        if let Some(next) = [self.splitter_settle_at, self.panel_view_check_at].into_iter().flatten().min() {
+            ctx.request_repaint_after(next.saturating_duration_since(now));
+        }
     }
 
     /// main_window.__init__'s startup timer: a confirmed profile (cfg.ui_scan_confirmed with devices) connects
@@ -2935,6 +3043,11 @@ impl MainView {
             if let Some(pos) = ui.ctx().pointer_interact_pos() {
                 self.split_right_width = Some(crate::ui::layout_rules::dragged_right_width(self.state.view_mode == ViewMode::Grid, pos.x, content.left(), total_w));
             }
+            // main_window._on_splitter_moved 1267: every movement restarts _splitter_settle (120 ms → _end_splitter_drag
+            // → _schedule_panel_view_check 140 ms → _check_panel_view_mode). A pending check of another origin is
+            // dropped: the drag itself is still in progress (Python would see the held button and restart its timer).
+            self.splitter_settle_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(crate::ui::layout_rules::SPLITTER_SETTLE_MS));
+            self.panel_view_check_at = None;
         }
 
         self.paint_workbook(ui, left_top, &mut actions);
@@ -3027,6 +3140,8 @@ impl MainView {
         }
         // ------------------------------------------------------------- actions
         for action in actions { self.handle_action(&ctx, action); }
+        // ------------------------------------------------------------- automatic panel view check (QTimer 140 ms)
+        self.poll_auto_view(&ctx);
         // ------------------------------------------------------------- gas picker popup (over the cards)
         if self.dialog == Dialog::None && self.gas_menu.is_some() { self.paint_gas_menu(ui); } else if self.gas_menu.is_none() { self.last_gas_menu_rect = None; }
         if self.dialog == Dialog::None && self.source_menu.is_some() { self.paint_source_menu(ui); } else if self.source_menu.is_none() { self.last_source_menu_rect = None; }
@@ -3429,6 +3544,8 @@ impl MainView {
                 // clamped), whether or not the splitter was dragged before — also when a balanced default was in
                 // use (the offscreen probe measured grid→list ≈650 target / list→grid 480). total <= 0 (no layout
                 // painted yet) keeps whatever width was there.
+                // _set_view_mode(auto=False) clears the height-fallback state (_auto_list_for_height = False).
+                self.auto_list_for_height = false;
                 if self.last_layout.window.width() > 0.0 {
                     let total = (self.last_layout.window.width() - 32.0 - 12.0).max(0.0);
                     if total > 0.0 {
@@ -3436,6 +3553,10 @@ impl MainView {
                         if let Some(w) = crate::ui::layout_rules::toggled_right_panel_width(is_list, total, self.split_right_width.unwrap_or(0.0)) {
                             self.split_right_width = Some(w);
                         }
+                        // _adjust_panel_for_view 1218 ends with _schedule_panel_view_check(): the 140 ms single-shot
+                        // _check_panel_view_mode runs once on the width just handed to the splitter.
+                        self.splitter_settle_at = None;
+                        self.panel_view_check_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(crate::ui::layout_rules::PANEL_VIEW_CHECK_MS));
                     }
                 }
             }

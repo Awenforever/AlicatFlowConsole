@@ -9494,6 +9494,9 @@ fn main_view_splitter_drag_sets_explicit_right_width_and_respects_grid_cap() {
     harn.event(egui::Event::PointerButton { pos: egui::pos2(handle_x, y), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); harn.step();
     harn.event(egui::Event::PointerMoved(egui::pos2(handle_x - 150.0, y))); harn.step(); harn.step(); harn.step();
     assert_eq!(harn.state().split_right_width, Some(r0 + 150.0), "dragging the handle 150 px left grows the right column by 150 px");
+    // P5c 161: _on_splitter_moved restarts _splitter_settle (120 ms → _end_splitter_drag → +140 ms view check)
+    assert!(harn.state().splitter_settle_at.is_some(), "a splitter drag frame arms the 120 ms settle timer");
+    assert!(harn.state().panel_view_check_at.is_none(), "no view check deadline is pending while the drag is in progress");
     let lay2 = harn.state().last_layout;
     assert_eq!(lay2.devices.width(), r0 + 150.0, "the right column follows the handle in the next frame");
     assert!((lay2.workbook.right() + 12.0 - lay2.devices.left()).abs() < 0.01, "gutter stays 12 px");
@@ -9515,9 +9518,12 @@ fn main_view_splitter_drag_sets_explicit_right_width_and_respects_grid_cap() {
     assert_eq!(harn.state().split_right_width, Some(total_w - 460.0));
     // view toggle with an explicit width → _adjust_panel_for_view target for the new view (grid 480, back list 650)
     let ctx = egui::Context::default();
+    harn.state_mut().auto_list_for_height = true; // a leftover height-fallback flag is cleared by an explicit toggle
     harn.state_mut().handle_action(&ctx, Action::ToggleGrid);
+    assert!(!harn.state().auto_list_for_height, "the explicit toggle clears _auto_list_for_height (_set_view_mode auto=False)");
+    assert!(harn.state().panel_view_check_at.is_some(), "the toggle arms the 140 ms view check (_adjust_panel_for_view → _schedule_panel_view_check)");
     harn.step(); harn.step();
-    assert_eq!(harn.state().state.view_mode, ViewMode::Grid);
+    assert_eq!(harn.state().state.view_mode, ViewMode::Grid, "the armed check keeps the manual grid (manual=true blocks the width rule)");
     assert_eq!(harn.state().split_right_width, Some(480.0), "grid toggle adjusts the splitter to the grid target 480");
     assert_eq!(harn.state().last_layout.devices.width(), 480.0);
     harn.state_mut().handle_action(&ctx, Action::ToggleGrid);
@@ -17169,5 +17175,178 @@ fn control_port_gas_command_takes_the_card_menu_path_like_python() {
     ro_server.stop();
     drop(harn);
     server.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn automatic_panel_view_check_follows_python_rules_and_timer_arming() {
+    // P5c part 161: the timer side of main_window._check_panel_view_mode (1305–1343) / _set_view_mode(auto=…):
+    //   resizeEvent 1138–1140 → _schedule_panel_view_check (140 ms single-shot) · _on_splitter_moved 1267 →
+    //   _splitter_settle 120 ms → _end_splitter_drag 1285 → _schedule_panel_view_check · _adjust_panel_for_view
+    //   1218 → _schedule_panel_view_check. The rule order is Python's: held button defers → panel < 200 px is
+    //   ignored → auto-listed list returns to grid when two rows fit with margin (28 px) → grid falls back to list
+    //   when the height room is negative (also for a manual grid) → manual blocks the width rule → list below
+    //   510 px → grid, grid above 610 px → list. Auto decisions never call _adjust_panel_for_view (width untouched)
+    //   and persist cfg.ui_view_mode (demo follows in memory only).
+    use crate::ui::main_view::{MainLayout, MainView};
+    use crate::ui::layout_rules::{grid_height_room, PANEL_VIEW_CHECK_MS};
+    use crate::ui::state::ViewMode;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let lay = |win_w: f32, win_h: f32, right_w: f32| -> MainLayout {
+        let devices = egui::Rect::from_min_size(egui::pos2(733.0, 92.0), egui::vec2(right_w, win_h - 28.0 - 10.0 - 92.0));
+        MainLayout { window: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(win_w, win_h)), devices, ..MainLayout::default() }
+    };
+    let ctx = egui::Context::default();
+    let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    st.freeze_poll = true;
+    st.poll_now();
+    assert_eq!(st.snapshots.len(), 4, "demo profile has four enabled devices (len(board.cards))");
+    let mut view = MainView::new(st);
+    assert!(!view.auto_list_for_height, "_auto_list_for_height starts false");
+
+    // (1) the first painted frame only records the window size; a later change arms the 140 ms check
+    view.last_layout = lay(1400.0, 860.0, 651.0);
+    view.poll_auto_view(&ctx);
+    assert_eq!(view.auto_view_window, Some((1400.0, 860.0)));
+    assert!(view.auto_view_first_paint_at.is_some(), "first main-layout frame timestamped");
+    assert!(view.panel_view_check_at.is_none(), "the first painted frame never arms the view check");
+    view.poll_auto_view(&ctx);
+    assert!(view.panel_view_check_at.is_none(), "an unchanged window never arms it either");
+    // the zoom factor lands on the frame after the first paint: within the 600 ms settle this is not a resize
+    view.last_layout = lay(1120.0, 688.0, 517.0);
+    view.poll_auto_view(&ctx);
+    assert_eq!(view.auto_view_window, Some((1120.0, 688.0)), "the settled size is recorded");
+    assert!(view.panel_view_check_at.is_none(), "no check is armed during the startup settle");
+    // a real resize after the settle (resizeEvent → _schedule_panel_view_check)
+    view.auto_view_first_paint_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+    view.last_layout = lay(1600.0, 900.0, 747.0);
+    view.poll_auto_view(&ctx);
+    assert_eq!(view.auto_view_window, Some((1600.0, 900.0)));
+    let armed = view.panel_view_check_at.expect("window resize arms the 140 ms _panel_view_timer");
+    let wait = armed.saturating_duration_since(std::time::Instant::now());
+    assert!(wait <= std::time::Duration::from_millis(PANEL_VIEW_CHECK_MS) && wait > std::time::Duration::from_millis(50), "deadline ≈140 ms from now, got {wait:?}");
+
+    // (2) width rule: non-manual grid at 747 px (> LIST_AUTO_WIDTH 610) → list; width and manual untouched
+    view.state.view_mode = ViewMode::Grid;
+    view.state.cfg.ui_view_mode = "grid".into();
+    view.state.cfg.ui_view_mode_manual = false;
+    view.split_right_width = Some(747.0);
+    view.panel_view_check_at = Some(std::time::Instant::now()); // expired deadline → fires on the next poll
+    let demo_cfg_path = view.state.config_path_override.clone();
+    view.poll_auto_view(&ctx);
+    assert_eq!(view.state.view_mode, ViewMode::List, "grid wider than 610 px → list (automatically)");
+    assert_eq!(view.state.cfg.ui_view_mode, "list");
+    assert!(!view.state.cfg.ui_view_mode_manual, "an automatic switch is not a manual choice");
+    assert_eq!(view.split_right_width, Some(747.0), "adjust_width=False: the splitter width is left alone");
+    assert!(!view.auto_list_for_height);
+    assert!(view.panel_view_check_at.is_none(), "single-shot: the check does not re-arm itself");
+    assert!(demo_cfg_path.map(|p| !p.exists()).unwrap_or(true), "demo mode: _persist_config writes nothing");
+
+    // (3) manual choice blocks the width rule in both directions
+    view.state.cfg.ui_view_mode_manual = true;
+    view.state.view_mode = ViewMode::Grid; view.state.cfg.ui_view_mode = "grid".into();
+    view.last_layout = lay(1400.0, 860.0, 651.0);
+    view.tick_panel_view_check(&ctx, std::time::Instant::now());
+    assert_eq!(view.state.view_mode, ViewMode::Grid, "manual grid at 651 px stays grid");
+    view.state.view_mode = ViewMode::List; view.state.cfg.ui_view_mode = "list".into();
+    view.last_layout = lay(1400.0, 860.0, 480.0);
+    view.tick_panel_view_check(&ctx, std::time::Instant::now());
+    assert_eq!(view.state.view_mode, ViewMode::List, "manual list at 480 px stays list");
+    view.state.cfg.ui_view_mode_manual = false;
+
+    // (4) height fallback: grid, four cards, panel 480 wide, window 600 high → cards area 448×322:
+    //     cell = min((448−8)/2, 520) = 220 → tile = 220×222/300 = 162.8 → room = 322 − (325.6 + 8) = −11.6 < 0
+    view.state.view_mode = ViewMode::Grid; view.state.cfg.ui_view_mode = "grid".into();
+    view.state.cfg.ui_view_mode_manual = true; // the height fallback is a usability floor: it also applies to a manual grid
+    view.last_layout = lay(1400.0, 600.0, 480.0);
+    let room = grid_height_room(4, 448.0, 322.0);
+    assert!(room < 0.0 && room > -20.0, "room at 480×600 with four cards: {room}");
+    view.tick_panel_view_check(&ctx, std::time::Instant::now());
+    assert_eq!(view.state.view_mode, ViewMode::List, "two grid rows do not fit → automatic list");
+    assert!(view.auto_list_for_height, "_auto_list_for_height remembers the height fallback");
+    assert!(view.state.cfg.ui_view_mode_manual, "the manual flag is not changed by an automatic decision");
+    assert_eq!(view.split_right_width, Some(747.0), "no _adjust_panel_for_view on an automatic switch");
+
+    // (5) height recovery: auto-listed, window back to 1400×860 with panel 651 → cards area 619×582:
+    //     cell = 305.5 → tile = 226.07 → room = 582 − (452.14 + 8) = 121.86 > 28 (HEIGHT_HYSTERESIS) → grid
+    view.state.cfg.ui_view_mode_manual = false;
+    view.last_layout = lay(1400.0, 860.0, 651.0);
+    let room = grid_height_room(4, 619.0, 582.0);
+    assert!(room > 28.0, "room at 651×860 with four cards: {room}");
+    view.tick_panel_view_check(&ctx, std::time::Instant::now());
+    assert_eq!(view.state.view_mode, ViewMode::Grid, "auto-listed list returns to grid when two rows fit with margin");
+    assert!(!view.auto_list_for_height, "recovery clears _auto_list_for_height");
+    // a plain (non-auto-listed) list at 651 px does not jump to grid even though the height fits
+    view.state.view_mode = ViewMode::List; view.state.cfg.ui_view_mode = "list".into();
+    view.tick_panel_view_check(&ctx, std::time::Instant::now());
+    assert_eq!(view.state.view_mode, ViewMode::List, "the return trip needs _auto_list_for_height");
+    // dead band: panel 480 (448 wide → tile 162.8 → two rows + gap = 333.6), cards height 350 → room 16.4 in (0, 28]
+    view.state.cfg.ui_view_mode_manual = true;
+    view.auto_list_for_height = true;
+    view.last_layout = lay(1400.0, 628.0, 480.0); // devices height 498 → cards height 350
+    let band = grid_height_room(4, 448.0, 350.0);
+    assert!(band > 0.0 && band <= 28.0, "room in the dead band: {band}");
+    view.tick_panel_view_check(&ctx, std::time::Instant::now());
+    assert_eq!(view.state.view_mode, ViewMode::List, "room within the 28 px hysteresis keeps the auto-listed list");
+    assert!(view.auto_list_for_height, "still flagged as the height fallback");
+    view.state.view_mode = ViewMode::Grid; view.state.cfg.ui_view_mode = "grid".into();
+    view.tick_panel_view_check(&ctx, std::time::Instant::now());
+    assert_eq!(view.state.view_mode, ViewMode::Grid, "positive room does not trigger the grid → list fallback");
+    view.auto_list_for_height = false;
+    view.state.cfg.ui_view_mode_manual = false;
+
+    // (6) width rule the other way: non-manual list, panel 480 (< GRID_AUTO_WIDTH 510) → grid
+    view.state.view_mode = ViewMode::List; view.state.cfg.ui_view_mode = "list".into();
+    view.last_layout = lay(1400.0, 860.0, 480.0);
+    view.tick_panel_view_check(&ctx, std::time::Instant::now());
+    assert_eq!(view.state.view_mode, ViewMode::Grid, "list narrower than 510 px → grid (automatically)");
+    assert_eq!(view.state.cfg.ui_view_mode, "grid");
+    assert_eq!(view.split_right_width, Some(747.0), "still the hand-set width; auto decisions never adjust the panel");
+    // the band [510, 610] keeps the current view in both directions
+    view.last_layout = lay(1400.0, 860.0, 560.0);
+    view.tick_panel_view_check(&ctx, std::time::Instant::now());
+    assert_eq!(view.state.view_mode, ViewMode::Grid, "grid at 560 px (in the hysteresis band) stays grid");
+    view.state.view_mode = ViewMode::List; view.state.cfg.ui_view_mode = "list".into();
+    view.tick_panel_view_check(&ctx, std::time::Instant::now());
+    assert_eq!(view.state.view_mode, ViewMode::List, "list at 560 px (in the hysteresis band) stays list");
+
+    // (7) panel narrower than 200 px is not a signal (wave before the first layout): nothing changes, no re-arm
+    view.state.view_mode = ViewMode::List; view.state.cfg.ui_view_mode = "list".into();
+    view.last_layout = lay(1400.0, 860.0, 120.0);
+    view.panel_view_check_at = None;
+    view.tick_panel_view_check(&ctx, std::time::Instant::now());
+    assert_eq!(view.state.view_mode, ViewMode::List, "panel width below 200 px is ignored");
+    assert!(view.panel_view_check_at.is_none(), "TooNarrow does not restart the timer");
+
+    // (8) a held primary button defers the decision and restarts the 140 ms timer (QApplication.mouseButtons())
+    let down = egui::Context::default();
+    let raw = egui::RawInput { events: vec![egui::Event::PointerButton { pos: egui::pos2(10.0, 10.0), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }], ..Default::default() };
+    let mut down_out = down.run_pass(raw, |_| {});
+    down_out.textures_delta.clear(); // no renderer here: discard the font/texture deltas epaint expects to be consumed
+    assert!(down.input(|i| i.pointer.any_down()), "the context sees the held button");
+    view.last_layout = lay(1400.0, 860.0, 480.0);
+    view.tick_panel_view_check(&down, std::time::Instant::now());
+    assert_eq!(view.state.view_mode, ViewMode::List, "width rule deferred while a button is held");
+    let rearmed = view.panel_view_check_at.expect("Defer restarts the 140 ms timer");
+    assert!(rearmed.saturating_duration_since(std::time::Instant::now()) > std::time::Duration::from_millis(50), "re-armed into the future");
+
+    // (9) a real profile persists an automatic width switch (persist=True) without touching the manual flag
+    let dir = std::env::temp_dir().join(format!("alicat-autoview-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg_path = dir.join("config.json");
+    let cfg = alicat_core::config::load_config(Some(worktree().join("config.example.json").as_path())).unwrap();
+    let mut rst = UiState::new(cfg, "config.example.json".into(), false, false);
+    rst.config_path_override = Some(cfg_path.clone());
+    rst.freeze_poll = true;
+    assert_eq!(rst.view_mode, ViewMode::List);
+    assert!(!rst.cfg.ui_view_mode_manual);
+    let mut rview = MainView::new(rst);
+    rview.last_layout = lay(1400.0, 860.0, 480.0);
+    rview.tick_panel_view_check(&ctx, std::time::Instant::now());
+    assert_eq!(rview.state.view_mode, ViewMode::Grid, "non-manual list at 480 px → grid");
+    assert!(cfg_path.exists(), "automatic width switch persists the config (persist=True)");
+    let saved = alicat_core::config::load_config(Some(cfg_path.as_path())).unwrap();
+    assert_eq!((saved.ui_view_mode.as_str(), saved.ui_view_mode_manual), ("grid", false), "the auto switch writes the mode but never sets the manual flag");
     let _ = std::fs::remove_dir_all(&dir);
 }

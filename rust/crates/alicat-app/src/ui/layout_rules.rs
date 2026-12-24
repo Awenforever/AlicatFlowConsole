@@ -27,6 +27,11 @@ pub const PANEL_MIN_WIDTH: f32 = 480.0;
 pub const LIST_TARGET_WIDTH: f32 = 650.0;
 pub const GRID_TARGET_WIDTH: f32 = 480.0;
 pub const HEIGHT_HYSTERESIS: f32 = 28.0;
+/// main_window.__init__ 876: the single-shot panel view timer (140 ms → _check_panel_view_mode).
+pub const PANEL_VIEW_CHECK_MS: u64 = 140;
+/// main_window.__init__ 881: the splitter settle timer (120 ms after the last splitter movement → _end_splitter_drag,
+/// which calls _schedule_panel_view_check → another 140 ms).
+pub const SPLITTER_SETTLE_MS: u64 = 120;
 /// card_board.py 23–27.
 pub const DESIGN_W: f32 = 300.0;
 pub const DESIGN_H: f32 = 222.0;
