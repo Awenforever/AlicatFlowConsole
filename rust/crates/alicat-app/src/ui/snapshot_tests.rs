@@ -8110,6 +8110,320 @@ fn gauge_tolerance_config_drives_list_card_reading_colour_like_python() {
 }
 
 #[test]
+fn settings_display_draft_validates_and_applies_like_python_settings_dialog() {
+    // compact_settings.SettingsDialog._build_display (608–635) + _collect (742/745): four editable controls.
+    // DisplayDraft is the working copy: from_cfg clamps/truncates like the Qt widgets' setValue on their ranges;
+    // apply_to validates and writes ui_gauge_tolerance_pct, ui_trend_window_s, ui_scale_mode, ui_scale; a rejected
+    // draft leaves the config byte-for-byte unchanged.
+    use crate::ui::dialogs::DisplayDraft;
+    let mut cfg = demo_config();
+    let d = DisplayDraft::from_cfg(&cfg);
+    assert_eq!(d, DisplayDraft { gauge_tolerance: "2.0".into(), trend_window_s: "60".into(), scale_mode: "auto".into(), ui_scale: "1.00".into() }, "config.example.json: tolerance 2.0, window 60, auto scale 1.00");
+    // from_cfg mirrors Qt setValue clamping / integer conversion / first combo item for unknown data
+    let mut weird = cfg.clone();
+    weird.ui_gauge_tolerance_pct = 0.01; weird.ui_trend_window_s = 5.9; weird.ui_scale_mode = "zoom".into(); weird.ui_scale = 0.0;
+    assert_eq!(DisplayDraft::from_cfg(&weird), DisplayDraft { gauge_tolerance: "0.1".into(), trend_window_s: "20".into(), scale_mode: "auto".into(), ui_scale: "0.90".into() });
+    weird.ui_gauge_tolerance_pct = 99.0; weird.ui_trend_window_s = 1000.9; weird.ui_scale_mode = "manual".into(); weird.ui_scale = 5.0;
+    assert_eq!(DisplayDraft::from_cfg(&weird), DisplayDraft { gauge_tolerance: "50.0".into(), trend_window_s: "300".into(), scale_mode: "manual".into(), ui_scale: "2.00".into() });
+    weird.ui_gauge_tolerance_pct = 2.26; weird.ui_trend_window_s = 60.9; weird.ui_scale = 1.0;
+    assert_eq!(DisplayDraft::from_cfg(&weird), DisplayDraft { gauge_tolerance: "2.3".into(), trend_window_s: "60".into(), scale_mode: "manual".into(), ui_scale: "1.00".into() }, "1-decimal tolerance, truncated integer window, 2-decimal scale");
+    // valid edit
+    let edited = DisplayDraft { gauge_tolerance: "10.0".into(), trend_window_s: "120".into(), scale_mode: "manual".into(), ui_scale: "1.50".into() };
+    let mut c2 = cfg.clone();
+    edited.apply_to(&mut c2).expect("valid display draft");
+    assert_eq!(c2.ui_gauge_tolerance_pct, 10.0);
+    assert_eq!(c2.ui_trend_window_s, 120.0);
+    assert_eq!(c2.ui_scale_mode, "manual");
+    assert_eq!(c2.ui_scale, 1.5);
+    let d2 = DisplayDraft::from_cfg(&c2);
+    assert_eq!(d2, DisplayDraft { gauge_tolerance: "10.0".into(), trend_window_s: "120".into(), scale_mode: "manual".into(), ui_scale: "1.50".into() }, "round trip after apply");
+    let mut restored = c2.clone(); restored.ui_gauge_tolerance_pct = cfg.ui_gauge_tolerance_pct; restored.ui_trend_window_s = cfg.ui_trend_window_s; restored.ui_scale_mode = cfg.ui_scale_mode.clone(); restored.ui_scale = cfg.ui_scale;
+    assert_eq!(serde_json::to_string(&restored).unwrap(), serde_json::to_string(&cfg).unwrap(), "only the four display fields changed");
+    let (errors, _) = alicat_core::config::validate_config(&mut c2);
+    assert!(errors.is_empty(), "edited config passes validate_config: {errors:?}");
+    // boundaries accepted: tolerance 0.1/50.0, window 20/300 integer seconds, scale 0.9/2.0 (auto also accepted)
+    for (tol, trend, mode, scale) in [("0.1", "20", "auto", "0.90"), ("50.0", "300", "manual", "2.00"), ("2.0", "60", "manual", "1.00"), ("2.5", "20", "auto", "1.25")] {
+        let mut c = cfg.clone();
+        let ok = DisplayDraft { gauge_tolerance: tol.into(), trend_window_s: trend.into(), scale_mode: mode.into(), ui_scale: scale.into() };
+        ok.apply_to(&mut c).unwrap_or_else(|e| panic!("boundary tol={tol} trend={trend} mode={mode} scale={scale} must be accepted: {e}"));
+        assert_eq!((c.ui_trend_window_s, c.ui_scale_mode.as_str(), c.ui_scale), (trend.parse::<f64>().unwrap(), mode, scale.parse::<f64>().unwrap()));
+    }
+    // rejected drafts never mutate the config
+    let bads: Vec<(DisplayDraft, &str)> = vec![
+        (DisplayDraft { gauge_tolerance: "0.09".into(), ..edited.clone() }, "实际/设定容差必须在 0.1%–50% 之间"),
+        (DisplayDraft { gauge_tolerance: "50.1".into(), ..edited.clone() }, "实际/设定容差必须在 0.1%–50% 之间"),
+        (DisplayDraft { gauge_tolerance: "abc".into(), ..edited.clone() }, "实际/设定容差不是有效数字"),
+        (DisplayDraft { trend_window_s: "19".into(), ..edited.clone() }, "趋势时间窗口必须在 20–300 s 之间"),
+        (DisplayDraft { trend_window_s: "301".into(), ..edited.clone() }, "趋势时间窗口必须在 20–300 s 之间"),
+        (DisplayDraft { trend_window_s: "20.5".into(), ..edited.clone() }, "趋势时间窗口必须是整数秒"),
+        (DisplayDraft { trend_window_s: "abc".into(), ..edited.clone() }, "趋势时间窗口不是有效数字"),
+        (DisplayDraft { scale_mode: "zoom".into(), ..edited.clone() }, "界面缩放模式必须是 auto 或 manual。"),
+        (DisplayDraft { ui_scale: "0.89".into(), ..edited.clone() }, "缩放倍数必须在 0.9–2.0 之间"),
+        (DisplayDraft { ui_scale: "2.01".into(), ..edited.clone() }, "缩放倍数必须在 0.9–2.0 之间"),
+        (DisplayDraft { ui_scale: "abc".into(), ..edited.clone() }, "缩放倍数不是有效数字"),
+        // disabled-in-auto values are still validated when submitted directly (the UI keeps the stored valid text)
+        (DisplayDraft { scale_mode: "auto".into(), ui_scale: "5".into(), ..edited.clone() }, "缩放倍数必须在 0.9–2.0 之间"),
+    ];
+    let baseline = serde_json::to_string(&cfg).unwrap();
+    for (bad, needle) in &bads {
+        let mut c = cfg.clone();
+        let err = bad.apply_to(&mut c).expect_err("invalid draft must be rejected");
+        assert!(err.contains(needle), "error {err:?} should mention {needle:?} for draft {bad:?}");
+        assert_eq!(serde_json::to_string(&c).unwrap(), baseline, "a rejected draft must not mutate the config: {bad:?}");
+    }
+}
+
+#[test]
+fn ui_scale_resolution_follows_python_app_resolve_ui_scale() {
+    // app.resolve_ui_scale (116–139) + _apply_configured_scale (142–155): manual → cfg.ui_scale (0/None → 1.0),
+    // anything else → logical desktop width / 1920; nearest of (0.9, 1.0, 1.25, 1.5, 1.6), ties to the earlier
+    // entry. effective_ui_scale lets the Rust-only --ui-scale override win when explicitly given and valid.
+    use crate::ui::{effective_ui_scale, resolve_ui_scale, UI_SCALE_CHOICES};
+    assert_eq!(UI_SCALE_CHOICES, [0.9, 1.0, 1.25, 1.5, 1.6]);
+    let mut cfg = demo_config();
+    cfg.ui_scale_mode = "auto".into(); cfg.ui_scale = 1.5;
+    assert_eq!(resolve_ui_scale(&cfg, 1920.0), 1.0, "auto ignores cfg.ui_scale");
+    assert_eq!(resolve_ui_scale(&cfg, 2400.0), 1.25, "1.25 exact");
+    assert_eq!(resolve_ui_scale(&cfg, 2560.0), 1.25, "1.333 → nearest 1.25");
+    assert_eq!(resolve_ui_scale(&cfg, 2880.0), 1.5);
+    assert_eq!(resolve_ui_scale(&cfg, 2970.0), 1.5, "1.546875 → nearest 1.5");
+    assert_eq!(resolve_ui_scale(&cfg, 3072.0), 1.6);
+    assert_eq!(resolve_ui_scale(&cfg, 3840.0), 1.6, "2.0 is capped to the widest allowed step 1.6");
+    assert_eq!(resolve_ui_scale(&cfg, 1728.0), 0.9);
+    assert_eq!(resolve_ui_scale(&cfg, 1440.0), 0.9, "0.75 → nearest 0.9");
+    assert_eq!(resolve_ui_scale(&cfg, 1824.0), 0.9, "0.95 → tie goes to the earlier step 0.9");
+    assert_eq!(resolve_ui_scale(&cfg, 2160.0), 1.0, "1.125 → exact tie goes to the earlier step 1.0");
+    assert_eq!(resolve_ui_scale(&cfg, 2640.0), 1.25, "1.375 → exact tie goes to the earlier step 1.25");
+    assert_eq!(resolve_ui_scale(&cfg, f64::NAN), 1.0, "invalid width falls back to 1920 → 1.0");
+    assert_eq!(resolve_ui_scale(&cfg, 0.0), 1.0);
+    // unknown mode behaves like auto (Python's else branch)
+    cfg.ui_scale_mode = "weird".into();
+    assert_eq!(resolve_ui_scale(&cfg, 2880.0), 1.5);
+    // manual: nearest allowed step of cfg.ui_scale (or 1.0 when 0 / non-finite) regardless of desktop width
+    cfg.ui_scale_mode = "manual".into(); cfg.ui_scale = 1.5;
+    assert_eq!(resolve_ui_scale(&cfg, 1920.0), 1.5);
+    assert_eq!(resolve_ui_scale(&cfg, 3840.0), 1.5, "manual ignores desktop width");
+    for (raw, want) in [(1.0, 1.0), (1.25, 1.25), (1.6, 1.6), (1.37, 1.25), (1.7, 1.6), (0.95, 0.9), (0.0, 1.0)] {
+        cfg.ui_scale = raw;
+        assert_eq!(resolve_ui_scale(&cfg, 2880.0), want, "manual ui_scale {raw} → {want}");
+    }
+    cfg.ui_scale = f64::NAN;
+    assert_eq!(resolve_ui_scale(&cfg, 2880.0), 1.0, "non-finite manual value behaves like 1.0");
+    // effective startup scale: valid explicit CLI flag wins, invalid/absent falls back to config resolution
+    cfg.ui_scale_mode = "auto".into();
+    assert_eq!(effective_ui_scale(Some(1.25), &cfg, 1920.0), 1.25, "explicit --ui-scale overrides the config");
+    assert_eq!(effective_ui_scale(Some(1.1), &cfg, 1920.0), 1.1, "explicit CLI values are used verbatim (existing behaviour)");
+    assert_eq!(effective_ui_scale(None, &cfg, 2880.0), 1.5);
+    assert_eq!(effective_ui_scale(Some(0.0), &cfg, 2880.0), 1.5, "invalid CLI value falls back to config");
+    assert_eq!(effective_ui_scale(Some(f32::NAN), &cfg, 2880.0), 1.5);
+    assert_eq!(effective_ui_scale(Some(-2.0), &cfg, 2880.0), 1.5);
+    cfg.ui_scale_mode = "manual".into(); cfg.ui_scale = 1.25;
+    assert_eq!(effective_ui_scale(None, &cfg, 1920.0), 1.25);
+}
+
+#[test]
+fn settings_display_save_persists_logs_restart_notice_only_when_scale_changes_and_keeps_connection() {
+    // main_window.open_settings after SettingsDialog.accept() on the 显示 page: persist the four display fields,
+    // log the generic non-link summary, never restart the worker/simulator. Tolerance and trend window are read
+    // live by Rust; a changed (scale_mode, round(scale,4)) logs the restart notice (Python raises the 需要重启
+    // QMessageBox and optionally relaunches; Rust logs + closes for now and keeps the current zoom).
+    use crate::ui::dialogs::DisplayDraft;
+    use crate::ui::Dialog;
+    use crate::ui::dialogs::DialogResult;
+    let dir = std::env::temp_dir().join(format!("alicat-display-save-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mkstate = |name: &str| -> UiState {
+        let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        state.config_path_override = Some(dir.join(name));
+        state.stats_path = dir.join(format!("{name}.stats.json"));
+        state.set_session_base(dir.join(format!("{name}.logs")));
+        state.poll_now(); state.freeze_poll = true; state.logs.clear();
+        state
+    };
+    // (1) tolerance / trend window only: no restart notice
+    {
+        let mut view = MainView::new(mkstate("cfg-display-1.json"));
+        assert!(view.state.connected);
+        let sims = |v: &MainView| -> usize { v.state.logs.iter().filter(|e| e.text.contains("模拟器已启动")).count() };
+        let sims_before = sims(&view); let conn_before = view.state.connected_at; let snaps = view.state.snapshots.len();
+        let mut draft = DisplayDraft::from_cfg(&view.state.cfg);
+        assert_eq!((draft.scale_mode.as_str(), draft.ui_scale.as_str()), ("auto", "1.00"));
+        draft.gauge_tolerance = "10.0".into(); draft.trend_window_s = "120".into();
+        view.dialog = Dialog::Settings; view.dialog_state.display_draft = Some(draft.clone()); view.dialog_state.error = None;
+        view.apply_dialog_result(DialogResult::SaveDisplay(draft));
+        let logs: Vec<(String, String)> = view.state.logs.iter().map(|e| (e.level.clone(), e.text.clone())).collect();
+        assert_eq!(logs.last().map(|(l, t)| (l.as_str(), t.as_str())), Some(("INFO", "设置已保存；本次改动不影响连接，保持在线。")), "generic save summary: {logs:?}");
+        assert!(logs.iter().all(|(_, t)| !t.contains("界面缩放已修改")), "no restart notice when the scale did not change: {logs:?}");
+        assert_eq!((view.state.cfg.ui_gauge_tolerance_pct, view.state.cfg.ui_trend_window_s), (10.0, 120.0));
+        assert_eq!((view.state.cfg.ui_scale_mode.as_str(), view.state.cfg.ui_scale), ("auto", 1.0), "untouched scale fields stay");
+        assert!(view.dialog == Dialog::None && view.dialog_state.display_draft.is_none() && view.dialog_state.error.is_none());
+        assert_eq!(sims(&view), sims_before, "display save must not restart the simulator");
+        assert_eq!(view.state.connected_at, conn_before, "no reconnect for a non-link edit");
+        assert_eq!(view.state.snapshots.len(), snaps);
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("cfg-display-1.json")).unwrap()).unwrap();
+        assert_eq!((saved["ui_gauge_tolerance_pct"].as_f64(), saved["ui_trend_window_s"].as_f64()), (Some(10.0), Some(120.0)));
+        assert_eq!(saved["ui_scale_mode"], "auto");
+    }
+    // (2) invalid draft: dialog stays open, WARN + inline error, nothing written, draft kept for correction
+    {
+        let mut view = MainView::new(mkstate("cfg-display-invalid.json"));
+        let conn_before = view.state.connected_at;
+        view.dialog = Dialog::Settings; view.dialog_state.settings_tab = 3;
+        let mut bad = DisplayDraft::from_cfg(&view.state.cfg);
+        bad.gauge_tolerance = "0".into(); bad.trend_window_s = "120".into(); bad.scale_mode = "manual".into(); bad.ui_scale = "1.50".into();
+        view.dialog_state.display_draft = Some(bad.clone()); view.dialog_state.error = None;
+        view.apply_dialog_result(DialogResult::SaveDisplay(bad));
+        assert!(view.dialog == Dialog::Settings, "invalid draft keeps the settings dialog open");
+        assert_eq!(view.dialog_state.error.as_deref(), Some("实际/设定容差必须在 0.1%–50% 之间"));
+        let last = view.state.logs.last().map(|e| (e.level.clone(), e.text.clone())).unwrap();
+        assert_eq!(last, ("WARN".into(), "显示设置无效：实际/设定容差必须在 0.1%–50% 之间".into()));
+        assert_eq!((view.state.cfg.ui_gauge_tolerance_pct, view.state.cfg.ui_trend_window_s, view.state.cfg.ui_scale_mode.as_str(), view.state.cfg.ui_scale), (2.0, 60.0, "auto", 1.0), "config untouched on validation failure");
+        assert_eq!(view.dialog_state.display_draft.as_ref().map(|d| (d.gauge_tolerance.as_str(), d.scale_mode.as_str(), d.ui_scale.as_str())), Some(("0", "manual", "1.50")), "draft kept for correction");
+        assert!(!dir.join("cfg-display-invalid.json").exists(), "nothing written on validation failure");
+        assert_eq!(view.state.connected_at, conn_before);
+    }
+    // (3) scale change (manual + 1.50): summary line followed by the restart notice; live zoom untouched
+    {
+        let mut view = MainView::new(mkstate("cfg-display-3.json"));
+        let conn_before = view.state.connected_at;
+        let draft = DisplayDraft { gauge_tolerance: "2.0".into(), trend_window_s: "60".into(), scale_mode: "manual".into(), ui_scale: "1.50".into() };
+        view.dialog = Dialog::Settings; view.dialog_state.display_draft = Some(draft.clone());
+        let zoom_before = view.ui_scale;
+        view.apply_dialog_result(DialogResult::SaveDisplay(draft));
+        let logs: Vec<(String, String)> = view.state.logs.iter().map(|e| (e.level.clone(), e.text.clone())).collect();
+        assert_eq!(logs.len(), 2, "summary + restart notice: {logs:?}");
+        assert_eq!(logs[0], ("INFO".into(), "设置已保存；本次改动不影响连接，保持在线。".into()));
+        assert_eq!(logs[1], ("INFO".into(), "界面缩放已修改，需要重启软件后生效。".into()));
+        assert_eq!((view.state.cfg.ui_scale_mode.as_str(), view.state.cfg.ui_scale), ("manual", 1.5));
+        assert_eq!(view.ui_scale, zoom_before, "the running zoom is not changed; the new scale applies on the next start");
+        assert!(view.dialog == Dialog::None && view.dialog_state.display_draft.is_none());
+        assert_eq!(view.state.connected_at, conn_before, "no reconnect for a display change");
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("cfg-display-3.json")).unwrap()).unwrap();
+        assert_eq!((saved["ui_scale_mode"].as_str(), saved["ui_scale"].as_f64()), (Some("manual"), Some(1.5)));
+    }
+    // (4) mode change alone counts (auto+1.00 → manual+1.00): Python compares the (mode, round(scale,4)) tuple
+    {
+        let mut view = MainView::new(mkstate("cfg-display-4.json"));
+        let draft = DisplayDraft { gauge_tolerance: "2.0".into(), trend_window_s: "60".into(), scale_mode: "manual".into(), ui_scale: "1.00".into() };
+        view.dialog = Dialog::Settings; view.dialog_state.display_draft = Some(draft.clone());
+        view.apply_dialog_result(DialogResult::SaveDisplay(draft));
+        let last = view.state.logs.last().map(|e| e.text.clone()).unwrap_or_default();
+        assert_eq!(last, "界面缩放已修改，需要重启软件后生效。", "mode-only change triggers the restart notice");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_display_page_edits_and_saves_through_the_dialog_like_python() {
+    // The 显示 tab is an editable 视图 card: 实际/设定容差, 趋势时间窗口, 界面缩放 (combo cycles auto ↔ manual) and
+    // 缩放倍数 (disabled grey field while auto, editable after switching to 手动). Edits stay in DisplayDraft across
+    // frames; an invalid tolerance on 保存 keeps the dialog open with inline error + WARN and writes nothing; a
+    // valid save persists the four fields, logs the summary and (scale changed) the restart notice.
+    use crate::ui::dialogs::DisplayDraft;
+    use egui_kittest::Harness;
+    use crate::ui::Dialog;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("alicat-display-ui-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg0 = demo_config();
+    let initial = DisplayDraft::from_cfg(&cfg0);
+    assert_eq!(initial, DisplayDraft { gauge_tolerance: "2.0".into(), trend_window_s: "60".into(), scale_mode: "auto".into(), ui_scale: "1.00".into() });
+    let mut state = UiState::new(cfg0, "config.example.json".into(), false, false);
+    state.config_path_override = Some(dir.join("cfg-display-ui.json"));
+    state.stats_path = dir.join("stats.json");
+    state.set_session_base(dir.join("logs"));
+    state.logs.clear();
+    let mut view = MainView::dialog_only(state, Dialog::Settings);
+    view.dialog_state.settings_tab = 3;
+    let (w, h) = (984.0_f32, 807.0_f32);
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_step_dt(1.0 / 60.0).with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step(); harn.step();
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let ctrl_a = |h: &mut Harness<MainView>| {
+        let m = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: m }); h.step();
+        h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: false, repeat: false, modifiers: m }); h.step(); h.step();
+    };
+    let type_text = |h: &mut Harness<MainView>, s: &str| { h.event(egui::Event::Text(s.to_string())); h.step(); h.step(); };
+    let draft = |h: &Harness<MainView>| -> DisplayDraft { h.state().dialog_state.display_draft.clone().expect("display draft initialised on first paint") };
+    assert!(harn.state().dialog == Dialog::Settings && harn.state().dialog_state.settings_tab == 3);
+    assert_eq!(draft(&harn), initial, "draft starts from the configured display fields");
+    // 显示 tab content card: rect 984×807 → content = (24,332)..(960,731); row y = top+78+i*44; controls 30 px tall.
+    // left column control (left+150, y−15) 300 wide → centre (324, y); right column (left+600, y−15) 210 wide → centre (729, y).
+    let row_y = |i: f32| 332.0 + 78.0 + i * 44.0;
+    let save_btn = egui::pos2(984.0 - 24.0 - 56.0 + 28.0, 807.0 - 52.0 + 15.0);
+    // (1) 界面缩放 is 自动 initially → 缩放倍数 is a disabled grey field: clicking and typing does not change it
+    assert_eq!(draft(&harn).scale_mode, "auto");
+    lclick(&mut harn, egui::pos2(729.0, row_y(1.0)));
+    ctrl_a(&mut harn);
+    type_text(&mut harn, "1.8");
+    assert_eq!(draft(&harn).ui_scale, "1.00", "the disabled 缩放倍数 field ignores clicks and typing in auto mode");
+    // (2) switch 界面缩放 to 手动 by clicking the combo: the scale field becomes editable
+    lclick(&mut harn, egui::pos2(324.0, row_y(1.0)));
+    assert_eq!(draft(&harn).scale_mode, "manual", "scale mode combo toggled to manual");
+    lclick(&mut harn, egui::pos2(729.0, row_y(1.0)));
+    ctrl_a(&mut harn);
+    type_text(&mut harn, "1.5");
+    assert_eq!(draft(&harn).ui_scale, "1.5", "manual mode enables editing the scale multiplier");
+    // (3) 实际/设定容差 and 趋势时间窗口
+    lclick(&mut harn, egui::pos2(324.0, row_y(0.0)));
+    ctrl_a(&mut harn);
+    type_text(&mut harn, "10");
+    assert_eq!(draft(&harn).gauge_tolerance, "10");
+    lclick(&mut harn, egui::pos2(729.0, row_y(0.0)));
+    ctrl_a(&mut harn);
+    type_text(&mut harn, "120");
+    assert_eq!(draft(&harn).trend_window_s, "120");
+    assert_eq!(draft(&harn).scale_mode, "manual", "earlier edits survive later field edits");
+    assert_eq!(draft(&harn).ui_scale, "1.5");
+    // clean evidence screenshot of the edited page (manual, 10, 120, 1.5)
+    let img = harn.render().expect("wgpu render settings display");
+    let docs = worktree().join("docs/rust-verify/ui");
+    let _ = std::fs::create_dir_all(&docs);
+    img.save(docs.join("settings_display_editable.png")).expect("save evidence png");
+    // (4) 保存 with tolerance 0: rejected, dialog stays open, inline error + WARN, nothing written, draft kept
+    lclick(&mut harn, egui::pos2(324.0, row_y(0.0)));
+    ctrl_a(&mut harn);
+    type_text(&mut harn, "0");
+    assert_eq!(draft(&harn).gauge_tolerance, "0");
+    lclick(&mut harn, save_btn);
+    assert!(harn.state().dialog == Dialog::Settings, "invalid tolerance keeps the dialog open");
+    assert_eq!(harn.state().dialog_state.error.as_deref(), Some("实际/设定容差必须在 0.1%–50% 之间"));
+    assert_eq!(harn.state().state.logs.last().map(|e| (e.level.as_str(), e.text.as_str())), Some(("WARN", "显示设置无效：实际/设定容差必须在 0.1%–50% 之间")));
+    assert!(!dir.join("cfg-display-ui.json").exists(), "nothing written on validation failure");
+    assert_eq!(harn.state().state.cfg.ui_gauge_tolerance_pct, 2.0);
+    assert_eq!((draft(&harn).trend_window_s.as_str(), draft(&harn).scale_mode.as_str(), draft(&harn).ui_scale.as_str()), ("120", "manual", "1.5"), "draft values remain after the rejected save");
+    // (5) fix tolerance → 10 and save: persisted, dialog closes, summary + restart notice logged (scale changed)
+    lclick(&mut harn, egui::pos2(324.0, row_y(0.0)));
+    ctrl_a(&mut harn);
+    type_text(&mut harn, "10");
+    assert_eq!(draft(&harn).gauge_tolerance, "10");
+    let n_before_save = harn.state().state.logs.len();
+    lclick(&mut harn, save_btn);
+    assert!(harn.state().dialog == Dialog::None, "valid save closes the dialog");
+    assert!(harn.state().dialog_state.display_draft.is_none() && harn.state().dialog_state.error.is_none());
+    let c = &harn.state().state.cfg;
+    assert_eq!((c.ui_gauge_tolerance_pct, c.ui_trend_window_s, c.ui_scale_mode.as_str(), c.ui_scale), (10.0, 120.0, "manual", 1.5));
+    let new_logs: Vec<(String, String)> = harn.state().state.logs.iter().skip(n_before_save).map(|e| (e.level.clone(), e.text.clone())).collect();
+    assert_eq!(new_logs.len(), 2, "summary + restart notice after the valid save (the earlier rejected-save WARN is before the watermark): {new_logs:?}");
+    assert_eq!(new_logs[0], ("INFO".into(), "设置已保存；本次改动不影响连接，保持在线。".into()));
+    assert_eq!(new_logs[1], ("INFO".into(), "界面缩放已修改，需要重启软件后生效。".into()));
+    assert!(!harn.state().state.connected, "saving display fields does not connect or reconnect");
+    let path = dir.join("cfg-display-ui.json");
+    assert!(path.exists(), "config persisted");
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!((saved["ui_gauge_tolerance_pct"].as_f64(), saved["ui_trend_window_s"].as_f64(), saved["ui_scale"].as_f64()), (Some(10.0), Some(120.0), Some(1.5)));
+    assert_eq!((saved["ui_scale_mode"].as_str(), saved["safety"]["on_failure"].as_str(), saved["crash_policy"].as_str()), (Some("manual"), Some("shut_all"), Some("zero")), "display save leaves safety/crash policy untouched");
+    drop(harn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;

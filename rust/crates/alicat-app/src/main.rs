@@ -90,8 +90,9 @@ struct Args {
     /// Output JSON path.
     #[arg(long)] output: Option<String>,
     #[arg(long)] ui_smoke: bool,
-    /// UI zoom factor for high-DPI displays (e.g. 1.25 or 1.5; default 1.0).
-    #[arg(long, default_value_t = 1.0)] ui_scale: f32,
+    /// UI zoom factor override for high-DPI displays (e.g. 1.25 or 1.5). Omitted → the saved
+    /// config's ui_scale_mode / ui_scale is resolved like Python app.resolve_ui_scale.
+    #[arg(long)] ui_scale: Option<f32>,
     #[arg(long)] ui_smoke_output: Option<String>,
 }
 
@@ -720,7 +721,9 @@ fn snapshot_mode(args: &Args, output: &str) -> i32 {
     if let Some(path) = args.excel.as_deref() { state.load_workbook(path); }
     state.poll_now();
     let mut view = ui::MainView::new(state);
-    let scale = if args.ui_scale.is_finite() && args.ui_scale > 0.0 { args.ui_scale } else { 1.0 };
+    // snapshot/--ui-smoke stay deterministic at 1.0 unless the caller explicitly passes --ui-scale
+    // (the saved config scale is applied by the GUI entry point, not by the offscreen snapshot tool).
+    let scale = match args.ui_scale { Some(s) if s.is_finite() && s > 0.0 => s, _ => 1.0 };
     view.ui_scale = scale;
     match ui::render_offscreen(view, 1400.0 * scale, 860.0 * scale) {
         Ok(image) => {
@@ -775,7 +778,20 @@ fn set_app_user_model_id() {
 #[cfg(not(windows))]
 fn set_app_user_model_id() {}
 
-fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str>, control_port: i64, ui_scale: f32) -> Result<i32, Box<dyn std::error::Error>> {
+/// Python app._logical_desktop_width: GetSystemMetrics(0) * 96 / max(96, GetDpiForSystem());
+/// falls back to 1920 on non-Windows or an invalid metric (which resolves auto to 1.0).
+#[cfg(windows)]
+fn logical_desktop_width() -> f64 {
+    #[link(name = "user32")]
+    unsafe extern "system" { fn GetSystemMetrics(nindex: i32) -> i32; fn GetDpiForSystem() -> u32; }
+    let width = unsafe { GetSystemMetrics(0) } as f64;
+    let dpi = unsafe { GetDpiForSystem() } as f64;
+    if width > 0.0 && dpi.is_finite() && dpi > 0.0 { width * 96.0 / dpi.max(96.0) } else { 1920.0 }
+}
+#[cfg(not(windows))]
+fn logical_desktop_width() -> f64 { 1920.0 }
+
+fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str>, control_port: i64, ui_scale: Option<f32>) -> Result<i32, Box<dyn std::error::Error>> {
     let data_dir = alicat_core::config::app_data_dir();
     let state = ui::UiState::from_config_file(config, demo, read_only).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
     // One console per machine (demo mode is exempt, like the reference).
@@ -820,7 +836,11 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
     }
     // session.json: the session folder describes itself for a later reader (app.py _write_session_meta)
     view.state.write_session_meta();
-    view.ui_scale = if ui_scale.is_finite() && ui_scale > 0.0 { ui_scale } else { 1.0 };
+    // Python app._apply_configured_scale runs before QApplication: manual → cfg.ui_scale, auto →
+    // logical desktop width / 1920, snapped to UI_SCALE_CHOICES. Rust-only --ui-scale still overrides.
+    // (egui applies the factor once in MainView::ensure_boot; the window starts 1400×860 logical at 1.0.)
+    let startup_scale = ui::effective_ui_scale(ui_scale, &view.state.cfg, logical_desktop_width());
+    view.ui_scale = startup_scale;
     // brief startup splash before the main window content (see ui/startup_splash.py)
     view.splash_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(view.splash_total_ms));
     // Windows identifies the process by an explicit AppUserModelID so the taskbar button belongs to

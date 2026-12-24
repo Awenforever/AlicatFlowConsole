@@ -1589,7 +1589,7 @@ impl MainView {
                                     if will_reconnect { "设置已保存；串口/设备连接换过，正在按新配置自动重连。" } else { "设置已保存；连接未改动，保持在线。" }
                                 } else { "设置已保存；本次改动不影响连接，保持在线。" };
                                 self.state.push_log("INFO", msg.to_string());
-                                self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.error = None; self.dialog = Dialog::None;
+                                self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.error = None; self.dialog = Dialog::None;
                                 if link_changed && was_connected { self.state.disconnect(); }
                                 if will_reconnect { self.state.reconnect_with_current_cfg(); }
                             }
@@ -1618,11 +1618,45 @@ impl MainView {
                             self.cancel_source_pick();
                             self.state.log_card_unit_declarations();
                             self.state.push_log("INFO", "设置已保存；本次改动不影响连接，保持在线。".into());
-                            self.dialog_state.safety_draft = None; self.dialog_state.error = None; self.dialog = Dialog::None;
+                            self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.error = None; self.dialog = Dialog::None;
                         }
                         Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
                     },
                     Err(msg) => { self.state.push_log("WARN", format!("安全设置无效：{msg}")); self.dialog_state.error = Some(msg); }
+                }
+            }
+            DialogResult::SaveDisplay(draft) => {
+                // main_window.open_settings after SettingsDialog.accept() on the 显示 page: the dialog works on a
+                // config copy; _collect writes ui_scale_mode / ui_scale / ui_gauge_tolerance_pct / ui_trend_window_s
+                // and _save runs validate_config before persisting. Display fields do not touch the live link. The
+                // tolerance and trend window are read from cfg each frame (immediate), while ui_scale is applied
+                // at startup only: when mode or round(scale, 4) changed Python shows the 需要重启 prompt; Rust logs
+                // the restart notice and leaves the current zoom untouched (relaunch prompt not ported yet).
+                let before_cfg = self.state.cfg.clone();
+                let outcome: Result<alicat_core::model::AppConfig, String> = (|| {
+                    let mut cfg = self.state.cfg.clone();
+                    draft.apply_to(&mut cfg)?;
+                    let (errors, _warnings) = alicat_core::config::validate_config(&mut cfg);
+                    if !errors.is_empty() { return Err(errors.join("；")); }
+                    Ok(cfg)
+                })();
+                match outcome {
+                    Ok(cfg) => {
+                        let scale_changed = cfg.ui_scale_mode != before_cfg.ui_scale_mode
+                            || (cfg.ui_scale * 10000.0).round() != (before_cfg.ui_scale * 10000.0).round();
+                        match self.state.apply_config_and_save(cfg) {
+                            Ok(_path) => {
+                                // main_window.open_settings → _rebuild_cards() logs the unit declarations before the summary.
+                                self.cancel_source_pick();
+                                self.state.log_card_unit_declarations();
+                                self.state.push_log("INFO", "设置已保存；本次改动不影响连接，保持在线。".into());
+                                if scale_changed { self.state.push_log("INFO", "界面缩放已修改，需要重启软件后生效。".into()); }
+                                self.dialog_state.display_draft = None; self.dialog_state.error = None; self.dialog = Dialog::None;
+                            }
+                            Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
+                        }
+                    }
+                    Err(msg) => { self.state.push_log("WARN", format!("显示设置无效：{msg}")); self.dialog_state.error = Some(msg); }
                 }
             }
             DialogResult::DiagnosticFix(fix, data) => {
@@ -1635,7 +1669,7 @@ impl MainView {
                     }
                     "open_settings" => {
                         self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0;
-                        self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.error = None;
+                        self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.error = None;
                         self.state.push_log("INFO", "诊断修复：打开全局设置".into());
                     }
                     "open_device" => {
@@ -3083,7 +3117,7 @@ impl MainView {
                 if path.is_empty() { self.pick_excel(); } else { self.open_import_dialog(&path); }
             }
             Action::Scan => { self.open_scan_dialog(); }
-            Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.error = None; }
+            Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.error = None; }
             Action::Diagnostics => { self.open_diagnostics(); }
             Action::ToggleDemo => { self.state.toggle_demo(); self.cancel_source_pick(); },
             Action::ToggleReadOnly => self.toggle_read_only(),

@@ -36,6 +36,8 @@ pub enum DialogResult {
     SaveSerial(Vec<PortConfig>),
     /// Settings 安全 page (compact_settings.SettingsDialog._collect → cfg.safety / cfg.crash_policy).
     SaveSafety(SafetyDraft),
+    /// Settings 显示 page (compact_settings.SettingsDialog._collect → cfg.ui_* display fields).
+    SaveDisplay(DisplayDraft),
     ResetBuffers,
     ExitCancel,
     ExitConfirm,
@@ -169,6 +171,58 @@ impl SafetyDraft {
     }
 }
 
+/// Editable working copy of the Settings 显示 page: compact_settings.SettingsDialog._build_display /
+/// _collect. Four controls: 实际/设定容差 QDoubleSpinBox 0.1–50.0 % (1 decimal, cfg.ui_gauge_tolerance_pct),
+/// 趋势时间窗口 QSpinBox 20–300 s (integer, cfg.ui_trend_window_s), 界面缩放 FlatCombo auto/manual
+/// (cfg.ui_scale_mode) and 缩放倍数 QDoubleSpinBox 0.9–2.0 step 0.25 x (2 decimals, cfg.ui_scale; enabled
+/// only while 界面缩放 is 手动 — disabled in auto, like scale_value.setEnabled(...)). Numeric fields stay text
+/// while editing; from_cfg clamps/truncates like Qt setValue on the configured ranges.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplayDraft {
+    pub gauge_tolerance: String,
+    pub trend_window_s: String,
+    pub scale_mode: String,
+    pub ui_scale: String,
+}
+impl DisplayDraft {
+    pub fn from_cfg(cfg: &AppConfig) -> Self {
+        let tol = if cfg.ui_gauge_tolerance_pct.is_finite() { cfg.ui_gauge_tolerance_pct.clamp(0.1, 50.0) } else { 2.0 };
+        let trend = if cfg.ui_trend_window_s.is_finite() { cfg.ui_trend_window_s.trunc().clamp(20.0, 300.0) as i64 } else { 60 };
+        let mode = if cfg.ui_scale_mode == "manual" { "manual" } else { "auto" };
+        let scale = if cfg.ui_scale.is_finite() { cfg.ui_scale.clamp(0.9, 2.0) } else { 1.0 };
+        Self {
+            gauge_tolerance: format!("{:.1}", tol),
+            trend_window_s: format!("{}", trend),
+            scale_mode: mode.into(),
+            ui_scale: format!("{:.2}", scale),
+        }
+    }
+    /// Validate and apply the four display fields onto a config copy (SettingsDialog._collect 742/745):
+    /// ui_scale_mode, ui_scale, ui_gauge_tolerance_pct and ui_trend_window_s; everything else is untouched.
+    /// Rejected drafts never mutate the config (validate first, write last).
+    pub fn apply_to(&self, cfg: &mut AppConfig) -> Result<(), String> {
+        let tol: f64 = self.gauge_tolerance.trim().parse().map_err(|_| "实际/设定容差不是有效数字".to_string())?;
+        if !tol.is_finite() || !(0.1..=50.0).contains(&tol) { return Err("实际/设定容差必须在 0.1%–50% 之间".into()); }
+        let trend_text = self.trend_window_s.trim();
+        let trend: i64 = match trend_text.parse() {
+            Ok(v) => v,
+            Err(_) => {
+                if trend_text.parse::<f64>().map(|v| v.is_finite()).unwrap_or(false) { return Err("趋势时间窗口必须是整数秒".into()); }
+                return Err("趋势时间窗口不是有效数字".into());
+            }
+        };
+        if !(20..=300).contains(&trend) { return Err("趋势时间窗口必须在 20–300 s 之间".into()); }
+        if self.scale_mode != "auto" && self.scale_mode != "manual" { return Err("界面缩放模式必须是 auto 或 manual。".into()); }
+        let scale: f64 = self.ui_scale.trim().parse().map_err(|_| "缩放倍数不是有效数字".to_string())?;
+        if !scale.is_finite() || !(0.9..=2.0).contains(&scale) { return Err("缩放倍数必须在 0.9–2.0 之间".into()); }
+        cfg.ui_gauge_tolerance_pct = tol;
+        cfg.ui_trend_window_s = trend as f64;
+        cfg.ui_scale_mode = self.scale_mode.clone();
+        cfg.ui_scale = scale;
+        Ok(())
+    }
+}
+
 pub struct DialogState {
     pub help_topic: usize,
     /// Help dialog search box text (help_dialog.HelpDialog.search); empty = show the selected section.
@@ -196,6 +250,8 @@ pub struct DialogState {
     pub serial_draft: Option<SerialDraft>,
     /// Settings 安全 page draft (lazily built from cfg on first paint; reset when the dialog is opened or saved).
     pub safety_draft: Option<SafetyDraft>,
+    /// Settings 显示 page draft (lazily built from cfg on first paint; reset when the dialog is opened or saved).
+    pub display_draft: Option<DisplayDraft>,
     pub error: Option<String>,
     pub diagnostics: Vec<alicat_core::diagnostics::Finding>,
     /// Diagnostics dialog tab: 0 问题 · 1 设备 · 2 串口 · 3 通信原帧 · 4 配置 (Python QTabWidget order).
@@ -274,7 +330,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, safety_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, safety_draft: None, display_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None } }
 }
 
 impl DialogState {
@@ -1813,14 +1869,7 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
             ("映射列数".to_string(), format!("{}", state.cfg.excel.mappings.len())),
         ].into_iter().chain(state.cfg.excel.mappings.iter().map(|m| (format!("· {}", m.device_id), format!("列 {} / 表头 {} / 单位 {} / ×{} +{}", if m.column.is_empty() { "—" } else { &m.column }, if m.header.is_empty() { "—" } else { &m.header }, if m.unit.is_empty() { "设备单位" } else { &m.unit }, m.scale, m.offset)))).collect::<Vec<_>>()),
         2 => { if let Some(res) = paint_settings_safety(ui, p, content, state, dstate) { result = Some(res); } }
-        3 => paint_settings_kv(ui, p, content, "显示", &[
-            ("视图模式".to_string(), state.cfg.ui_view_mode.clone()),
-            ("趋势窗口".to_string(), format!("{:.1} s", state.cfg.ui_trend_window_s)),
-            ("缩放模式".to_string(), state.cfg.ui_scale_mode.clone()),
-            ("缩放".to_string(), format!("{:.2}", state.cfg.ui_scale)),
-            ("量程容差".to_string(), format!("{:.1} %", state.cfg.ui_gauge_tolerance_pct)),
-            ("设备顺序".to_string(), if state.cfg.ui_card_order.is_empty() { "（配置顺序）".into() } else { state.cfg.ui_card_order.join(" → ") }),
-        ]),
+        3 => { if let Some(res) = paint_settings_display(ui, p, content, state, dstate) { result = Some(res); } }
         _ => { if let Some(res) = paint_settings_runtime(ui, p, content, state) { result = Some(res); } }
     }
 
@@ -1837,11 +1886,69 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
             if let Some(draft) = dstate.serial_draft.clone() { return Some(DialogResult::SaveSerial(draft.rows)); }
         } else if dstate.settings_tab == 2 {
             if let Some(draft) = dstate.safety_draft.clone() { return Some(DialogResult::SaveSafety(draft)); }
+        } else if dstate.settings_tab == 3 {
+            if let Some(draft) = dstate.display_draft.clone() { return Some(DialogResult::SaveDisplay(draft)); }
         } else {
-            return Some(DialogResult::Notify("保存设置：当前标签页为只读展示，字段编辑在串口、安全标签页与设备对话框中提供".into()));
+            return Some(DialogResult::Notify("保存设置：当前标签页为只读展示，字段编辑在串口、安全、显示标签页与设备对话框中提供".into()));
         }
     }
     result
+}
+
+/// Settings 显示 page (compact_settings.SettingsDialog._build_display, lines 608–635): the 视图 card.
+/// _form_grid(110) holds two label+control pairs per row: row 0 实际/设定容差 + 趋势时间窗口,
+/// row 1 界面缩放 + 缩放倍数; two statusText paragraphs sit below (the restart hint and 超出容差视为未到位。).
+/// 界面缩放 cycles 自动（按桌面宽度）↔ 手动 on click; 缩放倍数 is only editable in 手动 mode (disabled grey field
+/// otherwise, like scale_value.setEnabled(scale_mode.currentData() == "manual")).
+fn paint_settings_display(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {
+    if dstate.display_draft.is_none() { dstate.display_draft = Some(DisplayDraft::from_cfg(&state.cfg)); }
+    let x0 = card_rect.left() + 20.0;
+    widgets::text(p, pos2(x0, card_rect.top() + 24.0), Align2::LEFT_CENTER, "视图", theme::semibold(13.0), INK);
+    let lf = theme::regular(12.5);
+    let row_h = 44.0_f32;
+    let row_y = |i: usize| card_rect.top() + 78.0 + i as f32 * row_h;
+    let col1_label_r = card_rect.left() + 140.0;
+    let col1_ctrl = card_rect.left() + 150.0;
+    let col1_w = 300.0_f32;
+    let col2_label_r = card_rect.left() + 590.0;
+    let col2_ctrl = card_rect.left() + 600.0;
+    let col2_w = 210.0_f32;
+    let ctrl = |x: f32, w: f32, y: f32| Rect::from_min_size(pos2(x, y - 15.0), vec2(w, 30.0));
+    let draft = dstate.display_draft.as_mut().unwrap();
+    // row 0 — 实际/设定容差 (0.1..50.0 %, decimals 1) · 趋势时间窗口 (20..300 s, integer)
+    widgets::text(p, pos2(col1_label_r, row_y(0)), Align2::RIGHT_CENTER, "实际/设定容差", lf.clone(), MUTED);
+    text_input(ui, p, ctrl(col1_ctrl, col1_w, row_y(0)), &mut draft.gauge_tolerance, ui.id().with("set_display_tolerance"), true);
+    widgets::text(p, pos2(col2_label_r, row_y(0)), Align2::RIGHT_CENTER, "趋势时间窗口", lf.clone(), MUTED);
+    text_input(ui, p, ctrl(col2_ctrl, col2_w, row_y(0)), &mut draft.trend_window_s, ui.id().with("set_display_trend_window"), true);
+    // row 1 — 界面缩放 (auto/manual combo) · 缩放倍数 (0.9..2.0, decimals 2, enabled only in manual)
+    widgets::text(p, pos2(col1_label_r, row_y(1)), Align2::RIGHT_CENTER, "界面缩放", lf.clone(), MUTED);
+    let mode_label = if draft.scale_mode == "manual" { "手动" } else { "自动（按桌面宽度）" };
+    if field(ui, p, ctrl(col1_ctrl, col1_w, row_y(1)), mode_label, true, ui.id().with("set_display_scale_mode")) {
+        draft.scale_mode = if draft.scale_mode == "manual" { "auto".into() } else { "manual".into() };
+    }
+    widgets::text(p, pos2(col2_label_r, row_y(1)), Align2::RIGHT_CENTER, "缩放倍数", lf.clone(), MUTED);
+    let scale_rect = ctrl(col2_ctrl, col2_w, row_y(1));
+    if draft.scale_mode == "manual" {
+        text_input(ui, p, scale_rect, &mut draft.ui_scale, ui.id().with("set_display_scale_value"), true);
+    } else {
+        // disabled QDoubleSpinBox while 自动: grey chrome, grey value, no text editing, pointer passes through
+        widgets::rounded(p, scale_rect, 8, Color32::from_rgb(0xF2, 0xF4, 0xF7), Some(FIELD_LINE));
+        widgets::text(p, pos2(scale_rect.left() + 10.0, scale_rect.center().y), Align2::LEFT_CENTER, &draft.ui_scale, theme::regular(12.5), SUBTLE);
+    }
+    // statusText paragraphs (verbatim from compact_settings.py 630–633)
+    let hf = theme::regular(11.5);
+    let mut hy = row_y(1) + 44.0;
+    for hint in [
+        "界面缩放改完需要重启软件生效；自动值按桌面逻辑宽度取 0.25 的倍数（1.25 / 1.5 最清晰）。",
+        "超出容差视为未到位。",
+    ] {
+        for line in wrapped(ui, hint, &hf, card_rect.width() - 44.0) {
+            if hy > card_rect.bottom() - 14.0 { break; }
+            widgets::text(p, pos2(x0, hy), Align2::LEFT_CENTER, &line, hf.clone(), MUTED);
+            hy += 20.0;
+        }
+    }
+    None
 }
 
 /// Settings 安全 page (compact_settings.SettingsDialog._build_safety, lines 637–669): the 保护策略 card.
