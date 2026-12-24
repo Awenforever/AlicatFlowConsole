@@ -1421,12 +1421,37 @@ impl MainView {
         }
     }
 
+    /// main_window._disconnect_everything (4034–4051): close every port on request — the operator needs them
+    /// elsewhere. Reached from the scan dialog when 应用连接 is accepted with nothing ticked
+    /// (dialogs.py DeviceScanDialog.accept 1399–1406: disconnect_all = not selected_devices → main_window
+    /// 4024–4026 with the reason 「扫描窗口未勾选任何设备」): a live engine is stopped (stop_worker → worker None:
+    /// daemon 'disconnect' RPC or the direct transports close, releasing the serial ports), the last snapshots
+    /// are dropped (the cards show the offline state again), an INFO line records the release and a 3.2 s info
+    /// toast says whether anything had been connected.
+    pub(crate) fn disconnect_everything(&mut self, reason: &str) {
+        let was_connected = self.state.connected || self.state.engine.is_some();
+        if self.state.connected || self.state.engine.is_some() {
+            self.state.disconnect();
+            self.state.engine = None;
+            self.state.connected = false;
+        }
+        self.state.snapshots.clear();
+        self.state.push_log("INFO", format!("{reason}：已断开全部设备并释放串口。"));
+        self.show_toast(if was_connected { "已断开全部设备，串口已释放" } else { "当前没有连接，串口本来就空闲" }, "info", 3200);
+    }
+
     /// Apply the ticked scan results exactly as the "应用连接" button would.
     pub(crate) fn apply_scan_selection(&mut self, devices: &[alicat_core::discovery::DiscoveredDevice]) {
         self.scan.close();
         self.dialog = Dialog::None;
         // main_window._rebuild_cards(): applying scan results rebuilds the cards → cancel a source pick.
         self.cancel_source_pick();
+        if devices.is_empty() {
+            // dialogs.py DeviceScanDialog.accept 1399–1406: ticking nothing is a real request — disconnect every
+            // device and give the serial ports back (main_window 4024–4026 → _disconnect_everything).
+            self.disconnect_everything("扫描窗口未勾选任何设备");
+            return;
+        }
         match self.state.apply_scan_result(devices) {
             Ok(out) => {
                 if out.selected == 0 { return; }

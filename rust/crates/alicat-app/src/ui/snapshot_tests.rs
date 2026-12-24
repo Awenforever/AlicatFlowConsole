@@ -7092,6 +7092,65 @@ fn missing_bore_is_reported_once_per_session_when_flowing_like_python_on_snapsho
 }
 
 #[test]
+fn scan_apply_with_nothing_ticked_disconnects_everything_and_releases_ports_like_python() {
+    // dialogs.py DeviceScanDialog.accept (1399–1406): ticking nothing is a real request — disconnect_all.
+    // main_window._show_scan_dialog 4024–4026 → _disconnect_everything("扫描窗口未勾选任何设备") (4034–4051):
+    //   was_connected = bool(worker) or connected; stop_worker(); _last_snapshots = {}; cards/pill/actions refresh;
+    //   INFO "扫描窗口未勾选任何设备：已断开全部设备并释放串口。";
+    //   toast "已断开全部设备，串口已释放" (had a connection) / "当前没有连接，串口本来就空闲", info, 3200 ms.
+    use crate::ui::Dialog;
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.poll_now();
+    state.freeze_poll = true;
+    assert!(state.connected && state.engine.is_some(), "demo engine connected");
+    assert_eq!(state.snapshots.len(), 4);
+    state.logs.clear();
+    let mut view = MainView::new(state);
+    view.toast = None;
+    view.apply_scan_selection(&[]);
+    assert_eq!(view.dialog, Dialog::None, "scan dialog closes");
+    assert!(!view.state.connected, "the engine is stopped (daemon disconnect RPC / direct transports close)");
+    assert!(view.state.engine.is_none(), "worker/engine dropped like stop_worker → worker = None");
+    assert!(view.state.snapshots.is_empty(), "_last_snapshots = {{}} → the cards fall back to the offline state");
+    let lines: Vec<_> = view.state.logs.iter().filter(|l| l.text == "扫描窗口未勾选任何设备：已断开全部设备并释放串口。").collect();
+    assert_eq!(lines.len(), 1, "one INFO release line: {:?}", view.state.logs.iter().map(|l| (&l.level, &l.text)).collect::<Vec<_>>());
+    assert_eq!(lines[0].level, "INFO");
+    let t = view.toast.clone().expect("info toast");
+    assert_eq!((t.text.as_str(), t.tone.as_str(), t.hold_ms), ("已断开全部设备，串口已释放", "info", 3200));
+    // a second request finds nothing connected → the idle wording, still logged INFO (past the 3 s dedup window)
+    view.toast = None;
+    view.state.log_clock = Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+    view.apply_scan_selection(&[]);
+    let t = view.toast.clone().expect("second info toast");
+    assert_eq!((t.text.as_str(), t.tone.as_str(), t.hold_ms), ("当前没有连接，串口本来就空闲", "info", 3200));
+    assert_eq!(view.state.logs.iter().filter(|l| l.text == "扫描窗口未勾选任何设备：已断开全部设备并释放串口。").count(), 2, "each request logs the release line");
+    assert!(view.state.engine.is_none() && view.state.snapshots.is_empty() && !view.state.connected);
+    assert!(view.state.cfg.devices.iter().all(|d| d.enabled), "disconnecting never touches the device configuration");
+    // a never-connected (non-demo) state: nothing to stop, idle wording + INFO line, no engine is created
+    let mut plain = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    plain.logs.clear();
+    let mut pv = MainView::new(plain);
+    pv.toast = None;
+    pv.apply_scan_selection(&[]);
+    let t = pv.toast.clone().expect("info toast");
+    assert_eq!((t.text.as_str(), t.tone.as_str(), t.hold_ms), ("当前没有连接，串口本来就空闲", "info", 3200));
+    assert!(pv.state.logs.iter().any(|l| l.level == "INFO" && l.text == "扫描窗口未勾选任何设备：已断开全部设备并释放串口。"));
+    assert!(pv.state.engine.is_none() && !pv.state.connected);
+    // with at least one device ticked the normal apply path still runs (demo simulator reconnects)
+    let mut state3 = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state3.poll_now();
+    state3.freeze_poll = true;
+    let mut v3 = MainView::new(state3);
+    v3.open_scan_dialog();
+    assert_eq!(v3.scan.selected_devices().len(), 4, "demo scan ticks all four meters");
+    let picked = v3.scan.selected_devices();
+    v3.apply_scan_selection(&picked);
+    assert!(v3.state.connected, "non-empty selection keeps the normal reconnect path");
+    assert!(!v3.state.snapshots.is_empty());
+    drop(view); drop(pv); drop(v3);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;

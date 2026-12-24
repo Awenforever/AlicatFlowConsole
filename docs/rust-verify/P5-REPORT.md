@@ -5603,3 +5603,40 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. 该 INFO 行只在首次检测时写一次（进程生命周期内记住设备 id，不写 config），经 `push_log` 进入运行日志与 events.csv；重复启动（新进程）时若设备仍无管径且出流会再次提示一次（Python 同为窗口生命周期内存集合）。
 6. 仅单元/离屏层验证（无真机流量）；未做真桌面复验；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百四十三段）：扫描设备「应用连接」在**一台都未勾选**时断开全部设备并释放串口（对齐 Python DeviceScanDialog.disconnect_all → `_disconnect_everything`）
+
+> 续第 142 段。R159 仍按用户指示等通知再做 ustc-mw 部署/真机。离线对照发现：Python 的扫描对话框「应用连接」按钮只要有扫描结果就可用（dialogs.py 1282 `connect_btn.setEnabled(bool(result.devices))`），并不要求勾选设备；290 注释：「Ticking means connect, leaving a device unticked means disconnect. Ticking nothing is therefore a real request: disconnect everything and give the serial ports back, which is what an operator needs when another program has to take them.」accept（1399–1406）设 `disconnect_all = not self.selected_devices`；主窗口 4024–4026 见 `dialog.disconnect_all` 就 `_disconnect_everything("扫描窗口未勾选任何设备")`（4034–4051）。Rust 的扫描对话框「应用连接」同样在 `!scan.rows.is_empty()` 时可用，但点下后 `ScanOutcome::Apply(vec![])` → `MainView::apply_scan_selection(&[])` → `UiState::apply_scan_result(&[])` 返回 `Ok(default)`（selected 0）→ `if out.selected == 0 { return; }`：对话框关了，却**什么都没做**（不断开、不记日志、不弹提示），串口仍被占用。
+
+### 基准（Python，3138d28，未改）
+- dialogs.py 1161–1164：`connect_btn = QPushButton("应用连接")`，初始禁用；1282 扫描完成后 `setEnabled(bool(result.devices))`（只看有没有结果，不看勾选数）。
+- dialogs.py 1393–1406：`choose_selected()` 收集 `selected_devices`（勾选行）；`accept()`：`self.choose_selected(); self.disconnect_all = not self.selected_devices; super().accept()`。
+- main_window 4024–4026 `_show_scan_dialog`：`if getattr(dialog, "disconnect_all", False): self._disconnect_everything("扫描窗口未勾选任何设备"); return`。
+- main_window 4034–4051 `_disconnect_everything(reason)`：`was_connected = bool(self.worker) or self.connected`；`if self.worker: self.stop_worker()`（stop_worker 3315–… 置 `connected=False`、停线程、`worker` 清空）；`self._last_snapshots = {}`；`_update_cards() / _update_connection_pill() / _update_actions()`（卡片回落离线态、连接药丸与动作条刷新）；`self._append_log("INFO", f"{reason}：已断开全部设备并释放串口。")`；`self.show_toast("已断开全部设备，串口已释放" if was_connected else "当前没有连接，串口本来就空闲", "info", 3200)`。
+- Rust `UiState::disconnect()`（741–750）已实现 stop_worker 的核心：`engine.disconnect()`（daemon 侧发 `disconnect` RPC 让守护进程断开并释放串口；直连时关闭各传输）、`connected = false`、`connection_log_sig = None`、`connected_at = None`、`reset_card_tracking()`、`drain_logs()`、`sync_bridge()`。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/main_view.rs`：
+  - 新 `pub(crate) fn disconnect_everything(&mut self, reason: &str)`（对齐 4034–4051）：`let was_connected = self.state.connected || self.state.engine.is_some();`（对应 `bool(worker) or connected`）；若有连接或引擎存在 → `self.state.disconnect(); self.state.engine = None; self.state.connected = false;`（对应 stop_worker → worker 清空；断开后卡片回落离线态）；`self.state.snapshots.clear();`（对应 `_last_snapshots = {}`）；`push_log("INFO", format!("{reason}：已断开全部设备并释放串口。"))`；`show_toast(if was_connected { "已断开全部设备，串口已释放" } else { "当前没有连接，串口本来就空闲" }, "info", 3200)`。注释引 dialogs.py 1399–1406 与 main_window 4024–4026 / 4034–4051。
+  - `apply_scan_selection(&mut self, devices)`：在关对话框、`cancel_source_pick()` 之后新增 `if devices.is_empty() { self.disconnect_everything("扫描窗口未勾选任何设备"); return; }`；非空选择仍走原 `apply_scan_result` 路径（不变）。`UiState::apply_scan_result(&[])` 本身的早退不变（直接调用该状态层 API 不受影响）。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 `scan_apply_with_nothing_ticked_disconnects_everything_and_releases_ports_like_python`。
+
+### 验证
+新测 `scan_apply_with_nothing_ticked_disconnects_everything_and_releases_ports_like_python`：
+1. demo 模拟器已连接（`connected && engine.is_some()`、4 条快照；清空日志与 toast）→ `view.apply_scan_selection(&[])`：对话框为 `Dialog::None`；`!connected`；`engine.is_none()`（引擎被停掉/丢弃，同 stop_worker → worker=None）；`snapshots.is_empty()`（卡片回落离线态）；日志恰有一条 `INFO`「扫描窗口未勾选任何设备：已断开全部设备并释放串口。」；toast = (「已断开全部设备，串口已释放」, "info", 3200)。
+2. 再次 `apply_scan_selection(&[])`（把 `log_clock` 拨到 +5 s 以越过 3 s 同文去重）：toast = (「当前没有连接，串口本来就空闲」, "info", 3200)；该 INFO 行累计两条；仍无引擎/快照/连接；四台设备配置全部保持 enabled（断开不动配置）。
+3. 从未连接的非 demo 状态（`UiState::new(demo_config(), …, false, false)`，engine None、connected false）：`apply_scan_selection(&[])` → toast 为「当前没有连接，串口本来就空闲」info/3200、有 INFO 行、未创建任何引擎。
+4. 至少勾选一台时仍走原路径：demo 状态 `open_scan_dialog()`（demo 扫描立即完成、四台全勾）→ 取 `selected_devices()`（4 台）→ `apply_scan_selection(&picked)` → `connected` 为真、快照非空（正常重连路径不变）。
+- 定向：新测 1 passed（1.15 s；编译+运行 51.2 s）。
+- 全量 `cargo test --workspace --offline -- --test-threads=1` → **rc=0，382 passed，0 failed，BAD=0**（app bin 177 = 176+1，459.67 s；core lib 103，3.20 s；daemon_tests 14，10.74 s；config 9，0.18 s；其余同前；整个 cargo 命令 517.2 s；无 d3d10warp.dll 崩溃）；新测与既有 `missing_bore_is_reported_once_per_session_when_flowing_like_python_on_snapshots` 均 ok。
+
+### 已知差异与局限（P5c 第一百四十三段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–143 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. Rust 的扫描对话框按钮可用条件为 `!scan.rows.is_empty() && !running && scan.error.is_none()`（既有）；本段只补「点下后」的行为。是否与 Python `bool(result.devices)` 在「扫描出错/无结果」时完全一致沿用既有实现，未改。
+3. «断开» 在 Rust 中是同步调用：`state.disconnect()` → 引擎 `disconnect()`（daemon RPC `disconnect` 或直连传输关闭）；随后 `engine = None`、`snapshots.clear()`。与 Python stop_worker 的差别：Python 还会等后台线程最多 6 s 并可能保留脱离线程（Rust 无独立 worker 线程）；断开后 Rust 不自动重连（自动重连只在有 `next_connect_retry` 失败退避时发生，正常断开不设置）。
+4. 固件/守护进程层面：直连时关闭串口句柄即释放；守护进程时 `disconnect` RPC 让守护进程断开其传输（守护进程进程本身继续运行，直到换配置重启或正常退出时的 shutdown —— 与 Python 相同）。本段用 demo 模拟器引擎验证状态流转，未用真实串口/真实守护进程复验。
+5. `_disconnect_everything` 的 UI 刷新（`_update_cards / _update_connection_pill / _update_actions`）在 Rust 由每帧 paint 从状态重算（snapshots 空 → 卡片离线态），无需显式调用。
+6. 仅离屏/单元层验证（直接调 `apply_scan_selection(&[])`，即对话框「应用连接」产生 `ScanOutcome::Apply(vec![])` 后走的同一方法）；未做真桌面点击复验；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
+
