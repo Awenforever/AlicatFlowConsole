@@ -6379,3 +6379,36 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. 仅离线验证（kittest 真实指针点击「应用」/「保存」+ 状态/文件断言；直接 `apply_dialog_result` 测重启提示组合）；真实时钟下 `request_repaint_after` 与 eframe 的帧调度、真桌面按钮文字渲染未真机核对。既有差异不在本段：校验失败无模态框（页脚红字 + WARN）、`_collect` 异常提示未做、`SaveSettings` 合并尾处理（第 157 段）；运行页仍只读内存统计。
 6. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–158 段**；未重新构建、未部署 ustc-mw（等用户通知）。未触碰 ustc-mw、未连接或写入仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百五十九段）：Python 参考主窗口布局规则的离屏实测（只读探针，不改运行代码）——首启 1400×860 稳态为网格视图、右栏约 48%（实测 640 px）；`_balance_splitter` 不重新触发视图检查；切换目标宽在 Qt 里被左栏最小宽度约束（网格→列表实测 632 而非 650、列表→网格实测 480）；手动宽度下窗口缩放由 QSplitter 重分配（1600×900 右栏 536）
+
+> R175（第 159 段）。前几段多次写到「Python 的 52/48 `_balance_splitter` 与自动宽度规则在 1400×860 首启时究竟稳态是什么视图/多宽，未做 Qt 实测」。本段用 PySide6 离屏平台（`QT_QPA_PLATFORM=offscreen`）真正构造 Python 参考 `MainWindow`（3138d28，未改），在隔离的 `ALICAT_FLOW_CONSOLE_HOME`（scratch）里测出布局时序与数值，为下一步「默认右栏宽改成平衡值」的移植提供依据。**本段只新增探针脚本与文档，不改 Rust 运行代码**；Python 参考仓仍 `3138d28 dirty=0`，探针写入的 config/日志全部落在 scratch，已清理。未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 探针与环境
+- 脚本：`docs/rust-verify/probes/python_offscreen_layout_probe.py`（本段新增）。隔离环境：`ALICAT_FLOW_CONSOLE_HOME=<scratch>\probe175\home`、`QT_QPA_PLATFORM=offscreen`、`PYTHONDONTWRITEBYTECODE=1`；`home\config.json` ＝ `config.example.json` 清空 `ui_window_geometry/ui_splitter_state`、`ui_view_mode="list"`、`ui_view_mode_manual=false`、`ui_scan_confirmed=false`、`io_daemon=false`、`devices=[]`（不自动连接、不调守护进程、不碰任何串口；实测 `app_data_dir()` 指向 scratch）。
+- `MainWindow(load_config(), demo=False, read_only=True, excel_path=None)`，`QApplication` `Fusion` 样式；`install_chinese_font` 在离屏环境 ImportError（PySide6 无系统字体目录，QFontDatabase 警告）→ 跳过字体安装，故文本度量/最小宽度提示与真实桌面略有差异（绝对像素数仅供近似，流程/时序与规则结论可靠）。未安装样式表。
+- 时序：构造（显示前）→ `show()` 一次处理事件（离屏默认屏幕 800×800）→ `resize(1400,860)` → 逐段 pump 事件循环采样（实际跑的是 10/140/420/950/1500 ms 采样；提交的脚本为等价的累计采样 140/420/950/1500 ms）→ `_on_view_toggle()` 两次 → 手动状态下 `resize(1000×700 / 1120×700 / 1600×900)` 各 pump 300 ms → `_force_close=True; close()`（走 `closeEvent` 写 config/几何 blob 到 scratch）。
+
+### 实测输出（节选，原样）
+- `[constructed] win=800x800 split_w=640 sizes=[317, 317] panel_w=480 view=list manual=False auto_list=None dragged=False balanced_w=None`（显示前 `cfg.ui_view_mode="list"`、`_auto_list_for_height` 尚未创建）
+- `[shown] win=800x700 split_w=768 sizes=[381, 381] panel_w=480 view=grid manual=False auto_list=False dragged=False balanced_w=768`（`showEvent` → `_restore_layout`：无保存几何 → `resize(minimumSize)`＋非手动非 grid → `_set_view_mode("grid", persist=False)`；0 ms 的 `_balance_splitter` 已把 `balanced_w` 设为 768）
+- `[resized] win=1400x860 split_w=1368 sizes=[818, 544] panel_w=544 view=grid manual=False auto_list=False dragged=False balanced_w=768`
+- `[after 10ms] / [after 140ms]`：同 `[818, 544]`、`panel_w=544`、view=grid（140 ms 的 `_check_panel_view_mode` 看到 544 ≤ 610 → 不切列表）
+- `[after 420ms] win=1400x860 split_w=1368 sizes=[722, 640] panel_w=640 view=grid … balanced_w=1368`（400 ms 的 `_balance_splitter`：`abs(1368−768)≥8` → `left=int(1368×0.52)=711`、`setSizes([711, 657])`，Qt 实际报告左 722／右 640（左栏最小宽度约束）；**视图仍是 grid**）
+- `[after 950ms] / [after 1500ms]`：`[722, 640] panel_w=640 view=grid manual=False` —— 稳态。
+- `_on_view_toggle()` #1（网格→列表）：`[730, 632] panel_w=632 view=list manual=True auto_list=False dragged=False balanced_w=1368`；+250 ms 不变。
+- `_on_view_toggle()` #2（列表→网格）：`[882, 480] panel_w=480 view=grid manual=True auto_list=False dragged=False balanced_w=1368`；+250 ms 不变。
+- 手动（`manual=True`、网格）状态改窗口大小（只 `resize`，不触发平衡）：`1000×700 → split_w=968 sizes=[482, 480] panel_w=480`；`1120×700 → split_w=1088 sizes=[602, 480] panel_w=480`；`1600×900 → split_w=1568 sizes=[1026, 536] panel_w=536`（view 均 grid）。
+- 关闭：`closed cfg: grid True geom_len 88 split_len 44`；scratch `home\config.json` 中 `ui_view_mode="grid"、ui_view_mode_manual=true`、`ui_window_geometry` 88 字符、`ui_splitter_state` 44 字符（Qt base64 blob）；`home\logs\20261225-042524\…`（events/measurements/ui.log 等）与 `taskbar-icon.log` 均写在 scratch `home`；参考仓 `git status --porcelain` 为空、HEAD `3138d28`。
+
+### 结论（对 Rust 的含义）
+1. **首启（无保存几何、非手动）在 1400×860 的稳态**：`showEvent` 里先切到 grid；400 ms 时 `_balance_splitter` 把分割改为约 52/48（Qt 实测右栏 **640 px**、split_w 1368；理论目标 `int(1368×0.52)=711` 左／657 右，Qt 受左栏最小宽度影响实际 722/640）；`_balance_splitter` **不调用** `_schedule_panel_view_check`，140 ms 的检查看到的是平衡前的 544 px（≤610）→ **保持 grid**，之后不再复检。即「首启默认 grid」在 1400×860 稳态成立，且右栏 ≈48%（640 px）。Rust 目前首启 view=grid 一致，但默认右栏是 `round(total_w×0.353)`（1400×860 下 479 px）——**模式一致、宽度差约 160 px**。
+2. **自动宽度规则只在有事件重新调度检查时生效**：`resizeEvent` 每次 `_schedule_panel_view_check()`（140 ms 后 `_check_panel_view_mode`：拖动中暂缓；`width<200` 返回；list+auto_list 且余量>28→grid；grid 且余量<0→list；手动则止步于宽度规则；list<510→grid；grid>610→list）；`_adjust_panel_for_view`（切视图）与 `_end_splitter_drag`（120 ms 沉降）也调度；`_balance_splitter` 不调度。故仅靠窗口尺寸变化后的那一次检查，若当时面板宽落在 510–610 带内（如 1400 宽的首启 544），之后平衡把宽度推到 >610 也不会自动切列表。Rust 若接入自动规则，必须复刻「谁触发检查」的时序，而不能每帧检查——否则 1400×860 首启会立刻被切成 list，与 Python 实测不符。
+3. **切换视图的目标宽**：`_on_view_toggle` 设 `manual=True` 并 `_adjust_panel_for_view`：网格→列表请求 `setSizes([718, 650])`（total=`max(window.width()=1400, split.width()=1368, 1100)=1400` → wanted 650，`min(650, max(480, 1400−460=940))=650`），Qt 实际 **632 px**（左栏最小宽度 730 吃掉 18 px）；列表→网格请求 480，实测 **480**（右栏 `setMinimumWidth(480)` 下限）。Rust R172 的 `toggled_right_panel_width` 直接给 650/480、不模拟 Qt 的左栏最小宽度 → 列表侧会比 Qt 实测宽约 18 px（650 vs 632）；网格侧 480 一致。
+4. **手动设置后的窗口缩放**：`resizeEvent` 只调 `_clamp_panel_width`（仅网格且 sizes[1]>1180 → 设 1180）与调度视图检查；手动则不切视图；QSplitter 自行按各 pane 的尺寸策略重分配——实测网格手动下 1000×700 右 480、1120×700 右 480、1600×900 右 536（split_w 从 968→1568 增加 600，右栏只增 56）。Rust R172 把显式右栏宽当固定像素每帧钳制（变宽通常保持原像素宽，变窄才压到 480/或左栏 460 约束）→ 与大窗口拉宽时 Qt 会略微加宽右栏不同（560→约 536 量级差异）。若要更近，可在窗口变宽时按 Qt 的分配比例增量调整，但需更多桌面（带字体）实测校准。
+5. **退出持久化**：Python 关闭时 `closeEvent` 把窗口几何 blob（88 字符）与 splitter blob（44 字符）写回 config（在 scratch 验证成功），与第 155/156 段 Rust 的 `rust:WxH@X,Y`／`rust:<px>` 自有格式对应（互不解析）。
+6. 未能从离屏探针确认的：真实字体下的精确像素（左栏最小宽度/表格列宽依赖字体，离屏无字体 → 632/640/722 可能偏移若干像素）；拖动中 `_refit_grid_now`、`_on_splitter_moved` 的表格冻结/120 ms 沉降行为；多显示器；真实桌面。下一步（R176 起）：把 Rust `split_right_width` 为 None 时的默认右栏宽从旧 `right_frac` 改为平衡值 `total − floor(total×0.52)`（或对齐实测 640 的钳制模型），并按上面第 2 条只在「启动/尺寸变化/切视图后」调度一次性检查；这会改动既有 1400×860 快照与许多断言（默认右栏 479/609 → ≈651），需单独一段评估与逐一核对。
+- **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–159 段**（本段无运行代码变化）；未重新构建、未部署 ustc-mw（等用户通知）。未触碰 ustc-mw、未连接或写入仪表；未改 Python 参考 3138d28。
+
