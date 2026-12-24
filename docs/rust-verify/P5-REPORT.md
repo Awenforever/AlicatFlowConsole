@@ -5833,3 +5833,51 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 8. 没有 `_legend`（Python 定义但未调用）；保留的旧 `card_recent` 行为不变；最小窗口 10 s 与窗口上限在 `chart_window` 中处理（探针的 60 s 默认）。Rust 未实现 Python 窗口的 `set_color/set_window/set_unit` 等 setter（颜色/窗口每帧现取）。
 9. 本段只做了离屏 wgpu 渲染与像素断言验证（1400×860，demo 模拟器 + 手工历史），未做真桌面/真机、未验证鼠标悬停 tooltip 实际呈现；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百四十八段）：全局设置「安全」标签页改为可编辑（SafetyDraft：写入失败时／窗口崩溃·失联时 两个下拉循环 + 轮询间隔／设定值渐变时间／回读容差 三个数字字段；校验、保存、日志与失败保留草稿）
+
+> 续第 147 段（R163 趋势图绘制）。第 147 段记录 G5 的已知缺口：Rust 全局设置只有串口页可编辑，Excel／安全／显示／运行为只读键值列表，按保存只弹 Notify。本段（R164）把**安全**页做成真正可编辑页：草稿 SafetyDraft、五控件绘制、保存结果 SaveSafety、main_view 校验＋写配置＋日志流程与三组测试。本轮仍按用户指示等通知再做 ustc-mw 部署/真机；只在 invictus 离线改代码、跑测试、离屏渲染，未触碰仪表/部署。
+
+### 基准（Python 参考 3138d28，未改）
+- `alicat_console/ui/compact_settings.py` 637–669 `_build_safety`：卡片标题「保护策略」，`_form_grid(110, 110)`（列间距 10、行间距 6，第 0/2 列最小宽 110，第 1/3 列 stretch）；五个控件按行放：
+  - row 0：写入失败时 `failure_combo` = (("全部关断（安全）","shut_all"), ("保持当前设定","hold"))；轮询间隔 `poll_ms` QSpinBox range(100, 10000) singleStep 50 suffix " ms"。
+  - row 1：窗口崩溃/失联时 `crash_combo` = (("保证实际流量归零（关阀并归零）","zero"), ("保持实际流量不变（不关阀、不设零）","keep"))。
+  - row 2：设定值渐变时间 `ramp` QDoubleSpinBox 0..60 decimals 1 suffix " s"；回读容差 `tolerance` QDoubleSpinBox 0..100 decimals 3，`setSpecialValueText("自动")`（0 显示“自动”，含义按量程 0.1%）。
+  - 卡片底部 statusText 提示（662–666）：“全部归零 = 设定值归零 + 关闭设备内部阀门（HC 保持）；串口保持连接，设备仍在线可读，不会断开设备或断电。再次应用任何设定会自动解除关阀。“斜坡时间”是设定值从当前值渐变到目标值所用的时间，0 表示立即跳变；回读容差选“自动”时按量程的 0.1% 计算。”
+- `_collect` 740–744：new = deepcopy(cfg)；`new.safety.on_failure = failure_combo.currentData() or "shut_all"`；`new.crash_policy = crash_combo.currentData() or "zero"`；`new.safety.poll_interval_ms = poll_ms.value()`；`new.safety.ramp_seconds = ramp.value()`；`new.safety.verify_tolerance = tolerance.value()`；`new.safety.hard_shut = True`。`_save` 671–696：validate_config(new) 有错则 QMessageBox「设置校验失败」不保存；否则 save_config(self.cfg=new)。仅当 (ui_scale_mode, round(ui_scale,4)) 改变才弹重启询问（本段未动显示页，不涉）。
+- `validate_config`（config.py 400–401）：`on_failure` 不是 "shut_all"/"hold" → “失败策略必须是 shut_all 或 hold。”；其余安全字段无校验（Qt 控件范围约束）。
+- main_window.open_settings 5279–5334：工作于配置副本，只有 _link_config_changed 才 stop_worker/重连；一般保存后 _persist_config → 重建表格/卡片 → INFO「设置已保存；本次改动不影响连接，保持在线。」；_rebuild_cards 时 _make_card 先写卡片单位声明日志（R160 已移植）。安全字段不影响连接，所以走这条非链路分支。
+- Rust 既有：settings 对话框 984×807（Python SettingsDialog.resize(1080, 740)，几何此前已按 Rust 版式适配）；paint_settings 头部设备表/标签页 1693–1755；安全页原为 paint_settings_kv 只读行（轮询间隔/校验容差/失败策略/退出时归零/最大重试/全部在线才允许应用/硬关阀）；页脚 保存/应用 非串口页返回 Notify("保存设置：当前标签页为只读展示，…")。本段未对 Python SettingsDialog 安全页做离屏几何探针（构造完整对话框依赖 dashboard/端口表等）；布局按 _build_safety 的行列语义在 Rust 现有对话框内排版，**不声称 Qt 像素级坐标一致**。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/dialogs.rs`（LF）：
+  - `DialogResult` 新变体 `SaveSafety(SafetyDraft)`（第 38 行）。新增 `pub struct SafetyDraft { on_failure, crash_policy, poll_ms, ramp_seconds, verify_tolerance: String }`（第 130 行）与 `impl SafetyDraft`（137 行）：
+    - `from_cfg(&AppConfig)`：on_failure 非 "hold" 取 "shut_all"、crash_policy 非 "keep" 取 "zero"、poll_ms 十进制整数、ramp_seconds `{:.1}`、verify_tolerance `{:.3}`（与 Qt 控件的显示位数一致）。
+    - `apply_to(&self, &mut AppConfig) -> Result<(), String>`：校验 on_failure ∈ {shut_all, hold}（否则“失败策略必须是 shut_all 或 hold。”）、crash_policy ∈ {zero, keep}（“崩溃策略必须是 zero 或 keep。”）；poll_ms trim 后 parse f64，必须有限且 fract()==0，范围 100–10000（错误分别为“轮询间隔不是有效数字”/“轮询间隔必须是整数毫秒”/“轮询间隔必须在 100–10000 ms 之间”）；ramp_seconds 有限且 0–60（“设定值渐变时间不是有效数字”/“设定值渐变时间必须在 0–60 s 之间”）；verify_tolerance 有限且 0–100（“回读容差不是有效数字”/“回读容差必须在 0–100 之间”）。全部通过才写 cfg.safety.{on_failure, poll_interval_ms, ramp_seconds, verify_tolerance, hard_shut=true} 与顶层 cfg.crash_policy；任一失败不修改 cfg（先校验后写入）。其它字段（shut_on_exit/max_retries/require_all_online/devices/ports/excel/ui_*）不动。
+  - `DialogState` 新字段 `pub safety_draft: Option<SafetyDraft>`（198 行，Default None）；对话框首次绘制安全页时 `from_cfg(&state.cfg)` 懒初始化，之后跨帧保留（切页/失焦/校验失败都不丢）。
+  - `paint_settings`：settings_tab == 2 分派到新函数 `paint_settings_safety`（1852 行），其余 Excel(1)/显示(3)/运行(4) 不变。页脚保存/应用：tab 0 → SaveSerial（不变）；tab 2 → `SaveSafety(draft.clone())`；其它 tab 的 Notify 文案更新为“保存设置：当前标签页为只读展示，字段编辑在串口、安全标签页与设备对话框中提供”。
+  - `paint_settings_safety`：卡片标题「保护策略」（semibold 13，content.left+20 / top+24）；三行两列（行心 y = content.top+78+i·44，控件 30 px 高，FIELD_LINE 圆角 8 输入框/下拉框与串口页同款）：左列标签右对齐 x=content.left+140、控件 x=content.left+150 宽 300；右列标签右对齐 x=content.left+590、控件 x=content.left+600 宽 210。row0：「写入失败时」[全部关断（安全）/保持当前设定 ▾] ＋「轮询间隔」[数值]；row1：「窗口崩溃/失联时」[保证实际流量归零（关阀并归零）/保持实际流量不变（不关阀、不设零） ▾]；row2：「设定值渐变时间」[数值] ＋「回读容差」[数值]。下拉用既有 `field(ui,p,rect,label,true,id)`，点击在两个选项间循环（与设备对话框 role/blank 下拉的简化交互一致，不是 Qt 弹出列表）。数字用既有 `text_input(..., numeric=true)`（egui TextEdit 单行、只保留数字/./-，Rust 数值字段惯例不带 ms/s 后缀、无上下箭头）。下方以 `wrapped` 11.5 px MUTED 逐行画 Python 提示全文（每行高 20，到卡片底前截断）。函数返回 None（保存由页脚统一处理）。
+- `rust/crates/alicat-app/src/ui/main_view.rs`（CRLF）：
+  - `apply_dialog_result` 新增 `DialogResult::SaveSafety(draft)` 分支（1593 行起）：克隆 cfg → draft.apply_to → alicat_core::config::validate_config(&mut cfg)（沿用 core 的完整配置校验，错误 join("；") 返回）→ `apply_config_and_save(cfg)`；成功：cancel_source_pick() → state.log_card_unit_declarations()（同 Python _rebuild_cards→_make_card 的单位声明行）→ INFO「设置已保存；本次改动不影响连接，保持在线。」→ 清 safety_draft/error → 关闭对话框；不 disconnect、不 reconnect。
+  - 进行中校验失败：push_log("WARN", "安全设置无效：{msg}")、dialog_state.error = Some(msg)，对话框保持打开、草稿保留、cfg 与磁盘不动。写盘失败：ERROR「保存配置失败：{e}」+ inline error、对话框保持打开（同 SaveSerial/SaveDevice 模式）。
+  - 打开设置的两处（Action::Settings 3077 行；诊断修复 open_settings 1629 行）与 SaveSerial 成功（1583 行）都清 safety_draft，保证重开从当前 cfg 取草稿。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 3 个测试（下文）。
+- 证据图：`docs/rust-verify/ui/settings_safety_editable.png`（984×807 离屏渲染；安全页已改为编辑态，显示已点击切换后的“保持当前设定”“保持实际流量不变（不关阀、不设零）”与输入的 250 / 12.5 / 0.25、中文提示两行、以及上一次 poll=50 被拒后留在页脚左侧的红色错误“轮询间隔必须在 100–10000 ms 之间”；鼠标指针停在轮询间隔输入框内）。已查看该图：文字不截断、控件对齐、提示完整、无溢出。
+
+### 验证
+1. `settings_safety_draft_validates_and_applies_like_python_settings_dialog`（纯函数）：from_cfg 默认值（shut_all / zero / "200" / "0.0" / "0.000"）；格式化（crash keep、ramp 1.26→"1.3"、tolerance 2.5→"2.500"）；合法修改（hold/keep/250/12.5/0.25）→ cfg 字段更新、hard_shut 由 false 变 true、crash_policy 到顶层、其余安全字段（shut_on_exit="hold_test"/max_retries=7/require_all_online=false）与 devices/ports/excel/ui 完全不动、validate_config 无错且保持 keep、from_cfg 回读规范化（0.250）；边界接受（poll 100/10000、ramp 0/60、tol 0/100）；13 个非法草稿逐一被拒（poll 99、10001、200.5、abc、空；ramp −0.1、60.1、abc；tol −0.001、100.1、abc；on_failure drop；crash_policy abort）且 cfg 序列化前后完全一致；validate_config 对非法 on_failure 仍报「失败策略必须是 shut_all 或 hold。」。
+2. `settings_safety_save_persists_without_reconnect_and_logs_like_open_settings`（handler）：demo 已连接 + 临时 config 路径；SaveSafety(hold/keep/250/12.5/0.25) → 最后一条日志 INFO「设置已保存；本次改动不影响连接，保持在线。」；cfg 更新、hard_shut true、crash_policy keep；对话框关闭、safety_draft/error 清空；未重启模拟器（无“模拟器已启动”新行）、connected_at 不变、snapshots 数量不变；config 文件写入并可解析，JSON 五字段值与 hard_shut/crash_policy 正确。非法草稿 poll=50 → 对话框保持 Dialog::Settings、error 为“轮询间隔必须在 100–10000 ms 之间”、最后日志 WARN「安全设置无效：轮询间隔必须在 100–10000 ms 之间」、cfg 不变（poll 200、on_failure shut_all）、草稿保留 "50" 供修正、未写文件、connected_at 不变。
+3. `settings_safety_page_edits_and_saves_through_the_dialog_like_python`（wgpu Harness 984×807 dialog_only，UiState::new 真实模式未连接、临时 config/stats/session 路径）：首帧草稿等于 cfg 默认（shut_all/zero/"200"/"0.0"/"0.000"）；用 PointerMoved/Primary press/release 点击 (324,row0) → on_failure "hold"；点 (324,row1) → crash_policy "keep"；点轮询框 (729,row0) + Ctrl+A + Text("50") → poll_ms "50"；点渐变框 (324,row2) + Ctrl+A + Text("12.5") → "12.5"；点容差框 (729,row2) + Ctrl+A + Text("0.25") → "0.25"；前面的 on_failure 仍 "hold"（草稿跨帧/跨字段保留）；点保存（932,770）→ 对话框保持打开、error 为轮询范围错误、WARN 日志、未写 cfg-safety-ui.json、cfg poll 仍 200、草稿值保留；改轮询为 "250"；截图存 docs/rust-verify/ui/settings_safety_editable.png；再点保存 → Dialog::None、safety_draft/error None、cfg 为 hold/keep/250/12.5/0.25/hard_shut true、最后日志 INFO「设置已保存；本次改动不影响连接，保持在线。」、connected 仍 false、配置 JSON 五字段正确。
+- 定向调试记录（如实）：首次编译失败——测试 2/3 中 Dialog 未导入（补 use crate::ui::Dialog）；再编译后运行：测试 2 通过；测试 1 失败于自设的舍入期望（用 ramp_seconds=1.25 期待 "1.3"，实际 Rust {:.1} 给 "1.2"——ties-to-even，与 Python f"{1.25:.1f}" 同为 "1.2"，是实现一致、测试输入选错）→ 改输入 1.26（→"1.3"）；测试 3 失败于 Ctrl+A 后输入变成 "20050"（草稿 poll_ms "20050"）：egui TextEdit 的快捷键匹配看 Modifiers::command（Windows 上由 ctrl 映射），而测试助手用 egui::Modifiers::CTRL（command=false）只带 ctrl；改测试助手同时发 ctrl:true, command:true → 选中替换生效。第三次运行：**3 passed（4.02 s；编译+运行 60.3 s）**。
+- 全量 `cargo test --workspace --offline -- --test-threads=1`：**rc=0，390 passed，0 failed，BAD=0**（app bin 185 = 182+3，514.28 s；core lib 103，5.12 s；daemon_tests 14，12.65 s；config 9，0.44 s；其余同前；整个 cargo 命令 673.8 s；无 d3d10warp.dll 崩溃）；三个新测与既有 `trend_chart_render_draws_actual_setpoint_area_axis_and_empty_states_in_list_cards`、`settings_runtime_memory_summary_and_reset_buffers_like_python` 等均 ok；本次全量一次通过（未出现上一段的时间敏感 flake）。
+
+### 已知差异与局限（P5c 第一百四十八段）
+1. 仅「安全」标签页可编辑；**Excel、显示、运行**仍为只读展示／运行页重置按钮（保存对它们仍 Notify 只读；文案已更新）。显示页（容差、趋势窗口、缩放模式/倍数）与 Excel 映射表编辑待后续段。
+2. 下拉框是点击循环（与既有设备对话框 role/blank 控件相同简化），不是 Qt 的弹出列表（无方向键/搜索/弹出向上）；数字字段是纯数字文本输入，无 ms/s 后缀、无 QSpinBox 上下箭头、无数字字段的右键 Step up/Step down 菜单（与 Rust 现有数值字段惯例一致，未接 EditCtxState）；「回读容差」0 在界面上显示 "0.000" 而非 Qt specialValueText “自动”（仍按 0 保存并在提示中说明）。
+3. Python 的 SpinBox 在 UI 层把输入夹紧到范围（不可能提交越界值）；Rust 文本输入允许越界文本由保存时校验拒绝并显示 red inline error + WARN，属更显式但不同的反馈路径（多出“轮询间隔必须是整数毫秒”等等价约束提示）。Python `_collect` 的 `currentData() or "shut_all"` 回退未移植（草稿只可能持两个合法值；手改未知值会被拒）。
+4. Python「应用」保存后留在对话框并把按钮文字改成“已应用”1.2 秒；Rust 沿用既有 SaveSerial 行为——保存与应用都关闭对话框。保存后 Python 还会重载工作簿/重建表格；Rust 仅写 cfg、记单位声明与保存日志（与既有 SaveSerial 相同简化）。未模拟 `_save` 里因缩放改变弹出重启询问（显示页尚不可编辑）。
+5. 布局为 Rust 版式（984×807 对话框、两列三行、无 Qt 像素级探针）；Python 对话框为 1080×740，含 dashboard/设备表等；本段未做真桌面/真实键盘鼠标验证（仅离屏 wgpu 指针/键盘事件 + 纯函数 + handler 测试），未验证 Windows IME/真实 Ctrl+A（测试合成 ctrl+command 等同 Windows 实际修饰键）；未触碰 ustc-mw、未连接或写入仪表；未改 Python 参考 3138d28。
+6. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–148 段**；将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+

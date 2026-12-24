@@ -1580,7 +1580,7 @@ impl MainView {
                                     if will_reconnect { "设置已保存；串口/设备连接换过，正在按新配置自动重连。" } else { "设置已保存；连接未改动，保持在线。" }
                                 } else { "设置已保存；本次改动不影响连接，保持在线。" };
                                 self.state.push_log("INFO", msg.to_string());
-                                self.dialog_state.serial_draft = None; self.dialog_state.error = None; self.dialog = Dialog::None;
+                                self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.error = None; self.dialog = Dialog::None;
                                 if link_changed && was_connected { self.state.disconnect(); }
                                 if will_reconnect { self.state.reconnect_with_current_cfg(); }
                             }
@@ -1588,6 +1588,32 @@ impl MainView {
                         }
                     }
                     Err(msg) => { self.state.push_log("WARN", format!("串口设置无效：{msg}")); self.dialog_state.error = Some(msg); }
+                }
+            }
+            DialogResult::SaveSafety(draft) => {
+                // main_window.open_settings after SettingsDialog.accept() on the 安全 page: the dialog works on a
+                // config copy; _collect writes failure_combo/crash_combo/poll/ramp/tolerance (hard_shut=True) and
+                // _save runs validate_config before persisting. Safety fields do not touch the live link, so the
+                // open_settings tail logs the generic saved line and never reconnects.
+                let outcome: Result<alicat_core::model::AppConfig, String> = (|| {
+                    let mut cfg = self.state.cfg.clone();
+                    draft.apply_to(&mut cfg)?;
+                    let (errors, _warnings) = alicat_core::config::validate_config(&mut cfg);
+                    if !errors.is_empty() { return Err(errors.join("；")); }
+                    Ok(cfg)
+                })();
+                match outcome {
+                    Ok(cfg) => match self.state.apply_config_and_save(cfg) {
+                        Ok(_path) => {
+                            // main_window.open_settings → _rebuild_cards() logs the unit declarations before the summary.
+                            self.cancel_source_pick();
+                            self.state.log_card_unit_declarations();
+                            self.state.push_log("INFO", "设置已保存；本次改动不影响连接，保持在线。".into());
+                            self.dialog_state.safety_draft = None; self.dialog_state.error = None; self.dialog = Dialog::None;
+                        }
+                        Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
+                    },
+                    Err(msg) => { self.state.push_log("WARN", format!("安全设置无效：{msg}")); self.dialog_state.error = Some(msg); }
                 }
             }
             DialogResult::DiagnosticFix(fix, data) => {
@@ -1600,7 +1626,7 @@ impl MainView {
                     }
                     "open_settings" => {
                         self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0;
-                        self.dialog_state.serial_draft = None; self.dialog_state.error = None;
+                        self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.error = None;
                         self.state.push_log("INFO", "诊断修复：打开全局设置".into());
                     }
                     "open_device" => {
@@ -3048,7 +3074,7 @@ impl MainView {
                 if path.is_empty() { self.pick_excel(); } else { self.open_import_dialog(&path); }
             }
             Action::Scan => { self.open_scan_dialog(); }
-            Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.error = None; }
+            Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.error = None; }
             Action::Diagnostics => { self.open_diagnostics(); }
             Action::ToggleDemo => { self.state.toggle_demo(); self.cancel_source_pick(); },
             Action::ToggleReadOnly => self.toggle_read_only(),

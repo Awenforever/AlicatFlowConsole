@@ -34,6 +34,8 @@ pub enum DialogResult {
     Close, OpenDevice(usize), Notify(String),
     SaveDevice(usize, DeviceDraft),
     SaveSerial(Vec<PortConfig>),
+    /// Settings 安全 page (compact_settings.SettingsDialog._collect → cfg.safety / cfg.crash_policy).
+    SaveSafety(SafetyDraft),
     ResetBuffers,
     ExitCancel,
     ExitConfirm,
@@ -120,6 +122,53 @@ impl SerialDraft {
     pub fn from_ports(ports: &[PortConfig]) -> Self { Self { rows: ports.to_vec(), selected: None } }
 }
 
+/// Editable working copy of the Settings 安全 page: compact_settings.SettingsDialog._build_safety /
+/// _collect. The five controls are the two 2-choice combos (写入失败时 / 窗口崩溃·失联时) and three
+/// spin boxes (轮询间隔 100–10000 ms, 设定值渐变时间 0–60 s, 回读容差 0–100; 0 displays as 自动 in the
+/// Qt specialValueText and means "0.1 % of full scale"). Numeric fields are kept as text while editing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SafetyDraft {
+    pub on_failure: String,
+    pub crash_policy: String,
+    pub poll_ms: String,
+    pub ramp_seconds: String,
+    pub verify_tolerance: String,
+}
+impl SafetyDraft {
+    pub fn from_cfg(cfg: &AppConfig) -> Self {
+        Self {
+            on_failure: if cfg.safety.on_failure == "hold" { "hold".into() } else { "shut_all".into() },
+            crash_policy: if cfg.crash_policy == "keep" { "keep".into() } else { "zero".into() },
+            poll_ms: format!("{}", cfg.safety.poll_interval_ms),
+            ramp_seconds: format!("{:.1}", cfg.safety.ramp_seconds),
+            verify_tolerance: format!("{:.3}", cfg.safety.verify_tolerance),
+        }
+    }
+    /// Validate the draft and apply it to a config copy the way SettingsDialog._collect + _save do:
+    /// the combos fall back to shut_all / zero when unknown, the three numbers become the safety fields,
+    /// hard_shut is forced on, and crash_policy moves to the top-level config field. Everything else in
+    /// the config is left untouched.
+    pub fn apply_to(&self, cfg: &mut AppConfig) -> Result<(), String> {
+        if self.on_failure != "shut_all" && self.on_failure != "hold" { return Err("失败策略必须是 shut_all 或 hold。".into()); }
+        if self.crash_policy != "zero" && self.crash_policy != "keep" { return Err("崩溃策略必须是 zero 或 keep。".into()); }
+        let poll = self.poll_ms.trim();
+        let poll_ms: f64 = poll.parse().map_err(|_| "轮询间隔不是有效数字".to_string())?;
+        if !poll_ms.is_finite() || poll_ms.fract() != 0.0 { return Err("轮询间隔必须是整数毫秒".into()); }
+        if !(100.0..=10000.0).contains(&poll_ms) { return Err("轮询间隔必须在 100–10000 ms 之间".into()); }
+        let ramp: f64 = self.ramp_seconds.trim().parse().map_err(|_| "设定值渐变时间不是有效数字".to_string())?;
+        if !ramp.is_finite() || !(0.0..=60.0).contains(&ramp) { return Err("设定值渐变时间必须在 0–60 s 之间".into()); }
+        let tolerance: f64 = self.verify_tolerance.trim().parse().map_err(|_| "回读容差不是有效数字".to_string())?;
+        if !tolerance.is_finite() || !(0.0..=100.0).contains(&tolerance) { return Err("回读容差必须在 0–100 之间".into()); }
+        cfg.safety.on_failure = self.on_failure.clone();
+        cfg.safety.poll_interval_ms = poll_ms as i64;
+        cfg.safety.ramp_seconds = ramp;
+        cfg.safety.verify_tolerance = tolerance;
+        cfg.safety.hard_shut = true;
+        cfg.crash_policy = self.crash_policy.clone();
+        Ok(())
+    }
+}
+
 pub struct DialogState {
     pub help_topic: usize,
     /// Help dialog search box text (help_dialog.HelpDialog.search); empty = show the selected section.
@@ -145,6 +194,8 @@ pub struct DialogState {
     pub device_draft: Option<DeviceDraft>,
     pub device_draft_for: usize,
     pub serial_draft: Option<SerialDraft>,
+    /// Settings 安全 page draft (lazily built from cfg on first paint; reset when the dialog is opened or saved).
+    pub safety_draft: Option<SafetyDraft>,
     pub error: Option<String>,
     pub diagnostics: Vec<alicat_core::diagnostics::Finding>,
     /// Diagnostics dialog tab: 0 问题 · 1 设备 · 2 串口 · 3 通信原帧 · 4 配置 (Python QTabWidget order).
@@ -223,7 +274,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, safety_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None } }
 }
 
 impl DialogState {
@@ -1761,15 +1812,7 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
             ("工作表".to_string(), if state.cfg.excel.sheets.is_empty() { "自动探测全部 sheet".to_string() } else { state.cfg.excel.sheets.join("、") }),
             ("映射列数".to_string(), format!("{}", state.cfg.excel.mappings.len())),
         ].into_iter().chain(state.cfg.excel.mappings.iter().map(|m| (format!("· {}", m.device_id), format!("列 {} / 表头 {} / 单位 {} / ×{} +{}", if m.column.is_empty() { "—" } else { &m.column }, if m.header.is_empty() { "—" } else { &m.header }, if m.unit.is_empty() { "设备单位" } else { &m.unit }, m.scale, m.offset)))).collect::<Vec<_>>()),
-        2 => paint_settings_kv(ui, p, content, "安全", &[
-            ("轮询间隔".to_string(), format!("{} ms", state.cfg.safety.poll_interval_ms)),
-            ("校验容差".to_string(), format!("{:.3}", state.cfg.safety.verify_tolerance)),
-            ("失败策略".to_string(), state.cfg.safety.on_failure.clone()),
-            ("退出时归零".to_string(), state.cfg.safety.shut_on_exit.clone()),
-            ("最大重试".to_string(), format!("{}", state.cfg.safety.max_retries)),
-            ("全部在线才允许应用".to_string(), if state.cfg.safety.require_all_online { "是".into() } else { "否".into() }),
-            ("硬关阀".to_string(), if state.cfg.safety.hard_shut { "是".into() } else { "否".into() }),
-        ]),
+        2 => { if let Some(res) = paint_settings_safety(ui, p, content, state, dstate) { result = Some(res); } }
         3 => paint_settings_kv(ui, p, content, "显示", &[
             ("视图模式".to_string(), state.cfg.ui_view_mode.clone()),
             ("趋势窗口".to_string(), format!("{:.1} s", state.cfg.ui_trend_window_s)),
@@ -1792,11 +1835,64 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
     if save_clicked || apply_clicked {
         if dstate.settings_tab == 0 {
             if let Some(draft) = dstate.serial_draft.clone() { return Some(DialogResult::SaveSerial(draft.rows)); }
+        } else if dstate.settings_tab == 2 {
+            if let Some(draft) = dstate.safety_draft.clone() { return Some(DialogResult::SaveSafety(draft)); }
         } else {
-            return Some(DialogResult::Notify("保存设置：当前标签页为只读展示，字段编辑在串口与设备对话框中提供".into()));
+            return Some(DialogResult::Notify("保存设置：当前标签页为只读展示，字段编辑在串口、安全标签页与设备对话框中提供".into()));
         }
     }
     result
+}
+
+/// Settings 安全 page (compact_settings.SettingsDialog._build_safety, lines 637–669): the 保护策略 card.
+/// _form_grid(110, 110) holds two label+control pairs per row: row 0 写入失败时 + 轮询间隔, row 1
+/// 窗口崩溃/失联时, row 2 设定值渐变时间 + 回读容差; the explanatory statusText paragraph sits below.
+/// The two QComboBoxes cycle between their two entries on click (same simplified interaction as the device
+/// dialog's role / blank combos); the QSpinBox/QDoubleSpinBox rows are numeric text fields (no suffix text).
+fn paint_settings_safety(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {
+    if dstate.safety_draft.is_none() { dstate.safety_draft = Some(SafetyDraft::from_cfg(&state.cfg)); }
+    let x0 = card_rect.left() + 20.0;
+    widgets::text(p, pos2(x0, card_rect.top() + 24.0), Align2::LEFT_CENTER, "保护策略", theme::semibold(13.0), INK);
+    let lf = theme::regular(12.5);
+    let row_h = 44.0_f32;
+    let row_y = |i: usize| card_rect.top() + 78.0 + i as f32 * row_h;
+    let col1_label_r = card_rect.left() + 140.0;
+    let col1_ctrl = card_rect.left() + 150.0;
+    let col1_w = 300.0_f32;
+    let col2_label_r = card_rect.left() + 590.0;
+    let col2_ctrl = card_rect.left() + 600.0;
+    let col2_w = 210.0_f32;
+    let ctrl = |x: f32, w: f32, y: f32| Rect::from_min_size(pos2(x, y - 15.0), vec2(w, 30.0));
+    let draft = dstate.safety_draft.as_mut().unwrap();
+    // row 0 — 写入失败时 (failure_combo) · 轮询间隔 (poll_ms, 100..10000 step 50)
+    widgets::text(p, pos2(col1_label_r, row_y(0)), Align2::RIGHT_CENTER, "写入失败时", lf.clone(), MUTED);
+    let failure_label = if draft.on_failure == "hold" { "保持当前设定" } else { "全部关断（安全）" };
+    if field(ui, p, ctrl(col1_ctrl, col1_w, row_y(0)), failure_label, true, ui.id().with("set_safety_on_failure")) {
+        draft.on_failure = if draft.on_failure == "hold" { "shut_all".into() } else { "hold".into() };
+    }
+    widgets::text(p, pos2(col2_label_r, row_y(0)), Align2::RIGHT_CENTER, "轮询间隔", lf.clone(), MUTED);
+    text_input(ui, p, ctrl(col2_ctrl, col2_w, row_y(0)), &mut draft.poll_ms, ui.id().with("set_safety_poll"), true);
+    // row 1 — 窗口崩溃/失联时 (crash_combo)
+    widgets::text(p, pos2(col1_label_r, row_y(1)), Align2::RIGHT_CENTER, "窗口崩溃/失联时", lf.clone(), MUTED);
+    let crash_label = if draft.crash_policy == "keep" { "保持实际流量不变（不关阀、不设零）" } else { "保证实际流量归零（关阀并归零）" };
+    if field(ui, p, ctrl(col1_ctrl, col1_w, row_y(1)), crash_label, true, ui.id().with("set_safety_crash")) {
+        draft.crash_policy = if draft.crash_policy == "keep" { "zero".into() } else { "keep".into() };
+    }
+    // row 2 — 设定值渐变时间 (ramp, 0..60) · 回读容差 (tolerance, 0..100; 0 = 自动)
+    widgets::text(p, pos2(col1_label_r, row_y(2)), Align2::RIGHT_CENTER, "设定值渐变时间", lf.clone(), MUTED);
+    text_input(ui, p, ctrl(col1_ctrl, col1_w, row_y(2)), &mut draft.ramp_seconds, ui.id().with("set_safety_ramp"), true);
+    widgets::text(p, pos2(col2_label_r, row_y(2)), Align2::RIGHT_CENTER, "回读容差", lf.clone(), MUTED);
+    text_input(ui, p, ctrl(col2_ctrl, col2_w, row_y(2)), &mut draft.verify_tolerance, ui.id().with("set_safety_tolerance"), true);
+    // statusText hint (verbatim from compact_settings.py 662–666)
+    let hint = "全部归零 = 设定值归零 + 关闭设备内部阀门（HC 保持）；串口保持连接，设备仍在线可读，不会断开设备或断电。再次应用任何设定会自动解除关阀。“斜坡时间”是设定值从当前值渐变到目标值所用的时间，0 表示立即跳变；回读容差选“自动”时按量程的 0.1% 计算。";
+    let hf = theme::regular(11.5);
+    let mut hy = row_y(2) + 44.0;
+    for line in wrapped(ui, hint, &hf, card_rect.width() - 44.0) {
+        if hy > card_rect.bottom() - 14.0 { break; }
+        widgets::text(p, pos2(x0, hy), Align2::LEFT_CENTER, &line, hf.clone(), MUTED);
+        hy += 20.0;
+    }
+    None
 }
 
 fn paint_settings_serial(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {

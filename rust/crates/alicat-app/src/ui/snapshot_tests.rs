@@ -7709,6 +7709,256 @@ fn trend_chart_render_draws_actual_setpoint_area_axis_and_empty_states_in_list_c
 }
 
 #[test]
+fn settings_safety_draft_validates_and_applies_like_python_settings_dialog() {
+    // compact_settings.SettingsDialog._build_safety (637–669) + _collect (740–744): five editable controls.
+    // Rust ui::dialogs::SafetyDraft is the working copy; apply_to mirrors _collect (on_failure, crash_policy,
+    // poll_interval_ms, ramp_seconds, verify_tolerance, hard_shut=True) with the spin box bounds enforced.
+    use crate::ui::dialogs::SafetyDraft;
+    let mut cfg = demo_config();
+    cfg.safety.hard_shut = false;
+    cfg.safety.shut_on_exit = "hold_test".into();
+    cfg.safety.max_retries = 7;
+    cfg.safety.require_all_online = false;
+    cfg.crash_policy = "zero".into();
+    let d = SafetyDraft::from_cfg(&cfg);
+    assert_eq!(d, SafetyDraft { on_failure: "shut_all".into(), crash_policy: "zero".into(), poll_ms: "200".into(), ramp_seconds: "0.0".into(), verify_tolerance: "0.000".into() });
+    // formatting of existing values (crash keep, one-decimal ramp, three-decimal tolerance)
+    cfg.safety.ramp_seconds = 1.26; cfg.safety.verify_tolerance = 2.5; cfg.crash_policy = "keep".into();
+    let d2 = SafetyDraft::from_cfg(&cfg);
+    assert_eq!((d2.crash_policy.as_str(), d2.ramp_seconds.as_str(), d2.verify_tolerance.as_str()), ("keep", "1.3", "2.500"));
+    // valid edit
+    let edited = SafetyDraft { on_failure: "hold".into(), crash_policy: "keep".into(), poll_ms: "250".into(), ramp_seconds: "12.5".into(), verify_tolerance: "0.25".into() };
+    let mut c2 = cfg.clone();
+    let before_rest = serde_json::json!({ "devices": c2.devices, "ports": c2.ports, "excel": c2.excel, "ui": c2.ui_view_mode });
+    edited.apply_to(&mut c2).expect("valid safety draft");
+    assert_eq!(c2.safety.on_failure, "hold");
+    assert_eq!(c2.safety.poll_interval_ms, 250);
+    assert_eq!(c2.safety.ramp_seconds, 12.5);
+    assert_eq!(c2.safety.verify_tolerance, 0.25);
+    assert!(c2.safety.hard_shut, "_collect sets safety.hard_shut = True");
+    assert_eq!(c2.crash_policy, "keep", "crash_combo writes the top-level crash_policy");
+    assert_eq!(c2.safety.shut_on_exit, "hold_test", "untouched safety fields stay as they were");
+    assert_eq!(c2.safety.max_retries, 7);
+    assert!(!c2.safety.require_all_online);
+    let after_rest = serde_json::json!({ "devices": c2.devices, "ports": c2.ports, "excel": c2.excel, "ui": c2.ui_view_mode });
+    assert_eq!(before_rest, after_rest, "everything outside safety + crash_policy is untouched");
+    let d3 = SafetyDraft::from_cfg(&c2);
+    assert_eq!(d3, SafetyDraft { on_failure: "hold".into(), crash_policy: "keep".into(), poll_ms: "250".into(), ramp_seconds: "12.5".into(), verify_tolerance: "0.250".into() }, "normalised display of the applied values");
+    let (errors, _) = alicat_core::config::validate_config(&mut c2);
+    assert!(errors.is_empty(), "the edited config passes validate_config like SettingsDialog._save: {errors:?}");
+    assert_eq!(c2.crash_policy, "keep");
+    // boundaries accepted (spin box ranges: poll 100..10000 step 50, ramp 0..60, tolerance 0..100)
+    for (poll, ramp, tol) in [("100", "0", "0"), ("10000", "60", "100"), ("250", "60.0", "0.000")] {
+        let mut c = cfg.clone();
+        let ok = SafetyDraft { poll_ms: poll.into(), ramp_seconds: ramp.into(), verify_tolerance: tol.into(), ..edited.clone() };
+        ok.apply_to(&mut c).unwrap_or_else(|e| panic!("boundary poll={poll} ramp={ramp} tol={tol} must be accepted: {e}"));
+        assert_eq!(c.safety.poll_interval_ms.to_string(), poll);
+    }
+    // rejected drafts leave the config completely unchanged
+    let bads: Vec<(SafetyDraft, &str)> = vec![
+        (SafetyDraft { poll_ms: "99".into(), ..edited.clone() }, "轮询间隔必须在 100–10000 ms 之间"),
+        (SafetyDraft { poll_ms: "10001".into(), ..edited.clone() }, "轮询间隔必须在 100–10000 ms 之间"),
+        (SafetyDraft { poll_ms: "200.5".into(), ..edited.clone() }, "轮询间隔必须是整数毫秒"),
+        (SafetyDraft { poll_ms: "abc".into(), ..edited.clone() }, "轮询间隔不是有效数字"),
+        (SafetyDraft { poll_ms: "".into(), ..edited.clone() }, "轮询间隔不是有效数字"),
+        (SafetyDraft { ramp_seconds: "-0.1".into(), ..edited.clone() }, "设定值渐变时间必须在 0–60 s 之间"),
+        (SafetyDraft { ramp_seconds: "60.1".into(), ..edited.clone() }, "设定值渐变时间必须在 0–60 s 之间"),
+        (SafetyDraft { ramp_seconds: "abc".into(), ..edited.clone() }, "设定值渐变时间不是有效数字"),
+        (SafetyDraft { verify_tolerance: "-0.001".into(), ..edited.clone() }, "回读容差必须在 0–100 之间"),
+        (SafetyDraft { verify_tolerance: "100.1".into(), ..edited.clone() }, "回读容差必须在 0–100 之间"),
+        (SafetyDraft { verify_tolerance: "abc".into(), ..edited.clone() }, "回读容差不是有效数字"),
+        (SafetyDraft { on_failure: "drop".into(), ..edited.clone() }, "失败策略必须是 shut_all 或 hold。"),
+        (SafetyDraft { crash_policy: "abort".into(), ..edited.clone() }, "崩溃策略必须是 zero 或 keep。"),
+    ];
+    let baseline = serde_json::to_string(&cfg).unwrap();
+    for (bad, needle) in &bads {
+        let mut c = cfg.clone();
+        let err = bad.apply_to(&mut c).expect_err("invalid draft must be rejected");
+        assert!(err.contains(needle), "error {err:?} should mention {needle:?} for draft {bad:?}");
+        assert_eq!(serde_json::to_string(&c).unwrap(), baseline, "a rejected draft must not mutate the config: {bad:?}");
+    }
+    // validate_config still guards on_failure (Python config.py 400)
+    let mut c = cfg.clone(); c.safety.on_failure = "drop".into();
+    let (errors, _) = alicat_core::config::validate_config(&mut c);
+    assert!(errors.iter().any(|e| e == "失败策略必须是 shut_all 或 hold。"), "{errors:?}");
+}
+
+#[test]
+fn settings_safety_save_persists_without_reconnect_and_logs_like_open_settings() {
+    // main_window.open_settings after SettingsDialog.accept() on the 安全 page: persist the edited safety fields,
+    // log the generic non-link summary, never restart the worker/simulator; an invalid draft keeps the dialog open
+    // with the inline error + WARN, like the Rust SaveSerial / SaveDevice error pattern.
+    use crate::ui::Dialog;
+    let dir = std::env::temp_dir().join(format!("alicat-safety-save-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mkstate = |name: &str| -> UiState {
+        let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        state.config_path_override = Some(dir.join(name));
+        state.stats_path = dir.join(format!("{name}.stats.json"));
+        state.set_session_base(dir.join(format!("{name}.logs")));
+        state.poll_now(); state.freeze_poll = true; state.logs.clear();
+        state
+    };
+    {
+        let mut view = MainView::new(mkstate("cfg-safety.json"));
+        assert!(view.state.connected && view.state.demo);
+        let sims = |v: &MainView| -> usize { v.state.logs.iter().filter(|e| e.text.contains("模拟器已启动")).count() };
+        let sims_before = sims(&view); let conn_before = view.state.connected_at; let snaps_before = view.state.snapshots.len();
+        let mut draft = crate::ui::dialogs::SafetyDraft::from_cfg(&view.state.cfg);
+        draft.on_failure = "hold".into(); draft.crash_policy = "keep".into(); draft.poll_ms = "250".into();
+        draft.ramp_seconds = "12.5".into(); draft.verify_tolerance = "0.25".into();
+        view.dialog = Dialog::Settings; view.dialog_state.safety_draft = Some(draft.clone()); view.dialog_state.error = None;
+        view.apply_dialog_result(crate::ui::dialogs::DialogResult::SaveSafety(draft));
+        let new_logs: Vec<(String, String)> = view.state.logs.iter().map(|e| (e.level.clone(), e.text.clone())).collect();
+        assert_eq!(new_logs.last().map(|(l, t)| (l.as_str(), t.as_str())), Some(("INFO", "设置已保存；本次改动不影响连接，保持在线。")), "open_settings summary line: {new_logs:?}");
+        assert_eq!(view.state.cfg.safety.on_failure, "hold");
+        assert_eq!(view.state.cfg.safety.poll_interval_ms, 250);
+        assert_eq!(view.state.cfg.safety.ramp_seconds, 12.5);
+        assert_eq!(view.state.cfg.safety.verify_tolerance, 0.25);
+        assert!(view.state.cfg.safety.hard_shut);
+        assert_eq!(view.state.cfg.crash_policy, "keep");
+        assert!(view.dialog == Dialog::None && view.dialog_state.safety_draft.is_none() && view.dialog_state.error.is_none(), "saved dialog closes and resets its draft");
+        assert_eq!(sims(&view), sims_before, "a safety edit must not restart the simulator");
+        assert_eq!(view.state.connected_at, conn_before, "no reconnect happened for a non-link edit");
+        assert_eq!(view.state.snapshots.len(), snaps_before);
+        let path = dir.join("cfg-safety.json");
+        assert!(path.exists(), "the config was persisted");
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["safety"]["poll_interval_ms"], 250);
+        assert_eq!(saved["safety"]["ramp_seconds"], 12.5);
+        assert_eq!(saved["safety"]["verify_tolerance"], 0.25);
+        assert_eq!(saved["safety"]["on_failure"], "hold");
+        assert_eq!(saved["safety"]["hard_shut"], true);
+        assert_eq!(saved["crash_policy"], "keep");
+    }
+    {
+        let mut view = MainView::new(mkstate("cfg-safety-invalid.json"));
+        let conn_before = view.state.connected_at;
+        view.dialog = Dialog::Settings; view.dialog_state.settings_tab = 2;
+        let mut bad = crate::ui::dialogs::SafetyDraft::from_cfg(&view.state.cfg);
+        bad.poll_ms = "50".into(); bad.on_failure = "hold".into();
+        view.dialog_state.safety_draft = Some(bad.clone()); view.dialog_state.error = None;
+        view.apply_dialog_result(crate::ui::dialogs::DialogResult::SaveSafety(bad));
+        assert!(view.dialog == Dialog::Settings, "invalid draft keeps the settings dialog open");
+        assert_eq!(view.dialog_state.error.as_deref(), Some("轮询间隔必须在 100–10000 ms 之间"));
+        let last = view.state.logs.last().map(|e| (e.level.clone(), e.text.clone())).unwrap();
+        assert_eq!(last.0, "WARN");
+        assert_eq!(last.1, "安全设置无效：轮询间隔必须在 100–10000 ms 之间");
+        assert_eq!(view.state.cfg.safety.poll_interval_ms, 200, "config untouched on validation failure");
+        assert_eq!(view.state.cfg.safety.on_failure, "shut_all");
+        assert_eq!(view.dialog_state.safety_draft.as_ref().map(|d| d.poll_ms.as_str()), Some("50"), "the draft (with the bad value) stays for correction");
+        assert!(!dir.join("cfg-safety-invalid.json").exists(), "nothing was written on validation failure");
+        assert_eq!(view.state.connected_at, conn_before, "no reconnect on a rejected save");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_safety_page_edits_and_saves_through_the_dialog_like_python() {
+    // The 安全 tab is no longer a read-only key/value list: it renders compact_settings._build_safety's five
+    // controls (写入失败时 / 窗口崩溃/失联时 combos cycle on click; 轮询间隔 / 设定值渐变时间 / 回读容差 numeric
+    // fields), shows the 保护策略 hint, keeps the draft across frames, rejects an out-of-range poll interval on
+    // 保存 (dialog stays open, inline error + WARN, no file), and persists a valid edit with the open_settings
+    // summary line when 保存 is clicked again.
+    use egui_kittest::Harness;
+    use crate::ui::dialogs::SafetyDraft;
+    use crate::ui::Dialog;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("alicat-safety-ui-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    state.config_path_override = Some(dir.join("cfg-safety-ui.json"));
+    state.stats_path = dir.join("stats.json");
+    state.set_session_base(dir.join("logs"));
+    state.logs.clear();
+    let mut view = MainView::dialog_only(state, Dialog::Settings);
+    view.dialog_state.settings_tab = 2;
+    let (w, h) = (984.0_f32, 807.0_f32);
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_step_dt(1.0 / 60.0).with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step(); harn.step();
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    // egui's TextEdit shortcut matcher tests Modifiers::command (on Windows ctrl), while Modifiers::CTRL leaves
+    // command=false; send both so Ctrl+A reaches the Select All command like a real Windows keyboard does.
+    let ctrl_a = |h: &mut Harness<MainView>| {
+        let m = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: m }); h.step();
+        h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: false, repeat: false, modifiers: m }); h.step(); h.step();
+    };
+    let type_text = |h: &mut Harness<MainView>, s: &str| { h.event(egui::Event::Text(s.to_string())); h.step(); h.step(); };
+    let draft = |h: &Harness<MainView>| -> SafetyDraft { h.state().dialog_state.safety_draft.clone().expect("safety draft initialised on first paint") };
+    assert!(harn.state().dialog == Dialog::Settings && harn.state().dialog_state.settings_tab == 2);
+    assert_eq!(draft(&harn), SafetyDraft { on_failure: "shut_all".into(), crash_policy: "zero".into(), poll_ms: "200".into(), ramp_seconds: "0.0".into(), verify_tolerance: "0.000".into() }, "draft starts from the configured safety fields");
+    // 安全 tab content card: rect 984×807 → content = (24,332)..(960,731); row y = top+78+i*44; controls are 30 px tall.
+    // left column: label right at left+140, control (left+150, y−15) 300×30 → centre (324, y);
+    // right column: label right at left+590, control (left+600, y−15) 210×30 → centre (729, y).
+    let row_y = |i: f32| 332.0 + 78.0 + i * 44.0;
+    let save_btn = egui::pos2(984.0 - 24.0 - 56.0 + 28.0, 807.0 - 52.0 + 15.0);
+    // (1) 写入失败时 combo: click cycles shut_all → hold
+    lclick(&mut harn, egui::pos2(324.0, row_y(0.0)));
+    assert_eq!(draft(&harn).on_failure, "hold", "failure combo toggled to hold");
+    // (2) 窗口崩溃/失联时 combo: click cycles zero → keep
+    lclick(&mut harn, egui::pos2(324.0, row_y(1.0)));
+    assert_eq!(draft(&harn).crash_policy, "keep", "crash combo toggled to keep");
+    // (3) 轮询间隔: click focuses the numeric field; Ctrl+A selects 200; typing replaces it
+    lclick(&mut harn, egui::pos2(729.0, row_y(0.0)));
+    ctrl_a(&mut harn);
+    type_text(&mut harn, "50");
+    assert_eq!(draft(&harn).poll_ms, "50", "typed value replaces the selected poll interval");
+    // (4) 设定值渐变时间
+    lclick(&mut harn, egui::pos2(324.0, row_y(2.0)));
+    ctrl_a(&mut harn);
+    type_text(&mut harn, "12.5");
+    assert_eq!(draft(&harn).ramp_seconds, "12.5");
+    // (5) 回读容差; non-numeric characters are filtered out like the Rust numeric fields
+    lclick(&mut harn, egui::pos2(729.0, row_y(2.0)));
+    ctrl_a(&mut harn);
+    type_text(&mut harn, "0.25");
+    assert_eq!(draft(&harn).verify_tolerance, "0.25");
+    assert_eq!(draft(&harn).on_failure, "hold", "earlier edits survive later field edits (draft kept across frames)");
+    // (6) 保存 with poll=50: rejected, dialog stays open, inline error + WARN, nothing written
+    lclick(&mut harn, save_btn);
+    assert!(harn.state().dialog == Dialog::Settings, "invalid poll interval keeps the dialog open");
+    assert_eq!(harn.state().dialog_state.error.as_deref(), Some("轮询间隔必须在 100–10000 ms 之间"));
+    assert_eq!(harn.state().state.logs.last().map(|e| (e.level.as_str(), e.text.as_str())), Some(("WARN", "安全设置无效：轮询间隔必须在 100–10000 ms 之间")));
+    assert!(!dir.join("cfg-safety-ui.json").exists());
+    assert_eq!(harn.state().state.cfg.safety.poll_interval_ms, 200);
+    assert_eq!(draft(&harn).ramp_seconds, "12.5", "draft values remain after the rejected save");
+    // (7) fix the poll interval → 250 and take the evidence screenshot of the edited page
+    lclick(&mut harn, egui::pos2(729.0, row_y(0.0)));
+    ctrl_a(&mut harn);
+    type_text(&mut harn, "250");
+    assert_eq!(draft(&harn).poll_ms, "250");
+    let img = harn.render().expect("wgpu render settings safety");
+    let docs = worktree().join("docs/rust-verify/ui");
+    let _ = std::fs::create_dir_all(&docs);
+    img.save(docs.join("settings_safety_editable.png")).expect("save evidence png");
+    // (8) 保存 → persists, closes, logs the open_settings summary; no connection is started by this non-link edit
+    lclick(&mut harn, save_btn);
+    assert!(harn.state().dialog == Dialog::None, "valid save closes the dialog");
+    assert!(harn.state().dialog_state.safety_draft.is_none() && harn.state().dialog_state.error.is_none());
+    let c = &harn.state().state.cfg;
+    assert_eq!((c.safety.on_failure.as_str(), c.crash_policy.as_str(), c.safety.poll_interval_ms, c.safety.ramp_seconds, c.safety.verify_tolerance, c.safety.hard_shut), ("hold", "keep", 250, 12.5, 0.25, true));
+    assert_eq!(harn.state().state.logs.last().map(|e| (e.level.as_str(), e.text.as_str())), Some(("INFO", "设置已保存；本次改动不影响连接，保持在线。")));
+    assert!(!harn.state().state.connected, "saving safety fields does not connect or reconnect");
+    let path = dir.join("cfg-safety-ui.json");
+    assert!(path.exists(), "config persisted");
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["safety"]["poll_interval_ms"], 250);
+    assert_eq!(saved["safety"]["ramp_seconds"], 12.5);
+    assert_eq!(saved["safety"]["verify_tolerance"], 0.25);
+    assert_eq!(saved["safety"]["on_failure"], "hold");
+    assert_eq!(saved["crash_policy"], "keep");
+    assert_eq!(saved["safety"]["hard_shut"], true);
+    drop(harn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;
