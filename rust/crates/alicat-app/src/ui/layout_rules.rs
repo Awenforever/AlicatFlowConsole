@@ -194,3 +194,46 @@ pub fn apply_restore_default_view(state: &mut crate::ui::state::UiState, has_sav
     state.cfg.ui_view_mode = "grid".to_string();
     true
 }
+
+/// A window rectangle recorded by Rust between sessions (logical points): inner size + outer top-left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SavedWindow { pub width: f32, pub height: f32, pub x: f32, pub y: f32 }
+
+/// main_window._save_layout (6198–6207) records QMainWindow.saveGeometry().toBase64() in cfg.ui_window_geometry.
+/// Rust uses its own readable format in the same field — "rust:<w>x<h>@<x>,<y>" (rounded logical pixels) — so
+/// Qt blobs written by the Python build stay untouched and unrecognised (see parse_window_geometry).
+pub fn encode_window_geometry(width: f32, height: f32, x: f32, y: f32) -> String {
+    format!("rust:{}x{}@{},{}", width.round().max(1.0) as i64, height.round().max(1.0) as i64, x.round() as i64, y.round() as i64)
+}
+
+/// Inverse of encode_window_geometry. Returns None for anything that is not a well-formed Rust record (empty
+/// string, Qt's base64 saveGeometry blob, malformed text, non-positive size).
+pub fn parse_window_geometry(raw: &str) -> Option<SavedWindow> {
+    let rest = raw.trim().strip_prefix("rust:")?;
+    let (size, pos) = rest.split_once('@')?;
+    let (w, h) = size.split_once('x')?;
+    let (x, y) = pos.split_once(',')?;
+    let w: i64 = w.parse().ok()?;
+    let h: i64 = h.parse().ok()?;
+    let x: i64 = x.parse().ok()?;
+    let y: i64 = y.parse().ok()?;
+    if w <= 0 || h <= 0 { return None; }
+    Some(SavedWindow { width: w as f32, height: h as f32, x: x as f32, y: y as f32 })
+}
+
+/// _restore_layout + _fit_to_work_area (5484–5537) for a Rust-recorded rectangle: the saved size/position are
+/// kept inside the available work area and never smaller than the minimum size. A Qt base64 blob (or any
+/// unrecognised value) yields None → the caller falls back to initial_window_layout's centred design size.
+/// Python's own _fit_to_work_area only reacts when the restored rectangle is full-screen-sized or crosses the
+/// available area and then fills the whole work area; here the rectangle is simply clamped to the area.
+pub fn window_layout_with_saved(has_saved_geometry: bool, saved: Option<SavedWindow>, avail_x: f32, avail_y: f32, avail_w: f32, avail_h: f32) -> WindowLayout {
+    let base = initial_window_layout(has_saved_geometry, avail_x, avail_y, avail_w, avail_h);
+    let Some(s) = saved else { return base; };
+    let width = s.width.min(avail_w).max(base.min_width);
+    let height = s.height.min(avail_h).max(base.min_height);
+    let max_x = (avail_x + avail_w - width).max(avail_x);
+    let max_y = (avail_y + avail_h - height).max(avail_y);
+    let x = s.x.clamp(avail_x.min(max_x), max_x);
+    let y = s.y.clamp(avail_y.min(max_y), max_y);
+    WindowLayout { x, y, width, height, min_width: base.min_width, min_height: base.min_height }
+}

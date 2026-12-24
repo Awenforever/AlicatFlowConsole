@@ -9241,6 +9241,113 @@ fn apply_restore_default_view_switches_first_launch_to_grid_without_persisting()
 }
 
 #[test]
+fn window_geometry_record_roundtrips_and_restores_inside_the_work_area_like_python_save_layout() {
+    // main_window._save_layout (6198–6207) stores Qt's saveGeometry() blob; Rust records its own
+    // "rust:WxH@X,Y" (logical inner size + outer top-left) in the same cfg.ui_window_geometry field and
+    // restores it inside the work area (never below the minimum size). Anything else (Qt base64 blob, empty,
+    // malformed) is not a Rust record → falls back to initial_window_layout's centred design size.
+    use crate::ui::layout_rules::*;
+    assert_eq!(encode_window_geometry(1380.0, 900.0, 270.0, 70.0), "rust:1380x900@270,70");
+    assert_eq!(parse_window_geometry("rust:1380x900@270,70"), Some(SavedWindow { width: 1380.0, height: 900.0, x: 270.0, y: 70.0 }));
+    assert_eq!(parse_window_geometry("  rust:1120x700@-100,40 "), Some(SavedWindow { width: 1120.0, height: 700.0, x: -100.0, y: 40.0 }), "negative coordinates (monitor left of the primary) survive");
+    assert_eq!(encode_window_geometry(1120.0, 700.0, -100.0, 40.0), "rust:1120x700@-100,40");
+    assert_eq!(parse_window_geometry(&encode_window_geometry(1234.4, 789.6, 10.5, -3.4)), Some(SavedWindow { width: 1234.0, height: 790.0, x: 11.0, y: -3.0 }), "values are rounded to whole logical pixels");
+    for raw in ["", "   ", "AdnQywADAAAAAAETAAAA", "rust:", "rust:1380x900", "rust:1380x900@270", "rust:1380x900@270,70,5", "rust:axb@1,2", "rust:0x900@1,2", "rust:1380x-1@1,2", "c3J0OjEwMDB8NzAw"] {
+        assert_eq!(parse_window_geometry(raw), None, "{raw:?} is not a Rust geometry record");
+    }
+    let (ax, ay, aw, ah) = (0.0_f32, 0.0_f32, 1920.0_f32, 1040.0_f32);
+    let l = window_layout_with_saved(true, Some(SavedWindow { width: 1380.0, height: 900.0, x: 271.0, y: 71.0 }), ax, ay, aw, ah);
+    assert_eq!((l.x, l.y, l.width, l.height, l.min_width, l.min_height), (271.0, 71.0, 1380.0, 900.0, 1120.0, 700.0), "saved rectangle restored as recorded");
+    let l = window_layout_with_saved(true, Some(SavedWindow { width: 2500.0, height: 1500.0, x: -50.0, y: -20.0 }), ax, ay, aw, ah);
+    assert_eq!((l.x, l.y, l.width, l.height), (0.0, 0.0, 1920.0, 1040.0), "oversized/off-screen rectangle is clamped to the work area");
+    let l = window_layout_with_saved(true, Some(SavedWindow { width: 1380.0, height: 900.0, x: 1900.0, y: 900.0 }), ax, ay, aw, ah);
+    assert_eq!((l.x, l.y, l.width, l.height), (540.0, 140.0, 1380.0, 900.0), "a rectangle hanging off the right/bottom is pulled back inside (1920−1380, 1040−900)");
+    let l = window_layout_with_saved(true, Some(SavedWindow { width: 800.0, height: 500.0, x: 10.0, y: 10.0 }), ax, ay, aw, ah);
+    assert_eq!((l.x, l.y, l.width, l.height, l.min_width, l.min_height), (10.0, 10.0, 1120.0, 700.0, 1120.0, 700.0), "smaller than the minimum → raised to the minimum size");
+    let l = window_layout_with_saved(true, Some(SavedWindow { width: 1300.0, height: 800.0, x: 40.0, y: 20.0 }), 40.0, 20.0, 1366.0, 728.0);
+    assert_eq!((l.x, l.y, l.width, l.height), (40.0, 20.0, 1300.0, 728.0), "work-area origin offset respected; height clamped to the available 728");
+    let l = window_layout_with_saved(false, Some(SavedWindow { width: 1300.0, height: 800.0, x: 40.0, y: 20.0 }), 0.0, 0.0, 1024.0, 600.0);
+    assert_eq!((l.x, l.y, l.width, l.height, l.min_width, l.min_height), (0.0, 0.0, 1024.0, 600.0, 1024.0, 600.0), "tiny work area: saved rect clamped to 1024×600, min clamped to the screen");
+    let base = initial_window_layout(true, ax, ay, aw, ah);
+    assert_eq!(window_layout_with_saved(true, None, ax, ay, aw, ah), base, "Qt blob / no record → centred clamped design size");
+    assert_eq!(window_layout_with_saved(true, parse_window_geometry("AdnQywADAAAAAAETAAAA"), ax, ay, aw, ah), base);
+}
+
+#[test]
+fn save_layout_on_exit_records_window_geometry_like_python_save_layout() {
+    // main_window.closeEvent 6263 → _save_layout 6198–6207: assign cfg.ui_window_geometry = saveGeometry();
+    // _persist_config() writes it for a real profile and does nothing in demo mode (in-memory cfg still follows).
+    // Rust: MainView::save_layout_on_exit stores "rust:WxH@X,Y" from last_window_geometry, once per exit, never
+    // for dialog_only snapshot views, and skips the write when the stored value is already current.
+    use crate::ui::Dialog;
+    let dir = std::env::temp_dir().join(format!("alicat-save-layout-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mkstate = |name: &str, demo: bool| -> UiState {
+        let mut s = if demo { UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true) }
+                     else { UiState::new(demo_config(), "config.example.json".into(), false, false) };
+        s.config_path_override = Some(dir.join(name));
+        s.stats_path = dir.join(format!("{name}.stats.json"));
+        s.set_session_base(dir.join(format!("{name}.logs")));
+        s.cfg.ui_window_geometry = String::new();
+        s
+    };
+    // (1) real profile: the rectangle is stored once and persisted
+    {
+        let mut view = MainView::new(mkstate("real.json", false));
+        assert!(view.last_window_geometry.is_none() && !view.layout_saved_on_exit);
+        view.last_window_geometry = Some((1234.0, 789.0, 100.0, 50.0));
+        view.save_layout_on_exit();
+        assert_eq!(view.state.cfg.ui_window_geometry, "rust:1234x789@100,50");
+        assert!(view.layout_saved_on_exit);
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("real.json")).unwrap()).unwrap();
+        assert_eq!(saved["ui_window_geometry"].as_str(), Some("rust:1234x789@100,50"), "persisted to config.json");
+        assert_eq!(saved["ui_splitter_state"].as_str().unwrap_or(""), view.state.cfg.ui_splitter_state.as_str(), "ui_splitter_state untouched (Rust does not write Qt splitter state)");
+        // once per exit: a later rectangle is ignored
+        view.last_window_geometry = Some((999.0, 555.0, 1.0, 2.0));
+        view.save_layout_on_exit();
+        assert_eq!(view.state.cfg.ui_window_geometry, "rust:1234x789@100,50");
+        let again: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("real.json")).unwrap()).unwrap();
+        assert_eq!(again["ui_window_geometry"].as_str(), Some("rust:1234x789@100,50"));
+    }
+    // (2) dialog_only snapshot views never write
+    {
+        let mut view = MainView::dialog_only(mkstate("dialog.json", false), Dialog::None);
+        view.last_window_geometry = Some((800.0, 600.0, 0.0, 0.0));
+        view.save_layout_on_exit();
+        assert_eq!(view.state.cfg.ui_window_geometry, "");
+        assert!(!dir.join("dialog.json").exists(), "dialog_only view writes nothing");
+    }
+    // (3) no painted viewport rectangle → nothing recorded
+    {
+        let mut view = MainView::new(mkstate("nogeom.json", false));
+        view.save_layout_on_exit();
+        assert_eq!(view.state.cfg.ui_window_geometry, "");
+        assert!(!view.layout_saved_on_exit);
+        assert!(!dir.join("nogeom.json").exists());
+    }
+    // (4) the stored value already matches → no file write (and the flag is still consumed)
+    {
+        let mut st = mkstate("same.json", false);
+        st.cfg.ui_window_geometry = "rust:1000x700@10,20".into();
+        let mut view = MainView::new(st);
+        view.last_window_geometry = Some((1000.0, 700.0, 10.0, 20.0));
+        view.save_layout_on_exit();
+        assert_eq!(view.state.cfg.ui_window_geometry, "rust:1000x700@10,20");
+        assert!(!dir.join("same.json").exists(), "unchanged geometry → no config write");
+        assert!(view.layout_saved_on_exit);
+    }
+    // (5) demo: in-memory cfg follows, the config file is never written (Python _persist_config returns early)
+    {
+        let mut view = MainView::new(mkstate("demo.json", true));
+        view.last_window_geometry = Some((1120.0, 700.0, 270.0, 70.0));
+        view.save_layout_on_exit();
+        assert_eq!(view.state.cfg.ui_window_geometry, "rust:1120x700@270,70");
+        assert!(!dir.join("demo.json").exists(), "demo mode never writes the config file");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;

@@ -902,6 +902,11 @@ pub struct MainView {
     /// Shared flag handed in by run_gui (None in tests / snapshot views): set to true together with
     /// relaunch_requested so the GUI entry point learns about the request after eframe::run_native returns.
     pub relaunch_signal: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Last painted window rectangle: inner (width, height) and outer top-left (x, y) in logical points, read
+    /// from egui's ViewportInfo every frame. save_layout_on_exit records it in cfg.ui_window_geometry.
+    pub last_window_geometry: Option<(f32, f32, f32, f32)>,
+    /// save_layout_on_exit already ran for this view (Python's _save_layout runs once from closeEvent).
+    pub layout_saved_on_exit: bool,
     /// Windows chrome pass state (taskbar icon + DWM transitions; see apply_platform_chrome).
     platform_chrome_at: Option<std::time::Instant>,
     platform_chrome_passes: u8,
@@ -1335,7 +1340,7 @@ impl MainView {
         // main_window._build_ui 894: self._rebuild_cards() → _make_card logs the unit declaration lines once at
         // window construction (the mappings come from the loaded config).
         state.log_card_unit_declarations();
-        Self { startup_connect_at: None, recovered_run: false, recovery_announce_at: None, control_zero_at: Vec::new(), diag_tare_job: None, last_grid_rect: None, last_toolbar_enabled: Vec::new(), last_action_rects: Vec::new(), last_action_enabled: Vec::new(), state, exit_confirmed: false, daemon_shutdown_done: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, restart_prompt: false, relaunch_requested: false, relaunch_signal: None, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { startup_connect_at: None, recovered_run: false, recovery_announce_at: None, control_zero_at: Vec::new(), diag_tare_job: None, last_grid_rect: None, last_toolbar_enabled: Vec::new(), last_action_rects: Vec::new(), last_action_enabled: Vec::new(), state, exit_confirmed: false, daemon_shutdown_done: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, restart_prompt: false, relaunch_requested: false, relaunch_signal: None, last_window_geometry: None, layout_saved_on_exit: false, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -2651,7 +2656,41 @@ impl MainView {
             || self.dev_edit_ctx.menu.is_some() || self.cell_edit_ctx.menu.is_some()
     }
 
+    /// main_window._save_layout (6198–6207), called from closeEvent 6263 before the window goes away: remember
+    /// the window rectangle for the next launch. Python stores QMainWindow.saveGeometry().toBase64() in
+    /// cfg.ui_window_geometry and QSplitter.saveState() in cfg.ui_splitter_state, then calls _persist_config()
+    /// (a no-op in demo mode). Rust stores its own "rust:WxH@X,Y" record in ui_window_geometry (Qt blobs are
+    /// ignored on read), does not write ui_splitter_state (the right panel is still the fixed-fraction layout)
+    /// and, like _save_layout's try/except pass, never lets a failed write disturb the exit.
+    pub(crate) fn save_layout_on_exit(&mut self) {
+        if self.layout_saved_on_exit || self.dialog_only { return; }
+        let Some((w, h, x, y)) = self.last_window_geometry else { return; };
+        self.layout_saved_on_exit = true;
+        let encoded = crate::ui::layout_rules::encode_window_geometry(w, h, x, y);
+        if self.state.cfg.ui_window_geometry == encoded { return; }
+        let mut cfg = self.state.cfg.clone();
+        cfg.ui_window_geometry = encoded;
+        if self.state.demo {
+            // _persist_config: 演示 never writes the config file; the in-memory cfg still follows (_save_layout
+            // assigns the fields before calling it).
+            self.state.cfg = cfg;
+        } else {
+            let _ = self.state.apply_config_and_save(cfg);
+        }
+    }
+
     pub fn paint(&mut self, ui: &mut Ui) {
+        // Window rectangle for _save_layout: egui reports the inner size and the outer top-left in logical points.
+        {
+            let (inner, outer) = ui.ctx().input(|i| { let v = i.viewport(); (v.inner_rect, v.outer_rect) });
+            if let Some(inner) = inner {
+                let (w, h) = (inner.width(), inner.height());
+                if w >= 1.0 && h >= 1.0 {
+                    let (x, y) = outer.map(|o| (o.min.x, o.min.y)).unwrap_or((inner.min.x, inner.min.y));
+                    self.last_window_geometry = Some((w, h, x, y));
+                }
+            }
+        }
         // main_window.closeEvent: a spontaneous window close request is cancelled and opens the ExitConfirm dialog
         // (确认退出？ with 取消 / 确认退出 / 自动归零并退出); programmatic exits (confirmed by the user, or the memory
         // watchdog's exit step) go straight through.
@@ -2666,6 +2705,9 @@ impl MainView {
             // main_window.closeEvent 6267–6272 / 6310–6315: periodic timers stop and experiment_stats.close() runs
             // before the window goes away (idempotent once closed).
             self.state.close_stats_on_exit();
+            // main_window.closeEvent 6263–6264: _save_layout() and _flush_config() run before the periodic timers
+            // stop, the worker stops and the daemon shuts down — the window rectangle is recorded first.
+            self.save_layout_on_exit();
             // ...then stop_worker() and _shutdown_daemon() (6209–6218): a real profile using the I/O daemon stops it
             // safely (shutdown RPC → zero/hold → exit, waits up to 6 s); demo mode / io_daemon = false skip it.
             self.shutdown_daemon_on_exit();

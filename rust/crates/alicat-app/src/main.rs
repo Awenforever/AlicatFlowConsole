@@ -877,15 +877,20 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
     // main_window._restore_layout 5484–5510: without saved window geometry the first launch opens at the minimum
     // size and defaults to the grid view unless the operator saved a manual choice (persist=False: the config
     // file is not rewritten, only cfg.ui_view_mode in memory follows like Python's _set_view_mode).
-    // Rust cannot read Qt's base64 geometry blobs; a non-empty cfg.ui_window_geometry counts as "saved" for
-    // this view default and the window opens at the clamped design size, centred (see ui::layout_rules).
-    let has_saved_geometry = !view.state.cfg.ui_window_geometry.trim().is_empty();
+    // cfg.ui_window_geometry is either a Rust record "rust:WxH@X,Y" (written on exit by save_layout_on_exit) or
+    // a Qt saveGeometry() base64 blob from the Python build: any non-empty value counts as "saved" for the view
+    // default; only the Rust record restores the rectangle (window_layout_with_saved). A Qt blob opens at the
+    // clamped design size, centred (see ui::layout_rules).
+    let raw_geometry = view.state.cfg.ui_window_geometry.trim().to_string();
+    let has_saved_geometry = !raw_geometry.is_empty();
     ui::layout_rules::apply_restore_default_view(&mut view.state, has_saved_geometry);
     // main_window._init_window_geometry 688–710: design 1380×900 clamped to the primary screen's available
     // geometry (the Windows work area), minimum 1120×700 clamped the same way, window centred on that area;
-    // a first launch without saved geometry then shrinks to the minimum size (self.resize(self.minimumSize())).
+    // a first launch without saved geometry then shrinks to the minimum size (self.resize(self.minimumSize()));
+    // a Rust-recorded rectangle is restored inside the work area instead.
     let (wx, wy, ww, wh) = logical_work_area();
-    let wl = ui::layout_rules::initial_window_layout(has_saved_geometry, wx as f32, wy as f32, ww as f32, wh as f32);
+    let saved_window = ui::layout_rules::parse_window_geometry(&raw_geometry);
+    let wl = ui::layout_rules::window_layout_with_saved(has_saved_geometry, saved_window, wx as f32, wy as f32, ww as f32, wh as f32);
     // brief startup splash before the main window content (see ui/startup_splash.py)
     view.splash_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(view.splash_total_ms));
     // Windows identifies the process by an explicit AppUserModelID so the taskbar button belongs to
