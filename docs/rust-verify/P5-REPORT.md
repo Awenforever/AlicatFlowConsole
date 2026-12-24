@@ -5558,3 +5558,48 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. 播报只在进程内存（不写配置/不写文件）；WARN 行照常经 `push_log` 进入运行日志与 events.csv；重复启动若每次都残留 `session.running` 标记（例如每次都是强杀），每次启动都会再播报一次（与 Python 一致：标记存在即 `_recovered_run = True`）。
 6. 仅在离屏 Harness 中验证（未做真桌面启动复验）；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百四十二段）：流量检测到「管径未配置」时的提示（对齐 Python on_snapshots 的一次性 `_bore_noticed` 日志）
+
+> 续第 141 段。R158 仍按用户指示等通知再做 ustc-mw 部署/真机。离线对照（把 Python main_window 的字面量日志与 Rust 源码做启发式比对）发现：Python 的 `on_snapshots`（3554–3622）在环视每台启用设备时，除了精度自适应（Rust 已有）之外，还对「在线且真的在出流、但 `pipe_diameter_mm <= 0`」的设备**每会话只提示一次**（`_bore_noticed` 集合，从不清理）：INFO「{label}: 管径未配置，流速/雷诺数暂不可用；在设备设置（齿轮）→ 管径 mm 填写内径后自动启用。」。Rust 此前只在卡片状态里显示「需填管径」提示（`build_card_state` 的 warnings），运行日志里没有这条一次性指引。
+
+### 基准（Python，3138d28，未改）
+- 3554–3557 `on_snapshots`：未连接/不接受信号时返回；更新 `_last_snapshots`；喂 dwell 样本。
+- 3562–3585（对 `self._devices` 即启用设备循环）：精度变化记录（Rust 已有）之后：`if snap and snap.online and device.pipe_diameter_mm <= 0:`；惰性建 `_bore_noticed` 集合；若 `device.id not in noticed`：`flowing = is_flowing(snap.mass_flow, device.full_scale)`；若 flowing → 加入集合并 `_append_log("INFO", f"{device.label}: 管径未配置，流速/雷诺数暂不可用；在设备设置（齿轮）→ 管径 mm 填写内径后自动启用。")`。
+- `physics.py` 158–169 `is_flowing(value, full_scale)`：`value is None → False`；`floor = max(0.0, full_scale) * FLOWING_FLOOR_PCT / 100.0`（`FLOWING_FLOOR_PCT = 0.5`）；`abs(float(value)) > max(floor, 1e-9)`（严格大于；按绝对值，负向流量也算）。
+- `_bore_noticed` 在 main_window 中只出现于 3574–3577（只增不清）；不随断开/重连/模式切换清空。
+- Rust 核心 `alicat_core::physics::is_flowing(value: Option<f64>, full_scale: f64) -> bool` 已在（既有实现，与上述函数同义）。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/state.rs`：
+  - `UiState` 新字段 `bore_noticed: std::collections::BTreeSet<String>`（注释：对齐 `_bore_noticed`，会话内已提示过的设备 id，从不清理）；构造器初始化为空。
+  - `update_card_tracking(now)` 已连接分支、每台设备取到快照之后、供气监视器之前插入：
+    - `if device.enabled && device.pipe_diameter_mm <= 0.0 && !self.bore_noticed.contains(&device.id)` → 若快照 `online` 且 `alicat_core::physics::is_flowing(s.mass_flow, device.full_scale)` → 把 id 加入 `bore_noticed` 并 `push_log("INFO", format!("{}: 管径未配置，流速/雷诺数暂不可用；在设备设置（齿轮）→ 管径 mm 填写内径后自动启用。", device.label))`。
+    - 离线/无快照（导致循环内另一分支）不触发；已在集合里的设备不再提示；未连接分支（`!self.connected`）不执行此段（Python `on_snapshots` 未连接即返回）。
+  - 注释引 Python 行号（3571–3585）与 `_bore_noticed` 不清空的语义。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 `missing_bore_is_reported_once_per_session_when_flowing_like_python_on_snapshots`。
+
+### 验证
+新测 `missing_bore_is_reported_once_per_session_when_flowing_like_python_on_snapshots`（demo 模拟器 `demo_from_config(demo_config(), …, false, true)` + `poll_now` + `freeze_poll`；`config.example.json` 四台设备均无管径（pipe 解析为 0.0）；清空日志后直接驱动 `update_card_tracking(now)` 并手动设置快照的 online/mass_flow/setpoint/pressure/error，用 text 后缀为提示文案筛选「管径」行）：
+1. 四台全部离线（但 mass_flow 50）→ 无线。
+2. ch4_main（满量程 500 → 噪声门 2.5）在线：mass_flow 0.0 → 无线；恰好 2.5 → 无线（严格大于）；−0.69 → 无线（低于门限）。
+3. mass_flow 3.0（刚过门限）→ 出现且仅出现一条 `INFO|{ch4_main 标签}: 管径未配置，流速/雷诺数暂不可用；在设备设置（齿轮）→ 管径 mm 填写内径后自动启用。`（标签取自 demo_config 的 ch4_main 设备标签）。
+4. 之后 `update_card_tracking(20.0)`、`update_card_tracking(40.0)`（超过 3 s 同文去重窗口）→ 仍只有 1 条（记在集合里，不重复）。
+5. 模拟断开再连：`connected=false` 调一次、`connected=true` 再调 → 仍只有 1 条（集合不随断开/重连清空）。
+6. n2_250（满量程 250 → 门 1.25）在线 mass_flow −1.5（负向，绝对值过门）→ 新增一条 INFO，带 n2_250 标签；共 2 条。
+7. c2h4_500 设 `pipe_diameter_mm = 4.0` 后在线 30.0 → 不出现它的提示（有管径不提示）。
+8. c2h4_500 改回 0.0 并从快照列表移除（无快照）→ 不提示。
+9. ch4_coflow 设 `enabled = false` 后在线 300.0 → 不提示（只跟踪启用设备）；最终恰好 2 条（ch4_main、n2_250）。
+- 定向：首轮编译失败（测试内 `idx(&state, …)` 与同一语句的可变借用冲突 E0502）→ 预先取索引后 1 passed（0.43 s；编译+运行 37 s）。
+- 全量 `cargo test --workspace --offline -- --test-threads=1` → **rc=0，381 passed，0 failed，BAD=0**（app bin 176 = 175+1，463.91 s；core lib 103，3.45 s；daemon_tests 14，10.47 s；config 9，0.16 s；其余同前；整个 cargo 命令 522.7 s；无 d3d10warp.dll 崩溃）；新测与既有 `recovery_announcement_is_delayed_1200ms_logged_once_and_shows_8s_warn_toast_like_python` 均 ok。
+
+### 已知差异与局限（P5c 第一百四十二段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–142 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. 钩子在 Rust `UiState::update_card_tracking(now)` 已连接分支（每次 200 ms 轮询周期 / 测试手动 `poll_now`+`update_card_tracking`）——对应 Python 的 `on_snapshots` 每次快照回调；时延最多一个轮询周期。
+3. Rust 的 `update_card_tracking` 已连接循环遍历 `self.cfg.devices` 全部设备（既有写法，供供应监视/结算）；本段管径提示显式加 `device.enabled` 条件以对齐 Python 只遍历启用设备（对禁用设备的提示不触发）。
+4. Rust `is_flowing` 在核心已有（既有实现、既有测试覆盖），本段只调用未改阈值（0.5 %FS、严格大于、按绝对值）。
+5. 该 INFO 行只在首次检测时写一次（进程生命周期内记住设备 id，不写 config），经 `push_log` 进入运行日志与 events.csv；重复启动（新进程）时若设备仍无管径且出流会再次提示一次（Python 同为窗口生命周期内存集合）。
+6. 仅单元/离屏层验证（无真机流量）；未做真桌面复验；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
+

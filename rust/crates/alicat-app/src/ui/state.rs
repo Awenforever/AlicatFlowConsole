@@ -482,6 +482,8 @@ pub struct UiState {
     alarm_clear_at: std::collections::BTreeMap<String, f64>,
     /// main_window._alarm_logged: per-device alarm set already announced in the run log.
     alarm_logged: std::collections::BTreeMap<String, std::collections::BTreeMap<String, (String, &'static str)>>,
+    /// main_window._bore_noticed (3571–3585): devices already told 「管径未配置…」 this session (never cleared).
+    bore_noticed: std::collections::BTreeSet<String>,
     pub poll_ms: f64,
     /// Peak private memory MiB seen by memory_summary/refresh_memory_peak (Watchdog.peak_mb).
     pub memory_peak_mb: f64,
@@ -614,6 +616,7 @@ impl UiState {
             card_settle: std::collections::BTreeMap::new(), card_recent: std::collections::BTreeMap::new(), card_sig: std::collections::BTreeMap::new(), recent_actuals: std::collections::BTreeMap::new(),
             supply_monitor: alicat_core::supply::SupplyMonitor::new(4.0, 3.0), supply_warnings: std::collections::BTreeMap::new(), supply_log_seen: std::collections::BTreeMap::new(),
             alarm_seen: std::collections::BTreeMap::new(), alarm_clear_at: std::collections::BTreeMap::new(), alarm_logged: std::collections::BTreeMap::new(),
+            bore_noticed: std::collections::BTreeSet::new(),
             poll_ms: 0.0, memory_peak_mb: 0.0, memory_level: "ok", memory_reduced: false, trend_shed: false, last_memory_check: Some(Instant::now()), memory_sample: None, exit_requested: false, started: Instant::now(),
             connected_at: None, action_note: String::new(), last_apply: None, condition_applied_at: None, sheet_visible_columns: None, table_columns_key: String::new(), workbook_full: None, dwell: None, auto_step: false, source_linked: false, edited_cells: std::collections::BTreeSet::new(), pending_edits: std::collections::BTreeMap::new(), source_sync_guard_until: None, source_expected_mtime: None, source_reload_at: None, status_detail: String::new(), source_watch_path: String::new(), source_watch_mtime: None, source_watch_checked_at: None, demo_latency_s: 0.012,
             view_mode,
@@ -1427,6 +1430,18 @@ impl UiState {
         let devices = self.cfg.devices.clone();
         for device in &devices {
             let snap = self.snapshots.iter().find(|s| s.device_id == device.id).cloned();
+            // main_window.on_snapshots 3571–3585: tell the operator where to fix a missing bore once per session per
+            // device, as soon as the meter is really flowing (is_flowing: above the 0.5 %FS noise floor); polling
+            // stays quiet afterwards. Devices with a bore configured never get the notice (same as Python's
+            // _bore_noticed set, which is never cleared).
+            if device.enabled && device.pipe_diameter_mm <= 0.0 && !self.bore_noticed.contains(&device.id) {
+                if let Some(s) = snap.as_ref().filter(|s| s.online) {
+                    if alicat_core::physics::is_flowing(s.mass_flow, device.full_scale) {
+                        self.bore_noticed.insert(device.id.clone());
+                        self.push_log("INFO", format!("{}: 管径未配置，流速/雷诺数暂不可用；在设备设置（齿轮）→ 管径 mm 填写内径后自动启用。", device.label));
+                    }
+                }
+            }
             // --- gas supply monitor ---
             let warning = match snap.as_ref().filter(|s| s.online) {
                 Some(s) => self.supply_monitor.update(&device.id, device.full_scale, s.setpoint, s.mass_flow, now, s.pressure),

@@ -7007,6 +7007,91 @@ fn recovery_announcement_is_delayed_1200ms_logged_once_and_shows_8s_warn_toast_l
 }
 
 #[test]
+fn missing_bore_is_reported_once_per_session_when_flowing_like_python_on_snapshots() {
+    // main_window.on_snapshots 3571–3585: for every enabled device with pipe_diameter_mm <= 0 the first poll whose
+    // snapshot is online and really flowing (physics.is_flowing: |mass_flow| > max(0, full_scale) * 0.5 %, floor
+    // 1e-9) writes one INFO line per session (the _bore_noticed set is never cleared):
+    //   "{label}: 管径未配置，流速/雷诺数暂不可用；在设备设置（齿轮）→ 管径 mm 填写内径后自动启用。"
+    // Offline / missing snapshots, readings at or below the noise floor, devices that have a bore configured
+    // (pipe_diameter_mm > 0) and disabled devices never produce it.
+    const TAIL: &str = "管径未配置，流速/雷诺数暂不可用；在设备设置（齿轮）→ 管径 mm 填写内径后自动启用。";
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.poll_now();
+    state.freeze_poll = true;
+    assert!(state.connected, "demo engine connected");
+    assert_eq!(state.cfg.devices.len(), 4);
+    let idx = |st: &UiState, id: &str| st.cfg.devices.iter().position(|d| d.id == id).unwrap();
+    // config.example.json carries no bore for any device → all four are candidates
+    assert!(state.cfg.devices.iter().all(|d| d.pipe_diameter_mm <= 0.0));
+    let label = |st: &UiState, id: &str| st.cfg.devices[idx(st, id)].label.clone();
+    let l_ch4 = label(&state, "ch4_main");
+    let l_c2h4 = label(&state, "c2h4_500");
+    let l_n2 = label(&state, "n2_250");
+    let l_air = label(&state, "ch4_coflow");
+    let i_c2h4 = idx(&state, "c2h4_500");
+    let i_air = idx(&state, "ch4_coflow");
+    state.logs.clear();
+    let set_snap = |st: &mut UiState, id: &str, online: bool, flow: Option<f64>| {
+        if let Some(s) = st.snapshots.iter_mut().find(|s| s.device_id == id) {
+            s.online = online; s.mass_flow = flow; s.setpoint = None; s.pressure = None; s.error = String::new();
+        }
+    };
+    let bore_lines = |st: &UiState| -> Vec<String> {
+        st.logs.iter().filter(|l| l.text.ends_with(TAIL)).map(|l| format!("{}|{}", l.level, l.text)).collect()
+    };
+    for id in ["ch4_main", "c2h4_500", "n2_250", "ch4_coflow"] { set_snap(&mut state, id, false, Some(50.0)); }
+    state.update_card_tracking(10.0);
+    assert!(bore_lines(&state).is_empty(), "offline snapshots never trigger the notice");
+    // ch4_main full scale 500 → floor 2.5: 0 and exactly 2.5 are at rest (strict >), -0.69 below the floor too
+    set_snap(&mut state, "ch4_main", true, Some(0.0));
+    state.update_card_tracking(10.2);
+    assert!(bore_lines(&state).is_empty(), "zero flow is not flowing");
+    set_snap(&mut state, "ch4_main", true, Some(2.5));
+    state.update_card_tracking(10.4);
+    assert!(bore_lines(&state).is_empty(), "exactly at the 0.5 %FS noise floor is not flowing");
+    set_snap(&mut state, "ch4_main", true, Some(-0.69));
+    state.update_card_tracking(10.6);
+    assert!(bore_lines(&state).is_empty(), "below the floor → no notice");
+    // just above the floor: one INFO line carrying the device label
+    set_snap(&mut state, "ch4_main", true, Some(3.0));
+    state.update_card_tracking(10.8);
+    let lines = bore_lines(&state);
+    assert_eq!(lines, vec![format!("INFO|{l_ch4}: {TAIL}")], "first flowing poll logs once: {lines:?}");
+    // later polls never repeat it (remembered for the whole session, past the 3 s log dedup window too)
+    state.update_card_tracking(20.0);
+    state.update_card_tracking(40.0);
+    assert_eq!(bore_lines(&state).len(), 1, "reported once per session");
+    // disconnect / reconnect keeps the remembered set (_bore_noticed is never cleared)
+    state.connected = false;
+    state.update_card_tracking(41.0);
+    state.connected = true;
+    state.update_card_tracking(42.0);
+    assert_eq!(bore_lines(&state).len(), 1, "still remembered after a reconnect");
+    // n2_250 (full scale 250 → floor 1.25): negative flow counts by absolute value
+    set_snap(&mut state, "n2_250", true, Some(-1.5));
+    state.update_card_tracking(43.0);
+    let lines = bore_lines(&state);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[1], format!("INFO|{l_n2}: {TAIL}"));
+    // c2h4_500 with a bore configured (4 mm): never noticed even while flowing
+    state.cfg.devices[i_c2h4].pipe_diameter_mm = 4.0;
+    set_snap(&mut state, "c2h4_500", true, Some(30.0));
+    state.update_card_tracking(44.0);
+    assert!(bore_lines(&state).iter().all(|l| !l.starts_with(&format!("INFO|{l_c2h4}:"))), "a configured bore is not reported");
+    // c2h4_500 now without a bore but with no snapshot at all (snapshot missing): nothing
+    state.cfg.devices[i_c2h4].pipe_diameter_mm = 0.0;
+    state.snapshots.retain(|s| s.device_id != "c2h4_500");
+    state.update_card_tracking(45.0);
+    assert!(bore_lines(&state).iter().all(|l| !l.starts_with(&format!("INFO|{l_c2h4}:"))), "a missing snapshot is not a flowing meter");
+    // a disabled device is skipped even when it flows without a bore (Python iterates self._devices = enabled only)
+    state.cfg.devices[i_air].enabled = false;
+    set_snap(&mut state, "ch4_coflow", true, Some(300.0));
+    state.update_card_tracking(46.0);
+    assert!(bore_lines(&state).iter().all(|l| !l.starts_with(&format!("INFO|{l_air}:"))), "disabled devices are not tracked");
+    assert_eq!(bore_lines(&state).len(), 2, "only the two enabled flowing devices without a bore were reported");
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;
