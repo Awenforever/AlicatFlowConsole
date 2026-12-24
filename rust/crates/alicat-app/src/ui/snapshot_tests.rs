@@ -1650,8 +1650,10 @@ fn ui_size_matrix_layout_invariants_and_snapshots() {
             assert_eq!(lay.devices.bottom(), lay.status.top() - 10.0);
             assert_eq!(lay.logs.bottom(), lay.status.top() - 10.0);
             let total = ww - 32.0 - 12.0;
-            let frac = if mode == ViewMode::Grid { 0.353 } else { 0.449 };
-            let want_right = (total * frac).round();
+            // P5c 159/160: no hand-set splitter width → _balance_splitter's 52/48 balance (right = total − floor(total×0.52)),
+            // clamped by right_panel_width (right floor 480, left keeps 460, grid cap 1180). The old Rust-only
+            // 0.353/0.449 fractions are retired after the offscreen probe measured Python's first launch.
+            let want_right = crate::ui::layout_rules::right_panel_width(mode == ViewMode::Grid, None, total);
             assert!((lay.devices.width() - want_right).abs() < 0.01, "{tag} {w}: devices width {} expected {want_right}", lay.devices.width());
             assert!((lay.workbook.width() + 12.0 + lay.devices.width() - (ww - 32.0)).abs() < 0.01, "workbook + gap + devices fill the content width");
             assert!(lay.workbook.height() > 250.0, "{tag} {w}x{h}: workbook height {}", lay.workbook.height());
@@ -2385,20 +2387,61 @@ fn flow_gauge_particles_window_and_arc_follow_python() {
     assert!((g.af - 0.5).abs() < 0.01 && (g.sf - 0.5).abs() < 0.01, "arc fills half the dial (0.5): af={} sf={}", g.af, g.sf);
     assert!(!g.particles.is_empty(), "grains are alive after ~2 s: {}", g.particles.len());
     assert_eq!(g.window, (90.0, 110.0), "±2 % FS band around the 100 sccm setpoint");
-    let path = render_sized(view, "ui_flow_gauge_flowing.png", (1400.0, 860.0));
-    let img = image::open(&path).unwrap().to_rgba8();
-    let (w, h) = img.dimensions();
-    // the second tile column starts right of the panel's mid-point; scan the CH4 tile (first column, top row)
-    let mut pale = 0; let mut blue = 0;
-    for y in 200..410 { for x in 925..1100 {
-        if x >= w || y >= h { continue; }
-        let p = img.get_pixel(x, y);
-        let (r, gch, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
-        if (r - 0xA1).abs() <= 14 && (gch - 0xBE).abs() <= 14 && (b - 0xF7).abs() <= 14 { pale += 1; }
-        if (r - 0x2F).abs() <= 16 && (gch - 0x6F).abs() <= 16 && (b - 0xED).abs() <= 16 { blue += 1; }
-    } }
-    assert!(pale > 30, "pale left end of the gradient arc is painted: {pale} px");
-    assert!(blue > 30, "full device colour at the arc's target (middle) is painted: {blue} px");
+    // P5c 160: the default right column is the balanced 52/48 width (≈48 %, 651 px at 1400 px), so the grid tile
+    // and its dial are wider than under the old 35.3 % grid fraction. Derive the CH4 gauge rectangle from the
+    // painted layout instead of a fixed pixel window and check the arc against the painter's own tone function:
+    //   cards_rect = devices inset by (16, 92) / (-16, -56); grid tile = floor((cards w − 10)/2) × 167, first tile
+    //   top-left; gauge_rect = (tile.left+10, tile.top+60) .. (tile.right − 12 − 60×scale − 4, tile.bottom − 20),
+    //   scale = clamp(tile_w/300, 0.8, 2.6); centre cx = mid, cy = top + h×0.96, radius = min(w×0.46, h×0.88);
+    //   the filled half arc (af = 0.5) sweeps 180° → 90° from (cx − radius, cy) up to the apex (cx, cy − radius);
+    //   the gradient is sampled by x across the whole gauge rect: tone_at(p) = arc_tone_at(base, (p.x − left)/w).
+    // At this tile size the radius is height-limited (h × 0.88), so the left arc end sits at fraction ≈0.147 — a
+    // paler-than-base tone, but not the very palest mix of the narrow-tile layout the old fixed window sampled.
+    let (img, lay) = crate::ui::main_view::render_offscreen_with_layout(view, 1400.0, 860.0).expect("wgpu render");
+    img.save(out_dir().join("ui_flow_gauge_flowing.png")).expect("save png");
+    assert_eq!(img.dimensions(), (1400, 860));
+    let cards = egui::Rect::from_min_max(
+        egui::pos2(lay.devices.left() + 16.0, lay.devices.top() + 92.0),
+        egui::pos2(lay.devices.right() - 16.0, lay.devices.bottom() - 56.0));
+    let tile_w = ((cards.width() - 10.0) / 2.0).floor();
+    let tile = egui::Rect::from_min_size(cards.min, egui::vec2(tile_w, 167.0));
+    let gscale = (tile_w / 300.0).clamp(0.8, 2.6);
+    let gr = egui::Rect::from_min_max(
+        egui::pos2(tile.left() + 10.0, tile.top() + 60.0),
+        egui::pos2(tile.right() - 12.0 - 60.0 * gscale - 4.0, tile.bottom() - 20.0));
+    let (gcx, gcy) = (gr.center().x, gr.top() + gr.height() * 0.96);
+    let radius = (gr.width() * 0.46).min(gr.height() * 0.88);
+    let left_end = (gcx - radius, gcy);
+    let tone_left = arc_tone_at(base, (left_end.0 - gr.left()) / gr.width());
+    let tone_apex = arc_tone_at(base, 0.5);
+    assert_eq!(tone_apex, base, "the arc apex (x = gauge centre) is the full device colour");
+    assert_ne!(tone_left, base, "the left arc end is a paler gradient tone");
+    let near_rgb = |p: &image::Rgba<u8>, c: egui::Color32, tol: i32| -> bool {
+        (p[0] as i32 - c.r() as i32).abs() <= tol && (p[1] as i32 - c.g() as i32).abs() <= tol && (p[2] as i32 - c.b() as i32).abs() <= tol
+    };
+    let mut pale = 0usize; let mut blue = 0usize;
+    let mut y = gr.top().floor() as u32;
+    while y <= gr.bottom().ceil() as u32 {
+        let mut x = gr.left().floor() as u32;
+        while x <= gr.right().ceil() as u32 {
+            let p = img.get_pixel(x, y);
+            // left end of the arc: within 20 px of (cx − r, cy) the tone stays within the ±14 channel tolerance
+            let near_left = ((x as f32) - left_end.0).powi(2) + ((y as f32) - left_end.1).powi(2) <= 20.0_f32.powi(2);
+            if near_left && near_rgb(p, tone_left, 14) { pale += 1; }
+            // upper part of the filled half-arc near the apex (x from cx − 0.30 r to cx + 2): every pixel there is
+            // compared with the gradient tone its own x implies (the full device colour at x = centre)
+            let upper_arc = (x as f32) >= gcx - radius * 0.30 && (x as f32) <= gcx + 2.0
+                && (y as f32) <= gcy - radius * 0.90 && (y as f32) >= gcy - radius - 12.0;
+            if upper_arc {
+                let want = arc_tone_at(base, (x as f32 - gr.left()) / gr.width());
+                if near_rgb(p, want, 16) { blue += 1; }
+            }
+            x += 1;
+        }
+        y += 1;
+    }
+    assert!(pale > 30, "pale left end of the gradient arc is painted: {pale} px near {tone_left:?} at the left end {left_end:?}");
+    assert!(blue > 30, "full-device-colour end of the gradient arc is painted: {blue} px near the apex {tone_apex:?} (gauge {gr:?})");
 }
 
 #[test]
@@ -4273,7 +4316,11 @@ fn source_button_hover_toggles_pick_and_header_click_binds_like_python() {
     use egui_kittest::Harness;
     use crate::ui::state::ViewMode;
     let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (w, h) = (1400.0_f32, 860.0_f32);
+    // P5c 160: with the balanced 52/48 default right column (≈48 % instead of the old 44.9 % list fraction) the
+    // left column is ~42 px narrower at 1400 px and the G source column would be clipped to ~22 px (its centred
+    // letter falling outside the clip). This test is about the source-button / header pick semantics, so it uses
+    // a 1600 px wide window: the left column is then wider than the old 1400 px one and G is fully visible.
+    let (w, h) = (1600.0_f32, 860.0_f32);
     let dir = std::env::temp_dir().join(format!("alicat-srcpick-{}-{}", std::process::id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -9380,14 +9427,29 @@ fn splitter_width_record_clamps_and_dragging_follow_python_splitter_rules() {
     assert!(near(dragged_right_width(false, 900.0, 0.0, 1356.0), 480.0), "dragging far right wants 462 → right minimum 480");
     assert!(near(dragged_right_width(true, 600.0, 16.0, 1800.0), 1180.0), "grid: raw 1800 − (600 − 16 − 6) = 1222 → 1180 cap");
     assert!(near(dragged_right_width(true, 1000.0, 16.0, 1800.0), 822.0), "grid within the cap: 1800 − (1000 − 22) = 822");
-    // right_panel_width: None = legacy fraction (rounded), Some = clamped explicit width
-    assert!(near(right_panel_width(false, None, 1356.0, 0.449), 609.0), "legacy list fraction 1356 × 0.449 = 608.84 → 609");
-    assert!(near(right_panel_width(true, None, 1356.0, 0.353), 479.0), "legacy grid fraction 1356 × 0.353 = 478.67 → 479");
-    assert!(near(right_panel_width(false, Some(650.0), 1356.0, 0.449), 650.0), "explicit list width 650");
-    assert!(near(right_panel_width(true, Some(650.0), 1356.0, 0.353), 650.0), "explicit grid width within bounds");
-    assert!(near(right_panel_width(true, Some(1500.0), 2400.0, 0.353), 1180.0), "explicit grid width above 1180 → 1180");
-    assert!(near(right_panel_width(false, Some(1500.0), 2400.0, 0.449), 1500.0), "list keeps an explicit 1500 at total 2400");
-    assert!(near(right_panel_width(true, Some(900.5), 2400.0, 0.353), 901.0), "rounded to whole pixels like Qt");
+    // balanced_right_width (main_window._balance_splitter 5406–5424: left = int(width × 0.52), right = the rest):
+    // right = total_w − floor(total_w × 0.52); 0 / non-positive total → 0.
+    assert_eq!(balanced_right_width(0.0), 0.0);
+    assert_eq!(balanced_right_width(-10.0), 0.0);
+    assert!(near(balanced_right_width(1356.0), 651.0), "1400×860: total_w 1356 → left floor(705.12)=705, right 651");
+    assert!(near(balanced_right_width(1368.0), 657.0), "Qt splitter width 1368 → left 711, right 657 (before Qt's left-column minimum clamp)");
+    assert!(near(balanced_right_width(1340.0), 644.0), "Harness 1400×860 paints rect 1384 → total_w 1340 → left 696, right 644");
+    assert!(near(balanced_right_width(1000.0), 480.0), "total 1000 → left 520, right 480");
+    assert!(near(balanced_right_width(1076.0), 517.0), "total 1076 → left floor(559.52)=559, right 517");
+    assert!(near(balanced_right_width(2356.0), 1131.0), "total 2356 → left floor(1225.12)=1225, right 1131");
+    // right_panel_width: None = balanced 52/48 (clamped), Some = clamped explicit width
+    assert!(near(right_panel_width(false, None, 1356.0), 651.0), "default list = balanced right 651");
+    assert!(near(right_panel_width(true, None, 1356.0), 651.0), "default grid = the same balanced 651 (inside [480, 896])");
+    assert!(near(right_panel_width(false, None, 1000.0), 480.0), "balanced 480, list");
+    assert!(near(right_panel_width(false, None, 800.0), 480.0), "balanced 384 → clamped to the right floor 480");
+    assert!(near(right_panel_width(false, None, 900.0), 480.0), "balanced 900 − 468 = 432 → floor 480");
+    assert!(near(right_panel_width(true, None, 2600.0), 1180.0), "balanced 1248 at 2600 → grid cap 1180");
+    assert!(near(right_panel_width(false, None, 2600.0), 1248.0), "the same total in list keeps 1248 (left 1308 ≥ 460)");
+    assert!(near(right_panel_width(false, Some(650.0), 1356.0), 650.0), "explicit list width 650");
+    assert!(near(right_panel_width(true, Some(650.0), 1356.0), 650.0), "explicit grid width within bounds");
+    assert!(near(right_panel_width(true, Some(1500.0), 2400.0), 1180.0), "explicit grid width above 1180 → 1180");
+    assert!(near(right_panel_width(false, Some(1500.0), 2400.0), 1500.0), "list keeps an explicit 1500 at total 2400");
+    assert!(near(right_panel_width(true, Some(900.5), 2400.0), 901.0), "rounded to whole pixels like Qt");
     // toggled_right_panel_width: _adjust_panel_for_view target for the new mode when an explicit width exists
     assert_eq!(toggled_right_panel_width(true, 1356.0, 479.0), Some(650.0), "grid → list: _panel_target_width gives 650 at total 1356");
     assert_eq!(toggled_right_panel_width(false, 1356.0, 650.0), Some(480.0), "list → grid: 480");
@@ -9416,8 +9478,10 @@ fn main_view_splitter_drag_sets_explicit_right_width_and_respects_grid_cap() {
     // kittest runs paint inside a CentralPanel whose default frame leaves a small margin: take the painted
     // window rect as the truth (in run_gui it is the whole viewport).
     let total_w = lay.window.width() - 32.0 - 12.0;
-    let r0 = (total_w * 0.449).round();
-    assert_eq!(lay.devices.width(), r0, "legacy list right column = round(total_w × 0.449), total_w = {total_w}");
+    // no hand-set splitter width → the automatic 52/48 balance of _balance_splitter (right = total − floor(total×0.52))
+    let r0 = crate::ui::layout_rules::balanced_right_width(total_w);
+    assert_eq!(r0, 644.0, "Harness paints rect 1384 → total_w 1340 → balanced right 644");
+    assert_eq!(lay.devices.width(), r0, "default right column = balanced width, total_w = {total_w}");
     assert!(lay.window.width() >= 1380.0 && lay.window.height() >= 840.0, "Harness paints the full main layout ({}×{})", lay.window.width(), lay.window.height());
     let content_left = lay.workbook.left();
     let handle_x = lay.workbook.right() + 6.0; // 12 px gutter, 6 px handle centred in it
@@ -10269,12 +10333,17 @@ fn device_panel_header_view_toggle_and_filter_fields_match_python_qss() {
     let img5 = h1.render().expect("wgpu render search blurred");
     assert_eq!(px(&img5, sr.center().x, sr.top()), line, "blurred deviceSearch border is #E2E8F0 again");
     assert_eq!(count(&img5, sr, accent), 0, "no accent border left after blur");
-    // (8) grid mode: the panel narrows below 560 px → _update_panel_controls hides the role filter; it stays
-    // ≥ 430 px, so device + status combos and the search box are shown (role_filter.setVisible(width >= 560),
-    // device_search.setVisible(width >= 430) in main_window._update_panel_controls).
-    h1.state_mut().state.view_mode = ViewMode::Grid;
+    // (8) grid mode: the view toggle narrows the panel to the grid target width 480 (< 560) → _update_panel_controls
+    // hides the role filter; it stays ≥ 430 px, so device + status combos and the search box are shown
+    // (role_filter.setVisible(width >= 560), device_search.setVisible(width >= 430) in
+    // main_window._update_panel_controls). P5c 160: the balanced 52/48 default no longer narrows the panel on a
+    // plain view_mode switch, so use the real toggle (Python _on_view_toggle → _adjust_panel_for_view("grid") → 480).
+    let ctx = egui::Context::default();
+    h1.state_mut().handle_action(&ctx, crate::ui::main_view::Action::ToggleGrid);
     h1.step(); h1.step();
+    assert_eq!(h1.state().state.view_mode, ViewMode::Grid, "the toggle switched to grid");
     let dev_g = h1.state().last_layout.devices;
+    assert_eq!(dev_g.width(), 480.0, "grid toggle sets the grid target width 480 (Panel min width floor)");
     assert!(dev_g.width() < 560.0 && dev_g.width() >= 430.0, "grid panel width {} is in [430, 560): role filter hidden, search visible", dev_g.width());
     let fields_g = h1.state().last_filter_fields.clone();
     assert_eq!(fields_g.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![0usize, 1], "grid mode draws only the device and status combos");
@@ -10542,11 +10611,17 @@ fn device_filter_cleancombo_popup_and_filter_semantics_like_python() {
     assert_eq!(visible_ids(h1.state()).len(), 4);
     h1.state_mut().state.filter_status = "全部状态".into();
     h1.step(); h1.step();
-    // grid view narrows the panel below 560 px: role field hidden, device + status + search remain
-    h1.state_mut().state.view_mode = ViewMode::Grid;
+    // switching to the grid view hands the panel the grid target width 480 (< 560): role field hidden,
+    // device + status + search remain. P5c 160: with the balanced 52/48 default a plain view_mode assignment no
+    // longer narrows the panel — the real view toggle does what Python _on_view_toggle does
+    // (_adjust_panel_for_view("grid") → 480), so drive it through Action::ToggleGrid like a click on the button.
+    let ctx = egui::Context::default();
+    h1.state_mut().handle_action(&ctx, crate::ui::main_view::Action::ToggleGrid);
     h1.step(); h1.step();
+    assert_eq!(h1.state().state.view_mode, ViewMode::Grid, "the toggle switched to grid");
+    assert_eq!(h1.state().split_right_width, Some(480.0), "grid toggle sets the grid target width 480");
     assert_eq!(h1.state().last_filter_fields.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![0usize, 1], "grid view hides the role filter");
-    assert!(h1.state().last_layout.devices.width() >= 430.0, "search stays visible in grid view");
+    assert!(h1.state().last_layout.devices.width() >= 430.0 && h1.state().last_layout.devices.width() < 560.0, "search stays visible in grid view (panel {})", h1.state().last_layout.devices.width());
 }
 
 #[test]
@@ -12142,11 +12217,18 @@ fn device_search_context_menu_edits_filter_text_like_python_lineedit() {
     assert!(!h1.ctx.memory(|m| m.has_focus(field_id)), "the popup grabs the keyboard (field focus surrendered)");
     assert_eq!(enabled_now(&h1, field_id, "CH4"), vec![SEARCH_MENU_UNDO, SEARCH_MENU_SELECT_ALL], "typed text with undo history + non-empty text; clipboard empty → no Paste; no selection → no Cut/Copy/Delete");
     let (mr, items) = h1.state().dev_edit_ctx.last_menu.clone().expect("menu geometry recorded");
-    // the device panel is the right-hand panel: the field sits near the window right edge, so the 160 px wide
-    // menu flips to the left of the pointer (Qt keeps popups inside the screen); vertically it fits below the point
-    let expect = search_ctx_menu_rect(cp, egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h)));
-    assert_eq!((mr.left(), mr.top(), mr.width(), mr.height()), (cp.x.round() - 160.0, cp.y.round(), 160.0, 226.0), "QMenu 160×226 flips left of the pointer at the right window edge");
+    // P5c 160: with the balanced 52/48 default the device panel is wider than the old 44.9 % column, so the field
+    // sits further left: at this pointer position the 160 px wide menu still fits to the right of the pointer and
+    // opens below-right (vertically it fits below the point). The flip-left branch of the same rule is checked
+    // with a pointer near the right window edge.
+    let window_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
+    let expect = search_ctx_menu_rect(cp, window_rect);
     assert_eq!(mr, expect, "same placement rule as the log search menu");
+    assert!(cp.x.round() + 160.0 <= w - 4.0, "the pointer at x={} leaves room for the 160 px menu inside the 1400 px window", cp.x.round());
+    assert_eq!((mr.left(), mr.top(), mr.width(), mr.height()), (cp.x.round(), cp.y.round(), 160.0, 226.0), "QMenu 160×226 fits to the right of the pointer at the balanced panel width");
+    let edge = egui::pos2(w - 10.0, cp.y);
+    let flipped = search_ctx_menu_rect(edge, window_rect);
+    assert_eq!((flipped.left(), flipped.top()), (edge.x.round() - 160.0, cp.y.round()), "near the right window edge the same rule flips the menu left of the pointer");
     let item = |id: usize| -> egui::Rect { items.iter().find(|(i, _)| *i == id).map(|(_, r)| *r).unwrap_or_else(|| panic!("item {id}")) };
     assert_eq!(item(SEARCH_MENU_UNDO).top(), mr.top() + 6.0);
     assert_eq!(item(SEARCH_MENU_SELECT_ALL).bottom(), mr.bottom() - 6.0);

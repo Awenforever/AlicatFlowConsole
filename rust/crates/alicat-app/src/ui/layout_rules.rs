@@ -246,6 +246,9 @@ pub const SPLITTER_HANDLE_WIDTH: f32 = 6.0;
 pub const LAYOUT_GUTTER_HALF: f32 = 6.0;
 /// right_panel.setMinimumWidth(480) (main_window.py 1016).
 pub const PANEL_MIN_WIDTH_RIGHT: f32 = 480.0;
+/// main_window._balance_splitter (5406–5424): the left column gets int(width × 0.52) of the splitter, the right
+/// the rest — the automatic 52/48 balance used whenever the operator has not set a splitter width by hand.
+pub const BALANCE_LEFT_FRAC: f32 = 0.52;
 
 /// main_window._save_layout (6198–6207) stores QSplitter.saveState() (a base64 blob) in cfg.ui_splitter_state.
 /// Rust records the right device column width in the same field as "rust:<px>" (logical pixels, rounded).
@@ -281,14 +284,27 @@ pub fn dragged_right_width(mode_is_grid: bool, pointer_x: f32, content_left: f32
     clamp_right_panel_width(mode_is_grid, raw, total_w)
 }
 
-/// Width of the right device column for the current frame. None keeps the legacy Rust fraction
-/// (legacy_right_frac × total_w, rounded) so every existing layout snapshot stays identical until the operator
-/// drags the divider, a "rust:<px>" splitter record is restored or a view toggle rewrites the width. Some(w) is
-/// the splitter's own pixel width, clamped by clamp_right_panel_width and rounded to whole pixels like Qt.
-pub fn right_panel_width(mode_is_grid: bool, explicit_width: Option<f32>, total_w: f32, legacy_right_frac: f32) -> f32 {
+/// main_window._balance_splitter (5406–5424): with no hand-set splitter width the columns are balanced — the left
+/// one takes int(width × 0.52), the right one the rest. Applied to the Rust geometry (total_w = content.width() −
+/// 12, the 12 px gutter takes the place of Qt's 6 px handle): right = total_w − floor(total_w × 0.52). At
+/// 1400×860 total_w = 1356 → left 705, right 651. The 2026-12-25 offscreen probe of the Python build measured
+/// 722/640 at 1400×860 on a splitter width of 1368: Qt clamps the left column at its minimum width hint there
+/// (the rule itself gives 711/657); Rust has no such widget minimum, so the plain rule result is used.
+pub fn balanced_right_width(total_w: f32) -> f32 {
+    if !(total_w > 0.0) { return 0.0; }
+    total_w - (total_w * BALANCE_LEFT_FRAC).floor()
+}
+
+/// Width of the right device column for the current frame. Some(w) is a hand-set splitter width (dragged, restored
+/// from a "rust:<px>" record or written by a view toggle): clamped by clamp_right_panel_width and rounded to whole
+/// pixels like Qt. None is the automatic 52/48 balance of _balance_splitter (balanced_right_width), clamped the
+/// same way (right floor 480, left keeps 460 when the total allows, grid cap 1180). The earlier Rust-only
+/// right_frac defaults (0.353 grid / 0.449 list) are retired: the probe showed Python's first launch at 1400×860
+/// settles on the grid view with a ~48 % right column (640 px measured), not 35.3 %.
+pub fn right_panel_width(mode_is_grid: bool, explicit_width: Option<f32>, total_w: f32) -> f32 {
     match explicit_width {
         Some(w) => clamp_right_panel_width(mode_is_grid, w, total_w).round(),
-        None => (total_w * legacy_right_frac).round(),
+        None => clamp_right_panel_width(mode_is_grid, balanced_right_width(total_w), total_w).round(),
     }
 }
 

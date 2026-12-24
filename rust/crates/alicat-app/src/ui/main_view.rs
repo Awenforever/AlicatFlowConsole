@@ -2911,10 +2911,11 @@ impl MainView {
         let status_top = (rect.bottom() - 28.0).max(content_top + 200.0);
         let content = Rect::from_min_max(pos2(rect.left() + margin, content_top), pos2(rect.right() - margin, status_top - 10.0));
         let total_w = content.width() - gap;
-        let right_frac = if self.state.view_mode == ViewMode::Grid { 0.353 } else { 0.449 };
-        // main_window.main_split: an explicit splitter width (dragged / restored / toggled) wins; None keeps the
-        // legacy fraction so untouched layouts stay identical to the existing snapshots.
-        let right_w = crate::ui::layout_rules::right_panel_width(self.state.view_mode == ViewMode::Grid, self.split_right_width, total_w, right_frac);
+        // main_window.main_split: an explicit splitter width (dragged / restored / toggled) wins; None uses the
+        // automatic 52/48 balance of _balance_splitter (balanced_right_width, clamped). The offscreen probe of the
+        // Python build (P5-REPORT part 159) measured the first-launch 1400×860 steady state as the grid view with a
+        // ~48 % right column (640 px), so the old Rust-only right_frac defaults (0.353 / 0.449) are retired.
+        let right_w = crate::ui::layout_rules::right_panel_width(self.state.view_mode == ViewMode::Grid, self.split_right_width, total_w);
         let left_w = total_w - right_w;
         let left_top = Rect::from_min_size(content.min, vec2(left_w, content.height() - 12.0 - 210.0));
         // the log card spans the left column only (previously it was drawn full-width and hidden behind the device card)
@@ -3424,13 +3425,17 @@ impl MainView {
                     }
                 }
                 // main_window._on_view_toggle → _set_view_mode(mode, adjust_width=True) → _adjust_panel_for_view:
-                // once the splitter has an explicit width, the toggle hands the new view its own target width
-                // (_panel_target_width 650 list / 480 grid). Without an explicit width the legacy fraction stays.
-                if self.split_right_width.is_some() {
+                // every toggle hands the new view its own target width (_panel_target_width 650 list / 480 grid,
+                // clamped), whether or not the splitter was dragged before — also when a balanced default was in
+                // use (the offscreen probe measured grid→list ≈650 target / list→grid 480). total <= 0 (no layout
+                // painted yet) keeps whatever width was there.
+                if self.last_layout.window.width() > 0.0 {
                     let total = (self.last_layout.window.width() - 32.0 - 12.0).max(0.0);
                     if total > 0.0 {
                         let is_list = self.state.view_mode == ViewMode::List;
-                        self.split_right_width = crate::ui::layout_rules::toggled_right_panel_width(is_list, total, self.split_right_width.unwrap_or(0.0));
+                        if let Some(w) = crate::ui::layout_rules::toggled_right_panel_width(is_list, total, self.split_right_width.unwrap_or(0.0)) {
+                            self.split_right_width = Some(w);
+                        }
                     }
                 }
             }
