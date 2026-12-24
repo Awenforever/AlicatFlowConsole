@@ -907,6 +907,11 @@ pub struct MainView {
     pub last_window_geometry: Option<(f32, f32, f32, f32)>,
     /// save_layout_on_exit already ran for this view (Python's _save_layout runs once from closeEvent).
     pub layout_saved_on_exit: bool,
+    /// Explicit width of the right device column in logical px from the splitter (dragged, restored from a
+    /// "rust:<px>" ui_splitter_state record, or set by a view toggle). None keeps the legacy right_frac layout.
+    pub split_right_width: Option<f32>,
+    /// True while the pointer hovers or drags the main splitter handle (painted #DBEAFE like the QSS :hover).
+    pub splitter_hovered: bool,
     /// Windows chrome pass state (taskbar icon + DWM transitions; see apply_platform_chrome).
     platform_chrome_at: Option<std::time::Instant>,
     platform_chrome_passes: u8,
@@ -1340,7 +1345,7 @@ impl MainView {
         // main_window._build_ui 894: self._rebuild_cards() → _make_card logs the unit declaration lines once at
         // window construction (the mappings come from the loaded config).
         state.log_card_unit_declarations();
-        Self { startup_connect_at: None, recovered_run: false, recovery_announce_at: None, control_zero_at: Vec::new(), diag_tare_job: None, last_grid_rect: None, last_toolbar_enabled: Vec::new(), last_action_rects: Vec::new(), last_action_enabled: Vec::new(), state, exit_confirmed: false, daemon_shutdown_done: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, restart_prompt: false, relaunch_requested: false, relaunch_signal: None, last_window_geometry: None, layout_saved_on_exit: false, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { startup_connect_at: None, recovered_run: false, recovery_announce_at: None, control_zero_at: Vec::new(), diag_tare_job: None, last_grid_rect: None, last_toolbar_enabled: Vec::new(), last_action_rects: Vec::new(), last_action_enabled: Vec::new(), state, exit_confirmed: false, daemon_shutdown_done: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, restart_prompt: false, relaunch_requested: false, relaunch_signal: None, last_window_geometry: None, layout_saved_on_exit: false, split_right_width: None, splitter_hovered: false, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -2667,9 +2672,18 @@ impl MainView {
         let Some((w, h, x, y)) = self.last_window_geometry else { return; };
         self.layout_saved_on_exit = true;
         let encoded = crate::ui::layout_rules::encode_window_geometry(w, h, x, y);
-        if self.state.cfg.ui_window_geometry == encoded { return; }
+        // _save_layout also stores the splitter state: the painted right-column width as "rust:<px>" (a Qt blob
+        // stays untouched when no real layout was painted, e.g. unit tests calling this without a frame).
+        let encoded_split = {
+            let rw = self.last_layout.devices.width();
+            if rw >= 1.0 && self.last_layout.window.width() >= 1.0 { Some(crate::ui::layout_rules::encode_splitter_width(rw)) } else { None }
+        };
+        let geom_changed = self.state.cfg.ui_window_geometry != encoded;
+        let split_changed = matches!(&encoded_split, Some(s) if self.state.cfg.ui_splitter_state != *s);
+        if !geom_changed && !split_changed { return; }
         let mut cfg = self.state.cfg.clone();
         cfg.ui_window_geometry = encoded;
+        if let Some(s) = encoded_split { cfg.ui_splitter_state = s; }
         if self.state.demo {
             // _persist_config: 演示 never writes the config file; the in-memory cfg still follows (_save_layout
             // assigns the fields before calling it).
@@ -2801,12 +2815,29 @@ impl MainView {
         let content = Rect::from_min_max(pos2(rect.left() + margin, content_top), pos2(rect.right() - margin, status_top - 10.0));
         let total_w = content.width() - gap;
         let right_frac = if self.state.view_mode == ViewMode::Grid { 0.353 } else { 0.449 };
-        let right_w = (total_w * right_frac).round();
+        // main_window.main_split: an explicit splitter width (dragged / restored / toggled) wins; None keeps the
+        // legacy fraction so untouched layouts stay identical to the existing snapshots.
+        let right_w = crate::ui::layout_rules::right_panel_width(self.state.view_mode == ViewMode::Grid, self.split_right_width, total_w, right_frac);
         let left_w = total_w - right_w;
         let left_top = Rect::from_min_size(content.min, vec2(left_w, content.height() - 12.0 - 210.0));
         // the log card spans the left column only (previously it was drawn full-width and hidden behind the device card)
         let left_bottom = Rect::from_min_max(pos2(content.left(), left_top.bottom() + gap), pos2(left_top.right(), content.bottom()));
         let right = Rect::from_min_size(pos2(content.left() + left_w + gap, content.top()), vec2(right_w, content.height()));
+
+        // QSplitter handle (main_window._splitter 417–424: handleWidth 6, transparent at rest, #DBEAFE on hover).
+        // Dragging records a hand-set width (_note_splitter_drag: a hand-set ratio wins over the automatic
+        // balance); split_right_width then drives right_panel_width from the next frame on.
+        let handle = Rect::from_min_size(pos2(content.left() + left_w + (gap - crate::ui::layout_rules::SPLITTER_HANDLE_WIDTH) * 0.5, content.top()), vec2(crate::ui::layout_rules::SPLITTER_HANDLE_WIDTH, content.height()));
+        let handle_resp = ui.interact(handle, egui::Id::new("alicat-main-splitter-handle"), egui::Sense::click_and_drag());
+        self.splitter_hovered = handle_resp.hovered() || handle_resp.dragged();
+        if self.splitter_hovered {
+            p.rect_filled(handle, CornerRadius::ZERO, Color32::from_rgb(0xDB, 0xEA, 0xFE));
+        }
+        if handle_resp.dragged() {
+            if let Some(pos) = ui.ctx().pointer_interact_pos() {
+                self.split_right_width = Some(crate::ui::layout_rules::dragged_right_width(self.state.view_mode == ViewMode::Grid, pos.x, content.left(), total_w));
+            }
+        }
 
         self.paint_workbook(ui, left_top, &mut actions);
         self.paint_logs(ui, left_bottom, &mut actions);
@@ -3293,6 +3324,16 @@ impl MainView {
                 if !self.state.demo {
                     if let Err(e) = alicat_core::config::save_config(&self.state.cfg, self.state.config_path_override.as_deref()) {
                         self.state.push_log("WARN", format!("保存配置失败：{e}"));
+                    }
+                }
+                // main_window._on_view_toggle → _set_view_mode(mode, adjust_width=True) → _adjust_panel_for_view:
+                // once the splitter has an explicit width, the toggle hands the new view its own target width
+                // (_panel_target_width 650 list / 480 grid). Without an explicit width the legacy fraction stays.
+                if self.split_right_width.is_some() {
+                    let total = (self.last_layout.window.width() - 32.0 - 12.0).max(0.0);
+                    if total > 0.0 {
+                        let is_list = self.state.view_mode == ViewMode::List;
+                        self.split_right_width = crate::ui::layout_rules::toggled_right_panel_width(is_list, total, self.split_right_width.unwrap_or(0.0));
                     }
                 }
             }

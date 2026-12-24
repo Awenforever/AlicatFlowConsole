@@ -891,6 +891,10 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
     let (wx, wy, ww, wh) = logical_work_area();
     let saved_window = ui::layout_rules::parse_window_geometry(&raw_geometry);
     let wl = ui::layout_rules::window_layout_with_saved(has_saved_geometry, saved_window, wx as f32, wy as f32, ww as f32, wh as f32);
+    // main_window._restore_layout also restores the QSplitter state. A Rust record "rust:<px>" is the right
+    // device column width and counts as a hand-set splitter width (Python sets _splitter_dragged = True); it is
+    // clamped every frame by right_panel_width. A Qt blob / empty value keeps the legacy fraction layout.
+    view.split_right_width = ui::layout_rules::parse_splitter_width(&view.state.cfg.ui_splitter_state);
     // brief startup splash before the main window content (see ui/startup_splash.py)
     view.splash_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(view.splash_total_ms));
     // Windows identifies the process by an explicit AppUserModelID so the taskbar button belongs to

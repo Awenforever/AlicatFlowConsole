@@ -237,3 +237,67 @@ pub fn window_layout_with_saved(has_saved_geometry: bool, saved: Option<SavedWin
     let y = s.y.clamp(avail_y.min(max_y), max_y);
     WindowLayout { x, y, width, height, min_width: base.min_width, min_height: base.min_height }
 }
+
+/// main_window._splitter (417–424): setHandleWidth(6), setChildrenCollapsible(False), handle background
+/// transparent at rest and #DBEAFE on hover. The Rust main layout's gutter between the columns is 12 px and the
+/// handle is centred in it.
+pub const SPLITTER_HANDLE_WIDTH: f32 = 6.0;
+/// Half of the 12 px gutter the main layout leaves between the columns (main_view paint: margin 16, gap 12).
+pub const LAYOUT_GUTTER_HALF: f32 = 6.0;
+/// right_panel.setMinimumWidth(480) (main_window.py 1016).
+pub const PANEL_MIN_WIDTH_RIGHT: f32 = 480.0;
+
+/// main_window._save_layout (6198–6207) stores QSplitter.saveState() (a base64 blob) in cfg.ui_splitter_state.
+/// Rust records the right device column width in the same field as "rust:<px>" (logical pixels, rounded).
+pub fn encode_splitter_width(right_width: f32) -> String { format!("rust:{}", right_width.round().max(1.0) as i64) }
+
+/// Inverse of encode_splitter_width: Some(px) only for a positive "rust:<int>" record; empty strings, Qt blobs
+/// and malformed text give None (the caller then keeps the legacy fraction layout).
+pub fn parse_splitter_width(raw: &str) -> Option<f32> {
+    let v: i64 = raw.trim().strip_prefix("rust:")?.parse().ok()?;
+    if v <= 0 { return None; }
+    Some(v as f32)
+}
+
+/// Limits of the right device column for a given shared width total (the width both columns share):
+///   - the right column never goes below PANEL_MIN_WIDTH 480 (right_panel.setMinimumWidth(480), 1016), or the
+///     whole total when that is smaller;
+///   - the left column keeps PANEL_MIN_LEFT 460 whenever the total allows: max(480, total − 460), the same
+///     bound as _panel_target_width (1204–1209) and _adjust_panel_for_view (1211–1218);
+///   - the grid view caps the right column at PANEL_MAX_WIDTH 1180 (_clamp_panel_width, 1290–1298); the list
+///     view has no upper cap beyond the left-column bound.
+pub fn clamp_right_panel_width(mode_is_grid: bool, right_width: f32, total: f32) -> f32 {
+    let max_w = (total - PANEL_MIN_LEFT).max(PANEL_MIN_WIDTH);
+    let cap = if mode_is_grid { max_w.min(PANEL_MAX_WIDTH) } else { max_w };
+    let floor = PANEL_MIN_WIDTH.min(total.max(1.0));
+    right_width.clamp(floor, cap.max(floor))
+}
+
+/// _on_splitter_moved (1246–1267): the pointer position becomes the divider. In the Rust layout the columns
+/// share total_w = content.width() − 12 and the 6 px handle sits centred in the 12 px gutter, so the right
+/// column receives total_w − (pointer_x − content_left − 6). Clamped by clamp_right_panel_width.
+pub fn dragged_right_width(mode_is_grid: bool, pointer_x: f32, content_left: f32, total_w: f32) -> f32 {
+    let raw = total_w - (pointer_x - content_left - LAYOUT_GUTTER_HALF);
+    clamp_right_panel_width(mode_is_grid, raw, total_w)
+}
+
+/// Width of the right device column for the current frame. None keeps the legacy Rust fraction
+/// (legacy_right_frac × total_w, rounded) so every existing layout snapshot stays identical until the operator
+/// drags the divider, a "rust:<px>" splitter record is restored or a view toggle rewrites the width. Some(w) is
+/// the splitter's own pixel width, clamped by clamp_right_panel_width and rounded to whole pixels like Qt.
+pub fn right_panel_width(mode_is_grid: bool, explicit_width: Option<f32>, total_w: f32, legacy_right_frac: f32) -> f32 {
+    match explicit_width {
+        Some(w) => clamp_right_panel_width(mode_is_grid, w, total_w).round(),
+        None => (total_w * legacy_right_frac).round(),
+    }
+}
+
+/// main_window._on_view_toggle → _set_view_mode(mode, adjust_width=True) → _adjust_panel_for_view(mode): when the
+/// splitter has an explicit width, the toggle hands the new view its own target width (_panel_target_width:
+/// 650 list / 480 grid, clamped so the left column keeps 460 and the grid stays under 1180). Returns None when
+/// the window width is not known yet (total <= 0), in which case the caller keeps the previous width.
+pub fn toggled_right_panel_width(mode_is_list: bool, total: f32, previous: f32) -> Option<f32> {
+    let target = adjusted_panel_width(mode_is_list, total)?;
+    let total = total.max(0.0);
+    Some(clamp_right_panel_width(!mode_is_list, target, total))
+}

@@ -9348,6 +9348,199 @@ fn save_layout_on_exit_records_window_geometry_like_python_save_layout() {
 }
 
 #[test]
+fn splitter_width_record_clamps_and_dragging_follow_python_splitter_rules() {
+    // main_window._splitter 417–424 (handle 6 px, hover #DBEAFE), right_panel.setMinimumWidth(480) (1016),
+    // _on_splitter_moved 1246–1267, _clamp_panel_width 1290–1298 (grid > 1180 → 1180), _panel_target_width /
+    // _adjust_panel_for_view 1204–1218, _save_layout 6198–6207 (QSplitter.saveState → cfg.ui_splitter_state).
+    use crate::ui::layout_rules::*;
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    assert_eq!(encode_splitter_width(650.0), "rust:650");
+    assert_eq!(encode_splitter_width(478.6), "rust:479");
+    assert_eq!(parse_splitter_width("rust:650"), Some(650.0));
+    assert_eq!(parse_splitter_width("  rust:1180 "), Some(1180.0));
+    for raw in ["", "   ", "rust:", "rust:0", "rust:-5", "rust:abc", "rust:12.5", "AdnQywADAAAAAAETAAAA", "650", "rust:650x"] {
+        assert_eq!(parse_splitter_width(raw), None, "{raw:?} is not a Rust splitter record");
+    }
+    // clamp: right floor 480, left keeps 460 (max(480, total − 460)), grid cap 1180, list no cap beyond the left bound
+    assert!(near(clamp_right_panel_width(false, 1500.0, 1600.0), 1140.0), "list: left column keeps 460 → 1600 − 460 = 1140");
+    assert!(near(clamp_right_panel_width(false, 300.0, 1400.0), 480.0), "below right_panel.setMinimumWidth(480) → 480");
+    assert!(near(clamp_right_panel_width(false, 900.0, 1356.0), 896.0), "total 1356: left keeps 460 → max 896");
+    assert!(near(clamp_right_panel_width(false, 300.0, 1000.0), 480.0), "total 1000: floor 480");
+    assert!(near(clamp_right_panel_width(false, 700.0, 1000.0), 540.0), "total 1000: max(480, 540) = 540 caps the right column");
+    assert!(near(clamp_right_panel_width(false, 300.0, 800.0), 480.0), "tiny total 800: right keeps 480 (left 320, same floor as Python)");
+    assert!(near(clamp_right_panel_width(true, 1300.0, 1800.0), 1180.0), "grid caps the right column at 1180 although 1800 − 460 = 1340 allows more");
+    assert!(near(clamp_right_panel_width(true, 1300.0, 1600.0), 1140.0), "grid cap min(1180, 1140) = 1140");
+    assert!(near(clamp_right_panel_width(true, 500.0, 1800.0), 500.0), "inside bounds → unchanged");
+    assert!(near(clamp_right_panel_width(true, 200.0, 1800.0), 480.0));
+    assert!(near(clamp_right_panel_width(false, 1180.0, 2400.0), 1180.0));
+    assert!(near(clamp_right_panel_width(false, 1500.0, 2400.0), 1500.0), "list has no 1180 cap (2400 − 460 = 1940)");
+    // dragged_right_width: raw = total − (pointer − content_left − 6)
+    assert!(near(dragged_right_width(false, 600.0, 0.0, 1356.0), 762.0), "pointer 600 px from the content left: right = 1356 − (600 − 6) = 762");
+    assert!(near(dragged_right_width(false, 200.0, 0.0, 1356.0), 896.0), "dragging far left wants 1162 → left-column floor caps at 896");
+    assert!(near(dragged_right_width(false, 900.0, 0.0, 1356.0), 480.0), "dragging far right wants 462 → right minimum 480");
+    assert!(near(dragged_right_width(true, 600.0, 16.0, 1800.0), 1180.0), "grid: raw 1800 − (600 − 16 − 6) = 1222 → 1180 cap");
+    assert!(near(dragged_right_width(true, 1000.0, 16.0, 1800.0), 822.0), "grid within the cap: 1800 − (1000 − 22) = 822");
+    // right_panel_width: None = legacy fraction (rounded), Some = clamped explicit width
+    assert!(near(right_panel_width(false, None, 1356.0, 0.449), 609.0), "legacy list fraction 1356 × 0.449 = 608.84 → 609");
+    assert!(near(right_panel_width(true, None, 1356.0, 0.353), 479.0), "legacy grid fraction 1356 × 0.353 = 478.67 → 479");
+    assert!(near(right_panel_width(false, Some(650.0), 1356.0, 0.449), 650.0), "explicit list width 650");
+    assert!(near(right_panel_width(true, Some(650.0), 1356.0, 0.353), 650.0), "explicit grid width within bounds");
+    assert!(near(right_panel_width(true, Some(1500.0), 2400.0, 0.353), 1180.0), "explicit grid width above 1180 → 1180");
+    assert!(near(right_panel_width(false, Some(1500.0), 2400.0, 0.449), 1500.0), "list keeps an explicit 1500 at total 2400");
+    assert!(near(right_panel_width(true, Some(900.5), 2400.0, 0.353), 901.0), "rounded to whole pixels like Qt");
+    // toggled_right_panel_width: _adjust_panel_for_view target for the new mode when an explicit width exists
+    assert_eq!(toggled_right_panel_width(true, 1356.0, 479.0), Some(650.0), "grid → list: _panel_target_width gives 650 at total 1356");
+    assert_eq!(toggled_right_panel_width(false, 1356.0, 650.0), Some(480.0), "list → grid: 480");
+    assert_eq!(toggled_right_panel_width(false, 1800.0, 900.0), Some(480.0), "grid target stays 480 at 1800");
+    assert_eq!(toggled_right_panel_width(true, 1800.0, 480.0), Some(650.0), "list target stays 650 at 1800");
+    assert_eq!(toggled_right_panel_width(true, 1000.0, 480.0), Some(540.0), "total 1000: adjusted width capped at max(480, 1000 − 460) = 540");
+    assert_eq!(toggled_right_panel_width(true, 0.0, 479.0), None, "total <= 0 keeps the previous width");
+}
+
+#[test]
+fn main_view_splitter_drag_sets_explicit_right_width_and_respects_grid_cap() {
+    use egui_kittest::Harness;
+    use crate::ui::main_view::Action;
+    use crate::ui::state::ViewMode;
+    // Real pointer events through kittest: hover highlights the 6 px handle (splitter_hovered), dragging records a
+    // hand-set right-column width that drives the next frame's layout, bounds clamp it, and a view toggle rewrites
+    // it to _panel_target_width for the new mode. Grid view caps an explicit wide right column at 1180.
+    let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    st.freeze_poll = true;
+    let view = MainView::new(st);
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1400.0, 860.0)).with_max_steps(14)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.step(); harn.step();
+    let lay = harn.state().last_layout;
+    assert!(harn.state().split_right_width.is_none(), "no explicit splitter width before any drag");
+    // kittest runs paint inside a CentralPanel whose default frame leaves a small margin: take the painted
+    // window rect as the truth (in run_gui it is the whole viewport).
+    let total_w = lay.window.width() - 32.0 - 12.0;
+    let r0 = (total_w * 0.449).round();
+    assert_eq!(lay.devices.width(), r0, "legacy list right column = round(total_w × 0.449), total_w = {total_w}");
+    assert!(lay.window.width() >= 1380.0 && lay.window.height() >= 840.0, "Harness paints the full main layout ({}×{})", lay.window.width(), lay.window.height());
+    let content_left = lay.workbook.left();
+    let handle_x = lay.workbook.right() + 6.0; // 12 px gutter, 6 px handle centred in it
+    let y = lay.devices.top() + 300.0;
+    assert!((lay.devices.left() - (lay.workbook.right() + 12.0)).abs() < 0.01, "12 px gutter between the columns");
+    assert!(!harn.state().splitter_hovered, "not hovered at rest");
+    harn.event(egui::Event::PointerMoved(egui::pos2(handle_x, y))); harn.step(); harn.step();
+    assert!(harn.state().splitter_hovered, "pointer over the handle → hover highlight");
+    // drag 150 px to the left: right column 609 → 759
+    harn.event(egui::Event::PointerButton { pos: egui::pos2(handle_x, y), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); harn.step();
+    harn.event(egui::Event::PointerMoved(egui::pos2(handle_x - 150.0, y))); harn.step(); harn.step(); harn.step();
+    assert_eq!(harn.state().split_right_width, Some(r0 + 150.0), "dragging the handle 150 px left grows the right column by 150 px");
+    let lay2 = harn.state().last_layout;
+    assert_eq!(lay2.devices.width(), r0 + 150.0, "the right column follows the handle in the next frame");
+    assert!((lay2.workbook.right() + 12.0 - lay2.devices.left()).abs() < 0.01, "gutter stays 12 px");
+    harn.event(egui::Event::PointerButton { pos: egui::pos2(handle_x - 150.0, y), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); harn.step(); harn.step();
+    assert_eq!(harn.state().split_right_width, Some(r0 + 150.0), "release keeps the hand-set width");
+    assert_eq!(harn.state().last_layout.devices.width(), r0 + 150.0);
+    // second drag: grab the moved handle, push far to the right (right minimum 480), then far left (left floor → 896)
+    let handle_x2 = harn.state().last_layout.workbook.right() + 6.0;
+    harn.event(egui::Event::PointerMoved(egui::pos2(handle_x2, y))); harn.step(); harn.step();
+    assert!(harn.state().splitter_hovered);
+    harn.event(egui::Event::PointerButton { pos: egui::pos2(handle_x2, y), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); harn.step();
+    harn.event(egui::Event::PointerMoved(egui::pos2(content_left + 900.0, y))); harn.step(); harn.step(); harn.step();
+    assert_eq!(harn.state().split_right_width, Some(480.0), "dragged past the right bound → right floor 480 (raw 462 clamped)");
+    assert_eq!(harn.state().last_layout.devices.width(), 480.0);
+    harn.event(egui::Event::PointerMoved(egui::pos2(content_left + 200.0, y))); harn.step(); harn.step(); harn.step();
+    assert_eq!(harn.state().split_right_width, Some(total_w - 460.0), "dragged far left → the left column keeps 460, so the right stops at total_w − 460");
+    assert_eq!(harn.state().last_layout.devices.width(), total_w - 460.0);
+    harn.event(egui::Event::PointerButton { pos: egui::pos2(content_left + 200.0, y), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); harn.step(); harn.step();
+    assert_eq!(harn.state().split_right_width, Some(total_w - 460.0));
+    // view toggle with an explicit width → _adjust_panel_for_view target for the new view (grid 480, back list 650)
+    let ctx = egui::Context::default();
+    harn.state_mut().handle_action(&ctx, Action::ToggleGrid);
+    harn.step(); harn.step();
+    assert_eq!(harn.state().state.view_mode, ViewMode::Grid);
+    assert_eq!(harn.state().split_right_width, Some(480.0), "grid toggle adjusts the splitter to the grid target 480");
+    assert_eq!(harn.state().last_layout.devices.width(), 480.0);
+    harn.state_mut().handle_action(&ctx, Action::ToggleGrid);
+    harn.step(); harn.step();
+    assert_eq!(harn.state().state.view_mode, ViewMode::List);
+    assert_eq!(harn.state().split_right_width, Some(650.0), "list toggle adjusts the splitter to the list target 650");
+    assert_eq!(harn.state().last_layout.devices.width(), 650.0);
+    drop(harn);
+    // grid cap at a wide window: explicit 1500 → 1180 in grid, 1500 in list (no 1180 cap there)
+    let mut st2 = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    st2.freeze_poll = true; st2.view_mode = ViewMode::Grid;
+    let mut view2 = MainView::new(st2);
+    view2.split_right_width = Some(1500.0);
+    let mut harn2: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(2400.0, 900.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view2);
+    harn2.step(); harn2.step();
+    assert_eq!(harn2.state().last_layout.devices.width(), 1180.0, "grid view caps an explicit wide right column at PANEL_MAX_WIDTH 1180 (_clamp_panel_width)");
+    harn2.state_mut().state.view_mode = ViewMode::List; harn2.step(); harn2.step();
+    assert_eq!(harn2.state().last_layout.devices.width(), 1500.0, "list view has no 1180 cap (2400 − 44 − 460 = 1896 allowed)");
+}
+
+#[test]
+fn save_layout_on_exit_records_splitter_width_and_parse_restores_it() {
+    // _save_layout 6198–6207 also stores the splitter state in cfg.ui_splitter_state. Rust records the painted
+    // right-column width as "rust:<px>" next to the window record; without a painted frame the field is untouched;
+    // demo mode follows in memory only. parse_splitter_width reads it back for the next launch.
+    use egui_kittest::Harness;
+    use crate::ui::layout_rules::{parse_splitter_width, parse_window_geometry, SavedWindow};
+    let dir = std::env::temp_dir().join(format!("alicat-save-split-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str, demo: bool| -> UiState {
+        let mut s = if demo { UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true) }
+                     else { UiState::new(demo_config(), "config.example.json".into(), false, false) };
+        s.config_path_override = Some(dir.join(name));
+        s.stats_path = dir.join(format!("{name}.stats.json"));
+        s.set_session_base(dir.join(format!("{name}.logs")));
+        s.freeze_poll = true;
+        s.cfg.ui_window_geometry = String::new(); s.cfg.ui_splitter_state = String::new();
+        s
+    };
+    // (1) real profile: painted frame with explicit splitter width 700 → rust:700 + rust:1400x860@0,0 persisted
+    let mut view = MainView::new(mk("split.json", false));
+    view.split_right_width = Some(700.0);
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1400.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.step(); harn.step();
+    assert_eq!(harn.state().last_layout.devices.width(), 700.0, "explicit right column width painted");
+    assert!(harn.state().last_layout.window.width() >= 1380.0, "Harness paints the main layout (rect width {})", harn.state().last_layout.window.width());
+    harn.state_mut().last_window_geometry = Some((1400.0, 860.0, 0.0, 0.0));
+    harn.state_mut().save_layout_on_exit();
+    assert_eq!(harn.state().state.cfg.ui_window_geometry, "rust:1400x860@0,0");
+    assert_eq!(harn.state().state.cfg.ui_splitter_state, "rust:700", "painted right column width recorded as rust:<px>");
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("split.json")).unwrap()).unwrap();
+    assert_eq!(saved["ui_splitter_state"].as_str(), Some("rust:700"));
+    assert_eq!(parse_splitter_width(saved["ui_splitter_state"].as_str().unwrap()), Some(700.0));
+    assert_eq!(parse_window_geometry(saved["ui_window_geometry"].as_str().unwrap()), Some(SavedWindow { width: 1400.0, height: 860.0, x: 0.0, y: 0.0 }));
+    // once per exit: a later width is not written any more
+    harn.state_mut().split_right_width = Some(520.0);
+    harn.step(); harn.step();
+    assert_eq!(harn.state().last_layout.devices.width(), 520.0, "the live layout follows the new width");
+    harn.state_mut().save_layout_on_exit();
+    assert_eq!(harn.state().state.cfg.ui_splitter_state, "rust:700", "second save_layout_on_exit in the same run is ignored");
+    let again: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("split.json")).unwrap()).unwrap();
+    assert_eq!(again["ui_splitter_state"].as_str(), Some("rust:700"));
+    drop(harn);
+    // (2) no painted frame: splitter state untouched, only the window record is stored (R171 behaviour kept)
+    let mut view2 = MainView::new(mk("nopaint.json", false));
+    view2.last_window_geometry = Some((1234.0, 789.0, 100.0, 50.0));
+    view2.save_layout_on_exit();
+    assert_eq!(view2.state.cfg.ui_window_geometry, "rust:1234x789@100,50");
+    assert_eq!(view2.state.cfg.ui_splitter_state, "", "no painted layout → splitter state untouched");
+    // (3) demo: painted frame → cfg.ui_splitter_state follows in memory, config file never written
+    let mut view3 = MainView::new(mk("demo-split.json", true));
+    view3.split_right_width = Some(700.0);
+    let mut harn3: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1400.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view3);
+    harn3.step(); harn3.step();
+    harn3.state_mut().last_window_geometry = Some((1400.0, 860.0, 0.0, 0.0));
+    harn3.state_mut().save_layout_on_exit();
+    assert_eq!(harn3.state().state.cfg.ui_window_geometry, "rust:1400x860@0,0");
+    assert_eq!(harn3.state().state.cfg.ui_splitter_state, "rust:700");
+    assert!(!dir.join("demo-split.json").exists(), "demo mode never writes the config file");
+    drop(harn3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;
