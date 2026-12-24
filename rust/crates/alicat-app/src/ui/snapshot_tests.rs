@@ -8870,6 +8870,180 @@ fn settings_excel_page_edits_and_saves_through_the_dialog_like_python() {
 }
 
 #[test]
+fn transient_spike_latch_follows_python_device_card_update_list_rules() {
+    // device_card.DeviceCard._transient_spike (2880–2897) + _update_list (2911–2942): a single-poll outlier far
+    // from the median of the six samples before the current one (offline gaps skipped, at least 3 values) latches
+    // for 1.4 s when |actual - median| / max(|median|, full_scale * 0.01, 1e-9) * 100 >= max(6.0, tolerance * 2).
+    // The flag is online-only, the current (last) sample never enters the median window, a negative → non-negative
+    // recovery clears the latch and forces the flag False for that poll. At 3138d28 the flag only feeds the inert
+    // Qt dynamic property "spike" (no stylesheet reads it), so the state machine is ported as-is without any paint.
+    use crate::ui::state::{transient_spike_tick, SpikeLatch};
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    // recent = history samples followed by this poll's sample (the last element is what Python slices off)
+    let recent = |hist: &[Option<f64>], current: Option<f64>| -> Vec<Option<f64>> { let mut v = hist.to_vec(); v.push(current); v };
+    let h = |vals: &[f64]| -> Vec<Option<f64>> { vals.iter().map(|x| Some(*x)).collect() };
+    // (1) at the median: no latch, deadline untouched
+    let mut l = SpikeLatch::default();
+    assert!(!transient_spike_tick(&mut l, Some(100.0), true, &recent(&h(&[100.0, 100.0, 100.0]), Some(100.0)), 2.0, 500.0, 10.0));
+    assert_eq!(l, SpikeLatch { until: 0.0, shown: false, was_negative: false });
+    // (2) default tolerance 2.0 → threshold max(6.0, 4.0) = 6.0 %: 105.9 does not latch, 106.0 does
+    let mut l = SpikeLatch::default();
+    assert!(!transient_spike_tick(&mut l, Some(105.9), true, &recent(&h(&[100.0, 100.0, 100.0]), Some(105.9)), 2.0, 500.0, 10.0), "5.9 % below the 6 % floor");
+    assert_eq!(l, SpikeLatch::default(), "no latch below the threshold");
+    assert!(transient_spike_tick(&mut l, Some(106.0), true, &recent(&h(&[100.0, 100.0, 100.0]), Some(106.0)), 2.0, 500.0, 10.0), "6.0 % reaches the floor exactly");
+    assert!(near(l.until, 11.4) && l.shown && !l.was_negative, "latched until now + 1.4 s: {l:?}");
+    // (3) tolerance 10 → threshold max(6.0, 20.0) = 20.0 %: 15 % is quiet, 20 % latches
+    let mut l = SpikeLatch::default();
+    assert!(!transient_spike_tick(&mut l, Some(115.0), true, &recent(&h(&[100.0, 100.0, 100.0]), Some(115.0)), 10.0, 500.0, 10.0));
+    assert!(l.until == 0.0 && !l.shown);
+    assert!(transient_spike_tick(&mut l, Some(120.0), true, &recent(&h(&[100.0, 100.0, 100.0]), Some(120.0)), 10.0, 500.0, 10.0), "20 % at tolerance 10 latches");
+    assert!(near(l.until, 11.4));
+    // (4) median is sorted(history)[len // 2] (upper median): [100, 100, 200, 300] → 200, scale 200 → 206 is 3 %
+    let hist = h(&[100.0, 100.0, 200.0, 300.0]);
+    let mut l = SpikeLatch::default();
+    assert!(!transient_spike_tick(&mut l, Some(206.0), true, &recent(&hist, Some(206.0)), 2.0, 500.0, 20.0), "upper median 200: 206 is only 3 % away");
+    assert!(l.until == 0.0);
+    assert!(transient_spike_tick(&mut l, Some(212.0), true, &recent(&hist, Some(212.0)), 2.0, 500.0, 20.0), "212 is 6 % from 200");
+    assert!(near(l.until, 21.4));
+    // (5) only the six samples before the current one count: seven older 1.0s would drag the median to 1.0 if the
+    // window were wider; the six 100s immediately before the current sample give median 100 and no latch
+    let hist = h(&[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0]);
+    let mut l = SpikeLatch::default();
+    assert!(!transient_spike_tick(&mut l, Some(100.0), true, &recent(&hist, Some(100.0)), 2.0, 500.0, 30.0), "only the last six samples before the current one form the median");
+    assert_eq!(l, SpikeLatch::default());
+    // (6) the current (last) sample is excluded from history: two samples + the current one is fewer than 3 → quiet
+    let mut l = SpikeLatch::default();
+    assert!(!transient_spike_tick(&mut l, Some(500.0), true, &recent(&h(&[100.0, 100.0]), Some(500.0)), 2.0, 500.0, 40.0), "history excludes the current sample → only 2 usable values");
+    assert!(l.until == 0.0, "an early return leaves the deadline untouched");
+    let mut l = SpikeLatch::default();
+    assert!(transient_spike_tick(&mut l, Some(500.0), true, &recent(&h(&[100.0, 100.0, 100.0]), Some(500.0)), 2.0, 500.0, 40.0), "three usable history values suffice");
+    // (7) offline gaps (None) are skipped: three usable values among Nones still latch, two do not
+    let mut l = SpikeLatch::default();
+    assert!(transient_spike_tick(&mut l, Some(106.0), true, &recent(&[None, Some(100.0), Some(100.0), None, Some(100.0)], Some(106.0)), 2.0, 500.0, 50.0), "None gaps skipped → 3 values");
+    let mut l = SpikeLatch::default();
+    assert!(!transient_spike_tick(&mut l, Some(500.0), true, &recent(&[None, Some(100.0), None, Some(100.0), None], Some(500.0)), 2.0, 500.0, 50.0), "only 2 non-None values → no latch");
+    assert!(l.until == 0.0);
+    // (8) actual None: _transient_spike returns False immediately even with a live deadline, and does not clear it
+    let mut l = SpikeLatch { until: 50.0, shown: true, was_negative: false };
+    assert!(!transient_spike_tick(&mut l, None, true, &recent(&h(&[100.0, 100.0, 100.0]), None), 2.0, 500.0, 10.0));
+    assert!(l.until == 50.0 && !l.shown, "deadline survives, the flag is not shown: {l:?}");
+    // (9) offline snapshot: spike = state.online and … → never True, never extends or clears the deadline
+    let mut l = SpikeLatch { until: 50.0, shown: true, was_negative: false };
+    assert!(!transient_spike_tick(&mut l, Some(900.0), false, &recent(&h(&[100.0, 100.0, 100.0]), Some(900.0)), 2.0, 500.0, 10.0));
+    assert!(l.until == 50.0 && !l.shown && !l.was_negative, "offline: deadline untouched, flag off: {l:?}");
+    // (10) the latch lasts 1.4 s from the arming poll and is not extended by quiet polls: armed at 10.0 → until 11.4;
+    // at 10.9 a sample at the median is still flagged (from the latch); at 11.4 (now < until is strict) it is not
+    let mut l = SpikeLatch::default();
+    assert!(transient_spike_tick(&mut l, Some(106.0), true, &recent(&h(&[100.0, 100.0, 100.0]), Some(106.0)), 2.0, 500.0, 10.0));
+    assert!(transient_spike_tick(&mut l, Some(100.0), true, &recent(&h(&[100.0, 100.0, 100.0]), Some(100.0)), 2.0, 500.0, 10.9), "still inside the 1.4 s window");
+    assert!(near(l.until, 11.4) && l.shown, "quiet poll does not re-arm: {l:?}");
+    assert!(!transient_spike_tick(&mut l, Some(100.0), true, &recent(&h(&[100.0, 100.0, 100.0]), Some(100.0)), 2.0, 500.0, 11.4), "now == until is outside (strict <)");
+    assert!(near(l.until, 11.4) && !l.shown, "deadline stays, flag off");
+    //     an active deadline is not shown when the current poll is not eligible (short history)
+    let mut l = SpikeLatch { until: 50.0, shown: true, was_negative: false };
+    assert!(!transient_spike_tick(&mut l, Some(100.0), true, &recent(&h(&[100.0, 100.0]), Some(100.0)), 2.0, 500.0, 10.5), "fewer than 3 history values → early False even with a live deadline");
+    assert!(l.until == 50.0 && !l.shown);
+    // (11) scale floor full_scale * 0.01 when the median is ~0: median 0, full scale 500 → scale 5.0 → 0.29 is 5.8 %, 0.31 is 6.2 %
+    let mut l = SpikeLatch::default();
+    assert!(!transient_spike_tick(&mut l, Some(0.29), true, &recent(&h(&[0.0, 0.0, 0.0]), Some(0.29)), 2.0, 500.0, 60.0), "0.29 / 5.0 = 5.8 % below 6 %");
+    assert!(l.until == 0.0);
+    assert!(transient_spike_tick(&mut l, Some(0.31), true, &recent(&h(&[-0.01, 0.0, 0.0]), Some(0.31)), 2.0, 500.0, 60.0), "0.31 / 5.0 = 6.2 % latches");
+    //     full_scale 0 → the 1e-9 guard keeps the scale positive
+    let mut l = SpikeLatch::default();
+    assert!(transient_spike_tick(&mut l, Some(1e-10), true, &recent(&h(&[0.0, 0.0, 0.0]), Some(1e-10)), 2.0, 0.0, 60.0), "1e-10 / 1e-9 = 10 % latches with the 1e-9 floor");
+    // (12) negative → non-negative is a recovery: the latch is cleared and the flag forced False for that poll even
+    // though |0 - 100| / 100 = 100 % would otherwise re-arm it; a negative reading itself can latch
+    let mut l = SpikeLatch::default();
+    assert!(transient_spike_tick(&mut l, Some(-100.0), true, &recent(&h(&[100.0, 100.0, 100.0]), Some(-100.0)), 2.0, 500.0, 70.0), "a negative outlier latches");
+    assert!(near(l.until, 71.4) && l.was_negative && l.shown);
+    assert!(!transient_spike_tick(&mut l, Some(0.0), true, &recent(&h(&[100.0, 100.0, 100.0]), Some(0.0)), 2.0, 500.0, 70.2), "recovery poll: -100 → 0 never re-latches");
+    assert_eq!(l, SpikeLatch { until: 0.0, shown: false, was_negative: false }, "recovery clears the deadline, the flag and the sign memory");
+    //     staying negative keeps latching (no recovery while both readings are negative)
+    let mut l = SpikeLatch::default();
+    assert!(transient_spike_tick(&mut l, Some(-100.0), true, &recent(&h(&[100.0, 100.0, 100.0]), Some(-100.0)), 2.0, 500.0, 72.0));
+    assert!(transient_spike_tick(&mut l, Some(-50.0), true, &recent(&h(&[100.0, 100.0, 100.0]), Some(-50.0)), 2.0, 500.0, 72.5), "negative → negative is not a recovery; the jump still qualifies");
+    assert!(near(l.until, 73.9) && l.was_negative && l.shown);
+    //     was_negative with actual None: negative becomes False → recovery clears the latch and the flag
+    let mut l = SpikeLatch { until: 80.0, shown: true, was_negative: true };
+    assert!(!transient_spike_tick(&mut l, None, true, &[], 2.0, 500.0, 74.0));
+    assert_eq!(l, SpikeLatch::default(), "sign cleared with no reading also clears the latch");
+}
+
+#[test]
+fn transient_spike_latch_is_advanced_per_changed_snapshot_in_update_card_tracking() {
+    // UiState::update_card_tracking is the Rust counterpart of DeviceCard.update_snapshot → _update_list: the
+    // latch runs only when the snapshot signature changed (Python returns early for an identical signature), reads
+    // the per-device recent_actuals list (current sample appended first, excluded by the median window), and
+    // clears on a negative → non-negative recovery. The demo config gives ch4_main full scale 500 → threshold
+    // max(6 %, tolerance 2.0 * 2) = 6 %; median 100 gives a 100-unit scale, so 106 is the 6 % edge and 130 arms it.
+    // State parity only: Python 3138d28 does not style the Qt "spike" property, so no pixel changes in either.
+    use crate::ui::state::SpikeLatch;
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.poll_now();
+    state.freeze_poll = true;
+    assert!(state.connected && state.snapshots.iter().any(|s| s.device_id == "ch4_main"));
+    let set_snap = |st: &mut UiState, id: &str, online: bool, flow: Option<f64>| {
+        if let Some(s) = st.snapshots.iter_mut().find(|s| s.device_id == id) {
+            s.online = online; s.mass_flow = flow; s.setpoint = None; s.pressure = None; s.error = String::new();
+        }
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let latch = |st: &UiState| -> SpikeLatch { st.spike_latch.get("ch4_main").copied().unwrap_or_default() };
+    let push = |st: &mut UiState, v: f64| { st.recent_actuals.get_mut("ch4_main").expect("recent list").push(Some(v)); };
+    // (1) steady 100.0: seven Some(100) samples (the seventh is this poll's), jump 0 → no latch
+    state.recent_actuals.insert("ch4_main".into(), vec![Some(100.0); 7]);
+    set_snap(&mut state, "ch4_main", true, Some(100.0));
+    state.update_card_tracking(10.0);
+    assert_eq!(latch(&state), SpikeLatch::default(), "steady reading: latch at rest");
+    // (2) next poll reads 130.0 (30 % above the median of the six samples before it): latched until 10.2 + 1.4
+    push(&mut state, 130.0);
+    set_snap(&mut state, "ch4_main", true, Some(130.0));
+    state.update_card_tracking(10.2);
+    let l = latch(&state);
+    assert!(l.shown && near(l.until, 11.6) && !l.was_negative, "a 30 % outlier arms the 1.4 s latch: {l:?}");
+    // (3) an unchanged snapshot signature does not run _update_list again → the deadline is not refreshed
+    state.update_card_tracking(10.5);
+    let l = latch(&state);
+    assert!(near(l.until, 11.6) && l.shown, "identical snapshot → no re-evaluation (Python update_snapshot early return): {l:?}");
+    // (4) the reading returns to 100.0 at now 12.0, after the deadline: quiet, latch expired, flag off
+    push(&mut state, 100.0);
+    set_snap(&mut state, "ch4_main", true, Some(100.0));
+    state.update_card_tracking(12.0);
+    let l = latch(&state);
+    assert!(!l.shown && near(l.until, 11.6), "at the median after the window: not shown, deadline not extended: {l:?}");
+    // (5) a second outlier 140.0 at now 12.1 arms it again until 13.5
+    push(&mut state, 140.0);
+    set_snap(&mut state, "ch4_main", true, Some(140.0));
+    state.update_card_tracking(12.1);
+    let l = latch(&state);
+    assert!(l.shown && near(l.until, 13.5), "a fresh jump re-arms the latch: {l:?}");
+    // (6) an offline snapshot (online = False) never shows the spike and does not move the deadline
+    set_snap(&mut state, "ch4_main", false, Some(500.0));
+    state.update_card_tracking(12.2);
+    let l = latch(&state);
+    assert!(!l.shown && near(l.until, 13.5), "offline: flag off, deadline untouched: {l:?}");
+    // (7) a negative reading can latch; the following non-negative reading is a recovery that clears it
+    set_snap(&mut state, "ch4_main", true, Some(-5.0));
+    state.update_card_tracking(12.3);
+    let l = latch(&state);
+    assert!(l.shown && l.was_negative && near(l.until, 13.7), "negative outlier latches until 12.3 + 1.4: {l:?}");
+    push(&mut state, 5.0);
+    set_snap(&mut state, "ch4_main", true, Some(5.0));
+    state.update_card_tracking(12.5);
+    let l = latch(&state);
+    assert_eq!(l, SpikeLatch::default(), "negative → non-negative recovery clears the latch and forces the flag off");
+    // (8) disconnected: _update_cards feeds offline cards; the flag is off and a live deadline is left alone
+    state.spike_latch.insert("ch4_main".into(), SpikeLatch { until: 99.0, shown: true, was_negative: false });
+    state.connected = false;
+    state.update_card_tracking(20.0);
+    let l = latch(&state);
+    assert!(!l.shown && near(l.until, 99.0), "offline tracking clears the shown flag, deadline untouched: {l:?}");
+    // (9) reset_card_tracking (disconnect / mode change) drops the latches with the other card trackers
+    state.reset_card_tracking();
+    assert!(state.spike_latch.is_empty(), "card tracking reset clears the spike latches");
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;

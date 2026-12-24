@@ -403,6 +403,64 @@ pub fn startup_connect_wanted(cfg: &AppConfig) -> bool {
     cfg.ui_scan_confirmed && !cfg.devices.is_empty()
 }
 
+/// Per-device transient-spike latch (device_card.DeviceCard._spike_until / _spike_shown / _was_negative).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpikeLatch {
+    /// Monotonic deadline (seconds on the caller's clock): while now < until, _transient_spike reports True.
+    pub until: f64,
+    /// _spike_shown: the value last published to the reading label's Qt dynamic property spike.
+    pub shown: bool,
+    /// _was_negative: sign of the previous actual reading.
+    pub was_negative: bool,
+}
+
+/// device_card.DeviceCard._transient_spike (2880–2897) wrapped by _update_list (2911–2942): advance the
+/// transient-spike latch one snapshot callback and return the spike flag.
+///
+/// Python:
+///   history = [v for v in list(self._recent_actuals)[:-1][-6:] if v is not None]   # drop the current sample
+///   if state.actual is None or len(history) < 3: return False
+///   ordered = sorted(history); median = ordered[len(ordered) // 2]
+///   scale = max(abs(median), full_scale * 0.01, 1e-9); jump = abs(actual - median) / scale * 100
+///   if jump >= max(6.0, tolerance_pct * 2): _spike_until = now + 1.4
+///   return now < _spike_until
+/// _update_list: spike = state.online and _transient_spike(state) — an offline snapshot never latches, never
+/// extends the deadline and never reports True; a negative reading followed by a non-negative one is a recovery:
+/// the latch is cleared and the flag forced False for that poll (2926–2931).
+/// recent is the per-device _recent_actuals list INCLUDING this poll's sample as its last element (Python appends
+/// it in update_snapshot at 2625 before calling _update_list; Rust's record_recent_actuals does the same).
+///
+/// At reference 3138d28 the flag is only stored through setProperty("spike", spike) on the actual QLabel; no
+/// stylesheet, theme rule or paint code reads that property (theme.py has no spike selector, and _update_list
+/// picks the reading colour without the latch, 2950–2954). The latch therefore never changes what is drawn;
+/// Rust keeps the same state machine for parity and nothing in the painters reads it.
+pub fn transient_spike_tick(latch: &mut SpikeLatch, actual: Option<f64>, online: bool, recent: &[Option<f64>], tolerance_pct: f64, full_scale: f64, now: f64) -> bool {
+    let was_negative = latch.was_negative;
+    let negative = actual.map(|v| v < 0.0).unwrap_or(false);
+    latch.was_negative = negative;
+    if was_negative && !negative { latch.until = 0.0; latch.shown = false; }
+    let mut spike = false;
+    if online {
+        // _transient_spike: the current (last) sample is excluded, then the six samples before it, skipping gaps
+        let end = recent.len().saturating_sub(1);
+        let start = end.saturating_sub(6);
+        let mut history: Vec<f64> = recent[start..end].iter().filter_map(|v| *v).collect();
+        if let Some(value) = actual {
+            if history.len() >= 3 {
+                history.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let median = history[history.len() / 2];
+                let scale = median.abs().max(full_scale * 0.01).max(1e-9);
+                let jump = (value - median).abs() / scale * 100.0;
+                if jump >= (tolerance_pct * 2.0).max(6.0) { latch.until = now + 1.4; }
+                spike = now < latch.until;
+            }
+        }
+    }
+    if was_negative && !negative { latch.until = 0.0; spike = false; }
+    latch.shown = spike;
+    spike
+}
+
 pub struct UiState {
     pub cfg: AppConfig,
     pub config_label: String,
@@ -476,6 +534,10 @@ pub struct UiState {
     /// One actual-flow sample per poll for the grid dial's observation window (port of
     /// device_card._recent_actuals: None while offline; capped at 60, dropping the oldest 20).
     pub recent_actuals: std::collections::BTreeMap<String, Vec<Option<f64>>>,
+    /// device_card.DeviceCard transient-spike latch per device (_spike_until / _spike_shown / _was_negative),
+    /// advanced by update_card_tracking through transient_spike_tick. State parity only: the reference reading
+    /// colour ignores the latch and no stylesheet keys on the Qt spike property, so the painters ignore it too.
+    pub spike_latch: std::collections::BTreeMap<String, SpikeLatch>,
     card_sig: std::collections::BTreeMap<String, String>,
     pub supply_monitor: alicat_core::supply::SupplyMonitor,
     pub supply_warnings: std::collections::BTreeMap<String, alicat_core::supply::SupplyWarning>,
@@ -618,7 +680,7 @@ impl UiState {
             logs: Vec::new(), log_filter: LogFilter::All,
             filter_device: String::new(), filter_status: "全部状态".into(), filter_kind: "按设备类型".into(),
             search: String::new(), last_poll: None, freeze_poll: false,
-            card_settle: std::collections::BTreeMap::new(), card_recent: std::collections::BTreeMap::new(), trend_history: std::collections::BTreeMap::new(), card_sig: std::collections::BTreeMap::new(), recent_actuals: std::collections::BTreeMap::new(),
+            card_settle: std::collections::BTreeMap::new(), card_recent: std::collections::BTreeMap::new(), trend_history: std::collections::BTreeMap::new(), card_sig: std::collections::BTreeMap::new(), recent_actuals: std::collections::BTreeMap::new(), spike_latch: std::collections::BTreeMap::new(),
             supply_monitor: alicat_core::supply::SupplyMonitor::new(4.0, 3.0), supply_warnings: std::collections::BTreeMap::new(), supply_log_seen: std::collections::BTreeMap::new(),
             alarm_seen: std::collections::BTreeMap::new(), alarm_clear_at: std::collections::BTreeMap::new(), alarm_logged: std::collections::BTreeMap::new(),
             bore_noticed: std::collections::BTreeSet::new(),
@@ -1430,7 +1492,7 @@ impl UiState {
 
     /// Drop all per-device card runtime tracking (disconnect / mode change).
     pub fn reset_card_tracking(&mut self) {
-        self.card_settle.clear(); self.card_recent.clear(); self.card_sig.clear(); self.recent_actuals.clear();
+        self.card_settle.clear(); self.card_recent.clear(); self.card_sig.clear(); self.recent_actuals.clear(); self.spike_latch.clear();
         self.supply_monitor.reset(None); self.supply_warnings.clear(); self.supply_log_seen.clear();
     }
 
@@ -1469,6 +1531,10 @@ impl UiState {
             for device in devices.iter().filter(|d| d.enabled) {
                 let card = alicat_core::view_state::build_card_state(device, None, tolerance_pct, "", &[], None);
                 self.log_device_alarms(device, &card, false, now);
+                // update_snapshot(None) → _update_list: offline state never spikes; a negative sign that just
+                // cleared is a recovery (latch cleared)
+                let latch = self.spike_latch.entry(device.id.clone()).or_default();
+                transient_spike_tick(latch, None, false, &[], tolerance_pct, device.full_scale, now);
             }
             if !self.supply_warnings.is_empty() || !self.supply_log_seen.is_empty() {
                 self.supply_monitor.reset(None); self.supply_warnings.clear(); self.supply_log_seen.clear();
@@ -1546,6 +1612,15 @@ impl UiState {
                     recent.push(snap.as_ref().and_then(|s| s.mass_flow));
                     if recent.len() > 60 { recent.drain(..20); }
                 }
+                // --- transient spike latch (device_card._update_list 2911–2942) ---
+                // Runs only for a changed snapshot signature, exactly when Python's update_snapshot reaches
+                // _update_list (an identical signature returns early). state.actual is snap.mass_flow (None when
+                // the snapshot is missing); negative recovery clears the latch and forces the flag False.
+                let actual = snap.as_ref().and_then(|s| s.mass_flow);
+                let online = snap.as_ref().map(|s| s.online).unwrap_or(false);
+                let recent_actuals = self.recent_actuals.get(&device.id).map(|v| v.as_slice()).unwrap_or(&[]);
+                let latch = self.spike_latch.entry(device.id.clone()).or_default();
+                transient_spike_tick(latch, actual, online, recent_actuals, tolerance_pct, device.full_scale, now);
             }
             // main_window._update_cards → _log_device_alarms(device, card._state): mirror the card's alarm set into
             // the run log once per change (only enabled devices own a card; card._state was just rebuilt by
