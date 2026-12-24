@@ -468,6 +468,11 @@ pub struct UiState {
     /// Per-device card runtime tracking (see update_card_tracking): settle phase, recent flow samples and the gas-supply monitor.
     pub card_settle: std::collections::BTreeMap<String, alicat_core::view_state::SettleTracker>,
     pub card_recent: std::collections::BTreeMap<String, Vec<Option<f64>>>,
+    /// main_window._trend_history: per-device ring of TrendPoints for the card trend charts, appended by
+    /// append_trends every snapshot callback while connected (bounded by trend_capacity(); 2400 points / 1800 s at
+    /// the default 200 ms poll). Cleared by workbook load, leaving demo, applying scan results and reset_buffers;
+    /// kept across a plain disconnect like Python. NOT trend_shed while the memory watchdog has shed collection.
+    pub trend_history: std::collections::BTreeMap<String, std::collections::VecDeque<crate::ui::trend::TrendPoint>>,
     /// One actual-flow sample per poll for the grid dial's observation window (port of
     /// device_card._recent_actuals: None while offline; capped at 60, dropping the oldest 20).
     pub recent_actuals: std::collections::BTreeMap<String, Vec<Option<f64>>>,
@@ -613,7 +618,7 @@ impl UiState {
             logs: Vec::new(), log_filter: LogFilter::All,
             filter_device: String::new(), filter_status: "全部状态".into(), filter_kind: "按设备类型".into(),
             search: String::new(), last_poll: None, freeze_poll: false,
-            card_settle: std::collections::BTreeMap::new(), card_recent: std::collections::BTreeMap::new(), card_sig: std::collections::BTreeMap::new(), recent_actuals: std::collections::BTreeMap::new(),
+            card_settle: std::collections::BTreeMap::new(), card_recent: std::collections::BTreeMap::new(), trend_history: std::collections::BTreeMap::new(), card_sig: std::collections::BTreeMap::new(), recent_actuals: std::collections::BTreeMap::new(),
             supply_monitor: alicat_core::supply::SupplyMonitor::new(4.0, 3.0), supply_warnings: std::collections::BTreeMap::new(), supply_log_seen: std::collections::BTreeMap::new(),
             alarm_seen: std::collections::BTreeMap::new(), alarm_clear_at: std::collections::BTreeMap::new(), alarm_logged: std::collections::BTreeMap::new(),
             bore_noticed: std::collections::BTreeSet::new(),
@@ -821,6 +826,8 @@ impl UiState {
         self.pending_edits.clear();
         // _last_snapshots = {} then _rebuild_cards: the real profile's enabled devices are listed offline again (no
         // simulated readings survive the demo session); connected/state was already cleared by disconnect()
+        // main_window._restore_real_profile 3895: self._trend_history.clear()
+        self.trend_history.clear();
         self.connected = false;
         self.snapshots = self.cfg.devices.iter().filter(|d| d.enabled).map(offline_snapshot).collect();
         // _set_state("disconnected", "已退出演示模式")
@@ -936,6 +943,8 @@ impl UiState {
                 self.push_log("WARN", format!("保存列选择到配置失败：{e}"));
             }
         }
+        // main_window._apply_workbook 3125: self._trend_history.clear() — a new workbook starts fresh trend histories.
+        self.trend_history.clear();
         self.workbook = Some(data);
         self.selected_condition = if first { Some(0) } else { None };
         // Python _apply_workbook: applied_index = None, applied_history.clear()
@@ -1547,6 +1556,45 @@ impl UiState {
                 self.log_device_alarms(device, &card, supply_present, now);
             }
         }
+        // main_window.on_snapshots 3623: self._append_trends(snapshots, now) — one TrendPoint per enabled device on
+        // every snapshot callback (after the per-device loop, before the cards are refreshed).
+        self.append_trends(now);
+    }
+
+    /// main_window._trend_capacity (5757–5763): TREND_SPAN_S 1800 s / poll_s seconds, at least 600 points and never
+    /// more than TREND_MAX_POINTS 2400; poll_s = max(0.05, (poll_interval_ms or 200) / 1000). At the default 200 ms
+    /// poll the ring holds 2400 points (8 minutes); after the watchdog drops to 1 Hz it holds 1800, at 2 Hz-shed
+    /// 2000 ms it holds 900, and a very slow poll bottoms out at 600.
+    pub const TREND_SPAN_S: f64 = 1800.0;
+    pub const TREND_MAX_POINTS: usize = 2400;
+    pub fn trend_capacity(&self) -> usize {
+        let poll_ms = if self.cfg.safety.poll_interval_ms <= 0 { 200 } else { self.cfg.safety.poll_interval_ms };
+        let poll_s = (poll_ms as f64 / 1000.0).max(0.05);
+        let points = (Self::TREND_SPAN_S / poll_s).max(600.0);
+        points.min(Self::TREND_MAX_POINTS as f64) as usize
+    }
+
+    /// main_window._append_trends (5846–5864): while connected, every snapshot callback appends one TrendPoint per
+    /// enabled device — (now, mass_flow, setpoint, temperature, online=true) for an online snapshot, an offline gap
+    /// marker (all readings None, online=false) when the snapshot is missing or offline. The ring is re-bounded to
+    /// trend_capacity() (the newest points survive when the capacity changes). trend_shed (memory watchdog shed)
+    /// stops collection entirely. Disabled devices are not tracked (Python loops self._devices).
+    pub fn append_trends(&mut self, now: f64) {
+        if self.trend_shed { return; }
+        let cap = self.trend_capacity();
+        for i in 0..self.cfg.devices.len() {
+            if !self.cfg.devices[i].enabled { continue; }
+            let id = self.cfg.devices[i].id.clone();
+            let point = match self.snapshots.iter().find(|s| s.device_id == id) {
+                Some(snap) if snap.online => crate::ui::trend::TrendPoint {
+                    t: now, actual: snap.mass_flow, setpoint: snap.setpoint, temperature: snap.temperature, online: true,
+                },
+                _ => crate::ui::trend::TrendPoint { t: now, actual: None, setpoint: None, temperature: None, online: false },
+            };
+            let entry = self.trend_history.entry(id).or_default();
+            entry.push_back(point);
+            if entry.len() > cap { let drop = entry.len() - cap; entry.drain(0..drop); }
+        }
     }
 
     /// main_window._alarm_kind (5958–5964): alarm identity without its live numbers — the regex
@@ -1966,6 +2014,8 @@ impl UiState {
     pub fn apply_scan_result(&mut self, discovered: &[alicat_core::discovery::DiscoveredDevice]) -> Result<ScanApplyOutcome, String> {
         if discovered.is_empty() { return Ok(ScanApplyOutcome::default()); }
         let (out, reconnect) = self.apply_scan_config(discovered)?;
+        // main_window._apply_discovered_devices 4195: self._trend_history.clear()
+        self.trend_history.clear();
         if !reconnect { return Ok(out); }
         self.reconnect_with_current_cfg();
         Ok(ScanApplyOutcome { selected: out.selected, unchanged: false, reconnected: self.connected })
@@ -2091,14 +2141,14 @@ pub(crate) fn daemon_boot_level(message: &str) -> &'static str {
     }
 
     /// main_window._memory_summary(): sample now (private/working-set MiB rounded to 0.1 like Python), report the peak
-    /// private MiB, level by the Python thresholds, poll interval and buffer sizes. Rust has no 600-point trend_history;
-    /// trend_points reports the per-device card history buffers (card_recent/recent_actuals) instead.
+    /// private MiB, level by the Python thresholds, poll interval and buffer sizes. trend_points is the Python
+    /// measure sum(len(h) for h in _trend_history.values()) over the TrendPoint rings.
     pub fn memory_summary(&self) -> MemorySummary {
         let (working_set_mb, memory_mb) = match alicat_core::memory::sample() {
             Some(s) => (((s.working_set_mb * 10.0).round() / 10.0), ((s.private_mb * 10.0).round() / 10.0)),
             None => (0.0, 0.0),
         };
-        let trend_points: usize = self.card_recent.values().map(|v| v.len()).sum();
+        let trend_points: usize = self.trend_history.values().map(|v| v.len()).sum();
         MemorySummary {
             memory_mb,
             working_set_mb,
@@ -2113,6 +2163,8 @@ pub(crate) fn daemon_boot_level(message: &str) -> &'static str {
     /// main_window._reset_buffers(): operator escape hatch — drop trace history and the log view, reset the memory
     /// peak state, then append the confirmation line (the log ends up holding just that INFO line).
     pub fn reset_buffers(&mut self) {
+        // main_window._reset_buffers 5811–5812: history.clear() on every device's _trend_history deque
+        for h in self.trend_history.values_mut() { h.clear(); }
         self.card_recent.clear();
         self.recent_actuals.clear();
         self.logs.clear();
@@ -2162,9 +2214,12 @@ pub(crate) fn daemon_boot_level(message: &str) -> &'static str {
         }
     }
 
-    /// main_window._trim_buffers: cap trend/curve buffers (600 points per device; Rust card_recent is already shorter)
-    /// and keep only the newest 200 log rows.
+    /// main_window._trim_buffers: cap each device's trend history at the newest 600 points (the ring's capacity is
+    /// kept), card_recent as well, and keep only the newest 200 log rows.
     pub fn trim_buffers(&mut self) {
+        for h in self.trend_history.values_mut() {
+            if h.len() > 600 { let drop = h.len() - 600; h.drain(0..drop); }
+        }
         for v in self.card_recent.values_mut() {
             if v.len() > 600 { let drop = v.len() - 600; v.drain(0..drop); }
         }

@@ -10,6 +10,7 @@ pub mod scan_dialog;
 pub mod state;
 pub mod taskbar_icon;
 pub mod theme;
+pub mod trend;
 pub mod widgets;
 
 pub use dialogs::Dialog;

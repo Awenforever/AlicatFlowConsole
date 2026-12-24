@@ -7333,6 +7333,132 @@ fn read_only_logs_worker_keep_link_line_only_with_a_live_engine_and_demo_exit_st
 }
 
 #[test]
+fn trend_history_appends_every_callback_bounds_by_poll_capacity_and_clears_like_python() {
+    // main_window._trend_capacity (5757–5763): int(min(2400, max(600, 1800 s / poll_s))),
+    //   poll_s = max(0.05, (poll_interval_ms or 200) / 1000).
+    // main_window._append_trends (5846–5864): on every snapshot callback while connected append one TrendPoint per
+    //   enabled device: online → (now, mass_flow, setpoint, temperature, true); missing/offline → (now, None, None,
+    //   None, false); the ring keeps the newest trend_capacity() points; trend_shed stops collection; disabled
+    //   devices are not tracked (their old history stays untouched).
+    // _trend_history cleared by _apply_workbook (3125), _restore_real_profile (3895), _apply_discovered_devices
+    //   (4195), _reset_buffers (5811); _trim_buffers keeps the newest 600 per device (5800) when the watchdog sheds.
+    use crate::ui::trend::TrendPoint;
+    let dir = std::env::temp_dir().join(format!("alicat-trend-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // capacity table (default 200 ms → 2400 points; 0 falls back to 200 ms; faster polls are capped; slow polls floor at 600)
+    let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    let set_poll = |st: &mut UiState, ms: i64| { st.cfg.safety.poll_interval_ms = ms; };
+    set_poll(&mut st, 200); assert_eq!(st.trend_capacity(), 2400);
+    set_poll(&mut st, 0); assert_eq!(st.trend_capacity(), 2400, "0 poll interval falls back to 200 ms");
+    set_poll(&mut st, 50); assert_eq!(st.trend_capacity(), 2400, "faster polls are capped at TREND_MAX_POINTS");
+    set_poll(&mut st, 1000); assert_eq!(st.trend_capacity(), 1800);
+    set_poll(&mut st, 2000); assert_eq!(st.trend_capacity(), 900);
+    set_poll(&mut st, 5000); assert_eq!(st.trend_capacity(), 600, "slow polls floor at 600 points");
+    set_poll(&mut st, 200);
+    // a plain state without snapshots: append_trends writes offline gap markers for the enabled devices
+    st.set_session_base(dir.join("logs-st"));
+    st.append_trends(1.0);
+    assert_eq!(st.trend_history.len(), 4);
+    for d in st.cfg.devices.iter() {
+        let h = st.trend_history.get(&d.id).expect("history per enabled device");
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0], TrendPoint { t: 1.0, actual: None, setpoint: None, temperature: None, online: false });
+    }
+    // connected demo: poll_now appends one live point per device from the snapshot
+    let mut demo = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    demo.set_session_base(dir.join("logs-demo"));
+    demo.config_path_override = Some(dir.join("cfg.json"));
+    demo.stats_path = dir.join("stats.json");
+    demo.poll_now();
+    demo.freeze_poll = true;
+    assert_eq!(demo.trend_history.values().map(|h| h.len()).sum::<usize>(), 4, "one poll → one point per device");
+    for snap in demo.snapshots.iter() {
+        let p = demo.trend_history.get(&snap.device_id).unwrap().back().unwrap().clone();
+        assert!(p.online, "demo snapshots start online");
+        assert_eq!(p, TrendPoint { t: p.t, actual: snap.mass_flow, setpoint: snap.setpoint, temperature: snap.temperature, online: snap.online });
+    }
+    let t_first = demo.trend_history.values().next().unwrap().back().unwrap().t;
+    // every update_card_tracking call appends (even when the snapshots did not change)
+    let n0: usize = demo.trend_history.values().map(|h| h.len()).sum();
+    demo.update_card_tracking(t_first + 0.2);
+    demo.update_card_tracking(t_first + 0.4);
+    assert_eq!(demo.trend_history.values().map(|h| h.len()).sum::<usize>(), n0 + 8, "each callback appends one point per device");
+    assert!(demo.trend_history.values().all(|h| h.back().unwrap().t == t_first + 0.4));
+    // offline snapshot → gap marker (None readings, online false) for that device only
+    let i_off = demo.snapshots.iter().position(|s| s.device_id == "c2h4_500").unwrap();
+    demo.snapshots[i_off].online = false;
+    demo.update_card_tracking(t_first + 0.6);
+    let off_pt = demo.trend_history.get("c2h4_500").unwrap().back().unwrap().clone();
+    assert_eq!(off_pt, TrendPoint { t: t_first + 0.6, actual: None, setpoint: None, temperature: None, online: false });
+    let on_pt = demo.trend_history.get("ch4_main").unwrap().back().unwrap().clone();
+    assert!(on_pt.online && on_pt.actual.is_some(), "the other devices keep recording live readings");
+    // a disabled device is skipped (its existing history stays untouched)
+    let i_air = demo.cfg.devices.iter().position(|d| d.id == "ch4_coflow").unwrap();
+    demo.cfg.devices[i_air].enabled = false;
+    let air_len = demo.trend_history.get("ch4_coflow").unwrap().len();
+    let total: usize = demo.trend_history.values().map(|h| h.len()).sum();
+    demo.update_card_tracking(t_first + 0.8);
+    assert_eq!(demo.trend_history.get("ch4_coflow").unwrap().len(), air_len, "disabled devices are not tracked");
+    assert_eq!(demo.trend_history.values().map(|h| h.len()).sum::<usize>(), total + 3, "only the three enabled devices appended");
+    // capacity follows the poll interval: at 2000 ms the ring holds 900; shrinking re-bounds, growing lets it grow again
+    demo.cfg.devices[i_air].enabled = true;
+    demo.cfg.safety.poll_interval_ms = 2000;
+    for k in 0..910 { demo.append_trends(100.0 + k as f64 * 0.001); }
+    let h = demo.trend_history.get("ch4_main").unwrap();
+    assert_eq!(h.len(), 900, "bounded to trend_capacity() = 900 at a 2 s poll");
+    assert!((h.front().unwrap().t - (100.0 + 10.0 * 0.001)).abs() < 1e-9, "the newest 900 points survive");
+    demo.cfg.safety.poll_interval_ms = 200;
+    for k in 0..1000 { demo.append_trends(200.0 + k as f64 * 0.001); }
+    assert_eq!(demo.trend_history.get("ch4_main").unwrap().len(), 1900, "a grown capacity holds up to 2400 points");
+    // trend_shed stops collection
+    demo.trend_shed = true;
+    let lens: Vec<usize> = demo.trend_history.values().map(|h| h.len()).collect();
+    demo.append_trends(999.0);
+    assert_eq!(demo.trend_history.values().map(|h| h.len()).collect::<Vec<_>>(), lens, "no samples while trend_shed");
+    demo.trend_shed = false;
+    // _trim_buffers (watchdog shed): keep the newest 600 per device
+    demo.trim_buffers();
+    let h = demo.trend_history.get("ch4_main").unwrap();
+    assert_eq!(h.len(), 600);
+    assert!((h.back().unwrap().t - (200.0 + 999.0 * 0.001)).abs() < 1e-9, "the newest 600 samples are kept");
+    assert_eq!(demo.memory_summary().trend_points, 600 * 4);
+    // _reset_buffers clears the trend histories (the deques stay, holding zero points)
+    demo.reset_buffers();
+    assert!(demo.trend_history.values().all(|h| h.is_empty()), "reset_buffers clears _trend_history");
+    assert_eq!(demo.memory_summary().trend_points, 0);
+    // _apply_workbook clears _trend_history
+    demo.append_trends(300.0);
+    assert_eq!(demo.memory_summary().trend_points, 4);
+    assert!(demo.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    assert!(demo.trend_history.is_empty(), "loading a workbook clears _trend_history (3125)");
+    // leaving demo clears _trend_history (3895)
+    let mut trip = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    trip.set_session_base(dir.join("logs-trip"));
+    trip.config_path_override = Some(dir.join("cfg-trip.json"));
+    trip.stats_path = dir.join("stats-trip.json");
+    trip.poll_now(); trip.freeze_poll = true;
+    assert_eq!(trip.memory_summary().trend_points, 4);
+    trip.toggle_demo();
+    assert!(trip.trend_history.is_empty(), "restore_real_profile clears _trend_history");
+    // applying scan results clears _trend_history (4195): apply the demo scan selection (4 ticked meters)
+    let mut sc = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    sc.set_session_base(dir.join("logs-scan"));
+    sc.config_path_override = Some(dir.join("cfg-scan.json"));
+    sc.stats_path = dir.join("stats-scan.json");
+    sc.poll_now(); sc.freeze_poll = true;
+    sc.append_trends(5.0);
+    let mut view = MainView::new(sc);
+    assert!(view.state.memory_summary().trend_points > 0);
+    view.open_scan_dialog();
+    let picked = view.scan.selected_devices();
+    assert_eq!(picked.len(), 4, "demo scan ticks all four meters");
+    view.apply_scan_selection(&picked);
+    assert!(view.state.trend_history.is_empty(), "applying scan results clears _trend_history");
+    drop(view); drop(st); drop(demo); drop(trip);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;
@@ -12397,9 +12523,10 @@ fn settings_runtime_memory_summary_and_reset_buffers_like_python() {
     assert!(s.peak_mb >= s.memory_mb, "peak >= current: {s:?}");
     assert_eq!(s.level, alicat_core::memory::level_for(s.memory_mb));
     assert_eq!(s.level, "ok");
-    let trend_expected: usize = state.card_recent.values().map(|v| v.len()).sum();
+    let trend_expected: usize = state.trend_history.values().map(|v| v.len()).sum();
     assert_eq!(s.trend_points, trend_expected);
-    assert!(s.trend_points > 0, "card history populated by poll_now: {}", s.trend_points);
+    assert_eq!(trend_expected, 4, "one TrendPoint per enabled device after the single poll_now, like _append_trends");
+    assert!(s.trend_points > 0, "trend history populated by poll_now: {}", s.trend_points);
     assert_eq!(s.log_rows, state.logs.len());
     assert_eq!(s.poll_ms, state.cfg.safety.poll_interval_ms);
     state.refresh_memory_peak();
@@ -12500,10 +12627,13 @@ fn memory_watchdog_ladder_trims_buffers_writes_diagnostics_and_resets_like_pytho
     assert_eq!(state.logs[0].text, "看门狗测试日志 41", "40 oldest rows dropped (240 + earlier lines - 200)");
     // trend collection is halted: a changed card snapshot no longer appends to card_recent while trend_shed
     let lens_before: Vec<usize> = state.card_recent.values().map(|v| v.len()).collect();
+    let tl_before: Vec<usize> = state.trend_history.values().map(|v| v.len()).collect();
     if let Some(s) = state.snapshots.get_mut(0) { s.mass_flow = Some(s.mass_flow.unwrap_or(0.0) + 0.001); }
     state.update_card_tracking(123.0);
     let lens_after: Vec<usize> = state.card_recent.values().map(|v| v.len()).collect();
     assert_eq!(lens_after, lens_before, "no curve points appended while trend_shed is set");
+    let tl_after: Vec<usize> = state.trend_history.values().map(|v| v.len()).collect();
+    assert_eq!(tl_after, tl_before, "no trend-history points appended while trend_shed is set");
     // (4) 重置缓冲: clears buffers/flags (level ladder and poll interval stay as Python leaves them), INFO line only
     state.reset_buffers();
     assert!(!state.trend_shed);
@@ -12514,6 +12644,7 @@ fn memory_watchdog_ladder_trims_buffers_writes_diagnostics_and_resets_like_pytho
     assert_eq!(state.logs[0].level, "INFO");
     assert_eq!(state.logs[0].text, "已重置曲线与日志缓冲。");
     assert_eq!(state.card_recent.values().map(|v| v.len()).sum::<usize>(), 0);
+    assert_eq!(state.trend_history.values().map(|v| v.len()).sum::<usize>(), 0, "trend history deques cleared by reset_buffers");
     // (5) exit sample 3200 MB: diagnostics file written (INFO) then the ERROR exit line; exit_requested set for MainView
     state.check_memory_with_sample(Some(MemorySample { working_set_mb: 500.0, private_mb: 3200.0 }));
     assert_eq!(state.memory_level, "exit");

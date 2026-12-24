@@ -5723,3 +5723,61 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 7. 仍存的小差异（未改）：Python `engine._apply_auto_dialect` 捕获异常时记「{unit_id}: 方言探测失败：{exc}」，Rust 引擎（core/engine.rs 398）仅在 panic 兜底里记无异常详情的「{unit_id}: 方言探测失败」（Rust 的 `detect_setpoint_dialect` 返回 String 不抛异常，此分支几乎不可达）；Python `worker._do_poll` 的轮询异常/恢复日志在 Rust 由引擎逐设备 `error` 快照与连接日志承担（既有架构差异）。
 8. 仅单元层验证（状态日志与引擎字段）；未做真桌面复验；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百四十六段）：卡片趋势历史的**数据层**（对齐 Python `_trend_history` / `_append_trends` / `_trend_capacity`，以及清空/裁剪/重置/内存摘要口径）
+
+> 续第 145 段。R162 仍按用户指示等通知再做 ustc-mw 部署/真机。离线核对发现 Rust 的卡片趋势只有近似缓冲 `card_recent`（最多 60 点、仅快照签名变化时追加，供结算/告警判据使用），Python 的 `main_window._trend_history`（每设备 TrendPoint 环形历史，容量随轮询周期变化最多 2400 点/30 分钟跨度）**完全没有移植**：之前第 103 段把它记为已知差异、内存摘要的 `trend_points` 用 `card_recent` 求和代替。本段先把**数据层**对齐（TrendPoint、容量、每次快照回调每台启用设备追加一点、离线缺口语义、显存看门狗 `trend_shed` 停采、裁剪 600、清空点、重置缓冲、内存摘要 `trend_points` 口径）；**趋势图绘制（FlowTrendChart 的列表/网格两种画法）留待下一段**。
+
+### 基准（Python，3138d28，未改）
+- `ui/trend.py` `TrendPoint`（frozen dataclass）：`t: float`；`actual: float | None`；`setpoint: float | None`；`temperature: float | None = None`；`online: bool = True`。`FlowTrendChart(compact, window_s)`、`set_history`、`_window/_range/_project/_line_points/_draw_polyline/_fill_under`、`paintEvent` 等绘制部分本段不移植。
+- `main_window.py` 637：`self._trend_history: dict[str, deque[TrendPoint]] = {}`。
+- 5757–5758：`TREND_SPAN_S = 1800.0`；`TREND_MAX_POINTS = 2400`。
+- 5760–5763 `_trend_capacity`：`poll_s = max(0.05, (cfg.safety.poll_interval_ms or 200) / 1000.0)`；`int(min(2400, max(600, 1800.0 / poll_s)))` → 默认 200 ms 得 2400；1000 ms 得 1800；2000 ms 得 900；≥3000 ms 得 600；<187 ms 封顶 2400。
+- 5846–5864 `_append_trends(snapshots, now)`：`if self._trend_shed: return`；`cap = self._trend_capacity()`；遍历 `self._devices`（启用设备）：历史不存在或容量变了 → 用 `deque(history or (), maxlen=cap)` 重建（保留最新、按新容量截断）；若该设备快照存在且 `online` → 追加 `TrendPoint(now, snap.mass_flow, snap.setpoint, snap.temperature, True)`；否则追加 `TrendPoint(now, None, None, None, False)`。
+- 调用点：`on_snapshots` 3623（在逐设备告警/供气循环之后、`dialog.refresh_live`/`_update_cards` 之前；未连接时 `on_snapshots` 早退不追加）。
+- 清空点：`_apply_workbook` 3125 `self._trend_history.clear()`；`_restore_real_profile` 3895 `self._trend_history.clear()`；`_apply_discovered_devices` 4195 `self._trend_history.clear()`；`_reset_buffers` 5811–5812 对每台 `history.clear()`（保留空 deque）；普通断开/重连不清（历史随连接保留，离线时追加 `online=False` 缺口点）。
+- 5797–5807 `_trim_buffers`（看门狗 `shed` 时调用）：每台历史长度 >600 → 取最后 600 个（保留原 maxlen）；日志面板条目 >200 → 取最后 200；随后 `_update_cards()`。
+- 5822–5834 `_memory_summary`：`trend_points = sum(len(h) for h in self._trend_history.values())`。
+- 5866–5884 `_update_cards`：每卡 `card.set_trend(self._trend_history.get(device.id, ()))` —— 绘制侧依赖，本段未接（见局限）。
+
+### Rust 改动
+- 新 `rust/crates/alicat-app/src/ui/trend.rs`（并在 `ui/mod.rs` 加 `pub mod trend;`）：`#[derive(Clone, Debug, PartialEq)] pub struct TrendPoint { pub t: f64, pub actual: Option<f64>, pub setpoint: Option<f64>, pub temperature: Option<f64>, pub online: bool }`（trend.py 数据半部的类型；绘制函数下一段补）。
+- `rust/crates/alicat-app/src/ui/state.rs`：
+  - `UiState` 新字段 `pub trend_history: std::collections::BTreeMap<String, std::collections::VecDeque<crate::ui::trend::TrendPoint>>`（注释对齐 `_trend_history`）；构造器初始化为空。
+  - 新关联常量 `TREND_SPAN_S = 1800.0`、`TREND_MAX_POINTS = 2400` 与 `pub fn trend_capacity(&self) -> usize`：`poll_ms = if poll_interval_ms <= 0 { 200 } else { poll_interval_ms }`；`poll_s = (poll_ms as f64 / 1000.0).max(0.05)`；`(1800.0 / poll_s).max(600.0).min(2400.0) as usize`。
+  - 新 `pub fn append_trends(&mut self, now: f64)`：`if self.trend_shed { return; }`；`cap = self.trend_capacity()`；遍历启用设备（按 `cfg.devices` 下标避开可变借用冲突）：按 `snapshots` 找该设备快照，在线 → `TrendPoint { t: now, actual: snap.mass_flow, setpoint: snap.setpoint, temperature: snap.temperature, online: true }`，否则缺口点 `{ t: now, actual: None, setpoint: None, temperature: None, online: false }`；`entry.push_back(point)` 后若长度 > cap 则 `drain(0..len-cap)`（淘汰最旧，等价 Python deque maxlen 重建）。
+  - `update_card_tracking(now)` 已连接分支：在逐设备循环之后、函数结尾之前调用 `self.append_trends(now)`（对应 on_snapshots 3623）；未连接分支不调用。
+  - 清空：`restore_real_profile` 清 `trend_history`（3895）；`apply_workbook_data` 在 `self.workbook = Some(data)` 前清（3125）；`apply_scan_result` 在 `apply_scan_config` 成功之后清（4195，含 `!reconnect` 的未变化分支）；`reset_buffers` 对每个历史 `clear()`（5811，保留空 deque）；普通 `disconnect()`/`reconnect_with_current_cfg` 不清（除 scan apply 路径外的设置保存重连不清，同 Python）。
+  - `trim_buffers`：对每台 `trend_history` 若 >600 → `drain(0..len-600)`（保留最新 600），原有 `card_recent` 裁剪与日志 200 条裁剪保留。
+  - `memory_summary`：`trend_points` 改为 `self.trend_history.values().map(|v| v.len()).sum()`（5824 口径，不再用 card_recent 近似）；文档注释相应更新。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 `trend_history_appends_every_callback_bounds_by_poll_capacity_and_clears_like_python`；更新既有 `settings_runtime_memory_summary_and_reset_buffers_like_python`：▲trend_points 期望改为 `trend_history` 求和并断言 `poll_now` 一次后为 4（每台启用设备 1 点）；▲shed 用例增加断言 `trend_history` 各设备长度在 `trend_shed` 期间不变；▲reset 后增加断言 `trend_history` 全空、总点数 0。
+
+### 验证
+新测 `trend_history_appends_every_callback_bounds_by_poll_capacity_and_clears_like_python`（临时目录；三个 demo 状态均设 `session_base`/`config_path_override`/`stats_path`）：
+1. 容量表：poll 200→2400；0（回退 200 ms）→2400；50→2400（封顶）；1000→1800；2000→900；5000→600（下限）。
+2. 无快照的普通状态 `append_trends(1.0)`：四台启用设备各 1 个缺口点 `TrendPoint{t:1.0, actual/setpoint/temperature:None, online:false}`。
+3. 已连接 demo `poll_now`：总点数 4；每台末点等于 `TrendPoint{t, actual=snap.mass_flow, setpoint=snap.setpoint, temperature=snap.temperature, online:true}`。
+4. 连续两次 `update_card_tracking(t+0.2/0.4)`（快照未变）→ 总点数 +8，末点 t=t+0.4（每次回调每台启用设备追加一点，不只签名变化时）。
+5. 把 c2h4_500 快照设为离线 → 下一次回调其末点为 `online:false` 缺口点，其余设备仍为在线读数点。
+6. 禁用 ch4_coflow → 下一次回调 ch4_coflow 历史长度不变、总数只 +3。
+7. 容量随轮询周期变：poll=2000 下追加 910 次（t=100+k×0.001）→ ch4_main 长 900，最旧 t=100.010（最新 900 保留）；poll 改回 200 再追加 1000 次 → 长 1900（容量扩大可继续长）。
+8. `trend_shed=true` → `append_trends(999.0)` 各设备长度不变；复位后 `trim_buffers` → 各设备长 600，ch4_main 末点 t=200.999（最新 600 保留），`memory_summary().trend_points == 2400`。
+9. `reset_buffers` → 所有 `trend_history` 历史为空、`trend_points==0`。
+10. `append_trends(300.0)` 后 `load_workbook(实验工况表.xlsx)` 成功 → `trend_history.is_empty()`（3125）。
+11. 另一个 demo 状态 `poll_now` 后 4 点 → `toggle_demo()` 退出演示 → `trend_history.is_empty()`（3895）。
+12. 另一个 demo 状态 `poll_now`+`append_trends(5.0)` 后 `MainView::new` → `open_scan_dialog()` 取全部 4 台勾选 → `apply_scan_selection(&picked)` → `view.state.trend_history.is_empty()`（4195）。
+- 定向：新测一次通过 **1 passed（1.70 s；编译+运行 112 s）**；更新后的既有内存摘要测试 `settings_runtime_memory_summary_and_reset_buffers_like_python` **1 passed（4.67 s；编译+运行 9.2 s）**。
+- 全量 `cargo test --workspace --offline -- --test-threads=1` → **rc=0，385 passed，0 failed，BAD=0**（app bin 180 = 179+1，688.03 s；core lib 103，22.93 s；daemon_tests 14，18.96 s；config 9，0.19 s；其余同前；整个 cargo 命令 895.9 s——该次运行机器负载高、明显慢于通常 8–9 分钟；无 d3d10warp.dll 崩溃）；新测与更新后的 `settings_runtime_memory_summary_and_reset_buffers_like_python` 均 ok。
+
+### 已知差异与局限（P5c 第一百四十六段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–146 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. **趋势图绘制仍未移植（下一阶段）**：本段只落数据层（TrendPoint、历史环、追加/容量/清空/裁剪/重置/摘要口径）。卡片的 FlowTrendChart（列表 82 px / 网格 30 px 高度、坐标轴文字、实际流量实线+渐变面积、设定值历史虚线阶梯、温度带、空态「等待数据」/「已断开」/「采集中…」、鼠标悬停 tooltip「实际流量实线 · 设定流量虚线 · 最近 60 秒」等）尚未在 egui 卡片里绘制；`device_card._history`/`card.set_trend` 的等价接线未做，因此目前真机/离屏画面卡片上仍看不到趋势图。Rust 的 `card_recent`（60 点、签名变化时追加）继续保留用于结算/告警判据，与 Python `_trend_history` 并存。
+3. `trend_history` 用 `BTreeMap<String, VecDeque<TrendPoint>>`（Python 为插入序 dict）；本段所有操作（求和、清空、裁剪、按设备追加）不依赖遍历顺序。
+4. 追加时机：Rust 在 `update_card_tracking(now)` 已连接分支末尾调用 `append_trends(now)`（每次轮询回调 1 次，对应 on_snapshots）；Rust 的轮询周期由 `started.elapsed()` 单调秒数作 t（Python 为 time.monotonic()），两者原点不同但相对时长一致。测试里手动传入 t。未连接分支（每秒 paint 的 `update_card_tracking` 离线路径）不追加，同 Python on_snapshots 早退。
+5. 容量变化时 Rust 用「追加后若超 cap 则 drain 最旧」实现 Python `deque(..., maxlen=cap)` 的「保留最新 cap 个」语义：容量缩小时下一次追加前的历史暂不立即截断（Python 在下一次 `_append_trends` 重建时截断，效果相同——两者都发生在下一次快照回调时）。
+6. `trim_buffers` 中 Python 还调用 `_update_cards()`（卡片重绘）；Rust 每帧重绘无需此调用。`card_recent` 的 600 裁剪与日志 200 条裁剪既有不变。
+7. 日志/内存诊断：`memory_summary().trend_points` 现在是真实历史环总点数（会大于既有测试里旧的 card_recent 值：例如一次 `poll_now` 得 4）；`write_memory_diagnostics` 的 `summary` 随之变化（同 Python 口径）。真实长期运行的 2400 点/设备 × 启用设备数 与 Python 一致。
+8. 仅单元层验证（状态与内存摘要），未做真桌面/真机验证；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
+
