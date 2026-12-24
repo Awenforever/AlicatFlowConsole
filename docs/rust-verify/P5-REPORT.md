@@ -6271,7 +6271,7 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 - `_restore_layout` 5484–5510：`saved_split` 非空 → `main_split.restoreState(QByteArray.fromBase64(...))`、`_splitter_dragged = True`、`_split_balanced_width = main_split.width()`。`_save_layout` 6198–6207：`cfg.ui_splitter_state = bytes(self.main_split.saveState().toBase64()).decode("ascii")`。
 
 ### Rust 改动
-- `rust/crates/alicat-app/src/ui/layout_rules.rs`（LF，追加至 308 行）：
+- `rust/crates/alicat-app/src/ui/layout_rules.rs`（LF，追加至 303 行）：
   - 常量：`SPLITTER_HANDLE_WIDTH = 6.0`（244 行；`_splitter` 的 handleWidth）；`LAYOUT_GUTTER_HALF = 6.0`（246 行；Rust 主布局两栏间 12 px 间隔的一半）；`PANEL_MIN_WIDTH_RIGHT = 480.0`（248 行；`right_panel.setMinimumWidth(480)`）。
   - `pub fn encode_splitter_width(right_width: f32) -> String`（252 行）：`format!("rust:{}", right_width.round().max(1.0) as i64)`——把右栏像素宽写成 `rust:<px>`（与第 155 段的 `rust:WxH@X,Y` 同前缀但形状不同，解析函数各自严格校验）。
   - `pub fn parse_splitter_width(raw: &str) -> Option<f32>`（256 行）：`trim` 后要求前缀 `rust:`，余下解析为 `i64` 且 >0；空串、Qt base64 blob、缺前缀、小数、非数字 → None。
