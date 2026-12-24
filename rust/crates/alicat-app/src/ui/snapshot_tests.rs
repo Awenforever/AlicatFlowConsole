@@ -9044,6 +9044,203 @@ fn transient_spike_latch_is_advanced_per_changed_snapshot_in_update_card_trackin
 }
 
 #[test]
+fn panel_width_targets_clamp_and_adjust_like_python_main_window() {
+    // main_window.py 1204–1218 _panel_target_width / _adjust_panel_for_view and 1290–1298 _clamp_panel_width.
+    use crate::ui::layout_rules::*;
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    // _panel_target_width: total = max(window, split, 1100); wanted = 650 list / 480 grid;
+    // wanted = min(wanted, max(480, total - 460)); return max(480, wanted)
+    assert!(near(panel_target_width(true, 1400.0), 650.0), "list at 1400 px wants 650");
+    assert!(near(panel_target_width(false, 1400.0), 480.0), "grid at 1400 px wants 480");
+    assert!(near(panel_target_width(true, 1190.0), 650.0), "total - 460 = 730 ≥ 650 → full list target");
+    assert!(near(panel_target_width(true, 1150.0), 650.0), "total - 460 = 690 → still 650");
+    assert!(near(panel_target_width(true, 1109.0), 649.0), "total - 460 = 649 → min(650, 649) = 649");
+    assert!(near(panel_target_width(true, 1100.0), 640.0), "total - 460 = 640 → min(650, 640) = 640");
+    assert!(near(panel_target_width(true, 900.0), 640.0), "below 1100 the target uses the 1100 floor → 640, not 540");
+    assert!(near(panel_target_width(false, 900.0), 480.0), "grid target 480 ≤ 640 → 480");
+    assert!(near(panel_target_width(false, 0.0), 480.0), "non-positive total falls back to the 1100 floor");
+    // _adjust_panel_for_view: None for total <= 0; width = min(target, max(480, total - 460))
+    assert_eq!(adjusted_panel_width(true, 0.0), None, "total <= 0 returns early");
+    assert_eq!(adjusted_panel_width(false, -10.0), None);
+    assert!(adjusted_panel_width(true, 1400.0).map(|w| near(w, 650.0)) == Some(true), "list 1400 → 650");
+    assert!(adjusted_panel_width(false, 1400.0).map(|w| near(w, 480.0)) == Some(true), "grid 1400 → 480");
+    assert!(adjusted_panel_width(true, 1000.0).map(|w| near(w, 540.0)) == Some(true), "list 1000: target 640 but min(640, max(480, 540)) = 540 (left keeps 460)");
+    assert!(adjusted_panel_width(false, 1000.0).map(|w| near(w, 480.0)) == Some(true), "grid 1000 → 480 (left 520)");
+    assert!(adjusted_panel_width(true, 800.0).map(|w| near(w, 480.0)) == Some(true), "list 800 → 480 (left 320; Python's max(480, …) floor)");
+    assert!(adjusted_panel_width(false, 800.0).map(|w| near(w, 480.0)) == Some(true), "grid 800 → 480 (left 320)");
+    assert!(adjusted_panel_width(true, 1400.0).unwrap() + PANEL_MIN_LEFT <= 1400.0 + 1e-3, "the left column never drops below 460 when total ≥ 940");
+    // _clamp_panel_width: only the grid view; anything above 1180 is clamped to exactly 1180
+    assert_eq!(clamp_grid_panel_width(true, 1180.0), None, "1180 is not above the cap");
+    assert_eq!(clamp_grid_panel_width(true, 1200.0), Some(1180.0), "grid right panel wider than 1180 → 1180");
+    assert_eq!(clamp_grid_panel_width(true, 1180.01), Some(1180.0));
+    assert_eq!(clamp_grid_panel_width(false, 1500.0), None, "list view is never clamped by this rule");
+    assert_eq!(clamp_grid_panel_width(true, 900.0), None);
+}
+
+#[test]
+fn grid_height_room_and_view_auto_switch_rules_follow_python_main_window() {
+    // main_window.py 1305–1343 _check_panel_view_mode, 1345–1366 _grid_height_room / hysteresis,
+    // 1375–1387 _normalize_view_for_panel and card_board.py 23–27 constants.
+    use crate::ui::layout_rules::*;
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-2;
+    // _grid_height_room: ≤ 2 cards never constrain height (10 000)
+    assert_eq!(grid_height_room(0, 480.0, 100.0), 10_000.0);
+    assert_eq!(grid_height_room(2, 480.0, 100.0), 10_000.0, "two cards fit in one row");
+    // 3 cards: cell = min((budget - 8) / 2, 520); tile = cell * 222 / 300; room = height - (2 * tile + 8)
+    let room = grid_height_room(3, 480.0, 600.0);
+    assert!(near(room, 600.0 - (2.0 * ((480.0 - 8.0) / 2.0) * 222.0 / 300.0 + 8.0)), "480×600 viewport: {room}");
+    assert!(near(room, 242.72), "236 px cell → 174.64 px tile → 242.72 px room, got {room}");
+    assert!(!grid_cannot_fit_two_rows(room) && grid_fits_with_margin(room), "600 px tall fits with margin");
+    let tight = grid_height_room(3, 480.0, 360.0);
+    assert!(near(tight, 2.72), "360 px tall: 360 - 357.28 = 2.72 px room, got {tight}");
+    assert!(!grid_cannot_fit_two_rows(tight), "room >= 0 is not 'cannot fit'");
+    assert!(!grid_fits_with_margin(tight), "room <= 28 stays inside the dead band → no auto return to grid");
+    let neg = grid_height_room(3, 480.0, 350.0);
+    assert!(near(neg, -7.28) && grid_cannot_fit_two_rows(neg), "350 px: negative room → fall back to list, got {neg}");
+    assert_eq!(grid_height_room(3, 480.0, 357.28), 0.0, "room exactly 0 still counts as fitting (strict < 0)");
+    // budget floor max(1, width): a zero-width viewport uses 1
+    let floor = grid_height_room(3, 0.0, 500.0);
+    assert!(near(floor, 500.0 - (2.0 * ((1.0 - 8.0) / 2.0) * 222.0 / 300.0 + 8.0)), "budget = max(1, width): {floor}");
+    // wide panel: cell capped at MAX_CELL_W 520 → tile 384.8 → two rows need 777.6 px
+    assert!(near(grid_height_room(3, 1400.0, 777.6), 0.0), "cell cap 520 → room 0 at 777.6 px");
+    assert!(near(grid_height_room(3, 1400.0, 800.0), 22.4), "800 px: 22.4 px → fits but inside the 28 px dead band");
+    assert!(grid_fits_with_margin(grid_height_room(3, 1400.0, 805.7)), "above 777.6 + 28 → return to grid");
+    // 5 cards use the same two-row budget (cards only gate on count > 2)
+    assert!(near(grid_height_room(5, 480.0, 600.0), room));
+    // hysteresis boundaries
+    assert!(!grid_fits_with_margin(28.0), "exactly 28 is not above the hysteresis");
+    assert!(grid_fits_with_margin(28.01));
+    assert!(!grid_cannot_fit_two_rows(0.0), "0 fits");
+    assert!(grid_cannot_fit_two_rows(-0.01));
+    // _check_panel_view_mode order: drag defer → width < 200 → auto-list recovery → grid height fallback →
+    // manual stop → width rule.
+    use ViewRule::*;
+    assert_eq!(check_panel_view_mode(false, false, true, 100.0, 100.0, true), Defer, "left button held → defer (before every other check)");
+    assert_eq!(check_panel_view_mode(true, false, false, 150.0, -50.0, false), TooNarrow, "panel < 200 px → leave everything alone");
+    assert_eq!(check_panel_view_mode(false, true, true, 600.0, 29.0, false), AutoToGrid, "auto-list recovery runs even for a manual choice");
+    assert_eq!(check_panel_view_mode(false, true, true, 600.0, 28.0, false), None, "recovery needs room strictly above 28 (dead band)");
+    assert_eq!(check_panel_view_mode(true, true, false, 500.0, -0.5, false), AutoToList, "grid cannot fit two rows → list even when manual");
+    assert_eq!(check_panel_view_mode(true, false, false, 500.0, -0.5, false), AutoToList);
+    assert_eq!(check_panel_view_mode(true, true, false, 500.0, 0.0, false), None, "room 0 fits; manual blocks the width rule");
+    assert_eq!(check_panel_view_mode(true, true, false, 900.0, 100.0, false), None, "manual grid on a wide panel stays grid");
+    assert_eq!(check_panel_view_mode(false, true, false, 300.0, 100.0, false), None, "manual list on a narrow panel stays list");
+    assert_eq!(check_panel_view_mode(false, false, false, 509.0, 100.0, false), WidthToGrid, "list narrower than 510 → grid");
+    assert_eq!(check_panel_view_mode(false, false, false, 510.0, 100.0, false), None, "510 is not below GRID_AUTO_WIDTH");
+    assert_eq!(check_panel_view_mode(true, false, false, 611.0, 100.0, false), WidthToList, "grid wider than 610 → list");
+    assert_eq!(check_panel_view_mode(true, false, false, 610.0, 100.0, false), None, "610 is not above LIST_AUTO_WIDTH");
+    assert_eq!(check_panel_view_mode(false, false, false, 600.0, 100.0, false), None, "list at 600 px keeps list");
+    assert_eq!(check_panel_view_mode(true, false, false, 550.0, 100.0, false), None, "grid at 550 px keeps grid");
+    assert_eq!(check_panel_view_mode(true, false, false, 200.0, -10.0, false), AutoToList, "200 px is measurable (check is < 200)");
+    assert_eq!(check_panel_view_mode(true, false, false, 199.9, -10.0, false), TooNarrow);
+    // a non-auto-list mode ignores the recovery rule even with room (auto_list_for_height has to be set)
+    assert_eq!(check_panel_view_mode(false, false, false, 600.0, 100.0, false), None);
+    // _normalize_view_for_panel: width rule only, after the first layout
+    assert_eq!(normalize_view_for_panel(false, false, 509.0), WidthToGrid);
+    assert_eq!(normalize_view_for_panel(false, false, 510.0), None);
+    assert_eq!(normalize_view_for_panel(true, false, 611.0), WidthToList);
+    assert_eq!(normalize_view_for_panel(true, false, 610.0), None);
+    assert_eq!(normalize_view_for_panel(true, false, 500.0), None, "narrow grid is not changed by the normalize rule");
+    assert_eq!(normalize_view_for_panel(false, false, 900.0), None, "wide list is not changed by the normalize rule");
+    assert_eq!(normalize_view_for_panel(false, true, 300.0), None, "manual wins");
+    assert_eq!(normalize_view_for_panel(true, true, 900.0), None, "manual wins");
+    assert_eq!(normalize_view_for_panel(false, false, 0.0), TooNarrow, "width <= 0 returns early");
+    assert_eq!(normalize_view_for_panel(true, false, -5.0), TooNarrow);
+    // auto_list_for_height bookkeeping
+    assert_eq!(auto_list_flag_after(AutoToList, false), true);
+    assert_eq!(auto_list_flag_after(AutoToGrid, true), false);
+    for (cur, rule) in [(false, None), (false, WidthToGrid), (false, WidthToList), (false, Defer), (false, TooNarrow), (true, None), (true, WidthToGrid)] {
+        assert_eq!(auto_list_flag_after(rule, cur), cur, "only the height fallback/recovery touch the flag ({rule:?})");
+    }
+}
+
+#[test]
+fn restore_default_view_and_initial_window_layout_follow_python_main_window() {
+    // main_window.py 5484–5510 _restore_layout (view part) and 688–710 _init_window_geometry.
+    use crate::ui::layout_rules::*;
+    // _restore_layout: first launch (no saved geometry) defaults to grid unless a manual choice was saved;
+    // with saved geometry the saved mode stands as-is.
+    assert_eq!(restore_default_view("list", false, false), "grid", "first launch: default list (non-manual) → grid");
+    assert_eq!(restore_default_view("grid", false, false), "grid");
+    assert_eq!(restore_default_view("list", true, false), "list", "a saved manual list survives the first-launch default");
+    assert_eq!(restore_default_view("grid", true, false), "grid");
+    assert_eq!(restore_default_view("", false, false), "grid", "anything that is not grid counts as 'not grid'");
+    assert_eq!(restore_default_view("list", false, true), "list", "saved geometry: the saved list mode is not overridden here");
+    assert_eq!(restore_default_view("grid", false, true), "grid");
+    assert_eq!(restore_default_view("list", true, true), "list");
+    // _init_window_geometry: 1380×900 design clamped to the available area, minimum clamped the same way, centred.
+    let l = initial_window_layout(false, 0.0, 0.0, 1920.0, 1040.0);
+    assert_eq!((l.width, l.height, l.min_width, l.min_height), (1120.0, 700.0, 1120.0, 700.0), "first launch opens the minimum size (1120×700)");
+    assert_eq!((l.x, l.y), (270.0, 70.0), "centred using the 1380×900 design size: (1920-1380)//2=270, (1040-900)//2=70");
+    let s = initial_window_layout(true, 0.0, 0.0, 1920.0, 1040.0);
+    assert_eq!((s.width, s.height, s.min_width, s.min_height), (1380.0, 900.0, 1120.0, 700.0), "with saved geometry the clamped design size is the starting point");
+    assert_eq!((s.x, s.y), (270.0, 70.0));
+    // a smaller screen clamps size and minimum size; floor division on odd remainders like Python's //
+    let m = initial_window_layout(true, 40.0, 20.0, 1366.0, 728.0);
+    assert_eq!((m.width, m.height, m.min_width, m.min_height), (1366.0, 728.0, 1120.0, 700.0), "1366×728: width 1366 (brushes 1380), height 728");
+    assert_eq!((m.x, m.y), (40.0, 20.0), "no room to centre → available origin (max(0, …))");
+    let tiny = initial_window_layout(false, 10.0, 5.0, 1024.0, 600.0);
+    assert_eq!((tiny.width, tiny.height, tiny.min_width, tiny.min_height), (1024.0, 600.0, 1024.0, 600.0), "available smaller than the minimum → both clamp to the screen (first launch = min size)");
+    assert_eq!((tiny.x, tiny.y), (10.0, 5.0));
+    let odd = initial_window_layout(true, 0.0, 0.0, 1921.0, 1041.0);
+    assert_eq!((odd.x, odd.y), (270.0, 70.0), "floor division: (1921-1380)//2 = 270, (1041-900)//2 = 70");
+    let exact = initial_window_layout(false, 0.0, 0.0, 1120.0, 700.0);
+    assert_eq!((exact.width, exact.height, exact.min_width, exact.min_height), (1120.0, 700.0, 1120.0, 700.0), "available exactly the minimum");
+    assert_eq!((exact.x, exact.y), (0.0, 0.0));
+    // sanity: constants match the Python module
+    assert_eq!((LIST_AUTO_WIDTH, GRID_AUTO_WIDTH, PANEL_MAX_WIDTH, PANEL_MIN_LEFT, PANEL_MIN_WIDTH), (610.0, 510.0, 1180.0, 460.0, 480.0));
+    assert_eq!((LIST_TARGET_WIDTH, GRID_TARGET_WIDTH, HEIGHT_HYSTERESIS), (650.0, 480.0, 28.0));
+    assert_eq!((DESIGN_W, DESIGN_H, GRID_GAP, MAX_CELL_W), (300.0, 222.0, 8.0, 520.0));
+}
+
+#[test]
+fn apply_restore_default_view_switches_first_launch_to_grid_without_persisting() {
+    // main_window._restore_layout 5504–5510: with no saved window geometry Python resizes to the minimum size and,
+    // when cfg.ui_view_mode is not "grid" and the choice is not manual, calls _set_view_mode("grid",
+    // persist=False): the live view and the in-memory cfg switch to grid, the config file is NOT rewritten.
+    // Saved geometry, a manual choice, or an already-grid cfg leave the view alone here.
+    use crate::ui::layout_rules::apply_restore_default_view;
+    use crate::ui::state::ViewMode;
+    let dir = std::env::temp_dir().join(format!("alicat-layout-default-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str, mode: &str, manual: bool| -> UiState {
+        let mut cfg = demo_config();
+        cfg.ui_view_mode = mode.into(); cfg.ui_view_mode_manual = manual; cfg.ui_window_geometry = String::new();
+        let mut st = UiState::new(cfg, "config.example.json".into(), false, true);
+        st.config_path_override = Some(dir.join(name));
+        st
+    };
+    // (1) fresh config (list, not manual, no saved geometry) → grid in memory, cfg follows, no file written
+    let mut st = mk("a.json", "list", false);
+    assert!(st.view_mode == ViewMode::List, "UiState::new starts from cfg.ui_view_mode = list");
+    assert!(apply_restore_default_view(&mut st, false), "first-launch default applied");
+    assert!(st.view_mode == ViewMode::Grid && st.cfg.ui_view_mode == "grid", "first launch defaults to the grid view (persist=False)");
+    assert!(!dir.join("a.json").exists(), "the default view is not persisted to config.json");
+    assert!(!apply_restore_default_view(&mut st, false), "second call: cfg is already grid → nothing to do");
+    assert!(st.view_mode == ViewMode::Grid && st.cfg.ui_view_mode == "grid");
+    // (2) saved geometry present → nothing changes here (later width/height rules decide)
+    let mut st = mk("b.json", "list", false);
+    assert!(!apply_restore_default_view(&mut st, true));
+    assert!(st.view_mode == ViewMode::List && st.cfg.ui_view_mode == "list" && !dir.join("b.json").exists());
+    // (3) manual choice saved → list survives the first-launch default
+    let mut st = mk("c.json", "list", true);
+    assert!(!apply_restore_default_view(&mut st, false));
+    assert!(st.view_mode == ViewMode::List && st.cfg.ui_view_mode == "list");
+    // (4) cfg grid already → live grid, nothing changes
+    let mut st = mk("d.json", "grid", false);
+    assert!(!apply_restore_default_view(&mut st, false));
+    assert!(st.view_mode == ViewMode::Grid && st.cfg.ui_view_mode == "grid");
+    // (5) live view grid while cfg still says list → cfg is synced to grid (Python's _set_view_mode sets cfg)
+    let mut st = mk("e.json", "list", false); st.view_mode = ViewMode::Grid;
+    assert!(apply_restore_default_view(&mut st, false));
+    assert!(st.cfg.ui_view_mode == "grid" && st.view_mode == ViewMode::Grid);
+    // (6) anything that is not "grid" counts as non-grid → default grid
+    let mut st = mk("f.json", "", false);
+    assert!(apply_restore_default_view(&mut st, false));
+    assert!(st.view_mode == ViewMode::Grid && st.cfg.ui_view_mode == "grid");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;

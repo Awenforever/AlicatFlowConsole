@@ -1,0 +1,196 @@
+//! Window layout rules ported from Python main_window.py (reference 3138d28), kept as pure functions so the
+//! wiring in MainView / run_gui can be added or changed without touching the rules themselves.
+//!
+//! Covered (Python line numbers):
+//!   - _panel_target_width 1204–1209, _adjust_panel_for_view 1211–1218 (right-panel pixel targets 650 list / 480 grid,
+//!     PANEL_MIN_LEFT 460, PANEL_MIN_WIDTH 480, total floored at 1100 inside the target calculation);
+//!   - _clamp_panel_width 1290–1298 (grid view caps the right panel at PANEL_MAX_WIDTH 1180);
+//!   - _grid_height_room 1347–1360, _grid_cannot_fit_two_rows 1362–1363, _grid_fits_with_margin 1365–1366
+//!     (card_board constants DESIGN_W 300, DESIGN_H 222, GRID_GAP 8, MAX_CELL_W 520; HEIGHT_HYSTERESIS 28);
+//!   - _check_panel_view_mode 1305–1343 and _normalize_view_for_panel 1375–1387 (auto list fallback when two grid
+//!     rows do not fit in height, return with a 28 px dead band, manual choice beats the width rule but not the
+//!     height fallback, width rule < GRID_AUTO_WIDTH 510 → grid, > LIST_AUTO_WIDTH 610 → list);
+//!   - _restore_layout 5484–5510 (first launch without saved geometry opens the minimum size and defaults to grid
+//!     unless the operator saved a manual choice) and _init_window_geometry 688–710 (design size 1380×900 clamped to
+//!     the primary screen's available geometry, minimum size clamped the same way, window centred on that area).
+//!
+//! NOT covered here (still Qt-side / not ported): the QSplitter itself (pixel-exact setSizes / live drag), the
+//! 52/48 _balance_splitter, _refit_grid_now mid-drag, _fit_to_work_area's custom-title-bar maximise and the
+//! ui_window_geometry / ui_splitter_state base64 blobs (Qt QMainWindow/QSplitter binary formats).
+
+/// Crossover widths of the right device panel (main_window.py 1187–1192, 1345, 1288).
+pub const LIST_AUTO_WIDTH: f32 = 610.0;
+pub const GRID_AUTO_WIDTH: f32 = 510.0;
+pub const PANEL_MAX_WIDTH: f32 = 1180.0;
+pub const PANEL_MIN_LEFT: f32 = 460.0;
+pub const PANEL_MIN_WIDTH: f32 = 480.0;
+pub const LIST_TARGET_WIDTH: f32 = 650.0;
+pub const GRID_TARGET_WIDTH: f32 = 480.0;
+pub const HEIGHT_HYSTERESIS: f32 = 28.0;
+/// card_board.py 23–27.
+pub const DESIGN_W: f32 = 300.0;
+pub const DESIGN_H: f32 = 222.0;
+pub const GRID_GAP: f32 = 8.0;
+pub const MAX_CELL_W: f32 = 520.0;
+/// main_window.py 693–695 / 705–707.
+pub const DESIGN_WINDOW_W: f32 = 1380.0;
+pub const DESIGN_WINDOW_H: f32 = 900.0;
+pub const MIN_WINDOW_W: f32 = 1120.0;
+pub const MIN_WINDOW_H: f32 = 700.0;
+
+/// main_window._panel_target_width (1204–1209): the right panel width wanted for a view mode.
+///   total = max(window.width(), main_split.width(), 1100)
+///   wanted = 650 if mode == "list" else 480
+///   wanted = min(wanted, max(480, total - 460)); return max(480, wanted)
+/// Qt works in integer pixels; Rust keeps f32 so the result can feed Rect math directly.
+pub fn panel_target_width(mode_is_list: bool, total: f32) -> f32 {
+    let total = total.max(1100.0);
+    let wanted = if mode_is_list { LIST_TARGET_WIDTH } else { GRID_TARGET_WIDTH };
+    let wanted = wanted.min((total - PANEL_MIN_LEFT).max(PANEL_MIN_WIDTH));
+    wanted.max(PANEL_MIN_WIDTH)
+}
+
+/// main_window._adjust_panel_for_view (1211–1218) — the right-panel width that setSizes([total - width, width])
+/// would hand the splitter after a view toggle. None when the total width is not positive (Python returns early).
+///   total = max(main_split.width(), window.width()); if total <= 0: return
+///   width = _panel_target_width(mode); width = min(width, max(480, total - 460)); setSizes([total - width, width])
+pub fn adjusted_panel_width(mode_is_list: bool, total: f32) -> Option<f32> {
+    if !(total > 0.0) { return None; }
+    let width = panel_target_width(mode_is_list, total);
+    Some(width.min((total - PANEL_MIN_LEFT).max(PANEL_MIN_WIDTH)))
+}
+
+/// main_window._clamp_panel_width (1290–1298): only the grid view caps the right panel; anything wider than
+/// PANEL_MAX_WIDTH becomes exactly 1180. None means "leave the splitter alone".
+pub fn clamp_grid_panel_width(mode_is_grid: bool, right_width: f32) -> Option<f32> {
+    if !mode_is_grid || right_width <= PANEL_MAX_WIDTH { return None; }
+    Some(PANEL_MAX_WIDTH)
+}
+
+/// main_window._grid_height_room (1347–1360): pixels left over when two grid rows are laid out
+/// (negative = too tall). Two or fewer cards never constrain the height (10 000).
+///   budget = max(1, board._budget_width())           # the scroll viewport width
+///   cell = min((budget - GRID_GAP) / 2.0, MAX_CELL_W)
+///   tile = cell * DESIGN_H / DESIGN_W
+///   return viewport_height - (2 * tile + GRID_GAP)
+pub fn grid_height_room(cards: usize, viewport_width: f32, viewport_height: f32) -> f32 {
+    if cards <= 2 { return 10_000.0; }
+    let budget = viewport_width.max(1.0);
+    let cell = ((budget - GRID_GAP) / 2.0).min(MAX_CELL_W);
+    let tile = cell * DESIGN_H / DESIGN_W;
+    viewport_height - (2.0 * tile + GRID_GAP)
+}
+
+/// main_window._grid_cannot_fit_two_rows (1362–1363): negative room → fall back to the list view.
+pub fn grid_cannot_fit_two_rows(room: f32) -> bool { room < 0.0 }
+
+/// main_window._grid_fits_with_margin (1365–1366): room above the 28 px hysteresis → return to the grid.
+pub fn grid_fits_with_margin(room: f32) -> bool { room > HEIGHT_HYSTERESIS }
+
+/// What _check_panel_view_mode / _normalize_view_for_panel decide for the current panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewRule {
+    /// Nothing to do.
+    None,
+    /// Height fallback: the grid cannot fit two rows → list (auto; also sets _auto_list_for_height = true).
+    AutoToList,
+    /// Height recovery: were auto-listed for height and the grid now fits with margin → grid
+    /// (clears _auto_list_for_height).
+    AutoToGrid,
+    /// Width rule: currently list, not manual, panel narrower than GRID_AUTO_WIDTH → grid.
+    WidthToGrid,
+    /// Width rule: currently grid, not manual, panel wider than LIST_AUTO_WIDTH → list.
+    WidthToList,
+    /// Left mouse button is held (drag in progress): Python restarts its timer; decide again later.
+    Defer,
+    /// Panel width is not measurable yet (< 200 px): leave the view alone.
+    TooNarrow,
+}
+
+/// main_window._check_panel_view_mode (1305–1343), decision part. Inputs mirror the Python state:
+/// mode_is_grid = cfg.ui_view_mode == "grid", manual = cfg.ui_view_mode_manual,
+/// auto_list_for_height = self._auto_list_for_height, panel_width = self._panel_width(),
+/// height_room = self._grid_height_room(), mouse_down = QApplication.mouseButtons() & Qt.LeftButton.
+/// Order is Python's: drag defer → width<200 → auto-list recovery → grid height fallback → manual stop →
+/// width rule. Note the height fallback runs even when the mode was chosen manually (it is a usability floor,
+/// not a preference), while the width rule does not.
+pub fn check_panel_view_mode(mode_is_grid: bool, manual: bool, auto_list_for_height: bool, panel_width: f32, height_room: f32, mouse_down: bool) -> ViewRule {
+    if mouse_down { return ViewRule::Defer; }
+    if panel_width < 200.0 { return ViewRule::TooNarrow; }
+    if !mode_is_grid && auto_list_for_height && grid_fits_with_margin(height_room) { return ViewRule::AutoToGrid; }
+    if mode_is_grid && grid_cannot_fit_two_rows(height_room) { return ViewRule::AutoToList; }
+    if manual { return ViewRule::None; }
+    if !mode_is_grid && panel_width < GRID_AUTO_WIDTH { return ViewRule::WidthToGrid; }
+    if mode_is_grid && panel_width > LIST_AUTO_WIDTH { return ViewRule::WidthToList; }
+    ViewRule::None
+}
+
+/// main_window._normalize_view_for_panel (1375–1387): the width rule applied once after the first real layout
+/// pass (no height logic, no drag defer). width <= 0 returns early in Python; mirrored as ViewRule::TooNarrow.
+pub fn normalize_view_for_panel(mode_is_grid: bool, manual: bool, panel_width: f32) -> ViewRule {
+    if panel_width <= 0.0 { return ViewRule::TooNarrow; }
+    if manual { return ViewRule::None; }
+    if panel_width < GRID_AUTO_WIDTH && !mode_is_grid { return ViewRule::WidthToGrid; }
+    if panel_width > LIST_AUTO_WIDTH && mode_is_grid { return ViewRule::WidthToList; }
+    ViewRule::None
+}
+
+/// _auto_list_for_height after a decision: AutoToList sets it, AutoToGrid clears it (in _set_view_mode only a
+/// non-auto call clears it), every other rule leaves it as it was.
+pub fn auto_list_flag_after(rule: ViewRule, current: bool) -> bool {
+    match rule {
+        ViewRule::AutoToList => true,
+        ViewRule::AutoToGrid => false,
+        _ => current,
+    }
+}
+
+/// main_window._restore_layout (5484–5510), view part: with saved geometry the saved view mode is kept as-is
+/// (later width/height checks decide); on a first launch without saved geometry the minimum size is used and a
+/// non-manual "list" (or anything not "grid") becomes "grid" without persisting it. The returned mode is the
+/// value to use for the initial view; saving is the caller's business (Python passes persist=False here).
+pub fn restore_default_view(cfg_view_mode: &str, manual: bool, has_saved_geometry: bool) -> &'static str {
+    if has_saved_geometry { return if cfg_view_mode == "grid" { "grid" } else { "list" }; }
+    if cfg_view_mode != "grid" && !manual { return "grid"; }
+    if cfg_view_mode == "grid" { "grid" } else { "list" }
+}
+
+/// Window placement computed by _init_window_geometry (688–710) + the first-launch resize of _restore_layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowLayout {
+    pub x: f32, pub y: f32, pub width: f32, pub height: f32,
+    pub min_width: f32, pub min_height: f32,
+}
+
+/// _init_window_geometry: design 1380×900 clamped to the primary screen's available geometry (width/height are
+/// min(design, available)); the minimum size is clamped the same way (min(1120, width), min(700, height)); the
+/// window is centred inside the available area (integer floor like Python's //). With saved geometry the size is
+/// the clamped design size (the restored blob then replaces it in Python); on a first launch _restore_layout
+/// immediately resizes to the minimum size, so that is what the caller should open with.
+pub fn initial_window_layout(has_saved_geometry: bool, avail_x: f32, avail_y: f32, avail_w: f32, avail_h: f32) -> WindowLayout {
+    let width = DESIGN_WINDOW_W.min(avail_w);
+    let height = DESIGN_WINDOW_H.min(avail_h);
+    let min_width = MIN_WINDOW_W.min(width);
+    let min_height = MIN_WINDOW_H.min(height);
+    let (final_w, final_h) = if has_saved_geometry { (width, height) } else { (min_width, min_height) };
+    let x = avail_x + ((avail_w - width) / 2.0).max(0.0).floor();
+    let y = avail_y + ((avail_h - height) / 2.0).max(0.0).floor();
+    WindowLayout { x, y, width: final_w, height: final_h, min_width, min_height }
+}
+
+/// main_window._restore_layout (5484–5510), the first-launch view default applied in place to the live state:
+///   if not saved_geometry:
+///       self.resize(self.minimumSize())
+///       if cfg.ui_view_mode != "grid" and not cfg.ui_view_mode_manual:
+///           self._set_view_mode("grid", persist=False)
+/// Python's _set_view_mode(…, persist=False) flips cfg.ui_view_mode in memory and rebuilds the board without
+/// writing the config file. Returns true when that default was applied (no saved geometry, cfg not grid, not a
+/// manual choice). With saved geometry, a manual choice, or an already-grid cfg nothing changes here; width and
+/// height rules are a separate step (check_panel_view_mode / normalize_view_for_panel).
+pub fn apply_restore_default_view(state: &mut crate::ui::state::UiState, has_saved_geometry: bool) -> bool {
+    use crate::ui::state::ViewMode;
+    if has_saved_geometry || state.cfg.ui_view_mode_manual || state.cfg.ui_view_mode == "grid" { return false; }
+    state.view_mode = ViewMode::Grid;
+    state.cfg.ui_view_mode = "grid".to_string();
+    true
+}

@@ -791,6 +791,35 @@ fn logical_desktop_width() -> f64 {
 #[cfg(not(windows))]
 fn logical_desktop_width() -> f64 { 1920.0 }
 
+/// Python main_window._init_window_geometry reads QGuiApplication.primaryScreen().availableGeometry(): on
+/// Windows the work area (desktop minus taskbar and app bars). SystemParametersInfoW(SPI_GETWORKAREA) returns
+/// physical pixels; they become logical points with the same 96 / max(96, GetDpiForSystem()) factor as
+/// logical_desktop_width. If the call fails the full logical desktop is used; non-Windows has a nominal
+/// 1920×1080 logical area (the GUI is a Windows deliverable).
+#[cfg(windows)]
+fn logical_work_area() -> (f64, f64, f64, f64) {
+    #[repr(C)]
+    struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SystemParametersInfoW(action: u32, param: u32, pv: *mut Rect, win_ini: u32) -> i32;
+        fn GetSystemMetrics(nindex: i32) -> i32;
+        fn GetDpiForSystem() -> u32;
+    }
+    let mut r = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+    let ok = unsafe { SystemParametersInfoW(0x0030, 0, &mut r as *mut Rect, 0) };
+    let dpi = unsafe { GetDpiForSystem() } as f64;
+    let k = if dpi.is_finite() && dpi > 0.0 { 96.0 / dpi.max(96.0) } else { 1.0 };
+    if ok != 0 && r.right > r.left && r.bottom > r.top {
+        return (r.left as f64 * k, r.top as f64 * k, (r.right - r.left) as f64 * k, (r.bottom - r.top) as f64 * k);
+    }
+    let width = unsafe { GetSystemMetrics(0) } as f64;
+    let height = unsafe { GetSystemMetrics(1) } as f64;
+    if width > 0.0 && height > 0.0 { (0.0, 0.0, width * k, height * k) } else { (0.0, 0.0, 1920.0, 1080.0) }
+}
+#[cfg(not(windows))]
+fn logical_work_area() -> (f64, f64, f64, f64) { (0.0, 0.0, logical_desktop_width(), 1080.0) }
+
 fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str>, control_port: i64, ui_scale: Option<f32>) -> Result<i32, Box<dyn std::error::Error>> {
     let data_dir = alicat_core::config::app_data_dir();
     let state = ui::UiState::from_config_file(config, demo, read_only).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
@@ -842,9 +871,21 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
     view.state.write_session_meta();
     // Python app._apply_configured_scale runs before QApplication: manual → cfg.ui_scale, auto →
     // logical desktop width / 1920, snapped to UI_SCALE_CHOICES. Rust-only --ui-scale still overrides.
-    // (egui applies the factor once in MainView::ensure_boot; the window starts 1400×860 logical at 1.0.)
+    // (egui applies the factor once in MainView::ensure_boot; the window size follows the layout rules below.)
     let startup_scale = ui::effective_ui_scale(ui_scale, &view.state.cfg, logical_desktop_width());
     view.ui_scale = startup_scale;
+    // main_window._restore_layout 5484–5510: without saved window geometry the first launch opens at the minimum
+    // size and defaults to the grid view unless the operator saved a manual choice (persist=False: the config
+    // file is not rewritten, only cfg.ui_view_mode in memory follows like Python's _set_view_mode).
+    // Rust cannot read Qt's base64 geometry blobs; a non-empty cfg.ui_window_geometry counts as "saved" for
+    // this view default and the window opens at the clamped design size, centred (see ui::layout_rules).
+    let has_saved_geometry = !view.state.cfg.ui_window_geometry.trim().is_empty();
+    ui::layout_rules::apply_restore_default_view(&mut view.state, has_saved_geometry);
+    // main_window._init_window_geometry 688–710: design 1380×900 clamped to the primary screen's available
+    // geometry (the Windows work area), minimum 1120×700 clamped the same way, window centred on that area;
+    // a first launch without saved geometry then shrinks to the minimum size (self.resize(self.minimumSize())).
+    let (wx, wy, ww, wh) = logical_work_area();
+    let wl = ui::layout_rules::initial_window_layout(has_saved_geometry, wx as f32, wy as f32, ww as f32, wh as f32);
     // brief startup splash before the main window content (see ui/startup_splash.py)
     view.splash_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(view.splash_total_ms));
     // Windows identifies the process by an explicit AppUserModelID so the taskbar button belongs to
@@ -853,8 +894,9 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
     set_app_user_model_id();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_NAME)
-        .with_inner_size([1400.0, 860.0])
-        .with_min_inner_size([1100.0, 700.0])
+        .with_inner_size([wl.width, wl.height])
+        .with_min_inner_size([wl.min_width, wl.min_height])
+        .with_position([wl.x, wl.y])
         .with_decorations(false);
     // The window icons are installed by MainView::ui -> ui::taskbar_icon::force_taskbar_icon (the
     // Python reference's taskbar_icon.py: ExtractIconExW + WM_SETICON + SetClassLongPtrW). An empty

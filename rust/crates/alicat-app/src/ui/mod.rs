@@ -4,6 +4,7 @@ pub mod flow_gauge;
 pub mod fonts;
 pub mod help_content;
 pub mod import_dialog;
+pub mod layout_rules;
 pub mod main_view;
 pub mod mini_gauge;
 pub mod scan_dialog;
