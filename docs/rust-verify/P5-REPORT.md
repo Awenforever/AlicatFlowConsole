@@ -5517,3 +5517,44 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. 仅覆盖「正常退出」（ExitConfirm 确认、自动归零并退出成功、内存看门狗 exit_requested）；强杀/崩溃不触发（同 Python 注释：崩溃路径由守护进程自身按 crash policy 处理）。
 6. 用进程内 `IoDaemon` + 真实 loopback RPC 验证（stop_daemon 的 shutdown RPC / 端口不可达判断与 Python 一致，既有核心测试也覆盖）；未用真实 alicatd 进程/真实串口；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百四十一段）：上次运行未正常退出时的接管提示（对齐 Python app.py 标记检查 + showEvent `_later(1200, _announce_recovery)` + `_announce_recovery`）
+
+> 续第 140 段。R157 仍按用户指示等通知再做 ustc-mw 部署/真机。离线对照发现：Python 在 app.py 530–537 检查上次运行留下的 `session.running` 标记（存在则置 `window._recovered_run = True`，标记写入失败则视为未恢复），主窗口 showEvent 安排 `_later(1200, self._announce_recovery)`，1200 ms 后 `_announce_recovery`（800–809）只播报一次：WARN 日志 + 8 s warn toast「上次运行未正常退出，已重新接管设备；设定值请确认后再继续。」。Rust 当前在 `run_gui` 启动瞬间就写一条自己的文案 WARN「检测到上次会话未正常关闭（session.running 残留）：请检查设备状态与上次实验数据。」（R117 真机证据里的那一行），没有延迟、没有 toast、文案与 Python 不同，并且同时写了 `state.action_note`（Rust 自有字段，未被显示）。
+
+### 基准（Python，3138d28，未改）
+- 427（_later 助手）；app.py 530–537：`_marker = data_dir / "session.running"`；`_recovered = _marker.exists()`；写 "running" 失败 → `_recovered = False`；`if _recovered: window._recovered_run = True`。
+- main_window showEvent 5480：`_later(1200, self._announce_recovery)`。
+- 800–809 `_announce_recovery`：`if not getattr(self, "_recovered_run", False): return`；`self._recovered_run = False`；`message = "上次运行未正常退出，已重新接管设备；设定值请确认后再继续。"`；`self._append_log("WARN", message)`；`self.show_toast(message, "warn", 8000)`（两处各自 suppress Exception）。
+- Rust `startup::mark_session_running(data_dir)` 已返回 `(guard, recovered)`（标记原已存在且本次写入成功 → true；写失败 → false），与 Python 判定一致；`SessionRunningGuard` 在正常退出 drop 时删除标记（既有）。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/main.rs` `run_gui`：删除 797 行的即席 WARN + action_note 写法；在 `let mut view = ui::MainView::new(state);` 之后 `view.recovered_run = recovered;`（对应 app.py 把 `_recovered_run` 交给窗口；注释引 app.py 530–537 与 main_window 800–809 / 5480）。
+- `rust/crates/alicat-app/src/ui/main_view.rs`：
+  - `MainView` 新字段 `pub recovered_run: bool`（构造器 `false`）、`pub recovery_announce_at: Option<Instant>`（构造器 `None`）。
+  - 新 `pub(crate) fn tick_recovery_announce(&mut self, ctx: &egui::Context)`：取 `now = Instant::now()`；若 `recovered_run` 且尚未有 `recovery_announce_at` → 置为 `now + 1200 ms`；随后调 `tick_recovery_announce_at(now)`，返回 Some(remaining) 时 `ctx.request_repaint_after(wait)`（对应 Qt 单发 `_later(1200)` 的定时唤醒）。
+  - 新 `pub(crate) fn tick_recovery_announce_at(&mut self, now: Instant) -> Option<Duration>`（显式时钟，供测试）：无 deadline → None；`now < due` → `Some(due − now)`；到期 → 清 deadline；若 `recovered_run`：清标志、`push_log("WARN", "上次运行未正常退出，已重新接管设备；设定值请确认后再继续。")`、`show_toast(message, "warn", 8000)`（对齐 800–809 的两条动作与 8000 ms）；返回 None。
+  - `paint`：在 splash 提前返回之后、首帧可见主窗口处调用 `self.tick_recovery_announce(&ctx);`（位于 `splash_until = None` 之后、`sync_gauges` 之前）——对应 showEvent（主窗口显示）才安排 `_later(1200)`，splash 期间不计时。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 `recovery_announcement_is_delayed_1200ms_logged_once_and_shows_8s_warn_toast_like_python`。
+
+### 验证
+新测 `recovery_announcement_is_delayed_1200ms_logged_once_and_shows_8s_warn_toast_like_python`（demo 模拟器已连接；`poll_now`、`freeze_poll`；清空日志与 toast；wgpu Harness 1400×860 走真实 paint）：
+1. 新 `MainView`：`recovered_run == false`、`recovery_announce_at == None`。手动置 `recovered_run = true`（即 run_gui 在 mark_session_running 报 recovered 时做的事）后走两帧 paint。
+2. 首帧后 `recovery_announce_at = Some(due)`，due 在未来且 ≤ now + 1300 ms（约 1200 ms）；此时没有「上次运行未正常退出…」WARN、没有 toast；`recovered_run` 仍为 true。
+3. `tick_recovery_announce_at(due − 1 ms)` 返回 Some(≤1 ms)；deadline 仍在；无 WARN 行。
+4. `tick_recovery_announce_at(due)` 返回 None：日志恰有一条 text 为该 Python 文案、level "WARN"；toast 的 (text, tone, hold_ms) == (文案, "warn", 8000)；`recovered_run == false`、`recovery_announce_at == None`。
+5. 再 `tick_recovery_announce_at(due + 60 s)` 返回 None；再走两帧 paint：该文案仍只有一条（只播报一次、不重新布置）；8 s toast 仍在屏上（tone "warn"、hold_ms 8000）。
+6. 正常启动（不置 recovered_run）：两帧 paint 后 `recovery_announce_at == None`、无该 WARN 行、toast 为 None。
+- 定向：新测首轮编译失败（测试里误把 toast 清在 UiState 上；toast 属于 MainView）→ 改 `view.toast = None` 后 1 passed（2.70 s；编译+运行 61.1 s）。
+- 全量 `cargo test --workspace --offline -- --test-threads=1` → **rc=0，380 passed，0 failed，BAD=0**（app bin 175 = 174+1，459.92 s；core lib 103，3.55 s；daemon_tests 14，11.07 s；config 9，0.19 s；其余同前；整个 cargo 命令 523.4 s；无 d3d10warp.dll 崩溃）；新测与既有 `exit_shutdown_daemon_stops_a_reachable_daemon_and_logs_like_python` 均 ok。
+
+### 已知差异与局限（P5c 第一百四十一段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–141 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. Python 用 `_later(1200)` 单发定时器；Rust 在首帧可见 paint 布置 `recovery_announce_at: Option<Instant>` 截止时刻并在每帧 paint 的 tick 中检查（未到期时通过 `request_repaint_after` 请求到期重绘），触发时刻最多延后到截止后的下一帧；窗口完全不重绘时相应延后。测试用 `tick_recovery_announce_at(now)` 显式驱动时钟，不真实等待。
+3. 启动顺序与 Python 的差异：Python 在窗口 show 之后才 `_later(1200)`，Rust 在主内容首帧（splash 结束后的首个 paint）开始计时；splash 期间不安排（与 Python 主窗口在 splash 结束后才 show 对应）。`run_gui` 之外的离屏入口（snapshot_mode）不设 recovered_run，不会触发播报。
+4. 文案从 Rust 旧的自有句改为 Python 的 `_announce_recovery` 原句；等级仍 WARN、另加 8 s warn toast；不再写 Rust 自有且未被显示的 `action_note`。旧构建在真机上记录的旧句（P5-REPORT R117 真机日志证据）为历史事实，不回溯修改。
+5. 播报只在进程内存（不写配置/不写文件）；WARN 行照常经 `push_log` 进入运行日志与 events.csv；重复启动若每次都残留 `session.running` 标记（例如每次都是强杀），每次启动都会再播报一次（与 Python 一致：标记存在即 `_recovered_run = True`）。
+6. 仅在离屏 Harness 中验证（未做真桌面启动复验）；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
+

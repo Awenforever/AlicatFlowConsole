@@ -900,6 +900,12 @@ pub struct MainView {
     /// by a scan (cfg.ui_scan_confirmed with devices): run_gui arms this deadline; paint fires connect_real()
     /// when it passes, even while the splash is still on screen.
     pub startup_connect_at: Option<std::time::Instant>,
+    /// app.py 530–537 → main_window._recovered_run: the previous run left session.running behind. run_gui sets
+    /// this from mark_session_running(); the first visible paint schedules main_window._announce_recovery
+    /// (800–809, showEvent's _later(1200, self._announce_recovery)): WARN + 8 s warn toast, exactly once.
+    pub recovered_run: bool,
+    /// Deadline of the delayed recovery announcement (None before the first visible frame / after it fired).
+    pub recovery_announce_at: Option<std::time::Instant>,
     /// Startup splash (600x400 surface, painted until this instant).
     pub splash_until: Option<std::time::Instant>,
     pub splash_total_ms: u64,
@@ -1307,7 +1313,7 @@ fn link_config_changed(before: &alicat_core::model::AppConfig, after: &alicat_co
 }
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { startup_connect_at: None, control_zero_at: Vec::new(), diag_tare_job: None, last_grid_rect: None, last_toolbar_enabled: Vec::new(), last_action_rects: Vec::new(), last_action_enabled: Vec::new(), state, exit_confirmed: false, daemon_shutdown_done: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { startup_connect_at: None, recovered_run: false, recovery_announce_at: None, control_zero_at: Vec::new(), diag_tare_job: None, last_grid_rect: None, last_toolbar_enabled: Vec::new(), last_action_rects: Vec::new(), last_action_enabled: Vec::new(), state, exit_confirmed: false, daemon_shutdown_done: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -1809,6 +1815,36 @@ impl MainView {
         for (device_id, gas) in requests {
             self.change_gas_selected(&device_id, &gas);
         }
+    }
+
+    /// The recovery announcement clock: called once per visible frame after the splash. On the first call with
+    /// recovered_run set it arms now + 1200 ms; afterwards it asks for a repaint at the deadline and, once it
+    /// passes, fires main_window._announce_recovery (800–809) exactly once: WARN log + warn toast 8 s with
+    /// 「上次运行未正常退出，已重新接管设备；设定值请确认后再继续。」and clears the flag.
+    pub(crate) fn tick_recovery_announce(&mut self, ctx: &egui::Context) {
+        const RECOVERY_ANNOUNCE_DELAY_MS: u64 = 1200;
+        let now = std::time::Instant::now();
+        if self.recovered_run && self.recovery_announce_at.is_none() {
+            self.recovery_announce_at = Some(now + std::time::Duration::from_millis(RECOVERY_ANNOUNCE_DELAY_MS));
+        }
+        if let Some(wait) = self.tick_recovery_announce_at(now) {
+            ctx.request_repaint_after(wait);
+        }
+    }
+
+    /// Test hook for tick_recovery_announce with an explicit clock: returns Some(remaining wait) while the
+    /// deadline is still ahead, fires the announcement when now >= deadline, None once there is nothing pending.
+    pub(crate) fn tick_recovery_announce_at(&mut self, now: std::time::Instant) -> Option<std::time::Duration> {
+        let due = self.recovery_announce_at?;
+        if now < due { return Some(due.saturating_duration_since(now)); }
+        self.recovery_announce_at = None;
+        if self.recovered_run {
+            self.recovered_run = false;
+            let message = "上次运行未正常退出，已重新接管设备；设定值请确认后再继续。";
+            self.state.push_log("WARN", message.to_string());
+            self.show_toast(message, "warn", 8000);
+        }
+        None
     }
 
     /// main_window.__init__'s startup timer: a confirmed profile (cfg.ui_scan_confirmed with devices) connects
@@ -2489,6 +2525,9 @@ impl MainView {
             }
             self.splash_until = None;
         }
+        // main_window.showEvent → _later(1200, self._announce_recovery): the first visible main-window frame arms
+        // the recovery announcement when the previous run left session.running behind.
+        self.tick_recovery_announce(&ctx);
         self.sync_gauges(&ctx);
         // main_window keyboard shortcuts (887–891; README 快捷键 / docs/使用说明.md):
         //   W / ↑ → previous_condition, S / ↓ → next_condition, Return / Enter → apply_current, F12 → shut_all.

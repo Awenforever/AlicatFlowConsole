@@ -794,7 +794,6 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
     let mut state = if demo {
         ui::UiState::demo_from_config(state.cfg.clone(), state.config_label.clone(), read_only, true)
     } else { state };
-    if recovered { state.push_log("WARN", "检测到上次会话未正常关闭（session.running 残留）：请检查设备状态与上次实验数据。".into()); state.action_note = "上次会话未正常关闭".into(); }
     if let Some(path) = excel { state.load_workbook(path); }
     // Loopback control port (opt-in; 127.0.0.1 only). The server thread talks to the UI via the bridge.
     let mut control_server: Option<alicat_core::control_port::ControlServer> = None;
@@ -809,6 +808,10 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
         }
     }
     let mut view = ui::MainView::new(state);
+    // app.py 530–537: the previous run's session.running marker was found → window._recovered_run = True; the first
+    // visible paint then schedules main_window._announce_recovery (_later(1200) from showEvent, 800–809): WARN +
+    // 8 s warn toast 「上次运行未正常退出，已重新接管设备；设定值请确认后再继续。」, once.
+    view.recovered_run = recovered;
     // main_window.__init__: `if demo or (cfg.ui_scan_confirmed and cfg.devices): _later(250, self.connect_clicked)`
     // — a real profile confirmed by a scan reconnects by itself shortly after launch; demo already connected in
     // demo_from_config(autoconnect = true) above. The timer is fired by MainView::paint (tick_startup_connect).

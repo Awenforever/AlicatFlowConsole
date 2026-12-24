@@ -6940,6 +6940,73 @@ fn exit_shutdown_daemon_stops_a_reachable_daemon_and_logs_like_python() {
 }
 
 #[test]
+fn recovery_announcement_is_delayed_1200ms_logged_once_and_shows_8s_warn_toast_like_python() {
+    // app.py 530–537: session.running from the previous run → window._recovered_run = True.
+    // main_window.showEvent: _later(1200, self._announce_recovery).
+    // _announce_recovery (800–809): once — WARN log + warn toast 8 s:
+    //   "上次运行未正常退出，已重新接管设备；设定值请确认后再继续。"
+    // Rust: run_gui sets view.recovered_run from mark_session_running; the first visible (post-splash) paint arms the
+    // 1200 ms deadline in tick_recovery_announce; tick_recovery_announce_at(now) fires it.
+    use egui_kittest::Harness;
+    let msg = "上次运行未正常退出，已重新接管设备；设定值请确认后再继续。";
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.poll_now();
+    state.freeze_poll = true;
+    state.logs.clear();
+    let mut view = MainView::new(state);
+    view.toast = None;
+    assert!(!view.recovered_run, "a fresh MainView has no recovery flag");
+    assert!(view.recovery_announce_at.is_none());
+    view.recovered_run = true; // what run_gui does when mark_session_running saw the stale marker
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1400.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.step(); harn.step();
+    let due = harn.state().recovery_announce_at.expect("the first visible frame arms the 1200 ms deadline");
+    let now = std::time::Instant::now();
+    assert!(due > now, "deadline lies in the future");
+    assert!(due <= now + std::time::Duration::from_millis(1300), "about 1200 ms ahead");
+    assert!(!harn.state().state.logs.iter().any(|l| l.text == msg), "nothing is announced on the first frame");
+    assert!(harn.state().toast.is_none(), "no toast before the deadline");
+    assert!(harn.state().recovered_run, "flag stays set until the announcement fires");
+    // 1 ms before the deadline: still waiting; the clock reports the remaining wait
+    let remaining = harn.state_mut().tick_recovery_announce_at(due - std::time::Duration::from_millis(1)).expect("still pending");
+    assert!(remaining <= std::time::Duration::from_millis(1));
+    assert!(harn.state().recovery_announce_at.is_some());
+    assert!(!harn.state().state.logs.iter().any(|l| l.text == msg), "not yet at the deadline");
+    // at the deadline: one WARN line + an 8 s warn toast with the Python wording; flag cleared
+    assert!(harn.state_mut().tick_recovery_announce_at(due).is_none(), "fires at the deadline");
+    let warns: Vec<_> = harn.state().state.logs.iter().filter(|l| l.text == msg).collect();
+    assert_eq!(warns.len(), 1, "exactly one announcement line");
+    assert_eq!(warns[0].level, "WARN");
+    let toast = harn.state().toast.clone().expect("warn toast shown");
+    assert_eq!((toast.text.as_str(), toast.tone.as_str(), toast.hold_ms), (msg, "warn", 8000));
+    assert!(!harn.state().recovered_run, "flag cleared after announcing");
+    assert!(harn.state().recovery_announce_at.is_none());
+    // later ticks / frames never repeat it
+    assert!(harn.state_mut().tick_recovery_announce_at(due + std::time::Duration::from_secs(60)).is_none());
+    harn.step(); harn.step();
+    assert_eq!(harn.state().state.logs.iter().filter(|l| l.text == msg).count(), 1, "announced once");
+    assert!(harn.state().recovery_announce_at.is_none(), "nothing re-armed");
+    let toast = harn.state().toast.clone().expect("the 8 s toast is still on screen");
+    assert_eq!((toast.tone.as_str(), toast.hold_ms), ("warn", 8000));
+    // a normal launch (no recovered marker): nothing is armed, logged or toasted
+    let mut st2 = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    st2.poll_now();
+    st2.freeze_poll = true;
+    st2.logs.clear();
+    let mut v2 = MainView::new(st2);
+    v2.toast = None;
+    assert!(!v2.recovered_run);
+    let mut h2: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1400.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v2);
+    h2.step(); h2.step();
+    assert!(h2.state().recovery_announce_at.is_none(), "a normal launch arms no recovery announcement");
+    assert!(!h2.state().state.logs.iter().any(|l| l.text == msg));
+    assert!(h2.state().toast.is_none());
+    drop(harn); drop(h2);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;
