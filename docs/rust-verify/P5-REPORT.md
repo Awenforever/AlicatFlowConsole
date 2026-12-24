@@ -5640,3 +5640,47 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. `_disconnect_everything` 的 UI 刷新（`_update_cards / _update_connection_pill / _update_actions`）在 Rust 由每帧 paint 从状态重算（snapshots 空 → 卡片离线态），无需显式调用。
 6. 仅离屏/单元层验证（直接调 `apply_scan_selection(&[])`，即对话框「应用连接」产生 `ScanOutcome::Apply(vec![])` 后走的同一方法）；未做真桌面点击复验；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百四十四段）：卡片的单位声明日志（对齐 Python `_make_card` 1540–1555 / `_display_factor`）
+
+> 续第 143 段。R160 仍按用户指示等通知再做 ustc-mw 部署/真机。R158 的启发式比对还留下 2 条未在 Rust 出现的 Python 日志：「{label}: 表头声明 {declared}，设备单位 {device_unit}；显示与写入按 {factor:g} 换算。」与「{label}: 表头单位 {declared} 与设备一致，无需换算。」——它们来自 Python 的 `main_window._make_card`（1529–1555）：每次建卡片（启动、工作簿载入、演示切换、扫描应用、气体写入成功、设备设置保存、全局设置保存）对每台启用设备、若其启用的列映射声明了单位（`mapping.unit`，由 `parse_declared_unit(header)` 填），就写一条 INFO 说明卡片数字与设备单位的换算关系。Rust 此前只做了换算本身（显示/写入乘系数），运行日志没有这两行提示。
+
+### 基准（Python，3138d28，未改）
+- 1440–1461 `_rebuild_cards`：取消来源拾取；`_devices = _enabled_devices()`；`_mappings = {m.device_id: m for m in cfg.excel.mappings if m.enabled}`（**同名后者覆盖前者**）；标记两个板 dirty；`_build_board(cfg.ui_view_mode)` → 对每台启用设备 `_make_card(device_id, mode)`；另一视图在 1500 ms 后后台建板（同文案在 3 s 去重窗内被吞，不重复刷屏）。
+- 1529–1555 `_make_card`：`card = DeviceCard(...)`；`card.set_mapping(self._mappings.get(device_id))`；`card._declared_unit = (mapping.unit or "") if mapping else ""`；若 `_declared_unit` 非空：`device_unit = normalize_unit(device.unit or "")`；若 `device_unit and device_unit != declared` → `factor = card._display_factor()` 并 `_append_log("INFO", f"{device.label}: 表头声明 {card._declared_unit}，设备单位 {device_unit}；显示与写入按 {factor:g} 换算。")`；否则 `_append_log("INFO", f"{device.label}: 表头单位 {card._declared_unit} 与设备一致，无需换算。")`。
+- device_card.py 2467–2476 `_display_factor`：`declared = _declared_unit`；`device_unit = normalize_unit(device.unit or "")`；`if not declared or not device_unit or declared == device_unit: return 1.0`；`factor = conversion_factor(device_unit, declared)`；`return float(factor) if factor else 1.0`（设备单位 → 声明单位：SCCM→SLPM 得 0.001）。
+- 调用 `_rebuild_cards` 的位置：894（`_build_ui` 启动）、3155（`_apply_workbook`）、3864（`_rebuild_after_mode_switch`）、4205（`_apply_discovered_devices`）、4244（`on_gas_finished` 成功分支，在 `_append_log("INFO", message)` 之前）、5199（设备设置保存，在「设备设置已保存…」之前）、5319（全局设置保存，在「设置已保存…」之前）。来源列更改（`change_device_source`）**不**重建卡片（只 `_update_cards` 更新既有卡片的 mapping），因此不会触发这些行。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/state.rs`：新 `pub fn log_card_unit_declarations(&mut self)`：遍历 `self.cfg.devices.iter().filter(|d| d.enabled)`；取 `self.cfg.excel.mappings.iter().filter(|m| m.enabled && m.device_id == device.id).last()`（最后一个启用的映射生效，对应 Python 字典推导）；`declared = mapping.unit`；空则跳过；`device_unit = alicat_core::units::normalize_unit(&device.unit)`；若 `!device_unit.is_empty() && device_unit != declared`：`factor = conversion_factor(&device_unit, &declared).unwrap_or(1.0)` → 行「{label}: 表头声明 {declared}，设备单位 {device_unit}；显示与写入按 {format_g(factor, 6)} 换算。」；否则行「{label}: 表头单位 {declared} 与设备一致，无需换算。」；最后逐行 `push_log("INFO", line)`。注释引 1540–1555 / 2467–2476；不写配置、不写文件（只经日志管线）。
+- 接入（对应上列 7 个重建点）：
+  - `ui/state.rs` `apply_workbook_data` 末尾（异常单元格 WARN 之后、`action_note` 之前）调 `self.log_card_unit_declarations()`（3155）。
+  - `ui/state.rs` `toggle_demo`：退出演示分支在「已退出演示模式…」日志之后调用；进入演示分支在 `start_simulator(); connect()` 之后调用（3864 的 `_rebuild_after_mode_switch`；演示态设备标签为 `apply_demo_labels` 后的实验室名牌）。
+  - `ui/main_view.rs` `MainView::new(mut state: UiState)`：构造开头调 `state.log_card_unit_declarations()`（894 窗口建卡）。
+  - `ui/main_view.rs` `apply_scan_selection`：非空应用 `apply_scan_result` 成功、`out.selected == 0` 早退之后调用（4205）；若随后有工作簿重载，`apply_workbook_data` 会再记一次（对应 Python 4205 的 `_rebuild_cards` + 后台重载的 `_apply_workbook` → `_rebuild_cards`）。
+  - `ui/main_view.rs` `change_gas_selected` 成功分支：保存配置之后、`push_log("INFO", msg)` 之前调用（4244；声明行在气体成功消息之前，同 Python on_gas_finished）。
+  - `ui/main_view.rs` `DialogResult::SaveDevice` 成功分支：`cancel_source_pick()` 之后、「设备设置已保存；…」之前调用（5199）。
+  - `ui/main_view.rs` `DialogResult::SaveSerial` 成功分支：`cancel_source_pick()` 之后、「设置已保存；…」之前调用（5319）。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 `card_unit_declarations_are_logged_on_card_builds_like_python_make_card`。
+
+### 验证
+新测 `card_unit_declarations_are_logged_on_card_builds_like_python_make_card`（从 `config.example.json` 载入真实示例配置；ch4_main.unit=SLPM（设备 SCCM → 0.001）、c2h4_500.unit=SCCM（一致）、n2_250 两个启用映射（先 SCCM 后 SLPM，后者生效）、ch4_coflow 唯一映射 enabled=false 且 unit=SLPM；非演示 `UiState::new`，config/stats/profile/session_base 全指到临时目录）：
+1. 启动：`UiState::new` 后 `logs.is_empty()`（状态层不记）；`MainView::new(st)` 后日志恰三条 INFO：ch4_main「表头声明 SLPM，设备单位 SCCM；显示与写入按 0.001 换算。」、c2h4_500「表头单位 SCCM 与设备一致，无需换算。」、n2_250「表头声明 SLPM，设备单位 SCCM；显示与写入按 0.001 换算。」（ch4_coflow 禁用映射不出行）。
+2. 工作簿载入（`load_workbook(实验工况表.xlsx)`，`log_clock` +10 s）→ 三条声明行再次出现（3155）。
+3. 进入演示（`toggle_demo()`，+20 s）→ 三条声明行用演示名牌标签（与示例标签不同）出现。
+4. 退出演示（`toggle_demo()`，+30 s）→ 三条声明行恢复真实配置标签（3864）。
+5. 气体写入成功（非演示状态换 `GasAcceptBus` 引擎、`connected=true`、临时 config 覆盖；`MainView::new` 三条启动行之后 +40 s 调 `change_gas_selected("ch4_main","N2O")`）→ 新增四条：前三条为声明行（原顺序原标签），第四条为 INFO 含「气体已写入设备并回读确认 → N2O」；设备气体变 N2O（4244）。
+- 定向：新测一次通过 **1 passed（0.70 s；编译+运行 84.3 s）**。
+- 全量 `cargo test --workspace --offline -- --test-threads=1` → **rc=0，383 passed，0 failed，BAD=0**（app bin 178 = 177+1，480.82 s；core lib 103，3.11 s；daemon_tests 14，11.12 s；config 9，0.19 s；其余同前；整个 cargo 命令 546.3 s；无 d3d10warp.dll 崩溃）；新测与既有 `scan_apply_with_nothing_ticked_disconnects_everything_and_releases_ports_like_python` 均 ok。
+
+### 已知差异与局限（P5c 第一百四十四段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–144 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. Python 的声明行只在有 `mapping.unit` 的设备映射上出现（通常来自来源列绑定带单位表头）；Rust 的映射加载与 `parse_declared_unit` 填 `mapping.unit` 既有实现一致，本段只补日志。
+3. Rust 卡片是每帧重绘、没有 `_make_card` 事件，因此在上述 7 个与 Python `_rebuild_cards` 对应的状态/窗口事件处显式调用；Python 的视图切换若脏板未建会再建（并在 1.5 s 后后台建另一视图）——其重复文案会被 3 s 同文去重吞掉，Rust 不对视图切换重复调用（启动/重建一次即一组）；启动时 Python 先建可见板、1.5 s 后再建另一板（被去重吞），Rust 启动只记一组。若同一次重建的两组文案间隔超过 3 s（不会发生），Python 会重复、Rust 不会。
+4. 扫描应用：Rust 在非空应用成功后先记一组（4205），若随后 `load_workbook` 成功再记一组（对应 Python 4205 + 后台重载 3155）；扫描结果无变化（`out.unchanged`）时 Python 仍会 `_rebuild_cards`，Rust 同样在早退前记一组。
+5. 保存设备/全局设置的调用点（5199/5319）未单独写测试用例（走既有对话框保存测试间接验证编译与全量回归）；其位置在「设备设置已保存…」/「设置已保存…」日志之前，与 Python 顺序同。
+6. 日志为 INFO，经 `push_log` 进入运行日志与 events.csv，不写配置；单位换算的显示/写入逻辑本身未改（Rust 既有）。演示模式切换的两处调用在进入时位于模拟器启动/连接日志之后（Python 是 `_later(0, _rebuild_after_mode_switch)` 也在「演示模式已开启。」之后；与模拟器连接日志的精确先后未逐一对照）。
+7. 仅单元/离屏层验证；未做真桌面复验；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
+

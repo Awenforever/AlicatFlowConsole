@@ -7151,6 +7151,112 @@ fn scan_apply_with_nothing_ticked_disconnects_everything_and_releases_ports_like
 }
 
 #[test]
+fn card_unit_declarations_are_logged_on_card_builds_like_python_make_card() {
+    // main_window._make_card (1540–1555), reached from _rebuild_cards / _build_board / _set_view_mode:
+    //   card._declared_unit = mapping.unit (from self._mappings = {m.device_id: m for cfg.excel.mappings if m.enabled})
+    //   if declared: device_unit = normalize_unit(device.unit)
+    //     if device_unit and device_unit != declared:
+    //       factor = card._display_factor() = conversion_factor(device_unit, declared) or 1.0
+    //       INFO "{label}: 表头声明 {declared}，设备单位 {device_unit}；显示与写入按 {factor:g} 换算。"
+    //     else: INFO "{label}: 表头单位 {declared} 与设备一致，无需换算。"
+    // Rebuild sites ported: MainView::new (window build 894), apply_workbook_data (3155), toggle_demo (3864),
+    // apply_scan_selection (4205), change_gas_selected (on_gas_finished 4244), SaveDevice (5199), SaveSerial (5319).
+    use crate::ui::state::EngineHandle;
+    let dir = std::env::temp_dir().join(format!("alicat-card-unit-decl-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let _ = std::fs::create_dir_all(&dir);
+    let mut cfg = load_config(Some(worktree().join("config.example.json").as_path())).unwrap();
+    let label = |c: &alicat_core::model::AppConfig, id: &str| c.devices.iter().find(|d| d.id == id).unwrap().label.clone();
+    let l_ch4 = label(&cfg, "ch4_main");
+    let l_c2h4 = label(&cfg, "c2h4_500");
+    let l_n2 = label(&cfg, "n2_250");
+    let set_unit = |c: &mut alicat_core::model::AppConfig, id: &str, unit: &str| {
+        c.excel.mappings.iter_mut().find(|m| m.device_id == id).unwrap().unit = unit.to_string();
+    };
+    set_unit(&mut cfg, "ch4_main", "SLPM"); // device SCCM → differs: conversion_factor(SCCM, SLPM) = 0.001
+    set_unit(&mut cfg, "c2h4_500", "SCCM"); // same as device → consistent line
+    // n2_250 gets a second enabled mapping later in the list (unit SLPM): the last enabled mapping wins like a dict
+    let mut extra = cfg.excel.mappings.iter().find(|m| m.device_id == "n2_250").unwrap().clone();
+    extra.unit = "SLPM".into();
+    cfg.excel.mappings.push(extra);
+    // ch4_coflow's only mapping is disabled with a declared unit → never consulted (no line)
+    {
+        let m = cfg.excel.mappings.iter_mut().find(|m| m.device_id == "ch4_coflow").unwrap();
+        m.unit = "SLPM".into();
+        m.enabled = false;
+    }
+    let path_override = dir.join("config.json");
+    let fresh = |c: &alicat_core::model::AppConfig, dir: &std::path::Path| -> UiState {
+        let mut st = UiState::new(c.clone(), "config.json".into(), false, false);
+        st.config_path_override = Some(dir.join("config.json"));
+        st.stats_path = dir.join("experiment_stats.json");
+        st.profile_path = dir.join("daemon_profile.json");
+        st.session_base = dir.join("logs");
+        st
+    };
+    let unit_lines = |st: &UiState| -> Vec<(String, String)> {
+        st.logs.iter().filter(|l| l.text.contains(": 表头声明 ") || l.text.contains(": 表头单位 ")).map(|l| (l.level.clone(), l.text.clone())).collect()
+    };
+    let expect_startup = vec![
+        ("INFO".to_string(), format!("{l_ch4}: 表头声明 SLPM，设备单位 SCCM；显示与写入按 0.001 换算。")),
+        ("INFO".to_string(), format!("{l_c2h4}: 表头单位 SCCM 与设备一致，无需换算。")),
+        ("INFO".to_string(), format!("{l_n2}: 表头声明 SLPM，设备单位 SCCM；显示与写入按 0.001 换算。")),
+    ];
+    // (1) window build (main_window._build_ui 894 → _rebuild_cards → _make_card)
+    let st = fresh(&cfg, &dir);
+    assert!(st.logs.is_empty(), "UiState::new alone logs nothing; the card build belongs to the window");
+    let mut view = MainView::new(st);
+    assert_eq!(unit_lines(&view.state), expect_startup, "startup card build logs one line per enabled device with a declared unit");
+    assert_eq!(view.state.logs.len(), 3, "only those three lines at construction: {:?}", view.state.logs.iter().map(|l| &l.text).collect::<Vec<_>>());
+    // (2) workbook load (main_window._apply_workbook 3155 → _rebuild_cards)
+    view.state.log_clock = Some(std::time::Instant::now() + std::time::Duration::from_secs(10));
+    view.state.logs.clear();
+    assert!(view.state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    assert_eq!(unit_lines(&view.state), expect_startup, "loading a workbook rebuilds the cards and logs the declarations again");
+    // (3) entering demo (main_window._rebuild_after_mode_switch 3864 → _rebuild_cards): the demo nameplate labels are used
+    view.state.log_clock = Some(std::time::Instant::now() + std::time::Duration::from_secs(20));
+    view.state.logs.clear();
+    view.state.toggle_demo();
+    let d_ch4 = label(&view.state.cfg, "ch4_main");
+    let d_c2h4 = label(&view.state.cfg, "c2h4_500");
+    let d_n2 = label(&view.state.cfg, "n2_250");
+    assert_ne!(d_ch4, l_ch4, "demo mode relabels the cards");
+    assert_eq!(unit_lines(&view.state), vec![
+        ("INFO".to_string(), format!("{d_ch4}: 表头声明 SLPM，设备单位 SCCM；显示与写入按 0.001 换算。")),
+        ("INFO".to_string(), format!("{d_c2h4}: 表头单位 SCCM 与设备一致，无需换算。")),
+        ("INFO".to_string(), format!("{d_n2}: 表头声明 SLPM，设备单位 SCCM；显示与写入按 0.001 换算。")),
+    ], "entering demo rebuilds the cards with the lab labels");
+    // (4) leaving demo: the restored real profile's labels are used again
+    view.state.log_clock = Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+    view.state.logs.clear();
+    view.state.toggle_demo();
+    assert_eq!(unit_lines(&view.state), expect_startup, "leaving demo restores the real profile and rebuilds the cards");
+    // (5) successful gas change (main_window.on_gas_finished 4243–4246): _rebuild_cards logs come BEFORE the INFO message
+    let mut st_ok = fresh(&cfg, &dir);
+    st_ok.logs.clear();
+    let sim = alicat_core::simulator::SimulatorBus::new(&st_ok.cfg.devices, 0.0, false, 0.0).expect("sim bus");
+    let mut eng = alicat_core::engine::Engine::new(st_ok.cfg.clone(), Box::new(GasAcceptBus(sim)));
+    assert!(eng.connect().connected);
+    st_ok.engine = Some(EngineHandle::direct(eng));
+    st_ok.connected = true;
+    let mut gv = MainView::new(st_ok);
+    let n = gv.state.logs.len();
+    assert_eq!(n, 3);
+    gv.state.log_clock = Some(std::time::Instant::now() + std::time::Duration::from_secs(40));
+    gv.change_gas_selected("ch4_main", "N2O");
+    let after: Vec<(String, String)> = gv.state.logs[n..].iter().map(|l| (l.level.clone(), l.text.clone())).collect();
+    assert_eq!(after.len(), 4, "3 declaration lines + the gas message: {after:?}");
+    assert_eq!(after[0], expect_startup[0]);
+    assert_eq!(after[1], expect_startup[1]);
+    assert_eq!(after[2], expect_startup[2]);
+    assert_eq!(after[3].0, "INFO");
+    assert!(after[3].1.contains("气体已写入设备并回读确认 → N2O"), "{:?}", after[3]);
+    assert_eq!(gv.state.cfg.devices[0].gas, "N2O");
+    let _ = &path_override;
+    drop(view); drop(gv);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;

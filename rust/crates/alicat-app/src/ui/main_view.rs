@@ -1312,7 +1312,10 @@ fn link_config_changed(before: &alicat_core::model::AppConfig, after: &alicat_co
     ports(before) != ports(after) || devices(before) != devices(after)
 }
 impl MainView {
-    pub fn new(state: UiState) -> Self {
+    pub fn new(mut state: UiState) -> Self {
+        // main_window._build_ui 894: self._rebuild_cards() → _make_card logs the unit declaration lines once at
+        // window construction (the mappings come from the loaded config).
+        state.log_card_unit_declarations();
         Self { startup_connect_at: None, recovered_run: false, recovery_announce_at: None, control_zero_at: Vec::new(), diag_tare_job: None, last_grid_rect: None, last_toolbar_enabled: Vec::new(), last_action_rects: Vec::new(), last_action_enabled: Vec::new(), state, exit_confirmed: false, daemon_shutdown_done: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
@@ -1455,6 +1458,10 @@ impl MainView {
         match self.state.apply_scan_result(devices) {
             Ok(out) => {
                 if out.selected == 0 { return; }
+                // main_window._apply_discovered_devices 4205: self._rebuild_cards() → the unit declaration lines are
+                // logged again for the (unchanged or new) enabled devices/mappings; a workbook reload below logs
+                // them once more through apply_workbook_data, like Python's background reload → _apply_workbook.
+                self.state.log_card_unit_declarations();
                 if !out.unchanged {
                     // reload the workbook with the new device set/mappings (main_window: _reload_workbook_in_background)
                     let wb = self.state.workbook_path.clone();
@@ -1522,6 +1529,9 @@ impl MainView {
                             Ok(_path) => {
                                 // main_window._rebuild_cards(): a saved device config rebuilds the cards → cancel a source pick.
                                 self.cancel_source_pick();
+                                // main_window.open_device_config 5199: self._rebuild_cards() → _make_card logs the unit
+                                // declarations before the 「设备设置已保存…」 line.
+                                self.state.log_card_unit_declarations();
                                 // main_window.open_device_config: f"{device.label}: 设备设置已保存；气体 {gas}，单位 {unit}，" +
                                 // ("来源列 " + mapping.column if column else "未关联来源列") + "。" (device.label is the
                                 // pre-edit device object, as in Python).
@@ -1562,6 +1572,9 @@ impl MainView {
                             Ok(_path) => {
                                 // main_window._rebuild_cards(): a saved serial config rebuilds the cards → cancel a source pick.
                                 self.cancel_source_pick();
+                                // main_window.open_settings 5319: self._rebuild_cards() → _make_card logs the unit
+                                // declarations before the 「设置已保存…」 line.
+                                self.state.log_card_unit_declarations();
                                 // main_window.open_settings: INFO log lines (identical wording)
                                 let msg = if link_changed {
                                     if will_reconnect { "设置已保存；串口/设备连接换过，正在按新配置自动重连。" } else { "设置已保存；连接未改动，保持在线。" }
@@ -1956,6 +1969,9 @@ impl MainView {
                     if !self.state.demo {
                         let _ = alicat_core::config::save_config(&self.state.cfg, self.state.config_path_override.as_deref());
                     }
+                    // main_window.on_gas_finished 4243–4246: _persist_config(); _rebuild_cards() (→ _make_card logs the
+                    // unit declarations); _append_log("INFO", message); show_toast(...).
+                    self.state.log_card_unit_declarations();
                     self.state.push_log("INFO", msg.clone());
                     self.show_toast(format!("{}: {}", device.label, msg), "info", 3200);
                 } else {

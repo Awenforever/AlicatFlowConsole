@@ -755,6 +755,9 @@ impl UiState {
             self.demo = false;
             self.restore_real_profile();
             self.push_log("INFO", "已退出演示模式：演示设备与连接已清理。".into());
+            // main_window._rebuild_after_mode_switch → _rebuild_cards (3864) → _make_card: the restored real profile's
+            // unit declarations are reported again.
+            self.log_card_unit_declarations();
         } else {
             // Demo and read-only are opposite promises (Python set_demo_mode: "Turning demo on
             // leaves read-only first") — the switch logs 只读安全模式已关闭 before the simulator starts.
@@ -772,6 +775,9 @@ impl UiState {
             self.demo = true;
             self.start_simulator();
             self.connect();
+            // main_window._rebuild_after_mode_switch → _rebuild_cards (3864) → _make_card: the demo cards' unit
+            // declarations are reported (after 演示模式已开启。 / the simulator start).
+            self.log_card_unit_declarations();
         }
     }
 
@@ -822,6 +828,34 @@ impl UiState {
         self.sync_bridge();
         if value { self.push_log("INFO", "只读安全模式已开启：禁止修改流量和阀门，仅轮询/核对。".into()); }
         else { self.push_log("INFO", "只读安全模式已关闭：写入控制已恢复。".into()); }
+    }
+
+    /// main_window._make_card (1540–1555; reached from _rebuild_cards / _build_board / _set_view_mode): for every
+    /// enabled device whose enabled workbook mapping declares a unit (mapping.unit, filled by
+    /// parse_declared_unit), log how the card's numbers relate to the instrument unit — once per card build:
+    ///   device unit differs → "{label}: 表头声明 {declared}，设备单位 {device_unit}；显示与写入按 {factor:g} 换算。"
+    ///     (factor = device_card._display_factor(): conversion_factor(device_unit, declared), 1.0 when unknown)
+    ///   same, or the device unit is unusable → "{label}: 表头单位 {declared} 与设备一致，无需换算。"
+    /// Mapping lookup mirrors Python's self._mappings = {m.device_id: m for m in cfg.excel.mappings if m.enabled}:
+    /// the last enabled mapping for an id wins; disabled devices and disabled mappings are skipped. A mapping that
+    /// declares no unit says nothing. INFO lines only; nothing is persisted.
+    pub fn log_card_unit_declarations(&mut self) {
+        let mut lines: Vec<String> = Vec::new();
+        for device in self.cfg.devices.iter().filter(|d| d.enabled) {
+            let Some(mapping) = self.cfg.excel.mappings.iter().filter(|m| m.enabled && m.device_id == device.id).last() else { continue; };
+            let declared = mapping.unit.clone();
+            if declared.is_empty() { continue; }
+            let device_unit = alicat_core::units::normalize_unit(&device.unit);
+            if !device_unit.is_empty() && device_unit != declared {
+                let factor = alicat_core::units::conversion_factor(&device_unit, &declared).unwrap_or(1.0);
+                lines.push(format!("{}: 表头声明 {}，设备单位 {}；显示与写入按 {} 换算。", device.label, declared, device_unit, alicat_core::util::format_g(factor, 6)));
+            } else {
+                lines.push(format!("{}: 表头单位 {} 与设备一致，无需换算。", device.label, declared));
+            }
+        }
+        for line in lines {
+            self.push_log("INFO", line);
+        }
     }
 
     pub fn load_workbook(&mut self, path: &str) -> bool {
@@ -905,6 +939,8 @@ impl UiState {
         if bad > 0 { self.push_log("WARN", format!("有 {bad} 条工况存在列/量程错误，应用前会被拦截。")); }
         if warned > 0 { self.push_log("WARN", format!("有 {warned} 条工况使用了空值/精度回退，应用时会记录警告。")); }
         if abnormal > 0 { self.push_log("WARN", format!("有 {abnormal} 个已关联单元格异常（淡红色）；双击可编辑。")); }
+        // main_window._apply_workbook 3155: self._rebuild_cards() → _make_card logs the unit declarations again.
+        self.log_card_unit_declarations();
         self.action_note = format!("已加载 {n} 条工况");
         true
     }
