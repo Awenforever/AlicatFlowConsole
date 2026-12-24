@@ -5881,3 +5881,57 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. 布局为 Rust 版式（984×807 对话框、两列三行、无 Qt 像素级探针）；Python 对话框为 1080×740，含 dashboard/设备表等；本段未做真桌面/真实键盘鼠标验证（仅离屏 wgpu 指针/键盘事件 + 纯函数 + handler 测试），未验证 Windows IME/真实 Ctrl+A（测试合成 ctrl+command 等同 Windows 实际修饰键）；未触碰 ustc-mw、未连接或写入仪表；未改 Python 参考 3138d28。
 6. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–148 段**；将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
 
+
+---
+
+## P5c（第一百四十九段）：用配置里的「量程容差」驱动卡片状态、告警日志、整定收敛、标题健康色、筛选与读数颜色（修掉 Rust 卡片硬编码 2.0 的偏差）
+
+> 续第 148 段（R164 全局设置安全页可编辑）。R165 在为下一段「显示页可编辑」做调研时发现：配置字段 `ui_gauge_tolerance_pct`（默认 2.0，validate_config 允许 0.1–50）在 Rust 里只有网格 FlowGauge 的 `set_values(..., tol, ...)` 用了它；列表/网格卡片状态、列表读数颜色 `flow_visual`、整定跟踪 `SettleTracker.update`、设备告警镜像到运行日志、标题健康色 `headline_tone`、设备状态筛选 `filtered_snapshots` 全都走 `view_state::DEFAULT_TOLERANCE_PCT`（2.0）。也就是说用户把配置里的量程容差改成 10% 后，Rust 的「完美/有偏差/流量偏差告警/需关注」仍按 ±2% 判断——与 Python 参考不一致。本段把该配置贯通到所有消费者。本轮仍按用户指示等通知再做 ustc-mw 部署/真机；只在 invictus 离线改代码、跑测试、离屏渲染，未触碰仪表/部署。
+
+### 基准（Python 参考 3138d28，未改）
+- `main_window._make_card` 1529–1538：`DeviceCard(device, index, port_label, available_columns, mode, self.cfg.ui_gauge_tolerance_pct, self.cfg.ui_trend_window_s)`；每张卡片持有 `self.tolerance_pct`（默认 2.0，仅作为构造默认）。open_settings 保存后 `_rebuild_cards()` 用新配置重建卡片。
+- `device_card.DeviceCard.update_snapshot` 2598–2610：`phase = self._settle.update(time.monotonic(), snap.setpoint or None, deviation_pct(device, snap) or None, self.tolerance_pct)`；随后 `build_device_view_state(device, snap, target, supply_warning, self.tolerance_pct, settle=phase, recent=recent)`。
+- `view_state.build_device_view_state`（Rust 的 `build_card_state`）：偏差 `d = |actual−setpoint|/setpoint·100`（setpoint≈0 时按满量程百分比）；`d > tolerance_pct` 且不在 settling → 告警「流量偏差 {d:.1}%（超出 ±{tol}%）」；drift 上限 `limit = max(tolerance_pct·2, 8)`；`d <= tolerance_pct` → flow_state "stable"、tone "ok"；tolerance≤d≤limit → "drift"、tone "warn"；d>limit → "alarm"、tone "error"；settling 时偏差告警不加入 alarms；tolerance 数值进入告警/状态文本（整数值显示为整数，否则原样）。
+- `SettleTracker.update(now, setpoint, deviation, tolerance)`：setpoint 变化 → 重置为 "settling"；deviation ≤ tolerance → "converged"；否则按 best/prev 判 "diverging"/继续 "settling"/超过 settle_s(3 s) 无进展 → "failed"。
+- `device_card._flow_visual` 252–271：`band = max(|setpoint|·tolerance/100, full_scale·0.005)`；`wide = max(|setpoint|·max(8, tolerance·2)/100, full_scale·0.02)`；error ≤ band → 设备色「完美」；≤ wide → 42% dim 设备色「有偏差」；否则红「告警」；actual > full_scale → 红「超出满量程」。列表读数文字（实际值/单位）用该颜色；设定值文字跟卡片 tone（warn→橙、error→红、muted→灰、否则 INK）。
+- `FlowGauge.set_values(actual, setpoint, full_scale, tolerance_pct, unit, color, window)`（网格大表盘，2793–2798）：tolerance 进入表盘着色——Rust 网格 FlowGauge 在 line 3393（旧 3384）已传 cfg tolerance，本段未改此处。
+- `device_card._transient_spike` 2880–2897：用 `jump ≥ max(6.0, tolerance_pct·2)` 标 1.4 s 瞬时尖峰（Rust 尚未移植该尖峰标记，见局限 1）。
+- `MiniGauge`（右下小表盘）没有 tolerance 属性（Python 源码无）；Rust mini_gauge 也未引入。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/main_view.rs`（CRLF）：
+  - `fn card_view_state(snap, device, inp, tolerance_pct: f64)`（1134 行）新增参数并传给 `build_card_state(..., tolerance_pct, ...)`，注释对照 device_card.update_snapshot；不再引用 `DEFAULT_TOLERANCE_PCT`。
+  - 新 `pub fn card_strip_with_tolerance(snap, device, inp, tolerance_pct)`（1144 行，原 card_strip_with 主体改名）；旧 `pub fn card_strip_with(snap, device, inp)`（1156 行）保留为默认 2.0 包装（仅测试/空闲调用者用）；`card_strip_hint` 仍默认 2.0（应用内无调用者，仅测试）；`card_strip` 不变。
+  - 应用内全部消费者改为取 `self.state.cfg.ui_gauge_tolerance_pct`：
+    1. 网格表盘循环（原 3391，现 `card_view_state(&snap, &device, …, tol)`，复用 3393 行已取出的 `tol`）。
+    2. `paint_devices` 设备筛选闭包（5457 行）`card_view_state(s, d, &inp, self.state.cfg.ui_gauge_tolerance_pct)` → statusFilter「需关注」按配置容差判断。
+    3. 列表卡高度计算（5565 行 `strip_tol`）：`card_strip_with_tolerance(snap, d, &self.card_inputs_for(d), strip_tol)` —— 卡片是否加高 24 px 显示告警条也随配置容差。
+    4. 网格卡绘制 `paint_device_grid_tile`（5841 行 `tol`）：cstate 用配置容差（tone/rail/badge/告警条）；FlowGauge 的 set_values 本就用 tol。
+    5. 列表卡绘制 `paint_device_card`（6123 行 `tol`）：cstate 用配置容差；读数颜色 `flow_visual(snap.mass_flow, snap.setpoint, full_scale, tol, color)`（6294 行，原 DEFAULT_TOLERANCE_PCT）；底部提示条 `card_strip_with_tolerance(…, tol)`。
+  - 仍使用默认 2.0 的地方只剩 `card_strip_with`/`card_strip_hint` 两个兼容包装（应用 paint 不调用）。
+- `rust/crates/alicat-app/src/ui/state.rs`（LF）：
+  - `update_card_tracking`（1460 行起）：移除 `DEFAULT_TOLERANCE_PCT` 导入，开头取 `let tolerance_pct = self.cfg.ui_gauge_tolerance_pct;`（1464 行）；离线设备卡状态（1470 行）、`tracker.update(now, setpoint, dev, tolerance_pct)`（1542 行）、告警镜像 `build_card_state(device, snap.as_ref(), tolerance_pct, settle, recent, warning)`（1557 行）全部用配置容差。
+  - `headline_tone`（1353 行）：状态条标题健康色用 `self.cfg.ui_gauge_tolerance_pct`。
+  - `filtered_snapshots`（1931 行）：状态筛选「需关注」用 `self.cfg.ui_gauge_tolerance_pct`。
+  - 工作区中 `DEFAULT_TOLERANCE_PCT` 仅剩常量定义（core view_state）、core 单元测试、旧包装与测试直接调用。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 2 个测试（下文）。
+- 证据图：`docs/rust-verify/ui/gauge_tolerance_10pct_card.png`（1400×860 离屏渲染；单卡 CH4：设定值 100.000 sccm、实际流量 106.500 sccm 以设备色 #2F6FED 显示（±10% 容差内「完美」），左侧列条/身份图标为设备色；底部琥珀色提示条是物理提示「需填管径 · 标况不一致 偏差 84.2% · 实际/标况 实测 1.000 ≠ 推算 6.336」（物理告警与容差无关，来自演示态快照的物理推导），不代表流量偏差告警。已查看该图：卡片 106.500 为蓝色设备色、无红色/橙色读数或告警徽标，趋势区显示「等待数据」）。
+
+### 验证
+- `gauge_tolerance_config_drives_card_state_alarms_settle_headline_and_filters_like_python`（状态/日志/筛选/纯函数，无引擎；用 demo 种子快照把 dev0 设为 online、setpoint 100、actual 106.5、volatile 106.5、gas=CH4、清 error/status/retry；新建真实模式未连接 UiState 后置 connected=true+单快照，容差 10 与 2 两组独立状态）：
+  - 场景说明：偏差 6.5% 落在 ±2 外、8% drift 带内；±10 内。
+  - 容差 10：t=0 首个样本开整定窗 "settling"；actual=106.6（6.6%）t=0.5 → tracker "converged"；无任何「流量偏差」日志、无 WARN/ERROR 日志；headline_tone "ok"；filter_status="需关注" → 空；flow_visual(106.6,100,500,10,blue) → perfect、color==blue、!alarm；card_strip_with_tolerance(…,10) 要么无条要么不含「流量偏差」。
+  - 容差 2：t=0 "settling"；actual=106.6 t=0.5 仍 "settling"（未收敛，未到 3 s）；actual=106.7 t=4.0 → 无进展满 3 s → "failed"；告警镜像恰好 1 条 WARN，文本含「{dev0.label}（CH4） 流量偏差 6.7%（超出 ±2%）」；headline_tone "warn"；filter_status="需关注" → 只含 ch4_main；flow_visual(106.7,100,500,2,blue) → perfect=false、label=="有偏差"、!alarm、color!=blue；card_strip_with_tolerance(…,2) → ("流量偏差 6.7%（超出 ±2%）", StripTone::Warn)。
+  - 运行时切容差：同一状态把 cfg.ui_gauge_tolerance_pct 改 10.0、actual=106.8 t=4.1 → tracker "converged"、headline_tone "ok"；t=8.5（alarm_clear_at 自 4.1 起满 4 s）→ 新 INFO 日志含「告警解除」（4 s 清告警保持逻辑照常）。
+- `gauge_tolerance_config_drives_list_card_reading_colour_like_python`（wgpu Harness 1400×860，两个 demo 状态仅 cfg 容差 10/2 不同、冻结轮询、单快照 dev0 106.5/100）：两卡几何相同；列表卡读数区 Rect(cr.left+20..+94, cr.top+68..+92)；容差 10 渲染图读数区精确设备色 #2F6FED 像素 ≥12（实测通过），dim 色 0；容差 2 渲染图 dim 色（flow_visual 2% 的 v2.color=dim_color(device,0.42)）≥12、设备色 0 —— 证明列表读数文字颜色走配置容差（若仍用 DEFAULT 2.0，容差 10 图会是 dim 色而失败）。同图保存为证据图 docs/rust-verify/ui/gauge_tolerance_10pct_card.png。渲染期间无「流量偏差」日志（冻结轮询）。
+- 定向：两个新测 **首次运行即 2 passed（测试执行 5.43 s；编译+运行 114.2 s）**，无需修正。
+- 全量 `cargo test --workspace --offline -- --test-threads=1`：**rc=0，392 passed，0 failed，BAD=0**（app bin 187 = 185+2，554.11 s；core lib 103，8.90 s；daemon_tests 14，12.93 s；config 9，2.34 s；其余同前；整个 cargo 命令 655.5 s；无 d3d10warp.dll 崩溃）；一次通过；两个新测与既有 `settings_safety_page_edits_and_saves_through_the_dialog_like_python`、`card_tracking_feeds_settle_supply_and_recent`、`card_alarm_badges_and_strips` 等均 ok。注：全量测试照例重写已入库的 docs/rust-verify/ui/ui_trend_chart_list.png（渲染噪声），提交前还原。
+
+### 已知差异与局限（P5c 第一百四十九段）
+1. 仍未移植 `device_card._transient_spike`（单次离群读数 1.4 s 尖峰标记，其阈值 `max(6.0, tolerance_pct·2)` 依赖容差）；Rust 目前没有尖峰高亮，本段只把已存在的容差消费者接通，不新增尖峰特性。
+2. 「显示」设置页仍为只读展示（保存对它仍 Notify 只读），因此目前要通过 config.json 的 `ui_gauge_tolerance_pct`、程序化 apply_config_and_save 或下一段可编辑显示页来改容差；Rust 每帧/每回调直接读 cfg，所以容差在 cfg 更新后立即生效（Python 卡片在创建时存 self.tolerance_pct，靠 open_settings 保存后的 _rebuild_cards 才更新；Rust 行为更即时，配置过的事故边界一致）。
+3. `ui_scale_mode`/`ui_scale` 配置仍未被 Rust 启动使用（只有 CLI `--ui-scale`；Python app.resolve_ui_scale 在 QApplication 前按桌面逻辑宽自动选 0.9/1.0/1.25/1.5/1.6 或手动倍率）——属显示页/启动缩放的独立整段缺口，本段未动。
+4. 旧 `card_strip_with`/`card_strip_hint` 包装保留默认 2.0 仅供既有测试/无配置调用；应用内所有绘制、日志镜像、整定、健康色、过滤都走配置容差（grep 已确认只剩这两个包装与 core 测试引用 DEFAULT_TOLERANCE_PCT）。
+5. 仅为离线验证：纯状态断言 + 两个 wgpu 离屏渲染（1400×860，demo 模拟器、手工覆盖快照、冻结轮询）；未做真桌面/真机视觉核对；未触碰 ustc-mw、未连接或写入仪表；未改 Python 参考 3138d28。未改网格 FlowGauge 的 tol 传递（该处本来就传 cfg 值，本段只改其 cstate/tone/rail/badge 用同一 tol）。
+6. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–149 段**；将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+

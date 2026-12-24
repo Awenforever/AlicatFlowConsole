@@ -7959,6 +7959,157 @@ fn settings_safety_page_edits_and_saves_through_the_dialog_like_python() {
 }
 
 #[test]
+fn gauge_tolerance_config_drives_card_state_alarms_settle_headline_and_filters_like_python() {
+    // main_window._make_card passes cfg.ui_gauge_tolerance_pct to every DeviceCard; device_card.update_snapshot hands
+    // it to _settle.update(...) and build_device_view_state(..., self.tolerance_pct), and _flow_visual(...) uses it.
+    // Before part 149 Rust hard-coded view_state::DEFAULT_TOLERANCE_PCT (2.0) in card_view_state / flow_visual /
+    // SettleTracker.update / the alarm mirror / headline tone / the status filter, so a configured tolerance (for
+    // example 10 %) changed only the grid gauge arc. Scenario: setpoint 100, actual ~106.5 → deviation 6.5 %:
+    //   tolerance 2  → outside ±2 (inside the 8 % drift band): settle "settling" then "failed", WARN alarm
+    //                  "流量偏差 6.5%（超出 ±2%）" logged, badge strip Warn, headline warn, "需关注" keeps the card,
+    //                  flow visual "有偏差" (dimmed device colour).
+    //   tolerance 10 → inside ±10: settle "converged", no alarm, no WARN, headline ok, "需关注" hides the card,
+    //                  flow visual "完美" (device colour), strip has no deviation line.
+    use crate::ui::main_view::{card_strip_with_tolerance, flow_visual, CardInputs, StripTone};
+    let dev0 = demo_config().devices[0].clone();
+    assert_eq!((dev0.full_scale, dev0.gas.as_str()), (500.0, "CH4"));
+    let mut seed = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    seed.poll_now();
+    let mut base = seed.snapshots[0].clone();
+    assert_eq!(base.device_id, dev0.id);
+    base.online = true; base.setpoint = Some(100.0); base.mass_flow = Some(106.5); base.volumetric_flow = Some(106.5);
+    base.gas = dev0.gas.clone(); base.error.clear(); base.status.clear(); base.retry_count = 0;
+    // fresh real-mode state without an engine (no polling), flipped connected + one snapshot for deterministic tracking
+    let mk = |tol: f64| -> UiState {
+        let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+        st.cfg.ui_gauge_tolerance_pct = tol;
+        st.connected = true;
+        st.snapshots = vec![base.clone()];
+        st.logs.clear();
+        st
+    };
+    let alarm_text = |st: &UiState| -> Vec<(String, String)> { st.logs.iter().filter(|e| e.text.contains("流量偏差")).map(|e| (e.level.clone(), e.text.clone())).collect() };
+    // ---------------- tolerance 10 %
+    let mut a = mk(10.0);
+    a.update_card_tracking(0.0);
+    assert_eq!(a.card_settle.get(&dev0.id).map(|t| t.phase), Some("settling"), "first sample for a setpoint opens the settle window");
+    let mut snap2 = base.clone(); snap2.mass_flow = Some(106.6); snap2.volumetric_flow = Some(106.6);
+    a.snapshots = vec![snap2.clone()];
+    a.update_card_tracking(0.5);
+    assert_eq!(a.card_settle.get(&dev0.id).map(|t| t.phase), Some("converged"), "6.6 % ≤ 10 % tolerance → converged");
+    assert!(alarm_text(&a).is_empty(), "no 流量偏差 alarm at tolerance 10: {:?}", alarm_text(&a));
+    assert!(!a.logs.iter().any(|e| e.level == "WARN" || e.level == "ERROR"), "no WARN/ERROR at tolerance 10: {:?}", a.logs.iter().map(|e| (e.level.clone(), e.text.clone())).collect::<Vec<_>>());
+    assert_eq!(a.headline_tone(), "ok", "headline stays ok at tolerance 10");
+    a.filter_status = "需关注".into();
+    assert!(a.filtered_snapshots().is_empty(), "需关注 filter does not flag a 6.5 % deviation at tolerance 10");
+    a.filter_status.clear();
+    let blue = egui::Color32::from_rgb(0x2F, 0x6F, 0xED);
+    let v10 = flow_visual(Some(106.6), Some(100.0), 500.0, 10.0, blue);
+    assert!(v10.perfect && v10.color == blue && !v10.alarm, "tolerance 10 → within ±10 % → device colour: {v10:?}");
+    let strip10 = card_strip_with_tolerance(&snap2, &dev0, &CardInputs::default(), 10.0);
+    assert!(strip10.as_ref().map(|(t, _)| !t.starts_with("流量偏差")).unwrap_or(true), "no deviation line in the strip at tolerance 10: {strip10:?}");
+    // ---------------- tolerance 2 %
+    let mut b = mk(2.0);
+    b.update_card_tracking(0.0);
+    b.snapshots = vec![snap2.clone()];
+    b.update_card_tracking(0.5);
+    assert_eq!(b.card_settle.get(&dev0.id).map(|t| t.phase), Some("settling"), "6.6 % > 2 % and inside the 3 s window → still settling");
+    let mut snap3 = base.clone(); snap3.mass_flow = Some(106.7); snap3.volumetric_flow = Some(106.7);
+    b.snapshots = vec![snap3.clone()];
+    b.update_card_tracking(4.0);
+    assert_eq!(b.card_settle.get(&dev0.id).map(|t| t.phase), Some("failed"), "no progress for a whole settle window outside tolerance → failed");
+    let logged = alarm_text(&b);
+    assert_eq!(logged.len(), 1, "one 流量偏差 WARN mirrored from the card state: {:?}", b.logs.iter().map(|e| (e.level.clone(), e.text.clone())).collect::<Vec<_>>());
+    assert_eq!(logged[0].0, "WARN");
+    assert!(logged[0].1.contains(&format!("{}（CH4） 流量偏差 6.7%（超出 ±2%）", dev0.label)), "mirrored alarm text uses the configured tolerance: {}", logged[0].1);
+    assert_eq!(b.headline_tone(), "warn", "headline warn at tolerance 2");
+    b.filter_status = "需关注".into();
+    let shown = b.filtered_snapshots();
+    assert_eq!(shown.iter().map(|s| s.device_id.as_str()).collect::<Vec<_>>(), vec![dev0.id.as_str()], "需关注 keeps the out-of-tolerance card");
+    b.filter_status.clear();
+    let v2 = flow_visual(Some(106.7), Some(100.0), 500.0, 2.0, blue);
+    assert!(!v2.perfect && v2.label == "有偏差" && !v2.alarm && v2.color != blue, "tolerance 2 → outside ±2 but inside the 8 % drift band → dimmed device colour: {v2:?}");
+    let strip2 = card_strip_with_tolerance(&snap3, &dev0, &CardInputs::default(), 2.0).expect("deviation strip");
+    assert_eq!(strip2.0, "流量偏差 6.7%（超出 ±2%）");
+    assert_eq!(strip2.1, StripTone::Warn);
+    // the tolerance is read from the config on every callback: switching the live config to 10 % clears the
+    // drift conclusion on the next changed sample (no alarm, converged again) — the Rust code reads cfg directly.
+    b.cfg.ui_gauge_tolerance_pct = 10.0;
+    let mut snap4 = base.clone(); snap4.mass_flow = Some(106.8); snap4.volumetric_flow = Some(106.8);
+    b.snapshots = vec![snap4];
+    b.update_card_tracking(4.1);
+    assert_eq!(b.card_settle.get(&dev0.id).map(|t| t.phase), Some("converged"), "config tolerance 10 now converges the tracker");
+    assert_eq!(b.headline_tone(), "ok", "headline clears once the tolerance is wide enough");
+    let n_logs = b.logs.len();
+    b.update_card_tracking(8.5);
+    assert!(b.logs.iter().skip(n_logs).any(|e| e.level == "INFO" && e.text.contains("告警解除")), "the cleared 流量偏差 follows the 4 s clear hold and logs 告警解除: {:?}", b.logs.iter().skip(n_logs).map(|e| (e.level.clone(), e.text.clone())).collect::<Vec<_>>());
+}
+
+#[test]
+fn gauge_tolerance_config_drives_list_card_reading_colour_like_python() {
+    // Paint path of the list card after part 149: the reading colour is flow_visual(..., cfg.ui_gauge_tolerance_pct)
+    // and the card state (tone/rail/badge) uses the same configured tolerance. Scenario: setpoint 100, actual 106.5
+    // (6.5 % deviation), full scale 500. Config tolerance 10 → reading in the device colour #2F6FED (完美);
+    // config tolerance 2 → dimmed device colour (有偏差), zero device-colour pixels in the reading text.
+    use crate::ui::main_view::flow_visual;
+    use egui_kittest::Harness;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dev0 = demo_config().devices[0].clone();
+    let mut seed = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    seed.poll_now();
+    let mut base = seed.snapshots[0].clone();
+    base.online = true; base.setpoint = Some(100.0); base.mass_flow = Some(106.5); base.volumetric_flow = Some(106.5);
+    base.gas = dev0.gas.clone(); base.error.clear(); base.status.clear(); base.retry_count = 0;
+    let blue = egui::Color32::from_rgb(0x2F, 0x6F, 0xED);
+    let render = |tol: f64| -> (image::RgbaImage, egui::Rect) {
+        let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        state.freeze_poll = true;
+        state.cfg.ui_gauge_tolerance_pct = tol;
+        state.snapshots = vec![base.clone()];
+        state.logs.clear();
+        let view = MainView::new(state);
+        let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1400.0, 860.0)).with_max_steps(8)
+            .with_step_dt(1.0 / 60.0).with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+        h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+        let cr = h.state().last_card_rects.iter().find(|(id, _)| id == &dev0.id).map(|(_, r)| *r).expect("dev0 card rect");
+        assert!(h.state().state.logs.iter().all(|e| !e.text.contains("流量偏差")), "render polling did not run / no deviation log for a static snapshot");
+        let img = h.render().expect("wgpu render");
+        (img, cr)
+    };
+    let count = |img: &image::RgbaImage, r: egui::Rect, c: egui::Color32| -> usize {
+        let mut n = 0;
+        for y in (r.top().floor().max(0.0) as u32)..(r.bottom().ceil().min(img.height() as f32) as u32) {
+            for x in (r.left().floor().max(0.0) as u32)..(r.right().ceil().min(img.width() as f32) as u32) {
+                let p = img.get_pixel(x, y);
+                if p[0] == c.r() && p[1] == c.g() && p[2] == c.b() { n += 1; }
+            }
+        }
+        n
+    };
+    let (img10, cr10) = render(10.0);
+    let (img2, cr2) = render(2.0);
+    assert!((cr10.width() - cr2.width()).abs() < 0.01 && (cr10.height() - cr2.height()).abs() < 0.01, "same card geometry");
+    // reading text: actual value starts at (cr.left+23, cr.top+79) in semibold 17; unit follows on the same line
+    let reading = |cr: egui::Rect| egui::Rect::from_min_max(egui::pos2(cr.left() + 20.0, cr.top() + 68.0), egui::pos2(cr.left() + 94.0, cr.top() + 92.0));
+    let v10 = flow_visual(Some(106.5), Some(100.0), 500.0, 10.0, blue);
+    let v2 = flow_visual(Some(106.5), Some(100.0), 500.0, 2.0, blue);
+    assert!(v10.perfect && v10.color == blue);
+    assert!(!v2.perfect && v2.label == "有偏差" && v2.color != blue);
+    let r10 = reading(cr10); let r2 = reading(cr2);
+    let blue10 = count(&img10, r10, blue);
+    let dim10 = count(&img10, r10, v2.color);
+    let blue2 = count(&img2, r2, blue);
+    let dim2 = count(&img2, r2, v2.color);
+    assert!(blue10 >= 12, "tolerance 10: reading glyphs in the device colour #2F6FED ({blue10} exact px)");
+    assert_eq!(dim10, 0, "tolerance 10: no dimmed reading pixels");
+    assert!(dim2 >= 12, "tolerance 2: reading glyphs in the dimmed device colour ({dim2} exact px)");
+    assert_eq!(blue2, 0, "tolerance 2: no undimmed device-colour pixels in the reading text");
+    let docs = worktree().join("docs/rust-verify/ui");
+    let _ = std::fs::create_dir_all(&docs);
+    img10.save(docs.join("gauge_tolerance_10pct_card.png")).expect("save evidence png");
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;

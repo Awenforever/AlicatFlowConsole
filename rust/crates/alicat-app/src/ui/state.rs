@@ -1350,7 +1350,7 @@ impl UiState {
             let settle = self.card_settle.get(&device.id).map(|t| t.phase).unwrap_or("");
             let recent = self.card_recent.get(&device.id).map(|v| v.as_slice()).unwrap_or(&[]);
             let warning = self.supply_warnings.get(&device.id);
-            let card = alicat_core::view_state::build_card_state(device, Some(snap), alicat_core::view_state::DEFAULT_TOLERANCE_PCT, settle, recent, warning);
+            let card = alicat_core::view_state::build_card_state(device, Some(snap), self.cfg.ui_gauge_tolerance_pct, settle, recent, warning);
             match card.status_tone {
                 "error" => error = true,
                 "warn" => warn = true,
@@ -1458,13 +1458,16 @@ impl UiState {
     /// (device_card.update_snapshot). Only a changed snapshot advances the settle tracker and the
     /// history, like Python's snapshot signature check.
     pub fn update_card_tracking(&mut self, now: f64) {
-        use alicat_core::view_state::{deviation_pct, SettleTracker, DEFAULT_TOLERANCE_PCT, SETTLE_SECONDS};
+        use alicat_core::view_state::{deviation_pct, SettleTracker, SETTLE_SECONDS};
+        // main_window._make_card builds every DeviceCard with cfg.ui_gauge_tolerance_pct and each card hands it to
+        // SettleTracker.update and build_device_view_state: the alarm mirror below must derive the same state.
+        let tolerance_pct = self.cfg.ui_gauge_tolerance_pct;
         if !self.connected {
             // main_window._update_cards runs with no snapshots too (card.update_snapshot(None, …) → offline state,
             // alarms empty): the alarm mirror then arms its 4 s clear hold and later logs 告警解除.
             let devices = self.cfg.devices.clone();
             for device in devices.iter().filter(|d| d.enabled) {
-                let card = alicat_core::view_state::build_card_state(device, None, DEFAULT_TOLERANCE_PCT, "", &[], None);
+                let card = alicat_core::view_state::build_card_state(device, None, tolerance_pct, "", &[], None);
                 self.log_device_alarms(device, &card, false, now);
             }
             if !self.supply_warnings.is_empty() || !self.supply_log_seen.is_empty() {
@@ -1536,7 +1539,7 @@ impl UiState {
                 let dev = deviation_pct(device, snap.as_ref());
                 let setpoint = snap.as_ref().and_then(|s| s.setpoint);
                 let tracker = self.card_settle.entry(device.id.clone()).or_insert_with(|| SettleTracker::new(SETTLE_SECONDS));
-                tracker.update(now, setpoint, dev, DEFAULT_TOLERANCE_PCT);
+                tracker.update(now, setpoint, dev, tolerance_pct);
                 // main_window._append_trends: no curve samples while the memory watchdog has shed trend collection
                 if !self.trend_shed {
                     let recent = self.card_recent.entry(device.id.clone()).or_default();
@@ -1551,7 +1554,7 @@ impl UiState {
                 let settle = self.card_settle.get(&device.id).map(|t| t.phase).unwrap_or("");
                 let recent = self.card_recent.get(&device.id).map(|v| v.as_slice()).unwrap_or(&[]);
                 let warning = self.supply_warnings.get(&device.id);
-                let card = alicat_core::view_state::build_card_state(device, snap.as_ref(), DEFAULT_TOLERANCE_PCT, settle, recent, warning);
+                let card = alicat_core::view_state::build_card_state(device, snap.as_ref(), tolerance_pct, settle, recent, warning);
                 let supply_present = warning.is_some();
                 self.log_device_alarms(device, &card, supply_present, now);
             }
@@ -1925,7 +1928,7 @@ impl UiState {
         self.snapshots.iter().filter(|s| {
             let device = self.cfg.devices.iter().find(|d| d.id == s.device_id);
             if !self.filter_device.is_empty() && s.device_id != self.filter_device { return false; }
-            let state = device.map(|d| alicat_core::view_state::build_card_state(d, Some(s), alicat_core::view_state::DEFAULT_TOLERANCE_PCT, "", &[], None));
+            let state = device.map(|d| alicat_core::view_state::build_card_state(d, Some(s), self.cfg.ui_gauge_tolerance_pct, "", &[], None));
             match self.filter_status.as_str() {
                 "在线" => if !s.online { return false; },
                 "离线" => if s.online { return false; },

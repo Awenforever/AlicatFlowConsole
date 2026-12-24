@@ -1131,21 +1131,30 @@ pub enum StripTone { Info, Warn, Error }
 #[derive(Clone, Copy, Default)]
 pub struct CardInputs<'a> { pub settle: &'a str, pub recent: &'a [Option<f64>], pub supply_warning: Option<&'a alicat_core::supply::SupplyWarning> }
 
-fn card_view_state(snap: &DeviceSnapshot, device: &alicat_core::model::DeviceConfig, inp: &CardInputs) -> alicat_core::view_state::CardState {
-    alicat_core::view_state::build_card_state(device, Some(snap), alicat_core::view_state::DEFAULT_TOLERANCE_PCT, inp.settle, inp.recent, inp.supply_warning)
+fn card_view_state(snap: &DeviceSnapshot, device: &alicat_core::model::DeviceConfig, inp: &CardInputs, tolerance_pct: f64) -> alicat_core::view_state::CardState {
+    // device_card.DeviceCard.update_snapshot passes self.tolerance_pct (built from cfg.ui_gauge_tolerance_pct by
+    // main_window._make_card) to build_device_view_state: the tolerance decides deviation alarms, status tone,
+    // settle convergence and the 流量偏差 text, so it must come from the config, not the 2.0 default.
+    alicat_core::view_state::build_card_state(device, Some(snap), tolerance_pct, inp.settle, inp.recent, inp.supply_warning)
 }
 
 /// The list card's bottom strip: alarms (device fault, comm error, flow deviation) win; when
 /// there is no alarm the derived physics line of a flowing meter (with running-point warnings
 /// prefixed) goes there, like device_card.py's reserved alert strip.
-pub fn card_strip_with(snap: &DeviceSnapshot, device: &alicat_core::model::DeviceConfig, inp: &CardInputs) -> Option<(String, StripTone)> {
-    let st = card_view_state(snap, device, inp);
+pub fn card_strip_with_tolerance(snap: &DeviceSnapshot, device: &alicat_core::model::DeviceConfig, inp: &CardInputs, tolerance_pct: f64) -> Option<(String, StripTone)> {
+    let st = card_view_state(snap, device, inp, tolerance_pct);
     if !st.alarms.is_empty() {
         let tone = if st.status_tone == "error" { StripTone::Error } else { StripTone::Warn };
         return Some((st.alarms.join(" · "), tone));
     }
     if st.physics_hint.is_empty() { return None; }
     Some((st.physics_hint, if st.physics_warning { StripTone::Warn } else { StripTone::Info }))
+}
+
+/// Legacy default-tolerance wrapper (tests / idle callers without a config); the painted cards call
+/// card_strip_with_tolerance with cfg.ui_gauge_tolerance_pct.
+pub fn card_strip_with(snap: &DeviceSnapshot, device: &alicat_core::model::DeviceConfig, inp: &CardInputs) -> Option<(String, StripTone)> {
+    card_strip_with_tolerance(snap, device, inp, alicat_core::view_state::DEFAULT_TOLERANCE_PCT)
 }
 
 /// Strip with no runtime inputs (idle tracker, no history, no supply warning).
@@ -1158,7 +1167,7 @@ pub fn card_strip(snap: &DeviceSnapshot, device: Option<&alicat_core::model::Dev
 /// Returns (text, is_warning); None when the device is offline or not flowing.
 pub fn card_strip_hint(snap: &DeviceSnapshot, device: Option<&alicat_core::model::DeviceConfig>) -> Option<(String, bool)> {
     let device = device?;
-    let st = card_view_state(snap, device, &CardInputs::default());
+    let st = card_view_state(snap, device, &CardInputs::default(), alicat_core::view_state::DEFAULT_TOLERANCE_PCT);
     if st.physics_hint.is_empty() { None } else { Some((st.physics_hint, st.physics_warning)) }
 }
 
@@ -3388,7 +3397,7 @@ impl MainView {
             let snap = self.state.snapshots[si].clone();
             let Some(device_index) = self.state.cfg.devices.iter().position(|d| d.id == snap.device_id) else { continue; };
             let device = self.state.cfg.devices[device_index].clone();
-            let cstate = card_view_state(&snap, &device, &self.card_inputs_for(&device));
+            let cstate = card_view_state(&snap, &device, &self.card_inputs_for(&device), tol);
             let tone: &str = if snap.online { cstate.status_tone } else { "" };
             let limit = if device.full_scale > 0.0 { device.full_scale } else { device.max_setpoint };
             let full = limit.max(1e-9);
@@ -5445,7 +5454,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             let d = self.state.cfg.devices.iter().find(|d| d.id == s.device_id);
             let view = d.map(|d| {
                 let inp = self.card_inputs_for(d);
-                let cs = card_view_state(s, d, &inp);
+                let cs = card_view_state(s, d, &inp, self.state.cfg.ui_gauge_tolerance_pct);
                 let warn = inp.supply_warning.map(|w| format!("疑似供气异常：{}", w.text)).unwrap_or_default();
                 (cs.status_tone, cs.connection, cs.status_text, warn)
             });
@@ -5553,11 +5562,12 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             }
         } else {
             let card_h = 113.0_f32; let card_gap = 8.0;
+            let strip_tol = self.state.cfg.ui_gauge_tolerance_pct;
             // a flowing card grows by the physics strip (24px) so the hint has its own reserved line
             let heights: Vec<f32> = visible_idx.iter().map(|&si| {
                 let snap = &self.state.snapshots[si];
                 let device = self.state.cfg.devices.iter().find(|d| d.id == snap.device_id);
-                card_h + if device.map(|d| card_strip_with(snap, d, &self.card_inputs_for(d)).is_some()).unwrap_or(false) { STRIP_EXTRA_H } else { 0.0 }
+                card_h + if device.map(|d| card_strip_with_tolerance(snap, d, &self.card_inputs_for(d), strip_tol).is_some()).unwrap_or(false) { STRIP_EXTRA_H } else { 0.0 }
             }).collect();
             let total_h: f32 = heights.iter().map(|h| h + card_gap).sum::<f32>() - card_gap;
             self.card_drag_geom = CardDragGeom { board: cards_rect, scroll: self.scroll_cards, grid: false,
@@ -5828,7 +5838,8 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let device_index = self.state.cfg.devices.iter().position(|d| d.id == snap.device_id).unwrap_or(si);
         let color = theme::device_color(device_index);
         let online = snap.online;
-        let cstate = device.map(|d| card_view_state(snap, d, &self.card_inputs_for(d)));
+        let tol = self.state.cfg.ui_gauge_tolerance_pct;
+        let cstate = device.map(|d| card_view_state(snap, d, &self.card_inputs_for(d), tol));
         let tone: &str = if online { cstate.as_ref().map(|s| s.status_tone).unwrap_or("ok") } else { "" };
         // side bar (CardBorder._paint_link_bar): connecting → device colour with the pulse alpha;
         // offline → #CBD5E1; online → the state ink (identity colour unless warn/error)
@@ -6109,7 +6120,8 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let device_index = self.state.cfg.devices.iter().position(|d| d.id == snap.device_id).unwrap_or(si);
         let color = theme::device_color(device_index);
         let online = snap.online;
-        let cstate = device.map(|d| card_view_state(snap, d, &self.card_inputs_for(d)));
+        let tol = self.state.cfg.ui_gauge_tolerance_pct;
+        let cstate = device.map(|d| card_view_state(snap, d, &self.card_inputs_for(d), tol));
         // state ink (device_card.set_tone_ink): a red alarm must not sit beside a green identity rail
         let tone = if online { cstate.as_ref().map(|s| s.status_tone).unwrap_or("ok") } else { "" };
         // side bar (CardBorder._paint_link_bar): connecting → device colour with the pulse alpha;
@@ -6279,7 +6291,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let actual = fmt_num(snap.mass_flow, decimals);
         // reading colour: device colour when on target, dimmed when deviating, red when alarming
         // (device_card._flow_visual); the set-point follows the card tone (set_tone_ink on the editor)
-        let fv = flow_visual(snap.mass_flow, snap.setpoint, device.map(|d| d.full_scale).unwrap_or(0.0), alicat_core::view_state::DEFAULT_TOLERANCE_PCT, color);
+        let fv = flow_visual(snap.mass_flow, snap.setpoint, device.map(|d| d.full_scale).unwrap_or(0.0), tol, color);
         let sp_ink = match tone { "error" => Color32::from_rgb(0xC0, 0x32, 0x2F), "warn" => Color32::from_rgb(0xB5, 0x47, 0x08), "muted" => Color32::from_rgb(0x98, 0xA2, 0xB3), _ => INK };
         let af = theme::semibold(17.0);
         widgets::text(&cp, pos2(cr.left() + 23.0, v_y), Align2::LEFT_CENTER, &actual, af.clone(), fv.color);
@@ -6349,7 +6361,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // reserved bottom strip (only on cards that grew for it): the derived physics line of a
         // flowing meter — blue pill when consistent, amber pill when the ratio disagrees.
         if cr.height() > 113.0 + STRIP_EXTRA_H * 0.5 {
-            if let Some((hint, tone)) = device.and_then(|d| card_strip_with(snap, d, &self.card_inputs_for(d))) {
+            if let Some((hint, tone)) = device.and_then(|d| card_strip_with_tolerance(snap, d, &self.card_inputs_for(d), tol)) {
                 let rect_strip = Rect::from_min_size(pos2(cr.left() + 16.0, cr.top() + 108.0), vec2(cr.width() - 32.0, 18.0));
                 let (bg, fg) = match tone {
                     StripTone::Error => (Color32::from_rgb(0xFE, 0xEC, 0xEC), Color32::from_rgb(0xC0, 0x32, 0x2F)),
