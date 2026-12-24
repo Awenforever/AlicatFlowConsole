@@ -49,6 +49,10 @@ pub enum DialogResult {
     DiagnosticLinkCheck,
     DiagnosticTare(String),
     DiagnosticFix(String, serde_json::Value),
+    /// 「需要重启」 message box after a save that changed the UI scale: user chose 重启 (relaunch after exit) …
+    RestartNow,
+    /// … or 稍后 (keep running at the current zoom; the new scale applies on the next manual start).
+    RestartLater,
 }
 
 /// Editable working copy of one device shown in the device-settings dialog.
@@ -1892,6 +1896,41 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
             return Some(DialogResult::Notify("保存设置：当前标签页为只读展示，字段编辑在串口、安全、显示标签页与设备对话框中提供".into()));
         }
     }
+    result
+}
+
+/// Geometry of the 「需要重启」 message box (compact_settings.SettingsDialog._save QMessageBox) painted over the
+/// still-open settings dialog: a 440×188 card centred in the window; returns (card, restart button, later button).
+/// The two buttons are 78×30 at the card's bottom-right: primary 重启 on the left, ghost 稍后 on the right
+/// (Python adds 重启 (AcceptRole) first and 稍后 (RejectRole) second).
+pub fn restart_prompt_layout(window: Rect) -> (Rect, Rect, Rect) {
+    let card = Rect::from_center_size(window.center(), vec2(440.0_f32.min(window.width() - 24.0), 188.0_f32.min(window.height() - 24.0)));
+    let btn_w = 78.0_f32; let btn_h = 30.0_f32;
+    let by = card.bottom() - 20.0 - btn_h;
+    let later = Rect::from_min_size(pos2(card.right() - 22.0 - btn_w, by), vec2(btn_w, btn_h));
+    let restart = Rect::from_min_size(pos2(later.left() - 10.0 - btn_w, by), vec2(btn_w, btn_h));
+    (card, restart, later)
+}
+
+/// compact_settings.SettingsDialog._save 687–695: after a successful save that changed (ui_scale_mode, ui_scale)
+/// Python shows QMessageBox(self) with window title 「需要重启」, text 「界面缩放已修改，需要重启软件后生效。」,
+/// informativeText 「现在重启，还是稍后手动重启？」 and buttons 「重启」(AcceptRole) / 「稍后」(RejectRole).
+/// Here the box is painted as a modal layer over the whole window: the scrim swallows every click that is not on
+/// one of the two buttons (later widgets win egui's hit test, so the settings dialog underneath is inert).
+/// Typography/colours follow the Rust dialog style (white card, radius 12, #D0D5DD border), not Qt's native
+/// Windows MessageBox metrics. Esc is handled by MainView as 稍后 (QMessageBox's reject button).
+pub fn paint_restart_prompt(ui: &mut Ui, rect: Rect) -> Option<DialogResult> {
+    let _ = ui.interact(rect, ui.id().with("restart_prompt_scrim"), Sense::click());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(80));
+    let (card, restart, later) = restart_prompt_layout(rect);
+    widgets::rounded(&p, card, 12, SURFACE, Some(Color32::from_rgb(0xD0, 0xD5, 0xDD)));
+    widgets::text(&p, pos2(card.left() + 22.0, card.top() + 24.0), Align2::LEFT_CENTER, "需要重启", theme::semibold(15.0), INK);
+    widgets::text(&p, pos2(card.left() + 22.0, card.top() + 62.0), Align2::LEFT_CENTER, "界面缩放已修改，需要重启软件后生效。", theme::regular(12.5), INK);
+    widgets::text(&p, pos2(card.left() + 22.0, card.top() + 86.0), Align2::LEFT_CENTER, "现在重启，还是稍后手动重启？", theme::regular(12.5), MUTED);
+    let mut result = None;
+    if primary(ui, &p, restart, "重启", ui.id().with("restart_prompt_restart")) { result = Some(DialogResult::RestartNow); }
+    if ghost(ui, &p, later, "稍后", true, ui.id().with("restart_prompt_later")) && result.is_none() { result = Some(DialogResult::RestartLater); }
     result
 }
 

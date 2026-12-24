@@ -8222,11 +8222,12 @@ fn ui_scale_resolution_follows_python_app_resolve_ui_scale() {
 }
 
 #[test]
-fn settings_display_save_persists_logs_restart_notice_only_when_scale_changes_and_keeps_connection() {
+fn settings_display_save_opens_restart_prompt_only_when_scale_changes_and_keeps_connection() {
     // main_window.open_settings after SettingsDialog.accept() on the 显示 page: persist the four display fields,
     // log the generic non-link summary, never restart the worker/simulator. Tolerance and trend window are read
-    // live by Rust; a changed (scale_mode, round(scale,4)) logs the restart notice (Python raises the 需要重启
-    // QMessageBox and optionally relaunches; Rust logs + closes for now and keeps the current zoom).
+    // live by Rust; a changed (scale_mode, round(scale,4)) opens the 「需要重启」 message box on top of the still-open
+    // settings dialog (Python QMessageBox in SettingsDialog._save) instead of closing: 稍后 closes both and keeps
+    // running at the old zoom, 重启 closes both and requests the relaunch (signal + exit_confirmed).
     use crate::ui::dialogs::DisplayDraft;
     use crate::ui::Dialog;
     use crate::ui::dialogs::DialogResult;
@@ -8282,7 +8283,8 @@ fn settings_display_save_persists_logs_restart_notice_only_when_scale_changes_an
         assert!(!dir.join("cfg-display-invalid.json").exists(), "nothing written on validation failure");
         assert_eq!(view.state.connected_at, conn_before);
     }
-    // (3) scale change (manual + 1.50): summary line followed by the restart notice; live zoom untouched
+    // (3) scale change (manual + 1.50): summary logged, 「需要重启」 box opened over the still-open settings dialog;
+    // 稍后 closes both, keeps running at the old zoom and logs nothing more
     {
         let mut view = MainView::new(mkstate("cfg-display-3.json"));
         let conn_before = view.state.connected_at;
@@ -8291,24 +8293,43 @@ fn settings_display_save_persists_logs_restart_notice_only_when_scale_changes_an
         let zoom_before = view.ui_scale;
         view.apply_dialog_result(DialogResult::SaveDisplay(draft));
         let logs: Vec<(String, String)> = view.state.logs.iter().map(|e| (e.level.clone(), e.text.clone())).collect();
-        assert_eq!(logs.len(), 2, "summary + restart notice: {logs:?}");
-        assert_eq!(logs[0], ("INFO".into(), "设置已保存；本次改动不影响连接，保持在线。".into()));
-        assert_eq!(logs[1], ("INFO".into(), "界面缩放已修改，需要重启软件后生效。".into()));
+        assert_eq!(logs, vec![("INFO".into(), "设置已保存；本次改动不影响连接，保持在线。".to_string())], "only the saved summary is logged (the restart notice is the modal box, not a log line): {logs:?}");
+        assert!(view.restart_prompt, "a changed (mode, round(scale,4)) opens the 「需要重启」 message box");
+        assert!(view.dialog == Dialog::Settings, "the settings dialog stays open behind the message box until the user answers");
+        assert!(view.dialog_state.display_draft.is_none() && view.dialog_state.error.is_none(), "the saved draft is consumed");
+        assert!(!view.relaunch_requested && !view.exit_confirmed, "nothing is relaunched before the user picks a button");
         assert_eq!((view.state.cfg.ui_scale_mode.as_str(), view.state.cfg.ui_scale), ("manual", 1.5));
         assert_eq!(view.ui_scale, zoom_before, "the running zoom is not changed; the new scale applies on the next start");
-        assert!(view.dialog == Dialog::None && view.dialog_state.display_draft.is_none());
         assert_eq!(view.state.connected_at, conn_before, "no reconnect for a display change");
         let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("cfg-display-3.json")).unwrap()).unwrap();
         assert_eq!((saved["ui_scale_mode"].as_str(), saved["ui_scale"].as_f64()), (Some("manual"), Some(1.5)));
+        // 稍后 (RejectRole): message box + settings dialog close, app keeps running at the old zoom, no extra log
+        let n_logs = view.state.logs.len();
+        view.apply_dialog_result(DialogResult::RestartLater);
+        assert!(!view.restart_prompt && view.dialog == Dialog::None, "稍后 closes the message box and the settings dialog");
+        assert!(!view.relaunch_requested && !view.exit_confirmed, "稍后 keeps the app running");
+        assert_eq!(view.state.logs.len(), n_logs, "answering 稍后 logs nothing");
     }
-    // (4) mode change alone counts (auto+1.00 → manual+1.00): Python compares the (mode, round(scale,4)) tuple
+    // (4) mode change alone counts (auto+1.00 → manual+1.00): Python compares the (mode, round(scale,4)) tuple;
+    // 重启 closes both and requests the relaunch through the shared flag handed in by run_gui, plus the confirmed exit
     {
+        use crate::ui::Dialog;
         let mut view = MainView::new(mkstate("cfg-display-4.json"));
+        let signal = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        view.relaunch_signal = Some(signal.clone());
         let draft = DisplayDraft { gauge_tolerance: "2.0".into(), trend_window_s: "60".into(), scale_mode: "manual".into(), ui_scale: "1.00".into() };
         view.dialog = Dialog::Settings; view.dialog_state.display_draft = Some(draft.clone());
+        let zoom_before = view.ui_scale;
         view.apply_dialog_result(DialogResult::SaveDisplay(draft));
-        let last = view.state.logs.last().map(|e| e.text.clone()).unwrap_or_default();
-        assert_eq!(last, "界面缩放已修改，需要重启软件后生效。", "mode-only change triggers the restart notice");
+        assert_eq!(view.state.logs.len(), 1, "mode-only change: only the saved summary is logged");
+        assert!(view.restart_prompt && view.dialog == Dialog::Settings, "mode-only change opens the 「需要重启」 box");
+        assert!(!signal.load(std::sync::atomic::Ordering::SeqCst), "the relaunch flag is still clear while the box waits for an answer");
+        view.apply_dialog_result(DialogResult::RestartNow);
+        assert!(!view.restart_prompt && view.dialog == Dialog::None, "重启 closes the message box and the settings dialog");
+        assert!(view.relaunch_requested && view.exit_confirmed, "重启 asks run_gui to relaunch after a normal confirmed exit");
+        assert!(signal.load(std::sync::atomic::Ordering::SeqCst), "the shared relaunch flag is set for run_gui");
+        assert_eq!(view.ui_scale, zoom_before, "even 重启 does not zoom the running window; the new process starts with the saved scale");
+        assert_eq!(view.state.cfg.ui_scale_mode, "manual");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -8318,7 +8339,8 @@ fn settings_display_page_edits_and_saves_through_the_dialog_like_python() {
     // The 显示 tab is an editable 视图 card: 实际/设定容差, 趋势时间窗口, 界面缩放 (combo cycles auto ↔ manual) and
     // 缩放倍数 (disabled grey field while auto, editable after switching to 手动). Edits stay in DisplayDraft across
     // frames; an invalid tolerance on 保存 keeps the dialog open with inline error + WARN and writes nothing; a
-    // valid save persists the four fields, logs the summary and (scale changed) the restart notice.
+    // valid save persists the four fields and logs the summary; because the scale changed the 「需要重启」 message
+    // box then opens on top of the still-open dialog and 稍后 closes both.
     use crate::ui::dialogs::DisplayDraft;
     use egui_kittest::Harness;
     use crate::ui::Dialog;
@@ -8398,29 +8420,170 @@ fn settings_display_page_edits_and_saves_through_the_dialog_like_python() {
     assert!(!dir.join("cfg-display-ui.json").exists(), "nothing written on validation failure");
     assert_eq!(harn.state().state.cfg.ui_gauge_tolerance_pct, 2.0);
     assert_eq!((draft(&harn).trend_window_s.as_str(), draft(&harn).scale_mode.as_str(), draft(&harn).ui_scale.as_str()), ("120", "manual", "1.5"), "draft values remain after the rejected save");
-    // (5) fix tolerance → 10 and save: persisted, dialog closes, summary + restart notice logged (scale changed)
+    // (5) fix tolerance → 10 and save: persisted; the scale changed so the 「需要重启」 box opens over the dialog
     lclick(&mut harn, egui::pos2(324.0, row_y(0.0)));
     ctrl_a(&mut harn);
     type_text(&mut harn, "10");
     assert_eq!(draft(&harn).gauge_tolerance, "10");
     let n_before_save = harn.state().state.logs.len();
     lclick(&mut harn, save_btn);
-    assert!(harn.state().dialog == Dialog::None, "valid save closes the dialog");
-    assert!(harn.state().dialog_state.display_draft.is_none() && harn.state().dialog_state.error.is_none());
+    assert!(harn.state().dialog == Dialog::Settings, "with a scale change the settings dialog stays open behind the 需要重启 box");
+    assert!(harn.state().restart_prompt, "scale change opens the restart message box");
+    assert!(harn.state().dialog_state.error.is_none(), "no inline error after a successful save");
+    // the dialog underneath is still painted every frame, so its draft is re-initialised from the saved config (inert:
+    // the scrim swallows every click while the message box is up)
+    if let Some(d) = &harn.state().dialog_state.display_draft { assert_eq!(d, &DisplayDraft::from_cfg(&harn.state().state.cfg), "draft under the message box reflects the saved config"); }
     let c = &harn.state().state.cfg;
     assert_eq!((c.ui_gauge_tolerance_pct, c.ui_trend_window_s, c.ui_scale_mode.as_str(), c.ui_scale), (10.0, 120.0, "manual", 1.5));
     let new_logs: Vec<(String, String)> = harn.state().state.logs.iter().skip(n_before_save).map(|e| (e.level.clone(), e.text.clone())).collect();
-    assert_eq!(new_logs.len(), 2, "summary + restart notice after the valid save (the earlier rejected-save WARN is before the watermark): {new_logs:?}");
-    assert_eq!(new_logs[0], ("INFO".into(), "设置已保存；本次改动不影响连接，保持在线。".into()));
-    assert_eq!(new_logs[1], ("INFO".into(), "界面缩放已修改，需要重启软件后生效。".into()));
+    assert_eq!(new_logs, vec![("INFO".into(), "设置已保存；本次改动不影响连接，保持在线。".to_string())], "only the saved summary is logged (the earlier rejected-save WARN is before the watermark): {new_logs:?}");
     assert!(!harn.state().state.connected, "saving display fields does not connect or reconnect");
+    assert!(!harn.state().relaunch_requested && !harn.state().exit_confirmed, "waiting for the user's answer does not relaunch");
     let path = dir.join("cfg-display-ui.json");
     assert!(path.exists(), "config persisted");
     let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!((saved["ui_gauge_tolerance_pct"].as_f64(), saved["ui_trend_window_s"].as_f64(), saved["ui_scale"].as_f64()), (Some(10.0), Some(120.0), Some(1.5)));
     assert_eq!((saved["ui_scale_mode"].as_str(), saved["safety"]["on_failure"].as_str(), saved["crash_policy"].as_str()), (Some("manual"), Some("shut_all"), Some("zero")), "display save leaves safety/crash policy untouched");
+    // (6) the message box is painted on top of the dialog (evidence screenshot), then 稍后 closes the box + dialog
+    let img_prompt = harn.render().expect("wgpu render restart prompt");
+    img_prompt.save(docs.join("settings_restart_prompt.png")).expect("save evidence png");
+    let wrect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
+    let (_, _, later_btn) = crate::ui::dialogs::restart_prompt_layout(wrect);
+    lclick(&mut harn, later_btn.center());
+    assert!(!harn.state().restart_prompt && harn.state().dialog == Dialog::None, "稍后 closes the message box and the settings dialog");
+    assert!(!harn.state().relaunch_requested && !harn.state().exit_confirmed, "稍后 does not exit or relaunch");
+    assert_eq!(harn.state().state.logs.len(), n_before_save + 1, "answering 稍后 logs nothing more");
     drop(harn);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn restart_prompt_modal_blocks_dialog_clicks_and_restart_button_requests_relaunch_like_python() {
+    // compact_settings.SettingsDialog._save 687–695: QMessageBox(self) 「需要重启」 sits on top of the still-open
+    // settings dialog; its scrim makes the dialog underneath inert; 「重启」 closes the message box + settings dialog
+    // and triggers the relaunch (Python restart_application), 「稍后」 just closes both. Rust: MainView.restart_prompt
+    // / DialogResult::RestartNow|RestartLater; 重启 sets relaunch_requested + the run_gui signal + exit_confirmed.
+    use egui_kittest::Harness;
+    use crate::ui::dialogs::{restart_prompt_layout, DisplayDraft};
+    use crate::ui::Dialog;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("alicat-restart-modal-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cfg = demo_config();
+    cfg.io_daemon = false; // no daemon RPC from the confirmed-exit path in this test
+    let mut state = UiState::new(cfg, "config.example.json".into(), false, false);
+    state.config_path_override = Some(dir.join("cfg-restart.json"));
+    state.stats_path = dir.join("stats.json");
+    state.set_session_base(dir.join("logs"));
+    state.logs.clear();
+    let mut view = MainView::dialog_only(state, Dialog::Settings);
+    view.dialog_state.settings_tab = 3;
+    // an unsaved edit that WOULD be written if the dialog behind the message box still accepted clicks
+    view.dialog_state.display_draft = Some(DisplayDraft { gauge_tolerance: "50.0".into(), trend_window_s: "60".into(), scale_mode: "manual".into(), ui_scale: "1.50".into() });
+    let signal = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    view.relaunch_signal = Some(signal.clone());
+    let (w, h) = (984.0_f32, 807.0_f32);
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_step_dt(1.0 / 60.0).with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step(); harn.step();
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let px = |img: &image::RgbaImage, x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let wrect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
+    let (card, restart_btn, later_btn) = restart_prompt_layout(wrect);
+    // geometry: 440×188 centred, buttons 78×30 at the bottom-right: primary 重启 left of ghost 稍后
+    assert!((card.width() - 440.0).abs() < 0.01 && (card.height() - 188.0).abs() < 0.01 && (card.center() - wrect.center()).length() < 0.01, "card centred 440×188: {card:?}");
+    assert!((restart_btn.width() - 78.0).abs() < 0.01 && (restart_btn.height() - 30.0).abs() < 0.01 && (later_btn.width() - 78.0).abs() < 0.01, "buttons 78×30");
+    assert!((restart_btn.right() + 10.0 - later_btn.left()).abs() < 0.01 && (later_btn.right() - (card.right() - 22.0)).abs() < 0.01 && (later_btn.bottom() - (card.bottom() - 20.0)).abs() < 0.01, "buttons at the card's bottom-right with 10 px gap: {restart_btn:?} {later_btn:?}");
+    // (1) before the message box: plain settings dialog, empty background pixel = dialog BG #F5F7FA, no prompt state
+    assert!(!harn.state().restart_prompt && harn.state().dialog == Dialog::Settings);
+    let img0 = harn.render().expect("wgpu render plain settings dialog");
+    let bg = px(&img0, 20.0, 281.0);
+    assert_eq!(bg, [0xF5, 0xF7, 0xFA], "dialog background pixel before the message box");
+    let card_probe = px(&img0, card.left() + 6.0, card.center().y);
+    assert_ne!(card_probe, [0xFF, 0xFF, 0xFF], "before the prompt that spot is not a white message card yet: {card_probe:?}");
+    // (2) open the message box (what SaveDisplay does after a scale change): scrim dims the dialog, white card painted
+    harn.state_mut().restart_prompt = true;
+    harn.step(); harn.step();
+    let img = harn.render().expect("wgpu render restart prompt");
+    let dim = px(&img, 20.0, 281.0);
+    assert!(dim[0] < bg[0] && dim[1] < bg[1] && dim[2] < bg[2], "the scrim dims the dialog behind the message box: {bg:?} → {dim:?}");
+    assert_eq!(px(&img, card.left() + 6.0, card.center().y), [0xFF, 0xFF, 0xFF], "white card (radius corner avoided)");
+    let dark = |r: egui::Rect, c: [u8; 3], tol: u8| -> usize {
+        let mut n = 0;
+        for y in (r.top().floor() as i32)..=(r.bottom().ceil() as i32) { for x in (r.left().floor() as i32)..=(r.right().ceil() as i32) {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let p = img.get_pixel(x as u32, y as u32); if (p[0] as i32 - c[0] as i32).abs() <= tol as i32 && (p[1] as i32 - c[1] as i32).abs() <= tol as i32 && (p[2] as i32 - c[2] as i32).abs() <= tol as i32 { n += 1; } }
+        } }
+        n
+    };
+    let title_ink = dark(egui::Rect::from_min_max(egui::pos2(card.left() + 20.0, card.top() + 10.0), egui::pos2(card.left() + 140.0, card.top() + 40.0)), [0x18, 0x22, 0x35], 40);
+    assert!(title_ink >= 20, "需要重启 title glyphs in dark ink: {title_ink} px");
+    let body_ink = dark(egui::Rect::from_min_max(egui::pos2(card.left() + 20.0, card.top() + 50.0), egui::pos2(card.right() - 10.0, card.top() + 100.0)), [0x18, 0x22, 0x35], 90);
+    assert!(body_ink >= 40, "message text glyphs (界面缩放已修改… / 现在重启…): {body_ink} px");
+    // primary 重启 button is filled with ACCENT #316CF4; the ghost 稍后 button is a light ordinary button
+    assert_eq!(px(&img, restart_btn.left() + 4.0, restart_btn.center().y), [0x31, 0x6C, 0xF4], "重启 is the blue primary button");
+    let later_fill = px(&img, later_btn.left() + 4.0, later_btn.center().y);
+    assert!(later_fill[0] > 200 && later_fill[1] > 200 && later_fill[2] > 200, "稍后 is an ordinary light button: {later_fill:?}");
+    // (3) modal: clicking where the settings dialog's 保存 button sits does NOT reach it (scrim swallows the click)
+    let save_btn = egui::pos2(984.0 - 24.0 - 56.0 + 28.0, 807.0 - 52.0 + 15.0);
+    let n_logs = harn.state().state.logs.len();
+    lclick(&mut harn, save_btn);
+    assert!(harn.state().dialog == Dialog::Settings && harn.state().restart_prompt, "the message box stays open");
+    assert_eq!(harn.state().state.cfg.ui_gauge_tolerance_pct, 2.0, "the dialog behind the scrim did not save the unsaved 50.0 draft");
+    assert_eq!(harn.state().state.cfg.ui_scale_mode, "auto", "the dialog behind the scrim did not save the unsaved manual 1.5 draft");
+    assert_eq!(harn.state().state.logs.len(), n_logs, "no saved/notify log from the blocked click");
+    assert!(!dir.join("cfg-restart.json").exists(), "nothing written by the blocked click");
+    // (4) clicking 重启: message box + settings dialog close, relaunch requested (signal for run_gui), confirmed exit
+    lclick(&mut harn, restart_btn.center());
+    assert!(!harn.state().restart_prompt && harn.state().dialog == Dialog::None, "重启 closes the message box and the settings dialog");
+    assert!(harn.state().relaunch_requested, "重启 requests the relaunch");
+    assert!(signal.load(std::sync::atomic::Ordering::SeqCst), "the shared run_gui flag is set");
+    assert!(harn.state().exit_confirmed, "重启 takes the normal confirmed-exit path (stats closed, daemon shutdown, window closes)");
+    assert_eq!(harn.state().state.cfg.ui_gauge_tolerance_pct, 2.0, "answering the message box never re-saves the discarded draft");
+    drop(harn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn restart_prompt_escape_means_later_and_relaunch_args_keep_the_command_line_like_python() {
+    // QMessageBox Esc activates the reject button (稍后): the message box + settings dialog close, the app keeps
+    // running at the current zoom, nothing is relaunched. relaunch.restart_application re-runs the same command
+    // line (sys.argv[1:], cwd): relaunch_args_from drops argv[0] and keeps every other argument verbatim.
+    use egui_kittest::Harness;
+    use crate::ui::relaunch_args_from;
+    use crate::ui::Dialog;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    state.logs.clear();
+    let mut view = MainView::dialog_only(state, Dialog::Settings);
+    view.dialog_state.settings_tab = 3;
+    view.restart_prompt = true;
+    let signal = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    view.relaunch_signal = Some(signal.clone());
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(8)
+        .with_step_dt(1.0 / 60.0).with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step(); harn.step();
+    assert!(harn.state().restart_prompt && harn.state().dialog == Dialog::Settings);
+    let n_logs = harn.state().state.logs.len();
+    harn.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); harn.step();
+    harn.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); harn.step(); harn.step();
+    assert!(!harn.state().restart_prompt, "Esc dismisses the 「需要重启」 message box");
+    assert!(harn.state().dialog == Dialog::None, "Esc (稍后) also closes the settings dialog, like accept() after the QMessageBox");
+    assert!(!harn.state().relaunch_requested && !harn.state().exit_confirmed, "Esc never relaunches or exits");
+    assert!(!signal.load(std::sync::atomic::Ordering::SeqCst), "the run_gui relaunch flag stays clear");
+    assert_eq!(harn.state().state.logs.len(), n_logs, "Esc logs nothing");
+    assert!(!harn.state().state.connected);
+    drop(harn);
+    // relaunch command line: program name dropped, all flags/values kept in order (OsStrings, paths with spaces survive)
+    let args = relaunch_args_from(["AlicatFlowConsole.exe", "--demo", "--config", "C:\\data dir\\cfg.json", "--ui-scale", "1.5", "--control-port", "8767"]);
+    assert_eq!(args, vec![std::ffi::OsString::from("--demo"), "--config".into(), "C:\\data dir\\cfg.json".into(), "--ui-scale".into(), "1.5".into(), "--control-port".into(), "8767".into()]);
+    let none = relaunch_args_from(["AlicatFlowConsole.exe"]);
+    assert!(none.is_empty(), "no arguments → the relaunched process starts with none");
+    let empty: Vec<std::ffi::OsString> = relaunch_args_from(Vec::<std::ffi::OsString>::new());
+    assert!(empty.is_empty(), "empty argv stays empty");
 }
 
 #[test]

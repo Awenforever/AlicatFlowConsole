@@ -824,6 +824,10 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
         }
     }
     let mut view = ui::MainView::new(state);
+    // Python relaunch.restart_application re-runs the same command line (sys.argv[1:], cwd) after unlocking: the
+    // 「需要重启」 message box's 重启 button sets this flag; run_gui spawns the new process after eframe returns.
+    let relaunch_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    view.relaunch_signal = Some(relaunch_flag.clone());
     // app.py 530–537: the previous run's session.running marker was found → window._recovered_run = True; the first
     // visible paint then schedules main_window._announce_recovery (_later(1200) from showEvent, 800–809): WARN +
     // 8 s warn toast 「上次运行未正常退出，已重新接管设备；设定值请确认后再继续。」, once.
@@ -867,7 +871,36 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
     )?;
     if let Some(mut server) = control_server.take() { server.stop(); }
     drop(running_guard);
+    let relaunch = relaunch_flag.load(std::sync::atomic::Ordering::SeqCst);
+    // relaunch.restart_application unlocks the single-instance lock before QProcess.startDetached: release ours
+    // first so the new process's acquire_instance_lock does not have to wait for this one to exit.
+    drop(_lock);
+    if relaunch {
+        match spawn_relaunch() {
+            Ok(_) => {}
+            Err(e) => eprintln!("重启失败：{e}"),
+        }
+    }
     Ok(0)
+}
+
+/// relaunch.restart_application (relaunch.py): unlock, QProcess.startDetached(sys.executable, sys.argv[1:],
+/// os.getcwd()), quit 150 ms later. Rust spawns the current executable again with the same arguments and working
+/// directory, detached (DETACHED_PROCESS on Windows: no console of its own, independent of this process's exit),
+/// then run_gui returns 0 and the process ends. Used only by the interactive GUI entry point.
+fn spawn_relaunch() -> std::io::Result<std::process::Child> {
+    let exe = std::env::current_exe()?;
+    let args = ui::relaunch_args_from(std::env::args_os());
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args);
+    if let Ok(cwd) = std::env::current_dir() { cmd.current_dir(cwd); }
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0000_0008);
+    }
+    cmd.spawn()
 }
 
 // ============================================================ Modbus bench checks (P5)

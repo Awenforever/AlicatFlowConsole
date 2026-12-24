@@ -5419,7 +5419,7 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–138 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
 2. 复用的是既有 `alicat_core::scan_apply::infer_role`（其气体→角色映射与 Python `ROLE_BY_GAS` 的等价性由既有单测与扫描路径覆盖；本段未改映射）。
 3. 持久化时机：Python 走 250 ms 写合并定时器（`_persist_config` → `_flush_config`）；Rust 在 `from_config_file` 同步写一次（与既有 `finish_card_drag`/`ToggleGrid` 等配置写一致）；写失败记 WARN「保存配置失败：{e}」，迁移仍在内存生效。演示模式两侧都不写盘。
-4. `from_config_file` 在 Rust 中还被 `snapshot_mode`（‑‑snapshot/‑‑ui-smoke 的离屏启动）与非窗口模式共用：带 unknown 角色的真实配置在这些路径启动时也会做同样的内存迁移，非 demo 时会写回配置（与 Python 的 MainWindow 在离屏/窗口初始化时同样运行该迁移并持久化一致）；其它直接 `UiState::new` / `demo_from_config` 的构造（测试、工具）不会自动运行迁移，需显式调用 `infer_missing_roles_and_persist`。
+4. `from_config_file` 在 Rust 中还被 `snapshot_mode`（`--snapshot`/`--ui-smoke` 的离屏启动）与非窗口模式共用：带 unknown 角色的真实配置在这些路径启动时也会做同样的内存迁移，非 demo 时会写回配置（与 Python 的 MainWindow 在离屏/窗口初始化时同样运行该迁移并持久化一致）；其它直接 `UiState::new` / `demo_from_config` 的构造（测试、工具）不会自动运行迁移，需显式调用 `infer_missing_roles_and_persist`。
 5. 测试全部用临时目录/临时配置文件；测试里 `from_config_file` 用 demo=true 调，以免触碰默认配置位置；真实默认配置位置未被测试写入；未做真桌面启动复验；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
 6. 迁移只运行一次（启动时）；运行中改设备气体（设备对话框等）不会再次自动改角色（Python 亦只在 `__init__` 调用 `_infer_missing_roles`；扫描/添加设备路径的 `infer_role` 是另一处，Rust 既有 `scan_apply` 已覆盖）。
 
@@ -5978,4 +5978,60 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 4. **仅 Excel 与运行标签页仍只读展示**（运行页保留重置缓冲按钮；对它们保存仍 Notify 只读，文案更新为“…字段编辑在串口、安全、显示标签页与设备对话框中提供”）；Excel 映射表编辑待后续段。
 5. 启动缩放：resolve_ui_scale/effective_ui_scale 与 Win32 logical_desktop_width 已接入 run_gui；但仅在真实 GUI 启动时经 ensure_boot set_zoom_factor 生效，本段只做了纯函数/状态/离屏 Harness 测试（现有 G18 的 125%/150% 离屏快照使用显式 `--ui-scale`，仍确定性 1.0 默认），未真桌面/真机验证启动缩放后的实际窗口像素与多显示器 DPI 行为；snapshot/--ui-smoke 不读配置缩放（保持既有离屏尺寸/证据稳定）；Rust-only `--ui-scale`（合法有限 >0）仍优先于配置解析，不合法值回退配置解析（旧代码回退 1.0）。
 6. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–150 段**；将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。未触碰 ustc-mw、未连接或写入仪表；未改 Python 参考 3138d28。
+
+
+---
+
+## P5c（第一百五十一段）：把第 150 段留给后续的「需要重启」模态询问框与自动重启（relaunch）补上——保存缩放变更后弹「需要重启」（重启／稍后），重启走正常退出路径后由 GUI 入口重新拉起同一命令行
+
+> 续第 150 段（R166 全局设置显示页可编辑 + 启动缩放解析）。第 150 段记录的第一条局限：Python 的 `SettingsDialog._save` 在缩放改变后弹 QMessageBox「需要重启」（重启/稍后，重启则 `restart_application()`），而 Rust 当时只写一条 INFO「界面缩放已修改，需要重启软件后生效。」并关闭对话框。本段（R167）补上这一语义：模态「需要重启」框（标题／正文／询问句／重启（主按钮）＋稍后（普通按钮），遮罩拦截底层对话框点击，Esc 等同稍后），选重启走正常确认退出路径（结算统计、停守护进程、关窗），GUI 入口在 `eframe::run_native` 返回、单实例锁释放后以同一可执行文件＋同一命令行参数＋同一工作目录以 `DETACHED_PROCESS` 重新拉起；稍后则关闭询问框与设置页、保持当前运行倍率。那条 INFO 重启提示行不再写（以模态框代替，与 Python 一致）。本轮仍按用户指示等通知再做 ustc-mw 部署/真机；只在 invictus 离线改代码、跑测试、离屏渲染，未触碰仪表/部署。
+
+### 基准（Python 参考 3138d28，未改）
+- `compact_settings.py` 671–696 `SettingsDialog._save`：validate_config(new) 通过后 `self.cfg = new; save_config(self.cfg); self.updated = True`；比较 `(new_mode, round(new_scale,4)) != (old_mode, round(old_scale,4))`，变了则：
+  - `box = QMessageBox(self); box.setWindowTitle("需要重启")`
+  - `box.setText("界面缩放已修改，需要重启软件后生效。")`
+  - `box.setInformativeText("现在重启，还是稍后手动重启？")`
+  - `restart = box.addButton("重启", QMessageBox.AcceptRole)`；`box.addButton("稍后", QMessageBox.RejectRole)`；`box.exec()`
+  - `if box.clickedButton() is restart: restart_application()`
+  - 之后 `_save` 返回 True → `accept()` 关闭 SettingsDialog（QMessageBox 是 SettingsDialog 之子，显示时设置对话框仍在后面）。
+- `relaunch.py`：`restart_application()`：取 `app = QApplication.instance()` 的 `_alicat_lock` 并 `unlock()`（释放单实例锁）→ `QProcess.startDetached(sys.executable, list(sys.argv[1:]), os.getcwd())` → `QTimer.singleShot(150, app.quit)`（随后正常退出：closeEvent → 保存布局、停守护进程、退出）。
+- QMessageBox 键盘语义：Esc 激活 RejectRole 按钮（即「稍后」）。
+- 说明：本段未对 Python 的 QMessageBox 做离屏像素探针；模态框外框尺寸/字体用 Rust 对话框样式（白卡片 440×188、圆角 12、#D0D5DD 边、semibold 15 标题、regular 12.5 正文、MUTED 询问句、主按钮 重启＝蓝色 primary、普通按钮 稍后＝ghost、78×30、距卡右 22／底 20、间隔 10），非 Qt 原生 Windows MessageBox 像素级复刻。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/dialogs.rs`（LF）：
+  - `DialogResult` 新增 `RestartNow`（53 行）、`RestartLater`（55 行）。
+  - 新 `pub fn restart_prompt_layout(window: Rect) -> (Rect, Rect, Rect)`（1906 行）：卡片 = 以窗口为中心的 440×188（窗口更小时夹到 window−24）；返回 (card, restart_btn, later_btn)；按钮 78×30，底边距 20、右边距 22，稍后（ghost）在右、重启（primary）在左，间隔 10（对应 Python 先加 重启(AcceptRole) 再加 稍后(RejectRole) 的顺序）。
+  - 新 `pub fn paint_restart_prompt(ui: &mut Ui, rect: Rect) -> Option<DialogResult>`（1922 行）：先 `ui.interact(rect, id("restart_prompt_scrim"), Sense::click())` 并画整窗遮罩（黑 alpha 80）；按 layout 画白卡片、圆角 12；标题「需要重启」semibold 15 INK（卡左+22、顶+24）；正文「界面缩放已修改，需要重启软件后生效。」regular 12.5 INK（顶+62）；询问句「现在重启，还是稍后手动重启？」regular 12.5 MUTED（顶+86）；底部 `primary(..., "重启", id("restart_prompt_restart"))` → Some(RestartNow)；`ghost(..., "稍后", true, id("restart_prompt_later"))` → Some(RestartLater)。遮罩在设置对话框之后注册，egui 命中测试取后注册者，因此底层对话框/tab/保存按钮全部收不到点击。
+- `rust/crates/alicat-app/src/ui/main_view.rs`（CRLF）：
+  - `MainView` 新字段：`pub restart_prompt: bool`（898 行，「需要重启」消息框显示中）；`pub relaunch_requested: bool`（901 行，用户选了重启）；`pub relaunch_signal: Option<Arc<AtomicBool>>`（904 行，供 `run_gui` 在 `run_native` 返回后得知请求；测试/快照视图为 None，测试可注入自己的 Arc 观察）。
+  - `SaveDisplay(draft)` 成功路径（1667 行附近）：仍写 INFO「设置已保存；本次改动不影响连接，保持在线。」、清 `display_draft`/`error`；若 `scale_changed`（mode 变或 `round(scale×10000)` 变）则 `restart_prompt = true` 且保持 `dialog = Dialog::Settings`（设置页留在后面）；否则照旧关对话框。**不再写**第 150 段的 INFO「界面缩放已修改，需要重启软件后生效。」（由模态框取代）。不重连、不改运行中 `view.ui_scale`。
+  - `DialogResult::RestartNow`（1678 行）：清 `restart_prompt`、关设置对话框、复位帮助/设备编辑上下文、`relaunch_requested = true`、写 `relaunch_signal` 为 true、`exit_confirmed = true`（走既有确认退出路径：下帧 paint 顶部先 `close_stats_on_exit` → `shutdown_daemon_on_exit` → `ViewportCommand::Close`）。
+  - `DialogResult::RestartLater`（1691 行）：清 `restart_prompt`、关设置对话框、复位编辑上下文；不退出、不重启、不写日志。
+  - `paint`：窗口关闭请求改开 ExitConfirm 时清 `restart_prompt`（2629 行）；模态对话框块开头「prompt 只能存在于 Settings 之上，否则自动清」（2753 行）；Esc 处理：若 `restart_prompt` 且按 Esc → `apply_dialog_result(DialogResult::RestartLater)`（2757 行，等同 QMessageBox 的 reject 按钮），否则走原有 Esc 关对话框逻辑；在 `dialogs::paint(...)` 返回处理之后，若 `restart_prompt && dialog == Dialog::Settings` 调 `dialogs::paint_restart_prompt(ui, rect)` 并 `apply_dialog_result` 其结果（2804 行）。
+- `rust/crates/alicat-app/src/ui/mod.rs`（追加 62–72 行）：`pub fn relaunch_args_from<I,S>(argv) -> Vec<OsString>`（66 行）——丢掉 argv[0]，其余参数原样按序保留（对应 relaunch.py 的 `sys.argv[1:]`；路径含空格等 OsString 原样）。
+- `rust/crates/alicat-app/src/main.rs`（CRLF）：`run_gui` 在 `MainView::new` 之后建 `relaunch_flag = Arc<AtomicBool>::new(false)` 并挂到 `view.relaunch_signal`（829–830 行）；`eframe::run_native(...)?` 返回后：停控制口服务、`drop(running_guard)`、读 `relaunch_flag`、**`drop(_lock)` 先释放单实例锁**（对应 Python 先 unlock）、若请求则 `spawn_relaunch()`（874–881 行）。新函数 `fn spawn_relaunch() -> std::io::Result<std::process::Child>`（891 行）：`current_exe()` + `ui::relaunch_args_from(std::env::args_os())` + 当前工作目录，stdin/stdout/stderr 接 null；Windows 上 `creation_flags(0x0000_0008)`（DETACHED_PROCESS，无控制台、独立于父进程退出）；失败时 eprintln「重启失败：{e}」不影响正常退出。只在交互 GUI 入口调用；snapshot/CLI 模式不走此路径。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：测试改动与新增（下文）。
+- 证据图：`docs/rust-verify/ui/settings_restart_prompt.png`（984×807；设置页「显示」被遮罩压暗，中央白卡片「需要重启」、两行正文与询问句、蓝色主按钮「重启」与浅色「稍后」；底下仍可见显示页的编辑值 10.0／手动与页脚「保存」；鼠标指针停在保存按钮上）。已查看该图：文字无截断、层级清晰、遮罩覆盖整个对话框。
+
+### 验证
+- 更新既有 `settings_display_save_opens_restart_prompt_only_when_scale_changes_and_keeps_connection`（原 …logs_restart_notice_only…，8225 行）：(1) 仅容差 10.0／趋势 120 → 1 条 INFO 保存行、无提示框、对话框关闭、未重启模拟器等不变；(2) 非法容差 "0" → 保持 Settings、WARN＋error、cfg 不变、草稿保留、未写文件；(3) manual+1.50 → 日志恰 1 条（只有保存行，不再有 INFO 重启行）；`restart_prompt == true`、`dialog == Dialog::Settings`（设置页仍在后）、草稿已消费、error None、尚未 relaunch／exit_confirmed、cfg manual/1.5、view.ui_scale 不变、JSON 正确；随后直接 `apply_dialog_result(RestartLater)` → 提示框与设置页均关、不退出不重启、日志数不变；(4) 仅 mode 变（auto+1.00→manual+1.00）也开提示框，日志仍只有保存行；注入 `Arc<AtomicBool` 后调 `RestartNow` → 提示框＋设置页关闭、relaunch_requested 与 exit_confirmed 为真、共享标志为真、view.ui_scale 仍为旧值、cfg manual。
+- 更新既有 `settings_display_page_edits_and_saves_through_the_dialog_like_python`（8338 行）：合法保存（容差改回 10）后 → 对话框保持 Dialog::Settings、restart_prompt 为真、error None；因底层对话框每帧仍被绘制，其 `display_draft` 会从已保存的 cfg 重新初始化（若 Some 则断言等于 `DisplayDraft::from_cfg(新 cfg)`；被遮罩挡住不产生作用）；水位后新增日志恰 1 条保存行；未连接、relaunch_requested/exit_confirmed 假；JSON 四字段正确、safety/crash_policy 未动；随后渲染并存证据图 `settings_restart_prompt.png`；点击 `稍后` 按钮中心（由 `restart_prompt_layout` 算出）→ restart_prompt false、dialog None、不退出不重启、日志数不再增加。
+- 新测 `restart_prompt_modal_blocks_dialog_clicks_and_restart_button_requests_relaunch_like_python`（8461 行，wgpu Harness 984×807，真实模式未连接＋临时 config/stats/session，cfg.io_daemon=false 避免确认退出路径在测试里发守护 RPC；dialog_only Settings tab 3；预置一个未保存草稿 容差 50.0／manual／1.50——若底层还能被点击就会被写入）：
+  - `restart_prompt_layout(984×807)` → 卡 440×188 居中、按钮 78×30、间距 10、右边距 22、底边距 20。
+  - 打开提示框前：背景像素 (20,281) = 对话框 BG #F5F7FA；卡片位置 (card.left+6, center.y) 尚非白色。
+  - 置 `restart_prompt = true` 重绘：背景像素被遮罩压暗（各通道小于原值）；卡片 (left+6, center.y) 为纯白 #FFFFFF；标题区「需要重启」深墨（#182235 ±40）像素 ≥20；正文/询问句区深墨（±90）≥40；`重启` 按钮内部为 ACCENT #316CF4；`稍后` 按钮内部为浅色（各通道 >200）。
+  - 模态性：点击原设置对话框「保存」按钮所在点 (932,770) → 提示框与设置页仍开、cfg 容差仍 2.0、scale_mode 仍 auto（草稿未被保存）、日志数不变、未写 cfg-restart.json。
+  - 点击 `重启` 中心 → restart_prompt false、dialog None、relaunch_requested true、注入的 shared flag 为 true、exit_confirmed true、cfg 仍 2.0（作答不会把丢弃的草稿再保存）。
+- 新测 `restart_prompt_escape_means_later_and_relaunch_args_keep_the_command_line_like_python`（8551 行）：Harness 984×807 dialog_only Settings tab 3，预置 restart_prompt=true 与注入标志；按 Esc（按下/抬起各一帧）→ restart_prompt false、dialog None、不退出不重启、共享标志仍 false、日志数不变、未连接。`relaunch_args_from(["AlicatFlowConsole.exe","--demo","--config","C:\\data dir\\cfg.json","--ui-scale","1.5","--control-port","8767"])` → 去掉程序名、其余按序原样（含带空格路径）；仅程序名或空 argv → 空。
+- 定向过程（如实）：首次编译+运行 1281.4 s（机器负载重）；6 个相关测试中 4 passed / 2 failed——(a) 新测 A 的「提示框出现前该点为对话框背景」断言失败：该探针点 (card.left+6, center.y) 在提示框出现前位于设置对话框的内容白卡内，像素是白色 #FFFFFF 而非 BG → 改为断言「出现前该点不是纯白卡片」（并保留 (20,281) 的 BG 断言）；(b) 更新后的 test 4 断言保存后 `display_draft.is_none()` 失败：缩放变更后设置页留在后面继续绘制，paint_settings_display 每帧在 `display_draft` 为 None 时从 cfg 重新初始化草稿 → 断言放宽为「error None，且若草稿 Some 则等于 DisplayDraft::from_cfg(已保存 cfg)」。修正后重跑这两个测试（增量编译+运行 931.8 s）：**2 passed（测试执行 5.73 s）**；同一轮先前通过的 4 个测试（test 3、draft 校验、ui_scale 解析、Esc/relaunch_args）未再改动。
+- 全量 `cargo test --workspace --offline -- --test-threads=1`：**rc=0，398 passed，0 failed，BAD=0**（app bin 193 = 191+2 新测、改名/更新不改计数，661.75 s；core lib 103，8.46 s；daemon_tests 14，14.57 s；config 9，0.56 s；其余同前；整个 cargo 命令 1678 s（机器负载重）；无 d3d10warp.dll 崩溃）；一次通过；四个相关测试（restart_prompt_modal_blocks_dialog_clicks_and_restart_button_requests_relaunch_like_python、restart_prompt_escape_means_later_and_relaunch_args_keep_the_command_line_like_python、settings_display_save_opens_restart_prompt_only_when_scale_changes_and_keeps_connection、settings_display_page_edits_and_saves_through_the_dialog_like_python）与既有 settings_display_draft_validates_and_applies_like_python_settings_dialog、ui_scale_resolution_follows_python_app_resolve_ui_scale、snapshot_high_dpi_125_and_150、settings_safety_page_edits… 等均 ok。注：全量测试照例重写已入库的 docs/rust-verify/ui/ui_trend_chart_list.png 与 docs/rust-verify/ui/gauge_tolerance_10pct_card.png（渲染噪声），提交前还原；新证据图 docs/rust-verify/ui/settings_restart_prompt.png 由测试重写后提交（sha256[:16] 9e00c2c9c1c05878 与查看时一致）。
+
+### 已知差异与局限（P5c 第一百五十一段）
+1. **真实 relaunch（spawn_relaunch）未在自动化测试中实际执行**（避免测试真的拉起第二个 GUI 进程）：已用测试覆盖 `relaunch_args_from`（参数传递）、提示框两按钮/Esc 的状态机、共享 Arc 标志设置、exit_confirmed 置位；真正 `eframe::run_native` 返回 → drop 运行守卫/释放单实例锁 → `Command::spawn(DETACHED_PROCESS)` 的路径只在代码层与编译通过层面验证，**未在真桌面点「重启」观察新进程**。若新进程启动失败，旧进程仍正常退出并仅 eprintln「重启失败：{e}」（无 GUI 提示）。
+2. Python 在 QTimer 150 ms 后 quit；Rust 在 run_native 返回后立即 spawn 并退出（无 150 ms 延时；新进程 acquire_instance_lock 有 5 s 等待，旧锁已先释放，语义等价）。事件循环返回与新进程启动之间无重叠，不影响单实例语义。
+3. 「需要重启」框是 Rust 绘制样式的仿 QMessageBox（440×188 白卡、按钮水平排列 重启 左／稍后 右），**未做 Qt 原生 Windows MessageBox 的像素级测量/复刻**（尺寸、字体、按钮顺序外观可能略异；不提供 Qt 的窗口标题栏图标/系统菜单/移动/关闭 X 按钮）；没有 QMessageBox 的「默认按钮焦点环」「回车激活默认按钮」——Enter 不触发任何按钮（Python 的 AcceptRole 默认按钮可能被 Enter 触发；Rust 未实现；Esc＝稍后已实现）。
+4. 遮罩拦截：egui 命中测试由后注册控件获胜，点击/双击都落在遮罩上；但鼠标悬停到底层对话框按钮上时其 hover 样式仍可能出现（被遮罩压暗），且底层对话框每帧仍再绘制一次（其 `display_draft` 从已保存 cfg 重新初始化，无副作用）。若在提示框打开期间窗口被强制关闭（close_requested）→ 切到 ExitConfirm 并清除提示框；内存看门狗 `exit_requested` 走既有退出路径（未专门测试提示框与该路径同时发生）。
+5. 第 150 段写入的 INFO「界面缩放已修改，需要重启软件后生效。」不再出现（改为模态框，与 Python 一致）；REPORT.md §12 (y) 与 FEATURE-CHECKLIST 第 150 段文字中提及该 INFO 的句子在本段更新/追加说明。
+6. 未在真桌面/真机验证：模态框外观、Esc/点击、重启后新进程实际以新缩放启动（需在桌面环境手动点一次「重启」并观察）；仅离屏 wgpu Harness（984×807）与纯函数/状态断言。**构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–151 段**；将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。未触碰 ustc-mw、未连接或写入仪表；未改 Python 参考 3138d28。
 

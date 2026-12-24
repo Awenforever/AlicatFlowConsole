@@ -892,6 +892,16 @@ pub struct MainView {
     pub daemon_shutdown_done: bool,
     /// UI zoom factor (high-DPI screens: 1.25 / 1.5); applied once in ensure_boot.
     pub ui_scale: f32,
+    /// compact_settings.SettingsDialog._save 687–695: after a successful 显示 save that changed the UI scale the
+    /// 「需要重启」 message box is shown on top of the still-open settings dialog (重启 / 稍后). While true the
+    /// message box is modal: the scrim swallows every click outside its two buttons and Esc means 稍后.
+    pub restart_prompt: bool,
+    /// True once the user chose 重启 in that message box: run_gui spawns a fresh copy of this executable with the
+    /// same arguments after the window closed and the instance lock was released (Python QProcess.startDetached).
+    pub relaunch_requested: bool,
+    /// Shared flag handed in by run_gui (None in tests / snapshot views): set to true together with
+    /// relaunch_requested so the GUI entry point learns about the request after eframe::run_native returns.
+    pub relaunch_signal: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Windows chrome pass state (taskbar icon + DWM transitions; see apply_platform_chrome).
     platform_chrome_at: Option<std::time::Instant>,
     platform_chrome_passes: u8,
@@ -1325,7 +1335,7 @@ impl MainView {
         // main_window._build_ui 894: self._rebuild_cards() → _make_card logs the unit declaration lines once at
         // window construction (the mappings come from the loaded config).
         state.log_card_unit_declarations();
-        Self { startup_connect_at: None, recovered_run: false, recovery_announce_at: None, control_zero_at: Vec::new(), diag_tare_job: None, last_grid_rect: None, last_toolbar_enabled: Vec::new(), last_action_rects: Vec::new(), last_action_enabled: Vec::new(), state, exit_confirmed: false, daemon_shutdown_done: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { startup_connect_at: None, recovered_run: false, recovery_announce_at: None, control_zero_at: Vec::new(), diag_tare_job: None, last_grid_rect: None, last_toolbar_enabled: Vec::new(), last_action_rects: Vec::new(), last_action_enabled: Vec::new(), state, exit_confirmed: false, daemon_shutdown_done: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, restart_prompt: false, relaunch_requested: false, relaunch_signal: None, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -1630,8 +1640,8 @@ impl MainView {
                 // config copy; _collect writes ui_scale_mode / ui_scale / ui_gauge_tolerance_pct / ui_trend_window_s
                 // and _save runs validate_config before persisting. Display fields do not touch the live link. The
                 // tolerance and trend window are read from cfg each frame (immediate), while ui_scale is applied
-                // at startup only: when mode or round(scale, 4) changed Python shows the 需要重启 prompt; Rust logs
-                // the restart notice and leaves the current zoom untouched (relaunch prompt not ported yet).
+                // at startup only: when mode or round(scale, 4) changed the 「需要重启」 message box opens on top of
+                // the dialog (重启 → relaunch after exit, 稍后 → keep running); the current zoom stays untouched.
                 let before_cfg = self.state.cfg.clone();
                 let outcome: Result<alicat_core::model::AppConfig, String> = (|| {
                     let mut cfg = self.state.cfg.clone();
@@ -1650,14 +1660,41 @@ impl MainView {
                                 self.cancel_source_pick();
                                 self.state.log_card_unit_declarations();
                                 self.state.push_log("INFO", "设置已保存；本次改动不影响连接，保持在线。".into());
-                                if scale_changed { self.state.push_log("INFO", "界面缩放已修改，需要重启软件后生效。".into()); }
-                                self.dialog_state.display_draft = None; self.dialog_state.error = None; self.dialog = Dialog::None;
+                                self.dialog_state.display_draft = None; self.dialog_state.error = None;
+                                if scale_changed {
+                                    // _save 687–695: the QMessageBox 「需要重启」 appears while the settings dialog is still
+                                    // open; accept() closes the dialog after the user picked 重启 or 稍后.
+                                    self.restart_prompt = true;
+                                } else {
+                                    self.dialog = Dialog::None;
+                                }
                             }
                             Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
                         }
                     }
                     Err(msg) => { self.state.push_log("WARN", format!("显示设置无效：{msg}")); self.dialog_state.error = Some(msg); }
                 }
+            }
+            DialogResult::RestartNow => {
+                // QMessageBox 「重启」 (AcceptRole): SettingsDialog._save then restart_application() (relaunch.…):
+                // unlock → QProcess.startDetached(sys.executable, sys.argv[1:], cwd) → app.quit 150 ms later.
+                // Rust: close the prompt + the settings dialog and take the normal confirmed-exit path (stats closed,
+                // daemon shut down, window closed); run_gui relaunches after run_native returns and the lock dropped.
+                self.restart_prompt = false;
+                self.dialog = Dialog::None;
+                self.dialog_state.help_edit_ctx.reset();
+                self.dialog_state.reset_device_edit_ctxs();
+                self.relaunch_requested = true;
+                if let Some(sig) = &self.relaunch_signal { sig.store(true, std::sync::atomic::Ordering::SeqCst); }
+                self.exit_confirmed = true;
+            }
+            DialogResult::RestartLater => {
+                // QMessageBox 「稍后」 (RejectRole): accept() closes the settings dialog; the app keeps running at the
+                // current zoom and the saved scale applies on the next start.
+                self.restart_prompt = false;
+                self.dialog = Dialog::None;
+                self.dialog_state.help_edit_ctx.reset();
+                self.dialog_state.reset_device_edit_ctxs();
             }
             DialogResult::DiagnosticFix(fix, data) => {
                 match fix.as_str() {
@@ -2589,6 +2626,7 @@ impl MainView {
         if ui.ctx().input(|i| i.viewport().close_requested()) && !self.exit_confirmed && !self.state.exit_requested {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
             if self.dialog != Dialog::ExitConfirm { self.dialog = Dialog::ExitConfirm; }
+            self.restart_prompt = false;
         }
         // main_window._check_memory exit step: `self.close()` after writing diagnostics and logging the ERROR line;
         // or the user confirmed exit in the ExitConfirm dialog.
@@ -2711,9 +2749,13 @@ impl MainView {
 
         // ------------------------------------------------------------- modal dialog
         if self.dialog != Dialog::None {
+            // The 「需要重启」 message box only exists on top of the settings dialog; any other dialog change drops it.
+            if self.restart_prompt && self.dialog != Dialog::Settings { self.restart_prompt = false; }
             // Esc first closes an open edit context menu of the help search field (the popup grabs the keyboard);
-            // only the next Esc closes the dialog
-            if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) && self.dialog_state.help_edit_ctx.menu.is_none() && !self.dialog_state.device_edit_menu_open() {
+            // only the next Esc closes the dialog. With the 「需要重启」 box open Esc is its reject button (稍后).
+            if self.restart_prompt && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.apply_dialog_result(DialogResult::RestartLater);
+            } else if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) && self.dialog_state.help_edit_ctx.menu.is_none() && !self.dialog_state.device_edit_menu_open() {
                 if self.dialog == Dialog::Diagnostics && self.dialog_state.diag_tare_confirm.is_some() {
                     // Esc rejects the 零点校验 confirmation (QMessageBox RejectRole) and leaves the diagnostics dialog open
                     self.dialog_state.diag_tare_confirm = None;
@@ -2756,6 +2798,10 @@ impl MainView {
                     }
                 } else if let Some(result) = dialogs::paint(ui, dr, &self.state, self.dialog, &mut self.dialog_state, self.mark.as_ref(), &mut self.clipboard_has_text, self.clipboard_override.as_deref()) {
                     self.apply_dialog_result(result);
+                }
+                // compact_settings.SettingsDialog._save: the 「需要重启」 QMessageBox sits on top of the settings dialog.
+                if self.restart_prompt && self.dialog == Dialog::Settings {
+                    if let Some(result) = dialogs::paint_restart_prompt(ui, rect) { self.apply_dialog_result(result); }
                 }
             }
         }

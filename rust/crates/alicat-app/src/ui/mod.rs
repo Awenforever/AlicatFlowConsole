@@ -58,3 +58,15 @@ pub fn effective_ui_scale(cli: Option<f32>, cfg: &alicat_core::model::AppConfig,
         _ => resolve_ui_scale(cfg, logical_desktop_width),
     }
 }
+
+
+/// relaunch.restart_application re-runs the same command line: sys.argv[1:] (program name dropped). Rust passes
+/// std::env::args_os() minus argv[0], so flags such as --config / --demo / --read-only / --ui-scale / --control-port
+/// survive the restart; the working directory is carried over separately by the caller.
+pub fn relaunch_args_from<I, S>(argv: I) -> Vec<std::ffi::OsString>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<std::ffi::OsString>,
+{
+    argv.into_iter().map(Into::into).skip(1).collect()
+}
