@@ -9653,6 +9653,110 @@ fn settings_save_result_applies_display_scale_change_and_prompts_restart_like_py
 }
 
 #[test]
+fn settings_apply_button_stays_open_flashes_applied_then_save_closes_like_python_apply_changes() {
+    // compact_settings.apply_changes 697–702 vs accept 703–705: 应用 saves but keeps the dialog open and the button
+    // reads 「已应用」 for 1200 ms (QTimer.singleShot(1200, …「应用」…)); 保存 closes the dialog on success.
+    use egui_kittest::Harness;
+    use crate::ui::Dialog;
+    let dir = std::env::temp_dir().join(format!("alicat-apply-flash-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    state.config_path_override = Some(dir.join("apply.json")); state.stats_path = dir.join("s.json"); state.set_session_base(dir.join("logs"));
+    state.freeze_poll = true; state.logs.clear();
+    let mut view = MainView::dialog_only(state, Dialog::Settings);
+    view.dialog_state.settings_tab = 2;
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step(); harn.step();
+    let apply = egui::pos2(984.0 - 24.0 - 56.0 - 12.0 - 56.0 + 28.0, 807.0 - 52.0 + 15.0); // (864, 770)
+    let save = egui::pos2(984.0 - 24.0 - 56.0 + 28.0, 807.0 - 52.0 + 15.0); // (932, 770)
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    assert!(harn.state().dialog == Dialog::Settings && harn.state().dialog_state.safety_draft.is_some());
+    // (1) invalid draft + 应用 → rejected, dialog stays open, no 「已应用」 flash, nothing written
+    harn.state_mut().dialog_state.safety_draft.as_mut().unwrap().poll_ms = "50".into();
+    lclick(&mut harn, apply);
+    assert!(harn.state().dialog == Dialog::Settings);
+    assert_eq!(harn.state().dialog_state.error.as_deref(), Some("轮询间隔必须在 100–10000 ms 之间"));
+    assert!(harn.state().dialog_state.settings_applied_at.is_none(), "a rejected apply does not start the 已应用 flash");
+    assert!(!dir.join("apply.json").exists());
+    // (2) valid draft + 应用 → saved, dialog stays open, flash window starts, the button flag was consumed
+    harn.state_mut().dialog_state.safety_draft.as_mut().unwrap().poll_ms = "450".into();
+    lclick(&mut harn, apply);
+    assert!(harn.state().dialog == Dialog::Settings, "应用 keeps the settings dialog open");
+    assert_eq!(harn.state().state.cfg.safety.poll_interval_ms, 450);
+    assert!(dir.join("apply.json").exists(), "应用 persisted the config");
+    assert!(harn.state().dialog_state.settings_applied_at.is_some(), "the 已应用 flash window is running");
+    assert!(!harn.state().dialog_state.settings_apply_requested, "the apply flag is consumed by the handler");
+    assert_eq!(harn.state().state.logs.last().map(|e| (e.level.as_str(), e.text.as_str())), Some(("INFO", "设置已保存；本次改动不影响连接，保持在线。")));
+    // (3) the flash lasts 1200 ms, then the label returns to 应用 while the dialog stays open
+    std::thread::sleep(std::time::Duration::from_millis(1300));
+    harn.step(); harn.step();
+    assert!(harn.state().dialog_state.settings_applied_at.is_none(), "已应用 expires after 1200 ms like QTimer.singleShot(1200)");
+    assert!(harn.state().dialog == Dialog::Settings, "dialog still open after the flash expires");
+    // (4) 保存 now closes the dialog and does not flash
+    lclick(&mut harn, save);
+    assert!(harn.state().dialog == Dialog::None, "保存 closes the dialog on success");
+    assert!(harn.state().dialog_state.settings_applied_at.is_none(), "保存 does not start the flash");
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("apply.json")).unwrap()).unwrap();
+    assert_eq!(saved["safety"]["poll_interval_ms"].as_i64(), Some(450));
+    drop(harn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_apply_with_scale_change_keeps_dialog_after_restart_later_like_python_apply_changes() {
+    // _save 681–695 pops 「需要重启」 inside the save; apply_changes 697–702 then keeps the dialog open with「已应用」,
+    // accept() (保存) closes it after the prompt is answered. 稍后 + 应用 → dialog stays + flash; 稍后 + 保存 → closes.
+    use crate::ui::Dialog;
+    use crate::ui::dialogs::{DialogResult, DisplayDraft};
+    let dir = std::env::temp_dir().join(format!("alicat-apply-restart-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str| -> UiState {
+        let mut s = UiState::new(demo_config(), "config.example.json".into(), false, false);
+        s.config_path_override = Some(dir.join(name)); s.stats_path = dir.join(format!("{name}.stats.json"));
+        s.set_session_base(dir.join(format!("{name}.logs"))); s.freeze_poll = true; s.logs.clear(); s
+    };
+    let changed_display = |cfg: &alicat_core::model::AppConfig| -> DisplayDraft {
+        let mut d = DisplayDraft::from_cfg(cfg);
+        d.scale_mode = if cfg.ui_scale_mode == "manual" { "auto".into() } else { "manual".into() };
+        d.ui_scale = if (cfg.ui_scale - 1.75).abs() < 0.001 { "1.50".into() } else { "1.75".into() };
+        d
+    };
+    // 应用 → 稍后: settings dialog stays open with the 「已应用」 flash
+    let mut view = MainView::new(mk("apply-scale.json"));
+    view.dialog = Dialog::Settings; view.dialog_state.settings_tab = 3;
+    let draft = changed_display(&view.state.cfg);
+    view.dialog_state.display_draft = Some(draft.clone());
+    view.dialog_state.settings_apply_requested = true; // set by the footer when 应用 was clicked
+    view.apply_dialog_result(DialogResult::SaveDisplay(draft));
+    assert!(view.restart_prompt && view.dialog == Dialog::Settings, "restart prompt on top of the still-open settings dialog");
+    assert!(view.dialog_state.settings_restart_pending_apply && view.dialog_state.settings_applied_at.is_none());
+    assert!(dir.join("apply-scale.json").exists(), "the config was saved before the prompt");
+    view.apply_dialog_result(DialogResult::RestartLater);
+    assert!(!view.restart_prompt);
+    assert!(view.dialog == Dialog::Settings, "应用 → 稍后 leaves the settings dialog open (apply_changes after _save)");
+    assert!(view.dialog_state.settings_applied_at.is_some(), "and the 已应用 flash window starts");
+    assert!(!view.dialog_state.settings_restart_pending_apply);
+    // 保存 → 稍后: accept() closes the settings dialog after _save returned True
+    let mut view2 = MainView::new(mk("save-scale.json"));
+    view2.dialog = Dialog::Settings; view2.dialog_state.settings_tab = 3;
+    let draft2 = changed_display(&view2.state.cfg);
+    view2.dialog_state.display_draft = Some(draft2.clone());
+    view2.apply_dialog_result(DialogResult::SaveDisplay(draft2));
+    assert!(view2.restart_prompt && view2.dialog == Dialog::Settings);
+    assert!(!view2.dialog_state.settings_restart_pending_apply, "保存 does not keep the dialog after the prompt");
+    view2.apply_dialog_result(DialogResult::RestartLater);
+    assert!(!view2.restart_prompt);
+    assert!(view2.dialog == Dialog::None, "保存 → 稍后 closes the settings dialog");
+    assert!(view2.dialog_state.settings_applied_at.is_none(), "保存 never starts the 已应用 flash");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;

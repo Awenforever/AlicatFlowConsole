@@ -449,6 +449,14 @@ pub struct DialogState {
     pub diag_sel: Option<DiagTextSel>,
     pub diag_sel_drag: bool,
     pub diag_ctx: Option<(u8, egui::Pos2)>,
+    /// compact_settings.apply_changes 697–702 vs accept 703–705: true when the footer button that produced the
+    /// pending DialogResult was「应用」(consumed by the main_view save handlers; false for「保存」).
+    pub settings_apply_requested: bool,
+    /// Instant the「已应用」button flash started (1200 ms, QTimer.singleShot(1200, …「应用」…)); set by main_view
+    /// after a successful apply, expired while the footer is painted.
+    pub settings_applied_at: Option<std::time::Instant>,
+    /// An「应用」save opened the 「需要重启」 prompt: after「稍后」the dialog stays open with「已应用」(RestartLater).
+    pub settings_restart_pending_apply: bool,
 }
 
 /// Character-level selection inside one diagnostics text pane: pane 0 = 通信原帧, 1 = 配置, 2 = 链路自检 link panel;
@@ -456,7 +464,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
 }
 
 impl DialogState {
@@ -1999,10 +2007,23 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
     let apply = Rect::from_min_size(pos2(save.left() - 12.0 - 56.0, save.top()), vec2(56.0, 30.0));
     let cancel = Rect::from_min_size(pos2(apply.left() - 12.0 - 56.0, save.top()), vec2(56.0, 30.0));
     if ghost(ui, p, cancel, "取消", true, ui.id().with("set_cancel")) { return Some(DialogResult::Close); }
-    let apply_clicked = ghost(ui, p, apply, "应用", true, ui.id().with("set_apply"));
+    // compact_settings.apply_changes 697–702: after a successful「应用」the button reads「已应用」for 1200 ms
+    // (QTimer.singleShot(1200, … setText("应用"))). main_view sets settings_applied_at on success; expire it here and
+    // keep repainting until then so the label returns to「应用」.
+    if let Some(t) = dstate.settings_applied_at {
+        let elapsed = t.elapsed();
+        if elapsed >= std::time::Duration::from_millis(1200) { dstate.settings_applied_at = None; }
+        else { ui.ctx().request_repaint_after(std::time::Duration::from_millis(1200) - elapsed); }
+    }
+    let apply_label = if dstate.settings_applied_at.is_some() { "已应用" } else { "应用" };
+    let apply_clicked = ghost(ui, p, apply, apply_label, true, ui.id().with("set_apply"));
     let save_clicked = primary(ui, p, save, "保存", ui.id().with("set_save"));
     if let Some(err) = &dstate.error { widgets::text(p, pos2(cancel.left() - 12.0, save.center().y), Align2::RIGHT_CENTER, &widgets::elide(ui, err, &theme::regular(11.5), 460.0), theme::regular(11.5), ERROR); }
     if save_clicked || apply_clicked {
+        // accept() (保存) closes the settings dialog on success; apply_changes() (应用) keeps it open and flashes
+        // 「已应用」— remember which button produced the result for main_view, and clear an older flash.
+        dstate.settings_apply_requested = apply_clicked && !save_clicked;
+        dstate.settings_applied_at = None;
         if dstate.settings_tab == 0 {
             if let Some(draft) = dstate.serial_draft.clone() { return Some(DialogResult::SaveSerial(draft.rows)); }
         } else if dstate.settings_tab == 2 {

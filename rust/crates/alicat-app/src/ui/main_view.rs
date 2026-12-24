@@ -1516,6 +1516,25 @@ impl MainView {
         }
     }
 
+    /// compact_settings.apply_changes 697–702 vs accept 703–705: the 应用 button keeps the settings dialog open
+    /// after a successful save and flashes「已应用」for 1200 ms, while 保存 closes it. dialogs.rs records which
+    /// footer button produced the pending result; take_settings_apply consumes that flag once per handled result.
+    fn take_settings_apply(&mut self) -> bool {
+        let was_apply = self.dialog_state.settings_apply_requested;
+        self.dialog_state.settings_apply_requested = false;
+        was_apply
+    }
+    /// Tail of a successful settings save without a restart prompt: 保存 closes the dialog, 应用 keeps it open
+    /// (Dialog::Settings) and starts the 「已应用」flash window.
+    fn finish_settings_save(&mut self, was_apply: bool) {
+        if was_apply {
+            self.dialog_state.settings_applied_at = Some(std::time::Instant::now());
+            self.dialog = Dialog::Settings;
+        } else {
+            self.dialog = Dialog::None;
+        }
+    }
+
     pub(crate) fn apply_dialog_result(&mut self, result: DialogResult) {
         match result {
             DialogResult::Close => { self.dialog = Dialog::None; self.dialog_state.help_edit_ctx.reset(); self.dialog_state.reset_device_edit_ctxs(); }
@@ -1579,6 +1598,7 @@ impl MainView {
             DialogResult::SaveSerial(rows) => {
                 // main_window.open_settings: persist the serial table; log the link-change verdict and reconnect when
                 // the change touched the live link while connected, scan-confirmed or in demo mode.
+                let was_apply = self.take_settings_apply();
                 let before_cfg = self.state.cfg.clone();
                 let outcome: Result<alicat_core::model::AppConfig, String> = (|| {
                     if rows.is_empty() { return Err("至少保留一个串口组".into()); }
@@ -1609,7 +1629,7 @@ impl MainView {
                                     if will_reconnect { "设置已保存；串口/设备连接换过，正在按新配置自动重连。" } else { "设置已保存；连接未改动，保持在线。" }
                                 } else { "设置已保存；本次改动不影响连接，保持在线。" };
                                 self.state.push_log("INFO", msg.to_string());
-                                self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.dialog = Dialog::None;
+                                self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.finish_settings_save(was_apply);
                                 if link_changed && was_connected { self.state.disconnect(); }
                                 if will_reconnect { self.state.reconnect_with_current_cfg(); }
                             }
@@ -1624,6 +1644,7 @@ impl MainView {
                 // config copy; _collect writes failure_combo/crash_combo/poll/ramp/tolerance (hard_shut=True) and
                 // _save runs validate_config before persisting. Safety fields do not touch the live link, so the
                 // open_settings tail logs the generic saved line and never reconnects.
+                let was_apply = self.take_settings_apply();
                 let outcome: Result<alicat_core::model::AppConfig, String> = (|| {
                     let mut cfg = self.state.cfg.clone();
                     draft.apply_to(&mut cfg)?;
@@ -1638,7 +1659,7 @@ impl MainView {
                             self.cancel_source_pick();
                             self.state.log_card_unit_declarations();
                             self.state.push_log("INFO", "设置已保存；本次改动不影响连接，保持在线。".into());
-                            self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.dialog = Dialog::None;
+                            self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.finish_settings_save(was_apply);
                         }
                         Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
                     },
@@ -1652,6 +1673,7 @@ impl MainView {
                 // tolerance and trend window are read from cfg each frame (immediate), while ui_scale is applied
                 // at startup only: when mode or round(scale, 4) changed the 「需要重启」 message box opens on top of
                 // the dialog (重启 → relaunch after exit, 稍后 → keep running); the current zoom stays untouched.
+                let was_apply = self.take_settings_apply();
                 let before_cfg = self.state.cfg.clone();
                 let outcome: Result<alicat_core::model::AppConfig, String> = (|| {
                     let mut cfg = self.state.cfg.clone();
@@ -1673,10 +1695,12 @@ impl MainView {
                                 self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None;
                                 if scale_changed {
                                     // _save 687–695: the QMessageBox 「需要重启」 appears while the settings dialog is still
-                                    // open; accept() closes the dialog after the user picked 重启 or 稍后.
+                                    // open; 保存 → accept() closes the dialog afterwards, 应用 → apply_changes() keeps it
+                                    // open with「已应用」once the prompt is answered (see RestartLater).
                                     self.restart_prompt = true;
+                                    self.dialog_state.settings_restart_pending_apply = was_apply;
                                 } else {
-                                    self.dialog = Dialog::None;
+                                    self.finish_settings_save(was_apply);
                                 }
                             }
                             Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
@@ -1692,6 +1716,7 @@ impl MainView {
                 // cfg.excel.path is set / INFO 设置已保存；本次改动不影响连接，保持在线。 (excel mappings are not
                 // link config → no reconnect). Rust: validate on a cfg copy, save, log unit declarations, reload the
                 // workbook the same way apply_scan_result does, then the summary line; close the dialog.
+                let was_apply = self.take_settings_apply();
                 let available = dialogs::available_columns(&self.state.cfg, self.state.workbook.as_ref());
                 let outcome: Result<alicat_core::model::AppConfig, String> = (|| {
                     let mut cfg = self.state.cfg.clone();
@@ -1709,7 +1734,7 @@ impl MainView {
                                 let wb = self.state.workbook_path.clone();
                                 if !wb.is_empty() { let _ = self.state.load_workbook(&wb); }
                                 self.state.push_log("INFO", "设置已保存；本次改动不影响连接，保持在线。".into());
-                                self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.dialog = Dialog::None;
+                                self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.finish_settings_save(was_apply);
                             }
                             Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
                         }
@@ -1726,6 +1751,7 @@ impl MainView {
                 // safety/crash_policy → display. The runtime page itself has no draft. Tail effects follow open_settings:
                 // link changes take the SaveSerial wording/reconnect path, display scale changes open the restart prompt,
                 // a set workbook is reloaded like SaveExcel, then 保存 closes the dialog (invalid drafts keep it open).
+                let was_apply = self.take_settings_apply();
                 let before_cfg = self.state.cfg.clone();
                 let available = dialogs::available_columns(&self.state.cfg, self.state.workbook.as_ref());
                 let serial = self.dialog_state.serial_draft.clone();
@@ -1772,7 +1798,7 @@ impl MainView {
                                 self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None;
                                 if link_changed && was_connected { self.state.disconnect(); }
                                 if will_reconnect { self.state.reconnect_with_current_cfg(); }
-                                if scale_changed { self.restart_prompt = true; } else { self.dialog = Dialog::None; }
+                                if scale_changed { self.restart_prompt = true; self.dialog_state.settings_restart_pending_apply = was_apply; } else { self.finish_settings_save(was_apply); }
                             }
                             Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
                         }
@@ -1786,6 +1812,7 @@ impl MainView {
                 // Rust: close the prompt + the settings dialog and take the normal confirmed-exit path (stats closed,
                 // daemon shut down, window closed); run_gui relaunches after run_native returns and the lock dropped.
                 self.restart_prompt = false;
+                self.dialog_state.settings_restart_pending_apply = false; self.dialog_state.settings_apply_requested = false; self.dialog_state.settings_applied_at = None;
                 self.dialog = Dialog::None;
                 self.dialog_state.help_edit_ctx.reset();
                 self.dialog_state.reset_device_edit_ctxs();
@@ -1794,12 +1821,18 @@ impl MainView {
                 self.exit_confirmed = true;
             }
             DialogResult::RestartLater => {
-                // QMessageBox 「稍后」 (RejectRole): accept() closes the settings dialog; the app keeps running at the
-                // current zoom and the saved scale applies on the next start.
+                // QMessageBox 「稍后」 (RejectRole): 保存 → accept() closes the settings dialog; 应用 → apply_changes()
+                // stays open with「已应用」(compact_settings 697–702); the app keeps running at the current zoom and
+                // the saved scale applies on the next start.
                 self.restart_prompt = false;
-                self.dialog = Dialog::None;
-                self.dialog_state.help_edit_ctx.reset();
-                self.dialog_state.reset_device_edit_ctxs();
+                if self.dialog_state.settings_restart_pending_apply {
+                    self.dialog_state.settings_restart_pending_apply = false;
+                    self.dialog_state.settings_applied_at = Some(std::time::Instant::now());
+                } else {
+                    self.dialog = Dialog::None;
+                    self.dialog_state.help_edit_ctx.reset();
+                    self.dialog_state.reset_device_edit_ctxs();
+                }
             }
             DialogResult::DiagnosticFix(fix, data) => {
                 match fix.as_str() {
@@ -1812,6 +1845,7 @@ impl MainView {
                     "open_settings" => {
                         self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0;
                         self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None;
+                        self.dialog_state.settings_apply_requested = false; self.dialog_state.settings_applied_at = None; self.dialog_state.settings_restart_pending_apply = false;
                         self.state.push_log("INFO", "诊断修复：打开全局设置".into());
                     }
                     "open_device" => {
@@ -3331,7 +3365,7 @@ impl MainView {
                 if path.is_empty() { self.pick_excel(); } else { self.open_import_dialog(&path); }
             }
             Action::Scan => { self.open_scan_dialog(); }
-            Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; }
+            Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.dialog_state.settings_apply_requested = false; self.dialog_state.settings_applied_at = None; self.dialog_state.settings_restart_pending_apply = false; }
             Action::Diagnostics => { self.open_diagnostics(); }
             Action::ToggleDemo => { self.state.toggle_demo(); self.cancel_source_pick(); },
             Action::ToggleReadOnly => self.toggle_read_only(),

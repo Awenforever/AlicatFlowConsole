@@ -6341,3 +6341,41 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. **`SaveSettings` 是 unit 变体**：`apply_dialog_result(DialogResult::SaveSettings)` 直接调用时只读当前 `dialog_state` 的草稿（测试这样用）；正常 UI 仅在 `Dialog::Settings` 的运行页点保存/应用时产生。演示档（`demo=true`）该臂与其它页保存臂一样仍会走 `apply_config_and_save` 写盘（既有四页同样如此；Python `_save` 调 `save_config` 不分 demo，但演示档一般不会打开该设置对话框）。
 7. **未移植/未变**：运行页仍是只读内存统计（与 Python 一致）；响应式内存统计刷新沿用 `paint_settings_runtime` 既有实现；`validate_config` 的 warnings 仍不使用；真机/真桌面未验证（整份配置写盘、重启提示、连接重连等）。`dialogs.rs` 中只读 Notify 占位已清零（`grep '只读展示'` 无匹配）；`main_view.rs` 的 `未实现的诊断修复动作` 分支是诊断对话框未知动作的防御分支，与本段无关。**构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–157 段**；未重新构建、未部署 ustc-mw（等用户通知）。未触碰 ustc-mw、未连接或写入仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百五十八段）：全局设置「应用」按钮语义对齐 Python `apply_changes`——保存成功后保持对话框打开、按钮文字变「已应用」1200 ms 后恢复「应用」；「保存」成功仍关对话框；五个保存臂共用 `take_settings_apply / finish_settings_save`；「需要重启」提示与应用的组合（稍后 → 应用保持打开并闪「已应用」，保存关闭）
+
+> R174（第 158 段）。第 157 段（与更早各页）已记录既有差异：「应用」按钮在 Rust 与「保存」同样成功后关闭对话框，而 Python `apply_changes`（compact_settings.py 697–702）保存后保持打开并短暂显示「已应用」。本段补齐这一语义（五个保存臂：`SaveSerial/SaveSafety/SaveDisplay/SaveExcel/SaveSettings`）。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python 参考 3138d28，未改）
+- `compact_settings.py` 697–702 `apply_changes`：`if not self._save(): return`；`self.apply_btn.setText("已应用")`；`QTimer.singleShot(1200, lambda: self.apply_btn.setText("应用"))`——保存失败时保持原样（不闪）；成功保持对话框打开。
+- 703–705 `accept`：`if self._save(): super().accept()`——「保存」成功后关闭对话框。
+- 671–696 `_save`：先 `_collect` → `validate_config` → `save_config(self.cfg)`，再比较 `(new_mode, round(new_scale,4)) != (old_mode, round(old_scale,4))` 时在 `_save` 内部弹模态「需要重启」（重启 → `restart_application()`；稍后 → 返回 True）。因此：点「应用」+ 缩放变化 → 模态在保存过程中弹出；选「稍后」后 `_save` 返回 True → `apply_changes` 继续设置「已应用」并保持打开；点「保存」+ 缩放变化 → 选「稍后」后 `_save` 返回 True → `accept` → `super().accept()` 关闭对话框；选「重启」两条路径都退出重启（不闪）。
+- 按钮布局 `apply_btn`（宽 56 px 的 ghost 按钮，位于「保存」左侧 12 px、「取消」右侧 12 px，已由既有代码/测试确认）。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/dialogs.rs`：
+  - `DialogState` 新字段（454–459 行）：`pub settings_apply_requested: bool`（页脚按钮这次产生的结果是否来自「应用」；由主视图保存臂消费）、`pub settings_applied_at: Option<std::time::Instant>`（「已应用」闪烁起点）、`pub settings_restart_pending_apply: bool`（一次「应用」保存弹出了「需要重启」：在「稍后」之后保持打开并闪「已应用」）；`Default` 初始 `false / None / false`。
+  - 页脚（约 2007–2018 行，`cancel` 之后、`apply` 之前）：若 `settings_applied_at` 为 Some：`elapsed >= 1200 ms → None`，否则 `ui.ctx().request_repaint_after(1200 ms − elapsed)`（到期请求一帧让文字恢复）；`apply_label = if settings_applied_at.is_some() { "已应用" } else { "应用" }`；`ghost(ui, p, apply, apply_label, true, id set_apply)`（按钮矩形/样式不变，56 px 宽可容纳 3 字）。
+  - `if save_clicked || apply_clicked` 分支开头（2025 行起）：`dstate.settings_apply_requested = apply_clicked && !save_clicked; dstate.settings_applied_at = None;`（记录本次是哪个按钮；清掉旧闪）。之后各标签页 `return Some(Save…)` 不变。
+- `rust/crates/alicat-app/src/ui/main_view.rs`：
+  - 新 helper `fn take_settings_apply(&mut self) -> bool`（1522 行：读取并清除 `settings_apply_requested`）与 `fn finish_settings_save(&mut self, was_apply: bool)`（1529 行：`was_apply` → `settings_applied_at = Some(Instant::now())`、`self.dialog = Dialog::Settings`；否则 `self.dialog = Dialog::None`）。
+  - 五个保存臂开头取 `let was_apply = self.take_settings_apply();`：`SaveSerial`（1601；成功收尾 1632 用 `finish_settings_save(was_apply)` 替换原无条件 `dialog=None`）、`SaveSafety`（1647；收尾 1662）、`SaveDisplay`（1676；收尾 1697–1703）、`SaveExcel`（1719；收尾 1737）、`SaveSettings`（1754；收尾 1801）。失败路径（`apply_config_and_save` Err、`Err(msg)` 校验失败）不设置 `applied_at`（flag 已被 take 清除），对话框保持打开、不闪。`SaveDisplay` 与 `SaveSettings` 的 `scale_changed` 分支：`self.restart_prompt = true; self.dialog_state.settings_restart_pending_apply = was_apply;`（保存 → false：稍后关对话框；应用 → true：稍后保持打开并闪）。其余三臂无重启提示分支，成功直接 `finish_settings_save`。
+  - `RestartNow`（1809–1822）：`self.restart_prompt = false` 后清 `settings_restart_pending_apply / settings_apply_requested / settings_applied_at`（重启退出，不闪）。
+  - `RestartLater`（1823–1838）：`restart_prompt = false`；若 `settings_restart_pending_apply` → 清该 flag、`settings_applied_at = Some(Instant::now())`、对话框保持 `Dialog::Settings`；否则原行为（`dialog = Dialog::None` + `help_edit_ctx.reset()` + `reset_device_edit_ctxs()`）。
+  - 打开设置的地方清态：`Action::Settings`（3368 行）与 `DialogResult::DiagnosticFix("open_settings")` 分支追加 `settings_apply_requested = false; settings_applied_at = None; settings_restart_pending_apply = false;`。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 2 测（下文）。无新截图。未改：五个保存臂的校验规则、日志措辞、重连/重载/重启提示逻辑；`paint_settings_*` 各页内容；`RestartNow` 的退出重启动作。
+
+### 验证
+- 定向 `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 --nocapture settings_apply_button_stays_open settings_apply_with_scale_change`：**2 passed，0 failed（测试 3.51 s——含 1.3 s 真实等待验证闪烁过期；编译+运行 557.5 s）**，一次通过。
+- 全量 `cargo test --workspace --offline -- --test-threads=1`：**rc=0，416 passed，0 failed，BAD=0**（app bin 211 = 209+2 新测，543.92 s；core lib 103，13.26 s；daemon_tests 14，11.71 s；config 9，0.37 s；其余同前；整个 cargo 命令 692.7 s；无 d3d10warp.dll 崩溃）；一次通过；既有设置页测试（保存成功关对话框、校验失败保持打开、运行页保存、应用/保存重启提示等）与所有其它测试均 ok。注：全量测试照例重写已入库的 docs/rust-verify/ui/ui_trend_chart_list.png 与 docs/rust-verify/ui/gauge_tolerance_10pct_card.png（渲染噪声），提交前已 git checkout 还原；本段无新截图。
+
+### 已知差异与局限（P5c 第一百五十八段）
+1. **计时实现**：Python 用 `QTimer.singleShot(1200, …)` 精确在 1200 ms 后把按钮文字改回「应用」；Rust 用 `std::time::Instant` + `ctx.request_repaint_after(剩余时间)`，在到期后的下一帧清除并重绘（正常运行时约 1.2 s；窗口最小化/被挂起/长时间无重绘时可能稍晚）。测试用真实 `thread::sleep(1300 ms)` + `step()` 验证过期。
+2. **「已应用」只改按钮文字**（同样式 ghost 按钮），没有额外 toast/动画；Qt `setText` 与 egui 文本绘制宽度略异——「已应用」3 字在 56 px 按钮内（既有按钮文字内边距规则）；未新增截图。
+3. **连点边界**：闪烁期间再次点「应用」/「保存」会先清 `settings_applied_at` 再按结果重新设置（应用成功 → 重新计时；保存成功 → 关闭）；Python 的新定时器在极端快速连点下可能让旧定时器提前恢复文字——Rust 无旧定时器，属更稳妥的近似，不逐毫秒对齐。
+4. **「需要重启」组合**：应用 + 缩放变化 + 稍后 → 回到仍打开的设置对话框并闪「已应用」（对应 `apply_changes` 在 `_save` 返回 True 后执行）；保存 + 缩放变化 + 稍后 → 关闭对话框（`accept`）；重启 → 退出重启不闪（`RestartNow` 清态，`run_gui` 重新拉起进程，与既有行为一致）。提示框上按 Esc 在 Rust 既有实现里等同 `RestartLater`，故应用路径下 Esc 也保持打开并闪。
+5. 仅离线验证（kittest 真实指针点击「应用」/「保存」+ 状态/文件断言；直接 `apply_dialog_result` 测重启提示组合）；真实时钟下 `request_repaint_after` 与 eframe 的帧调度、真桌面按钮文字渲染未真机核对。既有差异不在本段：校验失败无模态框（页脚红字 + WARN）、`_collect` 异常提示未做、`SaveSettings` 合并尾处理（第 157 段）；运行页仍只读内存统计。
+6. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–158 段**；未重新构建、未部署 ustc-mw（等用户通知）。未触碰 ustc-mw、未连接或写入仪表；未改 Python 参考 3138d28。
+
