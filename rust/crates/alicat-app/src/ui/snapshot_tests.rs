@@ -7257,6 +7257,82 @@ fn card_unit_declarations_are_logged_on_card_builds_like_python_make_card() {
 }
 
 #[test]
+fn read_only_logs_worker_keep_link_line_only_with_a_live_engine_and_demo_exit_stops_it_like_python() {
+    // main_window.set_read_only_mode (3956–3975): read_only = bool(checked); if self.worker:
+    //   self.worker.set_read_only(self.read_only) → worker._do_read_only (worker.py 384–391) sets the engine flag and
+    //   logs INFO 「已切换到只读模式（链路保持不变）。」 / 「已退出只读模式（链路保持不变）。」; the main window logs
+    //   INFO 「只读安全模式已开启：禁止修改流量和阀门，仅轮询/核对。」 or 「只读安全模式已关闭。」 — no extra suffix.
+    //   No worker (fresh window / after stop_worker): only the main-window line.
+    // main_window.set_demo_mode 3832–3833: \`if self.worker: self.stop_worker()\` runs for BOTH directions, so leaving
+    //   demo stops the simulator worker/engine as well.
+    let texts = |st: &UiState| -> Vec<String> { st.logs.iter().map(|l| l.text.clone()).collect() };
+    let on = "只读安全模式已开启：禁止修改流量和阀门，仅轮询/核对。".to_string();
+    let off = "只读安全模式已关闭。".to_string();
+    let worker_on = "已切换到只读模式（链路保持不变）。".to_string();
+    let worker_off = "已退出只读模式（链路保持不变）。".to_string();
+    // (a) no engine (fresh window without a worker): only the main-window lines, Python wording exactly
+    let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    st.logs.clear();
+    assert!(st.engine.is_none());
+    st.set_read_only(true);
+    assert_eq!(texts(&st), vec![on.clone()], "no worker → single INFO line");
+    assert_eq!(st.logs[0].level, "INFO");
+    st.set_read_only(false);
+    assert_eq!(texts(&st), vec![on.clone(), off.clone()], "the off line is Python's 「只读安全模式已关闭。」 without the old Rust-only suffix");
+    // (b) live simulator engine (= Python worker alive, connected): main line, then the worker's line, both INFO
+    let mut demo = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    demo.poll_now();
+    demo.freeze_poll = true;
+    assert!(demo.connected && demo.engine.is_some());
+    demo.logs.clear();
+    demo.set_read_only(true);
+    assert_eq!(texts(&demo), vec![on.clone(), worker_on.clone()], "worker line follows the main line while the worker lives");
+    assert!(demo.logs.iter().all(|l| l.level == "INFO"));
+    demo.logs.clear();
+    demo.set_read_only(false);
+    assert_eq!(texts(&demo), vec![off.clone(), worker_off.clone()]);
+    // setting the same value again is a no-op (Rust guard; the toolbar action always flips)
+    let n = demo.logs.len();
+    demo.set_read_only(false);
+    assert_eq!(demo.logs.len(), n);
+    // (c) an engine that exists but is disconnected still stands for a live worker: both lines; once it is gone
+    //     (like stop_worker → worker = None) only the main line is left
+    demo.disconnect();
+    assert!(!demo.connected && demo.engine.is_some(), "disconnect() keeps the engine handle");
+    demo.logs.clear();
+    // past the 3 s identical-line dedup window: (b) already logged the same texts moments ago
+    demo.log_clock = Some(std::time::Instant::now() + std::time::Duration::from_secs(10));
+    demo.set_read_only(true);
+    assert_eq!(texts(&demo), vec![on.clone(), worker_on.clone()], "an existing engine stands for a live worker even when disconnected");
+    demo.engine = None;
+    demo.logs.clear();
+    demo.log_clock = Some(std::time::Instant::now() + std::time::Duration::from_secs(20));
+    demo.set_read_only(false);
+    assert_eq!(texts(&demo), vec![off.clone()]);
+    // (d) leaving demo stops the simulator engine too (Python stop_worker for both directions)
+    let mut trip = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    trip.poll_now();
+    trip.freeze_poll = true;
+    assert!(trip.demo && trip.connected && trip.engine.is_some());
+    trip.toggle_demo();
+    assert!(!trip.demo && !trip.connected, "leaving demo disconnects");
+    assert!(trip.engine.is_none(), "leaving demo clears the engine (Python stop_worker → worker = None)");
+    trip.logs.clear();
+    trip.set_read_only(true);
+    assert_eq!(texts(&trip), vec![on.clone()], "no worker after leaving demo → no 链路保持不变 line");
+    // (e) entering demo while read-only: set_read_only_mode(False) runs BEFORE stop_worker in Python (3822–3833), and
+    //     here the worker is already gone → only 「只读安全模式已关闭。」 then 演示模式已开启。 / the simulator starts
+    let n = trip.logs.len();
+    trip.toggle_demo();
+    let after: Vec<String> = trip.logs[n..].iter().map(|l| l.text.clone()).collect();
+    assert_eq!(after[0], off.clone());
+    assert!(!after.iter().any(|t| t.contains("链路保持不变")), "no worker was alive when read-only was cleared: {after:?}");
+    assert!(after.iter().any(|t| t == "演示模式已开启。"));
+    assert!(trip.demo && trip.connected && trip.engine.is_some() && !trip.read_only);
+    drop(st); drop(demo); drop(trip);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;

@@ -751,7 +751,13 @@ impl UiState {
 
     pub fn toggle_demo(&mut self) {
         if self.demo {
-            if self.connected { self.disconnect(); }
+            // main_window.set_demo_mode 3832–3833: `if self.worker: self.stop_worker()` runs for BOTH directions —
+            // leaving demo stops the simulator worker/engine as well (no worker survives the mode switch; Python's
+            // worker is what later emits the read-only "链路保持不变" line, so a stale engine must not outlive demo).
+            if self.engine.is_some() {
+                if self.connected { self.disconnect(); }
+                self.engine = None;
+            }
             self.demo = false;
             self.restore_real_profile();
             self.push_log("INFO", "已退出演示模式：演示设备与连接已清理。".into());
@@ -826,8 +832,18 @@ impl UiState {
         self.read_only = value;
         if let Some(engine) = self.engine.as_mut() { engine.set_read_only(value); }
         self.sync_bridge();
+        // main_window.set_read_only_mode 3968–3972: INFO 「只读安全模式已开启：禁止修改流量和阀门，仅轮询/核对。」
+        // or 「只读安全模式已关闭。」 (the Rust-only suffix 「：写入控制已恢复」 was never Python's wording).
         if value { self.push_log("INFO", "只读安全模式已开启：禁止修改流量和阀门，仅轮询/核对。".into()); }
-        else { self.push_log("INFO", "只读安全模式已关闭：写入控制已恢复。".into()); }
+        else { self.push_log("INFO", "只读安全模式已关闭。".into()); }
+        // main_window.set_read_only_mode 3963–3964: `if self.worker: self.worker.set_read_only(self.read_only)` →
+        // worker._do_read_only (worker.py 384–391): engine.set_read_only(flag) and the worker's queued INFO line
+        // 「已切换到只读模式（链路保持不变）。」 / 「已退出只读模式（链路保持不变）。」 lands right after the main
+        // window's line. A live engine stands in for Python's worker: stop_worker clears it (disconnect_everything,
+        // both directions of toggle_demo), so without a worker only the main line is logged.
+        if self.engine.is_some() {
+            self.push_log("INFO", if value { "已切换到只读模式（链路保持不变）。" } else { "已退出只读模式（链路保持不变）。" }.into());
+        }
     }
 
     /// main_window._make_card (1540–1555; reached from _rebuild_cards / _build_board / _set_view_mode): for every

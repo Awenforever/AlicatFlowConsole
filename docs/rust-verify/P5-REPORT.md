@@ -5684,3 +5684,42 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. 日志为 INFO，经 `push_log` 进入运行日志与 events.csv，不写配置；单位换算的显示/写入逻辑本身未改（Rust 既有）。演示模式切换的两处调用在进入时位于模拟器启动/连接日志之后（Python 是 `_later(0, _rebuild_after_mode_switch)` 也在「演示模式已开启。」之后；与模拟器连接日志的精确先后未逐一对照）。
 7. 仅单元/离屏层验证；未做真桌面复验；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百四十五段）：只读切换的两条日志对齐 Python（主窗口原文案 + worker 的「链路保持不变」行），退出演示时停掉模拟器引擎
+
+> 续第 144 段。R161 仍按用户指示等通知再做 ustc-mw 部署/真机。离线对照 Python `worker.py` / `main_window.set_read_only_mode` / `set_demo_mode` 发现两处日志差异与一处引擎生命周期差异：① Rust `UiState::set_read_only(false)` 写的是早期自造的「只读安全模式已关闭：写入控制已恢复。」，而 Python 主窗口原文是「只读安全模式已关闭。」；② Python 切只读时若 worker 存在，会 `worker.set_read_only(flag)` → `worker._do_read_only` 设引擎标志并再由 worker 记一条 INFO「已切换到只读模式（链路保持不变）。」/「已退出只读模式（链路保持不变）。」——Rust 从未移植；③ Python `set_demo_mode` 的 `if self.worker: self.stop_worker()` 对进入与退出两个方向都执行，Rust `toggle_demo` 退出分支只 `disconnect()` 没清 `engine`（残留已断开的模拟器引擎句柄，使「是否存在 worker/引擎」的判据失真）。
+
+### 基准（Python，3138d28，未改）
+- `main_window.set_read_only_mode`（3956–3975）：若 `checked and self.demo` 先 `set_demo_mode(False)`；`self.read_only = bool(checked)`；`if self.worker: self.worker.set_read_only(self.read_only)`；同步 `action_readonly.setChecked`；`_append_log("INFO", "只读安全模式已开启：禁止修改流量和阀门，仅轮询/核对。" if read_only else "只读安全模式已关闭。")`；刷新标签/连接药丸/动作条。注释明言「A permission flag is not a link change. Restarting the worker here dropped every serial port」。
+- `worker._do_read_only`（worker.py 384–391）：`if self.engine is not None: self.engine.set_read_only(bool(flag))`；`self.log.emit("INFO", "已切换到只读模式（链路保持不变）。" if flag else "已退出只读模式（链路保持不变）。")`。该日志由 worker 线程经队列信号送达，通常排在主窗口那条之后。
+- `set_demo_mode`（3812–3859）：先 `if self.worker: self.stop_worker()`（两个方向都执行）；进入时若 read_only 先 `set_read_only_mode(False)`（3822–3826，在 stop_worker 之前——此时旧 worker 还活着，会记一条 worker 行）；退出时 `demo=False`、`_restore_real_profile()`、记「已退出演示模式：演示设备与连接已清理。」。
+- Rust 既有：`UiState::set_read_only` 有 `if value == self.read_only { return; }` 守卫；Rust 无独立 worker 线程，以 `UiState.engine` 的存在对应 Python 的 `self.worker`：`connect_real()` 创建引擎、`disconnect_everything` 与 `toggle_demo` 进入分支清空、`disconnect()` 只断开不清空；`toggle_demo` 退出分支此前未清 `engine`。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/state.rs`：
+  - `UiState::set_read_only`：关闭分支文案改为 Python 原文「只读安全模式已关闭。」（去掉「：写入控制已恢复」后缀）；主行之后新增：`if self.engine.is_some() { self.push_log("INFO", if value { "已切换到只读模式（链路保持不变）。" } else { "已退出只读模式（链路保持不变）。" }.into()); }`（对应 Python `if self.worker:` → worker._do_read_only 的第二条 INFO；先主行后 worker 行，同队列送达顺序）。
+  - `UiState::toggle_demo` 退出分支：在 `self.demo = false` 之前加 `if self.engine.is_some() { if self.connected { self.disconnect(); } self.engine = None; }`（对齐 3832–3833 两个方向都 stop_worker；进入分支早已有同样的清理）。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 `read_only_logs_worker_keep_link_line_only_with_a_live_engine_and_demo_exit_stops_it_like_python`。
+
+### 验证
+新测 `read_only_logs_worker_keep_link_line_only_with_a_live_engine_and_demo_exit_stops_it_like_python`：
+- (a) 无引擎的新窗口（`UiState::new(demo_config(), …, false, false)`）：`set_read_only(true)` → 日志仅一条 INFO「只读安全模式已开启：禁止修改流量和阀门，仅轮询/核对。」；`set_read_only(false)` → 追加一条 INFO「只读安全模式已关闭。」（无旧后缀），无任何「链路保持不变」行。
+- (b) 已连接的 demo 模拟器（`demo_from_config(…, false, true)` + `poll_now` + `freeze_poll`；engine 存在＝worker 活着）：清空日志后 `set_read_only(true)` → 恰两条 INFO：主行「只读安全模式已开启：禁止修改流量和阀门，仅轮询/核对。」在前、「已切换到只读模式（链路保持不变）。」在后；`set_read_only(false)` → 恰两条 INFO：「只读安全模式已关闭。」、「已退出只读模式（链路保持不变）。」；同值再调一次无新日志（既有守卫）。
+- (c) 有引擎但已断开（`demo.disconnect()` 后 `engine.is_some() && !connected`）：把 `log_clock` 拨到 +10 s（越过 3 s 同文去重）后 `set_read_only(true)` → 仍是主行 + worker 行；手动把 `engine = None` 后再 `set_read_only(false)`（+20 s）→ 仅主行「只读安全模式已关闭。」。
+- (d) 退出演示：已连接的 demo → `toggle_demo()` → `!demo && !connected && engine.is_none()`；清空日志后 `set_read_only(true)` → 仅主行（无 worker 行）。
+- (e) 只读中进入演示：承接 (d)（read_only=true、engine None）→ `toggle_demo()` → 新日志首条为「只读安全模式已关闭。」，整段不含「链路保持不变」（此时没有活着的 worker，同 Python 3822–3833 的顺序），随后出现「演示模式已开启。」；最终 demo+connected+engine Some 且 read_only=false。
+- 定向：首轮新测失败于 (c)——断言期望两条而日志为空：因 (b) 刚记过同一组文案，3 s 同文去重吞掉了 (c) 的重记（产品行为正确，测试时钟未拨前）→ 在 (c) 两处拨 `log_clock` +10 s/+20 s 后 **1 passed（1.21 s；编译+运行 19.5 s）**。
+- 全量 `cargo test --workspace --offline -- --test-threads=1` → **rc=0，384 passed，0 failed，BAD=0**（app bin 179 = 178+1，478.85 s；core lib 103，3.23 s；daemon_tests 14，11.44 s；config 9，0.19 s；其余同前；整个 cargo 命令 540.2 s；无 d3d10warp.dll 崩溃）；新测与既有 `status_strip_safety_pill_and_readonly_demo_exclusivity_follow_python`、`demo_exit_restores_pre_demo_cfg_and_real_profile_like_python` 均 ok。
+
+### 已知差异与局限（P5c 第一百四十五段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–145 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. Rust 没有独立 worker 线程，以 `UiState.engine.is_some()` 对应 Python 的 `self.worker`：`connect_real()`/`start_simulator()` 创建引擎；`disconnect()` 保留引擎（对应 worker 仍在、链路断开）；`disconnect_everything`、`toggle_demo` 进入与退出分支清空引擎（对应 stop_worker → worker=None）。因此「有无 worker 行」的判据在正常 UI 路径上与 Python 一致；若未来新增清引擎入口需同步考虑此判据。
+3. Python worker 行经队列异步送达（通常排在主窗口行之后，但不保证）；Rust 同步地固定为主行之后、worker 行紧随。
+4. Python `set_read_only_mode` 无同值守卫（同值调用也会再记两条日志）；Rust `set_read_only` 保留既有 `if value == self.read_only { return; }` 守卫，同值调用不记日志（UI 的工具栏开关总是翻转，正常操作路径不触发同值调用）。测试 (b) 明确断言了该守卫行为。
+5. Python 切只读时若 worker 存在还会在 worker 线程里再调一次 `engine.set_read_only(flag)`（引擎已先经主线程同样调用过，效果幂等）；Rust 只调一次引擎、然后再记 worker 行，最终引擎标志一致。
+6. 退出演示清引擎属状态层改动（对应 Python stop_worker），未改变既有可见行为测试（R148 演示往返测试、只读/演示互斥测试均在全量中回归）；Python 退出演示后重新连接需经 connect_clicked（扫描/设置保存/启动），Rust 下次 `connect_real`/`toggle_demo` 会重建引擎，一致。
+7. 仍存的小差异（未改）：Python `engine._apply_auto_dialect` 捕获异常时记「{unit_id}: 方言探测失败：{exc}」，Rust 引擎（core/engine.rs 398）仅在 panic 兜底里记无异常详情的「{unit_id}: 方言探测失败」（Rust 的 `detect_setpoint_dialect` 返回 String 不抛异常，此分支几乎不可达）；Python `worker._do_poll` 的轮询异常/恢复日志在 Rust 由引擎逐设备 `error` 快照与连接日志承担（既有架构差异）。
+8. 仅单元层验证（状态日志与引擎字段）；未做真桌面复验；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
+
