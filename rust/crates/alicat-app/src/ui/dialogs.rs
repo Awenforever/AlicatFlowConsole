@@ -1939,37 +1939,139 @@ fn paint_help(ui: &mut Ui, rect: Rect, p: &egui::Painter, dstate: &mut DialogSta
     None
 }
 
+/// compact_settings.SettingsDialog._fmt_reading (315–324): None → "—"; `places` None picks 3/2/1 decimals by
+/// magnitude (< 1 / < 10 / ≥ 10); the unit follows with a space when non-empty; require_unit with an empty unit → "—".
+/// Probed against the Python reference (offscreen, SettingsDialog._fmt_reading): 0.9999 → "1.000 sccm",
+/// 22.35/1 → "22.4 °C", 5.25/1 → "5.2 °C", 12.34/1 with an empty unit + require_unit → "—", 1.2345/1 no unit → "1.2".
+pub fn dash_fmt_reading(value: Option<f64>, places: Option<usize>, unit: &str, require_unit: bool) -> String {
+    let Some(v) = value else { return "—".into(); };
+    if require_unit && unit.is_empty() { return "—".into(); }
+    let places = places.unwrap_or_else(|| { let m = v.abs(); if m < 1.0 { 3 } else if m < 10.0 { 2 } else { 1 } });
+    let text = format!("{v:.places$}");
+    if unit.is_empty() { text } else { format!("{text} {unit}") }
+}
+
+/// compact_settings.SettingsDialog._dash_units (341–351): (volumetric, mass, total) units from the snapshot's data
+/// table. Keys are tried in Python's order — volumetric: "volumetric", "volu flow"; mass: "mass", "mass flow";
+/// total: "mass total", "total" — and an absent entry, an empty unit or "_" falls through to the next key.
+pub fn dash_units(table: Option<&std::collections::BTreeMap<String, alicat_core::protocol::DataTableRow>>) -> (String, String, String) {
+    let pick = |names: &[&str]| -> String {
+        let Some(t) = table else { return String::new(); };
+        for n in names {
+            if let Some(e) = t.get(*n) { let u = e.unit.trim(); if !u.is_empty() && u != "_" { return u.to_string(); } }
+        }
+        String::new()
+    };
+    (pick(&["volumetric", "volu flow"]), pick(&["mass", "mass flow"]), pick(&["mass total", "total"]))
+}
+
+/// compact_settings.SettingsDialog._dash_values (352–372): (full name, the eleven value cells in DASH_COLUMNS
+/// order): [Unit, 串口, 表压, 温度, 体积流量, 质量流量, 累计, 工作点, 气体, 状态, 延迟].
+/// A missing snapshot behaves like Python's getattr(None, …): dashes / 离线; gas falls back to "—"; the work point
+/// is abs(mass_flow)/full_scale×100 with 0 decimals when full_scale is non-zero and mass_flow is present; latency
+/// prints "{:.0} ms" only when it is present and non-zero. Probed against the Python reference for four snapshots.
+pub fn dash_values(device: &alicat_core::model::DeviceConfig, snap: Option<&alicat_core::model::DeviceSnapshot>) -> (String, [String; 11]) {
+    let units = dash_units(snap.map(|s| &s.data_table));
+    let full_name = if device.label.is_empty() { device.id.clone() } else { device.label.clone() };
+    let unit_id = if device.unit_id.is_empty() { "?".to_string() } else { device.unit_id.clone() };
+    let port = if device.port_id.is_empty() { "—".to_string() } else { device.port_id.clone() };
+    let pressure = alicat_core::units::format_gauge(snap.and_then(|s| s.pressure), snap.and_then(|s| s.gauge_zero));
+    let temperature = dash_fmt_reading(snap.and_then(|s| s.temperature), Some(1), "°C", false);
+    let volumetric = dash_fmt_reading(snap.and_then(|s| s.volumetric_flow), None, &units.0, true);
+    let mass = dash_fmt_reading(snap.and_then(|s| s.mass_flow), None, &units.1, true);
+    let total = dash_fmt_reading(snap.and_then(|s| s.total), Some(1), &units.2, true);
+    let workpoint = match snap.and_then(|s| s.mass_flow) {
+        Some(v) if device.full_scale != 0.0 => format!("{:.0}%", (v.abs() / device.full_scale * 100.0)),
+        _ => "—".to_string(),
+    };
+    let gas = match snap.map(|s| s.gas.as_str()).unwrap_or("") { "" => "—".to_string(), g => g.to_string() };
+    let status = if snap.map(|s| s.online).unwrap_or(false) { "在线" } else { "离线" }.to_string();
+    let latency = match snap.and_then(|s| s.latency_ms) { Some(l) if l != 0.0 => format!("{l:.0} ms"), _ => "—".to_string() };
+    (full_name, [unit_id, port, pressure, temperature, volumetric, mass, total, workpoint, gas, status, latency])
+}
+
+/// compact_settings._refresh_dashboard (298): the 设备 cell shows the part of the full name before the first "·"
+/// (trimmed), or the full name when that part is empty.
+pub fn dash_shown_name(full_name: &str) -> String {
+    let head = full_name.split('·').next().unwrap_or("").trim();
+    if head.is_empty() { full_name.to_string() } else { head.to_string() }
+}
+
+/// compact_settings._dashboard_show_total (309–313): the 累计 column is shown only when a configured device's
+/// snapshot carries a total (None → hidden).
+pub fn dashboard_show_total(devices: &[alicat_core::model::DeviceConfig], snapshots: &[alicat_core::model::DeviceSnapshot]) -> bool {
+    devices.iter().any(|d| snapshots.iter().find(|s| s.device_id == d.id).map(|s| s.total.is_some()).unwrap_or(false))
+}
+
+/// compact_settings.DASH_COLUMNS / DASH_WIDTHS (30–34): the fixed columns laid out from the table's right edge
+/// (header, width px, index into dash_values' cells). The trailing empty header is the per-row 设置 button (56 px).
+const DASH_FIXED_RIGHT: [(&str, f32, usize); 11] = [
+    ("延迟", 58.0, 10), ("状态", 54.0, 9), ("气体", 50.0, 8), ("工作点", 74.0, 7), ("累计", 96.0, 6),
+    ("质量流量", 88.0, 5), ("体积流量", 84.0, 4), ("温度", 66.0, 3), ("表压", 74.0, 2), ("串口", 78.0, 1), ("Unit", 52.0, 0),
+];
+/// The dashboard table sits 14 px inside the 设备与数据源 card (Python dashboardStrip margins 14,10,14,10).
+pub const DASH_TABLE_MARGIN: f32 = 14.0;
+/// compact_settings dashAction button width.
+pub const DASH_SETTINGS_BUTTON_W: f32 = 56.0;
+
+/// The dashboard column layout inside the 设备与数据源 card: the 设置 button sits at card.right − 14 − 56; the fixed
+/// columns fill leftwards from its left in DASH_COLUMNS order (累计 only while show_total); the 设备 column takes
+/// the remaining width (Qt's Stretch section 0 — hiding 累计 widens 设备 by 96 px and leaves every other column
+/// where it is). Returns (columns left→right as (label, centre x, width, value index), 设备 column right edge).
+pub fn dashboard_columns(card: Rect, show_total: bool) -> (Vec<(&'static str, f32, f32, usize)>, f32) {
+    let mut cursor = card.right() - DASH_TABLE_MARGIN - DASH_SETTINGS_BUTTON_W;
+    let mut cols: Vec<(&'static str, f32, f32, usize)> = Vec::new();
+    for (label, w, idx) in DASH_FIXED_RIGHT {
+        if label == "累计" && !show_total { continue; }
+        cols.push((label, cursor - w / 2.0, w, idx));
+        cursor -= w;
+    }
+    cols.reverse();
+    (cols, cursor)
+}
+
 fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {
     if header(ui, p, rect, "全局设置") { return Some(DialogResult::Close); }
     let mut result: Option<DialogResult> = None;
     let left = rect.left() + 24.0;
     let full_w = rect.width() - 48.0;
-    // ------------------------------------------------ devices & data sources
+    // ------------------------------------------------ devices & data sources (compact_settings._build_dashboard /
+    // _refresh_dashboard / _dash_values): a live table of the configured devices — 设备 (short name, tooltip = full
+    // label) · Unit · 串口 · 表压 (format_gauge against the captured zero) · 温度 · 体积流量 · 质量流量 · 累计 (only
+    // while a snapshot carries a total) · 工作点 · 气体 · 状态 · 延迟 + the per-row 设置 button. Values come from
+    // state.snapshots by device id (_refresh_dashboard / refresh_live read the live snapshots every frame).
     let dev_card = Rect::from_min_size(pos2(left, rect.top() + 58.0), vec2(full_w, 214.0));
     card(p, dev_card);
     widgets::text(p, pos2(dev_card.left() + 20.0, dev_card.top() + 24.0), Align2::LEFT_CENTER, "设备与数据源", theme::semibold(13.0), INK);
     let add_btn = Rect::from_min_size(pos2(dev_card.right() - 20.0 - 80.0 - 10.0 - 80.0, dev_card.top() + 12.0), vec2(80.0, 30.0));
     let del_btn = Rect::from_min_size(pos2(add_btn.right() + 10.0, dev_card.top() + 12.0), vec2(80.0, 30.0));
     ghost(ui, p, add_btn, "添加设备", true, ui.id().with("set_add_dev"));
-    ghost(ui, p, del_btn, "删除设备", true, ui.id().with("set_del_dev"));
-    let cols: [(&str, f32); 11] = [("设备", 112.0), ("Unit", 232.0), ("串口", 284.0), ("表压", 338.0), ("温度", 388.0), ("体积流量", 440.0), ("质量流量", 528.0), ("工作点", 613.0), ("气体", 670.0), ("状态", 732.0), ("延迟", 789.0)];
-    for (label, cx) in cols {
-        widgets::text(p, pos2(dev_card.left() + cx, dev_card.top() + 60.0), Align2::CENTER_CENTER, label, theme::regular(11.5), MUTED);
+    // _refresh_dashboard 308: 删除设备 is disabled while only one device is configured (len(ids) > 1).
+    ghost(ui, p, del_btn, "删除设备", state.cfg.devices.len() > 1, ui.id().with("set_del_dev"));
+    let show_total = dashboard_show_total(&state.cfg.devices, &state.snapshots);
+    let (dash_cols, name_right) = dashboard_columns(dev_card, show_total);
+    let name_x = dev_card.left() + 22.0;
+    let name_avail = (name_right - name_x - 6.0).max(20.0);
+    widgets::text(p, pos2(name_x, dev_card.top() + 60.0), Align2::LEFT_CENTER, "设备", theme::regular(11.5), MUTED);
+    for (label, cx, _w, _idx) in &dash_cols {
+        widgets::text(p, pos2(*cx, dev_card.top() + 60.0), Align2::CENTER_CENTER, label, theme::regular(11.5), MUTED);
     }
     p.line_segment([pos2(dev_card.left() + 16.0, dev_card.top() + 74.0), pos2(dev_card.right() - 16.0, dev_card.top() + 74.0)], Stroke::new(1.0, LINE));
     for (i, device) in state.cfg.devices.iter().enumerate() {
         let cy = dev_card.top() + 92.0 + i as f32 * 36.0;
         if cy + 13.0 > dev_card.bottom() { break; }
         let row_y = cy - 18.0;
-        widgets::text(p, pos2(dev_card.left() + 56.0, cy), Align2::LEFT_CENTER, &widgets::elide(ui, &device.label, &theme::regular(12.5), 160.0), theme::regular(12.5), INK);
-        widgets::text(p, pos2(dev_card.left() + 232.0, cy), Align2::CENTER_CENTER, &device.unit_id, theme::regular(12.5), INK);
-        widgets::text(p, pos2(dev_card.left() + 284.0, cy), Align2::CENTER_CENTER, &device.port_id, theme::regular(12.5), INK);
-        for (cx, _) in [338.0_f32, 388.0, 440.0, 528.0, 613.0, 670.0, 789.0].iter().map(|c| (*c, ())) {
-            widgets::text(p, pos2(dev_card.left() + cx, cy), Align2::CENTER_CENTER, "—", theme::regular(12.5), MUTED);
+        let snap = state.snapshots.iter().find(|s| s.device_id == device.id);
+        let (full_name, values) = dash_values(device, snap);
+        let shown = dash_shown_name(&full_name);
+        // QTableWidgetItem.setToolTip(full_name) on the 设备 cell.
+        let name_rect = Rect::from_min_size(pos2(name_x, cy - 14.0), vec2(name_avail, 28.0));
+        let _ = ui.interact(name_rect, ui.id().with(("set_dash_name", i)), Sense::hover()).on_hover_text(&full_name);
+        widgets::text(p, pos2(name_x, cy), Align2::LEFT_CENTER, &widgets::elide(ui, &shown, &theme::regular(12.5), name_avail), theme::regular(12.5), INK);
+        for (_label, cx, _w, idx) in &dash_cols {
+            widgets::text(p, pos2(*cx, cy), Align2::CENTER_CENTER, &values[*idx], theme::regular(12.5), INK);
         }
-        let online = state.snapshots.iter().find(|s| s.device_id == device.id).map(|s| s.online).unwrap_or(false);
-        widgets::text(p, pos2(dev_card.left() + 732.0, cy), Align2::CENTER_CENTER, if online { "在线" } else { "离线" }, theme::regular(12.5), if online { SUCCESS_TEXT } else { MUTED_TEXT });
-        let b = Rect::from_min_size(pos2(dev_card.right() - 20.0 - 56.0, cy - 13.0), vec2(56.0, 26.0));
+        let b = Rect::from_min_size(pos2(dev_card.right() - DASH_TABLE_MARGIN - DASH_SETTINGS_BUTTON_W, cy - 13.0), vec2(DASH_SETTINGS_BUTTON_W, 26.0));
         if ghost(ui, p, b, "设置", true, ui.id().with(("set_dev_btn", i))) {
             dstate.device_tab = i;
             result = Some(DialogResult::OpenDevice(i));

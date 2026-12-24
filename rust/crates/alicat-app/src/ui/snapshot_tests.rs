@@ -17537,3 +17537,196 @@ fn settings_validation_failure_opens_modal_message_box_like_python_critical() {
     drop(v5);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn settings_dashboard_readings_follow_python_dash_values_and_columns() {
+    // P5c part 163: compact_settings.SettingsDialog._fmt_reading (315–324), _dash_units (341–351), _dash_values
+    // (352–372), _refresh_dashboard 298 (shown name) and _dashboard_show_total (309–313), cross-checked against the
+    // Python reference through an offscreen probe that called the methods on SettingsDialog.__new__(SettingsDialog).
+    use crate::ui::dialogs::{dash_fmt_reading, dash_shown_name, dash_units, dash_values, dashboard_columns, dashboard_show_total, DASH_SETTINGS_BUTTON_W, DASH_TABLE_MARGIN};
+    use alicat_core::model::DeviceSnapshot;
+    use alicat_core::protocol::DataTableRow;
+    use std::collections::BTreeMap;
+    // (1) _fmt_reading: None → —; places None = 3/2/1 decimals by magnitude; unit appended; require_unit with no unit → —
+    assert_eq!(dash_fmt_reading(None, None, "sccm", false), "—");
+    assert_eq!(dash_fmt_reading(None, Some(1), "°C", false), "—");
+    assert_eq!(dash_fmt_reading(Some(0.0), None, "sccm", true), "0.000 sccm");
+    assert_eq!(dash_fmt_reading(Some(0.5), None, "sccm", true), "0.500 sccm");
+    assert_eq!(dash_fmt_reading(Some(9.5), None, "sccm", true), "9.50 sccm");
+    assert_eq!(dash_fmt_reading(Some(12.3), None, "sccm", true), "12.3 sccm");
+    assert_eq!(dash_fmt_reading(Some(45.24), None, "sccm", true), "45.2 sccm");
+    assert_eq!(dash_fmt_reading(Some(196.6998), None, "sccm", true), "196.7 sccm");
+    assert_eq!(dash_fmt_reading(Some(0.9999), None, "sccm", true), "1.000 sccm");
+    assert_eq!(dash_fmt_reading(Some(10.0), None, "sccm", true), "10.0 sccm");
+    assert_eq!(dash_fmt_reading(Some(22.35), Some(1), "°C", false), "22.4 °C");
+    assert_eq!(dash_fmt_reading(Some(5.25), Some(1), "°C", false), "5.2 °C");
+    assert_eq!(dash_fmt_reading(Some(12.34), Some(1), "sccm", true), "12.3 sccm");
+    assert_eq!(dash_fmt_reading(Some(1.2345), Some(1), "", true), "—");
+    assert_eq!(dash_fmt_reading(Some(1.2345), Some(1), "", false), "1.2");
+    // (2) _dash_units: Python's key order and the empty / "_" fall-through rules
+    let table = |rows: &[(&str, &str)]| -> BTreeMap<String, DataTableRow> {
+        rows.iter().map(|(k, u)| (k.to_string(), DataTableRow { name: k.to_string(), unit: u.to_string(), min: String::new(), max: String::new(), raw: String::new() })).collect()
+    };
+    assert_eq!(dash_units(Some(&table(&[("mass flow", "SCCM")]))), (String::new(), "SCCM".into(), String::new()));
+    assert_eq!(dash_units(Some(&table(&[("mass", "SLPM"), ("volumetric", "ccm"), ("mass total", "scc")]))), ("ccm".into(), "SLPM".into(), "scc".into()));
+    assert_eq!(dash_units(Some(&table(&[("mass flow", ""), ("mass", "sccm"), ("total", "_"), ("mass total", "scc")]))), (String::new(), "sccm".into(), "scc".into()), "empty and _ units fall through to the next key");
+    assert_eq!(dash_units(Some(&table(&[("volu flow", "LPM"), ("mass", ""), ("total", "mol")]))), ("LPM".into(), String::new(), "mol".into()));
+    let empty = BTreeMap::new();
+    assert_eq!(dash_units(Some(&empty)), (String::new(), String::new(), String::new()));
+    assert_eq!(dash_units(None), (String::new(), String::new(), String::new()));
+    // (3) _dash_values: the eleven cells [Unit, 串口, 表压, 温度, 体积流量, 质量流量, 累计, 工作点, 气体, 状态, 延迟]
+    let mut dev = demo_config().devices[0].clone();
+    dev.id = "ch4_main".into(); dev.label = "CH4 · MC-L-500 · 500 SCCM".into(); dev.unit_id = "A".into(); dev.port_id = "COM3".into(); dev.full_scale = 500.0;
+    let snap = DeviceSnapshot { device_id: "ch4_main".into(), mass_flow: Some(45.24), volumetric_flow: Some(0.5), pressure: Some(14.7), gauge_zero: Some(14.02), temperature: Some(22.35), total: Some(196.7), gas: "CH4".into(), online: true, latency_ms: Some(35.4), data_table: table(&[("volumetric", "sccm"), ("mass", "sccm"), ("total", "scc")]), ..Default::default() };
+    let (name, v) = dash_values(&dev, Some(&snap));
+    assert_eq!(name, "CH4 · MC-L-500 · 500 SCCM");
+    assert_eq!(v, ["A", "COM3", "+4.7 kPa", "22.4 °C", "0.500 sccm", "45.2 sccm", "196.7 scc", "9%", "CH4", "在线", "35 ms"].map(String::from));
+    assert_eq!(dash_shown_name(&name), "CH4", "the 设备 cell shows the part before the first ·");
+    let (name, v) = dash_values(&dev, None);
+    assert_eq!(name, "CH4 · MC-L-500 · 500 SCCM");
+    assert_eq!(v, ["A", "COM3", "—", "—", "—", "—", "—", "—", "—", "离线", "—"].map(String::from), "a missing snapshot behaves like getattr(None, …)");
+    let mut dev2 = dev.clone(); dev2.id = "dev9".into(); dev2.label = String::new(); dev2.unit_id = String::new(); dev2.port_id = String::new(); dev2.full_scale = 0.0;
+    let snap2 = DeviceSnapshot { mass_flow: None, volumetric_flow: Some(3.25), online: false, latency_ms: Some(0.0), ..Default::default() };
+    let (name, v) = dash_values(&dev2, Some(&snap2));
+    assert_eq!(name, "dev9", "an empty label falls back to the device id");
+    assert_eq!(v, ["?", "—", "—", "—", "—", "—", "—", "—", "—", "离线", "—"].map(String::from), "empty unit id → ?; no units in the data table → flow cells are dashes; latency 0 → —");
+    assert_eq!(dash_shown_name(&name), "dev9");
+    let mut dev3 = dev.clone(); dev3.id = "x".into(); dev3.label = "N2".into(); dev3.unit_id = "B".into(); dev3.port_id = "COM4".into(); dev3.full_scale = 100.0;
+    let snap3 = DeviceSnapshot { mass_flow: Some(-50.0), volumetric_flow: Some(12.0), pressure: Some(14.9), gauge_zero: Some(14.9), temperature: Some(0.0), total: Some(0.0), gas: "N2".into(), online: true, latency_ms: Some(1.2), data_table: table(&[("mass", "SLPM")]), ..Default::default() };
+    let (_, v) = dash_values(&dev3, Some(&snap3));
+    assert_eq!(v, ["B", "COM4", "0.0 kPa", "0.0 °C", "—", "-50.0 SLPM", "—", "50%", "N2", "在线", "1 ms"].map(String::from), "zero °C prints; total needs its unit; the work point uses |mass_flow|");
+    assert_eq!(dash_shown_name("A·B"), "A");
+    assert_eq!(dash_shown_name(" · X"), " · X", "a blank part before · keeps the full name");
+    assert_eq!(dash_shown_name(""), "");
+    // (4) _dashboard_show_total: the 累计 column depends on any configured snapshot carrying a total
+    let mut dev2b = dev2.clone(); dev2b.id = "dev9".into();
+    assert!(dashboard_show_total(std::slice::from_ref(&dev), std::slice::from_ref(&snap)), "a snapshot with a total shows the 累计 column");
+    assert!(!dashboard_show_total(&[dev.clone(), dev2b.clone()], &[snap3.clone(), snap2.clone()]), "no configured snapshot has a total → hidden");
+    assert!(!dashboard_show_total(std::slice::from_ref(&dev), &[]), "no snapshots → hidden");
+    // (5) column layout from DASH_COLUMNS / DASH_WIDTHS (14 px card margin, 56 px 设置 button, fixed widths from the right)
+    let card = egui::Rect::from_min_size(egui::pos2(24.0, 100.0), egui::vec2(936.0, 214.0));
+    let (cols, name_right) = dashboard_columns(card, true);
+    assert_eq!(cols.iter().map(|(l, _, _, _)| *l).collect::<Vec<_>>(), vec!["Unit", "串口", "表压", "温度", "体积流量", "质量流量", "累计", "工作点", "气体", "状态", "延迟"]);
+    assert_eq!(cols.iter().map(|(_, _, w, _)| *w as i32).sum::<i32>(), 774);
+    assert_eq!(cols.last().unwrap().1 + 29.0, card.right() - DASH_TABLE_MARGIN - DASH_SETTINGS_BUTTON_W, "延迟 ends at the 设置 button's left edge");
+    assert!((name_right - (card.right() - DASH_TABLE_MARGIN - DASH_SETTINGS_BUTTON_W - 774.0)).abs() < 0.01, "name column right edge = {name_right}");
+    assert_eq!(cols.iter().map(|(_, _, _, i)| *i).collect::<Vec<_>>(), vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "value indices follow DASH_COLUMNS order");
+    let (cols2, name_right2) = dashboard_columns(card, false);
+    assert_eq!(cols2.len(), 10);
+    assert!(cols2.iter().all(|(l, ..)| *l != "累计"));
+    // Qt lays the fixed columns out left→right after the stretching 设备 column: hiding 累计 widens 设备 by 96 px, the
+    // columns left of 累计 (Unit … 质量流量) move right by 96 px, and the ones right of it (工作点 … 延迟) stay put.
+    let total_pos = cols.iter().position(|(l, ..)| *l == "累计").unwrap();
+    for c2 in &cols2 {
+        let pos1 = cols.iter().position(|(l, ..)| l == &c2.0).expect("column still present");
+        let c1 = &cols[pos1];
+        let shift = if pos1 < total_pos { 96.0 } else { 0.0 };
+        assert!((c2.1 - c1.1 - shift).abs() < 0.01, "hiding 累计: {} shifts by {shift} px (left {}", c2.0, c2.1);
+        assert_eq!(c1.2, c2.2, "width of {}", c2.0);
+    }
+    assert!((name_right2 - name_right - 96.0).abs() < 0.01, "the stretched 设备 column absorbs the hidden 累计 width (96 px)");
+}
+
+#[test]
+fn settings_dashboard_paints_live_readings_and_hides_total_column_when_absent() {
+    // P5c part 163: the 设备与数据源 card of the settings dialog is live — every painted frame reads
+    // state.snapshots (compact_settings.SettingsDialog.refresh_live → _refresh_dashboard). With telemetry the row shows
+    // the formatted readings; the 累计 header/column exists only while some configured snapshot carries a total.
+    use egui_kittest::Harness;
+    use crate::ui::Dialog;
+    use crate::ui::dialogs::{dashboard_columns, dashboard_show_total};
+    use alicat_core::protocol::DataTableRow;
+    let mk = || -> UiState {
+        let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+        st.freeze_poll = true; st.poll_now(); st
+    };
+    let id0 = demo_config().devices[0].id.clone();
+    let mut live = mk();
+    assert_eq!(live.snapshots.len(), 4);
+    for s in live.snapshots.iter_mut() {
+        s.total = None; s.data_table.clear();
+        if s.device_id == id0 {
+            s.online = true; s.gas = "CH4".into(); s.mass_flow = Some(45.24); s.volumetric_flow = Some(0.5); s.pressure = Some(14.7); s.gauge_zero = Some(14.02);
+            s.temperature = Some(22.35); s.total = Some(196.7); s.latency_ms = Some(35.4);
+            for (k, u) in [("volumetric", "sccm"), ("mass", "sccm"), ("total", "scc")] {
+                s.data_table.insert(k.into(), DataTableRow { name: k.into(), unit: u.into(), min: String::new(), max: String::new(), raw: String::new() });
+            }
+        } else { s.online = true; s.mass_flow = Some(12.0); s.volumetric_flow = Some(12.0); s.latency_ms = Some(30.0); }
+    }
+    let mut plain = mk();
+    for s in plain.snapshots.iter_mut() {
+        s.online = false; s.gas.clear(); s.mass_flow = None; s.volumetric_flow = None; s.pressure = None; s.gauge_zero = None; s.temperature = None; s.total = None; s.latency_ms = None; s.data_table.clear();
+    }
+    assert!(dashboard_show_total(&live.cfg.devices, &live.snapshots), "live state has a total → 累计 shown");
+    assert!(!dashboard_show_total(&plain.cfg.devices, &plain.snapshots), "plain state has no totals → 累计 hidden");
+    let render = |st: UiState| -> (image::RgbaImage, crate::ui::main_view::MainLayout) {
+        let view = MainView::dialog_only(st, Dialog::Settings);
+        let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+            .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+        h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+        (h.render().expect("wgpu render settings dashboard"), h.state().last_layout)
+    };
+    let (img_live, lay_live) = render(live);
+    let (img_plain, lay_plain) = render(plain);
+    assert_eq!((img_live.width(), img_live.height()), (984, 807));
+    let card_of = |lay: &crate::ui::main_view::MainLayout| egui::Rect::from_min_size(egui::pos2(lay.window.left() + 24.0, lay.window.top() + 58.0), egui::vec2(lay.window.width() - 48.0, 214.0));
+    let card = card_of(&lay_live);
+    let (cols, name_right) = dashboard_columns(card, true);
+    let count = |img: &image::RgbaImage, r: egui::Rect| -> usize {
+        let (w, h) = img.dimensions();
+        let mut n = 0usize;
+        for y in (r.top().floor().max(0.0) as u32)..(r.bottom().ceil().min(h as f32) as u32) {
+            for x in (r.left().floor().max(0.0) as u32)..(r.right().ceil().min(w as f32) as u32) {
+                let p = img.get_pixel(x, y);
+                if p[0] < 200 && p[1] < 200 && p[2] < 200 { n += 1; }
+            }
+        }
+        n
+    };
+    // row 0 value band (between the name column and the 设置 button)
+    let cy = card.top() + 92.0;
+    let band = egui::Rect::from_min_max(egui::pos2(name_right, cy - 13.0), egui::pos2(card.right() - 14.0 - 56.0, cy + 13.0));
+    let ink_live = count(&img_live, band);
+    let ink_plain = count(&img_plain, band);
+    assert!(ink_live > 150 && ink_live > ink_plain + 80, "live readings paint real ink in the value cells: live {ink_live} px vs dashes {ink_plain} px");
+    // header labels: count the horizontal ink runs in the header band (right of the 设备 column, up to the 设置
+    // button). Every shown column paints exactly one centred label with a gap to its neighbours → 11 runs with
+    // 累计 (live state: total 196.7 scc) and 10 without (plain state: no totals, the column is hidden).
+    let runs = |img: &image::RgbaImage| -> Vec<(u32, u32)> {
+        let y0 = (card.top() + 50.0) as u32; let y1 = (card.top() + 70.0) as u32;
+        let (w, h) = img.dimensions();
+        let mut out: Vec<(u32, u32)> = Vec::new(); let mut start: Option<u32> = None;
+        for x in (name_right + 4.0) as u32..(card.right() - 14.0 - 56.0) as u32 {
+            let mut ink = false;
+            for y in y0.min(h - 1)..y1.min(h) { let px = img.get_pixel(x.min(w - 1), y); if px[0] < 200 && px[1] < 200 && px[2] < 200 { ink = true; break; } }
+            match (ink, start) { (true, None) => start = Some(x), (false, Some(a)) => { out.push((a, x - 1)); start = None; } _ => {} }
+        }
+        if let Some(a) = start { out.push((a, (card.right() - 14.0 - 56.0) as u32 - 1)); }
+        out
+    };
+    let rl = runs(&img_live); let rp = runs(&img_plain);
+    // the CJK labels paint one ink run per glyph (gaps of a few px inside a label), so merge runs separated by ≤ 12 px
+    // into label groups; the gap between neighbouring columns is ≥ 28 px.
+    let groups = |runs: &Vec<(u32, u32)>| -> Vec<(u32, u32)> {
+        let mut out: Vec<(u32, u32)> = Vec::new();
+        for &(a, b) in runs { match out.last_mut() { Some(last) if a <= last.1 + 12 => last.1 = b, _ => out.push((a, b)) } }
+        out
+    };
+    let gl = groups(&rl); let gp = groups(&rp);
+    assert_eq!(gl.len(), 11, "header labels with a total: {gl:?}");
+    assert_eq!(gp.len(), 10, "header labels without a total (累计 hidden): {gp:?}");
+    // every live label group is centred on its column's layout centre
+    for (label, cx, _w, _) in &cols {
+        assert!(gl.iter().any(|r| ((r.0 + r.1) as f32 / 2.0 - cx).abs() < 6.0), "header {label} centred at {cx}: {gl:?}");
+    }
+    let (label_total, cx_total, _w_total, _) = *cols.iter().find(|(l, ..)| *l == "累计").expect("累计 column");
+    assert_eq!(label_total, "累计");
+    assert!(gl.iter().any(|r| ((r.0 + r.1) as f32 / 2.0 - cx_total).abs() < 6.0), "累计 header present with a total");
+    // the 工作点 .. 延迟 labels keep their x positions when 累计 is hidden (columns right of it do not move)
+    let work_live = cols.iter().find(|(l, ..)| *l == "工作点").unwrap().1;
+    let work_plain = dashboard_columns(card, false).0.iter().find(|(l, ..)| *l == "工作点").unwrap().1;
+    assert_eq!(work_live, work_plain);
+    let has_run_near = |gs: &Vec<(u32, u32)>, cx: f32| gs.iter().any(|r| ((r.0 + r.1) as f32 / 2.0 - cx).abs() < 6.0);
+    assert!(has_run_near(&gl, work_live) && has_run_near(&gp, work_plain), "工作点 header ink in both layouts");
+    let _ = lay_plain;
+}
