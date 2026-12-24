@@ -38,6 +38,8 @@ pub enum DialogResult {
     SaveSafety(SafetyDraft),
     /// Settings 显示 page (compact_settings.SettingsDialog._collect → cfg.ui_* display fields).
     SaveDisplay(DisplayDraft),
+    /// Settings Excel page (compact_settings.SettingsDialog._collect → cfg.excel.mappings).
+    SaveExcel(ExcelDraft),
     ResetBuffers,
     ExitCancel,
     ExitConfirm,
@@ -227,6 +229,120 @@ impl DisplayDraft {
     }
 }
 
+/// One row of the Settings Excel page's 列映射 table (compact_settings.SettingsDialog._append_mapping_row /
+/// _collect 721–736). The 关联 checkbox column is hidden in the Python table and never read by _collect, so it is
+/// not modelled. column "" means 未关联（不喂数据）; header is the 表头文字 cell text (kept in sync with the chosen
+/// column's header, "—" while no workbook columns are available, like the Python table); scale / offset / blank
+/// are the editable text cells (blank "" reads as "error", scale "" as 1, offset "" as 0).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MappingDraft {
+    pub device_id: String,
+    pub column: String,
+    pub header: String,
+    pub scale: String,
+    pub offset: String,
+    pub blank: String,
+}
+
+/// Editable working copy of the Settings Excel page (mapping table rows, in cfg order).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ExcelDraft { pub rows: Vec<MappingDraft> }
+
+/// main_window._collect_available_columns (3189–3220): every source column the loaded workbook offers.
+/// No workbook / no columns → []. Single-sheet books use the workbook's display_columns (plain letters, header
+/// labels); configured mappings whose column is missing are appended as ("H", header or "列 H"). Multi-sheet books
+/// offer one entry per sheet and column with key "Sheet!H" and label "{sheet} · 列 H" when the header is empty.
+pub fn available_columns(cfg: &AppConfig, wb: Option<&alicat_core::model::WorkbookData>) -> Vec<(String, String)> {
+    let Some(wb) = wb else { return Vec::new(); };
+    if wb.display_columns.is_empty() && wb.headers.is_empty() { return Vec::new(); }
+    let mut columns: Vec<(String, String)> = wb.display_columns.clone();
+    let mut seen: std::collections::BTreeSet<String> = columns.iter().map(|(letter, _)| letter.clone()).collect();
+    for m in &cfg.excel.mappings {
+        let letter = m.column.trim().to_uppercase();
+        if !letter.is_empty() && !seen.contains(&letter) {
+            let label = if m.header.is_empty() { format!("列 {letter}") } else { m.header.clone() };
+            columns.push((letter.clone(), label));
+            seen.insert(letter);
+        }
+    }
+    if wb.sheets.len() > 1 {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut seen_pairs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for sheet in &wb.sheets {
+            let Some(headers) = wb.headers.get(sheet) else { continue; };
+            for (i, header) in headers.iter().enumerate() {
+                let letter = alicat_core::excel::column_letter(i + 1).to_uppercase();
+                let key = format!("{sheet}!{letter}");
+                if seen_pairs.insert(key.clone()) {
+                    let label = if header.is_empty() { format!("{sheet} · 列 {letter}") } else { header.clone() };
+                    out.push((key, label));
+                }
+            }
+        }
+        if !out.is_empty() { return out; }
+    }
+    columns
+}
+
+impl ExcelDraft {
+    /// Rows from cfg.excel.mappings. header shows m.header when workbook columns are available, else the
+    /// Python table placeholder "—" (available_columns empty). Numbers use Rust's shortest float formatting
+    /// ("1", "0.001", "1000") rather than Qt's QTableWidgetItem(str(1.0)) ("1.0").
+    pub fn from_cfg(cfg: &AppConfig, available: &[(String, String)]) -> Self {
+        let rows = cfg.excel.mappings.iter().map(|m| MappingDraft {
+            device_id: m.device_id.clone(),
+            column: m.column.trim().to_uppercase(),
+            header: if available.is_empty() { "—".into() } else { m.header.clone() },
+            scale: format!("{}", m.scale),
+            offset: format!("{}", m.offset),
+            blank: if m.blank.is_empty() { "error".into() } else { m.blank.clone() },
+        }).collect();
+        Self { rows }
+    }
+
+    /// SettingsDialog._collect 721–736 for the mapping table: for every row build a MappingConfig from the draft
+    /// cells — column trimmed + uppercased, header from the available-columns dictionary (fallback: the cell
+    /// text), scale / offset parsed as finite floats (empty → 1 / 0 like `cell(...) or "1"`), blank text or
+    /// "error". Empty column = 未关联（不喂数据） and is kept as "".
+    /// Deliberate Rust deviation: the existing mapping's `unit` (declared source unit, used by the card unit logs)
+    /// and `enabled` flag are carried over per device_id; Python's _collect builds fresh MappingConfigs and would
+    /// reset both to "" / True. Everything is validated before cfg.excel.mappings is replaced: a rejected draft
+    /// leaves cfg unchanged.
+    pub fn apply_to(&self, cfg: &mut AppConfig, available: &[(String, String)]) -> Result<(), String> {
+        let lookup = |key: &str| -> Option<String> { available.iter().find(|(k, _)| k == key).map(|(_, h)| h.clone()) };
+        let mut mappings: Vec<alicat_core::model::MappingConfig> = Vec::with_capacity(self.rows.len());
+        for row in &self.rows {
+            let column = row.column.trim().to_uppercase();
+            let header = lookup(&column).unwrap_or_else(|| row.header.clone());
+            let scale_text = row.scale.trim();
+            let scale: f64 = if scale_text.is_empty() { 1.0 } else {
+                scale_text.parse().map_err(|_| format!("列映射倍率不是有效数字：{scale_text}"))?
+            };
+            if !scale.is_finite() { return Err("列映射倍率必须是有限数字".into()); }
+            let offset_text = row.offset.trim();
+            let offset: f64 = if offset_text.is_empty() { 0.0 } else {
+                offset_text.parse().map_err(|_| format!("列映射偏移不是有效数字：{offset_text}"))?
+            };
+            if !offset.is_finite() { return Err("列映射偏移必须是有限数字".into()); }
+            let blank = if row.blank.trim().is_empty() { "error".to_string() } else { row.blank.trim().to_string() };
+            let old = cfg.excel.mappings.iter().find(|m| m.device_id == row.device_id);
+            mappings.push(alicat_core::model::MappingConfig {
+                device_id: row.device_id.clone(),
+                column,
+                header,
+                unit: old.map(|m| m.unit.clone()).unwrap_or_default(),
+                scale,
+                offset,
+                blank,
+                enabled: old.map(|m| m.enabled).unwrap_or(true),
+                extra: Default::default(),
+            });
+        }
+        cfg.excel.mappings = mappings;
+        Ok(())
+    }
+}
+
 pub struct DialogState {
     pub help_topic: usize,
     /// Help dialog search box text (help_dialog.HelpDialog.search); empty = show the selected section.
@@ -256,6 +372,8 @@ pub struct DialogState {
     pub safety_draft: Option<SafetyDraft>,
     /// Settings 显示 page draft (lazily built from cfg on first paint; reset when the dialog is opened or saved).
     pub display_draft: Option<DisplayDraft>,
+    /// Settings Excel page mapping table draft (lazily built from cfg + workbook columns on first paint).
+    pub excel_draft: Option<ExcelDraft>,
     pub error: Option<String>,
     pub diagnostics: Vec<alicat_core::diagnostics::Finding>,
     /// Diagnostics dialog tab: 0 问题 · 1 设备 · 2 串口 · 3 通信原帧 · 4 配置 (Python QTabWidget order).
@@ -334,7 +452,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, safety_draft: None, display_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None } }
 }
 
 impl DialogState {
@@ -1866,12 +1984,7 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
     card(p, content);
     match dstate.settings_tab {
         0 => { if let Some(res) = paint_settings_serial(ui, p, content, state, dstate) { result = Some(res); } }
-        1 => paint_settings_kv(ui, p, content, "Excel", &[
-            ("工作簿路径".to_string(), if state.cfg.excel.path.is_empty() { "（未设置）".to_string() } else { state.cfg.excel.path.clone() }),
-            ("布局".to_string(), state.cfg.excel.layout.clone()),
-            ("工作表".to_string(), if state.cfg.excel.sheets.is_empty() { "自动探测全部 sheet".to_string() } else { state.cfg.excel.sheets.join("、") }),
-            ("映射列数".to_string(), format!("{}", state.cfg.excel.mappings.len())),
-        ].into_iter().chain(state.cfg.excel.mappings.iter().map(|m| (format!("· {}", m.device_id), format!("列 {} / 表头 {} / 单位 {} / ×{} +{}", if m.column.is_empty() { "—" } else { &m.column }, if m.header.is_empty() { "—" } else { &m.header }, if m.unit.is_empty() { "设备单位" } else { &m.unit }, m.scale, m.offset)))).collect::<Vec<_>>()),
+        1 => { if let Some(res) = paint_settings_excel(ui, p, content, state, dstate) { result = Some(res); } }
         2 => { if let Some(res) = paint_settings_safety(ui, p, content, state, dstate) { result = Some(res); } }
         3 => { if let Some(res) = paint_settings_display(ui, p, content, state, dstate) { result = Some(res); } }
         _ => { if let Some(res) = paint_settings_runtime(ui, p, content, state) { result = Some(res); } }
@@ -1892,8 +2005,10 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
             if let Some(draft) = dstate.safety_draft.clone() { return Some(DialogResult::SaveSafety(draft)); }
         } else if dstate.settings_tab == 3 {
             if let Some(draft) = dstate.display_draft.clone() { return Some(DialogResult::SaveDisplay(draft)); }
+        } else if dstate.settings_tab == 1 {
+            if let Some(draft) = dstate.excel_draft.clone() { return Some(DialogResult::SaveExcel(draft)); }
         } else {
-            return Some(DialogResult::Notify("保存设置：当前标签页为只读展示，字段编辑在串口、安全、显示标签页与设备对话框中提供".into()));
+            return Some(DialogResult::Notify("保存设置：当前标签页为只读展示，字段编辑在串口、安全、显示、Excel 标签页与设备对话框中提供".into()));
         }
     }
     result
@@ -1932,6 +2047,114 @@ pub fn paint_restart_prompt(ui: &mut Ui, rect: Rect) -> Option<DialogResult> {
     if primary(ui, &p, restart, "重启", ui.id().with("restart_prompt_restart")) { result = Some(DialogResult::RestartNow); }
     if ghost(ui, &p, later, "稍后", true, ui.id().with("restart_prompt_later")) && result.is_none() { result = Some(DialogResult::RestartLater); }
     result
+}
+
+/// Settings Excel page (compact_settings.SettingsDialog._build_excel 510–541 + _append_mapping_row 545–590 +
+/// _collect 721–736): the 数据文件 card (workbook path / 尚未打开 Excel 文件 + the fixed hint 要换文件…) and the
+/// 列映射 card with the mapping table. Visible columns (Python hides the 关联 checkbox column 1, and _collect never
+/// reads it): 设备 (device label on a tint of its colour, read-only), 来源列 (combo: 未关联（不喂数据） + every
+/// available workbook column "letter — header"; click cycles like the other Rust combos; "尚未加载 Excel" disabled
+/// while the workbook offers no columns), 表头文字 (centred, read-only, synced to the chosen column's header),
+/// 倍率 / 偏移 (numeric text fields) and 空值策略 (text field). Row height 36; rows that do not fit above the hint
+/// are not drawn (the Python table scrolls; Rust has no table scroll yet).
+fn paint_settings_excel(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {
+    let available = available_columns(&state.cfg, state.workbook.as_ref());
+    if dstate.excel_draft.is_none() { dstate.excel_draft = Some(ExcelDraft::from_cfg(&state.cfg, &available)); }
+    let x0 = card_rect.left() + 20.0;
+    // ------------------------------------------------ 数据文件 card
+    let file = Rect::from_min_size(card_rect.min, vec2(card_rect.width(), 66.0));
+    card(p, file);
+    widgets::text(p, pos2(x0, file.top() + 21.0), Align2::LEFT_CENTER, "数据文件", theme::semibold(13.0), INK);
+    let path_empty = state.cfg.excel.path.is_empty();
+    let path_text = if path_empty { "尚未打开 Excel 文件".to_string() } else { state.cfg.excel.path.clone() };
+    let pf = theme::regular(12.5);
+    let path_show = widgets::elide(ui, &path_text, &pf, file.width() - 72.0 - 24.0);
+    widgets::text(p, pos2(x0 + 72.0, file.top() + 21.0), Align2::LEFT_CENTER, &path_show, pf.clone(), if path_empty { MUTED } else { INK });
+    let hint1 = theme::regular(11.5);
+    let hint_line = widgets::elide(ui, "要换文件，请用主窗口工具栏的「打开 Excel」。", &hint1, file.width() - 40.0);
+    widgets::text(p, pos2(x0, file.top() + 45.0), Align2::LEFT_CENTER, &hint_line, hint1.clone(), MUTED);
+    // ------------------------------------------------ 列映射 card
+    let map = Rect::from_min_max(pos2(card_rect.left(), file.bottom() + 10.0), card_rect.max);
+    card(p, map);
+    widgets::text(p, pos2(x0, map.top() + 22.0), Align2::LEFT_CENTER, "列映射", theme::semibold(13.0), INK);
+    const COL_DEVICE: f32 = 20.0; const W_DEVICE: f32 = 148.0;
+    const COL_SRC: f32 = 178.0; const W_SRC: f32 = 250.0;
+    const COL_HEAD: f32 = 438.0; const W_HEAD: f32 = 140.0;
+    const COL_SCALE: f32 = 588.0; const W_SCALE: f32 = 96.0;
+    const COL_OFFSET: f32 = 694.0; const W_OFFSET: f32 = 96.0;
+    const COL_BLANK: f32 = 800.0; const W_BLANK: f32 = 104.0;
+    let lx = |c: f32| map.left() + c;
+    let hf = theme::regular(11.5);
+    let hy = map.top() + 52.0;
+    for (label, c, w) in [("设备", COL_DEVICE, W_DEVICE), ("来源列", COL_SRC, W_SRC), ("表头文字", COL_HEAD, W_HEAD), ("倍率", COL_SCALE, W_SCALE), ("偏移", COL_OFFSET, W_OFFSET), ("空值策略", COL_BLANK, W_BLANK)] {
+        widgets::text(p, pos2(lx(c) + w / 2.0, hy), Align2::CENTER_CENTER, label, hf.clone(), MUTED);
+    }
+    p.line_segment([pos2(map.left() + 14.0, map.top() + 68.0), pos2(map.right() - 14.0, map.top() + 68.0)], Stroke::new(1.0, LINE));
+    let rows_top = map.top() + 76.0;
+    let row_h = 36.0_f32;
+    let hint_top = map.bottom() - 30.0;
+    let draft = dstate.excel_draft.as_mut().unwrap();
+    let avail_dict: std::collections::BTreeMap<String, String> = available.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let lf = theme::regular(12.5);
+    for (i, row) in draft.rows.iter_mut().enumerate() {
+        let cy = rows_top + i as f32 * row_h + row_h / 2.0;
+        if cy + row_h / 2.0 > hint_top { break; }
+        // ---- 设备: _device_label(device_id) or device_id on tint(device_color(index), 0.82)
+        let dev_idx = state.cfg.devices.iter().position(|d| d.id == row.device_id);
+        let mut label = dev_idx.map(|k| state.cfg.devices[k].label.clone()).unwrap_or_default();
+        if label.is_empty() { label = row.device_id.clone(); }
+        let dev_rect = Rect::from_min_size(pos2(lx(COL_DEVICE), cy - 15.0), vec2(W_DEVICE, 30.0));
+        let tint = crate::ui::flow_gauge::mix_with_white(theme::device_color(dev_idx.unwrap_or(0)), 0.82);
+        widgets::rounded(p, dev_rect, 6, tint, None);
+        let label_show = widgets::elide(ui, &label, &lf, W_DEVICE - 16.0);
+        widgets::text(p, pos2(dev_rect.left() + 8.0, cy), Align2::LEFT_CENTER, &label_show, lf.clone(), INK);
+        // ---- 来源列: FlatCombo "letter — header"
+        let src_rect = Rect::from_min_size(pos2(lx(COL_SRC), cy - 15.0), vec2(W_SRC, 30.0));
+        if available.is_empty() {
+            widgets::rounded(p, src_rect, 8, Color32::from_rgb(0xF2, 0xF4, 0xF7), Some(FIELD_LINE));
+            let t = widgets::elide(ui, "尚未加载 Excel", &lf, W_SRC - 30.0);
+            widgets::text(p, pos2(src_rect.left() + 10.0, cy), Align2::LEFT_CENTER, &t, lf.clone(), SUBTLE);
+        } else {
+            let mut options: Vec<(String, String)> = Vec::with_capacity(available.len() + 2);
+            options.push((String::new(), "未关联（不喂数据）".to_string()));
+            for (k, h) in &available { options.push((k.clone(), format!("{k} — {h}"))); }
+            if !row.column.is_empty() && !available.iter().any(|(k, _)| *k == row.column) {
+                let hl = if row.header.is_empty() { row.column.clone() } else { row.header.clone() };
+                options.push((row.column.clone(), format!("{} — {}", row.column, hl)));
+            }
+            let cur = options.iter().position(|(k, _)| *k == row.column).unwrap_or(0);
+            let shown = options.get(cur).map(|(_, l)| l.clone()).unwrap_or_default();
+            let resp = ui.interact(src_rect, ui.id().with(("set_excel_source", i)), Sense::click());
+            let hovered = resp.hovered();
+            if hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+            widgets::rounded(p, src_rect, 8, SURFACE, Some(if hovered { Color32::from_rgb(0xB8, 0xC4, 0xD6) } else { FIELD_LINE }));
+            let t = widgets::elide(ui, &shown, &lf, W_SRC - 34.0);
+            widgets::text(p, pos2(src_rect.left() + 10.0, cy), Align2::LEFT_CENTER, &t, lf.clone(), INK);
+            widgets::icon(p, Rect::from_min_size(pos2(src_rect.right() - 24.0, cy - 6.0), vec2(12.0, 12.0)), Icon::ChevronDown, MUTED_TEXT, 1.6);
+            if resp.clicked() {
+                let next = (cur + 1) % options.len();
+                row.column = options[next].0.clone();
+                // sync_header: header = dict(available_columns).get(cb.currentData(), "")
+                row.header = avail_dict.get(&row.column).cloned().unwrap_or_default();
+            }
+        }
+        // ---- 表头文字 (centred read-only cell)
+        let head_show = widgets::elide(ui, &row.header, &lf, W_HEAD);
+        widgets::text(p, pos2(lx(COL_HEAD) + W_HEAD / 2.0, cy), Align2::CENTER_CENTER, &head_show, lf.clone(), INK);
+        // ---- 倍率 / 偏移 (numeric) and 空值策略 (free text)
+        text_input(ui, p, Rect::from_min_size(pos2(lx(COL_SCALE), cy - 15.0), vec2(W_SCALE, 30.0)), &mut row.scale, ui.id().with(("set_excel_scale", i)), true);
+        text_input(ui, p, Rect::from_min_size(pos2(lx(COL_OFFSET), cy - 15.0), vec2(W_OFFSET, 30.0)), &mut row.offset, ui.id().with(("set_excel_offset", i)), true);
+        text_input(ui, p, Rect::from_min_size(pos2(lx(COL_BLANK), cy - 15.0), vec2(W_BLANK, 30.0)), &mut row.blank, ui.id().with(("set_excel_blank", i)), false);
+        p.line_segment([pos2(map.left() + 14.0, cy + row_h / 2.0), pos2(map.right() - 14.0, cy + row_h / 2.0)], Stroke::new(1.0, Color32::from_rgb(0xF1, 0xF4, 0xF8)));
+    }
+    // ---- hint label under the table (compact_settings.py 538–539)
+    let mut hline_y = hint_top + 4.0;
+    for line in wrapped(ui, "列值与设备单位不同时用倍率换算，例如 SCCM→SLPM 填 0.001。", &hf, map.width() - 40.0) {
+        if hline_y > map.bottom() - 8.0 { break; }
+        widgets::text(p, pos2(x0, hline_y), Align2::LEFT_CENTER, &line, hf.clone(), MUTED);
+        hline_y += 18.0;
+    }
+    None
 }
 
 /// Settings 显示 page (compact_settings.SettingsDialog._build_display, lines 608–635): the 视图 card.

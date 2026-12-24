@@ -8587,6 +8587,289 @@ fn restart_prompt_escape_means_later_and_relaunch_args_keep_the_command_line_lik
 }
 
 #[test]
+fn excel_mapping_draft_and_available_columns_follow_python_settings_dialog() {
+    // main_window._collect_available_columns 3189–3220 + compact_settings Excel page _append_mapping_row /
+    // _collect 721–739: available_columns offers the workbook's display columns plus configured mapping columns
+    // (header or 列 LETTER), or per-sheet "Sheet!H" keys for multi-sheet books; ExcelDraft::from_cfg shows the
+    // configured mappings ("—" as the 表头文字 cell without workbook columns; numbers in Rust float formatting);
+    // apply_to rebuilds cfg.excel.mappings from the draft (column trimmed+uppercased, header from the available
+    // dictionary or the cell, scale/offset finite floats with "" → 1 / 0, blank "" → "error") and a rejected draft
+    // leaves cfg untouched.
+    use crate::ui::dialogs::{available_columns, ExcelDraft, MappingDraft};
+    use alicat_core::model::{MappingConfig, WorkbookData};
+    let cfg = demo_config();
+    assert!(available_columns(&cfg, None).is_empty(), "no workbook → no available columns");
+    let none = ExcelDraft::from_cfg(&cfg, &[]);
+    assert_eq!(none.rows.len(), 4);
+    assert_eq!(none.rows[0], MappingDraft { device_id: "ch4_main".into(), column: "H".into(), header: "—".into(), scale: "1".into(), offset: "0".into(), blank: "error".into() }, "without a workbook the header cell shows — and numbers use Rust float formatting");
+    assert_eq!((none.rows[2].device_id.as_str(), none.rows[2].column.as_str(), none.rows[2].scale.as_str(), none.rows[3].header.as_str()), ("n2_250", "J", "1000", "—"));
+    // single-sheet workbook: display_columns first, then configured mapping columns missing from them
+    let mut wb = WorkbookData::default();
+    wb.sheets = vec!["Sheet1".into()];
+    wb.headers.insert("Sheet1".into(), vec!["时间".into(), "CH4设定".into()]);
+    wb.display_columns = vec![("A".into(), "时间".into()), ("B".into(), "CH4设定".into())];
+    let avail = available_columns(&cfg, Some(&wb));
+    assert_eq!(avail, vec![
+        ("A".to_string(), "时间".to_string()), ("B".to_string(), "CH4设定".to_string()),
+        ("H".to_string(), "CH4 MFC (sccm)".to_string()), ("I".to_string(), "C2H4 MFC (sccm)".to_string()),
+        ("J".to_string(), "稀释剂 MFC (slpm)".to_string()), ("K".to_string(), "co-flow".to_string()),
+    ], "display columns followed by the configured mapping columns missing from the workbook");
+    let with_wb = ExcelDraft::from_cfg(&cfg, &avail);
+    assert_eq!((with_wb.rows[0].header.as_str(), with_wb.rows[2].header.as_str()), ("CH4 MFC (sccm)", "稀释剂 MFC (slpm)"), "with a workbook the header cell shows the mapping header");
+    assert!(available_columns(&cfg, Some(&WorkbookData::default())).is_empty(), "a workbook without columns offers nothing");
+    // a mapping with an empty header at a column missing everywhere → ("C", "列 C")
+    let mut cfg2 = cfg.clone();
+    cfg2.excel.mappings.push(MappingConfig { device_id: "x".into(), column: "c".into(), header: String::new(), ..Default::default() });
+    let avail2 = available_columns(&cfg2, Some(&wb));
+    assert_eq!(avail2.last(), Some(&("C".to_string(), "列 C".to_string())), "mapping column uppercased, labelled 列 LETTER when the header is empty");
+    // multi-sheet book: one entry per sheet and column ("20kPa!H"), empty header → "{sheet} · 列 H"
+    let mut ms = WorkbookData::default();
+    ms.sheets = vec!["20kPa".into(), "40kPa".into()];
+    ms.headers.insert("20kPa".into(), vec!["压力".into(), "".into()]);
+    ms.headers.insert("40kPa".into(), vec!["压力".into(), "流量".into(), "备注".into()]);
+    let mav = available_columns(&cfg, Some(&ms));
+    assert_eq!(mav, vec![
+        ("20kPa!A".to_string(), "压力".to_string()), ("20kPa!B".to_string(), "20kPa · 列 B".to_string()),
+        ("40kPa!A".to_string(), "压力".to_string()), ("40kPa!B".to_string(), "流量".to_string()), ("40kPa!C".to_string(), "备注".to_string()),
+    ], "multi-sheet workbooks offer Sheet!Letter keys");
+    // ---- apply_to: _collect semantics (721–736)
+    let mut cfg3 = cfg.clone();
+    cfg3.excel.layout = "blocked".into();
+    cfg3.devices[0].label = "主流量".into();
+    cfg3.excel.mappings[0].unit = "SCCM".into();
+    cfg3.excel.mappings[1].enabled = false;
+    let ports_before = serde_json::to_value(&cfg3.ports).unwrap();
+    let mut draft = ExcelDraft::from_cfg(&cfg3, &avail);
+    draft.rows[0].scale = "0.001".into(); draft.rows[0].offset = "-0.5".into(); draft.rows[0].blank = "zero".into();
+    draft.rows[1].column = " a ".into(); draft.rows[1].header = "ignored".into();
+    draft.rows[2].scale = "".into(); draft.rows[2].offset = "".into(); draft.rows[2].blank = "".into();
+    draft.rows[3].column = "Z".into();
+    draft.apply_to(&mut cfg3, &avail).expect("valid draft applies");
+    let m = &cfg3.excel.mappings;
+    assert_eq!(m.len(), 4);
+    assert_eq!((m[0].scale, m[0].offset, m[0].blank.as_str(), m[0].unit.as_str(), m[0].enabled), (0.001, -0.5, "zero", "SCCM", true), "scale/offset/blank written; unit + enabled carried over for the device");
+    assert_eq!((m[1].column.as_str(), m[1].header.as_str(), m[1].enabled), ("A", "时间", false), "column trimmed+uppercased; header from the available-columns dictionary; existing disabled flag kept");
+    assert_eq!((m[2].scale, m[2].offset, m[2].blank.as_str()), (1.0, 0.0, "error"), "empty scale/offset/blank read as 1 / 0 / error");
+    assert_eq!((m[3].column.as_str(), m[3].header.as_str()), ("Z", "co-flow"), "column not in available → header falls back to the cell text");
+    assert_eq!((cfg3.excel.layout.as_str(), cfg3.excel.path.as_str(), cfg3.devices[0].label.as_str()), ("blocked", "", "主流量"), "other cfg fields untouched");
+    assert_eq!(serde_json::to_value(&cfg3.ports).unwrap(), ports_before, "ports untouched");
+    // ---- rejected drafts: error message, cfg serialization unchanged
+    let snapshot = serde_json::to_value(&cfg3).unwrap();
+    for (label, mutate, expected) in [
+        ("bad scale", (0usize, "scale", "abc"), "列映射倍率不是有效数字：abc"),
+        ("infinite scale", (0, "scale", "inf"), "列映射倍率必须是有限数字"),
+        ("bad offset", (1, "offset", "1,5"), "列映射偏移不是有效数字：1,5"),
+        ("nan offset", (1, "offset", "NaN"), "列映射偏移必须是有限数字"),
+    ] {
+        let mut bad = ExcelDraft::from_cfg(&cfg3, &avail);
+        let (row, field, value) = mutate;
+        match field { "scale" => bad.rows[row].scale = value.into(), "offset" => bad.rows[row].offset = value.into(), _ => unreachable!() }
+        let err = bad.apply_to(&mut cfg3, &avail).expect_err(label);
+        assert_eq!(err, expected, "{label}");
+        assert_eq!(serde_json::to_value(&cfg3).unwrap(), snapshot, "{label}: cfg unchanged after a rejected draft");
+    }
+    // an unknown blank policy passes apply_to (like Python's float-only _collect) and is reported by validate_config
+    let mut badb = ExcelDraft::from_cfg(&cfg3, &avail);
+    badb.rows[0].blank = "weird".into();
+    let mut probe = cfg3.clone();
+    badb.apply_to(&mut probe, &avail).unwrap();
+    let (errors, _warnings) = alicat_core::config::validate_config(&mut probe);
+    assert!(errors.iter().any(|e| e.contains("设备 ch4_main 的空值策略无效：weird。")), "validate_config rejects the blank policy like Python config.py 385–386: {errors:?}");
+    // a draft with a disabled mapping switched on / a mapping dropped follows the draft rows (Python rebuilds the list)
+    let mut shorter = ExcelDraft::from_cfg(&cfg3, &avail);
+    shorter.rows.truncate(2);
+    shorter.apply_to(&mut probe, &avail).unwrap();
+    assert_eq!(probe.excel.mappings.len(), 2, "the table rows are the full mapping list");
+}
+
+#[test]
+fn excel_mapping_save_persists_logs_unit_declarations_and_keeps_connection() {
+    // main_window.open_settings after SettingsDialog.accept() on the Excel tab: validate the collected mappings,
+    // persist cfg, re-log the card unit declarations, reload the workbook when one is open, INFO summary, close;
+    // excel mappings are not link config → no reconnect. Invalid drafts: WARN Excel 映射无效：… + inline error,
+    // dialog stays open with the draft, nothing is written.
+    use crate::ui::dialogs::{available_columns, ExcelDraft};
+    use crate::ui::{Dialog, dialogs::DialogResult};
+    let dir = std::env::temp_dir().join(format!("alicat-excel-save-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg0 = { let mut c = demo_config(); c.excel.mappings[0].unit = "SCCM".into(); c };
+    let mut state = UiState::new(cfg0, "config.example.json".into(), false, false);
+    state.config_path_override = Some(dir.join("cfg-excel-1.json"));
+    state.stats_path = dir.join("stats.json");
+    state.set_session_base(dir.join("logs"));
+    state.logs.clear();
+    let mut view = MainView::new(state);
+    let conn_before = view.state.connected_at;
+    let avail = available_columns(&view.state.cfg, view.state.workbook.as_ref());
+    assert!(avail.is_empty(), "no workbook loaded in this test");
+    // (1) valid save: column H → A, scale 0.5, offset 1.25, blank hold; row 1 column → a (uppercased on apply)
+    let mut draft = ExcelDraft::from_cfg(&view.state.cfg, &avail);
+    draft.rows[0].scale = "0.5".into(); draft.rows[0].offset = "1.25".into(); draft.rows[0].blank = "hold".into();
+    draft.rows[1].column = "a".into();
+    view.dialog = Dialog::Settings; view.dialog_state.settings_tab = 1; view.dialog_state.excel_draft = Some(draft.clone());
+    view.apply_dialog_result(DialogResult::SaveExcel(draft));
+    assert!(view.dialog == Dialog::None && view.dialog_state.excel_draft.is_none() && view.dialog_state.error.is_none(), "valid save closes the dialog and drops the draft");
+    let c = &view.state.cfg;
+    assert_eq!((c.excel.mappings[0].scale, c.excel.mappings[0].offset, c.excel.mappings[0].blank.as_str(), c.excel.mappings[0].column.as_str(), c.excel.mappings[0].header.as_str()), (0.5, 1.25, "hold", "H", "—"), "no workbook loaded → available_columns is empty → header falls back to the table cell text (—), exactly like Python's _collect");
+    assert_eq!((c.excel.mappings[1].column.as_str(), c.excel.mappings[1].header.as_str()), ("A", "—"), "without workbook columns the header cell text (—) is written, like Python's _collect fallback");
+    assert_eq!(c.excel.mappings[0].unit.as_str(), "SCCM", "declared source unit preserved (Rust deviation from Python's fresh MappingConfig)");
+    assert_eq!(view.state.connected_at, conn_before, "saving excel mappings does not reconnect");
+    let logs: Vec<(String, String)> = view.state.logs.iter().map(|e| (e.level.clone(), e.text.clone())).collect();
+    assert_eq!(logs.last().map(|(l, t)| (l.as_str(), t.as_str())), Some(("INFO", "设置已保存；本次改动不影响连接，保持在线。")), "summary line last: {logs:?}");
+    assert!(logs.iter().any(|(l, t)| l == "INFO" && t == "CH4 · MC-L-500 · 500 SCCM: 表头单位 SCCM 与设备一致，无需换算。"), "unit declarations re-logged before the summary (log_card_unit_declarations): {logs:?}");
+    assert_eq!(logs.len(), 2, "exactly the unit declaration + the summary: {logs:?}");
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("cfg-excel-1.json")).unwrap()).unwrap();
+    assert_eq!((saved["excel"]["mappings"][0]["scale"].as_f64(), saved["excel"]["mappings"][0]["offset"].as_f64(), saved["excel"]["mappings"][0]["blank"].as_str(), saved["excel"]["mappings"][0]["unit"].as_str()), (Some(0.5), Some(1.25), Some("hold"), Some("SCCM")));
+    assert_eq!((saved["excel"]["mappings"][1]["column"].as_str(), saved["excel"]["mappings"][1]["header"].as_str()), (Some("A"), Some("—")));
+    // (2) invalid scale: WARN + inline error, dialog stays open with the draft, cfg and file unchanged
+    let before_file = std::fs::read_to_string(dir.join("cfg-excel-1.json")).unwrap();
+    let mut bad = ExcelDraft::from_cfg(&view.state.cfg, &avail);
+    bad.rows[0].scale = "abc".into(); bad.rows[0].offset = "9".into();
+    view.dialog = Dialog::Settings; view.dialog_state.settings_tab = 1; view.dialog_state.excel_draft = Some(bad.clone()); view.dialog_state.error = None;
+    view.apply_dialog_result(DialogResult::SaveExcel(bad.clone()));
+    assert!(view.dialog == Dialog::Settings, "invalid draft keeps the Excel dialog open");
+    assert_eq!(view.dialog_state.error.as_deref(), Some("列映射倍率不是有效数字：abc"));
+    assert_eq!(view.state.logs.last().map(|e| (e.level.clone(), e.text.clone())), Some(("WARN".into(), "Excel 映射无效：列映射倍率不是有效数字：abc".into())));
+    assert_eq!((view.state.cfg.excel.mappings[0].scale, view.state.cfg.excel.mappings[0].offset), (0.5, 1.25), "cfg untouched on a rejected draft");
+    assert_eq!(view.dialog_state.excel_draft.as_ref(), Some(&bad), "draft kept for correction");
+    assert_eq!(std::fs::read_to_string(dir.join("cfg-excel-1.json")).unwrap(), before_file, "file untouched on a rejected draft");
+    // (3) structurally valid but semantically invalid blank policy → validate_config error via the same path
+    let mut badb = ExcelDraft::from_cfg(&view.state.cfg, &avail);
+    badb.rows[0].blank = "weird".into(); badb.rows[0].offset = "3".into();
+    view.dialog_state.excel_draft = Some(badb.clone());
+    view.apply_dialog_result(DialogResult::SaveExcel(badb));
+    assert!(view.dialog == Dialog::Settings, "validate_config failure keeps the dialog open");
+    let err = view.dialog_state.error.clone().unwrap_or_default();
+    assert!(err.contains("设备 ch4_main 的空值策略无效：weird。"), "inline error carries the validate_config text: {err}");
+    assert_eq!(view.state.logs.last().map(|e| e.level.clone()), Some("WARN".into()));
+    assert!(view.state.logs.last().unwrap().text.starts_with("Excel 映射无效："));
+    assert_eq!((view.state.cfg.excel.mappings[0].blank.as_str(), view.state.cfg.excel.mappings[0].offset), ("hold", 1.25), "cfg untouched when validate_config rejects the draft");
+    assert_eq!(std::fs::read_to_string(dir.join("cfg-excel-1.json")).unwrap(), before_file, "file untouched when validate_config rejects the draft");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_excel_page_edits_and_saves_through_the_dialog_like_python() {
+    // Settings → Excel (compact_settings._build_excel 510–541 / _append_mapping_row 545–590 / _collect 721–739):
+    // 数据文件 card (workbook path + hint) and the 列映射 table: 设备 (tinted, read-only), 来源列 (combo cycling
+    // through 未关联（不喂数据） + every available workbook column "letter — header"; changing it syncs 表头文字),
+    // 表头文字 (read-only), 倍率 / 偏移 (numeric text fields) and 空值策略 (text field). An invalid 倍率 on 保存 keeps
+    // the dialog open with inline error + WARN and writes nothing; a valid save persists cfg.excel.mappings and
+    // closes the dialog.
+    use crate::ui::dialogs::{available_columns, ExcelDraft};
+    use egui_kittest::Harness;
+    use crate::ui::Dialog;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("alicat-excel-ui-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg0 = { let mut c = demo_config(); c.excel.mappings[0].unit = "SCCM".into(); c };
+    let mut state = UiState::new(cfg0, "config.example.json".into(), false, false);
+    state.config_path_override = Some(dir.join("cfg-excel-ui.json"));
+    state.stats_path = dir.join("stats.json");
+    state.set_session_base(dir.join("logs"));
+    // a loaded single-sheet workbook offering columns A..C in addition to the configured mapping columns H..K
+    let mut wb = alicat_core::model::WorkbookData::default();
+    wb.sheets = vec!["Sheet1".into()];
+    wb.headers.insert("Sheet1".into(), vec!["时间".into(), "CH4设定".into(), "CH4实测".into()]);
+    wb.display_columns = vec![("A".into(), "时间".into()), ("B".into(), "CH4设定".into()), ("C".into(), "CH4实测".into())];
+    state.workbook = Some(wb);
+    let avail = available_columns(&state.cfg, state.workbook.as_ref());
+    assert_eq!(avail.len(), 7, "A..C display columns + H..K configured mapping columns: {avail:?}");
+    let initial = ExcelDraft::from_cfg(&state.cfg, &avail);
+    state.logs.clear();
+    let mut view = MainView::dialog_only(state, Dialog::Settings);
+    view.dialog_state.settings_tab = 1;
+    let (w, h) = (984.0_f32, 807.0_f32);
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8)
+        .with_step_dt(1.0 / 60.0).with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step(); harn.step();
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let ctrl_a = |h: &mut Harness<MainView>| {
+        let m = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: m }); h.step();
+        h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: false, repeat: false, modifiers: m }); h.step(); h.step();
+    };
+    let type_text = |h: &mut Harness<MainView>, s: &str| { h.event(egui::Event::Text(s.to_string())); h.step(); h.step(); };
+    let draft = |h: &Harness<MainView>| -> ExcelDraft { h.state().dialog_state.excel_draft.clone().expect("excel draft initialised on first paint") };
+    let docs = worktree().join("docs/rust-verify/ui");
+    assert!(harn.state().dialog == Dialog::Settings && harn.state().dialog_state.settings_tab == 1);
+    assert_eq!(draft(&harn), initial, "draft starts from the configured mappings + available columns");
+    assert_eq!((initial.rows[0].column.as_str(), initial.rows[0].header.as_str(), initial.rows[0].scale.as_str(), initial.rows[0].offset.as_str(), initial.rows[0].blank.as_str()), ("H", "CH4 MFC (sccm)", "1", "0", "error"));
+    assert_eq!((initial.rows[2].scale.as_str(), initial.rows[2].header.as_str()), ("1000", "稀释剂 MFC (slpm)"));
+    // geometry (984×807, dialog_only): content (24,332)..(960,731); 数据文件 card top 66 → 列映射 card 408..731;
+    // rows top 484, row height 36 → row i centre y = 502 + 36 i. Columns from the card's left edge (x = 24):
+    // 来源列 178..428, 表头文字 438..578, 倍率 588..684, 偏移 694..790, 空值策略 800..904 (30 px tall, cy ± 15).
+    let row_y = |i: f32| 502.0 + 36.0 * i;
+    let src_x = 24.0 + 178.0 + 125.0; let scale_x = 24.0 + 588.0 + 48.0; let offset_x = 24.0 + 694.0 + 48.0; let blank_x = 24.0 + 800.0 + 52.0;
+    let save_btn = egui::pos2(984.0 - 24.0 - 56.0 + 28.0, 807.0 - 52.0 + 15.0);
+    // (1) 来源列 combo cycles: H → I → J → K → 未关联 → A → B → C → H, 表头文字 syncs to the chosen column
+    let expect: [(&str, &str); 8] = [("I", "C2H4 MFC (sccm)"), ("J", "稀释剂 MFC (slpm)"), ("K", "co-flow"), ("", ""), ("A", "时间"), ("B", "CH4设定"), ("C", "CH4实测"), ("H", "CH4 MFC (sccm)")];
+    for (step, (col, head)) in expect.iter().enumerate() {
+        lclick(&mut harn, egui::pos2(src_x, row_y(0.0)));
+        let d = draft(&harn);
+        assert_eq!((d.rows[0].column.as_str(), d.rows[0].header.as_str()), (*col, *head), "click {} of the 来源列 combo", step + 1);
+        assert_eq!(d.rows[0].scale, "1", "cycling the column leaves the other cells alone");
+        assert_eq!((d.rows[1].column.as_str(), d.rows[1].header.as_str()), ("I", "C2H4 MFC (sccm)"), "other rows untouched");
+    }
+    // (2) edit the numeric cells and the blank-policy cell of row 0
+    lclick(&mut harn, egui::pos2(scale_x, row_y(0.0))); ctrl_a(&mut harn); type_text(&mut harn, "0.5");
+    assert_eq!(draft(&harn).rows[0].scale, "0.5", "倍率 edited");
+    lclick(&mut harn, egui::pos2(offset_x, row_y(0.0))); ctrl_a(&mut harn); type_text(&mut harn, "-0.25");
+    assert_eq!(draft(&harn).rows[0].offset, "-0.25", "偏移 accepts a negative number");
+    lclick(&mut harn, egui::pos2(blank_x, row_y(0.0))); ctrl_a(&mut harn); type_text(&mut harn, "zero");
+    assert_eq!(draft(&harn).rows[0].blank, "zero", "空值策略 edited");
+    let d = draft(&harn);
+    assert_eq!((d.rows[0].column.as_str(), d.rows[0].header.as_str(), d.rows[0].scale.as_str(), d.rows[0].offset.as_str(), d.rows[0].blank.as_str()), ("H", "CH4 MFC (sccm)", "0.5", "-0.25", "zero"));
+    assert_eq!((d.rows[1].scale.as_str(), d.rows[2].scale.as_str(), d.rows[3].offset.as_str()), ("1", "1000", "0"), "other rows untouched by the edits");
+    // (3) evidence screenshot of the edited table
+    let img = harn.render().expect("wgpu render excel page");
+    img.save(docs.join("settings_excel_editable.png")).expect("save evidence png");
+    // (4) invalid 倍率 on row 2 ("1.5.2"): 保存 keeps the dialog open, WARN + inline error, nothing written
+    lclick(&mut harn, egui::pos2(scale_x, row_y(2.0))); ctrl_a(&mut harn); type_text(&mut harn, "1.5.2");
+    assert_eq!(draft(&harn).rows[2].scale, "1.5.2");
+    lclick(&mut harn, save_btn);
+    assert!(harn.state().dialog == Dialog::Settings, "invalid mapping keeps the Excel dialog open");
+    assert_eq!(harn.state().dialog_state.error.as_deref(), Some("列映射倍率不是有效数字：1.5.2"));
+    let last = harn.state().state.logs.last().map(|e| (e.level.clone(), e.text.clone()));
+    assert_eq!(last, Some(("WARN".into(), "Excel 映射无效：列映射倍率不是有效数字：1.5.2".into())), "rejected save logs a WARN");
+    assert_eq!((harn.state().state.cfg.excel.mappings[0].scale, harn.state().state.cfg.excel.mappings[2].scale), (1.0, 1000.0), "cfg untouched by the rejected save");
+    let path = dir.join("cfg-excel-ui.json");
+    assert!(!path.exists(), "nothing written by the rejected save");
+    let kept = draft(&harn);
+    assert_eq!((kept.rows[0].scale.as_str(), kept.rows[0].offset.as_str(), kept.rows[0].blank.as_str(), kept.rows[2].scale.as_str()), ("0.5", "-0.25", "zero", "1.5.2"), "draft kept for correction");
+    // (5) fix row 2 → 1000 and save: persisted, dialog closes, summary line logged last, connection untouched
+    lclick(&mut harn, egui::pos2(scale_x, row_y(2.0))); ctrl_a(&mut harn); type_text(&mut harn, "1000");
+    assert_eq!(draft(&harn).rows[2].scale, "1000");
+    // push_log drops an identical (level, text) repeat within 3 s (main_window._append_log dedup). Earlier paint
+    // frames of this UI session already declared the unit line, so advance the log clock past the dedup window to
+    // observe the re-logged declaration deterministically (without it the outcome depended on real elapsed time).
+    harn.state_mut().state.log_clock = Some(std::time::Instant::now() + std::time::Duration::from_secs(10));
+    let n_before_save = harn.state().state.logs.len();
+    lclick(&mut harn, save_btn);
+    assert!(harn.state().dialog == Dialog::None, "valid save closes the Excel dialog");
+    assert!(harn.state().dialog_state.excel_draft.is_none() && harn.state().dialog_state.error.is_none());
+    let c = &harn.state().state.cfg;
+    assert_eq!((c.excel.mappings[0].column.as_str(), c.excel.mappings[0].header.as_str(), c.excel.mappings[0].scale, c.excel.mappings[0].offset, c.excel.mappings[0].blank.as_str(), c.excel.mappings[0].unit.as_str()), ("H", "CH4 MFC (sccm)", 0.5, -0.25, "zero", "SCCM"));
+    assert_eq!((c.excel.mappings[1].column.as_str(), c.excel.mappings[2].scale, c.excel.mappings[3].scale), ("I", 1000.0, 1.0), "untouched rows keep their values");
+    assert!(!harn.state().state.connected, "saving excel mappings does not connect");
+    let new_logs: Vec<(String, String)> = harn.state().state.logs.iter().skip(n_before_save).map(|e| (e.level.clone(), e.text.clone())).collect();
+    assert_eq!(new_logs.last().map(|(l, t)| (l.as_str(), t.as_str())), Some(("INFO", "设置已保存；本次改动不影响连接，保持在线。")), "summary logged last (earlier rejected-save WARN is before the watermark): {new_logs:?}");
+    assert_eq!(new_logs.len(), 2, "unit declaration + summary, nothing else after the watermark: {new_logs:?}");
+    assert_eq!(new_logs[0], ("INFO".into(), "CH4 · MC-L-500 · 500 SCCM: 表头单位 SCCM 与设备一致，无需换算。".to_string()), "unit declarations re-logged first");
+    assert!(path.exists(), "config persisted");
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!((saved["excel"]["mappings"][0]["column"].as_str(), saved["excel"]["mappings"][0]["header"].as_str(), saved["excel"]["mappings"][0]["scale"].as_f64(), saved["excel"]["mappings"][0]["offset"].as_f64(), saved["excel"]["mappings"][0]["blank"].as_str(), saved["excel"]["mappings"][0]["unit"].as_str()), (Some("H"), Some("CH4 MFC (sccm)"), Some(0.5), Some(-0.25), Some("zero"), Some("SCCM")));
+    assert_eq!((saved["excel"]["mappings"][2]["scale"].as_f64(), saved["excel"]["path"].as_str()), (Some(1000.0), Some("")), "mapping saved; workbook path untouched (still no file opened)");
+    assert_eq!((saved["safety"]["on_failure"].as_str(), saved["crash_policy"].as_str()), (Some("shut_all"), Some("zero")), "excel save leaves safety/crash policy untouched");
+    drop(harn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;
