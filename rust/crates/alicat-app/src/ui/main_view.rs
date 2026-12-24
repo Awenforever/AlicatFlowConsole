@@ -887,6 +887,9 @@ pub struct MainView {
     /// main_window closeEvent: set after the user chose 确认退出 or a successful 自动归零并退出; the window close request
     /// is then allowed through (otherwise it is cancelled and the ExitConfirm dialog opens).
     pub exit_confirmed: bool,
+    /// main_window._shutdown_daemon already ran for this window (the exit branch may paint more than once before
+    /// the viewport closes; Python runs it once in closeEvent).
+    pub daemon_shutdown_done: bool,
     /// UI zoom factor (high-DPI screens: 1.25 / 1.5); applied once in ensure_boot.
     pub ui_scale: f32,
     /// Windows chrome pass state (taskbar icon + DWM transitions; see apply_platform_chrome).
@@ -1304,7 +1307,7 @@ fn link_config_changed(before: &alicat_core::model::AppConfig, after: &alicat_co
 }
 impl MainView {
     pub fn new(state: UiState) -> Self {
-        Self { startup_connect_at: None, control_zero_at: Vec::new(), diag_tare_job: None, last_grid_rect: None, last_toolbar_enabled: Vec::new(), last_action_rects: Vec::new(), last_action_enabled: Vec::new(), state, exit_confirmed: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
+        Self { startup_connect_at: None, control_zero_at: Vec::new(), diag_tare_job: None, last_grid_rect: None, last_toolbar_enabled: Vec::new(), last_action_rects: Vec::new(), last_action_enabled: Vec::new(), state, exit_confirmed: false, daemon_shutdown_done: false, mark: None, booted: false, icons_tex: None, scroll_table_y: 0.0, scroll_table_x: 0.0, scroll_log: 0.0, log_follow: true, log_sel: None, log_sel_dragging: false, log_sel_word: false, log_click_time: 0.0, log_click_pos: None, log_click_count: 0, last_log_sel_rects: Vec::new(), log_sel_copied: None, log_ctx_menu: None, last_log_menu: None, log_edit_ctx: EditCtxState::default(), dev_edit_ctx: EditCtxState::default(), cell_edit_ctx: EditCtxState::default(), setpoint_edit_ctx: EditCtxState::default(), clipboard_has_text: false, clipboard_override: None, link_pulse_override_ms: None, link_pulse_start: std::collections::BTreeMap::new(), gas_menu: None, last_gas_rects: Vec::new(), last_gas_menu_rect: None, source_pick: None, last_source_rects: Vec::new(), last_header_rects: Vec::new(), last_header_labels: Vec::new(), last_pick_area: None, source_drag_active: false, source_menu: None, last_source_menu_rect: None, spotlight_start: None, spotlight_override_ms: None, last_spotlight_hole: None, card_drag: None, card_drag_geom: CardDragGeom::default(), last_drag_handle_rects: Vec::new(), card_anim: None, card_anim_override_ms: None, card_drag_clock_override: None, last_card_paint_rects: Vec::new(), last_log_chip_rects: Vec::new(), last_toolbar_rects: Vec::new(), filter_open: None, filter_hover: None, filter_scroll: 0.0, filter_scroll_drag: None, last_dev_search_clear: None, last_filter_fields: Vec::new(), last_filter_popup: None, log_wrap_cache: std::collections::HashMap::new(), last_log_row_rects: Vec::new(), manual_edit: None, manual_focus_pending: false, scroll_cards: 0.0, log_drag_offset: None, last_log_scroll_geom: None, toast: None, scan: crate::ui::scan_dialog::ScanState::default(), import: crate::ui::import_dialog::ImportState::default(), last_layout: MainLayout::default(), cell_edit: None, formula_prompt: None, pending_apply_at: None, select_prev: None, row_indicator_slide: None, row_indicator_ripple: None, card_rings: Default::default(), last_card_rects: Vec::new(), dialog: Dialog::None, dialog_state: DialogState::default(), dialog_only: false, ui_scale: 1.0, platform_chrome_at: None, platform_chrome_passes: 0, platform_chrome_done: false, splash_until: None, splash_total_ms: 1300, splash_progress_override: None, splash_status_override: None, blink_start: std::time::Instant::now(), blink_link: None, blink_override_ms: None, gauges: Default::default(), gauge_window_half: Default::default(), gauge_tick_at: None, minis: Default::default(), mini_tick_at: None }
     }
 
     /// View holding only one dialog at full window size (used for reference-sized snapshots).
@@ -2412,6 +2415,18 @@ impl MainView {
         }
     }
 
+    /// main_window._shutdown_daemon (6209–6218): on a normal window exit a real profile with cfg.io_daemon
+    /// (not demo) stops the I/O daemon through daemon_boot.stop_daemon (shutdown RPC: zero/hold then exit; waits up
+    /// to 6 s; only a reachable daemon is contacted and logs 守护进程已安全归零并退出。 on success). Runs once.
+    pub(crate) fn shutdown_daemon_on_exit(&mut self) {
+        if self.daemon_shutdown_done || !self.state.cfg.io_daemon || self.state.demo { return; }
+        self.daemon_shutdown_done = true;
+        let cfg = self.state.cfg.clone();
+        let mut msgs: Vec<String> = Vec::new();
+        let _ = alicat_core::daemon_boot::stop_daemon(&cfg, &mut |m: &str| msgs.push(m.to_string()), 6.0);
+        for m in msgs { self.state.push_log("INFO", m); }
+    }
+
     /// True while a popup menu / prompt / combo list that owns the arrow and Enter keys is open over the main
     /// window (QMenu / CleanCombo popup keyboard grab); the main-window keyboard shortcuts stay out of its way.
     fn shortcut_overlay_open(&self) -> bool {
@@ -2435,6 +2450,9 @@ impl MainView {
             // main_window.closeEvent 6267–6272 / 6310–6315: periodic timers stop and experiment_stats.close() runs
             // before the window goes away (idempotent once closed).
             self.state.close_stats_on_exit();
+            // ...then stop_worker() and _shutdown_daemon() (6209–6218): a real profile using the I/O daemon stops it
+            // safely (shutdown RPC → zero/hold → exit, waits up to 6 s); demo mode / io_daemon = false skip it.
+            self.shutdown_daemon_on_exit();
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
         let ctx = ui.ctx().clone();

@@ -5479,3 +5479,41 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. 退出时其它收尾（会话 logger.close 在 UiState Drop 既有；周期定时器停止等）沿用既有实现；本段只补实验计时相关（arm/stop/settle/close）。
 7. 核心 ExperimentStats 的 JSON 持久化与结算规则未改；测试用 demo 模拟器 + 临时 `stats_path`/临时目录（不触碰真实统计文件）；未做真桌面/真机复验；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百四十段）：正常退出时安全停止 I/O 守护进程（对齐 Python closeEvent → `_shutdown_daemon` / daemon_boot.stop_daemon）
+
+> 续第 139 段。R156 仍按用户指示等通知再做 ustc-mw 部署/真机。离线对照发现：Python 的 `closeEvent` 在两条正常退出分支里都调用 `_shutdown_daemon()`（6209–6218，6271 / 6314）：真实档且 `cfg.io_daemon` 为真（非 demo）时用 `daemon_boot.stop_daemon(self.cfg, log=lambda m: self._append_log("INFO", m))` 安全停掉 I/O 守护进程（shutdown RPC → 设备归零/保持 → 退出；最多等 6 s）。Rust 的核心 `daemon_boot::stop_daemon` 早已移植且消息一致（也用于换配置重启与测试），但 GUI 的退出分支从不调用它——关闭窗口后由守护进程托管的真实配置会把 alicatd 留在后台继续跑，而不是像 Python 那样在正常退出时归零并退出。
+
+### 基准（Python，3138d28，未改）
+- 6209–6218 `_shutdown_daemon`：`if not getattr(self.cfg, "io_daemon", False) or self.demo or QApplication.platformName() in ("offscreen", "minimal"): return`；否则 `stop_daemon(self.cfg, log=lambda m: self._append_log("INFO", m))`（异常吞掉）。
+- 6267–6272 / 6310–6315 `closeEvent`：程序化关闭与确认退出被接受两条分支都在 `stop_worker()` 之后调用 `_shutdown_daemon()`，再 `session.close()`。
+- `daemon_boot.py` 148–174 `stop_daemon(cfg, log=None, wait_s=6.0)`（docstring：「Called on a normal window exit and before a config-change restart (restart_daemon). A crash path never reaches this, so the daemon keeps running and applies the crash policy by itself.」）：目标不可达 → 直接返回 True（无日志）；发 `{"method": "shutdown", "args": [], "kwargs": {}}` RPC，OSError → `log("关闭守护进程失败：…")` 返回 False；随后最多等 `max(1.0, wait_s)` 秒、每 0.1 s 探测端口；不可达后 `log("守护进程已安全归零并退出。")` 返回 True；超时 `log("守护进程未在限定时间内退出。")` 返回 False。
+- Rust 既有 `alicat_core::daemon_boot::stop_daemon(cfg, log, wait_s)` 与本基准逐条一致（不可达静默 True；shutdown RPC；100 ms 轮询；同三条中文消息）。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/main_view.rs`：
+  - `MainView` 新字段 `pub daemon_shutdown_done: bool`（构造器 `false`）：退出分支可能绘制多帧，Python 在 closeEvent 只跑一次，这里以该标志保证最多调用一次。
+  - 新 `pub(crate) fn shutdown_daemon_on_exit(&mut self)`（对齐 `_shutdown_daemon`）：`if self.daemon_shutdown_done || !self.state.cfg.io_daemon || self.state.demo { return; }`；置 `daemon_shutdown_done = true`；克隆 cfg（避免同时借用）；`daemon_boot::stop_daemon(&cfg, &mut |m: &str| msgs.push(m.to_string()), 6.0)`，把回调收到的每条消息以 `push_log("INFO", m)` 写入运行日志（对应 Python 的 `log=lambda m: _append_log("INFO", m)`；不可达时无消息）；忽略返回值（Python 也不中断关闭）。
+  - `paint` 退出分支（`if self.state.exit_requested || self.exit_confirmed`，ExitConfirm「确认退出」、ExitConfirm「自动归零并退出」成功、内存看门狗 exit_requested 都走这里）：在既有的 `close_stats_on_exit()`（第 139 段）之后、发 `ViewportCommand::Close` 之前调用 `self.shutdown_daemon_on_exit()`。注释写明 Python 行号与「daemon/io_daemon/demo 跳过 + 只跑一次」。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`：新增 `exit_shutdown_daemon_stops_a_reachable_daemon_and_logs_like_python`。
+
+### 验证
+新测 `exit_shutdown_daemon_stops_a_reachable_daemon_and_logs_like_python`：
+1. 进程内 `IoDaemon`（`SimulatorBus`，127.0.0.1 临时 RPC 端口）模拟守护进程；配置 `io_daemon = true`、host 127.0.0.1、port = 该端口；非 demo、未连接的 `UiState::new(cfg, …, false, false)`（profile/stats/config 路径全指向临时目录）；`MainView::new`；退出前 `daemon_reachable("127.0.0.1", rpc_port, 0.5)` 为真。
+2. 置 `view.exit_confirmed = true`（即 DialogResult::ExitConfirm / 成功 ExitZero 的效果），wgpu Harness 1400×860 走真实 `paint` 两帧：`daemon_shutdown_done == true`；日志出现 `INFO "守护进程已安全归零并退出。"`（经运行日志路径，与 Python `_append_log("INFO", m)` 对应）；`daemon_reachable("127.0.0.1", rpc_port, 0.3)` 变为 false（shutdown RPC 真的停掉了进程内守护进程）；再走两帧日志数不变（只停一次，guard 生效）；`daemon.stop()` 幂等。
+3. 指向一个刚释放的空闲端口（无守护进程在听）的非 demo 状态：直接调 `shutdown_daemon_on_exit()` → `daemon_shutdown_done == true` 但日志条数不变（stop_daemon 对不可达静默返回）。
+4. 演示态（`demo_from_config(demo_config(), …, false, true)`，即使 cfg.io_daemon = true 且指向真实可达端口）：调 `shutdown_daemon_on_exit()` → `daemon_shutdown_done` 仍 false，日志不变（demo 不碰守护进程）。
+5. `io_daemon = false` 的非 demo 状态：调用后 guard 仍 false、日志不变（直接串口配置不涉及守护进程）。
+- 定向：新测 1 passed（2.64 s；编译+运行 114.4 s）。
+- 全量 `cargo test --workspace --offline -- --test-threads=1` → **rc=0，379 passed，0 failed，BAD=0**（app bin 174 = 173+1，463.28 s；core lib 103，2.99 s；daemon_tests 14，10.34 s；config 9，0.21 s；其余同前；整个 cargo 命令 541.6 s；无 d3d10warp.dll 崩溃）；新测与既有 `experiment_idle_timer_arms_on_shut_settles_after_60s_and_stops_on_apply_or_workbook_load_like_python` 均 ok。
+
+### 已知差异与局限（P5c 第一百四十段）
+1. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–140 段**；这些段将进入构建 6（或下次重建）。本轮未重新构建、未部署 ustc-mw（等用户通知）。
+2. Python 的 `_shutdown_daemon` 还有 `QApplication.platformName() in ("offscreen", "minimal")` 跳过条件；Rust 没有平台名字符串，不复制该条件——真实窗口走 `run_gui` 才有退出分支，离屏快照/演示模式不进入退出分支，测试里只有本新测以非 demo 状态走退出分支且指向进程内守护进程。若将来离屏运行 GUI 退出分支且 cfg.io_daemon 指向真实端口，需要另加开关。
+3. Python closeEvent 顺序为 `stop_worker()` → `_shutdown_daemon()` → `session.close()`；Rust 在既有 `close_stats_on_exit()` 之后调 `shutdown_daemon_on_exit()`，未显式先 disconnect engine（引擎连接随进程退出释放；shutdown RPC 自身负责归零/保持后退出，进程内测试已证明 RPC 能停掉守护进程）。`stop_daemon` 的等待（最长 6 s、每 100 ms 探测）发生在退出分支的 paint 帧内，与 Python 在 closeEvent 里同步阻塞一致；窗口在等待期间可能短暂停留。
+4. `daemon_shutdown_done` 在调用前置真：若 stop_daemon 失败（端口仍可达 / 超时），后续退出帧不会重试，窗口照常关闭（Python closeEvent 也只在被接受的关闭里调用一次，失败不阻止退出）；错误/超时消息经回调同样以 INFO 写入运行日志（与 Python `_append_log("INFO", m)` 一致，不是 ERROR/WARN）。
+5. 仅覆盖「正常退出」（ExitConfirm 确认、自动归零并退出成功、内存看门狗 exit_requested）；强杀/崩溃不触发（同 Python 注释：崩溃路径由守护进程自身按 crash policy 处理）。
+6. 用进程内 `IoDaemon` + 真实 loopback RPC 验证（stop_daemon 的 shutdown RPC / 端口不可达判断与 Python 一致，既有核心测试也覆盖）；未用真实 alicatd 进程/真实串口；未触碰 ustc-mw、未连接或写入任何仪表；未改 Python 参考 3138d28。
+

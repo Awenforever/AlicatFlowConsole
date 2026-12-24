@@ -6851,6 +6851,95 @@ fn experiment_idle_timer_arms_on_shut_settles_after_60s_and_stops_on_apply_or_wo
 }
 
 #[test]
+fn exit_shutdown_daemon_stops_a_reachable_daemon_and_logs_like_python() {
+    // main_window._shutdown_daemon (6209–6218) in closeEvent (6271 / 6314): on a normal window exit of a real
+    // profile with cfg.io_daemon (not demo) daemon_boot.stop_daemon(cfg, log=lambda m: _append_log("INFO", m)) is
+    // called: a reachable daemon gets the shutdown RPC (zero/hold then exit) and the INFO line
+    // 守护进程已安全归零并退出。; nothing listening → silent; demo / io_daemon = false → skipped.
+    // Rust: MainView::shutdown_daemon_on_exit, called from the paint exit branch (exit_requested || exit_confirmed),
+    // guarded by daemon_shutdown_done so repeated exit frames stop it once.
+    use alicat_core::daemon::IoDaemon;
+    use alicat_core::daemon_boot::daemon_reachable;
+    use alicat_core::simulator::SimulatorBus;
+    use egui_kittest::Harness;
+    let dir = std::env::temp_dir().join(format!("alicat-exit-daemon-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = plain_config();
+    let bus = SimulatorBus::new(&base.devices, 0.0, false, 0.0).unwrap();
+    let mut daemon = IoDaemon::new(base.clone(), Box::new(bus), "127.0.0.1", 0, Some(0), 30.0, 0.05, false);
+    daemon.start().unwrap();
+    let rpc_port = daemon.rpc_port;
+    let mut cfg = base.clone();
+    cfg.io_daemon = true;
+    cfg.io_daemon_host = "127.0.0.1".into();
+    cfg.io_daemon_port = rpc_port as i64;
+    let mut state = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    state.profile_path = dir.join("daemon_profile.json");
+    state.stats_path = dir.join("experiment_stats.json");
+    state.config_path_override = Some(dir.join("config.json"));
+    let mut view = MainView::new(state);
+    assert!(daemon_reachable("127.0.0.1", rpc_port, 0.5), "the in-process daemon answers before exit");
+    // the exit branch of paint: exit_confirmed is what DialogResult::ExitConfirm / a successful ExitZero sets
+    view.exit_confirmed = true;
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1400.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.step();
+    harn.step();
+    assert!(harn.state().daemon_shutdown_done, "the exit branch ran the daemon shutdown");
+    assert!(harn.state().state.logs.iter().any(|l| l.level == "INFO" && l.text == "守护进程已安全归零并退出。"),
+        "stop_daemon's INFO line goes through the run log: {:?}", harn.state().state.logs.iter().map(|l| (&l.level, &l.text)).collect::<Vec<_>>());
+    assert!(!daemon_reachable("127.0.0.1", rpc_port, 0.3), "the shutdown RPC stopped the in-process daemon");
+    let n = harn.state().state.logs.len();
+    harn.step();
+    harn.step();
+    assert_eq!(harn.state().state.logs.len(), n, "the exit branch only stops the daemon once");
+    daemon.stop(); // the in-process daemon thread already exited; stop() is idempotent
+    drop(harn);
+    // ---- nothing listening on the configured port: stop_daemon returns silently, nothing is logged
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let free_port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let mut cfg2 = base.clone();
+    cfg2.io_daemon = true;
+    cfg2.io_daemon_host = "127.0.0.1".into();
+    cfg2.io_daemon_port = free_port as i64;
+    let mut st2 = UiState::new(cfg2, "config.example.json".into(), false, false);
+    st2.profile_path = dir.join("p2.json");
+    st2.stats_path = dir.join("s2.json");
+    st2.config_path_override = Some(dir.join("c2.json"));
+    let mut v2 = MainView::new(st2);
+    let n2 = v2.state.logs.len();
+    v2.shutdown_daemon_on_exit();
+    assert!(v2.daemon_shutdown_done);
+    assert_eq!(v2.state.logs.len(), n2, "no daemon listening → no log line");
+    // ---- demo mode skips the daemon shutdown entirely (even with io_daemon = true)
+    let mut dcfg = demo_config();
+    dcfg.io_daemon = true;
+    dcfg.io_daemon_host = "127.0.0.1".into();
+    dcfg.io_daemon_port = rpc_port as i64;
+    let mut dv = MainView::new(UiState::demo_from_config(dcfg, "config.example.json".into(), false, true));
+    let nd = dv.state.logs.len();
+    dv.shutdown_daemon_on_exit();
+    assert!(!dv.daemon_shutdown_done, "demo mode never touches the daemon");
+    assert_eq!(dv.state.logs.len(), nd);
+    // ---- io_daemon = false skips too
+    let mut cfg4 = base.clone();
+    cfg4.io_daemon = false;
+    let mut st4 = UiState::new(cfg4, "config.example.json".into(), false, false);
+    st4.profile_path = dir.join("p4.json");
+    st4.stats_path = dir.join("s4.json");
+    st4.config_path_override = Some(dir.join("c4.json"));
+    let mut v4 = MainView::new(st4);
+    let n4 = v4.state.logs.len();
+    v4.shutdown_daemon_on_exit();
+    assert!(!v4.daemon_shutdown_done, "io_daemon = false is not touched");
+    assert_eq!(v4.state.logs.len(), n4);
+    drop(v2); drop(dv); drop(v4);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python() {
     // theme.qss generic QToolButton rules + QToolBar + main_window._build_toolbar, measured with PySide6
     // offscreen (Fusion, theme.qss, real Inter): toolbar 46 px tall, white, 1 px #E7ECF3 bottom border;
