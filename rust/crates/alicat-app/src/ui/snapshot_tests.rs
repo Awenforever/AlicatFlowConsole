@@ -20532,3 +20532,66 @@ fn settings_serial_protocol_column_opens_cleancombo_lists_and_picks_like_python(
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn restart_prompt_enter_presses_default_restart_button_and_space_is_ignored_like_qt_messagebox() {
+    // compact_settings._save 687–695 builds a QMessageBox 「需要重启」 with box.addButton("重启", QMessageBox.AcceptRole)
+    // then box.addButton("稍后", QMessageBox.RejectRole) and no explicit default. Qt makes the first AcceptRole
+    // button the default button of the message box (PySide6 offscreen probe, 2026-12-26: 重启.isDefault() == True,
+    // autoDefault True; a Return key click gives clickedButton == 重启; Escape gives 稍后; a Space key click leaves
+    // clickedButton None). Rust previously only handled Esc here (RestartLater); Enter is now the default 重启:
+    // RestartNow closes the message box and the settings dialog and requests the relaunch, without ever pressing the
+    // settings 保存 button behind the scrim (the unsaved draft is not persisted). Space, as in the probe, does nothing.
+    use egui_kittest::Harness;
+    use crate::ui::dialogs::DisplayDraft;
+    use crate::ui::Dialog;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("alicat-restart-enter-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cfg = demo_config();
+    cfg.io_daemon = false; // no daemon RPC from the confirmed-exit path
+    let path = dir.join("cfg-restart-enter.json");
+    let mut state = UiState::new(cfg, "config.example.json".into(), false, false);
+    state.config_path_override = Some(path.clone());
+    state.stats_path = dir.join("stats.json");
+    state.set_session_base(dir.join("logs"));
+    state.logs.clear();
+    let mut view = MainView::dialog_only(state, Dialog::Settings);
+    view.dialog_state.settings_tab = 3;
+    // Unsaved edits that WOULD be written if Enter reached the settings dialog's default 保存 button behind the box.
+    view.dialog_state.display_draft = Some(DisplayDraft { gauge_tolerance: "50.0".into(), trend_window_s: "60".into(), scale_mode: "manual".into(), ui_scale: "1.50".into() });
+    view.restart_prompt = true;
+    let signal = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    view.relaunch_signal = Some(signal.clone());
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(8)
+        .with_step_dt(1.0 / 60.0).with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step(); harn.step();
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    assert!(harn.state().restart_prompt && harn.state().dialog == Dialog::Settings);
+    let n_logs = harn.state().state.logs.len();
+    // (1) Space is not the default button activator of this QMessageBox (probe: clickedButton None) — nothing happens
+    key(&mut harn, egui::Key::Space);
+    assert!(harn.state().restart_prompt, "Space leaves the 「需要重启」 message box open");
+    assert_eq!(harn.state().dialog, Dialog::Settings, "Space neither closes the box nor the settings dialog");
+    assert!(!harn.state().relaunch_requested && !harn.state().exit_confirmed, "Space never relaunches or exits");
+    assert!(!signal.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(harn.state().state.logs.len(), n_logs, "Space logs nothing");
+    assert_eq!(harn.state().dialog_state.display_draft.as_ref().map(|d| (d.gauge_tolerance.as_str(), d.scale_mode.as_str(), d.ui_scale.as_str())), Some(("50.0", "manual", "1.50")), "the draft is untouched while the box stays open");
+    assert_eq!(harn.state().state.cfg.ui_gauge_tolerance_pct, 2.0, "nothing saved behind the scrim");
+    // (2) Enter presses the default AcceptRole button 重启: box + settings dialog close, relaunch requested, exit confirmed
+    key(&mut harn, egui::Key::Enter);
+    assert!(!harn.state().restart_prompt, "Enter dismisses the 「需要重启」 message box through its default 重启 button");
+    assert_eq!(harn.state().dialog, Dialog::None, "重启 closes the message box and the settings dialog (RestartNow)");
+    assert!(harn.state().relaunch_requested, "Enter/重启 requests the relaunch");
+    assert!(signal.load(std::sync::atomic::Ordering::SeqCst), "the shared run_gui relaunch flag is set");
+    assert!(harn.state().exit_confirmed, "重启 takes the confirmed-exit path");
+    assert_eq!(harn.state().state.logs.len(), n_logs, "answering the message box by Enter logs nothing");
+    assert_eq!(harn.state().state.cfg.ui_gauge_tolerance_pct, 2.0, "Enter never reached the settings 保存 button: the unsaved 50.0 draft is not written");
+    assert_eq!((harn.state().state.cfg.ui_scale_mode.as_str(), harn.state().state.cfg.ui_scale), ("auto", 1.0), "the unsaved manual 1.5 draft is not written either");
+    assert!(!path.exists(), "no config file written by the modal keyboard press");
+    drop(harn);
+    let _ = std::fs::remove_dir_all(&dir);
+}

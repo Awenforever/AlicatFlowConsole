@@ -3272,6 +3272,14 @@ impl MainView {
             if self.dialog_state.error_prompt.is_some() {
                 let dismiss = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
                 if dismiss { self.apply_dialog_result(DialogResult::DismissErrorPrompt); }
+            } else if self.restart_prompt && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter)) {
+                // With the 「需要重启」 box open Enter presses its default button (QMessageBox default role: the first
+                // AcceptRole button 「重启」 is default — verified against PySide6 offscreen: isDefault True and
+                // Return yields clickedButton == 重启; Space activates nothing there). RestartNow closes the message
+                // box + settings dialog and requests the relaunch; it never falls through to the settings 保存
+                // button underneath (modal_child_open was true at the start of this frame so enter_save stays off, and
+                // the dialog is already closed by then).
+                self.apply_dialog_result(DialogResult::RestartNow);
             } else if self.restart_prompt && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
                 // With the 「需要重启」 box open Esc is its reject button (稍后).
                 self.apply_dialog_result(DialogResult::RestartLater);

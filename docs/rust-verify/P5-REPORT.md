@@ -7312,3 +7312,39 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 9. **测试修正记录**：新测试两次改期望（先按实测几何修正卡片/单元坐标；再按「点添加按钮是外部点击、列表关闭但按钮生效」修正后重开列表），既有串口页测试未改且通过；无 tooltip 断言（Python 该 combo 未设 `setToolTip`）；像素用 `#EFF4FF` 药丸 + 蓝墨计数而非字形逐像素比对；仅离线验证（wgpu kittest 点击/按键/像素断言），未真机核对。
 10. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–179 段**；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百八十段）：「需要重启」提示框（QMessageBox）打开时按 Enter 激活默认按钮「重启」（Python `compact_settings._save` 687–695：`box.addButton("重启", QMessageBox.AcceptRole)` 是 QMessageBox 的默认按钮；Esc 仍为 RejectRole「稍后」；Space 不激活任何按钮）：Rust 在 `main_view.rs` 的 `restart_prompt` 键盘分支新增 `Enter → DialogResult::RestartNow`（与点击蓝色「重启」同路径：关提示框+设置对话框、`relaunch_requested`、run_gui `relaunch_signal`、`exit_confirmed`，绝不落到遮罩后面设置对话框的「保存」上、不写未保存草稿）；新增 kittest 覆盖 Space 无效 + Enter=重启
+
+> R196（第 180 段）。前段做的三项显示/安全组合、串口协议列下拉都已完成；本段补一个小的键盘行为缺口：Python 的「需要重启」 QMessageBox 由 Qt 选定第一个 AcceptRole 按钮「重启」为默认按钮，Enter 直接重启；Rust 之前只有 Esc=稍后（RestartLater）与鼠标点击。仍只在 invictus 离线：运行一段 PySide6 offscreen 探针确认 Qt 语义 + 改 Rust + wgpu kittest；未触碰 ustc-mw、未部署、未连接或写入仪表、未真正重启任何应用。
+
+### 基准（Python `alicat_console/ui/compact_settings.py` 687–695，3138d28 未改；Qt 语义用 PySide6 offscreen 实测）
+- `_save` 末尾（约 687–695）：`from ..relaunch import restart_application`；`box = QMessageBox(self); box.setWindowTitle("需要重启")`；`box.setText("界面缩放已修改，需要重启软件后生效。")`；`box.setInformativeText("现在重启，还是稍后手动重启？")`（或等价第二行）；`restart = box.addButton("重启", QMessageBox.AcceptRole)`；`box.addButton("稍后", QMessageBox.RejectRole)`；`box.exec()`；`if box.clickedButton() is restart: restart_application()`。没有显式 `setDefaultButton`——由 QMessageBox 自己决定默认按钮。
+- Qt 默认按钮实测（2026-12-26，`alicat-flow-console\.venv\Scripts\python.exe` + `QT_QPA_PLATFORM=offscreen` + PySide6 `QtTest.keyClick`；临时脚本放 `.scratch/agent-0023/r196-probe-qt.py`，收尾随 scratch 删除）：用同样的 `QMessageBox()` + `addButton('重启', AcceptRole)` + `addButton('稍后', RejectRole)`，`show()`+`processEvents()` 后：`重启.isDefault() == True`、`稍后.isDefault() == False`；`autoDefault()` 两者 True；初始焦点在「重启」。在 `exec()` 中发键：`Return` → `clickedButton() is 重启`（AcceptRole 默认按钮被按下）；`Escape` → `clickedButton() is 稍后`（RejectRole 按钮）；`Space` → `clickedButton() is None`（10 ms 后发键，1.5 s 超时 `reject()` 收尾，没有按钮被激活）。（stderr 的字体目录提示不影响 stdout 结果。）
+- 结论：Python 在「需要重启」框上按 Enter = 点「重启」（`restart_application()`）；按 Esc = 点「稍后」（关框，不重启）；按 Space 不触发按钮。Rust 既有行为：鼠标点「重启」= `DialogResult::RestartNow`（`main_view` `apply_dialog_result`：`restart_prompt = false`、`dialog = Dialog::None`、`relaunch_requested = true`、写 `relaunch_signal`、`exit_confirmed = true`）；Esc = `RestartLater`（关提示框与设置对话框、不重启、不退出）；先前不处理 Enter（`modal_child_open = error_prompt.is_some() || restart_prompt` 只阻止 Enter 走到默认保存）。本段补齐 Enter。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/main_view.rs`（混合换行，按行改保留 CRLF）：在模态子对话框键盘分支（约 3270–3286 行）的 `error_prompt` 分支之后、`restart_prompt && Escape` 分支之前新增（3275–3282 行）：
+  - `} else if self.restart_prompt && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter)) { self.apply_dialog_result(DialogResult::RestartNow); }`
+  - 注释记录：QMessageBox 的默认按钮＝第一个 AcceptRole 按钮「重启」（PySide6 offscreen 实测 `isDefault True`、`Return → clickedButton == 重启`、`Space` 不激活）；`RestartNow` 关提示框+设置对话框并请求重启（`relaunch_requested`/`relaunch_signal`/`exit_confirmed`），不会落到遮罩后设置对话框的「保存」上：`modal_child_open` 在帧首已为 true（`enter_pressed && !modal_child_open` 的默认保存门控不触发），且随后对话框已 `Dialog::None`；未保存草稿不写盘。
+  - Esc 分支（现 3283–3285 行）`RestartLater` 不变；`error_prompt` 分支（Esc/Enter/Space 关 OK）不变；没有为 `restart_prompt` 加 Space（探针显示 Qt 该框 Space 不激活按钮）；「需要重启」框的绘制 `paint_restart_prompt` 与布局 `restart_prompt_layout` 未改（视觉不变）；`apply_dialog_result` 的 `RestartNow` 处理未改。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`（LF）：新 wgpu kittest `restart_prompt_enter_presses_default_restart_button_and_space_is_ignored_like_qt_messagebox`（20537 行起）：984×807 `dialog_only(state, Dialog::Settings)`，`settings_tab = 3`，`cfg.io_daemon = false`（确认退出路径不连守护进程），临时 `config_path_override`；`display_draft = Some(DisplayDraft { gauge_tolerance: "50.0", trend_window_s: "60", scale_mode: "manual", ui_scale: "1.50" })`（若 Enter 落到遮罩后的保存按钮就会把这些写盘）；`restart_prompt = true`、`relaunch_signal = Some(Arc<AtomicBool>)`。先发 Space 按下+抬起（两帧）→ `restart_prompt` 仍 true、dialog 仍 Settings、`relaunch_requested`/`exit_confirmed` 仍 false、signal 仍 false、日志数未变、draft 仍 ("50.0","manual","1.50")、cfg `ui_gauge_tolerance_pct` 仍 2.0（未保存）。再发 Enter 按下+抬起 → `!restart_prompt`、dialog == `Dialog::None`、`relaunch_requested == true`、signal true（`Ordering::SeqCst`）、`exit_confirmed == true`、日志数未变（应答提示框不打日志）、cfg `ui_gauge_tolerance_pct == 2.0`、`ui_scale_mode == "auto"`、`ui_scale == 1.0`（未保存的 50.0 / manual 1.50 没被写）、`!path.exists()`（未写配置文件）。不真正重启进程（仅请求与信号，同既有测试约定）。
+
+### 验证
+- 定向 `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 restart_prompt`（过滤到 4 个既有/新测试）：**一次通过 4 passed，0 failed（6.14 s；含重新编译 37.9 s）**——新测试 `restart_prompt_enter_presses_default_restart_button_and_space_is_ignored_like_qt_messagebox`、既有 `restart_prompt_modal_blocks_dialog_clicks_and_restart_button_requests_relaunch_like_python`、`restart_prompt_escape_means_later_and_relaunch_args_keep_the_command_line_like_python`、`settings_display_save_opens_restart_prompt_only_when_scale_changes_and_keeps_connection` 全部 ok。无失败/返工。
+- 全量 `cargo test --workspace --offline -- --test-threads=1`（all1962）：**rc=0，438 passed，0 failed，BAD=0**（app bin **233 passed**（新增 1 个），536.80 s；core lib 103，3.11 s；daemon_tests 14，12.63 s；config 9，0.18 s；其余同前；整个 cargo 命令 576.4 s；一次通过；无 d3d10warp 崩溃）；新测试、既有 3 个 restart_prompt 测试及既有 228 个 app 测试全部 ok。
+- 本段不改任何视觉；全量后核对 git 状态：除照例两张已入库图 `ui_trend_chart_list.png` 与 `gauge_tolerance_10pct_card.png` 外没有截图被重写（未改截图路径），这两张已在提交前 git checkout 还原，不提交截图变化。
+
+### 已知差异与局限（P5c 第一百八十段）
+1. **只补了「需要重启」提示框的 Enter**：`error_prompt`（保存被拒的 QMessageBox.critical）既有 Esc/Enter/Space 关 OK 不变；诊断页「零点校验」确认框（QMessageBox RejectRole 默认取消）键盘默认行为仍未做；QMesssageBox 的 Tab 焦点遍历 / 自动默认按钮切换 / 焦点环绘制仍未实现（本轮不涉及）。
+2. **Space 行为来自 offscreen 探针**：PySide6 `QTest.keyClick` 发 Space 时 `clickedButton()` 为 None（框仍在，超时后才被 reject），所以 Rust 未把 Space 映射到重启；真实 Windows 平台 Qt 的按钮焦点策略理论上可能不同（例如空格激活焦点按钮），但默认按钮「重启」有初始焦点时 Space 在真实按键里通常也激活它——以 offscreen 实测为准，仅记录差异。Enter 与 Esc 的结论（默认 AcceptRole / RejectRole）与 Qt 文档一致。
+3. **Enter 只在提示框已打开时生效**：帧首 `restart_prompt` 为 true 才走新分支；`settings_display_save_opens...` 等从点击触发的路径不变。若同帧既触发打开提示框又按 Enter，按既有帧序处理（本轮不模拟这种合成输入）。
+4. **不真正重启**：`RestartNow` 仅置 `restart_prompt=false`、关设置对话框、`relaunch_requested=true`、写 `relaunch_signal`、`exit_confirmed=true`；实际进程重启仍由既有 run_gui 处理（本轮未运行真正 relaunch；既有测试约定只验证请求与信号）。
+5. **未改视觉**：提示框仍是 440×188 白色圆角卡、蓝色主按钮「重启」在左、普通浅色「稍后」在右、440 px 居中、遮罩变暗；Enter 没有额外画焦点环（Python QMessageBox 默认按钮有焦点样式，Rust 此前鼠标场景也未画；本轮仅键盘语义）。
+6. **模态屏蔽未改**：提示框打开时点遮罩后面的设置「保存」仍被吞掉、不写草稿（既有测试 `restart_prompt_modal_blocks...` 仍通过）；Enter 同帧仍不触发设置默认保存（`modal_child_open` 门控）。
+7. **探针可复现性**：仅离线 PySide6 offscreen（`QT_QPA_PLATFORM=offscreen`，stderr 提示缺字体目录但按钮/点击结果正常）；探针脚本是临时文件，收尾随 `.scratch/agent-0023` 删除，不在仓库提交。
+8. **仅离线 wgpu kittest**（点击/按键/像素断言与 PySide6 探针），未真机核对 Windows Qt 窗口的焦点样式或真实按键；未改 Python 参考 `3138d28`。
+9. **未触碰串口/设备/设置其它逻辑**：仅 `main_view.rs` +8 行与新测试；`restart_prompt_layout`、`paint_restart_prompt`、`apply_dialog_result` 未改。
+10. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–180 段**；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表。
+
