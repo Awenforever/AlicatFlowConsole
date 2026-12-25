@@ -692,14 +692,49 @@ impl DialogState {
     }
 }
 
+/// Where the Qt spin-box suffix (setSuffix: 「 mm」 / 「 s」 / 「 ms」) is painted inside a numeric field: its x is the
+/// text start (field left + 8 px padding) + the number's measured width. `None` while number + suffix would overflow
+/// the inner width (field − 8 px left / − 6 px right padding), so the suffix never runs over the border or the text.
+/// The suffix is a paint-only decoration (part 189): the bound value, caret, selection, clipboard and spin stepping
+/// stay the raw number.
+pub fn spin_suffix_pos(rect: Rect, text_w: f32, suffix_w: f32) -> Option<f32> {
+    if text_w + suffix_w > rect.width() - 14.0 { return None; }
+    Some(rect.left() + 8.0 + text_w)
+}
+/// Paint a QSpinBox / QDoubleSpinBox suffix (「 mm」 管径, 「 s」 趋势时间窗口, 「 ms」 轮询间隔) after the current text.
+/// The suffix galley is placed so it ends on the same baseline as the TextEdit's own digits in this field style
+/// (rect.top + 4.25, calibrated by pixel scan), so number and suffix share one baseline. Horizontally it starts at the number's advance width (no TextEdit scrolling:
+/// the suffix is hidden when it would not fit).
+fn paint_spin_suffix(ui: &Ui, p: &egui::Painter, rect: Rect, text: &str, suffix: &str) {
+    if suffix.is_empty() { return; }
+    let f = theme::regular(12.5);
+    let tw = if text.is_empty() { 0.0 } else { ui.painter().layout_no_wrap(text.to_string(), f.clone(), INK).size().x };
+    let g = ui.painter().layout_no_wrap(suffix.to_string(), f.clone(), INK);
+    if let Some(x) = spin_suffix_pos(rect, tw, g.size().x) {
+        // Calibrated against the TextEdit's own glyph rows in these 28/30 px fields (part 189 kittest pixel scan): the
+        // digit caps occupy rect.top+7..15 for both heights; a suffix galley (x-height letters) placed at rect.top+4.25
+        // ends on the same baseline row (rect.top+15). So number and suffix sit on one baseline like Qt's spin box.
+        let gy = rect.top() + 4.25;
+        p.galley(pos2(x, gy), g, INK);
+    }
+}
+
 /// Text input styled like the reference fields.
 fn text_input(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, numeric: bool) -> bool {
+    text_input_impl(ui, p, rect, value, id, numeric, "")
+}
+/// Same field, with a QSpinBox-style trailing suffix painted after the number (「 s」 / 「 ms」 in the settings pages).
+fn text_input_suffix(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, numeric: bool, suffix: &str) -> bool {
+    text_input_impl(ui, p, rect, value, id, numeric, suffix)
+}
+fn text_input_impl(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, numeric: bool, suffix: &str) -> bool {
     widgets::rounded(p, rect, 8, SURFACE, Some(FIELD_LINE));
     let mut text = value.clone();
     let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 4.0), pos2(rect.right() - 6.0, rect.bottom() - 4.0));
     let resp = ui.put(inner, egui::TextEdit::singleline(&mut text).id(id).frame(egui::Frame::new().fill(Color32::TRANSPARENT))
         .font(theme::regular(12.5)).text_color(INK).margin(egui::Margin::symmetric(0, 3)));
     if numeric { let filtered: String = text.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect(); if filtered != text { text = filtered; } }
+    paint_spin_suffix(ui, p, rect, &text, suffix);
     let changed = text != *value;
     if changed { *value = text; }
     resp.changed() || changed
@@ -710,7 +745,7 @@ fn text_input(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id
 /// QLineEdit and the other fields are QComboBox / QDoubleSpinBox). Same shared EditCtxState helpers as the five
 /// search / inline inputs; the menu covers the whole field rect.
 #[allow(clippy::too_many_arguments)]
-fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, st: &mut EditCtxState, clipboard_has_text: &mut bool, clipboard_override: Option<&str>, others_blocking: bool, numeric: bool, spin_bounds: Option<(f64, f64, f64, usize)>) -> bool {
+fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, st: &mut EditCtxState, clipboard_has_text: &mut bool, clipboard_override: Option<&str>, others_blocking: bool, numeric: bool, spin_bounds: Option<(f64, f64, f64, usize)>, suffix: &str) -> bool {
     widgets::rounded(p, rect, 8, SURFACE, Some(FIELD_LINE));
     let mut text = value.clone();
     let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 4.0), pos2(rect.right() - 6.0, rect.bottom() - 4.0));
@@ -730,7 +765,8 @@ fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String
         .font(theme::regular(12.5)).text_color(INK).margin(egui::Margin::symmetric(0, 3)));
     if numeric { let filtered: String = text.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect(); if filtered != text { text = filtered; } }
     // spin box Step up / Step down: value ± singleStep clamped to [min, max], formatted with the field's decimals
-    // (Rust's numeric fields are plain digit inputs: no suffix / group separators); caret moves to the end.
+    // (the bound text stays plain digits — no suffix / group separators; the suffix is painted after it and group
+    // separators are not shown yet); caret moves to the end.
     let mut pending_cursor = fr.pending_cursor;
     let mut stepped = false;
     if let Some(up) = fr.step {
@@ -746,6 +782,7 @@ fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String
             }
         }
     }
+    paint_spin_suffix(ui, p, rect, &text, suffix);
     edit_ctx_after_text_input(ui, st, id, rect, &text, pending_cursor, fr.refocus);
     edit_ctx_paint(ui, st, id, &text, *clipboard_has_text);
     let changed = text != *value;
@@ -759,10 +796,11 @@ fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String
 
 /// Numeric field with the QDoubleSpinBox context menu (160×291, Step up / Step down): bounds = (min, max, step,
 /// decimals) as configured in compact_device_dialog (_MEASURE full_scale/max_setpoint 0..1e9 decimals 3, pipe
-/// 0..1000 decimals 2; source scale/offset −1e9..1e9 decimals 6; singleStep default 1.0).
+/// 0..1000 decimals 2; source scale/offset −1e9..1e9 decimals 6; singleStep default 1.0). `suffix` is the painted
+/// QDoubleSpinBox suffix (_MEASURE 91–92 管径 setSuffix(" mm"); the other spins have none).
 #[allow(clippy::too_many_arguments)]
-fn spin_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, st: &mut EditCtxState, bounds: (f64, f64, f64, usize), clipboard_has_text: &mut bool, clipboard_override: Option<&str>, others_blocking: bool) -> bool {
-    text_input_ctx(ui, p, rect, value, id, st, clipboard_has_text, clipboard_override, others_blocking, true, Some(bounds))
+fn spin_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, st: &mut EditCtxState, bounds: (f64, f64, f64, usize), clipboard_has_text: &mut bool, clipboard_override: Option<&str>, others_blocking: bool, suffix: &str) -> bool {
+    text_input_ctx(ui, p, rect, value, id, st, clipboard_has_text, clipboard_override, others_blocking, true, Some(bounds), suffix)
 }
 
 /// Read-only text field with the read-only QLineEdit's context menu (DeviceConfigDialog's 单位 field is a
@@ -876,19 +914,6 @@ fn primary(ui: &Ui, p: &egui::Painter, rect: Rect, label: &str, id: egui::Id) ->
     resp.clicked()
 }
 
-fn field(ui: &Ui, p: &egui::Painter, rect: Rect, text: &str, dropdown: bool, id: egui::Id) -> bool {
-    let resp = ui.interact(rect, id, Sense::click());
-    if resp.hovered() && dropdown { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-    widgets::rounded(p, rect, 8, SURFACE, Some(FIELD_LINE));
-    let f = theme::regular(12.5);
-    let max_w = rect.width() - if dropdown { 34.0 } else { 20.0 };
-    let t = widgets::elide(ui, text, &f, max_w);
-    widgets::text(p, pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, &t, f, INK);
-    if dropdown {
-        widgets::icon(p, Rect::from_min_size(pos2(rect.right() - 24.0, rect.center().y - 6.0), vec2(12.0, 12.0)), Icon::ChevronDown, MUTED_TEXT, 1.6);
-    }
-    resp.clicked()
-}
 
 fn wrapped(ui: &Ui, text: &str, font: &egui::FontId, max_w: f32) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
@@ -2815,7 +2840,8 @@ fn paint_settings_display(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state
     widgets::text(p, pos2(col1_label_r, row_y(0)), Align2::RIGHT_CENTER, "实际/设定容差", lf.clone(), MUTED);
     text_input(ui, p, ctrl(col1_ctrl, col1_w, row_y(0)), &mut draft.gauge_tolerance, ui.id().with("set_display_tolerance"), true);
     widgets::text(p, pos2(col2_label_r, row_y(0)), Align2::RIGHT_CENTER, "趋势时间窗口", lf.clone(), MUTED);
-    text_input(ui, p, ctrl(col2_ctrl, col2_w, row_y(0)), &mut draft.trend_window_s, ui.id().with("set_display_trend_window"), true);
+    // compact_settings 615: self.trend_window.setSuffix(" s") — the suffix is painted after the number (part 189).
+    text_input_suffix(ui, p, ctrl(col2_ctrl, col2_w, row_y(0)), &mut draft.trend_window_s, ui.id().with("set_display_trend_window"), true, " s");
     // row 1 — 界面缩放 (auto/manual combo) · 缩放倍数 (0.9..2.0, decimals 2, enabled only in manual)
     widgets::text(p, pos2(col1_label_r, row_y(1)), Align2::RIGHT_CENTER, "界面缩放", lf.clone(), MUTED);
     // 界面缩放 = compact_settings._combo((("自动（按桌面宽度）","auto"),("手动","manual"))) 617–619: a FlatCombo
@@ -2871,7 +2897,8 @@ fn paint_settings_display(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state
 /// _form_grid(110, 110) holds two label+control pairs per row: row 0 写入失败时 + 轮询间隔, row 1
 /// 窗口崩溃/失联时, row 2 设定值渐变时间 + 回读容差; the explanatory statusText paragraph sits below.
 /// The two QComboBoxes cycle between their two entries on click (same simplified interaction as the device
-/// dialog's role / blank combos); the QSpinBox/QDoubleSpinBox rows are numeric text fields (no suffix text).
+/// dialog's role / blank combos); the QSpinBox/QDoubleSpinBox rows are numeric text fields whose Qt suffixes
+/// (「 ms」 轮询间隔, 「 s」 趋势时间窗口 on the 显示 page) are painted after the number (part 189).
 fn paint_settings_safety(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {
     if dstate.safety_draft.is_none() { dstate.safety_draft = Some(SafetyDraft::from_cfg(&state.cfg)); }
     let x0 = card_rect.left() + 20.0;
@@ -2906,7 +2933,8 @@ fn paint_settings_safety(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state:
         }
     }
     widgets::text(p, pos2(col2_label_r, row_y(0)), Align2::RIGHT_CENTER, "轮询间隔", lf.clone(), MUTED);
-    text_input(ui, p, ctrl(col2_ctrl, col2_w, row_y(0)), &mut draft.poll_ms, ui.id().with("set_safety_poll"), true);
+    // compact_settings 649: self.poll_ms.setSuffix(" ms") — the suffix is painted after the number (part 189).
+    text_input_suffix(ui, p, ctrl(col2_ctrl, col2_w, row_y(0)), &mut draft.poll_ms, ui.id().with("set_safety_poll"), true, " ms");
     // row 1 — 窗口崩溃/失联时 (crash_combo)
     widgets::text(p, pos2(col1_label_r, row_y(1)), Align2::RIGHT_CENTER, "窗口崩溃/失联时", lf.clone(), MUTED);
     // 窗口崩溃/失联时 = _combo((("保证实际流量归零（关阀并归零）","zero"),("保持实际流量不变（不关阀、不设零）","keep")))
@@ -3744,7 +3772,7 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
             // per _field 261: Unit ID has setFixedWidth(74); the other rows span the card (368 px).
             let r = Rect::from_min_size(pos2(idc.left() + 108.0, cy - 15.0), vec2(if i == 1 { 74.0 } else { idc.width() - 108.0 - 16.0 }, 30.0));
             match i {
-                0 => { text_input_ctx(ui, p, r, &mut draft.label, ui.id().with("dev_id_label"), &mut dstate.dev_label_ctx, clipboard_has_text, clipboard_override, others_blocked, false, None); }
+                0 => { text_input_ctx(ui, p, r, &mut draft.label, ui.id().with("dev_id_label"), &mut dstate.dev_label_ctx, clipboard_has_text, clipboard_override, others_blocked, false, None, ""); }
                 1 => {
                     let (options, cur) = device_unit_options(&draft.unit_id);
                     let shown = options[cur].1.clone();
@@ -3842,10 +3870,10 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     let x_cy = ds.top() + 52.0;
     widgets::text(p, pos2(cb.right() + 12.0, x_cy), Align2::CENTER_CENTER, "×", theme::regular(12.5), MUTED);
     let r1 = Rect::from_min_size(pos2(cb.right() + 22.0, ds.top() + 37.0), vec2(84.0, 30.0));
-    { let draft = dstate.device_draft.as_mut().unwrap(); spin_input_ctx(ui, p, r1, &mut draft.source_scale, ui.id().with("dev_src_scale"), &mut dstate.dev_scale_ctx, (-1e9, 1e9, 1.0, 6), clipboard_has_text, clipboard_override, others_blocked); }
+    { let draft = dstate.device_draft.as_mut().unwrap(); spin_input_ctx(ui, p, r1, &mut draft.source_scale, ui.id().with("dev_src_scale"), &mut dstate.dev_scale_ctx, (-1e9, 1e9, 1.0, 6), clipboard_has_text, clipboard_override, others_blocked, ""); }
     widgets::text(p, pos2(r1.right() + 12.0, x_cy), Align2::CENTER_CENTER, "+", theme::regular(12.5), MUTED);
     let r2 = Rect::from_min_size(pos2(r1.right() + 22.0, ds.top() + 37.0), vec2(84.0, 30.0));
-    { let draft = dstate.device_draft.as_mut().unwrap(); spin_input_ctx(ui, p, r2, &mut draft.source_offset, ui.id().with("dev_src_offset"), &mut dstate.dev_offset_ctx, (-1e9, 1e9, 1.0, 6), clipboard_has_text, clipboard_override, others_blocked); }
+    { let draft = dstate.device_draft.as_mut().unwrap(); spin_input_ctx(ui, p, r2, &mut draft.source_offset, ui.id().with("dev_src_offset"), &mut dstate.dev_offset_ctx, (-1e9, 1e9, 1.0, 6), clipboard_has_text, clipboard_override, others_blocked, ""); }
     widgets::text(p, pos2(ds.left() + 96.0, ds.top() + 94.0), Align2::RIGHT_CENTER, "空值策略", theme::regular(12.5), MUTED);
     let r3 = Rect::from_min_size(pos2(ds.left() + 108.0, ds.top() + 79.0), vec2(360.0, 30.0));
     {
@@ -3909,9 +3937,9 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
                 }
                 // 单位: a read-only QLineEdit (unit_combo, setReadOnly(True), NoFocus) — not editable; right-click menu = Copy + Select All
                 1 => { readonly_text_input_ctx(ui, p, r, &draft.unit, ui.id().with("dev_meas_unit"), &mut dstate.dev_unit_ctx, clipboard_has_text, clipboard_override, others_blocked); }
-                2 => { spin_input_ctx(ui, p, r, &mut draft.full_scale, ui.id().with("dev_meas_full"), &mut dstate.dev_full_ctx, (0.0, 1e9, 1.0, 3), clipboard_has_text, clipboard_override, others_blocked); }
-                3 => { spin_input_ctx(ui, p, r, &mut draft.max_setpoint, ui.id().with("dev_meas_max"), &mut dstate.dev_max_ctx, (0.0, 1e9, 1.0, 3), clipboard_has_text, clipboard_override, others_blocked); }
-                _ => { spin_input_ctx(ui, p, r, &mut draft.pipe_diameter, ui.id().with("dev_meas_pipe"), &mut dstate.dev_pipe_ctx, (0.0, 1000.0, 1.0, 2), clipboard_has_text, clipboard_override, others_blocked); }
+                2 => { spin_input_ctx(ui, p, r, &mut draft.full_scale, ui.id().with("dev_meas_full"), &mut dstate.dev_full_ctx, (0.0, 1e9, 1.0, 3), clipboard_has_text, clipboard_override, others_blocked, ""); }
+                3 => { spin_input_ctx(ui, p, r, &mut draft.max_setpoint, ui.id().with("dev_meas_max"), &mut dstate.dev_max_ctx, (0.0, 1e9, 1.0, 3), clipboard_has_text, clipboard_override, others_blocked, ""); }
+                _ => { spin_input_ctx(ui, p, r, &mut draft.pipe_diameter, ui.id().with("dev_meas_pipe"), &mut dstate.dev_pipe_ctx, (0.0, 1000.0, 1.0, 2), clipboard_has_text, clipboard_override, others_blocked, " mm"); }
             }
         }
     }

@@ -7746,3 +7746,50 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 7. 未在真机/真桌面核对；仅离线 wgpu kittest 1280×860 一档。
 8. 构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–188 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百八十九段）：数值字段的 Qt 后缀对齐——管径「 mm」、趋势时间窗口「 s」、轮询间隔「 ms」（QSpinBox/QDoubleSpinBox setSuffix；纯绘制后缀，绑定值/光标/选区/剪贴板/步进不变）（R205）
+
+> R205（第 189 段）。Python 的 QDoubleSpinBox / QSpinBox 用 setSuffix 把单位直接画在数字后面：设备设置「测量」卡管径 pipe_diameter 后缀 " mm"（compact_device_dialog._MEASURE 91–92，_field 265–268 setSuffix）；设置「显示」页趋势时间窗口 QSpinBox 后缀 " s"（compact_settings 614–615）；设置「安全」页轮询间隔 QSpinBox 后缀 " ms"（648–649）。Rust 这些数值字段都只显示纯数字（旧注释写明 "no suffix"）。本段加一个只负责绘制的后缀：text_input / spin_input_ctx 增加 suffix 参数，在数字文本之后、同一基线上用与 TextEdit 相同的字体与 galley 画出后缀，绑定在草稿里的字符串仍是纯数字（数字过滤、光标、选区、剪贴板、上下文菜单、Step up/down、校验与保存全部不变）。千分位分组（full_scale / max_setpoint 的 setGroupSeparatorShown(True)）本段未做（见局限 1）。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python @ 3138d28 未改）
+- compact_device_dialog.py 86–93 _MEASURE：("pipe_diameter", "spin", "管径", {"range": (0, 1000), "decimals": 2, "suffix": " mm", "hint": "用于估算流速；0 表示不计算"})；265–268 _field：elif kind == "spin": widget = self._spin(*opts["range"], opts["decimals"])；if opts.get("group"): widget.setGroupSeparatorShown(True)；if opts.get("suffix"): widget.setSuffix(opts["suffix"])。QAbstractSpinBox/QLineEdit 里 suffix 是紧跟数字之后的普通文本（同一字体同一基线）。
+- compact_settings.py 614–615：self.trend_window = QSpinBox(); setRange(20, 300)；setSuffix(" s")；setValue(int(self.cfg.ui_trend_window_s))（显示页「趋势时间窗口」）；648–649：self.poll_ms = QSpinBox(); setRange(100, 10000)；setSingleStep(50)；setSuffix(" ms")；setValue(self.cfg.safety.poll_interval_ms)（安全页「轮询间隔」）。
+- Rust 改前：dialogs.rs text_input（简单数值框：设置各页、串口表等）与 text_input_ctx/spin_input_ctx（带编辑上下文菜单的数值框：设备对话框 label、满量程/最大设定/管径、换算比例/偏移）都只把纯数字交给 egui TextEdit 显示；没有后缀。
+
+### Rust 改动（rust/crates/alicat-app/src/ui/dialogs.rs，LF）
+- 新 pub fn spin_suffix_pos(rect, text_w, suffix_w) -> Option<f32>（700–703）：后缀 x = rect.left() + 8.0（字段左侧文本内边距）+ 数字的 advance 宽；若 text_w + suffix_w > rect.width() − 14.0（左 8 + 右 6 内边距之外放不下）返回 None（隐藏后缀，不会被裁成半个字或压到边框上）。
+- 新 fn paint_spin_suffix(ui, p, rect, text, suffix)（708–721）：suffix 为空直接返回；用 ui.painter().layout_no_wrap(text, theme::regular(12.5), INK) 量数字宽（空串宽 0，不建 galley），layout_no_wrap(suffix, 同字体) 得后缀 galley；spin_suffix_pos 给出 x 后以 p.galley(pos2(x, rect.top()+4.25), g, INK) 画出。y = rect.top()+4.25 是按本应用字段样式（28 px 设备测量字段 / 30 px 设置字段，inner top = rect.top()+4）在渲染帧上做像素扫描标定的：数字大写高度墨迹占 rect.top+7..15（两种高度相同），x-height 的后缀 galley 顶放在 rect.top+4.25 时其墨迹底行同样落在 rect.top+15——数字与后缀同一基线。颜色 INK（#1D2939）与字段文字一致。
+- text_input（723–725）拆为 thin wrapper → text_input_impl(ui, p, rect, value, id, numeric, suffix)（730–741）：原逻辑不变（圆角 8 白底 FIELD_LINE 边、inner = left+8..right−6 / top+4..bottom−4、TextEdit singleline id/font/INK/margin(0,3)、numeric 过滤 digits/'.'/'-'），在过滤之后调用 paint_spin_suffix(ui, p, rect, &text, suffix) 再写回 value。新 fn text_input_suffix(ui, p, rect, value, id, numeric, suffix)（727–729）供设置页带后缀调用；原 text_input 传 ""。
+- text_input_ctx（748）签名末尾加 suffix: &str（调用方只有 spin_input_ctx 与设备对话框 label 一处）；在 Step up/down 处理与 numeric 过滤之后、edit_ctx_after_text_input 之前调用 paint_spin_suffix(ui, p, rect, &text, suffix)——TextEdit 先画、后缀后画（覆盖在同一图层之上，但位置在数字右侧不重叠）；step 注释改为「绑定文本仍是纯数字——后缀之后绘制，千分位分组暂未显示」。
+- spin_input_ctx（802）签名末尾加 suffix: &str 并透传；调用点：设备测量卡 管径（3942）传 " mm"；满量程 / 最大设定 / 换算比例 / 换算偏移、设备对话框 label 传 ""。设置页：显示页趋势时间窗口（2844）text_input(…) 改 text_input_suffix(…, " s")；安全页轮询间隔（2937）改 text_input_suffix(…, " ms")，各加一行注释指向 compact_settings 615 / 649 的 setSuffix。函数注释同步（安全页「no suffix text」→ 说明 ms/s 后缀已绘制）。
+- 清理：R204 之后不再被任何地方引用的旧通用画家 fn field(ui, p, rect, text, dropdown, id)（原 907–919 行）删除（编译器 "function field is never used" 警告消失；其下拉箭头与 hover 逻辑早已由 paint_clean_combo_field 取代）。
+- 未改：所有草稿字符串格式（from_device "12.34" / "500.000" / poll "200" / trend "60"）、校验与保存、Step up/down 的 stepped_text、右键 Spin 菜单、串口页与其它对话框的 text_input 调用（text_input 行为不变）。
+
+### 测试（rust/crates/alicat-app/src/ui/snapshot_tests.rs，LF）
+- 新 wgpu kittest spin_fields_paint_python_suffixes_like_qt（21883 行起；持 RENDER_LOCK，Harness::render 取真实渲染帧做像素扫描）：
+  - (a) 纯规则 spin_suffix_pos：rect (10,20,210,30)：text 30 / suffix 18 → Some(48.0)；text 0 → Some(18.0)（空数字后缀在文本起点）；178 + 18 = 196 = 210−14 → Some(196.0)（恰好放下）；178.5 + 18 → None；300 + 18 → None。
+  - (b) 像素扫描 helper：在字段内部（left+8..right−6, top+4..bottom−4）逐列找深色墨迹（R<0x90 且 G<0x90 的像素，即 #1D2939 字形主体；边框 #D5DCE6、白底都不计）；列墨迹合并成 run（run 内允许 1 列空隙，像字距），最右一个 run 必为后缀、其左侧至少有 2 列空白（与数字的分隔）——返回后缀墨迹宽、后缀最低墨迹行、数字最低墨迹行、后缀起点相对字段左边的 x 偏移。
+  - (c) 设备对话框 管径 " mm"：dialog_only Device(0) 900×640，cfg.devices[0].pipe_diameter_mm = 12.34 → 草稿 pipe_diameter == "12.34"（绑定值仍纯数字）；dev_pipe_ctx.last_field 取到 250×28 的字段矩形；h1.render() 900×640；扫描结果：后缀「 mm」起点 x 偏移在 40..60 之间（紧跟「12.34」），墨迹宽 ≈22 px（±6），后缀最低墨迹行与数字最低墨迹行相差 ≤1 px；对照无后缀的满量程「500.000」：其后墨迹最后列偏移 < 70（即只画出数字，没有多余后缀）。
+  - (d) 设置「安全」页 轮询间隔 " ms"：dialog_only Settings tab 2（tabs：串口 0、Excel 1、安全 2、显示 3、运行 4）984×807；win=(8,8,968,791)，content=(32,340)..(952,723)；安全页行 y = content.top+78+44i、右列控件 (content.left+600, y−15) 210×30 → 轮询字段 (632,403,210,30)；草稿 poll_ms == "200"；渲染扫描：「 ms」起点偏移在 28..48，宽 ≈17 px（±6），最低墨迹行与「200」相差 ≤1 px；对照回读容差「0.000」（row 2 同列）末墨迹列偏移 20..60（无后缀）。
+  - (e) 设置「显示」页 趋势时间窗口 " s"：dialog_only Settings tab 3，同一右列 row 0 字段 (632,403,210,30)；草稿 trend_window_s == "60"；渲染扫描：「 s」起点偏移在 20..36，宽 ≈6 px（±3），最低墨迹行与「60」相差 ≤1 px。
+
+### 验证
+- 迭代失败 1：编译首轮 E0596——ui.fonts(|fnt| fnt.layout_no_wrap(..)) 拿到的是 &Fonts，需 &mut；改用 ui.painter().layout_no_wrap(s, font, INK)（与 widgets::text_width 同一路径）后通过。
+- 迭代失败 2：第一版后缀用 widgets::text(p, pos2(x, rect.center().y), Align2::LEFT_CENTER, …) 画：测试「suffix ink centred like the digits」失败——设备管径字段数字墨迹行 449..457（rect.top=442 → 偏移 7..15）而后缀「 mm」454..460（偏移 12..18），后缀低 3 px；轮询字段数字 410..418、后缀 416..422，低 4 px。根因：TextEdit 的文本不是以 rect 中心为锚，画出位置与 rect.center() 对齐的普通文本不一致。
+- 迭代失败 3：改用 p.galley 并把后缀 galley 按 Align::LEFT_CENTER 居中到字段 inner rect（同 egui TextEdit 的 align_size_within_rect 公式）→ 仍低 3 px（设备 460 vs 457）；再改 top 锚 rect.top()+2.25 → 后缀反高 2 px（449..455 vs 449..457）；最终 rect.top()+4.25：两种字段里后缀与数字墨迹底行之差 ≤1 px——像素测试断言全部通过（top+2.25 时两种字段里后缀都恰好比数字高 2 px，故定在 +4.25）。
+- 新测试：1 passed，0 failed（3.52 s；含重新编译 20 s）。
+- 回归：settings_ 32 passed（70.64 s；含重编译 73 s）；device_ 36 passed（102.89 s）；spin_ 2 passed（6.28 s）。settings_editable 渲染测试刷新了入库参考图 docs/rust-verify/ui/settings_display_editable.png（88182 → 88398 字节）与 settings_safety_editable.png（121413 → 121793 字节）——正是「60」→「60 s」、「200」→「200 ms」后缀出现的可视差异，随本段提交；其它按惯例重写的两张无关 PNG 已还原。
+- 全量 cargo test --workspace --offline -- --test-threads=1（all1972）→ **rc=0，449 passed，0 failed**（app bin **244 passed**（新增 1 个），549.50 s；core lib 103，3.06 s；daemon_tests 14，9.70 s；config 9，0.15 s；其余同前；整个 cargo 命令 582.5 s；一次通过；无 d3d10warp 崩溃；仅照例两张无关入库 PNG 被重写并已还原，另两张 settings_*_editable.png 为本次有意刷新）。
+
+### 已知差异与局限（P5c 第一百八十九段）
+1. 千分位分组未做：compact_device_dialog 89–90 的 full_scale / max_setpoint 带 "group": True → _field 267 widget.setGroupSeparatorShown(True)，Python 显示「1,234.500」「1,000.000」；Rust 仍显示「1234.500」「1000000000.000」。原因：egui TextEdit 显示的字符串就是绑定的 value；把逗号写进绑定值会波及光标/选区/剪贴板/撤销/Step 文本/解析校验，而「只在不聚焦时自绘分组文本」要放弃 TextEdit 的聚焦/拖选/双击选词/右键菜单路径（edit_ctx_before_text 依赖其 TextEditState 与 TextEdit response），改动面大，留作后续段（设备 spin 现有 kittest «device_spin_boxes_context_menu_and_step_like_python_double_spinbox» 已记录 Python 的「1,234.500」「1,000.000」为基准）。
+2. 后缀是纯绘制，不在绑定字符串里：草稿值、校验（apply_to / SafetyDraft::apply_to / DisplayDraft::apply_to）、保存到 config.json 的都是纯数字；光标最右只能停在数字末尾（后缀之前，与 Qt 视觉一致），Home/End/方向键只在数字内移动；鼠标点在后缀区域时 egui 把光标放到邻近的文本位置（数字末尾）；选区/复制/剪切只包含数字（Qt 的 QSpinBox 选区也限于数字部分，但整段复制文本时可能带出后缀——未逐项对照）。
+3. 数字 + 后缀超过字段内部宽（rect.width()−14）时后缀整段隐藏，不裁切、不横向滚动跟随（Qt 会裁切/滚动文本并保留后缀）。本段三个字段：管径 250 px（"1000.00 mm" 约 80 px）、轮询/趋势 210 px（"10000 ms" 约 60 px）、默认值都远未触及；后续若把后缀加到窄字段需要注意。
+4. 垂直位置 rect.top()+4.25 是按当前字段样式（高度 28/30、内边距 top+4、theme::regular(12.5)、egui 0.38.1 TextEdit 排版）实测标定的常量；字体、字号、内边距或 egui 版本变化后需重新标定（像素测试会第一时间失败）。
+5. 仅给 Python 里有 Qt 后缀的三个数值框加了后缀：管径「 mm」、趋势时间窗口「 s」、轮询间隔「 ms」。其它数值字段（满量程、最大设定、换算比例、换算偏移、回读容差、设定值渐变时间、实际/设定容差、缩放倍数、串口分栏里的波特率等）在 Python 中无后缀，未加。QSpinBox/QDoubleSpinBox 的上下箭头未画（与既有 Rust 数值框一致，此前各段未将其列为差距）。
+6. 后缀颜色 INK 与数字一致；不随字段禁用/只读状态变化（这三个字段在 Rust 中始终可编辑；设置页缩放倍数禁用样式与本段无关）。
+7. 仅离线 wgpu kittest（900×640 设备对话框、984×807 设置对话框）与渲染像素扫描；未真机、未真桌面、未逐像素对比 Python 截图的字形（字体渲染引擎不同，只对齐「后缀存在、位置紧随数字、同基线」）。
+8. 构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–189 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28；未改 main_view.rs / alicat-core。
+

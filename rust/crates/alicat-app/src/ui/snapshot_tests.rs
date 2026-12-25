@@ -21878,3 +21878,146 @@ fn diagnostics_port_picker_cleancombo_list_like_python() {
     drop(harn);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn spin_fields_paint_python_suffixes_like_qt() {
+    // P5c part 189 (R205): compact_device_dialog._field 265–268 applies the QDoubleSpinBox options of the _MEASURE spec —
+    // 管径 pipe_diameter (91–92) has suffix " mm" (setSuffix), and compact_settings 615 / 649 give 趋势时间窗口
+    // (QSpinBox, 显示 page) suffix " s" and 轮询间隔 (QSpinBox, 安全 page) suffix " ms". Qt draws the suffix as plain
+    // trailing text inside the line edit right after the number. Rust's numeric fields showed only the raw digits.
+    // Part 189 adds a paint-only suffix: paint_spin_suffix paints it after the number's measured width at the field's
+    // vertical centre (spin_suffix_pos; hidden while number + suffix would overflow the inner width), while the bound
+    // draft string stays the raw number, so caret, selection, clipboard, numeric filtering and spin stepping are
+    // untouched. Verified on rendered frames: digits and suffix ink columns in the same field, suffix separated by a
+    // blank gap and vertically centred like the digits.
+    use crate::ui::dialogs::spin_suffix_pos;
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // (a) pure placement rule: x = field left + 8 px text padding + number width; hidden when number + suffix overflows width − 14
+    let r = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(210.0, 30.0));
+    assert_eq!(spin_suffix_pos(r, 30.0, 18.0), Some(48.0));
+    assert_eq!(spin_suffix_pos(r, 0.0, 12.0), Some(18.0), "empty number → suffix at the text start");
+    assert_eq!(spin_suffix_pos(r, 178.0, 18.0), Some(196.0), "exact fit: 178 + 18 = 210 − 14");
+    assert_eq!(spin_suffix_pos(r, 178.5, 18.0), None, "one half pixel over the inner width → suffix hidden");
+    assert_eq!(spin_suffix_pos(r, 300.0, 18.0), None, "overflowing number → no suffix");
+    // (b) pixel helper: is there dark ink (glyph core of #1D2939 text on white) in a column of the field interior?
+    let ink_cols = |img: &image::RgbaImage, rect: egui::Rect| -> Vec<(i32, Vec<[u32; 2]>)> {
+        let x0 = (rect.left() + 8.0).round() as i32; let x1 = (rect.right() - 6.0).round() as i32;
+        let y0 = (rect.top() + 4.0).round() as i32; let y1 = (rect.bottom() - 4.0).round() as i32;
+        let mut v = Vec::new();
+        for x in x0..x1 {
+            let mut ys: Vec<[u32; 2]> = Vec::new();
+            for y in y0..y1 {
+                let p = img.get_pixel(x as u32, y as u32);
+                if p[0] < 0x90 && p[1] < 0x90 { ys.push([x as u32, y as u32]); }
+            }
+            v.push((x, ys));
+        }
+        v
+    };
+    // Split the ink columns into runs (consecutive inked columns; one blank column inside a run is merged like glyph
+    // spacing). The right-most run is the suffix; everything left of it is the number.
+    let analyse = |img: &image::RgbaImage, rect: egui::Rect, label: &str| -> (usize, f32, f32, f32) {
+        let cols = ink_cols(img, rect);
+        let inked: Vec<bool> = cols.iter().map(|(_, ys)| !ys.is_empty()).collect();
+        let mut runs: Vec<(usize, usize)> = Vec::new(); // (first index, last index) inclusive
+        for (i, &ink) in inked.iter().enumerate() {
+            if !ink { continue; }
+            match runs.last_mut() {
+                Some((_, last)) if i <= *last + 2 => *last = i,
+                _ => runs.push((i, i)),
+            }
+        }
+        assert!(runs.len() >= 2, "{label}: expected the number and a separate suffix run, got runs {runs:?} over {} columns", inked.len());
+        let (sf, sl) = runs[runs.len() - 1];
+        // a real blank gap must separate the suffix from the number
+        let prev_last = runs[runs.len() - 2].1;
+        assert!(sf - prev_last - 1 >= 2, "{label}: blank gap before the suffix run: suffix starts {sf}, number ends {prev_last}");
+        let mut ymin = u32::MAX; let mut ymax = 0u32; let mut ysum = 0f32; let mut yn = 0f32;
+        let mut dmin = u32::MAX; let mut dmax = 0u32; let mut dsum = 0f32; let mut dn = 0f32;
+        for (i, (_, ys)) in cols.iter().enumerate() {
+            for [_, y] in ys {
+                if i >= sf && i <= sl { ymin = ymin.min(*y); ymax = ymax.max(*y); ysum += *y as f32; yn += 1.0; }
+                else if i < sf { dmin = dmin.min(*y); dmax = dmax.max(*y); dsum += *y as f32; dn += 1.0; }
+            }
+        }
+        assert!(yn > 4.0, "{label}: suffix ink pixels {yn}");
+        let suffix_w = cols[sl].0 - cols[sf].0 + 1;
+        // baselines: digits and lowercase suffix letters both rest on the baseline → same lowest ink row (digits are
+        // cap-height, 「mm」/「ms」/「s」 x-height, so the bottoms match while the tops differ)
+        let suffix_bottom = ymax as f32;
+        let digits_bottom = dmax as f32;
+        let _ = (ysum / yn, dsum / dn, ymin, dmin);
+        (suffix_w as usize, suffix_bottom, digits_bottom, cols[sf].0 as f32 - rect.left())
+    };
+    // (c) device dialog 管径 " mm": dialog_only Device(0) at 900×640, pipe 12.34 mm → draft "12.34", field + suffix ink
+    let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false);
+    st.cfg.devices[0].pipe_diameter_mm = 12.34;
+    let v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(900.0, 640.0)).with_max_steps(8).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step(); h1.step();
+    let (_, pipe_rect) = h1.state().dialog_state.dev_pipe_ctx.last_field.expect("管径 field recorded");
+    assert_eq!((pipe_rect.width(), pipe_rect.height()), (250.0, 28.0));
+    assert_eq!(h1.state().dialog_state.device_draft.as_ref().unwrap().pipe_diameter, "12.34", "the bound value stays the raw number");
+    let img = h1.render().expect("wgpu render");
+    assert_eq!(img.dimensions(), (900, 640));
+    let (w_mm, c_mm, cdig_mm, x_mm) = analyse(&img, pipe_rect, "管径");
+    assert!(x_mm > 40.0 && x_mm < 60.0, "「 mm」 starts right after 「12.34」 (x offset {} from the field left)", x_mm);
+    assert!((w_mm as f32 - 22.0).abs() <= 6.0, "「 mm」 ink width ~22 px (got {w_mm})");
+    assert!((c_mm - cdig_mm).abs() <= 1.0, "suffix shares the digits' baseline: lowest ink row suffix {c_mm}, digits {cdig_mm}");
+    // the neighbouring spins without a Qt suffix show no trailing ink: 满量程 "500.000" ends well before x offset 70
+    let (_, full_rect) = h1.state().dialog_state.dev_full_ctx.last_field.expect("满量程 field recorded");
+    assert_eq!(h1.state().dialog_state.device_draft.as_ref().unwrap().full_scale, "500.000");
+    let fcols = ink_cols(&img, full_rect);
+    let last_full = fcols.iter().rev().find(|(_, ys)| !ys.is_empty()).map(|(x, _)| *x as f32 - full_rect.left()).unwrap_or(0.0);
+    assert!(last_full < 70.0, "满量程 has no suffix painted after 「500.000」 (last ink at +{last_full})");
+    drop(h1);
+    // (d) settings 安全 page 轮询间隔 " ms": dialog_only Settings tab 2 at 984×807 (tabs: 串口 0, Excel 1, 安全 2, 显示 3, 运行 4)
+    let dir = std::env::temp_dir().join(format!("alicat-spin-suffix-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk_settings = |tab: usize| -> MainView {
+        let mut state = UiState::new(demo_config(), "config.example.json".into(), false, false);
+        state.config_path_override = Some(dir.join("cfg.json")); state.stats_path = dir.join("stats.json"); state.set_session_base(dir.join("logs")); state.logs.clear();
+        let mut view = MainView::dialog_only(state, Dialog::Settings);
+        view.dialog_state.settings_tab = tab;
+        view
+    };
+    let mut h2: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(8).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, mk_settings(2));
+    h2.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h2.step(); h2.step(); h2.step();
+    let win = h2.state().last_layout.window;
+    assert_eq!((win.left(), win.top(), win.width(), win.height()), (8.0, 8.0, 968.0, 791.0));
+    let content = egui::Rect::from_min_max(egui::pos2(win.left() + 24.0, win.top() + 332.0), egui::pos2(win.right() - 24.0, win.bottom() - 76.0));
+    assert_eq!((content.left(), content.top()), (32.0, 340.0));
+    // 安全 page: row_y(i) = content.top + 78 + 44 i; right column control at left+600, 210×30, centred on row_y
+    let poll_rect = egui::Rect::from_min_size(egui::pos2(content.left() + 600.0, content.top() + 78.0 - 15.0), egui::vec2(210.0, 30.0));
+    assert_eq!(h2.state().dialog_state.safety_draft.as_ref().unwrap().poll_ms, "200", "bound value stays raw");
+    let img2 = h2.render().expect("wgpu render");
+    let (w_ms, c_ms, cdig_ms, x_ms) = analyse(&img2, poll_rect, "轮询间隔");
+    assert!(x_ms > 28.0 && x_ms < 48.0, "「 ms」 starts right after 「200」 (x offset {x_ms})");
+    assert!((w_ms as f32 - 17.0).abs() <= 6.0, "「 ms」 ink width ~17 px (got {w_ms})");
+    assert!((c_ms - cdig_ms).abs() <= 1.0, "「 ms」 shares the baseline of 「200」: lowest ink row {c_ms} vs {cdig_ms}");
+    // 回读容差 (right column row 2, "0.000", no Qt suffix) has no trailing ink after its digits
+    let tol_rect = egui::Rect::from_min_size(egui::pos2(content.left() + 600.0, content.top() + 78.0 + 88.0 - 15.0), egui::vec2(210.0, 30.0));
+    assert_eq!(h2.state().dialog_state.safety_draft.as_ref().unwrap().verify_tolerance, "0.000");
+    let tcols = ink_cols(&img2, tol_rect);
+    let last_tol = tcols.iter().rev().find(|(_, ys)| !ys.is_empty()).map(|(x, _)| *x as f32 - tol_rect.left()).unwrap_or(0.0);
+    assert!(last_tol > 20.0 && last_tol < 60.0, "回读容差 digits only, no suffix painted after 「0.000」 (last ink at +{last_tol})");
+    drop(h2);
+    // (e) settings 显示 page 趋势时间窗口 " s": same right-column row 0 on tab 3 (tabs: 串口 0, Excel 1, 安全 2, 显示 3, 运行 4)
+    let mut h3: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(8).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, mk_settings(3));
+    h3.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h3.step(); h3.step(); h3.step();
+    let trend_rect = egui::Rect::from_min_size(egui::pos2(content.left() + 600.0, content.top() + 78.0 - 15.0), egui::vec2(210.0, 30.0));
+    assert_eq!(h3.state().dialog_state.display_draft.as_ref().unwrap().trend_window_s, "60", "bound value stays raw");
+    let img3 = h3.render().expect("wgpu render");
+    let (w_s, c_s, cdig_s, x_s) = analyse(&img3, trend_rect, "趋势时间窗口");
+    assert!(x_s > 20.0 && x_s < 36.0, "「 s」 starts right after 「60」 (x offset {x_s})");
+    assert!((w_s as f32 - 6.0).abs() <= 3.0, "「 s」 ink width ~6 px (got {w_s})");
+    assert!((c_s - cdig_s).abs() <= 1.0, "「 s」 shares the baseline of 「60」: lowest ink row {c_s} vs {cdig_s}");
+    drop(h3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
