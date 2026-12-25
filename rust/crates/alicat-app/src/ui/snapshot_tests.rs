@@ -13417,8 +13417,11 @@ fn device_label_context_menu_edits_dialog_label_like_python_lineedit() {
     // (13) with the popup open a primary click on the 应用前校验仪表回读 checkbox is swallowed too (still checked)
     assert_eq!(h1.state().dialog_state.device_draft.as_ref().map(|d| d.gas_check), Some(true));
     rclick(&mut h1, cp);
-    // the measurement card starts at rect.left()+524 and ends at rect.right()-20: box_r.left() = 524 + 14, centre +7
-    let chk_center = egui::pos2(524.0 + 14.0 + 7.0, 214.0 + 340.0 - 34.0);
+    // the measurement card starts at the dialog rect left+524 and ends at right−20 (900×640 harness: rect=(8,8)
+    // 884×624). Since P5c part 183 the 气体校验 FlatCheckBox sits in the value column (mc.left+78): its 15×15 box is at
+    // mc.left+78+1, centred on chk_y = mc.bottom−34, so its centre is rect.left+524+79+7.5, rect.top+214+340−34.
+    let hrect = h1.state().last_layout.window;
+    let chk_center = egui::pos2(hrect.left() + 524.0 + 78.0 + 1.0 + 7.5, hrect.top() + 214.0 + 340.0 - 34.0);
     lclick(&mut h1, chk_center);
     assert!(h1.state().dialog_state.dev_label_ctx.menu.is_none(), "clicking the checkbox outside the menu closes the menu");
     assert_eq!(h1.state().dialog_state.device_draft.as_ref().map(|d| d.gas_check), Some(true), "the closing click was swallowed: the checkbox is still checked");
@@ -20892,6 +20895,161 @@ fn device_dialog_gas_and_blank_combos_open_cleancombo_lists_and_pick_like_python
     assert!(h.state().dialog_state.dev_combo_popup.is_none() && h.state().dialog == Dialog::Device(0), "Esc closes only the blank list");
     key(&mut h, egui::Key::Escape);
     assert_eq!(h.state().dialog, Dialog::None, "the next Esc closes the device dialog as before");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn device_measurement_card_gas_check_flatcheckbox_and_wrapped_pipe_hint_like_python() {
+    // P5c part 183: compact_device_dialog._MEASURE 91–93 + _row 341–349 + FlatCheckBox 47–64 + theme.draw_flat_check
+    // 311–334. The 管径 row hint is "用于估算流速；0 表示不计算" (Rust had the wrong wording "不估算" and elided it to one
+    // 9.5 px line), placed by _row in column 1 under the spin as a word-wrapped fieldHint (10.5 px #98A2B3). The
+    // 气体校验 row is _row(grid, row, "气体校验", FlatCheckBox(text="应用前校验仪表回读的气体")): label in column 0 and
+    // the FlatCheckBox in column 1 (Rust had no label, only a 14×14 bx at the card's far left with the truncated text
+    // "应用前校验仪表回读"). FlatCheckBox paintEvent: bx = QRectF(1, (h−15)/2, 15, 15) inside the widget, text at
+    // x=23, colour #101828 enabled / #98A2B3 disabled (self.isEnabled()); draw_flat_check: radius 3 bx, #FFFFFF fill
+    // with #B8C4D3 1 px border, or checked #316CF4 fill with a white tick 1.8. Rust now draws the label "气体校验"
+    // (11.5 px MUTED, consistent with the other left labels of this card), the checkbox widget starting at the value
+    // column mc.left+78 with a 15×15 bx at +1 centred on chk_y = mc.bottom−34, unchecked white/#B8C4D3 or checked
+    // ACCENT/white tick, text at +23 in #101828 (SUBTLE when edit_blocked), elided to the remaining card width; the
+    // whole widget is clickable with a pointing-hand cursor.
+    use egui_kittest::Harness;
+    use crate::ui::dialogs::{DEVICE_GAS_CHECK_LABEL, DEVICE_GAS_CHECK_TEXT, DEVICE_PIPE_HINT};
+    use crate::ui::Dialog;
+    assert_eq!(DEVICE_PIPE_HINT, "用于估算流速；0 表示不计算", "Python _MEASURE 92 hint wording");
+    assert_eq!(DEVICE_GAS_CHECK_LABEL, "气体校验", "Python _MEASURE 93 row label");
+    assert_eq!(DEVICE_GAS_CHECK_TEXT, "应用前校验仪表回读的气体", "Python _MEASURE 93 FlatCheckBox text");
+    let dir = std::env::temp_dir().join(format!("alicat-gascheck-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str| -> (UiState, std::path::PathBuf) {
+        let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+        let path = dir.join(format!("{name}.json"));
+        st.config_path_override = Some(path.clone()); st.stats_path = dir.join(format!("{name}.stats.json")); st.set_session_base(dir.join(format!("{name}.logs")));
+        st.freeze_poll = true; st.logs.clear();
+        (st, path)
+    };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let rclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let count = |im: &image::RgbaImage, r: egui::Rect, f: &dyn Fn([u8; 4]) -> bool| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < im.width() && (y as u32) < im.height() { let px = im.get_pixel(x as u32, y as u32); if f([px[0], px[1], px[2], px[3]]) { n += 1; } }
+        } }
+        n
+    };
+    let accent = [0x31u8, 0x6C, 0xF4]; let border_c = [0xB8u8, 0xC4, 0xD3]; let subtle = [0x98u8, 0xA2, 0xB3];
+    let is_accent = move |p: [u8; 4]| p[0] == accent[0] && p[1] == accent[1] && p[2] == accent[2];
+    let is_white = |p: [u8; 4]| p[0] == 0xFF && p[1] == 0xFF && p[2] == 0xFF;
+    let is_border = move |p: [u8; 4]| p[0] == border_c[0] && p[1] == border_c[1] && p[2] == border_c[2];
+    let is_subtle = move |p: [u8; 4]| p[0] == subtle[0] && p[1] == subtle[1] && p[2] == subtle[2];
+    // #98A2B3 glyph ink antialiased on the white card: a blue-grey tint (R ≤ G ≤ B) strictly darker than white
+    let is_subtle_ink = move |p: [u8; 4]| p[0] >= 0x80 && p[0] < 0xF8 && p[1] >= p[0] && p[2] >= p[1] && (p[2] as i32 - p[0] as i32) >= 8 && (p[0] as i32 - subtle[0] as i32).abs() <= 0x60;
+    let is_dark = |p: [u8; 4]| p[0] < 0x50 && p[1] < 0x50 && p[2] < 0x50; // #101828 text ink (and antialiasing)
+    let is_muted_ink = |p: [u8; 4]| p[0] < 0xA0 && p[1] < 0xA0 && p[2] < 0xB0;
+    let is_mid_tone = |p: [u8; 4]| p[0] >= 0x80 && p[0] <= 0xD0 && p[2] >= 0x90; // #98A2B3 disabled text / antialiasing
+    // ---------------- wide harness (900×640, dialog rect = inset (8,8) 884×624 → measurement card width 340)
+    let (st, path) = mk("wide");
+    let v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(900.0, 640.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let rect = h.state().last_layout.window;
+    let mc_left = rect.left() + 524.0; let mc_right = rect.right() - 20.0;
+    let chk_y = rect.top() + 214.0 + 340.0 - 34.0;
+    let bx = egui::Rect::from_min_size(egui::pos2(mc_left + 78.0 + 1.0, chk_y - 7.5), egui::vec2(15.0, 15.0));
+    let box_in = egui::Rect::from_min_max(egui::pos2(bx.left() + 2.0, bx.top() + 2.0), egui::pos2(bx.right() - 2.0, bx.bottom() - 2.0));
+    let label_r = egui::Rect::from_min_size(egui::pos2(mc_left + 12.0, chk_y - 8.0), egui::vec2(62.0, 16.0));
+    let text_r = egui::Rect::from_min_max(egui::pos2(mc_left + 78.0 + 23.0, chk_y - 8.0), egui::pos2(mc_right - 12.0, chk_y + 8.0));
+    let label_field_center = egui::pos2(rect.left() + 20.0 + 108.0 + 184.0, rect.top() + 214.0 + 62.0);
+    assert!(h.state().dialog == Dialog::Device(0));
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().map(|d| d.gas_check), Some(true), "demo device 0 starts with 气体校验 checked");
+    let cfg_before = h.state().state.cfg.devices[0].gas_check;
+    // (1) checked: ACCENT bx with a white tick; the new 气体校验 label is painted in the left column; the checkbox text
+    //     is dark #101828 ink to the right of the bx (in the value column, starting at mc.left+78+23)
+    let img = h.render().expect("render checked gas check");
+    assert!(count(&img, bx, &is_accent) > 100, "checked bx is ACCENT #316CF4: {}", count(&img, bx, &is_accent));
+    assert!(count(&img, box_in, &is_white) > 5, "white tick inside the ACCENT bx: {}", count(&img, box_in, &is_white));
+    assert!(count(&img, label_r, &is_muted_ink) > 20, "气体校验 label glyphs in column 0: {}", count(&img, label_r, &is_muted_ink));
+    assert!(count(&img, text_r, &is_dark) > 20, "checkbox text glyphs in #101828 next to the bx: {}", count(&img, text_r, &is_dark));
+    let text_line2 = egui::Rect::from_min_max(egui::pos2(mc_left + 78.0 + 23.0, chk_y + 8.0), egui::pos2(mc_right - 12.0, chk_y + 22.0));
+    assert_eq!(count(&img, text_line2, &is_dark), 0, "wide card (227 px for the text): the full sentence fits on one line, nothing below it");
+    // hint at the wide card width (248 px) fits on one line: nothing of it in the second-line band
+    let hy = rect.top() + 214.0 + 86.0 + 4.0 * 37.0 + 25.0;
+    let band2 = egui::Rect::from_min_max(egui::pos2(mc_left + 78.0, hy + 7.0), egui::pos2(mc_right - 12.0, hy + 21.0));
+    assert_eq!(count(&img, band2, &is_subtle_ink), 0, "wide card: the 管径 hint fits on one 10.5 px line (nothing in the second-line band)");
+    assert!(count(&img, egui::Rect::from_min_max(egui::pos2(mc_left + 78.0, hy - 7.0), egui::pos2(mc_right - 12.0, hy + 7.0)), &is_subtle_ink) > 20, "wide card: the hint itself is painted on the first line in SUBTLE ink");
+    // (2) clicking the text part of the FlatCheckBox (not only the bx) toggles it — QCheckBox includes its label
+    lclick(&mut h, egui::pos2(mc_left + 78.0 + 23.0 + 40.0, chk_y));
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().map(|d| d.gas_check), Some(false), "clicking the checkbox text toggles 应用前校验仪表回读的气体 (flat checkbox hit area = bx + text)");
+    assert!(h.state().dialog == Dialog::Device(0), "toggling keeps the dialog open");
+    assert_eq!(h.state().state.cfg.devices[0].gas_check, cfg_before, "cfg untouched until 保存/应用");
+    assert!(!path.exists(), "nothing written");
+    // (3) unchecked: white fill + #B8C4D3 1 px border, no ACCENT in the bx, no tick
+    let img = h.render().expect("render unchecked gas check");
+    assert_eq!(count(&img, box_in, &is_accent), 0, "unchecked bx has no ACCENT fill");
+    assert!(count(&img, bx, &is_white) > 80, "unchecked bx interior is white: {}", count(&img, bx, &is_white));
+    let box_ring = egui::Rect::from_min_max(egui::pos2(bx.left() - 1.0, bx.top() - 1.0), egui::pos2(bx.right() + 1.0, bx.bottom() + 1.0));
+    assert!(count(&img, box_ring, &is_border) > 10, "unchecked bx border #B8C4D3: {}", count(&img, box_ring, &is_border));
+    assert!(count(&img, text_r, &is_dark) > 20, "text stays #101828 while unchecked");
+    // (4) the 气体校验 label in column 0 is a QLabel, not part of the FlatCheckBox: clicking it does nothing
+    lclick(&mut h, egui::pos2(mc_left + 12.0 + 20.0, chk_y));
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().map(|d| d.gas_check), Some(false), "clicking the column-0 label 气体校验 does not toggle the checkbox");
+    assert!(h.state().dialog == Dialog::Device(0));
+    // (5) clicking the 15×15 bx itself toggles back
+    lclick(&mut h, bx.center());
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().map(|d| d.gas_check), Some(true), "clicking the bx centre (mc.left+78+1+7.5, chk_y) toggles it back");
+    assert_eq!(h.state().state.cfg.devices[0].gas_check, cfg_before, "cfg still untouched");
+    assert!(!path.exists(), "nothing written");
+    // (6) edit_blocked (device label QMenu open): the text turns #98A2B3 (SUBTLE) like FlatCheckBox's disabled pen, and
+    //     a click on the checkbox is swallowed by the menu-closing press (gas_check stays checked)
+    rclick(&mut h, label_field_center);
+    assert!(h.state().dialog_state.dev_label_ctx.menu.is_some(), "right-click on 显示名称 opens its edit menu (edit_blocked)");
+    let img = h.render().expect("render edit_blocked gas check");
+    assert_eq!(count(&img, text_r, &is_dark), 0, "disabled/blocked checkbox text is no longer #101828: {}", count(&img, text_r, &is_dark));
+    assert!(count(&img, text_r, &is_mid_tone) > 20, "blocked checkbox text is painted in the light #98A2B3 tone: {}", count(&img, text_r, &is_mid_tone));
+    assert!(count(&img, bx, &is_accent) > 100, "the bx keeps its checked ACCENT fill while blocked");
+    lclick(&mut h, bx.center());
+    assert!(h.state().dialog_state.dev_label_ctx.menu.is_none(), "the click closes the edit menu");
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().map(|d| d.gas_check), Some(true), "the closing click is swallowed: gas_check stays checked");
+    assert!(h.state().dialog == Dialog::Device(0));
+    drop(h);
+    // ---------------- narrow harness (752×623 → dialog rect 736×607, measurement card 192 px wide): the 管径 hint wraps
+    let (st, _path) = mk("narrow");
+    let v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(752.0, 623.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let rect = h.state().last_layout.window;
+    assert_eq!((rect.width(), rect.height()), (736.0, 607.0), "752×623 harness inset by 8 px");
+    let mc_left = rect.left() + 524.0; let mc_right = rect.right() - 20.0;
+    let hy = rect.top() + 214.0 + 86.0 + 4.0 * 37.0 + 25.0;
+    let band1 = egui::Rect::from_min_max(egui::pos2(mc_left + 78.0, hy - 7.0), egui::pos2(mc_right - 12.0, hy + 7.0));
+    let band2 = egui::Rect::from_min_max(egui::pos2(mc_left + 78.0, hy + 7.0), egui::pos2(mc_right - 12.0, hy + 21.0));
+    let img = h.render().expect("render narrow device dialog");
+    // 10.5 px antialiased glyphs have few exact-#98A2B3 pixels (first line measured 9 exact vs 1 on the second), so count
+    // the blue-grey SUBTLE ink with is_subtle_ink: each line band holds a whole line of hint glyphs, while the same
+    // second band is empty (0) on the wide card.
+    let b1 = count(&img, band1, &is_subtle_ink);
+    let b2 = count(&img, band2, &is_subtle_ink);
+    assert!(b1 > 20, "narrow card: first hint line 用于估算流速； in 10.5 px #98A2B3 ink: {b1}");
+    assert!(b2 > 20, "narrow card: the hint wraps and 0 表示不计算 is on the second line: {b2}");
+    // the FlatCheckBox sentence also does not fit beside the box at this width (79 px): it continues on a second line
+    // (15 px lower, same #101828 ink) instead of ending in an ellipsis; the first line is still beside the box.
+    let chk_ty = rect.top() + 214.0 + 340.0 - 34.0;
+    let ct1 = egui::Rect::from_min_max(egui::pos2(mc_left + 78.0 + 23.0, chk_ty - 7.0), egui::pos2(mc_right - 12.0, chk_ty + 7.0));
+    let ct2 = egui::Rect::from_min_max(egui::pos2(mc_left + 78.0 + 23.0, chk_ty + 8.0), egui::pos2(mc_right - 12.0, chk_ty + 22.0));
+    let c1 = count(&img, ct1, &is_dark);
+    let c2 = count(&img, ct2, &is_dark);
+    assert!(c1 > 15, "narrow card: checkbox text first line beside the box: {c1}");
+    assert!(c2 > 15, "narrow card: checkbox text wraps onto a second line (应用前校验仪表回读的气体 stays readable): {c2}");
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -3127,6 +3127,13 @@ pub const DEVICE_ROLE_OPTIONS: [(&str, &str); 4] = [("燃料", "fuel"), ("稀释
 /// label/value pair ("沿用上一值" / "last"), which this table replaces.
 pub const DEVICE_BLANK_POLICIES: [(&str, &str); 3] = [("报错并阻止应用", "error"), ("按 0 处理", "zero"), ("沿用上一工况", "hold")];
 
+/// compact_device_dialog._MEASURE 91–93: the 管径 row hint "用于估算流速；0 表示不计算" (rendered by _row 345–347 in the
+/// value column under the spin as a word-wrapped fieldHint: 10.5 px #98A2B3) and the 气体校验 row: label "气体校验" in
+/// grid column 0, FlatCheckBox text "应用前校验仪表回读的气体" in column 1 (FlatCheckBox 47–64, draw_flat_check 311–334).
+pub const DEVICE_PIPE_HINT: &str = "用于估算流速；0 表示不计算";
+pub const DEVICE_GAS_CHECK_LABEL: &str = "气体校验";
+pub const DEVICE_GAS_CHECK_TEXT: &str = "应用前校验仪表回读的气体";
+
 /// Which identity-card combo of the Device dialog owns an open dropdown list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DevCombo { UnitId, PortGroup, Role, Gas, Blank }
@@ -3693,17 +3700,66 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
             }
         }
     }
-    let hint = "用于估算流速；0 表示不估算";
-    widgets::text(p, pos2(mc.left() + 78.0, mc.top() + 86.0 + 4.0 * 37.0 + 25.0), Align2::LEFT_CENTER, &widgets::elide(ui, hint, &theme::regular(9.5), mc.width() - 92.0), theme::regular(9.5), SUBTLE);
+    // 管径 hint (_MEASURE 91–92, _row 345–347): "用于估算流速；0 表示不计算" in the value column (mc.left+78) under the
+    // spin, word-wrapped to the column width (previously a one-line elided 9.5 px string with the wrong wording
+    // "不估算"); a fieldHint is 10.5 px #98A2B3 (SUBTLE).
+    let hf = theme::regular(10.5);
+    let hint_w = mc.width() - 92.0;
+    // A single line when it fits (wide dialog, like Python at its 840 px default). When the card is narrower than the
+    // sentence, break at the full-width semicolon first so the two clauses read 「用于估算流速；」 / 「0 表示不计算」
+    // instead of splitting 表示 mid-word; each clause still falls back to char-wise wrapping if it alone is too long.
+    let mut hint_lines: Vec<String> = Vec::new();
+    if widgets::text_width(ui, DEVICE_PIPE_HINT, &hf) <= hint_w {
+        hint_lines.push(DEVICE_PIPE_HINT.to_string());
+    } else if let Some((first, rest)) = DEVICE_PIPE_HINT.split_once('；') {
+        hint_lines.extend(wrapped(ui, &format!("{first}；"), &hf, hint_w));
+        hint_lines.extend(wrapped(ui, rest.trim_start(), &hf, hint_w));
+    } else {
+        hint_lines.extend(wrapped(ui, DEVICE_PIPE_HINT, &hf, hint_w));
+    }
+    let mut hy = mc.top() + 86.0 + 4.0 * 37.0 + 25.0;
+    for line in &hint_lines {
+        if hy > mc.bottom() - 46.0 { break; }
+        widgets::text(p, pos2(mc.left() + 78.0, hy), Align2::LEFT_CENTER, line, hf.clone(), SUBTLE);
+        hy += 14.0;
+    }
+    // 气体校验 FlatCheckBox (_MEASURE 93; _row 341–349: label in grid column 0, widget in column 1; FlatCheckBox 47–64
+    // paintEvent + theme.draw_flat_check 311–334): label "气体校验" (fieldLabel 11.5 px, MUTED like the other row labels
+    // here); the checkbox widget starts at the value column mc.left+78: a 15×15 box at widget.left+1 centred vertically
+    // (radius 3; unchecked = white fill + 1 px #B8C4D3 border; checked = ACCENT fill + white tick stroke 1.8) and the
+    // text at widget.left+23, #101828 enabled / #98A2B3 disabled (edit_blocked), one line if it fits, else up to two lines.
+    // The whole widget (box + text) is clickable with a pointing-hand cursor like QCheckBox/FlatCheckBox.
     let chk_y = mc.bottom() - 34.0;
-    let box_r = Rect::from_min_size(pos2(mc.left() + 14.0, chk_y - 7.0), vec2(14.0, 14.0));
-    let chk = ui.interact(box_r.expand(4.0), ui.id().with("dev_gas_check"), Sense::click());
+    widgets::text(p, pos2(mc.left() + 12.0, chk_y), Align2::LEFT_CENTER, DEVICE_GAS_CHECK_LABEL, theme::regular(11.5), MUTED);
+    let chk_left = mc.left() + 78.0;
+    let chk_font = theme::regular(11.5);
+    let chk_text_x = chk_left + 23.0;
+    let chk_w = (mc.right() - 12.0 - chk_text_x).max(10.0);
+    // One line when the full sentence fits beside the box (wide dialog / Python at 840 px). The Rust Device dialog is
+    // narrower by default, so instead of a trailing ellipsis the sentence continues on a second line under the first
+    // (at most two lines, 15 px apart; the hit rect covers the box and both lines).
+    let chk_lines: Vec<String> = if widgets::text_width(ui, DEVICE_GAS_CHECK_TEXT, &chk_font) <= chk_w {
+        vec![DEVICE_GAS_CHECK_TEXT.to_string()]
+    } else {
+        wrapped(ui, DEVICE_GAS_CHECK_TEXT, &chk_font, chk_w).into_iter().take(2).collect()
+    };
+    let chk_lines_h = 20.0 + 15.0 * (chk_lines.len().saturating_sub(1)) as f32;
+    let chk_max_w = chk_lines.iter().map(|l| widgets::text_width(ui, l, &chk_font)).fold(0.0_f32, f32::max);
+    let chk_rect = Rect::from_min_size(pos2(chk_left, chk_y - 10.0), vec2((23.0 + chk_max_w + 4.0).max(20.0), chk_lines_h));
+    let chk = ui.interact(chk_rect, ui.id().with("dev_gas_check"), Sense::click());
+    if chk.hovered() && !edit_blocked { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
     let checked = dstate.device_draft.as_ref().map(|d| d.gas_check).unwrap_or(true);
-    p.rect_filled(box_r, CornerRadius::same(3), if checked { ACCENT } else { SURFACE });
-    if checked { widgets::icon(p, box_r, Icon::Check, Color32::WHITE, 1.5); }
-    else { p.rect_stroke(box_r, CornerRadius::same(3), Stroke::new(1.0, FIELD_LINE), egui::StrokeKind::Inside); }
+    let box_r = Rect::from_min_size(pos2(chk_left + 1.0, chk_y - 7.5), vec2(15.0, 15.0));
+    if checked {
+        widgets::rounded(p, box_r, 3, ACCENT, Some(ACCENT));
+        widgets::icon(p, box_r, Icon::Check, Color32::WHITE, 1.8);
+    } else {
+        widgets::rounded(p, box_r, 3, Color32::WHITE, Some(Color32::from_rgb(0xB8, 0xC4, 0xD3)));
+    }
     if chk.clicked() && !edit_blocked { if let Some(d) = dstate.device_draft.as_mut() { d.gas_check = !d.gas_check; } }
-    widgets::text(p, pos2(box_r.right() + 8.0, chk_y), Align2::LEFT_CENTER, "应用前校验仪表回读", theme::regular(11.5), INK);
+    for (li, line) in chk_lines.iter().enumerate() {
+        widgets::text(p, pos2(chk_text_x, chk_y + li as f32 * 15.0), Align2::LEFT_CENTER, line, chk_font.clone(), if edit_blocked { SUBTLE } else { Color32::from_rgb(0x10, 0x18, 0x28) });
+    }
 
     // ---------------------------------------------- footer
     let save = Rect::from_min_size(pos2(rect.right() - 20.0 - 56.0, rect.top() + 578.0), vec2(56.0, 30.0));
