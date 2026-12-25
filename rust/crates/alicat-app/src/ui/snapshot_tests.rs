@@ -18536,28 +18536,46 @@ fn settings_device_dialog_source_column_control_and_conflict_follow_python() {
     assert!(h.state().dialog_state.device_from_settings);
     let draft = h.state().dialog_state.device_draft.clone().expect("device draft");
     assert_eq!((draft.column.as_str(), draft.header.as_str()), ("H", "CH4 MFC (sccm)"), "the draft starts from the cfg mapping: remembered column H (not offered by the multi-sheet workbook) + its header");
-    let cb = egui::pos2(rect.left() + 20.0 + 108.0 + 63.0, rect.top() + 418.0 + 37.0 + 15.0);
-    // fallback entry (last) → first click wraps to 未关联 (header kept), second click → first available key with its header
-    lclick(&mut h, cb);
+    let cb_rect = egui::Rect::from_min_size(egui::pos2(rect.left() + 20.0 + 108.0, rect.top() + 418.0 + 37.0), egui::vec2(126.0, 30.0));
+    let cb = cb_rect.center();
+    // P5c part 174: the 来源列 field opens a CleanCombo-style dropdown list (no cycling): a click opens it on the
+    // current row, a click on a row picks that option and closes it (header per sync_header / _collect lookup rule).
+    let pick_row = |h: &mut Harness<MainView>, key: &str| {
+        let d = h.state().dialog_state.device_draft.clone().unwrap();
+        let (options, cur, _) = device_source_options(&d.column, &d.header, &av);
+        let idx = options.iter().position(|(k, _)| k == key).unwrap_or_else(|| panic!("option {key} missing"));
+        lclick(h, cb);
+        let pop = h.state().dialog_state.dev_src_popup.clone().expect("clicking the field opens the list");
+        assert_eq!(pop.active, cur, "the list opens on the current option");
+        // bring the wanted row into the 8-row viewport (wheel scrolling is covered by its own test) then click it
+        let max_scroll = options.len().saturating_sub(crate::ui::dialogs::COMBO_MAX_ROWS) as f32 * crate::ui::dialogs::COMBO_ROW_H;
+        let scroll = (idx as f32 * crate::ui::dialogs::COMBO_ROW_H).min(max_scroll);
+        let pop_state = h.state_mut().dialog_state.dev_src_popup.as_mut().unwrap();
+        pop_state.scroll = scroll; pop_state.active = idx; // keep the wanted row inside the viewport (the painter scrolls to keep active visible)
+        h.step(); h.step();
+        let popup = crate::ui::dialogs::combo_popup_rect(cb_rect, options.len(), rect);
+        let row = crate::ui::dialogs::combo_popup_row_rect(popup, scroll, idx);
+        lclick(h, row.center());
+        assert!(h.state().dialog_state.dev_src_popup.is_none(), "picking a row closes the list");
+    };
+    pick_row(&mut h, "");
     let d = h.state().dialog_state.device_draft.clone().unwrap();
-    assert_eq!((d.column.as_str(), d.header.as_str()), ("", "CH4 MFC (sccm)"), "fallback → 未关联（不喂数据）, the remembered header stays");
-    lclick(&mut h, cb);
+    assert_eq!((d.column.as_str(), d.header.as_str()), ("", "CH4 MFC (sccm)"), "未关联（不喂数据） keeps the remembered header");
+    pick_row(&mut h, av[0].0.as_str());
     let d = h.state().dialog_state.device_draft.clone().unwrap();
-    assert_eq!((d.column.as_str(), d.header.as_str()), (av[0].0.as_str(), av[0].1.as_str()), "未关联 → first available column brings its header");
-    // cycle until the column owned by c2h4_500 (101.325kPa!H) is selected
-    let mut clicks = 0;
-    while h.state().dialog_state.device_draft.as_ref().unwrap().column != key_h && clicks < 80 { lclick(&mut h, cb); clicks += 1; }
+    assert_eq!((d.column.as_str(), d.header.as_str()), (av[0].0.as_str(), av[0].1.as_str()), "an available column brings its header");
+    pick_row(&mut h, &key_h);
     let d = h.state().dialog_state.device_draft.clone().unwrap();
-    assert_eq!((d.column.as_str(), d.header.as_str()), (key_h.as_str(), "CH4 MFC (sccm)"), "cycled to the occupied column ({clicks} more clicks)");
+    assert_eq!((d.column.as_str(), d.header.as_str()), (key_h.as_str(), "CH4 MFC (sccm)"), "picked the column owned by c2h4_500 (101.325kPa!H)");
     let save = egui::pos2(rect.right() - 20.0 - 56.0 + 28.0, rect.top() + 578.0 + 15.0);
     lclick(&mut h, save);
     assert_eq!(h.state().dialog, Dialog::Device(0), "a conflicting source column keeps the device dialog open");
     assert_eq!(h.state().dialog_state.error.as_deref(), Some("列 101.325kPa!H 已属于 C2H4 · 21-1-02-0-500-500 · #470593；一个来源列只能属于一台设备，请先在那里解除关联。"));
     assert!(h.state().dialog_state.devices_draft.is_none() && h.state().dialog_state.excel_draft.is_none(), "nothing is written back on a refused accept");
     assert!(!path.exists(), "no config written");
-    // next click selects a free column (the one after 101.325kPa!H) → 保存 returns to Settings and writes the copy only
-    lclick(&mut h, cb);
+    // picking a free column (the one after 101.325kPa!H) → 保存 returns to Settings and writes the copy only
     let free_key = av[key_h_pos + 1].0.clone(); let free_head = av[key_h_pos + 1].1.clone();
+    pick_row(&mut h, &free_key);
     let d = h.state().dialog_state.device_draft.clone().unwrap();
     assert_eq!((d.column.as_str(), d.header.as_str()), (free_key.as_str(), free_head.as_str()));
     lclick(&mut h, save);
@@ -19320,6 +19338,202 @@ fn enter_key_presses_the_default_save_button_of_device_and_settings_dialogs_like
     assert_eq!(h.state().dialog, Dialog::Diagnostics);
     press(&mut h, egui::Key::Enter);
     assert_eq!(h.state().dialog, Dialog::Diagnostics, "compact_diagnostics has no default 保存: Enter leaves the diagnostics dialog open");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn device_dialog_source_dropdown_opens_lists_cleancombo_style_and_pick_keyboard_esc_outside_like_python() {
+    // P5c part 174: compact_device_dialog._fill_sources 490–511 with FlatCombo/CleanCombo (clean_combo.py 12–17, 62–198):
+    // the 来源列 field opens a dropdown list instead of cycling — flat white panel, 1 px #D0D5DD border, radius 10,
+    // 6 px padding, 28 px rows with a 20 px inset pill (#EFF4FF, radius 6, #1D4ED8 text; plain text #1D2939), width
+    // max(180, field width), at most 8 visible rows with a #CBD5E1 scrollbar for longer lists, positioned flush under
+    // the field or flush above it when it would leave the dialog. Opening starts on the current option; a row click
+    // picks it (header per sync_header: available header for an offered key, old header otherwise) and closes the
+    // list; a second field click toggles it closed; Esc closes only the list (the dialog stays); Enter picks the
+    // highlighted row and does NOT press 保存; a click outside closes the list; with no workbook columns the single
+    // 「未加载 Excel」 entry carries the current column and picking it changes nothing.
+    use egui_kittest::Harness;
+    use crate::ui::dialogs::{available_columns, combo_popup_list_rect, combo_popup_rect, combo_popup_row_rect, device_source_options, COMBO_MAX_ROWS, COMBO_ROW_H};
+    use crate::ui::Dialog;
+    // (A) pure geometry: CleanCombo.showPopup 130–143
+    let win = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 640.0));
+    let field = egui::Rect::from_min_size(egui::pos2(100.0, 400.0), egui::vec2(126.0, 30.0));
+    let p3 = combo_popup_rect(field, 3, win);
+    assert_eq!((p3.left(), p3.top(), p3.width(), p3.height()), (100.0, 430.0, 180.0, 3.0 * 28.0 + 12.0), "flush under the field, width max(180, field), rows×28 + 2×6 padding");
+    let l3 = combo_popup_list_rect(p3);
+    assert_eq!((l3.left(), l3.top(), l3.width(), l3.height()), (106.0, 436.0, 168.0, 84.0), "list inset by 6 px padding");
+    let r1 = combo_popup_row_rect(p3, 0.0, 1);
+    assert_eq!((r1.left(), r1.top(), r1.width(), r1.height()), (106.0, 464.0, 168.0, 28.0), "rows are 28 px tall");
+    let r1s = combo_popup_row_rect(p3, 10.0, 1);
+    assert_eq!(r1s.top(), 454.0, "scroll shifts the rows up by its pixel offset");
+    let p20 = combo_popup_rect(field, 20, win);
+    assert_eq!(p20.height(), 8.0 * 28.0 + 12.0, "at most 8 rows are visible (COMBO_MAX_ROWS)");
+    let wide = egui::Rect::from_min_size(egui::pos2(100.0, 400.0), egui::vec2(260.0, 30.0));
+    assert_eq!(combo_popup_rect(wide, 3, win).width(), 260.0, "wider fields get a wider list");
+    let near_bottom = egui::Rect::from_min_size(egui::pos2(100.0, 600.0), egui::vec2(126.0, 30.0));
+    let pflip = combo_popup_rect(near_bottom, 3, win);
+    assert_eq!(pflip.top(), 600.0 - pflip.height(), "flips flush above the field when it would leave the dialog bottom");
+    assert_eq!(pflip.bottom(), 600.0);
+    // (B) kittest with the real multi-sheet workbook
+    let dir = std::env::temp_dir().join(format!("alicat-srcpopup-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str, wb: bool| -> (UiState, std::path::PathBuf) {
+        let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+        let path = dir.join(format!("{name}.json"));
+        st.config_path_override = Some(path.clone()); st.stats_path = dir.join(format!("{name}.stats.json")); st.set_session_base(dir.join(format!("{name}.logs")));
+        st.freeze_poll = true; st.logs.clear();
+        if wb { assert!(st.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref())); }
+        (st, path)
+    };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let (st, path) = mk("list", true);
+    let av = available_columns(&st.cfg, st.workbook.as_ref());
+    assert!(av.len() > 8, "enough columns to overflow the 8-row viewport: {}", av.len());
+    let v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(900.0, 640.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let rect = h.state().last_layout.window;
+    let cb_rect = egui::Rect::from_min_size(egui::pos2(rect.left() + 20.0 + 108.0, rect.top() + 418.0 + 37.0), egui::vec2(126.0, 30.0));
+    let cb = cb_rect.center();
+    let draft0 = h.state().dialog_state.device_draft.clone().unwrap();
+    assert_eq!((draft0.column.as_str(), draft0.header.as_str()), ("H", "CH4 MFC (sccm)"));
+    let (options, cur, _) = device_source_options("H", "CH4 MFC (sccm)", &av);
+    let count = options.len();
+    assert_eq!(cur, count - 1, "the remembered H is the last fallback entry");
+    assert!(h.state().dialog_state.dev_src_popup.is_none());
+    // open
+    lclick(&mut h, cb);
+    let pop = h.state().dialog_state.dev_src_popup.clone().expect("clicking 来源列 opens the list");
+    assert_eq!((pop.active, pop.scroll), (cur, (cur + 1 - COMBO_MAX_ROWS) as f32 * COMBO_ROW_H), "opens on the current option, scrolled into view (showPopup 126–129)");
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap(), &draft0, "opening the list does not change the draft");
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    // toggle closed by clicking the field again (mousePressEvent 187–190)
+    lclick(&mut h, cb);
+    assert!(h.state().dialog_state.dev_src_popup.is_none(), "a second click on the field hides the list");
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    // open again and inspect the painted list
+    lclick(&mut h, cb);
+    let pop = h.state().dialog_state.dev_src_popup.clone().unwrap();
+    let popup = combo_popup_rect(cb_rect, count, rect);
+    assert_eq!(popup.top(), cb_rect.top() - popup.height(), "in the 900×640 harness the list flips above the field (below would leave the window)");
+    assert_eq!(popup.left(), cb_rect.left());
+    assert_eq!(popup.width(), 180.0);
+    let list = combo_popup_list_rect(popup);
+    let img = h.render().expect("render open dropdown list");
+    let count_col = |r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() { let px = img.get_pixel(x as u32, y as u32); if px[0] == c[0] && px[1] == c[1] && px[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let pill_c = [0xEFu8, 0xF4, 0xFF];
+    let text_c = [0x1Du8, 0x4E, 0xD8];
+    let white = [0xFFu8, 0xFF, 0xFF];
+    let border_c = [0xD0u8, 0xD5, 0xDD];
+    let track_c = [0xCBu8, 0xD5, 0xE1];
+    assert!(count_col(popup, white) > 5000, "white list panel painted");
+    assert!(count_col(popup, border_c) > 100, "1 px #D0D5DD border painted");
+    let active_row = combo_popup_row_rect(popup, pop.scroll, cur);
+    let active_pill = egui::Rect::from_min_size(egui::pos2(active_row.left(), active_row.top() + 4.0), egui::vec2(active_row.width(), 20.0));
+    assert!(active_pill.bottom() <= list.bottom() + 0.5 && active_pill.top() >= list.top() - 0.5, "the current row is inside the 8-row viewport");
+    assert!(count_col(active_pill, pill_c) > 1500, "#EFF4FF pill behind the current (active) row: {}", count_col(active_pill, pill_c));
+    assert!(count_col(active_pill, text_c) > 5, "#1D4ED8 text on the active row");
+    let sb = egui::Rect::from_min_max(egui::pos2(list.right() - 9.0, list.top()), egui::pos2(list.right(), list.bottom()));
+    assert!(count_col(sb, track_c) > 20, "a thin #CBD5E1 scrollbar thumb is painted for a list longer than 8 rows");
+    // hover the first visible row: it gets the pill too (the active row keeps its own)
+    let first_vis = (pop.scroll / COMBO_ROW_H).round() as usize;
+    let hov_row = combo_popup_row_rect(popup, pop.scroll, first_vis);
+    let hov_pill = egui::Rect::from_min_size(egui::pos2(hov_row.left(), hov_row.top() + 4.0), egui::vec2(hov_row.width(), 20.0));
+    h.event(egui::Event::PointerMoved(hov_row.center())); h.step(); h.step(); h.step();
+    let img2 = h.render().expect("render hover row");
+    let count2 = |r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < img2.width() && (y as u32) < img2.height() { let px = img2.get_pixel(x as u32, y as u32); if px[0] == c[0] && px[1] == c[1] && px[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    assert!(count2(hov_pill, pill_c) > 1500, "hovered row shows the #EFF4FF pill: {}", count2(hov_pill, pill_c));
+    assert!(count2(hov_pill, text_c) > 5, "hovered row text turns #1D4ED8");
+    assert!(count2(active_pill, pill_c) > 1500, "the active row keeps its pill while another row is hovered");
+    // keyboard: ArrowUp moves the highlight to the previous option; Enter picks it and does NOT press 保存
+    key(&mut h, egui::Key::ArrowUp);
+    let pop = h.state().dialog_state.dev_src_popup.clone().unwrap();
+    assert_eq!(pop.active, cur - 1, "ArrowUp moves the highlight to the previous option");
+    let pick_key = options[pop.active].0.clone();
+    key(&mut h, egui::Key::Enter);
+    assert!(h.state().dialog_state.dev_src_popup.is_none(), "Enter picks the highlighted row and closes the list");
+    assert_eq!(h.state().dialog, Dialog::Device(0), "Enter with the list open does NOT press the default 保存 button (dialog stays open)");
+    assert!(!path.exists(), "nothing was saved by that Enter");
+    let d = h.state().dialog_state.device_draft.clone().unwrap();
+    let exp_header = av.iter().find(|(k, _)| *k == pick_key).map(|(_, h)| h.clone()).expect("highlighted option is an offered column");
+    assert_eq!((d.column.as_str(), d.header.as_str()), (pick_key.as_str(), exp_header.as_str()), "picking an offered option sets its key and available header (sync_header)");
+    assert_eq!((h.state().state.cfg.excel.mappings[0].column.as_str(), h.state().state.cfg.excel.mappings[0].header.as_str()), ("H", "CH4 MFC (sccm)"), "only the draft changed; cfg untouched");
+    // Esc closes the list only; the next Esc closes the dialog
+    lclick(&mut h, cb);
+    assert!(h.state().dialog_state.dev_src_popup.is_some());
+    key(&mut h, egui::Key::Escape);
+    assert!(h.state().dialog_state.dev_src_popup.is_none(), "Esc hides the list");
+    assert_eq!(h.state().dialog, Dialog::Device(0), "…and leaves the device dialog open");
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().column, pick_key, "Esc leaves the selection as it was");
+    key(&mut h, egui::Key::Escape);
+    assert_eq!(h.state().dialog, Dialog::None, "a second Esc closes the dialog as before");
+    drop(h);
+    // (C) a click outside the list closes it without changing the draft or the dialog
+    let (st, path) = mk("outside", true);
+    let v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(900.0, 640.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    lclick(&mut h, cb);
+    assert!(h.state().dialog_state.dev_src_popup.is_some());
+    lclick(&mut h, egui::pos2(rect.left() + 60.0, rect.top() + 120.0)); // inside the readback card, nowhere near the list
+    assert!(h.state().dialog_state.dev_src_popup.is_none(), "a click outside the rows closes the list");
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    assert_eq!((h.state().dialog_state.device_draft.as_ref().unwrap().column.as_str(), h.state().dialog_state.device_draft.as_ref().unwrap().header.as_str()), ("H", "CH4 MFC (sccm)"), "the selection is unchanged");
+    assert!(!path.exists() && h.state().state.cfg.excel.mappings[0].column == "H", "nothing persisted");
+    drop(h);
+    // (D) no workbook columns: one entry 「未加载 Excel」 carrying the current column; opening and picking it changes nothing
+    let (st, path) = mk("empty", false);
+    let v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(900.0, 640.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    lclick(&mut h, cb);
+    let pop = h.state().dialog_state.dev_src_popup.clone().expect("even the single-entry list opens");
+    assert_eq!((pop.active, pop.scroll), (0, 0.0));
+    let one = combo_popup_rect(cb_rect, 1, rect);
+    assert_eq!(one.height(), 28.0 + 12.0, "a single-row list");
+    let row = combo_popup_row_rect(one, 0.0, 0);
+    lclick(&mut h, row.center());
+    assert!(h.state().dialog_state.dev_src_popup.is_none(), "picking the single entry closes the list");
+    let d = h.state().dialog_state.device_draft.clone().unwrap();
+    assert_eq!((d.column.as_str(), d.header.as_str()), ("H", "CH4 MFC (sccm)"), "未加载 Excel carries the current column: picking it changes nothing");
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    assert!(!path.exists());
+    // hovering the field without workbook columns shows the _fill_sources 499 tooltip (egui renders it after its delay)
+    h.event(egui::Event::PointerMoved(cb)); h.step();
+    for _ in 0..40 { h.step(); }
+    let img = h.render().expect("render tooltip");
+    let mut tip_px = 0usize;
+    for y in (cb_rect.bottom() + 2.0) as u32..((cb_rect.bottom() + 60.0).min(img.height() as f32)) as u32 {
+        for x in (cb_rect.left() - 30.0).max(0.0) as u32..((cb_rect.right() + 240.0).min(img.width() as f32)) as u32 {
+            let px = img.get_pixel(x, y);
+            if px[0] != 0xFF || px[1] != 0xFF || px[2] != 0xFF { tip_px += 1; }
+        }
+    }
+    assert!(tip_px > 50, "a tooltip is painted under the hovered field: {tip_px} non-white pixels");
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -467,6 +467,13 @@ pub struct DialogState {
     /// the default 保存 button. main_view recomputes it every frame before painting; paint_device / paint_settings
     /// take it (std::mem::take) and treat it exactly like a click on 保存 (accept).
     pub enter_save: bool,
+    /// Open 来源列 dropdown list of the Device dialog (clean_combo.py 62–198: CleanCombo._popup/_opened/_list). Some → the
+    /// list is shown under (or above, when it would leave the dialog) the 来源列 field; `active` is the highlighted row
+    /// (starts at the current option, moved by ArrowUp/ArrowDown/hover), `scroll` the pixel offset for lists longer than
+    /// COMBO_MAX_ROWS. ESC closes only the list (main_view checks it before the dialog Esc); Enter picks `active`
+    /// instead of pressing 保存; a click outside the rows closes it; picking a row writes draft.column/header and closes.
+    /// Cleared whenever the device dialog closes or switches pages.
+    pub dev_src_popup: Option<SrcComboPopup>,
     pub serial_draft: Option<SerialDraft>,
     /// Deterministic detected-ports table for tests (production leaves this None and paint_settings_serial reads
     /// portinfo::present_ports() every frame). The tuples are (COM name, PresentInfo) in table order.
@@ -582,7 +589,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, enter_save: false, serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, enter_save: false, dev_src_popup: None, serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
 }
 
 impl DialogState {
@@ -2890,6 +2897,120 @@ pub fn device_source_cycle(current: &str, header: &str, available: &[(String, St
     (next, new_header)
 }
 
+/// One 来源列 dropdown list (clean_combo.py CleanCombo): visible row height 28 px, at most 8 rows (MAX_ROWS), 6 px
+/// frame padding on every side (PAD / PAD_Y).
+pub const COMBO_ROW_H: f32 = 28.0;
+pub const COMBO_MAX_ROWS: usize = 8;
+pub const COMBO_PAD: f32 = 6.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SrcComboPopup { pub active: usize, pub scroll: f32 }
+
+/// CleanCombo.showPopup 130–143: the list is max(180, field width) wide and min(count, 8) rows tall plus 2×6 px
+/// padding, flush under the field; it flips flush above it when it would not fit inside `window` (the dialog rect)
+/// and is clamped to stay inside the window. Geometry is pure so tests can click rows exactly.
+pub fn combo_popup_rect(field: Rect, count: usize, window: Rect) -> Rect {
+    let rows = count.min(COMBO_MAX_ROWS) as f32;
+    let width = field.width().max(180.0).min((window.width() - 8.0).max(40.0));
+    let height = (rows * COMBO_ROW_H + 2.0 * COMBO_PAD).min((window.height() - 8.0).max(40.0));
+    let below = field.bottom();
+    let above = field.top() - height;
+    let mut y = if below + height > window.bottom() - 4.0 && above >= window.top() + 4.0 { above } else { below };
+    if y + height > window.bottom() - 4.0 { y = (window.bottom() - 4.0 - height).max(window.top() + 4.0); }
+    Rect::from_min_size(pos2(field.left(), y), vec2(width, height))
+}
+
+/// The inner list area of the popup (popup inset by COMBO_PAD) — rows are 28 px tall starting here.
+pub fn combo_popup_list_rect(popup: Rect) -> Rect {
+    Rect::from_min_size(pos2(popup.left() + COMBO_PAD, popup.top() + COMBO_PAD), vec2(popup.width() - 2.0 * COMBO_PAD, popup.height() - 2.0 * COMBO_PAD))
+}
+
+/// Row i of the list in window coordinates (scroll in px); the caller clips it to the list viewport.
+pub fn combo_popup_row_rect(popup: Rect, scroll: f32, i: usize) -> Rect {
+    let list = combo_popup_list_rect(popup);
+    Rect::from_min_size(pos2(list.left(), list.top() + i as f32 * COMBO_ROW_H - scroll), vec2(list.width(), COMBO_ROW_H))
+}
+
+/// A picked option of the 来源列 dropdown: Python's sync_header / _collect header rule — an offered key brings the
+/// available header, 未关联 ("") or a remembered fallback column keeps the old header.
+pub fn device_source_pick(header: &str, available: &[(String, String)], key: &str) -> (String, String) {
+    let new_header = available.iter().find(|(k, _)| k == key).map(|(_, h)| h.clone()).unwrap_or_else(|| header.to_string());
+    (key.to_string(), new_header)
+}
+
+/// Paint and operate an open CleanCombo list for the 来源列 field `field` (options = display texts in order, `window`
+/// = the dialog rect for flip/clamp). Returns (picked row index, close flag). The rows are drawn with the window-level
+/// painter (`ui.painter()` — not clipped to the dialog card) so the list can overlay the footer or hang below the card.
+/// Wheel over the list scrolls lists longer than 8 rows (28 px per row, clamped); ArrowUp/ArrowDown move `active` and
+/// keep it visible; Enter picks `active` (the caller must not treat that Enter as the dialog's default 保存); a click
+/// on a row picks it; a click anywhere else (the field itself is handled by the caller before this runs) closes the
+/// list without consuming the click. Hovered rows and the active row share the #EFF4FF pill / #1D4ED8 text look.
+fn paint_clean_combo_popup(ui: &mut Ui, field: Rect, options: &[(String, String)], window: Rect, popup: &mut SrcComboPopup) -> (Option<usize>, bool) {
+    let count = options.len();
+    if count == 0 { return (None, true); }
+    let popup_rect = combo_popup_rect(field, count, window);
+    let rows = count.min(COMBO_MAX_ROWS);
+    let max_scroll = (count.saturating_sub(rows) as f32 * COMBO_ROW_H).max(0.0);
+    let list = combo_popup_list_rect(popup_rect);
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    if let Some(pos) = pointer {
+        if popup_rect.contains(pos) {
+            let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+            if dy != 0.0 { popup.scroll = (popup.scroll - dy).clamp(0.0, max_scroll); }
+        }
+    }
+    let (up, down, enter) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter)));
+    if down && popup.active + 1 < count { popup.active += 1; }
+    if up && popup.active > 0 { popup.active -= 1; }
+    popup.active = popup.active.min(count - 1);
+    let vis_h = rows as f32 * COMBO_ROW_H;
+    if popup.active as f32 * COMBO_ROW_H < popup.scroll { popup.scroll = popup.active as f32 * COMBO_ROW_H; }
+    if (popup.active + 1) as f32 * COMBO_ROW_H > popup.scroll + vis_h { popup.scroll = (popup.active + 1) as f32 * COMBO_ROW_H - vis_h; }
+    popup.scroll = popup.scroll.clamp(0.0, max_scroll);
+    let pp = ui.painter().clone();
+    // _PopupFrame.paintEvent 48–59: white panel, 1 px #D0D5DD border, 10 px radius.
+    widgets::rounded(&pp, popup_rect, 10, Color32::WHITE, Some(Color32::from_rgb(0xD0, 0xD5, 0xDD)));
+    let hover_row = pointer.and_then(|pos| {
+        if !list.contains(pos) { return None; }
+        let idx = ((pos.y - list.top() + popup.scroll) / COMBO_ROW_H).floor();
+        if idx >= 0.0 && (idx as usize) < count && idx as f32 * COMBO_ROW_H - popup.scroll < vis_h { Some(idx as usize) } else { None }
+    });
+    let clip_p = pp.with_clip_rect(list);
+    let mut picked: Option<usize> = None;
+    for i in 0..count {
+        let row = combo_popup_row_rect(popup_rect, popup.scroll, i);
+        let visible = row.intersect(list);
+        if visible.height() < 0.5 { continue; }
+        let resp = ui.interact(visible, ui.id().with(("dev_src_item", i)), Sense::click());
+        if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        let active = hover_row == Some(i) || popup.active == i;
+        // _RowDelegate.paint 26–44: 20 px pill inset 4 px inside the 28 px row, radius 6, #EFF4FF when active; text
+        // 10 px in, #1D4ED8 when active else #1D2939.
+        let pill = Rect::from_min_size(pos2(row.left(), row.top() + 4.0), vec2(row.width(), 20.0));
+        if active { widgets::rounded(&clip_p, pill, 6, Color32::from_rgb(0xEF, 0xF4, 0xFF), None); }
+        let f = theme::regular(13.0);
+        let t = widgets::elide(ui, &options[i].1, &f, pill.width() - 20.0);
+        widgets::text(&clip_p, pos2(pill.left() + 10.0, pill.center().y), Align2::LEFT_CENTER, &t, f, if active { Color32::from_rgb(0x1D, 0x4E, 0xD8) } else { Color32::from_rgb(0x1D, 0x29, 0x39) });
+        if resp.clicked() { picked = Some(i); }
+    }
+    // QScrollBar:vertical (clean_combo 89–94): 7 px wide #CBD5E1 handle, radius 3, min height 20, 2 px margin; drawn only
+    // when the list has more than 8 options.
+    if count > COMBO_MAX_ROWS {
+        let track = Rect::from_min_max(pos2(list.right() - 9.0, list.top() + 2.0), pos2(list.right() - 2.0, list.bottom() - 2.0));
+        let thumb_h = (track.height() * rows as f32 / count as f32).max(20.0).min(track.height());
+        let max_y = (track.height() - thumb_h).max(0.0);
+        let ty = track.top() + if max_scroll > 0.0 { max_y * popup.scroll / max_scroll } else { 0.0 };
+        widgets::rounded(&pp, Rect::from_min_size(pos2(track.left(), ty), vec2(track.width(), thumb_h)), 3, Color32::from_rgb(0xCB, 0xD5, 0xE1), None);
+    }
+    if let Some(i) = picked { return (Some(i), true); }
+    if enter { return (Some(popup.active), true); }
+    // eventFilter 168–179: a press outside both the popup and the field hides the list. The click that opened it is
+    // inside the field (any_click is still true on its release frame) and must not close it again in the same frame.
+    let outside_click = ui.input(|i| if i.pointer.any_click() { i.pointer.interact_pos().map(|pos| !field.contains(pos)).unwrap_or(false) } else { false });
+    if outside_click { return (None, true); }
+    (None, false)
+}
+
 /// compact_device_dialog.accept 563–572: a source column may belong to only one enabled mapping. When another
 /// device's mapping row already uses `column` (non-empty), returns the message
 /// 「列 {column} 已属于 {owner label or id}；一个来源列只能属于一台设备，请先在那里解除关联。」.
@@ -3031,22 +3152,39 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     widgets::text(p, pos2(ds.left() + 20.0, ds.top() + 24.0), Align2::LEFT_CENTER, "数据来源", theme::semibold(13.0), INK);
     widgets::text(p, pos2(ds.left() + 96.0, ds.top() + 52.0), Align2::RIGHT_CENTER, "来源列", theme::regular(12.5), MUTED);
     let cb = Rect::from_min_size(pos2(ds.left() + 108.0, ds.top() + 37.0), vec2(126.0, 30.0));
+    // compact_device_dialog._fill_sources 490–511 + FlatCombo/CleanCombo (clean_combo.py 12–17, 62–227): 未加载 Excel
+    // (no workbook columns; still carries the current column; enabled, hover tooltip 「先在主窗口打开 Excel 文件，再回来选择来源列」)
+    // / 未关联（不喂数据） + available "letter — header" + a fallback entry for a remembered, no-longer-offered column.
+    // A click opens the dropdown list (opts.dev_src_popup) instead of cycling: a flat white panel with a 1 px #D0D5DD
+    // border, radius 10, 6 px padding, 28 px rows whose selected/hovered pill is inset 4 px (#EFF4FF, radius 6) with
+    // #1D4ED8 text; at most 8 rows are shown (longer lists scroll by wheel and get a thin #CBD5E1 thumb). The list
+    // flips above the field when it would leave the dialog bottom. Picking a row sets draft.column / draft.header like
+    // Python's sync_header (available header for an offered key, the old header otherwise) and closes the list.
+    let (options, cur, shown) = {
+        let draft = dstate.device_draft.as_ref().unwrap();
+        device_source_options(&draft.column, &draft.header, &available)
+    };
     {
-        // compact_device_dialog._fill_sources: 未加载 Excel (no workbook columns; still carries the current column) /
-        // 未关联（不喂数据） + available "letter — header" + a fallback entry for a remembered, no-longer-offered column.
-        let draft = dstate.device_draft.as_mut().unwrap();
-        let (options, cur, shown) = device_source_options(&draft.column, &draft.header, &available);
         let show = widgets::elide(ui, &shown, &theme::regular(12.5), cb.width() - 30.0);
-        let resp = ui.interact(cb, ui.id().with("dev_src_combo"), Sense::click());
+        let resp0 = ui.interact(cb, ui.id().with("dev_src_combo"), Sense::click());
+        // _fill_sources 499: tooltip only while there are no workbook columns.
+        let resp = if available.is_empty() { resp0.on_hover_text("先在主窗口打开 Excel 文件，再回来选择来源列") } else { resp0 };
         let hovered = resp.hovered();
         if hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-        widgets::rounded(p, cb, 8, if hovered { Color32::from_rgb(0xF8, 0xFA, 0xFC) } else { SURFACE }, Some(if hovered { Color32::from_rgb(0xB8, 0xC4, 0xD6) } else { FIELD_LINE }));
+        let open = dstate.dev_src_popup.is_some();
+        widgets::rounded(p, cb, 8, if hovered || open { Color32::from_rgb(0xF8, 0xFA, 0xFC) } else { SURFACE }, Some(if hovered || open { Color32::from_rgb(0xB8, 0xC4, 0xD6) } else { FIELD_LINE }));
         widgets::text(p, pos2(cb.left() + 10.0, cb.center().y), Align2::LEFT_CENTER, &show, theme::regular(12.5), INK);
         widgets::icon(p, Rect::from_min_size(pos2(cb.right() - 24.0, cb.center().y - 6.0), vec2(12.0, 12.0)), Icon::ChevronDown, MUTED_TEXT, 1.6);
-        if resp.clicked() && !edit_blocked && options.len() > 1 {
-            let (column, header) = device_source_cycle(&draft.column, &draft.header, &available);
-            draft.column = column; draft.header = header;
-            let _ = cur;
+        if resp.clicked() && !edit_blocked {
+            if dstate.dev_src_popup.is_some() {
+                // CleanCombo.mousePressEvent 187–190: a click on the field while the list is open closes it.
+                dstate.dev_src_popup = None;
+            } else if !options.is_empty() {
+                // showPopup 126–129: the list starts on the current row, scrolled into view.
+                let rows = options.len().min(COMBO_MAX_ROWS);
+                let scroll = if cur >= rows { (cur + 1 - rows) as f32 * COMBO_ROW_H } else { 0.0 };
+                dstate.dev_src_popup = Some(SrcComboPopup { active: cur, scroll });
+            }
         }
     }
     let x_cy = ds.top() + 52.0;
@@ -3147,6 +3285,27 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
                 }
                 Err(msg) => { dstate.error = Some(msg); dstate.device_feedback = None; }
             }
+        }
+    }
+    // ---------------------------------------------- open 来源列 dropdown list (drawn last: on top of the dialog)
+    // The list is painted with the window-level painter (not clipped to the dialog card) so it may hang over the
+    // footer or below the dialog rectangle, like Qt's popup window. Choosing a row only changes this page's draft
+    // (no save; Enter with the list open picks the highlighted row instead of pressing 保存). A click anywhere
+    // outside the rows closes the list without swallowing the click (the widget under it still acts, as in Python).
+    if dstate.dev_src_popup.is_some() {
+        let popup_state = dstate.dev_src_popup.clone().unwrap();
+        let mut popup = popup_state;
+        let (picked, close) = paint_clean_combo_popup(ui, cb, &options, rect, &mut popup);
+        if let Some(i) = picked {
+            if let Some(draft) = dstate.device_draft.as_mut() {
+                let (column, header) = device_source_pick(&draft.header, &available, &options[i].0);
+                draft.column = column; draft.header = header;
+            }
+            dstate.dev_src_popup = None;
+        } else if close {
+            dstate.dev_src_popup = None;
+        } else {
+            dstate.dev_src_popup = Some(popup);
         }
     }
     None

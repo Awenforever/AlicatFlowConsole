@@ -7029,3 +7029,57 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 7. **Enter 在设备对话框的只读单位字段上**（无菜单）：Python 只读 QLineEdit 不消费 Return → 触发默认保存；Rust 同样触发保存（无文本编辑焦点时）。
 8. 仅离线验证（wgpu kittest 键盘事件 + 写盘/日志断言），未真机核对；未在真实桌面验证回车输入法组合键等；**构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–173 段**；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百七十四段）：设备设置对话框「来源列」从点击循环改为真正的下拉列表（Python `FlatCombo/CleanCombo` `clean_combo.py` 12–17、62–227：`showPopup/hidePopup/_pick/eventFilter/mousePressEvent/keyPressEvent` + `_PopupFrame.paintEvent` + `_RowDelegate.paint`）：白色圆角 10 面板、1 px `#D0D5DD` 边框、6 px 内距、28 px 行高（最多 8 行，超出带 `#CBD5E1` 滚动条）、悬停/当前行 `#EFF4FF` 内缩 6 px 圆角药丸 + `#1D4ED8` 文字；点行选中并关闭（`sync_header` 表头规则）、再点字段收起、点外部关闭、Esc 只关列表、Enter 选中高亮行且不触发「保存」；无工作簿列时单项「未加载 Excel」携带当前列并有悬停提示
+
+> R190（第 174 段）。第 173 段登记局限之一：「来源列/其它组合目前是点击循环、没有弹出列表，循环组合上按 Enter 会直接触发保存；列表式 FlatCombo 尚未移植」。本段先给设备设置对话框的「来源列」字段换上 CleanCombo 风格的下拉列表，并把 Enter/Esc/外部点击的优先级接进 main_view 的对话框键盘处理。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python `alicat_console/ui/clean_combo.py` / `compact_device_dialog.py`，3138d28 未改）
+- `clean_combo.py` 12–17：`ROW_H = 28`；`PAD = 6`；`PAD_Y = 6`；`FIELD_H = 33`；`HIGHLIGHT_H = 20`；`MAX_ROWS = 8`。
+- `_PopupFrame.paintEvent` 47–59：白底 `#FFFFFF`、1 px `#D0D5DD` 边框、圆角 10。`_RowDelegate.paint` 26–44：行高 28，高亮药丸高 20（上下各缩进 4 px）、圆角 6；`State_Selected | State_MouseOver` → 填充 `#EFF4FF`、文字 `#1D4ED8`，否则文字 `#1D2939`；文字左内距 10 px、垂直居中。
+- `showPopup` 113–150：`_opened` 时再点字段 → `hidePopup`；`count == 0` 不显示；列表项 = `itemText(i)`；当前项 `setCurrentRow(cur)` 并 `scrollToItem`；可见行 `rows = min(count, MAX_ROWS)`；宽 `max(180, width)`；高 `rows*ROW_H + 2*PAD_Y`；位置 `mapToGlobal(QPoint(0, height))`（紧贴字段下方）；若下方超出屏幕底 −4 则试上方 `mapToGlobal(QPoint(0, -height))`，上方 ≥ 屏幕顶 +4 才用上方；宽高夹到屏幕 −8。滚动条样式 83–94：QScrollBar 宽 7、透明底、`margin:2px`、handle `#CBD5E1` 圆角 3 最小高 20；只在 `count > MAX_ROWS` 时 AsNeeded。
+- `_pick` 160–166：`setCurrentIndex(idx)` → `currentIndexChanged/activated`（设备对话框里 `_collect` 的 `sync_header` 等价：表头取 `dict(available_columns).get(column, …)`；设备对话框 `_collect` 418–421 `mapping.header = dict(available_columns).get(column, mapping.header or column)`——可用键带出可用表头，未关联或回退项保留旧表头）→ `hidePopup`。
+- `eventFilter` 168–179：`_opened` 时任意 `MouseButtonPress` 落在 popup 与字段之外 → `hidePopup`（不吞掉该点击，底下的控件照常响应）。`mousePressEvent` 181–192：同时间戳去重；`_opened` → hide，否则 showPopup；事件 accept。`keyPressEvent` 194–198：`_opened and Key_Escape` → `hidePopup()` 并 return（对话框不关）；其它键交给 QComboBox（自绘 popup 的列表 `setFocusPolicy(Qt.NoFocus)`，CleanCombo 本身未显式处理 Enter/Up/Down——Rust 侧补成常规下拉键盘操作，见局限）。
+- `compact_device_dialog._fill_sources` 490–511：无可用列 → 唯一项「未加载 Excel」data=current、enabled、`setToolTip("先在主窗口打开 Excel 文件，再回来选择来源列")`；有可用列 →「未关联（不喂数据）」data `""` + 各 (letter, header) → `"letter — header"` + 记住但不在可用列的 (current, header or 列 current)；当前下标 = `findData(current)` else 0。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/dialogs.rs`（LF）：
+  - `DialogState` 新字段 `pub dev_src_popup: Option<SrcComboPopup>`（476 行；doc 列 CleanCombo._popup/_opened/_list 对应物：`active` = 高亮行（打开时 = 当前项，被 ↑/↓/悬停移动）、`scroll` = 超过 8 行时的像素滚动偏移；Esc 只关它、Enter 选中 `active` 而非按「保存」、点外部关闭、选中写入 `draft.column/header` 并关闭；对话框关闭或换页时清空——main_view 8 处清 `device_feedback` 的地方一并清 `dev_src_popup`，见下）。`Default` 补 `dev_src_popup: None`（592 行）。
+  - 常量与纯几何：`COMBO_ROW_H = 28.0`、`COMBO_MAX_ROWS = 8`、`COMBO_PAD = 6.0`（2902–2904 行）；`pub struct SrcComboPopup { pub active: usize, pub scroll: f32 }`；`pub fn combo_popup_rect(field, count, window) -> Rect`（2912 行）：宽 `max(180, field.width)` 夹到 `window.width−8`，高 `min(count,8)*28 + 12` 夹到 `window.height−8`，紧贴字段下沿；若下方超出 `window.bottom−4` 且上方 `field.top − height ≥ window.top + 4` → 翻到字段上方；仍越界则夹回窗内。`window` 取设备对话框绘制矩形 `rect`（不读真实屏幕，见局限）。`pub fn combo_popup_list_rect(popup)`（2924 行）：四边内缩 6 px。`pub fn combo_popup_row_rect(popup, scroll, i)`（2929 行）：第 i 行 Rect（28 px 高，含 `scroll` 偏移）。
+  - `pub fn device_source_pick(header, available, key) -> (String, String)`（2936 行）：选中项的列/表头——可用键 → 其可用表头；未关联 `""` 或回退列 → 保留旧表头（`sync_header` / `_collect` 规则）。`device_source_cycle` 保留为公开纯函数（第 168 段单测仍用），界面不再调用。
+  - `fn paint_clean_combo_popup(ui, field, options, window, popup) -> (Option<usize>, bool)`（2948 行起）：返回 (被点/Enter 选中的行, 是否关闭)。计算 `popup_rect`、`list`、`max_scroll`；指针在 popup 内时滚轮（`smooth_scroll_delta.y`）滚动并夹紧；↑/↓ 移动 `active`（夹紧 0..count−1）并把 `active` 滚进视口；用 `ui.painter().clone()`（窗口级裁剪，不裁到对话框卡片，故可盖住页脚或垂出卡片）画：`widgets::rounded(&pp, popup_rect, 10, WHITE, Some(rgb(0xD0,0xD5,0xDD)))` 外框；`hover_row` = 指针在 `list` 内对应行（仅可见行）；逐可见行 `ui.interact(visible, id ("dev_src_item", i), click)`，悬停手型 + `hover_row == i || active == i` → 行上缩进 4 px、高 20 px 药丸圆角 6 填 `#EFF4FF`，文字（`theme::regular(13.0)`、`elide` 到药丸宽 −20、左内距 10 px、垂直居中）`#1D4ED8` 否则 `#1D2939`；行绘制用 `pp.with_clip_rect(list)` 裁剪。`count > 8` 时画滚动条：轨道取 `list` 右侧 7 px（内缩 2 px 上下/左右），滑块高 `track_h * rows/count` 最小 20，圆角 3 填 `#CBD5E1`，位置按 `scroll / max_scroll` 比例（仅指示，不可拖）。行点击 → 返回 (Some(i), true)；`Enter` → 返回 (Some(active), true)；外部点击（`any_click` 且指针位置不在 `field` 内——打开它的那次点击释放帧仍在字段内，不会立刻关掉）→ (None, true)；否则 (None, false)。
+  - `paint_device` 来源列块（约 3160–3192 行）：改成先只读 `device_draft` 取 `device_source_options(&draft.column, &draft.header, &available)`；字段 `resp0 = ui.interact(cb, id "dev_src_combo", click)`，`available.is_empty()` 时 `resp0.on_hover_text("先在主窗口打开 Excel 文件，再回来选择来源列")`（`_fill_sources` 499）；悬停或列表打开时字段高亮边框；`resp.clicked() && !edit_blocked`：列表已开 → `dev_src_popup = None`（`mousePressEvent` 切换）；否则 `options` 非空 → 计算打开时滚动（`cur ≥ rows` 时 `(cur + 1 − rows) × 28`，否则 0）并 `dev_src_popup = Some(SrcComboPopup { active: cur, scroll })`。不再修改草稿、不再循环。
+  - `paint_device` 末尾（3290–3313 行，页脚保存/应用处理之后、最终 `None` 之前）：若 `dev_src_popup.is_some()` 取副本调用 `paint_clean_combo_popup(ui, cb, &options, rect, &mut popup)`：`Some(i)` → `device_source_pick(&draft.header, &available, &options[i].0)` 写回 `draft.column/header` 并清 `dev_src_popup`；`close` → 清；否则写回带新 `active/scroll` 的 `popup`。只改当前页草稿，不产生 `SaveDevice`、不写 cfg/磁盘。
+- `rust/crates/alicat-app/src/ui/main_view.rs`（混合换行；按行修改保留 CRLF）：
+  - Esc 链（3278–3281 行）：在「需要重启」框分支之后、通用 Esc 关闭对话框分支之前插入 `} else if self.dialog_state.dev_src_popup.is_some() && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) { self.dialog_state.dev_src_popup = None; }`——列表打开时 Esc 只收起列表，设备对话框保持打开；下一次 Esc 走原逻辑关对话框。
+  - Enter 默认保存条件（3306 行）：加 `self.dialog_state.dev_src_popup.is_none() && matches!(…)`——列表打开时 Enter 由 `paint_clean_combo_popup` 用于选中高亮行，不触发「保存」（第 173 段）。
+  - 清空：`DialogResult::Close`、`OpenDevice(i)`、`SaveDevice` 成功、`commit_settings_device_edit`、诊断 `open_device`、`Action::OpenDevice`、`Action::Settings` 等 8 处清 `device_feedback` 的行一并加 `self.dialog_state.dev_src_popup = None;`（1659/1680/1687/1731/1779/2055/3715/3728 行附近）。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`（LF）：
+  - 更新第 168 段测试 `settings_device_dialog_source_column_control_and_conflict_follow_python` 的 (B) kittest：来源列交互从循环改为「点字段打开列表 → 把目标行滚进 8 行视口（`scroll = min(idx*28, (len−8)*28)`、`active = idx`，保证绘制器按 active 保持可见）→ 点行 `combo_popup_row_rect(popup, scroll, idx).center()`」；`pick_row(h, key)` 辅助断言点击后 `dev_src_popup` 打开且 `active == cur`、选行后关闭；依次选 `""`（未关联、保留表头）、`av[0]`（带出可用表头）、被 c2h4_500 占用的 `101.325kPa!H`（保存冲突、页脚红字、不写回）、空闲的下一列 `free_key`（保存回 Settings、只写 `excel_draft` 的映射行/表头/倍率…）——其余断言与期望值不变。
+  - 新测试 `device_dialog_source_dropdown_opens_lists_cleancombo_style_and_pick_keyboard_esc_outside_like_python`（19346 行起），wgpu kittest 900×640 `Dialog::Device(0)` + 真实多表 `data/实验工况表.xlsx`：
+    - (A) 纯几何：字段 (100,400,126,30)、窗 900×640、3 项 → popup (100, 430, 180, 96)（紧贴下方、宽 max(180,字段宽)、高 3×28+12）；`combo_popup_list_rect` (106,436,168,84)；行 1 (106,464,168,28)；`scroll 10` → 行顶 454；20 项 → 高 8×28+12（最多 8 行可见）；字段宽 260 → popup 宽 260；字段在 y=600 → popup 翻到上方 `top = 600 − height`、`bottom = 600`。
+    - (B) 有工作簿（`av.len() > 8`）：初始草稿 ("H","CH4 MFC (sccm)")、`dev_src_popup None`；点字段中心（`rect.left+20+108+63`, `rect.top+418+37+15`）→ popup `Some`，`active == cur == count−1`（回退项 H 最后），`scroll == (cur+1−8)×28`，草稿未变；再点字段 → 关闭（`mousePressEvent` 切换）；再点开 → popup 矩形 `top == cb_rect.top − height`（900×640 里下方越界 → 翻上）、`left == cb_rect.left`、`width 180`。渲染后像素统计：popup 内白色 >5000 px、边框 `#D0D5DD` >100 px；`active` 行药丸（行内上缩 4、高 20）内 `#EFF4FF` >1500 px 且 `#1D4ED8` 文字 >5 px；列表右侧 9 px 轨道内有 `#CBD5E1` 滚动条滑块 >20 px。把指针移到首个可见行（`scroll/28` 取整）中心 → 该行药丸 `#EFF4FF` >1500 px 且文字 `#1D4ED8` >5 px，`active` 行药丸仍在。键盘：`ArrowUp` → `active == cur−1`；`Enter` → `dev_src_popup None`、`dialog 仍 Device(0)`、未写盘（列表打开时 Enter 不按「保存」）、草稿变为 `(options[active].0, av 对应表头)`、cfg 映射仍 ("H","CH4 MFC (sccm)")；再点开 → `Esc` → popup 关、`dialog 仍 Device(0)`、草稿列仍为所选键；再 `Esc` → `dialog None`（第二次 Esc 照旧关对话框）。
+    - (C) 点外部：点字段打开后点回读卡内（rect.left+60, rect.top+120）→ popup 关、`dialog Device(0)`、草稿仍 ("H","CH4 MFC (sccm)")、未写盘。
+    - (D) 无工作簿：点字段 → 单项列表打开（`active 0, scroll 0`）、高 `28+12`；点该行 → 关列表、草稿仍 ("H","CH4 MFC (sccm)")、`dialog Device(0)`、未写盘；悬停字段 40 帧后渲染，字段下方区域出现非白像素 >50（`on_hover_text` 提示确实画出）。
+- 未改：全局设置 Excel 页来源列仍是点击循环（下一步）；其它组合（身份角色/空值策略/诊断候选等）仍为循环或既有列表；无 Tab 焦点环；`restart_prompt` Enter 未绑（第 173 段局限）；来源列冲突校验、草稿模型、保存路径（第 168–173 段）。
+
+### 验证
+- 编译 `cargo test -p alicat-app --bin AlicatFlowConsole --no-run --offline`：首次 1 个错误——`device_source_pick` 调用多传了 `&draft.column`（签名 3 参）→ 去掉。改后再编译通过（23.1 s）。
+- 定向：首轮新测试与第 168 段测试均卡在「点字段未打开列表」——打开它的那次点击释放帧 `pointer.any_click()` 仍为真，`paint_clean_combo_popup` 同帧把它当外部点击关掉了；改为只有指针位置在 `field` 之外才关（对应 `eventFilter` 的 `in_field` 豁免）→ 新测试通过；第 168 段测试的 `pick_row` 辅助把 `scroll` 设到目标行后又被绘制器的「保持 active 可见」卷回，点到了别的行（`20kPa!E`）→ 辅助同时设 `active = idx`，重跑第 168 段测试 + 第 170 段测试 + 第 169 段测试 **3 passed，0 failed（4.13 s；编译+运行 18.7 s）**。新测试在此前一轮已 ok。
+- 全量 `cargo test --workspace --offline -- --test-threads=1`（all1910）：**rc=0，432 passed，0 failed，BAD=0**（app bin **227 passed**（新增 1 个），485.46 s；core lib 103，3.12 s；daemon_tests 14，9.79 s；config 9，0.15 s；其余同前；整个 cargo 命令 523.9 s；一次通过；无 d3d10warp 崩溃）；新测试与更新后的第168段测试及既有 225 个 app 测试全部 ok。
+- 全量测试照例重写已入库 docs/rust-verify/ui/ui_trend_chart_list.png 与 gauge_tolerance_10pct_card.png（提交前 git checkout 还原）；本轮无对话框/看板证据截图变化。
+
+### 已知差异与局限（P5c 第一百七十四段）
+1. **只改了设备设置对话框的来源列**：全局设置「Excel」页的来源列仍是点击循环（不是列表）；其它组合框（身份角色、空值策略、诊断候选等）也仍为循环或既有的简化列表。
+2. **翻转/夹紧按对话框矩形而非屏幕**：Python `showPopup` 用 `self.screen().availableGeometry()`；Rust `paint_device` 只拿得到对话框绘制矩形 `rect`，故列表在对话框底边附近就翻到字段上方（在 900×640 对话框测试里下方放不下 8 行 → 翻上），不会像 Python 那样越过对话框底边挂到屏幕下方（除非是在对话框矩形内仍有空间）。列表本身用窗口级画笔绘制，可以盖住页脚/测量卡。
+3. **键盘操作是 Rust 的补充**：CleanCombo 的弹出列表 `setFocusPolicy(Qt.NoFocus)` 且只拦截 Esc；其 `super().keyPressEvent` 对 Up/Down/Enter 的处理依赖 QComboBox 自身（自绘 popup 不经过内置容器，参考版行为未实测）。Rust 定为：↑/↓ 移动高亮并滚进视口、Enter 选中高亮行（不触发保存）、Esc 只关列表、其余键照旧（例如直接键入不会跳选项）。
+4. **滚动条不可拖**：只随滚轮与 ↑/↓ 移动；无按页/Home/End 跳转；一屏最多 8 行（同 MAX_ROWS）。
+5. **悬停不改 `active`**：只有指针所在行和 `active` 行显示药丸；移开指针后悬停行恢复。Python 的 `State_MouseOver` 同一行既有药丸也来自当前选中行；点击选中的是行本身而不是 `active`。
+6. **焦点边框 `#84ADFF` 未建模**：CleanCombo 在 `hasFocus()` 时边框变 `#84ADFF`，Rust 设备对话框无 Tab 焦点环（第 173 段局限），字段只有悬停/打开时的高亮。
+7. **字段本身仍是既有的 8 px 圆角/30 px 高/`SURFACE` 底色**（Python `FIELD_H = 33`、圆角 7、聚焦色未做）；本轮只替换了下拉列表及交互，未改字段外观像素。
+8. **打开时初始滚动**：Python `scrollToItem(cur)` 保证当前项可见（可能只露出部分）；Rust 用 `cur ≥ rows → (cur+1−rows)*28` 的整行对齐，当前项总在最后一行完整可见。
+9. **提示条位置/延迟**：无工作簿列时用 egui `on_hover_text` 画提示（测试只断言字段下方出现非白像素 >50，未比对提示文案像素）；Python 的 tooltip 由 Qt 绘制，位置/延迟可能不同。
+10. 仅离线验证（wgpu kittest 点击/按键/滚轮状态与像素断言），未真机核对；**构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–174 段**；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28。
+
