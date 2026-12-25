@@ -501,6 +501,15 @@ pub struct DialogState {
     pub excel_src_popup: Option<ExcelSrcPopup>,
     pub excel_src_popup_field: Option<Rect>,
     pub excel_src_popup_options: Vec<(String, String)>,
+    /// Settings → Excel page 列映射 table vertical scroll target in px (Python mapping_table is a QTableWidget whose
+    /// vertical scroll bar appears when the rows do not fit above the hint). The wheel over the table body accumulates
+    /// egui's smooth_scroll_delta here across frames; painting and the bar use the value snapped to the nearest 36 px row (so only whole
+    /// rows are drawn and interactive, with a thin scroll bar on the card's right edge), and dragging the bar stores a
+    /// snapped offset. Clamped to [0, (rows − visible rows) × 36]. `excel_scroll_drag` is the scrollbar thumb grab offset while dragging, and
+    /// `last_excel_scroll_geom` records the last painted (track rect, thumb height, max scroll) for tests / hit aiming.
+    pub excel_table_scroll: f32,
+    pub excel_scroll_drag: Option<f32>,
+    pub last_excel_scroll_geom: Option<(Rect, f32, f32)>,
     /// Open dropdown list of one of the Device dialog's identity-card combos (compact_device_dialog.py _IDENTITY 81–85:
     /// Unit ID = FlatCombo letters A–Z, fixed width 74; 串口组 = FlatCombo of cfg.ports entries "id · port" (id when the
     /// port is empty) + an appended entry for a remembered unlisted port_id; 实验角色 = FlatCombo _DEVICE_ROLES labels).
@@ -636,7 +645,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, enter_save: false, dev_src_popup: None, excel_src_popup: None, excel_src_popup_field: None, excel_src_popup_options: Vec::new(), dev_combo_popup: None, set_combo_popup: None, set_combo_field: None, set_combo_options: Vec::new(), serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, enter_save: false, dev_src_popup: None, excel_src_popup: None, excel_src_popup_field: None, excel_src_popup_options: Vec::new(), excel_table_scroll: 0.0, excel_scroll_drag: None, last_excel_scroll_geom: None, dev_combo_popup: None, set_combo_popup: None, set_combo_field: None, set_combo_options: Vec::new(), serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
 }
 
 impl DialogState {
@@ -2542,8 +2551,10 @@ pub fn paint_error_prompt(ui: &mut Ui, rect: Rect, title: &str, lines: &[String]
 /// reads it): 设备 (device label on a tint of its colour, read-only), 来源列 (combo: 未关联（不喂数据） + every
 /// available workbook column "letter — header"; click cycles like the other Rust combos; "尚未加载 Excel" disabled
 /// while the workbook offers no columns), 表头文字 (centred, read-only, synced to the chosen column's header),
-/// 倍率 / 偏移 (numeric text fields) and 空值策略 (text field). Row height 36; rows that do not fit above the hint
-/// are not drawn (the Python table scrolls; Rust has no table scroll yet).
+/// 倍率 / 偏移 (numeric text fields) and 空值策略 (text field). Row height 36. When the rows do not fit above the hint
+/// the table scrolls vertically like the Python QTableWidget (part 185): the wheel over the table body and the
+/// draggable thin scroll bar at the card's right edge move whole rows (excel_table_scroll, px multiple of 36), with a
+/// thin indicator only while the rows overflow; only the visible rows are drawn and interactive.
 /// The 设备 cell of one 列映射 row: compact_settings._device_label (542–544) resolved in the dialog's working
 /// device list (devices_draft once 添加设备/删除设备 or a settings-copy device edit changed it, else cfg.devices);
 /// falls back to the raw device_id when the device (or its label) is missing, and returns the device's colour
@@ -2612,6 +2623,41 @@ fn paint_settings_excel(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: 
     let rows_top = map.top() + 76.0;
     let row_h = 36.0_f32;
     let hint_top = map.bottom() - 30.0;
+    // 列映射 table vertical scroll (compact_settings.py 510–541: mapping_table is a QTableWidget with a vertical scroll
+    // bar when the rows do not all fit above the hint label; Rust used to stop drawing at hint_top). The offset is
+    // snapped to whole rows: wheel over the table body (smooth_scroll_delta, like the diagnostics lists) or dragging
+    // the thin bar at the card's right edge (diag_scrollbar) moves by whole rows, so every visible row is complete
+    // and its widgets / hit rects stay inside [rows_top, hint_top). An open 来源列 list closes when the table scrolls.
+    let n_rows = dstate.excel_draft.as_ref().map(|d| d.rows.len()).unwrap_or(0);
+    let view_h = (hint_top - rows_top).max(0.0);
+    let visible_rows = (view_h / row_h).floor() as usize;
+    let max_top = n_rows.saturating_sub(visible_rows);
+    let max_scroll = max_top as f32 * row_h;
+    let body = Rect::from_min_max(pos2(map.left(), rows_top), pos2(map.right(), hint_top));
+    let hovered = ui.input(|i| i.pointer.hover_pos()).map(|pos| body.contains(pos)).unwrap_or(false);
+    // The offset is kept as a continuous wheel target: egui smooths discrete wheel deltas over several frames, so
+    // excel_table_scroll accumulates smooth_scroll_delta across frames (no partial delta is lost) and the paint and
+    // the bar use the value snapped to the nearest whole row: snap(v).
+    let snap = |v: f32| ((v / row_h).round() * row_h).clamp(0.0, max_scroll);
+    let prev_drawn = snap(dstate.excel_table_scroll);
+    if hovered {
+        let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+        if dy != 0.0 { dstate.excel_table_scroll = (dstate.excel_table_scroll - dy).clamp(0.0, max_scroll); }
+    }
+    dstate.excel_table_scroll = dstate.excel_table_scroll.clamp(0.0, max_scroll);
+    let mut table_scroll = snap(dstate.excel_table_scroll);
+    if max_scroll > 0.0 {
+        let track = Rect::from_min_size(pos2(map.right() - 14.0, rows_top + 2.0), vec2(4.0, (view_h - 4.0).max(8.0)));
+        let thumb_h = (track.height() * (visible_rows as f32 * row_h) / (n_rows as f32 * row_h)).max(24.0).min(track.height());
+        let dragged = diag_scrollbar(ui, p, ui.id().with("settings_excel_scroll"), track, thumb_h, max_scroll, table_scroll, &mut dstate.excel_scroll_drag);
+        let snapped = snap(dragged);
+        if (snapped - table_scroll).abs() > 0.001 { dstate.excel_table_scroll = snapped; table_scroll = snapped; }
+        dstate.last_excel_scroll_geom = Some((track, thumb_h, max_scroll));
+    } else {
+        dstate.excel_scroll_drag = None;
+        dstate.last_excel_scroll_geom = None;
+    }
+    if table_scroll != prev_drawn { dstate.excel_src_popup = None; }
     // Excel page 来源列 lists (CleanCombo, part 175): a click on a row's 来源列 field opens that row's dropdown list.
     // The mutable borrow of excel_draft covers the loop, so clicks and the open list's row geometry are collected
     // in locals and applied to dstate afterwards; paint_settings draws the list after the footer.
@@ -2623,8 +2669,9 @@ fn paint_settings_excel(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: 
     let avail_dict: std::collections::BTreeMap<String, String> = available.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     let lf = theme::regular(12.5);
     for (i, row) in draft.rows.iter_mut().enumerate() {
-        let cy = rows_top + i as f32 * row_h + row_h / 2.0;
-        if cy + row_h / 2.0 > hint_top { break; }
+        let row_top = rows_top - table_scroll + i as f32 * row_h;
+        if row_top < rows_top - 0.5 || row_top + row_h > hint_top + 0.5 { continue; }
+        let cy = row_top + row_h / 2.0;
         // ---- 设备: _device_label(device_id) or device_id on tint(device_color(index), 0.82), resolved in the
         // working device list so a newly added 新设备 shows its label and colour before saving.
         let (label, dev_idx) = excel_device_cell(&devices_view, &row.device_id);

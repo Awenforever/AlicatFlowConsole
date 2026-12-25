@@ -21179,3 +21179,183 @@ fn device_dialog_save_resolves_legacy_combo_values_like_python_collect() {
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn settings_excel_mapping_table_scrolls_like_python_table_widget() {
+    // P5c part 185 (R201): compact_settings.SettingsDialog mapping_table is a QTableWidget with a vertical scroll bar
+    // (compact_settings.py 510–541); rows that did not all fit above the hint label were silently dropped in Rust
+    // (the loop stopped at hint_top, comment "the Python table scrolls; Rust has no table scroll yet"). Now the 列映射
+    // table scrolls vertically by whole 36 px rows: the wheel over the table body (smooth_scroll_delta; 36 px = 1 row,
+    // a −120 px Qt-like notch ≈ 3 rows after rounding), a draggable thin scroll bar on the card's right edge
+    // (diag_scrollbar) and a thin indicator only while the rows overflow. The offset is clamped to
+    // [0, (rows − visible_rows) × 36] and always snapped to a row multiple so only complete rows are drawn/interactive;
+    // an open 来源列 dropdown list closes when the table scrolls.
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    use crate::ui::theme;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("alicat-excel-scroll-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // 12 mapping rows over the 4 demo devices (the demo mappings repeated; the device count stays 4 so the settings
+    // dashboard does not grow). 984×807 dialog_only → window rect (8,8) 968×791 → content top 340, map card 416..723,
+    // rows top 492, hint top 693, 36 px rows → 5 complete rows visible and a 7-row (252 px) scroll range. Device tints
+    // cycle with the device index (row i → device i % 4).
+    let mut cfg = demo_config();
+    let base_devs = cfg.devices.clone(); let base_maps = cfg.excel.mappings.clone();
+    assert!(base_devs.len() >= 4 && !base_maps.is_empty());
+    cfg.excel.mappings = (0..12).map(|i| { let mut m = base_maps[i % base_maps.len()].clone(); m.device_id = base_devs[i % base_devs.len()].id.clone(); m }).collect();
+    let mut state = UiState::new(cfg, "config.example.json".into(), false, false);
+    state.config_path_override = Some(dir.join("cfg-excel-scroll.json")); state.stats_path = dir.join("stats.json"); state.set_session_base(dir.join("logs"));
+    state.logs.clear();
+    // A loaded single-sheet workbook so the 来源列 combos offer options (A..C + the configured H..K mappings) and the
+    // 来源列 list test in step (5) has something to open.
+    let mut wb = alicat_core::model::WorkbookData::default();
+    wb.sheets = vec!["Sheet1".into()];
+    wb.headers.insert("Sheet1".into(), vec!["时间".into(), "CH4设定".into(), "CH4实测".into()]);
+    wb.display_columns = vec![("A".into(), "时间".into()), ("B".into(), "CH4设定".into()), ("C".into(), "CH4实测".into())];
+    state.workbook = Some(wb);
+    let mut view = MainView::dialog_only(state, Dialog::Settings);
+    view.dialog_state.settings_tab = 1;
+    let (w, h) = (984.0_f32, 807.0_f32);
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    // egui smooths a wheel event over several frames (smooth_scroll_delta); 40 frames at 1/60 s drain the smoothing so
+    // the accumulated target equals the full delta before asserting.
+    let wheel = |h: &mut Harness<MainView>, dy: f32| {
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), modifiers: Default::default(), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown });
+        for _ in 0..40 { h.step(); }
+    };
+    let move_to = |h: &mut Harness<MainView>, pos: egui::Pos2| { h.event(egui::Event::PointerMoved(pos)); h.step(); h.step(); };
+    let press = |h: &mut Harness<MainView>, pos: egui::Pos2, on: bool| { h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: on, modifiers: Default::default() }); h.step(); };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    // drawn offset = the continuous wheel target snapped to whole 36 px rows (what paint_settings_excel renders)
+    let drawn = |h: &Harness<MainView>| -> f32 { (h.state().dialog_state.excel_table_scroll / 36.0).round() * 36.0 };
+    let count = |im: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < im.width() && (y as u32) < im.height() { let px = im.get_pixel(x as u32, y as u32); if px[0] == c[0] && px[1] == c[1] && px[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step(); harn.step();
+    assert_eq!(harn.state().dialog_state.excel_draft.as_ref().map(|d| d.rows.len()), Some(12), "12 mapping rows");
+    assert_eq!(harn.state().dialog_state.excel_table_scroll, 0.0, "starts at the top");
+    let rect = harn.state().last_layout.window;
+    assert_eq!((rect.left(), rect.top(), rect.width(), rect.height()), (8.0, 8.0, 968.0, 791.0), "984×807 harness window inset by 8 px");
+    let map_left = rect.left() + 24.0; let map_right = rect.right() - 24.0;
+    let rows_top = rect.top() + 484.0; let hint_top = rect.bottom() - 106.0;
+    let view_h = hint_top - rows_top;
+    let visible_rows = (view_h / 36.0).floor() as usize;
+    let max_scroll = (12 - visible_rows) as f32 * 36.0;
+    assert_eq!((rows_top, hint_top, visible_rows, max_scroll), (492.0, 693.0, 5, 252.0), "5 complete 36 px rows fit above the hint; 7 rows of scroll range");
+    let (track, thumb_h, geom_max) = harn.state().dialog_state.last_excel_scroll_geom.expect("scrollbar geometry painted: rows overflow");
+    assert_eq!(geom_max, max_scroll);
+    assert!((track.left() - (map_right - 14.0)).abs() < 0.01 && (track.top() - (rows_top + 2.0)).abs() < 0.01 && (track.width() - 4.0).abs() < 0.01 && (track.height() - (view_h - 4.0)).abs() < 0.01, "4 px track 14 px from the card's right edge, rows_top+2..hint_top-2: {track:?}");
+    let expect_thumb = track.height() * (visible_rows as f32 * 36.0) / (12.0 * 36.0);
+    assert!((thumb_h - expect_thumb).abs() < 0.01 && thumb_h >= 24.0, "thumb height = view × visible/content: {thumb_h} vs {expect_thumb}");
+    let slot_cy = |k: usize| rows_top + 36.0 * k as f32 + 18.0;
+    let slot_rect = |k: usize| egui::Rect::from_min_size(egui::pos2(map_left, slot_cy(k) - 15.0), egui::vec2(148.0, 30.0));
+    let tint = |i: usize| { let c = crate::ui::flow_gauge::mix_with_white(theme::device_color(i), 0.82); [c.r(), c.g(), c.b()] };
+    assert_ne!(tint(0), tint(1));
+    // (1) top: slots 0..4 carry rows 0..4 → device tints 0,1,2,3,0
+    let img = harn.render().expect("render top of the mapping table");
+    assert!(count(&img, slot_rect(0), tint(0)) > 300, "row 0 device cell tint at the top: {}", count(&img, slot_rect(0), tint(0)));
+    assert_eq!(count(&img, slot_rect(0), tint(1)), 0, "row 1 is not painted in slot 0 at the top");
+    assert!(count(&img, slot_rect(3), tint(3)) > 300, "slot 3 holds row 3 (device 3): {}", count(&img, slot_rect(3), tint(3)));
+    assert!(count(&img, slot_rect(4), tint(0)) > 300, "slot 4 holds row 4 (device 0 again): {}", count(&img, slot_rect(4), tint(0)));
+    // (2) wheel down 36 px over the table body → one whole row: slots 0..4 now hold rows 1..5; row 5 (previously
+    //     dropped) is visible in slot 4 as device 1's tint
+    move_to(&mut harn, egui::pos2(500.0, 560.0));
+    wheel(&mut harn, -36.0);
+    assert_eq!(harn.state().dialog_state.excel_table_scroll, 36.0, "a 36 px wheel delta scrolls exactly one row");
+    assert_eq!(drawn(&harn), 36.0);
+    let img = harn.render().expect("render scrolled one row");
+    assert!(count(&img, slot_rect(0), tint(1)) > 300, "slot 0 now holds row 1 (device 1): {}", count(&img, slot_rect(0), tint(1)));
+    assert_eq!(count(&img, slot_rect(0), tint(0)), 0, "row 0 scrolled out above rows_top");
+    assert!(count(&img, slot_rect(3), tint(0)) > 300, "slot 3 now holds row 4 (device 0): {}", count(&img, slot_rect(3), tint(0)));
+    assert!(count(&img, slot_rect(4), tint(1)) > 300, "slot 4 now holds row 5 (device 1): {}", count(&img, slot_rect(4), tint(1)));
+    assert!(count(&img, slot_rect(4), tint(3)) == 0, "row 3's tint is no longer in slot 3 or 4");
+    // (3) a full −120 notch → target 36 + 120 = 156 px → drawn snapped to 4 rows (144); wheel outside the body is ignored
+    wheel(&mut harn, -120.0);
+    assert!((harn.state().dialog_state.excel_table_scroll - 156.0).abs() < 0.01, "the wheel target accumulates the full 120 px delta: {}", harn.state().dialog_state.excel_table_scroll);
+    assert_eq!(drawn(&harn), 144.0, "156 px target → snapped to 4 rows = 144 px");
+    move_to(&mut harn, egui::pos2(500.0, 300.0));
+    wheel(&mut harn, -36.0);
+    assert_eq!(drawn(&harn), 144.0, "wheel outside the table body is ignored");
+    assert!((harn.state().dialog_state.excel_table_scroll - 156.0).abs() < 0.01, "target unchanged by the outside wheel");
+    // (4) huge wheel clamps at the bottom (252): slots 0..4 hold rows 7..11 → devices 3,0,1,2,3; further down stays
+    move_to(&mut harn, egui::pos2(500.0, 560.0));
+    wheel(&mut harn, -600.0);
+    assert_eq!(harn.state().dialog_state.excel_table_scroll, max_scroll, "target clamped to (12−5)×36 = 252");
+    assert_eq!(drawn(&harn), max_scroll);
+    let img = harn.render().expect("render bottom of the mapping table");
+    assert!(count(&img, slot_rect(0), tint(3)) > 300, "bottom: slot 0 shows row 7 (device 3): {}", count(&img, slot_rect(0), tint(3)));
+    assert_eq!(count(&img, slot_rect(0), tint(0)), 0, "bottom: device 0's tint is not in slot 0");
+    assert!(count(&img, slot_rect(1), tint(0)) > 300, "bottom: slot 1 shows row 8 (device 0): {}", count(&img, slot_rect(1), tint(0)));
+    assert!(count(&img, slot_rect(4), tint(3)) > 300, "bottom: slot 4 shows row 11 (device 3): {}", count(&img, slot_rect(4), tint(3)));
+    wheel(&mut harn, -36.0);
+    assert_eq!(harn.state().dialog_state.excel_table_scroll, max_scroll, "already at the bottom");
+    wheel(&mut harn, 36.0);
+    assert_eq!(harn.state().dialog_state.excel_table_scroll, 216.0, "wheel up one row");
+    wheel(&mut harn, 600.0);
+    assert_eq!(harn.state().dialog_state.excel_table_scroll, 0.0, "wheel up clamps at the top");
+    // (5) an open 来源列 list closes when the table scrolls (its anchor row may move away)
+    lclick(&mut harn, egui::pos2(map_left + 178.0 + 125.0, slot_cy(0)));
+    assert!(harn.state().dialog_state.excel_src_popup.is_some(), "clicking a visible row's 来源列 opens its list");
+    move_to(&mut harn, egui::pos2(500.0, 560.0));
+    wheel(&mut harn, -36.0);
+    assert_eq!(harn.state().dialog_state.excel_table_scroll, 36.0);
+    assert_eq!(drawn(&harn), 36.0);
+    assert!(harn.state().dialog_state.excel_src_popup.is_none(), "scrolling the table closes the open list");
+    // (6) the thin bar drags like the diagnostics scrollbars: grab, drag past the bottom → clamped 252, release; back up
+    wheel(&mut harn, 600.0);
+    assert_eq!(harn.state().dialog_state.excel_table_scroll, 0.0);
+    let (track, thumb_h, max_scroll) = harn.state().dialog_state.last_excel_scroll_geom.unwrap();
+    let travel = track.height() - thumb_h; let hx = track.center().x; let top = track.top();
+    let p0 = egui::pos2(hx, top + 20.0);
+    move_to(&mut harn, p0);
+    press(&mut harn, p0, true); harn.step();
+    assert_eq!(harn.state().dialog_state.excel_scroll_drag, Some(20.0), "pressing the thumb grabs it at the pointer offset");
+    assert_eq!(harn.state().dialog_state.excel_table_scroll, 0.0, "grabbing without moving does not scroll");
+    move_to(&mut harn, egui::pos2(hx, top + 20.0 + travel + 80.0));
+    assert_eq!(harn.state().dialog_state.excel_table_scroll, max_scroll, "dragging past the bottom clamps at 252 px");
+    press(&mut harn, egui::pos2(hx, top + 20.0 + travel + 80.0), false); harn.step(); harn.step();
+    assert!(harn.state().dialog_state.excel_scroll_drag.is_none(), "release ends the thumb drag");
+    assert_eq!(harn.state().dialog_state.excel_table_scroll, max_scroll);
+    let p1 = egui::pos2(hx, top + 20.0 + travel);
+    move_to(&mut harn, p1);
+    press(&mut harn, p1, true); harn.step();
+    assert!(harn.state().dialog_state.excel_scroll_drag.is_some(), "pressing the bottom thumb grabs it again");
+    move_to(&mut harn, egui::pos2(hx, top - 80.0));
+    assert_eq!(harn.state().dialog_state.excel_table_scroll, 0.0, "dragging above the top clamps at 0");
+    press(&mut harn, egui::pos2(hx, top - 80.0), false); harn.step(); harn.step();
+    assert!(harn.state().dialog_state.excel_scroll_drag.is_none());
+    // (7) arbitrary drag positions snap to whole rows: 30 % of the thumb travel → 0.3 × 252 = 75.6 px → 2 rows = 72 px
+    let p2 = egui::pos2(hx, top + 20.0);
+    move_to(&mut harn, p2);
+    press(&mut harn, p2, true); harn.step();
+    move_to(&mut harn, egui::pos2(hx, top + 20.0 + travel * 0.3));
+    let s_mid = harn.state().dialog_state.excel_table_scroll;
+    assert_eq!(s_mid, 72.0, "30 % thumb travel → 75.6 px snapped to 2 whole rows = 72 px");
+    assert_eq!(s_mid % 36.0, 0.0, "scroll is always a multiple of the 36 px row height");
+    press(&mut harn, egui::pos2(hx, top + 20.0 + travel * 0.3), false); harn.step(); harn.step();
+    // (8) rows shrink → the offset clamps to the new range; a table that fits clears the scrollbar geometry
+    harn.state_mut().dialog_state.excel_table_scroll = 252.0;
+    harn.state_mut().dialog_state.excel_draft.as_mut().unwrap().rows.truncate(8);
+    move_to(&mut harn, egui::pos2(500.0, 300.0));
+    harn.step(); harn.step();
+    assert_eq!(harn.state().dialog_state.excel_table_scroll, 108.0, "8 rows → max (8−5)×36 = 108 px");
+    harn.state_mut().dialog_state.excel_draft.as_mut().unwrap().rows.truncate(4);
+    harn.step(); harn.step();
+    assert_eq!(harn.state().dialog_state.excel_table_scroll, 0.0, "4 rows fit → offset clamps to 0");
+    assert!(harn.state().dialog_state.last_excel_scroll_geom.is_none(), "no scrollbar geometry when the rows fit");
+    assert!(harn.state().dialog_state.excel_scroll_drag.is_none());
+    wheel(&mut harn, -120.0);
+    assert_eq!(harn.state().dialog_state.excel_table_scroll, 0.0, "no scroll range with 4 rows");
+    drop(harn);
+    let _ = std::fs::remove_dir_all(&dir);
+}

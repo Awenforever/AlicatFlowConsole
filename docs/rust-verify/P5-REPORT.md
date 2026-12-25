@@ -7538,3 +7538,54 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 9. **仅离线验证**：3 个新测试 + 1 个更新单元测试（纯函数 / `apply_dialog_result` 保存流程 / 900×640 wgpu kittest 点击保存），未真机核对；kittest 用 `UiState::new` + `freeze_poll`，设备 gas/role 非链接字段，保存不触发重连/引擎动作。
 10. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–184 段**；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 `3138d28`。
 
+
+---
+
+## P5c（第一百八十五段）：设置「Excel」页「列映射」表可竖直滚动（整行对齐滚轮 + 可拖细滚动条 + 只在溢出时显示细指示条；对齐 Python `QTableWidget` `mapping_table` 的竖直滚动）（R201）
+
+> R201（第 185 段）。P5c 第一百七十五段把设置「Excel」页列映射表的来源列改成 CleanCombo 下拉时留下一条已知差距：Rust `paint_settings_excel` 的行循环在 `cy + row_h/2 > hint_top` 时 `break`——行数一多，超出可见区的映射行就被静默丢掉（注释也写着「the Python table scrolls; Rust has no table scroll yet」）。Python 的 `mapping_table` 是 `QTableWidget`（`use_rounded_scrollbars`），行放不下时由表格自己竖直滚动（滚轮/滚动条/拖动），行不会消失。本段给 Rust 列映射表补上竖直滚动：滚轮在表体上滚（整行 36 px 对齐）、卡片右侧可拖的 4 px 细滚动条（复用诊断列表的 `diag_scrollbar`）、只在行溢出时显示；偏移量始终夹在 `[0, (行数−可见行数)×36]` 并吸附到整行，只有完整可见的行被绘制/可交互。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python `alicat_console/ui/compact_settings.py` @ 3138d28 未改）
+- `_build_excel` 510–541：`mapping_table` 是 `QTableWidget`（`_table` 97–101：`setVerticalHeaderVisible(False)`、`setShowGrid(False)`、`use_rounded_scrollbars(table)`），列映射行由 `_append_mapping_row` 545–590 追加；行高经 `_polish_widgets` 126–138 设为 33 并统一滚动条圆角样式。行数超出表视口时 QTableWidget 竖直滚动（滚轮 `wheelScrollLines`=3 行、滚动条滑块可拖、点轨道翻页）；单元格内容不变，只是滚出/滚入视口。Rust 之前 `paint_settings_excel` 只画到 `hint_top` 为止（`if cy + row_h/2.0 > hint_top { break; }`），其余行既不画也不可交互、也没有滚动条。
+
+### Rust 改动（`rust/crates/alicat-app/src/ui/dialogs.rs`，LF）
+- `DialogState` 新字段（510–512 行；doc 504–509）：`pub excel_table_scroll: f32`（列映射表滚动目标 px：滚轮把 egui 的 `smooth_scroll_delta` 跨帧累加到这里；绘制与滚动条用吸附到邻近的 36 px 整行的值；拖条时写入吸附后的偏移；夹在 `[0, (行数−可见行数)×36]`）、`pub excel_scroll_drag: Option<f32>`（拖滑块时的抓取偏移，松手清空）、`pub last_excel_scroll_geom: Option<(Rect, f32, f32)>`（上一帧画出的 (轨道矩形, 滑块高, 最大滚动)，测试/命中用；不溢出时为 None）。`Default for DialogState` 里初始化为 `0.0 / None / None`（与 `excel_src_popup_options` 相邻）。
+- `paint_settings_excel` 文档注释更新（2539–2546 行附近）：删除「rows that do not fit above the hint are not drawn (…Rust has no table scroll yet)」，改为说明溢出时按 Python QTableWidget 竖直滚动（滚轮在表体 / 可拖细滚动条，整行 36 px，指示条仅溢出时显示，只绘制/交互可见行）。
+- `paint_settings_excel` 滚动块（2623–2660 行，紧接 `rows_top = map.top()+76`、`row_h = 36.0`、`hint_top = map.bottom()−30` 之后）：
+  - `let n_rows = dstate.excel_draft.as_ref().map(|d| d.rows.len()).unwrap_or(0);` `view_h = (hint_top − rows_top).max(0)`；`visible_rows = floor(view_h / row_h)`；`max_top = n_rows.saturating_sub(visible_rows)`；`max_scroll = max_top as f32 * row_h`；`body = (map.left(), rows_top)..(map.right(), hint_top)`。
+  - `let snap = |v: f32| ((v / row_h).round() * row_h).clamp(0.0, max_scroll);`（2641）——所有绘制/滚动条位置都是 36 的整数倍并夹在范围内；`prev_drawn = snap(excel_table_scroll)`。
+  - 滚轮（2643–2646）：仅当指针在表体 `body` 内（`pointer.hover_pos`）；`dy = ui.ctx().input(|i| i.smooth_scroll_delta.y)`（与诊断问题页/设备表一致的输入源）；`excel_table_scroll = (excel_table_scroll − dy).clamp(0, max_scroll)`。之后再次夹紧（2647）；`table_scroll = snap(excel_table_scroll)`（2648）。
+  - 细滚动条（2649–2659）：`max_scroll > 0` 时 `track = Rect(map.right()−14, rows_top+2, 4, (view_h−4).max(8))`；`thumb_h = (track.height() * (visible_rows*36) / (n_rows*36)).max(24).min(track.height())`；`diag_scrollbar(ui, p, id "settings_excel_scroll", track, thumb_h, max_scroll, table_scroll, &mut dstate.excel_scroll_drag)`（R1246–1276 的可拖细滚动条：10 px 命中带、悬停/拖动 `ResizeVertical` 光标、按滑块抓取原偏移、按轨道抓滑块中心、拖动经 `scroll_from_thumb_drag` 映射、松手清 `drag`、悬停/拖动颜色加深）；返回 `dragged` → `snapped = snap(dragged)`；若与当前 `table_scroll` 差 >0.001 → `excel_table_scroll = snapped; table_scroll = snapped`（拖条只在跨过半个行高处跳一行，始终整行）；记录 `last_excel_scroll_geom = Some((track, thumb_h, max_scroll))`。行放得下（`max_scroll == 0`）→ `excel_scroll_drag = None; last_excel_scroll_geom = None`。
+  - `if table_scroll != prev_drawn { dstate.excel_src_popup = None; }`（2660）——表格真的滚动了就关闭打开的「来源列」下拉列表（其锚定行可能滚走）。
+- 行循环（2670–2676 起）：`let row_top = rows_top - table_scroll + i as f32 * row_h; if row_top < rows_top - 0.5 || row_top + row_h > hint_top + 0.5 { continue; } let cy = row_top + row_h / 2.0;`——只画完整落在 `[rows_top, hint_top)` 内的行；滚出的行不画、不注册任何交互（来源列 combo、倍率/偏移/空值策略输入框、设备色块、分隔线都跟随 `row_top`）；可见行内的各列 x 坐标与之前完全相同（设备 20..168、来源列 178..428、表头 438..578、倍率 588..684、偏移 694..790、空值策略 800..904，均相对 map.left）。
+- 未改：列映射表列宽/行高 36/各单元格外观与交互、`excel_source_options`/`excel_src_popup` 列表绘制（paint_settings 页脚之后）、`ExcelDraft::from_cfg/apply_to`、数据文件卡、其它设置页（串口/安全/显示/运行）、`main_view.rs`。
+
+### 测试（`rust/crates/alicat-app/src/ui/snapshot_tests.rs`，LF）
+- 新 wgpu kittest `settings_excel_mapping_table_scrolls_like_python_table_widget`（21184 行起）：984×807 `dialog_only(state, Dialog::Settings)`、`settings_tab = 1`；4 台 demo 设备不变（设备看板不增高）而 `cfg.excel.mappings` 改为 12 行（把 4 条 demo 映射循环挂在 4 台设备 id 上：行 i → 设备 i%4，色块 `device_color(i%4)`）；`state.workbook` 载入单表 Sheet1（A..C）使来源列有选项（A..C + 配置的 H..K）。`rect = last_layout.window = (8,8) 968×791`；`map_left = rect.left+24 = 32`、`map_right = rect.right−24 = 952`；`rows_top = rect.top+484 = 492`、`hint_top = rect.bottom−106 = 693`、`view_h = 201`、`visible_rows = 5`、`max_scroll = (12−5)×36 = 252`。`slot_cy(k) = rows_top + 36k + 18`；`slot_rect(k) = (map_left, slot_cy(k)−15, 148×30)`；`tint(i) = mix_with_white(device_color(i), 0.82)`（精确 RGB 计数 >300；断言 `tint(0) ≠ tint(1)`）；`drawn(h) = round(excel_table_scroll/36)×36`。`wheel` 闭包发 `MouseWheel{unit: Point, delta: (0, dy), phase: Move, source: Unknown}` 后跑 40 个 `h.step()`（dt 1/60 s）把 egui 的平滑滚动排干，使 `excel_table_scroll` 累加到完整增量。
+  - 初始：`excel_draft.rows.len() == 12`；`excel_table_scroll == 0.0`；几何 `last_excel_scroll_geom = Some((track, thumb_h, 252.0))`，`track = (map_right−14, rows_top+2, 4, view_h−4)`（937.99.. 因像素取整？实际断言用 0.01 容差），`thumb_h = track.height × (5×36)/(12×36)` 且 ≥24。
+  - (1) 顶部渲染：slot0 设备 0 色 >300 且 `tint(1)==0`；slot3 = 行 3 色 `tint(3)` >300；slot4 = 行 4（设备 0）`tint(0)` >300。
+  - (2) 指针移到表体 (500,560)，滚轮 `dy=−36` → `excel_table_scroll == 36.0`、`drawn == 36.0`；渲染：slot0 变为行 1 `tint(1)` >300 且 `tint(0)==0`（行 0 滚出）；slot3 = 行 4 `tint(0)` >300；slot4 = 行 5 `tint(1)` >300（原先被丢弃的行 5 现在可见）且 `tint(3)==0`。
+  - (3) 再滚 `dy=−120`（一个 Qt 风格整格）→ `excel_table_scroll ≈ 156.0`（36+120，浮点 155.99998 以 0.01 容差断言）、`drawn == 144.0`（156/36=4.33 → 吸附 4 行）；指针移到表体外 (500,300) 滚 `−36` → `excel_table_scroll` 仍 ≈156、`drawn` 仍 144（表体外不滚）。
+  - (4) 回到表体滚 `−600` → `excel_table_scroll == 252.0`（夹到 max_scroll）、`drawn == 252.0`；渲染：slot0 = 行 7 `tint(3)` >300 且 `tint(0)==0`；slot1 = 行 8 `tint(0)` >300；slot4 = 行 11 `tint(3)` >300；再滚 `−36` 仍 252；滚 `+36` → 216.0；滚 `+600` → 0.0（夹到顶）。
+  - (5) 滚回顶后点行 0 来源列字段中心（`map_left+178+125 = 335`, `slot_cy(0) = 510`）→ `excel_src_popup.is_some()`；指针移回表体 (500,560) 滚 `−36` → `excel_table_scroll == 36.0`、`drawn == 36.0`、`excel_src_popup.is_none()`（表滚动关闭打开的列表）。
+  - (6) 滚轮回到顶（+600）；重读几何 `travel = track.height − thumb_h`、`hx = track.center().x`、`top = track.top()`；`move_to(hx, top+20)` 后按下 → `excel_scroll_drag == Some(20.0)`（抓取原偏移）、`excel_table_scroll == 0.0`（只抓不拖不滚）；拖到 `top+20+travel+80` → `excel_table_scroll == 252.0`（夹底）；松手 → `excel_scroll_drag.is_none()`、仍 252；在底部滑块处（`top+20+travel`）按下 → `excel_scroll_drag.is_some()`；拖到 `top−80` → 0.0（夹顶）；松手 → None。
+  - (7) 再从顶部滑块 `top+20` 按下并拖到 `top+20+travel×0.3`（30% 行程）→ `0.3×252 = 75.6 → snap → 72.0`（2 整行）；`72 % 36 == 0`；松手。
+  - (8) 直接把 `excel_table_scroll` 设 252 后 `rows.truncate(8)` → 下一帧夹到 `(8−5)×36 = 108.0`；再 `truncate(4)`（行放得下）→ `0.0`、`last_excel_scroll_geom.is_none()`、`excel_scroll_drag.is_none()`；再滚 `−120` 仍 0.0（无滚动范围）。
+
+### 验证
+- 定向（新测试）：编译通过；前四轮失败均为测试假设/实现细节返工：①首版用 12 台设备 + 12 行映射 → 设备看板增高把标签页内容整体下推（`settings_dialog_extra_for(n)`），`hint_top−rows_top < 36` → `visible_rows = 0`、`max_scroll = 432`；改为 4 台设备 + 12 行映射。②把可见行数写死为 6（沿用第 175 段注释的坐标）→ 实际 `dialog_only` 984×807 的窗口矩形是内缩 (8,8) 的 968×791 → `rows_top = 492`、`hint_top = 693`、`view_h = 201` → 可见 5 行、`max_scroll = 252`；改测试由 `last_layout.window` 推导几何并断言 492/693/201/5/252。③滚轮 `−36` 不动（scroll 仍 0）：egui 0.38 把逐格滚轮（|delta|≥8 的 Point）放进 `unprocessed_wheel_delta`，按 `smooth_wheel_delta` 分多帧释放（`t = exponential_smooth_factor(0.90, 0.1, dt)` ≈0.32/帧、1/60 s）；每帧 `smooth_scroll_delta` 只有约 10–12 px，直接吸附到 36 px 整行时 round(0.3)=0 把每帧的部分都丢了，永远累计不到一行；期间试过 `raw_scroll_delta` 但 egui 0.38.1 `InputState` 无此公开字段（编译错 E0609）。最终改为：`excel_table_scroll` 作连续累计目标（跨帧累加 `smooth_scroll_delta`，不丢零头），绘制/滚动条用 `snap()` 吸附整行；测试的 `wheel` 闭包在事件后跑 40 帧把平滑排干再断言总和。④`excel_table_scroll` 累加和是 155.99998 而非 156.0 → 该处断言改 0.01 容差。⑤步骤 (5) 点来源列没弹出列表：`available_columns(cfg, None)` 返回空（无工作簿时来源列是禁用的「尚未加载 Excel」）→ 测试给 `state.workbook` 载入单表 Sheet1（A..C）。最终 **1 passed，0 failed（3.70 s；含重新编译 18.4 s）**。
+- 相关回归（新测试 + `settings_excel_page_edits_and_saves_through_the_dialog_like_python` + `excel_mapping_draft_and_available_columns_follow_python_settings_dialog`）：**3 passed，0 failed（5.55 s；含编译 7.8 s）**。
+- 全量 `cargo test --workspace --offline -- --test-threads=1`（all1968）→ **rc=0，445 passed，0 failed**（app bin **240 passed**（新增 1 个），531.79 s；core lib 103，3.04 s；daemon_tests 14，9.71 s；config 9，0.17 s；其余同前；整个 cargo 命令 567 s；一次通过；无 d3d10warp 崩溃；仅照例两张入库 PNG 被重写并已还原）。
+
+### 已知差异与局限（P5c 第一百八十五段）
+1. **行对齐吸附**：滚轮与拖条都只移动整行（36 px 整数倍）；Qt QTableWidget 竖直滚动是像素级、拖动时能看到半行。Rust 只画/交互完整可见的行，因此视口高度 201 px 只能放 5 行、底部 21 px 留空（滚到底时最后可见的是行 7..11，最末 252 px 偏移）。小幅触摸板滚动先在 `excel_table_scroll` 里累计，跨过半行（18 px）才跳一行。
+2. **滚轮输入源**：用 `smooth_scroll_delta` 跨帧累加（与诊断问题页/设备表同源）。一个 −120 px 的离散滚轮格 → 累加 120 → 吸附 round(120/36)=3 行（与 Qt 默认 wheelScrollLines=3 行一致）；不过一次事件的最终位移要等 egui 平滑排干（约 0.3 s）才完成，测试里用固定 40 帧排干。无额外惯性/动量（egui 平滑之外）。
+3. **滚动条外观与位置**：复用 `diag_scrollbar`（4 px 宽轨道 `map.right−14..−10`、10 px 命中带、`ResizeVertical` 光标、悬停/拖动加深、按轨道抓滑块中心、拖出轨道也夹紧）；滚动条相对诊断页的 Qt 圆角滚动条只是近似；位置在 空值策略 列（右缘 map.left+904）以右 18 px 的空隙里，984 宽对话框不与输入框重叠；更窄窗口下整页内容不重排（既有行为），该条可能与列重叠。
+4. **只竖直、只此表**：没有水平滚动（列本身在 984 宽下放得下；更窄窗口列被裁剪是既有布局问题）；设置里其它表（如串口页）本段未改；诊断问题/设备列表原有滚动不变。
+5. **来源列下拉与滚动的交互**：表真的滚动时关闭已打开的「来源列」列表（锚定行可能滚出视口）；若指针在表体上滚轮，即使列表开着也先滚表并关列表——Qt 里弹出列表是独立窗口、表滚动不会关它（且滚轮通常被弹出列表消费）。这是有意的简化，避免留下不可见锚点的悬浮列表。
+6. **状态持久**：`excel_table_scroll` 存在 `DialogState` 里，切到别的设置页再切回、以及关闭对话框后在同一 MainView 里再次打开都保留；每次绘制都会按当前行数夹到新范围（测试步骤 (8) 验证 8 行→108、4 行→0 并清几何）。若从其它入口（添加/删除设备、重载工作簿）改行数，偏移保留并夹紧，不自动回到顶部。
+7. **视觉证据**：只做了像素计数（设备色块 tint 精确 RGB >300 / 对应槽位的另一种 tint ==0）与几何/状态断言；没有保存新截图；色块之外的列内容（来源列/表头/数值）未逐列做像素断言，但行循环只改 `row_top`，各列 x/字体/宽度未动。
+8. **命中区**：只给可见行注册控件，滚出的行无交互；拖滚动条的 10 px 命中带位于表体右缘，不会压到列；滚轮仅表体 `[rows_top, hint_top)` 内生效（表头、提示行、数据文件卡上滚轮不滚）。
+9. **仅离线验证**：wgpu kittest 984×807 一档尺寸，帧步进 1/60 s；未真机核对，未改 Python 参考 `3138d28`。
+10. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–185 段**；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表。
+
