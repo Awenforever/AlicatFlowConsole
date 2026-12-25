@@ -474,6 +474,12 @@ pub struct DialogState {
     /// instead of pressing 保存; a click outside the rows closes it; picking a row writes draft.column/header and closes.
     /// Cleared whenever the device dialog closes or switches pages.
     pub dev_src_popup: Option<SrcComboPopup>,
+    /// Settings → Excel page 来源列 dropdown list: which row's list is open and its highlight/scroll; the field rect
+    /// and option labels of that row are recorded by paint_settings_excel each frame and consumed by paint_settings
+    /// after the footer (so the list paints over the footer and its row interactions win the hit test).
+    pub excel_src_popup: Option<ExcelSrcPopup>,
+    pub excel_src_popup_field: Option<Rect>,
+    pub excel_src_popup_options: Vec<(String, String)>,
     pub serial_draft: Option<SerialDraft>,
     /// Deterministic detected-ports table for tests (production leaves this None and paint_settings_serial reads
     /// portinfo::present_ports() every frame). The tuples are (COM name, PresentInfo) in table order.
@@ -589,7 +595,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, enter_save: false, dev_src_popup: None, serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, enter_save: false, dev_src_popup: None, excel_src_popup: None, excel_src_popup_field: None, excel_src_popup_options: Vec::new(), serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
 }
 
 impl DialogState {
@@ -2307,7 +2313,7 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
         if dstate.settings_tab == i {
             p.line_segment([pos2(r.center().x - tw / 2.0, r.bottom() - 1.0), pos2(r.center().x + tw / 2.0, r.bottom() - 1.0)], Stroke::new(2.0, ACCENT));
         }
-        if resp.clicked() { dstate.settings_tab = i; }
+        if resp.clicked() { dstate.settings_tab = i; dstate.dev_src_popup = None; dstate.excel_src_popup = None; }
         tx += tw + 34.0;
     }
     p.line_segment([pos2(left, tab_y + 30.0), pos2(rect.right() - 24.0, tab_y + 30.0)], Stroke::new(1.0, LINE));
@@ -2347,6 +2353,7 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
         // 「已应用」— remember which button produced the result for main_view, and clear an older flash.
         dstate.settings_apply_requested = apply_clicked && !save_clicked;
         dstate.settings_applied_at = None;
+        dstate.dev_src_popup = None; dstate.excel_src_popup = None;
         if dstate.settings_tab == 0 {
             if let Some(draft) = dstate.serial_draft.clone() { return Some(DialogResult::SaveSerial(draft.rows)); }
         } else if dstate.settings_tab == 2 {
@@ -2360,6 +2367,34 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
             // calls _collect 706–746, which rebuilds the config from EVERY page regardless of the visible tab, then
             // validate_config + save_config. Emit the collect-everything result (main_view applies all drafts).
             return Some(DialogResult::SaveSettings);
+        }
+    }
+    // ---------------------------------------------- open Excel-page 来源列 dropdown list (drawn last: on top)
+    // CleanCombo list for the row recorded by paint_settings_excel: painted after the footer with the window-level
+    // painter so it overlays the footer buttons and rows below; picking runs sync_header on that excel_draft row
+    // (header = dict(available_columns).get(currentData, ""), so 未关联/unknown keys clear the header text) and closes
+    // the list. Enter with the list open picks the highlighted row (main_view suppresses the default 保存); Esc closes
+    // only the list; a click outside closes it without swallowing the click.
+    if result.is_none() {
+        if let (Some(pop), Some(field)) = (dstate.excel_src_popup.clone(), dstate.excel_src_popup_field) {
+            let opts = dstate.excel_src_popup_options.clone();
+            if !opts.is_empty() && pop.row < dstate.excel_draft.as_ref().map(|e| e.rows.len()).unwrap_or(0) {
+                let mut pstate = SrcComboPopup { active: pop.active.min(opts.len() - 1), scroll: pop.scroll };
+                let (picked, close) = paint_clean_combo_popup(ui, field, &opts, rect, &mut pstate);
+                if let Some(i) = picked {
+                    if let Some(row) = dstate.excel_draft.as_mut().and_then(|e| e.rows.get_mut(pop.row)) {
+                        row.column = opts[i].0.clone();
+                        let avail_here = available_columns(&state.cfg, state.workbook.as_ref());
+                        // sync_header (compact_settings 585–590): header = dict(self.available_columns).get(cb.currentData(), "")
+                        row.header = avail_here.iter().find(|(k, _)| *k == row.column).map(|(_, h)| h.clone()).unwrap_or_default();
+                    }
+                    dstate.excel_src_popup = None;
+                } else if close {
+                    dstate.excel_src_popup = None;
+                } else if let Some(p) = dstate.excel_src_popup.as_mut() {
+                    p.active = pstate.active; p.scroll = pstate.scroll;
+                }
+            }
         }
     }
     result
@@ -2506,6 +2541,13 @@ fn paint_settings_excel(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: 
     let rows_top = map.top() + 76.0;
     let row_h = 36.0_f32;
     let hint_top = map.bottom() - 30.0;
+    // Excel page 来源列 lists (CleanCombo, part 175): a click on a row's 来源列 field opens that row's dropdown list.
+    // The mutable borrow of excel_draft covers the loop, so clicks and the open list's row geometry are collected
+    // in locals and applied to dstate afterwards; paint_settings draws the list after the footer.
+    let popup_open_row: Option<usize> = dstate.excel_src_popup.as_ref().map(|p| p.row);
+    let mut src_click: Option<(usize, usize, usize)> = None;
+    let mut popup_field_here: Option<Rect> = None;
+    let mut popup_options_here: Vec<(String, String)> = Vec::new();
     let draft = dstate.excel_draft.as_mut().unwrap();
     let avail_dict: std::collections::BTreeMap<String, String> = available.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     let lf = theme::regular(12.5);
@@ -2523,24 +2565,32 @@ fn paint_settings_excel(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: 
         // ---- 来源列: FlatCombo "letter — header"
         let src_rect = Rect::from_min_size(pos2(lx(COL_SRC), cy - 15.0), vec2(W_SRC, 30.0));
         if available.is_empty() {
-            widgets::rounded(p, src_rect, 8, Color32::from_rgb(0xF2, 0xF4, 0xF7), Some(FIELD_LINE));
+            // _append_mapping_row 565–566: combo.addItem("尚未加载 Excel", ""); combo.setEnabled(False) — CleanCombo's
+            // disabled paint (clean_combo 206–213): #F9FAFB fill, #D0D5DD border, #98A2B3 text; no list, no tooltip.
+            widgets::rounded(p, src_rect, 7, Color32::from_rgb(0xF9, 0xFA, 0xFB), Some(Color32::from_rgb(0xD0, 0xD5, 0xDD)));
             let t = widgets::elide(ui, "尚未加载 Excel", &lf, W_SRC - 30.0);
-            widgets::text(p, pos2(src_rect.left() + 10.0, cy), Align2::LEFT_CENTER, &t, lf.clone(), SUBTLE);
+            widgets::text(p, pos2(src_rect.left() + 10.0, cy), Align2::LEFT_CENTER, &t, lf.clone(), Color32::from_rgb(0x98, 0xA2, 0xB3));
+            let _ = ui.interact(src_rect, ui.id().with(("set_excel_source", i)), Sense::hover());
         } else {
+            // _append_mapping_row 568–577: entries from excel_source_options (未关联 + offered "key — header" + fallback),
+            // tooltip = dict(available_columns).get(column, header) (empty → no tooltip); a click toggles the dropdown
+            // list (no cycling; the list itself is drawn by paint_settings after the footer).
             let (options, cur, shown) = excel_source_options(&row.column, &row.header, &available);
-            let resp = ui.interact(src_rect, ui.id().with(("set_excel_source", i)), Sense::click());
+            let resp0 = ui.interact(src_rect, ui.id().with(("set_excel_source", i)), Sense::click());
+            let tip = avail_dict.get(&row.column).cloned().unwrap_or_else(|| row.header.clone());
+            let resp = if tip.is_empty() { resp0 } else { resp0.on_hover_text(&tip) };
             let hovered = resp.hovered();
-            if hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-            widgets::rounded(p, src_rect, 8, SURFACE, Some(if hovered { Color32::from_rgb(0xB8, 0xC4, 0xD6) } else { FIELD_LINE }));
+            let open = popup_open_row == Some(i);
+            if hovered || open { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+            // CleanCombo paintEvent 200–227: white fill, #D0D5DD border (hover/open shows the focus colour #84ADFF),
+            // #1D2939 text, #667085 chevron; radius 7.
+            let border = if hovered || open { Color32::from_rgb(0x84, 0xAD, 0xFF) } else { Color32::from_rgb(0xD0, 0xD5, 0xDD) };
+            widgets::rounded(p, src_rect, 7, SURFACE, Some(border));
             let t = widgets::elide(ui, &shown, &lf, W_SRC - 34.0);
-            widgets::text(p, pos2(src_rect.left() + 10.0, cy), Align2::LEFT_CENTER, &t, lf.clone(), INK);
-            widgets::icon(p, Rect::from_min_size(pos2(src_rect.right() - 24.0, cy - 6.0), vec2(12.0, 12.0)), Icon::ChevronDown, MUTED_TEXT, 1.6);
-            if resp.clicked() {
-                let next = (cur + 1) % options.len();
-                row.column = options[next].0.clone();
-                // sync_header: header = dict(available_columns).get(cb.currentData(), "")
-                row.header = avail_dict.get(&row.column).cloned().unwrap_or_default();
-            }
+            widgets::text(p, pos2(src_rect.left() + 10.0, cy), Align2::LEFT_CENTER, &t, lf.clone(), Color32::from_rgb(0x1D, 0x29, 0x39));
+            widgets::icon(p, Rect::from_min_size(pos2(src_rect.right() - 24.0, cy - 6.0), vec2(12.0, 12.0)), Icon::ChevronDown, Color32::from_rgb(0x66, 0x70, 0x85), 1.6);
+            if open { popup_field_here = Some(src_rect); popup_options_here = options.iter().map(|(k, l)| (k.clone(), l.clone())).collect(); }
+            if resp.clicked() { src_click = Some((i, cur, options.len())); }
         }
         // ---- 表头文字 (centred read-only cell)
         let head_show = widgets::elide(ui, &row.header, &lf, W_HEAD);
@@ -2550,6 +2600,21 @@ fn paint_settings_excel(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: 
         text_input(ui, p, Rect::from_min_size(pos2(lx(COL_OFFSET), cy - 15.0), vec2(W_OFFSET, 30.0)), &mut row.offset, ui.id().with(("set_excel_offset", i)), true);
         text_input(ui, p, Rect::from_min_size(pos2(lx(COL_BLANK), cy - 15.0), vec2(W_BLANK, 30.0)), &mut row.blank, ui.id().with(("set_excel_blank", i)), false);
         p.line_segment([pos2(map.left() + 14.0, cy + row_h / 2.0), pos2(map.right() - 14.0, cy + row_h / 2.0)], Stroke::new(1.0, Color32::from_rgb(0xF1, 0xF4, 0xF8)));
+    }
+    // Apply the 来源列 list state collected during the row loop (draft borrow ended).
+    dstate.excel_src_popup_field = popup_field_here;
+    dstate.excel_src_popup_options = popup_options_here;
+    if let Some((clicked_row, cur, count)) = src_click {
+        if popup_open_row == Some(clicked_row) {
+            // mousePressEvent 187–190: clicking the field again hides its list.
+            dstate.excel_src_popup = None;
+        } else if count > 0 {
+            // showPopup 126–129: opens on the current option, scrolled into view. Clicking another row's field while
+            // a list is open switches to that row (the event filter hides the first list, this field opens its own).
+            let rows = count.min(COMBO_MAX_ROWS);
+            let scroll = if cur >= rows { (cur + 1 - rows) as f32 * COMBO_ROW_H } else { 0.0 };
+            dstate.excel_src_popup = Some(ExcelSrcPopup { row: clicked_row, active: cur, scroll });
+        }
     }
     // ---- hint label under the table (compact_settings.py 538–539)
     let mut hline_y = hint_top + 4.0;
@@ -2905,6 +2970,12 @@ pub const COMBO_PAD: f32 = 6.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SrcComboPopup { pub active: usize, pub scroll: f32 }
+
+/// Open 来源列 dropdown list of the Settings → Excel page (compact_settings._append_mapping_row 564–590: FlatCombo
+/// per mapping row). Same CleanCombo list as the device dialog, owned by the row `row` of excel_draft; picking a row
+/// runs sync_header there (header = dict(available_columns).get(currentData, "") — unknown keys clear the header).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExcelSrcPopup { pub row: usize, pub active: usize, pub scroll: f32 }
 
 /// CleanCombo.showPopup 130–143: the list is max(180, field width) wide and min(count, 8) rows tall plus 2×6 px
 /// padding, flush under the field; it flips flush above it when it would not fit inside `window` (the dialog rect)

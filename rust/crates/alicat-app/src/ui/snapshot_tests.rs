@@ -8811,8 +8811,8 @@ fn excel_mapping_save_persists_logs_unit_declarations_and_keeps_connection() {
 #[test]
 fn settings_excel_page_edits_and_saves_through_the_dialog_like_python() {
     // Settings → Excel (compact_settings._build_excel 510–541 / _append_mapping_row 545–590 / _collect 721–739):
-    // 数据文件 card (workbook path + hint) and the 列映射 table: 设备 (tinted, read-only), 来源列 (combo cycling
-    // through 未关联（不喂数据） + every available workbook column "letter — header"; changing it syncs 表头文字),
+    // 数据文件 card (workbook path + hint) and the 列映射 table: 设备 (tinted, read-only), 来源列 (dropdown list of
+    // 未关联（不喂数据） + every available workbook column "letter — header"; picking one syncs 表头文字),
     // 表头文字 (read-only), 倍率 / 偏移 (numeric text fields) and 空值策略 (text field). An invalid 倍率 on 保存 keeps
     // the dialog open with inline error + WARN and writes nothing; a valid save persists cfg.excel.mappings and
     // closes the dialog.
@@ -8866,13 +8866,29 @@ fn settings_excel_page_edits_and_saves_through_the_dialog_like_python() {
     let row_y = |i: f32| 502.0 + 36.0 * i;
     let src_x = 24.0 + 178.0 + 125.0; let scale_x = 24.0 + 588.0 + 48.0; let offset_x = 24.0 + 694.0 + 48.0; let blank_x = 24.0 + 800.0 + 52.0;
     let save_btn = egui::pos2(984.0 - 24.0 - 56.0 + 28.0, 807.0 - 52.0 + 15.0);
-    // (1) 来源列 combo cycles: H → I → J → K → 未关联 → A → B → C → H, 表头文字 syncs to the chosen column
+    // (1) 来源列 combo opens the CleanCombo dropdown list (P5c part 175; no cycling): pick H → I → J → K → 未关联 →
+    //     A → B → C → H; each pick sets the column and sync_header syncs 表头文字 (offered key → its available header;
+    //     未关联 → ""). The list opens on the row's current option; a row click picks it and closes the list.
     let expect: [(&str, &str); 8] = [("I", "C2H4 MFC (sccm)"), ("J", "稀释剂 MFC (slpm)"), ("K", "co-flow"), ("", ""), ("A", "时间"), ("B", "CH4设定"), ("C", "CH4实测"), ("H", "CH4 MFC (sccm)")];
     for (step, (col, head)) in expect.iter().enumerate() {
+        let d0 = draft(&harn);
+        let (opts, cur, _) = crate::ui::dialogs::excel_source_options(&d0.rows[0].column, &d0.rows[0].header, &avail);
+        let idx = opts.iter().position(|(k, _)| k == col).unwrap_or_else(|| panic!("option for target column {col}"));
         lclick(&mut harn, egui::pos2(src_x, row_y(0.0)));
+        let pop = harn.state().dialog_state.excel_src_popup.clone().expect("clicking 来源列 opens the row's list");
+        assert_eq!((pop.row, pop.active), (0, cur), "the list opens on the row's current option");
+        let field = egui::Rect::from_min_size(egui::pos2(src_x - 125.0, row_y(0.0) - 15.0), egui::vec2(250.0, 30.0));
+        let max_scroll = opts.len().saturating_sub(crate::ui::dialogs::COMBO_MAX_ROWS) as f32 * crate::ui::dialogs::COMBO_ROW_H;
+        let scroll = (idx as f32 * crate::ui::dialogs::COMBO_ROW_H).min(max_scroll);
+        { let ps = harn.state_mut().dialog_state.excel_src_popup.as_mut().unwrap(); ps.scroll = scroll; ps.active = idx; }
+        harn.step(); harn.step();
+        let popup = crate::ui::dialogs::combo_popup_rect(field, opts.len(), harn.state().last_layout.window);
+        let row = crate::ui::dialogs::combo_popup_row_rect(popup, scroll, idx);
+        lclick(&mut harn, row.center());
+        assert!(harn.state().dialog_state.excel_src_popup.is_none(), "picking a row closes the list");
         let d = draft(&harn);
-        assert_eq!((d.rows[0].column.as_str(), d.rows[0].header.as_str()), (*col, *head), "click {} of the 来源列 combo", step + 1);
-        assert_eq!(d.rows[0].scale, "1", "cycling the column leaves the other cells alone");
+        assert_eq!((d.rows[0].column.as_str(), d.rows[0].header.as_str()), (*col, *head), "pick {} from the 来源列 list", step + 1);
+        assert_eq!(d.rows[0].scale, "1", "picking a column leaves the other cells alone");
         assert_eq!((d.rows[1].column.as_str(), d.rows[1].header.as_str()), ("I", "C2H4 MFC (sccm)"), "other rows untouched");
     }
     // (2) edit the numeric cells and the blank-policy cell of row 0
@@ -18680,10 +18696,10 @@ fn excel_draft_preserves_mapping_column_case_and_excel_source_options_follow_pyt
     d4.rows[0].column = " b ".into();
     d4.apply_to(&mut cfg4, &avail_single).unwrap();
     assert_eq!((cfg4.excel.mappings[0].column.as_str(), cfg4.excel.mappings[0].header.as_str()), ("B", "压力"), "draft cell trimmed + uppercased, header from the available dictionary");
-    // (D) kittest: the Excel page shows the mixed-case key as bound: clicking the row's 来源列 cell advances to the
-    //     NEXT offered key (the key following 101.325kPa!H in the real workbook's ordered list) and sync_header sets
-    //     the header cell to that key's header. If from_cfg had upper-cased the column the row would start at 未关联
-    //     and the first click would land on the FIRST offered key instead.
+    // (D) kittest: the Excel page shows the mixed-case key as bound: clicking the row's 来源列 cell opens the dropdown
+    //     list on that key's option (未关联 is index 0); picking the key following 101.325kPa!H in the real workbook's
+    //     ordered list sets the column and sync_header writes its header text. If from_cfg had upper-cased the column
+    //     the list would open on 未关联 (index 0) instead.
     let dir = std::env::temp_dir().join(format!("alicat-xlsrc-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut st = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
@@ -18711,10 +18727,24 @@ fn excel_draft_preserves_mapping_column_case_and_excel_source_options_follow_pyt
     let content_top = rect.top() + 332.0;
     let rows_top = content_top + 66.0 + 10.0 + 76.0;
     let src_center = |row: usize| egui::pos2(map_left + 178.0 + 125.0, rows_top + row as f32 * 36.0 + 18.0);
-    lclick(&mut h, src_center(0));
-    let d = h.state().dialog_state.excel_draft.clone().unwrap();
+    let src_rect = |row: usize| egui::Rect::from_min_size(egui::pos2(map_left + 178.0, rows_top + row as f32 * 36.0 + 3.0), egui::vec2(250.0, 30.0));
+    lclick(&mut h, src_rect(0).center());
+    // P5c part 175: 来源列 opens the CleanCombo list (no cycling); pick the option after 101.325kPa!H from the list.
+    let pop = h.state().dialog_state.excel_src_popup.clone().expect("clicking 来源列 opens the list");
+    let (options, cur, _) = excel_source_options("101.325kPa!H", "CH4 MFC (sccm)", &real_avail);
+    assert_eq!((pop.row, pop.active, cur), (0, key_pos + 1, key_pos + 1), "the list opens on the bound key's option (未关联 is index 0)");
     let next_key = real_avail[key_pos + 1].0.clone();
-    assert_eq!((d.rows[0].column.as_str(), d.rows[0].header.as_str()), (next_key.as_str(), real_avail[key_pos + 1].1.as_str()), "clicking the bound mixed-case row advances to the NEXT offered key ({} → {}) and its header cell takes that key's available header", "101.325kPa!H", next_key);
+    let next_idx = options.iter().position(|(k, _)| k == &next_key).expect("option for the next offered key");
+    let max_scroll = options.len().saturating_sub(crate::ui::dialogs::COMBO_MAX_ROWS) as f32 * crate::ui::dialogs::COMBO_ROW_H;
+    let scroll = (next_idx as f32 * crate::ui::dialogs::COMBO_ROW_H).min(max_scroll);
+    { let st = h.state_mut().dialog_state.excel_src_popup.as_mut().unwrap(); st.scroll = scroll; st.active = next_idx; }
+    h.step(); h.step();
+    let popup = crate::ui::dialogs::combo_popup_rect(src_rect(0), options.len(), rect);
+    let row = crate::ui::dialogs::combo_popup_row_rect(popup, scroll, next_idx);
+    lclick(&mut h, row.center());
+    assert!(h.state().dialog_state.excel_src_popup.is_none(), "picking a row closes the list");
+    let d = h.state().dialog_state.excel_draft.clone().unwrap();
+    assert_eq!((d.rows[0].column.as_str(), d.rows[0].header.as_str()), (next_key.as_str(), real_avail[key_pos + 1].1.as_str()), "picking the key after 101.325kPa!H sets that column and sync_header writes its offered header");
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -19534,6 +19564,181 @@ fn device_dialog_source_dropdown_opens_lists_cleancombo_style_and_pick_keyboard_
         }
     }
     assert!(tip_px > 50, "a tooltip is painted under the hovered field: {tip_px} non-white pixels");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_excel_page_source_dropdown_opens_lists_syncs_header_tooltip_and_disabled_without_workbook_like_python() {
+    // P5c part 175: compact_settings._append_mapping_row 545–590 + sync_header 585–590 — the Excel page 来源列 is a
+    // FlatCombo (CleanCombo) per mapping row: enabled with workbook columns (white field, #D0D5DD border, #1D2939
+    // text, #667085 chevron; hover/open shows #84ADFF; tooltip = dict(available).get(column, header)) and clicking
+    // opens the same CleanCombo list as the device dialog (28 px rows, max 8 + #CBD5E1 scrollbar, #EFF4FF pill /
+    // #1D4ED8 text, #D0D5DD border radius 10). Picking a row runs sync_header: header_TEXT = dict(available).get(key,
+    // "") — offered keys bring their header, 未关联 and unknown fallback keys clear the header cell. With no workbook
+    // columns the field is disabled (addItem("尚未加载 Excel", ""); setEnabled(False)): #F9FAFB fill, #D0D5DD border,
+    // #98A2B3 text, no list and no tooltip. Esc closes only the list, Enter picks the highlighted row without saving,
+    // a click outside closes the list, switching tabs closes it; only the draft changes (no cfg/disk write).
+    use egui_kittest::Harness;
+    use crate::ui::dialogs::{available_columns, excel_source_options, combo_popup_rect, combo_popup_row_rect, excel_source_options as eso, COMBO_MAX_ROWS, COMBO_ROW_H, ExcelDraft};
+    use alicat_core::model::{DeviceConfig, MappingConfig};
+    use crate::ui::Dialog;
+    let mut cfg = AppConfig::default();
+    cfg.devices.push(DeviceConfig { id: "d1".into(), label: "设备一".into(), ..Default::default() });
+    cfg.excel.mappings.push(MappingConfig { device_id: "d1".into(), column: "101.325kPa!H".into(), header: "CH4 MFC (sccm)".into(), ..Default::default() });
+    let dir = std::env::temp_dir().join(format!("alicat-xlpopup-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str, wb: bool| -> (UiState, std::path::PathBuf) {
+        let mut st = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+        let path = dir.join(format!("{name}.json"));
+        st.config_path_override = Some(path.clone()); st.stats_path = dir.join(format!("{name}.stats.json")); st.set_session_base(dir.join(format!("{name}.logs")));
+        st.freeze_poll = true; st.logs.clear();
+        if wb { assert!(st.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref())); }
+        (st, path)
+    };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    // ---------------- (A) workbook loaded
+    let (st, path) = mk("list", true);
+    let real_avail = available_columns(&st.cfg, st.workbook.as_ref());
+    let key_pos = real_avail.iter().position(|(k, _)| k == "101.325kPa!H").expect("real key 101.325kPa!H");
+    assert!(real_avail.len() > COMBO_MAX_ROWS, "enough columns to overflow 8 rows");
+    let mut v = MainView::dialog_only(st, Dialog::Settings);
+    v.dialog_state.settings_tab = 1;
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let rect = h.state().last_layout.window;
+    let map_left = rect.left() + 24.0;
+    let rows_top = rect.top() + 332.0 + 66.0 + 10.0 + 76.0;
+    let src_rect = |row: usize| egui::Rect::from_min_size(egui::pos2(map_left + 178.0, rows_top + row as f32 * 36.0 + 3.0), egui::vec2(250.0, 30.0));
+    let d0 = h.state().dialog_state.excel_draft.clone().expect("draft initialised");
+    assert_eq!((d0.rows[0].column.as_str(), d0.rows[0].header.as_str()), ("101.325kPa!H", "CH4 MFC (sccm)"), "from_cfg keeps the bound mixed-case key");
+    assert!(h.state().dialog_state.excel_src_popup.is_none());
+    // open the list
+    lclick(&mut h, src_rect(0).center());
+    let pop = h.state().dialog_state.excel_src_popup.clone().expect("clicking 来源列 opens the row's list");
+    assert_eq!((pop.row, pop.active), (0, key_pos + 1), "opens on the bound key's option (未关联 is index 0)");
+    assert!(h.state().dialog_state.excel_src_popup_field.is_some(), "the row's field rect was recorded for the shared painter");
+    assert_eq!(h.state().dialog_state.excel_draft.as_ref().unwrap().rows[0].header, "CH4 MFC (sccm)", "opening the list does not touch the draft");
+    // geometry + pixels of the painted list
+    let (opts, cur0, _) = excel_source_options("101.325kPa!H", "CH4 MFC (sccm)", &real_avail);
+    let count = opts.len();
+    assert_eq!(cur0, key_pos + 1);
+    let popup = combo_popup_rect(src_rect(0), count, rect);
+    assert_eq!((popup.left(), popup.top()), (src_rect(0).left(), src_rect(0).bottom()), "flush under the field (it fits inside the 807 px window)");
+    assert_eq!((popup.width(), popup.height()), (250.0, 8.0 * 28.0 + 12.0), "width max(180, field width); 8 visible rows");
+    let img = h.render().expect("render open Excel-page list");
+    let count_col = |im: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < im.width() && (y as u32) < im.height() { let px = im.get_pixel(x as u32, y as u32); if px[0] == c[0] && px[1] == c[1] && px[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let white = [0xFFu8, 0xFF, 0xFF]; let border_c = [0xD0u8, 0xD5, 0xDD]; let pill_c = [0xEFu8, 0xF4, 0xFF]; let text_c = [0x1Du8, 0x4E, 0xD8]; let track_c = [0xCBu8, 0xD5, 0xE1]; let focus_c = [0x84u8, 0xAD, 0xFF];
+    assert!(count_col(&img, popup, white) > 5000, "white list panel");
+    assert!(count_col(&img, popup, border_c) > 100, "1 px #D0D5DD border");
+    let active_row = combo_popup_row_rect(popup, pop.scroll, pop.active);
+    let active_pill = egui::Rect::from_min_size(egui::pos2(active_row.left(), active_row.top() + 4.0), egui::vec2(active_row.width(), 20.0));
+    assert!(active_pill.bottom() <= popup.bottom() - 6.0 + 0.5 && active_pill.top() >= popup.top() + 6.0 - 0.5, "the active option is inside the 8-row viewport");
+    assert!(count_col(&img, active_pill, pill_c) > 2000, "#EFF4FF pill on the active row: {}", count_col(&img, active_pill, pill_c));
+    assert!(count_col(&img, active_pill, text_c) > 5, "#1D4ED8 text on the active row");
+    let sb = egui::Rect::from_min_max(egui::pos2(popup.right() - 6.0 - 10.0, popup.top() + 6.0), egui::pos2(popup.right() - 6.0, popup.bottom() - 6.0));
+    assert!(count_col(&img, sb, track_c) > 20, "#CBD5E1 scrollbar thumb for a list longer than 8 rows");
+    assert!(count_col(&img, src_rect(0), focus_c) > 40, "the open field shows the focus border #84ADFF: {}", count_col(&img, src_rect(0), focus_c));
+    // keyboard: ArrowDown moves the highlight to the next option, Enter picks it (this is NOT the dialog's 保存)
+    key(&mut h, egui::Key::ArrowDown);
+    let pop = h.state().dialog_state.excel_src_popup.clone().unwrap();
+    assert_eq!(pop.active, cur0 + 1, "ArrowDown moves the highlight to the next option");
+    let picked_key = opts[pop.active].0.clone();
+    let picked_header = real_avail.iter().find(|(k, _)| *k == picked_key).map(|(_, h)| h.clone()).expect("an offered key");
+    key(&mut h, egui::Key::Enter);
+    assert!(h.state().dialog_state.excel_src_popup.is_none(), "Enter picks the highlighted row and closes the list");
+    assert_eq!(h.state().dialog, Dialog::Settings, "Enter with the list open does not press the 保存 button (the settings dialog stays open)");
+    assert!(h.state().dialog_state.settings_applied_at.is_none() && !path.exists(), "nothing applied or saved");
+    let d = h.state().dialog_state.excel_draft.clone().unwrap();
+    assert_eq!((d.rows[0].column.as_str(), d.rows[0].header.as_str()), (picked_key.as_str(), picked_header.as_str()), "sync_header writes the offered header text of the picked key");
+    assert_eq!((h.state().state.cfg.excel.mappings[0].column.as_str(), h.state().state.cfg.excel.mappings[0].header.as_str()), ("101.325kPa!H", "CH4 MFC (sccm)"), "only excel_draft changed; cfg untouched");
+    // pick 未关联（不喂数据）: index 0 → sync_header clears the header text
+    lclick(&mut h, src_rect(0).center());
+    let _ = h.state().dialog_state.excel_src_popup.clone().expect("reopened on the current option");
+    { let p = h.state_mut().dialog_state.excel_src_popup.as_mut().unwrap(); p.scroll = 0.0; p.active = 0; }
+    h.step(); h.step();
+    let row0 = combo_popup_row_rect(combo_popup_rect(src_rect(0), count, rect), 0.0, 0);
+    lclick(&mut h, row0.center());
+    assert!(h.state().dialog_state.excel_src_popup.is_none(), "picking closes the list");
+    let d = h.state().dialog_state.excel_draft.clone().unwrap();
+    assert_eq!((d.rows[0].column.as_str(), d.rows[0].header.as_str()), ("", ""), "未关联 → column \"\"; sync_header dict.get(\"\", \"\") clears the header cell");
+    assert_eq!(h.state().state.cfg.excel.mappings[0].column, "101.325kPa!H", "cfg mapping unchanged");
+    // a remembered but no-longer-offered column is appended as a fallback entry; picking it clears the header too
+    { let r = &mut h.state_mut().dialog_state.excel_draft.as_mut().unwrap().rows[0]; r.column = "zzz".into(); r.header = "旧表头".into(); }
+    h.step(); h.step();
+    lclick(&mut h, src_rect(0).center());
+    let pop = h.state().dialog_state.excel_src_popup.clone().expect("list with a fallback entry opens");
+    let (opts3, cur3, _) = eso("zzz", "旧表头", &real_avail);
+    assert_eq!(cur3, opts3.len() - 1, "the fallback entry is last and selected");
+    assert_eq!(pop.active, cur3);
+    let rowz = combo_popup_row_rect(combo_popup_rect(src_rect(0), opts3.len(), rect), pop.scroll, cur3);
+    lclick(&mut h, rowz.center());
+    let d = h.state().dialog_state.excel_draft.clone().unwrap();
+    assert_eq!((d.rows[0].column.as_str(), d.rows[0].header.as_str()), ("zzz", ""), "picking the fallback keeps the column text and sync_header clears the header (dict.get miss → \"\")");
+    assert!(h.state().dialog_state.excel_src_popup.is_none());
+    // a click outside the rows closes the list without changing the draft
+    lclick(&mut h, src_rect(0).center());
+    assert!(h.state().dialog_state.excel_src_popup.is_some());
+    lclick(&mut h, egui::pos2(rect.left() + 60.0, rect.top() + 120.0));
+    assert!(h.state().dialog_state.excel_src_popup.is_none(), "outside click closes the list");
+    assert_eq!(h.state().dialog, Dialog::Settings);
+    assert_eq!((h.state().dialog_state.excel_draft.as_ref().unwrap().rows[0].column.as_str(), h.state().dialog_state.excel_draft.as_ref().unwrap().rows[0].header.as_str()), ("zzz", ""), "draft unchanged by the outside click");
+    // switching tab closes the list (here: to 安全 tab 2, then back to Excel tab 1)
+    lclick(&mut h, src_rect(0).center());
+    assert!(h.state().dialog_state.excel_src_popup.is_some());
+    lclick(&mut h, egui::pos2(map_left + 149.0 + 14.0, rect.top() + 290.0 + 15.0));
+    assert_eq!(h.state().dialog_state.settings_tab, 2, "clicked the 安全 tab");
+    assert!(h.state().dialog_state.excel_src_popup.is_none(), "switching tabs closes the Excel-page list");
+    lclick(&mut h, egui::pos2(map_left + 87.0 + 14.0, rect.top() + 290.0 + 15.0));
+    assert_eq!(h.state().dialog_state.settings_tab, 1, "back on the Excel tab");
+    // Esc closes the list only; the next Esc closes the dialog
+    lclick(&mut h, src_rect(0).center());
+    assert!(h.state().dialog_state.excel_src_popup.is_some());
+    key(&mut h, egui::Key::Escape);
+    assert!(h.state().dialog_state.excel_src_popup.is_none(), "Esc hides the list");
+    assert_eq!(h.state().dialog, Dialog::Settings, "…and leaves the settings dialog open");
+    assert_eq!((h.state().dialog_state.excel_draft.as_ref().unwrap().rows[0].column.as_str(), h.state().dialog_state.excel_draft.as_ref().unwrap().rows[0].header.as_str()), ("zzz", ""), "Esc leaves the selection as it was");
+    key(&mut h, egui::Key::Escape);
+    assert_eq!(h.state().dialog, Dialog::None, "a second Esc closes the dialog as before");
+    drop(h);
+    // ---------------- (B) no workbook columns: disabled 「尚未加载 Excel」 placeholder, no list
+    let (st, path) = mk("empty", false);
+    let mut v = MainView::dialog_only(st, Dialog::Settings);
+    v.dialog_state.settings_tab = 1;
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let img = h.render().expect("render disabled source field");
+    let fill = [0xF9u8, 0xFA, 0xFB]; let off_text = [0x98u8, 0xA2, 0xB3]; let old_fill = [0xF2u8, 0xF4, 0xF7]; let ink_text = [0x1Du8, 0x29, 0x39];
+    assert!(count_col(&img, src_rect(0), fill) > 4000, "disabled field fill #F9FAFB: {}", count_col(&img, src_rect(0), fill));
+    assert_eq!(count_col(&img, src_rect(0), old_fill), 0, "the old #F2F4F7 disabled grey is gone");
+    assert!(count_col(&img, src_rect(0), border_c) > 80, "#D0D5DD border on the disabled field");
+    assert!(count_col(&img, src_rect(0), off_text) > 5, "#98A2B3 disabled text「尚未加载 Excel」");
+    assert_eq!(count_col(&img, src_rect(0), ink_text), 0, "no enabled #1D2939 text in the disabled field");
+    let d_before = h.state().dialog_state.excel_draft.clone().unwrap();
+    assert_eq!(d_before.rows[0].column, "101.325kPa!H", "the bound column is kept while no workbook columns exist");
+    lclick(&mut h, src_rect(0).center());
+    assert!(h.state().dialog_state.excel_src_popup.is_none(), "a disabled field opens no list");
+    assert!(h.state().dialog_state.excel_src_popup_field.is_none());
+    assert_eq!(h.state().dialog, Dialog::Settings);
+    let d = h.state().dialog_state.excel_draft.clone().unwrap();
+    assert_eq!(d, d_before, "the draft row is untouched by clicking the disabled field");
+    assert!(!path.exists());
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }
