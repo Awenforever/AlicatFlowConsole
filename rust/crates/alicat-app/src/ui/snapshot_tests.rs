@@ -15925,7 +15925,9 @@ fn diagnostics_port_options_picker_choose_and_apply_like_python() {
     };
     // Geometry at 1280×860: dialog 1180×720 centred → min (50,70); 问题 page body top 256; first card 66 tall;
     // chip centre y = 256+22 = 278; 改用 is right aligned (10 px margin, text + 24 wide ≈ 48); picker 120 wide, 6 px
-    // left of it (top 265, bottom 291); dropdown rows start at 299, 26 px each, 4 px inset.
+    // left of it (top 265, bottom 291). Part 188: the list is the shared CleanCombo popup — max(180, 120) = 180 wide,
+    // flush under the field at y 291, rows of 28 px from 297 (2 candidates → 2 rows, popup 68 tall); the two
+    // click points below (y 312 and 338) fall in row 0 (297..325) and row 1 (325..353).
     let picker = egui::pos2(1088.0, 278.0);
     let apply_btn = egui::pos2(1178.0, 278.0);
     let item0 = egui::pos2(1088.0, 312.0);
@@ -21727,6 +21729,152 @@ fn settings_serial_candidate_table_and_page_scroll_like_python() {
     // the 用作… button sits under that row at 662..692; with nothing selected it shows the information box
     lclick(&mut harn, egui::pos2(x + 175.0, 662.0 + 15.0));
     assert_eq!(harn.state().dialog_state.error_prompt, Some(("填入串口".to_string(), vec!["先在上表选中要改的串口组，再在下表选中实际端口。".to_string()])), "用作 with nothing selected → 填入串口 information box");
+    drop(harn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn diagnostics_port_picker_cleancombo_list_like_python() {
+    // P5c part 188 (R204): compact_diagnostics._issue_card 328–330 builds the port_options picker as picker = FlatCombo()
+    // (now CleanCombo) with the candidate ports as items — the same widget class as the Device dialog combos, i.e. the
+    // CleanCombo field look and list popup (clean_combo.py). Rust used a plain field() with an ad-hoc 26 px panel 4 px
+    // below the field: no hover/open border accent, no keyboard navigation, no 8-row viewport / wheel scrolling for long
+    // candidate lists, no flip inside the dialog, and Esc closed the whole diagnostics dialog while the list was open.
+    // Now (ui/dialogs.rs paint_diag_issues): paint_clean_combo_field + the shared paint_clean_combo_popup — max(180, field
+    // width) wide, min(count, 8) rows of 28 px in a 6 px inset list, flush under the field or flipped above it inside the
+    // dialog rect, hover/active #EFF4FF pill, ArrowUp/ArrowDown move the active row (kept visible), Enter picks it, a row
+    // click picks it, wheel scrolls lists > 8 rows (#CBD5E1 thumb); DialogState.diag_port_active / diag_port_scroll keep
+    // the list state; main_view closes only the list on Esc (dialog stays open).
+    use crate::ui::dialogs::{combo_popup_rect, combo_popup_row_rect};
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    let dir = std::env::temp_dir().join(format!("alicat-port-pick-cc-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.cfg.ports[0].port = "COM80".into();
+    for p in state.cfg.ports.iter_mut() { p.vid.clear(); p.pid.clear(); p.serial_number.clear(); p.description.clear(); }
+    state.set_session_base(dir.join("logs"));
+    state.stats_path = dir.join("stats.json");
+    state.config_path_override = Some(dir.join("config.json"));
+    state.push_log("INFO", "端口选择 CleanCombo 测试".into());
+    // 10 free system ports → 10 candidates, more than the 8-row CleanCombo viewport (COM21..COM30 in name order)
+    let fake_ports: Vec<alicat_core::diagnostics::SystemPortInfo> = (0..10).map(|i| alicat_core::diagnostics::SystemPortInfo {
+        device: format!("COM{}", 21 + i), description: format!("USB Serial Port {}", i), vid: "0403".into(), pid: "6001".into(), serial_number: format!("S{}", i) }).collect();
+    let mut view = MainView::new(state);
+    view.dialog = Dialog::Diagnostics;
+    view.dialog_state.diag_ports = Some(fake_ports.clone());
+    view.dialog_state.diag_ports_at = Some(std::time::Instant::now());
+    view.refresh_diagnostics();
+    view.dialog_state.diag_report_dir = Some(dir.clone());
+    let f = view.dialog_state.diagnostics.iter().find(|f| f.fix.as_deref() == Some("port_options")).cloned().expect("10 free ports → a port_options finding");
+    let names: Vec<String> = f.data["port_fix"]["candidates"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+    assert_eq!(names, (0..10).map(|i| format!("COM{}", 21 + i)).collect::<Vec<_>>(), "10 candidates in name order");
+    view.dialog_state.diag_ports_at = Some(std::time::Instant::now());
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1280.0, 860.0)).with_max_steps(8)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step();
+    let click = |hh: &mut Harness<MainView>, pos: egui::Pos2| {
+        hh.event(egui::Event::PointerMoved(pos)); hh.step(); hh.step();
+        hh.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); hh.step();
+        hh.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); hh.step(); hh.step();
+    };
+    let key = |hh: &mut Harness<MainView>, k: egui::Key| {
+        hh.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); hh.step(); hh.step();
+    };
+    let wheel = |hh: &mut Harness<MainView>, dy: f32| {
+        hh.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), modifiers: Default::default(), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown });
+        for _ in 0..40 { hh.step(); }
+    };
+    // Geometry at 1280×860: dialog 1180×720 centred → rect (50,70)..(1230,790); 问题 page body top 256; first card 66 tall;
+    // chip centre y = 278; 改用 right aligned (~48 wide); picker 120×26 at (1028,265)..(1148,291).
+    let dialog = egui::Rect::from_min_size(egui::pos2(50.0, 70.0), egui::vec2(1180.0, 720.0));
+    let field = egui::Rect::from_min_size(egui::pos2(1028.0, 265.0), egui::vec2(120.0, 26.0));
+    let picker = egui::pos2(1088.0, 278.0);
+    let apply_btn = egui::pos2(1178.0, 278.0);
+    // CleanCombo popup: max(180, 120) = 180 wide, min(10, 8) = 8 rows × 28 + 2×6 pad = 236 tall, flush under the field
+    let popup = combo_popup_rect(field, 10, dialog);
+    assert_eq!((popup.left(), popup.top(), popup.width(), popup.height()), (1028.0, 291.0, 180.0, 236.0), "CleanCombo list rect: {popup:?}");
+    let row = |i: usize, scroll: f32| combo_popup_row_rect(popup, scroll, i);
+    assert_eq!((row(0, 0.0).top(), row(0, 0.0).height(), row(0, 0.0).left()), (297.0, 28.0, 1034.0), "row 0 sits in the 6 px inset list: {:?}", row(0, 0.0));
+    let pick = |hh: &Harness<MainView>| -> Option<usize> { hh.state().dialog_state.diag_port_pick.get("bus1").copied() };
+    let active = |hh: &Harness<MainView>| -> usize { hh.state().dialog_state.diag_port_active };
+    let scroll = |hh: &Harness<MainView>| -> f32 { hh.state().dialog_state.diag_port_scroll };
+    let open = |hh: &Harness<MainView>| -> bool { hh.state().dialog_state.diag_port_menu.as_deref() == Some("bus1") };
+    // (1) closed: nothing stored, first candidate shown by default
+    assert_eq!(pick(&harn), None);
+    assert!(!open(&harn));
+    // (2) click the field → CleanCombo opens on the current row (0) at scroll 0; the list is not painted at the old ad-hoc
+    //     position: y 296 was inside the old 26 px panel but is padding above the first 28 px row (297..325)
+    click(&mut harn, picker);
+    assert!(open(&harn), "clicking the CleanCombo field opens the candidate list");
+    assert_eq!((active(&harn), scroll(&harn)), (0, 0.0), "opens on the current candidate, scrolled into view");
+    // (3) keyboard: ArrowDown moves the active row (kept in view), Enter picks it and closes the list
+    key(&mut harn, egui::Key::ArrowDown);
+    key(&mut harn, egui::Key::ArrowDown);
+    assert_eq!(active(&harn), 2, "two ArrowDowns move the active row from 0 to 2");
+    assert_eq!(pick(&harn), None, "moving the active row does not pick yet");
+    key(&mut harn, egui::Key::Enter);
+    assert_eq!(pick(&harn), Some(2), "Enter picks the active candidate (COM23)");
+    assert!(!open(&harn), "picking closes the list");
+    assert_eq!(harn.state().state.cfg.ports[0].port, "COM80", "picking alone does not touch the config");
+    // (4) open on the stored pick; ArrowDown past the 8-row viewport scrolls the list; Esc closes only the list while the
+    //     diagnostics dialog stays open, and a second Esc closes the dialog
+    click(&mut harn, picker);
+    assert!(open(&harn));
+    assert_eq!((active(&harn), scroll(&harn)), (2, 0.0), "reopening starts on the stored candidate 2 at the top");
+    for _ in 0..6 { key(&mut harn, egui::Key::ArrowDown); }
+    assert_eq!(active(&harn), 8, "six more ArrowDowns → active row 8 (COM29)");
+    assert_eq!(scroll(&harn), 28.0, "active row 8 no longer fits the 8-row viewport → the list scrolls by one 28 px row");
+    key(&mut harn, egui::Key::Escape);
+    assert!(!open(&harn), "Esc with the list open hides only the list");
+    assert_eq!(harn.state().dialog, Dialog::Diagnostics, "the diagnostics dialog stays open after the first Esc");
+    assert_eq!(pick(&harn), Some(2), "Esc keeps the stored pick");
+    key(&mut harn, egui::Key::Escape);
+    assert_eq!(harn.state().dialog, Dialog::None, "the next Esc closes the diagnostics dialog as usual");
+    // (5) reopen the dialog's picker is not possible after closing: re-enter the diagnostics dialog state directly for the
+    //     remaining list checks (fresh MainView dialog, same cfg)
+    harn.state_mut().dialog = Dialog::Diagnostics;
+    harn.state_mut().dialog_state.diag_ports = Some(fake_ports.clone());
+    harn.state_mut().dialog_state.diag_ports_at = Some(std::time::Instant::now());
+    harn.step(); harn.step();
+    click(&mut harn, picker);
+    assert!(open(&harn));
+    assert_eq!((active(&harn), scroll(&harn)), (2, 0.0), "reopened on the stored pick 2 at the top again");
+    // (6) wheel over the list scrolls it: 10 candidates − 8 visible rows → max scroll (10−8)×28 = 56 px
+    harn.event(egui::Event::PointerMoved(egui::pos2(1088.0, 400.0))); harn.step();
+    wheel(&mut harn, -28.0);
+    assert!((scroll(&harn) - 28.0).abs() < 0.01, "wheel −28 over the popup scrolls the list one row: {}", scroll(&harn));
+    assert_eq!(active(&harn), 2, "scrolling does not move the active row");
+    // the bottom visible row after scrolling 28 px is row 8 (COM29): screen y 297 + 8×28 − 28 = 493..521, centre 507
+    let hit = row(8, 28.0);
+    assert_eq!((hit.top(), hit.bottom(), hit.left()), (493.0, 521.0, 1034.0));
+    click(&mut harn, egui::pos2(1088.0, 507.0));
+    assert_eq!(pick(&harn), Some(8), "clicking row 8 of the scrolled list picks COM29");
+    assert!(!open(&harn), "a row click closes the list");
+    // (7) reopening on pick 8 (below the 8-row viewport) opens scrolled so the active row is visible: (8+1−8)×28 = 28
+    click(&mut harn, picker);
+    assert!(open(&harn));
+    assert_eq!((active(&harn), scroll(&harn)), (8, 28.0), "opening on candidate 8 (last visible row) starts scrolled by 28 px");
+    key(&mut harn, egui::Key::ArrowDown);
+    assert_eq!((active(&harn), scroll(&harn)), (9, 56.0), "ArrowDown to candidate 9 scrolls to the bottom (56 px)");
+    // (8) a click outside the list and the field closes it without picking; clicking the field again toggles it closed
+    click(&mut harn, egui::pos2(500.0, 520.0));
+    assert!(!open(&harn), "a press outside closes the list");
+    assert_eq!((pick(&harn), harn.state().dialog), (Some(8), Dialog::Diagnostics), "closing keeps the pick and the dialog");
+    click(&mut harn, picker);
+    assert!(open(&harn));
+    click(&mut harn, picker);
+    assert!(!open(&harn), "a click on the field while the list is open closes it (CleanCombo.mousePressEvent)");
+    // (9) 改用 applies the stored pick 8 (COM29): config saved, INFO log, dialog stays open, choices reset
+    harn.state_mut().dialog_state.diag_ports_at = Some(std::time::Instant::now());
+    click(&mut harn, apply_btn);
+    assert_eq!(harn.state().state.cfg.ports[0].port, "COM29", "改用 applies the candidate picked from the CleanCombo list");
+    let saved = alicat_core::config::load_config(Some(&dir.join("config.json"))).unwrap();
+    assert_eq!(saved.ports[0].port, "COM29", "the port fix is persisted");
+    assert!(harn.state().state.logs.iter().any(|e| e.level == "INFO" && e.text.contains("诊断修复：串口组 bus1") && e.text.contains("COM80 → COM29")));
+    assert_eq!(harn.state().dialog, Dialog::Diagnostics, "the dialog stays open after applying");
+    assert!(harn.state().dialog_state.diag_port_pick.is_empty() && harn.state().dialog_state.diag_port_menu.is_none(), "the refreshed findings reset the picker choices and close the list");
     drop(harn);
     let _ = std::fs::remove_dir_all(&dir);
 }

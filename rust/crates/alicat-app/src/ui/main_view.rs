@@ -3292,10 +3292,13 @@ impl MainView {
                 // Esc is handled below (same cancel); Space does nothing (no branch). Enter never reaches a save here:
                 // enter_save only applies to Dialog::Settings | Dialog::Device(_), and Diagnostics sets no default button.
                 self.dialog_state.diag_tare_confirm = None;
-            } else if (self.dialog_state.dev_src_popup.is_some() || self.dialog_state.excel_src_popup.is_some() || self.dialog_state.dev_combo_popup.is_some() || self.dialog_state.set_combo_popup.is_some()) && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+            } else if (self.dialog_state.dev_src_popup.is_some() || self.dialog_state.excel_src_popup.is_some() || self.dialog_state.dev_combo_popup.is_some() || self.dialog_state.set_combo_popup.is_some() || self.dialog_state.diag_port_menu.is_some()) && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
                 // CleanCombo.keyPressEvent 194–198: Esc with the 来源列 dropdown list open hides only the list; the
-                // device dialog stays open (the next Esc closes the dialog as usual).
-                self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_combo_popup = None; self.dialog_state.set_combo_popup = None;
+                // device dialog stays open (the next Esc closes the dialog as usual). The diagnostics port_options
+                // picker is the same CleanCombo (part 188): Esc closes only its candidate list, not the diagnostics
+                // dialog; Enter with that list open picks the active candidate (paint_clean_combo_popup) and the
+                // diagnostics dialog has no default button, so nothing else is pressed.
+                self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_combo_popup = None; self.dialog_state.set_combo_popup = None; self.dialog_state.diag_port_menu = None;
             } else if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) && self.dialog_state.help_edit_ctx.menu.is_none() && !self.dialog_state.device_edit_menu_open() {
                 // Esc first closes an open edit context menu of the help search field (the popup grabs the keyboard);
                 // only the next Esc closes the dialog.

@@ -620,8 +620,12 @@ pub struct DialogState {
     /// Diagnostics 问题 page: candidate index chosen in each port_options picker, keyed by port_fix.port_id (Python:
     /// every card has its own FlatCombo whose currentText is the first candidate until the user picks another one).
     pub diag_port_pick: std::collections::BTreeMap<String, usize>,
-    /// Key (port_fix.port_id) of the port_options picker whose dropdown list is currently open; None = closed.
+    /// Key (port_fix.port_id) of the port_options picker whose CleanCombo list is currently open; None = closed.
     pub diag_port_menu: Option<String>,
+    /// Open port_options CleanCombo list state (part 188): keyboard-active row and wheel scroll offset of the shared
+    /// paint_clean_combo_popup list; re-initialised (to the stored pick, scrolled into view) whenever the list opens.
+    pub diag_port_active: usize,
+    pub diag_port_scroll: f32,
     /// Diagnostics 问题 page scroll offset in px (Python QScrollArea#issuesScroll; 0 = top). Clamped to the content.
     pub diag_issues_scroll: f32,
     /// Diagnostics 问题 page scrollbar thumb drag: pointer offset inside the thumb while dragging the thin indicator
@@ -667,7 +671,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, enter_save: false, dev_src_popup: None, excel_src_popup: None, excel_src_popup_field: None, excel_src_popup_options: Vec::new(), excel_table_scroll: 0.0, excel_scroll_drag: None, last_excel_scroll_geom: None, serial_table_scroll: 0.0, serial_table_drag: None, last_serial_scroll_geom: None, serial_cand_scroll: 0.0, serial_cand_drag: None, last_serial_cand_scroll_geom: None, serial_page_scroll: 0.0, serial_page_content_h: 0.0, dev_combo_popup: None, set_combo_popup: None, set_combo_field: None, set_combo_options: Vec::new(), serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, enter_save: false, dev_src_popup: None, excel_src_popup: None, excel_src_popup_field: None, excel_src_popup_options: Vec::new(), excel_table_scroll: 0.0, excel_scroll_drag: None, last_excel_scroll_geom: None, serial_table_scroll: 0.0, serial_table_drag: None, last_serial_scroll_geom: None, serial_cand_scroll: 0.0, serial_cand_drag: None, last_serial_cand_scroll_geom: None, serial_page_scroll: 0.0, serial_page_content_h: 0.0, dev_combo_popup: None, set_combo_popup: None, set_combo_field: None, set_combo_options: Vec::new(), serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_port_active: 0, diag_port_scroll: 0.0, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
 }
 
 impl DialogState {
@@ -1315,9 +1319,8 @@ fn diag_scrollbar(ui: &mut Ui, p: &egui::Painter, id: egui::Id, track: Rect, thu
 /// the candidates) and a 改用 action button returning DiagnosticFix("port_options", data with port_fix.new_port = the
 /// chosen candidate); other cards keep the fix_hint action button. Action controls are only drawn/interactive while
 /// their card is fully inside the viewport; partially visible cards are clipped at the body edges.
-fn paint_diag_issues(ui: &mut Ui, p: &egui::Painter, body: Rect, findings: &[alicat_core::diagnostics::Finding], dstate: &mut DialogState) -> Option<DialogResult> {
+fn paint_diag_issues(ui: &mut Ui, p: &egui::Painter, body: Rect, window: Rect, findings: &[alicat_core::diagnostics::Finding], dstate: &mut DialogState) -> Option<DialogResult> {
     let mut fix_action: Option<DialogResult> = None;
-    let menu_at_start = dstate.diag_port_menu.clone();
     if findings.is_empty() {
         let row = Rect::from_min_size(pos2(body.left(), body.top()), vec2(body.width(), 66.0));
         card(p, row);
@@ -1376,8 +1379,27 @@ fn paint_diag_issues(ui: &mut Ui, p: &egui::Painter, body: Rect, findings: &[ali
                     let idx = dstate.diag_port_pick.get(&key).copied().unwrap_or(0).min(candidates.len() - 1);
                     action_left = picker.left();
                     if row_fully_visible {
-                        if field(ui, p, picker, &candidates[idx], true, ui.id().with(("diag_port_pick", fi))) {
-                            dstate.diag_port_menu = if dstate.diag_port_menu.as_deref() == Some(key.as_str()) { None } else { Some(key.clone()) };
+                        // Python compact_diagnostics._issue_card 328–330: picker = FlatCombo() (now CleanCombo) with the
+                        // candidate ports as items — the same field look and shared popup list as the Device dialog combos
+                        // (part 188): white field radius 7 with #D0D5DD border (#84ADFF while hovered or open), text at
+                        // left+10 elided to width−46, #667085 chevron at right−24; a click on the field toggles the list.
+                        let open = dstate.diag_port_menu.as_deref() == Some(key.as_str());
+                        let presp = ui.interact(picker, ui.id().with(("diag_port_pick", fi)), Sense::click());
+                        let phover = presp.hovered();
+                        if phover { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                        paint_clean_combo_field(ui, p, picker, &candidates[idx], phover, open, false);
+                        if presp.clicked() {
+                            if open {
+                                // CleanCombo.mousePressEvent 187–190: a click on the field while the list is open closes it.
+                                dstate.diag_port_menu = None;
+                            } else {
+                                // showPopup 126–129: the list starts on the current row, scrolled into view.
+                                let rows = candidates.len().min(COMBO_MAX_ROWS);
+                                let scroll = if idx >= rows { (idx + 1 - rows) as f32 * COMBO_ROW_H } else { 0.0 };
+                                dstate.diag_port_menu = Some(key.clone());
+                                dstate.diag_port_active = idx;
+                                dstate.diag_port_scroll = scroll;
+                            }
                         }
                         let resp = ui.interact(btn, ui.id().with(("diag_port_apply", fi)), Sense::click());
                         if resp.hovered() { widgets::rounded(p, btn, 6, ACCENT_SOFT, None); ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
@@ -1434,28 +1456,30 @@ fn paint_diag_issues(ui: &mut Ui, p: &egui::Painter, body: Rect, findings: &[ali
         dstate.diag_issues_drag = None;
         dstate.last_diag_issues_scroll_geom = None;
     }
-    // Open FlatCombo dropdown list for a port_options picker: a flat white panel 4 px below the field, 26 px rows,
-    // hover wash, selected row accent. Picking a row only changes the stored index; 改用 applies it. A click elsewhere
-    // (menu already open before this frame and no row clicked) closes the list. Drawn unclipped like a QComboBox popup.
+    // Open CleanCombo dropdown list for a port_options picker (part 188): the shared paint_clean_combo_popup used by the
+    // Device dialog combos — white panel with a 1 px #D0D5DD border and 10 px radius, max(180, field width) wide and
+    // min(count, 8) rows of 28 px in a 6 px inset list, flush under the field and flipped above when it would leave the
+    // dialog rect (then clamped inside it). Lists longer than 8 rows scroll by wheel and get a #CBD5E1 thumb. Hover and
+    // the keyboard-active row share the #EFF4FF pill / #1D4ED8 text; ArrowUp/ArrowDown move the active row (kept
+    // visible), Enter picks it, a row click picks it, a press outside both the list and the field closes the list
+    // without consuming the click. Picking a row only changes the stored index; 改用 applies it. Drawn unclipped with the
+    // window-level painter like the other CleanCombo popups.
     if let Some(open_key) = dstate.diag_port_menu.clone() {
-        if let Some((_, pr, cands, sel)) = pickers.iter().find(|(k, _, _, _)| k == &open_key) {
-            let w = pr.width().max(120.0);
-            let ih = 26.0_f32;
-            let popup = Rect::from_min_size(pos2(pr.left(), pr.bottom() + 4.0), vec2(w, ih * cands.len() as f32 + 8.0));
-            widgets::rounded(p, popup, 8, SURFACE, Some(LINE));
-            let mut item_clicked = false;
-            for (ci, c) in cands.iter().enumerate() {
-                let ir = Rect::from_min_size(pos2(popup.left() + 4.0, popup.top() + 4.0 + ci as f32 * ih), vec2(w - 8.0, ih));
-                let resp = ui.interact(ir, ui.id().with(("diag_port_item", open_key.as_str(), ci)), Sense::click());
-                if resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-                if resp.hovered() || *sel == ci { widgets::rounded(p, ir, 6, ACCENT_SOFT, None); }
-                let f2 = if *sel == ci { theme::medium(12.5) } else { theme::regular(12.5) };
-                let t = widgets::elide(ui, c, &f2, ir.width() - 16.0);
-                widgets::text(p, pos2(ir.left() + 10.0, ir.center().y), Align2::LEFT_CENTER, &t, f2.clone(), if *sel == ci { ACCENT } else { INK });
-                if resp.clicked() { dstate.diag_port_pick.insert(open_key.clone(), ci); dstate.diag_port_menu = None; item_clicked = true; }
+        if let Some((_, pr, cands, _)) = pickers.iter().find(|(k, _, _, _)| k == &open_key) {
+            let options: Vec<(String, String)> = cands.iter().map(|c| (c.clone(), c.clone())).collect();
+            let mut pstate = SrcComboPopup { active: dstate.diag_port_active.min(cands.len().saturating_sub(1)), scroll: dstate.diag_port_scroll };
+            let (picked, close) = paint_clean_combo_popup(ui, *pr, &options, window, &mut pstate);
+            if let Some(i) = picked {
+                dstate.diag_port_pick.insert(open_key.clone(), i);
+                dstate.diag_port_menu = None;
+            } else if close {
+                dstate.diag_port_menu = None;
+            } else {
+                dstate.diag_port_active = pstate.active;
+                dstate.diag_port_scroll = pstate.scroll;
             }
-            if !item_clicked && menu_at_start.is_some() && ui.input(|i| i.pointer.any_click()) { dstate.diag_port_menu = None; }
-        } else if menu_at_start.is_some() && ui.input(|i| i.pointer.any_click()) {
+        } else if ui.input(|i| i.pointer.any_click()) {
+            // the picker scrolled out of view / vanished: a click anywhere closes the orphaned list (as before)
             dstate.diag_port_menu = None;
         }
     }
@@ -1830,7 +1854,7 @@ fn paint_diagnostics(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState
     };
     let mut result: Option<DialogResult> = None;
     match dstate.diag_tab {
-        0 => { if let Some(res) = paint_diag_issues(ui, p, body, &findings, dstate) { result = Some(res); } }
+        0 => { if let Some(res) = paint_diag_issues(ui, p, body, rect, &findings, dstate) { result = Some(res); } }
         1 => paint_diag_devices(ui, p, body, state, dstate),
         2 => paint_diag_ports(ui, p, body, state, &port_list, known, &findings, dstate),
         3 => { let text = diagnostics_raw_text(state); let mut sc = dstate.diag_raw_scroll; diagnostics_text_pane(ui, p, body, &text, 11.0, 0, &mut sc, dstate); dstate.diag_raw_scroll = sc; }

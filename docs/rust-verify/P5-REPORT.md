@@ -7698,3 +7698,51 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 9. 仅离线验证：wgpu kittest 984×807 一档、1/60 s 帧步进；未在真桌面或真串口上验证；未保存新截图；未做像素级对比（本段测试全靠状态与命中/拖动断言：serial_page_scroll、serial_page_content_h、serial_cand_scroll、last_serial_cand_scroll_geom、candidate/selected 与端口值）。
 10. 构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–187 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28；未改 main_view.rs、alicat-core、其它设置页。
 
+
+---
+
+## P5c（第一百八十八段）：诊断「问题」页 port_options 端口候选下拉改走共享 CleanCombo（字段外观 + 列表绘制 + 键盘导航 + 8 行视口滚轮 + 翻转/夹紧 + Esc 只关列表）（R204）
+
+> R204（第 188 段）。诊断对话框「问题」页里，端口不存在（fix = port_options）的问题卡右侧有一个 120 px 宽的候选端口下拉框（compact_diagnostics._issue_card 328–330：picker = FlatCombo()，addItems(candidates)）+ «改用» 按钮。Rust 此前用通用 field()（白底圆角 + 灰边 + 高斯箭头）加一段自绘的临时列表：4 px 下方、26 px 行、无最大行数（候选多时整列直出）、无键盘、无悬停/打开描边、无翻转夹紧，且列表打开时按 Esc 会把整个诊断对话框关掉。Python 的 FlatCombo 如今就是 CleanCombo（与设备对话框各组合框同一个控件类）：字段悬停/打开 #84ADFF 描边，列表 10 px 圆角白面板 #D0D5DD 边、宽 max(180, 字段宽)、高 min(候选数, 8) 行 × 28 px + 2×6 px 内边距、贴字段下沿（下方放不下时翻到上方并夹在对话框内）、行悬停/活动 #EFF4FF 药丸 + #1D4ED8 文字、超出 8 行滚轮滚动并画 #CBD5E1 细滑块、↑/↓ 移动活动行并保持可见、Enter 取活动行、点击行取该行、点击列表与字段之外关闭、Esc 只关列表不关对话框。本段把诊断端口候选改为调用与设备对话框相同的 paint_clean_combo_field / paint_clean_combo_popup，并在 main_view 的 Esc 分支里把 diag_port_menu 纳入「先关列表」的那一支。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python @ 3138d28 未改）
+- compact_diagnostics.py 31：from .device_dialog import FlatCombo；327–330：if finding.fix == "port_options": picker = FlatCombo()；picker.addItems(list(getattr(finding.data.get("port_fix"), "candidates", [])))；331：picker.setFixedWidth(120)；332–334：改用按钮读取 picker.currentText() 作为 new_port。FlatCombo（compact_device_dialog.py 67–68 / device_dialog.py）是 CleanCombo 的兼容名；CleanCombo（clean_combo.py）即设备对话框身份/测量/来源各组合框的控件：paintEvent 字段外观、showPopup 位置/翻转、_PopupFrame 圆角白面板、_RowDelegate 药丸行、8 行视口滚动、keyPressEvent ↑/↓/Enter/Esc、eventFilter 外点关闭。
+- Rust 改前（ui/dialogs.rs paint_diag_issues）：picker 用 field(ui, p, picker, &candidates[idx], true, id ("diag_port_pick", fi))；点击切换 dstate.diag_port_menu；打开时在函数尾部自绘列表：popup = (pr.left, pr.bottom+4)，高 26×n+8，行 26 px、4 px 内缩，仅 hover/已选高亮；无滚动/键盘/翻转；main_view Esc 分支只认 dev_src_popup / excel_src_popup / dev_combo_popup / set_combo_popup，不含 diag_port_menu。
+
+### Rust 改动
+- ui/dialogs.rs（LF）DialogState 新字段（627–628；doc 623–626）：diag_port_active: usize（打开中的 port_options CleanCombo 列表的键盘活动行）、diag_port_scroll: f32（该列表的滚轮滚动偏移 px，即共享 paint_clean_combo_popup 的 SrcComboPopup 状态）；Default 初始化 0 / 0.0（674 行所在初始化字面量）。diag_port_menu: Option<String>（打开的列表所属 card key）、diag_port_pick: BTreeMap<String, usize>（每张卡的已选下标）沿用。
+- paint_diag_issues 签名（1322）：加 window: Rect（诊断对话框矩形，供 CleanCombo 列表翻转/夹紧），调用点（paint_diagnostics 0 号页）传 rect。删去旧的 menu_at_start / item_clicked 逻辑。
+- 候选字段（1379–1406）：idx = diag_port_pick.get(&key).copied().unwrap_or(0).min(candidates.len()−1)（不变）；open = diag_port_menu == Some(key)（1386）；presp = ui.interact(picker, id ("diag_port_pick", fi), Sense::click())（1387）；hover 时 PointingHand；paint_clean_combo_field(ui, p, picker, &candidates[idx], phover, open, false)（1390，与设备对话框同一字段画法：白底圆角 7、#D0D5DD 边、悬停/打开 #84ADFF 边、文字 left+10 elide 到宽−46、#667085 箭头 right−24）；若 presp.clicked()（1391）：已开 → diag_port_menu = None（CleanCombo.mousePressEvent 187–190：开着时点字段关列表）；未开 → rows = candidates.len().min(COMBO_MAX_ROWS)（8）、scroll = if idx >= rows { (idx+1−rows)×COMBO_ROW_H(28) } else { 0.0 }（CleanCombo.showPopup 126–129：开在当前行并滚到可见）、diag_port_menu = Some(key)、diag_port_active = idx、diag_port_scroll = scroll（1398–1402）。«改用» 按钮与 pickers.push((key, picker, candidates, idx)) 不变（仍只在 row_fully_visible 时注册与入列）；«改用» 点击读 candidates[idx] 作为 new_port 并关列表（不变）。
+- 列表（1460–1485）：替换原临时自绘。if let Some(open_key) = diag_port_menu.clone()（1467）→ 在 pickers 里找到该 key 的 (picker 矩形, candidates) → options: Vec<(String,String)> = cands.iter().map(|c| (c.clone(), c.clone()))（1469，显示文本 = 候选端口名）→ pstate = SrcComboPopup { active: diag_port_active.min(len−1), scroll: diag_port_scroll } → paint_clean_combo_popup(ui, *pr, &options, window, &mut pstate)（1471，共享实现 3552 起：宽 max(180, 字段宽).min(对话框宽−8)、高 min(n, 8)×28 + 2×6、贴字段下沿 y=field.bottom()、下方超出 dialog.bottom()−4 且上方放得下时翻到字段上方、否则夹在对话框内；6 px 内缩列表区里 28 px 行；悬停行与活动行同 #EFF4FF 药丸 + #1D4ED8 文字；↑/↓ 移动活动行并保持可见；Enter 取活动行；行点击取该行；超过 8 行时列表上的滚轮滚动并画 #CBD5E1 细滑块；列表外按下（且不在字段上）返回 close 而不吞掉点击）→ 返回 Some(i)：diag_port_pick.insert(open_key, i) 并 diag_port_menu = None；返回 close：diag_port_menu = None；否则回写 diag_port_active / diag_port_scroll。若该 key 的 picker 本帧未绘制（滚出视口等）：有任意点击则关列表（沿用旧行为）。
+- ui/main_view.rs（CRLF）：Esc 优先分支（3295）条件加 || diag_port_menu.is_some()；分支体（3301）追加 self.dialog_state.diag_port_menu = None; 注释补：诊断 port_options 选择器是同一个 CleanCombo，列表开着时 Esc 只关列表不关诊断对话框，Enter 由 paint_clean_combo_popup 取活动行（诊断对话框没有默认按钮，不会触发别的动作）。其余重置处（findings 签名变化 3535、诊断状态重置 3660、切对话框/打开诊断等）不变。
+- 未改：findings 生成与 candidates 顺序、diag_port_pick 的存储与重置、改用 → DiagnosticFix 的路径、其它诊断页、其它对话框的 CleanCombo 实现。
+
+### 测试（rust/crates/alicat-app/src/ui/snapshot_tests.rs，LF）
+- 既有 diagnostics_port_options_picker_choose_and_apply_like_python（早前加入；本次只更新几何注释）：picker 仍是 120 px 宽、中心 (1088, 278)、改用中心 (1178, 278)；CleanCombo 列表为 180 宽、自 y=291 起，2 候选 → 2 行 28 px 自 297 起（行 0 297..325、行 1 325..353）；旧点击点 (1088, 312) 与 (1088, 338) 分别落在行 0 与行 1，打开/外点关闭/重复选择/改用写配置记日志并刷新重置的断言全部不变且通过。
+- 新 wgpu kittest diagnostics_port_picker_cleancombo_list_like_python（21737 行起）：UiState::demo_from_config + cfg.ports[0].port = "COM80"（清 vid/pid/serial/description）+ 临时路径 + push_log；10 个空闲系统串口 COM21..COM30（SystemPortInfo device COM21..COM30）→ port_options finding 的 candidates 断言为 ["COM21".."COM30"]（10 个，名称序）；MainView::new → dialog = Diagnostics → diag_ports 设为这 10 个 → refresh_diagnostics() → 1280×860。几何：dialog (50,70)..(1230,790)；问题页 body top 256；首卡 66 高；chip 中心 y=278；改用右对齐 ≈48 宽；picker 120×26 在 (1028,265)..(1148,291)；combo_popup_rect(field, 10, dialog) 断言 = (1028, 291, 180, 236)（8 行×28 + 12）；combo_popup_row_rect(popup, 0, 0) 断言 (top 297, 高 28, left 1034)。
+  - (1) 初态：pick None、menu 关。
+  - (2) 点字段 (1088,278) → 打开（diag_port_menu == Some("bus1")），active 0、scroll 0.0（开在当前候选）。
+  - (3) ↓ ↓ → active 2（pick 仍 None，只是移动活动行）；Enter → pick Some(2)（COM23）且列表关闭；cfg.ports[0].port 仍 "COM80"（选择不写配置）。
+  - (4) 再点字段 → 打开，active 2、scroll 0.0（开在已存候选）；连按 6 次 ↓ → active 8（COM29）、scroll == 28.0（活动行超出 8 行视口，列表下滚一行）；Esc → 列表关、dialog 仍 Diagnostics、pick 仍 Some(2)；再 Esc → dialog 关（Dialog::None）。
+  - (5) 重新进入诊断对话框（dialog = Diagnostics + 重设 diag_ports 与刷新时间）点字段 → 打开，active 2、scroll 0.0。
+  - (6) 指针移到列表内 (1088,400) 滚轮 −28 → scroll == 28.0（0.01 容差；滚轮不移动活动行，active 仍 2）；滚后列表底部可见行是行 8（COM29）：row(8, 28.0) = top 493、bottom 521、left 1034，点 (1088, 507) → pick Some(8)、列表关闭。
+  - (7) 点字段 → 开在候选 8（8 >= 8 行 → scroll = (8+1−8)×28 = 28.0）：active 8、scroll 28；按 ↓ → active 9、scroll 56.0（滚到底）。
+  - (8) 点 (500,520) 列表与字段之外 → 列表关、pick 仍 Some(8)、dialog 仍开；点字段打开后再点字段 → 关闭（CleanCombo.mousePressEvent）。
+  - (9) 刷新时间保持新鲜后点改用 (1178,278) → cfg.ports[0].port == "COM29"、配置文件读回亦 COM29、日志含「诊断修复：串口组 bus1」与「COM80 → COM29」、dialog 仍 Diagnostics、diag_port_pick 清空且列表关。
+
+### 验证
+- 编译：cargo test -p alicat-app --bin AlicatFlowConsole --offline --no-run 一次通过（27.2 s）。
+- 既有 diagnostics_*（含新旧两个 port_options 选择器测试与两张参考快照测试）：**26 passed，0 failed**（61.3 s；含重编译）——点击坐标仍落在 CleanCombo 行内故旧选择器测试无需改断言；参考快照只做离屏渲染尺寸断言（写入 out_dir 临时目录）。
+- 新测试诊断端口选择器 CleanCombo：第一轮失败仅在我方的几何预期——row(8, 28.0) 实际 top 493 / bottom 521（我写成 494/522），改断言与点击 y=507 后 **1 passed，0 failed（2.54 s）**；加测试后整组 diagnostics_：**27 passed，0 failed，216 filtered out（57.63 s；含重编译 73.9 s）**。
+- 全量 cargo test --workspace --offline -- --test-threads=1（all1971）→ **rc=0，448 passed，0 failed**（app bin **243 passed**（新增 1 个），549.61 s；core lib 103，3.11 s；daemon_tests 14，9.43 s；config 9，0.53 s；其余同前；整个 cargo 命令 584.9 s；一次通过；无 d3d10warp 崩溃；仅照例两张入库 PNG 被重写并已还原）。
+
+### 已知差异与局限（P5c 第一百八十八段）
+1. 只有 port_options 选择器改用 CleanCombo；诊断对话框其它控件不是组合框，未改。设备对话框、设置页、Excel 来源列各有自己的列表状态字段（dev_src_popup / dev_combo_popup / excel_src_popup / set_combo_popup / 本段的 diag_port_menu + diag_port_active/diag_port_scroll）：同一帧只可能打开其中一个（各对话框互斥；诊断对话框里只有这一个下拉）。
+2. 列表行内容只显示候选端口名（Python addItems 同样只有文本项，不含设备描述/VID）；字段文字在宽−46 内 elide，长端口名显示省略，列表行 elide 到药丸宽−20。
+3. 列表活动行初始 = 已存候选（未选过为 0）；滚动只改 scroll 不改 active；重开列表回到 active 并滚到可见（候选 ≥ 8 时 scroll = (idx+1−8)×28）。鼠标悬停只影响药丸高亮（hover_row），不移动键盘活动行（与共享实现其它调用一致）。
+4. 新字段只在打开时初始化；列表关闭（选择/Enter/Esc/外点/字段再点/改用刷新重置/切对话框）后 active/scroll 的残值不再使用，main_view 的其它重置点未额外清它们（行为等价）。
+5. 滚出视口的 picker：CleanCombo 列表在 picker 未绘制时不会被绘制；有任意点击则关闭孤立列表（沿用旧行为）；滚轮不关闭。
+6. 未保存/比对新的参考 PNG；快照测试只断言渲染尺寸 > 12 KB；行高/药丸/边框/滑块样式完全复用共享 paint_clean_combo_popup，非本段新画。
+7. 未在真机/真桌面核对；仅离线 wgpu kittest 1280×860 一档。
+8. 构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–188 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28。
+
