@@ -356,10 +356,14 @@ impl ExcelDraft {
     /// Rows from cfg.excel.mappings. header shows m.header when workbook columns are available, else the
     /// Python table placeholder "—" (available_columns empty). Numbers use Rust's shortest float formatting
     /// ("1", "0.001", "1000") rather than Qt's QTableWidgetItem(str(1.0)) ("1.0").
+    /// The column is the mapping's own column trimmed — case preserved, like Python's _append_mapping_row 545–590
+    /// which selects it with the case-sensitive combo.findData(m.column). A mixed-case multi-sheet key such as
+    /// "101.325kPa!H" therefore stays bound to its available column, where an upper-cased copy (the old behaviour)
+    /// was not found among the offered "101.325kPa!H" entries and showed as 未关联（不喂数据）.
     pub fn from_cfg(cfg: &AppConfig, available: &[(String, String)]) -> Self {
         let rows = cfg.excel.mappings.iter().map(|m| MappingDraft {
             device_id: m.device_id.clone(),
-            column: m.column.trim().to_uppercase(),
+            column: m.column.trim().to_string(),
             header: if available.is_empty() { "—".into() } else { m.header.clone() },
             scale: format!("{}", m.scale),
             offset: format!("{}", m.offset),
@@ -369,9 +373,10 @@ impl ExcelDraft {
     }
 
     /// SettingsDialog._collect 721–736 for the mapping table: for every row build a MappingConfig from the draft
-    /// cells — column trimmed + uppercased, header from the available-columns dictionary (fallback: the cell
-    /// text), scale / offset parsed as finite floats (empty → 1 / 0 like `cell(...) or "1"`), blank text or
-    /// "error". Empty column = 未关联（不喂数据） and is kept as "".
+    /// cells — column trimmed + uppercased (Python 724–725: `str(combo.currentData() or "").upper()` — so a
+    /// mixed-case multi-sheet key is saved upper-cased too, exactly like the reference), header from the
+    /// available-columns dictionary (fallback: the cell text), scale / offset parsed as finite floats (empty → 1 / 0
+    /// like `cell(...) or "1"`), blank text or "error". Empty column = 未关联（不喂数据） and is kept as "".
     /// Deliberate Rust deviation: the existing mapping's `unit` (declared source unit, used by the card unit logs)
     /// and `enabled` flag are carried over per device_id; Python's _collect builds fresh MappingConfigs and would
     /// reset both to "" / True. Everything is validated before cfg.excel.mappings is replaced: a rejected draft
@@ -2409,6 +2414,24 @@ pub fn excel_device_cell(devices: &[alicat_core::model::DeviceConfig], device_id
     (label, idx.unwrap_or(0))
 }
 
+/// Excel page 列映射 来源列 combo entries (compact_settings._append_mapping_row 564–590 / sync_header): the
+/// 未关联（不喂数据） entry (data "") + every available "key — header" + a fallback entry for a row column that is
+/// not offered (label "column — (header or column)"). The current index is the exact case-sensitive match, else 0
+/// (Qt's combo.findData). Returns (options, current index, shown label); the caller cycles (index + 1) % len on click
+/// and, like sync_header, resets the 表头文字 cell to the available header of the newly chosen key (or "").
+pub fn excel_source_options(column: &str, header: &str, available: &[(String, String)]) -> (Vec<(String, String)>, usize, String) {
+    let mut options: Vec<(String, String)> = Vec::with_capacity(available.len() + 2);
+    options.push((String::new(), "未关联（不喂数据）".to_string()));
+    for (k, h) in available { options.push((k.clone(), format!("{k} — {h}"))); }
+    if !column.is_empty() && !available.iter().any(|(k, _)| k == column) {
+        let hl = if header.is_empty() { column.to_string() } else { header.to_string() };
+        options.push((column.to_string(), format!("{column} — {hl}")));
+    }
+    let cur = options.iter().position(|(k, _)| k == column).unwrap_or(0);
+    let shown = options.get(cur).map(|(_, l)| l.clone()).unwrap_or_default();
+    (options, cur, shown)
+}
+
 fn paint_settings_excel(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {
     let available = available_columns(&state.cfg, state.workbook.as_ref());
     if dstate.excel_draft.is_none() { dstate.excel_draft = Some(ExcelDraft::from_cfg(&state.cfg, &available)); }
@@ -2468,15 +2491,7 @@ fn paint_settings_excel(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: 
             let t = widgets::elide(ui, "尚未加载 Excel", &lf, W_SRC - 30.0);
             widgets::text(p, pos2(src_rect.left() + 10.0, cy), Align2::LEFT_CENTER, &t, lf.clone(), SUBTLE);
         } else {
-            let mut options: Vec<(String, String)> = Vec::with_capacity(available.len() + 2);
-            options.push((String::new(), "未关联（不喂数据）".to_string()));
-            for (k, h) in &available { options.push((k.clone(), format!("{k} — {h}"))); }
-            if !row.column.is_empty() && !available.iter().any(|(k, _)| *k == row.column) {
-                let hl = if row.header.is_empty() { row.column.clone() } else { row.header.clone() };
-                options.push((row.column.clone(), format!("{} — {}", row.column, hl)));
-            }
-            let cur = options.iter().position(|(k, _)| *k == row.column).unwrap_or(0);
-            let shown = options.get(cur).map(|(_, l)| l.clone()).unwrap_or_default();
+            let (options, cur, shown) = excel_source_options(&row.column, &row.header, &available);
             let resp = ui.interact(src_rect, ui.id().with(("set_excel_source", i)), Sense::click());
             let hovered = resp.hovered();
             if hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }

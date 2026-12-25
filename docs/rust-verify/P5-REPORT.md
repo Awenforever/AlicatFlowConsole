@@ -6806,3 +6806,42 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. **表头回写规则**：可用键 → 该列表头；否则旧表头非空保留，未关联保留旧表头；追加新行时无可用表头则用 `draft.header` 或列名（available 为空时设置副本追加行的表格占位「—」）。与 Python `dict(available).get(column, mapping.header or column)` 基本一致，但 Python 新映射 `header` 取 `column`（表头为空时），Rust 优先 `draft.header`。
 7. 仅离线验证（纯函数 + kittest 真实点击/写盘断言）；未真机核对；**构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–168 段**；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百六十九段）：Excel 列映射草稿保留映射列键的大小写（Python `_append_mapping_row` 545–590 的区分大小写 `findData(m.column)`），拆分出 `excel_source_options` 并核对 `_collect` 724–725 的保存上键化确与 Python 一致
+
+> R185（第 169 段）。上一段（第 168 段）登记了「`ExcelDraft::from_cfg` 把映射列键 `to_uppercase()`」的差异：多工作表工作簿的可用列键是 `101.325kPa!H` 这类混合大小写，`from_cfg` 上键后 Excel 页的 `findData` 精确匹配找不到 → 本来已绑定的映射显示成「未关联（不喂数据）」，而 Python 的 `_append_mapping_row` 用映射自己的 `m.column` 原样 `findData` → 正确显示为已绑定并带出可用表头。本段查清 Python `_collect` 724–725 实际上是 `str(combo.currentData() or "").upper()`（保存时确实上键化），所以只把 `from_cfg` 的上键化去掉（改成 trim 保留原样），`apply_to` 的上键化保留（与 Python 一致）；同时把 Excel 页来源列组合的候选项/下标/显示文本计算抽成纯函数 `excel_source_options` 便于对照测试，并更新第 168 段测试里按旧行为写的期望。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python `alicat_console/ui/compact_settings.py` 3138d28 未改）
+- `_append_mapping_row` 545–590：`combo.addItem("未关联（不喂数据）", "")` + `available_columns` 各项 `(letter, header) → "letter — header"`；若 `m.column` 非空且不在 choices 里 → `choices.append((m.column, m.header or m.column))`；`combo.setCurrentIndex(max(0, combo.findData(m.column)) if m.column else 0)`——**`findData` 区分大小写，`m.column` 原样（不 `upper()`）**；`sync_header`（在 `currentIndexChanged` 时）`header = dict(self.available_columns).get(cb.currentData(), "")；item.setText(header)`。
+- `_collect` 721–736：`column = str((combo.currentData() if isinstance(combo, QComboBox) else None) or "").upper()`——**保存时上键化**；`header = dict(self.available_columns).get(column, cell(self.mapping_table, row, 3))`（上键后的键在多表混合大小写 available 里通常查不到 → 用表头文字格文本）；`scale/offset/blank` 同前。
+- `main_window._collect_available_columns` 3200–3204：`letter = (mapping.column or "").upper()`——追加缺失的已配置映射列时上键（`available_columns` Rust 实现已与此一致，未改）。
+- 由此：Python 对混合大小写多表键的往返 = 载入（原样 findData 命中 → 绑定显示）→ 设置页保存（`_collect` .upper() → 存成 `101.325KPA!H`）→ 再次打开（findData 找不到 → 首项未关联、表头格保留 cfg header）。Rust 第 168 段前从第一步起就上键（载入即显示未关联），与 Python 不一致；本段修第一步，第二步保留以与 Python 一致。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/dialogs.rs`（LF）：
+  - `ExcelDraft::from_cfg`（363 行）：`column: m.column.trim().to_string()`（原 `m.column.trim().to_uppercase()`；366 行）——映射自己 column 仅 trim、大小写保留；文档注释说明与 Python `_append_mapping_row` 的区分大小写 `findData` 对齐，以及旧行为上键后导致已绑定列显示未关联。`header`：available 为空 → 「—」否则 `m.header`（不变）。
+  - `ExcelDraft::apply_to`（约 371–415 行）：`column = row.column.trim().to_uppercase()`（388 行）**不变**；注释改为说明这是 Python `_collect` 724–725 的 `str(combo.currentData() or "").upper()` 行为（混合大小写多表键保存时同样上键，与参考一致）；`header = lookup(&column).unwrap_or(row.header)`（精确查 available 表头，查不到用表头文字格）。
+  - 新 `pub fn excel_source_options(column: &str, header: &str, available: &[(String, String)]) -> (Vec<(String, String)>, usize, String)`（2422 行）：（从 `paint_settings_excel` 原内联块抽出）选项 = `("", "未关联（不喂数据）") + 各 (k, "k — h") + 若 column 非空且不在 available → (column, "column — (header 非空 ? header : column)")`；`cur` = 精确匹配位置否则 0；返回 (选项, cur, 显示文本)。`paint_settings_excel`（2494 行）改为 `let (options, cur, shown) = excel_source_options(&row.column, &row.header, &available);`；点击仍 `next = (cur + 1) % options.len(); row.column = options[next].0; row.header = avail_dict.get(&row.column).cloned().unwrap_or_default()`（同 Python `sync_header` 用空串覆盖未知键表头）。行为对可用列无变化，仅不再把已绑定混合大小写列错当未关联（cur 从 0 变为真实下标，显示文本与点击起点随正确绑定）。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`（LF）：
+  - 更新第 168 段测试 `settings_device_dialog_source_column_control_and_conflict_follow_python`：`excel_draft.rows[1]` 现为 (c2h4_500, "101.325kPa!H", "CH4 MFC (sccm)")（from_cfg 保留原样大小写，与 available 键 101.325kPa!H 精确匹配 → Excel 页显示已绑定）；保存落盘仍 `mappings[0] = ("101.325KPA!I", …)`、`mappings[1] = ("101.325KPA!H", "CH4 MFC (sccm)")`（apply_to 上键 = Python `_collect`）。
+  - 新测试 `excel_draft_preserves_mapping_column_case_and_excel_source_options_follow_python`（18599 行起）：
+    - (A) 多表工作簿 available = [101.325kPa!A/B/C, 60kPa!A/B/C]；cfg 映射 column "101.325kPa!C" header "CH4 MFC (sccm)" → `from_cfg` 保留 ("101.325kPa!C", "CH4 MFC (sccm)")；带空白 "  101.325kPa!B  " → trim 后 "101.325kPa!B"；小写单字母 "b" 原样保留。
+    - (B) `excel_source_options("101.325kPa!C", …)` → 7 项（未关联+6 可用键）、cur 3、显示「101.325kPa!C — CH4 MFC (sccm)」；大小写不匹配的 "101.325kpa!c" → 追加为回退项并选中（8 项、cur 7、显示「101.325kpa!c — CH4 MFC (sccm)」）；空列 → cur 0「未关联（不喂数据）」；回退且 header 空 → 「旧列 — 旧列」。
+    - (C) `apply_to`：混合大小写 "101.325kPa!C" → 保存为 "101.325KPA!C"、表头仍 "CH4 MFC (sccm)"（lookup 未命中用行表头）；单表字母列 "A" 带旧表头「旧表头」→ 保存 ("A", "时间")（lookup 命中带出可用表头）；草稿格 " b " → trim+上键 "B" + 可用表头 "压力"。
+    - (D) kittest 984×807：cfg（自建 1 设备 d1、1 条映射 column "101.325kPa!H"）上加载真实 `data/实验工况表.xlsx` → available 为真实多表有序键；切到 Excel 页（`settings_tab = 1`）首帧后 `excel_draft.rows[0] = (d1, "101.325kPa!H", "CH4 MFC (sccm)")`（保留原样）；点行 0 来源列格（`map.left+178+125, rows_top+18`；map.left = rect.left+24、content_top = rect.top+332、rows_top = content_top+66+10+76）→ 草稿 `row.column` 变为真实 available 中 "101.325kPa!H" 的下一个键（`101.325kPa!I`）且 `row.header` 变为该键的可用表头「C2H4 MFC (sccm)」——若 `from_cfg` 仍上键化，行会从未关联（cur 0）起步，第一次点击会落在第一个可用键 A 上。
+- 未改：`apply_to` 的上键化；`available_columns` 对缺失映射列的上键追加；Excel 页布局/坐标/其它列；`DeviceDraft::from_settings`（读 `excel_draft` 行的 column/header，现保留混合大小写即正确匹配 available）。
+
+### 验证
+- 定向 `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 --nocapture excel_draft_preserves_mapping_column_case_and_excel_source_options_follow_python settings_device_dialog_source_column_control_and_conflict_follow_python excel_mapping_draft_and_available_columns_follow_python_settings_dialog`：首次编译通过；首轮 1 失败——新测试 (D) 小节对自建单映射 cfg 误用 `rows[1]/mappings[1]`（`index out of bounds: the len is 1 but the index is 1`）→ 改为行 0；另编译前删掉一条自相矛盾的测试断言（大小写不匹配的列会被追加为回退项并选中，不是未关联）。重跑新测试 **1 passed，0 failed（1.83 s；编译+运行 21 s）**；第 168 段测试与既有 `excel_mapping_draft_and_available_columns_follow_python_settings_dialog` ok。
+- 全量 `cargo test --workspace --offline -- --test-threads=1`（all1850）：**rc=0，427 passed，0 failed，BAD=0**（app bin **222 passed**（新增 1 个），577.67 s；core lib 103，3.92 s；daemon_tests 14，11.07 s；config 9，0.19 s；其余同前；整个 cargo 命令 642.3 s；一次通过；无 d3d10warp 崩溃）；新测试与既有 221 个 app 测试（含更新后的第168段测试）全部 ok。
+- 全量测试照例重写已入库 docs/rust-verify/ui/ui_trend_chart_list.png 与 gauge_tolerance_10pct_card.png（提交前 git checkout 还原）；本轮无设置/Excel 对话框证据截图变化。
+
+### 已知差异与局限（P5c 第一百六十九段）
+1. **保存上键化保留（与 Python 一致）**：`ExcelDraft::apply_to` 仍 `to_uppercase()`（Python `_collect` 724–725）。多表混合大小写键在设置页保存后仍是 `101.325KPA!I` 形式，下次打开 Excel 页 `from_cfg` 保留该上键文本、available 中的键是 `101.325kPa!I` → 精确匹配失败 → 该行落到未关联（表头格保留原 header）。这是 Python 原版同样存在的往返行为（不是 Rust 独有差异），本段不擅改参考语义。
+2. **手改 config 的小写列**：若配置里列键大小写与 available 不一致（如 "h" vs "H"），`from_cfg` 原样显示为回退项「h — header」并选中；点击/保存按 `_collect` 上键成 "H" 并带出可用表头。同 Python。
+3. **`available_columns` 的额外列仍上键**（缺省映射列在单表下追加为大写字母）——与 Python `_collect_available_columns` 3201 一致，未改。
+4. **Excel 页来源列仍是点击循环**（非 FlatCombo 弹窗）；`available` 为空时显示「尚未加载 Excel」静态格。点选非可用项后表头格被置空（Rust 现有 `sync_header` 等价行为，同 Python）。
+5. 仅离线验证（纯函数 + kittest 点击）；未真机核对；**构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–169 段**；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28。
+

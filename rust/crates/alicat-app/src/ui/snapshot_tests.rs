@@ -18562,18 +18562,18 @@ fn settings_device_dialog_source_column_control_and_conflict_follow_python() {
     let xl = h.state().dialog_state.excel_draft.clone().unwrap();
     assert_eq!(xl.rows.len(), 4);
     assert_eq!((xl.rows[0].device_id.as_str(), xl.rows[0].column.as_str(), xl.rows[0].header.as_str(), xl.rows[0].scale.as_str(), xl.rows[0].offset.as_str(), xl.rows[0].blank.as_str()), ("ch4_main", free_key.as_str(), free_head.as_str(), "1", "0", "error"), "the first mapping row takes the chosen source column and its available header");
-    // Pre-existing ExcelDraft::from_cfg behaviour: the lazily built working rows hold the mapping column upper-cased
-    // ("101.325KPA!H"), so the other device's row keeps its column text in that normalised form (shown as 未关联 in the
-    // Excel page, header kept) — nothing here changes it.
-    assert_eq!((xl.rows[1].device_id.as_str(), xl.rows[1].column.as_str(), xl.rows[1].header.as_str()), ("c2h4_500", "101.325KPA!H", "CH4 MFC (sccm)"), "other rows keep their (upper-cased) columns and headers");
+    // ExcelDraft::from_cfg keeps the mapping's own column text (case preserved, like Python's _append_mapping_row):
+    // the other device's row still holds c2h4_500's mixed-case "101.325kPa!H" — the offered key of the multi-sheet
+    // workbook — so on the Excel page it stays bound to that column (header kept).
+    assert_eq!((xl.rows[1].device_id.as_str(), xl.rows[1].column.as_str(), xl.rows[1].header.as_str()), ("c2h4_500", "101.325kPa!H", "CH4 MFC (sccm)"), "other rows keep their own columns (case preserved) and headers");
     h.state_mut().apply_dialog_result(DialogResult::SaveSettings);
     assert!(h.state().dialog == Dialog::None && h.state().dialog_state.error_prompt.is_none(), "{:?} {:?}", h.state().dialog_state.error, h.state().dialog_state.error_prompt);
     let saved = alicat_core::config::load_config(Some(path.as_path())).unwrap();
-    // Pre-existing ExcelDraft::apply_to normalises the column with to_uppercase(); for the multi-sheet workbook the
-    // mixed-case available keys ("101.325kPa!I") are saved in that upper-cased form while the header keeps the
-    // available header text (lookup falls back to the row header). Python's _collect would keep the combo data as-is.
-    assert_eq!((saved.excel.mappings[0].device_id.as_str(), saved.excel.mappings[0].column.as_str(), saved.excel.mappings[0].header.as_str(), saved.excel.mappings[0].scale, saved.excel.mappings[0].blank.as_str()), ("ch4_main", "101.325KPA!I", free_head.as_str(), 1.0, "error"), "the settings 保存 persists the edited source column (upper-cased by ExcelDraft::apply_to) with its available header");
-    assert_eq!((saved.excel.mappings[1].column.as_str(), saved.excel.mappings[1].header.as_str()), ("101.325KPA!H", "CH4 MFC (sccm)"), "the other mapping's column stays as the working row held it (from_cfg upper-cased) with its header");
+    // ExcelDraft::apply_to upper-cases the column (Python _collect 724–725: str(combo.currentData() or "").upper()),
+    // so the multi-sheet mixed-case keys are saved in that upper-cased form while the header keeps the row's header
+    // text (the available lookup misses the upper-cased key) — the same round-trip as the Python reference.
+    assert_eq!((saved.excel.mappings[0].device_id.as_str(), saved.excel.mappings[0].column.as_str(), saved.excel.mappings[0].header.as_str(), saved.excel.mappings[0].scale, saved.excel.mappings[0].blank.as_str()), ("ch4_main", "101.325KPA!I", free_head.as_str(), 1.0, "error"), "the settings 保存 persists the edited source column (upper-cased by ExcelDraft::apply_to like Python _collect) with its available header");
+    assert_eq!((saved.excel.mappings[1].column.as_str(), saved.excel.mappings[1].header.as_str()), ("101.325KPA!H", "CH4 MFC (sccm)"), "the other mapping's column goes through the same _collect upper-casing with its header kept");
     assert_eq!(saved.excel.mappings.iter().skip(2).map(|m| m.column.as_str()).collect::<Vec<_>>(), vec!["J", "K"], "remaining mappings keep their columns (kept header fallback)");
     drop(h);
     // (C) main-window device dialog (gear, not settings-origin): SaveDevice writes the chosen column/header into cfg
@@ -18592,5 +18592,106 @@ fn settings_device_dialog_source_column_control_and_conflict_follow_python() {
     assert_eq!(saved.devices[0].label, "CH4 · MC-L-500 · 500 SCCM");
     assert!(v.state.logs.iter().any(|l| l.text.contains(&format!("设备设置已保存；气体 CH4，单位 SCCM，来源列 {}。", free.0))), "the saved summary reports the chosen source column");
     drop(v);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn excel_draft_preserves_mapping_column_case_and_excel_source_options_follow_python() {
+    // P5c part 169: compact_settings._append_mapping_row 545–590 + _collect 721–736 for the Excel page 列映射 table:
+    // (1) ExcelDraft::from_cfg keeps each mapping's own column text (trimmed, case preserved) — Python selects the
+    //     combo entry with the case-sensitive findData(m.column), so a mixed-case multi-sheet key such as
+    //     "101.325kPa!H" stays bound to its offered column instead of showing as 未关联（不喂数据）; (2) apply_to still
+    //     upper-cases the column on save like Python _collect 724–725 (str(combo.currentData() or "").upper());
+    // (3) excel_source_options builds the 未关联 + available + fallback entries and the exact-match index that the
+    //     Excel page's 来源列 combo paints/cycles (click → next entry, header cell = available header or "").
+    use egui_kittest::Harness;
+    use crate::ui::dialogs::{available_columns, excel_source_options, ExcelDraft};
+    use alicat_core::model::{MappingConfig, WorkbookData};
+    use crate::ui::Dialog;
+    // (A) pure: from_cfg keeps case; multi-sheet workbook available keys
+    let mut wb = WorkbookData::default();
+    wb.sheets = vec!["101.325kPa".into(), "60kPa".into()];
+    wb.headers.insert("101.325kPa".into(), vec!["序号".into(), "压力 P (kPa)".into(), "CH4 MFC (sccm)".into()]);
+    wb.headers.insert("60kPa".into(), vec!["序号".into(), "压力 P (kPa)".into(), "CH4 MFC (sccm)".into()]);
+    let mut cfg = AppConfig::default();
+    cfg.devices.push(alicat_core::model::DeviceConfig { id: "d1".into(), label: "设备一".into(), ..Default::default() });
+    cfg.excel.mappings.push(MappingConfig { device_id: "d1".into(), column: "101.325kPa!C".into(), header: "CH4 MFC (sccm)".into(), ..Default::default() });
+    let avail = available_columns(&cfg, Some(&wb));
+    assert_eq!(avail.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), vec!["101.325kPa!A", "101.325kPa!B", "101.325kPa!C", "60kPa!A", "60kPa!B", "60kPa!C"]);
+    let draft = ExcelDraft::from_cfg(&cfg, &avail);
+    assert_eq!((draft.rows[0].column.as_str(), draft.rows[0].header.as_str()), ("101.325kPa!C", "CH4 MFC (sccm)"), "from_cfg keeps the mapping's mixed-case column (no upper-casing) and its header");
+    let mut cfg_ws = cfg.clone();
+    cfg_ws.excel.mappings[0].column = "  101.325kPa!B  ".into();
+    assert_eq!(ExcelDraft::from_cfg(&cfg_ws, &avail).rows[0].column, "101.325kPa!B", "the column text is trimmed only");
+    let mut cfg_low = cfg.clone();
+    cfg_low.excel.mappings[0].column = "b".into();
+    assert_eq!(ExcelDraft::from_cfg(&cfg_low, &avail).rows[0].column, "b", "a plain letter keeps its case too (the raw config text is shown as stored)");
+    // (B) excel_source_options: exact match binds the offered key; fallback only for an unoffered column
+    let (opts, cur, shown) = excel_source_options("101.325kPa!C", "CH4 MFC (sccm)", &avail);
+    assert_eq!((opts.len(), cur, shown.as_str()), (7, 3, "101.325kPa!C — CH4 MFC (sccm)"), "未关联 + 6 offered keys; the mixed-case key is found (index 3) and shown with its available header");
+    // A case-mismatched copy is not an offered key: any non-empty column that is not offered is appended as a
+    // fallback entry (like _append_mapping_row 570–575) and selected, its label using the header.
+    let (o2, c2, s2) = excel_source_options("101.325kpa!c", "CH4 MFC (sccm)", &avail);
+    assert_eq!((o2.len(), c2, s2.as_str()), (8, 7, "101.325kpa!c — CH4 MFC (sccm)"), "an unoffered column is appended as a fallback entry and selected (like _append_mapping_row 570–575)");
+    assert_eq!((excel_source_options("", "x", &avail).1, excel_source_options("", "x", &avail).2), (0, "未关联（不喂数据）".to_string()));
+    let (o3, c3, s3) = excel_source_options("旧列", "", &avail);
+    assert_eq!((o3.len(), c3, s3.as_str()), (8, 7, "旧列 — 旧列"), "fallback header empty → the column text itself");
+    // (C) apply_to: Python _collect upper-cases the column on save; header from the available lookup (exact key) else the cell
+    let mut cfg2 = cfg.clone();
+    let mut d2 = ExcelDraft::from_cfg(&cfg2, &avail);
+    d2.apply_to(&mut cfg2, &avail).unwrap();
+    assert_eq!((cfg2.excel.mappings[0].column.as_str(), cfg2.excel.mappings[0].header.as_str()), ("101.325KPA!C", "CH4 MFC (sccm)"), "_collect uppercases the mixed-case column (Python 724–725) and the lookup misses → the cell header is kept");
+    let mut cfg3 = cfg.clone();
+    cfg3.excel.mappings[0].column = "A".into();
+    cfg3.excel.mappings[0].header = "旧表头".into();
+    let mut wb_single = WorkbookData::default();
+    wb_single.sheets = vec!["Sheet1".into()];
+    wb_single.headers.insert("Sheet1".into(), vec!["时间".into(), "压力".into()]);
+    wb_single.display_columns = vec![("A".into(), "时间".into()), ("B".into(), "压力".into())];
+    let avail_single = available_columns(&cfg3, Some(&wb_single));
+    ExcelDraft::from_cfg(&cfg3, &avail_single).apply_to(&mut cfg3, &avail_single).unwrap();
+    assert_eq!((cfg3.excel.mappings[0].column.as_str(), cfg3.excel.mappings[0].header.as_str()), ("A", "时间"), "single-sheet letter keys are already upper case; the offered header comes from the lookup");
+    // plain-letter lowercase draft cell is uppercased on save (existing behaviour, Python .upper())
+    let mut cfg4 = cfg3.clone();
+    let mut d4 = ExcelDraft::from_cfg(&cfg4, &avail_single);
+    d4.rows[0].column = " b ".into();
+    d4.apply_to(&mut cfg4, &avail_single).unwrap();
+    assert_eq!((cfg4.excel.mappings[0].column.as_str(), cfg4.excel.mappings[0].header.as_str()), ("B", "压力"), "draft cell trimmed + uppercased, header from the available dictionary");
+    // (D) kittest: the Excel page shows the mixed-case key as bound: clicking the row's 来源列 cell advances to the
+    //     NEXT offered key (the key following 101.325kPa!H in the real workbook's ordered list) and sync_header sets
+    //     the header cell to that key's header. If from_cfg had upper-cased the column the row would start at 未关联
+    //     and the first click would land on the FIRST offered key instead.
+    let dir = std::env::temp_dir().join(format!("alicat-xlsrc-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut st = UiState::new(cfg.clone(), "config.example.json".into(), false, false);
+    st.config_path_override = Some(dir.join("x.json")); st.stats_path = dir.join("s.json"); st.set_session_base(dir.join("logs"));
+    st.freeze_poll = true; st.logs.clear();
+    assert!(st.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    let real_avail = available_columns(&st.cfg, st.workbook.as_ref());
+    let key_pos = real_avail.iter().position(|(k, _)| k == "101.325kPa!H").expect("real multi-sheet key 101.325kPa!H");
+    st.cfg.excel.mappings[0].column = "101.325kPa!H".into();
+    st.cfg.excel.mappings[0].header = "CH4 MFC (sccm)".into();
+    let mut v = MainView::dialog_only(st, Dialog::Settings);
+    v.dialog_state.settings_tab = 1;
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let d = h.state().dialog_state.excel_draft.clone().expect("excel draft initialized by the first paint");
+    assert_eq!((d.rows.len(), d.rows[0].device_id.as_str(), d.rows[0].column.as_str(), d.rows[0].header.as_str()), (1, "d1", "101.325kPa!H", "CH4 MFC (sccm)"), "the working draft keeps the mixed-case key");
+    let rect = h.state().last_layout.window;
+    let map_left = rect.left() + 24.0;
+    let content_top = rect.top() + 332.0;
+    let rows_top = content_top + 66.0 + 10.0 + 76.0;
+    let src_center = |row: usize| egui::pos2(map_left + 178.0 + 125.0, rows_top + row as f32 * 36.0 + 18.0);
+    lclick(&mut h, src_center(0));
+    let d = h.state().dialog_state.excel_draft.clone().unwrap();
+    let next_key = real_avail[key_pos + 1].0.clone();
+    assert_eq!((d.rows[0].column.as_str(), d.rows[0].header.as_str()), (next_key.as_str(), real_avail[key_pos + 1].1.as_str()), "clicking the bound mixed-case row advances to the NEXT offered key ({} → {}) and its header cell takes that key's available header", "101.325kPa!H", next_key);
+    drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }
