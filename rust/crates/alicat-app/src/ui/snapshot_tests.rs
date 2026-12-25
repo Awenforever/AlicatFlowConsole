@@ -17924,9 +17924,9 @@ fn settings_dashboard_add_remove_clicks_select_and_save_through_the_dialog() {
     assert!(!dir.join("dash.json").exists(), "nothing saved yet — the device list is a working-copy draft");
     // (2) clicking a row selects it and paints the #EFF4FF selection band (QTableWidget item:selected)
     // (2) selection highlight: count the exact #EFF4FF pixels (QTableWidget item:selected) inside a row's band
-    // (card.left+14 .. card.right-14, cy-15 .. cy+15). 添加设备 selected the new last row (index 4) — with the fixed
-    // 214 px card only rows 0..3 are painted (cy+13 <= card.bottom), so the new 5th row is selected but not visible
-    // yet; clicking row 1 moves the visible highlight there.
+    // (card.left+14 .. card.right-14, cy-15 .. cy+15). 添加设备 selected the new last row (index 4) — the dashboard
+    // card grows by 36 px with the 5th device (settings_dialog_extra_for), so row 4 is painted highlighted; clicking
+    // row 1 moves the highlight there and row 4 goes back to white.
     let band = |i: usize| egui::Rect::from_min_max(egui::pos2(card.left() + 14.0, row_y(i) - 15.0), egui::pos2(card.right() - 14.0, row_y(i) + 15.0));
     let eff = |img: &image::RgbaImage, r: egui::Rect| -> usize {
         let mut n = 0usize;
@@ -17934,14 +17934,16 @@ fn settings_dashboard_add_remove_clicks_select_and_save_through_the_dialog() {
         n
     };
     let img0 = h.render().expect("render after 添加设备");
-    assert_eq!(eff(&img0, band(1)), 0, "row 1 is not selected (the new last row 4 is selected, but the fixed 214 px card only paints rows 0..3)");
-    assert!(row_y(4) + 13.0 > card.bottom(), "the 5th row is below the fixed card bottom");
+    assert_eq!(eff(&img0, band(1)), 0, "row 1 is not selected (the new last row 4 is)");
+    assert!(eff(&img0, band(4)) > 20000, "the grown card paints the new 5th row highlighted: {} px", eff(&img0, band(4)));
+    assert_eq!(h.state().dialog_size(), (984.0, 807.0 + 36.0), "the Settings dialog rect grows by 36 px for the 5th device");
     lclick(&mut h, egui::pos2(card.left() + 260.0, row_y(1)));
     assert_eq!(h.state().dialog_state.dash_selected, Some(1), "clicking row 1 selects it");
     let img1 = h.render().expect("render with row 1 selected");
     let n1 = eff(&img1, band(1));
     assert!(n1 > 20000, "row 1 band turns #EFF4FF: {n1} px of {} band px", band(1).width() * band(1).height());
     assert_eq!(eff(&img1, band(0)), 0, "row 0 stays white while row 1 is selected");
+    assert_eq!(eff(&img1, band(4)), 0, "row 4 loses the highlight once row 1 is selected");
     // (3) 删除设备 removes the selected row (c2h4_500) and its mapping row; selection cleared
     lclick(&mut h, del_btn.center());
     let d = h.state().dialog_state.devices_draft.clone().unwrap();
@@ -18322,5 +18324,93 @@ fn settings_serial_page_candidates_follow_python_use_add_and_remove() {
     assert_eq!(h.state().state.cfg.ports.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["bus1"], "state.cfg is untouched until 保存/应用");
     assert!(!path.exists(), "no config written");
     drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_dashboard_grows_with_device_count_and_excel_labels_use_working_copy() {
+    // P5c part 167: (1) compact_settings._refresh_dashboard sizes the dashboard table from the device count and the
+    // card grows — Rust adds 36 px per device beyond the four that fit the base 214 px card: the card height, the
+    // tab row, the tab content and (outside dialog_only) the Settings dialog rect all grow by
+    // settings_dialog_extra_for(n), so a freshly added 5th device is visible and selectable; (2) the Excel page's
+    // 设备 column resolves labels/colours in the working device list (excel_device_cell), so a newly added 新设备 shows
+    // its label and colour before the settings are saved (Python cfg.devices is the dialog copy).
+    use egui_kittest::Harness;
+    use crate::ui::dialogs::{available_columns, excel_device_cell, settings_add_device, settings_dialog_extra_for};
+    use crate::ui::theme;
+    use crate::ui::Dialog;
+    // (A) pure helper
+    assert_eq!((settings_dialog_extra_for(0), settings_dialog_extra_for(1), settings_dialog_extra_for(4)), (0.0, 0.0, 0.0), "up to four devices keep the base 214 px card / 807 px dialog");
+    assert_eq!((settings_dialog_extra_for(5), settings_dialog_extra_for(6), settings_dialog_extra_for(8)), (36.0, 72.0, 144.0), "each further device adds one 36 px row");
+    let cfg = demo_config();
+    let mut devices = cfg.devices.clone();
+    let mut dev1 = alicat_core::model::DeviceConfig::default(); dev1.id = "dev1".into(); dev1.label = "新设备".into(); dev1.port_id = "bus1".into(); dev1.unit_id = "E".into(); dev1.unit = "SCCM".into(); dev1.full_scale = 100.0; dev1.max_setpoint = 100.0;
+    devices.push(dev1.clone());
+    assert_eq!(excel_device_cell(&devices, "ch4_main"), ("CH4 · MC-L-500 · 500 SCCM".to_string(), 0));
+    assert_eq!(excel_device_cell(&devices, "dev1"), ("新设备".to_string(), 4), "a working-copy device resolves to its label and colour index");
+    assert_eq!(excel_device_cell(&cfg.devices, "dev1"), ("dev1".to_string(), 0), "without the working copy the unknown id falls back to the raw id and colour 0 (the old behaviour)");
+    assert_eq!(excel_device_cell(&devices, "ghost"), ("ghost".to_string(), 0), "unknown device id → raw id, colour index 0");
+    let mut unlabeled = devices.clone(); unlabeled[1].label.clear();
+    assert_eq!(excel_device_cell(&unlabeled, "c2h4_500"), ("c2h4_500".to_string(), 1), "_device_label empty → the device_id, colour index stays");
+    // (B) kittest: 3-device config (so adding a 4th row keeps the base 214 px card and the Excel table shows all four
+    //     mapping rows) + real workbook.
+    let dir = std::env::temp_dir().join(format!("alicat-grow-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cfg3 = demo_config();
+    let keep: Vec<String> = cfg3.devices.iter().take(3).map(|d| d.id.clone()).collect();
+    cfg3.devices.truncate(3);
+    cfg3.excel.mappings.retain(|m| keep.contains(&m.device_id));
+    let mut st = UiState::new(cfg3, "config.example.json".into(), false, false);
+    let path = dir.join("grow.json");
+    st.config_path_override = Some(path.clone()); st.stats_path = dir.join("s.json"); st.set_session_base(dir.join("logs"));
+    st.freeze_poll = true; st.logs.clear();
+    assert!(st.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+    let mut v = MainView::dialog_only(st, Dialog::Settings);
+    let avail = available_columns(&v.state.cfg, v.state.workbook.as_ref());
+    settings_add_device(&mut v.dialog_state, &v.state.cfg, &avail);
+    assert_eq!(v.dialog_state.excel_draft.as_ref().unwrap().rows.last().unwrap().device_id, "dev1");
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    assert_eq!(h.state().dialog_size(), (984.0, 807.0), "4 devices → base dialog size");
+    // switch to the Excel page (second tab) by state: the 4th mapping row's 设备 cell is 「新设备」 in device colour 3
+    h.state_mut().dialog_state.settings_tab = 1;
+    h.step(); h.step();
+    let rect = h.state().last_layout.window;
+    // Excel page geometry: content top = rect.top()+332 (no extra at 4 devices), 数据文件 card 66 px + 10 gap,
+    // 列映射 card top = content.top+76, header row 52 + 8, rows_top = map.top+76, row_h 36 → row 3 centre.
+    let content_top = rect.top() + 332.0;
+    let map_top = content_top + 66.0 + 10.0;
+    let rows_top = map_top + 76.0;
+    let cy3 = rows_top + 3.0 * 36.0 + 18.0;
+    let img = h.render().expect("render the Excel page with the working-copy dev1 row");
+    // the device cell spans map.left()+20 .. +168; sample the tinted background near its left inset (x = cell.left+12)
+    let cell_left = rect.left() + 24.0 + 20.0;
+    let px = |x: f32, y: f32| -> [u8; 3] { let p = img.get_pixel(x as u32, y as u32); [p[0], p[1], p[2]] };
+    let expected_tint = crate::ui::flow_gauge::mix_with_white(theme::device_color(3), 0.82);
+    // sample the cell's top inset (cy - 13): the label text is centred on cy and starts at cell.left+8, so the band
+    // just below the rounded top edge is pure tint.
+    let got = px(cell_left + 12.0, cy3 - 13.0);
+    assert_eq!(got, [expected_tint.r(), expected_tint.g(), expected_tint.b()], "row 3 (dev1) tint uses device colour index 3 from the working copy, not index 0 (the unknown-id fallback)");
+    let got_row0 = px(cell_left + 12.0, rows_top + 18.0 - 13.0);
+    let tint0 = crate::ui::flow_gauge::mix_with_white(theme::device_color(0), 0.82);
+    assert_eq!(got_row0, [tint0.r(), tint0.g(), tint0.b()], "row 0 keeps device colour 0");
+    // ink in row 3's device cell: the label 「新设备」 is painted over the tint (a dash-prefixed raw id would be shorter/different)
+    let ink = |r: egui::Rect| -> usize { let mut n = 0usize; for y in r.top() as u32..r.bottom() as u32 { for x in r.left() as u32..r.right() as u32 { let q = img.get_pixel(x, y); if q[0] < 140 && q[1] < 140 && q[2] < 160 { n += 1; } } } n };
+    let label_ink = ink(egui::Rect::from_min_max(egui::pos2(cell_left + 4.0, cy3 - 12.0), egui::pos2(cell_left + 148.0, cy3 + 12.0)));
+    assert!(label_ink > 40, "row 3 device cell paints the label text: {label_ink} ink px");
+    drop(h);
+    // (C) dialog_only window is fixed, so for 5 devices the dashboard still grows and shifts the tabs inside it
+    let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    st.config_path_override = Some(dir.join("grow5.json")); st.stats_path = dir.join("s5.json"); st.set_session_base(dir.join("logs5"));
+    st.freeze_poll = true; st.logs.clear();
+    let mut v = MainView::dialog_only(st, Dialog::Settings);
+    let avail = available_columns(&v.state.cfg, v.state.workbook.as_ref());
+    settings_add_device(&mut v.dialog_state, &v.state.cfg, &avail);
+    assert_eq!(v.dialog_state.devices_draft.as_ref().unwrap().len(), 5);
+    let h2: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    assert_eq!(h2.state().dialog_size(), (984.0, 807.0 + 36.0), "5 devices → the real dialog rect would grow by 36 px (dialog_only paints into the fixed window)");
+    drop(h2);
     let _ = std::fs::remove_dir_all(&dir);
 }

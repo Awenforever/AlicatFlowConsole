@@ -3012,6 +3012,17 @@ impl MainView {
         }
     }
 
+    /// Dialog::size() for the current dialog. The Settings dialog grows with the working device count (see
+    /// dialogs::settings_dialog_extra_for) because compact_settings._refresh_dashboard enlarges the dashboard strip
+    /// with the device count; without the extra height the grown card would squeeze the tab pages below.
+    pub(crate) fn dialog_size(&self) -> (f32, f32) {
+        let (w, h) = self.dialog.size();
+        if self.dialog == Dialog::Settings {
+            let n = self.dialog_state.devices_draft.as_ref().map(|v| v.len()).unwrap_or(self.state.cfg.devices.len());
+            (w, h + dialogs::settings_dialog_extra_for(n))
+        } else { (w, h) }
+    }
+
     pub fn paint(&mut self, ui: &mut Ui) {
         // Window rectangle for _save_layout: egui reports the inner size and the outer top-left in logical points.
         {
@@ -3216,7 +3227,7 @@ impl MainView {
                     // collect a finished 链路自检 report after the 1 s refresh so its summary note stays visible for up to a second
                     self.poll_diagnostics_link();
                 }
-                let (dw, dh) = self.dialog.size();
+                let (dw, dh) = self.dialog_size();
                 let dr = if self.dialog_only {
                     rect
                 } else {

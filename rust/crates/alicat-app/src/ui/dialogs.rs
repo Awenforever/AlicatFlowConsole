@@ -2124,6 +2124,14 @@ pub fn settings_remove_device(dstate: &mut DialogState, cfg: &AppConfig, availab
     dstate.dash_selected = None;
 }
 
+/// compact_settings._refresh_dashboard: the dashboard strip grows with the device count. Rust rows sit 36 px
+/// apart from card.top+92 and four rows fit the base 214 px card; each further device adds 36 px to the card and
+/// shifts the tab row / tab content down by the same amount. The real (non-dialog_only) Settings dialog rect grows
+/// by this extra height as well (main_view::dialog_size) so the tab pages keep their full 399 px height.
+pub fn settings_dialog_extra_for(device_count: usize) -> f32 {
+    if device_count > 4 { (device_count - 4) as f32 * 36.0 } else { 0.0 }
+}
+
 fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {
     if header(ui, p, rect, "全局设置") { return Some(DialogResult::Close); }
     let mut result: Option<DialogResult> = None;
@@ -2135,7 +2143,13 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
     // 体积流量 · 质量流量 · 累计 (only while a snapshot carries a total) · 工作点 · 气体 · 状态 · 延迟 + the per-row
     // 设置 button. Values come from state.snapshots by device id every frame; the device list and the mapping rows
     // come from the dialog's working copy once 添加设备/删除设备 changed them (devices_draft / excel_draft), else cfg.
-    let dev_card = Rect::from_min_size(pos2(left, rect.top() + 58.0), vec2(full_w, 214.0));
+    // compact_settings._refresh_dashboard sizes the dashboard table from the device count (32 + 30*max(1,n)) and
+    // the card/layout around it grows; Rust rows sit 36 px apart from card.top+92 and four rows fit the old fixed
+    // 214 px card. Each further device adds 36 px to the card and pushes the tab row and the tab content down by
+    // the same amount (the dialog height 807 and its footer stay fixed).
+    let n_devices0 = dstate.devices_draft.as_ref().map(|v| v.len()).unwrap_or(state.cfg.devices.len());
+    let dash_extra = settings_dialog_extra_for(n_devices0);
+    let dev_card = Rect::from_min_size(pos2(left, rect.top() + 58.0), vec2(full_w, 214.0 + dash_extra));
     card(p, dev_card);
     widgets::text(p, pos2(dev_card.left() + 20.0, dev_card.top() + 24.0), Align2::LEFT_CENTER, "设备与数据源", theme::semibold(13.0), INK);
     let add_btn = Rect::from_min_size(pos2(dev_card.right() - 20.0 - 80.0 - 10.0 - 80.0, dev_card.top() + 12.0), vec2(80.0, 30.0));
@@ -2203,7 +2217,7 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
     // ------------------------------------------------ tabs
     let tabs = ["串口", "Excel", "安全", "显示", "运行"];
     let mut tx = left;
-    let tab_y = rect.top() + 290.0;
+    let tab_y = rect.top() + 290.0 + dash_extra;
     for (i, label) in tabs.iter().enumerate() {
         let f = if dstate.settings_tab == i { theme::medium(13.0) } else { theme::regular(13.0) };
         let tw = widgets::text_width(ui, label, &f).max(28.0);
@@ -2220,7 +2234,7 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
     p.line_segment([pos2(left, tab_y + 30.0), pos2(rect.right() - 24.0, tab_y + 30.0)], Stroke::new(1.0, LINE));
 
     // ------------------------------------------------ tab content
-    let content = Rect::from_min_max(pos2(left, rect.top() + 332.0), pos2(rect.right() - 24.0, rect.bottom() - 76.0));
+    let content = Rect::from_min_max(pos2(left, rect.top() + 332.0 + dash_extra), pos2(rect.right() - 24.0, rect.bottom() - 76.0));
     card(p, content);
     match dstate.settings_tab {
         0 => { if let Some(res) = paint_settings_serial(ui, p, content, state, dstate) { result = Some(res); } }
@@ -2343,10 +2357,24 @@ pub fn paint_error_prompt(ui: &mut Ui, rect: Rect, title: &str, lines: &[String]
 /// while the workbook offers no columns), 表头文字 (centred, read-only, synced to the chosen column's header),
 /// 倍率 / 偏移 (numeric text fields) and 空值策略 (text field). Row height 36; rows that do not fit above the hint
 /// are not drawn (the Python table scrolls; Rust has no table scroll yet).
+/// The 设备 cell of one 列映射 row: compact_settings._device_label (542–544) resolved in the dialog's working
+/// device list (devices_draft once 添加设备/删除设备 or a settings-copy device edit changed it, else cfg.devices);
+/// falls back to the raw device_id when the device (or its label) is missing, and returns the device's colour
+/// index for the tint (index 0 when unknown). Python uses cfg.devices here, which inside the settings dialog is
+/// the working copy — so a freshly added 新设备 shows its label and colour before the settings are saved.
+pub fn excel_device_cell(devices: &[alicat_core::model::DeviceConfig], device_id: &str) -> (String, usize) {
+    let idx = devices.iter().position(|d| d.id == device_id);
+    let mut label = idx.map(|k| devices[k].label.clone()).unwrap_or_default();
+    if label.is_empty() { label = device_id.to_string(); }
+    (label, idx.unwrap_or(0))
+}
+
 fn paint_settings_excel(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {
     let available = available_columns(&state.cfg, state.workbook.as_ref());
     if dstate.excel_draft.is_none() { dstate.excel_draft = Some(ExcelDraft::from_cfg(&state.cfg, &available)); }
     let x0 = card_rect.left() + 20.0;
+    // The 设备 column resolves labels/colours in the dialog's working device list (Python cfg.devices is the copy).
+    let devices_view: Vec<alicat_core::model::DeviceConfig> = dstate.devices_draft.clone().unwrap_or_else(|| state.cfg.devices.clone());
     // ------------------------------------------------ 数据文件 card
     let file = Rect::from_min_size(card_rect.min, vec2(card_rect.width(), 66.0));
     card(p, file);
@@ -2385,12 +2413,11 @@ fn paint_settings_excel(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: 
     for (i, row) in draft.rows.iter_mut().enumerate() {
         let cy = rows_top + i as f32 * row_h + row_h / 2.0;
         if cy + row_h / 2.0 > hint_top { break; }
-        // ---- 设备: _device_label(device_id) or device_id on tint(device_color(index), 0.82)
-        let dev_idx = state.cfg.devices.iter().position(|d| d.id == row.device_id);
-        let mut label = dev_idx.map(|k| state.cfg.devices[k].label.clone()).unwrap_or_default();
-        if label.is_empty() { label = row.device_id.clone(); }
+        // ---- 设备: _device_label(device_id) or device_id on tint(device_color(index), 0.82), resolved in the
+        // working device list so a newly added 新设备 shows its label and colour before saving.
+        let (label, dev_idx) = excel_device_cell(&devices_view, &row.device_id);
         let dev_rect = Rect::from_min_size(pos2(lx(COL_DEVICE), cy - 15.0), vec2(W_DEVICE, 30.0));
-        let tint = crate::ui::flow_gauge::mix_with_white(theme::device_color(dev_idx.unwrap_or(0)), 0.82);
+        let tint = crate::ui::flow_gauge::mix_with_white(theme::device_color(dev_idx), 0.82);
         widgets::rounded(p, dev_rect, 6, tint, None);
         let label_show = widgets::elide(ui, &label, &lf, W_DEVICE - 16.0);
         widgets::text(p, pos2(dev_rect.left() + 8.0, cy), Align2::LEFT_CENTER, &label_show, lf.clone(), INK);

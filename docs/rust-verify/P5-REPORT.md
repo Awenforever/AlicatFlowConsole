@@ -6725,3 +6725,40 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. **「刷新系统串口」**：候选表本就每帧重新枚举（无缓存），点击只对齐可观测的「清候选选择」；不重置配置表选中。
 6. 仅离线验证（纯函数 + kittest 真实点击/Esc）；未真机核对；**构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–166 段**；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百六十七段）：看板随设备数增高、页签/内容/对话框高度随动（Python `_refresh_dashboard` 307 表高按设备数）；Excel 列映射「设备」列按设置工作副本取标签与配色（Python `_device_label` 542–544）
+
+> R183（第 167 段）。上一段遗留：看板卡片固定 214 px 只画得下 4 行，演示配置 4 台时「添加设备」新增的 dev1 成为第 5 行——被选中、保存会写入但表里看不到；同时 Excel 列映射的「设备」列用 `state.cfg.devices` 解析（`_device_label` 的副本语义缺失），新加的 `dev1` 会显示成原始键 `dev1` 且配色取下标 0。本段：看板卡片高度、页签行 `tab_y`、页签内容 `content` 与（真实窗口下）设置对话框高度都随工作设备数增长 36 px/台（超过 4 台起），新增的第 5 台可见、可点选、可点「设置」；Excel 页「设备」列改为在设置工作副本（`devices_draft` 或 `cfg.devices`）里解析标签与颜色下标，新设备在保存前就显示「新设备」与对应配色。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python `alicat_console/ui/compact_settings.py` 3138d28 未改）
+- `_refresh_dashboard` 282–308：`_fill_dash_row` 逐行填 13 格；307 行 `self.dash_table.setFixedHeight(32 + 30 * max(1, len(ids)))`——表高随设备数线性增长（30 px/行），卡片 `dashboardStrip` 与其外层 QVBoxLayout 随之撑高、下方页签/页签内容顺延；308 行 `self._dash_remove_btn.setEnabled(len(ids) > 1)`。
+- `_device_label(device_id)` 542–544：`next((d.label for d in self.cfg.devices if d.id == device_id), "")`——设置对话框里的 `self.cfg` 是深拷贝副本（含 `_add_device/_remove_device/_edit_device` 的改动），`_append_mapping_row` 552–557 用 `device_index = next(i for i, device in enumerate(self.cfg.devices) if device.id == device_id)` 决定 `tint(device_color(max(0, device_index)), 0.82)` 与显示文本 `self._device_label(device_id) or device_id`。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/dialogs.rs`（LF）：
+  - 新 `pub fn settings_dialog_extra_for(device_count: usize) -> f32`（2131 行）：`device_count > 4 → (device_count − 4) as f32 × 36.0`，否则 0。Rust 行距 36 px、首行中心 card.top+92，基础 214 px 卡片容得下 4 行（cy+13 ≤ bottom → i ≤ 3），每多一台加 36 px。
+  - `paint_settings`（约 2140–2240 行）：`n_devices0` = `devices_draft` 长度或 `state.cfg.devices.len()`；`dash_extra = settings_dialog_extra_for(n_devices0)`（2151 行）；`dev_card` 高 `214.0 + dash_extra`；`tab_y = rect.top() + 290.0 + dash_extra`（2220 行）；`content = (left, rect.top() + 332.0 + dash_extra) .. (rect.right() − 24, rect.bottom() − 76)`（2237 行）。行循环仍 `if cy + 13.0 > dev_card.bottom() { break; }`——卡片长高后第 5 行及以后照常绘制（行分隔线 `i + 1 < devices.len()` 不变）。
+  - 新 `pub fn excel_device_cell(devices: &[DeviceConfig], device_id: &str) -> (String, usize)`（2365 行）：在给定设备表里按 `id` 找下标 `idx`；标签 = 该设备 `label`（空则 `device_id`）；找不到 → (`device_id`, 0)。`paint_settings_excel`（2365 行起）：`devices_view`（2377 行）= `dstate.devices_draft.clone().unwrap_or_else(|| state.cfg.devices.clone())`；「设备」格改用 `excel_device_cell(&devices_view, &row.device_id)`（2418 行）取标签与颜色下标（原用 `state.cfg.devices`，新加的 dev1 落入 unknown → 键名/下标 0）。其余（tint、elide、列宽、来源列循环、倍率/偏移/空值输入）不变。
+- `rust/crates/alicat-app/src/ui/main_view.rs`（混合换行，正则按 \r?\n 匹配）：
+  - 新 `pub(crate) fn dialog_size(&self) -> (f32, f32)`（3018 行）：`self.dialog.size()`；若 `self.dialog == Dialog::Settings` 则高度再加 `dialogs::settings_dialog_extra_for(n)`（n = `devices_draft` 长度或 `state.cfg.devices.len()`）；其它对话框不变。
+  - paint（3230 行）`let (dw, dh) = self.dialog_size();`（原 `self.dialog.size()`）。真实窗口下 `dr = Rect::from_center_size(rect.center(), vec2(dw.min(rect.width()−24), dh.min(rect.height()−24)))`——5 台设备时对话框高度 807+36=843，`paint_settings` 里 `dash_extra` 把页签/内容下移 36 px，`rect.bottom()−76` 也随对话框下移 36 px → 页签内容高度保持 399 px 不被挤压。`dialog_only` 模式仍把对话框画进固定窗口 `rect`（测试窗口 984×807 不增高）。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`（LF）：
+  - 更新 R180 测试 `settings_dashboard_add_remove_clicks_select_and_save_through_the_dialog` 第 (2) 节：卡片长高后第 5 行可见——添加后 `eff(&img0, band(4)) > 20000`（新末行高亮）、`h.state().dialog_size() == (984.0, 807.0 + 36.0)`；点行 1 后行 1 带 >20000、行 0 与行 4 带均 0（高亮移走）；删掉原「第 5 行在固定 214 卡片底之外」的断言。其余节（删除后 4 台、`set_btn(3)` 等）不受影响。
+  - 新测试 `settings_dashboard_grows_with_device_count_and_excel_labels_use_working_copy`（18331 行起）：(A) 纯函数：`settings_dialog_extra_for(0/1/4) == 0.0`、`(5/6/8) == 36.0/72.0/144.0`；`excel_device_cell(&devices_with_dev1, "ch4_main") == ("CH4 · MC-L-500 · 500 SCCM", 0)`、`("dev1") == ("新设备", 4)`（工作副本）、`excel_device_cell(&cfg.devices, "dev1") == ("dev1", 0)`（旧行为/未知回退）、未知 id → (id, 0)、空 label 设备 → (device_id, 原下标)。(B) kittest 984×807（3 台设备配置 + 真实多工作表工作簿、`settings_add_device` 后 4 台、`devices_draft` 末行 dev1、Excel 草稿末行 dev1）：`dialog_size() == (984.0, 807.0)`（4 台基础高）；`settings_tab = 1` 切 Excel 页渲染：行 3（dev1）设备格顶部内缩处（`cy3 − 13`，避开居中文字）像素 == `mix_with_white(device_color(3), 0.82)`（按工作副本设备下标 3 取色，而非旧行为的下标 0），行 0 仍 == `device_color(0)` 的 tint；行 3 设备格文字区墨迹 > 40 px（画出「新设备」标签）。(C) 5 台设备（demo 4 台 + 添加）：`dialog_size() == (984.0, 807.0 + 36.0)`（真实窗口下对话框长高 36 px；`dialog_only` 窗口固定，仅高度计算可见）。
+- 未改：看板列位/读数逻辑、删除设备/添加设备/行选择/设备对话框副本语义（第 163–165 段）；Excel 页来源列点击循环（非弹出列表）；页签/字段在 ≤4 台设备时的所有坐标（`dash_extra = 0`）；其它对话框尺寸。
+
+### 验证
+- 定向 `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 --nocapture settings_dashboard_grows_with_device_count_and_excel_labels_use_working_copy settings_dashboard_add_remove_clicks_select_and_save_through_the_dialog`：首次编译通过；首轮 1 失败——测试在设备格 `cell_left+12, cy3` 取样落在「新设备」首字字形上（得 [132,133,156]）→ 改取单元格顶部内缩处 `cy − 13`（文字居中于 cy、起于 cell.left+8）：**1 passed（新测试）+ 1 passed（R180 测试）**；新测试单跑 1 passed，0 failed（3.37 s；编译+运行 85.4 s）。
+- 全量 `cargo test --workspace --offline -- --test-threads=1`（all1830）：**rc=0，425 passed，0 failed，BAD=0**（app bin **220 passed**（新增 1 个），552.11 s；core lib 103，3.28 s；daemon_tests 14，11.04 s；config 9，0.20 s；其余同前；整个 cargo 命令 623.0 s；一次通过；无 d3d10warp 崩溃）；新测试与既有 219 个 app 测试（含更新后的 R180 看板点击测试）全部 ok。
+- 全量测试照例重写已入库 docs/rust-verify/ui/ui_trend_chart_list.png 与 gauge_tolerance_10pct_card.png（提交前 git checkout 还原）；本轮无设置对话框证据截图变化（≤4 台时布局逐像素不变）。
+
+### 已知差异与局限（P5c 第一百六十七段）
+1. **增长步长 36 px/台**（Rust 行距）而非 Python 的 30 px/行：卡片高 = 214 + 36×max(0, n−4)，页签行 290+extra、内容顶 332+extra；4 台及以下完全不变（既有所有坐标断言不受影响）。
+2. **对话框高度**：真实窗口下 `dialog_size` 让 Settings 对话框高度 = 807+extra（5 台 843、6 台 879…），页签内容高度保持 399 px；但 paint 里 `dh.min(rect.height() − 24.0)` 仍会在**窗口比对话框还矮**时把对话框夹到窗口内——此时 `rect.bottom()−76` 不随 `dash_extra` 下移，页签内容会被压矮（未做滚动）。`dialog_only` 测试窗口固定 984×807，5 台时内容区同样被压矮 36 px，仅用于逻辑断言。
+3. **Excel 列映射行可见数**：列映射表行在 `cy + row_h/2 > hint_top` 处截断不滚动（既有差异）；页签内容高 399 px 时约画 5 行，6 台及以上设备的靠后映射行在 Excel 页看不到（真实窗口下对话框长高不改变内容高 399，所以不会更多）；Python `mapping_table` 是 QTableWidget（可滚动/最小高 210 + 卡片最小高 300）。看板本身随高度增长已能显示全部设备行（在窗口足够高时）。
+4. **Excel「设备」列**只在工作副本里解析标签与颜色下标；`available_columns` 仍从 `state.cfg`（+工作簿）计算，`devices_draft` 里新增设备带来的额外映射列要保存后才进入 `extra` 回退列表（与 Python `available_columns` 来自主窗口快照同向）。
+5. 页签/字段坐标仅在额外高度为 0（≤4 台）时与原布局逐像素一致；>4 台时所有页签内容整体下移 `dash_extra`（含页签下方各卡片），窗口内点击坐标相应改变。
+6. 仅离线验证（纯函数 + kittest 像素/尺寸断言）；未真机核对；**构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–167 段**；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28。
+
