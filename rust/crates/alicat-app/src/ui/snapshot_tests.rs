@@ -7768,7 +7768,13 @@ fn settings_safety_draft_validates_and_applies_like_python_settings_dialog() {
     cfg.safety.require_all_online = false;
     cfg.crash_policy = "zero".into();
     let d = SafetyDraft::from_cfg(&cfg);
-    assert_eq!(d, SafetyDraft { on_failure: "shut_all".into(), crash_policy: "zero".into(), poll_ms: "200".into(), ramp_seconds: "0.0".into(), verify_tolerance: "0.000".into() });
+    assert_eq!(d, SafetyDraft { on_failure: "shut_all".into(), crash_policy: "zero".into(), poll_ms: "200".into(), ramp_seconds: "0.0".into(), verify_tolerance: "自动".into() }, "part 193: 回读容差 at 0 shows the Qt special value text 「自动」 (compact_settings 654)");
+    // part 193: the special value text covers everything that rounds to 0.000; non-zero values keep 3 decimals
+    { let mut z = demo_config(); z.safety.verify_tolerance = 0.0004; assert_eq!(SafetyDraft::from_cfg(&z).verify_tolerance, "自动", "0.0004 rounds to 0.000 → the minimum → 「自动」");
+      let mut z = demo_config(); z.safety.verify_tolerance = 0.5; assert_eq!(SafetyDraft::from_cfg(&z).verify_tolerance, "0.500");
+      let mut c3 = demo_config(); SafetyDraft { verify_tolerance: "自动".into(), ..d.clone() }.apply_to(&mut c3).expect("「自动」 parses as the minimum 0"); assert_eq!(c3.safety.verify_tolerance, 0.0, "_collect float(tolerance.value()) = 0");
+      let mut c4 = demo_config(); SafetyDraft { verify_tolerance: " 自动 ".into(), ..d.clone() }.apply_to(&mut c4).expect("trimmed special text"); assert_eq!(c4.safety.verify_tolerance, 0.0);
+      assert_eq!(SafetyDraft { verify_tolerance: "自动5".into(), ..d.clone() }.apply_to(&mut c3.clone()).unwrap_err(), "回读容差不是有效数字", "only the exact token is the special value"); }
     // formatting of existing values (crash keep, one-decimal ramp, three-decimal tolerance)
     cfg.safety.ramp_seconds = 1.26; cfg.safety.verify_tolerance = 2.5; cfg.crash_policy = "keep".into();
     let d2 = SafetyDraft::from_cfg(&cfg);
@@ -7939,7 +7945,7 @@ fn settings_safety_page_edits_and_saves_through_the_dialog_like_python() {
     let type_text = |h: &mut Harness<MainView>, s: &str| { h.event(egui::Event::Text(s.to_string())); h.step(); h.step(); };
     let draft = |h: &Harness<MainView>| -> SafetyDraft { h.state().dialog_state.safety_draft.clone().expect("safety draft initialised on first paint") };
     assert!(harn.state().dialog == Dialog::Settings && harn.state().dialog_state.settings_tab == 2);
-    assert_eq!(draft(&harn), SafetyDraft { on_failure: "shut_all".into(), crash_policy: "zero".into(), poll_ms: "200".into(), ramp_seconds: "0.0".into(), verify_tolerance: "0.000".into() }, "draft starts from the configured safety fields");
+    assert_eq!(draft(&harn), SafetyDraft { on_failure: "shut_all".into(), crash_policy: "zero".into(), poll_ms: "200".into(), ramp_seconds: "0.0".into(), verify_tolerance: "自动".into() }, "draft starts from the configured safety fields");
     // 安全 tab content card: rect 984×807 → content = (24,332)..(960,731); row y = top+78+i*44; controls are 30 px tall.
     // left column: label right at left+140, control (left+150, y−15) 300×30 → centre (324, y);
     // right column: label right at left+590, control (left+600, y−15) 210×30 → centre (729, y).
@@ -22003,12 +22009,12 @@ fn spin_fields_paint_python_suffixes_like_qt() {
     assert!(x_ms > 28.0 && x_ms < 48.0, "「 ms」 starts right after 「200」 (x offset {x_ms})");
     assert!((w_ms as f32 - 17.0).abs() <= 6.0, "「 ms」 ink width ~17 px (got {w_ms})");
     assert!((c_ms - cdig_ms).abs() <= 1.0, "「 ms」 shares the baseline of 「200」: lowest ink row {c_ms} vs {cdig_ms}");
-    // 回读容差 (right column row 2, "0.000", no Qt suffix) has no trailing ink after its digits
+    // 回读容差 (right column row 2, special value text 「自动」 at 0 since part 193, no Qt suffix) has no trailing ink after the text
     let tol_rect = egui::Rect::from_min_size(egui::pos2(content.left() + 600.0, content.top() + 78.0 + 88.0 - 15.0), egui::vec2(210.0, 30.0));
-    assert_eq!(h2.state().dialog_state.safety_draft.as_ref().unwrap().verify_tolerance, "0.000");
+    assert_eq!(h2.state().dialog_state.safety_draft.as_ref().unwrap().verify_tolerance, "自动", "part 193: 0 shows 「自动」");
     let tcols = ink_cols(&img2, tol_rect);
     let last_tol = tcols.iter().rev().find(|(_, ys)| !ys.is_empty()).map(|(x, _)| *x as f32 - tol_rect.left()).unwrap_or(0.0);
-    assert!(last_tol > 20.0 && last_tol < 60.0, "回读容差 digits only, no suffix painted after 「0.000」 (last ink at +{last_tol})");
+    assert!(last_tol > 20.0 && last_tol < 50.0, "回读容差 shows 「自动」 only, no suffix painted after it (last ink at +{last_tol})");
     drop(h2);
     // (e) settings 显示 page 趋势时间窗口 " s": same right-column row 0 on tab 3 (tabs: 串口 0, Excel 1, 安全 2, 显示 3, 运行 4)
     let mut h3: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(8).with_step_dt(1.0 / 60.0)
@@ -22339,7 +22345,7 @@ fn settings_display_safety_fields_paint_python_suffixes_like_qt() {
     assert!((26.0..=50.0).contains(&rx), "「 s」 starts right after 「12.5」 (offset {rx})");
     assert!((3..=14).contains(&rw), "「 s」 ink width {rw} px");
     assert!((rb - rdb).abs() <= 1.0, "「 s」 sits on the digits' baseline: suffix bottom {rb}, digits bottom {rdb}");
-    // 回读容差 (same row, right column) still shows the bare number "0.000": its right-most ink stays within the digits
+    // 回读容差 (same row, right column) shows only its special value text 「自动」 (part 193) — no suffix after it
     let tol3 = egui::Rect::from_min_size(egui::pos2(632.0, 491.0), egui::vec2(210.0, 30.0));
     let mut last_ink = 0.0f32;
     for x in (tol3.left() + 8.0).round() as i32..(tol3.right() - 6.0).round() as i32 {
@@ -22348,6 +22354,102 @@ fn settings_display_safety_fields_paint_python_suffixes_like_qt() {
             if px[0] < 0x90 && px[1] < 0x90 { last_ink = last_ink.max(x as f32 - tol3.left()); }
         }
     }
-    assert!(last_ink >= 20.0 && last_ink <= 42.0, "回读容差 「0.000」 has no suffix (last ink column offset {last_ink})");
+    assert!(last_ink >= 20.0 && last_ink <= 48.0, "回读容差 「自动」 has no suffix (last ink column offset {last_ink})");
     drop(h3);
+}
+
+#[test]
+fn safety_verify_tolerance_special_value_text_auto_like_python() {
+    // P5c part 193 (R209): compact_settings 652–654:
+    //   self.tolerance = self._double(0, 100, self.cfg.safety.verify_tolerance, decimals=3)
+    //   self.tolerance.setSpecialValueText("自动")
+    // Qt shows the special value text instead of the number while the spin box sits at its minimum (0): the 回读容差
+    // field reads 「自动」 for 0 (or anything that rounds to 0.000), a stepped/typed non-zero value shows 3 decimals,
+    // and going back to 0 (or typing 0 and leaving the field) brings 「自动」 back.
+    // Rust stores 「自动」 in the 安全 draft string (SafetyDraft::from_cfg), parses it back to 0.0 in apply_to /
+    // SpinSpec value, keeps it verbatim in the numeric filter (any typed character is filtered as usual), maps a
+    // stepped / blurred value of 0 back to the token and formats other blurred values with 3 decimals.
+    use crate::ui::dialogs::{DisplayDraft, SafetyDraft};
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (984.0_f32, 807.0_f32);
+    let st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false);
+    assert_eq!(st.cfg.safety.verify_tolerance, 0.0, "config.example.json: 回读容差 0 = 自动");
+    let v = MainView::dialog_only(st, Dialog::Settings);
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step(); harn.step();
+    { let ds = &mut harn.state_mut().dialog_state; ds.settings_tab = 2; ds.safety_draft = None; }
+    harn.step(); harn.step();
+    let draft = |h: &Harness<MainView>| -> SafetyDraft { h.state().dialog_state.safety_draft.clone().expect("safety draft") };
+    assert_eq!((draft(&harn).verify_tolerance.as_str(), draft(&harn).poll_ms.as_str(), draft(&harn).ramp_seconds.as_str()), ("自动", "200", "0.0"), "回读容差 starts as 「自动」; other drafts unchanged");
+    let row_y = |i: f32| 332.0 + 78.0 + i * 44.0;
+    let tol_pos = egui::pos2(729.0, row_y(2.0));       // right column row 2: 回读容差 field (632,491,210,30)
+    let poll_pos = egui::pos2(729.0, row_y(0.0));      // right column row 0: 轮询间隔 field (632,403,210,30)
+    let tol_rect = egui::Rect::from_min_size(egui::pos2(632.0, 491.0), egui::vec2(210.0, 30.0));
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let ctrl_a = |h: &mut Harness<MainView>| {
+        let m = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: m }); h.step();
+        h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: false, repeat: false, modifiers: m }); h.step(); h.step();
+    };
+    let type_text = |h: &mut Harness<MainView>, txt: &str| { h.event(egui::Event::Text(txt.to_string())); h.step(); h.step(); };
+    // rendered frame: the field paints a non-empty text (the two CJK glyphs of 「自动」), about 25 px wide after the 8 px padding
+    let img = harn.render().expect("wgpu render special value text");
+    let mut inked: Vec<i32> = Vec::new();
+    for x in (tol_rect.left() + 8.0).round() as i32..(tol_rect.right() - 6.0).round() as i32 {
+        let mut hit = false;
+        for y in (tol_rect.top() + 4.0).round() as i32..(tol_rect.bottom() - 4.0).round() as i32 {
+            let px = img.get_pixel(x as u32, y as u32);
+            if px[0] < 0x90 && px[1] < 0x90 { hit = true; break; }
+        }
+        if hit { inked.push(x); }
+    }
+    let first = inked.first().copied().expect("glyph ink in 回读容差") as f32 - tol_rect.left();
+    let last = inked.last().copied().unwrap() as f32 - tol_rect.left();
+    let span = last - first + 1.0;
+    assert!((6.0..=14.0).contains(&first), "text starts at the field's left padding (first ink offset {first})");
+    assert!((16.0..=38.0).contains(&span), "「自动」 ink span {span} px (two CJK glyphs at 12.5 px)");
+    assert!(last >= 24.0 && last <= 50.0, "last ink column offset {last}");
+    // (1) typing a digit straight over 「自动」 (no select-all): the filter drops the CJK glyphs → just the digit
+    lclick(&mut harn, tol_pos);
+    type_text(&mut harn, "5");
+    assert_eq!(draft(&harn).verify_tolerance, "5", "a typed digit replaces the kept special text through the numeric filter");
+    // (2) losing focus (click 轮询间隔) reformats like editingFinished: 3 decimals
+    lclick(&mut harn, poll_pos);
+    harn.step(); harn.step();
+    assert_eq!(draft(&harn).verify_tolerance, "5.000", "blur formats the value with the spin's 3 decimals");
+    assert_eq!(draft(&harn).poll_ms, "200", "the clicked poll field is unchanged");
+    // (3) 0 typed then blur → the special value text comes back
+    lclick(&mut harn, tol_pos);
+    ctrl_a(&mut harn);
+    type_text(&mut harn, "0");
+    assert_eq!(draft(&harn).verify_tolerance, "0", "while focused the typed text is kept");
+    lclick(&mut harn, poll_pos);
+    harn.step(); harn.step();
+    assert_eq!(draft(&harn).verify_tolerance, "自动", "value 0 on blur shows the special value text 「自动」 again");
+    // (4) apply_to parses 「自动」 as 0.0; non-zero drafts still parse and validate as before
+    let mut cfg = demo_config(); cfg.safety.verify_tolerance = 0.25;
+    draft(&harn).apply_to(&mut cfg).expect("「自动」 applies");
+    assert_eq!(cfg.safety.verify_tolerance, 0.0, "回读容差 自动 → 0.0 (按量程的 0.1% 计算)");
+    let mut cfg2 = demo_config(); SafetyDraft { verify_tolerance: "5.000".into(), ..draft(&harn) }.apply_to(&mut cfg2).expect("5.000 applies"); assert_eq!(cfg2.safety.verify_tolerance, 5.0);
+    // (5) junk is filtered to empty; blur leaves it empty (no reformat), apply_to reports it
+    lclick(&mut harn, tol_pos);
+    ctrl_a(&mut harn);
+    type_text(&mut harn, "abc");
+    assert_eq!(draft(&harn).verify_tolerance, "", "letters are filtered out");
+    lclick(&mut harn, poll_pos);
+    harn.step(); harn.step();
+    assert_eq!(draft(&harn).verify_tolerance, "", "unparseable text stays as typed on blur");
+    assert_eq!(draft(&harn).apply_to(&mut cfg).unwrap_err(), "回读容差不是有效数字");
+    // (6) a fresh draft from a non-zero config shows the number, not the token; DisplayDraft is unaffected
+    let mut nz = demo_config(); nz.safety.verify_tolerance = 0.125;
+    assert_eq!(SafetyDraft::from_cfg(&nz).verify_tolerance, "0.125");
+    assert_eq!(DisplayDraft::from_cfg(&nz).gauge_tolerance, "2.0");
+    drop(harn);
 }

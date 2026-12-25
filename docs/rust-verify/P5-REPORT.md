@@ -7929,3 +7929,58 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. 仅离线 wgpu kittest 一档 984×807（Settings 对话框）像素扫描 + 纯状态断言；未真机、未真桌面、未逐像素对比 Python 截图的字形（字体渲染引擎不同，只对齐「后缀存在、紧随数字、同基线/同色」）；未在测试中逐键验证这些字段输入后后缀是否跟随数字变宽（机制同第 189 段：每帧按当前文本重算 x）。
 7. 第 189 段的「只有三个框有后缀」说法被本段更正；P5-REPORT 第 189 段原文保留不改（历史记录），以本段与 G2/G5 的本段注记为准。
 8. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–192 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。
+
+---
+
+## P5c（第一百九十三段）：设置 安全页「回读容差」的 QDoubleSpinBox 特殊值文本「自动」对齐 Python setSpecialValueText("自动")（0 显示「自动」、解析回 0.0；键入数字过滤汉字；失焦重排 3 位小数并把 0 还原为「自动」；新增持久 set_tol_ctx）（R209）
+
+> R209（第 193 段）。compact_settings 652–654：self.tolerance = self._double(0, 100, self.cfg.safety.verify_tolerance, decimals=3)；self.tolerance.setSpecialValueText("自动")。Qt 的 QAbstractSpinBox 在值等于最小值（0）时把行编辑整段显示为特殊值文本而不是数字——「回读容差」为 0（或任何四舍五入到 0.000 的值）时显示「自动」，非 0 显示 3 位小数，步进/键入回 0 又变回「自动」。Rust 此前一直显示「0.000」。本段把「自动」放进该字段的安全草稿字符串（仿第 190 段分组文本）：from_cfg 产出「自动」；apply_to 与 SpinSpec value 解析「自动」→ 0.0；numeric 过滤在文本恰为「自动」时原样保留、键入任何字符后照常过滤（键入数字即只剩数字）；Step 结果或失焦时值为 0 → 「自动」，非 0 失焦 → 3 位小数。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python @ 3138d28 未改；alicat_console/ui/compact_settings.py）
+- 650–654 _build_safety：self.ramp = self._double(0, 60, cfg.safety.ramp_seconds, decimals=1, suffix=" s")；self.tolerance = self._double(0, 100, cfg.safety.verify_tolerance, decimals=3)；self.tolerance.setSpecialValueText("自动")。
+- _double（103–112）：QDoubleSpinBox setRange(0, 100)、setDecimals(3)、setValue(float(cfg.safety.verify_tolerance))（setSingleStep 未设 → 默认 1.0；无后缀）。
+- Qt 语义：specialValueText 在值等于 minimum 时替代数字文本（含小数位一起不显示）；「自动」文本可复制/全选，键入数字即进入正常数字编辑；步进离开 0 显示 1.000；保存时 _collect 读的是数值属性（float(self.tolerance.value())）→ 0.0，提示文字（662–666）说“回读容差选‘自动’时按量程的 0.1% 计算”。
+
+### Rust 改动（rust/crates/alicat-app/src/ui/dialogs.rs，LF）
+- SafetyDraft::from_cfg（283–286）：verify_tolerance: { let s = format!("{:.3}", cfg.safety.verify_tolerance); if s == "0.000" || s == "-0.000" { "自动".into() } else { s } }——0 以及四舍五入到 0.000 的值（如 0.0004）都是「自动」；非 0 仍 3 位小数（0.5 → "0.500"）。
+- SafetyDraft::apply_to（302–305）：let tol_text = self.verify_tolerance.trim(); let tolerance: f64 = if tol_text == "自动" { 0.0 } else { tol_text.parse().map_err(|_| "回读容差不是有效数字".to_string())? };——仅精确的「自动」（trim 后）是特殊值；"自动5"、"abc" 仍报「回读容差不是有效数字」；范围校验 0–100 不变。
+- DialogState 新字段 pub set_tol_ctx: EditCtxState（509–511；doc：回读容差字段的焦点/编辑状态，失焦重排 3 位小数、0 显示「自动」，菜单接线仍待后续）；Default（单行 impl，708 附近）插入 set_tol_ctx: EditCtxState::default()。该字段跨帧保留 last_focused 以支持失焦重排。
+- text_input_ctx 末尾新参数 special: &str（空 = 无特殊值）；spin_input_ctx 末尾新参数 special: &str 并透传；设备对话框各调用点（显示名称、满量程、最大设定、管径、换算比例、换算偏移）传 ""。
+  - 失焦跟踪（794–800）：blurred = (group || !special.is_empty()) && st.last_focused && !focused_now && st.menu.is_none()；st.last_focused = focused_now || st.menu.is_some()。
+  - SpinSpec value（806–809）：let raw = text.trim(); let v = if !special.is_empty() && raw == special { Some(0.0) } else { strip_group_separators(raw).parse::<f64>().ok().filter(|v| v.is_finite()) }; let v = v.unwrap_or(f64::NAN);——「自动」的 SpinSpec value = 0.0（step up 可用、step down 不可用）。
+  - numeric 过滤（819–822）：若 !special.is_empty() && text == special 则原样保留；否则按原规则过滤 digit/'.'/'-'（及分组字段的 ','）。键入 "5" 到「自动」上：文本变成含汉字的串 → 过滤只剩 "5"；退格删掉「动」→ "自" → 过滤为空。
+  - Step（830–833）：raw_text = spec.stepped_text(up) → grouped_field 分组 → 若 new_text 解析为 0.0 且 special 非空 → special.to_string()（从 1.000 降到 0 → 「自动」）；光标移到末尾（字符数含汉字）。
+  - 失焦重排（842–852）：blurred && spin_bounds.is_some() 且 strip 后 parse 有限 → formatted = if group { group_decimal_text(format) } else { format!("{:.*}", decimals, v) }；若 special 非空且 v == 0.0 → special.to_string()；不同则替换文本并清 pending_cursor。「自动」本身 parse 失败 → 保持「自动」；不可解析文本保持原样。
+- paint_settings_safety 回读容差调用（3045–3050）：由 text_input 改为块 { let mut clip_has = false; text_input_ctx(ui, p, ctrl(col2_ctrl, col2_w, row_y(2)), &mut draft.verify_tolerance, ui.id().with("set_safety_tolerance"), &mut dstate.set_tol_ctx, &mut clip_has, None, false, true, Some((0.0, 100.0, 1.0, 3)), "", false, "自动"); }——有 spin_bounds (0, 100, 1.0, 3)（decimals 3 供失焦格式化，也为后续 Spin 菜单预留），suffix ""、group false、others_blocking false、clipboard 标志用局部变量（该字段的右键菜单尚未接线，见局限）；注释引 compact_settings 652–654。
+- 文档注释：paint_settings_safety 注释（2977–2978）补「回读容差无后缀；0 的特殊值文本「自动」（setSpecialValueText 654）由第 193 段处理」。
+- 未改：后缀绘制（text_input_suffix / paint_spin_suffix）、第 190 段分组逻辑（group 为真时行为不变）、其它安全/显示/串口/Excel/运行页字段与组合控件、校验消息（除新增「自动」→0.0）、保存流程、设备对话框。
+
+### 测试（rust/crates/alicat-app/src/ui/snapshot_tests.rs，LF）
+- settings_safety_draft_validates_and_applies_like_python_settings_dialog（7771 起）：默认草稿断言 verify_tolerance 由 "0.000" 改为 "自动"（附 part 193 注释）；新增纯函数断言：verify_tolerance 0.0004 → from_cfg 「自动」（四舍五入到 0.000 即最小值）；0.5 → "0.500"；SafetyDraft { verify_tolerance: "自动", ..d } apply_to → cfg.safety.verify_tolerance == 0.0（_collect float(tolerance.value()) = 0）；" 自动 "（带空格）→ 0.0；"自动5" → Err("回读容差不是有效数字")（只有精确 token 是特殊值）。
+- settings_safety_page_edits_and_saves_through_the_dialog_like_python（7942 起）：初始草稿断言 verify_tolerance 改 "自动"；后续流程不变（Ctrl+A 后键入 "0.25" 替换选中文本 → 草稿 "0.25"；点保存失焦 → 草稿重排为 "0.250"，cfg/落盘 0.25；该测试写出的 settings_safety_editable.png 因此有意刷新）。
+- 第 189 段 pixel 测试 spin_fields_paint_python_suffixes_like_qt（22012–22015）：回读容差对照由「0.000」改为「自动」（草稿 == "自动"；末墨迹列偏移断言 20..50，注释改为「shows 「自动」 only, no suffix」）。
+- 第 192 段 pixel 测试 settings_display_safety_fields_paint_python_suffixes_like_qt（22348–22352）：回读容差注释改为「shows only its special value text 「自动」 (part 193) — no suffix after it」；末墨迹列偏移范围 20..48。
+- 新 wgpu kittest safety_verify_tolerance_special_value_text_auto_like_python（22362 行起；持 RENDER_LOCK；Settings 984×807，tab 2=安全）：
+  - 初态：config.example.json verify_tolerance 0.0 → 草稿 (verify_tolerance, poll_ms, ramp_seconds) == ("自动", "200", "0.0")；渲染帧扫回读容差字段 (632,491,210,30) 的深色墨迹（R,G<0x90）：首个墨迹列偏移 6..14（字段左内边距）、墨迹跨度 16..38 px（两个 CJK 字形）、末墨迹列偏移 24..50——证明字段确实画出了非空的「自动」文本。
+  - (1) 点击回读容差字段（729, 506）直接键入 "5"（不全选）：过滤掉「自动」汉字后草稿 == "5"。
+  - (2) 点击轮询间隔字段（729, 418）失焦：草稿 verify_tolerance == "5.000"（editingFinished 按 3 位小数重排）；poll_ms 仍 "200"。
+  - (3) 点回读容差、Ctrl+A、键入 "0"：焦点中草稿 "0"；点轮询间隔失焦 → 草稿 "自动"（归 0 还原特殊值文本）。
+  - (4) apply_to：草稿「自动」→ cfg.safety.verify_tolerance == 0.0（覆盖原先 0.25）；另取 verify_tolerance "5.000" 的新草稿 apply_to → 5.0（非零照常解析校验）。
+  - (5) 点回读容差、Ctrl+A、键入 "abc"：过滤为空 → 草稿 ""；失焦仍 ""；apply_to → Err("回读容差不是有效数字")。
+  - (6) 非零配置 verify_tolerance 0.125 → from_cfg 得 "0.125"（不显示 token）；DisplayDraft 不受影响（gauge_tolerance 仍 "2.0"）。
+- 入库参考图有意刷新并随提交（一张）：docs/rust-verify/ui/settings_safety_editable.png（122015 → 122283 字节：该测试在保存前把回读容差改为 0.25 并点击保存——失焦后草稿重排为「0.250」，截图里的回读容差由「0.25」变为「0.250」，与原版失焦重排一致；初始态的「自动」由新 kittest 的渲染帧覆盖，不另存入库图）。
+
+### 验证
+- 编译首轮 E0308（SpinSpec value 的 if 分支 0.0 与 else 分支 Option<f64> 类型不一致）→ 改 if 分支 Some(0.0) 后通过。
+- safety_ 过滤：7 passed，0 failed，241 filtered out（18.88 s；含新测试 safety_verify_tolerance_special_value_text_auto_like_python、settings_display_safety_fields_paint_python_suffixes_like_qt、settings_safety_draft_validates_and_applies_like_python_settings_dialog、settings_safety_page_edits_and_saves_through_the_dialog_like_python 等；首个带重编译的这次运行共 42.9 s）。
+- spin_ 过滤：3 passed，0 failed，245 filtered out（8.72 s；device_measure_grouped_spin_fields_like_python、device_spin_boxes_context_menu_and_step_like_python_double_spinbox、spin_fields_paint_python_suffixes_like_qt 全部原样通过，后者已按「自动」更新对照）。
+- 全量 cargo test --workspace --offline -- --test-threads=1（all1976）→ **rc=0，453 passed，0 failed**（app bin **248 passed**（新增 1 个），530.47 s；core lib 103，3.01 s；daemon_tests 14，9.83 s；config 9，0.19 s；其余同前；整个 cargo 命令 566.3 s；一次通过；无 d3d10warp 崩溃；settings_safety_editable.png 保持刷新（122015 → 122283 字节）并随提交；照例两张无关 PNG 如有重写已还原）。
+
+### 已知差异与局限（P5c 第一百九十三段）
+1. 「自动」现在是回读容差草稿字符串的字面内容：框里全选/复制得到「自动」（Qt 的特殊值文本同样在行编辑里显示/复制）；鼠标点入后光标可在两字之间按字符移动（egui 文本光标），Qt 的特殊值文本光标行为未逐项对照。键入任何字符后经 numeric 过滤只剩数字/点/负号，不会得到「自动5」这类文本。
+2. 归零后显示「自动」的时机：from_cfg（初值）、失焦（editingFinished；包括把 0 键入后离开、或把 0.0004 之类键入后离开——parse 得 0.0004 ≠ 0.0 会重排为「0.000」而不是「自动」，因为 Qt 的 setValue 会先四舍五入到小数位；这里 Rust 失焦按解析值 v == 0.0 判定、格式化后为 "0.000" 时并不会再转「自动」——极小的正数键入（<0.0005）在 Rust 失焦后会显示「0.000」而 Qt 会变成「自动」；from_cfg 路径两者一致）；Step 结果解析为 0.0 → 「自动」。焦点中键入 "0" 时文本就是 "0"（不是「自动」），直到失焦/步进；Qt 在键盘跟踪下键入 0 即时显示特殊值文本——输入过程中间态略有不同。
+3. 失焦重排只对带回读容差特殊值的字段和分组字段生效（第 190 段）；其它设置页数值字段（容差 %、趋势 s、缩放 x、轮询 ms、渐变 s）仍不在失焦时重排小数位（既有行为，仅第 189/192 段的纯绘制后缀），例如渐变色键入 "12.5" 失焦后仍 "12.5" 而非 "12.500"——不在本段范围。
+4. 回读容差的右键菜单仍未接线（QDoubleSpinBox 标准菜单 160×291 带 Step up/Step down）：本段给该字段接的是带 special 的 text_input_ctx + 持久 EditCtxState（last_focused 供失焦重排），clipboard 标志用局部变量、others_blocking=false，未在 main_view 的 Esc/Enter 守卫中登记（因为菜单当前不会打开）。设置页六个数值框的 Spin 菜单/步进（Step 会把 1.000 降到「自动」的逻辑已在 text_input_ctx 里准备好）留后续段统一接入。
+5. special 机制的通用性：text_input_ctx / spin_input_ctx 的新参数 special: &str 目前只有回读容差传 "自动"（值为最小值 0 时显示）；它假设特殊值等于 0.0（SpinSpec value 与失焦归零都硬编码 0.0），对其它最小值/文本不通用；设备字段与其它设置字段传 ""，行为与第 190 段完全一致。
+6. 仅离线 wgpu kittest 一档 984×807 像素扫描 + 状态断言；未真机/真桌面/逐像素对比 Python 截图的字形（CJK 字体渲染只验证「有非空墨迹、跨度符合两字、位于字段左内边距起」）；未在 Python 里实测特殊值文本的复制/光标细节（依据 Qt QAbstractSpinBox specialValueText 的公开语义与既有探针记录）。
+7. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–193 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。
