@@ -17953,11 +17953,21 @@ fn settings_dashboard_add_remove_clicks_select_and_save_through_the_dialog() {
     lclick(&mut h, del_btn.center());
     assert_eq!(h.state().dialog_state.devices_draft.as_ref().unwrap().len(), 4);
     assert!(h.state().dialog_state.error_prompt.is_none());
-    // (5) 设置 on the unsaved dev1 row (index 3) is a no-op; on saved row 0 it opens Device(0)
+    // (5) 设置 opens the device dialog on the settings working copy (Python _edit_device): the unsaved dev1 row
+    // (index 3) opens Device(3) with a draft built from the working copy; Esc returns to Settings with the drafts
+    // untouched; row 0 opens Device(0). Neither opening writes cfg or disk.
     lclick(&mut h, set_btn(3));
-    assert!(h.state().dialog == Dialog::Settings, "设置 on the unsaved dev1 row leaves the dialog where it is");
+    assert_eq!(h.state().dialog, Dialog::Device(3), "设置 on the unsaved dev1 row opens the working-copy device");
+    assert!(h.state().dialog_state.device_from_settings, "opened from the settings dashboard");
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().map(|d| d.label.as_str()), Some("新设备"), "the draft is built from the working-copy dev1");
+    h.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    assert!(h.state().dialog == Dialog::Settings, "Esc on the embedded device dialog returns to Settings");
+    assert!(!h.state().dialog_state.device_from_settings);
+    assert_eq!(h.state().dialog_state.devices_draft.as_ref().map(|v| v.len()), Some(4), "the working copy (incl. dev1) survives the cancelled device dialog");
+    assert!(!dir.join("dash.json").exists(), "still nothing saved");
     lclick(&mut h, set_btn(0));
-    assert_eq!(h.state().dialog, Dialog::Device(0), "设置 on row 0 opens the first configured device");
+    assert_eq!(h.state().dialog, Dialog::Device(0), "设置 on row 0 opens the first working-copy device");
+    assert!(h.state().dialog_state.device_from_settings);
     drop(h);
     // (6) one configured device: 删除设备 is disabled (len(ids) > 1) — even with row 0 selected, a click does nothing
     let mut one = demo_config();
@@ -17976,5 +17986,184 @@ fn settings_dashboard_add_remove_clicks_select_and_save_through_the_dialog() {
     assert_eq!(h1.state().dialog_state.devices_draft, None, "删除设备 is disabled while only one device is configured");
     assert!(h1.state().dialog_state.error_prompt.is_none(), "a disabled button never reaches the information box");
     drop(h1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_dashboard_device_dialog_edits_the_settings_copy_and_returns() {
+    // P5c part 165: compact_settings.SettingsDialog._edit_device (373–392) — the device dialog opened from a dashboard
+    // row (设置) edits the settings working copy (devices_draft + excel_draft), not state.cfg: 保存/应用 write the
+    // validated device and its mapping's scale/offset/blank policy back into that copy (or append a mapping row when
+    // the device had none) and return to the Settings dialog; 取消/Esc return unchanged. Nothing is logged, no config
+    // is written and the link is untouched until the settings dialog's own 应用/保存 commits the working copy.
+    use egui_kittest::Harness;
+    use crate::ui::dialogs::{available_columns, settings_add_device, DialogResult, DeviceDraft, MappingDraft};
+    use crate::ui::Dialog;
+    let dir = std::env::temp_dir().join(format!("alicat-devsettings-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str, c: AppConfig, wb: bool| -> (MainView, std::path::PathBuf) {
+        let mut st = UiState::new(c, "config.example.json".into(), false, false);
+        let path = dir.join(format!("{name}.json"));
+        st.config_path_override = Some(path.clone()); st.stats_path = dir.join(format!("{name}.stats.json")); st.set_session_base(dir.join(format!("{name}.logs")));
+        st.freeze_poll = true; st.logs.clear();
+        if wb { assert!(st.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref())); }
+        (MainView::dialog_only(st, Dialog::Settings), path)
+    };
+    // (A) newly added dev1 (index 4, not in state.cfg yet): the device dialog opens on the working copy and 保存 writes
+    //     back device + mapping row; state.cfg and disk stay untouched; a later settings 保存 persists both.
+    let (mut v, path) = mk("add-edit", demo_config(), true);
+    let avail = available_columns(&v.state.cfg, v.state.workbook.as_ref());
+    settings_add_device(&mut v.dialog_state, &v.state.cfg, &avail);
+    v.dialog_state.device_from_settings = true;
+    v.apply_dialog_result(DialogResult::OpenDevice(4));
+    assert_eq!(v.dialog, Dialog::Device(4));
+    assert!(v.dialog_state.device_from_settings);
+    assert!(v.dialog_state.device_draft.is_none(), "the draft is created by paint_device on the next frame");
+    let wc = v.dialog_state.devices_draft.clone().unwrap();
+    let draft = DeviceDraft::from_settings(&wc[4], &v.state.cfg, v.dialog_state.excel_draft.as_ref());
+    assert_eq!((draft.label.as_str(), draft.gas.as_str(), draft.unit_id.as_str(), draft.unit.as_str(), draft.full_scale.as_str(), draft.max_setpoint.as_str(), draft.source_scale.as_str(), draft.source_offset.as_str(), draft.blank.as_str()), ("新设备", "N2", "E", "SCCM", "100.000", "100.000", "1.000000", "0.000000", "error"), "the draft comes from the working-copy device and its working mapping row");
+    let mut edited = draft.clone();
+    edited.label = "O2 路".into(); edited.gas = "O2".into(); edited.unit = "SLPM".into(); edited.full_scale = "250.000".into(); edited.max_setpoint = "200.000".into();
+    edited.pipe_diameter = "1.50".into(); edited.source_scale = "2.500000".into(); edited.source_offset = "0.100000".into(); edited.blank = "zero".into(); edited.gas_check = false;
+    v.dialog_state.device_draft = Some(edited.clone());
+    let logs_before = v.state.logs.len();
+    v.apply_dialog_result(DialogResult::SaveDevice(4, edited.clone()));
+    assert_eq!(v.dialog, Dialog::Settings, "保存 in the embedded device dialog returns to the Settings dialog");
+    assert!(!v.dialog_state.device_from_settings && v.dialog_state.device_draft.is_none());
+    assert!(v.dialog_state.error.is_none() && v.dialog_state.error_prompt.is_none());
+    assert_eq!(v.state.cfg.devices.len(), 4, "state.cfg is not touched by the embedded dialog");
+    assert!(!path.exists(), "no config written yet");
+    assert_eq!(v.state.logs.len(), logs_before, "no log line is written for a working-copy edit");
+    let d = v.dialog_state.devices_draft.clone().unwrap();
+    assert_eq!(d.len(), 5);
+    let nd = &d[4];
+    assert_eq!((nd.id.as_str(), nd.label.as_str(), nd.gas.as_str(), nd.unit.as_str(), nd.full_scale, nd.max_setpoint, nd.pipe_diameter_mm, nd.gas_check), ("dev1", "O2 路", "O2", "SLPM", 250.0, 200.0, 1.5, false));
+    assert_eq!((nd.unit_id.as_str(), nd.port_id.as_str(), nd.role.as_str(), nd.enabled), ("E", "bus1", "unknown", true));
+    let xl = v.dialog_state.excel_draft.clone().unwrap();
+    assert_eq!(xl.rows.len(), 5);
+    assert_eq!(xl.rows[4], MappingDraft { device_id: "dev1".into(), column: "".into(), header: "".into(), scale: "2.5".into(), offset: "0.1".into(), blank: "zero".into() }, "mapping row keeps its column/header (未关联 from the multi-sheet fallback) and takes the draft's scale/offset/blank");
+    let again = DeviceDraft::from_settings(&d[4], &v.state.cfg, Some(&xl));
+    assert_eq!((again.label.as_str(), again.full_scale.as_str(), again.max_setpoint.as_str(), again.source_scale.as_str(), again.source_offset.as_str(), again.blank.as_str()), ("O2 路", "250.000", "200.000", "2.500000", "0.100000", "zero"), "reopening reads the edited working copy");
+    v.apply_dialog_result(DialogResult::SaveSettings);
+    assert!(v.dialog == Dialog::None && v.dialog_state.error_prompt.is_none(), "{:?}", v.dialog_state.error_prompt);
+    let saved = alicat_core::config::load_config(Some(path.as_path())).unwrap();
+    assert_eq!(saved.devices.len(), 5);
+    let sd = &saved.devices[4];
+    assert_eq!((sd.id.as_str(), sd.label.as_str(), sd.gas.as_str(), sd.unit.as_str(), sd.full_scale, sd.max_setpoint, sd.pipe_diameter_mm, sd.gas_check, sd.unit_id.as_str()), ("dev1", "O2 路", "O2", "SLPM", 250.0, 200.0, 1.5, false, "E"));
+    assert_eq!((saved.excel.mappings.len(), saved.excel.mappings[4].device_id.as_str(), saved.excel.mappings[4].scale, saved.excel.mappings[4].offset, saved.excel.mappings[4].blank.as_str(), saved.excel.mappings[4].column.as_str()), (5, "dev1", 2.5, 0.1, "zero", ""));
+    assert_eq!((saved.excel.mappings[0].column.as_str(), saved.excel.mappings[0].header.as_str(), saved.excel.mappings[0].scale), ("H", "CH4 MFC (sccm)", 1.0), "other mappings keep column/header/scale");
+    drop(v);
+    // (B) existing device (index 0, ch4_main): 保存 writes the draft back into the working copy (scale/offset/blank on
+    //     its mapping row, column/header kept); 取消 returns to Settings untouched; settings 保存 persists the edit.
+    let (mut v, path) = mk("edit", demo_config(), true);
+    v.dialog_state.device_from_settings = true;
+    v.apply_dialog_result(DialogResult::OpenDevice(0));
+    assert_eq!(v.dialog, Dialog::Device(0));
+    let mut draft = DeviceDraft::from_settings(&v.state.cfg.devices[0], &v.state.cfg, None);
+    assert_eq!((draft.label.as_str(), draft.full_scale.as_str(), draft.source_scale.as_str(), draft.blank.as_str()), ("CH4 · MC-L-500 · 500 SCCM", "500.000", "1.000000", "error"));
+    draft.label = "CH4 主路".into(); draft.full_scale = "600.000".into(); draft.max_setpoint = "550.000".into(); draft.gas_check = false;
+    draft.source_scale = "3.500000".into(); draft.source_offset = "-0.250000".into();
+    v.dialog_state.device_draft = Some(draft.clone());
+    v.apply_dialog_result(DialogResult::SaveDevice(0, draft));
+    assert!(v.dialog == Dialog::Settings && !v.dialog_state.device_from_settings && v.dialog_state.device_draft.is_none());
+    assert!(v.dialog_state.error.is_none());
+    assert_eq!((v.state.cfg.devices[0].label.as_str(), v.state.cfg.devices[0].full_scale, v.state.cfg.excel.mappings[0].scale), ("CH4 · MC-L-500 · 500 SCCM", 500.0, 1.0), "cfg untouched before the settings dialog saves");
+    assert!(!path.exists());
+    let d = v.dialog_state.devices_draft.clone().unwrap();
+    assert_eq!((d[0].label.as_str(), d[0].full_scale, d[0].max_setpoint, d[0].gas_check), ("CH4 主路", 600.0, 550.0, false));
+    assert_eq!(d.len(), 4);
+    let xl = v.dialog_state.excel_draft.clone().unwrap();
+    assert_eq!((xl.rows.len(), xl.rows[0].device_id.as_str(), xl.rows[0].column.as_str(), xl.rows[0].header.as_str(), xl.rows[0].scale.as_str(), xl.rows[0].offset.as_str(), xl.rows[0].blank.as_str()), (4, "ch4_main", "H", "CH4 MFC (sccm)", "3.5", "-0.25", "error"), "the mapping row keeps column/header and takes the edited scale/offset");
+    // 取消 (Close) from the embedded dialog: back to Settings, working copy untouched
+    v.dialog_state.device_from_settings = true;
+    v.apply_dialog_result(DialogResult::OpenDevice(1));
+    assert_eq!(v.dialog, Dialog::Device(1));
+    v.apply_dialog_result(DialogResult::Close);
+    assert_eq!(v.dialog, Dialog::Settings, "取消 returns to the Settings dialog");
+    assert!(!v.dialog_state.device_from_settings && v.dialog_state.device_draft.is_none());
+    assert_eq!((v.dialog_state.devices_draft.as_ref().unwrap()[0].label.as_str(), v.dialog_state.excel_draft.as_ref().unwrap().rows[0].scale.as_str()), ("CH4 主路", "3.5"), "the working copy survives the cancelled dialog");
+    v.apply_dialog_result(DialogResult::SaveSettings);
+    assert!(v.dialog == Dialog::None && v.dialog_state.error_prompt.is_none(), "{:?}", v.dialog_state.error_prompt);
+    let saved = alicat_core::config::load_config(Some(path.as_path())).unwrap();
+    assert_eq!((saved.devices[0].label.as_str(), saved.devices[0].full_scale, saved.devices[0].max_setpoint, saved.devices[0].gas_check), ("CH4 主路", 600.0, 550.0, false));
+    assert_eq!((saved.excel.mappings[0].device_id.as_str(), saved.excel.mappings[0].column.as_str(), saved.excel.mappings[0].header.as_str(), saved.excel.mappings[0].scale, saved.excel.mappings[0].offset, saved.excel.mappings[0].blank.as_str()), ("ch4_main", "H", "CH4 MFC (sccm)", 3.5, -0.25, "error"));
+    assert_eq!((saved.excel.mappings[1].column.as_str(), saved.excel.mappings[1].scale, saved.devices[1].label.as_str()), ("I", 1.0, "C2H4 · 21-1-02-0-500-500 · #470593"), "the other device and mapping are untouched");
+    drop(v);
+    // (C) a device without any mapping row: 保存 appends a mapping row (未关联: column "", header "", new scale/offset/
+    //     blank), like Python's append of result_mapping; an invalid draft keeps the device dialog open with the error.
+    let mut cfg3 = demo_config();
+    cfg3.excel.mappings.retain(|m| m.device_id != "ch4_coflow");
+    let (mut v, path) = mk("append", cfg3, true);
+    v.dialog_state.device_from_settings = true;
+    v.apply_dialog_result(DialogResult::OpenDevice(3));
+    let wc = v.state.cfg.devices[3].clone();
+    assert_eq!((wc.id.as_str(), wc.label.as_str()), ("ch4_coflow", "Air · MFC 2 SLPM"));
+    let mut draft = DeviceDraft::from_settings(&wc, &v.state.cfg, None);
+    assert_eq!((draft.source_scale.as_str(), draft.source_offset.as_str(), draft.blank.as_str()), ("1.000000", "0.000000", "error"), "no mapping row → the DeviceDraft defaults");
+    draft.source_scale = "4.000000".into(); draft.source_offset = "0.500000".into(); draft.blank = "zero".into();
+    // invalid first: empty label → rejected, stays on Device(3) with the error, working copy not created
+    let mut bad = draft.clone(); bad.label = "   ".into();
+    v.dialog_state.device_draft = Some(bad.clone());
+    v.apply_dialog_result(DialogResult::SaveDevice(3, bad));
+    assert_eq!(v.dialog, Dialog::Device(3), "an invalid draft keeps the device dialog open");
+    assert_eq!(v.dialog_state.error.as_deref(), Some("显示名称不能为空"));
+    assert!(v.dialog_state.device_from_settings);
+    assert!(v.dialog_state.devices_draft.is_none() && v.dialog_state.excel_draft.is_none(), "nothing was written back");
+    v.dialog_state.device_draft = Some(draft.clone());
+    v.apply_dialog_result(DialogResult::SaveDevice(3, draft));
+    assert!(v.dialog == Dialog::Settings && v.dialog_state.error.is_none(), "{:?}", v.dialog_state.error);
+    let xl = v.dialog_state.excel_draft.clone().unwrap();
+    assert_eq!(xl.rows.len(), 4, "3 mappings + appended ch4_coflow row");
+    assert_eq!(xl.rows[3], MappingDraft { device_id: "ch4_coflow".into(), column: "".into(), header: "".into(), scale: "4".into(), offset: "0.5".into(), blank: "zero".into() });
+    v.apply_dialog_result(DialogResult::SaveSettings);
+    assert!(v.dialog == Dialog::None && v.dialog_state.error_prompt.is_none(), "{:?}", v.dialog_state.error_prompt);
+    let saved = alicat_core::config::load_config(Some(path.as_path())).unwrap();
+    assert_eq!(saved.excel.mappings.iter().map(|m| m.device_id.as_str()).collect::<Vec<_>>(), vec!["ch4_main", "c2h4_500", "n2_250", "ch4_coflow"]);
+    let sm = saved.excel.mappings.last().unwrap();
+    assert_eq!((sm.column.as_str(), sm.header.as_str(), sm.scale, sm.offset, sm.blank.as_str(), sm.enabled), ("", "", 4.0, 0.5, "zero", true));
+    drop(v);
+    // (D) kittest: 设置 on a dashboard row opens Device(i) on the settings working copy (draft built from the working
+    //     device), Esc returns to Settings with the drafts kept; the unsaved devN row opens too (3-device config so
+    //     the added 4th row is visible inside the fixed 214 px card).
+    let mut cfg3 = demo_config();
+    let keep: Vec<String> = cfg3.devices.iter().take(3).map(|d| d.id.clone()).collect();
+    cfg3.devices.truncate(3);
+    cfg3.excel.mappings.retain(|m| keep.contains(&m.device_id));
+    let (mut v0, path0) = mk("click", cfg3, true);
+    let _ = &mut v0;
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v0);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let esc = |h: &mut Harness<MainView>| { h.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step(); };
+    let rect = h.state().last_layout.window;
+    let card = egui::Rect::from_min_size(egui::pos2(rect.left() + 24.0, rect.top() + 58.0), egui::vec2(rect.width() - 48.0, 214.0));
+    let add_center = egui::pos2(card.right() - 20.0 - 80.0 - 10.0 - 80.0 + 40.0, card.top() + 27.0);
+    let set_btn = |i: usize| egui::pos2(card.right() - 14.0 - 28.0, card.top() + 92.0 + i as f32 * 36.0);
+    lclick(&mut h, set_btn(0));
+    assert_eq!(h.state().dialog, Dialog::Device(0), "设置 on row 0 opens the device dialog");
+    assert!(h.state().dialog_state.device_from_settings, "flagged as opened from the settings dashboard");
+    let dr = h.state().dialog_state.device_draft.clone().expect("paint_device builds the draft from the working copy");
+    assert_eq!((dr.label.as_str(), dr.source_scale.as_str(), dr.blank.as_str()), ("CH4 · MC-L-500 · 500 SCCM", "1.000000", "error"));
+    esc(&mut h);
+    assert!(h.state().dialog == Dialog::Settings, "Esc returns to the Settings dialog");
+    assert!(!h.state().dialog_state.device_from_settings && h.state().dialog_state.device_draft.is_none());
+    assert!(h.state().dialog_state.devices_draft.is_none() && h.state().dialog_state.excel_draft.is_none(), "no working copy is created by opening and cancelling");
+    assert!(!path0.exists(), "no config written");
+    lclick(&mut h, add_center);
+    assert_eq!(h.state().dialog_state.devices_draft.as_ref().map(|d| d.len()), Some(4));
+    lclick(&mut h, set_btn(3));
+    assert_eq!(h.state().dialog, Dialog::Device(3), "设置 on the newly added dev1 row opens the working-copy device");
+    let dr = h.state().dialog_state.device_draft.clone().expect("draft for dev1");
+    assert_eq!((dr.label.as_str(), dr.gas.as_str(), dr.unit_id.as_str(), dr.source_scale.as_str()), ("新设备", "N2", "D", "1.000000"));
+    esc(&mut h);
+    assert!(h.state().dialog == Dialog::Settings && !h.state().dialog_state.device_from_settings);
+    assert_eq!(h.state().dialog_state.devices_draft.as_ref().unwrap().iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), vec!["ch4_main", "c2h4_500", "n2_250", "dev1"], "the added device stays in the working copy after the cancelled dialog");
+    assert!(!path0.exists(), "still nothing written");
+    drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }

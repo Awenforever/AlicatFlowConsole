@@ -1604,9 +1604,59 @@ impl MainView {
         }
     }
 
+    /// compact_settings.SettingsDialog._edit_device (373–392): a device dialog opened from a dashboard row edits the
+    /// settings working copy (devices_draft + excel_draft). A successful 保存/应用 replaces the device with the
+    /// validated draft, updates every working mapping row of that device (scale / offset / blank policy) — or appends
+    /// a row (未关联) when the device had none, like Python's append of result_mapping — and returns to the Settings
+    /// dialog. Nothing is written to state.cfg / disk and the live link is untouched; the settings dialog's own
+    /// 应用/保存 later commits the working copy through apply_settings_device_draft.
+    fn commit_settings_device_edit(&mut self, idx: usize, draft: dialogs::DeviceDraft) {
+        let cfg = self.state.cfg.clone();
+        let available = dialogs::available_columns(&cfg, self.state.workbook.as_ref());
+        let mut devices = self.dialog_state.devices_draft.clone().unwrap_or_else(|| cfg.devices.clone());
+        let Some(device) = devices.get_mut(idx) else { self.dialog_state.error = Some("设备不存在".into()); return; };
+        let mut edited = device.clone();
+        if let Err(msg) = draft.apply_to(&mut edited) { self.dialog_state.error = Some(msg); return; }
+        let Ok(scale) = draft.source_scale.trim().parse::<f64>() else { self.dialog_state.error = Some(format!("换算比例不是有效数字：{}", draft.source_scale.trim())); return; };
+        let Ok(offset) = draft.source_offset.trim().parse::<f64>() else { self.dialog_state.error = Some(format!("换算偏移不是有效数字：{}", draft.source_offset.trim())); return; };
+        let blank = if draft.blank.trim().is_empty() { "error".to_string() } else { draft.blank.trim().to_string() };
+        let mut excel = self.dialog_state.excel_draft.clone().unwrap_or_else(|| dialogs::ExcelDraft::from_cfg(&cfg, &available));
+        let device_id = edited.id.clone();
+        let mut replaced = false;
+        for row in excel.rows.iter_mut().filter(|r| r.device_id == device_id) {
+            row.scale = format!("{scale}"); row.offset = format!("{offset}"); row.blank = blank.clone();
+            replaced = true;
+        }
+        if !replaced {
+            excel.rows.push(dialogs::MappingDraft { device_id: device_id.clone(), column: String::new(), header: if available.is_empty() { "—".to_string() } else { String::new() }, scale: format!("{scale}"), offset: format!("{offset}"), blank });
+        }
+        *device = edited;
+        self.dialog_state.devices_draft = Some(devices);
+        self.dialog_state.excel_draft = Some(excel);
+        self.dialog_state.device_draft = None;
+        self.dialog_state.error = None;
+        self.dialog_state.error_prompt = None;
+        self.dialog_state.device_from_settings = false;
+        self.dialog_state.reset_device_edit_ctxs();
+        self.dialog = Dialog::Settings;
+    }
+
     pub(crate) fn apply_dialog_result(&mut self, result: DialogResult) {
         match result {
-            DialogResult::Close => { self.dialog = Dialog::None; self.dialog_state.help_edit_ctx.reset(); self.dialog_state.reset_device_edit_ctxs(); }
+            DialogResult::Close => {
+                if matches!(self.dialog, Dialog::Device(_)) && self.dialog_state.device_from_settings {
+                    // compact_settings._edit_device: rejecting the embedded device dialog returns to the settings
+                    // dialog with the working copy untouched (取消 / header close / Esc).
+                    self.dialog = Dialog::Settings;
+                    self.dialog_state.device_draft = None;
+                    self.dialog_state.error = None;
+                    self.dialog_state.error_prompt = None;
+                    self.dialog_state.device_from_settings = false;
+                    self.dialog_state.reset_device_edit_ctxs();
+                } else {
+                    self.dialog = Dialog::None; self.dialog_state.help_edit_ctx.reset(); self.dialog_state.reset_device_edit_ctxs();
+                }
+            }
             DialogResult::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.reset_device_edit_ctxs(); }
             DialogResult::Notify(msg) => { self.state.push_log("INFO", msg); self.dialog = Dialog::None; self.dialog_state.reset_device_edit_ctxs(); }
             // main_window._reset_buffers (wired to SettingsDialog.reset_buffers_requested): clear curves/log view, keep the dialog open
@@ -1621,6 +1671,9 @@ impl MainView {
                 if self.shut_all() { self.exit_confirmed = true; }
             }
             DialogResult::SaveDevice(i, draft) => {
+                if self.dialog_state.device_from_settings {
+                    self.commit_settings_device_edit(i, draft);
+                } else {
                 // main_window.open_device_config: save the edited device, log the summary, and reconnect when the edit
                 // touched the live link (ports / device list / port_id / unit_id) while a session was running, a real
                 // scan had confirmed the wiring, or demo mode is on.
@@ -1663,6 +1716,7 @@ impl MainView {
                     }
                     Err(msg) => { self.state.push_log("WARN", format!("设备设置无效：{msg}")); self.dialog_state.error = Some(msg); }
                 }
+                }
             }
             DialogResult::SaveSerial(rows) => {
                 // main_window.open_settings: persist the serial table; log the link-change verdict and reconnect when
@@ -1699,7 +1753,7 @@ impl MainView {
                                     if will_reconnect { "设置已保存；串口/设备连接换过，正在按新配置自动重连。" } else { "设置已保存；连接未改动，保持在线。" }
                                 } else { "设置已保存；本次改动不影响连接，保持在线。" };
                                 self.state.push_log("INFO", msg.to_string());
-                                self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.finish_settings_save(was_apply);
+                                self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.device_from_settings = false; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.finish_settings_save(was_apply);
                                 if link_changed && was_connected { self.state.disconnect(); }
                                 if will_reconnect { self.state.reconnect_with_current_cfg(); }
                             }
@@ -1730,7 +1784,7 @@ impl MainView {
                             self.cancel_source_pick();
                             self.state.log_card_unit_declarations();
                             self.state.push_log("INFO", "设置已保存；本次改动不影响连接，保持在线。".into());
-                            self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.finish_settings_save(was_apply);
+                            self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.device_from_settings = false; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.finish_settings_save(was_apply);
                         }
                         Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
                     },
@@ -1764,7 +1818,7 @@ impl MainView {
                                 self.cancel_source_pick();
                                 self.state.log_card_unit_declarations();
                                 self.state.push_log("INFO", "设置已保存；本次改动不影响连接，保持在线。".into());
-                                self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None;
+                                self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.device_from_settings = false; self.dialog_state.error = None; self.dialog_state.error_prompt = None;
                                 if scale_changed {
                                     // _save 687–695: the QMessageBox 「需要重启」 appears while the settings dialog is still
                                     // open; 保存 → accept() closes the dialog afterwards, 应用 → apply_changes() keeps it
@@ -1807,7 +1861,7 @@ impl MainView {
                                 let wb = self.state.workbook_path.clone();
                                 if !wb.is_empty() { let _ = self.state.load_workbook(&wb); }
                                 self.state.push_log("INFO", "设置已保存；本次改动不影响连接，保持在线。".into());
-                                self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.finish_settings_save(was_apply);
+                                self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.device_from_settings = false; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.finish_settings_save(was_apply);
                             }
                             Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
                         }
@@ -1869,7 +1923,7 @@ impl MainView {
                                     if will_reconnect { "设置已保存；串口/设备连接换过，正在按新配置自动重连。" } else { "设置已保存；连接未改动，保持在线。" }
                                 } else { "设置已保存；本次改动不影响连接，保持在线。" };
                                 self.state.push_log("INFO", msg.to_string());
-                                self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None;
+                                self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.device_from_settings = false; self.dialog_state.error = None; self.dialog_state.error_prompt = None;
                                 if link_changed && was_connected { self.state.disconnect(); }
                                 if will_reconnect { self.state.reconnect_with_current_cfg(); }
                                 if scale_changed { self.restart_prompt = true; self.dialog_state.settings_restart_pending_apply = was_apply; } else { self.finish_settings_save(was_apply); }
@@ -1921,7 +1975,7 @@ impl MainView {
                     }
                     "open_settings" => {
                         self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0;
-                        self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None;
+                        self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.device_from_settings = false; self.dialog_state.error = None; self.dialog_state.error_prompt = None;
                         self.dialog_state.settings_apply_requested = false; self.dialog_state.settings_applied_at = None; self.dialog_state.settings_restart_pending_apply = false;
                         self.state.push_log("INFO", "诊断修复：打开全局设置".into());
                     }
@@ -1929,7 +1983,7 @@ impl MainView {
                         let id = data.get("device_id").and_then(|v| v.as_str()).unwrap_or("");
                         if let Some(i) = self.state.cfg.devices.iter().position(|d| d.id == id) {
                             self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i;
-                            self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.reset_device_edit_ctxs();
+                            self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.device_from_settings = false; self.dialog_state.reset_device_edit_ctxs();
                         } else { self.dialog_state.error = Some(format!("找不到设备：{id}")); }
                     }
                     "port" => match self.apply_port_fix(&data) {
@@ -3141,6 +3195,10 @@ impl MainView {
                 if self.dialog == Dialog::Diagnostics && self.dialog_state.diag_tare_confirm.is_some() {
                     // Esc rejects the 零点校验 confirmation (QMessageBox RejectRole) and leaves the diagnostics dialog open
                     self.dialog_state.diag_tare_confirm = None;
+                } else if matches!(self.dialog, Dialog::Device(_)) && self.dialog_state.device_from_settings {
+                    // compact_settings._edit_device: Esc in the embedded device dialog rejects it like 取消 and returns
+                    // to the Settings dialog with the working copy untouched (the generic branch below would close it).
+                    self.apply_dialog_result(DialogResult::Close);
                 } else {
                     if self.dialog == Dialog::Scan { self.scan.close(); }
                     if self.dialog == Dialog::Import { self.import.close(); }
@@ -3554,7 +3612,7 @@ impl MainView {
                 if path.is_empty() { self.pick_excel(); } else { self.open_import_dialog(&path); }
             }
             Action::Scan => { self.open_scan_dialog(); }
-            Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.settings_apply_requested = false; self.dialog_state.settings_applied_at = None; self.dialog_state.settings_restart_pending_apply = false; }
+            Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.device_from_settings = false; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.settings_apply_requested = false; self.dialog_state.settings_applied_at = None; self.dialog_state.settings_restart_pending_apply = false; }
             Action::Diagnostics => { self.open_diagnostics(); }
             Action::ToggleDemo => { self.state.toggle_demo(); self.cancel_source_pick(); },
             Action::ToggleReadOnly => self.toggle_read_only(),
@@ -3567,7 +3625,7 @@ impl MainView {
                 self.dialog_state.help_edit_ctx.reset();
             }
             Action::About => { self.dialog = Dialog::About; }
-            Action::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.reset_device_edit_ctxs(); }
+            Action::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_from_settings = false; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.reset_device_edit_ctxs(); }
             Action::ToggleLogSearch => { self.state.log_search_open = !self.state.log_search_open; if !self.state.log_search_open { self.state.log_search.clear(); self.log_edit_ctx.reset(); } }
             // main_window.previous_condition / next_condition (3720–3739; docs/使用说明.md §3 items 4–5, 9): with
             // read-only off these step AND apply the condition (next applies the current row first when nothing has

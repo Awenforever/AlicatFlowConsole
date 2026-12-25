@@ -91,6 +91,19 @@ impl DeviceDraft {
         }
         draft
     }
+    /// Settings-dialog copy (compact_settings._edit_device): mapping values come from the dialog's working mapping
+    /// rows (excel_draft) when the device has one there, else from cfg.excel.mappings like from_device_with_cfg.
+    /// A row text that is not a finite number yet keeps the cfg mapping value (the Excel page validates on save).
+    pub fn from_settings(d: &DeviceConfig, cfg: &AppConfig, excel: Option<&ExcelDraft>) -> Self {
+        let mut draft = Self::from_device_with_cfg(d, cfg);
+        if let Some(row) = excel.and_then(|e| e.rows.iter().find(|r| r.device_id == d.id)) {
+            if let Ok(v) = row.scale.trim().parse::<f64>() { if v.is_finite() { draft.source_scale = format!("{v:.6}"); } }
+            if let Ok(v) = row.offset.trim().parse::<f64>() { if v.is_finite() { draft.source_offset = format!("{v:.6}"); } }
+            let b = row.blank.trim();
+            draft.blank = if b.is_empty() { "error".into() } else { b.to_string() };
+        }
+        draft
+    }
     /// Validate and apply onto a device config (does not touch mappings).
     pub fn apply_to(&self, d: &mut DeviceConfig) -> Result<(), String> {
         let label = self.label.trim().to_string();
@@ -395,6 +408,12 @@ pub struct DialogState {
     /// row), cleared by 删除设备. 删除设备 acts on this row; None → nothing happens (Python returns on an
     /// out-of-range currentRow).
     pub dash_selected: Option<usize>,
+    /// True while the Device dialog was opened from a settings-dashboard row's 设置 button (Python
+    /// compact_settings.SettingsDialog._edit_device 373–392: DeviceConfigDialog runs on the settings cfg copy). The
+    /// dialog then lists the working devices (devices_draft or cfg.devices) and reads its mapping values from
+    /// excel_draft; 保存/应用 write the edited device and its mapping back into that working copy and return to the
+    /// Settings dialog without touching state.cfg or the config file, and 取消/Esc return to Settings unchanged.
+    pub device_from_settings: bool,
     pub diagnostics: Vec<alicat_core::diagnostics::Finding>,
     /// Diagnostics dialog tab: 0 问题 · 1 设备 · 2 串口 · 3 通信原帧 · 4 配置 (Python QTabWidget order).
     pub diag_tab: usize,
@@ -480,7 +499,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
 }
 
 impl DialogState {
@@ -2157,13 +2176,12 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
         }
         let b = Rect::from_min_size(pos2(dev_card.right() - DASH_TABLE_MARGIN - DASH_SETTINGS_BUTTON_W, cy - 13.0), vec2(DASH_SETTINGS_BUTTON_W, 26.0));
         if ghost(ui, p, b, "设置", true, ui.id().with(("set_dev_btn", i))) {
-            // The device dialog edits state.cfg.devices by index: resolve this row's device id in cfg. A device added
-            // by 添加设备 has no cfg entry until the settings are saved (Python edits its dialog copy instead), so
-            // the button does nothing for that row yet.
-            if let Some(idx) = state.cfg.devices.iter().position(|d| d.id == device.id) {
-                dstate.device_tab = idx;
-                result = Some(DialogResult::OpenDevice(idx));
-            }
+            // compact_settings._edit_device 373–392: the device dialog runs on the settings working copy (this row's
+            // device + its mapping rows), returns here on 保存/应用 and never writes state.cfg by itself. i is the
+            // index in that working list (devices_draft or cfg.devices), which is what paint_device lists.
+            dstate.device_tab = i;
+            dstate.device_from_settings = true;
+            result = Some(DialogResult::OpenDevice(i));
         }
         if i + 1 < devices.len() {
             let ly = row_y + 36.0;
@@ -2682,7 +2700,13 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     let edit_blocked = dstate.device_edit_blocked();
     let others_blocked = edit_blocked;
     if header(ui, p, rect, "设备设置") && !edit_blocked { return Some(DialogResult::Close); }
-    let devices = &state.cfg.devices;
+    // The main-window gear dialog edits state.cfg.devices directly; a dialog opened from a settings dashboard row
+    // (device_from_settings, Python _edit_device) lists the settings working copy instead (devices_draft once
+    // 添加设备/删除设备 or a previous settings-copy edit created it, else cfg.devices).
+    let devices_owned: Vec<alicat_core::model::DeviceConfig> = if dstate.device_from_settings {
+        dstate.devices_draft.clone().unwrap_or_else(|| state.cfg.devices.clone())
+    } else { state.cfg.devices.clone() };
+    let devices = &devices_owned;
     if devices.is_empty() { return None; }
     let idx = index.min(devices.len() - 1);
     let device = &devices[idx];
@@ -2705,7 +2729,12 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     p.line_segment([pos2(rect.left() + 20.0, tab_y + 30.0), pos2(rect.right() - 20.0, tab_y + 30.0)], Stroke::new(1.0, LINE));
     let snap = state.snapshots.iter().find(|s| s.device_id == device.id);
     if dstate.device_draft.is_none() || dstate.device_draft_for != idx {
-        dstate.device_draft = Some(DeviceDraft::from_device_with_cfg(device, &state.cfg));
+        let draft = if dstate.device_from_settings {
+            DeviceDraft::from_settings(device, &state.cfg, dstate.excel_draft.as_ref())
+        } else {
+            DeviceDraft::from_device_with_cfg(device, &state.cfg)
+        };
+        dstate.device_draft = Some(draft);
         dstate.device_draft_for = idx;
         dstate.error = None;
         dstate.reset_device_edit_ctxs();
