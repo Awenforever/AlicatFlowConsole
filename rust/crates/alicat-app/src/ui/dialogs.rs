@@ -153,18 +153,27 @@ impl DeviceDraft {
     /// - Unit ID (_select_device 475–476 `findData((unit_id or "A").upper()[:1])`, else index 0 + _collect 407–408
     ///   `_unit_id()` 393–397): the saved letter is the shown one — the upper-cased first character when it is A–Z,
     ///   otherwise `A` (never the old multi-character string).
-    /// 显示名称 / 单位 / 串口组 / 数值栏 keep their existing validation; port_id keeps its trim (_collect 406 would
-    /// fall back to the old port id only for an empty currentData, which the appended current entry avoids).
+    /// 显示名称 / 单位 / 串口组 follow compact_device_dialog._collect 402/405/406 (part 191):
+    /// - 显示名称 (402 `dev.label = self.label_edit.text().strip() or dev.label`): a blank (or whitespace-only) label
+    ///   keeps the device's previous label instead of being an error.
+    /// - 单位 (405 `dev.unit = self.unit_combo.text().strip() or dev.unit`): the read-only field shows `device.unit or "—"`
+    ///   and _collect only strips it — no upper-casing. Rust keeps the case of the draft (" slpm " → "slpm") and an
+    ///   empty draft keeps the old unit; Python's 「—」 placeholder saved for a device whose stored unit is empty is a
+    ///   quirk Rust does not copy (the old empty unit stays empty).
+    /// - 串口组 (406 `dev.port_id = str(self.port_combo.currentData() or dev.port_id)`): the chosen port id is taken
+    ///   verbatim (no trim); an empty value keeps the old port id.
+    /// 数值栏 keep their existing validation.
     pub fn apply_to(&self, d: &mut DeviceConfig) -> Result<(), String> {
         let label = self.label.trim().to_string();
-        if label.is_empty() { return Err("显示名称不能为空".into()); }
+        let label = if label.is_empty() { d.label.clone() } else { label };
         let (unit_opts, unit_cur) = device_unit_options(&self.unit_id);
         let unit_id = unit_opts.get(unit_cur).map(|(k, _)| k.clone()).unwrap_or_default();
         if unit_id.is_empty() { return Err("Unit ID 不能为空".into()); }
         let (gas_opts, gas_cur) = device_gas_options(&self.gas);
         let gas = gas_opts.get(gas_cur).map(|(k, _)| k.trim().to_string()).unwrap_or_default();
-        let unit = self.unit.trim().to_uppercase();
-        if unit.is_empty() { return Err("单位不能为空".into()); }
+        let unit = self.unit.trim().to_string();
+        let unit = if unit.is_empty() { d.unit.clone() } else { unit };
+        let port_id = if self.port_id.is_empty() { d.port_id.clone() } else { self.port_id.clone() };
         let (role_opts, role_cur) = device_role_options(&self.role);
         let role = role_opts.get(role_cur).map(|(k, _)| k.clone()).unwrap_or_else(|| "unknown".into());
         let parse = |s: &str, name: &str| -> Result<f64, String> {
@@ -180,7 +189,7 @@ impl DeviceDraft {
         let offset: f64 = self.source_offset.trim().parse().map_err(|_| format!("换算偏移不是有效数字：{}", self.source_offset.trim()))?;
         if !offset.is_finite() { return Err("换算偏移必须是有限数字".into()); }
         if max_setpoint > full_scale && full_scale > 0.0 { return Err("最大设定不能大于满量程".into()); }
-        d.label = label; d.unit_id = unit_id; d.port_id = self.port_id.trim().to_string();
+        d.label = label; d.unit_id = unit_id; d.port_id = port_id;
         d.role = role; d.gas = gas; d.unit = unit; d.full_scale = full_scale;
         d.max_setpoint = max_setpoint; d.pipe_diameter_mm = pipe; d.gas_check = self.gas_check;
         Ok(())
@@ -4201,15 +4210,16 @@ mod tests {
         assert_eq!(device.max_setpoint, 550.0);
         assert!(!device.gas_check);
         assert_eq!(device.role, "diluent");
-        assert_eq!(device.unit, "SLPM");
+        assert_eq!(device.unit, "slpm", "unit is only stripped, not upper-cased (_collect 405), part 191");
         // invalid inputs are rejected without touching the device
         let mut bad = draft.clone(); bad.full_scale = "abc".into();
         assert!(bad.apply_to(&mut device).unwrap_err().contains("满量程"));
         assert_eq!(device.full_scale, 600.0);
         let mut bad = draft.clone(); bad.max_setpoint = "700".into();
         assert!(bad.apply_to(&mut device).unwrap_err().contains("最大设定"));
-        let mut bad = draft.clone(); bad.label = "   ".into();
-        assert!(bad.apply_to(&mut device).unwrap_err().contains("显示名称"));
+        let mut blank = draft.clone(); blank.label = "   ".into();
+        blank.apply_to(&mut device).expect("a blank label keeps the old label (no error)");
+        assert_eq!(device.label, "新名称", "_collect 402: empty label_edit text or dev.label");
         let mut bad = draft.clone(); bad.source_offset = "oops".into();
         assert!(bad.apply_to(&mut device).unwrap_err().contains("换算偏移"));
         // Unit ID is not rejected any more when it is not a single letter: the combo only shows the upper-cased first
@@ -4259,13 +4269,17 @@ mod tests {
         assert_eq!(apply(&|d| d.unit_id = "b2".into()).unit_id, "B");
         assert_eq!(apply(&|d| d.unit_id = " z ".into()).unit_id, "A", "first character is a space → not A–Z → index 0 (A)");
         assert_eq!(apply(&|d| d.unit_id = "1".into()).unit_id, "A", "non-letter first character → index 0 (A)");
+        // --- 显示名称 / 单位 / 串口组: _collect 402/405/406 fallbacks (part 191)
+        let mut dev = base_device(); dev.label = "旧名称".into(); dev.unit = "SCCM".into(); dev.port_id = "bus1".into();
+        let mut dr = DeviceDraft::from_device(&dev); dr.label = "   ".into(); dr.unit = "  ".into(); dr.port_id = "".into();
+        dr.apply_to(&mut dev).expect("a blank label / unit / port id keeps the old values instead of failing");
+        assert_eq!((dev.label.as_str(), dev.unit.as_str(), dev.port_id.as_str()), ("旧名称", "SCCM", "bus1"), "or dev.label / or dev.unit / or dev.port_id fall back to the remembered device");
+        let mut dr = DeviceDraft::from_device(&dev); dr.label = "  新名称  ".into(); dr.unit = " slpm ".into(); dr.port_id = " bus 1 ".into();
+        dr.apply_to(&mut dev).expect("named edits apply");
+        assert_eq!((dev.label.as_str(), dev.unit.as_str(), dev.port_id.as_str()), ("新名称", "slpm", " bus 1 "), "label is stripped, unit is stripped but keeps its case (no upper-casing in _collect 405), port id is taken verbatim (no trim)");
         // --- other fields keep their previous treatment
-        let dev = apply(&|d| { d.label = "  新名称  ".into(); d.unit = " slpm ".into(); d.full_scale = " 600 ".into(); d.max_setpoint = "550".into(); d.pipe_diameter = "12.5".into(); d.gas_check = false; });
+        let dev = apply(&|d| { d.label = "  新名称  ".into(); d.unit = " SLPM ".into(); d.full_scale = " 600 ".into(); d.max_setpoint = "550".into(); d.pipe_diameter = "12.5".into(); d.gas_check = false; });
         assert_eq!((dev.label.as_str(), dev.unit.as_str(), dev.full_scale, dev.max_setpoint, dev.pipe_diameter_mm, dev.gas_check), ("新名称", "SLPM", 600.0, 550.0, 12.5, false));
-        let mut bad = DeviceDraft::from_device(&base_device()); bad.label = "  ".into();
-        assert!(bad.apply_to(&mut base_device()).unwrap_err().contains("显示名称"));
-        let mut bad = DeviceDraft::from_device(&base_device()); bad.unit = "  ".into();
-        assert!(bad.apply_to(&mut base_device()).unwrap_err().contains("单位"));
         // --- 空值策略 (mapping.blank) via apply_mappings
         let apply_blank = |blank: &str, with_mapping: bool| -> String {
             let mut cfg = AppConfig::default();

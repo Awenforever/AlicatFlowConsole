@@ -7845,3 +7845,45 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 9. 仅离线：wgpu kittest 900×640 一档（Device(0) 对话框）渲染像素跨度对照 + 纯函数/草稿状态断言；未真机、未真桌面、未逐像素对比 Python 截图；本段未刷新任何入库参考 PNG（dialog_device.png 等仍为早期渲染）。
 10. 构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–190 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28；未改 alicat-core、其它对话框。
 
+---
+
+## P5c（第一百九十一段）：设备对话框提交时 显示名称 / 单位 / 串口组 的回退语义对齐 Python _collect 402/405/406（空名保留旧名不再报错；单位只 strip 不再 upper；port_id 原样不 trim；空值保留旧值）（R207）
+
+> R207（第 191 段）。compact_device_dialog._collect（399–425）由控件状态直接取值：402 dev.label = self.label_edit.text().strip() or dev.label（清空显示名称后应用/保存 → 保留设备旧名，不报错）；405 dev.unit = self.unit_combo.text().strip() or dev.unit（单位是只读框，只 strip，不 upper-case）；406 dev.port_id = str(self.port_combo.currentData() or dev.port_id)（串口组取选项数据原样，不 trim；空值保留旧值）。Rust 的 DeviceDraft::apply_to 之前把空名称/空单位当校验错误（「显示名称不能为空」「单位不能为空」）、把单位 to_uppercase()、把 port_id trim 后再存。本段按 Python 对齐这三项，其它字段（气体、角色、Unit ID、数值栏）不变。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python @ 3138d28 未改；alicat_console/ui/compact_device_dialog.py）
+- 88：("unit_combo", "ro", "单位", {"placeholder": "—"})；468：_select_device 里 self.unit_combo.setText(device.unit or "—")——单位框是只读 QLineEdit，显示 device.unit，空则实际文本设为占位符「—」。
+- 399–425 _collect（copy.deepcopy(device) 后逐项写）：402 dev.label = self.label_edit.text().strip() or dev.label；403 gas、404 role（R200 已对齐）；405 dev.unit = self.unit_combo.text().strip() or dev.unit；406 dev.port_id = str(self.port_combo.currentData() or dev.port_id)；407–408 Unit ID；409–412 数值栏与 gas_check；413–424 映射。
+- 推论：清空显示名称再应用/保存，Python 保留旧 label（不是错误）；单位随配置大小写原样保存（只 strip），空串时 "—".strip() or dev.unit 得到 "—"（占位符被写进配置的怪癖）；串口组取 currentData 原样（不加 trim），currentData 为空/None 时保留旧 port_id。
+
+### Rust 改动
+- ui/dialogs.rs（LF）DeviceDraft::apply_to 文档注释（156–166）改写为对齐说明。实现（168–176）：
+  - let label = self.label.trim().to_string(); let label = if label.is_empty() { d.label.clone() } else { label };（168）——原来 if label.is_empty() { return Err("显示名称不能为空") } 删除。
+  - let unit = self.unit.trim().to_string(); let unit = if unit.is_empty() { d.unit.clone() } else { unit };（174–175）——去掉 .to_uppercase() 与「单位不能为空」错误；空草稿保留旧单位（Python 对空存储单位会存 "—"，Rust 不复制该怪癖：旧空单位保持空，已在注释与局限写明）。
+  - let port_id = if self.port_id.is_empty() { d.port_id.clone() } else { self.port_id.clone() };（176）——不再 trim；空值保留旧 port_id。
+  - 赋值 d.label = label; d.unit_id = unit_id; d.port_id = port_id;（192）；其余字段（gas/role/unit_id/数值解析/错误消息）未动。
+- 未改：DeviceDraft::from_device / from_settings / from_device_with_cfg 的草稿来源、对话框组合控件与只读单位框的绘制、apply_mappings、其它校验消息。
+
+### 测试更新（rust/crates/alicat-app/src/ui/*.rs）
+- dialogs.rs 单元测试 device_draft_validates_and_applies（4197 起）：首段断言 device.unit == "slpm"（原 "SLPM"；草稿 "slpm" → 只 strip 不大写，附注释 part 191）；原来「bad.label = "   " → 错误含 显示名称」的两行改为 blank.label = "   " 的 apply_to 成功并 device.label == "新名称"（_collect 402: empty label_edit text or dev.label）。
+- dialogs.rs 单元测试 device_draft_apply_resolves_combo_values_like_python_collect 新增块（4272 起）：旧设备 label "旧名称"、unit "SCCM"、port_id "bus1"；草稿 label "   "、unit "  "、port_id "" → apply_to 成功且三者保持 ("旧名称","SCCM","bus1")；随后草稿 label "  新名称  "、unit " slpm "、port_id " bus 1 " → ("新名称","slpm"," bus 1 ")（label strip、unit strip 保留大小写、port id 原样含空格）。同文件「其它字段保持原处理」用例把 d.unit = " slpm " 改成 " SLPM "（期望仍 "SLPM"）。
+- snapshot_tests.rs：保存流程测试（18153–18158）原「空 label 作为无效草稿」场景改为「不可解析的满量程」：bad.full_scale = "abc" → 停在 Dialog::Device(3)，error == Some("满量程 不是有效数字：abc")；enter_key_presses_the_default_save_button_of_device_and_settings_dialogs_like_python（19316–19323）场景 (B) 同理改为 full_scale = "abc" 使 Enter 接受失败、error 含「满量程」，修好时把 full_scale 还原为 "500.000" 并设 label "修好后保存" 后再 Enter 保存成功。
+- snapshot_tests.rs 新测试 device_draft_blank_label_unit_port_fallbacks_like_python_collect（22169 行起；临时目录 config/config2/config3，MainView::dialog_only + apply_dialog_result(SaveDevice(0, draft))）：
+  - (1) 草稿 label "   "、unit "  "、port_id ""、full_scale "600"、max_setpoint "550" → SaveDevice(0)：dialog None、error None、error_prompt None（不再报错）；state.cfg.devices[0] 的 label/unit/port_id 保持 ("CH4 · MC-L-500 · 500 SCCM","SCCM","bus1")，full_scale 600.0、max_setpoint 550.0；落盘 config.json 读回的 label/unit/port_id 仍为旧值。
+  - (2) 草稿 label "  新显示名  "、unit " slpm "、port_id " bus1 " → SaveDevice(0)：成功；设备得 ("新显示名","slpm"," bus1 ")（label strip；unit strip 不大写；port id 原样）。
+  - (3) 设备存储单位为空（cfg.devices[0].unit = ""）：from_device 草稿 unit 为 ""（对话框绘「—」占位符）；label "" 的草稿保存成功：unit 保持 ""（不写 "—"）、label 保持旧名 "CH4 · MC-L-500 · 500 SCCM"。
+
+### 验证
+- 编译首轮 E0433（新测试缺 use crate::ui::dialogs::DialogResult）→ 补导入后通过。
+- device_draft_ 过滤：首跑 4 passed 1 failed（device_draft_validates_and_applies 的 unit 期望 "SLPM" vs 实际 "slpm"）→ 更新该断言与空 label 断言后 **5 passed，0 failed，241 filtered out（0.68 s；含重编译 12.4 s）**。
+- 定向回归 device_：37 passed 1 failed（enter_key_presses_… 19318：无效草稿期望停在 Device(0)，实际 None——因空 label 已不是错误）；settings_：31 passed 1 failed（同一测试）。改场景 (B) 为 full_scale "abc" 后单跑该测试 **1 passed（7.91 s；含重编译 25.6 s）**。
+- 全量 cargo test --workspace --offline -- --test-threads=1（all1974）→ **rc=0，451 passed，0 failed**（app bin **246 passed**（新增 1 个），563.93 s；core lib 103，3.07 s；daemon_tests 14，9.84 s；config 9，0.18 s；其余同前；整个 cargo 命令 597.9 s；一次通过；无 d3d10warp 崩溃；照例两张入库 PNG 如有重写已还原；无入库截图变更）。
+
+### 已知差异与局限（P5c 第一百九十一段）
+1. 单位大小写：Rust 现在保留草稿里的大小写（只 strip，如 " slpm " → "slpm"），与 Python _collect 405 一致；此前 Rust 会把单位转大写。既有配置里已是 "SCCM"/"SLPM" 的设备不受影响；若此前 Rust 版本曾把用户输入的小写统一成大写，现在按原样保存（显示亦按原样）。
+2. 空存储单位的设备（config 中 unit 为 ""）：Python 显示占位符「—」且 _collect 405 会把 "—" 存成新单位（怪癖）；Rust 保留空串（草稿空 → or dev.unit 得旧值 ""），不写 "—"。这是仅剩的一处有意偏离，只为不把占位符写进配置。
+3. 空 label / 空 unit / 空 port_id 的草稿现在都不是错误（回退旧值）；原来两条校验消息「显示名称不能为空」「单位不能为空」不再出现（相关测试已改为以满量程 "abc" 作无效输入）。其余数值校验（非负有限、最大设定不能大于满量程、换算比例/偏移等）未变。
+4. 通过界面无法直接清空单位框（只读），空 unit 草稿只在设备存储单位为空时出现；port_id 下拉只能选已有端口或当前值，含空格的 port id 只有在配置里本来就带空格时才会保留——本段测试用直接构造草稿覆盖这些路径。
+5. 显示名称清空并在界面点「应用」后：设备名保持旧值，草稿里的 label 字符串仍是用户清空后的样子（apply_to 只写回设备，不改草稿）；界面不会自动把旧名填回输入框，重新打开对话框才显示旧名。此为既有「草稿是输入框的文字」模型，未改。
+6. 仅离线：dialogs.rs 纯函数单测 + snapshot_tests 的 MainView::dialog_only / apply_dialog_result 状态路径；未在 wgpu 窗口里逐键模拟清空名称再点保存（Enter 路径已由既有 enter_key… 测试覆盖到错误与保存两端）；未真机。
+7. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–191 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。

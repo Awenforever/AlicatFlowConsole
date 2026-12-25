@@ -18150,12 +18150,13 @@ fn settings_dashboard_device_dialog_edits_the_settings_copy_and_returns() {
     let mut draft = DeviceDraft::from_settings(&wc, &v.state.cfg, None);
     assert_eq!((draft.source_scale.as_str(), draft.source_offset.as_str(), draft.blank.as_str()), ("1.000000", "0.000000", "error"), "no mapping row → the DeviceDraft defaults");
     draft.source_scale = "4.000000".into(); draft.source_offset = "0.500000".into(); draft.blank = "zero".into();
-    // invalid first: empty label → rejected, stays on Device(3) with the error, working copy not created
-    let mut bad = draft.clone(); bad.label = "   ".into();
+    // invalid first: an unparseable 满量程 → rejected, stays on Device(3) with the error, working copy not created
+    // (a blank 显示名称 is no longer invalid: _collect 402 keeps the old label, part 191)
+    let mut bad = draft.clone(); bad.full_scale = "abc".into();
     v.dialog_state.device_draft = Some(bad.clone());
     v.apply_dialog_result(DialogResult::SaveDevice(3, bad));
     assert_eq!(v.dialog, Dialog::Device(3), "an invalid draft keeps the device dialog open");
-    assert_eq!(v.dialog_state.error.as_deref(), Some("显示名称不能为空"));
+    assert_eq!(v.dialog_state.error.as_deref(), Some("满量程 不是有效数字：abc"));
     assert!(v.dialog_state.device_from_settings);
     assert!(v.dialog_state.devices_draft.is_none() && v.dialog_state.excel_draft.is_none(), "nothing was written back");
     v.dialog_state.device_draft = Some(draft.clone());
@@ -19312,12 +19313,14 @@ fn enter_key_presses_the_default_save_button_of_device_and_settings_dialogs_like
     let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(900.0, 640.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
         .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
     h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
-    h.state_mut().dialog_state.device_draft.as_mut().unwrap().label = "   ".into();
+    // an unparseable 满量程 is the invalid input now: a blank 显示名称 keeps the old label since part 191 (_collect 402)
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().full_scale = "abc".into();
     press(&mut h, egui::Key::Enter);
     assert_eq!(h.state().dialog, Dialog::Device(0), "an invalid draft keeps the dialog open (accept fails)");
-    assert!(h.state().dialog_state.error.as_deref().unwrap_or("").contains("显示名称"), "{:?}", h.state().dialog_state.error);
+    assert!(h.state().dialog_state.error.as_deref().unwrap_or("").contains("满量程"), "{:?}", h.state().dialog_state.error);
     assert_eq!(h.state().dialog_state.device_feedback, None, "no green applied message on a rejected save");
     assert!(!path.exists() && h.state().state.cfg.devices[0].label == "CH4 · MC-L-500 · 500 SCCM", "nothing persisted or changed");
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().full_scale = "500.000".into();
     h.state_mut().dialog_state.device_draft.as_mut().unwrap().label = "修好后保存".into();
     press(&mut h, egui::Key::Enter);
     assert_eq!(h.state().dialog, Dialog::None, "a later Enter with a valid draft saves");
@@ -22160,4 +22163,59 @@ fn device_measure_grouped_spin_fields_like_python() {
     assert!(span_grouped > span_plain + 6.0, "grouped 「1,234.500」 renders wider than ungrouped 「234.500」: {span_grouped} vs {span_plain}");
     let _ = full_id;
     drop(h2);
+}
+
+#[test]
+fn device_draft_blank_label_unit_port_fallbacks_like_python_collect() {
+    // P5c part 191 (R207): compact_device_dialog._collect 402/405/406:
+    //   dev.label = self.label_edit.text().strip() or dev.label      → a cleared 显示名称 keeps the old label (no error)
+    //   dev.unit = self.unit_combo.text().strip() or dev.unit        → the read-only 单位 field only strips (no upper-casing);
+    //                                                                  an empty value keeps the old unit (Rust does not copy
+    //                                                                  Python's 「—」 placeholder saved for an empty stored unit)
+    //   dev.port_id = str(self.port_combo.currentData() or dev.port_id) → the chosen port id is taken verbatim (no trim),
+    //                                                                  an empty value keeps the old port id.
+    // Before: a blank label / unit was rejected ("显示名称不能为空" / "单位不能为空"), unit was upper-cased and port_id trimmed.
+    use crate::ui::dialogs::{DeviceDraft, DialogResult};
+    use crate::ui::Dialog;
+    let dir = std::env::temp_dir().join(format!("alicat-device-fallback-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = demo_config();
+    assert_eq!((cfg.devices[0].label.as_str(), cfg.devices[0].unit.as_str(), cfg.devices[0].port_id.as_str()), ("CH4 · MC-L-500 · 500 SCCM", "SCCM", "bus1"));
+    // (1) a draft whose label is blank, unit blank and port id empty applies: all three keep the remembered values, no error
+    let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    st.config_path_override = Some(dir.join("config.json")); st.stats_path = dir.join("stats.json"); st.set_session_base(dir.join("logs")); st.logs.clear();
+    let mut v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut draft = DeviceDraft::from_device(&v.state.cfg.devices[0]);
+    draft.label = "   ".into(); draft.unit = "  ".into(); draft.port_id = "".into();
+    draft.full_scale = "600".into(); draft.max_setpoint = "550".into();
+    v.apply_dialog_result(DialogResult::SaveDevice(0, draft));
+    assert_eq!((v.dialog, v.dialog_state.error.as_deref(), v.dialog_state.error_prompt.as_ref()), (Dialog::None, None, None), "a blank label / unit / empty port id is not an error any more");
+    let d0 = &v.state.cfg.devices[0];
+    assert_eq!((d0.label.as_str(), d0.unit.as_str(), d0.port_id.as_str(), d0.full_scale, d0.max_setpoint), ("CH4 · MC-L-500 · 500 SCCM", "SCCM", "bus1", 600.0, 550.0), "blank label / unit / port id keep the old device values (_collect 402/405/406 or dev.…); the other edits applied");
+    let saved = alicat_core::config::load_config(Some(&dir.join("config.json"))).unwrap();
+    assert_eq!((saved.devices[0].label.as_str(), saved.devices[0].unit.as_str(), saved.devices[0].port_id.as_str()), ("CH4 · MC-L-500 · 500 SCCM", "SCCM", "bus1"), "persisted with the remembered label / unit / port id");
+    // (2) unit keeps the case of the edit (strip only — _collect 405 has no upper()), port id is verbatim (no trim), label stripped
+    let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    st.config_path_override = Some(dir.join("config2.json")); st.stats_path = dir.join("stats2.json"); st.set_session_base(dir.join("logs2")); st.logs.clear();
+    let mut v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut draft = DeviceDraft::from_device(&v.state.cfg.devices[0]);
+    draft.label = "  新显示名  ".into(); draft.unit = " slpm ".into(); draft.port_id = " bus1 ".into();
+    v.apply_dialog_result(DialogResult::SaveDevice(0, draft));
+    assert_eq!((v.dialog, v.dialog_state.error.as_deref()), (Dialog::None, None), "the named edits apply");
+    let d0 = &v.state.cfg.devices[0];
+    assert_eq!((d0.label.as_str(), d0.unit.as_str(), d0.port_id.as_str()), ("新显示名", "slpm", " bus1 "), "label strip; unit strip without upper-casing; port id verbatim");
+    // (3) a device with an empty stored unit: blank draft keeps it empty (Python would save the 「—」 placeholder — documented deviation)
+    let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    st.config_path_override = Some(dir.join("config3.json")); st.stats_path = dir.join("stats3.json"); st.set_session_base(dir.join("logs3")); st.logs.clear();
+    st.cfg.devices[0].unit = String::new();
+    let mut v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut draft = DeviceDraft::from_device(&v.state.cfg.devices[0]);
+    assert_eq!(draft.unit, "", "an empty stored unit gives an empty draft (the dialog paints the 「—」 placeholder)");
+    draft.label = "".into();
+    v.apply_dialog_result(DialogResult::SaveDevice(0, draft));
+    assert_eq!((v.dialog, v.dialog_state.error.as_deref()), (Dialog::None, None));
+    assert_eq!((v.state.cfg.devices[0].unit.as_str(), v.state.cfg.devices[0].label.as_str()), ("", "CH4 · MC-L-500 · 500 SCCM"), "empty unit stays empty and the blank label keeps the old label");
+    drop(v);
+    let _ = std::fs::remove_dir_all(&dir);
 }
