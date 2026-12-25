@@ -8924,8 +8924,13 @@ fn settings_excel_page_edits_and_saves_through_the_dialog_like_python() {
     assert!(!harn.state().state.connected, "saving excel mappings does not connect");
     let new_logs: Vec<(String, String)> = harn.state().state.logs.iter().skip(n_before_save).map(|e| (e.level.clone(), e.text.clone())).collect();
     assert_eq!(new_logs.last().map(|(l, t)| (l.as_str(), t.as_str())), Some(("INFO", "设置已保存；本次改动不影响连接，保持在线。")), "summary logged last (earlier rejected-save WARN is before the watermark): {new_logs:?}");
-    assert_eq!(new_logs.len(), 2, "unit declaration + summary, nothing else after the watermark: {new_logs:?}");
+    // The save applies the whole excel draft: every row's mapping.unit is refreshed from the flow unit its final
+    // header declares (parse_declared_unit(header) or old unit — part 170), so after the save three cards declare
+    // units (ch4_main SCCM, c2h4_500 SCCM, n2_250 SLPM) before the summary: 4 lines after the watermark.
+    assert_eq!(new_logs.len(), 4, "three unit declarations + summary, nothing else after the watermark: {new_logs:?}");
     assert_eq!(new_logs[0], ("INFO".into(), "CH4 · MC-L-500 · 500 SCCM: 表头单位 SCCM 与设备一致，无需换算。".to_string()), "unit declarations re-logged first");
+    assert_eq!(new_logs[1], ("INFO".into(), "C2H4 · 21-1-02-0-500-500 · #470593: 表头单位 SCCM 与设备一致，无需换算。".to_string()), "c2h4_500's header (C2H4 MFC (sccm)) declares SCCM → same as the device unit");
+    assert_eq!(new_logs[2], ("INFO".into(), "N2 · 21-1-00-1-250-250 · #61953: 表头声明 SLPM，设备单位 SCCM；显示与写入按 0.001 换算。".to_string()), "n2_250's header (稀释剂 MFC (slpm)) declares SLPM → mapping.unit SLPM, conversion logged");
     assert!(path.exists(), "config persisted");
     let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!((saved["excel"]["mappings"][0]["column"].as_str(), saved["excel"]["mappings"][0]["header"].as_str(), saved["excel"]["mappings"][0]["scale"].as_f64(), saved["excel"]["mappings"][0]["offset"].as_f64(), saved["excel"]["mappings"][0]["blank"].as_str(), saved["excel"]["mappings"][0]["unit"].as_str()), (Some("H"), Some("CH4 MFC (sccm)"), Some(0.5), Some(-0.25), Some("zero"), Some("SCCM")));
@@ -18693,5 +18698,148 @@ fn excel_draft_preserves_mapping_column_case_and_excel_source_options_follow_pyt
     let next_key = real_avail[key_pos + 1].0.clone();
     assert_eq!((d.rows[0].column.as_str(), d.rows[0].header.as_str()), (next_key.as_str(), real_avail[key_pos + 1].1.as_str()), "clicking the bound mixed-case row advances to the NEXT offered key ({} → {}) and its header cell takes that key's available header", "101.325kPa!H", next_key);
     drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mapping_declared_unit_follows_header_like_python_collect() {
+    // P5c part 170: compact_device_dialog._collect 420–421: mapping.unit = parse_declared_unit(mapping.header) or
+    // mapping.unit — the mapping's declared source unit follows the final header (available lookup first) when that
+    // header declares a flow unit, and keeps the old unit when it declares none. Rust now applies the same rule in
+    // DeviceDraft::apply_mappings (main-window 设备设置 保存) and in ExcelDraft::apply_to (设置页 应用/保存, which also
+    // carries the settings-copy device dialog's header edit to the final mapping). The old unit is kept on headers
+    // without a declared unit (deliberate deviation from Python's settings _collect, which resets unit to "").
+    use crate::ui::dialogs::{available_columns, DeviceDraft, DialogResult, ExcelDraft};
+    use alicat_core::model::{DeviceConfig, MappingConfig};
+    use crate::ui::Dialog;
+    // (A) DeviceDraft::apply_mappings on an existing mapping
+    let mut cfg = AppConfig::default();
+    cfg.excel.mappings.push(MappingConfig { device_id: "ch4".into(), column: "H".into(), header: "CH4 MFC (sccm)".into(), unit: "SCCM".into(), ..Default::default() });
+    let dev = DeviceConfig { id: "ch4".into(), label: "旧名称".into(), unit_id: "A".into(), port_id: "bus1".into(), gas: "CH4".into(), unit: "SCCM".into(), full_scale: 500.0, max_setpoint: 500.0, ..Default::default() };
+    let avail: Vec<(String, String)> = [("A", "时间"), ("B", "CH4 流量 (SLPM)"), ("C", "co-flow"), ("D", "N2 流量 sccm")].iter().map(|(k, h)| (k.to_string(), h.to_string())).collect();
+    let mut draft = DeviceDraft::from_device_with_cfg(&dev, &cfg);
+    assert_eq!((draft.column.as_str(), draft.header.as_str()), ("H", "CH4 MFC (sccm)"), "the draft starts from the cfg mapping");
+    draft.column = "B".into();
+    draft.apply_mappings(&mut cfg, "ch4", &avail).unwrap();
+    assert_eq!((cfg.excel.mappings[0].column.as_str(), cfg.excel.mappings[0].header.as_str(), cfg.excel.mappings[0].unit.as_str()), ("B", "CH4 流量 (SLPM)", "SLPM"), "an offered column declaring (SLPM) → header from the available dictionary and mapping.unit SLPM");
+    draft.column = "C".into();
+    draft.apply_mappings(&mut cfg, "ch4", &avail).unwrap();
+    assert_eq!((cfg.excel.mappings[0].header.as_str(), cfg.excel.mappings[0].unit.as_str()), ("co-flow", "SLPM"), "a header declaring no flow unit keeps the previous mapping.unit (parse_declared_unit(header) or mapping.unit)");
+    draft.column = "D".into();
+    draft.apply_mappings(&mut cfg, "ch4", &avail).unwrap();
+    assert_eq!((cfg.excel.mappings[0].header.as_str(), cfg.excel.mappings[0].unit.as_str()), ("N2 流量 sccm", "SCCM"), "a bare-word declaration (sccm) → SCCM");
+    draft.column = "  B  ".into();
+    draft.apply_mappings(&mut cfg, "ch4", &avail).unwrap();
+    assert_eq!((cfg.excel.mappings[0].column.as_str(), cfg.excel.mappings[0].header.as_str(), cfg.excel.mappings[0].unit.as_str()), ("B", "CH4 流量 (SLPM)", "SLPM"), "the column is trimmed before the lookup");
+    draft.column = String::new();
+    draft.apply_mappings(&mut cfg, "ch4", &avail).unwrap();
+    assert_eq!((cfg.excel.mappings[0].column.as_str(), cfg.excel.mappings[0].header.as_str(), cfg.excel.mappings[0].unit.as_str()), ("", "CH4 流量 (SLPM)", "SLPM"), "未关联 keeps the header text (and its parsed unit)");
+    draft.column = "Z".into();
+    draft.apply_mappings(&mut cfg, "ch4", &avail).unwrap();
+    assert_eq!((cfg.excel.mappings[0].column.as_str(), cfg.excel.mappings[0].header.as_str(), cfg.excel.mappings[0].unit.as_str()), ("Z", "CH4 流量 (SLPM)", "SLPM"), "an unavailable column keeps the mapping header and its parsed unit");
+    // invalid scale leaves cfg untouched (including unit)
+    let before = cfg.clone();
+    let mut bad = draft.clone(); bad.source_scale = "oops".into();
+    assert!(bad.apply_mappings(&mut cfg, "ch4", &avail).unwrap_err().contains("换算比例不是有效数字"));
+    assert_eq!(cfg, before, "a rejected draft leaves cfg unchanged");
+    // (A2) a device without a mapping: apply_mappings appends one with unit = parse_declared_unit(header)
+    let mut cfg2 = AppConfig::default();
+    let mut fresh = DeviceDraft::from_device_with_cfg(&dev, &cfg2);
+    assert_eq!((fresh.column.as_str(), fresh.header.as_str()), ("", ""));
+    fresh.column = "B".into();
+    fresh.apply_mappings(&mut cfg2, "ch4", &avail).unwrap();
+    assert_eq!((cfg2.excel.mappings.len(), cfg2.excel.mappings[0].device_id.as_str(), cfg2.excel.mappings[0].column.as_str(), cfg2.excel.mappings[0].header.as_str(), cfg2.excel.mappings[0].unit.as_str()), (1, "ch4", "B", "CH4 流量 (SLPM)", "SLPM"), "a freshly appended mapping takes the declared unit of its header");
+    let mut cfg3 = AppConfig::default();
+    let mut fresh2 = DeviceDraft::from_device_with_cfg(&dev, &cfg3);
+    fresh2.column = "C".into();
+    fresh2.apply_mappings(&mut cfg3, "ch4", &avail).unwrap();
+    assert_eq!((cfg3.excel.mappings[0].header.as_str(), cfg3.excel.mappings[0].unit.as_str()), ("co-flow", ""), "a fresh mapping whose header declares nothing keeps MappingConfig's default empty unit");
+    // (B) ExcelDraft::apply_to: mapping.unit follows the final header's declared unit, else keeps the old unit
+    let mut cfgx = AppConfig::default();
+    cfgx.excel.mappings.push(MappingConfig { device_id: "ch4".into(), column: "H".into(), header: "CH4 MFC (sccm)".into(), unit: "SCCM".into(), ..Default::default() });
+    let avx: Vec<(String, String)> = [("101.325kPa!B", "CH4 流量 (SLPM)"), ("101.325kPa!C", "co-flow"), ("101.325kPa!D", "N2 流量 sccm")].iter().map(|(k, h)| (k.to_string(), h.to_string())).collect();
+    // (In the Excel page a click on 来源列 runs sync_header: the 表头文字 cell becomes the chosen key's available
+    // header (or ""). These steps set the cell text the same way; apply_to upper-cases the saved column key, so
+    // for the mixed-case multi-sheet keys the available lookup misses and the final header is that cell text —
+    // exactly like Python _collect: dict(available_columns).get(column.upper(), cell(row, 3)).)
+    let mut xd = ExcelDraft::from_cfg(&cfgx, &avx);
+    xd.rows[0].column = "101.325kPa!B".into(); xd.rows[0].header = "CH4 流量 (SLPM)".into();
+    xd.apply_to(&mut cfgx, &avx).unwrap();
+    assert_eq!((cfgx.excel.mappings[0].column.as_str(), cfgx.excel.mappings[0].header.as_str(), cfgx.excel.mappings[0].unit.as_str()), ("101.325KPA!B", "CH4 流量 (SLPM)", "SLPM"), "the saved row's header declares SLPM → mapping.unit SLPM");
+    let mut xd2 = ExcelDraft::from_cfg(&cfgx, &avx);
+    xd2.rows[0].column = "101.325kPa!C".into(); xd2.rows[0].header = "co-flow".into();
+    xd2.apply_to(&mut cfgx, &avx).unwrap();
+    assert_eq!((cfgx.excel.mappings[0].header.as_str(), cfgx.excel.mappings[0].unit.as_str()), ("co-flow", "SLPM"), "a header declaring nothing keeps the previous mapping.unit");
+    let mut xd3 = ExcelDraft::from_cfg(&cfgx, &avx);
+    xd3.rows[0].column = "101.325kPa!D".into(); xd3.rows[0].header = "N2 流量 sccm".into();
+    xd3.apply_to(&mut cfgx, &avx).unwrap();
+    assert_eq!((cfgx.excel.mappings[0].header.as_str(), cfgx.excel.mappings[0].unit.as_str()), ("N2 流量 sccm", "SCCM"), "a bare-word declaration (sccm) → SCCM");
+    // single-sheet letter keys: the offered header comes from the available lookup itself
+    let mut cfgs = AppConfig::default();
+    cfgs.excel.mappings.push(MappingConfig { device_id: "ch4".into(), column: "H".into(), header: "old".into(), unit: "SLPM".into(), ..Default::default() });
+    let avs: Vec<(String, String)> = [("A", "时间"), ("B", "CH4 流量 (SLPM)"), ("C", "co-flow")].iter().map(|(k, h)| (k.to_string(), h.to_string())).collect();
+    let mut xds = ExcelDraft::from_cfg(&cfgs, &avs);
+    xds.rows[0].column = "B".into();
+    xds.apply_to(&mut cfgs, &avs).unwrap();
+    assert_eq!((cfgs.excel.mappings[0].column.as_str(), cfgs.excel.mappings[0].header.as_str(), cfgs.excel.mappings[0].unit.as_str()), ("B", "CH4 流量 (SLPM)", "SLPM"), "plain letter key: lookup brings the offered header (SLPM) and the unit follows");
+    let mut xds2 = ExcelDraft::from_cfg(&cfgs, &avs);
+    xds2.rows[0].column = "C".into();
+    xds2.apply_to(&mut cfgs, &avs).unwrap();
+    assert_eq!((cfgs.excel.mappings[0].header.as_str(), cfgs.excel.mappings[0].unit.as_str()), ("co-flow", "SLPM"), "offered key whose header declares nothing keeps the old unit");
+    // no workbook columns: the header cell holds the 「—」 placeholder → no declared unit → old unit preserved (Rust deviation from Python's reset)
+    let mut xd4 = ExcelDraft::from_cfg(&cfgx, &[]);
+    assert_eq!(xd4.rows[0].header, "—");
+    xd4.apply_to(&mut cfgx, &[]).unwrap();
+    assert_eq!((cfgx.excel.mappings[0].header.as_str(), cfgx.excel.mappings[0].unit.as_str()), ("—", "SCCM"), "the placeholder header declares nothing → the previous unit is kept");
+    // (C) settings-origin device dialog edit → excel_draft header → SaveSettings → saved cfg mapping.unit follows the header
+    let dir = std::env::temp_dir().join(format!("alicat-unitfn-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str| -> (UiState, std::path::PathBuf) {
+        let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+        let path = dir.join(format!("{name}.json"));
+        st.config_path_override = Some(path.clone()); st.stats_path = dir.join(format!("{name}.stats.json")); st.set_session_base(dir.join(format!("{name}.logs")));
+        st.freeze_poll = true; st.logs.clear();
+        assert!(st.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+        (st, path)
+    };
+    let (st, path) = mk("settings-copy");
+    assert_eq!(st.cfg.excel.mappings[0].unit, "", "demo cfg carries no declared unit");
+    let mut v = MainView::dialog_only(st, Dialog::Settings);
+    let av = available_columns(&v.state.cfg, v.state.workbook.as_ref());
+    let key_j = av.iter().find(|(k, _)| k == "101.325kPa!J").cloned().expect("101.325kPa!J 稀释剂 MFC (slpm)");
+    assert_eq!(key_j.1, "稀释剂 MFC (slpm)");
+    v.dialog_state.device_from_settings = true;
+    v.apply_dialog_result(DialogResult::OpenDevice(0));
+    let mut d = DeviceDraft::from_settings(&v.state.cfg.devices[0], &v.state.cfg, v.dialog_state.excel_draft.as_ref());
+    assert_eq!((d.column.as_str(), d.header.as_str()), ("H", "CH4 MFC (sccm)"));
+    d.column = key_j.0.clone(); d.header = key_j.1.clone();
+    v.dialog_state.device_draft = Some(d.clone());
+    v.apply_dialog_result(DialogResult::SaveDevice(0, d));
+    assert!(v.dialog == Dialog::Settings && v.dialog_state.error.is_none(), "{:?}", v.dialog_state.error);
+    let xl = v.dialog_state.excel_draft.clone().unwrap();
+    assert_eq!((xl.rows[0].device_id.as_str(), xl.rows[0].column.as_str(), xl.rows[0].header.as_str()), ("ch4_main", "101.325kPa!J", "稀释剂 MFC (slpm)"), "the working mapping row takes the chosen column and its declared header");
+    assert_eq!(v.state.cfg.excel.mappings[0].unit, "", "state.cfg is still untouched before the settings dialog saves");
+    v.apply_dialog_result(DialogResult::SaveSettings);
+    assert!(v.dialog == Dialog::None && v.dialog_state.error_prompt.is_none(), "{:?} {:?}", v.dialog_state.error, v.dialog_state.error_prompt);
+    let saved = alicat_core::config::load_config(Some(path.as_path())).unwrap();
+    assert_eq!((saved.excel.mappings[0].column.as_str(), saved.excel.mappings[0].header.as_str(), saved.excel.mappings[0].unit.as_str()), ("101.325KPA!J", "稀释剂 MFC (slpm)", "SLPM"), "the saved mapping's declared unit follows the header (SLPM)");
+    assert_eq!((saved.excel.mappings[1].unit.as_str(), saved.excel.mappings[2].unit.as_str(), saved.excel.mappings[3].unit.as_str()), ("SCCM", "SLPM", ""), "other rows: declared units parsed from their headers (C2H4 … (sccm) → SCCM, 稀释剂 … (slpm) → SLPM, co-flow → none)");
+    assert!(v.state.logs.iter().any(|l| l.text == "CH4 · MC-L-500 · 500 SCCM: 表头声明 SLPM，设备单位 SCCM；显示与写入按 0.001 换算。"), "the card unit declaration is logged from the refreshed mapping.unit: {:?}", v.state.logs.iter().map(|l| l.text.clone()).collect::<Vec<_>>());
+    drop(v);
+    // (D) main-window 设备设置 保存 (gear): SaveDevice → apply_mappings sets mapping.unit from the final header
+    let (st, path) = mk("main-window");
+    let mut v = MainView::dialog_only(st, Dialog::Device(0));
+    assert!(!v.dialog_state.device_from_settings);
+    let mut d = DeviceDraft::from_device_with_cfg(&v.state.cfg.devices[0], &v.state.cfg);
+    d.column = key_j.0.clone(); d.header = key_j.1.clone();
+    v.dialog_state.device_draft = Some(d.clone());
+    v.apply_dialog_result(DialogResult::SaveDevice(0, d));
+    assert!(v.dialog == Dialog::None && v.dialog_state.error.is_none(), "{:?}", v.dialog_state.error);
+    let saved = alicat_core::config::load_config(Some(path.as_path())).unwrap();
+    assert_eq!((saved.excel.mappings[0].column.as_str(), saved.excel.mappings[0].header.as_str(), saved.excel.mappings[0].unit.as_str()), ("101.325kPa!J", "稀释剂 MFC (slpm)", "SLPM"), "the main-window device save sets mapping.unit from the declared header (apply_mappings keeps the offered key's case)");
+    assert_eq!((saved.excel.mappings[1].unit.as_str(), saved.excel.mappings[2].unit.as_str()), ("", ""), "other mappings are not touched by a single-device save");
+    assert!(v.state.logs.iter().any(|l| l.text == "CH4 · MC-L-500 · 500 SCCM: 表头声明 SLPM，设备单位 SCCM；显示与写入按 0.001 换算。"), "unit declaration logged after the device save: {:?}", v.state.logs.iter().map(|l| l.text.clone()).collect::<Vec<_>>());
+    assert!(v.state.logs.iter().any(|l| l.text.contains("设备设置已保存；气体 CH4，单位 SCCM，来源列 101.325kPa!J。")), "the saved summary line");
+    drop(v);
     let _ = std::fs::remove_dir_all(&dir);
 }

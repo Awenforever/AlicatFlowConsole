@@ -148,8 +148,11 @@ impl DeviceDraft {
     /// in cfg — 来源列 column, 表头文字 header (available lookup first, else the kept header or the column), 倍率,
     /// 偏移 and 空值策略. A device without any mapping gets one appended (Python _collect builds a fresh
     /// MappingConfig(device_id, column) and the main window appends result_mapping). The mapping's declared source
-    /// unit is carried over by the existing row (a new row keeps MappingConfig's default), i.e. it is not
-    /// re-parsed from a newly chosen header here.
+    /// unit follows compact_device_dialog._collect 418–421: `mapping.unit = parse_declared_unit(mapping.header) or
+    /// mapping.unit` — when the final header (available lookup first, else the kept/new header) declares a flow
+    /// unit, mapping.unit becomes that unit; a header without a declared unit keeps the existing mapping's unit (a
+    /// freshly appended mapping keeps MappingConfig's default ""). Everything is validated before cfg is touched
+    /// (scale/offset parsed first).
     pub fn apply_mappings(&self, cfg: &mut AppConfig, device_id: &str, available: &[(String, String)]) -> Result<(), String> {
         let scale: f64 = self.source_scale.trim().parse().map_err(|_| format!("换算比例不是有效数字：{}", self.source_scale.trim()))?;
         let offset: f64 = self.source_offset.trim().parse().map_err(|_| format!("换算偏移不是有效数字：{}", self.source_offset.trim()))?;
@@ -167,15 +170,20 @@ impl DeviceDraft {
         let mut replaced = false;
         for m in cfg.excel.mappings.iter_mut().filter(|m| m.device_id == device_id) {
             let old = m.header.clone();
+            let old_unit = m.unit.clone();
             m.scale = scale; m.offset = offset; m.blank = self.blank.clone();
             m.column = column.clone();
             m.header = header_for(Some(old.as_str()));
+            // _collect 420–421: parse_declared_unit(mapping.header) or mapping.unit
+            let parsed = alicat_core::units::parse_declared_unit(&m.header);
+            m.unit = if parsed.is_empty() { old_unit } else { parsed };
             replaced = true;
         }
         if !replaced {
             let header = header_for(None);
+            let unit = alicat_core::units::parse_declared_unit(&header);
             cfg.excel.mappings.push(alicat_core::model::MappingConfig {
-                device_id: device_id.to_string(), column, header, scale, offset, blank: self.blank.clone(),
+                device_id: device_id.to_string(), column, header, unit, scale, offset, blank: self.blank.clone(),
                 ..Default::default()
             });
         }
@@ -377,10 +385,11 @@ impl ExcelDraft {
     /// mixed-case multi-sheet key is saved upper-cased too, exactly like the reference), header from the
     /// available-columns dictionary (fallback: the cell text), scale / offset parsed as finite floats (empty → 1 / 0
     /// like `cell(...) or "1"`), blank text or "error". Empty column = 未关联（不喂数据） and is kept as "".
-    /// Deliberate Rust deviation: the existing mapping's `unit` (declared source unit, used by the card unit logs)
-    /// and `enabled` flag are carried over per device_id; Python's _collect builds fresh MappingConfigs and would
-    /// reset both to "" / True. Everything is validated before cfg.excel.mappings is replaced: a rejected draft
-    /// leaves cfg unchanged.
+    /// Declared source unit (used by the card unit logs): follows compact_device_dialog._collect 420–421 —
+    /// `parse_declared_unit(final header)` when the header declares a flow unit, otherwise the existing mapping's unit
+    /// is kept (deliberate Rust deviation: Python's settings _collect builds fresh MappingConfigs and would reset
+    /// `unit` to "" and `enabled` to True; here the old `enabled` flag is carried over too). Everything is validated
+    /// before cfg.excel.mappings is replaced: a rejected draft leaves cfg unchanged.
     pub fn apply_to(&self, cfg: &mut AppConfig, available: &[(String, String)]) -> Result<(), String> {
         let lookup = |key: &str| -> Option<String> { available.iter().find(|(k, _)| k == key).map(|(_, h)| h.clone()) };
         let mut mappings: Vec<alicat_core::model::MappingConfig> = Vec::with_capacity(self.rows.len());
@@ -399,11 +408,13 @@ impl ExcelDraft {
             if !offset.is_finite() { return Err("列映射偏移必须是有限数字".into()); }
             let blank = if row.blank.trim().is_empty() { "error".to_string() } else { row.blank.trim().to_string() };
             let old = cfg.excel.mappings.iter().find(|m| m.device_id == row.device_id);
+            let parsed_unit = alicat_core::units::parse_declared_unit(&header);
+            let unit = if parsed_unit.is_empty() { old.map(|m| m.unit.clone()).unwrap_or_default() } else { parsed_unit };
             mappings.push(alicat_core::model::MappingConfig {
                 device_id: row.device_id.clone(),
                 column,
                 header,
-                unit: old.map(|m| m.unit.clone()).unwrap_or_default(),
+                unit,
                 scale,
                 offset,
                 blank,
