@@ -6937,3 +6937,46 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 8. **未覆盖的 Python 路径**：`_collect` 对 label 为空保留旧标签（Python `or dev.label`）——Rust `apply_to` 对空名称报错（既有行为，未改）；来源列变动且 ctrl 出流时 `open_device_config` 5163 的 `_block_source_change("更换来源列", device_id); return` 门禁在 Rust 主窗保存路径中仍缺失（既有，未改，仅登记）。
 9. 仅离线验证（wgpu kittest 点击 + 写盘断言）；未真机核对；**构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–171 段**；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百七十二段）：主窗设备对话框「保存」补上 Python `open_device_config` 5160–5165 的在线出流门禁——所选来源列与 cfg 中该设备已启用映射的列不同（`new_column != old_column`）且任一仪表处于被下发的非零设定（`_live_flow_reason()`）时，整次保存被拒：`_block_source_change("更换来源列", device_id)` 打 WARN + toast，对话框随 `accept()` 已关闭而保持关闭、全部草稿丢弃，cfg 与磁盘一个字节都不写（同页的名称改动、暂存页的改动都不写）
+
+> R188（第 172 段）。上一段登记的遗留之一：Python `main_window.open_device_config` 5163–5165 在把对话框结果写入 cfg 之前有「保存若移动来源列 = 重新绑定；重新绑定必须等全部归零」的门禁；Rust 主窗 `SaveDevice` 路径一直没有这道门禁（`change_device_source`/`unbind_device_source` 已有，所以只有经设备对话框保存能绕过）。本段按 Python 原文补齐并加测试。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python `alicat_console/ui/main_window.py`，3138d28 未改）
+- `_live_flow_reason` 4878–4895：遍历 `self._devices`（已启用设备）取 `self._last_snapshots.get(device.id)`（无则跳过）；只看被下发的设定值 `snap.setpoint`——`setpoint is not None and abs(float(setpoint)) > 1e-9` → 返回 `f"{device.label}: 设定 {setpoint:g} {device.unit}"`；否则 `""`。注释明确：测量值在噪声底，不锁列；只有非零 commanded setpoint 才阻止改绑定。
+- `_block_source_change(action, device_id)` 4897–4906：`reason = _live_flow_reason()`，空则 `False`；否则 `label = 该设备 label（找不到用 device_id）`；`message = f"{label}: 有设备非零，禁止{action}（{reason}）。请先全部归零。"`；`_append_log("WARN", message)`；`show_toast("有设备非零，请先全部归零再改来源列", "warn", 3200)`；返回 `True`。（Rust `MainView::live_flow_reason` 2498–2509 与 `block_source_change` 2512–2520 已移植，前几段既有，未改。）
+- `open_device_config` 5136–5212：`if not self._exec_dialog(dialog): return`（取消/Esc → 草稿全丢，已在第 171 段对齐）；`if dialog.result_device is None or dialog.result_mapping is None: return`；然后 5159–5165：
+  `old_mapping = self._mappings.get(device_id)`（`_mappings = {m.device_id: m for m in self.cfg.excel.mappings if m.enabled}`——同一 device_id 多条时最后一条胜出）；`new_column = dialog.result_mapping.column or ""`（`_collect` 里 `str(self.source_combo.currentData() or "")`，未关联为 ""）；`old_column = (old_mapping.column if old_mapping else "") or ""`；
+  `if new_column != old_column and self._live_flow_reason(): self._block_source_change("更换来源列", device_id); return`。
+  注意此时 `_exec_dialog` 已返回（对话框已关闭）；`return` 发生在 `devices_out / mappings_out` 写入之前 → 当前页设备字段、当前页映射、`result_devices/result_mappings` 里任何暂存页的修改都不会落盘，也不会 `_persist_config` / `_rebuild_cards` / 打「设备设置已保存」摘要。比较的是**当前页** `result_mapping.column` 与该设备旧列；只对当前页做此判断（暂存的其他页即使改了来源列也不在此门禁检查范围——Python 原样如此）。仅比较列字符串（未关联 "" 与旧列不同 → 解除绑定同样受门禁约束）；设定为零（0.0）不阻止；列未变（哪怕改了别的字段）不是重新绑定，不受门禁影响。
+- 其他路径：`change_device_source`/`unbind_device_source` 的门禁 Rust 已有；`compact_settings._edit_device`（看板行「设置」内嵌设备对话框）只改设置工作副本，Python 无此门禁；`open_settings`（全局设置 保存/应用）也无此门禁。本段只补 `open_device_config` 这一处。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/main_view.rs`（混合换行；按行插入并保留该行 CRLF）：`DialogResult::SaveDevice(i, draft)` 非设置副本臂（`!device_from_settings`），在 `let before_cfg = self.state.cfg.clone(); let old_label = …;` 之后、`let mut cfg = …` 之前插入（1710–1736 行）：
+  - `let refused_rebind = match before_cfg.devices.get(i) { Some(d) => { let old_column = before_cfg.excel.mappings.iter().filter(|m| m.enabled && m.device_id == d.id).last().map(|m| m.column.clone()).unwrap_or_default(); draft.column.trim() != old_column && !self.live_flow_reason().is_empty() } None => false };`（1718–1724 行；`old_column` = Python `_mappings.get(device_id).column or ""`，`new_column` = `draft.column.trim()` 与 `apply_mappings` 写入 cfg 的值一致；设备索引不存在则交回原有「设备不存在」错误路径）。
+  - `if refused_rebind { let device_id_now = before_cfg.devices[i].id.clone(); self.block_source_change("更换来源列", &device_id_now); self.dialog = Dialog::None; self.dialog_state.device_draft = None; self.dialog_state.device_drafts.clear(); self.dialog_state.device_feedback = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.reset_device_edit_ctxs(); return; }`（1725–1736 行）——WARN 日志与 toast 来自既有 `block_source_change`（消息「{label}: 有设备非零，禁止更换来源列（{reason}）。请先全部归零。」、toast「有设备非零，请先全部归零再改来源列」warn 3200 ms）；`accept()` 在 Python 已关闭对话框，Rust 在此同样关闭（`Dialog::None`）并清空全部草稿（含 `device_drafts`/`device_feedback`，第 171 段新增的暂存草稿）；不写 cfg、不写盘、不检查/写入任何暂存页，也不打「设备设置已保存」摘要；`return` 从 `apply_dialog_result` 返回（`match result` 之后没有其他语句）。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`（LF）：新测试 `device_dialog_save_refuses_a_source_column_change_while_a_meter_setpoint_is_nonzero_like_python`（19101 行起）：setup 为 `demo_config`（ch4_main H、c2h4_500 I、n2_250 J、ch4_coflow K）+ 真实 `data/实验工况表.xlsx`、临时 config 路径、`MainView::dialog_only(... Dialog::Device(0))`；从 `available_columns` 取第一个未被 cfg 映射占用的可选列 `pick`（≠ "H"），`expected_unit = parse_declared_unit(pick.1)`。
+  - (a) `c2h4_500` 的 snapshot 设 `setpoint = Some(12.5)`；预先放入暂存草稿 `device_drafts = [("c2h4_500", label 改为「暂存页改名」)]`；当前页草稿 `from_device_with_cfg(devices[0])`（column "H"、label「CH4 · MC-L-500 · 500 SCCM」）改 `column=pick.0`、`header=pick.1`、`label="改名不应保存"` → `apply_dialog_result(SaveDevice(0, draft))` → `dialog == Dialog::None`；`device_draft/device_drafts/device_feedback` 均空；`cfg.devices[0].label` 仍「CH4 · MC-L-500 · 500 SCCM」（同页名称改动也不保存）、`cfg.devices[1].label` 仍「C2H4 · 21-1-02-0-500-500 · #470593」（暂存页也不写）、`cfg.excel.mappings[0].column` 仍 "H"；配置文件未创建；本次新增日志恰为一条 `("WARN", "CH4 · MC-L-500 · 500 SCCM: 有设备非零，禁止更换来源列（C2H4 · 21-1-02-0-500-500 · #470593: 设定 12.5 SCCM）。请先全部归零。")`；toast `("有设备非零，请先全部归零再改来源列", "warn", 3200)`。
+  - (b) 同一改列在 `setpoint = Some(0.0)` 时放行：`dialog None`、`error None`、无「有设备非零」日志；写盘 `mappings[0] = (device_id "ch4_main", column pick.0（保留原样大小写）, header pick.1, unit expected_unit)`；日志含「CH4 · MC-L-500 · 500 SCCM: 设备设置已保存；气体 CH4，单位 SCCM，来源列 {pick.0}。」。
+  - (c) 列不变（`column "H"`）而改 label「允许改名」，同时另一台设定 12.5：`dialog None`、`error None`、无门禁日志；写盘 `devices[0].label == "允许改名"`、`mappings[0].column == "H"`——列未变不算重新绑定，非列字段照常保存。
+  - (d) 解除绑定（`column`/`header` 清空 → 未关联 ""）在 `setpoint 12.5` 下同样被拒：`dialog None`、`mappings[0].column` 仍 "H"、未写盘、最后一条为 WARN 且含「禁止更换来源列（」。
+  - (e) 设置副本路径（`dialog_only(Settings)` + `device_from_settings = true` + `OpenDevice(0)`）在 `setpoint 12.5` 下改列并 `SaveDevice(0, draft)`：回 `Dialog::Settings`、无「有设备非零」日志（Python `_edit_device` 无此门禁）、`excel_draft.rows[0].column == pick.0`（工作副本已改）、`state.cfg.excel.mappings[0].column == "H"`、未写盘。
+- 未改：`live_flow_reason`/`block_source_change` 本体；`change_device_source`/`unbind_device_source` 门禁；`change_device_source` 的「仍在出流仅 WARN」逻辑；设置副本与全局设置保存（Python 无门禁）；冲突校验、草稿模型（第 168–171 段）；其它对话框。
+
+### 验证
+- 定向 `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 device_dialog_save_refuses_a_source_column_change_while_a_meter_setpoint_is_nonzero_like_python device_dialog_apply_stashes_page_across_chips_and_save_writes_every_edited_page_like_python source_binding_rebinds_revalidates_and_unbinds_like_python`：首次编译通过；**3 passed，0 failed（5.65 s；编译+运行 90.7 s）**——新测试与第 171 段多页草稿测试、既有 live-flow 绑定测试全过。
+- 全量 `cargo test --workspace --offline -- --test-threads=1`（all1890）：**rc=0，430 passed，0 failed，BAD=0**（app bin **225 passed**（新增 1 个），486.78 s；core lib 103，3.47 s；daemon_tests 14，11.61 s；config 9，0.20 s；其余同前；整个 cargo 命令 573.9 s；一次通过；无 d3d10warp 崩溃）；新测试与既有 224 个 app 测试全部 ok。
+- 全量测试照例重写已入库 docs/rust-verify/ui/ui_trend_chart_list.png 与 gauge_tolerance_10pct_card.png（提交前 git checkout 还原）；本轮无对话框/看板证据截图变化。
+
+### 已知差异与局限（P5c 第一百七十二段）
+1. **只检查当前页的来源列**：Python `open_device_config` 5163 只比较 `dialog.result_mapping.column`（保存时屏幕上的那页）与旧列；暂存的其他页若改了来源列不经此门禁（只在 `accept` 时过列占用冲突校验）。Rust 同——写操作安全上这仍是 Python 参考的原有边界，未擅自扩大。
+2. **拒绝对话框关闭且无页脚红字**：Python `accept()` 已关闭模态对话框，随后 `open_device_config` 返回；用户只看到 WARN 日志与 toast。Rust 同样 `Dialog::None` 并清空草稿，不设 `dstate.error`、不留在屏幕上——所以拒绝后无法在原对话框里改回（与 Python 一致，仅记录）。
+3. **旧列取值**：`old_column` 取 cfg 中该设备最后一条 `enabled` 映射的列（对应 Python `_mappings` 字典推导同 id 后者覆盖前者）；若 cfg 里该设备的映射全部 `enabled:false`（只有手改配置才会出现）则 `old_column ""`，此时选任意非空列都算改动——同 Python `_mappings.get(id)` 为 None。
+4. **`live_flow_reason` 的快照范围**（既有移植，未改）：Rust 遍历 `state.snapshots` 中所有带 `setpoint` 的快照；Python 遍历已启用设备并取 `_last_snapshots`。演示/离线快照里残留的非零 setpoint 同样会阻止改列（既有 live-flow 测试已按此验证）；这属于既有行为的复用，不在本段改动范围。
+5. **门禁仅在主窗设备对话框保存路径**：全局设置（`open_settings` 保存/应用，含看板行「设置」内嵌设备对话框的工作副本经设置页落盘）在 Python 没有此门禁，Rust 亦无——若从全局设置把设备的来源列改到另一列并保存，不会被非零设定阻止（Python 同）。这是参考实现的缺口，如实登记未擅改。
+6. **列字符串严格比较**：Python `new_column != old_column` 逐字符比较（含大小写/空白，`new_column` 来自 combo data，`old_column` 来自 cfg 原值）；Rust `draft.column.trim() != old_column` 与 `apply_mappings` 的 trim 一致；cfg 中若手工写了带空白的旧列（如 " H"），会被视为与 "H" 不同 → 在非零设定下拒绝保存（Python 亦不同）。
+7. **列未变时允许保存其它字段**：名称、满量程、倍率/偏移/空值策略、其他暂存页的非列改动在非零设定下仍可保存（Python `new_column == old_column` 时不进门禁）。
+8. 仅离线验证（状态级 `apply_dialog_result` 断言，未走 kittest 点击）；未真机核对；**构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–172 段**；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28。
+

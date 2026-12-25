@@ -1707,6 +1707,33 @@ impl MainView {
                 // scan had confirmed the wiring, or demo mode is on.
                 let before_cfg = self.state.cfg.clone();
                 let old_label = before_cfg.devices.get(i).map(|d| d.label.clone()).unwrap_or_default();
+                // main_window.open_device_config 5160–5165: a save that moves a source column is a rebinding, and a
+                // rebinding waits for zero. old_column is self._mappings.get(device_id).column — the last enabled mapping
+                // of the device in cfg — compared with the chosen column of the page on screen (result_mapping.column);
+                // when they differ and _live_flow_reason() is non-empty (any meter with a commanded non-zero setpoint,
+                // |setpoint| > 1e-9) the save is refused before anything is applied: _block_source_change("更换来源列",
+                // device_id) logs the WARN and shows the toast, and open_device_config returns without persisting —
+                // the dialog had already closed on accept(), so it closes here too and every draft is dropped (not even
+                // a non-column edit on this page or on a stashed page is written). A commanded zero does not block.
+                let refused_rebind = match before_cfg.devices.get(i) {
+                    Some(d) => {
+                        let old_column = before_cfg.excel.mappings.iter().filter(|m| m.enabled && m.device_id == d.id).last().map(|m| m.column.clone()).unwrap_or_default();
+                        draft.column.trim() != old_column && !self.live_flow_reason().is_empty()
+                    }
+                    None => false,
+                };
+                if refused_rebind {
+                    let device_id_now = before_cfg.devices[i].id.clone();
+                    self.block_source_change("更换来源列", &device_id_now);
+                    self.dialog = Dialog::None;
+                    self.dialog_state.device_draft = None;
+                    self.dialog_state.device_drafts.clear();
+                    self.dialog_state.device_feedback = None;
+                    self.dialog_state.error = None;
+                    self.dialog_state.error_prompt = None;
+                    self.dialog_state.reset_device_edit_ctxs();
+                    return;
+                }
                 let mut cfg = self.state.cfg.clone();
                 let outcome: Result<(String, String, String), String> = (|| {
                     let (gas, unit, device_id) = {

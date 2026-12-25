@@ -19050,3 +19050,115 @@ fn device_dialog_apply_stashes_page_across_chips_and_save_writes_every_edited_pa
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn device_dialog_save_refuses_a_source_column_change_while_a_meter_setpoint_is_nonzero_like_python() {
+    // P5c part 172: main_window.open_device_config 5160–5165 — a save that moves a source column is a rebinding and
+    // waits for zero: old_mapping = self._mappings.get(device_id) (last enabled mapping in cfg); new_column =
+    // dialog.result_mapping.column or ""; when new_column != old_column and self._live_flow_reason() (any meter whose
+    // snapshot carries a commanded |setpoint| > 1e-9), _block_source_change("更换来源列", device_id) logs the WARN and
+    // shows the toast and open_device_config returns before persisting anything — not the device edits, not the
+    // stashed pages' edits. accept() had already closed the dialog, so it stays closed. A commanded zero does not
+    // block; a save that keeps the column is not a rebinding; unbinding (→ 未关联 "") is a rebinding too. The
+    // settings-copy dialog (compact_settings._edit_device) only touches the working copy and has no such guard.
+    use crate::ui::{Dialog, dialogs::{available_columns, DeviceDraft, DialogResult}};
+    let dir = std::env::temp_dir().join(format!("alicat-rebindguard-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str| -> (UiState, std::path::PathBuf) {
+        let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+        let path = dir.join(format!("{name}.json"));
+        st.config_path_override = Some(path.clone()); st.stats_path = dir.join(format!("{name}.stats.json")); st.set_session_base(dir.join(format!("{name}.logs")));
+        st.freeze_poll = true; st.logs.clear();
+        assert!(st.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+        (st, path)
+    };
+    let (st, path) = mk("blocked");
+    let mut v = MainView::dialog_only(st, Dialog::Device(0));
+    let av = available_columns(&v.state.cfg, v.state.workbook.as_ref());
+    let used: Vec<String> = v.state.cfg.excel.mappings.iter().map(|m| m.column.clone()).collect();
+    let pick = av.iter().find(|(k, _)| !used.iter().any(|u| u == k)).cloned().expect("a free offered column");
+    assert_ne!(pick.0, "H");
+    let expected_unit = alicat_core::units::parse_declared_unit(&pick.1);
+    // (a) another meter is commanded non-zero → changing ch4_main's 来源列 is a rebinding, refused as a whole
+    let idx1 = v.state.snapshots.iter().position(|s| s.device_id == "c2h4_500").expect("snapshot for c2h4_500");
+    v.state.snapshots[idx1].setpoint = Some(12.5);
+    let mut other = DeviceDraft::from_device_with_cfg(&v.state.cfg.devices[1], &v.state.cfg);
+    other.label = "暂存页改名".into();
+    v.dialog_state.device_drafts = vec![("c2h4_500".into(), other)];
+    let mut d = DeviceDraft::from_device_with_cfg(&v.state.cfg.devices[0], &v.state.cfg);
+    assert_eq!((d.column.as_str(), d.label.as_str()), ("H", "CH4 · MC-L-500 · 500 SCCM"));
+    d.column = pick.0.clone(); d.header = pick.1.clone();
+    d.label = "改名不应保存".into();
+    let n = v.state.logs.len();
+    v.apply_dialog_result(DialogResult::SaveDevice(0, d.clone()));
+    assert_eq!(v.dialog, Dialog::None, "accept() closed the dialog in Python; the refused save leaves it closed");
+    assert!(v.dialog_state.device_draft.is_none() && v.dialog_state.device_drafts.is_empty() && v.dialog_state.device_feedback.is_none(), "every draft is dropped with the refused save");
+    assert_eq!(v.state.cfg.devices[0].label, "CH4 · MC-L-500 · 500 SCCM", "nothing is saved: not even the label edit on this page");
+    assert_eq!(v.state.cfg.devices[1].label, "C2H4 · 21-1-02-0-500-500 · #470593", "stashed pages are not written either");
+    assert_eq!(v.state.cfg.excel.mappings[0].column, "H", "the binding is unchanged");
+    assert!(!path.exists(), "the config file is not written");
+    let new_logs: Vec<(String, String)> = v.state.logs[n..].iter().map(|l| (l.level.clone(), l.text.clone())).collect();
+    assert_eq!(new_logs, vec![("WARN".to_string(), "CH4 · MC-L-500 · 500 SCCM: 有设备非零，禁止更换来源列（C2H4 · 21-1-02-0-500-500 · #470593: 设定 12.5 SCCM）。请先全部归零。".to_string())], "one WARN line from _block_source_change");
+    assert_eq!(v.toast.as_ref().map(|t| (t.text.as_str(), t.tone.as_str(), t.hold_ms)), Some(("有设备非零，请先全部归零再改来源列", "warn", 3200)));
+    drop(v);
+    // (b) the same column change with the meter commanded to zero goes through and persists
+    let (st, path) = mk("zero");
+    let mut v = MainView::dialog_only(st, Dialog::Device(0));
+    let idx1 = v.state.snapshots.iter().position(|s| s.device_id == "c2h4_500").unwrap();
+    v.state.snapshots[idx1].setpoint = Some(0.0);
+    let mut d2 = DeviceDraft::from_device_with_cfg(&v.state.cfg.devices[0], &v.state.cfg);
+    d2.column = pick.0.clone(); d2.header = pick.1.clone();
+    v.apply_dialog_result(DialogResult::SaveDevice(0, d2));
+    assert_eq!(v.dialog, Dialog::None);
+    assert_eq!(v.dialog_state.error, None, "{:?}", v.dialog_state.error);
+    assert!(!v.state.logs.iter().any(|l| l.text.contains("有设备非零")), "no guard warning for a commanded zero");
+    let saved = alicat_core::config::load_config(Some(path.as_path())).unwrap();
+    assert_eq!((saved.excel.mappings[0].device_id.as_str(), saved.excel.mappings[0].column.as_str(), saved.excel.mappings[0].header.as_str(), saved.excel.mappings[0].unit.as_str()), ("ch4_main", pick.0.as_str(), pick.1.as_str(), expected_unit.as_str()), "the rebinding is saved: offered column key kept, header from the workbook, declared unit parsed");
+    assert!(v.state.logs.iter().any(|l| l.text == format!("CH4 · MC-L-500 · 500 SCCM: 设备设置已保存；气体 CH4，单位 SCCM，来源列 {}。", pick.0)), "saved summary: {:?}", v.state.logs.iter().map(|l| l.text.clone()).collect::<Vec<_>>());
+    drop(v);
+    // (c) a save that keeps the column is not a rebinding → allowed while a meter is commanded non-zero
+    let (st, path) = mk("same-column");
+    let mut v = MainView::dialog_only(st, Dialog::Device(0));
+    let idx1 = v.state.snapshots.iter().position(|s| s.device_id == "c2h4_500").unwrap();
+    v.state.snapshots[idx1].setpoint = Some(12.5);
+    let mut d3 = DeviceDraft::from_device_with_cfg(&v.state.cfg.devices[0], &v.state.cfg);
+    assert_eq!(d3.column, "H");
+    d3.label = "允许改名".into();
+    v.apply_dialog_result(DialogResult::SaveDevice(0, d3));
+    assert_eq!(v.dialog, Dialog::None); assert_eq!(v.dialog_state.error, None, "{:?}", v.dialog_state.error);
+    assert!(!v.state.logs.iter().any(|l| l.text.contains("有设备非零")));
+    let saved = alicat_core::config::load_config(Some(path.as_path())).unwrap();
+    assert_eq!((saved.devices[0].label.as_str(), saved.excel.mappings[0].column.as_str()), ("允许改名", "H"), "a non-column edit is saved while a meter holds a non-zero setpoint");
+    drop(v);
+    // (d) unbinding (column → 未关联 "") is a rebinding too and is refused under live flow
+    let (st, path) = mk("unbind");
+    let mut v = MainView::dialog_only(st, Dialog::Device(0));
+    let idx1 = v.state.snapshots.iter().position(|s| s.device_id == "c2h4_500").unwrap();
+    v.state.snapshots[idx1].setpoint = Some(12.5);
+    let mut d4 = DeviceDraft::from_device_with_cfg(&v.state.cfg.devices[0], &v.state.cfg);
+    d4.column.clear(); d4.header.clear();
+    v.apply_dialog_result(DialogResult::SaveDevice(0, d4));
+    assert_eq!(v.dialog, Dialog::None);
+    assert_eq!(v.state.cfg.excel.mappings[0].column, "H", "未关联 is refused as a binding change under live flow");
+    assert!(!path.exists());
+    let last = v.state.logs.last().unwrap();
+    assert!(last.level == "WARN" && last.text.contains("禁止更换来源列（"), "{}", last.text);
+    drop(v);
+    // (e) the settings-copy dialog has no such guard (Python _edit_device only touches the working copy)
+    let (st, path) = mk("settings-copy");
+    let mut v = MainView::dialog_only(st, Dialog::Settings);
+    let idx1 = v.state.snapshots.iter().position(|s| s.device_id == "c2h4_500").unwrap();
+    v.state.snapshots[idx1].setpoint = Some(12.5);
+    v.dialog_state.device_from_settings = true;
+    v.apply_dialog_result(DialogResult::OpenDevice(0));
+    let mut d5 = DeviceDraft::from_device_with_cfg(&v.state.cfg.devices[0], &v.state.cfg);
+    d5.column = pick.0.clone(); d5.header = pick.1.clone();
+    v.apply_dialog_result(DialogResult::SaveDevice(0, d5));
+    assert_eq!(v.dialog, Dialog::Settings, "the embedded dialog returns to Settings");
+    assert!(!v.state.logs.iter().any(|l| l.text.contains("有设备非零")), "no live-flow guard in the settings copy (same as Python _edit_device)");
+    assert_eq!(v.dialog_state.excel_draft.as_ref().unwrap().rows[0].column, pick.0.as_str(), "the working copy took the new column");
+    assert_eq!(v.state.cfg.excel.mappings[0].column, "H", "state.cfg untouched");
+    assert!(!path.exists());
+    drop(v);
+    let _ = std::fs::remove_dir_all(&dir);
+}
