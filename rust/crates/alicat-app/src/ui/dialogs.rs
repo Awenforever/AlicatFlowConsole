@@ -77,12 +77,36 @@ pub struct DeviceDraft {
     /// remembered column is not among the available columns.
     pub column: String, pub header: String,
 }
+/// QDoubleSpinBox.setGroupSeparatorShown(True) (compact_device_dialog._field 266–267, switched on for 满量程 full_scale
+/// and 最大设定 max_setpoint in the _MEASURE spec 89–90): the shown number groups its integer digits in threes with
+/// ',' — "1,234.500", "1,000,000,000.000". Only plain decimal texts (optional sign, digits, optional .digits) are
+/// grouped; partial or invalid input ("12.", "abc", "") and already-grouped text are returned unchanged. The ','
+/// group separator is the one Qt's default locale uses on these hosts (the probe values in the reference notes are
+/// 「1,234.500」 / 「1,000.000」).
+pub fn group_decimal_text(text: &str) -> String {
+    let (sign, rest) = match text.strip_prefix('-') { Some(r) => ("-", r), None => ("", text) };
+    let (int_part, frac) = match rest.split_once('.') { Some((i, f)) => (i, Some(f)), None => (rest, None) };
+    if int_part.is_empty() || !int_part.bytes().all(|b| b.is_ascii_digit()) { return text.to_string(); }
+    if let Some(f) = frac { if !f.bytes().all(|b| b.is_ascii_digit()) { return text.to_string(); } }
+    let n = int_part.len();
+    let mut grouped = String::new();
+    for (i, ch) in int_part.chars().enumerate() {
+        if i > 0 && (n - i) % 3 == 0 { grouped.push(','); }
+        grouped.push(ch);
+    }
+    match frac { Some(f) => format!("{sign}{grouped}.{f}"), None => format!("{sign}{grouped}") }
+}
+/// Inverse of the display grouping: drop every ',' so the text of a grouped field parses as a number (apply_to's
+/// number fields and the SpinSpec value used by Step up / Step down). Harmless for ungrouped text.
+pub fn strip_group_separators(text: &str) -> String { text.chars().filter(|c| *c != ',').collect() }
+
 impl DeviceDraft {
     pub fn from_device(d: &DeviceConfig) -> Self {
         Self {
             label: d.label.clone(), unit_id: d.unit_id.clone(), port_id: d.port_id.clone(), role: d.role.clone(),
             gas: d.gas.clone(), unit: d.unit.clone(),
-            full_scale: format!("{:.3}", d.full_scale), max_setpoint: format!("{:.3}", d.max_setpoint),
+            // 满量程 / 最大设定: QDoubleSpinBox with group separators shown (part 190) — "1,234.500" / "1,000.000"
+            full_scale: group_decimal_text(&format!("{:.3}", d.full_scale)), max_setpoint: group_decimal_text(&format!("{:.3}", d.max_setpoint)),
             pipe_diameter: format!("{:.2}", d.pipe_diameter_mm), gas_check: d.gas_check,
             source_scale: "1.000000".into(), source_offset: "0.000000".into(), blank: "error".into(),
             column: String::new(), header: String::new(),
@@ -144,7 +168,8 @@ impl DeviceDraft {
         let (role_opts, role_cur) = device_role_options(&self.role);
         let role = role_opts.get(role_cur).map(|(k, _)| k.clone()).unwrap_or_else(|| "unknown".into());
         let parse = |s: &str, name: &str| -> Result<f64, String> {
-            let v: f64 = s.trim().parse().map_err(|_| format!("{name} 不是有效数字：{}", s.trim()))?;
+            // the grouped fields (满量程 / 最大设定) arrive as "1,234.500": drop the display commas before parsing
+            let v: f64 = strip_group_separators(s.trim()).parse().map_err(|_| format!("{name} 不是有效数字：{}", s.trim()))?;
             if !v.is_finite() || v < 0.0 { return Err(format!("{name} 必须是非负有限数字")); }
             Ok(v)
         };
@@ -745,16 +770,22 @@ fn text_input_impl(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut Strin
 /// QLineEdit and the other fields are QComboBox / QDoubleSpinBox). Same shared EditCtxState helpers as the five
 /// search / inline inputs; the menu covers the whole field rect.
 #[allow(clippy::too_many_arguments)]
-fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, st: &mut EditCtxState, clipboard_has_text: &mut bool, clipboard_override: Option<&str>, others_blocking: bool, numeric: bool, spin_bounds: Option<(f64, f64, f64, usize)>, suffix: &str) -> bool {
+fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, st: &mut EditCtxState, clipboard_has_text: &mut bool, clipboard_override: Option<&str>, others_blocking: bool, numeric: bool, spin_bounds: Option<(f64, f64, f64, usize)>, suffix: &str, group: bool) -> bool {
     widgets::rounded(p, rect, 8, SURFACE, Some(FIELD_LINE));
     let mut text = value.clone();
     let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 4.0), pos2(rect.right() - 6.0, rect.bottom() - 4.0));
+    // Grouped spin fields (满量程 / 最大设定, part 190): remember whether the field was focused last frame so that losing
+    // focus to another widget reformats the text like QDoubleSpinBox::editingFinished (fixed decimals + group separators).
+    // The right-click menu surrenders the TextEdit focus while it is open; that is still editing, not a blur.
+    let focused_now = ui.memory(|m| m.has_focus(id));
+    let blurred = group && st.last_focused && !focused_now && st.menu.is_none();
+    st.last_focused = focused_now || st.menu.is_some();
     clipboard_mirror_scan(ui, clipboard_has_text);
     // menu kind of this field: plain editable QLineEdit, read-only (handled elsewhere) or QDoubleSpinBox
     st.read_only = false;
     match spin_bounds {
         Some((min, max, step, decimals)) => {
-            let v = text.trim().parse::<f64>().ok().filter(|v| v.is_finite()).unwrap_or(f64::NAN);
+            let v = strip_group_separators(text.trim()).parse::<f64>().ok().filter(|v| v.is_finite()).unwrap_or(f64::NAN);
             st.spin = true;
             st.spin_spec = Some(SpinSpec { value: v, min, max, step, decimals });
         }
@@ -763,22 +794,33 @@ fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String
     let fr = edit_ctx_before_text(ui, st, id, rect, &mut text, clipboard_has_text, clipboard_override, others_blocking);
     let resp = ui.put(inner, egui::TextEdit::singleline(&mut text).id(id).frame(egui::Frame::new().fill(Color32::TRANSPARENT))
         .font(theme::regular(12.5)).text_color(INK).margin(egui::Margin::symmetric(0, 3)));
-    if numeric { let filtered: String = text.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect(); if filtered != text { text = filtered; } }
-    // spin box Step up / Step down: value ± singleStep clamped to [min, max], formatted with the field's decimals
-    // (the bound text stays plain digits — no suffix / group separators; the suffix is painted after it and group
-    // separators are not shown yet); caret moves to the end.
+    let (decimals, grouped_field) = match spin_bounds { Some((_, _, _, d)) => (d, group), None => (0, group) };
+    if numeric { let filtered: String = text.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || (group && *c == ',')).collect(); if filtered != text { text = filtered; } }
+    // spin box Step up / Step down: value ± singleStep clamped to [min, max], formatted with the field's decimals; a
+    // grouped field (满量程 / 最大设定) then gets its thousands separators ("1235.500" → "1,235.500"); caret moves to
+    // the end. The suffix (「 mm」 etc.) is painted after the text, never part of it.
     let mut pending_cursor = fr.pending_cursor;
     let mut stepped = false;
     if let Some(up) = fr.step {
         if let Some(spec) = st.spin_spec.clone() {
             if spec.value.is_finite() {
-                let new_text = spec.stepped_text(up);
+                let raw_text = spec.stepped_text(up);
+                let new_text = if grouped_field { group_decimal_text(&raw_text) } else { raw_text };
                 if new_text != text {
                     text = new_text;
                     stepped = true;
                     let n = text.chars().count();
                     pending_cursor = Some(egui::text_selection::CCursorRange::one(egui::text::CCursor::new(n)));
                 }
+            }
+        }
+    }
+    // editingFinished (blur to another widget): reformat a parseable number with the field's decimals + group separators
+    if blurred && spin_bounds.is_some() {
+        if let Ok(v) = strip_group_separators(text.trim()).parse::<f64>() {
+            if v.is_finite() {
+                let formatted = group_decimal_text(&format!("{:.*}", decimals, v));
+                if formatted != text { text = formatted; pending_cursor = None; }
             }
         }
     }
@@ -797,10 +839,11 @@ fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String
 /// Numeric field with the QDoubleSpinBox context menu (160×291, Step up / Step down): bounds = (min, max, step,
 /// decimals) as configured in compact_device_dialog (_MEASURE full_scale/max_setpoint 0..1e9 decimals 3, pipe
 /// 0..1000 decimals 2; source scale/offset −1e9..1e9 decimals 6; singleStep default 1.0). `suffix` is the painted
-/// QDoubleSpinBox suffix (_MEASURE 91–92 管径 setSuffix(" mm"); the other spins have none).
+/// QDoubleSpinBox suffix (_MEASURE 91–92 管径 setSuffix(" mm"); the other spins have none). `group` = the field shows
+/// QDoubleSpinBox group separators (_MEASURE 89–90 满量程 / 最大设定 setGroupSeparatorShown(True), part 190).
 #[allow(clippy::too_many_arguments)]
-fn spin_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, st: &mut EditCtxState, bounds: (f64, f64, f64, usize), clipboard_has_text: &mut bool, clipboard_override: Option<&str>, others_blocking: bool, suffix: &str) -> bool {
-    text_input_ctx(ui, p, rect, value, id, st, clipboard_has_text, clipboard_override, others_blocking, true, Some(bounds), suffix)
+fn spin_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, st: &mut EditCtxState, bounds: (f64, f64, f64, usize), clipboard_has_text: &mut bool, clipboard_override: Option<&str>, others_blocking: bool, suffix: &str, group: bool) -> bool {
+    text_input_ctx(ui, p, rect, value, id, st, clipboard_has_text, clipboard_override, others_blocking, true, Some(bounds), suffix, group)
 }
 
 /// Read-only text field with the read-only QLineEdit's context menu (DeviceConfigDialog's 单位 field is a
@@ -3772,7 +3815,7 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
             // per _field 261: Unit ID has setFixedWidth(74); the other rows span the card (368 px).
             let r = Rect::from_min_size(pos2(idc.left() + 108.0, cy - 15.0), vec2(if i == 1 { 74.0 } else { idc.width() - 108.0 - 16.0 }, 30.0));
             match i {
-                0 => { text_input_ctx(ui, p, r, &mut draft.label, ui.id().with("dev_id_label"), &mut dstate.dev_label_ctx, clipboard_has_text, clipboard_override, others_blocked, false, None, ""); }
+                0 => { text_input_ctx(ui, p, r, &mut draft.label, ui.id().with("dev_id_label"), &mut dstate.dev_label_ctx, clipboard_has_text, clipboard_override, others_blocked, false, None, "", false); }
                 1 => {
                     let (options, cur) = device_unit_options(&draft.unit_id);
                     let shown = options[cur].1.clone();
@@ -3870,10 +3913,10 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     let x_cy = ds.top() + 52.0;
     widgets::text(p, pos2(cb.right() + 12.0, x_cy), Align2::CENTER_CENTER, "×", theme::regular(12.5), MUTED);
     let r1 = Rect::from_min_size(pos2(cb.right() + 22.0, ds.top() + 37.0), vec2(84.0, 30.0));
-    { let draft = dstate.device_draft.as_mut().unwrap(); spin_input_ctx(ui, p, r1, &mut draft.source_scale, ui.id().with("dev_src_scale"), &mut dstate.dev_scale_ctx, (-1e9, 1e9, 1.0, 6), clipboard_has_text, clipboard_override, others_blocked, ""); }
+    { let draft = dstate.device_draft.as_mut().unwrap(); spin_input_ctx(ui, p, r1, &mut draft.source_scale, ui.id().with("dev_src_scale"), &mut dstate.dev_scale_ctx, (-1e9, 1e9, 1.0, 6), clipboard_has_text, clipboard_override, others_blocked, "", false); }
     widgets::text(p, pos2(r1.right() + 12.0, x_cy), Align2::CENTER_CENTER, "+", theme::regular(12.5), MUTED);
     let r2 = Rect::from_min_size(pos2(r1.right() + 22.0, ds.top() + 37.0), vec2(84.0, 30.0));
-    { let draft = dstate.device_draft.as_mut().unwrap(); spin_input_ctx(ui, p, r2, &mut draft.source_offset, ui.id().with("dev_src_offset"), &mut dstate.dev_offset_ctx, (-1e9, 1e9, 1.0, 6), clipboard_has_text, clipboard_override, others_blocked, ""); }
+    { let draft = dstate.device_draft.as_mut().unwrap(); spin_input_ctx(ui, p, r2, &mut draft.source_offset, ui.id().with("dev_src_offset"), &mut dstate.dev_offset_ctx, (-1e9, 1e9, 1.0, 6), clipboard_has_text, clipboard_override, others_blocked, "", false); }
     widgets::text(p, pos2(ds.left() + 96.0, ds.top() + 94.0), Align2::RIGHT_CENTER, "空值策略", theme::regular(12.5), MUTED);
     let r3 = Rect::from_min_size(pos2(ds.left() + 108.0, ds.top() + 79.0), vec2(360.0, 30.0));
     {
@@ -3937,9 +3980,9 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
                 }
                 // 单位: a read-only QLineEdit (unit_combo, setReadOnly(True), NoFocus) — not editable; right-click menu = Copy + Select All
                 1 => { readonly_text_input_ctx(ui, p, r, &draft.unit, ui.id().with("dev_meas_unit"), &mut dstate.dev_unit_ctx, clipboard_has_text, clipboard_override, others_blocked); }
-                2 => { spin_input_ctx(ui, p, r, &mut draft.full_scale, ui.id().with("dev_meas_full"), &mut dstate.dev_full_ctx, (0.0, 1e9, 1.0, 3), clipboard_has_text, clipboard_override, others_blocked, ""); }
-                3 => { spin_input_ctx(ui, p, r, &mut draft.max_setpoint, ui.id().with("dev_meas_max"), &mut dstate.dev_max_ctx, (0.0, 1e9, 1.0, 3), clipboard_has_text, clipboard_override, others_blocked, ""); }
-                _ => { spin_input_ctx(ui, p, r, &mut draft.pipe_diameter, ui.id().with("dev_meas_pipe"), &mut dstate.dev_pipe_ctx, (0.0, 1000.0, 1.0, 2), clipboard_has_text, clipboard_override, others_blocked, " mm"); }
+                2 => { spin_input_ctx(ui, p, r, &mut draft.full_scale, ui.id().with("dev_meas_full"), &mut dstate.dev_full_ctx, (0.0, 1e9, 1.0, 3), clipboard_has_text, clipboard_override, others_blocked, "", true); }
+                3 => { spin_input_ctx(ui, p, r, &mut draft.max_setpoint, ui.id().with("dev_meas_max"), &mut dstate.dev_max_ctx, (0.0, 1e9, 1.0, 3), clipboard_has_text, clipboard_override, others_blocked, "", true); }
+                _ => { spin_input_ctx(ui, p, r, &mut draft.pipe_diameter, ui.id().with("dev_meas_pipe"), &mut dstate.dev_pipe_ctx, (0.0, 1000.0, 1.0, 2), clipboard_has_text, clipboard_override, others_blocked, " mm", false); }
             }
         }
     }

@@ -7793,3 +7793,55 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 7. 仅离线 wgpu kittest（900×640 设备对话框、984×807 设置对话框）与渲染像素扫描；未真机、未真桌面、未逐像素对比 Python 截图的字形（字体渲染引擎不同，只对齐「后缀存在、位置紧随数字、同基线」）。
 8. 构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–189 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28；未改 main_view.rs / alicat-core。
 
+
+---
+
+## P5c（第一百九十段）：设备「测量」卡满量程 / 最大设定的千分位分组对齐 Python——QDoubleSpinBox setGroupSeparatorShown(True)（"1,234.500"；from_device / Step / 失焦重格式化；解析剥离逗号）（R206）
+
+> R206（第 190 段）。compact_device_dialog._MEASURE 89–90 的 full_scale（满量程）与 max_setpoint（最大设定）带 "group": True，_field 265–268 对 spin 调 widget.setGroupSeparatorShown(True)：QDoubleSpinBox 显示整数值每三位一个逗号 + 3 位小数——「1,234.500」「1,000.000」「1,235.500」「999,999,999.000」（既有 device_spin_boxes_… kittest 注释里记录的 PySide6 探针值）。R205 给三个带 setSuffix 的字段加了纯绘制后缀后，千分位分组是这两字段剩下的外观差：Rust 仍显示「1234.500」「1000000000.000」。本段把分组文本放进这两个字段的草稿字符串（只在 满量程 / 最大设定 上）：from_device 按 group_decimal_text 格式化；Step up/down（SpinSpec::stepped_text 之后）重新分组；失焦到其它控件（editingFinished）时把可解析的文本重排为「3 位小数 + 分组」；解析处（DeviceDraft::apply_to 的数值字段、SpinSpec value）先 strip_group_separators 去掉逗号；numeric 过滤在分组字段允许 ','。其它数值字段与 R205 的纯绘制后缀（管径「 mm」等）不变。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python @ 3138d28 未改）
+- compact_device_dialog.py 86–93 _MEASURE：("full_scale", "spin", "满量程", {"range": (0, 1e9), "decimals": 3, "group": True})；("max_setpoint", "spin", "最大设定", {"range": (0, 1e9), "decimals": 3, "group": True})；管径仅 suffix " mm"（无 group）；_SOURCE 的换算比例/偏移无 group。
+- _field 265–268：elif kind == "spin": widget = self._spin(*opts["range"], opts["decimals"])；if opts.get("group"): widget.setGroupSeparatorShown(True)；if opts.get("suffix"): widget.setSuffix(opts["suffix"])。已记录的 PySide6 探针（R 早期 spin 菜单测试注释）：满量程 1234.5 显示「1,234.500」、Step up 后「1,235.500」、1e9 显示「1,000,000,000.000」、从最大步降「999,999,999.000」；QDoubleSpinBox 的行编辑文本本身含分组分隔符（光标会跨过逗号，复制/全选得到带逗号的文本），数值属性仍是浮点数。
+
+### Rust 改动
+- ui/dialogs.rs（LF）：
+  - 新 pub fn group_decimal_text(text) -> String（86–99）：把纯十进制文本（可选 '-'、整数数字、可选 '.'+小数数字）的整数部分每三位插 ','——"1234.500" → "1,234.500"、"1000000000.000" → "1,000,000,000.000"、"-1234.5" → "-1,234.5"；不含 '.' 的纯整数同样分组（"1234567" → "1,234,567"）；不匹配的输入（""、"abc"、"12."、".5"、"1,234.500" 已分组、" 1234.5" 带空格、"1.2.3"）原样返回。
+  - 新 pub fn strip_group_separators(text) -> String（101）：去掉所有 ','（"1,234,567.250" → "1234567.250"；对未分组文本无害）。
+  - DeviceDraft::from_device（107–109）：full_scale: group_decimal_text(&format!("{:.3}", d.full_scale))、max_setpoint: group_decimal_text(&format!("{:.3}", d.max_setpoint))；管径 "12.34"、source_scale "1.000000" 等不变。
+  - DeviceDraft::apply_to 的 parse 闭包（170–172）：let v: f64 = strip_group_separators(s.trim()).parse()…——分组文本「1,234.500」解析为 1234.5；错误消息仍显示原文（"满量程 不是有效数字：1,23x.000"）；数值比较（最大设定 > 满量程）按解析后的数。
+  - text_input_ctx（773）签名末尾加 group: bool（调用方仅 spin_input_ctx 与设备 label）。函数体：在文本克隆后读 focused_now = ui.memory(|m| m.has_focus(id))、blurred = group && st.last_focused && !focused_now && st.menu.is_none()、st.last_focused = focused_now || st.menu.is_some()（780–783）——右键菜单打开时 edit_ctx_before_text 会 surrender_focus，但菜单期间算「仍在编辑」不算失焦，菜单粘贴后的 "12" 不会被改写。
+  - SpinSpec value 解析（约 792）：strip_group_separators(text.trim()).parse::<f64>()——分组文本「1,234.500」的 SpinSpec value = 1234.5，Step up/down 可用性/范围判断照常。
+  - let (decimals, grouped_field) = match spin_bounds { … }（797）；numeric 过滤在 group 字段允许 ','（text.chars().filter(digit | '.' | '-' | (group && ','))），其它字段不变。
+  - Step up/down（807–809）：raw_text = spec.stepped_text(up)（仍纯数字）→ new_text = if grouped_field { group_decimal_text(&raw_text) } else { raw_text }——「1234.5 + 1 → 1235.500 → 1,235.500」；光标移到末尾（字符数含逗号）。
+  - 失焦重格式化（819 起，在 paint_spin_suffix / edit_ctx_after_text_input 之前）：blurred && spin_bounds.is_some() 时 strip_group_separators(text.trim()).parse::<f64>() 成功且有限 → formatted = group_decimal_text(&format!("{:.*}", decimals, v))，与当前 text 不同则替换（pending_cursor 清空）——键入 "2500" → 失焦 "2,500.000"；"12." → "12.000"；不可解析（""、"abc"）保持原样。
+  - spin_input_ctx（845 起）签名末尾加 group: bool 并透传；注释说明 group = _MEASURE 89–90 的 setGroupSeparatorShown(True)。调用点：满量程、最大设定传 true；管径、换算比例、换算偏移传 false；设备 label 的 text_input_ctx 传 false。
+  - 未改：R205 的后缀绘制（spin_suffix_pos / paint_spin_suffix / text_input_impl / text_input_suffix）、其它字段的 numeric 过滤、校验消息与保存流程、SpinSpec::stepped_text 的实现（仍返回未分组数字，既有纯函数单测原样通过）。
+- ui/main_view.rs（CRLF）：EditCtxState 新字段 pub last_focused: bool（563；#[derive(Clone, Default)] → 初值 false），供分组字段做失焦检测；其它字段共享同一结构但 group=false 不走重格式化。
+
+### 测试（rust/crates/alicat-app/src/ui/snapshot_tests.rs，LF）
+- 既有 device_spin_boxes_context_menu_and_step_like_python_double_spinbox 更新两处：顶部注释（Rust 数值框现在也有 R205 后缀与 R206 分组；Step down from 10^9 → "999,999,999.000"）；第 14059 行断言由 "999999999.000" 改为 "999,999,999.000"（从最大值步降到 max − 1，按 setGroupSeparatorShown 分组）。其余断言（初始 "500.000"/"500.000"/"0.00"、Step up 500→"501.000"、Step down 回 "500.000"、管径 "1.00"/"2.00"/"1000.00"、换算比例 "2.000000"、偏移 "-1.000000"、全选 (0,7)、粘贴 "12"、再 Step up "13.000"、"abc" 使 SpinSpec value NaN 禁用两步进、互斥与菜单关闭）全部原样通过。
+- 新 wgpu kittest device_measure_grouped_spin_fields_like_python（22026 行起；持 RENDER_LOCK）：
+  - (a) 纯函数：group_decimal_text("1234.500") == "1,234.500"；"1000.000" → "1,000.000"；"1000000000.000" → "1,000,000,000.000"；"999999999.000" → "999,999,999.000"；"500.000" 与 "0.000" 不变（<1000 不插）；"-1234.5" → "-1,234.5"；"123" → "123"；"1234567" → "1,234,567"；[""、"abc"、"12."、".5"、"1,234.500"、"12,34"、" 1234.5"、"1.2.3"] 原样返回。strip_group_separators("1,234,567.250") == "1234567.250"；"500.000" 不变。
+  - (b) DeviceDraft：demo_config().devices[0] 设 full_scale 1234.5 / max_setpoint 1000.0 / pipe 12.34 → from_device 得 full_scale "1,234.500"、max_setpoint "1,000.000"、pipe "12.34"、source_scale "1.000000"（只在 Python group=True 的两字段分组）；apply_to 成功并把 target 写回 (1234.5, 1000.0, 12.34)；bad.full_scale "1,23x.000" → Err("满量程 不是有效数字：1,23x.000")（错误显示原文）；max_setpoint "2,000.000" → Err("最大设定不能大于满量程")（按解析后的数值比较）。
+  - (c) kittest Device(0) 900×640，cfg.devices[0].full_scale = 1234.5、max_setpoint = 1000.0：初态草稿 full_scale == "1,234.500"、max_setpoint == "1,000.000"；dev_full_ctx.spin_spec.value == 1234.5、dev_max_ctx.spin_spec.value == 1000.0（分组文本可解析）。渲染帧按字段内部墨迹列跨度（R<0x90 且 G<0x90 的最小/最大列）比较。右键满量程 → 菜单 Step up → 草稿 full_scale == "1,235.500"（步进后重新分组）。左键点入满量程、Ctrl+A、键入 "2500" → 焦点中草稿 == "2500"（保持键入原样）；再左键点最大设定（失焦）→ 草稿 full_scale == "2,500.000"（3 位小数 + 分组），max_setpoint 仍 "1,000.000"。再点满量程、Ctrl+A、键入 "12." → 草稿 "12."；点最大设定失焦 → "12.000"（尾点补全）。再点满量程、Ctrl+A、键入 "abc" → 草稿 ""（numeric 过滤去掉字母）；失焦后仍 ""（不可解析文本不改写），apply_to 报错 "满量程 不是有效数字："。管径仍 "0.00"（R205 后缀纯绘制，不带逗号）、source_scale 仍 "1.000000"。最后渲染对照：满量程 234.5 → 草稿 "234.500"（<1000 不分组），同位置字段墨迹跨度 span_plain；断言分组渲染 span_grouped > span_plain + 6.0（多出 ",1" 两个字形宽）。
+
+### 验证
+- 编译 cargo test -p alicat-app --bin AlicatFlowConsole --offline --no-run 一次通过（21.3 s）。
+- 新测试 device_measure_grouped_spin_fields_like_python：一次通过，1 passed 0 failed（2.81 s；含重新编译 18.8 s）。
+- 既有 device_spin_boxes_context_menu_and_step_like_python_double_spinbox：更新 14059 期望后 1 passed（3.15 s；含重新编译 5.4 s）。
+- 回归 device_：37 passed，0 failed，208 filtered out（104.81 s；含重新编译 107 s）。
+- 全量 cargo test --workspace --offline -- --test-threads=1（all1973）→ **rc=0，450 passed，0 failed**（app bin **245 passed**（新增 1 个），545.87 s；core lib 103，3.01 s；daemon_tests 14，9.34 s；config 9，0.14 s；其余同前；整个 cargo 命令 579.9 s；一次通过；无 d3d10warp 崩溃；仅照例两张入库 PNG 被重写并已还原；无入库截图变更）。
+
+### 已知差异与局限（P5c 第一百九十段）
+1. 分组只作用于「满量程」「最大设定」两个字段（Python 也只有这两个 setGroupSeparatorShown(True)）；管径、换算比例、换算偏移、回读容差、渐变时间、容差、缩放倍数、串口波特率等其它数值字段不分组（Python 亦无 group）。
+2. 与 R205 的「纯绘制后缀」不同，分组文本直接存放在这两个字段绑定的草稿字符串里：对话框里对它们的选区、复制、剪切、粘贴、撤销都是带逗号的文本（与 Qt QDoubleSpinBox 的行编辑文本一致——Qt 的文本同样含分组分隔符，光标也会跨过逗号）；DeviceDraft::apply_to 与 SpinSpec 解析都先剥离逗号再转 f64；保存到 config.json 仍是数字。
+3. 重格式化时机：from_device 载入、Step up/down、失焦到其它控件（editingFinished）。焦点在字段里时保持用户键入的原样（"2500"、"12."、"1,2"），失焦时才变成 "2,500.000"/"12.000"（能解析时）。Qt 的 QDoubleSpinBox 在键盘跟踪下对每次键入即重排显示（例如键入到 1234 时很快显示「1,234」），Rust 是失焦/步进时才重排——输入过程中的中间态外观不同；聚焦时文本原样也让光标/选区操作保持 egui 的常规行为。
+4. 不可解析文本（""、"abc" 过滤后为空、"1,,23" 等）失焦时不改写，留在草稿里由 apply_to 校验报错（err 文本含原文）；Qt 的 spin box 对非法输入会在结束编辑时回退到上一个有效值——Rust 沿用既有「保留文本 + 报错、拒绝应用/保存」的校验模型，未改成 Qt 的回退。多余逗号的处理：strip_group_separators 去掉所有逗号后若得到合法数字即视为可解析（例如 "1,,23" → 123 → 失焦后重排为 "123.000"）。
+5. 分隔符固定为 ','（Qt 用当前 QLocale 的 groupSeparator；既有探针环境为 ","），小数点固定 '.'；负数分组（"-1,234.5"）在纯函数中支持，但这两个字段范围 0..1e9 本身非负。
+6. SpinSpec::stepped_text 仍返回未分组的固定小数数字（"1235.500"）；由 spin_input_ctx 在 group 字段上再套 group_decimal_text；未分组字段的步进结果与既有 SpinSpec 单测不变。
+7. EditCtxState 新增 last_focused 只用于分组字段的失焦检测；同一结构被 label、管径、换算比例/偏移等其它字段共享（group=false 时该状态只更新不起作用）。右键菜单打开期间（surrender_focus）不算失焦；菜单粘贴的文本在仍聚焦时保持原样（既有测试 "12" → Step up "13.000" 通过）。
+8. numeric 过滤仅对分组字段允许 ','；其它数值字段仍只保留 digit/'.'/'-'。
+9. 仅离线：wgpu kittest 900×640 一档（Device(0) 对话框）渲染像素跨度对照 + 纯函数/草稿状态断言；未真机、未真桌面、未逐像素对比 Python 截图；本段未刷新任何入库参考 PNG（dialog_device.png 等仍为早期渲染）。
+10. 构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–190 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28；未改 alicat-core、其它对话框。
+

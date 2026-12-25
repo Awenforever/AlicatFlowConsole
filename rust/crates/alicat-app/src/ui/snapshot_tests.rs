@@ -13916,8 +13916,8 @@ fn device_spin_boxes_context_menu_and_step_like_python_double_spinbox() {
     // 999.999 → 1,000.999, 0 − 1 → 0.000, 1234.5 + 1 → 1,235.500; pipe 10 → 11.00 mm, 1000 + 1 stays 1000.00 mm.
     // Rust: numeric fields use spin_input_ctx (text_input_ctx with numeric filter + SpinSpec) and the shared menu
     // helpers gain a third kind (menu.spin): 160×291, SPIN_MENU_ITEMS, spin_menu_enabled; Step actions rewrite the
-    // value as plain fixed-decimal digits (Rust's numeric fields have no suffix / group separators) and move the
-    // caret to the end.
+    // value as fixed-decimal digits and move the caret to the end. Part 189 paints the Qt suffix after the text (管径
+    // " mm"), part 190 groups 满量程 / 最大设定 from 1000 on ("1,235.500", Step down from 10^9 → "999,999,999.000").
     use egui_kittest::Harness;
     use crate::ui::main_view::{ctx_menu_rect, ctx_menu_item_rects, spin_menu_enabled, SPIN_MENU_STEP_UP, SPIN_MENU_STEP_DOWN, SpinSpec,
         SEARCH_MENU_UNDO, SEARCH_MENU_REDO, SEARCH_MENU_CUT, SEARCH_MENU_COPY, SEARCH_MENU_PASTE, SEARCH_MENU_DELETE, SEARCH_MENU_SELECT_ALL};
@@ -14056,7 +14056,7 @@ fn device_spin_boxes_context_menu_and_step_like_python_double_spinbox() {
     assert!(count(&img1, item(&items_max, SPIN_MENU_STEP_UP), ink_dis) > 20 && count(&img1, item(&items_max, SPIN_MENU_STEP_UP), ink) == 0, "Step up greyed at the maximum");
     assert!(count(&img1, item(&items_max, SPIN_MENU_STEP_DOWN), ink) > 20, "Step down still enabled at the maximum");
     lclick(&mut h1, item(&items_max, SPIN_MENU_STEP_DOWN).center());
-    assert_eq!(h1.state().dialog_state.device_draft.as_ref().unwrap().full_scale, "999999999.000", "Step down from the maximum gives max − 1");
+    assert_eq!(h1.state().dialog_state.device_draft.as_ref().unwrap().full_scale, "999,999,999.000", "Step down from the maximum gives max − 1, grouped with thousands separators like Python's setGroupSeparatorShown (part 190)");
     // at the minimum 0.000: Step down disabled, Step up enabled
     h1.state_mut().dialog_state.device_draft.as_mut().unwrap().full_scale = "0.000".into();
     h1.step();
@@ -22020,4 +22020,144 @@ fn spin_fields_paint_python_suffixes_like_qt() {
     assert!((c_s - cdig_s).abs() <= 1.0, "「 s」 shares the baseline of 「60」: lowest ink row {c_s} vs {cdig_s}");
     drop(h3);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn device_measure_grouped_spin_fields_like_python() {
+    // P5c part 190 (R206): compact_device_dialog._MEASURE 89–90 marks 满量程 full_scale and 最大设定 max_setpoint with
+    // "group": True → _field 265–268 widget.setGroupSeparatorShown(True): QDoubleSpinBox shows its value with thousands
+    // separators and 3 decimals ("1,234.500", "1,000,000,000.000"); pipe/source scale/offset are ungrouped. Rust showed
+    // raw digits only. Part 190 stores the grouped text in the draft strings of these two fields only:
+    //   - DeviceDraft::from_device formats them with group_decimal_text ("," every three integer digits);
+    //   - Step up / Step down (SpinSpec::stepped_text output) and losing focus to another widget (editingFinished)
+    //     regroup: "1235.500" → "1,235.500", typed "2500" → "2,500.000";
+    //   - parsing ignores the display commas: apply_to's number fields and the SpinSpec value used by the menu;
+    //   - the numeric filter accepts ',' in grouped fields; other numeric fields and the suffix painting (part 189)
+    //     are untouched.
+    use crate::ui::dialogs::{group_decimal_text, strip_group_separators, DeviceDraft};
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // (a) pure helpers
+    assert_eq!(group_decimal_text("1234.500"), "1,234.500");
+    assert_eq!(group_decimal_text("1000.000"), "1,000.000");
+    assert_eq!(group_decimal_text("1000000000.000"), "1,000,000,000.000");
+    assert_eq!(group_decimal_text("999999999.000"), "999,999,999.000");
+    assert_eq!(group_decimal_text("500.000"), "500.000", "below 1000 nothing is inserted");
+    assert_eq!(group_decimal_text("0.000"), "0.000");
+    assert_eq!(group_decimal_text("-1234.5"), "-1,234.5");
+    assert_eq!(group_decimal_text("123"), "123");
+    assert_eq!(group_decimal_text("1234567"), "1,234,567");
+    for same in ["", "abc", "12.", ".5", "1,234.500", "12,34", " 1234.5", "1.2.3"] {
+        assert_eq!(group_decimal_text(same), same, "non-plain or already-grouped text is left alone: {same:?}");
+    }
+    assert_eq!(strip_group_separators("1,234,567.250"), "1234567.250");
+    assert_eq!(strip_group_separators("500.000"), "500.000");
+    // (b) DeviceDraft: from_device groups 满量程 / 最大设定 only; apply_to parses the grouped text back
+    let mut dev = demo_config().devices[0].clone();
+    dev.full_scale = 1234.5; dev.max_setpoint = 1000.0; dev.pipe_diameter_mm = 12.34;
+    let draft = DeviceDraft::from_device(&dev);
+    assert_eq!((draft.full_scale.as_str(), draft.max_setpoint.as_str(), draft.pipe_diameter.as_str(), draft.source_scale.as_str()), ("1,234.500", "1,000.000", "12.34", "1.000000"), "grouped only where Python sets group=True");
+    let mut target = dev.clone();
+    draft.apply_to(&mut target).expect("grouped text validates");
+    assert_eq!((target.full_scale, target.max_setpoint, target.pipe_diameter_mm), (1234.5, 1000.0, 12.34), "apply_to strips the display commas before parsing");
+    let mut bad = draft.clone(); bad.full_scale = "1,23x.000".into();
+    let err = bad.apply_to(&mut target.clone()).unwrap_err();
+    assert_eq!(err, "满量程 不是有效数字：1,23x.000", "the error names the text as shown");
+    let mut max_zero = draft.clone(); max_zero.max_setpoint = "2,000.000".into();
+    assert_eq!(max_zero.apply_to(&mut target.clone()).unwrap_err(), "最大设定不能大于满量程", "parsed values are compared numerically (2000 > 1234.5)");
+    // (c) kittest: Device(0) at 900×640 with 满量程 1234.5 / 最大设定 1000.0
+    let (w, h) = (900.0_f32, 640.0_f32);
+    let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false);
+    st.cfg.devices[0].full_scale = 1234.5; st.cfg.devices[0].max_setpoint = 1000.0;
+    let v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step(); h1.step();
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let rclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let ctrl_a = |h: &mut Harness<MainView>| {
+        let m = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: m }); h.step();
+        h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: false, repeat: false, modifiers: m }); h.step(); h.step();
+    };
+    let type_text = |h: &mut Harness<MainView>, txt: &str| { h.event(egui::Event::Text(txt.to_string())); h.step(); h.step(); };
+    let (full_id, full_rect) = h1.state().dialog_state.dev_full_ctx.last_field.expect("满量程 field recorded");
+    let (_, max_rect) = h1.state().dialog_state.dev_max_ctx.last_field.expect("最大设定 field recorded");
+    let draft = |h: &Harness<MainView>| -> DeviceDraft { h.state().dialog_state.device_draft.clone().unwrap() };
+    assert_eq!((draft(&h1).full_scale.as_str(), draft(&h1).max_setpoint.as_str()), ("1,234.500", "1,000.000"), "the fields start grouped like Python's setGroupSeparatorShown");
+    assert_eq!(h1.state().dialog_state.dev_full_ctx.spin_spec.as_ref().unwrap().value, 1234.5, "the SpinSpec value parses the grouped text");
+    assert_eq!(h1.state().dialog_state.dev_max_ctx.spin_spec.as_ref().unwrap().value, 1000.0);
+    // rendered proof: the 满量程 field is wider on screen with the grouping than the same field showing an ungrouped number
+    let ink_span = |img: &image::RgbaImage, rect: egui::Rect| -> f32 {
+        let x0 = (rect.left() + 8.0).round() as i32; let x1 = (rect.right() - 6.0).round() as i32;
+        let y0 = (rect.top() + 4.0).round() as i32; let y1 = (rect.bottom() - 4.0).round() as i32;
+        let mut lo = None; let mut hi = None;
+        for x in x0..x1 { for y in y0..y1 { let p = img.get_pixel(x as u32, y as u32); if p[0] < 0x90 && p[1] < 0x90 { if lo.is_none() { lo = Some(x); } hi = Some(x); } } }
+        (hi.unwrap_or(x0) - lo.unwrap_or(x0) + 1) as f32
+    };
+    let img_g = h1.render().expect("wgpu render grouped");
+    let span_grouped = ink_span(&img_g, full_rect);
+    // Step up via the spin menu from the grouped value: 1,234.500 + 1 → 1,235.500 (regrouped)
+    rclick(&mut h1, full_rect.center());
+    let (_, items) = h1.state().dialog_state.dev_full_ctx.last_menu.clone().expect("spin menu geometry");
+    let step_up = items.iter().find(|(id, _)| *id == crate::ui::main_view::SPIN_MENU_STEP_UP).map(|(_, r)| *r).unwrap();
+    lclick(&mut h1, step_up.center());
+    assert_eq!(draft(&h1).full_scale, "1,235.500", "Step up keeps the grouping (1234.5 + 1)");
+    // exact formatting of the stepped value is the raw stepped_text grouped: 1235.5 → 1,235.500
+    // typed edit then blur: click the field, Ctrl+A, type 2500 → focused text is what was typed; clicking 最大设定 moves
+    // focus away → editingFinished reformats to "2,500.000" with the field's 3 decimals + separators
+    lclick(&mut h1, full_rect.center());
+    ctrl_a(&mut h1);
+    type_text(&mut h1, "2500");
+    assert_eq!(draft(&h1).full_scale, "2500", "while focused the field holds what was typed");
+    lclick(&mut h1, max_rect.center());
+    h1.step(); h1.step();
+    assert_eq!(draft(&h1).full_scale, "2,500.000", "losing focus reformats: 3 decimals + group separators (editingFinished)");
+    assert_eq!(draft(&h1).max_setpoint, "1,000.000", "the newly focused field keeps its grouped value");
+    // typing with a partial trailing dot: "12." parses as 12 → blur → "12.000"; then junk "abc" is filtered to "" and
+    // blur leaves it empty (invalid text is not reformatted, apply_to reports it)
+    lclick(&mut h1, full_rect.center());
+    ctrl_a(&mut h1);
+    type_text(&mut h1, "12.");
+    assert_eq!(draft(&h1).full_scale, "12.");
+    lclick(&mut h1, max_rect.center());
+    h1.step(); h1.step();
+    assert_eq!(draft(&h1).full_scale, "12.000", "a trailing dot is completed on blur");
+    lclick(&mut h1, full_rect.center());
+    ctrl_a(&mut h1);
+    type_text(&mut h1, "abc");
+    assert_eq!(draft(&h1).full_scale, "", "the numeric filter drops letters");
+    lclick(&mut h1, max_rect.center());
+    h1.step(); h1.step();
+    assert_eq!(draft(&h1).full_scale, "", "unparseable text is left as typed");
+    let mut probe = demo_config().devices[0].clone();
+    assert_eq!(draft(&h1).apply_to(&mut probe).unwrap_err(), "满量程 不是有效数字：", "apply_to reports the unparseable text");
+    // the grouping did not leak into the other numeric fields: 管径 still "0.00" (suffix painted, no commas)
+    assert_eq!(draft(&h1).pipe_diameter, "0.00");
+    assert_eq!(draft(&h1).source_scale, "1.000000");
+    // reference render: the same dialog with 满量程 234.5 (3 digits, ungrouped "234.500") has a narrower ink span
+    drop(h1);
+    let mut st2 = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false);
+    st2.cfg.devices[0].full_scale = 234.5; st2.cfg.devices[0].max_setpoint = 1000.0;
+    let v2 = MainView::dialog_only(st2, Dialog::Device(0));
+    let mut h2: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v2);
+    h2.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h2.step(); h2.step(); h2.step();
+    let (_, full_rect2) = h2.state().dialog_state.dev_full_ctx.last_field.expect("满量程 field recorded");
+    assert_eq!(full_rect2, full_rect);
+    assert_eq!(h2.state().dialog_state.device_draft.as_ref().unwrap().full_scale, "234.500", "ungrouped below 1000");
+    let img_u = h2.render().expect("wgpu render ungrouped");
+    let span_plain = ink_span(&img_u, full_rect2);
+    assert!(span_grouped > span_plain + 6.0, "grouped 「1,234.500」 renders wider than ungrouped 「234.500」: {span_grouped} vs {span_plain}");
+    let _ = full_id;
+    drop(h2);
 }

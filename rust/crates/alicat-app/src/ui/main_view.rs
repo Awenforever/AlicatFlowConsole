@@ -558,6 +558,9 @@ pub struct EditCtxState {
     /// numeric callers (spin_input_ctx) together with the current SpinSpec.
     pub spin: bool,
     pub spin_spec: Option<SpinSpec>,
+    /// Part 190: was the field focused on the previous frame? Used by the grouped QDoubleSpinBox fields (满量程 / 最大设定)
+    /// to reformat their text (thousands separators, fixed decimals) when the field loses focus to another widget.
+    pub last_focused: bool,
 }
 
 impl EditCtxState {
