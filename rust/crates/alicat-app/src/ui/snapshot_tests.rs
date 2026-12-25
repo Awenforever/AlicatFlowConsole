@@ -18843,3 +18843,210 @@ fn mapping_declared_unit_follows_header_like_python_collect() {
     drop(v);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn device_dialog_apply_stashes_page_across_chips_and_save_writes_every_edited_page_like_python() {
+    // P5c part 171: compact_device_dialog multi-page drafts — _drafts / _draft_mappings / _dirty (144–146),
+    // _stash_current (429–438), apply_current (440–445: 应用 writes the page into its draft, stays open, green
+    // feedback "{label}: 已应用草稿（切换设备不会丢失；点保存写入配置）。" #027A48), _select_device (448–488: stash the
+    // current page, then load _drafts.get(id, device) and clear the feedback), accept (551–585: 保存 writes every page
+    // edited in the dialog, not only the last one). main_window.open_device_config 5166–5185 applies result_devices /
+    // result_mappings (device fields by id, mappings by device_id, appended when missing); compact_settings
+    // _edit_device 380–391 commits only result_device / result_mapping (the page on screen at 保存). Rust: 应用 used
+    // to save+close like 保存 and a chip switch threw the typed edits away.
+    use egui_kittest::Harness;
+    use crate::ui::{Dialog, dialogs::DialogResult};
+    use alicat_core::model::DeviceConfig;
+    let dir = std::env::temp_dir().join(format!("alicat-devdrafts-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str| -> (UiState, std::path::PathBuf) {
+        let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+        let path = dir.join(format!("{name}.json"));
+        st.config_path_override = Some(path.clone()); st.stats_path = dir.join(format!("{name}.stats.json")); st.set_session_base(dir.join(format!("{name}.logs")));
+        st.freeze_poll = true; st.logs.clear();
+        (st, path)
+    };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    // device chips painted at rect.top()+50, starting rect.left()+36, width max(text_width(label),30)+16, step width+34
+    let tab_rects = |h: &Harness<MainView>| -> Vec<egui::Rect> {
+        let rect = h.state().last_layout.window;
+        let devices: Vec<DeviceConfig> = h.state().state.cfg.devices.clone();
+        let mut out = Vec::new(); let mut tx = rect.left() + 36.0; let tab_y = rect.top() + 50.0;
+        for d in &devices {
+            let label = format!("{} · {}", if d.gas.is_empty() { "?" } else { &d.gas }, d.unit_id);
+            let tw = h.ctx.fonts_mut(|f| f.layout_no_wrap(label.clone(), crate::ui::theme::semibold(12.5), egui::Color32::BLACK).size().x).max(30.0);
+            out.push(egui::Rect::from_min_size(egui::pos2(tx, tab_y), egui::vec2(tw + 16.0, 30.0)));
+            tx += tw + 34.0;
+        }
+        out
+    };
+    let footer = |h: &Harness<MainView>| -> (egui::Pos2, egui::Pos2) {
+        let rect = h.state().last_layout.window;
+        let y = rect.top() + 578.0 + 15.0;
+        let save = egui::pos2(rect.right() - 20.0 - 56.0 + 28.0, y);
+        let apply = egui::pos2(save.x - 12.0 - 56.0, y);
+        (apply, save)
+    };
+    // ---- (1) main-window gear dialog: 应用 stashes + stays open; chip switches keep drafts; 保存 writes every edited page
+    let (st, path) = mk("main");
+    assert!(!path.exists());
+    let mut v = MainView::dialog_only(st, Dialog::Device(0));
+    assert!(v.dialog_state.device_drafts.is_empty() && v.dialog_state.device_feedback.is_none());
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(900.0, 640.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let d0 = h.state().dialog_state.device_draft.clone().expect("draft built for device 0");
+    assert_eq!((d0.label.as_str(), d0.gas.as_str(), d0.column.as_str()), ("CH4 · MC-L-500 · 500 SCCM", "CH4", "H"));
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().label = "一号甲烷".into();
+    let (apply_pos, save_pos) = footer(&h);
+    lclick(&mut h, apply_pos);
+    assert_eq!(h.state().dialog, Dialog::Device(0), "应用 writes the draft without closing the dialog (apply_current 440–445)");
+    let stashed = h.state().dialog_state.device_drafts.clone();
+    assert_eq!(stashed.len(), 1);
+    assert_eq!((stashed[0].0.as_str(), stashed[0].1.label.as_str()), ("ch4_main", "一号甲烷"));
+    assert_eq!(h.state().dialog_state.device_feedback.as_deref(), Some("CH4 · MC-L-500 · 500 SCCM: 已应用草稿（切换设备不会丢失；点保存写入配置）。"), "green feedback names the page's configured label (self.device.label)");
+    assert_eq!(h.state().dialog_state.error, None);
+    assert_eq!(h.state().state.cfg.devices[0].label, "CH4 · MC-L-500 · 500 SCCM", "应用 does not touch cfg");
+    assert!(!path.exists(), "应用 does not write the config file");
+    // the applied line is painted in #027A48 in the footer (right-aligned before 取消)
+    let img = h.render().expect("render applied feedback");
+    let green = [0x02u8, 0x7A, 0x48];
+    let mut n_green = 0usize;
+    for y in (h.state().last_layout.window.top() + 570.0) as i32..(h.state().last_layout.window.top() + 612.0) as i32 {
+        for x in (h.state().last_layout.window.right() - 560.0) as i32..(h.state().last_layout.window.right() - 220.0) as i32 {
+            let px = img.get_pixel(x as u32, y as u32);
+            if px[0] == green[0] && px[1] == green[1] && px[2] == green[2] { n_green += 1; }
+        }
+    }
+    assert!(n_green > 20, "green #027A48 applied-feedback glyphs painted: {n_green} px");
+    // edit the page again (without 应用) and switch to chip 1: the edits are stashed before leaving, the feedback cleared
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().label = "一号甲烷改".into();
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().full_scale = "550".into();
+    let tabs = tab_rects(&h);
+    assert_eq!(tabs.len(), 4);
+    lclick(&mut h, tabs[1].center());
+    assert_eq!(h.state().dialog, Dialog::Device(1), "clicking another device chip switches the dialog");
+    assert_eq!(h.state().dialog_state.device_tab, 1);
+    assert_eq!(h.state().dialog_state.device_feedback, None, "switching clears the feedback text (_select_device 488)");
+    let d1 = h.state().dialog_state.device_draft.clone().expect("draft built for device 1");
+    assert_eq!((d1.label.as_str(), d1.gas.as_str()), ("C2H4 · 21-1-02-0-500-500 · #470593", "C2H4"), "a page with no draft loads from cfg");
+    let stashed = h.state().dialog_state.device_drafts.clone();
+    assert_eq!(stashed.len(), 1);
+    assert_eq!((stashed[0].1.label.as_str(), stashed[0].1.full_scale.as_str()), ("一号甲烷改", "550"), "leaving the page stashes its latest edits (the draft is replaced in place)");
+    assert_eq!(h.state().state.cfg.devices[0].label, "CH4 · MC-L-500 · 500 SCCM");
+    // 应用 on chip 1: same green message with chip 1's configured label; a second draft joins in first-edit order
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().label = "二号乙烯".into();
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().source_offset = "1.250000".into();
+    lclick(&mut h, apply_pos);
+    assert_eq!(h.state().dialog, Dialog::Device(1), "应用 keeps chip 1 open");
+    assert_eq!(h.state().dialog_state.device_feedback.as_deref(), Some("C2H4 · 21-1-02-0-500-500 · #470593: 已应用草稿（切换设备不会丢失；点保存写入配置）。"));
+    let stashed = h.state().dialog_state.device_drafts.clone();
+    assert_eq!(stashed.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), vec!["ch4_main", "c2h4_500"], "drafts keep first-edit order (_dirty)");
+    assert_eq!((stashed[1].1.label.as_str(), stashed[1].1.source_offset.as_str()), ("二号乙烯", "1.250000"));
+    // chip 0 comes back with its stashed edits, not the cfg values
+    let tabs = tab_rects(&h);
+    lclick(&mut h, tabs[0].center());
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    let back = h.state().dialog_state.device_draft.clone().unwrap();
+    assert_eq!((back.label.as_str(), back.full_scale.as_str(), back.gas.as_str()), ("一号甲烷改", "550", "CH4"), "switching back restores the stashed edits (not the cfg values)");
+    assert_eq!(h.state().dialog_state.device_feedback, None);
+    // chip 1 again comes back with its draft (label from the stash, so the next 应用 names that label like Python's self.device)
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().label = "一号甲烷终".into();
+    let tabs = tab_rects(&h);
+    lclick(&mut h, tabs[1].center());
+    assert_eq!(h.state().dialog, Dialog::Device(1));
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().label, "二号乙烯", "chip 1 comes back with its stashed draft");
+    lclick(&mut h, apply_pos);
+    assert_eq!(h.state().dialog_state.device_feedback.as_deref(), Some("二号乙烯: 已应用草稿（切换设备不会丢失；点保存写入配置）。"), "a revisited page reports the label its stash carried (self.device = deepcopy(_drafts[id]))");
+    let tabs = tab_rects(&h);
+    lclick(&mut h, tabs[0].center());
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().label, "一号甲烷终");
+    // 保存 on chip 0 writes BOTH edited pages (current page + stashed chip 1), then closes
+    lclick(&mut h, save_pos);
+    assert_eq!(h.state().dialog, Dialog::None, "保存 closes the dialog and commits");
+    assert!(h.state().dialog_state.device_drafts.is_empty() && h.state().dialog_state.device_feedback.is_none() && h.state().dialog_state.device_draft.is_none(), "the drafts are dropped after the save");
+    assert_eq!(h.state().dialog_state.error, None);
+    let saved = alicat_core::config::load_config(Some(path.as_path())).unwrap();
+    assert_eq!((saved.devices[0].label.as_str(), saved.devices[0].full_scale), ("一号甲烷终", 550.0), "the page on screen at 保存 is saved");
+    assert_eq!((saved.devices[1].label.as_str(), saved.devices[1].full_scale), ("二号乙烯", 500.0), "the other page edited in the dialog is saved too (accept 577–585, open_device_config 5166–5185)");
+    assert_eq!(saved.excel.mappings[1].offset, 1.25, "chip 1's mapping edit (换算偏移) is saved as well");
+    assert_eq!(saved.excel.mappings[0].offset, 0.0, "chip 0's mapping is unchanged");
+    assert_eq!(saved.excel.mappings[1].device_id, "c2h4_500");
+    assert_eq!((saved.devices[2].label.as_str(), saved.devices[3].label.as_str()), ("N2 · 21-1-00-1-250-250 · #61953", "Air · MFC 2 SLPM"), "untouched pages keep their cfg values");
+    let saved_text = std::fs::read_to_string(&path).unwrap();
+    assert!(saved_text.contains("一号甲烷终") && saved_text.contains("二号乙烯"), "both edited labels are persisted to disk");
+    let summaries: Vec<&str> = h.state().state.logs.iter().filter(|l| l.text.contains("设备设置已保存")).map(|l| l.text.as_str()).collect();
+    assert_eq!(summaries, vec!["CH4 · MC-L-500 · 500 SCCM: 设备设置已保存；气体 CH4，单位 SCCM，来源列 H。"], "one summary for the device on screen at 保存 with its pre-edit label (dialog.result_device / device.label in open_device_config 5200–5207)");
+    assert!(!h.state().state.logs.iter().any(|l| l.text.contains("二号乙烯: 设备设置已保存")), "no second summary line for the stashed page");
+    drop(h);
+    // ---- (2) 应用 with an invalid value (最大设定 above 满量程 — the numeric inputs drop letters, so the rejection comes from
+    //          apply_to's range checks): footer error, nothing stashed, the typed text stays; a chip switch then drops it
+    let (st, path) = mk("invalid");
+    let v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(900.0, 640.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let (apply_pos, _save_pos) = footer(&h);
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().max_setpoint = "600".into();
+    lclick(&mut h, apply_pos);
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    assert!(h.state().dialog_state.device_drafts.is_empty(), "an invalid page is not stashed");
+    assert_eq!(h.state().dialog_state.device_feedback, None, "no green applied message on a rejected draft");
+    assert!(h.state().dialog_state.error.as_deref().unwrap_or("").contains("最大设定"), "{:?}", h.state().dialog_state.error);
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().max_setpoint, "600", "the typed text stays on screen");
+    let tabs = tab_rects(&h);
+    lclick(&mut h, tabs[1].center());
+    assert_eq!(h.state().dialog, Dialog::Device(1));
+    assert!(h.state().dialog_state.device_drafts.is_empty(), "switching away with an invalid page stores nothing (Python _stash_current returns silently on a collect error)");
+    let tabs = tab_rects(&h);
+    lclick(&mut h, tabs[0].center());
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().max_setpoint, "500.000", "chip 0 is reloaded from cfg: the dropped page is not kept");
+    assert!(!path.exists());
+    drop(h);
+    // ---- (3) settings-copy dialog (看板行 设置): commits only the page on screen at 保存 (Python _edit_device 380–391)
+    let (st, path) = mk("settings-copy");
+    let v = MainView::dialog_only(st, Dialog::Settings);
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    h.state_mut().dialog_state.device_from_settings = true;
+    h.state_mut().apply_dialog_result(DialogResult::OpenDevice(0));
+    h.step(); h.step(); h.step();
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    assert!(h.state().dialog_state.device_from_settings);
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().label, "CH4 · MC-L-500 · 500 SCCM");
+    let (apply_pos, save_pos) = footer(&h);
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().label = "设置副本甲".into();
+    lclick(&mut h, apply_pos);
+    assert_eq!(h.state().dialog, Dialog::Device(0), "应用 stays in the embedded device dialog");
+    assert_eq!(h.state().dialog_state.device_feedback.as_deref(), Some("CH4 · MC-L-500 · 500 SCCM: 已应用草稿（切换设备不会丢失；点保存写入配置）。"));
+    assert_eq!(h.state().dialog_state.device_drafts.len(), 1);
+    let tabs = tab_rects(&h);
+    lclick(&mut h, tabs[1].center());
+    assert_eq!(h.state().dialog, Dialog::Device(1));
+    assert!(h.state().dialog_state.device_from_settings);
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().label = "设置副本乙".into();
+    lclick(&mut h, apply_pos);
+    assert_eq!(h.state().dialog_state.device_drafts.len(), 2);
+    lclick(&mut h, save_pos);
+    assert_eq!(h.state().dialog, Dialog::Settings, "保存 returns to the settings dialog");
+    assert!(!h.state().dialog_state.device_from_settings && h.state().dialog_state.device_draft.is_none());
+    assert!(h.state().dialog_state.device_drafts.is_empty() && h.state().dialog_state.device_feedback.is_none(), "the embedded dialog's stashes are dropped on close");
+    let dd = h.state().dialog_state.devices_draft.clone().expect("the settings copy holds the edited device");
+    assert_eq!((dd[0].label.as_str(), dd[1].label.as_str()), ("CH4 · MC-L-500 · 500 SCCM", "设置副本乙"), "only the page shown at 保存 reaches the settings copy (Python _edit_device uses result_device / result_mapping only)");
+    assert!(h.state().dialog_state.excel_draft.is_some(), "mapping working rows exist");
+    assert_eq!(h.state().dialog_state.excel_draft.as_ref().unwrap().rows[1].device_id, "c2h4_500");
+    assert_eq!(h.state().state.cfg.devices[1].label, "C2H4 · 21-1-02-0-500-500 · #470593", "state.cfg is untouched");
+    assert!(!path.exists(), "the settings dialog has not been saved yet");
+    h.state_mut().apply_dialog_result(DialogResult::Close);
+    h.step();
+    assert_eq!(h.state().dialog, Dialog::None);
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}

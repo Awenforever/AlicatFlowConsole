@@ -1654,6 +1654,9 @@ impl MainView {
         self.dialog_state.error = None;
         self.dialog_state.error_prompt = None;
         self.dialog_state.device_from_settings = false;
+        // compact_settings._edit_device 380–391 commits only dialog.result_device / result_mapping (the page that was
+        // on screen at 保存); drafts stashed with 应用 / chip switches are dropped with the dialog.
+        self.dialog_state.device_drafts.clear(); self.dialog_state.device_feedback = None;
         self.dialog_state.reset_device_edit_ctxs();
         self.dialog = Dialog::Settings;
     }
@@ -1673,8 +1676,16 @@ impl MainView {
                 } else {
                     self.dialog = Dialog::None; self.dialog_state.help_edit_ctx.reset(); self.dialog_state.reset_device_edit_ctxs();
                 }
+                // compact_device_dialog.reject: 取消/Esc throws every stashed page away (the working copy is untouched).
+                self.dialog_state.device_drafts.clear(); self.dialog_state.device_feedback = None;
             }
-            DialogResult::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.reset_device_edit_ctxs(); }
+            DialogResult::OpenDevice(i) => {
+                // Clicking another device chip inside an open device dialog keeps the stashed pages (Python _select_device
+                // 451–456: _stash_current then load _drafts.get(id, device)); a fresh open (settings-dashboard row 设置)
+                // starts with no drafts. The feedback text is cleared on every switch (_select_device 488).
+                if !matches!(self.dialog, Dialog::Device(_)) { self.dialog_state.device_drafts.clear(); }
+                self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.device_feedback = None; self.dialog_state.reset_device_edit_ctxs();
+            }
             DialogResult::Notify(msg) => { self.state.push_log("INFO", msg); self.dialog = Dialog::None; self.dialog_state.reset_device_edit_ctxs(); }
             // main_window._reset_buffers (wired to SettingsDialog.reset_buffers_requested): clear curves/log view, keep the dialog open
             DialogResult::ResetBuffers => { self.state.reset_buffers(); }
@@ -1708,6 +1719,17 @@ impl MainView {
                     let available = dialogs::available_columns(&cfg, self.state.workbook.as_ref());
                     draft.apply_mappings(&mut cfg, &device_id, &available)?;
                     let column = cfg.excel.mappings.iter().find(|m| m.device_id == device_id).map(|m| m.column.clone()).unwrap_or_default();
+                    // accept 573–583 + open_device_config 5166–5185: every page edited in the dialog is written, not only
+                    // the last one. The current page replaces its own stash; the other stashed pages (first-edit order)
+                    // apply their device fields to cfg.devices by id and their mapping to cfg.excel.mappings via
+                    // apply_mappings (an appended mapping when the device had none). A stashed draft that no longer
+                    // validates aborts the whole save before anything is written.
+                    for (stashed_id, stashed) in &self.dialog_state.device_drafts {
+                        if *stashed_id == device_id { continue; }
+                        let Some(k) = cfg.devices.iter().position(|d| d.id == *stashed_id) else { continue; };
+                        stashed.apply_to(&mut cfg.devices[k])?;
+                        stashed.apply_mappings(&mut cfg, stashed_id, &available)?;
+                    }
                     Ok((gas, unit, column))
                 })();
                 match outcome {
@@ -1727,7 +1749,7 @@ impl MainView {
                                 // pre-edit device object, as in Python).
                                 let src = if column.is_empty() { "未关联来源列".to_string() } else { format!("来源列 {column}") };
                                 self.state.push_log("INFO", format!("{old_label}: 设备设置已保存；气体 {gas}，单位 {unit}，{src}。"));
-                                self.dialog = Dialog::None; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.reset_device_edit_ctxs();
+                                self.dialog = Dialog::None; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.device_drafts.clear(); self.dialog_state.device_feedback = None; self.dialog_state.reset_device_edit_ctxs();
                                 if link_changed && was_connected { self.state.disconnect(); }
                                 if will_reconnect { self.state.reconnect_with_current_cfg(); }
                             }
@@ -2003,7 +2025,7 @@ impl MainView {
                         let id = data.get("device_id").and_then(|v| v.as_str()).unwrap_or("");
                         if let Some(i) = self.state.cfg.devices.iter().position(|d| d.id == id) {
                             self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i;
-                            self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.device_from_settings = false; self.dialog_state.reset_device_edit_ctxs();
+                            self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.device_from_settings = false; self.dialog_state.device_drafts.clear(); self.dialog_state.device_feedback = None; self.dialog_state.reset_device_edit_ctxs();
                         } else { self.dialog_state.error = Some(format!("找不到设备：{id}")); }
                     }
                     "port" => match self.apply_port_fix(&data) {
@@ -3643,7 +3665,7 @@ impl MainView {
                 if path.is_empty() { self.pick_excel(); } else { self.open_import_dialog(&path); }
             }
             Action::Scan => { self.open_scan_dialog(); }
-            Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.device_from_settings = false; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.settings_apply_requested = false; self.dialog_state.settings_applied_at = None; self.dialog_state.settings_restart_pending_apply = false; }
+            Action::Settings => { self.dialog_state.device_drafts.clear(); self.dialog_state.device_feedback = None; self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.device_from_settings = false; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.settings_apply_requested = false; self.dialog_state.settings_applied_at = None; self.dialog_state.settings_restart_pending_apply = false; }
             Action::Diagnostics => { self.open_diagnostics(); }
             Action::ToggleDemo => { self.state.toggle_demo(); self.cancel_source_pick(); },
             Action::ToggleReadOnly => self.toggle_read_only(),
@@ -3656,7 +3678,7 @@ impl MainView {
                 self.dialog_state.help_edit_ctx.reset();
             }
             Action::About => { self.dialog = Dialog::About; }
-            Action::OpenDevice(i) => { self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_from_settings = false; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.reset_device_edit_ctxs(); }
+            Action::OpenDevice(i) => { self.dialog_state.device_drafts.clear(); self.dialog_state.device_feedback = None; self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_from_settings = false; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.reset_device_edit_ctxs(); }
             Action::ToggleLogSearch => { self.state.log_search_open = !self.state.log_search_open; if !self.state.log_search_open { self.state.log_search.clear(); self.log_edit_ctx.reset(); } }
             // main_window.previous_condition / next_condition (3720–3739; docs/使用说明.md §3 items 4–5, 9): with
             // read-only off these step AND apply the condition (next applies the current row first when nothing has

@@ -451,6 +451,16 @@ pub struct DialogState {
     pub search: String,
     pub device_draft: Option<DeviceDraft>,
     pub device_draft_for: usize,
+    /// Device-dialog multi-page drafts (compact_device_dialog 144–146: _drafts / _draft_mappings keyed by device id,
+    /// _dirty order = first edit). 应用 (apply_current 440–445) and clicking another device chip (_stash_current
+    /// 429–438 via _select_device 451) store this page's values here; 保存 (accept 573–583) writes every edited page;
+    /// 取消/Esc drops them. One entry per device id: the Rust DeviceDraft carries both the device fields and the
+    /// mapping fields (Python keeps two dicts with the same keys).
+    pub device_drafts: Vec<(String, DeviceDraft)>,
+    /// Green footer feedback of the device dialog after 应用: "{label}: 已应用草稿（切换设备不会丢失；点保存写入配置）。"
+    /// (compact_device_dialog.apply_current 443–445, colour #027A48). Cleared when switching device chips
+    /// (_select_device 488), at the start of every 保存/应用 attempt (accept 552) and whenever error is set.
+    pub device_feedback: Option<String>,
     pub serial_draft: Option<SerialDraft>,
     /// Deterministic detected-ports table for tests (production leaves this None and paint_settings_serial reads
     /// portinfo::present_ports() every frame). The tuples are (COM name, PresentInfo) in table order.
@@ -566,7 +576,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
 }
 
 impl DialogState {
@@ -2918,16 +2928,29 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
         if resp.hovered() && !edit_blocked { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         widgets::text(p, pos2(r.center().x, r.center().y), Align2::CENTER_CENTER, &label, f, if active { INK } else { MUTED });
         if active { p.line_segment([pos2(r.left() + 8.0, r.bottom() - 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0)], Stroke::new(2.0, ACCENT)); }
-        if resp.clicked() && !edit_blocked && !active { dstate.device_tab = i; return Some(DialogResult::OpenDevice(i)); }
+        if resp.clicked() && !edit_blocked && !active {
+            // _select_device 451: _stash_current() before switching — the page's edits go into its draft (a page that
+            // cannot be collected is dropped, like Python's _collect exception path) and come back when the chip is
+            // clicked again; the feedback text is cleared on every real switch (_select_device 488).
+            if let Some(draft) = dstate.device_draft.clone() { stash_device_draft(dstate, device, &draft); }
+            dstate.device_tab = i;
+            return Some(DialogResult::OpenDevice(i));
+        }
         tx += tw + 34.0;
     }
     p.line_segment([pos2(rect.left() + 20.0, tab_y + 30.0), pos2(rect.right() - 20.0, tab_y + 30.0)], Stroke::new(1.0, LINE));
     let snap = state.snapshots.iter().find(|s| s.device_id == device.id);
     if dstate.device_draft.is_none() || dstate.device_draft_for != idx {
-        let draft = if dstate.device_from_settings {
-            DeviceDraft::from_settings(device, &state.cfg, dstate.excel_draft.as_ref())
-        } else {
-            DeviceDraft::from_device_with_cfg(device, &state.cfg)
+        // _select_device 452–456: a stashed page wins over the device/mapping it was opened with, so switching chips
+        // never loses what was typed.
+        let stashed: Option<DeviceDraft> = dstate.device_drafts.iter().find(|(id, _)| *id == device.id).map(|(_, d)| d.clone());
+        let draft = match stashed {
+            Some(d) => d,
+            None => if dstate.device_from_settings {
+                DeviceDraft::from_settings(device, &state.cfg, dstate.excel_draft.as_ref())
+            } else {
+                DeviceDraft::from_device_with_cfg(device, &state.cfg)
+            },
         };
         dstate.device_draft = Some(draft);
         dstate.device_draft_for = idx;
@@ -3074,31 +3097,61 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     if ghost(ui, p, cancel, "取消", true, ui.id().with("device_cancel")) && !edit_blocked { return Some(DialogResult::Close); }
     let apply_clicked = ghost(ui, p, apply, "应用", true, ui.id().with("device_apply")) && !edit_blocked;
     let save_clicked = primary(ui, p, save, "保存", ui.id().with("device_save")) && !edit_blocked;
-    if let Some(err) = &dstate.error { widgets::text(p, pos2(cancel.left() - 12.0, save.center().y), Align2::RIGHT_CENTER, &widgets::elide(ui, err, &theme::regular(11.5), 320.0), theme::regular(11.5), ERROR); }
+    // Footer feedback: the error in red, or the green 已应用草稿 line left by 应用 (apply_current 443–445, #027A48).
+    if let Some(msg) = &dstate.device_feedback {
+        widgets::text(p, pos2(cancel.left() - 12.0, save.center().y), Align2::RIGHT_CENTER, &widgets::elide(ui, msg, &theme::regular(11.5), 320.0), theme::regular(11.5), Color32::from_rgb(0x02, 0x7A, 0x48));
+    } else if let Some(err) = &dstate.error { widgets::text(p, pos2(cancel.left() - 12.0, save.center().y), Align2::RIGHT_CENTER, &widgets::elide(ui, err, &theme::regular(11.5), 320.0), theme::regular(11.5), ERROR); }
     if save_clicked || apply_clicked {
+        // accept 552 / apply_current clear the previous feedback text first.
+        dstate.device_feedback = None;
         if let Some(draft) = dstate.device_draft.clone() {
             let mut probe = device.clone();
             match draft.apply_to(&mut probe) {
                 Ok(()) => {
-                    // accept 563–572: one source column per device. In the settings copy the working mapping rows are
-                    // excel_draft (when created) else cfg.excel.mappings; the main-window dialog checks cfg.
-                    let working_maps: Vec<(String, String)> = if dstate.device_from_settings {
-                        match &dstate.excel_draft {
-                            Some(e) => e.rows.iter().map(|r| (r.device_id.clone(), r.column.trim().to_string())).collect(),
-                            None => state.cfg.excel.mappings.iter().map(|m| (m.device_id.clone(), m.column.clone())).collect(),
+                    if apply_clicked && !save_clicked {
+                        // apply_current 440–445: write this page into its draft without closing the dialog. The message
+                        // keeps the label of the device page as it was loaded (Python self.device.label — the cfg
+                        // device on a first visit, the stashed label when the chip brought a draft back). Python's
+                        // spin boxes cannot hold invalid text; Rust validates here first and shows the footer error
+                        // instead of claiming the draft was applied.
+                        let label = match dstate.device_drafts.iter().find(|(id, _)| *id == device.id) { Some((_, st)) => st.label.clone(), None => device.label.clone() };
+                        stash_device_draft(dstate, device, &draft);
+                        dstate.error = None;
+                        dstate.device_feedback = Some(format!("{label}: 已应用草稿（切换设备不会丢失；点保存写入配置）。"));
+                    } else {
+                        // accept 563–572: one source column per device. In the settings copy the working mapping rows are
+                        // excel_draft (when created) else cfg.excel.mappings; the main-window dialog checks cfg.
+                        let working_maps: Vec<(String, String)> = if dstate.device_from_settings {
+                            match &dstate.excel_draft {
+                                Some(e) => e.rows.iter().map(|r| (r.device_id.clone(), r.column.trim().to_string())).collect(),
+                                None => state.cfg.excel.mappings.iter().map(|m| (m.device_id.clone(), m.column.clone())).collect(),
+                            }
+                        } else { state.cfg.excel.mappings.iter().map(|m| (m.device_id.clone(), m.column.clone())).collect() };
+                        if let Some(msg) = device_source_conflict(devices, &working_maps, &device.id, &draft.column) {
+                            dstate.error = Some(msg);
+                            return None;
                         }
-                    } else { state.cfg.excel.mappings.iter().map(|m| (m.device_id.clone(), m.column.clone())).collect() };
-                    if let Some(msg) = device_source_conflict(devices, &working_maps, &device.id, &draft.column) {
-                        dstate.error = Some(msg);
-                        return None;
+                        dstate.error = None; return Some(DialogResult::SaveDevice(idx, draft));
                     }
-                    dstate.error = None; return Some(DialogResult::SaveDevice(idx, draft));
                 }
-                Err(msg) => { dstate.error = Some(msg); }
+                Err(msg) => { dstate.error = Some(msg); dstate.device_feedback = None; }
             }
         }
     }
     None
+}
+
+/// compact_device_dialog._stash_current 429–438 / apply_current 440–445: keep this page's edits so a chip switch or
+/// 应用 does not throw them away — stored under the device id in first-edit order (Python _drafts / _draft_mappings
+/// keyed by dev.id and _dirty for the order). Python's _collect raises when a spin value cannot be converted to a
+/// number, and _stash_current then returns silently; Rust drafts are raw text, so the page is stored only when it
+/// validates (DeviceDraft::apply_to on a probe device). Returns true when the draft was stored or replaced.
+pub(crate) fn stash_device_draft(dstate: &mut DialogState, device: &DeviceConfig, draft: &DeviceDraft) -> bool {
+    let mut probe = device.clone();
+    if draft.apply_to(&mut probe).is_err() { return false; }
+    if let Some(slot) = dstate.device_drafts.iter_mut().find(|(id, _)| *id == device.id) { slot.1 = draft.clone(); }
+    else { dstate.device_drafts.push((device.id.clone(), draft.clone())); }
+    true
 }
 
 #[cfg(test)]
