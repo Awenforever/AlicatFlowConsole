@@ -7589,3 +7589,55 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 9. **仅离线验证**：wgpu kittest 984×807 一档尺寸，帧步进 1/60 s；未真机核对，未改 Python 参考 `3138d28`。
 10. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–185 段**；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表。
 
+
+---
+
+## P5c（第一百八十六段）：设置「串口」页「已配置串口」表对齐 Python `fit_table_height(port_table, 3)`——最多显示 3 行，超出可竖直滚动（整行 40 px 滚轮 + 可拖细滚动条），「添加串口组 / 删除选中」按钮不再被多行下推（R202）
+
+> R202（第 186 段）。上一段给设置「Excel」页列映射表补了竖直滚动；同样查了「串口」页：Python `compact_settings._build_ports` 422–462 对 `port_table` 调 `fit_table_height(self.port_table, 3)`（`dialogs.py` 363–381）——表格高度固定为至多 3 行（不足按实际行数，空表 1 行），行数更多时由 QTableWidget 自己竖直滚动（滚轮/滚动条），因此表下的 `ports_bar`（添加串口组 / 删除选中）位置固定不动。Rust 之前 `paint_settings_serial` 把每个端口组按 40 px 行距一路画下去、`rows_h = rows.len().max(1)`，`b_y = y + (rows_h−1)×40 + 24`：配置到第 4 组起行就压出卡片底、把 添加串口组 / 删除选中 以及下面整个「系统检测到的串口」区块推到卡片/对话框之外，而且没有滚动条。本段把「已配置串口」表对齐成至多 3 行 + 竖直滚动（同样的连续目标 + 整行吸附）；「系统检测到的串口」候选表本段未动（见局限 1）。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python @ 3138d28 未改）
+- `alicat_console/ui/compact_settings.py` `_build_ports` 422–462：`self.port_table = self._table(PORT_HEADERS, len(self.cfg.ports))`；`readonly_table(self.port_table)`；每行 `_append_port_row(row, port)`（468–475：`setRowHeight(row, 33)`、`setCellWidget(row, 6, combo)` 协议列 FlatCombo）；`fit_table_height(self.port_table, 3)`（438）；`configured_card, configured_box = self._card("已配置串口")`；`configured_box.addWidget(self.port_table)`；`ports_bar` 放 `添加串口组` / `删除选中`（441–443）→ 表格高度恒定（≤3 行），按钮紧跟其下、不随行数移动；`port_table` 的选中背景透明（QSS）仍跟踪当前行。
+- `alicat_console/ui/dialogs.py` `fit_table_height(table, max_rows=3)` 363–381：`visible = max(1, min(rows, max_rows)) if rows else 1`；`body = sum(rowHeight(r) for r in range(visible))`（≤0 则 defaultSectionSize×visible）；`height = header_h + body + frameWidth×2 + 2`；`setFixedHeight(height)`。注释原文：a table that grows with its content needs no scrollbar until the data does not fit, and then scrolls。行数超出 visible 时 QTableWidget 竖直滚动（滚轮 wheelScrollLines=3 行、滑块可拖、点轨道翻页）。
+- Rust 改前 `paint_settings_serial`（2952–2958 起）：`rows_h = rows.len().unwrap_or(1).max(1) as f32`；行循环 `cy = y + i×40` 逐行绘制（行高 36、行距 40）；`b_y = y + (rows_h−1)×40 + 24`、`sub_y = b_y + 74`——超过 3 组后按钮与下方的候选表全部被推下去，无滚动、无裁剪。
+
+### Rust 改动（`rust/crates/alicat-app/src/ui/dialogs.rs`，LF）
+- `DialogState` 新字段（520–522；doc 513–519，紧跟 Excel 三字段之后）：`pub serial_table_scroll: f32`（「已配置串口」表滚动目标 px：滚轮在表体上把 egui 的 `smooth_scroll_delta` 跨帧累加到这里；绘制与细滚动条用吸附到邻近整 40 px 行并夹在 `[0, (rows−3)×40]` 的值；拖条写吸附值）、`pub serial_table_drag: Option<f32>`（拖滑块抓取偏移；松手清空）、`pub last_serial_scroll_geom: Option<(Rect, f32, f32)>`（上一帧 (轨道, 滑块高, 最大滚动)；≤3 组时为 None 不显示滚动条）。`Default for DialogState` 里初始化为 `0.0 / None / None`。
+- `paint_settings_serial` 顶部（约 2964–3009 行，在 `x`、标题/表头/分隔线与 `y = card_rect.top() + 104.0` 之后）：
+  - `rows_total = serial_draft.rows.len()`（无草稿 0）；`rows_h = rows_total.clamp(1, 3) as f32`（布局用可见行数，= Python `max(1, min(rows, 3))`）；`table_h = rows_h × 40`；`cfg_max_scroll = rows_total.saturating_sub(3) as f32 × 40`；`cfg_snap(v) = ((v / 40.0).round() × 40.0).clamp(0.0, cfg_max_scroll)`；`cfg_body = (x−4, y−18)..(card_rect.right−16, y−18+table_h)`；`cfg_prev = cfg_snap(serial_table_scroll)`。
+  - 滚轮：仅 `pointer.hover_pos` 在 `cfg_body` 内；`dy = ui.ctx().input(|i| i.smooth_scroll_delta.y)`；`serial_table_scroll = (serial_table_scroll − dy).clamp(0.0, cfg_max_scroll)`（连续目标跨帧累加，不丢 egui 平滑滚动的分帧零头）；再夹紧；`cfg_scroll = cfg_snap(serial_table_scroll)`。
+  - 细滚动条（`cfg_max_scroll > 0`）：`track = Rect(card_rect.right−12, y−16, 4, (table_h−4).max(8))`；`thumb_h = (track.height × (rows_total.min(3)×40) / (rows_total×40)).max(24).min(track.height)`；`diag_scrollbar(ui, p, id "settings_serial_scroll", track, thumb_h, cfg_max_scroll, cfg_scroll, &mut serial_table_drag)`（复用 R1246–1276 可拖细条：10 px 命中带、`ResizeVertical` 光标、按滑块抓偏移/按轨道抓中心、拖出夹紧、松手清 drag、悬停/拖动加深）；`snapped = cfg_snap(dragged)`，与当前 `cfg_scroll` 差 >0.001 时 `serial_table_scroll = snapped; cfg_scroll = snapped`（跨半行 ≈20 px 才跳一行、始终整行）；记 `last_serial_scroll_geom = Some((track, thumb_h, cfg_max_scroll))`。`max == 0` → `serial_table_drag = None; last_serial_scroll_geom = None`。
+  - 若 `cfg_scroll != cfg_prev`（表真的滚了）且当前 `set_combo_popup` 是 `Some(SetCombo::SerialProtocol(_))` → 关闭协议下拉列表（其锚定行可能滚走）。
+  - `cfg_top = (cfg_scroll / 40.0).round() as usize`；行循环开头加 `if i < cfg_top || i >= cfg_top + 3 { continue; }`、`cy = y + (i − cfg_top) as f32 × 40.0`——只画/注册 3 个可见槽位；各控件 id 仍用绝对行号 `i`（`("serial_row", i)`、`("serial_com", i)`、`("serial_baud", i)`、`("serial_proto", i)`），选中写入绝对值 `selected_after = Some(i)`；滚动后可见槽位 0..2 分别对应 `cfg_top..cfg_top+2` 的端口组，编辑/选择/协议列表都作用在正确的端口组上。
+- 布局：`b_y = y + (rows_h−1)×40 + 24`、`sub_y = b_y + 74` 公式不变，但 `rows_h` 现在封顶 3 → 4 组以上时按钮固定在 `y + 104`（= card_rect.top()+208）处；≤3 组时 `rows_h` 与旧值相同 → 既有几何完全不变（旧串口页 kittest 的 b_y/cand_y 公式继续成立）。候选表（系统检测到的串口）本段未动。
+- 未改：端口组字段外观/编辑（COM/波特率/协议 CleanCombo、ID 文本）、`serial_add_port`（id = `port{rows+1}`）、`serial_remove_selected`（清 selected、关协议列表）、`serial_use_detected`、候选表绘制/刷新/用作按钮、`SerialDraft::from_ports`、保存/校验流程。
+
+### 测试（`rust/crates/alicat-app/src/ui/snapshot_tests.rs`，LF）
+- 新 wgpu kittest `settings_serial_configured_table_scrolls_up_to_three_rows_like_python`（21364 行起）：`UiState::new(demo_config(), …)` + 临时路径 + `freeze_poll`；`dialog_only(state, Dialog::Settings)` 984×807（默认 `settings_tab = 0` 串口页）；`serial_draft = Some(SerialDraft::from_ports(&ports))`，ports 7 组 `port1..port7`、`COM11..COM17`、19200 ascii。`rect = (8,8) 968×791`；`content = (rect.left+24, rect.top+332)..(rect.right−24, rect.bottom−76) = (32,340)..(952,723)`；`x = content.left+20 = 52`、`y = content.top+104 = 444`；3 行可见；`b_y = y + (3−1)×40 + 24 = 548`；表体 `cfg_body = (48,426)..(936,546)`；`track = (content.right−12 = 940, y−16 = 428, 4, 116)`；`thumb_h = 116×120/280 = 49.714…`（≥24）；`max_scroll = (7−3)×40 = 160`；槽位 k 中心 `slot_y(k) = y + 40k`（444/484/524，行带 `cy±18`）；`drawn(h) = round(serial_table_scroll/40)×40`；`wheel` 闭包（`MouseWheel{unit: Point, delta: (0, dy), phase: Move, source: Unknown}` 后跑 40 个 `h.step()`，dt 1/60 s，排干 egui 平滑）。
+  - 初态：rows = 7；`serial_table_scroll == 0.0`；geom = Some((track, thumb_h, 160.0)) 且位置/宽高/滑块高在上列数值 0.01 容差内。
+  - (1) 点行带 `(content.left+260 = 292, slot_y(k))`：slot0 → selected Some(0)；slot2 → selected Some(2)。
+  - (2) 指针 (500,480) 在表体内滚 `dy=−40` → `serial_table_scroll == 40.0`（0.01 容差）、`drawn == 40.0`；slot0 → selected Some(1)；slot2 → selected Some(3)（滚入的端口组）。
+  - (3) 滚入的第 3 组可编辑：点 slot2 的 COM 字段（`content.left+84+42 = 158, 524`），Ctrl+A、输入 `"COM99"` → `draft.rows[3].port == "COM99"`；滚出的 `rows[0].port == "COM11"` 不变。
+  - (4) 指针移到表体外 (500,300) 滚 `−40` → target 仍 40.0（忽略）。
+  - (5) 回表体滚 `−600` → 夹底 `160.0`；slot0 → selected Some(4)；slot2 → selected Some(6)（底部显示组 4..6）；再 `−40` 仍 160；滚 `+40` → target ≈120.0（实测 119.99997，0.01 容差）、`drawn == 120.0`（顶行为组 3）；点 slot0 → selected Some(3)。
+  - (6) 固定按钮栏：`添加串口组` 中心 `(x+46 = 98, b_y+15 = 563)` 点击 → rows 变 8、新行 id `"port8"`（count-based），`last_serial_scroll_geom` 的 max_scroll 变 200；`删除选中` 中心 `(x+146 = 198, 563)` → 删除当前选中组 3（port4），rows 7、selected None，ids 变 `[port1, port2, port3, port5, port6, port7, port8]`（port5/port6 下标前移）。
+  - (7) 指针移回表体 (500,480) 滚 `+600` → target 0.0；点组 0 的协议字段中心（`proto_x = content.left+396+(content.width−396−20)/2 = 680`, slot0 444）→ `set_combo_popup == Some(SetCombo::SerialProtocol(0))`；指针 (500,480) 滚 `−40` → target ≈40.0、`set_combo_popup.is_none()`（表滚动关闭协议列表）。
+  - (8) 回顶（滚 +600 → 0.0）；geom（7 行、max 160）；`travel = track.height − thumb_h`、`hx = track.center().x`、`top = track.top()`；`move_to(hx, top+20)` 后按下 → `serial_table_drag == Some(20.0)`、target 0.0（只抓不拖不滚）；拖到 `top+20+travel+80` → target 160.0（夹底）；松手 → drag None、仍 160；在底部滑块 `top+20+travel` 按下 → drag Some；拖到 `top−80` → target 0.0（夹顶）；松手 → None；再从顶部滑块 `top+20` 按下拖到 `top+20+travel×0.3` → `0.3×160 = 48 → snap → 40.0`（1 整行；`40 % 40 == 0`）；松手。
+  - (9) 设 target 160 后 `rows.truncate(5)` → 下一帧夹到 `(5−3)×40 = 80.0`；`truncate(3)` → 0.0、`last_serial_scroll_geom.is_none()`、`serial_table_drag.is_none()`；指针 (500,480) 滚 `−80` → 仍 0.0（无滚动范围）。
+
+### 验证
+- 定向（新测试 + 既有 `settings_serial_page_candidates_follow_python_use_add_and_remove` + 单元 `serial_draft_starts_from_configured_ports`）：编译一次通过；第一轮失败 `wheel up one row`——target 累加和 119.99997 而非 120.0 → 把三处「滚轮累加得到的目标」断言（40.0、120.0、弹窗步骤的 40.0）改为 0.01 容差（夹紧/拖条写入的是整数倍保持等值断言）；第二轮失败 `wheel back to the top`——步骤 (6) 最后点的是 `删除选中` 按钮（y=563，在表体 426..546 之外），指针没回表体就滚 +600 被忽略（target 仍 ≈120）→ 步骤 (7) 在滚回顶前加 `move_to(500,480)`（表体内）。第三轮：**2 passed，0 failed（8.05 s；含重新编译 23.2 s）**；既有串口页测试与 `serial_draft_starts_from_configured_ports` 均通过。无实现返工（仅测试容差/指针位置）。
+- 全量 `cargo test --workspace --offline -- --test-threads=1`（all1969）→ **rc=0，446 passed，0 failed**（app bin **241 passed**（新增 1 个），534.70 s；core lib 103，3.14 s；daemon_tests 14，9.54 s；config 9，0.16 s；其余同前；整个 cargo 命令 568 s；一次通过；无 d3d10warp 崩溃；仅照例两张入库 PNG 被重写并已还原）。
+
+### 已知差异与局限（P5c 第一百八十六段）
+1. **只改「已配置串口」表**：「系统检测到的串口」候选表本段未动——仍是 `ports.iter().take(5)` 加 `if cy > card_rect.bottom()−56 { break; }`（984×807、下推后起始 `sub_y+88 ≈ 630` 时只有约 2 行可见）；Python 对 `port_candidates` 同样 `fit_table_height(..., 3)` 3 行 + 滚动（候选表滚动留待后续段；候选行选择/用作/刷新逻辑未动）。
+2. **整行吸附**：滚轮与拖条只移动整组行（40 px 整数倍）；Qt 是像素级、拖动可见半行；Rust 表格视口恒为 3×40 = 120 px（无半行残留空白），滚到底显示最后 3 组。行高/行距沿用 Rust 既有 40 px 布局（Python 行高 33 + 表头高度）。
+3. **滚轮输入源**：`smooth_scroll_delta` 跨帧累加（同 Excel 列映射表/诊断列表）；一次 −120 px 离散格 → 累加 120 → round(120/40)=3 行（Qt 默认 wheelScrollLines=3）；一次 −40 → 1 行；最终位移等 egui 平滑排干（约 0.3 s，测试固定 40 帧）；无额外惯性。小幅滚动先在目标累计，跨过半行（20 px）才跳一行。
+4. **滚动条**：复用 `diag_scrollbar`（4 px 轨道 `card.right−12..−8`、10 px 命中带 `card.right−16..−6`、`ResizeVertical` 光标、悬停/拖动加深、按轨道抓滑块中心、拖出夹紧、松手清 drag）；行带右缘到 `card.right−16`、字段右缘 ≤ `card.right−20`，命中带不压输入框；相对 Qt 圆角滚动条只是近似；≤3 组时不显示。
+5. **协议列表与滚动**：表真的滚动时若打开的 `set_combo_popup` 属于 `SerialProtocol(_)` 则关闭（锚定行可能滚走）；指针在表体上滚轮即使列表开着也先滚表并关列表——Qt 弹出列表是独立窗口、表滚动不关它；若列表所有者的行被滚出，原先的 stale-owner 逻辑（`serial_owner` 为 None）也会关；现在更早、统一在滚动时关。
+6. **状态持久**：`serial_table_scroll` 存 DialogState：切到其它设置页再回来、关闭后同 MainView 重开都保留；每次绘制按当前 `rows_total` 夹紧（测试 5 组→80、3 组→0 并清 geom/drag；≤3 组后偏移丢为 0，再添加组不恢复旧偏移）。添加/删除组（按钮或 `serial_add_port/serial_remove_selected`）不主动滚到新行——添加一组只是多出可滚范围（目标不变、夹紧），删除后下标前移（选中清除、协议列表关闭）。
+7. **选中与滚动**：选中是绝对端口组下标（`selected`）；滚出视口的选中组仍保持选中（测试滚到中间时选中 4 不在槽位 0..2 也保留），删除选中按绝对下标移除并让后面组前移；点击行带/字段只对可见槽位生效，滚出的行不注册任何交互（id 仍按绝对 i，滚动后同一组仍对应同一 id）。
+8. **几何不变性**：`rows_h = rows_total.clamp(1,3)`——0 组时布局按 1 行空表（同 Python `visible = max(1, min(rows,3)) if rows else 1` 的按钮位置），1/2/3 组时 b_y/sub_y/候选表位置与旧实现逐一相同（旧 kittest `settings_serial_page_candidates_follow_python_use_add_and_remove` 使用行数 ≤2 的硬编码几何仍通过）；>3 组起旧实现会把按钮/候选区推下去，现在固定在 3 行位置。
+9. **仅离线验证**：wgpu kittest 984×807 一档、1/60 s 帧步进；未做候选表滚动断言、未保存新截图；未真机核对；未改 Python 参考 `3138d28`。
+10. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–186 段**；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表。
+

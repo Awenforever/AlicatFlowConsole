@@ -21359,3 +21359,173 @@ fn settings_excel_mapping_table_scrolls_like_python_table_widget() {
     drop(harn);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn settings_serial_configured_table_scrolls_up_to_three_rows_like_python() {
+    // P5c part 186 (R202): compact_settings._build_ports 438 fit_table_height(self.port_table, 3) — the 「已配置串口」
+    // QTableWidget is exactly as tall as up to 3 rows (min 1) and scrolls vertically when more port groups are
+    // configured, so the 添加串口组 / 删除选中 bar under it keeps its place (Python doc "a table that grows with its
+    // content needs no scrollbar until the data does not fit, and then scrolls"). Rust used to draw every configured
+    // row at a 40 px pitch and push the buttons past the card when many groups existed. Now at most 3 rows are visible;
+    // the wheel over the table body accumulates smooth_scroll_delta across frames (continuous target) and painting /
+    // the thin drag bar at the card's right edge use the offset snapped to whole 40 px rows; clamped to
+    // [0, (rows − 3) × 40]; an open 协议 list closes when the table scrolls; rows that scrolled out are not interactive.
+    use crate::ui::Dialog;
+    use crate::ui::dialogs::{SerialDraft, SetCombo};
+    use alicat_core::model::PortConfig;
+    use egui_kittest::Harness;
+    let dir = std::env::temp_dir().join(format!("alicat-serial-scroll-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ports: Vec<PortConfig> = (0..7).map(|i| PortConfig { id: format!("port{}", i + 1), port: format!("COM{}", i + 11), baud: 19200, protocol: "ascii".into(), ..PortConfig::default() }).collect();
+    let mut state = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    state.config_path_override = Some(dir.join("serial-scroll.json")); state.stats_path = dir.join("stats.json"); state.set_session_base(dir.join("logs"));
+    state.freeze_poll = true; state.logs.clear();
+    let mut view = MainView::dialog_only(state, Dialog::Settings);
+    view.dialog_state.serial_draft = Some(SerialDraft::from_ports(&ports));
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    // egui smooths a wheel event over several frames; 40 frames at 1/60 s drain it so the accumulated target equals the
+    // full delta before asserting.
+    let wheel = |h: &mut Harness<MainView>, dy: f32| {
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), modifiers: Default::default(), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown });
+        for _ in 0..40 { h.step(); }
+    };
+    let move_to = |h: &mut Harness<MainView>, pos: egui::Pos2| { h.event(egui::Event::PointerMoved(pos)); h.step(); h.step(); };
+    let press = |h: &mut Harness<MainView>, pos: egui::Pos2, on: bool| { h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: on, modifiers: Default::default() }); h.step(); };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let drawn = |h: &Harness<MainView>| -> f32 { (h.state().dialog_state.serial_table_scroll / 40.0).round() * 40.0 };
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step(); harn.step();
+    assert!(harn.state().dialog == Dialog::Settings && harn.state().dialog_state.settings_tab == 0, "设置 opens on the 串口 page");
+    let rect = harn.state().last_layout.window;
+    assert_eq!((rect.left(), rect.top(), rect.width(), rect.height()), (8.0, 8.0, 968.0, 791.0), "984×807 harness window inset by 8 px");
+    let content = egui::Rect::from_min_max(egui::pos2(rect.left() + 24.0, rect.top() + 332.0), egui::pos2(rect.right() - 24.0, rect.bottom() - 76.0));
+    let x = content.left() + 20.0; let y = content.top() + 104.0;
+    let rows_n = |h: &Harness<MainView>| -> usize { h.state().dialog_state.serial_draft.as_ref().map(|d| d.rows.len()).unwrap_or(0) };
+    let selected = |h: &Harness<MainView>| -> Option<usize> { h.state().dialog_state.serial_draft.as_ref().and_then(|d| d.selected) };
+    assert_eq!(rows_n(&harn), 7, "7 configured port groups in the draft");
+    // 3 rows visible (max 1..3), 4 more rows of scroll range = 160 px; buttons stay at the 3-row position
+    let table_h = 3.0 * 40.0;
+    let b_y = y + (3.0 - 1.0) * 40.0 + 24.0;
+    assert_eq!((y, b_y), (444.0, 548.0), "first row centre and the fixed 添加/删除 bar below 3 visible rows");
+    assert_eq!(harn.state().dialog_state.serial_table_scroll, 0.0, "starts at the top");
+    let (track, thumb_h, max_scroll) = harn.state().dialog_state.last_serial_scroll_geom.expect("scrollbar geometry painted: 7 > 3 rows");
+    assert_eq!(max_scroll, 160.0, "(7 − 3) × 40 px of scroll range");
+    assert!((track.left() - (content.right() - 12.0)).abs() < 0.01 && (track.top() - (y - 16.0)).abs() < 0.01 && (track.width() - 4.0).abs() < 0.01 && (track.height() - (table_h - 4.0)).abs() < 0.01, "4 px track at the card's right edge beside the 3-row table: {track:?}");
+    let expect_thumb = track.height() * 120.0 / 280.0;
+    assert!((thumb_h - expect_thumb).abs() < 0.01 && thumb_h >= 24.0, "thumb = view × 3/7 of the rows: {thumb_h} vs {expect_thumb}");
+    // slot k of the visible table (row centre y + 40k, spans cy±18)
+    let slot_y = |k: usize| y + k as f32 * 40.0;
+    let row_x = content.left() + 260.0;
+    // (1) top: slot 0 = group 0, slot 1 = group 1, slot 2 = group 2 (clicking the row band selects it)
+    lclick(&mut harn, egui::pos2(row_x, slot_y(0))); assert_eq!(selected(&harn), Some(0));
+    lclick(&mut harn, egui::pos2(row_x, slot_y(2))); assert_eq!(selected(&harn), Some(2));
+    // (2) wheel down 40 px over the table body → one whole row: slots 0..2 now hold groups 1..3
+    move_to(&mut harn, egui::pos2(500.0, 480.0));
+    wheel(&mut harn, -40.0);
+    assert!((harn.state().dialog_state.serial_table_scroll - 40.0).abs() < 0.01, "a 40 px wheel delta scrolls exactly one group row: {}", harn.state().dialog_state.serial_table_scroll);
+    assert_eq!(drawn(&harn), 40.0);
+    lclick(&mut harn, egui::pos2(row_x, slot_y(0))); assert_eq!(selected(&harn), Some(1), "slot 0 now selects group 1");
+    lclick(&mut harn, egui::pos2(row_x, slot_y(2))); assert_eq!(selected(&harn), Some(3), "slot 2 now selects group 3 (scrolled in)");
+    // (3) the scrolled-in group 3 is editable: type into its COM field (slot 2, card.left+84..168, cy 524)
+    let com_x = content.left() + 84.0 + 42.0;
+    lclick(&mut harn, egui::pos2(com_x, slot_y(2)));
+    let m = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+    harn.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: m }); harn.step();
+    harn.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: false, repeat: false, modifiers: m }); harn.step();
+    harn.event(egui::Event::Text("COM99".to_string())); harn.step(); harn.step();
+    assert_eq!(harn.state().dialog_state.serial_draft.as_ref().unwrap().rows[3].port, "COM99", "the visible slot edits draft group 3's COM");
+    assert_eq!(harn.state().dialog_state.serial_draft.as_ref().unwrap().rows[0].port, "COM11", "group 0 (scrolled out) untouched");
+    // (4) wheel outside the table body is ignored
+    move_to(&mut harn, egui::pos2(500.0, 300.0));
+    wheel(&mut harn, -40.0);
+    assert_eq!(harn.state().dialog_state.serial_table_scroll, 40.0, "wheel outside the configured table does nothing");
+    // (5) huge wheel clamps at the bottom (160): slots 0..2 hold groups 4..6; further down stays; up by one → 120
+    move_to(&mut harn, egui::pos2(500.0, 480.0));
+    wheel(&mut harn, -600.0);
+    assert_eq!(harn.state().dialog_state.serial_table_scroll, 160.0, "clamped to (7−3)×40");
+    lclick(&mut harn, egui::pos2(row_x, slot_y(0))); assert_eq!(selected(&harn), Some(4), "bottom: slot 0 selects group 4");
+    lclick(&mut harn, egui::pos2(row_x, slot_y(2))); assert_eq!(selected(&harn), Some(6), "bottom: slot 2 selects group 6");
+    wheel(&mut harn, -40.0);
+    assert_eq!(harn.state().dialog_state.serial_table_scroll, 160.0, "already at the bottom");
+    wheel(&mut harn, 40.0);
+    assert!((harn.state().dialog_state.serial_table_scroll - 120.0).abs() < 0.01, "wheel up one row: {}", harn.state().dialog_state.serial_table_scroll);
+    lclick(&mut harn, egui::pos2(row_x, slot_y(0))); assert_eq!(selected(&harn), Some(3), "target 120 → slot 0 is group 3");
+    // (6) the 添加串口组 / 删除选中 bar stays at the 3-row position while scrolled: still clickable, appends port8
+    let add = egui::pos2(x + 46.0, b_y + 15.0);
+    assert!((add.y - 563.0).abs() < 0.01);
+    lclick(&mut harn, add);
+    assert_eq!(rows_n(&harn), 8, "添加串口组 at the fixed bar appends a group even at 7 rows");
+    assert_eq!(harn.state().dialog_state.serial_draft.as_ref().unwrap().rows[7].id, "port8", "count-based id");
+    let (_, _, max_scroll) = harn.state().dialog_state.last_serial_scroll_geom.expect("still overflowing");
+    assert_eq!(max_scroll, 200.0, "8 rows → (8−3)×40");
+    // 删除选中 (x+146.., same bar) removes the selected group (group 3) in place
+    lclick(&mut harn, egui::pos2(x + 146.0, b_y + 15.0));
+    let d = harn.state().dialog_state.serial_draft.clone().unwrap();
+    assert_eq!(d.rows.len(), 7, "删除选中 at the fixed bar removes the selected group");
+    assert_eq!(d.selected, None);
+    assert_eq!((d.rows[3].id.as_str(), d.rows[4].id.as_str()), ("port5", "port6"), "group 3 (port4) was removed, indices shift");
+    assert_eq!(d.rows.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["port1", "port2", "port3", "port5", "port6", "port7", "port8"]);
+    // (7) an open 协议 list closes when the table scrolls
+    move_to(&mut harn, egui::pos2(500.0, 480.0)); // pointer back over the table body (it was on the 删除选中 button)
+    wheel(&mut harn, 600.0);
+    assert_eq!(harn.state().dialog_state.serial_table_scroll, 0.0, "wheel back to the top");
+    let proto_x = content.left() + 396.0 + (content.width() - 396.0 - 20.0) / 2.0;
+    lclick(&mut harn, egui::pos2(proto_x, slot_y(0)));
+    assert!(matches!(harn.state().dialog_state.set_combo_popup.as_ref().map(|q| q.which), Some(SetCombo::SerialProtocol(0))), "clicking group 0's 协议 opens its CleanCombo list");
+    move_to(&mut harn, egui::pos2(500.0, 480.0));
+    wheel(&mut harn, -40.0);
+    assert!((harn.state().dialog_state.serial_table_scroll - 40.0).abs() < 0.01);
+    assert!(harn.state().dialog_state.set_combo_popup.is_none(), "scrolling the configured table closes the open 协议 list");
+    // (8) the thin bar drags like the other scrollbars: grab, drag past the bottom → clamped max (7 rows → 160), release;
+    //     drag back above the top → 0; 30 % of the thumb travel → 0.3×160 = 48 px → snapped to 1 whole row = 40 px
+    wheel(&mut harn, 600.0);
+    assert_eq!(harn.state().dialog_state.serial_table_scroll, 0.0);
+    let (track, thumb_h, max_scroll) = harn.state().dialog_state.last_serial_scroll_geom.unwrap();
+    assert_eq!(max_scroll, 160.0, "7 rows after the delete");
+    let travel = track.height() - thumb_h; let hx = track.center().x; let top = track.top();
+    let p0 = egui::pos2(hx, top + 20.0);
+    move_to(&mut harn, p0);
+    press(&mut harn, p0, true); harn.step();
+    assert_eq!(harn.state().dialog_state.serial_table_drag, Some(20.0), "pressing the thumb grabs it at the pointer offset");
+    assert_eq!(harn.state().dialog_state.serial_table_scroll, 0.0, "grabbing without moving does not scroll");
+    move_to(&mut harn, egui::pos2(hx, top + 20.0 + travel + 80.0));
+    assert_eq!(harn.state().dialog_state.serial_table_scroll, max_scroll, "dragging past the bottom clamps at 160 px");
+    press(&mut harn, egui::pos2(hx, top + 20.0 + travel + 80.0), false); harn.step(); harn.step();
+    assert!(harn.state().dialog_state.serial_table_drag.is_none(), "release ends the thumb drag");
+    assert_eq!(harn.state().dialog_state.serial_table_scroll, max_scroll);
+    let p1 = egui::pos2(hx, top + 20.0 + travel);
+    move_to(&mut harn, p1);
+    press(&mut harn, p1, true); harn.step();
+    assert!(harn.state().dialog_state.serial_table_drag.is_some(), "pressing the bottom thumb grabs it again");
+    move_to(&mut harn, egui::pos2(hx, top - 80.0));
+    assert_eq!(harn.state().dialog_state.serial_table_scroll, 0.0, "dragging above the top clamps at 0");
+    press(&mut harn, egui::pos2(hx, top - 80.0), false); harn.step(); harn.step();
+    assert!(harn.state().dialog_state.serial_table_drag.is_none());
+    let p2 = egui::pos2(hx, top + 20.0);
+    move_to(&mut harn, p2);
+    press(&mut harn, p2, true); harn.step();
+    move_to(&mut harn, egui::pos2(hx, top + 20.0 + travel * 0.3));
+    let s_mid = harn.state().dialog_state.serial_table_scroll;
+    assert_eq!(s_mid, 40.0, "30 % thumb travel → 48 px snapped to 1 whole row = 40 px");
+    assert_eq!(s_mid % 40.0, 0.0, "scroll is always a multiple of the 40 px row pitch");
+    press(&mut harn, egui::pos2(hx, top + 20.0 + travel * 0.3), false); harn.step(); harn.step();
+    // (9) rows shrink → the offset clamps to the new range; ≤ 3 rows clears the scrollbar geometry and drag state
+    harn.state_mut().dialog_state.serial_table_scroll = 160.0;
+    harn.state_mut().dialog_state.serial_draft.as_mut().unwrap().rows.truncate(5);
+    harn.step(); harn.step();
+    assert_eq!(harn.state().dialog_state.serial_table_scroll, 80.0, "5 rows → max (5−3)×40 = 80 px");
+    harn.state_mut().dialog_state.serial_draft.as_mut().unwrap().rows.truncate(3);
+    harn.step(); harn.step();
+    assert_eq!(harn.state().dialog_state.serial_table_scroll, 0.0, "3 rows fit → offset clamps to 0");
+    assert!(harn.state().dialog_state.last_serial_scroll_geom.is_none(), "no scrollbar geometry when ≤ 3 rows are configured");
+    assert!(harn.state().dialog_state.serial_table_drag.is_none());
+    move_to(&mut harn, egui::pos2(500.0, 480.0));
+    wheel(&mut harn, -80.0);
+    assert_eq!(harn.state().dialog_state.serial_table_scroll, 0.0, "no scroll range with 3 rows");
+    drop(harn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
