@@ -387,6 +387,14 @@ pub struct DialogState {
     /// validate_config errors one per line, or 「设置错误」 with 「无法读取输入：…」 for an unreadable input.
     /// Dismissed by its OK button / Esc / Enter / Space; the footer error and the WARN log keep their wording.
     pub error_prompt: Option<(String, Vec<String>)>,
+    /// Settings dashboard working copy (compact_settings.SettingsDialog._add_device / _remove_device mutate the
+    /// dialog's cfg copy eagerly): Some(devices) once 添加设备/删除设备 changed the device list; None = still
+    /// state.cfg's list. The mapping rows in excel_draft are kept in step with it (new device row / removed rows).
+    pub devices_draft: Option<Vec<alicat_core::model::DeviceConfig>>,
+    /// Selected dashboard row (Python dash_table.currentRow()): set by clicking a row or by 添加设备 (the new last
+    /// row), cleared by 删除设备. 删除设备 acts on this row; None → nothing happens (Python returns on an
+    /// out-of-range currentRow).
+    pub dash_selected: Option<usize>,
     pub diagnostics: Vec<alicat_core::diagnostics::Finding>,
     /// Diagnostics dialog tab: 0 问题 · 1 设备 · 2 串口 · 3 通信原帧 · 4 配置 (Python QTabWidget order).
     pub diag_tab: usize,
@@ -472,7 +480,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
 }
 
 impl DialogState {
@@ -2030,25 +2038,94 @@ pub fn dashboard_columns(card: Rect, show_total: bool) -> (Vec<(&'static str, f3
     (cols, cursor)
 }
 
+/// compact_settings.SettingsDialog._add_device (397–408): append a new device to the dialog's working copy —
+/// id dev1..dev99 (first free), label 新设备, gas N2, port = the first configured port group's id (or "bus1" when
+/// there is none), unit id = the first unused letter A..Z (uppercased comparison, "A" when all are taken), unit
+/// SCCM, full_scale 100, max_setpoint 100, gas_check true; every other field stays DeviceConfig::default().
+/// Also appends a mapping row for it, like Python's MappingConfig(device_id, column=_default_mapping_column()) +
+/// _reload_mapping_table(): the column is the first available column letter (uppercased) not used by the current
+/// mapping rows, else "A" — but as with the combo _append_mapping_row builds, the row stays 未关联 ("") when that
+/// value is not one of the available choices (no workbook columns → 尚未加载 Excel, header "—"); the header is the
+/// available header of the chosen column, scale "1", offset "0", blank "error". The new last row gets selected.
+/// The mapping rows are created lazily from cfg + available columns the first time a device is added or removed.
+pub fn settings_add_device(dstate: &mut DialogState, cfg: &AppConfig, available: &[(String, String)]) {
+    let mut devices = dstate.devices_draft.clone().unwrap_or_else(|| cfg.devices.clone());
+    let ids: std::collections::BTreeSet<String> = devices.iter().map(|d| d.id.clone()).collect();
+    let device_id = (1..100).map(|n| format!("dev{n}")).find(|id| !ids.contains(id)).unwrap_or_else(|| "dev100".to_string());
+    let used_units: std::collections::BTreeSet<String> = devices.iter().map(|d| d.unit_id.to_uppercase()).collect();
+    let unit_id = ('A'..='Z').map(|c| c.to_string()).find(|c| !used_units.contains(c)).unwrap_or_else(|| "A".to_string());
+    let port_id = cfg.ports.first().map(|p| p.id.clone()).unwrap_or_else(|| "bus1".to_string());
+    let mut dev = alicat_core::model::DeviceConfig::default();
+    dev.id = device_id.clone(); dev.label = "新设备".into(); dev.gas = "N2".into(); dev.port_id = port_id;
+    dev.unit_id = unit_id; dev.unit = "SCCM".into(); dev.full_scale = 100.0; dev.max_setpoint = 100.0; dev.gas_check = true;
+    devices.push(dev);
+    let new_len = devices.len();
+    dstate.devices_draft = Some(devices);
+    let mut excel = dstate.excel_draft.clone().unwrap_or_else(|| ExcelDraft::from_cfg(cfg, available));
+    let used_cols: std::collections::BTreeSet<String> = excel.rows.iter().map(|r| r.column.trim().to_uppercase()).filter(|c| !c.is_empty()).collect();
+    // _default_mapping_column: first available column whose upper-cased letter is not used, else "A".
+    let wanted = available.iter().map(|(letter, _)| letter.to_uppercase()).find(|l| !used_cols.contains(l)).unwrap_or_else(|| "A".to_string());
+    // QComboBox.findData(wanted) is case-sensitive: an unavailable wanted value falls back to item 0 (data "").
+    let (column, header) = match available.iter().find(|(letter, _)| *letter == wanted) {
+        Some((letter, head)) => (letter.clone(), head.clone()),
+        None => (String::new(), if available.is_empty() { "—".to_string() } else { String::new() }),
+    };
+    excel.rows.push(MappingDraft { device_id, column, header, scale: "1".into(), offset: "0".into(), blank: "error".into() });
+    dstate.excel_draft = Some(excel);
+    dstate.dash_selected = Some(new_len - 1);
+}
+
+/// compact_settings.SettingsDialog._remove_device (409–420): a valid selected row with fewer than two devices
+/// opens the information box 「删除设备」/「至少保留一台设备。」 and changes nothing (the 删除设备 button itself is
+/// disabled while only one device is configured); otherwise the device at that row and its mapping rows are removed
+/// from the working copy and the selection is cleared. A row out of range does nothing (Python returns early).
+pub fn settings_remove_device(dstate: &mut DialogState, cfg: &AppConfig, available: &[(String, String)], row: usize) {
+    let mut devices = dstate.devices_draft.clone().unwrap_or_else(|| cfg.devices.clone());
+    if row >= devices.len() { return; }
+    if devices.len() <= 1 {
+        dstate.error_prompt = Some(("删除设备".into(), vec!["至少保留一台设备。".into()]));
+        return;
+    }
+    let device_id = devices.remove(row).id;
+    dstate.devices_draft = Some(devices);
+    let mut excel = dstate.excel_draft.clone().unwrap_or_else(|| ExcelDraft::from_cfg(cfg, available));
+    excel.rows.retain(|r| r.device_id != device_id);
+    dstate.excel_draft = Some(excel);
+    dstate.dash_selected = None;
+}
+
 fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {
     if header(ui, p, rect, "全局设置") { return Some(DialogResult::Close); }
     let mut result: Option<DialogResult> = None;
     let left = rect.left() + 24.0;
     let full_w = rect.width() - 48.0;
     // ------------------------------------------------ devices & data sources (compact_settings._build_dashboard /
-    // _refresh_dashboard / _dash_values): a live table of the configured devices — 设备 (short name, tooltip = full
-    // label) · Unit · 串口 · 表压 (format_gauge against the captured zero) · 温度 · 体积流量 · 质量流量 · 累计 (only
-    // while a snapshot carries a total) · 工作点 · 气体 · 状态 · 延迟 + the per-row 设置 button. Values come from
-    // state.snapshots by device id (_refresh_dashboard / refresh_live read the live snapshots every frame).
+    // _refresh_dashboard / _dash_values + _add_device / _remove_device): a live table of the configured devices —
+    // 设备 (short name, tooltip = full label) · Unit · 串口 · 表压 (format_gauge against the captured zero) · 温度 ·
+    // 体积流量 · 质量流量 · 累计 (only while a snapshot carries a total) · 工作点 · 气体 · 状态 · 延迟 + the per-row
+    // 设置 button. Values come from state.snapshots by device id every frame; the device list and the mapping rows
+    // come from the dialog's working copy once 添加设备/删除设备 changed them (devices_draft / excel_draft), else cfg.
     let dev_card = Rect::from_min_size(pos2(left, rect.top() + 58.0), vec2(full_w, 214.0));
     card(p, dev_card);
     widgets::text(p, pos2(dev_card.left() + 20.0, dev_card.top() + 24.0), Align2::LEFT_CENTER, "设备与数据源", theme::semibold(13.0), INK);
     let add_btn = Rect::from_min_size(pos2(dev_card.right() - 20.0 - 80.0 - 10.0 - 80.0, dev_card.top() + 12.0), vec2(80.0, 30.0));
     let del_btn = Rect::from_min_size(pos2(add_btn.right() + 10.0, dev_card.top() + 12.0), vec2(80.0, 30.0));
-    ghost(ui, p, add_btn, "添加设备", true, ui.id().with("set_add_dev"));
+    let devices_before = dstate.devices_draft.as_ref().map(|v| v.len()).unwrap_or(state.cfg.devices.len());
+    if ghost(ui, p, add_btn, "添加设备", true, ui.id().with("set_add_dev")) {
+        let available = available_columns(&state.cfg, state.workbook.as_ref());
+        settings_add_device(dstate, &state.cfg, &available);
+    }
     // _refresh_dashboard 308: 删除设备 is disabled while only one device is configured (len(ids) > 1).
-    ghost(ui, p, del_btn, "删除设备", state.cfg.devices.len() > 1, ui.id().with("set_del_dev"));
-    let show_total = dashboard_show_total(&state.cfg.devices, &state.snapshots);
+    if ghost(ui, p, del_btn, "删除设备", devices_before > 1, ui.id().with("set_del_dev")) {
+        if let Some(row) = dstate.dash_selected {
+            if row < devices_before {
+                let available = available_columns(&state.cfg, state.workbook.as_ref());
+                settings_remove_device(dstate, &state.cfg, &available, row);
+            }
+        }
+    }
+    let devices: Vec<alicat_core::model::DeviceConfig> = dstate.devices_draft.clone().unwrap_or_else(|| state.cfg.devices.clone());
+    let show_total = dashboard_show_total(&devices, &state.snapshots);
     let (dash_cols, name_right) = dashboard_columns(dev_card, show_total);
     let name_x = dev_card.left() + 22.0;
     let name_avail = (name_right - name_x - 6.0).max(20.0);
@@ -2057,10 +2134,17 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
         widgets::text(p, pos2(*cx, dev_card.top() + 60.0), Align2::CENTER_CENTER, label, theme::regular(11.5), MUTED);
     }
     p.line_segment([pos2(dev_card.left() + 16.0, dev_card.top() + 74.0), pos2(dev_card.right() - 16.0, dev_card.top() + 74.0)], Stroke::new(1.0, LINE));
-    for (i, device) in state.cfg.devices.iter().enumerate() {
+    for (i, device) in devices.iter().enumerate() {
         let cy = dev_card.top() + 92.0 + i as f32 * 36.0;
         if cy + 13.0 > dev_card.bottom() { break; }
         let row_y = cy - 18.0;
+        // QTableWidget row selection (dash_table SelectRows/SingleSelection; item:selected background #EFF4FF):
+        // clicking anywhere on the row selects it for 删除设备. Registered before the 设置 button, which wins the
+        // hit test inside its own rect (later widget).
+        let row_rect = Rect::from_min_max(pos2(dev_card.left() + 14.0, cy - 15.0), pos2(dev_card.right() - 14.0, cy + 15.0));
+        let row_resp = ui.interact(row_rect, ui.id().with(("set_dash_row", i)), Sense::click());
+        if row_resp.clicked() { dstate.dash_selected = Some(i); }
+        if dstate.dash_selected == Some(i) { p.rect_filled(row_rect, CornerRadius::ZERO, Color32::from_rgb(0xEF, 0xF4, 0xFF)); }
         let snap = state.snapshots.iter().find(|s| s.device_id == device.id);
         let (full_name, values) = dash_values(device, snap);
         let shown = dash_shown_name(&full_name);
@@ -2073,10 +2157,15 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
         }
         let b = Rect::from_min_size(pos2(dev_card.right() - DASH_TABLE_MARGIN - DASH_SETTINGS_BUTTON_W, cy - 13.0), vec2(DASH_SETTINGS_BUTTON_W, 26.0));
         if ghost(ui, p, b, "设置", true, ui.id().with(("set_dev_btn", i))) {
-            dstate.device_tab = i;
-            result = Some(DialogResult::OpenDevice(i));
+            // The device dialog edits state.cfg.devices by index: resolve this row's device id in cfg. A device added
+            // by 添加设备 has no cfg entry until the settings are saved (Python edits its dialog copy instead), so
+            // the button does nothing for that row yet.
+            if let Some(idx) = state.cfg.devices.iter().position(|d| d.id == device.id) {
+                dstate.device_tab = idx;
+                result = Some(DialogResult::OpenDevice(idx));
+            }
         }
-        if i + 1 < state.cfg.devices.len() {
+        if i + 1 < devices.len() {
             let ly = row_y + 36.0;
             p.line_segment([pos2(dev_card.left() + 16.0, ly), pos2(dev_card.right() - 16.0, ly)], Stroke::new(1.0, Color32::from_rgb(0xEF, 0xF2, 0xF7)));
         }

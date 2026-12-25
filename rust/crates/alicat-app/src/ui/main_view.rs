@@ -1569,6 +1569,22 @@ impl MainView {
         }
     }
 
+    /// compact_settings.SettingsDialog._add_device / _remove_device edit the dialog's cfg copy eagerly (device
+    /// list + mapping table). Rust keeps them as drafts (devices_draft + the mapping rows in excel_draft) until a
+    /// save: every settings save arm builds its cfg from state.cfg, so this applies the device list and its kept-in-
+    /// step mapping rows to that copy when 添加设备/删除设备 changed the list. Untouched dialogs keep the legacy
+    /// per-arm behaviour (only that page's draft is applied).
+    fn apply_settings_device_draft(&self, cfg: &mut alicat_core::model::AppConfig) -> Result<(), SettingsSaveError> {
+        if let Some(devs) = &self.dialog_state.devices_draft {
+            cfg.devices = devs.clone();
+            if let Some(excel) = &self.dialog_state.excel_draft {
+                let available = dialogs::available_columns(&self.state.cfg, self.state.workbook.as_ref());
+                excel.apply_to(cfg, &available)?;
+            }
+        }
+        Ok(())
+    }
+
     /// compact_settings.apply_changes 697–702 vs accept 703–705: the 应用 button keeps the settings dialog open
     /// after a successful save and flashes「已应用」for 1200 ms, while 保存 closes it. dialogs.rs records which
     /// footer button produced the pending result; take_settings_apply consumes that flag once per handled result.
@@ -1662,6 +1678,7 @@ impl MainView {
                         if p.baud <= 0 { return Err(format!("{}: 波特率必须大于 0", p.id).into()); }
                     }
                     let mut cfg = self.state.cfg.clone();
+                    self.apply_settings_device_draft(&mut cfg)?;
                     cfg.ports = rows;
                     Ok(cfg)
                 })();
@@ -1682,7 +1699,7 @@ impl MainView {
                                     if will_reconnect { "设置已保存；串口/设备连接换过，正在按新配置自动重连。" } else { "设置已保存；连接未改动，保持在线。" }
                                 } else { "设置已保存；本次改动不影响连接，保持在线。" };
                                 self.state.push_log("INFO", msg.to_string());
-                                self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.finish_settings_save(was_apply);
+                                self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.finish_settings_save(was_apply);
                                 if link_changed && was_connected { self.state.disconnect(); }
                                 if will_reconnect { self.state.reconnect_with_current_cfg(); }
                             }
@@ -1700,6 +1717,7 @@ impl MainView {
                 let was_apply = self.take_settings_apply();
                 let outcome: Result<alicat_core::model::AppConfig, SettingsSaveError> = (|| -> Result<alicat_core::model::AppConfig, SettingsSaveError> {
                     let mut cfg = self.state.cfg.clone();
+                    self.apply_settings_device_draft(&mut cfg)?;
                     draft.apply_to(&mut cfg)?;
                     let (errors, _warnings) = alicat_core::config::validate_config(&mut cfg);
                     if !errors.is_empty() { return Err(SettingsSaveError::from_validate(errors)); }
@@ -1712,7 +1730,7 @@ impl MainView {
                             self.cancel_source_pick();
                             self.state.log_card_unit_declarations();
                             self.state.push_log("INFO", "设置已保存；本次改动不影响连接，保持在线。".into());
-                            self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.finish_settings_save(was_apply);
+                            self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.finish_settings_save(was_apply);
                         }
                         Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
                     },
@@ -1730,6 +1748,7 @@ impl MainView {
                 let before_cfg = self.state.cfg.clone();
                 let outcome: Result<alicat_core::model::AppConfig, SettingsSaveError> = (|| -> Result<alicat_core::model::AppConfig, SettingsSaveError> {
                     let mut cfg = self.state.cfg.clone();
+                    self.apply_settings_device_draft(&mut cfg)?;
                     draft.apply_to(&mut cfg)?;
                     let (errors, _warnings) = alicat_core::config::validate_config(&mut cfg);
                     if !errors.is_empty() { return Err(SettingsSaveError::from_validate(errors)); }
@@ -1745,7 +1764,7 @@ impl MainView {
                                 self.cancel_source_pick();
                                 self.state.log_card_unit_declarations();
                                 self.state.push_log("INFO", "设置已保存；本次改动不影响连接，保持在线。".into());
-                                self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None;
+                                self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None;
                                 if scale_changed {
                                     // _save 687–695: the QMessageBox 「需要重启」 appears while the settings dialog is still
                                     // open; 保存 → accept() closes the dialog afterwards, 应用 → apply_changes() keeps it
@@ -1773,6 +1792,7 @@ impl MainView {
                 let available = dialogs::available_columns(&self.state.cfg, self.state.workbook.as_ref());
                 let outcome: Result<alicat_core::model::AppConfig, SettingsSaveError> = (|| -> Result<alicat_core::model::AppConfig, SettingsSaveError> {
                     let mut cfg = self.state.cfg.clone();
+                    self.apply_settings_device_draft(&mut cfg)?;
                     draft.apply_to(&mut cfg, &available)?;
                     let (errors, _warnings) = alicat_core::config::validate_config(&mut cfg);
                     if !errors.is_empty() { return Err(SettingsSaveError::from_validate(errors)); }
@@ -1787,7 +1807,7 @@ impl MainView {
                                 let wb = self.state.workbook_path.clone();
                                 if !wb.is_empty() { let _ = self.state.load_workbook(&wb); }
                                 self.state.push_log("INFO", "设置已保存；本次改动不影响连接，保持在线。".into());
-                                self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.finish_settings_save(was_apply);
+                                self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.finish_settings_save(was_apply);
                             }
                             Err(e) => { self.state.push_log("ERROR", format!("保存配置失败：{e}")); self.dialog_state.error = Some(format!("保存配置失败：{e}")); }
                         }
@@ -1813,6 +1833,7 @@ impl MainView {
                 let display = self.dialog_state.display_draft.clone();
                 let outcome: Result<alicat_core::model::AppConfig, SettingsSaveError> = (|| -> Result<alicat_core::model::AppConfig, SettingsSaveError> {
                     let mut cfg = self.state.cfg.clone();
+                    self.apply_settings_device_draft(&mut cfg)?;
                     if let Some(s) = serial {
                         let rows = s.rows;
                         if rows.is_empty() { return Err("至少保留一个串口组".into()); }
@@ -1848,7 +1869,7 @@ impl MainView {
                                     if will_reconnect { "设置已保存；串口/设备连接换过，正在按新配置自动重连。" } else { "设置已保存；连接未改动，保持在线。" }
                                 } else { "设置已保存；本次改动不影响连接，保持在线。" };
                                 self.state.push_log("INFO", msg.to_string());
-                                self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None;
+                                self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None;
                                 if link_changed && was_connected { self.state.disconnect(); }
                                 if will_reconnect { self.state.reconnect_with_current_cfg(); }
                                 if scale_changed { self.restart_prompt = true; self.dialog_state.settings_restart_pending_apply = was_apply; } else { self.finish_settings_save(was_apply); }
@@ -1900,7 +1921,7 @@ impl MainView {
                     }
                     "open_settings" => {
                         self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0;
-                        self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None;
+                        self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None;
                         self.dialog_state.settings_apply_requested = false; self.dialog_state.settings_applied_at = None; self.dialog_state.settings_restart_pending_apply = false;
                         self.state.push_log("INFO", "诊断修复：打开全局设置".into());
                     }
@@ -3533,7 +3554,7 @@ impl MainView {
                 if path.is_empty() { self.pick_excel(); } else { self.open_import_dialog(&path); }
             }
             Action::Scan => { self.open_scan_dialog(); }
-            Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.settings_apply_requested = false; self.dialog_state.settings_applied_at = None; self.dialog_state.settings_restart_pending_apply = false; }
+            Action::Settings => { self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.settings_apply_requested = false; self.dialog_state.settings_applied_at = None; self.dialog_state.settings_restart_pending_apply = false; }
             Action::Diagnostics => { self.open_diagnostics(); }
             Action::ToggleDemo => { self.state.toggle_demo(); self.cancel_source_pick(); },
             Action::ToggleReadOnly => self.toggle_read_only(),

@@ -17730,3 +17730,251 @@ fn settings_dashboard_paints_live_readings_and_hides_total_column_when_absent() 
     assert!(has_run_near(&gl, work_live) && has_run_near(&gp, work_plain), "工作点 header ink in both layouts");
     let _ = lay_plain;
 }
+
+#[test]
+fn settings_dashboard_add_and_remove_device_follow_python_sources() {
+    // P5c part 164: compact_settings.SettingsDialog._add_device (397–408) / _remove_device (409–420) /
+    // _default_mapping_column (598–606) / _reload_mapping_table (591–597), and the save path that commits the
+    // working copy (Python mutates self.cfg eagerly; Rust keeps devices_draft + the mapping rows in excel_draft and
+    // applies them in every settings save arm).
+    use crate::ui::dialogs::{available_columns, settings_add_device, settings_remove_device, DialogResult, DialogState, ExcelDraft, MappingDraft};
+    use crate::ui::Dialog;
+    let cfg = demo_config();
+    assert_eq!(cfg.devices.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), vec!["ch4_main", "c2h4_500", "n2_250", "ch4_coflow"]);
+    assert_eq!((cfg.ports[0].id.as_str(), cfg.devices[3].unit_id.as_str()), ("bus1", "D"));
+    let available: Vec<(String, String)> = [("A", "时间"), ("B", "CH4设定"), ("H", "CH4 MFC (sccm)"), ("I", "C2H4 MFC (sccm)"), ("J", "稀释剂 MFC (slpm)"), ("K", "co-flow")].iter().map(|(l, h)| (l.to_string(), h.to_string())).collect();
+    // (1) _add_device: devN id, 新设备/N2/bus1/next unused unit letter/SCCM/100/100/gas_check, other fields default
+    let mut st = DialogState::default();
+    let before = ExcelDraft::from_cfg(&cfg, &available);
+    settings_add_device(&mut st, &cfg, &available);
+    let devs = st.devices_draft.clone().expect("devices draft");
+    assert_eq!(devs.len(), 5);
+    let nd = &devs[4];
+    assert_eq!((nd.id.as_str(), nd.label.as_str(), nd.gas.as_str(), nd.port_id.as_str(), nd.unit_id.as_str(), nd.unit.as_str()), ("dev1", "新设备", "N2", "bus1", "E", "SCCM"));
+    assert_eq!((nd.full_scale, nd.max_setpoint, nd.gas_check), (100.0, 100.0, true));
+    let dflt = alicat_core::model::DeviceConfig::default();
+    assert_eq!((nd.role.clone(), nd.pipe_diameter_mm, nd.decimals, nd.enabled, nd.strict_control_check, nd.slave_address, nd.setpoint_mode.clone(), nd.setpoint_counts, nd.gas_register, nd.setpoint_index, nd.notes.clone()), (dflt.role.clone(), dflt.pipe_diameter_mm, dflt.decimals, dflt.enabled, dflt.strict_control_check, dflt.slave_address, dflt.setpoint_mode.clone(), dflt.setpoint_counts, dflt.gas_register, dflt.setpoint_index, dflt.notes.clone()), "every field Python does not pass keeps the DeviceConfig default");
+    let excel = st.excel_draft.clone().expect("mapping rows created lazily on the first add");
+    assert_eq!(&excel.rows[..4], &before.rows[..], "existing mapping rows unchanged");
+    assert_eq!(excel.rows.len(), 5);
+    assert_eq!(excel.rows[4], MappingDraft { device_id: "dev1".into(), column: "A".into(), header: "时间".into(), scale: "1".into(), offset: "0".into(), blank: "error".into() }, "default column = first available letter not used by H/I/J/K; header = its available header; scale 1 / offset 0 / blank error");
+    assert_eq!(st.dash_selected, Some(4), "the new last row becomes selected (dash_table.selectRow(len-1))");
+    assert!(st.error_prompt.is_none());
+    // (2) second add: next free id dev2, next free unit letter F, next free column B
+    settings_add_device(&mut st, &cfg, &available);
+    let devs = st.devices_draft.clone().unwrap();
+    assert_eq!((devs.len(), devs[5].id.as_str(), devs[5].unit_id.as_str()), (6, "dev2", "F"));
+    let excel = st.excel_draft.clone().unwrap();
+    assert_eq!((excel.rows.len(), excel.rows[5].device_id.as_str(), excel.rows[5].column.as_str(), excel.rows[5].header.as_str()), (6, "dev2", "B", "CH4设定"));
+    assert_eq!(st.dash_selected, Some(5));
+    // (3) _remove_device on the selected row: device + its mapping rows go, selection is cleared
+    settings_remove_device(&mut st, &cfg, &available, 0);
+    let devs = st.devices_draft.clone().unwrap();
+    assert_eq!(devs.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), vec!["c2h4_500", "n2_250", "ch4_coflow", "dev1", "dev2"]);
+    let excel = st.excel_draft.clone().unwrap();
+    assert_eq!(excel.rows.iter().map(|r| r.device_id.as_str()).collect::<Vec<_>>(), vec!["c2h4_500", "n2_250", "ch4_coflow", "dev1", "dev2"], "the removed device's mapping row is dropped as well");
+    assert_eq!(st.dash_selected, None);
+    // out of range → nothing (Python returns early when the row is outside 0..len)
+    settings_remove_device(&mut st, &cfg, &available, 99);
+    assert_eq!(st.devices_draft.as_ref().unwrap().len(), 5);
+    assert!(st.error_prompt.is_none());
+    // (4) fewer than two devices: information box 「删除设备」/「至少保留一台设备。」 and nothing changes
+    let mut one = DialogState::default();
+    let mut only = alicat_core::model::DeviceConfig::default(); only.id = "only".into(); only.unit_id = "A".into(); only.port_id = "bus1".into();
+    one.devices_draft = Some(vec![only]);
+    settings_remove_device(&mut one, &cfg, &available, 0);
+    assert_eq!(one.error_prompt.clone(), Some(("删除设备".to_string(), vec!["至少保留一台设备。".to_string()])));
+    assert_eq!(one.devices_draft.as_ref().unwrap().len(), 1, "the last device is kept");
+    assert!(one.excel_draft.is_none(), "no mapping work happened for the refused removal");
+    // (5) defaults from other starting states: no port groups → bus1; no workbook columns → 未关联 + header 「—」;
+    //     wanted column missing from the available list (H/I used, fallback "A" unavailable) → 未关联 + header ""
+    let mut noports = cfg.clone(); noports.ports.clear();
+    let mut st2 = DialogState::default();
+    settings_add_device(&mut st2, &noports, &available);
+    assert_eq!(st2.devices_draft.as_ref().unwrap()[4].port_id, "bus1");
+    let mut st3 = DialogState::default();
+    settings_add_device(&mut st3, &cfg, &[]);
+    let r = &st3.excel_draft.as_ref().unwrap().rows[4];
+    assert_eq!((r.column.as_str(), r.header.as_str()), ("", "—"), "no workbook columns: combo shows 尚未加载 Excel (data empty), header cell 「—」");
+    let only_hi: Vec<(String, String)> = vec![("H".into(), "CH4 MFC (sccm)".into()), ("I".into(), "C2H4 MFC (sccm)".into())];
+    let mut st4 = DialogState::default();
+    settings_add_device(&mut st4, &cfg, &only_hi);
+    let r = &st4.excel_draft.as_ref().unwrap().rows[4];
+    assert_eq!((r.column.as_str(), r.header.as_str()), ("", ""), "wanted column (A fallback) is not among the choices → combo item 0 (未关联), header cell stays empty");
+    // (6) save path: added device + its mapping are written by SaveSettings (保存) and drafts are cleared
+    let dir = std::env::temp_dir().join(format!("alicat-adddev-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str, c: AppConfig, wb: bool| -> (UiState, std::path::PathBuf) {
+        let mut st = UiState::new(c, "config.example.json".into(), false, false);
+        let path = dir.join(format!("{name}.json"));
+        st.config_path_override = Some(path.clone()); st.stats_path = dir.join(format!("{name}.stats.json")); st.set_session_base(dir.join(format!("{name}.logs")));
+        st.freeze_poll = true; st.logs.clear();
+        if wb { assert!(st.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref())); }
+        (st, path)
+    };
+    let (st, path) = mk("add", demo_config(), true);
+    let mut v = MainView::dialog_only(st, Dialog::Settings);
+    let avail = available_columns(&v.state.cfg, v.state.workbook.as_ref());
+    // The workbook has several sheets, so the available keys are "Sheet!Letter": Python's _default_mapping_column
+    // returns the upper-cased key ("101.325KPA!A"), QComboBox.findData is case-sensitive and does not find it among
+    // the "101.325kPa!A" items → the new row's combo stays on item 0 (未关联, data "") with an empty header cell.
+    assert!(avail.len() > 11 && avail.iter().all(|(l, _)| l.contains('!')), "multi-sheet workbook keys: {avail:?}");
+    settings_add_device(&mut v.dialog_state, &v.state.cfg, &avail);
+    let r = &v.dialog_state.excel_draft.as_ref().unwrap().rows[4];
+    assert_eq!((r.device_id.as_str(), r.column.as_str(), r.header.as_str(), r.scale.as_str(), r.offset.as_str(), r.blank.as_str()), ("dev1", "", "", "1", "0", "error"), "multi-sheet keys: wanted upper-cased key not found by findData → 未关联");
+    v.apply_dialog_result(DialogResult::SaveSettings);
+    assert_eq!(v.dialog_state.error_prompt, None, "the new device defaults pass validate_config: {:?} {:?}", v.dialog_state.error, v.dialog_state.error_prompt);
+    assert!(v.dialog == Dialog::None, "保存 closes the dialog after a successful save");
+    assert!(v.dialog_state.devices_draft.is_none() && v.dialog_state.excel_draft.is_none() && v.dialog_state.dash_selected.is_none(), "drafts are cleared after a successful save");
+    let saved = alicat_core::config::load_config(Some(path.as_path())).unwrap();
+    assert_eq!(saved.devices.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), vec!["ch4_main", "c2h4_500", "n2_250", "ch4_coflow", "dev1"]);
+    let sd = saved.devices.last().unwrap();
+    assert_eq!((sd.label.as_str(), sd.gas.as_str(), sd.port_id.as_str(), sd.unit_id.as_str(), sd.unit.as_str(), sd.full_scale, sd.max_setpoint, sd.gas_check), ("新设备", "N2", "bus1", "E", "SCCM", 100.0, 100.0, true));
+    assert_eq!(saved.excel.mappings.len(), 5);
+    let sm = saved.excel.mappings.last().unwrap();
+    assert_eq!((sm.device_id.as_str(), sm.column.as_str(), sm.header.as_str(), sm.scale, sm.offset, sm.blank.as_str()), ("dev1", "", "", 1.0, 0.0, "error"), "the new mapping is saved unassociated (空来源列), like the Python combo would collect it");
+    for (a, b) in cfg.excel.mappings.iter().zip(saved.excel.mappings.iter()) {
+        assert_eq!((a.device_id.as_str(), a.column.as_str(), a.header.as_str(), a.scale, a.offset, a.blank.as_str()), (b.device_id.as_str(), b.column.as_str(), b.header.as_str(), b.scale, b.offset, b.blank.as_str()), "existing mappings keep their values");
+    }
+    drop(v);
+    // (7) add + remove + save: the removed device and its mapping are gone, the added one stays
+    let (st, path) = mk("rem", demo_config(), true);
+    let mut v = MainView::dialog_only(st, Dialog::Settings);
+    let avail = available_columns(&v.state.cfg, v.state.workbook.as_ref());
+    settings_add_device(&mut v.dialog_state, &v.state.cfg, &avail);
+    settings_remove_device(&mut v.dialog_state, &v.state.cfg, &avail, 1); // c2h4_500
+    v.apply_dialog_result(DialogResult::SaveSettings);
+    assert!(v.dialog == Dialog::None && v.dialog_state.error_prompt.is_none(), "{:?}", v.dialog_state.error_prompt);
+    let saved = alicat_core::config::load_config(Some(path.as_path())).unwrap();
+    assert_eq!(saved.devices.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), vec!["ch4_main", "n2_250", "ch4_coflow", "dev1"]);
+    assert_eq!(saved.excel.mappings.iter().map(|m| m.device_id.as_str()).collect::<Vec<_>>(), vec!["ch4_main", "n2_250", "ch4_coflow", "dev1"]);
+    drop(v);
+    // (8) the other save arms commit the device draft too (安全 page 保存 = SaveSafety): added device + edited poll
+    let (st, path) = mk("safety", demo_config(), true);
+    let mut v = MainView::dialog_only(st, Dialog::Settings);
+    v.dialog_state.settings_tab = 2;
+    let avail = available_columns(&v.state.cfg, v.state.workbook.as_ref());
+    settings_add_device(&mut v.dialog_state, &v.state.cfg, &avail);
+    let mut sd = crate::ui::dialogs::SafetyDraft::from_cfg(&v.state.cfg); sd.poll_ms = "250".into();
+    v.apply_dialog_result(DialogResult::SaveSafety(sd));
+    assert!(v.dialog == Dialog::None && v.dialog_state.error_prompt.is_none(), "{:?}", v.dialog_state.error_prompt);
+    let saved = alicat_core::config::load_config(Some(path.as_path())).unwrap();
+    assert_eq!((saved.devices.len(), saved.devices.last().unwrap().id.as_str(), saved.safety.poll_interval_ms), (5, "dev1", 250));
+    assert_eq!(saved.excel.mappings.len(), 5, "the mapping rows kept in step with the device list are saved with it");
+    drop(v);
+    // (9) a new device on a config without any port group fails validate_config → validation box, nothing written,
+    //     drafts kept
+    let mut noports = demo_config(); noports.ports.clear();
+    let (st, path) = mk("invalid", noports, true);
+    let mut v = MainView::dialog_only(st, Dialog::Settings);
+    let avail = available_columns(&v.state.cfg, v.state.workbook.as_ref());
+    settings_add_device(&mut v.dialog_state, &v.state.cfg, &avail);
+    v.apply_dialog_result(DialogResult::SaveSettings);
+    assert!(v.dialog == Dialog::Settings, "a refused save keeps the settings dialog open");
+    assert!(!path.exists(), "nothing written on a validation failure");
+    let prompt = v.dialog_state.error_prompt.clone().expect("validation message box");
+    assert_eq!(prompt.0, "设置校验失败");
+    assert!(prompt.1.iter().any(|l| l == "没有配置任何串口。"), "{prompt:?}");
+    assert!(prompt.1.iter().any(|l| l == "设备 dev1 引用了不存在的串口 bus1。"), "{prompt:?}");
+    assert_eq!(v.dialog_state.devices_draft.as_ref().map(|d| d.len()), Some(5), "the working copy survives a refused save");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_dashboard_add_remove_clicks_select_and_save_through_the_dialog() {
+    // P5c part 164: dashboard interaction through kittest — 添加设备 appends dev1 + its mapping row and selects the
+    // new last row; clicking a row selects it and paints the #EFF4FF QTableWidget selection band; 删除设备 removes the
+    // selected row and its mapping; without a selection it does nothing; with one device the button is disabled.
+    // 设置 still opens the device dialog for a saved device; an added-but-unsaved row has no cfg entry and its 设置
+    // button is a no-op (documented limitation).
+    use egui_kittest::Harness;
+    use crate::ui::Dialog;
+    let dir = std::env::temp_dir().join(format!("alicat-dashclick-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |c: AppConfig, name: &str| -> MainView {
+        let mut st = UiState::new(c, "config.example.json".into(), false, false);
+        st.config_path_override = Some(dir.join(format!("{name}.json"))); st.stats_path = dir.join(format!("{name}.stats.json")); st.set_session_base(dir.join(format!("{name}.logs")));
+        st.freeze_poll = true; st.logs.clear();
+        assert!(st.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref()));
+        MainView::dialog_only(st, Dialog::Settings)
+    };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, mk(demo_config(), "dash"));
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let rect = h.state().last_layout.window;
+    let card = egui::Rect::from_min_size(egui::pos2(rect.left() + 24.0, rect.top() + 58.0), egui::vec2(rect.width() - 48.0, 214.0));
+    let add_btn = egui::Rect::from_min_size(egui::pos2(card.right() - 20.0 - 80.0 - 10.0 - 80.0, card.top() + 12.0), egui::vec2(80.0, 30.0));
+    let del_btn = egui::Rect::from_min_size(egui::pos2(add_btn.right() + 10.0, card.top() + 12.0), egui::vec2(80.0, 30.0));
+    let row_y = |i: usize| card.top() + 92.0 + i as f32 * 36.0;
+    let set_btn = |i: usize| egui::pos2(card.right() - 14.0 - 28.0, row_y(i));
+    assert!(h.state().dialog == Dialog::Settings);
+    assert!(h.state().dialog_state.devices_draft.is_none(), "no draft before any click");
+    // (1) 添加设备 → dev1 appended with defaults + mapping row, new last row selected, nothing saved yet
+    lclick(&mut h, add_btn.center());
+    let d = h.state().dialog_state.devices_draft.clone().expect("add click created the device draft");
+    assert_eq!((d.len(), d[4].id.as_str(), d[4].unit_id.as_str(), d[4].label.as_str(), d[4].gas.as_str(), d[4].port_id.as_str()), (5, "dev1", "E", "新设备", "N2", "bus1"));
+    assert_eq!(h.state().dialog_state.dash_selected, Some(4), "the new last row is selected");
+    let rows = &h.state().dialog_state.excel_draft.as_ref().unwrap().rows;
+    assert_eq!((rows.len(), rows[4].device_id.as_str(), rows[4].column.as_str(), rows[4].header.as_str()), (5, "dev1", "", ""), "multi-sheet workbook: the new mapping row starts unassociated (未关联, empty header)");
+    assert!(!dir.join("dash.json").exists(), "nothing saved yet — the device list is a working-copy draft");
+    // (2) clicking a row selects it and paints the #EFF4FF selection band (QTableWidget item:selected)
+    // (2) selection highlight: count the exact #EFF4FF pixels (QTableWidget item:selected) inside a row's band
+    // (card.left+14 .. card.right-14, cy-15 .. cy+15). 添加设备 selected the new last row (index 4) — with the fixed
+    // 214 px card only rows 0..3 are painted (cy+13 <= card.bottom), so the new 5th row is selected but not visible
+    // yet; clicking row 1 moves the visible highlight there.
+    let band = |i: usize| egui::Rect::from_min_max(egui::pos2(card.left() + 14.0, row_y(i) - 15.0), egui::pos2(card.right() - 14.0, row_y(i) + 15.0));
+    let eff = |img: &image::RgbaImage, r: egui::Rect| -> usize {
+        let mut n = 0usize;
+        for y in r.top() as u32..r.bottom() as u32 { for x in r.left() as u32..r.right() as u32 { let q = img.get_pixel(x, y); if [q[0], q[1], q[2]] == [0xEF, 0xF4, 0xFF] { n += 1; } } }
+        n
+    };
+    let img0 = h.render().expect("render after 添加设备");
+    assert_eq!(eff(&img0, band(1)), 0, "row 1 is not selected (the new last row 4 is selected, but the fixed 214 px card only paints rows 0..3)");
+    assert!(row_y(4) + 13.0 > card.bottom(), "the 5th row is below the fixed card bottom");
+    lclick(&mut h, egui::pos2(card.left() + 260.0, row_y(1)));
+    assert_eq!(h.state().dialog_state.dash_selected, Some(1), "clicking row 1 selects it");
+    let img1 = h.render().expect("render with row 1 selected");
+    let n1 = eff(&img1, band(1));
+    assert!(n1 > 20000, "row 1 band turns #EFF4FF: {n1} px of {} band px", band(1).width() * band(1).height());
+    assert_eq!(eff(&img1, band(0)), 0, "row 0 stays white while row 1 is selected");
+    // (3) 删除设备 removes the selected row (c2h4_500) and its mapping row; selection cleared
+    lclick(&mut h, del_btn.center());
+    let d = h.state().dialog_state.devices_draft.clone().unwrap();
+    assert_eq!(d.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), vec!["ch4_main", "n2_250", "ch4_coflow", "dev1"]);
+    assert_eq!(h.state().dialog_state.excel_draft.as_ref().unwrap().rows.iter().map(|r| r.device_id.as_str()).collect::<Vec<_>>(), vec!["ch4_main", "n2_250", "ch4_coflow", "dev1"]);
+    assert_eq!(h.state().dialog_state.dash_selected, None, "selection cleared after a removal");
+    assert!(!dir.join("dash.json").exists(), "still a draft");
+    // (4) without a selection 删除设备 does nothing
+    lclick(&mut h, del_btn.center());
+    assert_eq!(h.state().dialog_state.devices_draft.as_ref().unwrap().len(), 4);
+    assert!(h.state().dialog_state.error_prompt.is_none());
+    // (5) 设置 on the unsaved dev1 row (index 3) is a no-op; on saved row 0 it opens Device(0)
+    lclick(&mut h, set_btn(3));
+    assert!(h.state().dialog == Dialog::Settings, "设置 on the unsaved dev1 row leaves the dialog where it is");
+    lclick(&mut h, set_btn(0));
+    assert_eq!(h.state().dialog, Dialog::Device(0), "设置 on row 0 opens the first configured device");
+    drop(h);
+    // (6) one configured device: 删除设备 is disabled (len(ids) > 1) — even with row 0 selected, a click does nothing
+    let mut one = demo_config();
+    let keep = one.devices[0].id.clone();
+    one.devices.truncate(1);
+    one.excel.mappings.retain(|m| m.device_id == keep);
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, mk(one, "one"));
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step(); h1.step();
+    let rect1 = h1.state().last_layout.window;
+    let card1 = egui::Rect::from_min_size(egui::pos2(rect1.left() + 24.0, rect1.top() + 58.0), egui::vec2(rect1.width() - 48.0, 214.0));
+    let del1 = egui::Rect::from_min_size(egui::pos2(card1.right() - 20.0 - 80.0, card1.top() + 12.0), egui::vec2(80.0, 30.0));
+    lclick(&mut h1, egui::pos2(card1.left() + 80.0, card1.top() + 92.0));
+    assert_eq!(h1.state().dialog_state.dash_selected, Some(0), "row 0 can be selected");
+    lclick(&mut h1, del1.center());
+    assert_eq!(h1.state().dialog_state.devices_draft, None, "删除设备 is disabled while only one device is configured");
+    assert!(h1.state().dialog_state.error_prompt.is_none(), "a disabled button never reaches the information box");
+    drop(h1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
