@@ -19742,3 +19742,168 @@ fn settings_excel_page_source_dropdown_opens_lists_syncs_header_tooltip_and_disa
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn device_dialog_role_dropdown_opens_cleancombo_list_python_labels_keyboard_esc_outside_and_switches_like_python() {
+    // P5c part 176: compact_device_dialog.py 85 role_combo (kind "combo", items "roles" → _DEVICE_ROLES 71–72:
+    // ("燃料","fuel"), ("稀释气","diluent"), ("伴流气体","coflow"), ("未分类","unknown")) + _items 305 + CleanCombo
+    // (paintEvent 200–227; showPopup/hidePopup/_pick/eventFilter/mousePressEvent/keyPressEvent). Rust cycled through the
+    // roles on click and showed different labels (稀释剂 / 伴流 / 未知); it now opens the shared CleanCombo list with
+    // Python's exact labels in Python's order and stores the key (fuel/diluent/coflow/unknown).
+    use egui_kittest::Harness;
+    use crate::ui::dialogs::{combo_popup_rect, combo_popup_row_rect, DEVICE_ROLE_OPTIONS};
+    use crate::ui::Dialog;
+    assert_eq!(DEVICE_ROLE_OPTIONS, [("燃料", "fuel"), ("稀释气", "diluent"), ("伴流气体", "coflow"), ("未分类", "unknown")], "Python _DEVICE_ROLES 71–72 order and labels (label, key)");
+    let dir = std::env::temp_dir().join(format!("alicat-rolepopup-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str| -> (UiState, std::path::PathBuf) {
+        let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+        let path = dir.join(format!("{name}.json"));
+        st.config_path_override = Some(path.clone()); st.stats_path = dir.join(format!("{name}.stats.json")); st.set_session_base(dir.join(format!("{name}.logs")));
+        st.freeze_poll = true; st.logs.clear();
+        (st, path)
+    };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let (st, path) = mk("pick");
+    let v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(900.0, 640.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let rect = h.state().last_layout.window;
+    // identity card row 3: idc = (rect.left+20, rect.top+214, 492×190); cy = idc.top+62+3×38; r = (idc.left+108, cy−15, 492−108−16, 30)
+    let role_field = egui::Rect::from_min_size(egui::pos2(rect.left() + 20.0 + 108.0, rect.top() + 214.0 + 62.0 + 3.0 * 38.0 - 15.0), egui::vec2(492.0 - 108.0 - 16.0, 30.0));
+    let rc = role_field.center();
+    let rc_field = |r: egui::Rect| egui::Rect::from_min_size(egui::pos2(r.left() + 20.0 + 108.0, r.top() + 214.0 + 62.0 + 3.0 * 38.0 - 15.0), egui::vec2(492.0 - 108.0 - 16.0, 30.0));
+    let draft0 = h.state().dialog_state.device_draft.clone().unwrap();
+    let ri0 = DEVICE_ROLE_OPTIONS.iter().position(|(_, k)| *k == draft0.role).unwrap_or(3);
+    assert!(h.state().dialog_state.dev_role_popup.is_none());
+    // open
+    lclick(&mut h, rc);
+    let pop = h.state().dialog_state.dev_role_popup.clone().expect("clicking 实验角色 opens the list");
+    assert_eq!((pop.active, pop.scroll), (ri0, 0.0), "opens on the current role's row (showPopup: setCurrentRow(cur)); 4 rows need no scroll");
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().role, draft0.role, "opening the list does not change the draft");
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    // geometry + painted list (CleanCombo look)
+    let popup = combo_popup_rect(role_field, DEVICE_ROLE_OPTIONS.len(), rect);
+    assert_eq!((popup.left(), popup.top(), popup.width(), popup.height()), (role_field.left(), role_field.bottom(), 368.0, 4.0 * 28.0 + 12.0), "width max(180, field width); 4 rows × 28 + 2×6 px padding; flush under the field");
+    let img = h.render().expect("render open role list");
+    let count_col = |im: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < im.width() && (y as u32) < im.height() { let px = im.get_pixel(x as u32, y as u32); if px[0] == c[0] && px[1] == c[1] && px[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let white = [0xFFu8, 0xFF, 0xFF]; let border_c = [0xD0u8, 0xD5, 0xDD]; let pill_c = [0xEFu8, 0xF4, 0xFF]; let focus_c = [0x84u8, 0xAD, 0xFF];
+    // #1D4ED8 ink over the #EFF4FF pill: antialiased CJK glyphs of 2–3 characters rarely hit the exact RGB, so count
+    // pixels whose blue clearly dominates red (the accent ink) inside the pill's inner area (corners excluded).
+    let count_bluish = |im: &image::RgbaImage, r: egui::Rect| -> usize {
+        let mut n = 0usize;
+        let inner = egui::Rect::from_min_max(egui::pos2(r.left() + 8.0, r.top() + 3.0), egui::pos2(r.right() - 8.0, r.bottom() - 3.0));
+        for y in inner.top().floor() as i32..=inner.bottom().ceil() as i32 { for x in inner.left().floor() as i32..=inner.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < im.width() && (y as u32) < im.height() { let px = im.get_pixel(x as u32, y as u32); if px[2] as i32 - px[0] as i32 > 30 { n += 1; } }
+        } }
+        n
+    };
+    assert!(count_col(&img, popup, white) > 5000, "white list panel");
+    assert!(count_col(&img, popup, border_c) > 100, "1 px #D0D5DD border, radius 10");
+    let active_row = combo_popup_row_rect(popup, 0.0, ri0);
+    let active_pill = egui::Rect::from_min_size(egui::pos2(active_row.left(), active_row.top() + 4.0), egui::vec2(active_row.width(), 20.0));
+    assert!(count_col(&img, active_pill, pill_c) > 4000, "#EFF4FF pill on the current role ({} px)", count_col(&img, active_pill, pill_c));
+    assert!(count_bluish(&img, active_pill) > 15, "#1D4ED8 accent text on the active row: {} bluish px", count_bluish(&img, active_pill));
+    assert!(count_col(&img, role_field, focus_c) > 40, "the open field shows the focus border #84ADFF: {}", count_col(&img, role_field, focus_c));
+    // hovering another row highlights it too; clicking it picks that role (no assume about the old cycle order)
+    let target = if ri0 == 1 { 2usize } else { 1usize };
+    let trow = combo_popup_row_rect(popup, 0.0, target);
+    let tpill = egui::Rect::from_min_size(egui::pos2(trow.left(), trow.top() + 4.0), egui::vec2(trow.width(), 20.0));
+    h.event(egui::Event::PointerMoved(trow.center())); h.step(); h.step(); h.step();
+    let img2 = h.render().expect("render hovered role row");
+    assert!(count_col(&img2, tpill, pill_c) > 4000, "hovered row shows the pill");
+    assert!(count_bluish(&img2, tpill) > 15, "hovered row text turns #1D4ED8: {} bluish px", count_bluish(&img2, tpill));
+    lclick(&mut h, trow.center());
+    assert!(h.state().dialog_state.dev_role_popup.is_none(), "clicking a row picks it and closes the list");
+    let d = h.state().dialog_state.device_draft.clone().unwrap();
+    assert_eq!(d.role, DEVICE_ROLE_OPTIONS[target].1, "row {} ({} → {}) stores its key in draft.role", target, DEVICE_ROLE_OPTIONS[target].0, DEVICE_ROLE_OPTIONS[target].1);
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    assert!(!path.exists(), "picking a role changes only the draft (nothing saved)");
+    assert_eq!(h.state().state.cfg.devices[0].role, draft0.role, "cfg untouched until 保存");
+    let after_click = d;
+    // keyboard: reopen on the picked row; ArrowDown moves the highlight, Enter picks it without pressing 保存
+    lclick(&mut h, rc);
+    let pop = h.state().dialog_state.dev_role_popup.clone().expect("reopened on the current role");
+    assert_eq!(pop.active, target);
+    key(&mut h, egui::Key::ArrowDown);
+    let pop = h.state().dialog_state.dev_role_popup.clone().unwrap();
+    assert_eq!(pop.active, target + 1, "ArrowDown moves the highlight to the next role ({} → {})", DEVICE_ROLE_OPTIONS[target].0, DEVICE_ROLE_OPTIONS[target + 1].0);
+    key(&mut h, egui::Key::Enter);
+    assert!(h.state().dialog_state.dev_role_popup.is_none(), "Enter picks the highlighted row and closes the list");
+    let d = h.state().dialog_state.device_draft.clone().unwrap();
+    assert_eq!(d.role, DEVICE_ROLE_OPTIONS[target + 1].1, "the highlighted role's key is stored");
+    assert_eq!(h.state().dialog, Dialog::Device(0), "Enter with the list open does NOT press the default 保存 button (dialog stays open)");
+    assert!(!path.exists(), "nothing saved by that Enter");
+    assert_eq!(h.state().state.cfg.devices[0].role, draft0.role, "cfg still untouched");
+    // field click toggles the list closed
+    lclick(&mut h, rc);
+    assert!(h.state().dialog_state.dev_role_popup.is_some());
+    lclick(&mut h, rc);
+    assert!(h.state().dialog_state.dev_role_popup.is_none(), "a second click on the field hides the list");
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    // outside click closes it without changing the role
+    lclick(&mut h, rc);
+    assert!(h.state().dialog_state.dev_role_popup.is_some());
+    lclick(&mut h, egui::pos2(rect.left() + 60.0, rect.top() + 110.0)); // readback card, nowhere near the list
+    assert!(h.state().dialog_state.dev_role_popup.is_none(), "a click outside the rows closes the list");
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().role, d.role, "the selection is unchanged by the outside click");
+    let _ = after_click;
+    // Esc closes only the list; the next Esc closes the dialog
+    lclick(&mut h, rc);
+    assert!(h.state().dialog_state.dev_role_popup.is_some());
+    key(&mut h, egui::Key::Escape);
+    assert!(h.state().dialog_state.dev_role_popup.is_none(), "Esc hides the list");
+    assert_eq!(h.state().dialog, Dialog::Device(0), "…and leaves the device dialog open");
+    key(&mut h, egui::Key::Escape);
+    assert_eq!(h.state().dialog, Dialog::None, "a second Esc closes the dialog as before");
+    drop(h);
+    // switching between the two device-dialog lists: one at a time (CleanCombo eventFilter + mousePressEvent)
+    let (st, path) = mk("switch");
+    let v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(900.0, 640.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let src_cb = egui::pos2(rect.left() + 20.0 + 108.0 + 63.0, rect.top() + 418.0 + 37.0 + 15.0);
+    // The 来源列 popup (opened first, one option with no workbook: 485..525) sits above the 实验角色 field (375..405),
+    // so clicking the 实验角色 field closes it (outside click) and opens the role list.
+    lclick(&mut h, src_cb);
+    assert!(h.state().dialog_state.dev_src_popup.is_some(), "the 来源列 field opens its own list");
+    assert!(h.state().dialog_state.dev_role_popup.is_none());
+    lclick(&mut h, rc);
+    assert!(h.state().dialog_state.dev_src_popup.is_none(), "clicking the 实验角色 field closes the 来源列 list");
+    assert!(h.state().dialog_state.dev_role_popup.is_some(), "…and opens the 实验角色 list");
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    key(&mut h, egui::Key::Escape);
+    assert!(h.state().dialog_state.dev_role_popup.is_none() && h.state().dialog == Dialog::Device(0), "Esc closes only the open 实验角色 list");
+    // With the role list open its rows (405..529) cover the 来源列 field (centre y 470): a click there picks that role row
+    // (the popup grabs the mouse like Qt's popup window) instead of opening the 来源列 list.
+    lclick(&mut h, rc);
+    let pop = h.state().dialog_state.dev_role_popup.clone().expect("role list open");
+    let role_popup = combo_popup_rect(rc_field(rect), 4, rect);
+    let hit = ((src_cb.y + pop.scroll - role_popup.top() - 6.0) / 28.0).floor() as usize;
+    assert!(hit < 4, "the 来源列 field centre lies over role row {hit}");
+    lclick(&mut h, src_cb);
+    assert!(h.state().dialog_state.dev_role_popup.is_none(), "the click on a role row picked it and closed the list");
+    assert!(h.state().dialog_state.dev_src_popup.is_none(), "the covered 来源列 field did not receive the click");
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().role, DEVICE_ROLE_OPTIONS[hit].1, "the covered row's role was picked");
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    assert!(!path.exists());
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
