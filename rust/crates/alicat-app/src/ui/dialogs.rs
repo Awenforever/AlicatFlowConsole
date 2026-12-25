@@ -2436,6 +2436,7 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
                         SetCombo::DisplayScaleMode => { if let Some(dd) = dstate.display_draft.as_mut() { dd.scale_mode = key; } }
                         SetCombo::SafetyOnFailure => { if let Some(sd) = dstate.safety_draft.as_mut() { sd.on_failure = key; } }
                         SetCombo::SafetyCrash => { if let Some(sd) = dstate.safety_draft.as_mut() { sd.crash_policy = key; } }
+                        SetCombo::SerialProtocol(row) => { if let Some(sd) = dstate.serial_draft.as_mut() { if let Some(port) = sd.rows.get_mut(row) { port.protocol = key; } } }
                     }
                     dstate.set_combo_popup = None;
                 } else if close {
@@ -2850,9 +2851,13 @@ pub fn serial_add_port(dstate: &mut DialogState) {
 /// (port_table.currentRow() >= 0). Python has no "keep at least one" guard here, so the last group can be removed
 /// too (saving that table then fails validate_config). Rust clears the selection after the removal.
 pub fn serial_remove_selected(dstate: &mut DialogState) {
+    let mut removed = false;
     if let Some(d) = dstate.serial_draft.as_mut() {
-        if let Some(sel) = d.selected.take() { if sel < d.rows.len() { d.rows.remove(sel); } }
+        if let Some(sel) = d.selected.take() { if sel < d.rows.len() { d.rows.remove(sel); removed = true; } }
     }
+    // Removing a configured group can delete the row that owns an open 协议 list (or shift the rows below it);
+    // close that list instead of leaving a stale owner behind (Qt would drop the cell widget and its popup).
+    if removed { dstate.set_combo_popup = None; }
 }
 
 /// compact_settings.SettingsDialog._use_detected_port (491–500): with a selected candidate row
@@ -2887,6 +2892,7 @@ fn paint_settings_serial(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state:
     let rows_h = dstate.serial_draft.as_ref().map(|d| d.rows.len()).unwrap_or(1).max(1) as f32;
     let y = card_rect.top() + 104.0;
     let mut selected_after: Option<usize> = None;
+    let mut serial_owner: Option<(usize, Rect, Vec<(String, String)>)> = None;
     {
         let draft = dstate.serial_draft.as_mut().unwrap();
         for (i, port) in draft.rows.iter_mut().enumerate() {
@@ -2904,13 +2910,46 @@ fn paint_settings_serial(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state:
             if text_input(ui, p, baud_rect, &mut baud_text, ui.id().with(("serial_baud", i)), true) {
                 if let Ok(v) = baud_text.parse::<i64>() { port.baud = v; }
             }
-            // _append_port_row 469–473: the combo items are ASCII / Modbus; anything not "modbus" shows ASCII.
-            let proto = if port.protocol.eq_ignore_ascii_case("modbus") { "Modbus".to_string() } else { "ASCII".to_string() };
+            // _append_port_row 469–475: the 协议 column is a FlatCombo (CleanCombo) cell widget with the items
+            // ASCII / Modbus (addItems, no itemData; _collect 719–720 maps currentText Modbus → "modbus" else
+            // "ascii"). It opens the shared CleanCombo list instead of cycling on click: the field shows the
+            // current text (anything not "modbus" → ASCII), a click opens on that row, picking stores the value
+            // key into port.protocol and closes; the list is painted by paint_settings after the footer.
+            let proto_text = if port.protocol.eq_ignore_ascii_case("modbus") { "modbus" } else { "ascii" };
+            let which = SetCombo::SerialProtocol(i);
+            let (proto_opts, proto_cur) = settings_combo_options(which, proto_text);
+            let proto_label = proto_opts[proto_cur].1.clone();
+            let proto_open = dstate.set_combo_popup.as_ref().map(|q| q.which) == Some(which);
             let combo = Rect::from_min_size(pos2(card_rect.left() + 396.0, cy - 15.0), vec2(card_rect.width() - 396.0 - 20.0, 30.0));
-            if field(ui, p, combo, &proto, true, ui.id().with(("serial_proto", i))) {
-                port.protocol = if port.protocol.eq_ignore_ascii_case("modbus") { "ascii".into() } else { "modbus".into() };
+            let proto_resp = ui.interact(combo, ui.id().with(("serial_proto", i)), Sense::click());
+            let proto_hovered = proto_resp.hovered();
+            if proto_hovered || proto_open { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+            paint_clean_combo_field(ui, p, combo, &proto_label, proto_hovered, proto_open, false);
+            if proto_resp.clicked() {
+                if proto_open { dstate.set_combo_popup = None; }
+                else {
+                    dstate.excel_src_popup = None;
+                    dstate.set_combo_popup = Some(SetComboPopup { which, active: proto_cur, scroll: 0.0 });
+                }
+            }
+            if dstate.set_combo_popup.as_ref().map(|q| q.which) == Some(which) {
+                serial_owner = Some((i, combo, proto_opts));
             }
             if row_resp.clicked() { selected_after = Some(i); }
+        }
+    }
+    // Record the open 协议 list's field/labels from the row that owns it this frame (a click on another row's
+    // field switches the owner inside the loop; the popup painter must see the matching rect immediately). If the
+    // owner row vanished (删除选中 cleared the list already, or a row was removed this frame) close the stale list.
+    if let Some(q) = dstate.set_combo_popup.as_ref().map(|q| q.which) {
+        if matches!(q, SetCombo::SerialProtocol(_)) {
+            match serial_owner {
+                Some((row, field_rect, opts)) if q == SetCombo::SerialProtocol(row) => {
+                    dstate.set_combo_field = Some(field_rect);
+                    dstate.set_combo_options = opts;
+                }
+                _ => { dstate.set_combo_popup = None; }
+            }
         }
     }
     if let Some(sel) = selected_after { if let Some(d) = dstate.serial_draft.as_mut() { d.selected = Some(sel); } }
@@ -3140,7 +3179,7 @@ pub fn initial_combo_scroll(len: usize, cur: usize) -> f32 {
 
 /// Which Settings-dialog simple combo owns an open dropdown list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SetCombo { DisplayScaleMode, SafetyOnFailure, SafetyCrash }
+pub enum SetCombo { DisplayScaleMode, SafetyOnFailure, SafetyCrash, SerialProtocol(usize) }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SetComboPopup { pub which: SetCombo, pub active: usize, pub scroll: f32 }
@@ -3151,6 +3190,10 @@ pub const DISPLAY_SCALE_MODE_OPTIONS: [(&str, &str); 2] = [("自动（按桌面�
 pub const SAFETY_ON_FAILURE_OPTIONS: [(&str, &str); 2] = [("全部关断（安全）", "shut_all"), ("保持当前设定", "hold")];
 /// compact_settings 644–647 (_combo): 安全 → 窗口崩溃/失联时.
 pub const SAFETY_CRASH_POLICY_OPTIONS: [(&str, &str); 2] = [("保证实际流量归零（关阀并归零）", "zero"), ("保持实际流量不变（不关阀、不设零）", "keep")];
+/// compact_settings 469–472 (_append_port_row): (label, value) of the 串口表 协议 column FlatCombo —
+/// combo.addItems(["ASCII", "Modbus"]) and setCurrentText("Modbus" if protocol.lower() == "modbus" else "ASCII").
+/// _collect 719–720 stores "modbus" when the current text is Modbus (case-insensitive) else "ascii".
+pub const SERIAL_PROTOCOL_OPTIONS: [(&str, &str); 2] = [("ASCII", "ascii"), ("Modbus", "modbus")];
 
 /// Options of a Settings simple combo as (key = stored value, label) plus the current row = Python _combo 114–119:
 /// addItem(label, value) for each pair, then setCurrentIndex(max(0, findData(current))) — a missing current value
@@ -3160,9 +3203,15 @@ pub fn settings_combo_options(which: SetCombo, current: &str) -> (Vec<(String, S
         SetCombo::DisplayScaleMode => &DISPLAY_SCALE_MODE_OPTIONS,
         SetCombo::SafetyOnFailure => &SAFETY_ON_FAILURE_OPTIONS,
         SetCombo::SafetyCrash => &SAFETY_CRASH_POLICY_OPTIONS,
+        SetCombo::SerialProtocol(_) => &SERIAL_PROTOCOL_OPTIONS,
     };
     let options: Vec<(String, String)> = table.iter().map(|(l, v)| (v.to_string(), l.to_string())).collect();
-    let cur = table.iter().position(|(_, v)| *v == current).unwrap_or(0);
+    // 串口表 协议 (_append_port_row 470–472): currentText is set to Modbus only when protocol.lower() == "modbus",
+    // anything else shows ASCII — so the current row is 1 for a case-insensitive "modbus" and 0 otherwise.
+    let cur = match which {
+        SetCombo::SerialProtocol(_) => if current.eq_ignore_ascii_case("modbus") { 1 } else { 0 },
+        _ => table.iter().position(|(_, v)| *v == current).unwrap_or(0),
+    };
     (options, cur)
 }
 

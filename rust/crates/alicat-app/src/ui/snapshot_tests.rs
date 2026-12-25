@@ -20357,3 +20357,178 @@ fn settings_display_and_safety_combos_open_cleancombo_lists_and_pick_keyboard_es
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn settings_serial_protocol_column_opens_cleancombo_lists_and_picks_like_python() {
+    // P5c part 179: compact_settings._append_port_row 464–475 builds the 协议 column cell widget as
+    // combo = FlatCombo(); combo.addItems(["ASCII", "Modbus"]); combo.setCurrentText("Modbus" if
+    // getattr(port, "protocol", "ascii").lower() == "modbus" else "ASCII"); combo.view().setStyleSheet(POPUP_STYLE);
+    // port_table.setRowHeight(row, 33); port_table.setCellWidget(row, 6, combo). _collect 719–720 writes
+    // protocol = "modbus" if combo.currentText().lower() == "modbus" else "ascii". Rust showed the cell through
+    // field() and cycled ASCII ↔ Modbus on click; it now opens the shared CleanCombo list: the cell shows the current
+    // text (anything not "modbus" → ASCII), a click opens the two-row list on Modbus when protocol is modbus else
+    // ASCII, picking a row writes the value key (ascii / modbus) to that row's port.protocol and closes; a second
+    // click on the cell closes; Esc closes only the list; Enter picks the highlighted row without pressing 保存.
+    use egui_kittest::Harness;
+    use crate::ui::dialogs::{combo_popup_rect, combo_popup_row_rect, serial_remove_selected, settings_combo_options, DialogState, SerialDraft, SetCombo, SetComboPopup};
+    use crate::ui::Dialog;
+    // (A) pure: addItems labels + setCurrentText mapping and _collect's modbus test (case-insensitive, anything else ASCII)
+    let (o, c) = settings_combo_options(SetCombo::SerialProtocol(0), "ascii");
+    assert_eq!((o, c), (vec![("ascii".to_string(), "ASCII".to_string()), ("modbus".to_string(), "Modbus".to_string())], 0));
+    assert_eq!(settings_combo_options(SetCombo::SerialProtocol(3), "modbus").1, 1);
+    assert_eq!(settings_combo_options(SetCombo::SerialProtocol(1), "MODBUS").1, 1, "protocol.lower() == \"modbus\" shows Modbus");
+    assert_eq!(settings_combo_options(SetCombo::SerialProtocol(1), "weird").1, 0, "anything else shows ASCII");
+    assert_eq!(settings_combo_options(SetCombo::DisplayScaleMode, "auto").1, 0, "other SetCombo variants keep their exact lookup");
+    // removing the row that owns an open 协议 list closes the list (helper clears set_combo_popup)
+    let cfg = demo_config();
+    let mut st = DialogState::default();
+    st.serial_draft = Some(SerialDraft::from_ports(&cfg.ports));
+    st.serial_draft.as_mut().unwrap().selected = Some(0);
+    st.set_combo_popup = Some(SetComboPopup { which: SetCombo::SerialProtocol(0), active: 0, scroll: 0.0 });
+    serial_remove_selected(&mut st);
+    assert!(st.serial_draft.as_ref().unwrap().rows.is_empty() && st.set_combo_popup.is_none(), "removing the list owner clears the open list");
+    // (B) kittest through the dialog
+    let dir = std::env::temp_dir().join(format!("alicat-serialproto-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    let path = dir.join("serial-proto.json");
+    let cfg_proto = state.cfg.ports[0].protocol.clone();
+    state.config_path_override = Some(path.clone()); state.stats_path = dir.join("s.json"); state.set_session_base(dir.join("logs"));
+    state.freeze_poll = true; state.logs.clear();
+    let mut v = MainView::dialog_only(state, Dialog::Settings);
+    v.dialog_state.serial_ports_override = Some(Vec::new());
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let count_col = |im: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < im.width() && (y as u32) < im.height() { let px = im.get_pixel(x as u32, y as u32); if px[0] == c[0] && px[1] == c[1] && px[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let count_bluish = |im: &image::RgbaImage, r: egui::Rect| -> usize {
+        let mut n = 0usize;
+        let inner = egui::Rect::from_min_max(egui::pos2(r.left() + 8.0, r.top() + 3.0), egui::pos2(r.right() - 8.0, r.bottom() - 3.0));
+        for y in inner.top().floor() as i32..=inner.bottom().ceil() as i32 { for x in inner.left().floor() as i32..=inner.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < im.width() && (y as u32) < im.height() { let px = im.get_pixel(x as u32, y as u32); if px[2] as i32 - px[0] as i32 > 30 { n += 1; } }
+        } }
+        n
+    };
+    let white = [0xFFu8, 0xFF, 0xFF]; let border_c = [0xD0u8, 0xD5, 0xDD]; let pill_c = [0xEFu8, 0xF4, 0xFF]; let focus_c = [0x84u8, 0xAD, 0xFF];
+    let rect = h.state().last_layout.window;
+    // 串口 page content card (observed through the rendered 协议 cell): card.left = rect.left+32, card.top = rect.top+340,
+    // card.width = 920 → 协议 combo = (rect.left+428, rect.top+429 + i*40, 504, 30).
+    let card = egui::Rect::from_min_size(egui::pos2(rect.left() + 32.0, rect.top() + 340.0), egui::vec2(920.0, 427.0));
+    let proto_field = |i: usize| egui::Rect::from_min_size(egui::pos2(card.left() + 396.0, card.top() + 104.0 + i as f32 * 40.0 - 15.0), egui::vec2(card.width() - 396.0 - 20.0, 30.0));
+    let proto = |h: &Harness<MainView>, i: usize| -> String { h.state().dialog_state.serial_draft.as_ref().unwrap().rows[i].protocol.clone() };
+    let rows_n = |h: &Harness<MainView>| -> usize { h.state().dialog_state.serial_draft.as_ref().unwrap().rows.len() };
+    let d0 = h.state().dialog_state.serial_draft.clone().expect("serial draft initialised");
+    assert!(h.state().dialog == Dialog::Settings && h.state().dialog_state.settings_tab == 0);
+    assert_eq!((d0.rows.len(), d0.rows[0].id.as_str(), d0.rows[0].protocol.as_str()), (1, "bus1", "ascii"));
+    let f0 = proto_field(0);
+    assert_eq!((f0.left(), f0.top(), f0.width(), f0.height()), (rect.left() + 428.0, rect.top() + 429.0, 504.0, 30.0), "协议 cell geometry");
+    let pcur = settings_combo_options(SetCombo::SerialProtocol(0), &d0.rows[0].protocol).1;
+    lclick(&mut h, f0.center());
+    let pop = h.state().dialog_state.set_combo_popup.clone().expect("协议 cell opens its list");
+    assert_eq!((pop.which, pop.active, pop.scroll), (SetCombo::SerialProtocol(0), pcur, 0.0), "opens on the current protocol (ASCII here)");
+    assert_eq!(proto(&h, 0), d0.rows[0].protocol, "opening the list does not change the draft");
+    assert_eq!(h.state().dialog, Dialog::Settings);
+    let popup = combo_popup_rect(f0, 2, rect);
+    assert_eq!((popup.left(), popup.top(), popup.width(), popup.height()), (f0.left(), f0.bottom(), 504.0, 2.0 * 28.0 + 12.0), "list is as wide as the 协议 cell, 2 rows × 28 + 12, flush below the field");
+    let img = h.render().expect("render open 协议 list");
+    assert!(count_col(&img, popup, white) > 5000, "white list panel");
+    assert!(count_col(&img, popup, border_c) > 100, "1 px #D0D5DD border, radius 10");
+    let arow = combo_popup_row_rect(popup, 0.0, pop.active);
+    let apill = egui::Rect::from_min_size(egui::pos2(arow.left(), arow.top() + 4.0), egui::vec2(arow.width(), 20.0));
+    assert!(count_col(&img, apill, pill_c) > 2000 && count_bluish(&img, apill) > 15, "active protocol row shows the #EFF4FF pill and #1D4ED8 accent ink");
+    assert!(count_col(&img, f0, focus_c) > 40, "the open cell shows the #84ADFF focus border: {}", count_col(&img, f0, focus_c));
+    // pick Modbus (row 1) → protocol "modbus" in the draft only; the list closes; nothing saved/applied
+    lclick(&mut h, combo_popup_row_rect(popup, 0.0, 1).center());
+    assert!(h.state().dialog_state.set_combo_popup.is_none(), "picking a row closes the list");
+    assert_eq!(proto(&h, 0), "modbus", "协议 stores the value key \"modbus\" (= _collect currentText Modbus)");
+    assert_eq!(h.state().dialog, Dialog::Settings);
+    assert_eq!(h.state().state.cfg.ports[0].protocol, cfg_proto, "cfg untouched until 保存/应用");
+    assert!(!path.exists());
+    // keyboard: reopen on Modbus (row 1), ArrowUp → ASCII (row 0), Enter picks it without pressing 保存
+    lclick(&mut h, f0.center());
+    let pop = h.state().dialog_state.set_combo_popup.clone().unwrap();
+    assert_eq!((pop.which, pop.active), (SetCombo::SerialProtocol(0), 1), "reopened on Modbus");
+    key(&mut h, egui::Key::ArrowUp);
+    assert_eq!(h.state().dialog_state.set_combo_popup.as_ref().unwrap().active, 0);
+    key(&mut h, egui::Key::Enter);
+    assert!(h.state().dialog_state.set_combo_popup.is_none(), "Enter picks the highlighted row and closes the list");
+    assert_eq!(proto(&h, 0), "ascii");
+    assert_eq!(h.state().dialog, Dialog::Settings, "Enter with the list open does NOT press the default 保存 button");
+    assert!(h.state().dialog_state.settings_applied_at.is_none() && !path.exists(), "nothing applied or saved");
+    assert_eq!(h.state().state.cfg.ports[0].protocol, cfg_proto);
+    // field toggle, outside click, Esc-only-list
+    lclick(&mut h, f0.center());
+    assert!(h.state().dialog_state.set_combo_popup.is_some());
+    lclick(&mut h, f0.center());
+    assert!(h.state().dialog_state.set_combo_popup.is_none(), "a second click on the cell hides the list");
+    lclick(&mut h, f0.center());
+    lclick(&mut h, egui::pos2(rect.left() + 60.0, rect.top() + 120.0));
+    assert!(h.state().dialog_state.set_combo_popup.is_none() && h.state().dialog == Dialog::Settings, "outside click closes the list only");
+    lclick(&mut h, f0.center());
+    key(&mut h, egui::Key::Escape);
+    assert!(h.state().dialog_state.set_combo_popup.is_none() && h.state().dialog == Dialog::Settings, "Esc hides the list and leaves the settings dialog open");
+    // add a second row through 添加串口组 while row 0's 协议 list is open (button at x 52..144 is outside the 504-wide
+    // list at x 428..932): that is an outside click for the popup — the list closes without swallowing the click and
+    // the button still appends port2 (default protocol ascii)
+    lclick(&mut h, f0.center());
+    lclick(&mut h, combo_popup_row_rect(combo_popup_rect(f0, 2, rect), 0.0, 1).center());
+    assert_eq!(proto(&h, 0), "modbus");
+    lclick(&mut h, f0.center());
+    assert_eq!(h.state().dialog_state.set_combo_popup.as_ref().unwrap().active, 1);
+    let add_center = egui::pos2(card.left() + 20.0 + 46.0, card.top() + 104.0 + 24.0 + 15.0);
+    lclick(&mut h, add_center);
+    assert_eq!(rows_n(&h), 2, "添加串口组 appended port2 even though the open list saw an outside click");
+    assert_eq!(proto(&h, 1), "ascii");
+    assert!(h.state().dialog_state.set_combo_popup.is_none(), "the outside click on 添加串口组 closed the 协议 list");
+    assert_eq!(h.state().dialog, Dialog::Settings);
+    // reopen row 0's list on Modbus (row 1) before testing the grab by row 1's cell
+    lclick(&mut h, f0.center());
+    assert_eq!(h.state().dialog_state.set_combo_popup.as_ref().map(|q| (q.which, q.active)), Some((SetCombo::SerialProtocol(0), 1)));
+    // row 0's open list (459..527) covers row 1's 协议 cell centre (y 484): that click picks row 0's option 0 (ASCII) and
+    // closes the list — row 1's cell never receives it (Qt popup grabs the mouse)
+    let f1 = proto_field(1);
+    assert_eq!((f1.left(), f1.top(), f1.width(), f1.height()), (rect.left() + 428.0, rect.top() + 469.0, 504.0, 30.0));
+    let hit_row = ((f1.center().y - (popup.top() + 6.0)) / 28.0).floor() as usize;
+    assert_eq!(hit_row, 0, "row 1's cell centre lies over row 0's list row 0 (ASCII)");
+    lclick(&mut h, f1.center());
+    assert!(h.state().dialog_state.set_combo_popup.is_none(), "the click on row 0's list picked ASCII and closed it");
+    assert_eq!((proto(&h, 0).as_str(), proto(&h, 1).as_str()), ("ascii", "ascii"), "row 0 changed; row 1's cell received nothing");
+    assert_eq!(h.state().dialog, Dialog::Settings);
+    // now row 1's own 协议 list opens on ASCII, picks Modbus; row 0 stays ASCII; cfg untouched
+    lclick(&mut h, f1.center());
+    let pop = h.state().dialog_state.set_combo_popup.clone().expect("row 1's 协议 cell opens its list");
+    assert_eq!((pop.which, pop.active), (SetCombo::SerialProtocol(1), 0));
+    let popup1 = combo_popup_rect(f1, 2, rect);
+    assert_eq!((popup1.left(), popup1.top(), popup1.width(), popup1.height()), (f1.left(), f1.bottom(), 504.0, 68.0), "row 1's list hangs under row 1's cell (realized without clamping at 807)");
+    lclick(&mut h, combo_popup_row_rect(popup1, 0.0, 1).center());
+    assert!(h.state().dialog_state.set_combo_popup.is_none());
+    assert_eq!((proto(&h, 0).as_str(), proto(&h, 1).as_str()), ("ascii", "modbus"), "picking in row 1 writes only row 1");
+    assert_eq!(h.state().dialog, Dialog::Settings);
+    assert_eq!(h.state().state.cfg.ports[0].protocol, cfg_proto, "cfg untouched");
+    assert!(!path.exists());
+    // Esc on row 1's list closes only the list; the next Esc closes the dialog
+    lclick(&mut h, f1.center());
+    assert_eq!(h.state().dialog_state.set_combo_popup.as_ref().unwrap().active, 1);
+    key(&mut h, egui::Key::Escape);
+    assert!(h.state().dialog_state.set_combo_popup.is_none() && h.state().dialog == Dialog::Settings, "Esc hides row 1's list only");
+    assert_eq!(proto(&h, 1), "modbus", "Esc leaves the selected protocol as it was");
+    key(&mut h, egui::Key::Escape);
+    assert_eq!(h.state().dialog, Dialog::None);
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
