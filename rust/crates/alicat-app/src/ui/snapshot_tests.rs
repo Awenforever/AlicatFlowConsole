@@ -7945,12 +7945,25 @@ fn settings_safety_page_edits_and_saves_through_the_dialog_like_python() {
     // right column: label right at left+590, control (left+600, y−15) 210×30 → centre (729, y).
     let row_y = |i: f32| 332.0 + 78.0 + i * 44.0;
     let save_btn = egui::pos2(984.0 - 24.0 - 56.0 + 28.0, 807.0 - 52.0 + 15.0);
-    // (1) 写入失败时 combo: click cycles shut_all → hold
+    // P5c part 178: the two combos are CleanCombo dropdown lists now (no cycling). A click opens the list on the
+    // current value; clicking the other row picks it and closes the list (value 0/1 → shut_all|hold / zero|keep).
+    let combo_field = |row: f32| egui::Rect::from_min_size(egui::pos2(324.0 - 150.0, row_y(row) - 15.0), egui::vec2(300.0, 30.0));
+    // (1) 写入失败时 combo: open (shut_all) → pick 保持当前设定 (hold)
     lclick(&mut harn, egui::pos2(324.0, row_y(0.0)));
-    assert_eq!(draft(&harn).on_failure, "hold", "failure combo toggled to hold");
-    // (2) 窗口崩溃/失联时 combo: click cycles zero → keep
+    let pop = harn.state().dialog_state.set_combo_popup.clone().expect("failure combo opens its list");
+    assert_eq!((pop.which, pop.active), (crate::ui::dialogs::SetCombo::SafetyOnFailure, 0), "the list opens on shut_all");
+    let fpr = crate::ui::dialogs::combo_popup_rect(combo_field(0.0), 2, harn.state().last_layout.window);
+    lclick(&mut harn, crate::ui::dialogs::combo_popup_row_rect(fpr, 0.0, 1).center());
+    assert!(harn.state().dialog_state.set_combo_popup.is_none(), "picking a row closes the list");
+    assert_eq!(draft(&harn).on_failure, "hold", "failure combo picked hold");
+    // (2) 窗口崩溃/失联时 combo: open (zero) → pick 保持实际流量不变 (keep)
     lclick(&mut harn, egui::pos2(324.0, row_y(1.0)));
-    assert_eq!(draft(&harn).crash_policy, "keep", "crash combo toggled to keep");
+    let pop = harn.state().dialog_state.set_combo_popup.clone().expect("crash combo opens its list");
+    assert_eq!((pop.which, pop.active), (crate::ui::dialogs::SetCombo::SafetyCrash, 0), "the list opens on zero");
+    let cpr = crate::ui::dialogs::combo_popup_rect(combo_field(1.0), 2, harn.state().last_layout.window);
+    lclick(&mut harn, crate::ui::dialogs::combo_popup_row_rect(cpr, 0.0, 1).center());
+    assert!(harn.state().dialog_state.set_combo_popup.is_none(), "picking a row closes the list");
+    assert_eq!(draft(&harn).crash_policy, "keep", "crash combo picked keep");
     // (3) 轮询间隔: click focuses the numeric field; Ctrl+A selects 200; typing replaces it
     lclick(&mut harn, egui::pos2(729.0, row_y(0.0)));
     ctrl_a(&mut harn);
@@ -8439,9 +8452,17 @@ fn settings_display_page_edits_and_saves_through_the_dialog_like_python() {
     ctrl_a(&mut harn);
     type_text(&mut harn, "1.8");
     assert_eq!(draft(&harn).ui_scale, "1.00", "the disabled 缩放倍数 field ignores clicks and typing in auto mode");
-    // (2) switch 界面缩放 to 手动 by clicking the combo: the scale field becomes editable
+    // (2) switch 界面缩放 to 手动 through the CleanCombo list (P5c part 178): a click opens the list on 自动, a click on
+    //     手动 picks it and closes the list; the scale field becomes editable on the next frame
     lclick(&mut harn, egui::pos2(324.0, row_y(1.0)));
-    assert_eq!(draft(&harn).scale_mode, "manual", "scale mode combo toggled to manual");
+    let pop = harn.state().dialog_state.set_combo_popup.clone().expect("界面缩放 opens its list");
+    assert_eq!(pop.which, crate::ui::dialogs::SetCombo::DisplayScaleMode, "the scale-mode combo owns the list");
+    assert_eq!(pop.active, crate::ui::dialogs::settings_combo_options(crate::ui::dialogs::SetCombo::DisplayScaleMode, &draft(&harn).scale_mode).1, "the list opens on the current mode");
+    let mfield = egui::Rect::from_min_size(egui::pos2(324.0 - 150.0, row_y(1.0) - 15.0), egui::vec2(300.0, 30.0));
+    let mpr = crate::ui::dialogs::combo_popup_rect(mfield, 2, harn.state().last_layout.window);
+    lclick(&mut harn, crate::ui::dialogs::combo_popup_row_rect(mpr, 0.0, 1).center());
+    assert!(harn.state().dialog_state.set_combo_popup.is_none(), "picking a row closes the list");
+    assert_eq!(draft(&harn).scale_mode, "manual", "scale mode picked 手动 from the list");
     lclick(&mut harn, egui::pos2(729.0, row_y(1.0)));
     ctrl_a(&mut harn);
     type_text(&mut harn, "1.5");
@@ -20121,6 +20142,216 @@ fn device_dialog_unit_id_and_port_group_combos_open_cleancombo_lists_like_python
     lclick(&mut h, port_field.center());
     key(&mut h, egui::Key::Escape);
     assert!(h.state().dialog_state.dev_combo_popup.is_none() && h.state().dialog == Dialog::Device(0), "Esc hides the list and leaves the dialog open");
+    key(&mut h, egui::Key::Escape);
+    assert_eq!(h.state().dialog, Dialog::None);
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_display_and_safety_combos_open_cleancombo_lists_and_pick_keyboard_esc_outside_like_python() {
+    // P5c part 178: compact_settings._combo 114–119 builds FlatCombo (CleanCombo) widgets for the simple settings
+    // choices: 显示 → 界面缩放 (617–619: (("自动（按桌面宽度）","auto"),("手动","manual")), ui_scale_mode); 安全 → 写入失败时
+    // failure_combo (641–643: (("全部关断（安全）","shut_all"),("保持当前设定","hold"))) and 窗口崩溃/失联时 crash_combo
+    // (644–647: (("保证实际流量归零（关阀并归零）","zero"),("保持实际流量不变（不关阀、不设零）","keep"))). _combo adds each
+    // (label, value) and selects max(0, findData(current)). Rust still cycled these on click; they now open the shared
+    // CleanCombo list (white radius-10 panel, #D0D5DD border, 28 px rows, #EFF4FF pill / #1D4ED8 ink, #84ADFF field
+    // border while open). A click opens on the current row, picking a row stores its value (auto/manual, shut_all/hold,
+    // zero/keep) and closes; a second click on the field closes; Esc closes only the list (Enter picks the highlighted
+    // row and never presses 保存); outside clicks close without swallowing the click — on the safety page an open
+    // 写入失败时 list (425..493) covers the 窗口崩溃/失联时 field centre (y 454), so clicking there picks the failure row
+    // under the pointer (the crash field never receives it); picking 手动 enables the 缩放倍数 field for editing.
+    use egui_kittest::Harness;
+    use crate::ui::dialogs::{combo_popup_rect, combo_popup_row_rect, settings_combo_options, SetCombo};
+    use crate::ui::Dialog;
+    // (A) pure options == Python _combo tables
+    let (o, c) = settings_combo_options(SetCombo::DisplayScaleMode, "auto");
+    assert_eq!((o, c), (vec![("auto".to_string(), "自动（按桌面宽度）".to_string()), ("manual".to_string(), "手动".to_string())], 0));
+    assert_eq!(settings_combo_options(SetCombo::DisplayScaleMode, "manual").1, 1);
+    assert_eq!(settings_combo_options(SetCombo::DisplayScaleMode, "bogus").1, 0, "findData miss → max(0, −1) = 0");
+    let (o, c) = settings_combo_options(SetCombo::SafetyOnFailure, "shut_all");
+    assert_eq!((o, c), (vec![("shut_all".to_string(), "全部关断（安全）".to_string()), ("hold".to_string(), "保持当前设定".to_string())], 0));
+    assert_eq!(settings_combo_options(SetCombo::SafetyOnFailure, "hold").1, 1);
+    let (o, c) = settings_combo_options(SetCombo::SafetyCrash, "zero");
+    assert_eq!((o, c), (vec![("zero".to_string(), "保证实际流量归零（关阀并归零）".to_string()), ("keep".to_string(), "保持实际流量不变（不关阀、不设零）".to_string())], 0));
+    assert_eq!(settings_combo_options(SetCombo::SafetyCrash, "keep").1, 1);
+    let dir = std::env::temp_dir().join(format!("alicat-setcombo-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str| -> (UiState, std::path::PathBuf) {
+        let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+        let path = dir.join(format!("{name}.json"));
+        st.config_path_override = Some(path.clone()); st.stats_path = dir.join(format!("{name}.stats.json")); st.set_session_base(dir.join(format!("{name}.logs")));
+        st.freeze_poll = true; st.logs.clear();
+        (st, path)
+    };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let ctrl_a = |h: &mut Harness<MainView>| {
+        let m = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: m }); h.step();
+        h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: false, repeat: false, modifiers: m }); h.step(); h.step();
+    };
+    let type_text = |h: &mut Harness<MainView>, s: &str| { h.event(egui::Event::Text(s.to_string())); h.step(); h.step(); };
+    let count_col = |im: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < im.width() && (y as u32) < im.height() { let px = im.get_pixel(x as u32, y as u32); if px[0] == c[0] && px[1] == c[1] && px[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let count_bluish = |im: &image::RgbaImage, r: egui::Rect| -> usize {
+        let mut n = 0usize;
+        let inner = egui::Rect::from_min_max(egui::pos2(r.left() + 8.0, r.top() + 3.0), egui::pos2(r.right() - 8.0, r.bottom() - 3.0));
+        for y in inner.top().floor() as i32..=inner.bottom().ceil() as i32 { for x in inner.left().floor() as i32..=inner.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < im.width() && (y as u32) < im.height() { let px = im.get_pixel(x as u32, y as u32); if px[2] as i32 - px[0] as i32 > 30 { n += 1; } }
+        } }
+        n
+    };
+    let white = [0xFFu8, 0xFF, 0xFF]; let border_c = [0xD0u8, 0xD5, 0xDD]; let pill_c = [0xEFu8, 0xF4, 0xFF]; let focus_c = [0x84u8, 0xAD, 0xFF];
+    // ---------------- (B) 显示 → 界面缩放
+    let (st, path) = mk("display");
+    let mut v = MainView::dialog_only(st, Dialog::Settings);
+    v.dialog_state.settings_tab = 3;
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let rect = h.state().last_layout.window;
+    // 显示 content card = (rect.left+24, rect.top+332)..; row_y(i) = card.top+78+i*44; controls (x, y−15, w, 30).
+    let row_y = |i: f32| rect.top() + 332.0 + 78.0 + i * 44.0;
+    let mode_field = egui::Rect::from_min_size(egui::pos2(rect.left() + 24.0 + 150.0, row_y(1.0) - 15.0), egui::vec2(300.0, 30.0));
+    let scale_field_center = egui::pos2(rect.left() + 24.0 + 600.0 + 105.0, row_y(1.0));
+    let d0 = h.state().dialog_state.display_draft.clone().expect("display draft initialised");
+    let cur0 = settings_combo_options(SetCombo::DisplayScaleMode, &d0.scale_mode).1;
+    lclick(&mut h, mode_field.center());
+    let pop = h.state().dialog_state.set_combo_popup.clone().expect("界面缩放 opens its list");
+    assert_eq!((pop.which, pop.active, pop.scroll), (SetCombo::DisplayScaleMode, cur0, 0.0), "opens on the current mode");
+    assert_eq!(h.state().dialog_state.display_draft.as_ref().unwrap().scale_mode, d0.scale_mode, "opening the list does not change the draft");
+    let popup = combo_popup_rect(mode_field, 2, rect);
+    assert_eq!((popup.left(), popup.top(), popup.width(), popup.height()), (mode_field.left(), mode_field.bottom(), 300.0, 2.0 * 28.0 + 12.0), "field-width list, 2 rows × 28 + 2×6 padding, flush under the field");
+    let img = h.render().expect("render open 界面缩放 list");
+    assert!(count_col(&img, popup, white) > 5000, "white list panel");
+    assert!(count_col(&img, popup, border_c) > 100, "1 px #D0D5DD border, radius 10");
+    let arow = combo_popup_row_rect(popup, 0.0, pop.active);
+    let apill = egui::Rect::from_min_size(egui::pos2(arow.left(), arow.top() + 4.0), egui::vec2(arow.width(), 20.0));
+    assert!(count_col(&img, apill, pill_c) > 2000 && count_bluish(&img, apill) > 15, "active mode row shows the #EFF4FF pill and #1D4ED8 accent ink");
+    assert!(count_col(&img, mode_field, focus_c) > 40, "the open field shows the #84ADFF focus border: {}", count_col(&img, mode_field, focus_c));
+    // pick 手动 (row 1) → scale_mode manual, the list closes, and 缩放倍数 becomes editable
+    lclick(&mut h, combo_popup_row_rect(popup, 0.0, 1).center());
+    assert!(h.state().dialog_state.set_combo_popup.is_none(), "picking a row closes the list");
+    assert_eq!(h.state().dialog_state.display_draft.as_ref().unwrap().scale_mode, "manual", "draft.scale_mode takes the value key \"manual\"");
+    assert_eq!(h.state().dialog, Dialog::Settings);
+    assert_eq!(h.state().state.cfg.ui_scale_mode, d0.scale_mode, "cfg untouched until 保存");
+    assert!(!path.exists());
+    lclick(&mut h, scale_field_center); ctrl_a(&mut h); type_text(&mut h, "1.5");
+    assert_eq!(h.state().dialog_state.display_draft.as_ref().unwrap().ui_scale, "1.5", "manual enables editing 缩放倍数");
+    // keyboard: reopen on 手动 (row 1), ArrowUp → 自动 (row 0), Enter picks it without pressing 保存
+    lclick(&mut h, mode_field.center());
+    let pop = h.state().dialog_state.set_combo_popup.clone().unwrap();
+    assert_eq!((pop.which, pop.active), (SetCombo::DisplayScaleMode, 1), "reopened on the picked mode");
+    key(&mut h, egui::Key::ArrowUp);
+    assert_eq!(h.state().dialog_state.set_combo_popup.as_ref().unwrap().active, 0, "ArrowUp moves the highlight to 自动");
+    key(&mut h, egui::Key::Enter);
+    assert!(h.state().dialog_state.set_combo_popup.is_none(), "Enter picks the highlighted row and closes the list");
+    assert_eq!(h.state().dialog_state.display_draft.as_ref().unwrap().scale_mode, "auto");
+    assert_eq!(h.state().dialog, Dialog::Settings, "Enter with the list open does NOT press the default 保存 button");
+    assert!(h.state().dialog_state.settings_applied_at.is_none() && !path.exists(), "nothing applied or saved");
+    assert_eq!(h.state().state.cfg.ui_scale_mode, d0.scale_mode, "cfg still untouched");
+    // field click toggles; outside click closes; Esc closes only the list, the next Esc closes the dialog
+    lclick(&mut h, mode_field.center());
+    assert!(h.state().dialog_state.set_combo_popup.is_some());
+    lclick(&mut h, mode_field.center());
+    assert!(h.state().dialog_state.set_combo_popup.is_none(), "a second click on the field hides the list");
+    lclick(&mut h, mode_field.center());
+    lclick(&mut h, egui::pos2(rect.left() + 60.0, rect.top() + 120.0));
+    assert!(h.state().dialog_state.set_combo_popup.is_none() && h.state().dialog == Dialog::Settings, "outside click closes the list only");
+    lclick(&mut h, mode_field.center());
+    key(&mut h, egui::Key::Escape);
+    assert!(h.state().dialog_state.set_combo_popup.is_none() && h.state().dialog == Dialog::Settings, "Esc hides the list and leaves the settings dialog open");
+    key(&mut h, egui::Key::Escape);
+    assert_eq!(h.state().dialog, Dialog::None, "a second Esc closes the dialog as before");
+    drop(h);
+    // ---------------- (C) 安全 → 写入失败时 / 窗口崩溃/失联时
+    let (st, path) = mk("safety");
+    let mut v = MainView::dialog_only(st, Dialog::Settings);
+    v.dialog_state.settings_tab = 2;
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let s0 = h.state().dialog_state.safety_draft.clone().expect("safety draft initialised");
+    let failure_field = egui::Rect::from_min_size(egui::pos2(rect.left() + 24.0 + 150.0, row_y(0.0) - 15.0), egui::vec2(300.0, 30.0));
+    let crash_field = egui::Rect::from_min_size(egui::pos2(rect.left() + 24.0 + 150.0, row_y(1.0) - 15.0), egui::vec2(300.0, 30.0));
+    lclick(&mut h, failure_field.center());
+    let fcur = settings_combo_options(SetCombo::SafetyOnFailure, &s0.on_failure).1;
+    let pop = h.state().dialog_state.set_combo_popup.clone().expect("写入失败时 opens its list");
+    assert_eq!((pop.which, pop.active), (SetCombo::SafetyOnFailure, fcur), "opens on the current failure policy");
+    let fpopup = combo_popup_rect(failure_field, 2, rect);
+    assert_eq!((fpopup.left(), fpopup.top(), fpopup.width(), fpopup.height()), (failure_field.left(), failure_field.bottom(), 300.0, 68.0));
+    let imgf = h.render().expect("render open 写入失败时 list");
+    assert!(count_col(&imgf, fpopup, white) > 5000 && count_col(&imgf, fpopup, border_c) > 100, "white panel with #D0D5DD border");
+    let frow = combo_popup_row_rect(fpopup, 0.0, pop.active);
+    let fpill = egui::Rect::from_min_size(egui::pos2(frow.left(), frow.top() + 4.0), egui::vec2(frow.width(), 20.0));
+    assert!(count_col(&imgf, fpill, pill_c) > 2000 && count_bluish(&imgf, fpill) > 15, "active failure row shows pill and accent ink");
+    assert!(count_col(&imgf, failure_field, focus_c) > 40, "open 写入失败时 field shows the #84ADFF focus border");
+    // pick row 1 → 保持当前设定 (hold)
+    lclick(&mut h, combo_popup_row_rect(fpopup, 0.0, 1).center());
+    assert!(h.state().dialog_state.set_combo_popup.is_none());
+    assert_eq!(h.state().dialog_state.safety_draft.as_ref().unwrap().on_failure, "hold", "failure combo stores the value key \"hold\"");
+    assert_eq!(h.state().dialog, Dialog::Settings);
+    assert_eq!(h.state().state.cfg.safety.on_failure, s0.on_failure, "cfg untouched");
+    assert!(!path.exists());
+    // reopen on 保持当前设定 (row 1), ArrowUp → row 0, Enter picks 全部关断 (shut_all) without 保存
+    lclick(&mut h, failure_field.center());
+    assert_eq!(h.state().dialog_state.set_combo_popup.as_ref().unwrap().active, 1);
+    key(&mut h, egui::Key::ArrowUp);
+    assert_eq!(h.state().dialog_state.set_combo_popup.as_ref().unwrap().active, 0);
+    key(&mut h, egui::Key::Enter);
+    assert!(h.state().dialog_state.set_combo_popup.is_none() && h.state().dialog == Dialog::Settings, "Enter picks the row; the dialog stays open");
+    assert_eq!(h.state().dialog_state.safety_draft.as_ref().unwrap().on_failure, "shut_all");
+    assert!(!path.exists() && h.state().state.cfg.safety.on_failure == s0.on_failure, "nothing saved");
+    // the open 写入失败时 list (425..493) covers the 窗口崩溃/失联时 field centre (y 454, x 324): that click picks the failure row
+    // under the pointer and closes the list — the crash field never receives it
+    lclick(&mut h, failure_field.center());
+    assert_eq!(h.state().dialog_state.set_combo_popup.as_ref().unwrap().which, SetCombo::SafetyOnFailure);
+    let hit = ((crash_field.center().y - (fpopup.top() + 6.0)) / 28.0).floor() as usize;
+    assert_eq!(hit, 0, "the crash field centre lies over failure row 0 (全部关断（安全）)");
+    lclick(&mut h, crash_field.center());
+    assert!(h.state().dialog_state.set_combo_popup.is_none(), "the click on the failure row picked it and closed the list");
+    assert_eq!(h.state().dialog_state.safety_draft.as_ref().unwrap().on_failure, "shut_all");
+    assert_eq!(h.state().dialog_state.safety_draft.as_ref().unwrap().crash_policy, s0.crash_policy, "the covered 窗口崩溃/失联时 field did not receive the click");
+    assert_eq!(h.state().dialog, Dialog::Settings);
+    // now 窗口崩溃/失联时 opens its own list: pick 保持实际流量不变（不关阀、不设零） → keep
+    lclick(&mut h, crash_field.center());
+    let pop = h.state().dialog_state.set_combo_popup.clone().expect("窗口崩溃/失联时 opens its list");
+    assert_eq!((pop.which, pop.active), (SetCombo::SafetyCrash, settings_combo_options(SetCombo::SafetyCrash, &s0.crash_policy).1), "opens on the current crash policy");
+    let cpopup = combo_popup_rect(crash_field, 2, rect);
+    assert_eq!((cpopup.left(), cpopup.top(), cpopup.width(), cpopup.height()), (crash_field.left(), crash_field.bottom(), 300.0, 68.0));
+    let imgc = h.render().expect("render open 窗口崩溃/失联时 list");
+    assert!(count_col(&imgc, cpopup, white) > 5000 && count_col(&imgc, cpopup, border_c) > 100, "white panel with #D0D5DD border");
+    let crow = combo_popup_row_rect(cpopup, 0.0, pop.active);
+    let cpill = egui::Rect::from_min_size(egui::pos2(crow.left(), crow.top() + 4.0), egui::vec2(crow.width(), 20.0));
+    assert!(count_col(&imgc, cpill, pill_c) > 2000 && count_bluish(&imgc, cpill) > 15, "active crash row shows pill and accent ink");
+    lclick(&mut h, combo_popup_row_rect(cpopup, 0.0, 1).center());
+    assert!(h.state().dialog_state.set_combo_popup.is_none());
+    assert_eq!(h.state().dialog_state.safety_draft.as_ref().unwrap().crash_policy, "keep", "crash combo stores the value key \"keep\"");
+    assert_eq!(h.state().dialog, Dialog::Settings);
+    assert_eq!(h.state().state.cfg.crash_policy, s0.crash_policy, "cfg untouched");
+    assert!(!path.exists());
+    // Esc closes only the crash list; outside click closes it; the next Esc closes the dialog
+    lclick(&mut h, crash_field.center());
+    assert_eq!(h.state().dialog_state.set_combo_popup.as_ref().unwrap().active, 1);
+    key(&mut h, egui::Key::Escape);
+    assert!(h.state().dialog_state.set_combo_popup.is_none() && h.state().dialog == Dialog::Settings, "Esc hides the list and leaves the dialog open");
+    assert_eq!(h.state().dialog_state.safety_draft.as_ref().unwrap().crash_policy, "keep", "Esc leaves the selection as it was");
+    lclick(&mut h, crash_field.center());
+    lclick(&mut h, egui::pos2(rect.left() + 60.0, rect.top() + 120.0));
+    assert!(h.state().dialog_state.set_combo_popup.is_none() && h.state().dialog == Dialog::Settings, "outside click closes the crash list only");
     key(&mut h, egui::Key::Escape);
     assert_eq!(h.state().dialog, Dialog::None);
     drop(h);

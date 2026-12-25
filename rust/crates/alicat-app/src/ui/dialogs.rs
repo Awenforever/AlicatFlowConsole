@@ -490,6 +490,16 @@ pub struct DialogState {
     /// device-dialog list at a time (opening 来源列 or another identity combo clears this; cleared with the other
     /// popups in main_view).
     pub dev_combo_popup: Option<DevComboPopup>,
+    /// Open CleanCombo dropdown list of one of the Settings dialog's simple two-option combos (compact_settings:
+    /// 显示 界面缩放 scale_mode 617–619; 安全 写入失败时 failure_combo 641–643, 窗口崩溃/失联时 crash_combo 644–647; each
+    /// built with _combo 114–119: FlatCombo + addItem(label, value) + setCurrentIndex(max(0, findData(current)))).
+    /// `which` chooses the field; `active` is the highlighted row (starts at the current value); the field rect and
+    /// option labels of the owning page's open list are recorded each frame (set_combo_field / set_combo_options) and
+    /// consumed by paint_settings after the footer, like the Excel-page 来源列 list. Cleared with the other popups and
+    /// when another list opens.
+    pub set_combo_popup: Option<SetComboPopup>,
+    pub set_combo_field: Option<Rect>,
+    pub set_combo_options: Vec<(String, String)>,
     pub serial_draft: Option<SerialDraft>,
     /// Deterministic detected-ports table for tests (production leaves this None and paint_settings_serial reads
     /// portinfo::present_ports() every frame). The tuples are (COM name, PresentInfo) in table order.
@@ -605,7 +615,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, enter_save: false, dev_src_popup: None, excel_src_popup: None, excel_src_popup_field: None, excel_src_popup_options: Vec::new(), dev_combo_popup: None, serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, enter_save: false, dev_src_popup: None, excel_src_popup: None, excel_src_popup_field: None, excel_src_popup_options: Vec::new(), dev_combo_popup: None, set_combo_popup: None, set_combo_field: None, set_combo_options: Vec::new(), serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
 }
 
 impl DialogState {
@@ -2323,7 +2333,7 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
         if dstate.settings_tab == i {
             p.line_segment([pos2(r.center().x - tw / 2.0, r.bottom() - 1.0), pos2(r.center().x + tw / 2.0, r.bottom() - 1.0)], Stroke::new(2.0, ACCENT));
         }
-        if resp.clicked() { dstate.settings_tab = i; dstate.dev_src_popup = None; dstate.excel_src_popup = None; }
+        if resp.clicked() { dstate.settings_tab = i; dstate.dev_src_popup = None; dstate.excel_src_popup = None; dstate.set_combo_popup = None; }
         tx += tw + 34.0;
     }
     p.line_segment([pos2(left, tab_y + 30.0), pos2(rect.right() - 24.0, tab_y + 30.0)], Stroke::new(1.0, LINE));
@@ -2363,7 +2373,7 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
         // 「已应用」— remember which button produced the result for main_view, and clear an older flash.
         dstate.settings_apply_requested = apply_clicked && !save_clicked;
         dstate.settings_applied_at = None;
-        dstate.dev_src_popup = None; dstate.excel_src_popup = None;
+        dstate.dev_src_popup = None; dstate.excel_src_popup = None; dstate.set_combo_popup = None;
         if dstate.settings_tab == 0 {
             if let Some(draft) = dstate.serial_draft.clone() { return Some(DialogResult::SaveSerial(draft.rows)); }
         } else if dstate.settings_tab == 2 {
@@ -2403,6 +2413,35 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
                     dstate.excel_src_popup = None;
                 } else if let Some(p) = dstate.excel_src_popup.as_mut() {
                     p.active = pstate.active; p.scroll = pstate.scroll;
+                }
+            }
+        }
+    }
+    // ---------------------------------------------- open 显示/安全 simple-combo list (CleanCombo; drawn last)
+    // 界面缩放 (显示) / 写入失败时 / 窗口崩溃/失联时 (安全): two-option CleanCombo lists recorded by their page
+    // (set_combo_field / set_combo_options hold the open owner's field rect and option labels). Painted after the
+    // footer with the window-level painter so the list overlays the footer; picking a row writes the stored value
+    // (auto/manual, shut_all/hold, zero/keep) into the matching draft field and closes; clicking outside closes it
+    // without swallowing the click (the other combo's field then opens its own list in the same frame). Enter with a
+    // list open picks the highlighted row instead of pressing 保存 (main_view); Esc closes only the list.
+    if result.is_none() {
+        if let (Some(pop), Some(field)) = (dstate.set_combo_popup.clone(), dstate.set_combo_field) {
+            let opts = dstate.set_combo_options.clone();
+            if !opts.is_empty() {
+                let mut pstate = SrcComboPopup { active: pop.active.min(opts.len() - 1), scroll: pop.scroll };
+                let (picked, close) = paint_clean_combo_popup(ui, field, &opts, rect, &mut pstate);
+                if let Some(i) = picked {
+                    let key = opts[i].0.clone();
+                    match pop.which {
+                        SetCombo::DisplayScaleMode => { if let Some(dd) = dstate.display_draft.as_mut() { dd.scale_mode = key; } }
+                        SetCombo::SafetyOnFailure => { if let Some(sd) = dstate.safety_draft.as_mut() { sd.on_failure = key; } }
+                        SetCombo::SafetyCrash => { if let Some(sd) = dstate.safety_draft.as_mut() { sd.crash_policy = key; } }
+                    }
+                    dstate.set_combo_popup = None;
+                } else if close {
+                    dstate.set_combo_popup = None;
+                } else if let Some(sp) = dstate.set_combo_popup.as_mut() {
+                    sp.active = pstate.active; sp.scroll = pstate.scroll;
                 }
             }
         }
@@ -2623,6 +2662,7 @@ fn paint_settings_excel(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: 
             // a list is open switches to that row (the event filter hides the first list, this field opens its own).
             let rows = count.min(COMBO_MAX_ROWS);
             let scroll = if cur >= rows { (cur + 1 - rows) as f32 * COMBO_ROW_H } else { 0.0 };
+            dstate.set_combo_popup = None; // opening 来源列 closes an open 界面缩放/安全 combo list
             dstate.excel_src_popup = Some(ExcelSrcPopup { row: clicked_row, active: cur, scroll });
         }
     }
@@ -2663,9 +2703,29 @@ fn paint_settings_display(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state
     text_input(ui, p, ctrl(col2_ctrl, col2_w, row_y(0)), &mut draft.trend_window_s, ui.id().with("set_display_trend_window"), true);
     // row 1 — 界面缩放 (auto/manual combo) · 缩放倍数 (0.9..2.0, decimals 2, enabled only in manual)
     widgets::text(p, pos2(col1_label_r, row_y(1)), Align2::RIGHT_CENTER, "界面缩放", lf.clone(), MUTED);
-    let mode_label = if draft.scale_mode == "manual" { "手动" } else { "自动（按桌面宽度）" };
-    if field(ui, p, ctrl(col1_ctrl, col1_w, row_y(1)), mode_label, true, ui.id().with("set_display_scale_mode")) {
-        draft.scale_mode = if draft.scale_mode == "manual" { "auto".into() } else { "manual".into() };
+    // 界面缩放 = compact_settings._combo((("自动（按桌面宽度）","auto"),("手动","manual"))) 617–619: a FlatCombo
+    // (CleanCombo) instead of the old click-cycle — same field painter as the device identity combos; the list is
+    // drawn by paint_settings after the footer. Clicking the field toggles the list (mousePressEvent 187–190);
+    // choosing a row writes scale_mode ("auto"/"manual") and closes; 缩放倍数 becomes editable only for manual on
+    // the next frame (setEnabled(scale_mode.currentData() == "manual"), 625–626).
+    let mode_rect = ctrl(col1_ctrl, col1_w, row_y(1));
+    let (mode_opts, mode_cur) = settings_combo_options(SetCombo::DisplayScaleMode, &draft.scale_mode);
+    let mode_label = mode_opts[mode_cur].1.clone();
+    let mode_open = dstate.set_combo_popup.as_ref().map(|q| q.which) == Some(SetCombo::DisplayScaleMode);
+    let mode_resp = ui.interact(mode_rect, ui.id().with("set_display_scale_mode"), Sense::click());
+    let mode_hovered = mode_resp.hovered();
+    if mode_hovered || mode_open { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+    paint_clean_combo_field(ui, p, mode_rect, &mode_label, mode_hovered, mode_open, false);
+    if mode_resp.clicked() {
+        if mode_open { dstate.set_combo_popup = None; }
+        else {
+            dstate.excel_src_popup = None;
+            dstate.set_combo_popup = Some(SetComboPopup { which: SetCombo::DisplayScaleMode, active: mode_cur, scroll: 0.0 });
+        }
+    }
+    if dstate.set_combo_popup.as_ref().map(|q| q.which) == Some(SetCombo::DisplayScaleMode) {
+        dstate.set_combo_field = Some(mode_rect);
+        dstate.set_combo_options = mode_opts;
     }
     widgets::text(p, pos2(col2_label_r, row_y(1)), Align2::RIGHT_CENTER, "缩放倍数", lf.clone(), MUTED);
     let scale_rect = ctrl(col2_ctrl, col2_w, row_y(1));
@@ -2714,17 +2774,49 @@ fn paint_settings_safety(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state:
     let draft = dstate.safety_draft.as_mut().unwrap();
     // row 0 — 写入失败时 (failure_combo) · 轮询间隔 (poll_ms, 100..10000 step 50)
     widgets::text(p, pos2(col1_label_r, row_y(0)), Align2::RIGHT_CENTER, "写入失败时", lf.clone(), MUTED);
-    let failure_label = if draft.on_failure == "hold" { "保持当前设定" } else { "全部关断（安全）" };
-    if field(ui, p, ctrl(col1_ctrl, col1_w, row_y(0)), failure_label, true, ui.id().with("set_safety_on_failure")) {
-        draft.on_failure = if draft.on_failure == "hold" { "shut_all".into() } else { "hold".into() };
+    // 写入失败时 = _combo((("全部关断（安全）","shut_all"),("保持当前设定","hold"))) 641–643: CleanCombo dropdown.
+    let failure_rect = ctrl(col1_ctrl, col1_w, row_y(0));
+    let (failure_opts, failure_cur) = settings_combo_options(SetCombo::SafetyOnFailure, &draft.on_failure);
+    let failure_label = failure_opts[failure_cur].1.clone();
+    let failure_open = dstate.set_combo_popup.as_ref().map(|q| q.which) == Some(SetCombo::SafetyOnFailure);
+    let failure_resp = ui.interact(failure_rect, ui.id().with("set_safety_on_failure"), Sense::click());
+    let failure_hovered = failure_resp.hovered();
+    if failure_hovered || failure_open { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+    paint_clean_combo_field(ui, p, failure_rect, &failure_label, failure_hovered, failure_open, false);
+    if failure_resp.clicked() {
+        if failure_open { dstate.set_combo_popup = None; }
+        else {
+            dstate.excel_src_popup = None;
+            dstate.set_combo_popup = Some(SetComboPopup { which: SetCombo::SafetyOnFailure, active: failure_cur, scroll: 0.0 });
+        }
     }
     widgets::text(p, pos2(col2_label_r, row_y(0)), Align2::RIGHT_CENTER, "轮询间隔", lf.clone(), MUTED);
     text_input(ui, p, ctrl(col2_ctrl, col2_w, row_y(0)), &mut draft.poll_ms, ui.id().with("set_safety_poll"), true);
     // row 1 — 窗口崩溃/失联时 (crash_combo)
     widgets::text(p, pos2(col1_label_r, row_y(1)), Align2::RIGHT_CENTER, "窗口崩溃/失联时", lf.clone(), MUTED);
-    let crash_label = if draft.crash_policy == "keep" { "保持实际流量不变（不关阀、不设零）" } else { "保证实际流量归零（关阀并归零）" };
-    if field(ui, p, ctrl(col1_ctrl, col1_w, row_y(1)), crash_label, true, ui.id().with("set_safety_crash")) {
-        draft.crash_policy = if draft.crash_policy == "keep" { "zero".into() } else { "keep".into() };
+    // 窗口崩溃/失联时 = _combo((("保证实际流量归零（关阀并归零）","zero"),("保持实际流量不变（不关阀、不设零）","keep")))
+    // 644–647: CleanCombo dropdown; opening it replaces an open 写入失败时 list (one Settings list at a time).
+    let crash_rect = ctrl(col1_ctrl, col1_w, row_y(1));
+    let (crash_opts, crash_cur) = settings_combo_options(SetCombo::SafetyCrash, &draft.crash_policy);
+    let crash_label = crash_opts[crash_cur].1.clone();
+    let crash_open = dstate.set_combo_popup.as_ref().map(|q| q.which) == Some(SetCombo::SafetyCrash);
+    let crash_resp = ui.interact(crash_rect, ui.id().with("set_safety_crash"), Sense::click());
+    let crash_hovered = crash_resp.hovered();
+    if crash_hovered || crash_open { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+    paint_clean_combo_field(ui, p, crash_rect, &crash_label, crash_hovered, crash_open, false);
+    if crash_resp.clicked() {
+        if crash_open { dstate.set_combo_popup = None; }
+        else {
+            dstate.excel_src_popup = None;
+            dstate.set_combo_popup = Some(SetComboPopup { which: SetCombo::SafetyCrash, active: crash_cur, scroll: 0.0 });
+        }
+    }
+    // Record the open list's field and labels after both interactions (a click on the other combo switches the owner
+    // in the same frame; the popup painter must see the matching field/options immediately).
+    match dstate.set_combo_popup.as_ref().map(|q| q.which) {
+        Some(SetCombo::SafetyOnFailure) => { dstate.set_combo_field = Some(failure_rect); dstate.set_combo_options = failure_opts; }
+        Some(SetCombo::SafetyCrash) => { dstate.set_combo_field = Some(crash_rect); dstate.set_combo_options = crash_opts; }
+        _ => {}
     }
     // row 2 — 设定值渐变时间 (ramp, 0..60) · 回读容差 (tolerance, 0..100; 0 = 自动)
     widgets::text(p, pos2(col1_label_r, row_y(2)), Align2::RIGHT_CENTER, "设定值渐变时间", lf.clone(), MUTED);
@@ -3044,6 +3136,34 @@ pub fn device_combo_field_rect(dialog: Rect, which: DevCombo) -> Rect {
 pub fn initial_combo_scroll(len: usize, cur: usize) -> f32 {
     let rows = len.min(COMBO_MAX_ROWS);
     if cur >= rows { (cur + 1 - rows) as f32 * COMBO_ROW_H } else { 0.0 }
+}
+
+/// Which Settings-dialog simple combo owns an open dropdown list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetCombo { DisplayScaleMode, SafetyOnFailure, SafetyCrash }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetComboPopup { pub which: SetCombo, pub active: usize, pub scroll: f32 }
+
+/// compact_settings 617–619 (_combo): (label, value) pairs for 显示 → 界面缩放.
+pub const DISPLAY_SCALE_MODE_OPTIONS: [(&str, &str); 2] = [("自动（按桌面宽度）", "auto"), ("手动", "manual")];
+/// compact_settings 641–643 (_combo): 安全 → 写入失败时.
+pub const SAFETY_ON_FAILURE_OPTIONS: [(&str, &str); 2] = [("全部关断（安全）", "shut_all"), ("保持当前设定", "hold")];
+/// compact_settings 644–647 (_combo): 安全 → 窗口崩溃/失联时.
+pub const SAFETY_CRASH_POLICY_OPTIONS: [(&str, &str); 2] = [("保证实际流量归零（关阀并归零）", "zero"), ("保持实际流量不变（不关阀、不设零）", "keep")];
+
+/// Options of a Settings simple combo as (key = stored value, label) plus the current row = Python _combo 114–119:
+/// addItem(label, value) for each pair, then setCurrentIndex(max(0, findData(current))) — a missing current value
+/// selects index 0. (The three drafts are already normalised by from_cfg; this fallback matches the reference anyway.)
+pub fn settings_combo_options(which: SetCombo, current: &str) -> (Vec<(String, String)>, usize) {
+    let table: &[(&str, &str)] = match which {
+        SetCombo::DisplayScaleMode => &DISPLAY_SCALE_MODE_OPTIONS,
+        SetCombo::SafetyOnFailure => &SAFETY_ON_FAILURE_OPTIONS,
+        SetCombo::SafetyCrash => &SAFETY_CRASH_POLICY_OPTIONS,
+    };
+    let options: Vec<(String, String)> = table.iter().map(|(l, v)| (v.to_string(), l.to_string())).collect();
+    let cur = table.iter().position(|(_, v)| *v == current).unwrap_or(0);
+    (options, cur)
 }
 
 /// CleanCombo paintEvent 200–227 field look shared by the Device dialog identity combos: white fill (dimmed #F8FAFC
