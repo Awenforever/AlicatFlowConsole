@@ -21053,3 +21053,129 @@ fn device_measurement_card_gas_check_flatcheckbox_and_wrapped_pipe_hint_like_pyt
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn device_draft_save_resolves_combo_values_like_python_collect() {
+    // P5c part 184 (R200): saving a device page through the main window resolves the combo-derived fields the same
+    // way the device dialog shows them (Python compact_device_dialog._collect 403–408 / 424 reads the widget state):
+    //   期望气体: _select_device 460–465 ("" → first catalogue gas) + _collect 403 currentText().strip()
+    //   实验角色: 466–467 (role or "unknown").lower() findData → unrecognised non-empty selects index 0 fuel
+    //   Unit ID: 475–476 findData((unit_id or "A").upper()[:1]) else index 0 + _unit_id() 393–397
+    //   空值策略: 484–486 findData("hold" if blank == "previous" else blank), max(0, ·) + _collect 424 currentData() or "error"
+    // Before this part DeviceDraft::apply_to/apply_mappings wrote the raw draft (gas "" → hard error
+    // "期望气体不能为空"; unit_id "ABC" → hard error; role "Weird Role" / blank "previous" → validate_config error
+    // "角色无效" / "空值策略无效"), so the page could not be saved at all where Python saves the shown choice.
+    use crate::ui::dialogs::{DeviceDraft, DialogResult};
+    use crate::ui::Dialog;
+    use alicat_core::model::MappingConfig;
+    let dir = std::env::temp_dir().join(format!("alicat-devdraft-norm-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("r200.json");
+    let mut state = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, true);
+    state.config_path_override = Some(path.clone());
+    let dev_id = state.cfg.devices[0].id.clone();
+    if let Some(m) = state.cfg.excel.mappings.iter_mut().find(|m| m.device_id == dev_id) { m.blank = "error".into(); }
+    else { state.cfg.excel.mappings.push(MappingConfig { device_id: dev_id.clone(), column: "H".into(), header: "CH4".into(), blank: "error".into(), ..MappingConfig::default() }); }
+    let mut view = MainView::new(state);
+    let names = alicat_core::gases::gas_names();
+    assert!(names.len() > 8);
+    let old_label = view.state.cfg.devices[0].label.clone();
+    let old_unit = view.state.cfg.devices[0].unit.clone();
+    let mut draft = DeviceDraft::from_device_with_cfg(&view.state.cfg.devices[0], &view.state.cfg);
+    // raw values a legacy/hand-edited config could carry (or the pre-R200 apply_to would have written):
+    draft.gas = "".into();
+    draft.role = "Weird Role".into();
+    draft.unit_id = "ABC".into();
+    draft.blank = "previous".into();
+    let n = view.state.logs.len();
+    view.apply_dialog_result(DialogResult::SaveDevice(0, draft));
+    let dev = &view.state.cfg.devices[0];
+    assert_eq!(dev.gas, names[0], "期望气体 \"\" resolves to the first catalogue gas shown by the combo");
+    assert_eq!(dev.role, "fuel", "实验角色 \"Weird Role\" shows 燃料 (index 0) and saves fuel");
+    assert_eq!(dev.unit_id, "A", "Unit ID \"ABC\" shows the first upper-cased letter A and saves it");
+    let m = view.state.cfg.excel.mappings.iter().find(|m| m.device_id == dev_id).expect("mapping kept");
+    assert_eq!(m.blank, "hold", "空值策略 previous shows 沿用上一工况 (hold) and saves hold");
+    let src = if m.column.is_empty() { "未关联来源列".to_string() } else { format!("来源列 {}", m.column) };
+    let expect = format!("{old_label}: 设备设置已保存；气体 {}，单位 {old_unit}，{src}。", names[0]);
+    let new_logs: Vec<(String, String)> = view.state.logs.iter().skip(n).map(|e| (e.level.clone(), e.text.clone())).collect();
+    assert!(new_logs.iter().any(|(lvl, t)| lvl == "INFO" && *t == expect), "save succeeded with the resolved gas in the summary log: {new_logs:?}");
+    assert!(view.dialog == Dialog::None, "the dialog closes after a successful save");
+    assert!(path.exists(), "configuration persisted to {}", path.display());
+    // The persisted file carries the resolved values (load_config migrates unit_id/role but leaves gas/blank alone, so
+    // gas == names[0] and blank == hold prove they were written resolved, not fixed up on load).
+    let saved = alicat_core::config::load_config(Some(path.as_path())).expect("saved config loads");
+    let sd = saved.devices.iter().find(|d| d.id == dev_id).expect("device saved");
+    assert_eq!((sd.gas.as_str(), sd.role.as_str(), sd.unit_id.as_str()), (names[0].as_str(), "fuel", "A"));
+    let sm = saved.excel.mappings.iter().find(|m| m.device_id == dev_id).expect("mapping saved");
+    assert_eq!(sm.blank, "hold");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn device_dialog_save_resolves_legacy_combo_values_like_python_collect() {
+    // P5c part 184 (R200), UI level: a device page loaded from a hand-edited / legacy config (empty gas, unrecognised
+    // role, legacy blank "previous") is shown by the combos with fallbacks (first catalogue gas / 燃料 / 沿用上一工况) and
+    // Python compact_device_dialog._collect 403–408 / 424 saves those shown choices. Before this part the footer 保存 /
+    // 应用 probe (DeviceDraft::apply_to) rejected the empty gas and main_view wrote raw role/blank, so validate_config
+    // refused the save ("角色无效" / "空值策略无效"). Here the draft keeps the raw legacy values until 保存, then the
+    // dialog closes, cfg + the persisted config carry the resolved values and the summary log names the resolved gas.
+    use egui_kittest::Harness;
+    use crate::ui::Dialog;
+    let dir = std::env::temp_dir().join(format!("alicat-devdraft-ui-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("legacy.json");
+    let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    st.config_path_override = Some(path.clone()); st.stats_path = dir.join("legacy.stats.json"); st.set_session_base(dir.join("legacy.logs"));
+    st.freeze_poll = true; st.logs.clear();
+    let dev_id = st.cfg.devices[0].id.clone();
+    let old_label = st.cfg.devices[0].label.clone();
+    let old_unit = st.cfg.devices[0].unit.clone();
+    // legacy/hand-edited values (gas and role are not link fields, so the save cannot trigger a reconnect; unit_id stays A)
+    st.cfg.devices[0].gas = "".into();
+    st.cfg.devices[0].role = "Weird Role".into();
+    if let Some(m) = st.cfg.excel.mappings.iter_mut().find(|m| m.device_id == dev_id) { m.blank = "previous".into(); }
+    let names = alicat_core::gases::gas_names();
+    let mapping_col = st.cfg.excel.mappings.iter().find(|m| m.device_id == dev_id).map(|m| m.column.clone()).unwrap_or_default();
+    assert!(!path.exists(), "no config written yet");
+    let v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(900.0, 640.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let d = h.state().dialog_state.device_draft.clone().expect("draft built for device 0");
+    assert_eq!((d.gas.as_str(), d.role.as_str(), d.blank.as_str()), ("", "Weird Role", "previous"), "the draft starts from the raw legacy values");
+    // the combos show the fallbacks while the draft is still raw (the page displays 期望气体 = first catalogue gas)
+    let gshow = crate::ui::dialogs::device_gas_options(&d.gas);
+    assert_eq!(gshow.0[gshow.1].1, names[0], "期望气体 field shows the first catalogue gas");
+    let rshow = crate::ui::dialogs::device_role_options(&d.role);
+    assert_eq!(rshow.0[rshow.1].0, "fuel", "实验角色 field shows 燃料 (fuel)");
+    let bshow = crate::ui::dialogs::device_blank_options(&d.blank);
+    assert_eq!(bshow.0[bshow.1].0, "hold", "空值策略 field shows 沿用上一工况 (hold)");
+    // click 保存 in the footer (rect=(8,8) 884×624 → save centre (844, 601))
+    let rect = h.state().last_layout.window;
+    let save_pos = egui::pos2(rect.right() - 20.0 - 56.0 + 28.0, rect.top() + 578.0 + 15.0);
+    h.event(egui::Event::PointerMoved(save_pos)); h.step(); h.step();
+    h.event(egui::Event::PointerButton { pos: save_pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+    h.event(egui::Event::PointerButton { pos: save_pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    assert!(h.state().dialog == Dialog::None, "保存 closes the dialog (the pre-R200 probe rejected the empty gas with 期望气体不能为空)");
+    assert_eq!(h.state().dialog_state.error, None, "no footer error");
+    let dev = &h.state().state.cfg.devices[0];
+    assert_eq!(dev.gas, names[0], "saved cfg gas = the shown first catalogue gas");
+    assert_eq!(dev.role, "fuel", "saved cfg role = the shown 燃料 (fuel)");
+    assert_eq!(dev.unit_id, "A");
+    let m = h.state().state.cfg.excel.mappings.iter().find(|m| m.device_id == dev_id).expect("mapping kept");
+    assert_eq!(m.blank, "hold", "saved mapping blank = the shown 沿用上一工况 (hold)");
+    let src = if mapping_col.is_empty() { "未关联来源列".to_string() } else { format!("来源列 {mapping_col}") };
+    let expect = format!("{old_label}: 设备设置已保存；气体 {}，单位 {old_unit}，{src}。", names[0]);
+    let logs: Vec<(String, String)> = h.state().state.logs.iter().map(|e| (e.level.clone(), e.text.clone())).collect();
+    assert!(logs.iter().any(|(lvl, t)| lvl == "INFO" && *t == expect), "summary log names the resolved gas: {logs:?}");
+    assert!(path.exists(), "saved to {}", path.display());
+    let saved = alicat_core::config::load_config(Some(path.as_path())).expect("saved config loads");
+    let sd = saved.devices.iter().find(|d| d.id == dev_id).expect("device saved");
+    assert_eq!((sd.gas.as_str(), sd.role.as_str(), sd.unit_id.as_str()), (names[0].as_str(), "fuel", "A"));
+    let sm = saved.excel.mappings.iter().find(|m| m.device_id == dev_id).expect("mapping saved");
+    assert_eq!(sm.blank, "hold");
+    assert!(!dev_id.is_empty());
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}

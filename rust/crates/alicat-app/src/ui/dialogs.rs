@@ -117,16 +117,32 @@ impl DeviceDraft {
         draft
     }
     /// Validate and apply onto a device config (does not touch mappings).
+    ///
+    /// Combo-derived fields are resolved through the same option tables the dialog combos show, because
+    /// compact_device_dialog._collect 403–404 / 407–408 reads the widget state, not the raw remembered value:
+    /// - 期望气体 (_select_device 460–465 + _collect 403 `dev.gas = gas_combo.currentText().strip()`): an empty
+    ///   remembered gas shows the first catalogue gas; a non-empty gas missing from the catalogue is shown as an
+    ///   appended custom entry; the saved value is the shown item, trimmed (so " CH4 " → "CH4", "  " → "").
+    /// - 实验角色 (_select_device 466–467 `findData((role or "unknown").lower())`, `max(0, …)` + _collect 404
+    ///   `str(role_combo.currentData() or "unknown")`): empty → 未分类 `unknown`; an unrecognised non-empty role misses
+    ///   findData and selects index 0 (燃料 `fuel`); valid roles are lower-cased.
+    /// - Unit ID (_select_device 475–476 `findData((unit_id or "A").upper()[:1])`, else index 0 + _collect 407–408
+    ///   `_unit_id()` 393–397): the saved letter is the shown one — the upper-cased first character when it is A–Z,
+    ///   otherwise `A` (never the old multi-character string).
+    /// 显示名称 / 单位 / 串口组 / 数值栏 keep their existing validation; port_id keeps its trim (_collect 406 would
+    /// fall back to the old port id only for an empty currentData, which the appended current entry avoids).
     pub fn apply_to(&self, d: &mut DeviceConfig) -> Result<(), String> {
         let label = self.label.trim().to_string();
         if label.is_empty() { return Err("显示名称不能为空".into()); }
-        let unit_id = self.unit_id.trim().to_uppercase();
+        let (unit_opts, unit_cur) = device_unit_options(&self.unit_id);
+        let unit_id = unit_opts.get(unit_cur).map(|(k, _)| k.clone()).unwrap_or_default();
         if unit_id.is_empty() { return Err("Unit ID 不能为空".into()); }
-        if unit_id.chars().count() > 2 { return Err("Unit ID 最长 2 个字符".into()); }
-        let gas = self.gas.trim().to_string();
-        if gas.is_empty() { return Err("期望气体不能为空".into()); }
+        let (gas_opts, gas_cur) = device_gas_options(&self.gas);
+        let gas = gas_opts.get(gas_cur).map(|(k, _)| k.trim().to_string()).unwrap_or_default();
         let unit = self.unit.trim().to_uppercase();
         if unit.is_empty() { return Err("单位不能为空".into()); }
+        let (role_opts, role_cur) = device_role_options(&self.role);
+        let role = role_opts.get(role_cur).map(|(k, _)| k.clone()).unwrap_or_else(|| "unknown".into());
         let parse = |s: &str, name: &str| -> Result<f64, String> {
             let v: f64 = s.trim().parse().map_err(|_| format!("{name} 不是有效数字：{}", s.trim()))?;
             if !v.is_finite() || v < 0.0 { return Err(format!("{name} 必须是非负有限数字")); }
@@ -140,7 +156,7 @@ impl DeviceDraft {
         if !offset.is_finite() { return Err("换算偏移必须是有限数字".into()); }
         if max_setpoint > full_scale && full_scale > 0.0 { return Err("最大设定不能大于满量程".into()); }
         d.label = label; d.unit_id = unit_id; d.port_id = self.port_id.trim().to_string();
-        d.role = self.role.clone(); d.gas = gas; d.unit = unit; d.full_scale = full_scale;
+        d.role = role; d.gas = gas; d.unit = unit; d.full_scale = full_scale;
         d.max_setpoint = max_setpoint; d.pipe_diameter_mm = pipe; d.gas_check = self.gas_check;
         Ok(())
     }
@@ -156,6 +172,11 @@ impl DeviceDraft {
     pub fn apply_mappings(&self, cfg: &mut AppConfig, device_id: &str, available: &[(String, String)]) -> Result<(), String> {
         let scale: f64 = self.source_scale.trim().parse().map_err(|_| format!("换算比例不是有效数字：{}", self.source_scale.trim()))?;
         let offset: f64 = self.source_offset.trim().parse().map_err(|_| format!("换算偏移不是有效数字：{}", self.source_offset.trim()))?;
+        // 空值策略: compact_device_dialog._collect 424 `str(blank_combo.currentData() or "error")`; _select_device
+        // 484–486 selects findData("hold" if blank == "previous" else blank) with max(0, …): a legacy "previous"
+        // shows 沿用上一工况 (hold), an empty or unknown remembered value shows index 0 (报错并阻止应用, error).
+        let (blank_opts, blank_cur) = device_blank_options(&self.blank);
+        let blank = blank_opts.get(blank_cur).map(|(k, _)| k.clone()).unwrap_or_else(|| "error".into());
         let column = self.column.trim().to_string();
         let avail_header = available.iter().find(|(k, _)| *k == column).map(|(_, h)| h.clone());
         let header_for = |old_header: Option<&str>| -> String {
@@ -171,7 +192,7 @@ impl DeviceDraft {
         for m in cfg.excel.mappings.iter_mut().filter(|m| m.device_id == device_id) {
             let old = m.header.clone();
             let old_unit = m.unit.clone();
-            m.scale = scale; m.offset = offset; m.blank = self.blank.clone();
+            m.scale = scale; m.offset = offset; m.blank = blank.clone();
             m.column = column.clone();
             m.header = header_for(Some(old.as_str()));
             // _collect 420–421: parse_declared_unit(mapping.header) or mapping.unit
@@ -183,7 +204,7 @@ impl DeviceDraft {
             let header = header_for(None);
             let unit = alicat_core::units::parse_declared_unit(&header);
             cfg.excel.mappings.push(alicat_core::model::MappingConfig {
-                device_id: device_id.to_string(), column, header, unit, scale, offset, blank: self.blank.clone(),
+                device_id: device_id.to_string(), column, header, unit, scale, offset, blank: blank.clone(),
                 ..Default::default()
             });
         }
@@ -3926,8 +3947,86 @@ mod tests {
         assert!(bad.apply_to(&mut device).unwrap_err().contains("显示名称"));
         let mut bad = draft.clone(); bad.source_offset = "oops".into();
         assert!(bad.apply_to(&mut device).unwrap_err().contains("换算偏移"));
-        let mut bad = draft.clone(); bad.unit_id = "ABC".into();
-        assert!(bad.apply_to(&mut device).unwrap_err().contains("Unit ID"));
+        // Unit ID is not rejected any more when it is not a single letter: the combo only shows the upper-cased first
+        // character when it is A–Z, else A, and Python _collect 407–408 saves that shown letter.
+        let mut odd = draft.clone(); odd.unit_id = "ABC".into();
+        odd.apply_to(&mut device).unwrap();
+        assert_eq!(device.unit_id, "A", "Unit ID ABC resolves to the combo-shown letter A");
+    }
+
+    #[test]
+    fn device_draft_apply_resolves_combo_values_like_python_collect() {
+        // P5c part 184 (R200): DeviceDraft::apply_to / apply_mappings read combo-derived fields through the same
+        // option tables the device-dialog combos display, because compact_device_dialog._collect 403–408 / 424 reads
+        // the widget state (currentText()/currentData()), not the remembered raw value.
+        // 期望气体: _select_device 460–465 (empty → first catalogue item; unknown non-empty → appended custom entry) +
+        // _collect 403 currentText().strip(). 实验角色: 466–467 (role or "unknown").lower() findData, max(0, ·) → index 0
+        // fuel on a miss; _collect 404 currentData() or "unknown". Unit ID: 475–476 + _unit_id() 393–397. 空值策略:
+        // 484–486 findData("hold" if blank == "previous" else blank), max(0, ·) + _collect 424 currentData() or "error".
+        let names = alicat_core::gases::gas_names();
+        assert!(names.len() > 8, "catalogue available");
+        let apply = |edit: &dyn Fn(&mut DeviceDraft)| -> DeviceConfig {
+            let mut dev = base_device();
+            let mut draft = DeviceDraft::from_device(&dev);
+            edit(&mut draft);
+            draft.apply_to(&mut dev).expect("draft applies");
+            dev
+        };
+        // --- 期望气体
+        assert_eq!(apply(&|d| d.gas = "".into()).gas, names[0], "empty remembered gas shows the first catalogue gas and saves it");
+        assert_eq!(apply(&|d| d.gas = "CH4".into()).gas, "CH4", "catalogue name unchanged");
+        let fake = "ZZZ_NOT_A_CATALOGUE_GAS";
+        assert_eq!(apply(&|d| d.gas = fake.into()).gas, fake, "unknown non-empty gas is shown as the appended custom entry and saved as is");
+        assert_eq!(apply(&|d| d.gas = " CH4 ".into()).gas, "CH4", "the shown custom entry is trimmed by _collect 403");
+        assert_eq!(apply(&|d| d.gas = "  ".into()).gas, "", "whitespace-only gas is trimmed to the empty string (validate_config then warns 未填写气体, no hard error here)");
+        assert_eq!(apply(&|d| d.gas = "ch4".into()).gas, "ch4", "findText is case-sensitive; lowercase ch4 is appended and saved as typed");
+        // --- 实验角色
+        assert_eq!(apply(&|d| d.role = "".into()).role, "unknown", "empty role shows 未分类 (unknown)");
+        assert_eq!(apply(&|d| d.role = "diluent".into()).role, "diluent");
+        assert_eq!(apply(&|d| d.role = "DILUENT".into()).role, "diluent", "lower-cased findData matches the valid role");
+        assert_eq!(apply(&|d| d.role = " Unknown ".into()).role, "fuel", "no trim before lower(): findData misses → max(0, -1) selects index 0 (燃料 fuel)");
+        assert_eq!(apply(&|d| d.role = "Weird Role".into()).role, "fuel", "unrecognised non-empty role selects index 0 (燃料 fuel)");
+        assert_eq!(apply(&|d| d.role = "coflow".into()).role, "coflow");
+        // --- Unit ID
+        assert_eq!(apply(&|d| d.unit_id = "".into()).unit_id, "A", "empty → (unit_id or A).upper()[:1] = A");
+        assert_eq!(apply(&|d| d.unit_id = "a".into()).unit_id, "A", "lower-case letter → upper-cased first character");
+        assert_eq!(apply(&|d| d.unit_id = "ABC".into()).unit_id, "A", "multi-letter → only the first character is shown/saved");
+        assert_eq!(apply(&|d| d.unit_id = "b2".into()).unit_id, "B");
+        assert_eq!(apply(&|d| d.unit_id = " z ".into()).unit_id, "A", "first character is a space → not A–Z → index 0 (A)");
+        assert_eq!(apply(&|d| d.unit_id = "1".into()).unit_id, "A", "non-letter first character → index 0 (A)");
+        // --- other fields keep their previous treatment
+        let dev = apply(&|d| { d.label = "  新名称  ".into(); d.unit = " slpm ".into(); d.full_scale = " 600 ".into(); d.max_setpoint = "550".into(); d.pipe_diameter = "12.5".into(); d.gas_check = false; });
+        assert_eq!((dev.label.as_str(), dev.unit.as_str(), dev.full_scale, dev.max_setpoint, dev.pipe_diameter_mm, dev.gas_check), ("新名称", "SLPM", 600.0, 550.0, 12.5, false));
+        let mut bad = DeviceDraft::from_device(&base_device()); bad.label = "  ".into();
+        assert!(bad.apply_to(&mut base_device()).unwrap_err().contains("显示名称"));
+        let mut bad = DeviceDraft::from_device(&base_device()); bad.unit = "  ".into();
+        assert!(bad.apply_to(&mut base_device()).unwrap_err().contains("单位"));
+        // --- 空值策略 (mapping.blank) via apply_mappings
+        let apply_blank = |blank: &str, with_mapping: bool| -> String {
+            let mut cfg = AppConfig::default();
+            if with_mapping { cfg.excel.mappings.push(MappingConfig { device_id: "ch4".into(), column: "H".into(), scale: 1.0, offset: 0.0, blank: "error".into(), ..MappingConfig::default() }); }
+            let mut draft = DeviceDraft::from_device_with_cfg(&base_device(), &cfg);
+            draft.blank = blank.into();
+            draft.apply_mappings(&mut cfg, "ch4", &[]).expect("mapping applies");
+            cfg.excel.mappings.iter().find(|m| m.device_id == "ch4").unwrap().blank.clone()
+        };
+        for existing in [true, false] {
+            assert_eq!(apply_blank("error", existing), "error");
+            assert_eq!(apply_blank("zero", existing), "zero");
+            assert_eq!(apply_blank("hold", existing), "hold");
+            assert_eq!(apply_blank("previous", existing), "hold", "legacy previous is shown as 沿用上一工况 (hold) and saved as hold");
+            assert_eq!(apply_blank("", existing), "error", "empty → currentData() falls back to error");
+            assert_eq!(apply_blank("weird", existing), "error", "unknown → index 0 (报错并阻止应用, error)");
+            assert_eq!(apply_blank("ERROR", existing), "error", "findData is case-sensitive → index 0");
+        }
+        // mapped scale/offset still stored as before alongside the resolved blank
+        let mut cfg = AppConfig::default();
+        cfg.excel.mappings.push(MappingConfig { device_id: "ch4".into(), column: "H".into(), scale: 1.0, offset: 0.0, blank: "error".into(), ..MappingConfig::default() });
+        let mut draft = DeviceDraft::from_device_with_cfg(&base_device(), &cfg);
+        draft.source_scale = "2.5".into(); draft.source_offset = "-0.5".into(); draft.blank = "previous".into();
+        draft.apply_mappings(&mut cfg, "ch4", &[]).unwrap();
+        let m = cfg.excel.mappings.iter().find(|m| m.device_id == "ch4").unwrap();
+        assert_eq!((m.scale, m.offset, m.blank.as_str()), (2.5, -0.5, "hold"));
     }
 
     #[test]
