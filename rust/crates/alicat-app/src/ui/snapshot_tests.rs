@@ -19783,11 +19783,11 @@ fn device_dialog_role_dropdown_opens_cleancombo_list_python_labels_keyboard_esc_
     let rc = role_field.center();
     let rc_field = |r: egui::Rect| egui::Rect::from_min_size(egui::pos2(r.left() + 20.0 + 108.0, r.top() + 214.0 + 62.0 + 3.0 * 38.0 - 15.0), egui::vec2(492.0 - 108.0 - 16.0, 30.0));
     let draft0 = h.state().dialog_state.device_draft.clone().unwrap();
-    let ri0 = DEVICE_ROLE_OPTIONS.iter().position(|(_, k)| *k == draft0.role).unwrap_or(3);
-    assert!(h.state().dialog_state.dev_role_popup.is_none());
+    let ri0 = crate::ui::dialogs::device_role_options(&draft0.role).1; // Python _select_device: (role or "unknown").lower(), findData miss → 0
+    assert!(h.state().dialog_state.dev_combo_popup.is_none());
     // open
     lclick(&mut h, rc);
-    let pop = h.state().dialog_state.dev_role_popup.clone().expect("clicking 实验角色 opens the list");
+    let pop = h.state().dialog_state.dev_combo_popup.clone().expect("clicking 实验角色 opens the list");
     assert_eq!((pop.active, pop.scroll), (ri0, 0.0), "opens on the current role's row (showPopup: setCurrentRow(cur)); 4 rows need no scroll");
     assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().role, draft0.role, "opening the list does not change the draft");
     assert_eq!(h.state().dialog, Dialog::Device(0));
@@ -19829,7 +19829,7 @@ fn device_dialog_role_dropdown_opens_cleancombo_list_python_labels_keyboard_esc_
     assert!(count_col(&img2, tpill, pill_c) > 4000, "hovered row shows the pill");
     assert!(count_bluish(&img2, tpill) > 15, "hovered row text turns #1D4ED8: {} bluish px", count_bluish(&img2, tpill));
     lclick(&mut h, trow.center());
-    assert!(h.state().dialog_state.dev_role_popup.is_none(), "clicking a row picks it and closes the list");
+    assert!(h.state().dialog_state.dev_combo_popup.is_none(), "clicking a row picks it and closes the list");
     let d = h.state().dialog_state.device_draft.clone().unwrap();
     assert_eq!(d.role, DEVICE_ROLE_OPTIONS[target].1, "row {} ({} → {}) stores its key in draft.role", target, DEVICE_ROLE_OPTIONS[target].0, DEVICE_ROLE_OPTIONS[target].1);
     assert_eq!(h.state().dialog, Dialog::Device(0));
@@ -19838,13 +19838,13 @@ fn device_dialog_role_dropdown_opens_cleancombo_list_python_labels_keyboard_esc_
     let after_click = d;
     // keyboard: reopen on the picked row; ArrowDown moves the highlight, Enter picks it without pressing 保存
     lclick(&mut h, rc);
-    let pop = h.state().dialog_state.dev_role_popup.clone().expect("reopened on the current role");
+    let pop = h.state().dialog_state.dev_combo_popup.clone().expect("reopened on the current role");
     assert_eq!(pop.active, target);
     key(&mut h, egui::Key::ArrowDown);
-    let pop = h.state().dialog_state.dev_role_popup.clone().unwrap();
+    let pop = h.state().dialog_state.dev_combo_popup.clone().unwrap();
     assert_eq!(pop.active, target + 1, "ArrowDown moves the highlight to the next role ({} → {})", DEVICE_ROLE_OPTIONS[target].0, DEVICE_ROLE_OPTIONS[target + 1].0);
     key(&mut h, egui::Key::Enter);
-    assert!(h.state().dialog_state.dev_role_popup.is_none(), "Enter picks the highlighted row and closes the list");
+    assert!(h.state().dialog_state.dev_combo_popup.is_none(), "Enter picks the highlighted row and closes the list");
     let d = h.state().dialog_state.device_draft.clone().unwrap();
     assert_eq!(d.role, DEVICE_ROLE_OPTIONS[target + 1].1, "the highlighted role's key is stored");
     assert_eq!(h.state().dialog, Dialog::Device(0), "Enter with the list open does NOT press the default 保存 button (dialog stays open)");
@@ -19852,23 +19852,23 @@ fn device_dialog_role_dropdown_opens_cleancombo_list_python_labels_keyboard_esc_
     assert_eq!(h.state().state.cfg.devices[0].role, draft0.role, "cfg still untouched");
     // field click toggles the list closed
     lclick(&mut h, rc);
-    assert!(h.state().dialog_state.dev_role_popup.is_some());
+    assert!(h.state().dialog_state.dev_combo_popup.is_some());
     lclick(&mut h, rc);
-    assert!(h.state().dialog_state.dev_role_popup.is_none(), "a second click on the field hides the list");
+    assert!(h.state().dialog_state.dev_combo_popup.is_none(), "a second click on the field hides the list");
     assert_eq!(h.state().dialog, Dialog::Device(0));
     // outside click closes it without changing the role
     lclick(&mut h, rc);
-    assert!(h.state().dialog_state.dev_role_popup.is_some());
+    assert!(h.state().dialog_state.dev_combo_popup.is_some());
     lclick(&mut h, egui::pos2(rect.left() + 60.0, rect.top() + 110.0)); // readback card, nowhere near the list
-    assert!(h.state().dialog_state.dev_role_popup.is_none(), "a click outside the rows closes the list");
+    assert!(h.state().dialog_state.dev_combo_popup.is_none(), "a click outside the rows closes the list");
     assert_eq!(h.state().dialog, Dialog::Device(0));
     assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().role, d.role, "the selection is unchanged by the outside click");
     let _ = after_click;
     // Esc closes only the list; the next Esc closes the dialog
     lclick(&mut h, rc);
-    assert!(h.state().dialog_state.dev_role_popup.is_some());
+    assert!(h.state().dialog_state.dev_combo_popup.is_some());
     key(&mut h, egui::Key::Escape);
-    assert!(h.state().dialog_state.dev_role_popup.is_none(), "Esc hides the list");
+    assert!(h.state().dialog_state.dev_combo_popup.is_none(), "Esc hides the list");
     assert_eq!(h.state().dialog, Dialog::Device(0), "…and leaves the device dialog open");
     key(&mut h, egui::Key::Escape);
     assert_eq!(h.state().dialog, Dialog::None, "a second Esc closes the dialog as before");
@@ -19884,26 +19884,245 @@ fn device_dialog_role_dropdown_opens_cleancombo_list_python_labels_keyboard_esc_
     // so clicking the 实验角色 field closes it (outside click) and opens the role list.
     lclick(&mut h, src_cb);
     assert!(h.state().dialog_state.dev_src_popup.is_some(), "the 来源列 field opens its own list");
-    assert!(h.state().dialog_state.dev_role_popup.is_none());
+    assert!(h.state().dialog_state.dev_combo_popup.is_none());
     lclick(&mut h, rc);
     assert!(h.state().dialog_state.dev_src_popup.is_none(), "clicking the 实验角色 field closes the 来源列 list");
-    assert!(h.state().dialog_state.dev_role_popup.is_some(), "…and opens the 实验角色 list");
+    assert!(h.state().dialog_state.dev_combo_popup.is_some(), "…and opens the 实验角色 list");
     assert_eq!(h.state().dialog, Dialog::Device(0));
     key(&mut h, egui::Key::Escape);
-    assert!(h.state().dialog_state.dev_role_popup.is_none() && h.state().dialog == Dialog::Device(0), "Esc closes only the open 实验角色 list");
+    assert!(h.state().dialog_state.dev_combo_popup.is_none() && h.state().dialog == Dialog::Device(0), "Esc closes only the open 实验角色 list");
     // With the role list open its rows (405..529) cover the 来源列 field (centre y 470): a click there picks that role row
     // (the popup grabs the mouse like Qt's popup window) instead of opening the 来源列 list.
     lclick(&mut h, rc);
-    let pop = h.state().dialog_state.dev_role_popup.clone().expect("role list open");
+    let pop = h.state().dialog_state.dev_combo_popup.clone().expect("role list open");
     let role_popup = combo_popup_rect(rc_field(rect), 4, rect);
     let hit = ((src_cb.y + pop.scroll - role_popup.top() - 6.0) / 28.0).floor() as usize;
     assert!(hit < 4, "the 来源列 field centre lies over role row {hit}");
     lclick(&mut h, src_cb);
-    assert!(h.state().dialog_state.dev_role_popup.is_none(), "the click on a role row picked it and closed the list");
+    assert!(h.state().dialog_state.dev_combo_popup.is_none(), "the click on a role row picked it and closed the list");
     assert!(h.state().dialog_state.dev_src_popup.is_none(), "the covered 来源列 field did not receive the click");
     assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().role, DEVICE_ROLE_OPTIONS[hit].1, "the covered row's role was picked");
     assert_eq!(h.state().dialog, Dialog::Device(0));
     assert!(!path.exists());
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn device_dialog_unit_id_and_port_group_combos_open_cleancombo_lists_like_python() {
+    // P5c part 177: compact_device_dialog._IDENTITY 81–85 + _items 300–307 + _select_device 466–476 + CleanCombo
+    // (paintEvent 200–227; list behaviour as parts 174–176). Unit ID is a FlatCombo of letters A–Z with data = letter and
+    // setFixedWidth(74); the shown letter is (unit_id or "A").upper()[:1] when offered else "A" (findData miss → 0).
+    // 串口组 is a FlatCombo of cfg.ports (label "id · port" when port non-empty else id, data = id) with an appended
+    // (port_id, port_id) entry when the remembered port_id is not offered, selected at its index. 实验角色 options now
+    // follow Python's _select_device exactly: (role or "unknown").lower(); empty/absent → 未分类 (index 3), a non-empty
+    // unrecognized role misses findData → index 0 (燃料); keys are written on pick. Rust previously showed Unit ID and
+    // 串口组 as free text fields (and the role combo used a plain fallback of 3 for any unknown text).
+    use egui_kittest::Harness;
+    use crate::ui::dialogs::{combo_popup_rect, combo_popup_row_rect, device_combo_field_rect, device_port_options, device_role_options, device_unit_options, initial_combo_scroll, DevCombo, DevComboPopup, COMBO_MAX_ROWS, COMBO_ROW_H};
+    use crate::ui::Dialog;
+    // (A) pure helpers = Python _items / _select_device
+    let (uo, uc) = device_unit_options("");
+    assert_eq!((uo.len(), uc), (26, 0), "26 letters A–Z; empty unit_id behaves as \"A\"");
+    assert_eq!((uo[0].clone(), uo[25].clone()), (("A".to_string(), "A".to_string()), ("Z".to_string(), "Z".to_string())), "letters are both key (itemData) and label");
+    assert_eq!(device_unit_options("b").1, 1, "(unit_id or \"A\").upper()[:1] → B");
+    assert_eq!(device_unit_options("zz").1, 25, "first character only, upper-cased → Z");
+    assert_eq!(device_unit_options("9").1, 0, "not a letter → findData −1 → index 0 (A)");
+    let ports = vec![("bus1".to_string(), "COM3".to_string()), ("bus2".to_string(), String::new())];
+    let (po, pc) = device_port_options(&ports, "bus1");
+    assert_eq!((po.clone(), pc), (vec![("bus1".to_string(), "bus1 · COM3".to_string()), ("bus2".to_string(), "bus2".to_string())], 0), "offered entries: key=id, label \"id · port\" (id when the port is empty)");
+    let (po2, pc2) = device_port_options(&ports, "COM9");
+    assert_eq!((po2, pc2), (vec![("bus1".to_string(), "bus1 · COM3".to_string()), ("bus2".to_string(), "bus2".to_string()), ("COM9".to_string(), "COM9".to_string())], 2), "an unlisted remembered port_id is appended as (port_id, port_id) and selected");
+    let (po3, pc3) = device_port_options(&[], "");
+    assert_eq!((po3, pc3), (vec![(String::new(), String::new())], 0), "no ports and empty port_id → the appended empty entry is index 0");
+    assert_eq!(device_role_options("").1, 3, "empty role → (role or \"unknown\").lower() → 未分类");
+    assert_eq!(device_role_options("unknown").1, 3);
+    assert_eq!(device_role_options("DILUENT").1, 1, "role is lower-cased before findData");
+    assert_eq!(device_role_options("weird").1, 0, "unrecognized non-empty role → findData −1 → max(0, −1) → 燃料");
+    assert_eq!(initial_combo_scroll(26, 20), (20 + 1 - COMBO_MAX_ROWS) as f32 * COMBO_ROW_H, "opening scroll puts the current option on the last visible row");
+    assert_eq!((initial_combo_scroll(26, 3), initial_combo_scroll(4, 3)), (0.0, 0.0), "already visible → no scroll");
+    let dir = std::env::temp_dir().join(format!("alicat-idcombo-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str| -> (UiState, std::path::PathBuf) {
+        let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+        let path = dir.join(format!("{name}.json"));
+        st.config_path_override = Some(path.clone()); st.stats_path = dir.join(format!("{name}.stats.json")); st.set_session_base(dir.join(format!("{name}.logs")));
+        st.freeze_poll = true; st.logs.clear();
+        (st, path)
+    };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let count_col = |im: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < im.width() && (y as u32) < im.height() { let px = im.get_pixel(x as u32, y as u32); if px[0] == c[0] && px[1] == c[1] && px[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let count_bluish = |im: &image::RgbaImage, r: egui::Rect| -> usize {
+        let mut n = 0usize;
+        let inner = egui::Rect::from_min_max(egui::pos2(r.left() + 8.0, r.top() + 3.0), egui::pos2(r.right() - 8.0, r.bottom() - 3.0));
+        for y in inner.top().floor() as i32..=inner.bottom().ceil() as i32 { for x in inner.left().floor() as i32..=inner.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < im.width() && (y as u32) < im.height() { let px = im.get_pixel(x as u32, y as u32); if px[2] as i32 - px[0] as i32 > 30 { n += 1; } }
+        } }
+        n
+    };
+    let white = [0xFFu8, 0xFF, 0xFF]; let border_c = [0xD0u8, 0xD5, 0xDD]; let pill_c = [0xEFu8, 0xF4, 0xFF]; let focus_c = [0x84u8, 0xAD, 0xFF]; let track_c = [0xCBu8, 0xD5, 0xE1];
+    // ---------------- (B) Unit ID: 74 px wide combo field, A–Z dropdown list with 8 visible rows + scrollbar
+    let (st, path) = mk("unit");
+    let v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(900.0, 640.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let rect = h.state().last_layout.window;
+    let unit_field = device_combo_field_rect(rect, DevCombo::UnitId);
+    assert_eq!((unit_field.left(), unit_field.top(), unit_field.width(), unit_field.height()), (rect.left() + 128.0, rect.top() + 299.0, 74.0, 30.0), "Unit ID combo is 74 px wide at identity row 1 (Python setFixedWidth(74))");
+    let port_field = device_combo_field_rect(rect, DevCombo::PortGroup);
+    assert_eq!((port_field.left(), port_field.top(), port_field.width()), (rect.left() + 128.0, rect.top() + 337.0, 368.0), "串口组 spans the card at identity row 2");
+    let draft0 = h.state().dialog_state.device_draft.clone().unwrap();
+    let (uopts, ucur) = device_unit_options(&draft0.unit_id);
+    assert!(h.state().dialog_state.dev_combo_popup.is_none());
+    lclick(&mut h, unit_field.center());
+    let pop = h.state().dialog_state.dev_combo_popup.clone().expect("clicking Unit ID opens its list");
+    assert_eq!((pop.which, pop.active, pop.scroll), (DevCombo::UnitId, ucur, initial_combo_scroll(26, ucur)), "opens on the current letter, scrolled so it is visible");
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().unit_id, draft0.unit_id, "opening the list does not change the draft");
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    let popup = combo_popup_rect(unit_field, uopts.len(), rect);
+    assert_eq!((popup.left(), popup.top(), popup.width(), popup.height()), (unit_field.left(), unit_field.bottom(), 180.0, 8.0 * 28.0 + 12.0), "width max(180, 74) = 180; 8 visible rows of 26 + 2×6 padding; flush under the field");
+    let img = h.render().expect("render open Unit ID list");
+    assert!(count_col(&img, popup, white) > 12000, "white list panel");
+    assert!(count_col(&img, popup, border_c) > 100, "1 px #D0D5DD border, radius 10");
+    let active_row = combo_popup_row_rect(popup, pop.scroll, pop.active);
+    let active_pill = egui::Rect::from_min_size(egui::pos2(active_row.left(), active_row.top() + 4.0), egui::vec2(active_row.width(), 20.0));
+    assert!(active_pill.top() >= popup.top() + 6.0 - 0.5 && active_pill.bottom() <= popup.bottom() - 6.0 + 0.5, "the active letter is inside the 8-row viewport");
+    assert!(count_col(&img, active_pill, pill_c) > 2000, "#EFF4FF pill on the current letter: {}", count_col(&img, active_pill, pill_c));
+    assert!(count_bluish(&img, active_pill) > 15, "#1D4ED8 accent ink on the active row: {}", count_bluish(&img, active_pill));
+    let sb = egui::Rect::from_min_max(egui::pos2(popup.right() - 6.0 - 10.0, popup.top() + 6.0), egui::pos2(popup.right() - 6.0, popup.bottom() - 6.0));
+    assert!(count_col(&img, sb, track_c) > 20, "#CBD5E1 scrollbar thumb for 26 rows");
+    assert!(count_col(&img, unit_field, focus_c) > 40, "the open 74 px field shows the #84ADFF focus border: {}", count_col(&img, unit_field, focus_c));
+    // hovering another visible row highlights it
+    let first_vis = (pop.scroll / COMBO_ROW_H).round() as usize;
+    let hov = if first_vis == ucur { first_vis + 1 } else { first_vis };
+    let hrow = combo_popup_row_rect(popup, pop.scroll, hov);
+    let hpill = egui::Rect::from_min_size(egui::pos2(hrow.left(), hrow.top() + 4.0), egui::vec2(hrow.width(), 20.0));
+    h.event(egui::Event::PointerMoved(hrow.center())); h.step(); h.step(); h.step();
+    let img2 = h.render().expect("render hovered letter row");
+    assert!(count_col(&img2, hpill, pill_c) > 2000 && count_bluish(&img2, hpill) > 15, "hovered letter row shows the pill and accent ink");
+    // bring 'C' (index 2) into view and click it
+    { let ps = h.state_mut().dialog_state.dev_combo_popup.as_mut().unwrap(); ps.active = 2; ps.scroll = 0.0; }
+    h.step(); h.step();
+    lclick(&mut h, combo_popup_row_rect(popup, 0.0, 2).center());
+    assert!(h.state().dialog_state.dev_combo_popup.is_none(), "clicking a letter picks it and closes the list");
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().unit_id, "C", "draft.unit_id takes the letter key");
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    assert_eq!(h.state().state.cfg.devices[0].unit_id, draft0.unit_id, "cfg untouched until 保存");
+    assert!(!path.exists());
+    // keyboard: reopen on C, ArrowDown → D, Enter picks D without pressing 保存
+    lclick(&mut h, unit_field.center());
+    let pop = h.state().dialog_state.dev_combo_popup.clone().unwrap();
+    assert_eq!((pop.which, pop.active), (DevCombo::UnitId, 2), "reopened on the picked letter");
+    key(&mut h, egui::Key::ArrowDown);
+    assert_eq!(h.state().dialog_state.dev_combo_popup.as_ref().unwrap().active, 3, "ArrowDown moves the highlight to the next letter");
+    key(&mut h, egui::Key::Enter);
+    assert!(h.state().dialog_state.dev_combo_popup.is_none(), "Enter picks the highlighted row and closes the list");
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().unit_id, "D");
+    assert_eq!(h.state().dialog, Dialog::Device(0), "Enter with the list open does NOT press the default 保存 button");
+    assert_eq!(h.state().state.cfg.devices[0].unit_id, draft0.unit_id, "cfg still untouched");
+    assert!(!path.exists(), "nothing saved");
+    // clicking the same field toggles the list closed
+    lclick(&mut h, unit_field.center());
+    assert!(h.state().dialog_state.dev_combo_popup.is_some());
+    lclick(&mut h, unit_field.center());
+    assert!(h.state().dialog_state.dev_combo_popup.is_none(), "a second click on the field hides the list");
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    // The letter list is 180 px wide (128..308) while the 串口组 field spans 128..496: a click on the port field centre
+    // (x 312, y 352) is outside the letter rows, so the outside-click closes the letter list and the click is not
+    // swallowed — it reaches the 串口组 field under it, which opens its own list (CleanCombo eventFilter 168–179 keeps
+    // super().eventFilter → False). The letter and port_id stay as they were.
+    lclick(&mut h, unit_field.center());
+    let cover = h.state().dialog_state.dev_combo_popup.clone().expect("letter list open");
+    assert_eq!(cover.which, DevCombo::UnitId);
+    let upopup = combo_popup_rect(unit_field, 26, rect);
+    assert!(!upopup.contains(port_field.center()), "the 180 px letter list does not cover the port field centre");
+    lclick(&mut h, port_field.center());
+    let now = h.state().dialog_state.dev_combo_popup.clone().expect("the click reached the 串口组 field and opened its list");
+    assert_eq!(now.which, DevCombo::PortGroup, "outside click closed the letter list; the underlying 串口组 field opened its own list");
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().unit_id, "D", "the click outside the letter rows did not change the letter");
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().port_id, draft0.port_id, "opening a list does not change port_id");
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    // Esc closes only the open list; the next Esc closes the dialog as before
+    key(&mut h, egui::Key::Escape);
+    assert!(h.state().dialog_state.dev_combo_popup.is_none() && h.state().dialog == Dialog::Device(0), "Esc hides the 串口组 list and leaves the dialog open");
+    key(&mut h, egui::Key::Escape);
+    assert_eq!(h.state().dialog, Dialog::None, "a second Esc closes the dialog as before");
+    drop(h);
+    // ---------------- (C) 串口组: cfg.ports entries + appended unlisted port_id
+    let (st, path) = mk("port");
+    let port_pairs: Vec<(String, String)> = st.cfg.ports.iter().map(|p| (p.id.clone(), p.port.clone())).collect();
+    let v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(900.0, 640.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let p0 = h.state().dialog_state.device_draft.clone().unwrap();
+    let (opts, cur) = device_port_options(&port_pairs, &p0.port_id);
+    assert!(!opts.is_empty() && cur < opts.len());
+    lclick(&mut h, port_field.center());
+    let pop = h.state().dialog_state.dev_combo_popup.clone().expect("clicking 串口组 opens its list");
+    assert_eq!((pop.which, pop.active, pop.scroll), (DevCombo::PortGroup, cur, initial_combo_scroll(opts.len(), cur)), "opens on the current port entry");
+    let p_vis = opts.len().min(COMBO_MAX_ROWS);
+    let ppopup = combo_popup_rect(port_field, opts.len(), rect);
+    assert_eq!((ppopup.left(), ppopup.width()), (port_field.left(), 368.0), "list is as wide as the 368 px field");
+    assert_eq!(ppopup.height(), p_vis as f32 * 28.0 + 12.0, "min(count, 8) rows + 2×6 padding");
+    assert_eq!(ppopup.top(), port_field.bottom(), "fits under the field in the 900×640 harness");
+    let imgp = h.render().expect("render open 串口组 list");
+    assert!(count_col(&imgp, ppopup, white) > 5000, "white list panel");
+    assert!(count_col(&imgp, ppopup, border_c) > 100, "#D0D5DD border");
+    let prow = combo_popup_row_rect(ppopup, pop.scroll, pop.active);
+    let ppill = egui::Rect::from_min_size(egui::pos2(prow.left(), prow.top() + 4.0), egui::vec2(prow.width(), 20.0));
+    assert!(count_col(&imgp, ppill, pill_c) > 2000 && count_bluish(&imgp, ppill) > 15, "active port row shows pill and accent ink");
+    assert!(count_col(&imgp, port_field, focus_c) > 40, "open 串口组 field shows the #84ADFF focus border");
+    // pick another offered port when there is more than one; a single-entry list just picks itself
+    let target = if opts.len() > 1 { (cur + 1) % opts.len() } else { cur };
+    let tscroll = if opts.len() > COMBO_MAX_ROWS { initial_combo_scroll(opts.len(), target) } else { 0.0 };
+    { let ps = h.state_mut().dialog_state.dev_combo_popup.as_mut().unwrap(); ps.active = target; ps.scroll = tscroll; }
+    h.step(); h.step();
+    let trow = combo_popup_row_rect(combo_popup_rect(port_field, opts.len(), rect), tscroll, target);
+    lclick(&mut h, trow.center());
+    assert!(h.state().dialog_state.dev_combo_popup.is_none(), "picking a port row closes the list");
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().port_id, opts[target].0, "draft.port_id takes the entry's id key ({} → {})", p0.port_id, opts[target].0);
+    assert_eq!(h.state().state.cfg.devices[0].port_id, p0.port_id, "cfg untouched");
+    assert!(!path.exists());
+    // a remembered port_id that is not among cfg.ports is appended as (port_id, port_id) and selected (Python 469–472)
+    let unlisted = if port_pairs.iter().any(|(id, _)| id == "COM9") { "COM7" } else { "COM9" };
+    { h.state_mut().dialog_state.device_draft.as_mut().unwrap().port_id = unlisted.to_string(); }
+    h.step(); h.step();
+    lclick(&mut h, port_field.center());
+    let fopts = device_port_options(&port_pairs, unlisted);
+    let pop = h.state().dialog_state.dev_combo_popup.clone().expect("list with the appended port entry opens");
+    assert_eq!(fopts.0.len(), port_pairs.len() + 1, "offered entries + the appended remembered port_id");
+    assert_eq!(fopts.0.last().cloned(), Some((unlisted.to_string(), unlisted.to_string())), "the appended entry is (port_id, port_id)");
+    assert_eq!((pop.which, pop.active, pop.scroll), (DevCombo::PortGroup, fopts.0.len() - 1, initial_combo_scroll(fopts.0.len(), fopts.0.len() - 1)), "the appended entry is selected");
+    key(&mut h, egui::Key::Enter);
+    assert!(h.state().dialog_state.dev_combo_popup.is_none() && h.state().dialog == Dialog::Device(0), "Enter picks the highlighted entry and does not press 保存");
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().port_id, unlisted, "the fallback entry's key is the remembered port_id itself");
+    assert!(!path.exists() && h.state().state.cfg.devices[0].port_id == p0.port_id, "nothing saved");
+    // outside click closes it; Esc closes only the list; the next Esc closes the dialog
+    lclick(&mut h, port_field.center());
+    assert!(h.state().dialog_state.dev_combo_popup.is_some());
+    lclick(&mut h, egui::pos2(rect.left() + 60.0, rect.top() + 110.0));
+    assert!(h.state().dialog_state.dev_combo_popup.is_none() && h.state().dialog == Dialog::Device(0), "outside click closes the list only");
+    lclick(&mut h, port_field.center());
+    key(&mut h, egui::Key::Escape);
+    assert!(h.state().dialog_state.dev_combo_popup.is_none() && h.state().dialog == Dialog::Device(0), "Esc hides the list and leaves the dialog open");
+    key(&mut h, egui::Key::Escape);
+    assert_eq!(h.state().dialog, Dialog::None);
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -480,12 +480,16 @@ pub struct DialogState {
     pub excel_src_popup: Option<ExcelSrcPopup>,
     pub excel_src_popup_field: Option<Rect>,
     pub excel_src_popup_options: Vec<(String, String)>,
-    /// Open 实验角色 dropdown list of the Device dialog (compact_device_dialog.py 85 role_combo: FlatCombo with
-    /// items=_DEVICE_ROLES 71–72: ("燃料","fuel"), ("稀释气","diluent"), ("伴流气体","coflow"), ("未分类","unknown")).
-    /// Same CleanCombo list as the other two; the field rect is fixed by the layout, options are DEVICE_ROLE_OPTIONS.
-    /// Picking a row writes draft.role (the key) and closes the list. Cleared with the other popups (main_view) and
-    /// when the 来源列 list opens (one device-dialog list at a time).
-    pub dev_role_popup: Option<SrcComboPopup>,
+    /// Open dropdown list of one of the Device dialog's identity-card combos (compact_device_dialog.py _IDENTITY 81–85:
+    /// Unit ID = FlatCombo letters A–Z, fixed width 74; 串口组 = FlatCombo of cfg.ports entries "id · port" (id when the
+    /// port is empty) + an appended entry for a remembered unlisted port_id; 实验角色 = FlatCombo _DEVICE_ROLES labels).
+    /// `which` says which field owns the list, `active` is the highlighted row (starts at the current option) and
+    /// `scroll` the pixel offset for lists longer than COMBO_MAX_ROWS. Same CleanCombo painter/interaction as the
+    /// other lists: picking writes the option's key into the matching draft field and closes; Esc closes only the list
+    /// (main_view); Enter picks the highlighted row instead of pressing 保存; outside click closes it; one
+    /// device-dialog list at a time (opening 来源列 or another identity combo clears this; cleared with the other
+    /// popups in main_view).
+    pub dev_combo_popup: Option<DevComboPopup>,
     pub serial_draft: Option<SerialDraft>,
     /// Deterministic detected-ports table for tests (production leaves this None and paint_settings_serial reads
     /// portinfo::present_ports() every frame). The tuples are (COM name, PresentInfo) in table order.
@@ -601,7 +605,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, enter_save: false, dev_src_popup: None, excel_src_popup: None, excel_src_popup_field: None, excel_src_popup_options: Vec::new(), dev_role_popup: None, serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, enter_save: false, dev_src_popup: None, excel_src_popup: None, excel_src_popup_field: None, excel_src_popup_options: Vec::new(), dev_combo_popup: None, serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
 }
 
 impl DialogState {
@@ -2986,6 +2990,73 @@ pub struct ExcelSrcPopup { pub row: usize, pub active: usize, pub scroll: f32 }
 /// compact_device_dialog._DEVICE_ROLES 71–72 (display label, stored key) — the 实验角色 FlatCombo items. Note the labels
 /// differ from the card-filter wording: 稀释气 / 伴流气体 / 未分类 (not 稀释剂 / 伴流 / 未知).
 pub const DEVICE_ROLE_OPTIONS: [(&str, &str); 4] = [("燃料", "fuel"), ("稀释气", "diluent"), ("伴流气体", "coflow"), ("未分类", "unknown")];
+
+/// Which identity-card combo of the Device dialog owns an open dropdown list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DevCombo { UnitId, PortGroup, Role }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DevComboPopup { pub which: DevCombo, pub active: usize, pub scroll: f32 }
+
+/// Unit ID combo (compact_device_dialog.py 83 unit_id_edit: items = letters A–Z, data = the letter, fixed width 74;
+/// _select_device 475–476: index = findData((unit_id or "A").upper()[:1]); index if index >= 0 else 0). The shown
+/// letter is therefore the upper-cased first character when it is A–Z, else "A". Options are (key, label) = (letter, letter).
+pub fn device_unit_options(current: &str) -> (Vec<(String, String)>, usize) {
+    let options: Vec<(String, String)> = (b'A'..=b'Z').map(|c| { let s = (c as char).to_string(); (s.clone(), s) }).collect();
+    let letter = if current.is_empty() { "A".to_string() } else { current.to_uppercase().chars().next().map(|c| c.to_string()).unwrap_or_else(|| "A".to_string()) };
+    let cur = options.iter().position(|(k, _)| *k == letter).unwrap_or(0);
+    (options, cur)
+}
+
+/// 串口组 combo (compact_device_dialog.py 84 port_combo; _items 302–304: (label "id · port" when port is non-empty
+/// else id, data = id); _select_device 469–472 appends (port_id, port_id) when the remembered port_id is not among
+/// the offered ids and selects its index (max(0, findData) after the append). `ports` = (id, port) of cfg.ports.
+/// Options are (key = id, label).
+pub fn device_port_options(ports: &[(String, String)], current: &str) -> (Vec<(String, String)>, usize) {
+    let mut options: Vec<(String, String)> = ports.iter().map(|(id, port)| (id.clone(), if port.is_empty() { id.clone() } else { format!("{id} · {port}") })).collect();
+    if !options.iter().any(|(k, _)| k == current) { options.push((current.to_string(), current.to_string())); }
+    let cur = options.iter().position(|(k, _)| k == current).unwrap_or(0);
+    (options, cur)
+}
+
+/// 实验角色 combo (compact_device_dialog.py 85 role_combo + _DEVICE_ROLES 71–72; _select_device 466–467:
+/// setCurrentIndex(max(0, findData((role or "unknown").lower())))). Empty/absent role → "unknown" → 未分类 (index 3);
+/// a non-empty unrecognized role misses findData and selects index 0 (燃料). Options are (key, label).
+pub fn device_role_options(current: &str) -> (Vec<(String, String)>, usize) {
+    let options: Vec<(String, String)> = DEVICE_ROLE_OPTIONS.iter().map(|(l, k)| (k.to_string(), l.to_string())).collect();
+    let role = if current.is_empty() { "unknown".to_string() } else { current.to_lowercase() };
+    let cur = DEVICE_ROLE_OPTIONS.iter().position(|(_, k)| *k == role).unwrap_or(0);
+    (options, cur)
+}
+
+/// Field rect of an identity-card combo inside the Device dialog rect (idc = left+20, top+214, 492×190; row 1 Unit ID,
+/// 2 串口组, 3 实验角色; cy = idc.top + 62 + row×38; r = idc.left+108, cy−15, width, 30). Unit ID is 74 px wide
+/// (Python setFixedWidth(74)), the other two span the card (492−108−16 = 368 px).
+pub fn device_combo_field_rect(dialog: Rect, which: DevCombo) -> Rect {
+    let row = match which { DevCombo::UnitId => 1.0, DevCombo::PortGroup => 2.0, DevCombo::Role => 3.0 };
+    let cy = dialog.top() + 214.0 + 62.0 + row * 38.0;
+    let w = if which == DevCombo::UnitId { 74.0 } else { 492.0 - 108.0 - 16.0 };
+    Rect::from_min_size(pos2(dialog.left() + 20.0 + 108.0, cy - 15.0), vec2(w, 30.0))
+}
+
+/// showPopup 126–129: opening scroll puts the current option in view — whole-row aligned, the current option on the
+/// last visible row when it is below the first COMBO_MAX_ROWS rows (0 when it already fits).
+pub fn initial_combo_scroll(len: usize, cur: usize) -> f32 {
+    let rows = len.min(COMBO_MAX_ROWS);
+    if cur >= rows { (cur + 1 - rows) as f32 * COMBO_ROW_H } else { 0.0 }
+}
+
+/// CleanCombo paintEvent 200–227 field look shared by the Device dialog identity combos: white fill (dimmed #F8FAFC
+/// while a context menu blocks the dialog), radius 7, #D0D5DD border (#84ADFF when hovered or with its list open),
+/// #1D2939 text elided to width − 46 at left + 10, #667085 chevron stroke 1.6 at right − 24.
+fn paint_clean_combo_field(ui: &Ui, p: &egui::Painter, r: Rect, shown: &str, hovered: bool, open: bool, dim: bool) {
+    let border = if hovered || open { Color32::from_rgb(0x84, 0xAD, 0xFF) } else { Color32::from_rgb(0xD0, 0xD5, 0xDD) };
+    widgets::rounded(p, r, 7, if dim { Color32::from_rgb(0xF8, 0xFA, 0xFC) } else { SURFACE }, Some(border));
+    let f = theme::regular(12.5);
+    let t = widgets::elide(ui, shown, &f, (r.width() - 46.0).max(10.0));
+    widgets::text(p, pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, &t, f, Color32::from_rgb(0x1D, 0x29, 0x39));
+    widgets::icon(p, Rect::from_min_size(pos2(r.right() - 24.0, r.center().y - 6.0), vec2(12.0, 12.0)), Icon::ChevronDown, Color32::from_rgb(0x66, 0x70, 0x85), 1.6);
+}
 /// CleanCombo.showPopup 130–143: the list is max(180, field width) wide and min(count, 8) rows tall plus 2×6 px
 /// padding, flush under the field; it flips flush above it when it would not fit inside `window` (the dialog rect)
 /// and is clamped to stay inside the window. Geometry is pure so tests can click rows exactly.
@@ -3203,52 +3274,75 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     card(p, idc);
     widgets::text(p, pos2(idc.left() + 20.0, idc.top() + 24.0), Align2::LEFT_CENTER, "身份", theme::semibold(13.0), INK);
     widgets::text(p, pos2(idc.left() + 58.0, idc.top() + 25.0), Align2::LEFT_CENTER, "本地名称与总线寻址", theme::regular(10.5), SUBTLE);
-    // compact_device_dialog._DEVICE_ROLES 71–72: (label, key) in this order; the combo shows the label and stores the key.
-    let role_field_rect = Rect::from_min_size(pos2(idc.left() + 108.0, idc.top() + 62.0 + 3.0 * 38.0 - 15.0), vec2(idc.width() - 108.0 - 16.0, 30.0));
+    // Identity card rows (compact_device_dialog._IDENTITY 81–85): 显示名称 is the text line; Unit ID / 串口组 / 实验角色 are
+    // FlatCombo (CleanCombo) dropdowns — shared field painter above, their lists are drawn at the end of paint_device.
+    // Python _items 300–307: letters A–Z (Unit ID fixed width 74), cfg.ports entries (id · port), _DEVICE_ROLES labels;
+    // current values per _select_device 466–476: role (role or "unknown").lower(); port appends an unlisted port_id;
+    // unit (unit_id or "A").upper()[:1], else "A". A click opens the list on the current option (no cycling); a second
+    // click on the same field closes it (mousePressEvent 187–190); opening one identity combo closes the 来源列 list and
+    // vice versa — one device-dialog list at a time (CleanCombo eventFilter hides the other popup).
+    let port_pairs: Vec<(String, String)> = state.cfg.ports.iter().map(|p| (p.id.clone(), p.port.clone())).collect();
     {
         let draft = dstate.device_draft.as_mut().unwrap();
         let id_labels = ["显示名称", "Unit ID", "串口组", "实验角色"];
         for (i, label) in id_labels.iter().enumerate() {
             let cy = idc.top() + 62.0 + i as f32 * 38.0;
             widgets::text(p, pos2(idc.left() + 96.0, cy), Align2::RIGHT_CENTER, label, theme::regular(12.5), MUTED);
-            let r = Rect::from_min_size(pos2(idc.left() + 108.0, cy - 15.0), vec2(idc.width() - 108.0 - 16.0, 30.0));
+            // per _field 261: Unit ID has setFixedWidth(74); the other rows span the card (368 px).
+            let r = Rect::from_min_size(pos2(idc.left() + 108.0, cy - 15.0), vec2(if i == 1 { 74.0 } else { idc.width() - 108.0 - 16.0 }, 30.0));
             match i {
                 0 => { text_input_ctx(ui, p, r, &mut draft.label, ui.id().with("dev_id_label"), &mut dstate.dev_label_ctx, clipboard_has_text, clipboard_override, others_blocked, false, None); }
-                1 => { text_input(ui, p, r, &mut draft.unit_id, ui.id().with("dev_id_unit"), false); }
-                2 => { text_input(ui, p, r, &mut draft.port_id, ui.id().with("dev_id_port"), false); }
-                _ => {
-                    // 实验角色 = FlatCombo role_combo (Python 85 + _items("roles") 305 → _DEVICE_ROLES 71–72). CleanCombo
-                    // paintEvent 200–227: white fill, radius 7, #D0D5DD border (#84ADFF when hovered/focused), #1D2939
-                    // text elided to width−46 at left+10, #667085 chevron stroke 1.6. A click opens the dropdown list
-                    // instead of cycling: the options are DEVICE_ROLE_OPTIONS labels in Python's order; picking a row
-                    // writes its key into draft.role (unknown/unmatched role starts on 未分类, like currentIndex fallback).
-                    let ri = DEVICE_ROLE_OPTIONS.iter().position(|(_, k)| *k == draft.role).unwrap_or(3);
-                    let shown = DEVICE_ROLE_OPTIONS[ri].0.to_string();
-                    let resp0 = ui.interact(r, ui.id().with("dev_id_role"), Sense::click());
-                    let resp = resp0;
+                1 => {
+                    let (options, cur) = device_unit_options(&draft.unit_id);
+                    let shown = options[cur].1.clone();
+                    let open = dstate.dev_combo_popup.as_ref().map(|q| q.which) == Some(DevCombo::UnitId);
+                    let resp = ui.interact(r, ui.id().with("dev_id_unit"), Sense::click());
                     let hovered = resp.hovered() && !edit_blocked;
-                    let open = dstate.dev_role_popup.is_some();
                     if hovered || open { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-                    let border = if hovered || open { Color32::from_rgb(0x84, 0xAD, 0xFF) } else { Color32::from_rgb(0xD0, 0xD5, 0xDD) };
-                    widgets::rounded(p, r, 7, if edit_blocked { Color32::from_rgb(0xF8, 0xFA, 0xFC) } else { SURFACE }, Some(border));
-                    let t = widgets::elide(ui, &shown, &theme::regular(12.5), r.width() - 46.0);
-                    widgets::text(p, pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, &t, theme::regular(12.5), Color32::from_rgb(0x1D, 0x29, 0x39));
-                    widgets::icon(p, Rect::from_min_size(pos2(r.right() - 24.0, r.center().y - 6.0), vec2(12.0, 12.0)), Icon::ChevronDown, Color32::from_rgb(0x66, 0x70, 0x85), 1.6);
+                    paint_clean_combo_field(ui, p, r, &shown, hovered, open, edit_blocked);
                     if resp.clicked() && !edit_blocked {
-                        if open {
-                            dstate.dev_role_popup = None; // CleanCombo.mousePressEvent 187–190: same field toggles it closed
-                        } else {
-                            // Opening 实验角色 closes the 来源列 list (CleanCombo eventFilter hides the other popup) and
-                            // starts on the current role's row (showPopup 126–129: setCurrentRow(cur)); 4 rows fit, no scroll.
+                        if open { dstate.dev_combo_popup = None; }
+                        else {
                             dstate.dev_src_popup = None;
-                            dstate.dev_role_popup = Some(SrcComboPopup { active: ri, scroll: 0.0 });
+                            dstate.dev_combo_popup = Some(DevComboPopup { which: DevCombo::UnitId, active: cur, scroll: initial_combo_scroll(options.len(), cur) });
+                        }
+                    }
+                }
+                2 => {
+                    let (options, cur) = device_port_options(&port_pairs, &draft.port_id);
+                    let shown = options[cur].1.clone();
+                    let open = dstate.dev_combo_popup.as_ref().map(|q| q.which) == Some(DevCombo::PortGroup);
+                    let resp = ui.interact(r, ui.id().with("dev_id_port"), Sense::click());
+                    let hovered = resp.hovered() && !edit_blocked;
+                    if hovered || open { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                    paint_clean_combo_field(ui, p, r, &shown, hovered, open, edit_blocked);
+                    if resp.clicked() && !edit_blocked {
+                        if open { dstate.dev_combo_popup = None; }
+                        else {
+                            dstate.dev_src_popup = None;
+                            dstate.dev_combo_popup = Some(DevComboPopup { which: DevCombo::PortGroup, active: cur, scroll: initial_combo_scroll(options.len(), cur) });
+                        }
+                    }
+                }
+                _ => {
+                    let (options, ri) = device_role_options(&draft.role);
+                    let shown = options[ri].1.clone();
+                    let open = dstate.dev_combo_popup.as_ref().map(|q| q.which) == Some(DevCombo::Role);
+                    let resp = ui.interact(r, ui.id().with("dev_id_role"), Sense::click());
+                    let hovered = resp.hovered() && !edit_blocked;
+                    if hovered || open { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                    paint_clean_combo_field(ui, p, r, &shown, hovered, open, edit_blocked);
+                    if resp.clicked() && !edit_blocked {
+                        if open { dstate.dev_combo_popup = None; }
+                        else {
+                            dstate.dev_src_popup = None;
+                            dstate.dev_combo_popup = Some(DevComboPopup { which: DevCombo::Role, active: ri, scroll: 0.0 });
                         }
                     }
                 }
             }
         }
     }
-
     // ---------------------------------------------- data source card
     let ds = Rect::from_min_size(pos2(rect.left() + 20.0, rect.top() + 418.0), vec2(492.0, 156.0));
     card(p, ds);
@@ -3286,8 +3380,8 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
                 // showPopup 126–129: the list starts on the current row, scrolled into view.
                 let rows = options.len().min(COMBO_MAX_ROWS);
                 let scroll = if cur >= rows { (cur + 1 - rows) as f32 * COMBO_ROW_H } else { 0.0 };
-                // Opening 来源列 closes an open 实验角色 list (one dropdown per dialog; eventFilter hides the other).
-                dstate.dev_role_popup = None;
+                // Opening 来源列 closes an open identity-card list (one dropdown per dialog; eventFilter hides the other).
+                dstate.dev_combo_popup = None;
                 dstate.dev_src_popup = Some(SrcComboPopup { active: cur, scroll });
             }
         }
@@ -3413,23 +3507,43 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
             dstate.dev_src_popup = Some(popup);
         }
     }
-    // ---------------------------------------------- open 实验角色 dropdown list (CleanCombo; drawn last: on top)
-    // Field rect = identity card row 3 (idc = rect.left+20, rect.top+214, 492×190; cy = idc.top + 62 + 3×38;
-    // r = idc.left+108, cy−15, 492−108−16, 30). Options = DEVICE_ROLE_OPTIONS labels; keys are written to draft.role.
-    // Clicking a row (or Enter with the list open) picks it and closes the list; clicking outside closes it without
-    // swallowing the click; Esc closes only the list (main_view); Enter never presses 保存 while it is open.
-    if dstate.dev_role_popup.is_some() {
-        let role_options: Vec<(String, String)> = DEVICE_ROLE_OPTIONS.iter().map(|(l, k)| (k.to_string(), l.to_string())).collect();
-        let mut pstate = dstate.dev_role_popup.clone().unwrap();
-        pstate.active = pstate.active.min(role_options.len() - 1);
-        let (picked, close) = paint_clean_combo_popup(ui, role_field_rect, &role_options, rect, &mut pstate);
-        if let Some(i) = picked {
-            if let Some(draft) = dstate.device_draft.as_mut() { draft.role = DEVICE_ROLE_OPTIONS[i].1.to_string(); }
-            dstate.dev_role_popup = None;
-        } else if close {
-            dstate.dev_role_popup = None;
+    // ---------------------------------------------- open identity-card combo list (CleanCombo; drawn last: on top)
+    // One of Unit ID (letters A–Z; 74 px field → list width max(180, 74) = 180; 26 rows → 8 visible + #CBD5E1
+    // scrollbar, opening scroll aligned so the current letter is visible), 串口组 (ports entries + unlisted fallback)
+    // or 实验角色 (4 rows). Field rect from device_combo_field_rect. Clicking a row (or Enter with the list open)
+    // writes the option's key — letter / port id / role key — into the matching draft field and closes the list;
+    // clicking outside closes it without swallowing the click; Esc closes only the list (main_view); Enter never
+    // presses 保存 while it is open. Same CleanCombo painter as the source lists (window-level painter, above all
+    // widgets; flips/clamps against the dialog rect).
+    if let Some(pop) = dstate.dev_combo_popup.clone() {
+        let options: Vec<(String, String)> = {
+            let draft = dstate.device_draft.as_ref().unwrap();
+            match pop.which {
+                DevCombo::UnitId => device_unit_options(&draft.unit_id).0,
+                DevCombo::PortGroup => device_port_options(&port_pairs, &draft.port_id).0,
+                DevCombo::Role => device_role_options(&draft.role).0,
+            }
+        };
+        if !options.is_empty() {
+            let field = device_combo_field_rect(rect, pop.which);
+            let mut pstate = SrcComboPopup { active: pop.active.min(options.len() - 1), scroll: pop.scroll };
+            let (picked, close) = paint_clean_combo_popup(ui, field, &options, rect, &mut pstate);
+            if let Some(i) = picked {
+                if let Some(draft) = dstate.device_draft.as_mut() {
+                    match pop.which {
+                        DevCombo::UnitId => draft.unit_id = options[i].0.clone(),
+                        DevCombo::PortGroup => draft.port_id = options[i].0.clone(),
+                        DevCombo::Role => draft.role = options[i].0.clone(),
+                    }
+                }
+                dstate.dev_combo_popup = None;
+            } else if close {
+                dstate.dev_combo_popup = None;
+            } else {
+                dstate.dev_combo_popup = Some(DevComboPopup { which: pop.which, active: pstate.active, scroll: pstate.scroll });
+            }
         } else {
-            dstate.dev_role_popup = Some(pstate);
+            dstate.dev_combo_popup = None;
         }
     }
     None

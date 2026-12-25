@@ -1656,7 +1656,7 @@ impl MainView {
         self.dialog_state.device_from_settings = false;
         // compact_settings._edit_device 380–391 commits only dialog.result_device / result_mapping (the page that was
         // on screen at 保存); drafts stashed with 应用 / chip switches are dropped with the dialog.
-        self.dialog_state.device_drafts.clear(); self.dialog_state.device_feedback = None; self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_role_popup = None;
+        self.dialog_state.device_drafts.clear(); self.dialog_state.device_feedback = None; self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_combo_popup = None;
         self.dialog_state.reset_device_edit_ctxs();
         self.dialog = Dialog::Settings;
     }
@@ -1677,14 +1677,14 @@ impl MainView {
                     self.dialog = Dialog::None; self.dialog_state.help_edit_ctx.reset(); self.dialog_state.reset_device_edit_ctxs();
                 }
                 // compact_device_dialog.reject: 取消/Esc throws every stashed page away (the working copy is untouched).
-                self.dialog_state.device_drafts.clear(); self.dialog_state.device_feedback = None; self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_role_popup = None;
+                self.dialog_state.device_drafts.clear(); self.dialog_state.device_feedback = None; self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_combo_popup = None;
             }
             DialogResult::OpenDevice(i) => {
                 // Clicking another device chip inside an open device dialog keeps the stashed pages (Python _select_device
                 // 451–456: _stash_current then load _drafts.get(id, device)); a fresh open (settings-dashboard row 设置)
                 // starts with no drafts. The feedback text is cleared on every switch (_select_device 488).
                 if !matches!(self.dialog, Dialog::Device(_)) { self.dialog_state.device_drafts.clear(); }
-                self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.device_feedback = None; self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_role_popup = None; self.dialog_state.reset_device_edit_ctxs();
+                self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.device_feedback = None; self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_combo_popup = None; self.dialog_state.reset_device_edit_ctxs();
             }
             DialogResult::Notify(msg) => { self.state.push_log("INFO", msg); self.dialog = Dialog::None; self.dialog_state.reset_device_edit_ctxs(); }
             // main_window._reset_buffers (wired to SettingsDialog.reset_buffers_requested): clear curves/log view, keep the dialog open
@@ -1728,7 +1728,7 @@ impl MainView {
                     self.dialog = Dialog::None;
                     self.dialog_state.device_draft = None;
                     self.dialog_state.device_drafts.clear();
-                    self.dialog_state.device_feedback = None; self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_role_popup = None;
+                    self.dialog_state.device_feedback = None; self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_combo_popup = None;
                     self.dialog_state.error = None;
                     self.dialog_state.error_prompt = None;
                     self.dialog_state.reset_device_edit_ctxs();
@@ -1776,7 +1776,7 @@ impl MainView {
                                 // pre-edit device object, as in Python).
                                 let src = if column.is_empty() { "未关联来源列".to_string() } else { format!("来源列 {column}") };
                                 self.state.push_log("INFO", format!("{old_label}: 设备设置已保存；气体 {gas}，单位 {unit}，{src}。"));
-                                self.dialog = Dialog::None; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.device_drafts.clear(); self.dialog_state.device_feedback = None; self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_role_popup = None; self.dialog_state.reset_device_edit_ctxs();
+                                self.dialog = Dialog::None; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.device_drafts.clear(); self.dialog_state.device_feedback = None; self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_combo_popup = None; self.dialog_state.reset_device_edit_ctxs();
                                 if link_changed && was_connected { self.state.disconnect(); }
                                 if will_reconnect { self.state.reconnect_with_current_cfg(); }
                             }
@@ -2052,7 +2052,7 @@ impl MainView {
                         let id = data.get("device_id").and_then(|v| v.as_str()).unwrap_or("");
                         if let Some(i) = self.state.cfg.devices.iter().position(|d| d.id == id) {
                             self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i;
-                            self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.device_from_settings = false; self.dialog_state.device_drafts.clear(); self.dialog_state.device_feedback = None; self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_role_popup = None; self.dialog_state.reset_device_edit_ctxs();
+                            self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.device_from_settings = false; self.dialog_state.device_drafts.clear(); self.dialog_state.device_feedback = None; self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_combo_popup = None; self.dialog_state.reset_device_edit_ctxs();
                         } else { self.dialog_state.error = Some(format!("找不到设备：{id}")); }
                     }
                     "port" => match self.apply_port_fix(&data) {
@@ -3275,10 +3275,10 @@ impl MainView {
             } else if self.restart_prompt && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
                 // With the 「需要重启」 box open Esc is its reject button (稍后).
                 self.apply_dialog_result(DialogResult::RestartLater);
-            } else if (self.dialog_state.dev_src_popup.is_some() || self.dialog_state.excel_src_popup.is_some() || self.dialog_state.dev_role_popup.is_some()) && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+            } else if (self.dialog_state.dev_src_popup.is_some() || self.dialog_state.excel_src_popup.is_some() || self.dialog_state.dev_combo_popup.is_some()) && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
                 // CleanCombo.keyPressEvent 194–198: Esc with the 来源列 dropdown list open hides only the list; the
                 // device dialog stays open (the next Esc closes the dialog as usual).
-                self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_role_popup = None;
+                self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_combo_popup = None;
             } else if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) && self.dialog_state.help_edit_ctx.menu.is_none() && !self.dialog_state.device_edit_menu_open() {
                 // Esc first closes an open edit context menu of the help search field (the popup grabs the keyboard);
                 // only the next Esc closes the dialog.
@@ -3303,7 +3303,7 @@ impl MainView {
             // context menu is open or its closing press is pending (QMenu grabs the keyboard; Enter belongs to the menu).
             // Diagnostics / Help / About / ExitConfirm set no default save button in Python and ignore Enter here.
             if enter_pressed && !modal_child_open && self.dialog != Dialog::None
-                && self.dialog_state.dev_src_popup.is_none() && self.dialog_state.excel_src_popup.is_none() && self.dialog_state.dev_role_popup.is_none() && matches!(self.dialog, Dialog::Settings | Dialog::Device(_))
+                && self.dialog_state.dev_src_popup.is_none() && self.dialog_state.excel_src_popup.is_none() && self.dialog_state.dev_combo_popup.is_none() && matches!(self.dialog, Dialog::Settings | Dialog::Device(_))
                 && !self.dialog_state.device_edit_menu_open() && !self.dialog_state.device_edit_blocked() {
                 self.dialog_state.enter_save = true;
             }
@@ -3712,7 +3712,7 @@ impl MainView {
                 if path.is_empty() { self.pick_excel(); } else { self.open_import_dialog(&path); }
             }
             Action::Scan => { self.open_scan_dialog(); }
-            Action::Settings => { self.dialog_state.device_drafts.clear(); self.dialog_state.device_feedback = None; self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_role_popup = None; self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.device_from_settings = false; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.settings_apply_requested = false; self.dialog_state.settings_applied_at = None; self.dialog_state.settings_restart_pending_apply = false; }
+            Action::Settings => { self.dialog_state.device_drafts.clear(); self.dialog_state.device_feedback = None; self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_combo_popup = None; self.dialog = Dialog::Settings; self.dialog_state.settings_tab = 0; self.dialog_state.serial_draft = None; self.dialog_state.safety_draft = None; self.dialog_state.display_draft = None; self.dialog_state.excel_draft = None; self.dialog_state.devices_draft = None; self.dialog_state.dash_selected = None; self.dialog_state.device_from_settings = false; self.dialog_state.error = None; self.dialog_state.error_prompt = None; self.dialog_state.settings_apply_requested = false; self.dialog_state.settings_applied_at = None; self.dialog_state.settings_restart_pending_apply = false; }
             Action::Diagnostics => { self.open_diagnostics(); }
             Action::ToggleDemo => { self.state.toggle_demo(); self.cancel_source_pick(); },
             Action::ToggleReadOnly => self.toggle_read_only(),
@@ -3725,7 +3725,7 @@ impl MainView {
                 self.dialog_state.help_edit_ctx.reset();
             }
             Action::About => { self.dialog = Dialog::About; }
-            Action::OpenDevice(i) => { self.dialog_state.device_drafts.clear(); self.dialog_state.device_feedback = None; self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_role_popup = None; self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_from_settings = false; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.reset_device_edit_ctxs(); }
+            Action::OpenDevice(i) => { self.dialog_state.device_drafts.clear(); self.dialog_state.device_feedback = None; self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_combo_popup = None; self.dialog = Dialog::Device(i); self.dialog_state.device_tab = i; self.dialog_state.device_from_settings = false; self.dialog_state.device_draft = None; self.dialog_state.error = None; self.dialog_state.reset_device_edit_ctxs(); }
             Action::ToggleLogSearch => { self.state.log_search_open = !self.state.log_search_open; if !self.state.log_search_open { self.state.log_search.clear(); self.log_edit_ctx.reset(); } }
             // main_window.previous_condition / next_condition (3720–3739; docs/使用说明.md §3 items 4–5, 9): with
             // read-only off these step AND apply the condition (next applies the current row first when nothing has
