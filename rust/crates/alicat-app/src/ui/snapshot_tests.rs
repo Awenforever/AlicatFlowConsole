@@ -20663,3 +20663,235 @@ fn diag_tare_confirm_enter_presses_default_cancel_button_and_never_requests_tare
     drop(harn);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn device_dialog_gas_and_blank_combos_open_cleancombo_lists_and_pick_like_python() {
+    // P5c part 182: compact_device_dialog._MEASURE 86–93 gas_combo and _SOURCE 94–96 blank_combo are FlatCombo
+    // (CleanCombo) widgets, not a text line / click-cycle:
+    //   期望气体: _field 259–264 kind combo (FlatCombo(), addItem(name) without itemData); _items 307 + _gases 309–315
+    //   (alicat_console.gases.gas_names(): FlowVision table else vendored 127 gases else COMMON_GASES — Rust uses
+    //   alicat_core::gases::gas_names()); _select_device 460–465: gas_value = device.gas or ""; findText(gas_value)
+    //   (exact); if gas_value non-empty and not found addItem(gas_value) appends it at the END and selects it;
+    //   setCurrentIndex(max(0, gas_idx)) → empty selects index 0; _collect 403 dev.gas = currentText().strip().
+    //   空值策略: _items 306 list(_BLANK_POLICIES 73–74) = (("报错并阻止应用","error"),("按 0 处理","zero"),
+    //   ("沿用上一工况","hold")); _select_device 484–486: findData("hold" if blank == "previous" else blank),
+    //   max(0, findData()) → previous selects hold, empty/unknown selects index 0 error; _collect 424 stores currentData().
+    // Rust showed 期望气体 as text_input and cycled 空值策略 through the wrong labels/keys (沿用上一值 / last); both now
+    // open the shared CleanCombo list through DevCombo::Gas / DevCombo::Blank.
+    use egui_kittest::Harness;
+    use crate::ui::dialogs::{combo_popup_rect, combo_popup_row_rect, device_blank_options, device_combo_field_rect, device_gas_options, initial_combo_scroll, DevCombo, DEVICE_BLANK_POLICIES, COMBO_ROW_H};
+    use crate::ui::Dialog;
+    // (A) pure options
+    let names = alicat_core::gases::gas_names();
+    assert!(names.len() > 8, "catalogue should fill more than the 8 visible rows: {}", names.len());
+    let (o, c) = device_gas_options("");
+    assert_eq!(c, 0, "empty gas → findText(\"\") −1 → max(0,−1) = 0 (first catalogue gas)");
+    assert_eq!(o.len(), names.len());
+    assert_eq!(o[0], (names[0].clone(), names[0].clone()), "key = label = gas name");
+    let ch4 = names.iter().position(|g| g == "CH4").expect("CH4 in the gas catalogue");
+    let (o, c) = device_gas_options("CH4");
+    assert_eq!((c, o.len()), (ch4, names.len()), "a catalogue gas selects its own row");
+    let fake = "ZZZ_NOT_A_CATALOGUE_GAS";
+    assert!(!names.iter().any(|g| g == fake));
+    let (o, c) = device_gas_options(fake);
+    assert_eq!(o.len(), names.len() + 1);
+    assert_eq!(c, names.len(), "a non-empty unknown gas is appended at the END and selected there");
+    assert_eq!(o.last().unwrap(), &(fake.to_string(), fake.to_string()));
+    if !names.iter().any(|g| g == "ch4") {
+        let (o2, c2) = device_gas_options("ch4");
+        assert_eq!(c2, names.len(), "findText is exact/case-sensitive: ch4 is appended, not matched to CH4");
+        assert_eq!(o2.last().unwrap().0, "ch4");
+    }
+    let (bo, bc) = device_blank_options("error");
+    assert_eq!((bo, bc), (vec![("error".to_string(), "报错并阻止应用".to_string()), ("zero".to_string(), "按 0 处理".to_string()), ("hold".to_string(), "沿用上一工况".to_string())], 0));
+    assert_eq!(DEVICE_BLANK_POLICIES, [("报错并阻止应用", "error"), ("按 0 处理", "zero"), ("沿用上一工况", "hold")]);
+    assert_eq!(device_blank_options("zero").1, 1);
+    assert_eq!(device_blank_options("hold").1, 2);
+    assert_eq!(device_blank_options("previous").1, 2, "legacy mapping.blank \"previous\" selects the hold row (沿用上一工况)");
+    assert_eq!(device_blank_options("").1, 0, "empty → findData −1 → max(0,−1) = 0 error");
+    assert_eq!(device_blank_options("weird").1, 0, "unrecognized value → index 0 error");
+    assert_eq!(device_blank_options("ERROR").1, 0, "findData is exact/case-sensitive");
+    // (B) kittest through the dialog
+    let dir = std::env::temp_dir().join(format!("alicat-gasblank-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    let path = dir.join("gasblank.json");
+    let cfg_gas = state.cfg.devices[0].gas.clone();
+    let dev_id = state.cfg.devices[0].id.clone();
+    let cfg_blank = state.cfg.excel.mappings.iter().find(|m| m.device_id == dev_id).map(|m| m.blank.clone());
+    state.config_path_override = Some(path.clone()); state.stats_path = dir.join("stats.json"); state.set_session_base(dir.join("logs"));
+    state.freeze_poll = true; state.logs.clear();
+    let v = MainView::dialog_only(state, Dialog::Device(0));
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(900.0, 640.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let count_col = |im: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
+        let mut n = 0usize;
+        for y in r.top().floor() as i32..=r.bottom().ceil() as i32 { for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < im.width() && (y as u32) < im.height() { let px = im.get_pixel(x as u32, y as u32); if px[0] == c[0] && px[1] == c[1] && px[2] == c[2] { n += 1; } }
+        } }
+        n
+    };
+    let count_bluish = |im: &image::RgbaImage, r: egui::Rect| -> usize {
+        let mut n = 0usize;
+        let inner = egui::Rect::from_min_max(egui::pos2(r.left() + 8.0, r.top() + 3.0), egui::pos2(r.right() - 8.0, r.bottom() - 3.0));
+        for y in inner.top().floor() as i32..=inner.bottom().ceil() as i32 { for x in inner.left().floor() as i32..=inner.right().ceil() as i32 {
+            if x >= 0 && y >= 0 && (x as u32) < im.width() && (y as u32) < im.height() { let px = im.get_pixel(x as u32, y as u32); if px[2] as i32 - px[0] as i32 > 30 { n += 1; } }
+        } }
+        n
+    };
+    let white = [0xFFu8, 0xFF, 0xFF]; let border_c = [0xD0u8, 0xD5, 0xDD]; let pill_c = [0xEFu8, 0xF4, 0xFF]; let focus_c = [0x84u8, 0xAD, 0xFF]; let thumb_c = [0xCBu8, 0xD5, 0xE1];
+    let rect = h.state().last_layout.window;
+    let gas_field = device_combo_field_rect(rect, DevCombo::Gas);
+    // last_layout.window is the 900×640 harness window inset by 8 px: rect = (8,8) 884×624. 测量 card: mc.left = rect.left+524,
+    // top+214, width = rect.width−20−524 = 340 → 期望气体 field = (rect.left+524+78, rect.top+214+86−14, mc.width−78−12, 28) = (610,294,250,28).
+    let gas_w = rect.width() - 634.0;
+    assert_eq!((gas_field.left(), gas_field.top(), gas_field.width(), gas_field.height()), (rect.left() + 524.0 + 78.0, rect.top() + 286.0, gas_w, 28.0), "期望气体 field inside the 测量 card (observed 610,294,250,28 for the inset 884-wide dialog rect)");
+    assert_eq!(gas_w, 250.0, "measured width for the 884-wide rect");
+    let blank_field = device_combo_field_rect(rect, DevCombo::Blank);
+    assert_eq!((blank_field.left(), blank_field.top(), blank_field.width(), blank_field.height()), (rect.left() + 128.0, rect.top() + 497.0, 360.0, 30.0), "空值策略 field: 数据来源 card left+20+108, top+418+79, 360×30");
+    let draft0 = h.state().dialog_state.device_draft.clone().expect("device draft initialised");
+    assert_eq!((draft0.gas.as_str(), draft0.blank.as_str()), ("CH4", "error"));
+    assert!(h.state().dialog == Dialog::Device(0));
+    // ---------------- 期望气体
+    let gopts = device_gas_options(&draft0.gas).0;
+    let gcur = device_gas_options(&draft0.gas).1;
+    lclick(&mut h, gas_field.center());
+    let pop = h.state().dialog_state.dev_combo_popup.clone().expect("clicking 期望气体 opens its list");
+    assert_eq!((pop.which, pop.active, pop.scroll), (DevCombo::Gas, gcur, initial_combo_scroll(gopts.len(), gcur)), "opens on the current gas (CH4 = catalogue row gcur), scrolled so that row is visible");
+    assert!(h.state().dialog_state.dev_src_popup.is_none());
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().gas, draft0.gas, "opening the list does not change the draft");
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    let popup = combo_popup_rect(gas_field, gopts.len(), rect);
+    assert_eq!((popup.left(), popup.top(), popup.width(), popup.height()), (gas_field.left(), gas_field.bottom(), gas_w.max(180.0), 8.0 * 28.0 + 12.0), "width max(180,250) = 250; 8 visible rows + 2×6 padding; flush under the 28 px field, fits in 640");
+    let img = h.render().expect("render open 期望气体 list");
+    assert!(count_col(&img, popup, white) > 5000, "white list panel");
+    assert!(count_col(&img, popup, border_c) > 100, "#D0D5DD border, radius 10");
+    let arow = combo_popup_row_rect(popup, pop.scroll, pop.active);
+    let apill = egui::Rect::from_min_size(egui::pos2(arow.left(), arow.top() + 4.0), egui::vec2(arow.width(), 20.0));
+    assert!(count_col(&img, apill, pill_c) > 2000 && count_bluish(&img, apill) > 15, "active gas row shows the #EFF4FF pill and accent ink");
+    assert!(count_col(&img, gas_field, focus_c) > 40, "the open 期望气体 field shows the #84ADFF focus border: {}", count_col(&img, gas_field, focus_c));
+    let strip = egui::Rect::from_min_max(egui::pos2(popup.right() - 10.0, popup.top() + 8.0), egui::pos2(popup.right(), popup.bottom() - 8.0));
+    assert!(count_col(&img, strip, thumb_c) > 20, "8-row list over {} gases shows the #CBD5E1 scrollbar: {}", gopts.len(), count_col(&img, strip, thumb_c));
+    // pick a visible row other than the active one
+    let v0 = (pop.scroll / COMBO_ROW_H).round() as usize;
+    let vis = pop.active.checked_sub(v0).expect("active row is visible after the opening scroll");
+    assert!(vis < 8, "active row is one of the 8 visible rows: vis={vis}");
+    let target = if vis == 0 { v0 + 1 } else { v0 };
+    assert_ne!(target, pop.active); assert!(target < gopts.len());
+    lclick(&mut h, combo_popup_row_rect(popup, pop.scroll, target).center());
+    assert!(h.state().dialog_state.dev_combo_popup.is_none(), "picking a gas closes the list");
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().gas, gopts[target].0, "draft.gas takes the selected catalogue name (currentText)");
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    assert_eq!(h.state().state.cfg.devices[0].gas, cfg_gas, "cfg untouched until 保存/应用");
+    assert!(!path.exists(), "nothing written");
+    // keyboard: reopen on the picked gas, move one row to a visible neighbour, Enter picks it without pressing 保存
+    lclick(&mut h, gas_field.center());
+    let pop = h.state().dialog_state.dev_combo_popup.clone().unwrap();
+    assert_eq!((pop.which, pop.active), (DevCombo::Gas, target), "reopened on the picked gas row");
+    let key_target = if target > 0 { key(&mut h, egui::Key::ArrowUp); assert_eq!(h.state().dialog_state.dev_combo_popup.as_ref().unwrap().active, target - 1); target - 1 }
+        else { key(&mut h, egui::Key::ArrowDown); assert_eq!(h.state().dialog_state.dev_combo_popup.as_ref().unwrap().active, 1); 1 };
+    key(&mut h, egui::Key::Enter);
+    assert!(h.state().dialog_state.dev_combo_popup.is_none(), "Enter picks the highlighted gas and closes the list");
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().gas, gopts[key_target].0);
+    assert_eq!(h.state().dialog, Dialog::Device(0), "Enter with the list open does NOT press the dialog default 保存 button");
+    assert_eq!(h.state().state.cfg.devices[0].gas, cfg_gas, "cfg still untouched");
+    assert!(!path.exists(), "nothing applied or saved");
+    // toggle on the field; outside click closes only the list (click does not reach the dialog behind it here)
+    lclick(&mut h, gas_field.center());
+    assert!(h.state().dialog_state.dev_combo_popup.is_some());
+    lclick(&mut h, gas_field.center());
+    assert!(h.state().dialog_state.dev_combo_popup.is_none(), "a second click on 期望气体 closes its list");
+    lclick(&mut h, gas_field.center());
+    lclick(&mut h, egui::pos2(rect.left() + 60.0, rect.top() + 120.0));
+    assert!(h.state().dialog_state.dev_combo_popup.is_none() && h.state().dialog == Dialog::Device(0), "outside click closes the gas list only");
+    // one list at a time: with the gas list open (x 602..868) clicking the 空值策略 field (centre x 308) is an outside click
+    // for the gas list that is not swallowed — it reaches the field and opens the blank list instead
+    lclick(&mut h, gas_field.center());
+    assert_eq!(h.state().dialog_state.dev_combo_popup.as_ref().map(|q| q.which), Some(DevCombo::Gas));
+    let gas_before_blank = h.state().dialog_state.device_draft.as_ref().unwrap().gas.clone();
+    lclick(&mut h, blank_field.center());
+    let pop = h.state().dialog_state.dev_combo_popup.clone().expect("clicking 空值策略 opens its own list");
+    assert_eq!((pop.which, pop.active, pop.scroll), (DevCombo::Blank, device_blank_options(&draft0.blank).1, 0.0));
+    assert!(h.state().dialog_state.dev_src_popup.is_none());
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().gas, gas_before_blank, "the gas selection is unchanged");
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    // ---------------- 空值策略
+    let bopts = device_blank_options(&draft0.blank).0;
+    let bpop = combo_popup_rect(blank_field, bopts.len(), rect);
+    // the dialog rect ends at y 632 (window.bottom−4 = 628): below the field there is only 535..628 (93 px) < 96 px, so the
+    // list flips above the field: top = field.top − 96 (505 − 96 = 409), flush above it (≥ rect.top+4), same width 360.
+    assert_eq!((bpop.left(), bpop.top(), bpop.width(), bpop.height()), (blank_field.left(), blank_field.top() - 96.0, 360.0, 3.0 * 28.0 + 12.0), "blank list: field width 360, 3 rows × 28 + 12, flipped above the field because 96 px do not fit below inside the dialog rect");
+    let img = h.render().expect("render open 空值策略 list");
+    assert!(count_col(&img, bpop, white) > 5000, "white list panel");
+    assert!(count_col(&img, bpop, border_c) > 100, "#D0D5DD border, radius 10");
+    let brow = combo_popup_row_rect(bpop, 0.0, pop.active);
+    let bpill = egui::Rect::from_min_size(egui::pos2(brow.left(), brow.top() + 4.0), egui::vec2(brow.width(), 20.0));
+    assert!(count_col(&img, bpill, pill_c) > 2000 && count_bluish(&img, bpill) > 15, "active blank row shows the #EFF4FF pill and accent ink");
+    assert!(count_col(&img, blank_field, focus_c) > 40, "the open 空值策略 field shows the #84ADFF focus border: {}", count_col(&img, blank_field, focus_c));
+    // pick 沿用上一工况 (hold, row 2)
+    lclick(&mut h, combo_popup_row_rect(bpop, 0.0, 2).center());
+    assert!(h.state().dialog_state.dev_combo_popup.is_none(), "picking a blank policy closes the list");
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().blank, "hold", "沿用上一工况 stores the value key hold (not the old wrong last)");
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    assert_eq!(h.state().state.cfg.excel.mappings.iter().find(|m| m.device_id == dev_id).map(|m| m.blank.clone()), cfg_blank, "cfg mapping untouched until 保存/应用");
+    assert!(!path.exists(), "nothing written");
+    // reopen on hold (row 2), ArrowUp → zero (row 1), Enter picks it without pressing 保存
+    lclick(&mut h, blank_field.center());
+    assert_eq!((h.state().dialog_state.dev_combo_popup.as_ref().unwrap().which, h.state().dialog_state.dev_combo_popup.as_ref().unwrap().active), (DevCombo::Blank, 2), "reopened on 沿用上一工况");
+    key(&mut h, egui::Key::ArrowUp);
+    assert_eq!(h.state().dialog_state.dev_combo_popup.as_ref().unwrap().active, 1);
+    key(&mut h, egui::Key::Enter);
+    assert!(h.state().dialog_state.dev_combo_popup.is_none(), "Enter picks the highlighted blank policy and closes the list");
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().blank, "zero", "按 0 处理 stores the value key zero");
+    assert_eq!(h.state().dialog, Dialog::Device(0), "Enter with the list open does NOT press 保存");
+    assert_eq!(h.state().state.cfg.excel.mappings.iter().find(|m| m.device_id == dev_id).map(|m| m.blank.clone()), cfg_blank, "cfg still untouched");
+    assert!(!path.exists(), "nothing applied or saved");
+    // legacy mapping.blank "previous" selects hold (row 2); Esc closes only the list and leaves the raw draft value alone
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().blank = "previous".into();
+    h.step(); h.step();
+    lclick(&mut h, blank_field.center());
+    let pop = h.state().dialog_state.dev_combo_popup.clone().expect("previous still opens the list");
+    assert_eq!((pop.which, pop.active), (DevCombo::Blank, 2), "findData(\"hold\" if blank == \"previous\" else blank) → 沿用上一工况 row");
+    key(&mut h, egui::Key::Escape);
+    assert!(h.state().dialog_state.dev_combo_popup.is_none() && h.state().dialog == Dialog::Device(0), "Esc hides the blank list and leaves the device dialog open");
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().blank, "previous", "Esc leaves the raw draft value as it was");
+    // unknown / empty blank → index 0 (报错并阻止应用); picking row 0 turns it into error
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().blank = "weird".into();
+    h.step(); h.step();
+    lclick(&mut h, blank_field.center());
+    assert_eq!(h.state().dialog_state.dev_combo_popup.as_ref().unwrap().active, 0, "unrecognized blank selects index 0 error");
+    lclick(&mut h, combo_popup_row_rect(combo_popup_rect(blank_field, 3, rect), 0.0, 0).center());
+    assert!(h.state().dialog_state.dev_combo_popup.is_none());
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().blank, "error", "picking 报错并阻止应用 stores error");
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().blank = String::new();
+    h.step(); h.step();
+    lclick(&mut h, blank_field.center());
+    assert_eq!(h.state().dialog_state.dev_combo_popup.as_ref().unwrap().active, 0, "empty blank (max(0,−1)) selects index 0 error");
+    key(&mut h, egui::Key::Escape);
+    assert!(h.state().dialog_state.dev_combo_popup.is_none() && h.state().dialog == Dialog::Device(0));
+    // blank toggle / outside click / Esc twice
+    lclick(&mut h, blank_field.center());
+    assert!(h.state().dialog_state.dev_combo_popup.is_some());
+    lclick(&mut h, blank_field.center());
+    assert!(h.state().dialog_state.dev_combo_popup.is_none(), "a second click on 空值策略 closes its list");
+    lclick(&mut h, blank_field.center());
+    lclick(&mut h, egui::pos2(rect.left() + 60.0, rect.top() + 120.0));
+    assert!(h.state().dialog_state.dev_combo_popup.is_none() && h.state().dialog == Dialog::Device(0), "outside click closes the blank list only");
+    lclick(&mut h, blank_field.center());
+    key(&mut h, egui::Key::Escape);
+    assert!(h.state().dialog_state.dev_combo_popup.is_none() && h.state().dialog == Dialog::Device(0), "Esc closes only the blank list");
+    key(&mut h, egui::Key::Escape);
+    assert_eq!(h.state().dialog, Dialog::None, "the next Esc closes the device dialog as before");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}

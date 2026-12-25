@@ -3122,9 +3122,14 @@ pub struct ExcelSrcPopup { pub row: usize, pub active: usize, pub scroll: f32 }
 /// differ from the card-filter wording: 稀释气 / 伴流气体 / 未分类 (not 稀释剂 / 伴流 / 未知).
 pub const DEVICE_ROLE_OPTIONS: [(&str, &str); 4] = [("燃料", "fuel"), ("稀释气", "diluent"), ("伴流气体", "coflow"), ("未分类", "unknown")];
 
+/// compact_device_dialog._BLANK_POLICIES 73–74 (display label, stored key) — the 空值策略 FlatCombo items of the 数据来源
+/// card. Keys are the config values validated by config.rs 310 (error / zero / hold); the old Rust cycle used a wrong
+/// label/value pair ("沿用上一值" / "last"), which this table replaces.
+pub const DEVICE_BLANK_POLICIES: [(&str, &str); 3] = [("报错并阻止应用", "error"), ("按 0 处理", "zero"), ("沿用上一工况", "hold")];
+
 /// Which identity-card combo of the Device dialog owns an open dropdown list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DevCombo { UnitId, PortGroup, Role }
+pub enum DevCombo { UnitId, PortGroup, Role, Gas, Blank }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DevComboPopup { pub which: DevCombo, pub active: usize, pub scroll: f32 }
@@ -3160,14 +3165,71 @@ pub fn device_role_options(current: &str) -> (Vec<(String, String)>, usize) {
     (options, cur)
 }
 
-/// Field rect of an identity-card combo inside the Device dialog rect (idc = left+20, top+214, 492×190; row 1 Unit ID,
-/// 2 串口组, 3 实验角色; cy = idc.top + 62 + row×38; r = idc.left+108, cy−15, width, 30). Unit ID is 74 px wide
-/// (Python setFixedWidth(74)), the other two span the card (492−108−16 = 368 px).
+/// 期望气体 combo (compact_device_dialog._MEASURE 87 gas_combo; _items 307 + _gases 309–315: alicat_console.gases.gas_names()
+/// — FlowVision's AlicatStandardGases.json when present, else the vendored 127-gas table, else COMMON_GASES; Rust uses
+/// alicat_core::gases::gas_names(), the same catalogue as the main-window gas menu). _field 259–264 kind combo uses
+/// FlatCombo() (no itemData; addItem(name) → text = data-less item, findText compares the item text). _select_device
+/// 460–465: gas_value = device.gas or ""; gas_idx = findText(gas_value) (exact, case-sensitive); if gas_value is
+/// non-empty and not found, addItem(gas_value) appends it at the END and selects the last index; setCurrentIndex(
+/// max(0, gas_idx)) → empty / not-found-empty selects index 0. _collect 403: dev.gas = currentText().strip() — the
+/// selected name itself. Options are (key = gas name, label = gas name).
+pub fn device_gas_options(current: &str) -> (Vec<(String, String)>, usize) {
+    let mut names = alicat_core::gases::gas_names();
+    let found = names.iter().position(|g| g == current);
+    let cur = match found {
+        Some(i) => i,
+        None => {
+            if current.is_empty() {
+                0
+            } else {
+                names.push(current.to_string());
+                names.len() - 1
+            }
+        }
+    };
+    let options: Vec<(String, String)> = names.into_iter().map(|g| (g.clone(), g)).collect();
+    (options, cur)
+}
+
+/// 空值策略 combo (compact_device_dialog._SOURCE 94–96 blank_combo; _items 306: list(_BLANK_POLICIES) = (label, key);
+/// _select_device 484–486: blank = mapping.blank if mapping else "error"; index = findData("hold" if blank ==
+/// "previous" else blank); setCurrentIndex(max(0, index)). Stored keys are error / zero / hold; a legacy "previous"
+/// selects hold; empty or any unrecognized value misses findData → index 0 (报错并阻止应用). _collect 424:
+/// mapping.blank = currentData() or "error". Options are (key = stored value, label).
+pub fn device_blank_options(current: &str) -> (Vec<(String, String)>, usize) {
+    let options: Vec<(String, String)> = DEVICE_BLANK_POLICIES.iter().map(|(l, k)| (k.to_string(), l.to_string())).collect();
+    let key = if current == "previous" { "hold" } else { current };
+    let cur = DEVICE_BLANK_POLICIES.iter().position(|(_, k)| *k == key).unwrap_or(0);
+    (options, cur)
+}
+
+/// Field rect of a Device-dialog CleanCombo inside the Device dialog rect:
+/// - identity card (idc = left+20, top+214, 492×190): row 1 Unit ID, 2 串口组, 3 实验角色; cy = idc.top + 62 + row×38;
+///   r = idc.left+108, cy−15, width, 30; Unit ID is 74 px wide (Python setFixedWidth(74)), the other two span the card
+///   (492−108−16 = 368 px);
+/// - 测量 card (mc = left+524, top+214, width = right−20−mc.left, height 340): row 0 期望气体 at mc.left+78,
+///   mc.top+86−14, mc.width−78−12, high 28 (the same rect the old gas text input used);
+/// - 数据来源 card (ds = left+20, top+418, 492×156): 空值策略 at ds.left+108, ds.top+79, 360×30.
 pub fn device_combo_field_rect(dialog: Rect, which: DevCombo) -> Rect {
-    let row = match which { DevCombo::UnitId => 1.0, DevCombo::PortGroup => 2.0, DevCombo::Role => 3.0 };
-    let cy = dialog.top() + 214.0 + 62.0 + row * 38.0;
-    let w = if which == DevCombo::UnitId { 74.0 } else { 492.0 - 108.0 - 16.0 };
-    Rect::from_min_size(pos2(dialog.left() + 20.0 + 108.0, cy - 15.0), vec2(w, 30.0))
+    match which {
+        DevCombo::UnitId | DevCombo::PortGroup | DevCombo::Role => {
+            let row = match which { DevCombo::UnitId => 1.0, DevCombo::PortGroup => 2.0, _ => 3.0 };
+            let cy = dialog.top() + 214.0 + 62.0 + row * 38.0;
+            let w = if which == DevCombo::UnitId { 74.0 } else { 492.0 - 108.0 - 16.0 };
+            Rect::from_min_size(pos2(dialog.left() + 20.0 + 108.0, cy - 15.0), vec2(w, 30.0))
+        }
+        DevCombo::Gas => {
+            let mc_left = dialog.left() + 524.0;
+            let mc_top = dialog.top() + 214.0;
+            let mc_w = dialog.right() - 20.0 - mc_left;
+            Rect::from_min_size(pos2(mc_left + 78.0, mc_top + 86.0 - 14.0), vec2(mc_w - 78.0 - 12.0, 28.0))
+        }
+        DevCombo::Blank => {
+            let ds_left = dialog.left() + 20.0;
+            let ds_top = dialog.top() + 418.0;
+            Rect::from_min_size(pos2(ds_left + 108.0, ds_top + 79.0), vec2(360.0, 30.0))
+        }
+    }
 }
 
 /// showPopup 126–129: opening scroll puts the current option in view — whole-row aligned, the current option on the
@@ -3565,10 +3627,27 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     widgets::text(p, pos2(ds.left() + 96.0, ds.top() + 94.0), Align2::RIGHT_CENTER, "空值策略", theme::regular(12.5), MUTED);
     let r3 = Rect::from_min_size(pos2(ds.left() + 108.0, ds.top() + 79.0), vec2(360.0, 30.0));
     {
+        // 空值策略 blank_combo (_SOURCE 96; _items 306 → _BLANK_POLICIES 73–74; _select_device 484–486; _collect 424):
+        // a FlatCombo (CleanCombo) list of 报错并阻止应用 (error) / 按 0 处理 (zero) / 沿用上一工况 (hold) instead of the old
+        // click-cycle (which used a wrong "last" key / "沿用上一值" label). A legacy "previous" selects hold; empty or
+        // unknown selects index 0 (error). Opening it closes an open 来源列 list; the list is painted at the end of
+        // paint_device from dev_combo_popup (blank list 360×96; in the 900×640 test the dialog rect ends above the room it
+        // would need below the field, so it flips above: y 409..505 in window coordinates, flush above the field).
         let draft = dstate.device_draft.as_mut().unwrap();
-        let blanks = [("error", "报错并阻止应用"), ("zero", "按 0 处理"), ("last", "沿用上一值")];
-        let bi = blanks.iter().position(|(k, _)| *k == draft.blank).unwrap_or(0);
-        if !edit_blocked && field(ui, p, r3, blanks[bi].1, true, ui.id().with("dev_src_blank")) { draft.blank = blanks[(bi + 1) % blanks.len()].0.to_string(); }
+        let (blank_opts, blank_cur) = device_blank_options(&draft.blank);
+        let blank_shown = blank_opts.get(blank_cur).map(|o| o.1.clone()).unwrap_or_default();
+        let blank_open = dstate.dev_combo_popup.as_ref().map(|q| q.which) == Some(DevCombo::Blank);
+        let blank_resp = ui.interact(r3, ui.id().with("dev_src_blank"), Sense::click());
+        let blank_hovered = blank_resp.hovered() && !edit_blocked;
+        if blank_hovered || blank_open { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        paint_clean_combo_field(ui, p, r3, &blank_shown, blank_hovered, blank_open, edit_blocked);
+        if blank_resp.clicked() && !edit_blocked {
+            if blank_open { dstate.dev_combo_popup = None; }
+            else {
+                dstate.dev_src_popup = None;
+                dstate.dev_combo_popup = Some(DevComboPopup { which: DevCombo::Blank, active: blank_cur, scroll: 0.0 });
+            }
+        }
     }
     p.line_segment([pos2(ds.left() + 20.0, ds.top() + 116.0), pos2(ds.right() - 20.0, ds.top() + 116.0)], Stroke::new(1.0, Color32::from_rgb(0xEF, 0xF2, 0xF7)));
 
@@ -3586,7 +3665,26 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
             widgets::text(p, pos2(mc.left() + 12.0, cy), Align2::LEFT_CENTER, label, theme::regular(11.5), MUTED);
             let r = Rect::from_min_size(pos2(mc.left() + 78.0, cy - 14.0), vec2(mc.width() - 78.0 - 12.0, 28.0));
             match i {
-                0 => { text_input(ui, p, r, &mut draft.gas, ui.id().with("dev_meas_gas"), false); }
+                0 => {
+                    // 期望气体 gas_combo (_MEASURE 87; _items 307 → _gases 309–315; _select_device 460–465; _collect 403):
+                    // a FlatCombo (CleanCombo) list instead of the old free-text field. A non-empty gas missing from the
+                    // catalogue is appended at the end and selected; empty → the first catalogue gas. Opening it closes
+                    // an open 来源列 list; the list itself is painted at the end of paint_device from dev_combo_popup.
+                    let (gas_opts, gas_cur) = device_gas_options(&draft.gas);
+                    let gas_shown = gas_opts.get(gas_cur).map(|o| o.1.clone()).unwrap_or_default();
+                    let gas_open = dstate.dev_combo_popup.as_ref().map(|q| q.which) == Some(DevCombo::Gas);
+                    let gas_resp = ui.interact(r, ui.id().with("dev_meas_gas"), Sense::click());
+                    let gas_hovered = gas_resp.hovered() && !edit_blocked;
+                    if gas_hovered || gas_open { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                    paint_clean_combo_field(ui, p, r, &gas_shown, gas_hovered, gas_open, edit_blocked);
+                    if gas_resp.clicked() && !edit_blocked {
+                        if gas_open { dstate.dev_combo_popup = None; }
+                        else {
+                            dstate.dev_src_popup = None;
+                            dstate.dev_combo_popup = Some(DevComboPopup { which: DevCombo::Gas, active: gas_cur, scroll: initial_combo_scroll(gas_opts.len(), gas_cur) });
+                        }
+                    }
+                }
                 // 单位: a read-only QLineEdit (unit_combo, setReadOnly(True), NoFocus) — not editable; right-click menu = Copy + Select All
                 1 => { readonly_text_input_ctx(ui, p, r, &draft.unit, ui.id().with("dev_meas_unit"), &mut dstate.dev_unit_ctx, clipboard_has_text, clipboard_override, others_blocked); }
                 2 => { spin_input_ctx(ui, p, r, &mut draft.full_scale, ui.id().with("dev_meas_full"), &mut dstate.dev_full_ctx, (0.0, 1e9, 1.0, 3), clipboard_has_text, clipboard_override, others_blocked); }
@@ -3691,6 +3789,8 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
                 DevCombo::UnitId => device_unit_options(&draft.unit_id).0,
                 DevCombo::PortGroup => device_port_options(&port_pairs, &draft.port_id).0,
                 DevCombo::Role => device_role_options(&draft.role).0,
+                DevCombo::Gas => device_gas_options(&draft.gas).0,
+                DevCombo::Blank => device_blank_options(&draft.blank).0,
             }
         };
         if !options.is_empty() {
@@ -3703,6 +3803,8 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
                         DevCombo::UnitId => draft.unit_id = options[i].0.clone(),
                         DevCombo::PortGroup => draft.port_id = options[i].0.clone(),
                         DevCombo::Role => draft.role = options[i].0.clone(),
+                        DevCombo::Gas => draft.gas = options[i].0.clone(),
+                        DevCombo::Blank => draft.blank = options[i].0.clone(),
                     }
                 }
                 dstate.dev_combo_popup = None;
