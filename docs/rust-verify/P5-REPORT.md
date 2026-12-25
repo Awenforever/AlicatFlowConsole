@@ -7348,3 +7348,42 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 9. **未触碰串口/设备/设置其它逻辑**：仅 `main_view.rs` +8 行与新测试；`restart_prompt_layout`、`paint_restart_prompt`、`apply_dialog_result` 未改。
 10. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–180 段**；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表。
 
+
+---
+
+## P5c（第一百八十一段）：诊断页「零点校验」确认框（QMessageBox Warning）打开时按 Enter 激活显式设置的默认按钮「取消」（Python `compact_diagnostics._start_tare` 559–577：`yes = box.addButton("调零", QMessageBox.AcceptRole)`、`box.setDefaultButton(box.addButton("取消", QMessageBox.RejectRole))`；PySide6 offscreen 探针实测 `取消.isDefault() True`、初始焦点在取消、Return→取消、Escape→取消、Space 不激活按钮）：Rust 在 `main_view.rs` 新增 `Diagnostics && diag_tare_confirm Some && Enter → diag_tare_confirm = None`——只关确认卡、诊断对话框保持打开，不产生 `DiagnosticTare`、不启动后台调零任务、不打日志、不写盘；Space 仍无动作；Esc/红点/鼠标取消不变。新增 wgpu kittest（dialog_only 状态无引擎，不碰任何真实仪表）
+
+> R197（第 181 段）。上一段补了「需要重启」框 Enter=默认重启；本段按同一方法（先 PySide6 offscreen 探针确认 Qt 实际行为，再改 Rust）补诊断页「零点校验」危险确认框的 Enter 键：Python 在这里**显式**把 RejectRole 的「取消」设为默认按钮，所以 Enter 是安全答案而不是「调零」。仍只在 invictus 离线：PySide6 offscreen 探针 + Rust 改动 + wgpu kittest；未触碰 ustc-mw、未部署、未连接或写入仪表、未执行任何真实调零/EEPROM 写。
+
+### 基准（Python `alicat_console/ui/compact_diagnostics.py` 559–577，3138d28 未改；Qt 语义用 PySide6 offscreen 实测）
+- `_start_tare()` 559–577：取选中 `device_id` 与显示名 `name = label or id`；`box = QMessageBox(self); box.setWindowTitle("零点校验"); box.setIcon(QMessageBox.Warning)`；`box.setText(f"将对该设备执行一次调零（写 EEPROM）：{name}")`；`box.setInformativeText("调零前请确认：…继续吗？")`（三条警告文案同前段已对齐的卡片）；`yes = box.addButton("调零", QMessageBox.AcceptRole)`（572）；`box.setDefaultButton(box.addButton("取消", QMessageBox.RejectRole))`（573）——显式把「取消」设为默认按钮；`box.exec()`；`if box.clickedButton() is not yes: return`（只有点「调零」才 `_tare_waiting = True; tare_btn.setEnabled(False); _on_tare(device_id)`）。
+- Qt 默认按钮实测（2026-12-26，`alicat-flow-console\.venv\Scripts\python.exe` + `QT_QPA_PLATFORM=offscreen` + PySide6 `QtTest.keyClick`；临时脚本 `.scratch/agent-0023/r197-probe-qt.py`，收尾随 scratch 删除）：按 Python 同序构造 `QMessageBox()` Warning、「零点校验」标题/文案，`yes = addButton('调零', AcceptRole)`，`cancel = addButton('取消', RejectRole)`，`setDefaultButton(cancel)`；`show()+processEvents()` 后：`取消.isDefault() == True`、`调零.isDefault() == False`、`autoDefault` 两者 True、`defaultButton() is 取消`、初始焦点在「取消」。在 `exec()` 中发键：`Return` → `clickedButton() is 取消`；`Escape` → `取消`；`Space` → `clickedButton() is None`（10 ms 后发键、1.5 s 超时 reject 收尾，没按钮被激活）；`Tab + Space` → `clickedButton() is None`（offscreen 下同样未激活）。结论：Python 在该确认框按 Enter = 点「取消」（安全答案，`_start_tare` 直接 return，不启动调零）；Esc = 取消；Space 不触发。
+- Rust 既有：诊断页确认卡（`dialogs.rs` `paint_diagnostics` 末尾 1865–1906 行；注释已写「取消 (ghost, right = default; Esc or the red dot also cancel)」）鼠标点「取消」/红点关闭仅清 `diag_tare_confirm`；鼠标点红色「调零」→ `result = Some(DialogResult::DiagnosticTare(target))`（唯一的请求调零路径）；`main_view.rs` 在 Esc 分支（原 3285 行、现 3301–3304 行）里对 `dialog == Diagnostics && diag_tare_confirm.is_some()` 只清 `diag_tare_confirm = None`，诊断对话框保持；Enter 之前没有动作（`modal_child_open` 不含 `diag_tare_confirm`，但 `enter_save` 只对 `Dialog::Settings | Dialog::Device(_)` 生效，诊断页本就没有默认保存按钮）。Space 无分支。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/main_view.rs`（混合换行，按行改保留 CRLF）：在模态子对话框键盘分支里，`restart_prompt && Escape` 分支之后、`dev_src_popup/excel_src_popup/dev_combo_popup/set_combo_popup` 列表分支之前新增（3286–3295 行）：
+  - `} else if self.dialog == Dialog::Diagnostics && self.dialog_state.diag_tare_confirm.is_some() && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter)) { self.dialog_state.diag_tare_confirm = None; }`
+  - 注释记录 `compact_diagnostics._start_tare` 572–575（`yes = addButton("调零", AcceptRole)`，`setDefaultButton(addButton("取消", RejectRole))`——默认按钮显式是「取消」）、PySide6 offscreen 探针（`取消.isDefault() True`、初始焦点取消、`Return → 取消`、`Escape → 取消`、`Space → None`）；Enter 命中该分支只关确认卡：诊断对话框保持打开、不产生 `DiagnosticTare`、不置 `_tare_waiting`、不启后台任务、不打日志、不写 cfg/盘。
+  - Esc 分支（现 3298–3305 行：`if self.dialog == Dialog::Diagnostics && self.dialog_state.diag_tare_confirm.is_some() { self.dialog_state.diag_tare_confirm = None; }`）不变——Esc 同样只是取消；红点 `header(...)` 取消、鼠标「取消」/「调零」路径、`diag_tare_confirm` 字段、`paint_diagnostics` 的确认卡绘制（560×344、`调零` 红底左、`取消` ghost 右、`取消` 无额外焦点环）均未改；`DialogResult::DiagnosticTare` 与后台线程/守卫逻辑完全未动；Space 仍未加分支（探针：不激活）。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`（LF）：新 wgpu kittest `diag_tare_confirm_enter_presses_default_cancel_button_and_never_requests_tare_like_qt_messagebox`（20600 行起）：`dialog_only(state, Dialog::Diagnostics)` 1280×860（`UiState::new(demo_config(), … , false, false)`，`dialog_only` 无引擎；`config_path_override` 临时文件，`logs.clear()`），预置 `diag_selected_device = Some(id)`、`diag_tare_confirm = Some(id)`（id = cfg.devices[0].id，label = 其 label）。初始 `dialog == Diagnostics`、`diag_tare_confirm == Some(id)`，记录 `n_logs = logs.len()`。
+  - (1) 发 Space 按下+抬起（两帧）→ `diag_tare_confirm` 仍 Some(id)、dialog 仍 Diagnostics、`diag_tare_job none`、`diag_tare_waiting false`、`state.engine none`、`logs.len() == n_logs`、cfg `devices[0].label` 未变、`!path.exists()`（Space 不动作）。
+  - (2) 发 Enter 按下+抬起 → `diag_tare_confirm.is_none()`（默认「取消」被按下）、dialog 仍 Diagnostics（取消只关确认卡，不是对话框级 reject）、`diag_tare_job none`、`diag_tare_waiting false`、`state.engine none`、`logs.len() == n_logs`（`_on_tare` 未被调用；调零请求日志/会话事件一条不加）、cfg label 未变、`!path.exists()`、`diag_selected_device == Some(id)`（选择保留，之后可再主动点零点校验）。
+  - (3) `state_mut().dialog_state.diag_tare_confirm = Some(id.clone())` 重开并步进 → `Esc` → `diag_tare_confirm.is_none()`、dialog 仍 Diagnostics、`diag_tare_job none`、`logs.len() == n_logs`；确认卡已关时再发 `Enter` → dialog 仍 Diagnostics（诊断对话框没有默认对话框按钮，Enter 不关闭也不确认任何东西）、`diag_tare_job none`、日志数未变、未写盘。不启动引擎、不连串口、不写 EEPROM。
+
+### 验证
+- 定向 `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 tare`（过滤到 5 个含 tare 的测试）：首次编译失败——新测试误用了不存在的字段 `harn.state().state.session.events`（E0609 ×3）；改为不读 session 事件（保留日志数/任务/等待标志/引擎/cfg/文件断言）后重跑：**5 passed，0 failed（8.07 s；含重新编译 24.2 s）**——新测试 `diag_tare_confirm_enter_presses_default_cancel_button_and_never_requests_tare_like_qt_messagebox` 及既有 `diagnostics_dialog_tare_confirmation_flow_like_python_start_tare`、`diagnostics_dialog_tare_reference_snapshots`、`diagnostics_tare_result_logs_and_guards_like_python_on_tare_finished`、`diagnostics_tare_runs_off_the_ui_thread_like_python_worker` 全部 ok。
+- 全量 `cargo test --workspace --offline -- --test-threads=1`（all1963）：**rc=0，439 passed，0 failed，BAD=0**（app bin **234 passed**（新增 1 个），490.52 s；core lib 103，2.96 s；daemon_tests 14，9.45 s；config 9，0.13 s；其余同前；整个 cargo 命令 523.6 s；一次通过；无 d3d10warp 崩溃）；新测试、既有 4 个 tare 测试及既有 228 个 app 测试全部 ok。
+- 本段不改视觉；全量后核对 git 状态：被重写的截图为 ¬docs/rust-verify/ui/gauge_tolerance_10pct_card.png¬、¬docs/rust-verify/ui/ui_trend_chart_list.png`，全部在提交前 git checkout 还原，不提交截图变化。
+
+### 已知差异与局限（P5c 第一百八十一段）
+1. **只补了诊断页「零点校验」确认框的 Enter**：重启框 Enter=重启上一段已做；`error_prompt`（保存被拒 QMessageBox.critical）既有 Esc/Enter/Space 关 OK 不变；QMessageBox 的 Tab 焦点遍历/默认按钮焦点环绘制仍未实现（探针里 Tab+Space 在 offscreen 未激活任何按钮，Rust 也未建模 Tab 切换）。
+2. **「取消」无视觉默认焦点样式**：Python 显式 `setDefaultButton(取消)` 会让「取消」成为默认按钮（Qt 绘制焦点/默认边），Rust 确认卡仍是红色「调零」在左、ghost「取消」在右，不画焦点环（本轮仅键盘语义；卡片外观、尺寸、文案、位置未改，既有诊断参考截图不改）。
+3. **Space 行为来自 offscreen 探针**：`QTest.keyClick` 发 Space 或 Tab+Space 时 `clickedButton()` 为 None（框仍在，超时才 reject），所以 Rust 未把 Space 映射到取消或调零；真实 Windows 平台 Qt 若表现为激活焦点按钮属平台差异（Enter=默认按钮取消、Esc=取消的结论与 Qt 文档一致）。
+4. **Enter 只在确认卡已打开且对话框为 Diagnostics 时生效**：帧首 `diag_tare_confirm.is_some()` 才走新分支；确认卡关闭后 Diagnostics 页按 Enter 仍无动作（诊断对话框没有默认按钮，同既有行为）；同一帧既打开卡片又按 Enter 的合成输入未模拟。
+5. **绝不触发调零**：新分支只执行 `self.dialog_state.diag_tare_confirm = None`；`DialogResult::DiagnosticTare` 只在鼠标点红色「调零」时产生（`paint_diagnostics` 1902–1905 行未改）；测试用 `dialog_only` UiState（`engine none`）不连接任何仪表、不启动后台线程、不写 EEPROM；Unit B 不得再调零的约束未受任何影响。
+6. **Esc 与红点、鼠标按钮不变**：Esc 仍仅取消确认卡、诊断对话框保持；卡片左上红点 `header(...)` 仍取消；鼠标点「取消」仍取消、点「调零」仍请求调零；未改 `dialogs.rs`（`paint_diagnostics` 确认卡代码零改动）。
+7. **探针可复现性**：仅离线 PySide6 offscreen（`QT_QPA_PLATFORM=offscreen`；stderr 字体目录提示不影响 stdout）；探针脚本 `.scratch/agent-0023/r197-probe-qt.py` 是临时文件，收尾删除、不提交；探针输出：`isDefault cancel / focus_is cancel / autoDefault True True / defaultButton_is_cancel True`；`enter → clicked cancel`、`space → clicked None`、`esc → clicked cancel`、`tab_space → clicked None`。
+8. **仅离线 wgpu kittest 与探针**，未真机核对 Windows Qt 焦点样式/真实按键；未改 Python 参考 `3138d28`；测试修正仅删除不可用的 session 事件断言（保留日志断言）。
+9. **未触碰其它诊断行为**：调零后台线程/`diag_tare_waiting`/10 分钟守卫/`on_tare_finished` 日志与会话事件等均为既有实现，本轮只读参考未修改；`main_view.rs` 仅新增约 10 行分支，另追加新测试。
+10. **构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–181 段**；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表。
+

@@ -20595,3 +20595,71 @@ fn restart_prompt_enter_presses_default_restart_button_and_space_is_ignored_like
     drop(harn);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn diag_tare_confirm_enter_presses_default_cancel_button_and_never_requests_tare_like_qt_messagebox() {
+    // compact_diagnostics._start_tare 564–576: QMessageBox 「零点校验」 Warning with yes = box.addButton("调零",
+    // QMessageBox.AcceptRole); then box.setDefaultButton(box.addButton("取消", QMessageBox.RejectRole)). The default
+    // button is explicitly 取消 (the only safe answer). PySide6 offscreen probe (2026-12-26, same construction):
+    // 取消.isDefault() == True, initial focus on 取消, Return → clickedButton 取消, Escape → 取消, Space → clickedButton
+    // None. Rust already mapped Esc to closing the confirmation card and mouse clicks to 取消 / 调零; Enter did
+    // nothing. It now behaves as the default 取消 button: only diag_tare_confirm closes, Diagnostics stays open, no
+    // DiagnosticTare result / background tare job / log line / EEPROM write request is produced. Space still does
+    // nothing. (No real device is involved: dialog_only UiState with no engine.)
+    use egui_kittest::Harness;
+    use crate::ui::Dialog;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("alicat-tare-confirm-enter-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    let path = dir.join("cfg-tare-enter.json");
+    state.config_path_override = Some(path.clone());
+    state.stats_path = dir.join("stats.json");
+    state.set_session_base(dir.join("logs"));
+    state.logs.clear();
+    let id = state.cfg.devices[0].id.clone();
+    let label = state.cfg.devices[0].label.clone();
+    let mut view = MainView::dialog_only(state, Dialog::Diagnostics);
+    view.dialog_state.diag_selected_device = Some(id.clone());
+    view.dialog_state.diag_tare_confirm = Some(id.clone());
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1280.0, 860.0)).with_max_steps(8)
+        .with_step_dt(1.0 / 60.0).with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    harn.event(egui::Event::PointerMoved(egui::pos2(20.0, 20.0))); harn.step(); harn.step(); harn.step();
+    let key = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    assert!(harn.state().dialog == Dialog::Diagnostics);
+    assert_eq!(harn.state().dialog_state.diag_tare_confirm.as_deref(), Some(id.as_str()), "confirmation card is open for the selected device");
+    let n_logs = harn.state().state.logs.len();
+    // (1) Space activates nothing (probe: clickedButton None): the confirmation stays open, nothing is requested
+    key(&mut harn, egui::Key::Space);
+    assert_eq!(harn.state().dialog_state.diag_tare_confirm.as_deref(), Some(id.as_str()), "Space leaves the 零点校验 confirmation open");
+    assert_eq!(harn.state().dialog, Dialog::Diagnostics, "Space does not close the diagnostics dialog");
+    assert!(harn.state().diag_tare_job.is_none() && !harn.state().dialog_state.diag_tare_waiting, "Space never requests a tare");
+    assert!(harn.state().state.engine.is_none(), "dialog_only state has no engine to send a tare to");
+    assert_eq!(harn.state().state.logs.len(), n_logs, "Space logs nothing");
+    assert_eq!(harn.state().state.cfg.devices[0].label, label, "cfg untouched");
+    assert!(!path.exists(), "no config written");
+    // (2) Enter presses the explicit default button 取消: only the confirmation closes; Diagnostics stays open, no tare
+    key(&mut harn, egui::Key::Enter);
+    assert!(harn.state().dialog_state.diag_tare_confirm.is_none(), "Enter presses the default 取消 button and closes the confirmation card");
+    assert_eq!(harn.state().dialog, Dialog::Diagnostics, "取消 leaves the diagnostics dialog open (it is not a dialog-level reject)");
+    assert!(harn.state().diag_tare_job.is_none() && !harn.state().dialog_state.diag_tare_waiting, "Enter/取消 never starts a tare job or sets the waiting flag");
+    assert!(harn.state().state.engine.is_none(), "no engine was created or moved to a worker thread");
+    assert_eq!(harn.state().state.logs.len(), n_logs, "Enter/取消 logs nothing (the 调零 request log would only come from _on_tare)");
+    assert_eq!(harn.state().state.cfg.devices[0].label, label, "cfg untouched");
+    assert!(!path.exists(), "no config written by the cancelled confirmation");
+    assert_eq!(harn.state().dialog_state.diag_selected_device.as_deref(), Some(id.as_str()), "the selected device is kept for a later deliberate 零点校验");
+    // (3) Esc keeps its existing 取消 meaning (also leaving Diagnostics open); Enter then does nothing once the card is gone
+    harn.state_mut().dialog_state.diag_tare_confirm = Some(id.clone());
+    harn.step(); harn.step();
+    key(&mut harn, egui::Key::Escape);
+    assert!(harn.state().dialog_state.diag_tare_confirm.is_none() && harn.state().dialog == Dialog::Diagnostics, "Esc=cancel cancels only the confirmation card");
+    assert!(harn.state().diag_tare_job.is_none() && harn.state().state.logs.len() == n_logs, "Esc requests nothing");
+    key(&mut harn, egui::Key::Enter);
+    assert_eq!(harn.state().dialog, Dialog::Diagnostics, "Enter with the card closed does not close or confirm anything (Diagnostics has no default dialog button)");
+    assert!(harn.state().diag_tare_job.is_none() && harn.state().state.logs.len() == n_logs && !path.exists(), "still no tare, log or file");
+    drop(harn);
+    let _ = std::fs::remove_dir_all(&dir);
+}

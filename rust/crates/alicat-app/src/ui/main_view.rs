@@ -3283,6 +3283,15 @@ impl MainView {
             } else if self.restart_prompt && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
                 // With the 「需要重启」 box open Esc is its reject button (稍后).
                 self.apply_dialog_result(DialogResult::RestartLater);
+            } else if self.dialog == Dialog::Diagnostics && self.dialog_state.diag_tare_confirm.is_some() && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter)) {
+                // compact_diagnostics._start_tare 572–575: yes = box.addButton("调零", QMessageBox.AcceptRole); then
+                // box.setDefaultButton(box.addButton("取消", QMessageBox.RejectRole)) — the default button is explicitly
+                // 取消. PySide6 offscreen probe (2026-12-26): 取消.isDefault() True, initial focus on 取消, Return → 取消,
+                // Escape → 取消, Space → clickedButton None. Enter with this confirmation open therefore presses 取消:
+                // only the confirmation card closes; the diagnostics dialog stays open and no DiagnosticTare is requested.
+                // Esc is handled below (same cancel); Space does nothing (no branch). Enter never reaches a save here:
+                // enter_save only applies to Dialog::Settings | Dialog::Device(_), and Diagnostics sets no default button.
+                self.dialog_state.diag_tare_confirm = None;
             } else if (self.dialog_state.dev_src_popup.is_some() || self.dialog_state.excel_src_popup.is_some() || self.dialog_state.dev_combo_popup.is_some() || self.dialog_state.set_combo_popup.is_some()) && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
                 // CleanCombo.keyPressEvent 194–198: Esc with the 来源列 dropdown list open hides only the list; the
                 // device dialog stays open (the next Esc closes the dialog as usual).
