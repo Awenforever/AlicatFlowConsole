@@ -7887,3 +7887,45 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. 显示名称清空并在界面点「应用」后：设备名保持旧值，草稿里的 label 字符串仍是用户清空后的样子（apply_to 只写回设备，不改草稿）；界面不会自动把旧名填回输入框，重新打开对话框才显示旧名。此为既有「草稿是输入框的文字」模型，未改。
 6. 仅离线：dialogs.rs 纯函数单测 + snapshot_tests 的 MainView::dialog_only / apply_dialog_result 状态路径；未在 wgpu 窗口里逐键模拟清空名称再点保存（Enter 路径已由既有 enter_key… 测试覆盖到错误与保存两端）；未真机。
 7. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–191 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。
+
+---
+
+## P5c（第一百九十二段）：设置页另外三个 QDoubleSpinBox 后缀对齐 Python compact_settings._double（实际/设定容差「 %」、缩放倍数「 x」——含 自动 禁用时的灰色后缀、设定值渐变时间「 s」）；更正第 189 段「只有三个框有后缀」的说法（R208）
+
+> R208（第 192 段）。第 189 段给 设备管径「 mm」、设置 趋势时间窗口「 s」、轮询间隔「 ms」 加了纯绘制后缀时写「只为 Python 有 Qt 后缀的三个框加了后缀；其它数值字段 Python 无后缀」——该说法有漏：compact_settings._double（103–112）会把 suffix 传给 QDoubleSpinBox.setSuffix（111），显示页与安全页还有三个带后缀的框：实际/设定容差 suffix=" %"（612–613）、缩放倍数 suffix=" x"（619–621，自动 模式下被 setEnabled(False) 但仍画灰色后缀）、设定值渐变时间 suffix=" s"（650–651）。本段补上这三个后缀（复用第 189 段的 text_input_suffix / paint_spin_suffix 纯绘制机制），并刷新三张受影响的入库参考图。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python @ 3138d28 未改；alicat_console/ui/compact_settings.py）
+- _double（103–112）：widget = QDoubleSpinBox(); widget.setRange(lo, hi); if step is not None: widget.setSingleStep(step); if decimals is not None: widget.setDecimals(decimals); if suffix: widget.setSuffix(suffix); widget.setValue(float(value))。
+- 显示页 _build_display（608–635）：612–613 self.gauge_tolerance = self._double(0.1, 50.0, self.cfg.ui_gauge_tolerance_pct, decimals=1, suffix=" %")（step 默认 1.0）；614–615 trend_window QSpinBox 20–300 setSuffix(" s")（R205 已做）；619–621 self.scale_value = self._double(0.9, 2.0, getattr(self.cfg, "ui_scale", 1.0), step=0.25, decimals=2, suffix=" x")；622 self.scale_value.setEnabled(self.scale_mode.currentData() == "manual")（自动模式下禁用但仍显示文本与后缀）。
+- 安全页 _build_safety（637–669）：648–649 poll_ms QSpinBox 100–10000 setSingleStep(50) setSuffix(" ms")（R205 已做）；650–651 self.ramp = self._double(0, 60, self.cfg.safety.ramp_seconds, decimals=1, suffix=" s")（step 默认 1.0）；652–654 self.tolerance = self._double(0, 100, self.cfg.safety.verify_tolerance, decimals=3)（无后缀）; setSpecialValueText("自动")（值等于最小值 0 时行编辑显示「自动」——本段未做，见局限）。
+- 全仓 grep setSuffix / setSpecialValueText / setGroupSeparatorShown：compact_device_dialog.py 267–268（group/suffix：管径 mm，R205/R206 已做）；compact_settings.py 111（_double 的 suffix）、615（趋势 s）、649（轮询 ms）、654（specialValueText 自动）。除此之外没有其它 setSuffix 调用点。
+
+### Rust 改动（rust/crates/alicat-app/src/ui/dialogs.rs，LF）
+- 显示页 paint_settings_display：实际/设定容差（2893–2894）由 text_input 改为 text_input_suffix(…, ui.id().with("set_display_tolerance"), true, " %")，注释引 compact_settings 612–613；缩放倍数（2926–2928）manual 分支改 text_input_suffix(…, ui.id().with("set_display_scale_value"), true, " x")，注释引 619–621。
+- 缩放倍数 自动（禁用）分支（2929–2937）：保留灰底灰框（F2F4F7 / FIELD_LINE），在原灰色数值（SUBTLE，LEFT_CENTER at left+10）之后用 ui.painter().layout_no_wrap(draft.ui_scale, theme::regular(12.5), SUBTLE).size().x 量出数字宽 tw，再以同一字体/颜色/锚点画 " x" 于 left+10+tw —— 「1.00 x」整段灰色（Qt 的禁用 QDoubleSpinBox 仍绘后缀）；不响应输入（无 TextEdit，指针穿透保持原样）。
+- 安全页 paint_settings_safety：设定值渐变时间（3025–3026）由 text_input 改为 text_input_suffix(…, ui.id().with("set_safety_ramp"), true, " s")，注释引 compact_settings 650–651；回读容差仍是普通 text_input（无后缀）。
+- 函数注释更新（2958–2960）：列出第 189 段的「 ms」「 s」与本段新增的「 %」「 x」（自动禁用时灰色）「 s」，并注明回读容差无后缀。
+- 未改：text_input_suffix / paint_spin_suffix / spin_suffix_pos（第 189 段机制原样复用：后缀 x = rect.left()+8+数字 advance 宽；数字+后缀超过 rect.width()−14 时整段隐藏；y = rect.top()+4.25 与数字同基线）；草稿字符串（gauge_tolerance "2.0"、ui_scale "1.50"、ramp_seconds "12.5" 等仍纯数字）；numeric 过滤、校验（DisplayDraft::apply_to / SafetyDraft::apply_to 与错误消息）、保存流程、第 190 段分组、其它设置控件（组合下拉、串口/Excel/运行页）。
+
+### 测试（rust/crates/alicat-app/src/ui/snapshot_tests.rs，LF）
+- 新 wgpu kittest settings_display_safety_fields_paint_python_suffixes_like_qt（22224 行起；持 RENDER_LOCK；对话框 Settings 984×807，settings_tab 3=显示 / 2=安全，drafts 用 from_cfg 初始化）。内部像素 helper analyse(img, rect, dark, label)：扫字段内部 (left+8..right−6, top+4..bottom−4) 的墨迹列，按 ≤1 列空隙合并 run，要求至少 2 个 run 且最右 run（后缀）与数字 run 间至少 2 列空白；返回（后缀墨迹宽、后缀最低墨迹行、数字最低墨迹行、后缀起点相对字段左 x 偏移）。dark=true 阈值 R,G<0x90（启用字段数字与 INK 后缀）；dark=false 阈值 R,G<0xC0 且 B<0xD0（禁用 缩放倍数 的 SUBTLE #98A2B3 灰字；字段底色 #F2F4F7 与边框 #D5DCE6 不达阈值）。
+  - (a) 显示页 自动模式（默认 config.example.json）：草稿 (gauge_tolerance, scale_mode, ui_scale) == ("2.0", "auto", "1.00")；容差字段 rect (182,403,300,30)（col1_ctrl = content.left+150=182，行 y=content.top+78=418，高 30）：墨迹后缀「 %」起点偏移 32（断言 22..46）、宽 10 px（7..24）、最低墨迹行 418 与数字 418 相同（≤1 px）；缩放倍数字段 rect (632,447,210,30)（col2_ctrl=632，row1 y=462）：灰色后缀「 x」起点偏移 38（30..56）、宽 6 px（4..16）、最低墨迹行 466 与灰色数字 466 相同（≤1 px）。
+  - (b) 显示页 手动模式（cfg.ui_scale_mode="manual"、ui_scale=1.5）：草稿 ui_scale == "1.50"（纯数字）；同 rect 墨迹后缀「 x」起点偏移 36（28..56）、宽 6 px（3..14）、最低墨迹行 462 与数字 462 相同（≤1 px）。
+  - (c) 安全页（cfg.safety.ramp_seconds=12.5）：草稿 ramp_seconds == "12.5"；渐变时间字段 rect (182,491,300,30)（row2 y=506）：墨迹后缀「 s」起点偏移 36（26..50）、宽 6 px（3..14）、最低墨迹行 506 与数字 506 相同（≤1 px）。同 row 右列 回读容差 rect (632,491,210,30) 仍只有「0.000」：末墨迹列偏移在 20..42（无后缀）。
+- 既有第 189 段 pixel 测试 spin_fields_paint_python_suffixes_like_qt、第 190 段分组测试与 device spin 菜单测试均原样通过（设备对话框与趋势/轮询字段行为不变；新后缀只画在各自字段之后，不回写草稿）。
+- 入库参考图有意刷新并随提交（三张）：docs/rust-verify/ui/settings_display_editable.png（88398 → 88958 字节：容差「2.0 %」、手动模式下缩放倍数「1.50 x」）；settings_safety_editable.png（121793 → 122015 字节：渐变时间「12.5 s」）；settings_restart_prompt.png（94040 → 94391 字节：需要重启提示框背后仍绘制的显示页——容差「10.0 %」、趋势「120 s」、缩放倍数「1.50 x」与保存后新值，提示框本身未变）。
+
+### 验证
+- 编译首轮 E0425（新测试缺 use egui_kittest::Harness）→ 补导入后通过；测试带 --nocapture 首跑一次通过（22.8 s 含重编译；测试本体 4.30 s），实测：容差 % 宽 10 px 起点偏移 32、底行 418=418；缩放倍数 禁用 x 宽 6 起点 38、底行 466=466；手动 x 宽 6 起点 36、底行 462=462；渐变时间 s 宽 6 起点 36、底行 506=506。移除调试输出后：
+- settings_ 过滤：33 passed，0 failed，214 filtered out（72.97 s；原 32 + 新 1）；spin_：3 passed（8.83 s；原 2 + 新 1）；device_spin_：1 passed（3.28 s）；合计 105.5 s。
+- 全量 cargo test --workspace --offline -- --test-threads=1（all1975）→ **rc=0，452 passed，0 failed**（app bin **247 passed**（新增 1 个），531.19 s；core lib 103，3.16 s；daemon_tests 14，10.42 s；config 9，0.17 s；其余同前；整个 cargo 命令 566.2 s；一次通过；无 d3d10warp 崩溃；三张受影响的入库参考图（settings_display_editable.png、settings_safety_editable.png、settings_restart_prompt.png）保持刷新并随提交；照例两张无关 PNG 如有重写已还原）。
+
+### 已知差异与局限（P5c 第一百九十二段）
+1. 回读容差（verify_tolerance）的 setSpecialValueText("自动")（compact_settings 654）未做：Python 在值等于最小值 0 时把行编辑整段显示为「自动」（不显示数字与小数位）；Rust 仍显示「0.000」。若要做需把「自动」引入该字段的草稿/过滤/解析/失焦重排（或等价的显示层覆盖），留后续段。
+2. 设置页这六个数值框仍没有 QSpinBox/QDoubleSpinBox 的右键菜单（Step up / Step down）、键盘 Up/Down 步进与滚轮步进（设备对话框的数值框已有 Spin 菜单，第 188 段之前）；本段只补后缀，未接 Spin 交互。
+3. 后缀为纯绘制、不在绑定字符串里（同第 189 段）：草稿/校验/保存/失焦后重排（第 190 段只作用于设备对话框 满量程/最大设定）都不含后缀；光标最右停在数字末尾、选区/复制只含数字；鼠标点在后缀区域光标落邻近文本位置；数字+后缀超过 rect.width()−14 时后缀整段隐藏（容差 300 px「50.0 %」约 55 px、缩放 210 px「1.00 x」约 42 px、渐变 300 px「60.0 s」约 52 px，远未触及）。
+4. 禁用态的 缩放倍数（自动模式）不是 TextEdit：灰色数值 + 灰色后缀由 widgets::text 以 LEFT_CENTER 锚点分两段绘制（数值宽用 layout_no_wrap + SUBTLE 字体量出），与启用态 TextEdit 的基线算法（rect.top()+4.25）不同，但两者在同一行上肉眼一致（像素测试只验证了灰色后缀与灰色数字底行相同、起点紧随数字）；禁用态不响应点击/选择/复制（与 Qt 禁用 QDoubleSpinBox 一致）。
+5. 后缀色：启用字段为 INK（theme::regular(12.5) 同数字），禁用 缩放倍数 为 SUBTLE；回读容差无后缀故未涉及；不随其它状态变化（这些字段只有 缩放倍数 有启用/禁用两态）。
+6. 仅离线 wgpu kittest 一档 984×807（Settings 对话框）像素扫描 + 纯状态断言；未真机、未真桌面、未逐像素对比 Python 截图的字形（字体渲染引擎不同，只对齐「后缀存在、紧随数字、同基线/同色」）；未在测试中逐键验证这些字段输入后后缀是否跟随数字变宽（机制同第 189 段：每帧按当前文本重算 x）。
+7. 第 189 段的「只有三个框有后缀」说法被本段更正；P5-REPORT 第 189 段原文保留不改（历史记录），以本段与 G2/G5 的本段注记为准。
+8. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–192 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。

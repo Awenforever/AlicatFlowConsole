@@ -2890,7 +2890,8 @@ fn paint_settings_display(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state
     let draft = dstate.display_draft.as_mut().unwrap();
     // row 0 — 实际/设定容差 (0.1..50.0 %, decimals 1) · 趋势时间窗口 (20..300 s, integer)
     widgets::text(p, pos2(col1_label_r, row_y(0)), Align2::RIGHT_CENTER, "实际/设定容差", lf.clone(), MUTED);
-    text_input(ui, p, ctrl(col1_ctrl, col1_w, row_y(0)), &mut draft.gauge_tolerance, ui.id().with("set_display_tolerance"), true);
+    // compact_settings 612–613: _double(0.1, 50.0, cfg, decimals=1, suffix=" %") — suffix painted after the number (part 192).
+    text_input_suffix(ui, p, ctrl(col1_ctrl, col1_w, row_y(0)), &mut draft.gauge_tolerance, ui.id().with("set_display_tolerance"), true, " %");
     widgets::text(p, pos2(col2_label_r, row_y(0)), Align2::RIGHT_CENTER, "趋势时间窗口", lf.clone(), MUTED);
     // compact_settings 615: self.trend_window.setSuffix(" s") — the suffix is painted after the number (part 189).
     text_input_suffix(ui, p, ctrl(col2_ctrl, col2_w, row_y(0)), &mut draft.trend_window_s, ui.id().with("set_display_trend_window"), true, " s");
@@ -2923,11 +2924,16 @@ fn paint_settings_display(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state
     widgets::text(p, pos2(col2_label_r, row_y(1)), Align2::RIGHT_CENTER, "缩放倍数", lf.clone(), MUTED);
     let scale_rect = ctrl(col2_ctrl, col2_w, row_y(1));
     if draft.scale_mode == "manual" {
-        text_input(ui, p, scale_rect, &mut draft.ui_scale, ui.id().with("set_display_scale_value"), true);
+        // compact_settings 619–621: _double(0.9, 2.0, cfg, step=0.25, decimals=2, suffix=" x") — suffix painted after the number (part 192).
+        text_input_suffix(ui, p, scale_rect, &mut draft.ui_scale, ui.id().with("set_display_scale_value"), true, " x");
     } else {
-        // disabled QDoubleSpinBox while 自动: grey chrome, grey value, no text editing, pointer passes through
+        // disabled QDoubleSpinBox while 自动: grey chrome, grey value + grey suffix (Qt keeps drawing the suffix of a
+        // disabled QDoubleSpinBox: "1.00 x" in SUBTLE), no text editing, pointer passes through
         widgets::rounded(p, scale_rect, 8, Color32::from_rgb(0xF2, 0xF4, 0xF7), Some(FIELD_LINE));
-        widgets::text(p, pos2(scale_rect.left() + 10.0, scale_rect.center().y), Align2::LEFT_CENTER, &draft.ui_scale, theme::regular(12.5), SUBTLE);
+        let f = theme::regular(12.5);
+        let tw = ui.painter().layout_no_wrap(draft.ui_scale.clone(), f.clone(), SUBTLE).size().x;
+        widgets::text(p, pos2(scale_rect.left() + 10.0, scale_rect.center().y), Align2::LEFT_CENTER, &draft.ui_scale, f.clone(), SUBTLE);
+        widgets::text(p, pos2(scale_rect.left() + 10.0 + tw, scale_rect.center().y), Align2::LEFT_CENTER, " x", f, SUBTLE);
     }
     // statusText paragraphs (verbatim from compact_settings.py 630–633)
     let hf = theme::regular(11.5);
@@ -2950,7 +2956,8 @@ fn paint_settings_display(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state
 /// 窗口崩溃/失联时, row 2 设定值渐变时间 + 回读容差; the explanatory statusText paragraph sits below.
 /// The two QComboBoxes cycle between their two entries on click (same simplified interaction as the device
 /// dialog's role / blank combos); the QSpinBox/QDoubleSpinBox rows are numeric text fields whose Qt suffixes
-/// (「 ms」 轮询间隔, 「 s」 趋势时间窗口 on the 显示 page) are painted after the number (part 189).
+/// (part 189: 「 ms」 轮询间隔, 「 s」 趋势时间窗口 on the 显示 page; part 192 adds 实际/设定容差 「 %」, 缩放倍数 「 x」
+/// — grey while disabled in 自动 — and 设定值渐变时间 「 s」) are painted after the number. 回读容差 has no suffix.
 fn paint_settings_safety(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {
     if dstate.safety_draft.is_none() { dstate.safety_draft = Some(SafetyDraft::from_cfg(&state.cfg)); }
     let x0 = card_rect.left() + 20.0;
@@ -3015,7 +3022,8 @@ fn paint_settings_safety(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state:
     }
     // row 2 — 设定值渐变时间 (ramp, 0..60) · 回读容差 (tolerance, 0..100; 0 = 自动)
     widgets::text(p, pos2(col1_label_r, row_y(2)), Align2::RIGHT_CENTER, "设定值渐变时间", lf.clone(), MUTED);
-    text_input(ui, p, ctrl(col1_ctrl, col1_w, row_y(2)), &mut draft.ramp_seconds, ui.id().with("set_safety_ramp"), true);
+    // compact_settings 650–651: _double(0, 60, cfg, decimals=1, suffix=" s") — suffix painted after the number (part 192).
+    text_input_suffix(ui, p, ctrl(col1_ctrl, col1_w, row_y(2)), &mut draft.ramp_seconds, ui.id().with("set_safety_ramp"), true, " s");
     widgets::text(p, pos2(col2_label_r, row_y(2)), Align2::RIGHT_CENTER, "回读容差", lf.clone(), MUTED);
     text_input(ui, p, ctrl(col2_ctrl, col2_w, row_y(2)), &mut draft.verify_tolerance, ui.id().with("set_safety_tolerance"), true);
     // statusText hint (verbatim from compact_settings.py 662–666)

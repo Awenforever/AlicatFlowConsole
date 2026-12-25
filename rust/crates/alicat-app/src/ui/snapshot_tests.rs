@@ -22219,3 +22219,135 @@ fn device_draft_blank_label_unit_port_fallbacks_like_python_collect() {
     drop(v);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn settings_display_safety_fields_paint_python_suffixes_like_qt() {
+    // P5c part 192 (R208): compact_settings passes a suffix to three more QDoubleSpinBoxes through _double
+    // (103–112: if suffix: widget.setSuffix(suffix)):
+    //   612–613 实际/设定容差 gauge_tolerance = _double(0.1, 50.0, cfg, decimals=1, suffix=" %")   → "2.0 %"
+    //   619–621 缩放倍数     scale_value     = _double(0.9, 2.0, cfg, step=0.25, decimals=2, suffix=" x") → "1.00 x"
+    //           (disabled while 界面缩放 is 自动 — scale_value.setEnabled(...) 622 — Qt still draws the grey suffix)
+    //   650–651 设定值渐变时间 ramp            = _double(0, 60, cfg, decimals=1, suffix=" s")         → "12.5 s"
+    // (part 189 added 「 s」 趋势时间窗口 and 「 ms」 轮询间隔; part 192 corrects its note that only three fields carry a Qt
+    //  suffix. 回读容差 _double(0, 100, cfg, decimals=3) has no suffix; its setSpecialValueText("自动") 654 is still open.)
+    // Rust paints these suffixes with the shared text_input_suffix / paint_spin_suffix (parts 189): after the number's
+    // advance width, same font INK on the digits' baseline, hidden when the number + suffix would overflow the field.
+    // The bound draft strings stay plain numbers ("2.0" / "1.50" / "12.5"); parsing/validation/saving are untouched.
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (984.0_f32, 807.0_f32);
+    // measure the glyph ink of a field. dark=true: the enabled TextEdit digits / painted suffix (#1D2939 → dark core
+    // R,G < 0x90); dark=false: the grey SUBTLE (#98A2B3) text of the disabled 缩放倍数 field (R,G < 0xC0; the #D5DCE6
+    // border and the #F2F4F7 fill stay above the threshold).
+    let analyse = |img: &image::RgbaImage, rect: egui::Rect, dark: bool, label: &str| -> (usize, f32, f32, f32) {
+        let x0 = (rect.left() + 8.0).round() as i32; let x1 = (rect.right() - 6.0).round() as i32;
+        let y0 = (rect.top() + 4.0).round() as i32; let y1 = (rect.bottom() - 4.0).round() as i32;
+        let dot = |x: i32, y: i32| -> Option<(i32, i32)> {
+            let px = img.get_pixel(x as u32, y as u32);
+            let hit = if dark { px[0] < 0x90 && px[1] < 0x90 } else { px[0] < 0xC0 && px[1] < 0xC0 && px[2] < 0xD0 };
+            if hit { Some((x, y)) } else { None }
+        };
+        let mut inked: Vec<(i32, Vec<(i32, i32)>)> = Vec::new();
+        for x in x0..x1 {
+            let mut ys = Vec::new();
+            for y in y0..y1 { if let Some(d) = dot(x, y) { ys.push(d); } }
+            inked.push((x, ys));
+        }
+        let flags: Vec<bool> = inked.iter().map(|(_, ys)| !ys.is_empty()).collect();
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for (i, &ink) in flags.iter().enumerate() {
+            if !ink { continue; }
+            match runs.last_mut() {
+                Some((_, last)) if i <= *last + 2 => *last = i,
+                _ => runs.push((i, i)),
+            }
+        }
+        assert!(runs.len() >= 2, "{label}: expected a number run and a separate suffix run, got {runs:?} over {} cols", flags.len());
+        let (sf, sl) = runs[runs.len() - 1];
+        let prev_last = runs[runs.len() - 2].1;
+        assert!(sf - prev_last - 1 >= 2, "{label}: blank gap before the suffix run: suffix starts {sf}, number ends {prev_last}, runs {runs:?}");
+        let mut ymax = 0i32; let mut dmax = 0i32; let mut yn = 0f32;
+        for (i, (_, ys)) in inked.iter().enumerate() {
+            for &(_, y) in ys {
+                if i >= sf && i <= sl { ymax = ymax.max(y); yn += 1.0; }
+                else if i < sf { dmax = dmax.max(y); }
+            }
+        }
+        assert!(yn > 3.0, "{label}: suffix ink pixels {yn}");
+        let suffix_w = inked[sl].0 - inked[sf].0 + 1;
+        (suffix_w as usize, ymax as f32, dmax as f32, inked[sf].0 as f32 - rect.left())
+    };
+    // (a) 显示 page, 自动 mode: 实际/设定容差 "2.0 %" (enabled, dark) and 缩放倍数 "1.00 x" (disabled, grey)
+    let st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false);
+    let v = MainView::dialog_only(st, Dialog::Settings);
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step(); h1.step();
+    {
+        let ds = &mut h1.state_mut().dialog_state;
+        ds.settings_tab = 3;
+        ds.display_draft = None;
+    }
+    h1.step(); h1.step();
+    {
+        let ds = &h1.state().dialog_state;
+        let d = ds.display_draft.as_ref().expect("display draft");
+        assert_eq!((d.gauge_tolerance.as_str(), d.scale_mode.as_str(), d.ui_scale.as_str()), ("2.0", "auto", "1.00"), "config.example.json defaults; drafts stay plain numbers");
+    }
+    let tol_rect = egui::Rect::from_min_size(egui::pos2(182.0, 403.0), egui::vec2(300.0, 30.0));
+    let scale_rect = egui::Rect::from_min_size(egui::pos2(632.0, 447.0), egui::vec2(210.0, 30.0));
+    let img1 = h1.render().expect("wgpu render display auto");
+    let (tw, tb, db, tx) = analyse(&img1, tol_rect, true, "显示 实际/设定容差 「2.0 %」");
+    assert!((22.0..=46.0).contains(&tx), "「 %」 starts right after 「2.0」 (offset {tx})");
+    assert!((7..=24).contains(&tw), "「 %」 ink width {tw} px");
+    assert!((tb - db).abs() <= 1.0, "「 %」 sits on the digits' baseline: suffix bottom {tb}, digits bottom {db}");
+    let (sw, sb, sdb, sx) = analyse(&img1, scale_rect, false, "显示 缩放倍数 disabled 「1.00 x」");
+    assert!((30.0..=56.0).contains(&sx), "grey 「 x」 starts right after 「1.00」 (offset {sx})");
+    assert!((4..=16).contains(&sw), "grey 「 x」 ink width {sw} px");
+    assert!((sb - sdb).abs() <= 1.0, "grey 「 x」 sits on the grey value's baseline: suffix bottom {sb}, value bottom {sdb}");
+    drop(h1);
+    // (b) 显示 page, 手动 mode: 缩放倍数 becomes the editable field "1.50 x" (dark ink)
+    let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false);
+    st.cfg.ui_scale_mode = "manual".into(); st.cfg.ui_scale = 1.5;
+    let v = MainView::dialog_only(st, Dialog::Settings);
+    let mut h2: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h2.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h2.step(); h2.step(); h2.step();
+    { let ds = &mut h2.state_mut().dialog_state; ds.settings_tab = 3; ds.display_draft = None; }
+    h2.step(); h2.step();
+    assert_eq!(h2.state().dialog_state.display_draft.as_ref().unwrap().ui_scale, "1.50", "manual mode draft stays the raw number");
+    let img2 = h2.render().expect("wgpu render display manual");
+    let (mw, mb, mdb, mx) = analyse(&img2, scale_rect, true, "显示 缩放倍数 manual 「1.50 x」");
+    assert!((28.0..=56.0).contains(&mx), "editable 「 x」 starts right after 「1.50」 (offset {mx})");
+    assert!((3..=14).contains(&mw), "「 x」 ink width {mw} px");
+    assert!((mb - mdb).abs() <= 1.0, "「 x」 sits on the digits' baseline: suffix bottom {mb}, digits bottom {mdb}");
+    drop(h2);
+    // (c) 安全 page: 设定值渐变时间 "12.5 s" (enabled, dark)
+    let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false);
+    st.cfg.safety.ramp_seconds = 12.5;
+    let v = MainView::dialog_only(st, Dialog::Settings);
+    let mut h3: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h3.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h3.step(); h3.step(); h3.step();
+    { let ds = &mut h3.state_mut().dialog_state; ds.settings_tab = 2; ds.safety_draft = None; }
+    h3.step(); h3.step();
+    assert_eq!(h3.state().dialog_state.safety_draft.as_ref().unwrap().ramp_seconds, "12.5", "ramp draft stays the raw number");
+    let ramp_rect = egui::Rect::from_min_size(egui::pos2(182.0, 491.0), egui::vec2(300.0, 30.0));
+    let img3 = h3.render().expect("wgpu render safety");
+    let (rw, rb, rdb, rx) = analyse(&img3, ramp_rect, true, "安全 设定值渐变时间 「12.5 s」");
+    assert!((26.0..=50.0).contains(&rx), "「 s」 starts right after 「12.5」 (offset {rx})");
+    assert!((3..=14).contains(&rw), "「 s」 ink width {rw} px");
+    assert!((rb - rdb).abs() <= 1.0, "「 s」 sits on the digits' baseline: suffix bottom {rb}, digits bottom {rdb}");
+    // 回读容差 (same row, right column) still shows the bare number "0.000": its right-most ink stays within the digits
+    let tol3 = egui::Rect::from_min_size(egui::pos2(632.0, 491.0), egui::vec2(210.0, 30.0));
+    let mut last_ink = 0.0f32;
+    for x in (tol3.left() + 8.0).round() as i32..(tol3.right() - 6.0).round() as i32 {
+        for y in (tol3.top() + 4.0).round() as i32..(tol3.bottom() - 4.0).round() as i32 {
+            let px = img3.get_pixel(x as u32, y as u32);
+            if px[0] < 0x90 && px[1] < 0x90 { last_ink = last_ink.max(x as f32 - tol3.left()); }
+        }
+    }
+    assert!(last_ink >= 20.0 && last_ink <= 42.0, "回读容差 「0.000」 has no suffix (last ink column offset {last_ink})");
+    drop(h3);
+}
