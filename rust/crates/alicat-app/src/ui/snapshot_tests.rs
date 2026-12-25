@@ -18414,3 +18414,183 @@ fn settings_dashboard_grows_with_device_count_and_excel_labels_use_working_copy(
     drop(h2);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn settings_device_dialog_source_column_control_and_conflict_follow_python() {
+    // P5c part 168: compact_device_dialog's 来源列 combo + accept validation + _collect mapping write-back —
+    // DeviceDraft carries column/header; _fill_sources 490–511 builds 未加载 Excel (no workbook columns, carrying the
+    // current column) / 未关联（不喂数据） + available "letter — header" + a fallback entry for a remembered column
+    // that is no longer offered; accept 563–572 rejects a column owned by another device with
+    // 「列 {col} 已属于 {owner}；一个来源列只能属于一台设备，请先在那里解除关联。」; _collect 413–425 writes
+    // column/header/scale/offset/blank into the mapping (available lookup first, else the kept header or the column).
+    use egui_kittest::Harness;
+    use crate::ui::dialogs::{available_columns, device_source_conflict, device_source_cycle, device_source_options, DialogResult, DeviceDraft};
+    use crate::ui::Dialog;
+    // (A) pure helpers
+    let cfg = demo_config();
+    let mut devices = cfg.devices.clone();
+    let mut dev1 = alicat_core::model::DeviceConfig::default(); dev1.id = "dev1".into(); dev1.label = "新设备".into();
+    devices.push(dev1);
+    let maps = vec![("ch4_main".to_string(), "H".to_string()), ("c2h4_500".to_string(), "I".to_string()), ("dev1".to_string(), String::new())];
+    assert_eq!(device_source_conflict(&devices, &maps, "dev1", "H"), Some("列 H 已属于 CH4 · MC-L-500 · 500 SCCM；一个来源列只能属于一台设备，请先在那里解除关联。".to_string()));
+    assert_eq!(device_source_conflict(&devices, &maps, "ch4_main", "H"), None, "a device's own column is not a conflict");
+    assert_eq!(device_source_conflict(&devices, &maps, "dev1", ""), None, "未关联 is never a conflict");
+    assert_eq!(device_source_conflict(&devices, &maps, "dev1", "  I  "), Some("列 I 已属于 C2H4 · 21-1-02-0-500-500 · #470593；一个来源列只能属于一台设备，请先在那里解除关联。".to_string()), "the column is trimmed before comparing");
+    let ghost_maps = vec![("ghost".to_string(), "Q".to_string())];
+    assert_eq!(device_source_conflict(&devices, &ghost_maps, "dev1", "Q"), Some("列 Q 已属于 ghost；一个来源列只能属于一台设备，请先在那里解除关联。".to_string()), "owner id without a matching device → the id is shown");
+    // _fill_sources: no workbook columns → single 「未加载 Excel」 entry carrying the current column
+    let (opts, cur, shown) = device_source_options("H", "CH4 MFC (sccm)", &[]);
+    assert_eq!((opts.clone(), cur, shown.as_str()), (vec![("H".to_string(), "未加载 Excel".to_string())], 0, "未加载 Excel"));
+    assert_eq!(device_source_cycle("H", "CH4 MFC (sccm)", &[]), ("H".to_string(), "CH4 MFC (sccm)".to_string()), "a single-item combo cannot change the column");
+    // with available columns: 未关联 + available + fallback for the remembered column not offered
+    let avail: Vec<(String, String)> = [("A", "序号"), ("B", "CH4设定"), ("101.325kPa!H", "CH4 MFC (sccm)")].iter().map(|(k, h)| (k.to_string(), h.to_string())).collect();
+    let (opts, cur, shown) = device_source_options("H", "CH4 MFC (sccm)", &avail);
+    assert_eq!(opts.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), vec!["", "A", "B", "101.325kPa!H", "H"], "未关联 + every available key + the remembered fallback column");
+    assert_eq!((cur, shown.as_str()), (4, "H — CH4 MFC (sccm)"), "the fallback entry is selected and shows the remembered header");
+    assert_eq!(device_source_options("H", "", &avail).2, "H — 列 H", "fallback header empty → 列 {{column}}");
+    let (_, cur, shown) = device_source_options("101.325kPa!H", "whatever", &avail);
+    assert_eq!((cur, shown.as_str()), (3, "101.325kPa!H — CH4 MFC (sccm)"), "an available key is listed once with its available header");
+    assert_eq!(device_source_options("", "old", &avail).1, 0, "未关联 starts at index 0");
+    // a remembered column that is not offered is appended as a fallback entry and selected (index = findData)
+    let (opts_z, cur_z, shown_z) = device_source_options("zzz", "old", &avail);
+    assert_eq!((cur_z, shown_z.as_str(), opts_z.len()), (4, "zzz — old", 5), "unknown remembered column → fallback entry selected");
+    assert_eq!(device_source_options("zzz", "", &avail).2, "zzz — 列 zzz", "unknown remembered column with an empty header → 列 zzz");
+    assert_eq!(device_source_cycle("H", "CH4 MFC (sccm)", &avail), (String::new(), "CH4 MFC (sccm)".to_string()), "fallback → wraps to 未关联, the remembered header stays");
+    assert_eq!(device_source_cycle("", "old", &avail), ("A".to_string(), "序号".to_string()), "未关联 → first available column brings its header");
+    assert_eq!(device_source_cycle("101.325kPa!H", "x", &avail), (String::new(), "x".to_string()), "last available (no fallback entry for an offered key) → wraps to 未关联 keeping the old header");
+    assert_eq!(device_source_cycle("H", "x", &avail), (String::new(), "x".to_string()), "fallback entry (index 4 of 5) → next is 未关联");
+    let (o_h, c_h, s_h) = device_source_options("H", "x", &avail);
+    assert_eq!((o_h.len(), c_h, s_h.as_str()), (5, 4, "H — x"), "fallback entry appended after the available keys");
+    // apply_mappings (device dialog _collect onto cfg): column/header/scale/offset/blank for an existing mapping
+    let mut cfg2 = demo_config();
+    cfg2.excel.mappings[0].column = "H".into(); cfg2.excel.mappings[0].header = "CH4 MFC (sccm)".into();
+    let mut draft = DeviceDraft::from_device_with_cfg(&cfg2.devices[0], &cfg2);
+    assert_eq!((draft.column.as_str(), draft.header.as_str(), draft.source_scale.as_str(), draft.blank.as_str()), ("H", "CH4 MFC (sccm)", "1.000000", "error"));
+    draft.column = "101.325kPa!H".into(); draft.source_scale = "2.5".into(); draft.source_offset = "-0.5".into(); draft.blank = "zero".into();
+    draft.apply_mappings(&mut cfg2, "ch4_main", &avail).unwrap();
+    assert_eq!((cfg2.excel.mappings[0].column.as_str(), cfg2.excel.mappings[0].header.as_str(), cfg2.excel.mappings[0].scale, cfg2.excel.mappings[0].offset, cfg2.excel.mappings[0].blank.as_str()), ("101.325kPa!H", "CH4 MFC (sccm)", 2.5, -0.5, "zero"), "an available key brings its header and the new scale/offset/blank");
+    draft.column = "101.325kPa!A".into(); draft.source_scale = "2.5".into(); draft.source_offset = "-0.5".into(); draft.blank = "zero".into();
+    draft.apply_mappings(&mut cfg2, "ch4_main", &avail).unwrap();
+    assert_eq!((cfg2.excel.mappings[0].column.as_str(), cfg2.excel.mappings[0].header.as_str()), ("101.325kPa!A", "CH4 MFC (sccm)"), "a column outside the available list keeps the mapping's header");
+    draft.column = String::new();
+    draft.apply_mappings(&mut cfg2, "ch4_main", &avail).unwrap();
+    assert_eq!((cfg2.excel.mappings[0].column.as_str(), cfg2.excel.mappings[0].header.as_str()), ("", "CH4 MFC (sccm)"), "未关联 clears the column but keeps the existing header text");
+    draft.column = "free_col".into(); draft.header = "我的列".into();
+    draft.apply_mappings(&mut cfg2, "ch4_main", &avail).unwrap();
+    assert_eq!((cfg2.excel.mappings[0].column.as_str(), cfg2.excel.mappings[0].header.as_str()), ("free_col", "CH4 MFC (sccm)"), "a column outside the available list keeps the mapping's header (the draft header is only for a fresh row)");
+    // device without a mapping → a row is appended (Python _collect builds MappingConfig(device_id, column))
+    let mut cfg3 = demo_config();
+    cfg3.excel.mappings.retain(|m| m.device_id != "ch4_coflow");
+    let mut d3 = DeviceDraft::from_device_with_cfg(&cfg3.devices[3], &cfg3);
+    assert_eq!((d3.column.as_str(), d3.header.as_str()), ("", ""));
+    d3.column = "101.325kPa!H".into(); d3.source_scale = "4".into(); d3.blank = "zero".into();
+    d3.apply_mappings(&mut cfg3, "ch4_coflow", &avail).unwrap();
+    assert_eq!(cfg3.excel.mappings.len(), 4);
+    let nm = cfg3.excel.mappings.last().unwrap();
+    assert_eq!((nm.device_id.as_str(), nm.column.as_str(), nm.header.as_str(), nm.scale, nm.offset, nm.blank.as_str()), ("ch4_coflow", "101.325kPa!H", "CH4 MFC (sccm)", 4.0, 0.0, "zero"));
+    d3.column = "free_col".into(); d3.header = String::new();
+    let mut cfg4 = demo_config(); cfg4.excel.mappings.retain(|m| m.device_id != "ch4_coflow");
+    d3.apply_mappings(&mut cfg4, "ch4_coflow", &avail).unwrap();
+    let nm = cfg4.excel.mappings.last().unwrap();
+    assert_eq!((nm.column.as_str(), nm.header.as_str()), ("free_col", "free_col"), "a fresh mapping outside the available list uses the column as its header");
+    // (B) kittest: settings-origin device dialog — combo cycling, conflict on 保存, then a free column saves back into
+    //     the settings working copy (not cfg/disk) and the settings 保存 persists it.
+    let dir = std::env::temp_dir().join(format!("alicat-devsrc-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str, c: AppConfig, wb: bool| -> (UiState, std::path::PathBuf, Vec<(String, String)>) {
+        let mut st = UiState::new(c, "config.example.json".into(), false, false);
+        let path = dir.join(format!("{name}.json"));
+        st.config_path_override = Some(path.clone()); st.stats_path = dir.join(format!("{name}.stats.json")); st.set_session_base(dir.join(format!("{name}.logs")));
+        st.freeze_poll = true; st.logs.clear();
+        if wb { assert!(st.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref())); }
+        let av = available_columns(&st.cfg, st.workbook.as_ref());
+        (st, path, av)
+    };
+    let mut cfg_b = demo_config();
+    let (st, path, av) = mk("b-pre", cfg_b.clone(), true);
+    let key_h_pos = av.iter().position(|(k, _)| k == "101.325kPa!H").expect("workbook column 101.325kPa!H");
+    assert_eq!(av[key_h_pos].1, "CH4 MFC (sccm)");
+    let key_h = av[key_h_pos].0.clone();
+    drop(st);
+    cfg_b.excel.mappings[1].column = key_h.clone(); cfg_b.excel.mappings[1].header = "CH4 MFC (sccm)".into();
+    let (st, path, av) = mk("b", cfg_b.clone(), true);
+    assert_eq!(av, { let (s2, _, a2) = mk("b-check", demo_config(), true); drop(s2); a2 }, "available columns stable");
+    let mut v = MainView::dialog_only(st, Dialog::Settings);
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let rect = h.state().last_layout.window;
+    let card = egui::Rect::from_min_size(egui::pos2(rect.left() + 24.0, rect.top() + 58.0), egui::vec2(rect.width() - 48.0, 214.0));
+    lclick(&mut h, egui::pos2(card.right() - 14.0 - 28.0, card.top() + 92.0));
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    assert!(h.state().dialog_state.device_from_settings);
+    let draft = h.state().dialog_state.device_draft.clone().expect("device draft");
+    assert_eq!((draft.column.as_str(), draft.header.as_str()), ("H", "CH4 MFC (sccm)"), "the draft starts from the cfg mapping: remembered column H (not offered by the multi-sheet workbook) + its header");
+    let cb = egui::pos2(rect.left() + 20.0 + 108.0 + 63.0, rect.top() + 418.0 + 37.0 + 15.0);
+    // fallback entry (last) → first click wraps to 未关联 (header kept), second click → first available key with its header
+    lclick(&mut h, cb);
+    let d = h.state().dialog_state.device_draft.clone().unwrap();
+    assert_eq!((d.column.as_str(), d.header.as_str()), ("", "CH4 MFC (sccm)"), "fallback → 未关联（不喂数据）, the remembered header stays");
+    lclick(&mut h, cb);
+    let d = h.state().dialog_state.device_draft.clone().unwrap();
+    assert_eq!((d.column.as_str(), d.header.as_str()), (av[0].0.as_str(), av[0].1.as_str()), "未关联 → first available column brings its header");
+    // cycle until the column owned by c2h4_500 (101.325kPa!H) is selected
+    let mut clicks = 0;
+    while h.state().dialog_state.device_draft.as_ref().unwrap().column != key_h && clicks < 80 { lclick(&mut h, cb); clicks += 1; }
+    let d = h.state().dialog_state.device_draft.clone().unwrap();
+    assert_eq!((d.column.as_str(), d.header.as_str()), (key_h.as_str(), "CH4 MFC (sccm)"), "cycled to the occupied column ({clicks} more clicks)");
+    let save = egui::pos2(rect.right() - 20.0 - 56.0 + 28.0, rect.top() + 578.0 + 15.0);
+    lclick(&mut h, save);
+    assert_eq!(h.state().dialog, Dialog::Device(0), "a conflicting source column keeps the device dialog open");
+    assert_eq!(h.state().dialog_state.error.as_deref(), Some("列 101.325kPa!H 已属于 C2H4 · 21-1-02-0-500-500 · #470593；一个来源列只能属于一台设备，请先在那里解除关联。"));
+    assert!(h.state().dialog_state.devices_draft.is_none() && h.state().dialog_state.excel_draft.is_none(), "nothing is written back on a refused accept");
+    assert!(!path.exists(), "no config written");
+    // next click selects a free column (the one after 101.325kPa!H) → 保存 returns to Settings and writes the copy only
+    lclick(&mut h, cb);
+    let free_key = av[key_h_pos + 1].0.clone(); let free_head = av[key_h_pos + 1].1.clone();
+    let d = h.state().dialog_state.device_draft.clone().unwrap();
+    assert_eq!((d.column.as_str(), d.header.as_str()), (free_key.as_str(), free_head.as_str()));
+    lclick(&mut h, save);
+    assert!(h.state().dialog == Dialog::Settings && !h.state().dialog_state.device_from_settings && h.state().dialog_state.device_draft.is_none(), "保存 returns to the Settings dialog");
+    assert_eq!(h.state().dialog_state.error, None);
+    assert!(!path.exists() && h.state().state.cfg.excel.mappings[0].column == "H", "state.cfg is untouched before the settings dialog saves");
+    let xl = h.state().dialog_state.excel_draft.clone().unwrap();
+    assert_eq!(xl.rows.len(), 4);
+    assert_eq!((xl.rows[0].device_id.as_str(), xl.rows[0].column.as_str(), xl.rows[0].header.as_str(), xl.rows[0].scale.as_str(), xl.rows[0].offset.as_str(), xl.rows[0].blank.as_str()), ("ch4_main", free_key.as_str(), free_head.as_str(), "1", "0", "error"), "the first mapping row takes the chosen source column and its available header");
+    // Pre-existing ExcelDraft::from_cfg behaviour: the lazily built working rows hold the mapping column upper-cased
+    // ("101.325KPA!H"), so the other device's row keeps its column text in that normalised form (shown as 未关联 in the
+    // Excel page, header kept) — nothing here changes it.
+    assert_eq!((xl.rows[1].device_id.as_str(), xl.rows[1].column.as_str(), xl.rows[1].header.as_str()), ("c2h4_500", "101.325KPA!H", "CH4 MFC (sccm)"), "other rows keep their (upper-cased) columns and headers");
+    h.state_mut().apply_dialog_result(DialogResult::SaveSettings);
+    assert!(h.state().dialog == Dialog::None && h.state().dialog_state.error_prompt.is_none(), "{:?} {:?}", h.state().dialog_state.error, h.state().dialog_state.error_prompt);
+    let saved = alicat_core::config::load_config(Some(path.as_path())).unwrap();
+    // Pre-existing ExcelDraft::apply_to normalises the column with to_uppercase(); for the multi-sheet workbook the
+    // mixed-case available keys ("101.325kPa!I") are saved in that upper-cased form while the header keeps the
+    // available header text (lookup falls back to the row header). Python's _collect would keep the combo data as-is.
+    assert_eq!((saved.excel.mappings[0].device_id.as_str(), saved.excel.mappings[0].column.as_str(), saved.excel.mappings[0].header.as_str(), saved.excel.mappings[0].scale, saved.excel.mappings[0].blank.as_str()), ("ch4_main", "101.325KPA!I", free_head.as_str(), 1.0, "error"), "the settings 保存 persists the edited source column (upper-cased by ExcelDraft::apply_to) with its available header");
+    assert_eq!((saved.excel.mappings[1].column.as_str(), saved.excel.mappings[1].header.as_str()), ("101.325KPA!H", "CH4 MFC (sccm)"), "the other mapping's column stays as the working row held it (from_cfg upper-cased) with its header");
+    assert_eq!(saved.excel.mappings.iter().skip(2).map(|m| m.column.as_str()).collect::<Vec<_>>(), vec!["J", "K"], "remaining mappings keep their columns (kept header fallback)");
+    drop(h);
+    // (C) main-window device dialog (gear, not settings-origin): SaveDevice writes the chosen column/header into cfg
+    let (st, path, av) = mk("c", demo_config(), true);
+    let mut v = MainView::dialog_only(st, Dialog::Device(0));
+    assert!(!v.dialog_state.device_from_settings);
+    let mut d = DeviceDraft::from_device_with_cfg(&v.state.cfg.devices[0], &v.state.cfg);
+    assert_eq!((d.column.as_str(), d.header.as_str()), ("H", "CH4 MFC (sccm)"));
+    let free = av[key_h_pos + 1].clone();
+    d.column = free.0.clone(); d.source_scale = "3.000000".into();
+    v.dialog_state.device_draft = Some(d.clone());
+    v.apply_dialog_result(DialogResult::SaveDevice(0, d));
+    assert!(v.dialog == Dialog::None && v.dialog_state.error.is_none(), "{:?}", v.dialog_state.error);
+    let saved = alicat_core::config::load_config(Some(path.as_path())).unwrap();
+    assert_eq!((saved.excel.mappings[0].column.as_str(), saved.excel.mappings[0].header.as_str(), saved.excel.mappings[0].scale), (free.0.as_str(), free.1.as_str(), 3.0), "the main-window device save applies column/header/scale through apply_mappings with the available columns");
+    assert_eq!(saved.devices[0].label, "CH4 · MC-L-500 · 500 SCCM");
+    assert!(v.state.logs.iter().any(|l| l.text.contains(&format!("设备设置已保存；气体 CH4，单位 SCCM，来源列 {}。", free.0))), "the saved summary reports the chosen source column");
+    drop(v);
+    let _ = std::fs::remove_dir_all(&dir);
+}

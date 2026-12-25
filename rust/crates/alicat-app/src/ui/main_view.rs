@@ -1622,13 +1622,30 @@ impl MainView {
         let blank = if draft.blank.trim().is_empty() { "error".to_string() } else { draft.blank.trim().to_string() };
         let mut excel = self.dialog_state.excel_draft.clone().unwrap_or_else(|| dialogs::ExcelDraft::from_cfg(&cfg, &available));
         let device_id = edited.id.clone();
+        // _collect 413–425: 来源列/表头文字 follow the dialog's combo data — an available key brings its header,
+        // otherwise the kept header or the column itself; 未关联 ("") keeps the old header.
+        let column = draft.column.trim().to_string();
+        let avail_header = available.iter().find(|(k, _)| *k == column).map(|(_, h)| h.clone());
+        let header_for = |old_header: &str| -> String {
+            match &avail_header {
+                Some(h) => h.clone(),
+                None => { if !old_header.is_empty() { old_header.to_string() } else if !draft.header.is_empty() { draft.header.clone() } else { column.clone() } }
+            }
+        };
         let mut replaced = false;
         for row in excel.rows.iter_mut().filter(|r| r.device_id == device_id) {
             row.scale = format!("{scale}"); row.offset = format!("{offset}"); row.blank = blank.clone();
+            let old_header = row.header.clone();
+            row.column = column.clone();
+            row.header = header_for(&old_header);
             replaced = true;
         }
         if !replaced {
-            excel.rows.push(dialogs::MappingDraft { device_id: device_id.clone(), column: String::new(), header: if available.is_empty() { "—".to_string() } else { String::new() }, scale: format!("{scale}"), offset: format!("{offset}"), blank });
+            let header = match &avail_header {
+                Some(h) => h.clone(),
+                None => { let h = header_for(""); if h.is_empty() && available.is_empty() { "—".to_string() } else { h } }
+            };
+            excel.rows.push(dialogs::MappingDraft { device_id: device_id.clone(), column, header, scale: format!("{scale}"), offset: format!("{offset}"), blank });
         }
         *device = edited;
         self.dialog_state.devices_draft = Some(devices);
@@ -1686,7 +1703,10 @@ impl MainView {
                         draft.apply_to(device)?;
                         (device.gas.clone(), device.unit.clone(), device.id.clone())
                     };
-                    draft.apply_mappings(&mut cfg, &device_id)?;
+                    // compact_device_dialog._collect: the 来源列 combo's chosen column/header are written into the
+                    // mapping too; an available column brings its header, otherwise the kept header or the column.
+                    let available = dialogs::available_columns(&cfg, self.state.workbook.as_ref());
+                    draft.apply_mappings(&mut cfg, &device_id, &available)?;
                     let column = cfg.excel.mappings.iter().find(|m| m.device_id == device_id).map(|m| m.column.clone()).unwrap_or_default();
                     Ok((gas, unit, column))
                 })();

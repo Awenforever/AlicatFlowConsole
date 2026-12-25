@@ -71,6 +71,11 @@ pub struct DeviceDraft {
     pub gas: String, pub unit: String,
     pub full_scale: String, pub max_setpoint: String, pub pipe_diameter: String, pub gas_check: bool,
     pub source_scale: String, pub source_offset: String, pub blank: String,
+    /// 来源列 (source_combo, compact_device_dialog._fill_sources 490–511): the chosen workbook column key (""
+    /// = 未关联（不喂数据）; with no available workbook columns the combo shows 未加载 Excel but still carries the
+    /// current mapping column). `header` is the mapping's 表头文字 used for the combo's fallback entry when the
+    /// remembered column is not among the available columns.
+    pub column: String, pub header: String,
 }
 impl DeviceDraft {
     pub fn from_device(d: &DeviceConfig) -> Self {
@@ -80,6 +85,7 @@ impl DeviceDraft {
             full_scale: format!("{:.3}", d.full_scale), max_setpoint: format!("{:.3}", d.max_setpoint),
             pipe_diameter: format!("{:.2}", d.pipe_diameter_mm), gas_check: d.gas_check,
             source_scale: "1.000000".into(), source_offset: "0.000000".into(), blank: "error".into(),
+            column: String::new(), header: String::new(),
         }
     }
     pub fn from_device_with_cfg(d: &DeviceConfig, cfg: &AppConfig) -> Self {
@@ -88,6 +94,8 @@ impl DeviceDraft {
             draft.source_scale = format!("{:.6}", m.scale);
             draft.source_offset = format!("{:.6}", m.offset);
             draft.blank = if m.blank.is_empty() { "error".into() } else { m.blank.clone() };
+            draft.column = m.column.trim().to_string();
+            draft.header = m.header.clone();
         }
         draft
     }
@@ -101,6 +109,10 @@ impl DeviceDraft {
             if let Ok(v) = row.offset.trim().parse::<f64>() { if v.is_finite() { draft.source_offset = format!("{v:.6}"); } }
             let b = row.blank.trim();
             draft.blank = if b.is_empty() { "error".into() } else { b.to_string() };
+            draft.column = row.column.trim().to_string();
+            // ExcelDraft::from_cfg stores the 「—」 placeholder while no workbook columns are loaded; keep the cfg
+            // mapping header for the combo's fallback label in that case.
+            if row.header != "—" { draft.header = row.header.clone(); }
         }
         draft
     }
@@ -132,12 +144,40 @@ impl DeviceDraft {
         d.max_setpoint = max_setpoint; d.pipe_diameter_mm = pipe; d.gas_check = self.gas_check;
         Ok(())
     }
-    /// Apply scale/offset/blank policy onto this device's mapping (if the workbook config has one).
-    pub fn apply_mappings(&self, cfg: &mut AppConfig, device_id: &str) -> Result<(), String> {
+    /// compact_device_dialog._collect 399–425 mapping part: apply the mapping row edits onto this device's mapping
+    /// in cfg — 来源列 column, 表头文字 header (available lookup first, else the kept header or the column), 倍率,
+    /// 偏移 and 空值策略. A device without any mapping gets one appended (Python _collect builds a fresh
+    /// MappingConfig(device_id, column) and the main window appends result_mapping). The mapping's declared source
+    /// unit is carried over by the existing row (a new row keeps MappingConfig's default), i.e. it is not
+    /// re-parsed from a newly chosen header here.
+    pub fn apply_mappings(&self, cfg: &mut AppConfig, device_id: &str, available: &[(String, String)]) -> Result<(), String> {
         let scale: f64 = self.source_scale.trim().parse().map_err(|_| format!("换算比例不是有效数字：{}", self.source_scale.trim()))?;
         let offset: f64 = self.source_offset.trim().parse().map_err(|_| format!("换算偏移不是有效数字：{}", self.source_offset.trim()))?;
+        let column = self.column.trim().to_string();
+        let avail_header = available.iter().find(|(k, _)| *k == column).map(|(_, h)| h.clone());
+        let header_for = |old_header: Option<&str>| -> String {
+            match &avail_header {
+                Some(h) => h.clone(),
+                None => {
+                    if let Some(h) = old_header { if !h.is_empty() { return h.to_string(); } }
+                    if !self.header.is_empty() { self.header.clone() } else { column.clone() }
+                }
+            }
+        };
+        let mut replaced = false;
         for m in cfg.excel.mappings.iter_mut().filter(|m| m.device_id == device_id) {
+            let old = m.header.clone();
             m.scale = scale; m.offset = offset; m.blank = self.blank.clone();
+            m.column = column.clone();
+            m.header = header_for(Some(old.as_str()));
+            replaced = true;
+        }
+        if !replaced {
+            let header = header_for(None);
+            cfg.excel.mappings.push(alicat_core::model::MappingConfig {
+                device_id: device_id.to_string(), column, header, scale, offset, blank: self.blank.clone(),
+                ..Default::default()
+            });
         }
         Ok(())
     }
@@ -2775,6 +2815,50 @@ fn paint_settings_kv(ui: &Ui, p: &egui::Painter, card_rect: Rect, title: &str, r
     }
 }
 
+/// compact_device_dialog._fill_sources 490–511: the 来源列 combo entries and current index. With no available
+/// workbook columns the combo is the single entry 「未加载 Excel」 carrying the current column (data = current);
+/// otherwise it is 未关联（不喂数据） + every available "letter — header", followed by a fallback entry for a
+/// remembered column that is no longer offered (label "{column} — {header}" with header falling back to "列 {column}").
+/// Returns (options, current index, shown label).
+pub fn device_source_options(current: &str, header: &str, available: &[(String, String)]) -> (Vec<(String, String)>, usize, String) {
+    if available.is_empty() {
+        return (vec![(current.to_string(), "未加载 Excel".to_string())], 0, "未加载 Excel".to_string());
+    }
+    let mut options: Vec<(String, String)> = Vec::with_capacity(available.len() + 2);
+    options.push((String::new(), "未关联（不喂数据）".to_string()));
+    for (k, h) in available { options.push((k.clone(), format!("{k} — {h}"))); }
+    if !current.is_empty() && !available.iter().any(|(k, _)| k == current) {
+        let hl = if header.is_empty() { format!("列 {current}") } else { header.to_string() };
+        options.push((current.to_string(), format!("{current} — {hl}")));
+    }
+    let cur = options.iter().position(|(k, _)| k == current).unwrap_or(0);
+    let shown = options[cur].1.clone();
+    (options, cur, shown)
+}
+
+/// One click on the Rust 来源列 combo: the next option in the list (click cycles; the FlatCombo popup itself is
+/// replaced by cycling like the other Rust combos). The header follows Python's _collect lookup: an available key
+/// brings its header, 未关联 / a fallback entry keeps the remembered header.
+pub fn device_source_cycle(current: &str, header: &str, available: &[(String, String)]) -> (String, String) {
+    let (options, cur, _shown) = device_source_options(current, header, available);
+    let next = options[(cur + 1) % options.len()].0.clone();
+    let new_header = available.iter().find(|(k, _)| *k == next).map(|(_, h)| h.clone()).unwrap_or_else(|| header.to_string());
+    (next, new_header)
+}
+
+/// compact_device_dialog.accept 563–572: a source column may belong to only one enabled mapping. When another
+/// device's mapping row already uses `column` (non-empty), returns the message
+/// 「列 {column} 已属于 {owner label or id}；一个来源列只能属于一台设备，请先在那里解除关联。」.
+/// mappings are the working (device_id, column) pairs; devices the working device list for the owner's label.
+/// The ExcelDraft rows do not model the hidden 关联 checkbox, so every working row counts as enabled.
+pub fn device_source_conflict(devices: &[alicat_core::model::DeviceConfig], mappings: &[(String, String)], device_id: &str, column: &str) -> Option<String> {
+    let column = column.trim();
+    if column.is_empty() { return None; }
+    let owner = mappings.iter().find(|(id, col)| id != device_id && col.trim() == column).map(|(id, _)| id.clone())?;
+    let name = match devices.iter().find(|d| d.id == owner) { Some(d) => d.label.clone(), None => owner };
+    Some(format!("列 {column} 已属于 {name}；一个来源列只能属于一台设备，请先在那里解除关联。"))
+}
+
 fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dstate: &mut DialogState, index: usize, clipboard_has_text: &mut bool, clipboard_override: Option<&str>) -> Option<DialogResult> {
     // QMenu mouse grab: while the 显示名称 / 单位 field's edit menus are open (or the release of the press that closed one
     // is pending) the dialog's own widgets ignore pointer input and the wheel.
@@ -2792,6 +2876,7 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     } else { state.cfg.devices.clone() };
     let devices = &devices_owned;
     if devices.is_empty() { return None; }
+    let available = available_columns(&state.cfg, state.workbook.as_ref());
     let idx = index.min(devices.len() - 1);
     let device = &devices[idx];
     // device tabs
@@ -2886,7 +2971,24 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     widgets::text(p, pos2(ds.left() + 20.0, ds.top() + 24.0), Align2::LEFT_CENTER, "数据来源", theme::semibold(13.0), INK);
     widgets::text(p, pos2(ds.left() + 96.0, ds.top() + 52.0), Align2::RIGHT_CENTER, "来源列", theme::regular(12.5), MUTED);
     let cb = Rect::from_min_size(pos2(ds.left() + 108.0, ds.top() + 37.0), vec2(126.0, 30.0));
-    field(ui, p, cb, "未加载 Excel", true, ui.id().with("dev_src_combo"));
+    {
+        // compact_device_dialog._fill_sources: 未加载 Excel (no workbook columns; still carries the current column) /
+        // 未关联（不喂数据） + available "letter — header" + a fallback entry for a remembered, no-longer-offered column.
+        let draft = dstate.device_draft.as_mut().unwrap();
+        let (options, cur, shown) = device_source_options(&draft.column, &draft.header, &available);
+        let show = widgets::elide(ui, &shown, &theme::regular(12.5), cb.width() - 30.0);
+        let resp = ui.interact(cb, ui.id().with("dev_src_combo"), Sense::click());
+        let hovered = resp.hovered();
+        if hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+        widgets::rounded(p, cb, 8, if hovered { Color32::from_rgb(0xF8, 0xFA, 0xFC) } else { SURFACE }, Some(if hovered { Color32::from_rgb(0xB8, 0xC4, 0xD6) } else { FIELD_LINE }));
+        widgets::text(p, pos2(cb.left() + 10.0, cb.center().y), Align2::LEFT_CENTER, &show, theme::regular(12.5), INK);
+        widgets::icon(p, Rect::from_min_size(pos2(cb.right() - 24.0, cb.center().y - 6.0), vec2(12.0, 12.0)), Icon::ChevronDown, MUTED_TEXT, 1.6);
+        if resp.clicked() && !edit_blocked && options.len() > 1 {
+            let (column, header) = device_source_cycle(&draft.column, &draft.header, &available);
+            draft.column = column; draft.header = header;
+            let _ = cur;
+        }
+    }
     let x_cy = ds.top() + 52.0;
     widgets::text(p, pos2(cb.right() + 12.0, x_cy), Align2::CENTER_CENTER, "×", theme::regular(12.5), MUTED);
     let r1 = Rect::from_min_size(pos2(cb.right() + 22.0, ds.top() + 37.0), vec2(84.0, 30.0));
@@ -2951,7 +3053,21 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
         if let Some(draft) = dstate.device_draft.clone() {
             let mut probe = device.clone();
             match draft.apply_to(&mut probe) {
-                Ok(()) => { dstate.error = None; return Some(DialogResult::SaveDevice(idx, draft)); }
+                Ok(()) => {
+                    // accept 563–572: one source column per device. In the settings copy the working mapping rows are
+                    // excel_draft (when created) else cfg.excel.mappings; the main-window dialog checks cfg.
+                    let working_maps: Vec<(String, String)> = if dstate.device_from_settings {
+                        match &dstate.excel_draft {
+                            Some(e) => e.rows.iter().map(|r| (r.device_id.clone(), r.column.trim().to_string())).collect(),
+                            None => state.cfg.excel.mappings.iter().map(|m| (m.device_id.clone(), m.column.clone())).collect(),
+                        }
+                    } else { state.cfg.excel.mappings.iter().map(|m| (m.device_id.clone(), m.column.clone())).collect() };
+                    if let Some(msg) = device_source_conflict(devices, &working_maps, &device.id, &draft.column) {
+                        dstate.error = Some(msg);
+                        return None;
+                    }
+                    dstate.error = None; return Some(DialogResult::SaveDevice(idx, draft));
+                }
                 Err(msg) => { dstate.error = Some(msg); }
             }
         }
@@ -3011,7 +3127,7 @@ mod tests {
         draft.source_offset = "-0.5".into();
         draft.blank = "zero".into();
         draft.apply_to(&mut device).unwrap();
-        draft.apply_mappings(&mut cfg, "ch4").unwrap();
+        draft.apply_mappings(&mut cfg, "ch4", &[]).unwrap();
         assert_eq!(cfg.excel.mappings[0].scale, 2.5);
         assert_eq!(cfg.excel.mappings[0].offset, -0.5);
         assert_eq!(cfg.excel.mappings[0].blank, "zero");
