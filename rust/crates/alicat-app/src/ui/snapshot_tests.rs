@@ -18300,16 +18300,28 @@ fn settings_serial_page_candidates_follow_python_use_add_and_remove() {
         h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
     };
     let esc = |h: &mut Harness<MainView>| { h.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step(); };
+    let ps = |h: &Harness<MainView>| -> f32 { h.state().dialog_state.serial_page_scroll };
+    let page_click_y = |h: &mut Harness<MainView>, natural_y: f32, px: f32| { let py = natural_y - ps(h); lclick(h, egui::pos2(px, py)); };
+    let move_to = |h: &mut Harness<MainView>, pos: egui::Pos2| { h.event(egui::Event::PointerMoved(pos)); h.step(); h.step(); };
+    let wheel = |h: &mut Harness<MainView>, dy: f32| {
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), modifiers: Default::default(), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown });
+        for _ in 0..30 { h.step(); }
+    };
     let rect = h.state().last_layout.window;
     let content = egui::Rect::from_min_max(egui::pos2(rect.left() + 24.0, rect.top() + 332.0), egui::pos2(rect.right() - 24.0, rect.bottom() - 76.0));
     let x = content.left() + 20.0;
     let rows_n = |h: &Harness<MainView>| -> usize { h.state().dialog_state.serial_draft.as_ref().map(|d| d.rows.len()).unwrap_or(0) };
-    let b_y = |h: &Harness<MainView>| -> f32 { let rows_h = (rows_n(h) as f32).max(1.0); content.top() + 104.0 + (rows_h - 1.0) * 40.0 + 24.0 };
+    // P5c part 187: the serial page scrolls as a whole when its natural height exceeds the content card (Python
+    // settingsScroll); helpers return screen coordinates = natural page position − serial_page_scroll.
+    let b_y = |h: &Harness<MainView>| -> f32 { let rows_h = (rows_n(h) as f32).max(1.0); content.top() + 104.0 + (rows_h - 1.0) * 40.0 + 24.0 - ps(h) };
     let sub_y = |h: &Harness<MainView>| -> f32 { b_y(h) + 74.0 };
     let cand_y = |h: &Harness<MainView>, i: usize| -> f32 { sub_y(h) + 88.0 + i as f32 * 24.0 };
-    let btn_y = |h: &Harness<MainView>| -> f32 { (sub_y(h) + 88.0 + 2.0f32.min(5.0) * 24.0 + 8.0).min(content.bottom() - 42.0) };
+    // natural button top under the candidate table (no longer clamped to the card bottom: the page scrolls instead)
+    let btn_y = |h: &Harness<MainView>| -> f32 { sub_y(h) + 88.0 + 2.0f32.min(5.0) * 24.0 + 8.0 };
     let info = Some(("填入串口".to_string(), vec!["先在上表选中要改的串口组，再在下表选中实际端口。".to_string()]));
     assert!(h.state().dialog == Dialog::Settings && h.state().dialog_state.settings_tab == 0);
+    assert_eq!(h.state().dialog_state.serial_page_scroll, 0.0, "1 configured row + 2 candidates: natural height 376 ≤ 383 → the page does not scroll");
+    assert!((h.state().dialog_state.serial_page_content_h - 376.0).abs() < 0.6, "natural page height 376: {}", h.state().dialog_state.serial_page_content_h);
     let d = h.state().dialog_state.serial_draft.clone().expect("serial draft initialized by the first paint");
     assert_eq!((d.rows.len(), d.rows[0].id.as_str(), d.selected, d.candidate), (1, "bus1", None, None));
     // (1) 用作选中串口的 COM with nothing selected → information box, nothing changes
@@ -18319,7 +18331,7 @@ fn settings_serial_page_candidates_follow_python_use_add_and_remove() {
     esc(&mut h);
     assert!(h.state().dialog_state.error_prompt.is_none() && h.state().dialog == Dialog::Settings, "Esc dismisses the information box only");
     // (2) select the configured group only → still the information box
-    lclick(&mut h, egui::pos2(content.left() + 260.0, content.top() + 104.0));
+    page_click_y(&mut h, content.top() + 104.0, content.left() + 260.0);
     assert_eq!(h.state().dialog_state.serial_draft.as_ref().unwrap().selected, Some(0));
     let py = btn_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 175.0, py));
     assert_eq!(h.state().dialog_state.error_prompt, info, "a configured group without a candidate row shows the box too");
@@ -18344,9 +18356,17 @@ fn settings_serial_page_candidates_follow_python_use_add_and_remove() {
     let py = b_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 46.0, py));
     let d = h.state().dialog_state.serial_draft.clone().unwrap();
     assert_eq!((d.rows.len(), d.rows[1].id.as_str(), d.rows[1].baud, d.rows[1].protocol.as_str(), d.selected), (2, "port2", 19200, "ascii", Some(0)), "添加串口组 appends port2 and does not move the selection");
+    // 2 configured rows + 2 candidates → natural height 416 > 383: the serial page scrolls (compact_settings settingsScroll;
+    // egui ScrollArea). Wheel over the page title area (not over a table body) to bring the button bar into view.
+    assert_eq!(ps(&h), 0.0, "adding a second group makes the page overflow but does not scroll by itself");
+    move_to(&mut h, egui::pos2(content.left() + 400.0, content.top() + 20.0));
+    wheel(&mut h, -120.0);
+    let scrolled = ps(&h);
+    assert!((scrolled - 33.0).abs() < 0.6, "page scrolled to (natural 416 − viewport 383) = 33 px: {scrolled}");
+    assert!((h.state().dialog_state.serial_page_content_h - 416.0).abs() < 0.6, "natural page height 416: {}", h.state().dialog_state.serial_page_content_h);
     let py = btn_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 175.0, py));
     assert_eq!(h.state().dialog_state.serial_draft.as_ref().unwrap().rows[0].port, "COM3");
-    lclick(&mut h, egui::pos2(content.left() + 260.0, content.top() + 104.0 + 40.0));
+    page_click_y(&mut h, content.top() + 104.0 + 40.0, content.left() + 260.0);
     assert_eq!(h.state().dialog_state.serial_draft.as_ref().unwrap().selected, Some(1), "clicking configured row 1 selects port2");
     let py = btn_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 175.0, py));
     let d = h.state().dialog_state.serial_draft.clone().unwrap();
@@ -18356,12 +18376,14 @@ fn settings_serial_page_candidates_follow_python_use_add_and_remove() {
     let py = b_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 146.0, py));
     let d = h.state().dialog_state.serial_draft.clone().unwrap();
     assert_eq!((d.rows.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), d.selected), (vec!["bus1"], None));
+    h.step(); h.step();
+    assert_eq!(ps(&h), 0.0, "back to one configured row the page fits again and its scroll clamps to 0");
     let py = b_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 46.0, py));
     assert_eq!(h.state().dialog_state.serial_draft.as_ref().unwrap().rows.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["bus1", "port2"], "id port{{rowCount+1}} is count-based");
-    lclick(&mut h, egui::pos2(content.left() + 260.0, content.top() + 104.0 + 40.0));
+    page_click_y(&mut h, content.top() + 104.0 + 40.0, content.left() + 260.0);
     let py = b_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 146.0, py));
     assert_eq!(h.state().dialog_state.serial_draft.as_ref().unwrap().rows.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["bus1"]);
-    lclick(&mut h, egui::pos2(content.left() + 260.0, content.top() + 104.0));
+    page_click_y(&mut h, content.top() + 104.0, content.left() + 260.0);
     let py = b_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 146.0, py));
     assert!(h.state().dialog_state.serial_draft.as_ref().unwrap().rows.is_empty(), "deleting the last configured group is allowed (Python removes when currentRow >= 0)");
     assert_eq!(h.state().dialog_state.serial_draft.as_ref().unwrap().selected, None);
@@ -21526,6 +21548,185 @@ fn settings_serial_configured_table_scrolls_up_to_three_rows_like_python() {
     move_to(&mut harn, egui::pos2(500.0, 480.0));
     wheel(&mut harn, -80.0);
     assert_eq!(harn.state().dialog_state.serial_table_scroll, 0.0, "no scroll range with 3 rows");
+    drop(harn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_serial_candidate_table_and_page_scroll_like_python() {
+    // P5c part 187 (R203): compact_settings._build_ports 422–462 puts BOTH tables of the 串口 page inside the body's
+    // QScrollArea (settingsScroll): port_table = fit_table_height(…, 3) (438) and port_candidates = fit_table_height(…, 3)
+    // (451) — each shows up to 3 rows (the candidates table shows one 「没有找到串口」 row when empty) and scrolls inside
+    // the table when there are more; each button bar follows its own table (ports_bar 441–443, detected_bar 455–456);
+    // when the two cards are taller than the viewport the whole body scrolls. Rust used to draw the candidates as
+    // ports.iter().take(5) with a break at card bottom − 56 and a clamped button bar: with 2–3 configured rows not a
+    // single candidate row was visible and the clamp pushed 刷新系统串口 / 用作选中串口的 COM over the rows.
+    // Now (ui/dialogs.rs paint_settings_serial): the serial page is wrapped in an egui ScrollArea playing settingsScroll
+    // (offset mirrored in DialogState.serial_page_scroll, content height in serial_page_content_height); the candidate
+    // table shows min(3, max(1, candidates)) rows at its 24 px pitch with its own whole-row scroll (wheel over the
+    // candidate rows or the draggable thin bar at the card right edge); the button bar follows the visible rows at its
+    // natural position and is reachable by scrolling the page. The two tables own the wheel while the pointer is over
+    // their (scrollable) body; elsewhere on the page the wheel scrolls the page.
+    use alicat_core::portinfo::PresentInfo;
+    use crate::ui::dialogs::SerialDraft;
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    let dir = std::env::temp_dir().join(format!("alicat-serial-page-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ports: Vec<alicat_core::model::PortConfig> = (0..5).map(|i| alicat_core::model::PortConfig { id: format!("port{}", i + 1), port: format!("COM{}", i + 11), baud: 19200, protocol: "ascii".into(), ..Default::default() }).collect();
+    let cands: Vec<(String, PresentInfo)> = (0..5).map(|i| (format!("COM{}", i + 3), PresentInfo { device: format!("USB Serial Port (COM{})", i + 3), serial: format!("AB{}", i), vid_pid: "0403:6001".into() })).collect();
+    let mut state = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    state.config_path_override = Some(dir.join("serial-page.json")); state.stats_path = dir.join("stats.json"); state.set_session_base(dir.join("logs"));
+    state.freeze_poll = true; state.logs.clear();
+    let mut view = MainView::dialog_only(state, Dialog::Settings);
+    view.dialog_state.serial_draft = Some(SerialDraft::from_ports(&ports));
+    view.dialog_state.serial_ports_override = Some(cands.clone());
+    let mut harn: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, view);
+    // egui smooths a wheel event over several frames; 40 frames at 1/60 s drain it so the accumulated delta is complete.
+    let wheel = |h: &mut Harness<MainView>, dy: f32| {
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), modifiers: Default::default(), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown });
+        for _ in 0..40 { h.step(); }
+    };
+    let move_to = |h: &mut Harness<MainView>, pos: egui::Pos2| { h.event(egui::Event::PointerMoved(pos)); h.step(); h.step(); };
+    let press = |h: &mut Harness<MainView>, pos: egui::Pos2, on: bool| { h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: on, modifiers: Default::default() }); h.step(); };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    harn.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); harn.step(); harn.step(); harn.step();
+    assert!(harn.state().dialog == Dialog::Settings && harn.state().dialog_state.settings_tab == 0, "设置 opens on the 串口 page");
+    let rect = harn.state().last_layout.window;
+    assert_eq!((rect.left(), rect.top(), rect.width(), rect.height()), (8.0, 8.0, 968.0, 791.0), "984×807 harness window inset by 8 px");
+    let content = egui::Rect::from_min_max(egui::pos2(rect.left() + 24.0, rect.top() + 332.0), egui::pos2(rect.right() - 24.0, rect.bottom() - 76.0));
+    assert_eq!((content.left(), content.top(), content.width(), content.height()), (32.0, 340.0, 920.0, 383.0), "settings content card");
+    let x = content.left() + 20.0;
+    // A point that stays outside both table bodies (configured 426−o..546−o, candidates 698−o..770−o) for every page
+    // offset o in 0..97: y = 570 (between the configured button bar and the candidate title) — the wheel there always
+    // belongs to the page, never to an inner table.
+    let page_wheel_at = egui::pos2(500.0, 570.0);
+    // natural geometry (page offset 0): 3 visible configured rows at y 444/484/524, buttons 548..578, candidate title 622,
+    // candidate rows top 710 at a 24 px pitch → 3 visible candidate rows 710/734/758, 刷新/用作 bar at 790..820.
+    let cand_top = 710.0_f32; let btn_natural = 790.0_f32;
+    let sc = |h: &Harness<MainView>| -> f32 { h.state().dialog_state.serial_page_scroll };
+    let ch = |h: &Harness<MainView>| -> f32 { h.state().dialog_state.serial_page_content_h };
+    let cand_scroll = |h: &Harness<MainView>| -> f32 { h.state().dialog_state.serial_cand_scroll };
+    let cand_sel = |h: &Harness<MainView>| -> Option<usize> { h.state().dialog_state.serial_draft.as_ref().and_then(|d| d.candidate) };
+    let selected = |h: &Harness<MainView>| -> Option<usize> { h.state().dialog_state.serial_draft.as_ref().and_then(|d| d.selected) };
+    // (1) initial: 5 configured groups (3 visible, (5−3)×40 = 80 px own scroll), 5 candidates (3 visible, (5−3)×24 = 48 px),
+    //     natural height 480 > 383 → the page can scroll 97 px but starts at the top with its own scroll offset 0
+    assert_eq!(sc(&harn), 0.0, "the page starts at the top");
+    assert!((ch(&harn) - 480.0).abs() < 0.6, "natural page height = button bar bottom 480: {}", ch(&harn));
+    let (track, thumb_h, max_scroll) = harn.state().dialog_state.last_serial_scroll_geom.expect("configured table bar");
+    assert_eq!(max_scroll, 80.0, "5 configured groups → (5−3)×40");
+    let _ = (track, thumb_h);
+    let (ctrack, cthumb, cmax) = harn.state().dialog_state.last_serial_cand_scroll_geom.expect("candidate table bar: 5 > 3 candidates");
+    assert_eq!(cmax, 48.0, "5 candidates → (5−3)×24 = 48 px");
+    assert!((ctrack.left() - (content.right() - 12.0)).abs() < 0.01 && (ctrack.top() - (cand_top - 10.0)).abs() < 0.01 && (ctrack.width() - 4.0).abs() < 0.01 && (ctrack.height() - 68.0).abs() < 0.01, "4 px candidate bar at the card right edge beside the 3 candidate rows: {ctrack:?}");
+    let expect_thumb = 68.0 * 72.0 / 120.0;
+    assert!((cthumb - expect_thumb).abs() < 0.01 && cthumb >= 24.0, "candidate thumb = view × 3/5 of the rows: {cthumb} vs {expect_thumb}");
+    // (2) wheel over the candidate rows (pointer (500, 710) is inside the candidate body 698..770 and the viewport 340..723):
+    //     the candidate table takes the wheel — one notch of −24 px = one candidate row — and the page does not move
+    move_to(&mut harn, egui::pos2(500.0, cand_top));
+    wheel(&mut harn, -24.0);
+    assert!((cand_scroll(&harn) - 24.0).abs() < 0.01, "the candidate table scrolled one 24 px row: {}", cand_scroll(&harn));
+    assert_eq!(sc(&harn), 0.0, "the page stays put while the candidate table scrolls");
+    // rows visible now are candidates 1..3 in slots 710/734/758: slot 0 (fully inside the viewport) is candidate 1
+    lclick(&mut harn, egui::pos2(500.0, cand_top));
+    assert_eq!(cand_sel(&harn), Some(1), "clicking the top candidate slot selects candidate 1 (absolute index) after the table scrolled");
+    // (3) second notch → bottom (48); at the bottom the table still owns the wheel (Qt would chain to the parent there)
+    wheel(&mut harn, -24.0);
+    assert!((cand_scroll(&harn) - 48.0).abs() < 0.01, "candidate scroll clamped at 48: {}", cand_scroll(&harn));
+    wheel(&mut harn, -24.0);
+    assert!((cand_scroll(&harn) - 48.0).abs() < 0.01, "already at the bottom: stays 48");
+    assert_eq!(sc(&harn), 0.0, "wheel over a scrollable candidate table is absorbed even at its end (page not scrolled)");
+    lclick(&mut harn, egui::pos2(500.0, cand_top));
+    assert_eq!(cand_sel(&harn), Some(2), "at the bottom the top slot is candidate 2");
+    // (4) wheel over the page outside both table bodies (500, 570) → the page scrolls to its maximum 97
+    move_to(&mut harn, page_wheel_at);
+    wheel(&mut harn, -200.0);
+    let page = sc(&harn);
+    assert!((page - 97.0).abs() < 0.6, "wheel over the page scrolls it to (natural 480 − viewport 383) = 97 px: {page}");
+    assert!((cand_scroll(&harn) - 48.0).abs() < 0.01, "the candidate table kept its own offset");
+    // the content is shifted up by the page scroll: candidate rows at 710/734/758 − 97 = 613/637/661 (slots 2,3,4 → the
+    // bottom slot 661 is candidate 4); 用作选中串口的 COM is now fully visible at natural 790..820 − 97 = 693..723
+    lclick(&mut harn, egui::pos2(500.0, cand_top + 48.0 - page));
+    assert_eq!(cand_sel(&harn), Some(4), "the bottom candidate visible after scrolling the page is candidate 4");
+    // configured row 1 is at 484 − 97 = 387 (band 369..405, fully inside the viewport 340..723)
+    lclick(&mut harn, egui::pos2(content.left() + 260.0, 484.0 - page));
+    assert_eq!(selected(&harn), Some(1), "configured group 1 selected after the page scrolled");
+    let use_y = btn_natural + 15.0 - page;
+    assert!((use_y - 708.0).abs() < 0.6, "用作 button centre at 708 after scrolling: {use_y}");
+    lclick(&mut harn, egui::pos2(x + 175.0, use_y));
+    let d = harn.state().dialog_state.serial_draft.clone().unwrap();
+    assert_eq!((d.rows[1].port.as_str(), d.rows[0].port.as_str()), ("COM7", "COM11"), "用作选中串口的 COM copies candidate 4 (COM7) into the selected visible group 1");
+    assert_eq!(harn.state().dialog_state.error_prompt, None, "no information box: both rows were selected");
+    // (5) wheel back up over the page (500, 570) → page back to 0; the candidate table keeps 48 and the button bar leaves view
+    move_to(&mut harn, page_wheel_at); // after the 用作 click the pointer was at (227, 708), which is over the candidates at page top
+    wheel(&mut harn, 400.0);
+    assert_eq!(sc(&harn), 0.0, "wheel up over the page returns it to the top");
+    assert!((cand_scroll(&harn) - 48.0).abs() < 0.01, "candidate table offset unchanged by page scrolling");
+    lclick(&mut harn, egui::pos2(500.0, cand_top));
+    assert_eq!(cand_sel(&harn), Some(2), "after scrolling back the top candidate slot is candidate 2 again");
+    // (6) the thin candidate bar drags like the other scroll bars: grab the thumb, drag past the top → clamps at 0, release;
+    //     and 30 % of the thumb travel → 14.4 px snapped to one whole 24 px row
+    move_to(&mut harn, page_wheel_at);
+    wheel(&mut harn, -200.0);
+    assert!((sc(&harn) - 97.0).abs() < 0.6, "page scrolled again for the bar drag");
+    let (ctrack, cthumb, cmax) = harn.state().dialog_state.last_serial_cand_scroll_geom.unwrap();
+    assert_eq!(cmax, 48.0);
+    let ctravel = ctrack.height() - cthumb; let chx = ctrack.center().x; let ctop = ctrack.top();
+    // the bar is drawn inside the scrolled page at natural y 700..768 − 97 = 603..671 (viewport 340..723)
+    let thumb_top = ctop + (cand_scroll(&harn) / cmax) * ctravel;
+    let p0 = egui::pos2(chx, thumb_top + 10.0);
+    move_to(&mut harn, p0);
+    press(&mut harn, p0, true); harn.step();
+    assert_eq!(harn.state().dialog_state.serial_cand_drag, Some(10.0), "pressing the candidate thumb grabs it at the pointer offset");
+    let before = cand_scroll(&harn);
+    move_to(&mut harn, egui::pos2(chx, ctop - 60.0));
+    assert_eq!(cand_scroll(&harn), 0.0, "dragging the candidate thumb above the track clamps at 0");
+    assert_eq!(sc(&harn), 97.0, "dragging the candidate bar does not scroll the page");
+    press(&mut harn, egui::pos2(chx, ctop - 60.0), false); harn.step(); harn.step();
+    assert!(harn.state().dialog_state.serial_cand_drag.is_none(), "release ends the candidate thumb drag");
+    let _ = before;
+    // from the top thumb drag 30 % of the travel: 0.3 × 48 = 14.4 → snapped to 1 row (24 px)
+    let p1 = egui::pos2(chx, ctop + 10.0);
+    move_to(&mut harn, p1);
+    press(&mut harn, p1, true); harn.step();
+    move_to(&mut harn, egui::pos2(chx, ctop + 10.0 + ctravel * 0.3));
+    let mid = cand_scroll(&harn);
+    assert_eq!(mid, 24.0, "30 % of the candidate thumb travel → 14.4 px snapped to one whole 24 px row: {mid}");
+    press(&mut harn, egui::pos2(chx, ctop + 10.0 + ctravel * 0.3), false); harn.step(); harn.step();
+    // (7) fewer candidates → the candidate table fits (≤ 3): no bar geometry, offset 0, drag cleared
+    harn.state_mut().dialog_state.serial_ports_override = Some(cands.iter().take(3).cloned().collect());
+    harn.step(); harn.step();
+    assert_eq!(cand_scroll(&harn), 0.0, "3 candidates fit → candidate offset clamps to 0");
+    assert!(harn.state().dialog_state.last_serial_cand_scroll_geom.is_none(), "no candidate bar geometry with ≤ 3 candidates");
+    assert!(harn.state().dialog_state.serial_cand_drag.is_none());
+    assert!((ch(&harn) - 480.0).abs() < 0.6, "3 candidates still show 3 rows: natural height 480 unchanged");
+    // (8) one configured group + 2 candidates → natural height 376 ≤ 383: the page fits again, the ScrollArea clamps its
+    //     offset back to 0 and the button bar sits directly under the two candidate rows (natural y 686..716)
+    harn.state_mut().dialog_state.serial_draft.as_mut().unwrap().rows.truncate(1);
+    harn.state_mut().dialog_state.serial_ports_override = Some(cands.iter().take(2).cloned().collect());
+    harn.step(); harn.step(); harn.step();
+    assert_eq!(sc(&harn), 0.0, "1 group + 2 candidates fit the viewport again → page offset 0");
+    assert!((ch(&harn) - 376.0).abs() < 0.6, "natural height 376: {}", ch(&harn));
+    assert!(harn.state().dialog_state.last_serial_cand_scroll_geom.is_none());
+    harn.state_mut().dialog_state.serial_draft.as_mut().unwrap().candidate = Some(1);
+    harn.step(); harn.step();
+    lclick(&mut harn, egui::pos2(x + 46.0, 686.0 + 15.0));
+    assert_eq!(harn.state().dialog_state.serial_draft.as_ref().unwrap().candidate, None, "刷新系统串口 at its natural 686..716 position is clickable again (clears the candidate selection)");
+    // (9) no candidates (empty enumeration) → one visible row 「没有找到串口」 (fit_table_height: rows 0 or 1 → 1 visible row)
+    harn.state_mut().dialog_state.serial_draft.as_mut().unwrap().rows.truncate(1);
+    harn.state_mut().dialog_state.serial_ports_override = Some(Vec::new());
+    harn.step(); harn.step(); harn.step();
+    assert_eq!(sc(&harn), 0.0);
+    assert!((ch(&harn) - 352.0).abs() < 0.6, "0 candidates: one 没有找到串口 row → natural height 352: {}", ch(&harn));
+    assert!(harn.state().dialog_state.last_serial_cand_scroll_geom.is_none());
+    // the 用作… button sits under that row at 662..692; with nothing selected it shows the information box
+    lclick(&mut harn, egui::pos2(x + 175.0, 662.0 + 15.0));
+    assert_eq!(harn.state().dialog_state.error_prompt, Some(("填入串口".to_string(), vec!["先在上表选中要改的串口组，再在下表选中实际端口。".to_string()])), "用作 with nothing selected → 填入串口 information box");
     drop(harn);
     let _ = std::fs::remove_dir_all(&dir);
 }

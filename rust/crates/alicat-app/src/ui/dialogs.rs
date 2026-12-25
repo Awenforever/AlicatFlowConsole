@@ -520,6 +520,18 @@ pub struct DialogState {
     pub serial_table_scroll: f32,
     pub serial_table_drag: Option<f32>,
     pub last_serial_scroll_geom: Option<(Rect, f32, f32)>,
+    /// Settings → 串口 page 「系统检测到的串口」 candidate table (Python port_candidates, fit_table_height(451, 3)):
+    /// up to 3 visible rows (1 row 「没有找到串口」 when no candidates), its own whole-row scroll (24 px pitch).
+    /// `serial_cand_scroll` is the continuous wheel target, `serial_cand_drag` the bar thumb grab offset and
+    /// `last_serial_cand_scroll_geom` the last painted (track, thumb height, max scroll) — None while ≤ 3 candidates.
+    pub serial_cand_scroll: f32,
+    pub serial_cand_drag: Option<f32>,
+    pub last_serial_cand_scroll_geom: Option<(Rect, f32, f32)>,
+    /// Settings → 串口 page vertical scroll of the whole page (Python settingsScroll QScrollArea around the body):
+    /// the egui ScrollArea offset in px mirrored here after every paint (0 when the page fits the content card) and
+    /// the content height of that paint. Only the serial page uses it (the other settings pages always fit).
+    pub serial_page_scroll: f32,
+    pub serial_page_content_h: f32,
     /// Open dropdown list of one of the Device dialog's identity-card combos (compact_device_dialog.py _IDENTITY 81–85:
     /// Unit ID = FlatCombo letters A–Z, fixed width 74; 串口组 = FlatCombo of cfg.ports entries "id · port" (id when the
     /// port is empty) + an appended entry for a remembered unlisted port_id; 实验角色 = FlatCombo _DEVICE_ROLES labels).
@@ -655,7 +667,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, enter_save: false, dev_src_popup: None, excel_src_popup: None, excel_src_popup_field: None, excel_src_popup_options: Vec::new(), excel_table_scroll: 0.0, excel_scroll_drag: None, last_excel_scroll_geom: None, serial_table_scroll: 0.0, serial_table_drag: None, last_serial_scroll_geom: None, dev_combo_popup: None, set_combo_popup: None, set_combo_field: None, set_combo_options: Vec::new(), serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, enter_save: false, dev_src_popup: None, excel_src_popup: None, excel_src_popup_field: None, excel_src_popup_options: Vec::new(), excel_table_scroll: 0.0, excel_scroll_drag: None, last_excel_scroll_geom: None, serial_table_scroll: 0.0, serial_table_drag: None, last_serial_scroll_geom: None, serial_cand_scroll: 0.0, serial_cand_drag: None, last_serial_cand_scroll_geom: None, serial_page_scroll: 0.0, serial_page_content_h: 0.0, dev_combo_popup: None, set_combo_popup: None, set_combo_field: None, set_combo_options: Vec::new(), serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
 }
 
 impl DialogState {
@@ -2961,155 +2973,221 @@ pub fn serial_use_detected(dstate: &mut DialogState, candidates: &[(String, alic
 
 fn paint_settings_serial(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {
     if dstate.serial_draft.is_none() { dstate.serial_draft = Some(SerialDraft::from_ports(&state.cfg.ports)); }
-    let x = card_rect.left() + 20.0;
-    widgets::text(p, pos2(x, card_rect.top() + 24.0), Align2::LEFT_CENTER, "已配置串口", theme::semibold(13.0), INK);
-    let cf = theme::regular(11.5);
-    let headers = [("ID", 30.0), ("COM 口", 98.0), ("波特率", 178.0), ("VID", 246.0), ("PID", 292.0), ("USB 序列号", 332.0), ("协议", 520.0)];
-    for (label, off) in headers { widgets::text(p, pos2(card_rect.left() + off, card_rect.top() + 62.0), Align2::LEFT_CENTER, label, cf.clone(), MUTED); }
-    p.line_segment([pos2(x, card_rect.top() + 78.0), pos2(card_rect.right() - 20.0, card_rect.top() + 78.0)], Stroke::new(1.0, LINE));
-    // 已配置串口 table (Python compact_settings._build_ports 438: fit_table_height(self.port_table, 3) — the table is
-    // exactly as tall as up to 3 rows and scrolls vertically when more groups are configured; the 添加串口组 / 删除选中
-    // bar below keeps its place). Rust used to draw every row at a 40 px pitch and push the buttons past the card when
-    // many groups existed. Now at most 3 rows are visible; the wheel over the table body or the draggable thin bar at
-    // the card right edge scrolls through the rest by whole 40 px rows (same continuous-target + snapped-paint pattern
-    // as the Excel mapping table, part 185). An open 协议 list closes when the table scrolls.
-    let rows_total = dstate.serial_draft.as_ref().map(|d| d.rows.len()).unwrap_or(0);
-    let rows_h = rows_total.clamp(1, 3) as f32; // visible rows for the layout (Python max(1, min(rows, 3)))
-    let y = card_rect.top() + 104.0;
-    let table_h = rows_h * 40.0;
-    let cfg_max_scroll = rows_total.saturating_sub(3) as f32 * 40.0;
-    let cfg_snap = |v: f32| ((v / 40.0).round() * 40.0).clamp(0.0, cfg_max_scroll);
-    let cfg_body = Rect::from_min_max(pos2(x - 4.0, y - 18.0), pos2(card_rect.right() - 16.0, y - 18.0 + table_h));
-    let cfg_prev = cfg_snap(dstate.serial_table_scroll);
-    let cfg_hovered = ui.input(|i| i.pointer.hover_pos()).map(|pos| cfg_body.contains(pos)).unwrap_or(false);
-    if cfg_hovered {
-        let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
-        if dy != 0.0 { dstate.serial_table_scroll = (dstate.serial_table_scroll - dy).clamp(0.0, cfg_max_scroll); }
-    }
-    dstate.serial_table_scroll = dstate.serial_table_scroll.clamp(0.0, cfg_max_scroll);
-    let mut cfg_scroll = cfg_snap(dstate.serial_table_scroll);
-    if cfg_max_scroll > 0.0 {
-        let track = Rect::from_min_size(pos2(card_rect.right() - 12.0, y - 16.0), vec2(4.0, (table_h - 4.0).max(8.0)));
-        let thumb_h = (track.height() * (rows_total.min(3) as f32 * 40.0) / (rows_total as f32 * 40.0)).max(24.0).min(track.height());
-        let dragged = diag_scrollbar(ui, p, ui.id().with("settings_serial_scroll"), track, thumb_h, cfg_max_scroll, cfg_scroll, &mut dstate.serial_table_drag);
-        let snapped = cfg_snap(dragged);
-        if (snapped - cfg_scroll).abs() > 0.001 { dstate.serial_table_scroll = snapped; cfg_scroll = snapped; }
-        dstate.last_serial_scroll_geom = Some((track, thumb_h, cfg_max_scroll));
-    } else {
-        dstate.serial_table_drag = None;
-        dstate.last_serial_scroll_geom = None;
-    }
-    if cfg_scroll != cfg_prev {
-        if matches!(dstate.set_combo_popup.as_ref().map(|q| q.which), Some(SetCombo::SerialProtocol(_))) { dstate.set_combo_popup = None; }
-    }
-    let cfg_top = (cfg_scroll / 40.0).round() as usize;
-    let mut selected_after: Option<usize> = None;
-    let mut serial_owner: Option<(usize, Rect, Vec<(String, String)>)> = None;
-    {
-        let draft = dstate.serial_draft.as_mut().unwrap();
-        for (i, port) in draft.rows.iter_mut().enumerate() {
-            if i < cfg_top || i >= cfg_top + 3 { continue; }
-            let cy = y + (i - cfg_top) as f32 * 40.0;
-            let row_rect = Rect::from_min_max(pos2(x - 4.0, cy - 18.0), pos2(card_rect.right() - 16.0, cy + 18.0));
-            let row_resp = ui.interact(row_rect, ui.id().with(("serial_row", i)), Sense::click());
-            // Python QSS on port_table: selection background transparent → the current row is tracked (selected)
-            // but not painted.
-            let _ = &row_resp;
-            widgets::text(p, pos2(card_rect.left() + 30.0, cy), Align2::LEFT_CENTER, &port.id, theme::regular(12.5), INK);
-            let port_rect = Rect::from_min_size(pos2(card_rect.left() + 84.0, cy - 15.0), vec2(84.0, 30.0));
-            text_input(ui, p, port_rect, &mut port.port, ui.id().with(("serial_com", i)), false);
-            let mut baud_text = port.baud.to_string();
-            let baud_rect = Rect::from_min_size(pos2(card_rect.left() + 174.0, cy - 15.0), vec2(66.0, 30.0));
-            if text_input(ui, p, baud_rect, &mut baud_text, ui.id().with(("serial_baud", i)), true) {
-                if let Ok(v) = baud_text.parse::<i64>() { port.baud = v; }
-            }
-            // _append_port_row 469–475: the 协议 column is a FlatCombo (CleanCombo) cell widget with the items
-            // ASCII / Modbus (addItems, no itemData; _collect 719–720 maps currentText Modbus → "modbus" else
-            // "ascii"). It opens the shared CleanCombo list instead of cycling on click: the field shows the
-            // current text (anything not "modbus" → ASCII), a click opens on that row, picking stores the value
-            // key into port.protocol and closes; the list is painted by paint_settings after the footer.
-            let proto_text = if port.protocol.eq_ignore_ascii_case("modbus") { "modbus" } else { "ascii" };
-            let which = SetCombo::SerialProtocol(i);
-            let (proto_opts, proto_cur) = settings_combo_options(which, proto_text);
-            let proto_label = proto_opts[proto_cur].1.clone();
-            let proto_open = dstate.set_combo_popup.as_ref().map(|q| q.which) == Some(which);
-            let combo = Rect::from_min_size(pos2(card_rect.left() + 396.0, cy - 15.0), vec2(card_rect.width() - 396.0 - 20.0, 30.0));
-            let proto_resp = ui.interact(combo, ui.id().with(("serial_proto", i)), Sense::click());
-            let proto_hovered = proto_resp.hovered();
-            if proto_hovered || proto_open { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
-            paint_clean_combo_field(ui, p, combo, &proto_label, proto_hovered, proto_open, false);
-            if proto_resp.clicked() {
-                if proto_open { dstate.set_combo_popup = None; }
-                else {
-                    dstate.excel_src_popup = None;
-                    dstate.set_combo_popup = Some(SetComboPopup { which, active: proto_cur, scroll: 0.0 });
-                }
-            }
-            if dstate.set_combo_popup.as_ref().map(|q| q.which) == Some(which) {
-                serial_owner = Some((i, combo, proto_opts));
-            }
-            if row_resp.clicked() { selected_after = Some(i); }
-        }
-    }
-    // Record the open 协议 list's field/labels from the row that owns it this frame (a click on another row's
-    // field switches the owner inside the loop; the popup painter must see the matching rect immediately). If the
-    // owner row vanished (删除选中 cleared the list already, or a row was removed this frame) close the stale list.
-    if let Some(q) = dstate.set_combo_popup.as_ref().map(|q| q.which) {
-        if matches!(q, SetCombo::SerialProtocol(_)) {
-            match serial_owner {
-                Some((row, field_rect, opts)) if q == SetCombo::SerialProtocol(row) => {
-                    dstate.set_combo_field = Some(field_rect);
-                    dstate.set_combo_options = opts;
-                }
-                _ => { dstate.set_combo_popup = None; }
-            }
-        }
-    }
-    if let Some(sel) = selected_after { if let Some(d) = dstate.serial_draft.as_mut() { d.selected = Some(sel); } }
-    p.line_segment([pos2(x, y + rows_h * 40.0 - 12.0), pos2(card_rect.right() - 20.0, y + rows_h * 40.0 - 12.0)], Stroke::new(1.0, Color32::from_rgb(0xEF, 0xF2, 0xF7)));
-    let b_y = y + (rows_h - 1.0) * 40.0 + 24.0;
-    if ghost(ui, p, Rect::from_min_size(pos2(x, b_y), vec2(92.0, 30.0)), "添加串口组", true, ui.id().with("serial_add")) {
-        serial_add_port(dstate);
-    }
-    if ghost(ui, p, Rect::from_min_size(pos2(x + 100.0, b_y), vec2(92.0, 30.0)), "删除选中", true, ui.id().with("serial_del")) {
-        serial_remove_selected(dstate);
-    }
-    let sub_y = b_y + 74.0;
-    widgets::text(p, pos2(x, sub_y), Align2::LEFT_CENTER, "系统检测到的串口", theme::semibold(13.0), INK);
-    let cols = [("端口", 8.0), ("描述", 152.0), ("VID:PID", 372.0), ("序列号", 612.0)];
-    for (label, off) in cols { widgets::text(p, pos2(card_rect.left() + off, sub_y + 47.0), Align2::LEFT_CENTER, label, cf.clone(), MUTED); }
-    p.line_segment([pos2(x, sub_y + 63.0), pos2(card_rect.right() - 20.0, sub_y + 63.0)], Stroke::new(1.0, LINE));
+    let _ = p; // all painting goes through the scroll viewport's clipped painter built below
     let ports: Vec<(String, portinfo::PresentInfo)> = match &dstate.serial_ports_override {
         Some(list) => list.clone(),
         None => portinfo::present_ports().into_iter().collect(),
     };
-    if ports.is_empty() {
-        // _refresh_port_candidates 487–489: setRowCount(1); item(0,0) = 「没有找到串口」.
-        widgets::text(p, pos2(x + 8.0, sub_y + 88.0), Align2::LEFT_CENTER, "没有找到串口", theme::regular(12.0), SUBTLE);
-    }
-    for (i, (name, info)) in ports.iter().take(5).enumerate() {
-        let cy = sub_y + 88.0 + i as f32 * 24.0;
-        if cy > card_rect.bottom() - 56.0 { break; }
-        // port_candidates is a read-only single-selection table: clicking a row makes it the current row
-        // (currentRow() only feeds 用作选中串口的 COM); the selected row is highlighted.
-        let cand_rect = Rect::from_min_max(pos2(card_rect.left() + 16.0, cy - 12.0), pos2(card_rect.right() - 16.0, cy + 12.0));
-        let cand_resp = ui.interact(cand_rect, ui.id().with(("serial_cand_row", i)), Sense::click());
-        if cand_resp.clicked() { if let Some(d) = dstate.serial_draft.as_mut() { d.candidate = Some(i); } }
-        if dstate.serial_draft.as_ref().and_then(|d| d.candidate) == Some(i) { p.rect_filled(cand_rect, CornerRadius::same(6), ACCENT_SOFT); }
-        widgets::text(p, pos2(card_rect.left() + 28.0, cy), Align2::LEFT_CENTER, name, theme::regular(12.5), INK);
-        widgets::text(p, pos2(card_rect.left() + 172.0, cy), Align2::LEFT_CENTER, &widgets::elide(ui, &info.device, &theme::regular(12.5), 210.0), theme::regular(12.5), INK);
-        let vidpid = if info.vid_pid.is_empty() { "None:None".to_string() } else { info.vid_pid.clone() };
-        widgets::text(p, pos2(card_rect.left() + 392.0, cy), Align2::LEFT_CENTER, &vidpid, theme::regular(12.5), INK);
-        widgets::text(p, pos2(card_rect.left() + 632.0, cy), Align2::LEFT_CENTER, &info.serial, theme::regular(12.5), MUTED);
-    }
-    let btn_y = (sub_y + 88.0 + ports.len().min(5) as f32 * 24.0 + 8.0).min(card_rect.bottom() - 42.0);
-    if ghost(ui, p, Rect::from_min_size(pos2(x, btn_y), vec2(92.0, 30.0)), "刷新系统串口", true, ui.id().with("serial_refresh")) {
-        // _refresh_port_candidates: rebuilds the candidate table from a fresh enumeration → currentRow becomes -1
-        // (the list itself is enumerated every frame here, so only the cleared selection is observable).
-        if let Some(d) = dstate.serial_draft.as_mut() { d.candidate = None; }
-    }
-    if ghost(ui, p, Rect::from_min_size(pos2(x + 100.0, btn_y), vec2(150.0, 30.0)), "用作选中串口的 COM", true, ui.id().with("serial_use")) {
-        serial_use_detected(dstate, &ports);
+    // ---- natural page layout (px relative to the page top) --------------------------------------------------------
+    // Python compact_settings._build_ports 422–462 puts both tables inside the body's QScrollArea (settingsScroll):
+    //   port_table      = fit_table_height(self.port_table, 3)       (438) — 已配置串口: ≤ 3 rows, scrolls inside the table
+    //   port_candidates = fit_table_height(self.port_candidates, 3)  (451) — 系统检测到的串口: ≤ 3 rows, scrolls inside the table
+    // and each button bar follows its own table (ports_bar 441–443, detected_bar 455–456). When both cards together are
+    // taller than the viewport the whole body scrolls. Rust's settings content card is fixed (383 px at 984×807), so the
+    // serial page is wrapped in an egui ScrollArea playing the role of settingsScroll (part 187 / R203): with ≤ 1 configured
+    // group and ≤ 2 candidates the natural height fits and nothing scrolls; with more groups or candidates the page
+    // scrolls by wheel. The two tables keep their own whole-row wheel scrolling first and consume the wheel delta only
+    // when they really move — like Qt propagating the wheel to the parent scroll area at an edge.
+    let rows_total = dstate.serial_draft.as_ref().map(|d| d.rows.len()).unwrap_or(0);
+    let rows_h = rows_total.clamp(1, 3) as f32; // visible configured rows (Python max(1, min(rows, 3)))
+    let cand_total = ports.len();
+    let cand_visible = if cand_total == 0 { 1 } else { cand_total.min(3) };
+    let b_y_rel = 104.0 + (rows_h - 1.0) * 40.0 + 24.0;
+    let sub_y_rel = b_y_rel + 74.0;
+    let cand_top_rel = sub_y_rel + 88.0;
+    let btn_rel = cand_top_rel + cand_visible as f32 * 24.0 + 8.0;
+    let natural_h = btn_rel + 30.0;
+    let prev_page_scroll = dstate.serial_page_scroll;
+    ui.scope_builder(egui::UiBuilder::new().id_salt("settings_serial_scope").max_rect(card_rect).layout(egui::Layout::top_down(egui::Align::LEFT)), |ui| {
+        let out = egui::ScrollArea::vertical().id_salt("settings_serial_page").content_margin(egui::Margin::ZERO).auto_shrink([false, false])
+            .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                let origin = ui.cursor().min;
+                ui.allocate_space(vec2(card_rect.width(), natural_h));
+                let page = Rect::from_min_size(pos2(card_rect.left(), origin.y), vec2(card_rect.width(), natural_h));
+                let pc = ui.painter().clone();
+                let top = page.top();
+                let x = card_rect.left() + 20.0;
+                widgets::text(&pc, pos2(x, top + 24.0), Align2::LEFT_CENTER, "已配置串口", theme::semibold(13.0), INK);
+                let cf = theme::regular(11.5);
+                let headers = [("ID", 30.0), ("COM 口", 98.0), ("波特率", 178.0), ("VID", 246.0), ("PID", 292.0), ("USB 序列号", 332.0), ("协议", 520.0)];
+                for (label, off) in headers { widgets::text(&pc, pos2(card_rect.left() + off, top + 62.0), Align2::LEFT_CENTER, label, cf.clone(), MUTED); }
+                pc.line_segment([pos2(x, top + 78.0), pos2(card_rect.right() - 20.0, top + 78.0)], Stroke::new(1.0, LINE));
+                // 已配置串口 table (part 186): up to 3 rows, whole-row 40 px scroll (wheel over the table body or the
+                // draggable thin bar at the card right edge); an open 协议 list closes when the table scrolls.
+                let y = top + 104.0;
+                let table_h = rows_h * 40.0;
+                let cfg_max_scroll = rows_total.saturating_sub(3) as f32 * 40.0;
+                let cfg_snap = |v: f32| ((v / 40.0).round() * 40.0).clamp(0.0, cfg_max_scroll);
+                let cfg_body = Rect::from_min_max(pos2(x - 4.0, y - 18.0), pos2(card_rect.right() - 16.0, y - 18.0 + table_h));
+                let cfg_prev = cfg_snap(dstate.serial_table_scroll);
+                let cfg_hovered = ui.input(|i| i.pointer.hover_pos()).map(|pos| cfg_body.contains(pos)).unwrap_or(false);
+                if cfg_hovered && cfg_max_scroll > 0.0 {
+                    let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+                    if dy != 0.0 {
+                        dstate.serial_table_scroll = (dstate.serial_table_scroll - dy).clamp(0.0, cfg_max_scroll);
+                        ui.ctx().input_mut(|i| i.smooth_scroll_delta.y = 0.0); // the table takes the wheel; the page only scrolls elsewhere
+                    }
+                }
+                dstate.serial_table_scroll = dstate.serial_table_scroll.clamp(0.0, cfg_max_scroll);
+                let mut cfg_scroll = cfg_snap(dstate.serial_table_scroll);
+                if cfg_max_scroll > 0.0 {
+                    let track = Rect::from_min_size(pos2(card_rect.right() - 12.0, y - 16.0), vec2(4.0, (table_h - 4.0).max(8.0)));
+                    let thumb_h = (track.height() * (rows_total.min(3) as f32 * 40.0) / (rows_total as f32 * 40.0)).max(24.0).min(track.height());
+                    let dragged = diag_scrollbar(ui, &pc, ui.id().with("settings_serial_scroll"), track, thumb_h, cfg_max_scroll, cfg_scroll, &mut dstate.serial_table_drag);
+                    let snapped = cfg_snap(dragged);
+                    if (snapped - cfg_scroll).abs() > 0.001 { dstate.serial_table_scroll = snapped; cfg_scroll = snapped; }
+                    dstate.last_serial_scroll_geom = Some((track, thumb_h, cfg_max_scroll));
+                } else {
+                    dstate.serial_table_drag = None;
+                    dstate.last_serial_scroll_geom = None;
+                }
+                if cfg_scroll != cfg_prev {
+                    if matches!(dstate.set_combo_popup.as_ref().map(|q| q.which), Some(SetCombo::SerialProtocol(_))) { dstate.set_combo_popup = None; }
+                }
+                let cfg_top = (cfg_scroll / 40.0).round() as usize;
+                let mut selected_after: Option<usize> = None;
+                let mut serial_owner: Option<(usize, Rect, Vec<(String, String)>)> = None;
+                {
+                    let draft = dstate.serial_draft.as_mut().unwrap();
+                    for (i, port) in draft.rows.iter_mut().enumerate() {
+                        if i < cfg_top || i >= cfg_top + 3 { continue; }
+                        let cy = y + (i - cfg_top) as f32 * 40.0;
+                        let row_rect = Rect::from_min_max(pos2(x - 4.0, cy - 18.0), pos2(card_rect.right() - 16.0, cy + 18.0));
+                        let row_resp = ui.interact(row_rect, ui.id().with(("serial_row", i)), Sense::click());
+                        // Python QSS on port_table: selection background transparent → the current row is tracked (selected)
+                        // but not painted.
+                        let _ = &row_resp;
+                        widgets::text(&pc, pos2(card_rect.left() + 30.0, cy), Align2::LEFT_CENTER, &port.id, theme::regular(12.5), INK);
+                        let port_rect = Rect::from_min_size(pos2(card_rect.left() + 84.0, cy - 15.0), vec2(84.0, 30.0));
+                        text_input(ui, &pc, port_rect, &mut port.port, ui.id().with(("serial_com", i)), false);
+                        let mut baud_text = port.baud.to_string();
+                        let baud_rect = Rect::from_min_size(pos2(card_rect.left() + 174.0, cy - 15.0), vec2(66.0, 30.0));
+                        if text_input(ui, &pc, baud_rect, &mut baud_text, ui.id().with(("serial_baud", i)), true) {
+                            if let Ok(v) = baud_text.parse::<i64>() { port.baud = v; }
+                        }
+                        // _append_port_row 469–475: the 协议 column is a FlatCombo (CleanCombo) cell widget with the items
+                        // ASCII / Modbus (addItems, no itemData; _collect 719–720 maps currentText Modbus → "modbus" else
+                        // "ascii"). It opens the shared CleanCombo list instead of cycling on click: the field shows the
+                        // current text (anything not "modbus" → ASCII), a click opens on that row, picking stores the value
+                        // key into port.protocol and closes; the list is painted by paint_settings after the footer.
+                        let proto_text = if port.protocol.eq_ignore_ascii_case("modbus") { "modbus" } else { "ascii" };
+                        let which = SetCombo::SerialProtocol(i);
+                        let (proto_opts, proto_cur) = settings_combo_options(which, proto_text);
+                        let proto_label = proto_opts[proto_cur].1.clone();
+                        let proto_open = dstate.set_combo_popup.as_ref().map(|q| q.which) == Some(which);
+                        let combo = Rect::from_min_size(pos2(card_rect.left() + 396.0, cy - 15.0), vec2(card_rect.width() - 396.0 - 20.0, 30.0));
+                        let proto_resp = ui.interact(combo, ui.id().with(("serial_proto", i)), Sense::click());
+                        let proto_hovered = proto_resp.hovered();
+                        if proto_hovered || proto_open { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                        paint_clean_combo_field(ui, &pc, combo, &proto_label, proto_hovered, proto_open, false);
+                        if proto_resp.clicked() {
+                            if proto_open { dstate.set_combo_popup = None; }
+                            else {
+                                dstate.excel_src_popup = None;
+                                dstate.set_combo_popup = Some(SetComboPopup { which, active: proto_cur, scroll: 0.0 });
+                            }
+                        }
+                        if dstate.set_combo_popup.as_ref().map(|q| q.which) == Some(which) {
+                            serial_owner = Some((i, combo, proto_opts));
+                        }
+                        if row_resp.clicked() { selected_after = Some(i); }
+                    }
+                }
+                // Record the open 协议 list's field/labels from the row that owns it this frame (a click on another row's
+                // field switches the owner inside the loop; the popup painter must see the matching rect immediately). If the
+                // owner row vanished (删除选中 cleared the list already, or a row was removed this frame) close the stale list.
+                if let Some(q) = dstate.set_combo_popup.as_ref().map(|q| q.which) {
+                    if matches!(q, SetCombo::SerialProtocol(_)) {
+                        match serial_owner {
+                            Some((row, field_rect, opts)) if q == SetCombo::SerialProtocol(row) => {
+                                dstate.set_combo_field = Some(field_rect);
+                                dstate.set_combo_options = opts;
+                            }
+                            _ => { dstate.set_combo_popup = None; }
+                        }
+                    }
+                }
+                if let Some(sel) = selected_after { if let Some(d) = dstate.serial_draft.as_mut() { d.selected = Some(sel); } }
+                pc.line_segment([pos2(x, y + rows_h * 40.0 - 12.0), pos2(card_rect.right() - 20.0, y + rows_h * 40.0 - 12.0)], Stroke::new(1.0, Color32::from_rgb(0xEF, 0xF2, 0xF7)));
+                let b_y = top + b_y_rel;
+                if ghost(ui, &pc, Rect::from_min_size(pos2(x, b_y), vec2(92.0, 30.0)), "添加串口组", true, ui.id().with("serial_add")) {
+                    serial_add_port(dstate);
+                }
+                if ghost(ui, &pc, Rect::from_min_size(pos2(x + 100.0, b_y), vec2(92.0, 30.0)), "删除选中", true, ui.id().with("serial_del")) {
+                    serial_remove_selected(dstate);
+                }
+                let sub_y = top + sub_y_rel;
+                widgets::text(&pc, pos2(x, sub_y), Align2::LEFT_CENTER, "系统检测到的串口", theme::semibold(13.0), INK);
+                let cols = [("端口", 8.0), ("描述", 152.0), ("VID:PID", 372.0), ("序列号", 612.0)];
+                for (label, off) in cols { widgets::text(&pc, pos2(card_rect.left() + off, sub_y + 47.0), Align2::LEFT_CENTER, label, cf.clone(), MUTED); }
+                pc.line_segment([pos2(x, sub_y + 63.0), pos2(card_rect.right() - 20.0, sub_y + 63.0)], Stroke::new(1.0, LINE));
+                // 系统检测到的串口 = Python port_candidates (fit_table_height(451, 3), part 187): up to 3 candidate rows
+                // at a 24 px pitch; more candidates scroll by whole rows (wheel over the candidate rows or the thin bar at
+                // the card right edge). The 刷新系统串口 / 用作选中串口的 COM bar follows the visible candidate rows.
+                let cand_top = top + cand_top_rel;
+                let cand_max_scroll = cand_total.saturating_sub(3) as f32 * 24.0;
+                let cand_snap = |v: f32| ((v / 24.0).round() * 24.0).clamp(0.0, cand_max_scroll);
+                let cand_body = Rect::from_min_max(pos2(x - 4.0, cand_top - 12.0), pos2(card_rect.right() - 16.0, cand_top - 12.0 + cand_visible as f32 * 24.0));
+                let cand_hovered = ui.input(|i| i.pointer.hover_pos()).map(|pos| cand_body.contains(pos)).unwrap_or(false);
+                if cand_hovered && cand_max_scroll > 0.0 {
+                    let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+                    if dy != 0.0 {
+                        dstate.serial_cand_scroll = (dstate.serial_cand_scroll - dy).clamp(0.0, cand_max_scroll);
+                        ui.ctx().input_mut(|i| i.smooth_scroll_delta.y = 0.0);
+                    }
+                }
+                dstate.serial_cand_scroll = dstate.serial_cand_scroll.clamp(0.0, cand_max_scroll);
+                let mut cand_scroll = cand_snap(dstate.serial_cand_scroll);
+                if cand_max_scroll > 0.0 {
+                    let track = Rect::from_min_size(pos2(card_rect.right() - 12.0, cand_top - 10.0), vec2(4.0, (cand_visible as f32 * 24.0 - 4.0).max(8.0)));
+                    let thumb_h = (track.height() * (cand_visible as f32 * 24.0) / (cand_total as f32 * 24.0)).max(24.0).min(track.height());
+                    let dragged = diag_scrollbar(ui, &pc, ui.id().with("settings_serial_cand_scroll"), track, thumb_h, cand_max_scroll, cand_scroll, &mut dstate.serial_cand_drag);
+                    let snapped = cand_snap(dragged);
+                    if (snapped - cand_scroll).abs() > 0.001 { dstate.serial_cand_scroll = snapped; cand_scroll = snapped; }
+                    dstate.last_serial_cand_scroll_geom = Some((track, thumb_h, cand_max_scroll));
+                } else {
+                    dstate.serial_cand_drag = None;
+                    dstate.last_serial_cand_scroll_geom = None;
+                }
+                let cand_top_idx = (cand_scroll / 24.0).round() as usize;
+                if cand_total == 0 {
+                    // _refresh_port_candidates 487–489: setRowCount(1); item(0,0) = 「没有找到串口」 (row 0 of the 1-row table).
+                    widgets::text(&pc, pos2(x + 8.0, cand_top), Align2::LEFT_CENTER, "没有找到串口", theme::regular(12.0), SUBTLE);
+                }
+                for (i, (name, info)) in ports.iter().enumerate() {
+                    if i < cand_top_idx || i >= cand_top_idx + cand_visible { continue; }
+                    let cy = cand_top + (i - cand_top_idx) as f32 * 24.0;
+                    // port_candidates is a read-only single-selection table: clicking a row makes it the current row
+                    // (currentRow() only feeds 用作选中串口的 COM); the selected row is highlighted. `candidate` stays the
+                    // absolute row index of the enumeration.
+                    let cand_rect = Rect::from_min_max(pos2(card_rect.left() + 16.0, cy - 12.0), pos2(card_rect.right() - 16.0, cy + 12.0));
+                    let cand_resp = ui.interact(cand_rect, ui.id().with(("serial_cand_row", i)), Sense::click());
+                    if cand_resp.clicked() { if let Some(d) = dstate.serial_draft.as_mut() { d.candidate = Some(i); } }
+                    if dstate.serial_draft.as_ref().and_then(|d| d.candidate) == Some(i) { pc.rect_filled(cand_rect, CornerRadius::same(6), ACCENT_SOFT); }
+                    widgets::text(&pc, pos2(card_rect.left() + 28.0, cy), Align2::LEFT_CENTER, name, theme::regular(12.5), INK);
+                    widgets::text(&pc, pos2(card_rect.left() + 172.0, cy), Align2::LEFT_CENTER, &widgets::elide(ui, &info.device, &theme::regular(12.5), 210.0), theme::regular(12.5), INK);
+                    let vidpid = if info.vid_pid.is_empty() { "None:None".to_string() } else { info.vid_pid.clone() };
+                    widgets::text(&pc, pos2(card_rect.left() + 392.0, cy), Align2::LEFT_CENTER, &vidpid, theme::regular(12.5), INK);
+                    widgets::text(&pc, pos2(card_rect.left() + 632.0, cy), Align2::LEFT_CENTER, &info.serial, theme::regular(12.5), MUTED);
+                }
+                let btn_y = top + btn_rel;
+                if ghost(ui, &pc, Rect::from_min_size(pos2(x, btn_y), vec2(92.0, 30.0)), "刷新系统串口", true, ui.id().with("serial_refresh")) {
+                    // _refresh_port_candidates: rebuilds the candidate table from a fresh enumeration → currentRow becomes -1
+                    // (the list itself is enumerated every frame here, so only the cleared selection is observable).
+                    if let Some(d) = dstate.serial_draft.as_mut() { d.candidate = None; }
+                }
+                if ghost(ui, &pc, Rect::from_min_size(pos2(x + 100.0, btn_y), vec2(150.0, 30.0)), "用作选中串口的 COM", true, ui.id().with("serial_use")) {
+                    serial_use_detected(dstate, &ports);
+                }
+            });
+        dstate.serial_page_scroll = out.state.offset().y;
+        dstate.serial_page_content_h = out.content_size.y;
+    });
+    let page_scrolled = (dstate.serial_page_scroll - prev_page_scroll).abs() > 0.01;
+    if page_scrolled {
+        if matches!(dstate.set_combo_popup.as_ref().map(|q| q.which), Some(SetCombo::SerialProtocol(_))) { dstate.set_combo_popup = None; }
     }
     None
 }
