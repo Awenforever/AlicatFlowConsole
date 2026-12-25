@@ -18167,3 +18167,160 @@ fn settings_dashboard_device_dialog_edits_the_settings_copy_and_returns() {
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn settings_serial_page_candidates_follow_python_use_add_and_remove() {
+    // P5c part 166: compact_settings.SettingsDialog serial page — _use_detected_port (491–500) needs a selected
+    // candidate row AND a selected configured group (otherwise the QMessageBox.information 「填入串口」/
+    // 「先在上表选中要改的串口组，再在下表选中实际端口。」), _add_port (501–504) appends PortConfig(id="port{row+1}",
+    // baud 19200, defaults) without auto-selecting, _remove_port (505–508) removes the selected group even when it is
+    // the last one, _refresh_port_candidates (476–490) clears the candidate selection and shows 「没有找到串口」 when
+    // the enumeration is empty. The configured table's selection is invisible (Python QSS transparent background).
+    use egui_kittest::Harness;
+    use alicat_core::portinfo::PresentInfo;
+    use crate::ui::dialogs::{serial_add_port, serial_remove_selected, serial_use_detected, DialogState, SerialDraft};
+    use crate::ui::Dialog;
+    // (A) pure helpers
+    let cfg = demo_config();
+    assert_eq!(cfg.ports.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["bus1"]);
+    let mut st = DialogState::default();
+    st.serial_draft = Some(SerialDraft::from_ports(&cfg.ports));
+    assert_eq!((st.serial_draft.as_ref().unwrap().selected, st.serial_draft.as_ref().unwrap().candidate), (None, None));
+    // _add_port: id from the row count before inserting (no de-dup), baud 19200, all other fields default, no select
+    serial_add_port(&mut st);
+    let d = st.serial_draft.as_ref().unwrap();
+    assert_eq!(d.rows.len(), 2);
+    assert_eq!((d.rows[1].id.as_str(), d.rows[1].baud, d.rows[1].protocol.as_str(), d.rows[1].timeout_ms, d.rows[1].retries), ("port2", 19200, "ascii", 450, 2));
+    assert_eq!((d.rows[1].port.as_str(), d.rows[1].vid.as_str(), d.rows[1].pid.as_str(), d.rows[1].serial_number.as_str(), d.rows[1].description.as_str()), ("", "", "", "", ""), "only id/baud differ from PortConfig::default()");
+    assert_eq!(d.selected, None, "添加串口组 does not move the current row");
+    serial_add_port(&mut st);
+    assert_eq!(st.serial_draft.as_ref().unwrap().rows.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["bus1", "port2", "port3"]);
+    let mut empty = DialogState::default(); empty.serial_draft = Some(SerialDraft::from_ports(&[]));
+    serial_add_port(&mut empty);
+    assert_eq!(empty.serial_draft.as_ref().unwrap().rows[0].id, "port1", "an empty table's first added group is port1");
+    // _use_detected_port: information box when either row is missing
+    let cands = vec![("COM3".to_string(), PresentInfo { device: "USB Serial Port (COM3)".into(), serial: "A".into(), vid_pid: "0403:6001".into() }), ("COM9".to_string(), PresentInfo { device: "USB Serial Port (COM9)".into(), serial: "B".into(), vid_pid: "0403:6001".into() })];
+    let info = Some(("填入串口".to_string(), vec!["先在上表选中要改的串口组，再在下表选中实际端口。".to_string()]));
+    let mut st = DialogState::default(); st.serial_draft = Some(SerialDraft::from_ports(&cfg.ports));
+    serial_use_detected(&mut st, &cands);
+    assert_eq!(st.error_prompt, info, "no selection at all");
+    assert_eq!(st.serial_draft.as_ref().unwrap().rows[0].port, "");
+    st.error_prompt = None; st.serial_draft.as_mut().unwrap().selected = Some(0);
+    serial_use_detected(&mut st, &cands);
+    assert_eq!(st.error_prompt, info, "group selected but no candidate row");
+    st.error_prompt = None; st.serial_draft.as_mut().unwrap().selected = None; st.serial_draft.as_mut().unwrap().candidate = Some(1);
+    serial_use_detected(&mut st, &cands);
+    assert_eq!(st.error_prompt, info, "candidate selected but no configured group");
+    st.error_prompt = None; st.serial_draft.as_mut().unwrap().selected = Some(0); st.serial_draft.as_mut().unwrap().candidate = Some(99);
+    serial_use_detected(&mut st, &cands);
+    assert_eq!(st.error_prompt, info, "out-of-range candidate row");
+    st.error_prompt = None; st.serial_draft.as_mut().unwrap().candidate = Some(1);
+    serial_use_detected(&mut st, &cands);
+    assert_eq!(st.error_prompt, None);
+    assert_eq!(st.serial_draft.as_ref().unwrap().rows[0].port, "COM9", "the candidate row's port name goes into the selected group's COM cell");
+    st.serial_draft.as_mut().unwrap().rows[0].port.clear();
+    let blank = vec![(String::new(), PresentInfo::default())];
+    st.serial_draft.as_mut().unwrap().candidate = Some(0);
+    serial_use_detected(&mut st, &blank);
+    assert_eq!((st.error_prompt.clone(), st.serial_draft.as_ref().unwrap().rows[0].port.as_str()), (None, ""), "an empty device text is ignored");
+    // _remove_port: selected row removed regardless of count; selection cleared; nothing selected → no change
+    let mut st = DialogState::default(); st.serial_draft = Some(SerialDraft::from_ports(&cfg.ports));
+    serial_add_port(&mut st);
+    serial_remove_selected(&mut st);
+    assert_eq!(st.serial_draft.as_ref().unwrap().rows.len(), 2, "no current row → nothing removed");
+    st.serial_draft.as_mut().unwrap().selected = Some(1);
+    serial_remove_selected(&mut st);
+    let d = st.serial_draft.as_ref().unwrap();
+    assert_eq!((d.rows.len(), d.rows[0].id.as_str(), d.selected), (1, "bus1", None));
+    st.serial_draft.as_mut().unwrap().selected = Some(0);
+    serial_remove_selected(&mut st);
+    assert!(st.serial_draft.as_ref().unwrap().rows.is_empty(), "Python _remove_port has no keep-at-least-one guard: the last group can be removed");
+    // (B) kittest through the dialog (deterministic candidates via the test override)
+    let dir = std::env::temp_dir().join(format!("alicat-serialui-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    let path = dir.join("serial.json");
+    state.config_path_override = Some(path.clone()); state.stats_path = dir.join("s.json"); state.set_session_base(dir.join("logs"));
+    state.freeze_poll = true; state.logs.clear();
+    let mut v = MainView::dialog_only(state, Dialog::Settings);
+    v.dialog_state.serial_ports_override = Some(cands.clone());
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let esc = |h: &mut Harness<MainView>| { h.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step(); };
+    let rect = h.state().last_layout.window;
+    let content = egui::Rect::from_min_max(egui::pos2(rect.left() + 24.0, rect.top() + 332.0), egui::pos2(rect.right() - 24.0, rect.bottom() - 76.0));
+    let x = content.left() + 20.0;
+    let rows_n = |h: &Harness<MainView>| -> usize { h.state().dialog_state.serial_draft.as_ref().map(|d| d.rows.len()).unwrap_or(0) };
+    let b_y = |h: &Harness<MainView>| -> f32 { let rows_h = (rows_n(h) as f32).max(1.0); content.top() + 104.0 + (rows_h - 1.0) * 40.0 + 24.0 };
+    let sub_y = |h: &Harness<MainView>| -> f32 { b_y(h) + 74.0 };
+    let cand_y = |h: &Harness<MainView>, i: usize| -> f32 { sub_y(h) + 88.0 + i as f32 * 24.0 };
+    let btn_y = |h: &Harness<MainView>| -> f32 { (sub_y(h) + 88.0 + 2.0f32.min(5.0) * 24.0 + 8.0).min(content.bottom() - 42.0) };
+    let info = Some(("填入串口".to_string(), vec!["先在上表选中要改的串口组，再在下表选中实际端口。".to_string()]));
+    assert!(h.state().dialog == Dialog::Settings && h.state().dialog_state.settings_tab == 0);
+    let d = h.state().dialog_state.serial_draft.clone().expect("serial draft initialized by the first paint");
+    assert_eq!((d.rows.len(), d.rows[0].id.as_str(), d.selected, d.candidate), (1, "bus1", None, None));
+    // (1) 用作选中串口的 COM with nothing selected → information box, nothing changes
+    let py = btn_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 175.0, py));
+    assert_eq!(h.state().dialog_state.error_prompt, info, "no configured group and no candidate selected");
+    assert_eq!(h.state().dialog_state.serial_draft.as_ref().unwrap().rows[0].port, "");
+    esc(&mut h);
+    assert!(h.state().dialog_state.error_prompt.is_none() && h.state().dialog == Dialog::Settings, "Esc dismisses the information box only");
+    // (2) select the configured group only → still the information box
+    lclick(&mut h, egui::pos2(content.left() + 260.0, content.top() + 104.0));
+    assert_eq!(h.state().dialog_state.serial_draft.as_ref().unwrap().selected, Some(0));
+    let py = btn_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 175.0, py));
+    assert_eq!(h.state().dialog_state.error_prompt, info, "a configured group without a candidate row shows the box too");
+    esc(&mut h);
+    // (3) select candidate row 1 (COM9) → 用作… copies COM9 into the selected group's COM cell
+    let py = cand_y(&h, 1); lclick(&mut h, egui::pos2(content.left() + 300.0, py));
+    assert_eq!(h.state().dialog_state.serial_draft.as_ref().unwrap().candidate, Some(1));
+    let py = btn_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 175.0, py));
+    assert!(h.state().dialog_state.error_prompt.is_none());
+    let d = h.state().dialog_state.serial_draft.clone().unwrap();
+    assert_eq!((d.rows[0].id.as_str(), d.rows[0].port.as_str(), d.selected, d.candidate), ("bus1", "COM9", Some(0), Some(1)));
+    // (4) 刷新系统串口 clears the candidate selection (Python rebuilds the table) → the box returns
+    let py = btn_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 46.0, py));
+    assert_eq!(h.state().dialog_state.serial_draft.as_ref().unwrap().candidate, None, "refresh clears currentRow of the candidate table");
+    let py = btn_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 175.0, py));
+    assert_eq!(h.state().dialog_state.error_prompt, info);
+    esc(&mut h);
+    // (5) select candidate row 0 (COM3) then 添加串口组 → port2 appended (baud 19200, defaults), group 0 stays selected;
+    //     用作… copies COM3 into group 0; selecting group 1 and 用作… copies COM3 into it as well
+    let py = cand_y(&h, 0); lclick(&mut h, egui::pos2(content.left() + 300.0, py));
+    assert_eq!(h.state().dialog_state.serial_draft.as_ref().unwrap().candidate, Some(0));
+    let py = b_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 46.0, py));
+    let d = h.state().dialog_state.serial_draft.clone().unwrap();
+    assert_eq!((d.rows.len(), d.rows[1].id.as_str(), d.rows[1].baud, d.rows[1].protocol.as_str(), d.selected), (2, "port2", 19200, "ascii", Some(0)), "添加串口组 appends port2 and does not move the selection");
+    let py = btn_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 175.0, py));
+    assert_eq!(h.state().dialog_state.serial_draft.as_ref().unwrap().rows[0].port, "COM3");
+    lclick(&mut h, egui::pos2(content.left() + 260.0, content.top() + 104.0 + 40.0));
+    assert_eq!(h.state().dialog_state.serial_draft.as_ref().unwrap().selected, Some(1), "clicking configured row 1 selects port2");
+    let py = btn_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 175.0, py));
+    let d = h.state().dialog_state.serial_draft.clone().unwrap();
+    assert_eq!((d.rows[1].port.as_str(), d.rows[0].port.as_str()), ("COM3", "COM3"));
+    // (6) 删除选中 removes the selected group (port2); adding again reuses the count-based id port2; the last group
+    //     can be removed as well (no keep-one guard), selection cleared
+    let py = b_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 146.0, py));
+    let d = h.state().dialog_state.serial_draft.clone().unwrap();
+    assert_eq!((d.rows.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), d.selected), (vec!["bus1"], None));
+    let py = b_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 46.0, py));
+    assert_eq!(h.state().dialog_state.serial_draft.as_ref().unwrap().rows.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["bus1", "port2"], "id port{{rowCount+1}} is count-based");
+    lclick(&mut h, egui::pos2(content.left() + 260.0, content.top() + 104.0 + 40.0));
+    let py = b_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 146.0, py));
+    assert_eq!(h.state().dialog_state.serial_draft.as_ref().unwrap().rows.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["bus1"]);
+    lclick(&mut h, egui::pos2(content.left() + 260.0, content.top() + 104.0));
+    let py = b_y(&h) + 15.0; lclick(&mut h, egui::pos2(x + 146.0, py));
+    assert!(h.state().dialog_state.serial_draft.as_ref().unwrap().rows.is_empty(), "deleting the last configured group is allowed (Python removes when currentRow >= 0)");
+    assert_eq!(h.state().dialog_state.serial_draft.as_ref().unwrap().selected, None);
+    assert!(h.state().dialog == Dialog::Settings, "still the settings dialog");
+    assert_eq!(h.state().state.cfg.ports.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["bus1"], "state.cfg is untouched until 保存/应用");
+    assert!(!path.exists(), "no config written");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -145,9 +145,17 @@ impl DeviceDraft {
 
 /// Editable working copy of the serial-port table.
 #[derive(Clone, Debug, Default)]
-pub struct SerialDraft { pub rows: Vec<PortConfig>, pub selected: Option<usize> }
+pub struct SerialDraft {
+    pub rows: Vec<PortConfig>,
+    /// Configured-group selection (port_table.currentRow()); the configured table paints it without a visible
+    /// highlight (Python QSS selection background transparent) — it only feeds 删除选中 and 用作选中串口的 COM.
+    pub selected: Option<usize>,
+    /// Detected-port candidate selection (port_candidates.currentRow()); 用作选中串口的 COM copies this row's
+    /// port into the selected configured group, 刷新系统串口 clears it (Python rebuilds the table → currentRow -1).
+    pub candidate: Option<usize>,
+}
 impl SerialDraft {
-    pub fn from_ports(ports: &[PortConfig]) -> Self { Self { rows: ports.to_vec(), selected: None } }
+    pub fn from_ports(ports: &[PortConfig]) -> Self { Self { rows: ports.to_vec(), selected: None, candidate: None } }
 }
 
 /// Editable working copy of the Settings 安全 page: compact_settings.SettingsDialog._build_safety /
@@ -388,6 +396,9 @@ pub struct DialogState {
     pub device_draft: Option<DeviceDraft>,
     pub device_draft_for: usize,
     pub serial_draft: Option<SerialDraft>,
+    /// Deterministic detected-ports table for tests (production leaves this None and paint_settings_serial reads
+    /// portinfo::present_ports() every frame). The tuples are (COM name, PresentInfo) in table order.
+    pub serial_ports_override: Option<Vec<(String, alicat_core::portinfo::PresentInfo)>>,
     /// Settings 安全 page draft (lazily built from cfg on first paint; reset when the dialog is opened or saved).
     pub safety_draft: Option<SafetyDraft>,
     /// Settings 显示 page draft (lazily built from cfg on first paint; reset when the dialog is opened or saved).
@@ -499,7 +510,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
 }
 
 impl DialogState {
@@ -2539,6 +2550,47 @@ fn paint_settings_safety(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state:
     None
 }
 
+/// compact_settings.SettingsDialog._add_port (501–504): append a fresh configured port group with Python's
+/// defaults — id "port{rowCount+1}" (the count BEFORE inserting; Python does not de-duplicate), baud 19200 and
+/// every other PortConfig default (protocol "ascii", timeout 450 ms, retries 2, empty COM/VID/PID/serial). The
+/// configured table's current row is not moved (the new group is not auto-selected).
+pub fn serial_add_port(dstate: &mut DialogState) {
+    if let Some(d) = dstate.serial_draft.as_mut() {
+        let id = format!("port{}", d.rows.len() + 1);
+        d.rows.push(PortConfig { id, baud: 19200, ..PortConfig::default() });
+    }
+}
+
+/// compact_settings.SettingsDialog._remove_port (505–508): remove the selected configured group
+/// (port_table.currentRow() >= 0). Python has no "keep at least one" guard here, so the last group can be removed
+/// too (saving that table then fails validate_config). Rust clears the selection after the removal.
+pub fn serial_remove_selected(dstate: &mut DialogState) {
+    if let Some(d) = dstate.serial_draft.as_mut() {
+        if let Some(sel) = d.selected.take() { if sel < d.rows.len() { d.rows.remove(sel); } }
+    }
+}
+
+/// compact_settings.SettingsDialog._use_detected_port (491–500): with a selected candidate row
+/// (port_candidates.currentRow()) and a selected configured group (port_table.currentRow()) copy the candidate's
+/// port name into that group's COM cell (only when the name is non-empty); when either row is missing the
+/// information box 「填入串口」/「先在上表选中要改的串口组，再在下表选中实际端口。」 is shown (reusing the message-box
+/// painter) and nothing changes.
+pub fn serial_use_detected(dstate: &mut DialogState, candidates: &[(String, alicat_core::portinfo::PresentInfo)]) {
+    let pass = dstate.serial_draft.as_ref().and_then(|d| match (d.candidate, d.selected) {
+        (Some(src), Some(tgt)) if src < candidates.len() && tgt < d.rows.len() => Some((src, tgt)),
+        _ => None,
+    });
+    match pass {
+        Some((src, tgt)) => {
+            let name = candidates[src].0.clone();
+            if !name.is_empty() {
+                if let Some(row) = dstate.serial_draft.as_mut().and_then(|d| d.rows.get_mut(tgt)) { row.port = name; }
+            }
+        }
+        None => { dstate.error_prompt = Some(("填入串口".into(), vec!["先在上表选中要改的串口组，再在下表选中实际端口。".into()])); }
+    }
+}
+
 fn paint_settings_serial(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {
     if dstate.serial_draft.is_none() { dstate.serial_draft = Some(SerialDraft::from_ports(&state.cfg.ports)); }
     let x = card_rect.left() + 20.0;
@@ -2556,7 +2608,9 @@ fn paint_settings_serial(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state:
             let cy = y + i as f32 * 40.0;
             let row_rect = Rect::from_min_max(pos2(x - 4.0, cy - 18.0), pos2(card_rect.right() - 16.0, cy + 18.0));
             let row_resp = ui.interact(row_rect, ui.id().with(("serial_row", i)), Sense::click());
-            if draft.selected == Some(i) { p.rect_filled(row_rect, CornerRadius::same(6), ACCENT_SOFT); }
+            // Python QSS on port_table: selection background transparent → the current row is tracked (selected)
+            // but not painted.
+            let _ = &row_resp;
             widgets::text(p, pos2(card_rect.left() + 30.0, cy), Align2::LEFT_CENTER, &port.id, theme::regular(12.5), INK);
             let port_rect = Rect::from_min_size(pos2(card_rect.left() + 84.0, cy - 15.0), vec2(84.0, 30.0));
             text_input(ui, p, port_rect, &mut port.port, ui.id().with(("serial_com", i)), false);
@@ -2565,7 +2619,8 @@ fn paint_settings_serial(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state:
             if text_input(ui, p, baud_rect, &mut baud_text, ui.id().with(("serial_baud", i)), true) {
                 if let Ok(v) = baud_text.parse::<i64>() { port.baud = v; }
             }
-            let proto = if port.protocol.is_empty() { "ASCII".to_string() } else { port.protocol.to_uppercase() };
+            // _append_port_row 469–473: the combo items are ASCII / Modbus; anything not "modbus" shows ASCII.
+            let proto = if port.protocol.eq_ignore_ascii_case("modbus") { "Modbus".to_string() } else { "ASCII".to_string() };
             let combo = Rect::from_min_size(pos2(card_rect.left() + 396.0, cy - 15.0), vec2(card_rect.width() - 396.0 - 20.0, 30.0));
             if field(ui, p, combo, &proto, true, ui.id().with(("serial_proto", i))) {
                 port.protocol = if port.protocol.eq_ignore_ascii_case("modbus") { "ascii".into() } else { "modbus".into() };
@@ -2577,31 +2632,33 @@ fn paint_settings_serial(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state:
     p.line_segment([pos2(x, y + rows_h * 40.0 - 12.0), pos2(card_rect.right() - 20.0, y + rows_h * 40.0 - 12.0)], Stroke::new(1.0, Color32::from_rgb(0xEF, 0xF2, 0xF7)));
     let b_y = y + (rows_h - 1.0) * 40.0 + 24.0;
     if ghost(ui, p, Rect::from_min_size(pos2(x, b_y), vec2(92.0, 30.0)), "添加串口组", true, ui.id().with("serial_add")) {
-        if let Some(d) = dstate.serial_draft.as_mut() {
-            let mut n = d.rows.len() + 1;
-            let mut id = format!("bus{n}");
-            while d.rows.iter().any(|p| p.id == id) { n += 1; id = format!("bus{n}"); }
-            d.rows.push(PortConfig { id, baud: 19200, protocol: "ascii".into(), ..PortConfig::default() });
-            d.selected = Some(d.rows.len() - 1);
-        }
+        serial_add_port(dstate);
     }
     if ghost(ui, p, Rect::from_min_size(pos2(x + 100.0, b_y), vec2(92.0, 30.0)), "删除选中", true, ui.id().with("serial_del")) {
-        if let Some(d) = dstate.serial_draft.as_mut() {
-            if let Some(sel) = d.selected.take() { if sel < d.rows.len() && d.rows.len() > 1 { d.rows.remove(sel); } }
-        }
+        serial_remove_selected(dstate);
     }
     let sub_y = b_y + 74.0;
     widgets::text(p, pos2(x, sub_y), Align2::LEFT_CENTER, "系统检测到的串口", theme::semibold(13.0), INK);
     let cols = [("端口", 8.0), ("描述", 152.0), ("VID:PID", 372.0), ("序列号", 612.0)];
     for (label, off) in cols { widgets::text(p, pos2(card_rect.left() + off, sub_y + 47.0), Align2::LEFT_CENTER, label, cf.clone(), MUTED); }
     p.line_segment([pos2(x, sub_y + 63.0), pos2(card_rect.right() - 20.0, sub_y + 63.0)], Stroke::new(1.0, LINE));
-    let ports: Vec<(String, portinfo::PresentInfo)> = portinfo::present_ports().into_iter().collect();
+    let ports: Vec<(String, portinfo::PresentInfo)> = match &dstate.serial_ports_override {
+        Some(list) => list.clone(),
+        None => portinfo::present_ports().into_iter().collect(),
+    };
     if ports.is_empty() {
-        widgets::text(p, pos2(x + 8.0, sub_y + 88.0), Align2::LEFT_CENTER, "未检测到串口", theme::regular(12.0), SUBTLE);
+        // _refresh_port_candidates 487–489: setRowCount(1); item(0,0) = 「没有找到串口」.
+        widgets::text(p, pos2(x + 8.0, sub_y + 88.0), Align2::LEFT_CENTER, "没有找到串口", theme::regular(12.0), SUBTLE);
     }
     for (i, (name, info)) in ports.iter().take(5).enumerate() {
         let cy = sub_y + 88.0 + i as f32 * 24.0;
         if cy > card_rect.bottom() - 56.0 { break; }
+        // port_candidates is a read-only single-selection table: clicking a row makes it the current row
+        // (currentRow() only feeds 用作选中串口的 COM); the selected row is highlighted.
+        let cand_rect = Rect::from_min_max(pos2(card_rect.left() + 16.0, cy - 12.0), pos2(card_rect.right() - 16.0, cy + 12.0));
+        let cand_resp = ui.interact(cand_rect, ui.id().with(("serial_cand_row", i)), Sense::click());
+        if cand_resp.clicked() { if let Some(d) = dstate.serial_draft.as_mut() { d.candidate = Some(i); } }
+        if dstate.serial_draft.as_ref().and_then(|d| d.candidate) == Some(i) { p.rect_filled(cand_rect, CornerRadius::same(6), ACCENT_SOFT); }
         widgets::text(p, pos2(card_rect.left() + 28.0, cy), Align2::LEFT_CENTER, name, theme::regular(12.5), INK);
         widgets::text(p, pos2(card_rect.left() + 172.0, cy), Align2::LEFT_CENTER, &widgets::elide(ui, &info.device, &theme::regular(12.5), 210.0), theme::regular(12.5), INK);
         let vidpid = if info.vid_pid.is_empty() { "None:None".to_string() } else { info.vid_pid.clone() };
@@ -2610,12 +2667,12 @@ fn paint_settings_serial(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state:
     }
     let btn_y = (sub_y + 88.0 + ports.len().min(5) as f32 * 24.0 + 8.0).min(card_rect.bottom() - 42.0);
     if ghost(ui, p, Rect::from_min_size(pos2(x, btn_y), vec2(92.0, 30.0)), "刷新系统串口", true, ui.id().with("serial_refresh")) {
-        // re-enumerates on the next frame; nothing cached
+        // _refresh_port_candidates: rebuilds the candidate table from a fresh enumeration → currentRow becomes -1
+        // (the list itself is enumerated every frame here, so only the cleared selection is observable).
+        if let Some(d) = dstate.serial_draft.as_mut() { d.candidate = None; }
     }
     if ghost(ui, p, Rect::from_min_size(pos2(x + 100.0, btn_y), vec2(150.0, 30.0)), "用作选中串口的 COM", true, ui.id().with("serial_use")) {
-        if let (Some(sel), Some(d), Some((name, _))) = (dstate.serial_draft.as_ref().and_then(|d| d.selected), dstate.serial_draft.as_mut(), ports.first()) {
-            if let Some(row) = d.rows.get_mut(sel) { row.port = name.clone(); }
-        }
+        serial_use_detected(dstate, &ports);
     }
     None
 }

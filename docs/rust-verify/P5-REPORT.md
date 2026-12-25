@@ -6679,3 +6679,49 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. **主窗齿轮对话框不变**：卡片齿轮（`Action::OpenDevice` → `SaveDevice`）仍直接写 `state.cfg`、记「设备设置已保存…」日志并视情况重连；只有从设置看板行「设置」进入的才走副本回写。带未保存增删草稿点「设置」进入设备对话框后取消/保存都回到设置页并保留草稿（R180 局限 2 所说「重开设置会丢草稿」在该路径不再发生）。
 6. 仅离线验证（状态级断言 + kittest 点击/Esc）；未真机核对；构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–165 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百六十六段）：设置对话框「串口」页对齐 Python——候选端口行选择与「用作选中串口的 COM」信息框（`_use_detected_port` 491–500）、刷新清候选选择（`_refresh_port_candidates` 476–490）、添加串口组 `id port{行数+1}` 不自动选中（`_add_port` 501–504）、删除选中无「至少保留一组」限制（`_remove_port` 505–508）、已配置表选中透明（QSS）、协议列 ASCII/Modbus、空表文字「没有找到串口」
+
+> R182（第 166 段）。此前 Rust 串口页：「用作选中串口的 COM」总取候选列表第一项、无选择时静默无动作；候选行不可点选；「刷新系统串口」无动作；「添加串口组」用 `bus{n}` 命名并自动选中新行；「删除选中」保留至少一组；已配置表选中画 `ACCENT_SOFT` 高亮（Python QSS 透明）；协议列显示大写 `MODBUS`；候选为空时文字「未检测到串口」。本段逐项对齐 Python `compact_settings.SettingsDialog` 的串口页方法，并给 `DialogState` 加可注入的候选表 `serial_ports_override` 供 kittest 确定性测试（生产为 None → 每帧 `portinfo::present_ports()`）。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python `alicat_console/ui/compact_settings.py` 3138d28 未改）
+- `_build_ports` 422–463：`port_table`（已配置串口）QSS `selection-background-color: transparent` / `item:selected background: transparent; color: #101828`（选中行不可见）；`port_candidates`（系统检测到的串口）默认选中样式，两张都是 `readonly_table`；按钮「添加串口组」「删除选中」「刷新系统串口」「用作选中串口的 COM」（`use_btn.clicked → _use_detected_port`）。
+- `_refresh_port_candidates` 476–490：重新枚举后 `port_candidates.setRowCount(0); setRowCount(len(infos))` 重填 → `currentRow()` 归 -1（选择被清）；无可用串口时 `setRowCount(1)`、`item(0,0) = 「没有找到串口」`；`fit_table_height(self.port_candidates, 3)`。
+- `_use_detected_port` 491–500：`source_row = port_candidates.currentRow()`；`target_row = port_table.currentRow()`；任一 < 0 → `QMessageBox.information(self, "填入串口", "先在上表选中要改的串口组，再在下表选中实际端口。")` 并 return；`device = port_candidates.item(source_row, 0).text()`；非空 → `port_table.setItem(target_row, 1, _item(device.text()))`（只改 COM 口格）。
+- `_add_port` 501–504：`row = port_table.rowCount()`；`insertRow(row)`；`_append_port_row(row, PortConfig(id=f"port{row + 1}", baud=19200))`（其余取 `PortConfig` 默认：protocol "ascii"、timeout_ms 450、retries 2、COM/VID/PID/序列号/描述空；id 按插入前行数计数、不去重）；不改变当前行（新组不自动选中）。
+- `_append_port_row` 464–475：协议 `FlatCombo` 项 ["ASCII", "Modbus"]，`port.protocol.lower() == "modbus"` → 显示 `Modbus`，否则 `ASCII`。
+- `_remove_port` 505–508：`row = port_table.currentRow()`；`row >= 0 → removeRow(row)`——没有「至少保留一个串口组」守卫（删空后保存由 `validate_config` 报「没有配置任何串口。」）。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/dialogs.rs`（LF）：
+  - `SerialDraft`（148 行）新字段 `pub candidate: Option<usize>`（155 行；`port_candidates.currentRow()` 的等价物）；`from_ports` 初始化 `candidate: None`；`selected` 注明不可见（Python QSS 透明），只供 删除选中 / 用作选中串口的 COM。
+  - `DialogState.serial_ports_override: Option<Vec<(String, alicat_core::portinfo::PresentInfo)>>`（401 行；生产 None → 每帧 `portinfo::present_ports()`；测试注入确定性候选表），`Default` 为 None。
+  - 新 `pub fn serial_add_port(dstate)`（2557 行）：`id = format!("port{}", d.rows.len() + 1)`（插入前行数；不去重）、`PortConfig { id, baud: 19200, ..PortConfig::default() }`；不动 `selected`。
+  - 新 `pub fn serial_remove_selected(dstate)`（2567 行）：`selected.take()` 后若在范围即 `rows.remove(sel)`——无「至少保留一组」守卫（可删最后一组）；清选中。
+  - 新 `pub fn serial_use_detected(dstate, candidates: &[(String, PresentInfo)])`（2578 行）：`candidate` 与 `selected` 都须在范围；否则 `error_prompt = Some(("填入串口", ["先在上表选中要改的串口组，再在下表选中实际端口。"]))`（复用 R178 消息框画法：白卡+标题+单行正文+单按钮 OK；无 information 图标）且不改任何行；两者有效且候选端口名非空 → `rows[tgt].port = 候选名`；候选名为空则忽略（Python `if device is not None and device.text():`）。
+  - `paint_settings_serial`（2594 行起）：
+    - 已配置行不再画 `ACCENT_SOFT` 选中底（Python QSS 透明）；仍记录 `selected` 供两个动作。
+    - 协议列（2623 行）：`protocol.eq_ignore_ascii_case("modbus") ? "Modbus" : "ASCII"`（原来 `to_uppercase()` → "MODBUS"/"ASCII"）；点击切换 `modbus ↔ ascii` 逻辑不变。
+    - 「添加串口组」→ `serial_add_port(dstate)`（2635 行）；「删除选中」→ `serial_remove_selected(dstate)`；「刷新系统串口」→ `candidate = None`（重枚举本就每帧进行；对齐 Python `setRowCount(0)` 清 currentRow 的可观测效果）；「用作选中串口的 COM」→ `serial_use_detected(dstate, &ports)`（2675 行）。
+    - 候选表来源：`serial_ports_override.clone()` 或 `portinfo::present_ports()`；为空时显示「没有找到串口」（2651 行，原「未检测到串口」）。
+    - 候选行：每个可见行（前 5 行且 `cy ≤ bottom−56`）注册 `ui.interact(card.left+16..right−16 × cy±12, ("serial_cand_row", i), Sense::click())`（2659 行），点击 → `candidate = Some(i)`；选中行先画 `ACCENT_SOFT` 圆角底再画文本（对应 Python 候选表的默认选中样式）。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`（LF）：新测试 `settings_serial_page_candidates_follow_python_use_add_and_remove`（18172 行起）：
+  - (A) 纯函数：`SerialDraft::from_ports` 三字段初值（[bus1], None, None）；`serial_add_port` 首次/再次 → "port2"/"port3"、baud 19200、protocol "ascii"、timeout 450、retries 2、port/vid/pid/serial/description 空、`selected` 不动；空表添加 → "port1"；`serial_use_detected` 四种缺选择（全无、仅选组、仅选候选、候选越界）都设 `error_prompt == ("填入串口", ["先在上表选中要改的串口组，再在下表选中实际端口。"])` 且 COM 不变；候选 1 = COM9 + 组 0 → `rows[0].port == "COM9"`、无框；候选名为空忽略；`serial_remove_selected` 无选中不动、选 1 删 port2 剩 [bus1] 清选中、再选 0 删除后表空（无 ≥1 守卫）。
+  - (B) kittest 984×807（demo 非演示、freeze_poll、`serial_ports_override = [COM3, COM9]`，两个 `PresentInfo`）：进入设置即串口页（tab 0）时 `serial_draft = ([bus1], None, None)`；(1) 无选择点「用作选中串口的 COM」→ `error_prompt == info`、行未变；Esc 只关框（dialog 仍 Settings、error_prompt None）；(2) 点已配置行 0（VID 列空隙 content.left+260, content.top+104）→ `selected == Some(0)`；再点用作 → 仍弹框（缺候选）；Esc；(3) 点候选行 1（content.left+300, sub_y+88+24）→ `candidate == Some(1)`；点用作 → 无框，`rows[0].port == "COM9"`（selected 仍 0、candidate 仍 1、id 仍 bus1）；(4) 点「刷新系统串口」→ `candidate == None`；再点用作 → 又弹框；Esc；(5) 点候选行 0（COM3）→ `candidate == Some(0)`；点「添加串口组」→ rows 2 台 [bus1, port2]、port2 baud 19200 protocol ascii、`selected` 仍 Some(0)；点用作 → `rows[0].port == "COM3"`；点已配置行 1（content.top+104+40）→ `selected == Some(1)`；点用作 → `rows[1].port == "COM3"`；(6) 点「删除选中」（选 1）→ rows [bus1]、`selected == None`；再点添加 → 又是 "port2"（按行数计数）；选行 1 删除 → [bus1]；选行 0 删除 → 表空、`selected == None`（允许删最后一组）；dialog 仍 Settings、`state.cfg.ports` 仍 [bus1]、未写盘、无配置文件。
+- 未改：串口页布局/坐标/列宽；候选表只画前 5 行且超界裁剪；候选选中高亮色沿用 Rust `ACCENT_SOFT`（Python 为系统调色板高亮）；配置表仍单选 currentRow 模型；信息框仍复用 `error_prompt`（非 OS 级模态）。
+
+### 验证
+- 定向首跑编译错 1 处：测试里格式串 `"id port{rowCount+1} is count-based"` 的花括号 → 改 `{{rowCount+1}}`；随后借用检查 14 处 `lclick(&mut h, egui::pos2(…, btn_y(&h) …))` 同时可变/不可变借用 → 统一先 `let py = …;` 再点；首轮运行 1 处失败：点已配置行 0 落在波特率 `text_input` 上（点击被输入框吃掉 → `selected` 仍 None）→ 改点 VID 列文字空隙 `content.left()+260`；最终 **1 passed，0 failed（1.91 s；编译+运行 20.2 s）**；既有 `ui::dialogs::tests::serial_draft_starts_from_configured_ports` ok。
+- 全量 `cargo test --workspace --offline -- --test-threads=1`（all1820）：**rc=0，424 passed，0 failed，BAD=0**（app bin **219 passed**（新增 1 个），540.74 s；core lib 103，3.39 s；daemon_tests 14，11.69 s；config 9，0.19 s；其余同前；整个 cargo 命令 603.0 s；一次通过；无 d3d10warp 崩溃）；新测试与既有 218 个 app 测试全部 ok。
+- 全量测试照例重写已入库 docs/rust-verify/ui/ui_trend_chart_list.png 与 gauge_tolerance_10pct_card.png（提交前 git checkout 还原）；本轮无设置对话框证据截图变化（串口页默认外观仅协议列文字 ASCII/Modbus 与选中底变化，未触发直写 docs 的截图测试）。
+
+### 已知差异与局限（P5c 第一百六十六段）
+1. **信息框复用 `error_prompt`**：标题「填入串口」、正文一行、单按钮 OK、Esc/Enter/空格关闭——没有 `QMessageBox.information` 的信息图标，也不是 OS 级模态（仅窗口内模态）。
+2. **已配置表选中不可见**（同 Python QSS 透明）：`selected` 仅作 `currentRow()` 状态供 删除选中 / 用作选中串口的 COM；点击输入框/按钮不会选中该行（需点行的空白/文字区域）。
+3. **候选表只画前 5 行且超出底部裁剪**（`cy ≤ card_rect.bottom()−56`）：更多候选的行点不到；选中底色用 `ACCENT_SOFT` 圆角（Python 候选表用系统调色板选中色）；Rust 的候选行文本维护原有列布局。
+4. **删除后的选中**：Rust 明确清 `selected = None`（再删需重选）；Python `removeRow` 后 Qt 的 `currentRow()` 是否顺移到相邻行未核对（按保守方向）。`_remove_port` 无「至少保留一组」守卫已对齐（删空后保存由校验报「没有配置任何串口。」）。
+5. **「刷新系统串口」**：候选表本就每帧重新枚举（无缓存），点击只对齐可观测的「清候选选择」；不重置配置表选中。
+6. 仅离线验证（纯函数 + kittest 真实点击/Esc）；未真机核对；**构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–166 段**；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28。
+
