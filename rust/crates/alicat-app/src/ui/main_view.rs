@@ -3257,8 +3257,14 @@ impl MainView {
         // ------------------------------------------------------------- source-pick spotlight (dims all but the table)
         self.paint_source_spotlight(ui, rect);
 
+        // Enter presses the dialog's default button (compact_device_dialog 224 save_btn.setDefault(True);
+        // compact_settings 81 save.setDefault(True)): the one-shot flag is recomputed every frame and consumed by
+        // paint_device / paint_settings exactly like a click on 保存. Never carried across frames.
+        self.dialog_state.enter_save = false;
         // ------------------------------------------------------------- modal dialog
         if self.dialog != Dialog::None {
+            let enter_pressed = ui.ctx().input(|i| i.key_pressed(egui::Key::Enter));
+            let modal_child_open = self.dialog_state.error_prompt.is_some() || self.restart_prompt;
             // The 「需要重启」 message box only exists on top of the settings dialog; any other dialog change drops it.
             if self.restart_prompt && self.dialog != Dialog::Settings { self.restart_prompt = false; }
             // QMessageBox.critical of a refused save (compact_settings._save 675/679) grabs the keyboard: Esc, Enter
@@ -3286,6 +3292,16 @@ impl MainView {
                     self.dialog_state.help_edit_ctx.reset();
                     self.dialog_state.reset_device_edit_ctxs();
                 }
+            }
+            // Enter = default 保存 button of the Device / Settings dialogs (QDialog default button): only for those two
+            // dialogs, only when no keyboard-grabbing child was open at the start of this frame (the refused-save
+            // QMessageBox — Enter just dismissed it above — and the 「需要重启」 box), and not while a device-dialog edit
+            // context menu is open or its closing press is pending (QMenu grabs the keyboard; Enter belongs to the menu).
+            // Diagnostics / Help / About / ExitConfirm set no default save button in Python and ignore Enter here.
+            if enter_pressed && !modal_child_open && self.dialog != Dialog::None
+                && matches!(self.dialog, Dialog::Settings | Dialog::Device(_))
+                && !self.dialog_state.device_edit_menu_open() && !self.dialog_state.device_edit_blocked() {
+                self.dialog_state.enter_save = true;
             }
             if self.dialog != Dialog::None {
                 // DiagnosticsDialog's 1 s QTimer refresh (dialog_only snapshot views freeze their hand-set state).

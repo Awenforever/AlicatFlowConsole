@@ -19162,3 +19162,164 @@ fn device_dialog_save_refuses_a_source_column_change_while_a_meter_setpoint_is_n
     drop(v);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn enter_key_presses_the_default_save_button_of_device_and_settings_dialogs_like_python() {
+    // P5c part 173: compact_device_dialog.py 223–225 save_btn.setDefault(True); compact_settings.py 80–81
+    // save.setDefault(True): in Qt, Return/Enter (when no keyboard-grabbing child consumes it) presses the dialog's
+    // default button 保存 — accept() for the device dialog (validate; close; commit) and the settings save (close on
+    // 保存, the 应用 flash is NOT triggered because it is the default button, not 应用). Keyboard-grabbing children keep
+    // Enter for themselves: the refused-save QMessageBox.critical (Enter presses its OK and only dismisses it), the
+    // 「需要重启」 box, and an open edit context menu of the device dialog (QMenu). Diagnostics / Help / About have no
+    // default save button in Python (compact_diagnostics sets a default only on its tare confirmation box) → ignored.
+    use egui_kittest::Harness;
+    use crate::ui::{Dialog, dialogs::DialogResult};
+    let dir = std::env::temp_dir().join(format!("alicat-entersave-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str| -> (UiState, std::path::PathBuf) {
+        let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+        let path = dir.join(format!("{name}.json"));
+        st.config_path_override = Some(path.clone()); st.stats_path = dir.join(format!("{name}.stats.json")); st.set_session_base(dir.join(format!("{name}.logs")));
+        st.freeze_poll = true; st.logs.clear();
+        (st, path)
+    };
+    let press = |h: &mut Harness<MainView>, k: egui::Key| {
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+        h.event(egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let rclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    // ---- (A) main-window gear device dialog: Enter = 保存 (validate, persist, close)
+    let (st, path) = mk("device");
+    let v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(900.0, 640.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    assert!(!path.exists());
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().label = "回车保存".into();
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(h.state().dialog, Dialog::None, "Enter presses the default 保存 button and closes the device dialog");
+    assert_eq!(h.state().dialog_state.error, None);
+    assert!(h.state().dialog_state.device_draft.is_none() && h.state().dialog_state.device_drafts.is_empty());
+    let saved = alicat_core::config::load_config(Some(path.as_path())).expect("config persisted by Enter");
+    assert_eq!(saved.devices[0].label, "回车保存");
+    assert_eq!((saved.devices[1].label.as_str(), saved.excel.mappings[0].column.as_str()), ("C2H4 · 21-1-02-0-500-500 · #470593", "H"), "other devices and the mapping stay as they were");
+    assert!(h.state().state.logs.iter().any(|l| l.text == "CH4 · MC-L-500 · 500 SCCM: 设备设置已保存；气体 CH4，单位 SCCM，来源列 H。"), "same summary line as clicking 保存: {:?}", h.state().state.logs.iter().map(|l| l.text.clone()).collect::<Vec<_>>());
+    drop(h);
+    // ---- (B) invalid draft + Enter: accept fails like the click (footer error, dialog stays open); fixed draft saves
+    let (st, path) = mk("device-invalid");
+    let v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(900.0, 640.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().label = "   ".into();
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(h.state().dialog, Dialog::Device(0), "an invalid draft keeps the dialog open (accept fails)");
+    assert!(h.state().dialog_state.error.as_deref().unwrap_or("").contains("显示名称"), "{:?}", h.state().dialog_state.error);
+    assert_eq!(h.state().dialog_state.device_feedback, None, "no green applied message on a rejected save");
+    assert!(!path.exists() && h.state().state.cfg.devices[0].label == "CH4 · MC-L-500 · 500 SCCM", "nothing persisted or changed");
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().label = "修好后保存".into();
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(h.state().dialog, Dialog::None, "a later Enter with a valid draft saves");
+    assert_eq!(h.state().dialog_state.error, None);
+    assert_eq!(alicat_core::config::load_config(Some(path.as_path())).unwrap().devices[0].label, "修好后保存");
+    drop(h);
+    // ---- (C) embedded settings-copy device dialog: Enter = its 保存 → commit the page to the working copy, back to Settings
+    let (st, path) = mk("device-in-settings");
+    let v = MainView::dialog_only(st, Dialog::Settings);
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    h.state_mut().dialog_state.device_from_settings = true;
+    h.state_mut().apply_dialog_result(DialogResult::OpenDevice(0));
+    h.step(); h.step(); h.step();
+    assert_eq!(h.state().dialog, Dialog::Device(0));
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().label = "回车写副本".into();
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(h.state().dialog, Dialog::Settings, "Enter in the embedded device dialog presses its 保存: the page is committed and the dialog returns to Settings");
+    assert!(!h.state().dialog_state.device_from_settings && h.state().dialog_state.device_draft.is_none());
+    assert_eq!(h.state().dialog_state.devices_draft.as_ref().unwrap()[0].label, "回车写副本", "the settings working copy took the edit");
+    assert_eq!(h.state().state.cfg.devices[0].label, "CH4 · MC-L-500 · 500 SCCM");
+    assert!(!path.exists(), "the settings dialog has not been saved yet");
+    drop(h);
+    // ---- (D) Enter with an open device-dialog edit context menu: the menu keeps the keyboard, nothing is saved
+    let (st, path) = mk("device-menu");
+    let v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(900.0, 640.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    let (_, ur) = h.state().dialog_state.dev_unit_ctx.last_field.expect("unit field recorded by the first paint");
+    rclick(&mut h, ur.center());
+    assert!(h.state().dialog_state.dev_unit_ctx.menu.is_some() && h.state().dialog_state.device_edit_menu_open(), "the read-only 单位 context menu is open");
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().label = "菜单打开时不应保存".into();
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(h.state().dialog, Dialog::Device(0), "Enter does not press 保存 while a device edit menu is open");
+    assert_eq!(h.state().state.cfg.devices[0].label, "CH4 · MC-L-500 · 500 SCCM");
+    assert!(!path.exists(), "nothing was persisted while the menu held the keyboard");
+    drop(h);
+    // ---- (E) Settings dialog on the 串口 page: Enter = 保存 (not 应用) → SaveSerial → closes and persists
+    let (st, path) = mk("settings-serial");
+    let v = MainView::dialog_only(st, Dialog::Settings);
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    assert_eq!((h.state().dialog, h.state().dialog_state.settings_tab), (Dialog::Settings, 0));
+    assert!(h.state().dialog_state.serial_draft.is_some(), "the 串口 page built its draft");
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(h.state().dialog, Dialog::None, "Enter presses 保存 on the Settings dialog and closes it");
+    assert!(h.state().dialog_state.settings_applied_at.is_none(), "it is 保存, not 应用: no 已应用 flash");
+    assert_eq!(h.state().dialog_state.error, None, "{:?}", h.state().dialog_state.error);
+    assert!(path.exists(), "settings persisted by Enter");
+    let saved = alicat_core::config::load_config(Some(path.as_path())).unwrap();
+    assert_eq!((saved.devices[0].label.as_str(), saved.ports.len()), ("CH4 · MC-L-500 · 500 SCCM", 1), "the config round-trips with the serial page's rows");
+    assert_eq!(h.state().state.logs.last().map(|l| l.text.as_str()), Some("设置已保存；本次改动不影响连接，保持在线。"), "{:?}", h.state().state.logs.last().map(|l| l.text.clone()));
+    drop(h);
+    // ---- (F) Settings dialog on the Excel page after an edit: Enter saves that page's draft like 保存
+    let (st, path) = mk("settings-excel");
+    let v = MainView::dialog_only(st, Dialog::Settings);
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    h.state_mut().dialog_state.settings_tab = 1;
+    h.step(); h.step(); h.step();
+    assert!(h.state().dialog_state.excel_draft.is_some(), "the Excel page built its mapping draft");
+    h.state_mut().dialog_state.excel_draft.as_mut().unwrap().rows[0].scale = "2.5".into();
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(h.state().dialog, Dialog::None, "Enter presses 保存 on the Excel page");
+    assert_eq!(h.state().dialog_state.error, None, "{:?}", h.state().dialog_state.error);
+    let saved = alicat_core::config::load_config(Some(path.as_path())).unwrap();
+    assert_eq!((saved.excel.mappings[0].device_id.as_str(), saved.excel.mappings[0].scale), ("ch4_main", 2.5), "the Excel mapping edit was saved");
+    assert!(h.state().state.logs.iter().any(|l| l.text == "设置已保存；本次改动不影响连接，保持在线。"), "{:?}", h.state().state.logs.iter().map(|l| l.text.clone()).collect::<Vec<_>>());
+    drop(h);
+    // ---- (G) refused-save QMessageBox open on top of Settings: Enter only presses its OK (dismisses the prompt); no save
+    let (st, path) = mk("settings-prompt");
+    let v = MainView::dialog_only(st, Dialog::Settings);
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    h.state_mut().dialog_state.error_prompt = Some(("设置校验失败".into(), vec!["列映射倍率不是有效数字：x".into()]));
+    h.state_mut().dialog_state.error = Some("列映射倍率不是有效数字：x".into());
+    h.step(); h.step();
+    assert!(h.state().dialog_state.error_prompt.is_some());
+    press(&mut h, egui::Key::Enter);
+    assert!(h.state().dialog_state.error_prompt.is_none(), "Enter pressed the message box's default OK button");
+    assert_eq!(h.state().dialog, Dialog::Settings, "the settings dialog stays open; Enter did not also press its 保存");
+    assert_eq!(h.state().dialog_state.error.as_deref(), Some("列映射倍率不是有效数字：x"), "the footer keeps the error text");
+    assert!(!path.exists(), "nothing was persisted");
+    drop(h);
+    // ---- (H) Diagnostics dialog has no default save button: Enter is ignored there
+    let (st, _path) = mk("diagnostics");
+    let v = MainView::dialog_only(st, Dialog::Diagnostics);
+    let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(1180.0, 720.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+    assert_eq!(h.state().dialog, Dialog::Diagnostics);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(h.state().dialog, Dialog::Diagnostics, "compact_diagnostics has no default 保存: Enter leaves the diagnostics dialog open");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}

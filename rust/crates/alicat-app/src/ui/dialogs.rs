@@ -461,6 +461,12 @@ pub struct DialogState {
     /// (compact_device_dialog.apply_current 443–445, colour #027A48). Cleared when switching device chips
     /// (_select_device 488), at the start of every 保存/应用 attempt (accept 552) and whenever error is set.
     pub device_feedback: Option<String>,
+    /// One-shot flag of the current frame: Enter pressed while the Device or Settings dialog is open with no
+    /// keyboard-grabbing child (refused-save QMessageBox error_prompt, 「需要重启」 box, open device edit menu).
+    /// compact_device_dialog 224 save_btn.setDefault(True) / compact_settings 81 save.setDefault(True): Enter presses
+    /// the default 保存 button. main_view recomputes it every frame before painting; paint_device / paint_settings
+    /// take it (std::mem::take) and treat it exactly like a click on 保存 (accept).
+    pub enter_save: bool,
     pub serial_draft: Option<SerialDraft>,
     /// Deterministic detected-ports table for tests (production leaves this None and paint_settings_serial reads
     /// portinfo::present_ports() every frame). The tuples are (COM name, PresentInfo) in table order.
@@ -576,7 +582,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, enter_save: false, serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
 }
 
 impl DialogState {
@@ -2325,7 +2331,9 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
     }
     let apply_label = if dstate.settings_applied_at.is_some() { "已应用" } else { "应用" };
     let apply_clicked = ghost(ui, p, apply, apply_label, true, ui.id().with("set_apply"));
-    let save_clicked = primary(ui, p, save, "保存", ui.id().with("set_save"));
+    // Enter presses the default 保存 button (compact_settings 81 save.setDefault(True)): same path as the click.
+    let enter_save = std::mem::take(&mut dstate.enter_save);
+    let save_clicked = primary(ui, p, save, "保存", ui.id().with("set_save")) || enter_save;
     if let Some(err) = &dstate.error { widgets::text(p, pos2(cancel.left() - 12.0, save.center().y), Align2::RIGHT_CENTER, &widgets::elide(ui, err, &theme::regular(11.5), 460.0), theme::regular(11.5), ERROR); }
     if save_clicked || apply_clicked {
         // accept() (保存) closes the settings dialog on success; apply_changes() (应用) keeps it open and flashes
@@ -2903,6 +2911,9 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     // blocking so a right-click on another field only closes the open menu (QMenu mouse grab).
     let edit_blocked = dstate.device_edit_blocked();
     let others_blocked = edit_blocked;
+    // Enter presses the default 保存 button (compact_device_dialog 224 save_btn.setDefault(True)): one-shot flag taken
+    // here so an early return cannot leak it into another frame.
+    let enter_save = std::mem::take(&mut dstate.enter_save);
     if header(ui, p, rect, "设备设置") && !edit_blocked { return Some(DialogResult::Close); }
     // The main-window gear dialog edits state.cfg.devices directly; a dialog opened from a settings dashboard row
     // (device_from_settings, Python _edit_device) lists the settings working copy instead (devices_draft once
@@ -3096,7 +3107,7 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     let cancel = Rect::from_min_size(pos2(apply.left() - 12.0 - 56.0, save.top()), vec2(56.0, 30.0));
     if ghost(ui, p, cancel, "取消", true, ui.id().with("device_cancel")) && !edit_blocked { return Some(DialogResult::Close); }
     let apply_clicked = ghost(ui, p, apply, "应用", true, ui.id().with("device_apply")) && !edit_blocked;
-    let save_clicked = primary(ui, p, save, "保存", ui.id().with("device_save")) && !edit_blocked;
+    let save_clicked = (primary(ui, p, save, "保存", ui.id().with("device_save")) || enter_save) && !edit_blocked;
     // Footer feedback: the error in red, or the green 已应用草稿 line left by 应用 (apply_current 443–445, #027A48).
     if let Some(msg) = &dstate.device_feedback {
         widgets::text(p, pos2(cancel.left() - 12.0, save.center().y), Align2::RIGHT_CENTER, &widgets::elide(ui, msg, &theme::regular(11.5), 320.0), theme::regular(11.5), Color32::from_rgb(0x02, 0x7A, 0x48));

@@ -6980,3 +6980,52 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 7. **列未变时允许保存其它字段**：名称、满量程、倍率/偏移/空值策略、其他暂存页的非列改动在非零设定下仍可保存（Python `new_column == old_column` 时不进门禁）。
 8. 仅离线验证（状态级 `apply_dialog_result` 断言，未走 kittest 点击）；未真机核对；**构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–172 段**；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28。
 
+
+---
+
+## P5c（第一百七十三段）：设备设置对话框与全局设置对话框的「回车 = 默认按钮 保存」（Python `compact_device_dialog.py` 223–225 `save_btn.setDefault(True)`、`compact_settings.py` 80–81 `save.setDefault(True)`）：Enter 走与点击「保存」完全相同的路径（校验、写盘/写工作副本、关闭或返回），被键盘抓取的子控件（拒存 QMessageBox、需要重启框、设备对话框的编辑右键菜单）打开时不触发
+
+> R189（第 173 段）。Python 两个对话框都把「保存」按钮设为 QDialog 的默认按钮（`setDefault(True)`）：当焦点控件/弹出菜单不消费 Enter 时，按回车等同点击「保存」（`accept()` → 校验 → 落盘；不是「应用」）。此前 Rust 只有 Esc 关闭/菜单按键，没有 Enter 默认按钮；键盘用户只能点鼠标。本段在 main_view 每帧计算一次性的 `enter_save` 标志，由 `paint_settings` / `paint_device` 像点击一样消费。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python `alicat_console/ui/compact_device_dialog.py` / `compact_settings.py` / `compact_diagnostics.py`，3138d28 未改）
+- `compact_device_dialog.py` 213–226 `_build_footer`：`cancel = QPushButton("取消")`（ghost，`reject`）；`apply_btn = QPushButton("应用")`（ghost，`apply_current`，tooltip「把当前这一页写进草稿，切换设备不会丢」）；`save_btn = QPushButton("保存")`（primary）；**`self.save_btn.setDefault(True); self.save_btn.clicked.connect(self.accept)`**（224 行）。
+- `compact_settings.py` 71–82 `_build_footer`：取消（`reject`）/ 应用（`apply_changes`）/ **`save.setDefault(True); save.clicked.connect(self.accept)`**（81 行）。
+- Qt 语义：QDialog 打开时 Enter/Return 触发默认按钮（除非焦点控件自己处理，如打开的 QComboBox 弹出列表或 QMenu 抓取键盘、或 Tab 焦点落在另一个 autoDefault 按钮上）；`accept()` 之后走 `_save`/_edit_device`/open_device_config/_save` → 校验 → 落盘或仅写工作副本。设备对话框的「保存」= `accept`（校验显示名称/Unit ID/满量程/最大设定、来源列占用冲突、收集草稿、写 `result_devices/result_mappings`、`super().accept()`）；全局设置的「保存」= `accept()` → `_save()`（`_collect` 全页 + validate + save_config + 「设置已保存…」摘要），「应用」另走 `apply_changes()`（1200 ms「已应用」闪示，不关对话框）——回车只等同「保存」。
+- 键盘抓取：`QMessageBox.critical`（拒存「设置校验失败」/「设置错误」，Rust `error_prompt`，既有：Esc/Enter/Space 都按它的默认 OK，Rust main_view 3266–3268 已移植）；「需要重启」消息框（`QMessageBox`，重启 AcceptRole / 稍后 RejectRole；Rust `restart_prompt` 既有只处理 Esc→RestartLater）；设备对话框的编辑右键菜单（QMenu 抓键盘，Rust `device_edit_menu_open()` / `device_edit_blocked()` 已建模）。
+- `compact_diagnostics.py` 只在零点校验确认框 `setDefaultButton("取消")`（573 行），诊断对话框没有默认「保存」；Help/About/ExitConfirm 同理不设默认保存。Rust 仅对 `Dialog::Settings` 与 `Dialog::Device(_)` 生效。
+
+### Rust 改动
+- `rust/crates/alicat-app/src/ui/dialogs.rs`（LF）：
+  - `DialogState` 新字段 `pub enter_save: bool`（469 行；doc 注释列 Python 224 / 81 的 `setDefault(True)` 语义：一次性帧标志，`main_view` 每帧在绘制前重算，`paint_device`/`paint_settings` 以 `std::mem::take` 消费并当作点击「保存」）；`Default` 补 `enter_save: false`（585 行）。
+  - `paint_settings` 页脚（2335–2336 行）：`let enter_save = std::mem::take(&mut dstate.enter_save); let save_clicked = primary(ui, p, save, "保存", ui.id().with("set_save")) || enter_save;`——随后与点击「保存」完全同路：`settings_apply_requested = apply_clicked && !save_clicked`（false，不触发「已应用」闪示）、按当前页返回 `SaveSerial`/`SaveSafety`/`SaveDisplay`/`SaveExcel` 或运行页 `SaveSettings`。
+  - `paint_device`：入口处（2916 行，紧跟 `edit_blocked`/`others_blocked` 之后）`let enter_save = std::mem::take(&mut dstate.enter_save);`（提前取走，后面的任何提前 `return` 不会把标志漏到别的帧）；页脚（3110 行）`let save_clicked = (primary(ui, p, save, "保存", ui.id().with("device_save")) || enter_save) && !edit_blocked;`——与点击「保存」同路：`apply_to(&mut probe)` 校验（失败页脚红字、对话框留开）、来源列冲突校验、返回 `SaveDevice(idx, draft)`（主窗路径落盘并关闭；设置副本路径提交工作副本并回 Settings；拒绝路径由第 172 段 `refused_rebind` 处理）。
+- `rust/crates/alicat-app/src/ui/main_view.rs`（混合换行；插入行沿用锚行 CRLF）：
+  - 模态对话框块之前（3260–3263 行）：每帧先 `self.dialog_state.enter_save = false;`（一次性标志，不跨帧残留）。
+  - `if self.dialog != Dialog::None {` 之后、提示框/Esc 链之前（3266–3267 行）：`let enter_pressed = ui.ctx().input(|i| i.key_pressed(egui::Key::Enter)); let modal_child_open = self.dialog_state.error_prompt.is_some() || self.restart_prompt;`（在链之前捕获，避免同一帧里 error_prompt 被 Enter 关掉后又被当成「无模态子框」）。
+  - Esc 链之后、绘制之前（3295–3305 行）：`if enter_pressed && !modal_child_open && self.dialog != Dialog::None && matches!(self.dialog, Dialog::Settings | Dialog::Device(_)) && !self.dialog_state.device_edit_menu_open() && !self.dialog_state.device_edit_blocked() { self.dialog_state.enter_save = true; }`——条件：本帧按了 Enter；帧首没有事务性子框（`error_prompt` / `restart_prompt`）；对话框仍为 Settings 或 Device（Esc 同帧关闭后为 None 则不设）；设备对话框没有打开的编辑右键菜单、也没有菜单关闭的吞点待释放状态（`device_edit_blocked`）。诊断/帮助/关于/退出确认/扫描/导入不设默认保存，Enter 行为不变。
+- `rust/crates/alicat-app/src/ui/snapshot_tests.rs`（LF）：新测试 `enter_key_presses_the_default_save_button_of_device_and_settings_dialogs_like_python`（19167 行起），wgpu kittest 900×640（设备）/984×807（设置与内嵌设备）/1180×720（诊断）：
+  - (A) 主窗齿轮 `Dialog::Device(0)`：`device_draft.label = "回车保存"` → 按 Enter → `Dialog::None`、`error None`、`device_draft/device_drafts` 清空；写盘 `devices[0].label == "回车保存"`，`devices[1].label` 与 `mappings[0].column "H"` 不变；日志含与点击「保存」相同的摘要「CH4 · MC-L-500 · 500 SCCM: 设备设置已保存；气体 CH4，单位 SCCM，来源列 H。」。
+  - (B) 非法草稿 `label = "   "` → Enter → 仍 `Dialog::Device(0)`、`error` 含「显示名称」、`device_feedback None`、cfg 未变未写盘；改成 `"修好后保存"` → 再 Enter → `Dialog::None`、`error None`、写盘 label「修好后保存」。
+  - (C) 设置副本（`Dialog::Settings` + `device_from_settings = true` + `OpenDevice(0)`）：改 label「回车写副本」→ Enter → 回 `Dialog::Settings`、`device_from_settings false`、`device_draft None`；`devices_draft[0].label == "回车写副本"`、`state.cfg.devices[0].label` 不变、未写盘（与点击内嵌「保存」相同：只提交工作副本）。
+  - (D) 打开设备对话框「单位」只读字段右键菜单（`rclick(dev_unit_ctx.last_field.center())` → `dev_unit_ctx.menu.is_some()` 且 `device_edit_menu_open()`）后改 label 并按 Enter：仍 `Dialog::Device(0)`、cfg 未变、未写盘（菜单抓键盘，Enter 不触发「保存」）。
+  - (E) `Dialog::Settings` 串口页（tab 0，`serial_draft` 已建）：按 Enter → `Dialog::None`（`保存` 而非 `应用`：`settings_applied_at None`）、`error None`、写盘 `devices[0].label` 不变且 `ports.len() == 1`；最后一条日志「设置已保存；本次改动不影响连接，保持在线。」。
+  - (F) `Dialog::Settings` Excel 页（tab 1，`excel_draft` 已建）改 `rows[0].scale = "2.5"` → Enter → `Dialog::None`、`error None`；写盘 `mappings[0] = ("ch4_main", 2.5)`；日志含「设置已保存；本次改动不影响连接，保持在线。」。
+  - (G) `Dialog::Settings` 上叠着拒存消息框（手工置 `error_prompt = Some(("设置校验失败", ["列映射倍率不是有效数字：x"]))`、`error = Some("列映射倍率不是有效数字：x")`）：按 Enter → `error_prompt None`（只按了它的默认 OK）、`dialog` 仍 `Settings`（同一帧没有连带按设置的「保存」）、`error` 仍是原文字、未写盘。
+  - (H) `Dialog::Diagnostics`：按 Enter → 仍 `Dialog::Diagnostics`（诊断对话框无默认保存）。
+- 未改：Esc 关闭/菜单 Esc 规则；`error_prompt` 的 Esc/Enter/Space 关框；`restart_prompt` 的 Esc→稍后（Enter 在重启框上仍不绑定任何按钮，见局限）；来源列点击循环与草稿模型（第 168–172 段）；其它对话框。
+
+### 验证
+- 定向 `cargo test -p alicat-app --bin AlicatFlowConsole --offline -- --test-threads=1 enter_key_presses_the_default_save_button_of_device_and_settings_dialogs_like_python`：首次编译通过；**1 passed，0 failed（6.91 s；编译+运行 36.2 s）**。
+- 全量 `cargo test --workspace --offline -- --test-threads=1`（all1900）：**rc=0，431 passed，0 failed，BAD=0**（app bin **226 passed**（新增 1 个），476.03 s；core lib 103，3.02 s；daemon_tests 14，9.69 s；config 9，0.19 s；其余同前；整个 cargo 命令 510.5 s；一次通过；无 d3d10warp 崩溃）；新测试与既有 225 个 app 测试全部 ok。
+- 全量测试照例重写已入库 docs/rust-verify/ui/ui_trend_chart_list.png 与 gauge_tolerance_10pct_card.png（提交前 git checkout 还原）；本轮无对话框/看板证据截图变化。
+
+### 已知差异与局限（P5c 第一百七十三段）
+1. **没有 Tab 焦点遍历**：Rust 这两个对话框没有键盘焦点环/autoDefault 按钮切换，Enter 一律等同「保存」；Python 里若用 Tab 把焦点移到「取消」或「应用」等 autoDefault 按钮上再按 Enter，会触发那个按钮（取消/应用/删除等），Rust 无法复现（既有缺口，非本段引入）。
+2. **「需要重启」消息框**：Python 的 QMessageBox 默认按钮是 AcceptRole 的「重启」，Enter 会按它；Rust 的重启框既有只处理 Esc→稍后，本段只做到「重启框打开时 Enter 不触发底下的设置保存」（`modal_child_open` 抑制），未把 Enter 绑到「重启」或「稍后」——保持既有行为，仅登记。
+3. **组合框弹出列表**：Python 的 QComboBox 弹出列表打开时 Enter 选中高亮项（不触发保存）；Rust 的来源列/其它组合目前是点击循环、没有弹出列表（既有视觉/交互差异，第 168–172 段登记），因此没有「弹出列表打开中」状态可抓——在这些循环组合上按 Enter 会直接触发「保存」。列表式 FlatCombo 尚未移植（下段候选）。
+4. **只对 Settings 与 Device 两个对话框生效**：按 Python `setDefault` 出现位置；Diagnostics/Help/About/ExitConfirm/Scan/Import 不加默认保存。诊断的零点校验确认框（Python 默认「取消」）Rust 既有只有一个确认/取消状态，不在本段范围。
+5. **只读页/页签**：全局设置安全/显示/运行页按 Enter 也会走与点击「保存」相同的整页收集（`SaveSafety`/`SaveDisplay`/`SaveSettings`，等价 `_collect` 全页）——与 Python 默认按钮在任意页都按一致。
+6. **连续/重复按键**：Enter 用帧级 `key_pressed` 检测（含按住自动重复帧）；保存成功后对话框关闭，重复帧不会再触发；校验失败时按住 Enter 会像 Python 一样反复尝试并停留同一错误。
+7. **Enter 在设备对话框的只读单位字段上**（无菜单）：Python 只读 QLineEdit 不消费 Return → 触发默认保存；Rust 同样触发保存（无文本编辑焦点时）。
+8. 仅离线验证（wgpu kittest 键盘事件 + 写盘/日志断言），未真机核对；未在真实桌面验证回车输入法组合键等；**构建 5（b807a2dc96dc9b03，源码 121d189）不含第 123–173 段**；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 Python 参考 3138d28。
+
