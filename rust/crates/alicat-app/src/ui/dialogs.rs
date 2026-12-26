@@ -874,9 +874,12 @@ fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String
 /// 0..1000 decimals 2; source scale/offset −1e9..1e9 decimals 6; singleStep default 1.0). `suffix` is the painted
 /// QDoubleSpinBox suffix (_MEASURE 91–92 管径 setSuffix(" mm"); the other spins have none). `group` = the field shows
 /// QDoubleSpinBox group separators (_MEASURE 89–90 满量程 / 最大设定 setGroupSeparatorShown(True), part 190).
+/// `special` = Qt special value text (none of the device spins use it). All device spins re-format on blur (part 195).
 #[allow(clippy::too_many_arguments)]
 fn spin_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, st: &mut EditCtxState, bounds: (f64, f64, f64, usize), clipboard_has_text: &mut bool, clipboard_override: Option<&str>, others_blocking: bool, suffix: &str, group: bool, special: &str) -> bool {
-    text_input_ctx(ui, p, rect, value, id, st, clipboard_has_text, clipboard_override, others_blocking, true, Some(bounds), suffix, group, special, false)
+    // Part 195: the spin fields also re-format on blur (QDoubleSpinBox::editingFinished) — pipe "12.5" → "12.50"
+    // (2 decimals), scale/offset "1.5" → "1.500000" (6 decimals); the grouped fields already did (part 190).
+    text_input_ctx(ui, p, rect, value, id, st, clipboard_has_text, clipboard_override, others_blocking, true, Some(bounds), suffix, group, special, true)
 }
 
 /// Read-only text field with the read-only QLineEdit's context menu (DeviceConfigDialog's 单位 field is a

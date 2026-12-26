@@ -22581,3 +22581,89 @@ fn settings_decimal_fields_reformat_on_blur_like_qdoublespinbox() {
     assert_eq!(sd(&h2).verify_tolerance, "5.000");
     drop(h2);
 }
+
+#[test]
+fn device_decimal_spin_fields_reformat_on_blur_like_qdoublespinbox() {
+    // P5c part 195 (R211): the device dialog's decimal QDoubleSpinBoxes re-format their text on editingFinished like Qt
+    // (part 194 did the settings pages; spin_input_ctx now passes blur_format = true):
+    //   管径 pipe_diameter      _MEASURE 91–92   range 0..1000   decimals 2, suffix " mm"  → typed "12.5" → blur "12.50"
+    //   换算比例 source_scale   _SOURCE          −1e9..1e9      decimals 6, no suffix     → typed "1.5" → blur "1.500000"
+    //   换算偏移 source_offset  _SOURCE          −1e9..1e9      decimals 6, no suffix     → typed "-0.25" → blur "-0.250000"
+    //   满量程 / 最大设定 (grouped, part 190)     decimals 3, suffix " mm"(no) → already re-formatted on blur
+    // Only rounding to the field's decimals — no range clamp (apply_to still rejects out-of-range text). The suffixes
+    // stay paint-only; the bound drafts hold just the number. While focused the typed text is kept as is.
+    use crate::ui::dialogs::{DeviceDraft, DialogResult};
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (900.0_f32, 640.0_f32);
+    let st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false);
+    let v = MainView::dialog_only(st, Dialog::Device(0));
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(8).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step(); h1.step();
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let ctrl_a = |h: &mut Harness<MainView>| {
+        let m = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: m }); h.step();
+        h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: false, repeat: false, modifiers: m }); h.step(); h.step();
+    };
+    let type_text = |h: &mut Harness<MainView>, txt: &str| { h.event(egui::Event::Text(txt.to_string())); h.step(); h.step(); };
+    let retype = |h: &mut Harness<MainView>, pos: egui::Pos2, txt: &str| { lclick(h, pos); ctrl_a(h); type_text(h, txt); };
+    let (_, pipe_rect) = h1.state().dialog_state.dev_pipe_ctx.last_field.expect("管径 field recorded");
+    let (_, scale_rect) = h1.state().dialog_state.dev_scale_ctx.last_field.expect("换算比例 field recorded");
+    let (_, off_rect) = h1.state().dialog_state.dev_offset_ctx.last_field.expect("换算偏移 field recorded");
+    assert_eq!((pipe_rect.width(), pipe_rect.height()), (250.0, 28.0), "device measurement fields are 28 px tall");
+    let draft = |h: &Harness<MainView>| -> DeviceDraft { h.state().dialog_state.device_draft.clone().expect("device draft") };
+    assert_eq!((draft(&h1).pipe_diameter.as_str(), draft(&h1).source_scale.as_str(), draft(&h1).source_offset.as_str()), ("0.00", "1.000000", "0.000000"), "initial drafts from cfg");
+    // (1) 管径: typed "12.5" stays as typed while focused; clicking 换算比例 blurs it → "12.50" (2 decimals)
+    retype(&mut h1, pipe_rect.center(), "12.5");
+    assert_eq!(draft(&h1).pipe_diameter, "12.5", "focused: typed text kept");
+    lclick(&mut h1, scale_rect.center());
+    h1.step(); h1.step();
+    assert_eq!(draft(&h1).pipe_diameter, "12.50", "管径 re-formats on blur with its 2 decimals");
+    // (2) 换算比例: typed "1.5" stays; clicking 换算偏移 blurs it → "1.500000" (6 decimals)
+    retype(&mut h1, scale_rect.center(), "1.5");
+    assert_eq!(draft(&h1).source_scale, "1.5");
+    lclick(&mut h1, off_rect.center());
+    h1.step(); h1.step();
+    assert_eq!(draft(&h1).source_scale, "1.500000", "换算比例 re-formats on blur with its 6 decimals");
+    assert_eq!(draft(&h1).source_offset, "0.000000", "the clicked offset field is unchanged (formatted from cfg)");
+    // (3) 换算偏移: typed "-0.25" → blur on 管径 → "-0.250000"
+    retype(&mut h1, off_rect.center(), "-0.25");
+    assert_eq!(draft(&h1).source_offset, "-0.25");
+    lclick(&mut h1, pipe_rect.center());
+    h1.step(); h1.step();
+    assert_eq!(draft(&h1).source_offset, "-0.250000", "换算偏移 re-formats on blur with 6 decimals (negatives kept)");
+    // (4) unparseable 管径: letters filtered to empty; blur leaves it empty; 应用 reports it and stays on the device dialog
+    retype(&mut h1, pipe_rect.center(), "abc");
+    assert_eq!(draft(&h1).pipe_diameter, "", "the numeric filter drops letters");
+    lclick(&mut h1, scale_rect.center());
+    h1.step(); h1.step();
+    assert_eq!(draft(&h1).pipe_diameter, "", "unparseable text stays as typed on blur");
+    let bad = draft(&h1);
+    h1.state_mut().apply_dialog_result(DialogResult::SaveDevice(0, bad));
+    assert_eq!(h1.state().dialog, Dialog::Device(0), "the invalid draft keeps the device dialog open");
+    assert_eq!(h1.state().dialog_state.error.as_deref(), Some("管径 不是有效数字："), "apply_to still validates the emptied text");
+    // (5) out-of-range text is rounded but not clamped: 管径 "1234.5" → blur → "1234.50", apply_to rejects > 1000
+    retype(&mut h1, pipe_rect.center(), "1234.5");
+    lclick(&mut h1, scale_rect.center());
+    h1.step(); h1.step();
+    assert_eq!(draft(&h1).pipe_diameter, "1234.50", "rounded to 2 decimals, not clamped to the 1000 range");
+    let mut dev_p = demo_config().devices[0].clone();
+    draft(&h1).apply_to(&mut dev_p).expect("apply_to parses the rounded text (it has no range check for 管径)");
+    assert_eq!(dev_p.pipe_diameter_mm, 1234.5, "apply_to writes the rounded value unclamped (Qt's spin box would clamp to 1000 before _collect)");
+    // (6) the grouped fields keep their behaviour (already re-formatted on blur since part 190): typed "1234.5" in 满量程 →
+    // blur → "1,234.500" (3 decimals + thousands separators)
+    let (_, full_rect) = h1.state().dialog_state.dev_full_ctx.last_field.expect("满量程 field recorded");
+    retype(&mut h1, full_rect.center(), "1234.5");
+    assert_eq!(draft(&h1).full_scale, "1234.5");
+    lclick(&mut h1, scale_rect.center());
+    h1.step(); h1.step();
+    assert_eq!(draft(&h1).full_scale, "1,234.500", "grouped field: 3 decimals + separators on blur");
+    drop(h1);
+}

@@ -8033,3 +8033,45 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 7. blur_format 是新加的显式开关（text_input_ctx 第 15 个参数，函数已带 #[allow(clippy::too_many_arguments)] 同类风格）：只有三个设置小数框传 true；分组字段（group）与特殊值字段（special 非空）不依赖它；其它数值框传 false，行为逐位不变。参数继续增多后续可考虑收成小结构体。
 8. 仅离线 wgpu kittest 一档 984×807 像素/状态断言（新增 1 个 kittest + 更新 1 个既有测试的断言与刷新 1 张入库图 settings_display_editable.png）；未真机、未真桌面、未在 Python 里逐项实测 editingFinished 文本（依据 Qt QAbstractSpinBox/QDoubleSpinBox 公开语义与 compact_settings 的 decimals 参数）。
 9. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–194 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。
+
+---
+
+## P5c（第一百九十五段）：设备对话框的小数 QDoubleSpinBox 也开失焦重排（editingFinished）——管径（2 位小数，「 mm」）键入 "12.5" 失焦 → "12.50"；换算比例 / 换算偏移（6 位小数）键入 "1.5" 失焦 → "1.500000"、"-0.25" → "-0.250000"；spin_input_ctx 转发 blur_format = true（R211）
+
+> R211（第 195 段）。第 194 段给设置页三个小数框开了失焦重排，并在局限①记下：设备对话框的小数 QDoubleSpinBox（管径 decimals 2、换算比例/偏移 decimals 6）在 Python 里失焦同样会重排，但 spin_input_ctx 仍传 blur_format=false。本段把 spin_input_ctx 转发给 text_input_ctx 的 blur_format 由 false 改为 true（一行）：设备对话框 5 个数值框的失焦行为都对齐 QDoubleSpinBox::editingFinished——管径键入 "12.5" 失焦 → "12.50"（后缀「 mm」仍纯绘制在数字后）；换算比例键入 "1.5" 失焦 → "1.500000"；换算偏移键入 "-0.25" 失焦 → "-0.250000"；分组字段（满量程/最大设定）本就走第 190 段分组重排，不受影响。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python @ 3138d28 未改；alicat_console/ui/compact_device_dialog.py）
+- _MEASURE（86–93）：管径 pipe_diameter：spin，range (0, 1000)，decimals 2，suffix " mm"；_field 265–268：widget = self._spin(*opts["range"], opts["decimals"])；if opts.get("group"): setGroupSeparatorShown(True)；if opts.get("suffix"): setSuffix(opts["suffix"])。满量程/最大设定 0..1e9 decimals 3 group=True（第 190 段分组 / 第 189 段无后缀）。
+- _SOURCE 的换算比例 / 换算偏移：QDoubleSpinBox，range (−1e9, 1e9)，decimals 6，singleStep 默认 1.0，无 suffix（既有 device_spin 测试注释记录的 _MEASURE/_SOURCE 参数：scale/offset −1e9..1e9 decimals 6）。
+- QAbstractSpinBox::editingFinished：焦点离开时把行编辑文本按 decimals 重排（"12.5" → "12.50"、"1.5" → "1.500000"、"-0.25" → "-0.250000"、"12.34" 不变）；同时 QDoubleSpinBox::setValue 会把超出 range 的值钳到上下限（Rust 的 apply_to 对管径没有上限检查、对换算比例只检查非负有限——见局限 2）。
+
+### Rust 改动（rust/crates/alicat-app/src/ui/dialogs.rs，LF）
+- spin_input_ctx（878–882 起）：转调 text_input_ctx 的最后一个参数由 false 改为 true——`text_input_ctx(ui, p, rect, value, id, st, clipboard_has_text, clipboard_override, others_blocking, true, Some(bounds), suffix, group, special, true)`；上方注释（880–881）说明：设备 spin 字段现在也在失焦时重排（QDoubleSpinBox::editingFinished）——管径 "12.5" → "12.50"（2 位小数）、换算比例/偏移 "1.5" → "1.500000"（6 位小数），分组字段早已如此（第 190 段）。
+- spin_input_ctx 的文档注释（875–877）补一句：special = Qt 特殊值文本（设备 spin 均未用）；所有设备 spin 在失焦时重排（第 195 段）。
+- 函数签名、其它参数、text_input_ctx 的失焦重排逻辑（第 194 段：blurred && spin_bounds.is_some() → format!("{:.*}", decimals, v)，group 时再套 group_decimal_text，special 且 v==0 → special）、设置页三个字段（blur_format=true）、回读容差（special "自动"）、整数字段、其它控件均未改。效果：设备对话框的管径/换算比例/换算偏移现在与设置页三个小数框同样在焦点离开时按各自 decimals 重排；聚焦期间仍是键入原样；只舍入不钳制范围。
+
+### 测试（rust/crates/alicat-app/src/ui/snapshot_tests.rs，LF）
+- 新 wgpu kittest device_decimal_spin_fields_reformat_on_blur_like_qdoublespinbox（22586 行起；持 RENDER_LOCK；Device(0) 对话框 900×640）：
+  - 字段来自 dev_pipe_ctx.last_field / dev_scale_ctx.last_field / dev_offset_ctx.last_field（管径 rect 250×28）；初始草稿 (pipe_diameter, source_scale, source_offset) == ("0.00", "1.000000", "0.000000")。
+  - (1) 管径中心点点击、Ctrl+A、键入 "12.5" → 聚焦中草稿 "12.5"；点换算比例中心失焦 → 草稿 pipe_diameter == "12.50"（2 位小数）。
+  - (2) 换算比例键入 "1.5" → 聚焦 "1.5"；点换算偏移中心失焦 → source_scale == "1.500000"（6 位小数），被点的 source_offset 仍 "0.000000"。
+  - (3) 换算偏移键入 "-0.25" → 聚焦 "-0.25"；点管径中心失焦 → source_offset == "-0.250000"（负数保留）。
+  - (4) 管径键入 "abc" → 过滤为空 → 草稿 ""；点换算比例失焦仍 ""；apply_dialog_result(SaveDevice(0, bad)) → 仍停在 Dialog::Device(0)，dialog_state.error == Some("管径 不是有效数字：")。
+  - (5) 管径键入 "1234.5"、点换算比例失焦 → 草稿 "1234.50"（只舍入不钳到 1000）；apply_to 成功并写 pipe_diameter_mm == 1234.5（apply_to 对管径不做上限检查，未钳制；Qt 的 spin 会先钳到 1000——记入局限）。
+  - (6) 分组字段保持既有行为：满量程键入 "1234.5" → 点换算比例失焦 → "1,234.500"（3 位小数 + 千分位）。
+- 既有 device_spin_boxes_context_menu_and_step_like_python_double_spinbox（Step/选择/菜单/粘贴/"abc" 等）原样通过；device_measure_grouped_spin_fields_like_python（第 190 段）原样通过；第 189/192 段 pixel 测试所在的 spin_ 不在本段重跑（改动只经 spin_input_ctx 的设备路径，设置页走直接 text_input_ctx 调用，未变）——全量覆盖。
+- 无入库截图变化（设备对话框的入库参考图本就不由这些 kittest 写 docs；全量后 git status 只应有 dialogs.rs / snapshot_tests.rs 改动）。
+
+### 验证
+- 首跑新测试与两个既有设备 spin 测试各 1 passed（新测试本体 1.69 s；既有 spin 菜单测试 3.22 s；分组测试 2.74 s；三次含重编译合计 30.1 s）。
+- 回归 device_ 过滤：39 passed，0 failed，211 filtered out（108.84 s；含重编译 111.2 s；原 38 + 新 1；无既有断言需要改）。
+- 全量 cargo test --workspace --offline -- --test-threads=1（all1978）→ **rc=0，455 passed，0 failed**（app bin **250 passed**（新增 1 个），573.43 s；core lib 103，2.99 s；daemon_tests 14，10.15 s；config 9，0.19 s；其余同前；整个 cargo 命令 608.6 s；一次通过；无 d3d10warp 崩溃；无入库截图变化；照例两张无关 PNG 如有重写已还原）。
+
+### 已知差异与局限（P5c 第一百九十五段）
+1. 本段的改动只有 spin_input_ctx 的 blur_format 开关一行 + 注释；第 194 段的其余局限仍然成立：只舍入到字段小数位、不做范围钳制；重排发生在焦点转到另一控件的下一帧；聚焦期间保持键入原样。
+2. 管径的 range 上限（0..1000）在 Rust apply_to 中本来就没有检查：键入 "1234.5" 失焦显示 "1234.50"，apply_to 写回 pipe_diameter_mm = 1234.5（Qt 的 QDoubleSpinBox 会在 setValue 时钳到 1000）。本段只对齐失焦文本重排，未改量程校验/钳制；换算比例只要求非负有限、换算偏移只要求有限，同样不按 spin 的 ±1e9 范围检查——均为既有行为，未在本段扩大范围。
+3. 换算比例要求非负有限（apply_to 的 parse：!v.is_finite() || v < 0.0 → 必须是非负有限数字），而 Python 的 QDoubleSpinBox range 下限是 −1e9：键入负数失焦会重排为 6 位小数，但 apply_to 仍拒绝——既有校验差异，未改。
+4. 右键菜单打开期间（surrender_focus）不算失焦；菜单粘贴文本后若未恢复焦点，下一帧会按 decimals 重排（如粘贴 "12" 到管径 → "12.00"）——既有 device_spin 测试的粘贴步骤都针对满量程（分组字段，行为同前）并通过。
+5. 设备对话框仍没有整数 spin 字段；显示名称（QLineEdit）与只读单位框不受影响；设置页六个数值框仍没有 Spin 右键菜单与 Step up/down（Step 结果格式化/归零逻辑已在 text_input_ctx 中就绪，未接菜单）。
+6. 仅离线 wgpu kittest（Device(0) 900×640）状态断言；无渲染帧像素断言（后缀纯绘制由第 189 段 pixel 测试覆盖；本段失焦重排只改草稿字符串）；未真机、未真桌面、未在 Python 里逐项实测 editingFinished 文本（依据 Qt QAbstractSpinBox/QDoubleSpinBox 公开语义与既有 _MEASURE/_SOURCE 参数记录）。
+7. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–195 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。
