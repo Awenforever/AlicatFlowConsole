@@ -185,7 +185,11 @@ impl DeviceDraft {
         let full_scale = parse(&self.full_scale, "满量程")?;
         let max_setpoint = parse(&self.max_setpoint, "最大设定")?;
         let pipe = parse(&self.pipe_diameter, "管径")?;
-        let _ = parse(&self.source_scale, "换算比例")?;
+        // Part 200 (R216): compact_device_dialog _formula 294–297 + _collect 422–423: 换算比例 and 换算偏移 are
+        // QDoubleSpinBox(−1e9, 1e9, 6) read with float(scale.value()) / float(offset.value()); excel_loader 395/571
+        // multiplies raw × scale + offset. A negative (or zero) factor is valid — no non-negative rule in Python.
+        let scale: f64 = self.source_scale.trim().parse().map_err(|_| format!("换算比例不是有效数字：{}", self.source_scale.trim()))?;
+        if !scale.is_finite() { return Err("换算比例必须是有限数字".into()); }
         let offset: f64 = self.source_offset.trim().parse().map_err(|_| format!("换算偏移不是有效数字：{}", self.source_offset.trim()))?;
         if !offset.is_finite() { return Err("换算偏移必须是有限数字".into()); }
         if max_setpoint > full_scale && full_scale > 0.0 { return Err("最大设定不能大于满量程".into()); }

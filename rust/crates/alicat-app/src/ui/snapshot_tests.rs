@@ -22763,14 +22763,25 @@ fn device_decimal_spin_fields_reformat_on_blur_like_qdoublespinbox() {
     lclick(&mut h1, scale_rect.center());
     h1.step(); h1.step();
     assert_eq!(draft(&h1).pipe_diameter, "123.50");
-    // (6) 换算比例 negative: "-1.5" is inside −1e9..1e9 → acceptable → blur "-1.500000"; apply_to keeps its non-negative rule
+    // (6) 换算比例 negative: "-1.5" is inside −1e9..1e9 → acceptable → blur "-1.500000". Part 200 (R216): Python
+    // _formula 294–297 creates scale/offset as QDoubleSpinBox(−1e9, 1e9, 6) and _collect 422–423 reads them with
+    // float(scale.value()) / float(offset.value()); excel_loader 395/571 uses raw × scale + offset. Negative (or zero)
+    // factors are valid in Python, so the old Rust-only non-negative rule for 换算比例 is removed: apply_to accepts it.
     retype(&mut h1, scale_rect.center(), "-1.5");
     assert_eq!(draft(&h1).source_scale, "-1.5");
     lclick(&mut h1, off_rect.center());
     h1.step(); h1.step();
     assert_eq!(draft(&h1).source_scale, "-1.500000", "negative scale is inside the spin range → formatted with 6 decimals");
     let mut dev_neg = demo_config().devices[0].clone();
-    assert_eq!(draft(&h1).apply_to(&mut dev_neg).unwrap_err(), "换算比例 必须是非负有限数字", "apply_to keeps its non-negative rule for 换算比例");
+    draft(&h1).apply_to(&mut dev_neg).expect("part 200 (R216): a negative 换算比例 is valid like Python (float(scale.value()), range −1e9..1e9)");
+    assert_eq!(dev_neg.pipe_diameter_mm, 123.5, "apply_to wrote the device fields (the scale itself lives in the mapping draft)");
+    // the signed parse still reports unparseable / non-finite text
+    let mut bad_sc = draft(&h1); bad_sc.source_scale = String::new();
+    let mut dev_bad = demo_config().devices[0].clone();
+    assert_eq!(bad_sc.apply_to(&mut dev_bad).unwrap_err(), "换算比例不是有效数字：", "empty text is reported like 换算偏移");
+    bad_sc.source_scale = "inf".into();
+    assert_eq!(bad_sc.apply_to(&mut dev_bad).unwrap_err(), "换算比例必须是有限数字", "non-finite text is rejected");
+    bad_sc.source_scale = "-1.5".into();
     retype(&mut h1, scale_rect.center(), "1.5");
     lclick(&mut h1, off_rect.center());
     h1.step(); h1.step();

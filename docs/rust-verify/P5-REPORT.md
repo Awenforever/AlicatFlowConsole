@@ -8257,3 +8257,38 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. 显示/安全页大测试的拒绝路径改为程序化无效草稿（因为真实 Qt 键入无法留下无效文本）；因此「实际/设定容差不是有效数字」「趋势时间窗口必须是整数秒」等错误消息仍存在于 apply_to（对程序化/导入草稿），但不再能从键入自然触发。
 7. 仅离线：PySide6 6.9.3 offscreen 探针（参考 venv，只读）+ wgpu kittest 逐字符键入模拟；未真机、未真实桌面键盘、未在 Windows 真实窗口的 PySide6 里逐键探测（offscreen 下 interpretText/validate/clearFocus 结果一致）；探针脚本与临时目录已随 scratch 清理。
 8. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–199 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。
+
+---
+
+## P5c（第二百段）：换算比例负值/零值合法化对齐 Python——`DeviceDraft::apply_to`（设备对话框应用/保存）不再要求换算比例非负，改为有符号有限解析（不可解析报「换算比例不是有效数字：…」、非有限报「换算比例必须是有限数字」）；依据 Python `compact_device_dialog.py` `_formula` 294–297（scale / offset 皆为 `QDoubleSpinBox(-1e9, 1e9, 6)`）与 `_collect` 422–423（`float(self.scale.value())` / `float(self.offset.value())`）及 `excel_loader.py` 395/571（`raw × scale + offset` 无符号限制）；R211 kittest (6) 更新（负比例 apply_to 成功；空串 / `inf` 仍报错）（R216）
+
+> R216（第 200 段）。第 195 段起设备对话框小数框的失焦重排/回车 interpret 已按真实 PySide6 探针校正（第 199 段）；但 `DeviceDraft::apply_to` 里换算比例仍沿用早期从「非负」假设写的 `parse(&self.source_scale, "换算比例")?`（共享 parse 要求 `v ≥ 0` 且有限），而换算偏移早已是有符号有限解析。本轮核对 Python 参考：比例/偏移都是 `QDoubleSpinBox(-1e9, 1e9, 6)`，`_collect` 直接 `float(scale.value())`/`float(offset.value())`，Excel 装载按 `raw × scale + offset` 计算，没有任何非负限制——负数/零倍率在原版合法。这是 Rust-only 的校验差异（第 197/198/199 段一直列为局限②/②）；本段去掉它。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python @ 3138d28 未改；alicat_console/ui/compact_device_dialog.py、alicat_console/excel_loader.py）
+- `_formula`（283–298）：`scale = self._spin(-1e9, 1e9, 6, 98)`（294）、`offset = self._spin(-1e9, 1e9, 6, 98)`（296）；`_spin`（318–321）：`QDoubleSpinBox(); setRange(lo, hi); setDecimals(decimals); setFixedWidth(width)`。
+- `_collect`（399–425）：422 `mapping.scale = float(self.scale.value())`；423 `mapping.offset = float(self.offset.value())`——无符号检查、无范围检查（值由 QDoubleSpinBox 保证在 −1e9..1e9）。
+- `excel_loader.py` 395 `float(raw) * float(mapping.scale) + float(mapping.offset)`、571 `value = float(raw) * float(mapping.scale) + float(mapping.offset)`——负比例/零比例/负偏移都是合法公式参数。
+- Rust 改前（dialogs.rs 188）：`let _ = parse(&self.source_scale, "换算比例")?;`——共享 parse（179–184）对 `!v.is_finite() || v < 0.0` 返回「{name} 必须是非负有限数字」，于是输入或程序化草稿里的负换算比例（如「-1.500000」）在点 应用/保存 时被拒并弹「设置校验失败：换算比例 必须是非负有限数字」，而同一行的换算偏移（189–190）却允许负数。与 Python 不符。
+
+### Rust 改动（rust/crates/alicat-app/src/ui/dialogs.rs，LF）
+- `DeviceDraft::apply_to`（188–190 → 新 188–193）：注释说明依据（_formula 294–297 + _collect 422–423 + excel_loader 395/571：比例/偏移为 QDoubleSpinBox(−1e9, 1e9, 6)，float(scale.value()) / float(offset.value())，raw × scale + offset；负数或零因子在 Python 合法，无「非负」规则）。代码由 `let _ = parse(&self.source_scale, "换算比例")?;` 改为：
+  let scale: f64 = self.source_scale.trim().parse().map_err(|_| format!("换算比例不是有效数字：{}", self.source_scale.trim()))?;
+  if !scale.is_finite() { return Err("换算比例必须是有限数字".into()); }
+  （变量 scale 仅用于验证；apply_to 本来就不把 scale 写入 device——它住在 mapping 草稿里，由 apply_mappings / 保存流程处理，未改）。换算偏移保持原样（有符号有限）。
+- 未改：`parse` 辅助（满量程/最大设定/管径仍非负有限）；max_setpoint ≤ full_scale 校验；label/unit_id/port_id/role 回退（第 191/184 段）；apply_to 其它字段写入；apply_mappings（Excel 页映射表）的倍率/偏移规则（错误消息「列映射倍率必须是有限数字」等，属另一条路径）；保存/应用 UI 流程；其它对话框、Python 参考。
+
+### 测试更新（rust/crates/alicat-app/src/ui/snapshot_tests.rs，LF；无新增测试）
+- R211 kittest `device_decimal_spin_fields_reformat_on_blur_like_qdoublespinbox` 第 (6) 段：注释说明 Python 依据；保留：换算比例逐字键入 "-1.5" → 焦点 "-1.5" → 失焦 "-1.500000"（spin 范围内只格式化，第 199 段语义）；把 `assert_eq!(draft(&h1).apply_to(&mut dev_neg).unwrap_err(), "换算比例 必须是非负有限数字", …)` 改为 `draft(&h1).apply_to(&mut dev_neg).expect("part 200 (R216): a negative 换算比例 is valid like Python (float(scale.value()), range −1e9..1e9)")` 并断言 `dev_neg.pipe_diameter_mm == 123.5`（apply_to 成功写入了设备字段；比例本身在 mapping 草稿）；新增有符号解析的错误路径断言：程序化把 `bad_sc.source_scale = ""` → apply_to Err("换算比例不是有效数字：")（与换算偏移空串同风格）；`"inf"` → Err("换算比例必须是有限数字")；随后恢复草稿比例 "-1.5" 并继续原有步骤：retype "1.5" → 失焦 "1.500000" 复原、(7) 满量程 "1234.5" → "1,234.500"、(8) 管径 "abc" → "" → 失焦回退 "123.50"、(9) 程序化 `bad.pipe_diameter = ""` 的 SaveDevice(0,bad) 仍停在 Device(0)、error Some("管径 不是有效数字：")。
+- 其它测试未改：全量检索 `必须是非负有限数字` 在设备对话框 apply_to 路径只有 R211 这一处断言（另两处 3616/3618 是手动设定输入节流的「手动设定失败 · 必须是非负有限数字」，属于设定值输入校验，与本项无关、未改；apply_mappings 的「换算比例不是有效数字」18866 行属 Excel 映射路径，未改）。
+
+### 验证
+- 修改后编译通过（含重编译）；R211 kittest：1 passed，0 failed（2.11 s）；R214 enter_key kittest：1 passed，0 failed（4.52 s）；`device_` 过滤：39 passed，0 failed，213 filtered out（108.34 s）；三次含重编译合计 137.5 s；无截图变化（git status 仅 dialogs.rs / snapshot_tests.rs）。
+- 全量 cargo test --workspace --offline -- --test-threads=1（all1984）→ **rc=0，457 passed，0 failed**（app bin **252 passed**（与上轮同：无新增测试；R211 断言更新），699.68 s；daemon_tests 14，9.44 s；core lib 103，2.99 s；config 9，0.15 s；其余同前；整个 cargo 命令 783.6 s；一次通过；无 d3d10warp 崩溃；无入库截图变化；照例两张无关 PNG 如有重写已还原）。
+
+### 已知差异与局限（P5c 第二百段）
+1. 仅去掉换算比例的符号限制；apply_to 现在只校验「可解析为有限 f64」。量程 ±1e9 由 spin 的键入验证器/Step 钳制保证（第 199 段：键入超范围被逐键拒绝或回退、Step 钳到 [−1e9, 1e9]）；若程序化把可解析但超过 ±1e9 的文本（如 "2e9"）写入草稿，apply_to 不会报量程错（只报有限/解析）——Python 的 QDoubleSpinBox.setValue 会钳到 ±1e9。属于既有的「apply_to 不做 spin 量程校验」家族（满量程/最大设定/管径/缩放等程序化草稿同理），未在本段扩大改动。
+2. apply_to 只验证换算比例文本；mapping.scale 的实际写入仍走 apply_mappings（Excel 页映射向导）与保存流程，未改。apply_mappings 对倍率另有「列映射倍率必须是有限数字」等规则（Excel 映射草稿，第 8762/8764 行测试覆盖），与设备对话框换算比例不是同一条路径，保持原样。
+3. 「换算比例不是有效数字：…」「换算比例必须是有限数字」是 Rust 的解析/有限错误消息，为与换算偏移既有消息（「换算偏移不是有效数字：…」「换算偏移必须是有限数字」）对称而写；Python 端由 float()/ _collect 异常在对话框层显示（既有错误文案策略未变）。正常键入不会产生这两条（验证器逐键挡住/回退，第 199 段），只有程序化草稿或非 UI 来源可达。
+4. 数值验证器本身仍是第 199 段的探针拟合近似（locale、单个 "-" 归类、group 逗号严格性、整串粘贴拒绝等局限见 P5-REPORT 第一百九十九段）；本段未改验证器/失焦/回车/Step 行为。
+5. 仅离线：R211/R214 kittest 与 `device_` 过滤；未真机、未真桌面、未在 Python 里实际键入负倍率保存（依据参考源码 283–298、399–425、395/571 与既有探针；Python 参考仓 3138d28 未改未跑）。
+6. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–200 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。
