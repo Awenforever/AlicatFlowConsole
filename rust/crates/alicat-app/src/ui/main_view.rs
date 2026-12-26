@@ -6761,7 +6761,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         tx += widgets::text_width(ui, &temp, &tf) + 8.0;
         widgets::icon(&cp, Rect::from_min_size(pos2(tx, ty - 6.0), vec2(12.0, 12.0)), Icon::Target, Color32::from_rgb(0x7C, 0x3A, 0xED), 1.4);
         tx += 15.0;
-        let press = if snap.online { alicat_core::units::format_pressure(snap.pressure, "kPa") } else { "— kPa".to_string() };
+        let press = grid_pressure_text(snap.online, snap.pressure);
         widgets::text(&cp, pos2(tx, ty), Align2::LEFT_CENTER, &press, tf.clone(), MUTED_TEXT);
         tx += widgets::text_width(ui, &press, &tf) + 9.0;
         if tx + 40.0 < right - 8.0 {
@@ -6850,7 +6850,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // online telemetry is laid out right-to-left so long values never collide with the icons
         let tf = theme::regular(11.5);
         let temp = format!("{} °C", fmt_num(snap.temperature, 1));
-        let press = alicat_core::units::format_pressure(snap.pressure, "kPa");
+        let press = list_pressure_text(snap.pressure);
         let tw = widgets::text_width(ui, &temp, &tf);
         let pw = widgets::text_width(ui, &press, &tf);
         let press_x = right - 124.0 - pw;
@@ -7996,4 +7996,37 @@ mod dblclick_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+}
+
+/// Device-card pressure text for the grid card: online snapshots are PSIA and go through the same
+/// Python units.format_pressure conversion as view_state.absolute_text (kPa, 1 decimal); offline keeps
+/// the historical placeholder.
+pub(crate) fn grid_pressure_text(online: bool, pressure: Option<f64>) -> String {
+    if online { alicat_core::units::format_pressure(pressure, "kPa") } else { "— kPa".to_string() }
+}
+
+/// Device-card pressure text for the list card: same Python format_pressure(snap.pressure, "kPa").
+pub(crate) fn list_pressure_text(pressure: Option<f64>) -> String {
+    alicat_core::units::format_pressure(pressure, "kPa")
+}
+
+#[cfg(test)]
+mod pressure_text_tests {
+    use super::*;
+
+    #[test]
+    fn card_pressure_text_matches_python_format_pressure() {
+        // Python: format_pressure(14.89, "kPa") == "102.7 kPa", format_pressure(14.93, "kPa") == "102.9 kPa"
+        assert_eq!(grid_pressure_text(true, Some(14.89)), "102.7 kPa");
+        assert_eq!(grid_pressure_text(true, Some(14.93)), "102.9 kPa");
+        assert_eq!(list_pressure_text(Some(14.89)), "102.7 kPa");
+        assert_eq!(list_pressure_text(Some(14.93)), "102.9 kPa");
+        // Demo SimulatorBus feeds 101.3 (same as Python simulator.py:23); Python prints "698.4 kPa".
+        assert_eq!(grid_pressure_text(true, Some(101.3)), "698.4 kPa");
+        assert_eq!(list_pressure_text(Some(101.3)), "698.4 kPa");
+        // Offline / missing values.
+        assert_eq!(grid_pressure_text(false, Some(14.89)), "— kPa");
+        assert_eq!(grid_pressure_text(false, None), "— kPa");
+        assert_eq!(list_pressure_text(None), "—");
+    }
 }
