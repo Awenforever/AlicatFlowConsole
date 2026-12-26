@@ -461,3 +461,13 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 改动（`main_view.rs` 列表卡 `paint_device_card`）：身份轨由 `left+5..9, top+8..bottom-8, 圆角2` 改为 `CardBorder._paint_link_bar`：`left+1.4..4.6, top+9..bottom-9, 圆角2`；来源按钮 `Icon::List` → `Icon::SourceBars`（#667085，14px 区 13px 绘制）；在线/离线元信息的温度 `Icon::Gauge #D94F4F` → `Icon::Thermometer #EF4444`、压力 `Icon::Target` → `Icon::Pressure #7C3AED`、风速 `Icon::Sliders ACCENT` → `Icon::Wind #3B82F6`。`snapshot_tests.rs` 的 link-bar 采样列统一为 left+3.0（两视图）。
 - 验证：重编译后单独重跑 `reconnecting_card_link_bar…` ok（28.89 s）、`hover_matrix_device_card_ring_in_list_and_grid_views` ok（17.61 s）、`card_drag_grip…` ok（24.69 s）、`snapshot_main_demo_excel_selected` ok（7.12 s）；新列表快照 `ui_main_demo_excel_selected.png` 覆盖 `docs/rust-verify/ui/main_demo_excel_selected.png`。裁剪对照：新 Rust 列表卡的轨贴左边框、温度/压力/风速/来源/齿轮/拖拽图标与 Python 参考一致（红 thermometer、紫 dial、蓝三横线、三竖条）。
 - 尚未做：列表卡字号/行距的 CardMetrics 级逐项核对（本轮仅改轨与图标；现有列表字号在 s=1 面板约 650 时与参考肉眼接近）、趋势图的空/断线/曲线形态细节、hover/告警态。
+
+### 13.21 R255c（2026-12-27 03:44–03:57）：构建 8（含 R255/R255b 卡片 UI 修复）产物、部署 valentines 与真机截屏受阻记录
+
+- **构建 8**（`rust/packaging/build-release.ps1 -Profile release`，rc=0，Release 已编译 4.39 s，续签+打包成功）：
+  - app `AlicatFlowConsole.exe`：40,590,880 B，sha256 `b3e52956e2d84034145057f1daa8211303cfc7a13cc3e4f0d6c2d66616f8776d`，mtime 03:50:00，签名 Valid（DigiCert 时间戳）。
+  - `setup.exe`：32,059,424 B，sha256 `4496dd7e55a09d142b17d06f0f467d8c6430d5038baeb2f5109ddf7ed7daabaa`（Valid+时间戳）；`payload.zip`：37,355,842 B，sha256 `13c2c442d11ab8ae79ae831e41a9d51955d62509e36027f0a8e1d37e1c1a3475`。
+- **部署 valentines（测试机，用户已授权）**：scp setup.exe+payload.zip 到 `C:\Users\king_\AppData\Local\Temp\alicat-deploy-build8`（远端哈希一致 4496dd7e…/13c2c442…）→ 备份 config 到该目录 → 会话 1 计划任务 `dsh-alicat-inst8`（/it /rl highest）运行 `setup.exe --silent --scope machine -Wait`：**rc=0**；安装 exe 40,590,880 B、mtime 03:50:57、sha256 `b3e52956…f8776d`（= 构建 8）；config 前后均 4563 B、`107e135e7b7842a2…`、mtime 01:58:55 **未变**；无进程；无 tare-history.json。即为含 R255 网格卡片几何/CardMetrics/图标 + R255b 列表轨/图标修复的构建。
+- **真机截屏受阻**：以 `--demo --control-port 47421` 启动构建 8（pid 29336，session 1，hwnd 23072286，rect 418,128–1818,1003）成功，但 **valentines 桌面当前已锁屏 `LogonUI=1`** → `SetForegroundWindow` 无效（fg=False），CopyFromScreen 只得到锁屏画面（PNG 6471 B，不能作为 UI 证据）。**未获得构建 8 真机 UI 截图**；待在用户解锁 valentines（或 ustc-mw）后重跑截图任务并肉眼/并排复核 125% DPI、落点 1120×700 的新卡片。
+- **清理**：停 pid 29336；删任务 dsh-alicat-b8a / b8s / inst8（rc=0）；删 `alicat-vt`（6 项）与 `alicat-deploy-build8`（5 项）复查不存在；无进程；valentines 保留构建 8（b3e52956…），config 107e135e… 未变，LogonUI=1。ustc-mw 未触碰（构建 7 ea2fd19e… 仍在）。
+- **测试**（build 8 之后同源码再跑）：R255 旧测例全量 251 passed/3 failed（旧期望）→ 更新后重跑 3 项 + snapshot grid + grid_height_room + ui_size_matrix 全过；R255b 列表轨/图标修改重编译后重跑 linkbar/hover ring/drag grip/snapshot_main_demo_excel_selected 全过。**更新测试后的全量 254 项仍未整轮重跑。**
