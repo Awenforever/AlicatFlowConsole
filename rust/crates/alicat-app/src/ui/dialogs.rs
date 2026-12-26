@@ -509,6 +509,12 @@ pub struct DialogState {
     /// Focus / edit state of the Settings 安全 page 回读容差 field (part 193): it formats on blur like a
     /// QDoubleSpinBox (3 decimals) and shows the special value text 「自动」 at 0. Menu wiring is still open.
     pub set_tol_ctx: EditCtxState,
+    /// Focus/edit states of the three decimal QDoubleSpinBoxes on the Settings 显示/安全 pages (part 194): 实际/设定容差
+    /// (decimals 1), 缩放倍数 (decimals 2, manual mode) and 设定值渐变时间 (decimals 1). Used for the editingFinished
+    /// blur re-format; their Spin right-click menus are not wired yet.
+    pub set_tol_pct_ctx: EditCtxState,
+    pub set_scale_ctx: EditCtxState,
+    pub set_ramp_ctx: EditCtxState,
     pub settings_tab: usize,
     pub device_tab: usize,
     pub search: String,
@@ -713,7 +719,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), set_tol_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, enter_save: false, dev_src_popup: None, excel_src_popup: None, excel_src_popup_field: None, excel_src_popup_options: Vec::new(), excel_table_scroll: 0.0, excel_scroll_drag: None, last_excel_scroll_geom: None, serial_table_scroll: 0.0, serial_table_drag: None, last_serial_scroll_geom: None, serial_cand_scroll: 0.0, serial_cand_drag: None, last_serial_cand_scroll_geom: None, serial_page_scroll: 0.0, serial_page_content_h: 0.0, dev_combo_popup: None, set_combo_popup: None, set_combo_field: None, set_combo_options: Vec::new(), serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_port_active: 0, diag_port_scroll: 0.0, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), set_tol_ctx: EditCtxState::default(), set_tol_pct_ctx: EditCtxState::default(), set_scale_ctx: EditCtxState::default(), set_ramp_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, enter_save: false, dev_src_popup: None, excel_src_popup: None, excel_src_popup_field: None, excel_src_popup_options: Vec::new(), excel_table_scroll: 0.0, excel_scroll_drag: None, last_excel_scroll_geom: None, serial_table_scroll: 0.0, serial_table_drag: None, last_serial_scroll_geom: None, serial_cand_scroll: 0.0, serial_cand_drag: None, last_serial_cand_scroll_geom: None, serial_page_scroll: 0.0, serial_page_content_h: 0.0, dev_combo_popup: None, set_combo_popup: None, set_combo_field: None, set_combo_options: Vec::new(), serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_port_active: 0, diag_port_scroll: 0.0, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
 }
 
 impl DialogState {
@@ -787,16 +793,17 @@ fn text_input_impl(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut Strin
 /// QLineEdit and the other fields are QComboBox / QDoubleSpinBox). Same shared EditCtxState helpers as the five
 /// search / inline inputs; the menu covers the whole field rect.
 #[allow(clippy::too_many_arguments)]
-fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, st: &mut EditCtxState, clipboard_has_text: &mut bool, clipboard_override: Option<&str>, others_blocking: bool, numeric: bool, spin_bounds: Option<(f64, f64, f64, usize)>, suffix: &str, group: bool, special: &str) -> bool {
+fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, st: &mut EditCtxState, clipboard_has_text: &mut bool, clipboard_override: Option<&str>, others_blocking: bool, numeric: bool, spin_bounds: Option<(f64, f64, f64, usize)>, suffix: &str, group: bool, special: &str, blur_format: bool) -> bool {
     widgets::rounded(p, rect, 8, SURFACE, Some(FIELD_LINE));
     let mut text = value.clone();
     let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 4.0), pos2(rect.right() - 6.0, rect.bottom() - 4.0));
-    // Spin fields that reformat on blur: the grouped ones (满量程 / 最大设定, part 190) and fields with a Qt special
-    // value text (回读容差 「自动」, part 193). Remember whether the field was focused last frame so that losing focus to
-    // another widget reformats the text like QDoubleSpinBox::editingFinished (fixed decimals [+ group separators]).
-    // The right-click menu surrenders the TextEdit focus while it is open; that is still editing, not a blur.
+    // Spin fields that reformat on blur: the grouped ones (满量程 / 最大设定, part 190), fields with a Qt special
+    // value text (回读容差 「自动」, part 193) and the decimal QDoubleSpinBoxes that opt in with blur_format (设置页
+    // 实际/设定容差, 缩放倍数, 设定值渐变时间, part 194). Remember whether the field was focused last frame so that
+    // losing focus to another widget reformats the text like QDoubleSpinBox::editingFinished (fixed decimals [+ group
+    // separators]). The right-click menu surrenders the TextEdit focus while it is open; still editing, not a blur.
     let focused_now = ui.memory(|m| m.has_focus(id));
-    let blurred = (group || !special.is_empty()) && st.last_focused && !focused_now && st.menu.is_none();
+    let blurred = (group || !special.is_empty() || blur_format) && st.last_focused && !focused_now && st.menu.is_none();
     st.last_focused = focused_now || st.menu.is_some();
     clipboard_mirror_scan(ui, clipboard_has_text);
     // menu kind of this field: plain editable QLineEdit, read-only (handled elsewhere) or QDoubleSpinBox
@@ -869,7 +876,7 @@ fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String
 /// QDoubleSpinBox group separators (_MEASURE 89–90 满量程 / 最大设定 setGroupSeparatorShown(True), part 190).
 #[allow(clippy::too_many_arguments)]
 fn spin_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, st: &mut EditCtxState, bounds: (f64, f64, f64, usize), clipboard_has_text: &mut bool, clipboard_override: Option<&str>, others_blocking: bool, suffix: &str, group: bool, special: &str) -> bool {
-    text_input_ctx(ui, p, rect, value, id, st, clipboard_has_text, clipboard_override, others_blocking, true, Some(bounds), suffix, group, special)
+    text_input_ctx(ui, p, rect, value, id, st, clipboard_has_text, clipboard_override, others_blocking, true, Some(bounds), suffix, group, special, false)
 }
 
 /// Read-only text field with the read-only QLineEdit's context menu (DeviceConfigDialog's 单位 field is a
@@ -2908,7 +2915,10 @@ fn paint_settings_display(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state
     // row 0 — 实际/设定容差 (0.1..50.0 %, decimals 1) · 趋势时间窗口 (20..300 s, integer)
     widgets::text(p, pos2(col1_label_r, row_y(0)), Align2::RIGHT_CENTER, "实际/设定容差", lf.clone(), MUTED);
     // compact_settings 612–613: _double(0.1, 50.0, cfg, decimals=1, suffix=" %") — suffix painted after the number (part 192).
-    text_input_suffix(ui, p, ctrl(col1_ctrl, col1_w, row_y(0)), &mut draft.gauge_tolerance, ui.id().with("set_display_tolerance"), true, " %");
+    // Part 194: spin bounds (0.1, 50.0, 1.0, 1) + a persistent EditCtxState so editingFinished re-formats the typed
+    // number with 1 decimal on blur ("7" → "7.0"); the right-click menu is not wired yet (local clipboard flag).
+    { let mut clip_has = false;
+      text_input_ctx(ui, p, ctrl(col1_ctrl, col1_w, row_y(0)), &mut draft.gauge_tolerance, ui.id().with("set_display_tolerance"), &mut dstate.set_tol_pct_ctx, &mut clip_has, None, false, true, Some((0.1, 50.0, 1.0, 1)), " %", false, "", true); }
     widgets::text(p, pos2(col2_label_r, row_y(0)), Align2::RIGHT_CENTER, "趋势时间窗口", lf.clone(), MUTED);
     // compact_settings 615: self.trend_window.setSuffix(" s") — the suffix is painted after the number (part 189).
     text_input_suffix(ui, p, ctrl(col2_ctrl, col2_w, row_y(0)), &mut draft.trend_window_s, ui.id().with("set_display_trend_window"), true, " s");
@@ -2942,7 +2952,9 @@ fn paint_settings_display(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state
     let scale_rect = ctrl(col2_ctrl, col2_w, row_y(1));
     if draft.scale_mode == "manual" {
         // compact_settings 619–621: _double(0.9, 2.0, cfg, step=0.25, decimals=2, suffix=" x") — suffix painted after the number (part 192).
-        text_input_suffix(ui, p, scale_rect, &mut draft.ui_scale, ui.id().with("set_display_scale_value"), true, " x");
+        // Part 194: spin bounds (0.9, 2.0, 0.25, 2) + persistent state → blur re-formats with 2 decimals ("1.5" → "1.50").
+        { let mut clip_has = false;
+          text_input_ctx(ui, p, scale_rect, &mut draft.ui_scale, ui.id().with("set_display_scale_value"), &mut dstate.set_scale_ctx, &mut clip_has, None, false, true, Some((0.9, 2.0, 0.25, 2)), " x", false, "", true); }
     } else {
         // disabled QDoubleSpinBox while 自动: grey chrome, grey value + grey suffix (Qt keeps drawing the suffix of a
         // disabled QDoubleSpinBox: "1.00 x" in SUBTLE), no text editing, pointer passes through
@@ -2975,7 +2987,9 @@ fn paint_settings_display(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state
 /// dialog's role / blank combos); the QSpinBox/QDoubleSpinBox rows are numeric text fields whose Qt suffixes
 /// (part 189: 「 ms」 轮询间隔, 「 s」 趋势时间窗口 on the 显示 page; part 192 adds 实际/设定容差 「 %」, 缩放倍数 「 x」
 /// — grey while disabled in 自动 — and 设定值渐变时间 「 s」) are painted after the number. 回读容差 has no suffix; its
-/// special value text 「自动」 at 0 (setSpecialValueText 654) is handled in part 193.
+/// special value text 「自动」 at 0 (setSpecialValueText 654) is handled in part 193. Part 194: the decimal QDoubleSpinBoxes
+/// (实际/设定容差 1 decimal, 缩放倍数 2, 设定值渐变时间 1, 回读容差 3) re-format typed text on blur (editingFinished);
+/// the integer QSpinBoxes (趋势时间窗口, 轮询间隔) are not re-formatted.
 fn paint_settings_safety(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {
     if dstate.safety_draft.is_none() { dstate.safety_draft = Some(SafetyDraft::from_cfg(&state.cfg)); }
     let x0 = card_rect.left() + 20.0;
@@ -3041,13 +3055,15 @@ fn paint_settings_safety(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state:
     // row 2 — 设定值渐变时间 (ramp, 0..60) · 回读容差 (tolerance, 0..100; 0 = 自动)
     widgets::text(p, pos2(col1_label_r, row_y(2)), Align2::RIGHT_CENTER, "设定值渐变时间", lf.clone(), MUTED);
     // compact_settings 650–651: _double(0, 60, cfg, decimals=1, suffix=" s") — suffix painted after the number (part 192).
-    text_input_suffix(ui, p, ctrl(col1_ctrl, col1_w, row_y(2)), &mut draft.ramp_seconds, ui.id().with("set_safety_ramp"), true, " s");
+    // Part 194: spin bounds (0.0, 60.0, 1.0, 1) + persistent state → blur re-formats with 1 decimal ("8" → "8.0").
+    { let mut clip_has = false;
+      text_input_ctx(ui, p, ctrl(col1_ctrl, col1_w, row_y(2)), &mut draft.ramp_seconds, ui.id().with("set_safety_ramp"), &mut dstate.set_ramp_ctx, &mut clip_has, None, false, true, Some((0.0, 60.0, 1.0, 1)), " s", false, "", true); }
     widgets::text(p, pos2(col2_label_r, row_y(2)), Align2::RIGHT_CENTER, "回读容差", lf.clone(), MUTED);
     // compact_settings 652–654: tolerance = _double(0, 100, cfg.safety.verify_tolerance, decimals=3) with
     // setSpecialValueText("自动") — 0 is shown as 「自动」 (part 193). spin bounds (0, 100, 1.0, 3); the EditCtxState is
     // kept across frames for the blur reformat; its right-click menu is not wired yet (clipboard flags are local).
     { let mut clip_has = false;
-      text_input_ctx(ui, p, ctrl(col2_ctrl, col2_w, row_y(2)), &mut draft.verify_tolerance, ui.id().with("set_safety_tolerance"), &mut dstate.set_tol_ctx, &mut clip_has, None, false, true, Some((0.0, 100.0, 1.0, 3)), "", false, "自动"); }
+      text_input_ctx(ui, p, ctrl(col2_ctrl, col2_w, row_y(2)), &mut draft.verify_tolerance, ui.id().with("set_safety_tolerance"), &mut dstate.set_tol_ctx, &mut clip_has, None, false, true, Some((0.0, 100.0, 1.0, 3)), "", false, "自动", false); }
     // statusText hint (verbatim from compact_settings.py 662–666)
     let hint = "全部归零 = 设定值归零 + 关闭设备内部阀门（HC 保持）；串口保持连接，设备仍在线可读，不会断开设备或断电。再次应用任何设定会自动解除关阀。“斜坡时间”是设定值从当前值渐变到目标值所用的时间，0 表示立即跳变；回读容差选“自动”时按量程的 0.1% 计算。";
     let hf = theme::regular(11.5);
@@ -3854,7 +3870,7 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
             // per _field 261: Unit ID has setFixedWidth(74); the other rows span the card (368 px).
             let r = Rect::from_min_size(pos2(idc.left() + 108.0, cy - 15.0), vec2(if i == 1 { 74.0 } else { idc.width() - 108.0 - 16.0 }, 30.0));
             match i {
-                0 => { text_input_ctx(ui, p, r, &mut draft.label, ui.id().with("dev_id_label"), &mut dstate.dev_label_ctx, clipboard_has_text, clipboard_override, others_blocked, false, None, "", false, ""); }
+                0 => { text_input_ctx(ui, p, r, &mut draft.label, ui.id().with("dev_id_label"), &mut dstate.dev_label_ctx, clipboard_has_text, clipboard_override, others_blocked, false, None, "", false, "", false); }
                 1 => {
                     let (options, cur) = device_unit_options(&draft.unit_id);
                     let shown = options[cur].1.clone();

@@ -8483,8 +8483,10 @@ fn settings_display_page_edits_and_saves_through_the_dialog_like_python() {
     type_text(&mut harn, "120");
     assert_eq!(draft(&harn).trend_window_s, "120");
     assert_eq!(draft(&harn).scale_mode, "manual", "earlier edits survive later field edits");
-    assert_eq!(draft(&harn).ui_scale, "1.5");
-    // clean evidence screenshot of the edited page (manual, 10, 120, 1.5)
+    // part 194: clicking the other fields blurred 缩放倍数 (typed "1.5") and 实际/设定容差 (typed "10"); the editingFinished
+    // re-format gives the spin boxes' decimals: "1.50" and "10.0" (Qt shows the same after leaving the field)
+    assert_eq!((draft(&harn).ui_scale.as_str(), draft(&harn).gauge_tolerance.as_str()), ("1.50", "10.0"), "blur re-formats the decimal spin fields");
+    // clean evidence screenshot of the edited page (manual, 10.0 %, 120 s, 1.50 x)
     let img = harn.render().expect("wgpu render settings display");
     let docs = worktree().join("docs/rust-verify/ui");
     let _ = std::fs::create_dir_all(&docs);
@@ -8500,7 +8502,7 @@ fn settings_display_page_edits_and_saves_through_the_dialog_like_python() {
     assert_eq!(harn.state().state.logs.last().map(|e| (e.level.as_str(), e.text.as_str())), Some(("WARN", "显示设置无效：实际/设定容差必须在 0.1%–50% 之间")));
     assert!(!dir.join("cfg-display-ui.json").exists(), "nothing written on validation failure");
     assert_eq!(harn.state().state.cfg.ui_gauge_tolerance_pct, 2.0);
-    assert_eq!((draft(&harn).trend_window_s.as_str(), draft(&harn).scale_mode.as_str(), draft(&harn).ui_scale.as_str()), ("120", "manual", "1.5"), "draft values remain after the rejected save");
+    assert_eq!((draft(&harn).trend_window_s.as_str(), draft(&harn).scale_mode.as_str(), draft(&harn).ui_scale.as_str(), draft(&harn).gauge_tolerance.as_str()), ("120", "manual", "1.50", "0.0"), "draft values remain after the rejected save (the typed 0 was re-formatted to 0.0 on blur)");
     // P5c 162: the refusal opened the QMessageBox.critical 「设置校验失败」; dismiss it with OK before editing again.
     assert_eq!(harn.state().dialog_state.error_prompt.clone(), Some(("设置校验失败".to_string(), vec!["实际/设定容差必须在 0.1%–50% 之间".to_string()])));
     let (_, ok) = crate::ui::dialogs::error_prompt_layout(harn.state().last_layout.window, 1);
@@ -22452,4 +22454,130 @@ fn safety_verify_tolerance_special_value_text_auto_like_python() {
     assert_eq!(SafetyDraft::from_cfg(&nz).verify_tolerance, "0.125");
     assert_eq!(DisplayDraft::from_cfg(&nz).gauge_tolerance, "2.0");
     drop(harn);
+}
+
+#[test]
+fn settings_decimal_fields_reformat_on_blur_like_qdoublespinbox() {
+    // P5c part 194 (R210): the settings decimal QDoubleSpinBoxes re-format their text on editingFinished like Qt:
+    //   显示 page  实际/设定容差 _double(0.1, 50.0, cfg, decimals=1, suffix=" %")     → typed "7" → blur "7.0";  "7.26" → "7.3"
+    //   显示 page  缩放倍数 (manual) _double(0.9, 2.0, cfg, step=0.25, decimals=2, suffix=" x") → "1.5" → "1.50"
+    //   安全 page  设定值渐变时间 _double(0, 60, cfg, decimals=1, suffix=" s")       → "8" → "8.0";  "12.56" → "12.6"
+    //   安全 page  回读容差 _double(0, 100, cfg, decimals=3) + special 「自动」       (part 193: "5" → "5.000", 0 → 「自动」)
+    // The integer QSpinBoxes (趋势时间窗口, 轮询间隔) keep their text as typed ("250" stays "250").
+    // The formatting only rounds to the field's decimals — it does not clamp to the range (an out-of-range number
+    // is still rejected by apply_to with its message, where Qt's setValue would clamp).
+    // Suffixes stay paint-only (parts 189/192); the bound drafts hold just the number (「自动」 excepted).
+    use crate::ui::dialogs::{DisplayDraft, SafetyDraft};
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (984.0_f32, 807.0_f32);
+    let row_y = |i: f32| 332.0 + 78.0 + i * 44.0;
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let ctrl_a = |h: &mut Harness<MainView>| {
+        let m = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: m }); h.step();
+        h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: false, repeat: false, modifiers: m }); h.step(); h.step();
+    };
+    let type_text = |h: &mut Harness<MainView>, txt: &str| { h.event(egui::Event::Text(txt.to_string())); h.step(); h.step(); };
+    let retype = |h: &mut Harness<MainView>, pos: egui::Pos2, txt: &str| { lclick(h, pos); ctrl_a(h); type_text(h, txt); };
+    // ---------- 显示 page (tab 3), manual scale mode so 缩放倍数 is editable
+    let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false);
+    st.cfg.ui_scale_mode = "manual".into(); st.cfg.ui_scale = 1.0;
+    let v = MainView::dialog_only(st, Dialog::Settings);
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step(); h1.step();
+    { let ds = &mut h1.state_mut().dialog_state; ds.settings_tab = 3; ds.display_draft = None; }
+    h1.step(); h1.step();
+    let dd = |h: &Harness<MainView>| -> DisplayDraft { h.state().dialog_state.display_draft.clone().expect("display draft") };
+    assert_eq!((dd(&h1).gauge_tolerance.as_str(), dd(&h1).ui_scale.as_str(), dd(&h1).trend_window_s.as_str()), ("2.0", "1.00", "60"), "initial drafts from cfg");
+    let tol_pos = egui::pos2(332.0, row_y(0.0));     // 实际/设定容差 (left column row 0), centre (182+150, 418)
+    let trend_pos = egui::pos2(729.0, row_y(0.0));   // 趋势时间窗口 (right column row 0)
+    let scale_pos = egui::pos2(729.0, row_y(1.0));   // 缩放倍数 (right column row 1), centre (729, 462)
+    // (1) 实际/设定容差: typed "7" stays "7" while focused; clicking another field blurs → "7.0"
+    retype(&mut h1, tol_pos, "7");
+    assert_eq!(dd(&h1).gauge_tolerance, "7", "focused: the typed text is kept");
+    lclick(&mut h1, trend_pos);
+    h1.step(); h1.step();
+    assert_eq!(dd(&h1).gauge_tolerance, "7.0", "blur rounds/formats to the spin's 1 decimal");
+    // typed 7.26 → blur → 7.3; the value that apply_to sees is the rounded draft
+    retype(&mut h1, tol_pos, "7.26");
+    lclick(&mut h1, trend_pos);
+    h1.step(); h1.step();
+    assert_eq!(dd(&h1).gauge_tolerance, "7.3");
+    // (2) 缩放倍数: typed "1.5" → blur → "1.50" (2 decimals); "1.26" stays "1.26"
+    retype(&mut h1, scale_pos, "1.5");
+    assert_eq!(dd(&h1).ui_scale, "1.5");
+    lclick(&mut h1, tol_pos);
+    h1.step(); h1.step();
+    assert_eq!(dd(&h1).ui_scale, "1.50", "blur formats 缩放倍数 with 2 decimals");
+    assert_eq!(dd(&h1).gauge_tolerance, "7.3", "the clicked tolerance field is unchanged");
+    retype(&mut h1, scale_pos, "1.26");
+    lclick(&mut h1, tol_pos);
+    h1.step(); h1.step();
+    assert_eq!(dd(&h1).ui_scale, "1.26");
+    // (3) integer QSpinBox 趋势时间窗口 is not re-formatted: typed "120" stays "120" on blur (and 120.5 stays invalid text)
+    retype(&mut h1, trend_pos, "120");
+    lclick(&mut h1, tol_pos);
+    h1.step(); h1.step();
+    assert_eq!(dd(&h1).trend_window_s, "120", "the integer spin box keeps its text as typed");
+    retype(&mut h1, trend_pos, "120.5");
+    lclick(&mut h1, tol_pos);
+    h1.step(); h1.step();
+    assert_eq!(dd(&h1).trend_window_s, "120.5", "no blur rounding for the integer field: the fractional text reaches validation");
+    let mut c_bad = demo_config(); assert_eq!(dd(&h1).apply_to(&mut c_bad).unwrap_err(), "趋势时间窗口必须是整数秒");
+    // (4) unparseable tolerance stays as typed on blur and is reported by apply_to
+    retype(&mut h1, tol_pos, "abc");
+    lclick(&mut h1, trend_pos);
+    h1.step(); h1.step();
+    assert_eq!(dd(&h1).gauge_tolerance, "", "letters are filtered → empty; blur leaves it empty");
+    { let mut c_junk = demo_config(); assert_eq!(dd(&h1).apply_to(&mut c_junk).unwrap_err(), "实际/设定容差不是有效数字"); }
+    // (5) out-of-range input is only rounded, not clamped: "99" → "99.0" → apply_to still rejects it
+    retype(&mut h1, tol_pos, "99");
+    lclick(&mut h1, trend_pos);
+    h1.step(); h1.step();
+    assert_eq!(dd(&h1).gauge_tolerance, "99.0", "rounding to 1 decimal without clamping to 50");
+    let mut c_bad2 = demo_config(); assert_eq!(dd(&h1).apply_to(&mut c_bad2).unwrap_err(), "实际/设定容差必须在 0.1%–50% 之间");
+    // repair the tolerance so the safety page part starts from a valid display draft (not needed for the safety checks)
+    drop(h1);
+    // ---------- 安全 page (tab 2): 设定值渐变时间 "8" → "8.0"; "12.56" → "12.6"
+    let st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false);
+    let v = MainView::dialog_only(st, Dialog::Settings);
+    let mut h2: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h2.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h2.step(); h2.step(); h2.step();
+    { let ds = &mut h2.state_mut().dialog_state; ds.settings_tab = 2; ds.safety_draft = None; }
+    h2.step(); h2.step();
+    let sd = |h: &Harness<MainView>| -> SafetyDraft { h.state().dialog_state.safety_draft.clone().expect("safety draft") };
+    let ramp_pos = egui::pos2(332.0, row_y(2.0));    // 设定值渐变时间 (left column row 2), centre (332, 506)
+    let poll_pos = egui::pos2(729.0, row_y(0.0));    // 轮询间隔 (right column row 0)
+    let tol_pos2 = egui::pos2(729.0, row_y(2.0));    // 回读容差 (right column row 2)
+    assert_eq!((sd(&h2).ramp_seconds.as_str(), sd(&h2).poll_ms.as_str(), sd(&h2).verify_tolerance.as_str()), ("0.0", "200", "自动"));
+    retype(&mut h2, ramp_pos, "8");
+    assert_eq!(sd(&h2).ramp_seconds, "8", "focused: as typed");
+    lclick(&mut h2, poll_pos);
+    h2.step(); h2.step();
+    assert_eq!(sd(&h2).ramp_seconds, "8.0", "blur formats 设定值渐变时间 with 1 decimal");
+    assert_eq!(sd(&h2).poll_ms, "200", "the integer 轮询间隔 field keeps its text");
+    retype(&mut h2, ramp_pos, "12.56");
+    lclick(&mut h2, poll_pos);
+    h2.step(); h2.step();
+    assert_eq!(sd(&h2).ramp_seconds, "12.6", "1 decimal rounding");
+    let mut c = demo_config(); sd(&h2).apply_to(&mut c).expect("draft applies"); assert_eq!((c.safety.ramp_seconds, c.safety.verify_tolerance, c.safety.poll_interval_ms), (12.6, 0.0, 200));
+    // integer 轮询间隔: typed "250" stays "250" (no decimals added)
+    retype(&mut h2, poll_pos, "250");
+    lclick(&mut h2, ramp_pos);
+    h2.step(); h2.step();
+    assert_eq!(sd(&h2).poll_ms, "250", "整数轮询间隔不重排小数位");
+    // 回读容差 keeps the part 193 behaviour next to it: typed "5" → blur "5.000"
+    retype(&mut h2, tol_pos2, "5");
+    lclick(&mut h2, poll_pos);
+    h2.step(); h2.step();
+    assert_eq!(sd(&h2).verify_tolerance, "5.000");
+    drop(h2);
 }

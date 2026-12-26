@@ -7984,3 +7984,52 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. special 机制的通用性：text_input_ctx / spin_input_ctx 的新参数 special: &str 目前只有回读容差传 "自动"（值为最小值 0 时显示）；它假设特殊值等于 0.0（SpinSpec value 与失焦归零都硬编码 0.0），对其它最小值/文本不通用；设备字段与其它设置字段传 ""，行为与第 190 段完全一致。
 6. 仅离线 wgpu kittest 一档 984×807 像素扫描 + 状态断言；未真机/真桌面/逐像素对比 Python 截图的字形（CJK 字体渲染只验证「有非空墨迹、跨度符合两字、位于字段左内边距起」）；未在 Python 里实测特殊值文本的复制/光标细节（依据 Qt QAbstractSpinBox specialValueText 的公开语义与既有探针记录）。
 7. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–193 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。
+
+---
+
+## P5c（第一百九十四段）：设置页三个小数 QDoubleSpinBox 的失焦重排（editingFinished）对齐 Qt——显示页 实际/设定容差（1 位小数，「 %」）与手动 缩放倍数（2 位小数，「 x」）、安全页 设定值渐变时间（1 位小数，「 s」）；text_input_ctx 新参数 blur_format: bool；DialogState 新持久 set_tol_pct_ctx / set_scale_ctx / set_ramp_ctx（R210）
+
+> R210（第 194 段）。第 193 段给回读容差引入失焦重排（3 位小数、归 0 显示「自动」）时，其它设置页小数框在失焦时不重排（键入 "10" 或 "1.5" 后点到别处仍显示 "10"/"1.5"）——而 Python 的 QDoubleSpinBox 在 editingFinished（焦点离开）时按 decimals 重排显示：实际/设定容差 decimals=1（"10" → "10.0"、"7.26" → "7.3"）、缩放倍数 decimals=2（"1.5" → "1.50"）、设定值渐变时间 decimals=1（"8" → "8.0"、"12.56" → "12.6"）；整数 QSpinBox（趋势时间窗口、轮询间隔）保持整数文本不补小数。本段给这三个小数框开失焦重排（只舍入到字段小数位，不做范围钳制——超范围仍由 apply_to 校验报错）。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python @ 3138d28 未改；alicat_console/ui/compact_settings.py）
+- 显示页 _build_display（608–635）：612–613 self.gauge_tolerance = self._double(0.1, 50.0, cfg.ui_gauge_tolerance_pct, decimals=1, suffix=" %")；619–621 self.scale_value = self._double(0.9, 2.0, getattr(cfg, "ui_scale", 1.0), step=0.25, decimals=2, suffix=" x")（仅 手动 启用）。安全页 _build_safety（637–669）：650–651 self.ramp = self._double(0, 60, cfg.safety.ramp_seconds, decimals=1, suffix=" s")；652–654 tolerance = self._double(0, 100, cfg.safety.verify_tolerance, decimals=3) + setSpecialValueText("自动")（第 193 段已做）。
+- _double（103–112）：QDoubleSpinBox setRange(lo, hi)（QDoubleSpinBox::setValue 会把值钳到范围并四舍五入到 decimals）、setDecimals(decimals)、setSingleStep(step)、setSuffix(suffix)。QAbstractSpinBox::editingFinished 在焦点离开/回车确认时把当前文本按 decimals 重排（键盘跟踪只影响 valueChanged 时机，文本在结束时定形）。整数框：614–615 trend_window QSpinBox（20–300，无 decimals 概念）、648–649 poll_ms QSpinBox（100–10000 step 50）。
+
+### Rust 改动（rust/crates/alicat-app/src/ui/dialogs.rs，LF）
+- text_input_ctx（796）末尾新参数 blur_format: bool（在 special 之后）；失焦跟踪（800–807）：blurred = (group || !special.is_empty() || blur_format) && st.last_focused && !focused_now && st.menu.is_none()；st.last_focused = focused_now || st.menu.is_some()。此前只有分组字段（第 190 段）与带 special 的字段（第 193 段）才置 blurred；本段让三个设置页小数框显式 opt-in。
+- 失焦重排块（849–859，逻辑沿用第 190/193 段）：blurred && spin_bounds.is_some() 且 strip 后 parse 有限 → formatted = if group { group_decimal_text(&format!("{:.*}", decimals, v)) } else { format!("{:.*}", decimals, v) }；若 special 非空且 v == 0.0 → special（回读容差）；与 text 不同则替换并清 pending_cursor。blur_format 为真但 group/special 为假的字段得到纯 "{:.*}" 的 decimals 位小数（不舍入范围外钳制）。
+- spin_input_ctx（878–880）：末尾仍只有 special: &str（设备对话框 5 个数值框签名不变），转调 text_input_ctx 时 blur_format 固定传 false——设备对话框的 管径（decimals 2）、换算比例/偏移（decimals 6）本段不改失焦行为（见局限 1）。
+- DialogState 新字段（512–517）：set_tol_pct_ctx（实际/设定容差）、set_scale_ctx（缩放倍数）、set_ramp_ctx（设定值渐变时间）——注释说明供 editingFinished 失焦重排用，Spin 右键菜单尚未接线；Default（单行 impl）在 set_tol_ctx 后插入三个 EditCtxState::default()。
+- paint_settings_display：实际/设定容差（2918–2921）由 text_input_suffix 改为块 { let mut clip_has = false; text_input_ctx(ui, p, ctrl(col1_ctrl, col1_w, row_y(0)), &mut draft.gauge_tolerance, ui.id().with("set_display_tolerance"), &mut dstate.set_tol_pct_ctx, &mut clip_has, None, false, true, Some((0.1, 50.0, 1.0, 1)), " %", false, "", true); }——spin bounds (0.1, 50.0, 1.0, 1)、suffix " %"、group false、special ""、blur_format true。缩放倍数 manual 分支（2955–2957）：text_input_ctx(…, id set_display_scale_value, &mut dstate.set_scale_ctx, …, Some((0.9, 2.0, 0.25, 2)), " x", false, "", true)。自动（禁用）灰色分支不变（无 TextEdit）。
+- paint_settings_safety：设定值渐变时间（3058–3060）：text_input_ctx(…, id set_safety_ramp, &mut dstate.set_ramp_ctx, …, Some((0.0, 60.0, 1.0, 1)), " s", false, "", true)。回读容差调用（3062–3066）保持第 193 段行为（special "自动"，blur_format false 因 special 非空已启用失焦重排）。函数注释（2990–2992）补第 194 段：小数 QDoubleSpinBox（容差 1 位、缩放倍数 2 位、渐变 1 位、回读容差 3 位）失焦重排；整数 QSpinBox（趋势时间窗口、轮询间隔）不重排。
+- 未改：后缀纯绘制（text_input_suffix / paint_spin_suffix 仍供趋势/轮询等使用）、第 190 段分组、第 193 段「自动」全部行为、草稿初值 from_cfg、apply_to 校验/范围/错误消息、保存流程、设备对话框、其它设置控件。三个小数框的草稿在聚焦期间仍是用户键入的原样（"7"、"1.5"、"8"）；失焦后变为 "7.0"/"1.50"/"8.0" 等。
+
+### 测试（rust/crates/alicat-app/src/ui/snapshot_tests.rs，LF）
+- 新 wgpu kittest settings_decimal_fields_reformat_on_blur_like_qdoublespinbox（22460 行起；持 RENDER_LOCK；Settings 984×807）：
+  - 显示页（tab 3，cfg.ui_scale_mode="manual"、ui_scale=1.0）：初始草稿 gauge_tolerance "2.0"、ui_scale "1.00"、trend_window_s "60"。字段位置：实际/设定容差中心 (332, row_y(0)=418)；趋势时间窗口 (729, 418)；缩放倍数 (729, row_y(1)=462)。
+  - (1) 实际/设定容差键入 "7"：聚焦中草稿 "7"；点趋势时间窗口失焦 → "7.0"（1 位小数重排）。再键入 "7.26" 失焦 → "7.3"（舍入到 1 位）。
+  - (2) 缩放倍数键入 "1.5"：聚焦中 "1.5"；点容差字段失焦 → "1.50"（2 位小数），被点的容差草稿仍 "7.3"；键入 "1.26" 失焦 → "1.26"。
+  - (3) 整数 趋势时间窗口 键入 "120" 失焦 → 仍 "120"（不补小数）；键入 "120.5" 失焦 → 仍 "120.5"（不重排小数，文本进入校验：apply_to → Err("趋势时间窗口必须是整数秒")）。
+  - (4) 容差键入 "abc" → 过滤为空 → 草稿 ""；失焦仍 ""；apply_to → Err("实际/设定容差不是有效数字")。
+  - (5) 容差键入 "99" 失焦 → "99.0"（只舍入不钳到 50）；apply_to → Err("实际/设定容差必须在 0.1%–50% 之间")——保持 Rust 的校验报错模型。
+  - 安全页（tab 2）：初始 (ramp_seconds, poll_ms, verify_tolerance) == ("0.0", "200", "自动")；渐变时间 (332, row_y(2)=506) 键入 "8" → 聚焦 "8"；点轮询间隔 (729, 418) 失焦 → "8.0"，poll_ms 仍 "200"；键入 "12.56" 失焦 → "12.6"；该草稿 apply_to → (ramp 12.6, verify_tolerance 0.0, poll 200)。整数 轮询间隔 键入 "250" 失焦 → 仍 "250"。回读容差 (729, 506) 键入 "5" 失焦 → "5.000"（第 193 段行为在旁边保持）。
+- 既有 settings_display_page_edits_and_saves_through_the_dialog_like_python 更新两处断言（失焦后现在与 Qt 一致地重排）：8486 行附近由 ui_scale == "1.5" 改为 (ui_scale, gauge_tolerance) == ("1.50", "10.0")（键入 1.5/10 后点击其它字段失焦）；8503 行附近被拒绝保存后的草稿元组改为 ("120", "manual", "1.50", "0.0")（键入的 0 在点保存失焦时重排为 "0.0"）。该测试的入库参考图 settings_display_editable.png 有意刷新：88958 → 89551 字节（截图里显示页为 手动 / 容差「10 %」→ 现「10.0 %」/ 趋势「120 s」/ 缩放倍数「1.5 x」→ 现「1.50 x」，与 Qt 失焦重排后的文本一致）。settings_restart_prompt.png 不受影响（保存后草稿由 from_cfg 得 "10.0"/"1.50"，与之前相同）。
+- 其余 settings_（33 个其余通过）、spin_ 3 个、device spin 等既有测试行为不变（设备字段 blur_format false）。
+
+### 验证
+- 首跑新测试失败：断言 gauge_tolerance 失焦后 "7.0" 实际仍 "7"——临时在 text_input_ctx 加 DBG210 调试输出（已删）看到该字段 focused_now=false、blurred=false：blurred 只对 group 或 special 非空字段启用。→ 给 text_input_ctx 增 blur_format: bool 参数并让三个设置小数框传 true；spin_input_ctx 保持签名不变、内部传 false。
+- 编译随后报 5 处 E0061（13 vs 14 参数）：批量替换时误把 ", false" 追加到了 spin_input_ctx（满量程/最大设定/换算比例/换算偏移/管径）的调用末尾 → 只保留 text_input_ctx 直接调用的 blur_format，spin_input_ctx 调用改回 13 参数后编译通过。
+- 新测试 settings_decimal_fields_reformat_on_blur_like_qdoublespinbox：1 passed，0 failed（3.22 s；含重新编译 14 s）。
+- settings_ 过滤：33 passed，1 failed，215 filtered out（119.77 s；失败为 settings_display_page_edits_and_saves_through_the_dialog_like_python 8486：left "1.50" right "1.5"，即预期的失焦重排）→ 更新两处断言后单跑该测试 1 passed（2.84 s；含重新编译 23.2 s）。spin_ 过滤：3 passed，0 failed，246 filtered out（9.32 s）。
+- 全量 cargo test --workspace --offline -- --test-threads=1（all1977）→ **rc=0，454 passed，0 failed**（app bin **249 passed**（新增 1 个），570.47 s；core lib 103，2.97 s；daemon_tests 14，9.64 s；config 9，0.15 s；其余同前；整个 cargo 命令 608.3 s；一次通过；无 d3d10warp 崩溃；settings_display_editable.png 保持刷新（88958 → 89551 字节）并随提交；settings_safety_editable.png / settings_restart_prompt.png 未变；照例两张无关 PNG 如有重写已还原）。
+
+### 已知差异与局限（P5c 第一百九十四段）
+1. 设备对话框的小数 QDoubleSpinBox（管径 decimals 2、换算比例/偏移 decimals 6）在 Python 里失焦同样会重排（如 "12.5" → "12.50"、"1.5" → "1.500000"），但本段 spin_input_ctx 仍传 blur_format=false，未改变设备字段的失焦行为（避免一次性扩大回归面）；与设置页三个字段的差异留后续段统一。
+2. 失焦重排只舍入到字段小数位，不做范围钳制：容差键入 "99" 失焦显示 "99.0"、键入 "0.01" 失焦显示 "0.0"（随后 apply_to 按 0.1%–50% 拒绝）；Qt 的 setValue 会把超范围值钳到上下限并显示钳后的数字（50.0 / 0.1）。Rust 沿用既有「保留文本 + 报错拒绝保存」的校验模型，未改成静默钳制。
+3. 整数 QSpinBox（趋势时间窗口 decimals 0、轮询间隔）不重排：键入 "120.5" 失焦仍 "120.5" 并进入校验报「趋势时间窗口必须是整数秒」；Qt QSpinBox 对含小数点的输入在 editingFinished 时按其解析规则取整/拒绝，Rust 未逐项对齐。
+4. 重排时机是焦点转到另一控件（点击别的输入框/按钮/标签等导致 egui 焦点改变）的下一帧；点保存/应用按钮时输入框先失焦重排再提交（草稿已是重排后的文本，apply_to 解析同一数值）。若点击切换标签页导致字段不再绘制，失焦重排会推迟到切回该页的第一帧（首帧 focused_now=false、last_focused=true → 重排），一般不可见。
+5. 焦点在字段里时保持键入原样（"7"、"1.5"、"8"），失焦/提交才定形；Qt 在 keyboardTracking 下 valueChanged 更早触发，但行编辑文本同样在编辑结束时定形——中间态基本一致（仅 回读容差 0 的特殊值文本有第 193 段记录的中间态差异）。
+6. 这三个字段仍没有 QDoubleSpinBox 右键菜单与 Step up/down（Step 结果格式化/归零逻辑已在 text_input_ctx 中就绪）；本段只接 blur_format 与持久 EditCtxState（last_focused），clipboard 标志局部、others_blocking=false，未进 main_view 的 Esc/Enter 守卫。
+7. blur_format 是新加的显式开关（text_input_ctx 第 15 个参数，函数已带 #[allow(clippy::too_many_arguments)] 同类风格）：只有三个设置小数框传 true；分组字段（group）与特殊值字段（special 非空）不依赖它；其它数值框传 false，行为逐位不变。参数继续增多后续可考虑收成小结构体。
+8. 仅离线 wgpu kittest 一档 984×807 像素/状态断言（新增 1 个 kittest + 更新 1 个既有测试的断言与刷新 1 张入库图 settings_display_editable.png）；未真机、未真桌面、未在 Python 里逐项实测 editingFinished 文本（依据 Qt QAbstractSpinBox/QDoubleSpinBox 公开语义与 compact_settings 的 decimals 参数）。
+9. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–194 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。
