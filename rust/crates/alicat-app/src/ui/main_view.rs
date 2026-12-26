@@ -6761,7 +6761,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         tx += widgets::text_width(ui, &temp, &tf) + 8.0;
         widgets::icon(&cp, Rect::from_min_size(pos2(tx, ty - 6.0), vec2(12.0, 12.0)), Icon::Target, Color32::from_rgb(0x7C, 0x3A, 0xED), 1.4);
         tx += 15.0;
-        let press = if snap.online { format!("{} kPa", fmt_num(snap.pressure, 1)) } else { "— kPa".to_string() };
+        let press = if snap.online { alicat_core::units::format_pressure(snap.pressure, "kPa") } else { "— kPa".to_string() };
         widgets::text(&cp, pos2(tx, ty), Align2::LEFT_CENTER, &press, tf.clone(), MUTED_TEXT);
         tx += widgets::text_width(ui, &press, &tf) + 9.0;
         if tx + 40.0 < right - 8.0 {
@@ -6850,7 +6850,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // online telemetry is laid out right-to-left so long values never collide with the icons
         let tf = theme::regular(11.5);
         let temp = format!("{} °C", fmt_num(snap.temperature, 1));
-        let press = format!("{} kPa", fmt_num(snap.pressure, 1));
+        let press = alicat_core::units::format_pressure(snap.pressure, "kPa");
         let tw = widgets::text_width(ui, &temp, &tf);
         let pw = widgets::text_width(ui, &press, &tf);
         let press_x = right - 124.0 - pw;
