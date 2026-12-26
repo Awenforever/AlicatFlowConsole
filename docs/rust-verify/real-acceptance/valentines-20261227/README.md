@@ -62,3 +62,12 @@
 - `20-main-after-save-poll-200ms-restored.png`：第二次保存（改回 200）后——底部 **轮询: 200 ms**，日志再增 `01:42:39 信息 设置已保存；本次改动不影响连接，保持在线。`（全部 18·信息 17·告警 1），4/4 在线；`config.json` 最终 **safety.poll_interval_ms=200**、sha **`a5fa99ca883c4130…`**、mtime 01:42:39。
 - 说明：保存设置会把当前内存中的 cfg（演示模式已套用 demo 名称）写盘——`ch4_main.label` 从 R247 的 `vt-save-` 回到 `CH4 · MC-L-500 · 500 SCCM`（`ch4_coflow.label = Air · MFC 2 SLPM` 等 demo 名）；即保存设置持久化了演示配置的名称（演示模式正常行为，测试机配置现状：sha a5fa99ca…，poll 200）。
 - 清理：停应用、删任务 dsh-alicat-vt71/72、删 alicat-vt（15 项）；无进程；LogonUI=0。
+
+## 追加（R253，2026-12-27 01:48）：全局设置「应用 / 取消 / 保存」语义真实桌面验证（安全 轮询间隔）
+
+构建 6 `--demo --control-port 47421`，会话 1 任务 dsh-alicat-vt81 启动、vt82 动作，混合点击（SetCursorPos+PostMessage）；窗口 hwnd 51970292，rect 418,128–1818,1003，client 1400×875，fg=True。
+
+- (a) 修改 轮询间隔 200→300 → 点「应用」(1165,814)：`21-after-apply-dialog-stays-open.png` 对话框**保持打开**、轮询间隔框显示 `300 ms`、「应用」按钮蓝色描边；后台日志出现 `01:48:11 信息 设置已保存；本次改动不影响连接，保持在线。`。再点「取消」(1085,814) → 回主窗口：`22-main-poll-300-after-apply-then-cancel.png` 底部 **轮询: 300 ms**、日志 全部 17·信息 16·告警 1（含 01:48:11 已保存行）→ **应用已写盘并生效，取消只关闭对话框不撤销已应用的值**。
+- (b) 重开 → 安全 → 轮询间隔 改 300→200 → 点「取消」：`23-main-still-300-after-cancel-discards-200.png` 底部仍 **轮询: 300 ms**、日志仍 全部 17（无新的「设置已保存」行）→ **取消丢弃了未应用的 200 编辑**。
+- (c) 重开 → 安全 → 轮询间隔 改 300→200 → 点「保存」(1244,814)：`24-main-poll-200-restored.png` 回主窗口，底部 **轮询: 200 ms**、日志 全部 18·信息 17（新增 `01:48:29 信息 设置已保存；本次改动不影响连接，保持在线。`）。`config.json` 最终 **poll_interval_ms=200**、sha `a5fa99ca883c4130…`、mtime 01:48:29。
+- 清理：停应用、删任务 dsh-alicat-vt81/82、删 alicat-vt（15 项）；无进程；LogonUI=0。
