@@ -489,3 +489,13 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
   - 结构对照 `tests/card_reference/grid-offline-*/grid-connecting-*` 金样（灰轨、无彩色弧、破折号读数、重连中徽标）一致；新排版在离线/连接中态同样生效（旧构建 7 截图见 R241/R243：卡片字号更大且轨在 left+5..9）。
 - **清理 ustc-mw**：停 pid 100840；删任务 `dsh-alicat-u8a/u8s`（rc=0）；删 `C:\Users\wmw\AppData\Local\Temp\alicat-gui-b8`（6 项）复查不存在；无进程；exe 保持构建 8 `b3e52956…`；config `f1787d3a…`（5976 B）未变；无 tare-history；LogonUI=0；`C:\ProgramData\AlicatFlowConsole\session.running` 存在（强制结束遗留，下次启动的崩溃恢复告警来源）。
 - **仍待**：真实仪表通电后——构建 8 真实读数卡片压力约 102.7/102.9 kPa 复核 + GUI 链路自检点击 + 控制口 gas/set/zero 路径（Unit B 不得再调零）；更新测试后期望的全量 254 项整轮重跑（原 05:05 启动的整轮因会话暂停只跑到中途，无结论，需重跑）。
+
+### 13.24 R259（2026-12-27 05:54–07:07）：更新后期望的全量测试 → 252 passed / 2 failed；两失败为既有诊断测试的 5 s 端口画像 TTL 时序依赖（非卡片改动），测试内重种 fake portrait 后两测通过
+
+- **全量**（HEAD `54102dc`，`cargo test -p alicat-app --bin AlicatFlowConsole -- --test-threads=1`，05:54→06:40，**2350.09 s**）：**252 passed / 2 failed / 254 total**；先前 R255/R255b 改动过的卡片相关测试（drag grip、hover ring、link-bar、snapshot grid/selected、size matrix、grid_height_room 等）全部通过。
+- **失败 1** `diagnostics_port_options_picker_choose_and_apply_like_python`：`snapshot_tests.rs:16019` 断言 config 端口 COM7，实际 **COM3**。测试注入 fake system ports `[COM11, COM7]` 与 `diag_ports_at=now`，经多次 Harness 点击（每步渲染一帧）后耗时 >5 s。
+- **失败 2** `diagnostics_port_picker_cleancombo_list_like_python`：`snapshot_tests.rs:21904` 六次 ArrowDown 后 active row 期望 8，实际 **2**（键盘移动未作用/状态被重置）。同样在多次点击/滚动后耗时超 5 s。
+- **根因（既有测试时序依赖，非本轮卡片改动）**：`main_view.rs:3537` 在诊断对话框绘制时 `diag_ports_at.elapsed() >= 5s` 就用真实系统串口列表刷新 `dialog_state.diag_ports`（应用预期行为）。两测试只设初始 fake 列表与时间戳；负载高时测试运行 13.0 s / 15.3 s，5 s 后 fake 画像被真实串口（如 COM3）替换 → 改用应用了真实 COM3、列表 active/候选随之重置。单独重跑（06:52–06:53）同样可复现（15.32 s、13.01 s），与顺序无关。
+- **处置（仅测试）**：在 `snapshot_tests.rs` 两测试的耗时区段前同时重种 `dialog_state.diag_ports = Some(fake_ports.clone())` 与 `diag_ports_at = Some(now)`（失败 1 共 1 处：改用前；失败 2 共 5 处：重开后 6×ArrowDown 前、wheel 前、第 7 步前、第 8 步前、改用前），并注释说明 5 s TTL。不改应用逻辑。
+- **验证**：重编译后分别单跑：`diagnostics_port_picker_cleancombo_list_like_python` **ok（7.34 s）**、`diagnostics_port_options_picker_choose_and_apply_like_python` **ok（3.77 s）**。加上全量已过的 252 项，254 项在当前代码+测试下全部有通过记录（未再整轮 2350 s 复跑）。
+- 未改发布产物（测试文件 only；build 8 行为不变）；工作树在该提交后 clean。

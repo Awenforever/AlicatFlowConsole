@@ -16014,6 +16014,10 @@ fn diagnostics_port_options_picker_choose_and_apply_like_python() {
     click(&mut harn, item1);
     assert_eq!(harn.state().dialog_state.diag_port_pick.get("bus1"), Some(&1usize));
     // 改用 applies the selected candidate: config saved, INFO log, reconnect, refresh, dialog stays open
+    // The harness renders slowly on a loaded machine: the dialog refreshes the system-port portrait after its 5 s
+    // TTL (main_view.rs:3537), so without re-seeding the fake list the real COM ports replace it mid-test (COM3
+    // instead of COM7). Re-seed both the fake portrait and its timestamp before applying.
+    harn.state_mut().dialog_state.diag_ports = Some(fake_ports.clone());
     harn.state_mut().dialog_state.diag_ports_at = Some(std::time::Instant::now()); // keep the fake system portrait fresh
     click(&mut harn, apply_btn);
     assert_eq!(harn.state().state.cfg.ports[0].port, "COM7", "改用 applies the selected candidate");
@@ -21900,6 +21904,10 @@ fn diagnostics_port_picker_cleancombo_list_like_python() {
     click(&mut harn, picker);
     assert!(open(&harn));
     assert_eq!((active(&harn), scroll(&harn)), (2, 0.0), "reopening starts on the stored candidate 2 at the top");
+    // Re-seed the fake portrait: each Harness step renders a frame and the dialog refreshes the system-port list
+    // once its 5 s TTL is up (main_view.rs:3537); a stale portrait resets the picker state under load.
+    harn.state_mut().dialog_state.diag_ports = Some(fake_ports.clone());
+    harn.state_mut().dialog_state.diag_ports_at = Some(std::time::Instant::now());
     for _ in 0..6 { key(&mut harn, egui::Key::ArrowDown); }
     assert_eq!(active(&harn), 8, "six more ArrowDowns → active row 8 (COM29)");
     assert_eq!(scroll(&harn), 28.0, "active row 8 no longer fits the 8-row viewport → the list scrolls by one 28 px row");
@@ -21918,6 +21926,8 @@ fn diagnostics_port_picker_cleancombo_list_like_python() {
     click(&mut harn, picker);
     assert!(open(&harn));
     assert_eq!((active(&harn), scroll(&harn)), (2, 0.0), "reopened on the stored pick 2 at the top again");
+    harn.state_mut().dialog_state.diag_ports = Some(fake_ports.clone());
+    harn.state_mut().dialog_state.diag_ports_at = Some(std::time::Instant::now());
     // (6) wheel over the list scrolls it: 10 candidates − 8 visible rows → max scroll (10−8)×28 = 56 px
     harn.event(egui::Event::PointerMoved(egui::pos2(1088.0, 400.0))); harn.step();
     wheel(&mut harn, -28.0);
@@ -21929,12 +21939,16 @@ fn diagnostics_port_picker_cleancombo_list_like_python() {
     click(&mut harn, egui::pos2(1088.0, 507.0));
     assert_eq!(pick(&harn), Some(8), "clicking row 8 of the scrolled list picks COM29");
     assert!(!open(&harn), "a row click closes the list");
+    harn.state_mut().dialog_state.diag_ports = Some(fake_ports.clone());
+    harn.state_mut().dialog_state.diag_ports_at = Some(std::time::Instant::now());
     // (7) reopening on pick 8 (below the 8-row viewport) opens scrolled so the active row is visible: (8+1−8)×28 = 28
     click(&mut harn, picker);
     assert!(open(&harn));
     assert_eq!((active(&harn), scroll(&harn)), (8, 28.0), "opening on candidate 8 (last visible row) starts scrolled by 28 px");
     key(&mut harn, egui::Key::ArrowDown);
     assert_eq!((active(&harn), scroll(&harn)), (9, 56.0), "ArrowDown to candidate 9 scrolls to the bottom (56 px)");
+    harn.state_mut().dialog_state.diag_ports = Some(fake_ports.clone());
+    harn.state_mut().dialog_state.diag_ports_at = Some(std::time::Instant::now());
     // (8) a click outside the list and the field closes it without picking; clicking the field again toggles it closed
     click(&mut harn, egui::pos2(500.0, 520.0));
     assert!(!open(&harn), "a press outside closes the list");
@@ -21944,6 +21958,7 @@ fn diagnostics_port_picker_cleancombo_list_like_python() {
     click(&mut harn, picker);
     assert!(!open(&harn), "a click on the field while the list is open closes it (CleanCombo.mousePressEvent)");
     // (9) 改用 applies the stored pick 8 (COM29): config saved, INFO log, dialog stays open, choices reset
+    harn.state_mut().dialog_state.diag_ports = Some(fake_ports.clone());
     harn.state_mut().dialog_state.diag_ports_at = Some(std::time::Instant::now());
     click(&mut harn, apply_btn);
     assert_eq!(harn.state().state.cfg.ports[0].port, "COM29", "改用 applies the candidate picked from the CleanCombo list");
