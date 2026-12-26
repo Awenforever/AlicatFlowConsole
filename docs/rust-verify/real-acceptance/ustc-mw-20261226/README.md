@@ -6,6 +6,7 @@
 
 | 文件 | 来源（build 6，ustc-mw，SSH，无窗口无桌面焦点） |
 |---|---|
+| `probe-warm.json` | 16:14:47 温机复测（见 REPORT §13.6）：`--probe-hardware --samples 10` rc=0，ok=true，online 2/2，无 warnings；scan_a unit_label=SLPM（keys 9）、scan_b unit_label=SCCM（keys 10） |
 | `probe-hardware.json` | `AlicatFlowConsole.exe --probe-hardware --samples 10 --interval-ms 250 --output …`（15:41:06，rc=0，ok=true，online 2/2，read_only=true，5.52 s） |
 | `link-check-live.json` | `AlicatFlowConsole.exe --link-check-live --output …`（rc=0，ok=true，units A/B） |
 | `scan.json` | `AlicatFlowConsole.exe --scan --output …`（rc=0，found 3：COM3 A/He、COM3 E/Air、COM4 B/CH4） |
