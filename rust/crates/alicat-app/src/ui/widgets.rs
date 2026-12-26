@@ -286,6 +286,13 @@ pub fn text(painter: &Painter, pos: Pos2, align: Align2, s: &str, font: FontId, 
     painter.text(pos, align, s, font, color);
 }
 
+/// Synthetic semibold for monospace readings: paint twice with a sub-pixel x offset (egui 0.38 has no
+/// embolden tweak; Python uses weight 600 monospace for the list-card actual/setpoint values).
+pub fn text_thick(painter: &Painter, pos: Pos2, align: Align2, s: &str, font: FontId, color: Color32) {
+    painter.text(pos, align, s, font.clone(), color);
+    painter.text(pos + vec2(0.45, 0.0), align, s, font, color);
+}
+
 pub fn text_width(ui: &Ui, s: &str, font: &FontId) -> f32 {
     ui.painter().layout_no_wrap(s.to_string(), font.clone(), Color32::BLACK).size().x
 }

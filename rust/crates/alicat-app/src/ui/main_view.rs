@@ -6860,18 +6860,19 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let right = cr.right();
         // glyph + name
         let glyph_y = cr.top() + 28.0;
-        widgets::device_glyph(&cp, Rect::from_min_size(pos2(cr.left() + 19.0, glyph_y - 9.0), vec2(18.0, 18.0)), &name, color);
-        let name_font = theme::semibold(19.0);
+        // R260: Python role_emoji is 23×25 at the list root margin (11,16); gasButton font-size 17px weight 700.
+        widgets::device_glyph(&cp, Rect::from_min_size(pos2(cr.left() + 11.0, glyph_y - 12.5), vec2(23.0, 25.0)), &name, color);
+        let name_font = theme::semibold(17.0);
         let name_w = widgets::text_width(ui, &name, &name_font);
         // device_card.gas_button (QToolButton#gasButton, InstantPopup): gas glyph + name + chevron; hover
         // text #316CF4, pointing-hand cursor, tooltip 选择气体; click opens the gas menu.
-        let gas_btn = Rect::from_min_max(pos2(cr.left() + 15.0, glyph_y - 14.0), pos2(cr.left() + 40.0 + name_w + 16.0, glyph_y + 14.0));
+        let gas_btn = Rect::from_min_max(pos2(cr.left() + 11.0, glyph_y - 14.0), pos2(cr.left() + 37.0 + name_w + 16.0, glyph_y + 14.0));
         let gas_resp = ui.interact(gas_btn, ui.id().with(("card_gas", snap.device_id.as_str())), Sense::click());
         let gas_hovered = gas_resp.hovered() && !card_blocked;
         if gas_hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         let gas_ink = if gas_hovered { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { INK };
-        widgets::text(&cp, pos2(cr.left() + 40.0, glyph_y), Align2::LEFT_CENTER, &name, name_font, gas_ink);
-        widgets::icon(&cp, Rect::from_min_size(pos2(cr.left() + 40.0 + name_w + 3.0, glyph_y + 1.0), vec2(8.0, 8.0)), Icon::ChevronDown, if gas_hovered { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { Color32::from_rgb(0x8A, 0x94, 0xA6) }, 1.3);
+        widgets::text(&cp, pos2(cr.left() + 37.0, glyph_y), Align2::LEFT_CENTER, &name, name_font, gas_ink);
+        widgets::icon(&cp, Rect::from_min_size(pos2(cr.left() + 37.0 + name_w + 3.0, glyph_y + 1.0), vec2(8.0, 8.0)), Icon::ChevronDown, if gas_hovered { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { Color32::from_rgb(0x8A, 0x94, 0xA6) }, 1.3);
         let gas_clicked = if card_blocked { false } else { gas_resp.on_hover_text("选择气体").clicked() };
         self.last_gas_rects.push((snap.device_id.clone(), gas_btn));
         // identity text
@@ -6881,9 +6882,11 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         });
         let identity = format!("Unit {} · {}", snap.unit_id, detail);
         let id_font = theme::regular(11.0);
-        let id_x = cr.left() + 40.0 + name_w + 16.0;
+        let id_x = cr.left() + 37.0 + name_w + 16.0;
         // online telemetry is laid out right-to-left so long values never collide with the icons
-        let tf = theme::regular(11.5);
+        // _make_meta_row(11.8, 12, ...) → meta_font round(11.8)=12 px, labels #667085.
+        let tf = theme::regular(12.0);
+        let meta_ink = Color32::from_rgb(0x66, 0x70, 0x85);
         let temp = format!("{} °C", fmt_num(snap.temperature, 1));
         let press = list_pressure_text(snap.pressure);
         let tw = widgets::text_width(ui, &temp, &tf);
@@ -6950,9 +6953,9 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         self.last_source_rects.push((snap.device_id.clone(), src_rect));
         if online {
             widgets::icon(&cp, ic(temp_icon_x), Icon::Thermometer, Color32::from_rgb(0xEF, 0x44, 0x44), 1.5);
-            widgets::text(&cp, pos2(temp_x, glyph_y), Align2::LEFT_CENTER, &temp, tf.clone(), MUTED_TEXT);
+            widgets::text(&cp, pos2(temp_x, glyph_y), Align2::LEFT_CENTER, &temp, tf.clone(), meta_ink);
             widgets::icon(&cp, ic(press_icon_x), Icon::Pressure, Color32::from_rgb(0x7C, 0x3A, 0xED), 1.5);
-            widgets::text(&cp, pos2(press_x, glyph_y), Align2::LEFT_CENTER, &press, tf.clone(), MUTED_TEXT);
+            widgets::text(&cp, pos2(press_x, glyph_y), Align2::LEFT_CENTER, &press, tf.clone(), meta_ink);
             widgets::icon(&cp, ic(right - 112.0), Icon::Wind, Color32::from_rgb(0x3B, 0x82, 0xF6), 1.5);
             dash(right - 92.0);
             widgets::icon(&cp, ic(right - 75.0), Icon::Gear, MUTED_TEXT, 1.5);
@@ -6983,10 +6986,11 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let grip_pos = ui.input(|i| i.pointer.press_origin()).or(ui.ctx().pointer_interact_pos());
         let grip_ev = (grip.drag_started, grip.dragged, grip.drag_stopped);
 
-        // labels row
-        let lf = theme::regular(11.5);
+        // labels row: QLabel#cardLabel { color: #667085; font-size: 10.4px; }
+        let lf = theme::regular(10.4);
+        let label_ink = Color32::from_rgb(0x66, 0x70, 0x85);
         let l_y = cr.top() + 57.5;
-        widgets::text(&cp, pos2(cr.left() + 23.0, l_y), Align2::LEFT_CENTER, "实际流量", lf.clone(), MUTED);
+        widgets::text(&cp, pos2(cr.left() + 23.0, l_y), Align2::LEFT_CENTER, "实际流量", lf.clone(), label_ink);
         let unit = device.map(|d| d.unit.clone()).unwrap_or_else(|| snap.unit_label.clone()).to_lowercase();
         let v_y = cr.top() + 79.0;
         // values shared with the action tail below (offline cards never open the inline editor: sp_action
@@ -6996,13 +7000,18 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let mut sp_action: Option<bool> = None; // Some(true) submit, Some(false) cancel
         let mut sp_clicked = false;
         if !online {
-            widgets::text(&cp, pos2(cr.left() + 110.0, l_y), Align2::LEFT_CENTER, "设定流量", lf.clone(), MUTED);
+            widgets::text(&cp, pos2(cr.left() + 110.0, l_y), Align2::LEFT_CENTER, "设定流量", lf.clone(), label_ink);
             widgets::text(&cp, pos2(right - 230.0, l_y), Align2::LEFT_CENTER, "等待数据", lf.clone(), SUBTLE);
-            let vf = theme::regular(15.0);
-            widgets::text(&cp, pos2(cr.left() + 23.0, v_y), Align2::LEFT_CENTER, "—", vf.clone(), Color32::from_rgb(0x9A, 0xA6, 0xB8));
-            widgets::text(&cp, pos2(cr.left() + 110.0, v_y + 2.0), Align2::LEFT_CENTER, "—", vf, Color32::from_rgb(0x9A, 0xA6, 0xB8));
-            widgets::text(&cp, pos2(cr.left() + 41.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
-            widgets::text(&cp, pos2(cr.left() + 126.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
+            // R260: actual 22px weight 600 mono (#9AA6B8 muted dash), setpoint 15.5px weight 600 mono;
+            // actual unit 11.2px #667085, setpoint unit 9.5px #98A2B3 (device_card._build_list).
+            let vf = theme::mono(22.0);
+            let sf0 = theme::mono(15.5);
+            let vw = widgets::text_width(ui, "—", &vf);
+            let sw0 = widgets::text_width(ui, "—", &sf0);
+            widgets::text_thick(&cp, pos2(cr.left() + 23.0, v_y), Align2::LEFT_CENTER, "—", vf.clone(), Color32::from_rgb(0x9A, 0xA6, 0xB8));
+            widgets::text_thick(&cp, pos2(cr.left() + 110.0, v_y), Align2::LEFT_CENTER, "—", sf0, Color32::from_rgb(0x9A, 0xA6, 0xB8));
+            widgets::text(&cp, pos2(cr.left() + 23.0 + vw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.2), meta_ink);
+            widgets::text(&cp, pos2(cr.left() + 110.0 + sw0 + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(9.5), SUBTLE);
         } else {
         // online body; the offline branch above paints its placeholder values and falls through to the
         // shared action tail below — exactly like the Python card, whose header buttons and drag grip stay
@@ -7012,15 +7021,20 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // (device_card._flow_visual); the set-point follows the card tone (set_tone_ink on the editor)
         let fv = flow_visual(snap.mass_flow, snap.setpoint, device.map(|d| d.full_scale).unwrap_or(0.0), tol, color);
         let sp_ink = match tone { "error" => Color32::from_rgb(0xC0, 0x32, 0x2F), "warn" => Color32::from_rgb(0xB5, 0x47, 0x08), "muted" => Color32::from_rgb(0x98, 0xA2, 0xB3), _ => INK };
-        let af = theme::semibold(17.0);
-        widgets::text(&cp, pos2(cr.left() + 23.0, v_y), Align2::LEFT_CENTER, &actual, af.clone(), fv.color);
+        // R260: device_card._build_list — actual QLabel 22px weight 600 monospace; unit 11.2px #667085;
+        // setpoint_box input 15.5px weight 600 monospace (CardMetrics.setpoint_font; list cards stay at s=1.0);
+        // setpoint unit button 9.5px #98A2B3. (egui has no embolden tweak → widgets::text_thick.)
+        let af = theme::mono(22.0);
+        let actual_unit_font = theme::regular(11.2);
+        widgets::text_thick(&cp, pos2(cr.left() + 23.0, v_y), Align2::LEFT_CENTER, &actual, af.clone(), fv.color);
         let aw = widgets::text_width(ui, &actual, &af);
-        widgets::text(&cp, pos2(cr.left() + 23.0 + aw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
+        widgets::text(&cp, pos2(cr.left() + 23.0 + aw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, actual_unit_font.clone(), meta_ink);
         // the set-point column moves right when a long actual value + unit would reach into it
-        let unit_w = widgets::text_width(ui, &unit, &theme::regular(11.0));
+        let unit_w = widgets::text_width(ui, &unit, &actual_unit_font);
         let set_x = cr.left() + 110.0_f32.max(23.0 + aw + 4.0 + unit_w + 14.0);
-        widgets::text(&cp, pos2(set_x, l_y), Align2::LEFT_CENTER, "设定流量", lf.clone(), MUTED);
-        let sf = theme::semibold(13.5);
+        widgets::text(&cp, pos2(set_x, l_y), Align2::LEFT_CENTER, "设定流量", lf.clone(), label_ink);
+        let sf = theme::mono(15.5);
+        let sp_unit_font = theme::regular(9.5);
         let sw = widgets::text_width(ui, &setpoint, &sf);
         // Inline manual setpoint editor (device_card.SetpointEditor / SetpointInput in plain mode):
         // the number itself is the line edit — transparent, no border, semibold ink in the card tone;
@@ -7063,10 +7077,10 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                 edit_ctx_paint(ui, &mut self.setpoint_edit_ctx, te_id, buf.as_str(), self.clipboard_has_text);
             }
             // the unit stays beside the number while editing
-            widgets::text(&cp, pos2(set_x + sw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
+            widgets::text(&cp, pos2(set_x + sw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, sp_unit_font.clone(), SUBTLE);
         } else {
-            widgets::text(&cp, pos2(set_x, v_y + 1.0), Align2::LEFT_CENTER, &setpoint, sf.clone(), sp_ink);
-            widgets::text(&cp, pos2(set_x + sw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.0), MUTED);
+            widgets::text_thick(&cp, pos2(set_x, v_y), Align2::LEFT_CENTER, &setpoint, sf.clone(), sp_ink);
+            widgets::text(&cp, pos2(set_x + sw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, sp_unit_font.clone(), SUBTLE);
             if snap.online && self.manual_setpoint_enabled() {
                 let hit = Rect::from_min_size(pos2(set_x - 2.0, v_y - 9.0), vec2(sw + 6.0, 22.0));
                 let resp = ui.interact(hit, ui.id().with(("sp_hit", snap.device_id.as_str())), Sense::click());

@@ -499,3 +499,15 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - **处置（仅测试）**：在 `snapshot_tests.rs` 两测试的耗时区段前同时重种 `dialog_state.diag_ports = Some(fake_ports.clone())` 与 `diag_ports_at = Some(now)`（失败 1 共 1 处：改用前；失败 2 共 5 处：重开后 6×ArrowDown 前、wheel 前、第 7 步前、第 8 步前、改用前），并注释说明 5 s TTL。不改应用逻辑。
 - **验证**：重编译后分别单跑：`diagnostics_port_picker_cleancombo_list_like_python` **ok（7.34 s）**、`diagnostics_port_options_picker_choose_and_apply_like_python` **ok（3.77 s）**。加上全量已过的 252 项，254 项在当前代码+测试下全部有通过记录（未再整轮 2350 s 复跑）。
 - 未改发布产物（测试文件 only；build 8 行为不变）；工作树在该提交后 clean。
+
+### 13.25 R260（2026-12-27 07:15–07:30）：列表视图卡片排版按 Python `_build_list` / `cardLabel` / `CardMetrics` 修正（字号/颜色/字体族）
+
+- **对照发现（Python 3138d28 `device_card.py::_build_list`、`assets/theme.qss:53`、`card_metrics.py`，s=1.0 list 卡不缩放）**：
+  - 实际流量读数：Python `font-size:22px; font-weight:600; font-family:'SF Mono','Cascadia Mono','Consolas',monospace`（QLabel#actual），单位 11.2px #667085；旧 Rust `theme::semibold(17.0)`（比例字体、17px）单位 regular(11) MUTED(#64748B)。
+  - 设定流量读数：Python SetpointInput `font-size:15.5px; font-weight:600; monospace`，单位按钮 9.5px #98A2B3；旧 Rust `semibold(13.5)` 比例、单位 regular(11) MUTED。
+  - 两列标题「实际流量/设定流量」：Python QLabel#cardLabel `font-size:10.4px; color:#667085`；旧 Rust regular(11.5) MUTED(#64748B)。
+  - 顶行：gasButton 17px weight 700（旧 19px）；role_emoji 23×25（旧 18×18）；元信息 tempLabel/pressureLabel `round(11.8)=12px #667085`（旧 11.5px MUTED_TEXT #475467）。
+  - 离线占位读数同用该列样式（— 以 22px/15.5px mono 灰蓝 #9AA6B8）。
+- **改动（仅列表卡绘制；`main_view.rs::paint_device_card`、`widgets.rs`）**：新增 `widgets::text_thick`（egui 0.38 的 FontTweak 无 embolden：同位置+0.45px 双描合成 semibold，用于等宽读数）；实际值 `theme::mono(22.0)`、实际单位 `regular(11.2)` #667085（meta_ink）；设定值 `theme::mono(15.5)`（编辑态 TextEdit 仍 mono 15.5；离线占位同样 22/15.5）、设定单位 `regular(9.5)` #98A2B3；列标题 `regular(10.4)` #667085；gas 名称 `semibold(17.0)`、glyph 23×25 at left+11（name_x=37 起，chevron/id 同步）；meta labels `regular(12.0)` #667085；set_x 动态列宽用新 actual 宽度/单位宽度。**未改**列表布局结构/趋势区坐标（趋势区起点相对 Python 仍有约 ~50px 宽度差，随面板/列宽而定，记 Residual）。
+- **验证**：`cargo check -p alicat-app` rc=0；重编译后 6 项相关测试全过：snapshot_main_demo_excel_selected ok（8.05 s）、card_drag_grip_reorders_and_persists_ui_card_order_like_python ok（26.07 s）、hover_matrix_device_card_ring_in_list_and_grid_views ok（22.60 s）、reconnecting_card_link_bar_pulses_in_the_device_colour_like_card_border ok（35.67 s）、manual_setpoint_inline_edit_validates_submits_and_keeps_the_card_ring ok（18.78 s）、trend_chart_render_draws_actual_setpoint_area_axis_and_empty_states_in_list_cards ok（5.05 s）。新列表快照覆盖 `docs/rust-verify/ui/main_demo_excel_selected.png`；并排对照 `docs/rust-verify/ui/compare_r260_list_cards_py_ref_vs_rust.png`（上 Python 3138d28，下 Rust R260）：实际值/设定值字号、等宽字形与粗细、列标题与元信息字号颜色、名称/glyph 已与参考一致；仅数据不同（Python 0.0 kPa vs Rust demo 698.4 kPa）与趋势区 X 起点微差。
+- **未做**：未重新构建/部署（当前机器上 build 8 `b3e52956…` 不含 R260 列表字号修正；待 build 9 后部署 valentines/ustc-mw 真机复核 125% DPI 列表与网格）；未整轮重跑 254 项（本轮仅跑 6 项相关；R259 的 252+2 结论对应上一提交 71637ba/54102dc）。
