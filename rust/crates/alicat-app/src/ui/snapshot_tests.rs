@@ -8491,24 +8491,27 @@ fn settings_display_page_edits_and_saves_through_the_dialog_like_python() {
     let docs = worktree().join("docs/rust-verify/ui");
     let _ = std::fs::create_dir_all(&docs);
     img.save(docs.join("settings_display_editable.png")).expect("save evidence png");
-    // (4) 保存 with tolerance 0: rejected, dialog stays open, inline error + WARN, nothing written, draft kept
+    // (4) 保存 with unparseable tolerance ("abc" is filtered to the empty string): rejected, dialog stays open, inline error +
+    // WARN, nothing written, draft kept. (Part 197: the earlier "0" input would now be clamped to 0.1 by the spin box on blur,
+    // exactly like Qt's QDoubleSpinBox, and save successfully — so the refusal path uses text that cannot be parsed.)
     lclick(&mut harn, egui::pos2(324.0, row_y(0.0)));
     ctrl_a(&mut harn);
-    type_text(&mut harn, "0");
-    assert_eq!(draft(&harn).gauge_tolerance, "0");
+    type_text(&mut harn, "abc");
+    assert_eq!(draft(&harn).gauge_tolerance, "", "letters are filtered out");
     lclick(&mut harn, save_btn);
     assert!(harn.state().dialog == Dialog::Settings, "invalid tolerance keeps the dialog open");
-    assert_eq!(harn.state().dialog_state.error.as_deref(), Some("实际/设定容差必须在 0.1%–50% 之间"));
-    assert_eq!(harn.state().state.logs.last().map(|e| (e.level.as_str(), e.text.as_str())), Some(("WARN", "显示设置无效：实际/设定容差必须在 0.1%–50% 之间")));
+    assert_eq!(harn.state().dialog_state.error.as_deref(), Some("实际/设定容差不是有效数字"));
+    assert_eq!(harn.state().state.logs.last().map(|e| (e.level.as_str(), e.text.as_str())), Some(("WARN", "显示设置无效：实际/设定容差不是有效数字")));
     assert!(!dir.join("cfg-display-ui.json").exists(), "nothing written on validation failure");
     assert_eq!(harn.state().state.cfg.ui_gauge_tolerance_pct, 2.0);
-    assert_eq!((draft(&harn).trend_window_s.as_str(), draft(&harn).scale_mode.as_str(), draft(&harn).ui_scale.as_str(), draft(&harn).gauge_tolerance.as_str()), ("120", "manual", "1.50", "0.0"), "draft values remain after the rejected save (the typed 0 was re-formatted to 0.0 on blur)");
-    // P5c 162: the refusal opened the QMessageBox.critical 「设置校验失败」; dismiss it with OK before editing again.
-    assert_eq!(harn.state().dialog_state.error_prompt.clone(), Some(("设置校验失败".to_string(), vec!["实际/设定容差必须在 0.1%–50% 之间".to_string()])));
+    assert_eq!((draft(&harn).trend_window_s.as_str(), draft(&harn).scale_mode.as_str(), draft(&harn).ui_scale.as_str(), draft(&harn).gauge_tolerance.as_str()), ("120", "manual", "1.50", ""), "draft values remain after the rejected save (abc was filtered to empty)");
+    // P5c 162/197: an unparseable input opens the QMessageBox.critical 「设置错误」 with the 「无法读取输入：…」 prefix (a
+    // range violation opens 「设置校验失败」 instead); dismiss it with OK before editing again.
+    assert_eq!(harn.state().dialog_state.error_prompt.clone(), Some(("设置错误".to_string(), vec!["无法读取输入：实际/设定容差不是有效数字".to_string()])));
     let (_, ok) = crate::ui::dialogs::error_prompt_layout(harn.state().last_layout.window, 1);
     lclick(&mut harn, ok.center());
     assert!(harn.state().dialog_state.error_prompt.is_none() && harn.state().dialog == Dialog::Settings, "OK closes only the message box");
-    assert_eq!(harn.state().dialog_state.error.as_deref(), Some("实际/设定容差必须在 0.1%–50% 之间"), "footer error stays visible after OK");
+    assert_eq!(harn.state().dialog_state.error.as_deref(), Some("实际/设定容差不是有效数字"), "footer error stays visible after OK");
     // (5) fix tolerance → 10 and save: persisted; the scale changed so the 「需要重启」 box opens over the dialog
     lclick(&mut harn, egui::pos2(324.0, row_y(0.0)));
     ctrl_a(&mut harn);
@@ -22464,8 +22467,8 @@ fn settings_decimal_fields_reformat_on_blur_like_qdoublespinbox() {
     //   安全 page  设定值渐变时间 _double(0, 60, cfg, decimals=1, suffix=" s")       → "8" → "8.0";  "12.56" → "12.6"
     //   安全 page  回读容差 _double(0, 100, cfg, decimals=3) + special 「自动」       (part 193: "5" → "5.000", 0 → 「自动」)
     // The integer QSpinBoxes (趋势时间窗口, 轮询间隔) keep their text as typed ("250" stays "250").
-    // The formatting only rounds to the field's decimals — it does not clamp to the range (an out-of-range number
-    // is still rejected by apply_to with its message, where Qt's setValue would clamp).
+    // Part 197: like QAbstractSpinBox::interpretText / QDoubleSpinBox::setValue the text is clamped to the spin range
+    // on blur before formatting ("99" in 容差 → "50.0" → apply_to accepts 50.0; "0.01" → "0.1").
     // Suffixes stay paint-only (parts 189/192); the bound drafts hold just the number (「自动」 excepted).
     use crate::ui::dialogs::{DisplayDraft, SafetyDraft};
     use crate::ui::Dialog;
@@ -22537,12 +22540,21 @@ fn settings_decimal_fields_reformat_on_blur_like_qdoublespinbox() {
     h1.step(); h1.step();
     assert_eq!(dd(&h1).gauge_tolerance, "", "letters are filtered → empty; blur leaves it empty");
     { let mut c_junk = demo_config(); assert_eq!(dd(&h1).apply_to(&mut c_junk).unwrap_err(), "实际/设定容差不是有效数字"); }
-    // (5) out-of-range input is only rounded, not clamped: "99" → "99.0" → apply_to still rejects it
+    // repair the integer trend (part 3 left "120.5") so the whole draft can be applied below
+    retype(&mut h1, trend_pos, "120");
+    assert_eq!(dd(&h1).trend_window_s, "120");
+    // (5) part 197: out-of-range input is clamped to the spin range on blur like Qt's setValue: "99" → clamped to 50 → "50.0"
     retype(&mut h1, tol_pos, "99");
     lclick(&mut h1, trend_pos);
     h1.step(); h1.step();
-    assert_eq!(dd(&h1).gauge_tolerance, "99.0", "rounding to 1 decimal without clamping to 50");
-    let mut c_bad2 = demo_config(); assert_eq!(dd(&h1).apply_to(&mut c_bad2).unwrap_err(), "实际/设定容差必须在 0.1%–50% 之间");
+    assert_eq!(dd(&h1).gauge_tolerance, "50.0", "clamped to the 50 % maximum, then formatted with 1 decimal");
+    let mut c_clamped = demo_config(); dd(&h1).apply_to(&mut c_clamped).expect("the clamped value is valid"); assert_eq!(c_clamped.ui_gauge_tolerance_pct, 50.0);
+    // (6) below the minimum: "0.01" is clamped up to 0.1 before formatting → "0.1" (not "0.0")
+    retype(&mut h1, tol_pos, "0.01");
+    lclick(&mut h1, trend_pos);
+    h1.step(); h1.step();
+    assert_eq!(dd(&h1).gauge_tolerance, "0.1", "clamped up to the 0.1 % minimum");
+    let mut c_clamped2 = demo_config(); dd(&h1).apply_to(&mut c_clamped2).expect("the clamped value is valid"); assert_eq!(c_clamped2.ui_gauge_tolerance_pct, 0.1);
     // repair the tolerance so the safety page part starts from a valid display draft (not needed for the safety checks)
     drop(h1);
     // ---------- 安全 page (tab 2): 设定值渐变时间 "8" → "8.0"; "12.56" → "12.6"
@@ -22590,8 +22602,8 @@ fn device_decimal_spin_fields_reformat_on_blur_like_qdoublespinbox() {
     //   换算比例 source_scale   _SOURCE          −1e9..1e9      decimals 6, no suffix     → typed "1.5" → blur "1.500000"
     //   换算偏移 source_offset  _SOURCE          −1e9..1e9      decimals 6, no suffix     → typed "-0.25" → blur "-0.250000"
     //   满量程 / 最大设定 (grouped, part 190)     decimals 3, suffix " mm"(no) → already re-formatted on blur
-    // Only rounding to the field's decimals — no range clamp (apply_to still rejects out-of-range text). The suffixes
-    // stay paint-only; the bound drafts hold just the number. While focused the typed text is kept as is.
+    // Part 197: the typed number is clamped to the spin range on blur like Qt's setValue (管径 "1234.5" → "1000.00",
+    // "-5" → "0.00"). Suffixes stay paint-only; the bound drafts hold just the number. While focused the typed text is kept as is.
     use crate::ui::dialogs::{DeviceDraft, DialogResult};
     use crate::ui::Dialog;
     use egui_kittest::Harness;
@@ -22649,14 +22661,31 @@ fn device_decimal_spin_fields_reformat_on_blur_like_qdoublespinbox() {
     h1.state_mut().apply_dialog_result(DialogResult::SaveDevice(0, bad));
     assert_eq!(h1.state().dialog, Dialog::Device(0), "the invalid draft keeps the device dialog open");
     assert_eq!(h1.state().dialog_state.error.as_deref(), Some("管径 不是有效数字："), "apply_to still validates the emptied text");
-    // (5) out-of-range text is rounded but not clamped: 管径 "1234.5" → blur → "1234.50", apply_to rejects > 1000
+    // (5) part 197: out-of-range text is clamped to the spin range on blur like Qt's setValue: 管径 "1234.5" → clamped to 1000 → "1000.00"
     retype(&mut h1, pipe_rect.center(), "1234.5");
     lclick(&mut h1, scale_rect.center());
     h1.step(); h1.step();
-    assert_eq!(draft(&h1).pipe_diameter, "1234.50", "rounded to 2 decimals, not clamped to the 1000 range");
+    assert_eq!(draft(&h1).pipe_diameter, "1000.00", "clamped to the 1000 mm maximum, then formatted with 2 decimals");
     let mut dev_p = demo_config().devices[0].clone();
-    draft(&h1).apply_to(&mut dev_p).expect("apply_to parses the rounded text (it has no range check for 管径)");
-    assert_eq!(dev_p.pipe_diameter_mm, 1234.5, "apply_to writes the rounded value unclamped (Qt's spin box would clamp to 1000 before _collect)");
+    draft(&h1).apply_to(&mut dev_p).expect("the clamped text applies");
+    assert_eq!(dev_p.pipe_diameter_mm, 1000.0, "apply_to writes the clamped 1000 mm (Qt's spin box clamps to 1000 the same way)");
+    // (5b) below the minimum: 管径 "-5" → clamped up to 0 → "0.00"
+    retype(&mut h1, pipe_rect.center(), "-5");
+    lclick(&mut h1, scale_rect.center());
+    h1.step(); h1.step();
+    assert_eq!(draft(&h1).pipe_diameter, "0.00", "clamped up to the 0 mm minimum");
+    // (5c) 换算比例: the spin range is −1e9..1e9, so a negative number is inside the range and is only formatted ("-1.5" →
+    // "-1.500000"); apply_to's non-negative rule still rejects it (existing validation difference, unchanged by part 197)
+    retype(&mut h1, scale_rect.center(), "-1.5");
+    lclick(&mut h1, off_rect.center());
+    h1.step(); h1.step();
+    assert_eq!(draft(&h1).source_scale, "-1.500000", "inside the spin range: formatted with 6 decimals, not clamped");
+    let mut dev_neg = demo_config().devices[0].clone();
+    assert_eq!(draft(&h1).apply_to(&mut dev_neg).unwrap_err(), "换算比例 必须是非负有限数字", "apply_to keeps its non-negative rule for 换算比例");
+    retype(&mut h1, scale_rect.center(), "1.5");
+    lclick(&mut h1, off_rect.center());
+    h1.step(); h1.step();
+    assert_eq!(draft(&h1).source_scale, "1.500000", "restored");
     // (6) the grouped fields keep their behaviour (already re-formatted on blur since part 190): typed "1234.5" in 满量程 →
     // blur → "1,234.500" (3 decimals + thousands separators)
     let (_, full_rect) = h1.state().dialog_state.dev_full_ctx.last_field.expect("满量程 field recorded");

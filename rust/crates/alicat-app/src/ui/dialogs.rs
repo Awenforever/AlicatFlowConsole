@@ -837,7 +837,7 @@ fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String
     let fr = edit_ctx_before_text(ui, st, id, rect, &mut text, clipboard_has_text, clipboard_override, others_blocking);
     let resp = ui.put(inner, egui::TextEdit::singleline(&mut text).id(id).frame(egui::Frame::new().fill(Color32::TRANSPARENT))
         .font(theme::regular(12.5)).text_color(INK).margin(egui::Margin::symmetric(0, 3)));
-    let (decimals, grouped_field) = match spin_bounds { Some((_, _, _, d)) => (d, group), None => (0, group) };
+    let (decimals, grouped_field, bound_lo, bound_hi) = match spin_bounds { Some((lo, hi, _, d)) => (d, group, lo, hi), None => (0, group, 0.0, 0.0) };
     // the special value text is kept verbatim while the field shows exactly it; any typed character goes through the
     // numeric filter (so typing a digit over 「自动」 leaves just the digit).
     if numeric { let filtered: String = if !special.is_empty() && text == special { text.clone() } else { text.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || (group && *c == ',')).collect() }; if filtered != text { text = filtered; } }
@@ -861,11 +861,15 @@ fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String
             }
         }
     }
-    // editingFinished (blur to another widget): reformat a parseable number with the field's decimals (and group
+    // editingFinished (blur to another widget): like QAbstractSpinBox::interpretText / QDoubleSpinBox::setValue the typed
+    // number is first clamped to the spin range [min, max] (part 197: 容差 "99" → "50.0", "0.01" → "0.1", 管径 "1234.5" →
+    // "1000.00", "-5" → "0.00", 回读容差 -5 → 0 → 「自动」), then reformatted with the field's decimals (and group
     // separators for the grouped fields); a value of 0 on a field with special value text shows that text instead.
+    // Unparseable text (empty, letters filtered out) is left as typed for apply_to to reject.
     if blurred && spin_bounds.is_some() {
-        if let Ok(v) = strip_group_separators(text.trim()).parse::<f64>() {
-            if v.is_finite() {
+        if let Ok(raw_v) = strip_group_separators(text.trim()).parse::<f64>() {
+            if raw_v.is_finite() {
+                let v = raw_v.clamp(bound_lo, bound_hi);
                 let formatted = if group { group_decimal_text(&format!("{:.*}", decimals, v)) } else { format!("{:.*}", decimals, v) };
                 let formatted = if !special.is_empty() && v == 0.0 { special.to_string() } else { formatted };
                 if formatted != text { text = formatted; pending_cursor = None; }

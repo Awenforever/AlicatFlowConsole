@@ -8127,3 +8127,43 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. 回读容差从「自动」Step up 得 1.000、Step down 回「自动」依赖第 193 段 special 机制与 SpinSpec value（「自动」→ 0.0）；焦点中键入 0 的中间态差异等同第 193 段记录。三个小数框的失焦重排（第 194 段）与设备小数框（第 195 段）语义未变。
 7. 仅离线 wgpu kittest（Settings 984×807，一档）状态断言 + 一次菜单打开时的真实渲染（只验证 984×807 帧生成，不做菜单像素比对——菜单外观/几何/项位由设备 spin 菜单的像素测试覆盖，同一 paint 代码）；未真机、未真桌面、未在 Python 里实测设置页右键菜单（依据 QAbstractSpinBox 标准菜单与设备对话框既有 PySide6 探针：同一控件类、同一菜单）。
 8. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–196 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。
+
+---
+
+## P5c（第一百九十七段）：失焦（editingFinished）时先把键入的数值钳到 spin 范围 [min, max] 再按 decimals 重排——对齐 Qt QAbstractSpinBox::interpretText / QDoubleSpinBox::setValue：实际/设定容差 键入 "99" 失焦 → "50.0"（此前 "99.0" 保存被拒）、"0.01" → "0.1"；设备 管径 键入 "1234.5" 失焦 → "1000.00"（此前 "1234.50" 并写回 1234.5）、"-5" → "0.00"；回读容差 负数 → 0 → 「自动」（R213）
+
+> R213（第 197 段）。第 194/195 段给设置页三个小数框与设备对话框三个小数框开了失焦重排，但只舍入到字段小数位、不钳制范围（当时列为局限：Qt 的 QSpinBox/QDoubleSpinBox 在 interpretText/setValue 时会把超范围文本钳到 [minimum, maximum] 再格式化）。本段在 text_input_ctx 的失焦重排块开头加一行 v = raw_v.clamp(bound_lo, bound_hi)（bounds 来自已有的 spin_bounds）：容差键入 "99" 失焦 → 钳到 50 → "50.0"，apply_to 通过并写 50.0；"0.01" → 钳到 0.1 → "0.1"；管径 "1234.5" → 钳到 1000 → "1000.00"，apply_to 写 1000.0；"-5" → 钳到 0 → "0.00"；回读容差范围 0..100，键入负数先钳到 0 → 特殊值文本「自动」。右击菜单 Step 早已由 SpinSpec::stepped_text 做范围钳制（第 196 段）。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python @ 3138d28 未改；Qt QAbstractSpinBox / QDoubleSpinBox 公开语义 + compact_settings.py / compact_device_dialog.py 的 range/decimals 参数）
+- Qt：QAbstractSpinBox::interpretText 在 editingFinished（失去焦点；回车触发 interpretText 后发出 editingFinished）时校验并修正行编辑文本（validate/fixup）：超范围值被钳到 [minimum, maximum]，再按 decimals 格式化显示；QDoubleSpinBox::setValue 同样先把值钳进范围（rounded to decimals）。QSpinBox 同此。
+- 设置页（compact_settings.py）：容差 _double(0.1, 50.0, …, decimals=1, suffix=" %")（612–613）；趋势 trend_window QSpinBox setRange(20, 300)（614–615）；缩放 _double(0.9, 2.0, …, step=0.25, decimals=2, suffix=" x")（619–621）；轮询 QSpinBox setRange(100, 10000) setSingleStep(50)（648–649）；渐变 _double(0, 60, …, decimals=1, suffix=" s")（650–651）；回读容差 _double(0, 100, …, decimals=3) + setSpecialValueText("自动")（652–654）。
+- 设备对话框（compact_device_dialog.py）：满量程/最大设定 _double(0, 1e9, …, decimals=3, group=True)；管径 _double(0, 1000, …, decimals=2, suffix=" mm")（_MEASURE 86–93）；换算比例/换算偏移 QDoubleSpinBox range (−1e9, 1e9) decimals 6（_SOURCE）。
+- Rust 改前（第 194–196 段后）：失焦块 formatted = format!("{:.*}", decimals, v)（group 时 group_decimal_text），不做范围钳制；超范围文本原样保留小数重排结果（容差 "99" → "99.0"，保存被 apply_to 拒；管径 "1234.5" → "1234.50"，apply_to 写 1234.5）。
+
+### Rust 改动（rust/crates/alicat-app/src/ui/dialogs.rs，LF）
+- text_input_ctx（840）：由 let (decimals, grouped_field) = match spin_bounds { Some((_, _, _, d)) => (d, group), None => (0, group) } 改为 let (decimals, grouped_field, bound_lo, bound_hi) = match spin_bounds { Some((lo, hi, _, d)) => (d, group, lo, hi), None => (0, group, 0.0, 0.0) };。
+- 失焦重排块（864–878）：注释更新为「像 QAbstractSpinBox::interpretText / QDoubleSpinBox::setValue 一样先把键入的数值钳到 spin 范围 [min, max]（第 197 段：容差 "99" → "50.0"、"0.01" → "0.1"、管径 "1234.5" → "1000.00"、"-5" → "0.00"、回读容差 -5 → 0 → 「自动」），再按字段 decimals 重排（group 套千分位）；特殊值字段值为 0 时显示特殊值文本；不可解析文本（空、字母被过滤后为空）原样保留给 apply_to 拒绝」。代码：if blurred && spin_bounds.is_some() { if let Ok(raw_v) = strip_group_separators(text.trim()).parse::<f64>() { if raw_v.is_finite() { let v = raw_v.clamp(bound_lo, bound_hi); let formatted = if group { group_decimal_text(&format!("{:.*}", decimals, v)) } else { format!("{:.*}", decimals, v) }; let formatted = if !special.is_empty() && v == 0.0 { special.to_string() } else { formatted }; if formatted != text { text = formatted; pending_cursor = None; } } } }——相对第 194 段只新增 let v = raw_v.clamp(bound_lo, bound_hi); 并把后续 format/special 判断用的 v 换成钳制后的值（special 判断在钳制之后：回读容差负数钳到 0 → 「自动」）。
+- 未改：失焦触发条件（第 190/193/194/195/196 段：group 或 special 非空或 blur_format 为真，且 last_focused && !focused_now && menu.is_none()）；聚焦期间保持键入原样；Step 范围钳制（SpinSpec::stepped_text，第 196 段）；整数字段 趋势/轮询 blur_format false（失焦不重排也不钳制）；apply_to 的校验/消息/保存流程；Spin 菜单；其它控件、设备对话框、Python 参考。
+
+### 测试更新（rust/crates/alicat-app/src/ui/snapshot_tests.rs，LF）
+- R210 kittest settings_decimal_fields_reformat_on_blur_like_qdoublespinbox（第 194 段）：头部注释由「只舍入不钳制」改为第 197 段说明；在 (5) 前补：retype 趋势 "120"（第 (3) 步留下的 "120.5" 会让整份草稿 apply_to 先报「趋势时间窗口必须是整数秒」，钳制断言需要一份可应用的草稿）；(5) 重写：容差键入 "99" 失焦 → gauge_tolerance == "50.0"（钳到 50 % 上限再按 1 位小数格式化），apply_to 成功且 cfg.ui_gauge_tolerance_pct == 50.0；新增 (6)：容差键入 "0.01" 失焦 → 钳到 0.1 → "0.1"（不是 "0.0"），apply_to 成功且 cfg.ui_gauge_tolerance_pct == 0.1。其余 (1)–(4)、(7) 及安全页部分（含回读容差 5 → 5.000、0.0004 之类不在本测试）不变。
+- R211 kittest device_decimal_spin_fields_reformat_on_blur_like_qdoublespinbox（第 195 段）：头部注释更新；原 (5) 重写为：管径键入 "1234.5" 失焦 → pipe_diameter == "1000.00"（钳到 1000 mm 上限再按 2 位小数格式化），apply_to 成功且 dev.pipe_diameter_mm == 1000.0；新增 (5b)：管径键入 "-5" 失焦 → "0.00"（钳到 0 下限）；新增 (5c)：换算比例键入 "-1.5" 失焦 → "-1.500000"（其 spin 范围是 −1e9..1e9，负数在范围内只重排不钳），apply_to 仍报 Err("换算比例 必须是非负有限数字")（既有校验差异，由测试锁定现状），随后 retype "1.5" 失焦 → "1.500000" 复原。(6) 满量程 "1234.5" → "1,234.500" 不变（1e9 内）。
+- 既有大测试 settings_display_page_edits_and_saves_through_the_dialog_like_python（第 4 步）：原流程在容差框键入 "0" 后点 保存，期望被拒（必须在 0.1%–50% 之间）；钳制后 "0" 失焦先钳到 0.1 → 保存会直接成功（与 Qt 一致），因此把拒绝路径的输入改为不可解析文本 "abc"（数字过滤后为空）：草稿 gauge_tolerance == ""；点保存 → 对话框保持打开，footer error 仍 Some("实际/设定容差不是有效数字")，WARN 日志 "显示设置无效：实际/设定容差不是有效数字"，未写文件，cfg 容差仍 2.0；草稿元组 ("120", "manual", "1.50", "")；此错误打开的错误框为 ("设置错误", ["无法读取输入：实际/设定容差不是有效数字"])（范围/校验类错误才是「设置校验失败」；此前测试断言校验类标题，现按实际改为「设置错误」+「无法读取输入：」前缀），OK 关闭后 footer error 仍在；第 (5) 步改回 "10" 保存成功、cfg (10.0, 120.0, manual, 1.5)、写盘、重启提示等全部照旧。入库截图 settings_display_editable.png 在 (4) 之前渲染保存 → 未变（git status 仅两个源文件）。
+- 未改测试：其余 settings_（35 个中除上述 2 个外的 33 个）、device_ 其余 38 个（含第 196 段 Spin 菜单、第 195 段以外设备测试）全部原样通过。
+
+### 验证
+- 首跑三测：R210 失败于 apply_to expect（"趋势时间窗口必须是整数秒"——前面步骤留的 "120.5"，非钳制问题）→ 补 retype 趋势 "120"；大测试失败于错误框断言（期望 ("设置校验失败", ["实际/设定容差不是有效数字"])，实际 ("设置错误", ["无法读取输入：实际/设定容差不是有效数字"])）→ 按实际（不可解析输入的提示形态）更新断言；R211 新测试首次运行即通过（1.67 s）。
+- R210 kittest：1 passed，0 failed（3.11 s）；大测试：1 passed，0 failed（2.34 s）；两次重跑合计 26.7 s（含重编译）。
+- settings_ 过滤：35 passed，0 failed，216 filtered out（76.17 s）。device_ 过滤：39 passed，0 failed，212 filtered out（106.14 s）。两者含重编译合计 186.7 s；无截图变化。
+- 全量 cargo test --workspace --offline -- --test-threads=1（all1980）→ **rc=0，456 passed，0 failed**（app bin **251 passed**（与上轮同：无新增测试，3 个既有测试改写/加断言），534.13 s；core lib 103，2.99 s；daemon_tests 14，10.15 s；config 9，0.16 s；其余同前；整个 cargo 命令 568 s；一次通过；无 d3d10warp 崩溃；无入库截图变化；照例两张无关 PNG 如有重写已还原）。
+
+### 已知差异与局限（P5c 第一百九十七段）
+1. 回车键路径：Qt 的 spin box 在回车时也 interpretText（钳制并重排）；Rust 只在失焦（焦点离开）时重排/钳制。焦点仍在字段里时按 Enter 触发默认保存：设置页字段在本帧页脚处理前不会失焦 → 草稿里的原始超范围文本直接进 apply_to（容差键入 "99" 后按 Enter → 报「实际/设定容差必须在 0.1%–50% 之间」而不会钳成 50；管径按 Enter 保存仍是原样 1234.5）。用鼠标点 保存/应用 或点别处则先失焦 → 先钳制再保存（与 Qt 一致）。未改 Enter 处理，未在测试中覆盖。
+2. 换算比例/换算偏移的 spin 范围是 −1e9..1e9，但 apply_to 对换算比例要求非负有限、换算偏移只要求有限：负数键入失焦在范围内只重排（"-1.5" → "-1.500000"），apply_to 仍拒绝换算比例的负数（Qt 的 spin 与 _collect float() 会接受）。既有校验差异，本段未改，测试 (5c) 锁定现状。
+3. 整数字段（趋势时间窗口、轮询间隔）blur_format=false，失焦不重排也不钳制：趋势键入 "500" 失焦仍 "500"，保存被 apply_to 拒（必须在 20–300 s 之间）；Qt 的 QSpinBox 会钳到 300。整数不补小数是第 194 段的既有设计，本段未把钳制扩展到整数字段。
+4. 钳制先于舍入：先 clamp 到 [min, max] 再按 decimals 格式化（容差 "99" → 50 → "50.0"；"0.01" → 0.1 → "0.1"；缩放 "2.04" → 2.0 → "2.00"）。范围内数值的四舍五入显示不变（如回读容差极小正数 0.0004 仍显示 "0.000" 文本而不归「自动」——第 193 段记录的中间态/显示差异保持）。
+5. 特殊值：钳制后 v == 0.0 且 special 非空 → 显示特殊值文本（回读容差键入负数如 "-5" 钳到 0 → 「自动」；键入 "0" 亦为「自动」）；此行为在 R210 kittest 的安全页部分之外未单独加断言（第 193 段「自动」测试不变）。
+6. 分组字段（满量程/最大设定）同样被钳到 0..1e9（键入 "-5" → "0.000"）；两者各自独立钳制，max_setpoint ≤ full_scale 的关系校验（apply_to）不变——分别钳制后 max > full 仍报「最大设定不能大于满量程」（Qt 同样各自钳制后再由 _collect 校验）。
+7. 只在失焦帧生效：点 保存/应用 时同一帧字段先失焦钳制、页脚随后读草稿保存（apply_to 得到钳后值）；字段聚焦期间显示与草稿仍是键入原样；右键菜单打开期间不算失焦（第 196 段）。Enter 例外见局限 1。
+8. 仅离线 wgpu kittest（Settings 984×807 / Device(0) 900×640 一档）状态断言；无像素/截图变化；未真机、未真桌面、未在 Python 里逐项实测输入超范围文本后的显示（依据 Qt QAbstractSpinBox/QDoubleSpinBox 公开语义与既有 PySide6 探针；Python 参考仓 3138d28 未改未跑）。
+9. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–197 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。
