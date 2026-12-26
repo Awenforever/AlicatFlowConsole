@@ -7986,6 +7986,15 @@ fn settings_safety_page_edits_and_saves_through_the_dialog_like_python() {
     type_text(&mut harn, "0.25");
     assert_eq!(draft(&harn).verify_tolerance, "0.25");
     assert_eq!(draft(&harn).on_failure, "hold", "earlier edits survive later field edits (draft kept across frames)");
+    // Part 199 (R215): the typed "50" was Intermediate while focused; clicking 设定值渐变时间 interpreted 轮询间隔 back to its
+    // stored value "200" (Qt reverts Intermediate text on editingFinished; it does not leave "50" for apply_to). To exercise
+    // the refusal path an invalid working draft is set directly (the field is not focused → no interpret runs).
+    assert_eq!(draft(&harn).poll_ms, "200", "blur reverted the Intermediate \"50\" to the stored value 200");
+    assert_eq!(draft(&harn).ramp_seconds, "12.5", "ramp_blur formatted 12.5 with 1 decimal (unchanged text)");
+    assert_eq!(draft(&harn).verify_tolerance, "0.25", "focused 回读容差 still shows the acceptable typed text");
+    harn.state_mut().dialog_state.safety_draft.as_mut().unwrap().poll_ms = "50".into();
+    harn.step(); harn.step();
+    assert_eq!(draft(&harn).poll_ms, "50", "programmatic invalid draft stays until apply_to (field unfocused)");
     // (6) 保存 with poll=50: rejected, dialog stays open, inline error + WARN, nothing written
     lclick(&mut harn, save_btn);
     assert!(harn.state().dialog == Dialog::Settings, "invalid poll interval keeps the dialog open");
@@ -8491,28 +8500,29 @@ fn settings_display_page_edits_and_saves_through_the_dialog_like_python() {
     let docs = worktree().join("docs/rust-verify/ui");
     let _ = std::fs::create_dir_all(&docs);
     img.save(docs.join("settings_display_editable.png")).expect("save evidence png");
-    // (4) 保存 with unparseable tolerance ("abc" is filtered to the empty string): rejected, dialog stays open, inline error +
-    // WARN, nothing written, draft kept. (Part 197: the earlier "0" input would now be clamped to 0.1 by the spin box on blur,
-    // exactly like Qt's QDoubleSpinBox, and save successfully — so the refusal path uses text that cannot be parsed.)
-    lclick(&mut harn, egui::pos2(324.0, row_y(0.0)));
-    ctrl_a(&mut harn);
-    type_text(&mut harn, "abc");
-    assert_eq!(draft(&harn).gauge_tolerance, "", "letters are filtered out");
+    // (4) 保存 with an invalid tolerance draft: part 199 (R215) replaced the typed "0"/"abc" inputs with a programmatic
+    // invalid draft ("0" is below 0.1): in real Qt typing "0" is Intermediate and reverts to the stored value on blur, and
+    // "abc" is filtered to an empty Intermediate text that also reverts — neither leaves an invalid draft. A working copy
+    // that is invalid without the field being edited (here set directly, field unfocused → no interpret runs) is still
+    // refused by apply_to: dialog stays open, inline error + WARN, nothing written, draft kept.
+    harn.state_mut().dialog_state.display_draft.as_mut().unwrap().gauge_tolerance = "0".into();
+    harn.step(); harn.step();
+    assert_eq!(draft(&harn).gauge_tolerance, "0", "the unfocused field does not interpret the programmatic draft");
     lclick(&mut harn, save_btn);
     assert!(harn.state().dialog == Dialog::Settings, "invalid tolerance keeps the dialog open");
-    assert_eq!(harn.state().dialog_state.error.as_deref(), Some("实际/设定容差不是有效数字"));
-    assert_eq!(harn.state().state.logs.last().map(|e| (e.level.as_str(), e.text.as_str())), Some(("WARN", "显示设置无效：实际/设定容差不是有效数字")));
+    assert_eq!(harn.state().dialog_state.error.as_deref(), Some("实际/设定容差必须在 0.1%–50% 之间"));
+    assert_eq!(harn.state().state.logs.last().map(|e| (e.level.as_str(), e.text.as_str())), Some(("WARN", "显示设置无效：实际/设定容差必须在 0.1%–50% 之间")));
     assert!(!dir.join("cfg-display-ui.json").exists(), "nothing written on validation failure");
     assert_eq!(harn.state().state.cfg.ui_gauge_tolerance_pct, 2.0);
-    assert_eq!((draft(&harn).trend_window_s.as_str(), draft(&harn).scale_mode.as_str(), draft(&harn).ui_scale.as_str(), draft(&harn).gauge_tolerance.as_str()), ("120", "manual", "1.50", ""), "draft values remain after the rejected save (abc was filtered to empty)");
-    // P5c 162/197: an unparseable input opens the QMessageBox.critical 「设置错误」 with the 「无法读取输入：…」 prefix (a
-    // range violation opens 「设置校验失败」 instead); dismiss it with OK before editing again.
-    assert_eq!(harn.state().dialog_state.error_prompt.clone(), Some(("设置错误".to_string(), vec!["无法读取输入：实际/设定容差不是有效数字".to_string()])));
+    assert_eq!((draft(&harn).trend_window_s.as_str(), draft(&harn).scale_mode.as_str(), draft(&harn).ui_scale.as_str(), draft(&harn).gauge_tolerance.as_str()), ("120", "manual", "1.50", "0"), "draft values remain after the rejected save");
+    // P5c 162: the refused save opened the QMessageBox.critical 「设置校验失败」; dismiss it with OK before editing again.
+    assert_eq!(harn.state().dialog_state.error_prompt.clone(), Some(("设置校验失败".to_string(), vec!["实际/设定容差必须在 0.1%–50% 之间".to_string()])));
     let (_, ok) = crate::ui::dialogs::error_prompt_layout(harn.state().last_layout.window, 1);
     lclick(&mut harn, ok.center());
     assert!(harn.state().dialog_state.error_prompt.is_none() && harn.state().dialog == Dialog::Settings, "OK closes only the message box");
-    assert_eq!(harn.state().dialog_state.error.as_deref(), Some("实际/设定容差不是有效数字"), "footer error stays visible after OK");
-    // (5) fix tolerance → 10 and save: persisted; the scale changed so the 「需要重启」 box opens over the dialog
+    assert_eq!(harn.state().dialog_state.error.as_deref(), Some("实际/设定容差必须在 0.1%–50% 之间"), "footer error stays visible after OK");
+    // (5) fix tolerance → 10 (click, select all, type "10": an acceptable value → blur on 保存 formats "10.0") and save:
+    // persisted; the scale changed so the 「需要重启」 box opens over the dialog
     lclick(&mut harn, egui::pos2(324.0, row_y(0.0)));
     ctrl_a(&mut harn);
     type_text(&mut harn, "10");
@@ -14152,16 +14162,21 @@ fn device_spin_boxes_context_menu_and_step_like_python_double_spinbox() {
     let (_, items_p2) = h1.state().dialog_state.dev_full_ctx.last_menu.clone().unwrap();
     lclick(&mut h1, item(&items_p2, SPIN_MENU_STEP_UP).center());
     assert_eq!(h1.state().dialog_state.device_draft.as_ref().unwrap().full_scale, "13.000", "the stepped value is parsed from the current text and reformatted (12 → 13.000)");
-    // (8) invalid text disables both step items
+    // (8) part 199 (R215): a programmatic non-Acceptable draft no longer yields a NaN spec. The spin box keeps its stored
+    // value (the last accepted value, 13.0) while the non-acceptable text is shown; QAbstractSpinBox stepBy works on value(),
+    // so the Step items stay enabled from 13.0 (Step up → 14.000 from the stored value, not from the junk text).
     h1.state_mut().dialog_state.device_draft.as_mut().unwrap().full_scale = "abc".into();
     h1.step();
     rclick(&mut h1, fc);
-    let menu_bad = h1.state().dialog_state.dev_full_ctx.menu.clone().expect("menu open on invalid text");
-    assert!(h1.state().dialog_state.dev_full_ctx.spin_spec.as_ref().unwrap().value.is_nan(), "unparseable text → NaN spec");
-    let en_bad = ctx_menu_enabled(&menu_bad, "", &ts_of(&h1, full_id), false, h1.state().dialog_state.dev_full_ctx.spin_spec.as_ref());
-    assert!(!en_bad.contains(&SPIN_MENU_STEP_UP) && !en_bad.contains(&SPIN_MENU_STEP_DOWN), "invalid text disables Step up and Step down: {en_bad:?}");
-    key(&mut h1, egui::Key::Escape);
-    assert!(h1.state().dialog_state.dev_full_ctx.menu.is_none());
+    let menu_bad = h1.state().dialog_state.dev_full_ctx.menu.clone().expect("menu open on non-acceptable text");
+    let spec_bad = h1.state().dialog_state.dev_full_ctx.spin_spec.clone().expect("spec present");
+    assert_eq!(spec_bad.value, 13.0, "non-acceptable text keeps the stored value 13.0 (last accepted; no NaN spec any more)");
+    let en_bad = ctx_menu_enabled(&menu_bad, "abc", &ts_of(&h1, full_id), false, Some(&spec_bad));
+    assert!(en_bad.contains(&SPIN_MENU_STEP_UP) && en_bad.contains(&SPIN_MENU_STEP_DOWN), "Step items stay enabled from the stored value 13.0: {en_bad:?}");
+    let (_, items_bad) = h1.state().dialog_state.dev_full_ctx.last_menu.clone().expect("menu geometry");
+    lclick(&mut h1, item(&items_bad, SPIN_MENU_STEP_UP).center());
+    assert_eq!(h1.state().dialog_state.device_draft.as_ref().unwrap().full_scale, "14.000", "Step up steps the stored value 13.0 → 14.000, replacing the junk text");
+    assert!(h1.state().dialog_state.dev_full_ctx.menu.is_none(), "activating Step up closes the menu (no Escape needed: Esc without an open menu would close the device dialog)");
     // (9) mutual exclusion: with the 满量程 menu open a right-click on 管径 only closes it; a second right-click opens 管径
     rclick(&mut h1, fc);
     assert!(h1.state().dialog_state.dev_full_ctx.menu.is_some());
@@ -22137,24 +22152,26 @@ fn device_measure_grouped_spin_fields_like_python() {
     h1.step(); h1.step();
     assert_eq!(draft(&h1).full_scale, "2,500.000", "losing focus reformats: 3 decimals + group separators (editingFinished)");
     assert_eq!(draft(&h1).max_setpoint, "1,000.000", "the newly focused field keeps its grouped value");
-    // typing with a partial trailing dot: "12." parses as 12 → blur → "12.000"; then junk "abc" is filtered to "" and
-    // blur leaves it empty (invalid text is not reformatted, apply_to reports it)
+    // typing with a partial trailing dot: "12." is Acceptable as 12 → blur → "12.000"; then junk "abc" is filtered to the
+    // empty Intermediate text; on blur the stored value (12.0) comes back (part 199: Qt reverts non-Acceptable text)
     lclick(&mut h1, full_rect.center());
     ctrl_a(&mut h1);
     type_text(&mut h1, "12.");
     assert_eq!(draft(&h1).full_scale, "12.");
     lclick(&mut h1, max_rect.center());
     h1.step(); h1.step();
-    assert_eq!(draft(&h1).full_scale, "12.000", "a trailing dot is completed on blur");
+    assert_eq!(draft(&h1).full_scale, "12.000", "a trailing dot is acceptable as 12 and completed with 3 decimals on blur");
     lclick(&mut h1, full_rect.center());
     ctrl_a(&mut h1);
     type_text(&mut h1, "abc");
-    assert_eq!(draft(&h1).full_scale, "", "the numeric filter drops letters");
+    assert_eq!(draft(&h1).full_scale, "", "the numeric filter drops letters → Intermediate empty text visible while focused");
     lclick(&mut h1, max_rect.center());
     h1.step(); h1.step();
-    assert_eq!(draft(&h1).full_scale, "", "unparseable text is left as typed");
+    assert_eq!(draft(&h1).full_scale, "12.000", "part 199: the empty Intermediate text reverts to the stored value 12.0 formatted with 3 decimals + separators rules");
+    let mut valid = draft(&h1); valid.max_setpoint = "1.000".into();
     let mut probe = demo_config().devices[0].clone();
-    assert_eq!(draft(&h1).apply_to(&mut probe).unwrap_err(), "满量程 不是有效数字：", "apply_to reports the unparseable text");
+    valid.apply_to(&mut probe).expect("the reverted draft is valid again (max_setpoint 1 ≤ full_scale 12)");
+    assert_eq!(probe.full_scale, 12.0);
     // the grouping did not leak into the other numeric fields: 管径 still "0.00" (suffix painted, no commas)
     assert_eq!(draft(&h1).pipe_diameter, "0.00");
     assert_eq!(draft(&h1).source_scale, "1.000000");
@@ -22443,15 +22460,19 @@ fn safety_verify_tolerance_special_value_text_auto_like_python() {
     draft(&harn).apply_to(&mut cfg).expect("「自动」 applies");
     assert_eq!(cfg.safety.verify_tolerance, 0.0, "回读容差 自动 → 0.0 (按量程的 0.1% 计算)");
     let mut cfg2 = demo_config(); SafetyDraft { verify_tolerance: "5.000".into(), ..draft(&harn) }.apply_to(&mut cfg2).expect("5.000 applies"); assert_eq!(cfg2.safety.verify_tolerance, 5.0);
-    // (5) junk is filtered to empty; blur leaves it empty (no reformat), apply_to reports it
+    // (5) part 199 (R215): junk is filtered to the empty Intermediate text (visible while focused); on blur the stored value
+    // (0.0 from the 「自动」 / typed 0 above) comes back → the special value text 「自动」 again. An unparseable draft set
+    // programmatically is still reported by apply_to.
     lclick(&mut harn, tol_pos);
     ctrl_a(&mut harn);
     type_text(&mut harn, "abc");
-    assert_eq!(draft(&harn).verify_tolerance, "", "letters are filtered out");
+    assert_eq!(draft(&harn).verify_tolerance, "", "letters are filtered out → Intermediate empty text");
     lclick(&mut harn, poll_pos);
     harn.step(); harn.step();
-    assert_eq!(draft(&harn).verify_tolerance, "", "unparseable text stays as typed on blur");
-    assert_eq!(draft(&harn).apply_to(&mut cfg).unwrap_err(), "回读容差不是有效数字");
+    assert_eq!(draft(&harn).verify_tolerance, "自动", "the non-Acceptable empty text reverts to the stored value 0.0 → special value text 「自动」");
+    let mut bad = draft(&harn); bad.verify_tolerance = String::new();
+    let mut cfg_bad = demo_config();
+    assert_eq!(bad.apply_to(&mut cfg_bad).unwrap_err(), "回读容差不是有效数字", "apply_to still reports an unparseable programmatic draft");
     // (6) a fresh draft from a non-zero config shows the number, not the token; DisplayDraft is unaffected
     let mut nz = demo_config(); nz.safety.verify_tolerance = 0.125;
     assert_eq!(SafetyDraft::from_cfg(&nz).verify_tolerance, "0.125");
@@ -22461,15 +22482,26 @@ fn safety_verify_tolerance_special_value_text_auto_like_python() {
 
 #[test]
 fn settings_decimal_fields_reformat_on_blur_like_qdoublespinbox() {
-    // P5c part 194 (R210): the settings decimal QDoubleSpinBoxes re-format their text on editingFinished like Qt:
-    //   显示 page  实际/设定容差 _double(0.1, 50.0, cfg, decimals=1, suffix=" %")     → typed "7" → blur "7.0";  "7.26" → "7.3"
-    //   显示 page  缩放倍数 (manual) _double(0.9, 2.0, cfg, step=0.25, decimals=2, suffix=" x") → "1.5" → "1.50"
-    //   安全 page  设定值渐变时间 _double(0, 60, cfg, decimals=1, suffix=" s")       → "8" → "8.0";  "12.56" → "12.6"
-    //   安全 page  回读容差 _double(0, 100, cfg, decimals=3) + special 「自动」       (part 193: "5" → "5.000", 0 → 「自动」)
-    // The integer QSpinBoxes (趋势时间窗口, 轮询间隔) keep their text as typed ("250" stays "250").
-    // Part 197: like QAbstractSpinBox::interpretText / QDoubleSpinBox::setValue the text is clamped to the spin range
-    // on blur before formatting ("99" in 容差 → "50.0" → apply_to accepts 50.0; "0.01" → "0.1").
-    // Suffixes stay paint-only (parts 189/192); the bound drafts hold just the number (「自动」 excepted).
+    // P5c parts 194/197/198 rewrote → part 199 (R215): the real PySide6 6.9.3 probe (P5-REPORT part 199) showed that
+    // QDoubleSpinBox/QSpinBox::interpretText does NOT clamp typed out-of-range text: the validator refuses Invalid edits
+    // while typing (QLineEdit keeps the previous text), Intermediate text (e.g. "0", "0.0", "-", "7.") stays visible with
+    // the value unchanged, Acceptable text updates the stored value (keyboardTracking) and is formatted with the field's
+    // decimals on editingFinished; non-Acceptable text at interpret reverts to the stored value (NOT clamped, NOT left
+    // for apply_to to reject). This test now types character by character (one egui Event::Text per key, like real
+    // typing) and checks that model on the 显示/安全 decimal fields; the integer QSpinBoxes are covered in part (3):
+    //   显示  实际/设定容差  _double(0.1, 50.0, decimals=1, " %")      "7" → "7.0"; typing "7.26": "7","7.","7.2" ok, the
+    //          "6" is Invalid → refused → "7.2" → blur "7.2"; typing "99": "9" ok, second "9" Invalid → "9" → "9.0"
+    //   显示  缩放倍数 (手动) _double(0.9, 2.0, step=0.25, decimals=2, " x")  "1.5" → "1.50"; "1.26" acceptable → "1.26";
+    //          typing "2.5": "2","2." ok, "5" Invalid → "2." → blur formats the accepted 2.0 → "2.00"
+    //   显示  趋势时间窗口 QSpinBox(20, 300)  "120" → "120"; the "." of "120.5" is Invalid for an integer spin → stays
+    //          "120"; typing "500": "5" Intermediate, "50" Acceptable (value 50), "500" Invalid → "50" → blur "50"
+    //   安全  设定值渐变时间 _double(0, 60, decimals=1, " s")  "8" → "8.0"; typing "12.56": "12.5" ok, "6" Invalid →
+    //          "12.5" → "12.5"; typing "99": "9" ok, second "9" Invalid → "9" → "9.0"
+    //   安全  轮询间隔 QSpinBox(100, 10000, step 50)  "250" → "250"
+    //   安全  回读容差 _double(0, 100, decimals=3, special 「自动」)  "5" → "5.000"; typing "101": "10" ok, "1" Invalid →
+    //          "10" → "10.000"; typing "-5": "-" Intermediate visible, "5" Invalid → "-" → blur reverts to the stored
+    //          value 10.0 → "10.000"; after restoring "5" the draft applies with (ramp 9.0, verify_tolerance 5.0, poll 250)
+    // "abc" is filtered to the empty string (Intermediate) and reverts to the stored value on blur.
     use crate::ui::dialogs::{DisplayDraft, SafetyDraft};
     use crate::ui::Dialog;
     use egui_kittest::Harness;
@@ -22486,8 +22518,12 @@ fn settings_decimal_fields_reformat_on_blur_like_qdoublespinbox() {
         h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: m }); h.step();
         h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: false, repeat: false, modifiers: m }); h.step(); h.step();
     };
-    let type_text = |h: &mut Harness<MainView>, txt: &str| { h.event(egui::Event::Text(txt.to_string())); h.step(); h.step(); };
-    let retype = |h: &mut Harness<MainView>, pos: egui::Pos2, txt: &str| { lclick(h, pos); ctrl_a(h); type_text(h, txt); };
+    // one Event::Text per key, each followed by frames, like real typing (keyboardTracking / validator per keystroke)
+    let type_slow = |h: &mut Harness<MainView>, txt: &str| {
+        for ch in txt.chars() { h.event(egui::Event::Text(ch.to_string())); h.step(); h.step(); }
+        h.step();
+    };
+    let retype = |h: &mut Harness<MainView>, pos: egui::Pos2, txt: &str| { lclick(h, pos); ctrl_a(h); type_slow(h, txt); };
     // ---------- 显示 page (tab 3), manual scale mode so 缩放倍数 is editable
     let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false);
     st.cfg.ui_scale_mode = "manual".into(); st.cfg.ui_scale = 1.0;
@@ -22498,66 +22534,81 @@ fn settings_decimal_fields_reformat_on_blur_like_qdoublespinbox() {
     { let ds = &mut h1.state_mut().dialog_state; ds.settings_tab = 3; ds.display_draft = None; }
     h1.step(); h1.step();
     let dd = |h: &Harness<MainView>| -> DisplayDraft { h.state().dialog_state.display_draft.clone().expect("display draft") };
-    assert_eq!((dd(&h1).gauge_tolerance.as_str(), dd(&h1).ui_scale.as_str(), dd(&h1).trend_window_s.as_str()), ("2.0", "1.00", "60"), "initial drafts from cfg");
-    let tol_pos = egui::pos2(332.0, row_y(0.0));     // 实际/设定容差 (left column row 0), centre (182+150, 418)
-    let trend_pos = egui::pos2(729.0, row_y(0.0));   // 趋势时间窗口 (right column row 0)
-    let scale_pos = egui::pos2(729.0, row_y(1.0));   // 缩放倍数 (right column row 1), centre (729, 462)
-    // (1) 实际/设定容差: typed "7" stays "7" while focused; clicking another field blurs → "7.0"
+    assert_eq!((dd(&h1).gauge_tolerance.as_str(), dd(&h1).trend_window_s.as_str(), dd(&h1).ui_scale.as_str()), ("2.0", "60", "1.00"), "initial drafts from cfg");
+    let tol_pos = egui::pos2(332.0, row_y(0.0));
+    let trend_pos = egui::pos2(729.0, row_y(0.0));
+    let scale_pos = egui::pos2(729.0, row_y(1.0));
+    // (1) 实际/设定容差: "7" acceptable → typed text stays "7" while focused → blur formats "7.0"
     retype(&mut h1, tol_pos, "7");
-    assert_eq!(dd(&h1).gauge_tolerance, "7", "focused: the typed text is kept");
+    assert_eq!(dd(&h1).gauge_tolerance, "7", "focused: the acceptable typed text stays as typed until interpret");
     lclick(&mut h1, trend_pos);
     h1.step(); h1.step();
-    assert_eq!(dd(&h1).gauge_tolerance, "7.0", "blur rounds/formats to the spin's 1 decimal");
-    // typed 7.26 → blur → 7.3; the value that apply_to sees is the rounded draft
+    assert_eq!(dd(&h1).gauge_tolerance, "7.0", "editingFinished formats an acceptable value with decimals=1");
+    // typing "7.26" with decimals=1: "7" acceptable (value 7.0), "7." acceptable, "7.2" acceptable (value 7.2); the "6"
+    // would give "7.26" (2 decimals > 1 → Invalid): the validator refuses it, the text stays "7.2" → blur "7.2"
     retype(&mut h1, tol_pos, "7.26");
+    assert_eq!(dd(&h1).gauge_tolerance, "7.2", "the Invalid last keystroke is refused: text is the last acceptable prefix, not rounded up");
     lclick(&mut h1, trend_pos);
     h1.step(); h1.step();
-    assert_eq!(dd(&h1).gauge_tolerance, "7.3");
-    // (2) 缩放倍数: typed "1.5" → blur → "1.50" (2 decimals); "1.26" stays "1.26"
+    assert_eq!(dd(&h1).gauge_tolerance, "7.2", "blur formats the stored value 7.2 with 1 decimal → 7.2 (Qt shows the same; it does not round 7.26 to 7.3)");
+    // typing "99" in the 0.1..50 field: "9" acceptable (value 9.0); the second "9" makes "99" > 50 → Invalid → refused
+    retype(&mut h1, tol_pos, "99");
+    assert_eq!(dd(&h1).gauge_tolerance, "9", "second 9 refused: text stays the acceptable \"9\"");
+    lclick(&mut h1, trend_pos);
+    h1.step(); h1.step();
+    assert_eq!(dd(&h1).gauge_tolerance, "9.0", "out-of-range text is NOT clamped: the stored value 9.0 is formatted");
+    // typing "0.01" (decimals=1): "0" and "0.0" are Intermediate (visible, value unchanged = 9.0); the second decimal digit
+    // makes it Invalid ("0.01" has 2 decimals) → refused → the visible text stays "0.0" → blur reverts to the stored value 9.0
+    retype(&mut h1, tol_pos, "0.01");
+    assert_eq!(dd(&h1).gauge_tolerance, "0.0", "Intermediate text stays visible while focused (value untouched)");
+    lclick(&mut h1, trend_pos);
+    h1.step(); h1.step();
+    assert_eq!(dd(&h1).gauge_tolerance, "9.0", "Intermediate text reverts to the stored value on interpret (no clamp to 0.1, no error)");
+    // (2) 缩放倍数 (manual, 0.9..2.0, step 0.25, decimals 2)
     retype(&mut h1, scale_pos, "1.5");
     assert_eq!(dd(&h1).ui_scale, "1.5");
     lclick(&mut h1, tol_pos);
     h1.step(); h1.step();
-    assert_eq!(dd(&h1).ui_scale, "1.50", "blur formats 缩放倍数 with 2 decimals");
-    assert_eq!(dd(&h1).gauge_tolerance, "7.3", "the clicked tolerance field is unchanged");
+    assert_eq!(dd(&h1).ui_scale, "1.50", "blur formats with 2 decimals; the clicked tolerance draft is unchanged (\"9.0\")");
     retype(&mut h1, scale_pos, "1.26");
     lclick(&mut h1, tol_pos);
     h1.step(); h1.step();
-    assert_eq!(dd(&h1).ui_scale, "1.26");
-    // (3) integer QSpinBox 趋势时间窗口 is not re-formatted: typed "120" stays "120" on blur (and 120.5 stays invalid text)
-    retype(&mut h1, trend_pos, "120");
+    assert_eq!(dd(&h1).ui_scale, "1.26", "1.26 is acceptable with decimals=2 and inside 0.9..2.0 → stays 1.26");
+    // typing "2.5": "2" acceptable (value 2.0), "2." acceptable, "5" → "2.5" > 2.0 Invalid → refused → text "2." stays
+    retype(&mut h1, scale_pos, "2.5");
+    assert_eq!(dd(&h1).ui_scale, "2.", "the out-of-range digit is refused; the Intermediate \"2.\" remains visible");
     lclick(&mut h1, tol_pos);
     h1.step(); h1.step();
-    assert_eq!(dd(&h1).trend_window_s, "120", "the integer spin box keeps its text as typed");
+    assert_eq!(dd(&h1).ui_scale, "2.00", "\"2.\" is acceptable as 2.0 → formatted \"2.00\" (revert is only for non-acceptable text)");
+    // (3) 趋势时间窗口 QSpinBox(20, 300): integers interpret and format too (decimals 0, no blur_format exception any more)
+    retype(&mut h1, trend_pos, "120");
+    assert_eq!(dd(&h1).trend_window_s, "120", "acceptable while focused (text as typed)");
     retype(&mut h1, trend_pos, "120.5");
+    assert_eq!(dd(&h1).trend_window_s, "120", "a decimal point is Invalid for a QSpinBox: \".\" and the following \"5\" are refused, text stays \"120\"");
     lclick(&mut h1, tol_pos);
     h1.step(); h1.step();
-    assert_eq!(dd(&h1).trend_window_s, "120.5", "no blur rounding for the integer field: the fractional text reaches validation");
-    let mut c_bad = demo_config(); assert_eq!(dd(&h1).apply_to(&mut c_bad).unwrap_err(), "趋势时间窗口必须是整数秒");
-    // (4) unparseable tolerance stays as typed on blur and is reported by apply_to
-    retype(&mut h1, tol_pos, "abc");
-    lclick(&mut h1, trend_pos);
+    assert_eq!(dd(&h1).trend_window_s, "120", "blur keeps the integer \"120\" (no \"必须是整数秒\" error path from typing any more)");
+    // typing "500" (out of range high): "5" Intermediate (below 20, could grow), "50" Acceptable (value 50), "500" Invalid → refused
+    retype(&mut h1, trend_pos, "500");
+    assert_eq!(dd(&h1).trend_window_s, "50", "the third digit is refused: the last acceptable text is \"50\"");
+    lclick(&mut h1, tol_pos);
     h1.step(); h1.step();
-    assert_eq!(dd(&h1).gauge_tolerance, "", "letters are filtered → empty; blur leaves it empty");
-    { let mut c_junk = demo_config(); assert_eq!(dd(&h1).apply_to(&mut c_junk).unwrap_err(), "实际/设定容差不是有效数字"); }
-    // repair the integer trend (part 3 left "120.5") so the whole draft can be applied below
+    assert_eq!(dd(&h1).trend_window_s, "50", "integer field interpret keeps the stored value \"50\" (Qt QSpinBox; not clamped to 300)");
+    // repair the display draft to something valid for apply_to: trend 120, tolerance 9.0 (scale 2.00, manual)
     retype(&mut h1, trend_pos, "120");
-    assert_eq!(dd(&h1).trend_window_s, "120");
-    // (5) part 197: out-of-range input is clamped to the spin range on blur like Qt's setValue: "99" → clamped to 50 → "50.0"
-    retype(&mut h1, tol_pos, "99");
+    lclick(&mut h1, tol_pos);
+    h1.step(); h1.step();
+    assert_eq!((dd(&h1).gauge_tolerance.as_str(), dd(&h1).trend_window_s.as_str(), dd(&h1).ui_scale.as_str()), ("9.0", "120", "2.00"));
+    let mut c_ok = demo_config(); dd(&h1).apply_to(&mut c_ok).expect("all drafts are valid"); assert_eq!((c_ok.ui_gauge_tolerance_pct, c_ok.ui_trend_window_s, c_ok.ui_scale), (9.0, 120.0, 2.0));
+    // (4) unparseable input: letters are filtered out by the numeric filter, leaving the Intermediate empty text; on blur
+    // the stored value (9.0) comes back
+    retype(&mut h1, tol_pos, "abc");
+    assert_eq!(dd(&h1).gauge_tolerance, "", "letters are filtered → Intermediate empty text stays visible");
     lclick(&mut h1, trend_pos);
     h1.step(); h1.step();
-    assert_eq!(dd(&h1).gauge_tolerance, "50.0", "clamped to the 50 % maximum, then formatted with 1 decimal");
-    let mut c_clamped = demo_config(); dd(&h1).apply_to(&mut c_clamped).expect("the clamped value is valid"); assert_eq!(c_clamped.ui_gauge_tolerance_pct, 50.0);
-    // (6) below the minimum: "0.01" is clamped up to 0.1 before formatting → "0.1" (not "0.0")
-    retype(&mut h1, tol_pos, "0.01");
-    lclick(&mut h1, trend_pos);
-    h1.step(); h1.step();
-    assert_eq!(dd(&h1).gauge_tolerance, "0.1", "clamped up to the 0.1 % minimum");
-    let mut c_clamped2 = demo_config(); dd(&h1).apply_to(&mut c_clamped2).expect("the clamped value is valid"); assert_eq!(c_clamped2.ui_gauge_tolerance_pct, 0.1);
-    // repair the tolerance so the safety page part starts from a valid display draft (not needed for the safety checks)
+    assert_eq!(dd(&h1).gauge_tolerance, "9.0", "the empty Intermediate text reverts to the stored value 9.0 on blur");
     drop(h1);
-    // ---------- 安全 page (tab 2): 设定值渐变时间 "8" → "8.0"; "12.56" → "12.6"
+    // ---------- 安全 page (tab 2): 设定值渐变时间 "8" → "8.0"; "12.56" typed → "12.5" → "12.5"; "99" → "9" → "9.0"
     let st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false);
     let v = MainView::dialog_only(st, Dialog::Settings);
     let mut h2: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(10).with_step_dt(1.0 / 60.0)
@@ -22566,44 +22617,74 @@ fn settings_decimal_fields_reformat_on_blur_like_qdoublespinbox() {
     { let ds = &mut h2.state_mut().dialog_state; ds.settings_tab = 2; ds.safety_draft = None; }
     h2.step(); h2.step();
     let sd = |h: &Harness<MainView>| -> SafetyDraft { h.state().dialog_state.safety_draft.clone().expect("safety draft") };
-    let ramp_pos = egui::pos2(332.0, row_y(2.0));    // 设定值渐变时间 (left column row 2), centre (332, 506)
-    let poll_pos = egui::pos2(729.0, row_y(0.0));    // 轮询间隔 (right column row 0)
-    let tol_pos2 = egui::pos2(729.0, row_y(2.0));    // 回读容差 (right column row 2)
-    assert_eq!((sd(&h2).ramp_seconds.as_str(), sd(&h2).poll_ms.as_str(), sd(&h2).verify_tolerance.as_str()), ("0.0", "200", "自动"));
+    let ramp_pos = egui::pos2(332.0, row_y(2.0));
+    let poll_pos = egui::pos2(729.0, row_y(0.0));
+    let tol_pos2 = egui::pos2(729.0, row_y(2.0));
+    assert_eq!((sd(&h2).ramp_seconds.as_str(), sd(&h2).poll_ms.as_str(), sd(&h2).verify_tolerance.as_str()), ("0.0", "200", "自动"), "initial safety drafts");
     retype(&mut h2, ramp_pos, "8");
-    assert_eq!(sd(&h2).ramp_seconds, "8", "focused: as typed");
+    assert_eq!(sd(&h2).ramp_seconds, "8");
     lclick(&mut h2, poll_pos);
     h2.step(); h2.step();
-    assert_eq!(sd(&h2).ramp_seconds, "8.0", "blur formats 设定值渐变时间 with 1 decimal");
-    assert_eq!(sd(&h2).poll_ms, "200", "the integer 轮询间隔 field keeps its text");
+    assert_eq!(sd(&h2).ramp_seconds, "8.0", "设定值渐变时间 blur formats with 1 decimal");
+    assert_eq!(sd(&h2).poll_ms, "200", "the clicked integer polling field is unchanged");
     retype(&mut h2, ramp_pos, "12.56");
+    assert_eq!(sd(&h2).ramp_seconds, "12.5", "the \"6\" is refused (2 decimals > 1): text stays \"12.5\"");
     lclick(&mut h2, poll_pos);
     h2.step(); h2.step();
-    assert_eq!(sd(&h2).ramp_seconds, "12.6", "1 decimal rounding");
-    let mut c = demo_config(); sd(&h2).apply_to(&mut c).expect("draft applies"); assert_eq!((c.safety.ramp_seconds, c.safety.verify_tolerance, c.safety.poll_interval_ms), (12.6, 0.0, 200));
-    // integer 轮询间隔: typed "250" stays "250" (no decimals added)
+    assert_eq!(sd(&h2).ramp_seconds, "12.5", "blur formats the stored 12.5 with 1 decimal → \"12.5\"");
+    retype(&mut h2, ramp_pos, "99");
+    assert_eq!(sd(&h2).ramp_seconds, "9", "second 9 refused (99 > 60): text stays \"9\"");
+    lclick(&mut h2, poll_pos);
+    h2.step(); h2.step();
+    assert_eq!(sd(&h2).ramp_seconds, "9.0", "out-of-range not clamped: stored 9.0 formatted; no error");
+    // 轮询间隔 QSpinBox(100, 10000) step 50: "2","25" are Intermediate (below 100), "250" acceptable → blur "250"
     retype(&mut h2, poll_pos, "250");
+    assert_eq!(sd(&h2).poll_ms, "250");
     lclick(&mut h2, ramp_pos);
     h2.step(); h2.step();
-    assert_eq!(sd(&h2).poll_ms, "250", "整数轮询间隔不重排小数位");
-    // 回读容差 keeps the part 193 behaviour next to it: typed "5" → blur "5.000"
+    assert_eq!(sd(&h2).poll_ms, "250", "integer polling field: acceptable 250 stays \"250\"");
+    // 回读容差 (0..100, decimals=3, special 「自动」): "5" → "5.000"
+    retype(&mut h2, tol_pos2, "5");
+    assert_eq!(sd(&h2).verify_tolerance, "5");
+    lclick(&mut h2, poll_pos);
+    h2.step(); h2.step();
+    assert_eq!(sd(&h2).verify_tolerance, "5.000", "回读容差 blur formats with 3 decimals");
+    // typing "101": "1" acceptable (value 1.0), "10" acceptable (value 10.0), "101" > 100 Invalid → refused → "10" → "10.000"
+    retype(&mut h2, tol_pos2, "101");
+    assert_eq!(sd(&h2).verify_tolerance, "10", "third digit refused: text stays the acceptable \"10\"");
+    lclick(&mut h2, poll_pos);
+    h2.step(); h2.step();
+    assert_eq!(sd(&h2).verify_tolerance, "10.000", "stored value 10.0 formatted with 3 decimals");
+    // typing "-5": "-" is Intermediate (visible); "-5" is Invalid for a non-negative range → refused → "-" stays; blur reverts
+    // to the stored value (10.0), NOT 「自动」 and NOT an error
+    retype(&mut h2, tol_pos2, "-5");
+    assert_eq!(sd(&h2).verify_tolerance, "-", "the refused digit leaves the Intermediate \"-\" visible");
+    lclick(&mut h2, poll_pos);
+    h2.step(); h2.step();
+    assert_eq!(sd(&h2).verify_tolerance, "10.000", "Intermediate \"-\" reverts to the stored value 10.0 on blur");
+    // restore a clean valid safety draft and apply it: ramp 9.0, poll 250, tolerance 5.000
     retype(&mut h2, tol_pos2, "5");
     lclick(&mut h2, poll_pos);
     h2.step(); h2.step();
-    assert_eq!(sd(&h2).verify_tolerance, "5.000");
+    assert_eq!((sd(&h2).ramp_seconds.as_str(), sd(&h2).poll_ms.as_str(), sd(&h2).verify_tolerance.as_str()), ("9.0", "250", "5.000"));
+    let mut cfg_s = demo_config(); sd(&h2).apply_to(&mut cfg_s).expect("safety draft applies");
+    assert_eq!((cfg_s.safety.ramp_seconds, cfg_s.safety.poll_interval_ms, cfg_s.safety.verify_tolerance), (9.0, 250, 5.0));
     drop(h2);
 }
-
 #[test]
 fn device_decimal_spin_fields_reformat_on_blur_like_qdoublespinbox() {
-    // P5c part 195 (R211): the device dialog's decimal QDoubleSpinBoxes re-format their text on editingFinished like Qt
-    // (part 194 did the settings pages; spin_input_ctx now passes blur_format = true):
-    //   管径 pipe_diameter      _MEASURE 91–92   range 0..1000   decimals 2, suffix " mm"  → typed "12.5" → blur "12.50"
-    //   换算比例 source_scale   _SOURCE          −1e9..1e9      decimals 6, no suffix     → typed "1.5" → blur "1.500000"
-    //   换算偏移 source_offset  _SOURCE          −1e9..1e9      decimals 6, no suffix     → typed "-0.25" → blur "-0.250000"
-    //   满量程 / 最大设定 (grouped, part 190)     decimals 3, suffix " mm"(no) → already re-formatted on blur
-    // Part 197: the typed number is clamped to the spin range on blur like Qt's setValue (管径 "1234.5" → "1000.00",
-    // "-5" → "0.00"). Suffixes stay paint-only; the bound drafts hold just the number. While focused the typed text is kept as is.
+    // P5c parts 195/197/198 rewrote → part 199 (R215): device dialog decimal spins under the PySide6-6.9.3-probed
+    // validator + keyboardTracking + revert model (P5-REPORT part 199). Typing is character by character (one
+    // Event::Text per key):
+    //   管径 _double(0, 1000, decimals=2, " mm"): "12.5" → blur "12.50"; typing "1234.5": "1","12","123" acceptable
+    //     (value follows keyboardTracking), "1234" Invalid → refused → text "123"; "." acceptable ("123."), "5" acceptable
+    //     → "123.5" → blur "123.50" (Qt ends at 123.50; out-of-range digits are refused, NOT clamped to 1000)
+    //   换算比例 _double(-1e9, 1e9, decimals=6): "1.5" → blur "1.500000"; "1.26" → "1.260000"; "-1.5" → "-1.500000"
+    //     (inside the spin range; apply_to still rejects a negative 换算比例 with its non-negative rule)
+    //     one-shot paste "1234.5" (Invalid as a whole) is refused entirely: text stays the previous "123.50"
+    //   typing "-5" in 管径: "-" Intermediate visible, "5" Invalid → "-" stays; blur reverts to the stored value 123.5 → "123.50"
+    //   满量程 (grouped, 0..1e9 decimals=3): "1234.5" typed → blur "1,234.500"
+    //   "abc" → filtered to the empty Intermediate text → blur reverts to the stored pipe value → "123.50"
     use crate::ui::dialogs::{DeviceDraft, DialogResult};
     use crate::ui::Dialog;
     use egui_kittest::Harness;
@@ -22624,8 +22705,12 @@ fn device_decimal_spin_fields_reformat_on_blur_like_qdoublespinbox() {
         h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: m }); h.step();
         h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: false, repeat: false, modifiers: m }); h.step(); h.step();
     };
-    let type_text = |h: &mut Harness<MainView>, txt: &str| { h.event(egui::Event::Text(txt.to_string())); h.step(); h.step(); };
-    let retype = |h: &mut Harness<MainView>, pos: egui::Pos2, txt: &str| { lclick(h, pos); ctrl_a(h); type_text(h, txt); };
+    let type_slow = |h: &mut Harness<MainView>, txt: &str| {
+        for ch in txt.chars() { h.event(egui::Event::Text(ch.to_string())); h.step(); h.step(); }
+        h.step();
+    };
+    let retype = |h: &mut Harness<MainView>, pos: egui::Pos2, txt: &str| { lclick(h, pos); ctrl_a(h); type_slow(h, txt); };
+    let paste_text = |h: &mut Harness<MainView>, txt: &str| { h.event(egui::Event::Text(txt.to_string())); h.step(); h.step(); };
     let (_, pipe_rect) = h1.state().dialog_state.dev_pipe_ctx.last_field.expect("管径 field recorded");
     let (_, scale_rect) = h1.state().dialog_state.dev_scale_ctx.last_field.expect("换算比例 field recorded");
     let (_, off_rect) = h1.state().dialog_state.dev_offset_ctx.last_field.expect("换算偏移 field recorded");
@@ -22634,69 +22719,83 @@ fn device_decimal_spin_fields_reformat_on_blur_like_qdoublespinbox() {
     assert_eq!((draft(&h1).pipe_diameter.as_str(), draft(&h1).source_scale.as_str(), draft(&h1).source_offset.as_str()), ("0.00", "1.000000", "0.000000"), "initial drafts from cfg");
     // (1) 管径: typed "12.5" stays as typed while focused; clicking 换算比例 blurs it → "12.50" (2 decimals)
     retype(&mut h1, pipe_rect.center(), "12.5");
-    assert_eq!(draft(&h1).pipe_diameter, "12.5", "focused: typed text kept");
+    assert_eq!(draft(&h1).pipe_diameter, "12.5", "focused: the acceptable typed text stays as typed");
     lclick(&mut h1, scale_rect.center());
     h1.step(); h1.step();
-    assert_eq!(draft(&h1).pipe_diameter, "12.50", "管径 re-formats on blur with its 2 decimals");
-    // (2) 换算比例: typed "1.5" stays; clicking 换算偏移 blurs it → "1.500000" (6 decimals)
+    assert_eq!(draft(&h1).pipe_diameter, "12.50", "管径 formats with its 2 decimals on editingFinished");
+    // (2) 换算比例: "1.5" → blur "1.500000"; then "1.26" (acceptable with decimals=6) → blur "1.260000"
     retype(&mut h1, scale_rect.center(), "1.5");
     assert_eq!(draft(&h1).source_scale, "1.5");
     lclick(&mut h1, off_rect.center());
     h1.step(); h1.step();
-    assert_eq!(draft(&h1).source_scale, "1.500000", "换算比例 re-formats on blur with its 6 decimals");
+    assert_eq!(draft(&h1).source_scale, "1.500000", "换算比例 formats with its 6 decimals");
     assert_eq!(draft(&h1).source_offset, "0.000000", "the clicked offset field is unchanged (formatted from cfg)");
-    // (3) 换算偏移: typed "-0.25" → blur on 管径 → "-0.250000"
+    retype(&mut h1, scale_rect.center(), "1.26");
+    lclick(&mut h1, off_rect.center());
+    h1.step(); h1.step();
+    assert_eq!(draft(&h1).source_scale, "1.260000", "1.26 is acceptable with 6 decimals → formatted \"1.260000\"");
+    // (3) 换算偏移: typed "-0.25" → blur on 管径 → "-0.250000" (negatives are inside the spin range)
     retype(&mut h1, off_rect.center(), "-0.25");
     assert_eq!(draft(&h1).source_offset, "-0.25");
     lclick(&mut h1, pipe_rect.center());
     h1.step(); h1.step();
-    assert_eq!(draft(&h1).source_offset, "-0.250000", "换算偏移 re-formats on blur with 6 decimals (negatives kept)");
-    // (4) unparseable 管径: letters filtered to empty; blur leaves it empty; 应用 reports it and stays on the device dialog
-    retype(&mut h1, pipe_rect.center(), "abc");
-    assert_eq!(draft(&h1).pipe_diameter, "", "the numeric filter drops letters");
-    lclick(&mut h1, scale_rect.center());
-    h1.step(); h1.step();
-    assert_eq!(draft(&h1).pipe_diameter, "", "unparseable text stays as typed on blur");
-    let bad = draft(&h1);
-    h1.state_mut().apply_dialog_result(DialogResult::SaveDevice(0, bad));
-    assert_eq!(h1.state().dialog, Dialog::Device(0), "the invalid draft keeps the device dialog open");
-    assert_eq!(h1.state().dialog_state.error.as_deref(), Some("管径 不是有效数字："), "apply_to still validates the emptied text");
-    // (5) part 197: out-of-range text is clamped to the spin range on blur like Qt's setValue: 管径 "1234.5" → clamped to 1000 → "1000.00"
+    assert_eq!(draft(&h1).source_offset, "-0.250000", "换算偏移 formats with 6 decimals (negatives kept)");
+    // (4) typing "1234.5" in 管径 (0..1000): "123" is acceptable (value 123.0), "1234" is Invalid → the "4" keystroke is
+    // refused (text stays "123"); "." → "123." acceptable; "5" → "123.5" acceptable (value 123.5) → blur "123.50"
     retype(&mut h1, pipe_rect.center(), "1234.5");
+    assert_eq!(draft(&h1).pipe_diameter, "123.5", "the out-of-range 4 was refused; the following .5 appended to the accepted \"123\"");
     lclick(&mut h1, scale_rect.center());
     h1.step(); h1.step();
-    assert_eq!(draft(&h1).pipe_diameter, "1000.00", "clamped to the 1000 mm maximum, then formatted with 2 decimals");
+    assert_eq!(draft(&h1).pipe_diameter, "123.50", "blur formats 123.5 with 2 decimals (Qt typing ends at 123.50; no clamp to 1000)");
     let mut dev_p = demo_config().devices[0].clone();
-    draft(&h1).apply_to(&mut dev_p).expect("the clamped text applies");
-    assert_eq!(dev_p.pipe_diameter_mm, 1000.0, "apply_to writes the clamped 1000 mm (Qt's spin box clamps to 1000 the same way)");
-    // (5b) below the minimum: 管径 "-5" → clamped up to 0 → "0.00"
+    draft(&h1).apply_to(&mut dev_p).expect("the applied draft is valid");
+    assert_eq!(dev_p.pipe_diameter_mm, 123.5, "apply_to writes 123.5 (the value keyboardTracking accepted), not 1234.5 and not 1000");
+    // (5) typing "-5" in 管径: "-" is Intermediate (visible); "-5" is Invalid for the 0..1000 range → refused → "-" stays;
+    // blur reverts to the stored value (123.5) → "123.50" (not "0.00" and not an error)
     retype(&mut h1, pipe_rect.center(), "-5");
+    assert_eq!(draft(&h1).pipe_diameter, "-", "the refused 5 leaves the Intermediate \"-\" visible");
     lclick(&mut h1, scale_rect.center());
     h1.step(); h1.step();
-    assert_eq!(draft(&h1).pipe_diameter, "0.00", "clamped up to the 0 mm minimum");
-    // (5c) 换算比例: the spin range is −1e9..1e9, so a negative number is inside the range and is only formatted ("-1.5" →
-    // "-1.500000"); apply_to's non-negative rule still rejects it (existing validation difference, unchanged by part 197)
+    assert_eq!(draft(&h1).pipe_diameter, "123.50", "Intermediate \"-\" reverts to the stored value 123.5 formatted");
+    // (5b) one-shot paste of "1234.5" (Invalid as a whole string) is refused entirely: the text stays the previous value
+    lclick(&mut h1, pipe_rect.center()); ctrl_a(&mut h1); paste_text(&mut h1, "1234.5");
+    assert_eq!(draft(&h1).pipe_diameter, "123.50", "an Invalid pasted string is refused as a whole; the previous text stays");
+    lclick(&mut h1, scale_rect.center());
+    h1.step(); h1.step();
+    assert_eq!(draft(&h1).pipe_diameter, "123.50");
+    // (6) 换算比例 negative: "-1.5" is inside −1e9..1e9 → acceptable → blur "-1.500000"; apply_to keeps its non-negative rule
     retype(&mut h1, scale_rect.center(), "-1.5");
+    assert_eq!(draft(&h1).source_scale, "-1.5");
     lclick(&mut h1, off_rect.center());
     h1.step(); h1.step();
-    assert_eq!(draft(&h1).source_scale, "-1.500000", "inside the spin range: formatted with 6 decimals, not clamped");
+    assert_eq!(draft(&h1).source_scale, "-1.500000", "negative scale is inside the spin range → formatted with 6 decimals");
     let mut dev_neg = demo_config().devices[0].clone();
     assert_eq!(draft(&h1).apply_to(&mut dev_neg).unwrap_err(), "换算比例 必须是非负有限数字", "apply_to keeps its non-negative rule for 换算比例");
     retype(&mut h1, scale_rect.center(), "1.5");
     lclick(&mut h1, off_rect.center());
     h1.step(); h1.step();
     assert_eq!(draft(&h1).source_scale, "1.500000", "restored");
-    // (6) the grouped fields keep their behaviour (already re-formatted on blur since part 190): typed "1234.5" in 满量程 →
-    // blur → "1,234.500" (3 decimals + thousands separators)
+    // (7) grouped 满量程 (0..1e9, decimals=3, thousands separators): typing "1234.5" char by char is acceptable (value
+    // follows) → blur → "1,234.500"
     let (_, full_rect) = h1.state().dialog_state.dev_full_ctx.last_field.expect("满量程 field recorded");
     retype(&mut h1, full_rect.center(), "1234.5");
     assert_eq!(draft(&h1).full_scale, "1234.5");
     lclick(&mut h1, scale_rect.center());
     h1.step(); h1.step();
-    assert_eq!(draft(&h1).full_scale, "1,234.500", "grouped field: 3 decimals + separators on blur");
+    assert_eq!(draft(&h1).full_scale, "1,234.500", "grouped field: 3 decimals + thousands separators on blur");
+    // (8) unparseable letters are filtered to the empty Intermediate text → blur reverts to the stored 管径 value "123.50"
+    retype(&mut h1, pipe_rect.center(), "abc");
+    assert_eq!(draft(&h1).pipe_diameter, "", "letters are filtered → Intermediate empty text visible");
+    lclick(&mut h1, scale_rect.center());
+    h1.step(); h1.step();
+    assert_eq!(draft(&h1).pipe_diameter, "123.50", "the empty Intermediate text reverts to the stored 123.5 formatted");
+    // (9) a programmatically invalid draft is still reported by apply_to (the UI's validator normally prevents reaching it)
+    let mut bad = draft(&h1); bad.pipe_diameter = "".into();
+    h1.state_mut().apply_dialog_result(DialogResult::SaveDevice(0, bad));
+    assert_eq!(h1.state().dialog, Dialog::Device(0), "an invalid draft keeps the device dialog open");
+    assert_eq!(h1.state().dialog_state.error.as_deref(), Some("管径 不是有效数字："));
     drop(h1);
 }
-
 #[test]
 fn settings_numeric_fields_open_spin_menus_and_step_like_qdoublespinbox() {
     // P5c part 196 (R212): the six numeric fields of the Settings 显示/安全 pages are QSpinBox / QDoubleSpinBox widgets in
@@ -22847,17 +22946,20 @@ fn settings_numeric_fields_open_spin_menus_and_step_like_qdoublespinbox() {
 
 #[test]
 fn enter_key_interprets_focused_spin_fields_before_default_save_like_qabstractspinbox() {
-    // P5c part 198 (R214): Qt's QAbstractSpinBox::keyPressEvent handles Return/Enter by calling interpretText() (fixup:
-    // clamp to [min, max], format with decimals) and emitting editingFinished; the same key then reaches the dialog's
-    // default button (part 173: 保存). Rust part 197 clamped/re-formatted only on blur, so Enter used to hand the raw
-    // out-of-range text to apply_to. Now a focused spin field interprets on Enter in the same frame, before the footer
-    // 保存 (enter_save) reads the draft:
-    //   (A) Device dialog 管径 typed "1234.5" + Enter → interpreted to "1000.00" → saved as 1000.0 mm, dialog closes
-    //   (B) Settings 显示 实际/设定容差 typed "99" + Enter → "50.0" → saved ui_gauge_tolerance_pct 50.0
-    //   (C) Settings 安全 回读容差 typed "-5" + Enter → clamped to 0 → 「自动」 → saved verify_tolerance 0.0
-    //   (D) integer 趋势时间窗口 typed "500" + Enter → not interpreted (blur_format false) → save refused with the
-    //       range message, dialog stays open, draft still "500" (documented limitation of part 197 kept)
-    // While focused (before Enter) the drafts still hold the raw typed text.
+    // P5c parts 198/197 rewrote → part 199 (R215): Enter in a focused spin field runs the PySide6-6.9.3-probed
+    // interpretText model (P5-REPORT part 199): Acceptable text is formatted with the field's decimals (grouped fields get
+    // separators; 0 → special 「自动」) and the stored value is saved; Intermediate/Invalid text reverts to the stored
+    // value (Qt reverts; it does NOT clamp). Typing is character by character, so the outcome equals real Qt typing:
+    //   (A) Device 管径 (0..1000, dec 2) typed "1234.5": "1","12","123" acceptable, "1234" Invalid → "4" refused, "." and
+    //       "5" append → "123.5" → Enter interprets "123.50" → saved 123.5 mm, dialog closes (Qt typing ends at 123.5;
+    //       not 1234.5, not clamped 1000)
+    //   (B) Settings 显示 实际/设定容差 (0.1..50, dec 1) typed "99": "9" acceptable, second "9" Invalid → "9" → Enter
+    //       interprets "9.0" → saved ui_gauge_tolerance_pct 9.0
+    //   (C) Settings 安全 回读容差 (0..100, dec 3, special 「自动」) typed "-5": "-" Intermediate visible, "5" Invalid →
+    //       "-" stays → Enter interprets: reverts to the stored value 0.0 → 「自动」 → saved verify_tolerance 0.0
+    //   (D) Settings 显示 趋势时间窗口 QSpinBox(20..300) typed "500": "5" Intermediate, "50" acceptable (value 50),
+    //       "500" Invalid → refused → "50" → Enter interprets the integer "50" → saved ui_trend_window_s 50.0 (integers
+    //       interpret too in the Qt model; part 198's "integers are not interpreted" exception is gone)
     use crate::ui::dialogs::{DisplayDraft, SafetyDraft};
     use crate::ui::Dialog;
     use egui_kittest::Harness;
@@ -22881,13 +22983,17 @@ fn enter_key_interprets_focused_spin_fields_before_default_save_like_qabstractsp
         h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: m }); h.step();
         h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: false, repeat: false, modifiers: m }); h.step(); h.step();
     };
-    let type_text = |h: &mut Harness<MainView>, txt: &str| { h.event(egui::Event::Text(txt.to_string())); h.step(); h.step(); };
+    let type_slow = |h: &mut Harness<MainView>, txt: &str| {
+        for ch in txt.chars() { h.event(egui::Event::Text(ch.to_string())); h.step(); h.step(); }
+        h.step();
+    };
+    let retype = |h: &mut Harness<MainView>, pos: egui::Pos2, txt: &str| { lclick(h, pos); ctrl_a(h); type_slow(h, txt); };
     let press_enter = |h: &mut Harness<MainView>| {
         h.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
         h.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h.step(); h.step();
     };
     let row_y = |i: f32| 332.0 + 78.0 + i * 44.0;
-    // ---------- (A) Device dialog: 管径 "1234.5" + Enter
+    // ---------- (A) Device dialog: 管径 typed 1-2-3-4-.-5 + Enter
     {
         let (st, path) = mk("device");
         let v = MainView::dialog_only(st, Dialog::Device(0));
@@ -22895,17 +23001,17 @@ fn enter_key_interprets_focused_spin_fields_before_default_save_like_qabstractsp
             .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
         h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
         let (_, pipe_rect) = h.state().dialog_state.dev_pipe_ctx.last_field.expect("管径 field recorded");
-        lclick(&mut h, pipe_rect.center()); ctrl_a(&mut h); type_text(&mut h, "1234.5");
-        assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().pipe_diameter, "1234.5", "focused: raw typed text, no clamp yet");
+        retype(&mut h, pipe_rect.center(), "1234.5");
+        assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().pipe_diameter, "123.5", "focused: 4 was refused, .5 appended to the accepted 123 → text 123.5");
         assert_eq!(h.state().dialog, Dialog::Device(0));
         press_enter(&mut h);
-        assert_eq!(h.state().dialog, Dialog::None, "Enter interpreted 管径 (clamped 1000.00) and pressed the default 保存");
+        assert_eq!(h.state().dialog, Dialog::None, "Enter interpreted 管径 (\"123.5\" → \"123.50\") and pressed the default 保存");
         assert_eq!(h.state().dialog_state.error, None);
-        assert_eq!(h.state().state.cfg.devices[0].pipe_diameter_mm, 1000.0, "the saved config took the clamped value, not 1234.5");
+        assert_eq!(h.state().state.cfg.devices[0].pipe_diameter_mm, 123.5, "the saved config took the accepted 123.5 mm");
         let saved = alicat_core::config::load_config(Some(path.as_path())).expect("config persisted by Enter");
-        assert_eq!(saved.devices[0].pipe_diameter_mm, 1000.0, "persisted 管径 is the clamped 1000 mm (Qt QDoubleSpinBox: interpretText → setValue(1000) → _collect 1000)");
+        assert_eq!(saved.devices[0].pipe_diameter_mm, 123.5, "persisted 管径 is 123.5 mm (PySide6 typing 1234.5 in a 0..1000 QDoubleSpinBox ends at 123.5)");
     }
-    // ---------- (B) Settings 显示 page: 实际/设定容差 "99" + Enter → 50.0 saved
+    // ---------- (B) Settings 显示 page: 实际/设定容差 typed 99 + Enter → 9.0 saved
     {
         let (st, path) = mk("display");
         let v = MainView::dialog_only(st, Dialog::Settings);
@@ -22915,16 +23021,16 @@ fn enter_key_interprets_focused_spin_fields_before_default_save_like_qabstractsp
         { let ds = &mut h.state_mut().dialog_state; ds.settings_tab = 3; ds.display_draft = None; }
         h.step(); h.step();
         let dd = |h: &Harness<MainView>| -> DisplayDraft { h.state().dialog_state.display_draft.clone().expect("display draft") };
-        lclick(&mut h, egui::pos2(332.0, row_y(0.0))); ctrl_a(&mut h); type_text(&mut h, "99");
-        assert_eq!(dd(&h).gauge_tolerance, "99", "focused: raw typed text");
+        retype(&mut h, egui::pos2(332.0, row_y(0.0)), "99");
+        assert_eq!(dd(&h).gauge_tolerance, "9", "focused: second 9 refused (99 > 50), text stays 9");
         press_enter(&mut h);
-        assert_eq!(h.state().dialog, Dialog::None, "Enter interpreted 容差 (99 → 50.0) and pressed 保存 (no scale change → no restart box)");
+        assert_eq!(h.state().dialog, Dialog::None, "Enter interpreted 容差 (\"9\" → \"9.0\") and pressed 保存 (no scale change → no restart box)");
         assert_eq!(h.state().dialog_state.error, None);
-        assert_eq!(h.state().state.cfg.ui_gauge_tolerance_pct, 50.0, "saved tolerance is the clamped 50 %, not rejected as 99");
+        assert_eq!(h.state().state.cfg.ui_gauge_tolerance_pct, 9.0, "saved tolerance is 9.0 (Qt typing 99 in a 0.1..50 spin ends at 9.0)");
         let saved = alicat_core::config::load_config(Some(path.as_path())).expect("config persisted by Enter");
-        assert_eq!(saved.ui_gauge_tolerance_pct, 50.0);
+        assert_eq!(saved.ui_gauge_tolerance_pct, 9.0);
     }
-    // ---------- (C) Settings 安全 page: 回读容差 "-5" + Enter → 「自动」 (0) saved
+    // ---------- (C) Settings 安全 page: 回读容差 typed "-5" + Enter → 「自动」 (0.0) saved
     {
         let (st, path) = mk("safety");
         let v = MainView::dialog_only(st, Dialog::Settings);
@@ -22934,16 +23040,16 @@ fn enter_key_interprets_focused_spin_fields_before_default_save_like_qabstractsp
         { let ds = &mut h.state_mut().dialog_state; ds.settings_tab = 2; ds.safety_draft = None; }
         h.step(); h.step();
         let sd = |h: &Harness<MainView>| -> SafetyDraft { h.state().dialog_state.safety_draft.clone().expect("safety draft") };
-        lclick(&mut h, egui::pos2(729.0, row_y(2.0))); ctrl_a(&mut h); type_text(&mut h, "-5");
-        assert_eq!(sd(&h).verify_tolerance, "-5", "focused: raw typed text");
+        retype(&mut h, egui::pos2(729.0, row_y(2.0)), "-5");
+        assert_eq!(sd(&h).verify_tolerance, "-", "focused: \"-\" is Intermediate (visible), the 5 is refused");
         press_enter(&mut h);
-        assert_eq!(h.state().dialog, Dialog::None, "Enter interpreted 回读容差 (-5 → 0 → 「自动」) and pressed 保存");
+        assert_eq!(h.state().dialog, Dialog::None, "Enter interpreted 回读容差 (Intermediate \"-\" → stored 0.0 → 「自动」) and pressed 保存");
         assert_eq!(h.state().dialog_state.error, None);
         assert_eq!(h.state().state.cfg.safety.verify_tolerance, 0.0, "saved as 0.0 (「自动」)");
         let saved = alicat_core::config::load_config(Some(path.as_path())).expect("config persisted by Enter");
         assert_eq!(saved.safety.verify_tolerance, 0.0);
     }
-    // ---------- (D) integer field is not interpreted: 趋势时间窗口 "500" + Enter → save refused, dialog stays, draft raw
+    // ---------- (D) integer QSpinBox is interpreted too: 趋势时间窗口 typed "500" + Enter → accepted 50 saved
     {
         let (st, path) = mk("trend");
         let v = MainView::dialog_only(st, Dialog::Settings);
@@ -22953,13 +23059,14 @@ fn enter_key_interprets_focused_spin_fields_before_default_save_like_qabstractsp
         { let ds = &mut h.state_mut().dialog_state; ds.settings_tab = 3; ds.display_draft = None; }
         h.step(); h.step();
         let dd = |h: &Harness<MainView>| -> DisplayDraft { h.state().dialog_state.display_draft.clone().expect("display draft") };
-        lclick(&mut h, egui::pos2(729.0, row_y(0.0))); ctrl_a(&mut h); type_text(&mut h, "500");
-        assert_eq!(dd(&h).trend_window_s, "500");
+        retype(&mut h, egui::pos2(729.0, row_y(0.0)), "500");
+        assert_eq!(dd(&h).trend_window_s, "50", "focused: \"5\" Intermediate, \"50\" acceptable (value 50), \"500\" Invalid → refused, text stays 50");
         press_enter(&mut h);
-        assert_eq!(h.state().dialog, Dialog::Settings, "the integer field is not clamped on Enter: apply_to rejects 500");
-        assert_eq!(h.state().dialog_state.error.as_deref(), Some("趋势时间窗口必须在 20–300 s 之间"));
-        assert_eq!(dd(&h).trend_window_s, "500", "draft keeps the raw text (blur_format false fields are not interpreted)");
-        assert!(!path.exists(), "nothing persisted on the refused save");
+        assert_eq!(h.state().dialog, Dialog::None, "Enter interpreted the integer (\"50\") and pressed 保存");
+        assert_eq!(h.state().dialog_state.error, None);
+        assert_eq!(h.state().state.cfg.ui_trend_window_s, 50.0, "saved trend window 50 s (Qt QSpinBox typing 500 in 20..300 ends at 50)");
+        let saved = alicat_core::config::load_config(Some(path.as_path())).expect("config persisted by Enter");
+        assert_eq!(saved.ui_trend_window_s, 50.0);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -561,6 +561,13 @@ pub struct EditCtxState {
     /// Part 190: was the field focused on the previous frame? Used by the grouped QDoubleSpinBox fields (满量程 / 最大设定)
     /// to reformat their text (thousands separators, fixed decimals) when the field loses focus to another widget.
     pub last_focused: bool,
+    /// Part 199: the spin box's stored value (QAbstractSpinBox's value; keyboardTracking updates it whenever the typed
+    /// text is Acceptable, it keeps the last accepted value otherwise). Non-acceptable text reverts to this value on
+    /// interpret (focus lost / Enter), like Qt's interpretText. None until a spin field is first painted with a value.
+    pub spin_value: Option<f64>,
+    /// Part 199: the text the line edit showed while focused on the previous frame. An Invalid edit (Qt's validator
+    /// refuses the keystroke) is ignored and the text falls back to this, like QLineEdit with a spin-box validator.
+    pub spin_last_text: Option<String>,
 }
 
 impl EditCtxState {

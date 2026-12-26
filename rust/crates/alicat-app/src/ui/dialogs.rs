@@ -807,6 +807,55 @@ fn text_input_impl(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut Strin
 /// only 显示名称 / label_edit is a plain editable QLineEdit in the Python dialog — the unit field is a read-only
 /// QLineEdit and the other fields are QComboBox / QDoubleSpinBox). Same shared EditCtxState helpers as the five
 /// search / inline inputs; the menu covers the whole field rect.
+/// Part 199: the validation state of a spin box's line-edit text, as probed with PySide6 6.9.3 (see P5-REPORT part 199):
+/// `Acceptable(v)` = QValidator::Acceptable — the stored value follows the text (keyboardTracking); `Intermediate` = the
+/// text can stay in the line edit but the value does not change (empty, unsigned number below the minimum that more
+/// digits could lift into range, incomplete like "7."); `Invalid` = the validator refuses the edit (out of range high,
+/// negative for a non-negative range, more fractional digits than `decimals`, letters/exponents, misplaced separators).
+///
+/// Acceptance mirrors the probes of QDoubleSpinBox/QSpinBox::validate: optional leading +/-, leading zeros, ".5" and "7."
+/// accepted, at most `decimals` digits after the point (trailing zeros count: "7.20" is Invalid for decimals=1), value in
+/// [min, max]. Grouped fields (满量程 / 最大设定) ignore ',' separators (Qt accepts loose grouping); the special value text
+/// (回读容差 「自动」) is Acceptable with value 0.0.
+#[derive(Clone, Copy, PartialEq)]
+enum SpinTextState { Acceptable(f64), Intermediate, Invalid }
+fn spin_text_state(text: &str, bounds: (f64, f64, f64, usize), group: bool, special: &str) -> SpinTextState {
+    let (min, max, _step, decimals) = bounds;
+    let t = text.trim();
+    if !special.is_empty() && t == special { return SpinTextState::Acceptable(0.0); }
+    if t.is_empty() { return SpinTextState::Intermediate; }
+    let mut body = t;
+    let mut neg = false;
+    if let Some(r) = body.strip_prefix('+') { body = r; }
+    else if let Some(r) = body.strip_prefix('-') { neg = true; body = r; }
+    let mut any_digit = false; let mut dots = 0usize; let mut frac_digits = 0usize;
+    for c in body.chars() {
+        match c {
+            '0'..='9' => { any_digit = true; if dots > 0 { frac_digits += 1; } }
+            '.' => { dots += 1; if dots > 1 { return SpinTextState::Invalid; } }
+            ',' if group => {}
+            _ => return SpinTextState::Invalid,
+        }
+    }
+    // QSpinBox (decimals 0) has no decimal point at all: Qt's validator rejects "120." and "60.0" alike
+    if dots > 0 && decimals == 0 { return SpinTextState::Invalid; }
+    if !any_digit { return if body.is_empty() || body == "." { SpinTextState::Intermediate } else { SpinTextState::Invalid }; }
+    if frac_digits > decimals { return SpinTextState::Invalid; }
+    let clean: String = body.chars().filter(|c| *c != ',').collect();
+    let (int_part, frac_part) = match clean.split_once('.') { Some((a, b)) => (a, Some(b)), None => (clean.as_str(), None) };
+    let mut norm = String::new(); if neg { norm.push('-'); }
+    norm.push_str(if int_part.is_empty() { "0" } else { int_part });
+    if let Some(fr) = frac_part { norm.push('.'); norm.push_str(if fr.is_empty() { "0" } else { fr }); }
+    let v: f64 = match norm.parse::<f64>() { Ok(v) if v.is_finite() => v, _ => return SpinTextState::Invalid };
+    let v = if v == 0.0 { 0.0 } else { v };
+    if v < min {
+        // below the minimum: Qt keeps an unsigned number as Intermediate ("5" in 20..300, "99" in 100..10000, "0" in
+        // 0.1..50 can still grow into range); a negative number is Invalid for a non-negative range
+        return if neg { SpinTextState::Invalid } else { SpinTextState::Intermediate };
+    }
+    if v > max { return SpinTextState::Invalid; }
+    SpinTextState::Acceptable(v)
+}
 #[allow(clippy::too_many_arguments)]
 fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String, id: egui::Id, st: &mut EditCtxState, clipboard_has_text: &mut bool, clipboard_override: Option<&str>, others_blocking: bool, numeric: bool, spin_bounds: Option<(f64, f64, f64, usize)>, suffix: &str, group: bool, special: &str, blur_format: bool) -> bool {
     widgets::rounded(p, rect, 8, SURFACE, Some(FIELD_LINE));
@@ -818,33 +867,45 @@ fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String
     // losing focus to another widget reformats the text like QDoubleSpinBox::editingFinished (fixed decimals [+ group
     // separators]). The right-click menu surrenders the TextEdit focus while it is open; still editing, not a blur.
     let focused_now = ui.memory(|m| m.has_focus(id));
-    let blurred = (group || !special.is_empty() || blur_format) && st.last_focused && !focused_now && st.menu.is_none();
+    let spin_field = spin_bounds.is_some();
+    let _ = blur_format; // part 199: every spin field (decimals / grouped / integer QSpinBox) interprets its text now; the flag stays for call-site stability
+    // Part 199: QAbstractSpinBox::interpretText with the validator + keyboardTracking model probed on PySide6 6.9.3
+    // (P5-REPORT part 199) replaces the parts 194/195/197/198 re-format/clamp-on-blur-and-Enter: Acceptable text is
+    // formatted with the field's decimals (+ group separators; 0 → special value text); non-Acceptable text reverts to
+    // the stored value formatted — Qt reverts typed out-of-range text, it does NOT clamp it to the limit. While focused
+    // Acceptable text updates the stored value (keyboardTracking), Intermediate text stays visible, Invalid edits are
+    // refused (text restored) as QLineEdit's validator would. Applies to focus loss (editingFinished) and to Return/Enter
+    // in the field (QAbstractSpinBox::keyPressEvent), before the default 保存 that the same Enter presses reads the draft.
+    // An open context menu keeps Enter for itself; menu-open frames are still 'editing', not a blur.
+    let blurred = spin_field && st.last_focused && !focused_now && st.menu.is_none();
+    let gained = focused_now && !st.last_focused;
     st.last_focused = focused_now || st.menu.is_some();
-    // Part 198: Return/Enter inside a focused spin box interprets the text too (QAbstractSpinBox::keyPressEvent →
-    // interpretText + editingFinished): the same clamp + re-format as the blur path runs in this frame, so the default
-    // 保存 button pressed by the same Enter reads the clamped draft. An open context menu keeps Enter for itself
-    // (the menu's active item is activated there); the integer fields that do not re-format on blur (趋势/轮询,
-    // blur_format false) are not interpreted here either — their out-of-range text still reaches apply_to's message.
-    let enter_interpret = (group || !special.is_empty() || blur_format) && focused_now && st.menu.is_none() && spin_bounds.is_some()
+    let enter_interpret = spin_field && focused_now && st.menu.is_none()
         && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter));
     clipboard_mirror_scan(ui, clipboard_has_text);
     // menu kind of this field: plain editable QLineEdit, read-only (handled elsewhere) or QDoubleSpinBox
     st.read_only = false;
     match spin_bounds {
         Some((min, max, step, decimals)) => {
-            // the special value text (「自动」) is the minimum value of the spin box
-            let raw = text.trim();
-            let v = if !special.is_empty() && raw == special { Some(0.0) } else { strip_group_separators(raw).parse::<f64>().ok().filter(|v| v.is_finite()) };
-            let v = v.unwrap_or(f64::NAN);
+            // Part 199: sync the stored value from the draft text: Acceptable text (from_cfg drafts are) sets it; a
+            // programmatic non-Acceptable draft with no stored value yet falls back to a clamped parse.
+            let state0 = spin_text_state(&text, (min, max, step, decimals), group, special);
+            if let SpinTextState::Acceptable(v) = state0 { st.spin_value = Some(v); }
+            else if st.spin_value.is_none() {
+                let v = strip_group_separators(text.trim()).parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| v.clamp(min, max)).unwrap_or(min);
+                st.spin_value = Some(v);
+            }
+            if gained { st.spin_last_text = Some(text.clone()); }
             st.spin = true;
-            st.spin_spec = Some(SpinSpec { value: v, min, max, step, decimals });
+            // the menu's Step items work on the stored value (QAbstractSpinBox stepBy uses value(), not the typed text)
+            st.spin_spec = Some(SpinSpec { value: st.spin_value.unwrap_or(f64::NAN), min, max, step, decimals });
         }
         None => { st.spin = false; st.spin_spec = None; }
     }
     let fr = edit_ctx_before_text(ui, st, id, rect, &mut text, clipboard_has_text, clipboard_override, others_blocking);
     let resp = ui.put(inner, egui::TextEdit::singleline(&mut text).id(id).frame(egui::Frame::new().fill(Color32::TRANSPARENT))
         .font(theme::regular(12.5)).text_color(INK).margin(egui::Margin::symmetric(0, 3)));
-    let (decimals, grouped_field, bound_lo, bound_hi) = match spin_bounds { Some((lo, hi, _, d)) => (d, group, lo, hi), None => (0, group, 0.0, 0.0) };
+    let (_, grouped_field) = match spin_bounds { Some((_, _, _, d)) => (d, group), None => (0, group) };
     // the special value text is kept verbatim while the field shows exactly it; any typed character goes through the
     // numeric filter (so typing a digit over 「自动」 leaves just the digit).
     if numeric { let filtered: String = if !special.is_empty() && text == special { text.clone() } else { text.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || (group && *c == ',')).collect() }; if filtered != text { text = filtered; } }
@@ -852,6 +913,18 @@ fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String
     // grouped field (满量程 / 最大设定) then gets its thousands separators ("1235.500" → "1,235.500"); caret moves to
     // the end. The suffix (「 mm」 etc.) is painted after the text, never part of it.
     let mut pending_cursor = fr.pending_cursor;
+    // Part 199: keyboardTracking + validator while editing. Acceptable text updates the stored value; Invalid text is
+    // refused (the text from the previous focused frame returns, like QLineEdit rejecting a keystroke the spin-box
+    // validator calls Invalid); Intermediate text stays visible and leaves the stored value alone.
+    if let Some((min, max, step, decimals)) = spin_bounds {
+        let mut state = spin_text_state(&text, (min, max, step, decimals), group, special);
+        if matches!(state, SpinTextState::Invalid) {
+            if let Some(prev) = st.spin_last_text.clone() { text = prev; pending_cursor = None; }
+            state = spin_text_state(&text, (min, max, step, decimals), group, special);
+        }
+        if let SpinTextState::Acceptable(v) = state { st.spin_value = Some(v); }
+        if focused_now || st.menu.is_some() { st.spin_last_text = Some(text.clone()); }
+    }
     let mut stepped = false;
     if let Some(up) = fr.step {
         if let Some(spec) = st.spin_spec.clone() {
@@ -864,23 +937,30 @@ fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String
                     stepped = true;
                     let n = text.chars().count();
                     pending_cursor = Some(egui::text_selection::CCursorRange::one(egui::text::CCursor::new(n)));
+                    if let Some((min, max, step, decimals)) = spin_bounds {
+                        if let SpinTextState::Acceptable(v) = spin_text_state(&text, (min, max, step, decimals), group, special) { st.spin_value = Some(v); }
+                        st.spin_last_text = Some(text.clone());
+                    }
                 }
             }
         }
     }
-    // editingFinished (blur to another widget) or Return/Enter in the focused field (part 198): like
-    // QAbstractSpinBox::interpretText / QDoubleSpinBox::setValue the typed number is first clamped to the spin range
-    // [min, max] (part 197: 容差 "99" → "50.0", "0.01" → "0.1", 管径 "1234.5" → "1000.00", "-5" → "0.00", 回读容差 -5 →
-    // 0 → 「自动」), then reformatted with the field's decimals (and group separators for the grouped fields); a value
-    // of 0 on a field with special value text shows that text instead. Unparseable text (empty, letters filtered out)
-    // is left as typed for apply_to to reject.
-    if (blurred || enter_interpret) && spin_bounds.is_some() {
-        if let Ok(raw_v) = strip_group_separators(text.trim()).parse::<f64>() {
-            if raw_v.is_finite() {
-                let v = raw_v.clamp(bound_lo, bound_hi);
+    // editingFinished (blur to another widget) or Return/Enter in the focused field: QAbstractSpinBox::interpretText
+    // with the probed PySide6 6.9.3 semantics (part 199). Acceptable text → the value is formatted with the field's
+    // decimals (grouped fields get thousands separators; 0 shows the special value text 「自动」). Intermediate/Invalid
+    // text → the text reverts to the stored (last accepted) value formatted. Qt reverts typed out-of-range text to the
+    // previous value; it does NOT clamp it to the limit and does NOT leave it for a later validation error.
+    if blurred || enter_interpret {
+        if let Some((min, max, step, decimals)) = spin_bounds {
+            let shown = match spin_text_state(&text, (min, max, step, decimals), group, special) {
+                SpinTextState::Acceptable(v) => Some(v),
+                _ => st.spin_value,
+            };
+            if let Some(v) = shown {
                 let formatted = if group { group_decimal_text(&format!("{:.*}", decimals, v)) } else { format!("{:.*}", decimals, v) };
                 let formatted = if !special.is_empty() && v == 0.0 { special.to_string() } else { formatted };
                 if formatted != text { text = formatted; pending_cursor = None; }
+                if focused_now { st.spin_last_text = Some(text.clone()); }
             }
         }
     }
