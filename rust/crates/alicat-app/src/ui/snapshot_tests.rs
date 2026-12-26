@@ -19075,7 +19075,7 @@ fn device_dialog_apply_stashes_page_across_chips_and_save_writes_every_edited_pa
     lclick(&mut h, tabs[0].center());
     assert_eq!(h.state().dialog, Dialog::Device(0));
     let back = h.state().dialog_state.device_draft.clone().unwrap();
-    assert_eq!((back.label.as_str(), back.full_scale.as_str(), back.gas.as_str()), ("一号甲烷改", "550", "CH4"), "switching back restores the stashed edits (not the cfg values)");
+    assert_eq!((back.label.as_str(), back.full_scale.as_str(), back.gas.as_str()), ("一号甲烷改", "550.000", "CH4"), "switching back restores the stashed edits (not the cfg values); part 203 (R219): the reloaded spin text is formatted like QDoubleSpinBox.setValue (typed 550 → 550.000; the stash itself kept the raw 550, see above)");
     assert_eq!(h.state().dialog_state.device_feedback, None);
     // chip 1 again comes back with its draft (label from the stash, so the next 应用 names that label like Python's self.device)
     h.state_mut().dialog_state.device_draft.as_mut().unwrap().label = "一号甲烷终".into();
@@ -19133,7 +19133,7 @@ fn device_dialog_apply_stashes_page_across_chips_and_save_writes_every_edited_pa
     let tabs = tab_rects(&h);
     lclick(&mut h, tabs[0].center());
     assert_eq!(h.state().dialog, Dialog::Device(0));
-    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().max_setpoint, "600", "chip 0 reloads the stashed draft with 600");
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().max_setpoint, "600.000", "part 203 (R219): chip 0 reloads the stashed draft through _select_device setValue formatting (477–483): typed 600 shows as 600.000");
     h.step(); h.step();
     let (_, save_pos2) = footer(&h);
     lclick(&mut h, save_pos2);

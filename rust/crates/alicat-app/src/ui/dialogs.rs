@@ -193,6 +193,33 @@ impl DeviceDraft {
         }
         None
     }
+    /// Part 203 (R219): the spin texts QDoubleSpinBox::setValue(v) would show when compact_device_dialog._select_device
+    /// reloads a stashed draft (477–479 full_scale.setValue(device.full_scale), max_setpoint.setValue, pipe_diameter.setValue;
+    /// 482–483 scale.setValue(mapping.scale), offset.setValue(mapping.offset)). Python's _drafts hold floats
+    /// (spin.value()); Rust's device_drafts hold the text as typed ("600"), so a reloaded stashed page formatted every
+    /// Acceptable spin text the way the interpretText path (part 199) does: fixed decimals, plus thousands separators for
+    /// the grouped fields 满量程 / 最大设定 (group_decimal_text, part 190). Texts that are not Acceptable (programmatic
+    /// drafts, Intermediate leftovers such as "") are kept verbatim. The bounds are the ones the device dialog paints
+    /// with (4140/4143/4207–4209): scale/offset ±1e9 decimals 6, full_scale/max_setpoint 0..1e9 decimals 3 grouped,
+    /// pipe_diameter 0..1000 decimals 2. Other fields (label, combos, checkboxes) are copied unchanged.
+    pub fn formatted_for_reload(&self) -> DeviceDraft {
+        let mut d = self.clone();
+        let fmt = |text: &str, bounds: (f64, f64, f64, usize), group: bool| -> String {
+            match spin_text_state(text, bounds, group, "") {
+                SpinTextState::Acceptable(v) => {
+                    let s = format!("{:.*}", bounds.3, v);
+                    if group { group_decimal_text(&s) } else { s }
+                }
+                _ => text.to_string(),
+            }
+        };
+        d.source_scale = fmt(&self.source_scale, (-1e9, 1e9, 1.0, 6), false);
+        d.source_offset = fmt(&self.source_offset, (-1e9, 1e9, 1.0, 6), false);
+        d.full_scale = fmt(&self.full_scale, (0.0, 1e9, 1.0, 3), true);
+        d.max_setpoint = fmt(&self.max_setpoint, (0.0, 1e9, 1.0, 3), true);
+        d.pipe_diameter = fmt(&self.pipe_diameter, (0.0, 1000.0, 1.0, 2), false);
+        d
+    }
     pub fn apply_to(&self, d: &mut DeviceConfig) -> Result<(), String> {
         let label = self.label.trim().to_string();
         let label = if label.is_empty() { d.label.clone() } else { label };
@@ -3976,7 +4003,9 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
         // never loses what was typed.
         let stashed: Option<DeviceDraft> = dstate.device_drafts.iter().find(|(id, _)| *id == device.id).map(|(_, d)| d.clone());
         let draft = match stashed {
-            Some(d) => d,
+            // Part 203 (R219): _select_device 477–483 reloads the draft's floats into the spin boxes through setValue →
+            // Qt shows them formatted ("600" → "600.000", 满量程/最大设定 grouped "1,234.500"); format the stashed texts.
+            Some(d) => d.formatted_for_reload(),
             None => if dstate.device_from_settings {
                 DeviceDraft::from_settings(device, &state.cfg, dstate.excel_draft.as_ref())
             } else {
@@ -4561,6 +4590,36 @@ mod tests {
         let back = DeviceDraft::from_device_with_cfg(&device, &cfg);
         assert_eq!(back.source_scale, "2.500000");
         assert_eq!(back.blank, "zero");
+    }
+
+    #[test]
+    fn device_draft_formatted_for_reload_matches_qdoublespinbox_setvalue_display() {
+        // P5c part 203 (R219): compact_device_dialog._select_device 477–483 loads a stashed draft with setValue(float);
+        // Qt displays the value with the spin box's decimals (+ group separators for 满量程 / 最大设定), e.g. a typed
+        // "600" comes back as "600.000". Rust stashes the raw text, so reloading formats Acceptable texts only.
+        let mut dev = base_device();
+        dev.label = "旧名称".into();
+        let draft = DeviceDraft {
+            full_scale: "1234.5".into(), max_setpoint: "600".into(), pipe_diameter: "12.5".into(),
+            source_scale: "1.5".into(), source_offset: "-0.5".into(), label: "新名称".into(), gas_check: false,
+            ..DeviceDraft::from_device(&dev)
+        };
+        let f = draft.formatted_for_reload();
+        assert_eq!((f.full_scale.as_str(), f.max_setpoint.as_str(), f.pipe_diameter.as_str()), ("1,234.500", "600.000", "12.50"), "grouped 满量程 / 最大设定 with thousands separators; 管径 2 decimals");
+        assert_eq!((f.source_scale.as_str(), f.source_offset.as_str()), ("1.500000", "-0.500000"), "换算比例 / 换算偏移 6 decimals, negative offset valid");
+        assert_eq!((f.label.as_str(), f.gas_check), ("新名称", false), "non-spin fields are copied unchanged");
+        // zeros, a fraction below 1, a leading plus, and grouped values above 999
+        let z = DeviceDraft { full_scale: "0".into(), max_setpoint: "0.0".into(), pipe_diameter: ".5".into(), source_scale: "0".into(), source_offset: "+0.25".into(), ..draft.clone() }.formatted_for_reload();
+        assert_eq!((z.full_scale.as_str(), z.max_setpoint.as_str(), z.pipe_diameter.as_str()), ("0.000", "0.000", "0.50"));
+        assert_eq!((z.source_scale.as_str(), z.source_offset.as_str()), ("0.000000", "0.250000"));
+        let big = DeviceDraft { full_scale: "1000000".into(), max_setpoint: "999999.999".into(), ..draft.clone() }.formatted_for_reload();
+        assert_eq!((big.full_scale.as_str(), big.max_setpoint.as_str()), ("1,000,000.000", "999,999.999"));
+        // not Acceptable (programmatic drafts / Intermediate leftovers) → kept verbatim, like the interpretText path (part 199)
+        let odd = DeviceDraft { full_scale: "abc".into(), max_setpoint: "".into(), pipe_diameter: "2000000000".into(), source_scale: "1.5.2".into(), source_offset: "-".into(), ..draft.clone() }.formatted_for_reload();
+        assert_eq!((odd.full_scale.as_str(), odd.max_setpoint.as_str(), odd.pipe_diameter.as_str()), ("abc", "", "2000000000"), "Invalid / Intermediate texts are kept");
+        assert_eq!((odd.source_scale.as_str(), odd.source_offset.as_str()), ("1.5.2", "-"), "Invalid / Intermediate scale texts are kept");
+        // the original draft is not mutated
+        assert_eq!((draft.full_scale.as_str(), draft.max_setpoint.as_str()), ("1234.5", "600"));
     }
 
     #[test]

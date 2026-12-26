@@ -8382,3 +8382,36 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 6. 范围上限（满量程/最大设定 0..1e9、管径 0..1000、换算比例/偏移 ±1e9）仍不在 accept_error/apply_to 校验（Python spin 范围保证）；程序化写入超上限文本只受 parse 有限/非负检查（第 199/200 段局限延续）。
 7. 仅离线：dialogs.rs 单元测试 + 快照测试 + 过滤；未真机、未真桌面、未在 Python 里实际点「应用/保存」逐项验证（依据参考源码 440–445、429–439、399–425、551–585 的静态核对；Python 参考仓 3138d28 未改未跑）。
 8. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–202 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。
+
+---
+
+## P5c（第二百零三段）：设备对话框切回已暂存草稿时，数值框按 `QDoubleSpinBox.setValue` 的显示格式化——新增 `DeviceDraft::formatted_for_reload()`，在 `_select_device` 重载草稿（dialogs.rs 4006–4008）时把可接受（Acceptable）的五个数值文本按各自 bounds 重排：满量程/最大设定 3 位小数 + 千分位分组（`1,234.500`、`600.000`）、管径 2 位（`12.50`）、换算比例/换算偏移 6 位（`1.500000`、`-0.500000`）；不可接受文本原样保留（R219）
+
+> R219（第 203 段）。第 202 段（R218）重写「应用」测试时记下一条局限：应用后切芯片回显的草稿字符串是原样键入文本（如 `600`，而 Python 的 `QDoubleSpinBox.value()` 显示 `600.000`）——Rust 草稿为原始文本的既有差异。本段把重载时的显示对齐：Python 的 `_drafts` 存浮点数，`_select_device` 重载时逐个 `setValue(float)`，Qt 按该 spin box 的小数位数（分组字段加千分位）重绘；Rust 的 `device_drafts` 存原始键入文本，所以在从草稿重载设备页时格式化这五个数值文本。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python @ 3138d28 未改；alicat_console/ui/compact_device_dialog.py）
+- `_select_device(device_id, initial=False)`（448–488）：452 `device = self._drafts.get(device.id, device)`；477–479 `full_scale.setValue(device.full_scale)`、`max_setpoint.setValue(device.max_setpoint)`、`pipe_diameter.setValue(device.pipe_diameter_mm)`；482–483 `scale.setValue(self.mapping.scale if self.mapping else 1.0)`、`offset.setValue(self.mapping.offset if self.mapping else 0.0)`。`setValue(float)` 把 QDoubleSpinBox 的文本按 decimals 重排（满量程/最大设定 `setGroupSeparatorShown(True)` 加千分位，`_MEASURE` 89–90；管径 `setSuffix( mm)` 只绘制、不计入文本，91–92），与 `interpretText` 后显示一致（`_collect` 409–411/422–423 存的也是 `float(spin.value())`）。
+- 第 199 段已用 PySide6 6.9.3 探针确认：Acceptable 的文本在 editingFinished/Enter 后格式化为固定小数位（分组字段带千分位；回读容差 0 → 特殊文本「自动」）；本段复用同一 `spin_text_state` 判定，不改变任何键入/失焦/回车/Step 行为。
+
+### Rust 改动（rust/crates/alicat-app/src/ui/dialogs.rs，LF）
+- 新增 `pub fn formatted_for_reload(&self) -> DeviceDraft`（196–218 注释 + 方法）：克隆草稿后用局部 `fmt(text, bounds, group)`：`spin_text_state(text, bounds, group, 空串)` 为 `SpinTextState::Acceptable(v)` → `format!` 按 decimals 定小数位，`group` 为真再 `group_decimal_text`；否则原文保留。逐个处理（bounds 与设备对话框绘制调用一致）：`source_scale`、`source_offset` 用 `(-1e9, 1e9, 1.0, 6)` 不分组 → `1.500000` / `-0.500000`；`full_scale`、`max_setpoint` 用 `(0.0, 1e9, 1.0, 3)` 且 group=true → `1,234.500` / `600.000`；`pipe_diameter` 用 `(0.0, 1000.0, 1.0, 2)` → `12.50`。其余字段（label、gas、role、unit、port_id、unit_id、gas_check、column、header、blank 等）原样复制；不修改 `self`。
+- 草稿重载处（`paint_device` 3974–3990 的 `if dstate.device_draft.is_none() || dstate.device_draft_for != idx` 分支，4004–4013 区域）：`let draft = match stashed { Some(d) => d.formatted_for_reload(), None => … }`，并加注释（4006–4007）说明 `_select_device` 477–483 用 setValue 重载浮点数 → Qt 显示格式化文本，所以暂存草稿的文本在此格式化。`stash_device_draft`（仍存原始文本）、`apply_to`/`accept_error`（第 201/202 段）、footer、main_view 均未改。
+- 效果：切芯片回显暂存草稿（含点过「应用」的草稿）时，键入的 `600` 显示为 `600.000`、`550` → `550.000`、分组满量程 `1234.5` → `1,234.500`、管径 `12.5` → `12.50`、比例/偏移 `1.5`/`-0.5` → `1.500000`/`-0.500000`。草稿对象本身（device_drafts 里）仍保留暂存时的原始文本；重载只改显示副本。首次打开（无暂存）仍由 `from_device`/`from_settings` 生成（本就按小数位格式化）。
+
+### 测试更新（dialogs.rs 内联单元测试 + snapshot_tests.rs，LF）
+- dialogs.rs 新增单元测试 `device_draft_formatted_for_reload_matches_qdoublespinbox_setvalue_display`（4596 起；app 测试数 252 → 253）：基准草稿 full_scale=1234.5、max_setpoint=600、pipe_diameter=12.5、source_scale=1.5、source_offset=-0.5（以文本形式写入草稿）、label=新名称、gas_check=false → `("1,234.500", "600.000", "12.50")` 与 `("1.500000", "-0.500000")`，非数值字段照抄；零/小于 1/前导加号：full `0` → `0.000`、max `0.0` → `0.000`、pipe `.5` → `0.50`、scale `0` → `0.000000`、offset `+0.25` → `0.250000`；千位以上：full `1000000` → `1,000,000.000`、max `999999.999` → `999,999.999`；不可接受文本原样：full `abc`、max 空串、pipe `2000000000`（超上限 Invalid）、scale `1.5.2`、offset 单个 `-`（Intermediate）→ 原样；原草稿未被修改（仍 `1234.5`/`600`）。
+- snapshot_tests.rs `device_dialog_apply_stashes_page_across_chips_and_save_writes_every_edited_page_like_python`：19078 切回 chip 0 后 `back.full_scale` 期望由 `550` 改为 `550.000`（注释说明暂存本身仍是原始 `550`，见 19062 未改的断言 stashed[0].1.full_scale == 550；重载格式化）；19136 第 (2) 段切回 chip 0 后 `device_draft.max_setpoint` 期望由 `600` 改为 `600.000`（第 203 段）。其余断言（应用后同帧草稿仍 `600`、暂存草稿里原始文本、保存拒绝/修复后保存）不变。
+- 其它测试未改：`device_draft_` 6 passed、`device_dialog_apply_stashes` 1 passed、`device_` 40 passed、`settings_` 35 passed、`spin_` 6 passed；无截图变化（git status 仅 dialogs.rs / snapshot_tests.rs）。
+
+### 验证
+- 修改后编译通过；新增单元测试首跑即过：`device_draft_` 6 passed，0 failed，247 filtered out（1.17 s；含新单元测试与快照）；`device_dialog_apply_stashes` 1 failed（19078 旧期望 `550`）→ 更新期望为 `550.000` 后重跑：1 passed（8.08 s）；`device_` 40 passed，0 failed，213 filtered out（183.28 s）；`settings_` 35 passed，0 failed，218 filtered out（102.33 s）；`spin_` 6 passed，0 failed，246 filtered out（32.62 s）；合计 352.5 s（含重编译）。无截图变化。
+- 全量 cargo test --workspace --offline -- --test-threads=1（all1987）→ **rc=0，458 passed，0 failed**（app bin **253 passed**（较上轮 +1：新增单元测试 device_draft_formatted_for_reload_matches_qdoublespinbox_setvalue_display），678.51 s；daemon_tests 14，12.19 s；core lib 103，3.32 s；config 9，0.22 s；其余同前；整个 cargo 命令 749.6 s；一次通过；无 d3d10warp 崩溃；无入库截图变化（settings_display_editable.png / settings_safety_editable.png 字节不变）；照例两张无关 PNG 如有重写已还原）。
+
+### 已知差异与局限（P5c 第二百零三段）
+1. 只格式化「可接受（Acceptable）」的文本；不可接受文本原样保留：程序化写入的非数值/负数/超上限文本（如 full_scale=abc、pipe=2000000000）与中间态残留（空串、单个减号 `-`）重载后仍显示原文。Python 的 `_drafts` 存 `spin.value()`（浮点，恒为合法值），这些草稿在 Python 里不可能出现（真实键入时验证器挡住/回退，第 199 段）；且对空串/单个减号，Python 的 `value()` 是上一个可接受值，而 Rust 草稿没有那份「上一个值」，故原样保留而不猜。
+2. 重载在加载处做（`paint_device` 的草稿分支），不改 `device_drafts` 里存的文本、也不改 `stash_device_draft`/`apply_to`；点「应用」后的同一帧草稿文本仍是键入原文（如 `600`，见第 202 段测试断言），切芯片再回来才显示 `600.000`。Python 的 `apply_current` 也只在 `_stash_current` 里存浮点，屏幕上的框在失焦（点按钮）时才由 `editingFinished` 重排；Rust 的失焦/回车重排由第 199 段逻辑独立处理，本段未改。
+3. 设置页自己的数值框（显示/安全页的 DisplayDraft/SafetyDraft）不走 DeviceDraft::formatted_for_reload：它们每次打开设置页都由 `from_cfg` 重新生成（已格式化），没有暂存草稿路径，未涉及。
+4. 小数点/千分位按 Qt 默认 C locale 的 `.`/`,`（与第 190 段 `group_decimal_text`、第 199 段探针一致）；locale 差异仍未处理（第 199 段局限延续）。
+5. 特殊值文本（回读容差「自动」，第 193 段）不在 DeviceDraft 的五个字段里；`fmt` 传入 special 为空串，未改。
+6. 仅离线：单元测试 + 快照测试 + 过滤；未真机、未真桌面、未在 Python 里实际点应用/切芯片目视核对（依据 `_select_device` 448–488、`_MEASURE` 89–92 的源码与第 199 段探针结论；Python 参考仓 3138d28 未改未跑）。
+7. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–203 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。
