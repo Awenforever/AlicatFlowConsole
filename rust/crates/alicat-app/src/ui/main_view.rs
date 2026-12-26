@@ -6852,7 +6852,8 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let card_blocked = self.setpoint_edit_ctx.blocked();
         widgets::rounded(&cp, cr, 10, SURFACE, Some(CARD_LINE));
         // side bar: grey offline, state ink online, pulsing device colour while connecting
-        let bar = Rect::from_min_max(pos2(cr.left() + 5.0, cr.top() + 8.0), pos2(cr.left() + 9.0, cr.bottom() - 8.0));
+        // R255: CardBorder._paint_link_bar QRectF(1.4, 9.0, 3.2, h - 18), radius 1.6 (same as the grid tile).
+        let bar = Rect::from_min_max(pos2(cr.left() + 1.4, cr.top() + 9.0), pos2(cr.left() + 4.6, cr.bottom() - 9.0));
         cp.rect_filled(bar, CornerRadius::same(2), rail_color);
         let gas = if snap.gas.is_empty() { device.map(|d| d.gas.clone()).unwrap_or_default() } else { snap.gas.clone() };
         let name = if gas.is_empty() { device.map(|d| d.label.clone()).unwrap_or_default() } else { gas.clone() };
@@ -6945,14 +6946,14 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         }
         let src_resp = if card_blocked { src_resp } else { src_resp.on_hover_text(if src_active { "点击表头选择来源；Esc 取消" } else { "选择来源列（可拖到表格列上直接关联）" }) };
         let src_clicked = src_resp.clicked() && !card_blocked;
-        widgets::icon(&cp, ic(right - 56.0), Icon::List, if src_active { color } else { MUTED_TEXT }, 1.5);
+        widgets::icon(&cp, Rect::from_min_size(pos2(ic(right - 56.0).left(), ic(right - 56.0).top()), vec2(13.0, 13.0)), Icon::SourceBars, if src_active { color } else { Color32::from_rgb(0x66, 0x70, 0x85) }, 1.5);
         self.last_source_rects.push((snap.device_id.clone(), src_rect));
         if online {
-            widgets::icon(&cp, ic(temp_icon_x), Icon::Gauge, Color32::from_rgb(0xD9, 0x4F, 0x4F), 1.5);
+            widgets::icon(&cp, ic(temp_icon_x), Icon::Thermometer, Color32::from_rgb(0xEF, 0x44, 0x44), 1.5);
             widgets::text(&cp, pos2(temp_x, glyph_y), Align2::LEFT_CENTER, &temp, tf.clone(), MUTED_TEXT);
-            widgets::icon(&cp, ic(press_icon_x), Icon::Target, Color32::from_rgb(0x7C, 0x3A, 0xED), 1.5);
+            widgets::icon(&cp, ic(press_icon_x), Icon::Pressure, Color32::from_rgb(0x7C, 0x3A, 0xED), 1.5);
             widgets::text(&cp, pos2(press_x, glyph_y), Align2::LEFT_CENTER, &press, tf.clone(), MUTED_TEXT);
-            widgets::icon(&cp, ic(right - 112.0), Icon::Sliders, ACCENT, 1.5);
+            widgets::icon(&cp, ic(right - 112.0), Icon::Wind, Color32::from_rgb(0x3B, 0x82, 0xF6), 1.5);
             dash(right - 92.0);
             widgets::icon(&cp, ic(right - 75.0), Icon::Gear, MUTED_TEXT, 1.5);
             if let Some((text, bg, fg)) = &badge {
@@ -6965,11 +6966,11 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             let br = Rect::from_min_size(pos2(right - 238.0, glyph_y - 10.0), vec2(40.0, 20.0));
             widgets::pill(&cp, br, pill.1, None);
             widgets::text(&cp, br.center(), Align2::CENTER_CENTER, pill.0, theme::regular(10.5), pill.2);
-            widgets::icon(&cp, ic(right - 190.0), Icon::Gauge, Color32::from_rgb(0xD9, 0x4F, 0x4F), 1.5);
+            widgets::icon(&cp, ic(right - 190.0), Icon::Thermometer, Color32::from_rgb(0xEF, 0x44, 0x44), 1.5);
             dash(right - 170.0);
-            widgets::icon(&cp, ic(right - 157.0), Icon::Target, Color32::from_rgb(0x7C, 0x3A, 0xED), 1.5);
+            widgets::icon(&cp, ic(right - 157.0), Icon::Pressure, Color32::from_rgb(0x7C, 0x3A, 0xED), 1.5);
             dash(right - 137.0);
-            widgets::icon(&cp, ic(right - 112.0), Icon::Sliders, ACCENT, 1.5);
+            widgets::icon(&cp, ic(right - 112.0), Icon::Wind, Color32::from_rgb(0x3B, 0x82, 0xF6), 1.5);
             dash(right - 92.0);
             widgets::icon(&cp, ic(right - 75.0), Icon::Gear, MUTED_TEXT, 1.5);
         }

@@ -3535,7 +3535,8 @@ fn reconnecting_card_link_bar_pulses_in_the_device_colour_like_card_border() {
             // centre column of the 4 px side bar
             // R255: grid rail = CardBorder._paint_link_bar QRectF(1.4, 9.0, 3.2, h - 18) → centre left+3.0;
             // the list card painter still draws its rail centred at left+7.0.
-            let bar_x = if mode == ViewMode::Grid { cr.left() + 3.0 } else { cr.left() + 7.0 };
+            // R255: both views now paint the rail at left+1.4..4.6 (CardBorder._paint_link_bar) -> centre left+3.0.
+            let bar_x = cr.left() + 3.0;
             let x = bar_x.round() as u32;
             let y0 = (cr.top() + 10.0).round() as u32; let y1 = (cr.bottom() - 10.0).round() as u32;
             let mut strip = Vec::new();
@@ -3545,7 +3546,7 @@ fn reconnecting_card_link_bar_pulses_in_the_device_colour_like_card_border() {
             // untouched anchor: the healthy first card keeps its full device colour bar
             let (_, cr0) = rects.iter().find(|(cid, _)| *cid == "ch4_main").expect("first card");
             let c0 = crate::ui::theme::device_color(0);
-            let p0x = if mode == ViewMode::Grid { cr0.left() + 3.0 } else { cr0.left() + 7.0 };
+            let p0x = cr0.left() + 3.0;
             let p0 = img.get_pixel(p0x.round() as u32, (cr0.top() + 10.0).round() as u32);
             assert_eq!([p0[0], p0[1], p0[2]], [c0.r(), c0.g(), c0.b()], "{tag}: healthy card bar unaffected");
             (img, mid, same, id)
