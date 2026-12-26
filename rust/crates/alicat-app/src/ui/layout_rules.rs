@@ -43,6 +43,24 @@ pub const DESIGN_WINDOW_H: f32 = 900.0;
 pub const MIN_WINDOW_W: f32 = 1120.0;
 pub const MIN_WINDOW_H: f32 = 700.0;
 
+/// card_board._sync_grid_heights / _enforce_grid_geometry (3138d28 lines 124–165, 182–206): the grid is
+/// always two columns; the cell is round((budget - GRID_GAP) / 2) capped at MAX_CELL_W.
+/// Python feeds it the scroll viewport width (the cards area), not the outer panel.
+pub fn grid_card_cell(budget_width: f32) -> f32 {
+    let budget = budget_width.max(1.0);
+    (((budget - GRID_GAP) / 2.0).round()).min(MAX_CELL_W).max(1.0)
+}
+
+/// Tile height follows the width: round(cell * DESIGN_H / DESIGN_W) — 222/300 at the 300 px design.
+pub fn grid_card_height(cell: f32) -> f32 {
+    (cell * DESIGN_H / DESIGN_W).round().max(1.0)
+}
+
+/// Interior scale handed to DeviceCard.set_ui_scale / CardMetrics.scaled: clamp(cell / DESIGN_W, 0.85, 2.6).
+pub fn grid_card_scale(cell: f32) -> f32 {
+    (cell / DESIGN_W).clamp(0.85, 2.6)
+}
+
 /// main_window._panel_target_width (1204–1209): the right panel width wanted for a view mode.
 ///   total = max(window.width(), main_split.width(), 1100)
 ///   wanted = 650 if mode == "list" else 480

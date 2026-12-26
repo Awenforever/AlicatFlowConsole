@@ -10,6 +10,10 @@ pub enum Icon {
     Target, Copy, Trash, Book, Shield, Grid, List, ChevronDown, Flame, Leaf, Drop, Waves,
     Gauge, Check, Memory, Clock, Stopwatch, Bolt, ArrowLeft, ArrowRight, CheckCircle, CircleDot,
     Warning, X, Power, Download, ErrorCircle, PulseDisc, Inherit,
+    /// device_card.sourceButton (QToolButton#sourceButton): three vertical rounded bars, painted filled.
+    SourceBars,
+    /// device_card meta row icons (icons.py thermometer / pressure / wind, 18 px design grid).
+    Thermometer, Pressure, Wind,
 }
 
 fn pt(r: Rect, x: f32, y: f32) -> Pos2 { pos2(r.min.x + r.width() * x, r.min.y + r.height() * y) }
@@ -237,6 +241,44 @@ pub fn icon(painter: &Painter, rect: Rect, kind: Icon, color: Color32, width: f3
             line(vec![pt(rect, 0.32, 0.46), pt(rect, 0.5, 0.64), pt(rect, 0.68, 0.46)]);
             line(vec![pt(rect, 0.14, 0.86), pt(rect, 0.86, 0.86)]);
         }
+        Icon::SourceBars => {
+            // device_card._set_source_icon: 16x16 pixmap, three filled rounded bars at x=2+i*5, y=2, w=3, h=12.
+            for i in 0..3 {
+                let x0 = rect.left() + (rect.width() * (2.0 + i as f32 * 5.0) / 16.0).round();
+                let y0 = rect.top() + (rect.height() * 2.0 / 16.0).round();
+                let bw = (rect.width() * 3.0 / 16.0).round().max(1.0);
+                let bh = (rect.height() * 12.0 / 16.0).round().max(2.0);
+                painter.rect_filled(Rect::from_min_size(pos2(x0, y0), vec2(bw, bh)), egui::CornerRadius::same(1), color);
+            }
+        }
+        Icon::Thermometer => {
+            // icons.py "thermometer" (18 px design): stem, bulb and three scale ticks.
+            let q = |x: f32, y: f32| pos2(rect.left() + x * rect.width() / 18.0, rect.top() + y * rect.height() / 18.0);
+            let th = Stroke::new((rect.width() / 18.0 * 1.15).max(1.0), color);
+            painter.line_segment([q(8.0, 3.0), q(8.0, 11.0)], th);
+            painter.line_segment([q(10.2, 3.0), q(10.2, 11.0)], th);
+            painter.circle_stroke(q(9.1, 13.0), 2.1 * rect.width() / 18.0, th);
+            painter.line_segment([q(12.5, 5.0), q(14.6, 5.0)], th);
+            painter.line_segment([q(12.5, 7.4), q(14.6, 7.4)], th);
+            painter.line_segment([q(12.5, 9.8), q(14.6, 9.8)], th);
+        }
+        Icon::Pressure => {
+            // icons.py "pressure": a dial ring with a needle and top/left witness ticks.
+            let q = |x: f32, y: f32| pos2(rect.left() + x * rect.width() / 18.0, rect.top() + y * rect.height() / 18.0);
+            let th = Stroke::new((rect.width() / 18.0 * 1.15).max(1.0), color);
+            painter.circle_stroke(q(9.0, 9.0), 6.4 * rect.width() / 18.0, th);
+            painter.line_segment([q(9.0, 9.0), q(12.3, 5.8)], th);
+            painter.line_segment([q(9.0, 2.6), q(9.0, 4.0)], th);
+            painter.line_segment([q(2.6, 9.0), q(4.0, 9.0)], th);
+        }
+        Icon::Wind => {
+            // icons.py "wind": three horizontal streaks of different lengths.
+            let q = |x: f32, y: f32| pos2(rect.left() + x * rect.width() / 18.0, rect.top() + y * rect.height() / 18.0);
+            let th = Stroke::new((rect.width() / 18.0 * 1.15).max(1.0), color);
+            painter.line_segment([q(2.5, 5.5), q(15.0, 5.5)], th);
+            painter.line_segment([q(4.0, 9.0), q(15.0, 9.0)], th);
+            painter.line_segment([q(2.8, 12.5), q(15.0, 12.5)], th);
+        }
     }
 }
 
@@ -279,8 +321,8 @@ pub fn device_glyph(painter: &Painter, rect: Rect, gas: &str, color: Color32) {
     let g = gas.to_uppercase();
     let kind = match g.as_str() {
         "AIR" => Icon::Waves,
-        "C2H4" | "C2H6" | "CO" | "CO2" => Icon::Leaf,
-        "N2" | "AR" | "HE" => Icon::Flame,
+        // Python role_icon: diluent = droplet joining a stream, fuel = flame, coflow = waves.
+        "N2" | "AR" | "HE" => Icon::Drop,
         _ => Icon::Flame,
     };
     icon(painter, rect, kind, color, 1.7);

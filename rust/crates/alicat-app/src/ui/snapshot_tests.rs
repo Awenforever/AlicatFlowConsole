@@ -245,7 +245,12 @@ fn snapshot_main_demo_excel_grid() {
     state.load_workbook(worktree().join("data/实验工况表.xlsx").to_string_lossy().as_ref());
     state.view_mode = crate::ui::state::ViewMode::Grid;
     state.poll_now();
-    let path = render(MainView::new(state), "ui_main_demo_excel_grid.png");
+    // A grid view reached by the operator's toggle gets the grid panel target width (Python
+    // _adjust_panel_for_view → _panel_target_width("grid") = 480): the cards are then the design-size
+    // tiles the Python reference docs/rust-ref/main_demo_excel_grid.png shows, not the wide balance.
+    let mut view = MainView::new(state);
+    view.split_right_width = Some(crate::ui::layout_rules::adjusted_panel_width(false, 1356.0).unwrap_or(480.0));
+    let path = render(view, "ui_main_demo_excel_grid.png");
     assert!(std::fs::metadata(&path).unwrap().len() > 20_000);
 }
 
@@ -2403,9 +2408,12 @@ fn flow_gauge_particles_window_and_arc_follow_python() {
     let cards = egui::Rect::from_min_max(
         egui::pos2(lay.devices.left() + 16.0, lay.devices.top() + 92.0),
         egui::pos2(lay.devices.right() - 16.0, lay.devices.bottom() - 56.0));
-    let tile_w = ((cards.width() - 10.0) / 2.0).floor();
-    let tile = egui::Rect::from_min_size(cards.min, egui::vec2(tile_w, 167.0));
-    let gscale = (tile_w / 300.0).clamp(0.8, 2.6);
+    // R255: Python card_board geometry (gap 8, cell = round((budget − 8)/2) capped 520, height = round(cell×222/300),
+    // interior scale = clamp(cell/300, 0.85, 2.6)).
+    let tile_w = crate::ui::layout_rules::grid_card_cell(cards.width());
+    let tile_h = crate::ui::layout_rules::grid_card_height(tile_w);
+    let tile = egui::Rect::from_min_size(cards.min, egui::vec2(tile_w, tile_h));
+    let gscale = crate::ui::layout_rules::grid_card_scale(tile_w);
     let gr = egui::Rect::from_min_max(
         egui::pos2(tile.left() + 10.0, tile.top() + 60.0),
         egui::pos2(tile.right() - 12.0 - 60.0 * gscale - 4.0, tile.bottom() - 20.0));
@@ -3278,6 +3286,9 @@ fn hover_matrix_device_card_ring_in_list_and_grid_views() {
             for y in y0..=y1 { for x in x0..=x1 {
                 let dx = (x as f32 - r.left()).min(r.right() - x as f32);
                 let dy = (y as f32 - r.top()).min(r.bottom() - y as f32);
+                // R255: the identity rail moved to left+1.4..4.6 (Python CardBorder._paint_link_bar), inside this
+                // perimeter band and in the same ink family as the ring -> judge the other edges of the card.
+                if (x as f32) - r.left() < 6.0 { continue; }
                 if !(0.0..=2.4).contains(&dx.min(dy)) { continue; }
                 total += 1;
                 let p = img.get_pixel(x, y);
@@ -3522,7 +3533,10 @@ fn reconnecting_card_link_bar_pulses_in_the_device_colour_like_card_border() {
             let cr = *cr;
             let img = harness.render().expect("wgpu render");
             // centre column of the 4 px side bar
-            let x = (cr.left() + 7.0).round() as u32;
+            // R255: grid rail = CardBorder._paint_link_bar QRectF(1.4, 9.0, 3.2, h - 18) → centre left+3.0;
+            // the list card painter still draws its rail centred at left+7.0.
+            let bar_x = if mode == ViewMode::Grid { cr.left() + 3.0 } else { cr.left() + 7.0 };
+            let x = bar_x.round() as u32;
             let y0 = (cr.top() + 10.0).round() as u32; let y1 = (cr.bottom() - 10.0).round() as u32;
             let mut strip = Vec::new();
             for y in y0..=y1 { let p = img.get_pixel(x, y); strip.push([p[0], p[1], p[2]]); }
@@ -3531,7 +3545,8 @@ fn reconnecting_card_link_bar_pulses_in_the_device_colour_like_card_border() {
             // untouched anchor: the healthy first card keeps its full device colour bar
             let (_, cr0) = rects.iter().find(|(cid, _)| *cid == "ch4_main").expect("first card");
             let c0 = crate::ui::theme::device_color(0);
-            let p0 = img.get_pixel((cr0.left() + 7.0).round() as u32, (cr0.top() + 10.0).round() as u32);
+            let p0x = if mode == ViewMode::Grid { cr0.left() + 3.0 } else { cr0.left() + 7.0 };
+            let p0 = img.get_pixel(p0x.round() as u32, (cr0.top() + 10.0).round() as u32);
             assert_eq!([p0[0], p0[1], p0[2]], [c0.r(), c0.g(), c0.b()], "{tag}: healthy card bar unaffected");
             (img, mid, same, id)
         };
@@ -5421,7 +5436,9 @@ fn card_drag_grip_reorders_and_persists_ui_card_order_like_python() {
         let g = grip_of(h1.state(), &id);
         assert!((g.width() - 18.0).abs() < 0.01 && (g.height() - 18.0).abs() < 0.01);
         assert!((g.right() - (cr.right() - 9.0)).abs() < 0.01, "{id}: grid right margin 9 px");
-        assert!((g.center().y - (cr.top() + 26.0)).abs() < 0.01, "{id}: grid header glyph line");
+        let sc = crate::ui::layout_rules::grid_card_scale(cr.width());
+        let header_y = cr.top() + (6.0 * sc).round() + (25.0 * sc).round() / 2.0;
+        assert!((g.center().y - header_y).abs() < 0.01, "{id}: grid header glyph line {header_y} (grip {g:?} card {cr:?})");
     }
     h1.state_mut().state.view_mode = ViewMode::List;
     h1.state_mut().state.cfg.ui_card_order.clear();
@@ -9208,6 +9225,20 @@ fn panel_width_targets_clamp_and_adjust_like_python_main_window() {
 
 #[test]
 fn grid_height_room_and_view_auto_switch_rules_follow_python_main_window() {
+    // R255: card_board geometry — the grid is always two columns, gap 8, cell = round((budget − 8)/2)
+    // capped at 520, height = round(cell × 222 / 300), interior scale = clamp(cell / 300, 0.85, 2.6).
+    // The 480-px grid panel has a 448-px cards area → 220×163 tiles, scale 0.85 (Python reference grid).
+    {
+        use crate::ui::layout_rules::{grid_card_cell, grid_card_height, grid_card_scale};
+        assert_eq!(grid_card_cell(448.0), 220.0);
+        assert_eq!(grid_card_height(220.0), 163.0);
+        assert_eq!(grid_card_scale(220.0), 0.85);
+        assert_eq!(grid_card_cell(634.0), 313.0);   // wide manual grid: proportions kept, not a 167 px strip
+        assert_eq!(grid_card_height(313.0), 232.0);
+        assert!((grid_card_scale(313.0) - 1.0433).abs() < 1e-3);
+        assert_eq!(grid_card_cell(2000.0), 520.0);  // MAX_CELL_W cap, past that the panel switches to list
+        assert_eq!(grid_card_height(520.0), 385.0);
+    }
     // main_window.py 1305–1343 _check_panel_view_mode, 1345–1366 _grid_height_room / hysteresis,
     // 1375–1387 _normalize_view_for_panel and card_board.py 23–27 constants.
     use crate::ui::layout_rules::*;

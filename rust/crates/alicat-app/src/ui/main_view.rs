@@ -4070,10 +4070,13 @@ impl MainView {
             None => 0,
         };
         if mini_ticks > 0 || self.mini_tick_at.is_none() { self.mini_tick_at = Some(now); }
-        // tile width from the last painted devices panel (tile = (cards width - gap) / 2, like paint_devices)
+        // tile width from the last painted devices panel: cards area = panel width − 32 (16 px inset each
+        // side), cell = round((budget − 8) / 2) capped at 520, interior scale = clamp(cell / 300, 0.85, 2.6)
+        // (Python card_board._sync_grid_heights / CardMetrics.scaled; same helpers as paint_devices).
         let panel_w = self.last_layout.devices.width();
-        let tile_w = if panel_w > 0.0 { ((panel_w - 32.0 - 10.0) / 2.0).floor() } else { 300.0 };
-        let scale = (tile_w / 300.0).clamp(0.8, 2.6);
+        let scale = if panel_w > 0.0 {
+            crate::ui::layout_rules::grid_card_scale(crate::ui::layout_rules::grid_card_cell(panel_w - 32.0))
+        } else { 1.0 };
         let tol = self.state.cfg.ui_gauge_tolerance_pct;
         let mut any_active = false;
         let mut any_mini = false;
@@ -6197,9 +6200,11 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             }
         }
         if grid {
-            let gap = 10.0_f32;
-            let tile_w = ((cards_rect.width() - gap) / 2.0).floor();
-            let tile_h = 167.0_f32;
+            // Python card_board (3138d28): two columns, gap 8, cell = round((budget − 8) / 2) capped at 520,
+            // height = round(cell × 222 / 300) so the tile keeps its proportion, never a fixed 167 px strip.
+            let gap = crate::ui::layout_rules::GRID_GAP;
+            let tile_w = crate::ui::layout_rules::grid_card_cell(cards_rect.width());
+            let tile_h = crate::ui::layout_rules::grid_card_height(tile_w);
             let rows = (visible_idx.len() + 1) / 2;
             let total_h = rows as f32 * (tile_h + gap) - gap;
             self.card_drag_geom = CardDragGeom { board: cards_rect, scroll: self.scroll_cards, grid: true,
@@ -6535,32 +6540,47 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let cp = ui.painter_at(cr.intersect(clip));
         // while the inline setpoint edit menu is open (or its closing click is pending) the card controls ignore pointers
         let card_blocked = self.setpoint_edit_ctx.blocked();
+        // device_card.CardMetrics.base().scaled(s): every fixed size inside a grid tile follows the tile
+        // width (design 300 px, s in [0.85, 2.6]); type and small controls get the >1.35 boost.
+        let s = crate::ui::layout_rules::grid_card_scale(cr.width());
+        let boost = 1.0 + 0.18 * (s - 1.35).max(0.0);
+        let tp = |base: f32| -> f32 { (base * s * boost).round().max(7.0) };
+        let ip = |base: f32| -> f32 { (base * s * boost).round().max(1.0) };
+        let mleft = (9.0 * s).round();
+        let mtop = (6.0 * s).round();
+        let mright = (9.0 * s).round();
+        let mbottom = (5.0 * s).round();
         widgets::rounded(&cp, cr, 10, SURFACE, Some(CARD_LINE));
-        let bar = Rect::from_min_max(pos2(cr.left() + 5.0, cr.top() + 8.0), pos2(cr.left() + 9.0, cr.bottom() - 8.0));
+        // CardBorder._paint_link_bar: QRectF(1.4, 9.0, 3.2, h - 18) relative to the card, radius 1.6.
+        let bar = Rect::from_min_max(pos2(cr.left() + 1.4, cr.top() + 9.0), pos2(cr.left() + 4.6, cr.bottom() - 9.0));
         cp.rect_filled(bar, CornerRadius::same(2), rail_color);
         let gas = if snap.gas.is_empty() { device.map(|d| d.gas.clone()).unwrap_or_default() } else { snap.gas.clone() };
         let name = if gas.is_empty() { device.map(|d| d.label.clone()).unwrap_or_default() } else { gas.clone() };
         let right = cr.right();
         let top = cr.top();
-        let glyph_y = top + 26.0;
-        widgets::device_glyph(&cp, Rect::from_min_size(pos2(cr.left() + 17.0, glyph_y - 8.0), vec2(16.0, 16.0)), &name, color);
-        let name_font = theme::semibold(18.0);
+        // RoleEmoji (23x25 design) at the root's left margin, then brand spacing 2 + the gas button's 1 px pad.
+        let role_w = ip(23.0);
+        let role_h = ip(25.0);
+        let glyph_y = top + mtop + role_h / 2.0;
+        widgets::device_glyph(&cp, Rect::from_min_size(pos2(cr.left() + mleft, top + mtop), vec2(role_w, role_h)), &name, color);
+        let name_x = cr.left() + mleft + role_w + 3.0;
+        let name_font = theme::semibold(tp(17.0));
         let name_w = widgets::text_width(ui, &name, &name_font);
         // device_card.gas_button (QToolButton#gasButton, InstantPopup): the gas glyph + name + chevron form
         // the button; hover turns the text #316CF4, pointing-hand cursor, tooltip 选择气体; clicking opens
         // the gas menu (main_window.change_device_gas on selection).
-        let gas_btn = Rect::from_min_max(pos2(cr.left() + 13.0, glyph_y - 13.0), pos2(cr.left() + 38.0 + name_w + 16.0, glyph_y + 13.0));
+        let gas_btn = Rect::from_min_max(pos2(cr.left() + mleft, glyph_y - 13.0), pos2(name_x + name_w + 16.0, glyph_y + 13.0));
         let gas_resp = ui.interact(gas_btn, ui.id().with(("card_gas", snap.device_id.as_str())), Sense::click());
         let gas_hovered = gas_resp.hovered() && !card_blocked;
         if gas_hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         let gas_ink = if gas_hovered { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { INK };
-        widgets::text(&cp, pos2(cr.left() + 38.0, glyph_y), Align2::LEFT_CENTER, &name, name_font.clone(), gas_ink);
-        widgets::icon(&cp, Rect::from_min_size(pos2(cr.left() + 38.0 + name_w + 3.0, glyph_y + 1.0), vec2(8.0, 8.0)), Icon::ChevronDown, if gas_hovered { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { Color32::from_rgb(0x8A, 0x94, 0xA6) }, 1.3);
+        widgets::text(&cp, pos2(name_x, glyph_y), Align2::LEFT_CENTER, &name, name_font.clone(), gas_ink);
+        widgets::icon(&cp, Rect::from_min_size(pos2(name_x + name_w + 3.0, glyph_y + 1.0), vec2(8.0, 8.0)), Icon::ChevronDown, if gas_hovered { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { Color32::from_rgb(0x8A, 0x94, 0xA6) }, 1.3);
         let gas_clicked = if card_blocked { false } else { gas_resp.on_hover_text("选择气体").clicked() };
         self.last_gas_rects.push((snap.device_id.clone(), gas_btn));
         let identity = format!("Unit {}", snap.unit_id);
-        let id_font = theme::regular(11.0);
-        let id_x = cr.left() + 38.0 + name_w + 16.0;
+        let id_font = theme::regular(tp(11.0));
+        let id_x = name_x + name_w + 16.0;
         let id_max = right - 74.0 - id_x;
         if id_max > 20.0 {
             let id_text = widgets::elide(ui, &identity, &id_font, id_max);
@@ -6607,7 +6627,8 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         }
         let src_resp = if card_blocked { src_resp } else { src_resp.on_hover_text(if src_active { "点击表头选择来源；Esc 取消" } else { "选择来源列（可拖到表格列上直接关联）" }) };
         let src_clicked = src_resp.clicked() && !card_blocked;
-        widgets::icon(&cp, small(right - 42.0), Icon::List, if src_active { color } else { MUTED_TEXT }, 1.5);
+        // device_card._set_source_icon: three vertical rounded bars (16x16 pixmap), NOT a bullet list.
+        widgets::icon(&cp, Rect::from_min_size(pos2(small(right - 42.0).left(), small(right - 42.0).top()), vec2(13.0, 13.0)), Icon::SourceBars, if src_active { color } else { Color32::from_rgb(0x66, 0x70, 0x85) }, 1.5);
         self.last_source_rects.push((snap.device_id.clone(), src_rect));
         // right-most: device_card.drag_handle (DragHandle, 18×18 six-dot grip) replaces the old stand-in glyph
         let grip = Self::card_drag_grip(ui, &cp, cr, glyph_y, snap.device_id.as_str(), true);
@@ -6628,13 +6649,19 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let unit_lower = device.map(|d| d.unit.clone()).unwrap_or_else(|| snap.unit_label.clone()).to_lowercase();
         let unit_upper = unit_lower.to_uppercase();
         let decimals = device.map(|d| d.decimals.max(0) as usize).unwrap_or(3).min(3);
-        // setpoint row
-        let sy = top + 52.0;
-        let sf_label = theme::regular(11.0);
-        widgets::text(&cp, pos2(cr.left() + 18.0, sy), Align2::LEFT_CENTER, "设定", sf_label, MUTED);
+        // setpoint row: root top margin + header row (role-mark height) + half the 26 px scale frame
+        let scale_frame_h = (26.0 * s).round();
+        let sy = top + mtop + role_h + scale_frame_h / 2.0;
+        let sf_label = theme::regular(tp(9.0));
+        let sf_ink = Color32::from_rgb(0x66, 0x70, 0x85);
+        widgets::text(&cp, pos2(cr.left() + mleft, sy), Align2::LEFT_CENTER, "设定", sf_label, sf_ink);
         let sp_text = if snap.online { fmt_num(snap.setpoint, decimals) } else { "—".to_string() };
-        let sp_font = theme::semibold(13.0);
+        // SetpointEditor input: setpoint_font (15.5·s, weight 600) in the monospace family.
+        let sp_font = theme::mono(tp(15.5));
         let sp_w = widgets::text_width(ui, &sp_text, &sp_font);
+        let sp_x = cr.left() + mleft + (26.0 * s).round() + 6.0;
+        let unit_font = theme::regular(tp(9.5));
+        let unit_x = sp_x + (sp_w + 4.0).max((48.0 * s).round()) + 2.0 + 6.0;
         // Inline manual setpoint editor (device_card.SetpointEditor / SetpointInput in plain mode):
         // the number itself is the line edit — transparent, no border, semibold ink in the card tone;
         // Enter confirms (_submit → returnPressed), Esc cancels (_cancel); a click on the number starts.
@@ -6642,7 +6669,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let mut sp_action: Option<bool> = None; // Some(true) submit, Some(false) cancel
         let mut sp_clicked = false;
         if editing_here {
-            let er = Rect::from_min_size(pos2(cr.left() + 42.0, sy - 10.0), vec2(widgets::text_width(ui, "0.0000", &sp_font).max(sp_w) + 42.0, 20.0));
+            let er = Rect::from_min_size(pos2(sp_x - 2.0, sy - 10.0), vec2(widgets::text_width(ui, "0.0000", &sp_font).max(sp_w) + 24.0, 20.0));
             let te_id = ui.id().with(("manual_setpoint", snap.device_id.as_str()));
             if let Some((_, buf)) = self.manual_edit.as_mut() {
                 // SetpointInput is a QLineEdit subclass that only overrides key/focus events: it keeps QLineEdit's
@@ -6682,12 +6709,12 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                 edit_ctx_paint(ui, &mut self.setpoint_edit_ctx, te_id, buf.as_str(), self.clipboard_has_text);
             }
             // the unit stays beside the number while editing (grid_setpoint_unit is its own widget in Qt)
-            widgets::text(&cp, pos2(cr.left() + 44.0 + sp_w + 4.0, sy + 1.0), Align2::LEFT_CENTER, &unit_lower, theme::regular(10.5), MUTED);
+            widgets::text(&cp, pos2(unit_x, sy), Align2::LEFT_CENTER, &unit_lower, unit_font.clone(), SUBTLE);
         } else {
-            widgets::text(&cp, pos2(cr.left() + 44.0, sy), Align2::LEFT_CENTER, &sp_text, sp_font.clone(), sp_ink);
-            widgets::text(&cp, pos2(cr.left() + 44.0 + sp_w + 4.0, sy + 1.0), Align2::LEFT_CENTER, &unit_lower, theme::regular(10.5), MUTED);
+            widgets::text(&cp, pos2(sp_x, sy), Align2::LEFT_CENTER, &sp_text, sp_font.clone(), sp_ink);
+            widgets::text(&cp, pos2(unit_x, sy), Align2::LEFT_CENTER, &unit_lower, unit_font.clone(), SUBTLE);
             if snap.online && self.manual_setpoint_enabled() {
-                let hit = Rect::from_min_size(pos2(cr.left() + 42.0, sy - 10.0), vec2(sp_w + 6.0, 20.0));
+                let hit = Rect::from_min_size(pos2(sp_x - 2.0, sy - 10.0), vec2(sp_w + 8.0, 20.0));
                 let resp = ui.interact(hit, ui.id().with(("sp_hit", snap.device_id.as_str())), Sense::click());
                 if resp.hovered() && !card_blocked { ui.ctx().set_cursor_icon(CursorIcon::Text); }
                 // SetpointEditor tooltip: 设定值（{unit}）· Enter 确认, or 连接后可手动设定 when disabled
@@ -6699,8 +6726,8 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // grid alert overlay (device_card._place_alert_overlay fallback): one short line on the
         // empty right side of the set-point row, never over the dial or the numbers
         if let Some((line, atone)) = cstate.as_ref().and_then(grid_alert) {
-            let unit_w = widgets::text_width(ui, &unit_lower, &theme::regular(10.5));
-            let ax0 = (cr.left() + 44.0 + sp_w + 4.0 + unit_w + 10.0).max(cr.left() + 130.0);
+            let unit_w = widgets::text_width(ui, &unit_lower, &unit_font);
+            let ax0 = (unit_x + unit_w + 10.0).max(cr.left() + 130.0);
             let ax1 = right - 10.0;
             if ax1 - ax0 >= 56.0 {
                 let (bg, fg) = match atone {
@@ -6720,11 +6747,13 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // keeps per device (eased window fractions, 650.. wait: 40 ms phase ticks, grains, ripples).
         // Geometry follows the reference layout: left of the 60*scale right slot (mini dial), below
         // the set-point row and above the telemetry row; scale = tile width / 300.
-        let gscale = (cr.width() / 300.0).clamp(0.8, 2.6);
-        let slot_w = 60.0 * gscale;
+        let gscale = s;
+        let slot_w = ip(60.0);
+        let gauge_top = top + mtop + role_h + scale_frame_h;
+        let meta_row_h = (tp(11.8) * 1.4).round();
         let gauge_rect = Rect::from_min_max(
-            pos2(cr.left() + 10.0, cr.top() + 60.0),
-            pos2(cr.right() - 12.0 - slot_w - 4.0, cr.bottom() - 20.0),
+            pos2(cr.left() + mleft, gauge_top),
+            pos2(cr.right() - mright - slot_w - (4.0 * s).round(), cr.bottom() - mbottom - meta_row_h),
         );
         if let Some(g) = self.gauges.get(&snap.device_id) { g.paint(ui, &cp, gauge_rect); }
         let limit = device.map(|d| if d.full_scale > 0.0 { d.full_scale } else { d.max_setpoint }).unwrap_or(0.0);
@@ -6735,39 +6764,44 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // sync_gauges keeps) and the caption hung under the dial — device_card._place_grid_right:
         // range_h = max(12, round(16*s)); mini_h = max(round(24*s), min(round(58*s), avail));
         // top = gauge bottom - range_h - mini_h - 1; caption at top + round(0.83*mini_h) + 1.
-        let slot_x = cr.right() - 12.0 - slot_w;
+        let slot_x = cr.right() - mright - slot_w;
         let bottom = gauge_rect.bottom();
         let range_h = (16.0 * gscale).round().max(12.0);
-        let avail = bottom - (cr.top() + 60.0) - range_h - 2.0;
+        let avail = bottom - gauge_top - range_h - 2.0;
         let mini_h = (24.0 * gscale).round().max((58.0 * gscale).round().min(avail));
         let mini_top = bottom - range_h - mini_h - 1.0;
         let mini_rect = Rect::from_min_size(pos2(slot_x, mini_top), vec2(slot_w, mini_h));
         if let Some(m) = self.minis.get(&snap.device_id) { m.paint(&cp, mini_rect); }
         if limit > 0.0 {
             let caption = crate::ui::mini_gauge::fmt_full_scale(limit, &unit_lower);
-            let cf = theme::regular(10.0);
+            let cf = theme::regular(tp(9.5));
             let shown = widgets::elide(ui, &caption, &cf, slot_w);
             widgets::text(&cp, pos2(slot_x + slot_w / 2.0, mini_top + (0.83 * mini_h).round() + 1.0), Align2::CENTER_TOP, &shown, cf, Color32::from_rgb(0xB0, 0xBA, 0xC9));
         }
 
-        // bottom telemetry row
-        let ty = top + 148.0;
-        let tf = theme::regular(9.5);
-        let mut tx = cr.left() + 18.0;
-        widgets::icon(&cp, Rect::from_min_size(pos2(tx, ty - 6.0), vec2(12.0, 12.0)), Icon::Gauge, Color32::from_rgb(0xD9, 0x4F, 0x4F), 1.4);
-        tx += 15.0;
+        // bottom telemetry row: _make_meta_row(icon_px scaled -> m.meta_icon, font -> m.meta_font=11.8·s,
+        // labels #667085, icons thermometer #EF4444 / pressure #7C3AED / wind #3B82F6, outer stretch).
+        let ty = cr.bottom() - mbottom - meta_row_h / 2.0;
+        let tf = theme::regular(tp(11.8));
+        let meta_ink = Color32::from_rgb(0x66, 0x70, 0x85);
+        let isz = ip(13.0);
+        let igap = (3.0 * s).round().max(1.0);
+        let col_gap = (12.0 * s).round().max(4.0);
+        let mut tx = cr.left() + mleft;
+        widgets::icon(&cp, Rect::from_min_size(pos2(tx, ty - isz / 2.0), vec2(isz, isz)), Icon::Thermometer, Color32::from_rgb(0xEF, 0x44, 0x44), 1.3);
+        tx += isz + igap;
         let temp = if snap.online { format!("{} °C", fmt_num(snap.temperature, 1)) } else { "— °C".to_string() };
-        widgets::text(&cp, pos2(tx, ty), Align2::LEFT_CENTER, &temp, tf.clone(), MUTED_TEXT);
-        tx += widgets::text_width(ui, &temp, &tf) + 8.0;
-        widgets::icon(&cp, Rect::from_min_size(pos2(tx, ty - 6.0), vec2(12.0, 12.0)), Icon::Target, Color32::from_rgb(0x7C, 0x3A, 0xED), 1.4);
-        tx += 15.0;
+        widgets::text(&cp, pos2(tx, ty), Align2::LEFT_CENTER, &temp, tf.clone(), meta_ink);
+        tx += widgets::text_width(ui, &temp, &tf) + col_gap;
+        widgets::icon(&cp, Rect::from_min_size(pos2(tx, ty - isz / 2.0), vec2(isz, isz)), Icon::Pressure, Color32::from_rgb(0x7C, 0x3A, 0xED), 1.3);
+        tx += isz + igap;
         let press = grid_pressure_text(snap.online, snap.pressure);
-        widgets::text(&cp, pos2(tx, ty), Align2::LEFT_CENTER, &press, tf.clone(), MUTED_TEXT);
-        tx += widgets::text_width(ui, &press, &tf) + 9.0;
-        if tx + 40.0 < right - 8.0 {
-            widgets::icon(&cp, Rect::from_min_size(pos2(tx, ty - 6.0), vec2(12.0, 12.0)), Icon::Sliders, ACCENT, 1.4);
-            tx += 16.0;
-            cp.line_segment([pos2(tx, ty), pos2(tx + 8.0, ty)], Stroke::new(1.6, Color32::from_rgb(0xA8, 0xB2, 0xC0)));
+        widgets::text(&cp, pos2(tx, ty), Align2::LEFT_CENTER, &press, tf.clone(), meta_ink);
+        tx += widgets::text_width(ui, &press, &tf) + col_gap;
+        if tx + isz + 14.0 < right - mright {
+            widgets::icon(&cp, Rect::from_min_size(pos2(tx, ty - isz / 2.0), vec2(isz, isz)), Icon::Wind, Color32::from_rgb(0x3B, 0x82, 0xF6), 1.3);
+            tx += isz + igap;
+            widgets::text(&cp, pos2(tx, ty), Align2::LEFT_CENTER, "—", tf.clone(), meta_ink);
         }
     // apply the inline editor outcome after all borrows of the card data ended
     let card_device_id = snap.device_id.clone();
