@@ -22094,7 +22094,7 @@ fn device_measure_grouped_spin_fields_like_python() {
     let err = bad.apply_to(&mut target.clone()).unwrap_err();
     assert_eq!(err, "满量程 不是有效数字：1,23x.000", "the error names the text as shown");
     let mut max_zero = draft.clone(); max_zero.max_setpoint = "2,000.000".into();
-    assert_eq!(max_zero.apply_to(&mut target.clone()).unwrap_err(), "最大设定不能大于满量程", "parsed values are compared numerically (2000 > 1234.5)");
+    assert_eq!(max_zero.apply_to(&mut target.clone()).unwrap_err(), "最大设定不能超过满量程。", "part 201 (accept 559–560 wording): parsed values are compared numerically (2000 > 1234.5)");
     // (c) kittest: Device(0) at 900×640 with 满量程 1234.5 / 最大设定 1000.0
     let (w, h) = (900.0_f32, 640.0_f32);
     let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false);
@@ -22194,15 +22194,15 @@ fn device_measure_grouped_spin_fields_like_python() {
 }
 
 #[test]
-fn device_draft_blank_label_unit_port_fallbacks_like_python_collect() {
-    // P5c part 191 (R207): compact_device_dialog._collect 402/405/406:
-    //   dev.label = self.label_edit.text().strip() or dev.label      → a cleared 显示名称 keeps the old label (no error)
-    //   dev.unit = self.unit_combo.text().strip() or dev.unit        → the read-only 单位 field only strips (no upper-casing);
-    //                                                                  an empty value keeps the old unit (Rust does not copy
-    //                                                                  Python's 「—」 placeholder saved for an empty stored unit)
-    //   dev.port_id = str(self.port_combo.currentData() or dev.port_id) → the chosen port id is taken verbatim (no trim),
-    //                                                                  an empty value keeps the old port id.
-    // Before: a blank label / unit was rejected ("显示名称不能为空" / "单位不能为空"), unit was upper-cased and port_id trimmed.
+fn device_draft_blank_label_rejected_and_unit_port_fallbacks_like_python_accept() {
+    // P5c part 201 (R217): compact_device_dialog.accept 551–562 checks before _collect:
+    //   (not self.label_edit.text().strip(), "显示名称不能为空。")
+    //   (not (unit_id and unit_id.isalpha()), "Unit ID 必须是单个字母 A–Z。")
+    //   (self.full_scale.value() <= 0, "满量程必须大于 0。")
+    //   (self.max_setpoint.value() <= 0, "最大设定必须大于 0。")
+    //   (self.max_setpoint.value() > self.full_scale.value(), "最大设定不能超过满量程。")
+    // Part 191 had let a blank 显示名称 fall back to the old label (_collect 402); accept rejects it first, so a blank
+    // label is an error again with Python's wording (the unit / port fallbacks of _collect 405/406 stay).
     use crate::ui::dialogs::{DeviceDraft, DialogResult};
     use crate::ui::Dialog;
     let dir = std::env::temp_dir().join(format!("alicat-device-fallback-{}-{}", std::process::id(),
@@ -22210,7 +22210,30 @@ fn device_draft_blank_label_unit_port_fallbacks_like_python_collect() {
     std::fs::create_dir_all(&dir).unwrap();
     let cfg = demo_config();
     assert_eq!((cfg.devices[0].label.as_str(), cfg.devices[0].unit.as_str(), cfg.devices[0].port_id.as_str()), ("CH4 · MC-L-500 · 500 SCCM", "SCCM", "bus1"));
-    // (1) a draft whose label is blank, unit blank and port id empty applies: all three keep the remembered values, no error
+    assert_eq!((cfg.devices[0].full_scale, cfg.devices[0].max_setpoint), (500.0, 500.0));
+    // (1) direct apply_to: the accept checks in Python's order and wording; a rejected draft never touches the device
+    let base = DeviceDraft::from_device(&cfg.devices[0]);
+    let err = |edit: &dyn Fn(&mut DeviceDraft)| -> String {
+        let mut d = base.clone(); edit(&mut d);
+        let mut dev = cfg.devices[0].clone();
+        let e = d.apply_to(&mut dev).unwrap_err();
+        assert_eq!(dev, cfg.devices[0], "a rejected draft never touches the device");
+        e
+    };
+    assert_eq!(err(&|d| d.label = "   ".into()), "显示名称不能为空。", "accept 555: whitespace-only 显示名称 is rejected");
+    assert_eq!(err(&|d| { d.full_scale = "0.000".into(); d.max_setpoint = "0.000".into(); }), "满量程必须大于 0。", "accept 557: full scale 0 (the spin minimum) is refused first");
+    assert_eq!(err(&|d| d.max_setpoint = "0.000".into()), "最大设定必须大于 0。", "accept 558: max setpoint 0 is refused");
+    assert_eq!(err(&|d| d.max_setpoint = "600.000".into()), "最大设定不能超过满量程。", "accept 559–560: max above full scale (Python wording 超过)");
+    let mut raised = base.clone(); raised.full_scale = "700.000".into();
+    let mut dev_up = cfg.devices[0].clone();
+    raised.apply_to(&mut dev_up).expect("full scale raised to 700 with the original max 500 is valid");
+    assert_eq!((dev_up.full_scale, dev_up.max_setpoint), (700.0, 500.0));
+    // unit id: the combo always resolves to A–Z (empty → A), so the accept 556 branch is unreachable; unit / port fallbacks stay
+    let mut ok = base.clone(); ok.unit_id = "".into(); ok.unit = "  ".into(); ok.port_id = "".into();
+    let mut dev0 = cfg.devices[0].clone();
+    ok.apply_to(&mut dev0).expect("blank unit / empty port id keep the remembered values (_collect 405/406)");
+    assert_eq!((dev0.unit_id.as_str(), dev0.unit.as_str(), dev0.port_id.as_str()), ("A", "SCCM", "bus1"));
+    // (2) through the dialog: a blank 显示名称 keeps the dialog open with the footer error, WARN log and nothing written
     let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
     st.config_path_override = Some(dir.join("config.json")); st.stats_path = dir.join("stats.json"); st.set_session_base(dir.join("logs")); st.logs.clear();
     let mut v = MainView::dialog_only(st, Dialog::Device(0));
@@ -22218,36 +22241,40 @@ fn device_draft_blank_label_unit_port_fallbacks_like_python_collect() {
     draft.label = "   ".into(); draft.unit = "  ".into(); draft.port_id = "".into();
     draft.full_scale = "600".into(); draft.max_setpoint = "550".into();
     v.apply_dialog_result(DialogResult::SaveDevice(0, draft));
-    assert_eq!((v.dialog, v.dialog_state.error.as_deref(), v.dialog_state.error_prompt.as_ref()), (Dialog::None, None, None), "a blank label / unit / empty port id is not an error any more");
-    let d0 = &v.state.cfg.devices[0];
-    assert_eq!((d0.label.as_str(), d0.unit.as_str(), d0.port_id.as_str(), d0.full_scale, d0.max_setpoint), ("CH4 · MC-L-500 · 500 SCCM", "SCCM", "bus1", 600.0, 550.0), "blank label / unit / port id keep the old device values (_collect 402/405/406 or dev.…); the other edits applied");
+    assert_eq!((v.dialog.clone(), v.dialog_state.error.as_deref()), (Dialog::Device(0), Some("显示名称不能为空。")), "blank 显示名称: accept refuses, dialog stays open");
+    assert_eq!(v.state.logs.last().map(|e| (e.level.as_str(), e.text.as_str())), Some(("WARN", "设备设置无效：显示名称不能为空。")));
+    assert!(!dir.join("config.json").exists(), "nothing written");
+    assert_eq!((v.state.cfg.devices[0].label.as_str(), v.state.cfg.devices[0].full_scale), ("CH4 · MC-L-500 · 500 SCCM", 500.0), "cfg untouched");
+    // (3) a named label with a blank unit / empty port id saves: unit keeps its case (strip only), port id is verbatim
+    let mut draft2 = DeviceDraft::from_device(&v.state.cfg.devices[0]);
+    draft2.label = "  新显示名  ".into(); draft2.unit = " slpm ".into(); draft2.port_id = " bus1 ".into();
+    v.apply_dialog_result(DialogResult::SaveDevice(0, draft2));
+    assert_eq!((v.dialog.clone(), v.dialog_state.error.as_deref()), (Dialog::None, None), "the named edits apply");
+    assert_eq!((v.state.cfg.devices[0].label.as_str(), v.state.cfg.devices[0].unit.as_str(), v.state.cfg.devices[0].port_id.as_str()), ("新显示名", "slpm", " bus1 "), "label strip; unit strip without upper-casing; port id verbatim");
     let saved = alicat_core::config::load_config(Some(&dir.join("config.json"))).unwrap();
-    assert_eq!((saved.devices[0].label.as_str(), saved.devices[0].unit.as_str(), saved.devices[0].port_id.as_str()), ("CH4 · MC-L-500 · 500 SCCM", "SCCM", "bus1"), "persisted with the remembered label / unit / port id");
-    // (2) unit keeps the case of the edit (strip only — _collect 405 has no upper()), port id is verbatim (no trim), label stripped
-    let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
-    st.config_path_override = Some(dir.join("config2.json")); st.stats_path = dir.join("stats2.json"); st.set_session_base(dir.join("logs2")); st.logs.clear();
-    let mut v = MainView::dialog_only(st, Dialog::Device(0));
-    let mut draft = DeviceDraft::from_device(&v.state.cfg.devices[0]);
-    draft.label = "  新显示名  ".into(); draft.unit = " slpm ".into(); draft.port_id = " bus1 ".into();
-    v.apply_dialog_result(DialogResult::SaveDevice(0, draft));
-    assert_eq!((v.dialog, v.dialog_state.error.as_deref()), (Dialog::None, None), "the named edits apply");
-    let d0 = &v.state.cfg.devices[0];
-    assert_eq!((d0.label.as_str(), d0.unit.as_str(), d0.port_id.as_str()), ("新显示名", "slpm", " bus1 "), "label strip; unit strip without upper-casing; port id verbatim");
-    // (3) a device with an empty stored unit: blank draft keeps it empty (Python would save the 「—」 placeholder — documented deviation)
-    let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
-    st.config_path_override = Some(dir.join("config3.json")); st.stats_path = dir.join("stats3.json"); st.set_session_base(dir.join("logs3")); st.logs.clear();
-    st.cfg.devices[0].unit = String::new();
-    let mut v = MainView::dialog_only(st, Dialog::Device(0));
-    let mut draft = DeviceDraft::from_device(&v.state.cfg.devices[0]);
-    assert_eq!(draft.unit, "", "an empty stored unit gives an empty draft (the dialog paints the 「—」 placeholder)");
-    draft.label = "".into();
-    v.apply_dialog_result(DialogResult::SaveDevice(0, draft));
-    assert_eq!((v.dialog, v.dialog_state.error.as_deref()), (Dialog::None, None));
-    assert_eq!((v.state.cfg.devices[0].unit.as_str(), v.state.cfg.devices[0].label.as_str()), ("", "CH4 · MC-L-500 · 500 SCCM"), "empty unit stays empty and the blank label keeps the old label");
-    drop(v);
+    assert_eq!((saved.devices[0].label.as_str(), saved.devices[0].unit.as_str(), saved.devices[0].port_id.as_str()), ("新显示名", "slpm", " bus1 "), "persisted");
+    let mut st2 = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    st2.config_path_override = Some(dir.join("config2.json")); st2.stats_path = dir.join("stats2.json"); st2.set_session_base(dir.join("logs2")); st2.logs.clear();
+    let mut v2 = MainView::dialog_only(st2, Dialog::Device(0));
+    let mut d3 = DeviceDraft::from_device(&v2.state.cfg.devices[0]);
+    d3.label = "  CH4 主路 ".into(); d3.unit = "  ".into(); d3.port_id = "".into();
+    v2.apply_dialog_result(DialogResult::SaveDevice(0, d3));
+    assert_eq!((v2.dialog.clone(), v2.dialog_state.error.as_deref()), (Dialog::None, None), "blank unit / empty port id with a named label saves");
+    assert_eq!((v2.state.cfg.devices[0].label.as_str(), v2.state.cfg.devices[0].unit.as_str(), v2.state.cfg.devices[0].port_id.as_str()), ("CH4 主路", "SCCM", "bus1"), "label stripped; blank unit / empty port id keep the old values");
+    // (4) a device with an empty stored unit: blank draft keeps it empty (Python would save the 「—」 placeholder — documented deviation)
+    let mut st3 = UiState::new(demo_config(), "config.example.json".into(), false, false);
+    st3.config_path_override = Some(dir.join("config3.json")); st3.stats_path = dir.join("stats3.json"); st3.set_session_base(dir.join("logs3")); st3.logs.clear();
+    st3.cfg.devices[0].unit = String::new();
+    let mut v3 = MainView::dialog_only(st3, Dialog::Device(0));
+    let mut d4 = DeviceDraft::from_device(&v3.state.cfg.devices[0]);
+    assert_eq!(d4.unit, "", "an empty stored unit gives an empty draft (the dialog paints the 「—」 placeholder)");
+    d4.label = "新名称".into(); d4.unit = "  ".into();
+    v3.apply_dialog_result(DialogResult::SaveDevice(0, d4));
+    assert_eq!((v3.dialog.clone(), v3.dialog_state.error.as_deref()), (Dialog::None, None));
+    assert_eq!((v3.state.cfg.devices[0].unit.as_str(), v3.state.cfg.devices[0].label.as_str()), ("", "新名称"), "empty unit stays empty; the named label saves");
+    drop(v); drop(v2); drop(v3);
     let _ = std::fs::remove_dir_all(&dir);
 }
-
 #[test]
 fn settings_display_safety_fields_paint_python_suffixes_like_qt() {
     // P5c part 192 (R208): compact_settings passes a suffix to three more QDoubleSpinBoxes through _double

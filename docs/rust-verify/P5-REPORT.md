@@ -8292,3 +8292,47 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 4. 数值验证器本身仍是第 199 段的探针拟合近似（locale、单个 "-" 归类、group 逗号严格性、整串粘贴拒绝等局限见 P5-REPORT 第一百九十九段）；本段未改验证器/失焦/回车/Step 行为。
 5. 仅离线：R211/R214 kittest 与 `device_` 过滤；未真机、未真桌面、未在 Python 里实际键入负倍率保存（依据参考源码 283–298、399–425、395/571 与既有探针；Python 参考仓 3138d28 未改未跑）。
 6. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–200 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。
+
+---
+
+## P5c（第二百零一段）：设备对话框 `DeviceDraft::apply_to` 的五项 accept 校验对齐 Python `compact_device_dialog.accept()` 551–562——显示名称空 → 「显示名称不能为空。」（取代第 191 段的空名回退）；Unit ID 非单字母 → 「Unit ID 必须是单个字母 A–Z。」；满量程 ≤ 0 → 「满量程必须大于 0。」；最大设定 ≤ 0 → 「最大设定必须大于 0。」；最大设定 > 满量程 → 「最大设定不能超过满量程。」（旧文案「最大设定不能大于满量程」）；单位/串口组回退（_collect 405/406）保持（R217）
+
+> R217（第 201 段）。第 191 段按 `_collect` 402 `dev.label = self.label_edit.text().strip() or dev.label` 让空的显示名称回退到旧值；但 Python 的 `accept()`（551–562）在 `_collect` 之前先做五项检查并以固定文案 `_fail`：空显示名称、Unit ID 非单字母、满量程 ≤ 0、最大设定 ≤ 0、最大设定 > 满量程。Rust `DeviceDraft::apply_to` 当时只保留 Unit ID 空检查（旧文案「Unit ID 不能为空」）、允许满量程/最大设定为 0、最大设定越界时仅在 `full_scale > 0.0` 才报且文案为「最大设定不能大于满量程」。本段把 `apply_to` 对齐这五项检查的顺序与文案（仅改校验，不改写入/保存流程）。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python @ 3138d28 未改；alicat_console/ui/compact_device_dialog.py）
+- `accept()`（551–585）：554–560 checks 元组（按顺序逐项 `if failed: return self._fail(message)`）：
+  - `(not self.label_edit.text().strip(), "显示名称不能为空。")`（555）
+  - `(not (unit_id and unit_id.isalpha()), "Unit ID 必须是单个字母 A–Z。")`（556；A–Z 的短横为 U+2013）
+  - `(self.full_scale.value() <= 0, "满量程必须大于 0。")`（557）
+  - `(self.max_setpoint.value() <= 0, "最大设定必须大于 0。")`（558）
+  - `(self.max_setpoint.value() > self.full_scale.value(), "最大设定不能超过满量程。")`（559–560）
+- `_unit_id()`（393–397）：`letter = str(unit_id_edit.currentText() or "").strip().upper()[:1]`；非字母则取 currentData 首字母。`_collect` 402/405/406：单位与串口组留空回退到旧值（`or dev.unit` / `or dev.port_id`），显示名称的空回退只在 `_collect` 被直接调用时（`_stash_current`/应用）生效，保存路径先被 `accept` 拒绝。
+- 数值框的取值：`full_scale.value()` 等来自 QDoubleSpinBox（range 0..1e9 / 0..1000），恒为合法数字；Rust 草稿里的不可解析文本/负数由 Rust 侧 `parse` 守卫（第 199 段说明：Qt 不能键入这类文本），本段未改这些 Rust 文案。
+
+### Rust 改动（rust/crates/alicat-app/src/ui/dialogs.rs，LF）
+- `DeviceDraft::apply_to`（166–212 区域）：
+  - 头部：删除 `let label = if label.is_empty() { d.label.clone() } else { label };`，改为在算出 `unit_id` 后按 Python accept 顺序先检查：`if label.is_empty() { return Err("显示名称不能为空。".into()); }`（181）、`if unit_id.is_empty() { return Err("Unit ID 必须是单个字母 A–Z。".into()); }`（182；旧文案「Unit ID 不能为空」）。170–180 行为说明注释（五项 accept 检查、文案、U+2013、为何恢复空名报错、保留单位/串口组回退、Rust 侧 parse 守卫）。
+  - 数值解析之后（207–209）：`if full_scale <= 0.0 { return Err("满量程必须大于 0。".into()); }`、`if max_setpoint <= 0.0 { return Err("最大设定必须大于 0。".into()); }`、`if max_setpoint > full_scale { return Err("最大设定不能超过满量程。".into()); }`——取代旧的 `if max_setpoint > full_scale && full_scale > 0.0 { return Err("最大设定不能大于满量程".into()); }`。三项仍排在所有 `parse`（满量程/最大设定/管径/换算比例/换算偏移）之后，因此不可解析文本的「… 不是有效数字：…」与负数「… 必须是非负有限数字」Rust 文案保持在前（程序化草稿才有）。
+  - 未改：单位/串口组的空值回退（`or dev.unit` / `or dev.port_id`）；气体/角色/Unit ID 的选项表解析（`device_unit_options` 空输入 → A，故 556 分支在正常路径不可达，仅保留文案）；换算比例/换算偏移（第 200 段）；`apply_mappings`；保存/应用流程（footer 4250–4285 仍先 `draft.apply_to(&mut probe)` 再发 SaveDevice 或 stash；main_view SaveDevice 仍 `draft.apply_to(device)?`）；其它对话框。
+
+### 测试更新（rust/crates/alicat-app/src/ui/snapshot_tests.rs 与 dialogs.rs 内联单元测试，LF）
+- dialogs.rs `mod tests`：
+  - `device_draft_validates_and_applies`（4377）：`bad.max_setpoint = "700"`（full 600）断言精确等于「最大设定不能超过满量程。」；原「blank.label 保持旧名不报错」改为断言 `apply_to` 返回 Err("显示名称不能为空。") 且 device 不被改动；新增 zero_fs（满量程 "0"、最大设定 "1"）→「满量程必须大于 0。」；zero_max（最大设定 "0"）→「最大设定必须大于 0。」；neg_fs（满量程 "-5"）→ 仍为 Rust parse 守卫「满量程 必须是非负有限数字」。
+  - `device_draft_apply_resolves_combo_values_like_python_collect`（4413）：原「blank label/unit/port 一起全回退」改为：仅 unit 留空、port_id 空时 apply_to Ok 且保持旧值 SCCM/bus1；另把 label 置空白 → Err("显示名称不能为空。") 且 device 三字段不变。Unit ID "ABC" → "A" 仍旧通过（accept 的 `_unit_id` 取首字母）。
+- snapshot_tests.rs：
+  - `device_draft_blank_label_unit_port_fallbacks_like_python_collect` 重命名重写为 `device_draft_blank_label_rejected_and_unit_port_fallbacks_like_python_accept`（22197 起）：(1) 直接 `apply_to` 经 `err` 闭包逐项断言五项文案与「被拒不触碰 device」：空白显示名称 → 「显示名称不能为空。」；满量程 0（同时设最大设定 0）→「满量程必须大于 0。」；最大设定 0 →「最大设定必须大于 0。」；最大设定 600 超满量程 500 →「最大设定不能超过满量程。」；另断言满量程升到 700（原最大设定 500）合法写入 (700.0, 500.0)；Unit ID 空/单位留空/串口组空 → apply_to Ok，unit_id "A"、unit 保持 "SCCM"、port_id 保持 "bus1"。(2) 经 `MainView::apply_dialog_result(SaveDevice(0, draft))`（label 空白、unit 空白、port 空、full 600、max 550）：dialog 仍 Device(0)、error Some("显示名称不能为空。")、WARN 日志「设备设置无效：显示名称不能为空。」、未写盘、cfg 未变。(3) 具名 label「  新显示名  」+ unit「 slpm 」+ port「 bus1 」→ SaveDevice 成功（dialog None、error None），cfg 与落盘为 ("新显示名", "slpm", " bus1 ")（label 去空白、unit 只去空白不转大写、port 原样）；另开态空白 unit/空 port + 具名 label「  CH4 主路 」→ 保存成功，cfg 为 ("CH4 主路", "SCCM", "bus1")。(4) 存储 unit 为空字符串时草稿 unit 为空、具名 label「新名称」+ 空 unit → 保存成功，unit 仍为空、label「新名称」。临时目录 alicat-device-fallback-… 结束删除。
+  - `device_measure_grouped_spin_fields_like_python` 的 `max_zero` 断言（22097）：期望文案由「最大设定不能大于满量程」改为「最大设定不能超过满量程。」（数值比较 2000 > 1234.5 不变）。
+- 其它测试未改：`device_` 39 个、`settings_` 35 个、`enter_key_` 2 个、`device_draft_` 5 个全部通过；无截图变化（git status 仅 dialogs.rs / snapshot_tests.rs）。
+
+### 验证
+- 修改后编译通过；`device_draft_` 过滤：5 passed，0 failed，247 filtered out（0.61 s；含 dialogs.rs 单元测试与快照测试）；`device_` 39 passed，0 failed，213 filtered out（108.01 s）；`settings_` 35 passed，0 failed，217 filtered out（79.21 s）；`enter_key_` 2 passed，0 failed，250 filtered out（10.28 s）；`device_draft_`+`device_` 合计 130.7 s，后两过滤合计 93.8 s（均含重编译）。无截图变化。
+- 全量 cargo test --workspace --offline -- --test-threads=1（all1985）→ **rc=0，457 passed，0 failed**（app bin **252 passed**（与上轮同：无新增测试；单元测试与快照测试改写/加断言），579.89 s；daemon_tests 14，9.67 s；core lib 103，2.89 s；config 9，0.16 s；其余同前；整个 cargo 命令 618.6 s；一次通过；无 d3d10warp 崩溃；无入库截图变化（settings_display_editable.png / settings_safety_editable.png 字节不变）；照例两张无关 PNG 如有重写已还原）。
+
+### 已知差异与局限（P5c 第二百零一段）
+1. 「应用」按钮路径：Rust footer 对 应用 与 保存 都用 `draft.apply_to` 先校验（4250–4285，注释已说明 Python spin 框不能存非法文本），因此现在空显示名称/非正满量程在点「应用」时就被拒（footer 报错、不入 stash）；Python 的「应用」走 `_stash_current → _collect`，不跑 `accept()` 五项检查（空名回退旧名入 stash）。可观察的「保存」结果与 Python 一致；「应用」这一处仍是 Rust 先验的既有设计，本段未拆出独立 accept 通道。
+2. Unit ID 非单字母分支（556）在 Rust 正常路径不可达：`device_unit_options`（3622–3627）把任意输入映射到 A–Z（空→A、首字符非字母→A），与 Python `_unit_id()` 393–397 一致，所以 `unit_id` 永不为空；仅保留文案 `Unit ID 必须是单个字母 A–Z。` 以便将来选项表变化。
+3. Rust 侧 parse 守卫文案（「满量程 不是有效数字：…」「… 必须是非负有限数字」「换算比例不是有效数字：…」等，179–199）先于三项 accept 数值检查执行：程序化草稿全为不可解析文本时显示 parse 文案而非 accept 文案；Python 的 QDoubleSpinBox 不能键入这些文本（第 199 段探针），正常键入不会触发。e.g. 满量程为空/字母 →「满量程 不是有效数字：」而非「满量程必须大于 0。」。
+4. 范围上限（满量程/最大设定 0..1e9、管径 0..1000、换算比例/偏移 ±1e9）仍不在 `apply_to` 校验（Python 由 QDoubleSpinBox 范围保证）；程序化写入超上限数值文本只受 parse 有限/非负检查（第 199/200 段局限延续）。
+5. 拒绝时 WARN 日志前缀沿用 Rust 主窗口设备对话框路径的「设备设置无效：{msg}」（main_view SaveDevice Err 分支），内嵌设置副本路径（`commit_settings_device_edit`）只写 footer error；错误框（设置校验失败/设置错误）的分类沿用 `msg.contains("不是有效数字")` 规则，新文案（不含该子串）按校验失败处理——与 Python `_fail` 只写 footer 文字的路径一致（Python accept 失败只调 `_fail`，不弹 QMessageBox）。
+6. 仅离线：dialogs 单元测试 + 快照测试 + 过滤；未真机、未真桌面、未在 Python 里实际跑 accept() 逐条输入（依据参考源码 551–585、393–397、402–406 的静态核对；Python 参考仓 3138d28 未改未跑）。
+7. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–201 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。
