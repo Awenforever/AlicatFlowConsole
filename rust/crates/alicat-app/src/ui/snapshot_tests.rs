@@ -22844,3 +22844,122 @@ fn settings_numeric_fields_open_spin_menus_and_step_like_qdoublespinbox() {
     assert_eq!((h2.state().state.cfg.safety.poll_interval_ms, h2.state().state.cfg.safety.ramp_seconds, h2.state().state.cfg.safety.verify_tolerance), (250, 1.0, 0.0), "saved: poll 250, ramp 1.0, tolerance 自动 → 0.0");
     drop(h2);
 }
+
+#[test]
+fn enter_key_interprets_focused_spin_fields_before_default_save_like_qabstractspinbox() {
+    // P5c part 198 (R214): Qt's QAbstractSpinBox::keyPressEvent handles Return/Enter by calling interpretText() (fixup:
+    // clamp to [min, max], format with decimals) and emitting editingFinished; the same key then reaches the dialog's
+    // default button (part 173: 保存). Rust part 197 clamped/re-formatted only on blur, so Enter used to hand the raw
+    // out-of-range text to apply_to. Now a focused spin field interprets on Enter in the same frame, before the footer
+    // 保存 (enter_save) reads the draft:
+    //   (A) Device dialog 管径 typed "1234.5" + Enter → interpreted to "1000.00" → saved as 1000.0 mm, dialog closes
+    //   (B) Settings 显示 实际/设定容差 typed "99" + Enter → "50.0" → saved ui_gauge_tolerance_pct 50.0
+    //   (C) Settings 安全 回读容差 typed "-5" + Enter → clamped to 0 → 「自动」 → saved verify_tolerance 0.0
+    //   (D) integer 趋势时间窗口 typed "500" + Enter → not interpreted (blur_format false) → save refused with the
+    //       range message, dialog stays open, draft still "500" (documented limitation of part 197 kept)
+    // While focused (before Enter) the drafts still hold the raw typed text.
+    use crate::ui::dialogs::{DisplayDraft, SafetyDraft};
+    use crate::ui::Dialog;
+    use egui_kittest::Harness;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("alicat-enterspin-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mk = |name: &str| -> (UiState, std::path::PathBuf) {
+        let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
+        let path = dir.join(format!("{name}.json"));
+        st.config_path_override = Some(path.clone()); st.stats_path = dir.join(format!("{name}.stats.json")); st.set_session_base(dir.join(format!("{name}.logs")));
+        st.freeze_poll = true; st.logs.clear();
+        (st, path)
+    };
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let ctrl_a = |h: &mut Harness<MainView>| {
+        let m = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: m }); h.step();
+        h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: false, repeat: false, modifiers: m }); h.step(); h.step();
+    };
+    let type_text = |h: &mut Harness<MainView>, txt: &str| { h.event(egui::Event::Text(txt.to_string())); h.step(); h.step(); };
+    let press_enter = |h: &mut Harness<MainView>| {
+        h.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+        h.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let row_y = |i: f32| 332.0 + 78.0 + i * 44.0;
+    // ---------- (A) Device dialog: 管径 "1234.5" + Enter
+    {
+        let (st, path) = mk("device");
+        let v = MainView::dialog_only(st, Dialog::Device(0));
+        let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(900.0, 640.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+            .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+        h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+        let (_, pipe_rect) = h.state().dialog_state.dev_pipe_ctx.last_field.expect("管径 field recorded");
+        lclick(&mut h, pipe_rect.center()); ctrl_a(&mut h); type_text(&mut h, "1234.5");
+        assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().pipe_diameter, "1234.5", "focused: raw typed text, no clamp yet");
+        assert_eq!(h.state().dialog, Dialog::Device(0));
+        press_enter(&mut h);
+        assert_eq!(h.state().dialog, Dialog::None, "Enter interpreted 管径 (clamped 1000.00) and pressed the default 保存");
+        assert_eq!(h.state().dialog_state.error, None);
+        assert_eq!(h.state().state.cfg.devices[0].pipe_diameter_mm, 1000.0, "the saved config took the clamped value, not 1234.5");
+        let saved = alicat_core::config::load_config(Some(path.as_path())).expect("config persisted by Enter");
+        assert_eq!(saved.devices[0].pipe_diameter_mm, 1000.0, "persisted 管径 is the clamped 1000 mm (Qt QDoubleSpinBox: interpretText → setValue(1000) → _collect 1000)");
+    }
+    // ---------- (B) Settings 显示 page: 实际/设定容差 "99" + Enter → 50.0 saved
+    {
+        let (st, path) = mk("display");
+        let v = MainView::dialog_only(st, Dialog::Settings);
+        let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+            .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+        h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+        { let ds = &mut h.state_mut().dialog_state; ds.settings_tab = 3; ds.display_draft = None; }
+        h.step(); h.step();
+        let dd = |h: &Harness<MainView>| -> DisplayDraft { h.state().dialog_state.display_draft.clone().expect("display draft") };
+        lclick(&mut h, egui::pos2(332.0, row_y(0.0))); ctrl_a(&mut h); type_text(&mut h, "99");
+        assert_eq!(dd(&h).gauge_tolerance, "99", "focused: raw typed text");
+        press_enter(&mut h);
+        assert_eq!(h.state().dialog, Dialog::None, "Enter interpreted 容差 (99 → 50.0) and pressed 保存 (no scale change → no restart box)");
+        assert_eq!(h.state().dialog_state.error, None);
+        assert_eq!(h.state().state.cfg.ui_gauge_tolerance_pct, 50.0, "saved tolerance is the clamped 50 %, not rejected as 99");
+        let saved = alicat_core::config::load_config(Some(path.as_path())).expect("config persisted by Enter");
+        assert_eq!(saved.ui_gauge_tolerance_pct, 50.0);
+    }
+    // ---------- (C) Settings 安全 page: 回读容差 "-5" + Enter → 「自动」 (0) saved
+    {
+        let (st, path) = mk("safety");
+        let v = MainView::dialog_only(st, Dialog::Settings);
+        let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+            .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+        h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+        { let ds = &mut h.state_mut().dialog_state; ds.settings_tab = 2; ds.safety_draft = None; }
+        h.step(); h.step();
+        let sd = |h: &Harness<MainView>| -> SafetyDraft { h.state().dialog_state.safety_draft.clone().expect("safety draft") };
+        lclick(&mut h, egui::pos2(729.0, row_y(2.0))); ctrl_a(&mut h); type_text(&mut h, "-5");
+        assert_eq!(sd(&h).verify_tolerance, "-5", "focused: raw typed text");
+        press_enter(&mut h);
+        assert_eq!(h.state().dialog, Dialog::None, "Enter interpreted 回读容差 (-5 → 0 → 「自动」) and pressed 保存");
+        assert_eq!(h.state().dialog_state.error, None);
+        assert_eq!(h.state().state.cfg.safety.verify_tolerance, 0.0, "saved as 0.0 (「自动」)");
+        let saved = alicat_core::config::load_config(Some(path.as_path())).expect("config persisted by Enter");
+        assert_eq!(saved.safety.verify_tolerance, 0.0);
+    }
+    // ---------- (D) integer field is not interpreted: 趋势时间窗口 "500" + Enter → save refused, dialog stays, draft raw
+    {
+        let (st, path) = mk("trend");
+        let v = MainView::dialog_only(st, Dialog::Settings);
+        let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(984.0, 807.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+            .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+        h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
+        { let ds = &mut h.state_mut().dialog_state; ds.settings_tab = 3; ds.display_draft = None; }
+        h.step(); h.step();
+        let dd = |h: &Harness<MainView>| -> DisplayDraft { h.state().dialog_state.display_draft.clone().expect("display draft") };
+        lclick(&mut h, egui::pos2(729.0, row_y(0.0))); ctrl_a(&mut h); type_text(&mut h, "500");
+        assert_eq!(dd(&h).trend_window_s, "500");
+        press_enter(&mut h);
+        assert_eq!(h.state().dialog, Dialog::Settings, "the integer field is not clamped on Enter: apply_to rejects 500");
+        assert_eq!(h.state().dialog_state.error.as_deref(), Some("趋势时间窗口必须在 20–300 s 之间"));
+        assert_eq!(dd(&h).trend_window_s, "500", "draft keeps the raw text (blur_format false fields are not interpreted)");
+        assert!(!path.exists(), "nothing persisted on the refused save");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

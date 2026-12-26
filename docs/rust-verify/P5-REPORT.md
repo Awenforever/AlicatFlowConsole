@@ -8167,3 +8167,43 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 7. 只在失焦帧生效：点 保存/应用 时同一帧字段先失焦钳制、页脚随后读草稿保存（apply_to 得到钳后值）；字段聚焦期间显示与草稿仍是键入原样；右键菜单打开期间不算失焦（第 196 段）。Enter 例外见局限 1。
 8. 仅离线 wgpu kittest（Settings 984×807 / Device(0) 900×640 一档）状态断言；无像素/截图变化；未真机、未真桌面、未在 Python 里逐项实测输入超范围文本后的显示（依据 Qt QAbstractSpinBox/QDoubleSpinBox 公开语义与既有 PySide6 探针；Python 参考仓 3138d28 未改未跑）。
 9. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–197 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。
+
+---
+
+## P5c（第一百九十八段）：回车键在聚焦的 spin 字段里也 interpretText——钳到 [min, max] + 按 decimals 重排（与失焦同一段代码），同一帧的默认 保存 读取钳后草稿：设备 管径 键入 "1234.5" 按 Enter → 钳 1000.00 → 保存 1000.0 mm 并关闭；设置 容差 "99" + Enter → "50.0" 保存 50.0；回读容差 "-5" + Enter → 「自动」 保存 0.0；整数字段 趋势 "500" + Enter 不 interpret → 保存报「趋势时间窗口必须在 20–300 s 之间」、草稿仍 "500"（R214）
+
+> R214（第 198 段）。第 197 段给失焦（editingFinished）加了范围钳制，并把「直接按 Enter 保存不触发失焦钳制」列为局限：Qt 的 QAbstractSpinBox 在聚焦时收到 Return/Enter 会先 interpretText（fixup：钳到 [min, max]、按 decimals 重排，并发 editingFinished），同一个回车随后按下对话框的默认按钮（保存 setDefault(True)，第 173 段已实现 Enter=默认保存），所以 Qt 保存的是钳后的值；Rust 之前只有 blur 路径会钳/重排，Enter 帧字段仍聚焦（blurred 要求 !focused_now）→ 草稿里的原始超范围文本直接进 apply_to（容差 99+Enter 报「必须在 0.1%–50% 之间」；管径 1234.5+Enter 原样写回 1234.5）。本段在 text_input_ctx 增加 enter_interpret：聚焦中（focused_now，在 ui.put(TextEdit) 之前读取）且 Enter 按下、无菜单打开、spin_bounds 存在、且该字段属于会重排的类别（group 或 special 非空或 blur_format 为真）时，与失焦共用同一段钳制+格式化代码；该帧字段先绘制（得到钳后草稿），页脚随后消费 main_view 置的 enter_save → 保存读到的就是钳后值。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python @ 3138d28 未改；Qt QAbstractSpinBox::keyPressEvent + QDialog 默认按钮语义）
+- Qt：QAbstractSpinBox::keyPressEvent 对 Qt::Key_Enter / Qt::Key_Return 调用 interpretText（fixup：按 range 钳制、按 decimals 格式化）并发出 editingFinished；QDialog 的默认按钮（QPushButton setDefault(True)）由同一个回车触发。Python compact_device_dialog.py 223–225 save_btn.setDefault(True)；compact_settings.py 80–81 save.setDefault(True)（第 173 段记录并已实现 Enter=默认保存；编辑菜单/消息框等 grabbing 子控件除外）。
+- 因此原版操作序列「在管径框键入 1234.5 直接回车」得到：interpretText → 钳 1000 → 显示 1000.00 → _collect 读 1000.0 → 保存并关闭；「容差键入 99 回车」→ 钳 50.0 → 保存 50.0；「回读容差键入 -5 回车」→ 钳 0 → 特殊值「自动」→ 保存 0.0；「趋势时间窗口（QSpinBox 20..300）键入 500 回车」→ interpret 钳 300 → 保存 300.0。
+- Rust 改前（第 197 段后）：失焦块只在 blurred 时执行（blurred 需 st.last_focused && !focused_now）；Enter 帧字段仍聚焦 → 不钳不重排，apply_to 直接读原始草稿。
+
+### Rust 改动（rust/crates/alicat-app/src/ui/dialogs.rs，LF）
+- text_input_ctx 失焦跟踪之后（820–829）：新增注释（823–827：回车在聚焦的 spin box 里也 interpretText；与失焦同段代码在本帧运行，使同一个 Enter 按下的默认 保存 读到钳后草稿；打开的右键菜单自己保留 Enter（在 edit_ctx_before_text 里激活高亮项）；失焦不重排的整数字段（趋势/轮询，blur_format false）这里也不 interpret——超范围文本仍交给 apply_to 报错）与变量（828–829）：
+  let enter_interpret = (group || !special.is_empty() || blur_format) && focused_now && st.menu.is_none() && spin_bounds.is_some() && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter));
+- 重排块入口（871–877）：注释改为「editingFinished (blur to another widget) or Return/Enter in the focused field (part 198)」；条件由 if blurred && spin_bounds.is_some() 改为 if (blurred || enter_interpret) && spin_bounds.is_some() {。块内代码与第 197 段完全相同：strip_group_separators(text.trim()).parse::<f64>() → 有限则 v = raw_v.clamp(bound_lo, bound_hi) → format "{:.*}" decimals（group 套 group_decimal_text）→ special 非空且 v == 0.0 → special → 与 text 不同则替换并清 pending_cursor；不可解析文本原样保留。
+- 顺序说明：focused_now 在 ui.put(egui::TextEdit…) 之前读取（此时焦点仍在字段上，即使单行 TextEdit 在回车帧自行放弃焦点）；本函数在字段绘制中更新草稿，main_view 在帧首先置 dstate.enter_save，页脚（paint_settings 2573–2574 / paint_device 3809、4153）随后读 enter_save → 保存/accept 读到钳后草稿。未改 main_view（Esc/Enter 守卫、enter_save 条件均原样）；未改失焦路径、Step、Spin 菜单、apply_to、其它字段/对话框。
+
+### 测试（rust/crates/alicat-app/src/ui/snapshot_tests.rs，LF）
+- 新 wgpu kittest enter_key_interprets_focused_spin_fields_before_default_save_like_qabstractspinbox（22849 行起；持 RENDER_LOCK；临时目录 std::env::temp_dir()+alicat-enterspin-<pid>-<nanos>，UiState::new + config_path_override + stats_path + set_session_base + freeze_poll + logs.clear()，结束时 remove_dir_all）：
+  - (A) 设备对话框 Device(0) 900×640：点管径字段（dev_pipe_ctx.last_field 中心）、Ctrl+A、键入 "1234.5" → 草稿 pipe_diameter == "1234.5"（聚焦中原始文本，未钳），dialog 仍 Device(0)；按 Enter（按下 + 两帧、松开 + 两帧）→ dialog == Dialog::None（interpret 后默认 保存 生效）、error None、cfg.devices[0].pipe_diameter_mm == 1000.0、load_config(path) 持久化 1000.0（不是 1234.5）。
+  - (B) 设置 显示页（tab 3，display_draft 重置）：点 实际/设定容差 (332, row_y(0)=418)、Ctrl+A、键入 "99" → 草稿 "99"；Enter → dialog == Dialog::None（缩放模式未变不需重启）、error None、cfg.ui_gauge_tolerance_pct == 50.0、持久化 50.0。
+  - (C) 设置 安全页（tab 2，safety_draft 重置）：点 回读容差 (729, row_y(2)=506)、Ctrl+A、键入 "-5" → 草稿 "-5"；Enter → dialog == Dialog::None、error None、cfg.safety.verify_tolerance == 0.0、持久化 0.0（interpret：-5 钳到 0 → 特殊值「自动」 → apply_to 得 0.0）。
+  - (D) 整数字段不被 interpret：设置 显示页点 趋势时间窗口 (729, row_y(0)=418)、Ctrl+A、键入 "500" → 草稿 "500"；Enter → dialog 仍 Dialog::Settings、error == Some("趋势时间窗口必须在 20–300 s 之间")、草稿 trend_window_s 仍 "500"、配置文件未写盘。
+- 既有 enter_key_presses_the_default_save_button_of_device_and_settings_dialogs_like_python（9 段 A–I 流程：设备/嵌入设备/设置串口/Excel/菜单打开时 Enter 归菜单/消息框等）原样通过；settings_ 34 个既有 + 新 1、device_ 39 个、spin_ 6 个原样通过。无入库截图变化（git status 仅 dialogs.rs / snapshot_tests.rs）。
+
+### 验证
+- 编译首次通过；新测试首次运行即通过：1 passed，0 failed（5.39 s；含重编译 41.2 s）。
+- 回归过滤（含重编译合计 313.3 s）：enter_key_ 2 passed，0 failed（16.94 s）；settings_ 35 passed，0 failed，217 filtered out（134.29 s；原 34 + 新 1）；device_ 39 passed，0 failed，213 filtered out（125.76 s）；spin_ 6 passed，0 failed，246 filtered out（20.65 s）。无截图变化。
+- 全量 cargo test --workspace --offline -- --test-threads=1（all1981）→ **rc=0，457 passed，0 failed**（app bin **252 passed**（新增 1 个），598.66 s；core lib 103，3.15 s；daemon_tests 14，9.90 s；config 9，0.18 s；其余同前；整个 cargo 命令 653.3 s；一次通过；无 d3d10warp 崩溃；无入库截图变化；照例两张无关 PNG 如有重写已还原）。
+
+### 已知差异与局限（P5c 第一百九十八段）
+1. 只有会重排的字段（group 或 special 非空或 blur_format 为真）在 Enter 时 interpret：设备 满量程/最大设定/管径/换算比例/换算偏移 + 设置 实际/设定容差/缩放倍数/设定值渐变时间/回读容差。整数字段（趋势时间窗口、轮询间隔；blur_format false）不 interpret：趋势键入 "500" + Enter 不钳到 300，仍由 apply_to 拒（必须在 20–300 s 之间）；键入 "120.5" + Enter 报「趋势时间窗口必须是整数秒」。Qt 的 QSpinBox 会钳到 300（但小数输入 QIntValidator 不接受）——未改整数字段失焦行为，Enter 也保持一致。
+2. 换算比例：Enter interpret 只做范围（−1e9..1e9）钳制与 6 位小数格式化（"-1.5" → "-1.500000"），随后 apply_to 仍因「换算比例 必须是非负有限数字」拒绝保存（错误框「设置校验失败」）；既有校验差异（第 197 段局限 ②）不变。
+3. 聚焦中键入不可解析文本（如 "abc" 过滤为空）后直接 Enter：interpret 不动文本（parse 失败），apply_to 拒绝 → 错误框 ("设置错误", ["无法读取输入：实际/设定容差不是有效数字"])（与点 保存 的路径相同，第 197 段大测试覆盖点保存路径；Enter 路径未单测）。回读容差聚焦但未改动（文本「自动」，parse 失败）时 Enter：interpret 不动，「自动」照常按 0 保存（本测试 (C) 之外未单测）。
+4. Qt 在 Enter 时还会发 editingFinished 信号（挂在上面的槽会跑）；Rust 无信号机制，只有 interpret 的钳制+格式化效果。单行 TextEdit 在回车帧可能自行放弃焦点（egui 行为），不影响本帧 interpret（focused_now 在 ui.put 之前读取）；测试未断言 Enter 后焦点状态（保存成功后对话框已关闭）。
+5. 模态子框（拒绝保存的 QMessageBox、「需要重启」框、错误框）打开时 Enter 归子框（main_view 的 modal_child_open 守卫，第 173 段）；此时字段不应有焦点（遮罩），enter_interpret 需 focused_now，未观察到冲突；未专门加测试。右键菜单打开时 st.menu.is_some() → enter_interpret false，Enter 由菜单激活高亮项（enter_key 测试 D 段与第 196 段菜单测试覆盖）。
+6. 测试只逐项断言 4 条流（设备 管径、设置 容差、设置 回读容差、整数趋势的拒绝路径）；其余小数框（满量程/最大设定/缩放/渐变/换算比例/换算偏移、设备 换算比例/偏移）与它们共享同一 enter_interpret 代码路径，未逐个在 Enter 下断言（失焦路径已由第 195/197 段测试覆盖）。
+7. 仅离线 wgpu kittest（Device(0) 900×640 / Settings 984×807 一档）；无像素/截图变化；未真机、未真桌面、未在 Python 里实测「键入后直接回车」的显示（依据 Qt QAbstractSpinBox::keyPressEvent 与 QDialog 默认按钮公开语义及第 173 段既有结论；Python 参考仓 3138d28 未改未跑）。
+8. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–198 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。

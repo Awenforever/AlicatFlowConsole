@@ -820,6 +820,13 @@ fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String
     let focused_now = ui.memory(|m| m.has_focus(id));
     let blurred = (group || !special.is_empty() || blur_format) && st.last_focused && !focused_now && st.menu.is_none();
     st.last_focused = focused_now || st.menu.is_some();
+    // Part 198: Return/Enter inside a focused spin box interprets the text too (QAbstractSpinBox::keyPressEvent →
+    // interpretText + editingFinished): the same clamp + re-format as the blur path runs in this frame, so the default
+    // 保存 button pressed by the same Enter reads the clamped draft. An open context menu keeps Enter for itself
+    // (the menu's active item is activated there); the integer fields that do not re-format on blur (趋势/轮询,
+    // blur_format false) are not interpreted here either — their out-of-range text still reaches apply_to's message.
+    let enter_interpret = (group || !special.is_empty() || blur_format) && focused_now && st.menu.is_none() && spin_bounds.is_some()
+        && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter));
     clipboard_mirror_scan(ui, clipboard_has_text);
     // menu kind of this field: plain editable QLineEdit, read-only (handled elsewhere) or QDoubleSpinBox
     st.read_only = false;
@@ -861,12 +868,13 @@ fn text_input_ctx(ui: &mut Ui, p: &egui::Painter, rect: Rect, value: &mut String
             }
         }
     }
-    // editingFinished (blur to another widget): like QAbstractSpinBox::interpretText / QDoubleSpinBox::setValue the typed
-    // number is first clamped to the spin range [min, max] (part 197: 容差 "99" → "50.0", "0.01" → "0.1", 管径 "1234.5" →
-    // "1000.00", "-5" → "0.00", 回读容差 -5 → 0 → 「自动」), then reformatted with the field's decimals (and group
-    // separators for the grouped fields); a value of 0 on a field with special value text shows that text instead.
-    // Unparseable text (empty, letters filtered out) is left as typed for apply_to to reject.
-    if blurred && spin_bounds.is_some() {
+    // editingFinished (blur to another widget) or Return/Enter in the focused field (part 198): like
+    // QAbstractSpinBox::interpretText / QDoubleSpinBox::setValue the typed number is first clamped to the spin range
+    // [min, max] (part 197: 容差 "99" → "50.0", "0.01" → "0.1", 管径 "1234.5" → "1000.00", "-5" → "0.00", 回读容差 -5 →
+    // 0 → 「自动」), then reformatted with the field's decimals (and group separators for the grouped fields); a value
+    // of 0 on a field with special value text shows that text instead. Unparseable text (empty, letters filtered out)
+    // is left as typed for apply_to to reject.
+    if (blurred || enter_interpret) && spin_bounds.is_some() {
         if let Ok(raw_v) = strip_group_separators(text.trim()).parse::<f64>() {
             if raw_v.is_finite() {
                 let v = raw_v.clamp(bound_lo, bound_hi);
