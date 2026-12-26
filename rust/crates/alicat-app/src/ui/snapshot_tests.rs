@@ -22667,3 +22667,151 @@ fn device_decimal_spin_fields_reformat_on_blur_like_qdoublespinbox() {
     assert_eq!(draft(&h1).full_scale, "1,234.500", "grouped field: 3 decimals + separators on blur");
     drop(h1);
 }
+
+#[test]
+fn settings_numeric_fields_open_spin_menus_and_step_like_qdoublespinbox() {
+    // P5c part 196 (R212): the six numeric fields of the Settings 显示/安全 pages are QSpinBox / QDoubleSpinBox widgets in
+    // Python, so they own the standard spin-box context menu (160×291, the same SPIN_MENU_ITEMS as the device dialog's
+    // spins: Undo/Redo/Cut/Copy/Paste/Delete, Select All, Step up, Step down) and the menu's Step items change the value:
+    //   显示 page: 实际/设定容差 _double(0.1, 50.0, cfg, decimals=1) step 1.0 → 2.0 → 3.0
+    //              趋势时间窗口 QSpinBox(20, 300) step 1                    → 60 → 61
+    //              缩放倍数 (manual) _double(0.9, 2.0, cfg, step=0.25, decimals=2) → 1.00 → 1.25
+    //   安全 page: 轮询间隔 QSpinBox(100, 10000) singleStep 50                → 200 → 250
+    //              设定值渐变时间 _double(0, 60, cfg, decimals=1) step 1.0   → 0.0 → 1.0
+    //              回读容差 _double(0, 100, cfg, decimals=3) special 「自动」 → 自动 (0) → Step up 1.000 → Step down 自动
+    // QMenu mouse grab: while a menu is open the dialog's own widgets ignore pointer input (header/dashboard/tabs/footer/
+    // the page combos), Esc closes only the menu, Enter belongs to the menu (main_view guards), and a click on 保存
+    // closes the menu without pressing the button; the next click saves normally.
+    // The integer fields (趋势/轮询) still do not re-format on blur; the decimal ones keep part 194's blur re-format.
+    use crate::ui::dialogs::{DisplayDraft, SafetyDraft};
+    use crate::ui::Dialog;
+    use crate::ui::main_view::{SPIN_MENU_STEP_DOWN, SPIN_MENU_STEP_UP};
+    use egui_kittest::Harness;
+    let _guard = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (984.0_f32, 807.0_f32);
+    let row_y = |i: f32| 332.0 + 78.0 + i * 44.0;
+    let lclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let rclick = |h: &mut Harness<MainView>, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos)); h.step(); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let press_key = |h: &mut Harness<MainView>, key: egui::Key| {
+        h.event(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }); h.step();
+        h.event(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }); h.step(); h.step();
+    };
+    let step_item = |items: &Vec<(usize, egui::Rect)>, id: usize| -> egui::Pos2 { items.iter().find(|(i, _)| *i == id).map(|(_, r)| r.center()).expect("spin menu item") };
+    let save_btn = egui::pos2(w - 24.0 - 56.0 + 28.0, h - 52.0 + 15.0);
+    // ---------- 显示 page (tab 3), manual scale mode so 缩放倍数 is editable
+    let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false);
+    st.cfg.ui_scale_mode = "manual".into(); st.cfg.ui_scale = 1.0;
+    let v = MainView::dialog_only(st, Dialog::Settings);
+    let mut h1: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h1.step(); h1.step(); h1.step();
+    { let ds = &mut h1.state_mut().dialog_state; ds.settings_tab = 3; ds.display_draft = None; }
+    h1.step(); h1.step();
+    let dd = |h: &Harness<MainView>| -> DisplayDraft { h.state().dialog_state.display_draft.clone().expect("display draft") };
+    assert_eq!((dd(&h1).gauge_tolerance.as_str(), dd(&h1).trend_window_s.as_str(), dd(&h1).ui_scale.as_str()), ("2.0", "60", "1.00"));
+    let tol_pos = egui::pos2(332.0, row_y(0.0));     // 实际/设定容差 (632? no: left column row 0)
+    let trend_pos = egui::pos2(729.0, row_y(0.0));   // 趋势时间窗口 (right column row 0)
+    let scale_pos = egui::pos2(729.0, row_y(1.0));   // 缩放倍数 (right column row 1)
+    // (1) 实际/设定容差: right-click opens the 160×291 spin menu; Step up adds singleStep 1.0 → "3.0"
+    rclick(&mut h1, tol_pos);
+    let menu = h1.state().dialog_state.set_tol_pct_ctx.menu.clone().expect("容差 opens the spin menu");
+    assert!(menu.spin, "tolerance owns a QDoubleSpinBox menu");
+    let (mr, items) = h1.state().dialog_state.set_tol_pct_ctx.last_menu.clone().expect("menu geometry");
+    assert_eq!((mr.width(), mr.height()), (160.0, 291.0), "shared spin menu size");
+    assert_eq!(items.iter().find(|(i, _)| *i == SPIN_MENU_STEP_UP).unwrap().1.top(), mr.top() + 230.0, "Step up sits at y+230 like the device spins");
+    assert!(h1.state().dialog_state.set_tol_pct_ctx.spin_spec.is_some(), "the field records a SpinSpec");
+    let img = h1.render().expect("wgpu render settings spin menu"); // paints the Foreground menu over the dialog
+    assert!(img.width() == 984 && img.height() == 807);
+    lclick(&mut h1, step_item(&items, SPIN_MENU_STEP_UP));
+    assert!(h1.state().dialog_state.set_tol_pct_ctx.menu.is_none(), "activating Step up closes the menu");
+    assert_eq!(dd(&h1).gauge_tolerance, "3.0", "实际/设定容差 Step up: 2.0 + 1.0 → 3.0 (1 decimal)");
+    // (2) 趋势时间窗口 (QSpinBox 20..300): Step up 60 → 61 (integer, no decimals)
+    rclick(&mut h1, trend_pos);
+    let menu = h1.state().dialog_state.set_trend_ctx.menu.clone().expect("趋势时间窗口 opens the spin menu");
+    assert!(menu.spin);
+    let (_, items) = h1.state().dialog_state.set_trend_ctx.last_menu.clone().expect("menu geometry");
+    lclick(&mut h1, step_item(&items, SPIN_MENU_STEP_UP));
+    assert_eq!(dd(&h1).trend_window_s, "61", "趋势时间窗口 Step up: 60 → 61");
+    // (3) 缩放倍数 (manual): Step up adds singleStep 0.25 → 1.25 (2 decimals)
+    rclick(&mut h1, scale_pos);
+    assert!(h1.state().dialog_state.set_scale_ctx.menu.is_some(), "缩放倍数 opens the spin menu");
+    let (_, items) = h1.state().dialog_state.set_scale_ctx.last_menu.clone().expect("menu geometry");
+    lclick(&mut h1, step_item(&items, SPIN_MENU_STEP_UP));
+    assert_eq!(dd(&h1).ui_scale, "1.25", "缩放倍数 Step up: 1.00 + 0.25 → 1.25");
+    // (4) Esc while a menu is open closes only the menu (the dialog stays); the next Esc is handled normally
+    rclick(&mut h1, tol_pos);
+    assert!(h1.state().dialog_state.set_tol_pct_ctx.menu.is_some());
+    press_key(&mut h1, egui::Key::Escape);
+    assert!(h1.state().dialog_state.set_tol_pct_ctx.menu.is_none(), "Esc closes the spin menu");
+    assert_eq!(h1.state().dialog, Dialog::Settings, "the first Esc does not close the settings dialog");
+    // (5) QMenu mouse grab: with a spin menu open, a click on 保存 only closes the menu — the button is not pressed
+    rclick(&mut h1, tol_pos);
+    assert!(h1.state().dialog_state.set_tol_pct_ctx.menu.is_some());
+    lclick(&mut h1, save_btn);
+    assert!(h1.state().dialog_state.set_tol_pct_ctx.menu.is_none(), "clicking 保存 closes the open menu");
+    assert_eq!(h1.state().dialog, Dialog::Settings, "the grab swallowed the click: 保存 was not activated and the dialog stays open");
+    assert!(h1.state().dialog_state.display_draft.is_some(), "the working draft is still there");
+    assert!(!h1.state().restart_prompt && h1.state().dialog_state.error.is_none(), "nothing was saved or validated by the swallowed click");
+    drop(h1);
+    // ---------- 安全 page (tab 2)
+    let st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false);
+    let v = MainView::dialog_only(st, Dialog::Settings);
+    let mut h2: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(w, h)).with_max_steps(10).with_step_dt(1.0 / 60.0)
+        .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
+    h2.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h2.step(); h2.step(); h2.step();
+    { let ds = &mut h2.state_mut().dialog_state; ds.settings_tab = 2; ds.safety_draft = None; }
+    h2.step(); h2.step();
+    let sd = |h: &Harness<MainView>| -> SafetyDraft { h.state().dialog_state.safety_draft.clone().expect("safety draft") };
+    assert_eq!((sd(&h2).poll_ms.as_str(), sd(&h2).ramp_seconds.as_str(), sd(&h2).verify_tolerance.as_str()), ("200", "0.0", "自动"));
+    let poll_pos = egui::pos2(729.0, row_y(0.0));   // 轮询间隔 (right column row 0)
+    let ramp_pos = egui::pos2(332.0, row_y(2.0));   // 设定值渐变时间 (left column row 2)
+    let tol_pos2 = egui::pos2(729.0, row_y(2.0));   // 回读容差 (right column row 2)
+    // (6) 轮询间隔 QSpinBox singleStep 50: Step up 200 → 250
+    rclick(&mut h2, poll_pos);
+    assert!(h2.state().dialog_state.set_poll_ctx.menu.clone().map(|m| m.spin).unwrap_or(false), "轮询间隔 opens a spin menu");
+    let (mr2, items) = h2.state().dialog_state.set_poll_ctx.last_menu.clone().expect("menu geometry");
+    assert_eq!((mr2.width(), mr2.height()), (160.0, 291.0));
+    lclick(&mut h2, step_item(&items, SPIN_MENU_STEP_UP));
+    assert_eq!(sd(&h2).poll_ms, "250", "轮询间隔 Step up adds singleStep 50: 200 → 250");
+    // (7) 设定值渐变时间: Step up 0.0 → 1.0 (1 decimal)
+    rclick(&mut h2, ramp_pos);
+    assert!(h2.state().dialog_state.set_ramp_ctx.menu.is_some(), "设定值渐变时间 opens a spin menu");
+    let (_, items) = h2.state().dialog_state.set_ramp_ctx.last_menu.clone().expect("menu geometry");
+    lclick(&mut h2, step_item(&items, SPIN_MENU_STEP_UP));
+    assert_eq!(sd(&h2).ramp_seconds, "1.0", "设定值渐变时间 Step up: 0.0 → 1.0");
+    // (8) 回读容差 with special value text: 「自动」 is the minimum 0 → Step up gives 1.000; Step down from 1.000 returns to 「自动」
+    rclick(&mut h2, tol_pos2);
+    assert!(h2.state().dialog_state.set_tol_ctx.menu.is_some(), "回读容差 opens a spin menu");
+    let (_, items) = h2.state().dialog_state.set_tol_ctx.last_menu.clone().expect("menu geometry");
+    lclick(&mut h2, step_item(&items, SPIN_MENU_STEP_UP));
+    assert_eq!(sd(&h2).verify_tolerance, "1.000", "Step up from 「自动」 (0) → 1.000 (3 decimals)");
+    rclick(&mut h2, tol_pos2);
+    let (_, items) = h2.state().dialog_state.set_tol_ctx.last_menu.clone().expect("menu geometry");
+    lclick(&mut h2, step_item(&items, SPIN_MENU_STEP_DOWN));
+    assert_eq!(sd(&h2).verify_tolerance, "自动", "Step down from 1.000 to 0 shows the special value text 「自动」 again");
+    // (9) Esc closes a menu on this page too (dialog stays); (10) 保存 with a menu open is swallowed, then a second click saves
+    rclick(&mut h2, poll_pos);
+    assert!(h2.state().dialog_state.set_poll_ctx.menu.is_some());
+    press_key(&mut h2, egui::Key::Escape);
+    assert!(h2.state().dialog_state.set_poll_ctx.menu.is_none());
+    assert_eq!(h2.state().dialog, Dialog::Settings, "Esc closed only the menu");
+    rclick(&mut h2, poll_pos);
+    assert!(h2.state().dialog_state.settings_edit_menu_open());
+    lclick(&mut h2, save_btn);
+    assert!(!h2.state().dialog_state.settings_edit_blocked(), "menu closed and the closing release has been swallowed");
+    assert_eq!(h2.state().dialog, Dialog::Settings, "first 保存 click only closed the menu");
+    assert_eq!((h2.state().state.cfg.safety.poll_interval_ms, h2.state().state.cfg.safety.ramp_seconds), (200, 0.0), "nothing was saved by the swallowed click");
+    assert_eq!((sd(&h2).poll_ms.as_str(), sd(&h2).ramp_seconds.as_str(), sd(&h2).verify_tolerance.as_str()), ("250", "1.0", "自动"), "the Step edits are still in the draft");
+    lclick(&mut h2, save_btn);
+    assert_eq!(h2.state().dialog, Dialog::None, "the second 保存 click saves and closes the settings dialog");
+    assert_eq!((h2.state().state.cfg.safety.poll_interval_ms, h2.state().state.cfg.safety.ramp_seconds, h2.state().state.cfg.safety.verify_tolerance), (250, 1.0, 0.0), "saved: poll 250, ramp 1.0, tolerance 自动 → 0.0");
+    drop(h2);
+}

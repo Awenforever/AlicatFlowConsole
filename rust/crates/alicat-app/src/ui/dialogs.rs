@@ -515,6 +515,10 @@ pub struct DialogState {
     pub set_tol_pct_ctx: EditCtxState,
     pub set_scale_ctx: EditCtxState,
     pub set_ramp_ctx: EditCtxState,
+    /// QSpinBox-menu states of the two integer Settings fields (part 196): 趋势时间窗口 (20..300 step 1) and 轮询间隔
+    /// (100..10000 step 50). Part 196 wires the Spin context menus of all six Settings numeric fields.
+    pub set_trend_ctx: EditCtxState,
+    pub set_poll_ctx: EditCtxState,
     pub settings_tab: usize,
     pub device_tab: usize,
     pub search: String,
@@ -719,7 +723,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagTextSel { pub pane: u8, pub anchor: (usize, usize), pub focus: (usize, usize) }
 impl Default for DialogState {
-    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), set_tol_ctx: EditCtxState::default(), set_tol_pct_ctx: EditCtxState::default(), set_scale_ctx: EditCtxState::default(), set_ramp_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, enter_save: false, dev_src_popup: None, excel_src_popup: None, excel_src_popup_field: None, excel_src_popup_options: Vec::new(), excel_table_scroll: 0.0, excel_scroll_drag: None, last_excel_scroll_geom: None, serial_table_scroll: 0.0, serial_table_drag: None, last_serial_scroll_geom: None, serial_cand_scroll: 0.0, serial_cand_drag: None, last_serial_cand_scroll_geom: None, serial_page_scroll: 0.0, serial_page_content_h: 0.0, dev_combo_popup: None, set_combo_popup: None, set_combo_field: None, set_combo_options: Vec::new(), serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_port_active: 0, diag_port_scroll: 0.0, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
+    fn default() -> Self { Self { help_topic: 0, help_search: String::new(), help_scroll: 0.0, help_edit_ctx: EditCtxState::default(), dev_label_ctx: EditCtxState::default(), dev_unit_ctx: EditCtxState::default(), dev_full_ctx: EditCtxState::default(), dev_max_ctx: EditCtxState::default(), dev_pipe_ctx: EditCtxState::default(), dev_scale_ctx: EditCtxState::default(), dev_offset_ctx: EditCtxState::default(), set_tol_ctx: EditCtxState::default(), set_tol_pct_ctx: EditCtxState::default(), set_scale_ctx: EditCtxState::default(), set_ramp_ctx: EditCtxState::default(), set_trend_ctx: EditCtxState::default(), set_poll_ctx: EditCtxState::default(), settings_tab: 0, device_tab: 0, search: String::new(), device_draft: None, device_draft_for: usize::MAX, device_drafts: Vec::new(), device_feedback: None, enter_save: false, dev_src_popup: None, excel_src_popup: None, excel_src_popup_field: None, excel_src_popup_options: Vec::new(), excel_table_scroll: 0.0, excel_scroll_drag: None, last_excel_scroll_geom: None, serial_table_scroll: 0.0, serial_table_drag: None, last_serial_scroll_geom: None, serial_cand_scroll: 0.0, serial_cand_drag: None, last_serial_cand_scroll_geom: None, serial_page_scroll: 0.0, serial_page_content_h: 0.0, dev_combo_popup: None, set_combo_popup: None, set_combo_field: None, set_combo_options: Vec::new(), serial_draft: None, serial_ports_override: None, safety_draft: None, display_draft: None, excel_draft: None, error: None, error_prompt: None, devices_draft: None, dash_selected: None, device_from_settings: false, diagnostics: Vec::new(), diag_tab: 0, diag_ports: None, diag_ports_at: None, diag_last_refresh: None, diag_refreshed_at: String::new(), diag_summary_override: None, diag_raw_scroll: 0.0, diag_cfg_scroll: 0.0, diag_selected_device: None, diag_tare_waiting: false, diag_tare_confirm: None, diag_link_running: false, diag_link_text: None, diag_link_rx: None, diag_link_scroll: 0.0, diag_report_dir: None, diag_port_pick: std::collections::BTreeMap::new(), diag_port_menu: None, diag_port_active: 0, diag_port_scroll: 0.0, diag_issues_scroll: 0.0, diag_issues_drag: None, diag_tip_hover: None, diag_tip_since: None, diag_devices_scroll: 0.0, diag_devices_drag: None, last_diag_issues_scroll_geom: None, last_diag_devices_scroll_geom: None, diag_ports_scroll: 0.0, diag_ports_drag: None, last_diag_ports_scroll_geom: None, diag_selected_port: None, diag_sel: None, diag_sel_drag: false, diag_ctx: None, settings_apply_requested: false, settings_applied_at: None, settings_restart_pending_apply: false } }
 }
 
 impl DialogState {
@@ -737,6 +741,17 @@ impl DialogState {
     pub fn device_edit_menu_open(&self) -> bool {
         self.dev_label_ctx.menu.is_some() || self.dev_unit_ctx.menu.is_some() || self.dev_full_ctx.menu.is_some() || self.dev_max_ctx.menu.is_some()
             || self.dev_pipe_ctx.menu.is_some() || self.dev_scale_ctx.menu.is_some() || self.dev_offset_ctx.menu.is_some()
+    }
+    /// True while any Settings numeric-field QDoubleSpinBox/QSpinBox menu is open or the release of the press that closed
+    /// it is still pending (part 196): the settings dialog's own widgets then ignore pointer input (QMenu mouse grab).
+    pub fn settings_edit_blocked(&self) -> bool {
+        self.set_tol_ctx.blocked() || self.set_tol_pct_ctx.blocked() || self.set_scale_ctx.blocked() || self.set_ramp_ctx.blocked()
+            || self.set_trend_ctx.blocked() || self.set_poll_ctx.blocked()
+    }
+    /// True while any Settings numeric-field menu is open (Esc closes only the menu; Enter belongs to the menu).
+    pub fn settings_edit_menu_open(&self) -> bool {
+        self.set_tol_ctx.menu.is_some() || self.set_tol_pct_ctx.menu.is_some() || self.set_scale_ctx.menu.is_some() || self.set_ramp_ctx.menu.is_some()
+            || self.set_trend_ctx.menu.is_some() || self.set_poll_ctx.menu.is_some()
     }
 }
 
@@ -2418,7 +2433,13 @@ pub fn settings_dialog_extra_for(device_count: usize) -> f32 {
 }
 
 fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {
-    if header(ui, p, rect, "全局设置") { return Some(DialogResult::Close); }
+    // Part 196: QMenu mouse grab — while any Settings numeric-field spin menu is open (or the release of the press that
+    // closed it is still pending) the dialog's own widgets ignore pointer input and the wheel: header, dashboard
+    // buttons/rows/设置, tabs, the footer buttons and the two-option CleanCombo lists. The six spin fields themselves
+    // (显示/安全 pages) treat all the others as blocking (others_blocked inside the page painters).
+    let edit_blocked = dstate.settings_edit_blocked();
+    if edit_blocked { dstate.set_combo_popup = None; }
+    if header(ui, p, rect, "全局设置") && !edit_blocked { return Some(DialogResult::Close); }
     let mut result: Option<DialogResult> = None;
     let left = rect.left() + 24.0;
     let full_w = rect.width() - 48.0;
@@ -2440,12 +2461,12 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
     let add_btn = Rect::from_min_size(pos2(dev_card.right() - 20.0 - 80.0 - 10.0 - 80.0, dev_card.top() + 12.0), vec2(80.0, 30.0));
     let del_btn = Rect::from_min_size(pos2(add_btn.right() + 10.0, dev_card.top() + 12.0), vec2(80.0, 30.0));
     let devices_before = dstate.devices_draft.as_ref().map(|v| v.len()).unwrap_or(state.cfg.devices.len());
-    if ghost(ui, p, add_btn, "添加设备", true, ui.id().with("set_add_dev")) {
+    if ghost(ui, p, add_btn, "添加设备", true, ui.id().with("set_add_dev")) && !edit_blocked {
         let available = available_columns(&state.cfg, state.workbook.as_ref());
         settings_add_device(dstate, &state.cfg, &available);
     }
     // _refresh_dashboard 308: 删除设备 is disabled while only one device is configured (len(ids) > 1).
-    if ghost(ui, p, del_btn, "删除设备", devices_before > 1, ui.id().with("set_del_dev")) {
+    if ghost(ui, p, del_btn, "删除设备", devices_before > 1, ui.id().with("set_del_dev")) && !edit_blocked {
         if let Some(row) = dstate.dash_selected {
             if row < devices_before {
                 let available = available_columns(&state.cfg, state.workbook.as_ref());
@@ -2472,7 +2493,7 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
         // hit test inside its own rect (later widget).
         let row_rect = Rect::from_min_max(pos2(dev_card.left() + 14.0, cy - 15.0), pos2(dev_card.right() - 14.0, cy + 15.0));
         let row_resp = ui.interact(row_rect, ui.id().with(("set_dash_row", i)), Sense::click());
-        if row_resp.clicked() { dstate.dash_selected = Some(i); }
+        if row_resp.clicked() && !edit_blocked { dstate.dash_selected = Some(i); }
         if dstate.dash_selected == Some(i) { p.rect_filled(row_rect, CornerRadius::ZERO, Color32::from_rgb(0xEF, 0xF4, 0xFF)); }
         let snap = state.snapshots.iter().find(|s| s.device_id == device.id);
         let (full_name, values) = dash_values(device, snap);
@@ -2485,7 +2506,7 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
             widgets::text(p, pos2(*cx, cy), Align2::CENTER_CENTER, &values[*idx], theme::regular(12.5), INK);
         }
         let b = Rect::from_min_size(pos2(dev_card.right() - DASH_TABLE_MARGIN - DASH_SETTINGS_BUTTON_W, cy - 13.0), vec2(DASH_SETTINGS_BUTTON_W, 26.0));
-        if ghost(ui, p, b, "设置", true, ui.id().with(("set_dev_btn", i))) {
+        if ghost(ui, p, b, "设置", true, ui.id().with(("set_dev_btn", i))) && !edit_blocked {
             // compact_settings._edit_device 373–392: the device dialog runs on the settings working copy (this row's
             // device + its mapping rows), returns here on 保存/应用 and never writes state.cfg by itself. i is the
             // index in that working list (devices_draft or cfg.devices), which is what paint_device lists.
@@ -2513,7 +2534,7 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
         if dstate.settings_tab == i {
             p.line_segment([pos2(r.center().x - tw / 2.0, r.bottom() - 1.0), pos2(r.center().x + tw / 2.0, r.bottom() - 1.0)], Stroke::new(2.0, ACCENT));
         }
-        if resp.clicked() { dstate.settings_tab = i; dstate.dev_src_popup = None; dstate.excel_src_popup = None; dstate.set_combo_popup = None; }
+        if resp.clicked() && !edit_blocked { dstate.settings_tab = i; dstate.dev_src_popup = None; dstate.excel_src_popup = None; dstate.set_combo_popup = None; }
         tx += tw + 34.0;
     }
     p.line_segment([pos2(left, tab_y + 30.0), pos2(rect.right() - 24.0, tab_y + 30.0)], Stroke::new(1.0, LINE));
@@ -2533,7 +2554,7 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
     let save = Rect::from_min_size(pos2(rect.right() - 24.0 - 56.0, rect.bottom() - 52.0), vec2(56.0, 30.0));
     let apply = Rect::from_min_size(pos2(save.left() - 12.0 - 56.0, save.top()), vec2(56.0, 30.0));
     let cancel = Rect::from_min_size(pos2(apply.left() - 12.0 - 56.0, save.top()), vec2(56.0, 30.0));
-    if ghost(ui, p, cancel, "取消", true, ui.id().with("set_cancel")) { return Some(DialogResult::Close); }
+    if ghost(ui, p, cancel, "取消", true, ui.id().with("set_cancel")) && !edit_blocked { return Some(DialogResult::Close); }
     // compact_settings.apply_changes 697–702: after a successful「应用」the button reads「已应用」for 1200 ms
     // (QTimer.singleShot(1200, … setText("应用"))). main_view sets settings_applied_at on success; expire it here and
     // keep repainting until then so the label returns to「应用」.
@@ -2543,10 +2564,10 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
         else { ui.ctx().request_repaint_after(std::time::Duration::from_millis(1200) - elapsed); }
     }
     let apply_label = if dstate.settings_applied_at.is_some() { "已应用" } else { "应用" };
-    let apply_clicked = ghost(ui, p, apply, apply_label, true, ui.id().with("set_apply"));
+    let apply_clicked = ghost(ui, p, apply, apply_label, true, ui.id().with("set_apply")) && !edit_blocked;
     // Enter presses the default 保存 button (compact_settings 81 save.setDefault(True)): same path as the click.
     let enter_save = std::mem::take(&mut dstate.enter_save);
-    let save_clicked = primary(ui, p, save, "保存", ui.id().with("set_save")) || enter_save;
+    let save_clicked = (primary(ui, p, save, "保存", ui.id().with("set_save")) || enter_save) && !edit_blocked;
     if let Some(err) = &dstate.error { widgets::text(p, pos2(cancel.left() - 12.0, save.center().y), Align2::RIGHT_CENTER, &widgets::elide(ui, err, &theme::regular(11.5), 460.0), theme::regular(11.5), ERROR); }
     if save_clicked || apply_clicked {
         // accept() (保存) closes the settings dialog on success; apply_changes() (应用) keeps it open and flashes
@@ -2604,7 +2625,7 @@ fn paint_settings(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, d
     // (auto/manual, shut_all/hold, zero/keep) into the matching draft field and closes; clicking outside closes it
     // without swallowing the click (the other combo's field then opens its own list in the same frame). Enter with a
     // list open picks the highlighted row instead of pressing 保存 (main_view); Esc closes only the list.
-    if result.is_none() {
+    if result.is_none() && !edit_blocked {
         if let (Some(pop), Some(field)) = (dstate.set_combo_popup.clone(), dstate.set_combo_field) {
             let opts = dstate.set_combo_options.clone();
             if !opts.is_empty() {
@@ -2902,6 +2923,9 @@ fn paint_settings_excel(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: 
 /// otherwise, like scale_value.setEnabled(scale_mode.currentData() == "manual")).
 fn paint_settings_display(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {
     if dstate.display_draft.is_none() { dstate.display_draft = Some(DisplayDraft::from_cfg(&state.cfg)); }
+    // Part 196: QMenu mouse grab — while any Settings spin menu is open (or its closing press pending) this page's own
+    // widgets ignore pointer input, and each numeric field treats all the others as blocking.
+    let others_blocked = dstate.settings_edit_blocked();
     let x0 = card_rect.left() + 20.0;
     widgets::text(p, pos2(x0, card_rect.top() + 24.0), Align2::LEFT_CENTER, "视图", theme::semibold(13.0), INK);
     let lf = theme::regular(12.5);
@@ -2919,12 +2943,16 @@ fn paint_settings_display(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state
     widgets::text(p, pos2(col1_label_r, row_y(0)), Align2::RIGHT_CENTER, "实际/设定容差", lf.clone(), MUTED);
     // compact_settings 612–613: _double(0.1, 50.0, cfg, decimals=1, suffix=" %") — suffix painted after the number (part 192).
     // Part 194: spin bounds (0.1, 50.0, 1.0, 1) + a persistent EditCtxState so editingFinished re-formats the typed
-    // number with 1 decimal on blur ("7" → "7.0"); the right-click menu is not wired yet (local clipboard flag).
+    // number with 1 decimal on blur ("7" → "7.0"). Part 196: the same call now owns the QDoubleSpinBox context menu
+    // (160×291, Step up adds singleStep 1.0); the clipboard mirror flag is local to the frame.
     { let mut clip_has = false;
-      text_input_ctx(ui, p, ctrl(col1_ctrl, col1_w, row_y(0)), &mut draft.gauge_tolerance, ui.id().with("set_display_tolerance"), &mut dstate.set_tol_pct_ctx, &mut clip_has, None, false, true, Some((0.1, 50.0, 1.0, 1)), " %", false, "", true); }
+      text_input_ctx(ui, p, ctrl(col1_ctrl, col1_w, row_y(0)), &mut draft.gauge_tolerance, ui.id().with("set_display_tolerance"), &mut dstate.set_tol_pct_ctx, &mut clip_has, None, others_blocked, true, Some((0.1, 50.0, 1.0, 1)), " %", false, "", true); }
     widgets::text(p, pos2(col2_label_r, row_y(0)), Align2::RIGHT_CENTER, "趋势时间窗口", lf.clone(), MUTED);
     // compact_settings 615: self.trend_window.setSuffix(" s") — the suffix is painted after the number (part 189).
-    text_input_suffix(ui, p, ctrl(col2_ctrl, col2_w, row_y(0)), &mut draft.trend_window_s, ui.id().with("set_display_trend_window"), true, " s");
+    // Part 196: QSpinBox 20..300 (singleStep default 1, integer) with the 160×291 spin menu (Step up 60 → 61); integers
+    // are not re-formatted on blur (blur_format false, decimals 0).
+    { let mut clip_has = false;
+      text_input_ctx(ui, p, ctrl(col2_ctrl, col2_w, row_y(0)), &mut draft.trend_window_s, ui.id().with("set_display_trend_window"), &mut dstate.set_trend_ctx, &mut clip_has, None, others_blocked, true, Some((20.0, 300.0, 1.0, 0)), " s", false, "", false); }
     // row 1 — 界面缩放 (auto/manual combo) · 缩放倍数 (0.9..2.0, decimals 2, enabled only in manual)
     widgets::text(p, pos2(col1_label_r, row_y(1)), Align2::RIGHT_CENTER, "界面缩放", lf.clone(), MUTED);
     // 界面缩放 = compact_settings._combo((("自动（按桌面宽度）","auto"),("手动","manual"))) 617–619: a FlatCombo
@@ -2940,7 +2968,7 @@ fn paint_settings_display(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state
     let mode_hovered = mode_resp.hovered();
     if mode_hovered || mode_open { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
     paint_clean_combo_field(ui, p, mode_rect, &mode_label, mode_hovered, mode_open, false);
-    if mode_resp.clicked() {
+    if mode_resp.clicked() && !others_blocked {
         if mode_open { dstate.set_combo_popup = None; }
         else {
             dstate.excel_src_popup = None;
@@ -2956,8 +2984,9 @@ fn paint_settings_display(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state
     if draft.scale_mode == "manual" {
         // compact_settings 619–621: _double(0.9, 2.0, cfg, step=0.25, decimals=2, suffix=" x") — suffix painted after the number (part 192).
         // Part 194: spin bounds (0.9, 2.0, 0.25, 2) + persistent state → blur re-formats with 2 decimals ("1.5" → "1.50").
+        // Part 196: spin menu with singleStep 0.25 (Step up 1.00 → 1.25 x).
         { let mut clip_has = false;
-          text_input_ctx(ui, p, scale_rect, &mut draft.ui_scale, ui.id().with("set_display_scale_value"), &mut dstate.set_scale_ctx, &mut clip_has, None, false, true, Some((0.9, 2.0, 0.25, 2)), " x", false, "", true); }
+          text_input_ctx(ui, p, scale_rect, &mut draft.ui_scale, ui.id().with("set_display_scale_value"), &mut dstate.set_scale_ctx, &mut clip_has, None, others_blocked, true, Some((0.9, 2.0, 0.25, 2)), " x", false, "", true); }
     } else {
         // disabled QDoubleSpinBox while 自动: grey chrome, grey value + grey suffix (Qt keeps drawing the suffix of a
         // disabled QDoubleSpinBox: "1.00 x" in SUBTLE), no text editing, pointer passes through
@@ -2995,6 +3024,8 @@ fn paint_settings_display(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state
 /// the integer QSpinBoxes (趋势时间窗口, 轮询间隔) are not re-formatted.
 fn paint_settings_safety(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state: &UiState, dstate: &mut DialogState) -> Option<DialogResult> {
     if dstate.safety_draft.is_none() { dstate.safety_draft = Some(SafetyDraft::from_cfg(&state.cfg)); }
+    // Part 196: QMenu mouse grab for the spin menus of 轮询间隔 / 设定值渐变时间 / 回读容差 (+ the two combos ignore clicks).
+    let others_blocked = dstate.settings_edit_blocked();
     let x0 = card_rect.left() + 20.0;
     widgets::text(p, pos2(x0, card_rect.top() + 24.0), Align2::LEFT_CENTER, "保护策略", theme::semibold(13.0), INK);
     let lf = theme::regular(12.5);
@@ -3019,7 +3050,7 @@ fn paint_settings_safety(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state:
     let failure_hovered = failure_resp.hovered();
     if failure_hovered || failure_open { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
     paint_clean_combo_field(ui, p, failure_rect, &failure_label, failure_hovered, failure_open, false);
-    if failure_resp.clicked() {
+    if failure_resp.clicked() && !others_blocked {
         if failure_open { dstate.set_combo_popup = None; }
         else {
             dstate.excel_src_popup = None;
@@ -3028,7 +3059,9 @@ fn paint_settings_safety(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state:
     }
     widgets::text(p, pos2(col2_label_r, row_y(0)), Align2::RIGHT_CENTER, "轮询间隔", lf.clone(), MUTED);
     // compact_settings 649: self.poll_ms.setSuffix(" ms") — the suffix is painted after the number (part 189).
-    text_input_suffix(ui, p, ctrl(col2_ctrl, col2_w, row_y(0)), &mut draft.poll_ms, ui.id().with("set_safety_poll"), true, " ms");
+    // Part 196: QSpinBox 100..10000 singleStep 50 (integer) with the spin menu (Step up 200 → 250); no blur re-format.
+    { let mut clip_has = false;
+      text_input_ctx(ui, p, ctrl(col2_ctrl, col2_w, row_y(0)), &mut draft.poll_ms, ui.id().with("set_safety_poll"), &mut dstate.set_poll_ctx, &mut clip_has, None, others_blocked, true, Some((100.0, 10000.0, 50.0, 0)), " ms", false, "", false); }
     // row 1 — 窗口崩溃/失联时 (crash_combo)
     widgets::text(p, pos2(col1_label_r, row_y(1)), Align2::RIGHT_CENTER, "窗口崩溃/失联时", lf.clone(), MUTED);
     // 窗口崩溃/失联时 = _combo((("保证实际流量归零（关阀并归零）","zero"),("保持实际流量不变（不关阀、不设零）","keep")))
@@ -3041,7 +3074,7 @@ fn paint_settings_safety(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state:
     let crash_hovered = crash_resp.hovered();
     if crash_hovered || crash_open { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
     paint_clean_combo_field(ui, p, crash_rect, &crash_label, crash_hovered, crash_open, false);
-    if crash_resp.clicked() {
+    if crash_resp.clicked() && !others_blocked {
         if crash_open { dstate.set_combo_popup = None; }
         else {
             dstate.excel_src_popup = None;
@@ -3059,14 +3092,16 @@ fn paint_settings_safety(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state:
     widgets::text(p, pos2(col1_label_r, row_y(2)), Align2::RIGHT_CENTER, "设定值渐变时间", lf.clone(), MUTED);
     // compact_settings 650–651: _double(0, 60, cfg, decimals=1, suffix=" s") — suffix painted after the number (part 192).
     // Part 194: spin bounds (0.0, 60.0, 1.0, 1) + persistent state → blur re-formats with 1 decimal ("8" → "8.0").
+    // Part 196: spin menu singleStep 1.0 (Step up 0.0 → 1.0 s).
     { let mut clip_has = false;
-      text_input_ctx(ui, p, ctrl(col1_ctrl, col1_w, row_y(2)), &mut draft.ramp_seconds, ui.id().with("set_safety_ramp"), &mut dstate.set_ramp_ctx, &mut clip_has, None, false, true, Some((0.0, 60.0, 1.0, 1)), " s", false, "", true); }
+      text_input_ctx(ui, p, ctrl(col1_ctrl, col1_w, row_y(2)), &mut draft.ramp_seconds, ui.id().with("set_safety_ramp"), &mut dstate.set_ramp_ctx, &mut clip_has, None, others_blocked, true, Some((0.0, 60.0, 1.0, 1)), " s", false, "", true); }
     widgets::text(p, pos2(col2_label_r, row_y(2)), Align2::RIGHT_CENTER, "回读容差", lf.clone(), MUTED);
     // compact_settings 652–654: tolerance = _double(0, 100, cfg.safety.verify_tolerance, decimals=3) with
     // setSpecialValueText("自动") — 0 is shown as 「自动」 (part 193). spin bounds (0, 100, 1.0, 3); the EditCtxState is
-    // kept across frames for the blur reformat; its right-click menu is not wired yet (clipboard flags are local).
+    // kept across frames for the blur reformat. Part 196: the same call now owns the spin menu (Step up from 「自动」 →
+    // 1.000, Step down back to 0 → 「自动」); clipboard mirror flag local to the frame.
     { let mut clip_has = false;
-      text_input_ctx(ui, p, ctrl(col2_ctrl, col2_w, row_y(2)), &mut draft.verify_tolerance, ui.id().with("set_safety_tolerance"), &mut dstate.set_tol_ctx, &mut clip_has, None, false, true, Some((0.0, 100.0, 1.0, 3)), "", false, "自动", false); }
+      text_input_ctx(ui, p, ctrl(col2_ctrl, col2_w, row_y(2)), &mut draft.verify_tolerance, ui.id().with("set_safety_tolerance"), &mut dstate.set_tol_ctx, &mut clip_has, None, others_blocked, true, Some((0.0, 100.0, 1.0, 3)), "", false, "自动", false); }
     // statusText hint (verbatim from compact_settings.py 662–666)
     let hint = "全部归零 = 设定值归零 + 关闭设备内部阀门（HC 保持）；串口保持连接，设备仍在线可读，不会断开设备或断电。再次应用任何设定会自动解除关阀。“斜坡时间”是设定值从当前值渐变到目标值所用的时间，0 表示立即跳变；回读容差选“自动”时按量程的 0.1% 计算。";
     let hf = theme::regular(11.5);

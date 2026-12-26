@@ -3302,7 +3302,7 @@ impl MainView {
                 // dialog; Enter with that list open picks the active candidate (paint_clean_combo_popup) and the
                 // diagnostics dialog has no default button, so nothing else is pressed.
                 self.dialog_state.dev_src_popup = None; self.dialog_state.excel_src_popup = None; self.dialog_state.dev_combo_popup = None; self.dialog_state.set_combo_popup = None; self.dialog_state.diag_port_menu = None;
-            } else if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) && self.dialog_state.help_edit_ctx.menu.is_none() && !self.dialog_state.device_edit_menu_open() {
+            } else if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) && self.dialog_state.help_edit_ctx.menu.is_none() && !self.dialog_state.device_edit_menu_open() && !self.dialog_state.settings_edit_menu_open() {
                 // Esc first closes an open edit context menu of the help search field (the popup grabs the keyboard);
                 // only the next Esc closes the dialog.
                 if self.dialog == Dialog::Diagnostics && self.dialog_state.diag_tare_confirm.is_some() {
@@ -3327,7 +3327,7 @@ impl MainView {
             // Diagnostics / Help / About / ExitConfirm set no default save button in Python and ignore Enter here.
             if enter_pressed && !modal_child_open && self.dialog != Dialog::None
                 && self.dialog_state.dev_src_popup.is_none() && self.dialog_state.excel_src_popup.is_none() && self.dialog_state.dev_combo_popup.is_none() && self.dialog_state.set_combo_popup.is_none() && matches!(self.dialog, Dialog::Settings | Dialog::Device(_))
-                && !self.dialog_state.device_edit_menu_open() && !self.dialog_state.device_edit_blocked() {
+                && !self.dialog_state.device_edit_menu_open() && !self.dialog_state.device_edit_blocked() && !self.dialog_state.settings_edit_menu_open() && !self.dialog_state.settings_edit_blocked() {
                 self.dialog_state.enter_save = true;
             }
             if self.dialog != Dialog::None {

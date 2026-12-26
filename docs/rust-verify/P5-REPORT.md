@@ -8075,3 +8075,55 @@ Rust 的 `AppConfig` 早有 `ui_sheet_columns: BTreeMap<String, BTreeMap<String,
 5. 设备对话框仍没有整数 spin 字段；显示名称（QLineEdit）与只读单位框不受影响；设置页六个数值框仍没有 Spin 右键菜单与 Step up/down（Step 结果格式化/归零逻辑已在 text_input_ctx 中就绪，未接菜单）。
 6. 仅离线 wgpu kittest（Device(0) 900×640）状态断言；无渲染帧像素断言（后缀纯绘制由第 189 段 pixel 测试覆盖；本段失焦重排只改草稿字符串）；未真机、未真桌面、未在 Python 里逐项实测 editingFinished 文本（依据 Qt QAbstractSpinBox/QDoubleSpinBox 公开语义与既有 _MEASURE/_SOURCE 参数记录）。
 7. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–195 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。
+
+---
+
+## P5c（第一百九十六段）：设置页六个数值框接入 QSpinBox / QDoubleSpinBox 右键菜单（160×291 Spin 菜单：Undo/Redo/Cut/Copy/Paste/Delete、全选、Step up、Step down）与 Step 步进；QMenu 鼠标/键盘抓取（settings_edit_blocked / settings_edit_menu_open；页头、仪表板按钮与行、标签页、页脚按钮、下拉列表在菜单打开时忽略点击；main_view 的 Esc/Enter 守卫纳入设置页菜单）；趋势时间窗口 / 轮询间隔改用持久 EditCtxState（set_trend_ctx / set_poll_ctx）（R212）
+
+> R212（第 196 段）。Python 的全局设置 显示/安全 页六个数值控件都是 QSpinBox / QDoubleSpinBox（compact_settings 612–621、648–654），因此自带标准 spin-box 右键菜单（QAbstractSpinBox.createStandardContextMenu：撤销/重做/剪切/复制/粘贴/删除、全选、Step up、Step down——与设备对话框数值框同一份 SPIN_MENU_ITEMS/160×291 布局与 SPIN_MENU_STEP_UP 230 / SPIN_MENU_STEP_DOWN 258 项位），Step 按各自 singleStep 步进（容差 1.0、趋势 1、缩放 0.25、轮询 50、渐变 1.0、回读容差 1.0），菜单是 QMenu（鼠标/键盘抓取：菜单外点击只关菜单不触发底下的按钮，Esc 只关菜单，Enter 归菜单）。Rust 此前只有设备对话框的五个数值框有 Spin 菜单（spin_input_ctx + 持久 ctx），设置页六个数值框仍是纯文本输入（text_input_suffix / 无菜单的 text_input_ctx）——R209–R211 已给其中五个备了持久 EditCtxState（回读容差 set_tol_ctx、容差 set_tol_pct_ctx、缩放 set_scale_ctx、渐变 set_ramp_ctx），趋势/轮询仍是临时 text_input_suffix。本段把六个数值框全部接上 Spin 菜单与 Step，并给设置对话框加 QMenu 抓取。仍只在 invictus 离线改代码、跑测试、写文档；未触碰 ustc-mw、未部署、未连接或写入仪表。
+
+### 基准（Python @ 3138d28 未改；alicat_console/ui/compact_settings.py）
+- 显示页 _build_display（608–635）：612–613 实际/设定容差 = self._double(0.1, 50.0, cfg.ui_gauge_tolerance_pct, decimals=1, suffix=" %")（singleStep 默认 1.0）；614–615 trend_window = QSpinBox(); setRange(20, 300); setSuffix(" s")（singleStep 默认 1，整数）；619–621 缩放倍数 = self._double(0.9, 2.0, cfg.ui_scale, step=0.25, decimals=2, suffix=" x")；622 setEnabled(manual)（自动模式禁用，不弹菜单）。
+- 安全页 _build_safety（637–669）：648–649 poll_ms = QSpinBox(); setRange(100, 10000); setSingleStep(50); setSuffix(" ms")；650–651 ramp = self._double(0, 60, cfg.safety.ramp_seconds, decimals=1, suffix=" s")（singleStep 默认 1.0）；652–654 tolerance = self._double(0, 100, cfg.safety.verify_tolerance, decimals=3) + setSpecialValueText("自动")。
+- QAbstractSpinBox 的标准右键菜单与步进语义与设备对话框数值框相同（第 97/188 段 kittest 记录的 160×291 布局、项位、spins 菜单启用规则：Step up 可用当 value < max、Step down 可用当 value > min；Step 结果按 decimals 格式化并做范围钳制）。QMenu 抓取：菜单外按下只关闭菜单并吞掉该次点击的释放，底下的控件不响应；Esc 关闭菜单；Enter 激活高亮项。
+
+### Rust 改动
+- ui/dialogs.rs（LF）：DialogState 新字段 pub set_trend_ctx / pub set_poll_ctx: EditCtxState（520–521，文档：趋势时间窗口 20..300 步长 1、轮询间隔 100..10000 步长 50，第 196 段把六个设置数值框的 Spin 菜单全部接入）；Default（单行 impl）在 set_ramp_ctx 后插入两个 EditCtxState::default()。
+- DialogState 新方法：pub fn settings_edit_blocked(&self) -> bool（747–750）——六个 set_* ctx 任一 blocked()（菜单打开或关闭菜单的按下释放尚未结束）；pub fn settings_edit_menu_open(&self) -> bool（752–755）——六个 ctx 任一 menu.is_some()。
+- ui/main_view.rs（CRLF）：Esc 守卫（3305）在 help_edit_ctx.menu.is_none() 与 !device_edit_menu_open() 之后追加 && !self.dialog_state.settings_edit_menu_open()——菜单打开时 Esc 只关菜单、下一次 Esc 才关设置对话框；Enter=保存 的守卫（3330）追加 && !self.dialog_state.settings_edit_menu_open() && !self.dialog_state.settings_edit_blocked()——菜单打开时 Enter 归菜单、不触发默认保存。
+- paint_settings（2437–2442 起）：开头 let edit_blocked = dstate.settings_edit_blocked(); if edit_blocked { dstate.set_combo_popup = None; }（菜单打开时关闭两选项 CleanCombo 列表）；header 关闭按钮 && !edit_blocked；仪表板「添加设备」「删除设备」按钮 && !edit_blocked；每行 row_resp.clicked() && !edit_blocked；每行「设置」按钮 && !edit_blocked；五个标签页 resp.clicked() && !edit_blocked；页脚 取消 ghost && !edit_blocked、应用 apply_clicked = ghost(…) && !edit_blocked、保存 save_clicked = (primary(…) || enter_save) && !edit_blocked；set_combo_popup 的绘制/选取分支 if result.is_none() && !edit_blocked。
+- paint_settings_display：开头 let others_blocked = dstate.settings_edit_blocked();（本页字段互相阻塞）；界面缩放下拉 mode_resp.clicked() && !others_blocked。四个调用点改传 others_blocked 并保留/接入持久 ctx：实际/设定容差（2949，set_tol_pct_ctx，bounds (0.1, 50.0, 1.0, 1)，suffix " %"，group false，special ""，blur_format true）；趋势时间窗口（2953–2956）由 text_input_suffix 改为 text_input_ctx(…, &mut dstate.set_trend_ctx, &mut clip_has, None, others_blocked, true, Some((20.0, 300.0, 1.0, 0)), " s", false, "", false)；缩放倍数 manual 分支（2989，set_scale_ctx，bounds (0.9, 2.0, 0.25, 2)，suffix " x"，blur_format true）；自动禁用灰色分支不变。
+- paint_settings_safety：开头 let others_blocked = dstate.settings_edit_blocked();；写入失败时 / 窗口崩溃/失联时 两个 CleanCombo 字段 clicked() && !others_blocked；轮询间隔（3062–3065）由 text_input_suffix 改为 text_input_ctx(…, &mut dstate.set_poll_ctx, &mut clip_has, None, others_blocked, true, Some((100.0, 10000.0, 50.0, 0)), " ms", false, "", false)；设定值渐变时间（3097，set_ramp_ctx，bounds (0.0, 60.0, 1.0, 1)，" s"，blur_format true）；回读容差（3104，set_tol_ctx，bounds (0.0, 100.0, 1.0, 3)，special "自动"，blur_format false）——四个调用都传 others_blocked（此前为局部 false）。
+- 菜单本体沿用 edit_ctx_before_text / edit_ctx_paint（Foreground Area，160×291，SPIN_MENU_ITEMS；右键在字段内打开并 surrender_focus；Step 项返回 fr.step → SpinSpec::stepped_text 按 decimals 格式化并钳到 [min, max] → 文本替换 + 光标到末尾；回读容差步到 0 → special「自动」）；text_input_ctx 的失焦重排（第 190/193/194/195 段）与「自动」特殊值（第 193 段）语义不变：趋势/轮询 blur_format false（整数不重排），四个小数框仍失焦重排。
+- 未改：串口 / Excel / 运行页的绘制与交互（Spin 菜单只属于显示/安全两页的六个字段；菜单打开期间标签页点击被吞掉，用户无法带着菜单切到别的页）；设备对话框、其它设置控件、apply_to 校验/保存流程。
+
+### 测试（rust/crates/alicat-app/src/ui/snapshot_tests.rs，LF）
+- 新 wgpu kittest settings_numeric_fields_open_spin_menus_and_step_like_qdoublespinbox（22672 行起；持 RENDER_LOCK；Settings 984×807）：
+  - 显示页（tab 3，cfg.ui_scale_mode="manual"、ui_scale=1.0）：初始草稿 ("2.0", "60", "1.00")。
+    (1) 实际/设定容差 (332, 418) 右键 → set_tol_pct_ctx.menu 为 Some 且 menu.spin；last_menu 几何 160×291，SPIN_MENU_STEP_UP 项 top == mr.top()+230.0（与设备 spin 同布局）；spin_spec 为 Some；h1.render() 984×807 真实渲染（Foreground 菜单盖在对话框上，不崩溃）；左键点 Step up 项中心 → 菜单关闭，草稿 gauge_tolerance == "3.0"（2.0 + 1.0，1 位小数）。
+    (2) 趋势时间窗口 (729, 418) 右键 → set_trend_ctx.menu.spin；Step up → trend_window_s == "61"（整数 60 → 61）。
+    (3) 缩放倍数 (729, 462) 右键 → set_scale_ctx.menu；Step up → ui_scale == "1.25"（1.00 + 0.25，2 位小数）。
+    (4) 再右键容差 → 菜单打开；Esc → 菜单关闭且 dialog 仍为 Dialog::Settings（第一次 Esc 只关菜单）。
+    (5) 右键容差 → 菜单打开；左键点 保存（932, 770）→ 菜单关闭；dialog 仍为 Dialog::Settings（抓取吞掉该次点击，保存未执行）；display_draft 仍在；restart_prompt 为 false、error 为 None；随后 drop。
+  - 安全页（tab 2）：初始草稿 ("200", "0.0", "自动")。
+    (6) 轮询间隔 (729, 418) 右键 → set_poll_ctx.menu.spin、160×291；Step up → poll_ms == "250"（singleStep 50）。
+    (7) 设定值渐变时间 (332, 506) 右键 → set_ramp_ctx.menu；Step up → ramp_seconds == "1.0"。
+    (8) 回读容差 (729, 506) 右键 → set_tol_ctx.menu；Step up → verify_tolerance == "1.000"（从「自动」= 最小值 0 出发，加 1.0 按 3 位小数格式化）；再右键 → Step down → 回到「自动」（0 → 特殊值文本）。
+    (9) 轮询间隔右键 → Esc → 菜单关闭、dialog 仍 Settings。
+    (10) 轮询间隔右键 → settings_edit_menu_open() 为真；左键点 保存 → 菜单关闭、settings_edit_blocked() 为假（关闭释放已吞掉）、dialog 仍 Settings、cfg.safety.poll_interval_ms == 200 且 ramp_seconds == 0.0（未保存）；草稿仍 ("250", "1.0", "自动")；再次左键点 保存 → dialog == Dialog::None，cfg.safety 得 (poll_interval_ms 250, ramp_seconds 1.0, verify_tolerance 0.0——「自动」按 0 保存）。
+- 既有 settings_ 34 个测试（含 R210 的失焦重排 kittest、R209 的「自动」kittest、R208 的后缀像素测试、保存/重启提示/组合下拉等）原样通过；device_/spin_ 路径未改。无入库截图变化。
+
+### 验证
+- 编译首次通过（22.6 s 含重编译）；新测试首次运行即通过：1 passed，0 failed（3.50 s；含重编译 22.9 s）。
+- settings_ 过滤：35 passed，0 failed，216 filtered out（80.23 s；原 34 + 新 1；含重新编译 82.8 s）。
+- 全量 cargo test --workspace --offline -- --test-threads=1（all1979）→ **rc=0，456 passed，0 failed**（app bin **251 passed**（新增 1 个），542.37 s；core lib 103，2.92 s；daemon_tests 14，10.03 s；config 9，0.21 s；其余同前；整个 cargo 命令 578 s；一次通过；无 d3d10warp 崩溃；无入库截图变化；照例两张无关 PNG 如有重写已还原）。
+
+### 已知差异与局限（P5c 第一百九十六段）
+1. QMenu 抓取的门控范围：paint_settings 的页头关闭按钮、仪表板添加/删除设备/行选择/设置按钮、五个标签页、页脚取消/应用/保存、两选项 CleanCombo 列表及其选取，以及显示/安全页上的下拉字段与六个数值框（others_blocked）。串口/Excel/运行页的交互未逐个加门控——但 Spin 菜单只可能属于显示/安全两页的字段，菜单打开时标签页点击被吞掉，用户无法带菜单切页；程序化切换标签页（测试直接改 settings_tab）时旧菜单会保留直到被关闭，属不可达路径。
+2. 裁剪板镜像标志：六个设置字段调 text_input_ctx 时用局部 clip_has（None override、others_blocked 传入），clipboard_mirror_scan 每帧读系统剪贴板以决定 Paste 可用性，未接 MainView 的持久 clipboard_has_text / 测试用 clipboard_override。菜单的 Copy/Cut/Paste/Undo/Redo 等项走与设备对话框相同的通用 edit_ctx_before_text 代码（已被设备 spin 菜单/文本字段测试覆盖）；设置页 kittest 只验证了 Step up/Step down、Esc、外部点击与保存抓取，未逐项验证设置字段的 Paste/Cut/Undo。
+3. 一帧重叠边界：若两选项 CleanCombo 列表正打开时用户右键数值字段，Spin 菜单在字段绘制中打开，该帧 edit_blocked（帧首快照）仍为 false，下拉列表仍在页脚之后绘制一帧盖在菜单上；下一帧 edit_blocked 为真 → set_combo_popup 被清空、列表不再绘制。正常用法（未开列表时右键）无此现象；未在测试中构造这一帧。
+4. Enter 键：菜单打开时 main_view 不再置 enter_save（Enter 归菜单，edit_ctx_before_text 在菜单内处理 Arrow/Enter 激活高亮项，这与设备对话框同一路径，已在设备 spin 菜单测试中覆盖键盘导航）；设置页 kittest 未单独测 Enter 激活项与 Arrow 导航。
+5. 步进值的范围钳制由 SpinSpec::stepped_text 完成（容差 0.1..50、缩放 0.9..2.0、渐变 0..60、回读容差 0..100、趋势 20..300、轮询 100..10000）；但用户键入的超范围文本在失焦时仍只重排不钳制（第 194/195 段局限保持：容差键入 99 失焦显示 99.0、保存时由 apply_to 报错拒绝；Qt setValue 会钳到 50.0）。
+6. 回读容差从「自动」Step up 得 1.000、Step down 回「自动」依赖第 193 段 special 机制与 SpinSpec value（「自动」→ 0.0）；焦点中键入 0 的中间态差异等同第 193 段记录。三个小数框的失焦重排（第 194 段）与设备小数框（第 195 段）语义未变。
+7. 仅离线 wgpu kittest（Settings 984×807，一档）状态断言 + 一次菜单打开时的真实渲染（只验证 984×807 帧生成，不做菜单像素比对——菜单外观/几何/项位由设备 spin 菜单的像素测试覆盖，同一 paint 代码）；未真机、未真桌面、未在 Python 里实测设置页右键菜单（依据 QAbstractSpinBox 标准菜单与设备对话框既有 PySide6 探针：同一控件类、同一菜单）。
+8. 未改 Python 参考 3138d28、构建 5（b807a2dc96dc9b03，源码 121d189）；构建 5 不含第 123–196 段；未重新构建、未部署 ustc-mw（等用户通知）；未触碰 ustc-mw/仪表；未改 alicat-core、其它对话框。
