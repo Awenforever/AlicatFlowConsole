@@ -82,3 +82,15 @@
 - 恢复：再开全局设置 → 显示 → 界面缩放下拉 → 选 `自动（按桌面宽度）` → 保存 → `27-scale-auto-restart-prompt.png`：界面缩放显示 自动（按桌面宽度）（缩放倍数框灰显 1.25 ×），再次弹出「需要重启」同文模态；config.json 写盘为 `ui_scale_mode=auto`、`ui_scale=1.25`（sha `107e135e7b7842a2…`，mtime 01:58:55）。
 - `28-main-after-later.png`：再点「稍后」→ 回主窗口（未重启，窗口未变）；日志 全部 18·信息 17，新增 `01:58:55 信息 设置已保存；本次改动不影响连接，保持在线。`；底部 轮询: 200 ms·220 MB。
 - 最终 valentines config：sha `107e135e7b7842a2…`、mtime 01:58:55、`ui_scale_mode=auto`、`ui_scale=1.25`（自动模式下灰显沿用值）、`safety.poll_interval_ms=200`。清理：停应用、删任务 dsh-alicat-vt91..96、删 alicat-vt（14 项）；无进程；LogonUI=0。
+
+## 追加（R256/R257，2026-12-27 05:31–05:33）：构建 8 真机待机验收（valentines 已解锁，125% DPI）
+
+构建 8 = 含 R255 网格 CardMetrics 修复 + R255b 列表轨/图标修复（exe `b3e52956…f8776d`，部署 valentines 03:50）。启动 `--demo --control-port 47421`（pid 40352，session 1，hwnd 19861102，rect 418,128–1818,1003，client 1400×874 物理像素 = 逻辑 1120×700，AppliedDPI=120→125%），任务 `dsh-alicat-b8a/b8s/b8u`。
+
+| 文件 | 内容 |
+|---|---|
+| `29-build8-grid-125dpi.png` | 构建 8 网格视图（无 Excel 的 demo，全部 16 条日志为模拟零点行 698.4 kPa；日志无错误）。右侧 MFC 设备监控 4/4 在线：2×2 新卡片——标题 CH4▾ + Unit A（14px 级）、身份轨贴左框（left+1.4..4.6）、`设定 0.000 sccm`（mono 13px）、半圆仪表盘 + 0.000 sccm、迷你表满量程 **500/250/2000 sccm 全部完整显示**、底部红色温度计 24.0 ℃ + 紫色压力表 698.4 kPa + 蓝色风线 —；每个卡 ~307×232 物理（≈246×186 逻辑，scale 0.85 档）与 Python card_board 公式一致；对比旧构建 6 的同一窗口截图（16-main-log-after-reset.png）可见字号/位置/图标/轨全部按基线修正。 |
+| `30-build8-list-125dpi.png` | 混合点击右栏视图翻转图标（client 1341,147）→ **列表视图**（右侧面板按 list 目标加宽）：4 条列表卡，身份轨贴左框、标题 CH4▾+`Unit A · MC-L-500 · 500 SCCM`、右侧红温度计 24.0 ℃ / 紫压力表 698.4 kPa / 蓝风线 — / 齿轮 / **3 竖条来源图标** / 拖拽点；实际流量 0.000 sccm（蓝）+ 设定流量 0.000 sccm + 右侧趋势图（刻度 0.02/0.00/-0.02）。 |
+| `31-build8-grid-return-125dpi.png` | 再点同一图标 → 切回 2×2 网格视图（确认 toggle 双向生效）。 |
+
+注：该次点击任务的 `GetForegroundWindow` 为 False（AttachThreadInput 抢焦点未成功）但 `SetCursorPos`+`PostMessage` 点击仍生效；此前两次失败是因为旧会话的窗口在闲置 1 小时后已被隐藏/最小化（EnumWindows 取不到窗口，截图仅 154–6471 B）；杀掉重启后窗口恢复正常（hwnd 19861102）。清理：停 pid 40352；删任务 b8a/b8s/b8t/b8u；删 alicat-vt（14 项）复查不存在；无进程；config 4563 B/107e135e…/mtime 01:58:55 未变；无 tare-history；LogonUI=0。
