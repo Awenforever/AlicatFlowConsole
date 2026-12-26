@@ -19107,30 +19107,46 @@ fn device_dialog_apply_stashes_page_across_chips_and_save_writes_every_edited_pa
     assert_eq!(summaries, vec!["CH4 · MC-L-500 · 500 SCCM: 设备设置已保存；气体 CH4，单位 SCCM，来源列 H。"], "one summary for the device on screen at 保存 with its pre-edit label (dialog.result_device / device.label in open_device_config 5200–5207)");
     assert!(!h.state().state.logs.iter().any(|l| l.text.contains("二号乙烯: 设备设置已保存")), "no second summary line for the stashed page");
     drop(h);
-    // ---- (2) 应用 with an invalid value (最大设定 above 满量程 — the numeric inputs drop letters, so the rejection comes from
-    //          apply_to's range checks): footer error, nothing stashed, the typed text stays; a chip switch then drops it
+    // ---- (2) part 202 (R218): 应用 = Python apply_current 440–445 → _stash_current 429–439 → _collect 399–425, which runs
+    //          no accept() checks: a draft with 最大设定 600 above 满量程 500 is stashed with the green feedback and survives
+    //          a chip switch (reloaded as typed); 保存 then runs accept()'s five checks (DeviceDraft::accept_error) and
+    //          refuses it with 「最大设定不能超过满量程。」 — dialog stays open, cfg untouched, nothing persisted.
+    //          (Part 201 had put the five checks into apply_to, so 应用 refused the draft too; R218 splits the channels.)
     let (st, path) = mk("invalid");
     let v = MainView::dialog_only(st, Dialog::Device(0));
     let mut h: Harness<MainView> = Harness::builder().wgpu().with_size(egui::vec2(900.0, 640.0)).with_max_steps(10).with_step_dt(1.0 / 60.0)
         .with_accessibility_check(false).build_ui_state(|ui, view: &mut MainView| { view.paint(ui); }, v);
     h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0))); h.step(); h.step(); h.step();
     let (apply_pos, _save_pos) = footer(&h);
+    let dev0_id = h.state().state.cfg.devices[0].id.clone();
     h.state_mut().dialog_state.device_draft.as_mut().unwrap().max_setpoint = "600".into();
     lclick(&mut h, apply_pos);
     assert_eq!(h.state().dialog, Dialog::Device(0));
-    assert!(h.state().dialog_state.device_drafts.is_empty(), "an invalid page is not stashed");
-    assert_eq!(h.state().dialog_state.device_feedback, None, "no green applied message on a rejected draft");
-    assert!(h.state().dialog_state.error.as_deref().unwrap_or("").contains("最大设定"), "{:?}", h.state().dialog_state.error);
+    assert!(h.state().dialog_state.error.is_none(), "应用 (_collect) accepts the draft: {:?}", h.state().dialog_state.error);
+    assert!(h.state().dialog_state.device_feedback.as_deref().unwrap_or("").contains("已应用草稿"), "green applied feedback: {:?}", h.state().dialog_state.device_feedback);
+    assert!(h.state().dialog_state.device_drafts.iter().any(|(id, d)| *id == dev0_id && d.max_setpoint == "600"), "the page is stashed by _collect with the typed 600: {:?}", h.state().dialog_state.device_drafts.iter().map(|(id, d)| (id.clone(), d.max_setpoint.clone())).collect::<Vec<_>>());
     assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().max_setpoint, "600", "the typed text stays on screen");
     let tabs = tab_rects(&h);
     lclick(&mut h, tabs[1].center());
     assert_eq!(h.state().dialog, Dialog::Device(1));
-    assert!(h.state().dialog_state.device_drafts.is_empty(), "switching away with an invalid page stores nothing (Python _stash_current returns silently on a collect error)");
+    assert!(h.state().dialog_state.device_drafts.iter().any(|(id, d)| *id == dev0_id && d.max_setpoint == "600"), "switching away keeps the stashed page (Python _drafts)");
     let tabs = tab_rects(&h);
     lclick(&mut h, tabs[0].center());
     assert_eq!(h.state().dialog, Dialog::Device(0));
-    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().max_setpoint, "500.000", "chip 0 is reloaded from cfg: the dropped page is not kept");
-    assert!(!path.exists());
+    assert_eq!(h.state().dialog_state.device_draft.as_ref().unwrap().max_setpoint, "600", "chip 0 reloads the stashed draft with 600");
+    h.step(); h.step();
+    let (_, save_pos2) = footer(&h);
+    lclick(&mut h, save_pos2);
+    assert_eq!(h.state().dialog, Dialog::Device(0), "保存 refuses the draft (accept 最大设定不能超过满量程。) and keeps the dialog open");
+    assert_eq!(h.state().dialog_state.error.as_deref(), Some("最大设定不能超过满量程。"), "{:?}", h.state().dialog_state.error);
+    assert_eq!(h.state().state.cfg.devices[0].max_setpoint, 500.0, "nothing applied to cfg");
+    assert!(!path.exists(), "nothing persisted");
+    // fixing the value makes 保存 pass accept_error and save normally
+    h.state_mut().dialog_state.device_draft.as_mut().unwrap().max_setpoint = "500.000".into();
+    h.step(); h.step();
+    lclick(&mut h, save_pos2);
+    assert_eq!(h.state().dialog, Dialog::None, "a valid draft saves: {:?}", h.state().dialog_state.error);
+    assert!(path.exists(), "config persisted after the fix");
     drop(h);
     // ---- (3) settings-copy dialog (看板行 设置): commits only the page on screen at 保存 (Python _edit_device 380–391)
     let (st, path) = mk("settings-copy");
@@ -22094,7 +22110,10 @@ fn device_measure_grouped_spin_fields_like_python() {
     let err = bad.apply_to(&mut target.clone()).unwrap_err();
     assert_eq!(err, "满量程 不是有效数字：1,23x.000", "the error names the text as shown");
     let mut max_zero = draft.clone(); max_zero.max_setpoint = "2,000.000".into();
-    assert_eq!(max_zero.apply_to(&mut target.clone()).unwrap_err(), "最大设定不能超过满量程。", "part 201 (accept 559–560 wording): parsed values are compared numerically (2000 > 1234.5)");
+    assert_eq!(max_zero.accept_error().as_deref(), Some("最大设定不能超过满量程。"), "parts 201/202 (accept 559–560 wording): save-time accept compares parsed values numerically (2000 > 1234.5)");
+    let mut collected_over = target.clone();
+    max_zero.apply_to(&mut collected_over).expect("part 202: apply_to = _collect, no accept checks");
+    assert_eq!((collected_over.full_scale, collected_over.max_setpoint), (1234.5, 2000.0), "the _collect mapping writes the parsed numbers as typed");
     // (c) kittest: Device(0) at 900×640 with 满量程 1234.5 / 最大设定 1000.0
     let (w, h) = (900.0_f32, 640.0_f32);
     let mut st = UiState::demo_from_config(demo_config(), "config.example.json".into(), false, false);
@@ -22194,15 +22213,15 @@ fn device_measure_grouped_spin_fields_like_python() {
 }
 
 #[test]
-fn device_draft_blank_label_rejected_and_unit_port_fallbacks_like_python_accept() {
-    // P5c part 201 (R217): compact_device_dialog.accept 551–562 checks before _collect:
-    //   (not self.label_edit.text().strip(), "显示名称不能为空。")
-    //   (not (unit_id and unit_id.isalpha()), "Unit ID 必须是单个字母 A–Z。")
-    //   (self.full_scale.value() <= 0, "满量程必须大于 0。")
-    //   (self.max_setpoint.value() <= 0, "最大设定必须大于 0。")
-    //   (self.max_setpoint.value() > self.full_scale.value(), "最大设定不能超过满量程。")
-    // Part 191 had let a blank 显示名称 fall back to the old label (_collect 402); accept rejects it first, so a blank
-    // label is an error again with Python's wording (the unit / port fallbacks of _collect 405/406 stay).
+fn device_draft_accept_checks_on_save_only_and_collect_fallbacks_like_python() {
+    // P5c part 202 (R218): Python compact_device_dialog accept() 551–562 runs its five checks only when the dialog is
+    // accepted (保存); 应用 is apply_current 440–445 → _stash_current 429–439 → _collect 399–425, which does not check
+    // them. Rust part 201 had put the five checks into apply_to (used by both 应用 and 保存); part 202 splits them:
+    //   DeviceDraft::accept_error()  — the five checks in Python's order and wording (A–Z uses U+2013), run on 保存
+    //   DeviceDraft::apply_to()      — the _collect mapping only (blank 显示名称 keeps the old label (402), unit / port
+    //                                  fallbacks (405/406), numeric text parsed; no accept checks)
+    // Five checks: blank label 「显示名称不能为空。」; non-letter Unit ID 「Unit ID 必须是单个字母 A–Z。」; full_scale ≤ 0
+    // 「满量程必须大于 0。」; max_setpoint ≤ 0 「最大设定必须大于 0。」; max_setpoint > full_scale 「最大设定不能超过满量程。」.
     use crate::ui::dialogs::{DeviceDraft, DialogResult};
     use crate::ui::Dialog;
     let dir = std::env::temp_dir().join(format!("alicat-device-fallback-{}-{}", std::process::id(),
@@ -22211,29 +22230,39 @@ fn device_draft_blank_label_rejected_and_unit_port_fallbacks_like_python_accept(
     let cfg = demo_config();
     assert_eq!((cfg.devices[0].label.as_str(), cfg.devices[0].unit.as_str(), cfg.devices[0].port_id.as_str()), ("CH4 · MC-L-500 · 500 SCCM", "SCCM", "bus1"));
     assert_eq!((cfg.devices[0].full_scale, cfg.devices[0].max_setpoint), (500.0, 500.0));
-    // (1) direct apply_to: the accept checks in Python's order and wording; a rejected draft never touches the device
     let base = DeviceDraft::from_device(&cfg.devices[0]);
-    let err = |edit: &dyn Fn(&mut DeviceDraft)| -> String {
-        let mut d = base.clone(); edit(&mut d);
-        let mut dev = cfg.devices[0].clone();
-        let e = d.apply_to(&mut dev).unwrap_err();
-        assert_eq!(dev, cfg.devices[0], "a rejected draft never touches the device");
-        e
-    };
-    assert_eq!(err(&|d| d.label = "   ".into()), "显示名称不能为空。", "accept 555: whitespace-only 显示名称 is rejected");
-    assert_eq!(err(&|d| { d.full_scale = "0.000".into(); d.max_setpoint = "0.000".into(); }), "满量程必须大于 0。", "accept 557: full scale 0 (the spin minimum) is refused first");
-    assert_eq!(err(&|d| d.max_setpoint = "0.000".into()), "最大设定必须大于 0。", "accept 558: max setpoint 0 is refused");
-    assert_eq!(err(&|d| d.max_setpoint = "600.000".into()), "最大设定不能超过满量程。", "accept 559–560: max above full scale (Python wording 超过)");
-    let mut raised = base.clone(); raised.full_scale = "700.000".into();
-    let mut dev_up = cfg.devices[0].clone();
-    raised.apply_to(&mut dev_up).expect("full scale raised to 700 with the original max 500 is valid");
-    assert_eq!((dev_up.full_scale, dev_up.max_setpoint), (700.0, 500.0));
+    let accept_of = |edit: &dyn Fn(&mut DeviceDraft)| -> Option<String> { let mut d = base.clone(); edit(&mut d); d.accept_error() };
+    // (1) accept_error: the five checks in Python's order and wording (保存 only)
+    assert_eq!(accept_of(&|d| d.label = "   ".into()).as_deref(), Some("显示名称不能为空。"), "accept 555: whitespace-only 显示名称 is refused");
+    assert_eq!(accept_of(&|d| { d.full_scale = "0.000".into(); d.max_setpoint = "0.000".into(); }).as_deref(), Some("满量程必须大于 0。"), "accept 557: full scale 0 (the spin minimum) is refused first");
+    assert_eq!(accept_of(&|d| d.max_setpoint = "0.000".into()).as_deref(), Some("最大设定必须大于 0。"), "accept 558: max setpoint 0 is refused");
+    assert_eq!(accept_of(&|d| d.max_setpoint = "600.000".into()).as_deref(), Some("最大设定不能超过满量程。"), "accept 559–560: max above full scale (Python wording 超过)");
+    assert_eq!(accept_of(&|d| d.max_setpoint = "500.000".into()), None, "max == full is accepted");
+    assert_eq!(accept_of(&|d| d.full_scale = "700.000".into()), None, "full raised to 700 with max 500 is accepted");
+    let mut bad = base.clone(); bad.full_scale = "abc".into();
+    assert_eq!(bad.accept_error(), None, "unparseable programmatic text is not an accept error: apply_to's parse guard reports it");
+    assert!(bad.apply_to(&mut cfg.devices[0].clone()).unwrap_err().contains("满量程 不是有效数字"));
+    // (2) apply_to = _collect: no accept checks; blank label / unit / port fall back, 0 / max > full are written as parsed
+    let mut collected = cfg.devices[0].clone();
+    let mut blank = base.clone(); blank.label = "   ".into(); blank.unit = "  ".into(); blank.port_id = "".into();
+    blank.apply_to(&mut collected).expect("_collect: blank label / unit / port keep the remembered values");
+    assert_eq!((collected.label.as_str(), collected.unit.as_str(), collected.port_id.as_str()), ("CH4 · MC-L-500 · 500 SCCM", "SCCM", "bus1"));
+    assert_eq!(blank.accept_error().as_deref(), Some("显示名称不能为空。"), "the same draft is refused at 保存 (accept 555)");
+    let mut zero = base.clone(); zero.full_scale = "0.000".into(); zero.max_setpoint = "0.000".into();
+    let mut collected0 = cfg.devices[0].clone();
+    zero.apply_to(&mut collected0).expect("_collect: no accept checks — full 0 / max 0 are written");
+    assert_eq!((collected0.full_scale, collected0.max_setpoint), (0.0, 0.0));
+    let mut over = base.clone(); over.max_setpoint = "600.000".into();
+    let mut collected1 = cfg.devices[0].clone();
+    over.apply_to(&mut collected1).expect("_collect: max above full is written");
+    assert_eq!((collected1.full_scale, collected1.max_setpoint), (500.0, 600.0));
     // unit id: the combo always resolves to A–Z (empty → A), so the accept 556 branch is unreachable; unit / port fallbacks stay
     let mut ok = base.clone(); ok.unit_id = "".into(); ok.unit = "  ".into(); ok.port_id = "".into();
     let mut dev0 = cfg.devices[0].clone();
     ok.apply_to(&mut dev0).expect("blank unit / empty port id keep the remembered values (_collect 405/406)");
     assert_eq!((dev0.unit_id.as_str(), dev0.unit.as_str(), dev0.port_id.as_str()), ("A", "SCCM", "bus1"));
-    // (2) through the dialog: a blank 显示名称 keeps the dialog open with the footer error, WARN log and nothing written
+    assert_eq!(ok.accept_error(), None, "empty remembered Unit ID shows A → accept 556 passes");
+    // (3) through SaveDevice (保存 = accept): a blank 显示名称 keeps the dialog open with the footer error, WARN log, nothing written
     let mut st = UiState::new(demo_config(), "config.example.json".into(), false, false);
     st.config_path_override = Some(dir.join("config.json")); st.stats_path = dir.join("stats.json"); st.set_session_base(dir.join("logs")); st.logs.clear();
     let mut v = MainView::dialog_only(st, Dialog::Device(0));
@@ -22245,6 +22274,19 @@ fn device_draft_blank_label_rejected_and_unit_port_fallbacks_like_python_accept(
     assert_eq!(v.state.logs.last().map(|e| (e.level.as_str(), e.text.as_str())), Some(("WARN", "设备设置无效：显示名称不能为空。")));
     assert!(!dir.join("config.json").exists(), "nothing written");
     assert_eq!((v.state.cfg.devices[0].label.as_str(), v.state.cfg.devices[0].full_scale), ("CH4 · MC-L-500 · 500 SCCM", 500.0), "cfg untouched");
+    // numeric accept refusals through SaveDevice too: full 0 first, then max 0, then max > full
+    for (name, full, max, msg) in [
+        ("full0", "0", "0", "满量程必须大于 0。"),
+        ("max0", "500", "0", "最大设定必须大于 0。"),
+        ("over", "500", "600", "最大设定不能超过满量程。"),
+    ] {
+        let mut d = DeviceDraft::from_device(&v.state.cfg.devices[0]);
+        d.label = format!("  {name}  "); d.full_scale = full.into(); d.max_setpoint = max.into();
+        v.apply_dialog_result(DialogResult::SaveDevice(0, d));
+        assert_eq!((v.dialog.clone(), v.dialog_state.error.as_deref()), (Dialog::Device(0), Some(msg)), "{name}: accept refuses with {msg}");
+        assert_eq!(v.state.cfg.devices[0].label, "CH4 · MC-L-500 · 500 SCCM", "cfg untouched");
+        assert!(!dir.join("config.json").exists(), "nothing written");
+    }
     // (3) a named label with a blank unit / empty port id saves: unit keeps its case (strip only), port id is verbatim
     let mut draft2 = DeviceDraft::from_device(&v.state.cfg.devices[0]);
     draft2.label = "  新显示名  ".into(); draft2.unit = " slpm ".into(); draft2.port_id = " bus1 ".into();

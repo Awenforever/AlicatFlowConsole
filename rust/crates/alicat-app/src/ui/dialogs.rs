@@ -163,23 +163,47 @@ impl DeviceDraft {
     /// - 串口组 (406 `dev.port_id = str(self.port_combo.currentData() or dev.port_id)`): the chosen port id is taken
     ///   verbatim (no trim); an empty value keeps the old port id.
     /// 数值栏 keep their existing validation.
-    pub fn apply_to(&self, d: &mut DeviceConfig) -> Result<(), String> {
-        let label = self.label.trim().to_string();
+    /// Part 202 (R218): compact_device_dialog.accept 551–562's five checks — the ones accept() runs before _collect —
+    /// in Python's order and wording (the "A–Z" uses U+2013):
+    ///   blank 显示名称 → 「显示名称不能为空。」
+    ///   Unit ID not a single letter → 「Unit ID 必须是单个字母 A–Z。」
+    ///   full_scale ≤ 0 → 「满量程必须大于 0。」
+    ///   max_setpoint ≤ 0 → 「最大设定必须大于 0。」
+    ///   max_setpoint > full_scale → 「最大设定不能超过满量程。」
+    /// Only 保存 (accept) runs these: 应用 is apply_current → _stash_current → _collect (apply_to), which does not check
+    /// them (a blank label keeps the old label there; full_scale 0 / max > full are stashed and refused at 保存).
+    /// The numeric checks read the parsed text (commas stripped); text Rust cannot parse as a non-negative finite number
+    /// is a programmatic draft and is left to apply_to's parse errors (Qt's spin boxes cannot hold such text, part 199).
+    pub fn accept_error(&self) -> Option<String> {
+        if self.label.trim().is_empty() { return Some("显示名称不能为空。".to_string()); }
         let (unit_opts, unit_cur) = device_unit_options(&self.unit_id);
         let unit_id = unit_opts.get(unit_cur).map(|(k, _)| k.clone()).unwrap_or_default();
-        // Part 201 (R217): compact_device_dialog.accept 551–562 validates with these five checks, in this order and with
-        // this wording (the "A–Z" uses U+2013):
-        //   (not self.label_edit.text().strip(), "显示名称不能为空。")
-        //   (not (unit_id and unit_id.isalpha()), "Unit ID 必须是单个字母 A–Z。")
-        //   (self.full_scale.value() <= 0, "满量程必须大于 0。")
-        //   (self.max_setpoint.value() <= 0, "最大设定必须大于 0。")
-        //   (self.max_setpoint.value() > self.full_scale.value(), "最大设定不能超过满量程。")
-        // Part 191 let a blank 显示名称 fall through to the _collect 402 fallback (or dev.label); accept() checks the label
-        // before _collect runs, so a blank 显示名称 is an error again. The unit / port fallbacks of _collect 405/406 stay
-        // (accept() does not check them). The unparseable / non-finite / negative errors of apply_to are Rust-side guards
-        // for drafts written programmatically (Qt's spin boxes cannot hold such text; part 199).
-        if label.is_empty() { return Err("显示名称不能为空。".into()); }
-        if unit_id.is_empty() { return Err("Unit ID 必须是单个字母 A–Z。".into()); }
+        if unit_id.is_empty() || !unit_id.chars().all(|c| c.is_ascii_alphabetic()) {
+            return Some("Unit ID 必须是单个字母 A–Z。".to_string());
+        }
+        let parse = |s: &str| -> Option<f64> {
+            strip_group_separators(s.trim()).parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0)
+        };
+        if let Some(full_scale) = parse(&self.full_scale) {
+            if full_scale <= 0.0 { return Some("满量程必须大于 0。".to_string()); }
+            if let Some(max_setpoint) = parse(&self.max_setpoint) {
+                if max_setpoint <= 0.0 { return Some("最大设定必须大于 0。".to_string()); }
+                if max_setpoint > full_scale { return Some("最大设定不能超过满量程。".to_string()); }
+            }
+        }
+        None
+    }
+    pub fn apply_to(&self, d: &mut DeviceConfig) -> Result<(), String> {
+        let label = self.label.trim().to_string();
+        let label = if label.is_empty() { d.label.clone() } else { label };
+        let (unit_opts, unit_cur) = device_unit_options(&self.unit_id);
+        let unit_id = unit_opts.get(unit_cur).map(|(k, _)| k.clone()).unwrap_or_default();
+        // Part 202 (R218): apply_to is the _collect mapping (399–425) only: a blank 显示名称 falls back to the remembered
+        // label (or dev.label, 402) and a resolved Unit ID is used when it is a letter (407–408), like the part 191
+        // fallbacks for unit (405) and port id (406). The five accept() checks (551–562) moved to accept_error(), which
+        // 保存 (accept) runs before this; 应用 is apply_current → _stash_current → _collect and runs no accept checks.
+        // The unparseable / non-finite / negative errors below are Rust-side guards for drafts written programmatically
+        // (Qt's spin boxes cannot hold such text; part 199).
         let (gas_opts, gas_cur) = device_gas_options(&self.gas);
         let gas = gas_opts.get(gas_cur).map(|(k, _)| k.trim().to_string()).unwrap_or_default();
         let unit = self.unit.trim().to_string();
@@ -193,6 +217,7 @@ impl DeviceDraft {
             if !v.is_finite() || v < 0.0 { return Err(format!("{name} 必须是非负有限数字")); }
             Ok(v)
         };
+        let unit_id = if unit_id.is_empty() { d.unit_id.clone() } else { unit_id };
         let full_scale = parse(&self.full_scale, "满量程")?;
         let max_setpoint = parse(&self.max_setpoint, "最大设定")?;
         let pipe = parse(&self.pipe_diameter, "管径")?;
@@ -203,10 +228,6 @@ impl DeviceDraft {
         if !scale.is_finite() { return Err("换算比例必须是有限数字".into()); }
         let offset: f64 = self.source_offset.trim().parse().map_err(|_| format!("换算偏移不是有效数字：{}", self.source_offset.trim()))?;
         if !offset.is_finite() { return Err("换算偏移必须是有限数字".into()); }
-        // accept 557–560 (part 201): non-positive scales are rejected with Python's wording (full_scale first)
-        if full_scale <= 0.0 { return Err("满量程必须大于 0。".into()); }
-        if max_setpoint <= 0.0 { return Err("最大设定必须大于 0。".into()); }
-        if max_setpoint > full_scale { return Err("最大设定不能超过满量程。".into()); }
         d.label = label; d.unit_id = unit_id; d.port_id = port_id;
         d.role = role; d.gas = gas; d.unit = unit; d.full_scale = full_scale;
         d.max_setpoint = max_setpoint; d.pipe_diameter_mm = pipe; d.gas_check = self.gas_check;
@@ -4265,8 +4286,13 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
         // accept 552 / apply_current clear the previous feedback text first.
         dstate.device_feedback = None;
         if let Some(draft) = dstate.device_draft.clone() {
+            // Part 202 (R218): 保存 = accept() → its five checks first (accept_error, Python's wording and order), then
+            // the _collect mapping (apply_to). 应用 = apply_current → _stash_current → _collect only: no accept checks
+            // (a blank 显示名称 falls back to the old label there; full_scale 0 or max > full are stashed), and 保存
+            // later refuses such a draft with accept_error's message, exactly like Python.
             let mut probe = device.clone();
-            match draft.apply_to(&mut probe) {
+            let checked = if save_clicked { draft.accept_error().map_or_else(|| draft.apply_to(&mut probe), Err) } else { draft.apply_to(&mut probe) };
+            match checked {
                 Ok(()) => {
                     if apply_clicked && !save_clicked {
                         // apply_current 440–445: write this page into its draft without closing the dialog. The message
@@ -4405,20 +4431,26 @@ mod tests {
         assert!(!device.gas_check);
         assert_eq!(device.role, "diluent");
         assert_eq!(device.unit, "slpm", "unit is only stripped, not upper-cased (_collect 405), part 191");
-        // invalid inputs are rejected without touching the device
+        // Part 202 (R218): accept()'s five checks live in accept_error() and run on 保存 only; apply_to is the _collect mapping.
         let mut bad = draft.clone(); bad.full_scale = "abc".into();
         assert!(bad.apply_to(&mut device).unwrap_err().contains("满量程"));
         assert_eq!(device.full_scale, 600.0);
-        let mut bad = draft.clone(); bad.max_setpoint = "700".into();
-        assert_eq!(bad.apply_to(&mut device).unwrap_err(), "最大设定不能超过满量程。", "accept 559–560 wording (part 201)");
+        assert_eq!(bad.accept_error(), None, "unparseable text is left to apply_to's parse error, not an accept check");
+        let mut over = draft.clone(); over.max_setpoint = "700".into();
+        assert_eq!(over.accept_error().as_deref(), Some("最大设定不能超过满量程。"), "accept 559–560 wording (part 201)");
+        let mut over_applied = device.clone(); over.apply_to(&mut over_applied).expect("apply_to = _collect: no accept checks");
+        assert_eq!(over_applied.max_setpoint, 700.0);
         let mut blank = draft.clone(); blank.label = "   ".into();
-        assert_eq!(blank.apply_to(&mut device).unwrap_err(), "显示名称不能为空。", "accept 555 rejects a blank 显示名称 before _collect 402 runs (part 201)");
-        assert_eq!(device.label, "新名称", "a rejected draft leaves the device untouched");
-        // part 201: accept 557–558 reject non-positive scales with Python's wording; negative text keeps the Rust parse guard
+        assert_eq!(blank.accept_error().as_deref(), Some("显示名称不能为空。"), "accept 555 rejects a blank 显示名称");
+        let mut blank_applied = device.clone(); blank.apply_to(&mut blank_applied).expect("_collect 402: a blank label keeps the old label");
+        assert_eq!(blank_applied.label, "新名称");
+        // accept 557–558 reject non-positive scales with Python's wording; negative text keeps the Rust parse guard
         let mut zero_fs = draft.clone(); zero_fs.full_scale = "0".into(); zero_fs.max_setpoint = "1".into();
-        assert_eq!(zero_fs.apply_to(&mut device).unwrap_err(), "满量程必须大于 0。");
+        assert_eq!(zero_fs.accept_error().as_deref(), Some("满量程必须大于 0。"));
         let mut zero_max = draft.clone(); zero_max.max_setpoint = "0".into();
-        assert_eq!(zero_max.apply_to(&mut device).unwrap_err(), "最大设定必须大于 0。");
+        assert_eq!(zero_max.accept_error().as_deref(), Some("最大设定必须大于 0。"));
+        let mut zero_applied = device.clone(); zero_max.apply_to(&mut zero_applied).expect("apply_to = _collect allows max 0");
+        assert_eq!(zero_applied.max_setpoint, 0.0);
         let mut neg_fs = draft.clone(); neg_fs.full_scale = "-5".into();
         assert_eq!(neg_fs.apply_to(&mut device).unwrap_err(), "满量程 必须是非负有限数字", "programmatic negative text keeps the Rust-side parse guard (part 199)");
         let mut bad = draft.clone(); bad.source_offset = "oops".into();
@@ -4470,14 +4502,13 @@ mod tests {
         assert_eq!(apply(&|d| d.unit_id = "b2".into()).unit_id, "B");
         assert_eq!(apply(&|d| d.unit_id = " z ".into()).unit_id, "A", "first character is a space → not A–Z → index 0 (A)");
         assert_eq!(apply(&|d| d.unit_id = "1".into()).unit_id, "A", "non-letter first character → index 0 (A)");
-        // --- 单位 / 串口组: _collect 405/406 fallbacks (part 191) stay; blank 显示名称 is rejected by accept 555 (part 201)
+        // --- 显示名称 / 单位 / 串口组: _collect 402/405/406 fallbacks (part 191; apply_to is _collect only again in part 202
+        // — the accept 555 blank-label check moved to accept_error(), which 保存 runs before apply_to)
         let mut dev = base_device(); dev.label = "旧名称".into(); dev.unit = "SCCM".into(); dev.port_id = "bus1".into();
-        let mut dr = DeviceDraft::from_device(&dev); dr.unit = "  ".into(); dr.port_id = "".into();
-        dr.apply_to(&mut dev).expect("a blank unit / empty port id keeps the old values (_collect 405/406)");
-        assert_eq!((dev.label.as_str(), dev.unit.as_str(), dev.port_id.as_str()), ("旧名称", "SCCM", "bus1"), "or dev.unit / or dev.port_id fall back to the remembered device");
-        let mut dr = DeviceDraft::from_device(&dev); dr.label = "   ".into();
-        assert_eq!(dr.apply_to(&mut dev).unwrap_err(), "显示名称不能为空。", "accept 555 rejects a blank 显示名称 before _collect 402 could fall back");
-        assert_eq!((dev.label.as_str(), dev.unit.as_str(), dev.port_id.as_str()), ("旧名称", "SCCM", "bus1"), "the rejected draft leaves the device untouched");
+        let mut dr = DeviceDraft::from_device(&dev); dr.label = "   ".into(); dr.unit = "  ".into(); dr.port_id = "".into();
+        dr.apply_to(&mut dev).expect("a blank label / unit / port id keeps the old values in _collect");
+        assert_eq!((dev.label.as_str(), dev.unit.as_str(), dev.port_id.as_str()), ("旧名称", "SCCM", "bus1"), "or dev.label / or dev.unit / or dev.port_id fall back to the remembered device");
+        assert_eq!(dr.accept_error().as_deref(), Some("显示名称不能为空。"), "保存 (accept 555) refuses the same blank label");
         let mut dr = DeviceDraft::from_device(&dev); dr.label = "  新名称  ".into(); dr.unit = " slpm ".into(); dr.port_id = " bus 1 ".into();
         dr.apply_to(&mut dev).expect("named edits apply");
         assert_eq!((dev.label.as_str(), dev.unit.as_str(), dev.port_id.as_str()), ("新名称", "slpm", " bus 1 "), "label is stripped, unit is stripped but keeps its case (no upper-casing in _collect 405), port id is taken verbatim (no trim)");

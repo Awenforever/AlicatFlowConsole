@@ -1626,6 +1626,8 @@ impl MainView {
         let mut devices = self.dialog_state.devices_draft.clone().unwrap_or_else(|| cfg.devices.clone());
         let Some(device) = devices.get_mut(idx) else { self.dialog_state.error = Some("设备不存在".into()); return; };
         let mut edited = device.clone();
+        // Part 202 (R218): 保存 (accept) runs accept()'s five checks first (accept_error); apply_to is _collect only.
+        if let Some(msg) = draft.accept_error() { self.dialog_state.error = Some(msg); return; }
         if let Err(msg) = draft.apply_to(&mut edited) { self.dialog_state.error = Some(msg); return; }
         let Ok(scale) = draft.source_scale.trim().parse::<f64>() else { self.dialog_state.error = Some(format!("换算比例不是有效数字：{}", draft.source_scale.trim())); return; };
         let Ok(offset) = draft.source_offset.trim().parse::<f64>() else { self.dialog_state.error = Some(format!("换算偏移不是有效数字：{}", draft.source_offset.trim())); return; };
@@ -1746,6 +1748,9 @@ impl MainView {
                 }
                 let mut cfg = self.state.cfg.clone();
                 let outcome: Result<(String, String, String), String> = (|| {
+                    // Part 202 (R218): 保存 (accept) runs accept()'s five checks first (accept_error); apply_to is _collect only.
+                    // Stashed pages stay _collect outputs (no accept checks), like Python's kept _drafts.
+                    if let Some(msg) = draft.accept_error() { return Err(msg); }
                     let (gas, unit, device_id) = {
                         let device = cfg.devices.get_mut(i).ok_or_else(|| "设备不存在".to_string())?;
                         draft.apply_to(device)?;
