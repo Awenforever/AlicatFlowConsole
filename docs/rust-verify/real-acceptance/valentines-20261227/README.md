@@ -14,3 +14,12 @@
 
 清理：停应用；删任务 `dsh-alicat-vt21..24`；删 `C:\Users\king_\AppData\Local\Temp\alicat-vt`；无进程；LogonUI=0。valentines 的 demo 配置已被这两次保存按真实保存路径重写（现 sha `f41ca3a13d1724b9…`，ch4_main label `vt-save-`，ch4_coflow label `Air · MFC 2 SLPM`；未恢复为 R223 初装状态——系测试机正常测试结果）。
 
+
+## 追加（R249，2026-12-27 01:11–01:13）：混合点击（SetCursorPos + PostMessage）真实桌面巡检
+
+- 方法：先 `SetCursorPos` 把真实光标移到目标（屏幕坐标 = rect.Left + client x, rect.Top+1 + client y），再 `PostMessage` WM_MOUSEMOVE/WM_LBUTTONDOWN/WM_LBUTTONUP（lParam=客户端坐标）。纯 PostMessage（不移动真实光标）在 R248 的巡检中未生效；加入 SetCursorPos 后本轮全部点击生效（窗口 fg=True）。
+- `05-global-settings-dialog.png`：点工具栏「全局设置」(client 522,64) → 全局设置对话框打开：设备与数据源表（设备 CH4/C2H4/N2/Air、Unit A/B/C/D、串口 bus1、表压 0.0 kPa、温度 24.0 ℃、体积/质量流量 0.000 SCCM、工作点 0%、气体、状态 在线、延迟 12–13 ms、每行「设置」按钮；右上 添加设备/删除设备）；标签页 串口(选中下划线)/Excel/安全/显示/运行；已配置串口表（ID bus1、COM 口空、波特率 19200、协议下拉 ASCII）与 添加串口组/删除选中；系统检测到的串口（空表）；底部 取消/应用/保存。SendKeys ESC 后对话框关闭。
+- `06-readonly-on.png`：点工具栏「只读模式」(client 938,64) → 按钮蓝色高亮 + 锁图标，底部状态栏出现「只读」徽标；日志 01:11:43「已退出演示模式：演示设备与连接已清理。」「只读安全模式已开启：禁止修改流量和阀门，仅轮询/核对。」；右栏「未连接」+「尚未扫描设备」。
+- `07-readonly-off.png`：再点「只读模式」→ 高亮消失、底部「只读」徽标消失；日志 01:11:45「只读安全模式已关闭。」（日志 全部 19·信息 18·告警 1）。
+- 另：日志中可见零点计算行「n2_250 / ch4_coflow: 表压零点取设备连接后 8.2 s 内 31 次读数的平均 101.300 PSIA（698.4 kPa，极差 0.000 PSI），后续表压相对它计算。」——引擎侧同样使用 ×6.894757 换算，与 R245 卡片压力换算一致。
+- 视图切换按钮 (1378,152) 在已退出演示、无设备时点击后界面仍「未连接 / 尚未扫描设备」，无可见变化，未判定；待有设备（或重新进入演示）时再测。清理：停应用、删任务 dsh-alicat-vt41/42、删 alicat-vt（10 项）、无进程、config 仍 f41ca3a1…（mtime 00:50:15）未变、LogonUI=0。

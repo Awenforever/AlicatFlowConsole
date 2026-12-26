@@ -376,3 +376,15 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - **结论**：设备设置「保存」写盘路径与空显示名称校验拒绝路径在真实桌面（构建 6，--demo）**验收通过**；R224 记录的 valentines 纯 UI 未决项（保存写盘 / 校验拒绝提示）关闭。R217/R218/R219 的保存/应用分道语义在真实桌面得到确认。
 - 清理（valentines）：`Stop-Process` 结束应用；删任务 `dsh-alicat-vt21..24`（各 rc=0）；删 `C:\Users\king_\AppData\Local\Temp\alicat-vt`（18 项）复查不存在；无进程；LogonUI=0。**valentines 的 `config.json` 已按保存路径被测试重写**（现 sha `f41ca3a1…`、4543 B、mtime 00:50:15；`ch4_main.label="vt-save-"`、`ch4_coflow.label="Air · MFC 2 SLPM"`；未恢复 R223 初装状态——测试机正常测试结果，已记录）。
 - 思考：PostMessage 点击也可作为后续 valentines/ustc-mw 纯 UI 自动化更可靠的手段（不受桌面挂件/鼠标占用影响）；但需注意窗口必须处于可接收消息状态（未最小化）。
+
+### 13.13 R249（2026-12-27 01:11–01:13）：valentines 真实桌面「全局设置」对话框渲染 + 只读模式开关——混合点击（SetCursorPos + PostMessage）生效
+
+- 背景：R248 仅用 PostMessage 点击（不移动真实光标）时本轮巡检点击均未生效（截屏均为主窗口），即便日志 fg=True；R249 改为 **先 `SetCursorPos`（屏幕坐标 = rect.Left + client x, rect.Top+1 + client y）再 `PostMessage` WM_MOUSEMOVE/WM_LBUTTONDOWN/WM_LBUTTONUP（lParam=客户端坐标）**，点击即生效（本轮窗口 hwnd 20843684，rect 418,128–1818,1003，client 1400×875，fg=True）。R247 的保存路径结果仍有效（当时除 PostMessage 外光标可能恰在目标处——待解释，不影响已验证事实）。
+- **实测（valentines，构建 6 `8b11c796…`，`--demo --control-port 47421`，会话 1 计划任务 dsh-alicat-vt41 启动、vt42 动作；LogonUI=0、无进程起始）**：
+  1. **全局设置对话框**（点工具栏「全局设置」client 522,64，截屏 `valentines-20261227/05-global-settings-dialog.png`）：正常打开并渲染——顶部「全局设置」；「设备与数据源」表（设备 CH4/C2H4/N2/Air、Unit A/B/C/D、串口 bus1、表压 0.0 kPa、温度 24.0 ℃、体积流量 0.000 SCCM、质量流量 0.000 SCCM、工作点 0 %、气体 CH4/C2H4/N2/Air、状态 在线、延迟 12–13 ms、每行「设置」按钮；右上「添加设备」「删除设备」）；标签页 **串口(选中)/Excel/安全/显示/运行**；「已配置串口」表（ID bus1、COM 口空、波特率 19200、协议下拉 ASCII）+「添加串口组」「删除选中」；「系统检测到的串口」空表；底部「取消 / 应用 / 保存」。`SendKeys {ESC}` 后对话框关闭（后续截屏已是主窗口）。
+  2. **只读模式开启**（点工具栏「只读模式」client 938,64，截屏 `06-readonly-on.png`）：「只读模式」按钮蓝色高亮 + 锁图标；底部状态栏出现「只读」徽标；日志 01:11:43「已退出演示模式：演示设备与连接已清理。」「只读安全模式已开启：禁止修改流量和阀门，仅轮询/核对。」；右栏「MFC 设备监控 未连接」+「尚未扫描设备」（无卡片）。
+  3. **只读模式关闭**（再点 client 938,64，截屏 `07-readonly-off.png`）：高亮与「只读」徽标消失；日志 01:11:45「只读安全模式已关闭。」（日志 全部 19·信息 18·告警 1）。
+  4. 日志中另可见零点计算行「n2_250 / ch4_coflow: 表压零点取设备连接后 8.2 s 内 31 次读数的平均 101.300 PSIA（698.4 kPa，极差 0.000 PSI），后续表压相对它计算。」——引擎日志同样用 ×6.894757 把 PSIA 换算为 kPa，与 R245 卡片压力换算口径一致。
+  5. 视图切换按钮 (client 1378,152) 在已退出演示、无设备时点击后界面仍「未连接 / 尚未扫描设备」，无可见变化——**未判定**（待有设备或重新演示模式下再测）。
+- 清理：停应用；删任务 `dsh-alicat-vt41/42`（rc=0）；删 `C:\Users\king_\AppData\Local\Temp\alicat-vt`（10 项）复查不存在；无进程；`config.json` 仍 `f41ca3a1…`（4543 B，mtime 00:50:15）未变；LogonUI=0。截图 3 张（05/06/07）已入库 `docs/rust-verify/real-acceptance/valentines-20261227/` 并在 README 追加逐图说明。
+- 同时复核：ustc-mw 01:10 `LogonUI=1`（已重新锁屏）；`--probe-hardware --samples 2` 23:39:44→`ok=false online=0`、01:10:53→`probe_rc=1 ok=false online=0`（仪表仍离线；临时输出目录已删）。真实读数压力复核仍待仪表通电。
