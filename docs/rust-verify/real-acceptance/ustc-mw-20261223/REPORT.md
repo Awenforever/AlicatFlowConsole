@@ -254,3 +254,55 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 (aaw) 第 201 段：设备设置对话框点「保存」时的校验提示和原版逐字一致，并更正第 191 段「空显示名称可沿用旧名」——原版 accept() 先检查：显示名称留空或只有空格 →「显示名称不能为空。」；满量程为 0 →「满量程必须大于 0。」；最大设定为 0 →「最大设定必须大于 0。」；最大设定大于满量程 →「最大设定不能超过满量程。」（旧 Rust 文案「不能大于」）。以上均使对话框保持打开、底部显示该红字、不写配置。仍保持：单位/串口组留空沿用旧值；管径 0 允许；换算比例/换算偏移支持负数（见 (aav)）。差异：Rust 版点「应用」也先做这五项校验（原版「应用」不做，仅把页面收进草稿区，点保存才报），保存结果一致。真机只读验收建议：打开设备设置把显示名称清空点保存 → 应见「显示名称不能为空。」且配置不变（随后恢复名称或取消/× 退出，不要保存未确认改动）；把满量程改 0 点保存 →「满量程必须大于 0。」；最大设定改得比满量程大点保存 →「最大设定不能超过满量程。」；试完取消/× 退出，不要调零、不要通气或写入。保留 (a)–(aav) 中未被本段涉及的注意与安全约束。
 (aax) 第 202 段：设备设置对话框「应用」与「保存」的分工按原版对齐——「应用」只把当前页暂存进草稿区（切设备回来改动还在、不落盘），不走保存时的五项检查（空显示名称点应用会成功暂存并沿用原名称；最大设定大于满量程、满量程或最大设定为 0 都可在应用时暂存）；点「保存」（或在输入框按回车保存）才做那五项检查并显示 (aaw) 的提示文案，有错则对话框不关、配置不写。这一条更正 (aaw) 中“Rust 点应用也先做五项校验”的差异（现已与原版一致）。切设备/应用暂存下来的页面在最终保存时不再逐页重跑这五项检查（与原版一致；整体配置校验仍可能报错）。真机只读验收建议：打开设备设置把显示名称清空点「应用」→ 应出现绿色「…已应用草稿（切换设备不会丢失；点保存写入配置）。」；再点「保存」→ 红字「显示名称不能为空。」且对话框不关、配置不变；随后取消/× 退出（不要保存未确认改动；测试前记下配置不变），不要调零、不要通气或写入。保留 (a)–(aav) 中未被本段涉及的注意与安全约束。
 (aay) 第 203 段：设备设置对话框里切走再切回来的暂存草稿，数值框现在像原版一样自动补全格式（原版切回时把草稿浮点数重新填进数值框，按小数位重绘）：「满量程」「最大设定」3 位小数并加千分位（1234.5 → 1,234.500、600 → 600.000）；「管径」2 位小数（12.5 → 12.50）；「换算比例」「换算偏移」6 位小数（1.5 → 1.500000、-0.5 → -0.500000）。点「应用」的当下屏幕仍显示键入原文，切到别的设备再切回来才变格式化文本（与 (aax) 不冲突：应用成功暂存、草稿保留）。真机只读验收建议：打开设备设置把满量程键入 1234.5（≤1e9；若超过最大设定请同时把最大设定改合法或只看格式后取消）→ 点「应用」→ 切到另一台设备标签 → 切回 → 满量程应显示 1,234.500（键入不当心改坏配置时取消/× 退出，不要保存未确认改动）；不要调零、不要通气或写入。保留 (a)–(aax) 中未被本段涉及的注意与安全约束。
+
+
+## 13. 构建 6 部署与无窗口真机验证（2026-12-26 15:20–15:50）
+
+- 用户通知（15:19 左右）：「Alicat 设备已经通电，你现在可以做你需要的相关测试，但是需要抢占桌面焦点的最好去 valentine 上做，必须要同时连接设备并且抢占桌面焦点的，可以等我通知窗口。」→ 本轮只做**无窗口**工作：构建 6（签名 release）、静默部署到 ustc-mw、SSH 无窗口 CLI 只读探针、无窗口守护进程（`--daemon`）RPC 验证。**没有启动 GUI、没有抢占 ustc-mw 桌面焦点、没有在 valentines 上做焦点操作、没有写 EEPROM、没有通气、没有改 config**；真实 tare 未执行（Unit B 早已写两次不可再调零；本轮只验证持久账本的拒绝路径）。
+- 15:29–15:33 首次无窗口探测（构建 6）：COM3（Prolific serial 6）/ COM4（FTDI ABBCDSQPA）都能打开，但两台仪表均无应答（`--probe-hardware` 两次分别 0/10、0/5 在线；`--link-check-live` ok=false「串口可用但设备无任何回应」；`--scan` found=[]；原生 SerialPort 直询 19200 8N1 每 8–9 秒一轮共 10 轮、15:31:55–15:33:15 两端口均 0 字节）→ 用 `ask_user_question` 报告；用户答复「检查了下，刚刚才通电，请继续测试」→ 重跑全部通过（见下）。该失败探测是仪表尚未上电的物理原因；期间无任何写操作。
+
+### 13.1 构建 6（invictus，本地签名 release；HEAD `ea1455e`，父 `960965d`，R219 后）
+- 命令：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File rust\packaging\build-release.ps1 -Profile release`，环境 `CARGO_NET_OFFLINE=true`（直接 `& script.ps1` 被执行策略拒绝，改用 `powershell.exe … Bypass`）。rc=0，耗时 206.3 s，git HEAD `ea1455e` dirty=0，产物 mtime 15:26:55–15:27:04。
+- 产物（gitignored `rust/dist`，未提交二进制）：
+  - `rust/dist/AlicatFlowConsole/AlicatFlowConsole.exe`：40,587,808 B，sha256 `8b11c796befbcdeb4dcf553c6556d29ab4da511c52aacde9c8e42e490d657153`（[:16] `8b11c796befbcdeb`），FileVersion 0.4.0，Authenticode **Valid**，签名者 CN=Alicat Lab, O=Alicat, OU=Manifold Vision, C=CN（指纹 ACA01F1160A258B90AC878F2863919796AA3C390），带 DigiCert SHA256 RSA4096 时间戳（Timestamp Responder 2026 1）。
+  - `rust/dist/AlicatFlowConsole/AlicatFlowConsole-uninstall.exe`：31,654,944 B，sha256 `7d9b02aa538687a2bd63220bfde9dfe46b9fefa0a9ee46975dc4f99405273abe`，Valid，带时间戳。
+  - `rust/dist/installer/setup.exe`：32,059,424 B，sha256 `5039bc49c8b6a4b2208257dff08794c07b2d04d96fb6c3167e3091b318de20d7`，Valid，带时间戳。
+  - `rust/dist/payload.zip`：37,354,134 B，sha256 `94a733eb4ed67f4615374f576f3e20e6fc6e762791e630fec87a0098250b26d3`。
+- **构建 6 包含第 119–203 段**（源码 `ea1455e`）；旧「构建 5 将包含 / 构建 6 将包含第 119–203 段」的待办至此落地。
+
+### 13.2 部署（ustc-mw，静默、不抢占焦点）
+- 部署前只读侦察：安装版为**构建 4** `0930e976c87b0863c…`（40,078,880 B，mtime 2026-12-23 19:33:12）；`config.json` f1787d3a535c30d547c07dbc070ad72d309fc0c1687d4d73f72a64955ec34340（5976 B，mtime 12-21 02:05:53）未变；无 AlicatFlowConsole 进程；ProgramData 有陈旧 `alicat-console.lock`（24 B）与 `session.running`（7 B，12-23 19:33），无 `tare-history.json`。
+- `scp` 把 `setup.exe` + `payload.zip`（另加辅助脚本）传到 `C:\Users\wmw\AppData\Local\Temp\alicat-deploy-ea1455e`，远端 sha256 与本地一致（setup `5039bc49…de20d7`、payload `94a733eb…b26d3`）；备份 config 到临时目录 `config.backup.json`（5976 B）。
+- `setup.exe --silent --scope machine -Wait` → **installer_rc=0**；安装后 `AlicatFlowConsole.exe` sha256 = `8b11c796…d657153`（40,587,808 B，Valid + 时间戳，mtime 15:28:43）；`config.json` 前后 sha 均为 `f1787d3a…34340`（5976 B，**未变**）；无 AlicatFlowConsole 进程。
+- **首启前读 config 关键值（只读）**：`ui_scan_confirmed = true`；`ui_splitter_state` 为空串；`devices`：`scan_a`（label He A · COM3，unit A，port_id bus1，role diluent，full_scale=0，max=0，pipe=0，gas=He，unit=SLPM）、`scan_b`（label CH4 B · COM4，unit B，port_id port2，role fuel，full_scale=0，max=0，pipe=0，gas=CH4，unit=SCCM）以及 `ch4_main`、`c2h4_500`、`n2_250`、`ch4_coflow`（后四台 full_scale/max 500/500/250/2000，port_id 均 bus1）；`ports`：bus1=COM3 19200 ascii、port2=COM4 19200 ascii。→ 按 §12(a)：`ui_scan_confirmed=true` 且有设备，构建 6 GUI 启动后约 250 ms 应自行连接（GUI 启动未在本轮做，待窗口通知）。
+- 证据文件：`docs/rust-verify/real-acceptance/ustc-mw-20261226/`（见 13.5）。
+
+### 13.3 无窗口真机只读验收（构建 6 CLI，ustc-mw，SSH；用户 15:40 确认仪表通电后）
+- `--port-report --port-report-json` rc=0：present=[COM1, COM3, COM4]；COM3 Prolific `open_ok=true` serial 6；COM4 FTDI `open_ok=true` serial ABBCDSQPA；likely_holders=[GameViewer.exe, GameViewerHealthd.exe, GameViewerServer.exe, GameViewerService.exe]（与 12-23 相同；未阻止打开）。
+- `--probe-hardware --samples 10 --interval-ms 250`（time 2026-12-26T15:41:06）rc=0：**ok=true，read_only=true，online 2/2，duration 5.52 s，各 10/10 样本**；`connection_warnings` 仅 `scan_a: 命令 "A" 失败：等待响应超时（0.45s）`（冷启动首次命令超时，日志显示自动重试第 1 次 0.5 s 后「He A · COM3（Unit A / bus1）通讯恢复」，最终 10/10 在线）。
+  - `scan_a`（He A · COM3）：last `{gas: He, pressure: 14.96 PSIA, temperature: 23.58 ℃, mass_flow: 0, volumetric_flow: 0, setpoint: 0, gauge_zero: 14.963, status: [], error: 无}`；平均延迟 42 ms。注：probe JSON 里 scan_a 的 `unit_label` / `unit_label_snapshot` 为空串（同一次会话的 daemon snapshots 为 SLPM，见 13.4）——记为待观察的小差异，不阻塞。
+  - `scan_b`（CH4 B · COM4）：last `{gas: CH4, unit_label: SCCM, pressure: 14.94 PSIA, temperature: 23.61 ℃, mass_flow: 0, volumetric_flow: 0, setpoint: 0, total: 0, gauge_zero: 14.94, status: [], error: 无}`；平均延迟 37.7 ms。log 含「INFO B: 设定值方言自动识别为 明文」「INFO 已连接 1/2 台设备；请先处理离线设备。」（首轮 scan_a 超时时的中间状态，随后恢复）「INFO He A · COM3（Unit A / bus1）通讯恢复。」。
+- `--link-check-live` rc=0：**ok=true**，units=[A, B]；bus1 COM3 `opened=true reused=true`，「复用当前连接 · 链路正常」，A 48 字节 32.2 ms，hex `41 20 2B 30 31 34 2E 39 36 … 48 65 0D`（`A +014.96 +023.59 … He\r`），B not_on_this_port；port2 COM4 `opened=true reused=true`，「复用当前连接 · 链路正常」，B 59 字节 38.4 ms，hex `42 20 2B 30 31 34 2E 39 34 … 43 48 34 0D`（`B +014.94 +023.61 … CH4\r`），A not_on_this_port。
+- `--scan --output` rc=0（25.2 s）：ports=[COM1, COM3, COM4]，port_errors={}，**found 3 台**：COM3 unit A / He（raw `A +014.97 +023.60 +00.000 +00.000 00.000     He`）；COM3 unit E / Air（raw `E +015.06 +023.56 +0000.0 +0000.0 0000.0     Air`）；COM4 unit B / CH4（raw `B +014.94 +023.64 +000.00 +000.00 +000.00 +000000.0    CH4`）。与 12-23 的发现一致（COM3 上 A 与 E 两台、COM4 上 B）；未改配置、未纳入第三台。
+- CLI 跑完后 `config.json` sha 仍 `f1787d3a…34340`；无 AlicatFlowConsole 进程残留。
+
+### 13.4 无窗口守护进程 RPC（构建 6 `--daemon`；未启动 GUI）
+- 方法：同一 SSH 会话内 `Start-Process AlicatFlowConsole.exe --daemon --daemon-port 47310 --config C:\ProgramData\AlicatFlowConsole\config.json -WindowStyle Hidden`（pid 82012，`MainWindowHandle=False`、`Responding=True`，stdout `alicatd listening on 127.0.0.1:47310 (rpc 47311)`，stderr 空）；RPC 走 `127.0.0.1:47311`，4 字节大端长度 + JSON `{method,args}`。注意：daemon 启动后直接 `connected` RPC 返回 `false`（`main_loop` 的 `start` 只 `bus.connect()`，不置 `eng.connected`），按既有用法先调用 RPC `connect`。
+- `connect` → `{ok:true, result:{connected:true, message:「已连接 2/2 台设备。」…}}`；1 s 后 `snapshots` 2/2 online：
+  - `scan_a`：online=true，gas=He，unit_label=**SLPM**，mass_flow=0，volumetric_flow=0，pressure=14.92，temperature=24.28，setpoint=0，gauge_zero=14.928，latency_ms=32.8861，error=""，status=[]，raw `A +014.92 +024.28 +00.000 +00.000 00.000     He`。
+  - `scan_b`：online=true，gas=CH4，unit_label=**SCCM**，mass_flow=0，volumetric_flow=0，pressure=14.94，temperature=24.43，setpoint=0，total=0，gauge_zero=14.938333…，latency_ms=39.9794，error=""，status=[**HLD**]，raw `B +014.94 +024.43 +000.00 +000.00 +000.00 +000000.0    CH4 HLD`。
+  - 其余 4 台 cfg 设备（c2h4_500、ch4_main、ch4_coflow、n2_250）offline（与 12-23 同，config 未改）；`poll_all` 返回 3189 B。
+- RPC `link_check` → ok=true（result.ok=true）：bus1/COM3 `reused=true`「复用当前连接 · 链路正常」A 48 B 32.5 ms；port2/COM4 `reused=true`「复用当前连接 · 链路正常」B 63 B 47 ms → 在持有串口的守护进程内复用活动传输做链路自检（对应 §8 第 3 条 GUI「链路自检」拒绝访问问题的修复路径；GUI 内点击仍待窗口通知）。
+- **跨进程 600 s 账本守卫的拒绝路径（不写 EEPROM）**：
+  - 事前 `C:\ProgramData\AlicatFlowConsole\logs\tare-history.json` 不存在（`ledger_existed_before=False`）。写入临时账本 `{"version":1,"tare_at_unix":{"B":1798271206}}`（Unix 1798271206 = UTC 07:46:46 = 15:46:46 +0800），sha256 `bcc6af430fa8617e6ec5bd85aa466af9fd0a254381fcb23b202e5a939f607c78`。
+  - RPC `tare_device ["scan_b", true, 600.0]` → `{ok:true, result:[false, 「CH4 B · COM4: 距上次调零不足 600 秒，请等待 600 秒（保护 EEPROM）。」]}`（引擎 `tare_device` 在 real-bus 账本守卫 `persisted_tare_wait` 先行返回，早于 `note_eeprom_write`/`bus.tare_device`，见 `alicat-core/src/engine.rs` 947–960）。
+  - 调用后账本 sha 仍 `bcc6af43…607c78`、内容仍 `{"version":1,"tare_at_unix":{"B":1798271206}}`（成功调零会写入新的 B 时间戳）；随后 `snapshots` 仍 2/2 online（scan_b raw `B +014.93 +024.43 +000.00 +000.00 +000.00 +000000.0    CH4 HLD`，gas 仍 CH4、无错误）；`config.json` sha 仍 `f1787d3a…34340`。→ **拒绝路径真实生效、未触达仪表 EEPROM；Unit B 未再被调零（12-23 已写两次）。**
+  - 脚本仅当账本 sha 不变才删除；`ledger_deleted=True`、`exists_after=False`（最终复查亦 `ledger_exists=False`）。
+- RPC `shutdown` → `{ok:true, result:true}`；2 s 后无 AlicatFlowConsole 进程（离场复查 `procs=` 空）。
+- 本轮 RPC 只调用了 `connected/read_only/connect/snapshots/poll_all/link_check/tare_device(被拒)/shutdown`；**未调用** `manual_setpoint`、`apply_condition`、`shut_all`、`change_gas`、`change_units`、任何成功的 `tare_device`（也不会去调用）。daemon 未带 `--read-only`（否则 `tare_device` 在只读闸即返回，到不了账本守卫；`read_only` RPC 实测 false），除被拒的 `tare_device` 外全部是只读 RPC。
+
+### 13.5 离场状态、证据与仍待窗口通知的项
+- 离场复查（ustc-mw）：安装 exe sha256 仍 `8b11c796…d657153`；`config.json` 仍 `f1787d3a…34340`（5976 B）；`logs/tare-history.json` 不存在；ProgramData 顶层文件无新增（`alicat-console.lock`/`session.running` 仍是 12-23 旧文件未触碰；logs 最新仍 12-23）；无 AlicatFlowConsole 进程；远端临时目录 `C:\Users\wmw\AppData\Local\Temp\alicat-deploy-ea1455e`（26 项，含 setup.exe/payload.zip/脚本/rt 输出/config 备份）已删、不存在；未改 `C:\AlicatRig`；未改系统全局 git 配置。
+- 证据（已入库）：`docs/rust-verify/real-acceptance/ustc-mw-20261226/README.md`、`probe-hardware.json`、`link-check-live.json`、`scan.json`、`port-report.json`、`daemon-rpc-result.txt`（含 snapshots/link_check/tare 拒绝/账本前后 sha/config sha/shutdown）、`daemon-stdout.txt`、`daemon-stderr.txt`。
+- **仍待用户通知窗口后执行（都需要 ustc-mw GUI 抢占桌面焦点）**：构建 6 GUI 首启（`ui_scan_confirmed=true` 已读；应符合约 250 ms 自动连接、2/2；`state` 控制口回复含 unit_text/enabled/status、设置修改后立即可见；guarded 的 GUI 内「链路自检」点击（daemon 侧 RPC 已 ok=true）；GUI 控制口 `gas` 真机测试（Unit B → N2 再回 CH4，会写 Unit B EEPROM 两次——12-23 已授权，本次未做）；控制口 `set`/`zero` 仅拒绝/WARN 路径（full_scale=0 配置下不发写帧，12-23 已授权）；第 123–203 段的界面行为目视验收。** 仅需桌面焦点而不需要设备的 UI 操作可按用户指示改在 valentines 上做（本轮未做）。
+- 附：本轮首次探测（15:29–15:33）0 台应答的根因由用户确认仪表「刚刚才通电」；不是代码或接线缺陷（15:41 起重跑全部 ok）。

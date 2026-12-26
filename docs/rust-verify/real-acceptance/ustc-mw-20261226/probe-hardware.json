@@ -1,0 +1,175 @@
+{
+  "app": "AlicatFlowConsole",
+  "config": "C:\\ProgramData\\AlicatFlowConsole\\config.json",
+  "connect_message": "已连接 1/2 台设备；请先处理离线设备。",
+  "connect_ms": 2464.6,
+  "connect_ok": true,
+  "connection_warnings": [
+    "scan_a: 命令 \"A\" 失败：等待响应超时（0.45s）"
+  ],
+  "devices": [
+    {
+      "all_online": true,
+      "data_table": {},
+      "data_table_keys": [],
+      "device": "scan_a",
+      "distinct_frames": 4,
+      "error_samples": 0,
+      "label": "He A · COM3",
+      "last": {
+        "gas": "He",
+        "gauge_zero": 14.963000000000003,
+        "mass_flow": 0.0,
+        "pressure": 14.96,
+        "setpoint": 0.0,
+        "status": [],
+        "temperature": 23.58,
+        "total": null,
+        "unit_label": "",
+        "volumetric_flow": 0.0
+      },
+      "last_error": "",
+      "latency_ms_avg": 42.0,
+      "latency_ms_max": 126.5,
+      "latency_ms_min": 32.0,
+      "latency_ms_p95": 126.5,
+      "mass_unit": "",
+      "online_samples": 10,
+      "port_id": "bus1",
+      "pressure_unit": "",
+      "sample_frames": [
+        "A +014.98 +023.58 +00.000 +00.000 00.000     He",
+        "A +014.96 +023.58 +00.000 +00.000 00.000     He",
+        "A +014.96 +023.57 +00.000 +00.000 00.000     He"
+      ],
+      "table_rows_count": 0,
+      "table_rows_head": [],
+      "unit_id": "A",
+      "unit_label_snapshot": ""
+    },
+    {
+      "all_online": true,
+      "data_table": {
+        "abs press": {
+          "max": "",
+          "min": "",
+          "unit": "PSIA"
+        },
+        "error": {
+          "max": "",
+          "min": "3",
+          "unit": "ADC"
+        },
+        "flow temp": {
+          "max": "",
+          "min": "",
+          "unit": "`C"
+        },
+        "gas": {
+          "max": "",
+          "min": "",
+          "unit": "6"
+        },
+        "mass flow": {
+          "max": "",
+          "min": "",
+          "unit": "SCCM"
+        },
+        "mass flow setpt": {
+          "max": "",
+          "min": "",
+          "unit": "SCCM"
+        },
+        "mass total": {
+          "max": "",
+          "min": "",
+          "unit": "Scm3"
+        },
+        "status": {
+          "max": "",
+          "min": "3",
+          "unit": "LCK"
+        },
+        "unit id": {
+          "max": "",
+          "min": "",
+          "unit": "1"
+        },
+        "volu flow": {
+          "max": "",
+          "min": "",
+          "unit": "CCM"
+        }
+      },
+      "data_table_keys": [
+        "abs press",
+        "error",
+        "flow temp",
+        "gas",
+        "mass flow",
+        "mass flow setpt",
+        "mass total",
+        "status",
+        "unit id",
+        "volu flow"
+      ],
+      "device": "scan_b",
+      "distinct_frames": 3,
+      "error_samples": 0,
+      "label": "CH4 B · COM4",
+      "last": {
+        "gas": "CH4",
+        "gauge_zero": 14.94,
+        "mass_flow": 0.0,
+        "pressure": 14.94,
+        "setpoint": 0.0,
+        "status": [],
+        "temperature": 23.61,
+        "total": 0.0,
+        "unit_label": "SCCM",
+        "volumetric_flow": 0.0
+      },
+      "last_error": "",
+      "latency_ms_avg": 37.7,
+      "latency_ms_max": 49.2,
+      "latency_ms_min": 35.7,
+      "latency_ms_p95": 49.2,
+      "mass_unit": "SCCM",
+      "online_samples": 10,
+      "port_id": "port2",
+      "pressure_unit": "PSIA",
+      "sample_frames": [
+        "B +014.94 +023.60 +000.02 +000.02 +000.00 +000000.0    CH4",
+        "B +014.94 +023.60 +000.00 +000.00 +000.00 +000000.0    CH4",
+        "B +014.94 +023.61 +000.00 +000.00 +000.00 +000000.0    CH4"
+      ],
+      "table_rows_count": 0,
+      "table_rows_head": [],
+      "unit_id": "B",
+      "unit_label_snapshot": "SCCM"
+    }
+  ],
+  "duration_s": 5.52,
+  "enabled_devices": 2,
+  "interval_ms": 250,
+  "log": [
+    "WARN He A · COM3（Unit A / 串口 bus1）自动重试第 1 次，0.5s 后重新轮询；最近错误：命令 \"A\" 失败：等待响应超时（0.45s）",
+    "INFO B: 设定值方言自动识别为 明文",
+    "INFO 已连接 1/2 台设备；请先处理离线设备。",
+    "INFO He A · COM3（Unit A / bus1）通讯恢复。"
+  ],
+  "mode": "probe-hardware",
+  "ok": true,
+  "online_devices": 2,
+  "port_errors": {},
+  "port_names": {
+    "bus1": "COM3",
+    "port2": "COM4"
+  },
+  "read_only": true,
+  "round_ms_avg": 81.0,
+  "round_ms_max": 175.8,
+  "rounds_per_second": 12.35,
+  "samples_requested": 10,
+  "time": "2026-12-26T15:41:06"
+}
