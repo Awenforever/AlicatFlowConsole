@@ -580,3 +580,9 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - **改动（`widgets.rs`）**：新增 `device_glyph`（完整 ROLE_BY_GAS 17 项 + trim/uppercase + 精确/前缀/包含回退）→ `role_mark`（上述 15×16 曲线填充/描边，`cubic_pts` 16 分段采样，`filled_path` 用 `egui::epaint::PathShape` 支持凹形火焰填充；白色内椭圆采样多边形 α130/α150）；`Icon::Flame`/`Icon::Drop` 同时改为 `icons.py` 18×18 fuel/diluent **描边**路径（当前仅备用于其它图标，device_glyph 不再使用；`Icon::Leaf` 不变）。首次编译两处 `Pos2` 解构 + 缺 `PathShape` 导入修正。
 - **验证**：重编译后 3 项测试全过：`snapshot_main_demo_excel_selected` ok（4.79 s）、`snapshot_main_demo_excel_grid` ok（3.72 s）、`hover_matrix_device_card_ring_in_list_and_grid_views` ok（15.01 s）。新快照覆盖 `docs/rust-verify/ui/main_demo_excel_selected.png`、`main_demo_excel_grid.png`；并排图 `compare_r269_role_glyphs_py_ref_vs_rust.png`（上 Python 3138d28 列表头，下 Rust R269）：Rust 现为蓝色实心曲线火焰（尖端+柔白内椭圆），与 Python 角色图标一致；水滴/波/unknown 同理按源码路径绘制。
 - **说明**：R269 在 build 10 之后提交，两机 build 10（`f403b3b1…`）不含此角色图标修正，待 build 11；本轮只重跑 3 项相关测试，全量 254 上次全绿在 `ff41fe9`（§13.31）。valentines 仍锁屏/熄屏（12:52 探测屏幕像素全黑），构建 11 真机截图仍待解锁。
+
+### 13.35 R270（2026-12-27 13:54–14:08）：`e880a86` 上全量测试 **254 passed / 0 failed**（825.29 s）
+
+- 命令：`cargo test -p alicat-app --bin AlicatFlowConsole -- --test-threads=1`（TEMP/TMP/TMPDIR→工作区 scratch，CARGO_NET_OFFLINE=true）；测试二进制已在前一步 3 项验证时编译好，本轮直接执行 13:54→14:08：**254 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 825.29 s**，rc=0。
+- 覆盖 HEAD `e880a86`（= `0c4d055` 文档 + `e880a86` R269 角色图标 RoleEmoji 精确移植；产品代码含 R263 列对齐与 R260 列表排版）：R269 的 3 项重跑测试、全部卡片/仪表盘/列表/网格快照与交互测试、R264 确定性 drag-grip 时序测试全部通过。
+- 全量测试改写的 docs PNG 已 git checkout 还原；worktree clean。valentines 13:54 探测屏幕 200×200 仍全黑（锁屏/熄屏），两机 build 10（`f403b3b1…`）不含 R263/R269，待 build 11 部署与解锁补拍。
