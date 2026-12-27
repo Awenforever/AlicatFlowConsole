@@ -5547,16 +5547,21 @@ fn card_drag_grip_reorders_and_persists_ui_card_order_like_python() {
     let g_c2 = grip_of(h1.state(), "c2h4_500");
     let cards = h1.state().last_card_rects.clone();
     h1.event(egui::Event::PointerMoved(g_c2.center())); h1.step(); h1.step();
+    // Deterministic dwell clock for the 40 ms "below 90 ms threshold" check: the hysteresis reads
+    // card_drag_clock_override, so a slow render after the sleep can never turn the hold into a commit.
+    let drag_clock = std::time::Instant::now();
+    h1.state_mut().card_drag_clock_override = Some(drag_clock);
     press(&mut h1, g_c2.center(), true);
     h1.event(egui::Event::PointerMoved(egui::pos2(g_c2.center().x, g_c2.center().y + 10.0))); h1.step(); h1.step();
     assert_eq!(h1.state().card_drag.as_ref().map(|d| d.device_id.clone()), Some("c2h4_500".to_string()));
     let q1 = cards[1].1.center();
     h1.event(egui::Event::PointerMoved(q1)); h1.step();
     assert_eq!(h1.state().card_drag.as_ref().unwrap().candidate, Some(1));
-    std::thread::sleep(std::time::Duration::from_millis(40));
+    h1.state_mut().card_drag_clock_override = Some(drag_clock + std::time::Duration::from_millis(40));
     h1.event(egui::Event::PointerMoved(egui::pos2(q1.x + 3.0, q1.y + 2.0))); h1.step();
     assert_eq!(h1.state().card_drag.as_ref().unwrap().order, after, "40 ms hold is below the 90 ms threshold: no commit");
     assert_eq!(h1.state().card_drag.as_ref().unwrap().candidate, Some(1));
+    h1.state_mut().card_drag_clock_override = None;
     // wobble back to its own slot: the candidate is discarded, nothing commits
     let own = cards[0].1.center();
     h1.event(egui::Event::PointerMoved(own)); h1.step();
