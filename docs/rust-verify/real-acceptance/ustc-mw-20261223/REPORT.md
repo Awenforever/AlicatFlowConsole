@@ -543,3 +543,13 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - **处置（仅测试 `snapshot_tests.rs`）**：在步骤 (5) 拖拽开始前记录 `let drag_clock = Instant::now(); h1.state_mut().card_drag_clock_override = Some(drag_clock);`；在 40 ms 检查处不再 `thread::sleep(40)`，改为 `h1.state_mut().card_drag_clock_override = Some(drag_clock + Duration::from_millis(40))` 再发 PointerMoved+step；两条断言通过后 `card_drag_clock_override = None`，后续 grid/离线卡拖拽继续用真实时钟（其 sleep 120 ms ≥ 90 ms 不受影响）。不改产品代码。
 - **验证**：重编译后单跑 `card_drag_grip_reorders_and_persists_ui_card_order_like_python` → **ok（14.52 s）**。R263 全量其余 253 项已通过；本改动仅测试文件，需在提交后再跑一轮整轮全量确认 254/254。
 - **过程备注**：本段因工具调用中断遗留两批挂起 cargo/rustc（其 jobserver 管道断开，CPU 不再增长）→ 核对命令行后 Stop-Process 终止；重新 cargo test 后 normal（编译在内存压力下较慢：rustc 11:18→11:27 出完警告，link.exe 11:27→11:42 完成 2.5 GB 链接，测试 14.52 s）。
+
+### 13.30 R265（2026-12-27 11:53–11:56）：用户解锁 valentines → 构建 9 真机 125% DPI 网格/列表/返回三图成功（列表 R260 新排版首次真机确认）；修正锁屏判据
+
+- 用户通知「valentines 已解锁，随时可用」。首次截图任务在预检 `LockApp` 存在时直接 ABORT；但进一步诊断（会话 1 任务 `GetCursorPos` → **ok=True**、pos=1514,1041、前台窗口句柄 3803310；`CopyFromScreen` 200×200 PNG 成功）证明桌面已可访问。→ **锁屏判据再修正：`LockApp.exe`（pid 28948，start 2026-12-26 22:58:46）在用户解锁后仍常驻，不能只看 LockApp 计数；`LogonUI` 亦只在密码提示时出现；可靠判据是交互探测（GetCursorPos ok=True 且 CopyFromScreen 成功/非黑）**（见记忆 `m_01MATCXN3FRSPAVMM4GB` 修订）。去掉该预检（仅保留 LogonUI=0 检查）后一次任务成功。
+- 同一会话 1 任务 `dsh-alicat-b9cap`（`VALENTINES\king_` /it /rl highest）：启动构建 9 `--demo --control-port 47421`（pid 42304，session 1，hwnd 919430，rect 418,128–1818,1003 = client 1400×874 物理 = 逻辑 1120×700，125% DPI），fg=True，`ScreenSaveActive=0`；截图三张（见 `valentines-20261227/README` 追加）：
+  - `32-build9-grid-125dpi.png`：网格 2×2 新卡片（与 R257 一致；带 session.running 遗留崩溃恢复 toast）。
+  - `33-build9-list-125dpi.png`：**列表视图 R260 排版真机确认**——gas 名称 17px semibold + glyph 23×25；列标题 10.4px #667085；实际读数 0.000 蓝色 **mono 22px 双描 semibold** + sccm 11.2px #667085；设定 0.000 黑色 **mono 15.5px** + sccm 9.5px #98A2B3；顶行红温度计 24.0 ℃ / 紫压力表 698.4 kPa / 蓝风线 —（12px #667085）；3 竖条来源/齿轮/拖拽点；趋势刻度 0.02/0.00/-0.02 + 曲线；4 条设备色 蓝/绿/橙/紫 与 Python 参考一致。列起点仍是旧 `cr.left()+23`（R263 对齐未含在构建 9 中，待 build 10）。
+  - `34-build9-grid-return-125dpi.png`：再点 (1341,147) 切回网格。
+- 清理：停 pid 42304；删任务 `dsh-alicat-b9cap`、`dsh-alicat-diag3`（rc=0）；删 `alicat-vt`（10 项）复查不存在；无进程；exe 保持构建 9；config 4563 B `107e135e…` mtime 01:58:55 未变；无 tare-history；LogonUI=0；ss=0/0/0。
+- 待办：构建 build 10（含 R263 列对齐 + R264 测试修复，产品代码即 5c49b1b/ff41fe9）部署 valentines/ustc-mw 并复拍列表/网格；`ff41fe9` 全量 254 正在后台运行（`full264.log`）。

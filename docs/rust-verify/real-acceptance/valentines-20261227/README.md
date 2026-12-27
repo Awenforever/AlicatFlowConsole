@@ -94,3 +94,15 @@
 | `31-build8-grid-return-125dpi.png` | 再点同一图标 → 切回 2×2 网格视图（确认 toggle 双向生效）。 |
 
 注：该次点击任务的 `GetForegroundWindow` 为 False（AttachThreadInput 抢焦点未成功）但 `SetCursorPos`+`PostMessage` 点击仍生效；此前两次失败是因为旧会话的窗口在闲置 1 小时后已被隐藏/最小化（EnumWindows 取不到窗口，截图仅 154–6471 B）；杀掉重启后窗口恢复正常（hwnd 19861102）。清理：停 pid 40352；删任务 b8a/b8s/b8t/b8u；删 alicat-vt（14 项）复查不存在；无进程；config 4563 B/107e135e…/mtime 01:58:55 未变；无 tare-history；LogonUI=0。
+
+## 追加（R265，2026-12-27 11:53–11:54）：构建 9 真机 125% DPI 复拍成功（列表排版 R260）
+
+构建 9 = `1738196ce55918d139fa8c441bd7b579e9186a81484b42fdf448b11fa7040e48`（40,592,416 B；含 R260 列表排版，**尚未含** R263 列起点对齐）。用户 11:5x 解锁 valentines；注意锁屏判据修正：**`LockApp.exe` pid 28948 自 2026-12-26 22:58:46 起常驻，即使用户解锁后仍在**，不能只看 `LockApp` 计数就判定锁屏；`LogonUI` 也只在密码提示时出现。可靠办法是运行交互探测（会话 1 任务 `GetCursorPos` 返回 ok=True 且 `CopyFromScreen` 成功/小图非黑）。本次实测 cursor_ok=True、CopyFromScreen 200×200 成功，随后同一任务（`dsh-alicat-b9cap`）启动 `--demo --control-port 47421` 并一次完成三张截图：pid 42304、session 1、hwnd 919430、rect 418,128–1818,1003（client 1400×874 物理 = 逻辑 1120×700，125% DPI），fg=True，`ax=0`（ScreenSaveActive=0）。
+
+| 文件 | 内容 |
+|---|---|
+| `32-build9-grid-125dpi.png` | 构建 9 网格（4/4 在线 2×2 新卡片，与 R257 证据一致；底部有强制结束遗留 session.running 导致的崩溃恢复 toast，右下角桌面猫装饰遮住状态栏一角，不影响证据）；日志 全部 16·信息 15·告警 1·错误 0，零点行 698.4 kPa。 |
+| `33-build9-list-125dpi.png` | **构建 9 真机列表视图（R260 新排版）**：`SetCursorPos`+`PostMessage` 点击视图翻转图标 client(1341,147) → 右侧面板加宽为列表目标，4 条列表卡（第 4 条 Air 底部被操作栏遮住一半可滚动）：CH4▾ + `Unit A · MC-L-500 · 500 SCCM`（名称 17px semibold、glyph 23×25）、列标题「实际流量/设定流量」10.4px #667085、实际读数 **0.000** 蓝色 mono 22px（双描 semibold）+ sccm（11.2px #667085）、设定 **0.000** 黑 mono 15.5px + sccm（9.5px #98A2B3）、顶行 红温度计 24.0 ℃ / 紫压力表 698.4 kPa / 蓝风线 —（12px #667085）、来源 3 竖条 + 齿轮 + 拖拽点、右侧趋势刻度 0.02/0.00/-0.02 与水平曲线；四卡设备色 蓝/绿/橙/紫。与 Python 参考 `main_demo_connected.png` 的字体大小/等宽字形/颜色/图标对照一致（列起点仍为旧 +23，R263 对齐未含在构建 9 中，待 build 10）。 |
+| `34-build9-grid-return-125dpi.png` | 再点同一图标 → 切回 2×2 网格（无 toast 遮挡的网格画面，含桌面猫在右下边缘）。 |
+
+清理：停 pid 42304；删任务 `dsh-alicat-b9cap`、`dsh-alicat-diag3`（rc=0）；删 `alicat-vt`（10 项）复查不存在；无进程；exe 仍构建 9 `1738196c…`；config 4563 B/`107e135e…`/mtime 01:58:55 未变；无 tare-history；LogonUI=0；ScreenSave=0/0/0。
