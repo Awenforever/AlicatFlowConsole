@@ -709,3 +709,10 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 覆盖：R278（读数放大/弧带加粗/遥测行整卡居中/扫描图标 icons.py 移植）+ R280（离线列表卡删除重复「等待数据」）后的全部 254 项（含 `snapshot_main_disconnected_shows_configured_devices`、`snapshot_main_demo_excel_grid`、`snapshot_main_empty_demo`、`grid_tile_state_ink_alert_badge_and_snapshot`、`hover_matrix_device_card_ring_in_list_and_grid_views`、`card_alarm_badges_and_strips`、矩阵/设置/诊断等全部快照与交互测试）。
 - 说明：全量运行把 2 张测试直接写入的 docs PNG（gauge_tolerance_10pct_card.png、ui_trend_chart_list.png）改写，已 `git checkout --` 还原；其余 target/ui-snapshots 为测试输出目录（不入库）。此前 R278 全量 1336.99 s（449e7a3 前工作树内容一致）也全绿；本次为最终 HEAD 复核。
 - 状态：两机均构建 13（`f4091c96…`，含 R278+R280）；P6 用户整体签收仍待用户复看；满量程问题仍待用户决定。旧 Python 3138d28 未改。
+
+### 13.48 R283（2026-12-27 20:54–21:01）：构建 13 在 valentines 125% 真机冒烟并拍得最终画面（R278 四项一次看清；R280 已由快照验证）
+
+- 构建 13（exe `f4091c96…`，40,610,848 B；含 R278 四项 + R280 离线占位修复）部署后 125% 真机冒烟：会话 1 唤醒显示（`SetThreadExecutionState 0x80000003` + 鼠标微动 + F15）→ `--demo --control-port 47421`（任务 `dsh-alicat-v13smoke`）：pid 23468，hwnd 145230660，rect 418,128–1818,1003（1400×874 物理 = 1120×700 逻辑 @125%），fg=True；非黑采样 3068/3080。
+- 证据 `valentines-20261227/47-build13-grid-125dpi.png`（214,021 B）+ README 追加：四卡读数「0.000」放大（彩色、填满主表盘下半）；主表盘弧带加粗（彩色半弧/灰色空槽同宽，约 12.5 物理 px）；遥测行（红温度计 24.0 ℃ / 紫压力 698.4 kPa / 蓝风线 —）在整张卡片内居中；顶栏「扫描设备」双弧+点图标与文字垂直居中。R269 角色图标（蓝火焰/绿火焰/橙水滴/紫三条波）、4/4 在线、日志 全部12·信息11·告警1·错误0；告警 1 与底部 toast 为强制结束遗留的「上次运行未正常退出，已重新接管设备；设定值请确认后再继续。」（预期）；左下角黑猫为用户第三方桌面宠物。
+- 清理：停 pid 23468；删任务 `dsh-alicat-v13smoke`；删 `alicat-v13smoke`（4 项）；无进程/无任务/目录不存在；`tare-history.json` 不存在；**config 仍 4563 B / `107e135e7b7842a294617224073b7f27747282bac36d4cc1e2c4d40e1c8b6bed` / mtime 2026-12-27 01:58:55 未变**；exe 仍构建 13。
+- 状态：两机均构建 13；R278 四项在构建 12（44–46）与构建 13（47）真机 125% 均可见，R280 由重生成快照 `ui_main_disconnected.png` 验证；最终 HEAD 全量 254 passed（§13.47）。P6 用户签收与满量程决定仍待用户。旧 Python 3138d28 未改。
