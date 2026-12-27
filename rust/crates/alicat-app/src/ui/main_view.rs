@@ -7028,7 +7028,9 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             let sw0 = widgets::text_width(ui, "—", &sf0);
             let set_x = col_x + label_w.max(vw + 4.0 + unit_w) + 12.0;
             widgets::text(&cp, pos2(set_x, l_y), Align2::LEFT_CENTER, "设定流量", lf.clone(), label_ink);
-            widgets::text(&cp, pos2(right - 230.0, l_y), Align2::LEFT_CENTER, "等待数据", lf.clone(), SUBTLE);
+            // R280: the empty-trend words 等待数据 belong to the FlowTrendChart only (Python trend.py:134 —
+            // the only 等待数据 in the reference). A second copy drawn here at right−230 overlapped the
+            // chart's own placeholder ("等待数据" doubled, see ui_main_disconnected.png before R280).
             widgets::text_thick(&cp, pos2(col_x, v_y), Align2::LEFT_CENTER, "—", vf.clone(), Color32::from_rgb(0x9A, 0xA6, 0xB8));
             widgets::text_thick(&cp, pos2(set_x, v_y), Align2::LEFT_CENTER, "—", sf0, Color32::from_rgb(0x9A, 0xA6, 0xB8));
             widgets::text(&cp, pos2(col_x + vw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, actual_unit_font.clone(), meta_ink);

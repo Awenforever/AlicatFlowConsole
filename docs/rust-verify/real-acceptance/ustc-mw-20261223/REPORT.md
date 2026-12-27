@@ -687,3 +687,11 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
   - `45-build12-list-r278-125dpi.png`（200,058 B）：翻转列表视图正常，toolbar 扫描图标同样对齐，R263 列对齐/R269 图标不变，Air 卡底部部分可见可滚动。`46-build12-grid-back-r278-125dpi.png`（229,475 B）回网格一致。
 - **清理**：停 pid 31068；删任务 `dsh-alicat-v12cap`；删 `C:\Users\king_\AppData\Local\Temp\alicat-v12cap`（6 项）；无进程/无任务/目录不存在；`tare-history.json` 不存在；**config 仍 4563 B / `107e135e7b7842a294617224073b7f27747282bac36d4cc1e2c4d40e1c8b6bed` / mtime 2026-12-27 01:58:55 未变**；exe 仍构建 12 `9f22fbc6…`。
 - **状态**：两机均构建 12（`9f22fbc6…`）；R278 四项用户反馈已在真机 125% 复位确认，待用户复看签收。P6 签收仍未完成；满量程问题（用户说没看到、时间太短）待重问。旧 Python 3138d28 未改。
+
+### 13.45 R280（2026-12-27 19:26–20:17）：复核 R278 在 1120×720 / 1920×1080 快照中无溢出；发现并修复离线列表卡片重复「等待数据」占位文字（与趋势图自绘占位重叠，Rust 独有、先于 R278）
+
+- **R278 多尺寸复核（只读快照）**：`ui_matrix_grid_1120x720.png`（0.85 档，读数 30.6 logical px、弧带 10 logical px、遥测行居中、扫描图标对齐）与 `ui_matrix_grid_1920x1080.png`（约 1.4 档，w≥250 走 29 pt 分支：读数约 54 logical px、弧带约 18 logical px、卡片更宽但读数仍居中容于弧内，无裁切/压字）均正常；`ui_grid_alarm.png` 中告警色长读数（「300.0」「450.0」）亦居中容于加粗弧内。→ R278 四项在大小窗口下均成立。
+- **发现缺陷**：`ui_main_disconnected.png`（已确认扫描配置但尚未连接 → 显示列表卡片占位态）中每张列表卡的「等待数据」出现两次并相互重叠（一处 y≈labels 行右端，一处趋势图居中自绘）。核对 Python 3138d28：`等待数据` 仅存在于 `ui/trend.py:134`（空趋势占位），设备卡片 `_update_list` 不画第二份；该重复为 Rust `main_view.rs paint_device_card` 离线分支多画的一行 `widgets::text(..., right - 230.0, l_y, "等待数据", lf, SUBTLE)`，与 `trend::paint` 的居中占位（趋势区 right−340..right−12 的中心）重叠。对照 `git show 184d86a:docs/rust-verify/ui/main_disconnected.png` 旧快照确认此前已存在（非 R278 引入）。离线卡片其余元素（离线灰胶囊、🌡—/压强—/风速— 虚线、实际/设定「— sccm」、趋势占位）与 Python `_update_list` 一致。
+- **修复（`main_view.rs`，仅删该一行，改写为注释说明）**：离线列表分支不再自画第二份「等待数据」，只保留 `trend::paint` 的占位文字。快照 `ui_main_disconnected.png` 重生成后每卡只出现一次「等待数据」，居中于趋势区，不与任何元素重叠（其余离线/未确认/空演示快照同步刷新 4 张：`main_disconnected`、`main_unconfirmed_placeholder`、`main_empty_demo`、`main_demo_excel_grid`）。
+- **验证**：重编译（约 47 分钟，链接阶段较慢）；定向测试全过：`snapshot_main_disconnected_shows_configured_devices` ok 4.55 s、`snapshot_main_demo_excel_grid` ok 4.19 s、`snapshot_main_empty_demo` ok 2.42 s（rc=0）。本轮未再跑全量（R278 全量 254 passed 已于 18:32 完成；R280 只删一行绘制，不触及逻辑/布局计算）。
+- **说明**：R280 在构建 12 之后提交，两机 build 12 不含此占位修复；需构建 13 部署（见 §13.46）。旧 Python 3138d28 未改。
