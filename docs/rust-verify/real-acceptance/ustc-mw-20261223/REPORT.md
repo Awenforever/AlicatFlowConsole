@@ -553,3 +553,9 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
   - `34-build9-grid-return-125dpi.png`：再点 (1341,147) 切回网格。
 - 清理：停 pid 42304；删任务 `dsh-alicat-b9cap`、`dsh-alicat-diag3`（rc=0）；删 `alicat-vt`（10 项）复查不存在；无进程；exe 保持构建 9；config 4563 B `107e135e…` mtime 01:58:55 未变；无 tare-history；LogonUI=0；ss=0/0/0。
 - 待办：构建 build 10（含 R263 列对齐 + R264 测试修复，产品代码即 5c49b1b/ff41fe9）部署 valentines/ustc-mw 并复拍列表/网格；`ff41fe9` 全量 254 正在后台运行（`full264.log`）。
+
+### 13.31 R266（2026-12-27 11:50–12:16）：`ff41fe9` 上全量测试 **254 passed / 0 failed**（1228.24 s）
+
+- 命令：`cargo test -p alicat-app --bin AlicatFlowConsole -- --test-threads=1`（TEMP/TMP/TMPDIR→工作区 scratch，CARGO_NET_OFFLINE=true）；11:50 启动（含调试链接慢），测试执行 11:57→12:16；**254 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1228.24 s**，rc=0。
+- 覆盖 HEAD `ff41fe9`（= `5c49b1b` R263 列表列对齐 + `ff41fe9` R264 drag-grip 测试确定性修复 + 文档）：R263 的 7 项列表/网格测试、R264 的 `card_drag_grip_reorders_and_persists_ui_card_order_like_python`（确定性 `card_drag_clock_override` 40 ms 检查）以及全部 254 项整轮通过。对比 HEAD `5c49b1b` 的 253 passed/1 failed（仅 drag-grip 40 ms 实时等待 flake，§13.29）→ 修复后整轮全绿。
+- 全量测试改写的 docs PNG（`gauge_tolerance_10pct_card.png`、`ui_trend_chart_list.png`）已 git checkout 还原，worktree clean。
