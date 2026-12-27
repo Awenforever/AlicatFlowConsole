@@ -702,3 +702,10 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - **部署**（任务 `dsh-alicat-inst13`，`setup.exe --silent --scope machine -Wait`；远端 setup/payload 哈希前缀 `3c5d659229d33041`/`390339277e36fc04` 匹配）：valentines 20:29:33 ✅ rc=0（exe 40,610,848 B mtime 20:29:35 同哈希；**config 前/后 4563 B `107e135e7b7842a2…` mtime 2026-12-27 01:58:55 未变**；无进程/无 tare）；ustc-mw 20:30:27 ✅ rc=0（exe 同哈希 mtime 20:30:28；**config 前/后 5976 B `c56542a4c768e1e5…` mtime 2026-12-21 02:05:53 未变**；无进程/无 tare）。
 - **清理**：两机删任务 `dsh-alicat-inst13`、删 `alicat-deploy-build13`（各 4 项）；复查无 Alicat 进程、无 dsh-alicat 任务、目录不存在、`tare-history.json` 不存在；exe 均构建 13 `f4091c96…`。ustc-mw 20:31 起 LogonUI=1（已再次锁屏，仪表 18:57 前在线；本轮未操作仪表）。
 - 本轮 valentines 未再截屏（R278 的 125% 真机图 44–46 来自构建 12；R280 仅影响离线列表占位，已由 R280 重生成的 `ui_main_disconnected.png` 快照确认）。两机现均构建 13。待用户复看 4 项修复并签收 P6。旧 Python 3138d28 未改。
+
+### 13.47 R282（2026-12-27 20:37–20:52）：最终 HEAD `c46ed63`（产品代码 = 构建 13 / R278+R280）全量测试 **254 passed / 0 failed**（783.68 s，rc=0）
+
+- 命令：`cargo test -p alicat-app --bin AlicatFlowConsole -- --test-threads=1`（TEMP/TMP/TMPDIR→工作区 scratch，CARGO_NET_OFFLINE=true）。测试二进制即 R280 重编译产物（代码与 HEAD `c46ed63` 一致，c46ed63 仅 docs）；20:37→20:50 执行：**254 passed; 0 failed; 0 ignored; 783.68 s；rc=0**。
+- 覆盖：R278（读数放大/弧带加粗/遥测行整卡居中/扫描图标 icons.py 移植）+ R280（离线列表卡删除重复「等待数据」）后的全部 254 项（含 `snapshot_main_disconnected_shows_configured_devices`、`snapshot_main_demo_excel_grid`、`snapshot_main_empty_demo`、`grid_tile_state_ink_alert_badge_and_snapshot`、`hover_matrix_device_card_ring_in_list_and_grid_views`、`card_alarm_badges_and_strips`、矩阵/设置/诊断等全部快照与交互测试）。
+- 说明：全量运行把 2 张测试直接写入的 docs PNG（gauge_tolerance_10pct_card.png、ui_trend_chart_list.png）改写，已 `git checkout --` 还原；其余 target/ui-snapshots 为测试输出目录（不入库）。此前 R278 全量 1336.99 s（449e7a3 前工作树内容一致）也全绿；本次为最终 HEAD 复核。
+- 状态：两机均构建 13（`f4091c96…`，含 R278+R280）；P6 用户整体签收仍待用户复看；满量程问题仍待用户决定。旧 Python 3138d28 未改。
