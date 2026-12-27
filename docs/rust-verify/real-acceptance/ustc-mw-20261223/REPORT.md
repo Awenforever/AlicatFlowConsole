@@ -649,3 +649,16 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
   - `38-build11-grid-settled-125dpi.png`（217,896 B，非黑 3066/3080）网格稳定画面；`37-build11-grid-return-125dpi.png`（216,799 B，非黑 3070/3080，fg=True）再点翻转回网格、toast 消失 → 往返正常。
 - **清理**：停 pid 28064；删任务 `dsh-alicat-v11cap`、`dsh-alicat-v11tog`（diag2/diag3 任务也已删）；删 `alicat-v11cap`（9 项）与 `alicat-vt`（5 项）；无进程/无任务/目录不存在；`tare-history.json` 不存在；**config 仍 4563 B / `107e135e7b7842a294617224073b7f27747282bac36d4cc1e2c4d40e1c8b6bed` / mtime 2026-12-27 01:58:55 未变**；exe 仍构建 11；旧 Python 3138d28 未改。
 - 效果：valentines 构建 11（R260/R263/R269）真机 125% 截图证据闭合；剩余为 ustc-mw 解锁后的可选满量程配置/真机 hover、以及 **P6 用户整体验收签收**。
+
+### 13.42 R277（2026-12-27 17:02–17:08）：valentines 构建 11 真机 125% **悬停态（网格/列表 hover ring + 气体按钮变蓝）与气体菜单打开/关闭** 实拍 PASS（demo 模式，无气体选择/无配置写入）；ustc-mw 已解锁且仪表仍在线（17:06:41 probe ok=True online=2）
+
+- 17:02 探测发现 **ustc-mw 已解锁**（`LogonUI=0`、无 Alicat 进程）；`--probe-hardware --samples 2` 17:06:41 → **`ok=True online=2`**（仪表仍通电）。valentines 按 R276 方法在会话 1 任务内唤醒显示后截屏。
+- **悬停/菜单真机实测**（`valentines-20261227/39–43` + README 追加）：构建 11 exe `9d61587d…`（40,602,560 B）`--demo --control-port 47421`，任务 `dsh-alicat-h11`，pid 41160，hwnd 15207814，rect 418,128–1818,1003（1400×874 = 1120×700 @125%），fg=True；`SetCursorPos`（物理像素）+ `PostMessage WM_MOUSEMOVE/WM_LBUTTONDOWN/WM_LBUTTONUP` 混合注入，`GetCursorPos` 回读 (1323,469)。**全程未选择气体项、demo 模式，无真实配置/设备写入**。截图中跟随鼠标的黑色猫/毛线球是用户的第三方桌面宠物 `JadeCursorCompanion`（窗口标题 `JadeCursorCompanionBall`），非应用内容。
+  - 鼠标至 CH4 网格卡 client(905,340)（`39-build11-grid-hover-card-125dpi.png`，217,130 B，非黑 3064/3080）：**CH4 卡四边蓝色悬停描边（hover ring）**，其余卡片无 → 与 kittest `hover_card_ring_grid.png` 一致。
+  - 鼠标至 CH4 气体按钮 client(808,250)（`40-build11-grid-hover-gasbutton-125dpi.png`，219,595 B，3071/3080）：**「CH4 ▾」文字变蓝 #316CF4**（Python `QToolButton#gasButton:hover { color:#316CF4; }`）。
+  - 点击气体按钮（`41-build11-grid-gas-menu-open-125dpi.png`，209,216 B，3067/3080；裁图 `41b-build11-grid-gas-menu-crop.png`）：**气体下拉菜单打开**：Air、Ar、**CH4（当前项浅蓝底 + 蓝色 ✓）**、CO、CO2、C2H6、H2、He、N2、N2O、Ne（右侧滚动条，O2 等在下方）；CH4 卡保持悬停蓝框，500 sccm 迷你表正常。
+  - 混合点击空白 client(60,840)（`42-build11-grid-after-menu-close-125dpi.png`，219,323 B，3067/3080）：菜单关闭；菜单区域与基线 `h-base.png` 平均绝对像素差 **0.0**（菜单消失、未选新气体、CH4 保持），全屏差 1.4 仅日志滚动/时间戳。
+  - 切换列表（翻转 client(1341,147)）后鼠标至首张列表卡 client(900,300)（`43-build11-list-hover-card-125dpi.png`，204,956 B，3062/3080）：**CH4 列表卡蓝色悬停描边**，其余卡无 → 与 kittest `hover_card_ring_list.png` 一致；`h-list`（194,582 B）3080/3080、`h-back`（222,936 B）3070/3080 fg=True 再次确认翻转往返。
+  - → R275 留下的「可选真机 hover 补拍」已完成：**网格/列表悬停环、气体按钮 hover 文字变蓝、气体菜单打开/当前项 ✓/滚动/空白点击关闭**全部在构建 11 真机 125% 下 PASS。
+- **清理**：停 pid 41160；删任务 `dsh-alicat-h11`；删 `alicat-hover11`（11 项），目录不存在；无进程/无 dsh-alicat 任务；`tare-history.json` 不存在；**config 仍 4563 B / `107e135e7b7842a294617224073b7f27747282bac36d4cc1e2c4d40e1c8b6bed` / mtime 2026-12-27 01:58:55 未变**；exe 仍构建 11。
+- 现状：两机均构建 11；valentines 解锁可截屏（仅息屏需唤醒），全部 125% 真机 UI 证据（网格/列表/回网格/告警/悬停/气体菜单/诊断五页签等）已闭合；ustc-mw 现解锁（LogonUI=0）且仪表在线（17:06:41 ok=True online=2），config `c56542a4…` 5976 B、无进程。**剩余：用户 P6 整体验收签收**；ustc-mw 可选项：为 scan_a/scan_b 填满量程/单位（需用户决定，会写配置）、关闭「预览·猫」浮层（第三方桌面宠物，仍跟随鼠标）。

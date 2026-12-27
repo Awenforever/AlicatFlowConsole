@@ -122,3 +122,20 @@
 | `37-build11-grid-return-125dpi.png` | 再点同一图标 → 切回网格（216,799 B，非黑 3070/3080，fg=True）：4/4 卡片正常，恢复 toast 已消失，猫在右上角；确认翻转往返。 |
 
 - 清理：停 pid 28064；删任务 `dsh-alicat-v11cap`、`dsh-alicat-v11tog`；删 `alicat-v11cap`（9 项）与 `alicat-vt`（5 项），目录不存在；无进程/无 dsh-alicat 任务；`tare-history.json` 不存在；**config 仍 4563 B / mtime 2026-12-27 01:58:55 / sha256 `107e135e7b7842a294617224073b7f27747282bac36d4cc1e2c4d40e1c8b6bed` 未变**（demo 模式不写真实配置）；exe 仍构建 11。
+
+
+## 构建 11 真机 125% 悬停态与气体菜单（2026-12-27 17:04–17:06，demo 模式，会话 1 任务 `dsh-alicat-h11`）
+
+- 唤醒显示（`SetThreadExecutionState([uint32]2147483651)` + `mouse_event(1,±8,0,0,0)` + F15）后启动 exe 构建 11（40,602,560 B，`9d61587d…`）`--demo --control-port 47421`：pid 41160，hwnd 15207814，rect 418,128–1818,1003（1400×874 物理 = 1120×700 逻辑 @125%），fg=True。鼠标坐标经 `SetCursorPos`（物理像素）+ `PostMessage WM_MOUSEMOVE(0x0200)/WM_LBUTTONDOWN(0x0201)/WM_LBUTTONUP(0x0202)` 混合注入；`GetCursorPos` 回读移动后为 (1323,469)。**未选择任何气体项**、demo 模式，无真实配置/设备写入。
+- 注：截图中跟随鼠标的黑色猫/毛线球是用户桌面上的第三方桌面宠物 `JadeCursorCompanion`（窗口标题 `JadeCursorCompanionBall`），不是应用内容；它只部分覆盖画面，悬停蓝框、气体按钮变蓝与菜单均已清晰可见。
+
+| 文件 | 内容 |
+|---|---|
+| `39-build11-grid-hover-card-125dpi.png`（217,130 B，非黑 3064/3080） | 鼠标移至 CH4 网格卡 client(905,340) → **CH4 卡四边出现蓝色悬停描边（hover ring）**，其余卡片无描边；与 kittest 快照 `hover_card_ring_grid.png` 一致。 |
+| `40-build11-grid-hover-gasbutton-125dpi.png`（219,595 B，非黑 3071/3080） | 鼠标移至 CH4 标题区气体按钮 client(808,250) → **「CH4 ▾」文字变蓝（#316CF4）**，对应 Python `QToolButton#gasButton:hover { color:#316CF4; }`；与 `gas_button_hover_list.png` 同规则。 |
+| `41-build11-grid-gas-menu-open-125dpi.png`（209,216 B，非黑 3067/3080）及 `41b-…-gas-menu-crop.png` | 点击气体按钮 → **气体下拉菜单打开**：纵向列表 **Air、Ar、CH4（当前项浅蓝底 #EFF6FF + 蓝色 ✓）、CO、CO2、C2H6、H2、He、N2、N2O、Ne**（右侧滚动条，O2 等在下方可滚）；菜单浮于卡片之上、CH4 卡保持悬停蓝框；背景表盘/迷你表 500 sccm 正常。 |
+| `42-build11-grid-after-menu-close-125dpi.png`（219,323 B，非黑 3067/3080） | 混合点击空白 client(60,840) → 菜单关闭；菜单区域与基线 `h-base.png` 像素平均绝对差 **0.0**（菜单确实消失且未选新气体，CH4 保持）；全屏平均差 1.4 仅因日志滚动/时间戳。 |
+| `43-build11-list-hover-card-125dpi.png`（204,956 B，非黑 3062/3080） | 点视图翻转 client(1341,147) 切列表后鼠标移至首张列表卡 client(900,300) → **CH4 列表卡出现蓝色悬停描边**，其余卡片无描边；与 kittest `hover_card_ring_list.png` 一致。 |
+
+- 同轮 `h-list.png`（194,582 B，3080/3080）与 `h-back.png`（222,936 B，3070/3080，fg=True）再次确认列表/回网格翻转正常。
+- 清理：停 pid 41160；删任务 `dsh-alicat-h11`；删 `C:\Users\king_\AppData\Local\Temp\alicat-hover11`（11 项），目录不存在；无进程/无 dsh-alicat 任务；`tare-history.json` 不存在；**config 仍 4563 B / `107e135e7b7842a294617224073b7f27747282bac36d4cc1e2c4d40e1c8b6bed` / mtime 2026-12-27 01:58:55 未变**；exe 仍构建 11。
