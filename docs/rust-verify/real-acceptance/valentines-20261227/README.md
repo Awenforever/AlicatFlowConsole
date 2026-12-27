@@ -139,3 +139,17 @@
 
 - 同轮 `h-list.png`（194,582 B，3080/3080）与 `h-back.png`（222,936 B，3070/3080，fg=True）再次确认列表/回网格翻转正常。
 - 清理：停 pid 41160；删任务 `dsh-alicat-h11`；删 `C:\Users\king_\AppData\Local\Temp\alicat-hover11`（11 项），目录不存在；无进程/无 dsh-alicat 任务；`tare-history.json` 不存在；**config 仍 4563 B / `107e135e7b7842a294617224073b7f27747282bac36d4cc1e2c4d40e1c8b6bed` / mtime 2026-12-27 01:58:55 未变**；exe 仍构建 11。
+
+
+## 构建 12（R278 用户视觉反馈修复）真机 125% 复拍（2026-12-27 18:57–18:58，demo 模式，任务 `dsh-alicat-v12cap`）
+
+- 部署：build 12（exe 40,605,632 B，sha256 `9f22fbc64ecc4c02bbc06c572402010708960c3ab30ba5d370d4e65a98368bde`，mtime 18:53:41，Valid；HEAD 449e7a3）18:54:39 静默装到 valentines、18:55:40 装到 ustc-mw，setup rc=0，config 未变（4563 B `107e135e7b7842a2…` / 5976 B `c56542a4c768e1e5…`）。
+- 采集：会话 1 唤醒显示（`SetThreadExecutionState 0x80000003` + 鼠标微动 + F15）→ 启动 exe 构建 12 `--demo --control-port 47421`：pid 31068，hwnd 80743116，rect 418,128–1818,1003（1400×874 = 1120×700 @125%），fg=True；非黑采样 grid 3068/3080、list 3067/3080、back 3069/3080。
+
+| 文件 | 内容 |
+|---|---|
+| `44-build12-grid-r278-125dpi.png`（227,506 B） | 构建 12 125% 网格实拍：**① 实际流量读数「0.000」明显放大**（物理墨迹约 107×29 px，原 84×22）填满主表盘下半碗形空间；**② 红温度计 24.0 ℃ / 紫压力 698.4 kPa / 蓝风线 — 作为整体在卡片内容宽度内居中**（不再偏左）；**③ 主表盘弧带加粗**（125% 实机 ≈12.5 物理 px，原 ~10.8）；**④ 顶栏「扫描设备」图标**为与 Python 相同的双弧+点 wifi 形，和文字垂直居中对齐不再下沉。4/4 在线（CH4/C2H4/N2/Air），角色图标 R269 蓝火焰/绿火焰/橙水滴/紫波；桌面猫部分遮挡左下日志（用户桌面宠物，非应用）。 |
+| `45-build12-list-r278-125dpi.png`（200,058 B） | 点击视图翻转后列表视图实拍：R263 列对齐/R269 图标不变；顶栏扫描图标同样对齐；第 4 张 Air 卡在视口底部部分可见（可滚动）。 |
+| `46-build12-grid-back-r278-125dpi.png`（229,475 B） | 再点翻转回网格，fg=True，布局与 44 一致。 |
+
+- 清理：停 pid 31068；删任务 `dsh-alicat-v12cap`；删 `C:\Users\king_\AppData\Local\Temp\alicat-v12cap`（6 项）；无进程/无 dsh-alicat 任务、目录不存在；`tare-history.json` 不存在；**config 仍 4563 B / `107e135e7b7842a294617224073b7f27747282bac36d4cc1e2c4d40e1c8b6bed` / mtime 2026-12-27 01:58:55 未变**；exe 仍构建 12 `9f22fbc6…`。
