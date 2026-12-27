@@ -6990,8 +6990,17 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let lf = theme::regular(10.4);
         let label_ink = Color32::from_rgb(0x66, 0x70, 0x85);
         let l_y = cr.top() + 57.5;
-        widgets::text(&cp, pos2(cr.left() + 23.0, l_y), Align2::LEFT_CENTER, "实际流量", lf.clone(), label_ink);
         let unit = device.map(|d| d.unit.clone()).unwrap_or_else(|| snap.unit_label.clone()).to_lowercase();
+        // R263: device_card._build_list root margins are (11, 16, 11, 4) and body spacing is 12 px, so both text
+        // columns start at the card left + 11 px (the old code drew them at +23) and the setpoint column follows the
+        // value column's natural width + 12 px (no 110 px floor; measured Python: 设定流量 at rel≈121 for "0.000",
+        // closer for offline "—"). value column width = max(label width, reading + 4 + unit).
+        let col_x = cr.left() + 11.0;
+        let actual_unit_font = theme::regular(11.2);
+        let sp_unit_font = theme::regular(9.5);
+        let unit_w = widgets::text_width(ui, &unit, &actual_unit_font);
+        let label_w = widgets::text_width(ui, "实际流量", &lf);
+        widgets::text(&cp, pos2(col_x, l_y), Align2::LEFT_CENTER, "实际流量", lf.clone(), label_ink);
         let v_y = cr.top() + 79.0;
         // values shared with the action tail below (offline cards never open the inline editor: sp_action
         // stays None and sp_clicked false there)
@@ -7000,18 +7009,19 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let mut sp_action: Option<bool> = None; // Some(true) submit, Some(false) cancel
         let mut sp_clicked = false;
         if !online {
-            widgets::text(&cp, pos2(cr.left() + 110.0, l_y), Align2::LEFT_CENTER, "设定流量", lf.clone(), label_ink);
-            widgets::text(&cp, pos2(right - 230.0, l_y), Align2::LEFT_CENTER, "等待数据", lf.clone(), SUBTLE);
             // R260: actual 22px weight 600 mono (#9AA6B8 muted dash), setpoint 15.5px weight 600 mono;
             // actual unit 11.2px #667085, setpoint unit 9.5px #98A2B3 (device_card._build_list).
             let vf = theme::mono(22.0);
             let sf0 = theme::mono(15.5);
             let vw = widgets::text_width(ui, "—", &vf);
             let sw0 = widgets::text_width(ui, "—", &sf0);
-            widgets::text_thick(&cp, pos2(cr.left() + 23.0, v_y), Align2::LEFT_CENTER, "—", vf.clone(), Color32::from_rgb(0x9A, 0xA6, 0xB8));
-            widgets::text_thick(&cp, pos2(cr.left() + 110.0, v_y), Align2::LEFT_CENTER, "—", sf0, Color32::from_rgb(0x9A, 0xA6, 0xB8));
-            widgets::text(&cp, pos2(cr.left() + 23.0 + vw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(11.2), meta_ink);
-            widgets::text(&cp, pos2(cr.left() + 110.0 + sw0 + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, theme::regular(9.5), SUBTLE);
+            let set_x = col_x + label_w.max(vw + 4.0 + unit_w) + 12.0;
+            widgets::text(&cp, pos2(set_x, l_y), Align2::LEFT_CENTER, "设定流量", lf.clone(), label_ink);
+            widgets::text(&cp, pos2(right - 230.0, l_y), Align2::LEFT_CENTER, "等待数据", lf.clone(), SUBTLE);
+            widgets::text_thick(&cp, pos2(col_x, v_y), Align2::LEFT_CENTER, "—", vf.clone(), Color32::from_rgb(0x9A, 0xA6, 0xB8));
+            widgets::text_thick(&cp, pos2(set_x, v_y), Align2::LEFT_CENTER, "—", sf0, Color32::from_rgb(0x9A, 0xA6, 0xB8));
+            widgets::text(&cp, pos2(col_x + vw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, actual_unit_font.clone(), meta_ink);
+            widgets::text(&cp, pos2(set_x + sw0 + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, sp_unit_font.clone(), SUBTLE);
         } else {
         // online body; the offline branch above paints its placeholder values and falls through to the
         // shared action tail below — exactly like the Python card, whose header buttons and drag grip stay
@@ -7025,16 +7035,13 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // setpoint_box input 15.5px weight 600 monospace (CardMetrics.setpoint_font; list cards stay at s=1.0);
         // setpoint unit button 9.5px #98A2B3. (egui has no embolden tweak → widgets::text_thick.)
         let af = theme::mono(22.0);
-        let actual_unit_font = theme::regular(11.2);
-        widgets::text_thick(&cp, pos2(cr.left() + 23.0, v_y), Align2::LEFT_CENTER, &actual, af.clone(), fv.color);
+        widgets::text_thick(&cp, pos2(col_x, v_y), Align2::LEFT_CENTER, &actual, af.clone(), fv.color);
         let aw = widgets::text_width(ui, &actual, &af);
-        widgets::text(&cp, pos2(cr.left() + 23.0 + aw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, actual_unit_font.clone(), meta_ink);
-        // the set-point column moves right when a long actual value + unit would reach into it
-        let unit_w = widgets::text_width(ui, &unit, &actual_unit_font);
-        let set_x = cr.left() + 110.0_f32.max(23.0 + aw + 4.0 + unit_w + 14.0);
+        widgets::text(&cp, pos2(col_x + aw + 4.0, v_y + 2.0), Align2::LEFT_CENTER, &unit, actual_unit_font.clone(), meta_ink);
+        // value column natural width = max(label, reading + 4 + unit); setpoint column = +12 px body spacing
+        let set_x = col_x + label_w.max(aw + 4.0 + unit_w) + 12.0;
         widgets::text(&cp, pos2(set_x, l_y), Align2::LEFT_CENTER, "设定流量", lf.clone(), label_ink);
         let sf = theme::mono(15.5);
-        let sp_unit_font = theme::regular(9.5);
         let sw = widgets::text_width(ui, &setpoint, &sf);
         // Inline manual setpoint editor (device_card.SetpointEditor / SetpointInput in plain mode):
         // the number itself is the line edit — transparent, no border, semibold ink in the card tone;
