@@ -1,6 +1,7 @@
 //! Small vector icons and painted text helpers for the egui view.
 
 use crate::ui::theme;
+use egui::epaint::PathShape;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, pos2, vec2};
 use std::f32::consts::PI;
 
@@ -148,13 +149,48 @@ pub fn icon(painter: &Painter, rect: Rect, kind: Icon, color: Color32, width: f3
                 let pts = vec![pt(rect, 0.5, 0.12), pt(rect, 0.82, 0.3), pt(rect, 0.78, 0.66), pt(rect, 0.5, 0.88), pt(rect, 0.22, 0.66), pt(rect, 0.18, 0.3)];
                 painter.add(Shape::convex_polygon(pts, color, Stroke::NONE));
                 line(vec![pt(rect, 0.5, 0.3), pt(rect, 0.5, 0.76)]);
-            } else if kind == Icon::Drop {
-                painter.add(Shape::convex_polygon(vec![pt(rect, 0.5, 0.1), pt(rect, 0.78, 0.56), pt(rect, 0.5, 0.9), pt(rect, 0.22, 0.56)], color, Stroke::NONE));
-                painter.circle_filled(pt(rect, 0.5, 0.62), r * 0.24, color);
             } else {
-                let pts = vec![pt(rect, 0.52, 0.06), pt(rect, 0.68, 0.36), pt(rect, 0.82, 0.56), pt(rect, 0.72, 0.82), pt(rect, 0.5, 0.92), pt(rect, 0.27, 0.82), pt(rect, 0.18, 0.56), pt(rect, 0.32, 0.38), pt(rect, 0.4, 0.5), pt(rect, 0.42, 0.26)];
-                painter.add(Shape::convex_polygon(pts, color, Stroke::NONE));
-                painter.circle_filled(pt(rect, 0.5, 0.66), r * 0.2, Color32::from_white_alpha(77));
+                // R269: Python icons._paint("fuel"/"diluent") draws OUTLINE QPainterPath cubic curves on an
+                // 18×18 design grid (NoBrush, pen 1.6 design units): the fuel glyph is a flame outline with an
+                // inner flame, the diluent glyph a droplet outline sitting on a stream curve. The old Rust
+                // branch filled a solid convex polygon + white dot (a blob) — visibly unlike the reference in
+                // the side-by-side card audit. Sample each cubic into a polyline and stroke it.
+                let at = |x: f32, y: f32| pt(rect, x / 18.0, y / 18.0);
+                let cubic = |out: &mut Vec<Pos2>, p0: (f32, f32), c1: (f32, f32), c2: (f32, f32), p3: (f32, f32)| {
+                    const N: usize = 14;
+                    let start = if out.is_empty() { 0 } else { 1 };
+                    for i in start..=N {
+                        let t = i as f32 / N as f32; let u = 1.0 - t;
+                        let x = u*u*u*p0.0 + 3.0*u*u*t*c1.0 + 3.0*u*t*t*c2.0 + t*t*t*p3.0;
+                        let y = u*u*u*p0.1 + 3.0*u*u*t*c1.1 + 3.0*u*t*t*c2.1 + t*t*t*p3.1;
+                        out.push(at(x, y));
+                    }
+                };
+                if kind == Icon::Drop {
+                    let mut stream = Vec::new();
+                    cubic(&mut stream, (1.6, 13.4), (5.0, 11.0), (7.2, 15.4), (10.4, 13.2));
+                    cubic(&mut stream, (10.4, 13.2), (12.6, 11.7), (14.2, 12.4), (16.4, 13.0));
+                    let mut drop = Vec::new();
+                    cubic(&mut drop, (9.0, 2.2), (11.2, 5.0), (12.4, 6.6), (12.4, 8.4));
+                    cubic(&mut drop, (12.4, 8.4), (12.4, 10.2), (10.8, 11.2), (9.0, 11.2));
+                    cubic(&mut drop, (9.0, 11.2), (7.2, 11.2), (5.6, 10.2), (5.6, 8.4));
+                    cubic(&mut drop, (5.6, 8.4), (5.6, 6.6), (6.8, 5.0), (9.0, 2.2));
+                    painter.add(Shape::line(stream, Stroke::new(stroke.width, color)));
+                    painter.add(Shape::line(drop, Stroke::new(stroke.width, color)));
+                } else {
+                    let mut outer = Vec::new();
+                    cubic(&mut outer, (9.0, 1.6), (12.8, 5.2), (14.8, 7.2), (14.8, 10.7));
+                    cubic(&mut outer, (14.8, 10.7), (14.8, 14.0), (12.4, 16.1), (9.0, 16.1));
+                    cubic(&mut outer, (9.0, 16.1), (5.2, 16.1), (3.2, 13.5), (4.0, 10.2));
+                    cubic(&mut outer, (4.0, 10.2), (4.6, 7.8), (7.0, 6.0), (8.2, 4.2));
+                    cubic(&mut outer, (8.2, 4.2), (8.6, 3.6), (8.8, 2.7), (9.0, 1.6));
+                    let mut inner = Vec::new();
+                    cubic(&mut inner, (9.0, 8.2), (11.2, 10.0), (11.5, 12.0), (10.6, 13.3));
+                    cubic(&mut inner, (10.6, 13.3), (9.8, 14.4), (8.2, 14.4), (7.4, 13.3));
+                    cubic(&mut inner, (7.4, 13.3), (6.5, 12.0), (7.0, 10.2), (9.0, 8.2));
+                    painter.add(Shape::line(outer, Stroke::new(stroke.width, color)));
+                    painter.add(Shape::line(inner, Stroke::new(stroke.width, color)));
+                }
             }
         }
         Icon::Waves => {
@@ -324,15 +360,83 @@ pub fn rounded(painter: &Painter, rect: Rect, radius: u8, fill: Color32, stroke:
     }
 }
 
+/// R269: exact port of device_card.RoleEmoji.paintEvent (design canvas 15×16, filled role marks in the
+/// device colour — NOT icons._paint outline glyphs). Python main_window.ROLE_BY_GAS decides the role.
 pub fn device_glyph(painter: &Painter, rect: Rect, gas: &str, color: Color32) {
-    let g = gas.to_uppercase();
-    let kind = match g.as_str() {
-        "AIR" => Icon::Waves,
-        // Python role_icon: diluent = droplet joining a stream, fuel = flame, coflow = waves.
-        "N2" | "AR" | "HE" => Icon::Drop,
-        _ => Icon::Flame,
-    };
-    icon(painter, rect, kind, color, 1.7);
+    // Python main_window.ROLE_BY_GAS insertion order (8 fuel, 7 diluent, 2 coflow).
+    const ROLE_BY_GAS: [(&str, &str); 17] = [
+        ("CH4", "fuel"), ("H2", "fuel"), ("C2H4", "fuel"), ("C2H6", "fuel"),
+        ("C3H8", "fuel"), ("C3H6", "fuel"), ("CO", "fuel"), ("C4H10", "fuel"),
+        ("N2", "diluent"), ("CO2", "diluent"), ("AR", "diluent"), ("HE", "diluent"),
+        ("NE", "diluent"), ("KR", "diluent"), ("XE", "diluent"),
+        ("AIR", "coflow"), ("O2", "coflow"),
+    ];
+    let token = gas.trim().to_uppercase();
+    let role = if token.is_empty() { "unknown" } else if let Some((_, r)) = ROLE_BY_GAS.iter().find(|(k, _)| *k == token) {
+        *r
+    } else { ROLE_BY_GAS.iter().find(|(k, _)| token.starts_with(k) || token.contains(k)).map(|(_, r)| *r).unwrap_or("unknown") };
+    role_mark(painter, rect, role, color);
+}
+
+fn cubic_pts(out: &mut Vec<Pos2>, at: &impl Fn(f32, f32) -> Pos2, p0: (f32, f32), c1: (f32, f32), c2: (f32, f32), p3: (f32, f32)) {
+    const N: usize = 16;
+    let start = if out.is_empty() { 0 } else { 1 };
+    for i in start..=N {
+        let t = i as f32 / N as f32; let u = 1.0 - t;
+        let x = u*u*u*p0.0 + 3.0*u*u*t*c1.0 + 3.0*u*t*t*c2.0 + t*t*t*p3.0;
+        let y = u*u*u*p0.1 + 3.0*u*u*t*c1.1 + 3.0*u*t*t*c2.1 + t*t*t*p3.1;
+        out.push(at(x, y));
+    }
+}
+
+fn filled_path(painter: &Painter, pts: Vec<Pos2>, fill: Color32) {
+    painter.add(Shape::Path(PathShape { points: pts, closed: true, fill, stroke: Stroke::NONE.into() }));
+}
+
+fn role_mark(painter: &Painter, rect: Rect, role: &str, color: Color32) {
+    // QPainter.scale(self.width()/15.0, self.height()/16.0) with pen NoPen (filled brushes) unless noted.
+    let sx = rect.width() / 15.0; let sy = rect.height() / 16.0;
+    let at = |x: f32, y: f32| pos2(rect.min.x + x * sx, rect.min.y + y * sy);
+    match role {
+        "fuel" => {
+            let mut pts = Vec::new();
+            cubic_pts(&mut pts, &at, (7.5, 2.0), (11.5, 5.3), (12.5, 8.0), (10.3, 11.5));
+            cubic_pts(&mut pts, &at, (10.3, 11.5), (9.1, 13.3), (5.6, 14.0), (3.6, 11.2));
+            cubic_pts(&mut pts, &at, (3.6, 11.2), (1.6, 8.4), (4.0, 6.0), (6.4, 3.8));
+            cubic_pts(&mut pts, &at, (6.4, 3.8), (6.1, 6.2), (7.2, 7.8), (8.3, 8.7));
+            cubic_pts(&mut pts, &at, (8.3, 8.7), (8.8, 6.4), (8.0, 4.2), (7.5, 2.0));
+            filled_path(painter, pts, color);
+            let cp = at(7.4, 10.3); let (cx, cy) = (cp.x, cp.y);
+            let inner: Vec<Pos2> = (0..24).map(|i| { let a = i as f32 * std::f32::consts::TAU / 24.0; pos2(cx + 1.5 * sx * a.cos(), cy + 2.1 * sy * a.sin()) }).collect();
+            painter.add(Shape::convex_polygon(inner, Color32::from_rgba_unmultiplied(255, 255, 255, 130), Stroke::NONE));
+        }
+        "diluent" => {
+            let mut pts = Vec::new();
+            cubic_pts(&mut pts, &at, (7.5, 2.0), (12.0, 7.0), (11.5, 13.2), (7.5, 13.2));
+            cubic_pts(&mut pts, &at, (7.5, 13.2), (3.5, 13.2), (3.0, 7.0), (7.5, 2.0));
+            filled_path(painter, pts, color);
+            let cp = at(6.2, 7.8); let (cx, cy) = (cp.x, cp.y);
+            let inner: Vec<Pos2> = (0..24).map(|i| { let a = i as f32 * std::f32::consts::TAU / 24.0; pos2(cx + 1.2 * sx * a.cos(), cy + 1.8 * sy * a.sin()) }).collect();
+            painter.add(Shape::convex_polygon(inner, Color32::from_rgba_unmultiplied(255, 255, 255, 150), Stroke::NONE));
+        }
+        "coflow" => {
+            let stroke = Stroke::new((1.6 * sx).max(1.0), color);
+            for (y, x) in [(5.0_f32, 2.0_f32), (8.0, 4.2), (11.0, 3.0)] {
+                let mut pts = Vec::new();
+                cubic_pts(&mut pts, &at, (x, y), (x + 4.0, y - 2.5), (x + 7.0, y + 2.5), (13.0, y));
+                painter.add(Shape::line(pts, stroke));
+            }
+        }
+        _ => {
+            let stroke = Stroke::new((1.1 * sx).max(1.0), color);
+            painter.circle_stroke(at(7.5, 4.2), 2.1 * sx, stroke);
+            painter.circle_stroke(at(3.4, 12.0), 2.1 * sx, stroke);
+            painter.circle_stroke(at(11.6, 12.0), 2.1 * sx, stroke);
+            painter.line_segment([at(6.4, 6.0), at(4.2, 10.1)], stroke);
+            painter.line_segment([at(8.6, 6.0), at(10.8, 10.1)], stroke);
+            painter.line_segment([at(5.4, 12.0), at(9.6, 12.0)], stroke);
+        }
+    }
 }
 
 pub fn alloc_paint(ui: &mut Ui, size: Vec2, sense: egui::Sense, f: impl FnOnce(&Painter, Rect)) -> egui::Response {
