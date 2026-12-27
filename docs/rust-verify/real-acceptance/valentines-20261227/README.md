@@ -106,3 +106,19 @@
 | `34-build9-grid-return-125dpi.png` | 再点同一图标 → 切回 2×2 网格（无 toast 遮挡的网格画面，含桌面猫在右下边缘）。 |
 
 清理：停 pid 42304；删任务 `dsh-alicat-b9cap`、`dsh-alicat-diag3`（rc=0）；删 `alicat-vt`（10 项）复查不存在；无进程；exe 仍构建 9 `1738196c…`；config 4563 B/`107e135e…`/mtime 01:58:55 未变；无 tare-history；LogonUI=0；ScreenSave=0/0/0。
+
+
+## 构建 11 真机补拍（2026-12-27 16:52–16:55，125% DPI，逻辑 1120×700 / 物理 1400×874）
+
+- **重要更正**：用户指出 valentines 并未锁屏。会话 1 诊断确认 `whoami=VALENTINES\king_`、`ps_sess=1`、`interactive=True`，桌面有 msedge（ScienceDirect 三页火焰论文）、Qoder CN、iWANLink、PowerToys 等真实窗口、explorer/dwm 运行；`CopyFromScreen` 在此前失败/全黑是因为**显示器休眠/关闭**（或桌面被息屏），不是锁屏。此前 README/报告中把 valentines 12:25 后的黑图/参数无效写成“仍锁屏/熄屏”应理解为“屏幕处于息屏/不可截屏状态”，不能作为锁屏证据。
+- 唤醒+截屏：会话 1 任务内先 `SetThreadExecutionState([uint32]2147483651)`（DISPLAY+SYSTEM required）→ `mouse_event` 小幅往返 + F15 键 → 启动/聚焦应用后 `CopyFromScreen` 成功且非黑。
+- 启动：exe 构建 11（40,602,560 B sha256 `9d61587defea7950171771107017aefc6239f7f00d8d79972668e198953f7bba`）`--demo --control-port 47421`；会话 1 任务 `dsh-alicat-v11cap`，pid 28064，hwnd 28643742，rect 418,128–1818,1003（1400×874 物理 = 1120×700 逻辑 @125%），fg=True，cursor_ok；屏幕采样非黑 **3080/3080**。
+
+| 文件 | 内容 |
+|---|---|
+| `35-build11-grid-125dpi.png` | 构建 11 启动后 2×2 网格实拍（214,166 B）：4/4 在线（CH4/C2H4/N2/Air）；**角色图标为 R269 精确移植**——CH4 蓝火焰、C2H4 绿火焰、N2 橙水滴、Air 紫三条波；读数 0.000 sccm、24.0 ℃/698.4 kPa（演示模拟数据）；日志 全部16·信息15·告警1·错误0（含恢复接管 toast「上次运行未正常退出，已重新接管设备；设定值请确认后再继续。」——此前强制结束进程的预期行为）。 |
+| `36-build11-list-125dpi.png` | 混合点击视图翻转 client(1341,147) → **列表视图实拍**（196,953 B，非黑 3071/3080）：**R263 列对齐生效**——实际流量/设定流量值列从卡片左边距 +11 起、动态设定列；4 张卡片（CH4 Unit A·MC-L-500·500 SCCM、C2H4 Unit B·21-1-02-0-500-500·#470593、N2 Unit C·21-1-00-1-250-250·#61953、Air Unit D·MFC 2 SLPM）；蓝火焰/绿火焰/橙水滴/紫波（R269）；每卡右侧红温度计 24.0 ℃、紫压力 698.4 kPa、蓝风线 —、齿轮/栏/拖动点；趋势迷你曲线平 0.00±0.02；第 4 张 Air 卡片在列表视口底部部分可见（可滚动）；桌面猫位于屏幕右上角。 |
+| `38-build11-grid-settled-125dpi.png` | 切列表前网格稳定画面（217,896 B，非黑 3066/3080）。 |
+| `37-build11-grid-return-125dpi.png` | 再点同一图标 → 切回网格（216,799 B，非黑 3070/3080，fg=True）：4/4 卡片正常，恢复 toast 已消失，猫在右上角；确认翻转往返。 |
+
+- 清理：停 pid 28064；删任务 `dsh-alicat-v11cap`、`dsh-alicat-v11tog`；删 `alicat-v11cap`（9 项）与 `alicat-vt`（5 项），目录不存在；无进程/无 dsh-alicat 任务；`tare-history.json` 不存在；**config 仍 4563 B / mtime 2026-12-27 01:58:55 / sha256 `107e135e7b7842a294617224073b7f27747282bac36d4cc1e2c4d40e1c8b6bed` 未变**（demo 模式不写真实配置）；exe 仍构建 11。
