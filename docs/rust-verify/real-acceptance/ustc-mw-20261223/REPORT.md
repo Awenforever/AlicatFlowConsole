@@ -614,3 +614,15 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
   - → 设备在线窗口项 **GUI 链路自检点击 PASS**（真实点击、真实串口复用/监听、真实 Unit A 帧 48 字节 32.3 ms）。
 - 清理 ustc-mw：停 pid 80192；删任务 `dsh-alicat-u12diag`、`dsh-alicat-u12click`；删 `C:\Users\wmw\AppData\Local\Temp\alicat-gui-now`（9 项）；无进程/任务/临时目录；`tare-history.json` 不存在；exe 仍构建 11 `9d61587d…`；**config 仍 5976 B / `c56542a4c768e1e5d1d086b1d3b4995c293a6c4587c4a303f55aa8dbc87802eb` / mtime 2026-12-21 02:05:53**（本次打开诊断/自检未写盘）。
 - 尚待：valentines 解锁后 build 11 125% 真机网格/列表截图；用户决定是否在设备设置里为 He/CH4 填满量程（会消除 2e9% 告警并启用零点校验/一键修复等按钮）；P6 签收。
+
+### 13.39 R274（2026-12-27 16:06–16:18）：ustc-mw 真机诊断其余四页签（设备/串口/通信原帧/配置）实测；通信原帧在 io_daemon 模式为空经核对与 Python 基线一致；会话 CSV 实时写入经 FileStream 复核正常
+
+- 16:06 valentines 会话 1 探测仍 `CopyFromScreen` 参数无效（`ss=0 logonui=0`）→ build 11 valentines 125% 截图仍待解锁。ustc-mw 仍解锁且仪表在线（16:06:23 `--probe-hardware --samples 2` → `ok=True online=2`）。
+- 16:09 第三次启动构建 11 真实配置（任务 `dsh-alicat-u13tabs`，GUI pid 101152，hwnd 24717242，rect 270,66–1390,766，1120×700）；因 config `io_daemon=true`，按设计自动拉起 `--daemon --daemon-port 8766`（RPC 端口 = io_daemon_port 8767 − 1；进程 pid 101984），GUI 经 alicatd 访问串口。打开诊断后依次混合点击页签并截图（`ustc-mw-20261227-live/09–12`）：
+  - **设备页**（09，16:09:30）：表列 设备/Unit/在线/气体/设定/实际/偏差 %/延迟/状态·错误；He A·COM3 | A | 在线 | He | 0.000 | 0.000 | 0.00 | 33 | —；CH4 B·COM4 | B | 在线 | CH4 | 0.000 | 0.020 | 200000…（列宽截断，实际 2e9%）| 50 | —；顶部 2 错误·1 警告、41 ms、3 系统串口。
+  - **串口页**（10，16:09:32）：COM1 未使用；COM3 Prolific USB-to-Serial Comm Port (COM3) 067B:2303 序列号 6 用途 bus1；COM4 USB Serial Port (COM4) 0403:6001 序列号 ABBCDSQPA 用途 port2；共 3 个系统串口；平均延迟 36 ms。
+  - **通信原帧页**（11，16:09:33）：显示本次会话 raw_serial.log 路径与「尚未产生通信原帧。」。**核对为与 Python 基线相同的 io_daemon 行为，不是缺陷**：Python 3138d28 `worker.py:136-144` 先构造带 `raw_logger=self.session.raw` 的 bus，但 `io_daemon` 为真时改用 `DaemonEngine`，bus 被丢弃，raw logger 永不收帧；Rust `state.rs connect_real` 也只在 direct 分支绑定 raw logger（daemon 分支为 `EngineHandle::daemon`），`drain_raw_frames` 只排空直连队列。直连模式的 raw sink→raw_queue→raw_serial.log 由 bus/transport 与快照测试覆盖。
+  - **配置页**（12，16:09:36）：只读 JSON 文本（schema_version 1、profile_name default、ports[0] bus1 COM3 baud 19200 timeout_ms 450 retries 2 protocol ascii…），与 config.json 一致。
+- **会话日志实时写入复核**：运行中用 `Get-ChildItem` 读打开中的 CSV 因 Windows 目录缓存显示 0 字节（假象）；改用 `FileStream` 直接读取长度得 events.csv 3357 B、measurements.csv 172215 B、ui.log 2704 B、apply_log.csv 156 B、condition_summary.csv 116 B、**raw_serial.log 0 B**（见上，daemon 模式同 Python）。→ 测量/事件/UI/应用/摘要日志在 daemon 模式均正常落盘，无写入缺口。
+- 清理：停 GUI 101152 与 alicatd 101984；删任务 `dsh-alicat-u13tabs`；删 `C:\Users\wmw\AppData\Local\Temp\alicat-gui-now`（7 项）；无进程/无任务/临时目录不存在；`tare-history.json` 不存在；exe 仍构建 11 `9d61587d…`；config 仍 **5976 B / c56542a4… / mtime 2026-12-21 02:05:53**（本次未写盘）。
+- 结论：诊断五个页签（问题/设备/串口/通信原帧/配置）均已在真实设备+守护进程模式下目视/点击验证；通信原帧空与 Python 一致；无源码改动。待办：valentines 解锁后 build 11 125% 补拍；用户可决定填满量程以消除 2e9% 告警；P6 签收。

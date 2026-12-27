@@ -33,3 +33,13 @@
   - `bus1 (COM3)`：适配器 Prolific USB-to-Serial Comm Port (COM3) · VID_067B PID_2303 · 6；**结论：复用当前连接 · 链路正常**；被动监听 0 字节；Unit A: 48 字节, 32.3 ms，帧 `41 20 2B 30 31 34 2E 37 38 20 2B 30 32 37 2E 30 37 20 46 30 20 30 30 20 2B 30 30 2E 30 30 20 2B 30 30 20 2B 30 30.30 20 2B 30 30 2E 30 30 20 2B 30 30 20 2B 30 30 20 45 48 0…`（A + 01.78 +027.07 F0 00 +00.00 +00 +30.30 +00.00 +00 +00 EH0…）；Unit B: 0 字节，无应答（Unit B 在 COM4，COM3 上自然无应答）。
   - `port2 (COM4)`：适配器 USB Serial Port (COM4) · VID_0403 PID_6001 · ABBCDSQPA；**结论：复用当前连接 · 链路正常**。
   - → 设备在线窗口的 **GUI 链路自检点击**项 PASS（真实点击、真实串口监听/复用结论、真实 Unit A 帧）。
+
+## 追加：实时诊断其余四个页签（16:09–16:12，第三次启动 pid 101152 + 自动拉起的 alicatd pid 101984）
+
+- 再启构建 11（pid 101152，hwnd 24717242，rect 270,66–1390,766，1120×700；因 config `io_daemon=true` 按设计后台启动 `--daemon --daemon-port 8766`（RPC 端口 = io_daemon_port 8767 − 1））。打开诊断后依次混合点击页签并截图：
+- `09-build11-live-diag-tab-devices-1120x700.png`（设备页，16:09:30）：表格列 设备/Unit/在线/气体/设定/实际/偏差 %/延迟/状态·错误；**He A · COM3 | A | 在线 | He | 0.000 | 0.000 | 0.00 | 33 | —**；**CH4 B · COM4 | B | 在线 | CH4 | 0.000 | 0.020 | 200000…（列宽截断 2e9）| 50 | —**；顶部 2 错误·1 警告、41 ms 平均延迟、3 系统串口。
+- `10-build11-live-diag-tab-ports-1120x700.png`（串口页，16:09:32）：COM1 未使用；**COM3 Prolific USB-to-Serial Comm Port (COM3) 067B:2303 序列号 6 用途 bus1**；**COM4 USB Serial Port (COM4) 0403:6001 序列号 ABBCDSQPA 用途 port2**；「共 3 个系统串口。」平均延迟 36 ms。
+- `11-build11-live-diag-tab-rawframes-1120x700.png`（通信原帧页，16:09:33）：显示本次会话 `raw_serial.log` 路径与「尚未产生通信原帧。」。**经核对与 Python 基线在 io_daemon 模式行为一致**：Python 3138d28 `worker.py:136-144` 虽然先构造带 `raw_logger=self.session.raw` 的 bus，但 `io_daemon` 为真时改用 `DaemonEngine`，该 bus 被丢弃，raw logger 永不收到帧；Rust 中 raw logger 仅绑定直连引擎（`state.rs connect_real` 的 direct 分支），守护进程模式下同样为空。直连模式 raw_serial.log 由 `bus.rs`/`transport.rs` sink → `raw_queue` → UI `drain_raw_frames` 落盘（快照测试覆盖）。非缺陷。
+- `12-build11-live-diag-tab-config-1120x700.png`（配置页，16:09:36）：只读 JSON 文本，首部 `schema_version: 1`、`profile_name: default`、`ports[0] bus1 COM3 baud 19200 timeout_ms 450 retries 2 protocol ascii` 等；与 config.json 一致。
+- 附：运行中通过 `Get-ChildItem` 读打开中的 CSV 大小因 Windows 目录元数据缓存显示 0；改用 `FileStream` 直接读长度得 events.csv 3357 B、measurements.csv 172215 B、ui.log 2704 B、apply_log.csv 156 B、condition_summary.csv 116 B、**raw_serial.log 0 B**——即会话日志（测量/事件/UI/应用/摘要）在 daemon 模式下均正常实时写入，仅 raw_serial.log 为空（上述同 Python）。
+- 于 16:16 停止 GUI 与 alicatd、删任务 dsh-alicat-u13tabs、删临时目录 alicat-gui-now（含 4 张 tab 图 + 脚本/日志）；config 仍 c56542a4… 5976 B mtime 2026-12-21 02:05:53；tare-history 不存在。
