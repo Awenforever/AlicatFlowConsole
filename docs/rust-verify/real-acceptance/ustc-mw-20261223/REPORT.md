@@ -716,3 +716,9 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 证据 `valentines-20261227/47-build13-grid-125dpi.png`（214,021 B）+ README 追加：四卡读数「0.000」放大（彩色、填满主表盘下半）；主表盘弧带加粗（彩色半弧/灰色空槽同宽，约 12.5 物理 px）；遥测行（红温度计 24.0 ℃ / 紫压力 698.4 kPa / 蓝风线 —）在整张卡片内居中；顶栏「扫描设备」双弧+点图标与文字垂直居中。R269 角色图标（蓝火焰/绿火焰/橙水滴/紫三条波）、4/4 在线、日志 全部12·信息11·告警1·错误0；告警 1 与底部 toast 为强制结束遗留的「上次运行未正常退出，已重新接管设备；设定值请确认后再继续。」（预期）；左下角黑猫为用户第三方桌面宠物。
 - 清理：停 pid 23468；删任务 `dsh-alicat-v13smoke`；删 `alicat-v13smoke`（4 项）；无进程/无任务/目录不存在；`tare-history.json` 不存在；**config 仍 4563 B / `107e135e7b7842a294617224073b7f27747282bac36d4cc1e2c4d40e1c8b6bed` / mtime 2026-12-27 01:58:55 未变**；exe 仍构建 13。
 - 状态：两机均构建 13；R278 四项在构建 12（44–46）与构建 13（47）真机 125% 均可见，R280 由重生成快照 `ui_main_disconnected.png` 验证；最终 HEAD 全量 254 passed（§13.47）。P6 用户签收与满量程决定仍待用户。旧 Python 3138d28 未改。
+
+### 13.49 R284（2026-12-27 21:01）：ustc-mw（锁屏中）构建 13 只读 `--probe-hardware` 正常 `ok=True online=2`；GUI 真机项因锁屏未做
+
+- 21:01 只读检查 ustc-mw：`LogonUI=1`（桌面仍锁屏）、无 AlicatFlowConsole 进程；用已部署的构建 13 exe（`C:\Program Files\Alicat Manifold Vision\AlicatFlowConsole.exe`，40,610,848 B，`f4091c96…`）执行 `--probe-hardware --samples 2 --interval-ms 250`：**probe_rc=0，ok=True，online=2（21:01:37）** → 仪表仍通电在线，构建 13 在该机的只读硬件探测路径正常（探针临时目录已删除）。
+- 因 ustc-mw 处于真实锁屏（LogonUI=1），未启动 GUI、未截屏、未操作仪表/配置；config 仍 `c56542a4…` 5976 B。valentines 本轮未动。
+- 状态同 §13.47/§13.48：两机均构建 13；最终 HEAD 全量 254 passed；P6 用户整体签收与满量程决定仍待用户。旧 Python 3138d28 未改。
