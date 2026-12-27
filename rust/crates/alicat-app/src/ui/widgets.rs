@@ -50,12 +50,19 @@ pub fn icon(painter: &Painter, rect: Rect, kind: Icon, color: Color32, width: f3
             painter.add(Shape::convex_polygon(vec![tip + vec2(rad * 0.42, -rad * 0.12), tip + vec2(-rad * 0.12, -rad * 0.38), tip + vec2(0.0, rad * 0.25)], color, Stroke::NONE));
         }
         Icon::Antenna => {
-            let base = pt(rect, 0.5, 0.86);
-            painter.circle_filled(base, r * 0.07, color);
-            for (rad, half) in [(r * 0.24, 0.75f32), (r * 0.42, 0.8f32)] {
-                line(arc(base, rad, PI + (PI / 2.0 - half / 2.0), PI + (PI / 2.0 + half / 2.0)));
-            }
-            line(vec![base + vec2(-r * 0.13, r * 0.08), base + vec2(r * 0.13, r * 0.08)]);
+            // icons.py "scan" (design canvas 18×18): two upward arcs — outer QRectF(3.5, 5.0, 11, 11) →
+            // centre (9.0, 10.5) r 5.5, inner QRectF(6.2, 7.8, 5.6, 5.6) → centre (9.0, 10.6) r 2.8, both
+            // spanning Qt angles 30°..150° (the upper arc) — plus a filled dot at (9.0, 13.0) r 1.2.
+            // R278: the previous radio-wave glyph sat in the lower half of its box, so the toolbar's
+            // 「扫描设备」 icon read as sunk against the label; this path is vertically centred (ink 5.0..14.2).
+            let k = r / 18.0;
+            let up_arc = |cx: f32, cy: f32, rad: f32| -> Vec<Pos2> {
+                (0..=12).map(|i| { let a = (150.0 - 120.0 * i as f32 / 12.0).to_radians();
+                    pos2(rect.min.x + (cx + rad * a.cos()) * k, rect.min.y + (cy - rad * a.sin()) * k) }).collect()
+            };
+            line(up_arc(9.0, 10.5, 5.5));
+            line(up_arc(9.0, 10.6, 2.8));
+            painter.circle_filled(pos2(rect.min.x + 9.0 * k, rect.min.y + 13.0 * k), 1.2 * k, color);
         }
         Icon::Sliders => {
             for (i, k) in [0.3f32, 0.68, 0.45].into_iter().enumerate() {

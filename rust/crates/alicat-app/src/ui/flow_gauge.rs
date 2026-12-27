@@ -146,6 +146,10 @@ impl FlowGauge {
     /// set_scale: clamped to 0.8..2.6; returns true when it changed by more than 0.015.
     pub fn set_scale(&mut self, scale: f32) -> bool {
         let s = scale.clamp(0.8, 2.6);
+        // device_card._apply_metrics: gauge.dial_offset = -int(round(3 * s)) — 3 px of the reserved alert
+        // strip are given back by lifting the dial. Rust kept this at 0, which put the arc, needle and
+        // reading a few px lower than the reference (R278).
+        self.dial_offset = -(3.0 * s).round();
         if (s - self.scale).abs() > 0.015 { self.scale = s; true } else { false }
     }
 
@@ -260,8 +264,11 @@ impl FlowGauge {
         let cx = rect.left() + w / 2.0;
         let cy = rect.top() + h * 0.96 + self.dial_offset;
         let radius = (w * 0.46).min(h * 0.88);
+        // R278 (user visual acceptance, grid cards): the reference band (9/10 px at scale 1) read as a
+        // hairline under the tile reading on the real screen, so the band is a little heavier: 12/13 px.
+        // Gradient, round caps, marker needle and grain lanes keep the Python geometry.
         let stroke_boost = 1.0 + 0.32 * (scale - 1.35).max(0.0);
-        let stroke = ((if w < 250.0 { 9.0 } else { 10.0 }) * scale * stroke_boost).round().max(1.0);
+        let stroke = ((if w < 250.0 { 12.0 } else { 13.0 }) * scale * stroke_boost).round().max(1.0);
         let base = self.tone_color();
         let arc = |a0: f32, sweep: f32, steps: usize| -> Vec<Pos2> {
             (0..=steps).map(|i| { let a = (a0 + sweep * i as f32 / steps as f32).to_radians(); pos2(cx + radius * a.cos(), cy - radius * a.sin()) }).collect()
@@ -321,7 +328,10 @@ impl FlowGauge {
         // reading and unit
         let negative = self.actual.map(|v| v < 0.0).unwrap_or(false);
         let digits = fmt_flow(self.actual.map(|v| v.abs()));
-        let digits_font = theme::semibold((if w < 250.0 { 21.0 } else { 23.0 }) * scale * (4.0 / 3.0));
+        // R278 (user visual acceptance, grid cards): the reading filled only part of the space under the
+        // arc. Grow it ~28 % (21/23 pt -> 27/29 pt at scale 1) so the digits use the dial's lower bowl;
+        // "0.000" at scale 0.85 is ~86 logical px wide inside an arc that is ~122 px wide at that height.
+        let digits_font = theme::semibold((if w < 250.0 { 27.0 } else { 29.0 }) * scale * (4.0 / 3.0));
         let unit_top = h - (19.0 * scale).round();
         let digits_h = (30.0 * scale).round();
         let dcolor = if negative { ALARM_COLOR } else { base };

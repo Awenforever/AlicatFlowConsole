@@ -6779,26 +6779,37 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             widgets::text(&cp, pos2(slot_x + slot_w / 2.0, mini_top + (0.83 * mini_h).round() + 1.0), Align2::CENTER_TOP, &shown, cf, Color32::from_rgb(0xB0, 0xBA, 0xC9));
         }
 
-        // bottom telemetry row: _make_meta_row(icon_px scaled -> m.meta_icon, font -> m.meta_font=11.8·s,
-        // labels #667085, icons thermometer #EF4444 / pressure #7C3AED / wind #3B82F6, outer stretch).
+        // bottom telemetry row: _make_meta_row(..., outer_stretch=True) puts a stretch at BOTH ends, so the
+        // whole group (temperature / pressure / velocity) is centred inside the card's content width —
+        // not left-aligned under the dial (R278 user visual acceptance). Labels #667085, icons thermometer
+        // #EF4444 / pressure #7C3AED / wind #3B82F6.
         let ty = cr.bottom() - mbottom - meta_row_h / 2.0;
         let tf = theme::regular(tp(11.8));
         let meta_ink = Color32::from_rgb(0x66, 0x70, 0x85);
         let isz = ip(13.0);
         let igap = (3.0 * s).round().max(1.0);
         let col_gap = (12.0 * s).round().max(4.0);
-        let mut tx = cr.left() + mleft;
+        let temp = if snap.online { format!("{} °C", fmt_num(snap.temperature, 1)) } else { "— °C".to_string() };
+        let press = grid_pressure_text(snap.online, snap.pressure);
+        let temp_w = widgets::text_width(ui, &temp, &tf);
+        let press_w = widgets::text_width(ui, &press, &tf);
+        let wind_w = widgets::text_width(ui, "—", &tf);
+        let content_left = cr.left() + mleft;
+        let content_w = (cr.width() - mleft - mright).max(0.0);
+        let full_w = 3.0 * isz + 3.0 * igap + temp_w + press_w + wind_w + 2.0 * col_gap;
+        let short_w = 2.0 * isz + 2.0 * igap + temp_w + press_w + col_gap;
+        let show_wind = full_w <= content_w;
+        let total_w = if show_wind { full_w } else { short_w };
+        let mut tx = content_left + ((content_w - total_w) / 2.0).max(0.0);
         widgets::icon(&cp, Rect::from_min_size(pos2(tx, ty - isz / 2.0), vec2(isz, isz)), Icon::Thermometer, Color32::from_rgb(0xEF, 0x44, 0x44), 1.3);
         tx += isz + igap;
-        let temp = if snap.online { format!("{} °C", fmt_num(snap.temperature, 1)) } else { "— °C".to_string() };
         widgets::text(&cp, pos2(tx, ty), Align2::LEFT_CENTER, &temp, tf.clone(), meta_ink);
-        tx += widgets::text_width(ui, &temp, &tf) + col_gap;
+        tx += temp_w + col_gap;
         widgets::icon(&cp, Rect::from_min_size(pos2(tx, ty - isz / 2.0), vec2(isz, isz)), Icon::Pressure, Color32::from_rgb(0x7C, 0x3A, 0xED), 1.3);
         tx += isz + igap;
-        let press = grid_pressure_text(snap.online, snap.pressure);
         widgets::text(&cp, pos2(tx, ty), Align2::LEFT_CENTER, &press, tf.clone(), meta_ink);
-        tx += widgets::text_width(ui, &press, &tf) + col_gap;
-        if tx + isz + 14.0 < right - mright {
+        tx += press_w + col_gap;
+        if show_wind {
             widgets::icon(&cp, Rect::from_min_size(pos2(tx, ty - isz / 2.0), vec2(isz, isz)), Icon::Wind, Color32::from_rgb(0x3B, 0x82, 0xF6), 1.3);
             tx += isz + igap;
             widgets::text(&cp, pos2(tx, ty), Align2::LEFT_CENTER, "—", tf.clone(), meta_ink);
