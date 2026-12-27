@@ -695,3 +695,10 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - **修复（`main_view.rs`，仅删该一行，改写为注释说明）**：离线列表分支不再自画第二份「等待数据」，只保留 `trend::paint` 的占位文字。快照 `ui_main_disconnected.png` 重生成后每卡只出现一次「等待数据」，居中于趋势区，不与任何元素重叠（其余离线/未确认/空演示快照同步刷新 4 张：`main_disconnected`、`main_unconfirmed_placeholder`、`main_empty_demo`、`main_demo_excel_grid`）。
 - **验证**：重编译（约 47 分钟，链接阶段较慢）；定向测试全过：`snapshot_main_disconnected_shows_configured_devices` ok 4.55 s、`snapshot_main_demo_excel_grid` ok 4.19 s、`snapshot_main_empty_demo` ok 2.42 s（rc=0）。本轮未再跑全量（R278 全量 254 passed 已于 18:32 完成；R280 只删一行绘制，不触及逻辑/布局计算）。
 - **说明**：R280 在构建 12 之后提交，两机 build 12 不含此占位修复；需构建 13 部署（见 §13.46）。旧 Python 3138d28 未改。
+
+### 13.46 R281（2026-12-27 20:17–20:32）：构建 13（HEAD 3e716c9 = R280 离线列表占位修复）release Valid + 双机静默部署 rc=0（config 未变）
+
+- **构建 13**（源码 HEAD `3e716c938b495aff3e083b0b83b9a634cf2d529c`，含 R278 四项用户视觉修复 + R280 删除离线列表重复「等待数据」）：`build-release.ps1 -Profile release` rc=0，签名 Valid（DigiCert 时间戳）：`AlicatFlowConsole.exe` **40,610,848 B**、mtime 20:28:48、sha256 **`f4091c9650449144879371cd8a3df376b9a201b8c469bfe264ac651cbd32a3d0`**；`setup.exe` 32,059,424 B sha256 `3c5d659229d330418c0958ebbadba83e710f86d7b92ad97e459a81e3fdbd4f34`；`payload.zip` 37,367,108 B sha256 `390339277e36fc0404227bd1354604183f27151bff52b301e33b603e5d4168df`。
+- **部署**（任务 `dsh-alicat-inst13`，`setup.exe --silent --scope machine -Wait`；远端 setup/payload 哈希前缀 `3c5d659229d33041`/`390339277e36fc04` 匹配）：valentines 20:29:33 ✅ rc=0（exe 40,610,848 B mtime 20:29:35 同哈希；**config 前/后 4563 B `107e135e7b7842a2…` mtime 2026-12-27 01:58:55 未变**；无进程/无 tare）；ustc-mw 20:30:27 ✅ rc=0（exe 同哈希 mtime 20:30:28；**config 前/后 5976 B `c56542a4c768e1e5…` mtime 2026-12-21 02:05:53 未变**；无进程/无 tare）。
+- **清理**：两机删任务 `dsh-alicat-inst13`、删 `alicat-deploy-build13`（各 4 项）；复查无 Alicat 进程、无 dsh-alicat 任务、目录不存在、`tare-history.json` 不存在；exe 均构建 13 `f4091c96…`。ustc-mw 20:31 起 LogonUI=1（已再次锁屏，仪表 18:57 前在线；本轮未操作仪表）。
+- 本轮 valentines 未再截屏（R278 的 125% 真机图 44–46 来自构建 12；R280 仅影响离线列表占位，已由 R280 重生成的 `ui_main_disconnected.png` 快照确认）。两机现均构建 13。待用户复看 4 项修复并签收 P6。旧 Python 3138d28 未改。
