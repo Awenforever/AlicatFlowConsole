@@ -896,3 +896,10 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 验证：`cargo check -p alicat-app --bin AlicatFlowConsole` rc=0（15.68 s 增量）。未重编译测试/未重跑全量/未构建部署（R306 为构建 16 之后的源码改动，待纳入构建 17）；现有 254 passed 对应 d91c43f 不含本轮点击改动。
 - 状态：两机仍构建 16；#7 剩余仅悬停波纹与真机观感确认；#13/#14 设置对话框审计与构建 16/17 真机复拍待做；P6 未签收；旧 Python 3138d28 未改。
 
+
+### 13.73 R307（2026-12-28 21:50–22:05）：R306 后全量回归——**254 passed / 0 failed / 0 ignored / 724.48 s，rc=0**（HEAD 5e4fbc2）
+
+- `cargo test -p alicat-app --bin AlicatFlowConsole --no-run` rc=0（1m25s）；顺序全量 run6：`test result: ok. 254 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 724.48 s`，rc=0。R306 的 SheetRail 点击/悬停 tooltip 改动不破坏任何既有断言。
+- 测试改写到的 docs/ui 2 张 PNG 已 `git checkout --` 还原；本轮未刷新发布快照（R306 仅新增不可见命中区/tooltip，静态快照无变化预期）。
+- 状态：HEAD 5e4fbc2（R306）+ 本报告；两机仍构建 16（不含 R306）；P6 未签收；旧 Python 3138d28 未改。
+
