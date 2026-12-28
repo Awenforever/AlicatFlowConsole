@@ -399,4 +399,37 @@ mod tests {
         let st5 = build_card_state(&device(), Some(&s5), 2.0, "", &[], None);
         assert!(!st5.physics_warning); assert_eq!(st5.physics_hint, "");
     }
+
+    /// R290 (#11 user review): audit lock against Python 3138d28 view_state.py. Zero / very small setpoints:
+    /// deviation is %FS when setpoint==0 and relative when setpoint!=0 (deviation_pct 52–57); a card turns red
+    /// only when tone=="error": critical status, comm error, or flow_state=="alarm" (dev > max(8, 2*tolerance) and
+    /// not settling). Zero-point noise on a normally ranged meter is therefore harmless; full_scale==0 makes
+    /// the Python formula itself yield ~2e9 %.
+    #[test]
+    fn zero_and_small_setpoint_alarm_conditions_match_python_view_state() {
+        // zero setpoint, full_scale 500, tiny zero noise 0.02 → 0.004 %FS → stable/ok, no alarm
+        let mut z = snap(); z.setpoint = Some(0.0); z.mass_flow = Some(0.02); z.volumetric_flow = Some(0.02);
+        let st = build_card_state(&device(), Some(&z), 2.0, "", &[], None);
+        assert_eq!(st.flow_state, "stable"); assert_eq!(st.status_tone, "ok"); assert!(st.alarms.is_empty(), "{:?}", st.alarms);
+        assert!((st.deviation_pct.unwrap() - 0.004).abs() < 1e-9);
+        // full_scale == 0 (unconfirmed scan profile): max(full_scale, 1e-9) → 2e9 % → alarm/error, same as Python
+        let mut d0 = device(); d0.full_scale = 0.0;
+        let st0 = build_card_state(&d0, Some(&z), 2.0, "", &[], None);
+        assert_eq!(st0.flow_state, "alarm"); assert_eq!(st0.status_tone, "error");
+        assert_eq!(st0.status_text, "流量异常 2000000000%");
+        assert!(st0.alarms[0] == "流量偏差 2000000000.0%（超出 ±2%）", "{:?}", st0.alarms);
+        // small setpoint 0.5: 0.52 → 4 % (drift, warn, deviation line present but tone is not error)
+        let mut sp = snap(); sp.setpoint = Some(0.5); sp.mass_flow = Some(0.52); sp.volumetric_flow = Some(0.52);
+        let sd = build_card_state(&device(), Some(&sp), 2.0, "", &[], None);
+        assert_eq!(sd.flow_state, "drift"); assert_eq!(sd.status_tone, "warn");
+        assert!(sd.alarms.iter().any(|a| a.starts_with("流量偏差 4.0%（超出 ±2%）")), "{:?}", sd.alarms);
+        // 0.55 → 10 % > limit 8 → alarm / error / 流量异常 10%
+        sp.mass_flow = Some(0.55);
+        let sa = build_card_state(&device(), Some(&sp), 2.0, "", &[], None);
+        assert_eq!(sa.flow_state, "alarm"); assert_eq!(sa.status_tone, "error"); assert_eq!(sa.status_text, "流量异常 10%");
+        // the same 10 % while the settle tracker says settling: not an alarm, warn "调整中 · 偏差 10%"
+        let ss = build_card_state(&device(), Some(&sp), 2.0, "settling", &[], None);
+        assert_eq!(ss.flow_state, "settling"); assert_eq!(ss.status_tone, "warn"); assert_eq!(ss.status_text, "调整中 · 偏差 10%");
+        assert!(ss.alarms.is_empty(), "{:?}", ss.alarms);
+    }
 }
