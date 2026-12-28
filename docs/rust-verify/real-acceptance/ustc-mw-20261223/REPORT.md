@@ -818,3 +818,11 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - Rust 改动（main_view.rs）：① gutter 24→**28**（12 rail + 16 marker gutter）；② 删除非选中行每行的蓝/灰小标记（那并非 Python 的 sheet rail，且与指示条同列相撞）——现在 gutter 只在选中行画一个 RowIndicator（x=rows_rect.left()+20，5×10 圆角 3 竖条，颜色仍由 row_marker_color）；③ 新增 SheetRail 绘制：仅 rail_visible（多 sheet）时在左 12px 列、整表高度内垂直居中，按 sheet_groups(首,末) 每段画 9×3 圆角横条（中心 y=top+order×12+1.5，活动段 #316CF4 其余 #CBD5E1）；④ 选中行蓝色底改为只覆盖表格单元格区（从 rows_rect.left()+gutter 起），不再铺到 rail/gutter；⑤ 动画：RowIndicatorSlide 新增 fast 标志；Action::SelectCondition 与 select_condition_index 在选择变化时启动 fast 动画（80/50/60 ms，InOutCubic/OutCubic/OutCubic），新增 start_row_slide 助手算起止行颜色；双击 apply 仍用原 120/170/140 ms 长动画（fast=false）；绘制端按 fast 选时长/曲线，指示条宽 5、高 10→2→10，cx=+20；ripple 中心也改 +20。
 - 验证：`cargo check -p alicat-app --bin AlicatFlowConsole` rc=0（7.05 s 增量）。未重编译测试/未跑测试/未构建部署/未真机复拍；既有快照断言（gutter x 位置/标记像素）可能需同步更新。
 - 残留：#7 仍未完全覆盖的细节——SheetRail 悬停波纹/点击选中首行交互（Python mouseMoveEvent/_wave_step/mousePressEvent）尚未实现；指示条动画时长与观感需真机确认。其余 #9/#13/#14/#16 未动；R295+R296 均未发布（两机仍构建 14）；P6 未签收；旧 Python 3138d28 未改。
+
+
+### 13.63 R297（2026-12-28 19:08–19:15）：构建 15（R295 工况表状态列/列宽自适应/选中底色 + R296 gutter/SheetRail/RowIndicator/选择动画）编译打包签名并双机部署；valentines 125% 真机实拍验证 gutter 修复与列宽铺满
+
+- build-release.ps1 -Profile release -OutputDir rust\dist-build15 rc=0：exe 40,625,088 B mtime 19:09:17 sha256 8b5a19e25b6243225da9f9ea3f3f9ff9c4d7050f478a34cbcbdb78109a2be700 Valid；setup.exe 32,059,424 B sha256 4d0ee9f770ccfced… Valid；payload.zip 37,370,722 B sha256 333d7f9f81b15195…。
+- 部署（dsh-alicat-inst15，setup.exe --silent --scope machine）：valentines 19:10:53 setup_rc=0；ustc-mw 19:12:56 setup_rc=0；两机 exe 40,625,088 B 8b5a19e2…；config 未变 4563 B 107e135e… / 5976 B c56542a4…。
+- valentines 实拍（任务 dsh-alicat-r297，--demo --excel 实验工况表.xlsx，pid 42720，rect 418,128,2143,1253 = 1725×1125 物理，fg=True）：`valentines-20261228-build15/01-build15-demo-excel-grid-125dpi.png`（337,366 B，非黑 4955/4959）。画面：gutter 左侧 SheetRail 迷你图（12px 列垂直居中圆角短横条，活动蓝 #316CF4 其余灰 #CBD5E1）；选中行仅一条 RowIndicator 蓝色竖条（无逐行小条相撞）；选中蓝底只覆盖单元格区；表格列宽按面板放大铺满（不再留大片空白）；因基础宽合计超出面板，C2H4 之后列被右边界裁切、末尾「状态」列需横向滚动查看（Python 同策略：不低于基础宽、窄则滚动）。
+- 状态：两机均构建 15（8b5a19e2…）；invictus rust\dist 仍构建 13（用户 pid 37104 未动）；未验证项：状态药丸实际显示（需横滚）、选择动画帧效果、SheetRail hover/click 交互（未实现）；#9/#13/#14/#16 未动；P6 未签收；旧 Python 3138d28 未改。
