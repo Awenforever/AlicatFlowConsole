@@ -873,3 +873,11 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 完整顺序全量（run5，HEAD d91c43f，含 R286–R298 产品改动 + R301/R302 测试更新）：`test result: ok. 254 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 808.23 s`，rc=0。测试二进制在 page cache 下 4.40 s no-op 编译。
 - 运行结束后测试改写的 2 张跟踪内 docs PNG 已 git checkout 还原；把 `rust/target/ui-snapshots/` 重新生成的快照按映射（同名 / ui_X→X / ui_matrix_*→matrix/matrix_*；跳过 dbg_*、ui_toast_expired.png）与 `docs/rust-verify/ui/` 比对 sha256：共 177 张，**复制不同者 147 张**，相同 30 张跳过（均为已跟踪文件修改，无新增）。这些新快照反映 R286–R298 的 UI 变化（顶栏居中、20×20 卡片按钮、图标重绘、燃料火焰、表格状态列/列宽/SheetRail、趋势图等）。
 - 状态：HEAD d91c43f + 本快照提交；两机仍构建 15（R298/R301 未发布）；P6 未签收；旧 Python 3138d28 未改。
+
+
+### 13.70 R304（2026-12-28 21:20–21:32）：构建 16（含 R298 趋势矩形 + R301 表头记录/Sheet 恒显示 + R303 全绿测试与快照）打包签名并双机静默部署；尚未真机复拍
+
+- build-release.ps1 -Profile release -OutputDir rust\dist-build16 rc=0（release 3m00s）：exe 40,629,792 B sha256 ef5aaf89c622b6f9… Valid；setup.exe 32,059,424 B sha256 899e5f0d8fee802f… Valid；payload.zip 37,374,966 B sha256 f3c2ddf51d17ff3d…。成品位于 rust\dist-build16（本机 rust\dist 仍构建 13，用户 pid 37104 未动）。
+- 会话 1 任务 dsh-alicat-inst16 静默安装（setup.exe --silent --scope machine）：valentines 21:26:50 setup_rc=0；ustc-mw 21:27:45 setup_rc=0；两机 exe 现为 40,629,792 B ef5aaf89…；config 未变（4563 B 107e135e… / 5976 B c56542a4…）。清理：删任务 dsh-alicat-inst16、删临时目录 alicat-inst16（各 5 项）；无进程/无任务；tare-history 不存在（见工具输出）。
+- 本轮未做真机截图/告警场景复拍；待验证：#9 趋势图固定 46px 不再与告警条重叠（需告警状态实拍）、状态列横滚可见、R301 表头记录改动、全量回归在部署后 exe 上的运行（源码 run5 已 254 passed）。
+- 状态：两机均构建 16（ef5aaf89…）；P6 未签收；旧 Python 3138d28 未改。
