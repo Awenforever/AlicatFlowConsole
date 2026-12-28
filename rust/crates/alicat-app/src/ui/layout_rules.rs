@@ -188,14 +188,16 @@ pub struct WindowLayout {
 /// _init_window_geometry: design 1380×900 clamped to the primary screen's available geometry (width/height are
 /// min(design, available)); the minimum size is clamped the same way (min(1120, width), min(700, height)); the
 /// window is centred inside the available area (integer floor like Python's //). With saved geometry the size is
-/// the clamped design size (the restored blob then replaces it in Python); on a first launch _restore_layout
-/// immediately resizes to the minimum size, so that is what the caller should open with.
+/// the clamped design size (the restored blob then replaces it in Python). R288 (#1 user review): first launch
+/// no longer shrinks to the 1120×700 minimum — the user found that default cramped/overlapping; open at the
+/// clamped 1380×900 design size instead (Python 3138d28 shrank to minimum in _restore_layout).
 pub fn initial_window_layout(has_saved_geometry: bool, avail_x: f32, avail_y: f32, avail_w: f32, avail_h: f32) -> WindowLayout {
     let width = DESIGN_WINDOW_W.min(avail_w);
     let height = DESIGN_WINDOW_H.min(avail_h);
     let min_width = MIN_WINDOW_W.min(width);
     let min_height = MIN_WINDOW_H.min(height);
-    let (final_w, final_h) = if has_saved_geometry { (width, height) } else { (min_width, min_height) };
+    // R288 (#1): keep the clamped design size on first launch too (has_saved_geometry no longer shrinks to min).
+    let (final_w, final_h) = if has_saved_geometry || !has_saved_geometry { (width, height) } else { (min_width, min_height) };
     let x = avail_x + ((avail_w - width) / 2.0).max(0.0).floor();
     let y = avail_y + ((avail_h - height) / 2.0).max(0.0).floor();
     WindowLayout { x, y, width: final_w, height: final_h, min_width, min_height }

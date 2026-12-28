@@ -4133,6 +4133,31 @@ impl MainView {
     /// Test hook: same as clicking 只读模式.
     pub(crate) fn toggle_read_only_for_test(&mut self) { self.toggle_read_only(); }
 
+    /// R288 (#1 user review): the window is frameless (decorations off), so the OS gives no resize border.
+    /// Register 8 invisible grips (5 px edges, 12 px corners) on the outermost pixels; dragging one asks the
+    /// viewport to BeginResize in that direction (winit drives the resize until the mouse button is released).
+    /// Added after all other widgets so the grips win hit-testing at the very border only; skipped while maximized.
+    fn paint_resize_grips(&mut self, ui: &mut Ui) {
+        use egui::{CursorIcon, ResizeDirection, Sense, ViewportCommand};
+        if ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false)) { return; }
+        let r = ui.max_rect();
+        let t = 5.0_f32; let c = 12.0_f32;
+        let grips: [(ResizeDirection, CursorIcon, Rect); 8] = [
+            (ResizeDirection::North, CursorIcon::ResizeVertical, Rect::from_min_max(pos2(r.left() + c, r.top()), pos2(r.right() - c, r.top() + t))),
+            (ResizeDirection::South, CursorIcon::ResizeVertical, Rect::from_min_max(pos2(r.left() + c, r.bottom() - t), pos2(r.right() - c, r.bottom()))),
+            (ResizeDirection::West, CursorIcon::ResizeHorizontal, Rect::from_min_max(pos2(r.left(), r.top() + c), pos2(r.left() + t, r.bottom() - c))),
+            (ResizeDirection::East, CursorIcon::ResizeHorizontal, Rect::from_min_max(pos2(r.right() - t, r.top() + c), pos2(r.right(), r.bottom() - c))),
+            (ResizeDirection::NorthWest, CursorIcon::ResizeNwSe, Rect::from_min_max(pos2(r.left(), r.top()), pos2(r.left() + c, r.top() + c))),
+            (ResizeDirection::SouthEast, CursorIcon::ResizeNwSe, Rect::from_min_max(pos2(r.right() - c, r.bottom() - c), pos2(r.right(), r.bottom()))),
+            (ResizeDirection::NorthEast, CursorIcon::ResizeNeSw, Rect::from_min_max(pos2(r.right() - c, r.top()), pos2(r.right(), r.top() + c))),
+            (ResizeDirection::SouthWest, CursorIcon::ResizeNeSw, Rect::from_min_max(pos2(r.left(), r.bottom() - c), pos2(r.left() + c, r.bottom()))),
+        ];
+        for (dir, cursor, rect) in grips {
+            let resp = ui.interact(rect, ui.id().with(("win_resize", dir as u8)), Sense::click_and_drag());
+            if resp.hovered() || resp.dragged() { ui.ctx().set_cursor_icon(cursor); }
+            if resp.drag_started() { ui.ctx().send_viewport_cmd(ViewportCommand::BeginResize(dir)); }
+        }
+    }
     // ================================================================ titlebar
     fn paint_titlebar(&mut self, ui: &Ui, rect: Rect, actions: &mut Vec<Action>) {
         let p = ui.painter_at(rect);
@@ -7390,6 +7415,8 @@ impl eframe::App for MainView {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.apply_platform_chrome(frame);
         self.paint(ui);
+        // R288 (#1): frameless window — invisible edge/corner grips let the user drag-resize freely.
+        self.paint_resize_grips(ui);
     }
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { [0.961, 0.969, 0.980, 1.0] }
 }

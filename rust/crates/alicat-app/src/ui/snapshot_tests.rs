@@ -9335,7 +9335,7 @@ fn restore_default_view_and_initial_window_layout_follow_python_main_window() {
     assert_eq!(restore_default_view("list", true, true), "list");
     // _init_window_geometry: 1380×900 design clamped to the available area, minimum clamped the same way, centred.
     let l = initial_window_layout(false, 0.0, 0.0, 1920.0, 1040.0);
-    assert_eq!((l.width, l.height, l.min_width, l.min_height), (1120.0, 700.0, 1120.0, 700.0), "first launch opens the minimum size (1120×700)");
+    assert_eq!((l.width, l.height, l.min_width, l.min_height), (1380.0, 900.0, 1120.0, 700.0), "R288 (#1 user review): first launch opens the design size 1380×900 (no longer shrinks to 1120×700 minimum) — centred at the same design-size position");
     assert_eq!((l.x, l.y), (270.0, 70.0), "centred using the 1380×900 design size: (1920-1380)//2=270, (1040-900)//2=70");
     let s = initial_window_layout(true, 0.0, 0.0, 1920.0, 1040.0);
     assert_eq!((s.width, s.height, s.min_width, s.min_height), (1380.0, 900.0, 1120.0, 700.0), "with saved geometry the clamped design size is the starting point");

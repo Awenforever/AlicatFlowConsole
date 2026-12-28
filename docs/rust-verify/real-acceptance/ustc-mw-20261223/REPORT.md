@@ -747,3 +747,10 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
   - `Icon::Eye`：`eye` — 外眼椭圆 (2,5,14,8)（中心 (9,9)，rx7、ry4）+ 瞳孔椭圆 (6.7,6.9,4.6,4.6)（中心 (9,9.2)，r2.3）。
 - 验证：`cargo check -p alicat-app --bin AlicatFlowConsole` rc=0（8.13 s 增量）；未重编译测试二进制/未构建部署/未真机复拍。
 - 状态：R286 已改 #8/#17/#12；R287 已改 #3/#4/#5；其余 #1/#2/#6/#7/#9/#10/#11/#13–#16 待续；P6 未签收；旧 Python 3138d28 未改。
+
+### 13.53 R288（2026-12-28 17:50–18:05）：18 项评审第三批——#1 窗口可自由拖动改变大小 + 首启默认尺寸改为设计尺寸 1380×900（不再缩到最小 1120×700）
+
+- 根因：窗口为无边框自绘（`with_decorations(false)`），只给标题栏实现了 `StartDrag`/双击最大化，没有任何边缘 resize 命中区，所以鼠标拖边不能改大小；首启又按 Python `_restore_layout` 缩到最小 1120×700（valentines 125% 下逻辑仅 1120×700，表格/卡片挤压重叠）。
+- 改动：① `main_view.rs` 新增 `paint_resize_grips`（在 `App::ui` 里 `self.paint(ui)` 之后调用，位于最上层）：在窗口最外缘注册 8 个不可见抓取区（四边 5px、四角 12px），hover/drag 设对应 resize 光标（ResizeVertical/Horizontal/NwSe/NeSw），`drag_started` 发 `ViewportCommand::BeginResize(ResizeDirection::North/South/East/West/NorthEast/NorthWest/SouthEast/SouthWest)` 由 winit 驱动到松键；最大化时跳过。② `ui/layout_rules.rs` `initial_window_layout`：首启（无保存几何）不再缩到 min，按 clamp 后的设计尺寸 1380×900 打开并居中（`has_saved_geometry` 分支同为设计尺寸；最小值仍 1120×700 用作 min_inner_size）。③ `main.rs` 注释同步；`snapshot_tests.rs` 对应断言由 1120×700 更新为 1380×900（居中位置不变）。
+- 验证：`cargo check -p alicat-app --bin AlicatFlowConsole` rc=0（18.24 s 增量；仅既有 unused 警告）。未重编译测试二进制/未跑测试/未构建部署/未真机拖动验证（BeginResize 行为需真机确认）。
+- 状态：R286 #8/#17/#12、R287 #3/#4/#5、R288 #1 已改（均未构建发布，两机仍构建 13）；其余 #2/#6/#7/#9/#10/#11/#13–#16 待续；P6 未签收；旧 Python 3138d28 未改。

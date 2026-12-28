@@ -886,7 +886,7 @@ fn run_gui(demo: bool, read_only: bool, config: Option<&str>, excel: Option<&str
     ui::layout_rules::apply_restore_default_view(&mut view.state, has_saved_geometry);
     // main_window._init_window_geometry 688–710: design 1380×900 clamped to the primary screen's available
     // geometry (the Windows work area), minimum 1120×700 clamped the same way, window centred on that area;
-    // a first launch without saved geometry then shrinks to the minimum size (self.resize(self.minimumSize()));
+    // R288 (#1 user review): first launch keeps the clamped design size (1380×900) instead of shrinking to the 1120×700 minimum;
     // a Rust-recorded rectangle is restored inside the work area instead.
     let (wx, wy, ww, wh) = logical_work_area();
     let saved_window = ui::layout_rules::parse_window_geometry(&raw_geometry);
