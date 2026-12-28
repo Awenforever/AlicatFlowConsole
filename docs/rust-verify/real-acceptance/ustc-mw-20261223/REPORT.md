@@ -841,3 +841,11 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 新增检查表：逐项列出 18 个问题的状态（已修/已审计/待办）、对应 Rust 提交、所在构建、真机证据或说明；B 节写明验收证据类型、尚未重跑的全量测试/快照、尚未真机验证的交互项（#8/#12/#17/#4 点击/#5 点击/#7 动画帧/状态药丸/#9 复拍/#13/#14），并确立「真实桌面证据+提交+已部署构建三者齐备才可标已验收；目前均为已修待签收」。C 节记录构建 14/15 哈希与部署时间、未发布的 R298。
 - 本轮仅文档，无代码改动；两机仍构建 15；旧 Python 3138d28 未改；P6 未签收。
 
+
+### 13.66 R300（2026-12-28 19:30–19:52）：R286–R298 后首次全量测试——编译 2m47s，254 项中 246 passed / 8 failed（全部为旧几何断言：顶栏 y、20px 卡片按钮、列宽/表头坐标变化）；产品代码未回退，测试待更新
+
+- `cargo test -p alicat-app --bin AlicatFlowConsole --no-run` rc=0（Finished test profile in 2m 47s）。
+- `cargo test -p alicat-app --bin AlicatFlowConsole -- --test-threads=1`：**254 tests，246 passed，8 failed，0 ignored，1010.07 s，rc=101**（上次全量 254 passed 为 R282 @ dafd566 = 构建 13 源码）。
+- 8 个失败全部是断言旧布局/旧尺寸：① `toolbar_buttons_match_qss_geometry_...`（snapshot_tests.rs:9995）期望按钮 top=toolbar.top+3，R289 #2 已改为 +7（居中）→ 更新断言；② `card_drag_grip_reorders_...`（:5329）期望握把 18×18，R291 #6 已按 Python 改为 20×20 → 更新断言；③ `card_gear_hovers_presses_...`（:3794）期望 hover 填充 106/400 px，R291 图标由 13→15 后覆盖更多 → 调整阈值/期望；④ `source_button_hover_toggles_pick_...`（:4402）期望来源按钮命中区中心=right−56，R291 改为新 20×20 盒（列表 [right−53,right−33] 中心 right−43）→ 更新期望/点击坐标；⑤–⑧ `source_column_header_tint_veil_...`(:4550)、`source_button_context_menu_and_drag_bind_...`(:4695)、`source_pick_spotlight_...`(:4928)、`source_pick_is_cancelled_...`(:5110) 均报「header recorded」——R295 列重建/列宽自适应（Sheet 仅多 sheet、宽重算、追加状态列、gutter 28）后测试按旧 x 坐标点击表头落到列外 → 更新测试的坐标计算。
+- 同时在 `rust/target/ui-snapshots/` 重新生成了全部测试快照（新像素：顶栏居中、20px 按钮、状态列、SheetRail 等）；`docs/rust-verify/ui/` 发布目录**尚未刷新**（待测试修正全绿后统一刷新）。
+- 状态：产品代码未改；R286–R298 的变更因 8 个旧几何断言失败尚未获得全绿；下一步逐一更新这 8 个测试并重跑（预计 ~17 min）。两机仍构建 15；R298 未发布；P6 未签收；旧 Python 3138d28 未改。
