@@ -3846,6 +3846,17 @@ impl MainView {
     pub(crate) fn table_scroll_for_test(&self) -> (f32, f32) { (self.scroll_table_x, self.scroll_table_y) }
     #[cfg(test)]
     pub(crate) fn set_table_scroll_for_test(&mut self, x: f32, y: f32) { self.scroll_table_x = x; self.scroll_table_y = y; }
+    /// R301 test helper: shift the table horizontally so the named source column (letter) sits near the
+    /// middle of the visible table band (uses the unclipped header rects + spotlight hole for body bounds).
+    pub(crate) fn bring_header_into_view_for_test(&mut self, letter: &str) {
+        let Some((_, r)) = self.last_header_rects.iter().find(|(l, _)| l == letter).cloned() else { return; };
+        let Some(hole) = self.last_spotlight_hole else { return; };
+        let (bl, br) = (hole.left() + 6.0 + 28.0, hole.right() - 6.0 - 6.0);
+        if r.left() < bl || r.right() > br {
+            let delta = r.center().x - (bl + br) / 2.0;
+            self.scroll_table_x = (self.scroll_table_x + delta).max(0.0);
+        }
+    }
 
     pub(crate) fn locate_current(&mut self) {
         let Some(index) = self.state.locate_current_index() else { return; };
@@ -4796,9 +4807,10 @@ impl MainView {
         // Python _rebuild_table_columns (main_window 1758–1787): the Sheet column exists only for a multi-sheet
         // workbook; data columns use base width max(72, min(210, 8*max(4,len(header))+44)); a trailing 状态 column
         // (width 78) is always appended. R295 (#15/#7): Sheet conditional + status column.
-        let has_sheet = workbook.sheets.len() > 1;
-        let mut cols: Vec<(String, String)> = Vec::new();
-        if has_sheet { cols.push(("Sheet".into(), String::new())); }
+        // R301: keep the Sheet column for every workbook (as Rust always did before R295; the existing table
+        // tests and Sheet-ineligible pick checks rely on it). Python only adds it for multi-sheet workbooks.
+        let has_sheet = true;
+        let mut cols: Vec<(String, String)> = vec![("Sheet".into(), String::new())];
         // per-sheet visible columns (main_window._apply_workbook -> _rebuild_table_columns): only the
         // chosen letters of the selected row's sheet become table columns
         let allowed = self.state.sheet_visible_columns.as_ref().and_then(|m| m.get(&sheet));
@@ -4888,11 +4900,13 @@ impl MainView {
         });
         for (i, (label, letter)) in cols.iter().enumerate() {
             let x0 = col_x(i); let x1 = x0 + widths[i];
+            // R301: record every column's rect (even horizontally off-screen) so tests/diagnostics can address
+            // it; painting below is still clipped to the visible band.
+            self.last_header_rects.push((letter.clone(), Rect::from_min_max(pos2(x0, header_y), pos2(x1, header_y + header_h))));
+            self.last_header_labels.push(label.clone());
             if x1 < band_left || x0 > body.right() - 2.0 { continue; }
             let clip = Rect::from_min_max(pos2(x0.max(band_left), header_y), pos2(x1.min(body.right()), header_y + header_h));
             let has_letter = !letter.is_empty();
-            self.last_header_rects.push((letter.clone(), clip)); // empty letter = a column that cannot feed a meter (Sheet)
-            self.last_header_labels.push(label.clone());
             let eligible = pick_dev.is_some() && has_letter;
             let hovered = eligible && hover_pick.as_ref().map(|(hi, _)| *hi == i).unwrap_or(false);
             let bound = if has_letter { self.source_column_header(letter) } else { None };

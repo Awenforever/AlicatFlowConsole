@@ -849,3 +849,11 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 8 个失败全部是断言旧布局/旧尺寸：① `toolbar_buttons_match_qss_geometry_...`（snapshot_tests.rs:9995）期望按钮 top=toolbar.top+3，R289 #2 已改为 +7（居中）→ 更新断言；② `card_drag_grip_reorders_...`（:5329）期望握把 18×18，R291 #6 已按 Python 改为 20×20 → 更新断言；③ `card_gear_hovers_presses_...`（:3794）期望 hover 填充 106/400 px，R291 图标由 13→15 后覆盖更多 → 调整阈值/期望；④ `source_button_hover_toggles_pick_...`（:4402）期望来源按钮命中区中心=right−56，R291 改为新 20×20 盒（列表 [right−53,right−33] 中心 right−43）→ 更新期望/点击坐标；⑤–⑧ `source_column_header_tint_veil_...`(:4550)、`source_button_context_menu_and_drag_bind_...`(:4695)、`source_pick_spotlight_...`(:4928)、`source_pick_is_cancelled_...`(:5110) 均报「header recorded」——R295 列重建/列宽自适应（Sheet 仅多 sheet、宽重算、追加状态列、gutter 28）后测试按旧 x 坐标点击表头落到列外 → 更新测试的坐标计算。
 - 同时在 `rust/target/ui-snapshots/` 重新生成了全部测试快照（新像素：顶栏居中、20px 按钮、状态列、SheetRail 等）；`docs/rust-verify/ui/` 发布目录**尚未刷新**（待测试修正全绿后统一刷新）。
 - 状态：产品代码未改；R286–R298 的变更因 8 个旧几何断言失败尚未获得全绿；下一步逐一更新这 8 个测试并重跑（预计 ~17 min）。两机仍构建 15；R298 未发布；P6 未签收；旧 Python 3138d28 未改。
+
+
+### 13.67 R301（2026-12-28 20:00–20:25）：更新 R300 的 8 个旧几何测试 + 表头/Sheet 可测性修正；第二轮全量 249 passed / 5 failed，已再修 5 项并发起第三轮
+
+- 第一轮 8 个失败修复：① toolbar 断言 top+7（R289）；② grip 断言 20×20 并同步点阵几何为 20/18 缩放（y=(5+k·4.5)·sc、x=(6+k·5)·sc、dot_band 20→19 高）；③ gear hover 阈值 >90，且测试指针中心改为新盒中心（网格 right−63、列表 right−65）；④ source 命中中心改为列表 right−43；⑤ 表头点击失败：main_view.rs 保持 Sheet 列始终显示（撤回 R295 的仅多 sheet 条件；现有测试与 Sheet 不可选检查依赖它），`last_header_rects` 改为记录**全部列**（含横向滚出屏幕的列，未裁剪坐标），新增 `MainView::bring_header_into_view_for_test(letter)` 按 spotlight hole 水平居中该列；6 个 source 测试在读取/点击 G 或 I 前调用它把目标列滚入视野。
+- 第二轮全量（含上述大部分修正、run2）：**249 passed / 5 failed / 0 ignored / 974.77 s rc=101**。剩余 5 个失败及处理：① grip 点阵行中心期望旧坐标（219.5 vs 实测 220.5）→ 已改为 20/18 缩放公式；② gear hover “fill confined” left 61 right 0（run2 二进制仍用旧中心）→ 已改中心 right−63/right−65；③–④ source 两个测试：滚到 G 后 Sheet 已在左边界外，点击 Sheet 不再报「该列不能作为流量来源」→ 在点击/拖放到 Sheet 前再 bring_header_into_view_for_test("") 并重新取 Sheet rect；⑤ spotlight 的 Sheet 像素 diff 因记录的 Sheet rect 已滚出可视区而比较到错误区域 → 改为与 hole 求交后仅比较可视部分。
+- 第三轮全量已启动（后台，job pwsh-f6560785e5c6405b，日志 run3.log）尚在运行，结果见后续轮次。
+- 状态：本轮只改测试与表头记录/Sheet 列可测性（产品显示恢复为 Rust 原先的始终显示 Sheet 列）；两机仍构建 15；R298/R301 未发布；P6 未签收；旧 Python 3138d28 未改。

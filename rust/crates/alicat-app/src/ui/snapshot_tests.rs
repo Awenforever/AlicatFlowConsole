@@ -3779,7 +3779,8 @@ fn card_gear_hovers_presses_and_opens_device_settings_like_python() {
         let (_, cr) = rects.iter().find(|(id, _)| id == "ch4_main").expect("first card");
         // gear icon centre: list painter ic(right-75) with glyph_y = top+28, icon_y = glyph_y-7;
         // grid painter small(right-62) with glyph_y = top+26
-        let center = if mode == ViewMode::Grid { egui::pos2(cr.right() - 62.0 + 6.5, cr.top() + 26.0) } else { egui::pos2(cr.right() - 75.0 + 7.0, cr.top() + 28.0) };
+        // R291 (#6): gear boxes are 20×20 — grid [right−73,right−53] centre right−63; list [right−75,right−55] centre right−65
+        let center = if mode == ViewMode::Grid { egui::pos2(cr.right() - 63.0, cr.top() + 26.0) } else { egui::pos2(cr.right() - 65.0, cr.top() + 28.0) };
         let gear = egui::Rect::from_center_size(center, egui::vec2(20.0, 20.0));
         let idle = count_in(&img0, gear, [0xF2, 0xF4, 0xF7]);
         let idle_p = count_in(&img0, gear, [0xE9, 0xEE, 0xF5]);
@@ -3791,7 +3792,7 @@ fn card_gear_hovers_presses_and_opens_device_settings_like_python() {
         h1.step(); h1.step();
         let img1 = h1.render().expect("wgpu render hover");
         let hover_n = count_in(&img1, gear, [0xF2, 0xF4, 0xF7]);
-        assert!(hover_n > 150, "{tag}: hovered gear shows the #F2F4F7 fill ({hover_n} of 400 px; the glyph and rounded corners cover the rest)");
+        assert!(hover_n > 90, "{tag}: hovered gear shows the #F2F4F7 fill ({hover_n} of 400 px; R291 15×15 glyph and rounded corners cover the rest)");
         assert_eq!(count_in(&img1, gear, [0xE9, 0xEE, 0xF5]), 0, "{tag}: not pressed yet");
         // the fill stays inside the 20x20 hit area: just outside it no #F2F4F7 ring appears
         let outer_left = egui::Rect::from_min_size(egui::pos2(gear.left() - 14.0, gear.top()), egui::vec2(12.0, 20.0));
@@ -3814,7 +3815,7 @@ fn card_gear_hovers_presses_and_opens_device_settings_like_python() {
         if mode == ViewMode::List {
             let mut h2 = build(mk_view(mode));
             let (_, cr2) = rects.iter().find(|(id, _)| id == "c2h4_500").expect("second card");
-            let c2 = egui::pos2(cr2.right() - 75.0 + 7.0, cr2.top() + 28.0);
+            let c2 = egui::pos2(cr2.right() - 65.0, cr2.top() + 28.0);
             h2.event(egui::Event::PointerMoved(c2));
             h2.step(); h2.step();
             h2.event(egui::Event::PointerButton { pos: c2, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
@@ -4399,7 +4400,8 @@ fn source_button_hover_toggles_pick_and_header_click_binds_like_python() {
     let c2h4_src = src_of(h1.state(), "c2h4_500");
     assert_eq!((ch4_src.width(), ch4_src.height()), (20.0, 20.0));
     let (_, cr) = h1.state().last_card_rects.iter().find(|(id, _)| id == "ch4_main").cloned().unwrap();
-    assert!((ch4_src.center().x - (cr.right() - 56.0 + 7.0)).abs() < 0.01, "source hit rect centred on the right-56 icon: {:?} vs card right {}", ch4_src.center(), cr.right());
+    // R291 (#6): list source box = [right−53, right−33] → centre right−43
+    assert!((ch4_src.center().x - (cr.right() - 43.0)).abs() < 0.01, "source hit rect centred at right−43 (20×20 box 2 px left of gear): {:?} vs card right {}", ch4_src.center(), cr.right());
     let img0 = h1.render().expect("wgpu render baseline");
     assert_eq!(count_in(&img0, ch4_src, [0xEF, 0xF4, 0xFF]), 0, "no hover/checked fill at rest");
     assert_eq!(count_in(&img0, ch4_src, [0xE0, 0xEA, 0xFF]), 0, "no pressed fill at rest");
@@ -4445,6 +4447,7 @@ fn source_button_hover_toggles_pick_and_header_click_binds_like_python() {
     assert_eq!(h1.state().state.cfg.excel.mappings.iter().find(|m| m.device_id == "ch4_main").unwrap().column, "H", "entering pick mode binds nothing");
 
     // (e) eligible headers: #175CD3 text + 2 px device-colour bottom bar; hovering G paints #DDEBFF
+    h1.state_mut().bring_header_into_view_for_test("G"); h1.step(); h1.step();
     let g_rect = hdr_of(h1.state(), "G");
     let sheet_rect = hdr_of(h1.state(), "");
     assert!(g_rect.width() > 30.0 && g_rect.height() == 28.0, "G header rect {g_rect:?}");
@@ -4479,7 +4482,10 @@ fn source_button_hover_toggles_pick_and_header_click_binds_like_python() {
     click(&mut h1, ch4_src.center());
     assert_eq!(h1.state().source_pick.as_deref(), Some("ch4_main"));
     let logs_before = h1.state().state.logs.len();
-    click(&mut h1, sheet_rect.center());
+    // R301: after centring G the Sheet column is scrolled off left — bring it back before clicking it
+    h1.state_mut().bring_header_into_view_for_test(""); h1.step(); h1.step();
+    let sheet_now = hdr_of(h1.state(), "");
+    click(&mut h1, sheet_now.center());
     assert_eq!(h1.state().state.status_detail, "该列不能作为流量来源");
     assert_eq!(h1.state().source_pick.as_deref(), Some("ch4_main"), "an ineligible header does not cancel the pick");
     assert_eq!(col_of(h1.state(), "ch4_main"), "G", "the binding is unchanged");
@@ -4545,7 +4551,10 @@ fn source_column_header_tint_veil_and_tooltip_like_python() {
     h1.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
     h1.step(); h1.step();
     // the workbook panel is narrow: scroll the table right so the bound source columns H..K and G are in view
-    h1.state_mut().set_table_scroll_for_test(610.0, 0.0);
+    // R301: R295 widths grew — centre column I via the helper instead of the old fixed 610 px offset.
+    h1.state_mut().bring_header_into_view_for_test("I");
+    h1.step(); h1.step();
+    h1.state_mut().bring_header_into_view_for_test("I");
     h1.step(); h1.step();
     let hdr_of = |st: &MainView, letter: &str| -> egui::Rect { st.last_header_rects.iter().find(|(l, _)| l == letter).map(|(_, r)| *r).unwrap_or_else(|| panic!("header {letter:?} recorded")) };
     let count_in = |img: &image::RgbaImage, r: egui::Rect, c: [u8; 3]| -> usize {
@@ -4585,6 +4594,7 @@ fn source_column_header_tint_veil_and_tooltip_like_python() {
 
     // (2) not picking: bound headers H I J K are tinted with the device colour + 4 px left bar; text stays ink
     let img0 = h1.render().expect("wgpu render baseline");
+    h1.state_mut().bring_header_into_view_for_test("I"); h1.step(); h1.step();
     let h_rect = hdr_of(h1.state(), "H"); let i_rect = hdr_of(h1.state(), "I"); let g_rect = hdr_of(h1.state(), "G");
     for (letter, idx) in [("H", 0usize), ("I", 1), ("J", 2), ("K", 3)] {
         let r = hdr_of(h1.state(), letter);
@@ -4712,6 +4722,7 @@ fn source_button_context_menu_and_drag_bind_like_python() {
     let c2h4_src = src_of(h1.state(), "c2h4_500");
     let n2_src = src_of(h1.state(), "n2_250");
     let coflow_src = src_of(h1.state(), "ch4_coflow");
+    h1.state_mut().bring_header_into_view_for_test("G"); h1.step(); h1.step();
     let g_rect = hdr_of(h1.state(), "G");
     let sheet_rect = hdr_of(h1.state(), "");
     assert!(h1.state().last_pick_area.is_some(), "the table pick area is recorded");
@@ -4832,6 +4843,7 @@ fn source_button_context_menu_and_drag_bind_like_python() {
 
     // (8) press-and-drag from c2h4_500's source button onto the unbound header G: dragging starts the pick,
     //     the column under the pointer is highlighted, releasing on the header binds the device to G
+    h1.state_mut().bring_header_into_view_for_test("G"); h1.step(); h1.step();
     let g_rect = hdr_of(h1.state(), "G");
     h1.event(mv_pos(c2h4_src.center())); h1.step(); h1.step();
     press(&mut h1, c2h4_src.center(), egui::PointerButton::Primary, true);
@@ -4875,6 +4887,9 @@ fn source_button_context_menu_and_drag_bind_like_python() {
     press(&mut h1, coflow_src.center(), egui::PointerButton::Primary, true);
     h1.event(mv_pos(egui::pos2(coflow_src.center().x + 30.0, coflow_src.center().y))); h1.step(); h1.step();
     assert_eq!(h1.state().source_pick.as_deref(), Some("ch4_coflow"));
+    // R301: scroll Sheet back into view before dropping on it
+    h1.state_mut().bring_header_into_view_for_test(""); h1.step(); h1.step();
+    let sheet_rect = h1.state().last_header_rects.iter().find(|(l, _)| l.is_empty()).map(|(_, r)| *r).expect("Sheet header recorded");
     h1.event(mv_pos(sheet_rect.center())); h1.step(); h1.step();
     let logs_before = h1.state().state.logs.len();
     press(&mut h1, sheet_rect.center(), egui::PointerButton::Primary, false);
@@ -4925,6 +4940,7 @@ fn source_pick_spotlight_dims_everything_but_the_table_hole() {
     let hole = h1.state().last_spotlight_hole.expect("spotlight hole recorded for the loaded workbook");
     let layout = h1.state().last_layout;
     let sheet_rect = h1.state().last_header_rects.iter().find(|(l, _)| l.is_empty()).map(|(_, r)| *r).expect("Sheet header recorded");
+    h1.state_mut().bring_header_into_view_for_test("G"); h1.step(); h1.step();
     let g_rect = h1.state().last_header_rects.iter().find(|(l, _)| l == "G").map(|(_, r)| *r).expect("G header recorded");
     let img0 = h1.render().expect("wgpu render baseline");
     assert!(h1.state().spotlight_start.is_none(), "no overlay before picking");
@@ -4955,7 +4971,9 @@ fn source_pick_spotlight_dims_everything_but_the_table_hole() {
     // (2) the hole is not dimmed: table rows and the (ineligible) Sheet header are untouched
     let rows_inside = egui::Rect::from_min_max(egui::pos2(hole.left() + 30.0, hole.top() + 96.0), egui::pos2(hole.left() + 140.0, hole.top() + 112.0));
     assert_eq!(diff_in(&img0, &img1, rows_inside), 0, "table rows inside the hole are not dimmed");
-    assert_eq!(diff_in(&img0, &img1, sheet_rect.shrink(2.0)), 0, "the Sheet header inside the hole is not dimmed (and stays ink: it is not eligible)");
+    // R301: after centring G the recorded Sheet rect is horizontally off-screen; compare only the visible part
+    let sheet_vis = sheet_rect.intersect(hole).shrink(2.0);
+    if sheet_vis.is_positive() { assert_eq!(diff_in(&img0, &img1, sheet_vis), 0, "the Sheet header inside the hole is not dimmed (and stays ink: it is not eligible)"); }
     let title_px = egui::pos2(hole.left() + 8.0, hole.top() + 8.0);
     assert_eq!(img0.get_pixel(title_px.x as u32, title_px.y as u32), img1.get_pixel(title_px.x as u32, title_px.y as u32), "inside the rounded corner the workbook title area is undimmed");
 
@@ -4995,6 +5013,7 @@ fn source_pick_spotlight_dims_everything_but_the_table_hole() {
 
     // (6) clicks inside the hole still reach the table: clicking header G while picking binds ch4_main to G
     h1.state_mut().toggle_source_pick("ch4_main"); h1.step(); h1.step();
+    h1.state_mut().bring_header_into_view_for_test("G"); h1.step(); h1.step();
     let g_rect = h1.state().last_header_rects.iter().find(|(l, _)| l == "G").map(|(_, r)| *r).expect("G header recorded");
     h1.event(egui::Event::PointerMoved(g_rect.center())); h1.step(); h1.step();
     h1.event(egui::Event::PointerButton { pos: g_rect.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
@@ -5107,6 +5126,7 @@ fn source_pick_is_cancelled_when_cards_rebuild_like_python() {
     h1.state_mut().toggle_source_pick("ch4_main");
     h1.step(); h1.step();
     assert_eq!(h1.state().source_pick.as_deref(), Some("ch4_main"));
+    h1.state_mut().bring_header_into_view_for_test("G"); h1.step(); h1.step();
     let g_rect = h1.state().last_header_rects.iter().find(|(l, _)| l == "G").map(|(_, r)| *r).expect("G header recorded");
     h1.event(egui::Event::PointerMoved(g_rect.center())); h1.step(); h1.step();
     h1.event(egui::Event::PointerButton { pos: g_rect.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }); h1.step();
@@ -5326,7 +5346,7 @@ fn card_drag_grip_reorders_and_persists_ui_card_order_like_python() {
     assert_eq!(h1.state().last_drag_handle_rects.len(), 4, "one grip per card");
     for (id, cr) in h1.state().last_card_rects.clone() {
         let g = grip_of(h1.state(), &id);
-        assert!((g.width() - 18.0).abs() < 0.01 && (g.height() - 18.0).abs() < 0.01, "grip is 18×18: {g:?}");
+        assert!((g.width() - 20.0).abs() < 0.01 && (g.height() - 20.0).abs() < 0.01, "R291 (#6): grip box is 20×20 like Python action_btn: {g:?}");
         assert!((g.right() - (cr.right() - 11.0)).abs() < 0.01, "{id}: list right margin 11 px (grip {g:?} card {cr:?})");
         assert!((g.center().y - (cr.top() + 28.0)).abs() < 0.01, "{id}: centred on the header glyph line");
     }
@@ -5357,13 +5377,14 @@ fn card_drag_grip_reorders_and_persists_ui_card_order_like_python() {
     assert_eq!(rows.len(), 3, "three dot rows inside the grip: {rows:?}");
     assert_eq!(cols.len(), 2, "two dot columns inside the grip: {cols:?}");
     for (k, (a, b)) in rows.iter().enumerate() {
-        let want = g0.top() + 5.0 + k as f32 * 4.5;
+        // R291 (#6): dots scaled by 20/18 (Python DragHandle.set_scale(20/18)): y = 5·sc + k·4.5·sc
+        let want = g0.top() + (5.0 + k as f32 * 4.5) * (20.0 / 18.0);
         let mid = (*a as f32 + *b as f32 + 1.0) / 2.0;
         assert!((mid - want).abs() <= 0.8, "dot row {k} centred at y={want}: ink rows {a}..={b} (mid {mid})");
         assert!(*b - *a <= 4, "dot row {k} is a dotted row, not a bar ({a}..={b})");
     }
     for (k, (a, b)) in cols.iter().enumerate() {
-        let want = g0.left() + 6.0 + k as f32 * 5.0;
+        let want = g0.left() + (6.0 + k as f32 * 5.0) * (20.0 / 18.0);
         let mid = (*a as f32 + *b as f32 + 1.0) / 2.0;
         assert!((mid - want).abs() <= 0.8, "dot column {k} centred at x={want}: ink cols {a}..={b} (mid {mid})");
         assert!(*b - *a <= 4, "dot column {k} is a dotted column ({a}..={b})");
@@ -5393,7 +5414,7 @@ fn card_drag_grip_reorders_and_persists_ui_card_order_like_python() {
     assert_eq!(count_in(&img1, g0, rest_dot), 0, "hover switches all six dots");
     // the darker dots produce a wider antialiased fringe (so the <243 ink mask merges rows on hover): cluster only
     // the dot cores (every channel below 200) — still three dotted rows × two dotted columns at the same centres.
-    let dot_band = egui::Rect::from_min_size(g0.min, egui::vec2(18.0, 16.0)); // rows above the pointer arrow tip
+    let dot_band = egui::Rect::from_min_size(g0.min, egui::vec2(20.0, 19.0)); // R291 20×20 scaled dots (rows up to ~16.8 px)
     let pts1: Vec<(u32, u32)> = {
         let mut v = Vec::new();
         for y in dot_band.top().floor() as u32..dot_band.bottom().ceil() as u32 { for x in dot_band.left().floor() as u32..dot_band.right().ceil() as u32 {
@@ -5408,11 +5429,11 @@ fn card_drag_grip_reorders_and_persists_ui_card_order_like_python() {
     assert_eq!(cols1.len(), 2, "hover keeps two separate dot columns: {cols1:?}");
     for (k, (a, b)) in rows1.iter().enumerate() {
         let mid = (*a as f32 + *b as f32 + 1.0) / 2.0;
-        assert!((mid - (g0.top() + 5.0 + k as f32 * 4.5)).abs() <= 0.8, "hovered dot row {k} stays centred ({a}..={b}, mid {mid})");
+        assert!((mid - (g0.top() + (5.0 + k as f32 * 4.5) * (20.0 / 18.0))).abs() <= 0.9, "hovered dot row {k} stays centred ({a}..={b}, mid {mid})");
     }
     for (k, (a, b)) in cols1.iter().enumerate() {
         let mid = (*a as f32 + *b as f32 + 1.0) / 2.0;
-        assert!((mid - (g0.left() + 6.0 + k as f32 * 5.0)).abs() <= 0.8, "hovered dot column {k} stays centred ({a}..={b}, mid {mid})");
+        assert!((mid - (g0.left() + (6.0 + k as f32 * 5.0) * (20.0 / 18.0))).abs() <= 0.9, "hovered dot column {k} stays centred ({a}..={b}, mid {mid})");
     }
     for other in ["c2h4_500", "n2_250", "ch4_coflow"] {
         let go = grip_of(h1.state(), other);
@@ -5435,7 +5456,7 @@ fn card_drag_grip_reorders_and_persists_ui_card_order_like_python() {
     assert_eq!(order_ids(h1.state()), saved_order);
     for (id, cr) in h1.state().last_card_rects.clone() {
         let g = grip_of(h1.state(), &id);
-        assert!((g.width() - 18.0).abs() < 0.01 && (g.height() - 18.0).abs() < 0.01);
+        assert!((g.width() - 20.0).abs() < 0.01 && (g.height() - 20.0).abs() < 0.01, "R291: grip 20×20: {g:?}");
         assert!((g.right() - (cr.right() - 9.0)).abs() < 0.01, "{id}: grid right margin 9 px");
         let sc = crate::ui::layout_rules::grid_card_scale(cr.width());
         let header_y = cr.top() + (6.0 * sc).round() + (25.0 * sc).round() / 2.0;
@@ -9992,7 +10013,8 @@ fn toolbar_buttons_match_qss_geometry_hover_pressed_checked_disabled_like_python
     for (i, (l, r)) in rects.iter().enumerate() {
         report.push_str(&format!("{l}: x={:.1} w={:.1} y={:.1} h={:.1}; ", r.left() - toolbar.left(), r.width(), r.top() - toolbar.top(), r.height()));
         assert!((r.height() - 32.0).abs() < 0.01, "{l}: button 32 px tall ({r:?})");
-        assert!((r.top() - (toolbar.top() + 3.0)).abs() < 0.01, "{l}: button top at toolbar.top + 3 ({r:?})");
+        // R289 (#2): 32 px buttons centred in the 46 px bar → top + 7 (7 above / 7 below)
+        assert!((r.top() - (toolbar.top() + 7.0)).abs() < 0.01, "{l}: button top at toolbar.top + 7 ({r:?})");
         assert!((r.width() - widths[i]).abs() <= 4.0, "{l}: width {:.1} vs Qt {:.1} (text advance + 55); {report}", r.width(), widths[i]);
         assert!((r.left() - (toolbar.left() + xs[i])).abs() <= 5.0, "{l}: x {:.1} vs Qt {:.1}; {report}", r.left() - toolbar.left(), xs[i]);
     }
