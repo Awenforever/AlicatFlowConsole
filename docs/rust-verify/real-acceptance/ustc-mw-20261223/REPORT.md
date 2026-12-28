@@ -826,3 +826,11 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 部署（dsh-alicat-inst15，setup.exe --silent --scope machine）：valentines 19:10:53 setup_rc=0；ustc-mw 19:12:56 setup_rc=0；两机 exe 40,625,088 B 8b5a19e2…；config 未变 4563 B 107e135e… / 5976 B c56542a4…。
 - valentines 实拍（任务 dsh-alicat-r297，--demo --excel 实验工况表.xlsx，pid 42720，rect 418,128,2143,1253 = 1725×1125 物理，fg=True）：`valentines-20261228-build15/01-build15-demo-excel-grid-125dpi.png`（337,366 B，非黑 4955/4959）。画面：gutter 左侧 SheetRail 迷你图（12px 列垂直居中圆角短横条，活动蓝 #316CF4 其余灰 #CBD5E1）；选中行仅一条 RowIndicator 蓝色竖条（无逐行小条相撞）；选中蓝底只覆盖单元格区；表格列宽按面板放大铺满（不再留大片空白）；因基础宽合计超出面板，C2H4 之后列被右边界裁切、末尾「状态」列需横向滚动查看（Python 同策略：不低于基础宽、窄则滚动）。
 - 状态：两机均构建 15（8b5a19e2…）；invictus rust\dist 仍构建 13（用户 pid 37104 未动）；未验证项：状态药丸实际显示（需横滚）、选择动画帧效果、SheetRail hover/click 交互（未实现）；#9/#13/#14/#16 未动；P6 未签收；旧 Python 3138d28 未改。
+
+
+### 13.64 R298（2026-12-28 19:30–19:45）：#9 列表卡片告警出现时趋势图被拉高并与底部告警条重叠——趋势矩形改为相对卡片顶部固定 46 px 高（top+43 … top+89），不再随卡片增高而拉伸
+
+- 根因：列表卡片有底部保留条（物理提示或告警，card_strip_with_tolerance 返回 Some）时高度 113→113+STRIP_EXTRA_H(24)=137；而趋势图矩形原用 `from_min_max(right−340, top+43, right−12, cr.bottom()−24)`——卡片未增高时高 46（bottom=top+89），增高后 bottom=top+113、高 70，向下伸入底部告警条（条 y=top+108…126）5 px → 用户见到的「曲线坐标轴被上下拉宽并与底部告警条目重叠」（#9）。告警文本条本身由 card_strip_with_tolerance 优先取 st.alarms（错误/告警红底或黄底）在 top+108 高 18 绘制，位置本身正确。
+- 改动（main_view.rs paint_device_card）：trend_rect = `from_min_max(pos2(cr.right()−340.0, cr.top()+43.0), pos2(cr.right()−12.0, cr.top()+89.0))`——相对卡片顶部固定，高恒 46 px，与卡片是否增高/是否出现告警条无关；底部告警条仍在 top+108..126（与趋势 y 43..89 不重叠）。
+- 验证：`cargo check -p alicat-app --bin AlicatFlowConsole` rc=0（19.82 s 增量）。未重编译测试/未构建部署/未真机复拍。注意：卡片整体高度仍随底部条是否存在而变（113↔137，Rust 既有设计；Python 用 ALERT_RESERVE=18 从建立起预留，本次未改高度策略——若用户要求告警出现时整卡高度也完全不变，需要把底部条高度改为始终预留，涉及卡片布局与多张快照，留待确认/后续）。
+- 状态：R298 未发布（两机仍构建 15 = R295+R296）；剩余 #13/#14 设置对话框逐控件审计、#16 全面 checklist、#7 SheetRail 悬停/点击交互；#11 公式变更待用户决定；P6 未签收；旧 Python 3138d28 未改。

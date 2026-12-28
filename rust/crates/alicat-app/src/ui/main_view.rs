@@ -7279,7 +7279,11 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // history still shows its last trace plus the gap, only an empty / data-less history shows words.
         let trend_w = cr.width() - 352.0;
         if trend_w >= 4.0 {
-            let trend_rect = Rect::from_min_max(pos2(cr.right() - 340.0, cr.top() + 43.0), pos2(cr.right() - 12.0, cr.bottom() - 24.0));
+            // R298 (#9): the trend chart keeps its Python geometry relative to the card TOP (y = top+43, 46 px
+            // tall → bottom top+89). It used to anchor its bottom to cr.bottom()−24: when the reserved bottom strip
+            // appeared the card grew by STRIP_EXTRA_H and the chart was stretched 46→70 px down into the strip
+            // (y=108..126), overlapping the alert line. Pinning the bottom keeps the plot unchanged on alarm.
+            let trend_rect = Rect::from_min_max(pos2(cr.right() - 340.0, cr.top() + 43.0), pos2(cr.right() - 12.0, cr.top() + 89.0));
             let window_s = self.state.cfg.ui_trend_window_s;
             let points: &[crate::ui::trend::TrendPoint] = match self.state.trend_history.get_mut(&snap.device_id) {
                 Some(h) => h.make_contiguous(),
