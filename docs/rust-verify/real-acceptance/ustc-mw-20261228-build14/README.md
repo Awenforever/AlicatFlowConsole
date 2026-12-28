@@ -1,0 +1,7 @@
+# 构建 14（R286–R291）双机部署与 ustc-mw 真机实拍（2026-12-28 18:24–18:32，R293）
+
+- 打包：本机 dist\AlicatFlowConsole\AlicatFlowConsole.exe 被用户运行的构建 13（pid 37104 自 15:36）占用 → 用 `build-release.ps1 -Profile release -SkipBuild -OutputDir rust\dist-build14` 输出到独立目录（未触碰运行中的 dist）。产物：AlicatFlowConsole.exe 40,621,600 B sha256 04551bd1f089eb0e9a256685055231b3b3926d4bf5afb324a65a9bc2e3fa4744 Valid；installer\setup.exe 32,059,424 B sha256 e3dc20f454945489…（前 16 位，Valid）；payload.zip 37,371,630 B sha256 1bd9f3e98c850630…（前 16 位）。
+- 静默部署（setup.exe --silent --scope machine，会话 1 任务 dsh-alicat-inst14，最高权限）：valentines 18:27:10 setup_rc=0 → exe 40,621,600 B 10:27? UTC log; 实际本机日志 18:27:10；ustc-mw 18:29:27 setup_rc=0。两机 config 均未变（valentines 4563 B 107e135e7b7842a2…；ustc-mw 5976 B c56542a4…）。
+- ustc-mw 18:29 时 LogonUI=0（已解锁）且仪表在线 → 以会话 1 任务 dsh-alicat-shot14 启动构建 14（真实配置，--control-port 47531，pid 33820）→ 窗口 `hwnd=6563970 rect=270,66,1650,966 size=1380x899`（新的默认 1380×900 设计尺寸，100% DPI），fg=True，真实 OS 截屏非黑 3105/3105，`01-build14-live-ustc-mw.png`（146,144 B）。
+- 截图观察：①默认窗口 1380×899，左右两栏不再挤压；②顶栏按钮在 46 px 工具条内上下居中（上 7 下 7）；③「MFC 设备监控」左侧为新表盘图标（圆弧+指针），不再是刷新箭头；④卡片右上 齿轮/来源列/拖动 三按钮 20×20 等高、间隔 2 px、靠右；⑤联动：2/2 在线（He Unit A 0.000 slpm 32.4 ℃ 101.5 kPa；CH4 Unit B 0.00 sccm 32.6 ℃ 101.8 kPa）；⑥日志 5 条（信息 4、告警 1=上次强制结束后的恢复接管提示）；⑦「运行日志」复制按钮为双页图标；工作簿表头 眼睛/链环/准星 三图标；⑧状态栏 轮询 200 ms、内存 352 MB。截图瞬间未见红色告警卡（启动约 10 s）。
+- 后续清理见会话记录（停 pid 33820、删任务 dsh-alicat-inst14/shot14、删临时目录 alicat-inst14、复查配置/进程/任务）。

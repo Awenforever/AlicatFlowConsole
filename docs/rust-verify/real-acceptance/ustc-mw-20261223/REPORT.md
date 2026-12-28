@@ -786,3 +786,12 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 编译本身已包含 R286（#8/#17/#12）、R287（#3/#4/#5）、R288（#1）、R289（#10/#2）、R290 测试、R291（#6）。新 exe 在 target\release 未签名、未经测试/快照验证，不作发布。
 - 下一步：用户关闭本机正在运行的构建 13 后重跑 build-release.ps1（或改用不占用 dist 的输出目录），取得签名 exe+setup+payload → 双机静默部署 → valentines 真机 OS 截图验证（含 #1 窗口 resize/默认尺寸、#2/#3/#4/#5/#6/#10/#12/#17）。
 - 状态：两机仍构建 13；本轮未部署、未改配置/仪表；P6 未签收；旧 Python 3138d28 未改。
+
+### 13.58 R293（2026-12-28 18:24–18:36）：构建 14 打包到独立目录 rust\dist-build14、双机静默部署成功；ustc-mw 解锁并实拍构建 14 真机画面（默认 1380×899、顶栏居中、表盘 logo、三按钮对齐、双页复制图标）
+
+- 绕过本机 dist 占用：`build-release.ps1 -Profile release -SkipBuild -OutputDir rust\dist-build14` rc=0。exe 40,621,600 B sha256 04551bd1f089eb0e9a256685055231b3b3926d4bf5afb324a65a9bc2e3fa4744（Valid，签名 CN=Alicat Lab，时间戳 DigiCert）；installer\setup.exe 32,059,424 B Valid sha e3dc20f4…；payload.zip 37,371,630 B sha 1bd9f3e9…。本机 rust\dist 仍为构建 13（pid 37104 用户进程未动）。
+- 部署：会话 1 任务 dsh-alicat-inst14 运行 `setup.exe --silent --scope machine --output out.json`：valentines 18:27:10 setup_rc=0（exe mtime 18:27:10，40,621,600 B 04551bd1…）；ustc-mw 18:29:27 setup_rc=0（exe mtime 18:29:27 同哈希）。两机 config 未变：valentines 4563 B 107e135e7b7842a2… mtime 12-27 01:58:55；ustc-mw 5976 B c56542a4… mtime 12-21 02:05:53。
+- ustc-mw 18:29 LogonUI=0（已解锁）→ 任务 dsh-alicat-shot14 启动构建 14 真实配置 `--control-port 47531`（pid 33820），窗口 hwnd 6563970 rect 270,66,1650,966 size 1380×899（新默认 1380×900，100% DPI），fg=True，真实 OS 截屏非黑 3105/3105。证据 `docs/rust-verify/real-acceptance/ustc-mw-20261228-build14/01-build14-live-ustc-mw.png`（146,144 B）+ README。
+- 截图所见：默认窗口 1380×899 布局舒展；顶栏按钮上下居中；MFC 设备监控表盘 logo；卡片三按钮 20×20 等高间距 2 靠右；2/2 在线（He Unit A 0.000 slpm 32.4 ℃ 101.5 kPa；CH4 Unit B 0.00 sccm 32.6 ℃ 101.8 kPa）；运行日志复制双页图标；工作簿表头 eye/link/locate 三图标；日志 5 条（1 告警=恢复接管提示）；状态栏 轮询 200 ms 内存 352 MB；截图瞬间未见红卡。
+- 未验证：valentines 上 125% DPI 实拍（含 Excel 场景 #7/#15 仍未修）、窗口拖动 resize 的实际鼠标操作、#17 帮助滚轮、#12 关于弹窗等交互项；本机仍为构建 13。
+- 状态：两机均构建 14（04551bd1…）；本机 dist 构建 13；P6 未签收；旧 Python 3138d28 未改；本轮部署只改程序文件，config 未动、无仪表写操作/通气/tare。
