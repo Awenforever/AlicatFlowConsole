@@ -18,7 +18,9 @@ pub(crate) enum Action { OpenExcel, Reload, ShowColumns, LocateCurrent, ToggleSo
 /// marker on the old row (120 ms InCubic), travel as a hairline (170 ms InOutCubic), grow on the
 /// new row (140 ms OutBack); recoloured to the new row's marker colour when the travel starts.
 #[derive(Clone, Debug)]
-pub struct RowIndicatorSlide { pub from_row: usize, pub to_row: usize, pub from_color: Color32, pub to_color: Color32, pub t0: std::time::Instant }
+// R296 (#7): `fast` = Python _sync_row_indicator's 80/50/60 ms selection-change slide (any select_index);
+// false = the longer 120/170/140 ms double-click apply slide (_slide_row_indicator).
+pub struct RowIndicatorSlide { pub from_row: usize, pub to_row: usize, pub from_color: Color32, pub to_color: Color32, pub t0: std::time::Instant, pub fast: bool }
 
 /// main_window._pulse_row_indicator / IndicatorRipple: a fading ring growing out of the marker.
 #[derive(Clone, Debug)]
@@ -3786,7 +3788,13 @@ impl MainView {
             }
             Action::LogFilter(f) => self.state.log_filter = f,
             Action::SelectCondition(i) => {
-                if self.state.selected_condition != Some(i) { self.select_prev = self.state.selected_condition; }
+                if self.state.selected_condition != Some(i) {
+                    let prev = self.state.selected_condition;
+                    self.select_prev = prev;
+                    // R296 (#7): Python select_index → _sync_row_indicator(animate=previous != index) — the marker
+                    // slides on every selection change (click, sheet rail, locate, prev/next), not just double-click.
+                    if let Some(p) = prev { self.start_row_slide(p, i, true); }
+                }
                 self.state.selected_condition = Some(i);
             }
             Action::ToggleGrid => {
@@ -3870,9 +3878,25 @@ impl MainView {
         let n = self.state.conditions().len();
         if n == 0 { return; }
         let index = index.min(n - 1);
-        if self.state.selected_condition != Some(index) { self.select_prev = self.state.selected_condition; }
+        if self.state.selected_condition != Some(index) {
+            let prev = self.state.selected_condition;
+            self.select_prev = prev;
+            if let Some(p) = prev { self.start_row_slide(p, index, true); } // R296 (#7): animate any selection move
+        }
         self.state.selected_condition = Some(index);
         self.scroll_table_to(index);
+    }
+
+    /// R296 (#7): build a RowIndicatorSlide between two condition rows using each row's marker colour.
+    fn start_row_slide(&mut self, from: usize, to: usize, fast: bool) {
+        if from == to { return; }
+        let letters = self.visible_source_letters();
+        let from_color = self.state.conditions().get(from).map(|c| self.row_marker_color(c, &letters));
+        let to_color = self.state.conditions().get(to).map(|c| self.row_marker_color(c, &letters));
+        if let (Some(fc), Some(tc)) = (from_color, to_color) {
+            self.row_indicator_slide = Some(RowIndicatorSlide { from_row: from, to_row: to, from_color: fc, to_color: tc, t0: std::time::Instant::now(), fast });
+            self.row_indicator_ripple = None;
+        }
     }
 
     /// Applied-condition index for main_window._update_actions / next_condition: Python's applied_index is set on a
@@ -4479,7 +4503,7 @@ impl MainView {
             if p != row_idx {
                 if let Some(from_color) = self.state.conditions().get(p).map(|c| self.row_marker_color(c, &letters)) {
                     // _slide_row_indicator: squeeze on the old row, travel, grow on the new row
-                    self.row_indicator_slide = Some(RowIndicatorSlide { from_row: p, to_row: row_idx, from_color, to_color: new_color, t0: now });
+                    self.row_indicator_slide = Some(RowIndicatorSlide { from_row: p, to_row: row_idx, from_color, to_color: new_color, t0: now, fast: false });
                     self.row_indicator_ripple = None;
                 }
             } else {
@@ -4802,7 +4826,7 @@ impl MainView {
             };
             widths.push(w);
         }
-        let gutter = 24.0;
+        let gutter = 28.0; // R296 (#7): Python table_body = SheetRail 12 px + marker_gutter 16 px + table
         // main_window._fit_table_columns (1862–1922): scale the growable data columns to land on the panel
         // width (never below their measured base width); leftover positive rounding goes to the last data column.
         // Status column and Sheet stay fixed. Narrow panels keep base widths and scroll horizontally.
@@ -4951,20 +4975,19 @@ impl MainView {
             let cond = &conditions[idx];
             let y = rows_top + idx as f32 * row_h - self.scroll_table_y;
             let row_rect = Rect::from_min_max(pos2(rows_rect.left(), y), pos2(rows_rect.right(), y + row_h));
+            // R296 (#7): the selection highlight covers only the table cells right of the 28 px rail/gutter
+            // (Python QTableWidget selection starts after SheetRail 12 + marker_gutter 16; gutter stays clean).
             if idx == sel {
-                rp.rect_filled(Rect::from_min_max(pos2(rows_rect.left() + 1.0, y + 1.0), pos2(rows_rect.right() - 2.0, y + row_h - 1.0)), CornerRadius::same(6), SELECTED_BG);
+                rp.rect_filled(Rect::from_min_max(pos2(rows_rect.left() + gutter, y + 1.0), pos2(rows_rect.right() - 2.0, y + row_h - 1.0)), CornerRadius::same(6), SELECTED_BG);
             }
-            // gutter marker
+            // RowIndicator (Python main_window.RowIndicator in the 16 px marker_gutter): ONE rounded vertical
+            // bar on the selected row only — 12×16 box at gutter-local (2,(h−16)/2), 5 px round-cap line centred →
+            // abs x = 12+2+6 = body.left()+20. While a slide runs the moving marker below replaces the static bar.
+            // Non-selected rows carry NO marker: the old per-row blue/grey ticks were not Python's sheet rail
+            // and collided with the indicator in the same gutter column.
             let gy = y + row_h / 2.0;
-            if idx == sel {
-                // while a slide animation runs the moving marker below stands in for the static bar
-                if self.row_indicator_slide.is_none() {
-                    rp.rect_filled(Rect::from_center_size(pos2(rows_rect.left() + 13.0, gy), vec2(4.0, 14.0)), CornerRadius::same(2), self.row_marker_color(cond, &marker_letters));
-                }
-            } else if cond.sequence.is_empty() || idx == 0 || conditions.get(idx.wrapping_sub(1)).map(|c| c.sequence == "1").unwrap_or(false) {
-                rp.rect_filled(Rect::from_center_size(pos2(rows_rect.left() + 13.0, gy), vec2(4.0, 9.0)), CornerRadius::same(2), Color32::from_rgb(0x9D, 0xB4, 0xF5));
-            } else {
-                rp.rect_filled(Rect::from_center_size(pos2(rows_rect.left() + 13.0, gy), vec2(6.0, 2.0)), CornerRadius::same(1), Color32::from_rgb(0xD5, 0xDC, 0xE6));
+            if idx == sel && self.row_indicator_slide.is_none() {
+                rp.rect_filled(Rect::from_center_size(pos2(rows_rect.left() + 20.0, gy), vec2(5.0, 10.0)), CornerRadius::same(3), self.row_marker_color(cond, &marker_letters));
             }
             let rf = theme::regular(12.5);
             for (i, (label, letter)) in cols.iter().enumerate() {
@@ -5049,29 +5072,47 @@ impl MainView {
                 }
             }
         }
+        // R296 (#7): Python SheetRail (ui/sheet_rail.py) — only for multi-sheet workbooks: a 12 px column left of
+        // the marker gutter, vertically centred over the table area, one 3 px round-cap horizontal bar per
+        // contiguous sheet group (step 3+9=12): active sheet #316CF4, other sheets #CBD5E1.
+        if rail_visible && !groups.is_empty() {
+            let count = groups.len() as f32;
+            let step = 12.0_f32;
+            let top = header_y + ((rows_bottom - header_y) - (count * step - 9.0)) / 2.0;
+            for (order, (_sheet, first, last)) in groups.iter().enumerate() {
+                let gy = top + order as f32 * step + 1.5;
+                let active = *first <= sel && sel <= *last;
+                let color = if active { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { Color32::from_rgb(0xCB, 0xD5, 0xE1) };
+                bp.rect_filled(Rect::from_min_size(pos2(rows_rect.left() + 1.5, gy - 1.5), vec2(9.0, 3.0)), CornerRadius::same(2), color);
+            }
+        }
         // ---- row marker animations (main_window._slide_row_indicator / _pulse_row_indicator) ----
         // Painted in the gutter band, clipped to the workbook card so the ripple may overflow the
         // 24 px gutter (Python's IndicatorRipple is an overlay in the gutter for the same reason).
         let gp = ui.painter_at(Rect::from_min_max(pos2(rect.left() + 1.0, rows_rect.top()), rows_rect.max));
         if let Some(anim) = self.row_indicator_slide.clone() {
+            // R296 (#7): two Python animations share this painter: fast = _sync_row_indicator (80 ms InOutCubic
+            // squeeze → 50 ms OutCubic travel → 60 ms OutCubic grow, on every selection change); long =
+            // _slide_row_indicator (120 ms InCubic → 170 ms InOutCubic → 140 ms OutBack, double-click apply).
+            let (sq, tr, gr, total) = if anim.fast { (80.0_f32, 50.0_f32, 60.0_f32, 190.0_f32) } else { (SLIDE_SQUEEZE_MS, SLIDE_TRAVEL_MS, SLIDE_GROW_MS, SLIDE_TOTAL_MS) };
             let el = animate_now_ms(anim.t0);
-            if el >= SLIDE_TOTAL_MS {
+            if el >= total {
                 self.row_indicator_slide = None;
             } else {
                 let cy_old = rows_top + anim.from_row as f32 * row_h - self.scroll_table_y + row_h / 2.0;
                 let cy_new = rows_top + anim.to_row as f32 * row_h - self.scroll_table_y + row_h / 2.0;
-                let cx = rows_rect.left() + 13.0;
-                let (y, h, color) = if el < SLIDE_SQUEEZE_MS {
-                    let k = ease_in_cubic(el / SLIDE_SQUEEZE_MS);
-                    (cy_old, 14.0 + (2.0 - 14.0) * k, anim.from_color)
-                } else if el < SLIDE_SQUEEZE_MS + SLIDE_TRAVEL_MS {
-                    let k = ease_in_out_cubic((el - SLIDE_SQUEEZE_MS) / SLIDE_TRAVEL_MS);
+                let cx = rows_rect.left() + 20.0;
+                let (y, h, color) = if el < sq {
+                    let k = if anim.fast { ease_in_out_cubic(el / sq) } else { ease_in_cubic(el / sq) };
+                    (cy_old, 10.0 + (2.0 - 10.0) * k, anim.from_color)
+                } else if el < sq + tr {
+                    let k = if anim.fast { ease_out_cubic((el - sq) / tr) } else { ease_in_out_cubic((el - sq) / tr) };
                     (cy_old + (cy_new - cy_old) * k, 2.0, anim.to_color)
                 } else {
-                    let k = ease_out_back((el - SLIDE_SQUEEZE_MS - SLIDE_TRAVEL_MS) / SLIDE_GROW_MS);
-                    (cy_new, 2.0 + (14.0 - 2.0) * k, anim.to_color)
+                    let k = if anim.fast { ease_out_cubic((el - sq - tr) / gr) } else { ease_out_back((el - sq - tr) / gr) };
+                    (cy_new, 2.0 + (10.0 - 2.0) * k, anim.to_color)
                 };
-                gp.rect_filled(Rect::from_center_size(pos2(cx, y), vec2(4.0, h.max(2.0))), CornerRadius::same(2), color);
+                gp.rect_filled(Rect::from_center_size(pos2(cx, y), vec2(5.0, h.max(2.0))), CornerRadius::same(3), color);
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
             }
         }
@@ -5086,7 +5127,7 @@ impl MainView {
                     let cy = rows_top + rip.row as f32 * row_h - self.scroll_table_y + row_h / 2.0;
                     let grow = ripple_radius(p);
                     let color = Color32::from_rgba_unmultiplied(rip.color.r(), rip.color.g(), rip.color.b(), alpha);
-                    gp.add(egui::Shape::ellipse_stroke(pos2(rows_rect.left() + 13.0, cy), vec2(grow, grow * 1.15), Stroke::new(2.6, color)));
+                    gp.add(egui::Shape::ellipse_stroke(pos2(rows_rect.left() + 20.0, cy), vec2(grow, grow * 1.15), Stroke::new(2.6, color)));
                 }
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
                 ui.ctx().request_repaint();
