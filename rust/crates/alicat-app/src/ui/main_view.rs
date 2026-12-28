@@ -5980,7 +5980,8 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         widgets::rounded(&p, rect, 14, SURFACE, Some(LINE));
         // right_panel layout margins (12,10,12,10) + 1 px border; header row 30 px tall from rect.top()+11
         let cy = rect.top() + 26.0;
-        widgets::icon(&p, Rect::from_min_size(pos2(rect.left() + 16.0, cy - 9.0), vec2(18.0, 18.0)), Icon::Refresh, ACCENT, 1.7);
+        // R287 (#3): the panel logo is Python icons.py "mfc" (pressure dial with needle), not a refresh arrow.
+        widgets::icon(&p, Rect::from_min_size(pos2(rect.left() + 16.0, cy - 9.0), vec2(18.0, 18.0)), Icon::MfcDial, ACCENT, 1.7);
         widgets::text(&p, pos2(rect.left() + 43.0, cy), Align2::LEFT_CENTER, "MFC 设备监控", theme::semibold(15.5), INK);
         // Python _update_connection_pill: f"{online}/{total} 在线" if self.connected and total else "未连接";
         // QLabel#sectionCount { color:#64748B; font-size:10.5px } (11 px regular), 7 px left of the view button

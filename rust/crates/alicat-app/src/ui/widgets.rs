@@ -10,7 +10,7 @@ pub enum Icon {
     Table, Refresh, Antenna, Sliders, Pulse, Play, Lock, Help, Info, Search, Gear, Eye, Link,
     Target, Copy, Trash, Book, Shield, Grid, List, ChevronDown, Flame, Leaf, Drop, Waves,
     Gauge, Check, Memory, Clock, Stopwatch, Bolt, ArrowLeft, ArrowRight, CheckCircle, CircleDot,
-    Warning, X, Power, Download, ErrorCircle, PulseDisc, Inherit,
+    Warning, X, Power, Download, ErrorCircle, PulseDisc, Inherit, MfcDial,
     /// device_card.sourceButton (QToolButton#sourceButton): three vertical rounded bars, painted filled.
     SourceBars,
     /// device_card meta row icons (icons.py thermometer / pressure / wind, 18 px design grid).
@@ -103,24 +103,44 @@ pub fn icon(painter: &Painter, rect: Rect, kind: Icon, color: Color32, width: f3
             }
         }
         Icon::Eye => {
-            let left = pt(rect, 0.05, 0.5); let right = pt(rect, 0.95, 0.5);
-            let top = arc(c, r * 0.5, PI, 2.0 * PI).into_iter().map(|p| pos2(p.x, c.y + (p.y - c.y) * 0.62)).collect::<Vec<_>>();
-            let bottom = arc(c, r * 0.5, 0.0, PI).into_iter().map(|p| pos2(p.x, c.y + (p.y - c.y) * 0.62)).collect::<Vec<_>>();
-            let _ = (left, right);
-            line(top); line(bottom);
-            circ(c, r * 0.15);
+            // R287 (#4): Python icons.py "eye" (18×18): ellipse (2,5,14,8) + pupil ellipse (6.7,6.9,4.6,4.6).
+            let k = r / 18.0;
+            let ell = |cx: f32, cy: f32, rx: f32, ry: f32| -> Vec<Pos2> { (0..=28).map(|i| { let a = i as f32 / 28.0 * std::f32::consts::TAU; pos2(rect.min.x + (cx + rx * a.cos()) * k, rect.min.y + (cy + ry * a.sin()) * k) }).collect() };
+            line(ell(9.0, 9.0, 7.0, 4.0));
+            line(ell(9.0, 9.2, 2.3, 2.3));
         }
         Icon::Link => {
-            rr(Rect::from_min_max(pt(rect, 0.1, 0.38), pt(rect, 0.55, 0.62)), 3.0);
-            rr(Rect::from_min_max(pt(rect, 0.45, 0.38), pt(rect, 0.9, 0.62)), 3.0);
+            // R287 (#4): Python icons.py "link" — two chain links rotated −45° about (9,9):
+            // rounded rects (-6.6,-2.7,8.2,5.4) and (-1.6,-2.7,8.2,5.4), corner radius 2.7.
+            let k = r / 18.0;
+            let ang = -std::f32::consts::FRAC_PI_4; let (sa, ca) = ang.sin_cos();
+            let mut chain = |rx0: f32, ry0: f32, rw: f32, rh: f32, rad: f32| -> Vec<Pos2> {
+                // rounded-rect outline sampled from its four corner arcs, then rotated and placed on the 18-grid
+                let (x0, y0, x1, y1) = (rx0, ry0, rx0 + rw, ry0 + rh);
+                let corners = [(x1 - rad, y0 + rad, -std::f32::consts::FRAC_PI_2), (x1 - rad, y1 - rad, 0.0), (x0 + rad, y1 - rad, std::f32::consts::FRAC_PI_2), (x0 + rad, y0 + rad, std::f32::consts::PI)];
+                let mut pts = Vec::new();
+                for (cx, cy, a0) in corners { for s in 0..=5 { let a = a0 + std::f32::consts::FRAC_PI_2 * s as f32 / 5.0; let dx = cx + rad * a.cos(); let dy = cy + rad * a.sin();
+                    pts.push(pos2(rect.min.x + (9.0 + dx * ca - dy * sa) * k, rect.min.y + (9.0 + dx * sa + dy * ca) * k)); } }
+                pts.push(pts[0]); pts
+            };
+            line(chain(-6.6, -2.7, 8.2, 5.4, 2.7)); line(chain(-1.6, -2.7, 8.2, 5.4, 2.7));
         }
         Icon::Target => {
-            circ(c, r * 0.4); circ(c, r * 0.2);
-            painter.circle_filled(c, r * 0.055, color);
+            // R287 (#4): Python icons.py "locate" — crosshair rings + four ticks: circles r6 and r1.9 at (9,9),
+            // ticks (9,1.4)-(9,3.8), (9,14.2)-(9,16.6), (1.4,9)-(3.8,9), (14.2,9)-(16.6,9).
+            let k = r / 18.0;
+            circ(c, 6.0 * k); circ(c, 1.9 * k);
+            for (a, b) in [((9.0, 1.4), (9.0, 3.8)), ((9.0, 14.2), (9.0, 16.6)), ((1.4, 9.0), (3.8, 9.0)), ((14.2, 9.0), (16.6, 9.0))] {
+                line(vec![pos2(rect.min.x + a.0 * k, rect.min.y + a.1 * k), pos2(rect.min.x + b.0 * k, rect.min.y + b.1 * k)]);
+            }
         }
         Icon::Copy => {
-            rr(Rect::from_min_max(pt(rect, 0.12, 0.3), pt(rect, 0.68, 0.86)), 2.0);
-            line(vec![pt(rect, 0.32, 0.3), pt(rect, 0.32, 0.14), pt(rect, 0.88, 0.14), pt(rect, 0.88, 0.7), pt(rect, 0.68, 0.7)]);
+            // R287 (#5): Python icons.py "copy" — two offset rounded sheets (6,3,7,8.5) and (3.2,6,7,8.5), r1.4.
+            let k = r / 18.0; let rad = 1.4 * k;
+            for (x0, y0) in [(6.0_f32, 3.0_f32), (3.2, 6.0)] {
+                let rr0 = Rect::from_min_max(pos2(rect.min.x + x0 * k, rect.min.y + y0 * k), pos2(rect.min.x + (x0 + 7.0) * k, rect.min.y + (y0 + 8.5) * k));
+                painter.rect_stroke(rr0, egui::CornerRadius::same((rad.round() as u8).max(1)), stroke, egui::StrokeKind::Inside);
+            }
         }
         Icon::Trash => {
             line(vec![pt(rect, 0.14, 0.26), pt(rect, 0.86, 0.26)]);
@@ -262,6 +282,17 @@ pub fn icon(painter: &Painter, rect: Rect, kind: Icon, color: Color32, width: f3
         Icon::PulseDisc => {
             // daemon "degraded": a plain 15px disc, r=7.0, no glyph inside (amber/red by blink phase)
             painter.circle_filled(c, r * (7.0 / 15.0), color);
+        }
+        Icon::MfcDial => {
+            // R287 (#3): Python icons.py "mfc" — pressure dial with needle: arc ellipse (2.4,3.2,13.2,13.2)
+            // i.e. centre (9.0,9.8) r6.6 swept 30°..330° (open at the bottom), base tick, needle to (12.6,6.6),
+            // filled hub (9.0,9.8) r1.1.
+            let k = r / 18.0;
+            let dial: Vec<Pos2> = (0..=30).map(|i| { let th = (30.0 + 300.0 * i as f32 / 30.0).to_radians(); pos2(rect.min.x + (9.0 + 6.6 * th.cos()) * k, rect.min.y + (9.8 - 6.6 * th.sin()) * k) }).collect();
+            line(dial);
+            line(vec![pos2(rect.min.x + 9.0 * k, rect.min.y + 16.8 * k), pos2(rect.min.x + 9.0 * k, rect.min.y + 18.0 * k)]);
+            line(vec![pos2(rect.min.x + 9.0 * k, rect.min.y + 9.8 * k), pos2(rect.min.x + 12.6 * k, rect.min.y + 6.6 * k)]);
+            painter.circle_filled(pos2(rect.min.x + 9.0 * k, rect.min.y + 9.8 * k), 1.1 * k, color);
         }
         Icon::Inherit => {
             // Python icons.py "inherit" (18px grid): three columns, an arrow feeding the middle one
