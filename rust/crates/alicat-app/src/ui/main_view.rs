@@ -5918,7 +5918,9 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
     /// box origin, radius 1.15, colour #C6CDD8 at rest and #98A2B3 on hover; tooltip 拖动排序; open hand
     /// cursor (grabbing while dragging). Dragging reorders the board in place (card_board.eventFilter).
     fn card_drag_grip(ui: &mut Ui, cp: &egui::Painter, cr: Rect, glyph_y: f32, device_id: &str, is_grid: bool) -> CardGripEvent {
-        let box_w = 18.0_f32;
+        // R291 (#6 user review): Python actions row = three 20×20 boxes, spacing 2, flush right; DragHandle is
+        // scaled by action_btn/18 (set_scale) so the grip is 20×20 with dot geometry scaled by the same factor.
+        let box_w = 20.0_f32;
         let right_margin = if is_grid { 9.0 } else { 11.0 };
         let hr = Rect::from_min_size(pos2(cr.right() - right_margin - box_w, glyph_y - box_w / 2.0), vec2(box_w, box_w));
         let resp = ui.interact(hr, ui.id().with(("card_drag", device_id)), Sense::click_and_drag());
@@ -5927,10 +5929,11 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         if dragged { ui.ctx().set_cursor_icon(CursorIcon::Grabbing); }
         else if hovered { ui.ctx().set_cursor_icon(CursorIcon::Grab); }
         let color = if hovered || dragged { Color32::from_rgb(0x98, 0xA2, 0xB3) } else { Color32::from_rgb(0xC6, 0xCD, 0xD8) };
+        let sc = box_w / 18.0;
         for row in 0..3 {
             for col in 0..2 {
-                let c = pos2(hr.left() + 6.0 + col as f32 * 5.0, hr.top() + 5.0 + row as f32 * 4.5);
-                cp.circle_filled(c, 1.15, color);
+                let c = pos2(hr.left() + (6.0 + col as f32 * 5.0) * sc, hr.top() + (5.0 + row as f32 * 4.5) * sc);
+                cp.circle_filled(c, 1.15 * sc, color);
             }
         }
         let resp = resp.on_hover_text("拖动排序");
@@ -6626,11 +6629,12 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             let id_text = widgets::elide(ui, &identity, &id_font, id_max);
             widgets::text(&cp, pos2(id_x, glyph_y + 1.0), Align2::LEFT_CENTER, &id_text, id_font, SUBTLE);
         }
-        let small = |x: f32| Rect::from_min_size(pos2(x, glyph_y - 6.5), vec2(13.0, 13.0));
-        // device_card.settings_btn (QToolButton#cardAction): the gear opens this device's settings dialog;
-        // 20x20 hit area, radius 5, hover #F2F4F7, pressed #E9EEF5, pointing-hand cursor, tooltip
-        // 设备设置（这台流量计） (configure_requested → main_window.open_device_config).
-        let gear_rect = Rect::from_center_size(small(right - 62.0).center(), vec2(20.0, 20.0));
+        // R291 (#6): Python _actions: settings / source / drag are three 20×20 boxes, spacing 2, right-aligned
+        // (grid right margin 9): grip [right−29, right−9], source [right−51, right−31], gear [right−73, right−53].
+        let act_box = 20.0_f32; let act_gap = 2.0_f32;
+        let _ = (act_box, act_gap);
+        let gear_rect = Rect::from_min_size(pos2(right - 9.0 - 64.0, glyph_y - 10.0), vec2(20.0, 20.0));
+        let gear_icon = Rect::from_center_size(gear_rect.center(), vec2(15.0, 15.0));
         let gear_resp = ui.interact(gear_rect, ui.id().with(("card_gear", snap.device_id.as_str())), Sense::click());
         let gear_hovered = gear_resp.hovered() && !card_blocked;
         let gear_pressed = gear_resp.is_pointer_button_down_on() && !card_blocked;
@@ -6640,12 +6644,10 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         }
         let gear_resp = if card_blocked { gear_resp } else { gear_resp.on_hover_text("设备设置（这台流量计）") };
         let gear_clicked = gear_resp.clicked() && !card_blocked;
-        widgets::icon(&cp, small(right - 62.0), Icon::Gear, MUTED_TEXT, 1.5);
-        // device_card.source_btn (SourceButton → QToolButton#sourceButton, checkable, 20x20, radius 5,
-        // pointing hand): a click toggles the source-column pick mode for this card. Checked (picking):
-        // fill #EFF4FF and the icon takes the device colour; at rest #667085. Hover #EFF4FF, pressed
-        // #E0EAFF. Tooltip 选择来源列（可拖到表格列上直接关联）, or 点击表头选择来源；Esc 取消 while picking.
-        let src_rect = Rect::from_center_size(small(right - 42.0).center(), vec2(20.0, 20.0));
+        widgets::icon(&cp, gear_icon, Icon::Gear, MUTED_TEXT, 1.5);
+        // device_card.source_btn: 20x20 box 2 px left of the gear; icon 15×15 (m.action_icon).
+        let src_rect = Rect::from_min_size(pos2(right - 9.0 - 42.0, glyph_y - 10.0), vec2(20.0, 20.0));
+        let src_icon = Rect::from_center_size(src_rect.center(), vec2(15.0, 15.0));
         // SourceButton also supports press-and-drag onto the table: Sense::click_and_drag; a drag past the egui
         // threshold starts the pick (drag_started), the pointer column is highlighted while dragging and the
         // release over the header band / rows binds (drag_stopped → finish_source_drag). Right-click opens the
@@ -6668,7 +6670,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let src_resp = if card_blocked { src_resp } else { src_resp.on_hover_text(if src_active { "点击表头选择来源；Esc 取消" } else { "选择来源列（可拖到表格列上直接关联）" }) };
         let src_clicked = src_resp.clicked() && !card_blocked;
         // device_card._set_source_icon: three vertical rounded bars (16x16 pixmap), NOT a bullet list.
-        widgets::icon(&cp, Rect::from_min_size(pos2(small(right - 42.0).left(), small(right - 42.0).top()), vec2(13.0, 13.0)), Icon::SourceBars, if src_active { color } else { Color32::from_rgb(0x66, 0x70, 0x85) }, 1.5);
+        widgets::icon(&cp, src_icon, Icon::SourceBars, if src_active { color } else { Color32::from_rgb(0x66, 0x70, 0x85) }, 1.5);
         self.last_source_rects.push((snap.device_id.clone(), src_rect));
         // right-most: device_card.drag_handle (DragHandle, 18×18 six-dot grip) replaces the old stand-in glyph
         let grip = Self::card_drag_grip(ui, &cp, cr, glyph_y, snap.device_id.as_str(), true);
@@ -6963,7 +6965,10 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // device_card.settings_btn (QToolButton#cardAction): the gear opens this device's settings dialog;
         // 20x20 hit area, radius 5, hover #F2F4F7, pressed #E9EEF5, pointing-hand cursor, tooltip
         // 设备设置（这台流量计）; drawn before the icons so the glyph sits on top of the hover fill.
-        let gear_rect = Rect::from_center_size(ic(right - 75.0).center(), vec2(20.0, 20.0));
+        // R291 (#6): list actions row = three 20×20 boxes, spacing 2, right margin 11:
+        // grip [right−31, right−11], source [right−53, right−33], gear [right−75, right−55]; icons 15×15.
+        let gear_rect = Rect::from_min_size(pos2(right - 11.0 - 64.0, glyph_y - 10.0), vec2(20.0, 20.0));
+        let gear_icon = Rect::from_center_size(gear_rect.center(), vec2(15.0, 15.0));
         let gear_resp = ui.interact(gear_rect, ui.id().with(("card_gear", snap.device_id.as_str())), Sense::click());
         let gear_hovered = gear_resp.hovered() && !card_blocked;
         let gear_pressed = gear_resp.is_pointer_button_down_on() && !card_blocked;
@@ -6978,7 +6983,8 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // fill #EFF4FF and the icon takes the device colour; at rest #667085. Hover #EFF4FF, pressed
         // #E0EAFF. Tooltip 选择来源列（可拖到表格列上直接关联）, or 点击表头选择来源；Esc 取消 while picking.
         // Drawn before the icon branches so the glyph sits on top of the fill.
-        let src_rect = Rect::from_center_size(ic(right - 56.0).center(), vec2(20.0, 20.0));
+        let src_rect = Rect::from_min_size(pos2(right - 11.0 - 42.0, glyph_y - 10.0), vec2(20.0, 20.0));
+        let src_icon = Rect::from_center_size(src_rect.center(), vec2(15.0, 15.0));
         // SourceButton also supports press-and-drag onto the table: Sense::click_and_drag; a drag past the egui
         // threshold starts the pick (drag_started), the pointer column is highlighted while dragging and the
         // release over the header band / rows binds (drag_stopped → finish_source_drag). Right-click opens the
@@ -7000,7 +7006,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         }
         let src_resp = if card_blocked { src_resp } else { src_resp.on_hover_text(if src_active { "点击表头选择来源；Esc 取消" } else { "选择来源列（可拖到表格列上直接关联）" }) };
         let src_clicked = src_resp.clicked() && !card_blocked;
-        widgets::icon(&cp, Rect::from_min_size(pos2(ic(right - 56.0).left(), ic(right - 56.0).top()), vec2(13.0, 13.0)), Icon::SourceBars, if src_active { color } else { Color32::from_rgb(0x66, 0x70, 0x85) }, 1.5);
+        widgets::icon(&cp, src_icon, Icon::SourceBars, if src_active { color } else { Color32::from_rgb(0x66, 0x70, 0x85) }, 1.5);
         self.last_source_rects.push((snap.device_id.clone(), src_rect));
         if online {
             widgets::icon(&cp, ic(temp_icon_x), Icon::Thermometer, Color32::from_rgb(0xEF, 0x44, 0x44), 1.5);
@@ -7009,7 +7015,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             widgets::text(&cp, pos2(press_x, glyph_y), Align2::LEFT_CENTER, &press, tf.clone(), meta_ink);
             widgets::icon(&cp, ic(right - 112.0), Icon::Wind, Color32::from_rgb(0x3B, 0x82, 0xF6), 1.5);
             dash(right - 92.0);
-            widgets::icon(&cp, ic(right - 75.0), Icon::Gear, MUTED_TEXT, 1.5);
+            widgets::icon(&cp, gear_icon, Icon::Gear, MUTED_TEXT, 1.5);
             if let Some((text, bg, fg)) = &badge {
                 let br = Rect::from_min_size(pos2(temp_icon_x - 12.0 - badge_w, glyph_y - 10.0), vec2(badge_w, 20.0));
                 cp.rect_filled(br, CornerRadius::same(7), *bg);
@@ -7026,7 +7032,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             dash(right - 137.0);
             widgets::icon(&cp, ic(right - 112.0), Icon::Wind, Color32::from_rgb(0x3B, 0x82, 0xF6), 1.5);
             dash(right - 92.0);
-            widgets::icon(&cp, ic(right - 75.0), Icon::Gear, MUTED_TEXT, 1.5);
+            widgets::icon(&cp, gear_icon, Icon::Gear, MUTED_TEXT, 1.5);
         }
         // right-most: device_card.drag_handle (DragHandle, 18×18 six-dot grip; list right margin 11 px)
         let grip = Self::card_drag_grip(ui, &cp, cr, glyph_y, snap.device_id.as_str(), false);

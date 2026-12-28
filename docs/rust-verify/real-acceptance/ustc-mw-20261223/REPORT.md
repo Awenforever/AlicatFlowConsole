@@ -770,3 +770,11 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 新增测试 `zero_and_small_setpoint_alarm_conditions_match_python_view_state`（view_state.rs）：覆盖零点正常量程 stable/ok、full_scale=0 → alarm/error/「流量异常 2000000000%」+「流量偏差 2000000000.0%（超出 ±2%）」、0.5/0.52 → 4% drift/warn、0.5/0.55 → 10% alarm/error、settling 下 10% → 调整中·偏差 10% 且无 alarm。运行 `cargo test -p alicat-core view_state`：**11 passed / 0 failed**（rc=0，新增测试在列）。
 - 残留差异（非本次变红根因，记录待办）：Rust `build_card_state` physics_hint 用 `flow_unit_pair(&device.unit, "")`，Python 用 snap.data_table 里 mass/volumetric 的单位；Rust recent 样本含 None 且保留 60 抽 20，Python 取 history 近 40 个在线点；仅供后续对齐。
 - 状态：本轮仅测试+审计（R290），未改产品代码；两机仍构建 13；P6 未签收；旧 Python 3138d28 未改。
+
+### 13.56 R291（2026-12-28 19:00–19:20）：#6 卡片右上三按钮（设备设置齿轮 / 来源列 / 拖动把手）改为 Python `_actions` 版式：三个 20×20 等高方盒、间距 2 px、整体靠右对齐（列表与网格同样处理）
+
+- 对照 Python：device_card._build_top `_actions` QHBoxLayout margins 0 spacing 2，依次 settings_btn / source_btn / drag_handle；card_metrics `action_btn=20, action_icon=15, action_spacing=2`；`_apply_metrics` 对 settings/source `setFixedSize(20,20)` `setIconSize(15,15)`，DragHandle `set_scale(20/18)` → `setFixedSize(20,20)`，点阵按该 scale（step_x 5s, step_y 4.5s, 点半径 1.15s，起点 6s,5s）。
+- Rust 原状：列表 gear box 中心 right−68（[−78,−58]）、source 中心 right−49（[−59,−39]）、grip 18×18 [−29,−11] → 齿轮与来源仅 1 px、来源与把手 10 px，且图标 13×13；网格 gear [right−72,−52]、source [−52,−32] 紧贴 0 px、grip [−27,−9] 间隔 5 px。
+- 改动（main_view.rs）：`card_drag_grip` box_w 18→20，点阵坐标/半径乘 sc=20/18；网格 gear [right−73,right−53]、source [right−51,right−31]、grip [right−29,right−9]（右边距 9）；列表 gear [right−75,right−55]、source [right−53,right−33]、grip [right−31,right−11]（右边距 11）；三盒之间各 2 px；齿轮/来源图标 rect 改为 15×15 居中方盒内（gear_icon/src_icon）；命中区与 hover/pressed 底色都使用新方盒；`id_max` 仍 right−74 起（列表）不变。
+- 验证：`cargo check -p alicat-app --bin AlicatFlowConsole` rc=0（15.68 s 增量）。未重编译测试二进制/未构建部署/未在 valentines 真机复拍；快照会变化待重生成。
+- 状态：R286–R289、R291 已改（#1/#2/#3/#4/#5/#6/#8/#10/#12/#17）均未发布，两机仍构建 13；剩余 #7/#9/#13/#14/#15/#16（#11 已审计+测试，公式未改）；P6 未签收；旧 Python 3138d28 未改。
