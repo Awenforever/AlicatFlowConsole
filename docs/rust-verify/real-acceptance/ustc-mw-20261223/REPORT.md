@@ -754,3 +754,10 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 改动：① `main_view.rs` 新增 `paint_resize_grips`（在 `App::ui` 里 `self.paint(ui)` 之后调用，位于最上层）：在窗口最外缘注册 8 个不可见抓取区（四边 5px、四角 12px），hover/drag 设对应 resize 光标（ResizeVertical/Horizontal/NwSe/NeSw），`drag_started` 发 `ViewportCommand::BeginResize(ResizeDirection::North/South/East/West/NorthEast/NorthWest/SouthEast/SouthWest)` 由 winit 驱动到松键；最大化时跳过。② `ui/layout_rules.rs` `initial_window_layout`：首启（无保存几何）不再缩到 min，按 clamp 后的设计尺寸 1380×900 打开并居中（`has_saved_geometry` 分支同为设计尺寸；最小值仍 1120×700 用作 min_inner_size）。③ `main.rs` 注释同步；`snapshot_tests.rs` 对应断言由 1120×700 更新为 1380×900（居中位置不变）。
 - 验证：`cargo check -p alicat-app --bin AlicatFlowConsole` rc=0（18.24 s 增量；仅既有 unused 警告）。未重编译测试二进制/未跑测试/未构建部署/未真机拖动验证（BeginResize 行为需真机确认）。
 - 状态：R286 #8/#17/#12、R287 #3/#4/#5、R288 #1 已改（均未构建发布，两机仍构建 13）；其余 #2/#6/#7/#9/#10/#11/#13–#16 待续；P6 未签收；旧 Python 3138d28 未改。
+
+### 13.54 R289（2026-12-28 18:10–18:25）：18 项评审第四批——#10 燃料角色 glyph 改为明确的火焰形（icons.py fuel 轮廓 + 浅色内焰）；#2 顶栏按钮垂直居中
+
+- #10：R269 移植自 Python `RoleEmoji.fuel` 的轮廓在 23×25 px、125% DPI 下被用户指出「像水滴不像火焰」（对比图 `compare_r278_grid_card_user_tuning_py_ref_vs_rust.png` 左 Python 金样可见明显卷舌、Rust 侧偏圆滴）。改为 Python `icons.py` 的专用火焰字形（18×18 设计格，坐标经 k=rect.width()/18 映射并在 23×25 框内垂直居中）：外焰轮廓 move(9,1.6) → cubic (12.8,5.2)(14.8,7.2)(14.8,10.7) → (14.8,14.0)(12.4,16.1)(9,16.1) → (5.2,16.1)(3.2,13.5)(4.0,10.2) → (4.6,7.8)(7.0,6.0)(8.2,4.2) → (8.6,3.6)(8.8,2.7)(9,1.6) 实心 device 色；内焰 move(9,8.2) → (11.2,10.0)(11.5,12.0)(10.6,13.3) → (9.8,14.4)(8.2,14.4)(7.4,13.3) → (6.5,12.0)(7.0,10.2)(9,8.2) 以白色 α150 填充形成内焰亮心。diluent（水滴）/coflow（三波）/unknown 不变。
+- #2：工具栏 46 px 高，Rust 原按采样把 32 px 按钮放在 `rect.top()+3`（上 3 / 下 11 留白不对称 → 整行按钮偏上）。改为 `y = rect.top() + round((rect.height() − 32)/2)` = top+7（上下各 7 px 对称）；图标仍 y+7、文字仍以按钮中心对齐；分隔线仍垂直居中。
+- 验证：`cargo check -p alicat-app --bin AlicatFlowConsole` rc=0（4.24 s / 4.52 s 增量）。未重编译测试二进制/未跑测试/未构建部署/未真机复拍；快照（网格/列表卡片 glyph、toolbar 像素）会随本次改动变化，待重生成。
+- 状态：已改 R286 #8/#17/#12、R287 #3/#4/#5、R288 #1、R289 #10/#2（均未发布，两机仍构建 13）；其余 #6/#7/#9/#11/#13–#16 待续；P6 未签收；旧 Python 3138d28 未改。

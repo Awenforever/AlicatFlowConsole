@@ -437,16 +437,24 @@ fn role_mark(painter: &Painter, rect: Rect, role: &str, color: Color32) {
     let at = |x: f32, y: f32| pos2(rect.min.x + x * sx, rect.min.y + y * sy);
     match role {
         "fuel" => {
-            let mut pts = Vec::new();
-            cubic_pts(&mut pts, &at, (7.5, 2.0), (11.5, 5.3), (12.5, 8.0), (10.3, 11.5));
-            cubic_pts(&mut pts, &at, (10.3, 11.5), (9.1, 13.3), (5.6, 14.0), (3.6, 11.2));
-            cubic_pts(&mut pts, &at, (3.6, 11.2), (1.6, 8.4), (4.0, 6.0), (6.4, 3.8));
-            cubic_pts(&mut pts, &at, (6.4, 3.8), (6.1, 6.2), (7.2, 7.8), (8.3, 8.7));
-            cubic_pts(&mut pts, &at, (8.3, 8.7), (8.8, 6.4), (8.0, 4.2), (7.5, 2.0));
-            filled_path(painter, pts, color);
-            let cp = at(7.4, 10.3); let (cx, cy) = (cp.x, cp.y);
-            let inner: Vec<Pos2> = (0..24).map(|i| { let a = i as f32 * std::f32::consts::TAU / 24.0; pos2(cx + 1.5 * sx * a.cos(), cy + 2.1 * sy * a.sin()) }).collect();
-            painter.add(Shape::convex_polygon(inner, Color32::from_rgba_unmultiplied(255, 255, 255, 130), Stroke::NONE));
+            // R289 (#10 user review): the RoleEmoji path (ported in R269) reads as a water droplet at 23×25 px
+            // in the grid/list card. Use the dedicated flame glyph from Python icons.py ("fuel", 18×18 design
+            // grid: pointed tongue at top, asymmetric belly, lighter inner flame) so fuel is unmistakably fire.
+            let k = rect.width() / 18.0;
+            let fy = |y: f32| pos2(rect.min.x, rect.min.y + (rect.height() - 18.0 * k) / 2.0 + y * k);
+            let fat = |x: f32, y: f32| pos2(rect.min.x + x * k, fy(y).y);
+            let mut outer = Vec::new();
+            cubic_pts(&mut outer, &fat, (9.0, 1.6), (12.8, 5.2), (14.8, 7.2), (14.8, 10.7));
+            cubic_pts(&mut outer, &fat, (14.8, 10.7), (14.8, 14.0), (12.4, 16.1), (9.0, 16.1));
+            cubic_pts(&mut outer, &fat, (9.0, 16.1), (5.2, 16.1), (3.2, 13.5), (4.0, 10.2));
+            cubic_pts(&mut outer, &fat, (4.0, 10.2), (4.6, 7.8), (7.0, 6.0), (8.2, 4.2));
+            cubic_pts(&mut outer, &fat, (8.2, 4.2), (8.6, 3.6), (8.8, 2.7), (9.0, 1.6));
+            filled_path(painter, outer, color);
+            let mut inner = Vec::new();
+            cubic_pts(&mut inner, &fat, (9.0, 8.2), (11.2, 10.0), (11.5, 12.0), (10.6, 13.3));
+            cubic_pts(&mut inner, &fat, (10.6, 13.3), (9.8, 14.4), (8.2, 14.4), (7.4, 13.3));
+            cubic_pts(&mut inner, &fat, (7.4, 13.3), (6.5, 12.0), (7.0, 10.2), (9.0, 8.2));
+            filled_path(painter, inner, Color32::from_rgba_unmultiplied(255, 255, 255, 150));
         }
         "diluent" => {
             let mut pts = Vec::new();

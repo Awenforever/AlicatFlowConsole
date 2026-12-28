@@ -4247,7 +4247,9 @@ impl MainView {
         let font = theme::medium(13.0);
         let font_checked = theme::semibold(13.0);
         let h = 32.0;
-        let y = rect.top() + 3.0;
+        // R289 (#2 user review): the 32 px buttons sat at top+3 inside the 46 px bar (3 px above / 11 px below),
+        // so the whole row looked pushed up. Centre them vertically: (46 − 32)/2 = 7 px top and bottom.
+        let y = rect.top() + ((rect.height() - h) / 2.0).round();
         let mut x = rect.left() + 7.0;
         let qss_hover_bg = Color32::from_rgb(0xF5, 0xF8, 0xFC);
         let qss_hover_border = Color32::from_rgb(0xED, 0xF1, 0xF6);
