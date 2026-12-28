@@ -5093,11 +5093,18 @@ impl MainView {
             let count = groups.len() as f32;
             let step = 12.0_f32;
             let top = header_y + ((rows_bottom - header_y) - (count * step - 9.0)) / 2.0;
-            for (order, (_sheet, first, last)) in groups.iter().enumerate() {
+            for (order, (sheet_name, first, last)) in groups.iter().enumerate() {
                 let gy = top + order as f32 * step + 1.5;
                 let active = *first <= sel && sel <= *last;
                 let color = if active { Color32::from_rgb(0x31, 0x6C, 0xF4) } else { Color32::from_rgb(0xCB, 0xD5, 0xE1) };
                 bp.rect_filled(Rect::from_min_size(pos2(rows_rect.left() + 1.5, gy - 1.5), vec2(9.0, 3.0)), CornerRadius::same(2), color);
+                // R306 (#7 residual): Python SheetRail.mousePressEvent — clicking a sheet bar selects that sheet's
+                // first condition row (hover shows the sheet name tooltip; the wave animation stays unimplemented).
+                let hit = Rect::from_center_size(pos2(rows_rect.left() + 6.0, gy), vec2(12.0, 12.0));
+                let resp = ui.interact(hit, ui.id().with(("sheet_rail_hit", order)), Sense::click());
+                if resp.hovered() && !table_blocked { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                let resp = if table_blocked { resp } else { resp.on_hover_text(sheet_name.as_str()) };
+                if resp.clicked() && !table_blocked { actions.push(Action::SelectCondition(*first)); }
             }
         }
         // ---- row marker animations (main_window._slide_row_indicator / _pulse_row_indicator) ----

@@ -888,3 +888,11 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 更新 `docs/rust-verify/P6-USER-REVIEW-20261228-CHECKLIST.md`：C 节补构建 16（exe 40,629,792 B `ef5aaf89…` Valid；setup `899e5f0d…`；payload `f3c2ddf5…`；valentines 21:26:50 / ustc-mw 21:27:45 部署成功）与全量测试 254 passed/808.23 s、147 张 ui 快照已刷新；#9 状态更新为「已修并进入构建 16，真机告警场景复拍待做」。
 - 本轮仅文档；未做真机截图/交互验收；#13/#14 设置对话框审计仍未开始。
 
+
+### 13.72 R306（2026-12-28 21:50）：#7 残留——SheetRail 点击跳到该 sheet 第一行 + 悬停显示 sheet 名（tooltip）；悬停波纹动画未实现
+
+- 对照 Python sheet_rail.py mousePressEvent（点击 y 在 bar 中心 ±5 px 内 → `window.select_index(first)` 并滚动到该行首项）与 mouseMoveEvent（悬停 tooltip = sheet 名）。
+- main_view.rs SheetRail 绘制循环：每段横条新增 12×12 点击命中区（中心 (rows_rect.left()+6, gy)），hover 设 PointingHand 光标并 `on_hover_text(sheet_name)`；点击且 `!table_blocked` 时 `actions.push(Action::SelectCondition(*first))`（经既有选择管线，带动 80/50/60 ms fast 指示条动画并滚动到该行）。`_wave_step` 悬停波纹/加宽动画仍未移植（静态 bars + tooltip + 点击已可用）。
+- 验证：`cargo check -p alicat-app --bin AlicatFlowConsole` rc=0（15.68 s 增量）。未重编译测试/未重跑全量/未构建部署（R306 为构建 16 之后的源码改动，待纳入构建 17）；现有 254 passed 对应 d91c43f 不含本轮点击改动。
+- 状态：两机仍构建 16；#7 剩余仅悬停波纹与真机观感确认；#13/#14 设置对话框审计与构建 16/17 真机复拍待做；P6 未签收；旧 Python 3138d28 未改。
+
