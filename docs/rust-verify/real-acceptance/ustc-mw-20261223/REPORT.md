@@ -881,3 +881,10 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 会话 1 任务 dsh-alicat-inst16 静默安装（setup.exe --silent --scope machine）：valentines 21:26:50 setup_rc=0；ustc-mw 21:27:45 setup_rc=0；两机 exe 现为 40,629,792 B ef5aaf89…；config 未变（4563 B 107e135e… / 5976 B c56542a4…）。清理：删任务 dsh-alicat-inst16、删临时目录 alicat-inst16（各 5 项）；无进程/无任务；tare-history 不存在（见工具输出）。
 - 本轮未做真机截图/告警场景复拍；待验证：#9 趋势图固定 46px 不再与告警条重叠（需告警状态实拍）、状态列横滚可见、R301 表头记录改动、全量回归在部署后 exe 上的运行（源码 run5 已 254 passed）。
 - 状态：两机均构建 16（ef5aaf89…）；P6 未签收；旧 Python 3138d28 未改。
+
+
+### 13.71 R305（2026-12-28 21:40）：检查表更新到构建 16（#16 维护）；两机均构建 16，R298/R301/R303 已进入发布构建
+
+- 更新 `docs/rust-verify/P6-USER-REVIEW-20261228-CHECKLIST.md`：C 节补构建 16（exe 40,629,792 B `ef5aaf89…` Valid；setup `899e5f0d…`；payload `f3c2ddf5…`；valentines 21:26:50 / ustc-mw 21:27:45 部署成功）与全量测试 254 passed/808.23 s、147 张 ui 快照已刷新；#9 状态更新为「已修并进入构建 16，真机告警场景复拍待做」。
+- 本轮仅文档；未做真机截图/交互验收；#13/#14 设置对话框审计仍未开始。
+

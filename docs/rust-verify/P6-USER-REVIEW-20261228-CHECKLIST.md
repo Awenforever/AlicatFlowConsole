@@ -32,10 +32,11 @@
 - **尚未真机逐项验证**：#8 Shift+滚轮方向、#12 关于弹窗外观、#17 帮助滚轮隔离、#4 链接/定位与 #5 复制按钮点击效果、#7 动画逐帧观感、状态药丸实际内容（需横滚）、#9 告警条重叠修复后实拍、#13/#14 设置对话框。
 - 规则：任何一项只有在「真实桌面截图/交互结果 + 对应提交 + 已部署构建」三者齐备时才可标为「已验收」；目前所有项最多为「已修、真机可见/待用户签收」，P6 整体未签收。
 
-## C. 构建与部署对应（截至 R298）
+## C. 构建与部署对应（截至 R304）
 
 - 构建 14（exe 40,621,600 B `04551bd1…` Valid）：R286–R291 → 两机已部署；valentines + ustc-mw 实拍见 evidence 目录。
 - 构建 15（exe 40,625,088 B `8b5a19e2…` Valid）：+R295、R296 → 两机已部署（valentines 19:10:53 / ustc-mw 19:12:56，setup_rc=0）；valentines 125% 实拍 `valentines-20261228-build15/01`。
-- 未发布：R298（#9 趋势矩形）仅在源码 HEAD `7979f5d`，待下一构建（16）打包部署验证。
+- **构建 16（exe 40,629,792 B `ef5aaf89c622b6f9…` Valid，setup `899e5f0d…` Valid，payload `f3c2ddf5…`）**：R298（#9 趋势矩形）+ R301（表头记录全列/Sheet 恒显示）+ R303（全量 254 passed、147 张快照刷新）→ 两机已部署（valentines 21:26:50 / ustc-mw 21:27:45，setup_rc=0，config 未变）；位于 `rust\dist-build16`，valentines 真机复拍待做。
+- 全量测试：R303 run5（@ `d91c43f`，产品代码同构建 16）**254 passed / 0 failed / 0 ignored / 808.23 s，rc=0**；`docs/rust-verify/ui` 已同步 147 张变更快照。
 - invictus 本机 `rust\dist` 仍构建 13（用户会话 pid 37104 未动）；新构建分别在 `rust\dist-build14`、`rust\dist-build15`。
 - 约束：旧 Python 参考 3138d28 未改；两机 config 未变；无仪表写操作/通气/tare；满量程决定与 #11 公式变更待用户拍板。
