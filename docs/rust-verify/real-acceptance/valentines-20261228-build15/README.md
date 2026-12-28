@@ -1,6 +1,6 @@
 # valentines 构建 15 真机 125% 实拍（demo + 实验工况表.xlsx；R295+R296 验证；2026-12-28 19:14，R297）
 
-- 构建 15（exe 40,625,088 B sha256 8b5a19e25b6243225da9f9ea3f3f9ff9c4d7050f478a34cbcbdb781109a2be700 Valid，含 R295 状态列/列宽自适应/选中底色+Sheet 条件列 与 R296 gutter/SheetRail/RowIndicator/选择动画）已静默部署到 valentines（19:10:53）与 ustc-mw（19:12:56），setup_rc=0，config 未变（4563B 107e135e… / 5976B c56542a4…）。
+- 构建 15（exe 40,625,088 B sha256 8b5a19e25b6243225da9f9ea3f3f9ff9c4d7050f478a34cbcbdb78109a2be700 Valid，含 R295 状态列/列宽自适应/选中底色+Sheet 条件列 与 R296 gutter/SheetRail/RowIndicator/选择动画）已静默部署到 valentines（19:10:53）与 ustc-mw（19:12:56），setup_rc=0，config 未变（4563B 107e135e… / 5976B c56542a4…）。
 - `01-build15-demo-excel-grid-125dpi.png`（337,366 B，1725×1124 物理 = 1380×900 逻辑@125%，非黑 4955/4959；pid 42720 fg=True）。
 - 截图确认：① gutter：左侧 SheetRail 迷你图（12px 列、垂直居中的蓝色/灰色圆角短横条，活动 sheet 蓝 #316CF4）；选中行只有一个 RowIndicator 蓝色竖条（不再有逐行灰/蓝小条与它相撞）；② 选中行蓝色底从表格单元格区开始，gutter/rail 不被底色覆盖；③ 表格列宽已按面板放大铺满（Sheet 86 → 序号/压力/稀释剂/总烃 XF/CH4/C2H4… 不再留大片空白）；因面板宽限制，列按基础宽保持不压缩 → C2H4 之后仍被右边界裁切，末尾新增的「状态」列需横向滚动查看；④ 其余（顶栏、表盘 logo、三按钮等构建 14 修复）保持。
 - 未验证：状态药丸实际内容（首列被滚动隐藏，需横向滚动）、选择动画流畅度（需动画帧捕获）、SheetRail 悬停/点击交互（未实现）。
