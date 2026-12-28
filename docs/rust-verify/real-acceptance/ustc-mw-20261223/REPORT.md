@@ -778,3 +778,11 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 改动（main_view.rs）：`card_drag_grip` box_w 18→20，点阵坐标/半径乘 sc=20/18；网格 gear [right−73,right−53]、source [right−51,right−31]、grip [right−29,right−9]（右边距 9）；列表 gear [right−75,right−55]、source [right−53,right−33]、grip [right−31,right−11]（右边距 11）；三盒之间各 2 px；齿轮/来源图标 rect 改为 15×15 居中方盒内（gear_icon/src_icon）；命中区与 hover/pressed 底色都使用新方盒；`id_max` 仍 right−74 起（列表）不变。
 - 验证：`cargo check -p alicat-app --bin AlicatFlowConsole` rc=0（15.68 s 增量）。未重编译测试二进制/未构建部署/未在 valentines 真机复拍；快照会变化待重生成。
 - 状态：R286–R289、R291 已改（#1/#2/#3/#4/#5/#6/#8/#10/#12/#17）均未发布，两机仍构建 13；剩余 #7/#9/#13/#14/#15/#16（#11 已审计+测试，公式未改）；P6 未签收；旧 Python 3138d28 未改。
+
+### 13.57 R292（2026-12-28 18:08–18:20）：R286–R291 十项评审修复的 release 编译完成；打包拷贝 dist 被本机正在运行的构建 13 进程占用，未覆盖（该进程 15:36 起为用户使用中，未终止）；构建 14 尚未产出安装包/部署
+
+- `powershell -File rust\packaging\build-release.ps1 -Profile release`：`cargo build --release` 成功，`Finished release profile [optimized] target(s) in 5m 14s`；产物 `rust\target\release\AlicatFlowConsole.exe` 40,613,888 B，mtime 2026-12-28 18:14:23 +0800，sha256 76371f23f8acf6452819191570110b7fe1610602315ae2fd5e6ff24dc62d7f21，签名状态 NotSigned（签名在脚本后续步骤）。
+- 脚本随后 `Copy-Item target\release\AlicatFlowConsole.exe → rust\dist\AlicatFlowConsole\AlicatFlowConsole.exe` 报 IOException「being used by another process」退出（rc=1）。检查本机：`AlicatFlowConsole` pid 37104，start 15:36，路径正是 dist\AlicatFlowConsole\AlicatFlowConsole.exe（用户会话正在使用的构建 13；title 为空）。**未终止该进程**；`rust\dist` 仍为构建 13（40,610,848 B f4091c96… mtime 12-27 20:28:48），setup.exe/payload 未重生成。
+- 编译本身已包含 R286（#8/#17/#12）、R287（#3/#4/#5）、R288（#1）、R289（#10/#2）、R290 测试、R291（#6）。新 exe 在 target\release 未签名、未经测试/快照验证，不作发布。
+- 下一步：用户关闭本机正在运行的构建 13 后重跑 build-release.ps1（或改用不占用 dist 的输出目录），取得签名 exe+setup+payload → 双机静默部署 → valentines 真机 OS 截图验证（含 #1 窗口 resize/默认尺寸、#2/#3/#4/#5/#6/#10/#12/#17）。
+- 状态：两机仍构建 13；本轮未部署、未改配置/仪表；P6 未签收；旧 Python 3138d28 未改。
