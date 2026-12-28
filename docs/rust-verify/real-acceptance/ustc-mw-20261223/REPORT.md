@@ -729,3 +729,10 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 复现：valentines 重启后 LogonUI=0/LockApp=0、无 app 进程；息屏（首次 CopyFromScreen 全黑 11/4224、4/4224）→ R276 唤醒并启动 app 后截屏成功。真实 OS 截图 `docs/rust-verify/real-acceptance/valentines-20261228-r285/01-build13-demo-excel-grid-125dpi.png`（277,454 B，1400×874=1120×700@125%，非黑 3065/3080；构建 13 exe f4091c96… `--demo --excel 实验工况表.xlsx`，pid 36868 hwnd 58788208 fg=True）+ README。截图确认了 #1/#2/#3/#4/#5/#7（rail 与选中条并列/常驻、表格只显示到 CH4/C2H4 列右侧大片空白）等现场。
 - 清理：停 pid 36868；删任务 dsh-alicat-r285/r285probe；删临时目录 alicat-r285（5 项）/alicat-r285probe（5 项）；无进程/无任务；config 未动 4563 B 107e135e7b7842a2…。
 - 状态：用户评审未通过，P6 未签收；本轮未改源码。后续按清单逐项对照 Python 3138d28 源码修复并在 valentines 真实 OS 截图验证；旧 Python 3138d28 未改。
+
+### 13.51 R286（2026-12-28 17:10–17:20）：18 项评审首轮修复（#8 Shift+滚轮方向、#17 帮助滚轮泄漏、#12 关于对话框文案）；`cargo check` 通过，待编译/真机验证
+
+- 已改（`main_view.rs`）：① #8 表格 Shift+滚轮：检测 `modifiers.shift` 时把滚轮量用于横向滚动（`dx` 若为 0 用 `dy`），`scroll_table_x -= 水平量`，滚轮向下（dy<0）→ 表格内容向左移；普通滚轮保持纵向。② #17/#13 模态隔离：`table_blocked` 增加 `self.dialog != Dialog::None`；`popup_takes_wheel` 在任意 modal dialog 打开时为真（卡片区网格/列表不吃滚轮）；日志行滚动同样要求 `self.dialog == Dialog::None`。→ Help/About/Settings 打开时滚轮只作用于对话框自身，不再滚动主界面工况表/卡片/日志。
+- 已改（`dialogs.rs` paint_about）：③ #12 关于对话框改为用户向内容：版本 v0.4.0 · Rust 内核（egui / eframe 图形界面）；平台行 `format!("平台：{} {} · release 构建", OS, ARCH)`；主要依赖 egui、eframe、serde、serde_json、calamine、image；一行产品定位「Alicat Manifold Vision — 气体流量计监控与实验工况控制」；删除原「纯 Rust 重写：界面+引擎/总线/守护进程+CLI+安装器」「与原版一致」「原 Python 版本」等内部口吻。
+- 验证：`cargo check -p alicat-app --bin AlicatFlowConsole` 两次 rc=0（39.21 s / 6.86 s，改动后编译通过）。尚未重编译测试二进制/构建/deploy，也尚未在 valentines 真机验证这三项；其余 15 项（#1–#7、#9–#11、#13–#16、#18 后续核对）仍待逐项对照 Python 3138d28 源码修复。
+- 状态：R285 评审清单见 §13.50；P6 未签收；旧 Python 3138d28 未改；未操作仪表/配置。

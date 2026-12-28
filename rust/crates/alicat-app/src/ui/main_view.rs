@@ -4667,7 +4667,9 @@ impl MainView {
         let p = ui.painter_at(rect);
         // while the inline cell editor's edit menu is open (or the closing click of the popup is pending) the
         // table's own controls ignore pointer hover, clicks and the wheel (the popup grabs press and release)
-        let table_blocked = self.cell_edit_ctx.blocked() || self.setpoint_edit_ctx.blocked() || self.dialog_state.device_edit_blocked();
+        // R286: while any modal dialog (Help/About/Settings/…) is open the workbook table must ignore
+        // clicks and wheel input — otherwise scrolling the Help text also scrolled the condition table.
+        let table_blocked = self.cell_edit_ctx.blocked() || self.setpoint_edit_ctx.blocked() || self.dialog_state.device_edit_blocked() || self.dialog != Dialog::None;
         self.last_header_rects.clear();
         self.last_header_labels.clear();
         self.last_pick_area = None;
@@ -4867,8 +4869,17 @@ impl MainView {
         if scroll_area_resp.hovered() && !table_blocked {
             let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
             let dx = ui.ctx().input(|i| i.smooth_scroll_delta.x);
-            if dy != 0.0 { self.scroll_table_y = (self.scroll_table_y - dy).clamp(0.0, (conditions.len() as f32 * row_h - 10.0 * row_h).max(0.0)); }
-            if dx != 0.0 { self.scroll_table_x = (self.scroll_table_x - dx).clamp(0.0, (table_w - (rows_rect.width() - gutter - 8.0)).max(0.0)); }
+            let shift = ui.ctx().input(|i| i.modifiers.shift);
+            let max_x = (table_w - (rows_rect.width() - gutter - 8.0)).max(0.0);
+            // R286 (#8): Shift+wheel scrolls the table horizontally; wheel DOWN (dy < 0) moves the page LEFT
+            // (scroll offset grows) instead of the vertical/wrong-way scroll. Plain wheel keeps vertical scroll.
+            if shift {
+                let horiz = if dx != 0.0 { dx } else { dy };
+                if horiz != 0.0 { self.scroll_table_x = (self.scroll_table_x - horiz).clamp(0.0, max_x); }
+            } else {
+                if dy != 0.0 { self.scroll_table_y = (self.scroll_table_y - dy).clamp(0.0, (conditions.len() as f32 * row_h - 10.0 * row_h).max(0.0)); }
+                if dx != 0.0 { self.scroll_table_x = (self.scroll_table_x - dx).clamp(0.0, max_x); }
+            }
         }
         if scroll_area_resp.clicked() && !table_blocked {
             if let Some(pos) = ui.ctx().pointer_interact_pos() {
@@ -5334,7 +5345,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // ClickFocus on the rows area (QLabel TextSelectableByMouse has Qt.ClickFocus): a press inside a message
         // focuses the rows so Ctrl+C reaches the selection.
         let rows_resp = ui.interact(body, rows_id, Sense::click());
-        if rows_resp.hovered() && !search_click_blocked {
+        if rows_resp.hovered() && !search_click_blocked && self.dialog == Dialog::None { // R286: modal dialogs own the wheel
             let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
             if dy != 0.0 {
                 let v = (self.scroll_log - dy).clamp(0.0, max_scroll_now);
@@ -6181,8 +6192,9 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let cards_resp = ui.interact(cards_rect, ui.id().with("dev_cards"), Sense::hover());
         // While a filter popup is open and the pointer is over it, the wheel belongs to the popup list
         // (Python: the popup is its own window) — the card board must not scroll underneath.
-        let popup_takes_wheel = self.filter_open.is_some() && ui.ctx().pointer_hover_pos()
-            .and_then(|pos| self.last_filter_popup.as_ref().map(|(_, r, _)| r.contains(pos))).unwrap_or(false);
+        // R286: a modal dialog owns the wheel too (Help text scrolling must not scroll the card board).
+        let popup_takes_wheel = self.dialog != Dialog::None || (self.filter_open.is_some() && ui.ctx().pointer_hover_pos()
+            .and_then(|pos| self.last_filter_popup.as_ref().map(|(_, r, _)| r.contains(pos))).unwrap_or(false));
         // CardBorder._paint_link_bar: a card that is connecting (offline with a retry pending) shows
         // its side bar in the device colour, pulsing alpha int(70 + 170 * pulse) over a looping 900 ms
         // InOutSine; the pulse restarts when the card enters the connecting state (set_link_state).

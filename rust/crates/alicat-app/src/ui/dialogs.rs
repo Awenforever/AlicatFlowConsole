@@ -2269,12 +2269,16 @@ fn paint_about(ui: &mut Ui, rect: Rect, p: &egui::Painter, mark: Option<&Texture
         p.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
     widgets::text(p, pos2(cx, rect.top() + 156.0), Align2::CENTER_CENTER, "Alicat Manifold Vision", theme::semibold(21.0), INK);
-    widgets::text(p, pos2(cx, rect.top() + 186.0), Align2::CENTER_CENTER, "版本 v0.4.0 · Rust 纯原生重写（egui / eframe）", theme::regular(12.5), MUTED);
+    // R286 (#12 user review): About is user-facing — version, kernel/UI toolkit, target platform and the
+    // main third-party libraries only. No internal rewrite/porting notes.
+    let version_line = format!("版本 v{} · Rust 内核（egui / eframe 图形界面）", env!("CARGO_PKG_VERSION"));
+    widgets::text(p, pos2(cx, rect.top() + 186.0), Align2::CENTER_CENTER, &version_line, theme::regular(12.5), MUTED);
     p.line_segment([pos2(rect.left() + 60.0, rect.top() + 214.0), pos2(rect.right() - 60.0, rect.top() + 214.0)], Stroke::new(1.0, LINE));
+    let platform_line = format!("平台：{} {} · release 构建", std::env::consts::OS, std::env::consts::ARCH);
     let lines = [
-        "纯 Rust 重写：界面 + 引擎 / 总线 / 守护进程 + CLI + 安装器",
-        "配置（schema v1）与 Excel 工况表格式与原版一致",
-        "原 Python 版本 0.4.0 · 2026-12",
+        platform_line.as_str(),
+        "主要依赖：egui、eframe、serde、serde_json、calamine、image",
+        "Alicat Manifold Vision — 气体流量计监控与实验工况控制",
     ];
     for (i, line) in lines.iter().enumerate() {
         widgets::text(p, pos2(cx, rect.top() + 240.0 + i as f32 * 24.0), Align2::CENTER_CENTER, line, theme::regular(12.0), if i == 2 { SUBTLE } else { MUTED });
