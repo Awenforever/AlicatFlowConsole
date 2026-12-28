@@ -803,3 +803,10 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - **#1 resize 真实输入验证**：SetCursorPos 到右边缘中部 → mouse_event 左键按下 → 10×(−15 px) 相对移动 → 松开；GetWindowRect：before 418,128,2143,1253（1725×1125）→ after 418,128,1890,1253（**1472×1125**；宽度 −253 物理 px，高度不变）。East 抓取区 BeginResize 生效；拖后实拍 `02-build14-after-real-edge-drag.png`（323,991 B，非黑 4200/4218）两栏正常重排。
 - 清理：停 pid 38964、删任务 dsh-alicat-r294、删临时目录 alicat-r294（out+wb.xlsx+脚本）、复查无进程/任务、config 未变 4563 B 107e135e…、exe 仍构建 14；旧 Python 3138d28 未改；仅 demo 无仪表操作。
 - 状态：构建 14 已双机部署；已验证真机可见项（默认尺寸/顶栏/表盘 logo/三按钮/双页复制/表头图标）与 #1 拖拽 resize；#7/#9/#13/#14/#15/#16 仍未修；P6 未签收。
+
+### 13.60 R295（2026-12-28 18:55–19:15）：#15（+#7 部分）工况表新增「状态」列（Python DeviceCellDelegate 图标药丸）+ 列宽按面板自适应（_fit_table_columns）+ 选中行不被单元格底色盖住 + Sheet 列仅多 sheet 时出现
+
+- 对照 Python：main_window._rebuild_table_columns 1758–1802（has_sheet 才加 Sheet；数据列 base=max(72,min(210,8*max(4,len)+44))；末尾固定追加「状态」列 78）；_fit_table_columns 1862–1922（Sheet/状态为固定列，其余数据列按 available 等比放大且不低于 base；残差加最后数据列；面板过窄保持 base 横向滚动）；_refresh_row_states 2247–2301 + view_state.condition_status 330–346（executing→执行中；applied→已应用/已归零；history→已执行；read_only 当前行→只读预览；否则待执行）；table_delegate.py 146–152 STATUS_COLORS、94–144 _draw_status_icon、219–238（单元格内居中 30×max(18,h) 圆角 7 药丸，图标-only）；195–214（选中行不画异常底色；已编辑文字保持琥珀）。
+- Rust 改动：① state.rs 新增 `applied_history: BTreeSet<usize>`（初始化空；_apply_workbook 与 _apply_sheet_columns 清空；apply 成功时 insert target_index）；② main_view.rs 按 Python 重写 cols/widths：仅 workbook.sheets.len()>1 加 Sheet 列，末尾加「状态」列（78），base 宽与按面板可用宽等比放大 + 残差分配；③ 行循环：status 列绘制圆角药丸+矢量图标（applied 勾 #067647/#ECFDF3、history 圈勾 #3F6212/#F0FDF4、shut 圈横线 #B54708/#FEF3E2、pending 圈 #475467/#F2F4F7；running 三角形因 Rust apply 同步不出现）；status 映射与 Python 相同（last_apply 成功且同 index → condition_applied_at 为空则已归零否则已应用；history 集合 → 已执行；read_only 当前行只读预览→pending 同色；否则待执行）；④ 选中行 idx==sel 时不再绘制设备 tint/异常底色（选中蓝底可见）；⑤ Sheet 单元格判断改用 sheet_idx（原硬编码 i==0）。
+- 验证：`cargo check -p alicat-app --bin AlicatFlowConsole` rc=0（7.02 s 增量，修复 hf/Shape 两处编译错误后）。未重编译测试/未构建部署/未真机复拍（表格快照会变化）。**#7 仍未完成部分**：sheet rail 短竖条与选中指示条的关系、选中指示条常驻最左、工况切换动画（仅双击有且怪）的细节还原；#9/#13/#14/#16 未动。
+- 状态：R295 未发布（两机仍构建 14）；P6 未签收；旧 Python 3138d28 未改。

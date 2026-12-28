@@ -567,6 +567,9 @@ pub struct UiState {
     pub action_note: String,
     /// The most recent apply of the session (None until an apply ran).
     pub last_apply: Option<LastApply>,
+    /// R295 (#15): Python main_window.applied_history — indices of conditions that were successfully applied in
+    /// this experiment (cleared with last_apply on workbook / column changes; drives the 「已执行」 status pill).
+    pub applied_history: std::collections::BTreeSet<usize>,
     /// When the last successful apply finished (drives the strip's "当前工况 {时长}" hold label,
     /// like main_window._condition_applied_at: set on apply success, cleared on a successful shut).
     pub condition_applied_at: Option<Instant>,
@@ -685,7 +688,7 @@ impl UiState {
             alarm_seen: std::collections::BTreeMap::new(), alarm_clear_at: std::collections::BTreeMap::new(), alarm_logged: std::collections::BTreeMap::new(),
             bore_noticed: std::collections::BTreeSet::new(),
             poll_ms: 0.0, memory_peak_mb: 0.0, memory_level: "ok", memory_reduced: false, trend_shed: false, last_memory_check: Some(Instant::now()), memory_sample: None, exit_requested: false, started: Instant::now(),
-            connected_at: None, action_note: String::new(), last_apply: None, condition_applied_at: None, sheet_visible_columns: None, table_columns_key: String::new(), workbook_full: None, dwell: None, auto_step: false, source_linked: false, edited_cells: std::collections::BTreeSet::new(), pending_edits: std::collections::BTreeMap::new(), source_sync_guard_until: None, source_expected_mtime: None, source_reload_at: None, status_detail: String::new(), source_watch_path: String::new(), source_watch_mtime: None, source_watch_checked_at: None, demo_latency_s: 0.012,
+            connected_at: None, action_note: String::new(), last_apply: None, applied_history: std::collections::BTreeSet::new(), condition_applied_at: None, sheet_visible_columns: None, table_columns_key: String::new(), workbook_full: None, dwell: None, auto_step: false, source_linked: false, edited_cells: std::collections::BTreeSet::new(), pending_edits: std::collections::BTreeMap::new(), source_sync_guard_until: None, source_expected_mtime: None, source_reload_at: None, status_detail: String::new(), source_watch_path: String::new(), source_watch_mtime: None, source_watch_checked_at: None, demo_latency_s: 0.012,
             view_mode,
             bridge: None, bridge_queue: None, control_set_requests: Vec::new(), control_gas_requests: Vec::new(),
         }
@@ -1011,6 +1014,7 @@ impl UiState {
         self.selected_condition = if first { Some(0) } else { None };
         // Python _apply_workbook: applied_index = None, applied_history.clear()
         self.last_apply = None;
+        self.applied_history.clear();
         // main_window._apply_workbook: the clock reset line precedes the load summary; then up to 20 workbook
         // warnings and the three condition/cell summary warnings (same wording / counts as Python)
         if timing_reset { self.push_log("INFO", "实验计时已随工作簿切换清零。".into()); }
@@ -1055,6 +1059,7 @@ impl UiState {
         self.condition_applied_at = None;
         // Python _apply_sheet_columns: applied_index = None, applied_history.clear()
         self.last_apply = None;
+        self.applied_history.clear();
         self.selected_condition = if self.conditions().is_empty() { None } else { Some(0) };
         let n = self.conditions().len();
         self.action_note = format!("已加载 {n} 条工况");

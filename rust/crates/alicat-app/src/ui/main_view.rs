@@ -3981,6 +3981,7 @@ impl MainView {
         if !ok { self.state.push_log("ERROR", result.message.clone()); }
         // status-strip detail of the apply: row, duration and (with several writes) the skew
         self.state.last_apply = Some(crate::ui::state::LastApply { index: target_index, duration_ms: result.duration_ms, skew_ms: result.skew_ms, success: ok });
+        if ok { self.state.applied_history.insert(target_index); } // R295 (#15): Python applied_history.add(index)
         self.state.status_detail.clear(); // main_window._status_detail = the apply detail (starts with 上次下发)
         if ok {
             self.state.record_apply(cond);
@@ -4768,7 +4769,12 @@ impl MainView {
         // columns of the selected row's sheet
         let sel = self.state.selected_condition.unwrap_or(0).min(conditions.len() - 1);
         let sheet = conditions[sel].sheet.clone();
-        let mut cols: Vec<(String, String)> = vec![("Sheet".into(), String::new())];
+        // Python _rebuild_table_columns (main_window 1758–1787): the Sheet column exists only for a multi-sheet
+        // workbook; data columns use base width max(72, min(210, 8*max(4,len(header))+44)); a trailing 状态 column
+        // (width 78) is always appended. R295 (#15/#7): Sheet conditional + status column.
+        let has_sheet = workbook.sheets.len() > 1;
+        let mut cols: Vec<(String, String)> = Vec::new();
+        if has_sheet { cols.push(("Sheet".into(), String::new())); }
         // per-sheet visible columns (main_window._apply_workbook -> _rebuild_table_columns): only the
         // chosen letters of the selected row's sheet become table columns
         let allowed = self.state.sheet_visible_columns.as_ref().and_then(|m| m.get(&sheet));
@@ -4783,15 +4789,35 @@ impl MainView {
             }
             cols.push((label.clone(), letter.to_string()));
         }
-        // widths
+        // widths: Python base widths + trailing status column (78)
+        let sheet_idx: Option<usize> = if has_sheet { Some(0) } else { None };
+        cols.push(("状态".into(), String::new()));
+        let status_idx = cols.len() - 1;
         let hf = theme::semibold(13.0);
         let mut widths: Vec<f32> = Vec::new();
         for (i, (label, _)) in cols.iter().enumerate() {
-            let w = match i { 0 => 66.0, 1 => 54.0, 2 => 92.0, 3 => 128.0, _ => (widgets::text_width(ui, label, &hf) + 26.0).max(80.0) };
+            let w = if Some(i) == sheet_idx { 86.0 } else if i == status_idx { 78.0 } else {
+                let n = label.chars().count().max(4);
+                (8.0 * n as f32 + 44.0).clamp(72.0, 210.0)
+            };
             widths.push(w);
         }
-        let table_w: f32 = widths.iter().sum();
         let gutter = 24.0;
+        // main_window._fit_table_columns (1862–1922): scale the growable data columns to land on the panel
+        // width (never below their measured base width); leftover positive rounding goes to the last data column.
+        // Status column and Sheet stay fixed. Narrow panels keep base widths and scroll horizontally.
+        let avail_fit = (body.width() - gutter - 8.0).max(0.0);
+        let growable: Vec<usize> = (0..cols.len()).filter(|&i| i != status_idx && Some(i) != sheet_idx).collect();
+        if avail_fit > 0.0 && !growable.is_empty() {
+            let fixed: f32 = (0..widths.len()).filter(|i| !growable.contains(i)).map(|i| widths[i]).sum();
+            let base: f32 = growable.iter().map(|&i| widths[i].max(1.0)).sum();
+            let target = (growable.len() as f32 * 46.0).max(avail_fit - fixed);
+            let scale = if base > 0.0 { target / base } else { 1.0 };
+            for &i in &growable { let b = widths[i]; widths[i] = b.max((b * scale).round()); }
+            let drift = avail_fit - widths.iter().sum::<f32>();
+            if drift > 0.0 { let last = *growable.last().unwrap(); widths[last] += drift; }
+        }
+        let table_w: f32 = widths.iter().sum();
         let header_y = body.top() + 6.0;
         let header_h = 28.0;
         let rows_top = header_y + header_h + 6.0;
@@ -4945,7 +4971,7 @@ impl MainView {
                 let x0 = col_x(i); let x1 = x0 + widths[i];
                 if x1 < rows_rect.left() + gutter || x0 > rows_rect.right() - 4.0 { continue; }
                 let mut cell_letter = String::new();
-                let value: String = if i == 0 { cond.sheet.clone() } else {
+                let value: String = if Some(i) == sheet_idx { cond.sheet.clone() } else {
                     let mut src = None;
                     if cond.sheet == sheet { src = Some(letter.clone()); }
                     else {
@@ -4958,6 +4984,35 @@ impl MainView {
                 };
                 let clip = Rect::from_min_max(pos2(x0.max(rows_rect.left() + gutter), y), pos2(x1.min(rows_rect.right()), y + row_h));
                 let cp = ui.painter_at(clip);
+                // R295 (#15): Python DeviceCellDelegate.paint status column — a 30×max(18, h) rounded-7 pill
+                // centred in the cell, tone colours STATUS_COLORS, white-free icon-only glyph in the fg colour.
+                // Status mapping = view_state.condition_status: applied (last successful apply) → shut when
+                // the experiment was zeroed (condition_applied_at None) / applied; history (applied_history)
+                // → 已执行; read-only preview; else pending. (Rust apply is synchronous → no running state.)
+                if i == status_idx {
+                    let lp = self.state.last_apply.as_ref().filter(|a| a.success && a.index == idx);
+                    let tone = if lp.is_some() {
+                        if self.state.condition_applied_at.is_none() { "shut" } else { "applied" }
+                    } else if self.state.applied_history.contains(&idx) { "history" }
+                    else { "pending" };
+                    let (bg, fg): (Color32, Color32) = match tone {
+                        "applied" => (Color32::from_rgb(0xEC, 0xFD, 0xF3), Color32::from_rgb(0x06, 0x76, 0x47)),
+                        "history" => (Color32::from_rgb(0xF0, 0xFD, 0xF4), Color32::from_rgb(0x3F, 0x62, 0x12)),
+                        "shut" => (Color32::from_rgb(0xFE, 0xF3, 0xE2), Color32::from_rgb(0xB5, 0x47, 0x08)),
+                        _ => (Color32::from_rgb(0xF2, 0xF4, 0xF7), Color32::from_rgb(0x47, 0x54, 0x67)),
+                    };
+                    let in_r = Rect::from_min_max(pos2(x0 + 3.0, y + 4.0), pos2(x1 - 3.0, y + row_h - 4.0));
+                    let pill = Rect::from_min_size(pos2(in_r.left() + ((in_r.width() - 30.0).max(0.0)) / 2.0, in_r.top()), vec2(30.0, in_r.height().max(18.0)));
+                    cp.rect_filled(pill, CornerRadius::same(7), bg);
+                    let ctr = pill.center();
+                    match tone {
+                        "applied" => { cp.add(egui::Shape::line(vec![pos2(ctr.x - 4.4, ctr.y + 0.2), pos2(ctr.x - 1.2, ctr.y + 3.4), pos2(ctr.x + 4.6, ctr.y - 3.6)], Stroke::new(2.2, fg))); }
+                        "history" => { cp.circle_stroke(ctr, 5.2, Stroke::new(1.7, fg)); cp.add(egui::Shape::line(vec![pos2(ctr.x - 2.6, ctr.y), pos2(ctr.x - 0.4, ctr.y + 2.0), pos2(ctr.x + 2.8, ctr.y - 2.4)], Stroke::new(1.7, fg))); }
+                        "shut" => { cp.circle_stroke(ctr, 4.6, Stroke::new(1.5, fg)); cp.line_segment([pos2(ctr.x - 2.2, ctr.y), pos2(ctr.x + 2.2, ctr.y)], Stroke::new(1.5, fg)); }
+                        _ => { cp.circle_stroke(ctr, 4.4, Stroke::new(1.5, fg)); }
+                    }
+                    continue;
+                }
                 // main_window._style_source_cell: a cell mapped to a device carries that device's 6 % tint;
                 // abnormal cells get the red tint (#FECDCA / #912018); edited-but-clean cells show amber
                 // ink (#B54708).
@@ -4979,7 +5034,9 @@ impl MainView {
                         ink = Color32::from_rgb(0xB5, 0x47, 0x08);
                     }
                 }
-                if let Some(bg) = bg { cp.rect_filled(clip, CornerRadius::ZERO, bg); }
+                // R295 (#15): on the selected row the tint must not cover the blue selection highlight
+                // (Python skips abnormal tint while selected and draws edited cells on #E8F1FF).
+                if let Some(bg) = bg { if idx != sel { cp.rect_filled(clip, CornerRadius::ZERO, bg); } }
                 if !value.is_empty() {
                     widgets::text(&cp, pos2((x0 + x1) / 2.0, gy), Align2::CENTER_CENTER, &value, rf.clone(), ink);
                 }
