@@ -866,3 +866,10 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 定向验证（编译后单独运行）：`card_drag_grip_reorders_...` ok 16.30 s；`source_button_hover_toggles_pick_...` ok 12.19 s；`source_pick_spotlight_dims_...` ok 7.00 s（各自 1 passed / 0 failed，其余 253 filtered out）。
 - 完整 run5 已后台启动（21:02，日志 run5.log / rc 写 run5.rc），待回收；若全绿再还原 docs/ui 被改写 PNG、刷新发布快照并打包构建 16。
 - 状态：本轮仅测试修改（snapshot_tests.rs）；两机仍构建 15；R298/R301/R302 未发布；P6 未签收；旧 Python 3138d28 未改。
+
+
+### 13.69 R303（2026-12-28 21:02–21:25）：全量测试回到全绿——**254 passed / 0 failed / 0 ignored / 808.23 s，rc=0**；刷新 docs/rust-verify/ui 快照 147 张
+
+- 完整顺序全量（run5，HEAD d91c43f，含 R286–R298 产品改动 + R301/R302 测试更新）：`test result: ok. 254 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 808.23 s`，rc=0。测试二进制在 page cache 下 4.40 s no-op 编译。
+- 运行结束后测试改写的 2 张跟踪内 docs PNG 已 git checkout 还原；把 `rust/target/ui-snapshots/` 重新生成的快照按映射（同名 / ui_X→X / ui_matrix_*→matrix/matrix_*；跳过 dbg_*、ui_toast_expired.png）与 `docs/rust-verify/ui/` 比对 sha256：共 177 张，**复制不同者 147 张**，相同 30 张跳过（均为已跟踪文件修改，无新增）。这些新快照反映 R286–R298 的 UI 变化（顶栏居中、20×20 卡片按钮、图标重绘、燃料火焰、表格状态列/列宽/SheetRail、趋势图等）。
+- 状态：HEAD d91c43f + 本快照提交；两机仍构建 15（R298/R301 未发布）；P6 未签收；旧 Python 3138d28 未改。
