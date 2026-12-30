@@ -5367,17 +5367,48 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         let tab_qss_fg = Color32::from_rgb(0x66, 0x70, 0x85);
         let tab_qss_active_fg = Color32::from_rgb(0x0B, 0x4F, 0xD8);
         let cf = theme::semibold(10.8);
-        let mut x = rect.left() + 124.0;
-        let chip_y = cy - 12.0;
+        // R308 (#1/#2 user review): responsive log header. The old layout started the chips at a fixed
+        // left+124 and laid them out unconditionally while the search field / icons were right-aligned, so on a
+        // narrow left column the chips ran under the search box and icon buttons. Now: the search field shrinks
+        // to the free space between the title and the right-hand controls (never overlapping), and when the
+        // chips do not fit on the title row they wrap to a second row (header grows by 26 px; the log body
+        // starts below it). Chips that would still overflow the row are skipped, not overdrawn.
+        let entries: Vec<&LogEntry> = self.state.logs.iter().filter(|e| self.state.log_filter.matches(e) && self.state.log_matches_search(e)).collect();
+        let show_latest_top = !self.log_follow && !entries.is_empty();
+        let latest_font_top = theme::semibold(10.5);
+        let latest_w_top = 9.0 + 12.0 + 3.0 + widgets::text_width(ui, "最新", &latest_font_top) + 9.0;
+        let icon_shift_top = if show_latest_top { latest_w_top + 10.0 } else { 0.0 };
+        let icons_left = rect.right() - 18.0 - 26.0 * 3.0 + 4.0 - icon_shift_top;
+        let log_search_open = self.state.log_search_open;
+        let title_end = rect.left() + 43.0 + widgets::text_width(ui, "运行日志", &theme::semibold(15.5)) + 8.0;
+        let mut sr_left = 0.0_f32;
+        let mut sr_width = 0.0_f32;
+        if log_search_open {
+            let available = (icons_left - 12.0 - title_end).max(0.0);
+            sr_width = 182.0_f32.min(available);
+            if sr_width < 80.0 { sr_width = 0.0; } // extremely narrow: omit the field rather than draw it over the title
+            sr_left = icons_left - 12.0 - sr_width;
+        }
+        let mut chip_widths: Vec<f32> = Vec::new();
+        for (i, f) in filters.iter().enumerate() {
+            let text = format!("{} {}", f.label(), self.state.log_count(*f));
+            chip_widths.push(widgets::text_width(ui, &text, &cf) + 14.0 + if dot_colors[i].is_some() { 11.0 } else { 0.0 });
+        }
+        let chips_total: f32 = chip_widths.iter().sum::<f32>() + 6.0 * (filters.len() as f32 - 1.0);
+        let row1_limit = if log_search_open && sr_width > 0.0 { sr_left - 8.0 } else { icons_left - 8.0 };
+        let single_row = rect.left() + 124.0 + chips_total <= row1_limit;
+        let (chips_x0, chip_y) = if single_row { (rect.left() + 124.0, cy - 12.0) } else { (rect.left() + 16.0, rect.top() + 42.0) };
+        let chips_limit = if single_row { row1_limit } else { rect.right() - 16.0 };
+        let header_extra = if single_row { 0.0 } else { 26.0 };
+        let mut x = chips_x0;
         for (i, f) in filters.iter().enumerate() {
             let label = f.label();
             let count = self.state.log_count(*f);
             let text = format!("{label} {count}");
-            let tw = widgets::text_width(ui, &text, &cf);
             let has_dot = dot_colors[i].is_some();
-            // padding 7 px left/right; an 11 px icon before the text when the chip has a dot
-            let w = tw + 14.0 + if has_dot { 11.0 } else { 0.0 };
+            let w = chip_widths[i];
             let r = Rect::from_min_size(pos2(x, chip_y), vec2(w, 24.0));
+            if r.right() > chips_limit + 0.5 { x += w + 6.0; continue; } // no room: skip instead of overlapping
             let active = self.state.log_filter == *f;
             let resp = ui.interact(r, ui.id().with(("lf", i)), Sense::click());
             if resp.hovered() && !search_click_blocked { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
@@ -5394,8 +5425,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             x += w + 6.0;
         }
         // rows geometry first: the header's 最新 pill and the follow pinning need the entry list
-        let body = Rect::from_min_max(pos2(rect.left() + 10.0, rect.top() + 46.0), pos2(rect.right() - 10.0, rect.bottom() - 8.0));
-        let entries: Vec<&LogEntry> = self.state.logs.iter().filter(|e| self.state.log_filter.matches(e) && self.state.log_matches_search(e)).collect();
+        let body = Rect::from_min_max(pos2(rect.left() + 10.0, rect.top() + 46.0 + header_extra), pos2(rect.right() - 10.0, rect.bottom() - 8.0));
         // row geometry: log_panel._display_message + _row_height — the message is word-wrapped at
         // message_width = max(40, width − 16 − 49 − 8 − 42 − 8) and every row is max(rect_h + inset, badge_h) + 6:
         // 27 px for one line and +19 px per extra line (Qt boundingRect line pitch of the 12.6 px font).
@@ -5467,8 +5497,9 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
             widgets::text(&p, pos2(pr.left() + 24.0, pr.center().y), Align2::LEFT_CENTER, "最新", latest_font.clone(), Color32::from_rgb(0x17, 0x5C, 0xD3));
             if resp.clicked() && !search_click_blocked { self.log_follow = true; self.scroll_log = max_scroll_now; }
         }
-        if self.state.log_search_open {
-            let sr = Rect::from_min_size(pos2((rect.right() - 18.0 - 26.0 * 3.0 - 190.0 - icon_shift).max(x + 6.0), cy - 13.0), vec2(182.0, 26.0));
+        if log_search_open && sr_width > 0.0 {
+            // R308 (#1/#2): the search box is laid out from the responsive precomputation above (it shrinks rather than overlapping chips/title).
+            let sr = Rect::from_min_size(pos2(sr_left, cy - 13.0), vec2(sr_width, 26.0));
             widgets::rounded(&p, sr, 8, SURFACE, Some(INPUT_LINE));
             let field_id = ui.id().with("log_search_input");
             let mut query = self.state.log_search.clone();
@@ -6254,7 +6285,7 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
                 let fr = edit_ctx_before_text(ui, &mut self.dev_edit_ctx, field_id, edit_rect, &mut query, &mut self.clipboard_has_text, self.clipboard_override.as_deref(), others);
                 if self.dev_edit_ctx.menu.is_some() { self.filter_open = None; self.filter_hover = None; self.filter_scroll = 0.0; self.filter_scroll_drag = None; }
                 let hint = egui::RichText::new("搜索设备（名称、Unit、Bus、状态…）").font(theme::regular(11.0)).color(SUBTLE);
-                let resp = ui.put(edit_rect, egui::TextEdit::singleline(&mut query).id(field_id).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).hint_text(hint).font(theme::regular(11.0)).text_color(Color32::from_rgb(0x34, 0x40, 0x54)).margin(egui::Margin::ZERO));
+                let resp = ui.put(edit_rect, egui::TextEdit::singleline(&mut query).id(field_id).frame(egui::Frame::new().fill(Color32::TRANSPARENT)).hint_text(hint).font(theme::regular(11.0)).text_color(Color32::from_rgb(0x34, 0x40, 0x54)).vertical_align(egui::Align::Center).margin(egui::Margin::ZERO));
                 sr_focused = resp.has_focus();
                 if resp.changed() || self.state.search != query { self.state.search = query.clone(); }
                 edit_ctx_after_text_input(ui, &mut self.dev_edit_ctx, field_id, sr, &query, fr.pending_cursor, fr.refocus);
@@ -7436,8 +7467,13 @@ pub fn device_cell_tint(color: Color32) -> Color32 { Self::mix_with_white(color,
         // memory with bar (real process working set)
         let mem_mb = alicat_core::memory::current_working_set_mb();
         let mem_text = alicat_core::memory::format_mb(mem_mb);
+        // R308 (#3 user review): reserve a FIXED-width slot for the memory readout. Before, rx advanced by the
+        // live text width, so whenever the number of digits changed the bar and every metric to its left shifted
+        // (the whole right end of the status bar jittered on each 100→1000 MB transition). Right-aligned inside a
+        // constant slot → only the digits change, nothing else moves.
+        let mem_slot = widgets::text_width(ui, "9999 MB", &mf).max(widgets::text_width(ui, &mem_text, &mf));
         widgets::text(&p, pos2(rx, cy), Align2::RIGHT_CENTER, &mem_text, mf.clone(), mtext);
-        rx -= widgets::text_width(ui, &mem_text, &mf) + 7.0;
+        rx -= mem_slot + 7.0;
         let bar_r = Rect::from_min_size(pos2(rx - 28.0, cy - 2.0), vec2(28.0, 4.0));
         p.rect_filled(bar_r, CornerRadius::same(2), LINE);
         let frac = alicat_core::memory::memory_fraction(mem_mb);

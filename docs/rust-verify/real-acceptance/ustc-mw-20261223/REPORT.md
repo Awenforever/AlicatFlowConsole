@@ -903,3 +903,15 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 测试改写到的 docs/ui 2 张 PNG 已 `git checkout --` 还原；本轮未刷新发布快照（R306 仅新增不可见命中区/tooltip，静态快照无变化预期）。
 - 状态：HEAD 5e4fbc2（R306）+ 本报告；两机仍构建 16（不含 R306）；P6 未签收；旧 Python 3138d28 未改。
 
+
+### 13.74 R308（2026-12-31 00:20–01:00）：用户新反馈 4 项——①日志头部窄宽度重叠→响应式折行/收缩；②左侧窄宽度按钮/空间处理；③底部状态栏内存数值抖动→固定宽度槽；⑦MFC 设备搜索框文字上下居中；⑤告警公式改为「实验影响」判定（读数精度包络门控）
+
+- 用户 2026-12-31 00:21 新反馈（含两张 valentines 125% 截图，构建 16）：①搜索日志框长度不够时处理有缺陷（chips 与搜索框/图标重叠、搜索框被右边界裁切）；②左侧宽度不够时按钮/空间处理有缺陷；③底部状态栏右端内存数值非等宽，数值变化时整个右侧左右抖动；补充：MFC 设备监控面板搜索框及提示文字没有上下居中对齐；⑤告警公式：「设置值很小/大时不能以绝对误差衡量，应从实验角度衡量当前误差是否对实验造成不可忽略的影响」；④自评未完项待做；⑥不要求一次性签收，UI 持续迭代。
+
+- ① + ②（main_view.rs paint_logs）：旧版 chips 固定从 left+124 无条件向右排，搜索框/图标固定靠右 → 窄左栏相互覆盖。现改为响应式：先计算右侧图标/最新 pill 占位，搜索框宽度 = min(182, icons_left−12−title_end)（<80 时省略而非叠字）；计算 chips 总宽，若 left+124+总宽 > 可用右界则**整组折到第二行**（起点 left+16、y=top+42），头部高度 +26 px，日志正文相应下移；第二行仍放不下的 chip 跳过不绘。宽屏时保持原来单行布局。
+- ⑦（main_view.rs 设备搜索 TextEdit）：加 `.vertical_align(egui::Align::Center)`，提示文字/输入文本在 32 px 高搜索框内垂直居中（图标本就居中）。
+- ③（main_view.rs paint_status）：内存读数改为固定宽度槽（宽度 = max(text_width("9999 MB"), 当前文本宽)），文本在槽内右对齐，槽宽不随位数变化 → 内存条、图标及左侧各 metric 不再横移。
+- ⑤（alicat-core/src/view_state.rs build_card_state）：新增**实验影响门控** `significant`：绝对误差 abs_err=|flow−setpoint| 必须同时超过 (a) 容差带 tolerance_pct% × |setpoint| 与 (b) 仪表精度包络 `0.008×|setpoint| + 0.002×max(full_scale,0)`（Alicat 规格 ±0.8% 读数 + ±0.2% FS，视为不可分辨的测量噪声）。仅当 significant 时：dev>tol 才加入告警、flow_state 才可能进入 settling/drift/alarm；否则 flow_state=stable、tone=ok、无告警。大设定值时容差带主导（行为同前）；小设定值时精度包络主导，例如 500 SCCM 量程、0.5 SCCM 设定：误差 0.02 / 0.05 SCCM（4% / 10%）→ stable/ok 不告警；1.5 SCCM 偏差（300%）→ 超过 1.004 SCCM 包络 → alarm/error。full_scale=0 仍为无效量程：包络只剩 0.8% 读数，零设定 0.02 仍触发 2e9% 告警（保持暴露配置问题）。deviation_pct 原始数值保持不变（仍显示相对偏差），settling 抑制逻辑保留。
+- 测试：`cargo test -p alicat-core view_state` → **11 passed / 0 failed**（新测试 `zero_and_small_setpoint_alarm_conditions_follow_experiment_relevance` 覆盖 0 点、0.5 点 4%/10% 稳定、0.5 点 300% 告警、20 点 5% 稳定/10% 告警、500 点 3% drift/8.2% alarm、settling 抑制、full_scale=0 仍告警）。`cargo test -p alicat-app --bin AlicatFlowConsole -- --test-threads=1`（R308 改动后重新编译 1m52s）：**254 passed / 0 failed / 0 ignored / 1092.56 s，rc=0**。docs/ui 快照已按 target 重新同步（见提交统计）。
+- 状态：HEAD 含 R308 未发布（两机仍构建 16）；下一步打包构建 17→部署→valentines 真机复拍验证窄宽度布局/搜索框居中/内存抖动/新告警；#13/#14 设置对话框审计、#16 逐项真机验收仍未完成。旧 Python 3138d28 未改。
+

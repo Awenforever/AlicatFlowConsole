@@ -56,6 +56,17 @@ pub fn build_card_state(device: &DeviceConfig, snap: Option<&DeviceSnapshot>, to
     };
     let dev = deviation_pct(device, Some(snap));
     let limit = (tolerance_pct * 2.0).max(8.0);
+    // R308 (#11 user review, 2026-12-31): experiment-relevance gate. The relative formula alone flags a tiny
+    // setpoint at the slightest noise and, at large setpoints, ignores whether the absolute error matters. An
+    // error inside the instrument's accuracy envelope (±0.8 % of reading + ±0.2 % of full scale, Alicat spec) is
+    // indistinguishable from measurement noise and has no experimental significance. `significant` requires the
+    // absolute error to exceed BOTH the tolerance band and that accuracy floor → tiny signals are judged on
+    // their true (absolute + noise) impact; at normal/large setpoints the tolerance band dominates as before.
+    let (abs_err, accuracy_floor) = match (snap.mass_flow, snap.setpoint) {
+        (Some(m), Some(sp)) => ((m - sp).abs(), (0.008 * sp.abs() + 0.002 * device.full_scale.max(0.0)).max(0.0)),
+        _ => (0.0, 0.0),
+    };
+    let significant = abs_err > accuracy_floor && abs_err > tolerance_pct / 100.0 * snap.setpoint.unwrap_or(0.0).abs();
     let settling = settle == "settling";
     let mismatch = snap.online && !snap.gas.is_empty() && !device.gas.is_empty() && !gas_matches(&device.gas, &snap.gas);
     let critical = snap.critical_status();
@@ -72,7 +83,7 @@ pub fn build_card_state(device: &DeviceConfig, snap: Option<&DeviceSnapshot>, to
         deviation_line = if d > tolerance_pct { format!("流量偏差 {d:.1}%（超出 ±{tol}%）") } else { format!("流量偏差 {d:.1}%（±{tol}% 内）") };
     }
     if let Some(d) = dev {
-        if d > tolerance_pct && !settling { alarms.push(deviation_line.clone()); }
+        if d > tolerance_pct && !settling && significant { alarms.push(deviation_line.clone()); }
     }
     let mut warning_text = String::new();
     if let Some(w) = supply_warning {
@@ -88,7 +99,7 @@ pub fn build_card_state(device: &DeviceConfig, snap: Option<&DeviceSnapshot>, to
     } else {
         let flow_state = match dev {
             None => "unknown",
-            Some(d) if d <= tolerance_pct => "stable",
+            Some(d) if d <= tolerance_pct || !significant => "stable", // R308: within accuracy floor → stable, never red
             Some(_) if settling => "settling",
             Some(d) if d <= limit => "drift",
             Some(_) => "alarm",
@@ -405,30 +416,53 @@ mod tests {
     /// only when tone=="error": critical status, comm error, or flow_state=="alarm" (dev > max(8, 2*tolerance) and
     /// not settling). Zero-point noise on a normally ranged meter is therefore harmless; full_scale==0 makes
     /// the Python formula itself yield ~2e9 %.
+    /// R308 (user 2026-12-31): the alarm is additionally gated on experiment relevance — the absolute error must
+    /// exceed the instrument accuracy envelope (±0.8 % of reading + ±0.2 % of FS) as well as the tolerance band.
     #[test]
-    fn zero_and_small_setpoint_alarm_conditions_match_python_view_state() {
+    fn zero_and_small_setpoint_alarm_conditions_follow_experiment_relevance() {
         // zero setpoint, full_scale 500, tiny zero noise 0.02 → 0.004 %FS → stable/ok, no alarm
         let mut z = snap(); z.setpoint = Some(0.0); z.mass_flow = Some(0.02); z.volumetric_flow = Some(0.02);
         let st = build_card_state(&device(), Some(&z), 2.0, "", &[], None);
         assert_eq!(st.flow_state, "stable"); assert_eq!(st.status_tone, "ok"); assert!(st.alarms.is_empty(), "{:?}", st.alarms);
         assert!((st.deviation_pct.unwrap() - 0.004).abs() < 1e-9);
-        // full_scale == 0 (unconfirmed scan profile): max(full_scale, 1e-9) → 2e9 % → alarm/error, same as Python
+        // full_scale == 0 (unconfirmed scan profile) is an invalid range: accuracy floor is 0 → still alarm/error
         let mut d0 = device(); d0.full_scale = 0.0;
         let st0 = build_card_state(&d0, Some(&z), 2.0, "", &[], None);
         assert_eq!(st0.flow_state, "alarm"); assert_eq!(st0.status_tone, "error");
         assert_eq!(st0.status_text, "流量异常 2000000000%");
         assert!(st0.alarms[0] == "流量偏差 2000000000.0%（超出 ±2%）", "{:?}", st0.alarms);
-        // small setpoint 0.5: 0.52 → 4 % (drift, warn, deviation line present but tone is not error)
+        // small setpoint 0.5 on a 500 SCCM meter: accuracy floor = 0.008·0.5 + 0.002·500 = 1.004 SCCM.
+        // 0.52 (4 % rel, 0.02 abs) and 0.55 (10 % rel, 0.05 abs) are far inside the noise envelope → stable/ok.
         let mut sp = snap(); sp.setpoint = Some(0.5); sp.mass_flow = Some(0.52); sp.volumetric_flow = Some(0.52);
         let sd = build_card_state(&device(), Some(&sp), 2.0, "", &[], None);
-        assert_eq!(sd.flow_state, "drift"); assert_eq!(sd.status_tone, "warn");
-        assert!(sd.alarms.iter().any(|a| a.starts_with("流量偏差 4.0%（超出 ±2%）")), "{:?}", sd.alarms);
-        // 0.55 → 10 % > limit 8 → alarm / error / 流量异常 10%
+        assert_eq!(sd.flow_state, "stable"); assert_eq!(sd.status_tone, "ok"); assert!(sd.alarms.is_empty(), "{:?}", sd.alarms);
         sp.mass_flow = Some(0.55);
         let sa = build_card_state(&device(), Some(&sp), 2.0, "", &[], None);
-        assert_eq!(sa.flow_state, "alarm"); assert_eq!(sa.status_tone, "error"); assert_eq!(sa.status_text, "流量异常 10%");
-        // the same 10 % while the settle tracker says settling: not an alarm, warn "调整中 · 偏差 10%"
-        let ss = build_card_state(&device(), Some(&sp), 2.0, "settling", &[], None);
+        assert_eq!(sa.flow_state, "stable"); assert_eq!(sa.status_tone, "ok"); assert!(sa.alarms.is_empty(), "{:?}", sa.alarms);
+        // a 1.5 SCCM leak on that 0.5 SCCM target exceeds the 1.004 floor and is a real (300 %) alarm
+        sp.mass_flow = Some(2.0);
+        let sk = build_card_state(&device(), Some(&sp), 2.0, "", &[], None);
+        assert_eq!(sk.flow_state, "alarm"); assert_eq!(sk.status_tone, "error"); assert_eq!(sk.status_text, "流量异常 300%");
+        assert!(sk.alarms[0].starts_with("流量偏差 300.0%（超出 ±2%）"), "{:?}", sk.alarms);
+        // mid setpoint 20 SCCM: floor = 1.16 SCCM > tolerance band 0.4 → 1.0 SCCM off (5 %) is still inside accuracy → stable
+        let mut m = snap(); m.setpoint = Some(20.0); m.mass_flow = Some(19.0); m.volumetric_flow = Some(19.0);
+        let sm = build_card_state(&device(), Some(&m), 2.0, "", &[], None);
+        assert_eq!(sm.flow_state, "stable"); assert_eq!(sm.status_tone, "ok"); assert!(sm.alarms.is_empty(), "{:?}", sm.alarms);
+        // 2 SCCM off (10 %) exceeds accuracy 1.16 and tolerance 0.4 → alarm
+        m.mass_flow = Some(18.0);
+        let sma = build_card_state(&device(), Some(&m), 2.0, "", &[], None);
+        assert_eq!(sma.flow_state, "alarm"); assert_eq!(sma.status_tone, "error"); assert_eq!(sma.status_text, "流量异常 10%");
+        // large setpoint 500: 485 (3 %, 15 abs) → drift/warn; 459 (8.2 %, 41 abs) → alarm/error
+        let mut big = snap(); big.setpoint = Some(500.0); big.mass_flow = Some(485.0); big.volumetric_flow = Some(485.0);
+        let sb = build_card_state(&device(), Some(&big), 2.0, "", &[], None);
+        assert_eq!(sb.flow_state, "drift"); assert_eq!(sb.status_tone, "warn");
+        assert!(sb.alarms.iter().any(|a| a.starts_with("流量偏差 3.0%（超出 ±2%）")), "{:?}", sb.alarms);
+        big.mass_flow = Some(459.0);
+        let sba = build_card_state(&device(), Some(&big), 2.0, "", &[], None);
+        assert_eq!(sba.flow_state, "alarm"); assert_eq!(sba.status_tone, "error"); assert_eq!(sba.status_text, "流量异常 8%");
+        // settling suppresses the alarm on a significant error: 450 vs 500 (10 %) → warn "调整中 · 偏差 10%"
+        big.mass_flow = Some(450.0);
+        let ss = build_card_state(&device(), Some(&big), 2.0, "settling", &[], None);
         assert_eq!(ss.flow_state, "settling"); assert_eq!(ss.status_tone, "warn"); assert_eq!(ss.status_text, "调整中 · 偏差 10%");
         assert!(ss.alarms.is_empty(), "{:?}", ss.alarms);
     }
