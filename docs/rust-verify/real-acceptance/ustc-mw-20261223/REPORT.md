@@ -915,3 +915,12 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 测试：`cargo test -p alicat-core view_state` → **11 passed / 0 failed**（新测试 `zero_and_small_setpoint_alarm_conditions_follow_experiment_relevance` 覆盖 0 点、0.5 点 4%/10% 稳定、0.5 点 300% 告警、20 点 5% 稳定/10% 告警、500 点 3% drift/8.2% alarm、settling 抑制、full_scale=0 仍告警）。`cargo test -p alicat-app --bin AlicatFlowConsole -- --test-threads=1`（R308 改动后重新编译 1m52s）：**254 passed / 0 failed / 0 ignored / 1092.56 s，rc=0**。docs/ui 快照已按 target 重新同步（见提交统计）。
 - 状态：HEAD 含 R308 未发布（两机仍构建 16）；下一步打包构建 17→部署→valentines 真机复拍验证窄宽度布局/搜索框居中/内存抖动/新告警；#13/#14 设置对话框审计、#16 逐项真机验收仍未完成。旧 Python 3138d28 未改。
 
+
+### 13.75 R309（2026-12-31 00:53–01:12）：构建 17（含 R306 SheetRail 点击 + R308 四项新反馈修复/实验影响告警）打包签名；valentines 已部署，ustc-mw 锁屏（LogonUI=1）未能运行安装任务仍为构建 16
+
+- `build-release.ps1 -Profile release -OutputDir rust\dist-build17` rc=0（release 编译 8m02s）：exe **40,636,448 B** sha256 `2fb9b6b6df5c1fc7…` Valid；setup.exe 32,059,424 B `647f920999e01052…` Valid；payload.zip 37,375,919 B `350b3c4df7b497d1…`。源 = `8ee15e0`（R308：日志头响应式/设备搜索居中/内存固定槽/告警实验影响门控）+ R306。
+- valentines：dsh-alicat-inst17 静默安装 01:06:48 setup_rc=0 → exe 40,636,448 B `2fb9b6b6…`；config 4563 B `107e135e…` 未变；清理任务/临时目录（4 项）；无进程/无任务；LogonUI=0。
+- ustc-mw：01:09 LogonUI=1（锁屏）→ 安装任务创建后保持 Ready 未运行（重试 3 次无 run.log），重新尝试仍不执行；已删除任务 dsh-alicat-inst17 与临时目录（3 项）；exe 仍构建 16 `ef5aaf89…`（40,629,792 B），config 5976 B `c56542a4…` 未变；无进程/无任务。待 ustc-mw 解锁后需重新部署构建 17。
+- 本轮未对构建 17 做真机截图（前一轮简化脚本失败已弃用）；R308 已由 cargo check、alicat-core view_state 11 passed、alicat-app 全量 254 passed/0 failed/1092.56 s rc=0 覆盖；真实界面窄宽度与居中效果待用户/下一轮真机确认。
+- 状态：valentines 构建 17，ustc-mw 构建 16；本机 rust\dist 仍构建 13；旧 Python 3138d28 未改；P6 按用户 12-31 反馈转为持续迭代（不再以一次性签收为完成条件）。
+
