@@ -935,3 +935,12 @@ daemon 引擎的两次真机调零均走 `Engine::tare_device` 守卫（在线�
 - 验证：`cargo check` rc=0；审计快照测试 1 passed；`cargo test -p alicat-app --bin AlicatFlowConsole -- --test-threads=1`（含新增审计测试，共 **255 tests**）：**255 passed / 0 failed / 0 ignored / 1125.85 s，rc=0**。
 - 状态：R310 未打包部署（valentines 构建 17 = R306+R308；ustc-mw 构建 16 锁屏待补）；旧 Python 3138d28 未改。
 
+
+### 13.77 R311（2026-12-31 02:23–02:33）：构建 18（含 R310 对话框审计修复 + R306 SheetRail 点击）打包签名；valentines 02:29:03 静默部署成功；ustc-mw 锁屏跳过；清理完成
+
+- `build-release.ps1 -Profile release -OutputDir rust\dist-build18` rc=0（release 编译 4m32s）：exe **40,636,448 B** sha256 `69a07c34f9682f24…` Valid；setup.exe 32,059,424 B `d85492070e69ee23…` Valid；payload.zip 37,375,965 B `d71dcc0e457256dd…`。源代码 = `70892e0`（R310 对话框修复/审计快照 + R308 + R306）。
+- valentines：LogonUI=0 → dsh-alicat-inst18 静默安装 02:29:03 setup_rc=0 → exe 40,636,448 B `69a07c34…`；config 4563 B `107e135e…` 未变；清理任务/临时（4 项）；procs=0 tasks=0 tare 不存在。
+- ustc-mw：LogonUI=1（锁屏）→ 跳过安装（未创建运行任务）；清理后 procs=0 tasks=0；temp alicat-inst18 不存在；exe 仍构建 16 `ef5aaf89…`（40,629,792 B），config 5976 B `c56542a4…` 未变。
+- 本轮未做真机截图（valentines 抓屏会话问题见 R310 备注）；R310 对话框修复已由 255 passed 全量测试与 9 张新增/165 张刷新快照验证。
+- 状态：valentines 构建 18；ustc-mw 构建 16（待解锁补部署）；invictus rust\dist 仍构建 13；旧 Python 3138d28 未改；无仪表写操作。
+
