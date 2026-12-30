@@ -43,3 +43,8 @@
 - 全量测试：R303 run5（@ `d91c43f`，产品代码同构建 16）**254 passed / 0 failed / 0 ignored / 808.23 s，rc=0**；`docs/rust-verify/ui` 已同步 147 张变更快照。
 - invictus 本机 `rust\dist` 仍构建 13（用户会话 pid 37104 未动）；新构建分别在 `rust\dist-build14`、`rust\dist-build15`。
 - 约束：旧 Python 参考 3138d28 未改；两机 config 未变；无仪表写操作/通气/tare；满量程决定与 #11 公式变更待用户拍板。
+
+## D. 2026-12-31 追加：对话框视觉审计（#13/#14，R310）
+
+- 全部 5 个全局设置 tab + 4 个设备设置设备页渲染快照审计完成；修复：串口页底部按钮被裁切（自然高 400→376，滚动条改 VisibleWhenNeeded）、运行页末行贴边溢出（kv 行距 28、标题 224、状态行 22）、设备设置页脚按钮与卡片间距 4→10 px。新增 `snapshot_dialog_settings_every_tab_and_device_for_visual_audit`；全量 **255 passed / 0 failed / 1125.85 s**。
+- 审计边界：默认 4 设备 / 示例工作簿 / 固定弹窗尺寸 984×807 与 752×623；更多设备、超长文本、异常数据场景仍待后续覆盖。

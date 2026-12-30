@@ -3343,15 +3343,18 @@ fn paint_settings_serial(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state:
     let cand_total = ports.len();
     let cand_visible = if cand_total == 0 { 1 } else { cand_total.min(3) };
     let b_y_rel = 104.0 + (rows_h - 1.0) * 40.0 + 24.0;
-    let sub_y_rel = b_y_rel + 74.0;
-    let cand_top_rel = sub_y_rel + 88.0;
+    // R310 (#13 visual audit): with 1 configured group + 3 detected ports the natural page was 400 px tall inside a
+    // 383 px viewport → the bottom 「刷新系统串口 / 用作选中串口的 COM」 row was cut in half, with no visible scrollbar.
+    // Tighten the section gaps so the default page is 376 px (fits with breathing room); taller pages now show a scrollbar.
+    let sub_y_rel = b_y_rel + 60.0;
+    let cand_top_rel = sub_y_rel + 78.0;
     let btn_rel = cand_top_rel + cand_visible as f32 * 24.0 + 8.0;
     let natural_h = btn_rel + 30.0;
     let prev_page_scroll = dstate.serial_page_scroll;
     ui.scope_builder(egui::UiBuilder::new().id_salt("settings_serial_scope").max_rect(card_rect).layout(egui::Layout::top_down(egui::Align::LEFT)), |ui| {
         let out = egui::ScrollArea::vertical().id_salt("settings_serial_page").content_margin(egui::Margin::ZERO).auto_shrink([false, false])
             .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded) // R310: give a visible affordance when the serial page overflows
             .show(ui, |ui| {
                 let origin = ui.cursor().min;
                 ui.allocate_space(vec2(card_rect.width(), natural_h));
@@ -3557,7 +3560,9 @@ fn paint_settings_runtime(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state
     paint_settings_kv(ui, p, card_rect, "运行", &rows);
     let stats = state.memory_summary();
     let left = card_rect.left() + 20.0;
-    let title_y = card_rect.top() + 236.0;
+    // R310 (#13): the last hint line sat 3 px BELOW the content card bottom at 984×807. Tightened the kv rows (28 px) and
+    // moved 运行状态 up so the whole block ends with ~13 px bottom padding.
+    let title_y = card_rect.top() + 224.0;
     widgets::text(p, pos2(left, title_y), Align2::LEFT_CENTER, "运行状态", theme::semibold(13.0), INK);
     let mut result: Option<DialogResult> = None;
     let reset_r = Rect::from_min_size(pos2(card_rect.right() - 20.0 - 84.0, title_y - 15.0), vec2(84.0, 30.0));
@@ -3579,7 +3584,7 @@ fn paint_settings_runtime(ui: &mut Ui, p: &egui::Painter, card_rect: Rect, state
             widgets::text(p, pos2(lx1, y), Align2::LEFT_CENTER, k2, lf.clone(), MUTED);
             widgets::text(p, pos2(vx1, y), Align2::LEFT_CENTER, &v2, lf.clone(), INK);
         }
-        y += 23.0;
+        y += 22.0; // R310: was 23 → last line overflowed the card
     }
     // QProgressBar range 0..3000, value int(min(used, 3000)), fixed height 8, radius 4; chunk colour by level.
     let bar = Rect::from_min_size(pos2(left + 4.0, y + 2.0), vec2(card_rect.width() - 48.0, 8.0));
@@ -3609,7 +3614,7 @@ fn paint_settings_kv(ui: &Ui, p: &egui::Painter, card_rect: Rect, title: &str, r
         widgets::text(p, pos2(card_rect.left() + 24.0, y), Align2::LEFT_CENTER, k, kf.clone(), MUTED);
         let v_text = widgets::elide(ui, v, &theme::regular(12.5), card_rect.width() - 300.0);
         widgets::text(p, pos2(card_rect.left() + 240.0, y), Align2::LEFT_CENTER, &v_text, theme::regular(12.5), INK);
-        y += 30.0;
+        y += 28.0; // R310 (#13): was 30; frees room for the 运行状态 block below
     }
 }
 
@@ -4305,7 +4310,9 @@ fn paint_device(ui: &mut Ui, rect: Rect, p: &egui::Painter, state: &UiState, dst
     }
 
     // ---------------------------------------------- footer
-    let save = Rect::from_min_size(pos2(rect.right() - 20.0 - 56.0, rect.top() + 578.0), vec2(56.0, 30.0));
+    // R310 (#14 visual audit): ds card ends at top+574 and the buttons started at top+578 (4 px gap). Move the footer
+    // to top+584 → 10 px below the card and 9 px above the dialog bottom.
+    let save = Rect::from_min_size(pos2(rect.right() - 20.0 - 56.0, rect.top() + 584.0), vec2(56.0, 30.0));
     let apply = Rect::from_min_size(pos2(save.left() - 12.0 - 56.0, save.top()), vec2(56.0, 30.0));
     let cancel = Rect::from_min_size(pos2(apply.left() - 12.0 - 56.0, save.top()), vec2(56.0, 30.0));
     if ghost(ui, p, cancel, "取消", true, ui.id().with("device_cancel")) && !edit_blocked { return Some(DialogResult::Close); }
